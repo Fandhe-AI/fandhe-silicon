@@ -26,7 +26,7 @@ pub mod passthrough;
 pub mod prime;
 mod source_read;
 
-pub use bridge::{run_g2, run_g3prime};
+pub use bridge::{run_g2, run_g3prime, run_g4_pipeline, run_g8_pipeline};
 
 /// f32 の A・B を読み、f32 で累積する行列積の WGSL。
 pub const COOPMAT_F32_WGSL: &str = include_str!("shaders/coopmat_f32.wgsl");

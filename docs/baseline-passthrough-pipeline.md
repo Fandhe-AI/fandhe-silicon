@@ -1,0 +1,81 @@
+# 比較基準の別 workspace の、passthrough と hal で pipeline を作る腕（TASK-1012）の所在と本リポの現状
+
+比較基準の別 workspace `baseline-wgpu/` の腕の crate にある、実行時に受けた MSL から compute の pipeline の作成まで進める 2 つの橋の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1012。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 本リポの現状
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 置き場 | `baseline-wgpu/crates/gemm-arm`（crate の所在は [baseline-gemm-arm](baseline-gemm-arm.md)） | `baseline-wgpu/Cargo.toml` の `members` |
+| device の前の部品 | `src/passthrough.rs`（検査・function constant の組・MSL の読み込み・結果の型。`unsafe` を書かない） | `pub mod passthrough;`（`src/lib.rs`） |
+| 橋 | `src/bridge.rs`（`src/` で `unsafe` を持つ唯一の module） | `#[allow(unsafe_code)] mod bridge;`（`src/lib.rs`） |
+| 試験 | `baseline-wgpu/crates/gemm-arm/tests/passthrough_request.rs`（device に触れない）と `tests/unsafe_count.rs` | ファイルの有無 |
+| 流れる場所 | `make baseline-verify`（fmt --check / clippy `-D warnings` / test）に含まれる | `scripts/baseline-verify.sh` |
+
+## passthrough と hal の pipeline の作成の橋（2/4）
+
+### 入口
+
+| 名前 | 種別 | 置き場 | 戻り |
+| ---- | ---- | ------ | ---- |
+| `run_g4_pipeline` | `pub unsafe fn` | `src/bridge.rs`（`lib.rs` が再輸出） | `Result<PipelineReport, ArmError>` |
+| `run_g8_pipeline` | `pub unsafe fn` | 同上 | 同上 |
+
+引数は腕の識別（`PassthroughArm`）・dtype・入力・読み込み済みの MSL（`PassthroughMsl`）・function constant の組（`FunctionConstants`）・入口の宣言に入れる workgroup の大きさ。
+依存は足さず、`wgpu =30.0.1` の再輸出 `wgpu::hal` で hal に届く。
+
+### 手順
+
+| 順 | 内容 | 失敗の値 |
+| -- | ---- | -------- |
+| 1 | `check_passthrough_request`（腕・dtype と入力の種類・検証レイヤー） | `WrongArm`・`InputMismatch`・`ValidationLayerRequired` |
+| 2 | macOS でない target では device に触れずに返す | `UnsupportedTarget` |
+| 3 | Metal の adapter を選び、`PASSTHROUGH_SHADERS` だけを要求して device を開く（実験的な機能は要求しない） | `NoAdapter`・`MissingFeatures`・`RequestDevice` |
+| 4 | 入口 1 件の宣言つきでシェーダーを作る（G4 は `create_shader_module_passthrough`、G8 は hal の `create_shader_module`） | `NotCreated(shader-module)` |
+| 5 | compute の pipeline を作る。G4・G8 とも、束縛の組を持たない配置を明示して作って渡す（passthrough のシェーダーには配置を推論する反射情報が無いため、自動配置にしない） | `NotCreated(pipeline)` |
+| 6 | 作った物を捨てる（G8 は作った逆順に破棄）。投入・読み戻しはしない | なし |
+
+- G4 はシェーダーの作成と pipeline の作成を、それぞれ 3 種類のエラーの範囲（OutOfMemory・Validation・Internal）と未捕捉のエラーの旗で囲む。エラーの中身は読まない。
+- G8 は `Device::as_hal` で取り出した hal の device だけを使う。取り出せないときは `NotCreated(hal-unavailable)` を返す。
+- pipeline の作成と破棄の呼び出しは、関数ごとに `unsafe` を 1 つずつ持つ。
+
+### 項目の表
+
+pipeline の作成に成否のほかに、4 項目が渡せたかを結果に残す。2 つの腕で同じ値になる。
+
+| 項目 | 結果 | 根拠（`wgpu-hal-30.0.1` の `src/metal/device.rs`） |
+| ---- | ---- | ---- |
+| function-constants | not-passed | 18 個は記述子の欄へ渡すが、`create_compute_pipeline` の passthrough の分岐は欄を読まず `newFunctionWithName` で関数を作る |
+| threadgroup-memory | not-passed | pipeline の記述子にメモリ長の欄が無く、同じ分岐は `wg_memory_sizes` を空にする |
+| math-mode | not-passed | シェーダーの記述子に欄が無く、`create_shader_module` の `ShaderInput::Msl` は既定の `MTLCompileOptions` で compile する |
+| function-precision | not-passed | 同上 |
+
+wgpu 側の根拠は `wgpu-30.0.1` の `src/api/device.rs`（`create_shader_module_passthrough`・`as_hal`）、`src/api/common_pipeline.rs`（`PipelineCompilationOptions`）、`wgpu-core-30.0.1` の `src/device/resource.rs`（`create_compute_pipeline_inner`）。
+
+### 出力の行の形
+
+`PipelineReport` の `Display` は 1 行で、入口名・パス・テキストの断片を含まない。
+
+```text
+arm=g4 pipeline=created passed=none not-passed=function-constants,threadgroup-memory,math-mode,function-precision
+arm=g8 pipeline=not-created(pipeline) passed=none not-passed=function-constants,threadgroup-memory,math-mode,function-precision
+```
+
+### unsafe
+
+- `src/` で `unsafe` を持つのは `src/bridge.rs` だけ。`#[allow(unsafe_code)]` は `src/lib.rs` の `mod bridge;` と、既存の device の試験（`tests/gate_external.rs`・`tests/gate_prime.rs` のファイル先頭の `#![allow(unsafe_code)]`）に限る。
+- 個数は `tests/unsafe_count.rs` の表が持ち、ブロックごとに `// SAFETY:`、`unsafe fn` ごとに `/// # Safety` を書く。
+- 呼び出し側の条件は、渡す MSL が固定の sha256 で照らしたバイト列であることと、その入口が束縛を宣言どおりにだけ使う監査済みのカーネルであること。
+
+### 確かめ方
+
+```bash
+make baseline-verify
+cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count --test passthrough_request
+```
+
+device の要る確かめは含まない。
