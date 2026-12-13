@@ -87,6 +87,12 @@ fn lines(o: &Output) -> Vec<String> {
     err(o).lines().map(str::to_owned).collect()
 }
 
+/// 終了コード 1 を確かめてから標準エラーの行を返す。
+fn violation_lines(o: &Output) -> Vec<String> {
+    assert_eq!(o.status.code(), Some(1), "err={}", err(o));
+    lines(o)
+}
+
 #[test]
 fn success_outputs() {
     let o = check(EXAMPLE_R);
@@ -131,15 +137,24 @@ fn other_violations_are_exit_one() {
             max_end_bytes: 9,
         })
     });
-    assert_eq!(lines(&check(&p)), ["violation: outside-allocation m-01"]);
+    assert_eq!(
+        violation_lines(&check(&p)),
+        ["violation: outside-allocation m-01"]
+    );
 
     for (secs, name) in [(0, "t0.json"), (301, "t301.json")] {
         let p = t.edited(name, |r| r.entries[3].timeout_secs = secs);
-        assert_eq!(lines(&check(&p)), ["violation: timeout-out-of-guard m-04"]);
+        assert_eq!(
+            violation_lines(&check(&p)),
+            ["violation: timeout-out-of-guard m-04"]
+        );
     }
 
     let p = t.edited("fact.json", |r| r.notes[0].label = Label::Fact);
-    assert_eq!(lines(&check(&p)), ["violation: note-not-conjecture note-a"]);
+    assert_eq!(
+        violation_lines(&check(&p)),
+        ["violation: note-not-conjecture note-a"]
+    );
 
     let o = run(&[
         "check",
@@ -151,10 +166,13 @@ fn other_violations_are_exit_one() {
         "note-b",
     ]);
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(lines(&o), ["violation: note-missing note-b"]);
+    assert_eq!(violation_lines(&o), ["violation: note-missing note-b"]);
 
     let p = t.edited("missing.json", |r| r.entries.retain(|e| e.id != "m-05"));
-    assert_eq!(lines(&check(&p)), ["violation: missing-review m-05"]);
+    assert_eq!(
+        violation_lines(&check(&p)),
+        ["violation: missing-review m-05"]
+    );
 }
 
 #[test]
@@ -167,7 +185,7 @@ fn violations_are_listed_in_order() {
         r.notes[0].label = Label::Fact;
     });
     assert_eq!(
-        lines(&check(&p)),
+        violation_lines(&check(&p)),
         [
             "violation: missing-review m-06",
             "violation: prohibited-kind m-05 divergent-barrier",

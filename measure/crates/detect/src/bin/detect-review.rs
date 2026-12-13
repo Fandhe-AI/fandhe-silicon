@@ -133,6 +133,11 @@ fn parse(args: &[String]) -> Result<Cmd, (u8, String)> {
 /// 通常のファイルで上限以下のものだけを読む。引数の番号は 1 始まり。
 fn read_file(index: usize, path: &str) -> Result<Vec<u8>, (u8, String)> {
     let fail = || misuse(index, "cannot read file");
+    // FIFO などは open が書き手を待って止まるので、開く前にも種類を確かめる。
+    let before = std::fs::metadata(path).map_err(|_| fail())?;
+    if !before.is_file() {
+        return Err(fail());
+    }
     let file = std::fs::File::open(path).map_err(|_| fail())?;
     let meta = file.metadata().map_err(|_| fail())?;
     if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
