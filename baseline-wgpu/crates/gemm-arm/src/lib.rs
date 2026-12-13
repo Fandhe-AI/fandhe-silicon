@@ -12,6 +12,7 @@
 //! 受け取ったテキストの 1 行目の言語版と、入口の束縛の番号を読む関数（[`msl`]）も持つ。
 //! 受け取ったテキストを Metal で直接流す経路は `run_g3prime`（橋の module の `unsafe fn`）で、device の前の検査は [`prime`] の `check_g3prime_request`。
 //! 門の 1 セルを `run_g3prime` で流す device の試験は `tests/gate_prime.rs` にあり、`#[ignore]` 付き。
+//! 実行時に受けた MSL から pipeline の作成まで進める腕の、device の前の検査・結果の型・MSL の読み込みは [`passthrough`]（TASK-1012 のポインタ）。
 
 /// 下位の API の unsafe な口を呼ぶ橋。この crate で `unsafe` を持つのはこの module だけ。
 #[allow(unsafe_code)]
@@ -21,7 +22,9 @@ pub mod device;
 pub mod external;
 pub mod layout;
 pub mod msl;
+pub mod passthrough;
 pub mod prime;
+mod source_read;
 
 pub use bridge::{run_g2, run_g3prime};
 
