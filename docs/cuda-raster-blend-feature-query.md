@@ -37,7 +37,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | -------- |
 | `raster_blend_feature_tests::the_five_keys_have_one_provided_by_vulkan_row_each` | 5 つの鍵ごとに、表の行が 1 つで、（規則, `source`）が（`CudaRule::ProvidedByVulkan`, `CUDA Driver API reference`） |
 | `raster_blend_feature_tests::the_five_keys_are_provided_by_vulkan_for_every_snapshot` | 5 つの鍵 × compute capability 1.0・5.3・7.4・7.5・9.0・99.9 × 属性（不明・偽・真）で、`cuda_capability_of` が上の表の値 |
-| `raster_blend_feature_tests::the_five_rows_follow_the_existing_rows` | 表の長さが 16 で、12 行目以降の鍵が上の表の並び |
+| `raster_blend_feature_tests::the_five_rows_follow_the_existing_rows` | 表の長さが 17 で、13 行目以降（添字 12 以降）の鍵が上の表の並び |
 | `vulkan_only_feature_tests::the_display_timing_key_has_the_only_provided_by_vulkan_row` | `ProvidedByVulkan` の行が 6 つで、鍵が表示の時刻と上の 5 つ（表の並び）。名前は表示の時刻の試験のまま |
 | `vulkan_only_feature_tests::only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot` | 4 つの鍵の一覧で、`ProvidedBySameGpu` を返す鍵が表示の時刻と上の 5 つの 6 つだけ |
 

@@ -23562,7 +23562,7 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// `NoApi`・`ProvidedByVulkan` のほかの表の 7 行の鍵と規則。
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 8 行の鍵と規則。
     #[test]
     fn the_other_seven_rows_keep_their_keys_and_rules() {
         let rows: Vec<(FeatureId, CudaRule)> = CUDA_FEATURE_TABLE
@@ -23610,7 +23610,7 @@ mod vulkan_only_feature_tests {
         );
     }
 
-    /// `NoApi`・`ProvidedByVulkan` のほかの表の 7 行は、compute capability が 7.5 より低ければ、属性によらず
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 8 行は、compute capability が 7.5 より低ければ、属性によらず
     /// `Unsupported`・`NotSupported`・`RuntimeApi` を返す。
     #[test]
     fn the_other_rows_are_not_supported_below_7_5() {
