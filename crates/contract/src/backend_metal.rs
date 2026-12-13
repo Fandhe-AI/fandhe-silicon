@@ -22231,6 +22231,7 @@ mod imp {
         }
 
         /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、投入済みの列を全部待つ。
+        /// `download_async` で待っている読み戻しも、完了を待たずに `DeviceLost` で 1 回ずつ呼ぶ。
         /// `fault-injection` のビルドでは、待つ前に試験用の門を全部開ける。
         ///
         /// `fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する。
@@ -34189,6 +34190,131 @@ mod imp {
             assert_eq!(seen[0], CompletionState::Lost);
         }
 
+        type Reads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
+        const READ_LEN: usize = 16;
+
+        fn rw_usage() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// コピーの投入（確定を遅らせる）が使う先のバッファに `download_async` を登録し、書き込み元の内容と投入の印（`SubmitToken`）を返す。
+        ///
+        /// 戻った時点では callback は呼ばれていない。
+        fn register_waiting_read(
+            device: &MetalDevice,
+            on_result: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+        ) -> (Vec<u8>, SubmitToken) {
+            device.hold_commits();
+            let content: Vec<u8> = (1..=READ_LEN as u8).collect();
+            let src = device
+                .allocate(READ_LEN as u64, rw_usage())
+                .expect("allocate");
+            let dst = device
+                .allocate(READ_LEN as u64, rw_usage())
+                .expect("allocate");
+            device.upload(&src, 0, &content).expect("upload");
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, READ_LEN as u64)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            device.download_async(&dst, 0, READ_LEN as u64, on_result);
+            (content, token)
+        }
+
+        fn recording_read(device: &MetalDevice) -> (Reads, Vec<u8>, SubmitToken) {
+            let seen: Reads = Arc::default();
+            let sink = Arc::clone(&seen);
+            let (content, token) = register_waiting_read(
+                device,
+                Box::new(move |result| sink.lock().expect("lock").push(result)),
+            );
+            (seen, content, token)
+        }
+
+        /// 1 件目で panic する callback と、結果を記録する 2 件目を登録する。
+        fn panicking_then_recording_read(
+            device: &MetalDevice,
+        ) -> (Arc<Mutex<u32>>, Reads, Vec<u8>) {
+            let first: Arc<Mutex<u32>> = Arc::default();
+            let counter = Arc::clone(&first);
+            register_waiting_read(
+                device,
+                Box::new(move |_| {
+                    *counter.lock().expect("lock") += 1;
+                    panic!("read callback panics");
+                }),
+            );
+            let (second, content, _) = recording_read(device);
+            (first, second, content)
+        }
+
+        /// TASK-318 のポインタ。待っている読み戻しは、明示の破棄で完了を待たずに `DeviceLost` で 1 回だけ呼ばれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_the_device_gives_device_lost_to_a_waiting_read_once() {
+            let device = new_device();
+            let (seen, _, token) = recording_read(&device);
+            assert!(seen.lock().expect("lock").is_empty());
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(seen.lock().expect("lock").is_empty());
+            (Box::new(device) as Box<dyn Device>).destroy();
+            let seen = seen.lock().expect("lock");
+            assert_eq!(seen.len(), 1);
+            assert!(
+                matches!(seen[0], Err(ContractError::DeviceLost { .. })),
+                "{seen:?}"
+            );
+        }
+
+        /// TASK-318 のポインタ。待っている読み戻しは、`Drop` で投入の完了を待った後に 1 回だけ、書かれた内容で呼ばれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_the_device_delivers_a_waiting_read_once_after_completion() {
+            let device = new_device();
+            let (seen, content, _) = recording_read(&device);
+            assert!(seen.lock().expect("lock").is_empty());
+            drop(device);
+            let seen = seen.lock().expect("lock");
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0], Ok(content));
+        }
+
+        /// TASK-318 のポインタ。読み戻しの callback が panic しても、明示の破棄は残りを 1 回ずつ呼び、最初の panic を解放の後に伝える。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_panicking_read_callback_does_not_stop_the_others_on_destroy() {
+            let device = new_device();
+            let (first, second, _content) = panicking_then_recording_read(&device);
+            let boxed = Box::new(device) as Box<dyn Device>;
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || boxed.destroy()));
+            assert!(result.is_err());
+            assert_eq!(*first.lock().expect("lock"), 1);
+            let second = second.lock().expect("lock");
+            assert_eq!(second.len(), 1);
+            assert!(
+                matches!(second[0], Err(ContractError::DeviceLost { .. })),
+                "{second:?}"
+            );
+        }
+
+        /// TASK-318 のポインタ。`Drop` は読み戻しの callback の panic を伝えず、残りを 1 回ずつ呼ぶ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_panicking_read_callback_does_not_stop_the_others_on_drop() {
+            let device = new_device();
+            let (first, second, content) = panicking_then_recording_read(&device);
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(device)));
+            assert!(result.is_ok());
+            assert_eq!(*first.lock().expect("lock"), 1);
+            let second = second.lock().expect("lock");
+            assert_eq!(second.len(), 1);
+            assert_eq!(second[0], Ok(content));
+        }
+
         /// ロストの通知と明示の破棄（`fault-injection` のビルドだけ）。
         #[cfg(feature = "fault-injection")]
         mod lost_notify {
@@ -34235,6 +34361,27 @@ mod imp {
                 let seen = notified(&device);
                 drop(device);
                 assert!(seen.lock().unwrap().is_empty());
+            }
+
+            /// TASK-318 のポインタ。待っている読み戻しは、ロストの注入の呼び出しの中で `DeviceLost` で 1 回だけ呼ばれ、その後の破棄では呼ばれない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_loss_after_registration_gives_device_lost_once() {
+                let device = new_device();
+                let (seen, _, _) = recording_read(&device);
+                assert!(seen.lock().expect("lock").is_empty());
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown),
+                )
+                .expect("loss");
+                assert_eq!(seen.lock().expect("lock").len(), 1);
+                assert!(matches!(
+                    seen.lock().expect("lock")[0],
+                    Err(ContractError::DeviceLost { .. })
+                ));
+                (Box::new(device) as Box<dyn Device>).destroy();
+                assert_eq!(seen.lock().expect("lock").len(), 1);
             }
 
             /// 門で止めた未完了の投入に完了の callback とロストの通知先を登録したまま明示に破棄すると、
