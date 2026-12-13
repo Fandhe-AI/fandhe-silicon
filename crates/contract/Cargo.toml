@@ -248,6 +248,10 @@ name = "backend_metal_device_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_metal_download_async"
+required-features = ["backend-metal", "fault-injection"]
+
+[[test]]
 name = "backend_metal_error_values"
 required-features = ["backend-metal", "fault-injection", "test-support"]
 
