@@ -313,3 +313,38 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test 
 cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-manifest -- verify docs/detection-manifest.example.json docs/detection-freeze.example.json
 make measure-verify
 ```
+
+## 完了の条件の確かめ（6/6）
+
+本リポで観測できるコマンドの出力だけを記録する（`docs/spec/05-tasks.md` の TASK-1085）。コマンドは `measure/` の別 workspace をリポジトリのルートから流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 一覧の型と JSON の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest::` | 19 passed、0 failed、0 ignored。終了コード 0 |
+| 2 | 凍結の記録と SHA-256 の試験が通る | 同じ形に `--lib freeze::` | 16 passed、0 failed、0 ignored。終了コード 0 |
+| 3 | 凍結の後の改変の検出の試験が通る | 同じ形に `--lib manifest_diff::` | 10 passed、0 failed、0 ignored。終了コード 0 |
+| 4 | 件数と内訳・審査の記録・対象外の記録の検査の試験が通る | 同じ形に `--lib manifest_check::` | 13 passed、0 failed、0 ignored。終了コード 0 |
+| 5 | 連鎖の試験とコマンドの試験が通る | 同じ形に `--test manifest_chain`・`--test detect_manifest_cmd`。さらに `detect-manifest check docs/detection-manifest.example.json`（「記入例」の期待の引数つき）と `detect-manifest verify docs/detection-manifest.example.json docs/detection-freeze.example.json` | `manifest_chain` は 6 passed、`detect_manifest_cmd` は 11 passed（どちらも 0 failed、0 ignored）。`check` は標準出力 `ok entries=6`・終了コード 0。`verify` は標準出力 `ok`・終了コード 0 |
+| 6 | 記入例が通る | `cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-manifest -- verify docs/detection-manifest.example.json docs/detection-freeze.example.json` | 標準出力 `ok`、終了コード 0 |
+| 7 | 件数の期待を定数で持たない | `grep -rn 'ExpectedCount' measure/crates/detect/src` と `grep -rn 'const .*ExpectedCount' measure/crates/detect` | 前者は `src/manifest_check.rs`（型の定義・引数・試験の補助）と `src/bin/detect-manifest.rs`（use と引数の読み）に当たる。後者は 0 件 |
+| 8 | 外部依存 0・unsafe 0・path 依存 2 件 | `measure/crates/detect/Cargo.toml` の `[dependencies]`、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/6〜5/6 の各 commit の `<commit>^` との差 | `[dependencies]` は `fandhe-silicon-core`（`../../../crates/core`）と `measure-perf`（`../perf`）の path 依存 2 件だけ。`unsafe` は全ファイルで 0。`make deps-check` は終了コード 0。各 commit の `measure/Cargo.toml`・`measure/deps-approved.toml`・ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` の差は空。`measure/Cargo.lock` と `measure/crates/detect/Cargo.toml` に差があるのは 1/6 と 2/6 の commit だけ（3/6〜5/6 は空） |
+| 9 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブが呼ぶ）。main の push の CI の run `49075296345`（`gh run view`） | `make measure-verify` は終了コード 0。`measure-detect` は lib が 222 passed、`manifest_chain` が 6 passed、`detect_manifest_cmd` が 11 passed（いずれも 0 failed、0 ignored）。run `49075296345` は `conclusion` が `success`、`headSha` が `d7ca4e1fc752ed434bb1a97fd6351f3a7ae9b6fc`（5/6 の commit） |
+
+### 1/6〜5/6 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/6 | #22222 | `007b88f6` |
+| 2/6 | #22225 | `f6af6f0e` |
+| 3/6 | #22226 | `8163d629` |
+| 4/6 | #22228 | `3ca1f665` |
+| 5/6 | #22234 | `d7ca4e1f` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` か `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` か `measure/Cargo.lock` を変えたとき
+- 記入例（`docs/detection-manifest.example.json`・`docs/detection-freeze.example.json`）を変えたとき
+
+確かめた base は `d7ca4e1f`、`docs/spec` の gitlink は `65d7c1eb`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1085）。
