@@ -165,10 +165,9 @@ fn is_hex64(s: &str) -> bool {
 
 fn is_rel_path(s: &str) -> bool {
     (1..=200).contains(&s.len())
-        && !s.starts_with('/')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
-        && !s.split('/').any(|c| c == "..")
+        && !s.split('/').any(|c| matches!(c, "" | "." | ".."))
 }
 
 fn has_duplicate(items: &[String]) -> bool {
@@ -725,6 +724,12 @@ mod tests {
             "..",
             "../a",
             "a/..",
+            ".",
+            "./a",
+            "a/./b",
+            "a//b",
+            "a/",
+            "forbidden/",
             long.as_str(),
             "a b",
             "a\\b",
@@ -740,15 +745,6 @@ mod tests {
                 "{bad}"
             );
         }
-    }
-
-    #[test]
-    fn trailing_slash_prefix_is_accepted_and_matches_nothing_below() {
-        // MAINT-3
-        let u = rules(&["forbidden/"], &[], &[]);
-        assert!(u.validate().is_ok());
-        let r = record(Role::Maker, vec![file("forbidden/x.txt", '0')]);
-        assert_eq!(check_view(&r, &u), Ok(vec![]));
     }
 
     #[test]

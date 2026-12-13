@@ -138,7 +138,7 @@ make measure-verify
 | `role` | `maker` か `reviewer` |
 | `files` | 配列（空でもよい）。要素は `path` と `sha256` のオブジェクト |
 
-`files` の要素の `path` は `[A-Za-z0-9._/-]` の 1〜200 字で、先頭が `/` でなく、`..` の要素を含まない。`sha256` は小文字 16 進 64 字。`path` の重複は誤り。
+`files` の要素の `path` は `[A-Za-z0-9._/-]` の 1〜200 字で、先頭が `/` でなく、`.`・`..`・空の要素（`a//b`・末尾の `/`）を含まない。`sha256` は小文字 16 進 64 字。`path` の重複は誤り。
 
 ### 規則の JSON のキー
 
@@ -166,7 +166,7 @@ make measure-verify
 | `maker` | `forbidden_prefixes`・`forbidden_sha256`（`allowed_sha256` は見ない） | 2 つの配列がどちらも空 |
 | `reviewer` | `allowed_sha256`（禁止の 2 配列は見ない） | `allowed_sha256` が空 |
 
-接頭辞は、`path` が接頭辞と等しいか、接頭辞 + `/` で始まるときに当たる（`forbidden-x/…` は `forbidden` に当たらない。末尾が `/` の接頭辞は受理されるが、その下の `path` には当たらない）。複数の接頭辞に当たっても 1 件。
+接頭辞は、`path` が接頭辞と等しいか、接頭辞 + `/` で始まるときに当たる（`forbidden-x/…` は `forbidden` に当たらない。`.`・空の要素・末尾の `/` を含む `path` と接頭辞は形の検査で拒否する）。複数の接頭辞に当たっても 1 件。
 
 ### 違反
 
