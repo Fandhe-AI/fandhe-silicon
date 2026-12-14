@@ -12049,6 +12049,22 @@ mod readback_wait_device_tests {
     /// `download_async` の callback が受けた結果を溜める入れ物。
     type Received = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
 
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    /// バッファの handle の写しを返す。
+    fn handle_copy(h: &BufferHandle) -> BufferHandle {
+        BufferHandle::__backend_new(
+            h.__backend_generation(),
+            h.__backend_id(),
+            h.__backend_device_id(),
+            h.size(),
+            h.usage(),
+        )
+    }
+
     /// 各スレッドが `inp[threadIdx.x]` を `out[threadIdx.x]` に写す。
     const COPY: &str = "extern \"C\" __global__ void copy_words(unsigned int* out, const unsigned int* inp) { out[threadIdx.x] = inp[threadIdx.x]; }";
 
@@ -12286,7 +12302,7 @@ mod readback_wait_device_tests {
             // 読み戻しより先に登録した完了の callback が、配達の前に同じバッファを `free` する。
             let seen = Arc::new(Mutex::new(None));
             let (inner, seen_in, sink_in) = (Arc::clone(&d), Arc::clone(&seen), Arc::clone(&got));
-            let target = x.clone();
+            let target = handle_copy(&x);
             d.on_complete(
                 copy_of(&token),
                 Box::new(move |_| {
