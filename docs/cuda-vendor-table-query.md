@@ -40,11 +40,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `FEATURE_IMMEDIATES` | [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html) | 12.6 | 14.5.10.3 Function Parameters | カーネルの仮引数は定数メモリで device に渡る。大きさの上限は Volta 以降と、それより前の世代で違う |
 | `FEATURE_MEMORY_DECORATION_VOLATILE` | [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) | 9.5 | 8 Memory Consistency Model | volatile の操作は、整合性の要件を破るコンパイラの最適化を抑える |
 
-この機能の操作は `dispatch_ex` の定数（`ConstantBinding`）で、カーネルの引数として渡る（[cuda-dispatch-record](cuda-dispatch-record.md)）。
-大きさの上限はこの行が持たず、`max_immediate_size` が compute capability と driver の版から決めて `dispatch_ex` が照らす（[cuda-dispatch-extents](cuda-dispatch-extents.md)）。
-`dispatch_ex` は、定数を受けるかどうかをこの行の値で決めない。dispatch の投入の門（`DISPATCH_EXECUTION_ENABLED`）も能力の値を変えず、値は門によらず同じ。
+`FEATURE_IMMEDIATES` の操作は `dispatch_ex` の定数（`ConstantBinding`）で、カーネルの引数として渡る（[cuda-dispatch-record](cuda-dispatch-record.md)）。
+大きさの上限は `FEATURE_IMMEDIATES` の行が持たず、`max_immediate_size` が compute capability と driver の版から決めて `dispatch_ex` が照らす（[cuda-dispatch-extents](cuda-dispatch-extents.md)）。
+`dispatch_ex` は、定数を受けるかどうかを`FEATURE_IMMEDIATES` の行の値で決めない。dispatch の投入の門（`DISPATCH_EXECUTION_ENABLED`）も能力の値を変えず、値は門によらず同じ。
 
-この行の値を読む口は、`query`・`query_ex` のほかに、利用者が宣言した能力の要求の照らし（[cuda-capability-insufficient](cuda-capability-insufficient.md)）がある。
+`FEATURE_IMMEDIATES` の行の値を読む口は、`query`・`query_ex` のほかに、利用者が宣言した能力の要求の照らし（[cuda-capability-insufficient](cuda-capability-insufficient.md)）がある。
 7.5 以上の device では、`FEATURE_IMMEDIATES` の `S1` の要求は満たされ、`S2` 以上の要求は実際の段階 `S1` の `CapabilityInsufficient` になる。
 
 返す値:
