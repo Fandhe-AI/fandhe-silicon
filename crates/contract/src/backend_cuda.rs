@@ -4322,11 +4322,9 @@ struct CudaDevice {
 }
 
 impl Drop for CudaDevice {
-    /// stream を同期してから、登録済みの完了の callback を呼び、再利用の一覧・確保済みのバッファ・
-    /// パイプライン・投入の表・問合せの組の表（枠が持つ event）を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
-    /// 登録した読み戻しは、同期を確かめたときは駆動の点と同じ判定で配る（完了は device の stream で読んで成功、待つ投入の失敗は
-    /// `BackendFailure`、残りは `DeviceLost`）。確かめられないときと積んだ転送は `DeviceLost`。
-    /// ロストの通知は呼ばない。`Drop` から panic は外へ出さない。
+    /// stream を同期し、完了の callback と登録済みの読み戻しを配ってから資源を解放する。
+    /// 同期を確かめられないときは、読み戻しと callback は `DeviceLost`、資源・stream・基準の event は解放しない。
+    /// ロストの通知は呼ばず、`Drop` から panic は外へ出さない。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn drop(&mut self) {
         #[cfg(feature = "fault-injection")]
@@ -28125,6 +28123,49 @@ mod readback_wait_tests {
         }
         assert!(t.take_all_readbacks().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // MEM-6
+    /// 破棄で、同期を確かめたら完了は `Ready`・失敗は `Failed`・世代が進んだものは `Lost`、
+    /// 判定が付かず残ったものは `Lost`。表は空になる。
+    #[test]
+    fn teardown_judges_each_wait_after_a_confirmed_sync() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Completed));
+        let _ = t.issue(|| Ok(GroupState::Failed));
+        let _ = t.issue(|| Ok(GroupState::Pending));
+        t.register_readback(wait_of(1, 1, 2, 1, &calls));
+        t.register_readback(wait_of(2, 1, 2, 2, &calls));
+        t.register_readback(wait_of(3, 1, 1, 1, &calls));
+        t.register_readback(wait_of(4, 1, 2, 3, &calls));
+        let judged = teardown_readbacks(&mut t, true, 2, |g| *g);
+        let got: Vec<(u64, ReadbackJudgement)> =
+            judged.iter().map(|(w, j)| (w.buffer_id, *j)).collect();
+        assert_eq!(
+            got,
+            [
+                (1, ReadbackJudgement::Ready),
+                (2, ReadbackJudgement::Failed),
+                (3, ReadbackJudgement::Lost),
+                (4, ReadbackJudgement::Lost),
+            ]
+        );
+        assert!(t.readbacks.is_empty());
+    }
+
+    // MEM-6
+    /// 同期を確かめられなければ、完了していた投入を待つものも `Lost`。
+    #[test]
+    fn teardown_delivers_lost_without_a_confirmed_sync() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Completed));
+        t.register_readback(wait_of(1, 1, 1, 1, &calls));
+        let judged = teardown_readbacks(&mut t, false, 1, |g| *g);
+        assert_eq!(judged.len(), 1);
+        assert_eq!(judged[0].1, ReadbackJudgement::Lost);
+        assert!(t.readbacks.is_empty());
     }
 }
 
