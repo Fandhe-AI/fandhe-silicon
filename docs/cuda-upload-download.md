@@ -176,7 +176,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 | `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれないこと。`download_blocking` は門を開けるまで戻らず、`download_async` は登録して戻り、`wait_blocking` の中で 1 回だけ同じ値を受け取ること。配達の後に印が 0 になること。`#[ignore]` |
 | `other_operations_do_not_wait_for_a_download_blocking_in_progress` | `download_blocking` が書き手の投入の完了を待つ間も、`poll`・ほかのバッファの `free`・記録先の作成と記録・ほかのバッファの `download_async` が読み戻しの終わりを待たずに戻ること。`#[ignore]` |
 
-device の要る 2 本は `test`・`native-blocking-wait`・`fault-injection` の module `readback_wait_device_tests` にある。
+device の要る 3 本は `test`・`native-blocking-wait`・`fault-injection` の module `readback_wait_device_tests` にある。
 
 確かめ方。
 

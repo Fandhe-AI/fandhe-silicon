@@ -6793,21 +6793,38 @@ impl CudaDevice {
         self.check_not_lost()?;
         let (started, mark, target) = {
             let (buffers, subs) = self.lock_observed();
+            // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
+            self.check_not_lost()?;
             let started = self.begin_read(op, &buffers, src, offset, len)?;
             let mark = ReadbackMark::new(&self.readback, src.__backend_id());
             let target = async_wait_target(len, subs.newest_pending(), |sequence| {
                 subs.state_of(sequence, |e| self.classify_event(e))
             });
+            // 待つ投入の判定の中でロストへ移った場合も、領域の写しを印より先に落としてロストの値を返す。
+            if let Err(lost) = self.check_not_lost() {
+                let ReadStart { slice, .. } = started;
+                drop(slice);
+                drop(mark);
+                return Err(lost);
+            }
             (started, mark, target)
         };
         if let Some(sequence) = target {
             let begun = std::time::Instant::now();
-            wait_until_limit(
+            let waited = wait_until_limit(
                 std::time::Duration::MAX,
                 || self.observed_state_of(sequence),
                 || begun.elapsed(),
                 std::thread::sleep,
-            )?;
+            )
+            .and_then(|_| self.check_not_lost());
+            if let Err(e) = waited {
+                // 領域の写しを印より先に落とす。
+                let ReadStart { slice, .. } = started;
+                drop(slice);
+                drop(mark);
+                return Err(e);
+            }
         }
         self.finish_read(started, mark)
     }
