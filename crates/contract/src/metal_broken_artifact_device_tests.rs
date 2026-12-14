@@ -2089,6 +2089,8 @@ mod device {
             assert_eq!(rows.len(), 14);
         }
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 28);
+        // 観察の試験なので、`Reading` の値（Metal の応答）は照らさない。基準の子が成り立たない回も
+        // 失敗にせず、`indeterminate:valid-control-failed` の行で示す。照らすのは行の形・件数・後片付け。
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_archive_rows(rows) {
                 println!(
@@ -2178,6 +2180,8 @@ mod device {
             assert_eq!(rows.len(), 6);
         }
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 12);
+        // 観察の試験なので、`Reading` の値（Metal の応答）は照らさない。基準の子が成り立たない回も
+        // 失敗にせず、`indeterminate:valid-control-failed` の行で示す。照らすのは行の形・件数・後片付け。
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_metallib_rows(rows) {
                 println!(
