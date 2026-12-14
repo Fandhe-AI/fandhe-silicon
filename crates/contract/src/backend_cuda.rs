@@ -73,6 +73,9 @@
 //!
 //! `download_async` は待たずに戻る。最後に使った投入が未完了なら登録し、`submit`・`submit_many`・`poll`・`on_complete`・
 //! `allocate`・`wait_blocking` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
+//! 待つ投入が無ければ別の stream に転送を積んで戻り、完了は同じ駆動の点が問い合わせて配達する。範囲が空ならその場で空の成功を
+//! 1 回配達する。`wait_blocking` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
+//! ロストと破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
 //! `download_blocking` は検査と印を表の錠の中で済ませ、錠を放してから転送と同期を行う。読み戻しが領域を持つ間の `free` は保留に回る。
 //!
 //! `fault-injection` のビルドでは `arm_gate` が門を仕込み、次に成功する投入の event の前に stream へ門を待つ host の関数を積む。
@@ -6150,7 +6153,12 @@ impl CudaDevice {
                 self.driver_result("new_stream", self.stream.context().new_stream(), |e| {
                     backend_failure("new_stream", e)
                 })?;
-            // SAFETY: 確保した領域は未初期化。`memcpy_dtoh` が長さ全部を書き、読むのは転送の完了を確かめた後だけ。
+            // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
+            // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、これは領域の印の同期の後に
+            // `[0, end - start)` を返し、呼ぶのは `classify_event` が転送の後に記録した完了の印の完了を返した後に限る。
+            // `memcpy_dtoh` は長さ `end - start` の全部を書く。`memcpy_dtoh` か印の記録が失敗したら領域は読まずに失敗を返し、
+            // 失敗・破棄・panic で `PinnedHostSlice` が落ちるときは、その `Drop` が領域の印を同期してからホストの領域を解放する
+            // ので、積んだ転送の終わりより先に解放しない。
             let pinned = unsafe {
                 self.stream
                     .context()
@@ -6233,43 +6241,57 @@ impl CudaDevice {
         let mut kept = Vec::new();
         for mut item in items {
             let current = self.current_generation();
-            let decided = if current > item.judged {
-                Some(Err(ContractError::DeviceLost {
-                    generation: current,
-                }))
-            } else {
-                // 完了を待つ同期の失敗・panic は、この読み戻しの失敗として配達する。
-                let sync_failure = if block {
-                    match catch_unwind(AssertUnwindSafe(|| item.event.synchronize())) {
-                        Ok(result) => self
-                            .driver_result("synchronize", result, |e| {
-                                backend_failure("synchronize", e)
-                            })
-                            .err(),
-                        Err(_) => Some(ContractError::BackendFailure {
-                            op: "download_async",
-                            backend: BACKEND,
-                            detail: "the read-back synchronize panicked".into(),
-                        }),
-                    }
+            // 値を決める途中の panic は、この読み戻しの失敗として配達する（残りの読み戻しと印を落とさない）。
+            let decide = |item: &mut InFlightRead| {
+                if current > item.judged {
+                    Some(Err(ContractError::DeviceLost {
+                        generation: current,
+                    }))
                 } else {
-                    None
-                };
-                if let Some(e) = sync_failure {
-                    Some(Err(e))
-                } else {
-                    match self.classify_event(&item.event) {
-                        GroupState::Pending => None,
-                        GroupState::Completed => {
-                            let out = std::mem::take(&mut item.out);
-                            Some(self.collect_transfer(&mut item.pinned, out))
+                    // 完了を待つ同期の失敗・panic は、この読み戻しの失敗として配達する。
+                    let sync_failure = if block {
+                        match catch_unwind(AssertUnwindSafe(|| item.event.synchronize())) {
+                            Ok(result) => self
+                                .driver_result("synchronize", result, |e| {
+                                    backend_failure("synchronize", e)
+                                })
+                                .err(),
+                            Err(_) => Some(ContractError::BackendFailure {
+                                op: "download_async",
+                                backend: BACKEND,
+                                detail: "the read-back synchronize panicked".into(),
+                            }),
                         }
-                        GroupState::Failed => Some(Err(ContractError::BackendFailure {
-                            op: "download_async",
-                            backend: BACKEND,
-                            detail: "the read-back transfer failed".into(),
-                        })),
+                    } else {
+                        None
+                    };
+                    if let Some(e) = sync_failure {
+                        Some(Err(e))
+                    } else {
+                        match self.classify_event(&item.event) {
+                            GroupState::Pending => None,
+                            GroupState::Completed => {
+                                let out = std::mem::take(&mut item.out);
+                                Some(self.collect_transfer(&mut item.pinned, out))
+                            }
+                            GroupState::Failed => Some(Err(ContractError::BackendFailure {
+                                op: "download_async",
+                                backend: BACKEND,
+                                detail: "the read-back transfer failed".into(),
+                            })),
+                        }
                     }
+                }
+            };
+            let decided = match catch_unwind(AssertUnwindSafe(|| decide(&mut item))) {
+                Ok(decided) => decided,
+                Err(payload) => {
+                    discard_panic(payload);
+                    Some(Err(ContractError::BackendFailure {
+                        op: "download_async",
+                        backend: BACKEND,
+                        detail: "deciding the read-back result panicked".into(),
+                    }))
                 }
             };
             match decided {
@@ -6315,12 +6337,16 @@ impl CudaDevice {
     /// 検査を終えた読み戻しの転送を別の stream に積んで戻る。待たない。
     ///
     /// - 積めたら `None`（callback は駆動の点が完了を問い合わせて配る。印は配達まで残す）。
-    /// - 領域が無い・積めなかったら、その値を返す（印は外す）。
+    /// - 領域が無い（範囲が空）・積めなかったら、その値を返す（印は外す）。callback は `callback` に残し、呼ぶ側が 1 回だけ呼ぶ。
+    ///
+    /// `judged` は `begin_async_read` がロストの照らしの前に読んだ世代。ここで読み直さないので、照らしの後に
+    /// ロストへ移っていれば、積んだ転送は `judged` より新しい世代で古いものとして回収される。
     fn start_immediate_read(
         &self,
         started: ReadStart,
         mark: ReadbackMark<'_>,
         callback: &mut Option<ReadbackCallback>,
+        judged: u64,
     ) -> Option<Result<Vec<u8>, ContractError>> {
         let ReadStart {
             start,
@@ -6328,12 +6354,13 @@ impl CudaDevice {
             out,
             slice,
         } = started;
-        let (Some(slice), Some(cb)) = (slice, callback.take()) else {
+        // 空の範囲は転送を積まない。callback は取り出さずに残し、空の成功を呼ぶ側が配る。
+        let has_callback = callback.is_some();
+        let Some((slice, cb)) = claim_transfer(slice, callback) else {
             drop(mark);
-            return Some(Ok(out));
+            return has_callback.then_some(Ok(out));
         };
         let buffer_id = mark.id;
-        let judged = self.current_generation();
         match self.start_transfer(slice, start, end, out, cb, buffer_id, judged) {
             Ok(()) => {
                 std::mem::forget(mark);
@@ -6436,10 +6463,23 @@ impl CudaDevice {
             (_, taken) => {
                 *callback = taken;
                 let mark = ReadbackMark::new(&self.readback, id);
-                Ok(AsyncStart::Now { started, mark })
+                Ok(AsyncStart::Now {
+                    started,
+                    mark,
+                    generation,
+                })
             }
         }
     }
+}
+
+/// 転送を積む前に、領域と callback を一緒に取り出す。領域が無い（範囲が空）ときは callback に触れない。
+///
+/// 空の範囲の読み戻しは、callback を残したまま空の成功を 1 回だけ配達する。
+fn claim_transfer<S, C>(slice: Option<S>, callback: &mut Option<C>) -> Option<(S, C)> {
+    let slice = slice?;
+    let cb = callback.take()?;
+    Some((slice, cb))
 }
 
 /// `begin_async_read` の結果。
@@ -6450,6 +6490,8 @@ enum AsyncStart<'a> {
     Now {
         started: ReadStart,
         mark: ReadbackMark<'a>,
+        /// ロストの照らしの前に読んだ世代。転送を積むときの `judged` に使う。
+        generation: u64,
     },
 }
 
@@ -6946,9 +6988,11 @@ impl MemoryOps for CudaDevice {
         let mut callback = Some(callback);
         let result = match self.begin_async_read(src, src_offset, byte_len, &mut callback) {
             Ok(AsyncStart::Registered) => None,
-            Ok(AsyncStart::Now { started, mark }) => {
-                self.start_immediate_read(started, mark, &mut callback)
-            }
+            Ok(AsyncStart::Now {
+                started,
+                mark,
+                generation,
+            }) => self.start_immediate_read(started, mark, &mut callback, generation),
             Err(e) => Some(Err(e)),
         };
         // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
@@ -8918,6 +8962,24 @@ mod tests {
         assert!(remove_issued(&mut map, 1, 1, |e| e.0).is_none());
         assert_eq!(map.len(), 1);
         assert!(map.contains_key(&2));
+    }
+
+    /// 領域が無い（空の範囲）とき、`claim_transfer` は callback を取り出さずに残す。
+    #[test]
+    fn claim_transfer_keeps_the_callback_when_there_is_no_slice() {
+        let mut callback = Some("cb");
+        assert!(claim_transfer(None::<u8>, &mut callback).is_none());
+        assert_eq!(callback, Some("cb"));
+    }
+
+    /// 領域と callback がそろえば、両方を取り出して callback を空にする。
+    #[test]
+    fn claim_transfer_takes_both_when_present() {
+        let mut callback = Some("cb");
+        assert_eq!(claim_transfer(Some(7u8), &mut callback), Some((7, "cb")));
+        assert!(callback.is_none());
+        let mut none: Option<&str> = None;
+        assert!(claim_transfer(Some(7u8), &mut none).is_none());
     }
 
     /// 空の表と偽の識別子は何も外さず、別の項目を巻き込まない。
@@ -11528,6 +11590,30 @@ mod transfer_device_tests {
             }),
         );
         assert_eq!(*seen.lock().unwrap(), vec![true]);
+        d.free(h);
+    }
+
+    /// 待つ投入が無く範囲が空の download_async は、callback を 1 回だけ空の成功で呼び、印を残さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn download_async_with_an_empty_range_calls_back_once_with_empty_bytes() {
+        let d = device();
+        let h = d
+            .allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+            .expect("allocate");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        d.download_async(&h, 0, 0, Box::new(move |r| sink.lock().unwrap().push(r)));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(matches!(&seen[0], Ok(bytes) if bytes.is_empty()));
+        assert!(
+            d.readback
+                .lock()
+                .unwrap()
+                .first_marked(&[h.__backend_id()])
+                .is_none()
+        );
         d.free(h);
     }
 }

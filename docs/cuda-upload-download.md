@@ -152,7 +152,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 
 ## 読み戻しの待ちの間の拒否（5/6）
 
-`CudaDevice::read`（`download_blocking`・`download_async` の共通の本体）は、バッファの表の錠を持ったまま `memcpy_dtoh` と `synchronize` まで終える。その読み戻しの間（表の錠を取り範囲の照らしが通った後から、関数を出るまで）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
+`CudaDevice::read`（`download_blocking` の本体。`download_async` は `begin_async_read` で同じ検査と印を行い、転送は積んで戻る）は、検査と印を表の錠の中で済ませ、錠を放してから `memcpy_dtoh` と `synchronize` まで終える。その読み戻しの間（範囲の照らしが通った後から、`download_blocking` は関数を出るまで、`download_async` は callback を配達するまで）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
 
 | 操作 | 読み戻しの待ちの間 |
 | ---- | ------------------ |
