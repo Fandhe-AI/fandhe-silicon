@@ -28646,6 +28646,184 @@ mod imp {
                 assert_eq!(device.test_pending_release_count(), 0);
             }
 
+            /// 終わった投入を待つ読み戻しが、`drive`（駆動の点）の中で 1 回だけ配達されることを確かめる。
+            fn assert_read_delivered_once_by(
+                device: &MetalDevice,
+                held: &HeldCommits<'_>,
+                drive: impl FnOnce(&MetalDevice, SubmitToken),
+            ) {
+                let p = pipeline(device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(device, &[31, 32, 33, 34]);
+                let dst = zeroed(device, 4);
+                let token = device
+                    .submit(dispatch_copy(device, &p, &src, &dst), &[])
+                    .expect("submit");
+                let seen = watch_download(device, &dst);
+                assert!(seen.lock().expect("lock").is_empty());
+                held.release_and_wait_all();
+                assert!(seen.lock().expect("lock").is_empty(), "delivered undriven");
+                drive(device, token);
+                assert_eq!(
+                    *seen.lock().expect("lock"),
+                    [Ok(to_bytes(&[31, 32, 33, 34]))]
+                );
+                device.poll(token);
+                device.poll(token);
+                assert_eq!(seen.lock().expect("lock").len(), 1);
+            }
+
+            /// TASK-318 のポインタ。待つ投入が失敗で終わると、callback は `BackendFailure`（`download_async`）を 1 回だけ受け、device はロストへ移らない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_failed_submission_gives_backend_failure_to_a_waiting_read_once() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let before = device.current_generation();
+                device
+                    .lock_submissions()
+                    .arm_failure("injected download_async failure".into());
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[1, 2, 3, 4]);
+                let dst = zeroed(&device, 4);
+                let token = device
+                    .submit(dispatch_copy(&device, &p, &src, &dst), &[])
+                    .expect("submit");
+                let seen = watch_download(&device, &dst);
+                assert!(seen.lock().expect("lock").is_empty());
+                held.release();
+                let started = std::time::Instant::now();
+                let state = loop {
+                    match device.poll_ex(token) {
+                        CompletionStateEx::Pending => {}
+                        state => break state,
+                    }
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(10),
+                        "submission did not finish"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                };
+                assert_eq!(state, CompletionStateEx::RuntimeError);
+                {
+                    let calls = seen.lock().expect("lock");
+                    assert_eq!(calls.len(), 1);
+                    match &calls[0] {
+                        Err(ContractError::BackendFailure {
+                            op,
+                            backend,
+                            detail,
+                        }) => {
+                            assert_eq!(*op, "download_async");
+                            assert_eq!(*backend, BackendKind::Metal);
+                            assert_eq!(detail, "injected download_async failure");
+                        }
+                        other => panic!("unexpected: {other:?}"),
+                    }
+                }
+                assert!(device.check_not_lost().is_ok());
+                assert_eq!(device.current_generation(), before);
+                let src2 = buffer_of(&device, &[9, 9, 9, 9]);
+                let dst2 = zeroed(&device, 4);
+                submit_and_wait(&device, dispatch_copy(&device, &p, &src2, &dst2));
+                for _ in 0..3 {
+                    device.poll_ex(token);
+                }
+                assert_eq!(seen.lock().expect("lock").len(), 1);
+            }
+
+            /// TASK-318 のポインタ。`wait_blocking` が `Timeout` を返しても callback は呼ばれず、投入が終わった後の駆動で 1 回だけ値を受ける。
+            #[cfg(feature = "native-blocking-wait")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_waiting_read_is_not_delivered_on_a_wait_timeout() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[41, 42, 43, 44]);
+                let dst = zeroed(&device, 4);
+                let token = device
+                    .submit(dispatch_copy(&device, &p, &src, &dst), &[])
+                    .expect("submit");
+                let seen = watch_download(&device, &dst);
+                let r = device.wait_blocking(token, Some(std::time::Duration::from_millis(20)));
+                assert!(matches!(r, Err(ContractError::Timeout)), "{r:?}");
+                assert!(seen.lock().expect("lock").is_empty());
+                for _ in 0..3 {
+                    assert_eq!(device.poll(token), CompletionState::Pending);
+                }
+                assert!(seen.lock().expect("lock").is_empty());
+                held.release();
+                wait_done(&device, token);
+                assert_eq!(
+                    *seen.lock().expect("lock"),
+                    [Ok(to_bytes(&[41, 42, 43, 44]))]
+                );
+                device.poll(token);
+                assert_eq!(seen.lock().expect("lock").len(), 1);
+            }
+
+            /// TASK-318 のポインタ。終わった投入を待つ読み戻しは、`submit` の中で 1 回だけ配達される。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_waiting_read_is_delivered_once_inside_submit() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                assert_read_delivered_once_by(&device, &held, |d, _| {
+                    submit_empty(d);
+                });
+            }
+
+            /// TASK-318 のポインタ。終わった投入を待つ読み戻しは、`poll_ex` の中で 1 回だけ配達される。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_waiting_read_is_delivered_once_inside_poll_ex() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                assert_read_delivered_once_by(&device, &held, |d, token| {
+                    d.poll_ex(token);
+                });
+            }
+
+            /// TASK-318 のポインタ。終わった投入を待つ読み戻しは、`allocate` の中で 1 回だけ配達される。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_waiting_read_is_delivered_once_inside_allocate() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                assert_read_delivered_once_by(&device, &held, |d, _| {
+                    let extra = d.allocate(16, BufferUsage::empty()).expect("allocate");
+                    d.free(extra);
+                });
+            }
+
+            /// TASK-318 のポインタ。`download_async` の登録は、ほかの待っている読み戻しを配達しない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn registering_a_read_does_not_deliver_other_waiting_reads() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[51, 52, 53, 54]);
+                let dst = zeroed(&device, 4);
+                // `allocate` は読み戻しの配達の駆動点なので、完了の後には呼ばない。
+                let idle = buffer_of(&device, &[7, 7, 7, 7]);
+                let token = device
+                    .submit(dispatch_copy(&device, &p, &src, &dst), &[])
+                    .expect("submit");
+                let first = watch_download(&device, &dst);
+                assert!(first.lock().expect("lock").is_empty());
+                held.release_and_wait_all();
+                let other = watch_download(&device, &idle);
+                assert_eq!(*other.lock().expect("lock"), [Ok(to_bytes(&[7, 7, 7, 7]))]);
+                assert!(first.lock().expect("lock").is_empty());
+                device.poll(token);
+                assert_eq!(
+                    *first.lock().expect("lock"),
+                    [Ok(to_bytes(&[51, 52, 53, 54]))]
+                );
+                assert_eq!(other.lock().expect("lock").len(), 1);
+            }
+
             /// 使用中のバッファの `download_blocking` は拒まれ、完了の後は通る。
             #[cfg(feature = "native-blocking-wait")]
             #[test]
