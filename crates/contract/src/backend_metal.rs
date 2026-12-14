@@ -28805,13 +28805,14 @@ mod imp {
                 let p = pipeline(&device, "copy_u32", vec![0, 1]);
                 let src = buffer_of(&device, &[51, 52, 53, 54]);
                 let dst = zeroed(&device, 4);
+                // `allocate` は読み戻しの配達の駆動点なので、完了の後には呼ばない。
+                let idle = buffer_of(&device, &[7, 7, 7, 7]);
                 let token = device
                     .submit(dispatch_copy(&device, &p, &src, &dst), &[])
                     .expect("submit");
                 let first = watch_download(&device, &dst);
                 assert!(first.lock().expect("lock").is_empty());
                 held.release_and_wait_all();
-                let idle = buffer_of(&device, &[7, 7, 7, 7]);
                 let other = watch_download(&device, &idle);
                 assert_eq!(*other.lock().expect("lock"), [Ok(to_bytes(&[7, 7, 7, 7]))]);
                 assert!(first.lock().expect("lock").is_empty());
