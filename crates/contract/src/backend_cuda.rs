@@ -2225,11 +2225,12 @@ impl<T> Drop for SettledOnDrop<T> {
 }
 
 /// device を持たない最後の守りが使う、固定した host の領域の転送の終わりの確かめ。前の失敗の記録を取り出してから
-/// 領域の印を同期し、`Ok` なら `true`。device を持つ経路は `CudaDevice::pinned_confirmed` を使う。
+/// 領域の印を同期し、`Ok` なら `true`。未初期化のままかもしれないので、中身への参照を作らない `as_ptr` で同期だけを行う。
+/// device を持つ経路は `CudaDevice::pinned_confirmed` を使う。
 fn pinned_settled(pinned: &PinnedHostSlice<u8>) -> bool {
     confirmed_after_record(
         || pinned.context().check_err(),
-        || pinned.as_slice().map(|_| ()),
+        || pinned.as_ptr().map(|_| ()),
     )
 }
 
@@ -6250,14 +6251,15 @@ impl CudaDevice {
     }
 
     /// 固定した host の領域の転送の終わりを確かめる。`confirm_transfer` と同じ扱いで、取り出した前の失敗の記録と
-    /// 同期の失敗が sticky error なら device をロストへ移す。確かめられたら `true`。
+    /// 同期の失敗が sticky error なら device をロストへ移す。確かめられたら `true`。未初期化のままかもしれないので、中身への
+    /// 参照を作らない `as_ptr` で同期だけを行う。
     ///
     /// ロストの通知は呼ばない。呼ぶ操作が戻る時（`lost_delivery`・`deliver_lost`）に配られる。
     fn pinned_confirmed(&self, pinned: &PinnedHostSlice<u8>) -> bool {
         confirmed_after_record(
             || self.take_record("transfer_synchronize"),
             || {
-                pinned.as_slice().map(|_| ()).inspect_err(|e| {
+                pinned.as_ptr().map(|_| ()).inspect_err(|e| {
                     let _ = self.enter_lost_if_sticky("transfer_synchronize", e.0);
                 })
             },
@@ -6302,6 +6304,7 @@ impl CudaDevice {
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
             // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、これは領域の印の同期の後に
             // `[0, end - start)` を返し、呼ぶのは `classify_event` が転送の後に記録した完了の印の完了を返した後に限る。
+            // 終わりの確かめ（`pinned_confirmed`・`pinned_settled`）は `as_ptr` で印の同期だけを行い、中身への参照を作らない。
             // `memcpy_dtoh` は長さ `end - start` の全部を書く。`memcpy_dtoh` か印の記録が失敗したら領域は読まずに失敗を返す。
             // 領域は確保の直後に `SettledOnDrop` へ入れる。値の決定・ロスト・破棄・device の `Drop`・積む途中の失敗では、
             // `pinned_confirmed` が前の失敗の記録を取り出してから領域の印を同期し（sticky error ならロストへ移す）、確かめられた
@@ -7095,7 +7098,8 @@ impl MemoryOps for CudaDevice {
     /// `upload`・`submit`・`submit_many` は `InvalidArgument` で拒まれ、ほかの読み戻しは拒まれない。
     ///
     /// 待つ投入が無い（最後に使った投入が無い・完了・失敗で終端）場合は、登録せずに `download_blocking` と同じ流れで device の
-    /// stream の転送と同期まで呼び出しの中で終え、戻る前に callback を 1 回呼ぶ。完了を進める `poll` などは `SubmitToken` を
+    /// stream の転送と同期まで呼び出しの中で終え、戻る前に callback を 1 回呼ぶ。この同期は、先に device の stream に積まれた
+    /// 別のバッファの投入の完了も待つ。完了を進める `poll` などは `SubmitToken` を
     /// 受けるので、投入を持たない呼び出しには完了を進める手段が無く、一部を積んだ後に失敗した投入は番号を持たず待つ投入の
     /// 判定に入らないためである。範囲が空なら転送せず、空の成功を 1 回呼ぶ。ロスト済み・検査に外れる・結果の領域を確保できない・
     /// 転送が失敗した場合も、この呼び出しの中で callback を 1 回呼ぶ。ロストと明示の破棄と `Drop` は、登録した読み戻しと
