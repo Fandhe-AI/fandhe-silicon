@@ -46,7 +46,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 欄 | 値 |
 | -- | -- |
-| 形式 | `FORMATS` の 1 対 1 の表で CUDA の配列の形式と成分数に写す。CUDA の値は公開しない |
+| 形式 | `FORMATS` の 1 対 1 の表で CUDA の配列の形式と成分数に写す。成分数は、どの形式でもそのまま `NumChannels` に渡す。CUDA の値は公開しない |
 | Width・Height・Depth | 1 次元は Height・Depth が 0、2 次元は Depth が 0、層ありの 2 次元は Depth が層数、3 次元は Depth が奥行き |
 | Flags | `STORAGE_BINDING` があれば `CUDA_ARRAY3D_SURFACE_LDST`、層数が 2 以上の 2 次元なら `CUDA_ARRAY3D_LAYERED` |
 | handle | `TextureHandle::__backend_new`。問い合わせは作成の記述子の値を返す |
