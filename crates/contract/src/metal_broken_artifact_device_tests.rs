@@ -1214,6 +1214,15 @@ mod pure_tests {
             ),
             "broken-archive reading setting=normal variant=flip-head reading=ignored"
         );
+        assert_eq!(
+            reading_line(
+                "broken-archive",
+                Validation,
+                Variant::Break(Breakage::FlipHead),
+                Reading::ValidControlFailed
+            ),
+            "broken-archive reading setting=validation variant=flip-head reading=indeterminate:valid-control-failed"
+        );
 
         let mixed = [(RejectedOther, RejectedOther); 5];
         let failed = archive_rows(Normal, (RejectedAtArchive, Loaded), miss, mixed);
@@ -1355,6 +1364,15 @@ mod pure_tests {
                 Reading::Loaded
             ),
             "broken-metallib reading setting=normal variant=empty reading=loaded"
+        );
+        assert_eq!(
+            reading_line(
+                "broken-metallib",
+                Validation,
+                Variant::Break(Breakage::Empty),
+                Reading::ValidControlFailed
+            ),
+            "broken-metallib reading setting=validation variant=empty reading=indeterminate:valid-control-failed"
         );
 
         let failed = rows(Normal, RejectedOther, [Loaded; 5]);
@@ -2071,24 +2089,30 @@ mod device {
             assert_eq!(rows.len(), 14);
         }
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 28);
+        // 読みの行は全部先に出し、後片付けを済ませてから、基準の子が成り立たない回を失敗にする。
+        let mut failed_controls: Vec<String> = Vec::new();
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_archive_rows(rows) {
-                // 基準の子が signal で終わった実機は成功にしない（child-signaled を通さない）。
-                assert_ne!(
-                    reading,
-                    Reading::ValidControlFailed,
-                    "valid control child failed: setting={} variant={}",
-                    setting.name(),
-                    variant.name()
-                );
                 println!(
                     "{}",
                     reading_line("broken-archive", *setting, variant, reading)
                 );
+                if reading == Reading::ValidControlFailed {
+                    failed_controls.push(format!(
+                        "setting={} variant={}",
+                        setting.name(),
+                        variant.name()
+                    ));
+                }
             }
         }
         drop(dir);
         assert!(!kept.exists());
+        assert!(
+            failed_controls.is_empty(),
+            "valid control child failed: {}",
+            failed_controls.join(", ")
+        );
     }
 
     /// 標準エラーからパスを除いて、成功を確かめる。
@@ -2168,23 +2192,29 @@ mod device {
             assert_eq!(rows.len(), 6);
         }
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 12);
+        // 読みの行は全部先に出し、後片付けを済ませてから、基準の子が成り立たない回を失敗にする。
+        let mut failed_controls: Vec<String> = Vec::new();
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_metallib_rows(rows) {
-                // 基準の子が signal で終わった実機は成功にしない（child-signaled を通さない）。
-                assert_ne!(
-                    reading,
-                    Reading::ValidControlFailed,
-                    "valid control child failed: setting={} variant={}",
-                    setting.name(),
-                    variant.name()
-                );
                 println!(
                     "{}",
                     reading_line("broken-metallib", *setting, variant, reading)
                 );
+                if reading == Reading::ValidControlFailed {
+                    failed_controls.push(format!(
+                        "setting={} variant={}",
+                        setting.name(),
+                        variant.name()
+                    ));
+                }
             }
         }
         drop(dir);
         assert!(!kept.exists());
+        assert!(
+            failed_controls.is_empty(),
+            "valid control child failed: {}",
+            failed_controls.join(", ")
+        );
     }
 }

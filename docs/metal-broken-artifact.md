@@ -111,7 +111,7 @@ macOS の `device` module にあり、どちらも `#[ignore]` 付き。製品�
 - 子は 7 つのファイル × `fail_on_miss` の 2 通り × 設定 2 つ = 28 回。並行にしない。
 - 出す行は、観察の行 28 件（書式は上の表）と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
 - 検査つきの設定の子が signal で終わったときは観察の値 `child-signaled` の行にして、残りの子を流す。通常の設定の子の signal・上限超過・0 でない終了コード・子の行の食い違いは試験の失敗。
-- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、28 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` は `indeterminate:valid-control-failed`（基準の失敗）になったら試験を失敗させる（`assert_ne!`）。それ以外の `Reading` の値は照らさない。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、28 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` の行は全部出し、一時ディレクトリを消した後で、どれかが `indeterminate:valid-control-failed`（基準の失敗）なら試験を失敗させる（失敗した設定と壊し方を並べる）。それ以外の `Reading` の値は照らさない。
 
 device の要る試験の流し方（`--ignored` を付けたときだけ流れる）:
 
@@ -142,7 +142,7 @@ macOS の `device` module にあり、`#[ignore]` 付き。子の試験は上の
 - 子は 6 つのファイル × 設定 2 つ = 12 回。並行にしない。待ちの上限・標準出力の上限・設定の渡し方は binary archive の試験と同じ。
 - 出す行は、観察の行 12 件と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
 - 検査つきの設定の子が signal で終わったときは観察の値 `child-signaled` の行にして、残りの子を流す。通常の設定の子の signal・上限超過・0 でない終了コード・子の行の食い違いは試験の失敗。
-- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、設定ごとに 6 件・合計 12 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` は `indeterminate:valid-control-failed`（基準の失敗）になったら試験を失敗させる（`assert_ne!`）。それ以外の `Reading` の値は照らさない。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、設定ごとに 6 件・合計 12 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` の行は全部出し、一時ディレクトリを消した後で、どれかが `indeterminate:valid-control-failed`（基準の失敗）なら試験を失敗させる（失敗した設定と壊し方を並べる）。それ以外の `Reading` の値は照らさない。
 
 流し方（`--ignored` を付けたときだけ流れる）:
 
