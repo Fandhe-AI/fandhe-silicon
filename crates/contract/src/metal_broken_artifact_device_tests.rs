@@ -1809,7 +1809,23 @@ mod pure_tests {
         );
     }
 
-    #[cfg(unix)]
+    /// signal で終わった子の結果。unix は実際に子を流し、それ以外は同じ形の結果を返す。
+    fn signaled_child(setting: Setting) -> Result<String, RunError> {
+        #[cfg(unix)]
+        {
+            run_child(dummy("abort", setting), CHILD_LIMIT)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = setting;
+            Err(RunError::Failed {
+                code: None,
+                signal: Some(6),
+                last_stdout_line: None,
+            })
+        }
+    }
+
     // ART-53
     #[test]
     fn the_remaining_children_run_after_a_signaled_child() {
@@ -1819,7 +1835,7 @@ mod pure_tests {
         let archives = observe_archives(Validation, |role| {
             calls += 1;
             if calls == 1 {
-                run_child(dummy("abort", Validation), CHILD_LIMIT)
+                signaled_child(Validation)
             } else {
                 Ok(sample_line(role, Validation, RejectedOther))
             }
@@ -1837,7 +1853,7 @@ mod pure_tests {
         let metallibs = observe_metallibs(Validation, |role| {
             calls += 1;
             if calls == 1 {
-                run_child(dummy("abort", Validation), CHILD_LIMIT)
+                signaled_child(Validation)
             } else {
                 Ok(sample_line(role, Validation, RejectedOther))
             }
@@ -1865,7 +1881,7 @@ mod pure_tests {
         let mut calls = 0;
         let failed = observe_archives(Normal, |_| {
             calls += 1;
-            run_child(dummy("abort", Normal), CHILD_LIMIT)
+            signaled_child(Normal)
         });
         assert!(failed.is_err());
         assert_eq!(calls, 1);
