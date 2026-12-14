@@ -152,7 +152,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 
 ## 読み戻しの待ちの間の拒否（5/6）
 
-`CudaDevice::read`（`download_blocking` の本体。`download_async` は `begin_async_read` で同じ検査と印を行い、待つ投入が無ければ `finish_read` で同じ流れを呼び出しの中で終え〔device の stream を同期するので、先に積まれた別のバッファの投入の完了も待つ〕、待つ投入があれば登録して戻る。範囲が空なら待つ投入の有無によらず登録せずその場で空の成功を返す〔TASK-344〕）は、検査と印を表の錠の中で済ませ、錠を放してから `memcpy_dtoh` と `synchronize` まで終える。その読み戻しの間（範囲の照らしが通った後から、`download_blocking` は関数を出るまで、`download_async` は callback を配達するまで。登録した読み戻しは、駆動の点が device ごとの別の stream に積む転送で配達し、積んだ転送の終わりを確かめられたときだけ、固定した host の領域・領域の写し・stream を解放して印を外す。確かめられなければどれも落とさず、印も外さずに手放し、写しが残るのでそのバッファの解放・再利用・書き込みは止まったままになる。callback はどちらでも 1 回呼ぶ）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
+`CudaDevice::read`（`download_blocking` の本体。`download_async` は `begin_async_read` で同じ検査と印を行い、待つ投入が無ければ `finish_read` で同じ流れを呼び出しの中で終え〔device の stream を同期するので、先に積まれた別のバッファの投入の完了も待つ〕、待つ投入があれば登録して戻る。範囲が空なら待つ投入の有無によらず登録せずその場で空の成功を返す〔TASK-344〕）は、検査と印を表の錠の中で済ませ、錠を放してから `memcpy_dtoh` と `synchronize` まで終える。`download_blocking` は錠を放した後、その時点で残る最も新しい投入の終わりを、driver の待ちに入らずに問い合わせで待ってから転送する。その間、`poll`・ほかのバッファの `free`・記録先の作成と記録・ほかのバッファの `download_async` は読み戻しの終わりを待たない（TASK-344）。その読み戻しの間（範囲の照らしが通った後から、`download_blocking` は関数を出るまで、`download_async` は callback を配達するまで。登録した読み戻しは、駆動の点が device ごとの別の stream に積む転送で配達し、積んだ転送の終わりを確かめられたときだけ、固定した host の領域・領域の写し・stream を解放して印を外す。確かめられなければどれも落とさず、印も外さずに手放し、写しが残るのでそのバッファの解放・再利用・書き込みは止まったままになる。callback はどちらでも 1 回呼ぶ）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
 
 | 操作 | 読み戻しの待ちの間 |
 | ---- | ------------------ |
@@ -174,6 +174,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 | `readback_marks_report_only_marked_ids` | `first_marked` が印のある識別子だけを返し、無ければ `None` になること。device に触らない |
 | `uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing` | 門で止めた dispatch の出力を `download_blocking` で読んでいる間、`upload`・クリアとコピーの先を記録した記録先の `submit`・`submit_many` が `InvalidArgument` で、拒否は読み戻しの終わりを待たず、投入の回数が変わらないこと。読み戻しが終わると印は 0、内容は dispatch の値、`upload` は通ること。`#[ignore]` |
 | `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれないこと。`download_blocking` は門を開けるまで戻らず、`download_async` は登録して戻り、`wait_blocking` の中で 1 回だけ同じ値を受け取ること。配達の後に印が 0 になること。`#[ignore]` |
+| `other_operations_do_not_wait_for_a_download_blocking_in_progress` | `download_blocking` が書き手の投入の完了を待つ間も、`poll`・ほかのバッファの `free`・記録先の作成と記録・ほかのバッファの `download_async` が読み戻しの終わりを待たずに戻ること。`#[ignore]` |
 
 device の要る 2 本は `test`・`native-blocking-wait`・`fault-injection` の module `readback_wait_device_tests` にある。
 
