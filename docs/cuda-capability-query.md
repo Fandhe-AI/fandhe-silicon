@@ -232,3 +232,12 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 16 行 → 17 行（`FEATURE_SUBGROUP_VERTEX` の 1 行が `FEATURE_SUBGROUP_BARRIER` の行の次にある。規則は 5.0 以上、`source` は `CUDA C++ Programming Guide: Warp Shuffle Functions`） | `grep -n 'static CUDA_FEATURE_TABLE\|FEATURE_SUBGROUP_VERTEX,' crates/contract/src/backend_cuda.rs` |
 | 同じ節の「表に行の無い鍵」 | `FEATURE_SUBGROUP_VERTEX` は行のある鍵になり、`Unsupported`・`UnknownFeature`・根拠なし → 7.5 以上で `S2`・理由なし・`RuntimeApi`、7.5 より低いと `Unsupported`・`NotSupported`・`RuntimeApi` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::subgroup_vertex_feature_tests` |
 | 同じ節の「登録の 3 鍵」 | 登録の表は 3 行のまま。`FEATURE_SUBGROUP_VERTEX` は登録の表に無く、probe が全部通っても `S2` | `grep -n 'const CUDA_PROBE_TABLE' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base f7f6efc4）
+
+記録時点の表と既存の節は書き換えない。以下は base `f7f6efc4` で、能力の表に shader-misc の 6 機能の行がある今の値（TASK-1170。[cuda-shader-misc-feature-query](cuda-shader-misc-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 17 行 → 23 行（描画系 5 鍵の `CudaRule::ProvidedByVulkan`・`CUDA Driver API reference` の 5 行と、`FEATURE_MEMORY_DECORATION_VOLATILE` の `CudaRule::VendorTable`・`PTX ISA 9.5: 8 Memory Consistency Model` の 1 行を末尾に足した） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
+| 同じ節の「表に行の無い鍵」 | 6 つの鍵は行のある鍵になり、`Unsupported`・`UnknownFeature`・根拠なし → 描画系 5 鍵は `Unsupported`・`ProvidedBySameGpu { backend: Vulkan }`・根拠なし、`FEATURE_MEMORY_DECORATION_VOLATILE` は 7.5 以上で `S1`・理由なし・`StaticVendorTable`、7.5 より低いと `Unsupported`・`NotSupported`・`RuntimeApi` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::shader_misc_render_feature_tests` と `... backend_cuda::volatile_feature_tests` |
