@@ -841,6 +841,7 @@ fn open_device_with(
             buffers: Mutex::new(Buffers::default()),
             readback: Mutex::new(ReadbackMarks::default()),
             in_flight: Mutex::new(Vec::new()),
+            delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
             held: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -2275,6 +2276,18 @@ type EnqueuedTransfer = (
     CudaEvent,
     Arc<CudaStream>,
 );
+
+/// 配達へ取り出した読み戻しの callback の共有の置き場。配達する側と `free` のどちらか早い方が取り出し、1 回だけ呼ぶ。
+struct DeliveringRead {
+    /// 読み戻すバッファの識別子。
+    buffer_id: u64,
+    /// 登録の時点のバッファの世代。
+    buffer_generation: u64,
+    /// 登録の時点の device の世代。
+    device_generation: u64,
+    /// callback の置き場。取り出された後は `None`。
+    cell: Arc<Mutex<Option<ReadbackCallback>>>,
+}
 
 /// 別の stream に転送を積み終え、完了を待っている読み戻し 1 件。
 ///
@@ -4247,6 +4260,8 @@ struct CudaDevice {
     readback: Mutex<ReadbackMarks>,
     /// 転送を積み終え、完了を待っている配達の読み戻し。錠は葉で、持ったまま別の錠を取らない。
     in_flight: Mutex<Vec<InFlightRead>>,
+    /// 駆動の点が配達へ取り出した読み戻しの callback の共有の置き場。`free` が取り消せるように残す。錠は葉で、持ったまま別の錠を取らない。
+    delivering: Mutex<Vec<DeliveringRead>>,
     /// 配達の読み戻しの転送に使う stream。最初に要るときに 1 本だけ作り、以後は使い回す。作れなければ `None` のまま。
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
@@ -6039,7 +6054,8 @@ impl CudaDevice {
             let due: Vec<DueReadback<'_>> = subs
                 .take_due_readbacks(judged, |e| self.classify_event(e))
                 .into_iter()
-                .map(|(wait, judgement)| {
+                .map(|(mut wait, judgement)| {
+                    self.share_callback(&mut wait);
                     let mark = ReadbackMark::adopt(&self.readback, wait.buffer_id);
                     let source = match judgement {
                         ReadbackJudgement::Ready => readback_source(&buffers, &wait),
@@ -6068,7 +6084,71 @@ impl CudaDevice {
             })
             .collect();
         let callback_panic = first_panic_of(lost_panic, run_callbacks(ready));
-        first_panic_of(callback_panic, self.deliver_readbacks(judged, due, block))
+        let delivered = self.deliver_readbacks(judged, due, block);
+        // 取り出し済み・配達済みの置き場を片付ける。
+        self.delivering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|item| {
+                item.cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+            });
+        first_panic_of(callback_panic, delivered)
+    }
+
+    /// 配達へ取り出した読み戻しの callback を共有の置き場へ移し、読み戻しには置き場から取り出して呼ぶ callback を残す。
+    ///
+    /// `free` が先に置き場から取り出せば、配達する側の callback は何もしない（1 回だけ呼ぶ）。
+    fn share_callback(&self, wait: &mut ReadbackWait) {
+        let original = std::mem::replace(&mut wait.callback, Box::new(|_| {}));
+        let cell = Arc::new(Mutex::new(Some(original)));
+        let forward = Arc::clone(&cell);
+        wait.callback = Box::new(move |value| {
+            let taken = forward
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(callback) = taken {
+                callback(value);
+            }
+        });
+        self.delivering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(DeliveringRead {
+                buffer_id: wait.buffer_id,
+                buffer_generation: wait.buffer_generation,
+                device_generation: wait.device_generation,
+                cell,
+            });
+    }
+
+    /// 配達へ取り出した読み戻しのうち、識別子と世代が一致するものの callback を取り出し、登録の時点の世代と組にして返す。
+    fn take_delivering_callbacks(
+        &self,
+        buffer_id: u64,
+        buffer_generation: u64,
+    ) -> Vec<(ReadbackCallback, u64)> {
+        let guard = self
+            .delivering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .iter()
+            .filter(|item| {
+                item.buffer_id == buffer_id && item.buffer_generation == buffer_generation
+            })
+            .filter_map(|item| {
+                let callback = item
+                    .cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()?;
+                Some((callback, item.device_generation))
+            })
+            .collect()
     }
 
     /// 取り出した読み戻しの値を決めて callback に渡す。錠を持たずに呼ぶ。
@@ -6529,26 +6609,31 @@ impl CudaDevice {
                 }
             }
         }
+        // 戻す項目の存在確認と再登録は、`free` と同じ順（表の錠 → 転送中の錠）で表の錠を持ったまま行う。
         // 取り出している間に `free` が走った項目は、`free` が取り消せないのでここで拒否の値を渡す。
         if !kept.is_empty() {
             let guard = self.lock();
+            let current = self.current_generation();
             for item in &mut kept {
                 if !guard.map.contains_key(&item.buffer_id) {
                     let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
-                    ready.push((
-                        callback,
-                        Err(ContractError::InvalidArgument(
+                    let value = if current > item.judged {
+                        ContractError::DeviceLost {
+                            generation: current,
+                        }
+                    } else {
+                        ContractError::InvalidArgument(
                             "download_async: buffer was freed while a read-back was waiting".into(),
-                        )),
-                    ));
+                        )
+                    };
+                    ready.push((callback, Err(value)));
                 }
             }
-        }
-        if !kept.is_empty() {
             self.in_flight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(kept);
+            drop(guard);
         }
         ready
     }
@@ -7229,7 +7314,15 @@ impl MemoryOps for CudaDevice {
             };
             buffers.resolves.release(buffer.__backend_id());
             // 転送をすぐ積んだ読み戻しは投入の番号が無くても転送中に残るので、番号の有無によらず取り消す。
-            cancelled_flight = self.take_in_flight_callbacks(buffer.__backend_id());
+            let mut flight = self.take_in_flight_callbacks(buffer.__backend_id());
+            // 配達へ取り出し済みで、callback をまだ呼んでいない読み戻しも取り消す。
+            flight.extend(
+                self.take_delivering_callbacks(
+                    buffer.__backend_id(),
+                    buffer.__backend_generation(),
+                ),
+            );
+            cancelled_flight = flight;
             let released = match entry.last_submission {
                 // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
                 None => Some(entry),
@@ -12163,6 +12256,97 @@ mod readback_wait_device_tests {
             d.lost
                 .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
                 .expect("mark lost");
+            d.free(x);
+            let generation = d.generation();
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+            assert_eq!(d.open_gate(), Ok(()));
+        });
+    }
+
+    // MEM-6
+    /// 投入完了の callback の中で `free` すると、配達へ取り出した読み戻しも `free` の中で `InvalidArgument` を 1 回だけ受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn free_inside_a_completion_callback_cancels_the_taken_read_back_once() {
+        within(|| {
+            let d = Arc::new(device());
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            // 読み戻しより先に登録した完了の callback が、配達の前に同じバッファを `free` する。
+            let seen = Arc::new(Mutex::new(None));
+            let (inner, seen_in, sink_in) = (Arc::clone(&d), Arc::clone(&seen), Arc::clone(&got));
+            let target = x.clone();
+            d.on_complete(
+                copy_of(&token),
+                Box::new(move |_| {
+                    inner.free(target);
+                    *seen_in.lock().unwrap() = Some(sink_in.lock().unwrap().len());
+                }),
+            );
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(*seen.lock().unwrap(), Some(1), "free did not call it");
+            let got = got.lock().unwrap();
+            assert_eq!(got.len(), 1, "the read was not called exactly once");
+            assert!(matches!(got[0], Err(ContractError::InvalidArgument(_))));
+            d.free(z);
+        });
+    }
+
+    // MEM-6
+    /// 未通知のロストの後に `download_async` を呼ぶと、callback は `DeviceLost` を 1 回だけ受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn download_async_after_a_loss_delivers_device_lost_once() {
+        within(|| {
+            let d = device();
+            let x = words(&d, &[1, 2, 3, 4]);
+            d.lost
+                .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+                .expect("mark lost");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            let generation = d.generation();
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+        });
+    }
+
+    // MEM-6
+    /// 配達を待つ読み戻しがある間にロストへ移ると、次の駆動で `DeviceLost` を 1 回だけ受け、`free` は重ねて呼ばない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_waiting_download_async_gets_device_lost_once_after_a_loss() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            d.lost
+                .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+                .expect("mark lost");
+            let _ = d.poll(copy_of(&token));
             d.free(x);
             let generation = d.generation();
             assert_eq!(
