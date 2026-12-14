@@ -191,6 +191,8 @@ enum Observation {
     RejectedAtArchive,
     RejectedAtPipeline,
     RejectedOther,
+    /// 子が signal で終わった。親だけが作り、子の行では受け付けない。
+    ChildSignaled,
 }
 
 impl Observation {
@@ -210,6 +212,7 @@ impl Observation {
     fn name(self, kind: ArtifactKind) -> &'static str {
         match (kind, self) {
             (_, Observation::Loaded) => "ok",
+            (_, Observation::ChildSignaled) => "child-signaled",
             (ArtifactKind::Archive, Observation::RejectedAtArchive) => "rejected-binary-archive",
             (ArtifactKind::Archive, Observation::RejectedAtPipeline) => "rejected-compute-pipeline",
             (ArtifactKind::Archive, Observation::RejectedOther) => "rejected-other",
@@ -404,7 +407,16 @@ fn read_archive_rows(rows: &[ArchiveRow]) -> Vec<(Variant, Reading)> {
                 None
             }
         }
-        Setting::Validation => None,
+        // 基準の子が signal で終わったときは、比べる相手がないので区別しない。
+        Setting::Validation => {
+            if find(Variant::Valid, true) == Some(Observation::ChildSignaled)
+                || find(Variant::Valid, false) == Some(Observation::ChildSignaled)
+            {
+                Some(Reading::ValidControlFailed)
+            } else {
+                None
+            }
+        }
     };
     Breakage::ALL
         .into_iter()
@@ -446,8 +458,10 @@ fn read_archive_rows(rows: &[ArchiveRow]) -> Vec<(Variant, Reading)> {
 fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
     let setting = single_setting(rows.iter().map(|r| r.setting));
     let find = |variant: Variant| rows.iter().find(|r| r.variant == variant).map(|r| r.result);
-    let valid_failed =
-        setting == Setting::Normal && find(Variant::Valid) != Some(Observation::Loaded);
+    let valid_failed = match setting {
+        Setting::Normal => find(Variant::Valid) != Some(Observation::Loaded),
+        Setting::Validation => find(Variant::Valid) == Some(Observation::ChildSignaled),
+    };
     Breakage::ALL
         .into_iter()
         .map(|b| {
@@ -455,9 +469,9 @@ fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
             let reading = match (setting, valid_failed) {
                 (_, true) => Reading::ValidControlFailed,
                 (Setting::Validation, false) => match (find(variant), find(Variant::Valid)) {
-                    // metallib の拒否は段で区別せず、読み込めたかどうかだけで比べる。
+                    // metallib の拒否は段で区別せず、名前（ok・rejected・child-signaled）で比べる。
                     (Some(a), Some(b))
-                        if matches!(a, Observation::Loaded) == matches!(b, Observation::Loaded) =>
+                        if a.name(ArtifactKind::Metallib) == b.name(ArtifactKind::Metallib) =>
                     {
                         Reading::SameAsValidControl
                     }
@@ -471,7 +485,8 @@ fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
                         | Observation::RejectedAtArchive
                         | Observation::RejectedAtPipeline,
                     ) => Reading::Rejected,
-                    None => Reading::Mixed,
+                    // 親は通常の設定でこの値を作らない。
+                    Some(Observation::ChildSignaled) | None => Reading::Mixed,
                 },
             };
             (variant, reading)
@@ -708,6 +723,101 @@ fn child_line_from(text: &str, role: &Role, setting: Setting) -> Result<Observat
     Ok(line.result)
 }
 
+/// 1 つの子の観察の失敗。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ObserveError {
+    Run(RunError),
+    Check(CheckError),
+}
+
+/// 子の実行の結果から観察の値を決める。検査つきの設定の子が signal で終わったときだけ値にし、
+/// ほかの失敗は返す。
+fn observe_child(
+    ran: Result<String, RunError>,
+    role: &Role,
+    setting: Setting,
+) -> Result<Observation, ObserveError> {
+    match ran {
+        Err(RunError::Failed {
+            signal: Some(signal),
+            ..
+        }) if setting == Setting::Validation => {
+            eprintln!(
+                "child ended by signal: setting={} variant={} fail_on_miss={} signal={signal}",
+                setting.name(),
+                role.variant.name(),
+                fail_on_miss_name(role.fail_on_miss),
+            );
+            Ok(Observation::ChildSignaled)
+        }
+        Err(e) => Err(ObserveError::Run(e)),
+        Ok(text) => child_line_from(&text, role, setting).map_err(ObserveError::Check),
+    }
+}
+
+/// 1 つの設定で binary archive の 14 通りを 1 つずつ流し、行ができるたびに出す。失敗は文言で返す。
+fn observe_archives(
+    setting: Setting,
+    mut run: impl FnMut(&Role) -> Result<String, RunError>,
+) -> Result<Vec<ArchiveRow>, String> {
+    let mut rows = Vec::new();
+    for variant in Variant::ALL {
+        for fail in [true, false] {
+            let role = Role {
+                kind: ArtifactKind::Archive,
+                variant,
+                fail_on_miss: Some(fail),
+            };
+            let result = observe_child(run(&role), &role, setting).map_err(|e| {
+                format!(
+                    "child observation failed: setting={} variant={} fail_on_miss={fail}: {e:?}",
+                    setting.name(),
+                    variant.name()
+                )
+            })?;
+            let row = ArchiveRow {
+                setting,
+                variant,
+                fail_on_miss: fail,
+                result,
+            };
+            println!("{}", row.render());
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// 1 つの設定で metallib の 6 通りを 1 つずつ流し、行ができるたびに出す。失敗は文言で返す。
+fn observe_metallibs(
+    setting: Setting,
+    mut run: impl FnMut(&Role) -> Result<String, RunError>,
+) -> Result<Vec<MetallibRow>, String> {
+    let mut rows = Vec::new();
+    for variant in METALLIB_VARIANTS {
+        let role = Role {
+            kind: ArtifactKind::Metallib,
+            variant,
+            fail_on_miss: None,
+        };
+        let result = observe_child(run(&role), &role, setting).map_err(|e| {
+            format!(
+                "child observation failed: setting={} variant={}: {e:?}",
+                setting.name(),
+                variant.name()
+            )
+        })?;
+        let row = MetallibRow {
+            setting,
+            variant,
+            result,
+        };
+        println!("{}", row.render());
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 /// 一時ディレクトリ。作ったものだけを `Drop` で消す。
 struct ScratchDir {
     path: PathBuf,
@@ -821,7 +931,9 @@ mod pure_tests {
         assert_eq!(without_dir("keep", ""), "keep");
     }
 
-    use Observation::{Loaded, RejectedAtArchive, RejectedAtPipeline, RejectedOther};
+    use Observation::{
+        ChildSignaled, Loaded, RejectedAtArchive, RejectedAtPipeline, RejectedOther,
+    };
 
     /// 長さが 4 の倍数でなくても、flip-sparse は 3 箇所を重ならずに壊す。
     #[test]
@@ -985,6 +1097,23 @@ mod pure_tests {
             Observation::from_name(ArtifactKind::Archive, "rejected"),
             None
         );
+        // 子の行は child-signaled を名乗れない。親だけが作る。
+        for kind in [ArtifactKind::Archive, ArtifactKind::Metallib] {
+            assert_eq!(ChildSignaled.name(kind), "child-signaled");
+            assert_eq!(Observation::from_name(kind, "child-signaled"), None);
+        }
+        assert_eq!(
+            ChildLine::parse(
+                "broken-child kind=archive validation=on variant=valid fail_on_miss=true result=child-signaled"
+            ),
+            None
+        );
+        assert_eq!(
+            ChildLine::parse(
+                "broken-child kind=metallib validation=on variant=valid fail_on_miss=none result=child-signaled"
+            ),
+            None
+        );
 
         let line = ChildLine {
             kind: ArtifactKind::Archive,
@@ -1141,6 +1270,28 @@ mod pure_tests {
             ),
             "broken-archive reading setting=validation variant=empty reading=differs-from-valid-control"
         );
+
+        // 検査つきの基準の子が signal で終わったら、壊し方の側が signal でも区別しない。
+        let signaled = (ChildSignaled, ChildSignaled);
+        for valid in [(ChildSignaled, Loaded), (Loaded, ChildSignaled), signaled] {
+            for breaks in [[same; 5], [signaled; 5], [valid; 5]] {
+                let rows = archive_rows(Validation, valid, (Loaded, Loaded), breaks);
+                assert_eq!(readings(&rows), ["indeterminate:valid-control-failed"; 5]);
+            }
+        }
+        // 基準が signal でなく壊し方の側だけが signal なら、組の比べのとおり。
+        for broken in [
+            (ChildSignaled, RejectedAtPipeline),
+            (RejectedAtPipeline, ChildSignaled),
+            signaled,
+        ] {
+            let rows = archive_rows(Validation, same, (Loaded, Loaded), [broken; 5]);
+            assert_eq!(readings(&rows), ["differs-from-valid-control"; 5]);
+        }
+        assert_eq!(
+            arow(Validation, Variant::Valid, true, ChildSignaled).render(),
+            "broken-archive setting=validation variant=valid fail_on_miss=true result=child-signaled"
+        );
     }
 
     #[test]
@@ -1228,6 +1379,21 @@ mod pure_tests {
                 "differs-from-valid-control",
                 "differs-from-valid-control"
             ]
+        );
+
+        // 検査つきの基準の子が signal で終わったら、壊し方の側が signal でも区別しない。
+        for breaks in [[ChildSignaled; 5], [Loaded; 5], [RejectedOther; 5]] {
+            let signaled = rows(Validation, ChildSignaled, breaks);
+            assert_eq!(names(&signaled), ["indeterminate:valid-control-failed"; 5]);
+        }
+        // 基準が拒否か読み込めた場合に壊し方の側だけが signal なら、区別できる。
+        for valid in [RejectedOther, Loaded] {
+            let broken = rows(Validation, valid, [ChildSignaled; 5]);
+            assert_eq!(names(&broken), ["differs-from-valid-control"; 5]);
+        }
+        assert_eq!(
+            mrow(Validation, Variant::Valid, ChildSignaled).render(),
+            "broken-metallib setting=validation variant=valid result=child-signaled"
         );
     }
 
@@ -1345,6 +1511,18 @@ mod pure_tests {
             }
             Ok("sleep") => std::thread::sleep(Duration::from_secs(120)),
             Ok("fail") => std::process::exit(3),
+            Ok("print-line-validation") => {
+                println!("{}", sample_line(&role, Setting::Validation, Loaded));
+            }
+            Ok("print-two-validation") => {
+                println!("{}", sample_line(&role, Setting::Validation, Loaded));
+                println!("{}", sample_line(&role, Setting::Validation, RejectedOther));
+            }
+            Ok("print-signaled-line") => {
+                let line = "broken-child kind=archive validation=on variant=valid fail_on_miss=true result=child-signaled";
+                println!("{line}");
+            }
+            Ok("abort") => std::process::abort(),
             _ => {}
         }
     }
@@ -1561,6 +1739,154 @@ mod pure_tests {
         assert!(started.elapsed() < Duration::from_secs(60));
     }
 
+    /// ダミーの子を起こして `observe_child` に渡す。
+    fn observed(
+        role_name: &str,
+        setting: Setting,
+        limit: Duration,
+    ) -> Result<Observation, ObserveError> {
+        let role = archive_role(Variant::Valid, true);
+        observe_child(run_child(dummy(role_name, setting), limit), &role, setting)
+    }
+
+    // ART-53
+    #[test]
+    fn only_a_signaled_child_under_validation_becomes_an_observation() {
+        use Setting::{Normal, Validation};
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                observed("abort", Validation, CHILD_LIMIT),
+                Ok(ChildSignaled)
+            );
+            assert!(matches!(
+                observed("abort", Normal, CHILD_LIMIT),
+                Err(ObserveError::Run(RunError::Failed {
+                    code: None,
+                    signal: Some(_),
+                    ..
+                }))
+            ));
+        }
+        for setting in [Normal, Validation] {
+            assert!(matches!(
+                observed("fail", setting, CHILD_LIMIT),
+                Err(ObserveError::Run(RunError::Failed {
+                    code: Some(3),
+                    signal: None,
+                    ..
+                }))
+            ));
+            assert_eq!(
+                observed("sleep", setting, Duration::from_millis(200)),
+                Err(ObserveError::Run(RunError::TimedOut))
+            );
+            assert_eq!(
+                observed("print-signaled-line", setting, CHILD_LIMIT),
+                Err(ObserveError::Check(CheckError::ChildLines))
+            );
+            assert_eq!(
+                observed("print-two", setting, CHILD_LIMIT),
+                Err(ObserveError::Check(CheckError::ChildLines))
+            );
+            assert_eq!(
+                observed("none", setting, CHILD_LIMIT),
+                Err(ObserveError::Check(CheckError::ChildLines))
+            );
+        }
+        // 設定の食い違い。
+        assert_eq!(
+            observed("print-line", Validation, CHILD_LIMIT),
+            Err(ObserveError::Check(CheckError::ChildLines))
+        );
+        assert_eq!(
+            observed("print-line-validation", Validation, CHILD_LIMIT),
+            Ok(Loaded)
+        );
+        assert_eq!(
+            observed("print-two-validation", Validation, CHILD_LIMIT),
+            Err(ObserveError::Check(CheckError::ChildLines))
+        );
+    }
+
+    /// signal で終わった子の結果。unix は実際に子を流し、それ以外は同じ形の結果を返す。
+    fn signaled_child(setting: Setting) -> Result<String, RunError> {
+        #[cfg(unix)]
+        {
+            run_child(dummy("abort", setting), CHILD_LIMIT)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = setting;
+            Err(RunError::Failed {
+                code: None,
+                signal: Some(6),
+                last_stdout_line: None,
+            })
+        }
+    }
+
+    // ART-53
+    #[test]
+    fn the_remaining_children_run_after_a_signaled_child() {
+        use Setting::{Normal, Validation};
+        // 最初の役（valid）だけ signal で終わる子を起こし、ほかは自分の行を返す。
+        let mut calls = 0;
+        let archives = observe_archives(Validation, |role| {
+            calls += 1;
+            if calls == 1 {
+                signaled_child(Validation)
+            } else {
+                Ok(sample_line(role, Validation, RejectedOther))
+            }
+        })
+        .expect("validation rows");
+        assert_eq!(calls, 14);
+        assert_eq!(archives.len(), 14);
+        assert_eq!(archives[0].result, ChildSignaled);
+        assert_eq!(archives[13].result, RejectedOther);
+        assert_eq!(
+            readings(&archives),
+            ["indeterminate:valid-control-failed"; 5]
+        );
+        let mut calls = 0;
+        let metallibs = observe_metallibs(Validation, |role| {
+            calls += 1;
+            if calls == 1 {
+                signaled_child(Validation)
+            } else {
+                Ok(sample_line(role, Validation, RejectedOther))
+            }
+        })
+        .expect("validation rows");
+        assert_eq!(calls, 6);
+        assert_eq!(metallibs.len(), 6);
+        assert_eq!(metallibs[0].result, ChildSignaled);
+        assert_eq!(metallibs[5].result, RejectedOther);
+        assert!(
+            read_metallib_rows(&metallibs)
+                .iter()
+                .all(|(_, r)| *r == Reading::ValidControlFailed)
+        );
+        // 通常の設定の分と足して 28 と 12。
+        let normal_archives =
+            observe_archives(Normal, |role| Ok(sample_line(role, Normal, Loaded)))
+                .expect("normal rows");
+        let normal_metallibs =
+            observe_metallibs(Normal, |role| Ok(sample_line(role, Normal, Loaded)))
+                .expect("normal rows");
+        assert_eq!(normal_archives.len() + archives.len(), 28);
+        assert_eq!(normal_metallibs.len() + metallibs.len(), 12);
+        // 通常の設定の signal は失敗になり、そこで止まる。
+        let mut calls = 0;
+        let failed = observe_archives(Normal, |_| {
+            calls += 1;
+            signaled_child(Normal)
+        });
+        assert!(failed.is_err());
+        assert_eq!(calls, 1);
+    }
+
     #[test]
     fn scratch_directories_are_distinct_and_removed_on_drop() {
         let a = ScratchDir::new("t").expect("a");
@@ -1590,12 +1916,12 @@ mod device {
 
     use super::{
         ArchiveRow, ArtifactKind, Breakage, CHILD_LIMIT, CHILD_TEST_NAME, ChildLine, Observation,
-        PATH_ENV, ROLE_ENV, Role, SHADER_VALIDATION_ENV, ScratchDir, Setting, Variant, break_with,
-        child_command, child_line_from, parse_role, read_archive_rows, reading_line,
+        PATH_ENV, ROLE_ENV, Reading, Role, SHADER_VALIDATION_ENV, ScratchDir, Setting, Variant,
+        break_with, child_command, observe_archives, parse_role, read_archive_rows, reading_line,
         require_no_shader_validation, role_value, run_child,
     };
     use super::{
-        METAL_COMPILE_ARGS, METALLIB_LINK_ARGS, METALLIB_VARIANTS, MetallibRow, metallib_file_name,
+        METAL_COMPILE_ARGS, METALLIB_LINK_ARGS, MetallibRow, metallib_file_name, observe_metallibs,
         read_metallib_rows, without_dir,
     };
     use crate::backend_metal::MetalDeviceProvider;
@@ -1726,47 +2052,19 @@ mod device {
         write_archives(&dir);
         let mut per_setting: Vec<(Setting, Vec<ArchiveRow>)> = Vec::new();
         for setting in [Setting::Normal, Setting::Validation] {
-            let mut rows = Vec::new();
-            for variant in Variant::ALL {
-                for fail in [true, false] {
-                    let role = Role {
-                        kind: ArtifactKind::Archive,
-                        variant,
-                        fail_on_miss: Some(fail),
-                    };
-                    let value = role_value(&role);
-                    let path = dir.path().join(file_name(variant));
-                    let command = child_command(
-                        &exe,
-                        CHILD_TEST_NAME,
-                        true,
-                        setting,
-                        &[(ROLE_ENV, OsStr::new(&value)), (PATH_ENV, path.as_os_str())],
-                    );
-                    let text = run_child(command, CHILD_LIMIT).unwrap_or_else(|e| {
-                        panic!(
-                            "child run failed: setting={} variant={} fail_on_miss={fail}: {e:?}",
-                            setting.name(),
-                            variant.name()
-                        )
-                    });
-                    let result = child_line_from(&text, &role, setting).unwrap_or_else(|e| {
-                        panic!(
-                            "child output check failed: setting={} variant={} fail_on_miss={fail}: {e:?}",
-                            setting.name(),
-                            variant.name()
-                        )
-                    });
-                    let row = ArchiveRow {
-                        setting,
-                        variant,
-                        fail_on_miss: fail,
-                        result,
-                    };
-                    println!("{}", row.render());
-                    rows.push(row);
-                }
-            }
+            let rows = observe_archives(setting, |role| {
+                let value = role_value(role);
+                let path = dir.path().join(file_name(role.variant));
+                let command = child_command(
+                    &exe,
+                    CHILD_TEST_NAME,
+                    true,
+                    setting,
+                    &[(ROLE_ENV, OsStr::new(&value)), (PATH_ENV, path.as_os_str())],
+                );
+                run_child(command, CHILD_LIMIT)
+            })
+            .unwrap_or_else(|message| panic!("{message}"));
             per_setting.push((setting, rows));
         }
         for (_, rows) in &per_setting {
@@ -1775,6 +2073,14 @@ mod device {
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 28);
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_archive_rows(rows) {
+                // 基準の子が signal で終わった実機は成功にしない（child-signaled を通さない）。
+                assert_ne!(
+                    reading,
+                    Reading::ValidControlFailed,
+                    "valid control child failed: setting={} variant={}",
+                    setting.name(),
+                    variant.name()
+                );
                 println!(
                     "{}",
                     reading_line("broken-archive", *setting, variant, reading)
@@ -1843,15 +2149,9 @@ mod device {
         write_metallibs(&dir);
         let mut per_setting: Vec<(Setting, Vec<MetallibRow>)> = Vec::new();
         for setting in [Setting::Normal, Setting::Validation] {
-            let mut rows = Vec::new();
-            for variant in METALLIB_VARIANTS {
-                let role = Role {
-                    kind: ArtifactKind::Metallib,
-                    variant,
-                    fail_on_miss: None,
-                };
-                let value = role_value(&role);
-                let path = dir.path().join(metallib_file_name(variant));
+            let rows = observe_metallibs(setting, |role| {
+                let value = role_value(role);
+                let path = dir.path().join(metallib_file_name(role.variant));
                 let command = child_command(
                     &exe,
                     CHILD_TEST_NAME,
@@ -1859,28 +2159,9 @@ mod device {
                     setting,
                     &[(ROLE_ENV, OsStr::new(&value)), (PATH_ENV, path.as_os_str())],
                 );
-                let text = run_child(command, CHILD_LIMIT).unwrap_or_else(|e| {
-                    panic!(
-                        "child run failed: setting={} variant={}: {e:?}",
-                        setting.name(),
-                        variant.name()
-                    )
-                });
-                let result = child_line_from(&text, &role, setting).unwrap_or_else(|e| {
-                    panic!(
-                        "child output check failed: setting={} variant={}: {e:?}",
-                        setting.name(),
-                        variant.name()
-                    )
-                });
-                let row = MetallibRow {
-                    setting,
-                    variant,
-                    result,
-                };
-                println!("{}", row.render());
-                rows.push(row);
-            }
+                run_child(command, CHILD_LIMIT)
+            })
+            .unwrap_or_else(|message| panic!("{message}"));
             per_setting.push((setting, rows));
         }
         for (_, rows) in &per_setting {
@@ -1889,6 +2170,14 @@ mod device {
         assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 12);
         for (setting, rows) in &per_setting {
             for (variant, reading) in read_metallib_rows(rows) {
+                // 基準の子が signal で終わった実機は成功にしない（child-signaled を通さない）。
+                assert_ne!(
+                    reading,
+                    Reading::ValidControlFailed,
+                    "valid control child failed: setting={} variant={}",
+                    setting.name(),
+                    variant.name()
+                );
                 println!(
                     "{}",
                     reading_line("broken-metallib", *setting, variant, reading)
