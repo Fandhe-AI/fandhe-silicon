@@ -77,7 +77,9 @@
 //! 1 回呼ぶ（範囲が空なら空の成功を 1 回）。この場合は待つ。同じ stream に積まれたほかの投入の完了も待つ。登録した読み戻しだけが、駆動の点で device ごとの別の stream へ積む転送で配達される。
 //! `wait_blocking` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
 //! ロストと破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
-//! 積んだ転送の固定した host の領域は、転送の終わりを確かめられたときだけ解放し、確かめられなければ解放せずに手放す。
+//! 積んだ転送の終わりは、取り出した前の失敗の記録と同期の失敗が sticky error ならロストへ移す形で確かめる。確かめられたときだけ
+//! 固定した host の領域・領域の写し・stream を解放して印を外し、確かめられなければどれも解放せず、印も外さずに手放す。
+//! 写しが残るので、そのバッファの解放・再利用・書き込みは写しの数の判定で止まったままになる。callback は確かめの結果によらず 1 回呼ぶ。
 //! `download_blocking` は検査と印を表の錠の中で済ませ、錠を放してから転送と同期を行う。読み戻しが領域を持つ間の `free` は保留に回る。
 //!
 //! `fault-injection` のビルドでは `arm_gate` が門を仕込み、次に成功する投入の event の前に stream へ門を待つ host の関数を積む。
@@ -2181,8 +2183,10 @@ struct ReadbackWait {
 
 /// 転送の終わりを確かめられたときだけ中身を落とす入れ物。
 ///
-/// `Drop` で `confirm` を 1 回呼び、`true` なら中身を落とし、`false`（確かめられない・panic）なら落とさずに手放す。
-/// 失敗・panic・破棄・device の `Drop` のどの経路でも、転送の終わりを確かめられない固定の host の領域を解放しない。
+/// device を持つ経路（値の決定・ロスト・破棄・device の `Drop`・積む途中の失敗）は `into_inner` で中身を取り出し、device の
+/// `pinned_confirmed`（取り出した記録と同期の失敗が sticky error ならロストへ移す）で確かめてから落とすか手放す。
+/// device を持たずに落ちる経路（panic の巻き戻しなど）だけ、最後の守りとして `Drop` が `confirm` を 1 回呼び、`true` なら
+/// 中身を落とし、`false`（確かめられない・panic）なら落とさずに手放す。
 struct SettledOnDrop<T> {
     held: Option<T>,
     confirm: fn(&T) -> bool,
@@ -2203,6 +2207,11 @@ impl<T> SettledOnDrop<T> {
     fn get_mut(&mut self) -> &mut T {
         self.held.as_mut().expect("held until drop")
     }
+
+    /// 中身を取り出す。以後 `Drop` は何もしない。
+    fn into_inner(mut self) -> T {
+        self.held.take().expect("held until drop")
+    }
 }
 
 impl<T> Drop for SettledOnDrop<T> {
@@ -2215,7 +2224,8 @@ impl<T> Drop for SettledOnDrop<T> {
     }
 }
 
-/// 固定した host の領域の転送の終わりを確かめる。前の失敗の記録を取り出してから領域の印を同期し、`Ok` なら `true`。
+/// device を持たない最後の守りが使う、固定した host の領域の転送の終わりの確かめ。前の失敗の記録を取り出してから
+/// 領域の印を同期し、`Ok` なら `true`。device を持つ経路は `CudaDevice::pinned_confirmed` を使う。
 fn pinned_settled(pinned: &PinnedHostSlice<u8>) -> bool {
     confirmed_after_record(
         || pinned.context().check_err(),
@@ -2227,6 +2237,20 @@ fn pinned_settled(pinned: &PinnedHostSlice<u8>) -> bool {
 fn release_then<H, R>(held: H, then: impl FnOnce() -> R) -> R {
     drop(held);
     then()
+}
+
+/// 転送の終わりを確かめた結果で、読み戻し 1 件の残りの欄を落とすか手放す。
+///
+/// 確かめられた（`settled`）ときは、固定した領域 → その他（完了の印・領域の写し・stream）の順に落としてから `unmark` で
+/// バッファの印を外す。確かめられないときは、固定した領域も、その他も、印も落とさずに手放す（`unmark` は呼ばない）。
+/// 写しが残るので、そのバッファの解放・再利用・書き込みは `Arc` の数の判定で止まったままになる。
+fn finish_parts<P, R>(settled: bool, pinned: P, rest: R, unmark: impl FnOnce()) {
+    if settled {
+        release_then((pinned, rest), unmark);
+    } else {
+        std::mem::forget(pinned);
+        std::mem::forget(rest);
+    }
 }
 
 /// `slot` が空なら `create` で作って入れ、入っている値の写しを返す。作れなければ `slot` は空のまま（次の呼び出しで作り直す）。
@@ -2273,9 +2297,9 @@ struct InFlightRead {
 }
 
 impl InFlightRead {
-    /// 残りの欄（固定した領域・完了の印・結果の領域・stream・領域の写し）をこの順に落としてから `unmark(buffer_id)` を呼び、
-    /// callback を返す。バッファの印は、領域と写しが落ちた後に外れる。
-    fn deliver_parts(self, unmark: impl FnOnce(u64)) -> ReadbackCallback {
+    /// 転送の終わりを確かめた結果 `settled` で、残りの欄を `finish_parts` に渡し、callback を返す。
+    /// 結果の領域は常に落とす（転送が触らない）。`settled` のときだけ `unmark(buffer_id)` を呼ぶ。
+    fn deliver_parts(self, settled: bool, unmark: impl FnOnce(u64)) -> ReadbackCallback {
         let InFlightRead {
             pinned,
             event,
@@ -2286,7 +2310,15 @@ impl InFlightRead {
             _stream,
             _slice,
         } = self;
-        release_then((pinned, event, out, _stream, _slice), || unmark(buffer_id));
+        drop(out);
+        finish_parts(
+            settled,
+            pinned.into_inner(),
+            (event, _stream, _slice),
+            || {
+                unmark(buffer_id);
+            },
+        );
         callback
     }
 }
@@ -4827,8 +4859,7 @@ impl CudaDevice {
         let ready = stale
             .into_iter()
             .map(|item| {
-                let callback =
-                    item.deliver_parts(|id| drop(ReadbackMark::adopt(&self.readback, id)));
+                let callback = self.finish_in_flight(item);
                 (callback, Err(ContractError::DeviceLost { generation }))
             })
             .collect();
@@ -6038,21 +6069,11 @@ impl CudaDevice {
                     ReadbackJudgement::Ready => match source {
                         Ok(Some((slice, start, end))) => {
                             // 転送を積むだけで待たない。印は転送の完了を配達するまで残す。
-                            match self.start_transfer(
-                                slice,
-                                start,
-                                end,
-                                out,
-                                callback,
-                                wait.buffer_id,
-                                current,
-                            ) {
-                                Ok(()) => {
-                                    std::mem::forget(mark);
-                                    continue;
-                                }
+                            match self
+                                .start_transfer(slice, start, end, out, callback, mark, current)
+                            {
+                                Ok(()) => continue,
                                 Err((e, returned)) => {
-                                    drop(mark);
                                     ready.push((returned, Err(e)));
                                     continue;
                                 }
@@ -6228,6 +6249,27 @@ impl CudaDevice {
         finish_transfer(copied, out)
     }
 
+    /// 固定した host の領域の転送の終わりを確かめる。`confirm_transfer` と同じ扱いで、取り出した前の失敗の記録と
+    /// 同期の失敗が sticky error なら device をロストへ移す。確かめられたら `true`。
+    ///
+    /// ロストの通知は呼ばない。呼ぶ操作が戻る時（`lost_delivery`・`deliver_lost`）に配られる。
+    fn pinned_confirmed(&self, pinned: &PinnedHostSlice<u8>) -> bool {
+        confirmed_after_record(
+            || self.take_record("transfer_synchronize"),
+            || {
+                pinned.as_slice().map(|_| ()).inspect_err(|e| {
+                    let _ = self.enter_lost_if_sticky("transfer_synchronize", e.0);
+                })
+            },
+        )
+    }
+
+    /// 転送中の読み戻し 1 件の転送の終わりを確かめ、残りの欄を落とすか手放して callback を返す。
+    fn finish_in_flight(&self, item: InFlightRead) -> ReadbackCallback {
+        let settled = self.pinned_confirmed(item.pinned.get());
+        item.deliver_parts(settled, |id| drop(ReadbackMark::adopt(&self.readback, id)))
+    }
+
     /// 配達の読み戻しの転送に使う stream。device ごとに 1 本を最初に要るときに作って使い回す。作れなければ失敗を返し、次の呼び出しで作り直す。
     fn readback_stream(&self) -> Result<Arc<CudaStream>, ContractError> {
         let mut slot = self
@@ -6252,16 +6294,19 @@ impl CudaDevice {
         slice: &CudaSlice<u8>,
         start: usize,
         end: usize,
-    ) -> Result<EnqueuedTransfer, ContractError> {
-        guard_memory_panic("memcpy_dtoh", || {
+    ) -> Result<EnqueuedTransfer, (ContractError, bool)> {
+        // 領域を確保した後は、転送の終わりを確かめるまで `false`。panic で抜けたときも `false` のまま。
+        let settled = std::cell::Cell::new(true);
+        let result = guard_memory_panic("memcpy_dtoh", || {
             let stream = self.readback_stream()?;
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
             // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、これは領域の印の同期の後に
             // `[0, end - start)` を返し、呼ぶのは `classify_event` が転送の後に記録した完了の印の完了を返した後に限る。
             // `memcpy_dtoh` は長さ `end - start` の全部を書く。`memcpy_dtoh` か印の記録が失敗したら領域は読まずに失敗を返す。
-            // 領域は確保の直後に `SettledOnDrop` へ入れる。失敗・panic・破棄・device の `Drop` で落ちるときは、
-            // `pinned_settled` が前の失敗の記録を取り出してから領域の印を同期し、確かめられたときだけホストの領域を解放し、
-            // 確かめられないときは解放せずに手放す（cudarc の `Drop` は同期の失敗でも解放するので、直接は落とさない）。
+            // 領域は確保の直後に `SettledOnDrop` へ入れる。値の決定・ロスト・破棄・device の `Drop`・積む途中の失敗では、
+            // `pinned_confirmed` が前の失敗の記録を取り出してから領域の印を同期し（sticky error ならロストへ移す）、確かめられた
+            // ときだけホストの領域を解放し、確かめられないときは解放せずに手放す（cudarc の `Drop` は同期の失敗でも解放するので、
+            // 直接は落とさない）。device を持たずに落ちる経路（panic）だけ、`SettledOnDrop` の `Drop` が同じ向きで守る。
             let pinned = unsafe {
                 self.stream
                     .context()
@@ -6271,13 +6316,31 @@ impl CudaDevice {
                 backend_failure("alloc_pinned", e)
             })?;
             let mut pinned = SettledOnDrop::new(pinned, pinned_settled);
+            settled.set(false);
             let copied = stream.memcpy_dtoh(&slice.slice(start..end), pinned.get_mut());
-            self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))?;
-            let event = self.driver_result("record_event", stream.record_event(None), |e| {
-                backend_failure("record_event", e)
-            })?;
-            Ok((pinned, event, stream))
-        })
+            let step = self
+                .driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
+                .and_then(|()| {
+                    self.driver_result("record_event", stream.record_event(None), |e| {
+                        backend_failure("record_event", e)
+                    })
+                });
+            match step {
+                Ok(event) => {
+                    settled.set(true);
+                    Ok((pinned, event, stream))
+                }
+                Err(e) => {
+                    // 積んだ転送の終わりを device の確かめで確かめてから、落とすか手放す。
+                    let pinned = pinned.into_inner();
+                    let confirmed = self.pinned_confirmed(&pinned);
+                    release_if(confirmed, pinned);
+                    settled.set(confirmed);
+                    Err(e)
+                }
+            }
+        });
+        result.map_err(|e| (e, settled.get()))
     }
 
     /// 完了を確かめた固定の領域の中身を `out` へ写す。
@@ -6293,9 +6356,10 @@ impl CudaDevice {
         Ok(out)
     }
 
-    /// 転送を積んで戻る。完了は `take_finished_transfers` が問い合わせて配る。呼ぶ側が持つバッファの印は完了まで残す。
+    /// 転送を積んで戻る。完了は `take_finished_transfers` が問い合わせて配る。
     ///
-    /// 積めなければ、失敗と callback を返す。
+    /// 積めたら、バッファの印は完了の配達まで残す（`mark` は手放して `in_flight` が引き継ぐ）。積めなければ、失敗と callback を返す。
+    /// そのとき転送の終わりを確かめられていれば領域の写しと印を落とし、確かめられていなければ落とさずに手放す。
     #[allow(clippy::too_many_arguments)]
     fn start_transfer(
         &self,
@@ -6304,11 +6368,13 @@ impl CudaDevice {
         end: usize,
         out: Vec<u8>,
         callback: ReadbackCallback,
-        buffer_id: u64,
+        mark: ReadbackMark<'_>,
         judged: u64,
     ) -> Result<(), (ContractError, ReadbackCallback)> {
+        let buffer_id = mark.id;
         match self.enqueue_transfer(&slice, start, end) {
             Ok((pinned, event, stream)) => {
+                std::mem::forget(mark);
                 self.in_flight
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6324,7 +6390,11 @@ impl CudaDevice {
                     });
                 Ok(())
             }
-            Err(e) => Err((e, callback)),
+            Err((e, settled)) => {
+                drop(out);
+                release_if(settled, (slice, mark));
+                Err((e, callback))
+            }
         }
     }
 
@@ -6401,8 +6471,7 @@ impl CudaDevice {
             match decided {
                 None => kept.push(item),
                 Some(value) => {
-                    let callback =
-                        item.deliver_parts(|id| drop(ReadbackMark::adopt(&self.readback, id)));
+                    let callback = self.finish_in_flight(item);
                     ready.push((callback, value));
                 }
             }
@@ -6428,8 +6497,7 @@ impl CudaDevice {
         let ready = items
             .into_iter()
             .map(|item| {
-                let callback =
-                    item.deliver_parts(|id| drop(ReadbackMark::adopt(&self.readback, id)));
+                let callback = self.finish_in_flight(item);
                 (callback, Err(ContractError::DeviceLost { generation }))
             })
             .collect();
@@ -6669,7 +6737,9 @@ impl Device for CudaDevice {
                     .collect(),
             );
             let second = first_panic_of(first, d.fail_readbacks(readbacks));
-            first_panic_of(second, d.fail_in_flight())
+            let third = first_panic_of(second, d.fail_in_flight());
+            // 転送の終わりの確かめで sticky error を見てロストへ移した場合の通知を配る。
+            first_panic_of(third, d.deliver_lost())
         };
         let sync = |d: &Self| {
             #[cfg(feature = "fault-injection")]
@@ -9044,6 +9114,63 @@ mod tests {
             count.load(std::sync::atomic::Ordering::SeqCst)
         });
         assert_eq!(seen, 1);
+    }
+
+    /// 確かめられたときは、固定した領域・その他の順に落とした後に印を外す。
+    #[test]
+    fn finish_parts_drops_in_order_then_unmarks_when_settled() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        struct Logged(&'static str, Arc<Mutex<Vec<&'static str>>>);
+        impl Drop for Logged {
+            fn drop(&mut self) {
+                self.1.lock().unwrap().push(self.0);
+            }
+        }
+        let unmark_log = Arc::clone(&log);
+        finish_parts(
+            true,
+            Logged("pinned", Arc::clone(&log)),
+            (
+                Logged("event", Arc::clone(&log)),
+                Logged("slice", Arc::clone(&log)),
+            ),
+            move || unmark_log.lock().unwrap().push("unmark"),
+        );
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["pinned", "event", "slice", "unmark"]
+        );
+    }
+
+    /// 確かめられないときは、固定した領域・その他・印のどれも落とさず（写しは残り）、印を外さない。
+    #[test]
+    fn finish_parts_keeps_everything_and_the_mark_when_not_settled() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let unmarked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = Arc::clone(&unmarked);
+        finish_parts(
+            false,
+            DropCount(Arc::clone(&count)),
+            (DropCount(Arc::clone(&count)), DropCount(Arc::clone(&count))),
+            move || {
+                flag.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(unmarked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// `into_inner` で取り出した中身は、`SettledOnDrop` が落ちても確かめの関数を呼ばず落とさない。
+    #[test]
+    fn settled_on_drop_into_inner_leaves_the_decision_to_the_caller() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let held = SettledOnDrop::new(DropCount(Arc::clone(&count)), |_| {
+            panic!("confirm must not run")
+        })
+        .into_inner();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop(held);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// 作れた値は使い回し、作れなかったときは空のまま残して次に作り直す。
