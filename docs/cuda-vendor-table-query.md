@@ -13,11 +13,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 規則の種類 | `crates/contract/src/backend_cuda.rs` の `CudaRule::VendorTable(VendorSource)`。どちらも非公開 | `git grep -n "VendorTable\|struct VendorSource" -- crates/contract/src/backend_cuda.rs` |
 | 返す値 | 同じファイルの `VENDOR_TABLE_QUERY` | 同左 |
-| 表の行 | 同じファイルの `CUDA_FEATURE_TABLE` の `FEATURE_IMMEDIATES` の 1 行 | `git grep -n "feature: FEATURE_IMMEDIATES" -- crates/contract/src/backend_cuda.rs` |
+| 表の行 | 同じファイルの `CUDA_FEATURE_TABLE` の `FEATURE_IMMEDIATES`・`FEATURE_MEMORY_DECORATION_VOLATILE` の 2 行 | `git grep -n -e "feature: FEATURE_IMMEDIATES" -e "feature: FEATURE_MEMORY_DECORATION_VOLATILE" -- crates/contract/src/backend_cuda.rs` |
 | 規則の当て方 | 同じファイルの `evaluate`（`cuda_capability_of` から呼ばれる） | 同左 |
 | 資料の欄の検査 | 同じファイルの `vendor_sources_are_filled`（`const fn`）と、それを表に当てる `const` の `assert!` | 同左 |
 | 能力の表のほかの行 | [cuda-capability-query](cuda-capability-query.md)・[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md) | 同左 |
-| 試験 | 同じファイルの `vendor_table_tests` module の 5 本。device に触らない | 下の「確かめ方」 |
+| 試験 | 同じファイルの `vendor_table_tests` module の 5 本と、`volatile_feature_tests` module の 3 本。device に触らない | 下の「確かめ方」 |
 
 ## 資料を根拠にする行（3/6）
 
@@ -33,11 +33,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 3 つの欄と `source` のどれかが空（空白だけを含む）の行を `CUDA_FEATURE_TABLE` に足すと、`const` の `assert!` が落ちてコンパイルできない。
 表は背後実装のソースの中の `static` で、`query`・`query_ex` はファイル・環境変数・下位の API を読まない。
 
-今の行は 1 つ。
+今の行は 2 つ。
 
 | 鍵 | 資料 | 版 | 節 | 資料が書くこと |
 | -- | ---- | -- | -- | -------------- |
 | `FEATURE_IMMEDIATES` | [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html) | 12.6 | 14.5.10.3 Function Parameters | カーネルの仮引数は定数メモリで device に渡る。大きさの上限は Volta 以降と、それより前の世代で違う |
+| `FEATURE_MEMORY_DECORATION_VOLATILE` | [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) | 9.5 | 8 Memory Consistency Model | volatile の操作は、整合性の要件を破るコンパイラの最適化を抑える |
 
 この機能の操作は `dispatch_ex` の定数（`ConstantBinding`）で、カーネルの引数として渡る（[cuda-dispatch-record](cuda-dispatch-record.md)）。
 大きさの上限はこの行が持たず、`max_immediate_size` が compute capability と driver の版から決めて `dispatch_ex` が照らす（[cuda-dispatch-extents](cuda-dispatch-extents.md)）。
@@ -54,7 +55,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 7.5 より低い | `Unsupported` | `NotSupported` | `RuntimeApi` |
 
 どちらも、ホストメモリのマップの可否の属性の捕捉によらない。7.5 より低い device の値は、能力の表のほかの行（`NoApi` の行を除く）と同じ値で、資料の表より先に決まる。
-鍵の一覧（`FEATURE_QUERY_KEYS`）の中で、CUDA の device が `S1` か `StaticVendorTable` を返す鍵は `FEATURE_IMMEDIATES` だけ。
+鍵の一覧（`FEATURE_QUERY_KEYS`）の中で、CUDA の device が `S1` か `StaticVendorTable` を返す鍵は `FEATURE_IMMEDIATES` と `FEATURE_MEMORY_DECORATION_VOLATILE` の 2 つだけ。
 
 ## device に触らない試験（5/6）
 
@@ -62,8 +63,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | `immediates_are_s1_from_the_vendor_table_at_7_5_and_above` | compute capability 7.5・8.0・9.0・99.9 × 属性（不明・偽・真） | `S1`・理由なし・`StaticVendorTable` |
 | `immediates_are_not_supported_below_7_5` | 1.0・5.3・7.0・7.4 × 属性 3 つ | `Unsupported`・`NotSupported`・`RuntimeApi` |
-| `only_vendor_rows_return_s1_and_the_static_vendor_table` | 鍵の一覧のすべての鍵 × 1.0・7.4・7.5・9.0 × 属性 3 つ | `S1` と `StaticVendorTable` は、7.5 以上の `FEATURE_IMMEDIATES` でだけ、必ず組で返る |
-| `the_source_of_a_vendor_row_joins_document_version_and_section` | 表の `VendorTable` の行 | `source` が 3 つの欄をつないだ文字列と等しく、行は 1 つ |
+| `only_vendor_rows_return_s1_and_the_static_vendor_table` | 鍵の一覧のすべての鍵 × 1.0・7.4・7.5・9.0 × 属性 3 つ | `S1` と `StaticVendorTable` は、7.5 以上の 2 つの鍵でだけ、必ず組で返る |
+| `the_source_of_a_vendor_row_joins_document_version_and_section` | 表の `VendorTable` の行 | `source` が 3 つの欄をつないだ文字列と等しく、行は 2 つ |
+| `volatile_feature_tests` の 3 本 | `FEATURE_MEMORY_DECORATION_VOLATILE` の行と値 | 行が 1 つで欄が埋まる。7.5 以上は `S1`・理由なし・`StaticVendorTable`、7.5 より低ければ `Unsupported`・`NotSupported`・`RuntimeApi` |
 | `a_vendor_row_without_a_document_version_or_section_is_refused` | 3 つの欄と `source` の 1 つを、空・空白・タブと改行にした行。1 行だけの表と、埋まった行の後ろに置いた表 | `vendor_sources_are_filled` が偽。空の表と埋まった行だけの表は真 |
 
 要求の照らしは、`tests` module の `pipeline_request_accepts_s1_but_not_s2_from_the_vendor_table` が、7.5 の `S1`（通る）・7.5 の `S2`（不足）・7.4 の `S1`（不足）で照らす。
@@ -74,11 +76,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vendor_table_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::volatile_feature_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib pipeline_request_accepts_s1_but_not_s2_from_the_vendor_table
 ```
 
-1 本目は `5 passed; 0 failed; 0 ignored`、2 本目は `0 failed`、3 本目は `1 passed; 0 failed; 0 ignored` になる。
+1 本目は `5 passed; 0 failed; 0 ignored`、2 本目は `3 passed; 0 failed; 0 ignored`、3 本目は `0 failed`、4 本目は `1 passed; 0 failed; 0 ignored` になる。
 
 ## 段
 

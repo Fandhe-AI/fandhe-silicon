@@ -194,12 +194,12 @@ use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_DEPTH_CLIP_CONTROL, FEATURE_DUAL_SOURCE_BLENDING,
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-    FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_PRIMITIVE_INDEX,
-    FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_DRAW_INDEX, FEATURE_SHADER_EARLY_DEPTH_TEST,
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP,
-    FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
-    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_MEMORY_DECORATION_VOLATILE, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
+    FEATURE_PRIMITIVE_INDEX, FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_DRAW_INDEX,
+    FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
@@ -946,7 +946,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 22] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 23] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -1062,6 +1062,16 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 22] = [
         feature: FEATURE_SHADER_DRAW_INDEX,
         rule: CudaRule::ProvidedByVulkan,
         source: "CUDA Driver API reference",
+    },
+    // CUDA C++ の `volatile` の読み書きは、PTX の volatile の操作になる。
+    FeatureRow {
+        feature: FEATURE_MEMORY_DECORATION_VOLATILE,
+        rule: CudaRule::VendorTable(VendorSource {
+            document: "PTX ISA",
+            version: "9.5",
+            section: "8 Memory Consistency Model",
+        }),
+        source: "PTX ISA 9.5: 8 Memory Consistency Model",
     },
 ];
 
@@ -25379,7 +25389,7 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// `NoApi`・`ProvidedByVulkan` のほかの表の 8 行の鍵と規則。
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 9 行の鍵と規則。
     #[test]
     fn the_other_seven_rows_keep_their_keys_and_rules() {
         let rows: Vec<(FeatureId, CudaRule)> = CUDA_FEATURE_TABLE
@@ -25423,11 +25433,19 @@ mod vulkan_only_feature_tests {
                         section: "14.5.10.3 Function Parameters",
                     })
                 ),
+                (
+                    FEATURE_MEMORY_DECORATION_VOLATILE,
+                    CudaRule::VendorTable(VendorSource {
+                        document: "PTX ISA",
+                        version: "9.5",
+                        section: "8 Memory Consistency Model",
+                    })
+                ),
             ]
         );
     }
 
-    /// `NoApi`・`ProvidedByVulkan` のほかの表の 8 行は、compute capability が 7.5 より低ければ、属性によらず
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 9 行は、compute capability が 7.5 より低ければ、属性によらず
     /// `Unsupported`・`NotSupported`・`RuntimeApi` を返す。
     #[test]
     fn the_other_rows_are_not_supported_below_7_5() {
@@ -25526,14 +25544,16 @@ mod vendor_table_tests {
         }
     }
 
-    /// 鍵の一覧の中で、`S1` か `StaticVendorTable` を返す鍵は `FEATURE_IMMEDIATES` だけで、2 つは必ず組になる。
+    /// 鍵の一覧の中で、`S1` か `StaticVendorTable` を返す鍵は `FEATURE_IMMEDIATES` と `FEATURE_MEMORY_DECORATION_VOLATILE` の 2 つだけで、2 つの値は必ず組になる。
     #[test]
     fn only_vendor_rows_return_s1_and_the_static_vendor_table() {
         for &key in FEATURE_QUERY_KEYS {
             for cc in [(1, 0), (7, 4), (7, 5), (9, 0)] {
                 for map in MAPS {
                     let q = query(cc, map, key);
-                    let is_vendor = key == FEATURE_IMMEDIATES && cc >= MIN_COMPUTE_CAPABILITY;
+                    let is_vendor = (key == FEATURE_IMMEDIATES
+                        || key == FEATURE_MEMORY_DECORATION_VOLATILE)
+                        && cc >= MIN_COMPUTE_CAPABILITY;
                     assert_eq!(q.level == CapabilityLevel::S1, is_vendor, "{key:?} {cc:?}");
                     assert_eq!(
                         q.evidence == Some(CapabilityEvidence::StaticVendorTable),
@@ -25560,7 +25580,7 @@ mod vendor_table_tests {
                 );
             }
         }
-        assert_eq!(vendor_rows, 1);
+        assert_eq!(vendor_rows, 2);
     }
 
     /// 資料の名前・版・節・`source` のどれかが空か空白だけの行があると、表の検査が偽になる。
@@ -27248,7 +27268,7 @@ mod raster_blend_feature_tests {
     // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
     #[test]
     fn the_five_rows_follow_the_existing_rows() {
-        assert_eq!(CUDA_FEATURE_TABLE.len(), 22);
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 23);
         let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[12..17]
             .iter()
             .map(|r| r.feature)
@@ -28539,6 +28559,73 @@ mod shader_misc_render_feature_tests {
                         "{key:?} {cc:?} {map:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// `FEATURE_MEMORY_DECORATION_VOLATILE` の、資料を根拠にする行の試験（TASK-1170）。device に触らない。
+#[cfg(test)]
+mod volatile_feature_tests {
+    use super::*;
+
+    const CCS_AT_LEAST_7_5: [(i32, i32); 4] = [(7, 5), (8, 0), (9, 0), (99, 9)];
+    const CCS_BELOW_7_5: [(i32, i32); 4] = [(1, 0), (5, 3), (7, 0), (7, 4)];
+    const MAPS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    fn query(cc: (i32, i32), map: Option<bool>) -> CapabilityQuery {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: cc,
+            can_map_host_memory: map,
+        };
+        cuda_capability_of(&snapshot, FEATURE_MEMORY_DECORATION_VOLATILE)
+    }
+
+    // COVF-76
+    #[test]
+    fn the_volatile_key_has_one_vendor_table_row_with_filled_sources() {
+        let rows: Vec<_> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_MEMORY_DECORATION_VOLATILE)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let CudaRule::VendorTable(v) = rows[0].rule else {
+            panic!("not a vendor table row");
+        };
+        assert!(!v.document.trim_ascii().is_empty());
+        assert!(!v.version.trim_ascii().is_empty());
+        assert!(!v.section.trim_ascii().is_empty());
+        assert!(!rows[0].source.trim_ascii().is_empty());
+        assert_eq!(
+            rows[0].source,
+            format!("{} {}: {}", v.document, v.version, v.section)
+        );
+    }
+
+    // COVF-76
+    #[test]
+    fn the_volatile_value_is_s1_from_the_vendor_table_at_7_5_and_above() {
+        for cc in CCS_AT_LEAST_7_5 {
+            for map in MAPS {
+                let q = query(cc, map);
+                assert_eq!(q, VENDOR_TABLE_QUERY, "{cc:?} {map:?}");
+                assert_eq!(q.level, CapabilityLevel::S1, "{cc:?} {map:?}");
+                assert_eq!(q.unsupported_reason, None, "{cc:?} {map:?}");
+                assert_eq!(
+                    q.evidence,
+                    Some(CapabilityEvidence::StaticVendorTable),
+                    "{cc:?} {map:?}"
+                );
+            }
+        }
+    }
+
+    // COVF-76
+    #[test]
+    fn the_volatile_value_is_not_supported_below_7_5() {
+        for cc in CCS_BELOW_7_5 {
+            for map in MAPS {
+                assert_eq!(query(cc, map), runtime_decided(false), "{cc:?} {map:?}");
             }
         }
     }
