@@ -77,6 +77,8 @@
 //! 1 回呼ぶ（範囲が空なら空の成功を 1 回）。この場合は待つ。同じ stream に積まれたほかの投入の完了も待つ。登録した読み戻しだけが、駆動の点で device ごとの別の stream へ積む転送で配達される。
 //! `wait_blocking` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
 //! ロストと破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
+//! 配達を待つ間に `free` されたバッファの読み戻しは、`free` の中で callback を `InvalidArgument` で 1 回呼んで取り消す
+//! （ロスト後は `DeviceLost`）。待つ投入が失敗で終わったときは、読まずに `BackendFailure` を 1 回渡し、device はロストへ移さない。
 //! 積んだ転送の終わりは、取り出した前の失敗の記録と同期の失敗が sticky error ならロストへ移す形で確かめる。確かめられたときだけ
 //! 固定した host の領域・領域の写し・stream を解放して印を外し、確かめられなければどれも解放せず、印も外さずに手放す。
 //! 写しが残るので、そのバッファの解放・再利用・書き込みは写しの数の判定で止まったままになる。callback は確かめの結果によらず 1 回呼ぶ。
@@ -2490,7 +2492,6 @@ impl<G> Submissions<G> {
     }
 
     /// 識別子と世代が一致する読み戻しだけを外して返す。残りは順を保つ。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn take_readbacks_of(&mut self, buffer_id: u64, buffer_generation: u64) -> Vec<ReadbackWait> {
         let mut taken = Vec::new();
         for wait in std::mem::take(&mut self.readbacks) {
@@ -4872,21 +4873,50 @@ impl CudaDevice {
     /// 世代の古い読み戻しの配達と、破棄・`Drop` の終了で使う。最初の panic の中身を返す。
     fn fail_readbacks(&self, waits: Vec<ReadbackWait>) -> Option<Box<dyn std::any::Any + Send>> {
         let generation = self.current_generation();
-        let ready = waits
+        let ready = self
+            .detach_waits(waits)
+            .into_iter()
+            .map(|(callback, _)| (callback, Err(ContractError::DeviceLost { generation })))
+            .collect();
+        run_readbacks(ready)
+    }
+
+    /// 取り出した読み戻しの結果の領域を落とし、印を外して、callback と登録の時点の device の世代を返す。錠を持たずに呼ぶ。
+    fn detach_waits(&self, waits: Vec<ReadbackWait>) -> Vec<(ReadbackCallback, u64)> {
+        waits
             .into_iter()
             .map(|wait| {
                 let ReadbackWait {
                     buffer_id,
+                    device_generation,
                     out,
                     callback,
                     ..
                 } = wait;
                 drop(out);
                 drop(ReadbackMark::adopt(&self.readback, buffer_id));
-                (callback, Err(ContractError::DeviceLost { generation }))
+                (callback, device_generation)
             })
-            .collect();
-        run_readbacks(ready)
+            .collect()
+    }
+
+    /// 転送中の読み戻しのうち `buffer_id` のものの callback だけを取り出し、転送を積んだ時点の世代と組にして返す。
+    ///
+    /// 取り出した後の項目は callback が空の関数に替わり、転送の終わりの確認・領域と印の片付けは今までの経路が行う。
+    /// 入れ物の錠だけを短く取る。
+    fn take_in_flight_callbacks(&self, buffer_id: u64) -> Vec<(ReadbackCallback, u64)> {
+        let mut guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .iter_mut()
+            .filter(|item| item.buffer_id == buffer_id)
+            .map(|item| {
+                let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
+                (callback, item.judged)
+            })
+            .collect()
     }
 
     /// 戻る時に `deliver_lost` を呼ぶ印を作る。device の操作の先頭で、錠の guard より先に作る。
@@ -6448,8 +6478,22 @@ impl CudaDevice {
                         match self.classify_event(&item.event) {
                             GroupState::Pending => None,
                             GroupState::Completed => {
-                                let out = std::mem::take(&mut item.out);
-                                Some(self.collect_transfer(&item.pinned, out))
+                                if self.lock().map.contains_key(&item.buffer_id) {
+                                    let out = std::mem::take(&mut item.out);
+                                    Some(self.collect_transfer(&item.pinned, out))
+                                } else {
+                                    // `free` が表から外した後は、読まずに拒否の値を渡す。
+                                    Some(Err(ContractError::InvalidArgument(
+                                        "download_async: buffer was freed while a read-back was waiting"
+                                            .into(),
+                                    )))
+                                }
+                            }
+                            // 転送の失敗がロストを起こしていれば、ロストの値を渡す。
+                            GroupState::Failed if self.current_generation() > item.judged => {
+                                Some(Err(ContractError::DeviceLost {
+                                    generation: self.current_generation(),
+                                }))
                             }
                             GroupState::Failed => Some(Err(ContractError::BackendFailure {
                                 op: "download_async",
@@ -6566,12 +6610,16 @@ impl CudaDevice {
         let generation = self.current_generation();
         self.check_not_lost()?;
         let (buffers, mut subs) = self.lock_observed();
+        // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
+        self.check_not_lost()?;
         let started = self.begin_read("download_async", &buffers, src, offset, len)?;
         let id = src.__backend_id();
         let last = buffers.map.get(&id).and_then(|entry| entry.last_submission);
         let target = wait_target(last, |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
+        // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
+        self.check_not_lost()?;
         match (target, callback.take()) {
             (Some(wait_sequence), Some(callback)) => {
                 let ReadStart { out, slice, .. } = started;
@@ -7104,6 +7152,9 @@ impl MemoryOps for CudaDevice {
     /// 判定に入らないためである。範囲が空なら転送せず、空の成功を 1 回呼ぶ。ロスト済み・検査に外れる・結果の領域を確保できない・
     /// 転送が失敗した場合も、この呼び出しの中で callback を 1 回呼ぶ。ロストと明示の破棄と `Drop` は、登録した読み戻しと
     /// 積んだ転送の callback を `DeviceLost` で 1 回ずつ呼ぶ。callback は錠を持たずに呼ぶ。
+    ///
+    /// 配達の前に待つ投入が失敗で終わっていたら、読まずに `BackendFailure` を 1 回渡す（device はロストへ移さない）。
+    /// 配達を待つ間に `free` されたバッファの読み戻しは、`free` の中で `InvalidArgument` を 1 回渡して取り消す。
     fn download_async(
         &self,
         src: &BufferHandle,
@@ -7134,11 +7185,16 @@ impl MemoryOps for CudaDevice {
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、
     /// 完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
+    ///
+    /// そのバッファの `download_async` が配達を待っていれば、取り消して `free` の中で callback を `InvalidArgument` で 1 回呼ぶ
+    /// （ロストの後は `DeviceLost`）。別 device・世代違い・表に無いハンドルは何も取り消さない（TASK-344）。
     fn free(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
         if buffer.__backend_device_id() != self.id {
             return;
         }
+        let mut cancelled_waits = Vec::new();
+        let mut cancelled_flight = Vec::new();
         let release = {
             let mut buffers = self.lock();
             let removed = remove_issued(
@@ -7152,10 +7208,14 @@ impl MemoryOps for CudaDevice {
             };
             buffers.resolves.release(buffer.__backend_id());
             let released = match entry.last_submission {
-                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。
+                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。待つ読み戻しも無い。
                 None => Some(entry),
                 Some(sequence) => {
                     let mut subs = self.lock_submissions();
+                    // 表から外したバッファの配達待ちと転送中の読み戻しは、同じ錠の中で取り消す。
+                    cancelled_waits = subs
+                        .take_readbacks_of(buffer.__backend_id(), buffer.__backend_generation());
+                    cancelled_flight = self.take_in_flight_callbacks(buffer.__backend_id());
                     self.observe_completions(&mut buffers, &mut subs);
                     let released = hold_or_release(
                         Held {
@@ -7174,6 +7234,37 @@ impl MemoryOps for CudaDevice {
         };
         if let Some(entry) = release {
             self.retire_entry(entry);
+        }
+        if cancelled_waits.is_empty() && cancelled_flight.is_empty() {
+            return;
+        }
+        // 取り消した読み戻しは、ロストの通知の後に 1 回ずつ呼ぶ。ロストの後は `DeviceLost`、そうでなければ `InvalidArgument`。
+        let current = self.current_generation();
+        let mut cancelled = self.detach_waits(cancelled_waits);
+        cancelled.extend(cancelled_flight);
+        let ready = cancelled
+            .into_iter()
+            .map(|(callback, judged)| {
+                let value = if current > judged {
+                    ContractError::DeviceLost {
+                        generation: current,
+                    }
+                } else {
+                    ContractError::InvalidArgument(
+                        "download_async: buffer was freed while a read-back was waiting".into(),
+                    )
+                };
+                (callback, Err(value))
+            })
+            .collect();
+        let lost_panic = self.deliver_lost();
+        let own_panic = run_readbacks(ready);
+        if let Some(payload) = first_panic_of(lost_panic, own_panic) {
+            if std::thread::panicking() {
+                discard_panic(payload);
+            } else {
+                std::panic::resume_unwind(payload);
+            }
         }
     }
 
