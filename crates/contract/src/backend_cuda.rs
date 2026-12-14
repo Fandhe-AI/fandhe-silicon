@@ -7194,7 +7194,7 @@ impl MemoryOps for CudaDevice {
             return;
         }
         let mut cancelled_waits = Vec::new();
-        let mut cancelled_flight = Vec::new();
+        let cancelled_flight;
         let release = {
             let mut buffers = self.lock();
             let removed = remove_issued(
@@ -7207,15 +7207,16 @@ impl MemoryOps for CudaDevice {
                 return;
             };
             buffers.resolves.release(buffer.__backend_id());
+            // 転送をすぐ積んだ読み戻しは投入の番号が無くても転送中に残るので、番号の有無によらず取り消す。
+            cancelled_flight = self.take_in_flight_callbacks(buffer.__backend_id());
             let released = match entry.last_submission {
-                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。待つ読み戻しも無い。
+                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
                 None => Some(entry),
                 Some(sequence) => {
                     let mut subs = self.lock_submissions();
-                    // 表から外したバッファの配達待ちと転送中の読み戻しは、同じ錠の中で取り消す。
+                    // 表から外したバッファの配達待ちの読み戻しは、同じ錠の中で取り消す。
                     cancelled_waits = subs
                         .take_readbacks_of(buffer.__backend_id(), buffer.__backend_generation());
-                    cancelled_flight = self.take_in_flight_callbacks(buffer.__backend_id());
                     self.observe_completions(&mut buffers, &mut subs);
                     let released = hold_or_release(
                         Held {
