@@ -6089,6 +6089,12 @@ impl CudaDevice {
                 source,
                 mark,
             } = item;
+            // 投入完了の callback が先に `free` したバッファを読まないよう、転送を積む直前に引き直す。
+            let source = if judgement == ReadbackJudgement::Ready {
+                readback_source(&self.lock(), &wait)
+            } else {
+                source
+            };
             let ReadbackWait { out, callback, .. } = wait;
             let current = self.current_generation();
             let value = if current > judged {
@@ -6520,6 +6526,21 @@ impl CudaDevice {
                 Some(value) => {
                     let callback = self.finish_in_flight(item);
                     ready.push((callback, value));
+                }
+            }
+        }
+        // 取り出している間に `free` が走った項目は、`free` が取り消せないのでここで拒否の値を渡す。
+        if !kept.is_empty() {
+            let guard = self.lock();
+            for item in &mut kept {
+                if !guard.map.contains_key(&item.buffer_id) {
+                    let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
+                    ready.push((
+                        callback,
+                        Err(ContractError::InvalidArgument(
+                            "download_async: buffer was freed while a read-back was waiting".into(),
+                        )),
+                    ));
                 }
             }
         }
@@ -7240,6 +7261,7 @@ impl MemoryOps for CudaDevice {
             return;
         }
         // 取り消した読み戻しは、ロストの通知の後に 1 回ずつ呼ぶ。ロストの後は `DeviceLost`、そうでなければ `InvalidArgument`。
+        let lost_panic = self.deliver_lost();
         let current = self.current_generation();
         let mut cancelled = self.detach_waits(cancelled_waits);
         cancelled.extend(cancelled_flight);
@@ -7258,7 +7280,6 @@ impl MemoryOps for CudaDevice {
                 (callback, Err(value))
             })
             .collect();
-        let lost_panic = self.deliver_lost();
         let own_panic = run_readbacks(ready);
         if let Some(payload) = first_panic_of(lost_panic, own_panic) {
             if std::thread::panicking() {
@@ -11932,6 +11953,9 @@ mod readback_wait_device_tests {
     /// 各試験の上限。
     const LIMIT: Duration = Duration::from_secs(30);
 
+    /// `download_async` の callback が受けた結果を溜める入れ物。
+    type Received = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
     /// 各スレッドが `inp[threadIdx.x]` を `out[threadIdx.x]` に写す。
     const COPY: &str = "extern \"C\" __global__ void copy_words(unsigned int* out, const unsigned int* inp) { out[threadIdx.x] = inp[threadIdx.x]; }";
 
@@ -12085,6 +12109,67 @@ mod readback_wait_device_tests {
             assert_eq!(d.pending_release_count(), Some(0));
             d.free(x);
             d.free(y);
+        });
+    }
+
+    // MEM-6
+    /// 配達を待つ `download_async` のバッファを `free` すると、callback は `free` の中で `InvalidArgument` を 1 回だけ受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn free_cancels_a_waiting_download_async_once_with_invalid_argument() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            assert!(got.lock().unwrap().is_empty());
+            d.free(x);
+            assert_eq!(got.lock().unwrap().len(), 1);
+            assert!(matches!(
+                got.lock().unwrap()[0],
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(got.lock().unwrap().len(), 1, "the read was called twice");
+            d.free(z);
+        });
+    }
+
+    // MEM-6
+    /// 未通知のロストの後に `free` すると、取り消した読み戻しは `DeviceLost` を 1 回だけ受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn free_after_a_loss_cancels_a_waiting_download_async_with_device_lost() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let _token = d.submit(fill, &[]).expect("submit");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            d.lost
+                .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+                .expect("mark lost");
+            d.free(x);
+            let generation = d.generation();
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+            assert_eq!(d.open_gate(), Ok(()));
         });
     }
 
