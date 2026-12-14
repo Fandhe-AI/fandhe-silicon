@@ -325,3 +325,84 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda --
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics -- --ignored
 ```
+
+## 完了の条件の確かめ（TASK-541 の 4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-541。ポインタのみ）。
+
+時点のコミット: `c3b010e0`。
+
+| 段 | Issue | PR | squash |
+| -- | ----- | -- | ------ |
+| 1/4 | #14123 | #22122 | `08cc0212` |
+| 2/4 | #14124 | #22125 | `6cbabdd8` |
+| 3/4 | #14125 | #22129 | `d8285cb1` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | NVRTC のログの解析の部品の試験 | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::nvrtc_diagnostics` | 下の (1)、終了コード 0 |
+| 2 | 上書きの device に触れない試験 | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::compile_diagnostics_tests` | 下の (2)、終了コード 0 |
+| 3 | device の要る試験が `#[ignore]` で数えられること | `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics`（`--ignored` は付けない） | 下の (3)、終了コード 0 |
+| 4 | 依存の差が無いこと | squash ごとの `git diff --name-only <squash>^ <squash> -- Cargo.lock deps-approved.toml deny.toml Cargo.toml 'crates/*/Cargo.toml'`、時点のコミットの `make deps-check` | `d8285cb1` だけが `crates/contract/Cargo.toml` を出す（差は `[[test]] name = "backend_cuda_compile_diagnostics"` と `required-features = ["backend-cuda", "fault-injection"]` の 1 節）。ほかの 2 つは空。`make deps-check` は終了コード 0 |
+| 5 | unsafe の個数の試験が変わらないこと | `cargo test -p fandhe-silicon-contract --test common_unsafe_count_samples --test backend_cuda_unsafe_count`、squash ごとの `git diff -U0 <squash>^ <squash> -- crates` の `unsafe` を含む追加・削除行 | 終了コード 0。`crates` の差の行は 3 つとも 0 行（差の全体では `08cc0212` が 1 行で、頁のコマンド行にある試験名の `backend_cuda_unsafe_count` の分） |
+| 6 | CI | 3 つの squash を祖先に持つ main の push の CI の run | 下の (4) |
+
+(1)
+
+```text
+test backend_cuda::nvrtc_diagnostics::tests::catastrophic_error_maps_to_error ... ok
+test backend_cuda::nvrtc_diagnostics::tests::crlf_lines_are_parsed ... ok
+test backend_cuda::nvrtc_diagnostics::tests::empty_log_uses_the_fixed_message ... ok
+test backend_cuda::nvrtc_diagnostics::tests::error_and_warning_keep_the_log_order ... ok
+test backend_cuda::nvrtc_diagnostics::tests::leading_and_trailing_spaces_are_trimmed ... ok
+test backend_cuda::nvrtc_diagnostics::tests::multibyte_line_keeps_the_message ... ok
+test backend_cuda::nvrtc_diagnostics::tests::numbered_error_maps_to_error ... ok
+test backend_cuda::nvrtc_diagnostics::tests::numbered_warning_with_d_suffix_maps_to_warning ... ok
+test backend_cuda::nvrtc_diagnostics::tests::prefix_word_without_name_is_parsed ... ok
+test backend_cuda::nvrtc_diagnostics::tests::remark_and_note_map_to_info ... ok
+test backend_cuda::nvrtc_diagnostics::tests::single_error_line_becomes_one_error ... ok
+test backend_cuda::nvrtc_diagnostics::tests::summary_and_other_lines_are_dropped ... ok
+test backend_cuda::nvrtc_diagnostics::tests::summary_only_log_becomes_one_error ... ok
+test backend_cuda::nvrtc_diagnostics::tests::warning_only_log_gets_a_leading_error_with_the_whole_log ... ok
+```
+
+(2)
+
+```text
+test backend_cuda::compile_diagnostics_tests::a_compiler_failure_is_returned_after_one_call ... ok
+test backend_cuda::compile_diagnostics_tests::a_log_becomes_the_parsed_diagnostics ... ok
+test backend_cuda::compile_diagnostics_tests::bad_include_paths_are_rejected_without_a_call ... ok
+test backend_cuda::compile_diagnostics_tests::cuda_c_calls_the_compiler_once_without_a_list ... ok
+test backend_cuda::compile_diagnostics_tests::duplicate_slots_are_rejected_after_nul_without_a_call ... ok
+test backend_cuda::compile_diagnostics_tests::log_outcome_maps_each_nvrtc_result ... ok
+test backend_cuda::compile_diagnostics_tests::nul_bytes_are_rejected_source_first_without_a_call ... ok
+test backend_cuda::compile_diagnostics_tests::only_the_create_pipeline_unsupported_is_renamed ... ok
+test backend_cuda::compile_diagnostics_tests::options_input_calls_the_compiler_once_with_the_assembled_list ... ok
+test backend_cuda::compile_diagnostics_tests::other_languages_are_rejected_without_a_call ... ok
+test backend_cuda::compile_diagnostics_tests::ptx_and_wgsl_are_unsupported_without_a_call ... ok
+```
+
+(3)
+
+```text
+test diagnostic_line_handles_location_and_multibyte_messages ... ok
+test outcome_name_maps_each_result_shape ... ok
+test diagnostics_leave_no_handle_behind ... ignored, requires a CUDA device
+test duplicate_slots_are_invalid_argument ... ignored, requires a CUDA device
+test header_with_include_path_returns_an_empty_list ... ignored, requires a CUDA device
+test lost_device_returns_device_lost ... ignored, requires a CUDA device
+test missing_header_returns_error_diagnostics ... ignored, requires a CUDA device
+test nul_bytes_are_invalid_argument ... ignored, requires a CUDA device
+test uncompilable_cuda_c_returns_error_diagnostics ... ignored, requires a CUDA device
+test unsupported_inputs_are_rejected_without_a_list ... ignored, requires a CUDA device
+test valid_cuda_c_returns_an_empty_list ... ignored, requires a CUDA device
+```
+
+(4) `gh run view 49191167903 --json conclusion,headSha,event,jobs`、`git merge-base --is-ancestor <squash> c3b010e0667bb21fb9a2a1acb1d0f6e735693920`（3 つとも終了コード 0）、`git merge-base --is-ancestor c3b010e0667bb21fb9a2a1acb1d0f6e735693920 c3b010e0`（終了コード 0）:
+
+```text
+run: 49191167903（ci.yml・main への push）
+headSha: c3b010e0667bb21fb9a2a1acb1d0f6e735693920
+conclusion: success
+make verify (fmt + clippy + test)・make verify + build-profiles (macos-latest)・make deny (cargo-deny)・hook script tests (macos-latest)・ci-complete: success
+```
