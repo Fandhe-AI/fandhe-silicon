@@ -194,9 +194,10 @@ use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_DEPTH_CLIP_CONTROL, FEATURE_DUAL_SOURCE_BLENDING,
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-    FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_SHADER_F16,
-    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
-    FEATURE_SUBGROUP_VERTEX, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_PRIMITIVE_INDEX,
+    FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_DRAW_INDEX, FEATURE_SHADER_EARLY_DEPTH_TEST,
+    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP,
+    FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
     FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
     FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
@@ -945,7 +946,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 17] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 22] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -1034,6 +1035,31 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 17] = [
     },
     FeatureRow {
         feature: FEATURE_DUAL_SOURCE_BLENDING,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_EARLY_DEPTH_TEST,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_BARYCENTRICS,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_PER_VERTEX,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_PRIMITIVE_INDEX,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_DRAW_INDEX,
         rule: CudaRule::ProvidedByVulkan,
         source: "CUDA Driver API reference",
     },
@@ -25265,7 +25291,7 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// `ProvidedByVulkan` の規則の行は、表示の時刻の鍵と 5 つのラスタライズ・ブレンドの鍵の 6 行で、表示の時刻の鍵の行は 1 つ。
+    /// `ProvidedByVulkan` の規則の行は、表示の時刻の鍵・5 つのラスタライズ・ブレンドの鍵・5 つの描画系の鍵（TASK-1170）の 11 行で、表示の時刻の鍵の行は 1 つ。
     #[test]
     fn the_display_timing_key_has_the_only_provided_by_vulkan_row() {
         let keys: Vec<FeatureId> = CUDA_FEATURE_TABLE
@@ -25282,6 +25308,11 @@ mod vulkan_only_feature_tests {
                 FEATURE_CONSERVATIVE_RASTERIZATION,
                 FEATURE_DEPTH_CLIP_CONTROL,
                 FEATURE_DUAL_SOURCE_BLENDING,
+                FEATURE_SHADER_EARLY_DEPTH_TEST,
+                FEATURE_SHADER_BARYCENTRICS,
+                FEATURE_SHADER_PER_VERTEX,
+                FEATURE_PRIMITIVE_INDEX,
+                FEATURE_SHADER_DRAW_INDEX,
             ]
         );
         assert_eq!(
@@ -25293,7 +25324,7 @@ mod vulkan_only_feature_tests {
         );
     }
 
-    /// 4 つの鍵の一覧の中で、`ProvidedBySameGpu` を返す鍵は表示の時刻と 5 つのラスタライズ・ブレンドの鍵の 6 つだけで、どの compute capability・属性の捕捉でも
+    /// 4 つの鍵の一覧の中で、`ProvidedBySameGpu` を返す鍵は表示の時刻・5 つのラスタライズ・ブレンドの鍵・5 つの描画系の鍵の 11 個だけで、どの compute capability・属性の捕捉でも
     /// `Unsupported`・`backend` が `Vulkan`・根拠なしを返す。
     #[test]
     fn only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot() {
@@ -25333,9 +25364,14 @@ mod vulkan_only_feature_tests {
                         (FEATURE_POLYGON_MODE_LINE, expected),
                         (FEATURE_POLYGON_MODE_POINT, expected),
                         (FEATURE_CONSERVATIVE_RASTERIZATION, expected),
+                        (FEATURE_SHADER_EARLY_DEPTH_TEST, expected),
                         (FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING, expected),
+                        (FEATURE_SHADER_BARYCENTRICS, expected),
+                        (FEATURE_SHADER_PER_VERTEX, expected),
+                        (FEATURE_SHADER_DRAW_INDEX, expected),
                         (FEATURE_DEPTH_CLIP_CONTROL, expected),
                         (FEATURE_DUAL_SOURCE_BLENDING, expected),
+                        (FEATURE_PRIMITIVE_INDEX, expected),
                     ],
                     "{cc:?} {map:?}"
                 );
@@ -27212,8 +27248,11 @@ mod raster_blend_feature_tests {
     // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
     #[test]
     fn the_five_rows_follow_the_existing_rows() {
-        assert_eq!(CUDA_FEATURE_TABLE.len(), 17);
-        let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[12..].iter().map(|r| r.feature).collect();
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 22);
+        let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[12..17]
+            .iter()
+            .map(|r| r.feature)
+            .collect();
         assert_eq!(tail, RASTER_BLEND_KEYS.to_vec());
     }
 }
@@ -28418,5 +28457,89 @@ mod subgroup_vertex_feature_tests {
                 .iter()
                 .all(|r| r.feature != FEATURE_SUBGROUP_VERTEX)
         );
+    }
+}
+
+/// 能力の表の描画系の 5 機能の行の、device に触らない試験（TASK-1170）。
+#[cfg(test)]
+mod shader_misc_render_feature_tests {
+    use super::*;
+
+    const RENDER_KEYS: [FeatureId; 5] = [
+        FEATURE_SHADER_EARLY_DEPTH_TEST,
+        FEATURE_SHADER_BARYCENTRICS,
+        FEATURE_SHADER_PER_VERTEX,
+        FEATURE_PRIMITIVE_INDEX,
+        FEATURE_SHADER_DRAW_INDEX,
+    ];
+
+    const CCS: [(i32, i32); 6] = [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)];
+    const MAPS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    /// 5 つの鍵は、表に `ProvidedByVulkan` の規則の行を 1 つずつ持つ。
+    // COVF-77・COVF-153・COVF-154・COVF-155・COVF-156
+    #[test]
+    fn the_five_render_keys_have_provided_by_vulkan_rows() {
+        for key in RENDER_KEYS {
+            let rows: Vec<(CudaRule, &str)> = CUDA_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == key)
+                .map(|row| (row.rule, row.source))
+                .collect();
+            assert_eq!(
+                rows,
+                vec![(CudaRule::ProvidedByVulkan, "CUDA Driver API reference")],
+                "{key:?}"
+            );
+        }
+    }
+
+    /// 5 つの鍵は、どの compute capability・属性の捕捉でも `Unsupported`・`Vulkan` の `ProvidedBySameGpu`・根拠なしを返す。
+    // COVF-77・COVF-153・COVF-154・COVF-155・COVF-156
+    #[test]
+    fn the_five_render_keys_are_provided_by_vulkan_for_every_snapshot() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+            evidence: None,
+        };
+        for key in RENDER_KEYS {
+            for cc in CCS {
+                for map in MAPS {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_eq!(
+                        cuda_capability_of(&snapshot, key),
+                        expected,
+                        "{key:?} {cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 5 つの鍵の値は、行の無い鍵の値と区別できる。
+    // COVF-77・COVF-153・COVF-154・COVF-155・COVF-156
+    #[test]
+    fn the_five_render_keys_differ_from_the_unlisted_value() {
+        for key in RENDER_KEYS {
+            for cc in CCS {
+                for map in MAPS {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_ne!(
+                        cuda_capability_of(&snapshot, key),
+                        fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                        "{key:?} {cc:?} {map:?}"
+                    );
+                }
+            }
+        }
     }
 }
