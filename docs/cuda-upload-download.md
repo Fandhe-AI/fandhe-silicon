@@ -158,8 +158,9 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 | ---- | ------------------ |
 | `upload`（同じバッファ） | `InvalidArgument` で拒む |
 | `submit`・`submit_many`（そのバッファを記録した記録先） | `InvalidArgument` で拒む |
-| `download_blocking`・`download_async`・`free` | 拒まない（表の錠を待つ） |
-| `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex` | 拒まない（表の錠を待つ） |
+| `download_blocking`・`download_async` | 拒まない |
+| `free` | 拒まない。読み戻しが領域の写しを持つ間は、解放を保留して戻る |
+| `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex` | 記録は拒まない。転送の終わりも待たない（その記録先の投入は拒む） |
 | 別のバッファへの操作 | 拒まない |
 
 - 拒否は表の錠を取る前に返り、下位の API を呼ばず、投入の番号を消費せず、バッファの内容と表を変えない。投入の拒否では記録先は破棄で閉じる。
@@ -172,7 +173,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 | `readback_marks_count_nested_readers_and_clear_on_drop` | 同じ識別子に印を 2 つ作ると数 2、1 つ破棄で 1、もう 1 つで項目が無くなり、印の無い識別子を外しても何も起きないこと。device に触らない |
 | `readback_marks_report_only_marked_ids` | `first_marked` が印のある識別子だけを返し、無ければ `None` になること。device に触らない |
 | `uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing` | 門で止めた dispatch の出力を `download_blocking` で読んでいる間、`upload`・クリアとコピーの先を記録した記録先の `submit`・`submit_many` が `InvalidArgument` で、拒否は読み戻しの終わりを待たず、投入の回数が変わらないこと。読み戻しが終わると印は 0、内容は dispatch の値、`upload` は通ること。`#[ignore]` |
-| `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれず、門を開けるまで戻らないこと。門を開けると 3 つとも同じ値を返し、印が 0 になること。`#[ignore]` |
+| `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれないこと。`download_blocking` は門を開けるまで戻らず、`download_async` は登録して戻り、`wait_blocking` の中で 1 回だけ同じ値を受け取ること。配達の後に印が 0 になること。`#[ignore]` |
 
 device の要る 2 本は `test`・`native-blocking-wait`・`fault-injection` の module `readback_wait_device_tests` にある。
 
