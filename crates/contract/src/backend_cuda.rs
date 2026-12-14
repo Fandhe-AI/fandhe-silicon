@@ -2401,6 +2401,14 @@ impl<G> Submissions<G> {
         }
     }
 
+    /// 表に残る最も新しい通し番号。呼ぶ前に `reclaim` しておく。
+    ///
+    /// stream は 1 本で投入は積んだ順に終わるので、この番号の終わりはそれ以前の投入の終わりを含む。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn newest_pending(&self) -> Option<u64> {
+        self.pending.keys().next_back().copied()
+    }
+
     /// 回収してから通し番号の完了状態を返す。単体の試験が使う。
     #[cfg(test)]
     fn reclaim_and_state_of(
@@ -6771,7 +6779,9 @@ impl CudaDevice {
 
     /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
     ///
-    /// 検査と読み戻しの印は表の錠の中で済ませ、錠を放してから転送と同期を行う。領域の写しは印より先に落とす。
+    /// 検査と読み戻しの印は錠の中で済ませる。錠を放した後、その時点で表に残る最も新しい投入の終わりを、
+    /// driver の待ちに入らずに問い合わせで待ち、その後に device の stream の転送と同期を行う。
+    /// 待つ間、ほかの操作はこの読み戻しを待たない。領域の写しは印より先に落とす（TASK-344）。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn read(
         &self,
@@ -6781,14 +6791,41 @@ impl CudaDevice {
         len: u64,
     ) -> Result<Vec<u8>, ContractError> {
         self.check_not_lost()?;
-        let (started, mark) = {
-            let buffers = self.lock();
+        let (started, mark, target) = {
+            let (buffers, subs) = self.lock_observed();
+            // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
+            self.check_not_lost()?;
             let started = self.begin_read(op, &buffers, src, offset, len)?;
-            (
-                started,
-                ReadbackMark::new(&self.readback, src.__backend_id()),
-            )
+            let mark = ReadbackMark::new(&self.readback, src.__backend_id());
+            let target = async_wait_target(len, subs.newest_pending(), |sequence| {
+                subs.state_of(sequence, |e| self.classify_event(e))
+            });
+            // 待つ投入の判定の中でロストへ移った場合も、領域の写しを印より先に落としてロストの値を返す。
+            if let Err(lost) = self.check_not_lost() {
+                let ReadStart { slice, .. } = started;
+                drop(slice);
+                drop(mark);
+                return Err(lost);
+            }
+            (started, mark, target)
         };
+        if let Some(sequence) = target {
+            let begun = std::time::Instant::now();
+            let waited = wait_until_limit(
+                std::time::Duration::MAX,
+                || self.observed_state_of(sequence),
+                || begun.elapsed(),
+                std::thread::sleep,
+            )
+            .and_then(|_| self.check_not_lost());
+            if let Err(e) = waited {
+                // 領域の写しを印より先に落とす。
+                let ReadStart { slice, .. } = started;
+                drop(slice);
+                drop(mark);
+                return Err(e);
+            }
+        }
         self.finish_read(started, mark)
     }
 
@@ -9255,6 +9292,44 @@ mod tests {
         });
         assert!(matches!(r, Err(ContractError::BackendFailure { .. })));
         assert!(!called);
+    }
+
+    #[test]
+    fn newest_pending_follows_the_table() {
+        let mut subs = Submissions::<GroupState>::new();
+        assert_eq!(subs.newest_pending(), None);
+        let first = subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        let second = subs.issue(|| Ok(GroupState::Completed)).unwrap();
+        assert_eq!(subs.newest_pending(), Some(second));
+        subs.reclaim(|g| *g);
+        assert_eq!(subs.newest_pending(), Some(second));
+        subs.pending.insert(first, GroupState::Completed);
+        subs.reclaim(|g| *g);
+        assert_eq!(subs.newest_pending(), None);
+    }
+
+    #[test]
+    fn wait_target_for_a_read_follows_the_newest_state() {
+        assert_eq!(
+            async_wait_target(0, Some(3), |_| CompletionState::Pending),
+            None
+        );
+        assert_eq!(
+            async_wait_target(4, None, |_| CompletionState::Pending),
+            None
+        );
+        assert_eq!(
+            async_wait_target(4, Some(3), |_| CompletionState::Pending),
+            Some(3)
+        );
+        assert_eq!(
+            async_wait_target(4, Some(3), |_| CompletionState::Complete),
+            None
+        );
+        assert_eq!(
+            async_wait_target(4, Some(3), |_| CompletionState::Lost),
+            None
+        );
     }
 
     #[test]
