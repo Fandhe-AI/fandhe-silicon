@@ -41,6 +41,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-500）。内容�
 ## 子の行と親の行の書式
 
 観察の値は `ok`・`rejected-binary-archive`・`rejected-compute-pipeline`・`rejected-other`。metallib は拒否の種類によらず `rejected`。
+親の観察の行には、検査つきの設定の子が signal で終わったときだけ `child-signaled` が入る。親だけが作る値で、signal の番号は行の欄に持たず標準エラーに 1 行で出す。
 
 | 行 | 書式 |
 | ---- | ---- |
@@ -49,7 +50,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-500）。内容�
 | 親の観察（metallib） | `broken-metallib setting=<normal\|validation> variant=<名前> result=<名前>` |
 | `Reading` の行 | `broken-archive reading setting=… variant=… reading=…`・`broken-metallib reading setting=… variant=… reading=…` |
 
-子の行の解析は、欄の順・名前・小文字・値の組が固定の形に合うときだけ成功し、欄の違い・過不足・大文字・未知の値は `None`。
+子の行の解析は、欄の順・名前・小文字・値の組が固定の形に合うときだけ成功し、欄の違い・過不足・大文字・未知の値は `None`。`result=child-signaled` を名乗る子の行も `None`。
 
 ## `Reading` の値の表
 
@@ -66,9 +67,9 @@ private spec 側の記録に従う（ポインタのみ。TASK-500）。内容�
 | `ok` | 任意 | `used` |
 | 上のどれでもない | | `indeterminate:mixed` |
 
-検査つきの設定は基準を使わず、壊し方の `T`・`F` の組が `valid` の組と同じなら `same-as-valid-control`、違えば `differs-from-valid-control`。
+検査つきの設定は、`valid` の `T`・`F` のどちらかが `child-signaled` なら全部 `indeterminate:valid-control-failed`。そうでなければ、壊し方の `T`・`F` の組が `valid` の組と同じなら `same-as-valid-control`、違えば `differs-from-valid-control`（壊し方の側だけが `child-signaled` のときも `differs-from-valid-control`）。
 
-metallib は、通常の設定で `valid` が `ok` でなければ全部 `indeterminate:valid-control-failed`、基準を通ると `ok` は `loaded`、`rejected` は `rejected`。検査つきの設定は binary archive と同じ `same-as-valid-control`・`differs-from-valid-control`。
+metallib は、通常の設定で `valid` が `ok` でなければ全部 `indeterminate:valid-control-failed`、基準を通ると `ok` は `loaded`、`rejected` は `rejected`。検査つきの設定は、`valid` が `child-signaled` なら全部 `indeterminate:valid-control-failed`、そうでなければ名前（`ok`・`rejected`・`child-signaled`）が `valid` と同じなら `same-as-valid-control`、違えば `differs-from-valid-control`。
 
 ## 試験（device に触れない `pure_tests`）
 
@@ -76,11 +77,13 @@ metallib は、通常の設定で `valid` が `ok` でなければ全部 `indete
 | ---- | -------- |
 | `breaking_changes_the_bytes_and_keeps_the_length_where_it_should` | 5 つの壊し方の長さと内容。空の入力と全 0 の `zero-fill` は `None` |
 | `flip_sparse_flips_three_distinct_positions_for_any_length` | 長さ 4〜64 のどの入力でも `flip-sparse` は重ならない 3 箇所だけを壊す |
-| `observation_names_and_child_lines_round_trip` | 名前と子の行の往復。欄の違い・余分な欄・大文字の拒否 |
-| `archive_readings_follow_the_fixed_table` | 通常の設定の 5 つの `Reading`、基準が外れたときの 2 つ、検査つきの 2 つ、親の行と `Reading` の行の字句 |
-| `metallib_readings_follow_the_fixed_table` | `loaded`・`rejected`、基準が外れたとき、検査つきの 2 つ、行の字句 |
+| `observation_names_and_child_lines_round_trip` | 名前と子の行の往復。欄の違い・余分な欄・大文字の拒否。`child-signaled` は名前だけで、子の行としては受け付けない |
+| `archive_readings_follow_the_fixed_table` | 通常の設定の 5 つの `Reading`、基準が外れたときの 2 つ、検査つきの 2 つ、検査つきで基準の子が `child-signaled` のとき、親の行と `Reading` の行の字句 |
+| `metallib_readings_follow_the_fixed_table` | `loaded`・`rejected`、基準が外れたとき、検査つきの 2 つ、検査つきで基準の子が `child-signaled` のとき、行の字句 |
 | `missing_rows_never_read_as_same_or_used` | 欠けた行は `same-as-valid-control`・`used` と読まず `indeterminate:mixed` 等に倒す |
 | `metallib_rejection_variants_read_as_rejected` | metallib の拒否の段の違いを `rejected` に正規化。検査つきでは段が違っても `same-as-valid-control` |
+| `only_a_signaled_child_under_validation_becomes_an_observation` | ダミーの子で、検査つきの設定の signal だけが `child-signaled` になり、通常の設定の signal・0 でない終了コード・上限超過・行の食い違いは失敗 |
+| `the_remaining_children_run_after_a_signaled_child` | 最初の子が signal で終わっても、検査つきの設定の残りの子（14 回・6 回）を流して行と `Reading` がそろう。通常の設定では最初の失敗で止まる |
 | `the_child_test_names_are_listed_as_expected` | 子の試験の名前は macOS で 1 件、ほかでは 0 件。ダミーの子は 1 件 |
 | `the_constants_are_fixed` | 環境変数の名前・子 1 つの上限 120 秒・標準出力の上限 1 MiB |
 | `the_role_round_trips_and_rejects_other_values` | 役の値の往復。組の違い・欄の過不足・大文字・未知の名前の拒否 |
@@ -107,7 +110,8 @@ macOS の `device` module にあり、どちらも `#[ignore]` 付き。製品�
 - 設定ごとに子の環境の `MTL_SHADER_VALIDATION` を外す（`normal`）か `1` を渡す（`validation`）。親は変数を持たない。
 - 子は 7 つのファイル × `fail_on_miss` の 2 通り × 設定 2 つ = 28 回。並行にしない。
 - 出す行は、観察の行 28 件（書式は上の表）と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
-- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、28 件そろうこと、一時ディレクトリが消えること。観察の値と `Reading` の値は照らさない。
+- 検査つきの設定の子が signal で終わったときは観察の値 `child-signaled` の行にして、残りの子を流す。通常の設定の子の signal・上限超過・0 でない終了コード・子の行の食い違いは試験の失敗。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、28 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` は `indeterminate:valid-control-failed`（基準の失敗）になったら試験を失敗させる（`assert_ne!`）。それ以外の `Reading` の値は照らさない。
 
 device の要る試験の流し方（`--ignored` を付けたときだけ流れる）:
 
@@ -137,7 +141,8 @@ macOS の `device` module にあり、`#[ignore]` 付き。子の試験は上の
 - 読み込ませるのは `valid` と 5 つの壊し方の 6 つ。`other-function` は使わない。親は device を取らない。
 - 子は 6 つのファイル × 設定 2 つ = 12 回。並行にしない。待ちの上限・標準出力の上限・設定の渡し方は binary archive の試験と同じ。
 - 出す行は、観察の行 12 件と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
-- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、設定ごとに 6 件・合計 12 件そろうこと、一時ディレクトリが消えること。観察の値と `Reading` の値は照らさない。
+- 検査つきの設定の子が signal で終わったときは観察の値 `child-signaled` の行にして、残りの子を流す。通常の設定の子の signal・上限超過・0 でない終了コード・子の行の食い違いは試験の失敗。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、設定ごとに 6 件・合計 12 件そろうこと、一時ディレクトリが消えること。観察の値は照らさない。`Reading` は `indeterminate:valid-control-failed`（基準の失敗）になったら試験を失敗させる（`assert_ne!`）。それ以外の `Reading` の値は照らさない。
 
 流し方（`--ignored` を付けたときだけ流れる）:
 
