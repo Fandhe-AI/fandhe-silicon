@@ -8,15 +8,18 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::execution::SubmitToken;
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LEN: u64 = 64;
+
+/// 門を閉じたまま確かめる部分の上限（門は勝手に開く期限より短く取る）。
+const WINDOW: Duration = Duration::from_millis(250);
 
 /// 試験 1 本の上限。
 const LIMIT: Duration = Duration::from_secs(30);
@@ -228,5 +231,203 @@ fn download_async_of_zero_length_calls_back_with_an_empty_vec() {
         assert_eq!(count(&gated), 1);
         memory.free(src);
         memory.free(dst);
+    });
+}
+
+/// 記録先に `buffer` のクリアを記録して返す。
+fn clear_encoder(
+    device: &dyn Device,
+    buffer: &BufferHandle,
+) -> fandhe_silicon_core::execution::CommandEncoder {
+    let mut encoder = device.queue().create_encoder();
+    assert_eq!(
+        device.memory().clear_buffer(&mut encoder, buffer, 0, LEN),
+        Ok(())
+    );
+    encoder
+}
+
+// MEM-6
+/// 読み戻しが待つ間は、そのバッファへの `upload` と記録先の投入は拒まれ、ほかのバッファ・別の読み戻しは拒まれない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn upload_and_submit_are_rejected_while_a_read_back_waits() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        let src = allocate(d);
+        let dst = allocate(d);
+        let other = allocate(d);
+        let written = bytes();
+        assert_eq!(memory.upload(&src, 0, &written), Ok(()));
+        let started = Instant::now();
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
+        let token = submit_copy(d, &src, &dst);
+        let (first, callback) = sink();
+        memory.download_async(&dst, 0, LEN, callback);
+        assert_eq!(count(&first), 0);
+        assert!(matches!(
+            memory.upload(&dst, 0, &written),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            queue.submit(clear_encoder(d, &dst), &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let mut copy_into = queue.create_encoder();
+        assert_eq!(
+            memory.copy_buffer_to_buffer(&mut copy_into, &src, 0, &dst, 0, LEN),
+            Ok(())
+        );
+        assert!(matches!(
+            queue.submit_many(vec![copy_into], &[], &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(queue.submit(clear_encoder(d, &other), &[]).is_ok());
+        assert!(
+            queue
+                .submit_many(vec![clear_encoder(d, &other)], &[], &[])
+                .is_ok()
+        );
+        let (second, callback) = sink();
+        memory.download_async(&dst, 0, LEN, callback);
+        assert_eq!(count(&second), 0);
+        assert_eq!(count(&first), 0);
+        assert!(started.elapsed() < WINDOW, "the window was exceeded");
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        assert_eq!(memory.upload(&other, 0, &written), Ok(()));
+        assert_eq!(memory.download_blocking(&dst, 0, LEN), Ok(written.clone()));
+        assert_eq!(count(&first), 0);
+        assert_eq!(count(&second), 0);
+        assert!(matches!(
+            memory.upload(&dst, 0, &written),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(queue.wait_blocking(copy_of(&token), None), Ok(()));
+        assert_eq!(*first.lock().unwrap(), vec![Ok(written.clone())]);
+        assert_eq!(*second.lock().unwrap(), vec![Ok(written)]);
+        let _ = queue.poll(copy_of(&token));
+        assert_eq!(count(&first), 1);
+        assert_eq!(count(&second), 1);
+        memory.free(src);
+        memory.free(dst);
+        memory.free(other);
+    });
+}
+
+// MEM-6
+/// 待ちの間の `free` は、callback を `free` の中で 1 回だけ `InvalidArgument` で呼び、後の駆動で増えない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn free_during_the_wait_calls_back_once_with_invalid_argument() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        let src = allocate(d);
+        let dst = allocate(d);
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
+        let token = submit_copy(d, &src, &dst);
+        let (received, callback) = sink();
+        memory.download_async(&dst, 0, LEN, callback);
+        assert_eq!(count(&received), 0);
+        memory.free(dst);
+        assert_eq!(count(&received), 1);
+        assert!(matches!(
+            received.lock().unwrap()[0],
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        assert_eq!(queue.wait_blocking(copy_of(&token), None), Ok(()));
+        assert_eq!(count(&received), 1);
+        memory.free(src);
+    });
+}
+
+// MEM-6
+/// 模擬のロストは、待っている読み戻しへ新しい世代の `DeviceLost` を 1 回だけ渡す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_simulated_loss_hands_device_lost_to_a_waiting_read_back_once() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        let src = allocate(d);
+        let dst = allocate(d);
+        let before = d.generation();
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
+        let token = submit_copy(d, &src, &dst);
+        let (received, callback) = sink();
+        memory.download_async(&dst, 0, LEN, callback);
+        assert_eq!(count(&received), 0);
+        assert_eq!(
+            hooks(d).simulate_device_lost(DeviceLostReason::Unknown),
+            Ok(())
+        );
+        let generation = d.generation();
+        assert!(generation > before);
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec![Err(ContractError::DeviceLost { generation })]
+        );
+        let _ = queue.poll(copy_of(&token));
+        assert_eq!(count(&received), 1);
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+    });
+}
+
+// MEM-6
+/// device の破棄は、待っている読み戻しへ `DeviceLost` を 1 回だけ渡す（門は破棄の中で開く）。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn destroying_the_device_hands_device_lost_to_a_waiting_read_back_once() {
+    within(|| {
+        let device = new_device();
+        let (received, callback) = sink();
+        let generation = {
+            let d = device.as_ref();
+            let src = allocate(d);
+            let dst = allocate(d);
+            assert_eq!(hooks(d).arm_gate(), Ok(()));
+            let _token = submit_copy(d, &src, &dst);
+            d.memory().download_async(&dst, 0, LEN, callback);
+            assert_eq!(count(&received), 0);
+            d.generation()
+        };
+        device.destroy();
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec![Err(ContractError::DeviceLost { generation })]
+        );
+    });
+}
+
+// MEM-6
+/// 門が開いた後に device を落とすと、待っていた読み戻しは書いた値で 1 回だけ呼ばれる。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn dropping_the_device_after_the_gate_opens_hands_the_bytes_once() {
+    within(|| {
+        let device = new_device();
+        let (received, callback) = sink();
+        let written = bytes();
+        {
+            let d = device.as_ref();
+            let src = allocate(d);
+            let dst = allocate(d);
+            assert_eq!(d.memory().upload(&src, 0, &written), Ok(()));
+            assert_eq!(hooks(d).arm_gate(), Ok(()));
+            let _token = submit_copy(d, &src, &dst);
+            d.memory().download_async(&dst, 0, LEN, callback);
+            assert_eq!(count(&received), 0);
+            assert_eq!(hooks(d).open_gate(), Ok(()));
+        }
+        drop(device);
+        assert_eq!(*received.lock().unwrap(), vec![Ok(written)]);
     });
 }
