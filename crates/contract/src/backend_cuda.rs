@@ -12155,6 +12155,7 @@ mod transfer_device_tests {
 #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
 mod readback_wait_device_tests {
     use super::*;
+    use cudarc::driver::sys::CUresult as R;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -12676,6 +12677,47 @@ mod readback_wait_device_tests {
             d.free(x);
             d.free(z);
             d.free(other);
+        });
+    }
+
+    // MEM-6
+    /// 書き手が失敗したときは、待っている読み戻しは `BackendFailure` を 1 回だけ受け、書き込み前の値は渡されず、ロストへも移らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_writer_gives_a_backend_failure_and_not_the_bytes() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            assert!(got.lock().unwrap().is_empty());
+            d.injection.arm("cuEventQuery", R::CUDA_ERROR_INVALID_VALUE);
+            let _ = d.poll(copy_of(&token));
+            {
+                let received = got.lock().unwrap();
+                assert_eq!(received.len(), 1);
+                assert!(matches!(
+                    received[0],
+                    Err(ContractError::BackendFailure {
+                        op: "download_async",
+                        ..
+                    })
+                ));
+            }
+            assert!(!d.is_lost());
+            assert_eq!(d.test_readback_marks(&x), 0);
+            assert_eq!(d.open_gate(), Ok(()));
+            let _ = d.poll(copy_of(&token));
+            assert_eq!(got.lock().unwrap().len(), 1);
+            d.free(x);
+            d.free(z);
         });
     }
 }
