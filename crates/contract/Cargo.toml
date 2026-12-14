@@ -100,6 +100,14 @@ name = "backend_cuda_device_lost"
 required-features = ["backend-cuda", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_download_async"
+required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
+
+[[test]]
+name = "backend_cuda_download_async_without_blocking_wait"
+required-features = ["backend-cuda"]
+
+[[test]]
 name = "backend_cuda_usage_binding"
 required-features = ["backend-cuda", "native-blocking-wait"]
 
