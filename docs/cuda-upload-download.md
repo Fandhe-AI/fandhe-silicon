@@ -152,7 +152,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 
 ## 読み戻しの待ちの間の拒否（5/6）
 
-`CudaDevice::read`（`download_blocking` の本体。`download_async` は `begin_async_read` で同じ検査と印を行い、待つ投入が無ければ `finish_read` で同じ流れを呼び出しの中で終え〔device の stream を同期するので、先に積まれた別のバッファの投入の完了も待つ〕、待つ投入があれば登録して戻る）は、検査と印を表の錠の中で済ませ、錠を放してから `memcpy_dtoh` と `synchronize` まで終える。その読み戻しの間（範囲の照らしが通った後から、`download_blocking` は関数を出るまで、`download_async` は callback を配達するまで。登録した読み戻しは、駆動の点が device ごとの別の stream に積む転送で配達し、積んだ転送の終わりを確かめられたときだけ、固定した host の領域・領域の写し・stream を解放して印を外す。確かめられなければどれも落とさず、印も外さずに手放し、写しが残るのでそのバッファの解放・再利用・書き込みは止まったままになる。callback はどちらでも 1 回呼ぶ）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
+`CudaDevice::read`（`download_blocking` の本体。`download_async` は `begin_async_read` で同じ検査と印を行い、待つ投入が無ければ `finish_read` で同じ流れを呼び出しの中で終え〔device の stream を同期するので、先に積まれた別のバッファの投入の完了も待つ〕、待つ投入があれば登録して戻る。範囲が空なら待つ投入の有無によらず登録せずその場で空の成功を返す〔TASK-344〕）は、検査と印を表の錠の中で済ませ、錠を放してから `memcpy_dtoh` と `synchronize` まで終える。その読み戻しの間（範囲の照らしが通った後から、`download_blocking` は関数を出るまで、`download_async` は callback を配達するまで。登録した読み戻しは、駆動の点が device ごとの別の stream に積む転送で配達し、積んだ転送の終わりを確かめられたときだけ、固定した host の領域・領域の写し・stream を解放して印を外す。確かめられなければどれも落とさず、印も外さずに手放し、写しが残るのでそのバッファの解放・再利用・書き込みは止まったままになる。callback はどちらでも 1 回呼ぶ）、読んでいるバッファの識別子に印を残す。印は型 `ReadbackMarks`（識別子ごとの数）と、作るときに足して `Drop` で外す `ReadbackMark` で持ち、feature を問わない。
 
 | 操作 | 読み戻しの待ちの間 |
 | ---- | ------------------ |

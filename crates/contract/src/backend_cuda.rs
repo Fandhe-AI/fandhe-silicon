@@ -4629,6 +4629,18 @@ fn wait_target(
     (state_of(sequence) == CompletionState::Pending).then_some(sequence)
 }
 
+/// 範囲が空の読み戻しは待つ投入を判定せず `None`。それ以外は `wait_target`（TASK-344）。
+fn async_wait_target(
+    len: u64,
+    last_submission: Option<u64>,
+    state_of: impl Fn(u64) -> CompletionState,
+) -> Option<u64> {
+    if len == 0 {
+        return None;
+    }
+    wait_target(last_submission, state_of)
+}
+
 /// 駆動が `judged` の世代で決めた値を、呼ぶ直前の世代 `current` で直す。世代が進んでいれば `Lost`、そうでなければ決めた値。
 fn delivered_state(decided: CompletionState, judged: u64, current: u64) -> CompletionState {
     if current > judged {
@@ -6804,7 +6816,7 @@ impl CudaDevice {
     /// `download_async` の呼び出しの時点の検査。待つ投入が無ければ読む元と印を `Now` で返し（呼ぶ側が `finish_read` で読み終える）、待つなら登録して `Registered` を返す。
     ///
     /// 検査・待つ投入の判定・登録は、バッファの表 → 投入済みの表の錠の中で 1 回に行う。登録するときは印を 1 つ足す。
-    /// 待つ投入が無い・完了・失敗で終端のときは、登録せずにその場で読む。
+    /// 待つ投入が無い・完了・失敗で終端のとき、または範囲が空のときは、登録せずにその場で読む（TASK-344）。
     fn begin_async_read(
         &self,
         src: &BufferHandle,
@@ -6821,7 +6833,7 @@ impl CudaDevice {
         let started = self.begin_read("download_async", &buffers, src, offset, len)?;
         let id = src.__backend_id();
         let last = buffers.map.get(&id).and_then(|entry| entry.last_submission);
-        let target = wait_target(last, |sequence| {
+        let target = async_wait_target(len, last, |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
@@ -6859,7 +6871,7 @@ impl CudaDevice {
 enum AsyncStart<'a> {
     /// 配達を待つ読み戻しとして登録した。callback は呼ばない。
     Registered,
-    /// 待つ投入が無いので、その場で読む。
+    /// 待つ投入が無い、または範囲が空なので、その場で読む。
     Now {
         started: ReadStart,
         mark: ReadbackMark<'a>,
@@ -7356,9 +7368,11 @@ impl MemoryOps for CudaDevice {
     /// stream の転送と同期まで呼び出しの中で終え、戻る前に callback を 1 回呼ぶ。この同期は、先に device の stream に積まれた
     /// 別のバッファの投入の完了も待つ。完了を進める `poll` などは `SubmitToken` を
     /// 受けるので、投入を持たない呼び出しには完了を進める手段が無く、一部を積んだ後に失敗した投入は番号を持たず待つ投入の
-    /// 判定に入らないためである。範囲が空なら転送せず、空の成功を 1 回呼ぶ。ロスト済み・検査に外れる・結果の領域を確保できない・
+    /// 判定に入らないためである。ロスト済み・検査に外れる・結果の領域を確保できない・
     /// 転送が失敗した場合も、この呼び出しの中で callback を 1 回呼ぶ。ロストと明示の破棄と `Drop` は、登録した読み戻しと
     /// 積んだ転送の callback を `DeviceLost` で 1 回ずつ呼ぶ。callback は錠を持たずに呼ぶ。
+    ///
+    /// 範囲が空なら、待つ投入の有無によらず登録も転送もせず、呼び出しの中で空の成功を 1 回呼ぶ（TASK-344）。
     ///
     /// 配達の前に待つ投入が失敗で終わっていたら、読まずに `BackendFailure` を 1 回渡す（device はロストへ移さない）。
     /// 配達を待つ間に `free` されたバッファの読み戻しは、`free` の中で `InvalidArgument` を 1 回渡して取り消す。
@@ -27989,6 +28003,34 @@ mod readback_wait_tests {
     #[test]
     fn a_wait_target_is_the_sequence_while_it_is_pending() {
         assert_eq!(wait_target(Some(3), |_| CompletionState::Pending), Some(3));
+    }
+
+    // MEM-77
+    /// 範囲が空なら未完了の投入があっても待たず、投入の状態も見ない。
+    #[test]
+    fn an_empty_read_back_has_no_wait_target_even_while_a_sequence_is_pending() {
+        let calls = std::cell::Cell::new(0usize);
+        let state_of = |_| {
+            calls.set(calls.get() + 1);
+            CompletionState::Pending
+        };
+        assert_eq!(async_wait_target(0, Some(3), state_of), None);
+        assert_eq!(async_wait_target(0, None, state_of), None);
+        assert_eq!(calls.get(), 0);
+    }
+
+    // MEM-77
+    /// 範囲が空でなければ `wait_target` と同じ。
+    #[test]
+    fn a_non_empty_read_back_keeps_the_wait_target() {
+        assert_eq!(
+            async_wait_target(1, Some(3), |_| CompletionState::Pending),
+            Some(3)
+        );
+        assert_eq!(
+            async_wait_target(1, Some(3), |_| CompletionState::Complete),
+            None
+        );
     }
 
     // MEM-6
