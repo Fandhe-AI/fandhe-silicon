@@ -76,7 +76,9 @@
 //! 待つ投入が無ければ、登録せずに `download_blocking` と同じ流れで device の stream の転送と同期まで呼び出しの中で終え、callback を
 //! 1 回呼ぶ（範囲が空なら空の成功を 1 回）。この場合は待つ。同じ stream に積まれたほかの投入の完了も待つ。登録した読み戻しだけが、駆動の点で device ごとの別の stream へ積む転送で配達される。
 //! `wait_blocking` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
-//! ロストと破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
+//! ロストと明示の破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
+//! device の `Drop` は、同期を確かめたら登録した読み戻しを駆動の点と同じ判定で配る（完了は device の stream で読んで成功、待つ投入の失敗は
+//! `BackendFailure`、残りは `DeviceLost`）。確かめられないときと積んだ転送は `DeviceLost`。
 //! 配達を待つ間に `free` されたバッファの読み戻しは、`free` の中で callback を `InvalidArgument` で 1 回呼んで取り消す
 //! （ロスト後は `DeviceLost`）。待つ投入が失敗で終わったときは、読まずに `BackendFailure` を 1 回渡し、device はロストへ移さない。
 //! 積んだ転送の終わりは、取り出した前の失敗の記録と同期の失敗が sticky error ならロストへ移す形で確かめる。確かめられたときだけ
@@ -4320,9 +4322,9 @@ struct CudaDevice {
 }
 
 impl Drop for CudaDevice {
-    /// stream を同期してから、登録済みの完了の callback を呼び、再利用の一覧・確保済みのバッファ・
-    /// パイプライン・投入の表・問合せの組の表（枠が持つ event）を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
-    /// ロストの通知は呼ばない。`Drop` から panic は外へ出さない。
+    /// stream を同期し、完了の callback と登録済みの読み戻しを配ってから資源を解放する。
+    /// 同期を確かめられないときは、読み戻しと callback は `DeviceLost`、資源・stream・基準の event は解放しない。
+    /// ロストの通知は呼ばず、`Drop` から panic は外へ出さない。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn drop(&mut self) {
         #[cfg(feature = "fault-injection")]
@@ -4355,14 +4357,20 @@ impl Drop for CudaDevice {
         if let Some(payload) = run_callbacks(ready) {
             discard_panic(payload);
         }
-        let readbacks = self
-            .submissions
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take_all_readbacks();
-        if let Some(payload) = self.fail_readbacks(readbacks) {
+        let judged = teardown_readbacks(
+            self.submissions
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            synced,
+            generation,
+            event_state,
+        );
+        let (settle_panic, transfers_ok) = self.settle_readbacks_on_drop(judged, generation);
+        if let Some(payload) = settle_panic {
             discard_panic(payload);
         }
+        // 読み戻しの転送で終わりを確かめられなかったときは、ここでもう一度確かめる。
+        let synced = synced && (transfers_ok || sync_confirmed(|| self.stream.synchronize()));
         if let Some(payload) = self.fail_in_flight() {
             discard_panic(payload);
         }
@@ -4557,6 +4565,28 @@ fn teardown_ready<G>(
             .map(|callback| (callback, CompletionState::Lost)),
     );
     ready
+}
+
+/// device の `Drop` で配る読み戻しと判定。同期を確かめたら `take_due_readbacks` と同じ判定、判定が付かず残ったものと、
+/// 同期を確かめられないときは `Lost`。どの読み戻しも 1 回だけ返り、表は空になる。
+/// `teardown_ready` の後に呼ぶ（回収と、解決先へ書く前の投入の失敗への移しを済ませてから）。
+fn teardown_readbacks<G>(
+    subs: &mut Submissions<G>,
+    synced: bool,
+    generation: u64,
+    classify: impl Fn(&G) -> GroupState,
+) -> Vec<(ReadbackWait, ReadbackJudgement)> {
+    let mut judged = if synced {
+        subs.take_due_readbacks(generation, &classify)
+    } else {
+        Vec::new()
+    };
+    judged.extend(
+        subs.take_all_readbacks()
+            .into_iter()
+            .map(|wait| (wait, ReadbackJudgement::Lost)),
+    );
+    judged
 }
 
 /// 明示の破棄の順。`flush` → `sync` → `notify` → `release` を 1 回ずつ呼び、最初の panic の中身を返す。
@@ -4883,9 +4913,79 @@ impl CudaDevice {
         run_readbacks(ready)
     }
 
+    /// device の `Drop` で、判定の付いた読み戻しの値を決めて callback に渡す。呼ぶのは錠を持たずに。
+    ///
+    /// `Ready` は呼ぶ直前に世代を読み直し、`judged` より進んでいれば読まずに `DeviceLost`、そうでなければ読む元を引き直して
+    /// device の stream で読む。`Failed` は `BackendFailure`、`Lost` は `DeviceLost`。値を決める途中の panic は 1 件の
+    /// `BackendFailure` として渡す。返すのは最初の panic の中身と、`Ready` の転送がすべて成功したか（`Ready` が無ければ `true`）。
+    fn settle_readbacks_on_drop(
+        &self,
+        judged_waits: Vec<(ReadbackWait, ReadbackJudgement)>,
+        judged: u64,
+    ) -> (Option<Box<dyn std::any::Any + Send>>, bool) {
+        let mut transfers_ok = true;
+        let mut ready = Vec::with_capacity(judged_waits.len());
+        let mut kept = Vec::with_capacity(judged_waits.len());
+        for (wait, judgement) in judged_waits {
+            let current = self.current_generation();
+            let lost = || ContractError::DeviceLost {
+                generation: current,
+            };
+            let source = if judgement == ReadbackJudgement::Ready && current <= judged {
+                Some(readback_source(&self.lock(), &wait))
+            } else {
+                None
+            };
+            let ReadbackWait {
+                buffer_id,
+                out,
+                callback,
+                ..
+            } = wait;
+            let mark = ReadbackMark::adopt(&self.readback, buffer_id);
+            let value = match (judgement, source) {
+                (ReadbackJudgement::Ready, Some(Ok(Some((slice, start, end))))) => {
+                    let decided = catch_unwind(AssertUnwindSafe(|| {
+                        self.transfer_into(&slice, start, end, out)
+                    }));
+                    drop(slice);
+                    match decided {
+                        Ok(Ok(bytes)) => Ok(bytes),
+                        Ok(Err(e)) => {
+                            transfers_ok = false;
+                            Err(e)
+                        }
+                        Err(payload) => {
+                            transfers_ok = false;
+                            discard_panic(payload);
+                            Err(ContractError::BackendFailure {
+                                op: "download_async",
+                                backend: BACKEND,
+                                detail: "the read-back transfer panicked".into(),
+                            })
+                        }
+                    }
+                }
+                (ReadbackJudgement::Ready, Some(Ok(None))) => Ok(out),
+                (ReadbackJudgement::Ready, Some(Err(e))) => Err(e),
+                (ReadbackJudgement::Failed, _) => Err(ContractError::BackendFailure {
+                    op: "download_async",
+                    backend: BACKEND,
+                    detail: "the submission the read-back waited for failed".into(),
+                }),
+                _ => Err(lost()),
+            };
+            ready.push((callback, value));
+            kept.push(mark);
+        }
+        let panic = run_readbacks(ready);
+        drop(kept);
+        (panic, transfers_ok)
+    }
+
     /// 取り出した読み戻しを、印を外してから `DeviceLost`（今の世代）で全部配達する。錠を持たずに呼ぶ。
     ///
-    /// 世代の古い読み戻しの配達と、破棄・`Drop` の終了で使う。最初の panic の中身を返す。
+    /// 世代の古い読み戻しの配達と、明示の破棄の終了で使う。最初の panic の中身を返す。
     fn fail_readbacks(&self, waits: Vec<ReadbackWait>) -> Option<Box<dyn std::any::Any + Send>> {
         let generation = self.current_generation();
         let ready = self
@@ -6878,6 +6978,7 @@ impl Device for CudaDevice {
     fn fault_hooks(&self) -> Option<&dyn FaultHooks> {
         Some(self)
     }
+    /// 登録した読み戻しと積んだ転送も待たずに `DeviceLost` で 1 回ずつ呼ぶ。
     /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、stream を同期し、`fault-injection` のビルドでは
     /// ロストの通知を `Destroyed` で 1 回呼んでから解放する。最初の panic は解放の後に再送出する。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
@@ -28022,6 +28123,49 @@ mod readback_wait_tests {
         }
         assert!(t.take_all_readbacks().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // MEM-6
+    /// 破棄で、同期を確かめたら完了は `Ready`・失敗は `Failed`・世代が進んだものは `Lost`、
+    /// 判定が付かず残ったものは `Lost`。表は空になる。
+    #[test]
+    fn teardown_judges_each_wait_after_a_confirmed_sync() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Completed));
+        let _ = t.issue(|| Ok(GroupState::Failed));
+        let _ = t.issue(|| Ok(GroupState::Pending));
+        t.register_readback(wait_of(1, 1, 2, 1, &calls));
+        t.register_readback(wait_of(2, 1, 2, 2, &calls));
+        t.register_readback(wait_of(3, 1, 1, 1, &calls));
+        t.register_readback(wait_of(4, 1, 2, 3, &calls));
+        let judged = teardown_readbacks(&mut t, true, 2, |g| *g);
+        let got: Vec<(u64, ReadbackJudgement)> =
+            judged.iter().map(|(w, j)| (w.buffer_id, *j)).collect();
+        assert_eq!(
+            got,
+            [
+                (1, ReadbackJudgement::Ready),
+                (2, ReadbackJudgement::Failed),
+                (3, ReadbackJudgement::Lost),
+                (4, ReadbackJudgement::Lost),
+            ]
+        );
+        assert!(t.readbacks.is_empty());
+    }
+
+    // MEM-6
+    /// 同期を確かめられなければ、完了していた投入を待つものも `Lost`。
+    #[test]
+    fn teardown_delivers_lost_without_a_confirmed_sync() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Completed));
+        t.register_readback(wait_of(1, 1, 1, 1, &calls));
+        let judged = teardown_readbacks(&mut t, false, 1, |g| *g);
+        assert_eq!(judged.len(), 1);
+        assert_eq!(judged[0].1, ReadbackJudgement::Lost);
+        assert!(t.readbacks.is_empty());
     }
 }
 
