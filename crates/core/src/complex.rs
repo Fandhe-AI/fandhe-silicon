@@ -1,0 +1,224 @@
+//! 複素数の値の型・バイト列の並び・ホストのバイト列との変換（TASK-2742 のポインタ）。
+//!
+//! `to_le_bytes`・`from_le_bytes` などで直列化したバイト列の並びは実部、虚部の順で、各成分はリトルエンディアン。
+//! 構造体自体のメモリ配置（`repr`）は保証しない。
+//! 半精度の 2 型の成分は、それぞれの形式のビット列を `u16` で持つ。
+
+use crate::error::ContractError;
+
+macro_rules! complex_type {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $comp:ty, $n:literal, $half:literal,
+        $re:expr, $im:expr, $bytes:expr
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, Default)]
+        pub struct $name {
+            /// 実部。
+            pub re: $comp,
+            /// 虚部。
+            pub im: $comp,
+        }
+
+        impl $name {
+            #[doc = concat!("1 要素のバイト数（実部と虚部の合計。`", stringify!($n), "`）。")]
+            ///
+            /// ```
+            #[doc = concat!("use fandhe_silicon_core::complex::", stringify!($name), ";")]
+            #[doc = concat!("assert_eq!(", stringify!($name), "::BYTE_SIZE, ", stringify!($n), ");")]
+            /// ```
+            pub const BYTE_SIZE: usize = $n;
+
+            /// 実部、虚部の順にリトルエンディアンで並べたバイト列を返す。
+            ///
+            /// ```
+            #[doc = concat!("use fandhe_silicon_core::complex::", stringify!($name), ";")]
+            #[doc = concat!("let v = ", stringify!($name), " { re: ", stringify!($re), ", im: ", stringify!($im), " };")]
+            #[doc = concat!("assert_eq!(v.to_le_bytes(), ", stringify!($bytes), ");")]
+            /// ```
+            pub fn to_le_bytes(self) -> [u8; $n] {
+                let mut out = [0u8; $n];
+                out[..$half].copy_from_slice(&self.re.to_le_bytes());
+                out[$half..].copy_from_slice(&self.im.to_le_bytes());
+                out
+            }
+
+            /// 前半を実部、後半を虚部として読む（各成分はリトルエンディアン）。
+            ///
+            /// ```
+            #[doc = concat!("use fandhe_silicon_core::complex::", stringify!($name), ";")]
+            #[doc = concat!("let bytes = ", stringify!($bytes), ";")]
+            #[doc = concat!("let v = ", stringify!($name), "::from_le_bytes(bytes);")]
+            /// assert_eq!(v.to_le_bytes(), bytes);
+            /// ```
+            pub fn from_le_bytes(bytes: [u8; $n]) -> Self {
+                let mut re = [0u8; $half];
+                let mut im = [0u8; $half];
+                re.copy_from_slice(&bytes[..$half]);
+                im.copy_from_slice(&bytes[$half..]);
+                Self {
+                    re: <$comp>::from_le_bytes(re),
+                    im: <$comp>::from_le_bytes(im),
+                }
+            }
+
+            /// 要素の列を、要素ごとの `to_le_bytes` を順に並べたバイト列へ書き出す。
+            ///
+            /// 返す長さは `values.len() * BYTE_SIZE`。
+            ///
+            /// ```
+            #[doc = concat!("use fandhe_silicon_core::complex::", stringify!($name), ";")]
+            #[doc = concat!("let v = ", stringify!($name), " { re: ", stringify!($re), ", im: ", stringify!($im), " };")]
+            #[doc = concat!("let bytes = ", stringify!($name), "::slice_to_le_bytes(&[v, v]);")]
+            #[doc = concat!("assert_eq!(bytes.len(), 2 * ", stringify!($name), "::BYTE_SIZE);")]
+            /// ```
+            pub fn slice_to_le_bytes(values: &[Self]) -> Vec<u8> {
+                let mut out = Vec::new();
+                if let Some(total) = values.len().checked_mul(Self::BYTE_SIZE) {
+                    out.reserve(total);
+                }
+                for v in values {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out
+            }
+
+            /// バイト列を要素の列へ読み込む。空の入力は空の列を返す。
+            ///
+            /// # Errors
+            ///
+            /// 長さが `BYTE_SIZE` の倍数でないとき `ContractError::InvalidArgument`。
+            ///
+            /// ```
+            /// use fandhe_silicon_core::error::ContractError;
+            #[doc = concat!("use fandhe_silicon_core::complex::", stringify!($name), ";")]
+            #[doc = concat!("let ok = ", stringify!($name), "::slice_from_le_bytes(&", stringify!($bytes), ").unwrap();")]
+            /// assert_eq!(ok.len(), 1);
+            #[doc = concat!("let bad = ", stringify!($name), "::slice_from_le_bytes(&[0u8; 1]);")]
+            /// assert!(matches!(bad, Err(ContractError::InvalidArgument(_))));
+            /// ```
+            pub fn slice_from_le_bytes(bytes: &[u8]) -> Result<Vec<Self>, ContractError> {
+                if bytes.len() % Self::BYTE_SIZE != 0 {
+                    return Err(ContractError::InvalidArgument(format!(
+                        "byte length {} is not a multiple of the element size {}",
+                        bytes.len(),
+                        Self::BYTE_SIZE
+                    )));
+                }
+                let mut out = Vec::with_capacity(bytes.len() / Self::BYTE_SIZE);
+                for chunk in bytes.chunks_exact(Self::BYTE_SIZE) {
+                    let mut arr = [0u8; $n];
+                    arr.copy_from_slice(chunk);
+                    out.push(Self::from_le_bytes(arr));
+                }
+                Ok(out)
+            }
+        }
+    };
+}
+
+complex_type!(
+    /// 単精度の複素数。成分は `f32`。
+    Complex32,
+    f32,
+    8,
+    4,
+    1.0f32,
+    -2.0f32,
+    [0u8, 0, 0x80, 0x3f, 0, 0, 0, 0xc0]
+);
+
+complex_type!(
+    /// 倍精度の複素数。成分は `f64`。
+    Complex64,
+    f64,
+    16,
+    8,
+    1.0f64,
+    -2.0f64,
+    [0u8, 0, 0, 0, 0, 0, 0xf0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0xc0]
+);
+
+complex_type!(
+    /// 半精度（binary16）の複素数。成分は binary16 のビット列を持つ `u16`。
+    ComplexBinary16,
+    u16,
+    4,
+    2,
+    0x3c00u16,
+    0xc000u16,
+    [0u8, 0x3c, 0, 0xc0]
+);
+
+complex_type!(
+    /// bfloat16 の複素数。成分は bfloat16 のビット列を持つ `u16`。
+    ComplexBfloat16,
+    u16,
+    4,
+    2,
+    0x3f80u16,
+    0xc000u16,
+    [0x80u8, 0x3f, 0, 0xc0]
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_size_and_layout() {
+        assert_eq!(ComplexBinary16::BYTE_SIZE, 4);
+        assert_eq!(ComplexBfloat16::BYTE_SIZE, 4);
+        assert_eq!(Complex32::BYTE_SIZE, 8);
+        assert_eq!(Complex64::BYTE_SIZE, 16);
+
+        let c32 = Complex32 { re: 1.0, im: -2.0 };
+        let b = c32.to_le_bytes();
+        assert_eq!(&b[..4], &1.0f32.to_le_bytes());
+        assert_eq!(&b[4..], &(-2.0f32).to_le_bytes());
+        let back = Complex32::from_le_bytes(b);
+        assert_eq!(back.re.to_bits(), c32.re.to_bits());
+        assert_eq!(back.im.to_bits(), c32.im.to_bits());
+
+        let c64 = Complex64 { re: -0.5, im: 3.25 };
+        let b = c64.to_le_bytes();
+        assert_eq!(&b[..8], &(-0.5f64).to_le_bytes());
+        assert_eq!(&b[8..], &3.25f64.to_le_bytes());
+        let back = Complex64::from_le_bytes(b);
+        assert_eq!(back.re.to_bits(), c64.re.to_bits());
+        assert_eq!(back.im.to_bits(), c64.im.to_bits());
+
+        let h = ComplexBinary16 {
+            re: 0x3c00,
+            im: 0xc000,
+        };
+        assert_eq!(h.to_le_bytes(), [0x00, 0x3c, 0x00, 0xc0]);
+        let back = ComplexBinary16::from_le_bytes(h.to_le_bytes());
+        assert_eq!((back.re, back.im), (0x3c00, 0xc000));
+
+        let g = ComplexBfloat16 {
+            re: 0x3f80,
+            im: 0xc000,
+        };
+        assert_eq!(g.to_le_bytes(), [0x80, 0x3f, 0x00, 0xc0]);
+        let back = ComplexBfloat16::from_le_bytes(g.to_le_bytes());
+        assert_eq!((back.re, back.im), (0x3f80, 0xc000));
+
+        let vals = [c32, Complex32 { re: 0.5, im: 7.0 }];
+        let bytes = Complex32::slice_to_le_bytes(&vals);
+        assert_eq!(bytes.len(), 2 * Complex32::BYTE_SIZE);
+        let back = Complex32::slice_from_le_bytes(&bytes).unwrap();
+        assert_eq!(back.len(), 2);
+        for (a, b) in vals.iter().zip(back.iter()) {
+            assert_eq!(a.re.to_bits(), b.re.to_bits());
+            assert_eq!(a.im.to_bits(), b.im.to_bits());
+        }
+        assert!(Complex32::slice_to_le_bytes(&[]).is_empty());
+        assert!(Complex32::slice_from_le_bytes(&[]).unwrap().is_empty());
+        assert!(matches!(
+            Complex64::slice_from_le_bytes(&[0u8; 17]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+}
