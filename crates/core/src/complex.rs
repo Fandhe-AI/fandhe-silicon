@@ -162,6 +162,83 @@ complex_type!(
     [0x80u8, 0x3f, 0, 0xc0]
 );
 
+/// 複素数の演算の用途の区分。
+///
+/// ```
+/// use fandhe_silicon_core::complex::{ComplexClass, ComplexOp};
+/// assert_eq!(ComplexOp::Eq.class(), ComplexClass::Compare);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ComplexClass {
+    /// 読み出し・書き込み・実部と虚部の取り出し・組み立て。
+    Core,
+    /// 等しい・等しくない。
+    Compare,
+    /// 加減乗除・符号反転・共役・絶対値。
+    Math,
+}
+
+/// 複素数の演算の種類。
+///
+/// ```
+/// use fandhe_silicon_core::complex::{ComplexClass, ComplexOp};
+/// assert_eq!(ComplexOp::Conj.class(), ComplexClass::Math);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ComplexOp {
+    /// 読み出し。
+    Read,
+    /// 書き込み。
+    Write,
+    /// 実部の取り出し。
+    Real,
+    /// 虚部の取り出し。
+    Imag,
+    /// 2 つの実数からの組み立て。
+    FromParts,
+    /// 等しい。
+    Eq,
+    /// 等しくない。
+    Ne,
+    /// 加算。
+    Add,
+    /// 減算。
+    Sub,
+    /// 乗算。
+    Mul,
+    /// 除算。
+    Div,
+    /// 符号反転。
+    Neg,
+    /// 共役。
+    Conj,
+    /// 絶対値。
+    Abs,
+}
+
+impl ComplexOp {
+    /// この演算が属する用途の区分を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::complex::{ComplexClass, ComplexOp};
+    /// assert_eq!(ComplexOp::Read.class(), ComplexClass::Core);
+    /// assert_eq!(ComplexOp::Abs.class(), ComplexClass::Math);
+    /// ```
+    pub const fn class(self) -> ComplexClass {
+        match self {
+            Self::Read | Self::Write | Self::Real | Self::Imag | Self::FromParts => {
+                ComplexClass::Core
+            }
+            Self::Eq | Self::Ne => ComplexClass::Compare,
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Neg | Self::Conj | Self::Abs => {
+                ComplexClass::Math
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +297,50 @@ mod tests {
             Complex64::slice_from_le_bytes(&[0u8; 17]),
             Err(ContractError::InvalidArgument(_))
         ));
+    }
+
+    #[test]
+    fn op_classes_cover_all_values() {
+        let all = [
+            ComplexOp::Read,
+            ComplexOp::Write,
+            ComplexOp::Real,
+            ComplexOp::Imag,
+            ComplexOp::FromParts,
+            ComplexOp::Eq,
+            ComplexOp::Ne,
+            ComplexOp::Add,
+            ComplexOp::Sub,
+            ComplexOp::Mul,
+            ComplexOp::Div,
+            ComplexOp::Neg,
+            ComplexOp::Conj,
+            ComplexOp::Abs,
+        ];
+        let mut counts = [0usize; 3];
+        for op in all {
+            let expected = match op {
+                ComplexOp::Read
+                | ComplexOp::Write
+                | ComplexOp::Real
+                | ComplexOp::Imag
+                | ComplexOp::FromParts => ComplexClass::Core,
+                ComplexOp::Eq | ComplexOp::Ne => ComplexClass::Compare,
+                ComplexOp::Add
+                | ComplexOp::Sub
+                | ComplexOp::Mul
+                | ComplexOp::Div
+                | ComplexOp::Neg
+                | ComplexOp::Conj
+                | ComplexOp::Abs => ComplexClass::Math,
+            };
+            assert_eq!(op.class(), expected);
+            counts[match expected {
+                ComplexClass::Core => 0,
+                ComplexClass::Compare => 1,
+                ComplexClass::Math => 2,
+            }] += 1;
+        }
+        assert_eq!(counts, [5, 2, 7]);
     }
 }
