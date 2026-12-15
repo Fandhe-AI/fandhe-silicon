@@ -234,6 +234,16 @@ mod cuda_cudac_flow_device_tests;
 ))]
 mod cuda_subgroup_device_tests;
 
+// volatile を使う CUDA C のカーネルと CPU の参照・試験（TASK-1170 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_shader_misc_device_tests;
+
 // N・G のカーネルの出力の形（長さ・区切り・番兵・印）を確かめる試験とその純粋な部品（TASK-952 のポインタ）。
 #[cfg(all(
     test,
