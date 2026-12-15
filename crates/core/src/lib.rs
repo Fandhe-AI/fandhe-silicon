@@ -66,6 +66,7 @@ pub mod error;
 pub mod execution;
 pub mod feature_key;
 pub mod hash;
+pub mod instance_flags;
 #[cfg(feature = "ext-interop")]
 pub mod interop;
 pub mod limit_key;
