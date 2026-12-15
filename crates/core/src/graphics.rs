@@ -1483,6 +1483,11 @@ pub use composite_alpha::{
     CompositeAlphaMode, composite_alpha_mode_list, resolve_composite_alpha_mode,
 };
 
+mod color_space;
+pub use color_space::{
+    SurfaceColorSpace, SurfaceColorSpaces, auto_color_space, resolve_color_space,
+};
+
 mod pass_state;
 pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
 
