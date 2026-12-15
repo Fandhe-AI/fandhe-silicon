@@ -503,3 +503,7 @@ required-features = ["wgsl"]
 [[test]]
 name = "complex_bytes"
 required-features = ["test-support"]
+
+[[test]]
+name = "complex_reference"
+required-features = ["test-support"]

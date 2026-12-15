@@ -52,6 +52,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 往復の試験は、`BYTE_SIZE` が 4・4・8・16 であること、`to_le_bytes` が実部・虚部の順のリトルエンディアンであること、`from_le_bytes`・`slice_to_le_bytes`・`slice_from_le_bytes` で読み戻した成分が全部一致することを確かめる。長さが倍数でないバイト列は `InvalidArgument`、空は空の列を返す。
 - 取り出しの試験は、`real_parts`・`imag_parts` が元の成分とビット一致し、`from_parts` がその逆になること、実数の列から作って取り出すと元に戻ること、要素数 0 は空を返し、長さ違いは `ReferenceError::LengthMismatch`（`input` は `"im"`）を返すことを確かめる。
 
+## 比較と数学の演算の試験（5/6）
+
+- 比較は、同じ値・実部だけ違う・虚部だけ違う・`+0` と `-0`・NaN（実部・虚部・両方）・`±∞` の表で `equal` の結果を確かめ、全行で `not_equal` が否定になることと、16 bit の 2 型の結果が f32 と同じことを確かめる。
+- 加算・減算・乗算・除算は、4 型それぞれで手で計算した値とビット一致させる。除算は `|c| >= |d|` の側と `|c| < |d|` の側を 1 入力ずつ使う。
+- 16 bit の 2 型は、広げた f32 で計算して 1 回だけ丸めた値と一致し、積を一度丸めてから引いた値とは異なる入力を使う。
+- 符号反転と共役は、`-0`・NaN・最小の非正規化数を含む列で、符号のビットだけが反転することを確かめる。除数が 0 の除算は panic せず NaN を返す。
+- 絶対値は、`3+4i`・0・無限大・NaN と、二乗するとあふれる大きさの値（`Complex32`・`Complex64`）を確かめる。二項の関数は長さ違いで `ReferenceError::LengthMismatch`（`input` は `"b"`）を返し、空の入力は空を返す。
+
 ## 確かめ方
 
 ```sh
@@ -60,6 +68,7 @@ cargo test -p fandhe-silicon-core --doc complex
 cargo test -p fandhe-silicon-core --features test-support --lib parity::complex_reference
 cargo test -p fandhe-silicon-core --features test-support --doc complex
 cargo test -p fandhe-silicon-core --features test-support --test complex_bytes
+cargo test -p fandhe-silicon-core --features test-support --test complex_reference
 ```
 
 ## 段の表
@@ -70,3 +79,4 @@ cargo test -p fandhe-silicon-core --features test-support --test complex_bytes
 | 2/6 | #9214 | 用途の区分の名前・bfloat16 の変換・符号反転と共役・取り出しと組み立ての参照 |
 | 3/6 | #9215 | 比較と加減乗除・絶対値の参照 |
 | 4/6 | #9216 | 書いて読み戻した値と取り出しの一致の試験 |
+| 5/6 | #9217 | 比較と数学の演算の試験 |
