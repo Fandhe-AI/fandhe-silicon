@@ -90,6 +90,7 @@ fandhe-silicon/
 ├── docs/offscreen-limit-rejection.md  # 描画先の大きさの上限超過を拒む検査と試験の対応の所在・検査の順と比べる値・試験の対応・確かめ方・完了の条件の確かめ（2/2）（TASK-1247）
 ├── docs/copy-target-check.md  # 描画先からバッファへの写しの書き込み先の検査の所在・振る舞い・対応するテスト・確かめ方・境界の入力の全組の試験（2/2）・完了の条件の確かめ（2/2）・今の値の補い（base 2f36d3d）（TASK-591）
 ├── docs/surface-types.md     # 表示先の設定の大きさの検査と取得の結果の型の所在と、記録の所在・設定の大きさの検査（1/4）・取得の結果の型（2/4）・境界の入力と対応の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d）（TASK-654）
+├── docs/surface-mode-types.md  # 表示モードの型と一覧の作り方・解決の所在と、記録の所在・表示モードの型と関数（1/6）（TASK-2320）
 ├── docs/contract-submit-types.md  # 投入まわりの公開の型と `CommandQueue` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-588）
 ├── docs/contract-interop-types.md  # 相互運用の公開の型と `ExternalInterop` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-717）
 ├── docs/interop-rejection-counting.md  # 同一 GPU の拒否の後の共有の操作の計数の所在と、本リポの現状の事実・試験（1/3）・試験（2/3）・確かめ方・完了の条件の確かめ（3/3）（TASK-753）
