@@ -253,3 +253,11 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「`NoApi` のほかの表の」で始まる行（`the_other_seven_rows_keep_their_keys_and_rules`・`the_other_rows_are_not_supported_below_7_5`） | `NoApi`・`ProvidedByVulkan` のほかの 7 行 → 8 行（`FEATURE_SUBGROUP_VERTEX` を含む。鍵と規則は上の表のとおり。試験の名前は `seven` のまま） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |
+
+## 今の値の補い（base ef3fa140）
+
+記録時点の表と既存の節は書き換えない。以下は base `ef3fa140` で、能力の表に `FEATURE_MEMORY_DECORATION_COHERENT` の `CudaRule::NoApi` の行がある今の値（TASK-1170。[cuda-shader-misc-feature-query](cuda-shader-misc-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の「表の行」の「`CudaRule::NoApi` の 3 行」 | `CudaRule::NoApi` の行は 3 行 → 4 行（外部メモリの 3 鍵の行は 3 行のまま。残る 1 行は `FEATURE_MEMORY_DECORATION_COHERENT`） | `grep -c 'rule: CudaRule::NoApi' crates/contract/src/backend_cuda.rs` |
