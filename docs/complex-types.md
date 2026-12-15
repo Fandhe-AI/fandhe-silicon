@@ -46,6 +46,12 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `abs` は、両成分が 0 なら `+0`、無限大を含めば `+∞`、そうでなく NaN を含めば NaN を返す。それ以外は大きいほうの成分で割ってから計算するので、`1e30+1e30i` のような値でもあふれない。
 - 二項の関数は 2 つの列の長さが違うと確保の前に `ReferenceError::LengthMismatch`（`input` は `"b"`）を返す。要素数 0 の入力は空の列を返し、確保に失敗したときは `ReferenceError::AllocationFailed` を返す。
 
+## 書いて読み戻した値と取り出しの一致の試験（4/6）
+
+- 4 型それぞれで、有限の値・`+0`・`-0`・`±∞`・payload つきの NaN・最小の非正規化数・最大有限値を実部・虚部の両方の位置に置いた列を使い、成分をビット列で比べる（許容は使わない）。
+- 往復の試験は、`BYTE_SIZE` が 4・4・8・16 であること、`to_le_bytes` が実部・虚部の順のリトルエンディアンであること、`from_le_bytes`・`slice_to_le_bytes`・`slice_from_le_bytes` で読み戻した成分が全部一致することを確かめる。長さが倍数でないバイト列は `InvalidArgument`、空は空の列を返す。
+- 取り出しの試験は、`real_parts`・`imag_parts` が元の成分とビット一致し、`from_parts` がその逆になること、実数の列から作って取り出すと元に戻ること、要素数 0 は空を返し、長さ違いは `ReferenceError::LengthMismatch`（`input` は `"im"`）を返すことを確かめる。
+
 ## 確かめ方
 
 ```sh
@@ -53,6 +59,7 @@ cargo test -p fandhe-silicon-core --lib complex
 cargo test -p fandhe-silicon-core --doc complex
 cargo test -p fandhe-silicon-core --features test-support --lib parity::complex_reference
 cargo test -p fandhe-silicon-core --features test-support --doc complex
+cargo test -p fandhe-silicon-core --features test-support --test complex_bytes
 ```
 
 ## 段の表
@@ -62,3 +69,4 @@ cargo test -p fandhe-silicon-core --features test-support --doc complex
 | 1/6 | #9213 | 値の型と並び・ホストのバイト列との変換 |
 | 2/6 | #9214 | 用途の区分の名前・bfloat16 の変換・符号反転と共役・取り出しと組み立ての参照 |
 | 3/6 | #9215 | 比較と加減乗除・絶対値の参照 |
+| 4/6 | #9216 | 書いて読み戻した値と取り出しの一致の試験 |
