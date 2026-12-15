@@ -8,6 +8,7 @@
 
 pub mod binary16;
 pub mod case_inputs;
+pub mod complex_reference;
 pub mod cpu_reference;
 pub mod fallback_compare;
 pub mod fallback_inputs;
