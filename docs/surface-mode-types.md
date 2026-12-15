@@ -42,7 +42,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ### 対応するテスト
 
 - doctest: `present_mode_list`（重複の除去・`Auto*` の無視・末尾の足し）、`resolve_present_mode`（解決と拒否）
-- `present_mode.rs` の `mod tests`: `six_distinct_values`（値の数）・`default_is_fifo`（既定値）
+- `present_mode.rs` の `mod tests`: `auto_vsync_prefers_fifo_relaxed_then_fifo`・`auto_no_vsync_prefers_immediate_then_mailbox_then_fifo`・`concrete_value_returned_as_is`・`auto_rejected_when_list_has_no_fifo`・`auto_rejected_when_not_in_list`・`list_without_fifo_has_no_auto`・`list_ignores_reported_auto_and_appends_once`・`default_is_fifo`
 
 ## 確かめ方
 
