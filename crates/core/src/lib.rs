@@ -56,6 +56,7 @@ pub mod capability;
 pub mod capability_requirement;
 pub mod capability_table;
 pub mod compile_diagnostic;
+pub mod complex;
 pub mod decision;
 pub mod device;
 pub mod device_lost;
