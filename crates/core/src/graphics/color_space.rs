@@ -292,7 +292,7 @@ pub fn resolve_color_space(
         None => {
             if !formats.contains(&format) {
                 return Err(ContractError::InvalidArgument(format!(
-                    "resolve_color_space: format {format:?} is not in the supported formats {formats:?}"
+                    "resolve_color_space: color space {requested:?} cannot be resolved because format {format:?} is not in the supported formats {formats:?}"
                 )));
             }
             auto_color_space(format, spaces).ok_or_else(|| {
@@ -363,5 +363,99 @@ mod tests {
     #[test]
     fn default_is_auto() {
         assert_eq!(SurfaceColorSpace::default(), Auto);
+    }
+
+    #[test]
+    fn is_hdr_all_values() {
+        let expected = [
+            (Auto, false),
+            (Srgb, false),
+            (DisplayP3, false),
+            (ExtendedSrgbLinear, true),
+            (ExtendedSrgb, true),
+            (ExtendedDisplayP3, true),
+            (Bt2100Pq, true),
+            (Bt2100Hlg, true),
+        ];
+        for (space, hdr) in expected {
+            assert_eq!(space.is_hdr(), hdr, "{space:?}");
+        }
+    }
+
+    #[test]
+    fn auto_color_space_branches() {
+        let both = SurfaceColorSpaces::SRGB.union(SurfaceColorSpaces::EXTENDED_SRGB_LINEAR);
+        assert_eq!(
+            auto_color_space(TextureFormat::Rgba16Float, both),
+            Some(ExtendedSrgbLinear)
+        );
+        assert_eq!(
+            auto_color_space(TextureFormat::Rgba16Float, SurfaceColorSpaces::SRGB),
+            Some(Srgb)
+        );
+        assert_eq!(
+            auto_color_space(TextureFormat::Bgra8Unorm, both),
+            Some(Srgb)
+        );
+        assert_eq!(
+            auto_color_space(
+                TextureFormat::Bgra8Unorm,
+                SurfaceColorSpaces::EXTENDED_SRGB_LINEAR
+            ),
+            None
+        );
+        assert_eq!(
+            auto_color_space(TextureFormat::Rgba16Float, SurfaceColorSpaces::empty()),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_color_space_branches() {
+        let f16 = [TextureFormat::Rgba16Float];
+        let both = SurfaceColorSpaces::SRGB.union(SurfaceColorSpaces::EXTENDED_SRGB_LINEAR);
+        assert_eq!(
+            resolve_color_space(Auto, TextureFormat::Rgba16Float, &f16, both),
+            Ok(ExtendedSrgbLinear)
+        );
+        assert_eq!(
+            resolve_color_space(
+                Auto,
+                TextureFormat::Rgba16Float,
+                &f16,
+                SurfaceColorSpaces::SRGB
+            ),
+            Ok(Srgb)
+        );
+        assert!(matches!(
+            resolve_color_space(
+                Auto,
+                TextureFormat::Bgra8Unorm,
+                &[TextureFormat::Bgra8Unorm],
+                SurfaceColorSpaces::EXTENDED_SRGB_LINEAR
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            resolve_color_space(
+                DisplayP3,
+                TextureFormat::Rgba16Float,
+                &f16,
+                SurfaceColorSpaces::DISPLAY_P3
+            ),
+            Ok(DisplayP3)
+        );
+        let Err(ContractError::InvalidArgument(msg)) =
+            resolve_color_space(Auto, TextureFormat::Bgra8Unorm, &f16, both)
+        else {
+            panic!("expected rejection");
+        };
+        assert!(msg.contains("Auto"), "{msg}");
+        let Err(ContractError::InvalidArgument(msg)) =
+            resolve_color_space(Bt2100Pq, TextureFormat::Rgba16Float, &f16, both)
+        else {
+            panic!("expected rejection");
+        };
+        assert!(msg.contains("Bt2100Pq"), "{msg}");
     }
 }
