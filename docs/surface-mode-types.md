@@ -122,6 +122,24 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - doctest: 集合の `all`・`empty`・`bits`・`from_bits`・`contains`・`union`・`is_empty`、`flag`、`is_hdr`、`auto_color_space`、`resolve_color_space`
 - `color_space.rs` の `mod tests`: `variant_count`・`flag_bit_positions`・`from_bits_rejects_outside_bits`・`default_is_auto`・`is_hdr_all_values`・`auto_color_space_branches`・`resolve_color_space_branches`
 
+## 表示モードと合成の方式の全組の試験（4/6）
+
+外の crate の試験 `crates/core/tests/surface_present_alpha.rs`（feature `graphics`）が、公開のパス `fandhe_silicon_core::graphics::…` から次の入力を全部当てる。期待値は試験の側で独立に組む。値の数は `#[non_exhaustive]` のため外からは数えない。
+
+| 対象 | 入力の組 | 期待 |
+| ---- | -------- | ---- |
+| `present_mode_list` | 具体の 4 値の部分集合 16 通り | 入力の順。`Fifo` を含む 8 通りだけ末尾に `AutoVsync`・`AutoNoVsync` |
+| `present_mode_list` | 逆順・各値 2 回・`Auto*` 混在の入力 | 最初に現れた順の重複なしの具体の値と、条件つきの末尾 2 値 |
+| `resolve_present_mode` | 16 通りの一覧 x 要求 6 値 | 具体の値は一覧にあればそのまま。`AutoVsync` は `FifoRelaxed`、無ければ `Fifo`。`AutoNoVsync` は `Immediate`、`Mailbox`、`Fifo` の順。一覧に無い値と、`Fifo` の無い一覧の `Auto*` は `InvalidArgument` |
+| `resolve_present_mode` | `Fifo` を含まない手で組んだ一覧 | `Auto*` は `InvalidArgument`（panic しない） |
+| `composite_alpha_mode_list` | 具体の 4 値の部分集合 16 通り | `Opaque` か `Inherit` を含む 12 通りだけ末尾に `Auto`（残り 4 通りは載らない） |
+| `composite_alpha_mode_list` | 逆順・各値 2 回・`Auto` 混在の入力 | 重複なしの具体の値と、条件つきの `Auto` が 1 つ |
+| `resolve_composite_alpha_mode` | 16 通りの一覧 x 要求 5 値 | `Auto` は `Opaque`、無ければ `Inherit`。`PreMultiplied`・`PostMultiplied` には解決しない。一覧に無い値は `InvalidArgument` |
+| 両方の解決 | 拒否した全入力 | 文は ASCII（英語）で、操作の名前で始まり、指定した値の名前を含む |
+| 既定値・純粋さ | 全部分集合 | `PresentMode::default()` は `Fifo`、`CompositeAlphaMode::default()` は `Auto`。2 回呼んで同じ結果で、引数は変わらない |
+
+試験の名前: `present_mode_list_all_subsets`・`present_mode_list_order_duplicates_and_auto`・`present_mode_resolve_all_subsets`・`present_mode_resolve_hand_built_list_without_fifo`・`present_mode_reject_message`・`defaults`・`composite_alpha_mode_list_all_subsets`・`composite_alpha_mode_list_order_duplicates_and_auto`・`composite_alpha_mode_resolve_all_subsets`・`composite_alpha_mode_resolve_hand_built_list_without_opaque_or_inherit`・`composite_alpha_mode_reject_message`・`calls_are_pure`
+
 ## 確かめ方
 
 ```sh
@@ -131,6 +149,7 @@ cargo test -p fandhe-silicon-core --features graphics --lib graphics::composite_
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::composite_alpha
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::color_space
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::color_space
+cargo test -p fandhe-silicon-core --features graphics --test surface_present_alpha
 ```
 
 ## 段の表
@@ -140,3 +159,4 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::color_spac
 | 1/6 | #19316 | 表示モードの型・既定値・一覧の作り方と解決 |
 | 2/6 | #19317 | 合成の方式の型・既定値・一覧の作り方と解決 |
 | 3/6 | #19318 | 色空間の型・フラグの集合・is_hdr・Auto の解決と拒否 |
+| 4/6 | #19319 | 表示モードと合成の方式の全組の試験 |
