@@ -353,6 +353,10 @@ name = "graphics_surface_types"
 required-features = ["graphics"]
 
 [[test]]
+name = "surface_present_alpha"
+required-features = ["graphics"]
+
+[[test]]
 name = "feature_key_table"
 required-features = ["test-support"]
 
