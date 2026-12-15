@@ -15,6 +15,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 使う部品 | `BackendKind`・`BackendSet`（TASK-139）・`StubDevice`・`check_webgpu_ports`・`WEBGPU_PORT_UNSUPPORTED` |
 | 旗の型の実装 | `crates/core/src/instance_flags.rs` |
 | 旗の型の公開のパス | `fandhe_silicon_core::instance_flags::InstanceFlags`（feature の条件なし） |
+| 絞りの実装 | `crates/core/src/strict_gate.rs`（公開のパス `fandhe_silicon_core::strict_gate`・feature の条件なし） |
 
 ## 背後実装の指定の対応の試験（1/6）
 
@@ -60,12 +61,44 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `effective_adds_validation_only_with_gpu_based` | `GPU_BASED_VALIDATION` を含むときだけ `VALIDATION` が足され、元の値は変わらない |
 | `insert_remove_match_union_difference` | `insert`・`remove` が `union`・`difference` と同じ結果 |
 
+## STRICT を立てたときの機能 ID の絞り（3/6）
+
+`strict_gate` は `InstanceFlags::STRICT_WEBGPU_COMPLIANCE` を立てたときに、能力の問合せの機能 ID の答えを絞る。
+`is_strictly_allowed` が true の 18 の鍵と、機能の問合せの鍵の一覧（`FEATURE_QUERY_KEYS`）に入らない鍵は、旗の有無に依らず答えを変えない。
+旗があり、一覧に入っていて、18 の鍵の外の鍵は、段階 `Unsupported`・理由 `NotSupported`・根拠なしの値になる。元の答えが `Unsupported` で別の理由でも、`NotSupported` に置き換わる。
+ほかの 7 つの旗は結果を変えない。
+
+許可の 18 の鍵（`feature_key` の定数名）: `DEPTH_CLIP_CONTROL`・`DEPTH32FLOAT_STENCIL8`・`TEXTURE_COMPRESSION_BC`・`TEXTURE_COMPRESSION_BC_SLICED_3D`・`TEXTURE_COMPRESSION_ETC2`・`TEXTURE_COMPRESSION_ASTC`・`TEXTURE_COMPRESSION_ASTC_SLICED_3D`・`TIMESTAMP_QUERY`・`INDIRECT_FIRST_INSTANCE`・`SHADER_F16`・`RG11B10UFLOAT_RENDERABLE`・`BGRA8UNORM_STORAGE`・`FLOAT32_FILTERABLE`・`FLOAT32_BLENDABLE`・`DUAL_SOURCE_BLENDING`・`CLIP_DISTANCES`・`IMMEDIATES`・`PRIMITIVE_INDEX`。
+
+| 公開項目 | 動き |
+| -------- | ---- |
+| `STRICT_ALLOWED_FEATURES` | 18 の鍵の配列。`FEATURE_QUERY_KEYS` の並びの順 |
+| `is_strictly_allowed` | 鍵が配列に入っているかを返す |
+| `apply_strict` | 旗・鍵・元の答えから、絞った答えまたは元の答えを返す純粋関数 |
+| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`limits` と `texture_format_features` は包んだ値のまま |
+| `new`・`flags`・`inner`・`into_inner` | 組み立てと取り出し |
+
+`query` の段階は `query_ex` の段階と一致する。`query_list` は機能の一覧だけを絞り、上限・downlevel・形式の一覧は包んだ値のまま返す。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `allowed_set_has_18_distinct_listed_keys` | 18 件で重複が無く、すべて `FEATURE_QUERY_KEYS` に入る |
+| `apply_strict_without_flag_returns_answer` | 旗なしでは全鍵で答えが変わらない |
+| `apply_strict_with_flag_gates_only_listed_keys_outside_set` | 旗ありで集合の外の鍵だけが絞られ、一覧の外の鍵は変わらない |
+| `other_flags_do_not_gate` | `STRICT_WEBGPU_COMPLIANCE` 以外の旗では全鍵で答えが変わらない |
+| `gate_query_matches_query_ex_level` | `query` と `query_ex` の段階が一致する |
+| `gate_forwards_limits_and_format_features` | 上限の表と形式ごとの能力の値が包んだ値のまま |
+| `gate_query_list_forwards_inner_and_gates_features` | 機能の一覧だけ絞られ、ほかの一覧は包んだ値と同じ |
+| `accessors_return_parts` | 組み立てと取り出しの往復 |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test backend_name_mapping
 cargo test -p fandhe-silicon-core --lib instance_flags
 cargo test -p fandhe-silicon-core --doc instance_flags
+cargo test -p fandhe-silicon-core --lib strict_gate
+cargo test -p fandhe-silicon-core --doc strict_gate
 ```
 
 ## 段の表
@@ -74,3 +107,4 @@ cargo test -p fandhe-silicon-core --doc instance_flags
 | -- | ----- | -- |
 | 1/6 | #15455 | 背後実装の指定の対応の総当たりの試験 |
 | 2/6 | #15456 | instance の旗の型 |
+| 3/6 | #15457 | STRICT を立てたときの機能 ID の絞り |

@@ -78,6 +78,7 @@ pub mod query_set;
 pub mod render_target;
 pub mod sampler;
 pub mod spirv;
+pub mod strict_gate;
 pub mod texture;
 pub mod texture_format;
 pub mod texture_format_features;
