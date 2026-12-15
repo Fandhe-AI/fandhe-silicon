@@ -194,12 +194,13 @@ use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_DEPTH_CLIP_CONTROL, FEATURE_DUAL_SOURCE_BLENDING,
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-    FEATURE_MEMORY_DECORATION_VOLATILE, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
-    FEATURE_PRIMITIVE_INDEX, FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_DRAW_INDEX,
-    FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
-    FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_MEMORY_DECORATION_COHERENT, FEATURE_MEMORY_DECORATION_VOLATILE,
+    FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_PRIMITIVE_INDEX,
+    FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_DRAW_INDEX, FEATURE_SHADER_EARLY_DEPTH_TEST,
+    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP,
+    FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
@@ -946,7 +947,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 23] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 24] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -1072,6 +1073,11 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 23] = [
             section: "8 Memory Consistency Model",
         }),
         source: "PTX ISA 9.5: 8 Memory Consistency Model",
+    },
+    FeatureRow {
+        feature: FEATURE_MEMORY_DECORATION_COHERENT,
+        rule: CudaRule::NoApi,
+        source: "CUDA Driver API reference",
     },
 ];
 
@@ -27268,7 +27274,7 @@ mod raster_blend_feature_tests {
     // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
     #[test]
     fn the_five_rows_follow_the_existing_rows() {
-        assert_eq!(CUDA_FEATURE_TABLE.len(), 23);
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 24);
         let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[12..17]
             .iter()
             .map(|r| r.feature)
@@ -28628,5 +28634,183 @@ mod volatile_feature_tests {
                 assert_eq!(query(cc, map), runtime_decided(false), "{cc:?} {map:?}");
             }
         }
+    }
+}
+
+/// `FEATURE_MEMORY_DECORATION_COHERENT` の `NoApi` の行の試験（TASK-1170）。device に触らない。
+#[cfg(test)]
+mod memory_decoration_coherent_feature_tests {
+    use super::*;
+    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+
+    const CCS: [(i32, i32); 6] = [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)];
+    const MAPS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    fn snapshot(cc: (i32, i32), map: Option<bool>) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            compute_capability: cc,
+            can_map_host_memory: map,
+        }
+    }
+
+    fn probes() -> [Option<CudaProbeSnapshot>; 3] {
+        [
+            None,
+            Some(CudaProbeSnapshot::from_passed(
+                [true; CUDA_PROBE_TABLE.len()],
+            )),
+            Some(CudaProbeSnapshot::from_passed(
+                [false; CUDA_PROBE_TABLE.len()],
+            )),
+        ]
+    }
+
+    #[test]
+    fn the_coherent_key_has_one_no_api_row() {
+        let rows: Vec<_> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_MEMORY_DECORATION_COHERENT)
+            .map(|row| (row.rule, row.source))
+            .collect();
+        assert_eq!(rows, vec![(CudaRule::NoApi, "CUDA Driver API reference")]);
+    }
+
+    #[test]
+    fn the_coherent_value_is_no_api_for_every_snapshot() {
+        for cc in CCS {
+            for map in MAPS {
+                let q = cuda_capability_of(&snapshot(cc, map), FEATURE_MEMORY_DECORATION_COHERENT);
+                assert_eq!(q, NO_API_QUERY, "{cc:?} {map:?}");
+                assert_eq!(q.level, CapabilityLevel::Unsupported, "{cc:?} {map:?}");
+                assert_eq!(
+                    q.unsupported_reason,
+                    Some(UnsupportedReason::NoApi),
+                    "{cc:?} {map:?}"
+                );
+                assert_eq!(q.evidence, None, "{cc:?} {map:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_coherent_value_is_no_api_through_query_ex_and_query_for_every_probe() {
+        for cc in CCS {
+            for map in MAPS {
+                for probe in probes() {
+                    let s = snapshot(cc, map);
+                    assert_eq!(
+                        cuda_capability_with_probe(
+                            &s,
+                            probe.as_ref(),
+                            FEATURE_MEMORY_DECORATION_COHERENT
+                        ),
+                        NO_API_QUERY,
+                        "{cc:?} {map:?}"
+                    );
+                    assert_eq!(
+                        cuda_query_level(&s, probe.as_ref(), FEATURE_MEMORY_DECORATION_COHERENT),
+                        CapabilityLevel::Unsupported,
+                        "{cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_coherent_value_differs_from_the_unlisted_value() {
+        for cc in CCS {
+            for map in MAPS {
+                let q = cuda_capability_of(&snapshot(cc, map), FEATURE_MEMORY_DECORATION_COHERENT);
+                assert_ne!(q, UNLISTED_FEATURE_QUERY, "{cc:?} {map:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_six_shader_misc_keys_keep_their_values() {
+        let render = [
+            FEATURE_SHADER_BARYCENTRICS,
+            FEATURE_SHADER_PER_VERTEX,
+            FEATURE_SHADER_EARLY_DEPTH_TEST,
+            FEATURE_PRIMITIVE_INDEX,
+            FEATURE_SHADER_DRAW_INDEX,
+        ];
+        let ccs = [
+            (1, 0),
+            (5, 3),
+            (7, 0),
+            (7, 4),
+            (7, 5),
+            (8, 0),
+            (9, 0),
+            (99, 9),
+        ];
+        for key in render {
+            let rows: Vec<_> = CUDA_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == key)
+                .map(|row| (row.rule, row.source))
+                .collect();
+            assert_eq!(
+                rows,
+                vec![(CudaRule::ProvidedByVulkan, "CUDA Driver API reference")]
+            );
+            for cc in ccs {
+                for map in MAPS {
+                    assert_eq!(
+                        cuda_capability_of(&snapshot(cc, map), key),
+                        PROVIDED_BY_VULKAN_QUERY,
+                        "{cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+        let volatile: Vec<_> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_MEMORY_DECORATION_VOLATILE)
+            .collect();
+        assert_eq!(volatile.len(), 1);
+        assert_eq!(
+            volatile[0].rule,
+            CudaRule::VendorTable(VendorSource {
+                document: "PTX ISA",
+                version: "9.5",
+                section: "8 Memory Consistency Model",
+            })
+        );
+        for cc in ccs {
+            for map in MAPS {
+                let q = cuda_capability_of(&snapshot(cc, map), FEATURE_MEMORY_DECORATION_VOLATILE);
+                if cc >= (7, 5) {
+                    assert_eq!(q, VENDOR_TABLE_QUERY, "{cc:?} {map:?}");
+                } else {
+                    assert_eq!(q, runtime_decided(false), "{cc:?} {map:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_coherent_row_follows_the_existing_rows() {
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 24);
+        assert_eq!(
+            CUDA_FEATURE_TABLE[CUDA_FEATURE_TABLE.len() - 1].feature,
+            FEATURE_MEMORY_DECORATION_COHERENT
+        );
+        let keys: Vec<_> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule == CudaRule::NoApi)
+            .map(|row| row.feature)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+                FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+                FEATURE_MEMORY_DECORATION_COHERENT,
+            ]
+        );
     }
 }

@@ -242,3 +242,46 @@ ci-complete: success
 | 4/6 | #17966 |
 | 5/6 | #17967 |
 | 6/6 | #17968 |
+
+## 今の値の補い（`FEATURE_MEMORY_DECORATION_COHERENT` の行・7/7）
+
+記録時点の節は書き換えない。以下は能力の表に `FEATURE_MEMORY_DECORATION_COHERENT` の行を足した今の値（TASK-1170。記録の正は private spec 側にある。ポインタのみ）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の「表の行」 | 末尾の 6 行の後に `FEATURE_MEMORY_DECORATION_COHERENT` の 1 行（`CudaRule::NoApi`・`CUDA Driver API reference`）がある。表は 23 行 → 24 行 | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
+| 「device に触らない試験」 | 下の 6 本の module を足した。`raster_blend_feature_tests::the_five_rows_follow_the_existing_rows` の長さの断言は 23 → 24 | 下の「確かめ方」 |
+
+### 返す値
+
+| 鍵 | 条件 | level | 理由 | 根拠 |
+| -- | ---- | ----- | ---- | ---- |
+| `FEATURE_MEMORY_DECORATION_COHERENT` | compute capability・属性・probe の結果によらない | `Unsupported` | `NoApi` | なし |
+
+`query_ex` は上の値、`query` は `Unsupported` を返す。行の無い鍵の値（`UNLISTED_FEATURE_QUERY`）とは等しくない。ほかの 6 つの鍵の値は変わらない。
+
+### device に触らない試験
+
+`backend_cuda.rs` の `memory_decoration_coherent_feature_tests` module。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_coherent_key_has_one_no_api_row` | 鍵の行が 1 つで、規則 `NoApi`・`source` が `CUDA Driver API reference` |
+| `the_coherent_value_is_no_api_for_every_snapshot` | compute capability と属性の全組で `NO_API_QUERY`（level・理由・根拠を欄ごとに） |
+| `the_coherent_value_is_no_api_through_query_ex_and_query_for_every_probe` | probe の 3 通りで `query_ex` の本体が `NO_API_QUERY`、`query` の本体が `Unsupported` |
+| `the_coherent_value_differs_from_the_unlisted_value` | `UNLISTED_FEATURE_QUERY` と等しくない |
+| `the_other_six_shader_misc_keys_keep_their_values` | 描画系 5 鍵と `FEATURE_MEMORY_DECORATION_VOLATILE` の行と値が変わらない |
+| `the_coherent_row_follows_the_existing_rows` | 表が 24 行で末尾がこの鍵。`NoApi` の行の鍵が表の順に 4 つ |
+
+### 確かめ方
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::memory_decoration_coherent_feature_tests
+test result: ok. 6 passed; 0 failed; 0 ignored
+```
+
+### 段
+
+| 段 | Issue |
+| -- | ----- |
+| 7/7 | #22297 |
