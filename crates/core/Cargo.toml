@@ -495,3 +495,7 @@ required-features = ["wgsl"]
 [[test]]
 name = "wgsl_syntax_errors"
 required-features = ["wgsl"]
+
+[[test]]
+name = "complex_bytes"
+required-features = ["test-support"]
