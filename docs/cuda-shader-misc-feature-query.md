@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 返す値 | 同じファイルの `PROVIDED_BY_VULKAN_QUERY`・`VENDOR_TABLE_QUERY`・`runtime_decided`・`MIN_COMPUTE_CAPABILITY` | `grep -n 'PROVIDED_BY_VULKAN_QUERY\|VENDOR_TABLE_QUERY\|MIN_COMPUTE_CAPABILITY' crates/contract/src/backend_cuda.rs` |
 | 規則の当て方 | 同じファイルの `evaluate`（`cuda_capability_of` から呼ばれる） | `grep -n 'fn evaluate\|fn cuda_capability_of' crates/contract/src/backend_cuda.rs` |
 | device に触らない試験 | `backend_cuda.rs` の `shader_misc_render_feature_tests` module の 3 本と `volatile_feature_tests` module の 3 本 | 下の「確かめ方」 |
+| device の要る試験 | `cuda_shader_misc_device_tests.rs` の `device` module | 下の「6 機能の問合せの値を device で読む試験（5/6）」 |
 
 ## 6 機能の行（1/6〜3/6）
 
@@ -87,7 +88,24 @@ device の試験は `#[ignore]` 付きで、理由の文は `requires a CUDA dev
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_shader_misc_device_tests
 ```
 
-device の無い環境では `3 passed; 0 failed; 1 ignored`。
+device の無い環境では `3 passed; 0 failed; 3 ignored`。
+
+## 6 機能の問合せの値を device で読む試験（5/6）
+
+`cuda_shader_misc_device_tests.rs` の `device` module に置く。`CudaDeviceProvider` の `request`（`ComputeOnly`・`ProductIndependent`）で開いた device の `query_ex`・`query` を 6 つの鍵に当てる。compute capability は `diagnostics().adapter_name` の末尾の `compute_capability=<major>.<minor>` から読む。
+
+| 試験 | 照らす鍵 | 期待 |
+| ---- | -------- | ---- |
+| `cuda_shader_misc_device_tests::device::the_five_render_keys_are_provided_by_vulkan_over_the_device` | 描画系の 5 鍵 | compute capability によらず、`query_ex` が `Unsupported`・`ProvidedBySameGpu { backend: Vulkan }`・根拠なし、`query` が `Unsupported` |
+| `cuda_shader_misc_device_tests::device::the_volatile_value_is_s1_by_vendor_table_over_the_device` | `FEATURE_MEMORY_DECORATION_VOLATILE` | 7.5 以上は `query_ex` が `S1`・理由なし・`StaticVendorTable`、`query` が `S1`。7.5 より低いと `query_ex` が `Unsupported`・`NotSupported`・`RuntimeApi`、`query` が `Unsupported` |
+
+値は 1 鍵につき 1 行、標準出力に出す。
+
+```text
+query: feature=<鍵の文字列> level=<level> reason=<理由> evidence=<根拠>
+```
+
+`#[ignore]` の理由の文は `requires a CUDA device`。確かめ方は 4/6 の節と同じコマンドで、device の無い環境では `3 passed; 0 failed; 3 ignored`。
 
 ## 段
 
@@ -97,3 +115,4 @@ device の無い環境では `3 passed; 0 failed; 1 ignored`。
 | 2/6 | #17964 |
 | 3/6 | #17965 |
 | 4/6 | #17966 |
+| 5/6 | #17967 |
