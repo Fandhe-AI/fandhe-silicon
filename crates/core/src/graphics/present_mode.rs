@@ -60,7 +60,7 @@ fn is_concrete(mode: PresentMode) -> bool {
 /// );
 /// ```
 pub fn present_mode_list(reported: &[PresentMode]) -> Vec<PresentMode> {
-    let mut out: Vec<PresentMode> = Vec::with_capacity(reported.len() + 2);
+    let mut out: Vec<PresentMode> = Vec::with_capacity(reported.len().min(4) + 2);
     for &mode in reported {
         if is_concrete(mode) && !out.contains(&mode) {
             out.push(mode);
@@ -122,7 +122,9 @@ pub fn resolve_present_mode(
         return Ok(requested);
     }
     if !list.contains(&PresentMode::Fifo) {
-        return Err(reject());
+        return Err(ContractError::InvalidArgument(format!(
+            "resolve_present_mode: present mode {requested:?} cannot be resolved because Fifo is not in the supported list {list:?}"
+        )));
     }
     let has = |m: PresentMode| list.contains(&m);
     let resolved = match requested {
