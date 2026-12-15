@@ -140,6 +140,24 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 試験の名前: `present_mode_list_all_subsets`・`present_mode_list_order_duplicates_and_auto`・`present_mode_resolve_all_subsets`・`present_mode_resolve_hand_built_list_without_fifo`・`present_mode_reject_message`・`defaults`・`composite_alpha_mode_list_all_subsets`・`composite_alpha_mode_list_order_duplicates_and_auto`・`composite_alpha_mode_resolve_all_subsets`・`composite_alpha_mode_resolve_hand_built_list_without_opaque_or_inherit`・`composite_alpha_mode_reject_message`・`calls_are_pure`
 
+## 色空間の全組の試験（5/6）
+
+外の crate の試験 `crates/core/tests/surface_color_space.rs`（feature `graphics`）が、公開のパス `fandhe_silicon_core::graphics::…` から次の入力を全部当てる。期待値は試験の側で独立に組む。値の数は `#[non_exhaustive]` のため外からは数えない。
+
+| 対象 | 入力の組 | 期待 |
+| ---- | -------- | ---- |
+| `is_hdr` | 8 値 | 真は `ExtendedSrgbLinear`・`ExtendedSrgb`・`ExtendedDisplayP3`・`Bt2100Pq`・`Bt2100Hlg` の 5 値、偽は `Auto`・`Srgb`・`DisplayP3` の 3 値 |
+| `flag` | 具体の 7 値と `Auto` | 具体の値は互いに異なる 1 bit（和が `all()`）、`Auto` は `None` |
+| 集合の操作 | `from_bits` の 0〜255、`union`・`contains` の 128 x 128 | 7 bit の外を含む値は `None`。`union` は bit の和、`contains` は包含。`empty`・`all`・`is_empty` |
+| `auto_color_space` | 3 形式 x 集合 128 通り | `Rgba16Float` で `EXTENDED_SRGB_LINEAR` があれば `ExtendedSrgbLinear`、無くて `SRGB` があれば `Srgb`、どちらも無ければ `None`。ほかの形式は `SRGB` があれば `Srgb`、無ければ `None`。ほかの値は返らない |
+| `resolve_color_space` | 具体の 7 値 x 集合 128 通り x 3 形式 x 形式の一覧 8 通り | 集合にフラグがあればそのまま、無ければ `InvalidArgument`（形式・一覧に依らない）。`ExtendedDisplayP3` を含まない集合 64 通りは拒否 |
+| `resolve_color_space` | `Auto` x 3 形式 x 形式の一覧 8 通り x 集合 128 通り | 形式が一覧に無ければ `InvalidArgument`。あれば `auto_color_space` の結果、`None` なら `InvalidArgument` |
+| 拒否の文 | 拒否した全入力 | ASCII（英語）で、操作の名前で始まり、指定した色空間と形式の名前を含む |
+| 古い集合の値 | 全集合で選んだ具体の値を `SRGB` だけの集合で解決 | `SRGB` 以外は `InvalidArgument`（形式の一覧の有無に依らない） |
+| 既定値・純粋さ | 全入力 | `SurfaceColorSpace::default()` は `Auto`。2 回呼んで同じ結果で、引数は変わらない |
+
+試験の名前: `is_hdr_all_values`・`flag_maps_concrete_values_to_distinct_bits`・`set_operations`・`auto_color_space_all_formats_and_sets`・`resolve_concrete_all_sets`・`resolve_auto_all_inputs`・`resolve_reject_message`・`stale_set_entry_is_rejected`・`default_is_auto`・`calls_are_pure`
+
 ## 確かめ方
 
 ```sh
@@ -150,6 +168,7 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::composite_
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::color_space
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::color_space
 cargo test -p fandhe-silicon-core --features graphics --test surface_present_alpha
+cargo test -p fandhe-silicon-core --features graphics --test surface_color_space
 ```
 
 ## 段の表
@@ -160,3 +179,4 @@ cargo test -p fandhe-silicon-core --features graphics --test surface_present_alp
 | 2/6 | #19317 | 合成の方式の型・既定値・一覧の作り方と解決 |
 | 3/6 | #19318 | 色空間の型・フラグの集合・is_hdr・Auto の解決と拒否 |
 | 4/6 | #19319 | 表示モードと合成の方式の全組の試験 |
+| 5/6 | #19320 | 色空間の全組の試験 |
