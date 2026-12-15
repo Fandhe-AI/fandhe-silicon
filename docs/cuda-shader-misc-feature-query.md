@@ -68,6 +68,27 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 1 本目と 2 本目は `3 passed; 0 failed; 0 ignored`。3 本目は `6 passed; 0 failed; 4 ignored`（`ignored` は別の機能の device の要る試験）。4 本目は `5 passed; 0 failed; 0 ignored`。
 
+## volatile のカーネルを実行する device の要る試験（4/6）
+
+`crates/contract/src/cuda_shader_misc_device_tests.rs` に置く。純粋な試験は `pure_tests`、device の試験は `device` module。契約の crate の単体試験のビルドにだけ入り、cfg は `lib.rs` の宣言に従う。
+
+カーネルは入口 `volatile_double`（`CudaC`）。`volatile` のポインタで入力を 2 回読み、出力へ 2 回書く。1 block に 1 要素で、グリッドは `[64, 1, 1]`。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `cuda_shader_misc_device_tests::device::a_kernel_with_volatile_accesses_matches_the_cpu_reference` | 64 語の入力（`input_values()`）を slot 0、出力を slot 1 に束縛 | 出力が `cpu_reference(&input_values())` と `u32` のビットで一致し、入力は変わらない |
+| `cuda_shader_misc_device_tests::pure_tests::kernel_source_declares_one_entry_without_headers_and_uses_volatile` | カーネルのソース | 入口の宣言が 1・`extern "C"` が 1・`#include` が 0・`volatile` の修飾が 2 以上 |
+| `cuda_shader_misc_device_tests::pure_tests::cpu_reference_doubles_each_word_with_wrapping` | `[3, u32::MAX, 0x8000_0000]`・空 | `[6, 0xFFFF_FFFE, 0]`・空 |
+| `cuda_shader_misc_device_tests::pure_tests::input_values_have_len_words_and_end_with_u32_max` | `input_values()` | 長さ 64・最後が `u32::MAX`・2 番目が 2654435761 |
+
+device の試験は `#[ignore]` 付きで、理由の文は `requires a CUDA device`。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_shader_misc_device_tests
+```
+
+device の無い環境では `3 passed; 0 failed; 1 ignored`。
+
 ## 段
 
 | 段 | Issue |
@@ -75,3 +96,4 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 | 1/6 | #17963 |
 | 2/6 | #17964 |
 | 3/6 | #17965 |
+| 4/6 | #17966 |
