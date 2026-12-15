@@ -107,6 +107,131 @@ query: feature=<鍵の文字列> level=<level> reason=<理由> evidence=<根拠>
 
 `#[ignore]` の理由の文は `requires a CUDA device`。確かめ方は 4/6 の節と同じコマンドで、device の無い環境では `3 passed; 0 failed; 3 ignored`。
 
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1170。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+時点のコミット: `65381e64`（5/6 の squash。ほかの 4 つを祖先に持つ）。参照はすべてこのコミットに固定する。
+
+| 段 | squash | PR |
+| -- | ------ | -- |
+| 1/6 | `a69abb51be43a36964896d325fdbdd9aaa5d3364` | #22290 |
+| 2/6 | `f7f6efc40d2650bc67d2be58338cbcb7711b242d` | #22291 |
+| 3/6 | `b74a002735e62bb0b88e98ed7387b5069567e482` | #22293 |
+| 4/6 | `b8d4d3c652bf60c65cd43fe93b05beebb0dd176b` | #22294 |
+| 5/6 | `65381e64002fb26ddac2dd5d41ad72c00be8a901` | #22295 |
+
+| # | 確かめる項目 | 方法 | 出力 |
+| - | ------------ | ---- | ---- |
+| (1) | 足した行 | `git grep -n` で表の宣言・6 つの鍵の行・2 つの試験の module の宣言・`lib.rs` の宣言を引く | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 12 個の関数名を 1 つずつ引く（1/6 の 3 個、2/6 の 3 個、4/6 の 4 個、5/6 の 2 個） | 出力 (2) |
+| (3) | 試験の宣言の数 | 4 つの module のそれぞれの行頭の `#[test]` と `#[ignore` を数える | 出力 (3) |
+| (4) | 依存と unsafe | 5 つの squash のそれぞれの親との差 | 出力 (4) |
+| (5) | CI | 5/6 の squash を headSha とする main の push の run | 出力 (5) |
+
+(3) は行頭の属性の行だけを数える。行頭を限らないと `//!` のコメントの言及まで当たる。(4) は各段の squash とその親の差で測る。
+
+出力 (1):
+
+```text
+$ git grep -n 'static CUDA_FEATURE_TABLE\|feature: FEATURE_SHADER_EARLY_DEPTH_TEST\|feature: FEATURE_SHADER_BARYCENTRICS\|feature: FEATURE_SHADER_PER_VERTEX\|feature: FEATURE_PRIMITIVE_INDEX\|feature: FEATURE_SHADER_DRAW_INDEX\|feature: FEATURE_MEMORY_DECORATION_VOLATILE\|^mod shader_misc_render_feature_tests\|^mod volatile_feature_tests' 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:949:static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 23] = [
+65381e64:crates/contract/src/backend_cuda.rs:1042:        feature: FEATURE_SHADER_EARLY_DEPTH_TEST,
+65381e64:crates/contract/src/backend_cuda.rs:1047:        feature: FEATURE_SHADER_BARYCENTRICS,
+65381e64:crates/contract/src/backend_cuda.rs:1052:        feature: FEATURE_SHADER_PER_VERTEX,
+65381e64:crates/contract/src/backend_cuda.rs:1057:        feature: FEATURE_PRIMITIVE_INDEX,
+65381e64:crates/contract/src/backend_cuda.rs:1062:        feature: FEATURE_SHADER_DRAW_INDEX,
+65381e64:crates/contract/src/backend_cuda.rs:1068:        feature: FEATURE_MEMORY_DECORATION_VOLATILE,
+65381e64:crates/contract/src/backend_cuda.rs:28485:mod shader_misc_render_feature_tests {
+65381e64:crates/contract/src/backend_cuda.rs:28569:mod volatile_feature_tests {
+$ git grep -n '^mod cuda_shader_misc_device_tests' 65381e64 -- crates/contract/src/lib.rs
+65381e64:crates/contract/src/lib.rs:245:mod cuda_shader_misc_device_tests;
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn the_five_render_keys_have_provided_by_vulkan_rows(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28502:    fn the_five_render_keys_have_provided_by_vulkan_rows() {
+$ git grep -n "fn the_five_render_keys_are_provided_by_vulkan_for_every_snapshot(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28520:    fn the_five_render_keys_are_provided_by_vulkan_for_every_snapshot() {
+$ git grep -n "fn the_five_render_keys_differ_from_the_unlisted_value(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28548:    fn the_five_render_keys_differ_from_the_unlisted_value() {
+$ git grep -n "fn the_volatile_key_has_one_vendor_table_row_with_filled_sources(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28586:    fn the_volatile_key_has_one_vendor_table_row_with_filled_sources() {
+$ git grep -n "fn the_volatile_value_is_s1_from_the_vendor_table_at_7_5_and_above(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28607:    fn the_volatile_value_is_s1_from_the_vendor_table_at_7_5_and_above() {
+$ git grep -n "fn the_volatile_value_is_not_supported_below_7_5(" 65381e64 -- crates/contract/src/backend_cuda.rs
+65381e64:crates/contract/src/backend_cuda.rs:28625:    fn the_volatile_value_is_not_supported_below_7_5() {
+$ git grep -n "fn a_kernel_with_volatile_accesses_matches_the_cpu_reference(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:210:    fn a_kernel_with_volatile_accesses_matches_the_cpu_reference() {
+$ git grep -n "fn kernel_source_declares_one_entry_without_headers_and_uses_volatile(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:41:    fn kernel_source_declares_one_entry_without_headers_and_uses_volatile() {
+$ git grep -n "fn cpu_reference_doubles_each_word_with_wrapping(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:51:    fn cpu_reference_doubles_each_word_with_wrapping() {
+$ git grep -n "fn input_values_have_len_words_and_end_with_u32_max(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:60:    fn input_values_have_len_words_and_end_with_u32_max() {
+$ git grep -n "fn the_five_render_keys_are_provided_by_vulkan_over_the_device(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:252:    fn the_five_render_keys_are_provided_by_vulkan_over_the_device() {
+$ git grep -n "fn the_volatile_value_is_s1_by_vendor_table_over_the_device(" 65381e64 -- crates/contract/src/cuda_shader_misc_device_tests.rs
+65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs:268:    fn the_volatile_value_is_s1_by_vendor_table_over_the_device() {
+```
+
+出力 (3):
+
+```text
+$ git show 65381e64:crates/contract/src/backend_cuda.rs | awk '/^mod shader_misc_render_feature_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show 65381e64:crates/contract/src/backend_cuda.rs | awk '/^mod shader_misc_render_feature_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 65381e64:crates/contract/src/backend_cuda.rs | awk '/^mod volatile_feature_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show 65381e64:crates/contract/src/backend_cuda.rs | awk '/^mod volatile_feature_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs | awk '/^mod pure_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show 65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs | awk '/^mod pure_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs | awk '/^mod device \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show 65381e64:crates/contract/src/cuda_shader_misc_device_tests.rs | awk '/^mod device \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+3
+```
+
+出力 (4):
+
+```text
+$ git diff --name-only a69abb51^ a69abb51 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff -U0 a69abb51^ a69abb51 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff --name-only f7f6efc4^ f7f6efc4 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff -U0 f7f6efc4^ f7f6efc4 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff --name-only b74a0027^ b74a0027 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff -U0 b74a0027^ b74a0027 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff --name-only b8d4d3c6^ b8d4d3c6 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff -U0 b8d4d3c6^ b8d4d3c6 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff --name-only 65381e64^ 65381e64 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff -U0 65381e64^ 65381e64 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+```
+
+出力 (5):
+
+```text
+$ gh run view 49430776424 --json conclusion,event,headBranch,headSha,jobs --jq '.conclusion, .event, .headBranch, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)|^ci-complete"))|"\(.name): \(.conclusion)")'
+success
+push
+main
+65381e64002fb26ddac2dd5d41ad72c00be8a901
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+ci-complete: success
+```
+
 ## 段
 
 | 段 | Issue |
@@ -116,3 +241,4 @@ query: feature=<鍵の文字列> level=<level> reason=<理由> evidence=<根拠>
 | 3/6 | #17965 |
 | 4/6 | #17966 |
 | 5/6 | #17967 |
+| 6/6 | #17968 |
