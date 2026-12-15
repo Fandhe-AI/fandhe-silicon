@@ -37,6 +37,15 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `negate` は両成分、`conjugate` は虚部の符号のビットだけを整数演算で反転する。`real_parts`・`imag_parts` は成分をそのまま取り出し、`from_parts` は実部の列と虚部の列から成分をそのまま置いた列を返す。どれも 4 精度に使え（`ComplexElement`）、要素数 0 の入力は空の列を返す。
 - `from_parts` は 2 つの列の長さが違うと確保の前に `ReferenceError::LengthMismatch`（`input` は `"im"`）を返す。出力の確保に失敗したときは `ReferenceError::AllocationFailed` を返し、panic しない。
 
+## 比較と加減乗除・絶対値の参照（3/6）
+
+- `equal`・`not_equal` は実部どうしと虚部どうしを IEEE の意味で比べた真偽の列（`Vec<bool>`）を返す。NaN の成分を含めば `equal` は偽、`+0` と `-0` は等しい。`not_equal` は `equal` の否定。
+- `add`・`subtract`・`multiply`・`divide` は要素ごとの結果の列（`Vec<T>`）、`abs` は同じ精度の実数の列（`Vec<T::Real>`）を返す。どれも 4 精度に使える（`ComplexArithmetic`）。
+- `Complex32` は f32、`Complex64` は f64 で計算する。16 bit の 2 型は成分を f32 へ広げて計算し、格納のときに 1 回だけ丸める。積と和は別々に計算し、積和をまとめない。
+- `divide` は `|c| >= |d|` かどうかで 2 通りに分け、除数が 0 でも失敗にせず式どおりの値（NaN を含みうる）を返す。
+- `abs` は、両成分が 0 なら `+0`、無限大を含めば `+∞`、そうでなく NaN を含めば NaN を返す。それ以外は大きいほうの成分で割ってから計算するので、`1e30+1e30i` のような値でもあふれない。
+- 二項の関数は 2 つの列の長さが違うと確保の前に `ReferenceError::LengthMismatch`（`input` は `"b"`）を返す。要素数 0 の入力は空の列を返し、確保に失敗したときは `ReferenceError::AllocationFailed` を返す。
+
 ## 確かめ方
 
 ```sh
@@ -52,3 +61,4 @@ cargo test -p fandhe-silicon-core --features test-support --doc complex
 | -- | ----- | ---- |
 | 1/6 | #9213 | 値の型と並び・ホストのバイト列との変換 |
 | 2/6 | #9214 | 用途の区分の名前・bfloat16 の変換・符号反転と共役・取り出しと組み立ての参照 |
+| 3/6 | #9215 | 比較と加減乗除・絶対値の参照 |
