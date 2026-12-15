@@ -171,6 +171,30 @@ cargo test -p fandhe-silicon-core --features graphics --test surface_present_alp
 cargo test -p fandhe-silicon-core --features graphics --test surface_color_space
 ```
 
+## 公開 API の検査と完了の条件の確かめ（6/6）
+
+6/6（#19321）の時点で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-2320）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 型と関数が feature `graphics` の裏に公開されている | `grep -n 'mod present_mode\|pub use present_mode\|mod composite_alpha\|pub use composite_alpha\|mod color_space\|pub use color_space' crates/core/src/graphics.rs`・`cargo check -p fandhe-silicon-core --features graphics`・`cargo check -p fandhe-silicon-core` | `graphics.rs:1478`〜`:1487` に 3 つの `mod` と `pub use`・終了コードはどちらも 0 |
+| 2 | 試験の宣言の数 | `grep -c '#\[test\]'` | `present_mode.rs` 8・`composite_alpha.rs` 8・`color_space.rs` 7・`tests/surface_present_alpha.rs` 12・`tests/surface_color_space.rs` 10 |
+| 3 | 表示モードと合成の方式の全組の試験 | `cargo test -p fandhe-silicon-core --features graphics --test surface_present_alpha` | `present_mode_list_all_subsets`・`present_mode_list_order_duplicates_and_auto`・`present_mode_resolve_all_subsets`・`present_mode_resolve_hand_built_list_without_fifo`・`present_mode_reject_message`・`defaults`・`composite_alpha_mode_list_all_subsets`・`composite_alpha_mode_list_order_duplicates_and_auto`・`composite_alpha_mode_resolve_all_subsets`・`composite_alpha_mode_resolve_hand_built_list_without_opaque_or_inherit`・`composite_alpha_mode_reject_message`・`calls_are_pure` の 12 本が passed |
+| 4 | 色空間の全組の試験 | `cargo test -p fandhe-silicon-core --features graphics --test surface_color_space` | `is_hdr_all_values`・`flag_maps_concrete_values_to_distinct_bits`・`set_operations`・`auto_color_space_all_formats_and_sets`・`resolve_concrete_all_sets`・`resolve_auto_all_inputs`・`resolve_reject_message`・`stale_set_entry_is_rejected`・`default_is_auto`・`calls_are_pure` の 10 本が passed |
+| 5 | crate の中の試験と doctest | `--features graphics` で `--lib graphics::present_mode`・`--lib graphics::composite_alpha`・`--lib graphics::color_space`・`--doc graphics::present_mode`・`--doc graphics::composite_alpha`・`--doc graphics::color_space` | 8 passed・8 passed・7 passed・2 passed・2 passed・11 passed（failed は全部 0） |
+| 6 | 公開 API の検査 | `make public-api-check`・`make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check`・`make doctest-error-code-check` | 終了コードはいずれも 0。`record:` の行は `public_items_total=21221`（wgpu 系の参照 0）・`public_items_total=18516 name_hits_total=0 source_hits_total=0 field_hits_total=0`・`public_items_total=4726 blocking_wait_names_total=0 pipeline_input_violations_total=0`・`sdk_type_refs_total=0 sdk_other_refs_total=0`・`unexpected=0 missing=0 forward_violations=0`。`doctest-error-code-check` は `doctest error codes ok` |
+| 7 | 依存 0・unsafe 0 | 5 つの実装・試験の PR の `git show --stat <sha> -- Cargo.lock deps-approved.toml`・`git show <sha> -- crates` の変更行の `unsafe` の数・5 つのファイルの `grep -c unsafe`・`grep -n forbid crates/core/src/lib.rs`・`cargo tree -p fandhe-silicon-core -e normal --depth 1` | 2 つのファイルの差は全 PR で 0 行。`crates` の変更行の `unsafe` は全 PR で 0。5 つのファイルの `unsafe` は 0。`lib.rs:51` に `#![forbid(unsafe_code)]`。`crates/core/Cargo.toml` の差は `[[test]]` の `surface_present_alpha`・`surface_color_space`（`required-features = ["graphics"]`）だけ。`cargo tree` は 1 行（`fandhe-silicon-core` だけ） |
+| 8 | crate 全体の試験 | `cargo test -p fandhe-silicon-core --features graphics` | 合計 1270 passed・0 failed・0 ignored・終了コード 0 |
+
+品質ゲートの終了コード: `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make wasm-verify` はいずれも 0。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2320）。確かめた base は `c9234cad56c9c70331daa82cd7284652546fd76b`。
+
+### 再実行の契機
+
+- `crates/core/src/graphics/present_mode.rs`・`crates/core/src/graphics/composite_alpha.rs`・`crates/core/src/graphics/color_space.rs`・`crates/core/tests/surface_present_alpha.rs`・`crates/core/tests/surface_color_space.rs` を変えたとき。
+- 公開 API の検査のスクリプトを変えたとき。
+
 ## 段の表
 
 | 段 | Issue | 内容 |
@@ -180,3 +204,4 @@ cargo test -p fandhe-silicon-core --features graphics --test surface_color_space
 | 3/6 | #19318 | 色空間の型・フラグの集合・is_hdr・Auto の解決と拒否 |
 | 4/6 | #19319 | 表示モードと合成の方式の全組の試験 |
 | 5/6 | #19320 | 色空間の全組の試験 |
+| 6/6 | #19321 | 公開 API の検査と完了の条件の確かめ（本頁の 6/6 の節） |
