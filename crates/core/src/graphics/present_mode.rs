@@ -138,35 +138,63 @@ pub fn resolve_present_mode(
 mod tests {
     use super::*;
 
-    const ALL: [PresentMode; 6] = [
-        PresentMode::AutoVsync,
-        PresentMode::AutoNoVsync,
-        PresentMode::Fifo,
-        PresentMode::FifoRelaxed,
-        PresentMode::Immediate,
-        PresentMode::Mailbox,
-    ];
+    use PresentMode::*;
 
-    fn ordinal(m: PresentMode) -> usize {
-        match m {
-            PresentMode::AutoVsync => 0,
-            PresentMode::AutoNoVsync => 1,
-            PresentMode::Fifo => 2,
-            PresentMode::FifoRelaxed => 3,
-            PresentMode::Immediate => 4,
-            PresentMode::Mailbox => 5,
-        }
+    fn invalid(r: Result<PresentMode, ContractError>) -> bool {
+        matches!(r, Err(ContractError::InvalidArgument(_)))
     }
 
     #[test]
-    fn six_distinct_values() {
-        let mut seen = [false; 6];
-        for m in ALL {
-            let i = ordinal(m);
-            assert!(!seen[i]);
-            seen[i] = true;
-        }
-        assert!(seen.iter().all(|&s| s));
+    fn auto_vsync_prefers_fifo_relaxed_then_fifo() {
+        let with = present_mode_list(&[Fifo, FifoRelaxed]);
+        assert_eq!(resolve_present_mode(AutoVsync, &with), Ok(FifoRelaxed));
+        let without = present_mode_list(&[Fifo, Immediate]);
+        assert_eq!(resolve_present_mode(AutoVsync, &without), Ok(Fifo));
+    }
+
+    #[test]
+    fn auto_no_vsync_prefers_immediate_then_mailbox_then_fifo() {
+        let all = present_mode_list(&[Fifo, Mailbox, Immediate]);
+        assert_eq!(resolve_present_mode(AutoNoVsync, &all), Ok(Immediate));
+        let mailbox = present_mode_list(&[Fifo, Mailbox]);
+        assert_eq!(resolve_present_mode(AutoNoVsync, &mailbox), Ok(Mailbox));
+        let only_fifo = present_mode_list(&[Fifo]);
+        assert_eq!(resolve_present_mode(AutoNoVsync, &only_fifo), Ok(Fifo));
+    }
+
+    #[test]
+    fn concrete_value_returned_as_is() {
+        let list = present_mode_list(&[Fifo, Immediate]);
+        assert_eq!(resolve_present_mode(Immediate, &list), Ok(Immediate));
+    }
+
+    #[test]
+    fn auto_rejected_when_list_has_no_fifo() {
+        // Fifo が無い一覧に Auto* を手で含めても拒む。
+        let list = [Immediate, AutoVsync, AutoNoVsync];
+        assert!(invalid(resolve_present_mode(AutoVsync, &list)));
+        assert!(invalid(resolve_present_mode(AutoNoVsync, &list)));
+    }
+
+    #[test]
+    fn auto_rejected_when_not_in_list() {
+        assert!(invalid(resolve_present_mode(AutoVsync, &[Fifo])));
+        assert!(invalid(resolve_present_mode(Mailbox, &[])));
+    }
+
+    #[test]
+    fn list_without_fifo_has_no_auto() {
+        assert_eq!(
+            present_mode_list(&[Mailbox, Immediate]),
+            [Mailbox, Immediate]
+        );
+        assert!(present_mode_list(&[]).is_empty());
+    }
+
+    #[test]
+    fn list_ignores_reported_auto_and_appends_once() {
+        let list = present_mode_list(&[AutoNoVsync, Fifo, AutoVsync, AutoNoVsync]);
+        assert_eq!(list, [Fifo, AutoVsync, AutoNoVsync]);
     }
 
     #[test]
