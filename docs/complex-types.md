@@ -22,7 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `Complex64` | `f64` | 16 |
 
 - 欄は `re`（実部）・`im`（虚部）で、どちらも公開。型は `Debug`・`Clone`・`Copy`・`Default` を実装し、`PartialEq` は実装しない。
-- メモリ上の並びは実部、虚部の順。各成分はリトルエンディアン。
+- 直列化したバイト列（`to_le_bytes`・`from_le_bytes`・`slice_to_le_bytes`・`slice_from_le_bytes`）の並びは実部、虚部の順で、各成分はリトルエンディアン。構造体自体のメモリ配置（`repr`）は保証しない。
 - `to_le_bytes` は 1 要素を `[u8; BYTE_SIZE]` へ、`from_le_bytes` はその逆（前半が実部、後半が虚部）。
 - `slice_to_le_bytes` は要素の列を並べたバイト列を返す。
 - `slice_from_le_bytes` は長さが `BYTE_SIZE` の倍数でない入力に `ContractError::InvalidArgument` を返し、空の入力には空の列を返す。
