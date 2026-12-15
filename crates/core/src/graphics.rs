@@ -1478,6 +1478,11 @@ pub use surface::{CurrentSurfaceTexture, SurfaceStatus, validate_surface_size};
 mod present_mode;
 pub use present_mode::{PresentMode, present_mode_list, resolve_present_mode};
 
+mod composite_alpha;
+pub use composite_alpha::{
+    CompositeAlphaMode, composite_alpha_mode_list, resolve_composite_alpha_mode,
+};
+
 mod pass_state;
 pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
 
