@@ -71,6 +71,31 @@ cargo test -p fandhe-silicon-core --features test-support --test complex_bytes
 cargo test -p fandhe-silicon-core --features test-support --test complex_reference
 ```
 
+## 公開 API の検査と完了の条件の確かめ（6/6）
+
+6/6（#9218）の時点で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-2742）。GPU の実機なしで実行した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 型と区分の名前が条件なしで公開されている | `grep -n 'pub mod complex' crates/core/src/lib.rs`・`cargo check -p fandhe-silicon-core` | `lib.rs:60`・終了コード 0 |
+| 2 | CPU 参照が `test-support` の裏に公開されている | `grep -n complex_reference crates/core/src/parity.rs`・`cargo check -p fandhe-silicon-core --features test-support` | `parity.rs:11`・終了コード 0 |
+| 3 | 試験の宣言の数 | `grep -c '#\[test\]'` | `complex.rs` 2・`parity/complex_reference.rs` 8・`tests/complex_bytes.rs` 3・`tests/complex_reference.rs` 6 |
+| 4 | 書いて読み戻した値と取り出しの一致の試験 | `cargo test -p fandhe-silicon-core --features test-support --test complex_bytes` | `complex_bytes_round_trip`・`complex_slice_bytes_length_cases`・`complex_parts_extract_exactly` の 3 本が passed |
+| 5 | 比較と数学の演算の試験 | `cargo test -p fandhe-silicon-core --features test-support --test complex_reference` | `complex_equality_cases`・`complex_math_cases`・`complex_narrow_types_round_once`・`complex_negate_conjugate_bits`・`complex_divide_by_zero_does_not_panic`・`complex_abs_special_cases` の 6 本が passed |
+| 6 | crate の中の試験と doctest | `--lib complex`・`--features test-support --lib parity::complex_reference`・`--doc complex`・`--features test-support --doc complex` | 2 passed・8 passed・23 passed・39 passed（failed は全部 0） |
+| 7 | 公開 API の検査 | `make public-api-check`・`make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check`・`make doctest-error-code-check` | 終了コードはいずれも 0。`record:` の行は `public_items_total=21221`（wgpu 系の参照 0）・`public_items_total=18516 name_hits_total=0 source_hits_total=0 field_hits_total=0`・`public_items_total=4726 blocking_wait_names_total=0 pipeline_input_violations_total=0`・`sdk_type_refs_total=0 sdk_other_refs_total=0`・`unexpected=0 missing=0 forward_violations=0`。`doctest-error-code-check` は `doctest error codes ok` |
+| 8 | 依存 0・unsafe 0 | `Cargo.lock`・`deps-approved.toml` の差・`grep -c unsafe`・`grep -n forbid crates/core/src/lib.rs`・`cargo tree -p fandhe-silicon-core -e normal --depth 1` | 2 つのファイルの差は 0 行。`complex.rs`・`parity/complex_reference.rs`・2 つの試験のファイルの `unsafe` は 0。`lib.rs:51` に `#![forbid(unsafe_code)]`。`cargo tree` は 1 行（`fandhe-silicon-core` だけ） |
+| 9 | crate 全体の試験 | `cargo test -p fandhe-silicon-core --features test-support` | 合計 1911 passed・0 failed・7 ignored・終了コード 0 |
+
+品質ゲートの終了コード: `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make wasm-verify` はいずれも 0。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2742）。確かめた base は `94d63089295886a2edd991e18d27a531be4da230`。
+
+### 再実行の契機
+
+- `crates/core/src/complex.rs`・`crates/core/src/parity/complex_reference.rs`・`crates/core/tests/complex_bytes.rs`・`crates/core/tests/complex_reference.rs` を変えたとき。
+- 公開 API の検査のスクリプトを変えたとき。
+
 ## 段の表
 
 | 段 | Issue | 内容 |
@@ -80,3 +105,4 @@ cargo test -p fandhe-silicon-core --features test-support --test complex_referen
 | 3/6 | #9215 | 比較と加減乗除・絶対値の参照 |
 | 4/6 | #9216 | 書いて読み戻した値と取り出しの一致の試験 |
 | 5/6 | #9217 | 比較と数学の演算の試験 |
+| 6/6 | #9218 | 公開 API の検査と完了の条件の確かめ（本頁の 6/6 の節） |
