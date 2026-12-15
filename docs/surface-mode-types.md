@@ -120,7 +120,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ### 対応するテスト（色空間）
 
 - doctest: 集合の `all`・`empty`・`bits`・`from_bits`・`contains`・`union`・`is_empty`、`flag`、`is_hdr`、`auto_color_space`、`resolve_color_space`
-- `color_space.rs` の `mod tests`: `variant_count`・`flag_bit_positions`・`from_bits_rejects_outside_bits`・`default_is_auto`
+- `color_space.rs` の `mod tests`: `variant_count`・`flag_bit_positions`・`from_bits_rejects_outside_bits`・`default_is_auto`・`is_hdr_all_values`・`auto_color_space_branches`・`resolve_color_space_branches`
 
 ## 確かめ方
 
