@@ -15,5 +15,8 @@
 ├── docs/metal-run-procedure.md  # Metal の実機での試験の実行手順と、手順のスクリプト（metal-session.sh）の振る舞い・回帰テストとの対応（TASK-19）
 ├── docs/session-record.example.json  # 回ごとの記録のダミーの記入例（session-record-check の回帰テストが合格を確かめる）
 ├── docs/run-record.example.json  # run ごとの記録のダミーの記入例（書き出しの実物とバイト一致。perf-record-check の回帰テストが合格を確かめる）
+├── docs/repo-structure-details.md  # リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引
+├── docs/repo-structure/      # リポジトリ構造の詳細: `docs/` の一覧（`CLAUDE.md` の Repository Structure から移したツリーの行。原文のまま）
+├── docs/rules/               # `.claude/rules/contract-shaping-escalation.md` から移した細目（原文のまま）
 ├── docs/spec/                # private submodule（明示取得が必要）
 ```

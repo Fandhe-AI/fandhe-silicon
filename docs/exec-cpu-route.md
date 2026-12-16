@@ -733,7 +733,7 @@ device は `Scripted::bare()`、`n` は 257（出力は 256 要素ごとに 1 �
 
 ### 書き方の対応
 
-3 行の冒頭の文は、頁の全体（host の形の列の長さの検査、経路 `Route::Cpu` の `f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`、その試験）の所在の文にした。`CLAUDE.md` の構成ツリーと `README.md` の文書の表の、この頁の行と同じ範囲を指す。
+3 行の冒頭の文は、頁の全体（host の形の列の長さの検査、経路 `Route::Cpu` の `f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`、その試験）の所在の文にした。`docs/repo-structure/docs-checks-and-wasm.md` の構成ツリーと `README.md` の文書の表の、この頁の行と同じ範囲を指す。
 
 「CPU の経路の f32 の総和の非正規化数の判定（3/6）」の節で、経路を 1 文字で指していた書き方は、次の名前に直した。
 
