@@ -24,6 +24,7 @@ paths:
   - "scripts/upper-source-check.sh"
   - "scripts/test-upper-source-check.sh"
   - "scripts/build-profiles.sh"
+  - "scripts/public-api-check.sh"
 description: >
   Makefile のターゲットの契約のうち、依存と層の境界の検査（deny・deps-check・core-deps-check・exec-deps-check・exec-surface-check・dep-graph-wgpu-check・profile-dep-graph-check・陽性対照・profile-test-count-check・upper-layer-check・upper-source-check とその回帰テスト）。
   makefile.md の「既存ターゲットの契約」から分けた。

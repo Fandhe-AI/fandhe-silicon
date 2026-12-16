@@ -16,6 +16,7 @@ paths:
   - "scripts/wasm-bundler-load-check.sh"
   - "scripts/test-wasm-bundler-load-check.sh"
   - "scripts/build-profiles.sh"
+  - "scripts/deps-check.sh"
 description: >
   Makefile のターゲットの契約のうち、wasm32 向けの検査（wasm-verify・wasm-size・wasm-build-check・wasm-backend-check・wasm-compile-probe-check・wasm-node-check・wasm-web-load-check・wasm-bundler-load-check とその回帰テスト）。
   makefile.md の「既存ターゲットの契約」から分けた。
