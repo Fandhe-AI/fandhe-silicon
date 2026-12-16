@@ -155,3 +155,31 @@ cargo test -p fandhe-silicon-core --lib extension_values
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test compute_extension_key_rows
 ```
+
+## device の値・パイプラインに依る値・組の問合せの試験（6/8）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `crates/core/tests/compute_extension_device_values.rs` | device の値の 4 欄・属性の集合と鍵の行の一致・パイプラインに依る値。外の crate から公開のパスだけで引く。`test-support` が要る |
+| `crates/core/tests/compute_extension_sync_combinations.rs` | 操作・スコープ・順序の 32 組の問合せと、組と 23 鍵の独立。組の表は試験の中のスタブが持つ。`test-support` が要る |
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ----------- |
+| device の値 | 4 欄に異なる値を設定 → 欄ごとに設定どおりに読める。1 欄だけ設定 → ほかの欄は値なし・集合は空。設定なし → 3 欄が値なしで集合が空。`0` は値なしと異なる。値を設定しても 23 鍵の `query_ex` は変わらない |
+| 属性の集合と鍵の行 | クラスタの大きさ・依存する起動・協調起動の 3 種類と、対応する 3 鍵の行が S1 以上であることの一致を試験の中の関数で検査する。集合 8 通り × 行 8 通りの 64 通りで、食い違いは 2 つの割り当ての差の組と等しい。S1〜S6 の行は一致の側、`S0`・`Unsupported`・行なしは食い違いの側。ほかの種類を集合に足しても結果は変わらない |
+| パイプラインに依る値 | 設定した値がそのまま返る。設定なしの device は 4 つの背後実装の値のそれぞれで `Unsupported { op, backend }`。3 軸の積がちょうど `u64::MAX` は全 6 通りの並べ替えで通り、+1 は `InvalidArgument`。共有メモリ長の和がちょうど `u32::MAX` は通り、+1 は `InvalidArgument`。説明は入力の名前を含み、入力の数値を含まない。溢れの後も同じ device が設定値を返す |
+| 組の問合せ | 32 組が互いに異なる。32 組に異なる値を設定 → 組ごとに設定値が返る。1 組だけの表 → その組だけ設定値で、ほかの 31 組は行が無い値。既定の本体は 32 組すべてで行が無い値 |
+| 組と鍵の独立 | 組の表が空でも鍵の行が読める。組の表を埋めても鍵の行が無ければ行が無い値。組の値を変えても 23 鍵の `query_ex`・`query` は同じ。登録の順と問合せの順を変えても値は同じ |
+
+- 行が無い値は、段階 `Unsupported`・理由 `UnknownFeature`・根拠なし
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test compute_extension_device_values
+cargo test -p fandhe-silicon-core --features test-support --test compute_extension_sync_combinations
+```
