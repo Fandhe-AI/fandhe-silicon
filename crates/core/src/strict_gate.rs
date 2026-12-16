@@ -1,0 +1,373 @@
+//! `STRICT_WEBGPU_COMPLIANCE` を立てたときの機能 ID の絞り（TASK-1390）。
+
+use crate::capability::{
+    Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
+};
+use crate::error::UnsupportedReason;
+use crate::feature_key::{
+    FEATURE_BGRA8UNORM_STORAGE, FEATURE_CLIP_DISTANCES, FEATURE_DEPTH_CLIP_CONTROL,
+    FEATURE_DEPTH32FLOAT_STENCIL8, FEATURE_DUAL_SOURCE_BLENDING, FEATURE_FLOAT32_BLENDABLE,
+    FEATURE_FLOAT32_FILTERABLE, FEATURE_IMMEDIATES, FEATURE_INDIRECT_FIRST_INSTANCE,
+    FEATURE_PRIMITIVE_INDEX, FEATURE_QUERY_KEYS, FEATURE_RG11B10UFLOAT_RENDERABLE,
+    FEATURE_SHADER_F16, FEATURE_TEXTURE_COMPRESSION_ASTC,
+    FEATURE_TEXTURE_COMPRESSION_ASTC_SLICED_3D, FEATURE_TEXTURE_COMPRESSION_BC,
+    FEATURE_TEXTURE_COMPRESSION_BC_SLICED_3D, FEATURE_TEXTURE_COMPRESSION_ETC2,
+    FEATURE_TIMESTAMP_QUERY,
+};
+use crate::instance_flags::InstanceFlags;
+use crate::texture_format::TextureFormat;
+use crate::texture_format_features::TextureFormatFeatures;
+
+/// 旗を立てても答えを変えない機能 ID の 18 件。`FEATURE_QUERY_KEYS` の並びの順。
+///
+/// ```
+/// use fandhe_silicon_core::strict_gate::STRICT_ALLOWED_FEATURES;
+///
+/// assert_eq!(STRICT_ALLOWED_FEATURES.len(), 18);
+/// ```
+pub const STRICT_ALLOWED_FEATURES: [FeatureId; 18] = [
+    FEATURE_DEPTH_CLIP_CONTROL,
+    FEATURE_DEPTH32FLOAT_STENCIL8,
+    FEATURE_TEXTURE_COMPRESSION_BC,
+    FEATURE_TEXTURE_COMPRESSION_BC_SLICED_3D,
+    FEATURE_TEXTURE_COMPRESSION_ETC2,
+    FEATURE_TEXTURE_COMPRESSION_ASTC,
+    FEATURE_TEXTURE_COMPRESSION_ASTC_SLICED_3D,
+    FEATURE_TIMESTAMP_QUERY,
+    FEATURE_INDIRECT_FIRST_INSTANCE,
+    FEATURE_SHADER_F16,
+    FEATURE_RG11B10UFLOAT_RENDERABLE,
+    FEATURE_BGRA8UNORM_STORAGE,
+    FEATURE_FLOAT32_FILTERABLE,
+    FEATURE_FLOAT32_BLENDABLE,
+    FEATURE_DUAL_SOURCE_BLENDING,
+    FEATURE_CLIP_DISTANCES,
+    FEATURE_IMMEDIATES,
+    FEATURE_PRIMITIVE_INDEX,
+];
+
+/// `feature` が `STRICT_ALLOWED_FEATURES` に入っているかを返す。
+///
+/// ```
+/// use fandhe_silicon_core::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC};
+/// use fandhe_silicon_core::strict_gate::is_strictly_allowed;
+///
+/// assert!(is_strictly_allowed(FEATURE_SHADER_F16));
+/// assert!(!is_strictly_allowed(FEATURE_SHADER_FLOAT32_ATOMIC));
+/// ```
+pub fn is_strictly_allowed(feature: FeatureId) -> bool {
+    STRICT_ALLOWED_FEATURES.contains(&feature)
+}
+
+/// 旗があり、`feature` が機能の問合せの鍵の一覧にあり、許可の集合の外のときに true。
+fn is_gated(flags: InstanceFlags, feature: FeatureId) -> bool {
+    flags.contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
+        && FEATURE_QUERY_KEYS.contains(&feature)
+        && !is_strictly_allowed(feature)
+}
+
+const GATED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NotSupported),
+    evidence: None,
+};
+
+/// `flags` に `STRICT_WEBGPU_COMPLIANCE` があるとき、許可の集合の外の機能 ID の答えを
+/// 非対応（理由 `NotSupported`・根拠なし）に置き換える。それ以外は `answer` をそのまま返す。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
+/// use fandhe_silicon_core::feature_key::FEATURE_SHADER_FLOAT32_ATOMIC;
+/// use fandhe_silicon_core::instance_flags::InstanceFlags;
+/// use fandhe_silicon_core::strict_gate::apply_strict;
+///
+/// let answer = CapabilityQuery {
+///     level: CapabilityLevel::S1,
+///     unsupported_reason: None,
+///     evidence: None,
+/// };
+/// let kept = apply_strict(InstanceFlags::empty(), FEATURE_SHADER_FLOAT32_ATOMIC, answer);
+/// assert_eq!(kept, answer);
+/// let gated = apply_strict(
+///     InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+///     FEATURE_SHADER_FLOAT32_ATOMIC,
+///     answer,
+/// );
+/// assert_eq!(gated.level, CapabilityLevel::Unsupported);
+/// ```
+pub fn apply_strict(
+    flags: InstanceFlags,
+    feature: FeatureId,
+    answer: CapabilityQuery,
+) -> CapabilityQuery {
+    if is_gated(flags, feature) {
+        GATED
+    } else {
+        answer
+    }
+}
+
+/// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当てる。
+/// `limits` と `texture_format_features` は包んだ値のまま返す。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{
+///     Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+/// };
+/// use fandhe_silicon_core::feature_key::FEATURE_SHADER_FLOAT32_ATOMIC;
+/// use fandhe_silicon_core::instance_flags::InstanceFlags;
+/// use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+///
+/// static LIMITS: LimitsTable = LimitsTable {
+///     max_buffer_bytes: 0,
+///     max_dispatch_dims: [0, 0, 0],
+///     max_texture_size: 0,
+/// };
+/// struct Dev;
+/// impl Capabilities for Dev {
+///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+///         CapabilityLevel::S1
+///     }
+///     fn limits(&self) -> &LimitsTable {
+///         &LIMITS
+///     }
+/// }
+///
+/// let open = StrictFeatureGate::new(Dev, InstanceFlags::empty());
+/// assert_eq!(open.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S1);
+/// let strict = StrictFeatureGate::new(Dev, InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
+/// assert_eq!(
+///     strict.query(FEATURE_SHADER_FLOAT32_ATOMIC),
+///     CapabilityLevel::Unsupported
+/// );
+/// ```
+#[derive(Debug, Clone)]
+pub struct StrictFeatureGate<C> {
+    inner: C,
+    flags: InstanceFlags,
+}
+
+impl<C> StrictFeatureGate<C> {
+    /// `inner` を `flags` の絞りで包む。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    /// use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+    ///
+    /// let gate = StrictFeatureGate::new(7u8, InstanceFlags::DEBUG);
+    /// assert_eq!(*gate.inner(), 7);
+    /// ```
+    pub fn new(inner: C, flags: InstanceFlags) -> Self {
+        Self { inner, flags }
+    }
+
+    /// 絞りに使う旗を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    /// use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+    ///
+    /// let gate = StrictFeatureGate::new((), InstanceFlags::DEBUG);
+    /// assert_eq!(gate.flags(), InstanceFlags::DEBUG);
+    /// ```
+    pub fn flags(&self) -> InstanceFlags {
+        self.flags
+    }
+
+    /// 包んだ値を借りて返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    /// use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+    ///
+    /// let gate = StrictFeatureGate::new(5u8, InstanceFlags::empty());
+    /// assert_eq!(*gate.inner(), 5);
+    /// ```
+    pub fn inner(&self) -> &C {
+        &self.inner
+    }
+
+    /// 包んだ値を取り出す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    /// use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+    ///
+    /// let gate = StrictFeatureGate::new(5u8, InstanceFlags::empty());
+    /// assert_eq!(gate.into_inner(), 5);
+    /// ```
+    pub fn into_inner(self) -> C {
+        self.inner
+    }
+}
+
+impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        if is_gated(self.flags, feature) {
+            CapabilityLevel::Unsupported
+        } else {
+            self.inner.query(feature)
+        }
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.inner.limits()
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        apply_strict(self.flags, feature, self.inner.query_ex(feature))
+    }
+
+    fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.inner
+            .query_list(list)
+            .into_iter()
+            .map(|(key, answer)| (key, apply_strict(self.flags, key, answer)))
+            .collect()
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.inner.texture_format_features(format)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::{WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT};
+    use crate::feature_key::FEATURE_SURFACE;
+    use crate::texture_format_features::TextureFormatFeature;
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 11,
+        max_dispatch_dims: [1, 2, 3],
+        max_texture_size: 4,
+    };
+
+    const OPEN: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    const NO_API: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NoApi),
+        evidence: None,
+    };
+
+    fn format_row() -> TextureFormatFeatures {
+        TextureFormatFeatures::new(OPEN, &[(TextureFormatFeature::UsageStorageBinding, OPEN)])
+            .unwrap()
+    }
+
+    struct Dev;
+    impl Capabilities for Dev {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            if f == WEBGPU_DEVICE_PORT {
+                NO_API
+            } else {
+                OPEN
+            }
+        }
+        fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+            list.keys().iter().map(|&k| (k, OPEN)).collect()
+        }
+        fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+            format_row()
+        }
+    }
+
+    const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+
+    #[test]
+    fn allowed_set_has_18_distinct_listed_keys() {
+        assert_eq!(STRICT_ALLOWED_FEATURES.len(), 18);
+        for (i, k) in STRICT_ALLOWED_FEATURES.iter().enumerate() {
+            assert!(FEATURE_QUERY_KEYS.contains(k));
+            assert!(!STRICT_ALLOWED_FEATURES[..i].contains(k));
+            assert!(is_strictly_allowed(*k));
+        }
+    }
+
+    #[test]
+    fn apply_strict_without_flag_returns_answer() {
+        for &k in FEATURE_QUERY_KEYS {
+            assert_eq!(apply_strict(InstanceFlags::empty(), k, NO_API), NO_API);
+            assert_eq!(apply_strict(InstanceFlags::empty(), k, OPEN), OPEN);
+        }
+    }
+
+    #[test]
+    fn apply_strict_with_flag_gates_only_listed_keys_outside_set() {
+        let mut gated = 0;
+        for &k in FEATURE_QUERY_KEYS {
+            if is_strictly_allowed(k) {
+                assert_eq!(apply_strict(STRICT, k, OPEN), OPEN);
+            } else {
+                gated += 1;
+                assert_eq!(apply_strict(STRICT, k, OPEN), GATED);
+                assert_eq!(apply_strict(STRICT, k, NO_API), GATED);
+            }
+        }
+        assert_eq!(gated, FEATURE_QUERY_KEYS.len() - 18);
+        for k in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, FEATURE_SURFACE] {
+            assert_eq!(apply_strict(STRICT, k, NO_API), NO_API);
+            assert_eq!(apply_strict(STRICT, k, OPEN), OPEN);
+        }
+    }
+
+    #[test]
+    fn other_flags_do_not_gate() {
+        let flags = InstanceFlags::all().difference(STRICT);
+        for &k in FEATURE_QUERY_KEYS {
+            assert_eq!(apply_strict(flags, k, OPEN), OPEN);
+        }
+    }
+
+    #[test]
+    fn gate_query_matches_query_ex_level() {
+        for flags in [InstanceFlags::empty(), STRICT, InstanceFlags::all()] {
+            let gate = StrictFeatureGate::new(Dev, flags);
+            for &k in FEATURE_QUERY_KEYS {
+                assert_eq!(gate.query(k), gate.query_ex(k).level);
+            }
+        }
+    }
+
+    #[test]
+    fn gate_forwards_limits_and_format_features() {
+        for flags in [InstanceFlags::empty(), STRICT] {
+            let gate = StrictFeatureGate::new(Dev, flags);
+            assert_eq!(*gate.limits(), LIMITS);
+            let v = gate.texture_format_features(TextureFormat::Rgba8Unorm);
+            assert_eq!(v, format_row());
+            assert_eq!(v.format_query(), OPEN);
+        }
+    }
+
+    #[test]
+    fn gate_query_list_forwards_inner_and_gates_features() {
+        let gate = StrictFeatureGate::new(Dev, STRICT);
+        for (k, a) in gate.query_list(KeyList::Features) {
+            let want = if is_strictly_allowed(k) { OPEN } else { GATED };
+            assert_eq!(a, want);
+        }
+        for list in [KeyList::Limits, KeyList::Downlevel, KeyList::TextureFormats] {
+            assert_eq!(gate.query_list(list), Dev.query_list(list));
+        }
+    }
+
+    #[test]
+    fn accessors_return_parts() {
+        let gate = StrictFeatureGate::new(3u8, STRICT);
+        assert_eq!(gate.flags(), STRICT);
+        assert_eq!(*gate.inner(), 3);
+        assert_eq!(gate.into_inner(), 3);
+    }
+}
