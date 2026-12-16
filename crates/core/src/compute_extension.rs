@@ -5,8 +5,11 @@
 //! 語彙の型は、スコープ（`MemoryScope`）・順序（`MemoryOrder`）・操作の種類（`SyncOperation`）の 3 つと、
 //! 3 つを持つ組の型 `SyncCombination`。feature の条件なしで公開される。
 //! device で決まる値は `ComputeExtensionValues`（起動の属性の種類の集合 `LaunchAttributeKinds` を含む）。
+//! パイプラインと起動の構成で決まる値は `PipelineExtensionValues`。起動の構成の溢れは `checked_launch_totals` が見る。
 
 use crate::capability::FeatureId;
+use crate::error::ContractError;
+use crate::execution::ThreadgroupMemory;
 
 /// subgroup の幅を指定して起動できるかを問う鍵。
 pub const SUBGROUP_SIZE_CONTROL: FeatureId = FeatureId("cap:SUBGROUP_SIZE_CONTROL");
@@ -386,4 +389,109 @@ impl ComputeExtensionValues {
         self.launch_attribute_kinds = kinds;
         self
     }
+}
+
+/// パイプラインと起動の構成で決まる、compute の拡張の値。
+///
+/// 値の検査はせず、渡された値をそのまま持つ。値が無い欄は `None`（`Some(0)` とは異なる）。
+/// `Default` と `new` は全欄が値なし。
+///
+/// # Examples
+///
+/// ```
+/// use fandhe_silicon_core::compute_extension::PipelineExtensionValues;
+///
+/// let none = PipelineExtensionValues::default();
+/// assert_eq!(none, PipelineExtensionValues::new());
+/// assert_eq!(none.max_cooperative_groups(), None);
+/// assert_eq!(none.max_cluster_size(), None);
+///
+/// let v = none.with_max_cooperative_groups(0).with_max_cluster_size(8);
+/// assert_ne!(v, none);
+/// assert_eq!(v.max_cooperative_groups(), Some(0));
+/// assert_eq!(v.max_cluster_size(), Some(8));
+/// ```
+///
+/// 外の crate は構造体式で作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::compute_extension::PipelineExtensionValues;
+/// let _ = PipelineExtensionValues { ..Default::default() };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct PipelineExtensionValues {
+    max_cooperative_groups: Option<u32>,
+    max_cluster_size: Option<u32>,
+}
+
+impl PipelineExtensionValues {
+    /// 全欄が値なしの値。
+    pub const fn new() -> Self {
+        Self {
+            max_cooperative_groups: None,
+            max_cluster_size: None,
+        }
+    }
+
+    /// 協調起動で同時に常駐できる workgroup 数の最大。
+    pub const fn max_cooperative_groups(&self) -> Option<u32> {
+        self.max_cooperative_groups
+    }
+
+    /// そのパイプラインで使える cluster の大きさの最大。
+    pub const fn max_cluster_size(&self) -> Option<u32> {
+        self.max_cluster_size
+    }
+
+    /// 協調起動で同時に常駐できる workgroup 数の最大を設定する。
+    pub const fn with_max_cooperative_groups(mut self, groups: u32) -> Self {
+        self.max_cooperative_groups = Some(groups);
+        self
+    }
+
+    /// cluster の大きさの最大を設定する。
+    pub const fn with_max_cluster_size(mut self, size: u32) -> Self {
+        self.max_cluster_size = Some(size);
+        self
+    }
+}
+
+/// 起動の構成の 2 つの合計を、溢れだけを見て求める。
+///
+/// 1 つめは 3 軸のスレッド数の積（`u64`）、2 つめは共有メモリの byte 数の合計（`u32`）。
+/// 溢れたときは値を返さず `InvalidArgument` を返す（説明は入力の名前だけ）。
+/// 0 の軸・番号の重複・整列・device の上限は照らさない。
+///
+/// # Examples
+///
+/// ```
+/// use fandhe_silicon_core::compute_extension::checked_launch_totals;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::execution::ThreadgroupMemory;
+///
+/// let mem = [ThreadgroupMemory::new(0, 16), ThreadgroupMemory::new(1, 32)];
+/// assert_eq!(checked_launch_totals([4, 2, 1], &mem), Ok((8, 48)));
+/// assert!(matches!(
+///     checked_launch_totals([u32::MAX, u32::MAX, u32::MAX], &[]),
+///     Err(ContractError::InvalidArgument(_))
+/// ));
+/// ```
+pub fn checked_launch_totals(
+    threads_per_threadgroup: [u32; 3],
+    threadgroup_memory: &[ThreadgroupMemory],
+) -> Result<(u64, u32), ContractError> {
+    let threads = threads_per_threadgroup
+        .iter()
+        .try_fold(1u64, |acc, &axis| acc.checked_mul(u64::from(axis)))
+        .ok_or_else(|| {
+            ContractError::InvalidArgument("threads_per_threadgroup product overflows".to_string())
+        })?;
+    let memory = threadgroup_memory
+        .iter()
+        .try_fold(0u32, |acc, m| acc.checked_add(m.bytes))
+        .ok_or_else(|| {
+            ContractError::InvalidArgument("threadgroup_memory total overflows".to_string())
+        })?;
+    Ok((threads, memory))
 }

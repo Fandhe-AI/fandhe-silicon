@@ -11,7 +11,7 @@
 
 use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::compile_diagnostic::CompileDiagnostic;
-use crate::compute_extension::ComputeExtensionValues;
+use crate::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
@@ -233,7 +233,7 @@ impl BindingLayout {
 /// compute パイプラインの生成の口。
 ///
 /// 上（`fandhe-silicon-upper`）・下-2（`fandhe-silicon-exec`）が成果物と `BindingLayout` を渡して呼び、
-/// 下-1 の背後実装が実装する。`create_pipeline` と `compute_extension_values` は必ず実装する。既定の本体を持つメソッドは
+/// 下-1 の背後実装が実装する。`create_pipeline`・`compute_extension_values`・`compute_pipeline_extension_values` は必ず実装する。既定の本体を持つメソッドは
 /// `create_pipeline_checked`（TASK-457）と `pipeline_cache_key`（既定は `None`。TASK-501）、
 /// 能力の要求を受ける `create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements`（TASK-2961）。
 ///
@@ -262,6 +262,14 @@ impl BindingLayout {
 ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
 ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
 ///         }
+///         fn compute_pipeline_extension_values(
+///             &self,
+///             _p: &PipelineHandle,
+///             _t: [u32; 3],
+///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///         }
 /// }
 /// ```
 pub trait ComputeOps {
@@ -276,6 +284,17 @@ pub trait ComputeOps {
     ///
     /// 保持した値を読むだけで、下位の API を呼ばず、失敗しない。値を持たない欄は `None`。
     fn compute_extension_values(&self) -> ComputeExtensionValues;
+
+    /// パイプラインと起動の構成で決まる、compute の拡張の値を返す。
+    ///
+    /// 引数は `dispatch_ex` の同名の引数と同じ型。値を持たない実装は `Unsupported` を返す。
+    /// 保持した値を読むだけで、下位の API を呼ばない。
+    fn compute_pipeline_extension_values(
+        &self,
+        pipeline: &PipelineHandle,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError>;
 
     /// 引数の宣言を `layout` と照らしてから、パイプラインを作る。
     ///
@@ -299,6 +318,14 @@ pub trait ComputeOps {
     ///     }
     ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
     ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
+    ///         fn compute_pipeline_extension_values(
+    ///             &self,
+    ///             _p: &PipelineHandle,
+    ///             _t: [u32; 3],
+    ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
@@ -341,6 +368,14 @@ pub trait ComputeOps {
     ///     }
     ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
     ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
+    ///         fn compute_pipeline_extension_values(
+    ///             &self,
+    ///             _p: &PipelineHandle,
+    ///             _t: [u32; 3],
+    ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
@@ -403,6 +438,14 @@ pub trait ComputeOps {
     ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
     ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
     ///         }
+    ///         fn compute_pipeline_extension_values(
+    ///             &self,
+    ///             _p: &PipelineHandle,
+    ///             _t: [u32; 3],
+    ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// assert!(C.pipeline_cache_key(&input, true).is_none());
@@ -438,6 +481,14 @@ pub trait ComputeOps {
     ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
     ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
     ///         }
+    ///         fn compute_pipeline_extension_values(
+    ///             &self,
+    ///             _p: &PipelineHandle,
+    ///             _t: [u32; 3],
+    ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// let layout = BindingLayout::new(vec![]);
@@ -457,6 +508,14 @@ pub trait ComputeOps {
     ///     }
     ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
     ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
+    ///         fn compute_pipeline_extension_values(
+    ///             &self,
+    ///             _p: &PipelineHandle,
+    ///             _t: [u32; 3],
+    ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     ///     fn compile_diagnostics(
     ///         &self,

@@ -1,4 +1,4 @@
-# compute の拡張の能力の鍵・語彙の型・device の値（TASK-2041）の所在と本リポの現状
+# compute の拡張の能力の鍵・語彙の型・device の値・パイプラインに依る値（TASK-2041）の所在と本リポの現状
 
 TASK-2041 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
@@ -93,4 +93,37 @@ cargo test -p fandhe-silicon-core --doc -- compute_extension::
 cargo test -p fandhe-silicon-core --doc -- compute_extension::
 cargo test -p fandhe-silicon-core --doc -- execution::compute
 cargo test -p fandhe-silicon-core --lib compute_extension_values
+```
+
+## パイプラインに依る値と組の問合せ（4/8）
+
+### 所在
+
+- 型と検査の関数: `crates/core/src/compute_extension.rs`
+- 値を返す操作: `ComputeOps::compute_pipeline_extension_values(&self, &PipelineHandle, [u32; 3], &[ThreadgroupMemory]) -> Result<PipelineExtensionValues, ContractError>`（`crates/core/src/execution/compute.rs`）。引数の型は `dispatch_ex` の同名の引数と同じ。既定の本体は無く、必須
+- 組の問合せ: `Capabilities::query_sync_combination(&self, SyncCombination) -> CapabilityQuery`（`crates/core/src/capability.rs`）。既定の本体つき。既定の返しは `UNLISTED_FEATURE_QUERY` と等しい
+
+### 型と口
+
+| 型・関数 | 口 |
+| -------- | -- |
+| `PipelineExtensionValues`（`non_exhaustive`・欄は非公開・`Eq` あり） | `new()`・`Default`（全欄が値なし）。読み出し `max_cooperative_groups()`・`max_cluster_size()`（どちらも `Option<u32>`）。設定は `with_` で始まる同名の 2 つ。値の検査はしない |
+| `checked_launch_totals(threads_per_threadgroup, threadgroup_memory)` | 3 軸の積（`u64`）と共有メモリの byte 数の合計（`u32`）を `Ok((積, 合計))` で返す。溢れは `InvalidArgument`。溢れだけを見て、0 の軸・番号の重複・整列・device の上限は照らさない |
+
+- `None` と `Some(0)` は異なる
+- 外の crate は `PipelineExtensionValues` を構造体式で作れない（`compile_fail,E0639`）
+
+### 実装の返し
+
+| 実装 | 返す値 |
+| ---- | ------ |
+| `StubDevice` の compute | 設定が無ければ入力を見ずに `Unsupported { op: "compute_pipeline_extension_values", backend }`。設定があれば `checked_launch_totals` を通し、溢れは `InvalidArgument`、通れば設定された値。パイプラインの印は読まない。設定は `StubDevice::with_compute_pipeline_extension_values` |
+| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値） |
+| `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` と `FaultInjecting` は上書きして内側の問合せ結果をそのまま返す |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --doc -- compute_extension:: execution::compute capability::
+cargo test -p fandhe-silicon-core --lib extension_values
 ```

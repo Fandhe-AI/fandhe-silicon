@@ -36,7 +36,9 @@ use crate::capability::{
 };
 use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
-use crate::compute_extension::ComputeExtensionValues;
+use crate::compute_extension::{
+    ComputeExtensionValues, PipelineExtensionValues, checked_launch_totals,
+};
 use crate::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -632,6 +634,7 @@ struct StubCompute {
     id: u64,
     next_pipeline: AtomicU64,
     extension_values: ComputeExtensionValues,
+    pipeline_extension_values: Option<PipelineExtensionValues>,
 }
 
 impl StubCompute {
@@ -641,6 +644,7 @@ impl StubCompute {
             id,
             next_pipeline: AtomicU64::new(1),
             extension_values: ComputeExtensionValues::new(),
+            pipeline_extension_values: None,
         }
     }
 }
@@ -682,6 +686,24 @@ impl ComputeOps for StubCompute {
     /// 設定された値（既定は全欄が値なしで集合が空）をそのまま返す。
     fn compute_extension_values(&self) -> ComputeExtensionValues {
         self.extension_values
+    }
+
+    /// 設定が無ければ入力を見ずに `Unsupported`。設定があれば `checked_launch_totals` で溢れを見て、
+    /// 溢れは `InvalidArgument`、通れば設定された値をそのまま返す。パイプラインの印は読まない。
+    fn compute_pipeline_extension_values(
+        &self,
+        _pipeline: &PipelineHandle,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        let Some(values) = self.pipeline_extension_values else {
+            return Err(ContractError::Unsupported {
+                op: "compute_pipeline_extension_values",
+                backend: self.backend,
+            });
+        };
+        checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
+        Ok(values)
     }
 
     /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
@@ -1701,6 +1723,15 @@ impl StubDevice {
         self
     }
 
+    /// `ComputeOps::compute_pipeline_extension_values` が返す値を設定する。ほかの動きは変えない。
+    pub fn with_compute_pipeline_extension_values(
+        mut self,
+        values: PipelineExtensionValues,
+    ) -> Self {
+        self.compute.pipeline_extension_values = Some(values);
+        self
+    }
+
     /// N・G のカーネルを走らせる口の答えだけをロストにする。ほかの口は変えない。
     #[cfg(feature = "native-blocking-wait")]
     pub fn simulate_native_kernels_lost(&self) {
@@ -2025,6 +2056,96 @@ mod tests {
             .create_pipeline(input(), &layout)
             .expect("b");
         assert_eq!(a.__backend_id(), b.__backend_id());
+    }
+
+    #[test]
+    fn compute_pipeline_extension_values_default_and_configured() {
+        use crate::capability::Capabilities;
+        use crate::capability_table::UNLISTED_FEATURE_QUERY;
+        use crate::compute_extension::{MemoryOrder, MemoryScope, SyncCombination, SyncOperation};
+        let plain = StubDevice::new(request());
+        let layout = BindingLayout::new(vec![]);
+        let input = || PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let pipe = plain
+            .compute()
+            .expect("compute")
+            .create_pipeline(input(), &layout)
+            .expect("pipeline");
+        let unsupported = |r: Result<PipelineExtensionValues, ContractError>| {
+            matches!(
+                r,
+                Err(ContractError::Unsupported {
+                    op: "compute_pipeline_extension_values",
+                    ..
+                })
+            )
+        };
+        let c = plain.compute().expect("compute");
+        assert!(unsupported(c.compute_pipeline_extension_values(
+            &pipe,
+            [1, 1, 1],
+            &[]
+        )));
+        assert!(unsupported(c.compute_pipeline_extension_values(
+            &pipe,
+            [u32::MAX; 3],
+            &[]
+        )));
+
+        let values = PipelineExtensionValues::new()
+            .with_max_cooperative_groups(0)
+            .with_max_cluster_size(4);
+        let dev = StubDevice::new(request()).with_compute_pipeline_extension_values(values);
+        let c = dev.compute().expect("compute");
+        assert_eq!(
+            c.compute_pipeline_extension_values(&pipe, [2, 2, 2], &[]),
+            Ok(values)
+        );
+        let next = c.create_pipeline(input(), &layout).expect("next");
+        assert_eq!(next.__backend_id(), pipe.__backend_id());
+
+        // 積の境界: ちょうど u64::MAX は通り、2^64 は溢れる。
+        assert_eq!(
+            c.compute_pipeline_extension_values(&pipe, [u32::MAX, 641, 6_700_417], &[]),
+            Ok(values)
+        );
+        assert!(matches!(
+            c.compute_pipeline_extension_values(&pipe, [1 << 31, 1 << 31, 4], &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 合計の境界: u32::MAX は通り、超えると溢れる。
+        assert_eq!(
+            c.compute_pipeline_extension_values(
+                &pipe,
+                [1, 1, 1],
+                &[ThreadgroupMemory::new(0, u32::MAX)]
+            ),
+            Ok(values)
+        );
+        assert!(matches!(
+            c.compute_pipeline_extension_values(
+                &pipe,
+                [1, 1, 1],
+                &[
+                    ThreadgroupMemory::new(0, u32::MAX),
+                    ThreadgroupMemory::new(1, 1)
+                ]
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+
+        let combination = SyncCombination {
+            operation: SyncOperation::Barrier,
+            scope: MemoryScope::Workgroup,
+            order: MemoryOrder::AcqRel,
+        };
+        assert_eq!(
+            dev.query_sync_combination(combination),
+            UNLISTED_FEATURE_QUERY
+        );
     }
 
     #[test]

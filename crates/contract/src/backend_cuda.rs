@@ -7593,6 +7593,21 @@ impl ComputeOps for CudaDevice {
         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
     }
 
+    fn compute_pipeline_extension_values(
+        &self,
+        _pipeline: &fandhe_silicon_core::execution::PipelineHandle,
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ) -> Result<
+        fandhe_silicon_core::compute_extension::PipelineExtensionValues,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "compute_pipeline_extension_values",
+            backend: BACKEND,
+        })
+    }
+
     /// 入力の分類、`slots` の重複、NUL のバイトの順に照らし、最初に当たったものを返す。
     /// 通った `CudaC` は NVRTC で PTX にし、モジュールの読み込みと関数の取得を経て、
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
