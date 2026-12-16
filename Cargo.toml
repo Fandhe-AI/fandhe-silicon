@@ -46,6 +46,6 @@ missing_safety_doc = "deny"
 # - `test` と `inherits = "dev"` のプロファイルにも継承される。`release`・`bench` は不変
 # - 外部依存（`crates/contract` の macOS 向けの Metal の依存など）の debuginfo に効く
 # - profile は workspace ルートにだけ書ける（メンバーの `[profile]` は無視される）。
-#   変更時は CI キャッシュへの影響を確認する（.claude/rules/github-actions.md「キーの設計」）
+#   変更時は CI キャッシュへの影響を確認する（.claude/rules/github-actions-cache.md「キーの設計」）
 [profile.dev.package."*"]
 debug = "line-tables-only"

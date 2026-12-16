@@ -203,7 +203,7 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 1/6（#7358）で、本�
 ## 関連
 
 - [dep-graph-wgpu-check.md](dep-graph-wgpu-check.md)（形を揃えた既存の検査）
-- [.claude/rules/makefile.md](../.claude/rules/makefile.md)（ターゲットの契約）
+- [.claude/rules/makefile-deps-layers.md](../.claude/rules/makefile-deps-layers.md)（ターゲットの契約）
 
 ## Graphics（Vulkan）の組の検査（2/6）（TASK-229）
 
