@@ -3,8 +3,11 @@ paths:
   - "Cargo.toml"
   - "**/Cargo.toml"
   - "Cargo.lock"
+  - "**/Cargo.lock"
   - "deps-approved.toml"
+  - "**/deps-approved.toml"
   - "deny.toml"
+  - "**/deny.toml"
   - "wasm/node/bundler/**"
 ---
 
