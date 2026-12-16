@@ -515,3 +515,7 @@ required-features = ["test-support"]
 [[test]]
 name = "backend_name_mapping"
 required-features = ["test-support"]
+
+[[test]]
+name = "strict_gate"
+required-features = ["test-support"]
