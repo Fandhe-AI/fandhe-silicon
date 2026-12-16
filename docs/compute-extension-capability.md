@@ -119,7 +119,7 @@ cargo test -p fandhe-silicon-core --lib compute_extension_values
 | ---- | ------ |
 | `StubDevice` の compute | 設定が無ければ入力を見ずに `Unsupported { op: "compute_pipeline_extension_values", backend }`。設定があれば `checked_launch_totals` を通し、溢れは `InvalidArgument`、通れば設定された値。パイプラインの印は読まない。設定は `StubDevice::with_compute_pipeline_extension_values` |
 | Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値） |
-| `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` と `FaultInjecting` は上書きしない |
+| `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` と `FaultInjecting` は上書きして内側の問合せ結果をそのまま返す |
 
 ### 確かめ方
 
