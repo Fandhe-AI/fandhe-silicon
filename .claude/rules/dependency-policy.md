@@ -1,3 +1,13 @@
+---
+paths:
+  - "Cargo.toml"
+  - "**/Cargo.toml"
+  - "Cargo.lock"
+  - "deps-approved.toml"
+  - "deny.toml"
+  - "wasm/node/bundler/**"
+---
+
 # 依存管理規約（リポ固有）
 
 ## 原則

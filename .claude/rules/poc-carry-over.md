@@ -1,3 +1,11 @@
+---
+paths:
+  - "baseline-wgpu/**"
+  - "measure/**"
+  - "deny.toml"
+  - "crates/**/Cargo.toml"
+---
+
 # PoC の隔離 workspace からの持ち込みの守り方
 
 ## 目的・適用範囲

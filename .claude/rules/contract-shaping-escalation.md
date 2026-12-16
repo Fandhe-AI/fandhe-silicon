@@ -1,3 +1,10 @@
+---
+paths:
+  - "crates/contract/**"
+  - "docs/contract/**"
+  - "docs/contract-*.md"
+---
+
 # 契約の形を決める作業でのオーナー判断の伺い方・spec 側への差し戻し
 
 ## 目的・適用範囲

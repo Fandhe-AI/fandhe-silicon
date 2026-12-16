@@ -1,3 +1,10 @@
+---
+paths:
+  - "**/*.rs"
+  - "**/Cargo.toml"
+  - "rust-toolchain.toml"
+---
+
 # Rust コーディング規約
 
 ## ツールチェーン
