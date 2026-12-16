@@ -23,6 +23,7 @@ paths:
   - "**/*.sh"
   - "**/*.bash"
   - "**/*.jq"
+  - "Makefile"
   - "**/Makefile"
 ---
 
