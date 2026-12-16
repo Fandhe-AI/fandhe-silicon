@@ -98,10 +98,10 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 | -------- | ---- |
 | [delegation.md](.claude/rules/delegation.md) | 調査・設計フェーズの委譲原則・パスベース切り替え・model 配分 |
 | [delegation-impl.md](.claude/rules/delegation-impl.md) | 作成・編集フェーズの委譲マッピング・実装フロー |
-| [coding-rust.md](.claude/rules/coding-rust.md) | Rust 規約（設計・unsafe / FFI・エラー・テスト） |
+| [coding-rust.md](.claude/rules/coding-rust.md) | Rust 規約（設計・unsafe / FFI・エラー・テスト）（`*.rs`・`Cargo.toml`・`rust-toolchain.toml` 編集時のみ読み込み） |
 | [security.md](.claude/rules/security.md) | 秘密情報・メモリ安全性・OWASP Top 10 観点 |
 | [spec-confidentiality.md](.claude/rules/spec-confidentiality.md) | private spec の機密保持（P0）・private spec 側の状態を公開側に書かない・公開 API の rustdoc に書いてよい振る舞いの範囲 |
-| [dependency-policy.md](.claude/rules/dependency-policy.md) | 依存最小・wgpu 非依存・`=x.y.z` 固定・ユーザー承認制 |
+| [dependency-policy.md](.claude/rules/dependency-policy.md) | 依存最小・wgpu 非依存・`=x.y.z` 固定・ユーザー承認制（`Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`deny.toml`・`wasm/node/bundler/**` 編集時のみ読み込み） |
 | [japanese-style.md](.claude/rules/japanese-style.md) | 日本語出力スタイル |
 | [conventional-commits.md](.claude/rules/conventional-commits.md) | Conventional Commits 規約（type / scope） |
 | [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・呼び出し文脈・SAFETY） |
@@ -113,6 +113,7 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 | [contract-shaping-escalation.md](.claude/rules/contract-shaping-escalation.md) | 形を決めるタスクでのオーナー判断の伺い方（伺いは summary に残す）・spec 側への差し戻しの提案手順（spec 配下を書き換えない） |
 | [poc-carry-over.md](.claude/rules/poc-carry-over.md) | PoC の隔離 workspace から持ち込むときの守り方（依存グラフに足場 0 件・記録を写さない・測定 → 製品の一方向。区分の正は private spec） |
 | [private-context.md](.claude/rules/private-context.md) | 自動実装のエージェントが TASK の材料を読む置き場（`.git` の中の抜粋）・無ければ止める・spec リポへ書き込まない・公開側に書き写さない・親を閉じるコメントの形（P0） |
+| [context-budget.md](.claude/rules/context-budget.md) | context 予算（CLAUDE.md・`paths:` の無い rules・agents の上限と、書き足すときの原則） |
 
 ## Current Skills
 
