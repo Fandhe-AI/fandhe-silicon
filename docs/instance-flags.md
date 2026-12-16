@@ -140,6 +140,31 @@ cargo test -p fandhe-silicon-core --test instance_flags
 cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 ```
 
+## 完了の条件の確かめ（6/6）
+
+6/6（#15460）で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-1390）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | `instance_flags`・`strict_gate` が feature の条件なしで公開されている | `grep -nE 'pub mod (instance_flags\|strict_gate)\|forbid' crates/core/src/lib.rs` | `lib.rs:71` に `pub mod instance_flags;`・`lib.rs:82` に `pub mod strict_gate;`。どちらも `cfg` の属性なし。`lib.rs:53` に `#![forbid(unsafe_code)]` |
+| 2 | 試験の宣言の数 | `grep -c '#\[test\]'` | `src/instance_flags.rs` 8・`src/strict_gate.rs` 8・`tests/backend_name_mapping.rs` 5・`tests/instance_flags.rs` 8・`tests/strict_gate.rs` 9。`#[ignore]` は 0 |
+| 3 | 背後実装の指定の対応の試験 | `cargo test -p fandhe-silicon-core --features test-support --test backend_name_mapping` | `every_backend_kind_is_a_row_or_the_cuda_element`・`named_rows_map_to_single_set_constants`・`rows_without_an_element_leave_the_set_at_four`・`cuda_has_no_named_row`・`browser_port_keys_are_unsupported_on_the_stub_device` の 5 本が passed |
+| 4 | 旗の型の全組の試験 | `cargo test -p fandhe-silicon-core --test instance_flags` | `each_constant_is_one_distinct_bit`・`strict_constant_is_bit_seven_and_not_in_presets`・`all_256_values_round_trip`・`bits_outside_known_are_rejected_or_dropped`・`default_is_empty`・`presets_have_expected_bits`・`effective_over_all_256_values`・`set_operations_at_boundaries` の 8 本が passed |
+| 5 | 旗の有無で絞りが変わる試験 | `cargo test -p fandhe-silicon-core --features test-support --test strict_gate` | `allowed_set_is_18_distinct_listed_keys`・`without_flags_every_answer_is_the_inner_answer`・`strict_keeps_18_keys_and_gates_the_other_61`・`strict_query_level_matches_query_ex_level`・`strict_leaves_port_keys_unchanged`・`the_other_seven_flags_change_nothing`・`limits_downlevel_and_formats_do_not_depend_on_flags`・`strict_rejects_requirements_outside_the_set`・`already_unsupported_keys_become_not_supported` の 9 本が passed |
+| 6 | crate の中の試験と doctest | `cargo test -p fandhe-silicon-core` に `--lib instance_flags`・`--lib strict_gate`・`--doc instance_flags`・`--doc strict_gate` | 8 passed・8 passed・17 passed・8 passed（failed は全部 0）。`--lib` の名前は `instance_flags::tests::` の 8 本（`bit_positions_are_fixed`・`all_has_eight_flags`・`default_is_empty`・`from_bits_rejects_unknown_and_truncate_drops`・`debugging_contents`・`advanced_debugging_contents`・`effective_adds_validation_only_with_gpu_based`・`insert_remove_match_union_difference`）と `strict_gate::tests::` の 8 本（`allowed_set_has_18_distinct_listed_keys`・`apply_strict_without_flag_returns_answer`・`apply_strict_with_flag_gates_only_listed_keys_outside_set`・`other_flags_do_not_gate`・`gate_query_matches_query_ex_level`・`gate_forwards_limits_and_format_features`・`gate_query_list_forwards_inner_and_gates_features`・`accessors_return_parts`） |
+| 7 | 公開 API の検査 | `make public-api-check`・`make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check`・`make doctest-error-code-check` | 終了コードはいずれも 0。`record:` の行は `documents=10 public_items_total=21419`（参照の欄は 0）・`public_items_total=18700 name_hits_total=0 source_hits_total=0 field_hits_total=0`・`public_items_total=4818 blocking_wait_names_total=0 pipeline_input_violations_total=0 interop_violations_total=0`・`sdk_type_refs_total=0 sdk_other_refs_total=0`・`unexpected=0 missing=0 forward_violations=0`。`doctest-error-code-check` は `doctest error codes ok` |
+| 8 | 依存 0・unsafe 0 | 5 つの実装・試験の PR（`d4bc2970`・`1569fcfc`・`cf3be674`・`6cc97ca7`・`4ff4dfef`）ごとの `git show --format= <sha> -- Cargo.lock deps-approved.toml`・`git show --format= -U0 <sha> -- crates` の変更行の `unsafe` の数・5 つのファイルの `grep -c unsafe`・`cargo tree -p fandhe-silicon-core -e normal --depth 1` | 2 つのファイルの差は全 PR で 0 行。`crates` の変更行の `unsafe` は全 PR で 0。5 つのファイルの `unsafe` は 0。`crates/core/Cargo.toml` の差は `[[test]]` の `backend_name_mapping`・`strict_gate`（`required-features = ["test-support"]`）だけ。`cargo tree` は 1 行（`fandhe-silicon-core` だけ） |
+| 9 | crate 全体の試験 | `cargo test -p fandhe-silicon-core --features test-support` | 合計 1974 passed・0 failed・7 ignored・終了コード 0 |
+
+品質ゲートの終了コード: `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make wasm-verify` はいずれも 0。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1390）。確かめた base は `4ff4dfef3a581f718921c4bb39059ec013f73ca3`。
+
+### 再実行の契機
+
+- `crates/core/src/instance_flags.rs`・`crates/core/src/strict_gate.rs`・`crates/core/tests/backend_name_mapping.rs`・`crates/core/tests/instance_flags.rs`・`crates/core/tests/strict_gate.rs` を変えたとき。
+- 公開 API の検査のスクリプトを変えたとき。
+
 ## 段の表
 
 | 段 | Issue | 題 |
@@ -149,3 +174,4 @@ cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 | 3/6 | #15457 | STRICT を立てたときの機能 ID の絞り |
 | 4/6 | #15458 | 旗の型の全組の試験 |
 | 5/6 | #15459 | 旗の有無で絞りが変わる試験 |
+| 6/6 | #15460 | 完了の条件の確かめ |
