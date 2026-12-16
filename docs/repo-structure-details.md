@@ -11,6 +11,20 @@
 - [docs-cuda-vulkan.md](./repo-structure/docs-cuda-vulkan.md): CUDA（後半）・Vulkan
 - [docs-vulkan-metal-procedure.md](./repo-structure/docs-vulkan-metal-procedure.md): Vulkan（末尾）・Metal の実行手順・記録の例・docs/spec
 
+## ルートのファイル
+
+```text
+├── Cargo.toml                # workspace（edition・lints を一元管理）
+├── Cargo.lock
+├── rust-toolchain.toml       # stable + rustfmt / clippy
+├── public-name-check.conf    # public-name-check の語の一覧（`--config` で渡す）
+├── public-api-webgpu-check.conf  # public-api-webgpu-check の語の一覧と、関数の名前の節 `[submit-token-ops]`（`--config` で渡す）
+├── deny.toml                 # cargo-deny（ライセンス・ソース・wgpu 系の禁止。baseline-wgpu/deny.toml は禁止を外した別 workspace 用）
+├── deps-approved.toml        # 依存の承認の記録（deps-check が検査。今は 6 件）
+├── Makefile                  # scripts/ を呼ぶだけの薄い入口（make help）（編集方針: .claude/rules/makefile.md）
+├── lefthook.yml              # pre-commit / commit-msg（方針: .claude/rules/git-hooks.md）
+```
+
 ## measure/・wasm/・baseline-wgpu/・crates/・scripts/
 
 ```text

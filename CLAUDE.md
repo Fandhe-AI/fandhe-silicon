@@ -13,19 +13,19 @@ wgpu を依存関係から外せる状態を目指す。
 
 ## Repository Structure
 
+<!-- update-docs:tree-details docs/repo-structure-details.md measure wasm baseline-wgpu crates scripts -->
+<!-- update-docs:tree-details docs/repo-structure/docs-contract-types.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-checks-and-wasm.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-cpu-ops-measurement-metal.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-metal-cuda.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-cuda-vulkan.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-vulkan-metal-procedure.md docs -->
+
 ```text
 fandhe-silicon/
 ├── CLAUDE.md
 ├── README.md
-├── Cargo.toml                # workspace（edition・lints を一元管理）
-├── Cargo.lock
-├── rust-toolchain.toml       # stable + rustfmt / clippy
-├── public-name-check.conf    # public-name-check の語の一覧（`--config` で渡す）
-├── public-api-webgpu-check.conf  # public-api-webgpu-check の語の一覧と、関数の名前の節 `[submit-token-ops]`（`--config` で渡す）
-├── deny.toml                 # cargo-deny（ライセンス・ソース・wgpu 系の禁止。baseline-wgpu/deny.toml は禁止を外した別 workspace 用）
-├── deps-approved.toml        # 依存の承認の記録（deps-check が検査。今は 6 件）
-├── Makefile                  # scripts/ を呼ぶだけの薄い入口（make help）（編集方針: .claude/rules/makefile.md）
-├── lefthook.yml              # pre-commit / commit-msg（方針: .claude/rules/git-hooks.md）
+├── Cargo.toml・deny.toml・Makefile 等のルートのファイル  # 1 行ずつの説明は docs/repo-structure-details.md
 ├── skills-lock.json          # エージェントスキルの取得元・ハッシュ（update-external で日次追従）
 ├── .agents/skills/           # スキル実体（外部取得物）
 ├── .claude/
@@ -107,8 +107,8 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 | [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・呼び出し文脈・SAFETY）（`**/*.rs`・`**/*.ts` 等のソース〔glob は frontmatter〕編集時のみ読み込み） |
 | [out-of-scope-tracking.md](.claude/rules/out-of-scope-tracking.md) | スコープ外事項の Issue 追跡 |
 | [act-on-findings.md](.claude/rules/act-on-findings.md) | 見つけた事項は後回しにせずその場で対応する・後に回してよい事情と、後に回すときの書き方（事情と再開の条件） |
-| [makefile.md](.claude/rules/makefile.md) | Makefile は薄い入口・ターゲット増減の同期点・scripts 規約（`Makefile`・`scripts/*.sh` 編集時のみ読み込み） |
-| [github-actions.md](.claude/rules/github-actions.md) | 既存ジョブへ検査を足すときの枠・runner 方針・必須チェック（ruleset 登録の 10 件）と集約ジョブ `ci-complete`・発火条件・ジョブ追加チェックリスト・キャッシュ方針（`.github/workflows/**` 編集時のみ読み込み） |
+| [makefile.md](.claude/rules/makefile.md) | Makefile は薄い入口・ターゲット増減の同期点・scripts 規約（`Makefile`・`scripts/*.sh` 編集時のみ読み込み）。契約の表の行は `makefile-*` 4 本（索引は契約の節） |
+| [github-actions.md](.claude/rules/github-actions.md) | 既存ジョブへ検査を足すときの枠・runner 方針・必須チェック（ruleset 登録の 10 件）と集約ジョブ `ci-complete`・発火条件・ジョブ追加チェックリスト（`.github/workflows/**` 編集時のみ読み込み）。キャッシュ方針は `github-actions-cache`（`ci.yml` 編集時） |
 | [git-hooks.md](.claude/rules/git-hooks.md) | lefthook のフック方針（pre-commit 1 秒未満・重い検査や CI 重複は CI へ。`lefthook.yml`・`scripts/hooks/` 編集時のみ読み込み） |
 | [contract-shaping-escalation.md](.claude/rules/contract-shaping-escalation.md) | 形を決めるタスクでのオーナー判断の伺い方（伺いは summary に残す）・spec 側への差し戻しの提案手順（spec 配下を書き換えない） |
 | [poc-carry-over.md](.claude/rules/poc-carry-over.md) | PoC の隔離 workspace から持ち込むときの守り方（依存グラフに足場 0 件・記録を写さない・測定 → 製品の一方向。区分の正は private spec） |
