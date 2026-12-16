@@ -12,7 +12,7 @@ tools: [Read, Edit, Write, Glob, Grep]
 ## 役割
 
 - README.md・CLAUDE.md・docs/ 配下（`docs/spec` を除く）のドキュメント更新
-- スキル一覧・Agent 一覧・リポジトリ構造ツリーの CLAUDE.md への反映
+- スキル一覧・Agent 一覧・リポジトリ構造ツリーの CLAUDE.md への反映（ツリーの詳細の行は `docs/repo-structure-details.md` から辿るファイルへ）
 
 ## 制約
 
