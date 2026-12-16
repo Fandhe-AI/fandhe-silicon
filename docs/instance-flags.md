@@ -13,6 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 試験 | `crates/core/tests/backend_name_mapping.rs` |
 | 宣言 | `crates/core/Cargo.toml` の `[[test]]`（`name = "backend_name_mapping"`・`required-features = ["test-support"]`） |
 | 使う部品 | `BackendKind`・`BackendSet`（TASK-139）・`StubDevice`・`check_webgpu_ports`・`WEBGPU_PORT_UNSUPPORTED` |
+| 旗の型の全組の試験 | `crates/core/tests/instance_flags.rs`（feature の条件なし） |
 | 旗の型の実装 | `crates/core/src/instance_flags.rs` |
 | 旗の型の公開のパス | `fandhe_silicon_core::instance_flags::InstanceFlags`（feature の条件なし） |
 | 絞りの実装 | `crates/core/src/strict_gate.rs`（公開のパス `fandhe_silicon_core::strict_gate`・feature の条件なし） |
@@ -91,6 +92,22 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `gate_query_list_forwards_inner_and_gates_features` | 機能の一覧だけ絞られ、ほかの一覧は包んだ値と同じ |
 | `accessors_return_parts` | 組み立てと取り出しの往復 |
 
+## 旗の型の全組の試験（4/6）
+
+`crates/core/tests/instance_flags.rs` は feature なしで流れ、`fandhe_silicon_core::instance_flags::InstanceFlags` の公開のパスだけを使う。
+期待値は生の `u32` の演算で作る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `each_constant_is_one_distinct_bit` | 8 定数が位置 0〜7 の互いに異なる 1 bit で、和が `0xFF`（`all()` の bit）になる |
+| `strict_constant_is_bit_seven_and_not_in_presets` | `STRICT_WEBGPU_COMPLIANCE` が bit 7 の 1 bit で、`all()` に入り、`Default`・`debugging()`・`advanced_debugging()` に入らない |
+| `all_256_values_round_trip` | 0〜255 で `from_bits`・`from_bits_truncate`・`bits` が往復し、`contains` が各 bit と一致し、`is_empty` が 0 のときだけ真 |
+| `bits_outside_known_are_rejected_or_dropped` | bit 8〜31 の 1 bit、`256`、`u32::MAX`、既知の 256 通りとの和で、`from_bits` が `None`、`from_bits_truncate` が既知の bit だけ残す |
+| `default_is_empty` | `Default` の bit が 0 で `empty()` と等しい |
+| `presets_have_expected_bits` | `debugging()` が `0b10_0011`、`advanced_debugging()` が `0b11_0011`。`debugging()` は `GPU_BASED_VALIDATION` を含まない |
+| `effective_over_all_256_values` | `GPU_BASED_VALIDATION` を含む値は `VALIDATION` を足した値、含まない値は元の値になる。元の値は変わらず、2 回当てても結果は同じ |
+| `set_operations_at_boundaries` | 空・全部・1 bit の 10 値と全 256 値を両方の順で組み、`union`・`intersection`・`difference`・`contains`・`intersects`・`insert`・`remove` が生の演算と一致する |
+
 ## 確かめ方
 
 ```sh
@@ -99,6 +116,7 @@ cargo test -p fandhe-silicon-core --lib instance_flags
 cargo test -p fandhe-silicon-core --doc instance_flags
 cargo test -p fandhe-silicon-core --lib strict_gate
 cargo test -p fandhe-silicon-core --doc strict_gate
+cargo test -p fandhe-silicon-core --test instance_flags
 ```
 
 ## 段の表
@@ -108,3 +126,4 @@ cargo test -p fandhe-silicon-core --doc strict_gate
 | 1/6 | #15455 | 背後実装の指定の対応の総当たりの試験 |
 | 2/6 | #15456 | instance の旗の型 |
 | 3/6 | #15457 | STRICT を立てたときの機能 ID の絞り |
+| 4/6 | #15458 | 旗の型の全組の試験 |
