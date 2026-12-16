@@ -108,3 +108,34 @@ cargo test -p fandhe-silicon-core --doc -- out_of_bounds_access::
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test out_of_bounds_access_rules
 ```
+
+## 要求の照らしと結果の保証の試験（5/6）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `crates/core/tests/out_of_bounds_access_check.rs` | 要求の照らし・要求を既存の操作へ渡す流れ・結果の保証の判定。外の crate から公開のパスだけで引く。`test-support` は要らない |
+
+- 期待する鍵・階・値はリテラルで書き、実装の関数から作らない
+- 結果の保証の判定（バッファの 0 か破棄・バッファの閉じ込め・画像の 0 の読み）は、試験のファイルの中の非公開の関数で、公開の型ではない
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ----------- |
+| 満たす | 3 鍵が `S2` → バッファだけ・画像だけ・両方の下限のどれも `Ok` |
+| 階の鍵が足りない | 階の鍵が `Unsupported`・`S0`・`S1` → `feature` は階の鍵、`required` は `S2`、`actual` は引いた値。`S0` と `Unsupported` は区別される |
+| パイプライン単位の鍵だけが足りない | 階の鍵は `S2`、パイプライン単位の鍵が `Unsupported`・`S0` → `feature` はパイプライン単位の鍵 |
+| 要求が無い | 下限が宣言か device の既定以下 → `requirements()` は空で、能力の無い device でも `check` は `Ok` |
+| 不足の順 | 3 鍵とも不足 → バッファ、画像、パイプライン単位の順に最初の不足を返し、1 つずつ `S2` にすると次へ移る |
+| パイプラインとステージ | 一方がバッファ、他方が画像の下限（逆も）→ 足りない側の鍵が `feature` |
+| 既存の操作へ渡す | `requirements()` の出力を `create_pipeline_with_requirements` へ → 満たせば印が要求の列を持つ。足りなければ `check` と同じエラーで、印は作られない。空なら能力が無くても作れる |
+| 既定の本体 | `create_pipeline` だけの型に空でない並び → `UnsupportedExtensionDefault` |
+| 結果の保証 | バッファの 0 か破棄は `Zero`・`Discarded` だけ真。閉じ込めは範囲内だけ真で、桁あふれは偽。画像は RGB が 0 で A が 0 か 1 のときだけ真 |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test out_of_bounds_access_check
+```
