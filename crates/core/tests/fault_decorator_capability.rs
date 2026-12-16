@@ -5,6 +5,10 @@ use std::cell::Cell;
 use fandhe_silicon_core::capability::{
     Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
+use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+use fandhe_silicon_core::compute_extension::{
+    MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
+};
 use fandhe_silicon_core::error::{CompletionStateEx, ContractError, UnsupportedReason};
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 
@@ -51,7 +55,26 @@ impl Capabilities for Fake {
             evidence: Some(CapabilityEvidence::RuntimeApi),
         }
     }
+    fn query_sync_combination(&self, c: SyncCombination) -> CapabilityQuery {
+        if c == COMBINATION {
+            COMBINATION_ANSWER
+        } else {
+            UNLISTED_FEATURE_QUERY
+        }
+    }
 }
+
+/// 偽の内側が値を持つ組と、その答え（既定の実装の返しと違う値）。
+const COMBINATION: SyncCombination = SyncCombination {
+    operation: SyncOperation::Barrier,
+    scope: MemoryScope::Workgroup,
+    order: MemoryOrder::AcqRel,
+};
+const COMBINATION_ANSWER: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
 
 fn insufficient() -> FaultScript {
     FaultScript::CapabilityInsufficient {
@@ -168,4 +191,31 @@ fn insufficient_is_distinct_from_other_failures() {
     assert_ne!(e, ContractError::Timeout);
     assert_ne!(e, ContractError::DeviceUnavailable(String::new()));
     assert!(!matches!(e, ContractError::DeviceLost { .. }));
+}
+
+#[test]
+fn query_fails_replaces_sync_combination_with_s0() {
+    let d = FaultInjecting::new(Fake::default(), FaultScript::CapabilityQueryFails);
+    let q = d.query_sync_combination(COMBINATION);
+    assert_eq!(q.level, CapabilityLevel::S0);
+    assert_eq!(q.unsupported_reason, None);
+    assert_eq!(q.evidence, None);
+    assert_eq!(q, d.query_ex(A));
+}
+
+#[test]
+fn other_scripts_forward_sync_combination_to_inner() {
+    let other = SyncCombination {
+        scope: MemoryScope::Device,
+        ..COMBINATION
+    };
+    for script in [
+        FaultScript::PassThrough,
+        FaultScript::CompletionUnknown,
+        insufficient(),
+    ] {
+        let d = FaultInjecting::new(Fake::default(), script);
+        assert_eq!(d.query_sync_combination(COMBINATION), COMBINATION_ANSWER);
+        assert_eq!(d.query_sync_combination(other), UNLISTED_FEATURE_QUERY);
+    }
 }

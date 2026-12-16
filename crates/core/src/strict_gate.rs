@@ -242,6 +242,7 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
 mod tests {
     use super::*;
     use crate::capability::{WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT};
+    use crate::compute_extension::{MemoryOrder, MemoryScope, SyncCombination, SyncOperation};
     use crate::feature_key::FEATURE_SURFACE;
     use crate::texture_format_features::TextureFormatFeature;
 
@@ -287,6 +288,9 @@ mod tests {
         }
         fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
             format_row()
+        }
+        fn query_sync_combination(&self, _: SyncCombination) -> CapabilityQuery {
+            OPEN
         }
     }
 
@@ -367,6 +371,19 @@ mod tests {
         }
         for list in [KeyList::Limits, KeyList::Downlevel, KeyList::TextureFormats] {
             assert_eq!(gate.query_list(list), Dev.query_list(list));
+        }
+    }
+
+    #[test]
+    fn gate_forwards_sync_combination() {
+        let combination = SyncCombination {
+            operation: SyncOperation::AtomicAccess,
+            scope: MemoryScope::Device,
+            order: MemoryOrder::Relaxed,
+        };
+        for flags in [InstanceFlags::empty(), STRICT] {
+            let gate = StrictFeatureGate::new(Dev, flags);
+            assert_eq!(gate.query_sync_combination(combination), OPEN);
         }
     }
 
