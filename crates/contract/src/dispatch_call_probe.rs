@@ -308,6 +308,13 @@ impl Capabilities for CallProbe {
     fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
         self.inner.texture_format_features(format)
     }
+
+    fn query_sync_combination(
+        &self,
+        combination: fandhe_silicon_core::compute_extension::SyncCombination,
+    ) -> CapabilityQuery {
+        self.inner.query_sync_combination(combination)
+    }
 }
 
 impl Device for CallProbe {

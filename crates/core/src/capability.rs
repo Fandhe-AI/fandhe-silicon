@@ -179,6 +179,46 @@ pub trait Capabilities {
             .collect()
     }
 
+    /// 操作の種類・スコープ・順序の組の能力の値を返す。
+    ///
+    /// 既定の実装は組を見ず、`UNLISTED_FEATURE_QUERY` と同じ値（`Unsupported`・`UnknownFeature`・根拠なし）を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+    /// use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    /// use fandhe_silicon_core::compute_extension::{
+    ///     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
+    /// };
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// struct Dev;
+    /// impl Capabilities for Dev {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::Unsupported
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    /// }
+    ///
+    /// let combination = SyncCombination {
+    ///     operation: SyncOperation::Barrier,
+    ///     scope: MemoryScope::Workgroup,
+    ///     order: MemoryOrder::AcqRel,
+    /// };
+    /// assert_eq!(Dev.query_sync_combination(combination), UNLISTED_FEATURE_QUERY);
+    /// ```
+    fn query_sync_combination(
+        &self,
+        _combination: crate::compute_extension::SyncCombination,
+    ) -> CapabilityQuery {
+        UNLISTED_FEATURE_QUERY
+    }
+
     /// 形式ごとの能力の値を返す。形式の単位は、その形式の `texformat:` の鍵の `query_ex` の値と同じ。
     ///
     /// 既定の実装は `query_ex` を 1 回だけ呼び、要素を持たない値を返す。

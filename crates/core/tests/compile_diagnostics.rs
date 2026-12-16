@@ -23,6 +23,21 @@ impl ComputeOps for Counting {
         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
     }
 
+    fn compute_pipeline_extension_values(
+        &self,
+        _pipeline: &fandhe_silicon_core::execution::PipelineHandle,
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ) -> Result<
+        fandhe_silicon_core::compute_extension::PipelineExtensionValues,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "compute_pipeline_extension_values",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
@@ -44,6 +59,21 @@ impl ComputeOps for Overriding {
         &self,
     ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
+    fn compute_pipeline_extension_values(
+        &self,
+        _pipeline: &fandhe_silicon_core::execution::PipelineHandle,
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ) -> Result<
+        fandhe_silicon_core::compute_extension::PipelineExtensionValues,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "compute_pipeline_extension_values",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
     }
 
     fn create_pipeline(
