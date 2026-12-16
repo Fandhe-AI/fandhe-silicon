@@ -271,6 +271,13 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
             _ => self.inner.query_ex(feature),
         }
     }
+
+    fn query_sync_combination(
+        &self,
+        combination: crate::compute_extension::SyncCombination,
+    ) -> CapabilityQuery {
+        self.inner.query_sync_combination(combination)
+    }
 }
 
 /// 口は内側へそのまま渡す。内側が既定の実装の口では、その `Err` がそのまま返る。
