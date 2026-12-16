@@ -231,6 +231,13 @@ impl<D> FaultInjecting<D> {
     }
 }
 
+/// `CapabilityQueryFails` のときに返す値（`S0`〈不明〉。理由も根拠も持たない）。
+const QUERY_FAILED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S0,
+    unsupported_reason: None,
+    evidence: None,
+};
+
 /// 能力問合せの差し込み。`CapabilityQueryFails` は `S0`、対象の機能の `CapabilityInsufficient` は
 /// `Unsupported`、対象の機能の `CapabilityOverride` は渡された値を、内側を呼ばずに返す。
 /// それ以外は内側へそのまま渡す。
@@ -255,11 +262,7 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         match &self.script {
-            FaultScript::CapabilityQueryFails => CapabilityQuery {
-                level: CapabilityLevel::S0,
-                unsupported_reason: None,
-                evidence: None,
-            },
+            FaultScript::CapabilityQueryFails => QUERY_FAILED,
             FaultScript::CapabilityInsufficient { feature: f, .. } if *f == feature => {
                 CapabilityQuery {
                     level: CapabilityLevel::Unsupported,
@@ -276,7 +279,10 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
         &self,
         combination: crate::compute_extension::SyncCombination,
     ) -> CapabilityQuery {
-        self.inner.query_sync_combination(combination)
+        match &self.script {
+            FaultScript::CapabilityQueryFails => QUERY_FAILED,
+            _ => self.inner.query_sync_combination(combination),
+        }
     }
 }
 
