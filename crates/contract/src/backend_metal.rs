@@ -22998,6 +22998,12 @@ mod imp {
     /// 公開の `Device`（`MetalDeviceProvider::request` が返す `Box<dyn Device>`）からは
     /// `Device::compute()` でこの実装へ届く（TASK-2956 のポインタ。`create_pipeline` の実装は TASK-773 のポインタ）。
     impl ComputeOps for MetalDevice {
+        fn compute_extension_values(
+            &self,
+        ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+            fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+        }
+
         /// MSL のソースから compute パイプラインを作り、表に登録して返す。
         ///
         /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`。

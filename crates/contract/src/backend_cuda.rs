@@ -7587,6 +7587,12 @@ impl MemoryOps for CudaDevice {
 }
 
 impl ComputeOps for CudaDevice {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     /// 入力の分類、`slots` の重複、NUL のバイトの順に照らし、最初に当たったものを返す。
     /// 通った `CudaC` は NVRTC で PTX にし、モジュールの読み込みと関数の取得を経て、
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。

@@ -285,3 +285,11 @@ make public-api-check public-api-sdk-check public-name-check public-api-webgpu-c
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | 「`ComputeOps` の既定の本体」の節の「`crates/contract` の `ComputeOps` の実装は 2 つの操作を上書きせず」（CUDA） | 既定の本体を継ぐ → CUDA の `ComputeOps` は `create_pipeline_checked_with_requirements` も上書きする。照らす順は [cuda-declared-param-check](cuda-declared-param-check.md) の「照らす順」 | `grep -n 'fn create_pipeline_checked_with_requirements' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base a2511372）
+
+記録時点の表と既存の節は書き換えない。以下は base `a2511372` に TASK-2041 の 3/8 を当てた後の値（実行環境は GPU なしの Linux）。所在は [compute-extension-capability](compute-extension-capability.md)（TASK-2041）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い」の `ComputeOps` の必須のメソッド | `create_pipeline` の 1 本 → `create_pipeline` と `compute_extension_values` の 2 本。既定の本体を持つメソッドの一覧は変わらない | `grep -n '^    fn ' crates/core/src/execution/compute.rs` |

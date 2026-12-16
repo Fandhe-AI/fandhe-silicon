@@ -17,6 +17,12 @@ struct Counting {
 }
 
 impl ComputeOps for Counting {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
@@ -34,6 +40,12 @@ struct Overriding {
 }
 
 impl ComputeOps for Overriding {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,

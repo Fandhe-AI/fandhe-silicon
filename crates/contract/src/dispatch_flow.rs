@@ -587,6 +587,12 @@ mod pure_tests {
     }
 
     impl ComputeOps for HostDevice {
+        fn compute_extension_values(
+            &self,
+        ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+            fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+        }
+
         fn create_pipeline(
             &self,
             input: PipelineInput<'_>,

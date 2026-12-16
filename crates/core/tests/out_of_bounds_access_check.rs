@@ -61,6 +61,12 @@ struct DevCompute {
 }
 
 impl ComputeOps for DevCompute {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
@@ -85,10 +91,16 @@ impl ComputeOps for DevCompute {
     }
 }
 
-/// `create_pipeline` だけを実装する compute。
+/// `create_pipeline` だけを実装する compute。必須の問合せは値の無い値を返す。
 struct PlainCompute;
 
 impl ComputeOps for PlainCompute {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,

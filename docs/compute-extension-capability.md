@@ -1,4 +1,4 @@
-# compute の拡張の能力の鍵と語彙の型（TASK-2041）の所在と本リポの現状
+# compute の拡張の能力の鍵・語彙の型・device の値（TASK-2041）の所在と本リポの現状
 
 TASK-2041 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
@@ -59,4 +59,38 @@ TASK-2041 の作業の所在と、本リポの現状の事実を置く。spec �
 ```sh
 cargo test -p fandhe-silicon-core --test compute_extension_keys
 cargo test -p fandhe-silicon-core --doc -- compute_extension::
+```
+
+## device の値（3/8）
+
+### 所在
+
+- ファイル: `crates/core/src/compute_extension.rs`（鍵と同じ module）
+- 値を返す操作: `ComputeOps::compute_extension_values(&self) -> ComputeExtensionValues`（`crates/core/src/execution/compute.rs`）。既定の本体は無く、必須。`Result` ではなく、失敗しない
+- 値の型は保持した値を読むだけで、下位の API を呼ばない
+
+### 型と口
+
+| 型 | 口 |
+| -- | -- |
+| `ComputeExtensionValues`（`non_exhaustive`・欄は非公開・`Eq`/`Hash` は無い） | `new()`・`Default`（全欄が値なしで集合が空）。読み出し `max_opt_in_dynamic_shared_memory_bytes()`（`Option<u64>`）・`max_cluster_size()`（`Option<u32>`）・`clock_period_nanoseconds()`（`Option<f64>`・ナノ秒 / 刻み）・`launch_attribute_kinds()`。設定は `with_` で始まる同名の 4 つ。値の検査はしない |
+| `LaunchAttributeKinds`（`Eq`/`Hash`/`Default`） | `empty()`・`with(kind)`・`contains(kind)`・`is_empty()`（どれも `const fn`）。全値の定数は公開しない |
+| `LaunchAttributeKind`（`non_exhaustive`） | `CooperativeLaunch`・`ClusterSize`・`ClusterPlacementPreference`・`DependentLaunch`・`NoEffect`・`AccessRange`・`SyncPolicy`・`SyncPartition`・`CacheResidency` |
+
+- `None` と `Some(0)` は異なる
+- 外の crate は `ComputeExtensionValues` を構造体式で作れない（`compile_fail,E0639`）
+
+### 実装の返し
+
+| 実装 | 返す値 |
+| ---- | ------ |
+| `StubDevice` の compute | 設定された値。既定は `ComputeExtensionValues::new()`。設定は `StubDevice::with_compute_extension_values`。パイプラインの通し番号の払い出しは変わらない |
+| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `ComputeExtensionValues::new()` |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --doc -- compute_extension::
+cargo test -p fandhe-silicon-core --doc -- execution::compute
+cargo test -p fandhe-silicon-core --lib compute_extension_values
 ```

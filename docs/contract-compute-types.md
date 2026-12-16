@@ -113,3 +113,11 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base c9eef53）」の `ComputeOps` の既定の本体を持つメソッド | `create_pipeline_checked`・`pipeline_cache_key`・`create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements` の 4 つ → ほかに `compile_diagnostics` の 5 つ（必須は `create_pipeline` のまま）。`compile_diagnostics` の既定の本体は入力を読まずに `ContractError::UnsupportedExtensionDefault { op: "compile_diagnostics" }` を返す | `grep -n '^    fn ' crates/core/src/execution/compute.rs`、`cargo test -p fandhe-silicon-core --test compile_diagnostics default_body_rejects_without_reading_input` |
+
+## 今の値の補い（base a2511372）
+
+記録時点の表と既存の節は書き換えない。以下は base `a2511372` に TASK-2041 の 3/8 を当てた後の値（実行環境は GPU なしの Linux）。所在は [compute-extension-capability](compute-extension-capability.md)（TASK-2041）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い」の `ComputeOps` の必須のメソッド | `create_pipeline` の 1 本 → `create_pipeline` と `compute_extension_values` の 2 本。既定の本体を持つメソッドの一覧は変わらない | `grep -n '^    fn ' crates/core/src/execution/compute.rs` |
