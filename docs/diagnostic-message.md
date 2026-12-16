@@ -39,3 +39,38 @@ TASK-1562 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --lib diagnostic_message
 cargo test -p fandhe-silicon-core --doc diagnostic_message
 ```
+
+## 診断の口と既定の保持と配送の部品（3/6）
+
+### 所在
+
+- ファイル・公開のパスは 2/6 と同じ（`crates/core/src/diagnostic_message.rs`）
+- `DiagnosticMessageCallback`: 登録する関数の型。native は `Send`、wasm32 は `Send` を求めない
+- `DiagnosticMessageNotify`: 登録 `set_diagnostic_message_callback` と取り出し `take_diagnostic_messages` の trait（`dyn` で使える。既定の method は無い）
+- `RetainedMessages`: 取り出しの戻り（`non_exhaustive`）。`messages`・`into_messages`・`overflow_count(severity)`
+- `DiagnosticMessageRouter`: 1 つの lock に登録・保持・待ち列を持つ部品。`deliver`・`enqueue`・`deliver_pending`
+- 上限: `MESSAGE_RETENTION_LIMIT = 64`（保持した列と次に配る列の合計）
+
+### 振る舞い
+
+| 操作 | 関数がある・実行中でない | 関数の実行中 | 関数が無い |
+| ---- | ---------------------- | ------------ | ---------- |
+| `deliver` | 次に配る列を古い順に、続けて今回の値を、lock の外で渡す | 次に配る列に積む | 次に配る列を持っておく列へ移し、続けて積む |
+| `enqueue` | 次に配る列に積むだけで関数は呼ばない | 同左 | 同左 |
+| `deliver_pending` | 次に配る列を古い順に渡す | 何もしない | 次に配る列を持っておく列へ移す |
+| 登録 | 置き換える。実行中の呼びは旧関数で自分の列を渡し終える | 同左 | 次に配る列を持っておく列へ移してから登録する |
+| 取り出し | 持っておく列と件数を返して空にする。次に配る列は含めない | 同左 | 次に配る列を移してから同じ |
+
+- 上限を超えた分は捨て、重大度ごとの件数で数える。重大度で押し出さない
+- 登録の前に持った分は、登録の時点で関数へ渡さない
+- 実行中に積まれた分は、その配送では拾わず次の呼び出しで配る
+- 関数が panic しても登録と未配達の列を戻す。戻しきれない分は重大度ごとに数える
+- 旧関数の破棄は lock を手放してから行う。lock が毒化していても panic しない
+- 本文は足さず・変えず、標準出力・標準エラーへ出さない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib diagnostic_message
+cargo test -p fandhe-silicon-core --doc diagnostic_message
+```
