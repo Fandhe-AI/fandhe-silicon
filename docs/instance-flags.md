@@ -17,6 +17,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 旗の型の実装 | `crates/core/src/instance_flags.rs` |
 | 旗の型の公開のパス | `fandhe_silicon_core::instance_flags::InstanceFlags`（feature の条件なし） |
 | 絞りの実装 | `crates/core/src/strict_gate.rs`（公開のパス `fandhe_silicon_core::strict_gate`・feature の条件なし） |
+| 絞りの試験 | `crates/core/tests/strict_gate.rs`（`[[test]]` の `name = "strict_gate"`・`required-features = ["test-support"]`） |
 
 ## 背後実装の指定の対応の試験（1/6）
 
@@ -108,6 +109,25 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `effective_over_all_256_values` | `GPU_BASED_VALIDATION` を含む値は `VALIDATION` を足した値、含まない値は元の値になる。元の値は変わらず、2 回当てても結果は同じ |
 | `set_operations_at_boundaries` | 空・全部・1 bit の 10 値と全 256 値を両方の順で組み、`union`・`intersection`・`difference`・`contains`・`intersects`・`insert`・`remove` が生の演算と一致する |
 
+## 旗の有無で絞りが変わる試験（5/6）
+
+`crates/core/tests/strict_gate.rs` は `test-support` の裏で流れ、公開のパスだけを使う。
+`StubDevice`（機能の鍵ごとに非対応の同じ答えを返す）と、答えを選べる `CapabilityTable`（既定は段階 `S3`・根拠 `RuntimeApi`）を `StrictFeatureGate` で包む。
+包んだ値との比較は `gate.inner()` と行う。絞られた値の期待は試験の中に字面で書く。
+「全部の鍵」は `FEATURE_QUERY_KEYS` の 79 件に `WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT` を足した 81 件。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `allowed_set_is_18_distinct_listed_keys` | 許可の集合が 18 件で重複が無く、すべて `FEATURE_QUERY_KEYS` に入る。一覧の 79 件のうち `is_strictly_allowed` が偽の鍵は 61 件 |
+| `without_flags_every_answer_is_the_inner_answer` | 旗なしで、全部の鍵の `query_ex`（全欄）と `query` が包んだ値と同じ |
+| `strict_keeps_18_keys_and_gates_the_other_61` | `STRICT` ありで、18 の鍵は包んだ値のまま、残り 61 は段階 `Unsupported`・理由 `NotSupported`・根拠なし。`query_list` の機能の一覧も同じ |
+| `strict_query_level_matches_query_ex_level` | 旗なし・`STRICT`・`all()` の 3 通りで、全部の鍵の `query` が `query_ex` の段階と一致する |
+| `strict_leaves_port_keys_unchanged` | `STRICT` ありでも 2 つの口の鍵が `WEBGPU_PORT_UNSUPPORTED` のまま |
+| `the_other_seven_flags_change_nothing` | `all()` から `STRICT` を除いた 7 つの旗で、全部の鍵の答えが旗なしと同じ |
+| `limits_downlevel_and_formats_do_not_depend_on_flags` | 3 通りの旗で、`limits`・上限と downlevel と形式の一覧と各鍵・`TextureFormat::all()` ごとの形式の能力が包んだ値と同じ |
+| `strict_rejects_requirements_outside_the_set` | 集合の外の 61 の鍵への要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`）。集合の内の要求は通る。内外が混ざる列では最初の外の鍵が返る |
+| `already_unsupported_keys_become_not_supported` | 元の答えが理由 `NoApi` の鍵で、`STRICT` ありのとき集合の外は理由 `NotSupported` になり、集合の内は `NoApi` のまま。旗なしではどちらも `NoApi` |
+
 ## 確かめ方
 
 ```sh
@@ -117,6 +137,7 @@ cargo test -p fandhe-silicon-core --doc instance_flags
 cargo test -p fandhe-silicon-core --lib strict_gate
 cargo test -p fandhe-silicon-core --doc strict_gate
 cargo test -p fandhe-silicon-core --test instance_flags
+cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 ```
 
 ## 段の表
@@ -127,3 +148,4 @@ cargo test -p fandhe-silicon-core --test instance_flags
 | 2/6 | #15456 | instance の旗の型 |
 | 3/6 | #15457 | STRICT を立てたときの機能 ID の絞り |
 | 4/6 | #15458 | 旗の型の全組の試験 |
+| 5/6 | #15459 | 旗の有無で絞りが変わる試験 |
