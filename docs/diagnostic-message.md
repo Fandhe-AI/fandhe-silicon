@@ -74,3 +74,34 @@ cargo test -p fandhe-silicon-core --doc diagnostic_message
 cargo test -p fandhe-silicon-core --lib diagnostic_message
 cargo test -p fandhe-silicon-core --doc diagnostic_message
 ```
+
+## 背後実装の側の破棄の件数の報告（4/6）
+
+### 所在
+
+- ファイル・公開のパスは 2/6 と同じ（`crates/core/src/diagnostic_message.rs`）
+- `DroppedLogCount`: 件数の戻りの型（`non_exhaustive`）。`Counted(u64)` と `Unavailable`。`Unavailable` は `Counted(0)` とは別の値
+- `DroppedLogReport`: device ごとの累計を返す `dropped_log_count` の trait（`dyn` で使える。既定の method は無い）
+- `DroppedLogCounter`: 件数を持つ部品。`counting`（0 件から数える）・`unavailable`（件数を得られない）・`record`・`report_increase`
+
+### 振る舞い
+
+| 操作 | 数える部品 | 件数を得られない部品 |
+| ---- | ---------- | -------------------- |
+| `record(n)` | 累計と未通知の分に飽和加算で足す。関数は呼ばない | 何もしない |
+| `report_increase(router)` | 未通知の分が 0 より大きければ `Warning` を 1 件 `deliver` し、未通知を 0 に戻す | 何も届けない |
+| `dropped_log_count` | `Counted(累計)`。読んでも減らない | `Unavailable` |
+
+- 通知は種類なし・出どころは基盤自身。本文は決まった英語の句に増えた件数の数字だけを続ける
+- 増えた回ごとに 1 件。続けて呼んでも 2 件目は出ない
+- 届けた後の扱い（保持・上限・溢れの件数）は 3/6 の `deliver` に従う
+- 累計が `u64::MAX` に達しても巻き戻らず、その後の増えた分は次の通知に出る
+- 部品の lock は毒化していても panic せず、配送は自分の lock を手放してから行う
+- 標準出力・標準エラーへ出さない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib diagnostic_message
+cargo test -p fandhe-silicon-core --doc diagnostic_message
+```
