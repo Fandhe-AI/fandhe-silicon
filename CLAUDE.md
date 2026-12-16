@@ -104,7 +104,7 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 | [dependency-policy.md](.claude/rules/dependency-policy.md) | 依存最小・wgpu 非依存・`=x.y.z` 固定・ユーザー承認制（`Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`deny.toml`・`wasm/node/bundler/**` 編集時のみ読み込み） |
 | [japanese-style.md](.claude/rules/japanese-style.md) | 日本語出力スタイル |
 | [conventional-commits.md](.claude/rules/conventional-commits.md) | Conventional Commits 規約（type / scope） |
-| [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・呼び出し文脈・SAFETY） |
+| [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・呼び出し文脈・SAFETY）（`**/*.rs`・`**/*.ts` 等のソース〔glob は frontmatter〕編集時のみ読み込み） |
 | [out-of-scope-tracking.md](.claude/rules/out-of-scope-tracking.md) | スコープ外事項の Issue 追跡 |
 | [act-on-findings.md](.claude/rules/act-on-findings.md) | 見つけた事項は後回しにせずその場で対応する・後に回してよい事情と、後に回すときの書き方（事情と再開の条件） |
 | [makefile.md](.claude/rules/makefile.md) | Makefile は薄い入口・ターゲット増減の同期点・scripts 規約（`Makefile`・`scripts/*.sh` 編集時のみ読み込み） |
