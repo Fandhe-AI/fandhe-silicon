@@ -170,3 +170,72 @@ fn combinations_are_distinct_and_fields_read_back() {
     }
     assert_eq!(set.len(), 32);
 }
+
+const ALL_LAUNCH_ATTRIBUTE_KINDS: [LaunchAttributeKind; 9] = [
+    LaunchAttributeKind::CooperativeLaunch,
+    LaunchAttributeKind::ClusterSize,
+    LaunchAttributeKind::ClusterPlacementPreference,
+    LaunchAttributeKind::DependentLaunch,
+    LaunchAttributeKind::NoEffect,
+    LaunchAttributeKind::AccessRange,
+    LaunchAttributeKind::SyncPolicy,
+    LaunchAttributeKind::SyncPartition,
+    LaunchAttributeKind::CacheResidency,
+];
+
+/// `LaunchAttributeKind` は `#[non_exhaustive]`。外部 crate の match に「その他」の腕が要り、
+/// 属性が外れると `deny(unreachable_patterns)` でこの腕が落ちる。
+#[test]
+fn launch_attribute_kind_stays_non_exhaustive() {
+    fn label(v: &LaunchAttributeKind) -> &'static str {
+        match v {
+            LaunchAttributeKind::CooperativeLaunch => "CooperativeLaunch",
+            LaunchAttributeKind::ClusterSize => "ClusterSize",
+            LaunchAttributeKind::ClusterPlacementPreference => "ClusterPlacementPreference",
+            LaunchAttributeKind::DependentLaunch => "DependentLaunch",
+            LaunchAttributeKind::NoEffect => "NoEffect",
+            LaunchAttributeKind::AccessRange => "AccessRange",
+            LaunchAttributeKind::SyncPolicy => "SyncPolicy",
+            LaunchAttributeKind::SyncPartition => "SyncPartition",
+            LaunchAttributeKind::CacheResidency => "CacheResidency",
+            _ => "other",
+        }
+    }
+    for k in ALL_LAUNCH_ATTRIBUTE_KINDS {
+        assert_eq!(label(&k), format!("{k:?}"));
+    }
+}
+
+/// 全 9 種が互いに衝突せず、`with` した種類だけが `contains` で真になる。
+#[test]
+fn launch_attribute_kinds_bits_do_not_collide() {
+    for (i, a) in ALL_LAUNCH_ATTRIBUTE_KINDS.iter().enumerate() {
+        let single = LaunchAttributeKinds::empty().with(*a);
+        assert!(!single.is_empty());
+        for (j, b) in ALL_LAUNCH_ATTRIBUTE_KINDS.iter().enumerate() {
+            assert_eq!(single.contains(*b), i == j, "{a:?} と {b:?}");
+        }
+    }
+    let all = ALL_LAUNCH_ATTRIBUTE_KINDS
+        .iter()
+        .fold(LaunchAttributeKinds::empty(), |s, k| s.with(*k));
+    assert!(ALL_LAUNCH_ATTRIBUTE_KINDS.iter().all(|k| all.contains(*k)));
+    assert_eq!(all.with(LaunchAttributeKind::NoEffect), all);
+}
+
+/// `Debug` は含む種類だけを宣言順に出す。
+#[test]
+fn launch_attribute_kinds_debug_lists_members() {
+    assert_eq!(format!("{:?}", LaunchAttributeKinds::empty()), "{}");
+    let set = LaunchAttributeKinds::empty()
+        .with(LaunchAttributeKind::SyncPolicy)
+        .with(LaunchAttributeKind::ClusterSize);
+    assert_eq!(format!("{set:?}"), "{ClusterSize, SyncPolicy}");
+    let all = ALL_LAUNCH_ATTRIBUTE_KINDS
+        .iter()
+        .fold(LaunchAttributeKinds::empty(), |s, k| s.with(*k));
+    let text = format!("{all:?}");
+    for k in ALL_LAUNCH_ATTRIBUTE_KINDS {
+        assert!(text.contains(&format!("{k:?}")), "{text}");
+    }
+}
