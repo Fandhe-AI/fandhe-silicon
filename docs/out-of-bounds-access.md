@@ -39,5 +39,5 @@ TASK-1586 の作業の所在と、本リポの現状の事実を置く。spec �
 
 ```sh
 cargo test -p fandhe-silicon-core --lib out_of_bounds_access
-cargo test -p fandhe-silicon-core --doc out_of_bounds_access
+cargo test -p fandhe-silicon-core --doc -- out_of_bounds_access::
 ```
