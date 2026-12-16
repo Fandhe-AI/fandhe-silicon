@@ -183,3 +183,28 @@ cargo test -p fandhe-silicon-core --features test-support --test compute_extensi
 cargo test -p fandhe-silicon-core --features test-support --test compute_extension_device_values
 cargo test -p fandhe-silicon-core --features test-support --test compute_extension_sync_combinations
 ```
+
+## 必須のメソッドの形の試験（7/8）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `crates/core/tests/compute_extension_ops_shape.rs` | 必須の 3 つだけを実装した型の呼び出し・2 つの問合せの署名・既定の本体の返し・rustdoc の例の形。feature の条件なし |
+| `crates/core/src/execution/compute.rs` | `ComputeOps` の rustdoc に、必須のメソッドを 1 つだけ欠く `compile_fail,E0046` の例が 3 本ある |
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ----------- |
+| 必須の 3 つだけの実装 | `&dyn ComputeOps` から 3 つとも呼べ、返した値がそのまま戻る |
+| 2 つの問合せの署名 | 関数ポインタの型に代入できる |
+| 既定の本体 | 問合せが値を持たない実装と値を返す実装 → 既定の本体を持つ 5 つのメソッドの返しが同じ。2 つの問合せは呼ばれない |
+| rustdoc の例 | 1 つだけ欠く例が 3 本あり、欠くメソッドは互いに異なる。例の行はどれも通る例にある |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test compute_extension_ops_shape
+make doctest-error-code-check
+```
