@@ -77,3 +77,34 @@ cargo test -p fandhe-silicon-core --doc -- out_of_bounds_access::
 cargo test -p fandhe-silicon-core --lib out_of_bounds_access
 cargo test -p fandhe-silicon-core --doc -- out_of_bounds_access::
 ```
+
+## 公開のパスからの試験（4/6）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `crates/core/tests/out_of_bounds_access_rules.rs` | 鍵の形・値の規則・有効な階・階の型。外の crate から公開のパスだけで引く。`test-support` が要る |
+
+- 期待値は実装の関数から作らず、鍵の文字列と問合せの値をリテラルで書く
+- 有効な階の期待は、4 つの入力に強い値があるかどうかから試験の中で求める
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ----------- |
+| 鍵の形 | 5 鍵 → 文字列は 5 つで互いに異なり、接頭辞は共通。79 件の一覧には入らず、一覧の件数は 79 のまま |
+| 値の返り | 各鍵に `S2`・`Unsupported`・`S0` を入れた表 → どの引き方でも入れた値のまま。ほかの鍵には漏れない |
+| 行の無い鍵 | 1 鍵だけ行のある表 → 行のある鍵はその値、ほかの 4 鍵は一覧に無い鍵の値 |
+| バッファの 0 の鍵 | 0 の鍵が `S2` で閉じ込めの鍵が `S0`・`Unsupported` → 違反 1 件。閉じ込めが `S2`、または 0 の鍵が `S2` でない → 違反なし |
+| 有効な階 | 4 つの入力の 256 通り → 軸ごとの最大。どの入力よりも弱くならない |
+| 弱めない | 宣言が何であっても、デバイスの既定と 2 つの下限が規定 → 有効な階は宣言のまま。要求は空 |
+| 入力の欄 | 4 つの階の欄だけを持つ。欄が増えると分解の式がコンパイルできない |
+| バッファ側の階 | 逆順を `sort` → `Baseline`、`ZeroOrDiscard` の順。外の crate の `match` に `_` が要る |
+| 画像側の階 | 逆順を `sort` → `Baseline`、`ZeroRead` の順。外の crate の `match` に `_` が要る |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test out_of_bounds_access_rules
+```

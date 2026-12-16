@@ -519,3 +519,7 @@ required-features = ["test-support"]
 [[test]]
 name = "strict_gate"
 required-features = ["test-support"]
+
+[[test]]
+name = "out_of_bounds_access_rules"
+required-features = ["test-support"]
