@@ -36,6 +36,7 @@ use crate::capability::{
 };
 use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
+use crate::compute_extension::ComputeExtensionValues;
 use crate::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -630,6 +631,7 @@ struct StubCompute {
     backend: BackendKind,
     id: u64,
     next_pipeline: AtomicU64,
+    extension_values: ComputeExtensionValues,
 }
 
 impl StubCompute {
@@ -638,6 +640,7 @@ impl StubCompute {
             backend,
             id,
             next_pipeline: AtomicU64::new(1),
+            extension_values: ComputeExtensionValues::new(),
         }
     }
 }
@@ -674,6 +677,11 @@ impl ComputeOps for StubCompute {
         _layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         Ok(PipelineHandle::__backend_new(self.next_serial()?, self.id))
+    }
+
+    /// 設定された値（既定は全欄が値なしで集合が空）をそのまま返す。
+    fn compute_extension_values(&self) -> ComputeExtensionValues {
+        self.extension_values
     }
 
     /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
@@ -1687,6 +1695,12 @@ impl StubDevice {
         }
     }
 
+    /// `ComputeOps::compute_extension_values` が返す値を設定する。ほかの動きは変えない。
+    pub fn with_compute_extension_values(mut self, values: ComputeExtensionValues) -> Self {
+        self.compute.extension_values = values;
+        self
+    }
+
     /// N・G のカーネルを走らせる口の答えだけをロストにする。ほかの口は変えない。
     #[cfg(feature = "native-blocking-wait")]
     pub fn simulate_native_kernels_lost(&self) {
@@ -1974,6 +1988,43 @@ mod tests {
             assert_ne!(key, WEBGPU_DEVICE_PORT);
             assert_ne!(key, WEBGPU_HANDLE_PORT);
         }
+    }
+
+    #[test]
+    fn compute_extension_values_default_and_configured() {
+        use crate::compute_extension::{LaunchAttributeKind, LaunchAttributeKinds};
+        let req = request;
+        let plain = StubDevice::new(req());
+        assert_eq!(
+            plain.compute().expect("compute").compute_extension_values(),
+            ComputeExtensionValues::new()
+        );
+        let values = ComputeExtensionValues::new()
+            .with_max_cluster_size(4)
+            .with_launch_attribute_kinds(
+                LaunchAttributeKinds::empty().with(LaunchAttributeKind::DependentLaunch),
+            );
+        let dev = StubDevice::new(req()).with_compute_extension_values(values);
+        assert_eq!(
+            dev.compute().expect("compute").compute_extension_values(),
+            values
+        );
+        let layout = BindingLayout::new(vec![]);
+        let input = || PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let a = dev
+            .compute()
+            .expect("compute")
+            .create_pipeline(input(), &layout)
+            .expect("a");
+        let b = plain
+            .compute()
+            .expect("compute")
+            .create_pipeline(input(), &layout)
+            .expect("b");
+        assert_eq!(a.__backend_id(), b.__backend_id());
     }
 
     #[test]

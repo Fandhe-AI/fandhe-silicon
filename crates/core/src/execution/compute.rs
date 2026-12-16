@@ -11,6 +11,7 @@
 
 use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::compile_diagnostic::CompileDiagnostic;
+use crate::compute_extension::ComputeExtensionValues;
 use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
@@ -232,11 +233,11 @@ impl BindingLayout {
 /// compute パイプラインの生成の口。
 ///
 /// 上（`fandhe-silicon-upper`）・下-2（`fandhe-silicon-exec`）が成果物と `BindingLayout` を渡して呼び、
-/// 下-1 の背後実装が実装する。`create_pipeline` は必ず実装する。既定の本体を持つメソッドは
+/// 下-1 の背後実装が実装する。`create_pipeline` と `compute_extension_values` は必ず実装する。既定の本体を持つメソッドは
 /// `create_pipeline_checked`（TASK-457）と `pipeline_cache_key`（既定は `None`。TASK-501）、
 /// 能力の要求を受ける `create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements`（TASK-2961）。
 ///
-/// `create_pipeline` を持たない実装は拒まれる。
+/// 必須のメソッドを持たない実装は拒まれる。
 ///
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::execution::ComputeOps;
@@ -258,6 +259,9 @@ impl BindingLayout {
 ///     ) -> Result<PipelineHandle, ContractError> {
 ///         Ok(PipelineHandle::__backend_new(1, 1))
 ///     }
+///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+///         }
 /// }
 /// ```
 pub trait ComputeOps {
@@ -267,6 +271,11 @@ pub trait ComputeOps {
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError>;
+
+    /// device で決まる、compute の拡張の値を返す。
+    ///
+    /// 保持した値を読むだけで、下位の API を呼ばず、失敗しない。値を持たない欄は `None`。
+    fn compute_extension_values(&self) -> ComputeExtensionValues;
 
     /// 引数の宣言を `layout` と照らしてから、パイプラインを作る。
     ///
@@ -288,6 +297,9 @@ pub trait ComputeOps {
     ///     ) -> Result<PipelineHandle, ContractError> {
     ///         Ok(PipelineHandle::__backend_new(1, 1))
     ///     }
+    ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
     /// let declared = [OperandSpec { slot: 0, dtype: DType::F32, shape: &[4], stride: &[1], alignment: 4 }];
@@ -327,6 +339,9 @@ pub trait ComputeOps {
     ///     ) -> Result<PipelineHandle, ContractError> {
     ///         Ok(PipelineHandle::__backend_new(1, 1))
     ///     }
+    ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
     /// let layout = BindingLayout::new(vec![]);
@@ -385,6 +400,9 @@ pub trait ComputeOps {
     ///     ) -> Result<PipelineHandle, ContractError> {
     ///         Ok(PipelineHandle::__backend_new(1, 1))
     ///     }
+    ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// assert!(C.pipeline_cache_key(&input, true).is_none());
@@ -417,6 +435,9 @@ pub trait ComputeOps {
     ///     ) -> Result<PipelineHandle, ContractError> {
     ///         Ok(PipelineHandle::__backend_new(1, 1))
     ///     }
+    ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// let layout = BindingLayout::new(vec![]);
@@ -434,6 +455,9 @@ pub trait ComputeOps {
     ///     ) -> Result<PipelineHandle, ContractError> {
     ///         Ok(PipelineHandle::__backend_new(1, 1))
     ///     }
+    ///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///         }
     ///     fn compile_diagnostics(
     ///         &self,
     ///         _input: PipelineInput<'_>,

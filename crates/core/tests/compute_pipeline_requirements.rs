@@ -72,12 +72,18 @@ fn insufficient(
     }
 }
 
-/// `create_pipeline` だけを実装し、呼ばれた回数を数える。
+/// `create_pipeline` だけを実装し、呼ばれた回数を数える。必須の問合せは値の無い値を返す。
 struct Counting {
     calls: Cell<u32>,
 }
 
 impl ComputeOps for Counting {
+    fn compute_extension_values(
+        &self,
+    ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
