@@ -184,13 +184,19 @@ fn fn_name(line: &str) -> Option<&str> {
 }
 
 /// trait の直下の宣言のうち、既定の本体を持たない（署名が `;` で終わる）ものの名前。
+///
+/// 前提: ソースは rustfmt で整形済み（宣言は 4 スペースの `    fn ` で始まり、
+/// 署名の最後の行が `;` か `{` で終わる）。崩れたときは整形が変わったと分かる文言で落とす。
 fn required_methods() -> BTreeSet<&'static str> {
     let body = SOURCE.split(TRAIT_HEAD).nth(1).expect("trait body");
     let mut required = BTreeSet::new();
     let mut pending = None;
     for line in body.lines().take_while(|l| !l.starts_with('}')) {
         if line.starts_with("    fn ") {
-            assert!(pending.is_none(), "previous signature has no end");
+            assert!(
+                pending.is_none(),
+                "rustfmt layout assumption broken: previous signature has no end"
+            );
             pending = fn_name(line);
         }
         let end = line.trim_end();
@@ -200,7 +206,10 @@ fn required_methods() -> BTreeSet<&'static str> {
             pending = None;
         }
     }
-    assert!(pending.is_none(), "last signature has no end");
+    assert!(
+        pending.is_none(),
+        "rustfmt layout assumption broken: last signature has no end"
+    );
     required
 }
 
@@ -259,7 +268,7 @@ fn each_e0046_example_lacks_exactly_one_required_method() {
         if have.is_empty() {
             continue; // 1 つも実装しない例。
         }
-        let missing: Vec<_> = required.difference(&have).copied().collect();
+        let missing: Vec<&'static str> = required.difference(&have).cloned().collect();
         assert_eq!(missing.len(), 1, "exactly one missing: {missing:?}");
         assert!(lacking.insert(missing[0]), "distinct targets");
         for line in lines {

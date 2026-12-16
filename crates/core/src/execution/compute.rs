@@ -259,17 +259,17 @@ impl BindingLayout {
 ///     ) -> Result<PipelineHandle, ContractError> {
 ///         Ok(PipelineHandle::__backend_new(1, 1))
 ///     }
-///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
-///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
-///         }
-///         fn compute_pipeline_extension_values(
-///             &self,
-///             _p: &PipelineHandle,
-///             _t: [u32; 3],
-///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
-///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
-///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
-///         }
+///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+///     }
+///     fn compute_pipeline_extension_values(
+///         &self,
+///         _p: &PipelineHandle,
+///         _t: [u32; 3],
+///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 ///
@@ -282,17 +282,17 @@ impl BindingLayout {
 /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
 /// struct C;
 /// impl ComputeOps for C {
-///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
-///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
-///         }
-///         fn compute_pipeline_extension_values(
-///             &self,
-///             _p: &PipelineHandle,
-///             _t: [u32; 3],
-///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
-///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
-///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
-///         }
+///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+///     }
+///     fn compute_pipeline_extension_values(
+///         &self,
+///         _p: &PipelineHandle,
+///         _t: [u32; 3],
+///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 ///
@@ -310,14 +310,14 @@ impl BindingLayout {
 ///     ) -> Result<PipelineHandle, ContractError> {
 ///         Ok(PipelineHandle::__backend_new(1, 1))
 ///     }
-///         fn compute_pipeline_extension_values(
-///             &self,
-///             _p: &PipelineHandle,
-///             _t: [u32; 3],
-///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
-///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
-///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
-///         }
+///     fn compute_pipeline_extension_values(
+///         &self,
+///         _p: &PipelineHandle,
+///         _t: [u32; 3],
+///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 ///
@@ -335,9 +335,9 @@ impl BindingLayout {
 ///     ) -> Result<PipelineHandle, ContractError> {
 ///         Ok(PipelineHandle::__backend_new(1, 1))
 ///     }
-///         fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
-///             fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
-///         }
+///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+///     }
 /// }
 /// ```
 pub trait ComputeOps {
