@@ -7,6 +7,7 @@
 //! 値の型は状態を持たない。
 //! 口の trait `DiagnosticMessageNotify` と部品 `DiagnosticMessageRouter` は、1 つの lock の中に登録・保持・待ち列を持つ。
 //! 関数が無いあいだは `MESSAGE_RETENTION_LIMIT` 件まで保持し、超えた分は重大度ごとに数える。
+//! 破棄の件数は `DroppedLogReport` で読み、増えた分は `DroppedLogCounter::report_increase` が `Warning` で 1 件届ける。
 //! スレッドは作らず、背後実装の API は呼ばない。
 
 use std::collections::VecDeque;
@@ -457,6 +458,114 @@ impl DiagnosticMessageNotify for DiagnosticMessageRouter {
     }
 }
 
+/// 背後実装のログのバッファで捨てられた件数。
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedLogCount {
+    /// 数えた累計。
+    Counted(u64),
+    /// 件数を得られない。`Counted(0)` とは別の値。
+    Unavailable,
+}
+
+/// 捨てられたログの件数を読む trait。`dyn` で使える。既定の method は無い。
+pub trait DroppedLogReport {
+    /// device ごとの累計を返す。読んでも減らない。
+    fn dropped_log_count(&self) -> DroppedLogCount;
+}
+
+/// 件数の増えた通知の本文の句。続けて件数の数字を置く。
+const DROPPED_LOG_NOTICE: &str = "log messages dropped by a full log buffer: ";
+
+#[derive(Debug, Default)]
+struct DroppedLogState {
+    /// 数えた累計。飽和加算で増やす。
+    total: u64,
+    /// まだ通知していない増えた分。
+    unreported: u64,
+}
+
+/// 捨てられたログの件数を数え、増えた分を診断の口へ知らせる部品。device が 1 つ持つ。
+///
+/// `record` は件数を足すだけで、利用者の関数を呼ばず panic もしない。別のスレッドから呼べる。
+/// `report_increase` は基盤の呼び出しの中から呼び、増えた回ごとに `Warning` を 1 件届ける。
+///
+/// # Examples
+///
+/// ```
+/// use fandhe_silicon_core::diagnostic_message::{
+///     DiagnosticMessageNotify, DiagnosticMessageRouter, DroppedLogCount, DroppedLogCounter,
+///     DroppedLogReport, MessageSeverity,
+/// };
+///
+/// let router = DiagnosticMessageRouter::new();
+/// let counter = DroppedLogCounter::counting();
+/// counter.record(3);
+/// counter.report_increase(&router);
+/// assert_eq!(counter.dropped_log_count(), DroppedLogCount::Counted(3));
+/// let taken = router.take_diagnostic_messages();
+/// assert_eq!(taken.messages().len(), 1);
+/// assert_eq!(taken.messages()[0].severity(), MessageSeverity::Warning);
+/// ```
+#[derive(Debug)]
+pub struct DroppedLogCounter {
+    /// `None` は件数を得られない device。
+    state: Option<Mutex<DroppedLogState>>,
+}
+
+impl DroppedLogCounter {
+    /// 0 件から数える部品を作る。
+    pub fn counting() -> Self {
+        Self {
+            state: Some(Mutex::new(DroppedLogState::default())),
+        }
+    }
+
+    /// 件数を得られない部品を作る。`record` は何もせず、通知も出ない。
+    pub fn unavailable() -> Self {
+        Self { state: None }
+    }
+
+    /// 毒化していても中身を取り出す。panic しない。
+    fn lock(state: &Mutex<DroppedLogState>) -> MutexGuard<'_, DroppedLogState> {
+        state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 捨てられた件数を足す。累計は飽和加算で、巻き戻らない。
+    pub fn record(&self, dropped: u64) {
+        let Some(state) = &self.state else { return };
+        let mut st = Self::lock(state);
+        st.total = st.total.saturating_add(dropped);
+        st.unreported = st.unreported.saturating_add(dropped);
+    }
+
+    /// 前回から増えた分があれば、`Warning` を 1 件 `router` へ届ける。基盤の呼び出しの中から呼ぶ。
+    ///
+    /// 増えていない・件数を得られない部品では何も届けない。
+    /// 本文は決まった句と増えた件数の数字だけで、自分の lock を手放してから配る。
+    pub fn report_increase(&self, router: &DiagnosticMessageRouter) {
+        let Some(state) = &self.state else { return };
+        let increase = std::mem::take(&mut Self::lock(state).unreported);
+        if increase == 0 {
+            return;
+        }
+        let body = format!("{DROPPED_LOG_NOTICE}{increase}");
+        router.deliver(DiagnosticMessage::from_foundation(
+            MessageSeverity::Warning,
+            &body,
+        ));
+    }
+}
+
+impl DroppedLogReport for DroppedLogCounter {
+    fn dropped_log_count(&self) -> DroppedLogCount {
+        match &self.state {
+            Some(state) => DroppedLogCount::Counted(Self::lock(state).total),
+            None => DroppedLogCount::Unavailable,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,5 +989,149 @@ mod tests {
     fn router_is_send_and_sync() {
         fn require<T: Send + Sync>() {}
         require::<DiagnosticMessageRouter>();
+    }
+
+    fn notice(n: u64) -> String {
+        format!("{DROPPED_LOG_NOTICE}{n}")
+    }
+
+    #[test]
+    fn dropped_count_values_are_distinct() {
+        assert_ne!(DroppedLogCount::Unavailable, DroppedLogCount::Counted(0));
+        assert_eq!(
+            DroppedLogCounter::counting().dropped_log_count(),
+            DroppedLogCount::Counted(0)
+        );
+        assert_eq!(
+            DroppedLogCounter::unavailable().dropped_log_count(),
+            DroppedLogCount::Unavailable
+        );
+    }
+
+    #[test]
+    fn report_increase_delivers_warning_per_increase() {
+        let router = DiagnosticMessageRouter::new();
+        let log = recorder(&router);
+        let c = DroppedLogCounter::counting();
+        c.record(2);
+        c.record(3);
+        c.report_increase(&router);
+        c.report_increase(&router);
+        c.record(1);
+        c.report_increase(&router);
+        let seen = log.lock().unwrap();
+        assert_eq!(bodies(&seen), [notice(5), notice(1)]);
+        for m in seen.iter() {
+            assert_eq!(m.severity(), MessageSeverity::Warning);
+            assert_eq!(m.kind(), None);
+            assert_eq!(m.source(), MessageSource::Foundation);
+        }
+        assert_eq!(c.dropped_log_count(), DroppedLogCount::Counted(6));
+    }
+
+    #[test]
+    fn record_zero_adds_nothing() {
+        let router = DiagnosticMessageRouter::new();
+        let log = recorder(&router);
+        let c = DroppedLogCounter::counting();
+        c.record(0);
+        c.report_increase(&router);
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(c.dropped_log_count(), DroppedLogCount::Counted(0));
+    }
+
+    #[test]
+    fn total_saturates_and_keeps_reporting() {
+        let router = DiagnosticMessageRouter::new();
+        let log = recorder(&router);
+        let c = DroppedLogCounter::counting();
+        c.record(u64::MAX);
+        c.report_increase(&router);
+        c.record(7);
+        assert_eq!(c.dropped_log_count(), DroppedLogCount::Counted(u64::MAX));
+        c.report_increase(&router);
+        assert_eq!(bodies(&log.lock().unwrap()), [notice(u64::MAX), notice(7)]);
+    }
+
+    #[test]
+    fn unavailable_never_reports() {
+        let router = DiagnosticMessageRouter::new();
+        let log = recorder(&router);
+        let c = DroppedLogCounter::unavailable();
+        c.record(5);
+        c.report_increase(&router);
+        assert_eq!(c.dropped_log_count(), DroppedLogCount::Unavailable);
+        assert!(log.lock().unwrap().is_empty());
+        assert!(router.take_diagnostic_messages().messages().is_empty());
+    }
+
+    #[test]
+    fn report_without_callback_is_retained_and_overflow_counted() {
+        let router = DiagnosticMessageRouter::new();
+        let c = DroppedLogCounter::counting();
+        c.record(4);
+        c.report_increase(&router);
+        let taken = router.take_diagnostic_messages();
+        assert_eq!(bodies(taken.messages()), [notice(4)]);
+
+        for i in 0..MESSAGE_RETENTION_LIMIT {
+            router.deliver(info(i));
+        }
+        c.record(1);
+        c.report_increase(&router);
+        let taken = router.take_diagnostic_messages();
+        assert_eq!(taken.messages().len(), MESSAGE_RETENTION_LIMIT);
+        assert_eq!(taken.overflow_count(MessageSeverity::Warning), 1);
+    }
+
+    #[test]
+    fn calls_inside_callback_do_not_block() {
+        let router = Arc::new(DiagnosticMessageRouter::new());
+        let c = Arc::new(DroppedLogCounter::counting());
+        let seen: Log = Arc::default();
+        {
+            let (r, c, sink) = (Arc::clone(&router), Arc::clone(&c), Arc::clone(&seen));
+            router.set_diagnostic_message_callback(Box::new(move |m| {
+                let first = sink.lock().unwrap().is_empty();
+                sink.lock().unwrap().push(m);
+                let _ = c.dropped_log_count();
+                if first {
+                    c.record(2);
+                    c.report_increase(&r);
+                }
+            }));
+        }
+        c.record(1);
+        c.report_increase(&router);
+        router.deliver_pending();
+        assert_eq!(bodies(&seen.lock().unwrap()), [notice(1), notice(2)]);
+    }
+
+    #[test]
+    fn readable_through_dyn() {
+        let c = DroppedLogCounter::counting();
+        c.record(9);
+        let r: &dyn DroppedLogReport = &c;
+        assert_eq!(r.dropped_log_count(), DroppedLogCount::Counted(9));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn record_from_other_threads_sums() {
+        fn require<T: Send + Sync>() {}
+        require::<DroppedLogCounter>();
+        let c = DroppedLogCounter::counting();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| (0..100).for_each(|_| c.record(1)));
+            }
+        });
+        assert_eq!(c.dropped_log_count(), DroppedLogCount::Counted(400));
+        let router = DiagnosticMessageRouter::new();
+        c.report_increase(&router);
+        assert_eq!(
+            bodies(router.take_diagnostic_messages().messages()),
+            [notice(400)]
+        );
     }
 }
