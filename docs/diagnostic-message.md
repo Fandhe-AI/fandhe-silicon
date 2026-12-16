@@ -155,3 +155,161 @@ cargo test -p fandhe-silicon-core --doc diagnostic_message
 ```sh
 cargo test -p fandhe-silicon-core --test diagnostic_message_rows --test diagnostic_message_dropped_report --test diagnostic_message_non_exhaustive
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1562 の 2/6〜5/6 が足したものを、base `1369b30e6426aac5087c45de764345716404bf65` で 1 つずつ引いた出力を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 型・口・部品・試験の所在
+
+型・trait・定数は `git grep -nE '^pub (enum|struct|trait|type|const) <名前>\b' <base> -- crates/core/src/diagnostic_message.rs`、型と部品の関数は `git grep -nE '^    (pub )?(const )?fn <名前>\(' <base> -- crates/core/src/diagnostic_message.rs`、試験は各段が足した `#[test]` の関数名を `git grep -nE '^ *fn <名前>\(' <base> -- <ファイル>` で引いた。出力は `パス:行:宣言` の形。
+
+#### 2/6（`62c1dd59`）
+
+```text
+crates/core/src/diagnostic_message.rs:19:pub const MESSAGE_BODY_LIMIT: usize = 4096;
+crates/core/src/diagnostic_message.rs:24:pub enum MessageSeverity {
+crates/core/src/diagnostic_message.rs:38:pub enum LogKind {
+crates/core/src/diagnostic_message.rs:75:pub enum MessageSource {
+crates/core/src/diagnostic_message.rs:102:pub struct DiagnosticMessage {
+crates/core/src/diagnostic_message.rs:62:    pub const fn severity(self) -> MessageSeverity {
+crates/core/src/diagnostic_message.rs:112:    pub fn from_log(backend: BackendKind, kind: LogKind, body: &str) -> Self {
+crates/core/src/diagnostic_message.rs:124:    pub fn from_foundation(severity: MessageSeverity, body: &str) -> Self {
+crates/core/src/diagnostic_message.rs:136:    pub fn severity(&self) -> MessageSeverity {
+crates/core/src/diagnostic_message.rs:141:    pub fn kind(&self) -> Option<LogKind> {
+crates/core/src/diagnostic_message.rs:146:    pub fn body(&self) -> &str {
+crates/core/src/diagnostic_message.rs:151:    pub fn source(&self) -> MessageSource {
+crates/core/src/diagnostic_message.rs:156:    pub fn is_body_truncated(&self) -> bool {
+crates/core/src/diagnostic_message.rs:581:    fn severity_orders_info_to_fatal() {
+crates/core/src/diagnostic_message.rs:588:    fn kind_maps_to_severity_without_fatal() {
+crates/core/src/diagnostic_message.rs:600:    fn from_log_follows_kind() {
+crates/core/src/diagnostic_message.rs:610:    fn from_foundation_has_no_kind() {
+crates/core/src/diagnostic_message.rs:625:    fn body_limit_boundaries() {
+crates/core/src/diagnostic_message.rs:639:    fn truncation_stays_on_char_boundary() {
+crates/core/src/diagnostic_message.rs:650:    fn body_is_kept_verbatim() {
+```
+
+#### 3/6（`8b799f4c`）
+
+```text
+crates/core/src/diagnostic_message.rs:175:pub type DiagnosticMessageCallback = Box<dyn FnMut(DiagnosticMessage) + Send>;
+crates/core/src/diagnostic_message.rs:179:pub type DiagnosticMessageCallback = Box<dyn FnMut(DiagnosticMessage)>;
+crates/core/src/diagnostic_message.rs:182:pub const MESSAGE_RETENTION_LIMIT: usize = 64;
+crates/core/src/diagnostic_message.rs:185:pub trait DiagnosticMessageNotify {
+crates/core/src/diagnostic_message.rs:197:pub struct RetainedMessages {
+crates/core/src/diagnostic_message.rs:314:pub struct DiagnosticMessageRouter {
+crates/core/src/diagnostic_message.rs:188:    fn set_diagnostic_message_callback(&self, callback: DiagnosticMessageCallback);
+crates/core/src/diagnostic_message.rs:191:    fn take_diagnostic_messages(&self) -> RetainedMessages;
+crates/core/src/diagnostic_message.rs:204:    pub fn messages(&self) -> &[DiagnosticMessage] {
+crates/core/src/diagnostic_message.rs:209:    pub fn into_messages(self) -> Vec<DiagnosticMessage> {
+crates/core/src/diagnostic_message.rs:214:    pub fn overflow_count(&self, severity: MessageSeverity) -> u64 {
+crates/core/src/diagnostic_message.rs:320:    pub fn new() -> Self {
+crates/core/src/diagnostic_message.rs:333:    pub fn deliver(&self, message: DiagnosticMessage) {
+crates/core/src/diagnostic_message.rs:340:    pub fn enqueue(&self, message: DiagnosticMessage) {
+crates/core/src/diagnostic_message.rs:346:    pub fn deliver_pending(&self) {
+crates/core/src/diagnostic_message.rs:437:    fn set_diagnostic_message_callback(&self, callback: DiagnosticMessageCallback) {
+crates/core/src/diagnostic_message.rs:449:    fn take_diagnostic_messages(&self) -> RetainedMessages {
+crates/core/src/diagnostic_message.rs:688:    fn unregistered_retains_in_order_and_empties() {
+crates/core/src/diagnostic_message.rs:704:    fn retention_boundary_counts_by_severity() {
+crates/core/src/diagnostic_message.rs:724:    fn overflow_is_counted_per_severity_without_eviction() {
+crates/core/src/diagnostic_message.rs:744:    fn queue_and_retained_share_the_limit() {
+crates/core/src/diagnostic_message.rs:759:    fn registered_delivers_each_severity_in_order() {
+crates/core/src/diagnostic_message.rs:771:    fn messages_before_registration_are_not_handed_over() {
+crates/core/src/diagnostic_message.rs:782:    fn unregistered_deliver_keeps_enqueue_order() {
+crates/core/src/diagnostic_message.rs:797:    fn enqueue_does_not_call_until_pending_is_delivered() {
+crates/core/src/diagnostic_message.rs:810:    fn deliver_sends_pending_before_the_new_message() {
+crates/core/src/diagnostic_message.rs:819:    fn reentrant_calls_are_queued_not_nested() {
+crates/core/src/diagnostic_message.rs:845:    fn replacing_uses_only_the_later_callback() {
+crates/core/src/diagnostic_message.rs:855:    fn replacing_during_a_call_finishes_the_old_queue() {
+crates/core/src/diagnostic_message.rs:887:    fn dropping_the_old_callback_may_call_the_router() {
+crates/core/src/diagnostic_message.rs:899:    fn panicking_callback_keeps_registration_and_undelivered_messages() {
+crates/core/src/diagnostic_message.rs:923:    fn restore_counts_what_does_not_fit_by_severity() {
+crates/core/src/diagnostic_message.rs:962:    fn works_through_dyn() {
+crates/core/src/diagnostic_message.rs:971:    fn other_thread_enqueue_is_delivered_by_the_calling_thread() {
+crates/core/src/diagnostic_message.rs:989:    fn router_is_send_and_sync() {
+```
+
+#### 4/6（`c3c650c7`）
+
+```text
+crates/core/src/diagnostic_message.rs:464:pub enum DroppedLogCount {
+crates/core/src/diagnostic_message.rs:472:pub trait DroppedLogReport {
+crates/core/src/diagnostic_message.rs:511:pub struct DroppedLogCounter {
+crates/core/src/diagnostic_message.rs:474:    fn dropped_log_count(&self) -> DroppedLogCount;
+crates/core/src/diagnostic_message.rs:518:    pub fn counting() -> Self {
+crates/core/src/diagnostic_message.rs:525:    pub fn unavailable() -> Self {
+crates/core/src/diagnostic_message.rs:535:    pub fn record(&self, dropped: u64) {
+crates/core/src/diagnostic_message.rs:546:    pub fn report_increase(&self, router: &DiagnosticMessageRouter) {
+crates/core/src/diagnostic_message.rs:561:    fn dropped_log_count(&self) -> DroppedLogCount {
+crates/core/src/diagnostic_message.rs:999:    fn dropped_count_values_are_distinct() {
+crates/core/src/diagnostic_message.rs:1012:    fn report_increase_delivers_warning_per_increase() {
+crates/core/src/diagnostic_message.rs:1033:    fn record_zero_adds_nothing() {
+crates/core/src/diagnostic_message.rs:1044:    fn total_saturates_and_keeps_reporting() {
+crates/core/src/diagnostic_message.rs:1057:    fn unavailable_never_reports() {
+crates/core/src/diagnostic_message.rs:1069:    fn report_without_callback_is_retained_and_overflow_counted() {
+crates/core/src/diagnostic_message.rs:1088:    fn calls_inside_callback_do_not_block() {
+crates/core/src/diagnostic_message.rs:1111:    fn readable_through_dyn() {
+crates/core/src/diagnostic_message.rs:1120:    fn record_from_other_threads_sums() {
+```
+
+#### 5/6（`1369b30e`）
+
+```text
+crates/core/tests/diagnostic_message_rows.rs:98:fn four_severities_reach_the_callback_in_order() {
+crates/core/tests/diagnostic_message_rows.rs:117:fn severities_sort_in_ascending_order() {
+crates/core/tests/diagnostic_message_rows.rs:133:fn unregistered_device_retains_in_arrival_order() {
+crates/core/tests/diagnostic_message_rows.rs:148:fn messages_before_registration_are_not_handed_to_the_callback() {
+crates/core/tests/diagnostic_message_rows.rs:163:fn retention_boundary_per_severity() {
+crates/core/tests/diagnostic_message_rows.rs:195:fn mixed_overflow_keeps_the_first_messages_and_counts_each_severity() {
+crates/core/tests/diagnostic_message_rows.rs:221:fn retained_and_queued_share_one_limit() {
+crates/core/tests/diagnostic_message_rows.rs:247:fn registered_queue_is_bounded_and_delivered_in_order() {
+crates/core/tests/diagnostic_message_rows.rs:263:fn registering_again_replaces_the_callback() {
+crates/core/tests/diagnostic_message_rows.rs:274:fn messages_sent_from_the_callback_arrive_later_without_nesting() {
+crates/core/tests/diagnostic_message_rows.rs:317:    fn push_from_another_thread_is_delivered_on_the_next_foundation_call() {
+crates/core/tests/diagnostic_message_rows.rs:348:    fn two_callbacks_never_run_at_the_same_time() {
+crates/core/tests/diagnostic_message_rows.rs:386:fn body_limit_boundaries_with_multibyte_characters() {
+crates/core/tests/diagnostic_message_rows.rs:417:fn body_passes_through_delivery_unchanged() {
+crates/core/tests/diagnostic_message_rows.rs:433:fn log_kind_maps_to_severity_for_every_backend() {
+crates/core/tests/diagnostic_message_rows.rs:464:fn foundation_report_keeps_severity_and_has_no_kind() {
+crates/core/tests/diagnostic_message_rows.rs:474:fn constructors_take_no_contract_error() {
+crates/core/tests/diagnostic_message_rows.rs:507:fn device_lost_does_not_flow_into_the_diagnostic_channel() {
+crates/core/tests/diagnostic_message_dropped_report.rs:88:fn overflow_beyond_capacity_becomes_the_cumulative_count() {
+crates/core/tests/diagnostic_message_dropped_report.rs:107:fn notice_is_a_warning_from_the_foundation_with_a_fixed_body() {
+crates/core/tests/diagnostic_message_dropped_report.rs:124:fn one_notice_per_increase() {
+crates/core/tests/diagnostic_message_dropped_report.rs:154:fn increases_before_one_report_make_one_notice() {
+crates/core/tests/diagnostic_message_dropped_report.rs:182:fn unavailable_differs_from_zero_and_emits_nothing() {
+crates/core/tests/diagnostic_message_dropped_report.rs:209:fn cumulative_count_saturates_instead_of_wrapping() {
+crates/core/tests/diagnostic_message_dropped_report.rs:230:fn notices_beyond_the_retention_limit_are_counted_as_warnings() {
+crates/core/tests/diagnostic_message_dropped_report.rs:260:fn notices_alone_can_exceed_the_retention_limit() {
+crates/core/tests/diagnostic_message_non_exhaustive.rs:17:fn message_severity_stays_non_exhaustive() {
+crates/core/tests/diagnostic_message_non_exhaustive.rs:34:fn log_kind_stays_non_exhaustive() {
+crates/core/tests/diagnostic_message_non_exhaustive.rs:51:fn message_source_stays_non_exhaustive() {
+crates/core/tests/diagnostic_message_non_exhaustive.rs:64:fn dropped_log_count_stays_non_exhaustive() {
+crates/core/tests/diagnostic_message_non_exhaustive.rs:77:fn message_is_read_through_accessors() {
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -c '^#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/diagnostic_message.rs` | 0 |
+| `crates/core/tests/diagnostic_message_rows.rs` | 0 |
+| `crates/core/tests/diagnostic_message_dropped_report.rs` | 0 |
+| `crates/core/tests/diagnostic_message_non_exhaustive.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数。
+
+| 段 | squash | 依存の差（行） | unsafe の差（行） |
+| -- | ------ | -------------- | ----------------- |
+| 2/6 | `62c1dd59` | 0 | 0 |
+| 3/6 | `8b799f4c` | 0 | 0 |
+| 4/6 | `c3c650c7` | 0 | 0 |
+| 5/6 | `1369b30e` | 0 | 0 |
+
+### CI の run
+
+5/6 のマージを含む main の push の run は `49829582068`（head は `1369b30e6426aac5087c45de764345716404bf65`）。
