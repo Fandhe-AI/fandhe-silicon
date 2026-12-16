@@ -32,7 +32,7 @@
 //! 複素数の値の型と、ホストのバイト列との変換（`complex` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
 //! コンパイルの診断の型と、行・列から offset を求める関数（`compile_diagnostic` モジュール）も feature の条件なしで公開される。診断の一覧を返す操作の口は `execution::ComputeOps::compile_diagnostics`。
-//! 検証レイヤーの不正を利用側へ届ける受け口（`validation` モジュール）と、失敗の種類を返す入口（`error` モジュールの `FailureClass`）も同じく条件なしで公開される。捕捉されなかったエラーの口と保持の部品・エラーの範囲の種類の型（`error_scope` モジュール）も条件なしで公開される。エラーの範囲の開始と終了（`ErrorScopes`・`ErrorScope`）も同じ module にある。
+//! 検証レイヤーの不正を利用側へ届ける受け口（`validation` モジュール）と、失敗の種類を返す入口（`error` モジュールの `FailureClass`）も同じく条件なしで公開される。捕捉されなかったエラーの口と保持の部品・エラーの範囲の種類の型（`error_scope` モジュール）も条件なしで公開される。エラーの範囲の開始と終了（`ErrorScopes`・`ErrorScope`）も同じ module にある。診断メッセージの値の型（`diagnostic_message` モジュール）も条件なしで公開される。
 //!
 //! feature `native-blocking-wait` を有効にしたときだけ、N・G のカーネルを走らせる口の型と trait と、その口と `memory()` だけで f32 の小さな確かめを流す関数 `run_f32_probe`（`native_kernel` モジュール）が公開される。
 //!
@@ -134,3 +134,5 @@ pub mod graphics;
 pub mod wgsl;
 
 pub mod error_scope;
+
+pub mod diagnostic_message;
