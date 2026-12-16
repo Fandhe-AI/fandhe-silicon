@@ -139,3 +139,125 @@ cargo test -p fandhe-silicon-core --features test-support --test out_of_bounds_a
 ```sh
 cargo test -p fandhe-silicon-core --test out_of_bounds_access_check
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1586 の 2/6〜5/6 が足したものを、base `dfe1a570eb51667a4119f75d8117bec2d60aa31b` で 1 つずつ引いた出力を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 鍵・型・関数・試験の所在
+
+定数・型・自由関数は `git grep -nE '^pub (const|enum|struct|fn) <名前>\b' <base> -- crates/core/src/out_of_bounds_access.rs`、関連関数と関連定数は `git grep -nE '^    pub (const|fn) <名前>\b' <base> -- crates/core/src/out_of_bounds_access.rs`、module の公開は `git grep -n '^pub mod out_of_bounds_access;' <base> -- crates/core/src/lib.rs`、試験は各段が足した `#[test]` の関数名を `git grep -nE '^ *fn <名前>\(' <base> -- <ファイル>` で引いた。出力は `パス:行:宣言` の形。
+
+#### 2/6（`f568df7e`）
+
+```text
+crates/core/src/lib.rs:140:pub mod out_of_bounds_access;
+crates/core/src/out_of_bounds_access.rs:14:pub const OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED: FeatureId =
+crates/core/src/out_of_bounds_access.rs:18:pub const OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO: FeatureId =
+crates/core/src/out_of_bounds_access.rs:22:pub const OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO: FeatureId =
+crates/core/src/out_of_bounds_access.rs:26:pub const OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING: FeatureId =
+crates/core/src/out_of_bounds_access.rs:30:pub const OUT_OF_BOUNDS_ACCESS_PER_PIPELINE: FeatureId =
+crates/core/src/out_of_bounds_access.rs:49:pub const OUT_OF_BOUNDS_ACCESS_KEYS: &[FeatureId] = &[
+crates/core/src/out_of_bounds_access.rs:70:pub enum BufferOutOfBoundsTier {
+crates/core/src/out_of_bounds_access.rs:98:pub enum ImageOutOfBoundsTier {
+crates/core/src/out_of_bounds_access.rs:80:    pub fn is_at_least(self, floor: Self) -> bool {
+crates/core/src/out_of_bounds_access.rs:108:    pub fn is_at_least(self, floor: Self) -> bool {
+crates/core/src/out_of_bounds_access.rs:402:    fn keys_are_five_distinct() {
+crates/core/src/out_of_bounds_access.rs:412:    fn keys_have_common_prefix_and_upper_suffix() {
+crates/core/src/out_of_bounds_access.rs:427:    fn key_strings_are_fixed() {
+crates/core/src/out_of_bounds_access.rs:441:    fn keys_do_not_overlap_feature_query_keys() {
+crates/core/src/out_of_bounds_access.rs:449:    fn buffer_tier_order_and_is_at_least() {
+crates/core/src/out_of_bounds_access.rs:459:    fn image_tier_order_and_is_at_least() {
+```
+
+#### 3/6（`bde984dc`）
+
+```text
+crates/core/src/out_of_bounds_access.rs:124:pub struct OutOfBoundsTiers {
+crates/core/src/out_of_bounds_access.rs:164:pub struct OutOfBoundsTierInputs {
+crates/core/src/out_of_bounds_access.rs:315:pub enum OutOfBoundsAccessRuleViolation {
+crates/core/src/out_of_bounds_access.rs:362:pub fn check_out_of_bounds_access_rules<C: Capabilities + ?Sized>(
+crates/core/src/out_of_bounds_access.rs:133:    pub const BASELINE: Self = Self {
+crates/core/src/out_of_bounds_access.rs:178:    pub fn effective(self) -> OutOfBoundsTiers {
+crates/core/src/out_of_bounds_access.rs:212:    pub fn requirements(self) -> Vec<Requirement> {
+crates/core/src/out_of_bounds_access.rs:289:    pub fn check<C: Capabilities + ?Sized>(self, caps: &C) -> Result<(), ContractError> {
+crates/core/src/out_of_bounds_access.rs:553:    fn effective_is_axiswise_max_for_all_combinations() {
+crates/core/src/out_of_bounds_access.rs:575:    fn effective_keeps_declared_over_baseline_floors() {
+crates/core/src/out_of_bounds_access.rs:581:    fn requirements_empty_when_floors_are_baseline() {
+crates/core/src/out_of_bounds_access.rs:586:    fn requirements_order_and_required_level() {
+crates/core/src/out_of_bounds_access.rs:603:    fn requirements_skip_axes_already_held() {
+crates/core/src/out_of_bounds_access.rs:628:    fn check_ok_when_all_satisfied() {
+crates/core/src/out_of_bounds_access.rs:634:    fn check_reports_tier_key_with_actual_value() {
+crates/core/src/out_of_bounds_access.rs:645:    fn check_reports_per_pipeline_key_when_tier_key_ok() {
+crates/core/src/out_of_bounds_access.rs:654:    fn check_moves_to_next_shortfall() {
+crates/core/src/out_of_bounds_access.rs:667:    fn check_does_not_query_for_empty_requirements() {
+crates/core/src/out_of_bounds_access.rs:674:    fn check_uses_query_ex_value() {
+crates/core/src/out_of_bounds_access.rs:689:    fn rules_accept_uniform_levels() {
+crates/core/src/out_of_bounds_access.rs:699:    fn rules_require_contained_for_buffer_zero() {
+crates/core/src/out_of_bounds_access.rs:714:    fn rules_reject_unexpected_levels_and_collect_all() {
+```
+
+#### 4/6（`0f9f24d5`）
+
+```text
+crates/core/tests/out_of_bounds_access_rules.rs:76:fn keys_are_five_distinct_strings_outside_the_feature_list() {
+crates/core/tests/out_of_bounds_access_rules.rs:110:fn each_key_returns_the_table_value_unchanged() {
+crates/core/tests/out_of_bounds_access_rules.rs:129:fn key_without_a_row_returns_the_unlisted_value() {
+crates/core/tests/out_of_bounds_access_rules.rs:150:fn buffer_zero_at_s2_needs_contained_at_s2() {
+crates/core/tests/out_of_bounds_access_rules.rs:177:fn effective_tier_is_the_strongest_of_all_input_combinations() {
+crates/core/tests/out_of_bounds_access_rules.rs:223:fn baseline_floors_do_not_weaken_the_declared_tier() {
+crates/core/tests/out_of_bounds_access_rules.rs:238:fn tier_inputs_have_only_four_tier_fields() {
+crates/core/tests/out_of_bounds_access_rules.rs:267:fn buffer_tier_is_ordered_and_stays_non_exhaustive() {
+crates/core/tests/out_of_bounds_access_rules.rs:286:fn image_tier_is_ordered_and_stays_non_exhaustive() {
+```
+
+#### 5/6（`dfe1a570`）
+
+```text
+crates/core/tests/out_of_bounds_access_check.rs:337:fn buffer_zero_holds(o: BufferOutcome) -> bool {
+crates/core/tests/out_of_bounds_access_check.rs:342:fn buffer_contained_holds(o: BufferOutcome, bound: core::ops::Range<u64>) -> bool {
+crates/core/tests/out_of_bounds_access_check.rs:352:fn image_zero_holds(rgba: [f32; 4]) -> bool {
+crates/core/tests/out_of_bounds_access_check.rs:155:fn check_passes_when_keys_are_s2() {
+crates/core/tests/out_of_bounds_access_check.rs:164:fn check_reports_unsupported_tier_key() {
+crates/core/tests/out_of_bounds_access_check.rs:172:fn check_distinguishes_s0_from_unsupported() {
+crates/core/tests/out_of_bounds_access_check.rs:181:fn check_carries_the_queried_value_of_the_tier_key() {
+crates/core/tests/out_of_bounds_access_check.rs:191:fn check_reports_per_pipeline_key_when_only_it_is_short() {
+crates/core/tests/out_of_bounds_access_check.rs:201:fn no_requirement_when_floors_do_not_exceed_what_is_held() {
+crates/core/tests/out_of_bounds_access_check.rs:225:fn check_reports_the_first_shortage_in_order() {
+crates/core/tests/out_of_bounds_access_check.rs:239:fn pipeline_and_stage_floors_are_checked_per_axis() {
+crates/core/tests/out_of_bounds_access_check.rs:252:fn requirements_pass_through_create_pipeline_with_requirements() {
+crates/core/tests/out_of_bounds_access_check.rs:281:fn short_requirements_are_rejected_without_creating() {
+crates/core/tests/out_of_bounds_access_check.rs:299:fn empty_requirements_create_a_pipeline_without_capabilities() {
+crates/core/tests/out_of_bounds_access_check.rs:314:fn default_body_does_not_silently_drop_non_empty_requirements() {
+crates/core/tests/out_of_bounds_access_check.rs:358:fn buffer_zero_guarantee_accepts_only_zero_or_discard() {
+crates/core/tests/out_of_bounds_access_check.rs:373:fn buffer_contained_guarantee_checks_the_bound() {
+crates/core/tests/out_of_bounds_access_check.rs:387:fn image_zero_guarantee_checks_rgb_and_alpha() {
+crates/core/tests/out_of_bounds_access_check.rs:400:fn the_two_buffer_guarantees_are_distinct() {
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -c '^ *#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/out_of_bounds_access.rs` | 0 |
+| `crates/core/tests/out_of_bounds_access_rules.rs` | 0 |
+| `crates/core/tests/out_of_bounds_access_check.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- |
+| 2/6 | `f568df7e` | 0 | 0 | 0 |
+| 3/6 | `bde984dc` | 0 | 0 | 0 |
+| 4/6 | `0f9f24d5` | 0 | 12 | 0 |
+| 5/6 | `dfe1a570` | 0 | 0 | 0 |
+
+4/6 の `crates/core/Cargo.toml` の差は `[[test]]` の項目 `out_of_bounds_access_rules` だけで、依存の行は無い。
+
+### CI の run
+
+5/6 のマージを含む main の push の run は `49868165127`（head は `dfe1a570eb51667a4119f75d8117bec2d60aa31b`）。
