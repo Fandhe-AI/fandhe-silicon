@@ -127,3 +127,31 @@ cargo test -p fandhe-silicon-core --lib compute_extension_values
 cargo test -p fandhe-silicon-core --doc -- compute_extension:: execution::compute capability::
 cargo test -p fandhe-silicon-core --lib extension_values
 ```
+
+## 鍵と行の返りの試験（5/8）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `crates/core/tests/compute_extension_key_rows.rs` | 23 鍵を能力問合せの口に通した返り。外の crate から公開のパスだけで引く。`test-support` が要る |
+
+- 期待する行の値と、行が無い場合の値はリテラルで書き、実装の関数から作らない
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ----------- |
+| 鍵ごと | 1 鍵に提供する行 6 通り（段階 S1〜S6 と根拠の 6 値を 1 つずつ組にする。理由なし）か提供しない行 2 通り（理由 `NoApi`・`NotSupported`。根拠あり）を置く → `query_ex` が行と等しく、`query` が同じ段階で、`check_query_ex` が違反なしで通る。ほかの 22 鍵は行が無い値のまま。行を置かない表では、その鍵は行が無い値 |
+| 全鍵 | 一覧の 23 鍵を回して上の入力を全部流す。長さは 23 で、文字列は互いに異なる |
+| 混ぜた表 | 3 つの場合を 1 つの表に混ぜ、割り当てを 3 回ずらす → 正順と逆順で値が変わらない。照らした組は 23 × 3 |
+| 取得の失敗 | 各鍵に `S0`（理由・根拠なし）の行を置く → そのまま返り、提供する行・提供しない行・行が無い値のどれとも異なる |
+| 静的な表 | 行の無い静的な表 → 全 23 鍵が行が無い値を返し、規則の評価の関数は呼ばれない。1 鍵だけ行のある表 → その鍵だけ行の値、ほかは行が無い値 |
+
+- 行が無い値は、段階 `Unsupported`・理由 `UnknownFeature`・根拠なし
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test compute_extension_key_rows
+```

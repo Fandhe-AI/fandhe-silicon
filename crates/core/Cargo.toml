@@ -523,3 +523,7 @@ required-features = ["test-support"]
 [[test]]
 name = "out_of_bounds_access_rules"
 required-features = ["test-support"]
+
+[[test]]
+name = "compute_extension_key_rows"
+required-features = ["test-support"]
