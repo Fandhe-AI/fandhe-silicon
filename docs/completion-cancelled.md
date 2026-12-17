@@ -57,7 +57,6 @@ git grep -n 'Cancelled' -- crates/core/src crates/contract/src
 - `destroy_after_a_loss_delivers_lost`
 - `drop_delivers_complete_and_never_cancelled`
 - `a_callback_may_call_the_queue_during_destroy`
-- `destroy_records_the_loss_after_delivering_cancelled`
 
 ### 確かめ方
 
@@ -151,6 +150,8 @@ crates/core/tests/validation_intake.rs:104:fn completion_state_is_unchanged_by_t
 ```
 
 #### 3/6（`24038b51`）
+
+出力のうち `destroy_records_the_loss_after_delivering_cancelled` は、約束しない 2 つの通知の順を照らしていたので、この確かめの後に外した。通知が 1 回ずつ届くことは 4/6 の `destroy_delivers_cancelled_and_notifies_destroyed_once_each` が照らす。
 
 ```text
 crates/core/tests/device_cancel_notify.rs:390:fn destroy_delivers_cancelled_once_before_it_returns() {
