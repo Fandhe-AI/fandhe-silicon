@@ -831,6 +831,7 @@ mod failure {
 #[cfg(feature = "fault-injection")]
 mod matrix {
     use super::*;
+    use crate::operands::{SmallMatmulF16Operands, SmallMatmulF32Operands};
 
     const NONE: OptIn = opt(false, false);
     const OPS: [OpId; 4] = [
@@ -877,6 +878,8 @@ mod matrix {
             OpId::ExternalInteropSharedMemory => OpId::HardwareRayTracing,
             OpId::HardwareRayTracing => OpId::UnifiedMemorySharing,
             OpId::UnifiedMemorySharing => OpId::ExternalInteropSharedMemory,
+            OpId::SmallMatmulF32 => OpId::SmallMatmulF16,
+            OpId::SmallMatmulF16 => OpId::SmallMatmulF32,
         }
     }
 
@@ -956,6 +959,34 @@ mod matrix {
             OpId::ExternalInteropSharedMemory => exec.external_interop_shared_memory(over),
             OpId::HardwareRayTracing => exec.hardware_ray_tracing(over),
             OpId::UnifiedMemorySharing => exec.unified_memory_sharing(over),
+            OpId::SmallMatmulF32 => {
+                let (a, b, mut c) = ([1.0f32], [1.0f32], [0.0f32]);
+                exec.small_matmul_f32(
+                    over,
+                    1,
+                    1,
+                    1,
+                    SmallMatmulF32Operands::Host {
+                        a: &a,
+                        b: &b,
+                        c: &mut c,
+                    },
+                )
+            }
+            OpId::SmallMatmulF16 => {
+                let (a, b, mut c) = ([1u16], [1u16], [0.0f32]);
+                exec.small_matmul_f16(
+                    over,
+                    1,
+                    1,
+                    1,
+                    SmallMatmulF16Operands::Host {
+                        a: &a,
+                        b: &b,
+                        c: &mut c,
+                    },
+                )
+            }
         }
     }
 

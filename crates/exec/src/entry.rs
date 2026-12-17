@@ -15,15 +15,18 @@
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
+//! 小さな行列積の 2 つの入口 `small_matmul_f32`・`small_matmul_f16` は、m・k・n と host の列の長さを検査し、
+//! 経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す（TASK-2171）。
 //! 下-1 の `memory()` を呼ぶのは 4 つの入口の device の形で経路が `Route::Cpu` のときだけで、
 //! どの入口も下-1 の投入と buffer の確保・解放を呼ばない。
 //! ただし feature `native-blocking-wait` で device が `native_kernels()` を持つときは、f32 の 2 操作の
 //! `Route::Native`・`Route::GpuEmulated` の判定が core の `run_f32_probe` を通して確保・投入・読み出し・解放を行う（TASK-1347）。
 
 use crate::denormal::HeldJudgments;
-use crate::length::{check_host_len, check_lengths};
+use crate::length::{check_host_len, check_lengths, check_matmul_lengths};
 use crate::operands::{
-    AtomicAddOperands, F16FmaOperands, SubgroupSumF32Operands, SubgroupSumU32Operands,
+    AtomicAddOperands, F16FmaOperands, SmallMatmulF16Operands, SmallMatmulF32Operands,
+    SubgroupSumF32Operands, SubgroupSumU32Operands,
 };
 use crate::opt_in::OptIn;
 use crate::report::{F32DenormalBehavior, Outcome, RouteReport};
@@ -35,7 +38,8 @@ use fandhe_silicon_core::capability::{BackendKind, FeatureId};
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::{
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
+    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_SUBGROUP,
 };
 
 /// atomic の加算の試しの実行の出力の要素数。
@@ -75,6 +79,7 @@ fn feature_of(op: OpId) -> Result<FeatureId, UnavailableReason> {
         OpId::F16Fma => Ok(FEATURE_SHADER_F16),
         OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => Ok(FEATURE_SUBGROUP),
         OpId::AtomicAdd => Ok(FEATURE_SHADER_FLOAT32_ATOMIC),
+        OpId::SmallMatmulF32 | OpId::SmallMatmulF16 => Ok(FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX),
         OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
             Err(UnavailableReason::OutsideVocabulary)
         }
@@ -182,7 +187,7 @@ impl<'d> Exec<'d> {
     /// 指定した操作では能力の段階を見ず、報告の `native_reason` が
     /// `UnavailableReason::ForcedUnsupported` になる。`query_ex` は今までどおり 1 回呼び、
     /// 報告の `observed_level` はその値のまま。`GpuEmulated`・`Cpu` は効く印が許すときだけ候補に入る。
-    /// 計算の経路を持たない 2 つの操作と、3 つの入口の識別子を渡しても報告は変わらない（理由は `ForcedUnsupported` にならない）。
+    /// 計算の経路を持たない 2 つの操作と、3 つの入口の識別子、小さな行列積の 2 つの識別子を渡しても報告は変わらない（理由は `ForcedUnsupported` にならない）。
     /// 指定していない操作・3 つの入口・既定の印は変わらない。何度呼んでも指定は足し合わさる。
     #[cfg(feature = "fault-injection")]
     #[must_use]
@@ -198,7 +203,7 @@ impl<'d> Exec<'d> {
     /// 差し込みのある組では、経路の選び方が求める判定がその値になり、その値で経路が決まった報告の
     /// `f32_denormal` の `basis` が `F32DenormalBasis::Injected` になる。差し込みの無い組は
     /// 今までどおり入口の判定を使う。同じ組で呼び直すと後の値が効く。
-    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）と計算の経路を持たない 2 つの操作、3 つの入口の識別子では報告が変わらない。
+    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）と計算の経路を持たない 2 つの操作、3 つの入口の識別子、小さな行列積の 2 つの識別子では報告が変わらない。
     /// `force_unsupported` で指定した操作では `Native` に差し込んでも `Native` は選ばれない。
     /// 3 つの入口・既定の印・`query_ex` を呼ぶ回数（1 回）は変わらない。
     #[cfg(feature = "fault-injection")]
@@ -225,6 +230,7 @@ impl<'d> Exec<'d> {
     /// 経路の選び方が判定を求めたとき、(操作, 経路) の保持があればそれを使い、無ければ試しの実行を
     /// 1 回流して判定を保持する。(`OpId::SubgroupSumF32`, `Route::Cpu`)・(`OpId::AtomicAdd`, `Route::Cpu`) 以外の組で、runner も `native_kernels()` も無く試しの実行が `Err` を返すときは `name` の `Unsupported` を返す。
     /// `run_f32_probe` の `Err` はそのまま返す。いずれも保持しない。その `Err` は選び方を中断してそのまま返る。
+    /// `OpId::SmallMatmulF32` は判定を求められた時点で `name` の `Unsupported` を返す（保持しない）。
     fn route_report(
         &self,
         op: OpId,
@@ -236,6 +242,10 @@ impl<'d> Exec<'d> {
             Err(reason) => return Ok(no_route_report(op, reason)),
         };
         let judge = |route: Route| -> Result<DenormalJudgment, ContractError> {
+            // 小さな行列積の f32 は試しの実行が無いので、判定を求められた時点で `Unsupported` を返す（保持しない）。
+            if op == OpId::SmallMatmulF32 {
+                return Err(self.unsupported(name));
+            }
             self.held
                 .judge(op, route, |input| self.probe(op, route, input, name))
         };
@@ -277,11 +287,17 @@ impl<'d> Exec<'d> {
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Cpu` は判定を CPU で計算し、`f32_denormal` が
     /// `behavior: Preserve`・`basis: Observed` の報告を返す。
     /// `query_ex` を 1 回だけ呼ぶ。上の `run_f32_probe` による試しの実行を除き、下-1 の投入・確保・読み出しを呼ばない。
+    /// `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16` は `query_ex` を呼ばず `Err(ContractError::InvalidArgument(..))` を返す。
     pub fn query_route(
         &self,
         op: OpId,
         opt_in: Option<OptIn>,
     ) -> Result<RouteReport, ContractError> {
+        if op.is_small_matmul() {
+            return Err(ContractError::InvalidArgument(
+                "small matrix multiply needs matrix dimensions".to_string(),
+            ));
+        }
         self.route_report(op, opt_in, "query_route")
     }
 
@@ -552,6 +568,72 @@ impl<'d> Exec<'d> {
                 Ok(Outcome::Ran { report })
             }
             (Some(_), _) => Err(self.unsupported("atomic_add")),
+        }
+    }
+
+    /// f32 の小さな行列積（`c = a × b`。a は m 行 k 列、b は k 行 n 列、c は m 行 n 列）。最初に m・k・n を検査し、
+    /// どれかが 0、行列の要素数かバイト数が `u64` であふれる、どれかの行列のバイト数が device の `max_buffer_bytes` を超える、
+    /// のどれかなら `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
+    /// host の形で `a`・`b`・`c` の長さが m×k・k×n・m×n と違うときも同じ。device の形は buffer の長さを照らさない。
+    /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず `c` に書かない。
+    /// 経路が決まった呼び出しは `Err(ContractError::Unsupported { op: "small_matmul_f32", .. })` を返し、`c` に書かない。
+    /// `memory()`・`queue()` を呼ばない。
+    pub fn small_matmul_f32(
+        &self,
+        opt_in: Option<OptIn>,
+        m: u64,
+        k: u64,
+        n: u64,
+        operands: SmallMatmulF32Operands<'_>,
+    ) -> Result<Outcome, ContractError> {
+        let op = OpId::SmallMatmulF32;
+        let counts = check_matmul_lengths(op, m, k, n, self.device.limits().max_buffer_bytes)?;
+        match &operands {
+            SmallMatmulF32Operands::Host { a, b, c } => {
+                for (len, expected) in [a.len(), b.len(), c.len()].into_iter().zip(counts) {
+                    check_host_len(len, expected)?;
+                }
+            }
+            #[cfg(feature = "native-blocking-wait")]
+            SmallMatmulF32Operands::Device { .. } => {}
+        }
+        let report = self.route_report(op, opt_in, "small_matmul_f32")?;
+        match report.route {
+            None => Ok(Outcome::Unavailable { report }),
+            Some(_) => Err(self.unsupported("small_matmul_f32")),
+        }
+    }
+
+    /// f16 の小さな行列積（`c = a × b`。a は m 行 k 列、b は k 行 n 列、c は m 行 n 列）。最初に m・k・n を検査し、
+    /// どれかが 0、行列の要素数かバイト数が `u64` であふれる、どれかの行列のバイト数が device の `max_buffer_bytes` を超える、
+    /// のどれかなら `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
+    /// host の形で `a`・`b`・`c` の長さが m×k・k×n・m×n と違うときも同じ。device の形は buffer の長さを照らさない。
+    /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず `c` に書かない。
+    /// 経路が決まった呼び出しは `Err(ContractError::Unsupported { op: "small_matmul_f16", .. })` を返し、`c` に書かない。
+    /// `memory()`・`queue()` を呼ばない。
+    pub fn small_matmul_f16(
+        &self,
+        opt_in: Option<OptIn>,
+        m: u64,
+        k: u64,
+        n: u64,
+        operands: SmallMatmulF16Operands<'_>,
+    ) -> Result<Outcome, ContractError> {
+        let op = OpId::SmallMatmulF16;
+        let counts = check_matmul_lengths(op, m, k, n, self.device.limits().max_buffer_bytes)?;
+        match &operands {
+            SmallMatmulF16Operands::Host { a, b, c } => {
+                for (len, expected) in [a.len(), b.len(), c.len()].into_iter().zip(counts) {
+                    check_host_len(len, expected)?;
+                }
+            }
+            #[cfg(feature = "native-blocking-wait")]
+            SmallMatmulF16Operands::Device { .. } => {}
+        }
+        let report = self.route_report(op, opt_in, "small_matmul_f16")?;
+        match report.route {
+            None => Ok(Outcome::Unavailable { report }),
+            Some(_) => Err(self.unsupported("small_matmul_f16")),
         }
     }
 
@@ -1161,6 +1243,8 @@ mod tests {
         ExternalInteropSharedMemory,
         HardwareRayTracing,
         UnifiedMemorySharing,
+        SmallMatmulF32,
+        SmallMatmulF16,
     );
 
     #[test]
@@ -1168,7 +1252,7 @@ mod tests {
         let dev = stub();
         let exec = Exec::deny_by_default(&dev);
         for &op in ALL_OPS {
-            let r = exec.query_route(op, None).unwrap();
+            let r = exec.route_report(op, None, "query_route").unwrap();
             let has_reason = r.native_reason == Some(UnavailableReason::SemanticsNotPreservable)
                 && r.fallback_reason == Some(UnavailableReason::SemanticsNotPreservable);
             assert_eq!(has_reason, SEMANTICS_NOT_PRESERVABLE.contains(&op));

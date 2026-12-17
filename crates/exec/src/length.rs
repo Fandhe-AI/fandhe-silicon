@@ -6,6 +6,7 @@
 //! host の形の列の長さと要素数の照合の関数も持つ（TASK-930）。
 //! subgroup の総和の出力の数の関数も持つ（TASK-931）。
 //! `atomic_add` の列の長さの照合にも使う（TASK-932）。
+//! 小さな行列積の m・k・n の検査の関数も持つ（TASK-2171）。
 
 use crate::route::OpId;
 use fandhe_silicon_core::error::ContractError;
@@ -74,6 +75,52 @@ pub(crate) fn check_lengths(
     validate_allocation_size(output, max_buffer_bytes)
 }
 
+/// 小さな行列積の a・b・c の要素数 `[m×k, k×n, m×n]` を求め、不正なら `Err(ContractError::InvalidArgument(..))` を返す。
+///
+/// `op` は `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16` に限り、ほかは `Err`。
+/// 上から照らし、最初の 1 件を返す。
+/// 拒否は m・k・n のどれかが 0、要素数の積が `u64` であふれる、a・b・c のバイト数（a・b は f32 が 4、f16 が 2、c は 4）が
+/// `u64` であふれる、どれかのバイト数が `max_buffer_bytes` を超える（ちょうどは通る）の 4 種。
+/// 小さな行列積の 2 つの入口が、能力の問合せより前に呼ぶ。
+pub(crate) fn check_matmul_lengths(
+    op: OpId,
+    m: u64,
+    k: u64,
+    n: u64,
+    max_buffer_bytes: u64,
+) -> Result<[u64; 3], ContractError> {
+    if !op.is_small_matmul() {
+        return Err(invalid("operation is not a small matrix multiply"));
+    }
+    if m == 0 || k == 0 || n == 0 {
+        return Err(invalid("matrix dimensions must be greater than zero"));
+    }
+    let count = |x: u64, y: u64| {
+        x.checked_mul(y)
+            .ok_or_else(|| invalid("matrix element count overflows u64"))
+    };
+    let counts = [count(m, k)?, count(k, n)?, count(m, n)?];
+    let (a, b, c) = required_matmul_bytes(op, counts)?;
+    for bytes in [a, b, c] {
+        validate_allocation_size(bytes, max_buffer_bytes)?;
+    }
+    Ok(counts)
+}
+
+/// 小さな行列積の a・b・c の必要バイト数を求める。`u64` であふれるときは `Err`。
+fn required_matmul_bytes(op: OpId, counts: [u64; 3]) -> Result<(u64, u64, u64), ContractError> {
+    let input_elem = if op == OpId::SmallMatmulF16 {
+        F16_BYTES
+    } else {
+        WORD_BYTES
+    };
+    Ok((
+        byte_len(counts[0], input_elem)?,
+        byte_len(counts[1], input_elem)?,
+        byte_len(counts[2], WORD_BYTES)?,
+    ))
+}
+
 /// subgroup の総和の出力の数（`n` を 256 で割って切り上げた数）を返す。
 /// `required_bytes` と、subgroup の 2 つの入口の host の形の `out` の長さの照合と、
 /// 同じ 2 つの入口の device の形の出力の列（`device_cpu`。feature `native-blocking-wait`）が使う。
@@ -100,6 +147,9 @@ fn required_bytes(op: OpId, n: u64, m: Option<u64>) -> Result<(u64, u64), Contra
         | OpId::HardwareRayTracing
         | OpId::UnifiedMemorySharing => {
             return Err(invalid("operation has no compute route"));
+        }
+        OpId::SmallMatmulF32 | OpId::SmallMatmulF16 => {
+            return Err(invalid("operation takes matrix dimensions"));
         }
     })
 }
@@ -229,6 +279,61 @@ mod tests {
         for op in [OpId::F16Fma, OpId::SubgroupSumU32, OpId::SubgroupSumF32] {
             assert!(rejected(check_lengths(op, 8, Some(1), u64::MAX)));
         }
+    }
+
+    fn matmul_rejected(op: OpId, dims: (u64, u64, u64), limit: u64) -> bool {
+        rejected(check_matmul_lengths(op, dims.0, dims.1, dims.2, limit).map(|_| ()))
+    }
+
+    #[test]
+    fn matmul_checks_reject_each_case() {
+        let (f32_op, f16_op) = (OpId::SmallMatmulF32, OpId::SmallMatmulF16);
+        for dims in [(0, 4, 4), (4, 0, 4), (4, 4, 0)] {
+            for op in [f32_op, f16_op] {
+                assert!(matmul_rejected(op, dims, u64::MAX));
+            }
+        }
+        let two32 = 1u64 << 32;
+        for dims in [(two32, two32, 1), (1, two32, two32), (two32, 1, two32)] {
+            assert!(matmul_rejected(f32_op, dims, u64::MAX));
+        }
+        for dims in [(1, 1 << 62, 1), (1 << 62, 1, 1)] {
+            assert!(matmul_rejected(f32_op, dims, u64::MAX));
+        }
+        for dims in [(1, 1 << 63, 1), (1 << 62, 1, 1)] {
+            assert!(matmul_rejected(f16_op, dims, u64::MAX));
+        }
+        assert!(matmul_rejected(f32_op, (4, 4, 5), 64));
+    }
+
+    #[test]
+    fn matmul_limit_applies_to_each_column() {
+        for dims in [(4, 5, 3), (3, 5, 4), (5, 3, 4)] {
+            assert!(matmul_rejected(OpId::SmallMatmulF32, dims, 64));
+        }
+        for dims in [(5, 7, 3), (3, 7, 5), (5, 3, 4)] {
+            assert!(matmul_rejected(OpId::SmallMatmulF16, dims, 64));
+        }
+    }
+
+    #[test]
+    fn matmul_exact_limit_returns_element_counts() {
+        assert_eq!(
+            check_matmul_lengths(OpId::SmallMatmulF32, 4, 4, 4, 64).unwrap(),
+            [16, 16, 16]
+        );
+        assert_eq!(
+            check_matmul_lengths(OpId::SmallMatmulF16, 4, 8, 4, 64).unwrap(),
+            [32, 32, 16]
+        );
+    }
+
+    #[test]
+    fn check_lengths_rejects_matmul_ops() {
+        for op in [OpId::SmallMatmulF32, OpId::SmallMatmulF16] {
+            assert!(rejected(check_lengths(op, 8, None, u64::MAX)));
+        }
+        assert!(matmul_rejected(OpId::F16Fma, (1, 1, 1), u64::MAX));
     }
 
     #[test]

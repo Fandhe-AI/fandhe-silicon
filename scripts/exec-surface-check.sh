@@ -95,7 +95,7 @@ CARGO_TIMEOUT = 580
 OP_OWNER = "Exec"
 OP_FNS = ("f16_fma", "subgroup_sum_u32", "subgroup_sum_f32", "atomic_add",
           "external_interop_shared_memory", "hardware_ray_tracing", "unified_memory_sharing",
-          "integer_dot_product", "atomic_outside_add")
+          "integer_dot_product", "atomic_outside_add", "small_matmul_f32", "small_matmul_f16")
 # 報告の型の名前。
 REPORT_TYPE = "RouteReport"
 # 操作でない公開の関数: (持ち主の型, 名前)。
