@@ -1,0 +1,47 @@
+# 下-2 の小さな行列積の列の型・入口・長さの拒否の所在（TASK-2171）
+
+下-2（`crates/exec`）の `Exec::small_matmul_f32`・`Exec::small_matmul_f16` と、列の型・長さの検査の所在と動きをまとめる。
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2171。
+
+## 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 列の型 | `crates/exec/src/operands.rs` の `SmallMatmulF32Operands`・`SmallMatmulF16Operands`（`lib.rs` から再公開） |
+| 入口 | `crates/exec/src/entry.rs` の `Exec::small_matmul_f32`・`Exec::small_matmul_f16` |
+| 操作の識別子 | `crates/exec/src/route.rs` の `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16`（末尾の 2 値） |
+| 理由の値 | 同じファイルの `UnavailableReason::NativeShapesUnknown` |
+| 長さの検査 | `crates/exec/src/length.rs` の `check_matmul_lengths`（非公開。3 つの要素数を返す） |
+| 経路の選び方 | `crates/exec/src/select.rs` の `select_route`（行列積の腕） |
+| 試験 | `length.rs` の `matmul_*`・`check_lengths_rejects_matmul_ops`、`select.rs` の `matmul_never_selects_native` |
+| 公開面の検査 | `scripts/exec-surface-check.sh` の `OP_FNS`（11 件） |
+
+## 列の型
+
+a は m 行 k 列、b は k 行 n 列、c は m 行 n 列で、どれも行優先で隙間なく並べる。
+f32 の型は a・b・c とも `f32`。f16 の型は a・b が binary16 のビット列（`u16`）、c が `f32`。
+`Device` の形は feature `native-blocking-wait` の下だけに在る。
+
+## 検査の順
+
+入口は次の順に照らし、最初の 1 件を `Err(ContractError::InvalidArgument(..))` で返す。どれも能力を問い合わせず、c に書かない。
+
+1. m・k・n のどれかが 0
+2. m×k・k×n・m×n のどれかが `u64` であふれる
+3. a・b・c のバイト数（a・b は f32 が 4、f16 が 2、c は 4）のどれかが `u64` であふれる
+4. どれかのバイト数が device の `max_buffer_bytes` を超える（ちょうどは通る）
+5. host の形で、a・b・c の長さが m×k・k×n・m×n と違う（`Device` の形は buffer の長さを照らさない）
+
+## 返り値
+
+検査を通った呼び出しは `query_ex` を 1 回呼ぶ。`memory()`・`queue()` は呼ばない。
+
+| 場合 | 返り値 |
+| ---- | ------ |
+| 印がどちらも無い | `Ok(Outcome::Unavailable { report })`。`route` は `None`、`fallback_reason` は `OptInNotGiven` |
+| 経路が決まった（f32） | `Err(Unsupported { op: "small_matmul_f32", .. })`。c に書かない |
+| 経路が決まった（f16） | `Err(Unsupported { op: "small_matmul_f16", .. })`。c に書かない |
+
+段階が `S2`〜`S6` でも `Native` は候補に入らず、`native_reason` は `NativeShapesUnknown`。
+能力の鍵は `FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`。
+`Exec::query_route` に行列積の 2 値を渡すと、`query_ex` を呼ばず `Err(InvalidArgument)` を返す。

@@ -38,6 +38,17 @@ pub enum OpId {
     HardwareRayTracing,
     /// 統合メモリの共有。計算の経路を持たない。
     UnifiedMemorySharing,
+    /// f32 の小さな行列積（`c = a × b`）。
+    SmallMatmulF32,
+    /// f16 の小さな行列積（`c = a × b`。a・b は f16、c は f32）。
+    SmallMatmulF16,
+}
+
+impl OpId {
+    /// 小さな行列積の 2 値か。
+    pub(crate) const fn is_small_matmul(self) -> bool {
+        matches!(self, OpId::SmallMatmulF32 | OpId::SmallMatmulF16)
+    }
 }
 
 /// 3 つの入口 `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` の識別子を、この順に持つ。
@@ -63,6 +74,8 @@ pub enum UnavailableReason {
     F32DenormalBehaviorUnknown,
     /// 下-2 が計算の経路を持たない操作である。
     OutsideVocabulary,
+    /// 小さな行列積で、使える形の組が分からないため `Native` を候補に入れなかった。
+    NativeShapesUnknown,
     /// `Exec::force_unsupported` で指定した操作で、`Native` を候補に入れなかった。
     #[cfg(feature = "fault-injection")]
     ForcedUnsupported,
@@ -94,6 +107,8 @@ mod tests {
             OpId::ExternalInteropSharedMemory,
             OpId::HardwareRayTracing,
             OpId::UnifiedMemorySharing,
+            OpId::SmallMatmulF32,
+            OpId::SmallMatmulF16,
         ];
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate() {

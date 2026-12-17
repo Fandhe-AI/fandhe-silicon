@@ -29,6 +29,7 @@
 //! テクスチャの次元・大きさ・用途・記述子の型と、テクスチャを指す handle とその問い合わせ（`texture` モジュール）も feature の条件なしで公開される。テクスチャの作成の記述子を照らす純粋関数、操作の時点の用途と view の形式を照らす純粋関数、storage texture の束縛のアクセスの値の型、その束縛の用途とシェーダーの宣言との照合の純粋関数も同じモジュールにある。テクスチャを作る操作の集まりの trait（`TextureOps`）も同じモジュールにある。テクスチャをコピーの転送元・転送先として指す指定の値の型も同じモジュールにある。テクスチャの view の型と、view の元のテクスチャを返す問い合わせも同じモジュールにある。テクスチャと view を破棄する操作も `TextureOps` にある。サンプラーを作る操作も `TextureOps` にある。テクスチャの view の記述子・次元・aspect の型も同じモジュールにある。view の記述子の解決と検査の純粋関数も同じモジュールにある。
 //! サンプラーの記述子の欄の値の型（`sampler` モジュール）も feature の条件なしで公開される。サンプラーの記述子と、サンプラーを指す handle も同じモジュールにある。サンプラーの比較関数の値の型も同じモジュールにある。サンプラーの記述子の検査と、検査を通った値の型も同じモジュールにある。
 //! テクスチャまわりの拡張の能力の鍵の定数と一覧（`texture_extension_key` モジュール）も feature の条件なしで公開される。
+//! 能力の拡張の鍵の定数と一覧（`capability_extension_key` モジュール）も feature の条件なしで公開される。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
 //! 複素数の値の型と、ホストのバイト列との変換（`complex` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
@@ -149,6 +150,7 @@ pub mod scoped_device;
 
 pub mod queue_assignment;
 
+pub mod capability_extension_key;
 pub mod pipeline_input_kind;
 pub mod texture_extension_key;
 
