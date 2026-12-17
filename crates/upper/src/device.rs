@@ -6,8 +6,10 @@
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::GpuTiming;
+use fandhe_silicon_exec::{Exec, OptIn};
 
 use crate::encoder::{CommandBuffer, CommandEncoder, Recording, SubmitId};
+use crate::exec_ops::UpperExec;
 
 /// 契約の `Device` を借用で包む上の層の入口。持つのは `&dyn Device` だけ。
 ///
@@ -38,6 +40,16 @@ impl<'d> UpperDevice<'d> {
         Queue {
             device: self.device,
         }
+    }
+
+    /// 既定がどちらの代わりの実行も許さない窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
+    pub fn exec(&self) -> UpperExec<'d> {
+        UpperExec::from_exec(Exec::deny_by_default(self.device))
+    }
+
+    /// 渡した `default_opt_in` を既定にした窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
+    pub fn exec_with_default(&self, default_opt_in: OptIn) -> UpperExec<'d> {
+        UpperExec::from_exec(Exec::new(self.device, default_opt_in))
     }
 }
 
