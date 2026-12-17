@@ -622,7 +622,7 @@ impl<'d> Exec<'d> {
 mod tests {
     use super::*;
     use crate::report::F32DenormalBasis;
-    use crate::route::UnavailableReason;
+    use crate::route::{SEMANTICS_NOT_PRESERVABLE, UnavailableReason};
     use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel};
     use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::error::UnsupportedReason;
@@ -1132,6 +1132,48 @@ mod tests {
                 out: &mut oa
             }
         )));
+    }
+
+    /// 全 `OpId` を 1 か所に並べ、同じ並びから配列と `_` の無い `match` を作る（値が増えるとコンパイルで落ちる）。
+    macro_rules! all_ops {
+        ($($op:ident),* $(,)?) => {
+            const ALL_OPS: &[OpId] = &[$(OpId::$op),*];
+
+            fn lists_semantics_reason(op: OpId) -> bool {
+                match op {
+                    $(OpId::$op => matches!(
+                        op,
+                        OpId::ExternalInteropSharedMemory
+                            | OpId::HardwareRayTracing
+                            | OpId::UnifiedMemorySharing
+                    ),)*
+                }
+            }
+        };
+    }
+    all_ops!(
+        F16Fma,
+        SubgroupSumU32,
+        SubgroupSumF32,
+        AtomicAdd,
+        IntegerDotProduct,
+        AtomicOutsideAdd,
+        ExternalInteropSharedMemory,
+        HardwareRayTracing,
+        UnifiedMemorySharing,
+    );
+
+    #[test]
+    fn constant_lists_exactly_the_semantics_reason_ops() {
+        let dev = stub();
+        let exec = Exec::deny_by_default(&dev);
+        for &op in ALL_OPS {
+            let r = exec.query_route(op, None).unwrap();
+            let has_reason = r.native_reason == Some(UnavailableReason::SemanticsNotPreservable)
+                && r.fallback_reason == Some(UnavailableReason::SemanticsNotPreservable);
+            assert_eq!(has_reason, SEMANTICS_NOT_PRESERVABLE.contains(&op));
+            assert_eq!(has_reason, lists_semantics_reason(op));
+        }
     }
 }
 

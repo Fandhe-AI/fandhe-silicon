@@ -20,6 +20,7 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::execution::{BindingLayout, CommandQueue, PipelineHandle, PipelineInput};
 use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat, RenderEncoder};
 use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
+use fandhe_silicon_core::scoped_device::__backend_unscoped;
 use fandhe_silicon_core::stub_device::StubDevice;
 
 const ROWS: [(FeatureId, CapabilityQuery); 2] = [
@@ -178,6 +179,7 @@ fn metal_pipeline_handles_are_not_found_in_a_user_table_over_the_public_api() {
     assert_eq!(user.lookup_pipeline(&own), Some("own"));
 
     assert!(as_custom::<UserDevice>(&*metal).is_none());
+    assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
 
     let boxed: Box<dyn Device> = Box::new(user);
     let back = as_custom::<UserDevice>(&*boxed).expect("user type");
@@ -205,6 +207,7 @@ fn metal_render_encoders_are_not_found_in_a_user_table_over_the_public_api() {
     assert_eq!(user.lookup_pass(&own), Some("own"));
 
     assert!(as_custom::<UserDevice>(&*metal).is_none());
+    assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
 
     let boxed: Box<dyn Device> = Box::new(user);
     let back = as_custom::<UserDevice>(&*boxed).expect("user type");
