@@ -139,3 +139,23 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```sh
 cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
 ```
+
+## 公開のパスの試験: atomic と subgroup
+
+所在は同じ `crates/core/tests/wgsl_builtin_functions.rs`。能力を要る語なので、結果に加えて引いた鍵の並びと拒否の `reason` の全文を照らす。期待はリテラルで書く。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 32 ビットの atomic | 全空間 → `Storage(ReadWrite)` と `Workgroup` だけ通り、問合せは 0 回 |
+| 書き込みの鍵 | 全段 × 鍵の有無 → 頂点と fragment だけが各自の鍵を引く。語の機能、頂点、fragment の順で、最初の不足で止まる |
+| `textureStore` | アクセス → `WriteOnly` と `ReadWrite` だけ通り、ほかは `access mode` |
+| `Workgroup` の atomic | 全段 → compute 系だけ通り、ほかは `stage`。空の集合は通る |
+| 64 ビット・`f32`・ほかの数値型 | 空間・戻り値の使用・機能の有無 → どちらか 1 つで通る組、必須の組、`operand` |
+| テクスチャの atomic | 形式 × アクセス → 形式が先。形式ごとの機能だけを引く |
+| `atomic<T>` の型 | 数値型 × 空間 × 機能の有無 → 段を受けず、書き込みの鍵を引かない |
+| subgroup・quad | 全段 × 鍵を 1 つずつ欠く → 欠けた鍵の名前で拒み、引いた鍵はその鍵まで |
+| 集合の行が無い・頂点・fragment | 行が無い鍵は `Unsupported(UnknownFeature)`、頂点を含むと頂点の鍵を足し、fragment は `stage` |
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
+```
