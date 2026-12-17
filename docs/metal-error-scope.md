@@ -55,3 +55,123 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,n
 ```
 
 Linux では 1 件が通り、`ignored` は 0 件。macOS では 1 件が通り、4 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1451。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+2/4 のマージ（#22425）。
+
+```text
+e3ee5f591b4b4dbeafd8e9876b05204d86cb8497
+```
+
+### 試験の名前と件数
+
+```sh
+git grep -n -E "fn (only_the_allocation_scope_captures_a_failed_allocation|rejected_calls_are_captured_by_the_validation_scope|a_failed_allocation_is_captured_by_the_out_of_memory_scope|a_failed_submission_is_captured_by_the_internal_scope|errors_outside_a_scope_are_only_returned)\(" e3ee5f59 -- crates/contract/tests/backend_metal_error_scope.rs
+```
+
+```text
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:201:fn only_the_allocation_scope_captures_a_failed_allocation() {
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:298:    fn rejected_calls_are_captured_by_the_validation_scope() {
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:369:    fn a_failed_allocation_is_captured_by_the_out_of_memory_scope() {
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:419:    fn a_failed_submission_is_captured_by_the_internal_scope() {
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:463:    fn errors_outside_a_scope_are_only_returned() {
+```
+
+```sh
+git grep -c -E '^ *#\[test\]' e3ee5f59 -- crates/contract/tests/backend_metal_error_scope.rs
+git grep -c -E '^ *#\[ignore' e3ee5f59 -- crates/contract/tests/backend_metal_error_scope.rs
+```
+
+```text
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:5
+e3ee5f59:crates/contract/tests/backend_metal_error_scope.rs:4
+```
+
+試験は 5 本で、4 本が `ignored`。
+
+### 流したコマンドと結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait,test-support --test backend_metal_error_scope
+```
+
+```text
+running 1 test
+test only_the_allocation_scope_captures_a_failed_allocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait,test-support --test backend_metal_error_scope -- --list
+```
+
+```text
+only_the_allocation_scope_captures_a_failed_allocation: test
+
+1 test, 0 benchmarks
+```
+
+### 変更ファイル・依存・unsafe の差
+
+2/4 の squash（`e3ee5f59`）そのものの差。
+
+```sh
+git diff --name-only e3ee5f59^ e3ee5f59
+```
+
+```text
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_error_scope.rs
+docs/metal-error-scope.md
+docs/repo-structure/docs-metal-cuda.md
+```
+
+```sh
+git diff --stat e3ee5f59^ e3ee5f59 -- Cargo.lock deps-approved.toml deny.toml
+```
+
+出力は空。
+
+```sh
+git diff -U0 e3ee5f59^ e3ee5f59 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+```
+
+```text
+0
+```
+
+### CI の run
+
+2/4 の PR（#22425）の `pull_request` の run `50123247983`（head `db733df441ca0a709c05140724fca2db83406e27`）。
+
+```sh
+gh run view 50123247983 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"db733df441ca0a709c05140724fca2db83406e27"}
+```
+
+ジョブ `make verify (fmt + clippy + test)` のログでは、この試験のバイナリが次の行で数えられた。
+
+```text
+running 1 test
+test only_the_allocation_scope_captures_a_failed_allocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+この head から 2/4 のマージまでの、試験のファイルと `crates/contract/Cargo.toml` の差は空。
+
+```sh
+git diff --stat db733df4 e3ee5f59 -- crates/contract/tests/backend_metal_error_scope.rs crates/contract/Cargo.toml
+```
