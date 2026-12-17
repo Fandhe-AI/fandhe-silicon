@@ -28,6 +28,10 @@ pub enum OpId {
     SubgroupSumF32,
     /// アトミックな加算。
     AtomicAdd,
+    /// 整数の内積。計算の経路を持たない。
+    IntegerDotProduct,
+    /// 加算のほかの atomic。計算の経路を持たない。
+    AtomicOutsideAdd,
 }
 
 /// 経路が使えない理由。FB-23。
@@ -44,6 +48,8 @@ pub enum UnavailableReason {
     SemanticsNotPreservable,
     /// f32 の非正規化数の扱いが分からない。
     F32DenormalBehaviorUnknown,
+    /// 下-2 が計算の経路を持たない操作である。
+    OutsideVocabulary,
     /// `Exec::force_unsupported` で指定した操作で、`Native` を候補に入れなかった。
     #[cfg(feature = "fault-injection")]
     ForcedUnsupported,
@@ -70,6 +76,8 @@ mod tests {
             OpId::SubgroupSumU32,
             OpId::SubgroupSumF32,
             OpId::AtomicAdd,
+            OpId::IntegerDotProduct,
+            OpId::AtomicOutsideAdd,
         ];
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate() {
@@ -99,6 +107,7 @@ mod forced_tests {
             UnavailableReason::OptInNotGiven,
             UnavailableReason::SemanticsNotPreservable,
             UnavailableReason::F32DenormalBehaviorUnknown,
+            UnavailableReason::OutsideVocabulary,
         ];
         for other in others {
             assert_ne!(UnavailableReason::ForcedUnsupported, other);

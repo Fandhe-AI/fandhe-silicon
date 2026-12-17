@@ -1,5 +1,8 @@
 //! 下-2 の値 [`Exec`] と、その 7 つの入口。
 //!
+//! 7 つの入口とは別に、計算の経路を持たない 2 つの入口 `integer_dot_product`・`atomic_outside_add` がある。
+//! どちらも能力・`opt_in`・device の状態によらず `Ok(Outcome::Unavailable { .. })` を返す（TASK-927）。
+//!
 //! 上の層や利用側が device を借りて [`Exec`] を作り、入口を呼ぶ。4 つの入口は
 //! 能力を問い合わせて経路の届き方を決め（`select` の関数）、経路なしなら報告つきの
 //! `Ok(Outcome::Unavailable { .. })` を返す。経路が `Route::Cpu` なら host で計算して出力の列に書き、
@@ -23,7 +26,7 @@ use crate::operands::{
 };
 use crate::opt_in::OptIn;
 use crate::report::{F32DenormalBehavior, Outcome, RouteReport};
-use crate::route::{OpId, Route};
+use crate::route::{OpId, Route, UnavailableReason};
 use crate::select::{
     DenormalJudgment, build_report, effective_opt_in, select_route, selection_input,
 };
@@ -65,12 +68,25 @@ fn native_probe_request(
     })
 }
 
-/// 操作に対応する機能の問合せの鍵。
-fn feature_of(op: OpId) -> FeatureId {
+/// 操作に対応する機能の問合せの鍵。計算の経路を持たない操作は `None`。
+fn feature_of(op: OpId) -> Option<FeatureId> {
     match op {
-        OpId::F16Fma => FEATURE_SHADER_F16,
-        OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => FEATURE_SUBGROUP,
-        OpId::AtomicAdd => FEATURE_SHADER_FLOAT32_ATOMIC,
+        OpId::F16Fma => Some(FEATURE_SHADER_F16),
+        OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => Some(FEATURE_SUBGROUP),
+        OpId::AtomicAdd => Some(FEATURE_SHADER_FLOAT32_ATOMIC),
+        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => None,
+    }
+}
+
+/// 計算の経路を持たない操作の報告。能力・印・device の状態によらず同じ値になる。
+fn no_route_report(op: OpId) -> RouteReport {
+    RouteReport {
+        op,
+        route: None,
+        native_reason: Some(UnavailableReason::OutsideVocabulary),
+        fallback_reason: Some(UnavailableReason::OutsideVocabulary),
+        observed_level: None,
+        f32_denormal: None,
     }
 }
 
@@ -94,6 +110,24 @@ fn with_documented(mut report: RouteReport, backend: BackendKind) -> RouteReport
 ///
 /// 既定の印は作るときに決まり、作った後に変える関数は無い。入口の `opt_in` に
 /// `Some` を渡すと、その呼び出しだけ既定を丸ごと置き換える。
+///
+/// 入口は列の型として [`F16FmaOperands`] などだけを受け、シェーダーや成果物は渡せない。
+///
+/// ```
+/// use fandhe_silicon_exec::{Exec, F16FmaOperands};
+///
+/// fn f(exec: &Exec<'_>, operands: F16FmaOperands<'_>) {
+///     let _ = exec.f16_fma(None, 1, operands);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use fandhe_silicon_exec::Exec;
+///
+/// fn f(exec: &Exec<'_>, operands: fandhe_silicon_core::execution::PipelineInput<'_>) {
+///     let _ = exec.f16_fma(None, 1, operands);
+/// }
+/// ```
 pub struct Exec<'d> {
     device: &'d dyn Device,
     default_opt_in: OptIn,
@@ -141,6 +175,7 @@ impl<'d> Exec<'d> {
     /// 指定した操作では能力の段階を見ず、報告の `native_reason` が
     /// `UnavailableReason::ForcedUnsupported` になる。`query_ex` は今までどおり 1 回呼び、
     /// 報告の `observed_level` はその値のまま。`GpuEmulated`・`Cpu` は効く印が許すときだけ候補に入る。
+    /// 計算の経路を持たない 2 つの操作を渡しても報告は変わらない。
     /// 指定していない操作・3 つの入口・既定の印は変わらない。何度呼んでも指定は足し合わさる。
     #[cfg(feature = "fault-injection")]
     #[must_use]
@@ -156,7 +191,7 @@ impl<'d> Exec<'d> {
     /// 差し込みのある組では、経路の選び方が求める判定がその値になり、その値で経路が決まった報告の
     /// `f32_denormal` の `basis` が `F32DenormalBasis::Injected` になる。差し込みの無い組は
     /// 今までどおり入口の判定を使う。同じ組で呼び直すと後の値が効く。
-    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）では報告が変わらない。
+    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）と計算の経路を持たない 2 つの操作では報告が変わらない。
     /// `force_unsupported` で指定した操作では `Native` に差し込んでも `Native` は選ばれない。
     /// 3 つの入口・既定の印・`query_ex` を呼ぶ回数（1 回）は変わらない。
     #[cfg(feature = "fault-injection")]
@@ -189,12 +224,15 @@ impl<'d> Exec<'d> {
         opt_in: Option<OptIn>,
         name: &'static str,
     ) -> Result<RouteReport, ContractError> {
+        let Some(feature) = feature_of(op) else {
+            return Ok(no_route_report(op));
+        };
         let judge = |route: Route| -> Result<DenormalJudgment, ContractError> {
             self.held
                 .judge(op, route, |input| self.probe(op, route, input, name))
         };
         let effective = effective_opt_in(self.default_opt_in, opt_in);
-        let query = self.device.query_ex(feature_of(op));
+        let query = self.device.query_ex(feature);
         let input = selection_input(op, effective, query);
         #[cfg(feature = "fault-injection")]
         let input = crate::select::SelectionInput {
@@ -222,6 +260,7 @@ impl<'d> Exec<'d> {
     /// 同じ device の値・同じ操作・同じ `opt_in` で入口を呼んだときと同じ報告を返す
     /// （入口が `Ok(Outcome::Unavailable { report })` か `Ok(Outcome::Ran { report })` を返す呼び出しでは `report` と等しい）。
     /// 経路が `None` の報告も、経路がある報告も `Ok`。
+    /// `OpId::IntegerDotProduct`・`OpId::AtomicOutsideAdd` は `query_ex` を呼ばず、`opt_in` によらない同じ報告を `Ok` で返す。
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Native`・`Route::GpuEmulated` で、差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "query_route", backend })` を返す
     /// （`backend` は `Device::backend()` の値）。ただし feature `native-blocking-wait` で device が `native_kernels()` を持つときは、
@@ -506,6 +545,26 @@ impl<'d> Exec<'d> {
             }
             (Some(_), _) => Err(self.unsupported("atomic_add")),
         }
+    }
+
+    /// 整数の内積。計算の経路を持たず、能力・`opt_in`・device の状態によらず
+    /// `Ok(Outcome::Unavailable { report })` を返す。`report` は `query_route(OpId::IntegerDotProduct, opt_in)` と等しい。
+    /// 能力を問い合わせず、代わりの計算もしない。
+    pub fn integer_dot_product(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
+        let _ = opt_in;
+        Ok(Outcome::Unavailable {
+            report: no_route_report(OpId::IntegerDotProduct),
+        })
+    }
+
+    /// 加算のほかの atomic。計算の経路を持たず、能力・`opt_in`・device の状態によらず
+    /// `Ok(Outcome::Unavailable { report })` を返す。`report` は `query_route(OpId::AtomicOutsideAdd, opt_in)` と等しい。
+    /// 能力を問い合わせず、代わりの計算もしない。
+    pub fn atomic_outside_add(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
+        let _ = opt_in;
+        Ok(Outcome::Unavailable {
+            report: no_route_report(OpId::AtomicOutsideAdd),
+        })
     }
 
     /// 外部との共有メモリ。能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
@@ -1396,6 +1455,46 @@ mod injected_tests {
             let exec =
                 Exec::new(&dev, o).inject_denormal(OpId::AtomicAdd, Route::Cpu, Inj::Preserve);
             assert_eq!(exec.default_opt_in(), o);
+        }
+    }
+
+    /// 試験用の口は、計算の経路を持たない 2 つの操作に効かず、ほかの操作の報告も変えない。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn test_ports_leave_no_route_ops_alone() {
+        use crate::report::DenormalInjection as Inj;
+        let dev = stub();
+        let no_route = [OpId::IntegerDotProduct, OpId::AtomicOutsideAdd];
+        let base = Exec::new(&dev, opt(true, true));
+        let reports = |exec: &Exec<'_>| {
+            let a = no_route.map(|op| {
+                let Ok(Outcome::Unavailable { report }) = (match op {
+                    OpId::IntegerDotProduct => exec.integer_dot_product(None),
+                    _ => exec.atomic_outside_add(None),
+                }) else {
+                    panic!("expected Unavailable");
+                };
+                report
+            });
+            let b = [
+                OpId::F16Fma,
+                OpId::SubgroupSumU32,
+                OpId::SubgroupSumF32,
+                OpId::AtomicAdd,
+            ]
+            .map(|op| exec.query_route(op, None));
+            (a, b)
+        };
+        let expected = reports(&base);
+        for op in no_route {
+            for route in [Route::Native, Route::GpuEmulated, Route::Cpu] {
+                for j in [Inj::Preserve, Inj::FlushToZero, Inj::Unknown] {
+                    let exec = Exec::new(&dev, opt(true, true))
+                        .force_unsupported(op)
+                        .inject_denormal(op, route, j);
+                    assert_eq!(reports(&exec), expected);
+                }
+            }
         }
     }
 }

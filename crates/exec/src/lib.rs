@@ -20,6 +20,7 @@
 //! 理由の値 `UnavailableReason::ForcedUnsupported` を持つ（同 TASK-921）。
 //! 同じ feature の下で、`Exec::inject_denormal` と判定の値 `DenormalInjection`、
 //! 報告の根拠の値 `F32DenormalBasis::Injected` も持つ（同 TASK-921）。
+//! 計算の経路を持たない 2 つの入口 `Exec::integer_dot_product`・`Exec::atomic_outside_add` と理由の値 `UnavailableReason::OutsideVocabulary` も持つ（同 TASK-927）。
 #![forbid(unsafe_code)]
 
 mod binary16;

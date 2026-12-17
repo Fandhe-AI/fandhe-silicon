@@ -15,13 +15,15 @@ pub(crate) struct Ports {
     injected: [[Option<DenormalInjection>; 3]; 4],
 }
 
-/// 操作ごとの添字。`OpId` に値が足されるとコンパイルで落ちるよう `_` の腕を置かない。
-const fn op_slot(op: OpId) -> usize {
+/// 操作ごとの添字。計算の経路を持たない操作は `None`。
+/// `OpId` に値が足されるとコンパイルで落ちるよう `_` の腕を置かない。
+const fn op_slot(op: OpId) -> Option<usize> {
     match op {
-        OpId::F16Fma => 0,
-        OpId::SubgroupSumU32 => 1,
-        OpId::SubgroupSumF32 => 2,
-        OpId::AtomicAdd => 3,
+        OpId::F16Fma => Some(0),
+        OpId::SubgroupSumU32 => Some(1),
+        OpId::SubgroupSumF32 => Some(2),
+        OpId::AtomicAdd => Some(3),
+        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => None,
     }
 }
 
@@ -46,21 +48,27 @@ pub(crate) fn judgment_of(j: DenormalInjection) -> DenormalJudgment {
 impl Ports {
     /// `op` に `Native` を候補に入れない印を付けた組を返す。
     pub(crate) fn with_forced(self, op: OpId) -> Self {
+        let Some(slot) = op_slot(op) else {
+            return self;
+        };
         let mut forced = self.forced;
-        forced[op_slot(op)] = true;
+        forced[slot] = true;
         Self { forced, ..self }
     }
 
     /// (`op`, `route`) の判定を `judgment` に差し込んだ組を返す。同じ組は後の値が効く。
     pub(crate) fn with_injected(self, op: OpId, route: Route, judgment: DenormalInjection) -> Self {
+        let Some(slot) = op_slot(op) else {
+            return self;
+        };
         let mut injected = self.injected;
-        injected[op_slot(op)][route_slot(route)] = Some(judgment);
+        injected[slot][route_slot(route)] = Some(judgment);
         Self { injected, ..self }
     }
 
     /// (`op`, `route`) に差し込まれた判定。無ければ `None`。
     pub(crate) fn injected(self, op: OpId, route: Route) -> Option<DenormalInjection> {
-        self.injected[op_slot(op)][route_slot(route)]
+        op_slot(op).and_then(|slot| self.injected[slot][route_slot(route)])
     }
 
     /// 選ばれた経路に差し込みがあれば、報告の f32 の項の根拠を `Injected` にする。
@@ -79,6 +87,6 @@ impl Ports {
 
     /// `op` に `Native` を候補に入れない印が付いているか。
     pub(crate) fn is_forced(self, op: OpId) -> bool {
-        self.forced[op_slot(op)]
+        op_slot(op).is_some_and(|slot| self.forced[slot])
     }
 }
