@@ -1,4 +1,4 @@
-//! `scoped_device_forward` の試験の部品（TASK-140 のポインタのみ）。
+//! `scoped_device_forward`・`scoped_device_scopes` の試験の部品（TASK-140 のポインタのみ）。
 //!
 //! 全 method を自分で持つ device `Counted` と、操作の表。機材には触れない。
 
@@ -83,6 +83,8 @@ pub struct Counted {
     pub args: Rc<RefCell<Vec<u64>>>,
     /// 記録先を作る操作が返す拒否。`None` なら通常の記録先を返す。
     pub reject: Option<ContractError>,
+    /// `true` なら `fault_hooks`・`artifact_hooks` が自分自身の口を返す。
+    pub hooks: bool,
 }
 
 impl Counted {
@@ -102,6 +104,7 @@ impl Counted {
             ports,
             args: Rc::default(),
             reject: None,
+            hooks: false,
         };
         (device, ops, gets)
     }
@@ -1074,7 +1077,7 @@ impl Device for Counted {
     #[cfg(feature = "fault-injection")]
     fn fault_hooks(&self) -> Option<&dyn fandhe_silicon_core::fault::FaultHooks> {
         self.get("fault_hooks");
-        None
+        self.hooks.then_some(self)
     }
 
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
@@ -1093,11 +1096,65 @@ impl Device for Counted {
     #[cfg(feature = "artifact-inspection")]
     fn artifact_hooks(&self) -> Option<&dyn fandhe_silicon_core::artifact::ArtifactHooks> {
         self.get("artifact_hooks");
-        None
+        self.hooks.then_some(self)
     }
 
     fn destroy(self: Box<Self>) {
         self.op("destroy");
+    }
+}
+
+/// 既定の本体のままの口。各操作は `Err` を返す。
+#[cfg(feature = "fault-injection")]
+impl fandhe_silicon_core::fault::FaultHooks for Counted {}
+
+/// 仕込んだ失敗があれば `Err` を返す口。
+#[cfg(feature = "artifact-inspection")]
+impl fandhe_silicon_core::artifact::ArtifactHooks for Counted {
+    fn compile_and_write_binary_archive(
+        &self,
+        _: &str,
+        _: &str,
+        _: fandhe_silicon_core::execution::MslMathMode,
+        _: &std::path::Path,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.op("compile_and_write_binary_archive");
+        self.result(Vec::new())
+    }
+
+    fn create_pipeline_from_archive_path(
+        &self,
+        _: &str,
+        _: &str,
+        _: fandhe_silicon_core::execution::MslMathMode,
+        _: &std::path::Path,
+        _: bool,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_from_archive_path");
+        self.result(pipeline())
+    }
+
+    fn create_pipeline_checked_from_metallib(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+        _: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_from_metallib");
+        self.result(pipeline())
+    }
+
+    fn create_pipeline_checked_from_archive_path(
+        &self,
+        _: &str,
+        _: &str,
+        _: fandhe_silicon_core::execution::MslMathMode,
+        _: &std::path::Path,
+        _: bool,
+        _: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_from_archive_path");
+        self.result(pipeline())
     }
 }
 
