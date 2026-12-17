@@ -8,6 +8,7 @@
 ├── docs/capability-webgpu-ports.md  # WebGPU の口に当たる能力の問合せの行の所在と現状の事実（TASK-155）・Metal の背後実装の返し（1/5）・Vulkan の背後実装の返し（2/5）・CUDA の背後実装の返し（3/5）・完了の条件の確かめ（5/5）
 ├── docs/capability-query-list.md  # 能力の一覧の問合せと Metal の背後実装の一覧・形式単位・表示先の鍵・上限（TASK-179）の所在と、本リポの現状の事実・鍵の一覧の識別と一覧の問合せ（1/4）・Metal の表示先の鍵の行（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）
 ├── docs/capability-requirements.md  # 能力の要求の宣言・パイプラインが持つ要求・要求を照らす共通の関数の所在と、本リポの現状の事実・要求の型と共通の関数（1/4）・パイプラインが持つ要求と compute の口（2/4）・描画のパイプラインの要求と描画の口（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base afd723c）・今の値の補い（base 8da468ea）（TASK-2961）
+├── docs/wgsl-extensions.md  # WGSL の enable の名前と機能の鍵の表・requires の名前の集合の所在（TASK-1623）
 ├── docs/artifact-cache-check.md  # 成果物キャッシュの照合の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）（TASK-483）
 ├── docs/pipeline-cache-key.md  # 成果物のキャッシュキーの口（TASK-501）の所在と、本リポの現状の事実・キャッシュキーの口の既定（1/4）・Metal のキャッシュキー（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/pipeline-input-kinds.md  # パイプライン生成の入力の種類の型・受け付ける種類の集合・背後実装ごとの表・関門の所在と、表の値・関門の返し・確かめ方（TASK-1706）
