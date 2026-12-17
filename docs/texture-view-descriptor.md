@@ -131,3 +131,122 @@ cargo test -p fandhe-silicon-core --test texture_view_check
 ```text
 cargo test -p fandhe-silicon-core --test texture_view_check
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1943 の 2/6〜5/6 が足した型・関数・試験を、base `f2b91e754ee5d601f902d5cbad595e2a31cac96b` で 1 つずつ引いた出力と、流したコマンドの結果を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '^ *(pub (const )?)?(fn|struct|enum) <名前>\b' <base> -- <ファイル>` で引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の関数と非公開の関数は載せていない。
+
+#### 2/6（`6c06e01c`）
+
+```text
+crates/core/src/texture/view_desc.rs:13:pub enum TextureViewDimension {
+crates/core/src/texture/view_desc.rs:37:pub enum TextureAspect {
+crates/core/src/texture/view_desc.rs:92:pub struct TextureViewDescriptor {
+crates/core/src/texture/view_desc.rs:114:    pub const fn new() -> Self {
+crates/core/src/texture/view_desc.rs:144:    fn new_fields_are_defaults() {
+crates/core/src/texture/view_desc.rs:149:    fn default_fields_are_defaults() {
+crates/core/src/texture/view_desc.rs:154:    fn dimension_values_are_distinct() {
+crates/core/src/texture/view_desc.rs:165:    fn aspect_values_are_distinct() {
+crates/core/src/texture/view_desc.rs:176:    fn aspect_default_is_all() {
+```
+
+#### 3/6（`b020d95d`）
+
+```text
+crates/core/src/texture/view_check.rs:41:pub struct ResolvedTextureView {
+crates/core/src/texture/view_check.rs:55:    pub const fn format(&self) -> TextureFormat {
+crates/core/src/texture/view_check.rs:61:    pub const fn dimension(&self) -> TextureViewDimension {
+crates/core/src/texture/view_check.rs:67:    pub const fn usage(&self) -> TextureUsage {
+crates/core/src/texture/view_check.rs:73:    pub const fn aspect(&self) -> TextureAspect {
+crates/core/src/texture/view_check.rs:79:    pub const fn base_mip_level(&self) -> u32 {
+crates/core/src/texture/view_check.rs:85:    pub const fn mip_level_count(&self) -> u32 {
+crates/core/src/texture/view_check.rs:91:    pub const fn base_array_layer(&self) -> u32 {
+crates/core/src/texture/view_check.rs:97:    pub const fn array_layer_count(&self) -> u32 {
+crates/core/src/texture/view_check.rs:303:pub fn resolve_texture_view<C: Capabilities + ?Sized>(
+crates/core/src/texture/view_check.rs:657:    fn rejects_usage_outside_texture_usage() {
+crates/core/src/texture/view_check.rs:664:    fn rejects_partial_usage_of_transient_texture() {
+crates/core/src/texture/view_check.rs:680:    fn rejects_aspect_without_format() {
+crates/core/src/texture/view_check.rs:687:    fn rejects_all_aspect_format_with_existing_message() {
+crates/core/src/texture/view_check.rs:700:    fn rejects_specific_aspect_format_mismatch() {
+crates/core/src/texture/view_check.rs:717:    fn rejects_multisample_cube() {
+crates/core/src/texture/view_check.rs:734:    fn rejects_dimension_mismatch() {
+crates/core/src/texture/view_check.rs:750:    fn rejects_array_layer_count_for_view_dimension() {
+crates/core/src/texture/view_check.rs:767:    fn rejects_non_square_cube() {
+crates/core/src/texture/view_check.rs:783:    fn rejects_mip_range() {
+crates/core/src/texture/view_check.rs:805:    fn rejects_layer_range() {
+crates/core/src/texture/view_check.rs:825:    fn resolves_defaults() {
+crates/core/src/texture/view_check.rs:842:    fn three_dimensional_depth_is_not_a_layer_count() {
+crates/core/src/texture/view_check.rs:859:    fn aspect_format_table_over_all_formats() {
+crates/core/src/texture/view_check.rs:907:    fn capability_rows_reject_and_pass() {
+```
+
+#### 4/6（`448f0b4a`）
+
+```text
+crates/core/tests/texture_view_check.rs:133:fn defaults_are_resolved() {
+crates/core/tests/texture_view_check.rs:165:fn mip_range() {
+crates/core/tests/texture_view_check.rs:183:fn d2_array_layer_range() {
+crates/core/tests/texture_view_check.rs:203:fn d2_single_layer() {
+crates/core/tests/texture_view_check.rs:211:fn cube_layers() {
+crates/core/tests/texture_view_check.rs:225:fn cube_array_layers() {
+crates/core/tests/texture_view_check.rs:240:fn d3_layers() {
+crates/core/tests/texture_view_check.rs:249:fn dimension_pairs() {
+crates/core/tests/texture_view_check.rs:280:fn multisample_dimensions() {
+crates/core/tests/texture_view_check.rs:292:fn usage_subset() {
+crates/core/tests/texture_view_check.rs:308:fn transient_usage() {
+crates/core/tests/texture_view_check.rs:342:fn aspect_formats() {
+crates/core/tests/texture_view_check.rs:388:fn all_aspect_view_formats() {
+```
+
+#### 5/6（`46477561`）
+
+```text
+crates/core/tests/texture_view_check.rs:538:fn format_usage_insufficient() {
+crates/core/tests/texture_view_check.rs:568:fn format_usage_levels() {
+crates/core/tests/texture_view_check.rs:612:fn render_usage_is_checked_before_storage() {
+crates/core/tests/texture_view_check.rs:637:fn multisample_array_level() {
+crates/core/tests/texture_view_check.rs:657:fn cube_array_level() {
+crates/core/tests/texture_view_check.rs:674:fn format_usage_is_checked_before_cube_array() {
+crates/core/tests/texture_view_check.rs:694:fn invalid_argument_comes_before_capability() {
+crates/core/tests/texture_view_check.rs:713:fn capabilities_are_not_called_on_invalid_argument() {
+crates/core/tests/texture_view_check.rs:796:fn exhaustive_ranges_do_not_panic() {
+```
+
+### 試験の件数
+
+base の作業木で流した結果。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --lib texture::view_desc` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib texture::view_check` | 15 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test texture_view_check` | 22 | 0 | 0 |
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/texture/view_desc.rs` | 0 |
+| `crates/core/src/texture/view_check.rs` | 0 |
+| `crates/core/tests/texture_view_check.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/6 | `6c06e01c` | 0 | 0 | 0 | 0 |
+| 3/6 | `b020d95d` | 0 | 0 | 0 | 0 |
+| 4/6 | `448f0b4a` | 0 | 0 | 0 | 0 |
+| 5/6 | `46477561` | 0 | 0 | 0 | 0 |
+
+### CI の run
+
+5/6 のマージ（`46477561baf03a95edccf77758a8a00ea4692268`）を祖先に持つ main の push の run は `50007730994`（head は `61c0076798c75d542bdb0ed011b18a76717e6b72`）で、結論は success。
