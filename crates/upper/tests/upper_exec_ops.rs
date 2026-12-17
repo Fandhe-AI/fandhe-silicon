@@ -129,3 +129,59 @@ fn cpu_route_operations_write_the_expected_values() {
     assert_ran_on_cpu(r, OpId::AtomicAdd);
     assert_eq!(out, [9.0, 6.0]);
 }
+
+#[test]
+fn constant_unavailable_operations_report_no_route() {
+    let rec = Recorder::new(Overrides::default());
+    let exec = UpperDevice::new(&rec).exec();
+    for &(g, c) in &COMBOS {
+        let o = Some(opt_in(g, c));
+        let cases = [
+            (
+                OpId::ExternalInteropSharedMemory,
+                exec.external_interop_shared_memory(o),
+            ),
+            (OpId::HardwareRayTracing, exec.hardware_ray_tracing(o)),
+            (OpId::UnifiedMemorySharing, exec.unified_memory_sharing(o)),
+        ];
+        for (op, outcome) in cases {
+            match outcome {
+                Ok(Outcome::Unavailable { report }) => {
+                    assert_eq!(report.op, op);
+                    assert_eq!(report.route, None);
+                    assert_eq!(exec.query_route(op, o), Ok(report));
+                }
+                other => panic!("expected Unavailable, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn query_route_matches_the_cpu_route_of_an_operation() {
+    let rec = Recorder::new(Overrides::default());
+    let exec = UpperDevice::new(&rec).exec();
+    let report = exec
+        .query_route(OpId::SubgroupSumU32, Some(opt_in(false, true)))
+        .expect("query_route");
+    assert_eq!(report.op, OpId::SubgroupSumU32);
+    assert_eq!(report.route, Some(Route::Cpu));
+}
+
+#[test]
+fn operation_errors_pass_through_unchanged() {
+    let rec = Recorder::new(Overrides::default());
+    let exec = UpperDevice::new(&rec).exec();
+    let mut out = [0u16; 2];
+    let r = exec.f16_fma(
+        Some(opt_in(false, true)),
+        3,
+        F16FmaOperands::Host {
+            a: &[0; 2],
+            b: &[0; 2],
+            c: &[0; 2],
+            out: &mut out,
+        },
+    );
+    assert!(r.is_err(), "length mismatch must be Err, got {r:?}");
+}
