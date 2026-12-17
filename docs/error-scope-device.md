@@ -108,3 +108,17 @@ cargo test -p fandhe-silicon-core --test error_report_queue
 cargo test -p fandhe-silicon-core --test error_report_queue --all-features
 cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 ```
+
+## 背後実装の provider が返す device
+
+- 包む所: `MetalDeviceProvider::request`・`VulkanDeviceProvider::request`（`crates/contract/src/backend_metal.rs`・`backend_vulkan.rs`）と、`crates/contract/src/backend_cuda.rs` の `request_device`（`CudaDeviceProvider::request` が呼ぶ）・`injected_nvrtc_provider!` の `request` が、作った device を `__backend_scoped` に渡して返す（TASK-140）
+- ネイティブの口: feature `native-handles` の `native_device_objects`・`buffer_from_native`・`texture_from_native` は、`__backend_unscoped` を通した device を `as_custom` で照らす
+- 具体型: provider の戻りを `as_custom` で具体型へ戻すときは、先に `__backend_unscoped` を通す
+- 試験: `crates/contract/tests/scoped_provider_wiring.rs` が、上の包む所と外す所をソースの字句で確かめる。device には触れない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --test scoped_provider_wiring
+make darwin-clippy
+```

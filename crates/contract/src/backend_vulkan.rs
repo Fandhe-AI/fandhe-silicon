@@ -360,6 +360,7 @@ fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
 /// Vulkan でない背後実装・`CpuOnly`・feature `graphics` の無いビルドの `Graphics` は
 /// `InvalidCombination`、`Shared`・`Imported` は `Unsupported` で拒む。検査を通った要求には
 /// device を作って返し、作る途中の失敗は `DeviceUnavailable("<呼び出し>: <エラー>")` で返す。
+/// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VulkanDeviceProvider;
 
@@ -367,7 +368,10 @@ impl DeviceProvider for VulkanDeviceProvider {
     fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
         note_request_call();
         check_request(&req)?;
-        Ok(Box::new(open_device(&req)?))
+        let device = open_device(&req)?;
+        Ok(fandhe_silicon_core::scoped_device::__backend_scoped(
+            Box::new(device),
+        ))
     }
 }
 
