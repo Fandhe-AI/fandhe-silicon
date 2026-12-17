@@ -6,7 +6,7 @@ private spec 側の記録に従う（ポインタのみ）。
 ## 所在
 
 - `crates/core/src/pipeline_input_kind.rs`。公開のパスは `fandhe_silicon_core::pipeline_input_kind`（feature の条件なし）
-- `Device`・`ComputeOps` はこの module の型を参照しない
+- `Device::accepted_pipeline_inputs` がこの module の集合を返す。`ComputeOps` はこの module の型を参照しない
 
 ## 公開の名前
 
@@ -52,10 +52,35 @@ private spec 側の記録に従う（ポインタのみ）。
 | 関門と表の一致 | 4 × 10 の 40 組 → 返しの表のとおり。`reason` は全体を比べる |
 | 中身を読まない | 目印の語を入れたソース・入口名が `reason` に出ない。空のソース・空の語の列でも、含む種類は `Ok(())` |
 
+## device の問合せ
+
+| 対象 | 値 |
+| ---- | -- |
+| `Device::accepted_pipeline_inputs(&self) -> PipelineInputKinds` の既定 | `compute()` が `None` なら空。`Some` なら `accepted_pipeline_inputs(backend())`（表の値） |
+| `StubDevice` | 入力を照らさないので、`compute()` があれば 10 種の全部、なければ空 |
+| `__backend_scoped` の包み | 中の device の値をそのまま返す |
+
+中身の検査の成否は含まない。呼び出しの前後で値は変わらない。
+
+## device の問合せの試験
+
+所在は `crates/core/tests/pipeline_input_gate.rs`（`test-support` の feature が要る）。試験用の device は、関門を `create_pipeline` の最初に呼び、通ったときだけ下の層の呼び出しを数える。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 全入力の一致 | 4 つの `BackendKind` × 10 入力 × `create_pipeline`・`create_pipeline_checked`（80 組）→ 呼ぶ前の `contains` と `is_ok()` が等しい。受け付けで数えが 1 増え、拒否では増えず、拒否の値は返しの表のとおり |
+| 拒否の後も使える | 拒否の後に受け付ける種類を渡す → `Ok` |
+| 口が無い device | `compute()` が `None` → 4 つの `BackendKind` とも空 |
+| 既定の値 | `Metal`・`Cuda` の値が表の列と順まで等しい |
+| 問合せは変わらない | 生成の成功と拒否の前後で同じ集合 |
+| `StubDevice` | `ComputeOnly`・`Graphics` は 10 種で、10 入力とも `Ok`。`CpuOnly` は空 |
+| 包んだ device | `StubDevice` を包む → 中と同じ 10 種。`CpuOnly` は空 |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --test pipeline_input_kind
+cargo test -p fandhe-silicon-core --features test-support --test pipeline_input_gate
 cargo test -p fandhe-silicon-core --doc pipeline_input_kind
 make public-api-webgpu-check
 ```

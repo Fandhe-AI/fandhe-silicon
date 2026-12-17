@@ -27,6 +27,7 @@ use fandhe_silicon_core::execution::{
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::test_frame::Verdict;
 use fandhe_silicon_core::texture::TextureOps;
 use fandhe_silicon_core::texture_format::TextureFormat;
@@ -332,6 +333,10 @@ impl Device for CallProbe {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        self.inner.accepted_pipeline_inputs()
     }
 
     fn memory(&self) -> &dyn MemoryOps {
