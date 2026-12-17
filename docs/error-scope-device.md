@@ -1,0 +1,28 @@
+# `Device` から届く範囲と口の部品（TASK-140）
+
+`Device` の必須の読み出し `errors` の所在と、本リポの現状の事実を置く頁。
+private spec 側の記録に従う（ポインタのみ）。
+
+## `Device::errors`
+
+- 所在: `crates/core/src/device.rs`。公開のパスは `fandhe_silicon_core::device::Device::errors`（feature の条件なし）
+- 署名: `fn errors(&self) -> &ErrorRouter`。既定の本体は無く、必須の method
+- 動き: 部品 `ErrorRouter`（[error-scope](error-scope.md)）への参照を返すだけ。範囲の開始・口の登録・取り出しは返った参照から行う
+- 操作が返したエラーを範囲へ写すのは実装する側。試験用の `StubDevice` は部品を欄に持つだけで、操作の失敗を範囲へ入れない（3 種類の範囲を開いたまま別の device の handle への `upload` を失敗させると、呼び手に `Err` が返り、3 つの範囲の `pop` は `Ok(None)`）
+- device どうしは部品を共有しない。片方で開いた範囲へ、他方に渡したエラーは入らない
+- 範囲を開いたままの `destroy()` は、借用が残るので E0505 で拒まれる（`compile_fail` の doctest）
+
+## wasm32 での `StubDevice`
+
+`ErrorRouter` が wasm32 で `Send`・`Sync` でないので、`StubDevice` も wasm32 では `Send`・`Sync` でない。native では `Send + Sync` のまま。
+`stub_device_is_send_and_sync`（`crates/core/src/stub_device.rs`）と `provider_returns_boxed_device_and_stub_is_send_sync`（`crates/core/tests/stub_device_request.rs`）の照らしは native だけで流す。
+
+## 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test device_errors
+cargo test -p fandhe-silicon-core --test device_errors --features test-support
+cargo test -p fandhe-silicon-core --doc --all-features errors
+make doctest-error-code-check
+make wasm-verify
+```

@@ -130,6 +130,10 @@ impl Capabilities for Scripted {
 }
 
 impl Device for Scripted {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        self.dev.inner().errors()
+    }
+
     fn backend(&self) -> BackendKind {
         self.dev.inner().backend()
     }

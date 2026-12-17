@@ -2994,6 +2994,8 @@ struct VulkanDevice {
     lost: LostState,
     /// 検証の報告の受け口。登録を保持するだけで、この背後実装は報告を出さない。
     validation: ValidationReporter,
+    /// 範囲の開始・口の登録・取り出しの部品。
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     /// ロストの印。下位の呼び出しが `VK_ERROR_DEVICE_LOST` を返したときに錠の中で立て、錠の外の `enter_observed_loss` が
     /// ロストへ移す。下ろさない。
     loss_seen: AtomicBool,
@@ -3572,6 +3574,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         open: Arc::new(OpenEncoders::default()),
         lost: LostState::default(),
         validation: ValidationReporter::new(),
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         loss_seen: AtomicBool::new(false),
         #[cfg(test)]
         injected_results: Mutex::new(BTreeMap::new()),
@@ -3606,6 +3609,10 @@ impl Capabilities for VulkanDevice {
 }
 
 impl Device for VulkanDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }

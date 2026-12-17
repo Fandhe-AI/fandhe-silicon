@@ -157,6 +157,7 @@ impl CommandQueue for NoQueue {
 
 /// 上書きしない device。既定の本体が使われる。
 struct DefaultDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
 }
 
@@ -171,6 +172,10 @@ impl Capabilities for DefaultDevice {
 }
 
 impl Device for DefaultDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -202,6 +207,7 @@ impl Device for DefaultDevice {
 #[test]
 fn query_sets_defaults_to_none() {
     let d = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
     };
     assert!(d.query_sets().is_none());

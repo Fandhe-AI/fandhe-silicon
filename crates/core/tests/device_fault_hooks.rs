@@ -161,6 +161,7 @@ impl CommandQueue for NoQueue {
 
 /// 故障の口を持つかを選べるダミーの device。
 struct DummyDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     stub: Option<FaultStub>,
     ownership: DeviceOwnership,
 }
@@ -176,6 +177,10 @@ impl Capabilities for DummyDevice {
 }
 
 impl Device for DummyDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -210,6 +215,7 @@ impl Device for DummyDevice {
 
 /// 上書きしない device。既定の本体が使われる。
 struct DefaultDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
 }
 
@@ -224,6 +230,10 @@ impl Capabilities for DefaultDevice {
 }
 
 impl Device for DefaultDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -255,6 +265,7 @@ impl Device for DefaultDevice {
 #[test]
 fn default_fault_hooks_is_none_through_dyn_device() {
     let device: Box<dyn Device> = Box::new(DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
     });
     assert!(device.fault_hooks().is_none());
@@ -263,6 +274,7 @@ fn default_fault_hooks_is_none_through_dyn_device() {
 #[test]
 fn inject_without_hooks_returns_fault_hooks_error() {
     let device = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
     };
     let err = inject(
@@ -279,6 +291,7 @@ fn inject_without_hooks_returns_fault_hooks_error() {
 #[test]
 fn overridden_fault_hooks_deliver_device_lost() {
     let device: Box<dyn Device> = Box::new(DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         stub: Some(FaultStub::new()),
         ownership: DeviceOwnership::ProductIndependent,
     });
@@ -293,6 +306,7 @@ fn overridden_fault_hooks_deliver_device_lost() {
 #[test]
 fn stub_records_the_lost_reason_after_inject() {
     let device = DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         stub: Some(FaultStub::new()),
         ownership: DeviceOwnership::ProductIndependent,
     };
@@ -310,6 +324,7 @@ fn stub_records_the_lost_reason_after_inject() {
 #[test]
 fn overriding_device_can_still_report_none() {
     let device = DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         stub: None,
         ownership: DeviceOwnership::ProductIndependent,
     };

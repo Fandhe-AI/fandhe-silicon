@@ -195,6 +195,7 @@ impl CommandQueue for NoQueue {
 
 /// 相互運用の口を上書きするかを選べるダミーの device。
 struct DummyDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     overrides: bool,
     interop: Interop,
     ownership: DeviceOwnership,
@@ -211,6 +212,10 @@ impl Capabilities for DummyDevice {
 }
 
 impl Device for DummyDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -250,6 +255,7 @@ impl Device for DummyDevice {
 
 /// 両方の口を上書きしない device。既定の本体が使われる。
 struct DefaultDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
 }
 
@@ -264,6 +270,10 @@ impl Capabilities for DefaultDevice {
 }
 
 impl Device for DefaultDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -295,6 +305,7 @@ impl Device for DefaultDevice {
 #[test]
 fn defaults_are_none_through_dyn_device() {
     let device: Box<dyn Device> = Box::new(DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
     });
     assert!(device.external_interop().is_none());
@@ -304,6 +315,7 @@ fn defaults_are_none_through_dyn_device() {
 #[test]
 fn overridden_accessors_reach_through_dyn_device() {
     let device: Box<dyn Device> = Box::new(DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         overrides: true,
         interop: Interop,
         ownership: DeviceOwnership::ProductIndependent,
@@ -318,6 +330,7 @@ fn overridden_accessors_reach_through_dyn_device() {
 #[test]
 fn overriding_device_can_still_report_none() {
     let device = DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         overrides: false,
         interop: Interop,
         ownership: DeviceOwnership::ProductIndependent,

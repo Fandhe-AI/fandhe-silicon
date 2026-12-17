@@ -166,6 +166,7 @@ struct DefaultDevice {
     memory: DummyMemory,
     queue: DummyQueue,
     drops: Arc<AtomicU64>,
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
 }
 
 /// `destroy` を上書きし、呼ばれた印を立てる device。
@@ -175,6 +176,7 @@ struct OverridingDevice {
     queue: DummyQueue,
     drops: Arc<AtomicU64>,
     destroyed: Arc<AtomicBool>,
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
 }
 
 impl Drop for DefaultDevice {
@@ -207,6 +209,10 @@ macro_rules! common_capabilities_impl {
 /// 2 つのダミーに共通の `Device` の必須の method。
 macro_rules! common_device_methods {
     () => {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            &self.errors
+        }
+
         fn backend(&self) -> BackendKind {
             BackendKind::Metal
         }
@@ -261,6 +267,7 @@ fn the_default_destroy_drops_the_device_once() {
         memory: DummyMemory,
         queue: DummyQueue,
         drops: Arc::clone(&drops),
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
     });
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     device.destroy();
@@ -277,6 +284,7 @@ fn an_overriding_destroy_is_reached_through_box_dyn_device() {
         queue: DummyQueue,
         drops: Arc::clone(&drops),
         destroyed: Arc::clone(&destroyed),
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
     });
     device.destroy();
     assert!(destroyed.load(Ordering::SeqCst));
