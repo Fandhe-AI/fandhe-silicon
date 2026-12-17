@@ -6,8 +6,12 @@ doctest の `compile_fail,E0xxx` が、期待したエラーコードでコン�
 
 - stable の rustdoc は `compile_fail,E…` のエラーコードを照合しない（unstable の扱い）。期待と別のエラーで落ちても、通常の `cargo test` では doctest が合格する
 - `RUSTC_BOOTSTRAP=1` を付けて `cargo test --doc` を流すと照合が効く。誤ったコード（例: E0999）の doctest は、stable では通り、`RUSTC_BOOTSTRAP=1` では落ちる
-- `compile_fail,E…` を持つ doctest は `crates/core`（`binding.rs`・`device.rs`・`execution/compute.rs`・`execution/submit.rs`・`graphics.rs`・`graphics/draw_range.rs`・`graphics/pass_state.rs`・`graphics/surface.rs`・`interop.rs`・`memory/slice.rs`・`render_target.rs`・`sampler.rs`・`spirv.rs`・`texture.rs`・`texture/copy_spec.rs`・`texture/ops.rs`・`texture/view.rs`）、`crates/contract/src/memory_free_doctest.rs`、`crates/upper`（`buffer.rs`・`device.rs`・`encoder.rs`・`pass.rs`）にある
-- エラーコードを指定しない `compile_fail` の doctest（`crates/core` の `device_lost.rs`・`memory/ops.rs`・`parity/pixel.rs`・`parity/tolerance.rs`、`crates/contract` の `callback_send_doctest.rs`・`cfg_gate_doctest.rs`）は、`RUSTC_BOOTSTRAP=1` でも失敗の理由を照合しない。コンパイルが通らないことだけを確かめる
+- `compile_fail,E…` を持つ doctest は次のファイルにある（`grep -rl 'compile_fail,E' crates/*/src` の結果）
+    - `crates/core/src`: `binding.rs`・`capability_entries.rs`・`compile_diagnostic.rs`・`compute_extension.rs`・`device.rs`・`error_scope.rs`・`execution.rs`・`execution/compute.rs`・`execution/submit.rs`・`graphics.rs`・`graphics/draw_range.rs`・`graphics/pass_state.rs`・`graphics/primitive_state.rs`・`graphics/surface.rs`・`interop.rs`・`memory/mapped_range.rs`・`memory/slice.rs`・`native_kernel.rs`・`pipeline_build.rs`・`query_set.rs`・`render_target.rs`・`sampler.rs`・`sampler/descriptor_check.rs`・`spirv.rs`・`texture.rs`・`texture/copy_spec.rs`・`texture/ops.rs`・`texture/view.rs`・`texture/view_check.rs`・`texture/view_desc.rs`・`wgsl/ast.rs`・`wgsl/entry.rs`・`wgsl/error.rs`・`wgsl/lexer.rs`・`wgsl/span.rs`
+    - `crates/contract/src`: `backend_metal.rs`・`memory_free_doctest.rs`・`cfg_gate_doctest.rs`（feature `cpu-ops` が有効なときの 1 件が `E0004`）
+    - `crates/exec/src`: `entry.rs`・`operands.rs`
+    - `crates/upper/src`: `bind_group.rs`・`buffer.rs`・`device.rs`・`encoder.rs`・`pass.rs`
+- エラーコードを指定しない `compile_fail` の doctest（`crates/core` の `device_lost.rs`・`memory/ops.rs`・`parity/pixel.rs`・`parity/tolerance.rs` と、`execution/submit.rs` の一部、`crates/contract` の `callback_send_doctest.rs` と `cfg_gate_doctest.rs` の一部）は、`RUSTC_BOOTSTRAP=1` でも失敗の理由を照合しない。コンパイルが通らないことだけを確かめる
 
 ## 所在
 
@@ -44,13 +48,3 @@ make test-doctest-error-code-check
 ```
 
 本リポの doctest の `compile_fail,E…` は、上の組のすべてで期待のコードと一致している。
-
-## 今の値の補い（base 801a89d）
-
-上の節の表と文は記録時点の値で、書き換えていない。今の値は次のとおり（実行環境は GPU なしの Linux）。
-
-| 節 | 記録の値 → 今の値 | 測ったコマンド |
-| -- | ----------------- | -------------- |
-| 背景の「`compile_fail,E…` を持つ doctest」の一覧 | `crates/core` の 17 ファイル、`crates/contract/src/memory_free_doctest.rs`、`crates/upper` の 4 ファイル → `crates/core/src` にさらに `memory/mapped_range.rs`（`E0499`）。`crates/contract/src` にさらに `cfg_gate_doctest.rs`（feature `cpu-ops` が有効なときの 1 件が `E0004`。そのほかの `compile_fail` は上の説明どおりコードなし）。`crates/core/tests/graphics_ops_doctest_shape.rs` は `compile_fail,E0046` の文字列を読む統合テストで、doctest ではない | `grep -rl 'compile_fail,E' crates`、`grep -n 'compile_fail' crates/contract/src/cfg_gate_doctest.rs` |
-| 同・「エラーコードを指定しない `compile_fail` の doctest」の一覧に挙げた `cfg_gate_doctest.rs` | コードなしのみ → 上のとおり `cpu-ops` が有効な組では `E0004` の 1 件を持つ。`--workspace --all-features` の組で照合が効く | 同上 |
-| 確かめ方の末尾の文（期待のコードと一致） | 全部の組で一致 → 同じ。`make doctest-error-code-check` は終了コード 0（`doctest error codes ok`） | `make doctest-error-code-check` |
