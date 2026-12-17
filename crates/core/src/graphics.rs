@@ -1501,6 +1501,11 @@ mod draw_range;
 pub use draw_range::{
     DrawRange, IndexedDrawRange, validate_draw_range, validate_indexed_draw_range,
 };
+mod primitive_state;
+pub use primitive_state::{
+    Face, FrontFace, PolygonMode, PrimitiveState, PrimitiveTopology, check_primitive_state,
+    check_strip_index_format, primitive_requirements,
+};
 
 /// `PixelFormat`・`DepthFormat` の値の数と、`TextureFormat` への変換で名前が保たれることを core の中で固定する試験。
 /// 番号を返す `match` は `_` の腕を持たないので、値を足すとコンパイルが落ちて番号を足させる。
