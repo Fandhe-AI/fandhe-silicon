@@ -60,3 +60,21 @@ make doctest-error-code-check
 ```sh
 cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_capture
 ```
+
+## 入れ子と件数の試験（5/6）
+
+- 所在: `crates/core/tests/error_scope_nesting.rs`（feature の条件なし）。公開のパスと `ErrorRouter` だけを使う
+- 示す動き（受け皿 `record_returned` へ渡した値が範囲に入る）:
+    - 値は、種類が合う最も内側の範囲 1 つだけに入る。外側 3 種類・内側 3 種類・15 値の全 135 組を表で照らす
+    - 内側の範囲を `pop` で閉じると、その値も件数も外側へ移らない。閉じた後に渡した値は外側の範囲に入る
+    - 内側の範囲を `pop` せずに落とすと、最初の値と件数が外側の同じ種類の範囲へ移る。外側が値を持っていれば、移った値も件数に数える
+    - 外側に同じ種類の範囲が無いときに落とすと、件数は `take_uncaptured_errors` の件数に足される。最初の値は、関数が未登録なら `take_uncaptured_errors` で取り出せ、関数を登録してあれば次の `deliver_pending` で 1 回届く
+    - 最も内側でない範囲の `pop` は `InvalidArgument` を返し、その範囲の値と件数は落としたときと同じく移る
+    - `suppressed_count` は何度呼んでも同じ値を返し、最初の値を変えない。空の範囲では 0
+    - 別のスレッドで開いた範囲の件数と値は、このスレッドで渡した値で変わらない
+
+確かめ方:
+
+```sh
+cargo test -p fandhe-silicon-core --test error_scope_nesting
+```
