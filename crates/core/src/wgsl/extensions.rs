@@ -343,7 +343,7 @@ fn feature_name(feature: FeatureId) -> &'static str {
 }
 
 /// 拒否の文言に載せてよい名前か。ASCII の英数字と `_` だけで 64 バイト以下。
-fn is_printable_name(name: &str) -> bool {
+pub(super) fn is_printable_name(name: &str) -> bool {
     name.len() <= MAX_PRINTED_NAME_BYTES
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
