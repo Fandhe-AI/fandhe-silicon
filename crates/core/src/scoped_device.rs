@@ -1,6 +1,6 @@
 //! device を包む型の骨組み（TASK-140 のポインタ）。
 //!
-//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）の method を
+//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
 //! 呼び手へは値を変えずに返す。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
 
@@ -40,6 +40,9 @@ pub fn __backend_unscoped(device: &dyn Device) -> &dyn Device {
 }
 
 mod ops;
+
+#[cfg(feature = "graphics")]
+mod graphics;
 
 impl ScopedDevice {
     /// 中の口が無くなったときの `Unsupported`。
@@ -352,7 +355,9 @@ impl Device for ScopedDevice {
 
     #[cfg(feature = "graphics")]
     fn graphics(&self) -> Option<&dyn crate::graphics::GraphicsOps> {
-        self.inner.graphics()
+        self.inner
+            .graphics()
+            .map(|_| self as &dyn crate::graphics::GraphicsOps)
     }
 
     #[cfg(feature = "ext-interop")]

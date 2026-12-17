@@ -56,3 +56,20 @@ cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 cargo test -p fandhe-silicon-core --test scoped_device_forward
 cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 ```
+
+## 描画の操作の転送
+
+- 所在: `crates/core/src/scoped_device/graphics.rs`。feature `graphics` の `GraphicsOps` を、包む型が実装する（TASK-140）。この節の `graphics` の口の動きは、上の節の記述に代えてこの節のとおり
+- 口: `graphics` は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す
+- 転送: 各操作は、中の device の `graphics()` から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ 2 つの method も包みが転送する。`write_timestamp` は `QuerySetOps` にも同じ名前があるが、描画の操作は描画の口から引く
+- `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
+- 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`destroy_offscreen_target` は何もしない。`create_render_encoder`・`create_render_encoder_with_depth` は、中の device の世代・識別子 0・`Unsupported` を持つ拒否つきの記録先を返し、範囲へは入れない
+- 拒否つきの記録先を作った時点では範囲に入らない。その記録先を受けた後の操作が `Err` を返した時に、その値が範囲へ入る
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test scoped_device_forward
+cargo test -p fandhe-silicon-core --test scoped_device_forward --features graphics
+cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
+```
