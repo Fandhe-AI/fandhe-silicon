@@ -188,3 +188,136 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test entry_gate_shape
 ```
+
+## 完了の条件の確かめ（8/8）
+
+TASK-2740 の 2/8〜7/8 が足した型・関数・試験を、base `f2b91e754ee5d601f902d5cbad595e2a31cac96b` で 1 つずつ引いた出力と、流したコマンドの結果を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '^ *(pub )?(fn|struct|enum) <名前>\b' <base> -- <ファイル>` で引いた。名前は各段の squash が足した行から取った。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の型・関数（`MockOp`・`entry`・`need_s2` など）は載せていない。
+#### 2/8（`5d7c3963`）
+
+```text
+crates/core/src/entry_gate.rs:27:pub enum ProbeOutcome {
+crates/core/src/entry_gate.rs:48:    pub fn to_query(self) -> CapabilityQuery {
+crates/core/src/entry_gate.rs:88:pub struct OperationEntry {
+crates/core/src/entry_gate.rs:119:pub fn check_entry_present<C: Capabilities + ?Sized>(
+crates/core/src/entry_gate.rs:291:    fn to_query_maps_each_outcome() {
+crates/core/src/entry_gate.rs:327:    fn failed_is_distinct_from_unsupported() {
+crates/core/src/entry_gate.rs:336:    fn to_query_equals_native_port_values() {
+crates/core/src/entry_gate.rs:343:    fn unsupported_carries_op_and_backend() {
+crates/core/src/entry_gate.rs:357:    fn every_other_level_is_ok() {
+crates/core/src/entry_gate.rs:368:    fn query_is_called_once_with_the_entry_key() {
+crates/core/src/entry_gate.rs:377:    fn required_does_not_change_the_result() {
+crates/core/src/entry_gate.rs:397:    fn unlisted_key_is_unsupported() {
+crates/core/src/entry_gate.rs:419:    fn works_through_a_trait_object() {
+```
+#### 3/8（`94d0801a`）
+
+```text
+crates/core/src/shape_check.rs:25:pub fn validate_inner_dimension(left_columns: u64, right_rows: u64) -> Result<(), ContractError> {
+crates/core/src/shape_check.rs:49:pub fn validate_extents_match(expected: &[u64], actual: &[u64]) -> Result<(), ContractError> {
+crates/core/src/shape_check.rs:86:pub struct StridedRegion {
+crates/core/src/shape_check.rs:129:    pub fn end_bytes(self) -> Result<u64, ContractError> {
+crates/core/src/shape_check.rs:178:pub fn validate_strided_region(
+crates/core/src/shape_check.rs:219:    fn inner_dimension() {
+crates/core/src/shape_check.rs:225:    fn extents() {
+crates/core/src/shape_check.rs:235:    fn end_bytes_value() {
+crates/core/src/shape_check.rs:242:    fn buffer_boundary() {
+crates/core/src/shape_check.rs:249:    fn complex_element_size() {
+crates/core/src/shape_check.rs:257:    fn product_overflow() {
+crates/core/src/shape_check.rs:264:    fn sum_overflow() {
+crates/core/src/shape_check.rs:273:    fn overflow_boundary() {
+crates/core/src/shape_check.rs:281:    fn zero_extent_returns_offset() {
+crates/core/src/shape_check.rs:303:    fn zero_extent_against_buffer() {
+crates/core/src/shape_check.rs:310:    fn zero_element_bytes_rejected() {
+crates/core/src/shape_check.rs:320:    fn stride_below_columns_is_not_checked() {
+```
+#### 4/8（`df0da957`）
+
+```text
+crates/core/src/entry_gate.rs:194:pub fn admit_entry<C, F>(
+crates/core/src/entry_gate.rs:485:    fn admit_lost_comes_first() {
+crates/core/src/entry_gate.rs:499:    fn admit_unsupported_skips_arguments() {
+crates/core/src/entry_gate.rs:520:    fn admit_argument_error_precedes_level() {
+crates/core/src/entry_gate.rs:535:    fn admit_s0_is_insufficient() {
+crates/core/src/entry_gate.rs:550:    fn admit_level_follows_satisfies() {
+crates/core/src/entry_gate.rs:581:    fn admit_requirement_shortage_names_the_requirement() {
+crates/core/src/entry_gate.rs:598:    fn admit_passes_and_queries_in_order() {
+crates/core/src/entry_gate.rs:620:    fn admit_order_by_removing_one_cause_at_a_time() {
+crates/core/src/entry_gate.rs:668:    fn admit_works_through_a_trait_object() {
+```
+#### 5/8（`d0a14668`）
+
+```text
+crates/core/tests/entry_gate_unsupported.rs:119:fn unsupported_entry_is_rejected_for_every_area_backend_and_reason() {
+crates/core/tests/entry_gate_unsupported.rs:147:fn key_without_a_row_is_rejected() {
+crates/core/tests/entry_gate_unsupported.rs:170:fn unsupported_requirement_is_insufficient_and_names_the_requirement() {
+crates/core/tests/entry_gate_unsupported.rs:191:fn unsupported_entry_wins_over_an_unsupported_requirement() {
+crates/core/tests/entry_gate_unsupported.rs:211:fn available_entry_runs_the_lower_call_once() {
+crates/core/tests/entry_gate_unsupported.rs:232:fn entry_below_the_required_level_is_insufficient() {
+```
+#### 6/8（`a852d685`）
+
+```text
+crates/core/tests/entry_gate_query_failure.rs:129:fn query_failure_gives_s0_and_blocks_every_area() {
+crates/core/tests/entry_gate_query_failure.rs:169:fn query_failure_differs_from_unsupported_and_from_a_level_shortage() {
+crates/core/tests/entry_gate_query_failure.rs:212:fn overridden_requirement_s0_names_the_requirement() {
+crates/core/tests/entry_gate_query_failure.rs:268:fn enumerate_or_acquire_failure_blocks_the_operation() {
+crates/core/tests/entry_gate_query_failure.rs:320:fn probe_outcomes_map_to_values_that_follow_the_query_rules() {
+```
+#### 7/8（`b7d2a480`）
+
+```text
+crates/core/tests/entry_gate_shape.rs:145:fn inner_dimension_mismatch_is_rejected() {
+crates/core/tests/entry_gate_shape.rs:165:fn output_one_byte_short_is_rejected() {
+crates/core/tests/entry_gate_shape.rs:254:fn extents_mismatch_is_rejected() {
+crates/core/tests/entry_gate_shape.rs:282:fn overflow_and_zero_element_size_are_rejected() {
+crates/core/tests/entry_gate_shape.rs:354:fn zero_count_region_ends_at_its_offset() {
+crates/core/tests/entry_gate_shape.rs:413:fn errors_follow_the_fixed_order() {
+```
+### 試験の件数
+
+base の作業木で流した結果。対象の 5 ファイルは base と差が無い。`--lib` の 2 行は名前の部分一致で、出力の試験名がどちらも対象の module のものであることを見た。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --lib entry_gate` | 18 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib shape_check` | 12 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc -- entry_gate` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc -- shape_check` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --test entry_gate_unsupported` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_gate_query_failure` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --test entry_gate_shape` | 6 | 0 | 0 |
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/entry_gate.rs` | 0 |
+| `crates/core/src/shape_check.rs` | 0 |
+| `crates/core/tests/entry_gate_unsupported.rs` | 0 |
+| `crates/core/tests/entry_gate_query_failure.rs` | 0 |
+| `crates/core/tests/entry_gate_shape.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/8 | `5d7c3963` | 0 | 0 | 0 | 0 |
+| 3/8 | `94d0801a` | 0 | 0 | 0 | 0 |
+| 4/8 | `df0da957` | 0 | 0 | 0 | 0 |
+| 5/8 | `d0a14668` | 0 | 12 | 0 | 0 |
+| 6/8 | `a852d685` | 0 | 12 | 0 | 0 |
+| 7/8 | `b7d2a480` | 0 | 12 | 0 | 0 |
+
+5/8〜7/8 の `crates/core/Cargo.toml` の差は `[[test]]` の項目（`name` と `required-features`）だけで、依存の行は無い。
+
+### CI の run
+
+7/8 のマージ `b7d2a4802c589884ed006cf381af826c03267cfc` を祖先に持つ main の push の run は `50016385957`（workflow は CI、head は `f2b91e754ee5d601f902d5cbad595e2a31cac96b`）で、結論は success。
