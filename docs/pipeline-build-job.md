@@ -121,7 +121,7 @@ TASK-1708 の 2/6〜5/6 の squash（`8ae06d5e`・`f614e5ec`・`a68718c0`・`05c
 
 ### 型・method の所在
 
-宣言は `git grep -nE '^ *pub (fn|struct|enum|trait|type) (PipelineBuildError|CancelCause|__BackendBuildJob|__BackendBuildJobBox|PipelineBuild|PipelineBuildCanceller|run|canceller|cancel|__backend_new)\b' <base> -- crates/core/src/pipeline_build.rs` で引いた。hook の 3 つは `git grep -nE '^    fn (lost_generation|create|discard)\(' <base> -- crates/core/src/pipeline_build.rs`、module の宣言は `git grep -n 'pub mod pipeline_build' <base> -- crates/core/src/lib.rs`、`ComputeOps` の 2 つは `git grep -nE '^ *fn (begin_create_pipeline|build_parallelism)\(' <base> -- crates/core/src` で引いた。
+宣言は `git grep -nE '^ *pub (fn|struct|enum|trait|type) (PipelineBuildError|CancelCause|__BackendBuildJob|__BackendBuildJobBox|PipelineBuild|PipelineBuildCanceller|run|canceller|cancel|__backend_new)\b' <base> -- crates/core/src/pipeline_build.rs` で引いた。hook の 3 つは `git grep -nE '^    fn (lost_generation|create|discard)\(' <base> -- crates/core/src/pipeline_build.rs | awk -F: '$3 <= 82'`（試験の mock の同名 method を除くため、trait の範囲の 82 行目までに絞る）、module の宣言は `git grep -n 'pub mod pipeline_build' <base> -- crates/core/src/lib.rs`、`ComputeOps` の 2 つは `git grep -nE '^ *fn (begin_create_pipeline|build_parallelism)\(' <base> -- crates/core/src` で引いた。
 
 ```text
 crates/core/src/pipeline_build.rs:22:pub enum PipelineBuildError {
