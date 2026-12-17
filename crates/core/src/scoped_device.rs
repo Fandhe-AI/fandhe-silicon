@@ -7,6 +7,7 @@
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
+use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
@@ -94,6 +95,10 @@ impl Capabilities for ScopedDevice {
 
     fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
         self.inner.texture_format_features(format)
+    }
+
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        self.inner.query_entries(key)
     }
 }
 

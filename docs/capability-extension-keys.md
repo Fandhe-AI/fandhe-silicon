@@ -41,3 +41,14 @@ cargo test -p fandhe-silicon-core --doc -- capability_extension_key::
 cargo test -p fandhe-silicon-core --lib capability_entries
 cargo test -p fandhe-silicon-core --doc -- capability_entries::
 ```
+
+## 表を返す問合せの操作と検査の関数
+
+- 操作: `Capabilities::query_entries(key)`。既定の実装は `query_ex(key)` を 1 回だけ呼び、その値を鍵の単位にした、要素の空の表を返す。規則に外れる値は鍵の単位が `S0` の表になる
+- 包む型（`ScopedDevice`・`CallProbe`）は内側の値をそのまま返す。`StrictFeatureGate` は絞られる鍵で、内側を呼ばずに要素の空の表を返す。`FaultInjecting` は能力の取得の失敗と、対象の鍵への差し替えの筋書きで、内側を呼ばずに表を返す
+- 検査の関数: `fandhe_silicon_core::capability_extension_check`（`test-support` の裏）の `check_rowless_capability_keys` と `RowlessCapabilityKey`。行の無い鍵が、`query`・`query_ex`・`query_entries` のすべてで行の無い値を返すことを確かめ、外れた鍵を渡された順に返す
+
+```text
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --lib -- capability_extension_check strict_gate fault::decorator
+cargo test -p fandhe-silicon-core --doc -- capability:: capability_extension_check::
+```
