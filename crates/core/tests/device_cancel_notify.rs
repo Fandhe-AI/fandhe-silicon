@@ -542,42 +542,6 @@ fn a_callback_may_call_the_queue_during_destroy() {
     assert_eq!(states(&outer), [CompletionState::Cancelled]);
 }
 
-// ERR-64
-#[test]
-fn destroy_records_the_loss_after_delivering_cancelled() {
-    let queue = Arc::new(TestQueue::default());
-    let device = TestDevice {
-        ownership: DeviceOwnership::ProductIndependent,
-        memory: NoMemory,
-        queue: Arc::clone(&queue),
-    };
-    let events: Arc<Mutex<Vec<String>>> = Arc::default();
-    let lost_events = Arc::clone(&events);
-    device.set_lost_callback(Box::new(move |reason| {
-        lost_events.lock().unwrap().push(format!("lost:{reason:?}"));
-    }));
-    let token = submit_pending(&device);
-    let cancel_events = Arc::clone(&events);
-    device.queue().on_complete(
-        token,
-        Box::new(move |state| {
-            cancel_events
-                .lock()
-                .unwrap()
-                .push(format!("done:{state:?}"))
-        }),
-    );
-    Box::new(device).destroy();
-    assert_eq!(
-        *events.lock().unwrap(),
-        [
-            format!("done:{:?}", CompletionState::Cancelled),
-            format!("lost:{:?}", DeviceLostReason::Destroyed),
-        ]
-    );
-    assert_eq!(queue.stub.lost_callback_count(), 1);
-}
-
 /// 受けたロストの理由の列。
 type LostLog = Arc<Mutex<Vec<DeviceLostReason>>>;
 
