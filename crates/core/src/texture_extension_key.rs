@@ -1,4 +1,4 @@
-//! サンプラーの拡張の能力を問い合わせる鍵の定数と一覧（TASK-1950）。
+//! テクスチャまわりの拡張の能力を問い合わせる鍵の定数と一覧（TASK-1950）。
 //!
 //! 鍵は静的な定数（`FeatureId`）で、能力問合せの口（`capability` モジュール）へ渡して使う。
 //! 記述子の欄と背後実装の行は、この module が持たない。
@@ -71,6 +71,81 @@ pub const SAMPLER_EXTENSION_KEYS: &[FeatureId] = &[
     SAMPLER_YCBCR_TO_RGB,
 ];
 
+/// マルチサンプルの画像を転送元にして拡大・縮小のコピーができるかを問う鍵。
+pub const MULTISAMPLE_SOURCE_BLIT: FeatureId = FeatureId("cap:MULTISAMPLE_SOURCE_BLIT");
+
+/// 立方体の面の継ぎ目をまたがない標本化を使えるかを問う鍵。
+pub const CUBE_NON_SEAMLESS_SAMPLING: FeatureId = FeatureId("cap:CUBE_NON_SEAMLESS_SAMPLING");
+
+/// 非可逆のメモリの圧縮を使えるかを問う鍵。
+pub const TEXTURE_MEMORY_COMPRESSION_LOSSY: FeatureId =
+    FeatureId("cap:TEXTURE_MEMORY_COMPRESSION_LOSSY");
+
+/// universal の種類のメモリの圧縮を使えるかを問う鍵。非可逆の圧縮の鍵とは別の鍵。
+pub const TEXTURE_MEMORY_COMPRESSION_UNIVERSAL: FeatureId =
+    FeatureId("cap:TEXTURE_MEMORY_COMPRESSION_UNIVERSAL");
+
+/// 作成の時に圧縮の有無と方式を指定できるかを問う鍵。
+pub const TEXTURE_MEMORY_COMPRESSION_CONTROL: FeatureId =
+    FeatureId("cap:TEXTURE_MEMORY_COMPRESSION_CONTROL");
+
+/// タイリングを制御できるかを問う鍵。
+pub const TEXTURE_MEMORY_COMPRESSION_TILING: FeatureId =
+    FeatureId("cap:TEXTURE_MEMORY_COMPRESSION_TILING");
+
+/// 線形の並びの画像を色の描画先にできるかを問う鍵。
+pub const LINEAR_TILING_COLOR_ATTACHMENT: FeatureId =
+    FeatureId("cap:LINEAR_TILING_COLOR_ATTACHMENT");
+
+/// 3 次元の画像の 1 枚を 2 次元の view で標本化できるかを問う鍵。
+pub const TEXTURE_3D_SLICE_VIEW_2D_SAMPLED: FeatureId =
+    FeatureId("cap:TEXTURE_3D_SLICE_VIEW_2D_SAMPLED");
+
+/// 3 次元の画像の 1 枚を 2 次元の view で storage として読み書きできるかを問う鍵。
+pub const TEXTURE_3D_SLICE_VIEW_2D_STORAGE: FeatureId =
+    FeatureId("cap:TEXTURE_3D_SLICE_VIEW_2D_STORAGE");
+
+/// 3 次元の画像の奥行きの範囲を限った view を使えるかを問う鍵。
+pub const TEXTURE_3D_SLICED_VIEW: FeatureId = FeatureId("cap:TEXTURE_3D_SLICED_VIEW");
+
+/// 深度・ステンシルの画像をホストから見えるメモリに置けるかを問う鍵。
+pub const DEPTH_STENCIL_HOST_VISIBLE_STORAGE: FeatureId =
+    FeatureId("cap:DEPTH_STENCIL_HOST_VISIBLE_STORAGE");
+
+/// mip の生成を使えるかを問う鍵。
+pub const MIPMAP_GENERATION: FeatureId = FeatureId("cap:MIPMAP_GENERATION");
+
+/// 深度の解決を使えるかを問う鍵。
+pub const DEPTH_RESOLVE: FeatureId = FeatureId("cap:DEPTH_RESOLVE");
+
+/// ステンシルの解決を使えるかを問う鍵。
+pub const STENCIL_RESOLVE: FeatureId = FeatureId("cap:STENCIL_RESOLVE");
+
+/// view・画像・メモリの拡張の能力の鍵の一覧（長さ 14・宣言の順）。
+///
+/// ```
+/// use fandhe_silicon_core::texture_extension_key::{STENCIL_RESOLVE, TEXTURE_EXTENSION_KEYS};
+///
+/// assert_eq!(TEXTURE_EXTENSION_KEYS.len(), 14);
+/// assert_eq!(STENCIL_RESOLVE.0, "cap:STENCIL_RESOLVE");
+/// ```
+pub const TEXTURE_EXTENSION_KEYS: &[FeatureId] = &[
+    MULTISAMPLE_SOURCE_BLIT,
+    CUBE_NON_SEAMLESS_SAMPLING,
+    TEXTURE_MEMORY_COMPRESSION_LOSSY,
+    TEXTURE_MEMORY_COMPRESSION_UNIVERSAL,
+    TEXTURE_MEMORY_COMPRESSION_CONTROL,
+    TEXTURE_MEMORY_COMPRESSION_TILING,
+    LINEAR_TILING_COLOR_ATTACHMENT,
+    TEXTURE_3D_SLICE_VIEW_2D_SAMPLED,
+    TEXTURE_3D_SLICE_VIEW_2D_STORAGE,
+    TEXTURE_3D_SLICED_VIEW,
+    DEPTH_STENCIL_HOST_VISIBLE_STORAGE,
+    MIPMAP_GENERATION,
+    DEPTH_RESOLVE,
+    STENCIL_RESOLVE,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +206,69 @@ mod tests {
                 key.0
             );
             for other in &SAMPLER_EXTENSION_KEYS[i + 1..] {
+                assert_ne!(key.0, other.0);
+            }
+        }
+    }
+
+    #[test]
+    fn texture_key_strings_match_literals() {
+        assert_eq!(MULTISAMPLE_SOURCE_BLIT.0, "cap:MULTISAMPLE_SOURCE_BLIT");
+        assert_eq!(
+            CUBE_NON_SEAMLESS_SAMPLING.0,
+            "cap:CUBE_NON_SEAMLESS_SAMPLING"
+        );
+        assert_eq!(
+            TEXTURE_MEMORY_COMPRESSION_LOSSY.0,
+            "cap:TEXTURE_MEMORY_COMPRESSION_LOSSY"
+        );
+        assert_eq!(
+            TEXTURE_MEMORY_COMPRESSION_UNIVERSAL.0,
+            "cap:TEXTURE_MEMORY_COMPRESSION_UNIVERSAL"
+        );
+        assert_eq!(
+            TEXTURE_MEMORY_COMPRESSION_CONTROL.0,
+            "cap:TEXTURE_MEMORY_COMPRESSION_CONTROL"
+        );
+        assert_eq!(
+            TEXTURE_MEMORY_COMPRESSION_TILING.0,
+            "cap:TEXTURE_MEMORY_COMPRESSION_TILING"
+        );
+        assert_eq!(
+            LINEAR_TILING_COLOR_ATTACHMENT.0,
+            "cap:LINEAR_TILING_COLOR_ATTACHMENT"
+        );
+        assert_eq!(
+            TEXTURE_3D_SLICE_VIEW_2D_SAMPLED.0,
+            "cap:TEXTURE_3D_SLICE_VIEW_2D_SAMPLED"
+        );
+        assert_eq!(
+            TEXTURE_3D_SLICE_VIEW_2D_STORAGE.0,
+            "cap:TEXTURE_3D_SLICE_VIEW_2D_STORAGE"
+        );
+        assert_eq!(TEXTURE_3D_SLICED_VIEW.0, "cap:TEXTURE_3D_SLICED_VIEW");
+        assert_eq!(
+            DEPTH_STENCIL_HOST_VISIBLE_STORAGE.0,
+            "cap:DEPTH_STENCIL_HOST_VISIBLE_STORAGE"
+        );
+        assert_eq!(MIPMAP_GENERATION.0, "cap:MIPMAP_GENERATION");
+        assert_eq!(DEPTH_RESOLVE.0, "cap:DEPTH_RESOLVE");
+        assert_eq!(STENCIL_RESOLVE.0, "cap:STENCIL_RESOLVE");
+    }
+
+    #[test]
+    fn texture_extension_keys_are_unique_and_well_formed() {
+        assert_eq!(TEXTURE_EXTENSION_KEYS.len(), 14);
+        for (i, key) in TEXTURE_EXTENSION_KEYS.iter().enumerate() {
+            let name = key.0.strip_prefix("cap:").expect("cap: prefix");
+            assert!(!name.is_empty());
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                "unexpected character in {}",
+                key.0
+            );
+            for other in &TEXTURE_EXTENSION_KEYS[i + 1..] {
                 assert_ne!(key.0, other.0);
             }
         }
