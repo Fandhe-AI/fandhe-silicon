@@ -2,6 +2,7 @@
 //!
 //! device に触らない 1 本は全 OS で流れる。device に触る 4 本は macOS だけで、`#[ignore]` を付ける。
 //! device に触る試験は本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
+#![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
