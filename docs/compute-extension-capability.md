@@ -137,6 +137,8 @@ cargo test -p fandhe-silicon-core --features fault-injection --test fault_decora
 | -------- | ---- |
 | `crates/core/tests/compute_extension_key_rows.rs` | 23 鍵を能力問合せの口に通した返り。外の crate から公開のパスだけで引く。`test-support` が要る |
 
+Metal の背後実装が鍵ごとに返す値は [metal-compute-extension-capability](metal-compute-extension-capability.md) にある（TASK-2051）。
+
 - 期待する行の値と、行が無い場合の値はリテラルで書き、実装の関数から作らない
 
 ### 試験の入力と期待
