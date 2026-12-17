@@ -26,17 +26,17 @@ pub const FEATURE_SUBGROUP_VOTE: FeatureId = FeatureId("feature:SUBGROUP.VOTE");
 /// 算術の subgroup 演算の集合を使えるかを問う鍵。
 pub const FEATURE_SUBGROUP_ARITHMETIC: FeatureId = FeatureId("feature:SUBGROUP.ARITHMETIC");
 
-/// ballotの subgroup 演算の集合を使えるかを問う鍵。
+/// ballot の subgroup 演算の集合を使えるかを問う鍵。
 pub const FEATURE_SUBGROUP_BALLOT: FeatureId = FeatureId("feature:SUBGROUP.BALLOT");
 
-/// shuffleの subgroup 演算の集合を使えるかを問う鍵。
+/// shuffle の subgroup 演算の集合を使えるかを問う鍵。
 pub const FEATURE_SUBGROUP_SHUFFLE: FeatureId = FeatureId("feature:SUBGROUP.SHUFFLE");
 
-/// 相対の shuffleの subgroup 演算の集合を使えるかを問う鍵。
+/// 相対の shuffle の subgroup 演算の集合を使えるかを問う鍵。
 pub const FEATURE_SUBGROUP_SHUFFLE_RELATIVE: FeatureId =
     FeatureId("feature:SUBGROUP.SHUFFLE_RELATIVE");
 
-/// fragment と compute での quadの subgroup 演算の集合を使えるかを問う鍵。
+/// fragment と compute での quad の subgroup 演算の集合を使えるかを問う鍵。
 pub const FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE: FeatureId =
     FeatureId("feature:SUBGROUP.QUAD_FRAGMENT_COMPUTE");
 
@@ -515,5 +515,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn list_lengths_match_the_documented_counts() {
+        assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
+        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 93);
+        assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
+    }
+
+    #[test]
+    fn every_declared_constant_is_in_a_list() {
+        let src = include_str!("capability_extension_key.rs");
+        let body = &src[..src.find("mod tests").expect("tests module")];
+        let lists_at = body.find("pub const SUBGROUP_SET_KEYS").expect("lists");
+        let (decls, lists) = body.split_at(lists_at);
+        let mut count = 0;
+        for line in decls.lines() {
+            let Some(rest) = line.strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((name, ty)) = rest.split_once(": ") else {
+                continue;
+            };
+            if !ty.starts_with("FeatureId") {
+                continue;
+            }
+            count += 1;
+            assert!(
+                lists.contains(&format!("    {name},")),
+                "constant not in any list: {name}"
+            );
+        }
+        assert!(count >= 85, "too few constants scanned: {count}");
     }
 }
