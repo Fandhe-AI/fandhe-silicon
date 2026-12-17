@@ -299,7 +299,7 @@ fn device_with_pending() -> (Box<dyn Device>, Arc<Mutex<Vec<ContractError>>>) {
     (device, got)
 }
 
-// DEV-174
+// DEV-173
 #[test]
 fn a_returning_call_delivers_pending_errors_first() {
     for (name, call) in failable() {
@@ -309,7 +309,7 @@ fn a_returning_call_delivers_pending_errors_first() {
     }
 }
 
-// DEV-174
+// DEV-173
 #[test]
 fn poll_and_poll_ex_deliver_pending_errors_first() {
     let (device, got) = device_with_pending();
