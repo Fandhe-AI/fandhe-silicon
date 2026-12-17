@@ -54,6 +54,7 @@ feature `fault-injection` の `Exec::force_unsupported`・`Exec::inject_denormal
 | `lower_layer_is_not_touched` | `query_ex`・`memory`・`queue` の呼び出しが 0 回 |
 | `other_ops_are_unaffected` | 2 入口を呼んだ後の `f16_fma` の出力と報告が、呼ばない場合と等しい |
 | `values_are_distinct` | 足した値が既存の値と互いに異なる |
+| `native_blocking_wait::entries_stay_unavailable_after_lost`（feature `native-blocking-wait`） | `simulate_native_kernels_lost()` の後も、2 入口が `Ok` で理由 `OutsideVocabulary` の報告を返し、`query_route` と等しい。対照の `subgroup_sum_f32` は `DeviceLost` |
 | `test_ports_leave_no_route_ops_alone`（feature `fault-injection`） | 試験用の口を掛けても 2 入口と既存の 4 操作の報告が変わらない |
 
 `make exec-surface-check` の `record:` の `op_fns` は 9、`op_fns_with_report` は 9、末尾の `shader_inputs` は 0。

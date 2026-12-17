@@ -68,6 +68,7 @@ feature `fault-injection` の `Exec::force_unsupported`・`Exec::inject_denormal
 | `lower_layer_results_are_unchanged` | すべて | 入口の呼び出しの前後で、`StubDevice` を直に呼んだ結果（能力の問合せ・`max_buffer_bytes`・`compute()` の有無・空の記録の投入と `poll`）が等しい |
 | `fault_injection::test_ports_do_not_change_reports` | `fault-injection` | `force_unsupported`・`inject_denormal` を 3 値にかけても、3 入口と `query_route` の報告が変わらない。4 つの操作の `query_route` も同じ |
 | `native_blocking_wait::entries_write_nothing_and_run_nothing` | `native-blocking-wait` | 出力と印の buffer が変わらず、`native_kernel_requests()` が増えず、`Outcome::Ran` が 0 件 |
+| `native_blocking_wait::forced_entries_write_nothing_and_run_nothing` | `native-blocking-wait` かつ `fault-injection` | 3 つの操作へ `force_unsupported` をかけた `Exec` でも、出力と印の buffer が変わらず、`native_kernel_requests()` が増えない（強制なしの `entries_write_nothing_and_run_nothing` と同じ確かめを共有） |
 | `native_blocking_wait::entries_are_unchanged_after_lost` | `native-blocking-wait` | `simulate_native_kernels_lost()` の後も報告が変わらず、数の増えが 0。対照の `subgroup_sum_f32` は `DeviceLost` |
 | `entry::tests::constant_lists_exactly_the_semantics_reason_ops` | すべて（crate の中） | すべての `OpId` で、報告の理由が `SemanticsNotPreservable` であることと定数に入っていることが一致する |
 | `fault_injection_ports.rs` の `ports_on_three_entry_ops_leave_reports_and_query_ex_untouched` | `fault-injection` | 3 値への `force_unsupported`・差し込みの前後で、`query_route` の報告が変わらず、`query_ex` の呼び出しが 0 回 |

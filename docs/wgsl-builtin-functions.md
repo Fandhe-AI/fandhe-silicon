@@ -80,3 +80,42 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::builtin_function
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
+
+## 能力と宣言を要る語の入口
+
+- 所在は `builtin_function.rs`。`check_builtin_function` は `check_builtin_function(call, enabled, caps)` の形で、`enabled` は `EnabledExtensions`、`caps` は `Capabilities`（TASK-1624）
+- 型の綴りを照らす入口は `check_atomic_type`・`check_ray_struct_type`・`check_cooperative_matrix_type`（形は `CooperativeMatrixSize`）。どれも位置を `Option<DiagnosticLocation>` で受ける。`check_atomic_type` は段を受けないので、段の規則も書き込みの鍵も当てない
+- 能力は `S2` 以上で満たし、1 つの機能につき 1 回だけ問い合わせる。拒否は最初の 1 件だけ
+- 一様な制御流を要る語は、能力と宣言がそろっても `Accepted` を返さない
+- 協調行列の形は呼び手が一覧で渡し、組が無ければ（空のときも）`matrix shape` で拒む
+
+### 照らす順と文言
+
+表に無い名前、どの組でも拒む語、定数式の文脈、`enable` の宣言、ステージ、引数の種別・数値型・形式、アドレス空間、`Workgroup` の atomic のステージ、アクセス、能力の順。能力より前の拒否では問い合わせない。
+
+| 場合 | 文言 |
+| ---- | ---- |
+| 能力の不足 | `language item not supported by device: <語>: <機能>=<段階>`。どれか 1 つでよい組は `, ` でつなぐ。接頭辞 `feature:` だけを外し、`downlevel:` は残す |
+| 宣言が無い | `language rule not satisfied: <語>: enable <名前>`。どれか 1 つでよいときは ` or ` でつなぐ |
+| 規則の違反 | 規則に `access mode`・`matrix shape` が加わる |
+
+`Storage(ReadWrite)` の atomic・テクスチャの atomic・`textureStore` は、届く段が頂点を含めば頂点の書き込みの鍵、fragment を含めば fragment の書き込みの鍵をこの順に要る。`Workgroup` の atomic は compute 系の段だけで通り、鍵は引かない。
+
+## 能力と宣言を要る語の試験
+
+所在は `builtin_function.rs` の `tests` と doctest。能力は試験の中の小さな `Capabilities` の実装が返し、引いた鍵も記録する。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 表 | 語の総数 165、集合の鍵 7 つの文字列 |
+| 文言 | 能力の不足・どれか 1 つ・`downlevel:`・宣言が無い（` or ` を含む）→ `reason` の全文 |
+| 書き込みの鍵 | 各段・和・空の集合 → 引いた鍵の並び |
+| atomic | 数値型・空間・アクセス・64 ビットの緩い組と厳しい組・`Workgroup` のステージ |
+| 全機能が非対応 | 能力を要る全語 → 能力の不足で拒む |
+| 順 | 宣言・ステージ・引数が先に外れる → 先の規則の文言、問い合わせ 0 回 |
+| 型の関数 | 通る例・拒む例 |
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::builtin_function
+cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
+```
