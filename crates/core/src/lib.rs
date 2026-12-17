@@ -142,3 +142,6 @@ pub mod out_of_bounds_access;
 pub mod compute_extension;
 pub mod entry_gate;
 pub mod shape_check;
+
+#[doc(hidden)]
+pub mod scoped_device;
