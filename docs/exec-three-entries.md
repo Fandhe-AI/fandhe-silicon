@@ -13,6 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 操作の識別子 | `crates/exec/src/route.rs` の `OpId::ExternalInteropSharedMemory`・`OpId::HardwareRayTracing`・`OpId::UnifiedMemorySharing`（この順） |
 | 識別子の一覧 | 同じファイルの `pub const SEMANTICS_NOT_PRESERVABLE: &[OpId]`（上の 3 値をこの順に持つ。`lib.rs` から再公開） |
 | 理由の値 | 同じファイルの `UnavailableReason::SemanticsNotPreservable` |
+| 試験 | `crates/exec/tests/three_entries.rs` と、`crates/exec/src/entry.rs` の単体試験 `tests::constant_lists_exactly_the_semantics_reason_ops` |
 
 ## 入口の返り値
 
@@ -52,3 +53,20 @@ feature `fault-injection` の `Exec::force_unsupported`・`Exec::inject_denormal
 | `crates/exec/tests/unsupported_fields.rs` | `unsupported_carries_entry_name_and_device_backend` の 3 つの入口の呼び出し |
 
 どれも報告の 6 欄を上の表の値と 1 欄ずつ照らす。
+
+## 試験
+
+`crates/exec/tests/three_entries.rs` は、`Device`・`Capabilities` の呼び出しを 1 つの数で数える device（中は `StubDevice`）を使う。
+3 入口 × 既定の印 4 通り × 上書き 5 通り × 能力の答え 5 通りを回す。
+
+| 試験 | 流れる feature | 内容 |
+| ---- | -------------- | ---- |
+| `entries_return_fixed_report` | すべて | 報告の 6 欄が上の表の値 |
+| `query_route_equals_entry_report` | すべて | `Exec::query_route` が `Ok` で、入口の報告と等しい |
+| `entries_do_not_call_device` | すべて | 入口と `query_route` の呼び出しの前後で数の増えが 0。対照の `subgroup_sum_u32` では増える |
+| `constant_matches_entry_reports` | すべて | `SEMANTICS_NOT_PRESERVABLE` が 3 値とこの順で等しく、3 入口の報告の `op` の並びと等しい |
+| `lower_layer_results_are_unchanged` | すべて | 入口の呼び出しの前後で、`StubDevice` を直に呼んだ結果（能力の問合せ・`max_buffer_bytes`・`compute()` の有無・空の記録の投入と `poll`）が等しい |
+| `fault_injection::test_ports_do_not_change_reports` | `fault-injection` | `force_unsupported`・`inject_denormal` を 3 値にかけても、3 入口と `query_route` の報告が変わらない。4 つの操作の `query_route` も同じ |
+| `native_blocking_wait::entries_write_nothing_and_run_nothing` | `native-blocking-wait` | 出力と印の buffer が変わらず、`native_kernel_requests()` が増えず、`Outcome::Ran` が 0 件 |
+| `native_blocking_wait::entries_are_unchanged_after_lost` | `native-blocking-wait` | `simulate_native_kernels_lost()` の後も報告が変わらず、数の増えが 0。対照の `subgroup_sum_f32` は `DeviceLost` |
+| `entry::tests::constant_lists_exactly_the_semantics_reason_ops` | すべて（crate の中） | すべての `OpId` で、報告の理由が `SemanticsNotPreservable` であることと定数に入っていることが一致する |
