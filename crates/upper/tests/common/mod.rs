@@ -77,6 +77,8 @@ pub struct Overrides {
     pub submit: Option<ContractError>,
     /// `gpu_timing` の値。
     pub gpu_timing: Option<GpuTiming>,
+    /// `query_ex` の値。どの鍵にも同じ値を返す。
+    pub query_ex: Option<CapabilityQuery>,
     /// `dispatch_checked` が先頭から 1 つずつ返す値。空なら `StubDevice` の queue へ渡した結果を返す。
     pub dispatch_checked: RefCell<VecDeque<Result<(), ContractError>>>,
     /// `wait_blocking` を `Err` にする。
@@ -126,7 +128,10 @@ impl Capabilities for Recorder {
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         self.record(Call::QueryEx { feature });
-        self.inner.query_ex(feature)
+        match self.overrides.query_ex {
+            Some(q) => q,
+            None => self.inner.query_ex(feature),
+        }
     }
 }
 
