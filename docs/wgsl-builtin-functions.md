@@ -159,3 +159,25 @@ cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_built
 ```sh
 cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
 ```
+
+## 公開のパスの試験: 協調行列とレイと順
+
+所在は同じ `crates/core/tests/wgsl_builtin_functions.rs`。宣言の集合は `enable` を書いたソースから作り、期待の文言と引いた鍵の並びはリテラルで書く。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 協調行列の型 | 大きさ 2 × 数値型 10 × 形の一覧 → 宣言、数値型、一覧、能力の順に拒み、引く鍵は能力に届いたときの 1 つ |
+| `coopMultiplyAdd` | 全段 → compute だけ一様な制御流の確かめを要り、ほかは `stage`。空の集合は確かめを要る |
+| `coopLoadT`・`coopStoreT` | 全宣言・全機能 → 全段で受け付けない。`coopLoad`・`coopStore` は表に無い |
+| レイの 10 語 | 宣言の有無 × 機能の有無 × 全段 → 要る宣言と鍵の順に照らし、鍵を 1 つずつ欠くとその鍵まで引いて拒む |
+| レイの型 | 宣言と機能のどちらも 1 つで足りる。両方欠けると両方の名前を並べて拒む |
+| 理由の名前 | 理由 `ProvidedBySameGpu` の拒否 → 理由の名前が載り、受け持つ側の名前は載らない |
+| 段階の境 | `atomicAdd`（`f32`）× 段階 → `S2` 以上だけ通り、`reason` は全文で一致 |
+| 順 | 宣言が足りない呼び出し → ステージや機能が足りなくても宣言の拒否で、鍵は引かない |
+| 表に無い名前 | 空文字・65 バイト・非 ASCII → 長さだけを出し、元の綴りは出ない |
+| 位置 | 位置あり → `<行>:<列>: ` が前に付く。なしは付かず、受理は変わらない |
+| 同じ結果 | 同じ入力を 2 回 → 結果が等しく、記録は 2 回分 |
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
+```

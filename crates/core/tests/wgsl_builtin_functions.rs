@@ -6,15 +6,20 @@
 //! atomic・テクスチャの atomic・`textureStore`・subgroup・quad の群は能力を要るので、
 //! 結果に加えて、引いた鍵の並びと拒否の `reason` の全文も照らす。
 //!
+//! 協調行列とレイの群、段階の境、照らす順、表に無い名前、位置、繰り返しの結果も照らす。
+//!
 //! 要る feature は `wgsl` と `test-support`。
 
 use std::sync::Arc;
 
 use fandhe_silicon_core::binding::ShaderStageSet;
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
 use fandhe_silicon_core::capability_rule::{CapabilityTable, Step, StepLog};
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+use fandhe_silicon_core::compile_diagnostic::DiagnosticLocation;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_core::texture::StorageTextureAccess;
 use fandhe_silicon_core::texture_format::TextureFormat;
@@ -22,6 +27,9 @@ use fandhe_silicon_core::wgsl::check_atomic_type;
 use fandhe_silicon_core::wgsl::{
     AccessMode, AddressSpace, BuiltinAcceptance, BuiltinCall, BuiltinOperand, EnabledExtensions,
     WgslScalar, check_builtin_function,
+};
+use fandhe_silicon_core::wgsl::{
+    CooperativeMatrixSize, check_cooperative_matrix_type, check_ray_struct_type, parse_source,
 };
 
 const ALL_STAGES: [ShaderStageSet; 9] = [
@@ -1419,4 +1427,811 @@ fn fragment_rejects_subgroup_and_quad_words() {
             );
         }
     }
+}
+
+const KEY_COOP: &str = "feature:EXPERIMENTAL_COOPERATIVE_MATRIX";
+const KEY_RAY_QUERY: &str = "feature:EXPERIMENTAL_RAY_QUERY";
+const KEY_RAY_VERTEX: &str = "feature:EXPERIMENTAL_RAY_HIT_VERTEX_RETURN";
+const KEY_RAY_PIPELINE: &str = "feature:EXPERIMENTAL_RAY_TRACING_PIPELINES";
+
+const ENABLE_COOP: &str = "wgpu_cooperative_matrix";
+const ENABLE_RAY_QUERY: &str = "wgpu_ray_query";
+const ENABLE_RAY_VERTEX: &str = "wgpu_ray_query_vertex_return";
+const ENABLE_RAY_PIPELINE: &str = "wgpu_ray_tracing_pipeline";
+const RAY_ENABLES: [&str; 3] = [ENABLE_RAY_QUERY, ENABLE_RAY_VERTEX, ENABLE_RAY_PIPELINE];
+const ALL_ENABLES: [&str; 4] = [
+    ENABLE_COOP,
+    ENABLE_RAY_QUERY,
+    ENABLE_RAY_VERTEX,
+    ENABLE_RAY_PIPELINE,
+];
+
+/// レイの 10 語、要る `enable` の名前、引く鍵の順。
+const RAY_WORDS: [(&str, &str, &[&str]); 10] = [
+    ("rayQueryInitialize", ENABLE_RAY_QUERY, &[KEY_RAY_QUERY]),
+    ("rayQueryProceed", ENABLE_RAY_QUERY, &[KEY_RAY_QUERY]),
+    ("rayQueryTerminate", ENABLE_RAY_QUERY, &[KEY_RAY_QUERY]),
+    (
+        "rayQueryGetCommittedIntersection",
+        ENABLE_RAY_QUERY,
+        &[KEY_RAY_QUERY],
+    ),
+    (
+        "rayQueryGetCandidateIntersection",
+        ENABLE_RAY_QUERY,
+        &[KEY_RAY_QUERY],
+    ),
+    (
+        "rayQueryConfirmIntersection",
+        ENABLE_RAY_QUERY,
+        &[KEY_RAY_QUERY],
+    ),
+    (
+        "rayQueryGenerateIntersection",
+        ENABLE_RAY_QUERY,
+        &[KEY_RAY_QUERY],
+    ),
+    (
+        "getCommittedHitVertexPositions",
+        ENABLE_RAY_VERTEX,
+        &[KEY_RAY_QUERY, KEY_RAY_VERTEX],
+    ),
+    (
+        "getCandidateHitVertexPositions",
+        ENABLE_RAY_VERTEX,
+        &[KEY_RAY_QUERY, KEY_RAY_VERTEX],
+    ),
+    ("traceRay", ENABLE_RAY_PIPELINE, &[KEY_RAY_PIPELINE]),
+];
+
+const RAY_TYPES: [&str; 2] = ["RayDesc", "RayIntersection"];
+
+const BACKENDS: [BackendKind; 4] = [
+    BackendKind::Metal,
+    BackendKind::Vulkan,
+    BackendKind::Cuda,
+    BackendKind::Dx12Compute,
+];
+
+const COOP_TYPES: [(CooperativeMatrixSize, WgslScalar, &str); 20] = [
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::Bool,
+        "coop_mat8x8<bool>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::I32,
+        "coop_mat8x8<i32>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::U32,
+        "coop_mat8x8<u32>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::F32,
+        "coop_mat8x8<f32>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::F16,
+        "coop_mat8x8<f16>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::F64,
+        "coop_mat8x8<f64>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::I16,
+        "coop_mat8x8<i16>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::U16,
+        "coop_mat8x8<u16>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::I64,
+        "coop_mat8x8<i64>",
+    ),
+    (
+        CooperativeMatrixSize::Size8x8,
+        WgslScalar::U64,
+        "coop_mat8x8<u64>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::Bool,
+        "coop_mat16x16<bool>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::I32,
+        "coop_mat16x16<i32>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::U32,
+        "coop_mat16x16<u32>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::F32,
+        "coop_mat16x16<f32>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::F16,
+        "coop_mat16x16<f16>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::F64,
+        "coop_mat16x16<f64>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::I16,
+        "coop_mat16x16<i16>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::U16,
+        "coop_mat16x16<u16>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::I64,
+        "coop_mat16x16<i64>",
+    ),
+    (
+        CooperativeMatrixSize::Size16x16,
+        WgslScalar::U64,
+        "coop_mat16x16<u64>",
+    ),
+];
+
+type TypeOutcome = Result<(), String>;
+type ShapeList = Vec<(CooperativeMatrixSize, WgslScalar)>;
+
+/// 宣言の名前だけを `enable` に書いたソースから集合を作る。
+fn declared(names: &[&str]) -> EnabledExtensions {
+    let source: String = names
+        .iter()
+        .map(|name| format!("enable {name};\n"))
+        .collect();
+    let unit = parse_source(&source).expect("source parses");
+    EnabledExtensions::from_unit(&unit, &source)
+}
+
+fn reason_query(reason: UnsupportedReason) -> CapabilityQuery {
+    CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(reason),
+        evidence: None,
+    }
+}
+
+/// 宣言が無い拒否。`names` は `enable` の後ろに並ぶ綴り。
+fn needs_enable(word: &str, names: &str) -> Outcome {
+    Err(format!(
+        "language rule not satisfied: {word}: enable {names}"
+    ))
+}
+
+fn unit_of(outcome: Outcome) -> TypeOutcome {
+    outcome.map(|_| ())
+}
+
+/// 位置を前置きした拒否。受理はそのまま。
+fn located(outcome: &Outcome, prefix: &str) -> Outcome {
+    outcome
+        .clone()
+        .map_err(|reason| format!("{prefix}{reason}"))
+}
+
+fn probe_with(
+    call: &BuiltinCall<'_>,
+    enabled: &EnabledExtensions,
+    table: CapabilityTable,
+) -> (Outcome, Vec<FeatureId>) {
+    let log = Arc::new(StepLog::new());
+    let table = table.with_log(Arc::clone(&log));
+    let result = check_builtin_function(call, enabled, &table);
+    (flatten(result), read_keys(&log))
+}
+
+fn expect_with(
+    call: &BuiltinCall<'_>,
+    enabled: &EnabledExtensions,
+    table: CapabilityTable,
+    outcome: Outcome,
+    keys: &[&'static str],
+    note: &str,
+) {
+    let (got, read) = probe_with(call, enabled, table);
+    assert_eq!(got, outcome, "{call:?} {note}");
+    assert_eq!(read, ids(keys), "{call:?} {note}");
+}
+
+fn type_probe(
+    table: CapabilityTable,
+    run: impl FnOnce(&CapabilityTable) -> Result<(), ContractError>,
+) -> (TypeOutcome, Vec<FeatureId>) {
+    let log = Arc::new(StepLog::new());
+    let table = table.with_log(Arc::clone(&log));
+    let result = flatten(run(&table));
+    (result, read_keys(&log))
+}
+
+fn expect_type(
+    table: CapabilityTable,
+    run: impl FnOnce(&CapabilityTable) -> Result<(), ContractError>,
+    outcome: TypeOutcome,
+    keys: &[&'static str],
+    note: &str,
+) {
+    let (got, read) = type_probe(table, run);
+    assert_eq!(got, outcome, "{note}");
+    assert_eq!(read, ids(keys), "{note}");
+}
+
+fn coop_add(stages: ShaderStageSet) -> BuiltinCall<'static> {
+    BuiltinCall::new("coopMultiplyAdd", stages)
+}
+
+// TASK-1624（ART-123）: 協調行列の型は 宣言、数値型、形の一覧、能力の順に照らす。
+#[test]
+fn cooperative_matrix_types_follow_declaration_scalar_shape_then_feature() {
+    let tables: [(&str, TableBuilder, bool); 2] = [
+        ("S2", || table_at(S2), true),
+        ("S0", || table_at(S0), false),
+    ];
+    for (size, scalar, word) in COOP_TYPES {
+        let other_size = if size == CooperativeMatrixSize::Size8x8 {
+            CooperativeMatrixSize::Size16x16
+        } else {
+            CooperativeMatrixSize::Size8x8
+        };
+        let other_scalar = if scalar == WgslScalar::F16 {
+            WgslScalar::F32
+        } else {
+            WgslScalar::F16
+        };
+        let lists: [(&str, ShapeList, bool); 4] = [
+            ("empty", vec![], false),
+            ("only", vec![(size, scalar)], true),
+            ("other size", vec![(other_size, scalar)], false),
+            ("other scalar", vec![(size, other_scalar)], false),
+        ];
+        for (declared_on, enabled) in [(false, declared(&[])), (true, declared(&[ENABLE_COOP]))] {
+            for (list_name, shapes, listed) in &lists {
+                for (table_name, build, passes) in tables {
+                    let note = format!("{word} {declared_on} {list_name} {table_name}");
+                    let (expected, keys): (TypeOutcome, Vec<&'static str>) = if !declared_on {
+                        (unit_of(needs_enable(word, ENABLE_COOP)), vec![])
+                    } else if !matches!(scalar, WgslScalar::F16 | WgslScalar::F32) {
+                        (rule_err(word, "operand"), vec![])
+                    } else if !listed {
+                        (rule_err(word, "matrix shape"), vec![])
+                    } else if passes {
+                        (Ok(()), vec![KEY_COOP])
+                    } else {
+                        (unit_of(lacks(word, &[KEY_COOP])), vec![KEY_COOP])
+                    };
+                    expect_type(
+                        build(),
+                        |caps| {
+                            check_cooperative_matrix_type(
+                                size, scalar, shapes, &enabled, None, caps,
+                            )
+                        },
+                        expected,
+                        &keys,
+                        &note,
+                    );
+                }
+            }
+        }
+    }
+}
+
+// TASK-1624（ART-123）: `coopMultiplyAdd` は compute だけ一様な制御流の確かめを要り、ほかの段は `stage` で拒む。
+#[test]
+fn cooperative_multiply_add_reaches_compute_only() {
+    let all = declared(&ALL_ENABLES);
+    for stages in ALL_STAGES {
+        let note = format!("{stages:?}");
+        let call = coop_add(stages);
+        if stages == ShaderStageSet::COMPUTE {
+            let uniform = Ok(BuiltinAcceptance::RequiresUniformControlFlow);
+            expect_with(&call, &all, table_at(S2), uniform, &[KEY_COOP], &note);
+            let off = lacks("coopMultiplyAdd", &[KEY_COOP]);
+            expect_with(&call, &all, table_at(S0), off, &[KEY_COOP], &note);
+        } else {
+            let stage = rule("coopMultiplyAdd", "stage");
+            expect_with(&call, &all, table_at(S2), stage.clone(), &[], &note);
+            expect_with(&call, &all, table_at(S0), stage, &[], &note);
+        }
+    }
+    let union = coop_add(ShaderStageSet::COMPUTE | ShaderStageSet::TASK);
+    let stage = rule("coopMultiplyAdd", "stage");
+    expect_with(&union, &all, table_at(S2), stage, &[], "compute and task");
+    let empty = coop_add(ShaderStageSet::NONE);
+    let uniform = Ok(BuiltinAcceptance::RequiresUniformControlFlow);
+    expect_with(&empty, &all, table_at(S2), uniform, &[KEY_COOP], "empty");
+}
+
+// TASK-1624（ART-123）: `coopLoadT` と `coopStoreT` は全機能と宣言があっても拒み、`coopLoad` と `coopStore` は表に無い。
+#[test]
+fn cooperative_load_and_store_words_are_refused() {
+    let all = declared(&ALL_ENABLES);
+    for stages in ALL_STAGES {
+        let note = format!("{stages:?}");
+        for word in ["coopLoadT", "coopStoreT"] {
+            let call = BuiltinCall::new(word, stages);
+            let refused = Err(format!("language item not accepted: {word}"));
+            expect_with(&call, &all, table_at(S2), refused, &[], &note);
+        }
+        for word in ["coopLoad", "coopStore"] {
+            let call = BuiltinCall::new(word, stages);
+            let unknown = Err(format!("language item not recognized: {word}"));
+            expect_with(&call, &all, table_at(S2), unknown, &[], &note);
+        }
+    }
+}
+
+// TASK-1624（ART-124）: レイの 10 語は要る宣言と鍵の順に照らし、全段で同じ結果になる。
+#[test]
+fn ray_words_need_their_declaration_then_keys() {
+    let all = declared(&ALL_ENABLES);
+    let none = declared(&[]);
+    for (word, enable, keys) in RAY_WORDS {
+        let others: Vec<&str> = RAY_ENABLES
+            .iter()
+            .copied()
+            .filter(|name| *name != enable)
+            .collect();
+        let lacking = declared(&others);
+        for stages in ALL_STAGES {
+            let call = BuiltinCall::new(word, stages);
+            let note = format!("{stages:?}");
+            let accepted = Ok(BuiltinAcceptance::Accepted);
+            expect_with(&call, &all, table_at(S2), accepted, keys, &note);
+            for enabled in [&lacking, &none] {
+                for default in [S2, S0] {
+                    let missing = needs_enable(word, enable);
+                    expect_with(&call, enabled, table_at(default), missing, &[], &note);
+                }
+            }
+            let first = &keys[..1];
+            expect_with(&call, &all, table_at(S0), lacks(word, first), first, &note);
+            for (index, key) in keys.iter().enumerate() {
+                let table = set(table_at(S2), key, S0);
+                let outcome = lacks(word, &[*key]);
+                expect_with(&call, &all, table, outcome, &keys[..=index], key);
+            }
+        }
+    }
+}
+
+// TASK-1624（ART-124）: レイの型は宣言も機能もどちらか 1 つで足り、組み合わせは問わない。
+#[test]
+fn ray_types_need_one_declaration_and_one_feature() {
+    let declarations: [(&str, &[&str], bool); 5] = [
+        ("none", &[], false),
+        ("query", &[ENABLE_RAY_QUERY], true),
+        ("pipeline", &[ENABLE_RAY_PIPELINE], true),
+        ("vertex only", &[ENABLE_RAY_VERTEX], false),
+        ("both", &[ENABLE_RAY_QUERY, ENABLE_RAY_PIPELINE], true),
+    ];
+    let both_off = "EXPERIMENTAL_RAY_QUERY=S0, EXPERIMENTAL_RAY_TRACING_PIPELINES=S0";
+    for name in RAY_TYPES {
+        for (decl_name, names, declared_ok) in declarations {
+            let enabled = declared(names);
+            for query in [S2, S0] {
+                for pipeline in [S2, S0] {
+                    let table = set(
+                        set(table_at(S0), KEY_RAY_QUERY, query),
+                        KEY_RAY_PIPELINE,
+                        pipeline,
+                    );
+                    let note = format!("{name} {decl_name} {query:?} {pipeline:?}");
+                    let (expected, keys): (TypeOutcome, Vec<&'static str>) = if !declared_ok {
+                        let names = "wgpu_ray_query or wgpu_ray_tracing_pipeline";
+                        (unit_of(needs_enable(name, names)), vec![])
+                    } else if query == S2 {
+                        (Ok(()), vec![KEY_RAY_QUERY])
+                    } else if pipeline == S2 {
+                        (Ok(()), vec![KEY_RAY_QUERY, KEY_RAY_PIPELINE])
+                    } else {
+                        (
+                            unit_of(unsupported(name, both_off)),
+                            vec![KEY_RAY_QUERY, KEY_RAY_PIPELINE],
+                        )
+                    };
+                    expect_type(
+                        table,
+                        |caps| check_ray_struct_type(name, &enabled, None, caps),
+                        expected,
+                        &keys,
+                        &note,
+                    );
+                }
+            }
+        }
+    }
+}
+
+// TASK-1624（ART-124）: 理由が `ProvidedBySameGpu` の拒否には理由の名前が載り、受け持つ側の名前は載らない。
+#[test]
+fn provided_by_same_gpu_names_the_reason_only() {
+    let all = declared(&ALL_ENABLES);
+    for backend in BACKENDS {
+        let reason = reason_query(UnsupportedReason::ProvidedBySameGpu { backend });
+        let spelled = format!("{backend:?}");
+        let text = "Unsupported(ProvidedBySameGpu)";
+        for (word, _, keys) in RAY_WORDS {
+            for (index, key) in keys.iter().enumerate() {
+                let table = table_at(S2).with(FeatureId(key), reason);
+                let detail = format!("{}={text}", short(key));
+                let outcome = unsupported(word, &detail);
+                let call = BuiltinCall::new(word, ShaderStageSet::COMPUTE);
+                let (got, read) = probe_with(&call, &all, table);
+                assert_eq!(got, outcome, "{word} {key}");
+                assert_eq!(read, ids(&keys[..=index]), "{word} {key}");
+                assert!(!got.unwrap_err().contains(&spelled), "{word} {key}");
+            }
+        }
+        let both = table_at(S2)
+            .with(FeatureId(KEY_RAY_QUERY), reason)
+            .with(FeatureId(KEY_RAY_PIPELINE), reason);
+        let detail =
+            format!("EXPERIMENTAL_RAY_QUERY={text}, EXPERIMENTAL_RAY_TRACING_PIPELINES={text}");
+        for name in RAY_TYPES {
+            let (got, read) = type_probe(both.clone(), |caps| {
+                check_ray_struct_type(name, &all, None, caps)
+            });
+            assert_eq!(got, unit_of(unsupported(name, &detail)), "{name}");
+            assert_eq!(read, ids(&[KEY_RAY_QUERY, KEY_RAY_PIPELINE]), "{name}");
+            assert!(!got.unwrap_err().contains(&spelled), "{name}");
+        }
+        let coop = table_at(S2).with(FeatureId(KEY_COOP), reason);
+        let call = coop_add(ShaderStageSet::COMPUTE);
+        let (got, _) = probe_with(&call, &all, coop);
+        let detail = format!("EXPERIMENTAL_COOPERATIVE_MATRIX={text}");
+        assert_eq!(got, unsupported("coopMultiplyAdd", &detail));
+        assert!(!got.unwrap_err().contains(&spelled));
+    }
+}
+
+// TASK-1624: 機能 1 つの語は段階 `S2` 以上だけ通り、`reason` の全文を段階と理由ごとに照らす。
+#[test]
+fn single_feature_word_passes_from_s2_only() {
+    let call = atomic_call(
+        "atomicAdd",
+        WgslScalar::F32,
+        STORAGE_RW,
+        false,
+        ShaderStageSet::COMPUTE,
+    );
+    let accepting = [
+        CapabilityLevel::S2,
+        CapabilityLevel::S3,
+        CapabilityLevel::S4,
+        CapabilityLevel::S5,
+        CapabilityLevel::S6,
+    ];
+    for current in accepting {
+        let table =
+            table_at(CapabilityLevel::Unsupported).with(FeatureId(KEY_FLOAT32), level(current));
+        let note = format!("{current:?}");
+        expect(
+            &call,
+            table,
+            Ok(BuiltinAcceptance::Accepted),
+            &[KEY_FLOAT32],
+            &note,
+        );
+    }
+    let refused: [(CapabilityQuery, &str); 6] = [
+        (level(S0), "S0"),
+        (level(CapabilityLevel::S1), "S1"),
+        (reason_query(UnsupportedReason::NoApi), "Unsupported(NoApi)"),
+        (
+            reason_query(UnsupportedReason::NotSupported),
+            "Unsupported(NotSupported)",
+        ),
+        (
+            reason_query(UnsupportedReason::UnknownFeature),
+            "Unsupported(UnknownFeature)",
+        ),
+        (
+            reason_query(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+            "Unsupported(ProvidedBySameGpu)",
+        ),
+    ];
+    for (query, text) in refused {
+        let table = table_at(CapabilityLevel::S6).with(FeatureId(KEY_FLOAT32), query);
+        let detail = format!("SHADER_FLOAT32_ATOMIC={text}");
+        expect(
+            &call,
+            table,
+            unsupported("atomicAdd", &detail),
+            &[KEY_FLOAT32],
+            text,
+        );
+    }
+}
+
+// TASK-1624: 宣言が足りない呼び出しは、ステージや機能が足りなくても宣言の拒否になる。
+#[test]
+fn declaration_is_checked_before_stage_and_feature() {
+    let none = declared(&[]);
+    let all = declared(&ALL_ENABLES);
+    let vertex = coop_add(ShaderStageSet::VERTEX);
+    let compute = coop_add(ShaderStageSet::COMPUTE);
+    let missing = needs_enable("coopMultiplyAdd", ENABLE_COOP);
+    expect_with(
+        &compute,
+        &none,
+        table_at(S0),
+        missing.clone(),
+        &[],
+        "declaration and feature",
+    );
+    expect_with(
+        &vertex,
+        &none,
+        table_at(S2),
+        missing.clone(),
+        &[],
+        "declaration and stage",
+    );
+    expect_with(&vertex, &none, table_at(S0), missing, &[], "all three");
+    let stage = rule("coopMultiplyAdd", "stage");
+    expect_with(&vertex, &all, table_at(S0), stage, &[], "stage and feature");
+
+    let trace = BuiltinCall::new("traceRay", ShaderStageSet::COMPUTE);
+    let missing = needs_enable("traceRay", ENABLE_RAY_PIPELINE);
+    expect_with(&trace, &none, table_at(S0), missing, &[], "ray word");
+
+    let name = "RayDesc";
+    let names = "wgpu_ray_query or wgpu_ray_tracing_pipeline";
+    expect_type(
+        table_at(S0),
+        |caps| check_ray_struct_type(name, &none, None, caps),
+        unit_of(needs_enable(name, names)),
+        &[],
+        "ray type",
+    );
+    let shapes = [(CooperativeMatrixSize::Size8x8, WgslScalar::F16)];
+    expect_type(
+        table_at(S0),
+        |caps| {
+            check_cooperative_matrix_type(
+                CooperativeMatrixSize::Size8x8,
+                WgslScalar::F16,
+                &shapes,
+                &none,
+                None,
+                caps,
+            )
+        },
+        unit_of(needs_enable("coop_mat8x8<f16>", ENABLE_COOP)),
+        &[],
+        "coop type",
+    );
+}
+
+// TASK-1624: 表に無い名前は、全部の宣言と機能があっても拒み、載せられない名前は長さだけを出す。
+#[test]
+fn unlisted_names_are_refused_without_spelling_unprintable_ones() {
+    let all = declared(&ALL_ENABLES);
+    let long_ok = "a".repeat(64);
+    let long_bad = "a".repeat(65);
+    let cases: [(&str, String); 7] = [
+        ("noSuch", "language item not recognized: noSuch".to_string()),
+        ("Abs", "language item not recognized: Abs".to_string()),
+        ("", "language item not recognized: ".to_string()),
+        (&long_ok, format!("language item not recognized: {long_ok}")),
+        (
+            &long_bad,
+            "language item not recognized: 65 bytes".to_string(),
+        ),
+        (
+            "\u{3042}",
+            "language item not recognized: 3 bytes".to_string(),
+        ),
+        (
+            "raydesc",
+            "language item not recognized: raydesc".to_string(),
+        ),
+    ];
+    for (name, reason) in cases {
+        let call = BuiltinCall::new(name, ShaderStageSet::COMPUTE);
+        expect_with(&call, &all, table_at(S2), Err(reason.clone()), &[], name);
+        if name != "raydesc" {
+            let (got, _) = type_probe(table_at(S2), |caps| {
+                check_ray_struct_type(name, &all, None, caps)
+            });
+            assert_eq!(got, Err(reason.clone()), "{name}");
+        }
+        if name.len() > 64 || !name.is_ascii() {
+            assert!(!reason.contains(name), "{name}");
+        }
+    }
+    for name in ["noSuch", "Abs", "", "raydesc"] {
+        let expected = Err(format!("language item not recognized: {name}"));
+        let (got, read) = type_probe(table_at(S2), |caps| {
+            check_ray_struct_type(name, &all, None, caps)
+        });
+        assert_eq!(got, expected, "{name}");
+        assert!(read.is_empty(), "{name}");
+    }
+}
+
+// TASK-1624: 位置を渡すと拒否の前に `<行>:<列>: ` が付き、渡さなければ付かない。受理は位置で変わらない。
+#[test]
+fn location_prefixes_every_kind_of_refusal() {
+    let all = declared(&ALL_ENABLES);
+    let none = declared(&[]);
+    let location = DiagnosticLocation::new(7, 3, 40, 5);
+    let prefix = "7:3: ";
+    let cases: [(
+        &str,
+        &str,
+        ShaderStageSet,
+        &EnabledExtensions,
+        CapabilityLevel,
+    ); 6] = [
+        ("unlisted", "noSuch", ShaderStageSet::COMPUTE, &all, S2),
+        (
+            "never accepted",
+            "coopLoadT",
+            ShaderStageSet::COMPUTE,
+            &all,
+            S2,
+        ),
+        ("rule", "coopMultiplyAdd", ShaderStageSet::VERTEX, &all, S2),
+        (
+            "declaration",
+            "traceRay",
+            ShaderStageSet::COMPUTE,
+            &none,
+            S2,
+        ),
+        (
+            "capability",
+            "coopMultiplyAdd",
+            ShaderStageSet::COMPUTE,
+            &all,
+            S0,
+        ),
+        ("accepted", "traceRay", ShaderStageSet::COMPUTE, &all, S2),
+    ];
+    for (note, word, stages, enabled, default) in cases {
+        let plain = BuiltinCall::new(word, stages);
+        let (without, keys) = probe_with(&plain, enabled, table_at(default));
+        let with_location = plain.at(location);
+        let expected = located(&without, prefix);
+        expect_with(
+            &with_location,
+            enabled,
+            table_at(default),
+            expected,
+            &keys.iter().map(|k| k.0).collect::<Vec<_>>(),
+            note,
+        );
+        assert_eq!(without.is_ok(), note == "accepted", "{note}");
+    }
+    let shapes = [(CooperativeMatrixSize::Size8x8, WgslScalar::F16)];
+    let coop =
+        |enabled: &EnabledExtensions, at: Option<DiagnosticLocation>, caps: &CapabilityTable| {
+            check_cooperative_matrix_type(
+                CooperativeMatrixSize::Size8x8,
+                WgslScalar::F16,
+                &shapes,
+                enabled,
+                at,
+                caps,
+            )
+        };
+    for at in [None, Some(location)] {
+        let front = if at.is_some() { prefix } else { "" };
+        let word = "coop_mat8x8<f16>";
+        let cases: [(&str, TypeOutcome); 4] = [
+            ("coop declaration", unit_of(needs_enable(word, ENABLE_COOP))),
+            ("coop capability", unit_of(lacks(word, &[KEY_COOP]))),
+            ("coop accepted", Ok(())),
+            (
+                "ray unlisted",
+                Err("language item not recognized: noSuch".to_string()),
+            ),
+        ];
+        for (note, plain) in cases {
+            let expected = plain.map_err(|reason| format!("{front}{reason}"));
+            let (got, _) = match note {
+                "coop declaration" => type_probe(table_at(S2), |caps| coop(&none, at, caps)),
+                "coop capability" => type_probe(table_at(S0), |caps| {
+                    coop(&declared(&[ENABLE_COOP]), at, caps)
+                }),
+                "coop accepted" => type_probe(table_at(S2), |caps| {
+                    coop(&declared(&[ENABLE_COOP]), at, caps)
+                }),
+                _ => type_probe(table_at(S2), |caps| {
+                    check_ray_struct_type("noSuch", &all, at, caps)
+                }),
+            };
+            assert_eq!(got, expected, "{note} {at:?}");
+        }
+        let (got, _) = type_probe(table_at(S2), |caps| {
+            check_ray_struct_type("RayDesc", &none, at, caps)
+        });
+        let names = "wgpu_ray_query or wgpu_ray_tracing_pipeline";
+        let expected =
+            unit_of(needs_enable("RayDesc", names)).map_err(|reason| format!("{front}{reason}"));
+        assert_eq!(got, expected, "ray declaration {at:?}");
+    }
+}
+
+// TASK-1624: 同じ入力を同じ表に 2 回渡すと、結果が等しく、記録は最初に引いた並びの 2 回分になる。
+#[test]
+fn repeated_checks_give_the_same_result() {
+    let all = declared(&ALL_ENABLES);
+    let none = declared(&[]);
+    let cases: [(&str, ShaderStageSet, &EnabledExtensions, CapabilityLevel); 4] = [
+        ("traceRay", ShaderStageSet::COMPUTE, &all, S2),
+        ("coopMultiplyAdd", ShaderStageSet::VERTEX, &all, S2),
+        ("traceRay", ShaderStageSet::COMPUTE, &all, S0),
+        ("traceRay", ShaderStageSet::COMPUTE, &none, S2),
+    ];
+    for (word, stages, enabled, default) in cases {
+        let call = BuiltinCall::new(word, stages);
+        let (first, once) = probe_with(&call, enabled, table_at(default));
+        let log = Arc::new(StepLog::new());
+        let table = table_at(default).with_log(Arc::clone(&log));
+        let one = flatten(check_builtin_function(&call, enabled, &table));
+        let two = flatten(check_builtin_function(&call, enabled, &table));
+        assert_eq!(one, first, "{word}");
+        assert_eq!(two, first, "{word}");
+        let expected: Vec<FeatureId> = once.iter().chain(once.iter()).copied().collect();
+        assert_eq!(read_keys(&log), expected, "{word}");
+    }
+    let shapes = [(CooperativeMatrixSize::Size8x8, WgslScalar::F16)];
+    let on = declared(&[ENABLE_COOP]);
+    let runs: [(&str, CapabilityLevel); 2] = [("accepted", S2), ("capability", S0)];
+    for (note, default) in runs {
+        let run = |caps: &CapabilityTable| {
+            check_cooperative_matrix_type(
+                CooperativeMatrixSize::Size8x8,
+                WgslScalar::F16,
+                &shapes,
+                &on,
+                None,
+                caps,
+            )
+        };
+        let (first, once) = type_probe(table_at(default), run);
+        let log = Arc::new(StepLog::new());
+        let table = table_at(default).with_log(Arc::clone(&log));
+        assert_eq!(flatten(run(&table)), first, "{note}");
+        assert_eq!(flatten(run(&table)), first, "{note}");
+        let expected: Vec<FeatureId> = once.iter().chain(once.iter()).copied().collect();
+        assert_eq!(read_keys(&log), expected, "{note}");
+    }
+    let run = |caps: &CapabilityTable| check_ray_struct_type("RayDesc", &none, None, caps);
+    let (first, once) = type_probe(table_at(S2), run);
+    let log = Arc::new(StepLog::new());
+    let table = table_at(S2).with_log(Arc::clone(&log));
+    assert_eq!(flatten(run(&table)), first);
+    assert_eq!(flatten(run(&table)), first);
+    assert!(once.is_empty() && read_keys(&log).is_empty());
 }
