@@ -16,6 +16,7 @@ use crate::execution::{
     OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
+use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
 
@@ -335,6 +336,10 @@ impl Device for ScopedDevice {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        self.inner.accepted_pipeline_inputs()
     }
 
     fn memory(&self) -> &dyn MemoryOps {

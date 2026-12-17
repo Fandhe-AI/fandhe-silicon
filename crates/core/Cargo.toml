@@ -549,6 +549,10 @@ name = "entry_gate_shape"
 required-features = ["test-support"]
 
 [[test]]
+name = "pipeline_input_gate"
+required-features = ["test-support"]
+
+[[test]]
 name = "wgsl_extensions"
 required-features = ["wgsl", "test-support"]
 
