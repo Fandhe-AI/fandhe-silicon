@@ -83,3 +83,29 @@ cargo test -p fandhe-silicon-core --doc resolve_texture_view
 cargo test -p fandhe-silicon-core --doc ResolvedTextureView
 make doctest-error-code-check
 ```
+
+## 既定の解決と引数の拒否の試験（4/6）
+
+置き場は `crates/core/tests/texture_view_check.rs`（feature なし。公開のパスだけを使う外の crate の試験）。能力は試験の中の実装で、問合せを `S2` で返し、描画先と storage の用途の要素も `S2` にする。元のテクスチャ T は `D2` 16×16・層 4・mip 5・`Rgba8Unorm`・`TEXTURE_BINDING | COPY_SRC`。拒否は `ContractError::InvalidArgument` の種類まで照らし、文言は照らさない。
+
+| 試験の名前 | 入力 | 期待 |
+| ---------- | ---- | ---- |
+| `defaults_are_resolved` | T に全部省略、層 1 の `D2`、`D1`、`D3` 16×16×16 | `D2Array`・mip 0 から 5 段・層 0 から 4 層 / `D2` / `D1` / `D3`（層は 1） |
+| `mip_range` | 始まり 2・省略、始まり 4・数 1 / 始まり 5・省略、数 0、(0, 6)、(`u32::MAX`, 1)、(1, `u32::MAX`) | 3 段、1 段 / `InvalidArgument` |
+| `d2_array_layer_range` | 始まり 1・省略、始まり 3・数 1、層 1 の元に `D2Array` / 始まり 4・省略、数 0、(1, 4)、(`u32::MAX`, 1)、(1, `u32::MAX`) | 3 層、1 層、1 層 / `InvalidArgument` |
+| `d2_single_layer` | T に `D2`・始まり 3 / 始まり 4、数 2 | 層 3 の 1 層 / `InvalidArgument` |
+| `cube_layers` | 層 6 / 層 12 の始まり 6 / 層 6 の始まり 1、層 4、数 5、16×8 の層 6 | 6 層 / 層 6 から 6 層 / `InvalidArgument` |
+| `cube_array_layers` | 層 12 / 始まり 6 / 始まり 3、始まり 12、数 0、数 7、16×8 の層 12 | 12 層 / 6 層 / `InvalidArgument` |
+| `d3_layers` | 始まり 0・数 1 / 始まり 1、数 2 | 1 層 / `InvalidArgument` |
+| `dimension_pairs` | 元の 3 次元 × view の 6 次元の 18 組 | 通るのは 6 組、残り 12 組は `InvalidArgument` |
+| `multisample_dimensions` | サンプル 4 の `D2` / サンプル 4・層 6 の `Cube`・`CubeArray` | 通る / `InvalidArgument` |
+| `usage_subset` | 部分集合、`Some(empty())` / 元に無い用途を含む | その値、元の用途 / `InvalidArgument` |
+| `transient_usage` | `TRANSIENT_ATTACHMENT \| RENDER_ATTACHMENT` の元に省略・同じ値 / `RENDER_ATTACHMENT` だけ | 元の用途 / `InvalidArgument` |
+| `aspect_formats` | `StencilOnly`・`DepthOnly`・`Plane0`・`Plane1` を面に固有の形式を持つ形式へ省略で / 面を持たない形式、`NV12`・`P010` の `All`・`Plane2`、固有の形式と違う形式の指定 | 固有の形式に解決 / `InvalidArgument` |
+| `all_aspect_view_formats` | `view_formats` にある `Rgba8UnormSrgb` / 列が空、列に無い形式 | 通る / `InvalidArgument` |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test texture_view_check
+```
