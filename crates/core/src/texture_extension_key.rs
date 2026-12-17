@@ -56,7 +56,7 @@ pub const SAMPLER_YCBCR_TO_RGB: FeatureId = FeatureId("cap:SAMPLER_YCBCR_TO_RGB"
 /// assert_eq!(SAMPLER_EXTENSION_KEYS.len(), 12);
 /// assert_eq!(SAMPLER_YCBCR_TO_RGB.0, "cap:SAMPLER_YCBCR_TO_RGB");
 /// ```
-pub const SAMPLER_EXTENSION_KEYS: [FeatureId; 12] = [
+pub const SAMPLER_EXTENSION_KEYS: &[FeatureId] = &[
     SAMPLER_EXTENDED_REDUCTION_MIN_MAX,
     SAMPLER_EXTENDED_LOD_BIAS,
     SAMPLER_EXTENDED_MIRROR_CLAMP_TO_EDGE,
@@ -116,5 +116,23 @@ mod tests {
             "cap:SAMPLING_INSTRUCTIONS_U16_COORDINATES"
         );
         assert_eq!(SAMPLER_YCBCR_TO_RGB.0, "cap:SAMPLER_YCBCR_TO_RGB");
+    }
+
+    #[test]
+    fn sampler_extension_keys_are_unique_and_well_formed() {
+        assert_eq!(SAMPLER_EXTENSION_KEYS.len(), 12);
+        for (i, key) in SAMPLER_EXTENSION_KEYS.iter().enumerate() {
+            let name = key.0.strip_prefix("cap:").expect("cap: prefix");
+            assert!(!name.is_empty());
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                "unexpected character in {}",
+                key.0
+            );
+            for other in &SAMPLER_EXTENSION_KEYS[i + 1..] {
+                assert_ne!(key.0, other.0);
+            }
+        }
     }
 }
