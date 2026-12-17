@@ -56,3 +56,19 @@ TASK-1950 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --lib texture_extension_key
 cargo test -p fandhe-silicon-core --doc -- texture_extension_key::
 ```
+
+## 鍵の一覧と文字列の試験
+
+`crates/core/tests/texture_extension_keys.rs` が、別の crate の立場から 2 つの一覧と鍵の文字列を固定する。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `keys_match_fixed_strings_in_order` | 長さ 12 と 14、宣言の順の文字列、定数との一致 |
+| `keys_are_unique_across_both_lists` | 2 つの一覧を合わせた 26 個が重ならない |
+| `keys_follow_string_rule` | `cap:` の後が英大文字で始まり、英大文字・数字・`_` だけ |
+| `stem_only_strings_are_not_listed` | 語幹だけの 4 つの文字列がどちらの一覧にも無い |
+| `keys_are_independent_of_other_lists` | 能力問合せ・compute 拡張・範囲外アクセスの一覧と重ならない |
+
+```text
+cargo test -p fandhe-silicon-core --test texture_extension_keys
+```
