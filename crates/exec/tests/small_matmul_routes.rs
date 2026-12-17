@@ -380,7 +380,7 @@ fn query_matches_entry_report() {
     }
 }
 
-/// 4/6 と同じ拒否される形 (操作, 形, 上限)。
+/// small_matmul_lengths.rs と同じ拒否される形 (操作, 形, 上限)。
 fn rejected_shapes() -> Vec<(OpId, (u64, u64, u64), u64)> {
     let mut v = Vec::new();
     for op in OPS {
