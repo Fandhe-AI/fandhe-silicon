@@ -88,3 +88,29 @@ cargo test -p fandhe-silicon-core --test pipeline_build_job
 | `loss_takes_priority_over_a_request` | ロストと `cancel` の両方があるときの原因はロスト（`run` の前・作成の途中） |
 | `dropping_without_run_only_drops_the_job` | `run` せずに落とすと、作成も `discard` も呼ばず、箱が 1 回落ちる |
 | `cancelling_one_build_does_not_affect_others` | 1 つの仕事を取り消しても、先に完了した仕事の物は `discard` に渡らず、後の仕事は完了する |
+
+## 作成の開始と並列の数
+
+`ComputeOps`（`crates/core/src/execution/compute.rs`）の既定の本体つきの method が 2 つある。
+
+- `begin_create_pipeline`: 既定は `UnsupportedExtensionDefault { op: "begin_create_pipeline" }` を返し、`create_pipeline` を呼ばない。上書きした実装は作成を呼ばずに `PipelineBuild` を返し、結果は `PipelineBuild::run` が返す。
+- `build_parallelism`: 同時に走らせられる作成の仕事の数。既定は 1（直列）。
+
+包みの `ScopedDevice` は 2 つを中の口へ転送する。口が無いときは、前者が `Unsupported`、後者が 1 を返す。開始の `Err` は範囲へ写り、仕事の `run` の失敗は写らない。
+
+`crates/core/tests/compute_begin_create.rs` の試験。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `default_bodies_refuse_and_report_one` | 必須の 3 つだけの実装で、開始は `UnsupportedExtensionDefault`、並列の数は 1。作成は呼ばれない |
+| `all_outcomes_are_reachable_through_dyn` | `dyn ComputeOps` から開始した仕事の `run` が、完了・`Failed`・`Cancelled(Requested)`・`Cancelled(DeviceLost)` を返す |
+| `sync_and_started_creation_report_the_same_error` | 同期の作成の `Err(e)` と、開始した仕事の `Failed(e)` が同じ値 |
+| `starting_on_a_lost_device_fails` | ロストした device の開始は `Err(DeviceLost)`。仕事は組まれない |
+| `overridden_parallelism_is_returned` | 上書きした並列の数が返る |
+
+包みの側は `scoped_device_forward`（転送・値・口が無いときの値）と `scoped_device_scopes`（`a_failed_build_run_is_not_copied`）が確かめる。
+
+```bash
+cargo test -p fandhe-silicon-core --test compute_begin_create
+cargo test -p fandhe-silicon-core --test scoped_device_forward --test scoped_device_scopes --all-features
+```

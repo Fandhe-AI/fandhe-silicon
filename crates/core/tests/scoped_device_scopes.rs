@@ -24,7 +24,7 @@ use scoped_device::{Counted, Failable, Log, failable, others};
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    22 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    23 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 27 * usize::from(cfg!(feature = "graphics"))
 }
@@ -111,7 +111,7 @@ fn every_operation_copies_one_failure_once() {
         feature = "ext-interop",
         feature = "native-blocking-wait"
     ))]
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 62);
 }
 
 // DEV-174
@@ -248,6 +248,33 @@ fn the_download_callback_error_is_not_copied() {
         Box::new(move |r| sink.lock().unwrap().push(r)),
     );
     assert_eq!(*got.lock().unwrap(), vec![Err(alloc_failed())]);
+    assert_eq!(pop_all(scopes), [None, None, None]);
+    assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
+}
+
+// ART-157
+#[test]
+fn a_failed_build_run_is_not_copied() {
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+    use fandhe_silicon_core::pipeline_build::PipelineBuildError;
+
+    let (mut inner, _, _) = Counted::new(None);
+    inner.build_failure = Some(alloc_failed());
+    let device = __backend_scoped(Box::new(inner));
+    let scopes = open_all(device.errors());
+    let input = PipelineInput::Wgsl {
+        source: "s",
+        entry_point: "main",
+    };
+    let build = device
+        .compute()
+        .unwrap()
+        .begin_create_pipeline(input, &BindingLayout::new(vec![0]))
+        .expect("the start succeeds");
+    assert!(matches!(
+        build.run(),
+        Err(PipelineBuildError::Failed(e)) if e == alloc_failed()
+    ));
     assert_eq!(pop_all(scopes), [None, None, None]);
     assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
 }
