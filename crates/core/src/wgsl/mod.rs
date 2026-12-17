@@ -6,8 +6,10 @@
 //! [`parse_source`] は構文の誤りを位置つきの診断 1 件で返す入口、
 //! [`artifact_rejected`] はその診断を `ContractError::ArtifactRejected` に写す。
 //! [`enable_features`] は `enable` の名前に対応する機能の鍵、[`REQUIRES_NAMES`] は受け付ける `requires` の名前を持つ。
+//! [`WgslScalar`]・[`AccessMode`]・[`AddressSpace`] は受理表の共有の型、[`EnabledExtensions`] は `enable` の名前の集合を持つ。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
+mod acceptance;
 pub mod ast;
 mod entry;
 pub mod error;
@@ -16,6 +18,7 @@ pub mod lexer;
 pub mod parser;
 pub mod span;
 
+pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use extensions::{
     BindingArrayElement, BindingArrayVariable, REQUIRES_NAMES, binding_array_variables,
