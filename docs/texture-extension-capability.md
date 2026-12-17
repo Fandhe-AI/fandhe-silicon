@@ -92,3 +92,125 @@ cargo test -p fandhe-silicon-core --test texture_extension_keys
 ```text
 cargo test -p fandhe-silicon-core --features test-support --test texture_extension_key_rows
 ```
+
+## 完了の条件の確かめ
+
+base `dc5ffc2bf77f0fc08afcab69aa5988fa15793d31` の上で、各段のマージ（squash）が足した名前と件数を引き直した値。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 定数・一覧・試験の所在
+
+名前は各段の squash の差から取り、`git grep -nE '^ *(pub const|fn) <名前>\b' <base> -- <ファイル>` でそれぞれ 1 件を確かめた。
+
+2/6 `crates/core/src/texture_extension_key.rs`（定数 12・一覧 1・試験 2）
+
+```text
+SAMPLER_EXTENDED_REDUCTION_MIN_MAX
+SAMPLER_EXTENDED_LOD_BIAS
+SAMPLER_EXTENDED_MIRROR_CLAMP_TO_EDGE
+SAMPLER_EXTENDED_CUSTOM_BORDER_COLOR
+SAMPLER_EXTENDED_CUBIC_FILTER
+SAMPLER_EXTENDED_VIEW_MIN_LOD
+BORDER_COLOR_VIEW_SWIZZLE
+SAMPLING_INSTRUCTIONS_QUERY_LOD
+SAMPLING_INSTRUCTIONS_COMPARE_BIAS_GRADIENT
+SAMPLING_INSTRUCTIONS_READ_EXTENDED
+SAMPLING_INSTRUCTIONS_U16_COORDINATES
+SAMPLER_YCBCR_TO_RGB
+SAMPLER_EXTENSION_KEYS
+sampler_key_strings_match_literals
+sampler_extension_keys_are_unique_and_well_formed
+```
+
+3/6 同じファイル（定数 14・一覧 1・試験 2）
+
+```text
+MULTISAMPLE_SOURCE_BLIT
+CUBE_NON_SEAMLESS_SAMPLING
+TEXTURE_MEMORY_COMPRESSION_LOSSY
+TEXTURE_MEMORY_COMPRESSION_UNIVERSAL
+TEXTURE_MEMORY_COMPRESSION_CONTROL
+TEXTURE_MEMORY_COMPRESSION_TILING
+LINEAR_TILING_COLOR_ATTACHMENT
+TEXTURE_3D_SLICE_VIEW_2D_SAMPLED
+TEXTURE_3D_SLICE_VIEW_2D_STORAGE
+TEXTURE_3D_SLICED_VIEW
+DEPTH_STENCIL_HOST_VISIBLE_STORAGE
+MIPMAP_GENERATION
+DEPTH_RESOLVE
+STENCIL_RESOLVE
+TEXTURE_EXTENSION_KEYS
+texture_key_strings_match_literals
+texture_extension_keys_are_unique_and_well_formed
+```
+
+4/6 `crates/core/tests/texture_extension_keys.rs`（試験 5）
+
+```text
+keys_match_fixed_strings_in_order
+keys_are_unique_across_both_lists
+keys_follow_string_rule
+stem_only_strings_are_not_listed
+keys_are_independent_of_other_lists
+```
+
+5/6 `crates/core/tests/texture_extension_key_rows.rs`（試験 30）
+
+```text
+multisample_source_blit_not_provided_rows
+sampler_reduction_min_max_not_provided_rows
+sampler_lod_bias_not_provided_rows
+sampler_mirror_clamp_to_edge_not_provided_rows
+sampler_custom_border_color_not_provided_rows
+border_color_view_swizzle_not_provided_rows
+sampler_cubic_filter_not_provided_rows
+cube_non_seamless_sampling_not_provided_rows
+sampler_view_min_lod_not_provided_rows
+sampling_instructions_not_provided_rows
+sampler_ycbcr_to_rgb_not_provided_rows
+memory_compression_lossy_not_provided_rows
+memory_compression_universal_not_provided_rows
+memory_compression_control_not_provided_rows
+memory_compression_tiling_not_provided_rows
+linear_tiling_color_attachment_not_provided_rows
+texture_3d_slice_view_2d_not_provided_rows
+texture_3d_sliced_view_not_provided_rows
+depth_stencil_host_visible_storage_not_provided_rows
+mipmap_generation_not_provided_rows
+depth_stencil_resolve_not_provided_rows
+every_key_is_not_provided_by_each_row
+every_key_returns_the_provided_row
+every_key_returns_the_query_failure_row
+unlisted_value_is_the_literal_expectation
+every_key_without_a_row_returns_the_unlisted_value
+static_table_without_a_row_returns_the_unlisted_value
+one_row_does_not_leak_to_other_keys
+out_of_bounds_access_image_zero_returns_the_row
+unsupported_without_a_reason_is_a_violation
+```
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test texture_extension_keys` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --test texture_extension_key_rows` | 30 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib texture_extension_key` | 4 | 0 | 0 |
+
+`#[ignore` の属性の行は、上の 3 つのファイルのどれも 0 件。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`git show --format= <sha> -- <パス>`）で測った行数。
+
+| 段 | `Cargo.lock` | `deps-approved.toml` | ルートの `Cargo.toml` | `crates/core/Cargo.toml` | unsafe の変更行 | `#[ignore` の増減 |
+| -- | ------------ | -------------------- | --------------------- | ------------------------ | --------------- | ----------------- |
+| 2/6 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 3/6 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 4/6 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 5/6 | 0 | 0 | 0 | 4 | 0 | 0 |
+
+5/6 の 4 行は空行 1 行と `[[test]]` の 1 項目（3 行）の追加。
+
+### CI の run
+
+5/6 のマージ（`a079e3eda6dc69fdf11e7317df0d353285e19b03`）を祖先に持つ main の push の run `50085568820`（workflow `CI`、head `4ebcee1de0a05aa9f82cdd5276fc1742fb82c0c5`）の結論は success。
