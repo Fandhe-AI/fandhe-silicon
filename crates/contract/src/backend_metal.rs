@@ -18323,6 +18323,27 @@ mod imp {
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             self.inner.query_ex(feature)
         }
+
+        fn query_list(
+            &self,
+            list: fandhe_silicon_core::capability::KeyList,
+        ) -> Vec<(FeatureId, CapabilityQuery)> {
+            self.inner.query_list(list)
+        }
+
+        fn query_sync_combination(
+            &self,
+            combination: fandhe_silicon_core::compute_extension::SyncCombination,
+        ) -> CapabilityQuery {
+            self.inner.query_sync_combination(combination)
+        }
+
+        fn texture_format_features(
+            &self,
+            format: fandhe_silicon_core::texture_format::TextureFormat,
+        ) -> fandhe_silicon_core::texture_format_features::TextureFormatFeatures {
+            self.inner.texture_format_features(format)
+        }
     }
 
     impl Device for SharedMetalDevice {
