@@ -535,3 +535,7 @@ required-features = ["test-support"]
 [[test]]
 name = "compute_extension_key_rows"
 required-features = ["test-support"]
+
+[[test]]
+name = "entry_gate_unsupported"
+required-features = ["test-support"]
