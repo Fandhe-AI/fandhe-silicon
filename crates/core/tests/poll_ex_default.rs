@@ -1,6 +1,6 @@
 //! `CommandQueue::poll_ex` の既定の本体の確認（TASK-270 のポインタ。ERR-27）。
 //!
-//! `poll_ex` を上書きしない試験用の queue で、`poll` の 3 値が対応する `CompletionStateEx` に写り、
+//! `poll_ex` を上書きしない試験用の queue で、`poll` の 4 値が対応する `CompletionStateEx` に写り、
 //! `RuntimeError`・`Unknown` は既定の本体からは出ないことを固定する。機材には触れない。
 //! 必須のメソッドだけの実装がそのままコンパイルできること自体も、この型の定義が確かめる。
 
@@ -105,11 +105,18 @@ fn poll_ex_default_maps_lost() {
 }
 
 #[test]
+fn poll_ex_default_maps_cancelled_to_lost() {
+    let queue = FixedPoll(CompletionState::Cancelled);
+    assert_eq!(queue.poll_ex(token()), CompletionStateEx::Lost);
+}
+
+#[test]
 fn poll_ex_default_never_returns_runtime_error_or_unknown() {
     for state in [
         CompletionState::Pending,
         CompletionState::Complete,
         CompletionState::Lost,
+        CompletionState::Cancelled,
     ] {
         let got = FixedPoll(state).poll_ex(token());
         assert_ne!(got, CompletionStateEx::RuntimeError, "{state:?}");

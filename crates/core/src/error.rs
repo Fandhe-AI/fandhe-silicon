@@ -218,7 +218,7 @@ pub enum DeviceLostReason {
     Unrecoverable(String),
 }
 
-/// 実行の完了状態。閉じた 3 値（`#[non_exhaustive]` を付けない）。
+/// 実行の完了状態。閉じた 4 値（`#[non_exhaustive]` を付けない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionState {
     /// 未完了。
@@ -228,6 +228,8 @@ pub enum CompletionState {
     /// 完了しない（完了を報告できない）。device の喪失のほか、そのキューが発行していないトークン
     /// （別の device のトークンを含む）や、背後実装が投入の完了を確かめられないときにも返す。
     Lost,
+    /// 完了通知が、終端の結果を伝えずに取り消された。処理が止まったことは表さない。
+    Cancelled,
 }
 
 /// 実行の完了状態の拡張版。実行時エラーと不明を区別する。

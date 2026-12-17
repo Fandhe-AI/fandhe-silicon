@@ -2480,7 +2480,9 @@ impl<G> Submissions<G> {
             match state {
                 CompletionState::Pending => self.callbacks.push((sequence, generation, callback)),
                 CompletionState::Complete => ready.push((callback, CompletionState::Complete)),
-                CompletionState::Lost => ready.push((callback, CompletionState::Lost)),
+                CompletionState::Lost | CompletionState::Cancelled => {
+                    ready.push((callback, CompletionState::Lost))
+                }
             }
         }
         ready
@@ -2531,7 +2533,9 @@ impl<G> Submissions<G> {
                 std::cmp::Ordering::Greater => None,
                 std::cmp::Ordering::Equal => match self.state_of(wait.wait_sequence, &classify) {
                     CompletionState::Complete => Some(ReadbackJudgement::Ready),
-                    CompletionState::Lost => Some(ReadbackJudgement::Failed),
+                    CompletionState::Lost | CompletionState::Cancelled => {
+                        Some(ReadbackJudgement::Failed)
+                    }
                     CompletionState::Pending => None,
                 },
             };
@@ -5149,10 +5153,12 @@ impl CudaDevice {
         };
         match state {
             CompletionState::Complete => Ok(()),
-            CompletionState::Lost => Err(match self.lock_submissions().wait_step(sequence) {
-                WaitStep::Failed(error) => error,
-                _ => failed_wait_error(),
-            }),
+            CompletionState::Lost | CompletionState::Cancelled => {
+                Err(match self.lock_submissions().wait_step(sequence) {
+                    WaitStep::Failed(error) => error,
+                    _ => failed_wait_error(),
+                })
+            }
             CompletionState::Pending => Err(ContractError::BackendFailure {
                 op: "wait_blocking",
                 backend: BACKEND,
@@ -7980,7 +7986,9 @@ impl CommandQueue for CudaDevice {
                         None
                     }
                     CompletionState::Complete => Some((callback, CompletionState::Complete)),
-                    CompletionState::Lost => Some((callback, CompletionState::Lost)),
+                    CompletionState::Lost | CompletionState::Cancelled => {
+                        Some((callback, CompletionState::Lost))
+                    }
                 }
             }
         };
