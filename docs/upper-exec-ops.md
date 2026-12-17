@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 読む関数 | `UpperExec::default_opt_in` |
 | 操作と問合せ | `UpperExec::query_route`・`f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`・`external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing`（`exec_ops.rs`） |
 | 試験 | `crates/upper/tests/upper_exec_ops.rs` |
-| 試験用の device | `Recorder`（`crates/upper/tests/common/mod.rs`） |
+| 試験用の device | `Recorder`（`crates/upper/tests/common/mod.rs`）。`Overrides::query_ex` で能力の問合せの値を、どの鍵にも同じ値で差し替えられる |
 
 ## 関数ごとの動き
 
@@ -36,6 +36,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `exec_with_default_keeps_the_given_value` | 4 通りの `OptIn` で 4 つの値を同時に持つ | 全部作った後に読んでも、それぞれ渡した値と等しい |
 | `cpu_route_operations_write_the_expected_values` | 上書き「CPU だけ」で `f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` を host の小さい列で呼ぶ | 4 つとも `Outcome::Ran`（`Route::Cpu`）で、出力がリテラルの期待と一致 |
 | `creating_exec_calls_no_contract_operation` | `exec()` と `exec_with_default` の 4 通りを作って `default_opt_in()` を読む | `Recorder` の呼び出しの記録が空 |
+| `constant_unavailable_operations_report_no_route` | 4 通りの `OptIn` で定数の 3 入口を呼ぶ | 3 つとも `Unavailable`（経路なし）で、`query_route` の報告と等しい |
+| `query_route_matches_the_cpu_route_of_an_operation` | 上書き「CPU だけ」で `subgroup_sum_u32` の `query_route` | 経路が `Route::Cpu` |
+| `operation_errors_pass_through_unchanged` | 長さの合わない列で `f16_fma` を呼ぶ | `Err` がそのまま返る |
+| `default_exec_denies_fallback_without_override` | 非対応の device で `exec()` と上書きなしの 4 操作 | 4 つとも `Unavailable`（経路なし・`OptInNotGiven`）で、出力は変わらず、`submit` の記録が無い |
+| `deny_override_never_runs_a_fallback` | 非対応の device で既定 4 通りに上書き（両方偽）の 4 操作 | 4 つとも `Unavailable` で、出力は変わらない |
+| `opt_in_results_match_direct_exec` | 既定 4 通り × 上書き 5 通り × 能力 3 通り × 4 操作を、窓口と `Exec::new` の直接で呼ぶ | 結果・出力・呼び出しの記録が等しく、記録は能力の問合せ 1 回。結果の内訳は `Unavailable` 40・`Ran` 40・`Err` 160 |
+| `override_applies_to_one_call_only` | 既定が両方偽で、上書きなし・CPU だけ・上書きなしの順に呼ぶ | `Unavailable`・`Ran`・`Unavailable`。各回の後も `default_opt_in()` は同じ |
+| `deny_override_wins_over_permissive_default` | 既定が CPU だけで、上書き（両方偽）の次に上書きなし | `Unavailable`、次は `Ran` |
 
 ## 確かめ方
 
