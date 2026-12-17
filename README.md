@@ -107,7 +107,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-cpu-route.md` | 下-2 の CPU の経路の所在と、本リポの現状の事実・host の列の長さと要素数の照合（1/4）・CPU の経路の f16 の積和（2/4）・入力の組と CPU の参照との比べの試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base dbbb5c0）（TASK-930）・subgroup の総和の host の列の長さと出力の数の照合（1/6）・CPU の経路の subgroup の総和（2/6）・CPU の経路の f32 の総和の非正規化数の判定（3/6）・入力の組と CPU の参照との比べの試験（4/6）・出力の sha256 の行（5/6）・完了の条件の確かめ（6/6）・段の表・今の値の補い（base 515bb19）（TASK-931）・atomic の加算の host の列の長さと出力の数の照合（1/4）・CPU の経路の atomic の加算と非正規化数の判定（2/4）・入力の組と CPU の参照との比べと出力の sha256 の行（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 8e4b99b）（TASK-932）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-device-cpu-route.md` | 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260） |
 | `docs/exec-no-route-ops.md` | 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927） |
-| `docs/exec-three-entries.md` | 下-2 の共有・レイトレーシング・統合メモリの 3 つの入口・報告の欄・定数 `SEMANTICS_NOT_PRESERVABLE`・期待を変えた試験（TASK-926） |
+| `docs/exec-three-entries.md` | 下-2 の共有・レイトレーシング・統合メモリの 3 つの入口・報告の欄・定数 `SEMANTICS_NOT_PRESERVABLE`・期待を変えた試験・完了の条件の確かめ（TASK-926） |
 | `docs/upper-exec-ops.md` | 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方（TASK-2398） |
 | `docs/sha256-hash.md` | SHA-256 の関数（TASK-471）の所在・振る舞い・対応するテスト・確かめ方 |
 | `docs/decision-table.md` | 決定表の純関数と型（TASK-141・TASK-143）の所在・公開名・対応するテスト・確かめ方 |
@@ -347,6 +347,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-on-complete.md` | Metal の背後実装の完了の通知と検証の報告の受け口（TASK-595）の所在と、本リポの現状の事実・検証の報告の受け口の登録（1/3）・ロストの後の on_complete の device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-download-async.md` | Metal の背後実装の `download_async`（TASK-318）の所在と、本リポの現状の事実・登録して戻る値とその場で呼ぶ値・配達の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験の対応・確かめ方・段・完了の条件の確かめ（7/7） |
 | `docs/metal-runtime-error.md` | Metal の背後実装の `simulate_runtime_error`（TASK-280）の所在と、本リポの現状の事実・device の要る試験（2/3）・完了の条件の確かめ（3/3）・回収の前後の値と失敗の記録（TASK-562）・完了の条件の確かめ（TASK-562 の 2/2） |
+| `docs/metal-error-scope.md` | Metal の device でのエラーの範囲の試験（TASK-1451）の所在と、本リポの現状の事実・試験（2/4） |
 | `docs/metal-recovery-record.md` | Metal の回復の可否の試験と試験の対応（TASK-282）の所在・場面ごとの試験の表・確かめ方・完了の条件の確かめ（TASK-282 の 5/6） |
 | `docs/metal-fault-gate.md` | Metal の背後実装の試験用の門と遅延解放の試験（TASK-319）の所在と、本リポの現状の事実・門の仕込みと開け（1/4）・device の要る試験（2/4）・遅延解放の device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 6e269d6b） |
 | `docs/metal-release-backlog.md` | Metal の背後実装の解放の保留の数・件数の上限・回収の点（TASK-320）の所在と、本リポの現状の事実・解放の保留の数（1/3）・件数の上限・上限を超える負荷・回収の点の device の要る試験（2/3）・完了の条件の確かめ（3/3） |
@@ -411,6 +412,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-lost-pipeline.md` | CUDA の背後実装の模擬のロストの後のパイプラインの生成とロストの理由（TASK-561）の所在と、本リポの現状の事実・ロストの後のパイプラインの生成と device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-sticky-error.md` | CUDA の背後実装の sticky error を受けたときのロストへの移し（TASK-194）の所在と、本リポの現状の事実・sticky error の判定とロストへの移し（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-sticky-buffer.md` | CUDA の背後実装の sticky error の差し込みの後のバッファの操作の試験の対応（TASK-564）の所在と、本リポの現状の事実・試験と入力の対応・完了の条件の確かめ（3/3） |
+| `docs/cuda-error-scope.md` | CUDA の device でのエラーの範囲の試験（TASK-1453）の所在と、本リポの現状の事実・試験（2/4） |
 | `docs/cuda-recovery.md` | CUDA の背後実装の誤りの後・ロストの後・実行時エラーの後の継続（TASK-294）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-capability-insufficient.md` | CUDA の背後実装の能力不足の模擬（TASK-178）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/2）・完了の条件の確かめ（2/2）・パイプラインの生成の能力の要求の照らし（3/5）・dispatch の記録の当て直し（4/5）・完了の条件の確かめ（5/5）・段（3/5〜5/5）・今の値の補い（base 7cb3d6eb）・device が持たない機能を使う入力の生成（6/7）・完了の条件の確かめ（7/7）・段（6/7・7/7） |
 | `docs/cuda-ptx-run.md` | CUDA の背後実装の `Ptx` の入力のパイプラインの投入（TASK-524）の所在と、本リポの現状の事実・`Ptx` の入力のパイプラインの投入の device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 82eda4fd） |

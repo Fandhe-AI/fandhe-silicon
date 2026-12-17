@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 操作の識別子 | `crates/exec/src/route.rs` の `OpId::ExternalInteropSharedMemory`・`OpId::HardwareRayTracing`・`OpId::UnifiedMemorySharing`（この順） |
 | 識別子の一覧 | 同じファイルの `pub const SEMANTICS_NOT_PRESERVABLE: &[OpId]`（上の 3 値をこの順に持つ。`lib.rs` から再公開） |
 | 理由の値 | 同じファイルの `UnavailableReason::SemanticsNotPreservable` |
-| 試験 | `crates/exec/tests/three_entries.rs` と、`crates/exec/src/entry.rs` の単体試験 `tests::constant_lists_exactly_the_semantics_reason_ops` |
+| 試験 | `crates/exec/tests/three_entries.rs` と、`crates/exec/src/entry.rs` の単体試験 `tests::constant_lists_exactly_the_semantics_reason_ops`・`crates/exec/tests/fault_injection_ports.rs` の `ports_on_three_entry_ops_leave_reports_and_query_ex_untouched`・`crates/exec/tests/no_route_ops.rs` の `semantics_not_preservable_lists_three_ops_in_order` |
 
 ## 入口の返り値
 
@@ -70,3 +70,90 @@ feature `fault-injection` の `Exec::force_unsupported`・`Exec::inject_denormal
 | `native_blocking_wait::entries_write_nothing_and_run_nothing` | `native-blocking-wait` | 出力と印の buffer が変わらず、`native_kernel_requests()` が増えず、`Outcome::Ran` が 0 件 |
 | `native_blocking_wait::entries_are_unchanged_after_lost` | `native-blocking-wait` | `simulate_native_kernels_lost()` の後も報告が変わらず、数の増えが 0。対照の `subgroup_sum_f32` は `DeviceLost` |
 | `entry::tests::constant_lists_exactly_the_semantics_reason_ops` | すべて（crate の中） | すべての `OpId` で、報告の理由が `SemanticsNotPreservable` であることと定数に入っていることが一致する |
+| `fault_injection_ports.rs` の `ports_on_three_entry_ops_leave_reports_and_query_ex_untouched` | `fault-injection` | 3 値への `force_unsupported`・差し込みの前後で、`query_route` の報告が変わらず、`query_ex` の呼び出しが 0 回 |
+| `no_route_ops.rs` の `semantics_not_preservable_lists_three_ops_in_order` | すべて | `SEMANTICS_NOT_PRESERVABLE` が 3 値をこの順で持つ |
+
+## 完了の条件の確かめ
+
+PR #22404（`dc5ffc2bf77f0fc08afcab69aa5988fa15793d31`）と PR #22410（`a3f1e166fc970f9f2e01bf13cee1eadd2728e64c`）が足した名前の所在、試験の件数、`#[ignore` の数、依存と `unsafe` の差、検査の出力、CI の run を、コマンドと出力だけで残す。測った main は `321951276c5e64f84dda6e120b77985b8b897d7f`。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/4 | #22404 | `dc5ffc2bf77f0fc08afcab69aa5988fa15793d31` |
+| 3/4 | #22410 | `a3f1e166fc970f9f2e01bf13cee1eadd2728e64c` |
+
+### 足した名前の所在
+
+```text
+$ git grep -n -E '^ +(ExternalInteropSharedMemory|HardwareRayTracing|UnifiedMemorySharing),|pub const SEMANTICS_NOT_PRESERVABLE|pub use route::SEMANTICS' -- crates/exec/src/route.rs crates/exec/src/lib.rs
+crates/exec/src/lib.rs:54:pub use route::SEMANTICS_NOT_PRESERVABLE;
+crates/exec/src/route.rs:36:    ExternalInteropSharedMemory,
+crates/exec/src/route.rs:38:    HardwareRayTracing,
+crates/exec/src/route.rs:40:    UnifiedMemorySharing,
+crates/exec/src/route.rs:44:pub const SEMANTICS_NOT_PRESERVABLE: &[OpId] = &[
+```
+
+```text
+$ git grep -n -E 'fn (three_entries_are_unavailable_for_any_opt_in|ports_on_three_entry_ops_leave_reports_and_query_ex_untouched|semantics_not_preservable_lists_three_ops_in_order|constant_lists_exactly_the_semantics_reason_ops|entries_return_fixed_report|query_route_equals_entry_report|entries_do_not_call_device|constant_matches_entry_reports|lower_layer_results_are_unchanged|test_ports_do_not_change_reports|entries_write_nothing_and_run_nothing|entries_are_unchanged_after_lost)\(' -- crates/exec
+crates/exec/src/entry.rs:882:    fn three_entries_are_unavailable_for_any_opt_in() {
+crates/exec/src/entry.rs:1167:    fn constant_lists_exactly_the_semantics_reason_ops() {
+crates/exec/tests/fault_injection_ports.rs:605:fn ports_on_three_entry_ops_leave_reports_and_query_ex_untouched() {
+crates/exec/tests/no_route_ops.rs:119:fn query_route_equals_entry_report() {
+crates/exec/tests/no_route_ops.rs:213:fn semantics_not_preservable_lists_three_ops_in_order() {
+crates/exec/tests/three_entries.rs:236:fn entries_return_fixed_report() {
+crates/exec/tests/three_entries.rs:251:fn query_route_equals_entry_report() {
+crates/exec/tests/three_entries.rs:269:fn entries_do_not_call_device() {
+crates/exec/tests/three_entries.rs:303:fn constant_matches_entry_reports() {
+crates/exec/tests/three_entries.rs:342:fn lower_layer_results_are_unchanged() {
+crates/exec/tests/three_entries.rs:393:    fn test_ports_do_not_change_reports() {
+crates/exec/tests/three_entries.rs:506:    fn entries_write_nothing_and_run_nothing() {
+crates/exec/tests/three_entries.rs:559:    fn entries_are_unchanged_after_lost() {
+```
+
+### `cargo test -p fandhe-silicon-exec --locked` の件数
+
+| feature | 終了コード | passed | failed | ignored | `--test three_entries` の passed |
+| ------- | ---------- | ------ | ------ | ------- | -------------------------------- |
+| なし | 0 | 139 | 0 | 0 | 5 |
+| `native-blocking-wait` | 0 | 184 | 0 | 0 | 7 |
+| `fault-injection` | 0 | 177 | 0 | 0 | 6 |
+| `--all-features` | 0 | 222 | 0 | 0 | 8 |
+
+### `#[ignore` の数（行頭の属性の行）
+
+```text
+$ git grep -h '^ *#\[ignore' -- crates/exec | wc -l
+0
+```
+
+### 依存と `unsafe` の差（各 squash そのものの差）
+
+どちらの squash も、依存のファイルの差の行数・`unsafe` を含む行の差の数・足した `#[ignore` の行の数は 0。
+
+```text
+$ git diff --stat <squash>^..<squash> -- Cargo.toml Cargo.lock deps-approved.toml crates/exec/Cargo.toml | wc -l
+0
+$ git diff -U0 <squash>^..<squash> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 <squash>^..<squash> | grep -c '^+ *#\[ignore'
+0
+```
+
+### `make exec-surface-check`
+
+```text
+$ make exec-surface-check
+record: commit=321951276c5e64f84dda6e120b77985b8b897d7f rs_files=35 build_rs=no env_fs=0 items_default=464 items_all=516 port_names_default=0 port_names_all=6 port_names_missing_all=0 op_fns=9 op_fns_with_report=9 other_fns=5 unlisted_fns=0 shader_inputs=0
+ok: exec surface check passed
+```
+
+### CI の run
+
+PR #22410 を祖先に持つ main の push の run。
+
+```text
+$ gh run view 50104781112 --json headSha,conclusion,workflowName
+{"conclusion":"success","headSha":"c11c54936f34a3f3bd5910e75edf94e50fcb3b97","workflowName":"CI"}
+$ git merge-base --is-ancestor a3f1e166fc970f9f2e01bf13cee1eadd2728e64c c11c54936f34a3f3bd5910e75edf94e50fcb3b97 && echo ancestor
+ancestor
+```

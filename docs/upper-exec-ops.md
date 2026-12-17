@@ -44,6 +44,13 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `opt_in_results_match_direct_exec` | 既定 4 通り × 上書き 5 通り × 能力 3 通り × 4 操作を、窓口と `Exec::new` の直接で呼ぶ | 結果・出力・呼び出しの記録が等しく、記録は能力の問合せ 1 回。結果の内訳は `Unavailable` 40・`Ran` 40・`Err` 160 |
 | `override_applies_to_one_call_only` | 既定が両方偽で、上書きなし・CPU だけ・上書きなしの順に呼ぶ | `Unavailable`・`Ran`・`Unavailable`。各回の後も `default_opt_in()` は同じ |
 | `deny_override_wins_over_permissive_default` | 既定が CPU だけで、上書き（両方偽）の次に上書きなし | `Unavailable`、次は `Ran` |
+| `query_route_reports_match_direct_exec` | 既定 4 通り × 上書き 5 通り × 能力 3 通り × 4 操作の `query_route` を、窓口と `Exec::new` の直接で呼ぶ | 報告（`Err` を含む）と呼び出しの記録が等しく、記録は能力の問合せ 1 回。経路の内訳は、なし・`Native`・`GpuEmulated`・`Cpu` が各 40、`Err` が 80 |
+| `query_route_reports_gpu_emulated_for_f16_fma` | 非対応の device で、上書き「GPU だけ」の `f16_fma` の `query_route` | 経路が `GpuEmulated`、`native_reason` が `CapabilityUnsupported(Some(NotSupported))`、`fallback_reason` と `f32_denormal` が無く、`observed_level` が `Unsupported` |
+| `native_reason_and_observed_level_pass_through` | 非対応（理由 4 通り）と段階 S0・S1 で、上書き（両方偽）と「CPU だけ」の 4 操作を `query_route` と入口で呼ぶ | 両方の報告で、`native_reason` は非対応なら渡した理由、S0・S1 なら `CapabilityUnknown`。`observed_level` は差し替えた段階のままで、経路は `None` と `Cpu` |
+| `operation_reports_match_query_route` | 既定 4 通り × 上書き 5 通り × 能力 3 通り × 4 操作を、同じ窓口の `query_route`、入口の順に呼ぶ | 入口が `Ok` の組は報告が `query_route` の報告と等しく、`Ran` は経路あり、`Unavailable` は経路なし。件数は一致 80・`Err` 160 |
+| `zero_elements_error_matches_direct_exec` | 要素数 0 で、既定 4 通り × 上書き 5 通り × 4 操作を呼ぶ | `Err(InvalidArgument(_))` で直接と等しく、出力は変わらず、呼び出しの記録が空 |
+| `gpu_only_error_matches_direct_exec` | 非対応の device で、上書き「GPU だけ」の 4 操作 | 操作名と `Metal` を持つ `Err(Unsupported { .. })` で直接と等しく、出力は変わらない |
+| `constant_unavailable_operations_ignore_opt_in_and_capability` | 既定 4 通り × 上書き 5 通り × 能力（非対応・S2）で定数の 3 入口を呼ぶ | 3 つとも `Unavailable`（経路なし）で、`native_reason` と `fallback_reason` が `SemanticsNotPreservable`、`observed_level` が無く、呼び出しの記録が空 |
 
 ## 確かめ方
 

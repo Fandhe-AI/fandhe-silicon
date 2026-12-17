@@ -336,6 +336,10 @@ name = "backend_metal_error_mapping"
 required-features = ["backend-metal", "graphics"]
 
 [[test]]
+name = "backend_metal_error_scope"
+required-features = ["backend-metal", "fault-injection", "native-blocking-wait", "test-support"]
+
+[[test]]
 name = "backend_metal_unsupported_input"
 required-features = ["backend-metal", "graphics"]
 

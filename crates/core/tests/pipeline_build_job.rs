@@ -1,6 +1,7 @@
 //! `PipelineBuild` の完了と失敗を、外の crate が組んだ試験の仕事で確かめる公開テスト（TASK-1708 のポインタ）。
 //!
 //! 仕事は `create`・`discard`・箱の破棄を、起きた順に共有の状態へ記録する。feature なしで動く。
+//! 取り消しとロストの試験も、同じ仕事で行う。
 
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -325,4 +326,230 @@ fn display_and_source_of_each_error() {
         "pipeline build cancelled by device loss (generation 3)"
     );
     assert!(lost.source().is_none());
+}
+
+/// `create` の途中で 1 回だけ `call` を走らせる仕込み。
+fn during_create(probe: &Probe, call: impl FnOnce() + Send + 'static) {
+    probe.state().during_create = Some(Box::new(call));
+}
+
+/// `create` の途中で、世代 `generation` のロストを起こす仕込み。
+fn lose_during_create(probe: &Probe, generation: u64) {
+    let target = probe.clone();
+    during_create(probe, move || target.state().lost = Some(generation));
+}
+
+/// 取り消されるはずの仕事を走らせ、原因を返す。
+fn run_cancelled(build: PipelineBuild) -> CancelCause {
+    match build.run().expect_err("build must be cancelled") {
+        PipelineBuildError::Cancelled(cause) => cause,
+        other => panic!("expected Cancelled, got {other:?}"),
+    }
+}
+
+fn backend_failure() -> ContractError {
+    ContractError::BackendFailure {
+        op: "create_pipeline",
+        backend: BackendKind::Vulkan,
+        detail: "code -3".to_owned(),
+    }
+}
+
+// ART-157
+#[test]
+fn cancel_before_run_skips_create() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    build.canceller().cancel();
+    assert_eq!(run_cancelled(build), CancelCause::Requested);
+    assert_eq!(probe.events(), [Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn cancel_during_create_discards_the_created_pipeline() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    let canceller = build.canceller();
+    during_create(&probe, move || canceller.cancel());
+    assert_eq!(run_cancelled(build), CancelCause::Requested);
+    assert_eq!(
+        probe.events(),
+        [Event::Create, Event::Discard(7), Event::Drop]
+    );
+}
+
+// ART-157
+#[test]
+fn cancel_during_failing_create_reports_the_request() {
+    let probe = Probe::failing(backend_failure());
+    let build = probe.build_default(7);
+    let canceller = build.canceller();
+    during_create(&probe, move || canceller.cancel());
+    assert_eq!(run_cancelled(build), CancelCause::Requested);
+    assert_eq!(probe.events(), [Event::Create, Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn cancel_after_run_returned_changes_nothing() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    let canceller = build.canceller();
+    let pipeline = build.run().expect("build must complete");
+    canceller.cancel();
+    assert_eq!(pipeline.__backend_id(), 7);
+    assert_eq!(probe.events(), [Event::Create, Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn cloned_and_repeated_cancel_equal_one_cancel() {
+    let before = Probe::default();
+    let build = before.build_default(7);
+    let canceller = build.canceller();
+    canceller.clone().cancel();
+    canceller.cancel();
+    assert_eq!(run_cancelled(build), CancelCause::Requested);
+    assert_eq!(before.events(), [Event::Drop]);
+
+    let during = Probe::default();
+    let build = during.build_default(8);
+    let canceller = build.canceller();
+    during_create(&during, move || {
+        canceller.clone().cancel();
+        canceller.cancel();
+    });
+    assert_eq!(run_cancelled(build), CancelCause::Requested);
+    assert_eq!(
+        during.events(),
+        [Event::Create, Event::Discard(8), Event::Drop]
+    );
+}
+
+// ART-157
+#[test]
+fn loss_before_run_cancels_without_request() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    probe.state().lost = Some(3);
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 3 }
+    );
+    assert_eq!(probe.events(), [Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn loss_during_create_discards_the_created_pipeline() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    lose_during_create(&probe, 5);
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 5 }
+    );
+    assert_eq!(
+        probe.events(),
+        [Event::Create, Event::Discard(7), Event::Drop]
+    );
+}
+
+// ART-157
+#[test]
+fn loss_during_failing_create_reports_the_loss() {
+    let probe = Probe::failing(backend_failure());
+    let build = probe.build_default(7);
+    lose_during_create(&probe, 5);
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 5 }
+    );
+    assert_eq!(probe.events(), [Event::Create, Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn device_lost_error_from_create_is_a_cancellation() {
+    let probe = Probe::failing(ContractError::DeviceLost { generation: 9 });
+    let build = probe.build_default(7);
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 9 }
+    );
+    assert_eq!(probe.state().lost, None);
+    assert_eq!(probe.events(), [Event::Create, Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn loss_takes_priority_over_a_request() {
+    let before = Probe::default();
+    let build = before.build_default(7);
+    build.canceller().cancel();
+    before.state().lost = Some(3);
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 3 }
+    );
+    assert_eq!(before.events(), [Event::Drop]);
+
+    let during = Probe::default();
+    let build = during.build_default(8);
+    let (canceller, target) = (build.canceller(), during.clone());
+    during_create(&during, move || {
+        canceller.cancel();
+        target.state().lost = Some(5);
+    });
+    assert_eq!(
+        run_cancelled(build),
+        CancelCause::DeviceLost { generation: 5 }
+    );
+    assert_eq!(
+        during.events(),
+        [Event::Create, Event::Discard(8), Event::Drop]
+    );
+}
+
+// ART-157
+#[test]
+fn dropping_without_run_only_drops_the_job() {
+    let probe = Probe::default();
+    let build = probe.build_default(7);
+    let canceller = build.canceller();
+    drop(build);
+    canceller.cancel();
+    assert_eq!(probe.events(), [Event::Drop]);
+}
+
+// ART-157
+#[test]
+fn cancelling_one_build_does_not_affect_others() {
+    let probe = Probe::default();
+    let first = probe.build_default(1);
+    let second = probe.build_default(2);
+    let third = probe.build_default(3);
+
+    let completed = first.run().expect("build must complete");
+    assert_eq!(completed.__backend_id(), 1);
+
+    let canceller = second.canceller();
+    during_create(&probe, move || canceller.cancel());
+    assert_eq!(run_cancelled(second), CancelCause::Requested);
+
+    let pipeline = third.run().expect("build must complete");
+    assert_eq!(pipeline.__backend_id(), 3);
+    assert_eq!(
+        probe.events(),
+        [
+            Event::Create,
+            Event::Drop,
+            Event::Create,
+            Event::Discard(2),
+            Event::Drop,
+            Event::Create,
+            Event::Drop,
+        ]
+    );
 }
