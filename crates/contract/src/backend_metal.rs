@@ -80,6 +80,7 @@
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`）の行は、捕捉した値を読まずに
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
 //! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
+//! compute の拡張の 16 の鍵の行は `METAL_COMPUTE_EXTENSION_TABLE` にあり、規則はどれも `MetalRule::NoApi`（TASK-2051 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
 use std::cell::RefCell;
@@ -99,6 +100,13 @@ use fandhe_silicon_core::capability_requirement::{
 };
 use fandhe_silicon_core::capability_table::{
     FeatureRow, UNLISTED_FEATURE_QUERY, find_row, query_from_table,
+};
+use fandhe_silicon_core::compute_extension::{
+    ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_BULK_COPY, ASYNC_MEMORY_CLUSTER_STORE,
+    ASYNC_MEMORY_MULTICAST, CLUSTER_LAUNCH_CONTROL, COMPUTE_DERIVATIVES, DEPENDENT_LAUNCH,
+    DEVICE_SIDE_LAUNCH, DYNAMIC_SHARED_MEMORY_OPT_IN, EXECUTION_CONTEXT_PARTITION,
+    EXECUTION_CONTEXT_PRIORITY, SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL,
+    WORK_GRAPHS, WORKGROUP_CLUSTER,
 };
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
@@ -8176,7 +8184,93 @@ static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 114] = [
     },
 ];
 
-/// 表示先の鍵の表。`METAL_FEATURE_TABLE` と形式の鍵の表のどちらにも行の無い鍵のときに引く。
+/// compute の拡張の鍵の表。`METAL_FEATURE_TABLE` と形式の鍵の表のどちらにも行の無い鍵のときに引く。
+/// 行はどれも捕捉した値を読まない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static METAL_COMPUTE_EXTENSION_TABLE: [FeatureRow<MetalRule>; 16] = [
+    FeatureRow {
+        feature: SUBGROUP_SIZE_CONTROL,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal API reference",
+    },
+    FeatureRow {
+        feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+        rule: MetalRule::NoApi,
+        source: "Metal Feature Set Tables 2026-10-23; Metal API reference",
+    },
+    FeatureRow {
+        feature: WORKGROUP_CLUSTER,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+    },
+    FeatureRow {
+        feature: CLUSTER_LAUNCH_CONTROL,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_BARRIER,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_BULK_COPY,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal API reference",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_CLUSTER_STORE,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_MULTICAST,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+    },
+    FeatureRow {
+        feature: DEPENDENT_LAUNCH,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: COMPUTE_DERIVATIVES,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1",
+    },
+    FeatureRow {
+        feature: SHADER_CLOCK_SUBGROUP,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal API reference",
+    },
+    FeatureRow {
+        feature: SHADER_CLOCK_DEVICE,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal API reference",
+    },
+    FeatureRow {
+        feature: WORK_GRAPHS,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1; Metal API reference",
+    },
+    FeatureRow {
+        feature: DEVICE_SIDE_LAUNCH,
+        rule: MetalRule::NoApi,
+        source: "Metal Shading Language Specification 4.1",
+    },
+    FeatureRow {
+        feature: EXECUTION_CONTEXT_PARTITION,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: EXECUTION_CONTEXT_PRIORITY,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+];
+
+/// 表示先の鍵の表。`METAL_FEATURE_TABLE`・形式の鍵の表・compute の拡張の表のどれにも行の無い鍵のときに引く。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
     feature: FEATURE_SURFACE,
@@ -8197,7 +8291,7 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// instance の 2 つの鍵には `NATIVE_PORT_NO_API`、device の 3 つの鍵には feature `native-handles`
 /// （テクスチャを取り込む鍵は `graphics` も）が有効なら `NATIVE_PORT_AVAILABLE`、でなければ
 /// `NATIVE_PORT_NOT_BUILT` を、表を引かずに返す。
-/// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
+/// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
@@ -8248,6 +8342,8 @@ fn metal_capability_of(
         &METAL_FEATURE_TABLE
     } else if find_row(&METAL_TEXTURE_FORMAT_TABLE, feature).is_some() {
         &METAL_TEXTURE_FORMAT_TABLE
+    } else if find_row(&METAL_COMPUTE_EXTENSION_TABLE, feature).is_some() {
+        &METAL_COMPUTE_EXTENSION_TABLE
     } else {
         &METAL_SURFACE_TABLE
     };
@@ -9518,7 +9614,7 @@ mod vulkan_only_feature_tests {
         all
     }
 
-    /// `NoApi` の規則の行は、6 つの鍵に 1 つずつで、ほかの鍵に無い。
+    /// `METAL_FEATURE_TABLE` の `NoApi` の規則の行は、6 つの鍵に 1 つずつで、ほかの鍵に無い。
     #[test]
     fn the_no_api_rows_are_the_four_keys() {
         let rows: Vec<FeatureId> = METAL_FEATURE_TABLE
@@ -12687,6 +12783,96 @@ mod create_key_tests {
                 UNLISTED_FEATURE_QUERY,
                 "{s:?}"
             );
+        }
+    }
+}
+
+// TASK-2051 のポインタ。
+#[cfg(test)]
+mod compute_extension_tests {
+    use super::vulkan_only_feature_tests::{EXPECTED, captures};
+    use super::*;
+
+    const NO_API_ROWS: [(FeatureId, &str); 16] = [
+        (
+            SUBGROUP_SIZE_CONTROL,
+            "Metal Shading Language Specification 4.1; Metal API reference",
+        ),
+        (
+            DYNAMIC_SHARED_MEMORY_OPT_IN,
+            "Metal Feature Set Tables 2026-10-23; Metal API reference",
+        ),
+        (
+            WORKGROUP_CLUSTER,
+            "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+        ),
+        (
+            CLUSTER_LAUNCH_CONTROL,
+            "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+        ),
+        (
+            ASYNC_MEMORY_BARRIER,
+            "Metal Shading Language Specification 4.1",
+        ),
+        (
+            ASYNC_MEMORY_BULK_COPY,
+            "Metal Shading Language Specification 4.1; Metal API reference",
+        ),
+        (
+            ASYNC_MEMORY_CLUSTER_STORE,
+            "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+        ),
+        (
+            ASYNC_MEMORY_MULTICAST,
+            "Metal Shading Language Specification 4.1; Metal Feature Set Tables 2026-10-23; Metal API reference",
+        ),
+        (DEPENDENT_LAUNCH, "Metal API reference"),
+        (
+            COMPUTE_DERIVATIVES,
+            "Metal Shading Language Specification 4.1",
+        ),
+        (
+            SHADER_CLOCK_SUBGROUP,
+            "Metal Shading Language Specification 4.1; Metal API reference",
+        ),
+        (
+            SHADER_CLOCK_DEVICE,
+            "Metal Shading Language Specification 4.1; Metal API reference",
+        ),
+        (
+            WORK_GRAPHS,
+            "Metal Shading Language Specification 4.1; Metal API reference",
+        ),
+        (
+            DEVICE_SIDE_LAUNCH,
+            "Metal Shading Language Specification 4.1",
+        ),
+        (EXECUTION_CONTEXT_PARTITION, "Metal API reference"),
+        (EXECUTION_CONTEXT_PRIORITY, "Metal API reference"),
+    ];
+
+    #[test]
+    fn the_table_rows_and_sources_are_fixed() {
+        let rows: Vec<(FeatureId, &str)> = METAL_COMPUTE_EXTENSION_TABLE
+            .iter()
+            .map(|row| (row.feature, row.source))
+            .collect();
+        assert_eq!(rows, NO_API_ROWS);
+        for row in &METAL_COMPUTE_EXTENSION_TABLE {
+            assert_eq!(row.rule, MetalRule::NoApi, "{:?}", row.feature);
+        }
+    }
+
+    #[test]
+    fn the_sixteen_keys_keep_one_value_for_every_capture() {
+        for (key, _) in NO_API_ROWS {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    EXPECTED,
+                    "{key:?} {s:?}"
+                );
+            }
         }
     }
 }

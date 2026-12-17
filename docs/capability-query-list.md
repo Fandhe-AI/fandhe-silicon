@@ -168,3 +168,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 今の値の補い（base f43f41b6）
 
 「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 14 行になった（上の補いの 13 行に、`FEATURE_POLYGON_MODE_LINE` の 1 行を足した。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_POLYGON_MODE_LINE` だけで、`Unsupported`・`UnknownFeature` から `S1`・理由なし・根拠 `StaticVendorTable` に変わった。`feature:SURFACE` の値と、表を引く順は変わらない。
+
+## 今の値の補い（base c11c5493）
+
+`METAL_FEATURE_TABLE` は 14 行のまま。別の表 `METAL_COMPUTE_EXTENSION_TABLE`（16 行・規則はどれも `MetalRule::NoApi`。TASK-2051）が加わり、表を引く順は、機能の表・形式の鍵の表・`METAL_COMPUTE_EXTENSION_TABLE`・`METAL_SURFACE_TABLE` になった。
