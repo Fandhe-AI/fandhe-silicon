@@ -15,6 +15,8 @@ use crate::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
+use crate::pipeline_build::PipelineBuild;
+use std::num::NonZeroU32;
 
 /// 生成済みの compute パイプラインを指す印。
 ///
@@ -604,5 +606,57 @@ pub trait ComputeOps {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "compile_diagnostics",
         })
+    }
+
+    /// パイプラインの作成を、コンパイルせずに仕事として開始する。
+    ///
+    /// 既定の本体は入力を読まず、`create_pipeline` も呼ばずに
+    /// `UnsupportedExtensionDefault { op: "begin_create_pipeline" }` を返す。
+    /// 上書きした実装は、作成を呼ばずに `PipelineBuild` を返す。結果は `PipelineBuild::run` が返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+    /// struct C;
+    /// impl ComputeOps for C {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    ///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///     }
+    ///     fn compute_pipeline_extension_values(
+    ///         &self,
+    ///         _p: &PipelineHandle,
+    ///         _t: [u32; 3],
+    ///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
+    /// }
+    /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
+    /// let layout = BindingLayout::new(vec![]);
+    /// assert!(matches!(
+    ///     C.begin_create_pipeline(input, &layout).err(),
+    ///     Some(ContractError::UnsupportedExtensionDefault { op: "begin_create_pipeline" })
+    /// ));
+    /// ```
+    fn begin_create_pipeline(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+    ) -> Result<PipelineBuild, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "begin_create_pipeline",
+        })
+    }
+
+    /// 同時に走らせられる作成の仕事の数を返す。既定の本体は 1（直列）。
+    fn build_parallelism(&self) -> NonZeroU32 {
+        NonZeroU32::MIN
     }
 }

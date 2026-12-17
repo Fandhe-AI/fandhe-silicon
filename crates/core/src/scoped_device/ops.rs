@@ -25,9 +25,11 @@ use crate::memory::BufferHandle;
 use crate::memory::BufferUsage;
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest};
+use crate::pipeline_build::PipelineBuild;
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+use std::num::NonZeroU32;
 
 impl ComputeOps for ScopedDevice {
     fn create_pipeline(
@@ -122,6 +124,24 @@ impl ComputeOps for ScopedDevice {
             Some(ops) => ops.compile_diagnostics(input, layout),
             None => Err(self.unsupported("compile_diagnostics")),
         })
+    }
+
+    fn begin_create_pipeline(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+    ) -> Result<PipelineBuild, ContractError> {
+        self.run(|d| match d.compute() {
+            Some(ops) => ops.begin_create_pipeline(input, layout),
+            None => Err(self.unsupported("begin_create_pipeline")),
+        })
+    }
+
+    fn build_parallelism(&self) -> NonZeroU32 {
+        match self.inner.compute() {
+            Some(ops) => ops.build_parallelism(),
+            None => NonZeroU32::MIN,
+        }
     }
 }
 

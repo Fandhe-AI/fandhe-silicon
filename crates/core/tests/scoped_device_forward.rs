@@ -20,14 +20,14 @@ use scoped_device::{Counted, Ports, failable, others, port_failable, port_others
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    42 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    44 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 30 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    22 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    23 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 27 * usize::from(cfg!(feature = "graphics"))
 }
@@ -387,7 +387,7 @@ fn a_port_that_disappears_returns_unsupported() {
     #[cfg(feature = "graphics")]
     rejected_encoders_when_port_disappears(&*device, &gets);
 
-    // 値を返す 2 つの操作は、中が `None` のときの値を返す。
+    // 値を返す 3 つの操作は、中が `None` のときの値を返す。
     let input = || PipelineInput::Wgsl {
         source: "s",
         entry_point: "main",
@@ -401,6 +401,11 @@ fn a_port_that_disappears_returns_unsupported() {
     assert_eq!(
         device.compute().unwrap().pipeline_cache_key(&input(), true),
         None
+    );
+    gets.borrow_mut().clear();
+    assert_eq!(
+        device.compute().unwrap().build_parallelism(),
+        std::num::NonZeroU32::MIN
     );
 }
 
@@ -473,6 +478,16 @@ fn port_values(
             .__backend_id(),
         51
     );
+    assert_eq!(
+        compute
+            .begin_create_pipeline(input(), &layout)
+            .unwrap()
+            .run()
+            .unwrap()
+            .__backend_id(),
+        55
+    );
+    assert_eq!(compute.build_parallelism().get(), 3);
     assert_eq!(
         compute.compute_extension_values(),
         ComputeExtensionValues::new().with_max_cluster_size(8)
