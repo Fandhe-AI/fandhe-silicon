@@ -59,3 +59,131 @@ cargo test -p fandhe-silicon-upper --test upper_exec_ops
 make upper-source-check
 make upper-layer-check
 ```
+
+## 完了の条件の確かめ
+
+PR #22411・#22415・#22422・#22428 が足した名前の所在、試験の件数、`#[ignore` の数、依存と `unsafe` の差、検査の出力、CI の run を、コマンドと出力だけで残す。測った main は `2782d7bbd2afc06a544b42548eacd42a29c425ab`。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/6 | #22411 | `2177f8d6c8f06811a151d8e2728a2442ef514b74` |
+| 3/6 | #22415 | `f77822c31ac7b2a9c098b52a1ca41568684c8392` |
+| 4/6 | #22422 | `979a0e7808a335eaa2e2cefb99bea4a96640e584` |
+| 5/6 | #22428 | `891cd08eb1553b60601e4b1e18f271bc29ffe8ab` |
+
+### 足した型・関数の所在
+
+```text
+$ git grep -n -E '^ *(pub(\(crate\))? )?(fn|struct) (UpperExec|from_exec|default_opt_in|query_route|f16_fma|subgroup_sum_u32|subgroup_sum_f32|atomic_add|external_interop_shared_memory|hardware_ray_tracing|unified_memory_sharing|exec|exec_with_default)\b' -- crates/upper/src
+crates/upper/src/device.rs:46:    pub fn exec(&self) -> UpperExec<'d> {
+crates/upper/src/device.rs:51:    pub fn exec_with_default(&self, default_opt_in: OptIn) -> UpperExec<'d> {
+crates/upper/src/exec_ops.rs:24:pub struct UpperExec<'d> {
+crates/upper/src/exec_ops.rs:30:    pub(crate) fn from_exec(inner: Exec<'d>) -> Self {
+crates/upper/src/exec_ops.rs:35:    pub fn default_opt_in(&self) -> OptIn {
+crates/upper/src/exec_ops.rs:40:    pub fn query_route(
+crates/upper/src/exec_ops.rs:49:    pub fn f16_fma(
+crates/upper/src/exec_ops.rs:59:    pub fn subgroup_sum_u32(
+crates/upper/src/exec_ops.rs:69:    pub fn subgroup_sum_f32(
+crates/upper/src/exec_ops.rs:79:    pub fn atomic_add(
+crates/upper/src/exec_ops.rs:90:    pub fn external_interop_shared_memory(
+crates/upper/src/exec_ops.rs:98:    pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
+crates/upper/src/exec_ops.rs:103:    pub fn unified_memory_sharing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
+$ git grep -n -E 'mod exec_ops|pub use exec_ops' -- crates/upper/src/lib.rs
+crates/upper/src/lib.rs:27:mod exec_ops;
+crates/upper/src/lib.rs:29:pub use exec_ops::UpperExec;
+$ git grep -n 'query_ex: Option' -- crates/upper/tests/common/mod.rs
+crates/upper/tests/common/mod.rs:81:    pub query_ex: Option<CapabilityQuery>,
+```
+
+### 足した試験の所在（2/6）
+
+```text
+$ git grep -n -E 'fn (exec_denies_by_default|exec_with_default_keeps_the_given_value|creating_exec_calls_no_contract_operation)\(' -- crates/upper/tests/upper_exec_ops.rs
+crates/upper/tests/upper_exec_ops.rs:32:fn exec_denies_by_default() {
+crates/upper/tests/upper_exec_ops.rs:46:fn exec_with_default_keeps_the_given_value() {
+crates/upper/tests/upper_exec_ops.rs:59:fn creating_exec_calls_no_contract_operation() {
+```
+
+### 足した試験の所在（3/6）
+
+```text
+$ git grep -n -E 'fn (cpu_route_operations_write_the_expected_values|constant_unavailable_operations_report_no_route|query_route_matches_the_cpu_route_of_an_operation|operation_errors_pass_through_unchanged)\(' -- crates/upper/tests/upper_exec_ops.rs
+crates/upper/tests/upper_exec_ops.rs:83:fn cpu_route_operations_write_the_expected_values() {
+crates/upper/tests/upper_exec_ops.rs:141:fn constant_unavailable_operations_report_no_route() {
+crates/upper/tests/upper_exec_ops.rs:168:fn query_route_matches_the_cpu_route_of_an_operation() {
+crates/upper/tests/upper_exec_ops.rs:179:fn operation_errors_pass_through_unchanged() {
+```
+
+### 足した試験の所在（4/6）
+
+```text
+$ git grep -n -E 'fn (default_exec_denies_fallback_without_override|deny_override_never_runs_a_fallback|opt_in_results_match_direct_exec|override_applies_to_one_call_only|deny_override_wins_over_permissive_default)\(' -- crates/upper/tests/upper_exec_ops.rs
+crates/upper/tests/upper_exec_ops.rs:380:fn default_exec_denies_fallback_without_override() {
+crates/upper/tests/upper_exec_ops.rs:396:fn deny_override_never_runs_a_fallback() {
+crates/upper/tests/upper_exec_ops.rs:411:fn opt_in_results_match_direct_exec() {
+crates/upper/tests/upper_exec_ops.rs:449:fn override_applies_to_one_call_only() {
+crates/upper/tests/upper_exec_ops.rs:472:fn deny_override_wins_over_permissive_default() {
+```
+
+### 足した試験の所在（5/6）
+
+```text
+$ git grep -n -E 'fn (query_route_reports_match_direct_exec|query_route_reports_gpu_emulated_for_f16_fma|native_reason_and_observed_level_pass_through|operation_reports_match_query_route|zero_elements_error_matches_direct_exec|gpu_only_error_matches_direct_exec|constant_unavailable_operations_ignore_opt_in_and_capability)\(' -- crates/upper/tests/upper_exec_ops.rs
+crates/upper/tests/upper_exec_ops.rs:488:fn query_route_reports_match_direct_exec() {
+crates/upper/tests/upper_exec_ops.rs:530:fn query_route_reports_gpu_emulated_for_f16_fma() {
+crates/upper/tests/upper_exec_ops.rs:551:fn native_reason_and_observed_level_pass_through() {
+crates/upper/tests/upper_exec_ops.rs:619:fn operation_reports_match_query_route() {
+crates/upper/tests/upper_exec_ops.rs:655:fn zero_elements_error_matches_direct_exec() {
+crates/upper/tests/upper_exec_ops.rs:683:fn gpu_only_error_matches_direct_exec() {
+crates/upper/tests/upper_exec_ops.rs:708:fn constant_unavailable_operations_ignore_opt_in_and_capability() {
+```
+
+試験の補助（`run_op`・`Caller`・`sentinel` など）は載せていない。
+
+### `cargo test -p fandhe-silicon-upper --locked --test upper_exec_ops` の件数
+
+| 終了コード | passed | failed | ignored |
+| ---------- | ------ | ------ | ------- |
+| 0 | 19 | 0 | 0 |
+
+### `#[ignore` の数（行頭の属性の行）
+
+```text
+$ git grep -h '^ *#\[ignore' -- crates/upper | wc -l
+0
+```
+
+### 依存と `unsafe` の差（各 squash そのものの差）
+
+どの squash も、依存のファイルの差の行数・`//!` の行を除いた `unsafe` を含む行の差の数・`#[ignore` の行の差の数は 0。`unsafe` の数は `//!` の行を除いたもの。
+
+```text
+$ git diff --stat <squash>^..<squash> -- Cargo.toml Cargo.lock deps-approved.toml crates/upper/Cargo.toml | wc -l
+0
+$ git diff -U0 <squash>^..<squash> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -v '^[-+]//!' | grep -c unsafe
+0
+$ git diff -U0 <squash>^..<squash> | grep -c '^[-+] *#\[ignore'
+0
+```
+
+### `make upper-source-check`・`make upper-layer-check`
+
+```text
+$ make upper-source-check
+record: commit=2782d7bbd2af rs_files=8 build_rs=no global_state=0 env_fs=0 table_fns=7 contract_ops=14 contract_calls=3 contract_call_mismatch=0 dispatch_ex=0 failure_constructs=0
+ok: upper source scan passed
+$ make upper-layer-check
+record: commit=2782d7bbd2afc06a544b42548eacd42a29c425ab rs_files=16 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_pkgs=7 measure_contract_pkgs=3 measure_forbidden=0
+ok: 16 .rs file(s) and 3 direct dependenc(ies) checked, forbid(unsafe_code) declared, unsafe=0 chip_deps=0 chip_paths=0 other_deps=0 measure_contract_dependents=3 forbidden_features=0
+```
+
+### CI の run
+
+PR #22428 を祖先に持つ main の push の run。
+
+```text
+$ gh run view 50129591841 --json headSha,conclusion,workflowName
+{"conclusion":"success","headSha":"489676e8b521bc770ccb7e37da9549d2655cc054","workflowName":"CI"}
+$ git merge-base --is-ancestor 891cd08eb1553b60601e4b1e18f271bc29ffe8ab 489676e8b521bc770ccb7e37da9549d2655cc054 && echo ancestor
+ancestor
+```

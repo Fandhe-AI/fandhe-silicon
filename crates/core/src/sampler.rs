@@ -2,6 +2,11 @@
 //!
 //! 共通の crate の `texture` と並ぶ module で、feature の条件なしで公開される。
 //! 背後実装の API は呼ばず、値の列挙と、記述子と、サンプラーを指す不透明な handle を持つ。
+//! 記述子の検査と検査を通った値の型は `descriptor_check` にあり、ここから再公開する（TASK-1945）。
+
+mod descriptor_check;
+
+pub use descriptor_check::{ResolvedSampler, check_sampler_descriptor};
 
 /// アドレスモード。テクスチャの範囲の外を引いたときの座標の扱いを指す。
 ///
