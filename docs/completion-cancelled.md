@@ -29,3 +29,37 @@ TASK-1558 の、`CompletionState` のキャンセルの値の所在と動きを�
 cargo test -p fandhe-silicon-core --test completion_state_closed --test poll_ex_default --test validation_intake
 git grep -n 'Cancelled' -- crates/core/src crates/contract/src
 ```
+
+## 破棄での完了通知の試験（3/6）
+
+### 所在
+
+- 試験: `crates/core/tests/device_cancel_notify.rs`（feature `fault-injection`）
+- 試験用の device はこのファイルの中だけにあり、公開 API ではない。故障の差し込みの口は `FaultStub` を返す
+
+### 試験用の device の動き
+
+- 門が仕込まれている間の投入は `Pending` で、`OpenGate` の後の `poll` が未配達の登録を配る
+- `destroy` は、破棄の印を立て、未配達の登録を全部表から外し、錠を手放してから 1 回ずつ `Cancelled` を渡し、その後にロストを記録する。先にロストしていれば `Lost` を渡す
+- 破棄の後の `poll` は `Lost`（`poll_ex` は `CompletionStateEx::Lost`）で、破棄の後の登録にはその呼び出しの中で `Lost` を 1 回渡す
+- `Drop` は門を開けて残りを `Complete` で渡し、`Cancelled` は渡さない。`destroy` の後の `Drop` は何も渡さない
+- 渡された関数の中から queue の `poll`・`on_complete` を呼んでも止まらない
+
+### 対応するテスト
+
+- `destroy_delivers_cancelled_once_before_it_returns`
+- `nothing_is_delivered_again_after_destroy`
+- `destroy_delivers_cancelled_to_every_registration`
+- `destroy_delivers_cancelled_to_a_completed_but_undelivered_registration`
+- `destroy_does_not_touch_a_delivered_registration`
+- `poll_after_destroy_is_lost`
+- `registration_after_destroy_delivers_lost_once`
+- `destroy_after_a_loss_delivers_lost`
+- `drop_delivers_complete_and_never_cancelled`
+- `a_callback_may_call_the_queue_during_destroy`
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --features fault-injection --test device_cancel_notify
+```
