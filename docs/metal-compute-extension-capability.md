@@ -67,11 +67,21 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `the_values_do_not_change_with_probe_and_ledger` | 21 鍵 × 捕捉 11 × probe 3 通り（なし・全行不通過・全行通過）の `metal_capability_with_ledger` が上の値と等しい |
 | `the_values_pass_the_common_checks` | 21 鍵 × 捕捉 11 が `capability_rule::check_query` で違反なし。feature `test-support` のビルドだけにある |
 
+device から問い合わせた値を照らす試験は `crates/contract/tests/backend_metal_compute_extension_query.rs` にある（macOS だけ・`#[ignore]`。専用の device の回でだけ流す）。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_twenty_one_keys_return_the_expected_values` | `MetalDeviceProvider::request` の device で、16 鍵の `query_ex` が `Unsupported`・`NoApi`・根拠なし、5 鍵が `Unsupported`・`UnknownFeature`・根拠なしで、`query` の段階も等しい。同じ問合せを 2 回しても同じ値。鍵はリテラルで、21 件で重ならず `COMPUTE_EXTENSION_KEYS` に含まれ、残りは `SPLIT_BARRIER`・`DEVICE_GENERATED_DISPATCH` |
+| `the_extension_value_ports_return_the_current_values` | `compute()` の `compute_extension_values` が `ComputeExtensionValues::new()`（起動の属性の集合が空）と等しく、小さな MSL のパイプラインを作って呼んだ `compute_pipeline_extension_values` が `Unsupported` |
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_extension_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib compute_extension_tests
+
+# device の回（macOS）
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_compute_extension_query -- --ignored
 ```
 
 ## 完了の条件の確かめ
