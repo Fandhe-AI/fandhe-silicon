@@ -96,3 +96,43 @@ cargo test -p fandhe-silicon-core --doc -- entry_gate
 cargo test -p fandhe-silicon-core --lib shape_check
 cargo test -p fandhe-silicon-core --doc -- shape_check
 ```
+
+## 検査の順を 1 つにした入口の関数（4/8）
+
+### 所在
+
+- ファイル: `crates/core/src/entry_gate.rs`
+- 公開のパス: `fandhe_silicon_core::entry_gate::admit_entry`（feature の条件なし）
+
+### 関数
+
+`admit_entry(lost, caps, backend, entry, check_arguments)`。`check_arguments` は `FnOnce() -> Result<Vec<Requirement>, ContractError>` で、通れば引数から引いた要求を返す。
+
+| 段 | 条件 | 返す値 | 呼ばないもの |
+| -- | ---- | ------ | ------------ |
+| 1 | `lost` が `Some(generation)` | `DeviceLost { generation }` | 問合せ・`check_arguments` |
+| 2 | 入口の鍵の問合せが `Unsupported` | `Unsupported { op, backend }` | `check_arguments` |
+| 3 | `check_arguments` が `Err` | その値のまま | 段階の比較・要求の問合せ |
+| 4 | 2 で引いた値が `entry.required` を `satisfies` で満たさない（`S0` を含む） | `CapabilityInsufficient { feature: entry.feature, required: entry.required, actual }` | 要求の問合せ |
+| 5 | `check_requirements` が不足を見つけた | 最初の不足の `CapabilityInsufficient` | 後の要求の問合せ |
+| 6 | すべて通る | `Ok(())` | - |
+
+- 入口の鍵の問合せは 1 回で、段 2 と段 4 が同じ値を使う（`query_ex` は呼ばない）
+- `check_arguments` は多くて 1 回呼ばれる
+- `entry.required` が `S0`・`Unsupported` の入口は、使える device でも拒む
+- 下位の API の呼び出し・資源の作成・記録は、`Ok(())` の後に呼び手が行う
+
+### 試験
+
+`crates/core/src/entry_gate.rs` の単体の試験（この段で足した 9 件。全体で 18 件）と doctest。
+
+- `admit_lost_comes_first`・`admit_unsupported_skips_arguments`・`admit_argument_error_precedes_level`
+- `admit_s0_is_insufficient`・`admit_level_follows_satisfies`・`admit_requirement_shortage_names_the_requirement`
+- `admit_passes_and_queries_in_order`・`admit_order_by_removing_one_cause_at_a_time`・`admit_works_through_a_trait_object`
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib entry_gate
+cargo test -p fandhe-silicon-core --doc -- entry_gate
+```
