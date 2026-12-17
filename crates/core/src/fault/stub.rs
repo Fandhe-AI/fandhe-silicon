@@ -142,20 +142,10 @@ impl FaultHooks for FaultStub {
     /// ロストには移さない（`is_lost` は変わらない）。
     fn simulate_validation_report(&self, detail: String) -> Result<(), ContractError> {
         self.errors.deliver_pending();
-        let Some(err) = self.errors.capture_unreturned(
-            Some(crate::error_scope::ErrorFilter::Validation),
+        self.errors.deliver_report(
+            Some(&self.validation),
             ContractError::ValidationFailed(detail),
-        ) else {
-            return Ok(());
-        };
-        let undelivered = match err {
-            ContractError::ValidationFailed(detail) => match self.validation.try_report(detail) {
-                Ok(()) => return Ok(()),
-                Err(e) => e,
-            },
-            other => other,
-        };
-        self.errors.deliver_uncaptured(undelivered);
+        );
         Ok(())
     }
 

@@ -85,6 +85,8 @@ pub struct Counted {
     pub reject: Option<ContractError>,
     /// `true` なら `fault_hooks`・`artifact_hooks` が自分自身の口を返す。
     pub hooks: bool,
+    /// 次に呼ばれた操作が、名前を記録した後に `report_queue` へ積む報告。
+    pub reports: RefCell<Vec<ContractError>>,
 }
 
 impl Counted {
@@ -105,12 +107,18 @@ impl Counted {
             args: Rc::default(),
             reject: None,
             hooks: false,
+            reports: RefCell::default(),
         };
         (device, ops, gets)
     }
 
     fn op(&self, name: &'static str) {
         self.ops.borrow_mut().push(name);
+        let reports = std::mem::take(&mut *self.reports.borrow_mut());
+        let queue = self.errors.report_queue();
+        for error in reports {
+            queue.push(error);
+        }
     }
 
     fn get(&self, name: &'static str) {
