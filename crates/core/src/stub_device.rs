@@ -62,6 +62,7 @@ use crate::memory::{
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
+use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::query_set::{
     QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
@@ -1819,6 +1820,11 @@ impl Capabilities for StubDevice {
     }
 }
 
+/// `PipelineInput` の全種類。`PipelineInputKind::ALL` から作る。
+/// 呼び先の `PipelineInputKinds::all` と、この module 全体と同じ feature 条件を明示する。
+#[cfg(feature = "test-support")]
+const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::all();
+
 impl Device for StubDevice {
     fn errors(&self) -> &crate::error_scope::ErrorRouter {
         &self.errors
@@ -1834,6 +1840,14 @@ impl Device for StubDevice {
 
     fn generation(&self) -> u64 {
         self.id
+    }
+
+    /// 入力の種類を照らさないので、`compute()` があれば 10 種の全部、なければ空を返す。
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        match self.compute() {
+            Some(_) => ALL_PIPELINE_INPUT_KINDS,
+            None => PipelineInputKinds::new(),
+        }
     }
 
     fn memory(&self) -> &dyn MemoryOps {

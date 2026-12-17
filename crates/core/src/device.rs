@@ -25,6 +25,7 @@ use crate::capability::{BackendKind, Capabilities};
 use crate::error::ContractError;
 use crate::execution::CommandQueue;
 use crate::memory::MemoryOps;
+use crate::pipeline_input_kind::PipelineInputKinds;
 
 /// device の要求。背後実装・プロファイル・所有形態の 3 つだけを持つ。
 #[derive(Debug)]
@@ -139,6 +140,16 @@ pub trait Device: Capabilities + Any {
 
     /// device の世代。背後実装ごとにプロセスの中で 1 から単調に増える値で、device を作るときに 1 つ取る。
     fn generation(&self) -> u64;
+
+    /// `create_pipeline` の種類の照らしを通る入力の種類の集合。中身の検査の成否は含まない。
+    /// 既定は、`compute()` が `None` なら空、`Some` なら背後実装ごとの表の値。
+    /// 上書きする実装は、生成の照らしと同じ値を返す。
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        match self.compute() {
+            Some(_) => crate::pipeline_input_kind::accepted_pipeline_inputs(self.backend()),
+            None => PipelineInputKinds::new(),
+        }
+    }
 
     /// この device のメモリ操作の口。
     fn memory(&self) -> &dyn MemoryOps;
