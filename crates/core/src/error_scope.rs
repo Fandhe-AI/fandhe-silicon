@@ -3,6 +3,7 @@
 //! 戻り値の経路が無いエラーは、`UncapturedErrorNotify` で登録した関数へ `ContractError` として渡す。
 //! 関数が未登録のあいだは `ErrorRouter` が上限つきで値を持ち、`take_uncaptured_errors` で読める。
 //! エラーの範囲の開始と終了は `ErrorScopes`・`ErrorScope` が受け持ち、積みは呼んだスレッドごとに持つ。
+//! `ErrorFilter::of` は `ContractError` の値から範囲の種類を引く。
 //! 背後実装の API は呼ばない。名前は仮。
 
 use std::collections::{HashMap, VecDeque};
@@ -23,6 +24,40 @@ pub enum ErrorFilter {
     OutOfMemory,
     /// 内部の種類。
     Internal,
+}
+
+impl ErrorFilter {
+    /// `error` が当たる種類。どの種類にも当たらない値は `None`。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::error_scope::ErrorFilter;
+    ///
+    /// let oom = ContractError::AllocationFailed { requested_bytes: 16 };
+    /// assert_eq!(ErrorFilter::of(&oom), Some(ErrorFilter::OutOfMemory));
+    /// assert_eq!(ErrorFilter::of(&ContractError::Timeout), None);
+    /// ```
+    #[must_use]
+    pub fn of(error: &ContractError) -> Option<Self> {
+        match error {
+            ContractError::ValidationFailed(_)
+            | ContractError::InvalidArgument(_)
+            | ContractError::DeviceMismatch
+            | ContractError::InvalidCombination(_)
+            | ContractError::ArtifactRejected { .. }
+            | ContractError::Unsupported { .. }
+            | ContractError::CapabilityInsufficient { .. }
+            | ContractError::DeviceIdentityMismatch { .. }
+            | ContractError::UnsupportedExtensionDefault { .. } => Some(Self::Validation),
+            ContractError::AllocationFailed { .. } => Some(Self::OutOfMemory),
+            ContractError::BackendFailure { .. } | ContractError::CapacityExceeded { .. } => {
+                Some(Self::Internal)
+            }
+            ContractError::DeviceLost { .. }
+            | ContractError::Timeout
+            | ContractError::DeviceUnavailable(_) => None,
+        }
+    }
 }
 
 /// 捕捉されなかったエラーを受ける関数。エラーごとに `ContractError` を渡して呼ばれる。
@@ -416,6 +451,8 @@ impl Drop for ErrorScope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::{BackendKind, CapabilityLevel, FeatureId};
+    use crate::error::IdentityMismatchReason;
     use std::sync::Arc;
 
     fn err(s: &str) -> ContractError {
@@ -803,5 +840,90 @@ mod tests {
     fn router_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<ErrorRouter>();
+    }
+
+    #[test]
+    fn every_contract_error_value_maps_to_the_expected_filter() {
+        let table: Vec<(ContractError, Option<ErrorFilter>)> = vec![
+            (
+                ContractError::ValidationFailed("a".into()),
+                Some(Validation),
+            ),
+            (ContractError::InvalidArgument("a".into()), Some(Validation)),
+            (ContractError::DeviceMismatch, Some(Validation)),
+            (
+                ContractError::InvalidCombination("a".into()),
+                Some(Validation),
+            ),
+            (
+                ContractError::ArtifactRejected {
+                    kind: "k",
+                    reason: "r".into(),
+                },
+                Some(Validation),
+            ),
+            (
+                ContractError::Unsupported {
+                    op: "o",
+                    backend: BackendKind::Metal,
+                },
+                Some(Validation),
+            ),
+            (
+                ContractError::CapabilityInsufficient {
+                    feature: FeatureId("f"),
+                    required: CapabilityLevel::S3,
+                    actual: CapabilityLevel::S0,
+                },
+                Some(Validation),
+            ),
+            (
+                ContractError::DeviceIdentityMismatch {
+                    reason: IdentityMismatchReason::Mismatch,
+                },
+                Some(Validation),
+            ),
+            (
+                ContractError::UnsupportedExtensionDefault { op: "o" },
+                Some(Validation),
+            ),
+            (
+                ContractError::AllocationFailed { requested_bytes: 8 },
+                Some(OutOfMemory),
+            ),
+            (
+                ContractError::BackendFailure {
+                    op: "o",
+                    backend: BackendKind::Vulkan,
+                    detail: "d".into(),
+                },
+                Some(Internal),
+            ),
+            (
+                ContractError::CapacityExceeded {
+                    op: "o",
+                    backend: BackendKind::Cuda,
+                    capacity: 4,
+                },
+                Some(Internal),
+            ),
+            (ContractError::DeviceLost { generation: 1 }, None),
+            (ContractError::Timeout, None),
+            (ContractError::DeviceUnavailable("a".into()), None),
+        ];
+        assert_eq!(table.len(), 15);
+        let kinds: std::collections::HashSet<_> = table
+            .iter()
+            .map(|(e, _)| std::mem::discriminant(e))
+            .collect();
+        assert_eq!(kinds.len(), 15);
+        for (e, want) in &table {
+            assert_eq!(ErrorFilter::of(e), *want, "{e:?}");
+        }
+        let count = |k: Option<ErrorFilter>| table.iter().filter(|(_, w)| *w == k).count();
+        assert_eq!(count(Some(Validation)), 9);
+        assert_eq!(count(Some(OutOfMemory)), 1);
+        assert_eq!(count(Some(Internal)), 2);
+        assert_eq!(count(None), 3);
     }
 }
