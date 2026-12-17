@@ -2058,23 +2058,16 @@ fn unlisted_names_are_refused_without_spelling_unprintable_ones() {
     for (name, reason) in cases {
         let call = BuiltinCall::new(name, ShaderStageSet::COMPUTE);
         expect_with(&call, &all, table_at(S2), Err(reason.clone()), &[], name);
-        if name != "raydesc" {
-            let (got, _) = type_probe(table_at(S2), |caps| {
-                check_ray_struct_type(name, &all, None, caps)
-            });
-            assert_eq!(got, Err(reason.clone()), "{name}");
-        }
+        expect_type(
+            table_at(S2),
+            |caps| check_ray_struct_type(name, &all, None, caps),
+            Err(reason.clone()),
+            &[],
+            name,
+        );
         if name.len() > 64 || !name.is_ascii() {
             assert!(!reason.contains(name), "{name}");
         }
-    }
-    for name in ["noSuch", "Abs", "", "raydesc"] {
-        let expected = Err(format!("language item not recognized: {name}"));
-        let (got, read) = type_probe(table_at(S2), |caps| {
-            check_ray_struct_type(name, &all, None, caps)
-        });
-        assert_eq!(got, expected, "{name}");
-        assert!(read.is_empty(), "{name}");
     }
 }
 
