@@ -124,3 +124,369 @@ cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 cargo test -p fandhe-silicon-contract --test scoped_provider_wiring
 make darwin-clippy
 ```
+
+## 完了の条件の確かめ
+
+配線の 1/8〜7/8 の squash が足した関数・型・試験を、base `2177f8d6c8f06811a151d8e2728a2442ef514b74` で 1 つずつ引いた出力と、試験の件数、feature の組の結果、依存・unsafe・`#[ignore]` の差、CI の run を置く（TASK-140）。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/8 | #22376 | `61c0076798c75d542bdb0ed011b18a76717e6b72` |
+| 2/8 | #22378 | `f2b91e754ee5d601f902d5cbad595e2a31cac96b` |
+| 3/8 | #22380 | `a21d29fa375f68d1d5dc9e17e2350fe93f0ced1b` |
+| 4/8 | #22384 | `0683ea2ce2db632211d6ac2598b35ccdba6eee8d` |
+| 5/8 | #22386 | `24c1e5caabee66a2e089d322dc0d8357e8e2940e` |
+| 6/8 | #22406 | `2e0972176a82e976f99ceb8d77c004cc213235f1` |
+| 7/8 | #22387 | `6467aaba404e31141c1add9489c4582cb320d4a9` |
+
+### 関数・試験の所在
+
+各段の squash の差（`git show --format= -U0 <squash> -- crates`）が足した行から、宣言の名前を取った。名前ごとに `git grep -nE '<パターン>' <base> -- <ファイル>` で、ファイルを絞って引いた。出力は `行:宣言`（インデントは落とした）で、パスは各ブロックの前の行に 1 回だけ書いた。パターンは宣言の種類ごとに変えた。fn・struct・enum・trait・type・const・static・mod は `^[[:space:]]*(pub(\([a-z]+\))? )?(const )?(async )?(unsafe )?(fn|struct|enum|trait|type|static|const|mod) <名前>\b`、`impl` は `^impl(<[^>]*>)? <対象> \{`、試験は直前に `#[test]` がある `fn`。名前で引くので、同じ名前の既存の宣言も出る。cfg 違いの 2 版（`download_async`・`on_complete` など）や複数の `impl` にある名前は、実際の件数のまま出る。試験の補助の型・関数（`crates/core/tests/scoped_device/mod.rs` など）は載せていない。
+
+#### 1/8（`61c0076798c75d542bdb0ed011b18a76717e6b72`）
+
+`crates/core/tests/device_errors.rs`
+
+```text
+235:fn errors_returns_the_same_router_every_time() {
+247:fn the_router_is_reachable_through_dyn_device() {
+262:fn two_devices_do_not_share_scopes() {
+274:fn stub_device_only_holds_the_router() {
+```
+
+
+`Device` の `errors` の宣言と、`fn errors(&self)` の実装の数。`git grep -nE '^[[:space:]]*fn errors\(&self\)' <base> -- crates/core/src/device.rs` が trait の宣言の 1 行（`crates/core/src/device.rs:192`）を返し、`git grep -cE` が 1/8 の差に入ったファイルごとの数を返した（出力は 0 件のファイルを除く）。
+
+```text
+crates/contract/src/backend_cuda.rs:1
+crates/contract/src/backend_metal.rs:6
+crates/contract/src/backend_vulkan.rs:1
+crates/contract/src/dispatch_call_probe.rs:1
+crates/contract/src/dispatch_flow.rs:1
+crates/contract/tests/backend_metal_custom_ports.rs:1
+crates/contract/tests/backend_metal_render_custom_ports.rs:1
+crates/core/src/device.rs:1
+crates/core/src/stub_device.rs:1
+crates/core/tests/device_artifact_hooks.rs:2
+crates/core/tests/device_as_custom.rs:1
+crates/core/tests/device_cancel_notify.rs:1
+crates/core/tests/device_destroy.rs:1
+crates/core/tests/device_errors.rs:1
+crates/core/tests/device_fault_hooks.rs:2
+crates/core/tests/device_trait_shape.rs:1
+crates/core/tests/interop_cuda_to_vulkan_flow.rs:1
+crates/core/tests/interop_device_accessors.rs:2
+crates/core/tests/native_kernel_device_default.rs:1
+crates/core/tests/native_probe_stub.rs:1
+crates/core/tests/query_set_device_default.rs:1
+crates/exec/src/denormal_tests.rs:1
+crates/exec/tests/common/memory_probe.rs:1
+crates/exec/tests/common/mod.rs:1
+crates/exec/tests/native_probe_routes.rs:1
+crates/upper/tests/common/mod.rs:1
+```
+
+`crates/core/src/device.rs` の 1 は trait の宣言（本体なし）で、ほかは実装。
+
+#### 2/8（`f2b91e754ee5d601f902d5cbad595e2a31cac96b`）
+
+`crates/core/src/lib.rs`
+
+```text
+148:pub mod scoped_device;
+```
+
+`crates/core/src/scoped_device.rs`
+
+```text
+24:struct ScopedDevice {
+30:pub fn __backend_scoped(inner: Box<dyn Device>) -> Box<dyn Device> {
+36:pub fn __backend_unscoped(device: &dyn Device) -> &dyn Device {
+48:impl ScopedDevice {
+59:fn run<T>(
+74:impl Capabilities for ScopedDevice {
+75:fn query(&self, feature: FeatureId) -> CapabilityLevel {
+79:fn limits(&self) -> &LimitsTable {
+83:fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+87:fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+91:fn query_sync_combination(&self, combination: SyncCombination) -> CapabilityQuery {
+95:fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+100:impl MemoryOps for ScopedDevice {
+101:fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+105:fn upload(
+115:fn download_blocking(
+125:fn download_async(
+138:fn download_async(
+150:fn free(&self, buffer: BufferHandle) {
+154:fn copy_buffer_to_buffer(
+169:fn clear_buffer(
+179:fn pending_release_count(&self) -> Option<u64> {
+184:impl CommandQueue for ScopedDevice {
+185:fn create_encoder(&self) -> CommandEncoder {
+189:fn submit(
+197:fn submit_many(
+206:fn poll(&self, token: SubmitToken) -> CompletionState {
+214:fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+219:fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
+224:fn wait_blocking(
+232:fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+239:fn submit_ex(
+249:fn submit_exportable(
+258:fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+262:fn dispatch_ex(
+285:fn dispatch(
+298:fn max_buffer_bytes(&self) -> u64 {
+302:fn dispatch_checked(
+328:impl Device for ScopedDevice {
+329:fn backend(&self) -> BackendKind {
+333:fn ownership(&self) -> &DeviceOwnership {
+337:fn generation(&self) -> u64 {
+345:fn memory(&self) -> &dyn MemoryOps {
+349:fn queue(&self) -> &dyn CommandQueue {
+353:fn diagnostics(&self) -> DeviceDiagnostics {
+357:fn errors(&self) -> &ErrorRouter {
+361:fn compute(&self) -> Option<&dyn crate::execution::ComputeOps> {
+46:mod graphics;
+368:fn graphics(&self) -> Option<&dyn crate::graphics::GraphicsOps> {
+375:fn external_interop(&self) -> Option<&dyn crate::interop::ExternalInterop> {
+382:fn physical_gpu_id(&self) -> Option<crate::interop::PhysicalGpuId> {
+387:fn fault_hooks(&self) -> Option<&dyn crate::fault::FaultHooks> {
+391:fn textures(&self) -> Option<&dyn crate::texture::TextureOps> {
+397:fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
+404:fn native_kernels(&self) -> Option<&dyn crate::native_kernel::NativeKernelOps> {
+411:fn artifact_hooks(&self) -> Option<&dyn crate::artifact::ArtifactHooks> {
+415:fn destroy(self: Box<Self>) {
+```
+
+`crates/core/tests/scoped_device_forward.rs`
+
+```text
+77:fn every_declared_method_is_forwarded() {
+162:fn each_call_reaches_the_same_method_once() {
+184:fn values_are_returned_unchanged() {
+251:fn a_failed_call_is_copied_into_the_matching_scope() {
+266:fn wrapping_hides_the_concrete_type() {
+279:fn destroy_reaches_the_inner_device() {
+304:fn a_returning_call_delivers_pending_errors_first() {
+314:fn poll_and_poll_ex_deliver_pending_errors_first() {
+```
+
+#### 3/8（`a21d29fa375f68d1d5dc9e17e2350fe93f0ced1b`）
+
+`crates/core/src/scoped_device.rs`
+
+```text
+43:mod ops;
+50:fn unsupported(&self, op: &'static str) -> ContractError {
+```
+
+`crates/core/src/scoped_device/ops.rs`
+
+```text
+32:impl ComputeOps for ScopedDevice {
+33:fn create_pipeline(
+44:fn compute_extension_values(&self) -> ComputeExtensionValues {
+51:fn compute_pipeline_extension_values(
+67:fn create_pipeline_checked(
+79:fn create_pipeline_with_requirements(
+91:fn create_pipeline_checked_with_requirements(
+106:fn pipeline_cache_key(
+116:fn compile_diagnostics(
+128:impl TextureOps for ScopedDevice {
+129:fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Result<TextureHandle, ContractError> {
+136:fn destroy_texture(&self, texture: TextureHandle) {
+142:fn destroy_view<'t>(&self, view: TextureView<'t>) {
+148:fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
+156:impl QuerySetOps for ScopedDevice {
+157:fn create_query_set(
+167:fn write_timestamp(
+179:fn resolve_query_set(
+201:fn destroy(&self, query_set: QuerySetHandle) {
+207:fn timestamp_period(&self) -> Result<f64, ContractError> {
+216:impl ExternalInterop for ScopedDevice {
+217:fn export_memory(&self, buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
+224:fn import_memory(
+236:fn export_semaphore(
+246:fn import_semaphore(
+256:fn export_image(
+266:fn import_image(
+277:fn export_semaphore_timeline(
+287:fn import_semaphore_timeline(
+300:impl NativeKernelOps for ScopedDevice {
+301:fn run(
+```
+
+`crates/core/tests/scoped_device_forward.rs`
+
+```text
+334:fn optional_ports_follow_the_inner_device() {
+362:fn a_port_that_disappears_returns_unsupported() {
+```
+
+#### 4/8（`0683ea2ce2db632211d6ac2598b35ccdba6eee8d`）
+
+`crates/core/src/scoped_device.rs`
+
+```text
+46:mod graphics;
+368:fn graphics(&self) -> Option<&dyn crate::graphics::GraphicsOps> {
+```
+
+`crates/core/src/scoped_device/graphics.rs`
+
+```text
+22:impl ScopedDevice {
+24:fn missing_encoder(&self, op: &'static str) -> RenderEncoder {
+29:impl GraphicsOps for ScopedDevice {
+30:fn create_render_pipeline(
+42:fn create_render_pipeline_with_depth(
+55:fn create_render_pipeline_with_requirements(
+68:fn create_render_pipeline_with_depth_and_requirements(
+88:fn create_offscreen_target(
+100:fn create_offscreen_target_with_depth(
+113:fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
+119:fn create_render_encoder(&self, target: &RenderTargetHandle) -> RenderEncoder {
+126:fn create_render_encoder_with_depth(
+138:fn draw(
+151:fn draw_ex(
+171:fn set_pipeline(
+182:fn set_vertex_buffer(
+196:fn set_index_buffer(
+210:fn set_immediates(
+222:fn set_viewport(
+233:fn set_scissor_rect(
+244:fn set_blend_constant(
+255:fn set_stencil_reference(
+266:fn draw_mesh_tasks(
+277:fn draw_mesh_tasks_indirect(
+289:fn multi_draw_mesh_tasks_indirect(
+304:fn multi_draw_mesh_tasks_indirect_count(
+326:fn insert_debug_marker(
+337:fn push_debug_group(
+348:fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+355:fn write_timestamp(
+367:fn begin_pipeline_statistics_query(
+379:fn submit_render(
+390:fn copy_target_to_buffer(
+```
+
+`crates/core/tests/scoped_device_forward.rs`
+
+```text
+798:fn a_rejected_encoder_is_copied_when_an_operation_returns() {
+```
+
+#### 5/8（`24c1e5caabee66a2e089d322dc0d8357e8e2940e`）
+
+`crates/core/tests/scoped_device_scopes.rs`
+
+```text
+89:fn every_operation_copies_one_failure_once() {
+119:fn success_copies_nothing() {
+132:fn kinds_follow_the_filter() {
+184:fn no_scope_leaves_nothing_behind() {
+211:fn scopes_belong_to_the_calling_thread() {
+237:fn the_download_callback_error_is_not_copied() {
+258:fn hooks_are_not_copied() {
+331:fn pending_values_are_delivered_at_the_entry() {
+358:fn the_callback_can_call_the_same_device() {
+386:fn a_panicking_callback_does_not_reach_the_inner_device() {
+```
+
+#### 6/8（`2e0972176a82e976f99ceb8d77c004cc213235f1`）
+
+`crates/contract/tests/scoped_provider_wiring.rs`
+
+```text
+46:fn each_provider_wraps_the_device_it_returns() {
+103:fn native_entries_unwrap_before_the_type_lookup() {
+```
+
+6/8 の `crates/contract/src` の 3 ファイルは新しい宣言を足していない。`__backend_scoped` を使う行を `git grep -nE '__backend_scoped' <base> -- crates/contract/src` で引いた。
+
+```text
+crates/contract/src/backend_cuda.rs:758:    open_device(req).map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
+crates/contract/src/backend_cuda.rs:1404:                    .map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
+crates/contract/src/backend_metal.rs:18455:                .map(fandhe_silicon_core::scoped_device::__backend_scoped)
+crates/contract/src/backend_vulkan.rs:372:        Ok(fandhe_silicon_core::scoped_device::__backend_scoped(
+```
+
+`__backend_unscoped` は `crates/contract/src` の `backend_metal.rs` だけに 17 行ある（`git grep -cE '__backend_unscoped' <base> -- crates/contract/src`）。
+
+#### 7/8（`6467aaba404e31141c1add9489c4582cb320d4a9`）
+
+`crates/core/src/error_scope.rs`
+
+```text
+155:struct QueueState {
+168:pub struct ReportQueue {
+172:impl ReportQueue {
+174:fn lock(&self) -> MutexGuard<'_, QueueState> {
+295:fn lock(&self) -> MutexGuard<'_, State> {
+179:pub fn push(&self, error: ContractError) {
+195:fn pop_front_before(&self, limit: u64) -> Option<ContractError> {
+211:impl Default for ErrorRouter {
+212:fn default() -> Self {
+230:pub fn with_validation(validation: Arc<ValidationReporter>) -> Self {
+248:pub fn report_queue(&self) -> Arc<ReportQueue> {
+259:pub fn deliver_report(&self, validation: Option<&ValidationReporter>, error: ContractError) {
+280:pub fn deliver_reports(&self) {
+```
+
+`crates/core/tests/error_report_queue.rs`
+
+```text
+54:fn reports_follow_the_delivery_order() {
+83:fn with_validation_routes_queued_reports() {
+104:fn non_validation_reports_skip_the_validation_callback() {
+118:fn lost_reports_go_nowhere() {
+138:fn a_report_pushed_during_a_call_reaches_the_open_scope() {
+160:fn a_report_after_the_scope_closed_goes_to_the_callback() {
+176:fn push_from_another_thread_calls_nothing() {
+194:fn the_queue_is_bounded() {
+219:fn a_panicking_callback_keeps_the_rest() {
+246:fn the_returned_error_is_copied_before_the_reports() {
+261:fn a_reentrant_delivery_does_not_pull_later_reports_into_the_outer_one() {
+```
+
+
+### 試験の件数
+
+`cargo test` の `test result:` の行の値。passed・failed・ignored の順。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test device_errors` | 3 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test device_errors --all-features` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test scoped_device_forward` | 10 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features` | 11 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test scoped_device_scopes` | 9 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features` | 10 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test error_report_queue` | 11 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test error_report_queue --all-features` | 11 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test error_scope_rows --features fault-injection` | 13 | 0 | 0 |
+| `cargo test -p fandhe-silicon-contract --test scoped_provider_wiring` | 2 | 0 | 0 |
+
+### feature の組
+
+`fandhe-silicon-core` の 5 つの feature（`graphics`・`ext-interop`・`native-blocking-wait`・`fault-injection`・`artifact-inspection`）の 32 通りの組すべてで、`cargo clippy -p fandhe-silicon-core --all-targets --features <組> -- -D warnings` を流した。組は 0〜31 の番号の各ビットに feature を割り当てて作り、`bash` で 8 組ずつ 4 回に分けて流した。通った組は 32、落ちた組は 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <squash> -- Cargo.lock deps-approved.toml Cargo.toml crates/core/Cargo.toml crates/contract/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <squash> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は同じ差の変更行のうち行頭が `#[ignore` の属性の行の、足した数と外した数。
+
+| 段 | squash | 依存の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ----------------- | ------------------------ |
+| 1/8 | `61c00767` | 0 | 0 | +0 / -0 |
+| 2/8 | `f2b91e75` | 0 | 0 | +0 / -0 |
+| 3/8 | `a21d29fa` | 0 | 0 | +0 / -0 |
+| 4/8 | `0683ea2c` | 0 | 0 | +0 / -0 |
+| 5/8 | `24c1e5ca` | 0 | 0 | +0 / -0 |
+| 6/8 | `2e097217` | 0 | 0 | +0 / -0 |
+| 7/8 | `6467aaba` | 0 | 0 | +0 / -0 |
+
+上の所在に挙げたファイルの `#[ignore]` の属性は base で 0 件（`git grep -cE '^[[:space:]]*#\[ignore' <base> -- <ファイル>` が何も返さない）。
+
+### CI の run
+
+6/8 のマージ（`2e0972176a82e976f99ceb8d77c004cc213235f1`）と 7/8 のマージ（`6467aaba404e31141c1add9489c4582cb320d4a9`）の両方を祖先に持つ main の push の run は `50103118039`（head は `2177f8d6c8f06811a151d8e2728a2442ef514b74`、`ci.yml`、結論は success）。
