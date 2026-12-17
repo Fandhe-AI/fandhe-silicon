@@ -2,7 +2,7 @@
 //!
 //! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
-//! 呼び手へは値を変えずに返す。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
+//! 呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
 
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
@@ -54,6 +54,7 @@ impl ScopedDevice {
     }
 
     /// `Result` を返す操作の共通の道。入口で保留の配送を行い、`Err` は値を変えずに返しつつ複製を範囲へ写す。
+    /// 返す前に `ErrorRouter::deliver_reports` で、操作の間に積まれた報告を配る。
     fn run<T>(
         &self,
         op: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
@@ -64,6 +65,7 @@ impl ScopedDevice {
         if let Err(e) = &result {
             errors.record_returned(ErrorFilter::of(e), e);
         }
+        errors.deliver_reports();
         result
     }
 }
@@ -202,7 +204,9 @@ impl CommandQueue for ScopedDevice {
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
         self.inner.errors().deliver_pending();
-        self.inner.queue().poll(token)
+        let state = self.inner.queue().poll(token);
+        self.inner.errors().deliver_reports();
+        state
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -226,7 +230,9 @@ impl CommandQueue for ScopedDevice {
 
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
         self.inner.errors().deliver_pending();
-        self.inner.queue().poll_ex(token)
+        let state = self.inner.queue().poll_ex(token);
+        self.inner.errors().deliver_reports();
+        state
     }
 
     fn submit_ex(

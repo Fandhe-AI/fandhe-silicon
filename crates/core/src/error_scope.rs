@@ -5,15 +5,17 @@
 //! エラーの範囲の開始と終了は `ErrorScopes`・`ErrorScope` が受け持ち、積みは呼んだスレッドごとに持つ。
 //! `ErrorFilter::of` は `ContractError` の値から範囲の種類を引く。
 //! `ErrorScope::suppressed_count` は、範囲が値を持たずに数えた 2 件目以降の件数を読む。
+//! `ReportQueue` は任意のスレッドから積むだけの上限つきの列で、`ErrorRouter::deliver_reports` が呼んだスレッドで配る。
 //! 背後実装の API は呼ばない。名前は仮。
 
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use crate::error::ContractError;
+use crate::validation::ValidationReporter;
 
 /// エラーの範囲の種類。
 #[non_exhaustive]
@@ -149,16 +151,137 @@ impl State {
     }
 }
 
-/// 口の部品。背後実装や試験のスタブが持ち、`UncapturedErrorNotify` の実装の中身にする。
 #[derive(Default)]
+struct QueueState {
+    items: VecDeque<ContractError>,
+    /// 上限を超えて値を持たずに数えた件数。
+    overflow: u64,
+}
+
+/// 任意のスレッドから積める、上限つきの列。利用者の関数は呼ばない。
+///
+/// 持ち手は `ErrorRouter::report_queue` で得る。積んだ値は、`ErrorRouter::deliver_reports` を呼んだスレッドで配られる。
+/// 値は `UNCAPTURED_RETENTION_LIMIT` 件まで持ち、超えた分は値を捨てて件数だけ数える。
+pub struct ReportQueue {
+    state: Mutex<QueueState>,
+}
+
+impl ReportQueue {
+    /// 毒化していても中身を取り出す。panic しない。
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 報告を 1 件末尾へ積む。`DeviceLost` は積まず数えない。上限に達していれば値を捨てて件数だけ数える。
+    pub fn push(&self, error: ContractError) {
+        if matches!(error, ContractError::DeviceLost { .. }) {
+            return;
+        }
+        let mut st = self.lock();
+        if st.items.len() < UNCAPTURED_RETENTION_LIMIT {
+            st.items.push_back(error);
+        } else {
+            st.overflow = st.overflow.saturating_add(1);
+        }
+    }
+
+    /// 先頭の値を 1 件取り出す。ロックはこの関数の中だけで持つ。
+    fn pop_front(&self) -> Option<ContractError> {
+        self.lock().items.pop_front()
+    }
+}
+
+/// 口の部品。背後実装や試験のスタブが持ち、`UncapturedErrorNotify` の実装の中身にする。
 pub struct ErrorRouter {
     state: Mutex<State>,
+    reports: Arc<ReportQueue>,
+    validation: Option<Arc<ValidationReporter>>,
+}
+
+impl Default for ErrorRouter {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            reports: Arc::new(ReportQueue {
+                state: Mutex::default(),
+            }),
+            validation: None,
+        }
+    }
 }
 
 impl ErrorRouter {
-    /// 関数が未登録の状態で作る。
+    /// 関数が未登録の状態で作る。検証の口にはつながない。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 検証の口の部品とつないで作る。`deliver_reports` が検証の報告をそこへ渡す。
+    pub fn with_validation(validation: Arc<ValidationReporter>) -> Self {
+        Self {
+            validation: Some(validation),
+            ..Self::default()
+        }
+    }
+
+    /// 報告を積む列の持ち手。別のスレッドへ渡せる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::error_scope::{ErrorRouter, UncapturedErrorNotify};
+    ///
+    /// let router = ErrorRouter::new();
+    /// router.report_queue().push(ContractError::Timeout);
+    /// router.deliver_reports();
+    /// assert_eq!(router.take_uncaptured_errors(), (vec![ContractError::Timeout], 0));
+    /// ```
+    pub fn report_queue(&self) -> Arc<ReportQueue> {
+        Arc::clone(&self.reports)
+    }
+
+    /// 戻り値の経路が無い報告を 1 件、決まった順で配る。
+    ///
+    /// 1. 呼んだスレッドの、種類が合う最も内側の範囲
+    /// 2. `ValidationFailed` で `validation` があれば、その口
+    /// 3. 捕捉されなかったエラーの口（未登録なら保持）
+    ///
+    /// `DeviceLost` はどこへも入らない。
+    pub fn deliver_report(&self, validation: Option<&ValidationReporter>, error: ContractError) {
+        let Some(error) = self.capture_unreturned(ErrorFilter::of(&error), error) else {
+            return;
+        };
+        let undelivered = match (error, validation) {
+            (ContractError::ValidationFailed(detail), Some(reporter)) => {
+                match reporter.try_report(detail) {
+                    Ok(()) => return,
+                    Err(e) => e,
+                }
+            }
+            (other, _) => other,
+        };
+        self.deliver_uncaptured(undelivered);
+    }
+
+    /// `report_queue` の値を古い順に `deliver_report` で配る。
+    ///
+    /// 配るのは呼んだ時点の件数までで、配る間に積まれた値は次の呼び出しへ回る。
+    /// 超えて数えた件数は `take_uncaptured_errors` の件数へ足す。
+    /// 利用者の関数はどのロックも持たずに呼ぶ。関数が panic しても、配っていない値は列に残る。
+    pub fn deliver_reports(&self) {
+        let (count, overflow) = {
+            let mut q = self.reports.lock();
+            (q.items.len(), std::mem::take(&mut q.overflow))
+        };
+        if overflow != 0 {
+            let mut st = self.lock();
+            st.overflow = st.overflow.saturating_add(overflow);
+        }
+        for _ in 0..count {
+            let Some(error) = self.reports.pop_front() else {
+                break;
+            };
+            self.deliver_report(self.validation.as_deref(), error);
+        }
     }
 
     /// 毒化していても中身を取り出す。panic しない。

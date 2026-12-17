@@ -90,3 +90,21 @@ cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 cargo test -p fandhe-silicon-core --test scoped_device_scopes
 cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 ```
+
+## 報告の配送と上限つきの列
+
+- 所在: `crates/core/src/error_scope.rs` の `ReportQueue`・`ErrorRouter::deliver_report`・`ErrorRouter::deliver_reports`・`ErrorRouter::with_validation`・`ErrorRouter::report_queue`、試験は `crates/core/tests/error_report_queue.rs`（TASK-140）。機材には触れない
+- 配る順: `deliver_report` は、呼んだスレッドの種類が合う最も内側の範囲、`ValidationFailed` なら渡された検証の口、捕捉されなかったエラーの口（未登録なら保持）の順で、最初に受けるところへ 1 件渡す。`DeviceLost` はどこへも入らない
+- 検証の口: `ErrorRouter::new()` は検証の口につながない。`with_validation` で作ると、`deliver_reports` が検証の報告をそこへ渡す
+- 列: `report_queue` が返す持ち手は別のスレッドへ渡せる。`push` は積むだけで、利用者の関数を呼ばない。`DeviceLost` は積まない。値は `UNCAPTURED_RETENTION_LIMIT` 件まで持ち、超えた分は値を捨てて件数だけ数える。数えた件数は `take_uncaptured_errors` の件数に足される
+- 配る時点: `deliver_reports` は呼んだ時点の件数までを古い順に `deliver_report` で配る。配る間に積まれた値は次の呼び出しへ回る。関数はどのロックも持たずに呼ぶ。関数が panic しても、配っていない値は列に残る
+- 包む型: 覆う操作と `poll`・`poll_ex` は、中の method から戻った後、返す前に `deliver_reports` を呼ぶ。戻り値の `Err` の複製は、列の報告より先に範囲へ入る。操作の間に積まれた報告は、その操作を囲む範囲へ入る
+- `FaultStub` の `simulate_validation_report` は `deliver_report` で配る
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test error_report_queue
+cargo test -p fandhe-silicon-core --test error_report_queue --all-features
+cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
+```
