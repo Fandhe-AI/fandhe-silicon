@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 項目 | 内容 |
 | ---- | ---- |
 | 入口 | `crates/exec/src/entry.rs` の `Exec::integer_dot_product`・`Exec::atomic_outside_add` |
-| 報告の組み立て | 同じファイルの `no_route_report`（`pub(crate) ではない非公開の関数。2 入口と `query_route` が共有） |
+| 報告の組み立て | 同じファイルの `no_route_report`（非公開の関数。2 入口と `query_route` が共有） |
 | 操作の識別子 | `crates/exec/src/route.rs` の `OpId::IntegerDotProduct`・`OpId::AtomicOutsideAdd` |
 | 理由の値 | 同じファイルの `UnavailableReason::OutsideVocabulary` |
 | 試験 | `crates/exec/tests/no_route_ops.rs`・`crates/exec/src/entry.rs` の単体試験・`Exec` の doctest |
@@ -57,10 +57,3 @@ feature `fault-injection` の `Exec::force_unsupported`・`Exec::inject_denormal
 | `test_ports_leave_no_route_ops_alone`（feature `fault-injection`） | 試験用の口を掛けても 2 入口と既存の 4 操作の報告が変わらない |
 
 `make exec-surface-check` の `record:` の `op_fns` は 9、`op_fns_with_report` は 9。
-
-## 段
-
-| 段 | 内容 |
-| -- | ---- |
-| 1/2 | 2 つの入口・理由の値・`query_route`・試験・公開の面の検査の一覧 |
-| 2/2 | 公開の引数の型の走査と完了の条件の確かめ |
