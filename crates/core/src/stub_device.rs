@@ -62,7 +62,7 @@ use crate::memory::{
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
-use crate::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
+use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::query_set::{
     QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
@@ -1820,18 +1820,8 @@ impl Capabilities for StubDevice {
     }
 }
 
-/// `PipelineInput` の 10 種の全部。
-const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::new()
-    .with(PipelineInputKind::Msl)
-    .with(PipelineInputKind::SpirV)
-    .with(PipelineInputKind::CudaC)
-    .with(PipelineInputKind::Ptx)
-    .with(PipelineInputKind::Dxil)
-    .with(PipelineInputKind::Wgsl)
-    .with(PipelineInputKind::MslSpecialized)
-    .with(PipelineInputKind::MslWithOptions)
-    .with(PipelineInputKind::MslSpecializedWithOptions)
-    .with(PipelineInputKind::CudaCWithOptions);
+/// `PipelineInput` の全種類。`PipelineInputKind::ALL` から作る。
+const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::all();
 
 impl Device for StubDevice {
     fn errors(&self) -> &crate::error_scope::ErrorRouter {

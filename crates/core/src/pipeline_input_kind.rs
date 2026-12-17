@@ -35,7 +35,7 @@ pub enum PipelineInputKind {
 
 impl PipelineInputKind {
     /// 宣言の順の全種類。
-    const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Msl,
         Self::SpirV,
         Self::CudaC,
@@ -92,6 +92,17 @@ impl PipelineInputKinds {
     /// 空の集合。
     pub const fn new() -> Self {
         Self { bits: 0 }
+    }
+
+    /// 全種類を含む集合。`PipelineInputKind::ALL` から作るので、種類を足すと追従する。
+    pub(crate) const fn all() -> Self {
+        let mut set = Self::new();
+        let mut i = 0;
+        while i < PipelineInputKind::ALL.len() {
+            set = set.with(PipelineInputKind::ALL[i]);
+            i += 1;
+        }
+        set
     }
 
     /// `kind` を足した集合を返す。足してある種類を足しても変わらない。
