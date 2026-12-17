@@ -148,4 +148,6 @@ pub mod shape_check;
 pub mod scoped_device;
 
 pub mod queue_assignment;
+
+pub mod pipeline_input_kind;
 pub mod texture_extension_key;
