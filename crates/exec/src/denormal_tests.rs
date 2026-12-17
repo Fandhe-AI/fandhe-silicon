@@ -874,6 +874,9 @@ mod matrix {
             OpId::AtomicAdd => OpId::F16Fma,
             OpId::IntegerDotProduct => OpId::AtomicOutsideAdd,
             OpId::AtomicOutsideAdd => OpId::IntegerDotProduct,
+            OpId::ExternalInteropSharedMemory => OpId::HardwareRayTracing,
+            OpId::HardwareRayTracing => OpId::UnifiedMemorySharing,
+            OpId::UnifiedMemorySharing => OpId::ExternalInteropSharedMemory,
         }
     }
 
@@ -950,6 +953,9 @@ mod matrix {
             }
             OpId::IntegerDotProduct => exec.integer_dot_product(over),
             OpId::AtomicOutsideAdd => exec.atomic_outside_add(over),
+            OpId::ExternalInteropSharedMemory => exec.external_interop_shared_memory(over),
+            OpId::HardwareRayTracing => exec.hardware_ray_tracing(over),
+            OpId::UnifiedMemorySharing => exec.unified_memory_sharing(over),
         }
     }
 

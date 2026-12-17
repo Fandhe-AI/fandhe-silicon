@@ -62,9 +62,13 @@ pub(crate) fn input_of(op: OpId) -> Option<ProbeInput> {
     match op {
         OpId::SubgroupSumF32 => Some(subgroup_input()),
         OpId::AtomicAdd => Some(atomic_input()),
-        OpId::F16Fma | OpId::SubgroupSumU32 | OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
-            None
-        }
+        OpId::F16Fma
+        | OpId::SubgroupSumU32
+        | OpId::IntegerDotProduct
+        | OpId::AtomicOutsideAdd
+        | OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => None,
     }
 }
 
@@ -90,9 +94,13 @@ fn op_slot(op: OpId) -> Option<usize> {
     match op {
         OpId::SubgroupSumF32 => Some(0),
         OpId::AtomicAdd => Some(1),
-        OpId::F16Fma | OpId::SubgroupSumU32 | OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
-            None
-        }
+        OpId::F16Fma
+        | OpId::SubgroupSumU32
+        | OpId::IntegerDotProduct
+        | OpId::AtomicOutsideAdd
+        | OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => None,
     }
 }
 

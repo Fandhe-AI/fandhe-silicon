@@ -94,7 +94,11 @@ fn required_bytes(op: OpId, n: u64, m: Option<u64>) -> Result<(u64, u64), Contra
             byte_len(n, WORD_BYTES)?,
             byte_len(m.unwrap_or(0), WORD_BYTES)?,
         ),
-        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
+        OpId::IntegerDotProduct
+        | OpId::AtomicOutsideAdd
+        | OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => {
             return Err(invalid("operation has no compute route"));
         }
     })
