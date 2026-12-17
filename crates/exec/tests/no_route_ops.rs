@@ -220,3 +220,49 @@ fn semantics_not_preservable_lists_three_ops_in_order() {
         ]
     );
 }
+
+/// 失われた device の下でも 2 入口の返りが変わらないことの試験。
+#[cfg(feature = "native-blocking-wait")]
+mod native_blocking_wait {
+    use super::*;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::stub_device::StubDevice;
+    use fandhe_silicon_exec::SubgroupSumF32Operands;
+
+    #[test]
+    fn entries_stay_unavailable_after_lost() {
+        let dev = StubDevice::new(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::Shared,
+        });
+        dev.simulate_native_kernels_lost();
+
+        // 対照: ロストの後、値の出る操作は `DeviceLost`。
+        let control = Exec::new(&dev, opt(true, false));
+        let x = [1.0f32; 2];
+        let mut out = [0.0f32; 1];
+        let r = control.subgroup_sum_f32(
+            None,
+            2,
+            SubgroupSumF32Operands::Host {
+                x: &x,
+                out: &mut out,
+            },
+        );
+        assert!(matches!(r, Err(ContractError::DeviceLost { .. })));
+
+        for default in DEFAULTS {
+            let exec = Exec::new(&dev, default);
+            for op in NO_ROUTE_OPS {
+                for over in overs() {
+                    let report = unavailable_report(call(&exec, op, over));
+                    assert_no_route_report(&report, op);
+                    let route = exec.query_route(op, over).expect("query_route is Ok");
+                    assert_eq!(route, report);
+                }
+            }
+        }
+    }
+}
