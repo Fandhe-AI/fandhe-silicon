@@ -85,7 +85,7 @@ cargo test -p fandhe-silicon-core --doc -- compute_extension::
 | 実装 | 返す値 |
 | ---- | ------ |
 | `StubDevice` の compute | 設定された値。既定は `ComputeExtensionValues::new()`。設定は `StubDevice::with_compute_extension_values`。パイプラインの通し番号の払い出しは変わらない |
-| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `ComputeExtensionValues::new()` |
+| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `ComputeExtensionValues::new()`（`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された値） |
 
 ### 確かめ方
 
@@ -118,14 +118,15 @@ cargo test -p fandhe-silicon-core --lib compute_extension_values
 | 実装 | 返す値 |
 | ---- | ------ |
 | `StubDevice` の compute | 設定が無ければ入力を見ずに `Unsupported { op: "compute_pipeline_extension_values", backend }`。設定があれば `checked_launch_totals` を通し、溢れは `InvalidArgument`、通れば設定された値。パイプラインの印は読まない。設定は `StubDevice::with_compute_pipeline_extension_values` |
-| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値） |
-| `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` と `FaultInjecting` は上書きして内側の問合せ結果をそのまま返す |
+| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値）。`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された結果 |
+| `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` は内側の答えをそのまま返す。`FaultInjecting` は `CapabilityQueryFails` のとき内側を呼ばずに `S0`（理由・根拠なし）を返し、ほかの筋書きでは内側の答えをそのまま返す |
 
 ### 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --doc -- compute_extension:: execution::compute capability::
 cargo test -p fandhe-silicon-core --lib extension_values
+cargo test -p fandhe-silicon-core --features fault-injection --test fault_decorator_capability
 ```
 
 ## 鍵と行の返りの試験（5/8）
@@ -208,3 +209,179 @@ cargo test -p fandhe-silicon-core --features test-support --test compute_extensi
 cargo test -p fandhe-silicon-core --test compute_extension_ops_shape
 make doctest-error-code-check
 ```
+
+## 完了の条件の確かめ（8/8）
+
+TASK-2041 の 2/8〜7/8 と、その後の直し（#22344）が足したものを、base `40981d29f35971810d73f950f5c6f6a64b63c9e9` で 1 つずつ引いた出力を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 型・必須の問合せ・試験の所在
+
+定数・型・自由関数は `git grep -nE '^pub (const|enum|struct|fn) <名前>\b' <base> -- <ファイル>`、module の公開は `git grep -n '^pub mod compute_extension;' <base> -- crates/core/src/lib.rs`、メソッドの宣言と実装は `git grep -nE '^ +(pub )?fn <名前>\b' <base> -- <ディレクトリ>`、試験は `#[test]` の直後の `fn` を `git show <base>:<ファイル>` から引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。
+
+#### 2/8（`a2511372`）
+
+```text
+crates/core/src/lib.rs:142:pub mod compute_extension;
+crates/core/src/compute_extension.rs:95:pub const COMPUTE_EXTENSION_KEYS: &[FeatureId] = &[
+crates/core/src/compute_extension.rs:124:pub enum MemoryScope {
+crates/core/src/compute_extension.rs:138:pub enum MemoryOrder {
+crates/core/src/compute_extension.rs:152:pub enum SyncOperation {
+crates/core/src/compute_extension.rs:180:pub struct SyncCombination {
+crates/core/tests/compute_extension_keys.rs:38:fn keys_match_fixed_strings_in_order() {
+crates/core/tests/compute_extension_keys.rs:70:fn keys_are_unique() {
+crates/core/tests/compute_extension_keys.rs:77:fn keys_follow_string_rule() {
+crates/core/tests/compute_extension_keys.rs:91:fn keys_are_independent_of_other_lists() {
+crates/core/tests/compute_extension_keys.rs:103:fn memory_scope_stays_non_exhaustive() {
+crates/core/tests/compute_extension_keys.rs:117:fn memory_order_stays_non_exhaustive() {
+crates/core/tests/compute_extension_keys.rs:131:fn sync_operation_stays_non_exhaustive() {
+crates/core/tests/compute_extension_keys.rs:143:fn combinations_are_distinct_and_fields_read_back() {
+```
+
+鍵の定数の数は `git grep -nE '^pub const .*: FeatureId' 40981d29f35971810d73f950f5c6f6a64b63c9e9 -- crates/core/src/compute_extension.rs | wc -l` で 23。
+
+#### 3/8（`796e99c0`）
+
+```text
+crates/core/src/compute_extension.rs:192:pub enum LaunchAttributeKind {
+crates/core/src/compute_extension.rs:243:pub struct LaunchAttributeKinds {
+crates/core/src/compute_extension.rs:331:pub struct ComputeExtensionValues {
+crates/contract/src/backend_cuda.rs:7590:    fn compute_extension_values(
+crates/contract/src/backend_metal.rs:23001:        fn compute_extension_values(
+crates/contract/src/dispatch_flow.rs:590:        fn compute_extension_values(
+crates/core/src/execution/compute.rs:354:    fn compute_extension_values(&self) -> ComputeExtensionValues;
+crates/core/src/stub_device.rs:687:    fn compute_extension_values(&self) -> ComputeExtensionValues {
+crates/core/src/stub_device.rs:1721:    pub fn with_compute_extension_values(mut self, values: ComputeExtensionValues) -> Self {
+crates/core/src/stub_device.rs:2025:    fn compute_extension_values_default_and_configured() {
+crates/core/tests/compute_extension_keys.rs:189:fn launch_attribute_kind_stays_non_exhaustive() {
+crates/core/tests/compute_extension_keys.rs:211:fn launch_attribute_kinds_bits_do_not_collide() {
+crates/core/tests/compute_extension_keys.rs:228:fn launch_attribute_kinds_debug_lists_members() {
+```
+
+#### 4/8（`6d403688`）
+
+```text
+crates/core/src/compute_extension.rs:423:pub struct PipelineExtensionValues {
+crates/core/src/compute_extension.rs:480:pub fn checked_launch_totals(
+crates/contract/src/backend_cuda.rs:7596:    fn compute_pipeline_extension_values(
+crates/contract/src/backend_metal.rs:23007:        fn compute_pipeline_extension_values(
+crates/contract/src/dispatch_flow.rs:596:        fn compute_pipeline_extension_values(
+crates/core/src/execution/compute.rs:360:    fn compute_pipeline_extension_values(
+crates/core/src/stub_device.rs:693:    fn compute_pipeline_extension_values(
+crates/contract/src/dispatch_call_probe.rs:312:    fn query_sync_combination(
+crates/core/src/capability.rs:215:    fn query_sync_combination(
+crates/core/src/fault/decorator.rs:278:    fn query_sync_combination(
+crates/core/src/strict_gate.rs:233:    fn query_sync_combination(
+crates/core/src/strict_gate.rs:292:        fn query_sync_combination(&self, _: SyncCombination) -> CapabilityQuery {
+crates/core/src/stub_device.rs:1727:    pub fn with_compute_pipeline_extension_values(
+crates/core/src/stub_device.rs:2062:    fn compute_pipeline_extension_values_default_and_configured() {
+```
+
+#### 5/8（`5a4fe9a2`）
+
+```text
+crates/core/tests/compute_extension_key_rows.rs:105:fn subgroup_size_control_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:111:fn split_barrier_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:117:fn dynamic_shared_memory_opt_in_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:123:fn shared_memory_layout_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:130:fn workgroup_cluster_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:136:fn cluster_launch_control_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:142:fn async_memory_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:152:fn dependent_launch_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:158:fn cooperative_launch_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:164:fn compute_derivatives_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:170:fn shader_clock_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:177:fn device_generated_dispatch_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:183:fn work_graphs_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:189:fn device_side_launch_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:195:fn command_capture_replay_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:201:fn execution_context_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:207:fn every_key_runs_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:217:fn unlisted_value_is_the_literal_expectation() {
+crates/core/tests/compute_extension_key_rows.rs:222:fn every_key_takes_every_case_in_a_mixed_table() {
+crates/core/tests/compute_extension_key_rows.rs:250:fn query_failure_differs_from_the_three_cases() {
+crates/core/tests/compute_extension_key_rows.rs:268:fn static_table_without_a_row_returns_the_unlisted_value() {
+```
+
+#### 6/8（`553cd144`）
+
+```text
+crates/core/tests/compute_extension_device_values.rs:85:fn four_fields_read_back_as_configured() {
+crates/core/tests/compute_extension_device_values.rs:98:fn unconfigured_device_has_no_values_and_empty_set() {
+crates/core/tests/compute_extension_device_values.rs:107:fn setting_one_field_leaves_the_others_absent() {
+crates/core/tests/compute_extension_device_values.rs:140:fn zero_is_distinct_from_absent() {
+crates/core/tests/compute_extension_device_values.rs:164:fn configuring_values_does_not_change_the_key_rows() {
+crates/core/tests/compute_extension_device_values.rs:232:fn kinds_set_and_key_rows_agree_over_all_64_assignments() {
+crates/core/tests/compute_extension_device_values.rs:253:fn every_provided_level_counts_as_a_row() {
+crates/core/tests/compute_extension_device_values.rs:273:fn non_provided_rows_disagree_with_a_member_kind() {
+crates/core/tests/compute_extension_device_values.rs:310:fn other_kinds_do_not_change_the_agreement() {
+crates/core/tests/compute_extension_device_values.rs:376:fn configured_values_come_back_unchanged() {
+crates/core/tests/compute_extension_device_values.rs:386:fn one_field_and_zero_stay_distinct() {
+crates/core/tests/compute_extension_device_values.rs:420:fn unconfigured_device_is_unsupported_for_every_backend() {
+crates/core/tests/compute_extension_device_values.rs:445:fn product_boundary_is_exact_for_all_axis_orders() {
+crates/core/tests/compute_extension_device_values.rs:469:fn shared_memory_total_boundary_is_exact() {
+crates/core/tests/compute_extension_device_values.rs:495:fn a_device_recovers_after_an_overflow() {
+crates/core/tests/compute_extension_sync_combinations.rs:137:fn vocabulary_product_has_32_distinct_combinations() {
+crates/core/tests/compute_extension_sync_combinations.rs:150:fn every_combination_returns_its_configured_value() {
+crates/core/tests/compute_extension_sync_combinations.rs:162:fn a_single_row_table_answers_only_that_combination() {
+crates/core/tests/compute_extension_sync_combinations.rs:180:fn default_bodies_return_the_no_row_value_for_all_32() {
+crates/core/tests/compute_extension_sync_combinations.rs:204:fn split_barrier_is_independent_of_the_combination_table() {
+crates/core/tests/compute_extension_sync_combinations.rs:225:fn combination_values_do_not_change_the_23_keys() {
+crates/core/tests/compute_extension_sync_combinations.rs:248:fn registration_order_and_query_order_do_not_change_values() {
+```
+
+#### 7/8（`bfaf9aa5`）
+
+```text
+crates/core/tests/compute_extension_ops_shape.rs:93:fn required_methods_alone_satisfy_the_trait_and_are_callable_as_dyn() {
+crates/core/tests/compute_extension_ops_shape.rs:127:fn query_signatures_are_pinned() {
+crates/core/tests/compute_extension_ops_shape.rs:133:fn query_values_do_not_change_the_default_bodies() {
+crates/core/tests/compute_extension_ops_shape.rs:242:fn each_e0046_example_lacks_exactly_one_required_method() {
+crates/core/src/execution/compute.rs:242:/// ```compile_fail,E0046
+crates/core/src/execution/compute.rs:280:/// ```compile_fail,E0046
+crates/core/src/execution/compute.rs:301:/// ```compile_fail,E0046
+crates/core/src/execution/compute.rs:326:/// ```compile_fail,E0046
+```
+
+#### 直し（`40981d29`、#22344）
+
+```text
+crates/core/src/strict_gate.rs:378:    fn gate_forwards_sync_combination() {
+crates/core/tests/fault_decorator_capability.rs:197:fn query_fails_replaces_sync_combination_with_s0() {
+crates/core/tests/fault_decorator_capability.rs:207:fn other_scripts_forward_sync_combination_to_inner() {
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/compute_extension.rs` | 0 |
+| `crates/core/tests/compute_extension_keys.rs` | 0 |
+| `crates/core/tests/compute_extension_key_rows.rs` | 0 |
+| `crates/core/tests/compute_extension_device_values.rs` | 0 |
+| `crates/core/tests/compute_extension_sync_combinations.rs` | 0 |
+| `crates/core/tests/compute_extension_ops_shape.rs` | 0 |
+
+各段の squash での `#[ignore]` の行の増減は、下の表の末尾の列に置く。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/8 | `a2511372` | 0 | 0 | 0 | 0 |
+| 3/8 | `796e99c0` | 0 | 0 | 0 | 0 |
+| 4/8 | `6d403688` | 0 | 0 | 0 | 0 |
+| 5/8 | `5a4fe9a2` | 0 | 12 | 0 | 0 |
+| 6/8 | `553cd144` | 0 | 0 | 0 | 0 |
+| 7/8 | `bfaf9aa5` | 0 | 0 | 0 | 0 |
+| 直し | `40981d29` | 0 | 0 | 0 | 0 |
+
+5/8 の `crates/core/Cargo.toml` の差は `[[test]]` の項目 `compute_extension_key_rows` だけで、依存の行は無い。
+
+### CI の run
+
+7/8 のマージを含む main の push の run は `49930150412`（head は `bfaf9aa53d02cbbf1806faf284f50483c10b44f7`）で、結論は success。
+直し（#22344）のマージを含む main の push の run は `49934212647`（head は `40981d29f35971810d73f950f5c6f6a64b63c9e9`）で、結論は success。
