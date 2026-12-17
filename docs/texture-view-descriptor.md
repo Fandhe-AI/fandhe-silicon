@@ -109,3 +109,25 @@ make doctest-error-code-check
 ```text
 cargo test -p fandhe-silicon-core --test texture_view_check
 ```
+
+## 能力の不足と順の試験（5/6）
+
+置き場は 4/6 と同じ `crates/core/tests/texture_view_check.rs`。能力は試験の中の実装で、形式ごとの描画先・storage の用途の要素と、鍵ごとの段階を差し替え、`query`・`limits`・`texture_format_features` が呼ばれた回数を数える。機能の鍵は `query` で引かれるので、鍵の段階は `query` の値として差し替える。能力の不足は `ContractError::CapabilityInsufficient { feature, required: S2, actual }` の全体を照らす。元のテクスチャは、特に書かない限り 4/6 の T と同じ。
+
+| 試験の名前 | 入力 | 期待 |
+| ---------- | ---- | ---- |
+| `format_usage_insufficient` | 元が `Rgba8Unorm`・`view_formats` に `Rgba8UnormSrgb`。sRGB の形式だけ storage（または描画先）の要素が `Unsupported`。sRGB の view / 用途を `TEXTURE_BINDING` に絞った同じ view、元の形式のままの view | `feature` が sRGB の形式の鍵・`actual` が `Unsupported` の `CapabilityInsufficient` / 通る / 通る |
+| `format_usage_levels` | 描画先・storage それぞれで、要素が `S1`・`Unsupported` / `S2`・`S3` / `capture_failed()` / 要素なし | `actual` が `S1`・`Unsupported` で拒む / 通る / `actual` が `S0` / `actual` が `Unsupported` |
+| `render_usage_is_checked_before_storage` | 両方の用途を含む view。描画先 `Unsupported`・storage `S1` / 描画先 `S1`・storage `Unsupported` / 描画先 `S2`・storage `S1` | `actual` が `Unsupported` / `S1` / `S1` |
+| `multisample_array_level` | サンプル 4・層 2 の省略（`D2Array`）で `FEATURE_MULTISAMPLE_ARRAY` が `Unsupported`・`S0`・`S1` / `S2` / 鍵が `Unsupported` でサンプル 4 の `D2`、サンプル 1 の `D2Array` | その `actual` で拒む / 通る / 通る |
+| `cube_array_level` | 層 12 の `CubeArray` で `DOWNLEVEL_CUBE_ARRAY_TEXTURES` が `Unsupported`・`S0`・`S1` / `S2` / 鍵が `Unsupported` で `Cube` | その `actual` で拒む / 通る / 通る |
+| `format_usage_is_checked_before_cube_array` | 形式の用途と立方体の配列の鍵の両方が `Unsupported` | 形式の鍵で拒む |
+| `invalid_argument_comes_before_capability` | 形式の用途が足りない device で、mip の範囲も超える / 範囲を正しくする | `InvalidArgument` / `CapabilityInsufficient` |
+| `capabilities_are_not_called_on_invalid_argument` | 用途・transient・aspect・形式（`All` と面を指定）・マルチサンプル・次元・層の数・立方体・mip の範囲・層の範囲の各規則に 1 件ずつ当たる入力。device は全部 `Unsupported` | `InvalidArgument` で、能力の呼び出しが 0 回。対照の正しい入力は 1 回以上 |
+| `exhaustive_ranges_do_not_panic` | 層 1・4・6・12 と mip 5 の元に、6 次元、mip と層の始まりを `{0, 1, 5, 6, 7, u32::MAX - 1, u32::MAX}`、数を同じ 7 値と省略で振る | panic しない。`Ok` は数が 1 以上で始まり + 数が元の内、始まりと指定した数は指定のまま。`Err` は `InvalidArgument`。同じ入力の 2 回目は同じ値。`D2`・`D2Array`・`Cube`・`CubeArray` で通る組があり、`D1`・`D3` では 0 |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test texture_view_check
+```

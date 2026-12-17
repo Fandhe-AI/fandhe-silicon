@@ -1,17 +1,24 @@
 //! view の既定の解決と引数の拒否を、別の crate から公開のパスだけで確かめる（TASK-1943）。
 //!
 //! feature なしで流れる。拒否は `ContractError::InvalidArgument` の種類だけを照らし、文言は照らさない。
+//! 能力の不足の試験は、返しの値（`feature`・`required`・`actual`）の全体を照らす。
 
 use fandhe_silicon_core::capability::{
     Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
+use fandhe_silicon_core::downlevel_key::DOWNLEVEL_CUBE_ARRAY_TEXTURES;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::UnsupportedReason;
+use fandhe_silicon_core::feature_key::FEATURE_MULTISAMPLE_ARRAY;
 use fandhe_silicon_core::texture::{
     ResolvedTextureView, TextureAspect, TextureDescriptor, TextureDimension, TextureExtent,
     TextureUsage, TextureViewDescriptor, TextureViewDimension, resolve_texture_view,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
+use fandhe_silicon_core::texture_format_key::{TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB};
+
+use std::cell::Cell;
 
 use TextureViewDimension as V;
 
@@ -389,4 +396,462 @@ fn all_aspect_view_formats() {
     rejected(&base(), &d);
     d.format = Some(TextureFormat::Bgra8Unorm);
     rejected(&t, &d);
+}
+
+/// 段階から問合せの値を作る。`Unsupported` には理由、`S3` 以上には根拠を付ける。
+fn query_of(level: CapabilityLevel) -> CapabilityQuery {
+    let unsupported_reason =
+        (level == CapabilityLevel::Unsupported).then_some(UnsupportedReason::NotSupported);
+    let evidence = matches!(level, CapabilityLevel::S3).then_some(CapabilityEvidence::RuntimeApi);
+    CapabilityQuery {
+        level,
+        unsupported_reason,
+        evidence,
+    }
+}
+
+/// 形式の単位を `S2` にし、描画先・storage の用途の要素を段階で与える。`None` は要素を置かない。
+fn feats(
+    render: Option<CapabilityLevel>,
+    storage: Option<CapabilityLevel>,
+) -> TextureFormatFeatures {
+    let mut v = Vec::new();
+    if let Some(l) = render {
+        v.push((TextureFormatFeature::UsageRenderAttachment, query_of(l)));
+    }
+    if let Some(l) = storage {
+        v.push((TextureFormatFeature::UsageStorageBinding, query_of(l)));
+    }
+    TextureFormatFeatures::new(query_of(CapabilityLevel::S2), &v).expect("valid features")
+}
+
+/// 形式ごとの用途の要素と鍵ごとの段階を差し替え、呼ばれた回数を数える試験の中だけの実装。
+struct Levels {
+    formats: Vec<(TextureFormat, TextureFormatFeatures)>,
+    keys: Vec<(FeatureId, CapabilityLevel)>,
+    calls: Cell<u32>,
+}
+
+impl Levels {
+    fn new() -> Self {
+        Self {
+            formats: Vec::new(),
+            keys: Vec::new(),
+            calls: Cell::new(0),
+        }
+    }
+
+    fn format(mut self, f: TextureFormat, v: TextureFormatFeatures) -> Self {
+        self.formats.push((f, v));
+        self
+    }
+
+    fn key(mut self, k: FeatureId, l: CapabilityLevel) -> Self {
+        self.keys.push((k, l));
+        self
+    }
+
+    fn calls(&self) -> u32 {
+        self.calls.get()
+    }
+
+    fn bump(&self) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+impl Capabilities for Levels {
+    fn query(&self, f: FeatureId) -> CapabilityLevel {
+        self.bump();
+        self.keys
+            .iter()
+            .find(|(k, _)| *k == f)
+            .map_or(CapabilityLevel::S2, |(_, l)| *l)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.bump();
+        &LIMITS
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.bump();
+        self.formats
+            .iter()
+            .find(|(f, _)| *f == format)
+            .map_or_else(|| Dev.texture_format_features(format), |(_, v)| *v)
+    }
+}
+
+fn pass(
+    t: &TextureDescriptor<'_>,
+    d: &TextureViewDescriptor,
+    caps: &Levels,
+) -> ResolvedTextureView {
+    match resolve_texture_view(t, d, caps) {
+        Ok(v) => v,
+        Err(e) => panic!("expected Ok, got {e:?} for {t:?} / {d:?}"),
+    }
+}
+
+fn insufficient(
+    t: &TextureDescriptor<'_>,
+    d: &TextureViewDescriptor,
+    caps: &Levels,
+    feature: FeatureId,
+    actual: CapabilityLevel,
+) {
+    assert_eq!(
+        resolve_texture_view(t, d, caps),
+        Err(ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+            actual,
+        }),
+        "{t:?} / {d:?}"
+    );
+}
+
+const RENDER: TextureUsage = TextureUsage::RENDER_ATTACHMENT;
+const STORAGE: TextureUsage = TextureUsage::STORAGE_BINDING;
+
+fn with_usage(usage: TextureUsage) -> TextureDescriptor<'static> {
+    let mut t = base();
+    t.usage = usage;
+    t
+}
+
+fn with_format(f: TextureFormat) -> TextureViewDescriptor {
+    let mut d = TextureViewDescriptor::new();
+    d.format = Some(f);
+    d
+}
+
+fn with_view_usage(f: Option<TextureFormat>, u: TextureUsage) -> TextureViewDescriptor {
+    let mut d = TextureViewDescriptor::new();
+    d.format = f;
+    d.usage = Some(u);
+    d
+}
+
+#[test]
+fn format_usage_insufficient() {
+    use CapabilityLevel as L;
+    const SRGB: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+    let views = [SRGB];
+    for (usage, render, storage) in [
+        (STORAGE, Some(L::S2), Some(L::Unsupported)),
+        (RENDER, Some(L::Unsupported), Some(L::S2)),
+    ] {
+        let mut t = with_usage(TextureUsage::TEXTURE_BINDING | usage);
+        t.view_formats = &views;
+        let caps = Levels::new().format(SRGB, feats(render, storage));
+
+        insufficient(
+            &t,
+            &with_format(SRGB),
+            &caps,
+            TEXFORMAT_RGBA8_UNORM_SRGB,
+            L::Unsupported,
+        );
+        let narrowed = with_view_usage(Some(SRGB), TextureUsage::TEXTURE_BINDING);
+        assert_eq!(pass(&t, &narrowed, &caps).format(), SRGB);
+        // 照らすのは view の形式で、元の形式のままの view は通る。
+        assert_eq!(
+            pass(&t, &TextureViewDescriptor::new(), &caps).format(),
+            TextureFormat::Rgba8Unorm
+        );
+    }
+}
+
+#[test]
+fn format_usage_levels() {
+    use CapabilityLevel as L;
+    for usage in [RENDER, STORAGE] {
+        let t = with_usage(TextureUsage::TEXTURE_BINDING | usage);
+        let d = TextureViewDescriptor::new();
+        let set = |v: Option<CapabilityLevel>| {
+            if usage == RENDER {
+                feats(v, Some(L::S2))
+            } else {
+                feats(Some(L::S2), v)
+            }
+        };
+        let dev = |v: TextureFormatFeatures| Levels::new().format(TextureFormat::Rgba8Unorm, v);
+
+        for (level, actual) in [(L::S1, L::S1), (L::Unsupported, L::Unsupported)] {
+            insufficient(
+                &t,
+                &d,
+                &dev(set(Some(level))),
+                TEXFORMAT_RGBA8_UNORM,
+                actual,
+            );
+        }
+        for level in [L::S2, L::S3] {
+            pass(&t, &d, &dev(set(Some(level))));
+        }
+        insufficient(
+            &t,
+            &d,
+            &dev(TextureFormatFeatures::capture_failed()),
+            TEXFORMAT_RGBA8_UNORM,
+            L::S0,
+        );
+        insufficient(
+            &t,
+            &d,
+            &dev(set(None)),
+            TEXFORMAT_RGBA8_UNORM,
+            L::Unsupported,
+        );
+    }
+}
+
+#[test]
+fn render_usage_is_checked_before_storage() {
+    use CapabilityLevel as L;
+    let t = with_usage(TextureUsage::TEXTURE_BINDING | RENDER | STORAGE);
+    let d = TextureViewDescriptor::new();
+    let dev = |r, s| Levels::new().format(TextureFormat::Rgba8Unorm, feats(Some(r), Some(s)));
+
+    insufficient(
+        &t,
+        &d,
+        &dev(L::Unsupported, L::S1),
+        TEXFORMAT_RGBA8_UNORM,
+        L::Unsupported,
+    );
+    insufficient(
+        &t,
+        &d,
+        &dev(L::S1, L::Unsupported),
+        TEXFORMAT_RGBA8_UNORM,
+        L::S1,
+    );
+    insufficient(&t, &d, &dev(L::S2, L::S1), TEXFORMAT_RGBA8_UNORM, L::S1);
+    pass(&t, &d, &dev(L::S2, L::S2));
+}
+
+#[test]
+fn multisample_array_level() {
+    use CapabilityLevel as L;
+    let mut t = layered(2);
+    t.sample_count = 4;
+    let d = TextureViewDescriptor::new();
+    let key = |l| Levels::new().key(FEATURE_MULTISAMPLE_ARRAY, l);
+
+    for l in [L::Unsupported, L::S0, L::S1] {
+        insufficient(&t, &d, &key(l), FEATURE_MULTISAMPLE_ARRAY, l);
+    }
+    assert_eq!(pass(&t, &d, &key(L::S2)).dimension(), V::D2Array);
+
+    let caps = key(L::Unsupported);
+    let mut single = layered(1);
+    single.sample_count = 4;
+    assert_eq!(pass(&single, &dim_only(V::D2), &caps).dimension(), V::D2);
+    assert_eq!(pass(&layered(2), &d, &caps).dimension(), V::D2Array);
+}
+
+#[test]
+fn cube_array_level() {
+    use CapabilityLevel as L;
+    let t = layered(12);
+    let d = dim_only(V::CubeArray);
+    let key = |l| Levels::new().key(DOWNLEVEL_CUBE_ARRAY_TEXTURES, l);
+
+    for l in [L::Unsupported, L::S0, L::S1] {
+        insufficient(&t, &d, &key(l), DOWNLEVEL_CUBE_ARRAY_TEXTURES, l);
+    }
+    assert_eq!(pass(&t, &d, &key(L::S2)).dimension(), V::CubeArray);
+    assert_eq!(
+        pass(&layered(6), &dim_only(V::Cube), &key(L::Unsupported)).dimension(),
+        V::Cube
+    );
+}
+
+#[test]
+fn format_usage_is_checked_before_cube_array() {
+    use CapabilityLevel as L;
+    let mut t = layered(12);
+    t.usage = TextureUsage::TEXTURE_BINDING | RENDER;
+    let caps = Levels::new()
+        .format(
+            TextureFormat::Rgba8Unorm,
+            feats(Some(L::Unsupported), Some(L::S2)),
+        )
+        .key(DOWNLEVEL_CUBE_ARRAY_TEXTURES, L::Unsupported);
+    insufficient(
+        &t,
+        &dim_only(V::CubeArray),
+        &caps,
+        TEXFORMAT_RGBA8_UNORM,
+        L::Unsupported,
+    );
+}
+
+#[test]
+fn invalid_argument_comes_before_capability() {
+    use CapabilityLevel as L;
+    let t = with_usage(TextureUsage::TEXTURE_BINDING | RENDER);
+    let caps = Levels::new().format(
+        TextureFormat::Rgba8Unorm,
+        feats(Some(L::Unsupported), Some(L::S2)),
+    );
+    let r = resolve_texture_view(&t, &mip(0, Some(6)), &caps);
+    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+    insufficient(
+        &t,
+        &mip(0, Some(5)),
+        &caps,
+        TEXFORMAT_RGBA8_UNORM,
+        L::Unsupported,
+    );
+}
+
+#[test]
+fn capabilities_are_not_called_on_invalid_argument() {
+    use CapabilityLevel as L;
+    let all_usage = TextureUsage::TEXTURE_BINDING | RENDER | STORAGE;
+    let dead = || {
+        Levels::new()
+            .format(
+                TextureFormat::Rgba8Unorm,
+                feats(Some(L::Unsupported), Some(L::Unsupported)),
+            )
+            .key(FEATURE_MULTISAMPLE_ARRAY, L::Unsupported)
+            .key(DOWNLEVEL_CUBE_ARRAY_TEXTURES, L::Unsupported)
+    };
+    let source = || {
+        let mut t = layered(6);
+        t.mip_level_count = 5;
+        t.usage = all_usage;
+        t
+    };
+
+    let mut cases: Vec<(&str, TextureDescriptor<'static>, TextureViewDescriptor)> = Vec::new();
+    cases.push((
+        "usage",
+        source(),
+        with_view_usage(None, TextureUsage::COPY_DST),
+    ));
+    let mut transient = source();
+    transient.usage = TextureUsage::TRANSIENT_ATTACHMENT | RENDER;
+    cases.push(("transient", transient, with_view_usage(None, RENDER)));
+    let mut aspect = TextureViewDescriptor::new();
+    aspect.aspect = TextureAspect::Plane0;
+    cases.push(("aspect", source(), aspect));
+    cases.push((
+        "format-all",
+        source(),
+        with_format(TextureFormat::Bgra8Unorm),
+    ));
+    let mut stencil = TextureDescriptor::new(
+        TextureDimension::D2,
+        ext(16, 16, 1),
+        TextureFormat::Depth32FloatStencil8,
+        RENDER,
+    );
+    stencil.mip_level_count = 1;
+    let mut d = TextureViewDescriptor::new();
+    d.aspect = TextureAspect::StencilOnly;
+    d.format = Some(TextureFormat::Depth32FloatStencil8);
+    cases.push(("format-aspect", stencil, d));
+    let mut ms = source();
+    ms.sample_count = 4;
+    cases.push(("multisample", ms, dim_only(V::Cube)));
+    cases.push(("dimension", source(), dim_only(V::D1)));
+    cases.push((
+        "array_layer_count",
+        source(),
+        layer(Some(V::D2), 0, Some(2)),
+    ));
+    let mut wide = source();
+    wide.size = ext(16, 8, 6);
+    cases.push(("cube", wide, dim_only(V::Cube)));
+    cases.push(("mip_range", source(), mip(5, None)));
+    cases.push(("layer_range", source(), layer(Some(V::D2Array), 6, None)));
+
+    for (name, t, d) in &cases {
+        let caps = dead();
+        let r = resolve_texture_view(t, d, &caps);
+        assert!(
+            matches!(r, Err(ContractError::InvalidArgument(_))),
+            "{name}: {r:?}"
+        );
+        assert_eq!(caps.calls(), 0, "{name}");
+    }
+
+    // 引数が正しければ同じ device の能力を呼ぶ。
+    let caps = dead();
+    let r = resolve_texture_view(&source(), &TextureViewDescriptor::new(), &caps);
+    assert!(
+        matches!(r, Err(ContractError::CapabilityInsufficient { .. })),
+        "{r:?}"
+    );
+    assert!(caps.calls() >= 1);
+}
+
+#[test]
+fn exhaustive_ranges_do_not_panic() {
+    const EDGES: [u32; 7] = [0, 1, 5, 6, 7, u32::MAX - 1, u32::MAX];
+    let counts: Vec<Option<u32>> = std::iter::once(None)
+        .chain(EDGES.iter().copied().map(Some))
+        .collect();
+    let views = [V::D1, V::D2, V::D2Array, V::Cube, V::CubeArray, V::D3];
+    let caps = Levels::new();
+    let mut passed = [0u32; 6];
+
+    for layers in [1, 4, 6, 12] {
+        let mut t = layered(layers);
+        t.mip_level_count = 5;
+        for (vi, &view) in views.iter().enumerate() {
+            for &bm in &EDGES {
+                for &cm in &counts {
+                    for &bl in &EDGES {
+                        for &cl in &counts {
+                            let mut d = layer(Some(view), bl, cl);
+                            d.base_mip_level = bm;
+                            d.mip_level_count = cm;
+                            let first = resolve_texture_view(&t, &d, &caps);
+                            assert_eq!(first, resolve_texture_view(&t, &d, &caps));
+                            match first {
+                                Ok(v) => {
+                                    passed[vi] += 1;
+                                    assert_eq!(v.dimension(), view);
+                                    assert!(v.mip_level_count() >= 1);
+                                    assert!(v.array_layer_count() >= 1);
+                                    assert_eq!(v.base_mip_level(), bm);
+                                    assert_eq!(v.base_array_layer(), bl);
+                                    assert!(u64::from(bm) + u64::from(v.mip_level_count()) <= 5);
+                                    assert!(
+                                        u64::from(bl) + u64::from(v.array_layer_count())
+                                            <= u64::from(layers)
+                                    );
+                                    if let Some(c) = cm {
+                                        assert_eq!(v.mip_level_count(), c);
+                                    }
+                                    if let Some(c) = cl {
+                                        assert_eq!(v.array_layer_count(), c);
+                                    }
+                                }
+                                Err(e) => {
+                                    assert!(
+                                        matches!(e, ContractError::InvalidArgument(_)),
+                                        "{e:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 添字は `views` の順: D1・D2・D2Array・Cube・CubeArray・D3。
+    assert_eq!(passed[0], 0);
+    assert_eq!(passed[5], 0);
+    for i in 1..=4 {
+        assert!(passed[i] >= 1, "{:?}", views[i]);
+    }
 }
