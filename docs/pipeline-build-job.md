@@ -51,3 +51,21 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-core --lib pipeline_build
 cargo test -p fandhe-silicon-core --doc pipeline_build
 ```
+
+## 完了と失敗の試験
+
+`crates/core/tests/pipeline_build_job.rs`。feature なしで、外の crate から `PipelineBuild` を組んで走らせる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `starting_does_not_create` | 仕事を組んだだけでは作成を呼ばない |
+| `completed_build_returns_the_created_pipeline` | 作成が返したパイプラインがそのまま返る。作成は 1 回で、`discard` は呼ばれず、箱は 1 回落ちる |
+| `failed_build_returns_the_same_error` | 作成が返した 5 種類の `ContractError` が、`Failed` の中で同じ値のまま返る |
+| `run_uses_copies_after_the_originals_are_dropped` | 10 variant のそれぞれで、元の入力と配置を落とした後の `run` が同じ中身を作成へ渡す |
+| `failure_of_one_build_does_not_affect_another` | 片方の仕事が失敗しても、もう片方は完了する |
+| `create_runs_on_the_thread_that_calls_run` | 作成は `run` を呼んだスレッドで走る（wasm32 では外す） |
+| `display_and_source_of_each_error` | `Display` の全体と、`source()` が `Failed` のときだけ中のエラーを返すこと |
+
+```bash
+cargo test -p fandhe-silicon-core --test pipeline_build_job
+```
