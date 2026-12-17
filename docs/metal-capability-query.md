@@ -176,3 +176,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | ------ | --------------- | -------------- |
 | 「所在」の表と「能力の表と問合せ（1/3）」の表の行数 | 13 行 → 14 行（`FEATURE_POLYGON_MODE_LINE` の 1 行を足した。規則は `MetalRule::VendorTable` で、捕捉した値を読まない。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
 | `capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds` の、probe なし・全不通過の期待 | この鍵だけ `S1`・`StaticVendorTable` の完全一致に分かれた（ほかの鍵は変わらない） | `grep -n -A 12 'fn s3_is_returned_only_for_probed_keys_when_s2_holds' crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（base c11c5493）
+
+記録時点の表と既存の節は書き換えない。以下は base `c11c5493` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表」の行 | `METAL_FEATURE_TABLE` は 14 行のまま。別の表 `METAL_COMPUTE_EXTENSION_TABLE`（16 行・規則はどれも `MetalRule::NoApi`。TASK-2051）が加わった | `grep -n 'static METAL_COMPUTE_EXTENSION_TABLE' crates/contract/src/backend_metal.rs` |
+| 「表に行の無い鍵」の行 | 当たるのは、`METAL_COMPUTE_EXTENSION_TABLE` を含むどの表にも行の無い鍵 | `grep -n -B 2 'METAL_SURFACE_TABLE$' crates/contract/src/backend_metal.rs` |
