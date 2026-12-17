@@ -270,6 +270,18 @@ mod tests {
             assert!(enable_features(name).is_some(), "{name}");
             assert!(!ENABLE_NAMES[..i].contains(name), "{name}");
         }
+        // 逆向き: enable_features の腕に名前が増えたら、ここで ENABLE_NAMES の更新漏れを検出する。
+        let source = include_str!("extensions.rs");
+        let body = source
+            .split("pub fn enable_features")
+            .nth(1)
+            .and_then(|rest| rest.split("_ => ").next())
+            .expect("enable_features body");
+        let arms = body
+            .lines()
+            .filter(|l| l.trim_start().starts_with('"') && l.contains("=> &["))
+            .count();
+        assert_eq!(arms, ENABLE_NAMES.len());
     }
 
     // TASK-1624
