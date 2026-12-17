@@ -41,3 +41,18 @@ make wasm-verify
 cargo test -p fandhe-silicon-core --test scoped_device_forward
 cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 ```
+
+## 計算・テクスチャ・計測・外部連携・ネイティブの操作の転送
+
+- 所在: `crates/core/src/scoped_device/ops.rs`。`ComputeOps`・`TextureOps`・`QuerySetOps` と、feature `ext-interop` の `ExternalInterop`、feature `native-blocking-wait` の `NativeKernelOps` を、包む型が実装する（TASK-140）
+- 口: 上の 5 つの口（`compute`・`textures`・`query_sets`・`external_interop`・`native_kernels`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`graphics` は中の口をそのまま返す（上の節の「中の口をそのまま返す」はこの 5 つには当たらない）
+- 転送: 各操作は、中の device の口から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ method も包みが転送する
+- `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
+- 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`Result` を返さない操作は panic せず、`compute_extension_values` は `ComputeExtensionValues::new()`、`pipeline_cache_key` は `None` を返し、`destroy_texture`・`destroy_view`・`QuerySetOps::destroy` は何もしない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test scoped_device_forward
+cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
+```
