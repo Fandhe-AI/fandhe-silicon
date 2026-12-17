@@ -16,8 +16,8 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_exec::{
     AtomicAddOperands, DenormalInjection, Exec, F16FmaOperands, F32DenormalBasis,
-    F32DenormalBehavior, OpId, OptIn, Outcome, Route, RouteReport, SubgroupSumF32Operands,
-    SubgroupSumU32Operands, UnavailableReason,
+    F32DenormalBehavior, OpId, OptIn, Outcome, Route, RouteReport, SEMANTICS_NOT_PRESERVABLE,
+    SubgroupSumF32Operands, SubgroupSumU32Operands, UnavailableReason,
 };
 
 const fn opt(g: bool, c: bool) -> OptIn {
@@ -152,26 +152,39 @@ fn call_entry(
     (r, untouched)
 }
 
-/// 3 つの入口を呼び、それぞれが自分の関数名の `Unsupported` を返したかを返す。
+/// `r` が `op` の 3 つの入口の固定の報告（6 欄）を持つ `Ok(Outcome::Unavailable { .. })` か。
+fn is_three_entry_report(r: &Result<Outcome, ContractError>, op: OpId) -> bool {
+    let Ok(Outcome::Unavailable { report }) = r else {
+        return false;
+    };
+    report.op == op
+        && report.route.is_none()
+        && report.native_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.fallback_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.observed_level.is_none()
+        && report.f32_denormal.is_none()
+}
+
+/// 3 つの入口を呼び、それぞれが自分の識別子の固定の報告を返したかを返す。
 fn call_three_entries(exec: &Exec<'_>, over: Option<OptIn>) -> [(&'static str, bool); 3] {
-    fn is_named_unsupported(r: Result<Outcome, ContractError>, name: &'static str) -> bool {
-        matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name)
-    }
     [
         (
             "external_interop_shared_memory",
-            is_named_unsupported(
-                exec.external_interop_shared_memory(over),
-                "external_interop_shared_memory",
+            is_three_entry_report(
+                &exec.external_interop_shared_memory(over),
+                OpId::ExternalInteropSharedMemory,
             ),
         ),
         (
             "hardware_ray_tracing",
-            is_named_unsupported(exec.hardware_ray_tracing(over), "hardware_ray_tracing"),
+            is_three_entry_report(&exec.hardware_ray_tracing(over), OpId::HardwareRayTracing),
         ),
         (
             "unified_memory_sharing",
-            is_named_unsupported(exec.unified_memory_sharing(over), "unified_memory_sharing"),
+            is_three_entry_report(
+                &exec.unified_memory_sharing(over),
+                OpId::UnifiedMemorySharing,
+            ),
         ),
     ]
 }
@@ -586,4 +599,24 @@ fn ports_keep_query_ex_once() {
             }
         }
     }
+}
+
+#[test]
+fn ports_on_three_entry_ops_leave_reports_and_query_ex_untouched() {
+    let dev = Scripted::answering(q(CapabilityLevel::S2, None));
+    let plain = Exec::deny_by_default(&dev);
+    for op in SEMANTICS_NOT_PRESERVABLE.iter().copied() {
+        let before = route_of(&plain, op, None, "plain");
+        let configured = inject(
+            Exec::deny_by_default(&dev).force_unsupported(op),
+            op,
+            &ALL_ROUTES,
+            DenormalInjection::Preserve,
+        );
+        for over in OVERS {
+            let after = route_of(&configured, op, over, "configured");
+            assert_eq!(after, before, "{op:?} {over:?}");
+        }
+    }
+    assert_eq!(dev.query_ex_calls(), 0);
 }

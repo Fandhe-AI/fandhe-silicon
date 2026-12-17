@@ -167,6 +167,19 @@ fn is_unavailable(r: &Result<Outcome, ContractError>) -> bool {
     matches!(r, Ok(Outcome::Unavailable { .. }))
 }
 
+/// `r` が `op` の 3 つの入口の固定の報告（6 欄）を持つ `Ok(Outcome::Unavailable { .. })` か。
+fn is_three_entry_report(r: &Result<Outcome, ContractError>, op: OpId) -> bool {
+    let Ok(Outcome::Unavailable { report }) = r else {
+        return false;
+    };
+    report.op == op
+        && report.route.is_none()
+        && report.native_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.fallback_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.observed_level.is_none()
+        && report.f32_denormal.is_none()
+}
+
 fn is_unsupported(r: &Result<Outcome, ContractError>) -> bool {
     matches!(r, Err(ContractError::Unsupported { .. }))
 }
@@ -287,9 +300,18 @@ fn chosen_route_does_not_write_output() {
         assert!(call.untouched, "{:?}", call.op);
     }
     for over in [None, Some(NONE), Some(G_ONLY), Some(C_ONLY), Some(BOTH)] {
-        assert!(is_unsupported(&exec.external_interop_shared_memory(over)));
-        assert!(is_unsupported(&exec.hardware_ray_tracing(over)));
-        assert!(is_unsupported(&exec.unified_memory_sharing(over)));
+        assert!(is_three_entry_report(
+            &exec.external_interop_shared_memory(over),
+            OpId::ExternalInteropSharedMemory
+        ));
+        assert!(is_three_entry_report(
+            &exec.hardware_ray_tracing(over),
+            OpId::HardwareRayTracing
+        ));
+        assert!(is_three_entry_report(
+            &exec.unified_memory_sharing(over),
+            OpId::UnifiedMemorySharing
+        ));
     }
 }
 
