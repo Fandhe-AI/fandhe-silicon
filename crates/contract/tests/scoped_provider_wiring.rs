@@ -33,10 +33,17 @@ fn body_of<'a>(source: &'a str, anchor: &str) -> &'a str {
     panic!("unbalanced braces after {anchor}");
 }
 
+/// `__backend_scoped` を呼ぶか、`map` へ渡している所の数。名前を書いただけの所は数えない。
+fn wrap_calls(source: &str) -> usize {
+    source.matches("__backend_scoped(").count()
+        + source
+            .matches(".map(fandhe_silicon_core::scoped_device::__backend_scoped)")
+            .count()
+}
+
 // DEV-174
 #[test]
 fn each_provider_wraps_the_device_it_returns() {
-    const WRAP: &str = "__backend_scoped";
     // ソース・囲む item・device を返す関数。
     let sites = [
         (
@@ -63,12 +70,18 @@ fn each_provider_wraps_the_device_it_returns() {
         let stripped = strip_comments_and_literals(source);
         let scope = item.map_or(stripped.as_str(), |item| body_of(&stripped, item));
         let body = body_of(scope, function);
-        assert_eq!(
-            body.matches(WRAP).count(),
-            1,
-            "{label}: {item:?} {function}"
-        );
+        assert_eq!(wrap_calls(body), 1, "{label}: {item:?} {function}");
     }
+    // `request_device` の戻りが、そのまま `CudaDeviceProvider` の戻りになる。
+    let cuda = strip_comments_and_literals(CUDA);
+    let provider = body_of(&cuda, "impl DeviceProvider for CudaDeviceProvider ");
+    assert!(
+        body_of(provider, "fn request(")
+            .trim_end_matches('}')
+            .trim_end()
+            .ends_with("request_device(req)"),
+        "cuda: the provider does not return request_device"
+    );
     // 上の関数の外に包む所が無い。
     for (label, source, expected) in [
         ("metal", METAL, 1),
@@ -76,7 +89,12 @@ fn each_provider_wraps_the_device_it_returns() {
         ("cuda", CUDA, 2),
     ] {
         let stripped = strip_comments_and_literals(source);
-        assert_eq!(stripped.matches(WRAP).count(), expected, "{label}");
+        assert_eq!(wrap_calls(&stripped), expected, "{label}");
+        assert_eq!(
+            stripped.matches("__backend_scoped").count(),
+            expected,
+            "{label}: named without a call"
+        );
     }
 }
 
@@ -98,4 +116,9 @@ fn native_entries_unwrap_before_the_type_lookup() {
             .unwrap_or_else(|| panic!("{function}: no type lookup"));
         assert!(unwrap < lookup, "{function}");
     }
+    // 上の 3 つのほかに、引数の device を直接 Metal の具体型へ照らす所が無い。
+    assert_eq!(
+        stripped.matches("as_custom::<MetalDevice>(device)").count(),
+        3
+    );
 }
