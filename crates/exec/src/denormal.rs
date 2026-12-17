@@ -62,7 +62,9 @@ pub(crate) fn input_of(op: OpId) -> Option<ProbeInput> {
     match op {
         OpId::SubgroupSumF32 => Some(subgroup_input()),
         OpId::AtomicAdd => Some(atomic_input()),
-        OpId::F16Fma | OpId::SubgroupSumU32 => None,
+        OpId::F16Fma | OpId::SubgroupSumU32 | OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
+            None
+        }
     }
 }
 
@@ -88,7 +90,9 @@ fn op_slot(op: OpId) -> Option<usize> {
     match op {
         OpId::SubgroupSumF32 => Some(0),
         OpId::AtomicAdd => Some(1),
-        OpId::F16Fma | OpId::SubgroupSumU32 => None,
+        OpId::F16Fma | OpId::SubgroupSumU32 | OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
+            None
+        }
     }
 }
 
@@ -184,6 +188,8 @@ mod tests {
         }
         assert!(input_of(OpId::F16Fma).is_none());
         assert!(input_of(OpId::SubgroupSumU32).is_none());
+        assert!(input_of(OpId::IntegerDotProduct).is_none());
+        assert!(input_of(OpId::AtomicOutsideAdd).is_none());
     }
 
     /// 判定を求めない操作は、どの経路でも `run` を呼ばず `InvalidArgument` を返し、保持を汚さない。
@@ -195,7 +201,12 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok(PRESERVED_BITS.map(f32::from_bits))
         };
-        for op in [OpId::F16Fma, OpId::SubgroupSumU32] {
+        for op in [
+            OpId::F16Fma,
+            OpId::SubgroupSumU32,
+            OpId::IntegerDotProduct,
+            OpId::AtomicOutsideAdd,
+        ] {
             for route in [Route::Native, Route::GpuEmulated, Route::Cpu] {
                 let r = held.judge(op, route, run);
                 assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
