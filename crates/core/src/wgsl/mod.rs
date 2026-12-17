@@ -5,13 +5,16 @@
 //! [`ast`] は指示・宣言・属性・型・式の構文木、[`parser`] はその解析を持つ。
 //! [`parse_source`] は構文の誤りを位置つきの診断 1 件で返す入口、
 //! [`artifact_rejected`] はその診断を `ContractError::ArtifactRejected` に写す。
+//! [`enable_features`] は `enable` の名前に対応する機能の鍵、[`REQUIRES_NAMES`] は受け付ける `requires` の名前を持つ。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 pub mod ast;
 mod entry;
 pub mod error;
+mod extensions;
 pub mod lexer;
 pub mod parser;
 pub mod span;
 
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
+pub use extensions::{REQUIRES_NAMES, enable_features};
