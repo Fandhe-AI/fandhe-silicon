@@ -84,3 +84,33 @@ host の列は受けない。
 巨大な次元は数値として渡すだけで、列は小さい固定長にする。
 このため `element_count_overflow_is_rejected`・`byte_length_overflow_is_rejected` は、あふれの検査を外しても host の長さの不一致で同じ拒否になる。あふれの検査そのものは `crates/exec/src/length.rs` の `matmul_checks_reject_each_case` が同じ形で照らす。
 確かめるコマンドは `cargo test -p fandhe-silicon-exec --locked --test small_matmul_lengths`。
+
+## 経路の報告の入口経由の試験
+
+公開のパスから 2 つの入口と `Exec::query_route_small_matmul` を呼び、経路の報告と経路が決まった呼び出しの返しを確かめる（TASK-2171）。形は (2, 3, 4)。
+
+| ファイル | feature | 内容 |
+| -------- | ------- | ---- |
+| `crates/exec/tests/small_matmul_routes.rs` | 要らない | host の形。試験用の device（`common::Scripted`）の答えと印の全組を呼ぶ |
+| `crates/exec/tests/small_matmul_device.rs` | `native-blocking-wait` | device の形の buffer。確保・読み出しの数えと buffer の中身を前後で比べる |
+
+`small_matmul_routes.rs` の試験:
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `capability_key_is_the_only_input` | 行列積の鍵だけが `observed_level`・`native_reason` を決める |
+| `no_opt_in_reports_unavailable` | 印が両方とも不許可なら `Ok(Unavailable)`。報告の 6 欄・c が番兵のまま・`memory()`・`queue()` の数えが 0 |
+| `usable_level_never_selects_native` | `S2`〜`S6` でも経路は `Native` にならず、`native_reason` は `NativeShapesUnknown` |
+| `route_without_compute_is_an_error` | 印がどちらかを許すと `Err(Unsupported)`。`op` は入口の名前、c は番兵のまま |
+| `query_matches_entry_report` | 入口の報告と事前の問い合わせの報告が等しい。`query_ex()` は 1 回 |
+| `query_rejects_the_same_shapes` | 長さの拒否が事前の問い合わせにも当たり、`query_ex()` は 0 回 |
+| `query_route_rejects_matmul_ops` | `query_route` は 2 値を `InvalidArgument` で拒み、ほかの操作は変わらない |
+
+`small_matmul_device.rs` の試験は `device_form_rejects_shapes_without_touching_buffers`（拒否）と `device_form_reports_route_without_touching_buffers`（印なしは `Ok(Unavailable)`、印ありは `Err(Unsupported)`）で、どちらも buffer の中身が変わらない。
+
+確かめるコマンド:
+
+```text
+cargo test -p fandhe-silicon-exec --locked --test small_matmul_routes
+cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --test small_matmul_device
+```

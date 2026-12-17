@@ -47,6 +47,11 @@ required-features = ["fault-injection"]
 name = "length_device"
 required-features = ["native-blocking-wait"]
 
+# device の形の列で小さな行列積の拒否と経路の報告を確かめる試験。feature native-blocking-wait のビルドでだけ流す。
+[[test]]
+name = "small_matmul_device"
+required-features = ["native-blocking-wait"]
+
 [[test]]
 name = "native_probe_routes"
 required-features = ["native-blocking-wait"]
