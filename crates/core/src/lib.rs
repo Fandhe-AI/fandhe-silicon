@@ -30,6 +30,7 @@
 //! サンプラーの記述子の欄の値の型（`sampler` モジュール）も feature の条件なしで公開される。サンプラーの記述子と、サンプラーを指す handle も同じモジュールにある。サンプラーの比較関数の値の型も同じモジュールにある。サンプラーの記述子の検査と、検査を通った値の型も同じモジュールにある。
 //! テクスチャまわりの拡張の能力の鍵の定数と一覧（`texture_extension_key` モジュール）も feature の条件なしで公開される。
 //! 能力の拡張の鍵の定数と一覧（`capability_extension_key` モジュール）も feature の条件なしで公開される。
+//! 表を返す能力の問合せの型（`capability_entries` モジュール）も feature の条件なしで公開される。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
 //! 複素数の値の型と、ホストのバイト列との変換（`complex` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
@@ -150,6 +151,7 @@ pub mod scoped_device;
 
 pub mod queue_assignment;
 
+pub mod capability_entries;
 pub mod capability_extension_key;
 pub mod pipeline_input_kind;
 pub mod texture_extension_key;
