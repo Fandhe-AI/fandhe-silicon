@@ -4,6 +4,7 @@
 //! 状態を持たず、能力の問合せも受理の判定もしない。
 
 use super::ast::{Directive, TranslationUnit};
+use super::extensions::ENABLE_TABLE;
 
 /// WGSL の数値型（`bool` を含む）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,28 +139,13 @@ impl AddressSpace {
     }
 }
 
-/// `enable` の名前の並び。添字がビットの位置で、`enable_features` の表と名前をそろえる。
-const ENABLE_NAMES: [&str; 14] = [
-    "f16",
-    "clip_distances",
-    "dual_source_blending",
-    "wgpu_mesh_shader",
-    "wgpu_ray_query",
-    "wgpu_ray_query_vertex_return",
-    "wgpu_ray_tracing_pipeline",
-    "wgpu_cooperative_matrix",
-    "draw_index",
-    "primitive_index",
-    "wgpu_per_vertex",
-    "wgpu_int16",
-    "subgroups",
-    "wgpu_binding_array",
-];
+/// `enable` の名前の数。添字がビットの位置で、並びは `extensions` の表と同じ。
+const ENABLE_COUNT: usize = ENABLE_TABLE.len();
 
-const _: () = assert!(ENABLE_NAMES.len() <= 16);
+const _: () = assert!(ENABLE_COUNT <= 16);
 
 fn enable_bit(name: &str) -> Option<u16> {
-    let index = ENABLE_NAMES.iter().position(|n| *n == name)?;
+    let index = ENABLE_TABLE.iter().position(|(n, _)| *n == name)?;
     Some(1u16 << index)
 }
 
@@ -265,31 +251,20 @@ mod tests {
     // TASK-1624
     #[test]
     fn enable_table_matches_features() {
-        assert_eq!(ENABLE_NAMES.len(), 14);
-        for (i, name) in ENABLE_NAMES.iter().enumerate() {
+        assert_eq!(ENABLE_COUNT, 14);
+        for (i, (name, features)) in ENABLE_TABLE.iter().enumerate() {
             assert!(enable_features(name).is_some(), "{name}");
-            assert!(!ENABLE_NAMES[..i].contains(name), "{name}");
+            assert_eq!(enable_features(name), Some(*features), "{name}");
+            assert!(!ENABLE_TABLE[..i].iter().any(|(n, _)| n == name), "{name}");
         }
-        // 逆向き: enable_features の腕に名前が増えたら、ここで ENABLE_NAMES の更新漏れを検出する。
-        let source = include_str!("extensions.rs");
-        let body = source
-            .split("pub fn enable_features")
-            .nth(1)
-            .and_then(|rest| rest.split("_ => ").next())
-            .expect("enable_features body");
-        let arms = body
-            .lines()
-            .filter(|l| l.trim_start().starts_with('"') && l.contains("=> &["))
-            .count();
-        assert_eq!(arms, ENABLE_NAMES.len());
     }
 
     // TASK-1624
     #[test]
     fn each_name_sets_only_itself() {
-        for name in ENABLE_NAMES {
+        for (name, _) in ENABLE_TABLE {
             let s = set(&format!("enable {name};"));
-            for other in ENABLE_NAMES {
+            for (other, _) in ENABLE_TABLE {
                 assert_eq!(s.contains(other), other == name, "{name} {other}");
             }
         }
