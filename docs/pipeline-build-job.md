@@ -1,0 +1,53 @@
+# パイプラインの作成の仕事と取り消しの口（TASK-1708）
+
+パイプラインの作成を所有の値の仕事にする型の所在と、本リポの現状の事実を置く頁。
+private spec 側の記録に従う（ポインタのみ）。
+
+## 所在
+
+- `crates/core/src/pipeline_build.rs`。公開のパスは `fandhe_silicon_core::pipeline_build`（feature の条件なし）
+- 基盤はスレッドを起こさず、完了のコールバックも持たない
+
+## 公開の名前
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `PipelineBuild` | 作成の仕事。入力と配置の写し・取り消しの印・背後実装の仕事の箱を持つ。`Clone` は持たない。native では `Send` |
+| `PipelineBuild::run(self)` | 呼んだスレッドで作成を 1 回行う。値を消費するので 2 回は書けない |
+| `PipelineBuild::canceller(&self)` | `PipelineBuildCanceller` を返す |
+| `PipelineBuildCanceller` | 取り消しの口。`Clone`。`cancel(&self)` は印を立てるだけで、何度呼んでも 1 回と同じ。native では `Send + Sync` |
+| `PipelineBuildError` | `#[non_exhaustive]`。`Failed(ContractError)`・`Cancelled(CancelCause)`。`source()` は `Failed` のときだけ中のエラーを返す |
+| `CancelCause` | `#[non_exhaustive]`。`Requested`・`DeviceLost { generation }` |
+| `__BackendBuildJob`・`__BackendBuildJobBox`・`PipelineBuild::__backend_new` | `#[doc(hidden)]`。背後実装向けの口 |
+
+`Display` は `pipeline build failed`・`pipeline build cancelled by request`・`pipeline build cancelled by device loss (generation N)`。
+
+## 入力の写し
+
+`__backend_new` は `PipelineInput` の 10 variant の全部と `BindingLayout` の `slots` を所有の値へ写す。
+確保は `try_reserve_exact` の後に写し、失敗は `ContractError::AllocationFailed` で返る
+（要素数 × 要素の大きさ。あふれは `u64::MAX`）。
+
+## `run` の順
+
+1. device がロストしていれば `Cancelled(DeviceLost { generation })`。作成を呼ばない
+2. 取り消しの印が立っていれば `Cancelled(Requested)`。作成を呼ばない
+3. include の探索先の借用の列を組む。確保の失敗は `Failed(AllocationFailed)` で、作成を呼ばない
+4. 作成を 1 回呼ぶ
+5. 戻った後に、ロスト → 作成が返した `ContractError::DeviceLost` → 取り消しの印の順で照らし、最初に当たったものを原因にする
+6. 原因があれば `Cancelled(原因)`。作成が `Ok` なら、作った物を `discard` に 1 回渡す。原因が無ければ `Ok` か `Failed(e)`（`e` は変えない）
+
+`Cancelled(DeviceLost { .. })` は、`cancel` を呼んでいなくても device のロストに当たれば返りうる。
+`run` が戻った後の `cancel` は何も変えない。`run` せずに落とすと、作成も `discard` も呼ばずに写しと箱を手放す。
+
+## この段の試験
+
+- `crates/core/src/pipeline_build.rs` の単体試験: 確保の失敗の値、10 variant の写しを借用へ戻したときの一致
+- 同ファイルの doctest: 複製した口からの `cancel` と `Cancelled(Requested)`、ロストでの `Cancelled(DeviceLost { .. })`、`Send` の確かめ、`run` の 2 回目が書けないこと
+
+## 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --lib pipeline_build
+cargo test -p fandhe-silicon-core --doc pipeline_build
+```
