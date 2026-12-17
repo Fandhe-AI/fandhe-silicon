@@ -34,6 +34,43 @@ pub const REQUIRES_NAMES: [&str; 3] = [
     "pointer_composite_access",
 ];
 
+/// `enable` の名前と機能の鍵の表（唯一の定義）。並びの添字は受理表のビット位置を兼ねる。
+pub(super) const ENABLE_TABLE: [(&str, &[FeatureId]); 14] = [
+    ("f16", &[FEATURE_SHADER_F16]),
+    ("clip_distances", &[FEATURE_CLIP_DISTANCES]),
+    ("dual_source_blending", &[FEATURE_DUAL_SOURCE_BLENDING]),
+    ("wgpu_mesh_shader", &[FEATURE_EXPERIMENTAL_MESH_SHADER]),
+    ("wgpu_ray_query", &[FEATURE_EXPERIMENTAL_RAY_QUERY]),
+    (
+        "wgpu_ray_query_vertex_return",
+        &[FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN],
+    ),
+    (
+        "wgpu_ray_tracing_pipeline",
+        &[FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES],
+    ),
+    (
+        "wgpu_cooperative_matrix",
+        &[FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX],
+    ),
+    ("draw_index", &[FEATURE_SHADER_DRAW_INDEX]),
+    ("primitive_index", &[FEATURE_PRIMITIVE_INDEX]),
+    ("wgpu_per_vertex", &[FEATURE_SHADER_PER_VERTEX]),
+    ("wgpu_int16", &[FEATURE_SHADER_I16]),
+    ("subgroups", &[FEATURE_SUBGROUP]),
+    (
+        "wgpu_binding_array",
+        &[
+            FEATURE_TEXTURE_BINDING_ARRAY,
+            FEATURE_BUFFER_BINDING_ARRAY,
+            FEATURE_SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            FEATURE_UNIFORM_BUFFER_BINDING_ARRAYS,
+            FEATURE_STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING,
+            FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
+        ],
+    ),
+];
+
 /// `enable` の名前に対応する機能の鍵を返す。
 ///
 /// 大文字と小文字を区別する完全一致で、表に無い名前は `None`。
@@ -48,31 +85,10 @@ pub const REQUIRES_NAMES: [&str; 3] = [
 /// assert_eq!(enable_features("no_such_name"), None);
 /// ```
 pub fn enable_features(name: &str) -> Option<&'static [FeatureId]> {
-    let features: &'static [FeatureId] = match name {
-        "f16" => &[FEATURE_SHADER_F16],
-        "clip_distances" => &[FEATURE_CLIP_DISTANCES],
-        "dual_source_blending" => &[FEATURE_DUAL_SOURCE_BLENDING],
-        "wgpu_mesh_shader" => &[FEATURE_EXPERIMENTAL_MESH_SHADER],
-        "wgpu_ray_query" => &[FEATURE_EXPERIMENTAL_RAY_QUERY],
-        "wgpu_ray_query_vertex_return" => &[FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN],
-        "wgpu_ray_tracing_pipeline" => &[FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES],
-        "wgpu_cooperative_matrix" => &[FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX],
-        "draw_index" => &[FEATURE_SHADER_DRAW_INDEX],
-        "primitive_index" => &[FEATURE_PRIMITIVE_INDEX],
-        "wgpu_per_vertex" => &[FEATURE_SHADER_PER_VERTEX],
-        "wgpu_int16" => &[FEATURE_SHADER_I16],
-        "subgroups" => &[FEATURE_SUBGROUP],
-        "wgpu_binding_array" => &[
-            FEATURE_TEXTURE_BINDING_ARRAY,
-            FEATURE_BUFFER_BINDING_ARRAY,
-            FEATURE_SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
-            FEATURE_UNIFORM_BUFFER_BINDING_ARRAYS,
-            FEATURE_STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING,
-            FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
-        ],
-        _ => return None,
-    };
-    Some(features)
+    ENABLE_TABLE
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, features)| *features)
 }
 
 /// `binding_array` の要素の種類。
