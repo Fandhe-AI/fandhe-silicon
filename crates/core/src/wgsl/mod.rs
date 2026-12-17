@@ -22,7 +22,8 @@ pub mod span;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
 pub use builtin_function::{
-    BuiltinAcceptance, BuiltinCall, BuiltinOperand, check_builtin_function,
+    BuiltinAcceptance, BuiltinCall, BuiltinOperand, CooperativeMatrixSize, check_atomic_type,
+    check_builtin_function, check_cooperative_matrix_type, check_ray_struct_type,
 };
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use extensions::{
