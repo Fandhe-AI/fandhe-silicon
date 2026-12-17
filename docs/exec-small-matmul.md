@@ -82,4 +82,5 @@ host の列は受けない。
 | `host_length_mismatch_is_rejected` | `(2, 3, 4)` で a・b・c の 1 つを 1 短く／1 長く | 拒否される |
 
 巨大な次元は数値として渡すだけで、列は小さい固定長にする。
+このため `element_count_overflow_is_rejected`・`byte_length_overflow_is_rejected` は、あふれの検査を外しても host の長さの不一致で同じ拒否になる。あふれの検査そのものは `crates/exec/src/length.rs` の `matmul_checks_reject_each_case` が同じ形で照らす。
 確かめるコマンドは `cargo test -p fandhe-silicon-exec --locked --test small_matmul_lengths`。
