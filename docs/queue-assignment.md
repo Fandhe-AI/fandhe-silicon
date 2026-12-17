@@ -49,3 +49,58 @@ cargo test -p fandhe-silicon-core --test queue_assignment
 cargo test -p fandhe-silicon-core --doc queue_assignment
 make public-name-check
 ```
+
+## 完了の条件の確かめ（2/2）
+
+TASK-1880 の 1/2（`d049bc0f`）が足した型・関数・試験を、base `53c06a8cc691fb552c5969718e39efec12e2a116` で 1 つずつ引いた出力を置く。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '^ *(pub )?(fn|struct|enum) <名前>\b' <base> -- <ファイル>` で引いた。`Default` の実装は `git grep -n '^impl Default for QueueAssignment' <base> -- <ファイル>`、module の宣言は `git grep -n 'pub mod queue_assignment' <base> -- crates/core/src/lib.rs` で引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の関数は載せていない。
+
+```text
+crates/core/src/lib.rs:149:pub mod queue_assignment;
+crates/core/src/queue_assignment.rs:20:pub enum QueueAssignmentPolicy {
+crates/core/src/queue_assignment.rs:38:pub struct QueueAssignmentInputs {
+crates/core/src/queue_assignment.rs:56:    pub fn key(self, inputs: QueueAssignmentInputs) -> u64 {
+crates/core/src/queue_assignment.rs:74:pub struct QueueAssignment {
+crates/core/src/queue_assignment.rs:81:impl Default for QueueAssignment {
+crates/core/src/queue_assignment.rs:102:    pub fn lane_count(self, available: Option<NonZeroU64>) -> NonZeroU64 {
+crates/core/src/queue_assignment.rs:117:pub fn lane_index(key: u64, count: NonZeroU64) -> u64 {
+```
+
+```text
+crates/core/tests/queue_assignment.rs:25:fn default_is_per_task_128() {
+crates/core/tests/queue_assignment.rs:37:fn zero_is_not_representable() {
+crates/core/tests/queue_assignment.rs:48:fn policy_variants_are_distinct() {
+crates/core/tests/queue_assignment.rs:69:fn key_selects_per_policy() {
+crates/core/tests/queue_assignment.rs:90:fn lane_count_is_the_smaller() {
+crates/core/tests/queue_assignment.rs:114:fn lane_index_exhaustive_small() {
+crates/core/tests/queue_assignment.rs:131:fn lane_index_edges() {
+crates/core/tests/queue_assignment.rs:148:fn creation_order_wraps_past_the_limit() {
+crates/core/tests/queue_assignment.rs:167:fn per_thread_ignores_creation_order() {
+crates/core/tests/queue_assignment.rs:182:fn single_is_always_zero() {
+crates/core/tests/queue_assignment.rs:199:fn per_group_counting_is_independent() {
+crates/core/tests/queue_assignment.rs:219:fn same_input_gives_same_index() {
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/queue_assignment.rs` | 0 |
+| `crates/core/tests/queue_assignment.rs` | 0 |
+
+### 依存と unsafe の差
+
+1/2 の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 1/2 | `d049bc0f` | 0 | 0 | 0 | 0 |
+
+### CI の run
+
+1/2 のマージ（`d049bc0f247fda993404fdd338cc45eb9fe5cc04`）を祖先に持つ main の push の run は `50023191809`（head は `53c06a8cc691fb552c5969718e39efec12e2a116`）。
