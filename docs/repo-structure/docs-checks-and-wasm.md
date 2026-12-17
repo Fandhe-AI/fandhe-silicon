@@ -46,7 +46,7 @@
 ├── docs/exec-device-cpu-route.md  # 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260）
 ├── docs/exec-no-route-ops.md  # 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927）
 ├── docs/exec-three-entries.md  # 下-2 の共有・レイトレーシング・統合メモリの 3 つの入口・報告の欄・定数 `SEMANTICS_NOT_PRESERVABLE`・期待を変えた試験・完了の条件の確かめ（TASK-926）
-├── docs/upper-exec-ops.md  # 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方（TASK-2398）
+├── docs/upper-exec-ops.md  # 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方・完了の条件の確かめ（TASK-2398）
 ├── docs/buffer-range-check.md  # バッファの引数検査の純粋関数の所在・現状の振る舞い・対応するテスト・確かめ方・境界の入力の試験・拒否のときの内容の不変の試験・完了の条件の確かめ（4/4）・今の値の補い（base 3e32680）（TASK-309 の 1/4〜4/4）
 ├── docs/buffer-usage-check.md  # 用途の 12 値の対応表と用途と操作の対応の検査の所在・現状の振る舞い・対応するテスト・確かめ方・読み戻しの元・upload の宛先・描画先からの写しの先の役割・今の値の補い（base 2847d3c）（TASK-1796）
 ├── docs/buffer-size-usage-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・今の値の補い（base 3e32680）（TASK-310）
