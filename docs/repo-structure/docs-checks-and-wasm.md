@@ -41,7 +41,7 @@
 ├── docs/native-probe.md      # f32 の小さな確かめを device で流す口（core の run_f32_probe）の所在・動き・試験・確かめ方・`Exec::probe` の配線（2/4）・Metal の device の要る試験（3/4）・完了の条件の確かめ（4/4）（TASK-1347）
 ├── docs/exec-cpu-route.md  # 下-2 の CPU の経路の所在と、本リポの現状の事実・host の列の長さと要素数の照合（1/4）・CPU の経路の f16 の積和（2/4）・入力の組と CPU の参照との比べの試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base dbbb5c0）（TASK-930）・subgroup の総和の host の列の長さと出力の数の照合（1/6）・CPU の経路の subgroup の総和（2/6）・CPU の経路の f32 の総和の非正規化数の判定（3/6）・入力の組と CPU の参照との比べの試験（4/6）・出力の sha256 の行（5/6）・完了の条件の確かめ（6/6）・段の表・今の値の補い（base 515bb19）（TASK-931）・atomic の加算の host の列の長さと出力の数の照合（1/4）・CPU の経路の atomic の加算と非正規化数の判定（2/4）・入力の組と CPU の参照との比べと出力の sha256 の行（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 8e4b99b）（TASK-932）・device の形の 4 つの入口の補い（TASK-260）
 ├── docs/exec-device-cpu-route.md  # 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260）
-├── docs/exec-no-route-ops.md  # 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・段の表（TASK-927）
+├── docs/exec-no-route-ops.md  # 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在（TASK-927）
 ├── docs/buffer-range-check.md  # バッファの引数検査の純粋関数の所在・現状の振る舞い・対応するテスト・確かめ方・境界の入力の試験・拒否のときの内容の不変の試験・完了の条件の確かめ（4/4）・今の値の補い（base 3e32680）（TASK-309 の 1/4〜4/4）
 ├── docs/buffer-usage-check.md  # 用途の 12 値の対応表と用途と操作の対応の検査の所在・現状の振る舞い・対応するテスト・確かめ方・読み戻しの元・upload の宛先・描画先からの写しの先の役割・今の値の補い（base 2847d3c）（TASK-1796）
 ├── docs/buffer-size-usage-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・今の値の補い（base 3e32680）（TASK-310）
