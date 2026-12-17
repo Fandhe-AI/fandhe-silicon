@@ -24,6 +24,11 @@ use fandhe_silicon_core::execution::{
     GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
     ThreadgroupMemory,
 };
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::graphics::{
+    CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport,
+};
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
@@ -36,6 +41,8 @@ use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
 };
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::render_target::RenderTargetHandle;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
@@ -74,6 +81,8 @@ pub struct Counted {
     pub ports: Ports,
     /// 同じ型の引数が並ぶ操作が受けた値。
     pub args: Rc<RefCell<Vec<u64>>>,
+    /// 記録先を作る操作が返す拒否。`None` なら通常の記録先を返す。
+    pub reject: Option<ContractError>,
 }
 
 impl Counted {
@@ -92,6 +101,7 @@ impl Counted {
             gets: Rc::clone(&gets),
             ports,
             args: Rc::default(),
+            reject: None,
         };
         (device, ops, gets)
     }
@@ -615,6 +625,391 @@ impl NativeKernelOps for Counted {
     }
 }
 
+/// 入力の長さ（`vs` と `fs` を見分ける）。
+#[cfg(feature = "graphics")]
+fn input_len(input: &PipelineInput<'_>) -> u64 {
+    match input {
+        PipelineInput::Wgsl { source, .. } => source.len() as u64,
+        _ => 0,
+    }
+}
+
+#[cfg(feature = "graphics")]
+impl Counted {
+    /// 記録先を受ける操作の戻り。記録先が拒否つきならその値を、無ければ仕込んだ失敗か `Ok` を返す。
+    fn on_encoder(&self, encoder: &RenderEncoder) -> Result<(), ContractError> {
+        match encoder.__backend_rejected() {
+            Some(e) => Err(e.clone()),
+            None => self.result(()),
+        }
+    }
+
+    fn push_args(&self, values: impl IntoIterator<Item = u64>) {
+        self.args.borrow_mut().extend(values);
+    }
+
+    fn new_encoder(&self, id: u64) -> RenderEncoder {
+        match &self.reject {
+            Some(e) => RenderEncoder::__backend_new_rejected(1, id, 11, e.clone()),
+            None => RenderEncoder::__backend_new(1, id, 11),
+        }
+    }
+}
+
+#[cfg(feature = "graphics")]
+impl GraphicsOps for Counted {
+    fn create_render_pipeline(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        _: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_render_pipeline");
+        self.push_args([input_len(&vs), input_len(&fs)]);
+        self.result(PipelineHandle::__backend_new(71, 11))
+    }
+
+    fn create_render_pipeline_with_depth(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: DepthFormat,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_render_pipeline_with_depth");
+        self.push_args([input_len(&vs), input_len(&fs)]);
+        self.result(PipelineHandle::__backend_new(72, 11))
+    }
+
+    fn create_render_pipeline_with_requirements(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_render_pipeline_with_requirements");
+        self.push_args([input_len(&vs), input_len(&fs)]);
+        self.result(PipelineHandle::__backend_new(73, 11))
+    }
+
+    fn create_render_pipeline_with_depth_and_requirements(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: DepthFormat,
+        _: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_render_pipeline_with_depth_and_requirements");
+        self.push_args([input_len(&vs), input_len(&fs)]);
+        self.result(PipelineHandle::__backend_new(74, 11))
+    }
+
+    fn create_offscreen_target(
+        &self,
+        width: u32,
+        height: u32,
+        _: PixelFormat,
+    ) -> Result<RenderTargetHandle, ContractError> {
+        self.op("create_offscreen_target");
+        self.push_args([u64::from(width), u64::from(height)]);
+        self.result(RenderTargetHandle::__backend_new(1, 81, 11))
+    }
+
+    fn create_offscreen_target_with_depth(
+        &self,
+        width: u32,
+        height: u32,
+        _: PixelFormat,
+        _: DepthConfig,
+    ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
+        self.op("create_offscreen_target_with_depth");
+        self.push_args([u64::from(width), u64::from(height)]);
+        self.result((
+            RenderTargetHandle::__backend_new(1, 82, 11),
+            RenderTargetHandle::__backend_new(1, 83, 11),
+        ))
+    }
+
+    fn destroy_offscreen_target(&self, _: RenderTargetHandle) {
+        self.op("destroy_offscreen_target");
+    }
+
+    fn create_render_encoder(&self, _: &RenderTargetHandle) -> RenderEncoder {
+        self.op("create_render_encoder");
+        self.new_encoder(91)
+    }
+
+    fn create_render_encoder_with_depth(
+        &self,
+        target: &RenderTargetHandle,
+        depth_target: &RenderTargetHandle,
+        clear_color: [f32; 4],
+    ) -> RenderEncoder {
+        self.op("create_render_encoder_with_depth");
+        self.push_args([
+            target.__backend_id(),
+            depth_target.__backend_id(),
+            u64::from(clear_color[0].to_bits()),
+        ]);
+        self.new_encoder(92)
+    }
+
+    fn draw(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &PipelineHandle,
+        vertex_buffer: &BufferHandle,
+        vertex_count: u32,
+    ) -> Result<(), ContractError> {
+        self.op("draw");
+        self.push_args([vertex_buffer.__backend_id(), u64::from(vertex_count)]);
+        self.on_encoder(encoder)
+    }
+
+    fn draw_ex(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &PipelineHandle,
+        vertex_buffer: &BufferHandle,
+        vertex_count: u32,
+        vertex_constants: &[ConstantBinding<'_>],
+    ) -> Result<(), ContractError> {
+        self.op("draw_ex");
+        self.push_args([
+            vertex_buffer.__backend_id(),
+            u64::from(vertex_count),
+            vertex_constants.len() as u64,
+        ]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_pipeline(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &PipelineHandle,
+    ) -> Result<(), ContractError> {
+        self.op("set_pipeline");
+        self.on_encoder(encoder)
+    }
+
+    fn set_vertex_buffer(
+        &self,
+        encoder: &mut RenderEncoder,
+        slot: u32,
+        _: &BufferHandle,
+        offset: u64,
+        size: Option<u64>,
+    ) -> Result<(), ContractError> {
+        self.op("set_vertex_buffer");
+        self.push_args([u64::from(slot), offset, size.unwrap_or(0)]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_index_buffer(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &BufferHandle,
+        format: IndexFormat,
+        offset: u64,
+        size: Option<u64>,
+    ) -> Result<(), ContractError> {
+        self.op("set_index_buffer");
+        self.push_args([
+            u64::from(format == IndexFormat::Uint16),
+            offset,
+            size.unwrap_or(0),
+        ]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_immediates(
+        &self,
+        encoder: &mut RenderEncoder,
+        offset: u32,
+        data: &[u8],
+    ) -> Result<(), ContractError> {
+        self.op("set_immediates");
+        self.push_args([u64::from(offset), data.len() as u64]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_viewport(
+        &self,
+        encoder: &mut RenderEncoder,
+        viewport: Viewport,
+    ) -> Result<(), ContractError> {
+        self.op("set_viewport");
+        self.push_args([
+            u64::from(viewport.x.to_bits()),
+            u64::from(viewport.y.to_bits()),
+            u64::from(viewport.width.to_bits()),
+            u64::from(viewport.height.to_bits()),
+            u64::from(viewport.min_depth.to_bits()),
+            u64::from(viewport.max_depth.to_bits()),
+        ]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_scissor_rect(
+        &self,
+        encoder: &mut RenderEncoder,
+        rect: ScissorRect,
+    ) -> Result<(), ContractError> {
+        self.op("set_scissor_rect");
+        self.push_args([
+            u64::from(rect.x),
+            u64::from(rect.y),
+            u64::from(rect.width),
+            u64::from(rect.height),
+        ]);
+        self.on_encoder(encoder)
+    }
+
+    fn set_blend_constant(
+        &self,
+        encoder: &mut RenderEncoder,
+        color: [f32; 4],
+    ) -> Result<(), ContractError> {
+        self.op("set_blend_constant");
+        self.push_args(color.map(|c| u64::from(c.to_bits())));
+        self.on_encoder(encoder)
+    }
+
+    fn set_stencil_reference(
+        &self,
+        encoder: &mut RenderEncoder,
+        reference: u32,
+    ) -> Result<(), ContractError> {
+        self.op("set_stencil_reference");
+        self.push_args([u64::from(reference)]);
+        self.on_encoder(encoder)
+    }
+
+    fn draw_mesh_tasks(
+        &self,
+        encoder: &mut RenderEncoder,
+        group_count: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.op("draw_mesh_tasks");
+        self.push_args(group_count.map(u64::from));
+        self.on_encoder(encoder)
+    }
+
+    fn draw_mesh_tasks_indirect(
+        &self,
+        encoder: &mut RenderEncoder,
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+    ) -> Result<(), ContractError> {
+        self.op("draw_mesh_tasks_indirect");
+        self.push_args([indirect.__backend_id(), indirect_offset]);
+        self.on_encoder(encoder)
+    }
+
+    fn multi_draw_mesh_tasks_indirect(
+        &self,
+        encoder: &mut RenderEncoder,
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        count: u32,
+    ) -> Result<(), ContractError> {
+        self.op("multi_draw_mesh_tasks_indirect");
+        self.push_args([indirect.__backend_id(), indirect_offset, u64::from(count)]);
+        self.on_encoder(encoder)
+    }
+
+    fn multi_draw_mesh_tasks_indirect_count(
+        &self,
+        encoder: &mut RenderEncoder,
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        count_buffer: &BufferHandle,
+        count_offset: u64,
+        max_count: u32,
+    ) -> Result<(), ContractError> {
+        self.op("multi_draw_mesh_tasks_indirect_count");
+        self.push_args([
+            indirect.__backend_id(),
+            indirect_offset,
+            count_buffer.__backend_id(),
+            count_offset,
+            u64::from(max_count),
+        ]);
+        self.on_encoder(encoder)
+    }
+
+    fn insert_debug_marker(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.op("insert_debug_marker");
+        self.push_args([label.len() as u64]);
+        self.on_encoder(encoder)
+    }
+
+    fn push_debug_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.op("push_debug_group");
+        self.push_args([label.len() as u64]);
+        self.on_encoder(encoder)
+    }
+
+    fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+        self.op("pop_debug_group");
+        self.on_encoder(encoder)
+    }
+
+    fn write_timestamp(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.op("GraphicsOps::write_timestamp");
+        self.push_args([u64::from(index)]);
+        self.on_encoder(encoder)
+    }
+
+    fn begin_pipeline_statistics_query(
+        &self,
+        encoder: &mut RenderEncoder,
+        _: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.op("begin_pipeline_statistics_query");
+        self.push_args([u64::from(index)]);
+        self.on_encoder(encoder)
+    }
+
+    fn submit_render(
+        &self,
+        encoder: RenderEncoder,
+        _: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.op("submit_render");
+        self.on_encoder(&encoder)?;
+        self.result(SubmitToken::__backend_new(1, 105, 1))
+    }
+
+    fn copy_target_to_buffer(
+        &self,
+        _: &mut CommandEncoder,
+        target: &RenderTargetHandle,
+        _: &BufferHandle,
+        dst_offset: u64,
+    ) -> Result<(), ContractError> {
+        self.op("copy_target_to_buffer");
+        self.push_args([target.__backend_id(), dst_offset]);
+        self.result(())
+    }
+}
+
 impl Device for Counted {
     fn backend(&self) -> BackendKind {
         self.get("backend");
@@ -659,8 +1054,7 @@ impl Device for Counted {
 
     #[cfg(feature = "graphics")]
     fn graphics(&self) -> Option<&dyn fandhe_silicon_core::graphics::GraphicsOps> {
-        self.get("graphics");
-        None
+        self.port("graphics").then_some(self)
     }
 
     #[cfg(feature = "ext-interop")]
@@ -761,7 +1155,11 @@ fn query_set() -> QuerySetHandle {
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
-        not(any(feature = "native-blocking-wait", feature = "ext-interop")),
+        not(any(
+            feature = "native-blocking-wait",
+            feature = "ext-interop",
+            feature = "graphics"
+        )),
         allow(unused_mut)
     )]
     let mut rows: Vec<Failable> = vec![
@@ -899,7 +1297,218 @@ pub fn port_failable() -> Vec<Failable> {
             .unwrap()
             .run(&native_request(), &[], &buffer(), &buffer())
     }));
+    #[cfg(feature = "graphics")]
+    rows.extend(graphics_failable());
     rows
+}
+
+#[cfg(feature = "graphics")]
+fn render_encoder() -> RenderEncoder {
+    RenderEncoder::__backend_new(1, 1, 1)
+}
+
+#[cfg(feature = "graphics")]
+fn render_target() -> RenderTargetHandle {
+    RenderTargetHandle::__backend_new(1, 1, 1)
+}
+
+#[cfg(feature = "graphics")]
+fn depth_config() -> DepthConfig {
+    DepthConfig {
+        format: DepthFormat::Depth32Float,
+        clear_value: 1.0,
+        compare: CompareFunction::Less,
+        write_enabled: true,
+    }
+}
+
+/// 描画の `Result` を返す操作の表。
+#[cfg(feature = "graphics")]
+fn graphics_failable() -> Vec<Failable> {
+    vec![
+        ("create_render_pipeline", |d| {
+            d.graphics()
+                .unwrap()
+                .create_render_pipeline(input(), input(), &layout())
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_depth", |d| {
+            d.graphics()
+                .unwrap()
+                .create_render_pipeline_with_depth(
+                    input(),
+                    input(),
+                    &layout(),
+                    DepthFormat::Depth32Float,
+                )
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_requirements", |d| {
+            d.graphics()
+                .unwrap()
+                .create_render_pipeline_with_requirements(input(), input(), &layout(), &[])
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_depth_and_requirements", |d| {
+            d.graphics()
+                .unwrap()
+                .create_render_pipeline_with_depth_and_requirements(
+                    input(),
+                    input(),
+                    &layout(),
+                    DepthFormat::Depth32Float,
+                    &[],
+                )
+                .map(drop)
+        }),
+        ("create_offscreen_target", |d| {
+            d.graphics()
+                .unwrap()
+                .create_offscreen_target(4, 2, PixelFormat::Rgba8Unorm)
+                .map(drop)
+        }),
+        ("create_offscreen_target_with_depth", |d| {
+            d.graphics()
+                .unwrap()
+                .create_offscreen_target_with_depth(4, 2, PixelFormat::Rgba8Unorm, depth_config())
+                .map(drop)
+        }),
+        ("draw", |d| {
+            d.graphics()
+                .unwrap()
+                .draw(&mut render_encoder(), &pipeline(), &buffer(), 3)
+        }),
+        ("draw_ex", |d| {
+            d.graphics()
+                .unwrap()
+                .draw_ex(&mut render_encoder(), &pipeline(), &buffer(), 3, &[])
+        }),
+        ("set_pipeline", |d| {
+            d.graphics()
+                .unwrap()
+                .set_pipeline(&mut render_encoder(), &pipeline())
+        }),
+        ("set_vertex_buffer", |d| {
+            d.graphics()
+                .unwrap()
+                .set_vertex_buffer(&mut render_encoder(), 0, &buffer(), 0, None)
+        }),
+        ("set_index_buffer", |d| {
+            d.graphics().unwrap().set_index_buffer(
+                &mut render_encoder(),
+                &buffer(),
+                IndexFormat::Uint16,
+                0,
+                None,
+            )
+        }),
+        ("set_immediates", |d| {
+            d.graphics()
+                .unwrap()
+                .set_immediates(&mut render_encoder(), 0, &[0; 4])
+        }),
+        ("set_viewport", |d| {
+            d.graphics().unwrap().set_viewport(
+                &mut render_encoder(),
+                Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 4.0,
+                    height: 2.0,
+                    min_depth: 0.0,
+                    max_depth: 1.0,
+                },
+            )
+        }),
+        ("set_scissor_rect", |d| {
+            d.graphics().unwrap().set_scissor_rect(
+                &mut render_encoder(),
+                ScissorRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 2,
+                },
+            )
+        }),
+        ("set_blend_constant", |d| {
+            d.graphics()
+                .unwrap()
+                .set_blend_constant(&mut render_encoder(), [0.0; 4])
+        }),
+        ("set_stencil_reference", |d| {
+            d.graphics()
+                .unwrap()
+                .set_stencil_reference(&mut render_encoder(), 1)
+        }),
+        ("draw_mesh_tasks", |d| {
+            d.graphics()
+                .unwrap()
+                .draw_mesh_tasks(&mut render_encoder(), [1, 1, 1])
+        }),
+        ("draw_mesh_tasks_indirect", |d| {
+            d.graphics()
+                .unwrap()
+                .draw_mesh_tasks_indirect(&mut render_encoder(), &buffer(), 0)
+        }),
+        ("multi_draw_mesh_tasks_indirect", |d| {
+            d.graphics().unwrap().multi_draw_mesh_tasks_indirect(
+                &mut render_encoder(),
+                &buffer(),
+                0,
+                2,
+            )
+        }),
+        ("multi_draw_mesh_tasks_indirect_count", |d| {
+            d.graphics().unwrap().multi_draw_mesh_tasks_indirect_count(
+                &mut render_encoder(),
+                &buffer(),
+                0,
+                &buffer(),
+                0,
+                2,
+            )
+        }),
+        ("insert_debug_marker", |d| {
+            d.graphics()
+                .unwrap()
+                .insert_debug_marker(&mut render_encoder(), "m")
+        }),
+        ("push_debug_group", |d| {
+            d.graphics()
+                .unwrap()
+                .push_debug_group(&mut render_encoder(), "g")
+        }),
+        ("pop_debug_group", |d| {
+            d.graphics().unwrap().pop_debug_group(&mut render_encoder())
+        }),
+        ("GraphicsOps::write_timestamp", |d| {
+            d.graphics()
+                .unwrap()
+                .write_timestamp(&mut render_encoder(), &query_set(), 2)
+        }),
+        ("begin_pipeline_statistics_query", |d| {
+            d.graphics().unwrap().begin_pipeline_statistics_query(
+                &mut render_encoder(),
+                &query_set(),
+                1,
+            )
+        }),
+        ("submit_render", |d| {
+            d.graphics()
+                .unwrap()
+                .submit_render(render_encoder(), &[])
+                .map(drop)
+        }),
+        ("copy_target_to_buffer", |d| {
+            d.graphics().unwrap().copy_target_to_buffer(
+                &mut encoder(),
+                &render_target(),
+                &buffer(),
+                8,
+            )
+        }),
+    ]
 }
 
 #[cfg(feature = "ext-interop")]
@@ -925,7 +1534,8 @@ pub fn native_request() -> NativeKernelRequest {
 
 /// 任意の口が要る `Result` を返さない操作の表。
 pub fn port_others() -> Vec<Other> {
-    vec![
+    #[cfg_attr(not(feature = "graphics"), allow(unused_mut))]
+    let mut rows: Vec<Other> = vec![
         ("compute_extension_values", |d| {
             let _ = d.compute().unwrap().compute_extension_values();
         }),
@@ -944,7 +1554,29 @@ pub fn port_others() -> Vec<Other> {
         ("QuerySetOps::destroy", |d| {
             d.query_sets().unwrap().destroy(query_set())
         }),
-    ]
+    ];
+    #[cfg(feature = "graphics")]
+    rows.extend::<[Other; 3]>([
+        ("destroy_offscreen_target", |d| {
+            d.graphics()
+                .unwrap()
+                .destroy_offscreen_target(render_target())
+        }),
+        ("create_render_encoder", |d| {
+            let _ = d
+                .graphics()
+                .unwrap()
+                .create_render_encoder(&render_target());
+        }),
+        ("create_render_encoder_with_depth", |d| {
+            let _ = d.graphics().unwrap().create_render_encoder_with_depth(
+                &render_target(),
+                &render_target(),
+                [0.0; 4],
+            );
+        }),
+    ]);
+    rows
 }
 
 /// `Result` を返す操作の表。値は捨てて `Ok(())` に揃える。

@@ -22,12 +22,14 @@ use scoped_device::{Counted, Ports, failable, others, port_failable, port_others
 fn all_ops() -> usize {
     42 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
+        + 30 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     22 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
+        + 27 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -75,17 +77,35 @@ fn declared_methods(src: &str, trait_name: &str) -> Vec<String> {
 fn every_declared_method_is_forwarded() {
     let wrapper = include_str!("../src/scoped_device.rs");
     let ops_src = include_str!("../src/scoped_device/ops.rs");
-    let ported: Vec<(&str, &str)> = vec![
-        ("ComputeOps", include_str!("../src/execution/compute.rs")),
-        ("TextureOps", include_str!("../src/texture/ops.rs")),
-        ("QuerySetOps", include_str!("../src/query_set.rs")),
+    let ported: Vec<(&str, &str, &str)> = vec![
+        (
+            "ComputeOps",
+            include_str!("../src/execution/compute.rs"),
+            ops_src,
+        ),
+        ("TextureOps", include_str!("../src/texture/ops.rs"), ops_src),
+        ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
         #[cfg(feature = "ext-interop")]
-        ("ExternalInterop", include_str!("../src/interop.rs")),
+        (
+            "ExternalInterop",
+            include_str!("../src/interop.rs"),
+            ops_src,
+        ),
         #[cfg(feature = "native-blocking-wait")]
-        ("NativeKernelOps", include_str!("../src/native_kernel.rs")),
+        (
+            "NativeKernelOps",
+            include_str!("../src/native_kernel.rs"),
+            ops_src,
+        ),
+        #[cfg(feature = "graphics")]
+        (
+            "GraphicsOps",
+            include_str!("../src/graphics.rs"),
+            include_str!("../src/scoped_device/graphics.rs"),
+        ),
     ];
-    for (name, src) in ported {
-        let squeezed = squeeze(impl_body(ops_src, name, "ScopedDevice"));
+    for (name, src, impl_src) in ported {
+        let squeezed = squeeze(impl_body(impl_src, name, "ScopedDevice"));
         let methods = declared_methods(src, name);
         assert!(!methods.is_empty(), "no methods found in {name}");
         for method in &methods {
@@ -99,6 +119,13 @@ fn every_declared_method_is_forwarded() {
             let reaches = squeezed.contains(&format!("ops.{method}("))
                 || (method != "run" && squeezed.contains(&format!(".{method}(")));
             assert!(reaches, "{name}::{method} does not reach the inner method");
+        }
+        if name == "GraphicsOps" {
+            // `write_timestamp` は `QuerySetOps` にもあるので、描画の口から引くこと。
+            assert!(
+                !squeezed.contains("query_sets()"),
+                "GraphicsOps reads the query set port"
+            );
         }
     }
     let traits = [
@@ -178,6 +205,8 @@ fn values_are_returned_unchanged() {
     assert!(gets.borrow().contains(&"backend"));
 
     port_values(&*device, &buffer, &args);
+    #[cfg(feature = "graphics")]
+    graphics_values(&*device, &buffer, &args);
 
     let got = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&got);
@@ -312,6 +341,8 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.external_interop().is_some());
     #[cfg(feature = "native-blocking-wait")]
     assert!(device.native_kernels().is_some());
+    #[cfg(feature = "graphics")]
+    assert!(device.graphics().is_some());
 
     let (inner, _, _) = Counted::with_ports(None, Ports::Nothing);
     let device = __backend_scoped(Box::new(inner));
@@ -322,6 +353,8 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.external_interop().is_none());
     #[cfg(feature = "native-blocking-wait")]
     assert!(device.native_kernels().is_none());
+    #[cfg(feature = "graphics")]
+    assert!(device.graphics().is_none());
 }
 
 // DEV-173
@@ -351,6 +384,8 @@ fn a_port_that_disappears_returns_unsupported() {
         assert_eq!(scope.pop(), Ok(None), "scope of {name}");
     }
     assert!(ops.borrow().is_empty());
+    #[cfg(feature = "graphics")]
+    rejected_encoders_when_port_disappears(&*device, &gets);
 
     // 値を返す 2 つの操作は、中が `None` のときの値を返す。
     let input = || PipelineInput::Wgsl {
@@ -367,6 +402,43 @@ fn a_port_that_disappears_returns_unsupported() {
         device.compute().unwrap().pipeline_cache_key(&input(), true),
         None
     );
+}
+
+/// 記録先を作る 2 操作は、口が無くなると拒否つきの記録先を返す。
+#[cfg(feature = "graphics")]
+fn rejected_encoders_when_port_disappears(
+    device: &dyn Device,
+    gets: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+) {
+    use fandhe_silicon_core::render_target::RenderTargetHandle;
+    let target = RenderTargetHandle::__backend_new(1, 1, 1);
+    for (op, make) in [
+        (
+            "create_render_encoder",
+            (|d: &dyn Device, t: &RenderTargetHandle| {
+                d.graphics().unwrap().create_render_encoder(t)
+            }) as fn(&dyn Device, &RenderTargetHandle) -> _,
+        ),
+        ("create_render_encoder_with_depth", |d, t| {
+            d.graphics()
+                .unwrap()
+                .create_render_encoder_with_depth(t, t, [0.0; 4])
+        }),
+    ] {
+        gets.borrow_mut().clear();
+        let encoder = make(device, &target);
+        assert_eq!(encoder.__backend_generation(), 7, "generation of {op}");
+        assert_eq!(encoder.__backend_id(), 0, "id of {op}");
+        assert_eq!(encoder.__backend_device_id(), 0, "device id of {op}");
+        assert_eq!(
+            encoder.__backend_rejected(),
+            Some(&ContractError::Unsupported {
+                op,
+                backend: BackendKind::Vulkan,
+            }),
+            "rejection of {op}"
+        );
+    }
 }
 
 /// ports を持たない操作（メモリ・投入）の件数。
@@ -557,4 +629,207 @@ fn port_interop_values(device: &dyn Device) {
             .__backend_id(),
         5
     );
+}
+
+/// 描画の操作の戻り値と、同じ型の引数の並びが変わらないこと。
+#[cfg(feature = "graphics")]
+fn graphics_values(
+    device: &dyn Device,
+    buffer: &fandhe_silicon_core::memory::BufferHandle,
+    args: &std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+) {
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle};
+    use fandhe_silicon_core::graphics::{
+        CompareFunction, DepthConfig, DepthFormat, IndexFormat, PixelFormat, ScissorRect, Viewport,
+    };
+    use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
+    use fandhe_silicon_core::render_target::RenderTargetHandle;
+
+    let vs = || PipelineInput::Wgsl {
+        source: "vs",
+        entry_point: "main",
+    };
+    let fs = || PipelineInput::Wgsl {
+        source: "fsx",
+        entry_point: "main",
+    };
+    let layout = BindingLayout::new(vec![0]);
+    let pipeline = PipelineHandle::__backend_new(1, 1);
+    let gfx = device.graphics().unwrap();
+    let take = || std::mem::take(&mut *args.borrow_mut());
+
+    args.borrow_mut().clear();
+    let ids = [
+        gfx.create_render_pipeline(vs(), fs(), &layout).unwrap(),
+        gfx.create_render_pipeline_with_depth(vs(), fs(), &layout, DepthFormat::Depth32Float)
+            .unwrap(),
+        gfx.create_render_pipeline_with_requirements(vs(), fs(), &layout, &[])
+            .unwrap(),
+        gfx.create_render_pipeline_with_depth_and_requirements(
+            vs(),
+            fs(),
+            &layout,
+            DepthFormat::Depth32Float,
+            &[],
+        )
+        .unwrap(),
+    ]
+    .map(|p| p.__backend_id());
+    assert_eq!(ids, [71, 72, 73, 74]);
+    assert_eq!(take(), vec![2, 3, 2, 3, 2, 3, 2, 3]);
+
+    let target = gfx
+        .create_offscreen_target(5, 3, PixelFormat::Rgba8Unorm)
+        .unwrap();
+    assert_eq!(target.__backend_id(), 81);
+    assert_eq!(take(), vec![5, 3]);
+    let depth = DepthConfig {
+        format: DepthFormat::Depth32Float,
+        clear_value: 1.0,
+        compare: CompareFunction::Less,
+        write_enabled: true,
+    };
+    let (color, depth_target) = gfx
+        .create_offscreen_target_with_depth(6, 4, PixelFormat::Rgba8Unorm, depth)
+        .unwrap();
+    assert_eq!(
+        (color.__backend_id(), depth_target.__backend_id()),
+        (82, 83)
+    );
+    assert_eq!(take(), vec![6, 4]);
+
+    let mut encoder = gfx.create_render_encoder(&target);
+    assert_eq!(encoder.__backend_id(), 91);
+    assert_eq!(encoder.__backend_generation(), 1);
+    assert_eq!(encoder.__backend_device_id(), 11);
+    assert_eq!(encoder.__backend_rejected(), None);
+    let deep = gfx.create_render_encoder_with_depth(&color, &depth_target, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(deep.__backend_id(), 92);
+    assert_eq!(take(), vec![82, 83, u64::from(1.0f32.to_bits())]);
+
+    gfx.draw(&mut encoder, &pipeline, buffer, 9).unwrap();
+    assert_eq!(take(), vec![buffer.__backend_id(), 9]);
+    gfx.draw_ex(&mut encoder, &pipeline, buffer, 9, &[])
+        .unwrap();
+    assert_eq!(take(), vec![buffer.__backend_id(), 9, 0]);
+    gfx.set_pipeline(&mut encoder, &pipeline).unwrap();
+    gfx.set_vertex_buffer(&mut encoder, 2, buffer, 16, Some(8))
+        .unwrap();
+    assert_eq!(take(), vec![2, 16, 8]);
+    gfx.set_index_buffer(&mut encoder, buffer, IndexFormat::Uint16, 4, Some(12))
+        .unwrap();
+    assert_eq!(take(), vec![1, 4, 12]);
+    gfx.set_immediates(&mut encoder, 8, &[0; 4]).unwrap();
+    assert_eq!(take(), vec![8, 4]);
+    let bits = |v: f32| u64::from(v.to_bits());
+    gfx.set_viewport(
+        &mut encoder,
+        Viewport {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+            min_depth: 0.25,
+            max_depth: 0.75,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        take(),
+        vec![
+            bits(1.0),
+            bits(2.0),
+            bits(3.0),
+            bits(4.0),
+            bits(0.25),
+            bits(0.75)
+        ]
+    );
+    gfx.set_scissor_rect(
+        &mut encoder,
+        ScissorRect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        },
+    )
+    .unwrap();
+    assert_eq!(take(), vec![1, 2, 3, 4]);
+    gfx.set_blend_constant(&mut encoder, [0.5, 1.5, 2.5, 3.5])
+        .unwrap();
+    assert_eq!(take(), vec![bits(0.5), bits(1.5), bits(2.5), bits(3.5)]);
+    gfx.set_stencil_reference(&mut encoder, 6).unwrap();
+    assert_eq!(take(), vec![6]);
+    gfx.draw_mesh_tasks(&mut encoder, [2, 3, 4]).unwrap();
+    assert_eq!(take(), vec![2, 3, 4]);
+    gfx.draw_mesh_tasks_indirect(&mut encoder, buffer, 32)
+        .unwrap();
+    assert_eq!(take(), vec![buffer.__backend_id(), 32]);
+    gfx.multi_draw_mesh_tasks_indirect(&mut encoder, buffer, 32, 5)
+        .unwrap();
+    assert_eq!(take(), vec![buffer.__backend_id(), 32, 5]);
+    gfx.multi_draw_mesh_tasks_indirect_count(&mut encoder, buffer, 32, buffer, 48, 7)
+        .unwrap();
+    assert_eq!(
+        take(),
+        vec![buffer.__backend_id(), 32, buffer.__backend_id(), 48, 7]
+    );
+    gfx.insert_debug_marker(&mut encoder, "ab").unwrap();
+    gfx.push_debug_group(&mut encoder, "abc").unwrap();
+    gfx.pop_debug_group(&mut encoder).unwrap();
+    assert_eq!(take(), vec![2, 3]);
+    let set = QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4);
+    gfx.write_timestamp(&mut encoder, &set, 3).unwrap();
+    gfx.begin_pipeline_statistics_query(&mut encoder, &set, 2)
+        .unwrap();
+    assert_eq!(take(), vec![3, 2]);
+    let mut copy = fandhe_silicon_core::execution::CommandEncoder::__backend_new(1, None);
+    gfx.copy_target_to_buffer(&mut copy, &target, buffer, 24)
+        .unwrap();
+    assert_eq!(take(), vec![81, 24]);
+    assert_eq!(gfx.submit_render(encoder, &[]).unwrap().sequence, 105);
+    gfx.destroy_offscreen_target(RenderTargetHandle::__backend_new(1, 1, 1));
+}
+
+// DEV-174
+#[cfg(feature = "graphics")]
+#[test]
+fn a_rejected_encoder_is_copied_when_an_operation_returns() {
+    use fandhe_silicon_core::execution::PipelineHandle;
+    use fandhe_silicon_core::render_target::RenderTargetHandle;
+
+    let target = RenderTargetHandle::__backend_new(1, 1, 1);
+    let pipeline = PipelineHandle::__backend_new(1, 1);
+    let buffer =
+        fandhe_silicon_core::memory::BufferHandle::__backend_new(1, 1, 1, 8, BufferUsage::STORAGE);
+    for make in [
+        (|d: &dyn Device, t: &RenderTargetHandle| d.graphics().unwrap().create_render_encoder(t))
+            as fn(&dyn Device, &RenderTargetHandle) -> _,
+        |d, t| {
+            d.graphics()
+                .unwrap()
+                .create_render_encoder_with_depth(t, t, [0.0; 4])
+        },
+    ] {
+        let (mut inner, _, _) = Counted::new(None);
+        inner.reject = Some(alloc_failed());
+        let device = __backend_scoped(Box::new(inner));
+
+        let scope = device.errors().push_error_scope(ErrorFilter::OutOfMemory);
+        let mut encoder = make(&*device, &target);
+        assert_eq!(scope.pop(), Ok(None));
+
+        let scope = device.errors().push_error_scope(ErrorFilter::OutOfMemory);
+        let result = device
+            .graphics()
+            .unwrap()
+            .draw(&mut encoder, &pipeline, &buffer, 3);
+        assert_eq!(result, Err(alloc_failed()));
+        drop(scope);
+        assert_eq!(
+            device.errors().take_uncaptured_errors(),
+            (vec![alloc_failed()], 0)
+        );
+    }
 }

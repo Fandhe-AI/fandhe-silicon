@@ -30,7 +30,7 @@ make wasm-verify
 ## device を包む型
 
 - 所在: `crates/core/src/scoped_device.rs`。module は `#[doc(hidden)] pub`、型は非公開。届く口は `__backend_scoped(Box<dyn Device>) -> Box<dyn Device>`（包む）と `__backend_unscoped(&dyn Device) -> &dyn Device`（外側の 1 段を外す。包みでなければそのまま返す）だけ
-- 動き: `MemoryOps`・`CommandQueue`・`Capabilities` の method を、中の device の同じ method へ 1 回ずつ渡す。`graphics`・`fault_hooks`・`artifact_hooks` などの口は、中の口をそのまま返す（計算・テクスチャ・計測・外部連携・ネイティブの 5 つの口は下の節のとおり包みを返す）
+- 動き: `MemoryOps`・`CommandQueue`・`Capabilities` の method を、中の device の同じ method へ 1 回ずつ渡す。`fault_hooks`・`artifact_hooks` などの口は、中の口をそのまま返す（計算・テクスチャ・計測・外部連携・ネイティブ・描画の口は下の節のとおり包みを返す）
 - `Result` を返す操作が `Err` を返すと、呼び手へ値を変えずに返し、同じ値の複製を中の device の `errors()` の範囲へ入れる。種類は `ErrorFilter::of` で引く
 - 包んだ device の具体型は `as_custom` で取り出せない。`__backend_unscoped` を通すと取り出せる
 - 包んだ device の `destroy()` は中の device の `destroy()` を呼ぶ
@@ -45,7 +45,7 @@ cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 ## 計算・テクスチャ・計測・外部連携・ネイティブの操作の転送
 
 - 所在: `crates/core/src/scoped_device/ops.rs`。`ComputeOps`・`TextureOps`・`QuerySetOps` と、feature `ext-interop` の `ExternalInterop`、feature `native-blocking-wait` の `NativeKernelOps` を、包む型が実装する（TASK-140）
-- 口: 上の 5 つの口（`compute`・`textures`・`query_sets`・`external_interop`・`native_kernels`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`graphics` は中の口をそのまま返す
+- 口: 上の 5 つの口（`compute`・`textures`・`query_sets`・`external_interop`・`native_kernels`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す
 - 転送: 各操作は、中の device の口から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ method も包みが転送する
 - `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
 - 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`Result` を返さない操作は panic せず、`compute_extension_values` は `ComputeExtensionValues::new()`、`pipeline_cache_key` は `None` を返し、`destroy_texture`・`destroy_view`・`QuerySetOps::destroy` は何もしない
@@ -54,5 +54,22 @@ cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 
 ```sh
 cargo test -p fandhe-silicon-core --test scoped_device_forward
+cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
+```
+
+## 描画の操作の転送
+
+- 所在: `crates/core/src/scoped_device/graphics.rs`。feature `graphics` の `GraphicsOps` を、包む型が実装する（TASK-140）
+- 口: `graphics` は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す
+- 転送: 各操作は、中の device の `graphics()` から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ 2 つの method も包みが転送する。`write_timestamp` は `QuerySetOps` にも同じ名前があるが、描画の操作は描画の口から引く
+- `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
+- 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`destroy_offscreen_target` は何もしない。`create_render_encoder`・`create_render_encoder_with_depth` は、中の device の世代・識別子 0・`Unsupported` を持つ拒否つきの記録先を返し、範囲へは入れない
+- 拒否つきの記録先を作った時点では範囲に入らない。その記録先を受けた後の操作が `Err` を返した時に、その値が範囲へ入る
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test scoped_device_forward
+cargo test -p fandhe-silicon-core --test scoped_device_forward --features graphics
 cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 ```
