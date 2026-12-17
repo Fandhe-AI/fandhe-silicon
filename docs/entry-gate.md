@@ -170,3 +170,21 @@ cargo test -p fandhe-silicon-core --features test-support --test entry_gate_unsu
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_gate_query_failure
 ```
+
+## 形の不一致の試験（7/8）
+
+`crates/core/tests/entry_gate_shape.rs`（feature `test-support` が要る）。
+
+- 模擬の操作は `admit_entry` を通った後だけ下位の呼び出しを数えて出力を書く。拒まれる試験では、出力が前のバイト列のままで下位の呼び出しが 0 回であることを見る
+- 形の違反は `InvalidArgument`（variant だけを見る）。どの試験にも、その原因だけを直すと通る対照を置く
+- 試験 6 件と、それぞれが返す値
+    - `inner_dimension_mismatch_is_rejected`: 内側の次元が違えば `InvalidArgument`、等しければ `Ok(())`
+    - `output_one_byte_short_is_rejected`: 必要なバイト数より 1 バイト短い出力は `InvalidArgument`、ちょうどなら `Ok(())`（offset・行の間隔・バッチありの組と複素数の要素の大きさの組を含む）
+    - `extents_mismatch_is_rejected`: 1 つの次元の違い・rank の違いは `InvalidArgument`、同じなら `Ok(())`
+    - `overflow_and_zero_element_size_are_rejected`: 積・和・offset の `u64` のあふれと要素の大きさ 0 は `InvalidArgument`。終端がちょうど `u64::MAX` の範囲と要素の大きさ 1 の範囲は `Ok(())`
+    - `zero_count_region_ends_at_its_offset`: 行数・列数・バッチの件数のどれかが 0 なら終端は offset。確保長が offset ちょうどなら `Ok(())`、1 小さければ `InvalidArgument`
+    - `errors_follow_the_fixed_order`: `DeviceLost`、`Unsupported`、`InvalidArgument`、`CapabilityInsufficient { actual: S0 }`、`Ok(())` の順に原因を 1 つずつ外し、読まれた鍵も照らす。別の device のハンドルは `DeviceMismatch`、ハンドルだけを直すと `CapabilityInsufficient`
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test entry_gate_shape
+```
