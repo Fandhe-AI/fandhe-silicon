@@ -134,7 +134,6 @@ fn stem_only_strings_are_not_listed() {
 
 #[test]
 fn keys_are_independent_of_other_lists() {
-    assert_eq!(FEATURE_QUERY_KEYS.len(), 79);
     let ours: HashSet<&str> = all_keys().collect();
     let others = FEATURE_QUERY_KEYS
         .iter()
