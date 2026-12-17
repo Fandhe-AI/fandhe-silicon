@@ -73,3 +73,20 @@ cargo test -p fandhe-silicon-core --test scoped_device_forward
 cargo test -p fandhe-silicon-core --test scoped_device_forward --features graphics
 cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
 ```
+
+## 操作をまたぐ試験
+
+- 所在: `crates/core/tests/scoped_device_scopes.rs`。全 method を自分で持つ試験用の device を包み、操作の全体をまたぐ動きを確かめる（TASK-140）。機材には触れない
+- 失敗の写し: `Result` を返す全操作が `Err` を返すと、呼び手へ返り、合う範囲へ 1 件だけ入る。`Ok` のときは何も入らない。種類の振り分けは `ErrorFilter::of` に従う
+- 範囲が無いとき: 範囲へも口の関数へも保持の列へも何も入らない
+- 範囲は呼んだスレッドのものだけに入る。別のスレッドで開いた範囲には入らない
+- 入らないもの: `download_async` の callback が受ける `Err`、`fault_hooks`・`artifact_hooks` の口が返す `Err`
+- 配送: 範囲を落とした時点では口の関数は呼ばれない。覆う操作の入口と `poll`・`poll_ex` の入口で、次の呼び出しで渡す列が中の method より先に関数へ渡る。それ以外の操作では渡らない
+- 関数の中から同じ device の操作を呼んでも止まらずに返る。関数が panic したとき、その操作は中の device へ届かず、panic は呼び手へ伝わる
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test scoped_device_scopes
+cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
+```
