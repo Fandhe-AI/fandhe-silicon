@@ -9,7 +9,8 @@ use common::Scripted;
 use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_exec::{
-    Exec, F16FmaOperands, OpId, OptIn, Outcome, Route, RouteReport, UnavailableReason,
+    Exec, F16FmaOperands, OpId, OptIn, Outcome, Route, RouteReport, SEMANTICS_NOT_PRESERVABLE,
+    UnavailableReason,
 };
 
 const fn opt(g: bool, c: bool) -> OptIn {
@@ -206,4 +207,16 @@ fn values_are_distinct() {
     for other in others {
         assert_ne!(UnavailableReason::OutsideVocabulary, other);
     }
+}
+
+#[test]
+fn semantics_not_preservable_lists_three_ops_in_order() {
+    assert_eq!(
+        SEMANTICS_NOT_PRESERVABLE,
+        &[
+            OpId::ExternalInteropSharedMemory,
+            OpId::HardwareRayTracing,
+            OpId::UnifiedMemorySharing,
+        ]
+    );
 }

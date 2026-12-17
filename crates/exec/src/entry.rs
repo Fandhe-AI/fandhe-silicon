@@ -85,8 +85,8 @@ fn feature_of(op: OpId) -> Result<FeatureId, UnavailableReason> {
 }
 
 /// 計算の経路を持たない操作の報告。能力・印・device の状態によらず同じ値になる。
-fn no_route_report(op: OpId) -> RouteReport {
-    let reason = feature_of(op).err();
+fn no_route_report(op: OpId, reason: UnavailableReason) -> RouteReport {
+    let reason = Some(reason);
     RouteReport {
         op,
         route: None,
@@ -231,8 +231,9 @@ impl<'d> Exec<'d> {
         opt_in: Option<OptIn>,
         name: &'static str,
     ) -> Result<RouteReport, ContractError> {
-        let Ok(feature) = feature_of(op) else {
-            return Ok(no_route_report(op));
+        let feature = match feature_of(op) {
+            Ok(feature) => feature,
+            Err(reason) => return Ok(no_route_report(op, reason)),
         };
         let judge = |route: Route| -> Result<DenormalJudgment, ContractError> {
             self.held
@@ -560,7 +561,10 @@ impl<'d> Exec<'d> {
     pub fn integer_dot_product(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
         Ok(Outcome::Unavailable {
-            report: no_route_report(OpId::IntegerDotProduct),
+            report: no_route_report(
+                OpId::IntegerDotProduct,
+                UnavailableReason::OutsideVocabulary,
+            ),
         })
     }
 
@@ -570,7 +574,7 @@ impl<'d> Exec<'d> {
     pub fn atomic_outside_add(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
         Ok(Outcome::Unavailable {
-            report: no_route_report(OpId::AtomicOutsideAdd),
+            report: no_route_report(OpId::AtomicOutsideAdd, UnavailableReason::OutsideVocabulary),
         })
     }
 
@@ -582,7 +586,10 @@ impl<'d> Exec<'d> {
     ) -> Result<Outcome, ContractError> {
         let _ = opt_in;
         Ok(Outcome::Unavailable {
-            report: no_route_report(OpId::ExternalInteropSharedMemory),
+            report: no_route_report(
+                OpId::ExternalInteropSharedMemory,
+                UnavailableReason::SemanticsNotPreservable,
+            ),
         })
     }
 
@@ -591,7 +598,10 @@ impl<'d> Exec<'d> {
     pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
         Ok(Outcome::Unavailable {
-            report: no_route_report(OpId::HardwareRayTracing),
+            report: no_route_report(
+                OpId::HardwareRayTracing,
+                UnavailableReason::SemanticsNotPreservable,
+            ),
         })
     }
 
@@ -600,7 +610,10 @@ impl<'d> Exec<'d> {
     pub fn unified_memory_sharing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
         Ok(Outcome::Unavailable {
-            report: no_route_report(OpId::UnifiedMemorySharing),
+            report: no_route_report(
+                OpId::UnifiedMemorySharing,
+                UnavailableReason::SemanticsNotPreservable,
+            ),
         })
     }
 }

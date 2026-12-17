@@ -16,8 +16,8 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_exec::{
     AtomicAddOperands, DenormalInjection, Exec, F16FmaOperands, F32DenormalBasis,
-    F32DenormalBehavior, OpId, OptIn, Outcome, Route, RouteReport, SubgroupSumF32Operands,
-    SubgroupSumU32Operands, UnavailableReason,
+    F32DenormalBehavior, OpId, OptIn, Outcome, Route, RouteReport, SEMANTICS_NOT_PRESERVABLE,
+    SubgroupSumF32Operands, SubgroupSumU32Operands, UnavailableReason,
 };
 
 const fn opt(g: bool, c: bool) -> OptIn {
@@ -599,4 +599,24 @@ fn ports_keep_query_ex_once() {
             }
         }
     }
+}
+
+#[test]
+fn ports_on_three_entry_ops_leave_reports_and_query_ex_untouched() {
+    let dev = Scripted::answering(q(CapabilityLevel::S2, None));
+    let plain = Exec::deny_by_default(&dev);
+    for op in SEMANTICS_NOT_PRESERVABLE.iter().copied() {
+        let before = route_of(&plain, op, None, "plain");
+        let configured = inject(
+            Exec::deny_by_default(&dev).force_unsupported(op),
+            op,
+            &ALL_ROUTES,
+            DenormalInjection::Preserve,
+        );
+        for over in OVERS {
+            let after = route_of(&configured, op, over, "configured");
+            assert_eq!(after, before, "{op:?} {over:?}");
+        }
+    }
+    assert_eq!(dev.query_ex_calls(), 0);
 }
