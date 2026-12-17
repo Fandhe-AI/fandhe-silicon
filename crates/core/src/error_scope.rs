@@ -153,7 +153,10 @@ impl State {
 
 #[derive(Default)]
 struct QueueState {
-    items: VecDeque<ContractError>,
+    /// 積んだ順の通し番号と値の組。
+    items: VecDeque<(u64, ContractError)>,
+    /// 次に積む値へ振る通し番号。
+    next_seq: u64,
     /// 上限を超えて値を持たずに数えた件数。
     overflow: u64,
 }
@@ -179,15 +182,22 @@ impl ReportQueue {
         }
         let mut st = self.lock();
         if st.items.len() < UNCAPTURED_RETENTION_LIMIT {
-            st.items.push_back(error);
+            let seq = st.next_seq;
+            st.next_seq = seq.saturating_add(1);
+            st.items.push_back((seq, error));
         } else {
             st.overflow = st.overflow.saturating_add(1);
         }
     }
 
-    /// 先頭の値を 1 件取り出す。ロックはこの関数の中だけで持つ。
-    fn pop_front(&self) -> Option<ContractError> {
-        self.lock().items.pop_front()
+    /// 通し番号が `limit` より小さい先頭の値を 1 件取り出す。ロックはこの関数の中だけで持つ。
+    /// 再入や並行の呼び出しが先に取り出した分は飛ばされ、`limit` 以降の値は取り出さない。
+    fn pop_front_before(&self, limit: u64) -> Option<ContractError> {
+        let mut st = self.lock();
+        match st.items.front() {
+            Some(&(seq, _)) if seq < limit => st.items.pop_front().map(|(_, e)| e),
+            _ => None,
+        }
     }
 }
 
@@ -264,22 +274,19 @@ impl ErrorRouter {
 
     /// `report_queue` の値を古い順に `deliver_report` で配る。
     ///
-    /// 配るのは呼んだ時点の件数までで、配る間に積まれた値は次の呼び出しへ回る。
+    /// 配るのは呼んだ時点までに積まれた値だけで、配る間に積まれた値は、関数の中からの再入や別スレッドの呼び出しがあっても、次の呼び出しへ回る。
     /// 超えて数えた件数は `take_uncaptured_errors` の件数へ足す。
     /// 利用者の関数はどのロックも持たずに呼ぶ。関数が panic しても、配っていない値は列に残る。
     pub fn deliver_reports(&self) {
-        let (count, overflow) = {
+        let (limit, overflow) = {
             let mut q = self.reports.lock();
-            (q.items.len(), std::mem::take(&mut q.overflow))
+            (q.next_seq, std::mem::take(&mut q.overflow))
         };
         if overflow != 0 {
             let mut st = self.lock();
             st.overflow = st.overflow.saturating_add(overflow);
         }
-        for _ in 0..count {
-            let Some(error) = self.reports.pop_front() else {
-                break;
-            };
+        while let Some(error) = self.reports.pop_front_before(limit) {
             self.deliver_report(self.validation.as_deref(), error);
         }
     }

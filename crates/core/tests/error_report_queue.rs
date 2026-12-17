@@ -79,7 +79,6 @@ fn reports_follow_the_delivery_order() {
 }
 
 // DEV-173
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn with_validation_routes_queued_reports() {
     let reporter = Arc::new(ValidationReporter::new());
@@ -101,7 +100,6 @@ fn with_validation_routes_queued_reports() {
 }
 
 // DEV-173
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn non_validation_reports_skip_the_validation_callback() {
     let reporter = Arc::new(ValidationReporter::new());
@@ -256,4 +254,34 @@ fn the_returned_error_is_copied_before_the_reports() {
     );
     assert_eq!(scope.suppressed_count(), 1);
     assert_eq!(scope.pop().expect("pop"), Some(backend("a")));
+}
+
+// DEV-174
+#[test]
+fn a_reentrant_delivery_does_not_pull_later_reports_into_the_outer_one() {
+    let router = Arc::new(ErrorRouter::new());
+    let seen = Seen::default();
+    let sink = Arc::clone(&seen);
+    let inner = Arc::clone(&router);
+    let first = Arc::new(AtomicUsize::new(0));
+    let flag = Arc::clone(&first);
+    router.set_uncaptured_error_callback(Box::new(move |e| {
+        sink.lock().expect("lock").push(e);
+        if flag.fetch_add(1, Ordering::SeqCst) == 0 {
+            // 再入で残りの古い値を配り、その後に新しい値を積む。
+            inner.deliver_reports();
+            inner.report_queue().push(backend("late"));
+        }
+    }));
+    let queue = router.report_queue();
+    queue.push(backend("a"));
+    queue.push(backend("b"));
+    router.deliver_reports();
+    let delivered = seen.lock().expect("lock").clone();
+    assert!(
+        !delivered.contains(&backend("late")),
+        "a report pushed during delivery waits for the next call: {delivered:?}"
+    );
+    router.deliver_reports();
+    assert!(seen.lock().expect("lock").contains(&backend("late")));
 }
