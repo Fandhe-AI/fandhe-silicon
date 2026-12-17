@@ -543,3 +543,7 @@ required-features = ["test-support"]
 [[test]]
 name = "entry_gate_query_failure"
 required-features = ["test-support", "fault-injection"]
+
+[[test]]
+name = "entry_gate_shape"
+required-features = ["test-support"]
