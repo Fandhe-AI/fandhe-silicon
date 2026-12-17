@@ -573,3 +573,83 @@ fn destroy_records_the_loss_after_delivering_cancelled() {
     );
     assert_eq!(queue.stub.lost_callback_count(), 1);
 }
+
+/// 受けたロストの理由の列。
+type LostLog = Arc<Mutex<Vec<DeviceLostReason>>>;
+
+/// 受けた理由を `log` に足す関数を作る。
+fn lost_recorder(log: &LostLog) -> LostCallback {
+    let log = Arc::clone(log);
+    Box::new(move |reason| log.lock().unwrap().push(reason))
+}
+
+/// ロストの通知先を登録した device と、破棄の後も呼べる queue と、受けた理由の列。
+fn open_with_lost_log() -> (Box<TestDevice>, Arc<TestQueue>, LostLog) {
+    let queue = Arc::new(TestQueue::default());
+    let device = Box::new(TestDevice {
+        ownership: DeviceOwnership::ProductIndependent,
+        memory: NoMemory,
+        queue: Arc::clone(&queue),
+    });
+    let log = LostLog::default();
+    device.set_lost_callback(lost_recorder(&log));
+    (device, queue, log)
+}
+
+// ERR-65
+#[test]
+fn destroy_notifies_destroyed_once() {
+    let (device, queue, lost) = open_with_lost_log();
+    assert!(lost.lock().unwrap().is_empty());
+    device.destroy();
+    assert_eq!(*lost.lock().unwrap(), [DeviceLostReason::Destroyed]);
+    assert_eq!(queue.stub.lost_callback_count(), 1);
+    assert_eq!(queue.stub.lost_reason(), Some(DeviceLostReason::Destroyed));
+}
+
+// ERR-65
+#[test]
+fn drop_does_not_notify_a_loss() {
+    let (device, queue, lost) = open_with_lost_log();
+    assert_eq!(Arc::strong_count(&lost), 2);
+    drop(device);
+    assert!(lost.lock().unwrap().is_empty());
+    assert_eq!(queue.stub.lost_callback_count(), 0);
+    assert_eq!(queue.stub.lost_reason(), None);
+    // 通知先は queue の中のスタブが持つので、queue も落とすと捕まえた値が落ちる。
+    drop(queue);
+    assert_eq!(Arc::strong_count(&lost), 1);
+    assert!(lost.lock().unwrap().is_empty());
+}
+
+// ERR-65
+#[test]
+fn destroy_after_a_loss_notifies_only_the_first_reason() {
+    let reasons = [
+        DeviceLostReason::Unknown,
+        DeviceLostReason::ValidationError("v".to_string()),
+        DeviceLostReason::Unrecoverable("u".to_string()),
+    ];
+    for reason in reasons {
+        let (device, queue, lost) = open_with_lost_log();
+        inject(device.fault_hooks(), HookFault::DeviceLost(reason.clone())).unwrap();
+        assert_eq!(*lost.lock().unwrap(), std::slice::from_ref(&reason));
+        device.destroy();
+        assert_eq!(*lost.lock().unwrap(), std::slice::from_ref(&reason));
+        assert_eq!(queue.stub.lost_callback_count(), 1);
+        assert_eq!(queue.stub.lost_reason(), Some(reason));
+    }
+}
+
+// ERR-65
+#[test]
+fn destroy_delivers_cancelled_and_notifies_destroyed_once_each() {
+    let (device, queue, lost) = open_with_lost_log();
+    let token = submit_pending(&*device);
+    let log = Log::default();
+    device.queue().on_complete(token, recorder(&log));
+    device.destroy();
+    assert_eq!(states(&log), [CompletionState::Cancelled]);
+    assert_eq!(*lost.lock().unwrap(), [DeviceLostReason::Destroyed]);
+    assert_eq!(queue.stub.lost_callback_count(), 1);
+}

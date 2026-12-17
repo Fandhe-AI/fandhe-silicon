@@ -64,3 +64,30 @@ git grep -n 'Cancelled' -- crates/core/src crates/contract/src
 ```bash
 cargo test -p fandhe-silicon-core --features fault-injection --test device_cancel_notify
 ```
+
+## ロストの理由の試験（4/6）
+
+### 所在
+
+- 試験: `crates/core/tests/device_cancel_notify.rs`（3/6 と同じファイル。feature `fault-injection`）
+- 通知先は `DeviceLostNotify::set_lost_callback` で登録し、記録は `FaultStub` が持つ
+
+### 動き
+
+- `destroy` は `Destroyed` を 1 回通知する
+- `Drop` は通知せず、登録した通知先の関数は queue とともに落ちる
+- 別の理由で先にロストしていれば、その理由の 1 回だけを通知し、`Destroyed` は通知しない
+- 未完了の投入の完了通知があるときは、`Cancelled` と `Destroyed` がそれぞれ 1 回渡る
+
+### 対応するテスト
+
+- `destroy_notifies_destroyed_once`
+- `drop_does_not_notify_a_loss`
+- `destroy_after_a_loss_notifies_only_the_first_reason`
+- `destroy_delivers_cancelled_and_notifies_destroyed_once_each`
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --features fault-injection --test device_cancel_notify
+```
