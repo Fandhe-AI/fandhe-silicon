@@ -386,4 +386,264 @@ mod tests {
         assert!(m.scope.is_none());
         assert!(!m.saturating_accumulation);
     }
+
+    use crate::capability::CapabilityEvidence;
+    use crate::error::UnsupportedReason;
+
+    fn q(level: CapabilityLevel) -> CapabilityQuery {
+        CapabilityQuery {
+            level,
+            unsupported_reason: None,
+            evidence: None,
+        }
+    }
+
+    fn ext(w: MatrixExtensionWork, query: CapabilityQuery) -> CapabilityEntry {
+        CapabilityEntry {
+            element: CapabilityElement::Extension(w),
+            query,
+        }
+    }
+
+    fn msg(r: Result<CapabilityEntries, ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    fn numeric(n: NumericType) -> CapabilityElement {
+        CapabilityElement::Numeric {
+            numeric: n,
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn entry_count_boundary() {
+        let make = |n: usize| -> Vec<CapabilityEntry> {
+            (0..n)
+                .map(|i| CapabilityEntry {
+                    element: CapabilityElement::Matrix({
+                        let mut m = MatrixOperation::new(
+                            NumericType::Sint8,
+                            NumericType::Sint8,
+                            NumericType::Sint32,
+                        );
+                        m.size = Some([u32::try_from(i).unwrap(), 1, 1]);
+                        m
+                    }),
+                    query: q(CapabilityLevel::S1),
+                })
+                .collect()
+        };
+        let ok = CapabilityEntries::new(q(CapabilityLevel::S1), make(MAX_CAPABILITY_ENTRIES));
+        assert_eq!(ok.unwrap().entries().len(), MAX_CAPABILITY_ENTRIES);
+        let m = msg(CapabilityEntries::new(
+            q(CapabilityLevel::S1),
+            make(MAX_CAPABILITY_ENTRIES + 1),
+        ));
+        assert!(m.starts_with("entry count"), "{m}");
+    }
+
+    #[test]
+    fn key_query_rule_violations_are_rejected() {
+        let reason = Some(UnsupportedReason::NoApi);
+        let ev = Some(CapabilityEvidence::RuntimeApi);
+        let bad = [
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: reason,
+                evidence: None,
+            },
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: ev,
+            },
+            q(CapabilityLevel::Unsupported),
+            CapabilityQuery {
+                level: CapabilityLevel::S1,
+                unsupported_reason: reason,
+                evidence: None,
+            },
+            CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: reason,
+                evidence: None,
+            },
+            q(CapabilityLevel::S3),
+            q(CapabilityLevel::S4),
+            q(CapabilityLevel::S5),
+            q(CapabilityLevel::S6),
+            CapabilityQuery {
+                level: CapabilityLevel::S3,
+                unsupported_reason: reason,
+                evidence: ev,
+            },
+        ];
+        for b in bad {
+            let m = msg(CapabilityEntries::new(b, Vec::new()));
+            assert!(m.starts_with("key query"), "{b:?}: {m}");
+        }
+        let good = [
+            q(CapabilityLevel::S0),
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: reason,
+                evidence: None,
+            },
+            q(CapabilityLevel::S1),
+            CapabilityQuery {
+                level: CapabilityLevel::S3,
+                unsupported_reason: None,
+                evidence: ev,
+            },
+        ];
+        for g in good {
+            assert!(CapabilityEntries::new(g, Vec::new()).is_ok(), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn s0_and_unsupported_key_reject_entries() {
+        let e = vec![ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S1))];
+        let m = msg(CapabilityEntries::new(q(CapabilityLevel::S0), e.clone()));
+        assert!(m.starts_with("key level"), "{m}");
+        let unsupported = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        };
+        let m = msg(CapabilityEntries::new(unsupported, e));
+        assert!(m.starts_with("key level"), "{m}");
+    }
+
+    #[test]
+    fn element_rule_violations_are_rejected() {
+        let s1 = q(CapabilityLevel::S1);
+        let m = msg(CapabilityEntries::new(
+            s1,
+            vec![ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S0))],
+        ));
+        assert!(m.contains("S0 is not allowed"), "{m}");
+        // S0 は理由・根拠ありでも、要素の枝（S0 不可）が先に当たる。
+        let s0_with_reason = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        let m = msg(CapabilityEntries::new(
+            s1,
+            vec![ext(MatrixExtensionWork::Reduction, s0_with_reason)],
+        ));
+        assert!(m.contains("S0 is not allowed"), "{m}");
+        for level in [
+            CapabilityLevel::S3,
+            CapabilityLevel::S4,
+            CapabilityLevel::S5,
+            CapabilityLevel::S6,
+        ] {
+            let m = msg(CapabilityEntries::new(
+                s1,
+                vec![ext(MatrixExtensionWork::Reduction, q(level))],
+            ));
+            assert!(m.contains("must carry evidence"), "{level:?}: {m}");
+        }
+        let m = msg(CapabilityEntries::new(
+            s1,
+            vec![ext(
+                MatrixExtensionWork::Reduction,
+                q(CapabilityLevel::Unsupported),
+            )],
+        ));
+        assert!(m.contains("must carry a reason"), "{m}");
+        let with_reason = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        let m = msg(CapabilityEntries::new(
+            s1,
+            vec![ext(MatrixExtensionWork::Reduction, with_reason)],
+        ));
+        assert!(m.contains("must not carry a reason"), "{m}");
+    }
+
+    #[test]
+    fn duplicate_elements_are_rejected() {
+        let s1 = q(CapabilityLevel::S1);
+        let dup = vec![
+            ext(MatrixExtensionWork::Reduction, s1),
+            ext(MatrixExtensionWork::LoadStore, s1),
+            ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S2)),
+        ];
+        let m = msg(CapabilityEntries::new(s1, dup));
+        assert!(m.contains("duplicated"), "{m}");
+    }
+
+    #[test]
+    fn checks_run_in_documented_order() {
+        let s0 = q(CapabilityLevel::S0);
+        let bad_key = q(CapabilityLevel::S3);
+        let over: Vec<CapabilityEntry> = (0..=MAX_CAPABILITY_ENTRIES)
+            .map(|_| ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S1)))
+            .collect();
+        // 1 件数 が 2 鍵の規則・4 重複より先。
+        assert!(msg(CapabilityEntries::new(bad_key, over.clone())).starts_with("entry count"));
+        // 2 鍵の規則 が 3 より先。
+        let e = vec![ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S1))];
+        let bad_s0 = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        assert!(msg(CapabilityEntries::new(bad_s0, e.clone())).starts_with("key query"));
+        // 3 鍵の単位への要素 が 4 要素の検査より先。
+        let bad_elem = vec![ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S0))];
+        assert!(msg(CapabilityEntries::new(s0, bad_elem)).starts_with("key level"));
+        // 4 渡された順に最初の 1 件: 規則違反が重複より先に並ぶ。
+        let seq = vec![
+            ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S1)),
+            ext(MatrixExtensionWork::Conversion, q(CapabilityLevel::S3)),
+            ext(MatrixExtensionWork::Reduction, q(CapabilityLevel::S1)),
+        ];
+        let m = msg(CapabilityEntries::new(q(CapabilityLevel::S1), seq));
+        assert!(m.contains("must carry evidence"), "{m}");
+    }
+
+    #[test]
+    fn element_lookup_defaults_and_order() {
+        let s1 = q(CapabilityLevel::S1);
+        let s2 = q(CapabilityLevel::S2);
+        let entries = CapabilityEntries::new(
+            s1,
+            vec![
+                CapabilityEntry {
+                    element: numeric(NumericType::Float16),
+                    query: s2,
+                },
+                ext(MatrixExtensionWork::Conversion, s1),
+            ],
+        )
+        .unwrap();
+        assert_eq!(entries.key_query(), s1);
+        assert_eq!(entries.entries().len(), 2);
+        assert_eq!(entries.entries()[0].element, numeric(NumericType::Float16));
+        assert_eq!(entries.element(numeric(NumericType::Float16)), s2);
+        // 用途付きは別の要素。
+        let with_usage = CapabilityElement::Numeric {
+            numeric: NumericType::Float16,
+            usage: Some(NumericUsage::Storage),
+        };
+        assert_eq!(entries.element(with_usage), UNLISTED_FEATURE_QUERY);
+        assert_eq!(
+            entries.element(CapabilityElement::Extension(MatrixExtensionWork::LoadStore)),
+            UNLISTED_FEATURE_QUERY
+        );
+        assert_eq!(
+            CapabilityEntries::capture_failed().element(numeric(NumericType::Sint8)),
+            UNLISTED_FEATURE_QUERY
+        );
+    }
 }
