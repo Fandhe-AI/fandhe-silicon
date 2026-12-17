@@ -657,4 +657,164 @@ mod tests {
             round_trip(input);
         }
     }
+
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Log {
+        creates: usize,
+        discards: Vec<PipelineHandle>,
+        lost: Vec<Option<u64>>,
+        result: Option<Result<PipelineHandle, ContractError>>,
+        cancel_in_create: Option<PipelineBuildCanceller>,
+    }
+
+    struct Mock(Arc<Mutex<Log>>);
+
+    impl __BackendBuildJob for Mock {
+        fn lost_generation(&self) -> Option<u64> {
+            let mut l = self.0.lock().unwrap();
+            if l.lost.is_empty() {
+                None
+            } else {
+                l.lost.remove(0)
+            }
+        }
+        fn create(
+            &mut self,
+            _: PipelineInput<'_>,
+            _: &BindingLayout,
+        ) -> Result<PipelineHandle, ContractError> {
+            let mut l = self.0.lock().unwrap();
+            l.creates += 1;
+            if let Some(c) = l.cancel_in_create.take() {
+                c.cancel();
+            }
+            l.result.take().unwrap()
+        }
+        fn discard(&mut self, pipeline: PipelineHandle) {
+            self.0.lock().unwrap().discards.push(pipeline);
+        }
+    }
+
+    fn handle() -> PipelineHandle {
+        PipelineHandle::__backend_new(1, 1)
+    }
+
+    fn build(log: &Arc<Mutex<Log>>) -> PipelineBuild {
+        let input = PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        PipelineBuild::__backend_new(
+            &input,
+            &BindingLayout::new(vec![0]),
+            Box::new(Mock(Arc::clone(log))),
+        )
+        .unwrap()
+    }
+
+    fn log_with(
+        lost: Vec<Option<u64>>,
+        result: Result<PipelineHandle, ContractError>,
+    ) -> Arc<Mutex<Log>> {
+        Arc::new(Mutex::new(Log {
+            lost,
+            result: Some(result),
+            ..Log::default()
+        }))
+    }
+
+    #[test]
+    fn lost_before_create_skips_create() {
+        let log = log_with(vec![Some(3)], Ok(handle()));
+        let r = build(&log).run();
+        assert!(matches!(
+            r,
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 3
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 0);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
+    fn cancel_before_create_skips_create() {
+        let log = log_with(vec![], Ok(handle()));
+        let b = build(&log);
+        b.canceller().cancel();
+        assert!(matches!(
+            b.run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::Requested))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 0);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
+    fn lost_after_create_discards_once() {
+        let log = log_with(vec![None, Some(5)], Ok(handle()));
+        assert!(matches!(
+            build(&log).run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 5
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert_eq!(l.discards.len(), 1);
+    }
+
+    #[test]
+    fn create_device_lost_error_is_cancelled() {
+        let log = log_with(vec![], Err(ContractError::DeviceLost { generation: 7 }));
+        assert!(matches!(
+            build(&log).run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 7
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
+    fn cancel_after_create_discards_once() {
+        let log = log_with(vec![], Ok(handle()));
+        let b = build(&log);
+        log.lock().unwrap().cancel_in_create = Some(b.canceller());
+        assert!(matches!(
+            b.run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::Requested))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert_eq!(l.discards.len(), 1);
+    }
+
+    #[test]
+    fn failed_is_returned_unchanged() {
+        let e = ContractError::AllocationFailed { requested_bytes: 9 };
+        let log = log_with(vec![], Err(e.clone()));
+        match build(&log).run() {
+            Err(PipelineBuildError::Failed(got)) => assert_eq!(got, e),
+            _ => panic!("expected Failed"),
+        }
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
+    fn ok_without_cause_is_not_discarded() {
+        let log = log_with(vec![], Ok(handle()));
+        assert!(build(&log).run().is_ok());
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert!(l.discards.is_empty());
+    }
 }

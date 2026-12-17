@@ -32,7 +32,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 1. device がロストしていれば `Cancelled(DeviceLost { generation })`。作成を呼ばない
 2. 取り消しの印が立っていれば `Cancelled(Requested)`。作成を呼ばない
-3. include の探索先の借用の列を組む。確保の失敗は `Failed(AllocationFailed)` で、作成を呼ばない
+3. include の探索先の借用の列を組む。確保の失敗は `Failed(AllocationFailed)`
 4. 作成を 1 回呼ぶ
 5. 戻った後に、ロスト → 作成が返した `ContractError::DeviceLost` → 取り消しの印の順で照らし、最初に当たったものを原因にする
 6. 原因があれば `Cancelled(原因)`。作成が `Ok` なら、作った物を `discard` に 1 回渡す。原因が無ければ `Ok` か `Failed(e)`（`e` は変えない）
@@ -42,7 +42,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## この段の試験
 
-- `crates/core/src/pipeline_build.rs` の単体試験: 確保の失敗の値、10 variant の写しを借用へ戻したときの一致
+- `crates/core/src/pipeline_build.rs` の単体試験: 確保の失敗の値、10 variant の写しを借用へ戻したときの一致、`run` の順（create・discard の回数と引数を数える mock で、作成前のロスト・取り消し、作成後のロスト・`DeviceLost`・取り消し、`Failed` の素通し、`Ok` で原因なしなら discard しないこと）
 - 同ファイルの doctest: 複製した口からの `cancel` と `Cancelled(Requested)`、ロストでの `Cancelled(DeviceLost { .. })`、`Send` の確かめ、`run` の 2 回目が書けないこと
 
 ## 確かめ方
