@@ -18763,12 +18763,14 @@ mod imp {
             assert!(as_custom::<MetalDevice>(__backend_unscoped(&*owned)).is_some());
             assert!(as_custom::<SharedMetalDevice>(__backend_unscoped(&*owned)).is_none());
             assert!(as_custom::<UserDevice>(&*owned).is_none());
+            assert!(as_custom::<UserDevice>(__backend_unscoped(&*owned)).is_none());
             owned.destroy();
 
             let shared = request(Profile::ComputeOnly, DeviceOwnership::Shared);
             assert!(as_custom::<SharedMetalDevice>(__backend_unscoped(&*shared)).is_some());
             assert!(as_custom::<MetalDevice>(__backend_unscoped(&*shared)).is_none());
             assert!(as_custom::<UserDevice>(&*shared).is_none());
+            assert!(as_custom::<UserDevice>(__backend_unscoped(&*shared)).is_none());
             shared.destroy();
         }
 
@@ -18784,6 +18786,7 @@ mod imp {
             assert!(as_custom::<MetalDevice>(&*user).is_none());
             assert!(as_custom::<SharedMetalDevice>(&*user).is_none());
             assert!(as_custom::<UserDevice>(&*metal).is_none());
+            assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
             metal.destroy();
         }
 
@@ -18991,6 +18994,7 @@ mod imp {
             assert_eq!(user.lookup_pipeline(&own), Some("own"));
 
             assert!(as_custom::<UserDevice>(&*metal).is_none());
+            assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
             assert!(as_custom::<MetalDevice>(__backend_unscoped(&*metal)).is_some());
 
             let boxed: Box<dyn Device> = Box::new(user);
@@ -19020,6 +19024,7 @@ mod imp {
             assert_eq!(user.lookup_pass(&own), Some("own"));
 
             assert!(as_custom::<UserDevice>(&*metal).is_none());
+            assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
             assert!(as_custom::<MetalDevice>(__backend_unscoped(&*metal)).is_some());
 
             let boxed: Box<dyn Device> = Box::new(user);
