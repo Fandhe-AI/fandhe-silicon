@@ -19,5 +19,5 @@ pub mod span;
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use extensions::{
     BindingArrayElement, BindingArrayVariable, REQUIRES_NAMES, binding_array_variables,
-    enable_features,
+    check_language_extensions, enable_features,
 };
