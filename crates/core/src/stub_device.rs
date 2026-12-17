@@ -1821,6 +1821,8 @@ impl Capabilities for StubDevice {
 }
 
 /// `PipelineInput` の全種類。`PipelineInputKind::ALL` から作る。
+/// 呼び先の `PipelineInputKinds::all` と、この module 全体と同じ feature 条件を明示する。
+#[cfg(feature = "test-support")]
 const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::all();
 
 impl Device for StubDevice {
