@@ -202,6 +202,10 @@ pub(super) enum Rule {
     AddressSpace,
     /// 定数式の文脈。
     ConstExpression,
+    /// アクセス。
+    AccessMode,
+    /// 協調行列の形。
+    MatrixShape,
 }
 
 impl Rule {
@@ -212,6 +216,8 @@ impl Rule {
             Self::Operand => "operand",
             Self::AddressSpace => "address space",
             Self::ConstExpression => "const expression",
+            Self::AccessMode => "access mode",
+            Self::MatrixShape => "matrix shape",
         }
     }
 }
@@ -234,6 +240,33 @@ pub(super) fn rule_violation(
 ) -> ContractError {
     rejection(
         format!("language rule not satisfied: {word}: {}", rule.name()),
+        location,
+    )
+}
+
+/// 宣言が無い拒否。`names` は表の綴りで、どれか 1 つでよいときは ` or ` でつなぐ。
+pub(super) fn missing_declaration(
+    word: &'static str,
+    names: &[&'static str],
+    location: Option<DiagnosticLocation>,
+) -> ContractError {
+    rejection(
+        format!(
+            "language rule not satisfied: {word}: enable {}",
+            names.join(" or ")
+        ),
+        location,
+    )
+}
+
+/// 能力の不足の拒否。`seen` は `<機能>=<段階>` を `, ` でつないだもの。
+pub(super) fn capability_insufficient(
+    word: &'static str,
+    seen: &str,
+    location: Option<DiagnosticLocation>,
+) -> ContractError {
+    rejection(
+        format!("language item not supported by device: {word}: {seen}"),
         location,
     )
 }
