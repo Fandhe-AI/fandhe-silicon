@@ -282,6 +282,7 @@ impl CommandQueue for TestQueue {
 
 /// `destroy` を上書きし、`Drop` では完了を待ってから残りを渡す device。
 struct TestDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
     memory: NoMemory,
     queue: Arc<TestQueue>,
@@ -298,6 +299,10 @@ impl Capabilities for TestDevice {
 }
 
 impl Device for TestDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -369,6 +374,7 @@ fn states(log: &Log) -> Vec<CompletionState> {
 fn open() -> (Box<dyn Device>, Arc<TestQueue>) {
     let queue = Arc::new(TestQueue::default());
     let device = Box::new(TestDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
         memory: NoMemory,
         queue: Arc::clone(&queue),
@@ -555,6 +561,7 @@ fn lost_recorder(log: &LostLog) -> LostCallback {
 fn open_with_lost_log() -> (Box<TestDevice>, Arc<TestQueue>, LostLog) {
     let queue = Arc::new(TestQueue::default());
     let device = Box::new(TestDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
         memory: NoMemory,
         queue: Arc::clone(&queue),
@@ -676,6 +683,7 @@ impl DeviceProvider for StagedProvider {
             return Err(ContractError::DeviceUnavailable("synthetic".to_string()));
         }
         Ok(Box::new(TestDevice {
+            errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
             ownership: req.ownership,
             memory: NoMemory,
             queue: Arc::clone(&part.queue),

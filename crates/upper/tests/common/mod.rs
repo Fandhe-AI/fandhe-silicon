@@ -131,6 +131,10 @@ impl Capabilities for Recorder {
 }
 
 impl Device for Recorder {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        self.inner.errors()
+    }
+
     fn backend(&self) -> BackendKind {
         self.inner.backend()
     }

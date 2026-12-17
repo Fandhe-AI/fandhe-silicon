@@ -875,6 +875,7 @@ fn open_device_with(
             open: Arc::new(OpenEncoders::default()),
             submissions: Mutex::new(Submissions::new()),
             validation: ValidationReporter::new(),
+            errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         };
         device.probe = capture_cuda_probe(&device.capabilities, device.nvrtc_version, |row, cc| {
             device.try_probe_row(row, cc)
@@ -4373,6 +4374,8 @@ struct CudaDevice {
     submissions: Mutex<Submissions<SubmissionSpan<CudaEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
     validation: ValidationReporter,
+    /// 範囲の開始・口の登録・取り出しの部品。
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
 }
 
 impl Drop for CudaDevice {
@@ -7022,6 +7025,10 @@ impl Capabilities for CudaDevice {
 }
 
 impl Device for CudaDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BACKEND
     }

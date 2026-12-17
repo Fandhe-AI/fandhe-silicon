@@ -222,6 +222,7 @@ impl ArtifactHooks for DummyHooks {
 
 /// 口を持つかを選べるダミーの device。
 struct DummyDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     hooks: Option<DummyHooks>,
     ownership: DeviceOwnership,
 }
@@ -237,6 +238,10 @@ impl Capabilities for DummyDevice {
 }
 
 impl Device for DummyDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -271,6 +276,7 @@ impl Device for DummyDevice {
 
 /// 上書きしない device。既定の本体が使われる。
 struct DefaultDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
 }
 
@@ -285,6 +291,10 @@ impl Capabilities for DefaultDevice {
 }
 
 impl Device for DefaultDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -317,6 +327,7 @@ impl Device for DefaultDevice {
 #[test]
 fn default_artifact_hooks_is_none_through_dyn_device() {
     let device: Box<dyn Device> = Box::new(DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         ownership: DeviceOwnership::ProductIndependent,
     });
     assert!(device.artifact_hooks().is_none());
@@ -325,6 +336,7 @@ fn default_artifact_hooks_is_none_through_dyn_device() {
 #[test]
 fn overridden_artifact_hooks_return_dummy_values() {
     let device: Box<dyn Device> = Box::new(DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         hooks: Some(DummyHooks),
         ownership: DeviceOwnership::ProductIndependent,
     });
@@ -372,6 +384,7 @@ fn overridden_artifact_hooks_return_dummy_values() {
 #[test]
 fn overriding_device_can_still_report_none() {
     let device = DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         hooks: None,
         ownership: DeviceOwnership::ProductIndependent,
     };
@@ -382,6 +395,7 @@ fn overriding_device_can_still_report_none() {
 #[test]
 fn the_declared_archive_hook_returns_dummy_values() {
     let device: Box<dyn Device> = Box::new(DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
         hooks: Some(DummyHooks),
         ownership: DeviceOwnership::ProductIndependent,
     });

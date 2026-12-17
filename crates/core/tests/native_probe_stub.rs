@@ -142,6 +142,10 @@ impl Capabilities for CountingDevice {
 }
 
 impl Device for CountingDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        self.inner.errors()
+    }
+
     fn backend(&self) -> BackendKind {
         self.inner.backend()
     }

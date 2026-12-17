@@ -165,6 +165,7 @@ impl CommandQueue for DummyQueue {
 
 /// 要求の所有形態をそのまま持つダミーの device。
 struct DummyDevice {
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
     ownership: DeviceOwnership,
     memory: DummyMemory,
     queue: DummyQueue,
@@ -181,6 +182,10 @@ impl Capabilities for DummyDevice {
 }
 
 impl Device for DummyDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -220,6 +225,7 @@ impl DeviceProvider for DummyProvider {
             }
             (Profile::Graphics, _) => Err(ContractError::DeviceUnavailable("dummy".to_string())),
             (_, ownership) => Ok(Box::new(DummyDevice {
+                errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
                 ownership,
                 memory: DummyMemory,
                 queue: DummyQueue,
