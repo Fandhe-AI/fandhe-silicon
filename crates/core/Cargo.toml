@@ -559,3 +559,7 @@ required-features = ["wgsl", "test-support"]
 [[test]]
 name = "texture_extension_key_rows"
 required-features = ["test-support"]
+
+[[test]]
+name = "wgsl_builtin_functions"
+required-features = ["wgsl", "test-support"]
