@@ -129,3 +129,19 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 | 問合せの範囲 | `enable f16;` → 記録は `FEATURE_SHADER_F16` の 1 件だけ |
 
 実行: `cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_extensions`
+
+## `binding_array` の 2 段の統合試験
+
+同じ試験ファイル `crates/core/tests/wgsl_extensions.rs` で、`enable wgpu_binding_array;` の宣言の段と、`binding_array` の変数ごとの段を確かめる。期待の機能名と `reason` の全文はリテラルで書く（TASK-1623）。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 宣言の段の受理 | 6 機能のどれか 1 つだけ `S2` → 受理。記録は満たした機能まで |
+| 全部不足 | 6 機能とも `S1`・`S0`・理由なしと理由つきの `Unsupported` → 6 機能が引いた順に並ぶ全文で拒否。記録は 6 件 |
+| 宣言の段で見ない機能 | `STORAGE_RESOURCE_BINDING_ARRAY` だけ `S2` → 拒否 |
+| 変数の段 | 5 種類と、`alias` 越し・`struct` の要素の計 8 入力 → 全部 `S2` で受理。要る機能を 1 つ欠くと、その機能だけを載せて変数の名前の位置で拒否 |
+| 要る機能だけ | その種類の機能だけ `S2`、ほかは `Unsupported` → 受理 |
+| 先に見る機能 | storage のバッファで 2 機能とも不足 → `BUFFER_BINDING_ARRAY` だけが載る |
+| 変数の順 | 不足の変数 2 つを両方の並びで → 先の変数の位置 |
+| 種類が決められない要素 | `struct`・`texture_external` → `binding_array element kind not recognized`。能力の不足の句は含まない |
+| 宣言なし | `enable` の無い変数 → 受理、記録は空 |
