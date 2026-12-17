@@ -136,3 +136,20 @@ cargo test -p fandhe-silicon-core --doc -- shape_check
 cargo test -p fandhe-silicon-core --lib entry_gate
 cargo test -p fandhe-silicon-core --doc -- entry_gate
 ```
+
+## 非対応の入口の試験（5/8）
+
+`crates/core/tests/entry_gate_unsupported.rs`（feature `test-support` が要る）。
+
+- 模擬の操作は `admit_entry` を通った後だけ下位の呼び出しを数えて出力を書く。拒まれる試験では、出力が前のバイト列のままで下位の呼び出しが 0 回であることを見る
+- 試験 6 件と、それぞれが返す値
+    - `unsupported_entry_is_rejected_for_every_area_backend_and_reason`: `Unsupported { op, backend }`
+    - `key_without_a_row_is_rejected`: `Unsupported { op, backend }`
+    - `unsupported_requirement_is_insufficient_and_names_the_requirement`: 要求の鍵の `CapabilityInsufficient`
+    - `unsupported_entry_wins_over_an_unsupported_requirement`: `Unsupported { op, backend }`（要求は問い合わせない）
+    - `available_entry_runs_the_lower_call_once`: `Ok(())`（下位の呼び出しは 1 回）
+    - `entry_below_the_required_level_is_insufficient`: 入口の鍵の `CapabilityInsufficient`
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test entry_gate_unsupported
+```
