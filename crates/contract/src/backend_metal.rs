@@ -18100,7 +18100,9 @@ mod imp {
         device: &'d dyn Device,
     ) -> Result<super::NativeDeviceObjects<'d>, ContractError> {
         use fandhe_silicon_core::device::as_custom;
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
 
+        let device = __backend_unscoped(device);
         let found: Option<&'d MetalDevice> = match as_custom::<MetalDevice>(device) {
             Some(metal) => Some(metal),
             None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
@@ -18141,7 +18143,9 @@ mod imp {
         usage: BufferUsage,
     ) -> Result<BufferHandle, ContractError> {
         use fandhe_silicon_core::device::as_custom;
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
 
+        let device = __backend_unscoped(device);
         let found: Option<&MetalDevice> = match as_custom::<MetalDevice>(device) {
             Some(metal) => Some(metal),
             None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
@@ -18227,7 +18231,9 @@ mod imp {
         desc: &TextureDescriptor<'_>,
     ) -> Result<TextureHandle, ContractError> {
         use fandhe_silicon_core::device::as_custom;
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
 
+        let device = __backend_unscoped(device);
         let found: Option<&MetalDevice> = match as_custom::<MetalDevice>(device) {
             Some(metal) => Some(metal),
             None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
@@ -18442,10 +18448,11 @@ mod imp {
         ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
-        /// 別の背後実装へは切り替えない。
+        /// 別の背後実装へは切り替えない。返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
         fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
             note_request_call();
             request_inner(req, Faults::default(), true)
+                .map(fandhe_silicon_core::scoped_device::__backend_scoped)
         }
     }
 
@@ -18506,6 +18513,7 @@ mod imp {
         use fandhe_silicon_core::execution::{
             Binding, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, ThreadgroupMemory,
         };
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
 
         const ROWS: [(FeatureId, CapabilityQuery); 3] = [
             (API_DEVICE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
@@ -18752,14 +18760,14 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn metal_devices_return_only_to_their_own_type() {
             let owned = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
-            assert!(as_custom::<MetalDevice>(&*owned).is_some());
-            assert!(as_custom::<SharedMetalDevice>(&*owned).is_none());
+            assert!(as_custom::<MetalDevice>(__backend_unscoped(&*owned)).is_some());
+            assert!(as_custom::<SharedMetalDevice>(__backend_unscoped(&*owned)).is_none());
             assert!(as_custom::<UserDevice>(&*owned).is_none());
             owned.destroy();
 
             let shared = request(Profile::ComputeOnly, DeviceOwnership::Shared);
-            assert!(as_custom::<SharedMetalDevice>(&*shared).is_some());
-            assert!(as_custom::<MetalDevice>(&*shared).is_none());
+            assert!(as_custom::<SharedMetalDevice>(__backend_unscoped(&*shared)).is_some());
+            assert!(as_custom::<MetalDevice>(__backend_unscoped(&*shared)).is_none());
             assert!(as_custom::<UserDevice>(&*shared).is_none());
             shared.destroy();
         }
@@ -18826,6 +18834,7 @@ mod imp {
         use fandhe_silicon_core::capability_rule::check_render_custom_ports;
         use fandhe_silicon_core::device::{__backend_next_device_id, as_custom};
         use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat, RenderEncoder};
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
         use fandhe_silicon_core::stub_device::StubDevice;
         use std::collections::BTreeMap;
 
@@ -18982,7 +18991,7 @@ mod imp {
             assert_eq!(user.lookup_pipeline(&own), Some("own"));
 
             assert!(as_custom::<UserDevice>(&*metal).is_none());
-            assert!(as_custom::<MetalDevice>(&*metal).is_some());
+            assert!(as_custom::<MetalDevice>(__backend_unscoped(&*metal)).is_some());
 
             let boxed: Box<dyn Device> = Box::new(user);
             let back = as_custom::<UserDevice>(&*boxed).expect("user type");
@@ -19011,7 +19020,7 @@ mod imp {
             assert_eq!(user.lookup_pass(&own), Some("own"));
 
             assert!(as_custom::<UserDevice>(&*metal).is_none());
-            assert!(as_custom::<MetalDevice>(&*metal).is_some());
+            assert!(as_custom::<MetalDevice>(__backend_unscoped(&*metal)).is_some());
 
             let boxed: Box<dyn Device> = Box::new(user);
             let back = as_custom::<UserDevice>(&*boxed).expect("user type");
@@ -19070,6 +19079,7 @@ mod imp {
             NATIVE_PORT_AVAILABLE, NATIVE_PORT_NO_API, NATIVE_PORT_NOT_BUILT,
         };
         use fandhe_silicon_core::device::{NativeDeviceHandle, as_custom};
+        use fandhe_silicon_core::scoped_device::__backend_unscoped;
         #[cfg(feature = "graphics")]
         use fandhe_silicon_core::texture::{TextureDimension, TextureExtent, TextureUsage};
         use std::ffi::c_void;
@@ -19146,7 +19156,7 @@ mod imp {
         }
 
         fn metal_of(device: &dyn Device) -> &MetalDevice {
-            as_custom::<MetalDevice>(device).expect("MetalDevice")
+            as_custom::<MetalDevice>(__backend_unscoped(device)).expect("MetalDevice")
         }
 
         fn new_device() -> MetalDevice {
@@ -19310,7 +19320,7 @@ mod imp {
             }
 
             let shared = request(Profile::ComputeOnly, DeviceOwnership::Shared);
-            let inner = &as_custom::<SharedMetalDevice>(&*shared)
+            let inner = &as_custom::<SharedMetalDevice>(__backend_unscoped(&*shared))
                 .expect("SharedMetalDevice")
                 .inner;
             let got = objects(&*shared).expect("objects");
