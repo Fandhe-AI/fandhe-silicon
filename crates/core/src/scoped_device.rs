@@ -1,8 +1,8 @@
 //! device を包む型の骨組み（TASK-140 のポインタ）。
 //!
-//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` の method を
+//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
-//! 呼び手へは値を変えずに返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
+//! 呼び手へは値を変えずに返す。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
 
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
@@ -39,7 +39,17 @@ pub fn __backend_unscoped(device: &dyn Device) -> &dyn Device {
     }
 }
 
+mod ops;
+
 impl ScopedDevice {
+    /// 中の口が無くなったときの `Unsupported`。
+    fn unsupported(&self, op: &'static str) -> ContractError {
+        ContractError::Unsupported {
+            op,
+            backend: self.inner.backend(),
+        }
+    }
+
     /// `Result` を返す操作の共通の道。入口で保留の配送を行い、`Err` は値を変えずに返しつつ複製を範囲へ写す。
     fn run<T>(
         &self,
@@ -335,7 +345,9 @@ impl Device for ScopedDevice {
     }
 
     fn compute(&self) -> Option<&dyn crate::execution::ComputeOps> {
-        self.inner.compute()
+        self.inner
+            .compute()
+            .map(|_| self as &dyn crate::execution::ComputeOps)
     }
 
     #[cfg(feature = "graphics")]
@@ -345,7 +357,9 @@ impl Device for ScopedDevice {
 
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn crate::interop::ExternalInterop> {
-        self.inner.external_interop()
+        self.inner
+            .external_interop()
+            .map(|_| self as &dyn crate::interop::ExternalInterop)
     }
 
     #[cfg(feature = "ext-interop")]
@@ -359,16 +373,22 @@ impl Device for ScopedDevice {
     }
 
     fn textures(&self) -> Option<&dyn crate::texture::TextureOps> {
-        self.inner.textures()
+        self.inner
+            .textures()
+            .map(|_| self as &dyn crate::texture::TextureOps)
     }
 
     fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
-        self.inner.query_sets()
+        self.inner
+            .query_sets()
+            .map(|_| self as &dyn crate::query_set::QuerySetOps)
     }
 
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn crate::native_kernel::NativeKernelOps> {
-        self.inner.native_kernels()
+        self.inner
+            .native_kernels()
+            .map(|_| self as &dyn crate::native_kernel::NativeKernelOps)
     }
 
     #[cfg(feature = "artifact-inspection")]

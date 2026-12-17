@@ -10,6 +10,9 @@ use std::rc::Rc;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
+use fandhe_silicon_core::capability_requirement::Requirement;
+use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
 };
@@ -17,10 +20,27 @@ use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, BindingLayout, CacheKey, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding,
+    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
+    ThreadgroupMemory,
+};
+#[cfg(feature = "ext-interop")]
+use fandhe_silicon_core::interop::{
+    ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
+    ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
+    ImportedImageHandle,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+#[cfg(feature = "native-blocking-wait")]
+use fandhe_silicon_core::native_kernel::{
+    NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
+};
+use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
+use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
+    TextureView,
+};
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
 
@@ -33,6 +53,17 @@ pub const LIMITS: LimitsTable = LimitsTable {
 /// 呼ばれた method の名前を順に記録する入れ物。
 pub type Log = Rc<RefCell<Vec<&'static str>>>;
 
+/// 任意の口の出し方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ports {
+    /// 常に `Some`。
+    All,
+    /// 常に `None`。
+    Nothing,
+    /// 同じ口の 1 回目だけ `Some`（`gets` の同名の数で数える）。
+    FirstOnly,
+}
+
 /// 全 method を自分で持つ device。操作は `ops`、口や情報の取得は `gets` に記録する。
 pub struct Counted {
     pub errors: ErrorRouter,
@@ -40,10 +71,17 @@ pub struct Counted {
     pub fail: Option<ContractError>,
     pub ops: Log,
     pub gets: Log,
+    pub ports: Ports,
+    /// 同じ型の引数が並ぶ操作が受けた値。
+    pub args: Rc<RefCell<Vec<u64>>>,
 }
 
 impl Counted {
     pub fn new(fail: Option<ContractError>) -> (Self, Log, Log) {
+        Self::with_ports(fail, Ports::All)
+    }
+
+    pub fn with_ports(fail: Option<ContractError>, ports: Ports) -> (Self, Log, Log) {
         let ops = Log::default();
         let gets = Log::default();
         let device = Self {
@@ -52,6 +90,8 @@ impl Counted {
             fail,
             ops: Rc::clone(&ops),
             gets: Rc::clone(&gets),
+            ports,
+            args: Rc::default(),
         };
         (device, ops, gets)
     }
@@ -62,6 +102,17 @@ impl Counted {
 
     fn get(&self, name: &'static str) {
         self.gets.borrow_mut().push(name);
+    }
+
+    /// 口の名前を `gets` に記録し、この呼び出しで口を出すかを返す。
+    fn port(&self, name: &'static str) -> bool {
+        let before = self.gets.borrow().iter().filter(|n| **n == name).count();
+        self.get(name);
+        match self.ports {
+            Ports::All => true,
+            Ports::Nothing => false,
+            Ports::FirstOnly => before == 0,
+        }
     }
 
     /// 仕込んだ失敗があればそれを、無ければ `ok` を返す。
@@ -322,6 +373,248 @@ impl CommandQueue for Counted {
     }
 }
 
+impl ComputeOps for Counted {
+    fn create_pipeline(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline");
+        self.result(PipelineHandle::__backend_new(51, 11))
+    }
+
+    fn compute_extension_values(&self) -> ComputeExtensionValues {
+        self.op("compute_extension_values");
+        ComputeExtensionValues::new().with_max_cluster_size(8)
+    }
+
+    fn compute_pipeline_extension_values(
+        &self,
+        _: &PipelineHandle,
+        _: [u32; 3],
+        _: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        self.op("compute_pipeline_extension_values");
+        self.result(PipelineExtensionValues::new().with_max_cluster_size(4))
+    }
+
+    fn create_pipeline_checked(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked");
+        self.result(PipelineHandle::__backend_new(52, 11))
+    }
+
+    fn create_pipeline_with_requirements(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_requirements");
+        self.result(PipelineHandle::__backend_new(53, 11))
+    }
+
+    fn create_pipeline_checked_with_requirements(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+        _: &[OperandSpec<'_>],
+        _: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_with_requirements");
+        self.result(PipelineHandle::__backend_new(54, 11))
+    }
+
+    fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
+        self.op("pipeline_cache_key");
+        Some(cache_key(bounds_checked))
+    }
+
+    fn compile_diagnostics(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+    ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+        self.op("compile_diagnostics");
+        self.result(diagnostics())
+    }
+}
+
+/// `pipeline_cache_key` が返す値。
+pub fn cache_key(bounds_checked: bool) -> CacheKey {
+    CacheKey {
+        source_hash: 77,
+        compiler_id: "counted",
+        compiler_version: 1,
+        target: "t",
+        options_hash: 2,
+        bounds_checked,
+        specialization_hash: 3,
+        driver_version: Some(4),
+    }
+}
+
+/// `compile_diagnostics` が返す値。
+pub fn diagnostics() -> Vec<CompileDiagnostic> {
+    vec![CompileDiagnostic::new(DiagnosticSeverity::Warning, "w")]
+}
+
+impl TextureOps for Counted {
+    fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Result<TextureHandle, ContractError> {
+        self.op("create_texture");
+        self.result(TextureHandle::__backend_new(1, 61, 11, desc))
+    }
+
+    fn destroy_texture(&self, _: TextureHandle) {
+        self.op("destroy_texture");
+    }
+
+    fn destroy_view<'t>(&self, _: TextureView<'t>) {
+        self.op("destroy_view");
+    }
+
+    fn create_sampler(&self, _: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
+        self.op("create_sampler");
+        self.result(SamplerHandle::__backend_new(1, 62, 11))
+    }
+}
+
+impl QuerySetOps for Counted {
+    fn create_query_set(
+        &self,
+        desc: &QuerySetDescriptor<'_>,
+    ) -> Result<QuerySetHandle, ContractError> {
+        self.op("create_query_set");
+        self.result(QuerySetHandle::__backend_new(
+            1, 63, 11, desc.ty, desc.count,
+        ))
+    }
+
+    fn write_timestamp(
+        &self,
+        _: &mut CommandEncoder,
+        _: &QuerySetHandle,
+        query_index: u32,
+    ) -> Result<(), ContractError> {
+        self.op("QuerySetOps::write_timestamp");
+        self.args.borrow_mut().push(u64::from(query_index));
+        self.result(())
+    }
+
+    fn resolve_query_set(
+        &self,
+        _: &mut CommandEncoder,
+        _: &QuerySetHandle,
+        first_query: u32,
+        query_count: u32,
+        _: &BufferHandle,
+        destination_offset: u64,
+    ) -> Result<(), ContractError> {
+        self.op("resolve_query_set");
+        self.args.borrow_mut().extend([
+            u64::from(first_query),
+            u64::from(query_count),
+            destination_offset,
+        ]);
+        self.result(())
+    }
+
+    fn destroy(&self, _: QuerySetHandle) {
+        self.op("QuerySetOps::destroy");
+    }
+
+    fn timestamp_period(&self) -> Result<f64, ContractError> {
+        self.op("timestamp_period");
+        self.result(1.5)
+    }
+}
+
+#[cfg(feature = "ext-interop")]
+impl ExternalInterop for Counted {
+    fn export_memory(&self, _: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
+        self.op("export_memory");
+        self.result(ExternalMemoryHandle::__backend_new(64, false, None))
+    }
+
+    fn import_memory(
+        &self,
+        _: ExternalMemoryHandle,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.op("import_memory");
+        self.result(BufferHandle::__backend_new(1, 65, 11, byte_len, usage))
+    }
+
+    fn export_semaphore(&self, _: SubmitToken) -> Result<ExternalSemaphoreHandle, ContractError> {
+        self.op("export_semaphore");
+        self.result(ExternalSemaphoreHandle::__backend_new(66, false))
+    }
+
+    fn import_semaphore(
+        &self,
+        _: ExternalSemaphoreHandle,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.op("import_semaphore");
+        self.result(ImportedSemaphoreHandle::__backend_new(67))
+    }
+
+    fn export_image(
+        &self,
+        _: ExternalImageDescriptor,
+    ) -> Result<ExternalImageHandle, ContractError> {
+        self.op("export_image");
+        self.result(ExternalImageHandle::__backend_new(68, false))
+    }
+
+    fn import_image(
+        &self,
+        _: ExternalImageHandle,
+        _: ExternalImageDescriptor,
+    ) -> Result<ImportedImageHandle, ContractError> {
+        self.op("import_image");
+        self.result(ImportedImageHandle::__backend_new(69))
+    }
+
+    fn export_semaphore_timeline(
+        &self,
+        _: SubmitToken,
+    ) -> Result<(ExternalSemaphoreHandle, u64), ContractError> {
+        self.op("export_semaphore_timeline");
+        self.result((ExternalSemaphoreHandle::__backend_new(70, true), 9))
+    }
+
+    fn import_semaphore_timeline(
+        &self,
+        _: ExternalSemaphoreHandle,
+        wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.op("import_semaphore_timeline");
+        self.result(ImportedSemaphoreHandle::__backend_new(wait_value))
+    }
+}
+
+#[cfg(feature = "native-blocking-wait")]
+impl NativeKernelOps for Counted {
+    fn run(
+        &self,
+        _: &NativeKernelRequest,
+        _: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.op("run");
+        self.args
+            .borrow_mut()
+            .extend([output.__backend_id(), marker.__backend_id()]);
+        self.result(())
+    }
+}
+
 impl Device for Counted {
     fn backend(&self) -> BackendKind {
         self.get("backend");
@@ -361,8 +654,7 @@ impl Device for Counted {
     }
 
     fn compute(&self) -> Option<&dyn fandhe_silicon_core::execution::ComputeOps> {
-        self.get("compute");
-        None
+        self.port("compute").then_some(self)
     }
 
     #[cfg(feature = "graphics")]
@@ -373,8 +665,7 @@ impl Device for Counted {
 
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn fandhe_silicon_core::interop::ExternalInterop> {
-        self.get("external_interop");
-        None
+        self.port("external_interop").then_some(self)
     }
 
     #[cfg(feature = "ext-interop")]
@@ -393,19 +684,16 @@ impl Device for Counted {
     }
 
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
-        self.get("textures");
-        None
+        self.port("textures").then_some(self)
     }
 
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
-        self.get("query_sets");
-        None
+        self.port("query_sets").then_some(self)
     }
 
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
-        self.get("native_kernels");
-        None
+        self.port("native_kernels").then_some(self)
     }
 
     #[cfg(feature = "artifact-inspection")]
@@ -438,8 +726,242 @@ fn encoder() -> CommandEncoder {
     CommandEncoder::__backend_new(1, None)
 }
 
+fn input() -> PipelineInput<'static> {
+    PipelineInput::Wgsl {
+        source: "s",
+        entry_point: "main",
+    }
+}
+
+fn layout() -> BindingLayout {
+    BindingLayout::new(vec![0])
+}
+
+pub fn texture_desc() -> TextureDescriptor<'static> {
+    TextureDescriptor::new(
+        TextureDimension::D2,
+        TextureExtent {
+            width: 4,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::COPY_SRC,
+    )
+}
+
+fn texture() -> TextureHandle {
+    TextureHandle::__backend_new(1, 1, 1, &texture_desc())
+}
+
+fn query_set() -> QuerySetHandle {
+    QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4)
+}
+
+/// 任意の口が要る `Result` を返す操作の表。
+pub fn port_failable() -> Vec<Failable> {
+    #[cfg_attr(
+        not(any(feature = "native-blocking-wait", feature = "ext-interop")),
+        allow(unused_mut)
+    )]
+    let mut rows: Vec<Failable> = vec![
+        ("create_pipeline", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline(input(), &layout())
+                .map(drop)
+        }),
+        ("compute_pipeline_extension_values", |d| {
+            d.compute()
+                .unwrap()
+                .compute_pipeline_extension_values(&pipeline(), [1, 1, 1], &[])
+                .map(drop)
+        }),
+        ("create_pipeline_checked", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_checked(input(), &layout(), &[])
+                .map(drop)
+        }),
+        ("create_pipeline_with_requirements", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_requirements(input(), &layout(), &[])
+                .map(drop)
+        }),
+        ("create_pipeline_checked_with_requirements", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_checked_with_requirements(input(), &layout(), &[], &[])
+                .map(drop)
+        }),
+        ("compile_diagnostics", |d| {
+            d.compute()
+                .unwrap()
+                .compile_diagnostics(input(), &layout())
+                .map(drop)
+        }),
+        ("create_texture", |d| {
+            d.textures()
+                .unwrap()
+                .create_texture(&texture_desc())
+                .map(drop)
+        }),
+        ("create_sampler", |d| {
+            d.textures()
+                .unwrap()
+                .create_sampler(&SamplerDescriptor::default())
+                .map(drop)
+        }),
+        ("create_query_set", |d| {
+            d.query_sets()
+                .unwrap()
+                .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4))
+                .map(drop)
+        }),
+        ("QuerySetOps::write_timestamp", |d| {
+            d.query_sets()
+                .unwrap()
+                .write_timestamp(&mut encoder(), &query_set(), 2)
+        }),
+        ("resolve_query_set", |d| {
+            d.query_sets().unwrap().resolve_query_set(
+                &mut encoder(),
+                &query_set(),
+                1,
+                3,
+                &buffer(),
+                16,
+            )
+        }),
+        ("timestamp_period", |d| {
+            d.query_sets().unwrap().timestamp_period().map(drop)
+        }),
+    ];
+    #[cfg(feature = "ext-interop")]
+    rows.extend::<[Failable; 8]>([
+        ("export_memory", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_memory(&buffer())
+                .map(drop)
+        }),
+        ("import_memory", |d| {
+            d.external_interop()
+                .unwrap()
+                .import_memory(
+                    ExternalMemoryHandle::__backend_new(1, false, None),
+                    8,
+                    BufferUsage::STORAGE,
+                )
+                .map(drop)
+        }),
+        ("export_semaphore", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_semaphore(token())
+                .map(drop)
+        }),
+        ("import_semaphore", |d| {
+            d.external_interop()
+                .unwrap()
+                .import_semaphore(ExternalSemaphoreHandle::__backend_new(1, false))
+                .map(drop)
+        }),
+        ("export_image", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_image(image_desc())
+                .map(drop)
+        }),
+        ("import_image", |d| {
+            d.external_interop()
+                .unwrap()
+                .import_image(ExternalImageHandle::__backend_new(1, false), image_desc())
+                .map(drop)
+        }),
+        ("export_semaphore_timeline", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_semaphore_timeline(token())
+                .map(drop)
+        }),
+        ("import_semaphore_timeline", |d| {
+            d.external_interop()
+                .unwrap()
+                .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(1, true), 5)
+                .map(drop)
+        }),
+    ]);
+    #[cfg(feature = "native-blocking-wait")]
+    rows.push(("run", |d| {
+        d.native_kernels()
+            .unwrap()
+            .run(&native_request(), &[], &buffer(), &buffer())
+    }));
+    rows
+}
+
+#[cfg(feature = "ext-interop")]
+pub fn image_desc() -> ExternalImageDescriptor {
+    ExternalImageDescriptor {
+        format: ExternalImageFormat::Rgba8Unorm,
+        extent: [2, 2, 1],
+        tiling: ExternalImageTiling::Optimal,
+        initial_layout: ExternalImageLayout::Undefined,
+        dedicated: None,
+    }
+}
+
+#[cfg(feature = "native-blocking-wait")]
+pub fn native_request() -> NativeKernelRequest {
+    NativeKernelRequest {
+        op: NativeKernelOp::F16Fma,
+        route: NativeKernelRoute::Native,
+        n: 4,
+        m: None,
+    }
+}
+
+/// 任意の口が要る `Result` を返さない操作の表。
+pub fn port_others() -> Vec<Other> {
+    vec![
+        ("compute_extension_values", |d| {
+            let _ = d.compute().unwrap().compute_extension_values();
+        }),
+        ("pipeline_cache_key", |d| {
+            let _ = d.compute().unwrap().pipeline_cache_key(&input(), true);
+        }),
+        ("destroy_texture", |d| {
+            d.textures().unwrap().destroy_texture(texture())
+        }),
+        ("destroy_view", |d| {
+            let t = texture();
+            d.textures()
+                .unwrap()
+                .destroy_view(TextureView::__backend_new(&t, 1, 1, 1))
+        }),
+        ("QuerySetOps::destroy", |d| {
+            d.query_sets().unwrap().destroy(query_set())
+        }),
+    ]
+}
+
 /// `Result` を返す操作の表。値は捨てて `Ok(())` に揃える。
 pub fn failable() -> Vec<Failable> {
+    let mut all = base_failable();
+    all.extend(port_failable());
+    all
+}
+
+/// `Result` を返さない操作の表。
+pub fn others() -> Vec<Other> {
+    let mut all = base_others();
+    all.extend(port_others());
+    all
+}
+
+fn base_failable() -> Vec<Failable> {
     #[cfg_attr(
         not(any(feature = "native-blocking-wait", feature = "ext-interop")),
         allow(unused_mut)
@@ -507,8 +1029,7 @@ pub fn failable() -> Vec<Failable> {
     rows
 }
 
-/// `Result` を返さない操作の表。
-pub fn others() -> Vec<Other> {
+fn base_others() -> Vec<Other> {
     vec![
         ("download_async", |d| {
             d.memory().download_async(&buffer(), 0, 4, Box::new(|_| {}))
