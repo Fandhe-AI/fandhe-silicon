@@ -165,6 +165,5 @@ $ git rev-parse efe76c3b1f2f58d55eceacf17284fd7c14bb6827:crates/contract/src/bac
 9a5f6748312d325ebb5e5bf2b81d8f0a7d04fd00
 9a5f6748312d325ebb5e5bf2b81d8f0a7d04fd00
 ```
-```
 
 squash の push の run は後の push で `cancelled` になったため、(5) は PR の head `efe76c3b` の run を使う。`crates/contract/src/backend_cuda.rs` の blob は PR の head と squash で同じ（`9a5f6748`）。macOS の 2 つの job は `skipped`。
