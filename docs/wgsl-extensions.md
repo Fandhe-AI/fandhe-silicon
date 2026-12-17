@@ -72,3 +72,44 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 | 大きい入力 | `alias` 10,000 段・変数 1,000 個 → 全部 `SampledTexture` |
 | 別のソース | 空文字・短い文字列・多バイト文字 → panic しない |
 | 要る機能 | 5 種類 → 鍵の文字列と順 |
+
+## 能力に照らす入口
+
+```rust
+pub fn check_language_extensions<C: Capabilities + ?Sized>(
+    unit: &TranslationUnit,
+    source: &str,
+    caps: &C,
+) -> Result<(), ContractError>
+```
+
+- 指示をソースの順に、指示の中は名前の順に照らし、最初の拒否で返す。`enable wgpu_binding_array` が 1 回でもあり全部の指示が通ったときだけ、`binding_array_variables` の順に変数を照らす
+- 段階は `Capabilities::query_ex` だけで得る。段階が `S2` 以上なら満たす。`S0`・`S1`・`Unsupported` は満たさない
+- 機能が複数ある名前（`wgpu_binding_array`）は、満たす機能が見つかった時点で受理し、残りは引かない
+- 拒否は `ContractError::ArtifactRejected`（`kind` は `"wgsl"`）。`reason` は `<行>:<列>: <文言>`
+- 名前を載せるのは ASCII の英数字と `_` だけの 64 バイト以下のとき。それ以外はソースの範囲のバイト数だけを載せる
+- 段階の文字列は `S0`〜`S6`・`Unsupported`。理由のある `Unsupported` は `Unsupported(NoApi)` などの形で、`ProvidedBySameGpu` の `backend` の値は載せない
+
+| 照らすもの | 受理 | 文言 | 位置 |
+| ---------- | ---- | ---- | ---- |
+| `enable` の名前 | 機能のどれかが `S2` 以上 | `enable extension not supported by device: <名前>: <機能>=<段階>`（機能ごとに `, ` でつなぐ） | 名前 |
+| 表に無い `enable` | しない。問合せを呼ばない | `unknown enable extension: <名前>` / `unknown enable extension of <n> bytes` | 名前 |
+| `requires` の名前 | `REQUIRES_NAMES` に入る。問合せを呼ばない | `requires name not in the supported set: <名前>` / `…: <n> bytes` | 名前 |
+| 変数の段 | 種類の機能が全部 `S2` 以上 | `enable extension not supported by device: wgpu_binding_array: <機能>=<段階>`（満たさない最初の 1 機能） | 変数の名前 |
+| 種類が決められない変数 | しない | `binding_array element kind not recognized` | 変数の名前 |
+| `diagnostic` の指示 | 見ない | - | - |
+
+`<機能>` は鍵の文字列から `feature:` を除いた名前。
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 段階・理由の文字列 | 8 段階・4 理由 → 固定の文字列 |
+| 名前の境 | 64 バイト → 載せる、65 バイト・非 ASCII → 載せない |
+| 未知の名前 | 表に無い `enable`・集合に無い `requires` → 拒否、問合せなし |
+| 指示の順 | 先の指示が通り後の指示が拒否 → 最初の拒否の位置 |
+| 6 機能 | 2 つ目で満たす → 2 つで止まる、全部不足 → 6 つ並ぶ |
+| 変数の段 | 足りない機能 1 つ → その機能だけ、変数の名前の位置 |
+| 種類が不明な変数 | `struct` の要素 → 別の文言 |
+| 別のソース | 空文字・短い文字列・多バイト文字 → panic しない |
