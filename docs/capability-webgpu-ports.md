@@ -28,7 +28,7 @@
 | 分岐 | `crates/contract/src/backend_metal.rs` の `metal_capability_of` の最初の文 | 2 件の鍵のとき、表と捕捉の値を読まずに `WEBGPU_PORT_UNSUPPORTED` を返す |
 | 経路 | 同 `MetalDevice` の `query`・`query_ex` | どちらも上の関数を通る（probe の結果は `Unsupported` を変えない） |
 
-2 件の鍵は鍵の一覧（機能・downlevel・上限・形式）の外にあり、機能の表・形式の鍵の表・表示先の表・probe の登録の表のどれにも行を持たない。
+2 件の鍵は鍵の一覧（機能・downlevel・上限・形式）の外にあり、機能の表・形式の鍵の表・compute の拡張の表・表示先の表・probe の登録の表のどれにも行を持たない。
 
 device に触れない試験（どの OS でも流れる）。
 
