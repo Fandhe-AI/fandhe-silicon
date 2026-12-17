@@ -153,3 +153,20 @@ cargo test -p fandhe-silicon-core --doc -- entry_gate
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test entry_gate_unsupported
 ```
+
+## 取得の失敗の試験（6/8）
+
+`crates/core/tests/entry_gate_query_failure.rs`（feature `test-support` と `fault-injection` が要る）。
+
+- 内側の表は全部の鍵が `S2`。`FaultInjecting` で包んで取得の失敗や 1 つの鍵の差し替えを差し込み、各試験に差し込まなければ通る対照を置く
+- 拒まれる試験では、出力が前のバイト列のままで下位の呼び出しが 0 回であることを見る
+- 試験 5 件と、それぞれが返す値
+    - `query_failure_gives_s0_and_blocks_every_area`: 問合せは `S0`（理由・根拠なし）。操作は入口の鍵の `CapabilityInsufficient { actual: S0 }`（内側の表は読まれない）
+    - `query_failure_differs_from_unsupported_and_from_a_level_shortage`: 確かめた非対応は `Unsupported { op, backend }`、取得の失敗は `actual: S0`、段階の不足は `actual: S1` で、互いに等しくない
+    - `overridden_requirement_s0_names_the_requirement`: 要求の鍵だけが `S0` のとき、要求の鍵の `CapabilityInsufficient { actual: S0 }`
+    - `enumerate_or_acquire_failure_blocks_the_operation`: 列挙の失敗も取得の失敗も `S0` で、機能は読まれず、操作は `actual: S0` で拒まれる
+    - `probe_outcomes_map_to_values_that_follow_the_query_rules`: `ProbeOutcome` の 4 値の写しが、問合せの値の規則を通る（`Failed` は `Unsupported` ではない）
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_gate_query_failure
+```
