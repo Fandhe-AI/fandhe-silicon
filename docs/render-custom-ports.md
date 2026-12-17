@@ -72,6 +72,8 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support,grap
 | `metal_render_encoders_are_not_found_in_a_user_table` | `ProductIndependent`（`Graphics`） | 描画先から作った `RenderEncoder` について、同じことを確かめる | あり |
 | `render_custom_port_queries_do_not_change_with_device_state` | `ProductIndependent`（`Graphics`） | 確保・描画先の作成・パイプラインの作成・記録先の作成の前後で、2 つの鍵の値と `generation()` が同じ | あり |
 
+provider の戻りは `__backend_unscoped` を通してから `as_custom` に渡す。
+
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support,graphics --lib render_custom_port_device_tests -- --ignored
 ```

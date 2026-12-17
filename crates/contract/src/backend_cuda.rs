@@ -751,11 +751,11 @@ fn driver_library_present() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
-/// 要求を検査し、ドライバが読めれば device 0 の context と stream を作って `CudaDevice` を返す。
+/// 要求を検査し、ドライバが読めれば device 0 の context と stream を作り、`CudaDevice` を包んで返す。
 /// 基準の event の作成・記録・同期の失敗は `BackendFailure`（`op` は `record_event`）、それ以外は `DeviceUnavailable`。
 /// `CudaDeviceProvider::request` から呼ばれる。
 fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
-    open_device(req).map(|d| Box::new(d) as Box<dyn Device>)
+    open_device(req).map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
 }
 
 /// `request_device` の本体。具体の型 `CudaDevice` を返し、device の要る試験がこれを呼ぶ。
@@ -1306,6 +1306,7 @@ fn capture_cuda_probe(
 /// `Shared`・`Imported` を `Unsupported` で拒む。検査を通った後は device を作り、ドライバが
 /// 読めない・context や属性の取得に失敗したときは `DeviceUnavailable` を返す。
 /// ホストメモリのマップの可否の属性の読み取りの失敗は `request` を失敗させず、その機能の `query` を `S0` にする。
+/// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CudaDeviceProvider;
 
@@ -1399,7 +1400,8 @@ macro_rules! injected_nvrtc_provider {
         impl DeviceProvider for $name {
             fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
                 note_request_call();
-                open_device_with(req, || $version).map(|d| Box::new(d) as Box<dyn Device>)
+                open_device_with(req, || $version)
+                    .map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
             }
         }
     )*};

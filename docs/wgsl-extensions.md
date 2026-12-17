@@ -161,3 +161,150 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 | 指示と変数の順 | 後ろの `enable`・`requires` の拒否 → 変数の拒否より先に返り、変数の機能は記録に無い。指示が全部通る → 変数の拒否 |
 | 同じ入力を 2 度 | 受理 1 つ・拒否 2 つの入力 → 2 度とも同じ結果と記録。構文木は呼ぶ前と等しい |
 | 位置 | 2 行目の名前・多バイト文字のコメントの後の名前 → 名前の先頭の行と列（列は UTF-8 のバイト） |
+
+## 完了の条件の確かめ
+
+base `038d5515f181caa5f1c94cf86532f70d975d8a83` の上で、各段のマージ（squash）が足した名前と件数を引き直した値。private spec 側の記録に従う（ポインタのみ）。
+
+### 型・関数・試験の所在
+
+名前は各段の squash の差から取り、`git grep -nE '^ *(pub )?(const|enum|struct|type|fn) <名前>\b' <base> -- <ファイル>` でそれぞれ 1 件を確かめた。非公開のメソッドと試験の補助は載せない。
+
+2/8 `crates/core/src/wgsl/extensions.rs`（定数 1・関数 1・試験 4）
+
+```text
+REQUIRES_NAMES
+enable_features
+enable_table_matches_literals
+unknown_names_are_none
+requires_names_literal
+requires_names_not_enable_names
+```
+
+3/8 同じファイル（型 4・関数 4・試験 11）
+
+```text
+BindingArrayElement
+BindingArrayVariable
+NamedType
+TypeNames
+required_features
+address_space_element
+builtin_element
+binding_array_variables
+binding_array_builtin_name_table
+binding_array_buffers_by_address_space
+binding_array_follows_alias
+binding_array_user_names_hide_builtins
+binding_array_undecidable_elements
+binding_array_alias_cycles
+binding_array_ignored_places
+binding_array_names_and_order
+binding_array_large_input
+binding_array_foreign_source_does_not_panic
+binding_array_required_features_literals
+```
+
+4/8 同じファイル（定数 1・関数 7・試験 8）
+
+```text
+MAX_PRINTED_NAME_BYTES
+level_text
+feature_name
+is_printable_name
+reject
+reject_named
+first_satisfied
+check_language_extensions
+level_and_reason_texts
+printable_name_boundary
+unknown_names_do_not_query
+first_directive_in_source_order_wins
+binding_array_stops_at_first_satisfied
+variable_stage_reports_one_missing_feature
+unknown_element_has_its_own_message
+no_declaration_skips_variables_and_foreign_source_is_safe
+```
+
+5/8 `crates/core/tests/wgsl_extensions.rs`（試験 19）
+
+```text
+enable_f16_levels
+enable_clip_distances_levels
+enable_dual_source_blending_levels
+enable_wgpu_mesh_shader_levels
+enable_wgpu_ray_query_levels
+enable_wgpu_ray_query_vertex_return_levels
+enable_wgpu_ray_tracing_pipeline_levels
+enable_wgpu_cooperative_matrix_levels
+enable_draw_index_levels
+enable_primitive_index_levels
+enable_wgpu_per_vertex_levels
+enable_wgpu_int16_levels
+enable_subgroups_levels
+reasons_are_distinguished
+unlisted_feature_is_rejected
+subgroups_are_gated_by_subgroup_only
+unknown_names_are_rejected_without_queries
+sources_without_directives_are_accepted
+query_is_limited_to_the_feature_key
+```
+
+6/8 同じファイル（試験 9）
+
+```text
+binding_array_declaration_accepts_any_one_feature
+binding_array_declaration_lists_all_six_features
+binding_array_declaration_ignores_storage_resource_feature
+binding_array_variable_requires_each_feature
+binding_array_variable_needs_only_its_features
+binding_array_variable_reports_first_missing_feature
+binding_array_variables_are_checked_in_source_order
+binding_array_unrecognized_elements_are_rejected
+binding_array_without_declaration_is_accepted
+```
+
+7/8 同じファイル（試験 12）
+
+```text
+requires_readonly_and_readwrite_storage_textures_is_accepted
+requires_packed_4x8_integer_dot_product_is_accepted
+requires_pointer_composite_access_is_accepted
+requires_unrestricted_pointer_parameters_is_rejected
+requires_set_is_three_names
+requires_names_outside_the_set_are_rejected_without_queries
+requires_name_in_enable_is_unknown
+rejection_phrases_are_distinguishable
+first_rejection_in_source_order_is_returned
+directive_rejection_precedes_variable_rejection
+repeated_checks_return_the_same_result
+positions_point_at_the_name
+```
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_extensions` | 40 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::extensions` | 23 | 0 | 0 |
+
+`#[ignore` の属性の行は、上の 2 つのファイルのどちらも 0 件。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`git show --format= <sha> -- <パス>`）で測った変更行の数。
+
+| 段 | `Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml` | `crates/core/Cargo.toml` | unsafe | `#[ignore` |
+| -- | -- | -- | -- | -- |
+| 2/8 | 0 | 0 | 0 | 0 |
+| 3/8 | 0 | 0 | 0 | 0 |
+| 4/8 | 0 | 0 | 0 | 0 |
+| 5/8 | 0 | 4 | 0 | 0 |
+| 6/8 | 0 | 0 | 0 | 0 |
+| 7/8 | 0 | 0 | 0 | 0 |
+
+5/8 の 4 行は空行 1 行と `[[test]]` の 1 項目（3 行）の追加。
+
+### CI の run
+
+7/8 のマージ（`f1e86ccadb5abd1c0e6518e623ccf59a91161142`）の main の push の run `50093289068`（workflow `CI`、head は同じ commit）の結論は success。

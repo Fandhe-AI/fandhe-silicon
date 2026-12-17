@@ -1,13 +1,13 @@
 //! fandhe-silicon の上 crate（wgpu 風の層）。
 //!
 //! 上位ライブラリ（fandhe-ai・vector-db・fandhe-3d）が使う入口。`fandhe-silicon-core` の
-//! 契約の型と操作の上に組み立て、チップ固有の型は公開面へ出さない（`fandhe-silicon-exec` への依存は
-//! Cargo.toml にあるが、このソースは exec の項目を使っていない）。`unsafe` は使わない（spec BUILD-56）。
+//! 契約の型と操作の上に組み立て、チップ固有の型は公開面へ出さない（`UpperExec` は
+//! `fandhe-silicon-exec` の `Exec` を持つ）。`unsafe` は使わない（spec BUILD-56）。
 //!
 //! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値）、
 //! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
 //! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
-//! `Buffer`（バッファの包み）。
+//! `Buffer`（バッファの包み）、`UpperExec`（下-2 の窓口）。
 #![forbid(unsafe_code)]
 
 mod bind_group;
@@ -23,3 +23,7 @@ pub use device::{Queue, UpperDevice};
 pub use encoder::{CommandBuffer, CommandEncoder, SubmitId};
 pub use pass::{ComputePass, ComputePassReady, ComputePassWithPipeline};
 pub use pipeline::ComputePipeline;
+
+mod exec_ops;
+
+pub use exec_ops::UpperExec;

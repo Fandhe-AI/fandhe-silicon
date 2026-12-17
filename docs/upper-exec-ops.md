@@ -1,0 +1,43 @@
+# 上の層の下-2 の窓口の型の所在（TASK-2398）
+
+## 記録の所在
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2398。
+
+## 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 型 | `UpperExec<'d>`（`crates/upper/src/exec_ops.rs`。`lib.rs` から `pub use`）。欄は下-2 の `Exec<'d>` が 1 つだけで、公開の欄は無い |
+| 作る関数 | `UpperDevice::exec`・`UpperDevice::exec_with_default`（`crates/upper/src/device.rs`） |
+| 読む関数 | `UpperExec::default_opt_in` |
+| 試験 | `crates/upper/tests/upper_exec_ops.rs` |
+| 試験用の device | `Recorder`（`crates/upper/tests/common/mod.rs`） |
+
+## 関数ごとの動き
+
+| 関数 | 動き |
+| ---- | ---- |
+| `UpperDevice::exec` | `Exec::deny_by_default` で作る。既定の opt-in は `OptIn::default()`（両方偽） |
+| `UpperDevice::exec_with_default` | 渡した `OptIn` を既定にして `Exec::new` で作る |
+| `UpperExec::default_opt_in` | 作るときに決めた既定を返す。既定を変える関数は無い |
+
+- 作る関数は呼ぶたびに新しい値を作り、契約の操作を呼ばない。同じ device から既定の違う値を同時に持てる。
+- f32 の非正規化数の判定は `Exec` の値ごとに保持されるので、1 つ作って使い回す。
+- `UpperDevice` と `Queue` の欄は `&dyn Device` の 1 つのまま。
+
+## 試験
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `exec_denies_by_default` | `exec()` | `default_opt_in()` が両方偽で、`OptIn::default()` と等しい |
+| `exec_with_default_keeps_the_given_value` | 4 通りの `OptIn` で 4 つの値を同時に持つ | 全部作った後に読んでも、それぞれ渡した値と等しい |
+| `creating_exec_calls_no_contract_operation` | `exec()` と `exec_with_default` の 4 通りを作って `default_opt_in()` を読む | `Recorder` の呼び出しの記録が空 |
+
+## 確かめ方
+
+```text
+cargo test -p fandhe-silicon-upper --test upper_exec_ops
+make upper-source-check
+make upper-layer-check
+```

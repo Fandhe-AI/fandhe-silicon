@@ -100,6 +100,8 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --li
 | `a_user_device_returns_to_its_own_type` | `ProductIndependent`（`ComputeOnly`） | 利用者が実装した device は自分の型に `Some`（値を保つ）、Metal の型は `None`。Metal の device は利用者の型に `None` | あり |
 | `custom_port_queries_do_not_change_with_device_state` | `ProductIndependent`（`ComputeOnly`） | 確保・書き込み・空の投入の前後で、3 つの鍵の値と `generation()` が同じ | あり |
 
+provider の戻りは `__backend_unscoped` を通してから `as_custom` に渡す。
+
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal --lib custom_port_device_tests -- --ignored
 ```
