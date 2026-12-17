@@ -4,6 +4,7 @@
 //! 関数が未登録のあいだは `ErrorRouter` が上限つきで値を持ち、`take_uncaptured_errors` で読める。
 //! エラーの範囲の開始と終了は `ErrorScopes`・`ErrorScope` が受け持ち、積みは呼んだスレッドごとに持つ。
 //! `ErrorFilter::of` は `ContractError` の値から範囲の種類を引く。
+//! `ErrorScope::suppressed_count` は、範囲が値を持たずに数えた 2 件目以降の件数を読む。
 //! 背後実装の API は呼ばない。名前は仮。
 
 use std::collections::{HashMap, VecDeque};
@@ -371,6 +372,45 @@ impl ErrorScopes for ErrorRouter {
 /// let scope = r.push_error_scope(ErrorFilter::Validation);
 /// assert_eq!(scope.pop().unwrap(), None);
 /// ```
+///
+/// 2 件目以降は値を持たず、件数だけ `suppressed_count` で読める。
+///
+/// ```
+/// use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorRouter, ErrorScopes};
+/// use fandhe_silicon_core::error::ContractError;
+/// let r = ErrorRouter::new();
+/// let scope = r.push_error_scope(ErrorFilter::OutOfMemory);
+/// for n in [16, 32] {
+///     let e = ContractError::AllocationFailed { requested_bytes: n };
+///     r.record_returned(ErrorFilter::of(&e), &e);
+/// }
+/// assert_eq!(scope.suppressed_count(), 1);
+/// assert_eq!(
+///     scope.pop().unwrap(),
+///     Some(ContractError::AllocationFailed { requested_bytes: 16 })
+/// );
+/// ```
+///
+/// 閉じた範囲は `pop` が `self` を消費するので、もう一度閉じられない。
+///
+/// ```compile_fail,E0382
+/// use fandhe_silicon_core::error_scope::ErrorScope;
+/// fn twice(scope: ErrorScope<'_>) {
+///     let _ = scope.pop();
+///     let _ = scope.pop();
+/// }
+/// ```
+///
+/// 欄が非公開なので、`push_error_scope` を通さずに範囲を組めない。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::error_scope::{ErrorRouter, ErrorScope};
+/// use std::marker::PhantomData;
+/// use std::thread::ThreadId;
+/// fn f(router: &ErrorRouter, thread: ThreadId) {
+///     let _ = ErrorScope { router, id: 0, thread, _not_send: PhantomData };
+/// }
+/// ```
 #[must_use]
 pub struct ErrorScope<'a> {
     router: &'a ErrorRouter,
@@ -380,6 +420,18 @@ pub struct ErrorScope<'a> {
 }
 
 impl ErrorScope<'_> {
+    /// この範囲が値を持たずに数えた、2 件目以降の件数。範囲は開いたまま。
+    ///
+    /// `pop` は件数を返さないので、`pop` の前に読む。
+    #[must_use]
+    pub fn suppressed_count(&self) -> u64 {
+        let st = self.router.lock();
+        st.scopes
+            .get(&self.thread)
+            .and_then(|s| s.iter().find(|e| e.id == self.id))
+            .map_or(0, |e| e.extra)
+    }
+
     /// 範囲を閉じ、最初に捕捉した値を返す（無ければ `Ok(None)`）。
     ///
     /// 呼んだスレッドの積みの最も内側でなければ `InvalidArgument` を返す。
@@ -925,5 +977,35 @@ mod tests {
         assert_eq!(count(Some(OutOfMemory)), 1);
         assert_eq!(count(Some(Internal)), 2);
         assert_eq!(count(None), 3);
+    }
+
+    #[test]
+    fn suppressed_count_saturates_at_max() {
+        let r = ErrorRouter::new();
+        let scope = r.push_error_scope(Validation);
+        assert_eq!(scoped(&r, Validation, "a"), None);
+        r.lock()
+            .innermost_mut(thread::current().id(), Validation)
+            .unwrap()
+            .extra = u64::MAX;
+        assert_eq!(scoped(&r, Validation, "b"), None);
+        assert_eq!(scope.suppressed_count(), u64::MAX);
+        assert_eq!(scope.pop().unwrap(), Some(err("a")));
+    }
+
+    #[test]
+    fn suppressed_count_reads_a_non_innermost_scope() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        assert_eq!(outer.suppressed_count(), 0);
+        for s in ["a", "b", "c"] {
+            assert_eq!(scoped(&r, Validation, s), None);
+        }
+        let inner = r.push_error_scope(Validation);
+        assert_eq!(scoped(&r, Validation, "d"), None);
+        assert_eq!(outer.suppressed_count(), 2);
+        assert_eq!(inner.suppressed_count(), 0);
+        assert_eq!(inner.pop().unwrap(), Some(err("d")));
+        assert_eq!(outer.pop().unwrap(), Some(err("a")));
     }
 }
