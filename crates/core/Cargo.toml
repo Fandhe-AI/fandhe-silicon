@@ -269,6 +269,10 @@ name = "device_fault_hooks"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "device_cancel_notify"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "device_artifact_hooks"
 required-features = ["artifact-inspection"]
 
