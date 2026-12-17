@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 署名: `fn errors(&self) -> &ErrorRouter`。既定の本体は無く、必須の method
 - 動き: 部品 `ErrorRouter`（[error-scope](error-scope.md)）への参照を返すだけ。範囲の開始・口の登録・取り出しは返った参照から行う
 - 操作が返したエラーを範囲へ写すのは実装する側。試験用の `StubDevice` は部品を欄に持つだけで、操作の失敗を範囲へ入れない（3 種類の範囲を開いたまま別の device の handle への `upload` を失敗させると、呼び手に `Err` が返り、3 つの範囲の `pop` は `Ok(None)`）
-- device どうしは部品を共有しない。片方で開いた範囲へ、他方に渡したエラーは入らない
+- device どうしは部品を共有しない（Metal の `Shared` は「背後実装の provider が返す device」の節）。片方で開いた範囲へ、他方に渡したエラーは入らない
 - 範囲を開いたままの `destroy()` は、借用が残るので E0505 で拒まれる（`compile_fail` の doctest）
 
 ## wasm32 での `StubDevice`
@@ -107,4 +107,20 @@ cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 cargo test -p fandhe-silicon-core --test error_report_queue
 cargo test -p fandhe-silicon-core --test error_report_queue --all-features
 cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
+```
+
+## 背後実装の provider が返す device
+
+- 包む所: `MetalDeviceProvider::request`・`VulkanDeviceProvider::request`（`crates/contract/src/backend_metal.rs`・`backend_vulkan.rs`）と、`crates/contract/src/backend_cuda.rs` の `request_device`（`CudaDeviceProvider::request` が呼ぶ）・`injected_nvrtc_provider!` の `request` が、作った device を `__backend_scoped` に渡して返す（TASK-140）
+- 包まない所: feature `fault-injection` の `MetalDefaultDeviceNoneProvider` に、合う中身の `Imported` を渡したとき。差し込みは当たらず、渡された device を使う device が包まれずに返る
+- Metal の `Shared`: 返す device は、同じ `MetalDevice` を持つどうしで `errors()` の部品も同じになる（`SharedMetalDevice::errors` が中の device の部品を返す）
+- ネイティブの口: feature `native-handles` の `native_device_objects`・`buffer_from_native`・`texture_from_native` は、`__backend_unscoped` を通した device を `as_custom` で照らす
+- 具体型: provider の戻りを `as_custom` で具体型へ戻すときは、先に `__backend_unscoped` を通す
+- 試験: `crates/contract/tests/scoped_provider_wiring.rs` が、上の包む所と外す所をソースの字句で確かめる。device には触れない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --test scoped_provider_wiring
+make darwin-clippy
 ```
