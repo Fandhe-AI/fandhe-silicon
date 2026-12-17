@@ -152,26 +152,39 @@ fn call_entry(
     (r, untouched)
 }
 
-/// 3 つの入口を呼び、それぞれが自分の関数名の `Unsupported` を返したかを返す。
+/// `r` が `op` の 3 つの入口の固定の報告（6 欄）を持つ `Ok(Outcome::Unavailable { .. })` か。
+fn is_three_entry_report(r: &Result<Outcome, ContractError>, op: OpId) -> bool {
+    let Ok(Outcome::Unavailable { report }) = r else {
+        return false;
+    };
+    report.op == op
+        && report.route.is_none()
+        && report.native_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.fallback_reason == Some(UnavailableReason::SemanticsNotPreservable)
+        && report.observed_level.is_none()
+        && report.f32_denormal.is_none()
+}
+
+/// 3 つの入口を呼び、それぞれが自分の識別子の固定の報告を返したかを返す。
 fn call_three_entries(exec: &Exec<'_>, over: Option<OptIn>) -> [(&'static str, bool); 3] {
-    fn is_named_unsupported(r: Result<Outcome, ContractError>, name: &'static str) -> bool {
-        matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name)
-    }
     [
         (
             "external_interop_shared_memory",
-            is_named_unsupported(
-                exec.external_interop_shared_memory(over),
-                "external_interop_shared_memory",
+            is_three_entry_report(
+                &exec.external_interop_shared_memory(over),
+                OpId::ExternalInteropSharedMemory,
             ),
         ),
         (
             "hardware_ray_tracing",
-            is_named_unsupported(exec.hardware_ray_tracing(over), "hardware_ray_tracing"),
+            is_three_entry_report(&exec.hardware_ray_tracing(over), OpId::HardwareRayTracing),
         ),
         (
             "unified_memory_sharing",
-            is_named_unsupported(exec.unified_memory_sharing(over), "unified_memory_sharing"),
+            is_three_entry_report(
+                &exec.unified_memory_sharing(over),
+                OpId::UnifiedMemorySharing,
+            ),
         ),
     ]
 }

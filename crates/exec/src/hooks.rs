@@ -23,7 +23,11 @@ const fn op_slot(op: OpId) -> Option<usize> {
         OpId::SubgroupSumU32 => Some(1),
         OpId::SubgroupSumF32 => Some(2),
         OpId::AtomicAdd => Some(3),
-        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => None,
+        OpId::IntegerDotProduct
+        | OpId::AtomicOutsideAdd
+        | OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => None,
     }
 }
 

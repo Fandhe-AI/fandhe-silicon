@@ -1,6 +1,7 @@
 //! 経路が決まった入口が返す `ContractError::Unsupported` の `op`・`backend` 欄の試験（TASK-919）。
 //!
-//! 公開のパスだけを使い、7 つの入口が返す欄の値（入口の関数名と device の背後実装）を照らす。
+//! 公開のパスだけを使い、4 つの入口が返す欄の値（入口の関数名と device の背後実装）と、
+//! 3 つの入口が返す報告の 6 欄を照らす。
 
 mod common;
 
@@ -9,8 +10,8 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_exec::{
-    AtomicAddOperands, Exec, F16FmaOperands, OptIn, Outcome, SubgroupSumF32Operands,
-    SubgroupSumU32Operands,
+    AtomicAddOperands, Exec, F16FmaOperands, OpId, OptIn, Outcome, SubgroupSumF32Operands,
+    SubgroupSumU32Operands, UnavailableReason,
 };
 
 const CPU_OK: Option<OptIn> = Some(OptIn {
@@ -34,6 +35,25 @@ fn expect_fields(r: Result<Outcome, ContractError>, op: &str, backend: BackendKi
         }
         _ => panic!("expected Unsupported for {op}"),
     }
+}
+
+/// `r` が `op` の 3 つの入口の固定の報告（6 欄）を持つ `Ok(Outcome::Unavailable { .. })` であることを照らす。
+fn expect_three_entry_report(r: &Result<Outcome, ContractError>, op: OpId) {
+    let Ok(Outcome::Unavailable { report }) = r else {
+        panic!("expected Unavailable for {op:?}");
+    };
+    assert_eq!(report.op, op);
+    assert_eq!(report.route, None);
+    assert_eq!(
+        report.native_reason,
+        Some(UnavailableReason::SemanticsNotPreservable)
+    );
+    assert_eq!(
+        report.fallback_reason,
+        Some(UnavailableReason::SemanticsNotPreservable)
+    );
+    assert_eq!(report.observed_level, None);
+    assert_eq!(report.f32_denormal, None);
 }
 
 #[test]
@@ -95,20 +115,14 @@ fn unsupported_carries_entry_name_and_device_backend() {
         "atomic_add",
         backend,
     );
-    expect_fields(
-        exec.external_interop_shared_memory(None),
-        "external_interop_shared_memory",
-        backend,
+    expect_three_entry_report(
+        &exec.external_interop_shared_memory(None),
+        OpId::ExternalInteropSharedMemory,
     );
-    expect_fields(
-        exec.hardware_ray_tracing(None),
-        "hardware_ray_tracing",
-        backend,
-    );
-    expect_fields(
-        exec.unified_memory_sharing(None),
-        "unified_memory_sharing",
-        backend,
+    expect_three_entry_report(&exec.hardware_ray_tracing(None), OpId::HardwareRayTracing);
+    expect_three_entry_report(
+        &exec.unified_memory_sharing(None),
+        OpId::UnifiedMemorySharing,
     );
 }
 

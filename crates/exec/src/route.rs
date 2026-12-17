@@ -32,7 +32,20 @@ pub enum OpId {
     IntegerDotProduct,
     /// 加算のほかの atomic。計算の経路を持たない。
     AtomicOutsideAdd,
+    /// 外部の共有メモリとの相互運用。計算の経路を持たない。
+    ExternalInteropSharedMemory,
+    /// ハードウェアのレイトレーシング。計算の経路を持たない。
+    HardwareRayTracing,
+    /// 統合メモリの共有。計算の経路を持たない。
+    UnifiedMemorySharing,
 }
+
+/// 3 つの入口 `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` の識別子を、この順に持つ。
+pub const SEMANTICS_NOT_PRESERVABLE: &[OpId] = &[
+    OpId::ExternalInteropSharedMemory,
+    OpId::HardwareRayTracing,
+    OpId::UnifiedMemorySharing,
+];
 
 /// 経路が使えない理由。FB-23。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +91,9 @@ mod tests {
             OpId::AtomicAdd,
             OpId::IntegerDotProduct,
             OpId::AtomicOutsideAdd,
+            OpId::ExternalInteropSharedMemory,
+            OpId::HardwareRayTracing,
+            OpId::UnifiedMemorySharing,
         ];
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate() {

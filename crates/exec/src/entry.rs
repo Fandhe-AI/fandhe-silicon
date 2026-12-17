@@ -9,7 +9,8 @@
 //! `Ok(Outcome::Ran { .. })` を返す。device の形（feature `native-blocking-wait`）の列は、
 //! buffer を読み出して計算し、書き戻す（`device_cpu` の関数。TASK-260）。
 //! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
-//! `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` は能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
+//! `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` の 3 つの入口は、能力を問い合わせず
+//! `Ok(Outcome::Unavailable { .. })` を返す（TASK-926）。
 //! 4 つの入口は最初に要素数と出力の数を検査し（`length` の関数。`docs/spec/05-tasks.md` の TASK-924）、
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
@@ -68,23 +69,29 @@ fn native_probe_request(
     })
 }
 
-/// 操作に対応する機能の問合せの鍵。計算の経路を持たない操作は `None`。
-fn feature_of(op: OpId) -> Option<FeatureId> {
+/// 操作に対応する機能の問合せの鍵。能力を問い合わせない操作は、固定の報告に載せる理由を `Err` で返す。
+fn feature_of(op: OpId) -> Result<FeatureId, UnavailableReason> {
     match op {
-        OpId::F16Fma => Some(FEATURE_SHADER_F16),
-        OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => Some(FEATURE_SUBGROUP),
-        OpId::AtomicAdd => Some(FEATURE_SHADER_FLOAT32_ATOMIC),
-        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => None,
+        OpId::F16Fma => Ok(FEATURE_SHADER_F16),
+        OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => Ok(FEATURE_SUBGROUP),
+        OpId::AtomicAdd => Ok(FEATURE_SHADER_FLOAT32_ATOMIC),
+        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
+            Err(UnavailableReason::OutsideVocabulary)
+        }
+        OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => Err(UnavailableReason::SemanticsNotPreservable),
     }
 }
 
 /// 計算の経路を持たない操作の報告。能力・印・device の状態によらず同じ値になる。
 fn no_route_report(op: OpId) -> RouteReport {
+    let reason = feature_of(op).err();
     RouteReport {
         op,
         route: None,
-        native_reason: Some(UnavailableReason::OutsideVocabulary),
-        fallback_reason: Some(UnavailableReason::OutsideVocabulary),
+        native_reason: reason,
+        fallback_reason: reason,
         observed_level: None,
         f32_denormal: None,
     }
@@ -175,7 +182,7 @@ impl<'d> Exec<'d> {
     /// 指定した操作では能力の段階を見ず、報告の `native_reason` が
     /// `UnavailableReason::ForcedUnsupported` になる。`query_ex` は今までどおり 1 回呼び、
     /// 報告の `observed_level` はその値のまま。`GpuEmulated`・`Cpu` は効く印が許すときだけ候補に入る。
-    /// 計算の経路を持たない 2 つの操作を渡しても報告は変わらない。
+    /// 計算の経路を持たない 2 つの操作と、3 つの入口の識別子を渡しても報告は変わらない（理由は `ForcedUnsupported` にならない）。
     /// 指定していない操作・3 つの入口・既定の印は変わらない。何度呼んでも指定は足し合わさる。
     #[cfg(feature = "fault-injection")]
     #[must_use]
@@ -191,7 +198,7 @@ impl<'d> Exec<'d> {
     /// 差し込みのある組では、経路の選び方が求める判定がその値になり、その値で経路が決まった報告の
     /// `f32_denormal` の `basis` が `F32DenormalBasis::Injected` になる。差し込みの無い組は
     /// 今までどおり入口の判定を使う。同じ組で呼び直すと後の値が効く。
-    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）と計算の経路を持たない 2 つの操作では報告が変わらない。
+    /// 判定を求めない操作（`F16Fma`・`SubgroupSumU32`）と計算の経路を持たない 2 つの操作、3 つの入口の識別子では報告が変わらない。
     /// `force_unsupported` で指定した操作では `Native` に差し込んでも `Native` は選ばれない。
     /// 3 つの入口・既定の印・`query_ex` を呼ぶ回数（1 回）は変わらない。
     #[cfg(feature = "fault-injection")]
@@ -224,7 +231,7 @@ impl<'d> Exec<'d> {
         opt_in: Option<OptIn>,
         name: &'static str,
     ) -> Result<RouteReport, ContractError> {
-        let Some(feature) = feature_of(op) else {
+        let Ok(feature) = feature_of(op) else {
             return Ok(no_route_report(op));
         };
         let judge = |route: Route| -> Result<DenormalJudgment, ContractError> {
@@ -260,7 +267,7 @@ impl<'d> Exec<'d> {
     /// 同じ device の値・同じ操作・同じ `opt_in` で入口を呼んだときと同じ報告を返す
     /// （入口が `Ok(Outcome::Unavailable { report })` か `Ok(Outcome::Ran { report })` を返す呼び出しでは `report` と等しい）。
     /// 経路が `None` の報告も、経路がある報告も `Ok`。
-    /// `OpId::IntegerDotProduct`・`OpId::AtomicOutsideAdd` は `query_ex` を呼ばず、`opt_in` によらない同じ報告を `Ok` で返す。
+    /// `OpId::IntegerDotProduct`・`OpId::AtomicOutsideAdd` と `SEMANTICS_NOT_PRESERVABLE` の 3 つの値は `query_ex` を呼ばず、`opt_in` によらない同じ報告を `Ok` で返す。
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Native`・`Route::GpuEmulated` で、差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "query_route", backend })` を返す
     /// （`backend` は `Device::backend()` の値）。ただし feature `native-blocking-wait` で device が `native_kernels()` を持つときは、
@@ -567,25 +574,34 @@ impl<'d> Exec<'d> {
         })
     }
 
-    /// 外部との共有メモリ。能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
+    /// 外部との共有メモリ。能力・`opt_in`・device の状態によらず `Ok(Outcome::Unavailable { report })` を返す。
+    /// `report` は `query_route(OpId::ExternalInteropSharedMemory, opt_in)` と等しい。能力を問い合わせず、代わりの計算もしない。
     pub fn external_interop_shared_memory(
         &self,
         opt_in: Option<OptIn>,
     ) -> Result<Outcome, ContractError> {
         let _ = opt_in;
-        Err(self.unsupported("external_interop_shared_memory"))
+        Ok(Outcome::Unavailable {
+            report: no_route_report(OpId::ExternalInteropSharedMemory),
+        })
     }
 
-    /// ハードウェアのレイトレーシング。能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
+    /// ハードウェアのレイトレーシング。能力・`opt_in`・device の状態によらず `Ok(Outcome::Unavailable { report })` を返す。
+    /// `report` は `query_route(OpId::HardwareRayTracing, opt_in)` と等しい。能力を問い合わせず、代わりの計算もしない。
     pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
-        Err(self.unsupported("hardware_ray_tracing"))
+        Ok(Outcome::Unavailable {
+            report: no_route_report(OpId::HardwareRayTracing),
+        })
     }
 
-    /// 統合メモリの共有。能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
+    /// 統合メモリの共有。能力・`opt_in`・device の状態によらず `Ok(Outcome::Unavailable { report })` を返す。
+    /// `report` は `query_route(OpId::UnifiedMemorySharing, opt_in)` と等しい。能力を問い合わせず、代わりの計算もしない。
     pub fn unified_memory_sharing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {
         let _ = opt_in;
-        Err(self.unsupported("unified_memory_sharing"))
+        Ok(Outcome::Unavailable {
+            report: no_route_report(OpId::UnifiedMemorySharing),
+        })
     }
 }
 
@@ -640,8 +656,16 @@ mod tests {
         );
     }
 
-    fn is_unsupported(r: &Result<Outcome, ContractError>) -> bool {
-        matches!(r, Err(ContractError::Unsupported { .. }))
+    /// 3 つの入口の固定の報告の期待。
+    fn three_entry_report(op: OpId) -> RouteReport {
+        RouteReport {
+            op,
+            route: None,
+            native_reason: Some(UnavailableReason::SemanticsNotPreservable),
+            fallback_reason: Some(UnavailableReason::SemanticsNotPreservable),
+            observed_level: None,
+            f32_denormal: None,
+        }
     }
 
     #[test]
@@ -842,13 +866,24 @@ mod tests {
     }
 
     #[test]
-    fn three_entries_are_unsupported_for_any_opt_in() {
+    fn three_entries_are_unavailable_for_any_opt_in() {
         let dev = stub();
         let exec = Exec::deny_by_default(&dev);
         for o in ALL_OPT.into_iter().map(Some).chain([None]) {
-            assert!(is_unsupported(&exec.external_interop_shared_memory(o)));
-            assert!(is_unsupported(&exec.hardware_ray_tracing(o)));
-            assert!(is_unsupported(&exec.unified_memory_sharing(o)));
+            for (r, op) in [
+                (
+                    exec.external_interop_shared_memory(o),
+                    OpId::ExternalInteropSharedMemory,
+                ),
+                (exec.hardware_ray_tracing(o), OpId::HardwareRayTracing),
+                (exec.unified_memory_sharing(o), OpId::UnifiedMemorySharing),
+            ] {
+                let Ok(Outcome::Unavailable { report }) = r else {
+                    panic!("expected Unavailable");
+                };
+                assert_eq!(report, three_entry_report(op));
+                assert_eq!(report, exec.query_route(op, o).unwrap());
+            }
         }
     }
 
@@ -1166,18 +1201,29 @@ mod forced_tests {
             let exec = OPS
                 .into_iter()
                 .fold(Exec::deny_by_default(&dev), |e, op| e.force_unsupported(op));
-            for (r, name) in [
+            for (r, op) in [
                 (
                     exec.external_interop_shared_memory(o),
-                    "external_interop_shared_memory",
+                    OpId::ExternalInteropSharedMemory,
                 ),
-                (exec.hardware_ray_tracing(o), "hardware_ray_tracing"),
-                (exec.unified_memory_sharing(o), "unified_memory_sharing"),
+                (exec.hardware_ray_tracing(o), OpId::HardwareRayTracing),
+                (exec.unified_memory_sharing(o), OpId::UnifiedMemorySharing),
             ] {
-                let Err(ContractError::Unsupported { op, .. }) = r else {
-                    panic!("expected Unsupported");
+                let Ok(Outcome::Unavailable { report }) = r else {
+                    panic!("expected Unavailable");
                 };
-                assert_eq!(op, name);
+                assert_eq!(
+                    report,
+                    RouteReport {
+                        op,
+                        route: None,
+                        native_reason: Some(UnavailableReason::SemanticsNotPreservable),
+                        fallback_reason: Some(UnavailableReason::SemanticsNotPreservable),
+                        observed_level: None,
+                        f32_denormal: None,
+                    }
+                );
+                assert_eq!(report, exec.query_route(op, o).unwrap());
             }
         }
     }

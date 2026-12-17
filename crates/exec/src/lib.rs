@@ -21,6 +21,7 @@
 //! 同じ feature の下で、`Exec::inject_denormal` と判定の値 `DenormalInjection`、
 //! 報告の根拠の値 `F32DenormalBasis::Injected` も持つ（同 TASK-921）。
 //! 計算の経路を持たない 2 つの入口 `Exec::integer_dot_product`・`Exec::atomic_outside_add` と理由の値 `UnavailableReason::OutsideVocabulary` も持つ（同 TASK-927）。
+//! 3 つの入口 `Exec::external_interop_shared_memory`・`Exec::hardware_ray_tracing`・`Exec::unified_memory_sharing` は報告つきの `Ok(Outcome::Unavailable { .. })` を返し、識別子の一覧 `SEMANTICS_NOT_PRESERVABLE` を持つ（同 TASK-926）。
 #![forbid(unsafe_code)]
 
 mod binary16;
@@ -49,3 +50,5 @@ pub use opt_in::OptIn;
 pub use report::DenormalInjection;
 pub use report::{F32DenormalBasis, F32DenormalBehavior, F32DenormalReport, Outcome, RouteReport};
 pub use route::{OpId, Route, UnavailableReason};
+
+pub use route::SEMANTICS_NOT_PRESERVABLE;
