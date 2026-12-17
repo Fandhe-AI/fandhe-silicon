@@ -181,3 +181,66 @@ cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_built
 ```sh
 cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
 ```
+
+## 完了の条件の確かめ（8/8）
+
+引く対象は `fff0d6dc078a287073b26d83e16c8813ffbbe97e`（7/8 の squash）。下の件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *pub (const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。`name` だけ 2 件（`AccessMode` と `AddressSpace` のメソッド）で、ほかは各 1 件。
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 型 4 | `crates/core/src/wgsl/acceptance.rs` | `WgslScalar`・`AccessMode`・`AddressSpace`・`EnabledExtensions` | 各 1 |
+| メソッド 4 | 同上 | `name`・`from_name`・`from_unit`・`contains` | 2・1・1・1 |
+| 型 4 | `crates/core/src/wgsl/builtin_function.rs` | `BuiltinOperand`・`BuiltinCall`・`BuiltinAcceptance`・`CooperativeMatrixSize` | 各 1 |
+| メソッド 4 | 同上 | `new`・`with_operand`・`in_const_expression`・`at` | 各 1 |
+| 関数 4 | 同上 | `check_builtin_function`・`check_atomic_type`・`check_ray_struct_type`・`check_cooperative_matrix_type` | 各 1 |
+
+試験は `#[test]` の直後の `fn` の名前を引いた。名前の重なりは各ファイルで 0。
+
+| ファイル | `#[test]` の数 |
+| -------- | -------------- |
+| `crates/core/src/wgsl/acceptance.rs` | 12 |
+| `crates/core/src/wgsl/builtin_function.rs` | 27 |
+| `crates/core/tests/wgsl_builtin_functions.rs` | 42（名前は上の 3 つの「公開のパスの試験」の表） |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions` | 42 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` | 133 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` | 25 と 5（結果の行が 2 本） | 0 | 0 |
+
+feature を付けない `cargo test -p fandhe-silicon-core` は成功し、出力に `wgsl_builtin_functions` は 0 回。この試験のファイルは `required-features = ["wgsl", "test-support"]` で、流れない。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、上の 3 つのファイルのどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`<c>^..<c>`）の差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/8 | `32195127` | 0 行 | 0 | 0 |
+| 3/8 | `24a78326` | 0 行 | 0 | 0 |
+| 4/8 | `489676e8` | 0 行 | 0 | 0 |
+| 5/8 | `2782d7bb` | 0 行 | 0 | 0 |
+| 6/8 | `6ba215f2` | 0 行 | 0 | 0 |
+| 7/8 | `fff0d6dc` | 0 行 | 0 | 0 |
+
+`crates/core/Cargo.toml` の差は 5/8 だけにあり、`[[test]]` の 1 項目（4 行）。
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 7/8 の squash | `fff0d6dc078a287073b26d83e16c8813ffbbe97e` |
+| 7/8 の squash の push の run | `50153458973`（cancelled） |
+| 7/8 を祖先に持つ main の push の run | `50154631157` |
+| run の head | `3f069e5634899a43f87080f2bb9fbb3441044d06` |
+| 結論 | success |
