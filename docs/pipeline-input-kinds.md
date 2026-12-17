@@ -91,7 +91,7 @@ make public-api-webgpu-check
 
 ### 型・関数・試験の所在
 
-宣言は `git grep -nE '<パターン>' <base> -- <ファイル>` で引いた。パターンは `^ *(pub(\(crate\))? )?(const )?(fn|struct|enum) <名前>\b` の形で、試験は `^fn <名前>\b`。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の型・関数は載せていない。
+宣言は `git grep -nE '<パターン>' <base> -- <ファイル>` で引いた。パターンは宣言の種類ごとに変えた。fn・struct・enum は `^ *(pub(\(crate\))? )?(const )?(fn|struct|enum) <名前>\b`、定数は `^ *(pub(\(crate\))? )?const <名前>\b`、`impl` は `^impl .*<名前>`、module は `^pub mod <名前>;`、試験は `^fn <名前>\b`。`crates/core/Cargo.toml` の `[[test]]` の節は `git grep -nE -A1 'name = "<名前>"'` で、名前の行と次の行（`required-features`）を引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の型・関数は載せていない。
 
 2/4 の型・関数・module の宣言。
 
