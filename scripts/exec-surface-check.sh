@@ -91,7 +91,8 @@ CARGO_TIMEOUT = 580
 # 操作を実行する関数（FB-22）: 持ち主の型と名前。default の組の JSON だけに当てる。
 OP_OWNER = "Exec"
 OP_FNS = ("f16_fma", "subgroup_sum_u32", "subgroup_sum_f32", "atomic_add",
-          "external_interop_shared_memory", "hardware_ray_tracing", "unified_memory_sharing")
+          "external_interop_shared_memory", "hardware_ray_tracing", "unified_memory_sharing",
+          "integer_dot_product", "atomic_outside_add")
 # 報告の型の名前。
 REPORT_TYPE = "RouteReport"
 # 操作でない公開の関数: (持ち主の型, 名前)。

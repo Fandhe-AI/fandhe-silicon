@@ -94,6 +94,9 @@ fn required_bytes(op: OpId, n: u64, m: Option<u64>) -> Result<(u64, u64), Contra
             byte_len(n, WORD_BYTES)?,
             byte_len(m.unwrap_or(0), WORD_BYTES)?,
         ),
+        OpId::IntegerDotProduct | OpId::AtomicOutsideAdd => {
+            return Err(invalid("operation has no compute route"));
+        }
     })
 }
 
@@ -141,6 +144,13 @@ mod tests {
 
     fn elem(op: OpId) -> u64 {
         if op == OpId::F16Fma { 2 } else { 4 }
+    }
+
+    #[test]
+    fn no_route_ops_are_rejected() {
+        for op in [OpId::IntegerDotProduct, OpId::AtomicOutsideAdd] {
+            assert!(rejected(check_lengths(op, 8, None, u64::MAX)));
+        }
     }
 
     #[test]

@@ -872,6 +872,8 @@ mod matrix {
             OpId::SubgroupSumU32 => OpId::SubgroupSumF32,
             OpId::SubgroupSumF32 => OpId::SubgroupSumU32,
             OpId::AtomicAdd => OpId::F16Fma,
+            OpId::IntegerDotProduct => OpId::AtomicOutsideAdd,
+            OpId::AtomicOutsideAdd => OpId::IntegerDotProduct,
         }
     }
 
@@ -946,6 +948,8 @@ mod matrix {
                     },
                 )
             }
+            OpId::IntegerDotProduct => exec.integer_dot_product(over),
+            OpId::AtomicOutsideAdd => exec.atomic_outside_add(over),
         }
     }
 
