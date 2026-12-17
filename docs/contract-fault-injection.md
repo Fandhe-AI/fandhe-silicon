@@ -72,6 +72,7 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 
 - `FaultScript` に `CapabilityInsufficient { feature, required }` と `CapabilityQueryFails` を足した
 - `FaultInjecting<D: Capabilities>` は `Capabilities` を実装する。`CapabilityQueryFails` では `query` が全機能で `S0`、`query_ex` が `S0`（理由・根拠なし）で、内側を呼ばず、`Unsupported` は返さない。`CapabilityInsufficient` では対象の機能だけ `query` が `Unsupported`、`query_ex` が `Unsupported` と `NotSupported` で、内側を呼ばない。対象外の機能と他の筋書きは内側の `query`・`query_ex` へそのまま渡す
+- `query_sync_combination` は、`CapabilityQueryFails` では内側を呼ばず `query_ex` と同じ `S0`（理由・根拠なし）を返し、他の筋書きでは内側の答えをそのまま返す（`query_fails_replaces_sync_combination_with_s0`・`other_scripts_forward_sync_combination_to_inner`）
 - `create_pipeline_with`: `CapabilityInsufficient` で内側を呼ばず `Err(CapabilityInsufficient { feature, required, actual: Unsupported })` を返す。それ以外は内側の値をそのまま返す。`wait_blocking_with`・`poll_ex_with` は新しい 2 つの筋書きでは内側の値をそのまま返す
 - 試験: `crates/core/tests/fault_decorator_capability.rs`
 - 確かめ方: `cargo test -p fandhe-silicon-core --features fault-injection`
