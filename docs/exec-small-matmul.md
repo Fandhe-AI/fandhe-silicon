@@ -45,3 +45,23 @@ f32 の型は a・b・c とも `f32`。f16 の型は a・b が binary16 のビ�
 段階が `S2`〜`S6` でも `Native` は候補に入らず、`native_reason` は `NativeShapesUnknown`。
 能力の鍵は `FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`。
 `Exec::query_route` に行列積の 2 値を渡すと、`query_ex` を呼ばず `Err(InvalidArgument)` を返す。
+
+## 事前の問い合わせ
+
+`Exec::query_route_small_matmul(op, opt_in, m, k, n)` は、入口を呼ぶ前に経路の報告（`RouteReport`）を返す。
+host の列は受けない。
+
+検査の順は、`op` が行列積の 2 値か、続けて「検査の順」の 1〜4。どれかに当たれば `query_ex` を呼ばず `Err(InvalidArgument)` を返す。
+通れば `query_ex` を 1 回呼び、`memory()`・`queue()` は呼ばない。
+
+| 場合 | 返り値 |
+| ---- | ------ |
+| 印がどちらも無い | `Ok(report)`。入口の `Outcome::Unavailable` の `report` と等しい |
+| 経路が決まった（f16） | `Ok(report)`。`route` は `Cpu` か `GpuEmulated`、`f32_denormal` は `None` |
+| 経路が決まった（f32） | `Err(Unsupported { op: "query_route_small_matmul", .. })` |
+
+試験は `crates/exec/src/entry.rs` の `matmul_tests` にある。
+`query_route_small_matmul_rejects_other_ops_without_query`・`query_route_small_matmul_rejects_bad_dims_without_query`・
+`query_route_small_matmul_equals_entry_report_without_opt_in`・`query_route_small_matmul_f16_reports_selected_route`・
+`query_route_small_matmul_f32_selected_route_is_unsupported`。
+公開面の検査の `OTHER_FNS` に `("Exec", "query_route_small_matmul")` を足してある。

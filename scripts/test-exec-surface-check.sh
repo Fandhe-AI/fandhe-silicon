@@ -109,7 +109,7 @@ import sys
 OPS = ["f16_fma", "subgroup_sum_u32", "subgroup_sum_f32", "atomic_add",
       "external_interop_shared_memory", "hardware_ray_tracing", "unified_memory_sharing",
       "integer_dot_product", "atomic_outside_add", "small_matmul_f32", "small_matmul_f16"]
-EXEC_OTHER = ["new", "deny_by_default", "default_opt_in", "query_route"]
+EXEC_OTHER = ["new", "deny_by_default", "default_opt_in", "query_route", "query_route_small_matmul"]
 out = sys.argv[1]
 specs = sys.argv[2:]
 root_name = "fandhe_silicon_exec"
@@ -591,7 +591,7 @@ rm -rf "${COPY}"
 
 # ---- 操作を実行する関数の戻り値の型と一覧に無い公開の関数（FB-22）: 合成の JSON ----
 run_tool "${SYN[@]}"
-judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=11 op_fns_with_report=11 other_fns=5 unlisted_fns=0 shader_inputs=0" "e:!violation"
+judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=11 op_fns_with_report=11 other_fns=6 unlisted_fns=0 shader_inputs=0" "e:!violation"
 
 # 行: 名前|期待の終了コード|指定(スペース区切り)|見る語(スペース区切り。語の中の ~ は空白)
 fn_rows=(

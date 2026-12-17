@@ -100,7 +100,8 @@ OP_FNS = ("f16_fma", "subgroup_sum_u32", "subgroup_sum_f32", "atomic_add",
 REPORT_TYPE = "RouteReport"
 # 操作でない公開の関数: (持ち主の型, 名前)。
 OTHER_FNS = (("Exec", "new"), ("Exec", "deny_by_default"), ("Exec", "default_opt_in"),
-            ("Exec", "query_route"), ("Outcome", "report"))
+            ("Exec", "query_route"), ("Exec", "query_route_small_matmul"),
+            ("Outcome", "report"))
 # 戻り値の外側の型として受ける paths の path。
 RESULT_PATHS = (("core", "result", "Result"), ("std", "result", "Result"))
 # 関数の走査を当てる組のラベル。
