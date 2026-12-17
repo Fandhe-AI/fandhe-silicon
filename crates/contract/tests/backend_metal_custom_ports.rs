@@ -17,6 +17,7 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::execution::CommandQueue;
 use fandhe_silicon_core::memory::MemoryOps;
+use fandhe_silicon_core::scoped_device::__backend_unscoped;
 use fandhe_silicon_core::stub_device::StubDevice;
 
 const REQUEST: DeviceRequest = DeviceRequest {
@@ -101,7 +102,9 @@ fn custom_ports_return_the_fixed_value_over_the_public_api() {
 fn metal_device_does_not_return_to_a_user_type() {
     let device = new_device();
     assert!(as_custom::<UserDevice>(&*device).is_none());
+    assert!(as_custom::<UserDevice>(__backend_unscoped(&*device)).is_none());
     assert!(as_custom::<StubDevice>(&*device).is_none());
+    assert!(as_custom::<StubDevice>(__backend_unscoped(&*device)).is_none());
 }
 
 // TASK-2929 のポインタ。
@@ -110,6 +113,7 @@ fn metal_device_does_not_return_to_a_user_type() {
 fn a_user_device_returns_to_its_own_type() {
     let metal = new_device();
     assert!(as_custom::<UserDevice>(&*metal).is_none());
+    assert!(as_custom::<UserDevice>(__backend_unscoped(&*metal)).is_none());
 
     let boxed: Box<dyn Device> = Box::new(user_device());
     assert!(as_custom::<UserDevice>(&*boxed).is_some());
