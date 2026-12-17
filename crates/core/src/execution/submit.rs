@@ -272,7 +272,7 @@ impl Drop for CommandEncoder {
 ///
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
-/// `poll_ex` は `poll` の 3 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
+/// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
 /// `submit_many`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
 pub trait CommandQueue {
     /// 記録先を作る。何も投入しない。
@@ -335,12 +335,13 @@ pub trait CommandQueue {
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError>;
 
-    /// `poll` の詳しい版。既定は `poll` の 3 値を対応する `CompletionStateEx` に写す。
+    /// `poll` の詳しい版。既定は `poll` の 4 値を対応する `CompletionStateEx` に写す。`Cancelled` は `Lost` に写る。
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
         match self.poll(token) {
             CompletionState::Pending => CompletionStateEx::Pending,
             CompletionState::Complete => CompletionStateEx::Complete,
             CompletionState::Lost => CompletionStateEx::Lost,
+            CompletionState::Cancelled => CompletionStateEx::Lost,
         }
     }
 

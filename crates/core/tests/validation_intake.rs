@@ -98,7 +98,7 @@ fn intake_works_through_dyn_trait() {
     assert_eq!(*seen.lock().unwrap(), 1);
 }
 
-/// 受け口を足しても `CompletionState` は 3 値のままで、`_` なしの `match` が通る
+/// 受け口を足しても `CompletionState` は 4 値のままで、`_` なしの `match` が通る
 /// （`on_complete` の引数を変えないこと。ERR-8）。
 #[test]
 fn completion_state_is_unchanged_by_the_intake() {
@@ -107,6 +107,7 @@ fn completion_state_is_unchanged_by_the_intake() {
             CompletionState::Pending => "pending",
             CompletionState::Complete => "complete",
             CompletionState::Lost => "lost",
+            CompletionState::Cancelled => "cancelled",
         }
     }
     assert_eq!(name(CompletionState::Pending), "pending");

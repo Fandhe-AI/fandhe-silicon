@@ -2461,7 +2461,7 @@ fn terminal_state(state: CompletionState) -> CompletionState {
 fn wait_result(state: CompletionState, detail: Option<&str>) -> Result<(), ContractError> {
     match state {
         CompletionState::Complete => Ok(()),
-        CompletionState::Lost => Err(ContractError::BackendFailure {
+        CompletionState::Lost | CompletionState::Cancelled => Err(ContractError::BackendFailure {
             op: "wait_blocking",
             backend: BackendKind::Metal,
             detail: detail
@@ -41299,6 +41299,9 @@ mod precheck_tests {
                     ),
                     "{seq}: {ex:?}"
                 ),
+                CompletionState::Cancelled => {
+                    panic!("the state judgement must not return Cancelled")
+                }
             }
         }
     }

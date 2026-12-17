@@ -194,3 +194,13 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 | 「現状の形（2/8）」の `UnsupportedReason` の行 | `NoApi`・`NotSupported`・`UnknownFeature` の 3 値 → `ProvidedBySameGpu { backend: BackendKind }` を足した 4 値。`backend` は、その機能を受け持つ背後実装。導出と `#[non_exhaustive]` は同じ | `grep -n -A 40 'pub enum UnsupportedReason' crates/core/src/error.rs` |
 | 「現状の形（4/8）」の `UnsupportedReason` 3 値 | 3 値 → 4 値。`unsupported_reason_stays_non_exhaustive` が 4 値を並べる | `cargo test -p fandhe-silicon-core --test error_non_exhaustive` |
 | 「現状の形（2/8）」の「対応するテスト」 | `error_types.rs` に `unsupported_reasons_are_distinct`（`backend` だけが違う値を含めて、どの 2 つも等しくない）と `provided_by_same_gpu_backend_is_readable_from_a_copied_query`（`CapabilityQuery` を写しても `backend` を読める）を足した。`error.rs` の単体テストに、4 値の一覧を固定する `unsupported_reason_has_four_values` を足した | `cargo test -p fandhe-silicon-core --test error_types`・`cargo test -p fandhe-silicon-core --lib error` |
+
+## 今の値の補い（base 4e35941a）
+
+記録時点の表と既存の節は書き換えない。以下は base `4e35941a` に `CompletionState::Cancelled` を足した後の今の値（TASK-1558。[completion-cancelled](completion-cancelled.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「現状の形（2/8）」の `CompletionState` の行 | `Pending`・`Complete`・`Lost` の閉じた 3 値 → `Cancelled` を足した閉じた 4 値。`derive` は同じで `#[non_exhaustive]` は付けない | `grep -n -B2 -A12 'pub enum CompletionState\b' crates/core/src/error.rs` |
+| 「現状の形（3/8）」の「閉じた 3 値」 | 3 値 → 4 値。`completion_state_is_closed_four_values` が 4 値を並べる | `cargo test -p fandhe-silicon-core --test completion_state_closed` |
+| B7 の行（閉じた `CompletionState`） | `_` なしの網羅の `match` が 3 値で通る → 4 値で通る。`#[non_exhaustive]` は付いていない | `cargo test -p fandhe-silicon-core --test completion_state_closed`・`grep -n -B2 'pub enum CompletionState\b' crates/core/src/error.rs` |
