@@ -1683,3 +1683,207 @@ mod injected_tests {
         }
     }
 }
+
+/// 小さな行列積の 2 つの入口と `query_route` の拒否の分岐を `Exec` 越しに確かめる試験。
+#[cfg(test)]
+mod matmul_tests {
+    use super::*;
+    use crate::operands::{SmallMatmulF16Operands, SmallMatmulF32Operands};
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::memory::MemoryOps;
+    use fandhe_silicon_core::stub_device::StubDevice;
+    use std::cell::Cell;
+
+    /// `query_ex` の回数を数え、`query` の段階を選べる試験用の device。
+    struct Counting {
+        inner: StubDevice,
+        level: CapabilityLevel,
+        calls: Cell<u32>,
+    }
+
+    impl Counting {
+        fn new(level: CapabilityLevel) -> Self {
+            Self {
+                inner: StubDevice::new(DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::Shared,
+                }),
+                level,
+                calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl Capabilities for Counting {
+        fn query(&self, _feature: FeatureId) -> CapabilityLevel {
+            self.level
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            self.inner.limits()
+        }
+
+        fn query_ex(&self, _feature: FeatureId) -> CapabilityQuery {
+            self.calls.set(self.calls.get() + 1);
+            CapabilityQuery {
+                level: self.level,
+                unsupported_reason: None,
+                evidence: None,
+            }
+        }
+    }
+
+    impl Device for Counting {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            self.inner.errors()
+        }
+
+        fn backend(&self) -> BackendKind {
+            self.inner.backend()
+        }
+
+        fn ownership(&self) -> &DeviceOwnership {
+            self.inner.ownership()
+        }
+
+        fn generation(&self) -> u64 {
+            self.inner.generation()
+        }
+
+        fn memory(&self) -> &dyn MemoryOps {
+            self.inner.memory()
+        }
+
+        fn queue(&self) -> &dyn fandhe_silicon_core::execution::CommandQueue {
+            self.inner.queue()
+        }
+
+        fn diagnostics(&self) -> DeviceDiagnostics {
+            self.inner.diagnostics()
+        }
+    }
+
+    fn call_f32(
+        exec: &Exec<'_>,
+        opt_in: Option<OptIn>,
+        dims: (u64, u64, u64),
+        lens: (usize, usize, usize),
+        c: &mut [f32],
+    ) -> Result<Outcome, ContractError> {
+        let (a, b) = (vec![1.0f32; lens.0], vec![1.0f32; lens.1]);
+        let _ = lens.2;
+        exec.small_matmul_f32(
+            opt_in,
+            dims.0,
+            dims.1,
+            dims.2,
+            SmallMatmulF32Operands::Host { a: &a, b: &b, c },
+        )
+    }
+
+    fn call_f16(
+        exec: &Exec<'_>,
+        opt_in: Option<OptIn>,
+        dims: (u64, u64, u64),
+        lens: (usize, usize, usize),
+        c: &mut [f32],
+    ) -> Result<Outcome, ContractError> {
+        let (a, b) = (vec![1u16; lens.0], vec![1u16; lens.1]);
+        let _ = lens.2;
+        exec.small_matmul_f16(
+            opt_in,
+            dims.0,
+            dims.1,
+            dims.2,
+            SmallMatmulF16Operands::Host { a: &a, b: &b, c },
+        )
+    }
+
+    #[test]
+    fn invalid_dims_and_host_lengths_are_rejected_before_query() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let exec = Exec::deny_by_default(&dev);
+        let c = [7.0f32; 4];
+        // m = 0・host の a の長さ違い・b の長さ違い・c の長さ違い。
+        let cases = [
+            ((0, 2, 2), (4, 4), 4),
+            ((2, 2, 2), (3, 4), 4),
+            ((2, 2, 2), (4, 5), 4),
+            ((2, 2, 2), (4, 4), 3),
+        ];
+        for (dims, (la, lb), lc) in cases {
+            let mut cc = c;
+            let r32 = call_f32(&exec, None, dims, (la, lb, lc), &mut cc[..lc]);
+            assert!(matches!(r32, Err(ContractError::InvalidArgument(_))));
+            let r16 = call_f16(&exec, None, dims, (la, lb, lc), &mut cc[..lc]);
+            assert!(matches!(r16, Err(ContractError::InvalidArgument(_))));
+            assert_eq!(cc, c);
+        }
+        assert_eq!(dev.calls.get(), 0);
+    }
+
+    #[test]
+    fn no_route_is_unavailable_with_one_query_and_c_untouched() {
+        let dev = Counting::new(CapabilityLevel::Unsupported);
+        let exec = Exec::deny_by_default(&dev);
+        let mut c = [7.0f32; 4];
+        let r = call_f32(&exec, None, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Ok(Outcome::Unavailable { ref report })
+                if report.op == OpId::SmallMatmulF32 && report.route.is_none()
+        ));
+        assert_eq!(dev.calls.get(), 1);
+        let r = call_f16(&exec, None, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Ok(Outcome::Unavailable { ref report })
+                if report.op == OpId::SmallMatmulF16 && report.route.is_none()
+        ));
+        assert_eq!(dev.calls.get(), 2);
+        assert_eq!(c, [7.0; 4]);
+    }
+
+    #[test]
+    fn selected_route_is_unsupported_and_c_untouched() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let exec = Exec::deny_by_default(&dev);
+        let mut c = [7.0f32; 4];
+        let cpu = Some(OptIn {
+            allow_gpu_emulated: false,
+            allow_cpu: true,
+        });
+        let r = call_f32(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "small_matmul_f32",
+                ..
+            })
+        ));
+        let r = call_f16(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "small_matmul_f16",
+                ..
+            })
+        ));
+        assert_eq!(c, [7.0; 4]);
+    }
+
+    #[test]
+    fn query_route_rejects_small_matmul_without_query() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let exec = Exec::deny_by_default(&dev);
+        for op in [OpId::SmallMatmulF32, OpId::SmallMatmulF16] {
+            let r = exec.query_route(op, None);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+        }
+        assert_eq!(dev.calls.get(), 0);
+    }
+}
