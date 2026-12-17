@@ -146,8 +146,10 @@ for sp in specs:
         dup.append(parts[1])
     elif k == "traitimpl":
         traitimpl = True
-    elif k in ("sharg", "shret", "shbound", "shfield", "shtrait"):
+    elif k in ("sharg", "shret", "shbound", "shfield", "shtrait", "shimplbound", "shtraitwhere"):
         sh[k] = parts[1]
+    elif k == "shbadeq":
+        sh[k] = "1"
 
 
 def ty_rp(i, args=None):
@@ -163,6 +165,7 @@ def fn_item(i, name, output, vis="public", attrs=None, inputs=None, generics=Non
             "inner": {"function": {"sig": {"inputs": inputs or [], "output": output, "is_c_variadic": False}, "generics": gen, "header": {}, "has_body": True}}}
 
 
+EMPTY_GEN = {"params": [], "where_predicates": []}
 PRIM_STR = {"primitive": "str"}
 SHADER_IDS = {"PipelineInput": 90, "PipelineHandle": 91, "SpirvModule": 92, "NativeKernelRequest": 93, "kind": 94}
 
@@ -293,6 +296,16 @@ if isinstance(doc, dict):
     doc["paths"][str(CERR)] = {"crate_id": 3, "path": ["fandhe_silicon_contract", "ContractError"], "kind": "enum"}
     items = []
     fid = 200
+    impl_gen = EMPTY_GEN
+    trait_gen = EMPTY_GEN
+    if "shbadeq" in sh:
+        impl_gen = {"params": [], "where_predicates": [{"eq_predicate": {"lhs": {"generic": "T"}, "rhs": {}}}]}
+    if "shimplbound" in sh:
+        tp = {"bounds": [trait_bound(95, shape(sh["shimplbound"]))], "default": None, "is_synthetic": False}
+        impl_gen = {"params": [{"name": "T", "kind": {"type": tp}}], "where_predicates": []}
+    if "shtraitwhere" in sh:
+        wp = {"bound_predicate": {"type": {"generic": "T"}, "bounds": [trait_bound(95, shape(sh["shtraitwhere"]))], "generic_params": []}}
+        trait_gen = {"params": [], "where_predicates": [wp]}
     if not noexec:
         index[str(EXEC)] = {"id": EXEC, "crate_id": 0, "name": "Exec", "visibility": "public",
                             "inner": {"struct": {"kind": "unit"}}}
@@ -326,10 +339,10 @@ if isinstance(doc, dict):
             dup_items.append(fid)
             fid += 1
         index["80"] = {"id": 80, "crate_id": 0, "name": None, "visibility": "default",
-                        "inner": {"impl": {"trait": None, "for": ty_rp(EXEC), "items": items}}}
+                        "inner": {"impl": {"trait": None, "for": ty_rp(EXEC), "items": items, "generics": EMPTY_GEN}}}
         if dup_items:
             index["81"] = {"id": 81, "crate_id": 0, "name": None, "visibility": "default",
-                            "inner": {"impl": {"trait": None, "for": ty_rp(EXEC), "items": dup_items}}}
+                            "inner": {"impl": {"trait": None, "for": ty_rp(EXEC), "items": dup_items, "generics": EMPTY_GEN}}}
         if traitimpl:
             tis = []
             for n in ("fmt", "clone"):
@@ -337,7 +350,7 @@ if isinstance(doc, dict):
                 tis.append(fid)
                 fid += 1
             index["82"] = {"id": 82, "crate_id": 0, "name": None, "visibility": "default",
-                            "inner": {"impl": {"trait": {"id": 9, "path": "Clone"}, "for": ty_rp(EXEC), "items": tis}}}
+                            "inner": {"impl": {"trait": {"id": 9, "path": "Clone"}, "for": ty_rp(EXEC), "items": tis, "generics": EMPTY_GEN}}}
     if "shfield" in sh:
         plain = {"plain": {"fields": [111], "has_stripped_fields": False}}
         index["110"] = {"id": 110, "crate_id": 0, "name": "Holder", "visibility": "public",
@@ -346,11 +359,11 @@ if isinstance(doc, dict):
                         "inner": {"struct_field": shape(sh["shfield"])}}
     if "shtrait" in sh:
         index["112"] = {"id": 112, "crate_id": 0, "name": "Runner", "visibility": "public",
-                        "inner": {"trait": {"items": [113]}}}
+                        "inner": {"trait": {"items": [113], "generics": trait_gen}}}
         index["113"] = fn_item(113, "call", None, vis="default", inputs=[["x", shape(sh["shtrait"])]])
     index[str(fid)] = fn_item(fid, "report", None)
     index["83"] = {"id": 83, "crate_id": 0, "name": None, "visibility": "default",
-                    "inner": {"impl": {"trait": None, "for": ty_rp(OUTCOME), "items": [fid]}}}
+                    "inner": {"impl": {"trait": None, "for": ty_rp(OUTCOME), "items": [fid], "generics": impl_gen}}}
     fid += 1
     for n in free:
         index[str(fid)] = fn_item(fid, n, None)
@@ -630,6 +643,9 @@ sh_rows=(
   'arg through type alias|1|sharg:alias|-|features=default~owner=Exec~item=new~place=arg~word=PipelineHandle'
   'bound on type parameter|1|shbound:PipelineHandle|-|features=default~owner=Exec~item=new~place=arg~word=PipelineHandle'
   'bound str on type parameter|1|shbound:str|-|features=default~owner=Exec~item=new~place=arg~word=str'
+  'bound on impl type parameter|1|shimplbound:str|-|features=default~owner=Outcome~item=report~place=arg~word=str'
+  'where on trait|1|shtrait:u32 shtraitwhere:SpirvModule|-|features=default~owner=Runner~item=call~place=arg~word=SpirvModule'
+  'misuse eq predicate rhs without type or const|2|shbadeq|-|e:error:~JSON~function~signature~is~malformed'
   'return PipelineHandle|1|shret:PipelineHandle|-|features=default~owner=Exec~item=new~place=ret~word=PipelineHandle'
   'field PipelineHandle|1|shfield:PipelineHandle|-|features=default~owner=Holder~item=held~place=field~word=PipelineHandle'
   'trait method arg|1|shtrait:SpirvModule|-|features=default~owner=Runner~item=call~place=arg~word=SpirvModule'

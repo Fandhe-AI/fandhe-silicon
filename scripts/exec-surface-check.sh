@@ -607,13 +607,17 @@ def shader_generics_words(doc, g, out):
             need(isinstance(rhs, dict), "JSON function signature is malformed")
             if "type" in rhs:
                 shader_type_words(doc, rhs["type"], frozenset(), True, out)
+            else:
+                need("const" in rhs, "JSON function signature is malformed")
         else:
             need(wk == "lifetime_predicate", "JSON function signature is malformed")
 
 
 def shader_owners(doc):
-    """アイテムの id -> 持ち主の名前（impl の対象・struct・union・enum・trait）。"""
+    """(アイテムの id -> 持ち主の名前（impl の対象・struct・union・enum・trait）,
+    メソッドの id -> 所属する impl・trait の generics)。"""
     own = {}
+    own_gen = {}
 
     def target_name(ty):
         rp = ty.get("resolved_path") if isinstance(ty, dict) else None
@@ -634,9 +638,11 @@ def shader_owners(doc):
             o = target_name(inner["impl"].get("for"))
             for mid in inner["impl"].get("items") or []:
                 own[str(mid)] = o
+                own_gen[str(mid)] = inner["impl"].get("generics")
         elif isinstance(inner.get("trait"), dict):
             for mid in inner["trait"].get("items") or []:
                 own[str(mid)] = name
+                own_gen[str(mid)] = inner["trait"].get("generics")
         elif isinstance(inner.get("struct"), dict):
             for f in field_ids(inner["struct"].get("kind")):
                 own[str(f)] = name
@@ -650,12 +656,12 @@ def shader_owners(doc):
                 vk = vin.get("variant") if isinstance(vin, dict) else None
                 for f in field_ids(vk.get("kind") if isinstance(vk, dict) else None):
                     own[str(f)] = name
-    return own
+    return own, own_gen
 
 
 def scan_shader_inputs(doc):
     """(持ち主, 名前, 場所, 語) の集合。関数の引数・戻り値と公開の型の欄を調べる。"""
-    own = shader_owners(doc)
+    own, own_gen = shader_owners(doc)
     found = set()
     for key, item in doc["index"].items():
         if item.get("crate_id") != 0:
@@ -675,6 +681,8 @@ def scan_shader_inputs(doc):
                 need(isinstance(pair, list) and len(pair) == 2, "JSON function signature is malformed")
                 shader_type_words(doc, pair[1], frozenset(), True, arg_words)
             shader_generics_words(doc, fn.get("generics"), arg_words)
+            if key in own_gen:
+                shader_generics_words(doc, own_gen[key], arg_words)
             ret_words = []
             if fn["sig"]["output"] is not None:
                 shader_type_words(doc, fn["sig"]["output"], frozenset(), False, ret_words)
