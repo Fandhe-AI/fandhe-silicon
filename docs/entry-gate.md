@@ -55,3 +55,44 @@ TASK-2740 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --lib entry_gate
 cargo test -p fandhe-silicon-core --doc -- entry_gate
 ```
+
+## 次元と範囲の形の検査（3/8）
+
+### 所在
+
+- ファイル: `crates/core/src/shape_check.rs`
+- 公開のパス: `fandhe_silicon_core::shape_check`（feature の条件なし）
+
+### 型と関数
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `validate_inner_dimension` | 左の列数と右の行数が違えば拒む |
+| `validate_extents_match` | 先に rank、次に各次元を比べ、違えば拒む。空どうしは通る |
+| `StridedRegion` | offset（バイト）・行数・列数・行の間隔・バッチの件数・バッチの間隔・1 要素のバイト数を持つ範囲の記述 |
+| `StridedRegion::end_bytes` | 範囲の終端のバイト位置を全部 `checked_*` で求める |
+| `validate_strided_region` | `end_bytes` を求め、`validate_buffer_range` に当てる |
+
+### 返す値
+
+- 違反はどれも `ContractError::InvalidArgument`。確保はしない（エラーの文字列を除く）
+- `end_bytes` は `offset_bytes + ((batch_count - 1) * batch_stride + (rows - 1) * row_stride + columns) * element_bytes`。あふれは拒む
+- `element_bytes` が 0 なら拒む
+- `rows`・`columns`・`batch_count` のどれかが 0 なら、間隔を計算せずに `offset_bytes` を返す
+- `validate_strided_region` は、終端が確保長ちょうどなら通る。件数などが 0 でも、offset が確保長を超えれば拒む
+- 行の間隔の下限・整列・重なりは見ない。0 の可否は呼び手が決める
+
+### 試験
+
+`crates/core/src/shape_check.rs` の単体の試験（12 件）と doctest。
+
+- `inner_dimension`・`extents`・`end_bytes_value`・`buffer_boundary`・`complex_element_size`
+- `product_overflow`・`sum_overflow`・`overflow_boundary`
+- `zero_extent_returns_offset`・`zero_extent_against_buffer`・`zero_element_bytes_rejected`・`stride_below_columns_is_not_checked`
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib shape_check
+cargo test -p fandhe-silicon-core --doc -- shape_check
+```
