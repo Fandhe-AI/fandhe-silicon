@@ -224,6 +224,10 @@ name = "backend_metal_capability_list"
 required-features = ["backend-metal", "test-support"]
 
 [[test]]
+name = "backend_metal_compute_extension_query"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_capability_insufficient"
 required-features = ["backend-metal", "fault-injection"]
 
