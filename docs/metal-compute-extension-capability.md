@@ -53,11 +53,6 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `COOPERATIVE_LAUNCH` | `Unsupported` | `UnknownFeature` | なし | 行なし |
 | `COMMAND_CAPTURE_REPLAY` | `Unsupported` | `UnknownFeature` | なし | 行なし |
 
-## `MetalDevice` の 2 つのメソッドの本体
-
-- `compute_extension_values` は `ComputeExtensionValues::new()` を返す
-- `compute_pipeline_extension_values` は `Unsupported { op: "compute_pipeline_extension_values", backend: Metal }` を返す
-
 ## 対応するテスト
 
 試験は `crates/contract/src/backend_metal.rs` の module `compute_extension_tests` にあり、どの OS でも流れる。期待の値は表からではなくリテラルの定数から作る。
