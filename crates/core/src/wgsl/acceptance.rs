@@ -4,7 +4,10 @@
 //! 状態を持たず、能力の問合せも受理の判定もしない。
 
 use super::ast::{Directive, TranslationUnit};
-use super::extensions::ENABLE_TABLE;
+use super::entry::artifact_rejected;
+use super::extensions::{ENABLE_TABLE, is_printable_name};
+use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
+use crate::error::ContractError;
 
 /// WGSL の数値型（`bool` を含む）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -186,6 +189,71 @@ impl EnabledExtensions {
     pub fn contains(&self, name: &str) -> bool {
         enable_bit(name).is_some_and(|bit| self.0 & bit != 0)
     }
+}
+
+/// 規則の違反の名前。拒否の文言に載る綴りは固定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rule {
+    /// 語を含む関数が届くステージ。
+    Stage,
+    /// 引数の種別・数値型。
+    Operand,
+    /// アドレス空間。
+    AddressSpace,
+    /// 定数式の文脈。
+    ConstExpression,
+}
+
+impl Rule {
+    /// 文言に載せる綴り。
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stage => "stage",
+            Self::Operand => "operand",
+            Self::AddressSpace => "address space",
+            Self::ConstExpression => "const expression",
+        }
+    }
+}
+
+/// 重大度 `Error` の拒否を作る。位置があるときだけ付ける。
+fn rejection(message: String, location: Option<DiagnosticLocation>) -> ContractError {
+    let diagnostic = CompileDiagnostic::new(DiagnosticSeverity::Error, message);
+    let diagnostic = match location {
+        Some(l) => diagnostic.with_location(l),
+        None => diagnostic,
+    };
+    artifact_rejected(&diagnostic)
+}
+
+/// 規則の違反の拒否。`word` は表の綴りを渡す。
+pub(super) fn rule_violation(
+    word: &'static str,
+    rule: Rule,
+    location: Option<DiagnosticLocation>,
+) -> ContractError {
+    rejection(
+        format!("language rule not satisfied: {word}: {}", rule.name()),
+        location,
+    )
+}
+
+/// どの組でも拒む語の拒否。`word` は表の綴りを渡す。
+pub(super) fn not_accepted(
+    word: &'static str,
+    location: Option<DiagnosticLocation>,
+) -> ContractError {
+    rejection(format!("language item not accepted: {word}"), location)
+}
+
+/// 表に無い名前の拒否。載せられない名前は綴りを出さずバイト数だけを出す。
+pub(super) fn not_recognized(name: &str, location: Option<DiagnosticLocation>) -> ContractError {
+    let message = if is_printable_name(name) {
+        format!("language item not recognized: {name}")
+    } else {
+        format!("language item not recognized: {} bytes", name.len())
+    };
+    rejection(message, location)
 }
 
 #[cfg(test)]

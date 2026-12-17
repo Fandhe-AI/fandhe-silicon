@@ -7,10 +7,12 @@
 //! [`artifact_rejected`] はその診断を `ContractError::ArtifactRejected` に写す。
 //! [`enable_features`] は `enable` の名前に対応する機能の鍵、[`REQUIRES_NAMES`] は受け付ける `requires` の名前を持つ。
 //! [`WgslScalar`]・[`AccessMode`]・[`AddressSpace`] は受理表の共有の型、[`EnabledExtensions`] は `enable` の名前の集合を持つ。
+//! [`check_builtin_function`] は組み込み関数の名前と使われ方の組を受理表に照らす入口。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
 pub mod ast;
+mod builtin_function;
 mod entry;
 pub mod error;
 mod extensions;
@@ -19,6 +21,9 @@ pub mod parser;
 pub mod span;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
+pub use builtin_function::{
+    BuiltinAcceptance, BuiltinCall, BuiltinOperand, check_builtin_function,
+};
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use extensions::{
     BindingArrayElement, BindingArrayVariable, REQUIRES_NAMES, binding_array_variables,
