@@ -91,3 +91,30 @@ cargo test -p fandhe-silicon-core --features fault-injection --test device_cance
 ```bash
 cargo test -p fandhe-silicon-core --features fault-injection --test device_cancel_notify
 ```
+
+## 生成の失敗の試験（5/6）
+
+### 所在
+
+- 試験: `crates/core/tests/device_cancel_notify.rs`（3/6 と同じファイル。feature `fault-injection`）
+- 失敗の段は、試験の中の `DeviceProvider` の実装がスレッドごとの値で選ぶ
+
+### 動き
+
+- 最初の段の失敗も途中の段の失敗も `ContractError::DeviceUnavailable` を返す
+- 途中の段で失敗したとき、作った部分は 1 回だけ落ち、ロストは記録も通知もされない
+- 返った値の `failure_class()` は `FailureClass::Initialization`
+- 失敗の後の同じ要求は device を返し、その通知先には前の失敗の分が届かない
+
+### 対応するテスト
+
+- `request_failing_at_the_start_is_device_unavailable`
+- `request_failing_midway_drops_the_part_without_a_loss`
+- `request_failure_is_an_initialization_failure`
+- `request_after_a_failure_gives_a_device_without_an_earlier_loss`
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --features fault-injection --test device_cancel_notify
+```

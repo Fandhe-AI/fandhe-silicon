@@ -3,17 +3,21 @@
 //! 試験用の device はこのファイルの中だけにあり、公開 API ではない。
 //! 門とロストの記録は `FaultStub` に委ね、完了通知の表と破棄の本体だけをここに持つ。
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::{self, ThreadId};
 
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile, as_custom,
+};
 use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
 use fandhe_silicon_core::error::{
-    CompletionState, CompletionStateEx, ContractError, DeviceLostReason,
+    CompletionState, CompletionStateEx, ContractError, DeviceLostReason, FailureClass,
 };
 use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, CommandQueue, ConstantBinding, ImportedSemaphoreHandle,
@@ -652,4 +656,136 @@ fn destroy_delivers_cancelled_and_notifies_destroyed_once_each() {
     assert_eq!(states(&log), [CompletionState::Cancelled]);
     assert_eq!(*lost.lock().unwrap(), [DeviceLostReason::Destroyed]);
     assert_eq!(queue.stub.lost_callback_count(), 1);
+}
+
+/// 生成を失敗させる段。
+#[derive(Clone, Copy)]
+enum FailAt {
+    /// 何も作らないうち。
+    Start,
+    /// queue を作り終えた後。
+    AfterQueue,
+}
+
+/// 生成の途中で持つ部分。落ちた回数を数える。
+struct Part {
+    queue: Arc<TestQueue>,
+    drops: Rc<Cell<u32>>,
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+/// 生成が作った部分を、`request` が戻った後に試験から見る控え。
+struct PartTrace {
+    queue: Arc<TestQueue>,
+    drops: Rc<Cell<u32>>,
+}
+
+thread_local! {
+    // `request` は関連関数で値を渡す口が無いので、失敗の段と控えをスレッドごとに受け渡す。
+    static FAIL_AT: Cell<Option<FailAt>> = const { Cell::new(None) };
+    static TRACE: RefCell<Option<PartTrace>> = const { RefCell::new(None) };
+}
+
+/// `FAIL_AT` の段で失敗する生成の入口。
+struct StagedProvider;
+
+impl DeviceProvider for StagedProvider {
+    fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        let fail_at = FAIL_AT.get();
+        if matches!(fail_at, Some(FailAt::Start)) {
+            return Err(ContractError::DeviceUnavailable("synthetic".to_string()));
+        }
+        let part = Part {
+            queue: Arc::new(TestQueue::default()),
+            drops: Rc::default(),
+        };
+        TRACE.set(Some(PartTrace {
+            queue: Arc::clone(&part.queue),
+            drops: Rc::clone(&part.drops),
+        }));
+        if matches!(fail_at, Some(FailAt::AfterQueue)) {
+            return Err(ContractError::DeviceUnavailable("synthetic".to_string()));
+        }
+        Ok(Box::new(TestDevice {
+            ownership: req.ownership,
+            memory: NoMemory,
+            queue: Arc::clone(&part.queue),
+        }))
+    }
+}
+
+/// 失敗の段を指定して同じ要求を出し、結果と作られた部分の控えを返す。
+///
+/// 段と控えは呼ぶたびに置き直すので、同じスレッドで続けて走る試験へ残らない。
+fn request(fail_at: Option<FailAt>) -> (Result<Box<dyn Device>, ContractError>, Option<PartTrace>) {
+    FAIL_AT.set(fail_at);
+    TRACE.set(None);
+    let result = StagedProvider::request(DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    });
+    (result, TRACE.take())
+}
+
+// ERR-66
+#[test]
+fn request_failing_at_the_start_is_device_unavailable() {
+    let (result, trace) = request(Some(FailAt::Start));
+    assert!(matches!(result, Err(ContractError::DeviceUnavailable(_))));
+    assert!(trace.is_none());
+}
+
+// ERR-66
+#[test]
+fn request_failing_midway_drops_the_part_without_a_loss() {
+    let (result, trace) = request(Some(FailAt::AfterQueue));
+    assert!(matches!(result, Err(ContractError::DeviceUnavailable(_))));
+    let trace = trace.expect("the queue was built before the failure");
+    assert_eq!(trace.drops.get(), 1);
+    // 残る持ち主は控えだけ。
+    assert_eq!(Arc::strong_count(&trace.queue), 1);
+    assert_eq!(trace.queue.stub.lost_reason(), None);
+    assert_eq!(trace.queue.stub.lost_callback_count(), 0);
+}
+
+// ERR-66
+#[test]
+fn request_failure_is_an_initialization_failure() {
+    for fail_at in [FailAt::Start, FailAt::AfterQueue] {
+        let (Err(error), _) = request(Some(fail_at)) else {
+            panic!("the request must fail");
+        };
+        assert_eq!(error.failure_class(), FailureClass::Initialization);
+    }
+}
+
+// ERR-66
+#[test]
+fn request_after_a_failure_gives_a_device_without_an_earlier_loss() {
+    let (failed, failed_trace) = request(Some(FailAt::AfterQueue));
+    assert!(failed.is_err());
+    let failed_queue = failed_trace.expect("the queue was built").queue;
+
+    let (device, _) = request(None);
+    let device = device.unwrap();
+    let test_device = as_custom::<TestDevice>(&*device).expect("the provider gives a TestDevice");
+    assert!(!Arc::ptr_eq(&failed_queue, &test_device.queue));
+    let lost = LostLog::default();
+    test_device.set_lost_callback(lost_recorder(&lost));
+    assert!(lost.lock().unwrap().is_empty());
+
+    // 通知先が効いていることを、この device 自身のロストで確かめる。
+    inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    )
+    .unwrap();
+    assert_eq!(*lost.lock().unwrap(), [DeviceLostReason::Unknown]);
+    assert_eq!(failed_queue.stub.lost_reason(), None);
 }
