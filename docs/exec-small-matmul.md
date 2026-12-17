@@ -65,3 +65,22 @@ host の列は受けない。
 `query_route_small_matmul_equals_entry_report_without_opt_in`・`query_route_small_matmul_f16_reports_selected_route`・
 `query_route_small_matmul_f32_selected_route_is_unsupported`。
 公開面の検査の `OTHER_FNS` に `("Exec", "query_route_small_matmul")` を足してある。
+
+## 長さの拒否の入口経由の試験
+
+`crates/exec/tests/small_matmul_lengths.rs` は、公開のパスから 2 つの入口を呼び、拒否の動きを確かめる（feature は要らない）。
+試験用の device（`common::Scripted`）の答えは `S2`・`Unsupported`・`S0` の 3 通りで、印は呼び出しごとの上書き 5 通りと既定 4 通りを組み合わせる。
+どの拒否も、`InvalidArgument`・`query_ex()`・`memory()`・`queue()` の数えが 0・c が `SENTINEL_BYTE` のまま、を照らす。文言は照らさない。
+
+| 試験 | 入力 | 照らすこと |
+| ---- | ---- | ---------- |
+| `zero_dimension_is_rejected` | m・k・n の空でない部分集合を 0 にした 7 組、`(0, u64::MAX, 1)` | 拒否される |
+| `element_count_overflow_is_rejected` | `(2^32, 2^32, 1)`・`(1, 2^32, 2^32)`・`(2^32, 1, 2^32)`、上限 `u64::MAX` | 拒否される |
+| `byte_length_overflow_is_rejected` | 上限 `u64::MAX`。要素数は収まり、バイト数があふれる組 | 拒否される |
+| `over_max_buffer_bytes_is_rejected` | 上限 64。a だけ・b だけ・c だけが超える組 | 拒否される（列の長さは次元どおり） |
+| `exact_limit_reaches_the_capability_query` | 上限 64 にちょうど収まる形。印がどちらも無い組 | `Ok(Outcome::Unavailable { .. })`・`query_ex()` が 1 回・c は番兵のまま |
+| `host_length_mismatch_is_rejected` | `(2, 3, 4)` で a・b・c の 1 つを 1 短く／1 長く | 拒否される |
+
+巨大な次元は数値として渡すだけで、列は小さい固定長にする。
+このため `element_count_overflow_is_rejected`・`byte_length_overflow_is_rejected` は、あふれの検査を外しても host の長さの不一致で同じ拒否になる。あふれの検査そのものは `crates/exec/src/length.rs` の `matmul_checks_reject_each_case` が同じ形で照らす。
+確かめるコマンドは `cargo test -p fandhe-silicon-exec --locked --test small_matmul_lengths`。
