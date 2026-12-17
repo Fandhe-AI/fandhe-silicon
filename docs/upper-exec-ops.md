@@ -11,6 +11,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 型 | `UpperExec<'d>`（`crates/upper/src/exec_ops.rs`。`lib.rs` から `pub use`）。欄は下-2 の `Exec<'d>` が 1 つだけで、公開の欄は無い |
 | 作る関数 | `UpperDevice::exec`・`UpperDevice::exec_with_default`（`crates/upper/src/device.rs`） |
 | 読む関数 | `UpperExec::default_opt_in` |
+| 操作と問合せ | `UpperExec::query_route`・`f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`・`external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing`（`exec_ops.rs`） |
 | 試験 | `crates/upper/tests/upper_exec_ops.rs` |
 | 試験用の device | `Recorder`（`crates/upper/tests/common/mod.rs`） |
 
@@ -21,6 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `UpperDevice::exec` | `Exec::deny_by_default` で作る。既定の opt-in は `OptIn::default()`（両方偽） |
 | `UpperDevice::exec_with_default` | 渡した `OptIn` を既定にして `Exec::new` で作る |
 | `UpperExec::default_opt_in` | 作るときに決めた既定を返す。既定を変える関数は無い |
+| 操作と問合せの 8 つ | 下-2 の `Exec` の同名の関数を 1 回呼び、引数と結果（`Err` を含む）をそのまま返す。分岐・既定の補い・報告の作り直しは無い |
 
 - 作る関数は呼ぶたびに新しい値を作り、契約の操作を呼ばない。同じ device から既定の違う値を同時に持てる。
 - f32 の非正規化数の判定は `Exec` の値ごとに保持されるので、1 つ作って使い回す。
@@ -32,6 +34,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- | ---- |
 | `exec_denies_by_default` | `exec()` | `default_opt_in()` が両方偽で、`OptIn::default()` と等しい |
 | `exec_with_default_keeps_the_given_value` | 4 通りの `OptIn` で 4 つの値を同時に持つ | 全部作った後に読んでも、それぞれ渡した値と等しい |
+| `cpu_route_operations_write_the_expected_values` | 上書き「CPU だけ」で `f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` を host の小さい列で呼ぶ | 4 つとも `Outcome::Ran`（`Route::Cpu`）で、出力がリテラルの期待と一致 |
 | `creating_exec_calls_no_contract_operation` | `exec()` と `exec_with_default` の 4 通りを作って `default_opt_in()` を読む | `Recorder` の呼び出しの記録が空 |
 
 ## 確かめ方
