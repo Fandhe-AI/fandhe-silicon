@@ -28,3 +28,16 @@ TASK-2496 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --lib capability_extension_key
 cargo test -p fandhe-silicon-core --doc -- capability_extension_key::
 ```
+
+## 表を返す問合せの型
+
+- ファイル: `crates/core/src/capability_entries.rs`
+- 公開のパス: `fandhe_silicon_core::capability_entries`（feature の条件なし）
+- 型: `CapabilityEntries`（鍵の単位の値と要素ごとの値の列）・`CapabilityEntry`・`CapabilityElement`・`MatrixOperation`・`NumericType`・`NumericUsage`・`MatrixExtensionWork`、定数 `MAX_CAPABILITY_ENTRIES`
+- 組み立ては `CapabilityEntries::new` と `capture_failed` だけ。欄は非公開で、規則に外れる入力は `InvalidArgument` で拒まれる
+- 一覧に無い要素の値は `UNLISTED_FEATURE_QUERY`。鍵の単位の値は個々の要素が使えることを表さない
+
+```text
+cargo test -p fandhe-silicon-core --lib capability_entries
+cargo test -p fandhe-silicon-core --doc -- capability_entries::
+```
