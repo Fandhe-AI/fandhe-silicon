@@ -374,21 +374,19 @@ mod fault_injection {
         OpId::AtomicAdd,
     ];
 
-    fn forced_and_injected<'d>(dev: &'d CountingDevice, default: OptIn) -> Exec<'d> {
+    /// 3 つの操作を非対応に強制し、`op`・`route` の組へ `judgment` を 1 つだけ差し込む。
+    /// 同じ組への差し込みは後勝ちなので、判定ごとに別の `Exec` を作る。
+    fn forced_and_injected<'d>(
+        dev: &'d CountingDevice,
+        default: OptIn,
+        injected: (OpId, Route, DenormalInjection),
+    ) -> Exec<'d> {
         let mut exec = Exec::new(dev, default);
         for op in THREE {
             exec = exec.force_unsupported(op);
-            for route in [Route::Native, Route::GpuEmulated, Route::Cpu] {
-                for judgment in [
-                    DenormalInjection::Preserve,
-                    DenormalInjection::FlushToZero,
-                    DenormalInjection::Unknown,
-                ] {
-                    exec = exec.inject_denormal(op, route, judgment);
-                }
-            }
         }
-        exec
+        let (op, route, judgment) = injected;
+        exec.inject_denormal(op, route, judgment)
     }
 
     #[test]
@@ -397,21 +395,41 @@ mod fault_injection {
             let dev = CountingDevice::new(stub(), answer);
             for default in DEFAULTS {
                 let plain = Exec::new(&dev, default);
-                let touched = forced_and_injected(&dev, default);
                 let before = dev.calls();
-                for op in THREE {
-                    for over in overs() {
-                        let entry = entry_report(call(&touched, op, over));
-                        assert_report(&entry, op);
-                        assert_eq!(entry, entry_report(call(&plain, op, over)));
-                        let route = touched.query_route(op, over).expect("query_route is Ok");
-                        assert_report(&route, op);
-                        assert_eq!(route, entry);
+                for injected_op in THREE {
+                    for route_kind in [Route::Native, Route::GpuEmulated, Route::Cpu] {
+                        for judgment in [
+                            DenormalInjection::Preserve,
+                            DenormalInjection::FlushToZero,
+                            DenormalInjection::Unknown,
+                        ] {
+                            let touched = forced_and_injected(
+                                &dev,
+                                default,
+                                (injected_op, route_kind, judgment),
+                            );
+                            for op in THREE {
+                                for over in overs() {
+                                    let entry = entry_report(call(&touched, op, over));
+                                    assert_report(&entry, op);
+                                    assert_eq!(entry, entry_report(call(&plain, op, over)));
+                                    let route =
+                                        touched.query_route(op, over).expect("query_route is Ok");
+                                    assert_report(&route, op);
+                                    assert_eq!(route, entry);
+                                }
+                            }
+                            assert_eq!(dev.calls() - before, 0);
+                        }
                     }
                 }
-                assert_eq!(dev.calls() - before, 0);
 
                 // 4 つの操作の `query_route` は device に触れるので、数の外で比べる。
+                let touched = forced_and_injected(
+                    &dev,
+                    default,
+                    (OpId::F16Fma, Route::Native, DenormalInjection::Unknown),
+                );
                 for op in FOUR {
                     for over in overs() {
                         let a = format!("{:?}", touched.query_route(op, over));
