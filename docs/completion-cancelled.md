@@ -57,6 +57,7 @@ git grep -n 'Cancelled' -- crates/core/src crates/contract/src
 - `destroy_after_a_loss_delivers_lost`
 - `drop_delivers_complete_and_never_cancelled`
 - `a_callback_may_call_the_queue_during_destroy`
+- `destroy_records_the_loss_after_delivering_cancelled`
 
 ### 確かめ方
 
