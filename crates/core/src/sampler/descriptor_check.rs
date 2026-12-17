@@ -481,3 +481,147 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use crate::capability::LimitsTable;
+    use std::cell::RefCell;
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    /// 問い合わせた鍵を順に記録し、全部の鍵に同じ段階を返す。
+    struct Recording {
+        level: CapabilityLevel,
+        asked: RefCell<Vec<FeatureId>>,
+    }
+
+    impl Recording {
+        fn new(level: CapabilityLevel) -> Self {
+            Self {
+                level,
+                asked: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Capabilities for Recording {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.asked.borrow_mut().push(feature);
+            self.level
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    fn run(
+        desc: &SamplerDescriptor<'_>,
+        caps: &Recording,
+    ) -> Result<ResolvedSampler, ContractError> {
+        check_sampler_descriptor(desc, caps, |_| CapabilityLevel::S2)
+    }
+
+    fn linear() -> SamplerDescriptor<'static> {
+        SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
+            ..SamplerDescriptor::default()
+        }
+    }
+
+    /// 不足の 1 件を返し、問い合わせた鍵がその鍵だけで、`actual` が問合せの値のままであること。
+    fn assert_shortage(desc: &SamplerDescriptor<'_>, key: FeatureId) {
+        let caps = Recording::new(CapabilityLevel::S1);
+        match run(desc, &caps) {
+            Err(ContractError::CapabilityInsufficient {
+                feature,
+                required,
+                actual,
+            }) => {
+                assert_eq!(feature, key);
+                assert_eq!(required, CapabilityLevel::S2);
+                assert_eq!(actual, CapabilityLevel::S1);
+            }
+            other => panic!("CapabilityInsufficient を期待したが {other:?}"),
+        }
+        assert_eq!(*caps.asked.borrow(), vec![key]);
+    }
+
+    #[test]
+    fn border_shortage_queries_only_border_key() {
+        let desc = SamplerDescriptor {
+            address_mode_u: AddressMode::ClampToBorder,
+            ..SamplerDescriptor::default()
+        };
+        assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER);
+    }
+
+    #[test]
+    fn zero_border_shortage_queries_only_zero_key() {
+        let desc = SamplerDescriptor {
+            address_mode_u: AddressMode::ClampToBorder,
+            border_color: Some(SamplerBorderColor::Zero),
+            ..SamplerDescriptor::default()
+        };
+        assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO);
+    }
+
+    #[test]
+    fn anisotropy_shortage_queries_only_anisotropy_key() {
+        let desc = SamplerDescriptor {
+            anisotropy_clamp: 2,
+            ..linear()
+        };
+        assert_shortage(&desc, DOWNLEVEL_ANISOTROPIC_FILTERING);
+    }
+
+    #[test]
+    fn compare_shortage_queries_only_compare_key() {
+        let desc = SamplerDescriptor {
+            compare: Some(CompareFunction::Less),
+            ..SamplerDescriptor::default()
+        };
+        assert_shortage(&desc, DOWNLEVEL_COMPARISON_SAMPLERS);
+    }
+
+    #[test]
+    fn earlier_row_shortage_stops_before_later_keys() {
+        let desc = SamplerDescriptor {
+            address_mode_u: AddressMode::ClampToBorder,
+            compare: Some(CompareFunction::Less),
+            anisotropy_clamp: 2,
+            ..linear()
+        };
+        assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER);
+    }
+
+    #[test]
+    fn value_error_does_not_query_caps() {
+        let desc = SamplerDescriptor {
+            lod_min_clamp: -1.0,
+            address_mode_u: AddressMode::ClampToBorder,
+            compare: Some(CompareFunction::Less),
+            ..SamplerDescriptor::default()
+        };
+        let caps = Recording::new(CapabilityLevel::Unsupported);
+        assert!(matches!(
+            run(&desc, &caps),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(caps.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn no_conditions_queries_nothing() {
+        let caps = Recording::new(CapabilityLevel::Unsupported);
+        assert!(run(&SamplerDescriptor::default(), &caps).is_ok());
+        assert!(caps.asked.borrow().is_empty());
+    }
+}
