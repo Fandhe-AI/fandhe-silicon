@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
-use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedErrorNotify};
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
@@ -220,4 +220,50 @@ fn destroy_reaches_the_inner_device() {
     let device = __backend_scoped(Box::new(inner));
     device.destroy();
     assert_eq!(*ops.borrow(), vec!["destroy"]);
+}
+
+/// 保留のエラーを 1 件積み、登録済みの関数へまだ渡っていない状態の device と受け口を返す。
+fn device_with_pending() -> (Box<dyn Device>, Arc<Mutex<Vec<ContractError>>>) {
+    let (inner, _, _) = Counted::new(Some(alloc_failed()));
+    let device = __backend_scoped(Box::new(inner));
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    device
+        .errors()
+        .set_uncaptured_error_callback(Box::new(move |e| sink.lock().unwrap().push(e)));
+    let scope = device.errors().push_error_scope(ErrorFilter::OutOfMemory);
+    let _ = device.memory().allocate(1, BufferUsage::STORAGE);
+    drop(scope);
+    assert!(got.lock().unwrap().is_empty());
+    (device, got)
+}
+
+// DEV-174
+#[test]
+fn a_returning_call_delivers_pending_errors_first() {
+    for (name, call) in failable() {
+        let (device, got) = device_with_pending();
+        let _ = call(&*device);
+        assert_eq!(*got.lock().unwrap(), vec![alloc_failed()], "by {name}");
+    }
+}
+
+// DEV-174
+#[test]
+fn poll_and_poll_ex_deliver_pending_errors_first() {
+    let (device, got) = device_with_pending();
+    let _ = device
+        .queue()
+        .poll(fandhe_silicon_core::execution::SubmitToken::__backend_new(
+            1, 101, 1,
+        ));
+    assert_eq!(*got.lock().unwrap(), vec![alloc_failed()], "by poll");
+
+    let (device, got) = device_with_pending();
+    let _ = device
+        .queue()
+        .poll_ex(fandhe_silicon_core::execution::SubmitToken::__backend_new(
+            1, 101, 1,
+        ));
+    assert_eq!(*got.lock().unwrap(), vec![alloc_failed()], "by poll_ex");
 }
