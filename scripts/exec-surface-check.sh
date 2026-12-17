@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 下-2 の crate（crates/exec）のソースの環境変数とファイルの読み取りの字句、および既定の feature の公開の面にある
-# 試験用の口の名前、操作を実行する関数の戻り値の型と一覧に無い公開の関数を数える検査（spec TASK-923 のポインタ。親 Issue #867）。
+# 試験用の口の名前、操作を実行する関数の戻り値の型、一覧に無い公開の関数、公開の引数・戻り値・欄に現れる
+# シェーダー・成果物の型と引数の `str` を数える検査（spec TASK-923・TASK-927 のポインタ。親 Issue #867）。
 # 呼び出し元: `make exec-surface-check`、CI の `deny` ジョブ、回帰テスト `scripts/test-exec-surface-check.sh`。
 #
 # 使い方:
@@ -16,25 +17,27 @@
 #     `--workspace-dir` の重複・併用（--crate-dir、--json-default/--json-all）・ディレクトリが無い、
 #     その workspace に `fandhe-silicon-exec` が無い、`use std::{` の対応する `}` が無い、既定の走査でリビジョンを読めない、cargo・rustdoc が使えない、
 #     rustdoc の JSON を作れない、JSON が読めない・形が崩れている・root が fandhe_silicon_exec でない、
-#     `Exec` が JSON に無い、戻り値の型の path を解決できない、impl の対象を解決できない、関数の sig の形が崩れている、想定外の例外）
+#     `Exec` が JSON に無い、戻り値の型の path を解決できない、型の形が読めない・型の path を解決できない、impl の対象を解決できない、関数の sig の形が崩れている、想定外の例外）
 # 標準出力: 読んだファイルごとに `scanned: file=<crate からの相対パス>`、JSON の組ごとに
 #   `scanned: features=<default|all-features> items=<crate_id 0 のアイテムの数>`、数え終えたとき（終了コード 0 と 1）だけ
 #   `record: commit=<rev|-> rs_files=<n> build_rs=<yes|no> env_fs=<n> items_default=<n> items_all=<n>
 #   port_names_default=<n> port_names_all=<n> port_names_missing_all=<n> op_fns=<n> op_fns_with_report=<n>
-#   other_fns=<n> unlisted_fns=<n>`、合格時の `ok:` の 1 行。
+#   other_fns=<n> unlisted_fns=<n> shader_inputs=<n>`、合格時の `ok:` の 1 行。
 #   rs_files は build.rs を含む見つけた .rs の数。commit は既定の crate を走査したときだけ HEAD
 #   （変更が在れば末尾に `-dirty`）、--crate-dir と --workspace-dir のときは `-`。
 # 標準エラー: 違反ごとに `violation: check=env-fs file=<相対パス> line=<n> word=<字句>`、
 #   `violation: check=port-name features=default name=<名前> count=<n>`、
 #   `violation: check=port-name-positive features=all-features name=<名前>`、
 #   `violation: check=op-fn-count fn=<名前> found=<n>`、`violation: check=op-fn-report fn=<名前>`、
-#   `violation: check=unlisted-fn owner=<型|-> fn=<名前>`（関数の走査は default の組だけ）、
+#   `violation: check=unlisted-fn owner=<型|-> fn=<名前>`（この 3 つの関数の走査は default の組だけ）、
+#   `violation: check=shader-input features=<default|all-features|default,all-features> owner=<型|-> item=<名前>
+#   place=<arg|ret|field> word=<型の名前|str>`（両方の組の和集合で 1 件ずつ。`str` は arg だけ）、
 #   違反があれば `FAILED: <n> violation(s)`、前提の不足は `error:`。
 #
 # 数え方: 対象のファイル、字句、名前、期待は、Python 部の先頭の「数え方の定義」ブロックにだけ置く。
 # 検査しないもの: 構文の解釈（マクロが生成するパス、別名の取り込み）、target/ と `.` 始まりのディレクトリ、.rs 以外のファイル、
 #   core・upper の公開の面、wasm32、操作でない一覧の関数の戻り値、`Err` の側の型、包んだ形（`Option<…>` など）の欄、
-#   all-features の組の関数。
+#   all-features の組の戻り値の型と一覧の走査、公開の定数・static の型、別の crate の型の別名の先。
 # JSON を作る段は専用の target ディレクトリだけに書き、cargo の出力は出さない。`RUSTC_BOOTSTRAP=1` は rustdoc を流す子プロセスにだけ渡す。
 # ホストの絶対パス・環境変数の値は出力に出さない。ソースを変更しない。ネットワークを使わない。
 # Python 3.8 以上の標準ライブラリだけ。
@@ -102,6 +105,13 @@ OTHER_FNS = (("Exec", "new"), ("Exec", "deny_by_default"), ("Exec", "default_opt
 RESULT_PATHS = (("core", "result", "Result"), ("std", "result", "Result"))
 # 関数の走査を当てる組のラベル。
 FN_SCAN_SET = "default"
+# シェーダー・成果物の型（TASK-927 のポインタ）: 公開の関数の引数・戻り値と公開の型の欄に現れる型の名前（完全一致）。
+# 両方の組に当てる。
+SHADER_TYPES = ("PipelineInput", "PipelineHandle", "SpirvModule", "NativeKernelRequest")
+# 公開の関数の引数の型（型引数の境界を含む）に現れたら違反にする primitive の名前。
+ARG_PRIMITIVES = ("str",)
+# 型の走査を当てる関数の visibility（`default` はトレイトのメソッドとトレイトの実装）。
+SHADER_FN_VISIBILITY = ("public", "default")
 # ==== 数え方の定義ここまで ====
 
 
@@ -449,6 +459,234 @@ def scan_functions(doc):
     return viol, op_total, op_rep, other, len(unlisted)
 
 
+def shader_path_words(doc, rp, seen, arg, out):
+    """resolved_path（と trait_bound の trait）の名前と型引数を調べ、違反の語を out に足す。"""
+    need(isinstance(rp, dict) and isinstance(rp.get("path"), str), "JSON type is malformed")
+    item, path = resolve_id(doc, rp.get("id"))
+    if item is None and path is None:
+        raise Misuse("type path cannot be resolved")
+    names = [rp["path"].split("::")[-1]]
+    if isinstance(item, dict) and isinstance(item.get("name"), str):
+        names.append(item["name"])
+    elif path:
+        names.append(path[-1])
+    for n in names:
+        if n in SHADER_TYPES and n not in out:
+            out.append(n)
+    inner = item.get("inner") if isinstance(item, dict) else None
+    if (isinstance(item, dict) and item.get("crate_id") == 0 and isinstance(inner, dict)
+            and isinstance(inner.get("type_alias"), dict) and rp.get("id") not in seen):
+        shader_type_words(doc, inner["type_alias"].get("type"), seen | {rp.get("id")}, arg, out)
+    shader_generic_args(doc, rp.get("args"), seen, arg, out)
+
+
+def shader_generic_args(doc, ga, seen, arg, out):
+    if ga is None:
+        return
+    need(isinstance(ga, dict) and len(ga) == 1, "JSON type is malformed")
+    kind, val = next(iter(ga.items()))
+    need(isinstance(val, dict), "JSON type is malformed")
+    if kind == "angle_bracketed":
+        need(isinstance(val.get("args"), list) and isinstance(val.get("constraints"), list),
+              "JSON type is malformed")
+        for a in val["args"]:
+            if a == "infer":
+                continue
+            need(isinstance(a, dict) and len(a) == 1, "JSON type is malformed")
+            ak, av = next(iter(a.items()))
+            if ak == "type":
+                shader_type_words(doc, av, seen, arg, out)
+            else:
+                need(ak in ("lifetime", "const"), "JSON type is malformed")
+        for c in val["constraints"]:
+            need(isinstance(c, dict) and isinstance(c.get("binding"), dict), "JSON type is malformed")
+            shader_generic_args(doc, c.get("args"), seen, arg, out)
+            bk, bv = next(iter(c["binding"].items())) if len(c["binding"]) == 1 else (None, None)
+            if bk == "equality":
+                need(isinstance(bv, dict), "JSON type is malformed")
+                if "type" in bv:
+                    shader_type_words(doc, bv["type"], seen, arg, out)
+                else:
+                    need("const" in bv, "JSON type is malformed")
+            else:
+                need(bk == "constraint", "JSON type is malformed")
+                shader_bounds_words(doc, bv, seen, arg, out)
+    elif kind == "parenthesized":
+        need(isinstance(val.get("inputs"), list), "JSON type is malformed")
+        for t in val["inputs"]:
+            shader_type_words(doc, t, seen, arg, out)
+        if val.get("output") is not None:
+            shader_type_words(doc, val["output"], seen, arg, out)
+    else:
+        raise Misuse("JSON type is malformed")
+
+
+def shader_bounds_words(doc, bounds, seen, arg, out):
+    need(isinstance(bounds, list), "JSON type is malformed")
+    for b in bounds:
+        need(isinstance(b, dict) and len(b) == 1, "JSON type is malformed")
+        bk, bv = next(iter(b.items()))
+        if bk == "trait_bound":
+            need(isinstance(bv, dict), "JSON type is malformed")
+            shader_path_words(doc, bv.get("trait"), seen, arg, out)
+        else:
+            need(bk in ("outlives", "use"), "JSON type is malformed")
+
+
+def shader_type_words(doc, ty, seen, arg, out):
+    """型 ty の中の違反の語を out に足す。`arg` が真の場所だけ primitive の語も違反にする。知らない形は Misuse。"""
+    need(isinstance(ty, dict) and len(ty) == 1, "JSON type is malformed")
+    kind, val = next(iter(ty.items()))
+    if kind == "primitive":
+        need(isinstance(val, str), "JSON type is malformed")
+        if arg and val in ARG_PRIMITIVES and val not in out:
+            out.append(val)
+    elif kind == "generic":
+        need(isinstance(val, str), "JSON type is malformed")
+    elif kind == "slice":
+        shader_type_words(doc, val, seen, arg, out)
+    elif kind in ("borrowed_ref", "raw_pointer", "array"):
+        need(isinstance(val, dict), "JSON type is malformed")
+        shader_type_words(doc, val.get("type"), seen, arg, out)
+    elif kind == "tuple":
+        need(isinstance(val, list), "JSON type is malformed")
+        for t in val:
+            shader_type_words(doc, t, seen, arg, out)
+    elif kind == "impl_trait":
+        shader_bounds_words(doc, val, seen, arg, out)
+    elif kind == "dyn_trait":
+        need(isinstance(val, dict) and isinstance(val.get("traits"), list), "JSON type is malformed")
+        for t in val["traits"]:
+            need(isinstance(t, dict), "JSON type is malformed")
+            shader_path_words(doc, t.get("trait"), seen, arg, out)
+    elif kind == "function_pointer":
+        need(isinstance(val, dict) and isinstance(val.get("sig"), dict)
+              and isinstance(val["sig"].get("inputs"), list), "JSON type is malformed")
+        for pair in val["sig"]["inputs"]:
+            need(isinstance(pair, list) and len(pair) == 2, "JSON type is malformed")
+            shader_type_words(doc, pair[1], seen, arg, out)
+        if val["sig"].get("output") is not None:
+            shader_type_words(doc, val["sig"]["output"], seen, arg, out)
+    elif kind == "qualified_path":
+        need(isinstance(val, dict), "JSON type is malformed")
+        shader_type_words(doc, val.get("self_type"), seen, arg, out)
+        if val.get("trait") is not None:
+            shader_path_words(doc, val["trait"], seen, arg, out)
+        shader_generic_args(doc, val.get("args"), seen, arg, out)
+    elif kind == "resolved_path":
+        shader_path_words(doc, val, seen, arg, out)
+    else:
+        raise Misuse("JSON type is malformed")
+
+
+def shader_generics_words(doc, g, out):
+    """関数の generics（型引数の境界と where 節）の違反の語を、引数の場所として out に足す。"""
+    need(isinstance(g, dict) and isinstance(g.get("params"), list)
+          and isinstance(g.get("where_predicates"), list), "JSON function signature is malformed")
+    for p in g["params"]:
+        need(isinstance(p, dict) and isinstance(p.get("kind"), dict) and len(p["kind"]) == 1,
+              "JSON function signature is malformed")
+        pk, pv = next(iter(p["kind"].items()))
+        need(isinstance(pv, dict), "JSON function signature is malformed")
+        if pk == "type":
+            shader_bounds_words(doc, pv.get("bounds"), frozenset(), True, out)
+        elif pk == "const":
+            shader_type_words(doc, pv.get("type"), frozenset(), True, out)
+        else:
+            need(pk == "lifetime", "JSON function signature is malformed")
+    for w in g["where_predicates"]:
+        need(isinstance(w, dict) and len(w) == 1, "JSON function signature is malformed")
+        wk, wv = next(iter(w.items()))
+        need(isinstance(wv, dict), "JSON function signature is malformed")
+        if wk == "bound_predicate":
+            shader_type_words(doc, wv.get("type"), frozenset(), True, out)
+            shader_bounds_words(doc, wv.get("bounds"), frozenset(), True, out)
+        elif wk == "eq_predicate":
+            shader_type_words(doc, wv.get("lhs"), frozenset(), True, out)
+            rhs = wv.get("rhs")
+            need(isinstance(rhs, dict), "JSON function signature is malformed")
+            if "type" in rhs:
+                shader_type_words(doc, rhs["type"], frozenset(), True, out)
+        else:
+            need(wk == "lifetime_predicate", "JSON function signature is malformed")
+
+
+def shader_owners(doc):
+    """アイテムの id -> 持ち主の名前（impl の対象・struct・union・enum・trait）。"""
+    own = {}
+
+    def target_name(ty):
+        rp = ty.get("resolved_path") if isinstance(ty, dict) else None
+        if isinstance(rp, dict):
+            ti, tp = resolve_id(doc, rp.get("id"))
+            if isinstance(ti, dict) and isinstance(ti.get("name"), str):
+                return ti["name"]
+            if tp:
+                return tp[-1]
+        return "-"
+
+    for item in doc["index"].values():
+        inner = item.get("inner")
+        if item.get("crate_id") != 0 or not isinstance(inner, dict):
+            continue
+        name = item.get("name") if isinstance(item.get("name"), str) else "-"
+        if isinstance(inner.get("impl"), dict):
+            o = target_name(inner["impl"].get("for"))
+            for mid in inner["impl"].get("items") or []:
+                own[str(mid)] = o
+        elif isinstance(inner.get("trait"), dict):
+            for mid in inner["trait"].get("items") or []:
+                own[str(mid)] = name
+        elif isinstance(inner.get("struct"), dict):
+            for f in field_ids(inner["struct"].get("kind")):
+                own[str(f)] = name
+        elif isinstance(inner.get("union"), dict):
+            for f in inner["union"].get("fields") or []:
+                own[str(f)] = name
+        elif isinstance(inner.get("enum"), dict):
+            for vid in inner["enum"].get("variants") or []:
+                v = doc["index"].get(str(vid))
+                vin = v.get("inner") if isinstance(v, dict) else None
+                vk = vin.get("variant") if isinstance(vin, dict) else None
+                for f in field_ids(vk.get("kind") if isinstance(vk, dict) else None):
+                    own[str(f)] = name
+    return own
+
+
+def scan_shader_inputs(doc):
+    """(持ち主, 名前, 場所, 語) の集合。関数の引数・戻り値と公開の型の欄を調べる。"""
+    own = shader_owners(doc)
+    found = set()
+    for key, item in doc["index"].items():
+        if item.get("crate_id") != 0:
+            continue
+        inner = item.get("inner")
+        if not isinstance(inner, dict):
+            continue
+        owner = own.get(key, "-")
+        name = str(item.get("name"))
+        if "function" in inner and item.get("visibility") in SHADER_FN_VISIBILITY:
+            fn = inner["function"]
+            need(isinstance(fn, dict) and isinstance(fn.get("sig"), dict)
+                  and isinstance(fn["sig"].get("inputs"), list) and "output" in fn["sig"],
+                  "JSON function signature is malformed")
+            arg_words = []
+            for pair in fn["sig"]["inputs"]:
+                need(isinstance(pair, list) and len(pair) == 2, "JSON function signature is malformed")
+                shader_type_words(doc, pair[1], frozenset(), True, arg_words)
+            shader_generics_words(doc, fn.get("generics"), arg_words)
+            ret_words = []
+            if fn["sig"]["output"] is not None:
+                shader_type_words(doc, fn["sig"]["output"], frozenset(), False, ret_words)
+            found.update((owner, name, "arg", w) for w in arg_words)
+            found.update((owner, name, "ret", w) for w in ret_words)
+        elif "struct_field" in inner and item.get("visibility") in ("public", "default"):
+            words = []
+            shader_type_words(doc, inner["struct_field"], frozenset(), False, words)
+            found.update((owner, name, "field", w) for w in words)
+    return found
+
+
 def commit_label():
     """HEAD のコミット（変更が在れば -dirty）。取れなければ Misuse。"""
     rev = vcs_out(["rev-parse", "--verify", "HEAD^{commit}"])
@@ -502,6 +740,10 @@ def run(argv):
         docs[label], raw[label] = load_doc(paths[label])
         print("scanned: features=%s items=%d" % (label, len(docs[label])))
     fn_viol, op_n, op_rep, other_n, unlisted_n = scan_functions(raw[FN_SCAN_SET])
+    shader = {}
+    for label, _feat in JSON_SETS:
+        for key in scan_shader_inputs(raw[label]):
+            shader.setdefault(key, []).append(label)
     cnt_def = count_port_names(docs["default"])
     cnt_all = count_port_names(docs["all-features"])
     default_total = sum(cnt_def.values())
@@ -509,10 +751,10 @@ def run(argv):
     missing = [n for n in PORT_NAMES if cnt_all[n] == 0]
     print("record: commit=%s rs_files=%d build_rs=%s env_fs=%d items_default=%d items_all=%d "
           "port_names_default=%d port_names_all=%d port_names_missing_all=%d "
-          "op_fns=%d op_fns_with_report=%d other_fns=%d unlisted_fns=%d"
+          "op_fns=%d op_fns_with_report=%d other_fns=%d unlisted_fns=%d shader_inputs=%d"
           % (commit, len(rs), "yes" if has_build else "no", env_fs_total,
               len(docs["default"]), len(docs["all-features"]), default_total, all_total, len(missing),
-              op_n, op_rep, other_n, unlisted_n))
+              op_n, op_rep, other_n, unlisted_n, len(shader)))
     for check, rel, line, word in violations:
         print("violation: check=%s file=%s line=%d word=%s" % (check, rel, line, word), file=sys.stderr)
     total = len(violations)
@@ -526,6 +768,10 @@ def run(argv):
     for line in fn_viol:
         total += 1
         print(line, file=sys.stderr)
+    for (owner, item, place, word), labels in sorted(shader.items()):
+        total += 1
+        print("violation: check=shader-input features=%s owner=%s item=%s place=%s word=%s"
+              % (",".join(labels), owner, item, place, word), file=sys.stderr)
     if total:
         print("FAILED: %d violation(s)" % total, file=sys.stderr)
         return 1

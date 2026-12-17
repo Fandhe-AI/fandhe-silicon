@@ -96,7 +96,11 @@ sys.exit(1)
 # Outcome・RouteReport）を持つ。
 # 指定: item:<名前>:<種類>[:<crate_id>] / use:<名前> / root:<名前> / private / fv:str / top:array / badcid /
 #   noexec / opret:<fn>:<unit|outcome|report|struct_report|badid|stdresult> / variant:<plain|u32> / outcome:tuple /
-#   execfn:<名前> / execfn_hidden:<名前> / freefn:<名前> / dropop:<名前> / dupop:<名前> / traitimpl
+#   execfn:<名前> / execfn_hidden:<名前> / freefn:<名前> / dropop:<名前> / dupop:<名前> / traitimpl /
+#   sharg:<形> / shret:<形> / shbound:<形>（いずれも Exec::new の引数・戻り値・型引数の境界）/
+#   shfield:<形>（公開の struct Holder の欄 held）/ shtrait:<形>（公開の trait Runner のメソッド call の引数）
+#   形: PipelineInput / PipelineHandle / SpirvModule / NativeKernelRequest / optref / str / strslice / asref /
+#   tuple / alias / kind / u32 / unknown / badid
 GEN="${work}/gen_json.py"
 cat >"${GEN}" <<'PYEOF'
 import json
@@ -122,6 +126,7 @@ dup = []
 free = []
 dropped = set()
 traitimpl = False
+sh = {}
 for sp in specs:
     parts = sp.split(":")
     k = parts[0]
@@ -141,6 +146,8 @@ for sp in specs:
         dup.append(parts[1])
     elif k == "traitimpl":
         traitimpl = True
+    elif k in ("sharg", "shret", "shbound", "shfield", "shtrait"):
+        sh[k] = parts[1]
 
 
 def ty_rp(i, args=None):
@@ -150,9 +157,45 @@ def ty_rp(i, args=None):
     return {"resolved_path": rp}
 
 
-def fn_item(i, name, output, vis="public", attrs=None):
+def fn_item(i, name, output, vis="public", attrs=None, inputs=None, generics=None):
+    gen = generics if generics is not None else {"params": [], "where_predicates": []}
     return {"id": i, "crate_id": 0, "name": name, "visibility": vis, "attrs": attrs or [],
-            "inner": {"function": {"sig": {"inputs": [], "output": output, "is_c_variadic": False}, "generics": {}, "header": {}, "has_body": True}}}
+            "inner": {"function": {"sig": {"inputs": inputs or [], "output": output, "is_c_variadic": False}, "generics": gen, "header": {}, "has_body": True}}}
+
+
+PRIM_STR = {"primitive": "str"}
+SHADER_IDS = {"PipelineInput": 90, "PipelineHandle": 91, "SpirvModule": 92, "NativeKernelRequest": 93, "kind": 94}
+
+
+def ref_to(t):
+    return {"borrowed_ref": {"lifetime": None, "is_mutable": False, "type": t}}
+
+
+def trait_bound(tid, targ):
+    args = {"angle_bracketed": {"args": [{"type": targ}], "constraints": []}}
+    return {"trait_bound": {"trait": {"path": "AsRef", "id": tid, "args": args}, "generic_params": [], "modifier": "none"}}
+
+
+def shape(form):
+    if form in SHADER_IDS:
+        return ty_rp(SHADER_IDS[form])
+    if form == "optref":
+        return ty_rp(96, [{"type": ref_to(ty_rp(90))}])
+    if form == "str":
+        return ref_to(PRIM_STR)
+    if form == "strslice":
+        return ref_to({"slice": ref_to(PRIM_STR)})
+    if form == "asref":
+        return {"impl_trait": [trait_bound(95, PRIM_STR)]}
+    if form == "tuple":
+        return {"tuple": [{"primitive": "u32"}, ty_rp(90)]}
+    if form == "alias":
+        return ty_rp(97)
+    if form == "u32":
+        return {"primitive": "u32"}
+    if form == "badid":
+        return ty_rp(999)
+    return {"pat": {}}
 
 
 def result_of(t, rid=RESULT):
@@ -162,7 +205,7 @@ def result_of(t, rid=RESULT):
 def op_output(name):
     m = retmode.get(name, "ok")
     if m == "unit":
-        return result_of(None)
+        return result_of({"tuple": []})
     if m == "outcome":
         return ty_rp(OUTCOME)
     if m == "report":
@@ -192,7 +235,12 @@ for sp in specs:
         nid += 1
     elif kind == "item":
         cid = int(parts[3]) if len(parts) > 3 else 0
-        index[str(nid)] = {"id": nid, "crate_id": cid, "name": parts[1], "visibility": "public", "inner": {parts[2]: {}}}
+        body = {}
+        if parts[2] == "function":
+            body = fn_item(nid, parts[1], None)["inner"]["function"]
+        elif parts[2] == "struct_field":
+            body = {"primitive": "u32"}
+        index[str(nid)] = {"id": nid, "crate_id": cid, "name": parts[1], "visibility": "public", "inner": {parts[2]: body}}
         nid += 1
     elif kind == "use":
         index[str(nid)] = {"id": nid, "crate_id": 0, "name": None, "visibility": "public",
@@ -235,6 +283,13 @@ if isinstance(doc, dict):
                             "inner": {"enum": {"variants": vids}}}
     doc["paths"][str(RESULT)] = {"crate_id": 2, "path": ["core", "result", "Result"], "kind": "enum"}
     doc["paths"][str(STDRES)] = {"crate_id": 2, "path": ["std", "result", "Result"], "kind": "enum"}
+    for nm, i in SHADER_IDS.items():
+        pn = "PipelineInputKind" if nm == "kind" else nm
+        doc["paths"][str(i)] = {"crate_id": 4, "path": ["fandhe_silicon_core", "execution", pn], "kind": "struct"}
+    doc["paths"]["95"] = {"crate_id": 2, "path": ["core", "convert", "AsRef"], "kind": "trait"}
+    doc["paths"]["96"] = {"crate_id": 2, "path": ["core", "option", "Option"], "kind": "enum"}
+    index["97"] = {"id": 97, "crate_id": 0, "name": "Handle", "visibility": "public",
+                    "inner": {"type_alias": {"type": ty_rp(91), "generics": {"params": [], "where_predicates": []}}}}
     doc["paths"][str(CERR)] = {"crate_id": 3, "path": ["fandhe_silicon_contract", "ContractError"], "kind": "enum"}
     items = []
     fid = 200
@@ -248,11 +303,21 @@ if isinstance(doc, dict):
             items.append(fid)
             fid += 1
         for n in EXEC_OTHER:
-            index[str(fid)] = fn_item(fid, n, None)
+            ins, out_t, gens = None, None, None
+            if n == "new":
+                if "sharg" in sh:
+                    ins = [["x", shape(sh["sharg"])]]
+                if "shret" in sh:
+                    out_t = shape(sh["shret"])
+                if "shbound" in sh:
+                    ins = [["x", {"generic": "T"}]]
+                    tparam = {"bounds": [trait_bound(95, shape(sh["shbound"]))], "default": None, "is_synthetic": False}
+                    gens = {"params": [{"name": "T", "kind": {"type": tparam}}], "where_predicates": []}
+            index[str(fid)] = fn_item(fid, n, out_t, inputs=ins, generics=gens)
             items.append(fid)
             fid += 1
         for n, hidden in exec_extra:
-            index[str(fid)] = fn_item(fid, n, result_of(None), attrs=(["#[doc(hidden)]"] if hidden else []))
+            index[str(fid)] = fn_item(fid, n, result_of({"tuple": []}), attrs=(["#[doc(hidden)]"] if hidden else []))
             items.append(fid)
             fid += 1
         dup_items = []
@@ -273,6 +338,16 @@ if isinstance(doc, dict):
                 fid += 1
             index["82"] = {"id": 82, "crate_id": 0, "name": None, "visibility": "default",
                             "inner": {"impl": {"trait": {"id": 9, "path": "Clone"}, "for": ty_rp(EXEC), "items": tis}}}
+    if "shfield" in sh:
+        plain = {"plain": {"fields": [111], "has_stripped_fields": False}}
+        index["110"] = {"id": 110, "crate_id": 0, "name": "Holder", "visibility": "public",
+                        "inner": {"struct": {"kind": plain}}}
+        index["111"] = {"id": 111, "crate_id": 0, "name": "held", "visibility": "public",
+                        "inner": {"struct_field": shape(sh["shfield"])}}
+    if "shtrait" in sh:
+        index["112"] = {"id": 112, "crate_id": 0, "name": "Runner", "visibility": "public",
+                        "inner": {"trait": {"items": [113]}}}
+        index["113"] = fn_item(113, "call", None, vis="default", inputs=[["x", shape(sh["shtrait"])]])
     index[str(fid)] = fn_item(fid, "report", None)
     index["83"] = {"id": 83, "crate_id": 0, "name": None, "visibility": "default",
                     "inner": {"impl": {"trait": None, "for": ty_rp(OUTCOME), "items": [fid]}}}
@@ -298,7 +373,7 @@ SYN=(--json-default "${J_DEF}" --json-all "${J_ALL}")
 
 # ---- 実物の合格 ----
 run_tool
-judge "real crate passes" 0 "o:ok: exec surface check passed" "o:record: commit=" "o:env_fs=0" "o:scanned: features=default" "o:scanned: features=all-features" "o:port_names_default=0" "o:port_names_missing_all=0" "o:unlisted_fns=0" "o:scanned: file=src/lib.rs" "o:scanned: file=tests/common/mod.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
+judge "real crate passes" 0 "o:ok: exec surface check passed" "o:record: commit=" "o:env_fs=0" "o:scanned: features=default" "o:scanned: features=all-features" "o:port_names_default=0" "o:port_names_missing_all=0" "o:unlisted_fns=0" "o:shader_inputs=0" "o:scanned: file=src/lib.rs" "o:scanned: file=tests/common/mod.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
 
 # ---- 変異体（終了コード 1）----
 # 行: 名前|語|対象ファイル|アンカー|足す行。対象ファイルが実物に無ければ新しいファイル（アンカーは -）。
@@ -503,7 +578,7 @@ rm -rf "${COPY}"
 
 # ---- 操作を実行する関数の戻り値の型と一覧に無い公開の関数（FB-22）: 合成の JSON ----
 run_tool "${SYN[@]}"
-judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=9 op_fns_with_report=9 other_fns=5 unlisted_fns=0" "e:!violation"
+judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=9 op_fns_with_report=9 other_fns=5 unlisted_fns=0 shader_inputs=0" "e:!violation"
 
 # 行: 名前|期待の終了コード|指定(スペース区切り)|見る語(スペース区切り。語の中の ~ は空白)
 fn_rows=(
@@ -537,6 +612,60 @@ for row in "${fn_rows[@]}"; do
     2) args+=("o:!record:" "o:!ok:") ;;
   esac
   judge "fn scan: ${fname}" "${fwant}" "${args[@]}"
+done
+
+# ---- シェーダー・成果物の型と引数の str（TASK-927）: 合成の JSON ----
+# 行: 名前|期待の終了コード|default の指定|all-features の指定|見る語（~ は空白）。指定は空白区切り（空は -）。
+SH_V='check=shader-input~'
+sh_rows=(
+  'arg PipelineInput|1|sharg:PipelineInput|sharg:PipelineInput|features=default,all-features~owner=Exec~item=new~place=arg~word=PipelineInput'
+  'arg PipelineHandle|1|sharg:PipelineHandle|-|features=default~owner=Exec~item=new~place=arg~word=PipelineHandle'
+  'arg SpirvModule|1|sharg:SpirvModule|-|features=default~owner=Exec~item=new~place=arg~word=SpirvModule'
+  'arg NativeKernelRequest|1|sharg:NativeKernelRequest|-|features=default~owner=Exec~item=new~place=arg~word=NativeKernelRequest'
+  'arg Option of ref|1|sharg:optref|-|features=default~owner=Exec~item=new~place=arg~word=PipelineInput'
+  'arg str ref|1|sharg:str|-|features=default~owner=Exec~item=new~place=arg~word=str'
+  'arg slice of str ref|1|sharg:strslice|-|features=default~owner=Exec~item=new~place=arg~word=str'
+  'arg impl AsRef str|1|sharg:asref|-|features=default~owner=Exec~item=new~place=arg~word=str'
+  'arg inside tuple|1|sharg:tuple|-|features=default~owner=Exec~item=new~place=arg~word=PipelineInput'
+  'arg through type alias|1|sharg:alias|-|features=default~owner=Exec~item=new~place=arg~word=PipelineHandle'
+  'bound on type parameter|1|shbound:PipelineHandle|-|features=default~owner=Exec~item=new~place=arg~word=PipelineHandle'
+  'bound str on type parameter|1|shbound:str|-|features=default~owner=Exec~item=new~place=arg~word=str'
+  'return PipelineHandle|1|shret:PipelineHandle|-|features=default~owner=Exec~item=new~place=ret~word=PipelineHandle'
+  'field PipelineHandle|1|shfield:PipelineHandle|-|features=default~owner=Holder~item=held~place=field~word=PipelineHandle'
+  'trait method arg|1|shtrait:SpirvModule|-|features=default~owner=Runner~item=call~place=arg~word=SpirvModule'
+  'only in all-features|1|-|sharg:PipelineInput|features=all-features~owner=Exec~item=new~place=arg~word=PipelineInput'
+  'only in all-features field|1|-|shfield:SpirvModule|features=all-features~owner=Holder~item=held~place=field~word=SpirvModule'
+  'neg return str|0|shret:str|-|o:shader_inputs=0'
+  'neg field str|0|shfield:str|-|o:shader_inputs=0'
+  'neg partial name|0|sharg:kind|-|o:shader_inputs=0'
+  'neg u32 arg|0|sharg:u32|-|o:shader_inputs=0'
+  'misuse unknown type kind|2|sharg:unknown|-|e:error:~JSON~type~is~malformed'
+  'misuse unresolved type id|2|sharg:badid|-|e:error:~type~path~cannot~be~resolved'
+  'misuse unknown kind only in all-features|2|-|sharg:unknown|e:error:~JSON~type~is~malformed'
+)
+for row in "${sh_rows[@]}"; do
+  IFS='|' read -r hname hwant hdef hall hterms <<<"${row}"
+  if [ "${hdef}" = "-" ]; then hdef=""; fi
+  if [ "${hall}" = "-" ]; then hall=""; fi
+  # shellcheck disable=SC2086
+  gen_json "${work}/sh_def.json" item:other_item:struct ${hdef}
+  # shellcheck disable=SC2086
+  gen_json "${work}/sh_all.json" item:other_item:struct item:force_unsupported:function item:inject_denormal:function \
+    item:ForcedUnsupported:variant item:DenormalInjection:enum item:Injected:variant ${hall}
+  run_tool --json-default "${work}/sh_def.json" --json-all "${work}/sh_all.json"
+  args=()
+  for t in ${hterms}; do
+    case "${t}" in
+      o:*|e:*) args+=("${t//\~/ }") ;;
+      *) args+=("e:${SH_V//\~/ }${t//\~/ }") ;;
+    esac
+  done
+  case "${hwant}" in
+    1) args+=("e:FAILED: 1 violation(s)" "o:shader_inputs=1" "o:!ok:") ;;
+    0) args+=("o:ok:" "e:!violation") ;;
+    2) args+=("o:!record:" "o:!ok:") ;;
+  esac
+  judge "shader scan: ${hname}" "${hwant}" "${args[@]}"
 done
 
 # ---- 一時 workspace を走査する口（--workspace-dir）: 実物の core・exec を写した workspace の変異体 ----
@@ -636,6 +765,7 @@ hidden injected type^src/lib.rs^e:check=port-name~features=default~name=Injected
 hidden extra fn^src/entry.rs^e:check=unlisted-fn~owner=Exec~fn=hidden_extra o:unlisted_fns=1^impl<'d> Exec<'d> {^impl<'d> Exec<'d> {\n    /// x\n    #[doc(hidden)]\n    pub fn hidden_extra(&self) -> Result<(), ContractError> {\n        Ok(())\n    }
 unit return^src/entry.rs^e:check=op-fn-report~fn=hardware_ray_tracing o:op_fns_with_report=8^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<(), ContractError> {
 outcome without report^src/report.rs^e:check=op-fn-report~fn=f16_fma e:check=op-fn-report~fn=unified_memory_sharing o:op_fns_with_report=0^pub enum Outcome {^pub enum Outcome {\n    /// x\n    Other,^        match self {^        match self {\n            Outcome::Other => unreachable!(),
+shader input in public fn^src/entry.rs^e:check=shader-input~features=default,all-features~owner=Exec~item=integer_dot_product~place=arg~word=PipelineInput o:shader_inputs=1 e:FAILED:~1~violation(s)^pub fn integer_dot_product(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {^pub fn integer_dot_product(\n        &self,\n        opt_in: Option<OptIn>,\n        _input: Option<&fandhe_silicon_core::execution::PipelineInput<'_>>,\n    ) -> Result<Outcome, ContractError> {
 env read in source^src/select.rs^e:check=env-fs~file=src/select.rs~line= e:word=std::env e:word=env::var^use crate::opt_in::OptIn;^use crate::opt_in::OptIn;\n\n#[allow(dead_code)]\nfn read_env() -> bool {\n    std::env::var("X").is_ok()\n}
 ROWS
   for row in "${ws_rows[@]}"; do
