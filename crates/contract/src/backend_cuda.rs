@@ -24921,6 +24921,358 @@ mod sticky_error_device_tests {
     }
 }
 
+/// ドライバの失敗が `ErrorFilter` の種類へ写ることの試験（TASK-1453）。device に触らない。
+#[cfg(test)]
+mod error_scope_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use fandhe_silicon_core::error_scope::ErrorFilter;
+
+    // DEV-304
+    // DEV-305
+    /// メモリ不足の失敗は `OutOfMemory`、それ以外のドライバの失敗は `Internal` の種類になる。
+    #[test]
+    fn driver_failures_map_to_the_filter_of_their_kind() {
+        let allocation =
+            allocation_failure("alloc_zeros", 64, DriverError(R::CUDA_ERROR_OUT_OF_MEMORY));
+        assert_eq!(
+            allocation,
+            ContractError::AllocationFailed {
+                requested_bytes: 64
+            }
+        );
+        assert_eq!(ErrorFilter::of(&allocation), Some(ErrorFilter::OutOfMemory));
+        let backend = backend_failure("record_event", R::CUDA_ERROR_INVALID_VALUE);
+        assert!(matches!(
+            backend,
+            ContractError::BackendFailure {
+                op: "record_event",
+                ..
+            }
+        ));
+        assert_eq!(ErrorFilter::of(&backend), Some(ErrorFilter::Internal));
+    }
+}
+
+/// CUDA の device に触る、エラーの範囲の試験（TASK-1453）。device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod error_scope_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use fandhe_silicon_core::device::as_custom;
+    use fandhe_silicon_core::error_scope::{
+        ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorNotify,
+    };
+    use fandhe_silicon_core::scoped_device::__backend_unscoped;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    /// provider と同じ、包んだ device を作る。
+    fn device() -> Box<dyn Device> {
+        match request_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }) {
+            Ok(device) => device,
+            Err(e) => panic!("request failed: {e:?}"),
+        }
+    }
+
+    /// 包みの中の具体型。差し替えの仕込みとロストの通知の登録だけに使う。
+    fn concrete(device: &dyn Device) -> &CudaDevice {
+        as_custom::<CudaDevice>(__backend_unscoped(device)).expect("the CUDA device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 空の記録先を投入する。
+    fn submit_empty(device: &dyn Device) -> Result<SubmitToken, ContractError> {
+        let queue = device.queue();
+        queue.submit(queue.create_encoder(), &[])
+    }
+
+    /// 範囲 1 つが閉じたときの値と、数えた残りの件数。
+    type Closed = (Option<ContractError>, u64);
+
+    /// 3 つの範囲を閉じた値。
+    #[derive(Debug, PartialEq)]
+    struct Caught {
+        validation: Closed,
+        out_of_memory: Closed,
+        internal: Closed,
+    }
+
+    /// 3 種類の範囲を開いて `body` を呼び、内側から閉じる。
+    fn caught<T>(device: &dyn Device, body: impl FnOnce() -> T) -> (T, Caught) {
+        fn close(scope: ErrorScope<'_>) -> Closed {
+            let suppressed = scope.suppressed_count();
+            (scope.pop().expect("the innermost scope"), suppressed)
+        }
+        let errors = device.errors();
+        let validation = errors.push_error_scope(ErrorFilter::Validation);
+        let out_of_memory = errors.push_error_scope(ErrorFilter::OutOfMemory);
+        let internal = errors.push_error_scope(ErrorFilter::Internal);
+        let returned = body();
+        let internal = close(internal);
+        let out_of_memory = close(out_of_memory);
+        let validation = close(validation);
+        (
+            returned,
+            Caught {
+                validation,
+                out_of_memory,
+                internal,
+            },
+        )
+    }
+
+    /// `Validation` の範囲だけが `error` を受けたことを照らして、`error` を返す。
+    fn only_validation(returned: Result<(), ContractError>, scopes: Caught) -> ContractError {
+        let error = returned.expect_err("the call is rejected");
+        assert_eq!(ErrorFilter::of(&error), Some(ErrorFilter::Validation));
+        assert_eq!(
+            scopes,
+            Caught {
+                validation: (Some(error.clone()), 0),
+                out_of_memory: (None, 0),
+                internal: (None, 0),
+            }
+        );
+        error
+    }
+
+    // DEV-303
+    /// 引数の検査で拒まれた 3 つの呼び出しは、戻り値と `Validation` の範囲に同じ値で出る。続けて 2 件起こすと範囲は最初の 1 件を持ち、残りを数える。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn rejected_calls_are_captured_by_the_validation_scope() {
+        within(|| {
+            let first = device();
+            let first = first.as_ref();
+            let buffer = first.memory().allocate(16, rw()).expect("allocate");
+            let second = device();
+            let second = second.as_ref();
+            let foreign = second.memory().allocate(16, rw()).expect("allocate");
+
+            let (returned, scopes) = caught(first, || first.memory().allocate(0, rw()).map(|_| ()));
+            let error = only_validation(returned, scopes);
+            assert!(matches!(error, ContractError::InvalidArgument(_)));
+
+            let (returned, scopes) =
+                caught(first, || first.memory().upload(&buffer, 4, &[0u8; 16]));
+            let error = only_validation(returned, scopes);
+            assert!(matches!(error, ContractError::InvalidArgument(_)));
+
+            let (returned, scopes) =
+                caught(first, || first.memory().upload(&foreign, 0, &[0u8; 4]));
+            let error = only_validation(returned, scopes);
+            assert_eq!(error, ContractError::DeviceMismatch);
+
+            let ((one, two), scopes) = caught(first, || {
+                (
+                    first.memory().allocate(0, rw()).map(|_| ()),
+                    first.memory().upload(&buffer, 4, &[0u8; 16]),
+                )
+            });
+            let one = one.expect_err("the first call is rejected");
+            two.expect_err("the second call is rejected");
+            assert_eq!(
+                scopes,
+                Caught {
+                    validation: (Some(one), 1),
+                    out_of_memory: (None, 0),
+                    internal: (None, 0),
+                }
+            );
+        });
+    }
+
+    // DEV-304
+    /// 確保の失敗は戻り値と `OutOfMemory` の範囲に同じ値で出て、次の確保は通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_allocation_is_captured_by_the_out_of_memory_scope() {
+        within(|| {
+            let device = device();
+            let d = device.as_ref();
+            concrete(d)
+                .injection
+                .arm("alloc_zeros", R::CUDA_ERROR_OUT_OF_MEMORY);
+            let (returned, scopes) = caught(d, || d.memory().allocate(64, rw()).map(|_| ()));
+            let error = returned.expect_err("the allocation is made to fail");
+            assert_eq!(
+                error,
+                ContractError::AllocationFailed {
+                    requested_bytes: 64
+                }
+            );
+            assert_eq!(ErrorFilter::of(&error), Some(ErrorFilter::OutOfMemory));
+            assert_eq!(
+                scopes,
+                Caught {
+                    validation: (None, 0),
+                    out_of_memory: (Some(error), 0),
+                    internal: (None, 0),
+                }
+            );
+            d.memory().allocate(64, rw()).expect("the next allocation");
+        });
+    }
+
+    // DEV-305
+    /// sticky でないドライバの呼び出しの失敗は、戻り値と `Internal` の範囲に同じ値で出る。世代は変わらず、次の投入は通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_driver_call_is_captured_by_the_internal_scope() {
+        within(|| {
+            let device = device();
+            let d = device.as_ref();
+            let before = d.generation();
+            concrete(d)
+                .injection
+                .arm("record_event", R::CUDA_ERROR_INVALID_VALUE);
+            let (returned, scopes) = caught(d, || submit_empty(d).map(|_| ()));
+            let error = returned.expect_err("the submission is made to fail");
+            assert!(matches!(
+                error,
+                ContractError::BackendFailure {
+                    op: "record_event",
+                    backend: BACKEND,
+                    ..
+                }
+            ));
+            assert_eq!(ErrorFilter::of(&error), Some(ErrorFilter::Internal));
+            assert_eq!(
+                scopes,
+                Caught {
+                    validation: (None, 0),
+                    out_of_memory: (None, 0),
+                    internal: (Some(error), 0),
+                }
+            );
+            assert_eq!(d.generation(), before);
+            let token = submit_empty(d).expect("the next submission");
+            assert_eq!(d.queue().wait_blocking(token, None), Ok(()));
+        });
+    }
+
+    // DEV-305
+    /// sticky error は `DeviceLost` で返り、どの範囲にも入らず、ロストの通知が 1 回届く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_error_is_reported_as_lost_and_enters_no_scope() {
+        within(|| {
+            let device = device();
+            let d = device.as_ref();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            concrete(d).set_lost_callback(Box::new(move |reason| {
+                sink.lock().expect("notices").push(reason);
+            }));
+            let before = d.generation();
+            concrete(d)
+                .injection
+                .arm("record_event", R::CUDA_ERROR_LAUNCH_FAILED);
+            let (returned, scopes) = caught(d, || submit_empty(d).map(|_| ()));
+            assert!(d.generation() > before);
+            let error = returned.expect_err("the submission is made to fail");
+            assert_eq!(
+                error,
+                ContractError::DeviceLost {
+                    generation: d.generation()
+                }
+            );
+            assert_eq!(ErrorFilter::of(&error), None);
+            assert_eq!(
+                scopes,
+                Caught {
+                    validation: (None, 0),
+                    out_of_memory: (None, 0),
+                    internal: (None, 0),
+                }
+            );
+            let expected = sticky_lost_reason(R::CUDA_ERROR_LAUNCH_FAILED).expect("sticky");
+            assert_eq!(*seen.lock().expect("notices"), vec![expected]);
+            assert_eq!(d.errors().take_uncaptured_errors(), (Vec::new(), 0));
+        });
+    }
+
+    // DEV-303
+    // DEV-305
+    /// 範囲の外で起きたエラーは戻り値だけで返り、間に開いた範囲にも、保持にも、通知の関数にも入らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn errors_outside_a_scope_are_only_returned() {
+        within(|| {
+            let device = device();
+            let d = device.as_ref();
+            assert_eq!(d.errors().take_uncaptured_errors(), (Vec::new(), 0));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
+            d.errors().set_uncaptured_error_callback(Box::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }));
+
+            let rejected = |d: &dyn Device| d.memory().allocate(0, rw()).map(|_| ());
+            let failed = |d: &dyn Device| {
+                concrete(d)
+                    .injection
+                    .arm("record_event", R::CUDA_ERROR_INVALID_VALUE);
+                submit_empty(d).map(|_| ())
+            };
+
+            let before_rejected = rejected(d).expect_err("rejected before the scope");
+            assert!(matches!(before_rejected, ContractError::InvalidArgument(_)));
+            let before_failed = failed(d).expect_err("failed before the scope");
+            assert!(matches!(
+                before_failed,
+                ContractError::BackendFailure { .. }
+            ));
+
+            let scope = d.errors().push_error_scope(ErrorFilter::Validation);
+            assert_eq!(scope.pop().expect("the innermost scope"), None);
+
+            let after_rejected = rejected(d).expect_err("rejected after the scope");
+            assert!(matches!(after_rejected, ContractError::InvalidArgument(_)));
+            let after_failed = failed(d).expect_err("failed after the scope");
+            assert!(matches!(after_failed, ContractError::BackendFailure { .. }));
+
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(d.errors().take_uncaptured_errors(), (Vec::new(), 0));
+        });
+    }
+}
+
 /// CUDA の device に触る、`pipeline_cache_key` の試験（TASK-538）。device の無い環境では流さない。
 #[cfg(test)]
 mod cache_key_device_tests {
