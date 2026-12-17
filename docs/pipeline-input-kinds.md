@@ -84,3 +84,93 @@ cargo test -p fandhe-silicon-core --features test-support --test pipeline_input_
 cargo test -p fandhe-silicon-core --doc pipeline_input_kind
 make public-api-webgpu-check
 ```
+
+## 完了の条件の確かめ（4/4）
+
+2/4（`8dd4e0839260cf24ec3fe8cea162ef8c5dbaafb5`）と 3/4（`8cd81e54cbd109f597312c270bf26a011c1ec7ba`）が足した型・関数・試験を、base `4ebcee1de0a05aa9f82cdd5276fc1742fb82c0c5` で 1 つずつ引いた出力を置く。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '<パターン>' <base> -- <ファイル>` で引いた。パターンは `^ *(pub(\(crate\))? )?(const )?(fn|struct|enum) <名前>\b` の形で、試験は `^fn <名前>\b`。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の型・関数は載せていない。
+
+2/4 の型・関数・module の宣言。
+
+```text
+crates/core/src/pipeline_input_kind.rs:13:pub enum PipelineInputKind {
+crates/core/src/pipeline_input_kind.rs:52:    const fn bit(self) -> u32 {
+crates/core/src/pipeline_input_kind.rs:67:    pub const fn kind(&self) -> PipelineInputKind {
+crates/core/src/pipeline_input_kind.rs:87:pub struct PipelineInputKinds {
+crates/core/src/pipeline_input_kind.rs:93:    pub const fn new() -> Self {
+crates/core/src/pipeline_input_kind.rs:110:    pub const fn with(self, kind: PipelineInputKind) -> Self {
+crates/core/src/pipeline_input_kind.rs:117:    pub const fn contains(self, kind: PipelineInputKind) -> bool {
+crates/core/src/pipeline_input_kind.rs:122:    pub const fn is_empty(self) -> bool {
+crates/core/src/pipeline_input_kind.rs:127:    pub fn iter(self) -> impl Iterator<Item = PipelineInputKind> {
+crates/core/src/pipeline_input_kind.rs:135:    fn default() -> Self {
+crates/core/src/pipeline_input_kind.rs:151:pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKinds {
+crates/core/src/pipeline_input_kind.rs:172:pub fn __backend_check_pipeline_input(
+crates/core/src/pipeline_input_kind.rs:38:    pub(crate) const ALL: [Self; 10] = [
+crates/core/src/pipeline_input_kind.rs:134:impl Default for PipelineInputKinds {
+crates/core/src/lib.rs:152:pub mod pipeline_input_kind;
+```
+
+2/4 の試験（`crates/core/tests/pipeline_input_kind.rs`）。
+
+```text
+crates/core/tests/pipeline_input_kind.rs:89:fn kind_is_one_to_one_with_input() {
+crates/core/tests/pipeline_input_kind.rs:102:fn set_basics() {
+crates/core/tests/pipeline_input_kind.rs:119:fn iteration_follows_declaration_order() {
+crates/core/tests/pipeline_input_kind.rs:128:fn table_values() {
+crates/core/tests/pipeline_input_kind.rs:147:fn table_is_const() {
+crates/core/tests/pipeline_input_kind.rs:165:fn gate_matches_table_for_all_pairs() {
+crates/core/tests/pipeline_input_kind.rs:198:fn gate_does_not_read_contents() {
+```
+
+3/4 の関数・method・試験の項目。
+
+```text
+crates/core/src/pipeline_input_kind.rs:99:    pub(crate) const fn all() -> Self {
+crates/core/src/stub_device.rs:1826:const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::all();
+crates/contract/src/dispatch_call_probe.rs:338:    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+crates/core/src/device.rs:147:    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+crates/core/src/scoped_device.rs:341:    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+crates/core/src/stub_device.rs:1846:    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+crates/core/Cargo.toml:552:name = "pipeline_input_gate"
+crates/core/Cargo.toml-553-required-features = ["test-support"]
+```
+
+3/4 の試験（`crates/core/tests/pipeline_input_gate.rs`）。
+
+```text
+crates/core/tests/pipeline_input_gate.rs:232:fn query_matches_creation_for_every_backend_and_input() {
+crates/core/tests/pipeline_input_gate.rs:262:fn creation_works_after_a_rejection() {
+crates/core/tests/pipeline_input_gate.rs:272:fn device_without_compute_reports_an_empty_set() {
+crates/core/tests/pipeline_input_gate.rs:281:fn default_query_follows_the_table() {
+crates/core/tests/pipeline_input_gate.rs:304:fn query_does_not_change_across_creation() {
+crates/core/tests/pipeline_input_gate.rs:316:fn stub_device_accepts_every_kind_when_it_has_compute() {
+crates/core/tests/pipeline_input_gate.rs:330:fn scoped_device_forwards_the_query() {
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/pipeline_input_kind.rs` | 0 |
+| `crates/core/tests/pipeline_input_kind.rs` | 0 |
+| `crates/core/tests/pipeline_input_gate.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/4 | `8dd4e083` | 0 | 0 | 0 | 0 |
+| 3/4 | `8cd81e54` | 0 | 15 | 0 | 0 |
+
+3/4 の `crates/core/Cargo.toml` の差は `[[test]]` の項目（`name`・`required-features`）だけで、依存の行は無い。
+
+### CI の run
+
+3/4 のマージ（`8cd81e54cbd109f597312c270bf26a011c1ec7ba`）を祖先に持つ main の push の run は `50085568820`（head は `4ebcee1de0a05aa9f82cdd5276fc1742fb82c0c5`）。
