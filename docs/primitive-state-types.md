@@ -38,3 +38,25 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::primitive_state
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::primitive_state
 ```
+
+## 外の crate からの試験（3/4）
+
+`crates/core/tests/graphics_primitive_state.rs`（feature `graphics`）。公開のパスだけを使い、`InvalidArgument` は文言の頭も照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `default_state_values` | `PrimitiveState` の 7 欄と 3 つの列挙の既定の値 |
+| `fields_hold_written_values` | 7 欄を書き換えると書いた値と等しく、既定とは等しくない |
+| `is_strip_for_every_topology` | 5 つのトポロジーの `is_strip` の値 |
+| `strip_format_needs_strip_topology` | トポロジーと形式の 15 組のうち 6 組が `InvalidArgument` |
+| `conservative_needs_fill_and_triangles` | `conservative` のとき、トポロジーと塗り方の 15 組のうち 2 組だけが `Ok` |
+| `first_broken_rule_is_returned` | 3 つの誤りを 1 つずつ直すと、文言が照らす順に変わる |
+| `requirements_for_every_combination` | 3 つの欄の 12 組ごとの鍵の並び |
+| `required_level_comes_from_caller` | `required` が、渡した関数の鍵ごとの値と等しい |
+| `missing_features_are_reported_in_order` | `check_requirements` に渡すと、足りない最初の鍵が `CapabilityInsufficient` に載り、`actual` は `S0`・`Unsupported` のまま |
+| `strip_index_format_must_match` | トポロジーと 2 つの形式の 30 組のうち 8 組が `InvalidArgument` |
+| `values_are_distinct` | 4 つの列挙の値の数（5・2・2・3）と、`_` の腕つきの `match` |
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_primitive_state
+```

@@ -445,6 +445,10 @@ name = "graphics_ops_doctest_shape"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_primitive_state"
+required-features = ["graphics"]
+
+[[test]]
 name = "route_evidence_check"
 required-features = ["test-support"]
 
