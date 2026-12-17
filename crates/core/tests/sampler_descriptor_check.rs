@@ -1,0 +1,307 @@
+//! サンプラーの記述子の値の規則を、別の crate から公開のパスだけで確かめる（TASK-1945）。
+//!
+//! feature なしで流れる。拒否は `ContractError::InvalidArgument` の種類と、文言に欄の名前が含まれることを照らす。
+
+use std::cell::RefCell;
+
+use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+use fandhe_silicon_core::downlevel_key::{
+    DOWNLEVEL_ANISOTROPIC_FILTERING, DOWNLEVEL_COMPARISON_SAMPLERS,
+};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::feature_key::{
+    FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+};
+use fandhe_silicon_core::sampler::{
+    AddressMode, CompareFunction, FilterMode, MipmapFilterMode, ResolvedSampler,
+    SamplerBorderColor, SamplerDescriptor, check_sampler_descriptor,
+};
+
+static LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: 0,
+    max_dispatch_dims: [0, 0, 0],
+    max_texture_size: 0,
+};
+
+/// 鍵ごとの段階の表と、`query` を呼んだ鍵の記録を持つ試験の中だけの実装。表に無い鍵は `S6`。
+struct Caps {
+    table: Vec<(FeatureId, CapabilityLevel)>,
+    calls: RefCell<Vec<FeatureId>>,
+}
+
+impl Caps {
+    /// 全部の鍵を `S6` で返す。
+    fn all_s6() -> Self {
+        Self {
+            table: Vec::new(),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// 指定の鍵だけ `Unsupported` で返す。
+    fn unsupported(keys: &[FeatureId]) -> Self {
+        Self {
+            table: keys
+                .iter()
+                .map(|&k| (k, CapabilityLevel::Unsupported))
+                .collect(),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.borrow().len()
+    }
+}
+
+impl Capabilities for Caps {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.calls.borrow_mut().push(feature);
+        self.table
+            .iter()
+            .find(|(k, _)| *k == feature)
+            .map_or(CapabilityLevel::S6, |&(_, level)| level)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        &LIMITS
+    }
+}
+
+fn run(desc: &SamplerDescriptor<'_>, caps: &Caps) -> Result<ResolvedSampler, ContractError> {
+    check_sampler_descriptor(desc, caps, |_| CapabilityLevel::S1)
+}
+
+/// 3 つのフィルタを `Linear` にした記述子。
+fn linear() -> SamplerDescriptor<'static> {
+    let mut d = SamplerDescriptor::default();
+    d.mag_filter = FilterMode::Linear;
+    d.min_filter = FilterMode::Linear;
+    d.mipmap_filter = MipmapFilterMode::Linear;
+    d
+}
+
+fn lod(min: f32, max: f32) -> SamplerDescriptor<'static> {
+    let mut d = SamplerDescriptor::default();
+    d.lod_min_clamp = min;
+    d.lod_max_clamp = max;
+    d
+}
+
+fn aniso(value: u16, mut d: SamplerDescriptor<'static>) -> SamplerDescriptor<'static> {
+    d.anisotropy_clamp = value;
+    d
+}
+
+fn assert_accepted(desc: &SamplerDescriptor<'_>) -> ResolvedSampler {
+    let caps = Caps::all_s6();
+    let r = run(desc, &caps);
+    assert!(r.is_ok(), "Ok を期待したが {r:?}（{desc:?}）");
+    r.unwrap()
+}
+
+/// 拒否を期待し、`InvalidArgument` の文言を返す。
+fn rejected_message(desc: &SamplerDescriptor<'_>) -> String {
+    let caps = Caps::all_s6();
+    match run(desc, &caps) {
+        Err(ContractError::InvalidArgument(m)) => m,
+        other => panic!("InvalidArgument を期待したが {other:?}（{desc:?}）"),
+    }
+}
+
+/// 拒否を期待し、文言に欄の名前が含まれることを照らす。
+fn assert_rejected(desc: &SamplerDescriptor<'_>, field: &str) {
+    let m = rejected_message(desc);
+    assert!(m.contains(field), "文言 {m:?} に {field} が無い");
+}
+
+#[test]
+fn default_descriptor_is_accepted() {
+    let caps = Caps::all_s6();
+    let r = run(&SamplerDescriptor::default(), &caps).expect("既定は通る");
+    assert_eq!(caps.call_count(), 0);
+    assert_eq!(r.address_mode_u(), AddressMode::ClampToEdge);
+    assert_eq!(r.address_mode_v(), AddressMode::ClampToEdge);
+    assert_eq!(r.address_mode_w(), AddressMode::ClampToEdge);
+    assert_eq!(r.mag_filter(), FilterMode::Nearest);
+    assert_eq!(r.min_filter(), FilterMode::Nearest);
+    assert_eq!(r.mipmap_filter(), MipmapFilterMode::Nearest);
+    assert_eq!(r.lod_min_clamp(), 0.0);
+    assert_eq!(r.lod_max_clamp(), 32.0);
+    assert_eq!(r.compare(), None);
+    assert_eq!(r.anisotropy_clamp(), 1);
+    assert_eq!(r.border_color(), None);
+}
+
+#[test]
+fn non_finite_lod_min_is_rejected() {
+    for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_rejected(&lod(v, 32.0), "lod_min_clamp");
+    }
+}
+
+#[test]
+fn non_finite_lod_max_is_rejected() {
+    for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_rejected(&lod(0.0, v), "lod_max_clamp");
+    }
+}
+
+// TEX-93
+#[test]
+fn negative_lod_min_is_rejected() {
+    for v in [-f32::MIN_POSITIVE, -1.0] {
+        assert_rejected(&lod(v, 32.0), "lod_min_clamp");
+    }
+    for v in [-0.0_f32, 0.0] {
+        assert_accepted(&lod(v, 32.0));
+    }
+}
+
+// TEX-94
+#[test]
+fn lod_max_below_min_is_rejected() {
+    assert_rejected(&lod(2.0, 1.0), "lod_max_clamp");
+    for (min, max) in [(2.0, 2.0), (0.0, 0.0), (0.0, f32::MAX)] {
+        assert_accepted(&lod(min, max));
+    }
+}
+
+#[test]
+fn zero_anisotropy_is_rejected() {
+    assert_rejected(&aniso(0, linear()), "anisotropy_clamp");
+}
+
+// TEX-95
+#[test]
+fn anisotropy_above_16_is_rejected() {
+    for v in [17, u16::MAX] {
+        assert_rejected(&aniso(v, linear()), "anisotropy_clamp");
+    }
+    let r = assert_accepted(&aniso(16, linear()));
+    assert_eq!(r.anisotropy_clamp(), 16);
+}
+
+#[test]
+fn anisotropy_requires_three_linear_filters() {
+    let filters = [FilterMode::Nearest, FilterMode::Linear];
+    let mips = [MipmapFilterMode::Nearest, MipmapFilterMode::Linear];
+    for value in [2, 16] {
+        let mut accepted = 0;
+        for mag in filters {
+            for min in filters {
+                for mip in mips {
+                    let mut d = SamplerDescriptor::default();
+                    d.mag_filter = mag;
+                    d.min_filter = min;
+                    d.mipmap_filter = mip;
+                    d.anisotropy_clamp = value;
+                    let all_linear = mag == FilterMode::Linear
+                        && min == FilterMode::Linear
+                        && mip == MipmapFilterMode::Linear;
+                    if all_linear {
+                        assert_accepted(&d);
+                        accepted += 1;
+                    } else {
+                        assert_rejected(&d, "anisotropy_clamp");
+                    }
+                }
+            }
+        }
+        assert_eq!(accepted, 1);
+    }
+    for mag in filters {
+        for min in filters {
+            for mip in mips {
+                let mut d = SamplerDescriptor::default();
+                d.mag_filter = mag;
+                d.min_filter = min;
+                d.mipmap_filter = mip;
+                d.anisotropy_clamp = 1;
+                assert_accepted(&d);
+            }
+        }
+    }
+}
+
+// TEX-39
+#[test]
+fn first_broken_value_rule_is_returned() {
+    // 規則を 1 つだけ破る記述子 7 つの文言を期待値にする。
+    let expected = [
+        rejected_message(&lod(f32::NAN, 32.0)),
+        rejected_message(&lod(0.0, f32::INFINITY)),
+        rejected_message(&lod(-1.0, 32.0)),
+        rejected_message(&lod(2.0, 1.0)),
+        rejected_message(&aniso(0, linear())),
+        rejected_message(&aniso(17, linear())),
+        rejected_message(&aniso(2, SamplerDescriptor::default())),
+    ];
+    for (i, a) in expected.iter().enumerate() {
+        for b in &expected[i + 1..] {
+            assert_ne!(a, b, "7 つの文言は互いに違う");
+        }
+    }
+    let [m1, m2, m3, m4, m5, m6, m7] = &expected;
+
+    for (wrong, fixed, wrong_msg) in [(0_u16, 2_u16, m5), (17, 16, m6)] {
+        let mut d = SamplerDescriptor::default();
+        d.lod_min_clamp = f32::NEG_INFINITY;
+        d.lod_max_clamp = f32::NEG_INFINITY;
+        d.anisotropy_clamp = wrong;
+        assert_eq!(&rejected_message(&d), m1);
+        d.lod_min_clamp = -1.0;
+        assert_eq!(&rejected_message(&d), m2);
+        d.lod_max_clamp = -2.0;
+        assert_eq!(&rejected_message(&d), m3);
+        d.lod_min_clamp = 0.0;
+        assert_eq!(&rejected_message(&d), m4);
+        d.lod_max_clamp = 32.0;
+        assert_eq!(&rejected_message(&d), wrong_msg);
+        d.anisotropy_clamp = fixed;
+        assert_eq!(&rejected_message(&d), m7);
+        d.mag_filter = FilterMode::Linear;
+        d.min_filter = FilterMode::Linear;
+        d.mipmap_filter = MipmapFilterMode::Linear;
+        assert_accepted(&d);
+    }
+}
+
+#[test]
+fn value_errors_do_not_query_capabilities() {
+    let violations = [
+        lod(f32::NAN, 32.0),
+        lod(0.0, f32::INFINITY),
+        lod(-1.0, 32.0),
+        lod(2.0, 1.0),
+        aniso(0, linear()),
+        aniso(17, linear()),
+        aniso(2, SamplerDescriptor::default()),
+    ];
+    for base in violations {
+        for color in [SamplerBorderColor::OpaqueBlack, SamplerBorderColor::Zero] {
+            let mut d = base.clone();
+            if d.anisotropy_clamp == 1 {
+                d.anisotropy_clamp = 2;
+                d.mag_filter = FilterMode::Linear;
+                d.min_filter = FilterMode::Linear;
+                d.mipmap_filter = MipmapFilterMode::Linear;
+            }
+            d.address_mode_u = AddressMode::ClampToBorder;
+            d.border_color = Some(color);
+            d.compare = Some(CompareFunction::Less);
+            let caps = Caps::unsupported(&[
+                FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+                FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+                DOWNLEVEL_ANISOTROPIC_FILTERING,
+                DOWNLEVEL_COMPARISON_SAMPLERS,
+            ]);
+            let r = run(&d, &caps);
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "InvalidArgument を期待したが {r:?}（{d:?}）"
+            );
+            assert_eq!(caps.call_count(), 0, "{d:?}");
+        }
+    }
+}
