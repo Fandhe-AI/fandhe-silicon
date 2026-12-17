@@ -69,3 +69,22 @@ cargo test -p fandhe-silicon-core --doc pipeline_build
 ```bash
 cargo test -p fandhe-silicon-core --test pipeline_build_job
 ```
+
+## 取り消しの試験
+
+同じ `crates/core/tests/pipeline_build_job.rs`。作成・`discard`・箱の破棄を、起きた順の列の全体で照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `cancel_before_run_skips_create` | `run` の前の `cancel` は `Cancelled(Requested)` になり、作成を呼ばない |
+| `cancel_during_create_discards_the_created_pipeline` | 作成の途中の `cancel` は `Cancelled(Requested)` になる。作った物は `discard` に 1 回渡り、箱はその後に落ちる |
+| `cancel_during_failing_create_reports_the_request` | 途中の `cancel` の後に作成が失敗しても `Cancelled(Requested)`。`discard` は呼ばれない |
+| `cancel_after_run_returned_changes_nothing` | `run` が戻った後の `cancel` で `discard` は呼ばれない |
+| `cloned_and_repeated_cancel_equal_one_cancel` | 複製した口からの `cancel` と 2 回の `cancel` は 1 回と同じ（`run` の前・作成の途中） |
+| `loss_before_run_cancels_without_request` | `cancel` を呼ばなくても、`run` の前のロストは `Cancelled(DeviceLost { generation })` になり、作成を呼ばない |
+| `loss_during_create_discards_the_created_pipeline` | 作成の途中のロストは `Cancelled(DeviceLost { .. })` になる。作った物は `discard` に 1 回渡り、箱はその後に落ちる |
+| `loss_during_failing_create_reports_the_loss` | 途中のロストの後に作成がほかのエラーを返しても `Cancelled(DeviceLost { .. })` |
+| `device_lost_error_from_create_is_a_cancellation` | 作成が返した `ContractError::DeviceLost` は、同じ世代の `Cancelled(DeviceLost { generation })` になる |
+| `loss_takes_priority_over_a_request` | ロストと `cancel` の両方があるときの原因はロスト（`run` の前・作成の途中） |
+| `dropping_without_run_only_drops_the_job` | `run` せずに落とすと、作成も `discard` も呼ばず、箱が 1 回落ちる |
+| `cancelling_one_build_does_not_affect_others` | 1 つの仕事を取り消しても、先に完了した仕事の物は `discard` に渡らず、後の仕事は完了する |
