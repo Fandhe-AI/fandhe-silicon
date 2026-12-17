@@ -274,9 +274,9 @@ fn check_values(desc: &SamplerDescriptor<'_>) -> Result<(), ContractError> {
 /// 5. `anisotropy_clamp` が 0: `InvalidArgument`
 /// 6. `anisotropy_clamp` が 16 を超える: `InvalidArgument`
 /// 7. `anisotropy_clamp` が 1 でなく、3 つのフィルタのどれかが `Linear` でない: `InvalidArgument`
-/// 8. どれかの軸が `ClampToBorder` で、境界色が `Zero` でない:
-///    [`FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER`] の不足
-/// 9. 境界色が `Zero`: [`FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO`] の不足
+/// 8. どれかの軸が `ClampToBorder`: [`FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER`] の不足
+/// 9. 境界色が `Zero`（軸の有無を問わない）: [`FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO`] の不足。
+///    8 と 9 が両方当たるときは 8、9 の順に両方を照らす
 /// 10. `anisotropy_clamp` が 2 以上: [`DOWNLEVEL_ANISOTROPIC_FILTERING`] の不足
 /// 11. 比較関数がある: [`DOWNLEVEL_COMPARISON_SAMPLERS`] の不足
 ///
@@ -306,7 +306,7 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
         || is_clamp_to_border(desc.address_mode_v)
         || is_clamp_to_border(desc.address_mode_w);
     let zero_border = is_zero_border(desc.border_color);
-    if has_border_axis && !zero_border {
+    if has_border_axis {
         need(FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER)?;
     }
     if zero_border {
@@ -564,13 +564,118 @@ mod capability_tests {
     }
 
     #[test]
-    fn zero_border_shortage_queries_only_zero_key() {
+    fn zero_border_without_axis_queries_only_zero_key() {
         let desc = SamplerDescriptor {
-            address_mode_u: AddressMode::ClampToBorder,
             border_color: Some(SamplerBorderColor::Zero),
             ..SamplerDescriptor::default()
         };
         assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO);
+    }
+
+    #[test]
+    fn border_axes_v_and_w_query_border_key() {
+        for (v, w) in [
+            (AddressMode::ClampToBorder, AddressMode::Repeat),
+            (AddressMode::Repeat, AddressMode::ClampToBorder),
+        ] {
+            let desc = SamplerDescriptor {
+                address_mode_v: v,
+                address_mode_w: w,
+                ..SamplerDescriptor::default()
+            };
+            assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER);
+        }
+    }
+
+    /// 境界の鍵だけ満たし、他は `S1` を返す。
+    struct BorderOnly {
+        asked: RefCell<Vec<FeatureId>>,
+    }
+
+    impl Capabilities for BorderOnly {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.asked.borrow_mut().push(feature);
+            if feature == FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER {
+                CapabilityLevel::S2
+            } else {
+                CapabilityLevel::S1
+            }
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    #[test]
+    fn border_axis_with_zero_color_queries_both_keys() {
+        let desc = SamplerDescriptor {
+            address_mode_w: AddressMode::ClampToBorder,
+            border_color: Some(SamplerBorderColor::Zero),
+            ..SamplerDescriptor::default()
+        };
+        // 境界の鍵が不足なら境界の鍵で止まる。
+        assert_shortage(&desc, FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER);
+        // 境界の鍵が足りていても、Zero の鍵の不足を返す。
+        let caps = BorderOnly {
+            asked: RefCell::new(Vec::new()),
+        };
+        match check_sampler_descriptor(&desc, &caps, |_| CapabilityLevel::S2) {
+            Err(ContractError::CapabilityInsufficient { feature, .. }) => {
+                assert_eq!(feature, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO);
+            }
+            other => panic!("CapabilityInsufficient を期待したが {other:?}"),
+        }
+        assert_eq!(
+            *caps.asked.borrow(),
+            vec![
+                FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+                FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO
+            ]
+        );
+    }
+
+    #[test]
+    fn negative_zero_and_equal_lod_clamps_are_accepted() {
+        let caps = Recording::new(CapabilityLevel::S2);
+        for (min, max) in [(-0.0_f32, 0.0_f32), (2.0, 2.0)] {
+            let desc = SamplerDescriptor {
+                lod_min_clamp: min,
+                lod_max_clamp: max,
+                ..SamplerDescriptor::default()
+            };
+            assert!(run(&desc, &caps).is_ok());
+        }
+    }
+
+    #[test]
+    fn anisotropy_rejects_each_single_nearest_filter() {
+        let caps = Recording::new(CapabilityLevel::S2);
+        let cases = [
+            SamplerDescriptor {
+                mag_filter: FilterMode::Nearest,
+                ..linear()
+            },
+            SamplerDescriptor {
+                min_filter: FilterMode::Nearest,
+                ..linear()
+            },
+            SamplerDescriptor {
+                mipmap_filter: MipmapFilterMode::Nearest,
+                ..linear()
+            },
+        ];
+        for base in cases {
+            let desc = SamplerDescriptor {
+                anisotropy_clamp: 2,
+                ..base
+            };
+            assert!(matches!(
+                run(&desc, &caps),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+        assert!(caps.asked.borrow().is_empty());
     }
 
     #[test]

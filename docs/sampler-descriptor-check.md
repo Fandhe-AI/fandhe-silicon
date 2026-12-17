@@ -38,8 +38,8 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
 | 4 | `lod_max_clamp` が `lod_min_clamp` より小さい（等しいのは通る） | `InvalidArgument` |
 | 5・6 | `anisotropy_clamp` が 0、または 16 を超える | `InvalidArgument` |
 | 7 | `anisotropy_clamp` が 1 でなく、3 つのフィルタのどれかが `Linear` でない | `InvalidArgument` |
-| 8 | どれかの軸が `ClampToBorder` で境界色が `Zero` でない | 境界の鍵の不足 |
-| 9 | 境界色が `Zero` | `Zero` の鍵の不足 |
+| 8 | どれかの軸が `ClampToBorder` | 境界の鍵の不足 |
+| 9 | 境界色が `Zero`（軸の有無を問わない。8 と併用なら 8、9 の順に両方を照らす） | `Zero` の鍵の不足 |
 | 10 | `anisotropy_clamp` が 2 以上 | 異方性の鍵の不足 |
 | 11 | 比較関数がある | 比較サンプラーの鍵の不足 |
 
