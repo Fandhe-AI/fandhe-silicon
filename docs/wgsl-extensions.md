@@ -113,3 +113,19 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 | 変数の段 | 足りない機能 1 つ → その機能だけ、変数の名前の位置 |
 | 種類が不明な変数 | `struct` の要素 → 別の文言 |
 | 別のソース | 空文字・短い文字列・多バイト文字 → panic しない |
+
+## `enable` の受理と拒否の統合試験
+
+`crates/core/tests/wgsl_extensions.rs`（`wgsl` と `test-support` の feature が要る）は、公開のパスだけを使い、`parse_source` に通した WGSL を `CapabilityTable` に当てる。期待の機能名と `reason` の全文はリテラルで書き、各回に `StepLog` を付けて問合せの回数も照らす（TASK-1623）。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 段階の表（名前ごとに 1 関数・13 個） | `S2`〜`S6` は受理。`S0`・`S1`・理由 4 種の `Unsupported` は `1:8: enable extension not supported by device: <名前>: <機能>=<段階>` の全文で拒否。見る鍵だけに段階を入れ、表の既定は逆の結果。記録は見る鍵の `ReadFeature` 1 件 |
+| 理由の見分け | `NoApi` と `NotSupported` で `reason` が違う。`ProvidedBySameGpu` は背後実装 4 値のどれでも同じ全文で、値の名前が載らない |
+| 表に無い機能 | 既定が `UNLISTED_FEATURE_QUERY` の表 → `Unsupported(UnknownFeature)` で拒否 |
+| subgroup | `FEATURE_SUBGROUP` だけ `S2` で受理（記録はその 1 件）。宣言の無い組み込みの呼び出しは受理、記録は空 |
+| 未知の名前 | `enable no_such;` と 64 バイトは名前が載る。65 バイトと非 ASCII は `of <n> bytes` で、バイト数だけ。記録は空 |
+| 指示なし | 空のソース・宣言だけのソース → 受理、記録は空 |
+| 問合せの範囲 | `enable f16;` → 記録は `FEATURE_SHADER_F16` の 1 件だけ |
+
+実行: `cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_extensions`
