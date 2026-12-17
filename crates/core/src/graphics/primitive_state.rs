@@ -461,4 +461,147 @@ mod tests {
         assert_eq!(FrontFace::default(), FrontFace::Ccw);
         assert_eq!(PolygonMode::default(), PolygonMode::Fill);
     }
+
+    const ALL_TOPOLOGIES: [PrimitiveTopology; 5] = [
+        PrimitiveTopology::PointList,
+        PrimitiveTopology::LineList,
+        PrimitiveTopology::LineStrip,
+        PrimitiveTopology::TriangleList,
+        PrimitiveTopology::TriangleStrip,
+    ];
+
+    fn msg(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_state_strip_format_on_every_topology() {
+        for t in ALL_TOPOLOGIES {
+            let s = PrimitiveState {
+                topology: t,
+                strip_index_format: Some(IndexFormat::Uint32),
+                ..PrimitiveState::default()
+            };
+            let r = check_primitive_state(&s);
+            if t.is_strip() {
+                assert!(r.is_ok());
+            } else {
+                assert!(
+                    msg(r).starts_with("primitive strip_index_format requires a strip topology")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn check_state_conservative_boundaries() {
+        for t in ALL_TOPOLOGIES {
+            for mode in [PolygonMode::Fill, PolygonMode::Line, PolygonMode::Point] {
+                let s = PrimitiveState {
+                    topology: t,
+                    polygon_mode: mode,
+                    conservative: true,
+                    ..PrimitiveState::default()
+                };
+                let r = check_primitive_state(&s);
+                let triangle = matches!(
+                    t,
+                    PrimitiveTopology::TriangleList | PrimitiveTopology::TriangleStrip
+                );
+                if mode != PolygonMode::Fill {
+                    assert!(
+                        msg(r).starts_with("primitive conservative requires polygon_mode Fill")
+                    );
+                } else if !triangle {
+                    assert!(
+                        msg(r).starts_with("primitive conservative requires a triangle topology")
+                    );
+                } else {
+                    assert!(r.is_ok());
+                }
+                let off = PrimitiveState {
+                    conservative: false,
+                    ..s
+                };
+                assert!(check_primitive_state(&off).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn check_state_reports_first_error_only() {
+        let s = PrimitiveState {
+            topology: PrimitiveTopology::PointList,
+            strip_index_format: Some(IndexFormat::Uint16),
+            polygon_mode: PolygonMode::Point,
+            conservative: true,
+            ..PrimitiveState::default()
+        };
+        assert!(msg(check_primitive_state(&s)).starts_with("primitive strip_index_format"));
+    }
+
+    #[test]
+    fn requirements_each_feature_alone() {
+        let level = |_: FeatureId| CapabilityLevel::S1;
+        let keys = |s: &PrimitiveState| -> Vec<FeatureId> {
+            primitive_requirements(s, level)
+                .iter()
+                .map(|r| r.feature)
+                .collect()
+        };
+        let mut s = PrimitiveState::default();
+        assert!(keys(&s).is_empty());
+        s.unclipped_depth = true;
+        assert_eq!(keys(&s), [FEATURE_DEPTH_CLIP_CONTROL]);
+        s.unclipped_depth = false;
+        s.polygon_mode = PolygonMode::Line;
+        assert_eq!(keys(&s), [FEATURE_POLYGON_MODE_LINE]);
+        s.polygon_mode = PolygonMode::Point;
+        assert_eq!(keys(&s), [FEATURE_POLYGON_MODE_POINT]);
+        s.polygon_mode = PolygonMode::Fill;
+        s.conservative = true;
+        assert_eq!(keys(&s), [FEATURE_CONSERVATIVE_RASTERIZATION]);
+    }
+
+    #[test]
+    fn requirements_point_mode_order_and_level() {
+        let s = PrimitiveState {
+            unclipped_depth: true,
+            polygon_mode: PolygonMode::Point,
+            conservative: true,
+            ..PrimitiveState::default()
+        };
+        let r = primitive_requirements(&s, |_| CapabilityLevel::S2);
+        let keys: Vec<_> = r.iter().map(|x| x.feature).collect();
+        assert_eq!(
+            keys,
+            [
+                FEATURE_DEPTH_CLIP_CONTROL,
+                FEATURE_POLYGON_MODE_POINT,
+                FEATURE_CONSERVATIVE_RASTERIZATION
+            ]
+        );
+        assert!(r.iter().all(|x| x.required == CapabilityLevel::S2));
+    }
+
+    #[test]
+    fn strip_index_format_all_branches() {
+        for t in ALL_TOPOLOGIES {
+            for given in [None, Some(IndexFormat::Uint16), Some(IndexFormat::Uint32)] {
+                for buf in [IndexFormat::Uint16, IndexFormat::Uint32] {
+                    let r = check_strip_index_format(t, given, buf);
+                    if !t.is_strip() || given == Some(buf) {
+                        assert!(r.is_ok());
+                    } else {
+                        assert!(msg(r).starts_with(
+                            "primitive strip_index_format does not match the index buffer format"
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
