@@ -179,6 +179,94 @@ pub enum AtomicAddOperands<'a> {
     },
 }
 
+/// f32 の小さな行列積（`c = a × b`）の列。a は m 行 k 列、b は k 行 n 列、c は m 行 n 列で、どれも行優先で隙間なく並べる。
+#[derive(Debug)]
+pub enum SmallMatmulF32Operands<'a> {
+    /// ホストのスライスで渡す形。
+    Host {
+        /// 左の行列 a の列。
+        a: &'a [f32],
+        /// 右の行列 b の列。
+        b: &'a [f32],
+        /// 結果の行列 c の列。
+        c: &'a mut [f32],
+    },
+    /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。入口はこの形の buffer の長さを照らさない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SmallMatmulF32Operands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle, c: &mut BufferHandle) {
+    ///     let _ = SmallMatmulF32Operands::Device { a: &mut *a, b: &mut *b, c: &mut *c };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を 2 欄に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SmallMatmulF32Operands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle) {
+    ///     let _ = SmallMatmulF32Operands::Device { a: &mut *a, b: &mut *b, c: &mut *a };
+    /// }
+    /// ```
+    #[cfg(feature = "native-blocking-wait")]
+    Device {
+        /// 左の行列 a の buffer。
+        a: &'a mut BufferHandle,
+        /// 右の行列 b の buffer。
+        b: &'a mut BufferHandle,
+        /// 結果の行列 c の buffer。
+        c: &'a mut BufferHandle,
+    },
+}
+
+/// f16 の小さな行列積（`c = a × b`。a・b は f16 を `u16` のビット列で渡し、c は f32）の列。a は m 行 k 列、b は k 行 n 列、c は m 行 n 列で、どれも行優先で隙間なく並べる。
+#[derive(Debug)]
+pub enum SmallMatmulF16Operands<'a> {
+    /// ホストのスライスで渡す形。
+    Host {
+        /// 左の行列 a の列。
+        a: &'a [u16],
+        /// 右の行列 b の列。
+        b: &'a [u16],
+        /// 結果の行列 c の列。
+        c: &'a mut [f32],
+    },
+    /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。入口はこの形の buffer の長さを照らさない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SmallMatmulF16Operands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle, c: &mut BufferHandle) {
+    ///     let _ = SmallMatmulF16Operands::Device { a: &mut *a, b: &mut *b, c: &mut *c };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を 2 欄に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SmallMatmulF16Operands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle) {
+    ///     let _ = SmallMatmulF16Operands::Device { a: &mut *a, b: &mut *b, c: &mut *a };
+    /// }
+    /// ```
+    #[cfg(feature = "native-blocking-wait")]
+    Device {
+        /// 左の行列 a の buffer。
+        a: &'a mut BufferHandle,
+        /// 右の行列 b の buffer。
+        b: &'a mut BufferHandle,
+        /// 結果の行列 c の buffer。
+        c: &'a mut BufferHandle,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

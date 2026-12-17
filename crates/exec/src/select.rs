@@ -64,7 +64,8 @@ pub(crate) enum DenormalJudgment {
 
 /// 能力の段階と効く印から経路の候補を並べ、判定を求める操作では候補の順に判定の関数を呼んで経路を決める。
 ///
-/// `SubgroupSumF32`・`AtomicAdd` 以外の操作では判定の関数を呼ばない。
+/// `SubgroupSumF32`・`AtomicAdd`・`SmallMatmulF32` 以外の操作では判定の関数を呼ばない。
+/// 小さな行列積の 2 値は、段階が `S2`〜`S6` でも `Native` を候補に入れず、`native_reason` を `NativeShapesUnknown` にする。
 /// 判定の関数が `Err` を返したときは、以降の候補を試さずそのまま返す。
 pub(crate) fn select_route(
     input: &SelectionInput,
@@ -74,6 +75,16 @@ pub(crate) fn select_route(
         // 指定した操作では段階を見ずに Native を候補に入れない。
         #[cfg(feature = "fault-injection")]
         _ if input.forced => (false, Some(UnavailableReason::ForcedUnsupported)),
+        // 小さな行列積は使える形の組が分からないので、段階が使えても Native を候補に入れない。
+        CapabilityLevel::S2
+        | CapabilityLevel::S3
+        | CapabilityLevel::S4
+        | CapabilityLevel::S5
+        | CapabilityLevel::S6
+            if input.op.is_small_matmul() =>
+        {
+            (false, Some(UnavailableReason::NativeShapesUnknown))
+        }
         CapabilityLevel::S2
         | CapabilityLevel::S3
         | CapabilityLevel::S4
@@ -95,7 +106,10 @@ pub(crate) fn select_route(
             .then_some(Route::GpuEmulated),
         input.opt_in.allow_cpu.then_some(Route::Cpu),
     ];
-    let needs_judgment = matches!(input.op, OpId::SubgroupSumF32 | OpId::AtomicAdd);
+    let needs_judgment = matches!(
+        input.op,
+        OpId::SubgroupSumF32 | OpId::AtomicAdd | OpId::SmallMatmulF32
+    );
     let mut chosen: Option<(Route, Option<F32DenormalBehavior>)> = None;
     for route in candidates.into_iter().flatten() {
         if !needs_judgment {
@@ -146,7 +160,10 @@ pub(crate) fn select_route(
 
 /// 入力と選び方の出力から報告を組み立てる。
 pub(crate) fn build_report(input: &SelectionInput, output: &SelectionOutput) -> RouteReport {
-    let has_f32_item = matches!(input.op, OpId::SubgroupSumF32 | OpId::AtomicAdd);
+    let has_f32_item = matches!(
+        input.op,
+        OpId::SubgroupSumF32 | OpId::AtomicAdd | OpId::SmallMatmulF32
+    );
     let f32_denormal = match output.f32_denormal {
         Some(behavior) if has_f32_item && output.route.is_some() => Some(F32DenormalReport {
             behavior,
@@ -443,6 +460,58 @@ mod tests {
         );
         assert_eq!(out, Err(ContractError::Timeout));
         assert_eq!(called, [Route::Native]);
+    }
+
+    #[test]
+    fn matmul_never_selects_native() {
+        let levels = [
+            CapabilityLevel::S0,
+            CapabilityLevel::S1,
+            CapabilityLevel::S2,
+            CapabilityLevel::S3,
+            CapabilityLevel::S4,
+            CapabilityLevel::S5,
+            CapabilityLevel::S6,
+            CapabilityLevel::Unsupported,
+        ];
+        for op in [OpId::SmallMatmulF32, OpId::SmallMatmulF16] {
+            for level in levels {
+                for o in ALL_OPT {
+                    let reason = Some(UnsupportedReason::NotSupported);
+                    let (out, called) = run(op, o, query(level, reason), &[]);
+                    let out = out.unwrap();
+                    let native_reason = match level {
+                        CapabilityLevel::Unsupported => {
+                            UnavailableReason::CapabilityUnsupported(reason)
+                        }
+                        CapabilityLevel::S0 | CapabilityLevel::S1 => {
+                            UnavailableReason::CapabilityUnknown
+                        }
+                        _ => UnavailableReason::NativeShapesUnknown,
+                    };
+                    assert_eq!(out.native_reason, Some(native_reason));
+                    let judged = op == OpId::SmallMatmulF32;
+                    if o == opt(false, false) {
+                        assert_eq!(out.route, None);
+                        assert_eq!(out.fallback_reason, Some(UnavailableReason::OptInNotGiven));
+                        assert!(called.is_empty());
+                        continue;
+                    }
+                    let expected = if o.allow_gpu_emulated {
+                        Route::GpuEmulated
+                    } else {
+                        Route::Cpu
+                    };
+                    assert_eq!(out.route, Some(expected));
+                    assert_eq!(out.fallback_reason, None);
+                    assert_eq!(called, if judged { vec![expected] } else { vec![] });
+                    assert_eq!(
+                        out.f32_denormal,
+                        judged.then_some(F32DenormalBehavior::Preserve)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

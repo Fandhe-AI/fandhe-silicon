@@ -92,7 +92,7 @@ sys.exit(1)
 }
 
 
-# gen_json <出力> <指定>...: 実物の形を真似た最小の rustdoc の JSON を書く。既定で合格する土台の面（Exec・操作の関数 9 つ・
+# gen_json <出力> <指定>...: 実物の形を真似た最小の rustdoc の JSON を書く。既定で合格する土台の面（Exec・操作の関数 11 個・
 # Outcome・RouteReport）を持つ。
 # 指定: item:<名前>:<種類>[:<crate_id>] / use:<名前> / root:<名前> / private / fv:str / top:array / badcid /
 #   noexec / opret:<fn>:<unit|outcome|report|struct_report|badid|stdresult> / variant:<plain|u32> / outcome:tuple /
@@ -108,7 +108,7 @@ import sys
 
 OPS = ["f16_fma", "subgroup_sum_u32", "subgroup_sum_f32", "atomic_add",
       "external_interop_shared_memory", "hardware_ray_tracing", "unified_memory_sharing",
-      "integer_dot_product", "atomic_outside_add"]
+      "integer_dot_product", "atomic_outside_add", "small_matmul_f32", "small_matmul_f16"]
 EXEC_OTHER = ["new", "deny_by_default", "default_opt_in", "query_route"]
 out = sys.argv[1]
 specs = sys.argv[2:]
@@ -591,24 +591,24 @@ rm -rf "${COPY}"
 
 # ---- 操作を実行する関数の戻り値の型と一覧に無い公開の関数（FB-22）: 合成の JSON ----
 run_tool "${SYN[@]}"
-judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=9 op_fns_with_report=9 other_fns=5 unlisted_fns=0 shader_inputs=0" "e:!violation"
+judge "fn scan: baseline" 0 "o:ok:" "o:op_fns=11 op_fns_with_report=11 other_fns=5 unlisted_fns=0 shader_inputs=0" "e:!violation"
 
 # 行: 名前|期待の終了コード|指定(スペース区切り)|見る語(スペース区切り。語の中の ~ は空白)
 fn_rows=(
-  'unit return|1|opret:hardware_ray_tracing:unit|e:check=op-fn-report~fn=hardware_ray_tracing o:op_fns_with_report=8'
-  'bare outcome|1|opret:atomic_add:outcome|e:check=op-fn-report~fn=atomic_add o:op_fns_with_report=8'
+  'unit return|1|opret:hardware_ray_tracing:unit|e:check=op-fn-report~fn=hardware_ray_tracing o:op_fns_with_report=10'
+  'bare outcome|1|opret:atomic_add:outcome|e:check=op-fn-report~fn=atomic_add o:op_fns_with_report=10'
   'outcome plain variant|1|variant:plain|e:check=op-fn-report~fn=f16_fma e:check=op-fn-report~fn=unified_memory_sharing o:op_fns_with_report=0'
   'outcome u32 tuple variant|1|variant:u32|e:check=op-fn-report~fn=f16_fma o:op_fns_with_report=0'
   'unlisted Exec fn|1|execfn:extra_op|e:check=unlisted-fn~owner=Exec~fn=extra_op o:unlisted_fns=1'
   'unlisted hidden Exec fn|1|execfn_hidden:hidden_op|e:check=unlisted-fn~owner=Exec~fn=hidden_op o:unlisted_fns=1'
   'unlisted free fn|1|freefn:free_op|e:check=unlisted-fn~owner=-~fn=free_op o:unlisted_fns=1'
-  'op fn missing|1|dropop:atomic_add|e:check=op-fn-count~fn=atomic_add~found=0 o:op_fns=8'
-  'op fn duplicated|1|dupop:atomic_add|e:check=op-fn-count~fn=atomic_add~found=2 o:op_fns=10'
-  'neg trait impl fns|0|traitimpl|o:unlisted_fns=0 o:op_fns_with_report=9'
-  'neg Result of report|0|opret:atomic_add:report|o:op_fns_with_report=9'
-  'neg Result of struct with report|0|opret:atomic_add:struct_report|o:op_fns_with_report=9'
-  'neg std Result|0|opret:atomic_add:stdresult|o:op_fns_with_report=9'
-  'neg tuple variant report|0|outcome:tuple|o:op_fns_with_report=9'
+  'op fn missing|1|dropop:atomic_add|e:check=op-fn-count~fn=atomic_add~found=0 o:op_fns=10'
+  'op fn duplicated|1|dupop:atomic_add|e:check=op-fn-count~fn=atomic_add~found=2 o:op_fns=12'
+  'neg trait impl fns|0|traitimpl|o:unlisted_fns=0 o:op_fns_with_report=11'
+  'neg Result of report|0|opret:atomic_add:report|o:op_fns_with_report=11'
+  'neg Result of struct with report|0|opret:atomic_add:struct_report|o:op_fns_with_report=11'
+  'neg std Result|0|opret:atomic_add:stdresult|o:op_fns_with_report=11'
+  'neg tuple variant report|0|outcome:tuple|o:op_fns_with_report=11'
   'misuse no Exec|2|noexec|e:error:'
   'misuse unresolved Result id|2|opret:atomic_add:badid|e:error:~return~type~path~cannot~be~resolved'
 )
@@ -779,7 +779,7 @@ default feature on injection^Cargo.toml^e:check=port-name~features=default~name=
 variant ungated^src/route.rs^e:check=port-name~features=default~name=ForcedUnsupported~count=1 e:!name=force_unsupported^    #[cfg(feature = "fault-injection")]\n    ForcedUnsupported,^    ForcedUnsupported,
 hidden injected type^src/lib.rs^e:check=port-name~features=default~name=Injected~count=1^#![forbid(unsafe_code)]^#![forbid(unsafe_code)]\n\n/// x\n#[doc(hidden)]\npub struct Injected;
 hidden extra fn^src/entry.rs^e:check=unlisted-fn~owner=Exec~fn=hidden_extra o:unlisted_fns=1^impl<'d> Exec<'d> {^impl<'d> Exec<'d> {\n    /// x\n    #[doc(hidden)]\n    pub fn hidden_extra(&self) -> Result<(), ContractError> {\n        Ok(())\n    }
-unit return^src/entry.rs^e:check=op-fn-report~fn=hardware_ray_tracing o:op_fns_with_report=8^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<(), ContractError> {
+unit return^src/entry.rs^e:check=op-fn-report~fn=hardware_ray_tracing o:op_fns_with_report=10^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {^pub fn hardware_ray_tracing(&self, opt_in: Option<OptIn>) -> Result<(), ContractError> {
 outcome without report^src/report.rs^e:check=op-fn-report~fn=f16_fma e:check=op-fn-report~fn=unified_memory_sharing o:op_fns_with_report=0^pub enum Outcome {^pub enum Outcome {\n    /// x\n    Other,^        match self {^        match self {\n            Outcome::Other => unreachable!(),
 shader input in public fn^src/entry.rs^e:check=shader-input~features=default,all-features~owner=Exec~item=integer_dot_product~place=arg~word=PipelineInput o:shader_inputs=1 e:FAILED:~1~violation(s)^pub fn integer_dot_product(&self, opt_in: Option<OptIn>) -> Result<Outcome, ContractError> {^pub fn integer_dot_product(\n        &self,\n        opt_in: Option<OptIn>,\n        _input: Option<&fandhe_silicon_core::execution::PipelineInput<'_>>,\n    ) -> Result<Outcome, ContractError> {
 env read in source^src/select.rs^e:check=env-fs~file=src/select.rs~line= e:word=std::env e:word=env::var^use crate::opt_in::OptIn;^use crate::opt_in::OptIn;\n\n#[allow(dead_code)]\nfn read_env() -> bool {\n    std::env::var("X").is_ok()\n}

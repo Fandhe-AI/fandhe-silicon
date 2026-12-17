@@ -27,7 +27,9 @@ const fn op_slot(op: OpId) -> Option<usize> {
         | OpId::AtomicOutsideAdd
         | OpId::ExternalInteropSharedMemory
         | OpId::HardwareRayTracing
-        | OpId::UnifiedMemorySharing => None,
+        | OpId::UnifiedMemorySharing
+        | OpId::SmallMatmulF32
+        | OpId::SmallMatmulF16 => None,
     }
 }
 
