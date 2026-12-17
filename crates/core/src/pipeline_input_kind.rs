@@ -95,6 +95,7 @@ impl PipelineInputKinds {
     }
 
     /// 全種類を含む集合。`PipelineInputKind::ALL` から作るので、種類を足すと追従する。
+    #[cfg(feature = "test-support")]
     pub(crate) const fn all() -> Self {
         let mut set = Self::new();
         let mut i = 0;
