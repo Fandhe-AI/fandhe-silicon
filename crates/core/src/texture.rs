@@ -497,3 +497,6 @@ pub use view::TextureView;
 
 mod view_desc;
 pub use view_desc::{TextureAspect, TextureViewDescriptor, TextureViewDimension};
+
+mod view_check;
+pub use view_check::{ResolvedTextureView, resolve_texture_view};
