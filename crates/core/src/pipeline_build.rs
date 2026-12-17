@@ -797,6 +797,54 @@ mod tests {
     }
 
     #[test]
+    fn lost_takes_priority_over_cancel_before_create() {
+        let log = log_with(vec![Some(3)], Ok(handle()));
+        let b = build(&log);
+        b.canceller().cancel();
+        assert!(matches!(
+            b.run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 3
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 0);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
+    fn lost_after_create_takes_priority_over_cancel() {
+        let log = log_with(vec![None, Some(5)], Ok(handle()));
+        let b = build(&log);
+        log.lock().unwrap().cancel_in_create = Some(b.canceller());
+        assert!(matches!(
+            b.run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 5
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert_eq!(l.discards.len(), 1);
+    }
+
+    #[test]
+    fn create_device_lost_error_takes_priority_over_cancel() {
+        let log = log_with(vec![], Err(ContractError::DeviceLost { generation: 7 }));
+        let b = build(&log);
+        log.lock().unwrap().cancel_in_create = Some(b.canceller());
+        assert!(matches!(
+            b.run(),
+            Err(PipelineBuildError::Cancelled(CancelCause::DeviceLost {
+                generation: 7
+            }))
+        ));
+        let l = log.lock().unwrap();
+        assert_eq!(l.creates, 1);
+        assert!(l.discards.is_empty());
+    }
+
+    #[test]
     fn failed_is_returned_unchanged() {
         let e = ContractError::AllocationFailed { requested_bytes: 9 };
         let log = log_with(vec![], Err(e.clone()));
