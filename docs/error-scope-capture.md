@@ -78,3 +78,97 @@ cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_
 ```sh
 cargo test -p fandhe-silicon-core --test error_scope_nesting
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1450 の 2/6〜5/6 が足した関数と試験を、base `1fbcd29eaf7da18c7db4d0bbd51bb35aebb2f5c0` で 1 つずつ引いた出力と、流したコマンドの結果を置く。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 値・試験の所在
+
+宣言は `git grep -nE '^ *(pub )?fn <名前>\b' <base> -- <ファイル>` で引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の関数は載せていない。
+
+#### 2/6（`3cb236e4`）
+
+```text
+crates/core/src/error_scope.rs:42:    pub fn of(error: &ContractError) -> Option<Self> {
+crates/core/src/error_scope.rs:898:    fn every_contract_error_value_maps_to_the_expected_filter() {
+```
+
+#### 3/6（`b3b94aaa`）
+
+```text
+crates/core/src/error_scope.rs:427:    pub fn suppressed_count(&self) -> u64 {
+crates/core/src/error_scope.rs:983:    fn suppressed_count_saturates_at_max() {
+crates/core/src/error_scope.rs:997:    fn suppressed_count_reads_a_non_innermost_scope() {
+```
+
+#### 4/6（`9c499ea8`）
+
+```text
+crates/core/tests/error_scope_capture.rs:139:fn validation_scope_captures_report_and_returned_error() {
+crates/core/tests/error_scope_capture.rs:161:fn out_of_memory_scope_captures_allocation_failure() {
+crates/core/tests/error_scope_capture.rs:175:fn internal_scope_captures_backend_failure() {
+crates/core/tests/error_scope_capture.rs:208:fn validation_scope_keeps_the_first_matching_error() {
+crates/core/tests/error_scope_capture.rs:214:fn out_of_memory_scope_keeps_the_first_matching_error() {
+crates/core/tests/error_scope_capture.rs:220:fn internal_scope_keeps_the_first_matching_error() {
+crates/core/tests/error_scope_capture.rs:231:fn every_error_enters_only_the_scope_of_its_kind() {
+crates/core/tests/error_scope_capture.rs:265:fn capture_unreturned_returns_only_what_no_scope_took() {
+crates/core/tests/error_scope_capture.rs:298:fn timeout_and_device_lost_enter_no_scope() {
+crates/core/tests/error_scope_capture.rs:321:fn captured_reports_reach_no_callback() {
+crates/core/tests/error_scope_capture.rs:346:fn captured_value_keeps_its_kind_and_message() {
+```
+
+#### 5/6（`1fbcd29e`）
+
+```text
+crates/core/tests/error_scope_nesting.rs:92:fn empty_scopes_pop_none_with_zero_count() {
+crates/core/tests/error_scope_nesting.rs:103:fn nested_kinds_route_to_the_innermost_match() {
+crates/core/tests/error_scope_nesting.rs:142:fn popped_inner_scope_leaves_the_outer_empty() {
+crates/core/tests/error_scope_nesting.rs:155:fn outer_scope_captures_after_the_inner_is_popped() {
+crates/core/tests/error_scope_nesting.rs:168:fn dropped_scope_moves_value_and_count_to_an_empty_outer() {
+crates/core/tests/error_scope_nesting.rs:181:fn dropped_scope_adds_to_the_count_of_an_outer_with_a_value() {
+crates/core/tests/error_scope_nesting.rs:195:fn dropped_outermost_scope_is_retained_without_callback() {
+crates/core/tests/error_scope_nesting.rs:205:fn dropped_outermost_scope_waits_for_the_next_delivery_with_callback() {
+crates/core/tests/error_scope_nesting.rs:224:fn popping_a_non_innermost_scope_moves_its_value_and_count_outward() {
+crates/core/tests/error_scope_nesting.rs:242:fn reading_the_count_changes_nothing() {
+crates/core/tests/error_scope_nesting.rs:254:fn count_and_value_are_per_thread() {
+```
+
+### 試験の件数
+
+base の作業木で流した結果。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_capture` | 11 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test error_scope_nesting` | 11 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib error_scope` | 29 | 0 | 0 |
+
+3 つ目は feature を付けず、名前に `error_scope` を含む `--lib` の試験の件数。
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/error_scope.rs` | 0 |
+| `crates/core/tests/error_scope_capture.rs` | 0 |
+| `crates/core/tests/error_scope_nesting.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/6 | `3cb236e4` | 0 | 0 | 0 | 0 |
+| 3/6 | `b3b94aaa` | 0 | 0 | 0 | 0 |
+| 4/6 | `9c499ea8` | 0 | 15 | 0 | 0 |
+| 5/6 | `1fbcd29e` | 0 | 0 | 0 | 0 |
+
+4/6 の `crates/core/Cargo.toml` の差は `[[test]]` の項目 `error_scope_capture` だけで、依存の行は無い。
+
+### CI の run
+
+5/6 のマージを含む main の push の run は `49994924184`（head は `1fbcd29eaf7da18c7db4d0bbd51bb35aebb2f5c0`）で、結論は success。
