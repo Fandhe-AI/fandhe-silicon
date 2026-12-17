@@ -12792,6 +12792,11 @@ mod create_key_tests {
 mod compute_extension_tests {
     use super::vulkan_only_feature_tests::{EXPECTED, captures};
     use super::*;
+    use fandhe_silicon_core::compute_extension::{
+        ASYNC_MEMORY_COPY, COMMAND_CAPTURE_REPLAY, COMPUTE_EXTENSION_KEYS, COOPERATIVE_LAUNCH,
+        DEVICE_GENERATED_DISPATCH, SHARED_MEMORY_LAYOUT_EXPLICIT,
+        SHARED_MEMORY_LAYOUT_VARIABLE_SIZE, SPLIT_BARRIER,
+    };
 
     const NO_API_ROWS: [(FeatureId, &str); 16] = [
         (
@@ -12851,6 +12856,23 @@ mod compute_extension_tests {
         (EXECUTION_CONTEXT_PRIORITY, "Metal API reference"),
     ];
 
+    const NO_ROW_KEYS: [FeatureId; 5] = [
+        SHARED_MEMORY_LAYOUT_EXPLICIT,
+        SHARED_MEMORY_LAYOUT_VARIABLE_SIZE,
+        ASYNC_MEMORY_COPY,
+        COOPERATIVE_LAUNCH,
+        COMMAND_CAPTURE_REPLAY,
+    ];
+
+    /// 21 の鍵と期待の値の組。行の有る 16 の鍵の後に、行の無い 5 つの鍵が並ぶ。
+    fn expected_rows() -> Vec<(FeatureId, CapabilityQuery)> {
+        NO_API_ROWS
+            .iter()
+            .map(|&(key, _)| (key, EXPECTED))
+            .chain(NO_ROW_KEYS.map(|key| (key, UNLISTED_FEATURE_QUERY)))
+            .collect()
+    }
+
     #[test]
     fn the_table_rows_and_sources_are_fixed() {
         let rows: Vec<(FeatureId, &str)> = METAL_COMPUTE_EXTENSION_TABLE
@@ -12872,6 +12894,94 @@ mod compute_extension_tests {
                     EXPECTED,
                     "{key:?} {s:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_groups_are_disjoint_and_listed() {
+        let keys: Vec<FeatureId> = expected_rows().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys.len(), 21);
+        for (i, key) in keys.iter().enumerate() {
+            assert!(!keys[..i].contains(key), "{key:?}");
+            assert!(COMPUTE_EXTENSION_KEYS.contains(key), "{key:?}");
+        }
+        let rest: Vec<FeatureId> = COMPUTE_EXTENSION_KEYS
+            .iter()
+            .copied()
+            .filter(|key| !keys.contains(key))
+            .collect();
+        assert_eq!(rest, [SPLIT_BARRIER, DEVICE_GENERATED_DISPATCH]);
+    }
+
+    #[test]
+    fn the_keys_have_no_row_in_the_other_tables() {
+        for (key, _) in expected_rows() {
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            assert!(
+                METAL_LEDGER_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+        for key in NO_ROW_KEYS {
+            assert!(
+                find_row(&METAL_COMPUTE_EXTENSION_TABLE, key).is_none(),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_five_keys_keep_the_unlisted_value_for_every_capture() {
+        for key in NO_ROW_KEYS {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    UNLISTED_FEATURE_QUERY,
+                    "{key:?} {s:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_values_do_not_change_with_probe_and_ledger() {
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for (key, expected) in expected_rows() {
+            for s in captures() {
+                for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), probe, key),
+                        expected,
+                        "{key:?} {s:?} {probe:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_values_pass_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for (key, _) in expected_rows() {
+            for s in captures() {
+                check_query(key, metal_capability_of(s.as_ref(), key))
+                    .unwrap_or_else(|e| panic!("{key:?} {s:?}: {e:?}"));
             }
         }
     }
