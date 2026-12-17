@@ -61,3 +61,26 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
 cargo test -p fandhe-silicon-core --lib sampler
 cargo test -p fandhe-silicon-core --doc sampler
 ```
+
+## 値の規則の試験
+
+`crates/core/tests/sampler_descriptor_check.rs`。別の crate から公開のパスだけで、照らす順の 1〜7 を確かめる。feature は要らない。
+
+試験の中だけの `Capabilities` の実装が、鍵ごとの段階の表（表に無い鍵は `S6`）と、`query` を呼んだ鍵の記録を持つ。記述子は `default()` の後に欄を書き換えて作る。拒否は `InvalidArgument` の種類と、文言に欄の名前が含まれることを照らす。
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `default_descriptor_is_accepted` | 既定は通り、`query` は 0 回。11 個の読み出しは既定の値で、`border_color()` は `None` |
+| `non_finite_lod_min_is_rejected` | `lod_min_clamp` の NaN・正負の無限大を拒む |
+| `non_finite_lod_max_is_rejected` | `lod_max_clamp` の同じ 3 値を拒む |
+| `negative_lod_min_is_rejected` | 負の下限を拒み、`-0.0`・`0.0` は通す |
+| `lod_max_below_min_is_rejected` | 上限が下限より小さいと拒み、等しい・上限が最大は通す |
+| `zero_anisotropy_is_rejected` | 異方性 0 を拒む |
+| `anisotropy_above_16_is_rejected` | 17・`u16::MAX` を拒み、16 は通して読み出しも 16 |
+| `anisotropy_requires_three_linear_filters` | 異方性 2・16 では 3 つのフィルタが全部 `Linear` の 1 組だけ通り、1 なら 8 組とも通る |
+| `first_broken_value_rule_is_returned` | 規則を同時に破った記述子を上から 1 つずつ直し、返る規則が表の順になる |
+| `value_errors_do_not_query_capabilities` | 値の誤りと、能力が要る指定を同時に持つ記述子は、全部 `Unsupported` の device でも `InvalidArgument` で、`query` は 0 回 |
+
+```sh
+cargo test -p fandhe-silicon-core --test sampler_descriptor_check
+```
