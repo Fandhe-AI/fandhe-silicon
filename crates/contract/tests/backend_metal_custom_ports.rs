@@ -55,6 +55,10 @@ impl Capabilities for UserDevice {
 }
 
 impl Device for UserDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        self.0.errors()
+    }
+
     fn backend(&self) -> BackendKind {
         self.0.backend()
     }

@@ -556,6 +556,10 @@ mod pure_tests {
     }
 
     impl Device for HostDevice {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            self.inner.errors()
+        }
+
         fn backend(&self) -> BackendKind {
             self.inner.backend()
         }

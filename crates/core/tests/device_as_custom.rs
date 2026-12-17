@@ -163,12 +163,14 @@ struct MyDevice {
     tag: u32,
     memory: DummyMemory,
     queue: DummyQueue,
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
 }
 
 /// `MyDevice` とは別の利用者の型。
 struct OtherDevice {
     memory: DummyMemory,
     queue: DummyQueue,
+    errors: fandhe_silicon_core::error_scope::ErrorRouter,
 }
 
 static OWNERSHIP: DeviceOwnership = DeviceOwnership::ProductIndependent;
@@ -186,6 +188,10 @@ macro_rules! impl_device {
         }
 
         impl Device for $t {
+            fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+                &self.errors
+            }
+
             fn backend(&self) -> BackendKind {
                 BackendKind::Metal
             }
@@ -224,6 +230,7 @@ fn my(tag: u32) -> MyDevice {
         tag,
         memory: DummyMemory,
         queue: DummyQueue,
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
     }
 }
 
@@ -231,6 +238,7 @@ fn other() -> OtherDevice {
     OtherDevice {
         memory: DummyMemory,
         queue: DummyQueue,
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
     }
 }
 

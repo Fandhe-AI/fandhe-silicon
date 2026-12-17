@@ -1672,6 +1672,7 @@ pub struct StubDevice {
     compute: StubCompute,
     textures: StubTextures,
     query_sets: StubQuerySets,
+    errors: crate::error_scope::ErrorRouter,
     #[cfg(feature = "native-blocking-wait")]
     native_kernels: StubNativeKernels,
     #[cfg(feature = "graphics")]
@@ -1705,6 +1706,7 @@ impl StubDevice {
             compute: StubCompute::new(req.backend, id),
             textures: StubTextures::new(req.backend, id),
             query_sets,
+            errors: crate::error_scope::ErrorRouter::new(),
             #[cfg(feature = "native-blocking-wait")]
             native_kernels: StubNativeKernels {
                 backend: req.backend,
@@ -1818,6 +1820,10 @@ impl Capabilities for StubDevice {
 }
 
 impl Device for StubDevice {
+    fn errors(&self) -> &crate::error_scope::ErrorRouter {
+        &self.errors
+    }
+
     fn backend(&self) -> BackendKind {
         self.backend
     }
@@ -3029,8 +3035,12 @@ mod tests {
 
     #[test]
     fn stub_device_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<StubDevice>();
+        // wasm32 では `ErrorRouter` が `Send`・`Sync` でないので、この確かめは外す。
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fn assert_send_sync<T: Send + Sync>() {}
+            assert_send_sync::<StubDevice>();
+        }
     }
 
     /// タイムスタンプの試験の組み立て。device の識別子 5 の描画の口、表に入れた組、生きた記録先。

@@ -6,6 +6,8 @@
 //! 加えて、背後実装が実装する device の口 `Device` と、それを得る入口 `DeviceProvider`、診断の値 `DeviceDiagnostics` を置く
 //! （TASK-158 のポインタ）。`Device` は投入の窓口 `queue` と compute の口 `compute`（既定は `None`）を持ち、feature `graphics` のビルドでは描画の口 `graphics`（既定は `None`）も持つ。ロストの通知の method は持たない（TASK-588・TASK-592・TASK-769・TASK-2956 のポインタ）。テクスチャを作る操作の口 `textures`（既定は `None`）も持つ（TASK-150 のポインタ）。
 //!
+//! `Device::errors` は、エラーの範囲を開く・口を登録する・取り出すための部品 `ErrorRouter` を返す（TASK-140 のポインタ）。
+//!
 //! 試験用の device（`stub_device` module）は feature `test-support` の裏にある。
 //! feature を有効にしない構成では `stub_device` が解決できず、下の例はコンパイルに失敗する。有効にした構成では通る
 //! （TASK-156 のポインタ。新しい公開のアイテムを増やさずに、型の解決だけを確かめる）。
@@ -126,6 +128,7 @@ pub struct DeviceDiagnostics {
 ///
 /// 利用者も実装できる trait で、`core::any::Any` を supertrait に持つので、実装する型は `'static` である（TASK-2929 のポインタ）。
 /// `&dyn Device` から実装した具体型へは `as_custom` で戻せる。
+/// `errors` は範囲と口の部品を返す必須の method。
 /// 対応する項目のポインタ: DEV-1・DEV-16。
 pub trait Device: Capabilities + Any {
     /// この device の背後実装の種類。
@@ -145,6 +148,37 @@ pub trait Device: Capabilities + Any {
 
     /// 診断の値。
     fn diagnostics(&self) -> DeviceDiagnostics;
+
+    /// 範囲の開始・口の登録・取り出しの部品を返す（TASK-140 のポインタ）。
+    ///
+    /// 部品を返すだけで、操作が返したエラーを範囲へ写すのは実装する側。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+    ///
+    /// fn f(device: &dyn Device) {
+    ///     let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    ///     let error = ContractError::InvalidArgument("x".into());
+    ///     device.errors().record_returned(ErrorFilter::of(&error), &error);
+    ///     assert!(scope.pop().unwrap().is_some());
+    /// }
+    /// ```
+    ///
+    /// 範囲を開いたままの `destroy` は借用が残るため拒まれる。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+    ///
+    /// fn f(device: Box<dyn Device>) {
+    ///     let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    ///     device.destroy();
+    ///     drop(scope);
+    /// }
+    /// ```
+    fn errors(&self) -> &crate::error_scope::ErrorRouter;
 
     /// compute パイプラインの生成の口。既定は `None`（持たない）。
     ///
@@ -258,6 +292,7 @@ pub trait Device: Capabilities + Any {
 ///             fn memory(&self) -> &dyn MemoryOps { self.0.memory() }
 ///             fn queue(&self) -> &dyn CommandQueue { self.0.queue() }
 ///             fn diagnostics(&self) -> DeviceDiagnostics { self.0.diagnostics() }
+///             fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter { self.0.errors() }
 ///         }
 ///     };
 /// }

@@ -10220,6 +10220,7 @@ mod render_custom_port_tests {
         passes: BTreeMap<u64, &'static str>,
         memory: UserMemory,
         queue: UserQueue,
+        errors: fandhe_silicon_core::error_scope::ErrorRouter,
     }
 
     impl<const KIND: u8> UserDevice<KIND> {
@@ -10231,6 +10232,7 @@ mod render_custom_port_tests {
                 passes: BTreeMap::new(),
                 memory: UserMemory,
                 queue: UserQueue,
+                errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
             }
         }
 
@@ -10273,6 +10275,10 @@ mod render_custom_port_tests {
     }
 
     impl<const KIND: u8> Device for UserDevice<KIND> {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            &self.errors
+        }
+
         fn backend(&self) -> BackendKind {
             BackendKind::Metal
         }
@@ -18347,6 +18353,10 @@ mod imp {
     }
 
     impl Device for SharedMetalDevice {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            self.inner.errors()
+        }
+
         fn backend(&self) -> BackendKind {
             self.inner.backend()
         }
@@ -18644,6 +18654,7 @@ mod imp {
             tag: u32,
             memory: UserMemory,
             queue: UserQueue,
+            errors: fandhe_silicon_core::error_scope::ErrorRouter,
         }
 
         impl Capabilities for UserDevice {
@@ -18657,6 +18668,10 @@ mod imp {
         }
 
         impl Device for UserDevice {
+            fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+                &self.errors
+            }
+
             fn backend(&self) -> BackendKind {
                 BackendKind::Metal
             }
@@ -18690,6 +18705,7 @@ mod imp {
                 tag,
                 memory: UserMemory,
                 queue: UserQueue,
+                errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
             })
         }
 
@@ -18902,6 +18918,10 @@ mod imp {
         }
 
         impl Device for UserDevice {
+            fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+                self.inner.errors()
+            }
+
             fn backend(&self) -> BackendKind {
                 self.inner.backend()
             }
@@ -19078,6 +19098,10 @@ mod imp {
         }
 
         impl Device for NotMetal {
+            fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+                self.0.errors()
+            }
+
             fn backend(&self) -> BackendKind {
                 self.0.backend()
             }
@@ -19715,6 +19739,8 @@ mod imp {
         loss_seen: AtomicBool,
         /// 検証の報告の受け口。登録を保持するだけで、報告は出さない。
         validation: ValidationReporter,
+        /// 範囲の開始・口の登録・取り出しの部品。
+        errors: fandhe_silicon_core::error_scope::ErrorRouter,
         /// 作るときに指定された所有形態。
         ownership: DeviceOwnership,
         /// `MTLDevice::name` の文字列。
@@ -21324,6 +21350,7 @@ mod imp {
                 lost: super::LostState::default(),
                 loss_seen: AtomicBool::new(false),
                 validation: ValidationReporter::new(),
+                errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
                 ownership: DeviceOwnership::ProductIndependent,
                 adapter_name,
                 limits,
@@ -22186,6 +22213,10 @@ mod imp {
     }
 
     impl Device for MetalDevice {
+        fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+            &self.errors
+        }
+
         fn backend(&self) -> BackendKind {
             BACKEND
         }

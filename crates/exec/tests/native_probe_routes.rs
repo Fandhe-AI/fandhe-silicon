@@ -116,6 +116,10 @@ impl Capabilities for ProbeDevice {
 }
 
 impl Device for ProbeDevice {
+    fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
+        self.inner.errors()
+    }
+
     fn backend(&self) -> BackendKind {
         self.inner.backend()
     }
