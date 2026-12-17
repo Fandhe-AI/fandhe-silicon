@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use fandhe_silicon_core::capability::{
@@ -40,6 +41,7 @@ use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
 };
+use fandhe_silicon_core::pipeline_build::{__BackendBuildJob, PipelineBuild};
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -76,6 +78,8 @@ pub struct Counted {
     pub errors: ErrorRouter,
     pub ownership: DeviceOwnership,
     pub fail: Option<ContractError>,
+    /// 開始は成功し、仕事の `run` だけが返す失敗。
+    pub build_failure: Option<ContractError>,
     pub ops: Log,
     pub gets: Log,
     pub ports: Ports,
@@ -101,6 +105,7 @@ impl Counted {
             errors: ErrorRouter::new(),
             ownership: DeviceOwnership::Shared,
             fail,
+            build_failure: None,
             ops: Rc::clone(&ops),
             gets: Rc::clone(&gets),
             ports,
@@ -463,6 +468,48 @@ impl ComputeOps for Counted {
         self.op("compile_diagnostics");
         self.result(diagnostics())
     }
+
+    fn begin_create_pipeline(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+    ) -> Result<PipelineBuild, ContractError> {
+        self.op("begin_create_pipeline");
+        let job = CountedBuildJob {
+            failure: self.build_failure.clone(),
+        };
+        let build = PipelineBuild::__backend_new(&input, layout, Box::new(job))?;
+        self.result(build)
+    }
+
+    fn build_parallelism(&self) -> NonZeroU32 {
+        self.op("build_parallelism");
+        NonZeroU32::new(3).unwrap()
+    }
+}
+
+/// `begin_create_pipeline` が組む仕事。`run` は仕込んだ失敗か識別子 55 のハンドルを返す。
+struct CountedBuildJob {
+    failure: Option<ContractError>,
+}
+
+impl __BackendBuildJob for CountedBuildJob {
+    fn lost_generation(&self) -> Option<u64> {
+        None
+    }
+
+    fn create(
+        &mut self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
+        match &self.failure {
+            Some(e) => Err(e.clone()),
+            None => Ok(PipelineHandle::__backend_new(55, 11)),
+        }
+    }
+
+    fn discard(&mut self, _: PipelineHandle) {}
 }
 
 /// `pipeline_cache_key` が返す値。
@@ -1264,6 +1311,12 @@ pub fn port_failable() -> Vec<Failable> {
                 .compile_diagnostics(input(), &layout())
                 .map(drop)
         }),
+        ("begin_create_pipeline", |d| {
+            d.compute()
+                .unwrap()
+                .begin_create_pipeline(input(), &layout())
+                .map(drop)
+        }),
         ("create_texture", |d| {
             d.textures()
                 .unwrap()
@@ -1606,6 +1659,9 @@ pub fn port_others() -> Vec<Other> {
         }),
         ("pipeline_cache_key", |d| {
             let _ = d.compute().unwrap().pipeline_cache_key(&input(), true);
+        }),
+        ("build_parallelism", |d| {
+            let _ = d.compute().unwrap().build_parallelism();
         }),
         ("destroy_texture", |d| {
             d.textures().unwrap().destroy_texture(texture())
