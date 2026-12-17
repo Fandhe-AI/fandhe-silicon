@@ -353,6 +353,7 @@ fn pending_values_are_delivered_at_the_entry() {
 }
 
 // DEV-173
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_callback_can_call_the_same_device() {
     let (tx, rx) = std::sync::mpsc::channel();
