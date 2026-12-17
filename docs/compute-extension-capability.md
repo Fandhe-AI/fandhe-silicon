@@ -383,4 +383,5 @@ crates/core/tests/fault_decorator_capability.rs:207:fn other_scripts_forward_syn
 
 ### CI の run
 
-7/8 のマージを含む main の push の run は `49930150412`（head は `bfaf9aa53d02cbbf1806faf284f50483c10b44f7`）。
+7/8 のマージを含む main の push の run は `49930150412`（head は `bfaf9aa53d02cbbf1806faf284f50483c10b44f7`）で、結論は success。
+直し（#22344）のマージを含む main の push の run は `49934212647`（head は `40981d29f35971810d73f950f5c6f6a64b63c9e9`）で、結論は success。
