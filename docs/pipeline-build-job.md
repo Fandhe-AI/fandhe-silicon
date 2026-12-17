@@ -114,3 +114,130 @@ cargo test -p fandhe-silicon-core --test pipeline_build_job
 cargo test -p fandhe-silicon-core --test compute_begin_create
 cargo test -p fandhe-silicon-core --test scoped_device_forward --test scoped_device_scopes --all-features
 ```
+
+## 完了の条件の確かめ
+
+TASK-1708 の 2/6〜5/6 の squash（`8ae06d5e`・`f614e5ec`・`a68718c0`・`05c1ba93`）を含む base `b3899c63a7f7debc32fde3b3f503f893dc8447d9` で、型・method・試験を 1 つずつ引いた出力を置く。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。
+
+### 型・method の所在
+
+宣言は `git grep -nE '^ *pub (fn|struct|enum|trait|type) (PipelineBuildError|CancelCause|__BackendBuildJob|__BackendBuildJobBox|PipelineBuild|PipelineBuildCanceller|run|canceller|cancel|__backend_new)\b' <base> -- crates/core/src/pipeline_build.rs` で引いた。hook の 3 つは `git grep -nE '^    fn (lost_generation|create|discard)\(' <base> -- crates/core/src/pipeline_build.rs`、module の宣言は `git grep -n 'pub mod pipeline_build' <base> -- crates/core/src/lib.rs`、`ComputeOps` の 2 つは `git grep -nE '^ *fn (begin_create_pipeline|build_parallelism)\(' <base> -- crates/core/src` で引いた。
+
+```text
+crates/core/src/pipeline_build.rs:22:pub enum PipelineBuildError {
+crates/core/src/pipeline_build.rs:32:pub enum CancelCause {
+crates/core/src/pipeline_build.rs:71:pub trait __BackendBuildJob {
+crates/core/src/pipeline_build.rs:87:pub type __BackendBuildJobBox = Box<dyn __BackendBuildJob + Send>;
+crates/core/src/pipeline_build.rs:91:pub type __BackendBuildJobBox = Box<dyn __BackendBuildJob>;
+crates/core/src/pipeline_build.rs:160:pub struct PipelineBuild {
+crates/core/src/pipeline_build.rs:174:    pub fn run(self) -> Result<PipelineHandle, PipelineBuildError> {
+crates/core/src/pipeline_build.rs:218:    pub fn canceller(&self) -> PipelineBuildCanceller {
+crates/core/src/pipeline_build.rs:226:    pub fn __backend_new(
+crates/core/src/pipeline_build.rs:252:pub struct PipelineBuildCanceller {
+crates/core/src/pipeline_build.rs:258:    pub fn cancel(&self) {
+crates/core/src/pipeline_build.rs:73:    fn lost_generation(&self) -> Option<u64>;
+crates/core/src/pipeline_build.rs:75:    fn create(
+crates/core/src/pipeline_build.rs:81:    fn discard(&mut self, pipeline: PipelineHandle);
+crates/core/src/lib.rs:155:pub mod pipeline_build;
+crates/core/src/execution/compute.rs:648:    fn begin_create_pipeline(
+crates/core/src/execution/compute.rs:659:    fn build_parallelism(&self) -> NonZeroU32 {
+crates/core/src/scoped_device/ops.rs:129:    fn begin_create_pipeline(
+crates/core/src/scoped_device/ops.rs:140:    fn build_parallelism(&self) -> NonZeroU32 {
+```
+
+### 試験の所在
+
+`#[test]` の付いた関数の名前を 1 つずつ並べた正規表現（`git grep -nE '^ *fn (<名前>|…)\(' <base> -- <ファイル>`）で引いた。試験の補助の関数は載せていない。
+
+```text
+# crates/core/src/pipeline_build.rs
+crates/core/src/pipeline_build.rs:566:    fn reserved_u32_reports_requested_bytes_on_failure() {
+crates/core/src/pipeline_build.rs:583:    fn copy_of_round_trips_all_variants() {
+crates/core/src/pipeline_build.rs:729:    fn lost_before_create_skips_create() {
+crates/core/src/pipeline_build.rs:744:    fn cancel_before_create_skips_create() {
+crates/core/src/pipeline_build.rs:758:    fn lost_after_create_discards_once() {
+crates/core/src/pipeline_build.rs:772:    fn create_device_lost_error_is_cancelled() {
+crates/core/src/pipeline_build.rs:786:    fn cancel_after_create_discards_once() {
+crates/core/src/pipeline_build.rs:800:    fn lost_takes_priority_over_cancel_before_create() {
+crates/core/src/pipeline_build.rs:816:    fn lost_after_create_takes_priority_over_cancel() {
+crates/core/src/pipeline_build.rs:832:    fn create_device_lost_error_takes_priority_over_cancel() {
+crates/core/src/pipeline_build.rs:848:    fn failed_is_returned_unchanged() {
+crates/core/src/pipeline_build.rs:861:    fn ok_without_cause_is_not_discarded() {
+# crates/core/tests/pipeline_build_job.rs
+crates/core/tests/pipeline_build_job.rs:130:fn starting_does_not_create() {
+crates/core/tests/pipeline_build_job.rs:139:fn completed_build_returns_the_created_pipeline() {
+crates/core/tests/pipeline_build_job.rs:149:fn failed_build_returns_the_same_error() {
+crates/core/tests/pipeline_build_job.rs:253:fn run_uses_copies_after_the_originals_are_dropped() {
+crates/core/tests/pipeline_build_job.rs:273:fn failure_of_one_build_does_not_affect_another() {
+crates/core/tests/pipeline_build_job.rs:291:fn create_runs_on_the_thread_that_calls_run() {
+crates/core/tests/pipeline_build_job.rs:312:fn display_and_source_of_each_error() {
+crates/core/tests/pipeline_build_job.rs:360:fn cancel_before_run_skips_create() {
+crates/core/tests/pipeline_build_job.rs:370:fn cancel_during_create_discards_the_created_pipeline() {
+crates/core/tests/pipeline_build_job.rs:384:fn cancel_during_failing_create_reports_the_request() {
+crates/core/tests/pipeline_build_job.rs:395:fn cancel_after_run_returned_changes_nothing() {
+crates/core/tests/pipeline_build_job.rs:407:fn cloned_and_repeated_cancel_equal_one_cancel() {
+crates/core/tests/pipeline_build_job.rs:432:fn loss_before_run_cancels_without_request() {
+crates/core/tests/pipeline_build_job.rs:445:fn loss_during_create_discards_the_created_pipeline() {
+crates/core/tests/pipeline_build_job.rs:461:fn loss_during_failing_create_reports_the_loss() {
+crates/core/tests/pipeline_build_job.rs:474:fn device_lost_error_from_create_is_a_cancellation() {
+crates/core/tests/pipeline_build_job.rs:487:fn loss_takes_priority_over_a_request() {
+crates/core/tests/pipeline_build_job.rs:517:fn dropping_without_run_only_drops_the_job() {
+crates/core/tests/pipeline_build_job.rs:528:fn cancelling_one_build_does_not_affect_others() {
+# crates/core/tests/compute_begin_create.rs
+crates/core/tests/compute_begin_create.rs:157:fn default_bodies_refuse_and_report_one() {
+crates/core/tests/compute_begin_create.rs:173:fn all_outcomes_are_reachable_through_dyn() {
+crates/core/tests/compute_begin_create.rs:214:fn sync_and_started_creation_report_the_same_error() {
+crates/core/tests/compute_begin_create.rs:232:fn starting_on_a_lost_device_fails() {
+crates/core/tests/compute_begin_create.rs:242:fn overridden_parallelism_is_returned() {
+crates/core/tests/scoped_device_scopes.rs:257:fn a_failed_build_run_is_not_copied() {
+```
+
+### `ComputeOps` の必須の method
+
+`ComputeOps` の宣言の中で、本体の無い method を `required`、本体つきを `default` として分けた。
+
+```bash
+git show <base>:crates/core/src/execution/compute.rs | awk '/^pub trait ComputeOps/{p=1} p&&/^}/{exit} p&&/^    fn /{n=$2;sub(/\(.*/,"",n)} p&&n!=""&&/;$/{print "required " n;n=""} p&&n!=""&&/\{$/{print "default  " n;n=""}'
+```
+
+```text
+required create_pipeline
+required compute_extension_values
+required compute_pipeline_extension_values
+default  create_pipeline_checked
+default  create_pipeline_with_requirements
+default  create_pipeline_checked_with_requirements
+default  pipeline_cache_key
+default  compile_diagnostics
+default  begin_create_pipeline
+default  build_parallelism
+```
+
+`crates/core/tests/compute_extension_ops_shape.rs` は、4 つの squash のどれでも差が 0 行。
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/pipeline_build.rs` | 0 |
+| `crates/core/tests/pipeline_build_job.rs` | 0 |
+| `crates/core/tests/compute_begin_create.rs` | 0 |
+| `crates/core/tests/scoped_device_scopes.rs` | 0 |
+| `crates/core/src/execution/compute.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.toml Cargo.lock deps-approved.toml deny.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/6 | `8ae06d5e` | 0 | 0 | 0 | 0 |
+| 3/6 | `f614e5ec` | 0 | 0 | 0 | 0 |
+| 4/6 | `a68718c0` | 0 | 0 | 0 | 0 |
+| 5/6 | `05c1ba93` | 0 | 0 | 0 | 0 |
+
+### CI の run
+
+5/6 のマージ（`05c1ba930aceeca67794ec276b37a1b9b0bb4005`）を祖先に持つ main の push の run は `50134080038`（head は `3ae03c7efc9a7a6a3b6d1a0121d5900179791c54`）。
