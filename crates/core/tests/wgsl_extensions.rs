@@ -1,5 +1,7 @@
 //! `enable` の名前 13 個を段階と理由に当てた受理と拒否を、公開のパスだけで確かめる（TASK-1623）。
 //!
+//! `wgpu_binding_array` の宣言と `binding_array` の変数の受理と拒否も同じ形で確かめる。
+//!
 //! 要る feature は `wgsl` と `test-support`。
 
 use std::sync::Arc;
@@ -8,6 +10,12 @@ use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQu
 use fandhe_silicon_core::capability_rule::{CapabilityTable, Step, StepLog};
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
+use fandhe_silicon_core::feature_key::{
+    FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY, FEATURE_BUFFER_BINDING_ARRAY,
+    FEATURE_SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+    FEATURE_STORAGE_RESOURCE_BINDING_ARRAY, FEATURE_STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING,
+    FEATURE_TEXTURE_BINDING_ARRAY, FEATURE_UNIFORM_BUFFER_BINDING_ARRAYS,
+};
 use fandhe_silicon_core::feature_key::{
     FEATURE_SHADER_F16, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX,
 };
@@ -358,4 +366,334 @@ fn query_is_limited_to_the_feature_key() {
         .with_log(Arc::clone(&log));
     assert_eq!(check("enable f16;", &table), Ok(()));
     assert_eq!(log.steps(), vec![Step::ReadFeature(FEATURE_SHADER_F16)]);
+}
+
+/// 既定の値と `rows` の行で答える表と、その問合せの記録。`rows` は既定より先に当たる。
+fn table_with(
+    default: CapabilityQuery,
+    rows: &[(FeatureId, CapabilityQuery)],
+) -> (CapabilityTable, Arc<StepLog>) {
+    let log = Arc::new(StepLog::new());
+    let table = rows.iter().fold(
+        CapabilityTable::new()
+            .with_default(default)
+            .with_log(Arc::clone(&log)),
+        |table, &(key, value)| table.with(key, value),
+    );
+    (table, log)
+}
+
+/// 宣言の段で引く 6 つの機能を、引く順に並べたもの。
+const DECLARATION_KEYS: [FeatureId; 6] = [
+    FEATURE_TEXTURE_BINDING_ARRAY,
+    FEATURE_BUFFER_BINDING_ARRAY,
+    FEATURE_SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+    FEATURE_UNIFORM_BUFFER_BINDING_ARRAYS,
+    FEATURE_STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING,
+    FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
+];
+
+/// 6 つとも `S1` のときの `reason` の全文。
+const DECLARATION_ALL_S1: &str = "1:8: enable extension not supported by device: wgpu_binding_array: \
+    TEXTURE_BINDING_ARRAY=S1, BUFFER_BINDING_ARRAY=S1, \
+    SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING=S1, \
+    UNIFORM_BUFFER_BINDING_ARRAYS=S1, \
+    STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING=S1, \
+    ACCELERATION_STRUCTURE_BINDING_ARRAY=S1";
+
+fn read_steps(keys: &[FeatureId]) -> Vec<Step> {
+    keys.iter().map(|&key| Step::ReadFeature(key)).collect()
+}
+
+// TASK-1623（ART-106）: 宣言の段は 6 つの機能のどれか 1 つで受理し、満たした所で問合せを止める。
+#[test]
+fn binding_array_declaration_accepts_any_one_feature() {
+    for (index, &key) in DECLARATION_KEYS.iter().enumerate() {
+        let (table, log) = table_with(
+            query(CapabilityLevel::Unsupported, None),
+            &[(key, query(CapabilityLevel::S2, None))],
+        );
+        assert_eq!(
+            check("enable wgpu_binding_array;", &table),
+            Ok(()),
+            "{key:?}"
+        );
+        assert_eq!(
+            log.steps(),
+            read_steps(&DECLARATION_KEYS[..=index]),
+            "{key:?}"
+        );
+    }
+}
+
+// TASK-1623（ART-106）: 6 つとも足りないときは、6 つの機能と段階が引いた順で載る。
+#[test]
+fn binding_array_declaration_lists_all_six_features() {
+    let cases = [
+        (query(CapabilityLevel::S1, None), DECLARATION_ALL_S1),
+        (
+            query(CapabilityLevel::S0, None),
+            "1:8: enable extension not supported by device: wgpu_binding_array: \
+            TEXTURE_BINDING_ARRAY=S0, BUFFER_BINDING_ARRAY=S0, \
+            SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING=S0, \
+            UNIFORM_BUFFER_BINDING_ARRAYS=S0, \
+            STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING=S0, \
+            ACCELERATION_STRUCTURE_BINDING_ARRAY=S0",
+        ),
+        (
+            query(CapabilityLevel::Unsupported, None),
+            "1:8: enable extension not supported by device: wgpu_binding_array: \
+            TEXTURE_BINDING_ARRAY=Unsupported, BUFFER_BINDING_ARRAY=Unsupported, \
+            SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING=Unsupported, \
+            UNIFORM_BUFFER_BINDING_ARRAYS=Unsupported, \
+            STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING=Unsupported, \
+            ACCELERATION_STRUCTURE_BINDING_ARRAY=Unsupported",
+        ),
+        (
+            query(
+                CapabilityLevel::Unsupported,
+                Some(UnsupportedReason::NotSupported),
+            ),
+            "1:8: enable extension not supported by device: wgpu_binding_array: \
+            TEXTURE_BINDING_ARRAY=Unsupported(NotSupported), \
+            BUFFER_BINDING_ARRAY=Unsupported(NotSupported), \
+            SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING=Unsupported(NotSupported), \
+            UNIFORM_BUFFER_BINDING_ARRAYS=Unsupported(NotSupported), \
+            STORAGE_TEXTURE_ARRAY_NON_UNIFORM_INDEXING=Unsupported(NotSupported), \
+            ACCELERATION_STRUCTURE_BINDING_ARRAY=Unsupported(NotSupported)",
+        ),
+    ];
+    for (default, expected) in cases {
+        let (table, log) = table_with(default, &[]);
+        assert_eq!(reason_of("enable wgpu_binding_array;", &table), expected);
+        assert_eq!(log.steps(), read_steps(&DECLARATION_KEYS));
+    }
+}
+
+// TASK-1623（ART-106）: 宣言の段は `STORAGE_RESOURCE_BINDING_ARRAY` を見ない。
+#[test]
+fn binding_array_declaration_ignores_storage_resource_feature() {
+    let (table, log) = table_with(
+        query(CapabilityLevel::S1, None),
+        &[(
+            FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+            query(CapabilityLevel::S2, None),
+        )],
+    );
+    assert_eq!(
+        reason_of("enable wgpu_binding_array;", &table),
+        DECLARATION_ALL_S1
+    );
+    assert_eq!(log.steps(), read_steps(&DECLARATION_KEYS));
+}
+
+/// 要素の種類 1 つ分の入力と、変数の名前の位置、要る機能（鍵と文言の名前）。
+struct VariableCase {
+    declarations: &'static str,
+    position: &'static str,
+    features: &'static [(FeatureId, &'static str)],
+}
+
+const VARIABLE_CASES: [VariableCase; 8] = [
+    VariableCase {
+        declarations: "var v: binding_array<texture_2d<f32>, 4>;",
+        position: "2:5",
+        features: &[(FEATURE_TEXTURE_BINDING_ARRAY, "TEXTURE_BINDING_ARRAY")],
+    },
+    VariableCase {
+        declarations: "var v: binding_array<texture_storage_2d<rgba8unorm, write>, 4>;",
+        position: "2:5",
+        features: &[
+            (FEATURE_TEXTURE_BINDING_ARRAY, "TEXTURE_BINDING_ARRAY"),
+            (
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                "STORAGE_RESOURCE_BINDING_ARRAY",
+            ),
+        ],
+    },
+    VariableCase {
+        declarations: "var<uniform> v: binding_array<vec4<f32>, 4>;",
+        position: "2:14",
+        features: &[(FEATURE_BUFFER_BINDING_ARRAY, "BUFFER_BINDING_ARRAY")],
+    },
+    VariableCase {
+        declarations: "var<storage, read_write> v: binding_array<array<u32>, 4>;",
+        position: "2:26",
+        features: &[
+            (FEATURE_BUFFER_BINDING_ARRAY, "BUFFER_BINDING_ARRAY"),
+            (
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                "STORAGE_RESOURCE_BINDING_ARRAY",
+            ),
+        ],
+    },
+    VariableCase {
+        declarations: "var v: binding_array<acceleration_structure, 4>;",
+        position: "2:5",
+        features: &[(
+            FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
+            "ACCELERATION_STRUCTURE_BINDING_ARRAY",
+        )],
+    },
+    // 要素と変数の型を `alias` 越しに書いたもの。
+    VariableCase {
+        declarations: "alias E = texture_storage_2d<rgba8unorm, write>;\n\
+                        alias A = binding_array<E, 4>;\nvar v: A;",
+        position: "4:5",
+        features: &[
+            (FEATURE_TEXTURE_BINDING_ARRAY, "TEXTURE_BINDING_ARRAY"),
+            (
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                "STORAGE_RESOURCE_BINDING_ARRAY",
+            ),
+        ],
+    },
+    VariableCase {
+        declarations: "alias E = acceleration_structure;\nvar v: binding_array<E, 4>;",
+        position: "3:5",
+        features: &[(
+            FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
+            "ACCELERATION_STRUCTURE_BINDING_ARRAY",
+        )],
+    },
+    // `var<storage>` の要素が `struct` のもの。
+    VariableCase {
+        declarations: "struct S { a: f32 }\nvar<storage> v: binding_array<S, 4>;",
+        position: "3:14",
+        features: &[
+            (FEATURE_BUFFER_BINDING_ARRAY, "BUFFER_BINDING_ARRAY"),
+            (
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                "STORAGE_RESOURCE_BINDING_ARRAY",
+            ),
+        ],
+    },
+];
+
+// TASK-1623（ART-106）: 変数の段は、要る機能を 1 つずつ欠くとその機能だけを載せて拒む。
+#[test]
+fn binding_array_variable_requires_each_feature() {
+    for case in &VARIABLE_CASES {
+        let source = format!("enable wgpu_binding_array;\n{}", case.declarations);
+        let (table, _) = table_with(query(CapabilityLevel::S2, None), &[]);
+        assert_eq!(check(&source, &table), Ok(()), "{source}");
+        for &(key, feature) in case.features {
+            let (table, _) = table_with(
+                query(CapabilityLevel::S2, None),
+                &[(key, query(CapabilityLevel::S1, None))],
+            );
+            let expected = format!(
+                "{}: enable extension not supported by device: wgpu_binding_array: {feature}=S1",
+                case.position
+            );
+            assert_eq!(reason_of(&source, &table), expected, "{source}");
+        }
+    }
+}
+
+// TASK-1623（ART-106）: 種類が要る機能だけがそろえば、ほかが足りなくても受理する。
+#[test]
+fn binding_array_variable_needs_only_its_features() {
+    for case in &VARIABLE_CASES {
+        let source = format!("enable wgpu_binding_array;\n{}", case.declarations);
+        let rows: Vec<_> = case
+            .features
+            .iter()
+            .map(|&(key, _)| (key, query(CapabilityLevel::S2, None)))
+            .collect();
+        let (table, _) = table_with(query(CapabilityLevel::Unsupported, None), &rows);
+        assert_eq!(check(&source, &table), Ok(()), "{source}");
+    }
+}
+
+// TASK-1623（ART-106）: 2 つとも足りない storage のバッファは、先に見る機能だけを載せる。
+#[test]
+fn binding_array_variable_reports_first_missing_feature() {
+    let (table, log) = table_with(
+        query(CapabilityLevel::S2, None),
+        &[
+            (
+                FEATURE_BUFFER_BINDING_ARRAY,
+                query(CapabilityLevel::S0, None),
+            ),
+            (
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                query(CapabilityLevel::S0, None),
+            ),
+        ],
+    );
+    assert_eq!(
+        reason_of(
+            "enable wgpu_binding_array;\nvar<storage> v: binding_array<array<u32>, 4>;",
+            &table
+        ),
+        "2:14: enable extension not supported by device: wgpu_binding_array: BUFFER_BINDING_ARRAY=S0"
+    );
+    assert_eq!(
+        log.steps(),
+        read_steps(&[FEATURE_TEXTURE_BINDING_ARRAY, FEATURE_BUFFER_BINDING_ARRAY])
+    );
+}
+
+// TASK-1623（ART-106）: 足りない変数が 2 つあるときは、ソースの順で先の変数の位置を返す。
+#[test]
+fn binding_array_variables_are_checked_in_source_order() {
+    let uniform = "var<uniform> u: binding_array<vec4<f32>, 4>;";
+    let acceleration = "var a: binding_array<acceleration_structure, 4>;";
+    let cases = [
+        (
+            format!("enable wgpu_binding_array;\n{uniform}\n{acceleration}"),
+            "2:14: enable extension not supported by device: wgpu_binding_array: BUFFER_BINDING_ARRAY=S1",
+        ),
+        (
+            format!("enable wgpu_binding_array;\n{acceleration}\n{uniform}"),
+            "2:5: enable extension not supported by device: wgpu_binding_array: ACCELERATION_STRUCTURE_BINDING_ARRAY=S1",
+        ),
+    ];
+    for (source, expected) in cases {
+        let (table, _) = table_with(
+            query(CapabilityLevel::S1, None),
+            &[(
+                FEATURE_TEXTURE_BINDING_ARRAY,
+                query(CapabilityLevel::S2, None),
+            )],
+        );
+        assert_eq!(reason_of(&source, &table), expected, "{source}");
+    }
+}
+
+// TASK-1623（ART-106）: 種類を決められない要素は、能力がそろっていても別の文言で拒む。
+#[test]
+fn binding_array_unrecognized_elements_are_rejected() {
+    let cases = [
+        (
+            "enable wgpu_binding_array;\nstruct S { a: f32 }\nvar v: binding_array<S, 4>;",
+            "3:5: binding_array element kind not recognized",
+        ),
+        (
+            "enable wgpu_binding_array;\nvar v: binding_array<texture_external, 4>;",
+            "2:5: binding_array element kind not recognized",
+        ),
+    ];
+    for (source, expected) in cases {
+        let (table, _) = table_with(query(CapabilityLevel::S6, None), &[]);
+        let reason = reason_of(source, &table);
+        assert_eq!(reason, expected, "{source}");
+        assert!(!reason.contains("not supported by device"), "{source}");
+    }
+}
+
+// TASK-1623（ART-106）: `enable` の無い `binding_array` の変数は受理され、問い合わせない。
+#[test]
+fn binding_array_without_declaration_is_accepted() {
+    for case in &VARIABLE_CASES {
+        let (table, log) = table_with(query(CapabilityLevel::Unsupported, None), &[]);
+        assert_eq!(
+            check(case.declarations, &table),
+            Ok(()),
+            "{}",
+            case.declarations
+        );
+        assert!(log.steps().is_empty(), "{}", case.declarations);
+    }
 }
