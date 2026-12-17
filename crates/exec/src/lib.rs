@@ -24,6 +24,7 @@
 //! 3 つの入口 `Exec::external_interop_shared_memory`・`Exec::hardware_ray_tracing`・`Exec::unified_memory_sharing` は報告つきの `Ok(Outcome::Unavailable { .. })` を返し、識別子の一覧 `SEMANTICS_NOT_PRESERVABLE` を持つ（同 TASK-926）。
 //! 小さな行列積の 2 つの入口 `Exec::small_matmul_f32`・`Exec::small_matmul_f16` と列の型
 //! [`SmallMatmulF32Operands`]・[`SmallMatmulF16Operands`] も持つ（同 TASK-2171）。
+//! 事前の問い合わせ `Exec::query_route_small_matmul` は、m・k・n を受けてこの 2 つの入口の経路の報告を返す（同 TASK-2171）。
 #![forbid(unsafe_code)]
 
 mod binary16;
