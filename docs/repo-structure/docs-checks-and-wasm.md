@@ -17,7 +17,7 @@
 ├── docs/operand-more-side-check.md  # 引数の宣言の C1・C3・C6 の多い側の入力と試験の対応の所在・入力と試験の対応（1/2）・完了の条件の確かめ（2/2）（TASK-475）
 ├── docs/dispatch-check-inputs.md  # dispatch の検査の入力の組と入力から契約の型の値を作る関数の所在・入力の組と当たる検査（1/2）・完了の条件の確かめ（2/2）（TASK-2944）
 ├── docs/dispatch-checked-default.md  # 投入の前の検査の既定の本体と上限を返す必須のメソッド `CommandQueue::max_buffer_bytes` の所在・上限を返す必須のメソッド（1/6）・既定の本体（2/6）・容量と上限の拒否の試験（3/6）・検査の順と受け渡しの試験（4/6）・試験用の device の queue の試験（5/6）・完了の条件の確かめ（6/6）（TASK-569）・今の値の補い（base f433877）
-├── docs/error-scope-device.md  # `Device` から範囲と口の部品へ届く読み出し `errors` の所在と、本リポの現状の事実（TASK-140）
+├── docs/error-scope-device.md  # `Device` から範囲と口の部品へ届く読み出し `errors` の所在と、device を包む型と、本リポの現状の事実（TASK-140）
 ├── docs/parity-tool.md       # 結果の一致を確かめる共通の道具の所在・振る舞い・対応するテスト・閾値と範囲の扱い・確かめ方・今の値の補い（base e416527）（TASK-24）
 ├── docs/pixel-parity-tool.md # 画素の一致を確かめる共通の道具の所在・振る舞い・対応するテスト・確かめ方（TASK-26）
 ├── docs/parity-non-finite.md # 有限でない値の規則の所在・振る舞い・対応するテスト・確かめ方（TASK-25）

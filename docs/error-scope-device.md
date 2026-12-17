@@ -26,3 +26,18 @@ cargo test -p fandhe-silicon-core --doc --all-features errors
 make doctest-error-code-check
 make wasm-verify
 ```
+
+## device を包む型
+
+- 所在: `crates/core/src/scoped_device.rs`。module は `#[doc(hidden)] pub`、型は非公開。届く口は `__backend_scoped(Box<dyn Device>) -> Box<dyn Device>`（包む）と `__backend_unscoped(&dyn Device) -> &dyn Device`（外側の 1 段を外す。包みでなければそのまま返す）だけ
+- 動き: `MemoryOps`・`CommandQueue`・`Capabilities` の method を、中の device の同じ method へ 1 回ずつ渡す。`compute`・`textures`・`query_sets`・`graphics`・`external_interop`・`native_kernels` などの口は、中の口をそのまま返す
+- `Result` を返す操作が `Err` を返すと、呼び手へ値を変えずに返し、同じ値の複製を中の device の `errors()` の範囲へ入れる。種類は `ErrorFilter::of` で引く
+- 包んだ device の具体型は `as_custom` で取り出せない。`__backend_unscoped` を通すと取り出せる
+- 包んだ device の `destroy()` は中の device の `destroy()` を呼ぶ
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test scoped_device_forward
+cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
+```
