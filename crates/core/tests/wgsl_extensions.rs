@@ -2,6 +2,8 @@
 //!
 //! `wgpu_binding_array` の宣言と `binding_array` の変数の受理と拒否も同じ形で確かめる。
 //!
+//! `requires` の名前の受理と拒否、拒否の順・位置・文言の見分けも確かめる。
+//!
 //! 要る feature は `wgsl` と `test-support`。
 
 use std::sync::Arc;
@@ -19,6 +21,7 @@ use fandhe_silicon_core::feature_key::{
 use fandhe_silicon_core::feature_key::{
     FEATURE_SHADER_F16, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX,
 };
+use fandhe_silicon_core::wgsl::REQUIRES_NAMES;
 use fandhe_silicon_core::wgsl::{check_language_extensions, parse_source};
 
 fn query(level: CapabilityLevel, reason: Option<UnsupportedReason>) -> CapabilityQuery {
@@ -695,5 +698,284 @@ fn binding_array_without_declaration_is_accepted() {
             case.declarations
         );
         assert!(log.steps().is_empty(), "{}", case.declarations);
+    }
+}
+
+/// `requires` のソースが、どの機能も足りない表でも受理され、問い合わせないことを確かめる。
+fn check_requires_accepted(source: &str) {
+    for level in [CapabilityLevel::Unsupported, CapabilityLevel::S0] {
+        let (table, log) = table_with(query(level, None), &[]);
+        assert_eq!(check(source, &table), Ok(()), "{level:?} {source}");
+        assert!(log.steps().is_empty(), "{level:?} {source}");
+    }
+}
+
+// TASK-1623（ART-109）: `readonly_and_readwrite_storage_textures` は能力に依らず受理する。
+#[test]
+fn requires_readonly_and_readwrite_storage_textures_is_accepted() {
+    check_requires_accepted("requires readonly_and_readwrite_storage_textures;");
+}
+
+// TASK-1623（ART-110）: `packed_4x8_integer_dot_product` は能力に依らず受理する。
+#[test]
+fn requires_packed_4x8_integer_dot_product_is_accepted() {
+    check_requires_accepted("requires packed_4x8_integer_dot_product;");
+}
+
+// TASK-1623（ART-111）: `pointer_composite_access` は能力に依らず受理する。
+#[test]
+fn requires_pointer_composite_access_is_accepted() {
+    check_requires_accepted("requires pointer_composite_access;");
+}
+
+// TASK-1623（ART-112）: `unrestricted_pointer_parameters` は、能力がそろっていても問い合わせずに拒む。
+#[test]
+fn requires_unrestricted_pointer_parameters_is_rejected() {
+    let (table, log) = table_with(query(CapabilityLevel::S6, None), &[]);
+    assert_eq!(
+        reason_of("requires unrestricted_pointer_parameters;", &table),
+        "1:10: requires name not in the supported set: unrestricted_pointer_parameters"
+    );
+    assert!(log.steps().is_empty());
+}
+
+// TASK-1623（ART-113）: 集合は 3 つの名前で、1 つの指示に並べても受理する。
+#[test]
+fn requires_set_is_three_names() {
+    assert_eq!(
+        REQUIRES_NAMES,
+        [
+            "readonly_and_readwrite_storage_textures",
+            "packed_4x8_integer_dot_product",
+            "pointer_composite_access",
+        ]
+    );
+    check_requires_accepted(concat!(
+        "requires readonly_and_readwrite_storage_textures, ",
+        "packed_4x8_integer_dot_product, pointer_composite_access;"
+    ));
+}
+
+// TASK-1623（ART-113）: 集合に無い `requires` の名前は、能力がそろっていても問い合わせずに拒む。
+#[test]
+fn requires_names_outside_the_set_are_rejected_without_queries() {
+    let name64 = "a".repeat(64);
+    let name65 = "a".repeat(65);
+    let cases = [
+        (
+            "requires immediate_address_space;".to_string(),
+            "1:10: requires name not in the supported set: immediate_address_space".to_string(),
+        ),
+        (
+            "requires no_such;".to_string(),
+            "1:10: requires name not in the supported set: no_such".to_string(),
+        ),
+        (
+            "requires f16;".to_string(),
+            "1:10: requires name not in the supported set: f16".to_string(),
+        ),
+        (
+            format!("requires {name64};"),
+            format!("1:10: requires name not in the supported set: {name64}"),
+        ),
+        (
+            format!("requires {name65};"),
+            "1:10: requires name not in the supported set: 65 bytes".to_string(),
+        ),
+        (
+            "requires 変数;".to_string(),
+            "1:10: requires name not in the supported set: 6 bytes".to_string(),
+        ),
+    ];
+    for (source, expected) in cases {
+        let (table, log) = table_with(query(CapabilityLevel::S6, None), &[]);
+        assert_eq!(reason_of(&source, &table), expected, "{source}");
+        assert!(log.steps().is_empty(), "{source}");
+    }
+}
+
+// TASK-1623: `requires` の名前を `enable` に書くと、未知の `enable` として拒む。
+#[test]
+fn requires_name_in_enable_is_unknown() {
+    let (table, log) = table_with(query(CapabilityLevel::S6, None), &[]);
+    assert_eq!(
+        reason_of("enable pointer_composite_access;", &table),
+        "1:8: unknown enable extension: pointer_composite_access"
+    );
+    assert!(log.steps().is_empty());
+}
+
+// TASK-1623: 拒否の原因 5 つは、位置の後の句で見分けられる。
+#[test]
+fn rejection_phrases_are_distinguishable() {
+    let (lacking, _) = table_with(query(CapabilityLevel::S1, None), &[]);
+    let (full, _) = table_with(query(CapabilityLevel::S6, None), &[]);
+    let syntax = match parse_source("enable f16")
+        .expect_err("missing semicolon")
+        .to_contract_error()
+    {
+        ContractError::ArtifactRejected { kind, reason } => {
+            assert_eq!(kind, "wgsl");
+            reason
+        }
+        other => panic!("expected ArtifactRejected, got {other:?}"),
+    };
+    let reasons = [
+        reason_of("enable f16;", &lacking),
+        reason_of("enable no_such;", &full),
+        reason_of("requires no_such;", &full),
+        reason_of(
+            "enable wgpu_binding_array;\nvar v: binding_array<texture_external, 4>;",
+            &full,
+        ),
+        syntax,
+    ];
+    let phrases = [
+        "enable extension not supported by device",
+        "unknown enable extension",
+        "requires name not in the supported set",
+        "binding_array element kind not recognized",
+        "expected ';'",
+    ];
+    for (i, reason) in reasons.iter().enumerate() {
+        for (j, phrase) in phrases.iter().enumerate() {
+            assert_eq!(reason.contains(phrase), i == j, "{reason} / {phrase}");
+        }
+    }
+}
+
+// TASK-1623: 拒否の原因が 2 つあるときは、ソースの順で先の 1 件だけを返す。
+#[test]
+fn first_rejection_in_source_order_is_returned() {
+    let cases = [
+        (
+            "enable f16, subgroups;",
+            "1:8: enable extension not supported by device: f16: SHADER_F16=S1",
+        ),
+        (
+            "enable subgroups, f16;",
+            "1:8: enable extension not supported by device: subgroups: SUBGROUP=S1",
+        ),
+        (
+            "enable f16;\nenable subgroups;",
+            "1:8: enable extension not supported by device: f16: SHADER_F16=S1",
+        ),
+        (
+            "enable subgroups;\nenable f16;",
+            "1:8: enable extension not supported by device: subgroups: SUBGROUP=S1",
+        ),
+        (
+            "requires no_such;\nenable f16;",
+            "1:10: requires name not in the supported set: no_such",
+        ),
+        (
+            "enable f16;\nrequires no_such;",
+            "1:8: enable extension not supported by device: f16: SHADER_F16=S1",
+        ),
+        (
+            "requires pointer_composite_access, no_such;\nenable f16;",
+            "1:36: requires name not in the supported set: no_such",
+        ),
+    ];
+    for (source, expected) in cases {
+        let (table, _) = table_with(query(CapabilityLevel::S1, None), &[]);
+        assert_eq!(reason_of(source, &table), expected, "{source}");
+    }
+}
+
+// TASK-1623: 後ろの指示の拒否は、`binding_array` の変数の拒否より先に返る。
+#[test]
+fn directive_rejection_precedes_variable_rejection() {
+    let variable = "var v: binding_array<acceleration_structure, 4>;";
+    let cases = [
+        (
+            format!("enable wgpu_binding_array;\nenable f16;\n{variable}"),
+            "2:8: enable extension not supported by device: f16: SHADER_F16=S1",
+            vec![FEATURE_TEXTURE_BINDING_ARRAY, FEATURE_SHADER_F16],
+        ),
+        (
+            format!("enable wgpu_binding_array;\nrequires no_such;\n{variable}"),
+            "2:10: requires name not in the supported set: no_such",
+            vec![FEATURE_TEXTURE_BINDING_ARRAY],
+        ),
+        (
+            format!("enable wgpu_binding_array;\nrequires pointer_composite_access;\n{variable}"),
+            "3:5: enable extension not supported by device: wgpu_binding_array: ACCELERATION_STRUCTURE_BINDING_ARRAY=S1",
+            vec![
+                FEATURE_TEXTURE_BINDING_ARRAY,
+                FEATURE_ACCELERATION_STRUCTURE_BINDING_ARRAY,
+            ],
+        ),
+    ];
+    for (source, expected, asked) in cases {
+        let (table, log) = table_with(
+            query(CapabilityLevel::S1, None),
+            &[(
+                FEATURE_TEXTURE_BINDING_ARRAY,
+                query(CapabilityLevel::S2, None),
+            )],
+        );
+        assert_eq!(reason_of(&source, &table), expected, "{source}");
+        assert_eq!(log.steps(), read_steps(&asked), "{source}");
+    }
+}
+
+// TASK-1623: 同じ入力を 2 度照らすと同じ結果で、構文木は変わらない。
+#[test]
+fn repeated_checks_return_the_same_result() {
+    let binding_array = concat!(
+        "enable wgpu_binding_array;\nrequires pointer_composite_access;\n",
+        "var v: binding_array<texture_2d<f32>, 4>;"
+    );
+    let cases = [
+        (binding_array, CapabilityLevel::S2, true),
+        (binding_array, CapabilityLevel::S1, false),
+        ("requires no_such;", CapabilityLevel::S2, false),
+    ];
+    for (source, level, accepted) in cases {
+        let (table, log) = table_with(query(level, None), &[]);
+        let unit = parse_source(source).expect("source parses");
+        let before = unit.clone();
+        let first = check_language_extensions(&unit, source, &table);
+        let first_steps = log.steps();
+        let second = check_language_extensions(&unit, source, &table);
+        assert_eq!(first.is_ok(), accepted, "{level:?} {source}");
+        assert_eq!(first, second, "{level:?} {source}");
+        assert_eq!(
+            log.steps(),
+            [first_steps.clone(), first_steps].concat(),
+            "{level:?} {source}"
+        );
+        assert_eq!(unit, before, "{level:?} {source}");
+    }
+}
+
+// TASK-1623: 位置は名前の先頭の行と列で、列は UTF-8 のバイトで数える。
+#[test]
+fn positions_point_at_the_name() {
+    let cases = [
+        (
+            "enable subgroups;\nenable f16;",
+            "2:8: enable extension not supported by device: f16: SHADER_F16=S1",
+        ),
+        (
+            "requires pointer_composite_access;\nrequires no_such;",
+            "2:10: requires name not in the supported set: no_such",
+        ),
+        (
+            "/* 変数🙂 */ enable f16;",
+            "1:25: enable extension not supported by device: f16: SHADER_F16=S1",
+        ),
+        (
+            "// 変数🙂\nrequires /* 変数 */ no_such;",
+            "2:23: requires name not in the supported set: no_such",
+        ),
+    ];
+    for (source, expected) in cases {
+        let (table, _) = table_with(
+            query(CapabilityLevel::S1, None),
+            &[(FEATURE_SUBGROUP, query(CapabilityLevel::S2, None))],
+        );
+        assert_eq!(reason_of(source, &table), expected, "{source}");
     }
 }

@@ -145,3 +145,19 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 | 変数の順 | 不足の変数 2 つを両方の並びで → 先の変数の位置 |
 | 種類が決められない要素 | `struct`・`texture_external` → `binding_array element kind not recognized`。能力の不足の句は含まない |
 | 宣言なし | `enable` の無い変数 → 受理、記録は空 |
+
+## `requires` と順の統合試験
+
+同じ試験ファイル `crates/core/tests/wgsl_extensions.rs` で、`requires` の名前の受理と拒否、拒否の順・位置・文言の見分けを確かめる。期待の `reason` の全文はリテラルで書く（TASK-1623）。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 集合の名前（名前ごとに 1 関数・3 個） | 全機能が `Unsupported` の表と `S0` の表 → どちらも受理、記録は空 |
+| 集合の中身 | `REQUIRES_NAMES` → 3 つの名前と順。1 つの指示に 3 つ並べても受理、記録は空 |
+| 集合に無い名前 | `unrestricted_pointer_parameters`・`immediate_address_space`・`no_such`・`f16`・64 バイト → 名前が載る拒否。65 バイトと非 ASCII はバイト数だけ。全機能が `S6` の表でも拒否で、記録は空 |
+| `enable` に書いた `requires` の名前 | `enable pointer_composite_access;` → `unknown enable extension` で拒否、記録は空 |
+| 文言の見分け | 能力の不足・未知の `enable`・集合に無い `requires`・種類が決められない要素・構文の誤り → 5 つの句のうち自分の句だけを含む |
+| 最初の 1 件 | 同じ指示の中・別の指示・`enable` と `requires` の組を両方の並びで → ソースの順で先の名前 |
+| 指示と変数の順 | 後ろの `enable`・`requires` の拒否 → 変数の拒否より先に返り、変数の機能は記録に無い。指示が全部通る → 変数の拒否 |
+| 同じ入力を 2 度 | 受理 1 つ・拒否 2 つの入力 → 2 度とも同じ結果と記録。構文木は呼ぶ前と等しい |
+| 位置 | 2 行目の名前・多バイト文字のコメントの後の名前 → 名前の先頭の行と列（列は UTF-8 のバイト） |
