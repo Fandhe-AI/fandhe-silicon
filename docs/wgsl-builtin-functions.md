@@ -44,3 +44,39 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::acceptance
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
+
+## 組み込み関数の入口
+
+- 所在は `crates/core/src/wgsl/builtin_function.rs`。公開の名前は `check_builtin_function`・`BuiltinCall`・`BuiltinOperand`・`BuiltinAcceptance`（TASK-1624）
+- 入力は語・届くステージの和・引数の種別・定数式の文脈・位置の組。引数の型の組・個数・オーバーロード・`requires` は見ない。通ったことは型が正しいことを意味しない
+- 返しは `Ok(Accepted)`、`Ok(RequiresUniformControlFlow)`、拒否の `ArtifactRejected`（`kind` は `"wgsl"`）。受け付けたことを示すのは `Accepted` だけで、`RequiresUniformControlFlow` は呼び手が制御流を確かめるまで受け付けたと扱わない
+- ステージは含む段の全部が許されるときだけ通る。空の集合ではステージの規則を当てない
+
+### 照らす順と文言
+
+表に無い名前、どの組でも拒む語、定数式の文脈、ステージ、引数の種別と数値型、アドレス空間の順で、最初の 1 件だけを返す。文言は位置があれば `<行>:<列>: ` が前に付く。
+
+| 場合 | 文言 |
+| ---- | ---- |
+| 規則の違反 | `language rule not satisfied: <語>: <規則>`（規則は `const expression`・`stage`・`operand`・`address space`） |
+| どの組でも拒む語 | `language item not accepted: <語>` |
+| 表に無い名前 | `language item not recognized: <名前>`。ASCII の英数字と `_` で 64 バイト以下でない名前は `<n> bytes` |
+
+## 組み込み関数の入口の試験
+
+所在は `builtin_function.rs` の `tests` と doctest。期待はリテラルで書く。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 表 | 群ごとの語の数と、全体で語が重ならないこと |
+| 定数式 | 数学と一部の整数の語は通り、ほかは `const expression` で拒む |
+| ステージ | 1 段ずつ、和、空の集合 → 許す段だけ通る |
+| 引数 | 無い・違う種別・違う数値型・違うアドレス空間 → `operand`・`address space` |
+| 順 | 2 つ以上の違反 → 先の規則の文言 |
+| 名前 | 64・65 バイト、非 ASCII、空文字、大文字小文字 |
+| 位置 | `at` あり → 前置きあり、なし → 前置きなし |
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::builtin_function
+cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
+```
