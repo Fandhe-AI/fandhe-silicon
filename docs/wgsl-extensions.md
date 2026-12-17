@@ -36,3 +36,39 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::extensions
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
+
+## `binding_array` の変数の分類
+
+所在は同じ `extensions.rs`。公開の名前は `BindingArrayElement`・`BindingArrayVariable`・`binding_array_variables(unit: &TranslationUnit, source: &str) -> Vec<BindingArrayVariable>`。
+
+| 種類 | 要る機能の鍵（この順） |
+| ---- | ---------------------- |
+| `SampledTexture` | `TEXTURE_BINDING_ARRAY` |
+| `StorageTexture` | `TEXTURE_BINDING_ARRAY`・`STORAGE_RESOURCE_BINDING_ARRAY` |
+| `UniformBuffer` | `BUFFER_BINDING_ARRAY` |
+| `StorageBuffer` | `BUFFER_BINDING_ARRAY`・`STORAGE_RESOURCE_BINDING_ARRAY` |
+| `AccelerationStructure` | `ACCELERATION_STRUCTURE_BINDING_ARRAY` |
+
+- module 段の `var` のうち、型が `alias` を辿って `binding_array` に着くものを、ソースの順で返す。`name` は変数の名前の範囲
+- `var<uniform>` は `UniformBuffer`、`var<storage…>` は `StorageBuffer`。要素の型は見ない。ほかのアドレス空間は `element: None`
+- `var<…>` が無いときは要素の型で決める。標本のテクスチャ 7・深度のテクスチャ 5・サンプラー 2 は `SampledTexture`、`texture_storage_*` 4 は `StorageTexture`、`acceleration_structure` は `AccelerationStructure`
+- 要素が `struct`・未知の名前・引数なし・識別子でない式・`alias` の輪なら `element: None`。変数の型が輪・`struct` のものは返さない
+- 利用者の `alias`・`struct` は組み込みの名前より先に引く。同じ名前は最初の宣言
+- `alias` の行き先は名前ごとに 1 回だけ求め、再帰しない。関数の中の `var`・引数・`struct` のメンバーは見ない
+- `source` が `unit` を作ったものと違っても panic しない
+
+### 試験の入力と期待
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 名前の表 | 組み込みの名前 19 個 → 種類 |
+| バッファ | `uniform`・`storage`・`storage, read_write` × `struct`・`f32`・`alias` → バッファの種類 |
+| `alias` | 1 段・3 段・変数の型・後ろの宣言 → `SampledTexture` |
+| 隠れた名前 | `struct sampler` → `None`、`struct binding_array` の型 → 返さない |
+| 決められない要素 | `struct`・未知の名前・`texture_external`・引数なし・リテラル・`private`・`workgroup` → `None` |
+| 輪 | 変数の型 → 返さない、要素 → `None` |
+| 見ないもの | 型なし・`binding_array` でない・関数内・引数・メンバー → 空 |
+| 名前の範囲と順 | 4 種類の並び → 名前の綴りとソースの順 |
+| 大きい入力 | `alias` 10,000 段・変数 1,000 個 → 全部 `SampledTexture` |
+| 別のソース | 空文字・短い文字列・多バイト文字 → panic しない |
+| 要る機能 | 5 種類 → 鍵の文字列と順 |
