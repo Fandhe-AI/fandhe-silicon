@@ -72,3 +72,23 @@ cargo test -p fandhe-silicon-core --doc -- texture_extension_key::
 ```text
 cargo test -p fandhe-silicon-core --test texture_extension_keys
 ```
+
+## 能力問合せの返りの試験
+
+`crates/core/tests/texture_extension_key_rows.rs` が、26 鍵を能力問合せの口に通した返りを公開のパスだけで固定する。行の値と期待はリテラルで、表は既定を一覧に無い鍵の値にした空の表から作る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `*_not_provided_rows` | 提供しない 3 種の理由の行で、`query_ex` がその値、`query` が `Unsupported`、`check_query_ex` が違反 0 |
+| `every_key_is_not_provided_by_each_row` | 26 鍵すべてで上と同じ |
+| `every_key_returns_the_provided_row` | `S2`・理由なし・根拠 `RuntimeApi` がそのまま返る |
+| `every_key_returns_the_query_failure_row` | `S0`・理由なし・根拠なしが返り、行が無い値とも提供しない行とも違う |
+| `every_key_without_a_row_returns_the_unlisted_value` | 空の表では `Unsupported`・`UnknownFeature`・根拠なし |
+| `static_table_without_a_row_returns_the_unlisted_value` | 空の静的な表でも同じで、評価の関数は呼ばれない |
+| `one_row_does_not_leak_to_other_keys` | 1 鍵だけに行を置くと、残りの 25 鍵は行が無い値 |
+| `out_of_bounds_access_image_zero_returns_the_row` | 既存の画像の範囲外アクセスの鍵も置いた行を返す |
+| `unsupported_without_a_reason_is_a_violation` | 理由の無い非対応は `check_query_ex` が違反を返す |
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test texture_extension_key_rows
+```
