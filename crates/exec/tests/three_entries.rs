@@ -505,12 +505,40 @@ mod native_blocking_wait {
     #[test]
     fn entries_write_nothing_and_run_nothing() {
         for answer in answers() {
+            assert_nothing_written(answer, false);
+        }
+        control_run_is_counted();
+    }
+
+    /// 試験用の口で 3 つの操作を非対応に強制しても、印と出力の番兵は変わらない。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn forced_entries_write_nothing_and_run_nothing() {
+        for answer in answers() {
+            assert_nothing_written(answer, true);
+        }
+    }
+
+    /// 3 つの入口と `query_route` を呼び、印・数・出力の番兵が変わらないことを読み戻して確かめる。
+    /// `forced` が真のときは `force_unsupported` を 3 つの操作にかけた `Exec` で呼ぶ
+    /// （`fault-injection` のときだけ。偽のときは強制なし）。
+    fn assert_nothing_written(answer: CapabilityQuery, forced: bool) {
+        {
             let inner = stub();
             let dev = CountingDevice::new(inner, answer);
             let (marker, out) = buffers(inner);
             let before = counts(inner);
             for default in DEFAULTS {
-                let exec = Exec::new(&dev, default);
+                #[allow(unused_mut)]
+                let mut exec = Exec::new(&dev, default);
+                #[cfg(feature = "fault-injection")]
+                if forced {
+                    for op in THREE {
+                        exec = exec.force_unsupported(op);
+                    }
+                }
+                #[cfg(not(feature = "fault-injection"))]
+                assert!(!forced);
                 for op in THREE {
                     for over in overs() {
                         let r = call(&exec, op, over);
@@ -530,7 +558,9 @@ mod native_blocking_wait {
                 .unwrap();
             assert!(o.iter().all(|&b| b == SENTINEL_BYTE));
         }
+    }
 
+    fn control_run_is_counted() {
         // 対照: 代わりの実行を要求する経路では数が増える。
         let inner = stub();
         let dev = CountingDevice::new(inner, answers()[0]);

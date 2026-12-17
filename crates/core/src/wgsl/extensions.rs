@@ -374,7 +374,7 @@ fn reject_named(
 }
 
 /// 機能の列を順に引き、`S2` 以上が 1 つでもあれば `Ok`。無ければ引いた結果の並びを返す。
-fn first_satisfied<C: Capabilities + ?Sized>(
+pub(super) fn first_satisfied<C: Capabilities + ?Sized>(
     features: &[FeatureId],
     caps: &C,
 ) -> Result<(), String> {

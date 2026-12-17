@@ -73,3 +73,103 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_extension_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib compute_extension_tests
 ```
+
+## 完了の条件の確かめ
+
+基点は `aca90b510c43167f35258f04284bde7d312bce9f`（下の 4/6 のマージ）。2/6 と 4/6 のマージが足した表の行と試験を、この基点に対して引いた出力を置く。出力は `<基点>:crates/contract/src/backend_metal.rs:` を落とした `行:内容` の形にしてある。以下 `BASE=aca90b510c43167f35258f04284bde7d312bce9f`、`M=crates/contract/src/backend_metal.rs` とする。
+
+| 段 | PR | マージ（squash） |
+| -- | -- | ---------------- |
+| 2/6 | #22417 | `0279b563f561ae5fe2e9bd57aebbb39bd27e569d` |
+| 4/6 | #22421 | `aca90b510c43167f35258f04284bde7d312bce9f` |
+
+### 表の行
+
+```bash
+git grep -nE 'static METAL_COMPUTE_EXTENSION_TABLE' $BASE -- $M
+```
+
+```text
+8190:static METAL_COMPUTE_EXTENSION_TABLE: [FeatureRow<MetalRule>; 16] = [
+```
+
+16 鍵の `feature:` の行（`git grep -nE '^        feature: (<16 鍵を | でつなぐ>),$' $BASE -- $M`）。
+
+```text
+8192:        feature: SUBGROUP_SIZE_CONTROL,
+8197:        feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+8202:        feature: WORKGROUP_CLUSTER,
+8207:        feature: CLUSTER_LAUNCH_CONTROL,
+8212:        feature: ASYNC_MEMORY_BARRIER,
+8217:        feature: ASYNC_MEMORY_BULK_COPY,
+8222:        feature: ASYNC_MEMORY_CLUSTER_STORE,
+8227:        feature: ASYNC_MEMORY_MULTICAST,
+8232:        feature: DEPENDENT_LAUNCH,
+8237:        feature: COMPUTE_DERIVATIVES,
+8242:        feature: SHADER_CLOCK_SUBGROUP,
+8247:        feature: SHADER_CLOCK_DEVICE,
+8252:        feature: WORK_GRAPHS,
+8257:        feature: DEVICE_SIDE_LAUNCH,
+8262:        feature: EXECUTION_CONTEXT_PARTITION,
+8267:        feature: EXECUTION_CONTEXT_PRIORITY,
+```
+
+`MetalRule::NoApi` の行の数。
+
+| コマンド | 出力 |
+| -------- | ---- |
+| `git show --format= -U0 0279b563 -- $M \| grep -cE '^\+ +rule: MetalRule::NoApi,$'` | `16` |
+| `git show $BASE:$M \| grep -c 'rule: MetalRule::NoApi'` | `22` |
+
+行の無い 5 鍵（`SHARED_MEMORY_LAYOUT_EXPLICIT`・`SHARED_MEMORY_LAYOUT_VARIABLE_SIZE`・`ASYNC_MEMORY_COPY`・`COOPERATIVE_LAUNCH`・`COMMAND_CAPTURE_REPLAY`）。
+
+```bash
+git grep -nE 'feature: (SHARED_MEMORY_LAYOUT_EXPLICIT|SHARED_MEMORY_LAYOUT_VARIABLE_SIZE|ASYNC_MEMORY_COPY|COOPERATIVE_LAUNCH|COMMAND_CAPTURE_REPLAY),' $BASE -- $M
+```
+
+出力はなし。
+
+### 試験
+
+`git grep -n 'fn <名前>' $BASE -- $M` で 1 つずつ引いた行。
+
+| 段 | 試験 | 行 |
+| -- | ---- | -- |
+| 2/6 | `the_table_rows_and_sources_are_fixed` | 12877 |
+| 2/6 | `the_sixteen_keys_keep_one_value_for_every_capture` | 12889 |
+| 4/6 | `the_two_groups_are_disjoint_and_listed` | 12902 |
+| 4/6 | `the_keys_have_no_row_in_the_other_tables` | 12918 |
+| 4/6 | `the_five_keys_keep_the_unlisted_value_for_every_capture` | 12944 |
+| 4/6 | `the_values_do_not_change_with_probe_and_ledger` | 12957 |
+| 4/6 | `the_values_pass_the_common_checks` | 12979 |
+
+### `#[ignore]` の数
+
+module `compute_extension_tests` の中の、行頭の属性の行だけを数える。
+
+```bash
+git show $BASE:$M | awk '/^mod compute_extension_tests \{/{f=1} f{print} f&&/^\}/{exit}' | grep -cE '^[[:space:]]*#\[ignore'
+```
+
+出力は `0`。
+
+### 依存と unsafe の差
+
+2 つのマージそのものの差で測る。
+
+| 段 | 依存の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | -------------- | ----------------- | ------------------------ |
+| 2/6 `0279b563` | 0 | 0 | 0 |
+| 4/6 `aca90b51` | 0 | 0 | 0 |
+
+- 依存: `git show --format= <マージ> -- Cargo.lock deps-approved.toml deny.toml Cargo.toml '*/Cargo.toml' '*/Cargo.lock' | wc -l`
+- unsafe: `git show --format= -U0 <マージ> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe`
+- `#[ignore]`: `git show --format= -U0 <マージ> -- crates | grep -cE '^[-+][[:space:]]*#\[ignore'`
+
+### CI の run
+
+2/6 と 4/6 のマージを祖先に持つ main の push の run は `50119735784`（`.github/workflows/ci.yml`、head は `aca90b510c43167f35258f04284bde7d312bce9f`、結論は `success`）。
+
+```bash
+gh api repos/Fandhe-AI/fandhe-silicon/actions/runs/50119735784 --jq '[.head_sha,.event,.head_branch,.conclusion]'
+```
