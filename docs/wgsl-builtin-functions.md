@@ -119,3 +119,23 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::builtin_function
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
+
+## 公開のパスの試験: 能力を要さない語
+
+所在は `crates/core/tests/wgsl_builtin_functions.rs`（feature `wgsl`・`test-support`）。公開のパスだけを使い、語はリテラルで書き、受理でも拒否でも能力の問合せの記録が空であることを確かめる。
+
+| 試験 | 入力 → 期待 |
+| ---- | ---------- |
+| 数学・整数とビット・pack と unpack | 全語 × 9 段 → `Accepted` |
+| 定数式 | 通る語は `Accepted`、拒む語は規則 `const expression`、`arrayLength` は `language item not accepted` |
+| テクスチャ | 暗黙の導関数の 3 語は fragment だけ、ほかの 11 語は全段で `Accepted` |
+| 微分 | 9 語 × 9 段 → fragment だけ。`F16`・`I32` は `operand` |
+| 同期 | compute 系だけ `RequiresUniformControlFlow`、`workgroupUniformLoad` は `Workgroup` 以外を `address space` で拒む |
+| `arrayLength` | 9 段・引数の有無に依らず拒む |
+| 段の和・空の集合 | 和は全体が許す語だけ通る。空の集合は段の規則を当てない |
+| 引数の種別 | 無い・違う・要らない語に付けたとき `operand` |
+| 記録の対照 | 能力を要る語では問合せが記録に残る |
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_builtin_functions
+```
