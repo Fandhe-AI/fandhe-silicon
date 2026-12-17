@@ -494,3 +494,6 @@ pub use copy_spec::{TextureCopySpec, TextureOrigin};
 
 mod view;
 pub use view::TextureView;
+
+mod view_desc;
+pub use view_desc::{TextureAspect, TextureViewDescriptor, TextureViewDimension};
