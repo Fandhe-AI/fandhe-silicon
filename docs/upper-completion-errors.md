@@ -35,6 +35,18 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `wait` は feature `native-blocking-wait` のビルドにだけある。
 - `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
 
+## エラーの範囲と捕捉されなかったエラー
+
+| 関数 | 呼ぶ契約の操作 | 動き |
+| ---- | -------------- | ---- |
+| `UpperDevice::push_error_scope` | `errors()` の `push_error_scope(filter)` | 1 回呼び、範囲の値をそのまま返す |
+| `UpperDevice::on_uncaptured_error` | `errors()` の `set_uncaptured_error_callback(handler)` | 1 回呼び、処理をそのまま渡す |
+
+- 範囲は返った値の `pop` で閉じる。返る範囲の値は `Send` でない。
+- 処理は、wasm32 以外では `Send` を求める。
+- `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
+- doctest は `UpperDevice` の rustdoc に、通る例 1 本と `compile_fail` 2 本（範囲の値を別のスレッドへ移す例・`Send` でない処理を渡す例）。`cargo test -p fandhe-silicon-upper --doc` で流れる。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-upper --doc`（feature なしと `--features native-blocking-wait`）
