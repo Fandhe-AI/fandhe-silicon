@@ -67,9 +67,11 @@ cargo test -p fandhe-silicon-core --doc launch_failure_mark
 ### 試験
 
 - doctest 3 本（ロストで `check_arguments` が呼ばれないこと・検査の失敗がそのまま返り表が変わらないこと・投入の列の 1 つの束縛の印で `PropagatedFailure` になること）
+- module 内の試験 4 本（ロストが検査の実行と表の変更より先に返ること・検査の失敗がそのまま返り表が変わらないこと・印が無ければ通ること・印があれば `PropagatedFailure` になること）
 
 ### 確かめ方
 
 ```bash
+cargo test -p fandhe-silicon-core --lib launch_failure_mark
 cargo test -p fandhe-silicon-core --doc launch_failure_mark
 ```
