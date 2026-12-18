@@ -168,3 +168,19 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 
 - 拒否の文言の字句は固定せず、`==` と `matches!` だけで比べる。
 - 確かめ方: `cargo test -p fandhe-silicon-core --test memory_mapped_range_write`
+
+## 戻し先と別スレッドの試験（TASK-1797 の 7/8）
+
+置き場は `crates/core/tests/memory_mapped_range_lender.rs`で、feature なしで流れる。
+
+| 確かめる中身 | 内容 |
+| ------------ | ---- |
+| 落としたとき | 戻し先つきで作った書き込み用・読み出し用のビューは、落とす前は戻し先が呼ばれず、落とすと番号つきで 1 回だけ呼ばれる。戻し先への参照も手放される |
+| `slice` の子 | 子を落としても戻し先は呼ばれず、親を落としたときに 1 回呼ばれる |
+| 別スレッドへ移して落としたとき | 書き込み用のビューを別スレッドへ移すと、移した先で `write_at` が書け、範囲の外の添字は `InvalidArgument`。移した先で落とすと 1 回だけ呼ばれる |
+| 戻し先なしで作ったビュー | 落としても戻し先は呼ばれない（`slice` の子も同じ） |
+| `mem::forget` したビュー | 戻し先は呼ばれず、参照も手放されない |
+| `Send` / `Sync` | 書き込み用のビュー・列・1 バイトの書き口の 3 つの型はどちらも満たす |
+
+- 試験の中だけの戻し先が受けた番号を積み、その並びで回数を比べる。
+- 確かめ方: `cargo test -p fandhe-silicon-core --test memory_mapped_range_lender`
