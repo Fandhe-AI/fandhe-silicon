@@ -581,6 +581,10 @@ name = "capability_extension_keys"
 required-features = ["test-support"]
 
 [[test]]
+name = "binding_capability_keys"
+required-features = ["test-support"]
+
+[[test]]
 name = "limit_value_keys"
 required-features = ["test-support"]
 
