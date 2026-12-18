@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn offset_alignment_depends_on_format() {
+    fn offset_alignment_requires_four_and_block_multiple() {
         let e = ext(4, 1, 1);
         let r8 = tex(TextureFormat::R8Unorm, e, TextureUsage::COPY_DST);
         assert!(bt(&buf(64), lay(1, None, None), &r8, e).is_err());
