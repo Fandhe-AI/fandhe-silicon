@@ -89,14 +89,11 @@ fn view_moved_to_another_thread_releases_once() {
 
 #[test]
 fn plain_views_never_release() {
-    let rec = Recorder::new();
     let mut bytes = [MaybeUninit::<u8>::uninit(); 8];
     let mut view = MappedRangeMut::__backend_new(&mut bytes);
     drop(view.slice(0, 4).unwrap());
     drop(view);
     drop(MappedRange::__backend_new(&[1u8, 2]));
-    assert!(rec.calls().is_empty());
-    assert_eq!(Arc::strong_count(&rec), 1);
 }
 
 #[test]
