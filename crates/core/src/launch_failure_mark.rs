@@ -205,6 +205,73 @@ mod tests {
         assert_eq!(marks.rows.len(), 0);
     }
 
+    fn buf_on(device: u64, id: u64) -> BufferHandle {
+        BufferHandle::__backend_new(0, id, device, 64, BufferUsage::STORAGE)
+    }
+
+    #[test]
+    fn check_submission_propagates_to_all_launches() {
+        let (a, b, c) = (buf(1), buf(2), buf(3));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b, &c]];
+        assert_eq!(
+            marks.check_submission("submit", &launches),
+            Err(ContractError::PropagatedFailure { op: "submit" })
+        );
+        for x in [&b, &c] {
+            assert!(
+                marks
+                    .rows
+                    .get(&key_of(x))
+                    .is_some_and(|m| m.roots.contains(&key_of(&a)))
+            );
+        }
+        let clean = buf(9);
+        let none: [&[&BufferHandle]; 1] = [&[&clean]];
+        assert_eq!(marks.check_submission("submit", &none), Ok(()));
+    }
+
+    #[test]
+    fn partial_upload_keeps_marks() {
+        let a = buf(1);
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        marks.on_upload(&a, 0, 32, 64);
+        marks.on_upload(&a, 8, 56, 64);
+        assert!(marks.check_launch("op", [&a]).is_err());
+    }
+
+    #[test]
+    fn rewriting_one_of_multiple_roots_keeps_the_other() {
+        let (a, b, c) = (buf(1), buf(2), buf(3));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a, &b]);
+        assert!(marks.check_launch("op", [&a, &b, &c]).is_err());
+        marks.on_upload(&a, 0, 64, 64);
+        assert!(marks.check_launch("op", [&c]).is_err());
+        assert!(
+            marks
+                .rows
+                .get(&key_of(&c))
+                .is_some_and(|m| m.roots.len() == 1 && m.roots.contains(&key_of(&b)))
+        );
+        marks.on_upload(&b, 0, 64, 64);
+        assert!(marks.rows.is_empty());
+        assert_eq!(marks.check_launch("op", [&c]), Ok(()));
+    }
+
+    #[test]
+    fn same_id_on_different_devices_is_independent() {
+        let (a0, a1) = (buf_on(0, 1), buf_on(1, 1));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a0]);
+        assert_eq!(marks.check_launch("op", [&a1]), Ok(()));
+        marks.observe(CompletionStateEx::RuntimeError, [&a1]);
+        marks.on_free(&a0);
+        assert!(marks.check_launch("op", [&a1]).is_err());
+    }
+
     #[test]
     fn extreme_lengths_do_not_panic() {
         let a = buf(1);
