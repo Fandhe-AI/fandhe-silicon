@@ -10,7 +10,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`・`UpperDevice::push_error_scope`・`UpperDevice::on_uncaptured_error`（`crates/upper/src/device.rs`） |
 | doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本。`push_error_scope` の rustdoc に、通る例 1 本と範囲の値を別のスレッドへ移せないことを示す `compile_fail` 1 本。`on_uncaptured_error` の rustdoc に、wasm32 以外で `Send` でない閉包を拒む `compile_fail` 1 本 |
-| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下）・`crates/upper/tests/upper_error_scope.rs`・`crates/upper/tests/upper_completion.rs` |
+| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下）・`crates/upper/tests/upper_error_scope.rs`・`crates/upper/tests/upper_completion.rs`・`crates/upper/tests/upper_device_wait.rs` |
 
 ## 投入ごとの完了状態と完了通知
 
@@ -58,6 +58,17 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 筋書きごとに、上の層の `poll`・`poll_ex` の値は、同じ筋書きの別の device へ契約の口を直接呼んだ値と等しい。記録は 1 回の呼び出しにつき `Poll` が 1 件。
 - 完了通知は、同じ device の印では `Complete`、別の device の印では `Lost` で 1 回だけ呼ばれる。登録の前後で `UpperDevice`・`Queue` の大きさは変わらない。
 - 流し方: `cargo test -p fandhe-silicon-upper --test upper_completion`（feature なしと `--features native-blocking-wait`）。
+
+## device 全体の完了待ちの試験
+
+| ファイル | 試験 |
+| -------- | ---- |
+| `crates/upper/tests/upper_device_wait.rs` | `device_poll_passes_all_five`・`device_wait_passes_value`・`device_wait_uses_default_body` |
+
+- `poll` は、差し替えた 5 つの完了状態をそのまま返す。1 回の呼び出しにつき記録が 1 件。
+- `wait` は、結果と期限をそのまま渡す。`wait` の試験は `native-blocking-wait` の下。
+- 契約の既定の本体を通る device では、`poll` が `Unknown`、`wait` が `Unsupported`（`op` は `wait_device`）。
+- 流し方: `cargo test -p fandhe-silicon-upper --test upper_device_wait`（feature なしと `--features native-blocking-wait`）。
 
 ## 確かめ方
 

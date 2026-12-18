@@ -38,3 +38,7 @@ required-features = ["native-blocking-wait"]
 
 [lints]
 workspace = true
+
+# device 全体の完了待ちの受け渡しの統合テスト。feature なしでも組む。
+[[test]]
+name = "upper_device_wait"
