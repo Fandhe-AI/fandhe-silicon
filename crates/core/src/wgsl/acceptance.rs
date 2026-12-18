@@ -140,6 +140,40 @@ impl AddressSpace {
             Self::IncomingRayPayload => "incoming_ray_payload",
         }
     }
+
+    /// 綴りとアクセスからアドレス空間を引く。大文字と小文字を区別する完全一致。
+    ///
+    /// `storage` はアクセスが無ければ `Read`、あればそのアクセスを持つ。
+    /// `storage` のほかの綴りにアクセスがあるとき、表に無い綴りのときは `None`。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::wgsl::{AccessMode, AddressSpace};
+    ///
+    /// assert_eq!(
+    ///     AddressSpace::from_name("storage", None),
+    ///     Some(AddressSpace::Storage(AccessMode::Read))
+    /// );
+    /// assert_eq!(AddressSpace::from_name("uniform", Some(AccessMode::Read)), None);
+    /// ```
+    pub fn from_name(name: &str, access: Option<AccessMode>) -> Option<Self> {
+        if name == "storage" {
+            return Some(Self::Storage(access.unwrap_or(AccessMode::Read)));
+        }
+        if access.is_some() {
+            return None;
+        }
+        Some(match name {
+            "function" => Self::Function,
+            "private" => Self::Private,
+            "workgroup" => Self::Workgroup,
+            "uniform" => Self::Uniform,
+            "immediate" => Self::Immediate,
+            "task_payload" => Self::TaskPayload,
+            "ray_payload" => Self::RayPayload,
+            "incoming_ray_payload" => Self::IncomingRayPayload,
+            _ => return None,
+        })
+    }
 }
 
 /// `enable` の名前の数。添字がビットの位置で、並びは `extensions` の表と同じ。
@@ -346,6 +380,41 @@ mod tests {
         }
         for mode in [AccessMode::Read, AccessMode::Write, AccessMode::ReadWrite] {
             assert_eq!(AddressSpace::Storage(mode).name(), "storage");
+        }
+    }
+
+    // TASK-1625
+    #[test]
+    fn address_space_from_name_round_trips() {
+        let plain = [
+            AddressSpace::Function,
+            AddressSpace::Private,
+            AddressSpace::Workgroup,
+            AddressSpace::Uniform,
+            AddressSpace::Immediate,
+            AddressSpace::TaskPayload,
+            AddressSpace::RayPayload,
+            AddressSpace::IncomingRayPayload,
+        ];
+        for space in plain {
+            assert_eq!(AddressSpace::from_name(space.name(), None), Some(space));
+            assert_eq!(
+                AddressSpace::from_name(space.name(), Some(AccessMode::Read)),
+                None
+            );
+        }
+        assert_eq!(
+            AddressSpace::from_name("storage", None),
+            Some(AddressSpace::Storage(AccessMode::Read))
+        );
+        for mode in [AccessMode::Read, AccessMode::Write, AccessMode::ReadWrite] {
+            assert_eq!(
+                AddressSpace::from_name("storage", Some(mode)),
+                Some(AddressSpace::Storage(mode))
+            );
+        }
+        for name in ["", "Storage", "Uniform", "handle", "storage "] {
+            assert_eq!(AddressSpace::from_name(name, None), None, "{name:?}");
         }
     }
 
