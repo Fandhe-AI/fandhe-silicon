@@ -106,7 +106,7 @@ TASK-1408 の 2/6〜5/6 の squash が足したものを、base `7222b91533a0b31
 
 ### 型・関数・定数・試験の名前の件数
 
-公開の項目は `git grep -nE '^ *pub (const )?(fn|struct|enum|const) <名前>\b' <base> -- crates/core/src/adapter.rs` で引いた（`パス:行`）。`new` は 2 つの型に 1 つずつあり、2 行出る。試験の関数は `git grep -cwE 'fn <名前>' <base> -- <ファイル>` の件数を `件数 名前` で並べた。補助の関数は載せていない。
+公開の項目は `git grep -nE '^ *pub (const )?(fn|struct|enum|const) <名前>\b' <base> -- crates/core/src/adapter.rs` で引いた（`パス:行`）。`new` は 2 つの型に 1 つずつあり、2 行出る。試験の関数は `git grep -cwE 'fn <名前>' <base> -- <ファイル>` の件数を引き、各 1 件だったものは「（各 1）:」に続けて名前を中黒区切りで並べた。補助の関数は載せていない。
 
 ```text
 crates/core/src/adapter.rs:14 PowerPreference
