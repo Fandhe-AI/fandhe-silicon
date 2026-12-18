@@ -63,3 +63,20 @@ cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_
 ```
 
 lib の試験 9 本（整数の行の幅・誤りの順・`coincident`・NaN の参照の payload と符号の無視・`zero_sign_free` の有無による ±0 の比べ方・`Keep` の無い行が `None`・`NanPropagation::Other` と省略・FMA の `neither` と FMA でない行の `None`・集計の絞り込みと `flush`・`neither` の数え方）と doctest 4 本。
+
+## 外からの試験（parity_numeric_inputs）
+
+`crates/core/tests/parity_numeric_inputs.rs`（`required-features = ["test-support"]`）。公開のパスだけを使い、期待はリテラルか試験の中の独立した計算で書く。feature なしではこのファイルは流れない。
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs
+```
+
+6 本（`6 passed`）。
+
+- `boundary_values_are_fixed`: f16・f32・f64 の境界の 15 値がリテラルの並びと一致し、f16 は `S_VALUES` と同じ並び。
+- `boundary_rows_cover_all_tuples`: 型ごとの `Boundary` の行が 15 値の全組を重複なく覆い、合計 7,890 行。lo > hi の `Clamp` を独立に数えて `clamp_bounds_inverted()` と一致し、その行の `keep()`・`flush()` は `None`。
+- `flush_reference_zeroes_subnormals`: 非正規化数の入力で `keep()` と `flush()` が分かれる行の値と、`flush()` の出力が非正規化数でないこと。
+- `output_subnormal_rows_have_normal_inputs`: `OutputSubnormal` の入力が 0 でない正規化数、`keep()` が 0 でない非正規化数。(演算, 型) ごとの行数と群の合計 896。
+- `fma_rounding_rows_differ`: `FmaRounding` の各型 64 行で `keep()` と `double_rounded()` が異なり、`keep()` が試験の中の正確な 1 回丸めと一致（照合できた行は型ごとに 64）。
+- `conversion_rows_follow_rounding`: `Conversion` の f16・snorm・unorm への変換の丸め・飽和・NaN の値。
