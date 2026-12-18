@@ -10,6 +10,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`（`crates/upper/src/device.rs`） |
 | doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本 |
+| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs` |
 
 ## 投入ごとの完了状態と完了通知
 
@@ -27,4 +28,5 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-upper --doc`
+- `cargo test -p fandhe-silicon-upper --test upper_work_done_poll`
 - `make upper-source-check`
