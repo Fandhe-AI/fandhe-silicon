@@ -82,3 +82,37 @@ pub fn validate_texture_to_texture_copy(src: TextureCopySpec<&TextureDescriptor<
 ```bash
 cargo test -p fandhe-silicon-core --test texture_block_copy_size
 ```
+
+## コピーの検査の試験（5/6）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 試験 | `crates/core/tests/texture_copy_check.rs` |
+| feature | 条件なし |
+
+### 確かめること
+
+- 基準の通る組から入力を 1 つだけ外すと、段ごとに `InvalidArgument` になる。バッファからの向きとテクスチャ間の向きの両方を照らす。
+- 全部の条件を満たす組は通る。
+- `whole`・`new` が作る aspect は、ハンドルの指定でも記述子の指定でも `All`。
+- 検査を通った形式と aspect の組では、`block_copy_size` が `Some` を返す。
+- 同じ入力で 2 回呼ぶと、結果が等しい。あふれる入力も panic せず拒む。
+- offset は 4 とブロックのバイト数の両方の倍数に限る。この段で検査の関数をこの形に直した。
+
+### 試験の関数
+
+| 関数 | 照らすこと |
+| ---- | ---------- |
+| `buffer_to_texture_*` | バッファからの向きの各段（用途・範囲・多平面・面・形式・サンプル数・ブロック・配置・offset・行ピッチ・バッファの範囲・あふれ） |
+| `texture_to_texture_*` | テクスチャ間の向きの通る組と、各段の拒否 |
+| `whole_and_new_use_aspect_all` | 組み立ての口の aspect が `All` であること |
+| `accepted_pairs_have_a_block_copy_size` | 通った組がブロックのバイト数を持つこと |
+| `same_input_gives_same_result` | 同じ入力で同じ結果になること |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --test texture_copy_check
+```
