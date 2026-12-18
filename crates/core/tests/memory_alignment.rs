@@ -73,6 +73,20 @@ fn map_alignment_rejects_length_not_multiple_of_four() {
 
 // MEM-114
 #[test]
+fn map_alignment_near_u64_max_does_not_overflow() {
+    assert_eq!(validate_map_alignment(u64::MAX - 7, 4), Ok(()));
+    assert_eq!(validate_map_alignment(0, u64::MAX - 3), Ok(()));
+}
+
+// MEM-114
+#[test]
+fn map_alignment_rejects_u64_max() {
+    assert!(is_invalid(&validate_map_alignment(u64::MAX, 4)));
+    assert!(is_invalid(&validate_map_alignment(8, u64::MAX)));
+}
+
+// MEM-114
+#[test]
 fn map_alignment_accepts_zero_length() {
     assert_eq!(validate_map_alignment(8, 0), Ok(()));
     assert_eq!(validate_map_alignment(0, 0), Ok(()));
