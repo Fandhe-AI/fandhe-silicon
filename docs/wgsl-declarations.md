@@ -50,3 +50,23 @@ private spec 側の記録に従う（ポインタのみ）。
 
 所在の試験は `host_layout.rs` の `tests` と `HostLayout` の doctest。
 数値型・ベクトル・行列の表、配列・構造体の大きさ、uniform の規則、属性、実行時の長さ、溢れの境、空間、深い入れ子を、リテラルの期待で確かめる。
+
+## 組み込み値と補間
+
+所在は `crates/core/src/wgsl/stage_io.rs`。公開のパスは `fandhe_silicon_core::wgsl`（feature `wgsl`）。
+
+| 名前 | 入力 | 返し |
+| ---- | ---- | ---- |
+| `check_builtin_value` | `BuiltinValueUse`（名前・入口点の段 1 つ・向き・型。大きさと task からの受け渡しは任意）・`EnabledExtensions`・`Capabilities` | `Result<(), ContractError>` |
+| `check_interpolation` | `InterpolationUse`（段・向き・型。補間とサンプリングは任意）・`EnabledExtensions`・`Capabilities` | `Result<(), ContractError>` |
+| `Interpolation::from_name`・`InterpolationSampling::from_name` | WGSL の綴り | `Option<Self>`（大文字と小文字を区別する完全一致） |
+
+- `check_builtin_value` の照らす順は、表に無い名前、段の数（1 つだけ。`stage`）、`enable` の宣言、ステージ（`stage`）、向き（`direction`）、型（`type`）、ワークグループの大きさ（`workgroup size`）・task からの受け渡し（`task payload`）、能力。語は値の名前
+- `vertices`・`primitives` は型を見ない。大きさや受け渡しの有無が渡されないときは、それを要る値を拒む
+- `check_interpolation` の照らす順は、段の数、`per_vertex` の宣言・ステージ・向き・型、他の補間の型、補間の組（`interpolation`）、能力。語は `flat, sample` の形。補間が無ければ `interpolate`
+- 整数の成分は、頂点の出力・mesh の頂点とプリミティブの出力・fragment の入力で `flat` を要る
+- 拒否は `ContractError::ArtifactRejected`（`kind` は `"wgsl"`）。文言の句は `language item not recognized: `・`language rule not satisfied: `・`language item not supported by device: `
+- 能力は、宣言・規則を全部通った後にだけ鍵ごとに順に問い合わせる。`requires` の宣言は見ない
+- どの関数も状態・ファイル・背後実装に触れず、panic しない。`unsafe`・依存・I/O は無い
+
+所在の試験は `stage_io.rs` の `tests`。値の数と名前の重複、綴りの往復、段の数・名前・向き・大きさ・`per_vertex`・整数の `flat` の拒否と、能力より前の拒否で問合せが 0 回であることを確かめる。

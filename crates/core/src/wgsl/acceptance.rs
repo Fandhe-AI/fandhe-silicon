@@ -244,6 +244,14 @@ pub(super) enum Rule {
     Type,
     /// メモリレイアウト。
     Layout,
+    /// 入出力の向き。
+    Direction,
+    /// ワークグループの大きさ。
+    WorkgroupSize,
+    /// task からの受け渡し。
+    TaskPayload,
+    /// 補間の組。
+    Interpolation,
 }
 
 impl Rule {
@@ -258,6 +266,10 @@ impl Rule {
             Self::MatrixShape => "matrix shape",
             Self::Type => "type",
             Self::Layout => "layout",
+            Self::Direction => "direction",
+            Self::WorkgroupSize => "workgroup size",
+            Self::TaskPayload => "task payload",
+            Self::Interpolation => "interpolation",
         }
     }
 }
