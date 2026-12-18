@@ -163,3 +163,35 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 | 一覧の中の位置 | `XLIMIT_SUB_TEXEL_PRECISION_BITS` の次 |
 | `XLIMIT_VALUE_KEYS` の長さ | 48 |
 | 固定する試験 | `xlimit_value_keys_match_literals` |
+
+## 値の問合せの操作と包む型（10/13）
+
+`Capabilities` に操作 `query_value` を 1 つ足した。既定の実装を持つ口で、既存の口は変えていない。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 操作の名前 | `query_value` |
+| 引数の型 | `ValueKey` |
+| 戻りの型 | `LimitValueQuery` |
+| 既定の実装が返す値 | `UNLISTED_LIMIT_VALUE_QUERY`（`query_ex` からは作らない） |
+
+包む型 4 つの `query_value` の返しは次のとおり。
+
+| 包む型 | 返し |
+| ------ | ---- |
+| 範囲つきの device の包み | 内側の `query_value(key)` |
+| `StrictFeatureGate` | 内側の `query_value(key)`。旗なしで包んだとき内側の値をそのまま返し、内側へ 1 回届く |
+| `FaultInjecting` | 次の表 |
+| 試験用の呼び出しの記録の包み（`CallProbe`） | 内側の `query_value(key)` |
+
+`FaultInjecting` は、台本の機能 ID と値の鍵が同じ綴りのときに台本を当てる。上から照らす。
+
+| 台本 | 返す値 | 内側を呼ぶか |
+| ---- | ------ | ------------ |
+| `CapabilityQueryFails` | `LimitValueQuery::capture_failed()` | 呼ばない |
+| 同じ綴りの `CapabilityInsufficient` | `LimitValueQuery::unsupported(UnsupportedReason::NotSupported, None)` | 呼ばない |
+| 同じ綴りの `CapabilityOverride`（段階が `Unsupported` で理由あり） | 上書きの理由と根拠の非対応の組 | 呼ばない |
+| 同じ綴りの `CapabilityOverride`（上の行以外） | `LimitValueQuery::capture_failed()` | 呼ばない |
+| 上のどれでもない台本・綴りの違う鍵 | 内側の `query_value(key)` | 1 回 |
+
+固定する試験は、`strict_gate` と `fault::decorator` の module の試験、`scoped_device_forward`、`CallProbe` の `the_probe_forwards_every_method_of_the_traits`。

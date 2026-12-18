@@ -16,8 +16,10 @@ use crate::feature_key::{
     FEATURE_TIMESTAMP_QUERY,
 };
 use crate::instance_flags::InstanceFlags;
+use crate::limit_value::LimitValueQuery;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
+use crate::value_key::ValueKey;
 
 /// 旗を立てても答えを変えない機能 ID の 18 件。`FEATURE_QUERY_KEYS` の並びの順。
 ///
@@ -240,6 +242,10 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
         }
     }
 
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.inner.query_value(key)
+    }
+
     fn query_sync_combination(
         &self,
         combination: crate::compute_extension::SyncCombination,
@@ -255,6 +261,7 @@ mod tests {
     use crate::capability_entries::{CapabilityElement, CapabilityEntry, NumericType};
     use crate::compute_extension::{MemoryOrder, MemoryScope, SyncCombination, SyncOperation};
     use crate::feature_key::{FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SURFACE};
+    use crate::limit_value::LimitValue;
     use crate::texture_format_features::TextureFormatFeature;
 
     static LIMITS: LimitsTable = LimitsTable {
@@ -459,5 +466,35 @@ mod tests {
         assert_eq!(strict.query_entries(allowed), counting_row());
         assert_eq!(strict.query_entries(FeatureId("cap:x")), counting_row());
         assert_eq!(strict.inner().0.get(), 2);
+    }
+
+    /// `query_value` の呼ばれた回数を数え、値を持つ組を返す内側。
+    struct ValueCounting(std::cell::Cell<u32>);
+
+    fn value_row() -> LimitValueQuery {
+        LimitValueQuery::with_value(CapabilityLevel::S2, None, LimitValue::Integer(7)).unwrap()
+    }
+
+    impl Capabilities for ValueCounting {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+            self.0.set(self.0.get() + 1);
+            value_row()
+        }
+    }
+
+    #[test]
+    fn query_value_is_forwarded_to_inner() {
+        let strict = StrictFeatureGate::new(
+            ValueCounting(std::cell::Cell::new(0)),
+            InstanceFlags::empty(),
+        );
+        assert_eq!(strict.query_value(ValueKey("k")), value_row());
+        assert_eq!(strict.inner().0.get(), 1);
     }
 }

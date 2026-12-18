@@ -14,9 +14,11 @@ use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
 use crate::error::UnsupportedReason;
 use crate::feature_key::FEATURE_QUERY_KEYS;
 use crate::limit_key::LIMIT_QUERY_KEYS;
+use crate::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::{TextureFormatFeatures, format_key};
 use crate::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+use crate::value_key::ValueKey;
 
 /// WebGPU の device を取り出す口に当たる行の鍵（DEV-35。ポインタ）。
 ///
@@ -316,6 +318,37 @@ pub trait Capabilities {
             Ok(v) => v,
             Err(_) => CapabilityEntries::capture_failed(),
         }
+    }
+
+    /// 値の鍵の値を、段階・理由・根拠と値の組で返す。
+    /// 既定の実装は `UNLISTED_LIMIT_VALUE_QUERY` を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::limit_value::{UNLISTED_LIMIT_VALUE_QUERY, XLIMIT_SIMD_WIDTH};
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// struct Dev;
+    /// impl Capabilities for Dev {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::Unsupported
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Dev.query_value(XLIMIT_SIMD_WIDTH), UNLISTED_LIMIT_VALUE_QUERY);
+    /// ```
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        let _ = key;
+        UNLISTED_LIMIT_VALUE_QUERY
     }
 }
 

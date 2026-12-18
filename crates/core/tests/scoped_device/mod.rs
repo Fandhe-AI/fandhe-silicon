@@ -36,6 +36,7 @@ use fandhe_silicon_core::interop::{
     ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
     ImportedImageHandle,
 };
+use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -52,6 +53,7 @@ use fandhe_silicon_core::texture::{
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
+use fandhe_silicon_core::value_key::ValueKey;
 
 pub const LIMITS: LimitsTable = LimitsTable {
     max_buffer_bytes: 1 << 20,
@@ -195,6 +197,11 @@ impl Capabilities for Counted {
     ) -> fandhe_silicon_core::capability_entries::CapabilityEntries {
         self.op("query_entries");
         fandhe_silicon_core::capability_entries::CapabilityEntries::capture_failed()
+    }
+
+    fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+        self.op("query_value");
+        UNLISTED_LIMIT_VALUE_QUERY
     }
 }
 
@@ -1841,6 +1848,9 @@ fn base_others() -> Vec<Other> {
         }),
         ("query_entries", |d| {
             let _ = d.query_entries(FeatureId("k"));
+        }),
+        ("query_value", |d| {
+            let _ = d.query_value(ValueKey("k"));
         }),
     ]
 }
