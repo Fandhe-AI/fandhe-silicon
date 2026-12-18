@@ -22,6 +22,17 @@ pub enum PoolStrategy {
     LongLived,
 }
 
+impl PoolStrategy {
+    /// この方針の解放を遅延解放の件数に数えるか。`LongLived` だけ数えない。
+    #[must_use]
+    pub const fn counts_toward_pending_release(self) -> bool {
+        match self {
+            Self::Linear | Self::Stack | Self::Ring => true,
+            Self::LongLived => false,
+        }
+    }
+}
+
 static NEXT_TABLE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 区画の範囲の表。
@@ -171,6 +182,31 @@ impl PoolRangeTable {
         })
     }
 
+    /// 数える方針での解放待ちの範囲の数。`LongLived` は常に 0。
+    ///
+    /// ゼロ化中と、`finish_zeroing` を終えた範囲は数えない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{PoolRangeTable, PoolStrategy};
+    ///
+    /// for (strategy, expected) in [(PoolStrategy::LongLived, 0), (PoolStrategy::Linear, 1)] {
+    ///     let mut table = PoolRangeTable::new(64, strategy)?;
+    ///     assert_eq!(table.counted_pending_releases(), 0);
+    ///     let range = table.allocate(32, 1)?;
+    ///     let _released = table.release(range).map_err(|(e, _)| e)?;
+    ///     assert_eq!(table.counted_pending_releases(), expected);
+    /// }
+    /// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+    /// ```
+    #[must_use]
+    pub fn counted_pending_releases(&self) -> u64 {
+        if self.strategy.counts_toward_pending_release() {
+            self.set.released_count()
+        } else {
+            0
+        }
+    }
+
     /// 生きている範囲を解放待ちにする。
     ///
     /// # Errors
@@ -249,6 +285,18 @@ mod tests {
         PoolStrategy::Ring,
         PoolStrategy::LongLived,
     ];
+
+    #[test]
+    fn only_long_lived_is_not_counted() {
+        for (strategy, expected) in [
+            (PoolStrategy::Linear, true),
+            (PoolStrategy::Stack, true),
+            (PoolStrategy::Ring, true),
+            (PoolStrategy::LongLived, false),
+        ] {
+            assert_eq!(strategy.counts_toward_pending_release(), expected);
+        }
+    }
 
     #[test]
     fn three_allocations_do_not_overlap() {
