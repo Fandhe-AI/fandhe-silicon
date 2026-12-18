@@ -6,6 +6,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
+use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -13,6 +14,7 @@ use fandhe_silicon_core::limit_value::{
     LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY, XLIMIT_VALUE_KEYS,
 };
 use fandhe_silicon_core::strict_gate::StrictFeatureGate;
+use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::value_key::{LIMIT_VALUE_KEYS, ValueKey};
 
 /// 試験用の上限の表。値に意味は無い。
@@ -261,4 +263,152 @@ fn fault_injecting_query_value_follows_script() {
         assert_eq!(dev.query_value(target), inner_value, "{script:?}");
         assert_eq!(dev.inner().calls(), 1, "{script:?}");
     }
+}
+
+/// `LIMIT_VALUE_KEYS` のうち、`query_value(k).query()` と同じ綴りの `query_ex` が食い違う鍵を返す。
+fn disagreements<D: Capabilities + ?Sized>(dev: &D) -> Vec<ValueKey> {
+    LIMIT_VALUE_KEYS
+        .iter()
+        .copied()
+        .filter(|k| dev.query_value(*k).query() != dev.query_ex(FeatureId(k.0)))
+        .collect()
+}
+
+/// 段階・理由・根拠の組が異なる 9 つの行。
+fn rows() -> [LimitValueQuery; 9] {
+    let [s1, s2, s3, s6] = forms();
+    [
+        s1,
+        s2,
+        s3,
+        s6,
+        LimitValueQuery::with_value(
+            CapabilityLevel::S4,
+            Some(CapabilityEvidence::ProbeCompile),
+            LimitValue::Integer(7),
+        )
+        .unwrap(),
+        LimitValueQuery::with_value(
+            CapabilityLevel::S5,
+            Some(CapabilityEvidence::ImplementationLedger),
+            LimitValue::Integer(9),
+        )
+        .unwrap(),
+        LimitValueQuery::unsupported(UnsupportedReason::NoApi, None),
+        LimitValueQuery::unsupported(UnsupportedReason::NotSupported, None),
+        LimitValueQuery::capture_failed(),
+    ]
+}
+
+/// 鍵の位置で行を割り当て、能力の問合せと値の問合せの両方を 1 つの表から答える型。
+struct Table;
+
+impl Table {
+    fn row(spelling: &str) -> LimitValueQuery {
+        LIMIT_VALUE_KEYS
+            .iter()
+            .position(|k| k.0 == spelling)
+            .map_or(UNLISTED_LIMIT_VALUE_QUERY, |i| rows()[i % 9])
+    }
+}
+
+impl Capabilities for Table {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.query_ex(feature).level
+    }
+    fn limits(&self) -> &LimitsTable {
+        &LIMITS
+    }
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        Self::row(feature.0).query()
+    }
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        Self::row(key.0)
+    }
+}
+
+#[test]
+fn limit_rows_agree_on_a_table_device() {
+    assert_eq!(disagreements(&Table), Vec::<ValueKey>::new());
+    let dynamic: &dyn Capabilities = &Table;
+    assert_eq!(disagreements(dynamic), Vec::<ValueKey>::new());
+    let used: Vec<CapabilityQuery> = LIMIT_VALUE_KEYS
+        .iter()
+        .map(|k| Table.query_value(*k).query())
+        .collect();
+    for row in rows() {
+        assert!(used.contains(&row.query()), "{row:?}");
+    }
+}
+
+#[test]
+fn limit_rows_agree_on_the_stub_device() {
+    for backend in [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Dx12Compute,
+    ] {
+        for profile in [Profile::CpuOnly, Profile::ComputeOnly, Profile::Graphics] {
+            let dev = StubDevice::new(DeviceRequest {
+                backend,
+                profile,
+                ownership: DeviceOwnership::Shared,
+            });
+            assert_eq!(
+                disagreements(&dev),
+                Vec::<ValueKey>::new(),
+                "{backend:?} {profile:?}"
+            );
+            for key in LIMIT_VALUE_KEYS {
+                assert_eq!(
+                    dev.query_value(*key),
+                    UNLISTED_LIMIT_VALUE_QUERY,
+                    "{backend:?} {profile:?} {key:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn limit_rows_agree_through_wrappers() {
+    for flags in [
+        InstanceFlags::empty(),
+        InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+    ] {
+        let gate = StrictFeatureGate::new(Table, flags);
+        assert_eq!(disagreements(&gate), Vec::<ValueKey>::new(), "{flags:?}");
+    }
+
+    let feature = FeatureId(LIMIT_VALUE_KEYS[0].0);
+    let override_query = LimitValueQuery::unsupported(
+        UnsupportedReason::NoApi,
+        Some(CapabilityEvidence::RuntimeApi),
+    )
+    .query();
+    let scripts = [
+        FaultScript::PassThrough,
+        FaultScript::CapabilityQueryFails,
+        FaultScript::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+        },
+        FaultScript::CapabilityOverride {
+            feature,
+            query: override_query,
+        },
+    ];
+    for script in scripts {
+        let dev = FaultInjecting::new(Table, script.clone());
+        assert_eq!(disagreements(&dev), Vec::<ValueKey>::new(), "{script:?}");
+    }
+}
+
+#[test]
+fn a_disagreeing_device_is_detected() {
+    let dev = Plain;
+    let found = disagreements(&dev);
+    assert_eq!(found.len(), 57);
+    assert_eq!(found, LIMIT_VALUE_KEYS.to_vec());
 }
