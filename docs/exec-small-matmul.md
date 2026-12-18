@@ -121,7 +121,7 @@ cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --tes
 
 ### 型・値・関数・試験の所在
 
-`git grep -nE '^ *pub (fn|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。
+型・関数は `git grep -nE '^ *pub (fn|struct|enum) <名前>\b' <コミット> -- <ファイル>`、列挙値は `git grep -nE '^ *<値の名前>\b' <コミット> -- <ファイル>`（`OpId::` などの接頭辞を除いた名前）を名前ごとに引いた。
 
 | 種別 | ファイル | 名前 | 件数 |
 | ---- | -------- | ---- | ---- |
@@ -133,12 +133,12 @@ cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --tes
 
 | ファイル | 引いた試験 | 件数 |
 | -------- | ---------- | ---- |
-| `crates/exec/src/entry.rs` | 上の表の 4 本と `query_route_small_matmul_` で始まる 5 本 | 各 1 |
+| `crates/exec/src/entry.rs` | `invalid_dims_and_host_lengths_are_rejected_before_query`・`no_route_is_unavailable_with_one_query_and_c_untouched`・`selected_route_is_unsupported_and_c_untouched`・`query_route_rejects_small_matmul_without_query` の 4 本と `query_route_small_matmul_` で始まる 5 本 | 各 1 |
 | `crates/exec/src/length.rs` | `matmul_checks_reject_each_case`・`matmul_limit_applies_to_each_column`・`matmul_exact_limit_returns_element_counts`・`check_lengths_rejects_matmul_ops` | 各 1 |
 | `crates/exec/src/select.rs` | `matmul_never_selects_native` | 1 |
-| `crates/exec/tests/small_matmul_lengths.rs` | 名前は上の表 | 6 |
-| `crates/exec/tests/small_matmul_routes.rs` | 名前は上の表 | 7 |
-| `crates/exec/tests/small_matmul_device.rs` | 名前は上の表 | 2 |
+| `crates/exec/tests/small_matmul_lengths.rs` | `zero_dimension_is_rejected`・`element_count_overflow_is_rejected`・`byte_length_overflow_is_rejected`・`over_max_buffer_bytes_is_rejected`・`exact_limit_reaches_the_capability_query`・`host_length_mismatch_is_rejected` | 6 |
+| `crates/exec/tests/small_matmul_routes.rs` | `capability_key_is_the_only_input`・`no_opt_in_reports_unavailable`・`usable_level_never_selects_native`・`route_without_compute_is_an_error`・`query_matches_entry_report`・`query_rejects_the_same_shapes`・`query_route_rejects_matmul_ops` | 7 |
+| `crates/exec/tests/small_matmul_device.rs` | `device_form_rejects_shapes_without_touching_buffers`・`device_form_reports_route_without_touching_buffers` | 2 |
 
 ### 試験の件数
 
