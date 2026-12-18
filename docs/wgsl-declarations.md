@@ -29,3 +29,24 @@ private spec 側の記録に従う（ポインタのみ）。
 
 所在は `crates/core/src/wgsl/type_rules.rs` と `acceptance.rs` の `tests`、`check_scalar_type` の doctest。
 形式の綴りの写し、テクスチャ型の名前と能力、宣言・空間・ステージの拒否、書き込みの機能、storage texture の照らす順を、リテラルの期待で確かめる。
+
+## メモリレイアウト
+
+所在は `crates/core/src/wgsl/host_layout.rs`。公開のパスは `fandhe_silicon_core::wgsl`（feature `wgsl`）。
+
+| 名前 | 入力 | 返し |
+| ---- | ---- | ---- |
+| `HostLayout::scalar`・`vector`・`matrix`・`array`・`structure` | 数値型・成分数・個数・`StructMember` の列 | `Result<HostLayout, ContractError>` |
+| `HostLayout::align`・`size` | なし | 整列と大きさ（実行時の長さは `None`） |
+| `StructMember::new`・`with_size`・`with_align` | 型の値と `@size`・`@align` | `StructMember` |
+| `check_host_layout` | 組み立てた値・アドレス空間 | `Result<(), ContractError>` |
+
+- 型の木は作らず、値を下から順に組み立てる。再帰の関数は無い。`atomic<T>` は `T` の値を使う
+- 組み立ての中の照らす順は、型（`type`）、レイアウト（`layout`）。`check_host_layout` の照らす順は、空間、アクセス、レイアウト
+- 拒否は `ContractError::ArtifactRejected`（`kind` は `"wgsl"`）。文言の句は `language rule not satisfied: `。語は種類の名前（`scalar`・`vector`・`matrix`・`array`・`struct`）で、利用者の名前は載せない。空間の拒否の語は空間の綴り
+- 位置の前置きは付かない。能力は問い合わせない
+- uniform の規則に外れる値は組み立てを通り、`check_host_layout` で返す
+- 計算は全部 `checked_*`。溢れるか、大きさ・offset が `i32::MAX` を超えたら `layout` で拒む。どの関数も panic しない。`unsafe`・依存・I/O は無い
+
+所在の試験は `host_layout.rs` の `tests` と `HostLayout` の doctest。
+数値型・ベクトル・行列の表、配列・構造体の大きさ、uniform の規則、属性、実行時の長さ、溢れの境、空間、深い入れ子を、リテラルの期待で確かめる。

@@ -9,6 +9,7 @@
 //! [`WgslScalar`]・[`AccessMode`]・[`AddressSpace`] は受理表の共有の型、[`EnabledExtensions`] は `enable` の名前の集合を持つ。
 //! [`check_builtin_function`] は組み込み関数の名前と使われ方の組を受理表に照らす入口。
 //! [`check_scalar_type`] などは宣言の型・アドレス空間・テクスチャ型を受理表に照らす入口。
+//! [`HostLayout`] は整列と大きさの組み立て、[`check_host_layout`] はその値をアドレス空間に照らす入口。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -17,6 +18,7 @@ mod builtin_function;
 mod entry;
 pub mod error;
 mod extensions;
+mod host_layout;
 pub mod lexer;
 pub mod parser;
 pub mod span;
@@ -32,6 +34,7 @@ pub use extensions::{
     BindingArrayElement, BindingArrayVariable, REQUIRES_NAMES, binding_array_variables,
     check_language_extensions, enable_features,
 };
+pub use host_layout::{HostLayout, StructMember, check_host_layout};
 pub use type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
     check_texture_type, storage_texel_format,
