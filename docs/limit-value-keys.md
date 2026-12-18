@@ -29,6 +29,27 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 - `#[non_exhaustive]` なので、外の crate の `match` にはワイルドカードの腕が要る
 - 派生は `Debug`・`Clone`・`Copy`・`PartialEq` まで（`Float` を持つので `Eq` は無い）
 
+## 段階と値の組の型（4/8）
+
+`LimitValueQuery` は段階・非対応の理由・根拠・値の組で、欄は非公開。派生は `Debug`・`Clone`・`Copy`・`PartialEq` まで。
+
+| 口 | 戻り | できる組 |
+| -- | ---- | -------- |
+| `with_value(level, evidence, value)` | `Result<Self, ContractError>` | 値を持つ組（理由は `None`） |
+| `unsupported(reason, evidence)` | `Self` | 段階 `Unsupported`・理由あり・値なし |
+| `capture_failed()` | `Self` | 段階 `S0`・ほかの 3 つは `None` |
+
+`with_value` は次の順で最初に外れた 1 件を `InvalidArgument` で返す。
+
+1. 段階が `S0`・`Unsupported`
+2. 段階が `S3`〜`S6` で根拠が無い
+3. 値が有限でない `Float`
+
+根拠なしの `S1`・`S2`、`Integer(0)`・`Integer(u64::MAX)`、幅と高さが 0 の `Extent`、負の `Float` は通る。
+
+読み出しは `level`・`unsupported_reason`・`evidence`・`value` の 4 つと、3 つの部分を `CapabilityQuery` で返す `query`。
+`UNLISTED_LIMIT_VALUE_QUERY` の `query()` は `UNLISTED_FEATURE_QUERY` と等しい。
+
 ## 確かめ方
 
 ```text
