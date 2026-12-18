@@ -75,3 +75,16 @@ cargo test -p fandhe-silicon-core --features test-support --test capability_exte
 ```text
 cargo test -p fandhe-silicon-core --test capability_entries_rules
 ```
+
+## 表を返す問合せの公開テスト
+
+- ファイル: `crates/core/tests/capability_query_entries.rs`（feature `test-support` と `fault-injection` が要る）
+- `query_entries` を上書きしない device（段階を回した表と 12 組の試験用 device）は、全鍵で鍵の単位が `query_ex` の値と等しく、要素が空の表を返す
+- 上書きした実装は、`&dyn Capabilities` 越しでも鍵の単位・要素の中身と順がそのまま返る
+- `StrictFeatureGate` は、絞られる鍵で旗があるとき内側を呼ばずに `Unsupported`・要素なしの表を返し、旗が無いときと表の鍵 14 個では内側の値が返る
+- `FaultInjecting` は、取得の失敗で `S0`、対象の鍵への差し替えと能力不足でそれぞれの `query_ex` の値の鍵の単位と空の要素を、内側を呼ばずに返す。対象でない鍵は内側の値が返る。規則に外れる差し替えの値は、`S0` で要素なしの表になる
+- 要素の値は鍵の単位の値に引かれず、入れていない要素は `UNLISTED_FEATURE_QUERY` が返る。包む型越しでも同じ
+
+```text
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test capability_query_entries
+```
