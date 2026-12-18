@@ -15,7 +15,7 @@ pub(crate) enum ReturnOrder {
     FirstFit,
 }
 
-/// 範囲の状態。`Retired` はゼロ化を終え、戻し方の順がそろうのを待つ印。
+/// 範囲の状態。`Retired` は戻す操作を終え、戻し方の順がそろうのを待つ印。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryState {
     Live,
@@ -39,11 +39,13 @@ impl Entry {
 }
 
 /// 範囲の並び。Linear・Stack・Ring は取った順、FirstFit は位置の昇順に持つ。
+/// `upper` は上端から積んだ範囲を取った順に持つ（位置は降順）。
 #[derive(Debug)]
 pub(crate) struct RangeSet {
     capacity: u64,
     order: ReturnOrder,
     entries: Vec<Entry>,
+    upper: Vec<Entry>,
     next_id: u64,
 }
 
@@ -56,12 +58,33 @@ fn foreign() -> ContractError {
     ContractError::InvalidArgument("range belongs to another table".to_string())
 }
 
+/// 大きさと整列の引数を照らす。
+fn check_request(size: u64, alignment: u64) -> Result<(), ContractError> {
+    if size == 0 {
+        return Err(ContractError::InvalidArgument(
+            "allocation size must not be zero".to_string(),
+        ));
+    }
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return Err(ContractError::InvalidArgument(format!(
+            "alignment must be a nonzero power of two: {alignment:?}"
+        )));
+    }
+    if size.checked_add(alignment - 1).is_none() {
+        return Err(ContractError::InvalidArgument(format!(
+            "allocation range overflows: size {size:?}, alignment {alignment:?}"
+        )));
+    }
+    Ok(())
+}
+
 impl RangeSet {
     pub(crate) fn new(capacity: u64, order: ReturnOrder) -> Self {
         Self {
             capacity,
             order,
             entries: Vec::new(),
+            upper: Vec::new(),
             next_id: 1,
         }
     }
@@ -72,21 +95,7 @@ impl RangeSet {
         size: u64,
         alignment: u64,
     ) -> Result<(u64, u64), ContractError> {
-        if size == 0 {
-            return Err(ContractError::InvalidArgument(
-                "allocation size must not be zero".to_string(),
-            ));
-        }
-        if alignment == 0 || !alignment.is_power_of_two() {
-            return Err(ContractError::InvalidArgument(format!(
-                "alignment must be a nonzero power of two: {alignment:?}"
-            )));
-        }
-        if size.checked_add(alignment - 1).is_none() {
-            return Err(ContractError::InvalidArgument(format!(
-                "allocation range overflows: size {size:?}, alignment {alignment:?}"
-            )));
-        }
+        check_request(size, alignment)?;
         let (index, offset) =
             self.find_place(size, alignment)
                 .ok_or(ContractError::AllocationFailed {
@@ -152,6 +161,90 @@ impl RangeSet {
         if let Some(entry) = self.entries.get_mut(position) {
             entry.state = EntryState::Retired;
         }
+        self.settle();
+        Ok(())
+    }
+
+    /// 上端から範囲を 1 つ取る（`Stack` の並びだけ）。誤りのときは並びを変えない。
+    pub(crate) fn allocate_upper(
+        &mut self,
+        size: u64,
+        alignment: u64,
+    ) -> Result<(u64, u64), ContractError> {
+        if self.order != ReturnOrder::Stack {
+            return Err(ContractError::InvalidArgument(
+                "upper end requires the linear strategy".to_string(),
+            ));
+        }
+        check_request(size, alignment)?;
+        let failed = ContractError::AllocationFailed {
+            requested_bytes: size,
+        };
+        let start = self
+            .upper_floor()
+            .checked_sub(size)
+            .map(|v| v & !(alignment - 1))
+            .ok_or_else(|| failed.clone())?;
+        let lower_top = match self.entries.last() {
+            None => 0,
+            Some(last) => last.end().ok_or_else(|| failed.clone())?,
+        };
+        if start < lower_top {
+            return Err(failed);
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.upper.push(Entry {
+            id,
+            offset: start,
+            size,
+            state: EntryState::Live,
+        });
+        Ok((id, start))
+    }
+
+    /// 生きている範囲を直接戻す。`FirstFit` は直ちに空きにし、それ以外は印を付けて順を待つ。
+    pub(crate) fn free(&mut self, id: u64) -> Result<(), ContractError> {
+        if let Some(position) = self
+            .entries
+            .iter()
+            .position(|e| e.id == id && e.state == EntryState::Live)
+        {
+            if self.order == ReturnOrder::FirstFit {
+                self.entries.remove(position);
+                return Ok(());
+            }
+            if let Some(entry) = self.entries.get_mut(position) {
+                entry.state = EntryState::Retired;
+            }
+            self.settle();
+            return Ok(());
+        }
+        if let Some(entry) = self
+            .upper
+            .iter_mut()
+            .find(|e| e.id == id && e.state == EntryState::Live)
+        {
+            entry.state = EntryState::Retired;
+            while self
+                .upper
+                .last()
+                .is_some_and(|e| e.state == EntryState::Retired)
+            {
+                self.upper.pop();
+            }
+            return Ok(());
+        }
+        Err(foreign())
+    }
+
+    /// 上端の積みの底。上端が空なら容量。
+    fn upper_floor(&self) -> u64 {
+        self.upper.last().map_or(self.capacity, |e| e.offset)
+    }
+
+    /// `Retired` の範囲のうち、戻し方の順がそろった分を並びから外す。
+    fn settle(&mut self) {
         match self.order {
             ReturnOrder::Linear => {
                 if self.entries.iter().all(|e| e.state == EntryState::Retired) {
@@ -177,7 +270,6 @@ impl RangeSet {
             }
             ReturnOrder::FirstFit => {}
         }
-        Ok(())
     }
 
     /// 置く位置と、並びへ挿す添字を返す。
@@ -190,7 +282,7 @@ impl RangeSet {
                     None => 0,
                     Some(last) => align_up(last.end()?, alignment)?,
                 };
-                fits(start, self.capacity).then_some((len, start))
+                fits(start, self.upper_floor()).then_some((len, start))
             }
             ReturnOrder::Ring => {
                 let (Some(oldest), Some(latest)) = (self.entries.first(), self.entries.last())
