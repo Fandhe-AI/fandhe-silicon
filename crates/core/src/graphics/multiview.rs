@@ -265,7 +265,28 @@ pub fn check_view_mask_match(
 
 #[cfg(test)]
 mod tests {
-    use super::ViewMask;
+    use super::{
+        ViewMask, check_view_mask, check_view_mask_limit, check_view_mask_match,
+        view_mask_requirements,
+    };
+    use crate::capability::{CapabilityLevel, FeatureId};
+    use crate::error::ContractError;
+    use crate::feature_key::{FEATURE_MULTIVIEW, FEATURE_SELECTIVE_MULTIVIEW};
+
+    fn invalid_message(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    fn per_feature_level(f: FeatureId) -> CapabilityLevel {
+        if f == FEATURE_MULTIVIEW {
+            CapabilityLevel::S1
+        } else {
+            CapabilityLevel::S2
+        }
+    }
 
     #[test]
     fn view_count_32_is_all_bits() {
@@ -294,5 +315,73 @@ mod tests {
         assert_eq!(ViewMask::from_bits(1).highest_view(), Some(0));
         assert_eq!(ViewMask::from_bits(0x8000_0000).highest_view(), Some(31));
         assert_eq!(ViewMask::from_bits(u32::MAX).highest_view(), Some(31));
+    }
+
+    #[test]
+    fn check_view_mask_rejects_only_zero() {
+        assert!(
+            invalid_message(check_view_mask(ViewMask::from_bits(0)))
+                .starts_with("view mask must not be zero")
+        );
+        for bits in [1, 0b10, 0x8000_0000, u32::MAX] {
+            assert!(check_view_mask(ViewMask::from_bits(bits)).is_ok());
+        }
+    }
+
+    #[test]
+    fn requirements_follow_fullness_and_required_level() {
+        let full = view_mask_requirements(ViewMask::from_bits(0b1), per_feature_level);
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].feature, FEATURE_MULTIVIEW);
+        assert_eq!(full[0].required, CapabilityLevel::S1);
+        for bits in [0b10, 0b101, 0x8000_0000] {
+            let r = view_mask_requirements(ViewMask::from_bits(bits), per_feature_level);
+            assert_eq!(r.len(), 2);
+            assert_eq!(r[0].feature, FEATURE_MULTIVIEW);
+            assert_eq!(r[0].required, CapabilityLevel::S1);
+            assert_eq!(r[1].feature, FEATURE_SELECTIVE_MULTIVIEW);
+            assert_eq!(r[1].required, CapabilityLevel::S2);
+        }
+        // 0 は全部でないので 2 件になる（誤りは照らさない）
+        assert_eq!(
+            view_mask_requirements(ViewMask::from_bits(0), per_feature_level).len(),
+            2
+        );
+        assert_eq!(
+            view_mask_requirements(ViewMask::from_bits(u32::MAX), per_feature_level).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn limit_check_boundaries() {
+        let zero = invalid_message(check_view_mask_limit(ViewMask::from_bits(0), 4));
+        assert!(zero.starts_with("view mask must not be zero"));
+        let none = invalid_message(check_view_mask_limit(ViewMask::from_bits(1), 0));
+        assert!(none.starts_with("view mask exceeds the max view count"));
+        let top = ViewMask::from_bits(0x8000_0000);
+        assert!(check_view_mask_limit(top, 32).is_ok());
+        assert!(check_view_mask_limit(top, u32::MAX).is_ok());
+        assert!(
+            invalid_message(check_view_mask_limit(top, 31))
+                .starts_with("view mask exceeds the max view count")
+        );
+        // 立つビットの数ではなく最上位の位置で比べる
+        assert!(check_view_mask_limit(ViewMask::from_bits(0b101), 3).is_ok());
+        assert!(check_view_mask_limit(ViewMask::from_bits(0b101), 2).is_err());
+    }
+
+    #[test]
+    fn match_check_cases() {
+        let a = Some(ViewMask::from_bits(0b11));
+        let b = Some(ViewMask::from_bits(0b101));
+        assert!(check_view_mask_match(None, None).is_ok());
+        assert!(check_view_mask_match(a, a).is_ok());
+        for (p, q) in [(a, None), (None, a), (a, b)] {
+            assert!(
+                invalid_message(check_view_mask_match(p, q))
+                    .starts_with("view mask of the pipeline does not match the render pass")
+            );
+        }
     }
 }
