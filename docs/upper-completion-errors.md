@@ -8,9 +8,9 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`（`crates/upper/src/device.rs`） |
-| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本 |
-| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下） |
+| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`・`UpperDevice::push_error_scope`・`UpperDevice::on_uncaptured_error`（`crates/upper/src/device.rs`） |
+| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本。`push_error_scope` の rustdoc に、通る例 1 本と範囲の値を別のスレッドへ移せないことを示す `compile_fail` 1 本。`on_uncaptured_error` の rustdoc に、wasm32 以外で `Send` でない閉包を拒む `compile_fail` 1 本 |
+| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下）・`crates/upper/tests/upper_error_scope.rs` |
 
 ## 投入ごとの完了状態と完了通知
 
