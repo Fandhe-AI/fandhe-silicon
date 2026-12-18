@@ -121,3 +121,20 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 - ビューと列と要素のどれも、中身を返す口（`Deref`・`Index`・`AsRef` など）を持たない。`view[0]`・`&view[..]`・`*view`・`view.as_ref()`・`&[u8]` への代入・列の要素の `*b` は、型の段階で落ちる `compile_fail` の doctest で確かめる。
 - `Debug` は長さ（列は残りの数）だけを出し、バイトの中身を出さない。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range`
+
+## 読み出し用のビューと貸し出しの戻し先（TASK-1797 の 4/8）
+
+置き場は `crates/core/src/memory/mapped_range.rs`。公開のパスは `fandhe_silicon_core::memory::…`で、feature は条件なし。すべて safe で、背後実装の呼び出しはしない。
+
+| 口 | 内容 |
+| -- | ---- |
+| `MappedRange` | バイト列を共有で借りる。`Deref<Target = [u8]>` だけで読む。`Debug` は長さだけ |
+| `MappedRange::__backend_new` / `__backend_new_lent` | 戻し先なし / ありで作る（隠しの口） |
+| `MappedRangeMut::__backend_new_lent` | 戻し先ありで作る。`__backend_new` は戻し先なしのまま |
+| `__BackendMapLender` | `release(loan)` を持つ隠しの trait。`Send + Sync` |
+
+- 両方のビューは、落とすと戻し先を外して `release` を渡した番号で 1 回だけ呼ぶ。戻し先なしのビューは何も呼ばない。
+- `MappedRangeMut::slice` の子は戻し先を持たず、落としても呼ばない。親を落としたときに 1 回呼ぶ。
+- `mem::forget` したビューは戻さない。
+- 借りた領域より長く生きられないことは、`compile_fail` の doctest で確かめる。
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range` と `cargo test -p fandhe-silicon-core --lib memory::mapped_range`
