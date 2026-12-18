@@ -1897,12 +1897,14 @@ impl Device for StubDevice {
     }
 
     fn poll_device(&self) -> CompletionStateEx {
-        // 投入はその場で終わるので、未完了の列は空。
+        // StubDevice の投入はその場で終わる（未完了の列を持たない）ので、空の列を渡して
+        // 常に Complete になる。未完了の列を持つ背後実装は、その列を fold_device_poll へ渡す。
         fold_device_poll(core::iter::empty())
     }
 
     #[cfg(feature = "native-blocking-wait")]
     fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        // 投入はその場で終わるので待つ対象は無く、常に Ok になる（poll_device と同じ不変条件）。
         let pending: [SubmitToken; 0] = [];
         wait_each(&pending, timeout, |token, remaining| {
             self.queue.wait_blocking(*token, remaining)
