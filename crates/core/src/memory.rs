@@ -25,7 +25,7 @@ pub use alignment::{
 };
 pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
-pub use mapped_range::MappedRangeMut;
+pub use mapped_range::{MappedByteMut, MappedRangeMut, MappedRangeMutIter};
 pub use ops::MemoryOps;
 pub use slice::BufferSlice;
 pub use usage_check::{UsageRole, validate_usage_for_role};

@@ -106,3 +106,18 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 
 - 検査は剰余だけで判定し、切り上げない。長さ 0 は通る。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc alignment`
+
+## 書き込み用のビューの書く口（TASK-1797 の 3/8）
+
+置き場は `crates/core/src/memory/mapped_range.rs`。公開のパスは `fandhe_silicon_core::memory::…`で、feature は条件なし。すべて safe で、背後実装の呼び出しはしない。
+
+| 口 | 内容 |
+| -- | ---- |
+| `MappedRangeMut::copy_from_slice(src)` | 長さがビューと異なれば `InvalidArgument`（何も書かない）。整列は求めない |
+| `MappedRangeMut::write_at(index, value)` | `index` が長さ以上なら `InvalidArgument`。添字の演算で panic しない |
+| `MappedRangeMut::iter_mut()` | `MappedRangeMutIter` を返す。`ExactSizeIterator` で残りの数が分かる |
+| `MappedByteMut::write(value)` | 1 バイトへ書く。これ以外の口は無い |
+
+- ビューと列と要素のどれも、中身を返す口（`Deref`・`Index`・`AsRef` など）を持たない。`view[0]`・`&view[..]`・`*view`・`view.as_ref()`・`&[u8]` への代入・列の要素の `*b` は、型の段階で落ちる `compile_fail` の doctest で確かめる。
+- `Debug` は長さ（列は残りの数）だけを出し、バイトの中身を出さない。
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range`
