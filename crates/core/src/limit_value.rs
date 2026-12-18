@@ -1,7 +1,7 @@
 //! 値を返す鍵と段階を返す鍵の定数と一覧（TASK-2543）。feature の条件なしで公開される。
 //!
 //! 値の鍵は `ValueKey`（`xlimit:` に続けて小文字の名前）、段階の鍵は `FeatureId`
-//! （`downlevel:`・`cap:` に続けて大文字の名前）。
+//! （`downlevel:`・`cap:` に続けて大文字の名前）。上限の値の型 `LimitValue` も持つ。
 
 use crate::capability::FeatureId;
 use crate::value_key::ValueKey;
@@ -260,6 +260,58 @@ pub const SHADER_MODEL_KEYS: &[FeatureId] = &[
 /// `cap:` で始まる段階の鍵の一覧（2 件）。鍵は互いに異なる。
 pub const LIMIT_CAPABILITY_KEYS: &[FeatureId] = &[HOST_TEXTURE_COPY, SHADER_INDEX_64BIT];
 
+/// 上限の値。外の crate からは、ワイルドカードの腕の無い `match` は書けない。
+///
+/// ```
+/// use fandhe_silicon_core::limit_value::LimitValue;
+/// let values = [
+///     LimitValue::Integer(7),
+///     LimitValue::Extent { width: 2, height: 3 },
+///     LimitValue::Float(0.5),
+///     LimitValue::Unlimited,
+/// ];
+/// let kinds: Vec<u8> = values
+///     .iter()
+///     .map(|v| match v {
+///         LimitValue::Integer(_) => 0,
+///         LimitValue::Extent { .. } => 1,
+///         LimitValue::Float(_) => 2,
+///         LimitValue::Unlimited => 3,
+///         _ => 255,
+///     })
+///     .collect();
+/// assert_eq!(kinds, [0, 1, 2, 3]);
+/// ```
+///
+/// ```compile_fail,E0004
+/// use fandhe_silicon_core::limit_value::LimitValue;
+/// fn f(v: LimitValue) -> u8 {
+///     match v {
+///         LimitValue::Integer(_) => 0,
+///         LimitValue::Extent { .. } => 1,
+///         LimitValue::Float(_) => 2,
+///         LimitValue::Unlimited => 3,
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum LimitValue {
+    /// 整数の値。
+    Integer(u64),
+    /// 幅と高さの組。
+    Extent {
+        /// 幅。
+        width: u32,
+        /// 高さ。
+        height: u32,
+    },
+    /// 浮動小数の値。
+    Float(f32),
+    /// 上限が無いことを表す。数の値を持たない。
+    Unlimited,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +391,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn limit_value_is_partial_eq_only() {
+        let a = LimitValue::Float(f32::NAN);
+        let b = a;
+        assert_ne!(a, b);
+        assert_ne!(LimitValue::Unlimited, LimitValue::Integer(0));
+        assert_ne!(LimitValue::Unlimited, LimitValue::Integer(u64::MAX));
     }
 }
