@@ -1,10 +1,11 @@
-//! 書き込み用のビューの型と、その長さ・空の判定・範囲の絞りの置き場。
+//! 書き込み用のビューの型と、その長さ・空の判定・範囲の絞り・書く口の置き場。
 //!
 //! `memory` から再公開される（TASK-312 のポインタ）。背後実装の API は呼ばない。
 //! 範囲の検査は `validate_buffer_range`（TASK-309）に委ねる。
 
 use core::fmt;
 use core::mem::MaybeUninit;
+use core::slice;
 
 use super::validate_buffer_range;
 use crate::error::ContractError;
@@ -104,6 +105,165 @@ impl<'a> MappedRangeMut<'a> {
                 "mapped range (offset {offset}, len {len}) does not fit in usize"
             ))),
         }
+    }
+
+    /// `src` をビュー全体へ先頭から書く。整列は求めない。
+    ///
+    /// ```
+    /// # use core::mem::MaybeUninit;
+    /// # use fandhe_silicon_core::error::ContractError;
+    /// # use fandhe_silicon_core::memory::MappedRangeMut;
+    /// # let mut bytes = [MaybeUninit::<u8>::uninit(); 8];
+    /// # let mut view = MappedRangeMut::__backend_new(&mut bytes);
+    /// assert!(view.copy_from_slice(&[1; 8]).is_ok());
+    /// assert!(matches!(view.copy_from_slice(&[1; 7]), Err(ContractError::InvalidArgument(_))));
+    /// assert!(view.write_at(7, 9).is_ok());
+    /// assert!(matches!(view.write_at(8, 9), Err(ContractError::InvalidArgument(_))));
+    /// assert!(view.slice(2, 4).unwrap().write_at(3, 5).is_ok());
+    /// let mut it = view.iter_mut();
+    /// assert_eq!(it.len(), 8);
+    /// it.next().unwrap().write(0);
+    /// assert_eq!(it.len(), 7);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `src` の長さがビューの長さと異なるとき `ContractError::InvalidArgument`。
+    /// このとき何も書かない。
+    pub fn copy_from_slice(&mut self, src: &[u8]) -> Result<(), ContractError> {
+        if src.len() != self.bytes.len() {
+            return Err(ContractError::InvalidArgument(format!(
+                "mapped range copy length mismatch: view len {}, source len {}",
+                self.bytes.len(),
+                src.len()
+            )));
+        }
+        for (dst, &b) in self.bytes.iter_mut().zip(src) {
+            dst.write(b);
+        }
+        Ok(())
+    }
+
+    /// 先頭から `index` 番目の 1 バイトへ `value` を書く。
+    ///
+    /// # Errors
+    ///
+    /// `index` がビューの長さ以上のとき `ContractError::InvalidArgument`。
+    pub fn write_at(&mut self, index: u64, value: u8) -> Result<(), ContractError> {
+        match usize::try_from(index)
+            .ok()
+            .and_then(|i| self.bytes.get_mut(i))
+        {
+            Some(slot) => {
+                slot.write(value);
+                Ok(())
+            }
+            None => Err(ContractError::InvalidArgument(format!(
+                "mapped range index {index} out of bounds for len {}",
+                self.len()
+            ))),
+        }
+    }
+
+    /// 1 バイトずつの書き口を先頭から順に返す列を作る。
+    ///
+    /// ビューの型にも列の要素にも、中身を返す口は無い。次の書き方はどれも型の段階で落ちる。
+    ///
+    /// ```compile_fail,E0608
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     let _ = view[0];
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0608
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     let _ = &view[..];
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0614
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     let _ = *view;
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     let _ = view.as_ref();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     let s: &[u8] = &view;
+    ///     let _ = s;
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0614
+    /// use fandhe_silicon_core::memory::MappedRangeMut;
+    /// fn f(mut view: MappedRangeMut<'_>) {
+    ///     for b in view.iter_mut() {
+    ///         let _ = *b;
+    ///     }
+    /// }
+    /// ```
+    pub fn iter_mut(&mut self) -> MappedRangeMutIter<'_> {
+        MappedRangeMutIter {
+            inner: self.bytes.iter_mut(),
+        }
+    }
+}
+
+/// [`MappedRangeMut::iter_mut`] が返す、1 バイトずつの書き口の列。
+///
+/// 要素は [`MappedByteMut`]。残りの数は [`ExactSizeIterator::len`] で分かる。
+pub struct MappedRangeMutIter<'a> {
+    inner: slice::IterMut<'a, MaybeUninit<u8>>,
+}
+
+impl<'a> Iterator for MappedRangeMutIter<'a> {
+    type Item = MappedByteMut<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|byte| MappedByteMut { byte })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl ExactSizeIterator for MappedRangeMutIter<'_> {}
+
+impl fmt::Debug for MappedRangeMutIter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappedRangeMutIter")
+            .field("remaining", &self.inner.len())
+            .finish()
+    }
+}
+
+/// ビューの 1 バイトへ書く口。書く以外の口を持たない。
+pub struct MappedByteMut<'a> {
+    byte: &'a mut MaybeUninit<u8>,
+}
+
+impl MappedByteMut<'_> {
+    /// このバイトへ `value` を書く。
+    pub fn write(self, value: u8) {
+        self.byte.write(value);
+    }
+}
+
+impl fmt::Debug for MappedByteMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappedByteMut").finish_non_exhaustive()
     }
 }
 
