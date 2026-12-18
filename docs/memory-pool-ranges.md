@@ -47,6 +47,24 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 
 確かめ方は次の節の `--lib memory::pool_range` に加え、`cargo test -p fandhe-silicon-core --doc counted_pending` を使う。
 
+## 仮想 allocator（4/8）
+
+`crates/core/src/memory/virtual_block.rs` にあり、公開の名前は `fandhe_silicon_core::memory::{VirtualBlock, VirtualStrategy, VirtualEnd, VirtualAllocation}`。device に依らない純粋な値で、内部に錠を持たず `&mut self` で操作する。
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `VirtualBlock::new` | 大きさ・方針 | 区画。大きさ 0 は `InvalidArgument` |
+| `VirtualBlock::allocate` | 大きさ・整列・端 | `VirtualAllocation`（`offset`・`size` を読める） |
+| `VirtualBlock::free` | `VirtualAllocation` | 成功か、誤りと渡した値の組 |
+
+- `General`: 下端だけ。位置の低い空きから合うものを取り、`free` は順に依らず直ちに空きへ戻し、隣の空きと一体になる。
+- `Linear`: 下端と上端から積み、2 つの積みは交わらない。`free` は各端で最後に取った範囲から戻り、途中の範囲は印だけで、順がそろったときに戻る。
+- `VirtualAllocation` は複製できない。
+
+誤りの文言の頭は表と同じで、これに加え `General` で `Upper` を渡すと `upper end requires the linear strategy`。誤りのとき区画は変わらず、`free` の誤りは渡した値を一緒に返す。
+
+この節の確かめは `cargo test -p fandhe-silicon-core --lib memory::virtual_block` と `cargo test -p fandhe-silicon-core --doc virtual_block`。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --lib memory::pool_range`
