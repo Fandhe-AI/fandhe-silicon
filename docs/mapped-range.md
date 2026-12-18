@@ -154,3 +154,17 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 
 - 拒否の文言の字句は固定せず、`==` と `matches!` だけで比べる。
 - 確かめ方: `cargo test -p fandhe-silicon-core --test memory_alignment`
+
+## 書き込み用のビューの書く口の試験（TASK-1797 の 6/8）
+
+置き場は `crates/core/tests/memory_mapped_range_write.rs`で、feature なしで流れる。
+
+| 確かめる中身 | 内容 |
+| ------------ | ---- |
+| 長さの違い | `copy_from_slice` は長さが違えば `InvalidArgument`。同じ長さは `Ok(())` |
+| 範囲の外の添字 | `write_at` は `len` 以上（`u64::MAX` を含む）で `InvalidArgument`。`slice` の子は子の長さで区切られる |
+| 列の長さと残りの数 | `iter_mut` の長さは `len` と等しく、1 つ書くたびに残りが 1 ずつ減って 0 になる |
+| `Debug` | ビュー・列・1 バイトの書き口の出力に、書いた値が出ない |
+
+- 拒否の文言の字句は固定せず、`==` と `matches!` だけで比べる。
+- 確かめ方: `cargo test -p fandhe-silicon-core --test memory_mapped_range_write`
