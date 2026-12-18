@@ -797,7 +797,7 @@ fn texture_sample(tex: Tex, args: &[Type]) -> Resolved {
                 scalar: WgslScalar::F32,
                 multisampled: false,
             },
-        ) => vec4(f32_w),
+        ) if tex == Tex::Sample || dim != TextureDim::D1 => vec4(f32_w),
         (
             Tex::Sample | Tex::Level,
             TextureClass::Depth {
@@ -822,7 +822,7 @@ fn texture_sample(tex: Tex, args: &[Type]) -> Resolved {
             TextureClass::Depth {
                 multisampled: false,
             },
-        ) if plain => vec4(f32_w),
+        ) if plain && (tex == Tex::GatherCompare || image_index == 0) => vec4(f32_w),
         (
             Tex::BaseClampToEdge,
             TextureClass::Sampled {
@@ -883,7 +883,7 @@ fn derivative(args: &[Type]) -> Resolved {
     let mut c = Cursor::new(args);
     let mut out = None;
     c.expect(|t| {
-        out = pick(t, &[WgslScalar::F32, WgslScalar::F16]);
+        out = pick(t, &[WgslScalar::F32]);
         out.clone()
     })?;
     c.finish(out)
@@ -901,13 +901,22 @@ fn uniform_load(args: &[Type]) -> Resolved {
         if space != AddressSpace::Workgroup {
             return None;
         }
-        out = Some(match store {
-            Type::Atomic(w) => scalar_ty(*w),
-            other => other.clone(),
-        });
+        if contains_atomic(store) {
+            return None;
+        }
+        out = Some(store.clone());
         Some(t.clone())
     })?;
     c.finish(out)
+}
+
+/// 型が atomic（配列の要素を含む）か。構造体の中身はここからは見えない。
+fn contains_atomic(ty: &Type) -> bool {
+    match ty {
+        Type::Atomic(_) => true,
+        Type::Array { element, .. } => contains_atomic(element),
+        _ => false,
+    }
 }
 
 fn array_length(args: &[Type]) -> Resolved {
@@ -977,9 +986,9 @@ fn subgroup_gather(args: &[Type], const_index: bool) -> Resolved {
         out.clone()
     })?;
     if const_index {
-        c.expect_const(index_ty)?;
+        c.expect_const(|t| conv(t, u32_ty()))?;
     } else {
-        c.expect(index_ty)?;
+        c.expect(|t| conv(t, u32_ty()))?;
     }
     c.finish(out)
 }
@@ -995,18 +1004,22 @@ fn coop_parts(ty: &Type) -> Option<(NamedType, WgslScalar)> {
 }
 
 /// 協調行列の入出力に使うポインタ。配列を指す workgroup か storage のもの。
-fn coop_pointer(arg: &Type, writable: bool) -> bool {
+fn coop_pointer(arg: &Type, writable: bool, element: WgslScalar) -> bool {
     let Some((space, store)) = pointer_parts(arg) else {
         return false;
     };
-    matches!(store, Type::Array { .. })
-        && matches!(space, AddressSpace::Workgroup | AddressSpace::Storage(_))
+    matches!(
+        store,
+        Type::Array { element: e, .. }
+            if **e == Type::Scalar(Scalar::Concrete(element))
+    ) && matches!(space, AddressSpace::Workgroup | AddressSpace::Storage(_))
         && (!writable || has_write(access_of(space)))
 }
 
 fn coop_load(matrix: &Type, args: &[Type]) -> Resolved {
     let mut c = Cursor::new(args);
-    c.keep(|t| coop_pointer(t, false))?;
+    let element = coop_parts(matrix).map(|(_, w)| w);
+    c.keep(|t| element.is_some_and(|w| coop_pointer(t, false, w)))?;
     c.optional(|t| conv(t, u32_ty()))?;
     c.finish(Some(matrix.clone()))
 }
@@ -1014,7 +1027,8 @@ fn coop_load(matrix: &Type, args: &[Type]) -> Resolved {
 fn coop_store(args: &[Type]) -> Resolved {
     let mut c = Cursor::new(args);
     c.keep(|t| coop_parts(t).is_some())?;
-    c.keep(|t| coop_pointer(t, true))?;
+    let element = args.first().and_then(coop_parts).map(|(_, w)| w);
+    c.keep(|t| element.is_some_and(|w| coop_pointer(t, true, w)))?;
     c.optional(|t| conv(t, u32_ty()))?;
     c.finish(None)
 }
@@ -1628,6 +1642,34 @@ mod tests {
             ],
             at(1),
         );
+        err(
+            "textureGather",
+            &[i.clone(), d2.clone(), samp.clone(), f2.clone()],
+            at(1),
+        );
+        for n in ["textureSampleBias", "textureSampleLevel"] {
+            err(
+                n,
+                &[
+                    sampled(D1, false, W::F32),
+                    samp.clone(),
+                    f.clone(),
+                    f.clone(),
+                ],
+                at(0),
+            );
+        }
+        err(
+            "textureSampleGrad",
+            &[
+                sampled(D1, false, W::F32),
+                samp.clone(),
+                f.clone(),
+                f.clone(),
+                f.clone(),
+            ],
+            at(0),
+        );
         ok(
             "textureGatherCompare",
             &[d2.clone(), cmp.clone(), f2.clone(), f.clone()],
@@ -1759,10 +1801,11 @@ mod tests {
         ] {
             ok(
                 n,
-                &[v(Three, W::F16)],
-                &[v(Three, W::F16)],
-                Some(v(Three, W::F16)),
+                &[v(Three, W::F32)],
+                &[v(Three, W::F32)],
+                Some(v(Three, W::F32)),
             );
+            err(n, &[v(Three, W::F16)], at(0));
             ok(n, &[Type::Scalar(AF)], &[s(W::F32)], Some(s(W::F32)));
             err(n, &[s(W::I32)], at(0));
         }
@@ -1791,11 +1834,17 @@ mod tests {
             &[ptr(wg, m.clone())],
             Some(m.clone()),
         );
-        ok(
+        err("workgroupUniformLoad", &[atomic_u32(wg)], at(0));
+        err(
             "workgroupUniformLoad",
-            &[atomic_u32(wg)],
-            &[atomic_u32(wg)],
-            Some(s(W::U32)),
+            &[ptr(
+                wg,
+                Type::Array {
+                    element: Box::new(Type::Atomic(W::U32)),
+                    count: ArrayCount::Fixed(4),
+                },
+            )],
+            at(0),
         );
         err(
             "workgroupUniformLoad",
@@ -1858,9 +1907,11 @@ mod tests {
         ok(
             "subgroupBroadcast",
             &[v(Two, W::F32), Type::Scalar(AI)],
-            &[v(Two, W::F32), s(W::I32)],
+            &[v(Two, W::F32), s(W::U32)],
             Some(v(Two, W::F32)),
         );
+        err("subgroupBroadcast", &[s(W::F32), s(W::I32)], at(1));
+        err("quadBroadcast", &[s(W::F32), s(W::I32)], at(1));
         let r = run("subgroupBroadcast", None, &[s(W::F32), s(W::U32)]).expect("ok");
         assert_eq!(r.const_arguments, vec![1]);
         err("subgroupBroadcast", &[s(W::F32), s(W::F32)], at(1));
@@ -1883,6 +1934,13 @@ mod tests {
                 Some(s(W::I32)),
             );
             err(n, &[s(W::I32), s(W::Bool)], at(1));
+            err(n, &[s(W::I32), s(W::I32)], at(1));
+            ok(
+                n,
+                &[s(W::I32), Type::Scalar(AI)],
+                &[s(W::I32), s(W::U32)],
+                Some(s(W::I32)),
+            );
             assert!(
                 run(n, None, &[s(W::I32), s(W::U32)]).is_ok_and(|r| r.const_arguments.is_empty())
             );
@@ -1950,6 +2008,18 @@ mod tests {
             ],
             at(1),
         );
+        let arr_u = ptr(
+            AddressSpace::Workgroup,
+            Type::Array {
+                element: Box::new(s(W::U32)),
+                count: ArrayCount::Fixed(64),
+            },
+        );
+        assert_eq!(
+            run("coopLoadT", Some(&m), std::slice::from_ref(&arr_u)),
+            Err(at(0))
+        );
+        err("coopStoreT", &[m.clone(), arr_u], at(1));
         ok(
             "coopMultiplyAdd",
             &[m.clone(), m.clone(), coop(W::F32)],
