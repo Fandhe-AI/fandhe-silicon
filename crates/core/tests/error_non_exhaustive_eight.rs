@@ -57,6 +57,7 @@ fn eight_types_accept_wildcard_match() {
             backend: BackendKind::Cuda,
             capacity: 4,
         },
+        ContractError::PropagatedFailure { op: "o" },
     ] {
         match v {
             ContractError::InvalidCombination(_)
@@ -73,7 +74,8 @@ fn eight_types_accept_wildcard_match() {
             | ContractError::DeviceIdentityMismatch { .. }
             | ContractError::UnsupportedExtensionDefault { .. }
             | ContractError::BackendFailure { .. }
-            | ContractError::CapacityExceeded { .. } => matched += 1,
+            | ContractError::CapacityExceeded { .. }
+            | ContractError::PropagatedFailure { .. } => matched += 1,
             _ => unreachable!("a value listed above fell into the wildcard"),
         }
     }
@@ -188,6 +190,6 @@ fn eight_types_accept_wildcard_match() {
         }
     }
 
-    // 15 + 4 + 5 + 2 + 3 + 2 + 8 + 6
-    assert_eq!(matched, 46);
+    // 16 + 4 + 5 + 2 + 4 + 2 + 8 + 6
+    assert_eq!(matched, 47);
 }

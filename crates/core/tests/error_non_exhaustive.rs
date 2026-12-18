@@ -35,6 +35,7 @@ fn contract_error_stays_non_exhaustive() {
             ContractError::UnsupportedExtensionDefault { .. } => "UnsupportedExtensionDefault",
             ContractError::BackendFailure { .. } => "BackendFailure",
             ContractError::CapacityExceeded { .. } => "CapacityExceeded",
+            ContractError::PropagatedFailure { .. } => "PropagatedFailure",
             _ => "other",
         }
     }
@@ -74,6 +75,7 @@ fn contract_error_stays_non_exhaustive() {
             backend: BackendKind::Cuda,
             capacity: 4,
         },
+        ContractError::PropagatedFailure { op: "o" },
     ];
     let labels: Vec<_> = values.iter().map(label).collect();
     assert_eq!(
@@ -94,6 +96,7 @@ fn contract_error_stays_non_exhaustive() {
             "UnsupportedExtensionDefault",
             "BackendFailure",
             "CapacityExceeded",
+            "PropagatedFailure",
         ]
     );
 }
