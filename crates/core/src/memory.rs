@@ -9,7 +9,9 @@
 //! バッファの部分範囲の型（`BufferSlice`）と、ハンドルから範囲を作る口、範囲・全体を
 //! `binding` の束縛の値へ写す口も置く（TASK-311 のポインタ）。
 //! 書き込み用のビューの型（`MappedRangeMut`）も置く（TASK-312 のポインタ）。
+//! コピーと対応付けの整列の値・対応付けの向きの型（`MapMode`）・整列の検査の純粋関数も置く（TASK-1797 のポインタ）。
 
+mod alignment;
 mod buffer;
 mod buffer_check;
 mod mapped_range;
@@ -18,6 +20,9 @@ mod slice;
 mod usage_check;
 mod usage_mapping;
 
+pub use alignment::{
+    COPY_BUFFER_ALIGNMENT, MAP_ALIGNMENT, MapMode, validate_copy_alignment, validate_map_alignment,
+};
 pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
 pub use mapped_range::MappedRangeMut;
