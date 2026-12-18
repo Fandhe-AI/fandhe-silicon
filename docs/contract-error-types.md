@@ -79,7 +79,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 現状の形（4/8）
 
-- 確かめの対象は `error.rs` の `#[non_exhaustive]` な 6 型（`ContractError` 15 値・`DeviceLostReason` 4 値・`CompletionStateEx` 5 値・`RetryPolicy` 2 値・`IdentityMismatchReason` 2 値・`UnsupportedReason` 3 値）。型の形は 2/8 のまま変えていない
+- 確かめの対象は `error.rs` の `#[non_exhaustive]` な 6 型（`ContractError` 16 値・`DeviceLostReason` 4 値・`CompletionStateEx` 5 値・`RetryPolicy` 2 値・`IdentityMismatchReason` 2 値・`UnsupportedReason` 3 値）。型の形は 2/8 のまま変えていない
 - 仕組み: 別の crate（統合テスト）で `#![deny(unreachable_patterns)]` のもと、全値を並べた後に `_` の腕を置く。属性が外れると `_` が到達不能になりコンパイルが落ちる
 - 対象外: `CompletionState`（3/8 の試験）、`capability.rs` の 3 型（TASK-136。ポインタ）
 - 対応するテスト: `crates/core/tests/error_non_exhaustive.rs`（型ごとに 1 本、計 6 本）
@@ -88,7 +88,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 現状の形（5/8）
 
-- 確かめの対象は `ContractError` のフィールドを持つ 13 値と、`DeviceLostReason` の文字列を持つ 2 値。型の形は 2/8 のまま変えていない
+- 確かめの対象は `ContractError` のフィールドを持つ 14 値と、`DeviceLostReason` の文字列を持つ 2 値。型の形は 2/8 のまま変えていない
 - 仕組み: 別の crate（統合テスト）で全フィールドを `..` なしで束縛して読み戻し、構築時の値と照合する。複数フィールドを持つ値は、1 フィールドだけ変えた値と等しくならないことも見る
 - 対象外: `{:?}` の書式と `ValidationFailed` の定義の確かめ（6/8）、`Display`/`Error` と wasm32（7/8）、`capability.rs` の 3 型（TASK-136。ポインタ）
 - 対応するテスト: `crates/core/tests/error_fields.rs`
@@ -97,7 +97,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 現状の形（6/8）
 
-- 確かめの対象は `ContractError` の 15 値の `{:?}` と、`ValidationFailed(String)` の定義。型の形は 2/8 のまま変えていない
+- 確かめの対象は `ContractError` の 16 値の `{:?}` と、`ValidationFailed(String)` の定義。型の形は 2/8 のまま変えていない
 - 仕組み: 別の crate（統合テスト）で、`{:?}` の出力に境界つきの値の名前の前置と `名前: 値の {:?}` の部分文字列があることを見る（派生の `Debug` の出力全体は照合しない）。`ValidationFailed` は `fn(String) -> ContractError` への強制と、同じ文字列のほかの値と等しくならないことで固定する
 - 対象外: `Display`/`Error` と wasm32（7/8）、`capability.rs` の 3 型（TASK-136。ポインタ）
 - 対応するテスト: `crates/core/tests/error_debug_format.rs`
