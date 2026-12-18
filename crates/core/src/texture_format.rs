@@ -8,6 +8,7 @@
 //! 面・深度ステンシル・平面・圧縮ブロック・sRGB の対・要る機能の ID を、形式の値だけから決める。
 
 use crate::capability::FeatureId;
+use crate::texture::TextureAspect;
 
 /// ASTC のブロックの大きさ。14 値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -900,6 +901,134 @@ impl TextureFormat {
                 channel: AstcChannel::Unorm | AstcChannel::UnormSrgb,
                 ..
             } => Some(FeatureId("feature:TEXTURE_COMPRESSION_ASTC")),
+        }
+    }
+
+    /// 選んだ面のブロック 1 つのバイト数を返す。
+    ///
+    /// 形式が持たない面と、値の無い組（`Depth24Plus` の全部、`Depth24PlusStencil8` の深度、
+    /// 深度とステンシルを併せ持つ形式の `All`、平面の形式の `All`・`Plane2`）は `None`。
+    /// 近い形式の値に倒さず、panic しない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::texture::TextureAspect;
+    /// use fandhe_silicon_core::texture_format::TextureFormat;
+    ///
+    /// assert_eq!(TextureFormat::Rgba8Unorm.block_copy_size(TextureAspect::All), Some(4));
+    /// assert_eq!(TextureFormat::Rgba8Unorm.block_copy_size(TextureAspect::DepthOnly), None);
+    /// assert_eq!(TextureFormat::Depth24Plus.block_copy_size(TextureAspect::All), None);
+    /// assert_eq!(TextureFormat::Depth32FloatStencil8.block_copy_size(TextureAspect::All), None);
+    /// assert_eq!(TextureFormat::Depth32FloatStencil8.block_copy_size(TextureAspect::DepthOnly), Some(4));
+    /// assert_eq!(TextureFormat::NV12.block_copy_size(TextureAspect::Plane1), Some(2));
+    /// assert_eq!(TextureFormat::NV12.block_copy_size(TextureAspect::Plane2), None);
+    /// ```
+    #[must_use]
+    pub fn block_copy_size(&self, aspect: TextureAspect) -> Option<u32> {
+        use TextureAspect as A;
+        use TextureFormat as F;
+        let all = match aspect {
+            A::All => true,
+            A::StencilOnly | A::DepthOnly | A::Plane0 | A::Plane1 | A::Plane2 => false,
+        };
+        match self {
+            F::R8Unorm | F::R8Snorm | F::R8Uint | F::R8Sint => all.then_some(1),
+            F::R16Uint
+            | F::R16Sint
+            | F::R16Unorm
+            | F::R16Snorm
+            | F::R16Float
+            | F::Rg8Unorm
+            | F::Rg8Snorm
+            | F::Rg8Uint
+            | F::Rg8Sint => all.then_some(2),
+            F::R32Uint
+            | F::R32Sint
+            | F::R32Float
+            | F::Rg16Uint
+            | F::Rg16Sint
+            | F::Rg16Unorm
+            | F::Rg16Snorm
+            | F::Rg16Float
+            | F::Rgba8Unorm
+            | F::Rgba8UnormSrgb
+            | F::Rgba8Snorm
+            | F::Rgba8Uint
+            | F::Rgba8Sint
+            | F::Bgra8Unorm
+            | F::Bgra8UnormSrgb
+            | F::Rgb9e5Ufloat
+            | F::Rgb10a2Uint
+            | F::Rgb10a2Unorm
+            | F::Rg11b10Ufloat => all.then_some(4),
+            F::R64Uint
+            | F::Rg32Uint
+            | F::Rg32Sint
+            | F::Rg32Float
+            | F::Rgba16Uint
+            | F::Rgba16Sint
+            | F::Rgba16Unorm
+            | F::Rgba16Snorm
+            | F::Rgba16Float => all.then_some(8),
+            F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => all.then_some(16),
+            F::Stencil8 => match aspect {
+                A::All | A::StencilOnly => Some(1),
+                A::DepthOnly | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::Depth16Unorm => match aspect {
+                A::All | A::DepthOnly => Some(2),
+                A::StencilOnly | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::Depth32Float => match aspect {
+                A::All | A::DepthOnly => Some(4),
+                A::StencilOnly | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::Depth24Plus => match aspect {
+                A::All | A::StencilOnly | A::DepthOnly | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::Depth24PlusStencil8 => match aspect {
+                A::StencilOnly => Some(1),
+                A::All | A::DepthOnly | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::Depth32FloatStencil8 => match aspect {
+                A::StencilOnly => Some(1),
+                A::DepthOnly => Some(4),
+                A::All | A::Plane0 | A::Plane1 | A::Plane2 => None,
+            },
+            F::NV12 => match aspect {
+                A::Plane0 => Some(1),
+                A::Plane1 => Some(2),
+                A::All | A::StencilOnly | A::DepthOnly | A::Plane2 => None,
+            },
+            F::P010 => match aspect {
+                A::Plane0 => Some(2),
+                A::Plane1 => Some(4),
+                A::All | A::StencilOnly | A::DepthOnly | A::Plane2 => None,
+            },
+            F::Bc1RgbaUnorm
+            | F::Bc1RgbaUnormSrgb
+            | F::Bc4RUnorm
+            | F::Bc4RSnorm
+            | F::Etc2Rgb8Unorm
+            | F::Etc2Rgb8UnormSrgb
+            | F::Etc2Rgb8A1Unorm
+            | F::Etc2Rgb8A1UnormSrgb
+            | F::EacR11Unorm
+            | F::EacR11Snorm => all.then_some(8),
+            F::Bc2RgbaUnorm
+            | F::Bc2RgbaUnormSrgb
+            | F::Bc3RgbaUnorm
+            | F::Bc3RgbaUnormSrgb
+            | F::Bc5RgUnorm
+            | F::Bc5RgSnorm
+            | F::Bc6hRgbUfloat
+            | F::Bc6hRgbFloat
+            | F::Bc7RgbaUnorm
+            | F::Bc7RgbaUnormSrgb
+            | F::Etc2Rgba8Unorm
+            | F::Etc2Rgba8UnormSrgb
+            | F::EacRg11Unorm
+            | F::EacRg11Snorm
+            | F::Astc { .. } => all.then_some(16),
         }
     }
 }
