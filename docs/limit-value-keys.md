@@ -16,7 +16,7 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 
 | 名前 | 型 | 長さ | 中身 |
 | ---- | -- | ---- | ---- |
-| `XLIMIT_VALUE_KEYS` | `&[ValueKey]` | 47 | `xlimit:` で始まる値の鍵 |
+| `XLIMIT_VALUE_KEYS` | `&[ValueKey]` | 48 | `xlimit:` で始まる値の鍵 |
 | `SHADER_MODEL_KEYS` | `&[FeatureId]` | 3 | `downlevel:` で始まる段階の鍵 |
 | `LIMIT_CAPABILITY_KEYS` | `&[FeatureId]` | 2 | `cap:` で始まる段階の鍵 |
 
@@ -56,7 +56,7 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `xlimit_value_keys_match_literals` | 長さ 47 で、リテラルの配列と順も含めて一致 |
+| `xlimit_value_keys_match_literals` | 長さ 48 で、リテラルの配列と順も含めて一致 |
 | `xlimit_value_keys_pass_the_key_list_check` | `FeatureId` に写した一覧が `check_key_list` を通り、全部の行の表が `check_table_keys` を通る |
 | `missing_or_extra_value_key_is_detected` | 鍵を抜く・一覧に無い行を足す・行を重ねる・一覧を重ねるで、それぞれ違反 1 件だけを返す |
 | `xlimit_value_keys_are_disjoint_from_limit_value_keys` | `LIMIT_VALUE_KEYS`（57 件）と重ならず、どれも `xlimit:` で始まる |
@@ -152,3 +152,14 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 ### CI の run
 
 7/8 の squash `ea4f5b1f` を祖先に持つ main の push の run `50275504939`（head `439b57a0`）は success。
+
+## 値の鍵の追加（9/13）
+
+`XLIMIT_VALUE_KEYS` に値の鍵を 1 つ足した。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 定数 | `XLIMIT_MAX_LAYOUT_DYNAMIC_BUFFERS_TOTAL`（鍵の字句は `xlimit:max_layout_dynamic_buffers_total`） |
+| 一覧の中の位置 | `XLIMIT_SUB_TEXEL_PRECISION_BITS` の次 |
+| `XLIMIT_VALUE_KEYS` の長さ | 48 |
+| 固定する試験 | `xlimit_value_keys_match_literals` |
