@@ -395,4 +395,118 @@ mod tests {
         );
         Ok(())
     }
+
+    fn f32_row(
+        pred: impl Fn(&NumericRow) -> bool,
+    ) -> Result<NumericRow, Box<dyn std::error::Error>> {
+        find_row(|r| r.input_type() == NumericType::F32 && pred(r))
+    }
+
+    #[test]
+    fn nan_reference_ignores_payload_and_sign() -> R {
+        let row = f32_row(|r| {
+            r.op() == NumericOp::Add && r.keep().is_some_and(|k| is_nan(NumericType::F32, k))
+        })?;
+        assert_eq!(classify_bits(&row, 0x7FC0_0000), Some(BitClass::Keep));
+        assert_eq!(classify_bits(&row, 0xFFA1_2345), Some(BitClass::Keep));
+        assert_eq!(classify_bits(&row, 0x3F80_0000), Some(BitClass::Neither));
+        Ok(())
+    }
+
+    #[test]
+    fn zero_sign_is_ignored_only_with_flag() -> R {
+        let free = f32_row(|r| {
+            r.keep_zero_sign_free() && r.keep().is_some_and(|k| is_zero(NumericType::F32, k))
+        })?;
+        let k = free.keep().ok_or("keep")?;
+        assert_eq!(classify_bits(&free, k ^ 0x8000_0000), Some(BitClass::Keep));
+        let strict = f32_row(|r| {
+            !r.keep_zero_sign_free() && r.keep().is_some_and(|k| is_zero(NumericType::F32, k))
+        })?;
+        let k = strict.keep().ok_or("keep")?;
+        assert_ne!(
+            classify_bits(&strict, k ^ 0x8000_0000),
+            Some(BitClass::Keep)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn row_without_keep_is_none() -> R {
+        let row = find_row(|r| r.keep().is_none())?;
+        assert_eq!(classify_bits(&row, 0), None);
+        Ok(())
+    }
+
+    #[test]
+    fn nan_propagation_other_and_none() -> R {
+        let row = f32_row(|r| r.op() == NumericOp::Min && r.has_nan_operand())?;
+        let operand_values: Vec<f32> = row
+            .args()
+            .iter()
+            .filter(|&&a| !is_nan(NumericType::F32, a))
+            .map(|&a| f32::from_bits(a as u32))
+            .collect();
+        let other = [1234.5f32, -777.25]
+            .into_iter()
+            .find(|v| !operand_values.contains(v))
+            .ok_or("no candidate")?;
+        assert_eq!(
+            classify_nan_propagation(&row, u64::from(other.to_bits())),
+            Some(NanPropagation::Other)
+        );
+        let add = f32_row(|r| r.op() == NumericOp::Add)?;
+        assert_eq!(classify_nan_propagation(&add, 0), None);
+        Ok(())
+    }
+
+    #[test]
+    fn fma_neither_and_non_fma_none() -> R {
+        let row = find_row(|r| r.group() == NumericGroup::FmaRounding)?;
+        let single = row.keep().ok_or("keep")?;
+        let double = row.double_rounded().ok_or("double")?;
+        let other = (0u64..)
+            .find(|v| *v != single && *v != double)
+            .ok_or("no candidate")?;
+        assert_eq!(
+            classify_fma_rounding(&row, other),
+            Some(FmaRoundingClass::Neither)
+        );
+        let add = f32_row(|r| r.op() == NumericOp::Add)?;
+        assert_eq!(classify_fma_rounding(&add, 0), None);
+        Ok(())
+    }
+
+    #[test]
+    fn tally_filters_and_counts_flush_neither() -> R {
+        let row = f32_row(|r| {
+            r.op() == NumericOp::Add
+                && r.keep().is_some()
+                && r.flush().is_some()
+                && r.keep() != r.flush()
+        })?;
+        let flush = row.flush().ok_or("flush")?;
+        let keep = row.keep().ok_or("keep")?;
+        let neither = (0u64..)
+            .find(|v| *v != keep && *v != flush)
+            .ok_or("no candidate")?;
+        let off_type = find_row(|r| r.input_type() != NumericType::F32 && r.keep().is_some())?;
+        let off_value = off_type.keep().ok_or("keep")?;
+        let t = tally_bits(
+            &[row, row, off_type],
+            &[flush, neither, off_value],
+            NumericOp::Add,
+            NumericType::F32,
+        )?;
+        assert_eq!(
+            t,
+            BitTally {
+                keep: 0,
+                flush: 1,
+                neither: 1,
+                coincident: 0
+            }
+        );
+        Ok(())
+    }
 }
