@@ -195,6 +195,11 @@ pub(crate) enum NamedType {
         /// 要素の型。抽象の浮動小数も取る（全引数が定数式のときの抽象版）。
         scalar: Scalar,
     },
+    /// `atomicCompareExchangeWeak` の結果の型（メンバー `old_value`・`exchanged`）。綴りからは作らない。
+    AtomicCompareExchangeResult {
+        /// atomic の要素の型。
+        scalar: WgslScalar,
+    },
     /// `frexp` の結果の型。組み込み関数の結果の型で、綴りからは作らない。
     FrexpResult {
         /// ベクトルの要素数。スカラーなら `None`。
