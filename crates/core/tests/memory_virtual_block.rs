@@ -118,6 +118,14 @@ fn general_rejects_the_upper_end() {
     assert_eq!(alloc(&mut b, 64, 1, VirtualEnd::Lower).offset(), 64);
 }
 
+/// 失敗の後も下端・指定の端のカーソルが動いていないことを確かめる。
+fn assert_state_kept(b: &mut VirtualBlock, end: VirtualEnd) {
+    if end == VirtualEnd::Upper {
+        assert_eq!(alloc(b, 64, 1, VirtualEnd::Upper).offset(), 192);
+    }
+    assert_eq!(alloc(b, 64, 1, VirtualEnd::Lower).offset(), 64);
+}
+
 // MEM-141
 #[test]
 fn virtual_errors_keep_the_state() {
@@ -142,14 +150,14 @@ fn virtual_errors_keep_the_state() {
                 assert_eq!(alloc(&mut b, 64, 1, VirtualEnd::Lower).offset(), 0);
                 let e = b.allocate(size, align, end).unwrap_err();
                 assert_invalid(&e, prefix);
-                assert_eq!(alloc(&mut b, 64, 1, VirtualEnd::Lower).offset(), 64);
+                assert_state_kept(&mut b, end);
             }
             for (size, align) in failing {
                 let mut b = block(256, strategy);
                 assert_eq!(alloc(&mut b, 64, 1, VirtualEnd::Lower).offset(), 0);
                 let e = b.allocate(size, align, end).unwrap_err();
                 assert_failed(&e, size);
-                assert_eq!(alloc(&mut b, 64, 1, VirtualEnd::Lower).offset(), 64);
+                assert_state_kept(&mut b, end);
             }
         }
         let e = VirtualBlock::new(0, strategy).unwrap_err();
