@@ -2,13 +2,23 @@
 
 use std::collections::HashSet;
 
-use fandhe_silicon_core::capability::FeatureId;
-use fandhe_silicon_core::capability_table::FeatureRow;
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability_extension_check::{
+    RowlessCapabilityKey, check_rowless_capability_keys,
+};
+use fandhe_silicon_core::capability_rule::CapabilityTable;
+use fandhe_silicon_core::capability_table::{FeatureRow, UNLISTED_FEATURE_QUERY};
 use fandhe_silicon_core::capability_table_check::{
     KeyTableViolation, check_key_list, check_table_keys,
 };
+use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::limit_key::LIMIT_MAX_BUFFER_SIZE;
-use fandhe_silicon_core::limit_value::XLIMIT_VALUE_KEYS;
+use fandhe_silicon_core::limit_value::{
+    LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
+};
+use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::value_key::LIMIT_VALUE_KEYS;
 
 const EXPECTED_XLIMIT: [&str; 47] = [
@@ -61,8 +71,54 @@ const EXPECTED_XLIMIT: [&str; 47] = [
     "xlimit:max_descriptor_heap_entries",
 ];
 
+const EXPECTED_SHADER_MODEL: [&str; 3] = [
+    "downlevel:SHADER_MODEL_SM2",
+    "downlevel:SHADER_MODEL_SM4",
+    "downlevel:SHADER_MODEL_SM5",
+];
+
+const EXPECTED_LIMIT_CAPABILITY: [&str; 2] = ["cap:HOST_TEXTURE_COPY", "cap:SHADER_INDEX_64BIT"];
+
+/// 行の無い値とは理由だけが違う値。
+const NO_API_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};
+
 fn feature_ids() -> Vec<FeatureId> {
     XLIMIT_VALUE_KEYS.iter().map(|k| FeatureId(k.0)).collect()
+}
+
+fn stage_keys() -> Vec<FeatureId> {
+    let mut keys = SHADER_MODEL_KEYS.to_vec();
+    keys.extend_from_slice(LIMIT_CAPABILITY_KEYS);
+    keys
+}
+
+fn rowless_table() -> CapabilityTable {
+    CapabilityTable::new().with_default(UNLISTED_FEATURE_QUERY)
+}
+
+fn backends() -> [BackendKind; 4] {
+    [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Dx12Compute,
+    ]
+}
+
+fn profiles() -> [Profile; 3] {
+    [Profile::CpuOnly, Profile::ComputeOnly, Profile::Graphics]
+}
+
+fn stub(backend: BackendKind, profile: Profile) -> StubDevice {
+    StubDevice::new(DeviceRequest {
+        backend,
+        profile,
+        ownership: DeviceOwnership::Shared,
+    })
 }
 
 fn unit_row(feature: FeatureId) -> FeatureRow<()> {
@@ -152,4 +208,83 @@ fn stage_storage_limit_names_have_no_value_key() {
     for name in names {
         assert!(XLIMIT_VALUE_KEYS.iter().all(|k| k.0 != name), "{name}");
     }
+}
+
+// COVL-261
+#[test]
+fn shader_model_and_capability_keys_match_literals() {
+    assert_eq!(SHADER_MODEL_KEYS.len(), 3);
+    assert_eq!(LIMIT_CAPABILITY_KEYS.len(), 2);
+    let sm: Vec<&str> = SHADER_MODEL_KEYS.iter().map(|k| k.0).collect();
+    assert_eq!(sm, EXPECTED_SHADER_MODEL.to_vec());
+    let cap: Vec<&str> = LIMIT_CAPABILITY_KEYS.iter().map(|k| k.0).collect();
+    assert_eq!(cap, EXPECTED_LIMIT_CAPABILITY.to_vec());
+}
+
+#[test]
+fn shader_model_keys_are_outside_the_downlevel_list() {
+    let downlevel: HashSet<&str> = DOWNLEVEL_QUERY_KEYS.iter().map(|k| k.0).collect();
+    for k in SHADER_MODEL_KEYS {
+        assert!(k.0.starts_with("downlevel:"), "{}", k.0);
+        assert!(!downlevel.contains(k.0), "{}", k.0);
+    }
+
+    let mut table = full_table(DOWNLEVEL_QUERY_KEYS);
+    assert_eq!(check_table_keys(&table, DOWNLEVEL_QUERY_KEYS), Ok(()));
+    table.extend(SHADER_MODEL_KEYS.iter().map(|k| unit_row(*k)));
+    let expected: Vec<KeyTableViolation> = SHADER_MODEL_KEYS
+        .iter()
+        .map(|k| KeyTableViolation::RowKeyNotInList { key: *k })
+        .collect();
+    assert_eq!(
+        check_table_keys(&table, DOWNLEVEL_QUERY_KEYS),
+        Err(expected)
+    );
+}
+
+// COVL-277
+#[test]
+fn rowless_stage_keys_are_unknown_not_no_api() {
+    let keys = stage_keys();
+    assert_eq!(keys.len(), 5);
+    for list in [&keys[..], SHADER_MODEL_KEYS, LIMIT_CAPABILITY_KEYS] {
+        assert_eq!(
+            check_rowless_capability_keys(&rowless_table(), list),
+            Ok(())
+        );
+    }
+    let mut count = 0;
+    for backend in backends() {
+        for profile in profiles() {
+            let d = stub(backend, profile);
+            assert_eq!(check_rowless_capability_keys(&d, &keys), Ok(()));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 12);
+}
+
+#[test]
+fn rowless_stage_check_reports_every_mismatch() {
+    let keys = stage_keys();
+
+    let all_no_api = CapabilityTable::new().with_default(NO_API_QUERY);
+    let err = check_rowless_capability_keys(&all_no_api, &keys).unwrap_err();
+    assert_eq!(err.len(), 5);
+    assert_eq!(err.iter().map(|r| r.key).collect::<Vec<_>>(), keys);
+    for r in &err {
+        assert_eq!(r.level, CapabilityLevel::Unsupported);
+        assert_eq!(r.query, NO_API_QUERY);
+    }
+
+    let one = LIMIT_CAPABILITY_KEYS[0];
+    let t = rowless_table().with(one, NO_API_QUERY);
+    assert_eq!(
+        check_rowless_capability_keys(&t, &keys),
+        Err(vec![RowlessCapabilityKey {
+            key: one,
+            level: CapabilityLevel::Unsupported,
+            query: NO_API_QUERY,
+        }])
+    );
 }
