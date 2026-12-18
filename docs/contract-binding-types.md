@@ -32,14 +32,14 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 束縛の種類 | `BindingType` の変種は `Buffer` だけ。読み書きの別は `BufferBindingType::Storage { read_only }` の中にある | `crates/core/tests/binding_types.rs` |
-| 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れず、ビットの値を読む口も無い | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
+| 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れない（`bits`・`empty` と照らしの関数は TASK-2000 の節） | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
 | 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new` / `buffer` を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
 | 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
 | 項目の写し | `BindGroup::__backend_new` は項目を複製して持ち、呼び手の配列を借用し続けない | `binding_types.rs` |
 | 検査 | `__backend_new` は番号の重なり・`immediate_size`・種類と資源の食い違いなどを検査せず、渡された値をそのまま写す。読み出しも渡された値を返すだけで失敗しない | `binding_types.rs`（渡した値が読めること・重なる番号や 4 の倍数でない `immediate_size` などもそのまま写すこと） |
-| 範囲の外 | 値を作る操作・作成時の検査・下位の API へ渡す口・`Result` を返す口・新しいエラーの値は無い | `crates/core/src/binding.rs` |
+| 範囲の外 | 値を作る操作・作成時の検査・下位の API へ渡す口は無い（`bits`・`empty` と可視性の照らしの関数、それが返す `Result` は TASK-2000 の節） | `crates/core/src/binding.rs` |
 | 外部依存 | 足していない（`Cargo.lock`・`deps-approved.toml` は変更なし）。`unsafe` は無い | `make deps-check` |
 
 ## 対応するテスト
@@ -61,6 +61,23 @@ cargo test -p fandhe-silicon-core --doc binding
 make verify && make check && make deny
 make public-api-check && make public-name-check && make public-api-webgpu-check && make wasm-verify
 ```
+
+## 可視性の値の口と照らしの関数（TASK-2000）
+
+置き場は `crates/core/src/binding/visibility_check.rs`（`ShaderStageSet` の 2 つの口は `binding.rs`）。公開のパスは `binding::`。
+
+| 名前 | 種類 | 内容 |
+| ---- | ---- | ---- |
+| `ShaderStageSet::empty` | 関数 | 空の集合（`NONE` と等しい） |
+| `ShaderStageSet::bits` | 関数 | ビットの値を返す |
+| `visibility_requirements` | 関数 | 可視性が要る機能の要求の列（mesh 系が先、ray tracing 系が後。段階は呼び手が渡す） |
+| `check_visibility_capability` | 関数 | 描画の口が無いと `COMPUTE` 以外を拒み、あれば要求を能力の問合せに当てる |
+| `StageBindings`・`StageUse` | 型 | 段と、その段が使う束縛（取り出した列か、取り出していないか） |
+| `validate_stage_visibility` | 関数 | 配置に対し、段ごとの使用の可視性を照らす |
+
+- 拒否の値は、描画の口が無いときが `Unsupported`、機能の不足が `CapabilityInsufficient`、段の照らしが `InvalidArgument`（文字列の頭は `C2:`）
+- 取り出していない段は、配置のすべての項目を使うものとして照らす。同じ番号の項目が複数あるときは、すべてが段を含むときだけ通る
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc binding` と `cargo test -p fandhe-silicon-core --lib visibility_check`
 
 ## 関連
 
