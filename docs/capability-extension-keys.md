@@ -104,7 +104,8 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 | 同上 | `new`（`MatrixOperation` と `CapabilityEntries`） | 2 |
 | `crates/core/src/capability.rs` | `query_entries` | 1 |
 | `crates/core/src/capability_extension_check.rs` | `check_rowless_capability_keys`・`RowlessCapabilityKey` | 各 1 |
-| 包む型の転送（`scoped_device.rs`・`dispatch_call_probe.rs`・`strict_gate.rs`・`fault/decorator.rs`） | `fn query_entries(` | 1・1・2・2 |
+| `crates/core/src/` の包む型の転送（`scoped_device.rs`・`strict_gate.rs`・`fault/decorator.rs`。試験用のモックは数えない） | `fn query_entries(` | 各 1 |
+| `crates/contract/src/dispatch_call_probe.rs` | `fn query_entries(` | 1 |
 
 試験は `#[test]` の数。
 
@@ -140,7 +141,7 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 
 ### `#[ignore]` の数
 
-行頭の `#[ignore` の属性は、`crates/core` で 2/8 の前（`3be9b499^`）と `ecd56938` のどちらも 2 件。新しい 3 つの試験ファイルの中は 0。
+行頭の `#[ignore` の属性は、`crates/core` で 2/8 の前（`3be9b499^`）と `ecd56938` のどちらも 1 件（`crates/core/tests/parity_gemm_inputs.rs`）。新しい 3 つの試験ファイルの中は 0。
 
 ### 依存と unsafe の差
 
