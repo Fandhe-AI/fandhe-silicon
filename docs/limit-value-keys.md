@@ -94,3 +94,61 @@ cargo test -p fandhe-silicon-core --doc limit_value
 cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys
 cargo test -p fandhe-silicon-core --test limit_value_query
 ```
+
+## 完了の条件の確かめ（8/8）
+
+基準は `bb14752d`（main）。`git grep` は `crates/core`（試験の名前は `limit_value.rs`・`limit_value_keys.rs`・`limit_value_query.rs` の 3 ファイル）で、宣言の行の件数を数えた。足した名前は各段の squash の差の `+` 行から取った。
+
+### 名前の所在
+
+| 段 | squash | 名前 | 宣言の件数 |
+| -- | ------ | ---- | ---------- |
+| 2/8 | `056dbe1e` | 定数 52（`xlimit:` の値の鍵 47・`downlevel:` の段階の鍵 3・`cap:` の段階の鍵 2。各 1 件） | 52 |
+| 2/8 | `056dbe1e` | `XLIMIT_VALUE_KEYS`・`SHADER_MODEL_KEYS`・`LIMIT_CAPABILITY_KEYS` | 各 1 |
+| 2/8 | `056dbe1e` | `key_lists_are_distinct_and_disjoint`・`key_names_follow_the_naming_rules` | 各 1 |
+| 3/8 | `7c8c730d` | `LimitValue`・`limit_value_is_partial_eq_only` | 各 1 |
+| 4/8 | `22fd163c` | `LimitValueQuery`・`UNLISTED_LIMIT_VALUE_QUERY` | 各 1 |
+| 4/8 | `22fd163c` | `with_value`・`unsupported`・`capture_failed`・`level`・`unsupported_reason`・`evidence`・`value`・`query` | 各 1 |
+| 4/8 | `22fd163c` | 試験 7 本（`capture_failed_is_s0_without_parts`・`unlisted_limit_value_query_matches_unlisted_feature_query`・`with_value_rejects_levels_that_cannot_carry_a_value`・`with_value_requires_evidence_from_s3_to_s6`・`with_value_accepts_s1_s2_without_evidence`・`with_value_rejects_non_finite_floats`・`with_value_reports_the_first_failed_check`） | 各 1 |
+| 5/8 | `2566dd43` | `xlimit_value_keys_match_literals`・`xlimit_value_keys_pass_the_key_list_check`・`missing_or_extra_value_key_is_detected`・`xlimit_value_keys_are_disjoint_from_limit_value_keys`・`stage_storage_limit_names_have_no_value_key` | 各 1 |
+| 6/8 | `7222b915` | `shader_model_and_capability_keys_match_literals`・`shader_model_keys_are_outside_the_downlevel_list`・`rowless_stage_keys_are_unknown_not_no_api`・`rowless_stage_check_reports_every_mismatch` | 各 1 |
+| 7/8 | `ea4f5b1f` | `with_value_level_and_evidence_rules`・`with_value_rejects_non_finite_float`・`with_value_keeps_every_form`・`unsupported_and_capture_failed_carry_no_value`・`query_matches_the_three_parts`・`first_violation_wins` | 各 1 |
+
+`limit_value.rs` の `#[test]` は 10 本、`limit_value_keys.rs` は 9 本、`limit_value_query.rs` は 6 本。
+
+### 一覧の長さ
+
+`XLIMIT_VALUE_KEYS` は 47、`SHADER_MODEL_KEYS` は 3、`LIMIT_CAPABILITY_KEYS` は 2。`xlimit_value_keys_match_literals` と `shader_model_and_capability_keys_match_literals` が通る。
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys` | 9 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --test limit_value_query` | 6 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --lib limit_value` | 13 passed・0 failed・0 ignored（名前に `limit_value` を含む別の module の試験を含む） |
+| `cargo test -p fandhe-silicon-core --doc limit_value` | 4 passed・0 failed・0 ignored |
+
+### 公開面の検査
+
+- `make public-api-check`: 成功（10 件の文書を検査し、外の crate の型の参照は 0）
+- `make public-api-webgpu-check`: 成功（2 件の文書を検査し、問題は 0）
+
+### `#[ignore]`・依存・unsafe の差
+
+3 つの試験の対象ファイルの行頭の `#[ignore` は基準で 0 件。各段の squash そのものの差で測った。
+
+| 段 | 行頭 `#[ignore` の増減 | `Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml` の差 | unsafe を含む差の行 |
+| -- | ---------------------- | ----------------------------------------------------------- | ------------------- |
+| 2/8 | 0 | なし | 0 |
+| 3/8 | 0 | なし | 0 |
+| 4/8 | 0 | なし | 0 |
+| 5/8 | 0 | なし | 0 |
+| 6/8 | 0 | なし | 0 |
+| 7/8 | 0 | なし | 0 |
+
+5/8 の `crates/core/Cargo.toml` の差は `[[test]]` 1 項目（`limit_value_keys`・`required-features = ["test-support"]`）で、`[dependencies]` に差は無い。
+
+### CI の run
+
+7/8 の squash `ea4f5b1f` を祖先に持つ main の push の run `50275504939`（head `439b57a0`）は success。
