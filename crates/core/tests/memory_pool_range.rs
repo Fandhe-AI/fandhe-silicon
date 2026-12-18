@@ -131,6 +131,7 @@ fn allocation_errors_keep_the_table() {
         (64, 0, "alignment must be a nonzero power of two"),
         (64, 3, "alignment must be a nonzero power of two"),
         (u64::MAX, 2, "allocation range overflows"),
+        // size 0 かつ alignment 0 でも、size の検査が alignment より先に拒否する
         (0, 0, "allocation size must not be zero"),
     ];
     let failed: [u64; 2] = [257, u64::MAX];
