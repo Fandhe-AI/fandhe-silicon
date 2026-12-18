@@ -42,11 +42,10 @@ cargo test -p fandhe-silicon-core --doc allocator_report
 - `MemoryBlockReport::new(size, used)`、読む口は `size`・`used`
 - `AllocatorReport::new(allocations, blocks)` はどんな並びも受け、照らさない。読む口は `allocations`・`blocks`・`allocated_bytes`・`used_bytes`。和は `u128` で取り、あふれない
 
-`check_allocator_report` は、次の順で最初に当たった不一致を `ContractError::InvalidArgument` で返す。文言の頭は doctest で確かめる。
+`check_allocator_report` は、次の順で最初に当たった不一致を `ContractError::InvalidArgument` で返す。各条件は全ブロック（全割り当て）を見終えてから次へ進む。割り当ての和とブロックの使用中の和の全体の一致は、ブロックごとの一致から従うので別には照らさない。文言の頭は doctest で確かめる。
 
 | 条件 | 文言の頭 |
 | ---- | -------- |
 | 割り当てが並びの外のブロックを指す | `allocation refers to a block outside the report` |
 | ブロックの使用中の大きさが、そのブロックを指す割り当ての和と違う | `block used size does not match its allocations` |
 | 使用中の大きさがブロックの大きさを超える | `block used size exceeds the block size` |
-| 割り当ての和とブロックの使用中の和が違う | `allocated bytes do not match the used bytes of the blocks` |

@@ -435,7 +435,8 @@ impl AllocatorReport {
 /// 報告の内側の食い違いを照らす。最初に見つけた 1 つを `InvalidArgument` で返す。
 ///
 /// 順は、割り当てが範囲の外のブロックを指す、ブロックごとの使用中の大きさと割り当ての和の不一致、
-/// 使用中の大きさがブロックの大きさを超える、全体の和の不一致。
+/// 使用中の大きさがブロックの大きさを超える。各条件はすべてのブロックを順に見てから次へ進む。
+/// 全体の和は、ブロックごとの和が合えば必ず合うので、別には照らさない。
 ///
 /// ```
 /// use fandhe_silicon_core::allocator_report::{
@@ -494,19 +495,14 @@ pub fn check_allocator_report(report: &AllocatorReport) -> Result<(), ContractEr
                 block.used
             )));
         }
+    }
+    for (index, block) in report.blocks.iter().enumerate() {
         if block.used > block.size {
             return Err(ContractError::InvalidArgument(format!(
                 "block used size exceeds the block size: block {index} used {} size {}",
                 block.used, block.size
             )));
         }
-    }
-    if report.allocated_bytes() != report.used_bytes() {
-        return Err(ContractError::InvalidArgument(format!(
-            "allocated bytes do not match the used bytes of the blocks: {} vs {}",
-            report.allocated_bytes(),
-            report.used_bytes()
-        )));
     }
     Ok(())
 }
