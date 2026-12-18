@@ -141,6 +141,18 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 3/4 の squash 自身の push の run（`50219125777`）の結論は cancelled。
 
+### 変換の表の試験（#22492）
+
+このブランチの作業木に対する `git grep` と `cargo test` の件数。`git grep -nE '^ *fn <名前>\b' -- crates/core/tests/binding_visibility.rs` の件数は次のとおり。
+
+| 試験 | 件数 |
+| ---- | ---- |
+| `conversion_table_columns_match_by_name` | 1 |
+| `conversion_table_changes_only_six_stages` | 1 |
+| `conversion_drops_values_with_unknown_bits` | 1 |
+
+`cargo test -p fandhe-silicon-core --test binding_visibility` は passed 15・failed 0・ignored 0。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
