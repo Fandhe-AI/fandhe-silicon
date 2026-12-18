@@ -605,6 +605,10 @@ name = "capability_query_entries"
 required-features = ["test-support", "fault-injection"]
 
 [[test]]
+name = "capability_query_value"
+required-features = ["test-support", "fault-injection"]
+
+[[test]]
 name = "wgsl_builtin_functions"
 required-features = ["wgsl", "test-support"]
 
