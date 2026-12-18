@@ -49,3 +49,19 @@ cargo test -p fandhe-silicon-core --doc allocator_report
 | 割り当てが並びの外のブロックを指す | `allocation refers to a block outside the report` |
 | ブロックの使用中の大きさが、そのブロックを指す割り当ての和と違う | `block used size does not match its allocations` |
 | 使用中の大きさがブロックの大きさを超える | `block used size exceeds the block size` |
+
+## 計数器の試験
+
+`crates/core/tests/allocator_counters.rs`（TASK-1455）。外の crate と同じ公開のパス `fandhe_silicon_core::allocator_report::{InternalCounters, ResourceKind}` だけを使い、feature なしで動く。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `every_short_event_sequence_matches_a_model` | 出来事 7 種の長さ 0〜6 の列の全部で、7 つの値が試験の中の `u128` の数え上げ（1 手ごとに止める）と等しい。遅延解放の件数は `None` のまま |
+| `totals_are_set_as_given` | 0・1・`u64::MAX` の全部の組を `set_core_totals`・`set_backend_totals`・`set_naming_failures` で置くと同じ値が読める。置いた層の外の値と遅延解放の件数は変わらない。`released > created` で `live` は 0 |
+| `counters_saturate_without_panic` | 累積が `u64::MAX` の手前から各口を 3 回ずつ呼ぶと `u64::MAX` で止まる。`held_bytes` の上下の端は `u64::MAX` と 0 で止まる |
+| `pending_release_is_absent_until_set` | `new()` では `None`。置いた値がそのまま読め、`None` で戻せる。ほかの値は変わらない |
+| `new_and_default_are_equal` | `new()` と `Default` が等しく、7 つの値が全部 0 |
+
+```text
+cargo test -p fandhe-silicon-core --test allocator_counters
+```
