@@ -61,7 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `check_interpolation` | `InterpolationUse`（段・向き・型。補間とサンプリングは任意）・`EnabledExtensions`・`Capabilities` | `Result<(), ContractError>` |
 | `Interpolation::from_name`・`InterpolationSampling::from_name` | WGSL の綴り | `Option<Self>`（大文字と小文字を区別する完全一致） |
 
-- `check_builtin_value` の照らす順は、段の数（1 つだけ。`stage`）、表に無い名前、`enable` の宣言、ステージ（`stage`）、向き（`direction`）、型（`type`）、ワークグループの大きさ（`workgroup size`）・task からの受け渡し（`task payload`）、能力。語は値の名前
+- `check_builtin_value` の照らす順は、表に無い名前、段の数（1 つだけ。`stage`）、`enable` の宣言、ステージ（`stage`）、向き（`direction`）、型（`type`）、ワークグループの大きさ（`workgroup size`）・task からの受け渡し（`task payload`）、能力。語は値の名前
 - `vertices`・`primitives` は型を見ない。大きさや受け渡しの有無が渡されないときは、それを要る値を拒む
 - `check_interpolation` の照らす順は、段の数、`per_vertex` の宣言・ステージ・向き・型、他の補間の型、補間の組（`interpolation`）、能力。語は `flat, sample` の形。補間が無ければ `interpolate`
 - 整数の成分は、頂点の出力・mesh の頂点とプリミティブの出力・fragment の入力で `flat` を要る
