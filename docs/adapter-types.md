@@ -80,3 +80,22 @@ cargo test -p fandhe-silicon-core --doc adapter
 ```text
 cargo test -p fandhe-silicon-core --test adapter_types
 ```
+
+## 失敗と印の外からの試験（5/6）
+
+`crates/core/tests/adapter_failure.rs` は、公開のパスだけを使う別の crate の試験。期待の文字列はリテラルで書く。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `no_adapter_errors_are_device_unavailable` | `no_adapters_found`・`no_fallback_adapter` は `BackendKind` の 4 値、`no_compatible_adapter` は 2 値で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
+| `no_adapter_phrases_are_fixed_and_distinct` | 句の定数 3 つの値。互いに違い、どれもほかの句の前置きでない |
+| `consumption_succeeds_once` | `commit` の後は印が立ち、2 度目の `try_begin` は `InvalidArgument` で、印は立ったまま |
+| `dropped_attempt_does_not_consume` | 試みの最中のほかの `try_begin` は `InvalidArgument`。`commit` せずに落とすと印が戻り、もう一度 `try_begin` が通る |
+| `markers_are_independent` | 片方の印を立てても、もう片方は立たず `try_begin` が通る |
+| `only_one_thread_consumes` | 8 本のスレッドが同時に `try_begin` を呼ぶと、通るのは 1 つで、ほかの 7 つは `InvalidArgument`。印の型は `Send`・`Sync` |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test adapter_failure
+```

@@ -242,7 +242,7 @@ use StageIoDirection::{Input, MeshOutputVariable, MeshPrimitiveOutput, MeshVerte
 
 const IN: &[StageIoDirection] = &[Input];
 const OUT: &[StageIoDirection] = &[Output];
-const MESH_VERT: &[StageIoDirection] = &[MeshVertexOutput];
+const MESH_OUT: &[StageIoDirection] = &[MeshVertexOutput, MeshPrimitiveOutput];
 const MESH_PRIM: &[StageIoDirection] = &[MeshPrimitiveOutput];
 const MESH_VAR: &[StageIoDirection] = &[MeshOutputVariable];
 
@@ -299,7 +299,7 @@ static RENDER_VALUES: [Row; 13] = [
         vector(4, WgslScalar::F32),
         &[
             StageRule::new(&[ShaderStageSet::VERTEX], OUT),
-            StageRule::new(&[ShaderStageSet::MESH], MESH_VERT),
+            StageRule::new(&[ShaderStageSet::MESH], MESH_OUT),
             StageRule::new(&[ShaderStageSet::FRAGMENT], IN),
         ],
     ),
@@ -383,7 +383,7 @@ static RENDER_VALUES: [Row; 13] = [
         Shape::ClipArray,
         &[
             StageRule::new(&[ShaderStageSet::VERTEX], OUT),
-            StageRule::new(&[ShaderStageSet::MESH], MESH_VERT),
+            StageRule::new(&[ShaderStageSet::MESH], MESH_OUT),
         ],
     )
     .declared("clip_distances")
@@ -1302,19 +1302,19 @@ mod tests {
             },
         );
         ends(&v, &clip, "clip_distances: type");
-        // position はプリミティブの出力では受けない。
+        // position と clip_distances は mesh の頂点とプリミティブの出力の両方で受ける。
         let v4 = vec_ty(4, WgslScalar::F32);
         let v = BuiltinValueUse::new("position", ShaderStageSet::MESH, MeshVertexOutput, v4);
         assert!(check_builtin_value(&v, &none, &caps).is_ok());
         let v = BuiltinValueUse::new("position", ShaderStageSet::MESH, MeshPrimitiveOutput, v4);
-        ends(&v, &none, "position: direction");
+        assert!(check_builtin_value(&v, &none, &caps).is_ok());
         let v = BuiltinValueUse::new(
             "clip_distances",
             ShaderStageSet::MESH,
             MeshPrimitiveOutput,
             arr(Some(2)),
         );
-        ends(&v, &clip, "clip_distances: direction");
+        assert!(check_builtin_value(&v, &clip, &caps).is_ok());
         // task からの受け渡し。
         let draw = enabled("enable draw_index;");
         let v = BuiltinValueUse::new("draw_index", ShaderStageSet::MESH, Input, u32_ty());
