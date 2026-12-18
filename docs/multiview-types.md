@@ -28,3 +28,23 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::multiview
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview
 ```
+
+## 検査の関数
+
+公開のパス: `fandhe_silicon_core::graphics::{check_view_mask, view_mask_requirements, check_view_mask_limit, check_view_mask_match}`（feature `graphics` の裏）。どれも状態を持たない純粋関数。
+
+| 関数 | 通る条件・返す値 | 拒む条件（文言の頭） |
+| ---- | ---------------- | -------------------- |
+| `check_view_mask(mask)` | マスクが 0 でない | 0 のとき `InvalidArgument`（`view mask must not be zero`） |
+| `view_mask_requirements(mask, required_level)` | 先頭に `FEATURE_MULTIVIEW`。`is_full()` が偽なら続けて `FEATURE_SELECTIVE_MULTIVIEW`。`required` は `required_level` の値。0 は照らさず 2 件を返す | 拒まない |
+| `check_view_mask_limit(mask, max_view_count)` | 最上位の位置に 1 を足した数が `max_view_count` 以下 | 0 のとき `InvalidArgument`（`view mask must not be zero`）。超えるとき `InvalidArgument`（`view mask exceeds the max view count`） |
+| `check_view_mask_match(pipeline, pass)` | 両方 `None`、または両方 `Some` でビットが等しい | 片方だけ `Some`、またはビットが違うとき `InvalidArgument`（`view mask of the pipeline does not match the render pass`） |
+
+1 回の検査で呼ぶ順は `check_view_mask` → `view_mask_requirements`（→ `check_requirements`）→ `check_view_mask_limit`。
+
+### 確かめ方（検査の関数）
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --lib graphics::multiview
+cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview
+```
