@@ -4,11 +4,11 @@
 //! 背後実装の API は呼ばず、エラーの文字列のほかは確保しない。
 
 use super::{
-    TextureAspect, TextureCopySpec, TextureDimension, TextureExtent, TextureHandle,
+    TextureAspect, TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent,
     TextureUsageRole, validate_texture_usage_for_role,
 };
 use crate::error::ContractError;
-use crate::memory::{BufferHandle, UsageRole, validate_usage_for_role};
+use crate::memory::{BufferUsage, UsageRole, validate_usage_for_role};
 use crate::texture_format::TextureFormat;
 
 /// 行ピッチの整列（バイト）。複数行のコピーの `bytes_per_row` はこの倍数に限る。
@@ -39,22 +39,26 @@ fn reject(stage: &str, detail: &str) -> ContractError {
 }
 
 /// mip の段の大きさ（ブロックの倍数へ切り上げた幅・高さと、奥行きまたは層数）。
-fn mip_extent(tex: &TextureHandle, mip: u32) -> Result<(u32, u32, u32), ContractError> {
-    if mip >= tex.mip_level_count() {
+fn mip_extent(tex: &TextureDescriptor<'_>, mip: u32) -> Result<(u32, u32, u32), ContractError> {
+    if mip >= tex.mip_level_count {
         return Err(reject("range", "mip level out of range"));
     }
-    let size = tex.size();
-    let shr = |v: u32| v.checked_shr(mip).unwrap_or(0).max(1);
-    let width = shr(size.width);
-    let height = match tex.dimension() {
-        TextureDimension::D1 => 1,
-        _ => shr(size.height),
+    let size = tex.size;
+    let shr = |v: u32| {
+        v.checked_shr(mip)
+            .map(|x| x.max(1))
+            .ok_or_else(|| reject("range", "mip level out of range"))
     };
-    let depth = match tex.dimension() {
-        TextureDimension::D3 => shr(size.depth_or_array_layers),
+    let width = shr(size.width)?;
+    let height = match tex.dimension {
+        TextureDimension::D1 => 1,
+        _ => shr(size.height)?,
+    };
+    let depth = match tex.dimension {
+        TextureDimension::D3 => shr(size.depth_or_array_layers)?,
         _ => size.depth_or_array_layers,
     };
-    let (bw, bh) = tex.format().block_dimensions();
+    let (bw, bh) = tex.format.block_dimensions();
     let width = width
         .checked_next_multiple_of(bw)
         .ok_or_else(|| reject("range", "extent overflow"))?;
@@ -65,7 +69,7 @@ fn mip_extent(tex: &TextureHandle, mip: u32) -> Result<(u32, u32, u32), Contract
 }
 
 fn check_range(
-    spec: &TextureCopySpec<&TextureHandle>,
+    spec: &TextureCopySpec<&TextureDescriptor<'_>>,
     size: TextureExtent,
 ) -> Result<(), ContractError> {
     let (w, h, d) = mip_extent(spec.texture, spec.mip_level)?;
@@ -117,10 +121,10 @@ fn aspect_covers_all(format: TextureFormat, aspect: TextureAspect) -> bool {
 
 /// 原点・大きさがブロックの倍数か、深度・ステンシルの形式では mip の段の全体か。
 fn check_block(
-    spec: &TextureCopySpec<&TextureHandle>,
+    spec: &TextureCopySpec<&TextureDescriptor<'_>>,
     size: TextureExtent,
 ) -> Result<(), ContractError> {
-    let format = spec.texture.format();
+    let format = spec.texture.format;
     let (bw, bh) = format.block_dimensions();
     let aligned = spec.origin.x.is_multiple_of(bw)
         && spec.origin.y.is_multiple_of(bh)
@@ -143,16 +147,16 @@ fn check_block(
 
 /// バッファからテクスチャへのコピーの引数を照らす。
 ///
-/// 用途・範囲・形式・面・サンプル数・ブロック・配置・バッファの大きさの順に照らし、
-/// 最初に外れた所で返す。行ピッチは複数行のときだけ 256 の倍数を求める。
+/// 用途・範囲・多平面・面・形式・サンプル数・ブロック・配置・offset・行ピッチ・バッファの範囲の順に照らし、
+/// 最初に外れた所で返す。バッファの大きさと用途、テクスチャの記述子は、背後実装が作成時に記録した値を渡す。行ピッチは複数行のときだけ 256 の倍数を求める。
 /// `offset` はブロックのバイト数の倍数で、深度・ステンシルの形式では 4 の倍数も求める。
 /// バイト数の計算があふれたときも拒否する。
 ///
 /// ```
-/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+/// use fandhe_silicon_core::memory::BufferUsage;
 /// use fandhe_silicon_core::texture::{
 ///     TextureCopySpec, TextureDataLayout, TextureDescriptor, TextureDimension, TextureExtent,
-///     TextureHandle, TextureUsage, validate_buffer_to_texture_copy,
+///     TextureUsage, validate_buffer_to_texture_copy,
 /// };
 /// use fandhe_silicon_core::texture_format::TextureFormat;
 ///
@@ -163,24 +167,23 @@ fn check_block(
 ///     TextureFormat::Rgba8Unorm,
 ///     TextureUsage::COPY_DST,
 /// );
-/// let tex = TextureHandle::__backend_new(1, 1, 1, &desc);
-/// let buf = BufferHandle::__backend_new(1, 2, 1, 1024, BufferUsage::DOWNLOAD);
+/// let usage = BufferUsage::DOWNLOAD;
 /// let layout = TextureDataLayout {
 ///     offset: 0,
 ///     bytes_per_row: Some(256),
 ///     rows_per_image: None,
 /// };
-/// assert!(validate_buffer_to_texture_copy(&buf, layout, TextureCopySpec::whole(&tex), ext).is_ok());
+/// assert!(validate_buffer_to_texture_copy(1024, usage, layout, TextureCopySpec::whole(&desc), ext).is_ok());
 /// ```
 ///
 /// 複数行で `bytes_per_row` が 256 の倍数でないと拒否する。
 ///
 /// ```
 /// use fandhe_silicon_core::error::ContractError;
-/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+/// use fandhe_silicon_core::memory::BufferUsage;
 /// use fandhe_silicon_core::texture::{
 ///     TextureCopySpec, TextureDataLayout, TextureDescriptor, TextureDimension, TextureExtent,
-///     TextureHandle, TextureUsage, validate_buffer_to_texture_copy,
+///     TextureUsage, validate_buffer_to_texture_copy,
 /// };
 /// use fandhe_silicon_core::texture_format::TextureFormat;
 ///
@@ -191,15 +194,14 @@ fn check_block(
 ///     TextureFormat::Rgba8Unorm,
 ///     TextureUsage::COPY_DST,
 /// );
-/// let tex = TextureHandle::__backend_new(1, 1, 1, &desc);
-/// let buf = BufferHandle::__backend_new(1, 2, 1, 4096, BufferUsage::DOWNLOAD);
+/// let usage = BufferUsage::DOWNLOAD;
 /// let layout = TextureDataLayout {
 ///     offset: 0,
 ///     bytes_per_row: Some(32),
 ///     rows_per_image: None,
 /// };
 /// assert!(matches!(
-///     validate_buffer_to_texture_copy(&buf, layout, TextureCopySpec::whole(&tex), ext),
+///     validate_buffer_to_texture_copy(4096, usage, layout, TextureCopySpec::whole(&desc), ext),
 ///     Err(ContractError::InvalidArgument(_))
 /// ));
 /// ```
@@ -208,17 +210,18 @@ fn check_block(
 ///
 /// 外れた段の名前を載せた `ContractError::InvalidArgument`。
 pub fn validate_buffer_to_texture_copy(
-    buffer: &BufferHandle,
+    buffer_size: u64,
+    buffer_usage: BufferUsage,
     layout: TextureDataLayout,
-    dst: TextureCopySpec<&TextureHandle>,
+    dst: TextureCopySpec<&TextureDescriptor<'_>>,
     size: TextureExtent,
 ) -> Result<(), ContractError> {
     // 用途。
-    validate_texture_usage_for_role(dst.texture.usage(), TextureUsageRole::CopyDestination)?;
-    validate_usage_for_role(buffer.usage(), UsageRole::CopyBufferToTextureSource)?;
+    validate_texture_usage_for_role(dst.texture.usage, TextureUsageRole::CopyDestination)?;
+    validate_usage_for_role(buffer_usage, UsageRole::CopyBufferToTextureSource)?;
     // 範囲。
     check_range(&dst, size)?;
-    let format = dst.texture.format();
+    let format = dst.texture.format;
     // 多平面。
     if format.is_multi_planar_format() {
         return Err(reject(
@@ -247,7 +250,7 @@ pub fn validate_buffer_to_texture_copy(
         ));
     }
     // サンプル数。
-    if dst.texture.sample_count() != 1 {
+    if dst.texture.sample_count != 1 {
         return Err(reject("sample-count", "sample count must be 1"));
     }
     // ブロック。
@@ -273,16 +276,14 @@ pub fn validate_buffer_to_texture_copy(
     if layers >= 2 && layout.rows_per_image.is_none() {
         return Err(reject("layout", "rows_per_image is required"));
     }
-    if !empty {
-        if layout
-            .bytes_per_row
-            .is_some_and(|b| u64::from(b) < last_row)
-        {
-            return Err(reject("layout", "bytes_per_row is smaller than one row"));
-        }
-        if layout.rows_per_image.is_some_and(|r| u64::from(r) < hb) {
-            return Err(reject("layout", "rows_per_image is smaller than one image"));
-        }
+    if layout
+        .bytes_per_row
+        .is_some_and(|b| u64::from(b) < last_row)
+    {
+        return Err(reject("layout", "bytes_per_row is smaller than one row"));
+    }
+    if layout.rows_per_image.is_some_and(|r| u64::from(r) < hb) {
+        return Err(reject("layout", "rows_per_image is smaller than one image"));
     }
     // offset。
     // 4 の倍数は深度・ステンシルの形式に限り、それ以外はブロックのバイト数の倍数。
@@ -328,34 +329,35 @@ pub fn validate_buffer_to_texture_copy(
             .ok_or_else(|| reject("buffer-range", "size overflow"))?;
     }
     match layout.offset.checked_add(required) {
-        Some(end) if end <= buffer.size() => Ok(()),
+        Some(end) if end <= buffer_size => Ok(()),
         _ => Err(reject("buffer-range", "copy exceeds the buffer")),
     }
 }
 
 /// テクスチャ間のコピーの引数を照らす。
 ///
-/// 用途・範囲・形式・面・サンプル数・ブロックの順に照らし、最初に外れた所で返す。
-/// 元と先の形式は sRGB の別を除いて等しく、面はすべての面を覆うものに限る。
-/// 同じテクスチャの同じ mip で領域が重なるコピーは拒否する。
+/// 用途・範囲・多平面・面・形式・次元・サンプル数・ブロック・重なりの順に照らし、最初に外れた所で返す。
+/// 元と先の形式は sRGB の別を除いて等しく、次元も等しく、面はすべての面を覆うものに限る。
+/// `same_texture` が真で、同じ mip の領域が重なるコピーは拒否する。
+/// 記述子と `same_texture` は、背後実装が作成時に記録した値から渡す。
 ///
 /// ```
 /// use fandhe_silicon_core::texture::{
-///     TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
+///     TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent,
 ///     TextureUsage, validate_texture_to_texture_copy,
 /// };
 /// use fandhe_silicon_core::texture_format::TextureFormat;
 ///
 /// let ext = TextureExtent { width: 8, height: 8, depth_or_array_layers: 1 };
 /// let make = |usage| {
-///     let d = TextureDescriptor::new(TextureDimension::D2, ext, TextureFormat::Rgba8Unorm, usage);
-///     TextureHandle::__backend_new(1, 1, 1, &d)
+///     TextureDescriptor::new(TextureDimension::D2, ext, TextureFormat::Rgba8Unorm, usage)
 /// };
 /// let src = make(TextureUsage::COPY_SRC);
 /// let dst = make(TextureUsage::COPY_DST);
 /// assert!(validate_texture_to_texture_copy(
 ///     TextureCopySpec::whole(&src),
 ///     TextureCopySpec::whole(&dst),
+///     false,
 ///     ext
 /// )
 /// .is_ok());
@@ -366,7 +368,7 @@ pub fn validate_buffer_to_texture_copy(
 /// ```
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::texture::{
-///     TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
+///     TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent,
 ///     TextureUsage, validate_texture_to_texture_copy,
 /// };
 /// use fandhe_silicon_core::texture_format::TextureFormat;
@@ -378,9 +380,8 @@ pub fn validate_buffer_to_texture_copy(
 ///     TextureFormat::Rgba8Unorm,
 ///     TextureUsage::COPY_SRC,
 /// );
-/// let t = TextureHandle::__backend_new(1, 1, 1, &d);
 /// assert!(matches!(
-///     validate_texture_to_texture_copy(TextureCopySpec::whole(&t), TextureCopySpec::whole(&t), ext),
+///     validate_texture_to_texture_copy(TextureCopySpec::whole(&d), TextureCopySpec::whole(&d), false, ext),
 ///     Err(ContractError::InvalidArgument(_))
 /// ));
 /// ```
@@ -389,17 +390,18 @@ pub fn validate_buffer_to_texture_copy(
 ///
 /// 外れた段の名前を載せた `ContractError::InvalidArgument`。
 pub fn validate_texture_to_texture_copy(
-    src: TextureCopySpec<&TextureHandle>,
-    dst: TextureCopySpec<&TextureHandle>,
+    src: TextureCopySpec<&TextureDescriptor<'_>>,
+    dst: TextureCopySpec<&TextureDescriptor<'_>>,
+    same_texture: bool,
     size: TextureExtent,
 ) -> Result<(), ContractError> {
     // 用途。
-    validate_texture_usage_for_role(src.texture.usage(), TextureUsageRole::CopySource)?;
-    validate_texture_usage_for_role(dst.texture.usage(), TextureUsageRole::CopyDestination)?;
+    validate_texture_usage_for_role(src.texture.usage, TextureUsageRole::CopySource)?;
+    validate_texture_usage_for_role(dst.texture.usage, TextureUsageRole::CopyDestination)?;
     // 範囲。
     check_range(&src, size)?;
     check_range(&dst, size)?;
-    let (sf, df) = (src.texture.format(), dst.texture.format());
+    let (sf, df) = (src.texture.format, dst.texture.format);
     // 多平面。
     if sf.is_multi_planar_format() || df.is_multi_planar_format() {
         return Err(reject(
@@ -417,30 +419,35 @@ pub fn validate_texture_to_texture_copy(
     if sf.remove_srgb_suffix() != df.remove_srgb_suffix() {
         return Err(reject("format", "source and destination formats differ"));
     }
+    // 次元。
+    if src.texture.dimension != dst.texture.dimension {
+        return Err(reject(
+            "dimension",
+            "source and destination dimensions differ",
+        ));
+    }
     // サンプル数。
-    if src.texture.sample_count() != 1 || dst.texture.sample_count() != 1 {
+    if src.texture.sample_count != 1 || dst.texture.sample_count != 1 {
         return Err(reject("sample-count", "sample count must be 1"));
     }
     // ブロック。
     check_block(&src, size)?;
     check_block(&dst, size)?;
     // 重なり。
-    if overlaps(&src, &dst, size) {
+    if same_texture && overlaps(&src, &dst, size) {
         return Err(reject("overlap", "source and destination regions overlap"));
     }
     Ok(())
 }
 
 /// 同じテクスチャの同じ mip で、3 軸とも領域が重なるか（大きさ 0 は重ならない）。
+///
+/// 同じテクスチャかどうかは呼び出し側が渡す（`same_texture`）。
 fn overlaps(
-    src: &TextureCopySpec<&TextureHandle>,
-    dst: &TextureCopySpec<&TextureHandle>,
+    src: &TextureCopySpec<&TextureDescriptor<'_>>,
+    dst: &TextureCopySpec<&TextureDescriptor<'_>>,
     size: TextureExtent,
 ) -> bool {
-    let (a, b) = (src.texture, dst.texture);
-    if a.id != b.id || a.generation != b.generation || a.device_id != b.device_id {
-        return false;
-    }
     if src.mip_level != dst.mip_level {
         return false;
     }
@@ -457,7 +464,6 @@ mod tests {
     use super::*;
     use crate::memory::BufferUsage;
     use crate::texture::{TextureDescriptor, TextureUsage};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn ext(w: u32, h: u32, d: u32) -> TextureExtent {
         TextureExtent {
@@ -467,15 +473,15 @@ mod tests {
         }
     }
 
-    fn tex(format: TextureFormat, e: TextureExtent, usage: TextureUsage) -> TextureHandle {
-        let d = TextureDescriptor::new(TextureDimension::D2, e, format, usage);
-        // 別のテクスチャとして区別できるよう、id を呼ぶたびに変える。
-        static NEXT_ID: AtomicU64 = AtomicU64::new(100);
-        TextureHandle::__backend_new(1, NEXT_ID.fetch_add(1, Ordering::Relaxed), 1, &d)
+    type Tex = TextureDescriptor<'static>;
+    type Buf = (u64, BufferUsage);
+
+    fn tex(format: TextureFormat, e: TextureExtent, usage: TextureUsage) -> Tex {
+        TextureDescriptor::new(TextureDimension::D2, e, format, usage)
     }
 
-    fn buf(size: u64) -> BufferHandle {
-        BufferHandle::__backend_new(1, 2, 1, size, BufferUsage::DOWNLOAD)
+    fn buf(size: u64) -> Buf {
+        (size, BufferUsage::DOWNLOAD)
     }
 
     fn lay(offset: u64, bpr: Option<u32>, rpi: Option<u32>) -> TextureDataLayout {
@@ -486,13 +492,8 @@ mod tests {
         }
     }
 
-    fn bt(
-        b: &BufferHandle,
-        l: TextureDataLayout,
-        t: &TextureHandle,
-        s: TextureExtent,
-    ) -> Result<(), ContractError> {
-        validate_buffer_to_texture_copy(b, l, TextureCopySpec::whole(t), s)
+    fn bt(b: &Buf, l: TextureDataLayout, t: &Tex, s: TextureExtent) -> Result<(), ContractError> {
+        validate_buffer_to_texture_copy(b.0, b.1, l, TextureCopySpec::whole(t), s)
     }
 
     #[test]
@@ -529,7 +530,9 @@ mod tests {
                 z: 0,
             },
         );
-        assert!(validate_buffer_to_texture_copy(&b, lay(0, Some(256), None), spec, e).is_err());
+        assert!(
+            validate_buffer_to_texture_copy(b.0, b.1, lay(0, Some(256), None), spec, e).is_err()
+        );
     }
 
     const ORIGIN0: super::super::TextureOrigin = super::super::TextureOrigin { x: 0, y: 0, z: 0 };
@@ -540,10 +543,10 @@ mod tests {
         e: TextureExtent,
         mips: u32,
         usage: TextureUsage,
-    ) -> TextureHandle {
+    ) -> Tex {
         let mut d = TextureDescriptor::new(dim, e, format, usage);
         d.mip_level_count = mips;
-        TextureHandle::__backend_new(1, 1, 1, &d)
+        d
     }
 
     #[test]
@@ -572,7 +575,7 @@ mod tests {
         assert!(bt(&b, l, &t, ext(6, 8, 1)).is_err());
         assert!(bt(&b, l, &t, ext(8, 6, 1)).is_err());
         let spec = TextureCopySpec::new(&t, 0, super::super::TextureOrigin { x: 2, y: 0, z: 0 });
-        assert!(validate_buffer_to_texture_copy(&b, l, spec, ext(4, 4, 1)).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, spec, ext(4, 4, 1)).is_err());
     }
 
     #[test]
@@ -588,10 +591,10 @@ mod tests {
         let b = buf(4096);
         let l = lay(0, Some(256), None);
         let at = |mip| TextureCopySpec::new(&t, mip, ORIGIN0);
-        assert!(validate_buffer_to_texture_copy(&b, l, at(1), ext(4, 4, 1)).is_ok());
-        assert!(validate_buffer_to_texture_copy(&b, l, at(1), ext(8, 8, 1)).is_err());
-        assert!(validate_buffer_to_texture_copy(&b, l, at(2), ext(2, 2, 1)).is_ok());
-        assert!(validate_buffer_to_texture_copy(&b, l, at(3), ext(1, 1, 1)).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, at(1), ext(4, 4, 1)).is_ok());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, at(1), ext(8, 8, 1)).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, at(2), ext(2, 2, 1)).is_ok());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, at(3), ext(1, 1, 1)).is_err());
     }
 
     #[test]
@@ -606,8 +609,8 @@ mod tests {
         let mut spec = TextureCopySpec::whole(&s8);
         spec.aspect = TextureAspect::StencilOnly;
         let b = buf(64);
-        assert!(validate_buffer_to_texture_copy(&b, lay(4, None, None), spec, e).is_ok());
-        assert!(validate_buffer_to_texture_copy(&b, lay(1, None, None), spec, e).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, lay(4, None, None), spec, e).is_ok());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, lay(1, None, None), spec, e).is_err());
     }
 
     #[test]
@@ -615,10 +618,10 @@ mod tests {
         let e = ext(4, 4, 1);
         let b = buf(4096);
         let l = lay(0, Some(256), None);
-        let with = |t: &TextureHandle, a| {
+        let with = |t: &Tex, a| {
             let mut s = TextureCopySpec::whole(t);
             s.aspect = a;
-            validate_buffer_to_texture_copy(&b, l, s, e)
+            validate_buffer_to_texture_copy(b.0, b.1, l, s, e)
         };
         let color = tex(TextureFormat::Rgba8Unorm, e, TextureUsage::COPY_DST);
         assert!(with(&color, TextureAspect::All).is_ok());
@@ -641,7 +644,7 @@ mod tests {
         let no_usage = tex(TextureFormat::Rgba8Unorm, e, TextureUsage::COPY_SRC);
         assert!(bt(&buf(4096), l, &no_usage, e).is_err());
         let ok = tex(TextureFormat::Rgba8Unorm, e, TextureUsage::COPY_DST);
-        let bad_buf = BufferHandle::__backend_new(1, 2, 1, 4096, BufferUsage::UPLOAD);
+        let bad_buf = (4096, BufferUsage::UPLOAD);
         assert!(bt(&bad_buf, l, &ok, e).is_err());
         let mut d = TextureDescriptor::new(
             TextureDimension::D2,
@@ -650,8 +653,7 @@ mod tests {
             TextureUsage::COPY_DST,
         );
         d.sample_count = 4;
-        let ms = TextureHandle::__backend_new(1, 1, 1, &d);
-        assert!(bt(&buf(4096), l, &ms, e).is_err());
+        assert!(bt(&buf(4096), l, &d, e).is_err());
     }
 
     #[test]
@@ -664,9 +666,11 @@ mod tests {
         );
         let at = |x| TextureCopySpec::new(&t, 0, super::super::TextureOrigin { x, y: 0, z: 0 });
         let half = ext(4, 8, 1);
-        assert!(validate_texture_to_texture_copy(at(0), at(4), half).is_ok());
-        assert!(validate_texture_to_texture_copy(at(0), at(2), half).is_err());
-        assert!(validate_texture_to_texture_copy(at(0), at(0), half).is_err());
+        assert!(validate_texture_to_texture_copy(at(0), at(4), true, half).is_ok());
+        assert!(validate_texture_to_texture_copy(at(0), at(2), true, half).is_err());
+        assert!(validate_texture_to_texture_copy(at(0), at(0), true, half).is_err());
+        // 別のテクスチャなら同じ位置でも通る。
+        assert!(validate_texture_to_texture_copy(at(0), at(0), false, half).is_ok());
         let mip = tex_d(
             TextureDimension::D2,
             TextureFormat::Rgba8Unorm,
@@ -676,7 +680,7 @@ mod tests {
         );
         let m0 = TextureCopySpec::whole(&mip);
         let m1 = TextureCopySpec::new(&mip, 1, ORIGIN0);
-        assert!(validate_texture_to_texture_copy(m0, m1, ext(4, 4, 1)).is_ok());
+        assert!(validate_texture_to_texture_copy(m0, m1, true, ext(4, 4, 1)).is_ok());
     }
 
     #[test]
@@ -690,12 +694,12 @@ mod tests {
         let b = buf(4096);
         let l = lay(0, Some(256), None);
         let mut s = TextureCopySpec::whole(&t);
-        assert!(validate_buffer_to_texture_copy(&b, l, s, e).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, s, e).is_err());
         s.aspect = TextureAspect::DepthOnly;
-        assert!(validate_buffer_to_texture_copy(&b, l, s, e).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, s, e).is_err());
         s.aspect = TextureAspect::StencilOnly;
-        assert!(validate_buffer_to_texture_copy(&b, l, s, e).is_ok());
-        assert!(validate_buffer_to_texture_copy(&b, l, s, ext(2, 4, 1)).is_err());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, s, e).is_ok());
+        assert!(validate_buffer_to_texture_copy(b.0, b.1, l, s, ext(2, 4, 1)).is_err());
     }
 
     #[test]
@@ -705,8 +709,104 @@ mod tests {
         let b = tex(TextureFormat::Rgba8UnormSrgb, e, TextureUsage::COPY_DST);
         let c = tex(TextureFormat::Bgra8Unorm, e, TextureUsage::COPY_DST);
         let w = TextureCopySpec::whole;
-        assert!(validate_texture_to_texture_copy(w(&a), w(&b), e).is_ok());
-        assert!(validate_texture_to_texture_copy(w(&a), w(&c), e).is_err());
-        assert!(validate_texture_to_texture_copy(w(&a), w(&b), ext(9, 8, 1)).is_err());
+        assert!(validate_texture_to_texture_copy(w(&a), w(&b), false, e).is_ok());
+        assert!(validate_texture_to_texture_copy(w(&a), w(&c), false, e).is_err());
+        assert!(validate_texture_to_texture_copy(w(&a), w(&b), false, ext(9, 8, 1)).is_err());
+    }
+
+    #[test]
+    fn partial_zero_extent_still_checks_layout_lower_bounds() {
+        let t = tex(
+            TextureFormat::Rgba8Unorm,
+            ext(8, 4, 1),
+            TextureUsage::COPY_DST,
+        );
+        let b = buf(4096);
+        // 幅 0・高さ 4 でも、指定した bytes_per_row は下限（0）以上ならよく、rows_per_image は 4 未満を拒む。
+        assert!(bt(&b, lay(0, Some(256), Some(4)), &t, ext(0, 4, 1)).is_ok());
+        assert!(bt(&b, lay(0, Some(256), Some(3)), &t, ext(0, 4, 1)).is_err());
+        // 幅 8・高さ 0 は 1 行 32 バイト未満の bytes_per_row を拒む。
+        assert!(bt(&b, lay(0, Some(16), None), &t, ext(8, 0, 1)).is_err());
+        assert!(bt(&b, lay(0, Some(32), None), &t, ext(8, 0, 1)).is_ok());
+        assert!(bt(&b, lay(0, None, None), &t, ext(0, 0, 0)).is_ok());
+    }
+
+    #[test]
+    fn bytes_per_row_alignment_boundary() {
+        let e = ext(8, 2, 1);
+        let t = tex(TextureFormat::Rgba8Unorm, e, TextureUsage::COPY_DST);
+        let b = buf(1 << 16);
+        assert!(bt(&b, lay(0, Some(COPY_BYTES_PER_ROW_ALIGNMENT), None), &t, e).is_ok());
+        assert!(
+            bt(
+                &b,
+                lay(0, Some(COPY_BYTES_PER_ROW_ALIGNMENT - 1), None),
+                &t,
+                e
+            )
+            .is_err()
+        );
+        assert!(
+            bt(
+                &b,
+                lay(0, Some(COPY_BYTES_PER_ROW_ALIGNMENT + 1), None),
+                &t,
+                e
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dimensions_d1_d3_and_dimension_mismatch() {
+        let d1 = tex_d(
+            TextureDimension::D1,
+            TextureFormat::Rgba8Unorm,
+            ext(8, 1, 1),
+            1,
+            TextureUsage::COPY_DST,
+        );
+        assert!(bt(&buf(64), lay(0, None, None), &d1, ext(8, 1, 1)).is_ok());
+        assert!(bt(&buf(64), lay(0, None, None), &d1, ext(8, 2, 1)).is_err());
+        let d3 = tex_d(
+            TextureDimension::D3,
+            TextureFormat::Rgba8Unorm,
+            ext(4, 4, 4),
+            2,
+            TextureUsage::COPY_DST,
+        );
+        let l = lay(0, Some(256), Some(4));
+        assert!(bt(&buf(1 << 16), l, &d3, ext(4, 4, 4)).is_ok());
+        assert!(bt(&buf(1 << 16), l, &d3, ext(4, 4, 5)).is_err());
+        // 次元の違うテクスチャ間のコピーは拒む。
+        let src = tex(
+            TextureFormat::Rgba8Unorm,
+            ext(4, 4, 4),
+            TextureUsage::COPY_SRC,
+        );
+        let mut dst = d3;
+        dst.usage = TextureUsage::COPY_DST;
+        let w = TextureCopySpec::whole;
+        assert!(validate_texture_to_texture_copy(w(&src), w(&dst), false, ext(4, 4, 4)).is_err());
+    }
+
+    #[test]
+    fn compressed_depth_and_plane_formats_in_texture_copy() {
+        let e = ext(8, 8, 1);
+        let run = |f| {
+            let (s, d) = (
+                tex(f, e, TextureUsage::COPY_SRC),
+                tex(f, e, TextureUsage::COPY_DST),
+            );
+            validate_texture_to_texture_copy(
+                TextureCopySpec::whole(&s),
+                TextureCopySpec::whole(&d),
+                false,
+                e,
+            )
+        };
+        assert!(run(TextureFormat::Bc1RgbaUnorm).is_ok());
+        assert!(run(TextureFormat::Depth32FloatStencil8).is_ok());
+        assert!(run(TextureFormat::NV12).is_err());
     }
 }

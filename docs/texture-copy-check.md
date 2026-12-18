@@ -42,13 +42,14 @@ pub fn block_copy_size(&self, aspect: TextureAspect) -> Option<u32>
 ```rust
 pub const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
 pub struct TextureDataLayout { pub offset: u64, pub bytes_per_row: Option<u32>, pub rows_per_image: Option<u32> }
-pub fn validate_buffer_to_texture_copy(buffer: &BufferHandle, layout: TextureDataLayout, dst: TextureCopySpec<&TextureHandle>, size: TextureExtent) -> Result<(), ContractError>
-pub fn validate_texture_to_texture_copy(src: TextureCopySpec<&TextureHandle>, dst: TextureCopySpec<&TextureHandle>, size: TextureExtent) -> Result<(), ContractError>
+pub fn validate_buffer_to_texture_copy(buffer_size: u64, buffer_usage: BufferUsage, layout: TextureDataLayout, dst: TextureCopySpec<&TextureDescriptor<'_>>, size: TextureExtent) -> Result<(), ContractError>
+pub fn validate_texture_to_texture_copy(src: TextureCopySpec<&TextureDescriptor<'_>>, dst: TextureCopySpec<&TextureDescriptor<'_>>, same_texture: bool, size: TextureExtent) -> Result<(), ContractError>
 ```
 
 - `TextureCopySpec` は公開の欄 `aspect` を持つ。`whole`・`new` は `All` で作り、欄を書き換えて変える。
 - 2 つの関数は値だけを見る純粋関数で、確保はエラーの文字列だけ。
-- 用途・範囲・多平面・面・形式・サンプル数・ブロックの順に照らす。バッファからの向きはさらに配置・offset・行ピッチ・バッファの大きさを照らす。
+- バッファの大きさと用途、テクスチャの記述子、同じテクスチャかの別は、背後実装が作成時に記録した値を渡す（handle の値は読まない）。
+- 用途・範囲・多平面・面・形式（texture 間は次元も）・サンプル数・ブロックの順に照らす（texture 間はさらに重なり）。バッファからの向きはさらに配置・offset・行ピッチ・バッファの大きさを照らす。
 - 最初に外れた段で `ContractError::InvalidArgument` を返し、文字列に段の名前を載せる。
 - バイト数の計算は `checked_*` で行い、あふれたときも `InvalidArgument`。
 - 各関数の通る例と拒否する例は doctest が照らす。
