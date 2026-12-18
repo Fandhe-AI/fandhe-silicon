@@ -1,0 +1,46 @@
+# 失敗した起動の印の表（TASK-1576）の所在と本リポの現状
+
+TASK-1576 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1576。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 失敗した起動の印の表（3/8）
+
+### 所在
+
+- ファイル: `crates/core/src/launch_failure_mark.rs`
+- 公開のパス: `fandhe_silicon_core::launch_failure_mark`（feature の条件なし）
+
+### 型と method
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `LaunchFailureMarks` | バッファごとの印の表。欄は非公開。錠を持たない |
+| `observe` | 完了の値が `RuntimeError` のときだけ、渡した束縛のすべてに根の印を付ける |
+| `check_launch` | 記録の時点の照らし。束縛に印があれば `PropagatedFailure { op }` を返す |
+| `check_submission` | 投入の時点の照らし。起動ごとの束縛の列を受ける |
+| `on_upload` | 全範囲の書き込みで印を消す。部分の書き込みは何もしない |
+| `on_free` | 解放でそのバッファの印と行を除く |
+
+### 振る舞い
+
+- 表の鍵は device の識別子と id の組で、`size()` は使わない
+- 束縛のどれにも印が無ければ `Ok(())` で、表を変えない
+- 印があれば、束縛のすべて（`check_submission` は全部の起動の束縛）に伝わった印を付ける。根の印は消さない
+- 全範囲は `dst_offset == 0` かつ `len` が `allocated_len` と等しいとき。比較は `u64::try_from` で行い、panic しない
+- 全範囲の書き込みと解放は、そのバッファの印を消し、ほかのバッファの根の集合からも除く。空になった行は除かれる
+- `Unknown` など `RuntimeError` 以外の完了の値では印を付けない
+
+### 試験
+
+- doctest 2 本（根の印の後の照らしと全範囲の書き込み・`Unknown` で印が付かないこと）
+- module 内の試験 3 本（根の書き直しで伝わった印が消えること・解放で行が 0 になること・長さの極値で panic しないこと）
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --lib launch_failure_mark
+cargo test -p fandhe-silicon-core --doc launch_failure_mark
+```
