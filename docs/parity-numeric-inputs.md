@@ -44,4 +44,4 @@ cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_
 cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_
 ```
 
-lib の試験 4 本（sha256 の一致・2 回の生成で同じバイト列・`Boundary` の行の数と lo > hi の `Clamp`・選ぶ群の条件）と doctest 2 本。
+lib の試験 8 本（sha256 の一致・2 回の生成で同じバイト列・`Boundary` の行の数と lo > hi の `Clamp`・選ぶ群の条件・変換結果・flush・旗・fast_math_sensitive）と doctest 2 本。
