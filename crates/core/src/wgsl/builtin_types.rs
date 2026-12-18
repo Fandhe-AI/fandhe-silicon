@@ -490,19 +490,24 @@ fn candidates(rule: Rule, all_constant: bool) -> Vec<BuiltinOverload> {
             }
         }
         Rule::Ldexp => {
-            for w in [F32, WgslScalar::F16, WgslScalar::F64] {
+            for s in float_with_abstract(all_constant) {
+                // 第 2 引数は、抽象の浮動小数の版だけ抽象の整数になる。
+                let exp = if s.is_abstract() {
+                    Scalar::AbstractInt
+                } else {
+                    concrete(I32)
+                };
                 for form in scalar_or_vec() {
-                    let ty = form.make(concrete(w));
-                    out.push(overload(vec![ty.clone(), form.make(concrete(I32))], ty));
+                    let ty = form.make(s);
+                    out.push(overload(vec![ty.clone(), form.make(exp)], ty));
                 }
             }
         }
         Rule::Refract => {
-            for w in [F32, WgslScalar::F16, WgslScalar::F64] {
+            for s in float_with_abstract(all_constant) {
                 for size in SIZES {
-                    let v = Form::Vec(size).make(concrete(w));
-                    let s = Type::Scalar(concrete(w));
-                    out.push(overload(vec![v.clone(), v.clone(), s], v));
+                    let v = Form::Vec(size).make(s);
+                    out.push(overload(vec![v.clone(), v.clone(), Type::Scalar(s)], v));
                 }
             }
         }
@@ -758,6 +763,12 @@ mod tests {
         Type::Vector {
             size: n,
             scalar: c(w),
+        }
+    }
+    fn avec2() -> Type {
+        Type::Vector {
+            size: Two,
+            scalar: AF,
         }
     }
     fn ai() -> Type {
@@ -1198,7 +1209,25 @@ mod tests {
                 scalar: W::F32,
             }),
         );
-        ok("ldexp", &[af(), ai()], &[s(W::F32), s(W::I32)], s(W::F32));
+        ok("ldexp", &[af(), ai()], &[af(), ai()], af());
+        ok(
+            "ldexp",
+            &[s(W::F32), ai()],
+            &[s(W::F32), s(W::I32)],
+            s(W::F32),
+        );
+        ok(
+            "refract",
+            &[avec2(), avec2(), af()],
+            &[avec2(), avec2(), af()],
+            avec2(),
+        );
+        let ldexp = numeric_builtin("ldexp").unwrap();
+        let abstract_args = [af(), ai()];
+        assert_eq!(
+            ldexp.resolve(None, &abstract_args, false).unwrap().result,
+            s(W::F32)
+        );
         ok(
             "clamp",
             &[ai(), af(), s(W::F16)],
