@@ -94,3 +94,20 @@ cargo test -p fandhe-silicon-core --doc --all-features
 ```bash
 cargo test -p fandhe-silicon-core --doc --all-features
 ```
+
+## 集める関数と待ちの関数の試験（TASK-1879）
+
+試験は `crates/core/tests/device_wide_rules.rs` にある。公開 API だけで次の動きを確かめる。
+
+| 対象 | 確かめる動き |
+| ---- | ------------ |
+| `fold_device_poll` | 空の列と全部 `Complete` の列は `Complete`。順位の 4 段（`Pending` が `Lost` に勝つ、`Lost` が `Unknown` と `RuntimeError` に勝つ、`Unknown` が `RuntimeError` に勝つ、`RuntimeError` が `Complete` に勝つ）を 1 つずつ。並びを逆にしても同じ値 |
+| `fold_instance_poll` | 空の列は `Complete`。device ごとの値の列も同じ順位で、`fold_device_poll` の同じ列と同じ値 |
+| `wait_each` | 全部 `Ok` なら各要素を 1 回ずつ渡された順に呼ぶ。`Timeout` と `DeviceLost` は受けた時点で返し、後の要素を呼ばない。ほかの失敗は最初の 1 つを覚えて全部を呼んだ後に返す。`None` は `None` のまま、`Some(Duration::ZERO)` は同じ値で渡す。`Some(d)` では渡す残りが `d` 以下で、後の呼び出しほど小さいか等しい。空の列は `Ok(())` で 1 回も呼ばない |
+
+`wait_each` の試験は feature `native-blocking-wait` の裏にある。時刻に依って揺れる期待は置かない。
+
+```bash
+cargo test -p fandhe-silicon-core --test device_wide_rules
+cargo test -p fandhe-silicon-core --test device_wide_rules --all-features
+```
