@@ -1,0 +1,43 @@
+# 割り当ての方針の値と範囲の表
+
+TASK-1799。private spec の本文は写さない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 所在
+
+| 物 | 場所 |
+| -- | ---- |
+| 非公開の範囲の並び | `crates/core/src/memory/range_set.rs` |
+| 公開の型と試験 | `crates/core/src/memory/pool_range.rs` |
+| 公開のパス | `fandhe_silicon_core::memory::{PoolStrategy, PoolRangeTable, PoolRange, ReleasedRange, ZeroingRange}` |
+| feature | 条件なし |
+
+## 方針の値と範囲の表（2/8）
+
+device・背後実装には触れない純粋な値。範囲の値は進めるたびに消費され、`Clone`・`Copy` を持たない。
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `PoolRangeTable::new` | 大きさ・`PoolStrategy` | 表 |
+| `allocate` | 大きさ・整列 | `PoolRange`（位置は整列の倍数・`size()` は渡した大きさ） |
+| `release` | `PoolRange` | `ReleasedRange` |
+| `reclaim` | `ReleasedRange` | `ZeroingRange` |
+| `finish_zeroing` | `ZeroingRange` | なし（この後だけ位置が空きになる） |
+
+`PoolStrategy` は `Linear`・`Stack`・`Ring`・`LongLived` の 4 値。
+
+| 誤り | 文言の頭 |
+| ---- | -------- |
+| 表の大きさ 0 | `range table size must not be zero` |
+| 大きさ 0 | `allocation size must not be zero` |
+| 整列が 0・2 の冪でない | `alignment must be a nonzero power of two` |
+| 計算のあふれ | `allocation range overflows` |
+| 別の表の範囲 | `range belongs to another table` |
+| 入る位置が無い | `AllocationFailed` |
+
+誤りのとき表は変わらない。
+
+## 確かめ方
+
+- `cargo test -p fandhe-silicon-core --lib memory::pool_range`
+- `cargo test -p fandhe-silicon-core --doc PoolRange`
+- `make doctest-error-code-check`
