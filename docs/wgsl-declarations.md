@@ -114,3 +114,42 @@ cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_decla
 - 個数 0、空の構造体、`u32` の溢れ、`i32::MAX` 超えは panic せずに拒む。1 万段の入れ子も返る
 - 空間、アクセス、レイアウトの順に照らし、拒否の語は空間の綴りになる
 - 期待の整列・大きさ・語・文言は試験の中にリテラルで書き、実装の表を呼んで作らない
+
+## 完了の条件の確かめ
+
+本書の節は、本リポで観測できる値だけを書く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1625）。
+
+### 名前の `git grep` の件数
+
+`git grep -n -w '<名前>' -- crates/core` の行数（公開の型・口・試験の名前。基準の tree で引いた値）。2/8 の `from_name` だけは `git grep -n 'fn from_name' -- crates/core/src/wgsl/acceptance.rs` の行数。
+
+| 段 | PR | squash | 名前と件数 |
+| -- | -- | ------ | ---------- |
+| 2/8 | #22460 | `78a7b320` | `check_address_space` 17・`check_opaque_type` 19・`check_scalar_type` 16・`check_storage_texture_type` 13・`check_texture_type` 13・`storage_texel_format` 11・`from_name` 2 |
+| 3/8 | #22486 | `ba955121` | `HostLayout` 97・`StructMember` 29・`check_host_layout` 29 |
+| 4/8 | #22495 | `69ab3a16` | `BuiltinValueUse` 34・`Interpolation` 47・`InterpolationSampling` 34・`InterpolationUse` 17・`PlainType` 35・`StageIoDirection` 39・`StageIoType` 61・`check_builtin_value` 24・`check_interpolation` 24 |
+| 5/8 | #22515 | `1f44e522` | `compute_and_subgroup_values_follow_stage_direction_and_size`・`vertex_and_fragment_values_follow_stage_direction_declaration_and_keys`・`mesh_and_task_values_follow_stage_direction_declaration_and_keys`・`ray_values_follow_stage_declaration_and_keys`・`values_reject_other_types_except_vertices_and_primitives`・`interpolation_pairs_follow_the_table`・`integer_components_need_flat_where_interpolation_is_required`・`per_vertex_follows_declaration_stage_direction_type_and_key`・`unknown_names_and_stage_counts_are_rejected_without_queries`（各 1） |
+| 6/8 | #22523 | `3861444b` | `scalar_types_follow_declaration_space_and_capability_order`・`opaque_types_follow_declaration_and_capability`・`opaque_unknown_names_are_rejected_without_reads`・`address_spaces_follow_declaration_stage_access_and_capability`・`writable_storage_reads_keys_only_for_vertex_and_fragment`・`texture_types_follow_the_table`・`storage_texel_formats_map_exactly_forty_one_names`・`storage_textures_follow_format_access_and_elements`・`storage_texture_write_keys_follow_stage_and_access`・`devices_without_format_elements_reject_every_pair`・`format_elements_are_read_once_and_only_after_the_rules`・`every_storage_texture_name_is_accepted_and_named_in_errors`（各 1） |
+| 7/8 | #22527 | `003376c3` | `layout_scalars_have_width_alignment_and_size`・`layout_vectors_follow_component_count_and_width`・`layout_matrices_follow_column_vectors`・`layout_arrays_use_element_stride`・`layout_structs_place_members_at_aligned_offsets`・`layout_uniform_nested_structs_need_sixteen_byte_spacing`・`layout_uniform_rejects_nested_narrow_arrays`・`layout_member_attributes_are_checked_and_applied`・`layout_runtime_sized_arrays_only_end_storage_structs`・`layout_bounds_reject_without_panicking`・`layout_bool_is_rejected_as_type`・`layout_spaces_check_space_then_access_then_layout`・`layout_deep_nesting_returns`（各 1） |
+
+引いた tree は `fdaf3bc5f3a9de43177d1fc0d95200d37dd34704`。
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_declarations` | 34 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --features wgsl,test-support --lib wgsl::` | 170 passed; 0 failed; 0 ignored |
+
+### 差と run
+
+| 項目 | 値 |
+| ---- | -- |
+| `#[ignore` の行頭の属性の数（`wgsl_declarations.rs`・`type_rules.rs`・`host_layout.rs`・`stage_io.rs`） | 0 |
+| `#[ignore` の増減（各 squash の差の行） | 6 つの squash とも 0 |
+| 依存の差（各 squash で `Cargo.lock`・`Cargo.toml`・`deps-approved.toml`） | 6 つの squash ともファイル 0 |
+| `crates/core/Cargo.toml` の差 | 5/8 だけが変え、`[[test]]` の 1 項目（`wgsl_declarations`）の追加。依存の表の変更は無い |
+| unsafe の差（各 squash の `crates` の追加・削除行で `unsafe` を含む行） | 6 つの squash とも 0 行 |
+| CI の run | main の push の run `50275504939`（head `439b57a0`。`003376c3` を祖先に持つ）が success |
+
+確かめた base は `7c73e226cbadba97d76bb46d56aaac9350b7379e`。
