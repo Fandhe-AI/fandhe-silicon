@@ -16,6 +16,8 @@
 mod acceptance;
 pub mod ast;
 mod builtin_function;
+#[cfg_attr(not(test), expect(dead_code))]
+mod builtin_types;
 mod entry;
 pub mod error;
 mod extensions;
