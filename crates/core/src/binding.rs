@@ -10,6 +10,12 @@ use core::ops::{BitOr, BitOrAssign};
 
 use crate::memory::BufferHandle;
 
+mod visibility_check;
+pub use visibility_check::{
+    StageBindings, StageUse, check_visibility_capability, validate_stage_visibility,
+    visibility_requirements,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類を持つ。
@@ -154,6 +160,22 @@ impl ShaderStageSet {
     pub const MISS: Self = Self(1 << 8);
     /// 頂点段とフラグメント段の和。
     pub const VERTEX_FRAGMENT: Self = Self(Self::VERTEX.0 | Self::FRAGMENT.0);
+
+    /// どの段も含まない値を返す。`NONE` と等しい。
+    pub const fn empty() -> Self {
+        Self::NONE
+    }
+
+    /// 段のビットの値を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::binding::ShaderStageSet;
+    /// assert_eq!(ShaderStageSet::MISS.bits(), 1 << 8);
+    /// assert_eq!(ShaderStageSet::VERTEX_FRAGMENT.bits(), 0b11);
+    /// ```
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
 
     /// どの段も含まないとき `true`。
     pub const fn is_empty(self) -> bool {

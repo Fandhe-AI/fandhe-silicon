@@ -62,6 +62,24 @@ make verify && make check && make deny
 make public-api-check && make public-name-check && make public-api-webgpu-check && make wasm-verify
 ```
 
+## 可視性の値の口と照らしの関数（TASK-2000）
+
+置き場は `crates/core/src/binding/visibility_check.rs`（`ShaderStageSet` の 2 つの口は `binding.rs`）。公開のパスは `binding::`。
+
+| 名前 | 種類 | 内容 |
+| ---- | ---- | ---- |
+| `ShaderStageSet::empty` | 関数 | 空の集合（`NONE` と等しい） |
+| `ShaderStageSet::bits` | 関数 | ビットの値を返す |
+| `visibility_requirements` | 関数 | 可視性が要る機能の要求の列（mesh 系が先、ray tracing 系が後。段階は呼び手が渡す） |
+| `check_visibility_capability` | 関数 | 描画の口が無いと `COMPUTE` 以外を拒み、あれば要求を能力の問合せに当てる |
+| `StageBindings`・`StageUse` | 型 | 段と、その段が使う束縛（取り出した列か、取り出していないか） |
+| `validate_stage_visibility` | 関数 | 配置に対し、段ごとの使用の可視性を照らす |
+
+- 拒否の値は、描画の口が無いときが `Unsupported`、機能の不足が `CapabilityInsufficient`、段の照らしが `InvalidArgument`（文字列の頭は `C2:`）
+- 取り出していない段は、配置のすべての項目を使うものとして照らす。同じ番号の項目が複数あるときは、すべてが段を含むときだけ通る
+- 上の「本リポの現状」の「可視性」の行の「ビットの値を読む口も無い」と「範囲の外」の行は、この節の名前を除いた記述である
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc binding`
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
