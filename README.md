@@ -199,6 +199,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/native-kernel-port.md` | N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答え（TASK-933）の所在・型の動き・試験・確かめ方・出力の見方 |
 | `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/artifact-cache-check.md` | 成果物キャッシュの照合（TASK-483）の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680） |
+| `docs/pipeline-cache-name.md` | device の識別の値の型とキャッシュの保存先の名前を作る関数（TASK-1683）の所在・動き・対応する試験・確かめ方 |
 | `docs/pipeline-cache-key.md` | 成果物のキャッシュキーの口（TASK-501）の所在と、本リポの現状の事実・キャッシュキーの口の既定（1/4）・Metal のキャッシュキー（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/pipeline-input-kinds.md` | パイプライン生成の入力の種類の型・受け付ける種類の集合・背後実装ごとの表・関門・device の問合せ（TASK-1706）の所在と、表の値・関門の返し・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/pipeline-build-job.md` | パイプラインの作成の仕事・取り消しの口・結果の型（TASK-1708）の所在と、`run` の順・確かめ方・完了の条件の確かめ |

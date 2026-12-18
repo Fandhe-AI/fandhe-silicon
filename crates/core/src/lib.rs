@@ -66,6 +66,7 @@ pub mod compile_diagnostic;
 pub mod complex;
 pub mod decision;
 pub mod device;
+pub mod device_fingerprint;
 pub mod device_lost;
 pub mod downlevel_key;
 pub mod error;
