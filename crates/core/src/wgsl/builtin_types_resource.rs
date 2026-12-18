@@ -97,7 +97,7 @@ static WORDS: [(&str, Rule); 84] = [
     ("atomicAnd", atomic_rmw(true)),
     ("atomicOr", atomic_rmw(true)),
     ("atomicXor", atomic_rmw(true)),
-    ("atomicExchange", atomic_rmw(false)),
+    ("atomicExchange", atomic_rmw(true)),
     ("atomicCompareExchangeWeak", Rule::AtomicCompareExchange),
     ("textureAtomicAdd", Rule::TextureAtomic),
     ("textureAtomicAnd", Rule::TextureAtomic),
@@ -234,10 +234,17 @@ impl ResourceBuiltin {
             Rule::UniformLoad => uniform_load(args),
             Rule::ArrayLength => array_length(args),
             Rule::Vote => vote(args),
-            Rule::Arithmetic { integer_only } => subgroup_value(args, integer_only),
+            Rule::Arithmetic { integer_only } => subgroup_value(
+                args,
+                if integer_only {
+                    &SUBGROUP_INTEGERS
+                } else {
+                    &SUBGROUP_ARITHMETIC
+                },
+            ),
             Rule::Ballot => ballot(args),
             Rule::Gather { const_index } => subgroup_gather(args, const_index),
-            Rule::SameValue => subgroup_value(args, false),
+            Rule::SameValue => subgroup_value(args, &SUBGROUP_SCALARS),
             Rule::CoopLoad => Err(BuiltinTypeError::MissingTemplate),
             Rule::CoopStore => coop_store(args),
             Rule::CoopMultiplyAdd => coop_multiply_add(args),
@@ -705,8 +712,11 @@ fn texture_load(args: &[Type]) -> Resolved {
         c.expect(index_ty)?;
     }
     // 追加の引数は、標本化できる色・深度なら mip の水準かマルチサンプルの番号。
-    if extra.is_some() {
-        c.expect(index_ty)?;
+    // 非マルチサンプルの深度は水準を省けるものとして受ける。
+    match (extra, class) {
+        (Some(false), TextureClass::Depth { .. }) => c.optional(index_ty)?,
+        (Some(_), _) => c.expect(index_ty)?,
+        (None, _) => {}
     }
     c.finish(Some(result))
 }
@@ -854,7 +864,8 @@ fn texture_sample(tex: Tex, args: &[Type]) -> Resolved {
         }
         Tex::Level => {
             if matches!(class, TextureClass::Depth { .. }) {
-                c.expect(index_ty)?;
+                // 深度の水準は整数も f32 も受ける。
+                c.expect(|t| index_ty(t).or_else(|| conv(t, scalar_ty(f32_w))))?;
             } else {
                 c.expect(|t| conv(t, scalar_ty(f32_w)))?;
             }
@@ -911,6 +922,9 @@ fn uniform_load(args: &[Type]) -> Resolved {
 }
 
 /// 型が atomic（配列の要素を含む）か。構造体の中身はここからは見えない。
+///
+/// 契約: 構造体（`Type::Struct`）の定義はこの層に無いので、atomic を含む構造体を指すポインタの
+/// 拒否は呼び手（構造体の定義を持つ側）が行う。ここは構造体を非 atomic として受ける。
 fn contains_atomic(ty: &Type) -> bool {
     match ty {
         Type::Atomic(_) => true,
@@ -944,6 +958,8 @@ const SUBGROUP_SCALARS: [WgslScalar; 4] = [
     WgslScalar::F32,
     WgslScalar::F16,
 ];
+/// 算術の集約は f16 を受けない。
+const SUBGROUP_ARITHMETIC: [WgslScalar; 3] = [WgslScalar::I32, WgslScalar::U32, WgslScalar::F32];
 const SUBGROUP_INTEGERS: [WgslScalar; 2] = [WgslScalar::I32, WgslScalar::U32];
 
 fn vote(args: &[Type]) -> Resolved {
@@ -958,20 +974,12 @@ fn ballot(args: &[Type]) -> Resolved {
     c.finish(Some(vec4(WgslScalar::U32)))
 }
 
-fn value_set(integer_only: bool) -> &'static [WgslScalar] {
-    if integer_only {
-        &SUBGROUP_INTEGERS
-    } else {
-        &SUBGROUP_SCALARS
-    }
-}
-
-/// 値を 1 つ取り同じ型を返す語。
-fn subgroup_value(args: &[Type], integer_only: bool) -> Resolved {
+/// 値を 1 つ取り同じ型を返す語。`set` は受ける要素の型。
+fn subgroup_value(args: &[Type], set: &[WgslScalar]) -> Resolved {
     let mut c = Cursor::new(args);
     let mut out = None;
     c.expect(|t| {
-        out = pick(t, value_set(integer_only));
+        out = pick(t, set);
         out.clone()
     })?;
     c.finish(out)
@@ -982,7 +990,7 @@ fn subgroup_gather(args: &[Type], const_index: bool) -> Resolved {
     let mut c = Cursor::new(args);
     let mut out = None;
     c.expect(|t| {
-        out = pick(t, value_set(false));
+        out = pick(t, &SUBGROUP_SCALARS);
         out.clone()
     })?;
     if const_index {
@@ -1045,12 +1053,12 @@ fn coop_multiply_add(args: &[Type]) -> Resolved {
     })?;
     let mut out = None;
     c.keep(|t| {
-        let Some((NamedType::CooperativeMatrix { size, .. }, _)) = coop_parts(t) else {
+        let Some((NamedType::CooperativeMatrix { size, .. }, w)) = coop_parts(t) else {
             return false;
         };
         let same_size = matches!(
             first,
-            Some((NamedType::CooperativeMatrix { size: s, .. }, _)) if s == size
+            Some((NamedType::CooperativeMatrix { size: s, .. }, fw)) if s == size && fw == w
         );
         if same_size {
             out = Some(t.clone());
@@ -1395,6 +1403,11 @@ mod tests {
             at(0),
         );
         err(
+            "atomicExchange",
+            &[ptr(RW, Type::Atomic(W::F32)), s(W::F32)],
+            at(0),
+        );
+        err(
             "atomicAdd",
             &[
                 atomic_u32(AddressSpace::Storage(AccessMode::Read)),
@@ -1583,6 +1596,12 @@ mod tests {
             &[d2.clone(), samp.clone(), f2.clone(), i.clone()],
             Some(f.clone()),
         );
+        ok(
+            "textureSampleLevel",
+            &[d2.clone(), samp.clone(), f2.clone(), f.clone()],
+            &[d2.clone(), samp.clone(), f2.clone(), f.clone()],
+            Some(f.clone()),
+        );
         err(
             "textureSampleLevel",
             &[t2.clone(), samp.clone(), f2.clone(), i.clone()],
@@ -1694,6 +1713,24 @@ mod tests {
             &[t2.clone(), av(Two, AI), Type::Scalar(AI)],
             &[t2.clone(), i2.clone(), i.clone()],
             Some(v(Four, W::I32)),
+        );
+        let d = depth(D2, false);
+        ok(
+            "textureLoad",
+            &[d.clone(), v(Two, W::I32)],
+            &[d.clone(), v(Two, W::I32)],
+            Some(s(W::F32)),
+        );
+        ok(
+            "textureLoad",
+            &[d.clone(), v(Two, W::I32), i.clone()],
+            &[d.clone(), v(Two, W::I32), i.clone()],
+            Some(s(W::F32)),
+        );
+        err(
+            "textureLoad",
+            &[t2.clone(), i2.clone()],
+            BuiltinTypeError::ArgumentCount,
         );
         ok(
             "textureLoad",
@@ -1904,6 +1941,15 @@ mod tests {
             Some(v(Four, W::U32)),
         );
         err("subgroupBallot", &[s(W::U32)], at(0));
+        for n in ["subgroupAdd", "subgroupInclusiveMul", "subgroupMax"] {
+            err(n, &[s(W::F16)], at(0));
+        }
+        ok(
+            "subgroupBroadcastFirst",
+            &[s(W::F16)],
+            &[s(W::F16)],
+            Some(s(W::F16)),
+        );
         ok(
             "subgroupBroadcast",
             &[v(Two, W::F32), Type::Scalar(AI)],
@@ -2020,6 +2066,11 @@ mod tests {
             Err(at(0))
         );
         err("coopStoreT", &[m.clone(), arr_u], at(1));
+        err(
+            "coopMultiplyAdd",
+            &[m.clone(), m.clone(), coop(W::F16)],
+            at(2),
+        );
         ok(
             "coopMultiplyAdd",
             &[m.clone(), m.clone(), coop(W::F32)],
