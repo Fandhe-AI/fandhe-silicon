@@ -55,6 +55,7 @@
 //! feature `wgsl` を有効にしたときだけ、WGSL のソース上の範囲の型と、offset から行・列を求める部品・診断の位置を作る部品（`wgsl` モジュール）が公開される。
 #![forbid(unsafe_code)]
 
+pub mod allocator_report;
 pub mod artifact_cache;
 pub mod backend_set;
 pub mod binding;
