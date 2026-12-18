@@ -138,3 +138,19 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 - `mem::forget` したビューは戻さない。
 - 借りた領域より長く生きられないことは、`compile_fail` の doctest で確かめる。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range` と `cargo test -p fandhe-silicon-core --lib memory::mapped_range`
+
+## 整列の値と検査の試験（TASK-1797 の 5/8）
+
+置き場は `crates/core/tests/memory_alignment.rs`で、feature なしで流れる。
+
+| 確かめる中身 | 内容 |
+| ------------ | ---- |
+| 定数の値 | `COPY_BUFFER_ALIGNMENT` は 4、`MAP_ALIGNMENT` は 8 |
+| 倍数の入力 | 倍数の offset と長さは `Ok(())` で通る |
+| 倍数でない入力 | 倍数でない offset・長さは `InvalidArgument`。どちらの引数が悪いかを分けて確かめる |
+| 長さ 0 | 長さ 0 は通る |
+| `u64` の上端 | `u64::MAX` の近くでもあふれず、倍数でない `u64::MAX` は `InvalidArgument` |
+| `MapMode` | `Read` と `Write` は異なる値で、2 値で閉じている |
+
+- 拒否の文言の字句は固定せず、`==` と `matches!` だけで比べる。
+- 確かめ方: `cargo test -p fandhe-silicon-core --test memory_alignment`
