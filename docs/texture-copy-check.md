@@ -53,3 +53,32 @@ pub fn validate_texture_to_texture_copy(src: TextureCopySpec<&TextureDescriptor<
 - 最初に外れた段で `ContractError::InvalidArgument` を返し、文字列に段の名前を載せる。
 - バイト数の計算は `checked_*` で行い、あふれたときも `InvalidArgument`。
 - 各関数の通る例と拒否する例は doctest が照らす。
+
+## 面ごとのブロックのバイト数の試験（4/6）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 試験 | `crates/core/tests/texture_block_copy_size.rs` |
+| feature | 条件なし |
+
+### 確かめること
+
+- `TextureFormat::all()` の全 118 形式（ASTC の 42 件を含む）と 6 つの `TextureAspect` のすべての組（708 組）で、`block_copy_size` の返り値を期待値と照らす。代表値だけにはしない。
+- 期待値は試験の中の定数。1 形式 1 行で、ASTC も 1 件ずつ書く。
+- 組の数（708）、値を返す組の数（123）、`None` の組の数（585）を試験で数えて固定する。
+
+### 試験の関数
+
+| 関数 | 照らすこと |
+| ---- | ---------- |
+| `block_copy_size_table_has_one_row_per_format` | 表の行数が `all()` の件数（118）と等しく、形式に重なりが無く、各形式がちょうど 1 行であること |
+| `block_copy_size_matches_every_format_and_aspect` | 全 708 組の返り値が期待値と一致し、組の数と `Some`・`None` の数が固定の値であること |
+| `block_copy_size_astc_rows_cover_all_blocks_and_channels` | 表の ASTC の行が `AstcBlock::all()` × `AstcChannel::all()` の 42 通りを重なり無く覆うこと |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --test texture_block_copy_size
+```
