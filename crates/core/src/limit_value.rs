@@ -572,4 +572,87 @@ mod tests {
     fn unlisted_limit_value_query_matches_unlisted_feature_query() {
         assert_eq!(UNLISTED_LIMIT_VALUE_QUERY.query(), UNLISTED_FEATURE_QUERY);
     }
+
+    const EVIDENCE: Option<CapabilityEvidence> = Some(CapabilityEvidence::RuntimeApi);
+
+    #[test]
+    fn with_value_rejects_levels_that_cannot_carry_a_value() {
+        for level in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+            let r = LimitValueQuery::with_value(level, EVIDENCE, LimitValue::Integer(1));
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_value_requires_evidence_from_s3_to_s6() {
+        for level in [
+            CapabilityLevel::S3,
+            CapabilityLevel::S4,
+            CapabilityLevel::S5,
+            CapabilityLevel::S6,
+        ] {
+            let r = LimitValueQuery::with_value(level, None, LimitValue::Integer(1));
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "{level:?}"
+            );
+            let q = LimitValueQuery::with_value(level, EVIDENCE, LimitValue::Integer(1)).unwrap();
+            assert_eq!(q.evidence(), EVIDENCE);
+        }
+    }
+
+    #[test]
+    fn with_value_accepts_s1_s2_without_evidence() {
+        for level in [CapabilityLevel::S1, CapabilityLevel::S2] {
+            for value in [
+                LimitValue::Integer(0),
+                LimitValue::Integer(u64::MAX),
+                LimitValue::Extent {
+                    width: 0,
+                    height: 0,
+                },
+                LimitValue::Float(-1.5),
+                LimitValue::Unlimited,
+            ] {
+                let q = LimitValueQuery::with_value(level, None, value).unwrap();
+                assert_eq!(q.level(), level);
+                assert_eq!(q.evidence(), None);
+                assert_eq!(q.unsupported_reason(), None);
+                assert_eq!(q.value(), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn with_value_rejects_non_finite_floats() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let r =
+                LimitValueQuery::with_value(CapabilityLevel::S2, EVIDENCE, LimitValue::Float(v));
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{v}");
+        }
+    }
+
+    #[test]
+    fn with_value_reports_the_first_failed_check() {
+        let nan = LimitValue::Float(f32::NAN);
+        let msg = |r: Result<LimitValueQuery, ContractError>| match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("unexpected: {other:?}"),
+        };
+        // 段階の検査が根拠・値の検査より先
+        let m = msg(LimitValueQuery::with_value(CapabilityLevel::S0, None, nan));
+        assert!(m.contains("must not carry a value"), "{m}");
+        // 根拠の検査が値の検査より先
+        let m = msg(LimitValueQuery::with_value(CapabilityLevel::S3, None, nan));
+        assert!(m.contains("requires evidence"), "{m}");
+        let m = msg(LimitValueQuery::with_value(
+            CapabilityLevel::S3,
+            EVIDENCE,
+            nan,
+        ));
+        assert!(m.contains("not finite"), "{m}");
+    }
 }
