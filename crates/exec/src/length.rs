@@ -81,7 +81,7 @@ pub(crate) fn check_lengths(
 /// 上から照らし、最初の 1 件を返す。
 /// 拒否は m・k・n のどれかが 0、要素数の積が `u64` であふれる、a・b・c のバイト数（a・b は f32 が 4、f16 が 2、c は 4）が
 /// `u64` であふれる、どれかのバイト数が `max_buffer_bytes` を超える（ちょうどは通る）の 4 種。
-/// 小さな行列積の 2 つの入口が、能力の問合せより前に呼ぶ。
+/// 呼び手は `query_route_small_matmul`・`small_matmul_f32`・`small_matmul_f16` の 3 つで、いずれも能力の問合せより前に呼ぶ。
 pub(crate) fn check_matmul_lengths(
     op: OpId,
     m: u64,
