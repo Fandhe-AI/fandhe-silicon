@@ -65,11 +65,15 @@ fn runtime_error_script_marks_bindings_and_full_rewrite_clears() {
 
     d.inner()
         .memory()
-        .upload(&x, 0, &[0u8; 64])
+        .upload(&x, 0, &[0u8; LEN as usize])
         .expect("upload");
-    marks.on_upload(&x, 0, 64, LEN);
+    marks.on_upload(&x, 0, LEN as usize, LEN);
     assert_eq!(marks.check_launch("successor", [&x, &w, &y]), Ok(()));
     assert_eq!(marks.check_launch("successor", [&i]), stopped);
+
+    // i を含む起動で、i から w・y へ印を伝える（x からの印は上の書き換えで消えている）。
+    assert_eq!(marks.check_launch("successor", [&i, &w, &y]), stopped);
+    assert_eq!(marks.check_launch("successor", [&w, &y]), stopped);
 
     // 根の印のある i を解放すると、i から伝わった印の w・y も表から除かれる。
     marks.on_free(&i);
