@@ -73,10 +73,24 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 | `rowless_stage_keys_are_unknown_not_no_api` | 行の無い表と、4 種類の backend と 3 つの profile の 12 個の `StubDevice` で、5 件が `check_rowless_capability_keys` を通る（`UNLISTED_FEATURE_QUERY` を返し、`NoApi` を返さない） |
 | `rowless_stage_check_reports_every_mismatch` | 既定を理由 `NoApi` の値にした表では 5 件が渡した順に全部返り、1 件だけ外した表ではその 1 件だけが返る |
 
+## 段階と値の組の規則の試験（7/8）
+
+`crates/core/tests/limit_value_query.rs` は、外の crate から公開のパスだけで `LimitValueQuery` の規則を固定する。feature は要らない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `with_value_level_and_evidence_rules` | 段階 8 値と根拠の有無の 16 組で、`S0`・`Unsupported` は拒み、`S1`・`S2` は通り、`S3`〜`S6` は根拠なしを拒む |
+| `with_value_rejects_non_finite_float` | 有限でない `Float` を拒み、`-1.0`・`0.0`・`14.0` は通る |
+| `with_value_keeps_every_form` | 4 つの形と境界の値が通り、`value()` が渡した値。`Unlimited` は数の値と等しくない |
+| `unsupported_and_capture_failed_carry_no_value` | `unsupported` は段階・理由・根拠が渡した値で値なし。`capture_failed` は `S0` で 3 つとも `None` |
+| `query_matches_the_three_parts` | `query()` の 3 欄が読み出しの 3 つと等しく、`UNLISTED_LIMIT_VALUE_QUERY.query()` は `UNLISTED_FEATURE_QUERY` と等しい |
+| `first_violation_wins` | `S3`・根拠なし・`Float(NaN)` の組は、段階と根拠の規則の文言で拒まれる |
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-core --lib limit_value
 cargo test -p fandhe-silicon-core --doc limit_value
 cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys
+cargo test -p fandhe-silicon-core --test limit_value_query
 ```
