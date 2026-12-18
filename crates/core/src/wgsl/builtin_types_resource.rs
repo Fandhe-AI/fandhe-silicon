@@ -209,7 +209,14 @@ impl ResourceBuiltin {
     /// 引数の型の組から使う形を選ぶ。
     ///
     /// `template` は `<...>` の型（`coopLoadT` だけが取る）、`args` は参照を読み出した後の引数の型。
-    pub(crate) fn resolve(self, template: Option<&Type>, args: &[Type]) -> Resolved {
+    /// `struct_has_atomic` は構造体の番号から、その構造体が atomic を（入れ子を含めて）持つかを答える
+    /// （`workgroupUniformLoad` の検査だけが使う。定義を持つ呼び手が渡す）。
+    pub(crate) fn resolve(
+        self,
+        template: Option<&Type>,
+        args: &[Type],
+        struct_has_atomic: &dyn Fn(u32) -> bool,
+    ) -> Resolved {
         if matches!(self.0, Rule::CoopLoad) {
             let Some(matrix) = template else {
                 return Err(BuiltinTypeError::MissingTemplate);
@@ -231,7 +238,7 @@ impl ResourceBuiltin {
             Rule::Texture(tex) => texture(tex, args),
             Rule::Derivative => derivative(args),
             Rule::Barrier => barrier(args),
-            Rule::UniformLoad => uniform_load(args),
+            Rule::UniformLoad => uniform_load(args, struct_has_atomic),
             Rule::ArrayLength => array_length(args),
             Rule::Vote => vote(args),
             Rule::Arithmetic { integer_only } => subgroup_value(
@@ -904,7 +911,7 @@ fn barrier(args: &[Type]) -> Resolved {
     Cursor::new(args).finish(None)
 }
 
-fn uniform_load(args: &[Type]) -> Resolved {
+fn uniform_load(args: &[Type], struct_has_atomic: &dyn Fn(u32) -> bool) -> Resolved {
     let mut c = Cursor::new(args);
     let mut out = None;
     c.expect(|t| {
@@ -912,7 +919,7 @@ fn uniform_load(args: &[Type]) -> Resolved {
         if space != AddressSpace::Workgroup {
             return None;
         }
-        if contains_atomic(store) {
+        if contains_atomic(store, struct_has_atomic) {
             return None;
         }
         out = Some(store.clone());
@@ -921,14 +928,14 @@ fn uniform_load(args: &[Type]) -> Resolved {
     c.finish(out)
 }
 
-/// 型が atomic（配列の要素を含む）か。構造体の中身はここからは見えない。
+/// 型が atomic（配列の要素・構造体のメンバーを含む）か。
 ///
-/// 契約: 構造体（`Type::Struct`）の定義はこの層に無いので、atomic を含む構造体を指すポインタの
-/// 拒否は呼び手（構造体の定義を持つ側）が行う。ここは構造体を非 atomic として受ける。
-fn contains_atomic(ty: &Type) -> bool {
+/// 構造体（`Type::Struct`）の中身はこの層には無いので、番号から答える `struct_has_atomic` に尋ねる。
+fn contains_atomic(ty: &Type, struct_has_atomic: &dyn Fn(u32) -> bool) -> bool {
     match ty {
         Type::Atomic(_) => true,
-        Type::Array { element, .. } => contains_atomic(element),
+        Type::Array { element, .. } => contains_atomic(element, struct_has_atomic),
+        Type::Struct(id) => struct_has_atomic(*id),
         _ => false,
     }
 }
@@ -1312,9 +1319,21 @@ mod tests {
     }
 
     fn run(name: &str, template: Option<&Type>, args: &[Type]) -> Resolved {
+        run_with(name, template, args, &|id| id == ATOMIC_STRUCT)
+    }
+
+    /// 番号 7 の構造体だけが atomic を持つ定義の見立て。
+    const ATOMIC_STRUCT: u32 = 7;
+
+    fn run_with(
+        name: &str,
+        template: Option<&Type>,
+        args: &[Type],
+        struct_has_atomic: &dyn Fn(u32) -> bool,
+    ) -> Resolved {
         resource_builtin(name)
             .expect("known word")
-            .resolve(template, args)
+            .resolve(template, args, struct_has_atomic)
     }
 
     fn mark(name: &'static str) {
@@ -1886,6 +1905,29 @@ mod tests {
         err(
             "workgroupUniformLoad",
             &[ptr(AddressSpace::Private, m)],
+            at(0),
+        );
+        let plain = Type::Struct(1);
+        ok(
+            "workgroupUniformLoad",
+            &[ptr(wg, plain.clone())],
+            &[ptr(wg, plain)],
+            Some(Type::Struct(1)),
+        );
+        err(
+            "workgroupUniformLoad",
+            &[ptr(wg, Type::Struct(ATOMIC_STRUCT))],
+            at(0),
+        );
+        err(
+            "workgroupUniformLoad",
+            &[ptr(
+                wg,
+                Type::Array {
+                    element: Box::new(Type::Struct(ATOMIC_STRUCT)),
+                    count: ArrayCount::Fixed(2),
+                },
+            )],
             at(0),
         );
         let a = rt_array(AddressSpace::Storage(AccessMode::Read));
