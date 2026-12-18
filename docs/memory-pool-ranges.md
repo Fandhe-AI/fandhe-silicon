@@ -45,8 +45,7 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 
 ゼロ化中の範囲と、`reclaim` の後の範囲は件数に入らない。
 
-- `cargo test -p fandhe-silicon-core --lib memory::pool_range`
-- `cargo test -p fandhe-silicon-core --doc PoolRangeTable`
+確かめ方は次の節の `--lib memory::pool_range` に加え、`cargo test -p fandhe-silicon-core --doc counted_pending` を使う。
 
 ## 確かめ方
 

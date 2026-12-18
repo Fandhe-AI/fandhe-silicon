@@ -299,6 +299,22 @@ mod tests {
     }
 
     #[test]
+    fn pending_release_count_follows_release_reclaim_and_finish() {
+        for strategy in ALL {
+            let expected = u64::from(strategy.counts_toward_pending_release());
+            let mut table = PoolRangeTable::new(64, strategy).unwrap();
+            let range = table.allocate(32, 1).unwrap();
+            assert_eq!(table.counted_pending_releases(), 0);
+            let released = table.release(range).map_err(|(e, _)| e).unwrap();
+            assert_eq!(table.counted_pending_releases(), expected);
+            let zeroing = table.reclaim(released).map_err(|(e, _)| e).unwrap();
+            assert_eq!(table.counted_pending_releases(), 0);
+            table.finish_zeroing(zeroing).map_err(|(e, _)| e).unwrap();
+            assert_eq!(table.counted_pending_releases(), 0);
+        }
+    }
+
+    #[test]
     fn three_allocations_do_not_overlap() {
         for strategy in ALL {
             let mut table = PoolRangeTable::new(256, strategy).expect("table");
