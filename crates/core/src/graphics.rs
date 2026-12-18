@@ -1510,6 +1510,8 @@ mod multiview;
 pub use multiview::{
     ViewMask, check_view_mask, check_view_mask_limit, check_view_mask_match, view_mask_requirements,
 };
+mod multisample;
+pub use multisample::{MultisampleState, check_multisample_count_match, check_multisample_state};
 
 /// `PixelFormat`・`DepthFormat` の値の数と、`TextureFormat` への変換で名前が保たれることを core の中で固定する試験。
 /// 番号を返す `match` は `_` の腕を持たないので、値を足すとコンパイルが落ちて番号を足させる。

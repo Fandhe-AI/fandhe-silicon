@@ -22,7 +22,7 @@ use core::any::Any;
 use core::fmt;
 
 use crate::capability::{BackendKind, Capabilities};
-use crate::error::ContractError;
+use crate::error::{CompletionStateEx, ContractError};
 use crate::execution::CommandQueue;
 use crate::memory::MemoryOps;
 use crate::pipeline_input_kind::PipelineInputKinds;
@@ -261,6 +261,51 @@ pub trait Device: Capabilities + Any {
     #[cfg(feature = "artifact-inspection")]
     fn artifact_hooks(&self) -> Option<&dyn crate::artifact::ArtifactHooks> {
         None
+    }
+
+    /// device が持つ投入の完了の確かめ。
+    ///
+    /// 既定の本体は `Unknown`（確かめていないものを完了と言わない）。確かめる実装だけが上書きする。対応するタスクのポインタ: TASK-1879。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     BackendKind, CapabilityLevel, Capabilities, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+    /// use fandhe_silicon_core::error::CompletionStateEx;
+    /// use fandhe_silicon_core::execution::CommandQueue;
+    /// use fandhe_silicon_core::memory::MemoryOps;
+    ///
+    /// struct Bare;
+    /// impl Capabilities for Bare {
+    ///     fn query(&self, _f: FeatureId) -> CapabilityLevel { unreachable!() }
+    ///     fn limits(&self) -> &LimitsTable { unreachable!() }
+    /// }
+    /// impl Device for Bare {
+    ///     fn backend(&self) -> BackendKind { unreachable!() }
+    ///     fn ownership(&self) -> &DeviceOwnership { unreachable!() }
+    ///     fn generation(&self) -> u64 { 0 }
+    ///     fn memory(&self) -> &dyn MemoryOps { unreachable!() }
+    ///     fn queue(&self) -> &dyn CommandQueue { unreachable!() }
+    ///     fn diagnostics(&self) -> DeviceDiagnostics { unreachable!() }
+    ///     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter { unreachable!() }
+    /// }
+    /// assert_eq!(Bare.poll_device(), CompletionStateEx::Unknown);
+    /// ```
+    fn poll_device(&self) -> CompletionStateEx {
+        CompletionStateEx::Unknown
+    }
+
+    /// device が持つ投入の完了までの待ち。feature `native-blocking-wait` のビルドにだけある。
+    ///
+    /// 既定の本体は `Unsupported` を返す。待てる実装だけが上書きする。対応するタスクのポインタ: TASK-1879。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<core::time::Duration>) -> Result<(), ContractError> {
+        let _ = timeout;
+        Err(ContractError::Unsupported {
+            op: "wait_device",
+            backend: self.backend(),
+        })
     }
 
     /// device を明示に破棄する。値を消費する。

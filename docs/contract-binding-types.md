@@ -89,6 +89,58 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方: `cargo test -p fandhe-silicon-core --test binding_visibility`
 
+## 完了の条件の確かめ（4/4）
+
+引く対象は `b5b15d2356dedfef06990f26db846918d3f75fea`（3/4 の squash）。下の件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。どれも 1 件。
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 口 2 | `crates/core/src/binding.rs` | `empty`・`bits` | 各 1 |
+| 関数 3 | `crates/core/src/binding/visibility_check.rs` | `visibility_requirements`・`check_visibility_capability`・`validate_stage_visibility` | 各 1 |
+| 型 2 | 同上 | `StageBindings`・`StageUse` | 各 1 |
+| module の中の試験 8 | 同上 | `requirements_order_mesh_before_ray`・`capability_insufficient_returns_first_shortfall`・`non_single_stage_is_rejected`・`not_extracted_reports_minimum_group_and_binding`・`extracted_missing_and_minimum_and_duplicates`・`stages_are_checked_in_contract_bit_order`・`capability_without_graphics_boundaries`・`empty_layout_slots_are_skipped` | 各 1 |
+| 外の crate の試験 12 | `crates/core/tests/binding_visibility.rs` | `constant_bits_are_fixed`・`none_is_empty_and_union_is_bitwise_or`・`requirements_follow_mesh_then_ray_order`・`without_graphics_only_none_and_compute_pass`・`with_graphics_missing_features_are_reported_with_their_levels`・`required_levels_come_from_the_callback`・`not_extracted_requires_every_entry_to_include_the_stage`・`extracted_checks_presence_and_visibility`・`stage_must_be_a_single_stage_and_is_checked_first`・`violations_are_reported_in_stage_group_binding_order`・`empty_group_slots_are_skipped_or_missing`・`validation_does_not_change_its_inputs` | 各 1 |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test binding_visibility` | 12 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib visibility_check` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc binding` | 16 | 0 | 0 |
+
+### `make public-api-check`
+
+最終行は `ok: 10 public API document(s) checked, no wgpu-family references`。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`visibility_check.rs` と `binding_visibility.rs` のどちらも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/4 | `081762c9` | 0 行 | 0 | 0 |
+| 3/4 | `b5b15d23` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 の squash | `b5b15d2356dedfef06990f26db846918d3f75fea` |
+| 3/4 を祖先に持つ main の push の run | `50220627091` |
+| run の head | `3c75f837605667b673a16faf73bc7edb0f55df01` |
+| 結論 | success |
+
+3/4 の squash 自身の push の run（`50219125777`）の結論は cancelled。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
