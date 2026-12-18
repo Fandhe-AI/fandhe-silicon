@@ -214,6 +214,8 @@ fn native_kernels_defaults_to_none() {
     assert!(d.native_kernels().is_none());
 }
 
+// `wait_device` は native-blocking-wait の cfg 限定。ファイル全体のゲートと Cargo.toml の required-features に加え、ここでも明示する。
+#[cfg(feature = "native-blocking-wait")]
 #[test]
 fn wait_device_defaults_to_unsupported() {
     let d = DefaultDevice {
