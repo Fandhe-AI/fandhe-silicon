@@ -114,3 +114,73 @@ host の列は受けない。
 cargo test -p fandhe-silicon-exec --locked --test small_matmul_routes
 cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --test small_matmul_device
 ```
+
+## 完了の条件の確かめ（6/6）
+
+引く対象は `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7`（5/6 の squash）。件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。試験は HEAD `17815cd6f39dbbaccb051dbe51903077d949c0df` で流した。
+
+### 型・値・関数・試験の所在
+
+`git grep -nE '^ *pub (fn|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 型 2 | `crates/exec/src/operands.rs` | `SmallMatmulF32Operands`・`SmallMatmulF16Operands` | 各 1 |
+| 値 3 | `crates/exec/src/route.rs` | `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16`・`UnavailableReason::NativeShapesUnknown` | 各 1 |
+| 関数 3 | `crates/exec/src/entry.rs` | `small_matmul_f32`・`small_matmul_f16`・`query_route_small_matmul` | 各 1 |
+
+試験は `#[test]` の直後の `fn` の名前を引いた。名前の重なりは各ファイルで 0。
+
+| ファイル | 引いた試験 | 件数 |
+| -------- | ---------- | ---- |
+| `crates/exec/src/entry.rs` | 上の表の 4 本と `query_route_small_matmul_` で始まる 5 本 | 各 1 |
+| `crates/exec/src/length.rs` | `matmul_checks_reject_each_case`・`matmul_limit_applies_to_each_column`・`matmul_exact_limit_returns_element_counts`・`check_lengths_rejects_matmul_ops` | 各 1 |
+| `crates/exec/src/select.rs` | `matmul_never_selects_native` | 1 |
+| `crates/exec/tests/small_matmul_lengths.rs` | 名前は上の表 | 6 |
+| `crates/exec/tests/small_matmul_routes.rs` | 名前は上の表 | 7 |
+| `crates/exec/tests/small_matmul_device.rs` | 名前は上の表 | 2 |
+
+### 試験の件数
+
+結果の行（`test result:`）を全部足した。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-exec --locked` | 166 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait` | 218 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features fault-injection` | 204 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --test small_matmul_lengths` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --test small_matmul_routes` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --test small_matmul_device` | 2 | 0 | 0 |
+
+feature を付けない構成の出力に `small_matmul_device` は 0 回。この試験のファイルは `required-features = ["native-blocking-wait"]` で、流れない。
+
+### 公開の面の検査
+
+`make exec-surface-check` の `record:` の行は `op_fns=11`・`op_fns_with_report=11`・`unlisted_fns=0`。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`entry.rs`・`length.rs`・`select.rs` と上の 3 つの試験のファイルのどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`<c>^..<c>`）の差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/6 | `23583b8f` | 0 行 | 0 | 0 |
+| 3/6 | `1e08dbe7` | 0 行 | 0 | 0 |
+| 4/6 | `8239da70` | 0 行 | 0 | 0 |
+| 5/6 | `8445e52c` | 0 行 | 0 | 0 |
+
+`crates/exec/Cargo.toml` の差は 5/6 だけにあり、`[[test]]` の 1 項目（追加 4 行）。
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/6 の squash | `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7` |
+| 5/6 を祖先に持つ main の push の run | `50172323643` |
+| run の head | `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7` |
+| 結論 | success |
