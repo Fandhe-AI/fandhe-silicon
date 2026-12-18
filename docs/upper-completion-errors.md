@@ -89,3 +89,63 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `cargo test -p fandhe-silicon-upper --test upper_work_done_poll`
 - `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_device_poll_wait`
 - `make upper-source-check`
+
+## 完了の条件の確かめ
+
+本節は、本リポで観測できる値だけを書く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2397）。
+
+### 名前の `git grep` の件数
+
+2/8・3/8・4/8 の method は `git grep -n -F '<名前>' -- crates/upper/src/device.rs` の行数。試験の関数の名前は `git grep -n -w '<名前>' -- crates/upper/tests` の行数。基準の tree で引いた値。
+
+| 段 | PR | squash | 名前と件数 |
+| -- | -- | ------ | ---------- |
+| 2/8 | #22511 | `a3e28a5a` | `pub fn poll(` 2（`Queue` と `UpperDevice`）・`pub fn poll_ex(` 1・`pub fn on_submitted_work_done` 2。試験 `poll_and_poll_ex_delegate_once_and_return_values_as_is`・`poll_passes_token_through_so_foreign_token_is_lost`・`on_submitted_work_done_delegates_once_and_passes_callback_through`（各 1） |
+| 3/8 | #22519 | `b822b390` | `pub fn wait(` 1。試験 `device_poll_delegates_once_and_returns_value_as_is`・`device_wait_passes_timeout_and_returns_result_as_is`（各 1） |
+| 4/8 | #22530 | `439b57a0` | `pub fn push_error_scope` 1・`pub fn on_uncaptured_error` 1。試験 `push_error_scope_captures_matching_error_and_pop_returns_it`・`push_error_scope_ignores_non_matching_kind`・`on_uncaptured_error_registers_handler_that_is_notified`（各 1） |
+| 5/8 | #22539 | `bb14752d` | `work_done_maps_to_on_complete_once`・`work_done_passes_lost_as_is`・`work_done_keeps_no_token`・`poll_values_pass_through`・`unknown_is_not_rounded`・`poll_calls_once`（各 1） |
+| 6/8 | #22543 | `ce9c2b04` | `device_poll_passes_all_five`・`device_wait_passes_value`・`device_wait_uses_default_body`（各 1） |
+| 7/8 | #22549 | `06406ce3` | `scope_captures_returned_error_as_is`・`scope_without_error_pops_none`・`scope_kind_mismatch_is_skipped`・`non_innermost_pop_is_rejected`・`uncaptured_error_reaches_handler_as_is`・`uncaptured_without_handler_is_retained`・`wasm_callbacks_accept_non_send`（各 1） |
+
+引いた tree は `dc41da53b9f797f9b9afea05400ec746911c95d4`。
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-upper --test upper_completion` | 6 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_completion` | 6 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --test upper_device_wait` | 2 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_device_wait` | 3 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --test upper_error_scope` | 7 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_error_scope` | 9 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --test upper_work_done_poll` | 3 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_work_done_poll` | 3 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --test upper_device_poll_wait` | 1 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_device_poll_wait` | 2 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-upper --doc` | 9 passed; 0 failed; 0 ignored と 15 passed; 0 failed; 0 ignored（`test result:` の 2 行） |
+| `cargo test -p fandhe-silicon-upper --features native-blocking-wait --doc` | 11 passed; 0 failed; 0 ignored と 13 passed; 0 failed; 0 ignored（`test result:` の 2 行） |
+
+### 検査の `record:`
+
+| コマンド | `record:` の行 |
+| -------- | -------------- |
+| `make upper-source-check` | `commit=3fd41fd644f4 rs_files=8 build_rs=no global_state=0 env_fs=0 table_fns=7 contract_ops=14 contract_calls=3 contract_call_mismatch=0 dispatch_ex=0 failure_constructs=0` |
+| `make upper-layer-check` | `commit=3fd41fd644f415378f60acbd3b8d3dd6771fd325 rs_files=21 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_pkgs=7 measure_contract_pkgs=3 measure_forbidden=0` |
+
+### wasm32 の型検査
+
+`make wasm-verify` は成功した。upper の試験の `cargo check --tests --locked --target wasm32-unknown-unknown` は、feature なしと `--features native-blocking-wait` の 2 通りとも通った。
+
+### 差と run
+
+| 項目 | 値 |
+| ---- | -- |
+| `#[ignore` の行頭の属性の数（`crates/upper/tests/*.rs`・`crates/upper/src/`） | 0 |
+| `#[ignore` の増減（各 squash の差の行） | 6 つの squash とも 0 |
+| 依存の差（各 squash で `Cargo.lock`・ルートの `Cargo.toml`・`deps-approved.toml`・`crates/*/Cargo.toml`） | 5/8 だけが `crates/upper/Cargo.toml` を変え、ほかの 5 つの squash はファイル 0 |
+| `crates/upper/Cargo.toml` の差 | 5/8 は dev-dependency の `fandhe-silicon-core` の feature に `fault-injection` を足した 1 行。依存の追加は無い |
+| unsafe の差（各 squash の `crates` の追加・削除行で `unsafe` を含む行） | 6 つの squash とも 0 行 |
+| CI の run | main の push の run `50295697664`（head `77b101ad`。`06406ce3` を祖先に持つ）が success |
+
+確かめた base は `3fd41fd644f415378f60acbd3b8d3dd6771fd325`。
