@@ -95,3 +95,75 @@ cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_
 - `zero_sign_free_rows_ignore_sign`: 旗が立つ参照の零は実測の零の符号を問わない。旗が立たない側は符号まで比べる。
 - `fma_rounding_classes`: `FmaRounding` の行で保つ参照は `Single`、2 回丸めの参照は `Double`、どちらとも違う値は `Neither`。ほかの群の行は `None`。
 - `tally_counts_by_op_and_type`: 演算と型ごとの `tally_bits` の件数と `coincident` が試験の中の数え方と一致。長さ 0 は `EmptyInput`、長さ違いは `LengthMismatch`。`fast_math_sensitive` が群と引数の値で決まる。
+
+## 完了の条件の確かめ（TASK-2150）
+
+引く対象は `06df2626fcc8390b4ebaf46962d55f39c0849009`（5/6 の squash）。作業木の 4 つのファイル（`parity/numeric_inputs.rs`・`parity/numeric_compare.rs`・`tests/parity_numeric_inputs.rs`・この頁）は、この squash との差が 0。
+
+### 名前の所在
+
+名前の範囲は公開の型・定数・関数・メソッドと試験の関数。`git grep -nE '^ *pub const <名前>\b' <コミット> -- <ファイル>`（定数）と `git grep -nE '^ *(pub(\([a-z]+\))? )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>`（そのほか）を名前ごとに引いた。
+
+| 段 | ファイル | 名前 | 件数 |
+| -- | -------- | ---- | ---- |
+| 2/6 | `parity/numeric_inputs.rs` | `NUMERIC_INPUT_SEED`・`NUMERIC_INPUT_TABLE_SHA256` | 各 1 |
+| 2/6 | 同上 | `NumericType`・`ConvertTarget`・`NumericOp`・`NumericGroup`・`NumericRow`・`NumericInputTable` | 各 1 |
+| 2/6 | 同上 | `boundary_values`・`numeric_input_table`・`fast_math_sensitive` | 各 1 |
+| 2/6 | 同上 | `NumericRow` のメソッド `op`・`input_type`・`group`・`args`・`keep`・`flush`・`double_rounded`・`keep_zero_sign_free`・`flush_zero_sign_free`・`has_nan_operand`・`clamp_bounds_inverted` | 各 1 |
+| 2/6 | 同上 | `NumericInputTable` のメソッド `seed`・`rows`・`to_bytes`・`sha256` | 各 1 |
+| 2/6 | 同上の module の試験 8 | `sha256_matches_constant`・`two_generations_give_same_bytes`・`boundary_counts_and_inverted_clamp`・`selected_groups_meet_their_conditions`・`conversion_to_normalized_integers`・`flush_reference_removes_subnormals`・`row_flags`・`fast_math_sensitivity` | 各 1 |
+| 3/6 | `parity/numeric_compare.rs` | `BitClass`・`NanPropagation`・`FmaRoundingClass`・`BitTally` | 各 1 |
+| 3/6 | 同上 | `classify_bits`・`classify_nan_propagation`・`classify_fma_rounding`・`tally_bits` | 各 1 |
+| 3/6 | 同上の module の試験 9 | `integer_row_accepts_sign_extended_and_raw_actual`・`tally_error_order`・`coincident_counts_only_equal_references`・`nan_reference_ignores_payload_and_sign`・`zero_sign_is_ignored_only_with_flag`・`row_without_keep_is_none`・`nan_propagation_other_and_none`・`fma_neither_and_non_fma_none`・`tally_filters_and_counts_flush_neither` | 各 1 |
+| 4/6 | `tests/parity_numeric_inputs.rs` の試験 6 | 上の「外からの試験」の節の 6 つ | 各 1 |
+| 5/6 | 同上の試験 6 | 上の「外からの試験（比べ方）」の節の 6 つ | 各 1 |
+
+### 試験の件数
+
+このブランチの作業木で流した。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs` | 12 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_` | 17 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_` | 6 | 0 | 0 |
+
+feature なしの `cargo test -p fandhe-silicon-core` は failed 0 で、出力に `parity_numeric_inputs` を含む行は 0。
+
+### 表の行の数と sha256
+
+`numeric_input_table()` の `rows()` を (群, 型) で数えた。
+
+| 群 | f16 | f32 | f64 |
+| -- | --- | --- | --- |
+| `Boundary` | 7,890 | 7,890 | 7,890 |
+| `OutputSubnormal` | 256 | 320 | 320 |
+| `FmaRounding` | 64 | 64 | 64 |
+| `Conversion` | 0 | 200 | 0 |
+| 型の合計 | 8,210 | 8,474 | 8,274 |
+
+総計は 24,958 行。`NUMERIC_INPUT_TABLE_SHA256` の 16 進は `491799477acf3f49c9a82a93a4747161a58c3ac5ee357e29e99a5600e6ca0946`。module の試験 `sha256_matches_constant` が通る。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、3 つのファイル（`parity/numeric_inputs.rs`・`parity/numeric_compare.rs`・`tests/parity_numeric_inputs.rs`）のどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測った。依存はルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`。4/6 は `crates/core/Cargo.toml` に `[[test]]`・`name`・`required-features`・空行の 4 行を足していて、依存の行は無い。
+
+| 段 | squash | 依存の差 | 変更行の `unsafe` | 変更行の `#[ignore` |
+| -- | ------ | -------- | ----------------- | ------------------- |
+| 2/6 | `0c9091e4` | 0 行 | 0 | 0 |
+| 3/6 | `bccde0ec` | 0 行 | 0 | 0 |
+| 4/6 | `c6ce57f4` | 0 行 | 0 | 0 |
+| 5/6 | `06df2626` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/6 を祖先に持つ main の push の run | `50283090634`（head `bb14752d797dcf805fa3e22cb6416c607dfce572`） |
+| 結論 | success |
+
+5/6 の squash 自身の push の run（`50282905243`）の結論は cancelled。
