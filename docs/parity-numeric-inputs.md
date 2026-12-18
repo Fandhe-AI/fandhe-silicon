@@ -45,3 +45,21 @@ cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_
 ```
 
 lib の試験 8 本（sha256 の一致・2 回の生成で同じバイト列・`Boundary` の行の数と lo > hi の `Clamp`・選ぶ群の条件・変換結果・flush・旗・fast_math_sensitive）と doctest 2 本。
+
+## 比べ方（numeric_compare）
+
+`crates/core/src/parity/numeric_compare.rs`（feature `test-support` の裏）。行と実測のビット列を分類して数える。合否は返さず、閾値も使わない。
+
+- 比べる幅は出力の型のビット幅（f16 は 16、f32 は 32、f64 は 64、snorm8・unorm8 は 8、snorm16・unorm16 は 16）。参照と実測の両方に同じ幅の mask を掛けてから見る。整数の出力には NaN と零の符号の規則を当てない。
+- NaN の参照には、実測が NaN なら一致（payload と符号は見ない）。旗が立つ参照の零には、実測が零なら一致（符号は問わない）。
+- `classify_bits`: `keep()` が `None` の行は `None`。保つ参照を先に比べて一致なら `Keep`、次に落とす参照と一致なら `Flush`、ほかは `Neither`。二つの参照が同じビットなら `Keep`。
+- `classify_nan_propagation`: NaN の引数を持つ `Min`・`Max`・`Clamp` の行だけ `Some`。実測が NaN なら `Nan`、NaN でない引数と値が等しければ `OtherOperand`（+0 と -0 は等しい）、ほかは `Other`。
+- `classify_fma_rounding`: `FmaRounding` の行だけ `Some`。`keep()` と一致なら `Single`、`double_rounded()` と一致なら `Double`、ほかは `Neither`。
+- `tally_bits`: 渡した (演算, 型) の行だけを数え、`classify_bits` が `None` の行は数えない。`BitTally` の欄は `keep`・`flush`・`neither` と、`Keep` の行のうち二つの参照が同じビットだった行の数 `coincident`。長さ違いは `LengthMismatch`、長さ 0 は `EmptyInput`（長さ違いを先に見る）。確保しない。
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_compare
+cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_compare
+```
+
+lib の試験 9 本（整数の行の幅・誤りの順・`coincident`・NaN の参照の payload と符号の無視・`zero_sign_free` の有無による ±0 の比べ方・`Keep` の無い行が `None`・`NanPropagation::Other` と省略・FMA の `neither` と FMA でない行の `None`・集計の絞り込みと `flush`・`neither` の数え方）と doctest 4 本。

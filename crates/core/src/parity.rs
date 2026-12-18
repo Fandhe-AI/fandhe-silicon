@@ -17,6 +17,7 @@ pub mod fallback_reference;
 pub mod gemm_gate;
 pub mod gemm_inputs;
 pub mod gemm_population;
+pub mod numeric_compare;
 pub mod numeric_inputs;
 pub mod pixel;
 pub mod special_values;
