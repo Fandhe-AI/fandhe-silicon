@@ -26,14 +26,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 `TextureOrigin` は `x`・`y`・`z` を `u32` で持つ。`Debug`・`Clone`・`Copy`・`PartialEq`・`Eq` を実装する。
 
-`TextureCopySpec<T>` は `texture: T`・`mip_level: u32`・`origin: TextureOrigin` を持つ。
+`TextureCopySpec<T>` は `texture: T`・`mip_level: u32`・`origin: TextureOrigin`・`aspect: TextureAspect` を持つ。
 `#[non_exhaustive]` で、`Debug`・`Clone`・`Copy` を実装する（`Clone`・`Copy` は `T` が実装するとき）。
 外の crate は構造体式で組めず、次の 2 つの口を使う。どちらも検査せず、失敗せず、panic しない。
 
-| 口 | `texture` | `mip_level` | `origin` |
-| -- | --------- | ----------- | -------- |
-| `whole(texture)` | 渡した値 | 0 | `(0, 0, 0)` |
-| `new(texture, mip_level, origin)` | 渡した値 | 渡した値 | 渡した値 |
+| 口 | `texture` | `mip_level` | `origin` | `aspect` |
+| -- | --------- | ----------- | -------- | -------- |
+| `whole(texture)` | 渡した値 | 0 | `(0, 0, 0)` | `All` |
+| `new(texture, mip_level, origin)` | 渡した値 | 渡した値 | 渡した値 | `All` |
 
 確かめ方:
 
