@@ -63,3 +63,19 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 ## 今の値の補い（base 2b3b38b）
 
 「所在」の表の `CommandQueue` の「必須のメソッドは …」の行は記録時点の値で、書き換えない。今は `CommandQueue` に、必須の `max_buffer_bytes` と、既定の本体を持つ `dispatch_checked` が足されている（[dispatch-checked-default.md](dispatch-checked-default.md)、TASK-569）。
+
+## device 全体の値を集める関数（TASK-1879）
+
+`crates/core/src/execution/device_wide.rs` の 3 つの関数を `execution` から公開する。
+
+| 関数 | 動き |
+| ---- | ---- |
+| `fold_device_poll` | 完了の値の列を 1 つにする。`Pending` と `Lost` が混ざると `Pending` を返す。空の列は `Complete` |
+| `fold_instance_poll` | device ごとの値の列を同じ順位で 1 つにする。空の列は `Complete` |
+| `wait_each` | 要素を渡された順に閉包で待つ。2 つ目が `Timeout` を返すと、その値を返して 3 つ目を呼ばない |
+
+`wait_each` だけは feature `native-blocking-wait` の裏にある。各関数の rustdoc の例で動きを確かめる。
+
+```bash
+cargo test -p fandhe-silicon-core --doc --all-features
+```
