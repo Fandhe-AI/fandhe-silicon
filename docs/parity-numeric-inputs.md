@@ -80,3 +80,18 @@ cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_
 - `output_subnormal_rows_have_normal_inputs`: `OutputSubnormal` の入力が 0 でない正規化数、`keep()` が 0 でない非正規化数。(演算, 型) ごとの行数と群の合計 896。
 - `fma_rounding_rows_differ`: `FmaRounding` の各型 64 行で `keep()` と `double_rounded()` が異なり、`keep()` が試験の中の正確な 1 回丸めと一致（照合できた行は型ごとに 64）。
 - `conversion_rows_follow_rounding`: `Conversion` の f16・snorm・unorm への変換の丸め・飽和・NaN の値。
+
+## 外からの試験（比べ方）
+
+同じ `crates/core/tests/parity_numeric_inputs.rs` に、比べ方の公開の関数（`classify_bits`・`classify_nan_propagation`・`classify_fma_rounding`・`tally_bits`）と `fast_math_sensitive` を呼ぶ試験を足す（TASK-2150）。期待はリテラルか試験の中の独立した数え方で書き、製品の関数から作らない。このファイルの試験は合わせて 12 本（`12 passed`）。
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs
+```
+
+- `bit_classes_split_keep_and_flush`: 保つ参照と落とす参照が分かれる行で、実測が `Keep`・`Flush`・`Neither` に分かれる。二つの参照が同じ行は保つ側の値で `Keep`。
+- `nan_matches_any_nan`: 参照が NaN の行は payload と符号が違う NaN でも `Keep`。参照が有限で実測が NaN なら `Neither`。
+- `nan_operand_rows_use_propagation`: NaN の引数を持つ `Min`・`Max`・`Clamp` の行だけ、`classify_bits` が `None`・`classify_nan_propagation` が `Some`。`Nan`・`OtherOperand`（+0 と -0 は等しい）・`Other` に分かれる。
+- `zero_sign_free_rows_ignore_sign`: 旗が立つ参照の零は実測の零の符号を問わない。旗が立たない側は符号まで比べる。
+- `fma_rounding_classes`: `FmaRounding` の行で保つ参照は `Single`、2 回丸めの参照は `Double`、どちらとも違う値は `Neither`。ほかの群の行は `None`。
+- `tally_counts_by_op_and_type`: 演算と型ごとの `tally_bits` の件数と `coincident` が試験の中の数え方と一致。長さ 0 は `EmptyInput`、長さ違いは `LengthMismatch`。`fast_math_sensitive` が群と引数の値で決まる。

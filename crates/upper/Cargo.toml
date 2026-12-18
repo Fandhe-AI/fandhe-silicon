@@ -19,7 +19,7 @@ native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait", "fandhe-sili
 
 # 試験用の device（StubDevice）を使う統合テスト用。製品の依存には入らない。
 [dev-dependencies]
-fandhe-silicon-core = { path = "../core", features = ["test-support"] }
+fandhe-silicon-core = { path = "../core", features = ["test-support", "fault-injection"] }
 
 # wait_blocking を呼ぶ統合テストは feature の下でだけ組む。
 [[test]]

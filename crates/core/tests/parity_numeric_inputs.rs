@@ -1,4 +1,4 @@
-//! 数値の入力の表の外からの試験（spec TASK-2150 の 4/6）。
+//! 数値の入力の表と比べ方の外からの試験（spec TASK-2150 の 4/6・5/6）。
 //! feature `test-support` の裏にだけ存在する公開の道具を対象にする。
 //!
 //! 期待は、リテラルか、この試験の中の独立した計算で書く。
@@ -6,10 +6,15 @@
 use std::collections::HashSet;
 
 use fandhe_silicon_core::parity::fallback_inputs::S_VALUES;
+use fandhe_silicon_core::parity::numeric_compare::{
+    BitClass, FmaRoundingClass, NanPropagation, classify_bits, classify_fma_rounding,
+    classify_nan_propagation, tally_bits,
+};
 use fandhe_silicon_core::parity::numeric_inputs::{
     ConvertTarget, NumericGroup, NumericOp, NumericRow, NumericType, boundary_values,
-    numeric_input_table,
+    fast_math_sensitive, numeric_input_table,
 };
+use fandhe_silicon_core::parity::tolerance::CompareError;
 
 const TYPES: [NumericType; 3] = [NumericType::F16, NumericType::F32, NumericType::F64];
 
@@ -35,6 +40,12 @@ fn is_nan(ty: NumericType, bits: u64) -> bool {
 
 fn is_zero(ty: NumericType, bits: u64) -> bool {
     parts(ty, bits) == (0, 0)
+}
+
+fn is_inf(ty: NumericType, bits: u64) -> bool {
+    let (e, _) = fmt(ty);
+    let (ef, mf) = parts(ty, bits);
+    ef == (1u64 << e) - 1 && mf == 0
 }
 
 fn is_subnormal(ty: NumericType, bits: u64) -> bool {
@@ -415,4 +426,283 @@ fn conversion_rows_follow_rounding() {
     assert_eq!(conv(Snorm8, (-0.5_f32).to_bits()), (-64_i64) as u64);
     assert_eq!(conv(Snorm8, 0x3EFF_FFFF), 63);
     assert_eq!(conv(Snorm8, 0x3F00_0001), 64);
+}
+
+/// 出力の幅の mask。
+fn out_mask(r: &NumericRow) -> u64 {
+    match r.op() {
+        NumericOp::Convert(ConvertTarget::Snorm8 | ConvertTarget::Unorm8) => 0xFF,
+        NumericOp::Convert(ConvertTarget::Snorm16 | ConvertTarget::Unorm16) => 0xFFFF,
+        _ => match out_type(r.input_type(), r.op()) {
+            Some(NumericType::F16) => 0xFFFF,
+            Some(NumericType::F32) => 0xFFFF_FFFF,
+            _ => u64::MAX,
+        },
+    }
+}
+
+/// 型ごとの正規の NaN。
+fn canonical_nan(ty: NumericType) -> u64 {
+    match ty {
+        NumericType::F16 => 0x7E00,
+        NumericType::F32 => 0x7FC0_0000,
+        NumericType::F64 => 0x7FF8_0000_0000_0000,
+    }
+}
+
+/// 群・型・演算・args が完全に合う行をちょうど 1 行引く。
+fn find(rows: &[NumericRow], ty: NumericType, op: NumericOp, args: &[u64]) -> NumericRow {
+    let hit = rows_where(rows, |r| {
+        r.group() == NumericGroup::Boundary
+            && r.input_type() == ty
+            && r.op() == op
+            && r.args() == args
+    });
+    assert_eq!(hit.len(), 1, "{ty:?} {op:?} {args:?}");
+    *hit[0]
+}
+
+// PARITY-57
+#[test]
+fn bit_classes_split_keep_and_flush() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let r = find(rows, NumericType::F32, NumericOp::Add, &[0x0000_0001, 0x0]);
+    assert_eq!((r.keep(), r.flush()), (Some(0x1), Some(0x0)));
+    assert_eq!(classify_bits(&r, 0x1), Some(BitClass::Keep));
+    assert_eq!(classify_bits(&r, 0x0), Some(BitClass::Flush));
+    assert_eq!(classify_bits(&r, 0x3F80_0000), Some(BitClass::Neither));
+    let r = find(rows, NumericType::F16, NumericOp::Add, &[0x0001, 0x0000]);
+    assert_eq!((r.keep(), r.flush()), (Some(0x0001), Some(0x0000)));
+    assert_eq!(classify_bits(&r, 0x0001), Some(BitClass::Keep));
+    assert_eq!(classify_bits(&r, 0x0000), Some(BitClass::Flush));
+    assert_eq!(classify_bits(&r, 0x3C00), Some(BitClass::Neither));
+
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Add,
+        &[0x3F80_0000, 0x3F80_0000],
+    );
+    assert_eq!(r.keep(), r.flush());
+    assert_eq!(classify_bits(&r, r.keep().unwrap()), Some(BitClass::Keep));
+    let r = find(rows, NumericType::F16, NumericOp::Add, &[0x3C00, 0x3C00]);
+    assert_eq!(r.keep(), r.flush());
+    assert_eq!(classify_bits(&r, r.keep().unwrap()), Some(BitClass::Keep));
+}
+
+// PARITY-54
+#[test]
+fn nan_matches_any_nan() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Add,
+        &[0x7FC0_0000, 0x3F80_0000],
+    );
+    assert!(is_nan(NumericType::F32, r.keep().unwrap()));
+    for actual in [0x7FC0_0000, 0xFFC0_0000, 0x7F80_0001] {
+        assert!(is_nan(NumericType::F32, actual));
+        assert_eq!(
+            classify_bits(&r, actual),
+            Some(BitClass::Keep),
+            "{actual:#x}"
+        );
+    }
+    let fin = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Add,
+        &[0x3F80_0000, 0x3F80_0000],
+    );
+    assert!(!is_nan(NumericType::F32, fin.keep().unwrap()));
+    assert_eq!(classify_bits(&fin, 0x7FC0_0000), Some(BitClass::Neither));
+}
+
+// PARITY-58
+#[test]
+fn nan_operand_rows_use_propagation() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let mut nan_rows = 0;
+    for r in rows {
+        let ty = r.input_type();
+        let selected = matches!(r.op(), NumericOp::Min | NumericOp::Max | NumericOp::Clamp)
+            && r.args().iter().any(|&a| is_nan(ty, a));
+        if selected {
+            nan_rows += 1;
+            assert_eq!(classify_bits(r, 0), None);
+            assert!(classify_nan_propagation(r, 0).is_some());
+        } else {
+            assert_eq!(classify_nan_propagation(r, 0), None);
+        }
+    }
+    assert!(nan_rows > 0);
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Add,
+        &[0x7FC0_0000, 0x3F80_0000],
+    );
+    assert_eq!(classify_nan_propagation(&r, 0x7FC0_0000), None);
+
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Min,
+        &[0x7FC0_0000, 0x3F80_0000],
+    );
+    assert_eq!(
+        classify_nan_propagation(&r, 0x7FC0_0000),
+        Some(NanPropagation::Nan)
+    );
+    assert_eq!(
+        classify_nan_propagation(&r, 0x3F80_0000),
+        Some(NanPropagation::OtherOperand)
+    );
+    assert_eq!(
+        classify_nan_propagation(&r, 0x4000_0000),
+        Some(NanPropagation::Other)
+    );
+    let r = find(rows, NumericType::F32, NumericOp::Min, &[0x7FC0_0000, 0x0]);
+    assert_eq!(
+        classify_nan_propagation(&r, 0x8000_0000),
+        Some(NanPropagation::OtherOperand)
+    );
+}
+
+// PARITY-58
+#[test]
+fn zero_sign_free_rows_ignore_sign() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let r = find(rows, NumericType::F32, NumericOp::Min, &[0x0, 0x8000_0000]);
+    assert!(r.keep_zero_sign_free() && r.flush_zero_sign_free());
+    assert_eq!(classify_bits(&r, 0x0), Some(BitClass::Keep));
+    assert_eq!(classify_bits(&r, 0x8000_0000), Some(BitClass::Keep));
+
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Min,
+        &[0x0000_0001, 0x8000_0000],
+    );
+    assert!(!r.keep_zero_sign_free() && r.flush_zero_sign_free());
+    assert_eq!(r.keep(), Some(0x8000_0000));
+    assert_eq!(classify_bits(&r, 0x8000_0000), Some(BitClass::Keep));
+    assert_eq!(classify_bits(&r, 0x0), Some(BitClass::Flush));
+}
+
+// PARITY-55
+#[test]
+fn fma_rounding_classes() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let mut seen = 0;
+    for r in rows {
+        if r.group() != NumericGroup::FmaRounding {
+            assert_eq!(classify_fma_rounding(r, 0), None, "{:?}", r.args());
+            continue;
+        }
+        seen += 1;
+        let (keep, double) = (r.keep().unwrap(), r.double_rounded().unwrap());
+        assert_eq!(
+            classify_fma_rounding(r, keep),
+            Some(FmaRoundingClass::Single)
+        );
+        assert_eq!(
+            classify_fma_rounding(r, double),
+            Some(FmaRoundingClass::Double)
+        );
+        let mask = out_mask(r);
+        let other = canonical_nan(r.input_type());
+        assert!(other & mask != keep & mask && other & mask != double & mask);
+        assert_eq!(
+            classify_fma_rounding(r, other),
+            Some(FmaRoundingClass::Neither)
+        );
+    }
+    assert_eq!(seen, 192);
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Fma,
+        &[0x3F80_0000, 0x3F80_0000, 0x3F80_0000],
+    );
+    assert_eq!(classify_fma_rounding(&r, r.keep().unwrap()), None);
+}
+
+// PARITY-55
+#[test]
+fn tally_counts_by_op_and_type() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let actual: Vec<u64> = rows.iter().map(|r| r.keep().unwrap_or(0)).collect();
+    let ops = [
+        NumericOp::Add,
+        NumericOp::Sub,
+        NumericOp::Mul,
+        NumericOp::Fma,
+        NumericOp::Min,
+        NumericOp::Max,
+        NumericOp::Clamp,
+        NumericOp::Convert(ConvertTarget::F16),
+        NumericOp::Convert(ConvertTarget::F32),
+        NumericOp::Convert(ConvertTarget::Snorm8),
+        NumericOp::Convert(ConvertTarget::Snorm16),
+        NumericOp::Convert(ConvertTarget::Unorm8),
+        NumericOp::Convert(ConvertTarget::Unorm16),
+    ];
+    let mut total = 0;
+    for op in ops {
+        for ty in TYPES {
+            let sel = rows_where(rows, |r| {
+                r.op() == op && r.input_type() == ty && r.keep().is_some()
+            });
+            let coincident = sel
+                .iter()
+                .filter(|r| {
+                    r.flush()
+                        .is_some_and(|f| f & out_mask(r) == r.keep().unwrap() & out_mask(r))
+                })
+                .count();
+            let t = tally_bits(rows, &actual, op, ty).unwrap();
+            assert_eq!(t.keep, sel.len(), "{op:?} {ty:?}");
+            assert_eq!((t.neither, t.flush), (0, 0), "{op:?} {ty:?}");
+            assert_eq!(t.coincident, coincident, "{op:?} {ty:?}");
+            total += t.keep;
+        }
+    }
+    assert_eq!(total, rows.iter().filter(|r| r.keep().is_some()).count());
+
+    assert_eq!(
+        tally_bits(&[], &[], NumericOp::Add, NumericType::F32),
+        Err(CompareError::EmptyInput)
+    );
+    assert!(matches!(
+        tally_bits(rows, &actual[1..], NumericOp::Add, NumericType::F32),
+        Err(CompareError::LengthMismatch { .. })
+    ));
+
+    for r in rows {
+        let ty = r.input_type();
+        let want = match r.group() {
+            NumericGroup::FmaRounding => true,
+            NumericGroup::Boundary => r
+                .args()
+                .iter()
+                .any(|&a| is_nan(ty, a) || is_inf(ty, a) || is_zero(ty, a)),
+            _ => false,
+        };
+        assert_eq!(fast_math_sensitive(r), want, "{:?} {:?}", r.op(), r.args());
+    }
+    let r = find(
+        rows,
+        NumericType::F32,
+        NumericOp::Add,
+        &[0x3F80_0000, 0x3F80_0000],
+    );
+    assert!(!fast_math_sensitive(&r));
 }
