@@ -2371,6 +2371,15 @@ fn ty_storage_call(
     check_storage_texture_type("texture_storage_2d", format, access, stages, None, d)
 }
 
+fn ty_storage_named_call(
+    type_name: &str,
+    d: &impl Capabilities,
+    format: TextureFormat,
+    access: StorageTextureAccess,
+) -> Result<(), ContractError> {
+    check_storage_texture_type(type_name, format, access, ShaderStageSet::COMPUTE, None, d)
+}
+
 fn ty_storage_word(name: &str, access: &str) -> String {
     format!("texture_storage_2d<{name}, {access}>")
 }
@@ -2571,4 +2580,31 @@ fn format_elements_are_read_once_and_only_after_the_rules() {
     let got = ty_fmt_run(&[], weak, |d| ty_storage_call(d, format, access, compute));
     assert_eq!(got.1, 1);
     assert!(got.0.0.is_err());
+}
+
+// TASK-1625（ART-132）: 4 種の storage texture 名はどれも同じ規則で受理され、拒否の語に名前が反映される
+#[test]
+fn every_storage_texture_name_is_accepted_and_named_in_errors() {
+    let format = TextureFormat::Rgba8Unorm;
+    let access = StorageTextureAccess::WriteOnly;
+    for type_name in TY_STORAGE_TEXTURES {
+        let got = ty_fmt_run(&[], None, |d| {
+            ty_storage_named_call(type_name, d, format, access)
+        });
+        assert_eq!(got, ((Ok(()), vec![]), 1), "{type_name}");
+        let got = ty_fmt_run(&[], None, |d| {
+            ty_storage_named_call(type_name, d, TextureFormat::Rgba8UnormSrgb, access)
+        });
+        assert_eq!(
+            got,
+            ((rule(type_name, "operand"), vec![]), 0),
+            "{type_name}"
+        );
+        let key = ty_format_key(TextureFormat::Bgra8Unorm).expect("bgra8unorm は鍵が要る");
+        let got = ty_fmt_run(&[key], None, |d| {
+            ty_storage_named_call(type_name, d, TextureFormat::Bgra8Unorm, access)
+        });
+        let word = format!("{type_name}<bgra8unorm, write>");
+        assert_eq!(got.0.0, lacks(&word, key, "S0"), "{type_name}");
+    }
 }
