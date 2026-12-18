@@ -97,7 +97,7 @@ impl LaunchFailureMarks {
     pub fn check_launch<'a>(
         &mut self,
         op: &'static str,
-        bound: impl IntoIterator<Item = &'a BufferHandle> + Clone,
+        bound: impl IntoIterator<Item = &'a BufferHandle>,
     ) -> Result<(), ContractError> {
         self.check_keys(op, bound.into_iter().map(key_of).collect())
     }
