@@ -50,9 +50,22 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 読み出しは `level`・`unsupported_reason`・`evidence`・`value` の 4 つと、3 つの部分を `CapabilityQuery` で返す `query`。
 `UNLISTED_LIMIT_VALUE_QUERY` の `query()` は `UNLISTED_FEATURE_QUERY` と等しい。
 
+## 値の鍵の一覧と表の枠の試験（5/8）
+
+`crates/core/tests/limit_value_keys.rs` は、外の crate から公開のパスだけで `XLIMIT_VALUE_KEYS` を固定する。feature `test-support` が要る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `xlimit_value_keys_match_literals` | 長さ 47 で、リテラルの配列と順も含めて一致 |
+| `xlimit_value_keys_pass_the_key_list_check` | `FeatureId` に写した一覧が `check_key_list` を通り、全部の行の表が `check_table_keys` を通る |
+| `missing_or_extra_value_key_is_detected` | 鍵を抜く・一覧に無い行を足す・行を重ねる・一覧を重ねるで、それぞれ違反 1 件だけを返す |
+| `xlimit_value_keys_are_disjoint_from_limit_value_keys` | `LIMIT_VALUE_KEYS`（57 件）と重ならず、どれも `xlimit:` で始まる |
+| `stage_storage_limit_names_have_no_value_key` | ステージ別のストレージ上限の名前 4 つが一覧に無い |
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-core --lib limit_value
 cargo test -p fandhe-silicon-core --doc limit_value
+cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys
 ```
