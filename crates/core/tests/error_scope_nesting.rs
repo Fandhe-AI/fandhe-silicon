@@ -28,7 +28,7 @@ fn record_vf(router: &ErrorRouter, details: &[&str]) {
     }
 }
 
-/// 試験の側に持つ、15 値と期待の種類の表。
+/// 試験の側に持つ、16 値と期待の種類の表。
 fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
     use ContractError as E;
     let v = Some(ErrorFilter::Validation);
@@ -84,6 +84,7 @@ fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
             },
             i,
         ),
+        (E::PropagatedFailure { op }, i),
     ]
 }
 
@@ -102,9 +103,9 @@ fn empty_scopes_pop_none_with_zero_count() {
 #[test]
 fn nested_kinds_route_to_the_innermost_match() {
     let table = cases();
-    assert_eq!(table.len(), 15);
+    assert_eq!(table.len(), 16);
     let distinct: HashSet<_> = table.iter().map(|(e, _)| discriminant(e)).collect();
-    assert_eq!(distinct.len(), 15);
+    assert_eq!(distinct.len(), 16);
 
     // 内側が受けた・外側が受けた・どちらも受けない、の組の数。
     let (mut inner_hits, mut outer_hits, mut misses) = (0, 0, 0);
@@ -134,7 +135,7 @@ fn nested_kinds_route_to_the_innermost_match() {
             }
         }
     }
-    assert_eq!((inner_hits, outer_hits, misses), (36, 24, 75));
+    assert_eq!((inner_hits, outer_hits, misses), (39, 26, 79));
 }
 
 // DEV-306

@@ -61,7 +61,8 @@ fn class_by_match(e: &ContractError) -> Option<FailureClass> {
         | ContractError::ValidationFailed(_)
         | ContractError::BackendFailure { .. }
         | ContractError::DeviceIdentityMismatch { .. }
-        | ContractError::CapacityExceeded { .. } => Some(FailureClass::Runtime),
+        | ContractError::CapacityExceeded { .. }
+        | ContractError::PropagatedFailure { .. } => Some(FailureClass::Runtime),
         ContractError::DeviceLost { .. } => Some(FailureClass::DeviceLost),
         ContractError::Timeout => Some(FailureClass::CompletionUnknown),
         ContractError::CapabilityInsufficient { .. }
@@ -430,6 +431,7 @@ fn all_contract_errors() -> Vec<ContractError> {
             backend: BackendKind::Metal,
         },
         ContractError::UnsupportedExtensionDefault { op: "o" },
+        ContractError::PropagatedFailure { op: "o" },
     ]
 }
 
@@ -445,7 +447,7 @@ const ALL_STATES: [CompletionStateEx; 5] = [
 fn err21_entry_returns_a_class_for_every_contract_error_and_agrees_with_match() {
     let all = all_contract_errors();
     // `ContractError` は `#[non_exhaustive]` で外から網羅を取れない。値が増えたら一覧と件数を足す。
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
     for e in &all {
         assert_eq!(Some(e.failure_class()), class_by_match(e), "{e:?}");
     }

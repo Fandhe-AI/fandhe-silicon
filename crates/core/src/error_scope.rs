@@ -40,6 +40,14 @@ impl ErrorFilter {
     /// assert_eq!(ErrorFilter::of(&oom), Some(ErrorFilter::OutOfMemory));
     /// assert_eq!(ErrorFilter::of(&ContractError::Timeout), None);
     /// ```
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::error_scope::ErrorFilter;
+    ///
+    /// let e = ContractError::PropagatedFailure { op: "dispatch" };
+    /// assert_eq!(ErrorFilter::of(&e), Some(ErrorFilter::Internal));
+    /// ```
     #[must_use]
     pub fn of(error: &ContractError) -> Option<Self> {
         match error {
@@ -53,9 +61,9 @@ impl ErrorFilter {
             | ContractError::DeviceIdentityMismatch { .. }
             | ContractError::UnsupportedExtensionDefault { .. } => Some(Self::Validation),
             ContractError::AllocationFailed { .. } => Some(Self::OutOfMemory),
-            ContractError::BackendFailure { .. } | ContractError::CapacityExceeded { .. } => {
-                Some(Self::Internal)
-            }
+            ContractError::BackendFailure { .. }
+            | ContractError::CapacityExceeded { .. }
+            | ContractError::PropagatedFailure { .. } => Some(Self::Internal),
             ContractError::DeviceLost { .. }
             | ContractError::Timeout
             | ContractError::DeviceUnavailable(_) => None,
@@ -1089,23 +1097,24 @@ mod tests {
                 },
                 Some(Internal),
             ),
+            (ContractError::PropagatedFailure { op: "o" }, Some(Internal)),
             (ContractError::DeviceLost { generation: 1 }, None),
             (ContractError::Timeout, None),
             (ContractError::DeviceUnavailable("a".into()), None),
         ];
-        assert_eq!(table.len(), 15);
+        assert_eq!(table.len(), 16);
         let kinds: std::collections::HashSet<_> = table
             .iter()
             .map(|(e, _)| std::mem::discriminant(e))
             .collect();
-        assert_eq!(kinds.len(), 15);
+        assert_eq!(kinds.len(), 16);
         for (e, want) in &table {
             assert_eq!(ErrorFilter::of(e), *want, "{e:?}");
         }
         let count = |k: Option<ErrorFilter>| table.iter().filter(|(_, w)| *w == k).count();
         assert_eq!(count(Some(Validation)), 9);
         assert_eq!(count(Some(OutOfMemory)), 1);
-        assert_eq!(count(Some(Internal)), 2);
+        assert_eq!(count(Some(Internal)), 3);
         assert_eq!(count(None), 3);
     }
 

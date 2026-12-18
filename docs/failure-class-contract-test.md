@@ -43,7 +43,7 @@ TASK-272 の作業の所在と、本リポの現状の事実を置く。spec の
 | ---- | ------------ | ---- |
 | 4 組の区別 | 出どころが期待の値を返す。各組の代表と、`CompletionState::Lost`・`CompletionStateEx::Unknown` が互いに異なる値で、各組が互いに異なる種類になる（主張の主体は種類の比較）。`Unknown` が他のどの値とも異なる。`Timeout` が `Runtime` ではなく `CompletionUnknown` | `err20_sources_return_the_expected_values`・`err20_four_groups_are_pairwise_distinct_values`・`err20_groups_get_distinct_classes`・`err20_unknown_differs_from_every_other_value`・`err20_timeout_is_completion_unknown_not_a_confirmed_failure` |
 | 4 組に入らない値 | `InvalidCombination`・`ArtifactRejected`・`ValidationFailed`・`InvalidArgument`・`BackendFailure`・呼び出し時点の `DeviceLost`・`Timeout` が、入口と `match` の両方で期待の種類になり、4 組の同じ組の代表とだけ同じ種類になる。呼び出し時点の `DeviceLost` は `Runtime` ではない | `err58_sources_return_the_expected_variants`・`err58_values_get_the_expected_class_by_entry_and_by_match`・`err58_values_are_distinct_from_the_err20_groups`・`err58_call_time_device_lost_is_not_a_runtime_error` |
-| 入口と `match` の一致 | `ContractError` の全 15 値と `CompletionStateEx` の全 5 値で入口が `match` と一致する（`Pending`・`Complete` は `None`）。2 つの型で同じ組が同じ種類になる。`FailureClass` の全部の値が返る | `err21_entry_returns_a_class_for_every_contract_error_and_agrees_with_match`・`err21_entry_on_completion_state_ex_agrees_with_match`・`err21_both_types_give_the_same_class_for_the_same_group`・`err21_all_five_classes_are_returned` |
+| 入口と `match` の一致 | `ContractError` の全 16 値と `CompletionStateEx` の全 5 値で入口が `match` と一致する（`Pending`・`Complete` は `None`）。2 つの型で同じ組が同じ種類になる。`FailureClass` の全部の値が返る | `err21_entry_returns_a_class_for_every_contract_error_and_agrees_with_match`・`err21_entry_on_completion_state_ex_agrees_with_match`・`err21_both_types_give_the_same_class_for_the_same_group`・`err21_all_five_classes_are_returned` |
 
 ## 段の表
 

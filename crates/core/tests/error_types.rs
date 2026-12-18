@@ -46,8 +46,9 @@ fn contract_error_variants_construct_and_clone() {
             backend: BackendKind::Cuda,
             capacity: 4,
         },
+        ContractError::PropagatedFailure { op: "o" },
     ];
-    assert_eq!(values.len(), 15);
+    assert_eq!(values.len(), 16);
     for v in &values {
         assert_eq!(&v.clone(), v);
     }

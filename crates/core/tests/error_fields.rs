@@ -154,6 +154,15 @@ fn unsupported_extension_default_op_round_trips() {
 }
 
 #[test]
+fn propagated_failure_op_round_trips() {
+    let v = ContractError::PropagatedFailure { op: "test-op" };
+    let ContractError::PropagatedFailure { op } = v else {
+        panic!("expected PropagatedFailure");
+    };
+    assert_eq!(op, "test-op");
+}
+
+#[test]
 fn backend_failure_fields_round_trip() {
     for b in BACKENDS {
         let v = ContractError::BackendFailure {
@@ -296,7 +305,7 @@ fn changing_one_field_breaks_equality() {
     }
 }
 
-/// フィールドを持つ 13 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
+/// フィールドを持つ 14 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
 #[test]
 fn all_field_carrying_values_are_covered() {
     let all = [
@@ -333,8 +342,9 @@ fn all_field_carrying_values_are_covered() {
             backend: BackendKind::Vulkan,
             capacity: 1,
         },
+        ContractError::PropagatedFailure { op: "o" },
     ];
-    assert_eq!(all.len(), 13);
+    assert_eq!(all.len(), 14);
     for v in all {
         match v {
             ContractError::InvalidCombination(_)
@@ -349,7 +359,8 @@ fn all_field_carrying_values_are_covered() {
             | ContractError::DeviceIdentityMismatch { .. }
             | ContractError::UnsupportedExtensionDefault { .. }
             | ContractError::BackendFailure { .. }
-            | ContractError::CapacityExceeded { .. } => {}
+            | ContractError::CapacityExceeded { .. }
+            | ContractError::PropagatedFailure { .. } => {}
             other => panic!("unexpected field-less value: {other:?}"),
         }
     }

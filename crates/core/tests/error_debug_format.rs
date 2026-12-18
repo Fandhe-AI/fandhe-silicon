@@ -1,6 +1,6 @@
 //! `ContractError` の `{:?}` の書式と `ValidationFailed(String)` の定義を、別の crate から照合する公開テスト（TASK-269 の 6/8）。
 //!
-//! 仕組み: 全 15 値の `{:?}` の出力に、境界つきの値の名前の前置と、各フィールドの
+//! 仕組み: 全 16 値の `{:?}` の出力に、境界つきの値の名前の前置と、各フィールドの
 //! `名前: 値の {:?}` の部分文字列があることを見る（ERR-54。ポインタのみ）。派生の `Debug` の
 //! 出力全体の文字列は Rust が安定を約束しないので、全体の一致は照合しない。
 //! `ValidationFailed` は `fn(String) -> ContractError` への強制で形を固定し、同じ文字列の
@@ -82,11 +82,14 @@ fn expected(v: &ContractError) -> (&'static str, Vec<String>) {
                 format!("capacity: {capacity:?}"),
             ],
         ),
+        ContractError::PropagatedFailure { op } => {
+            ("PropagatedFailure", vec![format!("op: {op:?}")])
+        }
         other => panic!("value not covered by this test: {other:?}"),
     }
 }
 
-/// 全 15 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
+/// 全 16 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
 fn all_values() -> Vec<ContractError> {
     vec![
         ContractError::InvalidCombination(MULTILINE.to_string()),
@@ -128,12 +131,13 @@ fn all_values() -> Vec<ContractError> {
             backend: BackendKind::Cuda,
             capacity: u32::MAX,
         },
+        ContractError::PropagatedFailure { op: "test-op" },
     ]
 }
 
 #[test]
 fn all_values_count_is_fixed() {
-    assert_eq!(all_values().len(), 15);
+    assert_eq!(all_values().len(), 16);
 }
 
 #[test]

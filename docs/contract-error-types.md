@@ -53,7 +53,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 
 | 型 | 置き場 | 値・フィールド | derive | `#[non_exhaustive]` |
 | -- | ------ | -------------- | ------ | ------------------- |
-| `ContractError` | `crates/core/src/error.rs` | 15 値（`BackendFailure`・`CapacityExceeded` を含む。`CapacityExceeded.capacity` は `u32`） | `Debug, Clone, PartialEq, Eq` | あり |
+| `ContractError` | `crates/core/src/error.rs` | 16 値（`BackendFailure`・`CapacityExceeded`・`PropagatedFailure` を含む。`CapacityExceeded.capacity` は `u32`） | `Debug, Clone, PartialEq, Eq` | あり |
 | `DeviceLostReason` | 同上 | `Destroyed`・`Unknown`・`ValidationError(String)`・`Unrecoverable(String)` | `Debug, Clone, PartialEq, Eq` | あり |
 | `CompletionState` | 同上 | `Pending`・`Complete`・`Lost` | `Debug, Clone, Copy, PartialEq, Eq` | なし（閉じた 3 値） |
 | `CompletionStateEx` | 同上 | `Pending`・`Complete`・`RuntimeError`・`Lost`・`Unknown` | 同上 | あり |

@@ -1,6 +1,6 @@
 //! `ContractError` の `Display` と `std::error::Error` を、別の crate から照合する公開テスト（TASK-269 の 7/8）。
 //!
-//! 仕組み: 全 15 値の `to_string()` が、値ごとの英語の決まった句で始まり、フィールドが
+//! 仕組み: 全 16 値の `to_string()` が、値ごとの英語の決まった句で始まり、フィールドが
 //! そのまま（エスケープなしで）載ることを部分文字列で見る（ERR-54。ポインタのみ）。
 //! 文言の全体は契約に固定しない。`source()` が `None` であること、`dyn Error` と
 //! `Box<dyn Error + Send + Sync>` への変換ができることも見る。`{:?}` の書式は 6/8
@@ -76,11 +76,15 @@ fn expected(v: &ContractError) -> (String, Vec<String>) {
             "capacity exceeded".into(),
             vec![op.to_string(), format!("{backend:?}"), capacity.to_string()],
         ),
+        ContractError::PropagatedFailure { op } => (
+            "skipped after a failed launch: ".into(),
+            vec![op.to_string()],
+        ),
         other => panic!("value not covered by this test: {other:?}"),
     }
 }
 
-/// 全 15 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
+/// 全 16 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
 fn all_values() -> Vec<ContractError> {
     vec![
         ContractError::InvalidCombination(MULTILINE.to_string()),
@@ -122,12 +126,13 @@ fn all_values() -> Vec<ContractError> {
             backend: BackendKind::Dx12Compute,
             capacity: u32::MAX,
         },
+        ContractError::PropagatedFailure { op: "test-op" },
     ]
 }
 
 #[test]
 fn all_values_count_is_fixed() {
-    assert_eq!(all_values().len(), 15);
+    assert_eq!(all_values().len(), 16);
 }
 
 #[test]
