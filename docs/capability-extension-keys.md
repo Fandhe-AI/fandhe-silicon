@@ -88,3 +88,81 @@ cargo test -p fandhe-silicon-core --test capability_entries_rules
 ```text
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --test capability_query_entries
 ```
+
+## 完了の条件の確かめ（8/8）
+
+引く対象は `ecd56938`（7/8 の squash）。件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。試験は HEAD `733c0b9a3b057ba071792b1b75bbca86ecc5e931` で流した。
+
+### 型・関数・試験の所在
+
+名前の定義の形（`^pub const <名前>:`・`^pub (enum|struct) <名前>\b`・`fn <名前>`）で名前ごとに引いた。
+
+| ファイル | 名前 | 件数 |
+| -------- | ---- | ---- |
+| `crates/core/src/capability_extension_key.rs` | `SUBGROUP_SET_KEYS`・`CAPABILITY_EXTENSION_KEYS`・`CAPABILITY_ENTRY_KEYS` | 各 1 |
+| `crates/core/src/capability_entries.rs` | `NumericType`・`NumericUsage`・`MatrixExtensionWork`・`MatrixOperation`・`CapabilityElement`・`CapabilityEntry`・`CapabilityEntries`・`MAX_CAPABILITY_ENTRIES`・`capture_failed`・`key_query`・`entries`・`element` | 各 1 |
+| 同上 | `new`（`MatrixOperation` と `CapabilityEntries`） | 2 |
+| `crates/core/src/capability.rs` | `query_entries` | 1 |
+| `crates/core/src/capability_extension_check.rs` | `check_rowless_capability_keys`・`RowlessCapabilityKey` | 各 1 |
+| `crates/core/src/` の包む型の転送（`scoped_device.rs`・`strict_gate.rs`・`fault/decorator.rs`。試験用のモックは数えない） | `fn query_entries(` | 各 1 |
+| `crates/contract/src/dispatch_call_probe.rs` | `fn query_entries(` | 1 |
+
+試験は `#[test]` の数。
+
+| ファイル | 段 | 件数 |
+| -------- | -- | ---- |
+| `crates/core/src/capability_extension_key.rs` | 2/8 | 4 |
+| `crates/core/src/capability_entries.rs` | 3/8 | 9 |
+| `crates/core/src/capability_extension_check.rs`・`strict_gate.rs`・`fault/decorator.rs` | 4/8 | 4（`default_query_entries_calls_query_ex_once_and_fails_closed`・`only_query_entries_mismatch_is_reported`・`query_entries_is_gated_without_calling_inner`・`query_entries_follows_script`） |
+| `crates/core/tests/capability_extension_keys.rs` | 5/8 | 6 |
+| `crates/core/tests/capability_entries_rules.rs` | 6/8 | 8 |
+| `crates/core/tests/capability_query_entries.rs` | 7/8 | 6 |
+
+### 一覧の長さ
+
+`SUBGROUP_SET_KEYS` 7・`CAPABILITY_EXTENSION_KEYS` 93・`CAPABILITY_ENTRY_KEYS` 14。`capability_extension_keys` の試験が、3 つの長さと中身を確かめる。
+
+### 試験の件数
+
+結果の行（`test result:`）の件数。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --locked --features test-support,fault-injection --test capability_extension_keys` | 6 | 0 | 0 |
+| 同 `--test capability_entries_rules` | 8 | 0 | 0 |
+| 同 `--test capability_query_entries` | 6 | 0 | 0 |
+| 同 `--lib -- capability_extension_key capability_entries capability_extension_check strict_gate fault::decorator` | 26 | 0 | 0 |
+
+`--lib` は名前の部分一致で絞るので、これらの module の外の試験も入る。
+
+### 公開面の検査
+
+`make public-api-check` の結果は `ok: 10 public API document(s) checked, no wgpu-family references`。走査したアイテムは 26,538 件、wgpu 系の型への参照は 0 件。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`crates/core` で 2/8 の前（`3be9b499^`）と `ecd56938` のどちらも 1 件（`crates/core/tests/parity_gemm_inputs.rs`）。新しい 3 つの試験ファイルの中は 0。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`<c>^..<c>`）の差で測った。
+
+| 段 | squash | 依存の表・`Cargo.lock`・`deps-approved.toml` の差 | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/8 | `3be9b499` | 0 行 | 0 | 0 |
+| 3/8 | `b4cb0d40` | 0 行 | 0 | 0 |
+| 4/8 | `b761c9f2` | 0 行 | 0 | 0 |
+| 5/8 | `63d3da94` | 0 行 | 0 | 0 |
+| 6/8 | `bcb4fd78` | 0 行 | 0 | 0 |
+| 7/8 | `ecd56938` | 0 行 | 0 | 0 |
+
+5/8 と 7/8 は `crates/core/Cargo.toml` に 4 行ずつ足す。中身は `[[test]]` の項目（`name`・`required-features`）だけで、依存の表は変えない。
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 7/8 の squash | `ecd56938` |
+| 7/8 を祖先に持つ main の push の run | `50207337933` |
+| run の head | `9b9a344a646b617eeae61381109841c1f51be7c0` |
+| 結論 | success |

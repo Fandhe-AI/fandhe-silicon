@@ -84,3 +84,57 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview
 ```text
 cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview
 ```
+
+## 完了の条件の確かめ（6/6）
+
+引く対象は `f9f49d010443b5caa862e8c1835b2bec30c03977`（5/6 の squash）。下の件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。どれも 1 件。
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 型 1 | `crates/core/src/graphics/multiview.rs` | `ViewMask` | 1 |
+| 型の口 6 | 同上 | `from_bits`・`from_view_count`・`bits`・`view_count`・`highest_view`・`is_full` | 各 1 |
+| 関数 4 | 同上 | `check_view_mask`・`view_mask_requirements`・`check_view_mask_limit`・`check_view_mask_match` | 各 1 |
+| module の中の試験 8 | 同上 | `view_count_32_is_all_bits`・`view_count_masks_are_full`・`sparse_masks_are_not_full`・`highest_view_covers_zero_and_bounds`・`check_view_mask_rejects_only_zero`・`requirements_follow_fullness_and_required_level`・`limit_check_boundaries`・`match_check_cases` | 各 1 |
+| 外の crate の試験 10 | `crates/core/tests/graphics_multiview.rs` | `view_count_builds_full_masks`・`view_count_out_of_range_is_rejected`・`bits_are_kept_and_read`・`masks_compare_by_bits`・`zero_mask_is_rejected`・`requirements_for_full_and_selective`・`missing_features_are_reported_in_order`・`limit_uses_the_highest_bit`・`limit_rule_is_the_same_for_any_limit`・`pipeline_and_pass_masks_must_match` | 各 1 |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview` | 10 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --lib graphics::multiview` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview` | 12（通常 11・`compile_fail` 1） | 0 | 0 |
+
+feature を付けない `cargo test -p fandhe-silicon-core` は成功し、出力に `graphics_multiview` は 0 回。この試験のファイルは `required-features = ["graphics"]` で、流れない。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`multiview.rs` と `graphics_multiview.rs` のどちらも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/6 | `69a1aeee` | 0 行 | 0 | 0 |
+| 3/6 | `08ef4cef` | 0 行 | 0 | 0 |
+| 4/6 | `9b9a344a` | 0 行 | 0 | 0 |
+| 5/6 | `f9f49d01` | 0 行 | 0 | 0 |
+
+`crates/core/Cargo.toml` の差は 4/6 だけにあり、`[[test]]` の 1 項目（`name = "graphics_multiview"`・`required-features = ["graphics"]`）の 4 行。
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/6 の squash | `f9f49d010443b5caa862e8c1835b2bec30c03977` |
+| 5/6 を祖先に持つ main の push の run | `50213645650` |
+| run の head | `91f0489c253518c6b35c20ace5b442124e1f5793` |
+| 結論 | success |
+
+5/6 の squash 自身の push の run（`50211844444`）の結論は cancelled。
