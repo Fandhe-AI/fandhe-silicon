@@ -27,7 +27,7 @@
 ├── docs/contract-error-types.md  # 契約のエラー・完了状態の型の所在と、本リポの現状の事実・現状の形（2/8〜7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・今の値の補い（base 1dcd7241）・今の値の補い（base 4e35941a）（TASK-269）
 ├── docs/completion-cancelled.md  # 完了状態のキャンセルの値の所在・動き・試験・完了の条件の確かめ（TASK-1558）
 ├── docs/contract-device-types.md  # 契約の公開の型の所在と、本リポの現状の事実・現状の形（2/6〜4/6）・確かめ（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・背後実装をまたぐ device の識別子の源・今の値の補い（base 3e32680）・`Device::artifact_hooks`・今の値の補い（base 31705608）（TASK-136）
-├── docs/adapter-types.md  # adapter の選択・情報の型と、adapter が無いときの失敗・消費済みの印の所在（TASK-1408）
+├── docs/adapter-types.md  # adapter の選択・情報の型（TASK-1408）
 ├── docs/contract-backend-set.md  # 背後実装の集合とビルドが持つ背後実装の問合せの所在と、本リポの現状の事実（TASK-139）・完了の条件の確かめ（8/8）
 ├── docs/instance-flags.md    # 背後実装の指定の対応の試験の所在と、背後実装の指定の対応の試験（1/6）・確かめ方・段の表・instance の旗の型（2/6）・STRICT を立てたときの機能 ID の絞り（3/6）・旗の型の全組の試験（4/6）・旗の有無で絞りが変わる試験（5/6）・完了の条件の確かめ（6/6）（TASK-1390）
 ├── docs/contract-device-stub-check.md  # スタブの実装の契約テストの所在と、本リポの現状の事実・形の設計（2/6）・実装（3/6）・テスト（4/6）・CI への組み込み（5/6）・確かめ（6/6）・契約テストの実装（7/8）・完了の条件の確かめ（8/8）・compute の口の契約テスト（9/9）・描画の口の契約テスト（10/10）・成果物の検査の口の契約テスト（11/11）・今の値の補い（base 6b35dd9）・今の値の補い（base 3e32680）・今の値の補い（base 371a82d）・今の値の補い（base eda0509）・今の値の補い（base 3cd4a0c）・今の値の補い（base dfe9a2c）（TASK-137）
