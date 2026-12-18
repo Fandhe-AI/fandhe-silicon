@@ -283,6 +283,9 @@ impl Type {
                 Some(*scalar)
             }
             Type::Array { element, .. } => element.leaf_scalar(),
+            Type::Named(
+                NamedType::ModfResult { scalar, .. } | NamedType::FrexpResult { scalar, .. },
+            ) => Some(*scalar),
             _ => None,
         }
     }
@@ -313,6 +316,18 @@ impl Type {
                 element: Box::new(element.concretize()),
                 count: *count,
             },
+            Type::Named(NamedType::ModfResult { size, scalar }) => {
+                Type::Named(NamedType::ModfResult {
+                    size: *size,
+                    scalar: scalar.concretize(),
+                })
+            }
+            Type::Named(NamedType::FrexpResult { size, scalar }) => {
+                Type::Named(NamedType::FrexpResult {
+                    size: *size,
+                    scalar: scalar.concretize(),
+                })
+            }
             other => other.clone(),
         }
     }
@@ -353,6 +368,26 @@ impl Type {
                     count: nb,
                 },
             ) => na == nb && ea.converts_to(eb),
+            (
+                Type::Named(NamedType::ModfResult {
+                    size: sa,
+                    scalar: a,
+                }),
+                Type::Named(NamedType::ModfResult {
+                    size: sb,
+                    scalar: b,
+                }),
+            )
+            | (
+                Type::Named(NamedType::FrexpResult {
+                    size: sa,
+                    scalar: a,
+                }),
+                Type::Named(NamedType::FrexpResult {
+                    size: sb,
+                    scalar: b,
+                }),
+            ) => sa == sb && a.converts_to(*b),
             _ => self == goal,
         }
     }
@@ -402,6 +437,30 @@ impl Type {
                 element: Box::new(element),
                 count: *na,
             }),
+            (
+                Type::Named(NamedType::ModfResult {
+                    size: sa,
+                    scalar: a,
+                }),
+                Type::Named(NamedType::ModfResult {
+                    size: sb,
+                    scalar: b,
+                }),
+            ) if sa == sb => a
+                .combine(*b)
+                .map(|scalar| Type::Named(NamedType::ModfResult { size: *sa, scalar })),
+            (
+                Type::Named(NamedType::FrexpResult {
+                    size: sa,
+                    scalar: a,
+                }),
+                Type::Named(NamedType::FrexpResult {
+                    size: sb,
+                    scalar: b,
+                }),
+            ) if sa == sb => a
+                .combine(*b)
+                .map(|scalar| Type::Named(NamedType::FrexpResult { size: *sa, scalar })),
             _ if self == other => Some(self.clone()),
             _ => None,
         }
@@ -788,6 +847,38 @@ mod tests {
                 assert_eq!(Type::Named(*a) == Type::Named(*b), i == j);
             }
         }
+    }
+
+    #[test]
+    fn abstract_modf_frexp_results_concretize_and_convert() {
+        use VectorSize::Two;
+        let f32s = Scalar::Concrete(WgslScalar::F32);
+        for make in [
+            |size, scalar| Type::Named(NamedType::ModfResult { size, scalar }),
+            |size, scalar| Type::Named(NamedType::FrexpResult { size, scalar }),
+        ] {
+            let abs = make(Some(Two), AF);
+            let conc = make(Some(Two), f32s);
+            assert_eq!(abs.leaf_scalar(), Some(AF));
+            assert!(abs.is_abstract());
+            assert!(!conc.is_abstract());
+            assert_eq!(abs.concretize(), conc);
+            assert!(abs.converts_to(&conc));
+            assert!(!conc.converts_to(&abs));
+            assert!(!abs.converts_to(&make(None, f32s)));
+            assert_eq!(abs.combine(&conc), Some(conc.clone()));
+            assert_eq!(abs.combine(&make(None, f32s)), None);
+        }
+        let modf = Type::Named(NamedType::ModfResult {
+            size: None,
+            scalar: AF,
+        });
+        let frexp = Type::Named(NamedType::FrexpResult {
+            size: None,
+            scalar: AF,
+        });
+        assert!(!modf.converts_to(&frexp));
+        assert_eq!(modf.combine(&frexp), None);
     }
 
     #[test]
