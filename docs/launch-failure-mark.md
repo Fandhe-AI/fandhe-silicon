@@ -44,3 +44,32 @@ TASK-1576 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --lib launch_failure_mark
 cargo test -p fandhe-silicon-core --doc launch_failure_mark
 ```
+
+## ロストと検査と印の順の関数（4/8）
+
+`TASK-1576` の 4 段目。`crates/core/src/launch_failure_mark.rs` の同じ module に、順を 1 か所で固定する純粋関数を 2 つ足した。
+公開のパスは `fandhe_silicon_core::launch_failure_mark::{admit_launch, admit_submission}`。`Device` の経路には配線しない。
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `admit_launch` | 起動の記録の時点。束縛を渡し、最後に `check_launch` の値を返す |
+| `admit_submission` | 投入の時点。起動ごとの束縛の列を渡し、最後に `check_submission` の値を返す |
+
+### 順
+
+1. `lost` が `Some(generation)` なら `DeviceLost { generation }` を返す。`check_arguments` を呼ばず、表を変えない
+2. `check_arguments` が `Err` ならそのまま返す。表を変えない
+3. 最後に表の照らしの値を返す。束縛に印があれば `PropagatedFailure { op }`
+- 引数と能力の検査（`entry_gate::admit_entry` を含む）は `check_arguments` の中で行う
+- ロストの後は、`check_arguments` の値にも印にも依らず `DeviceLost` が返る
+- 書き込みと解放は印で止めないので、この 2 関数を通さず `on_upload`・`on_free` を直に呼ぶ
+
+### 試験
+
+- doctest 3 本（ロストで `check_arguments` が呼ばれないこと・検査の失敗がそのまま返り表が変わらないこと・投入の列の 1 つの束縛の印で `PropagatedFailure` になること）
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --doc launch_failure_mark
+```
