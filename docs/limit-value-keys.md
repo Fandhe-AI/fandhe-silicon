@@ -195,3 +195,71 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 | 上のどれでもない台本・綴りの違う鍵 | 内側の `query_value(key)` | 1 回 |
 
 固定する試験は、`strict_gate` と `fault::decorator` の module の試験、`scoped_device_forward`、`CallProbe` の `the_probe_forwards_every_method_of_the_traits`。
+
+## 値の問合せの試験（11/13・12/13）
+
+`crates/core/tests/capability_query_value.rs` は、`query_value` を外の crate から公開のパスだけで確かめる。feature `test-support` と `fault-injection` が要る。前半の 4 本は既定の実装と包む型越しの動きを、後半の 4 本は表の行の一致を確かめる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `default_query_value_is_unlisted` | 上書きしない型は、`LIMIT_VALUE_KEYS`（57 件）・`XLIMIT_VALUE_KEYS`（48 件）・一覧に無い鍵のどれにも `UNLISTED_LIMIT_VALUE_QUERY` を返す。`dyn Capabilities` 越しでも同じ |
+| `overridden_query_value_is_visible_through_dyn` | 値を持つ 4 つの形で、`dyn Capabilities` 越しに上書きの値が返り、呼び出しは 1 回 |
+| `wrappers_forward_query_value` | `StrictFeatureGate`（旗なし）と台本が `PassThrough` の `FaultInjecting` が、内側の値をそのまま返し、内側へ 1 回届く |
+| `fault_injecting_query_value_follows_script` | `FaultInjecting` の台本ごとに、取得失敗・非対応・上書きの理由と根拠・内側への転送のどれを返すか。内側が呼ばれる回数も確かめる |
+
+後半の 4 本の比べ方は、非公開の関数 `disagreements` が `LIMIT_VALUE_KEYS` の各鍵について、`query_value(k).query()` と同じ綴りの `query_ex` を比べて食い違う鍵を返すというもの。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `limit_rows_agree_on_a_table_device` | 9 種類の行を鍵の位置で割り当てた型で、食い違いが 0 件。`dyn Capabilities` 越しでも 0 件で、9 種類の行がすべて使われる |
+| `limit_rows_agree_on_the_stub_device` | `BackendKind` の 4 つ × `Profile` の 3 つの `StubDevice` で、食い違いが 0 件、`query_value` が `UNLISTED_LIMIT_VALUE_QUERY` |
+| `limit_rows_agree_through_wrappers` | `StrictFeatureGate` に空の旗と `STRICT_WEBGPU_COMPLIANCE` を渡した 2 通りと、`FaultInjecting` の 4 つの台本で、食い違いが 0 件 |
+| `a_disagreeing_device_is_detected` | `query_value` を上書きしない型では、`disagreements` が `LIMIT_VALUE_KEYS` の 57 件すべてを返す |
+
+## 完了の条件の確かめ（13/13）
+
+基準は `664f5da5`（main）。`git grep` は `crates/` で、宣言の行の件数を数えた。足した名前は各段の squash の差の `+` 行から取った。
+
+### 名前の所在（13/13）
+
+| 段 | squash | 名前 | 宣言の件数 |
+| -- | ------ | ---- | ---------- |
+| 9/13 | `81ef50a6` | `XLIMIT_MAX_LAYOUT_DYNAMIC_BUFFERS_TOTAL` | 1 |
+| 10/13 | `73c2309e` | `query_value`（`git grep -n 'fn query_value(' -- crates`。`capability.rs` の trait の宣言 1・`scoped_device.rs` 1・`strict_gate.rs` 2・`fault/decorator.rs` 2・`dispatch_call_probe.rs` 1・`tests/scoped_device/mod.rs` 1・`tests/capability_query_value.rs` 2。包む型の転送と試験の型の上書きを含む。計 7 ファイル 10 件） | 10 |
+| 10/13 | `73c2309e` | 試験 3 本（`query_value_follows_script`・`query_value_override_levels`・`query_value_is_forwarded_to_inner`） | 各 1 |
+| 11/13 | `e329c0f6` | 試験 4 本（`default_query_value_is_unlisted`・`overridden_query_value_is_visible_through_dyn`・`wrappers_forward_query_value`・`fault_injecting_query_value_follows_script`） | 各 1 |
+| 12/13 | `664f5da5` | 試験 4 本（`limit_rows_agree_on_a_table_device`・`limit_rows_agree_on_the_stub_device`・`limit_rows_agree_through_wrappers`・`a_disagreeing_device_is_detected`）と `disagreements` | 各 1 |
+
+### 一覧の長さ（13/13）
+
+`XLIMIT_VALUE_KEYS` は 48。`xlimit_value_keys_match_literals` が通る。
+
+### 試験の件数（13/13）
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test capability_query_value` | 8 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys` | 9 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test scoped_device_forward` | 10 passed・0 failed・0 ignored |
+
+### 公開面の検査（13/13）
+
+- `make public-api-check`: 成功（10 件の文書を検査し、外の crate の型の参照は 0）
+- `make public-api-webgpu-check`: 成功（2 件の文書を検査し、問題は 0）
+
+### `#[ignore]`・依存・unsafe の差（13/13）
+
+`capability_query_value.rs` と `limit_value_keys.rs` の行頭の `#[ignore` は基準で 0 件。各段の squash そのものの差で測った。
+
+| 段 | 行頭 `#[ignore` の増減 | `Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml` の差 | unsafe を含む差の行 |
+| -- | ---------------------- | ----------------------------------------------------------- | ------------------- |
+| 9/13 | 0 | なし | 0 |
+| 10/13 | 0 | なし | 0 |
+| 11/13 | 0 | なし | 0 |
+| 12/13 | 0 | なし | 0 |
+
+11/13 の `crates/core/Cargo.toml` の差は `[[test]]` 1 項目（`capability_query_value`・`required-features = ["test-support", "fault-injection"]`）で、`[dependencies]` に差は無い。
+
+### CI の run（13/13）
+
+12/13 の squash `664f5da5` を head とする main の push の run `50350523482` は success。
