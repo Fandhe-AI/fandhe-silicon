@@ -52,3 +52,14 @@ cargo test -p fandhe-silicon-core --doc -- capability_entries::
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --lib -- capability_extension_check strict_gate fault::decorator
 cargo test -p fandhe-silicon-core --features test-support --doc -- capability:: capability_extension_check::
 ```
+
+## 鍵の一覧と行の無い鍵の公開テスト
+
+- ファイル: `crates/core/tests/capability_extension_keys.rs`（feature `test-support` が要る）
+- 3 つの一覧（7・93・14）の文字列が、リテラルと順も含めて一致する。表の鍵の一覧は拡張の鍵の一覧の部分列
+- 既存の module の定数 15 が、拡張の鍵の一覧に 1 回ずつ並ぶ
+- 行の無い表と試験用の device（12 組）で、2 つの一覧の全鍵が行の無い鍵の検査を通る。理由の違う値は、渡された順にすべて返り、1 鍵だけ外れた表ではその 1 鍵だけが返る
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test capability_extension_keys
+```
