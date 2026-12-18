@@ -172,6 +172,23 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方は `cargo test -p fandhe-silicon-core --doc binding::` と `cargo test -p fandhe-silicon-core --lib binding::`。
 
+## 配列の配置の型と検査（TASK-2004）
+
+置き場は `crates/core/src/binding/array_layout.rs`。公開のパスは `binding::` で、feature の条件なしで使える。
+
+| 名前 | 種類 | 内容 |
+| ---- | ---- | ---- |
+| `ArrayLayoutDeclaration` | 構造体（欄は非公開） | 宣言。要素の型と rank。`new` で作る |
+| `ArrayLayout` | 構造体（欄は非公開） | 形の情報。要素の型・extents・strides（要素の数）・offset（バイト）。`new` で作る |
+| `check_array_layout_matches` | 関数 | 要素の型と rank の両方を比べ、違う欄の名前をすべて 1 つの文言に含める |
+| `check_array_layout_range` | 関数 | 占めるバイトの区間 `offset..終わり` を返す。終わりが `buffer_len` と等しいときは通る |
+
+- 要素のバイト数は、`NumericType` のうち 1 要素が 8・16・32・64 ビットの 15 個にだけある。
+- 宣言の rank 0 は `InvalidArgument` で拒む。
+- 区間の計算の桁あふれは `array layout size overflows`、長さの超過は `array layout exceeds the buffer` で始まる `InvalidArgument` になる。
+
+確かめ方は `cargo test -p fandhe-silicon-core --doc binding::` と `cargo test -p fandhe-silicon-core --lib binding::`。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
