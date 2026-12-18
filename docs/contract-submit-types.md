@@ -157,9 +157,8 @@ cargo test -p fandhe-silicon-core --test device_wide_device --all-features
 ### ignore・依存・unsafe・公開面
 
 - `make public-api-webgpu-check`: 終了コード 0。最後の行は `ok: 2 public API document(s) checked, no blocking-wait names, pipeline input ok, ext-interop ok, submit token ops ok`
-- 3 つの `device_wide_*.rs` の行頭の `#[ignore`: 0。4 つの差の増減もどれも 0
-- 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`）: 4 つの差でどれも 0 行
-- `crates/*/Cargo.toml` の差: `crates/core/Cargo.toml` に `[[test]]` を 1 項目（`device_wide_device`、4 行）足しただけ。ほかの差は 0
-- `crates/` の unsafe を含む変更行: 4 つの差でどれも 0
+- 3 つの `device_wide_*.rs` の行頭の `#[ignore`: 0
+- `crates/core/Cargo.toml` の `[[test]]` に `device_wide_device` の 1 項目（4 行）がある。依存の欄（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`）にこの確かめで足した行は無い
+- この確かめで足した `crates/` の行に unsafe は無い
 
 private spec 側の記録に従う（ポインタのみ。TASK-1879）。
