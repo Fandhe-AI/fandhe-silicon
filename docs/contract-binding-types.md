@@ -77,7 +77,7 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 - 拒否の値は、描画の口が無いときが `Unsupported`、機能の不足が `CapabilityInsufficient`、段の照らしが `InvalidArgument`（文字列の頭は `C2:`）
 - 取り出していない段は、配置のすべての項目を使うものとして照らす。同じ番号の項目が複数あるときは、すべてが段を含むときだけ通る
-- 確かめ方: `cargo test -p fandhe-silicon-core --doc binding`
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc binding` と `cargo test -p fandhe-silicon-core --lib visibility_check`
 
 ## 関連
 

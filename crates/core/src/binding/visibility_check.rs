@@ -254,3 +254,189 @@ fn first_violation(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration, BindingType,
+        BufferBindingType, PipelineLayoutDescriptor,
+    };
+    use super::*;
+    use crate::backend_set::BackendSet;
+    use crate::capability::LimitsTable;
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    /// 機能ごとに段階を返す能力の模擬。
+    struct Dev {
+        mesh: CapabilityLevel,
+        ray: CapabilityLevel,
+    }
+
+    impl Capabilities for Dev {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            if f == FEATURE_EXPERIMENTAL_MESH_SHADER {
+                self.mesh
+            } else {
+                self.ray
+            }
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    fn backend() -> BackendKind {
+        BackendSet::from_bits(1)
+            .and_then(BackendSet::to_kind)
+            .expect("backend")
+    }
+
+    fn decl(binding: u32, vis: ShaderStageSet) -> BindingDeclaration {
+        BindingDeclaration::new(
+            binding,
+            vis,
+            BindingType::buffer(BufferBindingType::Uniform),
+        )
+    }
+
+    fn layout(groups: &[&[BindingDeclaration]]) -> PipelineLayout {
+        let bgls: Vec<BindGroupLayout> = groups
+            .iter()
+            .map(|e| BindGroupLayout::__backend_new(0, &BindGroupLayoutDescriptor::new(e)))
+            .collect();
+        let refs: Vec<Option<&BindGroupLayout>> = bgls.iter().map(Some).collect();
+        PipelineLayout::__backend_new(0, &PipelineLayoutDescriptor::new(&refs, 0))
+    }
+
+    fn msg(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn requirements_order_mesh_before_ray() {
+        let all = ShaderStageSet::MISS | ShaderStageSet::TASK;
+        let r = visibility_requirements(all, |_| CapabilityLevel::S1);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].feature, FEATURE_EXPERIMENTAL_MESH_SHADER);
+        assert_eq!(r[1].feature, FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES);
+    }
+
+    #[test]
+    fn capability_insufficient_returns_first_shortfall() {
+        let dev = Dev {
+            mesh: CapabilityLevel::Unsupported,
+            ray: CapabilityLevel::Unsupported,
+        };
+        let vis = ShaderStageSet::MESH | ShaderStageSet::MISS;
+        let r =
+            check_visibility_capability(vis, true, "op", backend(), &dev, |_| CapabilityLevel::S1);
+        assert!(matches!(
+            r,
+            Err(ContractError::CapabilityInsufficient { feature, .. })
+                if feature == FEATURE_EXPERIMENTAL_MESH_SHADER
+        ));
+        let dev = Dev {
+            mesh: CapabilityLevel::S2,
+            ray: CapabilityLevel::Unsupported,
+        };
+        let r =
+            check_visibility_capability(vis, true, "op", backend(), &dev, |_| CapabilityLevel::S1);
+        assert!(matches!(
+            r,
+            Err(ContractError::CapabilityInsufficient { feature, .. })
+                if feature == FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES
+        ));
+        let dev = Dev {
+            mesh: CapabilityLevel::S2,
+            ray: CapabilityLevel::S2,
+        };
+        assert_eq!(
+            check_visibility_capability(vis, true, "op", backend(), &dev, |_| CapabilityLevel::S1),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn non_single_stage_is_rejected() {
+        let l = layout(&[&[decl(0, ShaderStageSet::VERTEX)]]);
+        for stage in [ShaderStageSet::NONE, ShaderStageSet::VERTEX_FRAGMENT] {
+            let uses = [StageUse {
+                stage,
+                bindings: StageBindings::NotExtracted,
+            }];
+            assert!(msg(validate_stage_visibility(&l, &uses)).starts_with("C2:"));
+        }
+    }
+
+    #[test]
+    fn not_extracted_reports_minimum_group_and_binding() {
+        let g0 = [
+            decl(3, ShaderStageSet::COMPUTE),
+            decl(1, ShaderStageSet::VERTEX),
+        ];
+        let g1 = [decl(0, ShaderStageSet::COMPUTE)];
+        let l = layout(&[&g0, &g1]);
+        let uses = [StageUse {
+            stage: ShaderStageSet::VERTEX,
+            bindings: StageBindings::NotExtracted,
+        }];
+        let m = msg(validate_stage_visibility(&l, &uses));
+        assert!(m.contains("group 0 binding 3"), "{m}");
+    }
+
+    #[test]
+    fn extracted_missing_and_minimum_and_duplicates() {
+        let g0 = [
+            decl(0, ShaderStageSet::VERTEX),
+            decl(1, ShaderStageSet::VERTEX),
+            decl(1, ShaderStageSet::COMPUTE),
+            decl(2, ShaderStageSet::COMPUTE),
+        ];
+        let l = layout(&[&g0]);
+        let run = |pairs: &[(u32, u32)]| {
+            let uses = [StageUse {
+                stage: ShaderStageSet::VERTEX,
+                bindings: StageBindings::Extracted(pairs),
+            }];
+            validate_stage_visibility(&l, &uses)
+        };
+        assert_eq!(run(&[(0, 0)]), Ok(()));
+        assert_eq!(run(&[]), Ok(()));
+        // 配置に無い（グループ外・束縛外）。
+        assert!(msg(run(&[(5, 0)])).contains("not in the pipeline layout"));
+        assert!(msg(run(&[(0, 9)])).contains("not in the pipeline layout"));
+        // 同じ番号の項目の 1 つでも段を含まなければ拒む。
+        assert!(msg(run(&[(0, 1)])).contains("does not include the stage"));
+        // 最小の外れ（0,2 は可視性の外れ、0,9 は無い）。
+        assert!(msg(run(&[(0, 9), (0, 2)])).contains("group 0 binding 2"));
+    }
+
+    #[test]
+    fn stages_are_checked_in_contract_bit_order() {
+        let l = layout(&[&[decl(0, ShaderStageSet::NONE)]]);
+        let uses = [
+            StageUse {
+                stage: ShaderStageSet::MISS,
+                bindings: StageBindings::NotExtracted,
+            },
+            StageUse {
+                stage: ShaderStageSet::FRAGMENT,
+                bindings: StageBindings::NotExtracted,
+            },
+            StageUse {
+                stage: ShaderStageSet::VERTEX,
+                bindings: StageBindings::NotExtracted,
+            },
+        ];
+        assert!(msg(validate_stage_visibility(&l, &uses)).contains("stage VERTEX"));
+        assert!(msg(validate_stage_visibility(&l, &uses[..2])).contains("stage FRAGMENT"));
+    }
+}
