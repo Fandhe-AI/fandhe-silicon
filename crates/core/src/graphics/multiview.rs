@@ -117,4 +117,12 @@ mod tests {
             assert!(!ViewMask::from_bits(bits).is_full());
         }
     }
+
+    #[test]
+    fn highest_view_covers_zero_and_bounds() {
+        assert_eq!(ViewMask::from_bits(0).highest_view(), None);
+        assert_eq!(ViewMask::from_bits(1).highest_view(), Some(0));
+        assert_eq!(ViewMask::from_bits(0x8000_0000).highest_view(), Some(31));
+        assert_eq!(ViewMask::from_bits(u32::MAX).highest_view(), Some(31));
+    }
 }
