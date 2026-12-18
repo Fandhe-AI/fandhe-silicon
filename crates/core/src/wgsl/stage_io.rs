@@ -242,7 +242,7 @@ use StageIoDirection::{Input, MeshOutputVariable, MeshPrimitiveOutput, MeshVerte
 
 const IN: &[StageIoDirection] = &[Input];
 const OUT: &[StageIoDirection] = &[Output];
-const MESH_OUTS: &[StageIoDirection] = &[MeshVertexOutput, MeshPrimitiveOutput];
+const MESH_VERT: &[StageIoDirection] = &[MeshVertexOutput];
 const MESH_PRIM: &[StageIoDirection] = &[MeshPrimitiveOutput];
 const MESH_VAR: &[StageIoDirection] = &[MeshOutputVariable];
 
@@ -299,7 +299,7 @@ static RENDER_VALUES: [Row; 13] = [
         vector(4, WgslScalar::F32),
         &[
             StageRule::new(&[ShaderStageSet::VERTEX], OUT),
-            StageRule::new(&[ShaderStageSet::MESH], MESH_OUTS),
+            StageRule::new(&[ShaderStageSet::MESH], MESH_VERT),
             StageRule::new(&[ShaderStageSet::FRAGMENT], IN),
         ],
     ),
@@ -383,7 +383,7 @@ static RENDER_VALUES: [Row; 13] = [
         Shape::ClipArray,
         &[
             StageRule::new(&[ShaderStageSet::VERTEX], OUT),
-            StageRule::new(&[ShaderStageSet::MESH], MESH_OUTS),
+            StageRule::new(&[ShaderStageSet::MESH], MESH_VERT),
         ],
     )
     .declared("clip_distances")
@@ -783,9 +783,20 @@ fn interpolation_word(
 
 /// 型の成分の数値型。スカラーとベクトルだけが持つ。
 fn component(ty: StageIoType) -> Option<WgslScalar> {
+    plain_component(match ty {
+        StageIoType::Plain(plain) => plain,
+        _ => return None,
+    })
+}
+
+/// スカラーと、成分数が 2〜4 のベクトルの数値型。
+fn plain_component(ty: PlainType) -> Option<WgslScalar> {
     match ty {
-        StageIoType::Plain(PlainType::Scalar(scalar))
-        | StageIoType::Plain(PlainType::Vector { scalar, .. }) => Some(scalar),
+        PlainType::Scalar(scalar) => Some(scalar),
+        PlainType::Vector {
+            size: 2..=4,
+            scalar,
+        } => Some(scalar),
         _ => None,
     }
 }
@@ -826,7 +837,7 @@ fn pair_allowed(
 /// 型（`type`）、補間の組（`interpolation`）、能力。最初に外れた 1 件だけを返す。
 /// 能力は、それより前の規則を全部通った後にだけ問い合わせる。
 ///
-/// `per_vertex` は個数 3 の配列だけを通す。ほかの補間では、成分が `bool`・行列・配列・
+/// `per_vertex` は個数 3 の配列で、要素がスカラーか成分数 2〜4 のベクトル（成分は `bool` 以外）のものだけを通す。ほかの補間では、成分が `bool`・行列・配列・
 /// それ以外の型なら拒む。頂点の出力・mesh の頂点とプリミティブの出力・fragment の入力では、
 /// 成分が整数なら `flat` を要る（補間が無くても拒む）。それ以外の所では組と能力だけを照らす。
 /// 補間が無くサンプリングだけがあるときも拒む。
@@ -856,8 +867,12 @@ pub fn check_interpolation<C: Capabilities + ?Sized>(
         if value.direction != Input {
             return Err(rule_violation(word, Rule::Direction, location));
         }
-        let three = matches!(value.ty, StageIoType::Array { count: Some(3), .. });
-        if !three {
+        let valid = matches!(
+            value.ty,
+            StageIoType::Array { element, count: Some(3) }
+                if plain_component(element).is_some_and(|s| s != WgslScalar::Bool)
+        );
+        if !valid {
             return Err(rule_violation(word, Rule::Type, location));
         }
     } else if component(value.ty).is_none_or(|s| s == WgslScalar::Bool) {
@@ -868,7 +883,7 @@ pub fn check_interpolation<C: Capabilities + ?Sized>(
     }
     let needs_interpolation = match value.direction {
         Output => value.stage == ShaderStageSet::VERTEX,
-        MeshVertexOutput | MeshPrimitiveOutput => true,
+        MeshVertexOutput | MeshPrimitiveOutput => value.stage == ShaderStageSet::MESH,
         Input => value.stage == ShaderStageSet::FRAGMENT,
         MeshOutputVariable => false,
     };
@@ -1103,5 +1118,313 @@ mod tests {
         assert!(text.ends_with("interpolate: interpolation"), "{text}");
         let flat = base.with_interpolation(Interpolation::Flat);
         assert!(check_interpolation(&flat, &on, &caps).is_ok());
+    }
+
+    fn caps_without(off: &[FeatureId]) -> Caps {
+        Caps {
+            off: off.to_vec(),
+            queries: Cell::new(0),
+        }
+    }
+
+    fn vec_ty(size: u32, scalar: WgslScalar) -> StageIoType {
+        StageIoType::Plain(PlainType::Vector { size, scalar })
+    }
+
+    // TASK-1625
+    #[test]
+    fn missing_capability_rejects_builtin_values() {
+        let on = enabled("enable primitive_index; enable wgpu_mesh_shader;");
+        let cases = [
+            (
+                "primitive_index",
+                ShaderStageSet::FRAGMENT,
+                Input,
+                FEATURE_PRIMITIVE_INDEX,
+            ),
+            (
+                "primitive_index",
+                ShaderStageSet::MESH,
+                MeshPrimitiveOutput,
+                FEATURE_PRIMITIVE_INDEX,
+            ),
+            (
+                "point_index",
+                ShaderStageSet::MESH,
+                MeshPrimitiveOutput,
+                FEATURE_EXPERIMENTAL_MESH_SHADER,
+            ),
+            (
+                "point_index",
+                ShaderStageSet::MESH,
+                MeshPrimitiveOutput,
+                FEATURE_EXPERIMENTAL_MESH_SHADER_POINTS,
+            ),
+            (
+                "sample_index",
+                ShaderStageSet::FRAGMENT,
+                Input,
+                DOWNLEVEL_MULTISAMPLED_SHADING,
+            ),
+        ];
+        for (name, stage, direction, key) in cases {
+            let v = BuiltinValueUse::new(name, stage, direction, u32_ty());
+            assert!(
+                check_builtin_value(&v, &on, &caps_without(&[])).is_ok(),
+                "{name}"
+            );
+            let caps = caps_without(&[key]);
+            let text = reason(check_builtin_value(&v, &on, &caps).unwrap_err());
+            assert!(
+                text.contains(&format!("language item not supported by device: {name}")),
+                "{text}"
+            );
+            assert!(caps.queries.get() >= 1);
+        }
+        // 段の規則の能力は、段に当たる規則だけが問い合わせる。
+        let v = BuiltinValueUse::new(
+            "primitive_index",
+            ShaderStageSet::CLOSEST_HIT,
+            Input,
+            u32_ty(),
+        );
+        assert!(check_builtin_value(&v, &on, &caps_without(&[FEATURE_PRIMITIVE_INDEX])).is_ok());
+    }
+
+    // TASK-1625
+    #[test]
+    fn point_index_asks_mesh_key_before_points_key() {
+        let on = enabled("enable wgpu_mesh_shader;");
+        let v = BuiltinValueUse::new(
+            "point_index",
+            ShaderStageSet::MESH,
+            MeshPrimitiveOutput,
+            u32_ty(),
+        );
+        let caps = caps_without(&[FEATURE_EXPERIMENTAL_MESH_SHADER]);
+        assert!(check_builtin_value(&v, &on, &caps).is_err());
+        assert_eq!(caps.queries.get(), 1);
+        let caps = caps_without(&[FEATURE_EXPERIMENTAL_MESH_SHADER_POINTS]);
+        assert!(check_builtin_value(&v, &on, &caps).is_err());
+        assert_eq!(caps.queries.get(), 2);
+    }
+
+    // TASK-1625
+    #[test]
+    fn capability_is_not_queried_after_earlier_rejection() {
+        let on = enabled("");
+        let caps = caps_without(&[DOWNLEVEL_MULTISAMPLED_SHADING]);
+        let v = BuiltinValueUse::new("sample_index", ShaderStageSet::FRAGMENT, Output, u32_ty());
+        let text = reason(check_builtin_value(&v, &on, &caps).unwrap_err());
+        assert!(text.ends_with("sample_index: direction"), "{text}");
+        assert_eq!(caps.queries.get(), 0);
+    }
+
+    // TASK-1625
+    #[test]
+    fn builtin_value_rejection_paths() {
+        let caps = Caps::new();
+        let none = enabled("");
+        let mesh = enabled("enable wgpu_mesh_shader;");
+        let clip = enabled("enable clip_distances;");
+        let ends = |v: &BuiltinValueUse<'_>, on: &EnabledExtensions, tail: &str| {
+            let text = reason(check_builtin_value(v, on, &caps).unwrap_err());
+            assert!(text.ends_with(tail), "{text}");
+        };
+        // 宣言の不足。
+        let v = BuiltinValueUse::new("primitive_index", ShaderStageSet::FRAGMENT, Input, u32_ty());
+        ends(&v, &none, "primitive_index: enable primitive_index");
+        let v = BuiltinValueUse::new(
+            "cull_primitive",
+            ShaderStageSet::MESH,
+            MeshPrimitiveOutput,
+            scalar_ty(WgslScalar::Bool),
+        );
+        ends(&v, &none, "cull_primitive: enable wgpu_mesh_shader");
+        // 型の不一致。
+        let v = BuiltinValueUse::new(
+            "vertex_index",
+            ShaderStageSet::VERTEX,
+            Input,
+            scalar_ty(WgslScalar::I32),
+        );
+        ends(&v, &none, "vertex_index: type");
+        let v = BuiltinValueUse::new(
+            "triangle_indices",
+            ShaderStageSet::MESH,
+            MeshPrimitiveOutput,
+            vec_ty(2, WgslScalar::U32),
+        );
+        ends(&v, &mesh, "triangle_indices: type");
+        // clip_distances の配列の境界。
+        let arr = |count| StageIoType::Array {
+            element: PlainType::Scalar(WgslScalar::F32),
+            count,
+        };
+        for count in [Some(1), Some(8)] {
+            let v =
+                BuiltinValueUse::new("clip_distances", ShaderStageSet::VERTEX, Output, arr(count));
+            assert!(check_builtin_value(&v, &clip, &caps).is_ok(), "{count:?}");
+        }
+        for count in [Some(0), Some(9), None] {
+            let v =
+                BuiltinValueUse::new("clip_distances", ShaderStageSet::VERTEX, Output, arr(count));
+            ends(&v, &clip, "clip_distances: type");
+        }
+        let v = BuiltinValueUse::new(
+            "clip_distances",
+            ShaderStageSet::VERTEX,
+            Output,
+            StageIoType::Array {
+                element: PlainType::Scalar(WgslScalar::U32),
+                count: Some(2),
+            },
+        );
+        ends(&v, &clip, "clip_distances: type");
+        // position はプリミティブの出力では受けない。
+        let v4 = vec_ty(4, WgslScalar::F32);
+        let v = BuiltinValueUse::new("position", ShaderStageSet::MESH, MeshVertexOutput, v4);
+        assert!(check_builtin_value(&v, &none, &caps).is_ok());
+        let v = BuiltinValueUse::new("position", ShaderStageSet::MESH, MeshPrimitiveOutput, v4);
+        ends(&v, &none, "position: direction");
+        let v = BuiltinValueUse::new(
+            "clip_distances",
+            ShaderStageSet::MESH,
+            MeshPrimitiveOutput,
+            arr(Some(2)),
+        );
+        ends(&v, &clip, "clip_distances: direction");
+        // task からの受け渡し。
+        let draw = enabled("enable draw_index;");
+        let v = BuiltinValueUse::new("draw_index", ShaderStageSet::MESH, Input, u32_ty());
+        ends(&v, &draw, "draw_index: task payload");
+        let v = v.with_task_payload(true);
+        ends(&v, &draw, "draw_index: task payload");
+        assert!(check_builtin_value(&v.with_task_payload(false), &draw, &caps).is_ok());
+    }
+
+    fn scalar_ty(s: WgslScalar) -> StageIoType {
+        StageIoType::Plain(PlainType::Scalar(s))
+    }
+
+    // TASK-1625
+    #[test]
+    fn interpolation_rejection_paths_and_capabilities() {
+        let none = enabled("");
+        let caps = Caps::new();
+        let f32_ty = scalar_ty(WgslScalar::F32);
+        let frag_in = |ty| InterpolationUse::new(ShaderStageSet::FRAGMENT, Input, ty);
+        // 補間なしのサンプリング・組の違反。
+        let v = frag_in(f32_ty).with_sampling(InterpolationSampling::Center);
+        let text = reason(check_interpolation(&v, &none, &caps).unwrap_err());
+        assert!(
+            text.ends_with("interpolate, center: interpolation"),
+            "{text}"
+        );
+        let v = frag_in(f32_ty)
+            .with_interpolation(Interpolation::Flat)
+            .with_sampling(InterpolationSampling::Center);
+        let text = reason(check_interpolation(&v, &none, &caps).unwrap_err());
+        assert!(text.ends_with("flat, center: interpolation"), "{text}");
+        let v = frag_in(f32_ty)
+            .with_interpolation(Interpolation::Perspective)
+            .with_sampling(InterpolationSampling::First);
+        assert!(check_interpolation(&v, &none, &caps).is_err());
+        // 型の違反。
+        for ty in [
+            scalar_ty(WgslScalar::Bool),
+            vec_ty(5, WgslScalar::F32),
+            vec_ty(1, WgslScalar::F32),
+        ] {
+            let v = frag_in(ty).with_interpolation(Interpolation::Perspective);
+            let text = reason(check_interpolation(&v, &none, &caps).unwrap_err());
+            assert!(text.ends_with("perspective: type"), "{text}");
+        }
+        // 頂点の出力の整数は flat を要る。mesh の出力は mesh の段だけが数える。
+        let int_out = InterpolationUse::new(ShaderStageSet::VERTEX, Output, u32_ty());
+        assert!(check_interpolation(&int_out, &none, &caps).is_err());
+        let mesh_out = InterpolationUse::new(ShaderStageSet::MESH, MeshVertexOutput, u32_ty());
+        assert!(check_interpolation(&mesh_out, &none, &caps).is_err());
+        let not_mesh = InterpolationUse::new(ShaderStageSet::VERTEX, MeshVertexOutput, u32_ty());
+        assert!(check_interpolation(&not_mesh, &none, &caps).is_ok());
+        // sample の補間は能力を要る。
+        let sample = frag_in(f32_ty)
+            .with_interpolation(Interpolation::Perspective)
+            .with_sampling(InterpolationSampling::Sample);
+        assert!(check_interpolation(&sample, &none, &caps).is_ok());
+        let off = caps_without(&[DOWNLEVEL_MULTISAMPLED_SHADING]);
+        let text = reason(check_interpolation(&sample, &none, &off).unwrap_err());
+        assert!(
+            text.contains("language item not supported by device: perspective, sample"),
+            "{text}"
+        );
+        // per_vertex の能力。
+        let on = enabled("enable wgpu_per_vertex;");
+        let arr = StageIoType::Array {
+            element: PlainType::Vector {
+                size: 4,
+                scalar: WgslScalar::F32,
+            },
+            count: Some(3),
+        };
+        let pv = frag_in(arr).with_interpolation(Interpolation::PerVertex);
+        assert!(check_interpolation(&pv, &on, &caps).is_ok());
+        let off = caps_without(&[FEATURE_SHADER_PER_VERTEX]);
+        let text = reason(check_interpolation(&pv, &on, &off).unwrap_err());
+        assert!(
+            text.contains("language item not supported by device: per_vertex"),
+            "{text}"
+        );
+        // 宣言・型の違反は能力より先に拒む。
+        let off = caps_without(&[FEATURE_SHADER_PER_VERTEX]);
+        assert!(check_interpolation(&pv, &none, &off).is_err());
+        assert_eq!(off.queries.get(), 0);
+    }
+
+    // TASK-1625
+    #[test]
+    fn per_vertex_element_type_is_checked() {
+        let caps = Caps::new();
+        let on = enabled("enable wgpu_per_vertex;");
+        let of = |element| StageIoType::Array {
+            element,
+            count: Some(3),
+        };
+        let run = |element| {
+            let v = InterpolationUse::new(ShaderStageSet::FRAGMENT, Input, of(element))
+                .with_interpolation(Interpolation::PerVertex);
+            check_interpolation(&v, &on, &caps)
+        };
+        assert!(run(PlainType::Scalar(WgslScalar::F32)).is_ok());
+        assert!(
+            run(PlainType::Vector {
+                size: 2,
+                scalar: WgslScalar::F32
+            })
+            .is_ok()
+        );
+        for bad in [
+            PlainType::Scalar(WgslScalar::Bool),
+            PlainType::Vector {
+                size: 3,
+                scalar: WgslScalar::Bool,
+            },
+            PlainType::Vector {
+                size: 1,
+                scalar: WgslScalar::F32,
+            },
+            PlainType::Vector {
+                size: 5,
+                scalar: WgslScalar::F32,
+            },
+            PlainType::Matrix {
+                columns: 4,
+                rows: 4,
+                scalar: WgslScalar::F32,
+            },
+        ] {
+            let text = reason(run(bad).unwrap_err());
+            assert!(text.ends_with("per_vertex: type"), "{text}");
+        }
     }
 }
