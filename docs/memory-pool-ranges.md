@@ -34,7 +34,7 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 | 別の表の範囲 | `range belongs to another table` |
 | 入る位置が無い | `AllocationFailed` |
 
-誤りのとき表は変わらない。
+誤りのとき表は変わらない。`release`・`reclaim`・`finish_zeroing` の誤りは、渡した範囲の値を一緒に返す。
 
 ## 確かめ方
 

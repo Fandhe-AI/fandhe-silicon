@@ -34,12 +34,12 @@ static NEXT_TABLE_ID: AtomicU64 = AtomicU64::new(1);
 /// let mut table = PoolRangeTable::new(256, PoolStrategy::LongLived)?;
 /// let range = table.allocate(64, 16)?;
 /// assert_eq!((range.offset(), range.size()), (0, 64));
-/// let released = table.release(range)?;
+/// let released = table.release(range).map_err(|(e, _)| e)?;
 /// // 解放待ちの間は同じ位置が取れない。
 /// assert!(table.allocate(256, 1).is_err());
-/// let zeroing = table.reclaim(released)?;
+/// let zeroing = table.reclaim(released).map_err(|(e, _)| e)?;
 /// assert_eq!((zeroing.offset(), zeroing.size()), (0, 64));
-/// table.finish_zeroing(zeroing)?;
+/// table.finish_zeroing(zeroing).map_err(|(e, _)| e)?;
 /// assert_eq!(table.allocate(256, 1)?.offset(), 0);
 /// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
 /// ```
@@ -175,13 +175,20 @@ impl PoolRangeTable {
     ///
     /// # Errors
     ///
-    /// 別の表の範囲のとき `InvalidArgument`。表は変わらない。
-    pub fn release(&mut self, range: PoolRange) -> Result<ReleasedRange, ContractError> {
+    /// 別の表の範囲のとき `InvalidArgument`。表は変わらず、渡した範囲の値を誤りと一緒に返すので、元の表で続けられる。
+    pub fn release(
+        &mut self,
+        range: PoolRange,
+    ) -> Result<ReleasedRange, (ContractError, PoolRange)> {
         if range.table != self.id {
-            return Err(foreign());
+            return Err((foreign(), range));
         }
-        self.set
-            .advance(range.id, EntryState::Live, EntryState::Released)?;
+        if let Err(error) = self
+            .set
+            .advance(range.id, EntryState::Live, EntryState::Released)
+        {
+            return Err((error, range));
+        }
         Ok(ReleasedRange {
             table: range.table,
             id: range.id,
@@ -194,13 +201,20 @@ impl PoolRangeTable {
     ///
     /// # Errors
     ///
-    /// 別の表の範囲のとき `InvalidArgument`。表は変わらない。
-    pub fn reclaim(&mut self, range: ReleasedRange) -> Result<ZeroingRange, ContractError> {
+    /// 別の表の範囲のとき `InvalidArgument`。表は変わらず、渡した範囲の値を誤りと一緒に返すので、元の表で続けられる。
+    pub fn reclaim(
+        &mut self,
+        range: ReleasedRange,
+    ) -> Result<ZeroingRange, (ContractError, ReleasedRange)> {
         if range.table != self.id {
-            return Err(foreign());
+            return Err((foreign(), range));
         }
-        self.set
-            .advance(range.id, EntryState::Released, EntryState::Zeroing)?;
+        if let Err(error) = self
+            .set
+            .advance(range.id, EntryState::Released, EntryState::Zeroing)
+        {
+            return Err((error, range));
+        }
         Ok(ZeroingRange {
             table: range.table,
             id: range.id,
@@ -213,12 +227,15 @@ impl PoolRangeTable {
     ///
     /// # Errors
     ///
-    /// 別の表の範囲のとき `InvalidArgument`。表は変わらない。
-    pub fn finish_zeroing(&mut self, range: ZeroingRange) -> Result<(), ContractError> {
+    /// 別の表の範囲のとき `InvalidArgument`。表は変わらず、渡した範囲の値を誤りと一緒に返すので、元の表で続けられる。
+    pub fn finish_zeroing(
+        &mut self,
+        range: ZeroingRange,
+    ) -> Result<(), (ContractError, ZeroingRange)> {
         if range.table != self.id {
-            return Err(foreign());
+            return Err((foreign(), range));
         }
-        self.set.retire(range.id)
+        self.set.retire(range.id).map_err(|error| (error, range))
     }
 }
 
@@ -277,5 +294,104 @@ mod tests {
         ));
         table.finish_zeroing(zeroing).expect("finish");
         assert_eq!(table.allocate(64, 1).expect("allocate").offset(), 0);
+    }
+
+    fn finish(table: &mut PoolRangeTable, range: PoolRange) {
+        let released = table.release(range).expect("release");
+        let zeroing = table.reclaim(released).expect("reclaim");
+        table.finish_zeroing(zeroing).expect("finish");
+    }
+
+    fn zeroing_of(table: &mut PoolRangeTable, range: PoolRange) -> ZeroingRange {
+        let released = table.release(range).expect("release");
+        table.reclaim(released).expect("reclaim")
+    }
+
+    #[test]
+    fn zero_length_table_is_rejected() {
+        for strategy in ALL {
+            assert!(matches!(
+                PoolRangeTable::new(0, strategy),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn foreign_range_is_rejected_and_returned() {
+        let mut a = PoolRangeTable::new(64, PoolStrategy::Linear).expect("a");
+        let mut b = PoolRangeTable::new(64, PoolStrategy::Linear).expect("b");
+        let range = a.allocate(64, 1).expect("allocate");
+        let (error, range) = b.release(range).expect_err("foreign release");
+        assert!(matches!(error, ContractError::InvalidArgument(_)));
+        let released = a.release(range).expect("retry on own table");
+        let (error, released) = b.reclaim(released).expect_err("foreign reclaim");
+        assert!(matches!(error, ContractError::InvalidArgument(_)));
+        let zeroing = a.reclaim(released).expect("retry");
+        let (error, zeroing) = b.finish_zeroing(zeroing).expect_err("foreign finish");
+        assert!(matches!(error, ContractError::InvalidArgument(_)));
+        a.finish_zeroing(zeroing).expect("retry");
+        assert_eq!(a.allocate(64, 1).expect("allocate").offset(), 0);
+    }
+
+    #[test]
+    fn linear_reuses_only_after_all_returned() {
+        let mut table = PoolRangeTable::new(128, PoolStrategy::Linear).expect("table");
+        let r0 = table.allocate(64, 1).expect("r0");
+        let r1 = table.allocate(64, 1).expect("r1");
+        let z1 = zeroing_of(&mut table, r1);
+        table.finish_zeroing(z1).expect("finish");
+        assert!(table.allocate(64, 1).is_err());
+        finish(&mut table, r0);
+        assert_eq!(table.allocate(128, 1).expect("whole").offset(), 0);
+    }
+
+    #[test]
+    fn stack_returns_in_reverse_order() {
+        let mut table = PoolRangeTable::new(192, PoolStrategy::Stack).expect("table");
+        let r0 = table.allocate(64, 1).expect("r0");
+        let r1 = table.allocate(64, 1).expect("r1");
+        let r2 = table.allocate(64, 1).expect("r2");
+        finish(&mut table, r0);
+        finish(&mut table, r1);
+        assert!(table.allocate(64, 1).is_err(), "top is still live");
+        finish(&mut table, r2);
+        let a = table.allocate(64, 1).expect("a");
+        let b = table.allocate(64, 1).expect("b");
+        assert_eq!((a.offset(), b.offset()), (0, 64));
+    }
+
+    #[test]
+    fn ring_wraps_around_without_overlap() {
+        let mut table = PoolRangeTable::new(192, PoolStrategy::Ring).expect("table");
+        let r0 = table.allocate(64, 1).expect("r0");
+        let r1 = table.allocate(64, 1).expect("r1");
+        let _r2 = table.allocate(64, 1).expect("r2");
+        assert!(table.allocate(64, 1).is_err());
+        // 先頭を飛ばして 2 番目を戻しても、先頭が残る間は空かない。
+        finish(&mut table, r1);
+        assert!(table.allocate(64, 1).is_err());
+        finish(&mut table, r0);
+        let w = table.allocate(128, 1).expect("wrap");
+        assert_eq!(w.offset(), 0);
+        assert!(table.allocate(1, 1).is_err(), "would overlap the live tail");
+    }
+
+    #[test]
+    fn long_lived_fills_gap_out_of_order() {
+        let mut table = PoolRangeTable::new(192, PoolStrategy::LongLived).expect("table");
+        let r0 = table.allocate(64, 1).expect("r0");
+        let r1 = table.allocate(64, 1).expect("r1");
+        let r2 = table.allocate(64, 1).expect("r2");
+        // ゼロ化の完了は順不同。
+        let z1 = zeroing_of(&mut table, r1);
+        let z0 = zeroing_of(&mut table, r0);
+        table.finish_zeroing(z1).expect("finish 1");
+        let gap = table.allocate(64, 1).expect("gap");
+        assert_eq!(gap.offset(), 64);
+        table.finish_zeroing(z0).expect("finish 0");
+        let low = table.allocate(64, 1).expect("low");
+        assert_eq!(low.offset(), 0);
+        assert_eq!(r2.offset(), 128);
     }
 }
