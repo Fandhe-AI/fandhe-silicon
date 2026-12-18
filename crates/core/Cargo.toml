@@ -565,5 +565,9 @@ name = "texture_extension_key_rows"
 required-features = ["test-support"]
 
 [[test]]
+name = "capability_extension_keys"
+required-features = ["test-support"]
+
+[[test]]
 name = "wgsl_builtin_functions"
 required-features = ["wgsl", "test-support"]
