@@ -661,6 +661,8 @@ impl<'a> Checker<'a> {
             Declaration::Override(d) => {
                 let (ty, init) =
                     self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
+                // 初期値は `override` を参照する式まで受理し、実行時の式だけを拒否する。
+                // 比較の基準の naga と同じで、`override` / `var` の初期値は別の `override` を参照できる。
                 if init == Some(Stage::Runtime) {
                     return err(
                         NOT_MODULE_INITIALIZER,
@@ -672,6 +674,8 @@ impl<'a> Checker<'a> {
             Declaration::Variable(d) => {
                 let (ty, init) =
                     self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
+                // 初期値は `override` を参照する式まで受理し、実行時の式だけを拒否する。
+                // 比較の基準の naga と同じで、`override` / `var` の初期値は別の `override` を参照できる。
                 if init == Some(Stage::Runtime) {
                     return err(
                         NOT_MODULE_INITIALIZER,
@@ -1928,6 +1932,44 @@ mod tests {
         ] {
             assert!(m.len() <= 128 && m.is_ascii(), "{m}");
         }
+    }
+
+    /// モジュールだけを型検査し、宣言の型の表を作れたかを返す。
+    fn module_check(source: &str) -> Result<(), &'static str> {
+        let unit = parse_source(source).expect("parse");
+        let resolution = resolve(&unit, source).expect("resolve");
+        let eval = lit_count(source);
+        Checker::new(&unit, source, &resolution, &eval)
+            .map(|_| ())
+            .map_err(|e| e.message())
+    }
+
+    #[test]
+    fn override_initializer_may_reference_another_override() {
+        assert_eq!(
+            module_check("override a: i32 = 1;\noverride b: i32 = a * 2;\n"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn variable_initializer_may_reference_an_override() {
+        assert_eq!(
+            module_check("override a: i32 = 1;\nvar<private> v: i32 = a;\n"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn module_initializer_rejects_runtime_expressions() {
+        assert_eq!(
+            module_check("fn f() -> i32 { return 1; }\nvar<private> v: i32 = f();\n"),
+            Err(NOT_MODULE_INITIALIZER)
+        );
+        assert_eq!(
+            module_check("var<private> g: i32;\noverride o: i32 = g;\n"),
+            Err(NOT_MODULE_INITIALIZER)
+        );
     }
 
     #[test]
