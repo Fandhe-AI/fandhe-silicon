@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - 試験のファイル: `crates/core/tests/parity_small_matmul.rs`（`required-features = ["test-support"]`。feature なしの `cargo test` では流れない）
 - 公開のパスだけを使い、期待はリテラルか試験の中の独立した計算（整数の積和は `i64`、特殊値の分類は手書きの数え上げ）で書く。
-- 試験の名前: `shapes_cover_tile_multiples_ones_and_remainders`・`inputs_are_deterministic_and_sized`・`exact_inputs_are_exact`・`exact_predicate_boundaries`・`reference_is_f64_sum_without_rounding`・`reference_rejects_bad_lengths`・`special_inputs_place_each_value`・`special_reference_follows_the_order`・`subnormal_inputs_agree`・`flush_reference_replaces_inputs_and_result`・`diverging_inputs_have_no_flush_reference`・`f64_reference_judge_boundaries`
+- 試験の名前: `shapes_cover_tile_multiples_ones_and_remainders`・`inputs_are_deterministic_and_sized`・`exact_inputs_are_exact`・`exact_predicate_boundaries`・`reference_is_f64_sum_without_rounding`・`reference_rejects_bad_lengths`・`special_inputs_place_each_value`・`special_reference_follows_the_order`・`subnormal_inputs_agree`・`flush_reference_replaces_inputs_and_result`・`diverging_inputs_have_no_flush_reference`・`f64_reference_judge_boundaries`・`zero_dimension_with_huge_dimension_returns_immediately`
 - 流し方: `cargo test -p fandhe-silicon-core --features test-support --test parity_small_matmul`
 
 ## 完了の条件の確かめ（4/4）
