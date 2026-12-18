@@ -116,3 +116,61 @@ cargo test -p fandhe-silicon-core --test texture_block_copy_size
 ```bash
 cargo test -p fandhe-silicon-core --test texture_copy_check
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1947 の 2/6〜5/6 の squash が足したものを、base `830efc6ea93af15d403ddbcbe39f3a60287f2743` で引いた出力を置く。
+
+### 型・関数・試験の名前の件数
+
+公開の項目は `git grep -nE '^ *pub (const )?(fn|struct|const) <名前>\b' <base> -- crates/core/src` で引いた（`パス:行`）。欄 `aspect` と `pub use` も同じ形で引いた。試験の関数は `git grep -cwE 'fn <名前>' <base> -- <ファイル>` の件数を `件数 名前` で並べた。補助の関数は載せていない。
+
+```text
+crates/core/src/texture_format.rs:926 block_copy_size
+crates/core/src/texture/copy_check.rs:15 COPY_BYTES_PER_ROW_ALIGNMENT
+crates/core/src/texture/copy_check.rs:28 TextureDataLayout
+crates/core/src/texture/copy_check.rs:212 validate_buffer_to_texture_copy
+crates/core/src/texture/copy_check.rs:390 validate_texture_to_texture_copy
+crates/core/src/texture/copy_spec.rs:109 pub aspect: TextureAspect
+crates/core/src/texture.rs:496 pub use copy_check::{
+```
+
+`texture_format_block_copy_size.rs`（各 1）: `all_only_formats_have_a_size_only_for_all`・`per_aspect_formats_match_the_table`
+
+`texture/copy_check.rs` の単体試験（各 1）: `buffer_to_texture_boundaries`・`overflow_is_rejected_without_panic`・`layers_and_3d_need_rows_per_image`・`compressed_block_multiples`・`mip_levels_bound_the_range`・`aspect_branches`・`usage_and_sample_count_are_rejected`・`same_texture_overlap_is_rejected`・`depth_stencil_rules`・`texture_to_texture_rules`・`partial_zero_extent_still_checks_layout_lower_bounds`・`bytes_per_row_alignment_boundary`・`dimensions_d1_d3_and_dimension_mismatch`・`compressed_depth_and_plane_formats_in_texture_copy`・`offset_alignment_requires_four_and_block_multiple`。`offset_alignment_depends_on_format` は 0。
+
+`texture_block_copy_size.rs`（各 1）: `block_copy_size_table_has_one_row_per_format`・`block_copy_size_matches_every_format_and_aspect`・`block_copy_size_astc_rows_cover_all_blocks_and_channels`
+
+`texture_copy_check.rs`（各 1）: `buffer_to_texture_base_passes`・`buffer_to_texture_usage_stage`・`buffer_to_texture_range_stage`・`buffer_to_texture_small_compressed_mip_rounds_up`・`buffer_to_texture_multi_planar_stage`・`buffer_to_texture_aspect_stage`・`buffer_to_texture_format_stage`・`buffer_to_texture_sample_count_stage`・`buffer_to_texture_block_stage`・`buffer_to_texture_layout_presence_and_lower_bounds`・`buffer_to_texture_offset_alignment`・`buffer_to_texture_bytes_per_row_pitch`・`buffer_to_texture_buffer_range_boundaries`・`buffer_to_texture_size_overflow_is_rejected`・`texture_to_texture_passing_pairs`・`texture_to_texture_usage_and_range_stages`・`texture_to_texture_multi_planar_stage`・`texture_to_texture_aspect_stage`・`texture_to_texture_format_and_sample_count_stages`・`texture_to_texture_block_stage`・`whole_and_new_use_aspect_all`・`accepted_pairs_have_a_block_copy_size`・`same_input_gives_same_result`・`texture_to_texture_dimension_stage`・`texture_to_texture_same_texture_overlap_stage`
+
+### 4/6 の組の数
+
+`texture_block_copy_size.rs` の `FORMAT_COUNT` は 118（21 行）。試験が固定する組の数は 708、`Some` が 123、`None` が 585（220〜222 行）。
+
+### 試験の件数
+
+```text
+cargo test -p fandhe-silicon-core --test texture_block_copy_size
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test -p fandhe-silicon-core --test texture_copy_check
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える（`git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`）。対象の 6 ファイル（`texture_format.rs`・`texture/copy_check.rs`・`texture/copy_spec.rs` と、`tests/` の `texture_block_copy_size.rs`・`texture_copy_check.rs`・`texture_format_block_copy_size.rs`）はどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash の差で測る。依存は `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/core/Cargo.toml` の差の行数。unsafe は `crates` の変更行のうち `unsafe` を含む行数。`#[ignore]` は変更行のうち行頭の属性の行数。
+
+| 段 | squash | 依存の差 | unsafe の差 | `#[ignore]` の増減 |
+| -- | ------ | -------- | ----------- | ------------------ |
+| 2/6 | `91f0489c` | 0 | 0 | 0 |
+| 3/6 | `dc711b27` | 0 | 0 | 0 |
+| 4/6 | `42c58c46` | 0 | 0 | 0 |
+| 5/6 | `b4e9d71a` | 0 | 0 | 0 |
+
+### CI の run
+
+5/6 のマージ（`b4e9d71a5f10cefed9c7223586a8b4255bfe365f`）を head に持つ main の push の run は `50231073066`（`ci.yml`・success）。

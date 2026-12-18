@@ -501,6 +501,10 @@ name = "native_kernel_device_default"
 required-features = ["native-blocking-wait"]
 
 [[test]]
+name = "device_wide_device"
+required-features = ["test-support"]
+
+[[test]]
 name = "error_scope_rows"
 required-features = ["fault-injection"]
 
