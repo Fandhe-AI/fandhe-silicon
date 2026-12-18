@@ -16,6 +16,12 @@ pub use visibility_check::{
     visibility_requirements,
 };
 
+mod capability_key;
+pub use capability_key::{
+    ARRAY_LAYOUT_BINDING, BINDING_CAPABILITY_KEYS, BUFFER_ADDRESS, BUFFER_LAYOUT_SCALAR,
+    BUFFER_LAYOUT_UNIFORM_STANDARD, UNALIGNED_VECTOR_ACCESS,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類を持つ。
