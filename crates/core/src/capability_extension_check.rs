@@ -63,7 +63,9 @@ pub fn check_rowless_capability_keys<D: Capabilities + ?Sized>(
 mod tests {
     use super::*;
     use crate::capability::LimitsTable;
-    use crate::capability_entries::CapabilityEntries;
+    use crate::capability_entries::{
+        CapabilityElement, CapabilityEntries, CapabilityEntry, NumericType,
+    };
     use crate::capability_extension_key::CAPABILITY_ENTRY_KEYS;
     use std::cell::Cell;
 
@@ -99,5 +101,58 @@ mod tests {
         let v = dev.query_entries(CAPABILITY_ENTRY_KEYS[0]);
         assert_eq!(dev.0.get(), 1);
         assert_eq!(v, CapabilityEntries::capture_failed());
+    }
+
+    /// `query`・`query_ex` は行の無い値で、`query_entries` だけを差し替えられる内側。
+    struct EntriesOnly(CapabilityEntries);
+
+    impl Capabilities for EntriesOnly {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::Unsupported
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+            UNLISTED_FEATURE_QUERY
+        }
+        fn query_entries(&self, _: FeatureId) -> CapabilityEntries {
+            self.0.clone()
+        }
+    }
+
+    fn misses_with(entries: CapabilityEntries) -> usize {
+        let dev = EntriesOnly(entries);
+        check_rowless_capability_keys(&dev, CAPABILITY_ENTRY_KEYS)
+            .err()
+            .map_or(0, |v| v.len())
+    }
+
+    #[test]
+    fn only_query_entries_mismatch_is_reported() {
+        let n = CAPABILITY_ENTRY_KEYS.len();
+        let rowless = CapabilityEntries::new(UNLISTED_FEATURE_QUERY, Vec::new()).unwrap();
+        assert_eq!(misses_with(rowless), 0);
+        // 鍵の単位の値が行の無い値でない。
+        assert_eq!(misses_with(CapabilityEntries::capture_failed()), n);
+        // 鍵の単位の値が行の無い値でなく、要素もある。
+        let element = CapabilityElement::Numeric {
+            numeric: NumericType::Float32,
+            usage: None,
+        };
+        let open = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        let with_row = CapabilityEntries::new(
+            open,
+            vec![CapabilityEntry {
+                element,
+                query: open,
+            }],
+        )
+        .unwrap();
+        assert_eq!(misses_with(with_row), n);
     }
 }

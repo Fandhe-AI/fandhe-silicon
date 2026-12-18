@@ -108,7 +108,7 @@ pub fn apply_strict(
     }
 }
 
-/// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当てる。
+/// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当て、`query_entries` も絞られる鍵では内側を呼ばず空の表を返す。
 /// `limits` と `texture_format_features` は包んだ値のまま返す。
 ///
 /// ```

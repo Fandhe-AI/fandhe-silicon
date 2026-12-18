@@ -50,5 +50,5 @@ cargo test -p fandhe-silicon-core --doc -- capability_entries::
 
 ```text
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --lib -- capability_extension_check strict_gate fault::decorator
-cargo test -p fandhe-silicon-core --doc -- capability:: capability_extension_check::
+cargo test -p fandhe-silicon-core --features test-support --doc -- capability:: capability_extension_check::
 ```
