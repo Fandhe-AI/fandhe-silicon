@@ -293,7 +293,10 @@ fn occupied_end(layout: &ArrayLayout, element_bytes: u64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArrayLayout, check_array_layout_range, element_bytes};
+    use super::{
+        ArrayLayout, ArrayLayoutDeclaration, check_array_layout_matches, check_array_layout_range,
+        element_bytes,
+    };
     use crate::capability_entries::NumericType as N;
     use crate::error::ContractError;
 
@@ -346,5 +349,70 @@ mod tests {
             message.starts_with("array layout size overflows"),
             "{message}"
         );
+    }
+
+    fn message(result: Result<impl core::fmt::Debug, ContractError>) -> String {
+        match result {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn layout_new_rejects_each_invalid_input() {
+        assert!(message(ArrayLayout::new(N::Sint4, &[1], &[1], 0)).starts_with("element type"));
+        assert!(message(ArrayLayout::new(N::Float32, &[], &[], 0)).starts_with("rank must not"));
+        assert!(
+            message(ArrayLayout::new(N::Float32, &[2, 2], &[1], 0))
+                .starts_with("extents and strides must have the same length")
+        );
+        assert!(
+            message(ArrayLayout::new(N::Float32, &[0], &[1], 0))
+                .starts_with("extent must not be zero")
+        );
+        assert!(
+            message(ArrayLayout::new(N::Float32, &[1], &[0], 0))
+                .starts_with("stride must not be zero")
+        );
+    }
+
+    #[test]
+    fn layout_new_checks_in_documented_order() {
+        // 型が先。空の extents より前に当たる。
+        assert!(message(ArrayLayout::new(N::Tf32, &[], &[], 0)).starts_with("element type"));
+        // 空の extents は長さの不一致より先。
+        assert!(message(ArrayLayout::new(N::Float32, &[], &[1], 0)).starts_with("rank must not"));
+        // 長さの不一致は 0 の extent より先。
+        assert!(
+            message(ArrayLayout::new(N::Float32, &[0, 1], &[1], 0))
+                .starts_with("extents and strides must have the same length")
+        );
+        // 0 の extent は 0 の stride より先。
+        assert!(
+            message(ArrayLayout::new(N::Float32, &[0], &[0], 0))
+                .starts_with("extent must not be zero")
+        );
+    }
+
+    #[test]
+    fn matches_reports_only_the_differing_fields() {
+        let d = ArrayLayoutDeclaration::new(N::Float32, 2).unwrap();
+        let ok = ArrayLayout::new(N::Float32, &[2, 2], &[2, 1], 0).unwrap();
+        assert_eq!(check_array_layout_matches(d, &ok), Ok(()));
+
+        let element_only = ArrayLayout::new(N::Sint32, &[2, 2], &[2, 1], 0).unwrap();
+        let m = message(check_array_layout_matches(d, &element_only));
+        assert!(m.contains("element") && !m.contains("rank"), "{m}");
+
+        let rank_only = ArrayLayout::new(N::Float32, &[2], &[1], 0).unwrap();
+        let m = message(check_array_layout_matches(d, &rank_only));
+        assert!(m.contains("rank") && !m.contains("element"), "{m}");
+    }
+
+    #[test]
+    fn range_rejects_offset_addition_overflow() {
+        let layout = ArrayLayout::new(N::Float32, &[1], &[1], u64::MAX).unwrap();
+        let m = message(check_array_layout_range(&layout, u64::MAX));
+        assert!(m.starts_with("array layout size overflows"), "{m}");
     }
 }
