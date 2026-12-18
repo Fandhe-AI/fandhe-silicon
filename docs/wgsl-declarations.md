@@ -70,3 +70,19 @@ private spec 側の記録に従う（ポインタのみ）。
 - どの関数も状態・ファイル・背後実装に触れず、panic しない。`unsafe`・依存・I/O は無い
 
 所在の試験は `stage_io.rs` の `tests`。値の数と名前の重複、綴りの往復、段の数・名前・向き・大きさ・`per_vertex`・整数の `flat` の拒否と、能力より前の拒否で問合せが 0 回であることを確かめる。
+
+## 組み込み値と補間の試験
+
+所在は `crates/core/tests/wgsl_declarations.rs`（feature `wgsl` と `test-support` が要る）。公開のパスだけを使い、能力は `CapabilityTable`、引いた鍵の並びは `StepLog` から読む。
+
+```sh
+cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_declarations
+```
+
+- 全部の値を、9 つの段と 5 つの向きの全組に当て、受理・拒否と引いた鍵の並びを照らす。ワークグループの大きさ（`[8, 1, 1]`・`[8, 2, 1]`・`[8, 1, 2]`・渡さない）と task からの受け渡しの有無も変える
+- `enable` の宣言を 1 つずつ欠いた集合と、能力の鍵を 1 つずつ `S0` にした表で、拒否の `reason` の全文と鍵の並びを照らす。`ProvidedBySameGpu` の拒否には理由の名前だけが載り、背後実装の名前は載らない
+- 型が違う値は `type` で拒み、`vertices` と `primitives` だけは型を見ない。`clip_distances` は個数 1〜8 だけを通す
+- mesh の頂点の出力とプリミティブの出力の両方で、`position` と `clip_distances` を受ける。`primitive_index` はプリミティブの出力だけで受ける
+- 補間は、補間 4 個と「なし」、サンプリング 5 個と「なし」の 30 通りを照らす。整数の成分は、補間を要る 4 か所で `flat` だけを通す。`per_vertex` は宣言・ステージ・向き・型・機能を順に照らす
+- 表に無い名前（空文字・65 バイト・非 ASCII を含む）と、段が 0 個・2 つ以上の入力は、能力を問い合わせずに拒む
+- 期待の語・機能名・`reason` は試験の中にリテラルで書き、実装の表を呼んで作らない
