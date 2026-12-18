@@ -63,3 +63,15 @@ cargo test -p fandhe-silicon-core --features test-support --doc -- capability:: 
 ```text
 cargo test -p fandhe-silicon-core --features test-support --test capability_extension_keys
 ```
+
+## 表の組み立ての規則の公開テスト
+
+- ファイル: `crates/core/tests/capability_entries_rules.rs`（feature は要らない）
+- 鍵の単位と要素の値を、段階・理由・根拠の 32 組で回し、通る組が鍵の単位で 11、要素で 10 になる。拒まれるときの文言の頭も確かめる
+- `S0`・`Unsupported` の鍵は要素を持てない。同じ要素の重なりは 3 種の要素のどれでも拒まれ、用途や大きさだけ違う要素は別の要素になる
+- 要素の数は 1024 個まで通り、1025 個で拒まれる。規則を複数同時に破ると、件数・鍵の値・鍵の段階・要素の順の最初の 1 件で拒まれる
+- `element` は渡した値を返し、入れていない要素や欄が 1 つ違う行列の組では `UNLISTED_FEATURE_QUERY` を返す
+
+```text
+cargo test -p fandhe-silicon-core --test capability_entries_rules
+```

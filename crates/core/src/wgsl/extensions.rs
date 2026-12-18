@@ -318,7 +318,7 @@ pub fn binding_array_variables(unit: &TranslationUnit, source: &str) -> Vec<Bind
 const MAX_PRINTED_NAME_BYTES: usize = 64;
 
 /// 段階を固定の文字列にする。理由があるのは `Unsupported` のときだけ。
-fn level_text(query: &CapabilityQuery) -> &'static str {
+pub(super) fn level_text(query: &CapabilityQuery) -> &'static str {
     match query.level {
         CapabilityLevel::S0 => "S0",
         CapabilityLevel::S1 => "S1",
