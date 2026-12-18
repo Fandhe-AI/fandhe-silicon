@@ -556,3 +556,26 @@ fn f64_reference_judge_boundaries() {
     );
     assert_eq!(untouched, [-1.0]);
 }
+
+#[test]
+fn zero_dimension_with_huge_dimension_returns_immediately() {
+    // 0 の次元と巨大な次元の組は、確保も反復も無しで真を返す。c の要素数があふれる組は従来どおり誤り。
+    for s in [
+        shape(usize::MAX, 0, 1),
+        shape(1, 0, usize::MAX),
+        shape(0, 0, usize::MAX),
+        shape(usize::MAX, 0, 0),
+    ] {
+        assert_eq!(is_exact_f32_input(&[], &[], s), Ok(true), "{s:?}");
+        assert_eq!(flush_reference_defined_f32(&[], &[], s), Ok(true), "{s:?}");
+    }
+    let overflow = shape(usize::MAX, 0, 2);
+    assert_eq!(
+        is_exact_f32_input(&[], &[], overflow),
+        Err(ReferenceError::SizeOverflow)
+    );
+    assert_eq!(
+        flush_reference_defined_f32(&[], &[], overflow),
+        Err(ReferenceError::SizeOverflow)
+    );
+}

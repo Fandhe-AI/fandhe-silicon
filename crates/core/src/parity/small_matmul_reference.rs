@@ -116,6 +116,10 @@ pub fn flush_reference_defined_f32(
 ) -> Result<bool, ReferenceError> {
     check_operand_lengths(a.len(), b.len(), shape)?;
     shape.c_len()?;
+    // どれかの次元が 0 なら調べる積が無いので、巨大な他の次元を回らずに真を返す。
+    if shape.m == 0 || shape.k == 0 || shape.n == 0 {
+        return Ok(true);
+    }
     let min_normal = f64::from(f32::MIN_POSITIVE);
     for i in 0..shape.m {
         for l in 0..shape.k {

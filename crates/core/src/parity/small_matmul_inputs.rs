@@ -374,6 +374,10 @@ pub fn is_exact_f32_input(
     if !a.iter().chain(b).all(|x| x.is_finite() && x.fract() == 0.0) {
         return Ok(false);
     }
+    // どれかの次元が 0 なら足す項が無いので、巨大な他の次元を回らずに真を返す。
+    if shape.m == 0 || shape.k == 0 || shape.n == 0 {
+        return Ok(true);
+    }
     // 2^24 未満の整数の和は f64 で厳密。f32 どうしの積も f64 で厳密なので、超えた時点で偽にする。
     let limit = f64::from(1u32 << 24);
     for i in 0..shape.m {
