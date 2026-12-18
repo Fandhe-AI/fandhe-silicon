@@ -170,6 +170,125 @@ impl LaunchFailureMarks {
     }
 }
 
+/// ロスト、引数と能力の検査、印の照らしの順で起動の記録を通す。
+///
+/// 1. `lost` が `Some(generation)` なら `DeviceLost { generation }` を返す。`check_arguments` を呼ばず、表を変えない。
+/// 2. `check_arguments` が `Err` ならそのまま返す。表を変えない。
+/// 3. 最後に `check_launch` の値を返す。
+///
+/// 引数と能力の検査（`entry_gate::admit_entry` を含む）は `check_arguments` の中で行う。
+/// ロストの後は、`check_arguments` の値にも印にも依らず `DeviceLost` が返る。
+/// 書き込みと解放は印で止めないので、この関数を通さず `on_upload`・`on_free` を直に呼ぶ。
+///
+/// # Errors
+///
+/// `DeviceLost`、`check_arguments` の `Err`、束縛に印があるときの `PropagatedFailure { op }` を返す。
+///
+/// ```
+/// use std::cell::Cell;
+///
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::launch_failure_mark::{LaunchFailureMarks, admit_launch};
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+///
+/// let buf = BufferHandle::__backend_new(0, 1, 7, 64, BufferUsage::STORAGE);
+/// let mut marks = LaunchFailureMarks::new();
+/// let calls = Cell::new(0);
+/// let result = admit_launch(
+///     Some(3),
+///     || {
+///         calls.set(calls.get() + 1);
+///         Ok(())
+///     },
+///     &mut marks,
+///     "dispatch",
+///     [&buf],
+/// );
+/// assert_eq!(result, Err(ContractError::DeviceLost { generation: 3 }));
+/// assert_eq!(calls.get(), 0);
+/// ```
+///
+/// 検査の失敗はそのまま返り、表は変わらない。
+///
+/// ```
+/// use fandhe_silicon_core::error::{CompletionStateEx, ContractError};
+/// use fandhe_silicon_core::launch_failure_mark::{LaunchFailureMarks, admit_launch};
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+///
+/// let a = BufferHandle::__backend_new(0, 1, 7, 64, BufferUsage::STORAGE);
+/// let b = BufferHandle::__backend_new(0, 2, 7, 64, BufferUsage::STORAGE);
+/// let mut marks = LaunchFailureMarks::new();
+/// marks.observe(CompletionStateEx::RuntimeError, [&a]);
+/// let result = admit_launch(
+///     None,
+///     || Err(ContractError::InvalidArgument("bad".into())),
+///     &mut marks,
+///     "dispatch",
+///     [&a, &b],
+/// );
+/// assert_eq!(result, Err(ContractError::InvalidArgument("bad".into())));
+/// assert_eq!(marks.check_launch("dispatch", [&b]), Ok(()));
+/// ```
+pub fn admit_launch<'a, F>(
+    lost: Option<u64>,
+    check_arguments: F,
+    marks: &mut LaunchFailureMarks,
+    op: &'static str,
+    bound: impl IntoIterator<Item = &'a BufferHandle>,
+) -> Result<(), ContractError>
+where
+    F: FnOnce() -> Result<(), ContractError>,
+{
+    if let Some(generation) = lost {
+        return Err(ContractError::DeviceLost { generation });
+    }
+    check_arguments()?;
+    marks.check_launch(op, bound)
+}
+
+/// ロスト、引数と能力の検査、印の照らしの順で投入を通す。
+///
+/// 順は `admit_launch` と同じで、最後に `check_submission` の値を返す。
+/// 引数と能力の検査は `check_arguments` の中で行う。ロストの後は、
+/// `check_arguments` の値にも印にも依らず `DeviceLost` が返る。
+/// 書き込みと解放は印で止めないので、この関数を通さず `on_upload`・`on_free` を直に呼ぶ。
+///
+/// # Errors
+///
+/// `DeviceLost`、`check_arguments` の `Err`、いずれかの起動の束縛に印があるときの
+/// `PropagatedFailure { op }` を返す。
+///
+/// ```
+/// use fandhe_silicon_core::error::{CompletionStateEx, ContractError};
+/// use fandhe_silicon_core::launch_failure_mark::{LaunchFailureMarks, admit_submission};
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+///
+/// let a = BufferHandle::__backend_new(0, 1, 7, 64, BufferUsage::STORAGE);
+/// let b = BufferHandle::__backend_new(0, 2, 7, 64, BufferUsage::STORAGE);
+/// let c = BufferHandle::__backend_new(0, 3, 7, 64, BufferUsage::STORAGE);
+/// let mut marks = LaunchFailureMarks::new();
+/// marks.observe(CompletionStateEx::RuntimeError, [&b]);
+/// let launches: [&[&BufferHandle]; 3] = [&[&a], &[&b], &[&c]];
+/// let result = admit_submission(None, || Ok(()), &mut marks, "submit", &launches);
+/// assert_eq!(result, Err(ContractError::PropagatedFailure { op: "submit" }));
+/// ```
+pub fn admit_submission<F>(
+    lost: Option<u64>,
+    check_arguments: F,
+    marks: &mut LaunchFailureMarks,
+    op: &'static str,
+    launches: &[&[&BufferHandle]],
+) -> Result<(), ContractError>
+where
+    F: FnOnce() -> Result<(), ContractError>,
+{
+    if let Some(generation) = lost {
+        return Err(ContractError::DeviceLost { generation });
+    }
+    check_arguments()?;
+    marks.check_submission(op, launches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +401,103 @@ mod tests {
         assert!(marks.rows.contains_key(&key_of(&a)));
         // 全範囲になるかは usize の幅で変わるので、panic しないことだけを確かめる。
         marks.on_upload(&a, 0, usize::MAX, u64::MAX);
+    }
+
+    fn row_snapshot(marks: &LaunchFailureMarks) -> Vec<(Key, bool, Vec<Key>)> {
+        marks
+            .rows
+            .iter()
+            .map(|(k, m)| (*k, m.root, m.roots.iter().copied().collect()))
+            .collect()
+    }
+
+    #[test]
+    fn admit_lost_wins_without_running_check_or_touching_marks() {
+        use std::cell::Cell;
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        let before = row_snapshot(&marks);
+        let calls = Cell::new(0);
+        let check = || {
+            calls.set(calls.get() + 1);
+            Err(ContractError::InvalidArgument("bad".into()))
+        };
+        assert_eq!(
+            admit_launch(Some(5), check, &mut marks, "op", [&a, &b]),
+            Err(ContractError::DeviceLost { generation: 5 })
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(Some(6), check, &mut marks, "op", &launches),
+            Err(ContractError::DeviceLost { generation: 6 })
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(row_snapshot(&marks), before);
+    }
+
+    #[test]
+    fn admit_check_failure_is_returned_and_marks_unchanged() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        let before = row_snapshot(&marks);
+        let err = || Err(ContractError::InvalidArgument("bad".into()));
+        assert_eq!(
+            admit_launch(None, err, &mut marks, "op", [&a, &b]),
+            Err(ContractError::InvalidArgument("bad".into()))
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(None, err, &mut marks, "op", &launches),
+            Err(ContractError::InvalidArgument("bad".into()))
+        );
+        assert_eq!(row_snapshot(&marks), before);
+    }
+
+    #[test]
+    fn admit_passes_when_unmarked() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        assert_eq!(
+            admit_launch(None, || Ok(()), &mut marks, "op", [&a, &b]),
+            Ok(())
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(None, || Ok(()), &mut marks, "op", &launches),
+            Ok(())
+        );
+        assert!(marks.rows.is_empty());
+    }
+
+    #[test]
+    fn admit_propagates_when_marked() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        assert_eq!(
+            admit_launch(None, || Ok(()), &mut marks, "dispatch", [&a, &b]),
+            Err(ContractError::PropagatedFailure { op: "dispatch" })
+        );
+        assert!(
+            marks
+                .rows
+                .get(&key_of(&b))
+                .is_some_and(|m| m.roots.contains(&key_of(&a)))
+        );
+        let (c, d) = (buf(3), buf(4));
+        marks.observe(CompletionStateEx::RuntimeError, [&c]);
+        let launches: [&[&BufferHandle]; 2] = [&[&c], &[&d]];
+        assert_eq!(
+            admit_submission(None, || Ok(()), &mut marks, "submit", &launches),
+            Err(ContractError::PropagatedFailure { op: "submit" })
+        );
+        assert!(
+            marks
+                .rows
+                .get(&key_of(&d))
+                .is_some_and(|m| m.roots.contains(&key_of(&c)))
+        );
     }
 }
