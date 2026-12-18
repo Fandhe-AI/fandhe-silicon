@@ -587,3 +587,7 @@ required-features = ["test-support", "fault-injection"]
 [[test]]
 name = "wgsl_builtin_functions"
 required-features = ["wgsl", "test-support"]
+
+[[test]]
+name = "wgsl_declarations"
+required-features = ["wgsl", "test-support"]
