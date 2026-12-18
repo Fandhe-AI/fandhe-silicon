@@ -70,6 +70,19 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 契約の既定の本体を通る device では、`poll` が `Unknown`、`wait` が `Unsupported`（`op` は `wait_device`）。
 - 流し方: `cargo test -p fandhe-silicon-upper --test upper_device_wait`（feature なしと `--features native-blocking-wait`）。
 
+## エラーの範囲と捕捉されなかったエラーの試験
+
+| ファイル | 試験 |
+| -------- | ---- |
+| `crates/upper/tests/upper_error_scope.rs` | 既存の 3 本（範囲が一致する値を返す・種類が違う値を捕捉しない・処理が通知を受ける）。`scope_captures_returned_error_as_is`・`scope_without_error_pops_none`・`scope_kind_mismatch_is_skipped`・`non_innermost_pop_is_rejected`・`uncaptured_error_reaches_handler_as_is`・`uncaptured_without_handler_is_retained`・`wasm_callbacks_accept_non_send` |
+
+- 新しい 7 本の device は、包んだ試験用の device。
+- 範囲は、呼び手へ戻った `Err` と同じ値を `pop` で返す。種類が違う範囲の `pop` は `None`。`wait_blocking` を使う 2 本は `native-blocking-wait` の下。
+- 最も内側でない範囲の `pop` は `InvalidArgument` を返し、panic しない。
+- 登録した処理は、配送された値を 1 回受ける。未登録なら契約の側の `take_uncaptured_errors` が同じ値を返す。
+- `wasm_callbacks_accept_non_send` は wasm32 だけで組み、`Send` でない閉包を渡す関数の型検査だけを行う（実行しない）。
+- 流し方: `cargo test -p fandhe-silicon-upper --test upper_error_scope`（feature なしと `--features native-blocking-wait`）。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-upper --doc`（feature なしと `--features native-blocking-wait`）
