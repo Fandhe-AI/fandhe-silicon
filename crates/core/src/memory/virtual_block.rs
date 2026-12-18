@@ -202,4 +202,106 @@ mod tests {
         a.free(allocation).map_err(|(e, _)| e).unwrap();
         assert_eq!(a.allocate(64, 1, VirtualEnd::Lower).unwrap().offset(), 0);
     }
+
+    fn lin(len: u64) -> VirtualBlock {
+        VirtualBlock::new(len, VirtualStrategy::Linear).unwrap()
+    }
+
+    fn failed(r: Result<VirtualAllocation, ContractError>) -> bool {
+        matches!(r, Err(ContractError::AllocationFailed { .. }))
+    }
+
+    #[test]
+    fn linear_ends_do_not_cross() {
+        let mut block = lin(128);
+        let _lower = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        let _upper = block.allocate(48, 1, VirtualEnd::Upper).unwrap();
+        assert!(failed(block.allocate(17, 1, VirtualEnd::Lower)));
+        assert!(failed(block.allocate(17, 1, VirtualEnd::Upper)));
+        let last = block.allocate(16, 1, VirtualEnd::Lower).unwrap();
+        assert_eq!(last.offset(), 64);
+    }
+
+    #[test]
+    fn linear_lower_free_waits_for_order() {
+        let mut block = lin(128);
+        let a = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        let b = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        block.free(a).map_err(|(e, _)| e).unwrap();
+        assert!(failed(block.allocate(64, 1, VirtualEnd::Lower)));
+        block.free(b).map_err(|(e, _)| e).unwrap();
+        assert_eq!(
+            block.allocate(128, 1, VirtualEnd::Lower).unwrap().offset(),
+            0
+        );
+    }
+
+    #[test]
+    fn linear_upper_free_waits_for_order() {
+        let mut block = lin(128);
+        let outer = block.allocate(32, 1, VirtualEnd::Upper).unwrap();
+        let inner = block.allocate(32, 1, VirtualEnd::Upper).unwrap();
+        assert_eq!((outer.offset(), inner.offset()), (96, 64));
+        block.free(outer).map_err(|(e, _)| e).unwrap();
+        assert!(failed(block.allocate(65, 1, VirtualEnd::Lower)));
+        block.free(inner).map_err(|(e, _)| e).unwrap();
+        assert_eq!(
+            block.allocate(128, 1, VirtualEnd::Lower).unwrap().offset(),
+            0
+        );
+    }
+
+    #[test]
+    fn linear_upper_free_in_stack_order_returns_at_once() {
+        let mut block = lin(128);
+        let outer = block.allocate(32, 1, VirtualEnd::Upper).unwrap();
+        let inner = block.allocate(32, 1, VirtualEnd::Upper).unwrap();
+        block.free(inner).map_err(|(e, _)| e).unwrap();
+        assert_eq!(
+            block.allocate(32, 1, VirtualEnd::Upper).unwrap().offset(),
+            64
+        );
+        assert_eq!(outer.offset(), 96);
+    }
+
+    #[test]
+    fn general_free_merges_neighbors() {
+        let mut block = VirtualBlock::new(192, VirtualStrategy::General).unwrap();
+        let a = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        let b = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        let _c = block.allocate(64, 1, VirtualEnd::Lower).unwrap();
+        block.free(b).map_err(|(e, _)| e).unwrap();
+        block.free(a).map_err(|(e, _)| e).unwrap();
+        assert_eq!(
+            block.allocate(128, 1, VirtualEnd::Lower).unwrap().offset(),
+            0
+        );
+    }
+
+    #[test]
+    fn upper_offset_is_aligned_down() {
+        let mut block = lin(100);
+        let upper = block.allocate(10, 16, VirtualEnd::Upper).unwrap();
+        assert_eq!(upper.offset(), 80);
+        assert_eq!(upper.size(), 10);
+    }
+
+    #[test]
+    fn invalid_arguments_are_rejected_on_both_ends() {
+        let mut block = lin(64);
+        for end in [VirtualEnd::Lower, VirtualEnd::Upper] {
+            for (len, align) in [(0, 1), (8, 0), (8, 3)] {
+                let err = block.allocate(len, align, end).unwrap_err();
+                assert!(matches!(err, ContractError::InvalidArgument(_)));
+            }
+        }
+        assert!(matches!(
+            VirtualBlock::new(0, VirtualStrategy::General),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            block.allocate(64, 1, VirtualEnd::Lower).unwrap().offset(),
+            0
+        );
+    }
 }
