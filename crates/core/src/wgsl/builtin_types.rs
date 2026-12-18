@@ -683,16 +683,47 @@ fn bitcast(template: &Type, args: &[Type]) -> Result<BuiltinOverload, BuiltinTyp
         let (kind, width) = kind_width(w);
         (kind != Kind::Bool).then_some((count, width, is_vec))
     };
-    // 抽象の引数は既定の具体型（i32・f32）へ固定する。f16・64 ビット型への変換は受けない（意図した制約）。
-    let source = arg.concretize();
-    let (Some((tc, tw, tv)), Some((sc, sw, sv))) = (layout(template), layout(&source)) else {
+    let ok = |source: &Type| -> bool {
+        let (Some((tc, tw, tv)), Some((sc, sw, sv))) = (layout(template), layout(source)) else {
+            return false;
+        };
+        let same_shape = tv == sv && tc == sc && tw == sw;
+        let packed = tc * tw == sc * sw && matches!((tw, sw), (2, 4) | (4, 2));
+        same_shape || packed
+    };
+    // 抽象の引数は、変換できる具体型の候補（既定の型を先頭に）のうち、`T` の幅と形に合う最初のものを採る。
+    let source = if arg.is_abstract() {
+        let default = arg.concretize();
+        let mut candidates = vec![default.clone()];
+        for w in [
+            WgslScalar::I32,
+            WgslScalar::U32,
+            WgslScalar::F32,
+            WgslScalar::F16,
+            WgslScalar::I16,
+            WgslScalar::U16,
+            WgslScalar::I64,
+            WgslScalar::U64,
+            WgslScalar::F64,
+        ] {
+            let candidate = match arg {
+                Type::Scalar(_) => Type::Scalar(Scalar::Concrete(w)),
+                Type::Vector { size, .. } => Type::Vector {
+                    size: *size,
+                    scalar: Scalar::Concrete(w),
+                },
+                _ => continue,
+            };
+            if arg.converts_to(&candidate) && !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+        candidates.into_iter().find(|c| ok(c)).ok_or(bad)?
+    } else if ok(arg) {
+        arg.clone()
+    } else {
         return Err(bad);
     };
-    let same_shape = tv == sv && tc == sc && tw == sw;
-    let packed = tc * tw == sc * sw && matches!((tw, sw), (2, 4) | (4, 2));
-    if !(same_shape || packed) {
-        return Err(bad);
-    }
     Ok(overload(vec![source], template.clone()))
 }
 
@@ -1263,6 +1294,11 @@ mod tests {
         );
         let r = bc(s(W::U32), ai()).unwrap();
         assert_eq!((r.parameters, r.result), (vec![s(W::I32)], s(W::U32)));
+        // 抽象の引数は、既定の型で合わなければ変換できる別の具体型を採る。
+        let r = bc(s(W::F16), ai()).unwrap();
+        assert_eq!((r.parameters, r.result), (vec![s(W::F16)], s(W::F16)));
+        let r = bc(s(W::I64), ai()).unwrap();
+        assert_eq!((r.parameters, r.result), (vec![s(W::I64)], s(W::I64)));
         // 結果は T そのもの。幅や形の違う変換・行列は拒否する。
         assert_eq!(bc(s(W::F32), s(W::F16)), bad_arg());
         assert_eq!(bc(v(Two, W::F32), s(W::U32)), bad_arg());
