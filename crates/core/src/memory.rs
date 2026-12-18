@@ -10,12 +10,15 @@
 //! `binding` の束縛の値へ写す口も置く（TASK-311 のポインタ）。
 //! 書き込み用のビューの型（`MappedRangeMut`）も置く（TASK-312 のポインタ）。
 //! コピーと対応付けの整列の値・対応付けの向きの型（`MapMode`）・整列の検査の純粋関数も置く（TASK-1797 のポインタ）。
+//! 割り当ての方針の値（`PoolStrategy`）と範囲の表（`PoolRangeTable`）・表から取った範囲の値も置く（TASK-1799 のポインタ）。
 
 mod alignment;
 mod buffer;
 mod buffer_check;
 mod mapped_range;
 mod ops;
+mod pool_range;
+mod range_set;
 mod slice;
 mod usage_check;
 mod usage_mapping;
@@ -29,6 +32,7 @@ pub use mapped_range::{
     __BackendMapLender, MappedByteMut, MappedRange, MappedRangeMut, MappedRangeMutIter,
 };
 pub use ops::MemoryOps;
+pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange};
 pub use slice::BufferSlice;
 pub use usage_check::{UsageRole, validate_usage_for_role};
 pub use usage_mapping::BufferUsageKind;
