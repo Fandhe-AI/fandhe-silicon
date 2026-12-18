@@ -4,9 +4,11 @@
 //! `error` モジュールの `ContractError` もこれらを参照する。
 //! 定義の持ち主は TASK-136（ポインタ）。上限の表 `LimitsTable` と `Capabilities::limits()` もここに置く（TASK-157。ポインタ）。
 //! 形式ごとの能力の値を返す操作 `texture_format_features` も `Capabilities` にある（TASK-2566。ポインタ）。
+//! 鍵ごとの表を返す操作 `query_entries` も `Capabilities` にある（TASK-2496。ポインタ）。
 //! 鍵の一覧の識別 `KeyList` と一覧の問合せ `query_list` もここに置く（TASK-179。ポインタ）。
 //! 背後実装（下-1）が値を作り、上・下-2 が受け取って比べる。
 
+use crate::capability_entries::CapabilityEntries;
 use crate::capability_table::UNLISTED_FEATURE_QUERY;
 use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
 use crate::error::UnsupportedReason;
@@ -267,6 +269,52 @@ pub trait Capabilities {
         match TextureFormatFeatures::new(unit, &[]) {
             Ok(v) => v,
             Err(_) => TextureFormatFeatures::capture_failed(),
+        }
+    }
+
+    /// 鍵ごとの表を返す。既定の実装は `query_ex(key)` を 1 回だけ呼び、その値を鍵の単位にした、要素の空の表を返す。
+    ///
+    /// 鍵の単位の値が規則に外れるときは、鍵の単位が `S0` の値（`CapabilityEntries::capture_failed`）になる。
+    /// 鍵の単位の値は、個々の要素が使えることを表さない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::capability_extension_key::CAPABILITY_ENTRY_KEYS;
+    /// use fandhe_silicon_core::error::UnsupportedReason;
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// const ROW: CapabilityQuery = CapabilityQuery {
+    ///     level: CapabilityLevel::Unsupported,
+    ///     unsupported_reason: Some(UnsupportedReason::NotSupported),
+    ///     evidence: None,
+    /// };
+    /// struct Dev;
+    /// impl Capabilities for Dev {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::Unsupported
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    ///     fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+    ///         ROW
+    ///     }
+    /// }
+    ///
+    /// let v = Dev.query_entries(CAPABILITY_ENTRY_KEYS[0]);
+    /// assert_eq!(v.key_query(), ROW);
+    /// assert!(v.entries().is_empty());
+    /// ```
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        match CapabilityEntries::new(self.query_ex(key), Vec::new()) {
+            Ok(v) => v,
+            Err(_) => CapabilityEntries::capture_failed(),
         }
     }
 }
