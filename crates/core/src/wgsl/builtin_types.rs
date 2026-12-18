@@ -3,6 +3,7 @@
 //! 語の綴りから [`NumericBuiltin`] を引き、引数の型の組から使う形（引数ごとの変換先の型と結果の型）を選ぶ。
 //! 候補は一般的な順に並べ、前の引数から順に絞り込み、最初に残ったものを選ぶ。
 //! 受理の判定の関数・`enable`・能力を見ない。入力の文字列を保持せず、panic しない。
+//! 本番の経路からはまだ呼ばれていない（配線は後の段）。受理表は型づけの部品で、解析の結果には反映されない。
 
 use super::WgslScalar;
 use super::types::{NamedType, Scalar, Type, VectorSize};
@@ -323,6 +324,7 @@ const WORDS: &[(&str, Rule)] = &[
         "cross",
         u(2, Forms::VecOf(VectorSize::Three), Set::Flt, Res::Same),
     ),
+    // length・distance は WGSL でスカラーも受理する（結果は要素の型）。
     ("length", u(1, Forms::ScalarOrVec, Set::Flt, Res::Element)),
     ("distance", u(2, Forms::ScalarOrVec, Set::Flt, Res::Element)),
     ("normalize", u(1, Forms::Vec, Set::Flt, Res::Same)),
@@ -695,13 +697,33 @@ fn bitcast(template: &Type, args: &[Type]) -> Result<BuiltinOverload, BuiltinTyp
     let source = if arg.is_abstract() {
         let default = arg.concretize();
         let mut candidates = vec![default.clone()];
+        // `T` の要素と同じ型が変換できるなら、それを既定の型の次に試す。
+        let own = match (template, arg) {
+            (Type::Scalar(Scalar::Concrete(w)), Type::Scalar(_)) => {
+                Some(Type::Scalar(Scalar::Concrete(*w)))
+            }
+            (
+                Type::Vector {
+                    scalar: Scalar::Concrete(w),
+                    ..
+                },
+                Type::Vector { size, .. },
+            ) => Some(Type::Vector {
+                size: *size,
+                scalar: Scalar::Concrete(*w),
+            }),
+            _ => None,
+        };
+        if let Some(own) = own.filter(|c| arg.converts_to(c) && !candidates.contains(c)) {
+            candidates.push(own);
+        }
         for w in [
             WgslScalar::I32,
             WgslScalar::U32,
             WgslScalar::F32,
-            WgslScalar::F16,
             WgslScalar::I16,
             WgslScalar::U16,
+            WgslScalar::F16,
             WgslScalar::I64,
             WgslScalar::U64,
             WgslScalar::F64,
@@ -1297,6 +1319,11 @@ mod tests {
         // 抽象の引数は、既定の型で合わなければ変換できる別の具体型を採る。
         let r = bc(s(W::F16), ai()).unwrap();
         assert_eq!((r.parameters, r.result), (vec![s(W::F16)], s(W::F16)));
+        // 同じ幅なら整数を浮動小数より先に採る。
+        for w in [W::I16, W::U16] {
+            let r = bc(s(w), ai()).unwrap();
+            assert_eq!((r.parameters, r.result), (vec![s(w)], s(w)));
+        }
         let r = bc(s(W::I64), ai()).unwrap();
         assert_eq!((r.parameters, r.result), (vec![s(W::I64)], s(W::I64)));
         // 結果は T そのもの。幅や形の違う変換・行列は拒否する。
