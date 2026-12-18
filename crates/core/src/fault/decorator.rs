@@ -28,6 +28,8 @@ use crate::capability_entries::CapabilityEntries;
 use crate::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, UnsupportedReason,
 };
+use crate::limit_value::LimitValueQuery;
+use crate::value_key::ValueKey;
 
 /// デコレータが差し込む筋書き。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +292,26 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
         }
     }
 
+    /// 同じ綴りの機能 ID を指す台本を値の鍵にも当てる。
+    /// 非対応の上書きは理由と根拠つきの非対応の組、それ以外の上書きは `capture_failed()` を返し、内側を呼ばない。
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        match &self.script {
+            FaultScript::CapabilityQueryFails => LimitValueQuery::capture_failed(),
+            FaultScript::CapabilityInsufficient { feature: f, .. } if f.0 == key.0 => {
+                LimitValueQuery::unsupported(UnsupportedReason::NotSupported, None)
+            }
+            FaultScript::CapabilityOverride { feature: f, query } if f.0 == key.0 => {
+                match (query.level, query.unsupported_reason) {
+                    (CapabilityLevel::Unsupported, Some(r)) => {
+                        LimitValueQuery::unsupported(r, query.evidence)
+                    }
+                    _ => LimitValueQuery::capture_failed(),
+                }
+            }
+            _ => self.inner.query_value(key),
+        }
+    }
+
     fn query_sync_combination(
         &self,
         combination: crate::compute_extension::SyncCombination,
@@ -328,6 +350,7 @@ impl<D: FaultHooks> FaultHooks for FaultInjecting<D> {
 mod tests {
     use super::*;
     use crate::capability_entries::{CapabilityElement, CapabilityEntry, NumericType};
+    use crate::limit_value::LimitValue;
     use std::cell::Cell;
 
     static LIMITS: LimitsTable = LimitsTable {
@@ -420,5 +443,85 @@ mod tests {
         let pass = wrap(FaultScript::PassThrough);
         let _ = pass.query_entries(KEY);
         assert_eq!(pass.inner.0.get(), 1);
+    }
+
+    /// `query_value` の呼ばれた回数を数え、値を持つ組を返す内側。
+    struct ValueCounting(Cell<u32>);
+
+    fn value_row() -> LimitValueQuery {
+        LimitValueQuery::with_value(CapabilityLevel::S2, None, LimitValue::Integer(7)).unwrap()
+    }
+
+    impl Capabilities for ValueCounting {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+            self.0.set(self.0.get() + 1);
+            value_row()
+        }
+    }
+
+    fn wrap_value(script: FaultScript) -> FaultInjecting<ValueCounting> {
+        FaultInjecting::new(ValueCounting(Cell::new(0)), script)
+    }
+
+    #[test]
+    fn query_value_follows_script() {
+        let vk = ValueKey("k");
+        let fails = wrap_value(FaultScript::CapabilityQueryFails);
+        assert_eq!(fails.query_value(vk), LimitValueQuery::capture_failed());
+        assert_eq!(fails.inner.0.get(), 0);
+
+        let insufficient = wrap_value(FaultScript::CapabilityInsufficient {
+            feature: KEY,
+            required: CapabilityLevel::S2,
+        });
+        assert_eq!(
+            insufficient.query_value(vk),
+            LimitValueQuery::unsupported(UnsupportedReason::NotSupported, None)
+        );
+        assert_eq!(insufficient.inner.0.get(), 0);
+
+        let over = wrap_value(FaultScript::CapabilityOverride {
+            feature: KEY,
+            query: OPEN,
+        });
+        assert_eq!(over.query_value(vk), LimitValueQuery::capture_failed());
+        assert_eq!(over.inner.0.get(), 0);
+
+        assert_eq!(
+            wrap_value(FaultScript::PassThrough).query_value(vk),
+            value_row()
+        );
+        assert_eq!(insufficient.query_value(ValueKey("o")), value_row());
+        assert_eq!(insufficient.inner.0.get(), 1);
+        let pass = wrap_value(FaultScript::PassThrough);
+        let _ = pass.query_value(vk);
+        assert_eq!(pass.inner.0.get(), 1);
+    }
+
+    #[test]
+    fn query_value_override_levels() {
+        let vk = ValueKey("k");
+        let unsupported = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        };
+        let a = wrap_value(FaultScript::CapabilityOverride {
+            feature: KEY,
+            query: unsupported,
+        });
+        assert_eq!(a.query_value(vk).query(), unsupported);
+        let b = wrap_value(FaultScript::CapabilityOverride {
+            feature: KEY,
+            query: OPEN,
+        });
+        assert_eq!(b.query_value(vk), LimitValueQuery::capture_failed());
+        assert_eq!(a.inner.0.get() + b.inner.0.get(), 0);
     }
 }
