@@ -163,4 +163,60 @@ mod tests {
         }
         assert_eq!(accepted, [1, 2, 4, 8, 16, 32]);
     }
+
+    fn state(count: u32, mask: u64, a2c: bool) -> MultisampleState {
+        let mut s = MultisampleState::new();
+        s.count = count;
+        s.mask = mask;
+        s.alpha_to_coverage_enabled = a2c;
+        s
+    }
+
+    fn message(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn alpha_to_coverage_with_count_one_is_rejected() {
+        let m = message(check_multisample_state(&state(1, u64::MAX, true)));
+        assert!(m.starts_with("multisample alpha_to_coverage requires count greater than 1"));
+        assert!(check_multisample_state(&state(1, u64::MAX, false)).is_ok());
+        assert!(check_multisample_state(&state(2, u64::MAX, true)).is_ok());
+    }
+
+    #[test]
+    fn mask_bit_zero_with_count_one_is_rejected() {
+        let m = message(check_multisample_state(&state(1, 0b10, false)));
+        assert!(m.starts_with("multisample mask bit 0 must be set when count is 1"));
+        assert!(check_multisample_state(&state(1, 0b1, false)).is_ok());
+    }
+
+    #[test]
+    fn mask_is_not_checked_when_count_is_above_one() {
+        for count in [2, 4, 8, 16, 32] {
+            assert!(check_multisample_state(&state(count, 0, false)).is_ok());
+        }
+    }
+
+    #[test]
+    fn first_matching_rule_wins() {
+        // 規則 1 が規則 2・3 より先
+        let m = message(check_multisample_state(&state(3, 0, true)));
+        assert!(m.starts_with("multisample count must be a power of two"));
+        // 規則 2 が規則 3 より先
+        let m = message(check_multisample_state(&state(1, 0, true)));
+        assert!(m.starts_with("multisample alpha_to_coverage"));
+    }
+
+    #[test]
+    fn count_match_accepts_equal_and_rejects_different() {
+        assert!(check_multisample_count_match(1, 1).is_ok());
+        assert!(check_multisample_count_match(4, 4).is_ok());
+        let m = message(check_multisample_count_match(1, 4));
+        assert!(m.starts_with("multisample count of the pipeline does not match the render pass"));
+        assert!(check_multisample_count_match(4, 1).is_err());
+    }
 }
