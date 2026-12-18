@@ -49,6 +49,7 @@
 ├── docs/render-pass-types.md  # 描画パスの状態の値の型と範囲つきの描画の範囲の型と検査の所在と、記録の所在・描画パスの状態の値の型と範囲の型と検査（1/4）・描画パスの状態を設定する操作と試験用の device の返し（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d）（TASK-838）
 ├── docs/primitive-state-types.md  # ラスタライズの状態の型と検査の関数の所在（TASK-2221）
 ├── docs/multiview-types.md  # multiview の view のマスクの型の所在（TASK-2203）
+├── docs/allocator-report-types.md  # `allocator_report` の型の所在（TASK-1455）
 ├── docs/multisample-state-types.md  # マルチサンプルの状態の型と検査の関数の所在（TASK-2231）
 ├── docs/draw-ops-types.md   # mesh shader の描画の操作と試験用の device の返しの所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d）（TASK-839）
 ├── docs/render-debug-types.md  # 描画パスのデバッグ用のマーカーとグループの操作の所在・名前の検査・開いたグループの数え・試験用の device の返し・問合せの添字の照らしと遮蔽の offset の計算・外の crate からの試験（TASK-840）

@@ -491,3 +491,162 @@ fn validation_does_not_change_its_inputs() {
     );
     assert_eq!(uses, copy);
 }
+
+/// 変換の表の契約の列。名前・契約の値・期待するビット。
+const CONTRACT_COLUMN: [(&str, ShaderStageSet, u32); 11] = [
+    ("NONE", ShaderStageSet::NONE, 0),
+    ("VERTEX", ShaderStageSet::VERTEX, 1 << 0),
+    ("FRAGMENT", ShaderStageSet::FRAGMENT, 1 << 1),
+    ("COMPUTE", ShaderStageSet::COMPUTE, 1 << 2),
+    ("TASK", ShaderStageSet::TASK, 1 << 3),
+    ("MESH", ShaderStageSet::MESH, 1 << 4),
+    ("RAY_GENERATION", ShaderStageSet::RAY_GENERATION, 1 << 5),
+    ("ANY_HIT", ShaderStageSet::ANY_HIT, 1 << 6),
+    ("CLOSEST_HIT", ShaderStageSet::CLOSEST_HIT, 1 << 7),
+    ("MISS", ShaderStageSet::MISS, 1 << 8),
+    ("VERTEX_FRAGMENT", ShaderStageSet::VERTEX_FRAGMENT, 0b11),
+];
+
+/// 基準の版の列。名前とビット。
+const BASE_COLUMN: [(&str, u32); 11] = [
+    ("MISS", 1 << 8),
+    ("NONE", 0),
+    ("VERTEX_FRAGMENT", 0b11),
+    ("VERTEX", 1 << 0),
+    ("FRAGMENT", 1 << 1),
+    ("COMPUTE", 1 << 2),
+    ("TASK", 1 << 3),
+    ("MESH", 1 << 4),
+    ("RAY_GENERATION", 1 << 5),
+    ("ANY_HIT", 1 << 6),
+    ("CLOSEST_HIT", 1 << 7),
+];
+
+/// 新しい版の列。名前・語の番号・ビット。語は固定した版 `531cba5c` の位置に従う。
+const NEW_COLUMN: [(&str, usize, u32); 11] = [
+    ("NONE", 0, 0),
+    ("VERTEX", 0, 1 << 0),
+    ("FRAGMENT", 0, 1 << 1),
+    ("COMPUTE", 0, 1 << 2),
+    ("VERTEX_FRAGMENT", 0, 0b11),
+    ("TASK", 1, 1 << 0),
+    ("MESH", 1, 1 << 1),
+    ("RAY_GENERATION", 1, 1 << 2),
+    ("ANY_HIT", 1, 1 << 3),
+    ("CLOSEST_HIT", 1, 1 << 4),
+    ("MISS", 1, 1 << 5),
+];
+
+/// 名前から契約の定数を引く。
+fn contract_by_name(name: &str) -> Option<ShaderStageSet> {
+    CONTRACT_COLUMN
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, s, _)| *s)
+}
+
+/// 基準の版のビットを契約の値へ写す。表に無いビットがあれば `None`。
+fn from_base(bits: u32) -> Option<ShaderStageSet> {
+    let mut rest = bits;
+    let mut out = ShaderStageSet::NONE;
+    for (name, b) in BASE_COLUMN {
+        if b.count_ones() == 1 && bits & b != 0 {
+            out |= contract_by_name(name)?;
+            rest &= !b;
+        }
+    }
+    if rest == 0 { Some(out) } else { None }
+}
+
+/// 新しい版の語の列を契約の値へ写す。表に無い語・ビットがあれば `None`。
+fn from_new(words: &[u32]) -> Option<ShaderStageSet> {
+    let mut rest = words.to_vec();
+    let mut out = ShaderStageSet::NONE;
+    for (name, w, b) in NEW_COLUMN {
+        if b.count_ones() == 1 && words.get(w).is_some_and(|v| v & b != 0) {
+            out |= contract_by_name(name)?;
+            rest[w] &= !b;
+        }
+    }
+    if rest.iter().all(|v| *v == 0) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn names_of<'a>(it: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut v: Vec<&str> = it.collect();
+    v.sort_unstable();
+    v
+}
+
+// BIND-96
+#[test]
+fn conversion_table_columns_match_by_name() {
+    let contract = names_of(CONTRACT_COLUMN.iter().map(|r| r.0));
+    let base = names_of(BASE_COLUMN.iter().map(|r| r.0));
+    let new = names_of(NEW_COLUMN.iter().map(|r| r.0));
+    let mut expected: Vec<&str> = SINGLES.iter().map(|r| r.0).collect();
+    expected.extend(["NONE", "VERTEX_FRAGMENT"]);
+    expected.sort_unstable();
+    assert_eq!(contract, expected);
+    assert_eq!(base, expected);
+    assert_eq!(new, expected);
+    let mut dedup = contract.clone();
+    dedup.dedup();
+    assert_eq!(dedup.len(), contract.len());
+
+    for (name, set, bits) in CONTRACT_COLUMN {
+        assert_eq!(set.bits(), bits, "{name}");
+        let base_bits = BASE_COLUMN.iter().find(|r| r.0 == name).expect("base").1;
+        assert_eq!(base_bits, bits, "{name}");
+        let (_, w, b) = *NEW_COLUMN.iter().find(|r| r.0 == name).expect("new");
+        let mut words = [0u32; 2];
+        words[w] = b;
+        assert_eq!(from_base(base_bits), Some(set), "{name}");
+        assert_eq!(from_new(&words), Some(set), "{name}");
+    }
+}
+
+// BIND-96
+#[test]
+fn conversion_table_changes_only_six_stages() {
+    let mut changed: Vec<&str> = Vec::new();
+    for (name, base_bits) in BASE_COLUMN {
+        let (_, w, b) = *NEW_COLUMN.iter().find(|r| r.0 == name).expect("new");
+        if w != 0 || b != base_bits {
+            changed.push(name);
+        }
+    }
+    changed.sort_unstable();
+    let mut expected = [
+        "TASK",
+        "MESH",
+        "RAY_GENERATION",
+        "ANY_HIT",
+        "CLOSEST_HIT",
+        "MISS",
+    ];
+    expected.sort_unstable();
+    assert_eq!(changed, expected);
+}
+
+// BIND-96
+#[test]
+fn conversion_drops_values_with_unknown_bits() {
+    let v = ShaderStageSet::VERTEX.bits();
+    assert_eq!(from_base(1 << 9), None);
+    assert_eq!(from_base(v | (1 << 9)), None);
+    assert_eq!(from_base(0x1FF | (1 << 9)), None);
+    assert_eq!(from_base(u32::MAX), None);
+    assert_eq!(from_new(&[0, 1 << 6]), None);
+    assert_eq!(from_new(&[1 << 0, 1 << 6]), None);
+    assert_eq!(from_new(&[1 << 3, 0]), None);
+    assert_eq!(from_new(&[0, 0, 1]), None);
+    assert_eq!(from_base(0), Some(ShaderStageSet::NONE));
+    assert_eq!(from_new(&[0, 0]), Some(ShaderStageSet::NONE));
+    for b in 0..=0x1FFu32 {
+        assert_eq!(from_base(b).map(ShaderStageSet::bits), Some(b));
+    }
+}

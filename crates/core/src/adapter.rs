@@ -76,7 +76,7 @@ impl<S> Default for AdapterOptions<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DeviceType {
-    /// 上のどれでもない。
+    /// ほかのどれでもない。
     Other,
     /// 統合 GPU。
     IntegratedGpu,
