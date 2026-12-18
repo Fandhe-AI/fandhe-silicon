@@ -5,6 +5,10 @@
 - 実装: `crates/core/src/adapter.rs`
 - 公開のパス: `fandhe_silicon_core::adapter`（feature の条件なし）
 - 型: `PowerPreference`・`NoSurface`・`AdapterOptions`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`UnavailableReason`・`InfoValue`・`AdapterInfo`
+- 失敗の句の定数: `NO_ADAPTERS_FOUND`・`NO_FALLBACK_ADAPTER`・`NO_COMPATIBLE_ADAPTER`・`ADAPTER_ALREADY_CONSUMED`
+- 失敗を作る関数: `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter`
+- 消費済みの印: `AdapterConsumption`・`ConsumptionAttempt`
+- 頁が参照する、ほかの module の型: `ContractError`・`UnsupportedReason`（`crates/core/src/error.rs`、公開のパスは `fandhe_silicon_core::error`）、`BackendKind`（`crates/core/src/capability.rs`）
 
 ## 型（2/6）
 
