@@ -2608,3 +2608,431 @@ fn every_storage_texture_name_is_accepted_and_named_in_errors() {
         assert_eq!(got.0.0, lacks(&word, key, "S0"), "{type_name}");
     }
 }
+
+// メモリレイアウトの組み立てとアドレス空間への照らし（TASK-1625 の 7/8）。
+// 期待の整列・大きさ・語・文言はリテラルで書き、実装の表を呼んで作らない。
+
+use fandhe_silicon_core::wgsl::{HostLayout, StructMember, check_host_layout};
+
+const HL_READ: AddressSpace = AddressSpace::Storage(AccessMode::Read);
+const HL_READ_WRITE: AddressSpace = AddressSpace::Storage(AccessMode::ReadWrite);
+
+const HL_NUMERIC: [WgslScalar; 9] = [
+    WgslScalar::F16,
+    WgslScalar::I16,
+    WgslScalar::U16,
+    WgslScalar::I32,
+    WgslScalar::U32,
+    WgslScalar::F32,
+    WgslScalar::F64,
+    WgslScalar::I64,
+    WgslScalar::U64,
+];
+
+fn hl_scalar(s: WgslScalar) -> HostLayout {
+    HostLayout::scalar(s).expect("scalar")
+}
+
+fn hl_vector(n: u32, s: WgslScalar) -> HostLayout {
+    HostLayout::vector(n, s).expect("vector")
+}
+
+fn hl_matrix(c: u32, r: u32, s: WgslScalar) -> HostLayout {
+    HostLayout::matrix(c, r, s).expect("matrix")
+}
+
+fn hl_array(l: &HostLayout, count: Option<u32>) -> HostLayout {
+    HostLayout::array(l, count).expect("array")
+}
+
+fn hl_struct(members: &[StructMember]) -> HostLayout {
+    HostLayout::structure(members).expect("struct")
+}
+
+fn hl_member(l: HostLayout) -> StructMember {
+    StructMember::new(l)
+}
+
+fn hl_dims(l: &HostLayout) -> (u32, Option<u32>) {
+    (l.align(), l.size())
+}
+
+fn hl_err(r: Result<HostLayout, ContractError>) -> Outcome {
+    match r {
+        Ok(l) => panic!("expected an error: {l:?}"),
+        Err(e) => flatten(Err(e)),
+    }
+}
+
+fn hl_check(l: &HostLayout, space: AddressSpace) -> Outcome {
+    flatten(check_host_layout(l, space))
+}
+
+// TASK-1625（ART-129）: 数値型は幅がそのまま整列と大きさになる
+#[test]
+fn layout_scalars_have_width_alignment_and_size() {
+    for (s, w) in [
+        (WgslScalar::F16, 2),
+        (WgslScalar::I16, 2),
+        (WgslScalar::U16, 2),
+        (WgslScalar::I32, 4),
+        (WgslScalar::U32, 4),
+        (WgslScalar::F32, 4),
+        (WgslScalar::F64, 8),
+        (WgslScalar::I64, 8),
+        (WgslScalar::U64, 8),
+    ] {
+        assert_eq!(hl_dims(&hl_scalar(s)), (w, Some(w)));
+    }
+}
+
+// TASK-1625（ART-129）: ベクトルは成分数と幅で整列と大きさが決まり、成分数 2〜4 の外は拒む
+#[test]
+fn layout_vectors_follow_component_count_and_width() {
+    for s in HL_NUMERIC {
+        let (n2, n3, n4) = match s {
+            WgslScalar::F16 | WgslScalar::I16 | WgslScalar::U16 => ((4, 4), (8, 6), (8, 8)),
+            WgslScalar::F64 | WgslScalar::I64 | WgslScalar::U64 => ((16, 16), (32, 24), (32, 32)),
+            _ => ((8, 8), (16, 12), (16, 16)),
+        };
+        assert_eq!(hl_dims(&hl_vector(2, s)), (n2.0, Some(n2.1)));
+        assert_eq!(hl_dims(&hl_vector(3, s)), (n3.0, Some(n3.1)));
+        assert_eq!(hl_dims(&hl_vector(4, s)), (n4.0, Some(n4.1)));
+        for n in [0, 1, 5] {
+            assert_eq!(hl_err(HostLayout::vector(n, s)), rule("vector", "layout"));
+        }
+    }
+}
+
+// TASK-1625（ART-129）: 行列は列ベクトルの並びで、列数・行数 2〜4 と浮動小数点だけを通す
+#[test]
+fn layout_matrices_follow_column_vectors() {
+    // (成分, 行数, 整列, 列ごとの大きさ)
+    for (s, rows, align, per_column) in [
+        (WgslScalar::F32, 2, 8, 8),
+        (WgslScalar::F32, 3, 16, 16),
+        (WgslScalar::F32, 4, 16, 16),
+        (WgslScalar::F16, 2, 4, 4),
+        (WgslScalar::F16, 3, 8, 8),
+        (WgslScalar::F16, 4, 8, 8),
+        (WgslScalar::F64, 2, 16, 16),
+        (WgslScalar::F64, 3, 32, 32),
+        (WgslScalar::F64, 4, 32, 32),
+    ] {
+        for columns in 2..=4 {
+            assert_eq!(
+                hl_dims(&hl_matrix(columns, rows, s)),
+                (align, Some(columns * per_column)),
+                "{columns}x{rows} {s:?}"
+            );
+        }
+    }
+    assert_eq!(hl_dims(&hl_matrix(2, 2, WgslScalar::F32)), (8, Some(16)));
+    assert_eq!(hl_dims(&hl_matrix(3, 3, WgslScalar::F32)), (16, Some(48)));
+    assert_eq!(hl_dims(&hl_matrix(4, 3, WgslScalar::F32)), (16, Some(64)));
+    for (c, r) in [(1, 2), (2, 1), (5, 2), (2, 5), (0, 0), (1, 1), (5, 5)] {
+        assert_eq!(
+            hl_err(HostLayout::matrix(c, r, WgslScalar::F32)),
+            rule("matrix", "layout")
+        );
+    }
+    for s in [
+        WgslScalar::I32,
+        WgslScalar::U32,
+        WgslScalar::I16,
+        WgslScalar::U16,
+        WgslScalar::I64,
+        WgslScalar::U64,
+        WgslScalar::Bool,
+    ] {
+        assert_eq!(hl_err(HostLayout::matrix(2, 2, s)), rule("matrix", "type"));
+    }
+    assert_eq!(
+        hl_err(HostLayout::matrix(5, 5, WgslScalar::I32)),
+        rule("matrix", "type")
+    );
+}
+
+// TASK-1625（ART-129）: 配列は要素の stride で大きさが決まり、uniform は 16 バイトの stride を求める
+#[test]
+fn layout_arrays_use_element_stride() {
+    let a = hl_array(&hl_scalar(WgslScalar::F32), Some(4));
+    assert_eq!(hl_dims(&a), (4, Some(16)));
+    assert_eq!(hl_check(&a, HL_READ), Ok(()));
+    assert_eq!(hl_check(&a, AddressSpace::Uniform), rule("array", "layout"));
+    let v4 = hl_array(&hl_vector(4, WgslScalar::F32), Some(4));
+    assert_eq!(hl_dims(&v4), (16, Some(64)));
+    assert_eq!(hl_check(&v4, HL_READ), Ok(()));
+    assert_eq!(hl_check(&v4, AddressSpace::Uniform), Ok(()));
+    let v3 = hl_array(&hl_vector(3, WgslScalar::F32), Some(2));
+    assert_eq!(hl_dims(&v3), (16, Some(32)));
+}
+
+// TASK-1625（ART-129）: 構造体のメンバーは整列した offset に置かれ、全体は最大の整列へ切り上がる
+#[test]
+fn layout_structs_place_members_at_aligned_offsets() {
+    let f = hl_scalar(WgslScalar::F32);
+    let v2 = hl_vector(2, WgslScalar::F32);
+    let v3 = hl_vector(3, WgslScalar::F32);
+    assert_eq!(
+        hl_dims(&hl_struct(&[hl_member(v3), hl_member(f)])),
+        (16, Some(16))
+    );
+    assert_eq!(
+        hl_dims(&hl_struct(&[hl_member(f), hl_member(v3)])),
+        (16, Some(32))
+    );
+    assert_eq!(
+        hl_dims(&hl_struct(&[hl_member(f), hl_member(v2)])),
+        (8, Some(16))
+    );
+}
+
+// TASK-1625（ART-129）: uniform は入れ子の構造体の前後に 16 バイトの間隔を求め、storage は求めない
+#[test]
+fn layout_uniform_nested_structs_need_sixteen_byte_spacing() {
+    let f = hl_scalar(WgslScalar::F32);
+    let inner = hl_struct(&[hl_member(f)]);
+    let after = hl_struct(&[hl_member(f), hl_member(inner)]);
+    assert_eq!(hl_check(&after, HL_READ), Ok(()));
+    assert_eq!(
+        hl_check(&after, AddressSpace::Uniform),
+        rule("struct", "layout")
+    );
+    let aligned_inner = hl_struct(&[StructMember::new(f).with_align(16)]);
+    let fixed = hl_struct(&[hl_member(f), hl_member(aligned_inner)]);
+    assert_eq!(hl_check(&fixed, AddressSpace::Uniform), Ok(()));
+
+    let before = hl_struct(&[hl_member(inner), hl_member(f)]);
+    assert_eq!(hl_check(&before, HL_READ), Ok(()));
+    assert_eq!(
+        hl_check(&before, AddressSpace::Uniform),
+        rule("struct", "layout")
+    );
+    let spaced = hl_struct(&[hl_member(inner), StructMember::new(f).with_align(16)]);
+    assert_eq!(hl_check(&spaced, AddressSpace::Uniform), Ok(()));
+}
+
+// TASK-1625（ART-129）: 幅の狭い配列は入れ子のどの段にあっても uniform で拒み、語はいちばん外の種類になる
+#[test]
+fn layout_uniform_rejects_nested_narrow_arrays() {
+    let narrow = hl_array(&hl_scalar(WgslScalar::F32), Some(4));
+    let holder = hl_struct(&[hl_member(narrow)]);
+    assert_eq!(hl_check(&holder, HL_READ), Ok(()));
+    assert_eq!(
+        hl_check(&holder, AddressSpace::Uniform),
+        rule("struct", "layout")
+    );
+    let many = hl_array(&holder, Some(2));
+    assert_eq!(hl_check(&many, HL_READ), Ok(()));
+    assert_eq!(
+        hl_check(&many, AddressSpace::Uniform),
+        rule("array", "layout")
+    );
+    let outer = hl_struct(&[hl_member(many)]);
+    assert_eq!(hl_check(&outer, HL_READ), Ok(()));
+    assert_eq!(
+        hl_check(&outer, AddressSpace::Uniform),
+        rule("struct", "layout")
+    );
+}
+
+// TASK-1625（ART-129）: メンバーの属性は 2 の冪と元の大きさ・整列を下回らない値だけを通し、次の offset に効く
+#[test]
+fn layout_member_attributes_are_checked_and_applied() {
+    let f = hl_scalar(WgslScalar::F32);
+    let v4 = hl_vector(4, WgslScalar::F32);
+    for a in [0, 3, 6] {
+        assert_eq!(
+            hl_err(HostLayout::structure(&[StructMember::new(f).with_align(a)])),
+            rule("struct", "layout")
+        );
+    }
+    assert_eq!(
+        hl_err(HostLayout::structure(
+            &[StructMember::new(v4).with_align(8)]
+        )),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[StructMember::new(v4).with_size(8)])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[StructMember::new(f).with_size(2)])),
+        rule("struct", "layout")
+    );
+    let padded = hl_struct(&[StructMember::new(f).with_size(32), hl_member(f)]);
+    assert_eq!(hl_dims(&padded), (4, Some(36)));
+    let padded_v4 = hl_struct(&[StructMember::new(f).with_size(32), hl_member(v4)]);
+    assert_eq!(hl_dims(&padded_v4), (16, Some(48)));
+    let aligned = hl_struct(&[hl_member(f), StructMember::new(f).with_align(16)]);
+    assert_eq!(hl_dims(&aligned), (16, Some(32)));
+    let same = hl_struct(&[StructMember::new(f).with_align(4).with_size(4)]);
+    assert_eq!(hl_dims(&same), (4, Some(4)));
+}
+
+// TASK-1625（ART-129）: 実行時の長さは storage の構造体の最後の配列だけが持て、uniform と immediate は拒む
+#[test]
+fn layout_runtime_sized_arrays_only_end_storage_structs() {
+    let f = hl_scalar(WgslScalar::F32);
+    let u = hl_scalar(WgslScalar::U32);
+    let runtime = hl_array(&f, None);
+    assert_eq!(hl_dims(&runtime), (4, None));
+    let tail = hl_struct(&[hl_member(u), hl_member(runtime)]);
+    assert_eq!(hl_dims(&tail), (4, None));
+    assert_eq!(hl_check(&tail, HL_READ), Ok(()));
+    assert_eq!(hl_check(&tail, HL_READ_WRITE), Ok(()));
+    for space in [AddressSpace::Uniform, AddressSpace::Immediate] {
+        assert_eq!(hl_check(&tail, space), rule("struct", "layout"));
+        assert_eq!(hl_check(&runtime, space), rule("array", "layout"));
+    }
+    assert_eq!(
+        hl_err(HostLayout::structure(&[hl_member(runtime), hl_member(u)])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[
+            StructMember::new(runtime).with_size(16)
+        ])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&runtime, Some(2))),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&runtime, None)),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&tail, Some(2))),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&tail, None)),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[hl_member(tail)])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[hl_member(u), hl_member(tail)])),
+        rule("struct", "layout")
+    );
+}
+
+// TASK-1625（ART-129）: 個数 0・空の構造体・大きさの溢れと上限超えは panic せずに拒む
+#[test]
+fn layout_bounds_reject_without_panicking() {
+    let f = hl_scalar(WgslScalar::F32);
+    let v4 = hl_vector(4, WgslScalar::F32);
+    assert_eq!(
+        hl_err(HostLayout::array(&f, Some(0))),
+        rule("array", "layout")
+    );
+    assert_eq!(hl_err(HostLayout::structure(&[])), rule("struct", "layout"));
+    let max = hl_array(&v4, Some(0x07ff_ffff));
+    assert_eq!(hl_dims(&max), (16, Some(0x7fff_fff0)));
+    assert_eq!(
+        hl_err(HostLayout::array(&v4, Some(0x0800_0000))),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&v4, Some(u32::MAX))),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::array(&max, Some(2))),
+        rule("array", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[hl_member(max), hl_member(max)])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[
+            StructMember::new(f).with_size(u32::MAX)
+        ])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[
+            StructMember::new(f).with_align(1 << 31)
+        ])),
+        rule("struct", "layout")
+    );
+    assert_eq!(
+        hl_err(HostLayout::structure(&[
+            hl_member(f),
+            StructMember::new(f).with_align(1 << 30)
+        ])),
+        rule("struct", "layout")
+    );
+}
+
+// TASK-1625（ART-129）: bool はホストと共有できず、型の規則が成分数の規則より先に拒む
+#[test]
+fn layout_bool_is_rejected_as_type() {
+    assert_eq!(
+        hl_err(HostLayout::scalar(WgslScalar::Bool)),
+        rule("scalar", "type")
+    );
+    for n in [2, 3, 4, 5] {
+        assert_eq!(
+            hl_err(HostLayout::vector(n, WgslScalar::Bool)),
+            rule("vector", "type")
+        );
+    }
+}
+
+// TASK-1625（ART-129）: 空間、アクセス、レイアウトの順に照らし、拒否の語は空間の綴りになる
+#[test]
+fn layout_spaces_check_space_then_access_then_layout() {
+    let f = hl_scalar(WgslScalar::F32);
+    for space in [
+        AddressSpace::Uniform,
+        AddressSpace::Immediate,
+        HL_READ,
+        HL_READ_WRITE,
+    ] {
+        assert_eq!(hl_check(&f, space), Ok(()));
+    }
+    for (space, word) in [
+        (AddressSpace::Function, "function"),
+        (AddressSpace::Private, "private"),
+        (AddressSpace::Workgroup, "workgroup"),
+        (AddressSpace::TaskPayload, "task_payload"),
+        (AddressSpace::RayPayload, "ray_payload"),
+        (AddressSpace::IncomingRayPayload, "incoming_ray_payload"),
+    ] {
+        assert_eq!(hl_check(&f, space), rule(word, "address space"));
+    }
+    let write = AddressSpace::Storage(AccessMode::Write);
+    assert_eq!(hl_check(&f, write), rule("storage", "access mode"));
+    let runtime = hl_struct(&[hl_member(hl_array(&f, None))]);
+    assert_eq!(
+        hl_check(&runtime, AddressSpace::Function),
+        rule("function", "address space")
+    );
+    assert_eq!(hl_check(&runtime, write), rule("storage", "access mode"));
+}
+
+// TASK-1625（ART-129）: 1 万段の入れ子でも組み立てと照らしが返る
+#[test]
+fn layout_deep_nesting_returns() {
+    let mut s = hl_scalar(WgslScalar::F32);
+    for _ in 0..10_000 {
+        s = hl_struct(&[hl_member(s)]);
+    }
+    assert_eq!(hl_dims(&s), (4, Some(4)));
+    assert_eq!(hl_check(&s, HL_READ), Ok(()));
+    assert_eq!(hl_check(&s, AddressSpace::Uniform), Ok(()));
+    let mut a = hl_scalar(WgslScalar::F32);
+    for _ in 0..10_000 {
+        a = hl_array(&a, Some(1));
+    }
+    assert_eq!(hl_dims(&a), (4, Some(4)));
+    assert_eq!(hl_check(&a, HL_READ), Ok(()));
+}
