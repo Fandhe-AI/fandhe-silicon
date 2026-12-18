@@ -79,7 +79,7 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_multisampl
 | -------- | ------ | ------ | ------- |
 | `cargo test -p fandhe-silicon-core --features graphics --test graphics_multisample` | 8 | 0 | 0 |
 | `cargo test -p fandhe-silicon-core --features graphics --lib graphics::multisample` | 7 | 0 | 0 |
-| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::multisample` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::multisample` | 6（通常 5 + `compile_fail` 1） | 0 | 0 |
 
 ### feature なしの実行
 
