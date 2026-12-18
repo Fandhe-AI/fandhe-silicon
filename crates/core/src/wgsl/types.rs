@@ -188,6 +188,20 @@ pub(crate) enum NamedType {
         /// 要素の型。
         scalar: WgslScalar,
     },
+    /// `modf` の結果の型。組み込み関数の結果の型で、綴りからは作らない。
+    ModfResult {
+        /// ベクトルの要素数。スカラーなら `None`。
+        size: Option<VectorSize>,
+        /// 要素の型。
+        scalar: WgslScalar,
+    },
+    /// `frexp` の結果の型。組み込み関数の結果の型で、綴りからは作らない。
+    FrexpResult {
+        /// ベクトルの要素数。スカラーなら `None`。
+        size: Option<VectorSize>,
+        /// 要素の型。
+        scalar: WgslScalar,
+    },
 }
 
 /// WGSL の型。
