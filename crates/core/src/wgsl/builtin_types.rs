@@ -194,6 +194,8 @@ const NUM3: Rule = u(3, Forms::ScalarOrVec, Set::Num, Res::Same);
 const FLT1: Rule = u(1, Forms::ScalarOrVec, Set::Flt, Res::Same);
 const FLT2: Rule = u(2, Forms::ScalarOrVec, Set::Flt, Res::Same);
 const FLT3: Rule = u(3, Forms::ScalarOrVec, Set::Flt, Res::Same);
+/// 具体の整数の scalar・vector を 1 つ受け、結果は引数と同じ型 T。
+/// `firstTrailingBit`・`firstLeadingBit` も同じで、i32 引数なら i32、u32 引数なら u32 を返す（常に i32 ではない）。
 const INT1: Rule = u(1, Forms::ScalarOrVec, Set::ConcreteInt, Res::Same);
 const F32: WgslScalar = WgslScalar::F32;
 const I32: WgslScalar = WgslScalar::I32;
@@ -762,6 +764,7 @@ pub(crate) fn result_member(named: NamedType, member: &str) -> Option<Type> {
     };
     match (member, frexp) {
         ("fract", _) | ("whole", false) => Some(shape(scalar)),
+        // メンバー名は `fract` と `exp`（`exponent` ではない）。
         // `exp` は要素の幅によらず i32（f16 でも i32）。抽象版は抽象の整数。
         ("exp", true) => Some(shape(match scalar {
             Scalar::Concrete(_) => concrete(WgslScalar::I32),
@@ -1213,6 +1216,14 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), 81);
         assert!(names.iter().all(|n| numeric_builtin(n).is_some()));
+    }
+
+    #[test]
+    fn first_bit_words_keep_the_argument_type() {
+        for name in ["firstTrailingBit", "firstLeadingBit"] {
+            ok(name, &[s(W::U32)], &[s(W::U32)], s(W::U32));
+            ok(name, &[s(W::I32)], &[s(W::I32)], s(W::I32));
+        }
     }
 
     #[test]
