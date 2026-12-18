@@ -355,6 +355,18 @@ impl Device for ScopedDevice {
         self
     }
 
+    fn poll_device(&self) -> CompletionStateEx {
+        self.inner.errors().deliver_pending();
+        let state = self.inner.poll_device();
+        self.inner.errors().deliver_reports();
+        state
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        self.run(|d| d.wait_device(timeout))
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
     }

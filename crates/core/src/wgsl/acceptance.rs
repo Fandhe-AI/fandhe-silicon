@@ -240,6 +240,10 @@ pub(super) enum Rule {
     AccessMode,
     /// 協調行列の形。
     MatrixShape,
+    /// 型の組み立ての入力。
+    Type,
+    /// メモリレイアウト。
+    Layout,
 }
 
 impl Rule {
@@ -252,6 +256,8 @@ impl Rule {
             Self::ConstExpression => "const expression",
             Self::AccessMode => "access mode",
             Self::MatrixShape => "matrix shape",
+            Self::Type => "type",
+            Self::Layout => "layout",
         }
     }
 }
