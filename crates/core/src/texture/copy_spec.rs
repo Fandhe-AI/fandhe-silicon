@@ -4,6 +4,8 @@
 //! 値だけを扱う型で、背後実装の API は呼ばない。
 //! 指定を受ける記録の操作や検査は、この module には置かない。
 
+use super::TextureAspect;
+
 /// コピーの原点。`z` は 1 次元・2 次元のテクスチャでは始まりの層の番号、
 /// 3 次元のテクスチャでは奥行きの位置（TEX-20）。
 ///
@@ -61,6 +63,28 @@ pub struct TextureOrigin {
 /// assert_eq!(max.origin.z, u32::MAX);
 /// ```
 ///
+/// 面は `whole`・`new` では `All` で、欄を書き換えて変える。
+///
+/// ```
+/// use fandhe_silicon_core::texture::{
+///     TextureAspect, TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent,
+///     TextureHandle, TextureUsage,
+/// };
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+///
+/// let desc = TextureDescriptor::new(
+///     TextureDimension::D2,
+///     TextureExtent { width: 4, height: 4, depth_or_array_layers: 1 },
+///     TextureFormat::Depth32Float,
+///     TextureUsage::empty(),
+/// );
+/// let h = TextureHandle::__backend_new(1, 1, 1, &desc);
+/// let mut s = TextureCopySpec::whole(&h);
+/// assert_eq!(s.aspect, TextureAspect::All);
+/// s.aspect = TextureAspect::DepthOnly;
+/// assert_eq!(s.aspect, TextureAspect::DepthOnly);
+/// ```
+///
 /// 外の crate は構造体式で組めない（`#[non_exhaustive]`）。
 ///
 /// ```compile_fail,E0639
@@ -81,22 +105,25 @@ pub struct TextureCopySpec<T> {
     pub mip_level: u32,
     /// コピーの原点。
     pub origin: TextureOrigin,
+    /// コピーで扱う面。
+    pub aspect: TextureAspect,
 }
 
 impl<T> TextureCopySpec<T> {
-    /// mip の段 0・原点 `(0, 0, 0)` で指す。
+    /// mip の段 0・原点 `(0, 0, 0)`・面 `All` で指す。
     #[must_use]
     pub fn whole(texture: T) -> Self {
         Self::new(texture, 0, TextureOrigin { x: 0, y: 0, z: 0 })
     }
 
-    /// 渡した値をそのまま持つ指定を作る。範囲の検査はしない。
+    /// 渡した値をそのまま持つ指定を、面 `All` で作る。範囲の検査はしない。
     #[must_use]
     pub fn new(texture: T, mip_level: u32, origin: TextureOrigin) -> Self {
         Self {
             texture,
             mip_level,
             origin,
+            aspect: TextureAspect::All,
         }
     }
 }

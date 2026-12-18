@@ -26,3 +26,29 @@ pub fn block_copy_size(&self, aspect: TextureAspect) -> Option<u32>
 - 平面の形式（`NV12`・`P010`）は `Plane0`・`Plane1` だけが値を返し、`All`・`Plane2` は `None`。
 - 近い形式の値には倒さない。
 - `None` の例は関数の doctest が照らす。
+
+## 配置の型と検査の関数（3/6）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 実装 | `crates/core/src/texture/copy_check.rs`・`crates/core/src/texture/copy_spec.rs` |
+| 公開のパス | `fandhe_silicon_core::texture::…` |
+| feature | 条件なし |
+
+### 公開するもの
+
+```rust
+pub const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
+pub struct TextureDataLayout { pub offset: u64, pub bytes_per_row: Option<u32>, pub rows_per_image: Option<u32> }
+pub fn validate_buffer_to_texture_copy(buffer: &BufferHandle, layout: TextureDataLayout, dst: TextureCopySpec<&TextureHandle>, size: TextureExtent) -> Result<(), ContractError>
+pub fn validate_texture_to_texture_copy(src: TextureCopySpec<&TextureHandle>, dst: TextureCopySpec<&TextureHandle>, size: TextureExtent) -> Result<(), ContractError>
+```
+
+- `TextureCopySpec` は公開の欄 `aspect` を持つ。`whole`・`new` は `All` で作り、欄を書き換えて変える。
+- 2 つの関数は値だけを見る純粋関数で、確保はエラーの文字列だけ。
+- 用途・範囲・多平面・面・形式・サンプル数・ブロックの順に照らす。バッファからの向きはさらに配置・offset・行ピッチ・バッファの大きさを照らす。
+- 最初に外れた段で `ContractError::InvalidArgument` を返し、文字列に段の名前を載せる。
+- バイト数の計算は `checked_*` で行い、あふれたときも `InvalidArgument`。
+- 各関数の通る例と拒否する例は doctest が照らす。
