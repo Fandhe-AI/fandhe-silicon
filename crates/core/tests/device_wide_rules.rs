@@ -149,6 +149,26 @@ mod wait {
 
     // CMD-175
     #[test]
+    fn wait_each_immediate_failure_after_ordinary_failure_wins_and_stops() {
+        let (result, seen, _) = run(&[1, 2, 3, 4], None, |i| match i {
+            1 => Some(ContractError::InvalidArgument("first".to_string())),
+            2 => Some(ContractError::Timeout),
+            _ => None,
+        });
+        assert_eq!(result, Err(ContractError::Timeout));
+        assert_eq!(seen, [1, 2]);
+
+        let (result, seen, _) = run(&[1, 2, 3, 4], None, |i| match i {
+            1 => Some(ContractError::InvalidArgument("first".to_string())),
+            2 => Some(ContractError::DeviceLost { generation: 5 }),
+            _ => None,
+        });
+        assert_eq!(result, Err(ContractError::DeviceLost { generation: 5 }));
+        assert_eq!(seen, [1, 2]);
+    }
+
+    // CMD-175
+    #[test]
     fn wait_each_none_timeout_passes_none() {
         let (_, _, remainings) = run(&[1, 2, 3], None, |_| None);
         assert_eq!(remainings, [None, None, None]);
