@@ -3,6 +3,7 @@
 use crate::capability::{
     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
+use crate::capability_entries::CapabilityEntries;
 use crate::error::UnsupportedReason;
 use crate::feature_key::{
     FEATURE_BGRA8UNORM_STORAGE, FEATURE_CLIP_DISTANCES, FEATURE_DEPTH_CLIP_CONTROL,
@@ -107,7 +108,7 @@ pub fn apply_strict(
     }
 }
 
-/// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当てる。
+/// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当て、`query_entries` も絞られる鍵では内側を呼ばず空の表を返す。
 /// `limits` と `texture_format_features` は包んだ値のまま返す。
 ///
 /// ```
@@ -230,6 +231,15 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
         self.inner.texture_format_features(format)
     }
 
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        if is_gated(self.flags, key) {
+            CapabilityEntries::new(GATED, Vec::new())
+                .unwrap_or_else(|_| CapabilityEntries::capture_failed())
+        } else {
+            self.inner.query_entries(key)
+        }
+    }
+
     fn query_sync_combination(
         &self,
         combination: crate::compute_extension::SyncCombination,
@@ -242,8 +252,9 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
 mod tests {
     use super::*;
     use crate::capability::{WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT};
+    use crate::capability_entries::{CapabilityElement, CapabilityEntry, NumericType};
     use crate::compute_extension::{MemoryOrder, MemoryScope, SyncCombination, SyncOperation};
-    use crate::feature_key::FEATURE_SURFACE;
+    use crate::feature_key::{FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SURFACE};
     use crate::texture_format_features::TextureFormatFeature;
 
     static LIMITS: LimitsTable = LimitsTable {
@@ -393,5 +404,60 @@ mod tests {
         assert_eq!(gate.flags(), STRICT);
         assert_eq!(*gate.inner(), 3);
         assert_eq!(gate.into_inner(), 3);
+    }
+
+    /// `query_entries` の呼ばれた回数を数え、要素のある値を返す内側。
+    struct Counting(std::cell::Cell<u32>);
+
+    fn counting_row() -> CapabilityEntries {
+        let element = CapabilityElement::Numeric {
+            numeric: NumericType::Float32,
+            usage: None,
+        };
+        CapabilityEntries::new(
+            OPEN,
+            vec![CapabilityEntry {
+                element,
+                query: OPEN,
+            }],
+        )
+        .unwrap()
+    }
+
+    impl Capabilities for Counting {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_entries(&self, _: FeatureId) -> CapabilityEntries {
+            self.0.set(self.0.get() + 1);
+            counting_row()
+        }
+    }
+
+    #[test]
+    fn query_entries_is_gated_without_calling_inner() {
+        let gated = FEATURE_SHADER_FLOAT32_ATOMIC;
+        let strict = StrictFeatureGate::new(Counting(std::cell::Cell::new(0)), STRICT);
+        let v = strict.query_entries(gated);
+        assert_eq!(v.key_query(), GATED);
+        assert!(v.entries().is_empty());
+        assert_eq!(strict.inner().0.get(), 0);
+
+        let open =
+            StrictFeatureGate::new(Counting(std::cell::Cell::new(0)), InstanceFlags::empty());
+        assert_eq!(open.query_entries(gated), counting_row());
+        assert_eq!(open.inner().0.get(), 1);
+
+        let allowed = *FEATURE_QUERY_KEYS
+            .iter()
+            .find(|k| is_strictly_allowed(**k))
+            .unwrap();
+        let strict = StrictFeatureGate::new(Counting(std::cell::Cell::new(0)), STRICT);
+        assert_eq!(strict.query_entries(allowed), counting_row());
+        assert_eq!(strict.query_entries(FeatureId("cap:x")), counting_row());
+        assert_eq!(strict.inner().0.get(), 2);
     }
 }
