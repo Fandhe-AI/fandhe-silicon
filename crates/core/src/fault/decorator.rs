@@ -24,6 +24,7 @@ use super::FaultHooks;
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
+use crate::capability_entries::CapabilityEntries;
 use crate::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, UnsupportedReason,
 };
@@ -275,6 +276,20 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
         }
     }
 
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        match &self.script {
+            FaultScript::CapabilityQueryFails => CapabilityEntries::capture_failed(),
+            FaultScript::CapabilityInsufficient { feature: f, .. }
+            | FaultScript::CapabilityOverride { feature: f, .. }
+                if *f == key =>
+            {
+                CapabilityEntries::new(self.query_ex(key), Vec::new())
+                    .unwrap_or_else(|_| CapabilityEntries::capture_failed())
+            }
+            _ => self.inner.query_entries(key),
+        }
+    }
+
     fn query_sync_combination(
         &self,
         combination: crate::compute_extension::SyncCombination,
@@ -306,5 +321,104 @@ impl<D: FaultHooks> FaultHooks for FaultInjecting<D> {
 
     fn simulate_validation_report(&self, detail: String) -> Result<(), ContractError> {
         self.inner.simulate_validation_report(detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability_entries::{CapabilityElement, CapabilityEntry, NumericType};
+    use std::cell::Cell;
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    const OPEN: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    const KEY: FeatureId = FeatureId("k");
+    const OTHER: FeatureId = FeatureId("o");
+
+    /// `query_entries` の呼ばれた回数を数え、要素のある値を返す内側。
+    struct Counting(Cell<u32>);
+
+    fn row() -> CapabilityEntries {
+        let entry = CapabilityEntry {
+            element: CapabilityElement::Numeric {
+                numeric: NumericType::Float32,
+                usage: None,
+            },
+            query: OPEN,
+        };
+        CapabilityEntries::new(OPEN, vec![entry]).unwrap()
+    }
+
+    impl Capabilities for Counting {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_entries(&self, _: FeatureId) -> CapabilityEntries {
+            self.0.set(self.0.get() + 1);
+            row()
+        }
+    }
+
+    fn wrap(script: FaultScript) -> FaultInjecting<Counting> {
+        FaultInjecting::new(Counting(Cell::new(0)), script)
+    }
+
+    #[test]
+    fn query_entries_follows_script() {
+        let fails = wrap(FaultScript::CapabilityQueryFails);
+        assert_eq!(
+            fails.query_entries(KEY),
+            CapabilityEntries::capture_failed()
+        );
+        assert_eq!(fails.inner.0.get(), 0);
+
+        let insufficient = wrap(FaultScript::CapabilityInsufficient {
+            feature: KEY,
+            required: CapabilityLevel::S2,
+        });
+        let v = insufficient.query_entries(KEY);
+        assert_eq!(v.key_query().level, CapabilityLevel::Unsupported);
+        assert_eq!(
+            v.key_query().unsupported_reason,
+            Some(UnsupportedReason::NotSupported)
+        );
+        assert!(v.entries().is_empty());
+        assert_eq!(insufficient.inner.0.get(), 0);
+
+        let good = wrap(FaultScript::CapabilityOverride {
+            feature: KEY,
+            query: OPEN,
+        });
+        let v = good.query_entries(KEY);
+        assert_eq!(v.key_query(), OPEN);
+        assert!(v.entries().is_empty());
+        let bad = wrap(FaultScript::CapabilityOverride {
+            feature: KEY,
+            query: CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: None,
+                evidence: None,
+            },
+        });
+        assert_eq!(bad.query_entries(KEY), CapabilityEntries::capture_failed());
+        assert_eq!(good.inner.0.get() + bad.inner.0.get(), 0);
+
+        assert_eq!(insufficient.query_entries(OTHER), row());
+        assert_eq!(wrap(FaultScript::PassThrough).query_entries(KEY), row());
+        let pass = wrap(FaultScript::PassThrough);
+        let _ = pass.query_entries(KEY);
+        assert_eq!(pass.inner.0.get(), 1);
     }
 }
