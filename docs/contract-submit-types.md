@@ -130,3 +130,35 @@ cargo test -p fandhe-silicon-core --test device_wide_rules --all-features
 cargo test -p fandhe-silicon-core --test device_wide_device --features test-support
 cargo test -p fandhe-silicon-core --test device_wide_device --all-features
 ```
+
+## 確かめの結果（コードと試験の現状。TASK-1879）
+
+### 名前ごとの件数
+
+`git grep -nE '^ *(pub )?fn <name>\b' HEAD -- <5 ファイル>` の行数。5 ファイルは `crates/core/src/` の `execution/device_wide.rs`・`device.rs`・`stub_device.rs`・`scoped_device.rs` と `crates/contract/src/dispatch_call_probe.rs`。
+
+`fold_device_poll` 1・`fold_instance_poll` 1・`wait_each` 1・`poll_device` 4・`wait_device` 4（`poll_device`・`wait_device` は `device.rs`・`stub_device.rs`・`scoped_device.rs`・`dispatch_call_probe.rs` に 1 つずつ）
+
+### 試験
+
+試験の関数の名前を `git grep -nE 'fn <name>\b' HEAD -- <ファイル>` で 1 つずつ引いた。どれも 1 件。
+
+- `device_wide_fold.rs`（`#[test]` 11）: `empty_input_is_complete`・`rank_order_holds_for_every_pair`・`single_values_are_returned_as_is`・`pending_wins_anywhere_in_the_list`・`empty_slice_is_ok_without_calling_wait`・`device_lost_short_circuits`・`device_lost_wins_over_earlier_non_fatal_error`・`first_non_fatal_error_is_kept_and_rest_still_run`・`none_timeout_is_passed_as_none`・`remaining_shrinks_and_saturates_at_zero`・`zero_timeout_passes_zero`
+- `device_wide_rules.rs`（`#[test]` 17）: `fold_device_empty_is_complete`・`fold_device_all_complete_is_complete`・`fold_device_pending_beats_lost`・`fold_device_lost_beats_unknown_and_runtime_error`・`fold_device_unknown_beats_runtime_error`・`fold_device_runtime_error_beats_complete`・`fold_instance_empty_is_complete`・`fold_instance_follows_the_same_order_as_fold_device`・`wait_each_all_ok_calls_each_once_in_order`・`wait_each_timeout_returns_at_once`・`wait_each_device_lost_returns_at_once`・`wait_each_other_failures_keep_the_first_and_continue`・`wait_each_immediate_failure_after_ordinary_failure_wins_and_stops`・`wait_each_none_timeout_passes_none`・`wait_each_zero_timeout_passes_zero`・`wait_each_remaining_never_exceeds_the_timeout_and_never_grows`・`wait_each_empty_is_ok_and_calls_nothing`
+- `device_wide_device.rs`（`#[test]` 7）: `bare_device_poll_device_is_unknown`・`stub_device_poll_device_is_complete_before_and_after_submit`・`scoped_device_poll_device_matches_inner`・`unissued_token_is_lost_through_poll_and_poll_ex`・`bare_device_wait_device_is_unsupported_with_its_backend`・`stub_device_wait_device_is_ok_before_and_after_submit`・`scoped_device_wait_device_matches_inner`
+- `stub_device.rs` の `mod tests`: `poll_device_is_complete_when_nothing_pending`・`wait_device_returns_ok_when_nothing_pending`
+- `native_kernel_device_default.rs`: `wait_device_defaults_to_unsupported`
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --all-features --test device_wide_fold --test device_wide_rules --test device_wide_device` | 11 passed・17 passed・7 passed。どれも 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --test device_wide_rules`（feature の指定なし） | 8 passed; 0 failed; 0 ignored |
+
+### ignore・依存・unsafe・公開面
+
+- `make public-api-webgpu-check`: 終了コード 0。最後の行は `ok: 2 public API document(s) checked, no blocking-wait names, pipeline input ok, ext-interop ok, submit token ops ok`
+- 3 つの `device_wide_*.rs` の行頭の `#[ignore`: 0
+- `crates/core/Cargo.toml` の `[[test]]` に `device_wide_device` の 1 項目（4 行）がある。依存の欄（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`）にこの確かめで足した行は無い
+- この確かめで足した `crates/` の行に unsafe は無い
+
+private spec 側の記録に従う（ポインタのみ。TASK-1879）。
