@@ -2,6 +2,7 @@
 //!
 //! `&dyn Device` を借用で包み、`Queue` の各操作は呼ぶたびに `device.queue()` で得た
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
+//! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
 
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
@@ -25,6 +26,17 @@ use crate::exec_ops::UpperExec;
 ///     Ok(())
 /// }
 /// ```
+///
+/// `native-blocking-wait` を有効にしないビルドには `wait` が無い。
+///
+#[cfg_attr(not(feature = "native-blocking-wait"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "native-blocking-wait", doc = "```")]
+#[doc = "use fandhe_silicon_upper::UpperDevice;"]
+#[doc = ""]
+#[doc = "fn probe(d: &UpperDevice<'_>) {"]
+#[doc = "    let _ = d.wait(None);"]
+#[doc = "}"]
+#[doc = "```"]
 pub struct UpperDevice<'d> {
     device: &'d dyn Device,
 }
@@ -40,6 +52,18 @@ impl<'d> UpperDevice<'d> {
         Queue {
             device: self.device,
         }
+    }
+
+    /// 契約の `poll_device` を 1 回呼び、値のまま返す。ほかの操作は呼ばない。
+    pub fn poll(&self) -> CompletionStateEx {
+        self.device.poll_device()
+    }
+
+    /// 契約の `wait_device(timeout)` を 1 回呼び、結果を値のまま返す。
+    /// feature `native-blocking-wait` のビルドにだけある。
+    #[cfg(feature = "native-blocking-wait")]
+    pub fn wait(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        self.device.wait_device(timeout)
     }
 
     /// 既定がどちらの代わりの実行も許さない窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
