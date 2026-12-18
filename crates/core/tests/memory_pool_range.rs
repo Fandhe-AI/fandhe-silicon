@@ -1,5 +1,5 @@
 //! 範囲の表の方針ごとの確保の位置・戻し方・整列・誤りのときの不変を、
-//! 外の crate から公開のパスで確かめる統合テスト（TASK-1799 の 5/8）。
+//! 外の crate から公開のパスで確かめる統合テスト（TASK-1799 の 5/8・6/8）。
 //!
 //! 期待はすべてリテラルで書き、製品の関数から作らない。
 
@@ -162,4 +162,109 @@ fn allocation_errors_keep_the_table() {
         let e = PoolRangeTable::new(0, strategy).expect_err("must fail");
         assert_invalid(&e, "range table size must not be zero");
     }
+}
+
+// MEM-137
+#[test]
+fn long_lived_releases_are_not_counted() {
+    for strategy in ALL {
+        let mut t = PoolRangeTable::new(256, strategy).unwrap();
+        let ranges = [alloc(&mut t, 64), alloc(&mut t, 64), alloc(&mut t, 64)];
+        for r in ranges {
+            t.release(r).expect("release");
+        }
+        let counted = strategy != PoolStrategy::LongLived;
+        assert_eq!(t.counted_pending_releases(), if counted { 3 } else { 0 });
+        assert_eq!(strategy.counts_toward_pending_release(), counted);
+    }
+}
+
+// MEM-137
+#[test]
+fn zeroing_ranges_are_not_counted() {
+    let mut t = PoolRangeTable::new(256, PoolStrategy::Linear).unwrap();
+    let a = alloc(&mut t, 64);
+    let b = alloc(&mut t, 64);
+    let ra = t.release(a).expect("release");
+    let rb = t.release(b).expect("release");
+    assert_eq!(t.counted_pending_releases(), 2);
+    let za = t.reclaim(ra).expect("reclaim");
+    assert_eq!(t.counted_pending_releases(), 1);
+    t.finish_zeroing(za).expect("finish_zeroing");
+    assert_eq!(t.counted_pending_releases(), 1);
+    let _zb = t.reclaim(rb).expect("reclaim");
+    assert_eq!(t.counted_pending_releases(), 0);
+}
+
+// MEM-137
+#[test]
+fn released_and_zeroing_ranges_are_not_reused() {
+    let full = ContractError::AllocationFailed {
+        requested_bytes: 64,
+    };
+    for strategy in ALL {
+        let mut t = PoolRangeTable::new(64, strategy).unwrap();
+        let a = alloc(&mut t, 64);
+        let released = t.release(a).expect("release");
+        assert_eq!(
+            t.allocate(64, 1).expect_err("must fail"),
+            full,
+            "{strategy:?}"
+        );
+        let zeroing = t.reclaim(released).expect("reclaim");
+        assert_eq!(
+            t.allocate(64, 1).expect_err("must fail"),
+            full,
+            "{strategy:?}"
+        );
+        t.finish_zeroing(zeroing).expect("finish_zeroing");
+        assert_eq!(alloc(&mut t, 64).offset(), 0, "{strategy:?}");
+    }
+}
+
+// MEM-137
+#[test]
+fn zeroing_range_reports_its_bounds() {
+    for strategy in ALL {
+        let mut t = PoolRangeTable::new(256, strategy).unwrap();
+        let _head = t.allocate(10, 1).unwrap();
+        let r = t.allocate(48, 16).unwrap();
+        let released = t.release(r).expect("release");
+        let zeroing = t.reclaim(released).expect("reclaim");
+        assert_eq!(zeroing.offset(), 16, "{strategy:?}");
+        assert_eq!(zeroing.size(), 48, "{strategy:?}");
+    }
+}
+
+// MEM-137
+#[test]
+fn ranges_from_another_table_are_rejected() {
+    let mut t1 = PoolRangeTable::new(256, PoolStrategy::Linear).unwrap();
+    let mut t2 = PoolRangeTable::new(256, PoolStrategy::Linear).unwrap();
+    let _live = alloc(&mut t1, 64);
+    let b = alloc(&mut t1, 64);
+    let c = alloc(&mut t1, 64);
+    t1.release(b).expect("release");
+    let rc = t1.release(c).expect("release");
+    let _zc = t1.reclaim(rc).expect("reclaim");
+    assert_eq!(t1.counted_pending_releases(), 1);
+
+    let foreign = alloc(&mut t2, 64);
+    let (e, foreign) = t1.release(foreign).expect_err("must fail");
+    assert_invalid(&e, "range belongs to another table");
+    assert_eq!(t1.counted_pending_releases(), 1);
+
+    let released = t2.release(foreign).expect("release");
+    let (e, released) = t1.reclaim(released).expect_err("must fail");
+    assert_invalid(&e, "range belongs to another table");
+    assert_eq!(t1.counted_pending_releases(), 1);
+
+    let zeroing = t2.reclaim(released).expect("reclaim");
+    let (e, zeroing) = t1.finish_zeroing(zeroing).expect_err("must fail");
+    assert_invalid(&e, "range belongs to another table");
+    assert_eq!(t1.counted_pending_releases(), 1);
+
+    assert_eq!(alloc(&mut t1, 64).offset(), 192);
+    t2.finish_zeroing(zeroing).expect("finish_zeroing");
+    assert_eq!(alloc(&mut t2, 64).offset(), 0);
 }

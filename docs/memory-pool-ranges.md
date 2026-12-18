@@ -85,3 +85,17 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 | `allocation_errors_keep_the_table` | 誤りのとき表が変わらない（表の大きさ 0 の `new` の拒否を含む） |
 
 確かめは `cargo test -p fandhe-silicon-core --test memory_pool_range`。
+
+## 件数と範囲の状態の試験（6/8）
+
+同じ `crates/core/tests/memory_pool_range.rs` に、遅延解放の件数と範囲の状態の進みを確かめる統合試験 5 本がある。期待はリテラルで書く。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `long_lived_releases_are_not_counted` | `LongLived` の解放は数えず、ほかの方針は数える |
+| `zeroing_ranges_are_not_counted` | `reclaim` した範囲は件数から外れ、`finish_zeroing` は件数を変えない |
+| `released_and_zeroing_ranges_are_not_reused` | 解放待ち・ゼロ化中の範囲は次の確保に渡らず、ゼロ化が終わると取り直せる |
+| `zeroing_range_reports_its_bounds` | `ZeroingRange` の `offset`・`size` が取ったときの値と同じ |
+| `ranges_from_another_table_are_rejected` | 別の表の範囲は 3 つの口とも拒み、表と渡した値は変わらない |
+
+確かめは `cargo test -p fandhe-silicon-core --test memory_pool_range`。
