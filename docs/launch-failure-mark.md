@@ -122,3 +122,25 @@ cargo test -p fandhe-silicon-core --test launch_failure_mark_rules
 ```bash
 cargo test -p fandhe-silicon-core --test launch_failure_mark_order
 ```
+
+## スタブと故障の差し込みで印を確かめる試験（7/8）
+
+`TASK-1576` の 7 段目。試験用の device と故障の差し込みの公開の口で得た完了の値・世代を、印の表と順の関数に渡して確かめる統合試験を足した。
+
+- 所在: `crates/core/tests/launch_failure_mark_fault.rs`（feature `test-support`・`fault-injection` が要る）
+
+### 試験（5 本）
+
+| 確かめる動き | 内容 |
+| ------------ | ---- |
+| 実行時エラーの筋書き | 包みが返す `RuntimeError` で束縛に印が付き、後続は止まる。全範囲の書き込みで通り、根の解放で伝わった印も消える |
+| 完了不明の筋書き | `Unknown` が返り、印は付かない |
+| そのまま通す筋書き | 内側の `Complete` が返り、印は付かない |
+| device | id が同じで device の違うバッファは印を共有しない |
+| ロスト | 模擬のロストの後、device の世代を渡した `DeviceLost` が返り、検査は呼ばれず印の表も変わらない |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test launch_failure_mark_fault
+```

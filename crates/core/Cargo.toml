@@ -70,6 +70,10 @@ name = "fault_decorator_capability_override"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "launch_failure_mark_fault"
+required-features = ["test-support", "fault-injection"]
+
+[[test]]
 name = "fault_decorator_limits"
 required-features = ["fault-injection"]
 
