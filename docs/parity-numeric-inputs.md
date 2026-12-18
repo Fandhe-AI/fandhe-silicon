@@ -98,7 +98,7 @@ cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_
 
 ## 完了の条件の確かめ（TASK-2150）
 
-引く対象は `06df2626fcc8390b4ebaf46962d55f39c0849009`（5/6 の squash）。作業木の 4 つのファイル（`parity/numeric_inputs.rs`・`parity/numeric_compare.rs`・`tests/parity_numeric_inputs.rs`・この頁）は、この squash との差が 0。
+引く対象は `06df2626fcc8390b4ebaf46962d55f39c0849009`（5/6 の squash）。作業木の 4 つのファイル（`parity/numeric_inputs.rs`・`parity/numeric_compare.rs`・`tests/parity_numeric_inputs.rs`・この頁。ただしこの頁は本節の追記前の作業木での確認）は、この squash との差が 0。本節を足した後のこの頁は 5/6 との差が 0 ではない。
 
 ### 名前の所在
 
