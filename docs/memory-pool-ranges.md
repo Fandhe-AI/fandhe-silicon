@@ -114,3 +114,53 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 | `virtual_errors_keep_the_state` | 誤りのとき区画が変わらず、別の区画の値の `free` は値を返して拒む |
 
 確かめは `cargo test -p fandhe-silicon-core --test memory_virtual_block`。
+
+## 完了の条件の確かめ
+
+本書の節は、本リポで観測できる値だけを書く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1799）。
+
+### 名前の `git grep` の件数
+
+`git grep -n -w '<名前>' -- crates/core` の行数（公開の型・口・試験の名前。基準の tree で引いた値）。`new`・`byte_len`・`strategy`・`allocate`・`release`・`reclaim`・`free`・`offset`・`size` は `git grep -n 'fn <名前>' -- <ファイル>` の行数で、`pool_range.rs` の 8 名（`free` を除く）と `virtual_block.rs` の 7 名（`release`・`reclaim` を除く）がどれも各 1。
+
+| 段 | PR | squash | 名前と件数 |
+| -- | -- | ------ | ---------- |
+| 2/8 | #22510 | `57ce7d17` | `PoolStrategy` 45・`PoolRangeTable` 39・`PoolRange` 16・`ReleasedRange` 7・`ZeroingRange` 8・`finish_zeroing` 17・試験 `three_allocations_do_not_overlap`・`invalid_allocations_leave_table_unchanged`・`space_returns_only_after_zeroing`・`zero_length_table_is_rejected`・`foreign_range_is_rejected_and_returned`・`linear_reuses_only_after_all_returned`・`stack_returns_in_reverse_order`・`ring_wraps_around_without_overlap`・`long_lived_fills_gap_out_of_order`（各 1） |
+| 3/8 | #22520 | `23ece72e` | `counts_toward_pending_release` 5・`counted_pending_releases` 16・試験 `only_long_lived_is_not_counted`・`pending_release_count_follows_release_reclaim_and_finish`（各 1） |
+| 4/8 | #22526 | `48d5f890` | `VirtualBlock` 26・`VirtualStrategy` 32・`VirtualEnd` 77・`VirtualAllocation` 12・試験 `general_rejects_upper_without_changing_state`・`free_of_another_block_is_rejected_and_returned`・`linear_ends_do_not_cross`・`linear_lower_free_waits_for_order`・`linear_upper_free_waits_for_order`・`linear_upper_free_in_stack_order_returns_at_once`・`general_free_merges_neighbors`・`upper_offset_is_aligned_down`・`invalid_arguments_are_rejected_on_both_ends`（各 1） |
+| 5/8 | #22532 | `542d8336` | `linear_returns_the_whole_pool_after_all_ranges`・`stack_returns_from_the_top`・`ring_wraps_and_returns_the_oldest_first`・`long_lived_reuses_in_any_order_and_merges`・`allocations_are_aligned`・`allocation_errors_keep_the_table`（各 1） |
+| 6/8 | #22536 | `4be4cb4f` | `long_lived_releases_are_not_counted`・`zeroing_ranges_are_not_counted`・`released_and_zeroing_ranges_are_not_reused`・`zeroing_range_reports_its_bounds`・`ranges_from_another_table_are_rejected`（各 1） |
+| 7/8 | #22540 | `17028e83` | `general_allocations_do_not_overlap`・`general_reuses_freed_ranges_and_merges`・`linear_lower_and_upper_do_not_overlap`・`linear_returns_the_last_on_each_end`・`general_rejects_the_upper_end`・`virtual_errors_keep_the_state`（各 1） |
+
+引いた tree は `06406ce3dcc028c9813cc1ea0f20248d4e3f9b4e`。
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --test memory_pool_range` | 11 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --test memory_virtual_block` | 6 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --lib memory::pool_range` | 11 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --lib memory::range_set` | 0 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --lib memory::virtual_block` | 9 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --doc memory::pool_range` | 3 passed; 0 failed; 0 ignored（`compile_fail` の 1 本は別の実行で 1 passed） |
+| `cargo test -p fandhe-silicon-core --doc memory::virtual_block` | 3 passed; 0 failed; 0 ignored（`compile_fail` の 1 本は別の実行で 1 passed） |
+
+### doctest
+
+| 項目 | 値 |
+| ---- | -- |
+| `make doctest-error-code-check` | `doctest error codes ok` |
+| `compile_fail` の doctest | `pool_range.rs` に 1 本・`virtual_block.rs` に 1 本（どちらも `E0599`）。`range_set.rs` は 0 本 |
+
+### 差と run
+
+| 項目 | 値 |
+| ---- | -- |
+| `#[ignore` の行頭の属性の数（`memory_pool_range.rs`・`memory_virtual_block.rs`・`pool_range.rs`・`range_set.rs`・`virtual_block.rs`） | 0 |
+| `#[ignore` の増減（各 squash の差の行） | 6 つの squash とも 0 |
+| 依存の差（各 squash で `Cargo.lock`・`Cargo.toml`・`deps-approved.toml`・`crates/core/Cargo.toml`） | 6 つの squash ともファイル 0 |
+| unsafe の差（各 squash の `crates` の追加・削除行で `unsafe` を含む行） | 6 つの squash とも 0 行 |
+| CI の run | main の push の run `50287325526`（head `7c73e226`。`17028e83` を祖先に持つ）が success |
+
+確かめた base は `06406ce3dcc028c9813cc1ea0f20248d4e3f9b4e`。
