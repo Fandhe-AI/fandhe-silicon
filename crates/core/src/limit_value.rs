@@ -1,9 +1,10 @@
 //! 値を返す鍵と段階を返す鍵の定数と一覧（TASK-2543）。feature の条件なしで公開される。
 //!
 //! 値の鍵は `ValueKey`（`xlimit:` に続けて小文字の名前）、段階の鍵は `FeatureId`
-//! （`downlevel:`・`cap:` に続けて大文字の名前）。上限の値の型 `LimitValue` も持つ。
+//! （`downlevel:`・`cap:` に続けて大文字の名前）。上限の値の型 `LimitValue` と、段階と値の組の型 `LimitValueQuery` も持つ。
 
-use crate::capability::FeatureId;
+use crate::capability::{CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId};
+use crate::error::{ContractError, UnsupportedReason};
 use crate::value_key::ValueKey;
 
 /// `xlimit:subgroup_min_size` の値の鍵。
@@ -312,10 +313,166 @@ pub enum LimitValue {
     Unlimited,
 }
 
+/// 上限の問合せの結果。段階・非対応の理由・根拠・値の組で、欄は非公開。
+///
+/// 値を持つのは `with_value` で作った組だけ。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::capability::CapabilityLevel;
+/// use fandhe_silicon_core::limit_value::LimitValueQuery;
+/// let _ = LimitValueQuery {
+///     level: CapabilityLevel::S0,
+///     unsupported_reason: None,
+///     evidence: None,
+///     value: None,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitValueQuery {
+    level: CapabilityLevel,
+    unsupported_reason: Option<UnsupportedReason>,
+    evidence: Option<CapabilityEvidence>,
+    value: Option<LimitValue>,
+}
+
+impl LimitValueQuery {
+    /// 値を持つ組を作る。
+    ///
+    /// # Errors
+    ///
+    /// 次の順で最初に外れた 1 件を `ContractError::InvalidArgument` で返す。
+    /// - 段階が `S0`・`Unsupported`（値を持てない）
+    /// - 段階が `S3`〜`S6` で根拠が無い
+    /// - 値が有限でない `Float`
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityLevel};
+    /// use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery};
+    /// let q = LimitValueQuery::with_value(
+    ///     CapabilityLevel::S2,
+    ///     Some(CapabilityEvidence::RuntimeApi),
+    ///     LimitValue::Integer(32),
+    /// )
+    /// .unwrap();
+    /// assert_eq!(q.level(), CapabilityLevel::S2);
+    /// assert_eq!(q.unsupported_reason(), None);
+    /// assert_eq!(q.evidence(), Some(CapabilityEvidence::RuntimeApi));
+    /// assert_eq!(q.value(), Some(LimitValue::Integer(32)));
+    /// ```
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::CapabilityLevel;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery};
+    /// let r = LimitValueQuery::with_value(CapabilityLevel::S0, None, LimitValue::Integer(1));
+    /// assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+    /// ```
+    pub fn with_value(
+        level: CapabilityLevel,
+        evidence: Option<CapabilityEvidence>,
+        value: LimitValue,
+    ) -> Result<Self, ContractError> {
+        let needs_evidence = match level {
+            CapabilityLevel::S0 | CapabilityLevel::Unsupported => {
+                return Err(ContractError::InvalidArgument(format!(
+                    "limit value: level {level:?} must not carry a value"
+                )));
+            }
+            CapabilityLevel::S1 | CapabilityLevel::S2 => false,
+            CapabilityLevel::S3
+            | CapabilityLevel::S4
+            | CapabilityLevel::S5
+            | CapabilityLevel::S6 => true,
+        };
+        if needs_evidence && evidence.is_none() {
+            return Err(ContractError::InvalidArgument(format!(
+                "limit value: level {level:?} requires evidence"
+            )));
+        }
+        if let LimitValue::Float(v) = value
+            && !v.is_finite()
+        {
+            return Err(ContractError::InvalidArgument(format!(
+                "limit value: float {v} is not finite"
+            )));
+        }
+        Ok(Self {
+            level,
+            unsupported_reason: None,
+            evidence,
+            value: Some(value),
+        })
+    }
+
+    /// 非対応の組を作る。段階は `Unsupported`、値は持たない。
+    #[must_use]
+    pub const fn unsupported(
+        reason: UnsupportedReason,
+        evidence: Option<CapabilityEvidence>,
+    ) -> Self {
+        Self {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(reason),
+            evidence,
+            value: None,
+        }
+    }
+
+    /// 値の取得に失敗した組を作る。段階は `S0`、ほかの 3 つは持たない。
+    #[must_use]
+    pub const fn capture_failed() -> Self {
+        Self {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+            value: None,
+        }
+    }
+
+    /// 能力の段階を返す。
+    #[must_use]
+    pub const fn level(&self) -> CapabilityLevel {
+        self.level
+    }
+
+    /// 非対応の理由を返す。
+    #[must_use]
+    pub const fn unsupported_reason(&self) -> Option<UnsupportedReason> {
+        self.unsupported_reason
+    }
+
+    /// 判定の根拠を返す。
+    #[must_use]
+    pub const fn evidence(&self) -> Option<CapabilityEvidence> {
+        self.evidence
+    }
+
+    /// 上限の値を返す。
+    #[must_use]
+    pub const fn value(&self) -> Option<LimitValue> {
+        self.value
+    }
+
+    /// 段階・理由・根拠の 3 欄を `CapabilityQuery` で返す。
+    #[must_use]
+    pub const fn query(&self) -> CapabilityQuery {
+        CapabilityQuery {
+            level: self.level,
+            unsupported_reason: self.unsupported_reason,
+            evidence: self.evidence,
+        }
+    }
+}
+
+/// 一覧に無い鍵に返す組。段階は `Unsupported`、理由は `UnknownFeature`、根拠と値は無し。
+pub const UNLISTED_LIMIT_VALUE_QUERY: LimitValueQuery =
+    LimitValueQuery::unsupported(UnsupportedReason::UnknownFeature, None);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::capability_extension_key::CAPABILITY_EXTENSION_KEYS;
+    use crate::capability_table::UNLISTED_FEATURE_QUERY;
     use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
     use crate::feature_key::FEATURE_QUERY_KEYS;
     use crate::limit_key::LIMIT_QUERY_KEYS;
@@ -400,5 +557,102 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(LimitValue::Unlimited, LimitValue::Integer(0));
         assert_ne!(LimitValue::Unlimited, LimitValue::Integer(u64::MAX));
+    }
+
+    #[test]
+    fn capture_failed_is_s0_without_parts() {
+        let q = LimitValueQuery::capture_failed();
+        assert_eq!(q.level(), CapabilityLevel::S0);
+        assert_eq!(q.unsupported_reason(), None);
+        assert_eq!(q.evidence(), None);
+        assert_eq!(q.value(), None);
+    }
+
+    #[test]
+    fn unlisted_limit_value_query_matches_unlisted_feature_query() {
+        assert_eq!(UNLISTED_LIMIT_VALUE_QUERY.query(), UNLISTED_FEATURE_QUERY);
+    }
+
+    const EVIDENCE: Option<CapabilityEvidence> = Some(CapabilityEvidence::RuntimeApi);
+
+    #[test]
+    fn with_value_rejects_levels_that_cannot_carry_a_value() {
+        for level in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+            let r = LimitValueQuery::with_value(level, EVIDENCE, LimitValue::Integer(1));
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_value_requires_evidence_from_s3_to_s6() {
+        for level in [
+            CapabilityLevel::S3,
+            CapabilityLevel::S4,
+            CapabilityLevel::S5,
+            CapabilityLevel::S6,
+        ] {
+            let r = LimitValueQuery::with_value(level, None, LimitValue::Integer(1));
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "{level:?}"
+            );
+            let q = LimitValueQuery::with_value(level, EVIDENCE, LimitValue::Integer(1)).unwrap();
+            assert_eq!(q.evidence(), EVIDENCE);
+        }
+    }
+
+    #[test]
+    fn with_value_accepts_s1_s2_without_evidence() {
+        for level in [CapabilityLevel::S1, CapabilityLevel::S2] {
+            for value in [
+                LimitValue::Integer(0),
+                LimitValue::Integer(u64::MAX),
+                LimitValue::Extent {
+                    width: 0,
+                    height: 0,
+                },
+                LimitValue::Float(-1.5),
+                LimitValue::Unlimited,
+            ] {
+                let q = LimitValueQuery::with_value(level, None, value).unwrap();
+                assert_eq!(q.level(), level);
+                assert_eq!(q.evidence(), None);
+                assert_eq!(q.unsupported_reason(), None);
+                assert_eq!(q.value(), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn with_value_rejects_non_finite_floats() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let r =
+                LimitValueQuery::with_value(CapabilityLevel::S2, EVIDENCE, LimitValue::Float(v));
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{v}");
+        }
+    }
+
+    #[test]
+    fn with_value_reports_the_first_failed_check() {
+        let nan = LimitValue::Float(f32::NAN);
+        let msg = |r: Result<LimitValueQuery, ContractError>| match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("unexpected: {other:?}"),
+        };
+        // 段階の検査が根拠・値の検査より先
+        let m = msg(LimitValueQuery::with_value(CapabilityLevel::S0, None, nan));
+        assert!(m.contains("must not carry a value"), "{m}");
+        // 根拠の検査が値の検査より先
+        let m = msg(LimitValueQuery::with_value(CapabilityLevel::S3, None, nan));
+        assert!(m.contains("requires evidence"), "{m}");
+        let m = msg(LimitValueQuery::with_value(
+            CapabilityLevel::S3,
+            EVIDENCE,
+            nan,
+        ));
+        assert!(m.contains("not finite"), "{m}");
     }
 }
