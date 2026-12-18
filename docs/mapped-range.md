@@ -91,3 +91,18 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 | (10) | CI で流れる場所と件数 | `make verify`、`make wasm-verify`、`make doctest-error-code-check` | `make verify` の終了コード 0（`--lib memory::mapped_range` 6 passed、`--test memory_mapped_range` 10 passed を含む）。`make wasm-verify` の終了コード 0。`make doctest-error-code-check` の終了コード 0 |
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-312）。確かめた base は `41c21b146cab8e0f36e2230ad2c9329affc364f2`。
+
+## 整列の値と対応付けの向き（TASK-1797 の 2/8）
+
+置き場は `crates/core/src/memory/alignment.rs`。公開のパスは `fandhe_silicon_core::memory::…`で、feature は条件なし。すべて safe で、確保も背後実装の呼び出しもしない。
+
+| 口 | 内容 |
+| -- | ---- |
+| `COPY_BUFFER_ALIGNMENT` | `4`（バイト） |
+| `MAP_ALIGNMENT` | `8`（バイト） |
+| `MapMode` | `Read`（読み出しの向き）・`Write`（書き込みの向き）の 2 値 |
+| `validate_copy_alignment(offset, len)` | `offset` と `len` が 4 の倍数でなければ `InvalidArgument` |
+| `validate_map_alignment(offset, len)` | `offset` が 8 の倍数、`len` が 4 の倍数でなければ `InvalidArgument` |
+
+- 検査は剰余だけで判定し、切り上げない。長さ 0 は通る。
+- 確かめ方: `cargo test -p fandhe-silicon-core --doc alignment`
