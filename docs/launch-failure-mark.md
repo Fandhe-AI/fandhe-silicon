@@ -75,3 +75,28 @@ cargo test -p fandhe-silicon-core --doc launch_failure_mark
 cargo test -p fandhe-silicon-core --lib launch_failure_mark
 cargo test -p fandhe-silicon-core --doc launch_failure_mark
 ```
+
+## 印の付け方と消し方の試験（5/8）
+
+`TASK-1576` の 5 段目。公開のパスだけを使う統合試験を足した。期待はリテラルで書く。
+
+- 所在: `crates/core/tests/launch_failure_mark_rules.rs`
+
+### 試験（8 本）
+
+| 確かめる動き | 内容 |
+| ------------ | ---- |
+| 書き直しで通る | 失敗した起動の出力を束縛する後続は止まり、出力の全範囲の書き込みの後は通る |
+| 全束縛への伝播 | 止まった起動の束縛のどれか 1 つだけを束縛する起動も止まり、根の書き直しで通る |
+| 入力の印 | 入力も束縛する後続は出力を書き直しても止まり、入力も全範囲で書き直すと通る |
+| 部分の書き込み | 開始位置が 0 でない・短い・長い書き込みでは印が残る |
+| 完了の値 | `RuntimeError` 以外の完了の値では印が付かない |
+| 投入 | 1 つの起動の束縛に印があれば投入が止まり、ほかの起動の束縛だけの照らしも止まる |
+| 解放 | 根の印のあるバッファの解放の後は、そこから伝わった印のバッファも通る |
+| device | id が同じで device の違うバッファは印を共有しない |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --test launch_failure_mark_rules
+```
