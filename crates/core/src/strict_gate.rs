@@ -490,11 +490,10 @@ mod tests {
 
     #[test]
     fn query_value_is_forwarded_to_inner() {
-        let strict = StrictFeatureGate::new(
-            ValueCounting(std::cell::Cell::new(0)),
-            InstanceFlags::empty(),
-        );
-        assert_eq!(strict.query_value(ValueKey("k")), value_row());
-        assert_eq!(strict.inner().0.get(), 1);
+        for flags in [InstanceFlags::empty(), STRICT] {
+            let strict = StrictFeatureGate::new(ValueCounting(std::cell::Cell::new(0)), flags);
+            assert_eq!(strict.query_value(ValueKey("k")), value_row());
+            assert_eq!(strict.inner().0.get(), 1);
+        }
     }
 }
