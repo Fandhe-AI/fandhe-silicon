@@ -38,8 +38,10 @@ impl Capabilities for Caps {
     fn query(&self, f: FeatureId) -> CapabilityLevel {
         if f == FEATURE_EXPERIMENTAL_MESH_SHADER {
             self.mesh
-        } else {
+        } else if f == FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES {
             self.ray
+        } else {
+            panic!("unexpected feature queried");
         }
     }
     fn limits(&self) -> &LimitsTable {
@@ -158,162 +160,6 @@ fn none_is_empty_and_union_is_bitwise_or() {
         }
         assert!(a.1.contains(ShaderStageSet::NONE));
         assert!(!ShaderStageSet::NONE.contains(a.1));
-    }
-}
-
-/// 契約の列。名前と期待のビット。
-const CONTRACT: [(&str, u32); 11] = [
-    ("NONE", 0),
-    ("VERTEX", 1 << 0),
-    ("FRAGMENT", 1 << 1),
-    ("COMPUTE", 1 << 2),
-    ("TASK", 1 << 3),
-    ("MESH", 1 << 4),
-    ("RAY_GENERATION", 1 << 5),
-    ("ANY_HIT", 1 << 6),
-    ("CLOSEST_HIT", 1 << 7),
-    ("MISS", 1 << 8),
-    ("VERTEX_FRAGMENT", 0b11),
-];
-
-/// 基準の版の列。名前とビット（語は 1 つ）。以下の変換の表の試験は試験内の定数だけを見ており、製品コードの退行は検出しない。
-const BASE: [(&str, u32); 11] = [
-    ("NONE", 0),
-    ("VERTEX", 1 << 0),
-    ("FRAGMENT", 1 << 1),
-    ("COMPUTE", 1 << 2),
-    ("TASK", 1 << 3),
-    ("MESH", 1 << 4),
-    ("RAY_GENERATION", 1 << 5),
-    ("ANY_HIT", 1 << 6),
-    ("CLOSEST_HIT", 1 << 7),
-    ("MISS", 1 << 8),
-    ("VERTEX_FRAGMENT", 0b11),
-];
-
-/// 新しい版の列。名前と（語, ビット）。
-const NEWER: [(&str, (u32, u32)); 11] = [
-    ("NONE", (0, 0)),
-    ("VERTEX", (0, 1 << 0)),
-    ("FRAGMENT", (0, 1 << 1)),
-    ("COMPUTE", (0, 1 << 2)),
-    ("VERTEX_FRAGMENT", (0, 0b11)),
-    ("TASK", (1, 1 << 0)),
-    ("MESH", (1, 1 << 1)),
-    ("RAY_GENERATION", (1, 1 << 2)),
-    ("ANY_HIT", (1, 1 << 3)),
-    ("CLOSEST_HIT", (1, 1 << 4)),
-    ("MISS", (1, 1 << 5)),
-];
-
-fn constant_by_name(name: &str) -> ShaderStageSet {
-    if name == "NONE" {
-        return ShaderStageSet::NONE;
-    }
-    if name == "VERTEX_FRAGMENT" {
-        return ShaderStageSet::VERTEX_FRAGMENT;
-    }
-    SINGLES
-        .iter()
-        .find(|s| s.0 == name)
-        .unwrap_or_else(|| panic!("unknown name {name}"))
-        .1
-}
-
-fn sorted_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut v: Vec<&str> = names.collect();
-    v.sort_unstable();
-    v
-}
-
-/// 基準の版のビットから契約の値へ。単独の 9 つのビットで分解し、余りがあれば `None`。
-fn from_base(bits: u32) -> Option<ShaderStageSet> {
-    let mut out = ShaderStageSet::NONE;
-    let mut rest = bits;
-    for (_, set, b) in SINGLES {
-        if rest & b != 0 {
-            out |= set;
-            rest &= !b;
-        }
-    }
-    (rest == 0).then_some(out)
-}
-
-// BIND-96
-#[test]
-fn conversion_tables_cover_the_same_names() {
-    let c = sorted_names(CONTRACT.iter().map(|r| r.0));
-    let b = sorted_names(BASE.iter().map(|r| r.0));
-    let n = sorted_names(NEWER.iter().map(|r| r.0));
-    assert_eq!(c, b);
-    assert_eq!(c, n);
-    for names in [&c, &b, &n] {
-        let mut d = names.clone();
-        d.dedup();
-        assert_eq!(d.len(), names.len(), "duplicate name");
-    }
-    for (name, bits) in CONTRACT {
-        assert_eq!(constant_by_name(name).bits(), bits, "{name}");
-    }
-}
-
-// BIND-96
-#[test]
-fn the_two_versions_differ_exactly_on_the_six_later_stages() {
-    let mut differing: Vec<&str> = BASE
-        .iter()
-        .filter(|(name, bits)| {
-            let newer = NEWER.iter().find(|r| r.0 == *name).expect("name").1;
-            newer != (0, *bits)
-        })
-        .map(|r| r.0)
-        .collect();
-    differing.sort_unstable();
-    assert_eq!(
-        differing,
-        [
-            "ANY_HIT",
-            "CLOSEST_HIT",
-            "MESH",
-            "MISS",
-            "RAY_GENERATION",
-            "TASK"
-        ]
-    );
-}
-
-// BIND-96
-#[test]
-fn contract_values_do_not_depend_on_the_column() {
-    for (name, bits) in CONTRACT {
-        let via_base = BASE.iter().find(|r| r.1 == bits).expect("base").0;
-        let via_newer = NEWER
-            .iter()
-            .find(|r| r.0 == name)
-            .map(|r| r.1)
-            .expect("newer");
-        let back = NEWER.iter().find(|r| r.1 == via_newer).expect("back").0;
-        assert_eq!(constant_by_name(via_base), constant_by_name(name), "{name}");
-        assert_eq!(constant_by_name(back), constant_by_name(name), "{name}");
-    }
-}
-
-// BIND-96
-#[test]
-fn base_conversion_maps_every_row_and_rejects_unknown_bits() {
-    for (name, bits) in BASE {
-        assert_eq!(from_base(bits), Some(constant_by_name(name)), "{name}");
-    }
-    assert_eq!(
-        from_base(0b101),
-        Some(ShaderStageSet::VERTEX | ShaderStageSet::COMPUTE)
-    );
-    assert_eq!(
-        from_base((1 << 9) - 1).map(ShaderStageSet::bits),
-        Some((1 << 9) - 1)
-    );
-    for bad in [1u32 << 9, (1 << 9) | 1, u32::MAX] {
-        assert_eq!(from_base(bad), None, "{bad:#x}");
     }
 }
 
@@ -441,8 +287,10 @@ fn required_levels_come_from_the_callback() {
     fn per_feature(f: FeatureId) -> CapabilityLevel {
         if f == FEATURE_EXPERIMENTAL_MESH_SHADER {
             S2
-        } else {
+        } else if f == FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES {
             S3
+        } else {
+            panic!("unexpected feature queried");
         }
     }
     let both = ShaderStageSet::TASK | ShaderStageSet::MISS;
