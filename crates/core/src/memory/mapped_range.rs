@@ -6,9 +6,114 @@
 use core::fmt;
 use core::mem::MaybeUninit;
 use core::slice;
+use std::sync::Arc;
 
 use super::validate_buffer_range;
 use crate::error::ContractError;
+
+/// 貸し出した領域を戻すときに呼ばれる後始末の hook。背後実装が実装する。
+///
+/// ビューを落とすと、共通の crate が渡された番号で `release` を 1 回呼ぶ。実装する側に求める条件は 4 点。
+///
+/// - `release` は panic しない。
+/// - 知らない番号と、すでに戻した番号では何もしない。
+/// - 番号を使い回さない。
+/// - どのスレッドから呼ばれても正しく戻す。
+#[doc(hidden)]
+#[allow(non_camel_case_types)]
+pub trait __BackendMapLender: Send + Sync {
+    /// 番号 `loan` の貸し出しを戻す。
+    fn release(&self, loan: u64);
+}
+
+/// 戻し先と貸し出しの番号の組。複製できないので、1 つのビューからは 1 回しか戻せない。
+struct MapLender {
+    lender: Arc<dyn __BackendMapLender>,
+    loan: u64,
+}
+
+/// 読み出し用のビューの型。バイト列を共有で借り、`Deref<Target = [u8]>` で読む。
+///
+/// 欄は非公開。借りた領域より長く生きられない。
+///
+/// ```compile_fail,E0597
+/// use fandhe_silicon_core::memory::MappedRange;
+/// let view = {
+///     let bytes = [1u8, 2, 3, 4];
+///     MappedRange::__backend_new(&bytes)
+/// };
+/// let _ = view.len();
+/// ```
+///
+/// ブロックの中で使い切る形は通る。
+///
+/// ```
+/// use fandhe_silicon_core::memory::MappedRange;
+/// let n = {
+///     let bytes = [1u8, 2, 3, 4];
+///     let view = MappedRange::__backend_new(&bytes);
+///     assert_eq!(view[0], 1);
+///     assert_eq!(&view[1..3], &[2, 3]);
+///     view.len()
+/// };
+/// assert_eq!(n, 4);
+/// ```
+///
+/// ビューを落とすと、戻し先つきで作ったときだけ、戻し先の `release` が渡した番号で 1 回呼ばれる。
+/// `mem::forget` したビューは戻さない。
+pub struct MappedRange<'a> {
+    bytes: &'a [u8],
+    lender: Option<MapLender>,
+}
+
+impl<'a> MappedRange<'a> {
+    /// 背後実装がビューを作る（戻し先なし）。`bytes` を共有で借りる。
+    #[doc(hidden)]
+    pub fn __backend_new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            lender: None,
+        }
+    }
+
+    /// 背後実装が戻し先つきでビューを作る。落とすと `lender.release(loan)` が 1 回呼ばれる。
+    #[doc(hidden)]
+    pub fn __backend_new_lent(
+        bytes: &'a [u8],
+        lender: Arc<dyn __BackendMapLender>,
+        loan: u64,
+    ) -> Self {
+        Self {
+            bytes,
+            lender: Some(MapLender { lender, loan }),
+        }
+    }
+}
+
+impl core::ops::Deref for MappedRange<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl Drop for MappedRange<'_> {
+    /// 戻し先があれば外して `release` を 1 回呼ぶ。
+    fn drop(&mut self) {
+        if let Some(MapLender { lender, loan }) = self.lender.take() {
+            lender.release(loan);
+        }
+    }
+}
+
+impl fmt::Debug for MappedRange<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappedRange")
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
 
 /// 書き込み用のビューの型。バイト列を排他で借り、長さと空の判定・範囲の絞りの口を持つ。
 ///
@@ -44,15 +149,61 @@ use crate::error::ContractError;
 /// assert_eq!(view.len(), 16);
 /// assert!(!view.is_empty());
 /// ```
+///
+/// 戻し先つきで作ったビューを落とすと、戻し先の `release` が渡した番号で 1 回呼ばれる。
+/// [`MappedRangeMut::slice`] の子は戻し先を持たず、落としても呼ばれない。
+/// `mem::forget` したビューは戻さない。
+///
+/// 借りた領域より長く生きられない。
+///
+/// ```compile_fail,E0597
+/// use core::mem::MaybeUninit;
+/// use fandhe_silicon_core::memory::MappedRangeMut;
+/// let view = {
+///     let mut bytes = [MaybeUninit::<u8>::uninit(); 4];
+///     MappedRangeMut::__backend_new(&mut bytes)
+/// };
+/// let _ = view.len();
+/// ```
+///
+/// ブロックの中で使い切る形は通る。
+///
+/// ```
+/// use core::mem::MaybeUninit;
+/// use fandhe_silicon_core::memory::MappedRangeMut;
+/// let n = {
+///     let mut bytes = [MaybeUninit::<u8>::uninit(); 4];
+///     let view = MappedRangeMut::__backend_new(&mut bytes);
+///     view.len()
+/// };
+/// assert_eq!(n, 4);
+/// ```
 pub struct MappedRangeMut<'a> {
     bytes: &'a mut [MaybeUninit<u8>],
+    lender: Option<MapLender>,
 }
 
 impl<'a> MappedRangeMut<'a> {
     /// 背後実装がビューを作る。`bytes` を排他で借りる。
     #[doc(hidden)]
     pub fn __backend_new(bytes: &'a mut [MaybeUninit<u8>]) -> Self {
-        Self { bytes }
+        Self {
+            bytes,
+            lender: None,
+        }
+    }
+
+    /// 背後実装が戻し先つきでビューを作る。落とすと `lender.release(loan)` が 1 回呼ばれる。
+    #[doc(hidden)]
+    pub fn __backend_new_lent(
+        bytes: &'a mut [MaybeUninit<u8>],
+        lender: Arc<dyn __BackendMapLender>,
+        loan: u64,
+    ) -> Self {
+        Self {
+            bytes,
+            lender: Some(MapLender { lender, loan }),
+        }
     }
 
     /// ビューのバイト数。背後実装を呼ばず、失敗しない（MEM-59 のポインタ）。
@@ -100,7 +251,10 @@ impl<'a> MappedRangeMut<'a> {
             self.bytes.get_mut(start..end)
         });
         match narrowed {
-            Some(bytes) => Ok(MappedRangeMut { bytes }),
+            Some(bytes) => Ok(MappedRangeMut {
+                bytes,
+                lender: None,
+            }),
             None => Err(ContractError::InvalidArgument(format!(
                 "mapped range (offset {offset}, len {len}) does not fit in usize"
             ))),
@@ -267,6 +421,15 @@ impl fmt::Debug for MappedByteMut<'_> {
     }
 }
 
+impl Drop for MappedRangeMut<'_> {
+    /// 戻し先があれば外して `release` を 1 回呼ぶ。
+    fn drop(&mut self) {
+        if let Some(MapLender { lender, loan }) = self.lender.take() {
+            lender.release(loan);
+        }
+    }
+}
+
 impl fmt::Debug for MappedRangeMut<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MappedRangeMut")
@@ -425,5 +588,72 @@ mod tests {
         byte.write(0xEF);
         assert_eq!(format!("{it:?}"), "MappedRangeMutIter { remaining: 1 }");
         assert_eq!(format!("{view:?}"), "MappedRangeMut { len: 2 }");
+    }
+
+    struct Recorder(std::sync::Mutex<Vec<u64>>);
+
+    impl Recorder {
+        fn new() -> Arc<Self> {
+            Arc::new(Self(std::sync::Mutex::new(Vec::new())))
+        }
+        fn calls(&self) -> Vec<u64> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl __BackendMapLender for Recorder {
+        fn release(&self, loan: u64) {
+            self.0.lock().unwrap().push(loan);
+        }
+    }
+
+    #[test]
+    fn write_view_releases_once_on_drop() {
+        let rec = Recorder::new();
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 4];
+        let view = MappedRangeMut::__backend_new_lent(&mut bytes, rec.clone(), 7);
+        assert!(rec.calls().is_empty());
+        drop(view);
+        assert_eq!(rec.calls(), vec![7]);
+    }
+
+    #[test]
+    fn read_view_releases_once_on_drop() {
+        let rec = Recorder::new();
+        let bytes = [1u8, 2, 3];
+        let view = MappedRange::__backend_new_lent(&bytes, rec.clone(), 9);
+        assert_eq!(&view[..], &[1, 2, 3]);
+        assert!(rec.calls().is_empty());
+        drop(view);
+        assert_eq!(rec.calls(), vec![9]);
+    }
+
+    #[test]
+    fn slice_child_does_not_release() {
+        let rec = Recorder::new();
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 8];
+        let mut view = MappedRangeMut::__backend_new_lent(&mut bytes, rec.clone(), 3);
+        drop(view.slice(2, 4).unwrap());
+        assert!(rec.calls().is_empty());
+        drop(view);
+        assert_eq!(rec.calls(), vec![3]);
+    }
+
+    #[test]
+    fn plain_views_call_nothing() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 2];
+        drop(MappedRangeMut::__backend_new(&mut bytes));
+        drop(MappedRange::__backend_new(&[1u8, 2]));
+    }
+
+    #[test]
+    fn debug_shows_length_only() {
+        let rec = Recorder::new();
+        let bytes = [5u8; 3];
+        let view = MappedRange::__backend_new_lent(&bytes, rec.clone(), 123);
+        assert_eq!(format!("{view:?}"), "MappedRange { len: 3 }");
+        let mut mem = vec![MaybeUninit::<u8>::uninit(); 3];
+        let wview = MappedRangeMut::__backend_new_lent(&mut mem, rec, 456);
+        assert_eq!(format!("{wview:?}"), "MappedRangeMut { len: 3 }");
     }
 }
