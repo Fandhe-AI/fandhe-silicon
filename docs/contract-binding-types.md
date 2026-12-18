@@ -218,6 +218,60 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方は `cargo test -p fandhe-silicon-core --test binding_array_layout`。
 
+## 完了の条件の確かめ（TASK-2004）
+
+引く対象は `61adc5c98fe0f3be4ff0b42cce1e58ab8107c6fe`（5/6 の squash）。作業木の 4 つのファイル（`capability_key.rs`・`array_layout.rs`・`binding_capability_keys.rs`・`binding_array_layout.rs`）は、この squash との差が 0。
+
+### 名前の所在
+
+`git grep -nE '^ *pub const <名前>\b' <コミット> -- <ファイル>`（鍵）と `git grep -nE '^ *(pub(\([a-z]+\))? )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>`（そのほか）を名前ごとに引いた。
+
+| 段 | ファイル | 名前 | 件数 |
+| -- | -------- | ---- | ---- |
+| 2/6 | `binding/capability_key.rs` | `BUFFER_ADDRESS`・`ARRAY_LAYOUT_BINDING`・`BUFFER_LAYOUT_SCALAR`・`BUFFER_LAYOUT_UNIFORM_STANDARD`・`UNALIGNED_VECTOR_ACCESS`・`BINDING_CAPABILITY_KEYS`・試験 `keys_have_prefix_and_do_not_overlap_extension_keys` | 各 1 |
+| 3/6 | `binding/array_layout.rs` | `ArrayLayoutDeclaration`・`ArrayLayout`・`check_array_layout_matches`・`check_array_layout_range`・`extents`・`strides`・`offset` | 各 1 |
+| 3/6 | 同上 | `new`・`element`・`rank`（2 つの impl にある） | 各 2 |
+| 3/6 | 同上の module の試験 6 | `element_bytes_are_defined_only_for_byte_sized_types`・`max_extent_and_stride_overflow_is_rejected`・`layout_new_rejects_each_invalid_input`・`layout_new_checks_in_documented_order`・`matches_reports_only_the_differing_fields`・`range_rejects_offset_addition_overflow` | 各 1 |
+| 4/6 | `tests/binding_capability_keys.rs` の試験 5 | 上の「束縛の能力の鍵の試験」の表の 5 つ | 各 1 |
+| 5/6 | `tests/binding_array_layout.rs` の試験 6 | 上の「配列の配置の試験」の表の 6 つ | 各 1 |
+
+### 試験の件数
+
+このブランチの作業木で流した。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features test-support --test binding_capability_keys` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_array_layout` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib binding::` | 15 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc binding::` | 20 | 0 | 0 |
+
+feature なしの `cargo test -p fandhe-silicon-core` は failed 0 で、出力に `binding_capability_keys` を含む行は 0。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、4 つのファイルのどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測った。依存はルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`。4/6 は `crates/core/Cargo.toml` に `[[test]]`・`name`・`required-features`・空行の 4 行を足していて、依存の行は無い。
+
+| 段 | squash | 依存の差 | 変更行の `unsafe` | 変更行の `#[ignore` |
+| -- | ------ | -------- | ----------------- | ------------------- |
+| 2/6 | `c4a03cd1` | 0 行 | 0 | 0 |
+| 3/6 | `a3b5d82a` | 0 行 | 0 | 0 |
+| 4/6 | `fcba8fd8` | 0 行 | 0 | 0 |
+| 5/6 | `61adc5c9` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/6 を祖先に持つ main の push の run | `50277849326`（head `c6ce57f461236c794fbbb716c54cd1c5df3f3eeb`） |
+| 結論 | success |
+
+5/6 の squash 自身の push の run（`50277000511`）の結論は cancelled。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
