@@ -18,6 +18,8 @@ pub mod ast;
 mod builtin_function;
 #[cfg_attr(not(test), expect(dead_code))]
 mod builtin_types;
+#[cfg_attr(not(test), expect(dead_code))]
+mod builtin_types_resource;
 mod entry;
 pub mod error;
 mod extensions;
