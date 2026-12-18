@@ -184,3 +184,36 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 
 - 試験の中だけの戻し先が受けた番号を積み、その並びで回数を比べる。
 - 確かめ方: `cargo test -p fandhe-silicon-core --test memory_mapped_range_lender`
+
+## 完了の条件の確かめ（TASK-1797 の 8/8）
+
+確かめた base: `333fce8c2a455ee2199ebda73bea775dac3a8510`（Linux）。
+
+### 名前ごとの件数
+
+`git grep -n -w '<name>' HEAD -- <6 ファイル>` の行数。6 ファイルは `crates/core/src/memory.rs`・`memory/alignment.rs`・`memory/mapped_range.rs` と、`crates/core/tests/` の `memory_alignment.rs`・`memory_mapped_range_write.rs`・`memory_mapped_range_lender.rs`。
+
+`COPY_BUFFER_ALIGNMENT` 12・`MAP_ALIGNMENT` 7・`MapMode` 7・`validate_copy_alignment` 15・`validate_map_alignment` 17・`copy_from_slice` 17・`write_at` 18・`iter_mut` 13・`MappedRangeMutIter` 14・`MappedByteMut` 12・`MappedRange` 19・`__BackendMapLender` 8・`__backend_new_lent` 13
+
+### 試験
+
+| ファイル | `#[test]` の数 | 試験の関数ごとの件数 | `cargo test -p fandhe-silicon-core --test <名前>` |
+| -------- | -------------- | -------------------- | ------------------------------------------------ |
+| `memory_alignment.rs` | 13 | どれも 1 件 | 13 passed; 0 failed |
+| `memory_mapped_range_write.rs` | 7 | どれも 1 件 | 7 passed; 0 failed |
+| `memory_mapped_range_lender.rs` | 7 | どれも 1 件 | 7 passed; 0 failed |
+
+### doctest・ignore・依存・unsafe
+
+- `make doctest-error-code-check`: 終了コード 0。最後の行は `doctest error codes ok`
+- `compile_fail` の doctest: `mapped_range.rs` に 9、`alignment.rs` に 0。2/8〜7/8 の差が足した行は 8（`631f39ed` に 6・`733c0b9a` に 2）
+- 新しい 3 ファイルの行頭の `#[ignore`: 0。6 つの差の増減もどれも 0
+- 依存の差（`Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`crates/*/Cargo.toml`）と `crates/` の unsafe の差: 6 つの差でどちらも 0。`crates/core/src/lib.rs` の 59 行目は `#![forbid(unsafe_code)]`
+
+前の段の squash: 2/8 `42936833`（#22465）・3/8 `631f39ed`（#22472）・4/8 `733c0b9a`（#22476）・5/8 `3c75f837`（#22478）・6/8 `e489cfd2`（#22483）・7/8 `76bae7de`（#22487）。
+
+### CI
+
+7/8 の squash を祖先に持つ main の push の ci.yml の success の run: 50231073066（headSha `b4e9d71a5f10cefed9c7223586a8b4255bfe365f`）。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。TASK-1797）。
