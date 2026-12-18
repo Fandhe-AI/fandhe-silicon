@@ -1,9 +1,12 @@
 //! adapter の選択の型（`AdapterOptions`・`PowerPreference`・`NoSurface`）と、
 //! adapter の情報の型（`AdapterInfo`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`InfoValue`・`UnavailableReason`）を持つ。
 //! どの型も値を持つだけで、adapter を探す・読む動きは持たない（TASK-1408）。
+//! adapter が無いときの失敗を作る関数と、消費済みの印（`AdapterConsumption`・`ConsumptionAttempt`）もここが持つ。
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::capability::BackendKind;
-use crate::error::UnsupportedReason;
+use crate::error::{ContractError, UnsupportedReason};
 
 /// 電力の好み。`None` は好みなし。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -211,6 +214,145 @@ impl AdapterInfo {
     }
 }
 
+/// 候補の adapter が 1 つも無いときの句。
+pub const NO_ADAPTERS_FOUND: &str = "no adapters found";
+/// ソフトウェアの adapter に限ったときに候補が無い場合の句。
+pub const NO_FALLBACK_ADAPTER: &str = "no fallback adapter";
+/// 表示先に合う候補が無いときの句。
+pub const NO_COMPATIBLE_ADAPTER: &str = "no adapter compatible with the surface";
+/// 消費済みの adapter をもう一度使おうとしたときの句。
+pub const ADAPTER_ALREADY_CONSUMED: &str = "adapter is already consumed";
+
+fn device_unavailable(phrase: &str, backend: BackendKind) -> ContractError {
+    ContractError::DeviceUnavailable(format!("{phrase} (backend {backend:?})"))
+}
+
+/// 候補の adapter が 1 つも無いときの失敗を作る。
+///
+/// ```
+/// use fandhe_silicon_core::adapter::{NO_ADAPTERS_FOUND, no_adapters_found};
+/// use fandhe_silicon_core::capability::BackendKind;
+/// use fandhe_silicon_core::error::ContractError;
+///
+/// let ContractError::DeviceUnavailable(s) = no_adapters_found(BackendKind::Metal) else {
+///     panic!("DeviceUnavailable ではない");
+/// };
+/// assert!(s.starts_with(NO_ADAPTERS_FOUND));
+/// ```
+#[must_use]
+pub fn no_adapters_found(backend: BackendKind) -> ContractError {
+    device_unavailable(NO_ADAPTERS_FOUND, backend)
+}
+
+/// ソフトウェアの adapter に限ったときに候補が無い場合の失敗を作る。
+#[must_use]
+pub fn no_fallback_adapter(backend: BackendKind) -> ContractError {
+    device_unavailable(NO_FALLBACK_ADAPTER, backend)
+}
+
+/// 表示先に合う候補が無いときの失敗を作る。
+#[must_use]
+pub fn no_compatible_adapter(backend: BackendKind) -> ContractError {
+    device_unavailable(NO_COMPATIBLE_ADAPTER, backend)
+}
+
+/// adapter を 1 回だけ消費させる印。
+///
+/// device を得る操作の頭で `try_begin` を呼ぶ。成功したら `commit` し、失敗したら試みの値を落とすと印が戻る。
+/// 試みの最中にほかの呼び出しが `try_begin` を呼ぶと `InvalidArgument` を受ける。
+/// `AtomicBool` だけを持つので `Send`・`Sync` である。
+///
+/// ```
+/// use fandhe_silicon_core::adapter::AdapterConsumption;
+/// use fandhe_silicon_core::error::ContractError;
+///
+/// fn acquire(marker: &AdapterConsumption, ok: bool) -> Result<(), ContractError> {
+///     let attempt = marker.try_begin("request_device")?;
+///     if ok {
+///         attempt.commit();
+///         Ok(())
+///     } else {
+///         Err(ContractError::DeviceUnavailable("failed".to_string()))
+///     }
+/// }
+///
+/// let marker = AdapterConsumption::new();
+/// assert!(acquire(&marker, false).is_err());
+/// assert!(!marker.is_consumed());
+/// assert!(acquire(&marker, true).is_ok());
+/// assert!(marker.is_consumed());
+/// let err = acquire(&marker, true).unwrap_err();
+/// assert_eq!(
+///     err,
+///     ContractError::InvalidArgument("request_device: adapter is already consumed".to_string())
+/// );
+/// ```
+#[derive(Debug, Default)]
+pub struct AdapterConsumption {
+    consumed: AtomicBool,
+}
+
+impl AdapterConsumption {
+    /// 印が立っていない値を返す。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            consumed: AtomicBool::new(false),
+        }
+    }
+
+    /// 印が立っているか。
+    #[must_use]
+    pub fn is_consumed(&self) -> bool {
+        self.consumed.load(Ordering::Acquire)
+    }
+
+    /// 印を立てて試みの値を返す。すでに立っていれば `InvalidArgument` を返し、印は変えない。
+    ///
+    /// # Errors
+    ///
+    /// すでに消費済み（または別の試みの最中）のとき `ContractError::InvalidArgument`。
+    pub fn try_begin(&self, op: &'static str) -> Result<ConsumptionAttempt<'_>, ContractError> {
+        match self
+            .consumed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Ok(ConsumptionAttempt {
+                marker: self,
+                committed: false,
+            }),
+            Err(_) => Err(ContractError::InvalidArgument(format!(
+                "{op}: {ADAPTER_ALREADY_CONSUMED}"
+            ))),
+        }
+    }
+}
+
+/// `AdapterConsumption::try_begin` が返す試みの値。
+///
+/// `commit` せずに落とすと印が戻る。
+#[must_use]
+#[derive(Debug)]
+pub struct ConsumptionAttempt<'a> {
+    marker: &'a AdapterConsumption,
+    committed: bool,
+}
+
+impl ConsumptionAttempt<'_> {
+    /// 印を立てたままにして試みを終える。
+    pub fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for ConsumptionAttempt<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.marker.consumed.store(false, Ordering::Release);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +383,23 @@ mod tests {
         assert_eq!(options.power_preference, PowerPreference::None);
         assert!(!options.force_fallback_adapter);
         assert!(options.compatible_surface.is_none());
+    }
+
+    #[test]
+    fn dropped_attempt_restores_marker() {
+        let marker = AdapterConsumption::new();
+        let attempt = marker.try_begin("request_device").unwrap();
+        drop(attempt);
+        assert!(!marker.is_consumed());
+    }
+
+    #[test]
+    fn marker_is_set_during_attempt() {
+        let marker = AdapterConsumption::new();
+        let attempt = marker.try_begin("request_device").unwrap();
+        assert!(marker.is_consumed());
+        assert!(marker.try_begin("request_device").is_err());
+        attempt.commit();
+        assert!(marker.is_consumed());
     }
 }
