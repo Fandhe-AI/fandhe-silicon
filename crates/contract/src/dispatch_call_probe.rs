@@ -27,12 +27,14 @@ use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::test_frame::Verdict;
 use fandhe_silicon_core::texture::TextureOps;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
+use fandhe_silicon_core::value_key::ValueKey;
 
 /// 控えた呼び出し 1 件。並びは呼ばれた順。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +315,10 @@ impl Capabilities for CallProbe {
 
     fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
         self.inner.query_entries(key)
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.inner.query_value(key)
     }
 
     fn query_sync_combination(

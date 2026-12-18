@@ -16,10 +16,12 @@ use crate::execution::{
     Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
     OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use crate::limit_value::LimitValueQuery;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
+use crate::value_key::ValueKey;
 
 /// 中の device を持つ包み。`Drop` は実装しない（`destroy` で欄を取り出すため）。
 struct ScopedDevice {
@@ -99,6 +101,10 @@ impl Capabilities for ScopedDevice {
 
     fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
         self.inner.query_entries(key)
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.inner.query_value(key)
     }
 }
 
