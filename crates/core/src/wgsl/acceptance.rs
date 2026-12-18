@@ -295,7 +295,7 @@ pub(super) fn missing_declaration(
 
 /// 能力の不足の拒否。`seen` は `<機能>=<段階>` を `, ` でつないだもの。
 pub(super) fn capability_insufficient(
-    word: &'static str,
+    word: &str,
     seen: &str,
     location: Option<DiagnosticLocation>,
 ) -> ContractError {

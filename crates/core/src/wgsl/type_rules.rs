@@ -8,14 +8,13 @@ use super::acceptance::{
     AccessMode, AddressSpace, EnabledExtensions, Rule, WgslScalar, capability_insufficient,
     missing_declaration, not_recognized, rule_violation,
 };
-use super::entry::artifact_rejected;
-use super::extensions::first_satisfied;
+use super::extensions::{first_satisfied, level_text};
 use crate::binding::ShaderStageSet;
-use crate::capability::{Capabilities, CapabilityLevel, CapabilityQuery, FeatureId};
+use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
 use crate::capability_requirement::satisfies;
-use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
+use crate::compile_diagnostic::DiagnosticLocation;
 use crate::downlevel_key::{DOWNLEVEL_CUBE_ARRAY_TEXTURES, DOWNLEVEL_FRAGMENT_WRITABLE_STORAGE};
-use crate::error::{ContractError, UnsupportedReason};
+use crate::error::ContractError;
 use crate::feature_key::{
     FEATURE_BGRA8UNORM_STORAGE, FEATURE_EXPERIMENTAL_MESH_SHADER,
     FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN, FEATURE_EXPERIMENTAL_RAY_QUERY,
@@ -131,43 +130,6 @@ fn ray_payload_stages() -> ShaderStageSet {
 
 fn incoming_ray_payload_stages() -> ShaderStageSet {
     ShaderStageSet::ANY_HIT | ShaderStageSet::CLOSEST_HIT | ShaderStageSet::MISS
-}
-
-/// 段階を固定の文字列にする。理由があるのは `Unsupported` のときだけ。
-fn level_text(query: &CapabilityQuery) -> &'static str {
-    match query.level {
-        CapabilityLevel::S0 => "S0",
-        CapabilityLevel::S1 => "S1",
-        CapabilityLevel::S2 => "S2",
-        CapabilityLevel::S3 => "S3",
-        CapabilityLevel::S4 => "S4",
-        CapabilityLevel::S5 => "S5",
-        CapabilityLevel::S6 => "S6",
-        CapabilityLevel::Unsupported => match query.unsupported_reason {
-            None => "Unsupported",
-            Some(UnsupportedReason::NoApi) => "Unsupported(NoApi)",
-            Some(UnsupportedReason::NotSupported) => "Unsupported(NotSupported)",
-            Some(UnsupportedReason::UnknownFeature) => "Unsupported(UnknownFeature)",
-            Some(UnsupportedReason::ProvidedBySameGpu { .. }) => "Unsupported(ProvidedBySameGpu)",
-        },
-    }
-}
-
-/// 実行時に組み立てた語の能力不足の拒否。句は `capability_insufficient` と同じ。
-fn dynamic_insufficient(
-    word: &str,
-    seen: &str,
-    location: Option<DiagnosticLocation>,
-) -> ContractError {
-    let diagnostic = CompileDiagnostic::new(
-        DiagnosticSeverity::Error,
-        format!("language item not supported by device: {word}: {seen}"),
-    );
-    let diagnostic = match location {
-        Some(l) => diagnostic.with_location(l),
-        None => diagnostic,
-    };
-    artifact_rejected(&diagnostic)
 }
 
 /// 宣言のどれか 1 つがあるか。
@@ -517,7 +479,7 @@ pub fn check_storage_texture_type<C: Capabilities + ?Sized>(
         return Err(rule_violation(type_name, Rule::Operand, location));
     };
     let word = format!("{type_name}<{format_name}, {}>", access_name(access));
-    let insufficient = |seen: String| dynamic_insufficient(&word, &seen, location);
+    let insufficient = |seen: String| capability_insufficient(&word, &seen, location);
     let format_key = match format {
         TextureFormat::R16Unorm
         | TextureFormat::R16Snorm
@@ -552,7 +514,7 @@ pub fn check_storage_texture_type<C: Capabilities + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::LimitsTable;
+    use crate::capability::{CapabilityQuery, LimitsTable};
     use crate::texture_format_features::TextureFormatFeatures;
     use crate::wgsl::parse_source;
     use std::cell::Cell;
@@ -704,12 +666,79 @@ mod tests {
 
     // TASK-1625
     #[test]
-    fn dynamic_message_matches_static_one() {
-        let at = Some(DiagnosticLocation::new(2, 3, 4, 1));
-        for location in [None, at] {
-            let a = reason(dynamic_insufficient("f16", "X=S0", location));
-            let b = reason(capability_insufficient("f16", "X=S0", location));
-            assert_eq!(a, b);
+    fn ray_payload_spaces() {
+        let caps = Caps::new();
+        let none = EnabledExtensions::default();
+        let rt = enabled("enable wgpu_ray_tracing_pipeline;");
+        let rgen = ShaderStageSet::RAY_GENERATION;
+        let any_hit = ShaderStageSet::ANY_HIT;
+        let hit = ShaderStageSet::CLOSEST_HIT;
+        for space in [AddressSpace::RayPayload, AddressSpace::IncomingRayPayload] {
+            let r = reason(check_address_space(space, hit, false, &none, None, &caps).unwrap_err());
+            assert!(r.contains("enable wgpu_ray_tracing_pipeline"), "{r}");
+            let off = Caps::without(FEATURE_EXPERIMENTAL_RAY_TRACING_PIPELINES);
+            let r = reason(check_address_space(space, hit, false, &rt, None, &off).unwrap_err());
+            assert!(r.contains("EXPERIMENTAL_RAY_TRACING_PIPELINES=S0"), "{r}");
+            assert!(
+                check_address_space(space, ShaderStageSet::NONE, false, &rt, None, &caps).is_ok()
+            );
+        }
+        let check = |space, stages| check_address_space(space, stages, false, &rt, None, &caps);
+        assert!(check(AddressSpace::RayPayload, rgen).is_ok());
+        let r = reason(check(AddressSpace::RayPayload, any_hit).unwrap_err());
+        assert!(r.ends_with("ray_payload: stage"), "{r}");
+        assert!(check(AddressSpace::IncomingRayPayload, any_hit).is_ok());
+        let r = reason(check(AddressSpace::IncomingRayPayload, rgen).unwrap_err());
+        assert!(r.ends_with("incoming_ray_payload: stage"), "{r}");
+    }
+
+    // TASK-1625
+    #[test]
+    fn scalar_and_format_capabilities() {
+        let none = EnabledExtensions::default();
+        let off = Caps::without(FEATURE_SHADER_F64);
+        let r = reason(check_scalar_type(WgslScalar::F64, None, &none, None, &off).unwrap_err());
+        assert!(r.contains("f64") && r.contains("SHADER_F64=S0"), "{r}");
+        assert!(check_scalar_type(WgslScalar::F64, None, &none, None, &Caps::new()).is_ok());
+        let cs = ShaderStageSet::COMPUTE;
+        for (format, key, text) in [
+            (
+                TextureFormat::Bgra8Unorm,
+                FEATURE_BGRA8UNORM_STORAGE,
+                "BGRA8UNORM_STORAGE=S0",
+            ),
+            (
+                TextureFormat::R64Uint,
+                FEATURE_TEXTURE_INT64_ATOMIC,
+                "TEXTURE_INT64_ATOMIC=S0",
+            ),
+        ] {
+            let caps = Caps::without(key);
+            let r = reason(
+                check_storage_texture_type(
+                    "texture_storage_2d",
+                    format,
+                    StorageTextureAccess::ReadOnly,
+                    cs,
+                    None,
+                    &caps,
+                )
+                .unwrap_err(),
+            );
+            assert!(r.contains(text), "{r}");
+            assert_eq!(caps.element_calls.get(), 0);
+            let ok = Caps::new();
+            assert!(
+                check_storage_texture_type(
+                    "texture_storage_2d",
+                    format,
+                    StorageTextureAccess::ReadOnly,
+                    cs,
+                    None,
+                    &ok,
+                )
+                .is_ok()
+            );
         }
     }
 
