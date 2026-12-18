@@ -361,4 +361,69 @@ mod tests {
         assert!(ce <= pe);
         assert_eq!(view.len(), 32);
     }
+
+    fn is_invalid<T: core::fmt::Debug>(r: Result<T, ContractError>) -> bool {
+        matches!(r, Err(ContractError::InvalidArgument(_)))
+    }
+
+    #[test]
+    fn copy_from_slice_on_empty_view() {
+        let mut bytes: [MaybeUninit<u8>; 0] = [];
+        let mut view = MappedRangeMut::__backend_new(&mut bytes);
+        assert_eq!(view.copy_from_slice(&[]), Ok(()));
+        assert!(is_invalid(view.copy_from_slice(&[1])));
+        assert!(is_invalid(view.write_at(0, 1)));
+        assert_eq!(view.iter_mut().len(), 0);
+        assert!(view.iter_mut().next().is_none());
+    }
+
+    #[test]
+    fn copy_from_slice_rejects_length_mismatch() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 4];
+        let mut view = MappedRangeMut::__backend_new(&mut bytes);
+        assert!(is_invalid(view.copy_from_slice(&[0; 5])));
+        assert!(is_invalid(view.copy_from_slice(&[0; 3])));
+        assert!(is_invalid(view.copy_from_slice(&[])));
+        assert_eq!(view.copy_from_slice(&[9; 4]), Ok(()));
+        assert_eq!(view.len(), 4);
+    }
+
+    #[test]
+    fn write_at_rejects_out_of_bounds_index() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 4];
+        let mut view = MappedRangeMut::__backend_new(&mut bytes);
+        assert_eq!(view.write_at(0, 1), Ok(()));
+        assert_eq!(view.write_at(3, 1), Ok(()));
+        assert!(is_invalid(view.write_at(4, 1)));
+        assert!(is_invalid(view.write_at(u64::MAX, 1)));
+    }
+
+    #[test]
+    fn iter_mut_remaining_count_shrinks_to_zero() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 3];
+        let mut view = MappedRangeMut::__backend_new(&mut bytes);
+        let mut it = view.iter_mut();
+        assert_eq!(it.len(), 3);
+        assert_eq!(it.size_hint(), (3, Some(3)));
+        for expected in [2usize, 1, 0] {
+            it.next().unwrap().write(7);
+            assert_eq!(it.len(), expected);
+        }
+        assert!(it.next().is_none());
+        assert_eq!(it.len(), 0);
+    }
+
+    #[test]
+    fn write_side_debug_hides_byte_values() {
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 2];
+        let mut view = MappedRangeMut::__backend_new(&mut bytes);
+        view.copy_from_slice(&[0xAB, 0xCD]).unwrap();
+        let mut it = view.iter_mut();
+        assert_eq!(format!("{it:?}"), "MappedRangeMutIter { remaining: 2 }");
+        let byte = it.next().unwrap();
+        assert_eq!(format!("{byte:?}"), "MappedByteMut { .. }");
+        byte.write(0xEF);
+        assert_eq!(format!("{it:?}"), "MappedRangeMutIter { remaining: 1 }");
+        assert_eq!(format!("{view:?}"), "MappedRangeMut { len: 2 }");
+    }
 }
