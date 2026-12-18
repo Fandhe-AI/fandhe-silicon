@@ -1109,6 +1109,27 @@ mod tests {
 
     // TASK-1625
     #[test]
+    fn rejection_reason_starts_with_line_and_column() {
+        let caps = Caps::new();
+        let on = enabled("");
+        let at = DiagnosticLocation::new(3, 7, 20, 4);
+        let v = BuiltinValueUse::new(
+            "no_such",
+            ShaderStageSet::NONE,
+            StageIoDirection::Input,
+            u32_ty(),
+        )
+        .at(at);
+        let text = reason(check_builtin_value(&v, &on, &caps).unwrap_err());
+        assert!(text.starts_with("3:7: "), "{text}");
+        let i = InterpolationUse::new(ShaderStageSet::FRAGMENT, StageIoDirection::Input, u32_ty())
+            .at(at);
+        let text = reason(check_interpolation(&i, &on, &caps).unwrap_err());
+        assert!(text.starts_with("3:7: "), "{text}");
+    }
+
+    // TASK-1625
+    #[test]
     fn integer_fragment_input_needs_flat() {
         let caps = Caps::new();
         let on = enabled("");
