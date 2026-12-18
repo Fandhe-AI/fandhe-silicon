@@ -36,3 +36,69 @@ cargo test -p fandhe-silicon-core --test device_fingerprint
 cargo test -p fandhe-silicon-core --lib device_fingerprint
 cargo test -p fandhe-silicon-core --doc device_fingerprint
 ```
+
+## 完了の条件の確かめ（2/2）
+
+TASK-1683 の 1/2（`4d6db847`）が足した型・関数・試験を、base `0c9091e4a749a3a4dc5d9fa93eef1c15596dadef` で 1 つずつ引いた出力を置く。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '^ *(pub )?(const )?(fn|struct) <名前>\b' <base> -- <ファイル>` で引いた。module の宣言は `git grep -n 'pub mod device_fingerprint' <base> -- crates/core/src/lib.rs` で引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の型・関数は載せていない。
+
+```text
+crates/core/src/lib.rs:73:pub mod device_fingerprint;
+crates/core/src/device_fingerprint.rs:26:pub struct DeviceFingerprint(u64);
+crates/core/src/device_fingerprint.rs:31:    pub const fn from_u64(value: u64) -> Self {
+crates/core/src/device_fingerprint.rs:37:    pub const fn as_u64(self) -> u64 {
+crates/core/src/device_fingerprint.rs:54:pub fn pipeline_cache_name(fingerprint: DeviceFingerprint) -> String {
+crates/core/src/device_fingerprint.rs:64:    fn prefix_is_fixed_ascii() {
+```
+
+```text
+crates/core/tests/device_fingerprint.rs:32:fn name_has_the_fixed_form() {
+crates/core/tests/device_fingerprint.rs:44:fn same_value_gives_the_same_name() {
+crates/core/tests/device_fingerprint.rs:54:fn different_values_give_different_names() {
+crates/core/tests/device_fingerprint.rs:61:fn name_characters_and_length() {
+crates/core/tests/device_fingerprint.rs:78:fn fingerprint_keeps_its_value() {
+crates/core/tests/device_fingerprint.rs:151:fn name_is_not_the_artifact_cache_key() {
+```
+
+| 名前 | 宣言の件数 |
+| ---- | ---------- |
+| `DeviceFingerprint` | 1 |
+| `from_u64` | 1 |
+| `as_u64` | 1 |
+| `pipeline_cache_name` | 1 |
+| `prefix_is_fixed_ascii` | 1 |
+| 外からの試験 6 本の各名前 | 1 |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test device_fingerprint` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib device_fingerprint` | 1 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc device_fingerprint` | 3 | 0 | 0 |
+
+`--doc` の 3 件は、まとめて走る 2 件と `compile_fail` の 1 件の合計。
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git grep -c '^ *#\[ignore' <base> -- <ファイル>`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/device_fingerprint.rs` | 0 |
+| `crates/core/tests/device_fingerprint.rs` | 0 |
+
+### 依存と unsafe の差
+
+1/2 の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 1/2 | `4d6db847` | 0 | 0 | 0 | 0 |
+
+### CI の run
+
+1/2 のマージ（`4d6db847f07c65e5232fede5da4554ee45b6328e`）の main の push の run は `50237228517`（head は `4d6db847f07c65e5232fede5da4554ee45b6328e`、結論は success）。
