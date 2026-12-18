@@ -79,6 +79,17 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 - 取り出していない段は、配置のすべての項目を使うものとして照らす。同じ番号の項目が複数あるときは、すべてが段を含むときだけ通る
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc binding` と `cargo test -p fandhe-silicon-core --lib visibility_check`
 
+## 可視性の値と照らしの試験（TASK-2000）
+
+試験は `crates/core/tests/binding_visibility.rs`。外の crate から公開のパスだけで次を確かめる。
+
+- 値の固定: 11 個の定数のビット、単独の 9 値が互いに重ならないこと、空の集合と和
+- 試験の中の 2 つの版の変換の表: 3 つの列の名前がそろうこと、版の間で値の違う名前がちょうど 6 つであること、表に無いビットは一部だけを写さず拒むこと（公開 API に変換の口は無い）
+- 能力の照らし: 描画の口が無いときの `Unsupported`、機能の不足の `CapabilityInsufficient`（欄は 3 つとも完全一致）、要求の順と段階が呼び手の渡す値であること、`NONE`・`COMPUTE` では能力を問い合わせないこと
+- 段の照らし: 取り出していない段と取り出した段の拒否、単独でない段の拒否、段・グループ・束縛の番号の小さい順、`None` のグループの扱い、文字列の全文の固定、入力を変えないこと
+
+確かめ方: `cargo test -p fandhe-silicon-core --test binding_visibility`
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
