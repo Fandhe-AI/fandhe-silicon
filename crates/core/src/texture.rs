@@ -492,6 +492,12 @@ pub use ops::TextureOps;
 mod copy_spec;
 pub use copy_spec::{TextureCopySpec, TextureOrigin};
 
+mod copy_check;
+pub use copy_check::{
+    COPY_BYTES_PER_ROW_ALIGNMENT, TextureDataLayout, validate_buffer_to_texture_copy,
+    validate_texture_to_texture_copy,
+};
+
 mod view;
 pub use view::TextureView;
 
