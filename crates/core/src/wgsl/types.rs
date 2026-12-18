@@ -192,15 +192,15 @@ pub(crate) enum NamedType {
     ModfResult {
         /// ベクトルの要素数。スカラーなら `None`。
         size: Option<VectorSize>,
-        /// 要素の型。
-        scalar: WgslScalar,
+        /// 要素の型。抽象の浮動小数も取る（全引数が定数式のときの抽象版）。
+        scalar: Scalar,
     },
     /// `frexp` の結果の型。組み込み関数の結果の型で、綴りからは作らない。
     FrexpResult {
         /// ベクトルの要素数。スカラーなら `None`。
         size: Option<VectorSize>,
-        /// 要素の型。
-        scalar: WgslScalar,
+        /// 要素の型。抽象の浮動小数も取る（全引数が定数式のときの抽象版）。
+        scalar: Scalar,
     },
 }
 
