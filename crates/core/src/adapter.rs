@@ -378,6 +378,24 @@ mod tests {
     }
 
     #[test]
+    fn adapter_failures_carry_phrase_and_backend() {
+        assert_eq!(
+            no_adapters_found(BackendKind::Metal),
+            ContractError::DeviceUnavailable("no adapters found (backend Metal)".to_string())
+        );
+        assert_eq!(
+            no_fallback_adapter(BackendKind::Vulkan),
+            ContractError::DeviceUnavailable("no fallback adapter (backend Vulkan)".to_string())
+        );
+        assert_eq!(
+            no_compatible_adapter(BackendKind::Cuda),
+            ContractError::DeviceUnavailable(
+                "no adapter compatible with the surface (backend Cuda)".to_string()
+            )
+        );
+    }
+
+    #[test]
     fn default_options_have_no_surface() {
         let options = AdapterOptions::<u8>::default();
         assert_eq!(options.power_preference, PowerPreference::None);
