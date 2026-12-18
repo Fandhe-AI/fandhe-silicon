@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - 試験のファイル: `crates/core/tests/parity_small_matmul.rs`（`required-features = ["test-support"]`。feature なしの `cargo test` では流れない）
 - 公開のパスだけを使い、期待はリテラルか試験の中の独立した計算（整数の積和は `i64`、特殊値の分類は手書きの数え上げ）で書く。
-- 試験の名前: `shapes_cover_tile_multiples_ones_and_remainders`・`inputs_are_deterministic_and_sized`・`exact_inputs_are_exact`・`exact_predicate_boundaries`・`reference_is_f64_sum_without_rounding`・`reference_rejects_bad_lengths`・`special_inputs_place_each_value`・`special_reference_follows_the_order`・`subnormal_inputs_agree`・`flush_reference_replaces_inputs_and_result`・`diverging_inputs_have_no_flush_reference`・`f64_reference_judge_boundaries`
+- 試験の名前: `shapes_cover_tile_multiples_ones_and_remainders`・`inputs_are_deterministic_and_sized`・`exact_inputs_are_exact`・`exact_predicate_boundaries`・`reference_is_f64_sum_without_rounding`・`reference_rejects_bad_lengths`・`special_inputs_place_each_value`・`special_reference_follows_the_order`・`subnormal_inputs_agree`・`flush_reference_replaces_inputs_and_result`・`diverging_inputs_have_no_flush_reference`・`f64_reference_judge_boundaries`・`zero_dimension_with_huge_dimension_returns_immediately`
 - 流し方: `cargo test -p fandhe-silicon-core --features test-support --test parity_small_matmul`
 
 ## 完了の条件の確かめ（4/4）
@@ -40,7 +40,7 @@ TASK-2172 の 2/4・3/4 が足した名前を引いた件数と、流したコ�
 - 名前の引き方: 基準 `3fd41fd6` に対し `git grep -hE "^\s*(pub )?(fn|struct|enum|const) <名前>\b" <基準> -- crates/core`。試験の補助の関数は数えない。
 - 引いた名前は 38 件で、どれも 1 件（合計 38）。
     - 型・定数・関数（21 件）: `SmallMatmulShape`・`SMALL_MATMUL_SHAPES`・`SMALL_MATMUL_INPUT_SEED`・`SMALL_MATMUL_INT_LIMIT`・`SmallMatmulF32Kind`・`SmallMatmulF16Kind`・`SmallMatmulInputsF32`・`SmallMatmulInputsF16`・`generate_small_matmul_f32`・`generate_small_matmul_f16`・`is_exact_f32_input`・`SmallMatmulReference`・`SmallMatmulFlushReference`・`reference_small_matmul_f32`・`reference_small_matmul_f16`・`reference_small_matmul_f32_flush`・`flush_reference_defined_f32`・`judge_order_f64_reference`・`judge_relative_sum_f64_reference`・`relative_sum_margin_f64_reference`・`compare_relative_sum_f64_reference`
-    - module の中の試験（5 件）と外からの試験（12 件）は、上の「試験」「外からの試験（3/4）」の節に並ぶ名前。
+    - module の中の試験（5 件）と外からの試験（12 件）は、上の「試験」「外からの試験（3/4）」の節に並ぶ名前（外からの試験は、3/4 の列の 13 件から `zero_dimension_with_huge_dimension_returns_immediately` を除いた 12 件）。
 - 流したコマンドの結果（いずれも `cargo test -p fandhe-silicon-core --features test-support` に続けて指定。failed・ignored・filtered は 0 件。ただし `--lib` と `--doc` の filtered は絞り込みの外の件数）:
 
 | 指定 | passed |
@@ -51,7 +51,7 @@ TASK-2172 の 2/4・3/4 が足した名前を引いた件数と、流したコ�
 | `--doc parity::small_matmul` | 3 |
 | `--doc parity::fallback_compare` | 1 |
 
-- `--test parity_small_matmul` の 13 件のうち、`zero_dimension_with_huge_dimension_returns_immediately` の 1 件は 3/4 の後に別の変更（#22554）で足された。ほかの 12 件は 3/4 の列と同じ名前。
+- `--test parity_small_matmul` の 13 件のうち、`zero_dimension_with_huge_dimension_returns_immediately` の 1 件は 3/4 の後に別の変更（#22554）で足された。3/4 の列の 13 件のうち、この 1 件を除いた 12 件が 3/4 の時点の名前。
 - feature なしの `cargo test -p fandhe-silicon-core --no-run` の出力に `parity_small_matmul` の行は 0 件（`[[test]]` の `required-features = ["test-support"]` による）。
 - 行頭の `#[ignore` の数は、試験のファイルと 3 つの parity の module で 0 件。2/4・3/4 の squash の差での増減も 0。
 - 2/4・3/4 の squash そのものの差で、unsafe を含む行は 0 件、`Cargo.lock`・ルートの `Cargo.toml` の差は 0 件。`crates/core/Cargo.toml` の差は 3/4 の `[[test]]` の 1 項目だけで、依存の行の差は 0。
