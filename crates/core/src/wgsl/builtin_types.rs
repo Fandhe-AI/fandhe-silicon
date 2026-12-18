@@ -90,6 +90,8 @@ enum Set {
     Flt,
     /// 具体の浮動小数。
     ConcreteFlt,
+    /// 抽象を含む符号付き整数と浮動小数（符号なしを除く）。
+    Signed,
     /// 具体の整数。
     ConcreteInt,
     /// 1 つだけ。
@@ -109,13 +111,14 @@ impl Set {
 
     fn contains(self, scalar: Scalar) -> bool {
         let Scalar::Concrete(w) = scalar else {
-            return matches!(self, Set::Num)
+            return matches!(self, Set::Num | Set::Signed)
                 || (matches!(self, Set::Flt) && scalar == Scalar::AbstractFloat);
         };
         match self {
             Set::Num => w != WgslScalar::Bool,
             Set::Flt | Set::ConcreteFlt => is_float(w),
             Set::ConcreteInt => is_int(w),
+            Set::Signed => is_float(w) || kind_width(w).0 == Kind::Signed,
             Set::One(one) => one == w,
         }
     }
@@ -236,7 +239,7 @@ const UNPACK_V2_F32: Rule = u(
 /// 数値の語の表。
 const WORDS: &[(&str, Rule)] = &[
     ("abs", NUM1),
-    ("sign", NUM1),
+    ("sign", u(1, Forms::ScalarOrVec, Set::Signed, Res::Same)),
     ("min", NUM2),
     ("max", NUM2),
     ("clamp", NUM3),
@@ -323,13 +326,10 @@ const WORDS: &[(&str, Rule)] = &[
         u(2, Forms::VecOf(VectorSize::Three), Set::Flt, Res::Same),
     ),
     ("length", u(1, Forms::ScalarOrVec, Set::Flt, Res::Element)),
-    (
-        "distance",
-        u(2, Forms::ScalarOrVec, Set::ConcreteFlt, Res::Element),
-    ),
+    ("distance", u(2, Forms::ScalarOrVec, Set::Flt, Res::Element)),
     ("normalize", u(1, Forms::Vec, Set::Flt, Res::Same)),
-    ("faceForward", u(3, Forms::Vec, Set::ConcreteFlt, Res::Same)),
-    ("reflect", u(2, Forms::Vec, Set::ConcreteFlt, Res::Same)),
+    ("faceForward", u(3, Forms::Vec, Set::Flt, Res::Same)),
+    ("reflect", u(2, Forms::Vec, Set::Flt, Res::Same)),
     (
         "determinant",
         u(1, Forms::SquareMat, Set::Flt, Res::Element),
@@ -338,6 +338,7 @@ const WORDS: &[(&str, Rule)] = &[
         "quantizeToF16",
         u(1, Forms::ScalarOrVec, Set::One(F32), Res::Same),
     ),
+    // `modf`・`frexp` は抽象版の結果の型を持たないため、具体の浮動小数だけを受ける。
     (
         "modf",
         u(1, Forms::ScalarOrVec, Set::ConcreteFlt, Res::Modf),
@@ -674,36 +675,44 @@ fn from_kind_width(kind: Kind, width: u8) -> Option<WgslScalar> {
     })
 }
 
-/// `bitcast<T>(e)`。結果は `e` の形・幅で、要素の種類が `T` の要素の種類になる。
+/// `bitcast<T>(e)`。結果は `T`。`e` は行列でなく、`T` と全体の幅が同じで、形が同じか
+/// 16 ビット要素の詰め替え（32 ビットのスカラー ↔ 2 要素の 16 ビット、2 要素の 32 ビット ↔ 4 要素の 16 ビット）でなければならない。
 fn bitcast(template: &Type, args: &[Type]) -> Result<BuiltinOverload, BuiltinTypeError> {
     let bad = BuiltinTypeError::ArgumentType { index: 0 };
     let [arg] = args else {
         return Err(BuiltinTypeError::ArgumentCount);
     };
-    let target = match template {
-        Type::Scalar(Scalar::Concrete(w))
-        | Type::Vector {
-            scalar: Scalar::Concrete(w),
-            ..
-        } => kind_width(*w).0,
-        _ => return Err(bad),
+    // (要素数, 要素の幅, ベクトルか)。ブールと抽象と行列は除く。
+    let layout = |t: &Type| -> Option<(u8, u8, bool)> {
+        let (count, w, is_vec) = match t {
+            Type::Scalar(Scalar::Concrete(w)) => (1, *w, false),
+            Type::Vector {
+                size,
+                scalar: Scalar::Concrete(w),
+            } => (
+                match size {
+                    VectorSize::Two => 2,
+                    VectorSize::Three => 3,
+                    VectorSize::Four => 4,
+                },
+                *w,
+                true,
+            ),
+            _ => return None,
+        };
+        let (kind, width) = kind_width(w);
+        (kind != Kind::Bool).then_some((count, width, is_vec))
     };
     let source = arg.concretize();
-    let result = match &source {
-        Type::Scalar(Scalar::Concrete(w)) => Type::Scalar(concrete(
-            from_kind_width(target, kind_width(*w).1).ok_or(bad)?,
-        )),
-        Type::Vector {
-            size,
-            scalar: Scalar::Concrete(w),
-        } => Type::Vector {
-            size: *size,
-            scalar: concrete(from_kind_width(target, kind_width(*w).1).ok_or(bad)?),
-        },
-        Type::Matrix { .. } => source.clone(),
-        _ => return Err(bad),
+    let (Some((tc, tw, tv)), Some((sc, sw, sv))) = (layout(template), layout(&source)) else {
+        return Err(bad);
     };
-    Ok(overload(vec![source], result))
+    let same_shape = tv == sv && tc == sc && tw == sw;
+    let packed = tc * tw == sc * sw && (tw == 2 || sw == 2) && tw != sw;
+    if !(same_shape || packed) {
+        return Err(bad);
+    }
+    Ok(overload(vec![source], template.clone()))
 }
 
 /// `modf`・`frexp` の結果の型のメンバーの型。ほかの型・知らないメンバーは `None`。
@@ -1242,6 +1251,7 @@ mod tests {
             Err(BuiltinTypeError::UnexpectedTemplate)
         );
         let bc = |t: Type, a: Type| bitcast.resolve(Some(&t), &[a], true);
+        let bad_arg = || Err(BuiltinTypeError::ArgumentType { index: 0 });
         let r = bc(s(W::U32), s(W::F32)).unwrap();
         assert_eq!((r.parameters, r.result), (vec![s(W::F32)], s(W::U32)));
         assert_eq!(
@@ -1250,15 +1260,22 @@ mod tests {
         );
         let r = bc(s(W::U32), ai()).unwrap();
         assert_eq!((r.parameters, r.result), (vec![s(W::I32)], s(W::U32)));
-        assert_eq!(bc(s(W::F32), s(W::F16)).unwrap().result, s(W::F16));
+        // 結果は T そのもの。幅や形の違う変換・行列は拒否する。
+        assert_eq!(bc(s(W::F32), s(W::F16)), bad_arg());
+        assert_eq!(bc(v(Two, W::F32), s(W::U32)), bad_arg());
+        assert_eq!(bc(s(W::F32), mat(Two, Two, W::F32)), bad_arg());
+        assert_eq!(bc(s(W::U32), v(Two, W::F16)).unwrap().result, s(W::U32));
+        assert_eq!(
+            bc(v(Four, W::F16), v(Two, W::U32)).unwrap().result,
+            v(Four, W::F16)
+        );
+        assert_eq!(bc(v(Three, W::F32), v(Four, W::F32)), bad_arg());
         let bad = Err(BuiltinTypeError::ArgumentType { index: 0 });
+        let sign = numeric_builtin("sign").unwrap();
+        assert_eq!(sign.resolve(None, &[s(W::U32)], true), bad);
         assert_eq!(bc(s(W::Bool), s(W::U32)), bad);
         assert_eq!(bc(s(W::U32), Type::Struct(0)), bad);
         assert_eq!(bc(Type::Struct(0), s(W::U32)), bad);
-        assert_eq!(
-            bc(s(W::F32), mat(Two, Two, W::F32)).unwrap().result,
-            mat(Two, Two, W::F32)
-        );
         assert_eq!(
             bitcast.resolve(Some(&u), &[], true),
             Err(BuiltinTypeError::ArgumentCount)
