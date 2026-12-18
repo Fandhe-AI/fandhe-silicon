@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
+use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
@@ -308,6 +309,10 @@ impl Capabilities for CallProbe {
 
     fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
         self.inner.texture_format_features(format)
+    }
+
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        self.inner.query_entries(key)
     }
 
     fn query_sync_combination(

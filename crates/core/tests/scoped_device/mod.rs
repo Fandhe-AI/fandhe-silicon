@@ -188,6 +188,14 @@ impl Capabilities for Counted {
         self.op("texture_format_features");
         TextureFormatFeatures::capture_failed()
     }
+
+    fn query_entries(
+        &self,
+        _: FeatureId,
+    ) -> fandhe_silicon_core::capability_entries::CapabilityEntries {
+        self.op("query_entries");
+        fandhe_silicon_core::capability_entries::CapabilityEntries::capture_failed()
+    }
 }
 
 impl MemoryOps for Counted {
@@ -1830,6 +1838,9 @@ fn base_others() -> Vec<Other> {
         }),
         ("texture_format_features", |d| {
             let _ = d.texture_format_features(TextureFormat::Rgba8Unorm);
+        }),
+        ("query_entries", |d| {
+            let _ = d.query_entries(FeatureId("k"));
         }),
     ]
 }
