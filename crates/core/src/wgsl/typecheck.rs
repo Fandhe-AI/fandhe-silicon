@@ -49,7 +49,6 @@ const BAD_SWIZZLE: &str = "invalid vector component selection";
 const BAD_INDEX_BASE: &str = "type cannot be indexed";
 const BAD_INDEX_TYPE: &str = "index must be an integer scalar";
 const BAD_CONSTRUCTOR: &str = "arguments are not accepted by the type constructor";
-const NOT_CONSTRUCTIBLE: &str = "type cannot be constructed";
 const NOT_CALLABLE: &str = "name cannot be called";
 const ARGUMENT_COUNT: &str = "wrong number of arguments for function";
 const ARGUMENT_TYPE: &str = "argument type does not match the parameter";
@@ -140,6 +139,7 @@ pub(crate) type CountEvaluator<'a> = &'a dyn Fn(&Expression) -> Result<u32, Sema
 struct StructInfo<'a> {
     members: Vec<(&'a str, Type)>,
     has_atomic: bool,
+    has_runtime_array: bool,
     constructible: bool,
 }
 
@@ -407,7 +407,15 @@ fn shift_type(a: &Type, b: &Type) -> Option<Type> {
         return None;
     }
     let right_ok = matches!(lb, Scalar::AbstractInt | Scalar::Concrete(WgslScalar::U32));
-    right_ok.then(|| a.clone())
+    if !right_ok {
+        return None;
+    }
+    // 右が具体型の u32 のとき、抽象整数の左は具体型（i32）へ落ちる。
+    if matches!(lb, Scalar::Concrete(WgslScalar::U32)) {
+        Some(a.concretize())
+    } else {
+        Some(a.clone())
+    }
 }
 
 /// `&`・`|`・`^` の結果の型。
@@ -592,11 +600,7 @@ impl<'a> Checker<'a> {
                 ..
             } => true,
             Type::Array { element, .. } => self.type_has_runtime_array(element),
-            Type::Struct(n) => self.struct_info(*n).is_some_and(|i| {
-                i.members
-                    .iter()
-                    .any(|(_, t)| self.type_has_runtime_array(t))
-            }),
+            Type::Struct(n) => self.struct_info(*n).is_some_and(|i| i.has_runtime_array),
             _ => false,
         }
     }
@@ -630,16 +634,19 @@ impl<'a> Checker<'a> {
             Declaration::Struct(d) => {
                 let mut members = Vec::with_capacity(d.members.len());
                 let mut has_atomic = false;
+                let mut has_runtime_array = false;
                 let mut constructible = true;
                 for member in &d.members {
                     let ty = self.type_spec(&member.ty)?;
                     has_atomic |= self.type_has_atomic(&ty);
+                    has_runtime_array |= self.type_has_runtime_array(&ty);
                     constructible &= self.constructible(&ty);
                     members.push((self.text(&member.name)?, ty));
                 }
                 Ok(Decl::Struct(StructInfo {
                     members,
                     has_atomic,
+                    has_runtime_array,
                     constructible,
                 }))
             }
@@ -1006,6 +1013,16 @@ impl<'a> Checker<'a> {
                 Some(Declaration::Override(_))
             )
         {
+            let integer = matches!(
+                self.decl(number),
+                Some(Decl::Value(Typed {
+                    ty: Type::Scalar(Scalar::Concrete(WgslScalar::I32 | WgslScalar::U32)),
+                    ..
+                }))
+            );
+            if !integer {
+                return err(COUNT_NOT_CONST, expression.span);
+            }
             return Ok(ArrayCount::Override(number));
         }
         Ok(ArrayCount::Fixed(self.integer_count(expression)?))
@@ -1275,6 +1292,9 @@ impl<'a> Checker<'a> {
             Some(Binding::BuiltinFunction) => self.builtin_call(text, call, &args),
             Some(Binding::Module(number)) => match self.decl(number) {
                 Some(Decl::Function(sig)) => self.user_call(call, sig, &args),
+                Some(Decl::Alias(_) | Decl::Struct(_)) if callee.template_list.is_some() => {
+                    err(BAD_TEMPLATE, callee.span)
+                }
                 Some(Decl::Alias(ty)) => self
                     .construct(Target::Explicit(ty.clone()), &args, call)
                     .map(Some),
@@ -1284,6 +1304,9 @@ impl<'a> Checker<'a> {
                 _ => err(NOT_CALLABLE, callee.name.span),
             },
             Some(Binding::PredeclaredType) => {
+                if callee.template_list.is_some() {
+                    return err(BAD_TEMPLATE, callee.span);
+                }
                 let ty = predeclared_type(text)
                     .ok_or_else(|| SemanticError::new(NOT_CALLABLE, callee.name.span))?;
                 self.construct(Target::Explicit(ty), &args, call).map(Some)
@@ -1396,7 +1419,7 @@ impl<'a> Checker<'a> {
             Target::PartialMatrix(columns, rows) => {
                 Self::construct_partial_matrix(columns, rows, &types)
             }
-            Target::PartialArray => Self::construct_partial_array(&types),
+            Target::PartialArray => self.construct_partial_array(&types),
         };
         match result {
             Some(ty) => Ok(Typed::value(ty, stage)),
@@ -1476,10 +1499,7 @@ impl<'a> Checker<'a> {
 
     fn construct_partial_vector(size: VectorSize, args: &[&Type]) -> Option<Type> {
         match args {
-            [] => Some(Type::Vector {
-                size,
-                scalar: Scalar::AbstractInt,
-            }),
+            [] => None,
             [one] => match component_of(one)? {
                 Component::Scalar(s) => Some(Type::Vector { size, scalar: s }),
                 Component::Vector(n, s) if n == size => Some(Type::Vector { size, scalar: s }),
@@ -1545,14 +1565,16 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn construct_partial_array(args: &[&Type]) -> Option<Type> {
+    fn construct_partial_array(&self, args: &[&Type]) -> Option<Type> {
         let first = *args.first()?;
         let leaves: Option<Vec<Scalar>> = args.iter().map(|a| a.leaf_scalar()).collect();
         let element = match leaves.and_then(|l| consensus(None, l.into_iter())) {
             Some(leaf) => with_leaf(first, leaf),
             None => first.clone(),
         };
-        if !args.iter().all(|a| a.converts_to(&element)) {
+        if !self.constructible(&element.concretize())
+            || !args.iter().all(|a| a.converts_to(&element))
+        {
             return None;
         }
         let count = u32::try_from(args.len()).ok()?;
@@ -1606,7 +1628,8 @@ mod tests {
         var<storage, write> wv: vec4<f32>;\n\
         fn add(a: f32, b: f32) -> f32 { return a; }\nfn nothing() {}\n\
         struct R { n: u32, d: array<u32> }\n\
-        var<storage, read_write> rt: R;\n";
+        var<storage, read_write> rt: R;\n\
+        override oc: u32 = 3;\n";
 
     /// 宣言と仮引数のもとで、式の型・段または誤りと位置を返す。
     fn check(params: &str, expr: &str) -> Result<Typed, (&'static str, (u32, u32))> {
@@ -1879,7 +1902,6 @@ mod tests {
             BAD_INDEX_BASE,
             BAD_INDEX_TYPE,
             BAD_CONSTRUCTOR,
-            NOT_CONSTRUCTIBLE,
             NOT_CALLABLE,
             ARGUMENT_COUNT,
             ARGUMENT_TYPE,
@@ -1922,6 +1944,24 @@ mod tests {
     }
 
     #[test]
+    fn constructor_and_shift_rejections() {
+        assert_eq!(msg("", "f32<i32>(1)"), BAD_TEMPLATE);
+        assert_eq!(msg("", "S<f32>()"), BAD_TEMPLATE);
+        assert_eq!(msg("", "vec3()"), BAD_CONSTRUCTOR);
+        assert_eq!(msg("", "array(&g)"), BAD_CONSTRUCTOR);
+        assert_eq!(msg("", "array(&g, &g)"), BAD_CONSTRUCTOR);
+        assert_eq!(ty("", "1 << 2u"), sc(W::I32));
+        assert_eq!(ty("", "1 << 2"), abs_i());
+        assert_eq!(
+            ty("", "array(1, 2)"),
+            Type::Array {
+                element: Box::new(abs_i()),
+                count: ArrayCount::Fixed(2),
+            }
+        );
+    }
+
+    #[test]
     fn array_counts() {
         let arr = |count| Type::Array {
             element: Box::new(sc(W::F32)),
@@ -1929,12 +1969,10 @@ mod tests {
         };
         assert_eq!(ty("a: array<f32, 4>", "a"), arr(ArrayCount::Fixed(4)));
         assert_eq!(ty("a: array<f32>", "a"), arr(ArrayCount::Runtime));
-        assert_eq!(
-            ty("a: array<f32, ov>", "a").clone(),
-            arr(ArrayCount::Override(3))
-        );
+        assert_eq!(ty("a: array<f32, oc>", "a"), arr(ArrayCount::Override(17)));
+        assert_eq!(msg("a: array<f32, ov>", "a"), COUNT_NOT_CONST);
         assert_eq!(msg("a: array<f32, 0>", "a"), COUNT_ZERO);
         assert_eq!(msg("a: array<array<f32>, 4>", "a"), BAD_ELEMENT);
-        assert_eq!(msg("a: array<f32, ov>", "a[0.5]"), BAD_INDEX_TYPE);
+        assert_eq!(msg("a: array<f32, oc>", "a[0.5]"), BAD_INDEX_TYPE);
     }
 }
