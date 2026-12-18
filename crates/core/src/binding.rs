@@ -22,6 +22,11 @@ pub use capability_key::{
     BUFFER_LAYOUT_UNIFORM_STANDARD, UNALIGNED_VECTOR_ACCESS,
 };
 
+mod array_layout;
+pub use array_layout::{
+    ArrayLayout, ArrayLayoutDeclaration, check_array_layout_matches, check_array_layout_range,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類を持つ。
