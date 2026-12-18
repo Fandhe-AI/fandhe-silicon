@@ -661,8 +661,8 @@ impl<'a> Checker<'a> {
             Declaration::Override(d) => {
                 let (ty, init) =
                     self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
-                // 初期値は `override` を参照する式まで受理し、実行時の式だけを拒否する。
-                // 比較の基準の naga と同じで、`override` / `var` の初期値は別の `override` を参照できる。
+                // WGSL 7.2.2: `override` の初期値は override-expression（別の `override` を参照してよい）。
+                // const-expression に限らない。拒否するのは実行時の式だけ（比較の基準の naga も同じ）。
                 if init == Some(Stage::Runtime) {
                     return err(
                         NOT_MODULE_INITIALIZER,
@@ -674,8 +674,8 @@ impl<'a> Checker<'a> {
             Declaration::Variable(d) => {
                 let (ty, init) =
                     self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
-                // 初期値は `override` を参照する式まで受理し、実行時の式だけを拒否する。
-                // 比較の基準の naga と同じで、`override` / `var` の初期値は別の `override` を参照できる。
+                // WGSL 7.3: `var<private>` の初期値は const-expression か override-expression。
+                // 拒否するのは実行時の式だけ（比較の基準の naga も同じ）。
                 if init == Some(Stage::Runtime) {
                     return err(
                         NOT_MODULE_INITIALIZER,
