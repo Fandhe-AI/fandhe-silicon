@@ -100,3 +100,25 @@ cargo test -p fandhe-silicon-core --doc launch_failure_mark
 ```bash
 cargo test -p fandhe-silicon-core --test launch_failure_mark_rules
 ```
+
+## ロストと起動の前の検査の順の試験（6/8）
+
+`TASK-1576` の 6 段目。ロスト、引数と能力の検査、印の照らしの順を公開のパスだけで確かめる統合試験を足した。
+
+- 所在: `crates/core/tests/launch_failure_mark_order.rs`
+
+### 試験（5 本）
+
+| 確かめる動き | 内容 |
+| ------------ | ---- |
+| ロストが先 | ロストの値があれば、印の有無と検査の結果に依らず同じ `DeviceLost` が返り、検査は呼ばれず表も変わらない。投入でも同じ |
+| 検査の失敗と表 | 検査が失敗した起動は、束縛のどれにも印を伝えず、元の印も消さない |
+| 失敗の種別 | 検査の失敗は `DeviceLost` と別の種別で返り、続く検査の通る起動は通る |
+| 印は最後 | 検査が通ったときだけ印を照らす。印があれば `PropagatedFailure`、検査の失敗とロストはそれより先に返る。投入でも同じ |
+| 止めた値 | `PropagatedFailure` の欄は `op` だけで、文にバッファの id・長さは載らない |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-core --test launch_failure_mark_order
+```
