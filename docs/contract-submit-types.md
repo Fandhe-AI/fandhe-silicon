@@ -79,3 +79,18 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 ```bash
 cargo test -p fandhe-silicon-core --doc --all-features
 ```
+
+## Device の全体の確かめと待ちの操作（TASK-1879）
+
+`Device` に、device が持つ投入全体についての操作を 2 つ足す。どちらも既定の本体を持つ。
+
+| 操作 | 既定の本体 |
+| ---- | ---------- |
+| `Device::poll_device` | `CompletionStateEx::Unknown` を返す |
+| `Device::wait_device` | `ContractError::Unsupported` を返す。feature `native-blocking-wait` の裏にある |
+
+包む型 `ScopedDevice` と、契約の crate の試験用の包みは、2 つの操作を中の device へ 1 回だけ渡す。転送は既存の試験 `every_declared_method_is_forwarded` と `the_probe_forwards_every_method_of_the_traits` が確かめる。`poll_device` の既定の本体は rustdoc の例で確かめる。
+
+```bash
+cargo test -p fandhe-silicon-core --doc --all-features
+```

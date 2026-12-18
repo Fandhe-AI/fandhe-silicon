@@ -42,7 +42,10 @@ use crate::compute_extension::{
 use crate::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use crate::error::{CompletionState, ContractError, UnsupportedReason};
+use crate::error::{CompletionState, CompletionStateEx, ContractError, UnsupportedReason};
+use crate::execution::fold_device_poll;
+#[cfg(feature = "native-blocking-wait")]
+use crate::execution::wait_each;
 use crate::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
@@ -1891,6 +1894,19 @@ impl Device for StubDevice {
             Profile::ComputeOnly => None,
             Profile::Graphics => Some(&self.graphics),
         }
+    }
+
+    fn poll_device(&self) -> CompletionStateEx {
+        // 投入はその場で終わるので、未完了の列は空。
+        fold_device_poll(core::iter::empty())
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        let pending: [SubmitToken; 0] = [];
+        wait_each(&pending, timeout, |token, remaining| {
+            self.queue.wait_blocking(*token, remaining)
+        })
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {
