@@ -84,3 +84,24 @@ cargo test -p fandhe-silicon-core --doc sampler
 ```sh
 cargo test -p fandhe-silicon-core --test sampler_descriptor_check
 ```
+
+## 能力の不足と境界色の試験
+
+同じ試験のファイルに、照らす順の能力の当て方と境界色の解決を足す（TASK-1945）。試験の中だけの `Capabilities` の実装は、鍵ごとに段階を指定でき、`query` を呼んだ鍵を順に記録する。不足は `CapabilityInsufficient` の `feature`・`required`・`actual` の全体を照らす。
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `plain_address_modes_need_no_feature` | `ClampToEdge`・`Repeat`・`MirrorRepeat` の 3 軸の全組み合わせは、全部 `Unsupported` でも通り、`query` は 0 回 |
+| `clamp_to_border_needs_border_feature` | 3 軸のどれか 1 つ × 境界色 4 通りで、境界の鍵だけを問い合わせ、不足なら返す。満たせば通り、境界色は解決の値 |
+| `zero_border_needs_only_zero_feature` | 境界色 `Zero` は、軸の有無によらず `Zero` の鍵だけを問い合わせる。境界の鍵が `Unsupported` でも通る |
+| `border_color_without_border_axis_is_ignored` | 軸が無いとき `Zero` 以外の 3 色は無視され、`query` は 0 回で `border_color()` は `None` |
+| `anisotropy_needs_feature` | 2〜16 は異方性の鍵の不足になり、1 は `query` 0 回で通る |
+| `compare_needs_feature` | 比較関数の 8 値は比較の鍵の不足になり、満たせば通って `compare()` がその値 |
+| `first_missing_feature_is_returned` | 鍵を上から 1 つずつ満たすと、返る鍵が照らす順になり、問合せの並びも同じ。境界と `Zero` の 2 通り |
+| `required_level_is_used_and_reported` | 鍵ごとに違う要る段階が `required` に載る。1 つ下の段階は不足、要る段階なら通る |
+| `s0_and_unsupported_are_not_enough` | `actual` も `required` も `S0`・`Unsupported` は不足で、値がそのまま載る |
+| `resolved_values_follow_descriptor` | 11 欄の読み出しは記述子の値。境界色なしで軸ありは `TransparentBlack` |
+
+```sh
+cargo test -p fandhe-silicon-core --test sampler_descriptor_check
+```

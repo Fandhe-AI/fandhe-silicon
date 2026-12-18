@@ -1,6 +1,7 @@
 //! サンプラーの記述子の値の規則を、別の crate から公開のパスだけで確かめる（TASK-1945）。
 //!
 //! feature なしで流れる。拒否は `ContractError::InvalidArgument` の種類と、文言に欄の名前が含まれることを照らす。
+//! 能力の不足は `CapabilityInsufficient` の `feature`・`required`・`actual` の全体を照らす。
 
 use std::cell::RefCell;
 
@@ -304,4 +305,360 @@ fn value_errors_do_not_query_capabilities() {
             assert_eq!(caps.call_count(), 0, "{d:?}");
         }
     }
+}
+
+/// 能力の問合せの検査で使う 4 つの鍵（検査が当てる順）。
+const BORDER: FeatureId = FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER;
+const ZERO: FeatureId = FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO;
+const ANISO: FeatureId = DOWNLEVEL_ANISOTROPIC_FILTERING;
+const COMPARE: FeatureId = DOWNLEVEL_COMPARISON_SAMPLERS;
+const ALL_KEYS: [FeatureId; 4] = [BORDER, ZERO, ANISO, COMPARE];
+
+const ALL_COMPARE: [CompareFunction; 8] = [
+    CompareFunction::Never,
+    CompareFunction::Less,
+    CompareFunction::Equal,
+    CompareFunction::LessEqual,
+    CompareFunction::Greater,
+    CompareFunction::NotEqual,
+    CompareFunction::GreaterEqual,
+    CompareFunction::Always,
+];
+
+const ZERO_BORDER_FREE_COLORS: [SamplerBorderColor; 3] = [
+    SamplerBorderColor::TransparentBlack,
+    SamplerBorderColor::OpaqueBlack,
+    SamplerBorderColor::OpaqueWhite,
+];
+
+impl Caps {
+    /// 指定の鍵に指定の段階を返す。表に無い鍵は `S6`。
+    fn with_levels(levels: &[(FeatureId, CapabilityLevel)]) -> Self {
+        Self {
+            table: levels.to_vec(),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// `query` を呼んだ鍵を呼んだ順に返す。
+    fn asked(&self) -> Vec<FeatureId> {
+        self.calls.borrow().clone()
+    }
+}
+
+fn run_with(
+    desc: &SamplerDescriptor<'_>,
+    caps: &Caps,
+    required_level: fn(FeatureId) -> CapabilityLevel,
+) -> Result<ResolvedSampler, ContractError> {
+    check_sampler_descriptor(desc, caps, required_level)
+}
+
+/// 不足の 3 欄の全体を照らす。
+fn assert_insufficient(
+    result: Result<ResolvedSampler, ContractError>,
+    feature: FeatureId,
+    required: CapabilityLevel,
+    actual: CapabilityLevel,
+) {
+    assert_eq!(
+        result.map(|_| ()),
+        Err(ContractError::CapabilityInsufficient {
+            feature,
+            required,
+            actual
+        })
+    );
+}
+
+fn axis(
+    index: usize,
+    mode: AddressMode,
+    mut d: SamplerDescriptor<'static>,
+) -> SamplerDescriptor<'static> {
+    match index {
+        0 => d.address_mode_u = mode,
+        1 => d.address_mode_v = mode,
+        _ => d.address_mode_w = mode,
+    }
+    d
+}
+
+#[test]
+fn plain_address_modes_need_no_feature() {
+    let modes = [
+        AddressMode::ClampToEdge,
+        AddressMode::Repeat,
+        AddressMode::MirrorRepeat,
+    ];
+    for u in modes {
+        for v in modes {
+            for w in modes {
+                let mut d = SamplerDescriptor::default();
+                d.address_mode_u = u;
+                d.address_mode_v = v;
+                d.address_mode_w = w;
+                let caps = Caps::unsupported(&ALL_KEYS);
+                let r = run(&d, &caps).expect("通る");
+                assert_eq!(caps.call_count(), 0, "{d:?}");
+                assert_eq!(r.border_color(), None);
+                assert_eq!(
+                    (r.address_mode_u(), r.address_mode_v(), r.address_mode_w()),
+                    (u, v, w)
+                );
+            }
+        }
+    }
+}
+
+// TEX-85
+#[test]
+fn clamp_to_border_needs_border_feature() {
+    let colors = [
+        None,
+        Some(SamplerBorderColor::TransparentBlack),
+        Some(SamplerBorderColor::OpaqueBlack),
+        Some(SamplerBorderColor::OpaqueWhite),
+    ];
+    for index in 0..3 {
+        for color in colors {
+            let mut d = axis(
+                index,
+                AddressMode::ClampToBorder,
+                SamplerDescriptor::default(),
+            );
+            d.border_color = color;
+
+            let caps = Caps::unsupported(&[BORDER]);
+            assert_insufficient(
+                run(&d, &caps),
+                BORDER,
+                CapabilityLevel::S1,
+                CapabilityLevel::Unsupported,
+            );
+            assert_eq!(caps.asked(), [BORDER], "{d:?}");
+
+            let caps = Caps::unsupported(&[ZERO, ANISO, COMPARE]);
+            let r = run(&d, &caps).expect("鍵が満たされれば通る");
+            assert_eq!(caps.asked(), [BORDER], "{d:?}");
+            assert_eq!(
+                r.border_color(),
+                Some(color.unwrap_or(SamplerBorderColor::TransparentBlack))
+            );
+        }
+    }
+}
+
+// TEX-89
+#[test]
+fn zero_border_needs_only_zero_feature() {
+    for with_axis in [true, false] {
+        let mut d = SamplerDescriptor::default();
+        if with_axis {
+            d.address_mode_v = AddressMode::ClampToBorder;
+        }
+        d.border_color = Some(SamplerBorderColor::Zero);
+
+        let caps = Caps::unsupported(&[ZERO]);
+        assert_insufficient(
+            run(&d, &caps),
+            ZERO,
+            CapabilityLevel::S1,
+            CapabilityLevel::Unsupported,
+        );
+        assert_eq!(caps.asked(), [ZERO], "{d:?}");
+
+        let caps = Caps::unsupported(&[BORDER, ANISO, COMPARE]);
+        let r = run(&d, &caps).expect("Zero の鍵だけで通る");
+        assert_eq!(caps.asked(), [ZERO], "{d:?}");
+        assert_eq!(
+            r.border_color(),
+            with_axis.then_some(SamplerBorderColor::Zero)
+        );
+    }
+}
+
+#[test]
+fn border_color_without_border_axis_is_ignored() {
+    for color in ZERO_BORDER_FREE_COLORS {
+        let mut d = SamplerDescriptor::default();
+        d.border_color = Some(color);
+        let caps = Caps::unsupported(&ALL_KEYS);
+        let r = run(&d, &caps).expect("通る");
+        assert_eq!(caps.call_count(), 0, "{d:?}");
+        assert_eq!(r.border_color(), None);
+    }
+}
+
+#[test]
+fn anisotropy_needs_feature() {
+    for value in 2..=16 {
+        let d = aniso(value, linear());
+        let caps = Caps::unsupported(&[ANISO]);
+        assert_insufficient(
+            run(&d, &caps),
+            ANISO,
+            CapabilityLevel::S1,
+            CapabilityLevel::Unsupported,
+        );
+        assert_eq!(caps.asked(), [ANISO], "{value}");
+    }
+    let caps = Caps::unsupported(&ALL_KEYS);
+    let r = run(&aniso(1, linear()), &caps).expect("1 は通る");
+    assert_eq!(caps.call_count(), 0);
+    assert_eq!(r.anisotropy_clamp(), 1);
+}
+
+#[test]
+fn compare_needs_feature() {
+    for f in ALL_COMPARE {
+        let mut d = SamplerDescriptor::default();
+        d.compare = Some(f);
+        let caps = Caps::unsupported(&[COMPARE]);
+        assert_insufficient(
+            run(&d, &caps),
+            COMPARE,
+            CapabilityLevel::S1,
+            CapabilityLevel::Unsupported,
+        );
+        assert_eq!(caps.asked(), [COMPARE], "{f:?}");
+
+        let caps = Caps::unsupported(&[BORDER, ZERO, ANISO]);
+        let r = run(&d, &caps).expect("鍵が満たされれば通る");
+        assert_eq!(caps.asked(), [COMPARE]);
+        assert_eq!(r.compare(), Some(f));
+    }
+}
+
+#[test]
+fn first_missing_feature_is_returned() {
+    for (color, first) in [
+        (SamplerBorderColor::OpaqueBlack, BORDER),
+        (SamplerBorderColor::Zero, ZERO),
+    ] {
+        let mut d = aniso(2, linear());
+        d.address_mode_u = AddressMode::ClampToBorder;
+        d.border_color = Some(color);
+        d.compare = Some(CompareFunction::Less);
+        let order = [first, ANISO, COMPARE];
+
+        for i in 0..order.len() {
+            let caps = Caps::unsupported(&order[i..]);
+            assert_insufficient(
+                run(&d, &caps),
+                order[i],
+                CapabilityLevel::S1,
+                CapabilityLevel::Unsupported,
+            );
+            assert_eq!(caps.asked(), order[..=i], "{color:?} 段 {i}");
+        }
+        let caps = Caps::all_s6();
+        run(&d, &caps).expect("全部満たせば通る");
+        assert_eq!(caps.asked(), order);
+    }
+}
+
+fn level_by_key(feature: FeatureId) -> CapabilityLevel {
+    if feature == BORDER {
+        CapabilityLevel::S2
+    } else if feature == ZERO {
+        CapabilityLevel::S3
+    } else if feature == ANISO {
+        CapabilityLevel::S4
+    } else if feature == COMPARE {
+        CapabilityLevel::S5
+    } else {
+        CapabilityLevel::S1
+    }
+}
+
+#[test]
+fn required_level_is_used_and_reported() {
+    let mut border = SamplerDescriptor::default();
+    border.address_mode_u = AddressMode::ClampToBorder;
+    let mut zero = SamplerDescriptor::default();
+    zero.border_color = Some(SamplerBorderColor::Zero);
+    let mut cmp = SamplerDescriptor::default();
+    cmp.compare = Some(CompareFunction::Less);
+    let cases = [
+        (border, BORDER, CapabilityLevel::S2, CapabilityLevel::S1),
+        (zero, ZERO, CapabilityLevel::S3, CapabilityLevel::S2),
+        (
+            aniso(2, linear()),
+            ANISO,
+            CapabilityLevel::S4,
+            CapabilityLevel::S3,
+        ),
+        (cmp, COMPARE, CapabilityLevel::S5, CapabilityLevel::S4),
+    ];
+    for (d, key, required, below) in cases {
+        let caps = Caps::with_levels(&[(key, below)]);
+        assert_insufficient(run_with(&d, &caps, level_by_key), key, required, below);
+        let caps = Caps::with_levels(&[(key, required)]);
+        run_with(&d, &caps, level_by_key).expect("要る段階なら通る");
+    }
+}
+
+#[test]
+fn s0_and_unsupported_are_not_enough() {
+    let mut d = SamplerDescriptor::default();
+    d.compare = Some(CompareFunction::Less);
+    for actual in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+        let caps = Caps::with_levels(&[(COMPARE, actual)]);
+        assert_insufficient(run(&d, &caps), COMPARE, CapabilityLevel::S1, actual);
+    }
+    fn s0(_: FeatureId) -> CapabilityLevel {
+        CapabilityLevel::S0
+    }
+    fn unsupported(_: FeatureId) -> CapabilityLevel {
+        CapabilityLevel::Unsupported
+    }
+    for (required_level, required) in [
+        (s0 as fn(FeatureId) -> CapabilityLevel, CapabilityLevel::S0),
+        (unsupported, CapabilityLevel::Unsupported),
+    ] {
+        let caps = Caps::all_s6();
+        assert_insufficient(
+            run_with(&d, &caps, required_level),
+            COMPARE,
+            required,
+            CapabilityLevel::S6,
+        );
+    }
+}
+
+#[test]
+fn resolved_values_follow_descriptor() {
+    let mut d = SamplerDescriptor::default();
+    d.address_mode_u = AddressMode::Repeat;
+    d.address_mode_v = AddressMode::MirrorRepeat;
+    d.address_mode_w = AddressMode::ClampToBorder;
+    d.mag_filter = FilterMode::Linear;
+    d.min_filter = FilterMode::Linear;
+    d.mipmap_filter = MipmapFilterMode::Linear;
+    d.lod_min_clamp = 1.5;
+    d.lod_max_clamp = 7.5;
+    d.compare = Some(CompareFunction::GreaterEqual);
+    d.anisotropy_clamp = 8;
+    d.border_color = Some(SamplerBorderColor::OpaqueWhite);
+    let r = run(&d, &Caps::all_s6()).expect("通る");
+    assert_eq!(r.address_mode_u(), AddressMode::Repeat);
+    assert_eq!(r.address_mode_v(), AddressMode::MirrorRepeat);
+    assert_eq!(r.address_mode_w(), AddressMode::ClampToBorder);
+    assert_eq!(r.mag_filter(), FilterMode::Linear);
+    assert_eq!(r.min_filter(), FilterMode::Linear);
+    assert_eq!(r.mipmap_filter(), MipmapFilterMode::Linear);
+    assert_eq!(r.lod_min_clamp(), 1.5);
+    assert_eq!(r.lod_max_clamp(), 7.5);
+    assert_eq!(r.compare(), Some(CompareFunction::GreaterEqual));
+    assert_eq!(r.anisotropy_clamp(), 8);
+    assert_eq!(r.border_color(), Some(SamplerBorderColor::OpaqueWhite));
+
+    let mut d = SamplerDescriptor::default();
+    d.address_mode_u = AddressMode::ClampToBorder;
+    let r = run(&d, &Caps::all_s6()).expect("通る");
+    assert_eq!(r.border_color(), Some(SamplerBorderColor::TransparentBlack));
+    d.border_color = Some(SamplerBorderColor::Zero);
+    let r = run(&d, &Caps::all_s6()).expect("通る");
+    assert_eq!(r.border_color(), Some(SamplerBorderColor::Zero));
 }
