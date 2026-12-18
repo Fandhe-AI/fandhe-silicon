@@ -8,9 +8,9 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`（`crates/upper/src/device.rs`） |
-| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本 |
-| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs` |
+| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`（`crates/upper/src/device.rs`） |
+| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本 |
+| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下） |
 
 ## 投入ごとの完了状態と完了通知
 
@@ -34,10 +34,10 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 - `wait` は feature `native-blocking-wait` のビルドにだけある。
 - `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
-- 確かめ方: `cargo test -p fandhe-silicon-upper --doc`（feature なしと `--features native-blocking-wait`）・`make upper-source-check`
 
 ## 確かめ方
 
-- `cargo test -p fandhe-silicon-upper --doc`
+- `cargo test -p fandhe-silicon-upper --doc`（feature なしと `--features native-blocking-wait`）
 - `cargo test -p fandhe-silicon-upper --test upper_work_done_poll`
+- `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test upper_device_poll_wait`
 - `make upper-source-check`
