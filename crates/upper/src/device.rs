@@ -4,7 +4,7 @@
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 
 use fandhe_silicon_core::device::Device;
-use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::execution::GpuTiming;
 use fandhe_silicon_exec::{Exec, OptIn};
 
@@ -99,5 +99,72 @@ impl<'d> Queue<'d> {
     /// 契約の `gpu_timing(token)` を 1 回呼び、値のまま返す。ほかの操作は呼ばない。
     pub fn gpu_timing(&self, id: SubmitId) -> GpuTiming {
         self.device.queue().gpu_timing(id.token())
+    }
+
+    /// 契約の `poll(token)` を 1 回呼び、値のまま返す。ほかの操作は呼ばない。
+    pub fn poll(&self, id: SubmitId) -> CompletionState {
+        self.device.queue().poll(id.token())
+    }
+
+    /// 契約の `poll_ex(token)` を 1 回呼び、値のまま返す。ほかの操作は呼ばない。
+    pub fn poll_ex(&self, id: SubmitId) -> CompletionStateEx {
+        self.device.queue().poll_ex(id.token())
+    }
+
+    /// 契約の `on_complete(token, callback)` を 1 回呼び、閉包をそのまま渡す。
+    ///
+    /// 閉包は渡した `SubmitId` の投入についてだけ呼ばれ、ほかの投入の完了は伝えない。
+    /// 上の層は印も閉包も保持しない。この版は閉包に `Send` を求める（wasm32 では求めない）。
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use fandhe_silicon_core::error::CompletionState;
+    /// use fandhe_silicon_upper::{Queue, SubmitId};
+    ///
+    /// fn probe(q: &Queue<'_>, id: SubmitId) {
+    ///     let done = Arc::new(AtomicBool::new(false));
+    ///     let flag = Arc::clone(&done);
+    ///     q.on_submitted_work_done(
+    ///         id,
+    ///         Box::new(move |state: CompletionState| {
+    ///             flag.store(true, Ordering::SeqCst);
+    ///             let _ = state;
+    ///         }),
+    ///     );
+    ///     let _ = done.load(Ordering::SeqCst);
+    /// }
+    /// ```
+    ///
+    /// `Send` でない値を捕まえた閉包は渡せない。
+    ///
+    /// ```compile_fail,E0277
+    /// use std::rc::Rc;
+    /// use fandhe_silicon_core::error::CompletionState;
+    /// use fandhe_silicon_upper::{Queue, SubmitId};
+    ///
+    /// fn probe(q: &Queue<'_>, id: SubmitId) {
+    ///     let local = Rc::new(0u8);
+    ///     q.on_submitted_work_done(id, Box::new(move |_: CompletionState| {
+    ///         let _ = &local;
+    ///     }));
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn on_submitted_work_done(
+        &self,
+        id: SubmitId,
+        callback: Box<dyn FnOnce(CompletionState) + Send>,
+    ) {
+        self.device.queue().on_complete(id.token(), callback)
+    }
+
+    /// 契約の `on_complete(token, callback)` を 1 回呼び、閉包をそのまま渡す。
+    ///
+    /// 閉包は渡した `SubmitId` の投入についてだけ呼ばれ、ほかの投入の完了は伝えない。
+    /// 上の層は印も閉包も保持しない。この版は閉包に `Send` を求めない。
+    #[cfg(target_arch = "wasm32")]
+    pub fn on_submitted_work_done(&self, id: SubmitId, callback: Box<dyn FnOnce(CompletionState)>) {
+        self.device.queue().on_complete(id.token(), callback)
     }
 }
