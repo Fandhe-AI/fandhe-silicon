@@ -2837,7 +2837,7 @@ fn layout_uniform_rejects_nested_narrow_arrays() {
     );
 }
 
-// TASK-1625（ART-129）: メンバーの属性は 2 の冪と元の大きさ・整列を下回らない値だけを通し、次の offset に効く
+// TASK-1625（ART-129）: `@align` は 2 の冪で元の整列以上、`@size` は元の大きさ以上（2 の冪でなくてよい）だけを通し、次の offset に効く
 #[test]
 fn layout_member_attributes_are_checked_and_applied() {
     let f = hl_scalar(WgslScalar::F32);
