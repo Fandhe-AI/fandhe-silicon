@@ -1,7 +1,7 @@
 //! 可視性の値（`ShaderStageSet`）と、能力・段ごとの束縛の使用の照らしの関数を、外の crate から
 //! 公開のパスだけで固定する統合テスト（TASK-2000 のポインタ）。
 //!
-//! ビットの値・2 つの版の変換の表・拒否の値と要求の順・文字列の全文を確かめる。
+//! ビットの値・拒否の値と要求の順・文字列の全文を確かめる。
 
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::binding::{
