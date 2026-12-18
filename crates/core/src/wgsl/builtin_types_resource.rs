@@ -97,7 +97,7 @@ static WORDS: [(&str, Rule); 84] = [
     ("atomicAnd", atomic_rmw(true)),
     ("atomicOr", atomic_rmw(true)),
     ("atomicXor", atomic_rmw(true)),
-    ("atomicExchange", atomic_rmw(true)),
+    ("atomicExchange", atomic_rmw(false)),
     ("atomicCompareExchangeWeak", Rule::AtomicCompareExchange),
     ("textureAtomicAdd", Rule::TextureAtomic),
     ("textureAtomicAnd", Rule::TextureAtomic),
@@ -1421,10 +1421,11 @@ mod tests {
             &[ptr(RW, Type::Atomic(W::F32)), s(W::F32)],
             at(0),
         );
-        err(
+        ok(
             "atomicExchange",
             &[ptr(RW, Type::Atomic(W::F32)), s(W::F32)],
-            at(0),
+            &[ptr(RW, Type::Atomic(W::F32)), s(W::F32)],
+            Some(s(W::F32)),
         );
         err(
             "atomicAdd",
