@@ -65,3 +65,18 @@ cargo test -p fandhe-silicon-core --doc allocator_report
 ```text
 cargo test -p fandhe-silicon-core --test allocator_counters
 ```
+
+## 報告の照らしの試験
+
+`crates/core/tests/allocator_report.rs`（TASK-1455）。外の crate と同じ公開のパス `fandhe_silicon_core::allocator_report::{check_allocator_report, AllocationReport, AllocatorReport, MemoryBlockReport}` だけを使い、feature なしで動く。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `every_small_report_is_checked_like_a_model` | ブロック 0〜2 個（大きさと使用中の大きさは 0・1・2・`u64::MAX` の全部の組）と割り当て 0〜2 個（大きさは同じ候補、ブロック番号は 0〜2）の全部の報告で、`check_allocator_report` の `Ok`／拒否と文言の頭が、試験の中の素朴な照らし（範囲の外を指す → ブロックごとの和の不一致 → ブロックの大きさを超える、の順）と等しい。`Ok` のとき `allocated_bytes()` と `used_bytes()` が等しい |
+| `sums_do_not_overflow` | 大きさ `u64::MAX` の割り当て 3 つを 1 つのブロックに入れても、`allocated_bytes()` は `3 * u128::from(u64::MAX)` で、panic せずに和の不一致で拒否される |
+| `allocation_fields_are_kept` | 名前なし・空文字・付け直しと、利用者データなし・0・`u64::MAX` が読む口で同じ値になる。大きさとブロック番号は変わらず、名前なしと空文字の名前は等しくない |
+| `freeing_reduces_the_used_size` | 割り当てを 1 つ外して使用中の大きさを残りの和に直した報告は `Ok` で、`used_bytes()` が外した大きさだけ小さい。使用中の大きさを直さない報告は和の不一致で拒否される |
+
+```text
+cargo test -p fandhe-silicon-core --test allocator_report
+```
