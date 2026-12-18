@@ -32,14 +32,14 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 束縛の種類 | `BindingType` の変種は `Buffer` だけ。読み書きの別は `BufferBindingType::Storage { read_only }` の中にある | `crates/core/tests/binding_types.rs` |
-| 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れず、ビットの値を読む口も無い | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
+| 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れない（`bits`・`empty` と照らしの関数は TASK-2000 の節） | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
 | 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new` / `buffer` を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
 | 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
 | 項目の写し | `BindGroup::__backend_new` は項目を複製して持ち、呼び手の配列を借用し続けない | `binding_types.rs` |
 | 検査 | `__backend_new` は番号の重なり・`immediate_size`・種類と資源の食い違いなどを検査せず、渡された値をそのまま写す。読み出しも渡された値を返すだけで失敗しない | `binding_types.rs`（渡した値が読めること・重なる番号や 4 の倍数でない `immediate_size` などもそのまま写すこと） |
-| 範囲の外 | 値を作る操作・作成時の検査・下位の API へ渡す口・`Result` を返す口・新しいエラーの値は無い | `crates/core/src/binding.rs` |
+| 範囲の外 | 値を作る操作・作成時の検査・下位の API へ渡す口は無い（`bits`・`empty` と可視性の照らしの関数、それが返す `Result` は TASK-2000 の節） | `crates/core/src/binding.rs` |
 | 外部依存 | 足していない（`Cargo.lock`・`deps-approved.toml` は変更なし）。`unsafe` は無い | `make deps-check` |
 
 ## 対応するテスト
@@ -77,7 +77,6 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 - 拒否の値は、描画の口が無いときが `Unsupported`、機能の不足が `CapabilityInsufficient`、段の照らしが `InvalidArgument`（文字列の頭は `C2:`）
 - 取り出していない段は、配置のすべての項目を使うものとして照らす。同じ番号の項目が複数あるときは、すべてが段を含むときだけ通る
-- 上の「本リポの現状」の「可視性」の行の「ビットの値を読む口も無い」と「範囲の外」の行は、この節の名前を除いた記述である
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc binding`
 
 ## 関連
