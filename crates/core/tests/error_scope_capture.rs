@@ -65,7 +65,7 @@ fn insufficient() -> ContractError {
     d.create_pipeline_with::<(), _>(|_| Ok(())).unwrap_err()
 }
 
-/// 試験の側に持つ、15 値と期待の種類の表。
+/// 試験の側に持つ、16 値と期待の種類の表。
 fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
     use ErrorFilter::{Internal, OutOfMemory, Validation};
     vec![
@@ -131,6 +131,7 @@ fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
             },
             Some(Internal),
         ),
+        (ContractError::PropagatedFailure { op: "o" }, Some(Internal)),
     ]
 }
 
@@ -230,9 +231,9 @@ fn internal_scope_keeps_the_first_matching_error() {
 #[test]
 fn every_error_enters_only_the_scope_of_its_kind() {
     let table = cases();
-    assert_eq!(table.len(), 15);
+    assert_eq!(table.len(), 16);
     let kinds: HashSet<_> = table.iter().map(|(e, _)| discriminant(e)).collect();
-    assert_eq!(kinds.len(), 15);
+    assert_eq!(kinds.len(), 16);
 
     let mut runs = 0;
     for (e, expected) in &table {
@@ -258,7 +259,7 @@ fn every_error_enters_only_the_scope_of_its_kind() {
             }
         }
     }
-    assert_eq!(runs, 90);
+    assert_eq!(runs, 96);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! 失敗の種類を返す入口 `failure_class` の確認（ERR-21。TASK-554 のポインタ）。
 //!
-//! `ContractError` の全 15 値と `CompletionStateEx` の全 5 値が、期待の種類を返すこと。
+//! `ContractError` の全 16 値と `CompletionStateEx` の全 5 値が、期待の種類を返すこと。
 //! 2 つの型の `match` による判別も、入口と並んで使えること。
 
 #![deny(unreachable_patterns)]
@@ -54,6 +54,7 @@ fn all_contract_errors() -> Vec<(ContractError, FailureClass)> {
             },
             Runtime,
         ),
+        (ContractError::PropagatedFailure { op: "o" }, Runtime),
         (ContractError::DeviceLost { generation: 1 }, DeviceLost),
         (ContractError::Timeout, CompletionUnknown),
         (
@@ -81,7 +82,7 @@ fn all_contract_errors() -> Vec<(ContractError, FailureClass)> {
 #[test]
 fn every_contract_error_value_has_the_expected_class() {
     let all = all_contract_errors();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
     for (err, class) in &all {
         assert_eq!(err.failure_class(), *class, "{err:?}");
     }
