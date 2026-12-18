@@ -32,6 +32,8 @@ pub mod span;
 mod stage_io;
 mod type_rules;
 #[cfg_attr(not(test), expect(dead_code))]
+mod typecheck;
+#[cfg_attr(not(test), expect(dead_code))]
 mod types;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
