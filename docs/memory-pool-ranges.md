@@ -70,3 +70,18 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 - `cargo test -p fandhe-silicon-core --lib memory::pool_range`
 - `cargo test -p fandhe-silicon-core --doc PoolRange`
 - `make doctest-error-code-check`
+
+## 方針ごとの確保と戻しの試験（5/8）
+
+`crates/core/tests/memory_pool_range.rs` に、公開のパスだけを使う統合試験 6 本がある。期待はリテラルで書く。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `linear_returns_the_whole_pool_after_all_ranges` | `Linear` は全部が戻ると先頭から取り直す |
+| `stack_returns_from_the_top` | `Stack` は中の戻しでは空かず、一番上が戻ると続けて取れる |
+| `ring_wraps_and_returns_the_oldest_first` | `Ring` は古い順に戻り、戻した分を先頭から取り直す |
+| `long_lived_reuses_in_any_order_and_merges` | `LongLived` は順に依らず再利用し、隣の空きと一体になる |
+| `allocations_are_aligned` | 4 方針とも位置が整列の倍数 |
+| `allocation_errors_keep_the_table` | 誤りのとき表が変わらない（表の大きさ 0 の `new` の拒否を含む） |
+
+確かめは `cargo test -p fandhe-silicon-core --test memory_pool_range`。
