@@ -26,6 +26,8 @@ mod extensions;
 mod host_layout;
 pub mod lexer;
 pub mod parser;
+#[cfg_attr(not(test), expect(dead_code))]
+mod resolve;
 pub mod span;
 mod stage_io;
 mod type_rules;
