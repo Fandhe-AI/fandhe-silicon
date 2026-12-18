@@ -298,4 +298,61 @@ mod tests {
         c.set_core_totals(B, 1, u64::MAX);
         assert_eq!(c.core(B).live(), 0);
     }
+
+    #[test]
+    fn pending_release_is_set_and_cleared() {
+        let mut c = InternalCounters::new();
+        c.set_pending_release(B, Some(3));
+        assert_eq!(c.core(B).pending_release(), Some(3));
+        c.set_pending_release(B, None);
+        assert_eq!(c.core(B).pending_release(), None);
+    }
+
+    #[test]
+    fn set_core_totals_keeps_pending_release() {
+        let mut c = InternalCounters::new();
+        c.set_pending_release(B, Some(7));
+        c.set_core_totals(B, 4, 1);
+        assert_eq!(c.core(B).pending_release(), Some(7));
+        assert_eq!((c.core(B).created(), c.core(B).released()), (4, 1));
+    }
+
+    #[test]
+    fn set_backend_totals_keeps_core_layer() {
+        let mut c = InternalCounters::new();
+        c.set_core_totals(B, 2, 1);
+        c.set_pending_release(B, Some(1));
+        let core_before = c.core(B);
+        c.set_backend_totals(B, 5, 4, 100);
+        assert_eq!(c.core(B), core_before);
+        let b = c.backend(B);
+        assert_eq!(
+            (b.lower_allocations(), b.lower_releases(), b.held_bytes()),
+            (5, 4, 100)
+        );
+    }
+
+    #[test]
+    fn naming_failures_count_and_set() {
+        let mut c = InternalCounters::new();
+        assert_eq!(c.naming_failures(), 0);
+        c.record_naming_failure();
+        c.record_naming_failure();
+        assert_eq!(c.naming_failures(), 2);
+        c.set_naming_failures(10);
+        assert_eq!(c.naming_failures(), 10);
+        c.set_naming_failures(u64::MAX);
+        c.record_naming_failure();
+        assert_eq!(c.naming_failures(), u64::MAX);
+    }
+
+    #[test]
+    fn record_free_does_not_touch_backend_layer() {
+        let mut c = InternalCounters::new();
+        c.record_allocate(B, Some(64));
+        let backend_before = c.backend(B);
+        c.record_free(B);
+        assert_eq!(c.backend(B), backend_before);
+        assert_eq!(c.core(B).released(), 1);
+    }
 }
