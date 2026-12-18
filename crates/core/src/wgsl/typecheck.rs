@@ -987,8 +987,19 @@ impl<'a> Checker<'a> {
             return err(BAD_TEMPLATE, list.span);
         };
         let element_ty = self.type_arg(element)?;
-        if matches!(element_ty, Type::Pointer { .. } | Type::Reference { .. })
-            || self.type_has_runtime_array(&element_ty)
+        // 束縛の配列・テクスチャ・サンプラーなど、配列の要素にできない型を拒む。
+        if matches!(
+            element_ty,
+            Type::Pointer { .. }
+                | Type::Reference { .. }
+                | Type::BindingArray { .. }
+                | Type::Named(
+                    NamedType::Sampler { .. }
+                        | NamedType::Texture { .. }
+                        | NamedType::AccelerationStructure { .. }
+                        | NamedType::RayQuery { .. }
+                )
+        ) || self.type_has_runtime_array(&element_ty)
         {
             return err(BAD_ELEMENT, element.span);
         }
@@ -1973,6 +1984,11 @@ mod tests {
         assert_eq!(msg("a: array<f32, ov>", "a"), COUNT_NOT_CONST);
         assert_eq!(msg("a: array<f32, 0>", "a"), COUNT_ZERO);
         assert_eq!(msg("a: array<array<f32>, 4>", "a"), BAD_ELEMENT);
+        assert_eq!(msg("a: array<sampler, 4>", "a"), BAD_ELEMENT);
+        assert_eq!(msg("a: array<texture_2d<f32>, 4>", "a"), BAD_ELEMENT);
+        assert_eq!(msg("a: array<binding_array<f32, 2>, 4>", "a"), BAD_ELEMENT);
+        assert!(check("a: array<array<f32, 2>, 4>", "a").is_ok());
+        assert!(check("a: array<atomic<u32>, 4>", "a").is_ok());
         assert_eq!(msg("a: array<f32, oc>", "a[0.5]"), BAD_INDEX_TYPE);
     }
 }
