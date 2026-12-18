@@ -62,6 +62,17 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 | `xlimit_value_keys_are_disjoint_from_limit_value_keys` | `LIMIT_VALUE_KEYS`（57 件）と重ならず、どれも `xlimit:` で始まる |
 | `stage_storage_limit_names_have_no_value_key` | ステージ別のストレージ上限の名前 4 つが一覧に無い |
 
+## 段階の鍵の一覧と行の無い鍵の試験（6/8）
+
+同じ `crates/core/tests/limit_value_keys.rs` に、`SHADER_MODEL_KEYS`（3 件）と `LIMIT_CAPABILITY_KEYS`（2 件）の試験を足す。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `shader_model_and_capability_keys_match_literals` | 長さ 3 と 2 で、リテラルの配列と順も含めて一致 |
+| `shader_model_keys_are_outside_the_downlevel_list` | `downlevel:` で始まり `DOWNLEVEL_QUERY_KEYS` に無い。その一覧で作った表に 3 件の行を足すと、一覧の順に `RowKeyNotInList` が 3 件返る |
+| `rowless_stage_keys_are_unknown_not_no_api` | 行の無い表と、4 種類の backend と 3 つの profile の 12 個の `StubDevice` で、5 件が `check_rowless_capability_keys` を通る（`UNLISTED_FEATURE_QUERY` を返し、`NoApi` を返さない） |
+| `rowless_stage_check_reports_every_mismatch` | 既定を理由 `NoApi` の値にした表では 5 件が渡した順に全部返り、1 件だけ外した表ではその 1 件だけが返る |
+
 ## 確かめ方
 
 ```text
