@@ -57,3 +57,53 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::multisampl
 ```text
 cargo test -p fandhe-silicon-core --features graphics --test graphics_multisample
 ```
+
+## 完了の条件の確かめ（4/4）
+
+引く対象は、2/4 の squash `739677184e034b1cb7948ee9afd58ad7dcb271b7` と 3/4 の squash `2d75c498ed9b4e1b04a82a38f4f04410a39df94a`。件数は `git grep` の出力の行数と `cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *(pub )?(const )?(fn|struct) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。どれも 1 件。
+
+| 種別 | コミット | ファイル | 名前 | 件数 |
+| ---- | -------- | -------- | ---- | ---- |
+| 型 1 | 2/4 | `crates/core/src/graphics/multisample.rs` | `MultisampleState` | 1 |
+| 関数 3 | 2/4 | 同上 | `new`・`check_multisample_state`・`check_multisample_count_match` | 各 1 |
+| module の中の試験 7 | 2/4 | 同上 | `new_equals_default_with_all_fields`・`count_domain_is_powers_of_two_up_to_32`・`alpha_to_coverage_with_count_one_is_rejected`・`mask_bit_zero_with_count_one_is_rejected`・`mask_is_not_checked_when_count_is_above_one`・`first_matching_rule_wins`・`count_match_accepts_equal_and_rejects_different` | 各 1 |
+| 外の crate の試験 8 | 3/4 | `crates/core/tests/graphics_multisample.rs` | `default_state_values`・`fields_hold_written_values`・`count_domain`・`alpha_to_coverage_needs_multisample`・`count_one_needs_mask_bit_zero`・`mask_bits_are_not_checked_for_multisample`・`first_broken_rule_is_returned`・`pipeline_and_pass_counts_must_match` | 各 1 |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features graphics --test graphics_multisample` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --lib graphics::multisample` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::multisample` | 5 | 0 | 0 |
+
+### feature なしの実行
+
+`cargo test -p fandhe-silicon-core`（feature なし）の出力で `graphics_multisample` を検索した件数は 0。この試験のファイルは流れない（`[[test]]` に `required-features = ["graphics"]` がある）。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`multisample.rs` と `graphics_multisample.rs` のどちらも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`c^..c`）で測った。3/4 が `crates/core/Cargo.toml` に足したのは `[[test]]` の 1 項目だけで、依存の行ではない。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/4 | `73967718` | 0 行 | 0 | 0 |
+| 3/4 | `2d75c498` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 を祖先に持つ main の push の run | `50231073066` |
+| run の head | `b4e9d71a5f10cefed9c7223586a8b4255bfe365f` |
+| 結論 | success |
+
+2/4 の squash 自身の push の run（`50226366426`）と 3/4 の squash 自身の push の run（`50229162371`）の結論は、どちらも cancelled。
