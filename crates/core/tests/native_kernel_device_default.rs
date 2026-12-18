@@ -213,3 +213,18 @@ fn native_kernels_defaults_to_none() {
     };
     assert!(d.native_kernels().is_none());
 }
+
+#[test]
+fn wait_device_defaults_to_unsupported() {
+    let d = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    assert!(matches!(
+        d.wait_device(None),
+        Err(ContractError::Unsupported {
+            op: "wait_device",
+            backend: BackendKind::Metal,
+        })
+    ));
+}

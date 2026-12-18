@@ -1942,6 +1942,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn poll_device_is_complete_when_nothing_pending() {
+        let device = StubDevice::new(request());
+        assert_eq!(device.poll_device(), CompletionStateEx::Complete);
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn wait_device_returns_ok_when_nothing_pending() {
+        let device = StubDevice::new(request());
+        assert!(device.wait_device(None).is_ok());
+        assert!(
+            device
+                .wait_device(Some(std::time::Duration::from_millis(1)))
+                .is_ok()
+        );
+    }
+
     use crate::capability_table::UNLISTED_FEATURE_QUERY;
     use crate::capability_table_check::{check_table_keys, check_table_queries};
 
