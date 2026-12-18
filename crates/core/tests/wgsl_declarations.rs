@@ -1451,3 +1451,1160 @@ fn unknown_names_and_stage_counts_are_rejected_without_queries() {
         );
     }
 }
+
+// 型・アドレス空間・テクスチャ型の受理（TASK-1625 の 6/8）。
+// 期待の語・鍵・段階の文言はリテラルで書き、実装の表を呼んで作らない。
+
+use std::cell::Cell;
+
+use fandhe_silicon_core::capability::{Capabilities, LimitsTable};
+use fandhe_silicon_core::texture::StorageTextureAccess;
+use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
+use fandhe_silicon_core::wgsl::{
+    AccessMode, AddressSpace, check_address_space, check_opaque_type, check_scalar_type,
+    check_storage_texture_type, check_texture_type, storage_texel_format,
+};
+
+static TY_LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: 0,
+    max_dispatch_dims: [0, 0, 0],
+    max_texture_size: 0,
+};
+
+const TY_VWS: &str = "feature:VERTEX_WRITABLE_STORAGE";
+const TY_FWS: &str = "downlevel:FRAGMENT_WRITABLE_STORAGE";
+const TY_RAY_QUERY: &str = "feature:EXPERIMENTAL_RAY_QUERY";
+const TY_RAY_PIPELINE: &str = "feature:EXPERIMENTAL_RAY_TRACING_PIPELINES";
+const TY_RAY_VERTEX: &str = "feature:EXPERIMENTAL_RAY_HIT_VERTEX_RETURN";
+const TY_16BIT: &str = "feature:TEXTURE_FORMAT_16BIT_NORM";
+const TY_BGRA: &str = "feature:BGRA8UNORM_STORAGE";
+const TY_INT64_ATOMIC: &str = "feature:TEXTURE_INT64_ATOMIC";
+const TY_ATOMIC: &str = "feature:TEXTURE_ATOMIC";
+
+fn ty_run(
+    table: CapabilityTable,
+    call: impl FnOnce(&CapabilityTable) -> Result<(), ContractError>,
+) -> Probe {
+    let log = Arc::new(StepLog::new());
+    let table = table.with_log(Arc::clone(&log));
+    let result = flatten(call(&table));
+    (result, read_keys(&log))
+}
+
+/// 段階 14 通り（`S0`〜`S6`・`Unsupported` の理由 3 つ・`ProvidedBySameGpu` の背後実装 4 つ）。
+/// 各組は（問合せの値、拒否の文言に載る段階、通るか）。
+fn ty_levels() -> Vec<(CapabilityQuery, String, bool)> {
+    let mut all = Vec::new();
+    for (l, text, pass) in [
+        (CapabilityLevel::S0, "S0", false),
+        (CapabilityLevel::S1, "S1", false),
+        (CapabilityLevel::S2, "S2", true),
+        (CapabilityLevel::S3, "S3", true),
+        (CapabilityLevel::S4, "S4", true),
+        (CapabilityLevel::S5, "S5", true),
+        (CapabilityLevel::S6, "S6", true),
+    ] {
+        all.push((level(l), text.to_string(), pass));
+    }
+    for (reason, text) in [
+        (UnsupportedReason::NoApi, "Unsupported(NoApi)"),
+        (UnsupportedReason::NotSupported, "Unsupported(NotSupported)"),
+        (
+            UnsupportedReason::UnknownFeature,
+            "Unsupported(UnknownFeature)",
+        ),
+    ] {
+        all.push((reason_query(reason), text.to_string(), false));
+    }
+    for backend in BACKENDS {
+        all.push((
+            reason_query(UnsupportedReason::ProvidedBySameGpu { backend }),
+            "Unsupported(ProvidedBySameGpu)".to_string(),
+            false,
+        ));
+    }
+    all
+}
+
+fn ty_union(members: &[ShaderStageSet]) -> ShaderStageSet {
+    members
+        .iter()
+        .fold(ShaderStageSet::NONE, |all, one| all | *one)
+}
+
+/// 9 つの単独、いくつかの和、空の集合。
+fn ty_stage_sets() -> Vec<Vec<ShaderStageSet>> {
+    use ShaderStageSet as S;
+    let mut sets: Vec<Vec<ShaderStageSet>> = ALL_STAGES.iter().map(|s| vec![*s]).collect();
+    sets.extend([
+        vec![S::VERTEX, S::FRAGMENT],
+        vec![S::COMPUTE, S::TASK, S::MESH],
+        vec![S::TASK, S::MESH],
+        vec![S::ANY_HIT, S::CLOSEST_HIT],
+        vec![S::RAY_GENERATION, S::MISS],
+        vec![S::RAY_GENERATION, S::CLOSEST_HIT, S::MISS],
+        vec![S::COMPUTE, S::VERTEX],
+        vec![],
+    ]);
+    sets
+}
+
+const TY_STORAGE: [AccessMode; 3] = [AccessMode::Read, AccessMode::Write, AccessMode::ReadWrite];
+
+fn ty_spaces() -> Vec<AddressSpace> {
+    let mut spaces = vec![
+        AddressSpace::Function,
+        AddressSpace::Private,
+        AddressSpace::Workgroup,
+        AddressSpace::Uniform,
+    ];
+    spaces.extend(TY_STORAGE.map(AddressSpace::Storage));
+    spaces.extend([
+        AddressSpace::Immediate,
+        AddressSpace::TaskPayload,
+        AddressSpace::RayPayload,
+        AddressSpace::IncomingRayPayload,
+    ]);
+    spaces
+}
+
+type ScalarRow = (
+    WgslScalar,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+const TY_SCALARS: [ScalarRow; 10] = [
+    (WgslScalar::Bool, "bool", None, None),
+    (WgslScalar::I32, "i32", None, None),
+    (WgslScalar::U32, "u32", None, None),
+    (WgslScalar::F32, "f32", None, None),
+    (
+        WgslScalar::F16,
+        "f16",
+        Some("f16"),
+        Some("feature:SHADER_F16"),
+    ),
+    (
+        WgslScalar::I16,
+        "i16",
+        Some("wgpu_int16"),
+        Some("feature:SHADER_I16"),
+    ),
+    (
+        WgslScalar::U16,
+        "u16",
+        Some("wgpu_int16"),
+        Some("feature:SHADER_I16"),
+    ),
+    (WgslScalar::F64, "f64", None, Some("feature:SHADER_F64")),
+    (WgslScalar::I64, "i64", None, Some("feature:SHADER_INT64")),
+    (WgslScalar::U64, "u64", None, Some("feature:SHADER_INT64")),
+];
+
+fn ty_scalar_space_rejects(word: &str, space: Option<AddressSpace>) -> bool {
+    match word {
+        "bool" => matches!(
+            space,
+            Some(AddressSpace::Uniform | AddressSpace::Storage(_) | AddressSpace::Immediate)
+        ),
+        "f16" | "i16" | "u16" => matches!(space, Some(AddressSpace::Immediate)),
+        _ => false,
+    }
+}
+
+// TASK-1625（ART-129）: 数値型は宣言、空間、能力の順に照らし、能力は要る型だけが段階 14 通りで読む
+#[test]
+fn scalar_types_follow_declaration_space_and_capability_order() {
+    let mut spaces: Vec<Option<AddressSpace>> = vec![None];
+    spaces.extend(ty_spaces().into_iter().map(Some));
+    assert_eq!(spaces.len(), 12);
+    let levels = ty_levels();
+    assert_eq!(levels.len(), 14);
+    for (scalar, word, decl, key) in TY_SCALARS {
+        for space in &spaces {
+            for declared_on in [false, true] {
+                let names: Vec<&str> = match decl {
+                    Some(d) if declared_on => vec![d],
+                    _ => vec![],
+                };
+                let enabled = declared(&names);
+                for (query, text, pass) in &levels {
+                    let table = match key {
+                        Some(k) => table_off(&[]).with(FeatureId(k), *query),
+                        None => CapabilityTable::new().with_default(level(CapabilityLevel::S0)),
+                    };
+                    let got = ty_run(table, |t| {
+                        check_scalar_type(scalar, *space, &enabled, None, t)
+                    });
+                    let want: Probe = if let Some(d) = decl
+                        && !declared_on
+                    {
+                        (needs_enable(word, d), vec![])
+                    } else if ty_scalar_space_rejects(word, *space) {
+                        (rule(word, "address space"), vec![])
+                    } else if let Some(k) = key {
+                        if *pass {
+                            (Ok(()), vec![k])
+                        } else {
+                            (lacks(word, k, text), vec![k])
+                        }
+                    } else {
+                        (Ok(()), vec![])
+                    };
+                    assert_eq!(got, want, "{word} {space:?} declared={declared_on} {text}");
+                    if let (Err(reason), true) = (&got.0, !pass) {
+                        for backend in BACKENDS {
+                            assert!(!reason.contains(&format!("{backend:?}")), "{reason}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const TY_OPAQUE: [&str; 4] = [
+    "sampler",
+    "sampler_comparison",
+    "acceleration_structure",
+    "ray_query",
+];
+const TY_RAY_DECLS: [&str; 3] = [
+    "wgpu_ray_query",
+    "wgpu_ray_tracing_pipeline",
+    "wgpu_ray_query_vertex_return",
+];
+
+fn ty_opaque_expected(name: &str, vertex_return: bool, decls: &[&str], off: &[&str]) -> Probe {
+    let word = if vertex_return {
+        format!("{name}<vertex_return>")
+    } else {
+        name.to_string()
+    };
+    let has = |d: &str| decls.contains(&d);
+    let ray = name == "acceleration_structure" || name == "ray_query";
+    if name == "acceleration_structure" && !(has(TY_RAY_DECLS[0]) || has(TY_RAY_DECLS[1])) {
+        let tail = "wgpu_ray_query or wgpu_ray_tracing_pipeline";
+        return (needs_enable(&word, tail), vec![]);
+    }
+    if name == "ray_query" && !has(TY_RAY_DECLS[0]) {
+        return (needs_enable(&word, TY_RAY_DECLS[0]), vec![]);
+    }
+    if ray && vertex_return && !has(TY_RAY_DECLS[2]) {
+        return (needs_enable(&word, TY_RAY_DECLS[2]), vec![]);
+    }
+    if !ray && vertex_return {
+        return (rule(&word, "operand"), vec![]);
+    }
+    let mut reads = Vec::new();
+    if name == "acceleration_structure" {
+        reads.push(TY_RAY_QUERY);
+        if off.contains(&TY_RAY_QUERY) {
+            reads.push(TY_RAY_PIPELINE);
+            if off.contains(&TY_RAY_PIPELINE) {
+                let seen = "EXPERIMENTAL_RAY_QUERY=S0, EXPERIMENTAL_RAY_TRACING_PIPELINES=S0";
+                let text = format!("language item not supported by device: {word}: {seen}");
+                return (Err(text), reads);
+            }
+        }
+    }
+    if name == "ray_query" {
+        reads.push(TY_RAY_QUERY);
+        if off.contains(&TY_RAY_QUERY) {
+            return (lacks(&word, TY_RAY_QUERY, "S0"), reads);
+        }
+    }
+    if ray && vertex_return {
+        reads.push(TY_RAY_VERTEX);
+        if off.contains(&TY_RAY_VERTEX) {
+            return (lacks(&word, TY_RAY_VERTEX, "S0"), reads);
+        }
+    }
+    (Ok(()), reads)
+}
+
+// TASK-1625（ART-129）: 名前だけの型は宣言 8 通りと能力 6 通りで、宣言、型の規則、能力の順に照らす
+#[test]
+fn opaque_types_follow_declaration_and_capability() {
+    let offs: [&[&str]; 6] = [
+        &[],
+        &[TY_RAY_QUERY],
+        &[TY_RAY_PIPELINE],
+        &[TY_RAY_QUERY, TY_RAY_PIPELINE],
+        &[TY_RAY_VERTEX],
+        &[TY_RAY_QUERY, TY_RAY_PIPELINE, TY_RAY_VERTEX],
+    ];
+    for name in TY_OPAQUE {
+        for vertex_return in [false, true] {
+            for mask in 0..8usize {
+                let decls: Vec<&str> = (0..3)
+                    .filter(|i| mask & (1 << i) != 0)
+                    .map(|i| TY_RAY_DECLS[i])
+                    .collect();
+                let enabled = declared(&decls);
+                for off in offs {
+                    let got = ty_run(table_off(off), |t| {
+                        check_opaque_type(name, vertex_return, &enabled, None, t)
+                    });
+                    let want = ty_opaque_expected(name, vertex_return, &decls, off);
+                    assert_eq!(got, want, "{name} vr={vertex_return} {decls:?} {off:?}");
+                }
+            }
+        }
+    }
+    let none = declared(&[]);
+    let got = ty_run(table_s2(), |t| {
+        check_opaque_type("acceleration_structure", false, &none, None, t)
+    });
+    assert_eq!(
+        got,
+        (
+            needs_enable(
+                "acceleration_structure",
+                "wgpu_ray_query or wgpu_ray_tracing_pipeline"
+            ),
+            vec![]
+        )
+    );
+    let one = declared(&["wgpu_ray_tracing_pipeline"]);
+    let off = table_off(&[TY_RAY_QUERY, TY_RAY_PIPELINE]);
+    let got = ty_run(off, |t| {
+        check_opaque_type("acceleration_structure", false, &one, None, t)
+    });
+    assert_eq!(
+        got,
+        (
+            Err(concat!(
+                "language item not supported by device: acceleration_structure: ",
+                "EXPERIMENTAL_RAY_QUERY=S0, EXPERIMENTAL_RAY_TRACING_PIPELINES=S0"
+            )
+            .to_string()),
+            vec![TY_RAY_QUERY, TY_RAY_PIPELINE]
+        )
+    );
+    let off = table_off(&[TY_RAY_QUERY]);
+    let got = ty_run(off, |t| {
+        check_opaque_type("acceleration_structure", false, &one, None, t)
+    });
+    assert_eq!(got, (Ok(()), vec![TY_RAY_QUERY, TY_RAY_PIPELINE]));
+    let all = declared(&TY_RAY_DECLS);
+    let got = ty_run(table_s2(), |t| {
+        check_opaque_type("ray_query", true, &all, None, t)
+    });
+    assert_eq!(got, (Ok(()), vec![TY_RAY_QUERY, TY_RAY_VERTEX]));
+    let got = ty_run(table_s2(), |t| {
+        check_opaque_type("sampler_comparison", true, &all, None, t)
+    });
+    assert_eq!(
+        got,
+        (rule("sampler_comparison<vertex_return>", "operand"), vec![])
+    );
+}
+
+// TASK-1625（ART-129）: 表に無い型の名前は鍵を引かずに表に無い名前として拒み、載せられない名前はバイト数にする
+#[test]
+fn opaque_unknown_names_are_rejected_without_reads() {
+    let long = "a".repeat(65);
+    let edge = "a".repeat(64);
+    let cases = [
+        ("no_such", "no_such".to_string()),
+        ("", String::new()),
+        ("Sampler", "Sampler".to_string()),
+        ("a b", "3 bytes".to_string()),
+        (long.as_str(), "65 bytes".to_string()),
+        (edge.as_str(), edge.clone()),
+        ("位置", "6 bytes".to_string()),
+    ];
+    let all = declared(&TY_RAY_DECLS);
+    for (name, tail) in cases {
+        for vertex_return in [false, true] {
+            let got = ty_run(table_s2(), |t| {
+                check_opaque_type(name, vertex_return, &all, None, t)
+            });
+            assert_eq!(got, (unrecognized(&tail), vec![]), "{name:?}");
+        }
+    }
+}
+
+struct SpaceRow {
+    space: AddressSpace,
+    word: &'static str,
+    decl: Option<&'static str>,
+    stages: Option<&'static [ShaderStageSet]>,
+    key: Option<&'static str>,
+}
+
+const TY_ANY_STAGE: Option<&[ShaderStageSet]> = None;
+
+fn ty_space_rows() -> Vec<SpaceRow> {
+    let row = |space, word, decl, stages, key| SpaceRow {
+        space,
+        word,
+        decl,
+        stages,
+        key,
+    };
+    vec![
+        row(AddressSpace::Function, "function", None, TY_ANY_STAGE, None),
+        row(AddressSpace::Private, "private", None, TY_ANY_STAGE, None),
+        row(
+            AddressSpace::Workgroup,
+            "workgroup",
+            None,
+            Some(COMPUTE_FAMILY),
+            None,
+        ),
+        row(AddressSpace::Uniform, "uniform", None, TY_ANY_STAGE, None),
+        row(
+            AddressSpace::Storage(AccessMode::Read),
+            "storage",
+            None,
+            TY_ANY_STAGE,
+            None,
+        ),
+        row(
+            AddressSpace::Storage(AccessMode::Write),
+            "storage",
+            None,
+            TY_ANY_STAGE,
+            None,
+        ),
+        row(
+            AddressSpace::Storage(AccessMode::ReadWrite),
+            "storage",
+            None,
+            TY_ANY_STAGE,
+            None,
+        ),
+        row(
+            AddressSpace::Immediate,
+            "immediate",
+            None,
+            TY_ANY_STAGE,
+            Some("feature:IMMEDIATES"),
+        ),
+        row(
+            AddressSpace::TaskPayload,
+            "task_payload",
+            Some("wgpu_mesh_shader"),
+            Some(&[ShaderStageSet::TASK, ShaderStageSet::MESH]),
+            Some("feature:EXPERIMENTAL_MESH_SHADER"),
+        ),
+        row(
+            AddressSpace::RayPayload,
+            "ray_payload",
+            Some("wgpu_ray_tracing_pipeline"),
+            Some(&[
+                ShaderStageSet::RAY_GENERATION,
+                ShaderStageSet::CLOSEST_HIT,
+                ShaderStageSet::MISS,
+            ]),
+            Some(TY_RAY_PIPELINE),
+        ),
+        row(
+            AddressSpace::IncomingRayPayload,
+            "incoming_ray_payload",
+            Some("wgpu_ray_tracing_pipeline"),
+            Some(&[
+                ShaderStageSet::ANY_HIT,
+                ShaderStageSet::CLOSEST_HIT,
+                ShaderStageSet::MISS,
+            ]),
+            Some(TY_RAY_PIPELINE),
+        ),
+    ]
+}
+
+fn ty_space_expected(
+    row: &SpaceRow,
+    members: &[ShaderStageSet],
+    writes: bool,
+    declared_on: bool,
+    off: &[&str],
+) -> Probe {
+    let word = row.word;
+    if let Some(d) = row.decl
+        && !declared_on
+    {
+        return (needs_enable(word, d), vec![]);
+    }
+    if let Some(allowed) = row.stages
+        && members.iter().any(|m| !allowed.contains(m))
+    {
+        return (rule(word, "stage"), vec![]);
+    }
+    let rejects = match row.space {
+        AddressSpace::Storage(AccessMode::Write) => true,
+        AddressSpace::Uniform
+        | AddressSpace::Storage(AccessMode::Read)
+        | AddressSpace::Immediate => writes,
+        AddressSpace::TaskPayload => writes && members.contains(&ShaderStageSet::MESH),
+        _ => false,
+    };
+    if rejects {
+        return (rule(word, "access mode"), vec![]);
+    }
+    let mut keys: Vec<&str> = row.key.into_iter().collect();
+    if row.space == AddressSpace::Storage(AccessMode::ReadWrite) {
+        if members.contains(&ShaderStageSet::VERTEX) {
+            keys.push(TY_VWS);
+        }
+        if members.contains(&ShaderStageSet::FRAGMENT) {
+            keys.push(TY_FWS);
+        }
+    }
+    let mut reads = Vec::new();
+    for key in keys {
+        reads.push(key);
+        if off.contains(&key) {
+            return (lacks(word, key, "S0"), reads);
+        }
+    }
+    (Ok(()), reads)
+}
+
+fn ty_space_sweep(rows: &[SpaceRow]) {
+    for row in rows {
+        let mut offs: Vec<Vec<&'static str>> = vec![vec![], vec![TY_VWS], vec![TY_FWS]];
+        offs.push(vec![TY_VWS, TY_FWS]);
+        if let Some(k) = row.key {
+            offs.push(vec![k]);
+        }
+        for members in ty_stage_sets() {
+            let stages = ty_union(&members);
+            for writes in [false, true] {
+                for declared_on in [false, true] {
+                    let names: Vec<&str> = match row.decl {
+                        Some(d) if declared_on => vec![d],
+                        _ => vec![],
+                    };
+                    let enabled = declared(&names);
+                    for off in &offs {
+                        let got = ty_run(table_off(off), |t| {
+                            check_address_space(row.space, stages, writes, &enabled, None, t)
+                        });
+                        let want = ty_space_expected(row, &members, writes, declared_on, off);
+                        assert_eq!(
+                            got, want,
+                            "{:?} {members:?} writes={writes} declared={declared_on} {off:?}",
+                            row.space
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// TASK-1625（ART-130）: 空間は宣言、段、書き込み、能力の順に照らし、段の和と空の集合を含めて表のとおりに通す
+#[test]
+fn address_spaces_follow_declaration_stage_access_and_capability() {
+    let rows = ty_space_rows();
+    assert_eq!(rows.len(), 11);
+    let others: Vec<SpaceRow> = rows
+        .into_iter()
+        .filter(|r| r.space != AddressSpace::Storage(AccessMode::ReadWrite))
+        .collect();
+    ty_space_sweep(&others);
+    let enabled = declared(&["wgpu_mesh_shader"]);
+    let run = |members: &[ShaderStageSet], writes| {
+        ty_run(table_s2(), |t| {
+            check_address_space(
+                AddressSpace::TaskPayload,
+                ty_union(members),
+                writes,
+                &enabled,
+                None,
+                t,
+            )
+        })
+    };
+    let reads = vec!["feature:EXPERIMENTAL_MESH_SHADER"];
+    assert_eq!(run(&[ShaderStageSet::TASK], true), (Ok(()), reads.clone()));
+    assert_eq!(
+        run(&[ShaderStageSet::MESH], true),
+        (rule("task_payload", "access mode"), vec![])
+    );
+    assert_eq!(
+        run(&[ShaderStageSet::TASK, ShaderStageSet::MESH], true),
+        (rule("task_payload", "access mode"), vec![])
+    );
+    assert_eq!(run(&[ShaderStageSet::MESH], false), (Ok(()), reads));
+    assert_eq!(
+        run(&[ShaderStageSet::VERTEX], false),
+        (rule("task_payload", "stage"), vec![])
+    );
+}
+
+// TASK-1625（ART-130）: 書き込める storage は頂点と fragment の段だけが鍵を引き、書き込みの有無に依らない
+#[test]
+fn writable_storage_reads_keys_only_for_vertex_and_fragment() {
+    let rows = ty_space_rows();
+    let rw: Vec<SpaceRow> = rows
+        .into_iter()
+        .filter(|r| r.space == AddressSpace::Storage(AccessMode::ReadWrite))
+        .collect();
+    assert_eq!(rw.len(), 1);
+    ty_space_sweep(&rw);
+    let both_off = [TY_VWS, TY_FWS];
+    let rw_space = AddressSpace::Storage(AccessMode::ReadWrite);
+    let none = declared(&[]);
+    let probe = |space, members: &[ShaderStageSet], writes, off: &[&'static str]| {
+        ty_run(table_off(off), |t| {
+            check_address_space(space, ty_union(members), writes, &none, None, t)
+        })
+    };
+    for writes in [false, true] {
+        for stage in [
+            ShaderStageSet::COMPUTE,
+            ShaderStageSet::TASK,
+            ShaderStageSet::MESH,
+            ShaderStageSet::RAY_GENERATION,
+            ShaderStageSet::ANY_HIT,
+            ShaderStageSet::CLOSEST_HIT,
+            ShaderStageSet::MISS,
+        ] {
+            assert_eq!(
+                probe(rw_space, &[stage], writes, &both_off),
+                (Ok(()), vec![])
+            );
+        }
+        assert_eq!(
+            probe(
+                rw_space,
+                &[ShaderStageSet::VERTEX, ShaderStageSet::FRAGMENT],
+                writes,
+                &both_off
+            ),
+            (lacks("storage", TY_VWS, "S0"), vec![TY_VWS])
+        );
+        assert_eq!(
+            probe(
+                rw_space,
+                &[ShaderStageSet::VERTEX, ShaderStageSet::FRAGMENT],
+                writes,
+                &[TY_FWS]
+            ),
+            (lacks("storage", TY_FWS, "S0"), vec![TY_VWS, TY_FWS])
+        );
+        assert_eq!(
+            probe(rw_space, &[ShaderStageSet::FRAGMENT], writes, &both_off),
+            (
+                Err(concat!(
+                    "language item not supported by device: storage: ",
+                    "downlevel:FRAGMENT_WRITABLE_STORAGE=S0"
+                )
+                .to_string()),
+                vec![TY_FWS]
+            )
+        );
+    }
+    let read = AddressSpace::Storage(AccessMode::Read);
+    assert_eq!(
+        probe(
+            read,
+            &[ShaderStageSet::VERTEX, ShaderStageSet::FRAGMENT],
+            false,
+            &both_off
+        ),
+        (Ok(()), vec![])
+    );
+    let write = AddressSpace::Storage(AccessMode::Write);
+    for stage in ALL_STAGES {
+        assert_eq!(
+            probe(write, &[stage], false, &both_off),
+            (rule("storage", "access mode"), vec![])
+        );
+    }
+}
+
+type TyFormatRow = (&'static str, TextureFormat);
+
+const TY_FORMATS: [TyFormatRow; 41] = [
+    ("r8unorm", TextureFormat::R8Unorm),
+    ("r8snorm", TextureFormat::R8Snorm),
+    ("r8uint", TextureFormat::R8Uint),
+    ("r8sint", TextureFormat::R8Sint),
+    ("r16unorm", TextureFormat::R16Unorm),
+    ("r16snorm", TextureFormat::R16Snorm),
+    ("r16uint", TextureFormat::R16Uint),
+    ("r16sint", TextureFormat::R16Sint),
+    ("r16float", TextureFormat::R16Float),
+    ("rg8unorm", TextureFormat::Rg8Unorm),
+    ("rg8snorm", TextureFormat::Rg8Snorm),
+    ("rg8uint", TextureFormat::Rg8Uint),
+    ("rg8sint", TextureFormat::Rg8Sint),
+    ("r32uint", TextureFormat::R32Uint),
+    ("r32sint", TextureFormat::R32Sint),
+    ("r32float", TextureFormat::R32Float),
+    ("rg16unorm", TextureFormat::Rg16Unorm),
+    ("rg16snorm", TextureFormat::Rg16Snorm),
+    ("rg16uint", TextureFormat::Rg16Uint),
+    ("rg16sint", TextureFormat::Rg16Sint),
+    ("rg16float", TextureFormat::Rg16Float),
+    ("rgba8unorm", TextureFormat::Rgba8Unorm),
+    ("rgba8snorm", TextureFormat::Rgba8Snorm),
+    ("rgba8uint", TextureFormat::Rgba8Uint),
+    ("rgba8sint", TextureFormat::Rgba8Sint),
+    ("rgb10a2uint", TextureFormat::Rgb10a2Uint),
+    ("rgb10a2unorm", TextureFormat::Rgb10a2Unorm),
+    ("rg11b10ufloat", TextureFormat::Rg11b10Ufloat),
+    ("r64uint", TextureFormat::R64Uint),
+    ("rg32uint", TextureFormat::Rg32Uint),
+    ("rg32sint", TextureFormat::Rg32Sint),
+    ("rg32float", TextureFormat::Rg32Float),
+    ("rgba16unorm", TextureFormat::Rgba16Unorm),
+    ("rgba16snorm", TextureFormat::Rgba16Snorm),
+    ("rgba16uint", TextureFormat::Rgba16Uint),
+    ("rgba16sint", TextureFormat::Rgba16Sint),
+    ("rgba16float", TextureFormat::Rgba16Float),
+    ("rgba32uint", TextureFormat::Rgba32Uint),
+    ("rgba32sint", TextureFormat::Rgba32Sint),
+    ("rgba32float", TextureFormat::Rgba32Float),
+    ("bgra8unorm", TextureFormat::Bgra8Unorm),
+];
+
+const TY_TEXTURES: [(&str, Option<&str>); 13] = [
+    ("texture_1d", None),
+    ("texture_2d", None),
+    ("texture_2d_array", None),
+    ("texture_3d", None),
+    ("texture_cube", None),
+    ("texture_multisampled_2d", None),
+    ("texture_depth_2d", None),
+    ("texture_depth_2d_array", None),
+    ("texture_depth_cube", None),
+    ("texture_depth_multisampled_2d", None),
+    ("texture_cube_array", Some("downlevel:CUBE_ARRAY_TEXTURES")),
+    (
+        "texture_depth_cube_array",
+        Some("downlevel:CUBE_ARRAY_TEXTURES"),
+    ),
+    ("texture_external", Some("feature:EXTERNAL_TEXTURE")),
+];
+
+const TY_STORAGE_TEXTURES: [&str; 4] = [
+    "texture_storage_1d",
+    "texture_storage_2d",
+    "texture_storage_2d_array",
+    "texture_storage_3d",
+];
+
+// TASK-1625（ART-132）: テクスチャ型は 13 個を表のとおり通し、storage の 4 個は operand、表に無い名前は鍵を引かずに拒む
+#[test]
+fn texture_types_follow_the_table() {
+    for (name, key) in TY_TEXTURES {
+        let ok = ty_run(table_s2(), |t| check_texture_type(name, None, t));
+        assert_eq!(ok, (Ok(()), key.into_iter().collect()), "{name}");
+        let off: Vec<&'static str> = key.into_iter().collect();
+        let got = ty_run(table_off(&off), |t| check_texture_type(name, None, t));
+        let want: Probe = match key {
+            Some(k) => (lacks(name, k, "S0"), vec![k]),
+            None => (Ok(()), vec![]),
+        };
+        assert_eq!(got, want, "{name}");
+        let other = ty_run(table_s2(), |t| {
+            check_storage_texture_type(
+                name,
+                TextureFormat::Rgba8Unorm,
+                StorageTextureAccess::WriteOnly,
+                ShaderStageSet::COMPUTE,
+                None,
+                t,
+            )
+        });
+        assert_eq!(other, (unrecognized(name), vec![]), "{name}");
+    }
+    for name in TY_STORAGE_TEXTURES {
+        let got = ty_run(table_s2(), |t| check_texture_type(name, None, t));
+        assert_eq!(got, (rule(name, "operand"), vec![]), "{name}");
+    }
+    for name in [
+        "texture_4d",
+        "",
+        "Texture_2d",
+        "texture_storage_cube",
+        "位置",
+    ] {
+        let tail = if name == "位置" { "6 bytes" } else { name };
+        let got = ty_run(table_s2(), |t| check_texture_type(name, None, t));
+        assert_eq!(got, (unrecognized(tail), vec![]), "{name:?}");
+    }
+}
+
+// TASK-1625（ART-132）: storage の形式の綴りは 41 個だけが完全一致で形式へ写り、ほかは None
+#[test]
+fn storage_texel_formats_map_exactly_forty_one_names() {
+    for (name, format) in TY_FORMATS {
+        assert_eq!(storage_texel_format(name), Some(format), "{name}");
+    }
+    for (i, (name, _)) in TY_FORMATS.iter().enumerate() {
+        assert!(!TY_FORMATS[..i].iter().any(|(n, _)| n == name), "{name}");
+    }
+    for name in [
+        "rgba8unorm-srgb",
+        "RGBA8UNORM",
+        "depth32float",
+        "",
+        "rgba8unorm ",
+        "bgra8unorm-srgb",
+    ] {
+        assert_eq!(storage_texel_format(name), None, "{name:?}");
+    }
+}
+
+const TY_ACCESSES: [(StorageTextureAccess, &str, &str, TextureFormatFeature); 4] = [
+    (
+        StorageTextureAccess::ReadOnly,
+        "read",
+        "StorageReadOnly",
+        TextureFormatFeature::StorageReadOnly,
+    ),
+    (
+        StorageTextureAccess::WriteOnly,
+        "write",
+        "StorageWriteOnly",
+        TextureFormatFeature::StorageWriteOnly,
+    ),
+    (
+        StorageTextureAccess::ReadWrite,
+        "read_write",
+        "StorageReadWrite",
+        TextureFormatFeature::StorageReadWrite,
+    ),
+    (
+        StorageTextureAccess::Atomic,
+        "atomic",
+        "StorageAtomic",
+        TextureFormatFeature::StorageAtomic,
+    ),
+];
+
+type Weak = Option<(TextureFormatFeature, Option<CapabilityQuery>)>;
+
+/// 形式ごとの値を返す device。`weak` の要素だけを省くか別の値にし、呼ばれた回数を数える。
+struct FormatDevice {
+    table: CapabilityTable,
+    weak: Weak,
+    calls: Cell<usize>,
+}
+
+impl Capabilities for FormatDevice {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.table.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        &TY_LIMITS
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.table.query_ex(feature)
+    }
+
+    fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+        self.calls.set(self.calls.get() + 1);
+        let s2 = level(CapabilityLevel::S2);
+        let mut elements = vec![(TextureFormatFeature::UsageStorageBinding, s2)];
+        for (_, _, _, element) in TY_ACCESSES {
+            match self.weak {
+                Some((weak, replaced)) if weak == element => {
+                    if let Some(query) = replaced {
+                        elements.push((element, query));
+                    }
+                }
+                _ => elements.push((element, s2)),
+            }
+        }
+        TextureFormatFeatures::new(s2, &elements).expect("valid elements")
+    }
+}
+
+/// 結果、読んだ鍵の並び、形式ごとの値を引いた回数。
+fn ty_fmt_run(
+    off: &[&'static str],
+    weak: Weak,
+    call: impl FnOnce(&FormatDevice) -> Result<(), ContractError>,
+) -> (Probe, usize) {
+    let log = Arc::new(StepLog::new());
+    let device = FormatDevice {
+        table: table_off(off).with_log(Arc::clone(&log)),
+        weak,
+        calls: Cell::new(0),
+    };
+    let result = flatten(call(&device));
+    ((result, read_keys(&log)), device.calls.get())
+}
+
+fn ty_format_key(format: TextureFormat) -> Option<&'static str> {
+    match format {
+        TextureFormat::R16Unorm
+        | TextureFormat::R16Snorm
+        | TextureFormat::Rg16Unorm
+        | TextureFormat::Rg16Snorm
+        | TextureFormat::Rgba16Unorm
+        | TextureFormat::Rgba16Snorm => Some(TY_16BIT),
+        TextureFormat::Bgra8Unorm => Some(TY_BGRA),
+        TextureFormat::R64Uint => Some(TY_INT64_ATOMIC),
+        _ => None,
+    }
+}
+
+/// 形式とアクセスが要る鍵（計算段で、照らす順）。
+fn ty_required(format: TextureFormat, access: StorageTextureAccess) -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = ty_format_key(format).into_iter().collect();
+    if access == StorageTextureAccess::Atomic && format != TextureFormat::R64Uint {
+        keys.push(TY_ATOMIC);
+    }
+    keys
+}
+
+fn ty_storage_call(
+    d: &impl Capabilities,
+    format: TextureFormat,
+    access: StorageTextureAccess,
+    stages: ShaderStageSet,
+) -> Result<(), ContractError> {
+    check_storage_texture_type("texture_storage_2d", format, access, stages, None, d)
+}
+
+fn ty_storage_named_call(
+    type_name: &str,
+    d: &impl Capabilities,
+    format: TextureFormat,
+    access: StorageTextureAccess,
+) -> Result<(), ContractError> {
+    check_storage_texture_type(type_name, format, access, ShaderStageSet::COMPUTE, None, d)
+}
+
+fn ty_storage_word(name: &str, access: &str) -> String {
+    format!("texture_storage_2d<{name}, {access}>")
+}
+
+fn ty_element_missing(word: &str, element: &str, text: &str) -> Outcome {
+    Err(format!(
+        "language item not supported by device: {word}: {element}={text}"
+    ))
+}
+
+// TASK-1625（ART-132）: 形式 41 個とアクセス 4 個は、全部の要素が S2 なら通り、要る鍵と要素を 1 つずつ欠くと欠けたものを返す
+#[test]
+fn storage_textures_follow_format_access_and_elements() {
+    assert_eq!(TY_FORMATS.len(), 41);
+    for (name, format) in TY_FORMATS {
+        for (access, access_name, element_name, element) in TY_ACCESSES {
+            let word = ty_storage_word(name, access_name);
+            let required = ty_required(format, access);
+            let compute = ShaderStageSet::COMPUTE;
+            let got = ty_fmt_run(&[], None, |d| ty_storage_call(d, format, access, compute));
+            assert_eq!(got, ((Ok(()), required.clone()), 1), "{word}");
+            for (i, key) in required.iter().enumerate() {
+                let got = ty_fmt_run(&[key], None, |d| {
+                    ty_storage_call(d, format, access, compute)
+                });
+                let want = ((lacks(&word, key, "S0"), required[..=i].to_vec()), 0);
+                assert_eq!(got, want, "{word} {key}");
+            }
+            for replaced in [None, Some(level(CapabilityLevel::S1))] {
+                let text = if replaced.is_some() {
+                    "S1"
+                } else {
+                    "Unsupported(UnknownFeature)"
+                };
+                let got = ty_fmt_run(&[], Some((element, replaced)), |d| {
+                    ty_storage_call(d, format, access, compute)
+                });
+                let want = (
+                    (
+                        ty_element_missing(&word, element_name, text),
+                        required.clone(),
+                    ),
+                    1,
+                );
+                assert_eq!(got, want, "{word} {text}");
+                for (other, _, _, other_element) in TY_ACCESSES {
+                    if other == access {
+                        continue;
+                    }
+                    let got = ty_fmt_run(&[], Some((other_element, replaced)), |d| {
+                        ty_storage_call(d, format, access, compute)
+                    });
+                    assert_eq!(
+                        got,
+                        ((Ok(()), required.clone()), 1),
+                        "{word} {other_element:?}"
+                    );
+                }
+            }
+        }
+    }
+    let word = ty_storage_word("r64uint", "atomic");
+    let got = ty_fmt_run(&[TY_ATOMIC], None, |d| {
+        ty_storage_call(
+            d,
+            TextureFormat::R64Uint,
+            StorageTextureAccess::Atomic,
+            ShaderStageSet::COMPUTE,
+        )
+    });
+    assert_eq!(got, ((Ok(()), vec![TY_INT64_ATOMIC]), 1), "{word}");
+    for format in [TextureFormat::Rgba8UnormSrgb, TextureFormat::Depth32Float] {
+        let got = ty_fmt_run(&[], None, |d| {
+            ty_storage_call(
+                d,
+                format,
+                StorageTextureAccess::WriteOnly,
+                ShaderStageSet::COMPUTE,
+            )
+        });
+        assert_eq!(
+            got,
+            ((rule("texture_storage_2d", "operand"), vec![]), 0),
+            "{format:?}"
+        );
+    }
+}
+
+// TASK-1625（ART-132）: storage texture の書き込みの鍵は ReadOnly 以外が頂点と fragment で引き、形式とアクセスの鍵が先に返る
+#[test]
+fn storage_texture_write_keys_follow_stage_and_access() {
+    let offs: [&[&'static str]; 4] = [&[], &[TY_VWS], &[TY_FWS], &[TY_VWS, TY_FWS]];
+    let format = TextureFormat::Rgba8Unorm;
+    for (access, access_name, _, _) in TY_ACCESSES {
+        let word = ty_storage_word("rgba8unorm", access_name);
+        for members in ty_stage_sets() {
+            let stages = ty_union(&members);
+            for off in offs {
+                let got = ty_fmt_run(off, None, |d| ty_storage_call(d, format, access, stages));
+                let mut keys: Vec<&'static str> = Vec::new();
+                if access == StorageTextureAccess::Atomic {
+                    keys.push(TY_ATOMIC);
+                }
+                if access != StorageTextureAccess::ReadOnly {
+                    if members.contains(&ShaderStageSet::VERTEX) {
+                        keys.push(TY_VWS);
+                    }
+                    if members.contains(&ShaderStageSet::FRAGMENT) {
+                        keys.push(TY_FWS);
+                    }
+                }
+                let mut reads = Vec::new();
+                let mut want = None;
+                for key in keys {
+                    reads.push(key);
+                    if off.contains(&key) {
+                        want = Some(((lacks(&word, key, "S0"), reads.clone()), 0));
+                        break;
+                    }
+                }
+                let want = want.unwrap_or(((Ok(()), reads), 1));
+                assert_eq!(got, want, "{word} {members:?} {off:?}");
+            }
+        }
+    }
+    let both = [TY_VWS, TY_FWS];
+    let vertex = ShaderStageSet::VERTEX;
+    let word = ty_storage_word("r16unorm", "write");
+    let got = ty_fmt_run(&[TY_16BIT, TY_VWS], None, |d| {
+        ty_storage_call(
+            d,
+            TextureFormat::R16Unorm,
+            StorageTextureAccess::WriteOnly,
+            vertex,
+        )
+    });
+    assert_eq!(got, ((lacks(&word, TY_16BIT, "S0"), vec![TY_16BIT]), 0));
+    let word = ty_storage_word("rgba8unorm", "atomic");
+    let got = ty_fmt_run(&[TY_ATOMIC, TY_VWS], None, |d| {
+        ty_storage_call(d, format, StorageTextureAccess::Atomic, vertex)
+    });
+    assert_eq!(got, ((lacks(&word, TY_ATOMIC, "S0"), vec![TY_ATOMIC]), 0));
+    let word = ty_storage_word("rgba8unorm", "write");
+    let weak = Some((TextureFormatFeature::StorageWriteOnly, None));
+    let got = ty_fmt_run(&both, weak, |d| {
+        ty_storage_call(d, format, StorageTextureAccess::WriteOnly, vertex)
+    });
+    assert_eq!(got, ((lacks(&word, TY_VWS, "S0"), vec![TY_VWS]), 0));
+    let got = ty_fmt_run(&both, None, |d| {
+        ty_storage_call(d, format, StorageTextureAccess::ReadOnly, vertex)
+    });
+    assert_eq!(got, ((Ok(()), vec![]), 1));
+}
+
+// TASK-1625（ART-132）: 形式ごとの値を返さない device は、どの形式とアクセスの組も要素の欠けで拒み、形式の鍵を 1 回だけ読む
+#[test]
+fn devices_without_format_elements_reject_every_pair() {
+    for (name, format) in TY_FORMATS {
+        for (access, access_name, element_name, _) in TY_ACCESSES {
+            let word = ty_storage_word(name, access_name);
+            let got = ty_run(table_s2(), |t| {
+                ty_storage_call(t, format, access, ShaderStageSet::COMPUTE)
+            });
+            let texformat = format!("texformat:{format:?}");
+            let mut reads = ty_required(format, access);
+            reads.push(texformat.as_str());
+            let want_reads: Vec<&str> = reads;
+            assert_eq!(
+                got.0,
+                ty_element_missing(&word, element_name, "Unsupported(UnknownFeature)")
+            );
+            assert_eq!(got.1, want_reads, "{word}");
+        }
+    }
+}
+
+// TASK-1625（ART-132）: 形式ごとの値は規則を全部通った後に 1 回だけ引き、表に無い名前と operand の拒否では引かない
+#[test]
+fn format_elements_are_read_once_and_only_after_the_rules() {
+    let compute = ShaderStageSet::COMPUTE;
+    let format = TextureFormat::Rgba8Unorm;
+    let access = StorageTextureAccess::ReadWrite;
+    let got = ty_fmt_run(&[], None, |d| {
+        check_storage_texture_type("texture_2d", format, access, compute, None, d)
+    });
+    assert_eq!(got, ((unrecognized("texture_2d"), vec![]), 0));
+    let got = ty_fmt_run(&[], None, |d| {
+        check_storage_texture_type("", format, access, compute, None, d)
+    });
+    assert_eq!(got, ((unrecognized(""), vec![]), 0));
+    let got = ty_fmt_run(&[], None, |d| {
+        ty_storage_call(d, TextureFormat::Rgba8UnormSrgb, access, compute)
+    });
+    assert_eq!(got, ((rule("texture_storage_2d", "operand"), vec![]), 0));
+    let got = ty_fmt_run(&[], None, |d| ty_storage_call(d, format, access, compute));
+    assert_eq!(got, ((Ok(()), vec![]), 1));
+    let weak = Some((TextureFormatFeature::StorageReadWrite, None));
+    let got = ty_fmt_run(&[], weak, |d| ty_storage_call(d, format, access, compute));
+    assert_eq!(got.1, 1);
+    assert!(got.0.0.is_err());
+}
+
+// TASK-1625（ART-132）: 4 種の storage texture 名はどれも同じ規則で受理され、拒否の語に名前が反映される
+#[test]
+fn every_storage_texture_name_is_accepted_and_named_in_errors() {
+    let format = TextureFormat::Rgba8Unorm;
+    let access = StorageTextureAccess::WriteOnly;
+    for type_name in TY_STORAGE_TEXTURES {
+        let got = ty_fmt_run(&[], None, |d| {
+            ty_storage_named_call(type_name, d, format, access)
+        });
+        assert_eq!(got, ((Ok(()), vec![]), 1), "{type_name}");
+        let got = ty_fmt_run(&[], None, |d| {
+            ty_storage_named_call(type_name, d, TextureFormat::Rgba8UnormSrgb, access)
+        });
+        assert_eq!(
+            got,
+            ((rule(type_name, "operand"), vec![]), 0),
+            "{type_name}"
+        );
+        let key = ty_format_key(TextureFormat::Bgra8Unorm).expect("bgra8unorm は鍵が要る");
+        let got = ty_fmt_run(&[key], None, |d| {
+            ty_storage_named_call(type_name, d, TextureFormat::Bgra8Unorm, access)
+        });
+        let word = format!("{type_name}<bgra8unorm, write>");
+        assert_eq!(got.0.0, lacks(&word, key, "S0"), "{type_name}");
+    }
+}
