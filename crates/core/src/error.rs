@@ -96,6 +96,18 @@ pub enum ContractError {
         /// 上限の個数。
         capacity: u32,
     },
+    /// 失敗した起動の後に、実行せず止めた操作。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::{ContractError, FailureClass};
+    /// let e = ContractError::PropagatedFailure { op: "dispatch" };
+    /// assert!(e.to_string().starts_with("skipped after a failed launch: "));
+    /// assert_eq!(e.failure_class(), FailureClass::Runtime);
+    /// ```
+    PropagatedFailure {
+        /// 止めた操作の名前。
+        op: &'static str,
+    },
 }
 
 impl fmt::Display for ContractError {
@@ -143,6 +155,7 @@ impl fmt::Display for ContractError {
                 f,
                 "capacity exceeded on {backend:?}: {op} (capacity {capacity})"
             ),
+            Self::PropagatedFailure { op } => write!(f, "skipped after a failed launch: {op}"),
         }
     }
 }
@@ -182,7 +195,8 @@ impl ContractError {
             | Self::ValidationFailed(_)
             | Self::BackendFailure { .. }
             | Self::DeviceIdentityMismatch { .. }
-            | Self::CapacityExceeded { .. } => FailureClass::Runtime,
+            | Self::CapacityExceeded { .. }
+            | Self::PropagatedFailure { .. } => FailureClass::Runtime,
             Self::DeviceLost { .. } => FailureClass::DeviceLost,
             Self::Timeout => FailureClass::CompletionUnknown,
             Self::CapabilityInsufficient { .. }

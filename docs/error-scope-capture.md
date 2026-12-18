@@ -14,6 +14,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `ValidationFailed`・`InvalidArgument`・`DeviceMismatch`・`InvalidCombination`・`ArtifactRejected`・`Unsupported`・`CapabilityInsufficient`・`DeviceIdentityMismatch`・`UnsupportedExtensionDefault` | `Some(Validation)` |
 | `AllocationFailed` | `Some(OutOfMemory)` |
 | `BackendFailure`・`CapacityExceeded` | `Some(Internal)` |
+| `PropagatedFailure` | `Some(Internal)` |
 | `DeviceLost`・`Timeout`・`DeviceUnavailable` | `None` |
 
 確かめ方:
@@ -49,7 +50,7 @@ make doctest-error-code-check
 - 所在: `crates/core/tests/error_scope_capture.rs`（feature `fault-injection` の裏）。公開のパスと、故障の差し込みの既存の部品だけを使う
 - 示す動き（受け皿〔`record_returned`・`capture_unreturned`〕または見本の検証の報告へ渡した値が範囲に入る）:
     - 検証・メモリ不足・内部の各範囲は、自分の種類の値の最初の 1 件だけを持ち、2 件目以降は `suppressed_count` に数える
-    - 値の種類が範囲の種類と合うときだけ範囲に入る。15 値・3 種類・2 つの受け皿の全 90 組を表で照らす
+    - 値の種類が範囲の種類と合うときだけ範囲に入る。16 値・3 種類・2 つの受け皿の全 96 組を表で照らす
     - 範囲に入った検証の報告は、検証の関数にも捕捉されなかったエラーの関数にも保持の列にも届かない
     - `capture_unreturned` は、範囲に入った値と `DeviceLost` で `None`、ほかは値を返す
     - `Timeout` と `DeviceLost` はどの範囲にも入らない
@@ -65,7 +66,7 @@ cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_
 
 - 所在: `crates/core/tests/error_scope_nesting.rs`（feature の条件なし）。公開のパスと `ErrorRouter` だけを使う
 - 示す動き（受け皿 `record_returned` へ渡した値が範囲に入る）:
-    - 値は、種類が合う最も内側の範囲 1 つだけに入る。外側 3 種類・内側 3 種類・15 値の全 135 組を表で照らす
+    - 値は、種類が合う最も内側の範囲 1 つだけに入る。外側 3 種類・内側 3 種類・16 値の全 144 組を表で照らす
     - 内側の範囲を `pop` で閉じると、その値も件数も外側へ移らない。閉じた後に渡した値は外側の範囲に入る
     - 内側の範囲を `pop` せずに落とすと、最初の値と件数が外側の同じ種類の範囲へ移る。外側が値を持っていれば、移った値も件数に数える
     - 外側に同じ種類の範囲が無いときに落とすと、件数は `take_uncaptured_errors` の件数に足される。最初の値は、関数が未登録なら `take_uncaptured_errors` で取り出せ、関数を登録してあれば次の `deliver_pending` で 1 回届く
