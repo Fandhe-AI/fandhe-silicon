@@ -63,6 +63,11 @@ impl CoreCounters {
 }
 
 /// 背後実装の層の計数器の写し。欄は非公開で、外から欄を並べては作れない。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::allocator_report::BackendCounters;
+/// let _ = BackendCounters { lower_allocations: 1, lower_releases: 0, held_bytes: 0 };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendCounters {
     lower_allocations: u64,
