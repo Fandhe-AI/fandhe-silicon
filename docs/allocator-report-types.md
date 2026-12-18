@@ -33,3 +33,20 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --lib allocator_report
 cargo test -p fandhe-silicon-core --doc allocator_report
 ```
+
+## 割り当ての報告と照らし
+
+公開のパスは `fandhe_silicon_core::allocator_report::{AllocationReport, MemoryBlockReport, AllocatorReport, check_allocator_report}`。型の欄はどれも非公開。
+
+- `AllocationReport::new(size, block)` で作り、`with_name`・`with_user_data` で名前と利用者データを付ける。名前の付け直しは最後の値が残る。読む口は `name`（付けていないと `None`、空の名前は `Some("")`）・`size`・`user_data`・`block`
+- `MemoryBlockReport::new(size, used)`、読む口は `size`・`used`
+- `AllocatorReport::new(allocations, blocks)` はどんな並びも受け、照らさない。読む口は `allocations`・`blocks`・`allocated_bytes`・`used_bytes`。和は `u128` で取り、あふれない
+
+`check_allocator_report` は、次の順で最初に当たった不一致を `ContractError::InvalidArgument` で返す。文言の頭は doctest で確かめる。
+
+| 条件 | 文言の頭 |
+| ---- | -------- |
+| 割り当てが並びの外のブロックを指す | `allocation refers to a block outside the report` |
+| ブロックの使用中の大きさが、そのブロックを指す割り当ての和と違う | `block used size does not match its allocations` |
+| 使用中の大きさがブロックの大きさを超える | `block used size exceeds the block size` |
+| 割り当ての和とブロックの使用中の和が違う | `allocated bytes do not match the used bytes of the blocks` |

@@ -4,6 +4,8 @@
 //! 背後実装の層（[`BackendCounters`]）は下位への確保・返却の数と保持中の大きさを持つ。
 //! どの算術も飽和で止まり、panic しない。feature の条件なしで公開される。
 
+use crate::error::ContractError;
+
 /// 資源の種別。値を足しても外の match が壊れないよう `#[non_exhaustive]` にしている。
 ///
 /// ```
@@ -268,6 +270,247 @@ impl InternalCounters {
     }
 }
 
+/// 1 つの割り当ての報告。欄は非公開で、位置・ハンドル・アドレス・内容の欄は持たない。
+///
+/// ```
+/// use fandhe_silicon_core::allocator_report::AllocationReport;
+/// let named = AllocationReport::new(64, 0).with_name("");
+/// assert_eq!(named.name(), Some(""));
+/// assert_eq!(AllocationReport::new(64, 0).name(), None);
+/// let tagged = AllocationReport::new(64, 1).with_user_data(7);
+/// assert_eq!((tagged.size(), tagged.user_data(), tagged.block()), (64, Some(7), 1));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllocationReport {
+    name: Option<String>,
+    size: u64,
+    user_data: Option<u64>,
+    block: usize,
+}
+
+impl AllocationReport {
+    /// 大きさと、同じ報告のブロックの並びの位置から作る。名前と利用者データは無い。
+    #[must_use]
+    pub fn new(size: u64, block: usize) -> Self {
+        Self {
+            name: None,
+            size,
+            user_data: None,
+            block,
+        }
+    }
+
+    /// 名前を付ける。付け直すと最後に呼んだ値が残る。
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// 利用者データを付ける。
+    #[must_use]
+    pub fn with_user_data(mut self, value: u64) -> Self {
+        self.user_data = Some(value);
+        self
+    }
+
+    /// 名前。付けていないと `None`、空の名前は `Some("")`。
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// 割り当ての大きさ（バイト）。
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// 利用者データ。
+    #[must_use]
+    pub const fn user_data(&self) -> Option<u64> {
+        self.user_data
+    }
+
+    /// 同じ報告のブロックの並びの位置。
+    #[must_use]
+    pub const fn block(&self) -> usize {
+        self.block
+    }
+}
+
+/// 1 つのブロックの報告。大きさと使用中の大きさだけを持つ。
+///
+/// ```
+/// use fandhe_silicon_core::allocator_report::MemoryBlockReport;
+/// let b = MemoryBlockReport::new(256, 64);
+/// assert_eq!((b.size(), b.used()), (256, 64));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryBlockReport {
+    size: u64,
+    used: u64,
+}
+
+impl MemoryBlockReport {
+    /// ブロックの大きさと使用中の大きさから作る。
+    #[must_use]
+    pub const fn new(size: u64, used: u64) -> Self {
+        Self { size, used }
+    }
+
+    /// ブロックの大きさ（バイト）。
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// 使用中の大きさ（バイト）。
+    #[must_use]
+    pub const fn used(&self) -> u64 {
+        self.used
+    }
+}
+
+/// 割り当てとブロックの報告。`new` は並びを照らさずに受けるので、
+/// 返す前に [`check_allocator_report`] を呼ぶ。
+///
+/// ```
+/// use fandhe_silicon_core::allocator_report::{
+///     check_allocator_report, AllocationReport, AllocatorReport, MemoryBlockReport,
+/// };
+/// let report = AllocatorReport::new(
+///     vec![
+///         AllocationReport::new(64, 0),
+///         AllocationReport::new(32, 0),
+///         AllocationReport::new(128, 1),
+///     ],
+///     vec![MemoryBlockReport::new(256, 96), MemoryBlockReport::new(256, 128)],
+/// );
+/// assert!(check_allocator_report(&report).is_ok());
+/// assert_eq!(report.allocated_bytes(), 224);
+/// assert_eq!(report.used_bytes(), 224);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AllocatorReport {
+    allocations: Vec<AllocationReport>,
+    blocks: Vec<MemoryBlockReport>,
+}
+
+impl AllocatorReport {
+    /// 割り当ての並びとブロックの並びから作る。どんな並びも受け、照らさない。
+    #[must_use]
+    pub fn new(allocations: Vec<AllocationReport>, blocks: Vec<MemoryBlockReport>) -> Self {
+        Self {
+            allocations,
+            blocks,
+        }
+    }
+
+    /// 割り当ての並び。
+    #[must_use]
+    pub fn allocations(&self) -> &[AllocationReport] {
+        &self.allocations
+    }
+
+    /// ブロックの並び。
+    #[must_use]
+    pub fn blocks(&self) -> &[MemoryBlockReport] {
+        &self.blocks
+    }
+
+    /// 割り当ての大きさの和。`u128` で取るのであふれない。
+    #[must_use]
+    pub fn allocated_bytes(&self) -> u128 {
+        self.allocations.iter().map(|a| u128::from(a.size)).sum()
+    }
+
+    /// ブロックの使用中の大きさの和。`u128` で取るのであふれない。
+    #[must_use]
+    pub fn used_bytes(&self) -> u128 {
+        self.blocks.iter().map(|b| u128::from(b.used)).sum()
+    }
+}
+
+/// 報告の内側の食い違いを照らす。最初に見つけた 1 つを `InvalidArgument` で返す。
+///
+/// 順は、割り当てが範囲の外のブロックを指す、ブロックごとの使用中の大きさと割り当ての和の不一致、
+/// 使用中の大きさがブロックの大きさを超える、全体の和の不一致。
+///
+/// ```
+/// use fandhe_silicon_core::allocator_report::{
+///     check_allocator_report, AllocationReport, AllocatorReport, MemoryBlockReport,
+/// };
+/// use fandhe_silicon_core::error::ContractError;
+///
+/// let outside = AllocatorReport::new(
+///     vec![AllocationReport::new(8, 1)],
+///     vec![MemoryBlockReport::new(16, 8)],
+/// );
+/// let r = check_allocator_report(&outside);
+/// assert!(matches!(r, Err(ContractError::InvalidArgument(ref s))
+///     if s.starts_with("allocation refers to a block outside the report")));
+///
+/// let mismatch = AllocatorReport::new(
+///     vec![AllocationReport::new(8, 0)],
+///     vec![MemoryBlockReport::new(16, 4)],
+/// );
+/// let r = check_allocator_report(&mismatch);
+/// assert!(matches!(r, Err(ContractError::InvalidArgument(ref s))
+///     if s.starts_with("block used size does not match its allocations")));
+///
+/// let exceeds = AllocatorReport::new(
+///     vec![AllocationReport::new(8, 0)],
+///     vec![MemoryBlockReport::new(4, 8)],
+/// );
+/// let r = check_allocator_report(&exceeds);
+/// assert!(matches!(r, Err(ContractError::InvalidArgument(ref s))
+///     if s.starts_with("block used size exceeds the block size")));
+/// ```
+///
+/// # Errors
+///
+/// 上の順で最初に当たった不一致を `ContractError::InvalidArgument` で返す。
+pub fn check_allocator_report(report: &AllocatorReport) -> Result<(), ContractError> {
+    let block_count = report.blocks.len();
+    for (index, alloc) in report.allocations.iter().enumerate() {
+        if alloc.block >= block_count {
+            return Err(ContractError::InvalidArgument(format!(
+                "allocation refers to a block outside the report: allocation {index} -> block {} of {block_count}",
+                alloc.block
+            )));
+        }
+    }
+    let mut sums = vec![0u128; block_count];
+    for alloc in &report.allocations {
+        if let Some(sum) = sums.get_mut(alloc.block) {
+            *sum += u128::from(alloc.size);
+        }
+    }
+    for (index, (block, sum)) in report.blocks.iter().zip(&sums).enumerate() {
+        if u128::from(block.used) != *sum {
+            return Err(ContractError::InvalidArgument(format!(
+                "block used size does not match its allocations: block {index} used {} sum {sum}",
+                block.used
+            )));
+        }
+        if block.used > block.size {
+            return Err(ContractError::InvalidArgument(format!(
+                "block used size exceeds the block size: block {index} used {} size {}",
+                block.used, block.size
+            )));
+        }
+    }
+    if report.allocated_bytes() != report.used_bytes() {
+        return Err(ContractError::InvalidArgument(format!(
+            "allocated bytes do not match the used bytes of the blocks: {} vs {}",
+            report.allocated_bytes(),
+            report.used_bytes()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +602,25 @@ mod tests {
         c.record_free(B);
         assert_eq!(c.backend(B), backend_before);
         assert_eq!(c.core(B).released(), 1);
+    }
+
+    #[test]
+    fn report_sums_do_not_overflow() {
+        let report = AllocatorReport::new(
+            vec![
+                AllocationReport::new(u64::MAX, 0),
+                AllocationReport::new(u64::MAX, 0),
+            ],
+            vec![MemoryBlockReport::new(u64::MAX, u64::MAX)],
+        );
+        assert_eq!(report.allocated_bytes(), 2 * u128::from(u64::MAX));
+        assert!(check_allocator_report(&report).is_err());
+    }
+
+    #[test]
+    fn with_name_overwrites_and_empty_report_passes() {
+        let a = AllocationReport::new(1, 0).with_name("a").with_name("b");
+        assert_eq!(a.name(), Some("b"));
+        assert!(check_allocator_report(&AllocatorReport::default()).is_ok());
     }
 }
