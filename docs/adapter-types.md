@@ -99,3 +99,78 @@ cargo test -p fandhe-silicon-core --test adapter_types
 ```text
 cargo test -p fandhe-silicon-core --test adapter_failure
 ```
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1408 の 2/6〜5/6 の squash が足したものを、base `7222b91533a0b31e67ba6770962d34b7e380130e` で引いた出力を置く。
+
+### 型・関数・定数・試験の名前の件数
+
+公開の項目は `git grep -nE '^ *pub (const )?(fn|struct|enum|const) <名前>\b' <base> -- crates/core/src/adapter.rs` で引いた（`パス:行`）。`new` は 2 つの型に 1 つずつあり、2 行出る。試験の関数は `git grep -cwE 'fn <名前>' <base> -- <ファイル>` の件数を引き、各 1 件だったものは「（各 1）:」に続けて名前を中黒区切りで並べた。補助の関数は載せていない。
+
+```text
+crates/core/src/adapter.rs:14 PowerPreference
+crates/core/src/adapter.rs:26 NoSurface
+crates/core/src/adapter.rs:58 AdapterOptions
+crates/core/src/adapter.rs:81 DeviceType
+crates/core/src/adapter.rs:97 FeatureLevel
+crates/core/src/adapter.rs:108 FeatureLevelSupport
+crates/core/src/adapter.rs:118 UnavailableReason
+crates/core/src/adapter.rs:128 InfoValue
+crates/core/src/adapter.rs:171 AdapterInfo
+crates/core/src/adapter.rs:291 AdapterConsumption
+crates/core/src/adapter.rs:336 ConsumptionAttempt
+crates/core/src/adapter.rs:218 NO_ADAPTERS_FOUND
+crates/core/src/adapter.rs:220 NO_FALLBACK_ADAPTER
+crates/core/src/adapter.rs:222 NO_COMPATIBLE_ADAPTER
+crates/core/src/adapter.rs:224 ADAPTER_ALREADY_CONSUMED
+crates/core/src/adapter.rs:243 no_adapters_found
+crates/core/src/adapter.rs:249 no_fallback_adapter
+crates/core/src/adapter.rs:255 no_compatible_adapter
+crates/core/src/adapter.rs:199 new
+crates/core/src/adapter.rs:298 new
+crates/core/src/adapter.rs:306 is_consumed
+crates/core/src/adapter.rs:315 try_begin
+crates/core/src/adapter.rs:343 commit
+```
+
+`tests/adapter_types.rs`（各 1）: `device_type_has_five_values`・`device_type_stays_non_exhaustive`・`power_preference_defaults_to_none`・`options_default_has_no_conditions`・`info_new_keeps_backend_and_type`・`info_fields_hold_each_state`・`feature_level_values`・`info_value_and_reason_stay_non_exhaustive`
+
+`tests/adapter_failure.rs`（各 1）: `no_adapter_errors_are_device_unavailable`・`no_adapter_phrases_are_fixed_and_distinct`・`consumption_succeeds_once`・`dropped_attempt_does_not_consume`・`markers_are_independent`・`only_one_thread_consumes`
+
+`adapter.rs` の単体試験（`#[test]` の付いた 5 本、各 1）: `new_fills_nine_fields_with_no_source`・`adapter_failures_carry_phrase_and_backend`・`default_options_have_no_surface`・`dropped_attempt_restores_marker`・`marker_is_set_during_attempt`
+
+### 試験の件数
+
+```text
+cargo test -p fandhe-silicon-core --test adapter_types
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test -p fandhe-silicon-core --test adapter_failure
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test -p fandhe-silicon-core --lib adapter
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 491 filtered out
+cargo test -p fandhe-silicon-core --doc adapter
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out
+```
+
+`--doc` は 2 回の実行の結果が出る。
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える（`git grep -cE '^\s*#\[ignore' <base> -- <ファイル>`）。対象の 3 ファイル（`crates/core/src/adapter.rs`・`crates/core/tests/adapter_types.rs`・`crates/core/tests/adapter_failure.rs`）はどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash の差で測る。依存は `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/core/Cargo.toml` の差の行数。unsafe は `crates` の変更行のうち `unsafe` を含む行数。`#[ignore]` は変更行のうち行頭の属性の行数。
+
+| 段 | squash | 依存の差 | unsafe の差 | `#[ignore]` の増減 |
+| -- | ------ | -------- | ----------- | ------------------ |
+| 2/6 | `830efc6e` | 0 | 0 | 0 |
+| 3/6 | `c70b051d` | 0 | 0 | 0 |
+| 4/6 | `42b45c15` | 0 | 0 | 0 |
+| 5/6 | `247b05f9` | 0 | 0 | 0 |
+
+### CI の run
+
+5/6 のマージ（`247b05f9fb4c22b54847e14b816c82cc60884850`）を祖先に持つ main の push の run は `50261413180`（`ci.yml`・success。head は `2335c8ca7df126daaba693b1db54b5d2fded7e65`）。
