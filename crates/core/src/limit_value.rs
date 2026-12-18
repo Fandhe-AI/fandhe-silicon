@@ -1,0 +1,343 @@
+//! 値を返す鍵と段階を返す鍵の定数と一覧（TASK-2543）。feature の条件なしで公開される。
+//!
+//! 値の鍵は `ValueKey`（`xlimit:` に続けて小文字の名前）、段階の鍵は `FeatureId`
+//! （`downlevel:`・`cap:` に続けて大文字の名前）。
+
+use crate::capability::FeatureId;
+use crate::value_key::ValueKey;
+
+/// `xlimit:subgroup_min_size` の値の鍵。
+pub const XLIMIT_SUBGROUP_MIN_SIZE: ValueKey = ValueKey("xlimit:subgroup_min_size");
+
+/// `xlimit:subgroup_max_size` の値の鍵。
+pub const XLIMIT_SUBGROUP_MAX_SIZE: ValueKey = ValueKey("xlimit:subgroup_max_size");
+
+/// `xlimit:max_threadgroup_memory_argument_entries` の値の鍵。
+pub const XLIMIT_MAX_THREADGROUP_MEMORY_ARGUMENT_ENTRIES: ValueKey =
+    ValueKey("xlimit:max_threadgroup_memory_argument_entries");
+
+/// `xlimit:max_function_constants` の値の鍵。
+pub const XLIMIT_MAX_FUNCTION_CONSTANTS: ValueKey = ValueKey("xlimit:max_function_constants");
+
+/// `xlimit:max_explicit_imageblock_bytes` の値の鍵。
+pub const XLIMIT_MAX_EXPLICIT_IMAGEBLOCK_BYTES: ValueKey =
+    ValueKey("xlimit:max_explicit_imageblock_bytes");
+
+/// `xlimit:max_implicit_imageblock_bytes` の値の鍵。
+pub const XLIMIT_MAX_IMPLICIT_IMAGEBLOCK_BYTES: ValueKey =
+    ValueKey("xlimit:max_implicit_imageblock_bytes");
+
+/// `xlimit:max_tile_extent_samples_1` の値の鍵。
+pub const XLIMIT_MAX_TILE_EXTENT_SAMPLES_1: ValueKey = ValueKey("xlimit:max_tile_extent_samples_1");
+
+/// `xlimit:max_tile_extent_samples_2` の値の鍵。
+pub const XLIMIT_MAX_TILE_EXTENT_SAMPLES_2: ValueKey = ValueKey("xlimit:max_tile_extent_samples_2");
+
+/// `xlimit:max_tile_extent_samples_4` の値の鍵。
+pub const XLIMIT_MAX_TILE_EXTENT_SAMPLES_4: ValueKey = ValueKey("xlimit:max_tile_extent_samples_4");
+
+/// `xlimit:max_tile_extent_samples_8` の値の鍵。
+pub const XLIMIT_MAX_TILE_EXTENT_SAMPLES_8: ValueKey = ValueKey("xlimit:max_tile_extent_samples_8");
+
+/// `xlimit:max_render_pass_samples` の値の鍵。
+pub const XLIMIT_MAX_RENDER_PASS_SAMPLES: ValueKey = ValueKey("xlimit:max_render_pass_samples");
+
+/// `xlimit:max_tessellation_factor` の値の鍵。
+pub const XLIMIT_MAX_TESSELLATION_FACTOR: ValueKey = ValueKey("xlimit:max_tessellation_factor");
+
+/// `xlimit:max_viewports_and_scissors` の値の鍵。
+pub const XLIMIT_MAX_VIEWPORTS_AND_SCISSORS: ValueKey =
+    ValueKey("xlimit:max_viewports_and_scissors");
+
+/// `xlimit:max_raster_order_groups` の値の鍵。
+pub const XLIMIT_MAX_RASTER_ORDER_GROUPS: ValueKey = ValueKey("xlimit:max_raster_order_groups");
+
+/// `xlimit:max_point_size` の値の鍵。
+pub const XLIMIT_MAX_POINT_SIZE: ValueKey = ValueKey("xlimit:max_point_size");
+
+/// `xlimit:max_visibility_query_offset_bytes` の値の鍵。
+pub const XLIMIT_MAX_VISIBILITY_QUERY_OFFSET_BYTES: ValueKey =
+    ValueKey("xlimit:max_visibility_query_offset_bytes");
+
+/// `xlimit:max_residency_sets_per_queue` の値の鍵。
+pub const XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE: ValueKey =
+    ValueKey("xlimit:max_residency_sets_per_queue");
+
+/// `xlimit:max_residency_sets_per_command_buffer` の値の鍵。
+pub const XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER: ValueKey =
+    ValueKey("xlimit:max_residency_sets_per_command_buffer");
+
+/// `xlimit:max_indirect_command_buffer_commands` の値の鍵。
+pub const XLIMIT_MAX_INDIRECT_COMMAND_BUFFER_COMMANDS: ValueKey =
+    ValueKey("xlimit:max_indirect_command_buffer_commands");
+
+/// `xlimit:max_fences` の値の鍵。
+pub const XLIMIT_MAX_FENCES: ValueKey = ValueKey("xlimit:max_fences");
+
+/// `xlimit:max_io_commands_per_command_buffer` の値の鍵。
+pub const XLIMIT_MAX_IO_COMMANDS_PER_COMMAND_BUFFER: ValueKey =
+    ValueKey("xlimit:max_io_commands_per_command_buffer");
+
+/// `xlimit:max_counter_sample_buffer_length` の値の鍵。
+pub const XLIMIT_MAX_COUNTER_SAMPLE_BUFFER_LENGTH: ValueKey =
+    ValueKey("xlimit:max_counter_sample_buffer_length");
+
+/// `xlimit:max_counter_sample_buffers` の値の鍵。
+pub const XLIMIT_MAX_COUNTER_SAMPLE_BUFFERS: ValueKey =
+    ValueKey("xlimit:max_counter_sample_buffers");
+
+/// `xlimit:max_performance_counter_heaps_per_process` の値の鍵。
+pub const XLIMIT_MAX_PERFORMANCE_COUNTER_HEAPS_PER_PROCESS: ValueKey =
+    ValueKey("xlimit:max_performance_counter_heaps_per_process");
+
+/// `xlimit:max_texture_view_pool_entries` の値の鍵。
+pub const XLIMIT_MAX_TEXTURE_VIEW_POOL_ENTRIES: ValueKey =
+    ValueKey("xlimit:max_texture_view_pool_entries");
+
+/// `xlimit:min_texture_to_buffer_copy_alignment` の値の鍵。
+pub const XLIMIT_MIN_TEXTURE_TO_BUFFER_COPY_ALIGNMENT: ValueKey =
+    ValueKey("xlimit:min_texture_to_buffer_copy_alignment");
+
+/// `xlimit:max_texture_buffer_width` の値の鍵。
+pub const XLIMIT_MAX_TEXTURE_BUFFER_WIDTH: ValueKey = ValueKey("xlimit:max_texture_buffer_width");
+
+/// `xlimit:min_intersection_function_buffer_alignment` の値の鍵。
+pub const XLIMIT_MIN_INTERSECTION_FUNCTION_BUFFER_ALIGNMENT: ValueKey =
+    ValueKey("xlimit:min_intersection_function_buffer_alignment");
+
+/// `xlimit:min_intersection_function_stride_alignment` の値の鍵。
+pub const XLIMIT_MIN_INTERSECTION_FUNCTION_STRIDE_ALIGNMENT: ValueKey =
+    ValueKey("xlimit:min_intersection_function_stride_alignment");
+
+/// `xlimit:max_intersection_function_stride` の値の鍵。
+pub const XLIMIT_MAX_INTERSECTION_FUNCTION_STRIDE: ValueKey =
+    ValueKey("xlimit:max_intersection_function_stride");
+
+/// `xlimit:max_per_stage_resources` の値の鍵。
+pub const XLIMIT_MAX_PER_STAGE_RESOURCES: ValueKey = ValueKey("xlimit:max_per_stage_resources");
+
+/// `xlimit:max_layout_storage_buffers` の値の鍵。
+pub const XLIMIT_MAX_LAYOUT_STORAGE_BUFFERS: ValueKey =
+    ValueKey("xlimit:max_layout_storage_buffers");
+
+/// `xlimit:max_layout_uniform_buffers` の値の鍵。
+pub const XLIMIT_MAX_LAYOUT_UNIFORM_BUFFERS: ValueKey =
+    ValueKey("xlimit:max_layout_uniform_buffers");
+
+/// `xlimit:max_push_descriptors` の値の鍵。
+pub const XLIMIT_MAX_PUSH_DESCRIPTORS: ValueKey = ValueKey("xlimit:max_push_descriptors");
+
+/// `xlimit:max_inline_uniform_total_bytes` の値の鍵。
+pub const XLIMIT_MAX_INLINE_UNIFORM_TOTAL_BYTES: ValueKey =
+    ValueKey("xlimit:max_inline_uniform_total_bytes");
+
+/// `xlimit:max_per_set_descriptors` の値の鍵。
+pub const XLIMIT_MAX_PER_SET_DESCRIPTORS: ValueKey = ValueKey("xlimit:max_per_set_descriptors");
+
+/// `xlimit:max_memory_allocation_bytes` の値の鍵。
+pub const XLIMIT_MAX_MEMORY_ALLOCATION_BYTES: ValueKey =
+    ValueKey("xlimit:max_memory_allocation_bytes");
+
+/// `xlimit:max_sampler_lod_bias` の値の鍵。
+pub const XLIMIT_MAX_SAMPLER_LOD_BIAS: ValueKey = ValueKey("xlimit:max_sampler_lod_bias");
+
+/// `xlimit:sub_texel_precision_bits` の値の鍵。
+pub const XLIMIT_SUB_TEXEL_PRECISION_BITS: ValueKey = ValueKey("xlimit:sub_texel_precision_bits");
+
+/// `xlimit:compute_unit_count` の値の鍵。
+pub const XLIMIT_COMPUTE_UNIT_COUNT: ValueKey = ValueKey("xlimit:compute_unit_count");
+
+/// `xlimit:simd_width` の値の鍵。
+pub const XLIMIT_SIMD_WIDTH: ValueKey = ValueKey("xlimit:simd_width");
+
+/// `xlimit:shared_memory_banks` の値の鍵。
+pub const XLIMIT_SHARED_MEMORY_BANKS: ValueKey = ValueKey("xlimit:shared_memory_banks");
+
+/// `xlimit:last_level_cache_bytes` の値の鍵。
+pub const XLIMIT_LAST_LEVEL_CACHE_BYTES: ValueKey = ValueKey("xlimit:last_level_cache_bytes");
+
+/// `xlimit:max_resident_threads` の値の鍵。
+pub const XLIMIT_MAX_RESIDENT_THREADS: ValueKey = ValueKey("xlimit:max_resident_threads");
+
+/// `xlimit:max_linear_dispatch_workgroups` の値の鍵。
+pub const XLIMIT_MAX_LINEAR_DISPATCH_WORKGROUPS: ValueKey =
+    ValueKey("xlimit:max_linear_dispatch_workgroups");
+
+/// `xlimit:max_linear_mesh_dispatch_workgroups` の値の鍵。
+pub const XLIMIT_MAX_LINEAR_MESH_DISPATCH_WORKGROUPS: ValueKey =
+    ValueKey("xlimit:max_linear_mesh_dispatch_workgroups");
+
+/// `xlimit:max_descriptor_heap_entries` の値の鍵。
+pub const XLIMIT_MAX_DESCRIPTOR_HEAP_ENTRIES: ValueKey =
+    ValueKey("xlimit:max_descriptor_heap_entries");
+
+/// `downlevel:SHADER_MODEL_SM2` の鍵。
+pub const DOWNLEVEL_SHADER_MODEL_SM2: FeatureId = FeatureId("downlevel:SHADER_MODEL_SM2");
+
+/// `downlevel:SHADER_MODEL_SM4` の鍵。
+pub const DOWNLEVEL_SHADER_MODEL_SM4: FeatureId = FeatureId("downlevel:SHADER_MODEL_SM4");
+
+/// `downlevel:SHADER_MODEL_SM5` の鍵。
+pub const DOWNLEVEL_SHADER_MODEL_SM5: FeatureId = FeatureId("downlevel:SHADER_MODEL_SM5");
+
+/// `cap:HOST_TEXTURE_COPY` の鍵。
+pub const HOST_TEXTURE_COPY: FeatureId = FeatureId("cap:HOST_TEXTURE_COPY");
+
+/// `cap:SHADER_INDEX_64BIT` の鍵。
+pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
+
+/// `xlimit:` で始まる値の鍵の一覧（47 件）。鍵は互いに異なる。
+///
+/// # Examples
+///
+/// ```
+/// use fandhe_silicon_core::limit_value::{
+///     LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
+/// };
+///
+/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 47);
+/// assert_eq!(SHADER_MODEL_KEYS.len(), 3);
+/// assert_eq!(LIMIT_CAPABILITY_KEYS.len(), 2);
+/// assert_eq!(XLIMIT_VALUE_KEYS[0].0, "xlimit:subgroup_min_size");
+/// ```
+pub const XLIMIT_VALUE_KEYS: &[ValueKey] = &[
+    XLIMIT_SUBGROUP_MIN_SIZE,
+    XLIMIT_SUBGROUP_MAX_SIZE,
+    XLIMIT_MAX_THREADGROUP_MEMORY_ARGUMENT_ENTRIES,
+    XLIMIT_MAX_FUNCTION_CONSTANTS,
+    XLIMIT_MAX_EXPLICIT_IMAGEBLOCK_BYTES,
+    XLIMIT_MAX_IMPLICIT_IMAGEBLOCK_BYTES,
+    XLIMIT_MAX_TILE_EXTENT_SAMPLES_1,
+    XLIMIT_MAX_TILE_EXTENT_SAMPLES_2,
+    XLIMIT_MAX_TILE_EXTENT_SAMPLES_4,
+    XLIMIT_MAX_TILE_EXTENT_SAMPLES_8,
+    XLIMIT_MAX_RENDER_PASS_SAMPLES,
+    XLIMIT_MAX_TESSELLATION_FACTOR,
+    XLIMIT_MAX_VIEWPORTS_AND_SCISSORS,
+    XLIMIT_MAX_RASTER_ORDER_GROUPS,
+    XLIMIT_MAX_POINT_SIZE,
+    XLIMIT_MAX_VISIBILITY_QUERY_OFFSET_BYTES,
+    XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+    XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
+    XLIMIT_MAX_INDIRECT_COMMAND_BUFFER_COMMANDS,
+    XLIMIT_MAX_FENCES,
+    XLIMIT_MAX_IO_COMMANDS_PER_COMMAND_BUFFER,
+    XLIMIT_MAX_COUNTER_SAMPLE_BUFFER_LENGTH,
+    XLIMIT_MAX_COUNTER_SAMPLE_BUFFERS,
+    XLIMIT_MAX_PERFORMANCE_COUNTER_HEAPS_PER_PROCESS,
+    XLIMIT_MAX_TEXTURE_VIEW_POOL_ENTRIES,
+    XLIMIT_MIN_TEXTURE_TO_BUFFER_COPY_ALIGNMENT,
+    XLIMIT_MAX_TEXTURE_BUFFER_WIDTH,
+    XLIMIT_MIN_INTERSECTION_FUNCTION_BUFFER_ALIGNMENT,
+    XLIMIT_MIN_INTERSECTION_FUNCTION_STRIDE_ALIGNMENT,
+    XLIMIT_MAX_INTERSECTION_FUNCTION_STRIDE,
+    XLIMIT_MAX_PER_STAGE_RESOURCES,
+    XLIMIT_MAX_LAYOUT_STORAGE_BUFFERS,
+    XLIMIT_MAX_LAYOUT_UNIFORM_BUFFERS,
+    XLIMIT_MAX_PUSH_DESCRIPTORS,
+    XLIMIT_MAX_INLINE_UNIFORM_TOTAL_BYTES,
+    XLIMIT_MAX_PER_SET_DESCRIPTORS,
+    XLIMIT_MAX_MEMORY_ALLOCATION_BYTES,
+    XLIMIT_MAX_SAMPLER_LOD_BIAS,
+    XLIMIT_SUB_TEXEL_PRECISION_BITS,
+    XLIMIT_COMPUTE_UNIT_COUNT,
+    XLIMIT_SIMD_WIDTH,
+    XLIMIT_SHARED_MEMORY_BANKS,
+    XLIMIT_LAST_LEVEL_CACHE_BYTES,
+    XLIMIT_MAX_RESIDENT_THREADS,
+    XLIMIT_MAX_LINEAR_DISPATCH_WORKGROUPS,
+    XLIMIT_MAX_LINEAR_MESH_DISPATCH_WORKGROUPS,
+    XLIMIT_MAX_DESCRIPTOR_HEAP_ENTRIES,
+];
+
+/// `downlevel:SHADER_MODEL_*` の段階の鍵の一覧（3 件）。鍵は互いに異なる。
+pub const SHADER_MODEL_KEYS: &[FeatureId] = &[
+    DOWNLEVEL_SHADER_MODEL_SM2,
+    DOWNLEVEL_SHADER_MODEL_SM4,
+    DOWNLEVEL_SHADER_MODEL_SM5,
+];
+
+/// `cap:` で始まる段階の鍵の一覧（2 件）。鍵は互いに異なる。
+pub const LIMIT_CAPABILITY_KEYS: &[FeatureId] = &[HOST_TEXTURE_COPY, SHADER_INDEX_64BIT];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability_extension_key::CAPABILITY_EXTENSION_KEYS;
+    use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use crate::feature_key::FEATURE_QUERY_KEYS;
+    use crate::limit_key::LIMIT_QUERY_KEYS;
+    use crate::value_key::LIMIT_VALUE_KEYS;
+
+    fn distinct(keys: &[&str]) -> bool {
+        keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k))
+    }
+
+    fn feature_strs(keys: &[FeatureId]) -> Vec<&'static str> {
+        keys.iter().map(|k| k.0).collect()
+    }
+
+    #[test]
+    fn key_lists_are_distinct_and_disjoint() {
+        let xlimit: Vec<&str> = XLIMIT_VALUE_KEYS.iter().map(|k| k.0).collect();
+        let shader_model = feature_strs(SHADER_MODEL_KEYS);
+        let capability = feature_strs(LIMIT_CAPABILITY_KEYS);
+        assert!(distinct(&xlimit));
+        assert!(distinct(&shader_model));
+        assert!(distinct(&capability));
+        for k in &xlimit {
+            assert!(LIMIT_VALUE_KEYS.iter().all(|v| v.0 != *k), "{k}");
+        }
+        let existing: Vec<&str> = [
+            LIMIT_QUERY_KEYS,
+            DOWNLEVEL_QUERY_KEYS,
+            FEATURE_QUERY_KEYS,
+            CAPABILITY_EXTENSION_KEYS,
+        ]
+        .iter()
+        .flat_map(|list| list.iter().map(|k| k.0))
+        .collect();
+        for k in shader_model.iter().chain(capability.iter()) {
+            assert!(!existing.contains(k), "{k}");
+        }
+    }
+
+    fn name_ok(name: &str, first: fn(char) -> bool, rest: fn(char) -> bool) -> bool {
+        let mut chars = name.chars();
+        chars.next().is_some_and(first) && chars.all(rest)
+    }
+
+    #[test]
+    fn key_names_follow_the_naming_rules() {
+        for k in XLIMIT_VALUE_KEYS {
+            let name = k.0.strip_prefix("xlimit:").expect("xlimit prefix");
+            assert!(
+                name_ok(
+                    name,
+                    |c| c.is_ascii_lowercase(),
+                    |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+                ),
+                "{}",
+                k.0
+            );
+        }
+        let groups: [(&[FeatureId], &str); 2] = [
+            (SHADER_MODEL_KEYS, "downlevel:"),
+            (LIMIT_CAPABILITY_KEYS, "cap:"),
+        ];
+        for (keys, prefix) in groups {
+            for k in keys {
+                let name = k.0.strip_prefix(prefix).expect("prefix");
+                assert!(
+                    name_ok(
+                        name,
+                        |c| c.is_ascii_uppercase(),
+                        |c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                    ),
+                    "{}",
+                    k.0
+                );
+            }
+        }
+    }
+}

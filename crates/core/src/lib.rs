@@ -75,6 +75,7 @@ pub mod instance_flags;
 #[cfg(feature = "ext-interop")]
 pub mod interop;
 pub mod limit_key;
+pub mod limit_value;
 pub mod memory;
 #[cfg(feature = "native-blocking-wait")]
 pub mod native_kernel;
