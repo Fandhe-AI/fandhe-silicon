@@ -59,3 +59,24 @@ cargo test -p fandhe-silicon-core --doc adapter
 cargo test -p fandhe-silicon-core --lib adapter
 cargo test -p fandhe-silicon-core --doc adapter
 ```
+
+## 型の外からの試験（4/6）
+
+`crates/core/tests/adapter_types.rs` は、公開のパスだけを使う別の crate の試験で、`#![deny(unreachable_patterns)]` のもとで `#[non_exhaustive]` の型に `_` の腕を置いた `match` がコンパイルできることも確かめる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `device_type_has_five_values` | `DeviceType` が 5 値で、`Debug` の表記が `Other`・`IntegratedGpu`・`DiscreteGpu`・`VirtualGpu`・`Cpu` |
+| `device_type_stays_non_exhaustive` | 5 つの腕と `_` の腕を持つ `match` で、各値が自分の腕に入る |
+| `power_preference_defaults_to_none` | 既定値が `None`。3 値が互いに違い、3 つの腕と `_` の腕を持つ `match` が通る |
+| `options_default_has_no_conditions` | `Default` を持たない表示先の型でも `AdapterOptions` の既定値が作れ、3 欄が既定。代入して読み戻せ、型の引数を省くと表示先は `None` |
+| `info_new_keeps_backend_and_type` | `BackendKind` 4 値 × `DeviceType` 5 値の 20 組で、`backend`・`device_type` は渡した値、ほかの 9 欄は `Unavailable(NoSource)` |
+| `info_fields_hold_each_state` | 9 欄のそれぞれに `Known`・`Unavailable(NotExposed)`・`ReadFailed` を代入して読み戻せ、`clone` は元と等しく、1 欄だけ違う値とは等しくない |
+| `feature_level_values` | `FeatureLevel` の既定値が `Core`。`Supported` と `Unsupported` は違い、`Unsupported` は中身が同じときだけ等しい |
+| `info_value_and_reason_stay_non_exhaustive` | `InfoValue` と `UnavailableReason` が `_` の腕を要し、4 つの状態が互いに違う。`ReadFailed` は `op` と `detail` の両方が同じときだけ等しい |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test adapter_types
+```

@@ -153,6 +153,25 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 `cargo test -p fandhe-silicon-core --test binding_visibility` は passed 15・failed 0・ignored 0。
 
+## 束縛の能力の鍵（TASK-2004）
+
+置き場は `crates/core/src/binding/capability_key.rs`。公開のパスは `binding::` で、feature の条件なしで使える。
+
+| 名前 | 鍵の文字列 |
+| ---- | ---------- |
+| `BUFFER_ADDRESS` | `cap:BUFFER_ADDRESS` |
+| `ARRAY_LAYOUT_BINDING` | `cap:ARRAY_LAYOUT_BINDING` |
+| `BUFFER_LAYOUT_SCALAR` | `cap:BUFFER_LAYOUT_SCALAR` |
+| `BUFFER_LAYOUT_UNIFORM_STANDARD` | `cap:BUFFER_LAYOUT_UNIFORM_STANDARD` |
+| `UNALIGNED_VECTOR_ACCESS` | `cap:UNALIGNED_VECTOR_ACCESS` |
+| `BINDING_CAPABILITY_KEYS` | 上の 5 つをこの順に並べた一覧 |
+
+- 文字列は互いに違い、どれも `cap:` で始まり、`CAPABILITY_EXTENSION_KEYS` の文字列と重ならない。
+- 行の無い表を `query_from_table` で引くと、どの鍵も `UNLISTED_FEATURE_QUERY` を返す。
+- 鍵があることは、その機能を使えることを意味しない。値は問合せの結果で決まる。
+
+確かめ方は `cargo test -p fandhe-silicon-core --doc binding::` と `cargo test -p fandhe-silicon-core --lib binding::`。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
