@@ -99,6 +99,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/parity-case-inputs.md` | 結果の一致の試験の共通の入力の所在・17 ケースの入力と参照の出力・追加の入力の振る舞い・対応するテスト・本リポの現状の事実・別 crate からの確かめ・完了の条件の確かめ（4/4）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 3e32680）・今の値の補い（base dd1a116）（TASK-977） |
 | `docs/parity-numeric-inputs.md` | 数値の入力の表と CPU の参照の所在・表の並びと行の数・バイト列・参照と旗・試験（TASK-2150） |
 | `docs/parity-fallback-inputs.md` | 代わりの実行の試験の入力と CPU の参照の所在・`f16-fma`・`subgroup-sum`・`atomic-add` の入力と CPU の参照の振る舞い・出力の形の規則の試験・対応するテスト・本リポの現状の事実・完了の条件の確かめ（6/6）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 3e32680）（TASK-929） |
+| `docs/parity-small-matmul-inputs.md` | 小さな行列積の試験の入力と CPU の参照の所在（TASK-2172） |
 | `docs/exec-skeleton-types.md` | 下-2 の公開の型の所在と、本リポの現状の事実・opt-in の印と経路・操作・理由の型（1/7）・経路の報告と結果の値の型（2/7）・列の渡し方の型（3/7）・下-2 の値と 7 つの入口（4/7）・opt-in の既定と呼び出しごとの上書きの試験（5/7）・理由の値の区別と f32 の非正規化数の項の試験（6/7）・完了の条件の確かめ（7/7）・今の値の補い（base c79863d）・今の値の補い（base 2f36d3d）・今の値の補い（base 48025c6）・今の値の補い（base c956c96）・今の値の補い（base 2373576）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-919）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-route-choice.md` | 下-2 の経路の選び方の所在と、本リポの現状の事実・判定を受ける経路の選び方（1/5）・経路の報告を返す `query_route`（2/5）・能力の値・印・判定の全組み合わせの試験（3/5）・模擬の能力の値での `query_route` と入口の一致の試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 48025c6）・今の値の補い（base 2373576）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-920）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-fault-injection.md` | 下-2 の試験用の口の所在と、本リポの現状の事実・試験用の feature と `Native` を外す口（2/6）・f32 の非正規化数の判定を差し込む口（3/6）・3 つの口を公開のパスから使う試験と使い方（4/6）・build-profiles と wasm-verify の feature の組（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-921） |
@@ -170,6 +171,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/compute-extension-capability.md` | compute の拡張の能力の鍵・語彙の型・device の値の型・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力（TASK-2041）の所在と、本リポの現状の事実 |
 | `docs/texture-extension-capability.md` | テクスチャまわりの拡張の能力の鍵（TASK-1950）の所在と、本リポの現状の事実 |
 | `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740）の所在と、本リポの現状の事実 |
+| `docs/launch-failure-mark.md` | 失敗した起動の印の表（TASK-1576）の所在と、本リポの現状の事実 |
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
 | `docs/contract-limits-table.md` | 能力の問合せの上限の表（TASK-157）の所在と、本リポの現状の事実・現状の形・対応するテスト・確かめ方・完了の条件の確かめ・今の値の補い（base 48025c6） |
 | `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1417dc5）・今の値の補い（base 1dcd7241） |

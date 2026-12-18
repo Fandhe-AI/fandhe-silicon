@@ -6,6 +6,7 @@
 //! その順序で決まらない要素だけを数値の条件へ回す。ここにあるのは前段、ビット同一の条件、binary16 の順序の差の条件、f32 の和の相対の条件（と余裕の記録）、f32 の非正規化数を 0 に落とす経路の比べに使う参照の作り方だけ。
 //! 置き場・名前・振る舞いの説明は `docs/parity-fallback-compare.md`。
 //! spec との対応は TASK-928 のポインタのみ。
+//! f64 の参照（f32 に丸めない値）を受ける比べの 4 関数は TASK-2172 のポインタのみ。
 
 use super::binary16::binary16_bits_to_f32;
 use super::special_values::{SpecialVerdict, judge_element_with_special_values};
@@ -399,6 +400,107 @@ pub fn compare_relative_sum_f32(
     Ok(result)
 }
 
+/// f64 の参照（f32 に丸めない値）に対する、f32 の 1 要素の順序の前段。
+///
+/// 参照が NaN・±Inf・±0 なら f32 へ正確に写るので [`judge_order_f32`] に渡す。
+/// 有限で 0 でない参照は f32 に丸めず、実測が有限でなければ `NonFiniteMismatch`、有限なら `Numeric`。
+pub fn judge_order_f64_reference(reference: f64, actual: f32) -> OrderVerdict {
+    if reference.is_nan() || reference.is_infinite() || reference == 0.0 {
+        judge_order_f32(reference as f32, actual)
+    } else if actual.is_finite() {
+        OrderVerdict::Numeric
+    } else {
+        OrderVerdict::NonFiniteMismatch
+    }
+}
+
+/// f64 の参照を受ける [`judge_relative_sum_f32`]。誤差は `|f64::from(actual) - reference|`、前段は [`judge_order_f64_reference`]。
+///
+/// ```
+/// use fandhe_silicon_core::parity::fallback_compare::{FallbackVerdict, judge_relative_sum_f64_reference};
+///
+/// let reference = 1.0 + 2f64.powi(-24);
+/// assert_eq!(judge_relative_sum_f64_reference(reference, 1.0, 1.0), FallbackVerdict::WithinRelativeSum);
+/// assert_eq!(judge_relative_sum_f64_reference(reference, 1.0, 0.0), FallbackVerdict::RelativeSumExceeded);
+/// ```
+pub fn judge_relative_sum_f64_reference(
+    reference: f64,
+    actual: f32,
+    abs_sum: f64,
+) -> FallbackVerdict {
+    if let Some(v) = decided_verdict(judge_order_f64_reference(reference, actual)) {
+        return v;
+    }
+    if !abs_sum_is_usable(abs_sum) {
+        return FallbackVerdict::RelativeSumExceeded;
+    }
+    let abs_err = (f64::from(actual) - reference).abs();
+    if abs_err <= SUM_RELATIVE_BOUND * abs_sum {
+        FallbackVerdict::WithinRelativeSum
+    } else {
+        FallbackVerdict::RelativeSumExceeded
+    }
+}
+
+/// f64 の参照を受ける [`relative_sum_margin`]。記録だけに使い、判定には使わない。
+pub fn relative_sum_margin_f64_reference(reference: f64, actual: f32, abs_sum: f64) -> f64 {
+    let order = judge_order_f64_reference(reference, actual);
+    if order.is_match() {
+        return 0.0;
+    }
+    if order.is_decided() || !abs_sum_is_usable(abs_sum) {
+        return f64::INFINITY;
+    }
+    let abs_err = (f64::from(actual) - reference).abs();
+    if abs_sum > 0.0 {
+        abs_err / abs_sum
+    } else if abs_err == 0.0 {
+        0.0
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// f64 の参照の列を [`compare_relative_sum_f32`] と同じ長さの検査の順・書き込みの規則で比べる。
+///
+/// エラーのとき `margins` は変わらない。確保はしない。
+pub fn compare_relative_sum_f64_reference(
+    reference: &[f64],
+    actual: &[f32],
+    abs_sums: &[f64],
+    margins: &mut [f64],
+) -> Result<FallbackComparison, CompareError> {
+    if reference.len() != actual.len() {
+        return Err(CompareError::LengthMismatch {
+            reference: reference.len(),
+            actual: actual.len(),
+        });
+    }
+    if abs_sums.len() != reference.len() {
+        return Err(CompareError::LengthMismatch {
+            reference: reference.len(),
+            actual: abs_sums.len(),
+        });
+    }
+    if margins.len() != reference.len() {
+        return Err(CompareError::LengthMismatch {
+            reference: reference.len(),
+            actual: margins.len(),
+        });
+    }
+    check_lengths(reference.len(), actual.len())?;
+    let mut result = FallbackComparison {
+        compared: reference.len(),
+        mismatched: 0,
+        first_mismatch: None,
+    };
+    for (i, ((&r, &a), &s)) in reference.iter().zip(actual).zip(abs_sums).enumerate() {
+        tally(&mut result, i, judge_relative_sum_f64_reference(r, a, s));
+        margins[i] = relative_sum_margin_f64_reference(r, a, s);
+    }
+    Ok(result)
+}
+
 /// f32 の非正規化数の扱い。比べる経路が 0 に落とすか保つかを、参照の側へ伝える。
 ///
 /// binary16 には使わない（binary16 の非正規化数は `judge_order_distance_binary16` の順序の差で比べる）。
@@ -462,4 +564,46 @@ pub fn reference_sum_f32<I: IntoIterator<Item = f32>>(
         rounded
     };
     SumReference { value, abs_sum }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f64_reference_boundary_is_inclusive() {
+        let abs_sum = 1.0f64;
+        let reference = SUM_RELATIVE_BOUND * abs_sum;
+        assert_eq!(
+            (f64::from(0.0f32) - reference).abs(),
+            SUM_RELATIVE_BOUND * abs_sum
+        );
+        assert_eq!(
+            judge_relative_sum_f64_reference(reference, 0.0, abs_sum),
+            FallbackVerdict::WithinRelativeSum
+        );
+    }
+
+    #[test]
+    fn f64_reference_tiny_nonzero_is_numeric() {
+        assert_eq!(
+            judge_order_f64_reference(1e-300, 0.0),
+            OrderVerdict::Numeric
+        );
+    }
+
+    #[test]
+    fn f64_reference_length_error_keeps_margins() {
+        let mut margins = [7.0f64; 2];
+        let err =
+            compare_relative_sum_f64_reference(&[1.0, 2.0], &[1.0, 2.0], &[1.0], &mut margins);
+        assert_eq!(
+            err,
+            Err(CompareError::LengthMismatch {
+                reference: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(margins, [7.0, 7.0]);
+    }
 }

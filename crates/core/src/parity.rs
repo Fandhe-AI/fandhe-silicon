@@ -5,6 +5,7 @@
 //! `f16-fma`・`subgroup-sum`・`atomic-add` の試験の入力の生成器と長さ n・出力の数 m の表は `fallback_inputs`（TASK-929 の 2/6・3/6）。
 //! 参照（f16-fma の積和・subgroup-sum・atomic-add の CPU の参照）は `fallback_reference`（TASK-929 の 4/6）。
 //! 数値の入力の表と CPU の参照（非正規化数を保つ・±0 に置き換える）は `numeric_inputs`（TASK-2150）。
+//! 小さな行列積の試験の入力と形の表は `small_matmul_inputs`、CPU の参照は `small_matmul_reference`（TASK-2172）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。
 
 pub mod binary16;
@@ -20,6 +21,8 @@ pub mod gemm_population;
 pub mod numeric_compare;
 pub mod numeric_inputs;
 pub mod pixel;
+pub mod small_matmul_inputs;
+pub mod small_matmul_reference;
 pub mod special_values;
 pub mod tolerance;
 pub mod topk;
