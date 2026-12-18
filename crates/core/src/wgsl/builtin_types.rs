@@ -664,22 +664,6 @@ fn kind_width(w: WgslScalar) -> (Kind, u8) {
     }
 }
 
-fn from_kind_width(kind: Kind, width: u8) -> Option<WgslScalar> {
-    Some(match (kind, width) {
-        (Kind::Signed, 2) => WgslScalar::I16,
-        (Kind::Signed, 4) => WgslScalar::I32,
-        (Kind::Signed, 8) => WgslScalar::I64,
-        (Kind::Unsigned, 2) => WgslScalar::U16,
-        (Kind::Unsigned, 4) => WgslScalar::U32,
-        (Kind::Unsigned, 8) => WgslScalar::U64,
-        (Kind::Float, 2) => WgslScalar::F16,
-        (Kind::Float, 4) => WgslScalar::F32,
-        (Kind::Float, 8) => WgslScalar::F64,
-        (Kind::Bool, 1) => WgslScalar::Bool,
-        _ => return None,
-    })
-}
-
 /// `bitcast<T>(e)`。結果は `T`。`e` は行列でなく、`T` と全体の幅が同じで、形が同じか
 /// 16 ビット要素の詰め替え（32 ビットのスカラー ↔ 2 要素の 16 ビット、2 要素の 32 ビット ↔ 4 要素の 16 ビット）でなければならない。
 fn bitcast(template: &Type, args: &[Type]) -> Result<BuiltinOverload, BuiltinTypeError> {
@@ -736,10 +720,8 @@ pub(crate) fn result_member(named: NamedType, member: &str) -> Option<Type> {
     };
     match (member, frexp) {
         ("fract", _) | ("whole", false) => Some(shape(scalar)),
-        ("exp", true) => {
-            let (_, width) = kind_width(scalar);
-            Some(shape(from_kind_width(Kind::Signed, width)?))
-        }
+        // `exp` は要素の幅によらず i32（f16 でも i32）。
+        ("exp", true) => Some(shape(WgslScalar::I32)),
         _ => None,
     }
 }
@@ -1325,7 +1307,7 @@ mod tests {
             scalar: W::F16,
         };
         assert_eq!(result_member(frexp, "fract"), Some(s(W::F16)));
-        assert_eq!(result_member(frexp, "exp"), Some(s(W::I16)));
+        assert_eq!(result_member(frexp, "exp"), Some(s(W::I32)));
         assert_eq!(result_member(frexp, "whole"), None);
         let frexp3 = NamedType::FrexpResult {
             size: Some(Three),
