@@ -134,7 +134,7 @@ impl CommandBuffer<'_> {
     }
 }
 
-/// 契約の投入の印を包んだ値。`Queue::submit` が返し、時刻の読み取り（と待ち）に渡す。
+/// 契約の投入の印を包んだ値。`Queue::submit` が返し、時刻の読み取り（と待ち）、および `Queue` の `poll`・`poll_ex`・`on_submitted_work_done` に渡す。
 ///
 /// 取り出す口・作る口は持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl SubmitId {
         Self { token }
     }
 
-    /// 契約の印を取り出す。`Queue` の待ち・時刻の読み取りから呼ぶ。
+    /// 契約の印を取り出す。`Queue` の待ち・時刻の読み取り・`poll`・`poll_ex`・`on_submitted_work_done` から呼ぶ。
     pub(crate) fn token(self) -> SubmitToken {
         self.token
     }

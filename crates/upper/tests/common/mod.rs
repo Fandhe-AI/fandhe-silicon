@@ -14,7 +14,7 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError};
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
@@ -36,6 +36,11 @@ pub enum Call {
     SubmitMany,
     /// `poll`。
     Poll,
+    /// `poll_device`。
+    PollDevice,
+    /// `wait_device`。受けた待ちの上限。
+    #[cfg(feature = "native-blocking-wait")]
+    WaitDevice { timeout: Option<Duration> },
     /// `on_complete`。
     OnComplete,
     /// `wait_blocking`。受けた印と待ちの上限。
@@ -84,6 +89,11 @@ pub struct Overrides {
     /// `wait_blocking` を `Err` にする。
     #[cfg(feature = "native-blocking-wait")]
     pub wait_blocking: Option<ContractError>,
+    /// `poll_device` の値。無ければ契約の既定の値を返す。
+    pub poll_device: Option<CompletionStateEx>,
+    /// `wait_device` を `Err` にする。無ければ契約の既定の結果を返す。
+    #[cfg(feature = "native-blocking-wait")]
+    pub wait_device: Option<ContractError>,
 }
 
 /// 呼び出しを記録する試験用の device。
@@ -166,6 +176,23 @@ impl Device for Recorder {
 
     fn compute(&self) -> Option<&dyn ComputeOps> {
         self.inner.compute()
+    }
+
+    fn poll_device(&self) -> CompletionStateEx {
+        self.record(Call::PollDevice);
+        match self.overrides.poll_device {
+            Some(s) => s,
+            None => self.inner.poll_device(),
+        }
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<Duration>) -> Result<(), ContractError> {
+        self.record(Call::WaitDevice { timeout });
+        match &self.overrides.wait_device {
+            Some(e) => Err(e.clone()),
+            None => self.inner.wait_device(timeout),
+        }
     }
 }
 
