@@ -449,6 +449,10 @@ name = "graphics_primitive_state"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_multiview"
+required-features = ["graphics"]
+
+[[test]]
 name = "route_evidence_check"
 required-features = ["test-support"]
 
@@ -567,6 +571,10 @@ required-features = ["test-support"]
 [[test]]
 name = "capability_extension_keys"
 required-features = ["test-support"]
+
+[[test]]
+name = "capability_query_entries"
+required-features = ["test-support", "fault-injection"]
 
 [[test]]
 name = "wgsl_builtin_functions"

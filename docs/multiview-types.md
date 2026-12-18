@@ -48,3 +48,20 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::multiview
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview
 ```
+
+## 外の crate からの試験（型）
+
+`crates/core/tests/graphics_multiview.rs`（feature `graphics`）。公開のパスだけを使い、`InvalidArgument` は文言の頭も照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `view_count_builds_full_masks` | 1〜32 の各数で、`bits` が `(1 << n) - 1`、`view_count` が n、`highest_view` が `Some(n - 1)`、`is_full` が真 |
+| `view_count_out_of_range_is_rejected` | 0・33・64・`u32::MAX` が `InvalidArgument`（`view count must be in 1..=32` で始まる） |
+| `bits_are_kept_and_read` | 5 つのビット列で `bits` が入力のまま、`view_count`・`highest_view`・`is_full` が表のとおり |
+| `masks_compare_by_bits` | `from_bits(3)` と `from_view_count(2)` が等しく `HashSet` で 1 つになり、`0b011` と `0b101` は等しくない |
+
+### 確かめ方（型の外からの試験）
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview
+```

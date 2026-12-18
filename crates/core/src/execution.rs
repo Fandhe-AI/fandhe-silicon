@@ -7,6 +7,7 @@
 
 mod compute;
 mod declared_check;
+mod device_wide;
 mod dispatch_check;
 mod indirect_args;
 mod operand_check;
@@ -17,6 +18,9 @@ pub use compute::{
     Binding, BindingLayout, ComputeOps, ConstantBinding, PipelineHandle, ThreadgroupMemory,
 };
 pub use declared_check::validate_declared_operands;
+#[cfg(feature = "native-blocking-wait")]
+pub use device_wide::wait_each;
+pub use device_wide::{fold_device_poll, fold_instance_poll};
 pub use dispatch_check::{
     OperandBinding, OperandConstant, required_bytes, validate_dispatch_operands,
 };
