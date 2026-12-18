@@ -95,6 +95,10 @@ pub enum FunctionConstantValue {
     U32(u32),
     /// 真偽値。
     Bool(bool),
+    /// 32 ビット符号つき整数。
+    I32(i32),
+    /// 32 ビット浮動小数。
+    F32(f32),
 }
 
 /// function constant 1 件（番号と値の組）。
@@ -103,6 +107,40 @@ pub struct FunctionConstant {
     /// シェーダ側で宣言された function constant の番号。
     pub index: u32,
     /// その番号に与える値。
+    pub value: FunctionConstantValue,
+}
+
+/// 定数を指す鍵。番号で指すか、名前で指す。
+///
+/// `#[non_exhaustive]` なので、後から指し方を足せる。
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum PipelineConstantKey<'a> {
+    /// 番号で指す。
+    Id(u32),
+    /// 名前で指す。名前は借用で持つ。
+    Name(&'a str),
+}
+
+/// 鍵と値の組 1 件。
+///
+/// ```
+/// use fandhe_silicon_core::execution::{
+///     FunctionConstantValue, PipelineConstant, PipelineConstantKey,
+/// };
+///
+/// let c = PipelineConstant {
+///     key: PipelineConstantKey::Id(3),
+///     value: FunctionConstantValue::I32(-1),
+/// };
+/// assert!(matches!(c.key, PipelineConstantKey::Id(3)));
+/// assert!(matches!(c.value, FunctionConstantValue::I32(-1)));
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct PipelineConstant<'a> {
+    /// 値を与える先の鍵。
+    pub key: PipelineConstantKey<'a>,
+    /// 鍵に与える値。
     pub value: FunctionConstantValue,
 }
 
@@ -454,14 +492,76 @@ mod tests {
         let values = [
             FunctionConstantValue::U32(1),
             FunctionConstantValue::Bool(true),
+            FunctionConstantValue::I32(-1),
+            FunctionConstantValue::F32(1.5),
         ];
         for v in values {
             match v {
-                FunctionConstantValue::U32(_) | FunctionConstantValue::Bool(_) => {}
+                FunctionConstantValue::U32(_)
+                | FunctionConstantValue::Bool(_)
+                | FunctionConstantValue::I32(_)
+                | FunctionConstantValue::F32(_) => {}
             }
         }
         assert!(matches!(values[0], FunctionConstantValue::U32(1)));
         assert!(matches!(values[1], FunctionConstantValue::Bool(true)));
+        assert!(matches!(values[2], FunctionConstantValue::I32(-1)));
+        match values[3] {
+            FunctionConstantValue::F32(x) => assert_eq!(x.to_bits(), 1.5f32.to_bits()),
+            _ => panic!("expected F32"),
+        }
+
+        let keys = [PipelineConstantKey::Id(0), PipelineConstantKey::Name("n")];
+        for k in keys {
+            match k {
+                PipelineConstantKey::Id(_) | PipelineConstantKey::Name(_) => {}
+            }
+        }
+        assert!(matches!(keys[0], PipelineConstantKey::Id(0)));
+        assert!(matches!(keys[1], PipelineConstantKey::Name("n")));
+    }
+
+    #[test]
+    fn execution_pipeline_constant_keeps_key_and_value() {
+        let keys = [PipelineConstantKey::Id(7), PipelineConstantKey::Name("k")];
+        let values = [
+            FunctionConstantValue::U32(5),
+            FunctionConstantValue::Bool(false),
+            FunctionConstantValue::I32(-9),
+            FunctionConstantValue::F32(2.5),
+        ];
+        for key in keys {
+            for value in values {
+                let a = PipelineConstant { key, value };
+                let b = a;
+                for c in [a, b] {
+                    match (c.key, key) {
+                        (PipelineConstantKey::Id(x), PipelineConstantKey::Id(y)) => {
+                            assert_eq!(x, y)
+                        }
+                        (PipelineConstantKey::Name(x), PipelineConstantKey::Name(y)) => {
+                            assert_eq!(x, y)
+                        }
+                        _ => panic!("key kind changed"),
+                    }
+                    match (c.value, value) {
+                        (FunctionConstantValue::U32(x), FunctionConstantValue::U32(y)) => {
+                            assert_eq!(x, y)
+                        }
+                        (FunctionConstantValue::Bool(x), FunctionConstantValue::Bool(y)) => {
+                            assert_eq!(x, y)
+                        }
+                        (FunctionConstantValue::I32(x), FunctionConstantValue::I32(y)) => {
+                            assert_eq!(x, y)
+                        }
+                        (FunctionConstantValue::F32(x), FunctionConstantValue::F32(y)) => {
+                            assert_eq!(x.to_bits(), y.to_bits())
+                        }
+                        _ => panic!("value kind changed"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

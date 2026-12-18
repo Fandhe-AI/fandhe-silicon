@@ -8,7 +8,7 @@
 
 use fandhe_silicon_core::execution::{
     CacheKey, CudaCOptions, DType, FunctionConstant, FunctionConstantValue, MslFloatFunctions,
-    MslMathMode, OperandSpec, PipelineInput,
+    MslMathMode, OperandSpec, PipelineConstant, PipelineConstantKey, PipelineInput,
 };
 
 #[test]
@@ -32,10 +32,22 @@ fn execution_enums_stay_non_exhaustive() {
     let value = |v: FunctionConstantValue| match v {
         FunctionConstantValue::U32(_) => "u32",
         FunctionConstantValue::Bool(_) => "bool",
+        FunctionConstantValue::I32(_) => "i32",
+        FunctionConstantValue::F32(_) => "f32",
         _ => "other",
     };
     assert_eq!(value(FunctionConstantValue::U32(0)), "u32");
     assert_eq!(value(FunctionConstantValue::Bool(false)), "bool");
+    assert_eq!(value(FunctionConstantValue::I32(-1)), "i32");
+    assert_eq!(value(FunctionConstantValue::F32(1.5)), "f32");
+
+    let key = |k: PipelineConstantKey| match k {
+        PipelineConstantKey::Id(_) => "id",
+        PipelineConstantKey::Name(_) => "name",
+        _ => "other",
+    };
+    assert_eq!(key(PipelineConstantKey::Id(3)), "id");
+    assert_eq!(key(PipelineConstantKey::Name("n")), "name");
 
     let dtype = |d: DType| match d {
         DType::F32 => "f32",
@@ -197,4 +209,11 @@ fn execution_structs_keep_field_sets() {
     };
     assert_eq!(index, 7);
     assert!(matches!(value, FunctionConstantValue::Bool(true)));
+
+    let PipelineConstant { key, value } = PipelineConstant {
+        key: PipelineConstantKey::Id(2),
+        value: FunctionConstantValue::F32(0.5),
+    };
+    assert!(matches!(key, PipelineConstantKey::Id(2)));
+    assert!(matches!(value, FunctionConstantValue::F32(v) if v == 0.5));
 }
