@@ -62,4 +62,4 @@ cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_
 cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_compare
 ```
 
-lib の試験 3 本（整数の行の幅・誤りの順・`coincident`）と doctest 4 本。
+lib の試験 9 本（整数の行の幅・誤りの順・`coincident`・NaN の参照の payload と符号の無視・`zero_sign_free` の有無による ±0 の比べ方・`Keep` の無い行が `None`・`NanPropagation::Other` と省略・FMA の `neither` と FMA でない行の `None`・集計の絞り込みと `flush`・`neither` の数え方）と doctest 4 本。
