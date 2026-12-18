@@ -592,9 +592,10 @@ fn output_type(ty: NumericType, op: NumericOp) -> Option<NumericType> {
 
 // ---- 参照の計算 -------------------------------------------------------------
 
-fn from_f64_result(ty: NumericType, r: f64) -> u64 {
+/// f64 の結果を binary16 のビット列にする。NaN は binary16 の正準 NaN。
+fn f64_to_f16_result(r: f64) -> u64 {
     if r.is_nan() {
-        canonical_nan(ty)
+        canonical_nan(NumericType::F16)
     } else {
         u64::from(f64_to_binary16_bits(r))
     }
@@ -609,7 +610,7 @@ fn binary(ty: NumericType, op: NumericOp, a: u64, b: u64) -> u64 {
                 NumericOp::Mul => x * y,
                 _ => x + y,
             };
-            from_f64_result(ty, r)
+            f64_to_f16_result(r)
         }
         NumericType::F32 => {
             let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
@@ -669,7 +670,7 @@ fn fma_double(ty: NumericType, a: u64, b: u64, c: u64) -> u64 {
         NumericType::F16 => {
             let product = f64_to_binary16_bits(to_f64(ty, a) * to_f64(ty, b));
             let sum = binary16_bits_to_f64(product) + to_f64(ty, c);
-            from_f64_result(ty, sum)
+            f64_to_f16_result(sum)
         }
         NumericType::F32 => {
             let product = f32::from_bits(a as u32) * f32::from_bits(b as u32);
@@ -1097,5 +1098,100 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn f32_row(op: NumericOp, args: &[u64]) -> NumericRow {
+        build_row(op, NumericType::F32, NumericGroup::Boundary, args)
+    }
+
+    #[test]
+    fn conversion_to_normalized_integers() {
+        let conv = |t, a: u32| {
+            f32_row(NumericOp::Convert(t), &[u64::from(a)])
+                .keep()
+                .unwrap_or(u64::MAX)
+        };
+        // 1.0 は飽和値、-1.0 は符号つきで負の飽和値、符号なしは 0。
+        assert_eq!(conv(ConvertTarget::Snorm8, 0x3F80_0000), 127);
+        assert_eq!(conv(ConvertTarget::Unorm8, 0x3F80_0000), 255);
+        assert_eq!(conv(ConvertTarget::Snorm16, 0x3F80_0000), 32767);
+        assert_eq!(conv(ConvertTarget::Unorm16, 0x3F80_0000), 65535);
+        assert_eq!(conv(ConvertTarget::Snorm8, 0xBF80_0000), (-127i64) as u64);
+        assert_eq!(conv(ConvertTarget::Unorm8, 0xBF80_0000), 0);
+        // 範囲外は飽和する。
+        assert_eq!(conv(ConvertTarget::Unorm8, 0x7F7F_FFFF), 255);
+        // 0.5 * 127 = 63.5 と 0.5 * 255 = 127.5 は最近接偶数へ丸める。
+        assert_eq!(conv(ConvertTarget::Snorm8, 0x3F00_0000), 64);
+        assert_eq!(conv(ConvertTarget::Unorm8, 0x3F00_0000), 128);
+        // NaN は 0。
+        assert_eq!(conv(ConvertTarget::Snorm16, 0x7FC0_0000), 0);
+    }
+
+    #[test]
+    fn flush_reference_removes_subnormals() {
+        let sub = 0x007F_FFFFu64;
+        let row = f32_row(NumericOp::Add, &[sub, 0]);
+        assert_eq!(row.keep(), Some(sub));
+        assert_eq!(row.flush(), Some(0));
+        // 負の非正規化数は符号つきの 0 になる。
+        let neg = f32_row(NumericOp::Add, &[sub | 0x8000_0000, 0x8000_0000]);
+        assert_eq!(neg.flush(), Some(0x8000_0000));
+    }
+
+    #[test]
+    fn row_flags() {
+        let nan = f32_row(NumericOp::Add, &[0x7FC0_0000, 0x3F80_0000]);
+        assert!(nan.has_nan_operand());
+        let plain = f32_row(NumericOp::Add, &[0x3F80_0000, 0x3F80_0000]);
+        assert!(!plain.has_nan_operand());
+        assert!(!plain.keep_zero_sign_free());
+        assert!(!plain.flush_zero_sign_free());
+        // +0 と -0 の min は零の符号が実装で決まる。
+        let zeros = f32_row(NumericOp::Min, &[0, 0x8000_0000]);
+        assert!(zeros.keep_zero_sign_free());
+        assert!(zeros.flush_zero_sign_free());
+        // 加算は符号の自由度を持たない。
+        assert!(!f32_row(NumericOp::Add, &[0, 0x8000_0000]).keep_zero_sign_free());
+    }
+
+    #[test]
+    fn fast_math_sensitivity() {
+        let ty = NumericType::F32;
+        let row = |op, group, args: &[u64]| build_row(op, ty, group, args);
+        assert!(fast_math_sensitive(&row(
+            NumericOp::Add,
+            NumericGroup::Boundary,
+            &[0, 0x3F80_0000]
+        )));
+        assert!(fast_math_sensitive(&row(
+            NumericOp::Add,
+            NumericGroup::Boundary,
+            &[0x7F80_0000, 0x3F80_0000]
+        )));
+        assert!(fast_math_sensitive(&row(
+            NumericOp::Add,
+            NumericGroup::Boundary,
+            &[0x7FC0_0000, 0x3F80_0000]
+        )));
+        assert!(!fast_math_sensitive(&row(
+            NumericOp::Add,
+            NumericGroup::Boundary,
+            &[0x3F80_0000, 0x3F80_0000]
+        )));
+        assert!(fast_math_sensitive(&row(
+            NumericOp::Fma,
+            NumericGroup::FmaRounding,
+            &[0x3F80_0000; 3]
+        )));
+        assert!(!fast_math_sensitive(&row(
+            NumericOp::Add,
+            NumericGroup::OutputSubnormal,
+            &[0, 0]
+        )));
+        assert!(!fast_math_sensitive(&row(
+            NumericOp::Convert(ConvertTarget::F16),
+            NumericGroup::Conversion,
+            &[0]
+        )));
     }
 }
