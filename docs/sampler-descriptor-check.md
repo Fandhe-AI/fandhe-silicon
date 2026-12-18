@@ -105,3 +105,66 @@ cargo test -p fandhe-silicon-core --test sampler_descriptor_check
 ```sh
 cargo test -p fandhe-silicon-core --test sampler_descriptor_check
 ```
+
+## 完了の条件の確かめ（6/6）
+
+引く対象は `32673f07e0f7d35ea36a8532ceae7b72d25a3c59`（5/6 の squash）。件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。試験は HEAD `9b9a344a646b617eeae61381109841c1f51be7c0` で流した。
+
+### 型・関数・試験の所在
+
+型・関数は `git grep -nE '^ *pub (const )?(fn|struct) <名前>\b' <コミット> -- crates/core/src/sampler/descriptor_check.rs` を名前ごとに引いた。
+
+| 種別 | 名前 | 件数 |
+| ---- | ---- | ---- |
+| 型 1 | `ResolvedSampler` | 1 |
+| 関数 1 | `check_sampler_descriptor` | 1 |
+| 読み出しの関数 11 | `address_mode_u`・`address_mode_v`・`address_mode_w`・`mag_filter`・`min_filter`・`mipmap_filter`・`lod_min_clamp`・`lod_max_clamp`・`compare`・`anisotropy_clamp`・`border_color` | 各 1 |
+
+試験は `#[test]` の直後の `fn` の名前を引いた。
+
+| ファイル | 段 | 件数 |
+| -------- | -- | ---- |
+| `crates/core/src/sampler/descriptor_check.rs` | 3/6 | 13 |
+| `crates/core/tests/sampler_descriptor_check.rs` | 4/6 | 10 |
+| `crates/core/tests/sampler_descriptor_check.rs` | 5/6 | 10 |
+
+4/6 と 5/6 の試験の名前の重なりは 0。上の 13 本のうち `border_axis_with_zero_color_queries_only_the_zero_key` は、後の修正で改めた名前（改める前は `border_axis_with_zero_color_queries_both_keys`）。
+
+### 試験の件数
+
+結果の行（`test result:`）を全部足した。`--doc sampler` は結果の行が 2 つ（8 と 7）。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --locked --test sampler_descriptor_check` | 20 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --locked --lib sampler` | 25 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --locked --doc sampler` | 15 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --locked --test sampler_types` | 15 | 0 | 0 |
+
+`--lib sampler` と `--doc sampler` は名前の部分一致で絞るので、このモジュールの外の試験も入る。
+
+`crates/core/tests/sampler_types.rs` は、3/6 の前（`b29c1ab5^`）と 5/6 の squash で `git diff --stat` が空。`#[test]` の数はどちらも 15。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`crates/core` で 3/6 の前と 5/6 の squash のどちらも 2 件。`descriptor_check.rs` と `sampler_descriptor_check.rs` の中は 0。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`<c>^..<c>`）の差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`crates/*/Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 3/6 | `b29c1ab5` | 0 行 | 0 | 0 |
+| 4/6 | `3eb1d485` | 0 行 | 0 | 0 |
+| 5/6 | `32673f07` | 0 行 | 0 | 0 |
+| 修正 | `2fdfc4f9` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/6 の squash | `32673f07e0f7d35ea36a8532ceae7b72d25a3c59` |
+| 5/6 を祖先に持つ main の push の run | `50196165000` |
+| run の head | `32673f07e0f7d35ea36a8532ceae7b72d25a3c59` |
+| 結論 | success |
