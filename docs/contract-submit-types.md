@@ -111,3 +111,22 @@ cargo test -p fandhe-silicon-core --doc --all-features
 cargo test -p fandhe-silicon-core --test device_wide_rules
 cargo test -p fandhe-silicon-core --test device_wide_rules --all-features
 ```
+
+## Device の全体の操作の試験（TASK-1879）
+
+試験は `crates/core/tests/device_wide_device.rs` にある。ファイルの中だけの最小の device、試験用の device、`__backend_scoped` で包んだ device を、公開のパスだけで確かめる。
+
+| 対象 | 確かめる動き |
+| ---- | ------------ |
+| 最小の device の `poll_device` | 上書きしなければ `Unknown`。2 種の背後実装の値で確かめる |
+| 最小の device の `wait_device` | 上書きしなければ `Unsupported`。`op` は `wait_device`、`backend` はその device の `backend()` の値。`None` でも `Some(Duration::ZERO)` でも同じ |
+| 試験用の device | `poll_device` は `Complete`、`wait_device` は `Ok(())`。投入を 1 つ流した後も同じ |
+| 包んだ device | 包む前の device で先に取った値と、包んだ後の値が同じ |
+| 払い出していない番号の印 | `poll` は `Lost`、`poll_ex` は `CompletionStateEx::Lost` |
+
+`wait_device` の試験は feature `native-blocking-wait` の裏にある。眠って時刻を測る試験は置かない。
+
+```bash
+cargo test -p fandhe-silicon-core --test device_wide_device --features test-support
+cargo test -p fandhe-silicon-core --test device_wide_device --all-features
+```
