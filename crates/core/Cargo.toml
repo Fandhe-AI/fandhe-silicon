@@ -205,6 +205,10 @@ name = "parity_gemm_k_order"
 required-features = ["test-support"]
 
 [[test]]
+name = "parity_numeric_inputs"
+required-features = ["test-support"]
+
+[[test]]
 name = "parity_fallback_compare"
 required-features = ["test-support"]
 
