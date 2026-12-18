@@ -149,7 +149,7 @@ fn check_block(
 ///
 /// 用途・範囲・多平面・面・形式・サンプル数・ブロック・配置・offset・行ピッチ・バッファの範囲の順に照らし、
 /// 最初に外れた所で返す。バッファの大きさと用途、テクスチャの記述子は、背後実装が作成時に記録した値を渡す。行ピッチは複数行のときだけ 256 の倍数を求める。
-/// `offset` はブロックのバイト数の倍数で、深度・ステンシルの形式では 4 の倍数も求める。
+/// `offset` は 4 とブロックのバイト数の両方の倍数に限る。
 /// バイト数の計算があふれたときも拒否する。
 ///
 /// ```
@@ -286,10 +286,8 @@ pub fn validate_buffer_to_texture_copy(
         return Err(reject("layout", "rows_per_image is smaller than one image"));
     }
     // offset。
-    // 4 の倍数は深度・ステンシルの形式に限り、それ以外はブロックのバイト数の倍数。
-    if (format.is_depth_stencil_format() && !layout.offset.is_multiple_of(4))
-        || !layout.offset.is_multiple_of(block_size)
-    {
+    // 全形式で 4 とブロックのバイト数の両方の倍数。
+    if !layout.offset.is_multiple_of(4) || !layout.offset.is_multiple_of(block_size) {
         return Err(reject("offset", "offset is not aligned"));
     }
     // 行ピッチ。
@@ -598,11 +596,13 @@ mod tests {
     }
 
     #[test]
-    fn offset_alignment_depends_on_format() {
+    fn offset_alignment_requires_four_and_block_multiple() {
         let e = ext(4, 1, 1);
         let r8 = tex(TextureFormat::R8Unorm, e, TextureUsage::COPY_DST);
-        assert!(bt(&buf(64), lay(1, None, None), &r8, e).is_ok());
-        assert!(bt(&buf(64), lay(3, None, None), &r8, e).is_ok());
+        assert!(bt(&buf(64), lay(1, None, None), &r8, e).is_err());
+        assert!(bt(&buf(64), lay(2, None, None), &r8, e).is_err());
+        assert!(bt(&buf(64), lay(3, None, None), &r8, e).is_err());
+        assert!(bt(&buf(64), lay(4, None, None), &r8, e).is_ok());
         let rgba = tex(TextureFormat::Rgba8Unorm, e, TextureUsage::COPY_DST);
         assert!(bt(&buf(64), lay(2, None, None), &rgba, e).is_err());
         let s8 = tex(TextureFormat::Stencil8, e, TextureUsage::COPY_DST);
