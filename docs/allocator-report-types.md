@@ -80,3 +80,38 @@ cargo test -p fandhe-silicon-core --test allocator_counters
 ```text
 cargo test -p fandhe-silicon-core --test allocator_report
 ```
+
+## 完了の条件の確かめ
+
+本書の節は、本リポで観測できる値だけを書く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1455）。
+
+### 名前の `git grep` の件数
+
+`git grep -n -w '<名前>' -- crates/core` の行数（公開の型・口・試験の名前。基準の tree で引いた値）。
+
+| 段 | PR | squash | 名前と件数 |
+| -- | -- | ------ | ---------- |
+| 2/6 | #22489 | `69eb9995` | `ResourceKind` 33・`CoreCounters` 9・`BackendCounters` 10・`InternalCounters` 30・`record_allocate` 15・`record_free` 7・`record_lower_release` 7・`set_pending_release` 9・`record_naming_failure` 8・`set_core_totals` 8・`set_backend_totals` 7・`set_naming_failures` 5 |
+| 3/6 | #22499 | `a5201416` | `AllocationReport` 28・`MemoryBlockReport` 20・`AllocatorReport` 18・`check_allocator_report` 16 |
+| 4/6 | #22508 | `9fae075a` | `every_short_event_sequence_matches_a_model` 1・`totals_are_set_as_given` 1・`counters_saturate_without_panic` 1・`pending_release_is_absent_until_set` 1・`new_and_default_are_equal` 1 |
+| 5/6 | #22534 | `4e8ff86e` | `every_small_report_is_checked_like_a_model` 1・`sums_do_not_overflow` 1・`allocation_fields_are_kept` 1・`freeing_reduces_the_used_size` 1 |
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --test allocator_counters` | 5 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --test allocator_report` | 4 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --lib allocator_report` | 10 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --doc allocator_report` | 8 passed と 2 passed（`compile_fail` の 2 本）、いずれも 0 failed; 0 ignored |
+
+### 差と run
+
+| 項目 | 値 |
+| ---- | -- |
+| `#[ignore` の行頭の属性の数（`allocator_report.rs`・`allocator_counters.rs` の試験・`allocator_report.rs` の試験） | 0 |
+| 依存の差（各 squash で `Cargo.lock`・`Cargo.toml`・`deps-approved.toml`） | 4 つの squash ともファイル 0 |
+| unsafe の差（各 squash の `crates` の追加・削除行で `unsafe` を含む行） | 4 つの squash とも 0 行 |
+| CI の run | main の push の run `50277849326`（head `c6ce57f4`。`4e8ff86e` を祖先に持つ）が success |
+
+確かめた base は `bb14752d797dcf805fa3e22cb6416c607dfce572`。
