@@ -12,6 +12,11 @@ use super::acceptance::{
 use super::extensions::first_satisfied;
 use crate::binding::ShaderStageSet;
 use crate::capability::{Capabilities, FeatureId};
+use crate::capability_extension_key::{
+    FEATURE_SUBGROUP_ARITHMETIC, FEATURE_SUBGROUP_BALLOT, FEATURE_SUBGROUP_BASIC,
+    FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE, FEATURE_SUBGROUP_SHUFFLE,
+    FEATURE_SUBGROUP_SHUFFLE_RELATIVE, FEATURE_SUBGROUP_VOTE,
+};
 use crate::compile_diagnostic::DiagnosticLocation;
 use crate::downlevel_key::DOWNLEVEL_FRAGMENT_WRITABLE_STORAGE;
 use crate::error::ContractError;
@@ -238,47 +243,41 @@ const TEXTURE_INT64_NEEDS: Needs = Needs {
     by_stage: WRITE_KEYS,
 };
 
-/// subgroup の集合の鍵（`feature:SUBGROUP` の下の細目）。
-const KEY_SUBGROUP_BASIC: FeatureId = FeatureId("feature:SUBGROUP.BASIC");
-const KEY_SUBGROUP_VOTE: FeatureId = FeatureId("feature:SUBGROUP.VOTE");
-const KEY_SUBGROUP_ARITHMETIC: FeatureId = FeatureId("feature:SUBGROUP.ARITHMETIC");
-const KEY_SUBGROUP_BALLOT: FeatureId = FeatureId("feature:SUBGROUP.BALLOT");
-const KEY_SUBGROUP_SHUFFLE: FeatureId = FeatureId("feature:SUBGROUP.SHUFFLE");
-const KEY_SUBGROUP_SHUFFLE_RELATIVE: FeatureId = FeatureId("feature:SUBGROUP.SHUFFLE_RELATIVE");
-const KEY_SUBGROUP_QUAD: FeatureId = FeatureId("feature:SUBGROUP.QUAD_FRAGMENT_COMPUTE");
-
 const SUBGROUP_VERTEX: &[(ShaderStageSet, FeatureId)] =
     &[(ShaderStageSet::VERTEX, FEATURE_SUBGROUP_VERTEX)];
 const VOTE_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_VOTE]],
+    groups: &[&[FEATURE_SUBGROUP], &[FEATURE_SUBGROUP_VOTE]],
     by_stage: SUBGROUP_VERTEX,
 };
 const ARITHMETIC_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_ARITHMETIC]],
+    groups: &[&[FEATURE_SUBGROUP], &[FEATURE_SUBGROUP_ARITHMETIC]],
     by_stage: SUBGROUP_VERTEX,
 };
 const BALLOT_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_BALLOT]],
+    groups: &[&[FEATURE_SUBGROUP], &[FEATURE_SUBGROUP_BALLOT]],
     by_stage: SUBGROUP_VERTEX,
 };
 const SHUFFLE_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_SHUFFLE]],
+    groups: &[&[FEATURE_SUBGROUP], &[FEATURE_SUBGROUP_SHUFFLE]],
     by_stage: SUBGROUP_VERTEX,
 };
 const SHUFFLE_RELATIVE_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_SHUFFLE_RELATIVE]],
+    groups: &[&[FEATURE_SUBGROUP], &[FEATURE_SUBGROUP_SHUFFLE_RELATIVE]],
     by_stage: SUBGROUP_VERTEX,
 };
 const SUBGROUP_BARRIER_NEEDS: Needs = Needs {
     groups: &[
         &[FEATURE_SUBGROUP],
         &[FEATURE_SUBGROUP_BARRIER],
-        &[KEY_SUBGROUP_BASIC],
+        &[FEATURE_SUBGROUP_BASIC],
     ],
     by_stage: &[],
 };
 const QUAD_NEEDS: Needs = Needs {
-    groups: &[&[FEATURE_SUBGROUP], &[KEY_SUBGROUP_QUAD]],
+    groups: &[
+        &[FEATURE_SUBGROUP],
+        &[FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE],
+    ],
     by_stage: &[],
 };
 const COOPERATIVE_NEEDS: Needs = Needs {
@@ -1716,17 +1715,17 @@ mod tests {
     // TASK-1624: subgroup の集合の鍵の文字列。
     #[test]
     fn subgroup_set_keys_literals() {
-        assert_eq!(KEY_SUBGROUP_BASIC.0, "feature:SUBGROUP.BASIC");
-        assert_eq!(KEY_SUBGROUP_VOTE.0, "feature:SUBGROUP.VOTE");
-        assert_eq!(KEY_SUBGROUP_ARITHMETIC.0, "feature:SUBGROUP.ARITHMETIC");
-        assert_eq!(KEY_SUBGROUP_BALLOT.0, "feature:SUBGROUP.BALLOT");
-        assert_eq!(KEY_SUBGROUP_SHUFFLE.0, "feature:SUBGROUP.SHUFFLE");
+        assert_eq!(FEATURE_SUBGROUP_BASIC.0, "feature:SUBGROUP.BASIC");
+        assert_eq!(FEATURE_SUBGROUP_VOTE.0, "feature:SUBGROUP.VOTE");
+        assert_eq!(FEATURE_SUBGROUP_ARITHMETIC.0, "feature:SUBGROUP.ARITHMETIC");
+        assert_eq!(FEATURE_SUBGROUP_BALLOT.0, "feature:SUBGROUP.BALLOT");
+        assert_eq!(FEATURE_SUBGROUP_SHUFFLE.0, "feature:SUBGROUP.SHUFFLE");
         assert_eq!(
-            KEY_SUBGROUP_SHUFFLE_RELATIVE.0,
+            FEATURE_SUBGROUP_SHUFFLE_RELATIVE.0,
             "feature:SUBGROUP.SHUFFLE_RELATIVE"
         );
         assert_eq!(
-            KEY_SUBGROUP_QUAD.0,
+            FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE.0,
             "feature:SUBGROUP.QUAD_FRAGMENT_COMPUTE"
         );
     }
