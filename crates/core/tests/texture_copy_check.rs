@@ -652,3 +652,49 @@ fn same_input_gives_same_result() {
         assert_eq!(tt(w(&s), w(t), ext(8, 8, 1)), tt(w(&s), w(t), ext(8, 8, 1)));
     }
 }
+
+// TEX-111
+#[test]
+fn texture_to_texture_dimension_stage() {
+    let e = ext(8, 8, 1);
+    let (s, d) = pair(TextureFormat::Rgba8Unorm, e);
+    let w = TextureCopySpec::whole;
+    assert!(tt(w(&s), w(&d), e).is_ok());
+    let d3 = TextureDescriptor::new(
+        TextureDimension::D3,
+        e,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::COPY_DST,
+    );
+    assert!(rejected(&tt(w(&s), w(&d3), e)));
+    let s3 = TextureDescriptor::new(
+        TextureDimension::D3,
+        e,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::COPY_SRC,
+    );
+    assert!(rejected(&tt(w(&s3), w(&d), e)));
+}
+
+// TEX-111
+#[test]
+fn texture_to_texture_same_texture_overlap_stage() {
+    let e = ext(8, 8, 1);
+    let t = desc(
+        TextureFormat::Rgba8Unorm,
+        e,
+        TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+    );
+    let at = |x| TextureCopySpec::new(&t, 0, TextureOrigin { x, y: 0, z: 0 });
+    let half = ext(4, 8, 1);
+    let same = |a, b| validate_texture_to_texture_copy(a, b, true, half);
+    // 重なる組は拒否し、接するだけの組は通る。
+    assert!(rejected(&same(at(0), at(2))));
+    assert!(rejected(&same(at(0), at(0))));
+    assert!(same(at(0), at(4)).is_ok());
+    // 別のテクスチャとして渡せば、同じ位置でも通る。
+    assert!(validate_texture_to_texture_copy(at(0), at(0), false, half).is_ok());
+    // 大きさ 0 は重ならない。
+    let zero = ext(0, 8, 1);
+    assert!(validate_texture_to_texture_copy(at(0), at(0), true, zero).is_ok());
+}
