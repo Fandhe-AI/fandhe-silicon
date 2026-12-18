@@ -522,6 +522,12 @@ pub(crate) fn predeclared_type(name: &str) -> Option<Type> {
             arrayed: false,
             class: TextureClass::External,
         }),
+        "acceleration_structure" => Type::Named(NamedType::AccelerationStructure {
+            vertex_return: false,
+        }),
+        "ray_query" => Type::Named(NamedType::RayQuery {
+            vertex_return: false,
+        }),
         "RayDesc" => Type::Named(NamedType::RayDesc),
         "RayIntersection" => Type::Named(NamedType::RayIntersection),
         _ => return None,
@@ -996,6 +1002,18 @@ mod tests {
         assert_eq!(
             predeclared_type("sampler_comparison"),
             Some(Type::Named(NamedType::Sampler { comparison: true }))
+        );
+        assert_eq!(
+            predeclared_type("acceleration_structure"),
+            Some(Type::Named(NamedType::AccelerationStructure {
+                vertex_return: false
+            }))
+        );
+        assert_eq!(
+            predeclared_type("ray_query"),
+            Some(Type::Named(NamedType::RayQuery {
+                vertex_return: false
+            }))
         );
         assert_eq!(
             predeclared_type("RayDesc"),
