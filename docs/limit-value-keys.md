@@ -22,6 +22,13 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 
 既存の `LIMIT_VALUE_KEYS`・`LIMIT_QUERY_KEYS`・`DOWNLEVEL_QUERY_KEYS`・`FEATURE_QUERY_KEYS`・`CAPABILITY_EXTENSION_KEYS` とは重ならない（module の中の試験が確かめる）。
 
+## 上限の値の型（3/8）
+
+`LimitValue` は上限の値を表す enum で、形は `Integer(u64)`・`Extent { width: u32, height: u32 }`・`Float(f32)`・`Unlimited` の 4 つ。`Unlimited` は数の値を持たない。
+
+- `#[non_exhaustive]` なので、外の crate の `match` にはワイルドカードの腕が要る
+- 派生は `Debug`・`Clone`・`Copy`・`PartialEq` まで（`Float` を持つので `Eq` は無い）
+
 ## 確かめ方
 
 ```text
