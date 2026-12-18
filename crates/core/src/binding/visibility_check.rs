@@ -174,7 +174,7 @@ pub fn validate_stage_visibility(
 ) -> Result<(), ContractError> {
     for (i, u) in stages.iter().enumerate() {
         let bits = u.stage.bits();
-        if bits == 0 || bits.count_ones() != 1 {
+        if !STAGES.iter().any(|(s, _)| *s == u.stage) {
             return Err(ContractError::InvalidArgument(format!(
                 "C2: stage use {i} must name exactly one stage (bits {bits:#x})"
             )));
@@ -438,5 +438,76 @@ mod tests {
         ];
         assert!(msg(validate_stage_visibility(&l, &uses)).contains("stage VERTEX"));
         assert!(msg(validate_stage_visibility(&l, &uses[..2])).contains("stage FRAGMENT"));
+    }
+
+    #[test]
+    fn capability_without_graphics_boundaries() {
+        let dev = Dev {
+            mesh: CapabilityLevel::S2,
+            ray: CapabilityLevel::S2,
+        };
+        let check = |vis| {
+            check_visibility_capability(vis, false, "op", backend(), &dev, |_| CapabilityLevel::S1)
+        };
+        assert_eq!(check(ShaderStageSet::NONE), Ok(()));
+        assert_eq!(check(ShaderStageSet::COMPUTE), Ok(()));
+        // 描画の口が無ければ、能力が足りていても COMPUTE 以外を含むと拒む。
+        for vis in [
+            ShaderStageSet::VERTEX,
+            ShaderStageSet::COMPUTE | ShaderStageSet::FRAGMENT,
+            ShaderStageSet::MESH,
+        ] {
+            assert!(matches!(
+                check(vis),
+                Err(ContractError::Unsupported { op: "op", .. })
+            ));
+        }
+        // Unsupported は能力の不足より先に返る。
+        let none = Dev {
+            mesh: CapabilityLevel::Unsupported,
+            ray: CapabilityLevel::Unsupported,
+        };
+        let r = check_visibility_capability(
+            ShaderStageSet::MESH,
+            false,
+            "op",
+            backend(),
+            &none,
+            |_| CapabilityLevel::S1,
+        );
+        assert!(matches!(r, Err(ContractError::Unsupported { .. })));
+    }
+
+    #[test]
+    fn empty_layout_slots_are_skipped() {
+        let bgl = BindGroupLayout::__backend_new(
+            0,
+            &BindGroupLayoutDescriptor::new(&[decl(4, ShaderStageSet::COMPUTE)]),
+        );
+        let l = PipelineLayout::__backend_new(
+            0,
+            &PipelineLayoutDescriptor::new(&[None, Some(&bgl)], 0),
+        );
+        let not_extracted = [StageUse {
+            stage: ShaderStageSet::VERTEX,
+            bindings: StageBindings::NotExtracted,
+        }];
+        let m = msg(validate_stage_visibility(&l, &not_extracted));
+        assert!(m.contains("group 1 binding 4"), "{m}");
+        let ok = [StageUse {
+            stage: ShaderStageSet::COMPUTE,
+            bindings: StageBindings::NotExtracted,
+        }];
+        assert_eq!(validate_stage_visibility(&l, &ok), Ok(()));
+        let run = |pairs: &[(u32, u32)]| {
+            let uses = [StageUse {
+                stage: ShaderStageSet::COMPUTE,
+                bindings: StageBindings::Extracted(pairs),
+            }];
+            validate_stage_visibility(&l, &uses)
+        };
+        assert_eq!(run(&[(1, 4)]), Ok(()));
+        // 空きスロットの束縛は配置に無い。
+        assert!(msg(run(&[(0, 4)])).contains("not in the pipeline layout"));
     }
 }
