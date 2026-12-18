@@ -26,5 +26,5 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 
 ```text
 cargo test -p fandhe-silicon-core --lib limit_value
-cargo test -p fandhe-silicon-core --doc -- limit_value::
+cargo test -p fandhe-silicon-core --doc limit_value
 ```
