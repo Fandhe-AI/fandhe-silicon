@@ -42,7 +42,10 @@ use crate::compute_extension::{
 use crate::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use crate::error::{CompletionState, ContractError, UnsupportedReason};
+use crate::error::{CompletionState, CompletionStateEx, ContractError, UnsupportedReason};
+use crate::execution::fold_device_poll;
+#[cfg(feature = "native-blocking-wait")]
+use crate::execution::wait_each;
 use crate::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
@@ -1893,6 +1896,21 @@ impl Device for StubDevice {
         }
     }
 
+    fn poll_device(&self) -> CompletionStateEx {
+        // StubDevice の投入はその場で終わる（未完了の列を持たない）ので、空の列を渡して
+        // 常に Complete になる。未完了の列を持つ背後実装は、その列を fold_device_poll へ渡す。
+        fold_device_poll(core::iter::empty())
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        // 投入はその場で終わるので待つ対象は無く、常に Ok になる（poll_device と同じ不変条件）。
+        let pending: [SubmitToken; 0] = [];
+        wait_each(&pending, timeout, |token, remaining| {
+            self.queue.wait_blocking(*token, remaining)
+        })
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         DeviceDiagnostics {
             adapter_name: "stub".to_string(),
@@ -1924,6 +1942,24 @@ mod tests {
             profile: Profile::ComputeOnly,
             ownership: DeviceOwnership::Shared,
         }
+    }
+
+    #[test]
+    fn poll_device_is_complete_when_nothing_pending() {
+        let device = StubDevice::new(request());
+        assert_eq!(device.poll_device(), CompletionStateEx::Complete);
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn wait_device_returns_ok_when_nothing_pending() {
+        let device = StubDevice::new(request());
+        assert!(device.wait_device(None).is_ok());
+        assert!(
+            device
+                .wait_device(Some(std::time::Duration::from_millis(1)))
+                .is_ok()
+        );
     }
 
     use crate::capability_table::UNLISTED_FEATURE_QUERY;

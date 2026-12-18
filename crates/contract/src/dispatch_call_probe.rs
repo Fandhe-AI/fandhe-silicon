@@ -356,6 +356,15 @@ impl Device for CallProbe {
         self.inner.compute()
     }
 
+    fn poll_device(&self) -> CompletionStateEx {
+        self.inner.poll_device()
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        self.inner.wait_device(timeout)
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
     }
