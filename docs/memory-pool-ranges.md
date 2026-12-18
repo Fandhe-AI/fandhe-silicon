@@ -99,3 +99,18 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 | `ranges_from_another_table_are_rejected` | 別の表の範囲は 3 つの口とも拒み、表と渡した値は変わらない |
 
 確かめは `cargo test -p fandhe-silicon-core --test memory_pool_range`。
+
+## 仮想 allocator の試験（7/8）
+
+`crates/core/tests/memory_virtual_block.rs` に、公開のパスだけを使う統合試験 6 本がある。期待はリテラルで書く。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `general_allocations_do_not_overlap` | `General` の範囲は重ならず、位置が整列の倍数で区画に収まる |
+| `general_reuses_freed_ranges_and_merges` | `General` は戻した範囲を再利用し、隣の空きと一体になる |
+| `linear_lower_and_upper_do_not_overlap` | `Linear` の下端と上端の積みは交わらず、満ちると `AllocationFailed` |
+| `linear_returns_the_last_on_each_end` | `Linear` は各端で最後に取った範囲から、順がそろうと戻る |
+| `general_rejects_the_upper_end` | `General` は `Upper` を拒み、区画は変わらない |
+| `virtual_errors_keep_the_state` | 誤りのとき区画が変わらず、別の区画の値の `free` は値を返して拒む |
+
+確かめは `cargo test -p fandhe-silicon-core --test memory_virtual_block`。
