@@ -8,9 +8,9 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`（`crates/upper/src/device.rs`） |
-| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本 |
-| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下） |
+| 関数 | `Queue::poll`・`Queue::poll_ex`・`Queue::on_submitted_work_done`・`UpperDevice::poll`・`UpperDevice::wait`・`UpperDevice::push_error_scope`・`UpperDevice::on_uncaptured_error`（`crates/upper/src/device.rs`） |
+| doctest | `on_submitted_work_done` の rustdoc に、通る例 1 本と `Send` でない閉包を拒む `compile_fail` 1 本。`UpperDevice` の rustdoc に、`native-blocking-wait` の有無で `wait` の通る例・拒む例が切り替わる 1 本。`push_error_scope` の rustdoc に、通る例 1 本と範囲の値を別のスレッドへ移せないことを示す `compile_fail` 1 本。`on_uncaptured_error` の rustdoc に、wasm32 以外で `Send` でない閉包を拒む `compile_fail` 1 本 |
+| 統合テスト | `crates/upper/tests/upper_work_done_poll.rs`・`crates/upper/tests/upper_device_poll_wait.rs`（`wait` の試験は `native-blocking-wait` の下）・`crates/upper/tests/upper_error_scope.rs` |
 
 ## 投入ごとの完了状態と完了通知
 
@@ -34,6 +34,18 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 - `wait` は feature `native-blocking-wait` のビルドにだけある。
 - `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
+
+## エラーの範囲と捕捉されなかったエラー
+
+| 関数 | 呼ぶ契約の操作 | 動き |
+| ---- | -------------- | ---- |
+| `UpperDevice::push_error_scope` | `errors()` の `push_error_scope(filter)` | 1 回呼び、範囲の値をそのまま返す |
+| `UpperDevice::on_uncaptured_error` | `errors()` の `set_uncaptured_error_callback(handler)` | 1 回呼び、処理をそのまま渡す |
+
+- 範囲は返った値の `pop` で閉じる。返る範囲の値は `Send` でない。
+- 処理は、wasm32 以外では `Send` を求める。
+- `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
+- doctest は `UpperDevice` の rustdoc に、通る例 1 本と `compile_fail` 2 本（範囲の値を別のスレッドへ移す例・`Send` でない処理を渡す例）。`cargo test -p fandhe-silicon-upper --doc` で流れる。
 
 ## 確かめ方
 

@@ -3,9 +3,13 @@
 //! `&dyn Device` を借用で包み、`Queue` の各操作は呼ぶたびに `device.queue()` で得た
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
+//! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
 
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
+use fandhe_silicon_core::error_scope::{
+    ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorCallback, UncapturedErrorNotify,
+};
 use fandhe_silicon_core::execution::GpuTiming;
 use fandhe_silicon_exec::{Exec, OptIn};
 
@@ -64,6 +68,60 @@ impl<'d> UpperDevice<'d> {
     #[cfg(feature = "native-blocking-wait")]
     pub fn wait(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
         self.device.wait_device(timeout)
+    }
+
+    /// 契約の `errors()` の部品で `push_error_scope(filter)` を 1 回呼び、範囲の値をそのまま返す。
+    ///
+    /// 範囲を閉じるのは返った値の `pop`。返る値は `Send` でない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error_scope::ErrorFilter;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(d: &UpperDevice<'_>) {
+    ///     let scope = d.push_error_scope(ErrorFilter::Validation);
+    ///     let _ = scope.pop();
+    /// }
+    /// ```
+    ///
+    /// 範囲の値を別のスレッドへ移すことはできない。
+    ///
+    /// ```compile_fail,E0277
+    /// use fandhe_silicon_core::error_scope::ErrorFilter;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(d: &UpperDevice<'_>) {
+    ///     let scope = d.push_error_scope(ErrorFilter::Validation);
+    ///     std::thread::scope(|s| {
+    ///         s.spawn(move || {
+    ///             let _ = scope.pop();
+    ///         });
+    ///     });
+    /// }
+    /// ```
+    pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope<'d> {
+        self.device.errors().push_error_scope(filter)
+    }
+
+    /// 契約の `errors()` の部品で `set_uncaptured_error_callback(handler)` を 1 回呼び、処理をそのまま渡す。
+    ///
+    /// 上の層は処理を保持しない。wasm32 以外では処理に `Send` を求める。
+    ///
+    #[cfg_attr(not(target_arch = "wasm32"), doc = "```compile_fail,E0277")]
+    #[cfg_attr(target_arch = "wasm32", doc = "```")]
+    #[doc = "use std::rc::Rc;"]
+    #[doc = "use fandhe_silicon_core::error::ContractError;"]
+    #[doc = "use fandhe_silicon_upper::UpperDevice;"]
+    #[doc = ""]
+    #[doc = "fn probe(d: &UpperDevice<'_>) {"]
+    #[doc = "    let local = Rc::new(0u8);"]
+    #[doc = "    d.on_uncaptured_error(Box::new(move |_: ContractError| {"]
+    #[doc = "        let _ = &local;"]
+    #[doc = "    }));"]
+    #[doc = "}"]
+    #[doc = "```"]
+    pub fn on_uncaptured_error(&self, handler: UncapturedErrorCallback) {
+        self.device.errors().set_uncaptured_error_callback(handler)
     }
 
     /// 既定がどちらの代わりの実行も許さない窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
