@@ -128,6 +128,14 @@ impl RangeSet {
         }
     }
 
+    /// 解放待ちの範囲の数。ゼロ化中と、ゼロ化を終えて順を待つ範囲は含まない。
+    pub(crate) fn released_count(&self) -> u64 {
+        self.entries
+            .iter()
+            .filter(|e| e.state == EntryState::Released)
+            .count() as u64
+    }
+
     /// ゼロ化を終えた範囲を戻す。戻し方の順がそろった分だけ空きになる。
     pub(crate) fn retire(&mut self, id: u64) -> Result<(), ContractError> {
         let Some(position) = self

@@ -36,6 +36,17 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 
 誤りのとき表は変わらない。`release`・`reclaim`・`finish_zeroing` の誤りは、渡した範囲の値を一緒に返す。
 
+## 件数の判定（3/8）
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `PoolStrategy::counts_toward_pending_release` | 方針 | `LongLived` だけ `false` |
+| `PoolRangeTable::counted_pending_releases` | 表 | 数える方針なら解放待ちの範囲の数、`LongLived` なら 0 |
+
+ゼロ化中の範囲と、`reclaim` の後の範囲は件数に入らない。
+
+確かめ方は次の節の `--lib memory::pool_range` に加え、`cargo test -p fandhe-silicon-core --doc counted_pending` を使う。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --lib memory::pool_range`
