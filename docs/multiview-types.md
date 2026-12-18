@@ -65,3 +65,22 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::multiview
 ```text
 cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview
 ```
+
+## 外の crate からの試験（検査の関数）
+
+同じ `crates/core/tests/graphics_multiview.rs`（feature `graphics`）。期待はリテラルか試験の中の計算で書き、`InvalidArgument` は文言の頭も照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `zero_mask_is_rejected` | `check_view_mask` が 0 を `InvalidArgument`（`view mask must not be zero`）で拒み、`1`・`0b101`・`u32::MAX` は通す |
+| `requirements_for_full_and_selective` | 全部のマスクは `FEATURE_MULTIVIEW` だけ、全部でないマスクは続けて `FEATURE_SELECTIVE_MULTIVIEW`。`required` は渡した関数の値 |
+| `missing_features_are_reported_in_order` | `check_requirements` が足りない鍵を `FEATURE_MULTIVIEW`、`FEATURE_SELECTIVE_MULTIVIEW` の順に 1 つずつ返し、`actual` は device の値のまま。両方満たすと通る |
+| `limit_uses_the_highest_bit` | `check_view_mask_limit` は立つビットの数でなく最上位の位置で比べる。上限 0 の `1` と上限 4 の `0b1_0001` は拒み、マスク 0 は `ZERO` の文言で拒む |
+| `limit_rule_is_the_same_for_any_limit` | 上限 1〜32 で `from_view_count(上限)` が通り、上限 1〜31 で `1 << 上限` が拒まれる |
+| `pipeline_and_pass_masks_must_match` | `check_view_mask_match` が `(None, None)` と同じビットの組を通し、片方だけ `Some`・ビットの違い（逆向きも）を拒む |
+
+### 確かめ方（検査の関数の外からの試験）
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_multiview
+```
