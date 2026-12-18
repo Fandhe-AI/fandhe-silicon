@@ -203,6 +203,21 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方は `cargo test -p fandhe-silicon-core --features test-support --test binding_capability_keys`。
 
+## 配列の配置の試験（TASK-2004）
+
+置き場は `crates/core/tests/binding_array_layout.rs`。feature は要らない。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `declaration_accepts_byte_sized_elements` | バイト数のある 15 型は rank 1・4 で通り、無い 8 型と rank 0 は `InvalidArgument` で拒まれる |
+| `layout_rejects_malformed_shapes` | 空の extents・長さの違う extents と strides・0 の extent・0 の stride・バイト数の無い型が拒まれ、外れが 2 つあれば調べる順の先の文言が出る |
+| `layout_keeps_its_values` | 通った値の要素の型・rank・extents・strides・offset が渡した値と同じで、同じ入力の 2 つは等しく `HashSet` で 1 つになる |
+| `declaration_and_layout_must_match` | 要素の型と rank が同じなら通り、違う欄の名前だけが文言に入る |
+| `range_is_the_occupied_bytes` | 1・2・4・8 バイトの型と rank 1〜3 で、返る区間が独立の計算と一致し、終わりが長さと等しければ通り、1 足りなければ拒まれる |
+| `range_overflow_is_rejected` | 添字の和・バイトへの掛け算・offset の足し算の各段の桁あふれが `array layout size overflows` で始まる `InvalidArgument` になる |
+
+確かめ方は `cargo test -p fandhe-silicon-core --test binding_array_layout`。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
