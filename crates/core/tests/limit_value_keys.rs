@@ -21,7 +21,7 @@ use fandhe_silicon_core::limit_value::{
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::value_key::LIMIT_VALUE_KEYS;
 
-const EXPECTED_XLIMIT: [&str; 47] = [
+const EXPECTED_XLIMIT: [&str; 48] = [
     "xlimit:subgroup_min_size",
     "xlimit:subgroup_max_size",
     "xlimit:max_threadgroup_memory_argument_entries",
@@ -61,6 +61,7 @@ const EXPECTED_XLIMIT: [&str; 47] = [
     "xlimit:max_memory_allocation_bytes",
     "xlimit:max_sampler_lod_bias",
     "xlimit:sub_texel_precision_bits",
+    "xlimit:max_layout_dynamic_buffers_total",
     "xlimit:compute_unit_count",
     "xlimit:simd_width",
     "xlimit:shared_memory_banks",
@@ -136,7 +137,7 @@ fn full_table(keys: &[FeatureId]) -> Vec<FeatureRow<()>> {
 // COVL-269
 #[test]
 fn xlimit_value_keys_match_literals() {
-    assert_eq!(XLIMIT_VALUE_KEYS.len(), 47);
+    assert_eq!(XLIMIT_VALUE_KEYS.len(), 48);
     let actual: Vec<&str> = XLIMIT_VALUE_KEYS.iter().map(|k| k.0).collect();
     assert_eq!(actual, EXPECTED_XLIMIT.to_vec());
 }
@@ -155,7 +156,7 @@ fn missing_or_extra_value_key_is_detected() {
 
     let removed = keys[0];
     let reduced: Vec<FeatureId> = keys.iter().copied().filter(|k| *k != removed).collect();
-    assert_eq!(reduced.len(), 46);
+    assert_eq!(reduced.len(), 47);
     assert_eq!(
         check_table_keys(&full, &reduced),
         Err(vec![KeyTableViolation::RowKeyNotInList { key: removed }])

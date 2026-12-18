@@ -145,6 +145,10 @@ pub const XLIMIT_MAX_SAMPLER_LOD_BIAS: ValueKey = ValueKey("xlimit:max_sampler_l
 /// `xlimit:sub_texel_precision_bits` の値の鍵。
 pub const XLIMIT_SUB_TEXEL_PRECISION_BITS: ValueKey = ValueKey("xlimit:sub_texel_precision_bits");
 
+/// `xlimit:max_layout_dynamic_buffers_total` の値の鍵。
+pub const XLIMIT_MAX_LAYOUT_DYNAMIC_BUFFERS_TOTAL: ValueKey =
+    ValueKey("xlimit:max_layout_dynamic_buffers_total");
+
 /// `xlimit:compute_unit_count` の値の鍵。
 pub const XLIMIT_COMPUTE_UNIT_COUNT: ValueKey = ValueKey("xlimit:compute_unit_count");
 
@@ -187,7 +191,7 @@ pub const HOST_TEXTURE_COPY: FeatureId = FeatureId("cap:HOST_TEXTURE_COPY");
 /// `cap:SHADER_INDEX_64BIT` の鍵。
 pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 
-/// `xlimit:` で始まる値の鍵の一覧（47 件）。鍵は互いに異なる。
+/// `xlimit:` で始まる値の鍵の一覧（48 件）。鍵は互いに異なる。
 ///
 /// # Examples
 ///
@@ -196,7 +200,7 @@ pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 ///     LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
 /// };
 ///
-/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 47);
+/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 48);
 /// assert_eq!(SHADER_MODEL_KEYS.len(), 3);
 /// assert_eq!(LIMIT_CAPABILITY_KEYS.len(), 2);
 /// assert_eq!(XLIMIT_VALUE_KEYS[0].0, "xlimit:subgroup_min_size");
@@ -241,6 +245,7 @@ pub const XLIMIT_VALUE_KEYS: &[ValueKey] = &[
     XLIMIT_MAX_MEMORY_ALLOCATION_BYTES,
     XLIMIT_MAX_SAMPLER_LOD_BIAS,
     XLIMIT_SUB_TEXEL_PRECISION_BITS,
+    XLIMIT_MAX_LAYOUT_DYNAMIC_BUFFERS_TOTAL,
     XLIMIT_COMPUTE_UNIT_COUNT,
     XLIMIT_SIMD_WIDTH,
     XLIMIT_SHARED_MEMORY_BANKS,
