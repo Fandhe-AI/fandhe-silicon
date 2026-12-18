@@ -402,4 +402,102 @@ mod tests {
         // 全範囲になるかは usize の幅で変わるので、panic しないことだけを確かめる。
         marks.on_upload(&a, 0, usize::MAX, u64::MAX);
     }
+
+    fn row_snapshot(marks: &LaunchFailureMarks) -> Vec<(Key, bool, Vec<Key>)> {
+        marks
+            .rows
+            .iter()
+            .map(|(k, m)| (*k, m.root, m.roots.iter().copied().collect()))
+            .collect()
+    }
+
+    #[test]
+    fn admit_lost_wins_without_running_check_or_touching_marks() {
+        use std::cell::Cell;
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        let before = row_snapshot(&marks);
+        let calls = Cell::new(0);
+        let check = || {
+            calls.set(calls.get() + 1);
+            Err(ContractError::InvalidArgument("bad".into()))
+        };
+        assert_eq!(
+            admit_launch(Some(5), check, &mut marks, "op", [&a, &b]),
+            Err(ContractError::DeviceLost { generation: 5 })
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(Some(6), check, &mut marks, "op", &launches),
+            Err(ContractError::DeviceLost { generation: 6 })
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(row_snapshot(&marks), before);
+    }
+
+    #[test]
+    fn admit_check_failure_is_returned_and_marks_unchanged() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        let before = row_snapshot(&marks);
+        let err = || Err(ContractError::InvalidArgument("bad".into()));
+        assert_eq!(
+            admit_launch(None, err, &mut marks, "op", [&a, &b]),
+            Err(ContractError::InvalidArgument("bad".into()))
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(None, err, &mut marks, "op", &launches),
+            Err(ContractError::InvalidArgument("bad".into()))
+        );
+        assert_eq!(row_snapshot(&marks), before);
+    }
+
+    #[test]
+    fn admit_passes_when_unmarked() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        assert_eq!(
+            admit_launch(None, || Ok(()), &mut marks, "op", [&a, &b]),
+            Ok(())
+        );
+        let launches: [&[&BufferHandle]; 2] = [&[&a], &[&b]];
+        assert_eq!(
+            admit_submission(None, || Ok(()), &mut marks, "op", &launches),
+            Ok(())
+        );
+        assert!(marks.rows.is_empty());
+    }
+
+    #[test]
+    fn admit_propagates_when_marked() {
+        let (a, b) = (buf(1), buf(2));
+        let mut marks = LaunchFailureMarks::new();
+        marks.observe(CompletionStateEx::RuntimeError, [&a]);
+        assert_eq!(
+            admit_launch(None, || Ok(()), &mut marks, "dispatch", [&a, &b]),
+            Err(ContractError::PropagatedFailure { op: "dispatch" })
+        );
+        assert!(
+            marks
+                .rows
+                .get(&key_of(&b))
+                .is_some_and(|m| m.roots.contains(&key_of(&a)))
+        );
+        let (c, d) = (buf(3), buf(4));
+        marks.observe(CompletionStateEx::RuntimeError, [&c]);
+        let launches: [&[&BufferHandle]; 2] = [&[&c], &[&d]];
+        assert_eq!(
+            admit_submission(None, || Ok(()), &mut marks, "submit", &launches),
+            Err(ContractError::PropagatedFailure { op: "submit" })
+        );
+        assert!(
+            marks
+                .rows
+                .get(&key_of(&d))
+                .is_some_and(|m| m.roots.contains(&key_of(&c)))
+        );
+    }
 }
