@@ -38,3 +38,22 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::multisample
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::multisample
 ```
+
+## 外の crate からの試験（3/4）
+
+`crates/core/tests/graphics_multisample.rs`（feature `graphics`）。公開のパスだけを使い、`InvalidArgument` は文言の頭も照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `default_state_values` | `new()` と `default()` の 3 欄が `1`・`u64::MAX`・無効で、2 つが等しい |
+| `fields_hold_written_values` | 3 欄を書き換えると書いた値と等しく、既定とは等しくない |
+| `count_domain` | `count` 0〜64 のうち `Ok` は 1・2・4・8・16・32 だけで、ほかは `count` の規則の `InvalidArgument` |
+| `alpha_to_coverage_needs_multisample` | `count` 1 で有効だと拒み、2 以上の 5 つでは通る |
+| `count_one_needs_mask_bit_zero` | `count` 1 で `mask` のビット 0 が 0 だと拒み、立っていれば通る |
+| `mask_bits_are_not_checked_for_multisample` | `count` 4 では `mask` が 0 でも上位ビットだけでも通る |
+| `first_broken_rule_is_returned` | 複数の規則に当たるとき、文言が照らす順の最初の 1 件になる |
+| `pipeline_and_pass_counts_must_match` | 2 つの `count` が等しければ `Ok`、違えば `InvalidArgument` |
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_multisample
+```
