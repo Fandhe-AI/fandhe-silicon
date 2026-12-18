@@ -144,3 +144,47 @@ cargo test -p fandhe-silicon-core --test launch_failure_mark_order
 ```bash
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --test launch_failure_mark_fault
 ```
+
+## 完了の条件の確かめ
+
+本書の節は、本リポで観測できる値だけを書く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1576）。
+
+### 名前の `git grep` の件数
+
+`git grep -n -w '<名前>' -- crates/core` の行数（公開の型・口・試験の名前。基準の tree で引いた値）。メソッド名の `observe`・`check_launch`・`check_submission`・`on_upload`・`on_free` は `git grep -n 'fn <名前>' -- crates/core/src/launch_failure_mark.rs` の行数で、どれも各 1。
+
+| 段 | PR | squash | 名前と件数 |
+| -- | -- | ------ | ---------- |
+| 2/8 | #22538 | `1f968820` | `PropagatedFailure` 45 |
+| 3/8 | #22542 | `5e549ed7` | `LaunchFailureMarks` 50・試験 `propagated_roots_vanish_when_root_is_rewritten`・`free_removes_rows`・`check_submission_propagates_to_all_launches`・`partial_upload_keeps_marks`・`rewriting_one_of_multiple_roots_keeps_the_other`・`same_id_on_different_devices_is_independent`・`extreme_lengths_do_not_panic`（各 1） |
+| 4/8 | #22550 | `3fd41fd6` | `admit_launch` 22・`admit_submission` 12・試験 `admit_lost_wins_without_running_check_or_touching_marks`・`admit_check_failure_is_returned_and_marks_unchanged`・`admit_passes_when_unmarked`・`admit_propagates_when_marked`（各 1） |
+| 5/8 | #22555 | `0e6cea77` | `launch_failure_mark_rules.rs` の試験 8 本（各 1） |
+| 6/8 | #22570 | `1f008ff7` | `launch_failure_mark_order.rs` の試験 5 本（各 1） |
+| 7/8 | #22572 | `20f8be1b` | `launch_failure_mark_fault.rs` の試験 5 本（各 1）・`crates/core/Cargo.toml` の `[[test]]` の項目 `launch_failure_mark_fault` 1 |
+
+引いた tree は `98daac72fb3d5b9448a583df7493a38a2bcbd593`。
+
+### 試験の件数
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --test launch_failure_mark_rules` | 8 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --test launch_failure_mark_order` | 5 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --lib launch_failure_mark` | 11 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --doc launch_failure_mark` | 5 passed; 0 failed; 0 ignored |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test launch_failure_mark_fault` | 5 passed; 0 failed; 0 ignored |
+
+2/8 で追従した既存の試験 10 本（`error_debug_format` 6・`error_display` 9・`error_failure_class` 5・`error_fields` 14・`error_non_exhaustive` 6・`error_non_exhaustive_eight` 1・`error_scope_capture` 11・`error_scope_nesting` 11・`error_types` 4・`failure_class_contract` 13）は、`--features test-support,fault-injection --test <名前>` でどれも 0 failed; 0 ignored。
+
+### 差と run
+
+| 項目 | 値 |
+| ---- | -- |
+| `#[ignore` の行頭の属性の数（`launch_failure_mark.rs` と 3 本の試験ファイル） | 0 |
+| `#[ignore` の増減（各 squash の差の行） | 6 つの squash とも 0 |
+| 依存の差（各 squash で `Cargo.lock`・ルートの `Cargo.toml`・`deps-approved.toml`） | 6 つの squash ともファイル 0 |
+| `crates/core/Cargo.toml` の差 | 7/8 だけで `[[test]]` の 1 項目（4 行）。依存の欄の差は 0 |
+| unsafe の差（各 squash の `crates` の追加・削除行で `unsafe` を含む行） | 6 つの squash とも 0 行 |
+| CI の run | main の push の run `50317009289`（head `20f8be1b`。7/8 の squash）が success |
+
+確かめた base は `afed8077975bb27a0f719a2983298fd295944ea0`。
