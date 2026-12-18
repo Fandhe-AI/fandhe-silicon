@@ -25,3 +25,10 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - 末尾の試験: `seeds_differ_across_shapes_and_kinds`・`special_values_correspond_between_f32_and_f16`（入力）、`f64_reference_boundary_is_inclusive`・`f64_reference_tiny_nonzero_is_numeric`・`f64_reference_length_error_keeps_margins`（比べ）
 - doctest: `is_exact_f32_input`・`reference_small_matmul_f32`・`reference_small_matmul_f32_flush`・`judge_relative_sum_f64_reference`
+
+## 外からの試験（3/4）
+
+- 試験のファイル: `crates/core/tests/parity_small_matmul.rs`（`required-features = ["test-support"]`。feature なしの `cargo test` では流れない）
+- 公開のパスだけを使い、期待はリテラルか試験の中の独立した計算（整数の積和は `i64`、特殊値の分類は手書きの数え上げ）で書く。
+- 試験の名前: `shapes_cover_tile_multiples_ones_and_remainders`・`inputs_are_deterministic_and_sized`・`exact_inputs_are_exact`・`exact_predicate_boundaries`・`reference_is_f64_sum_without_rounding`・`reference_rejects_bad_lengths`・`special_inputs_place_each_value`・`special_reference_follows_the_order`・`subnormal_inputs_agree`・`flush_reference_replaces_inputs_and_result`・`diverging_inputs_have_no_flush_reference`・`f64_reference_judge_boundaries`
+- 流し方: `cargo test -p fandhe-silicon-core --features test-support --test parity_small_matmul`
