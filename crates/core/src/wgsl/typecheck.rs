@@ -37,6 +37,7 @@ const BAD_ELEMENT: &str = "type is not allowed as an element";
 const COUNT_NOT_CONST: &str = "count is not a constant integer expression";
 const COUNT_ZERO: &str = "count must be at least one";
 const ATOMIC_READ: &str = "atomic cannot be read as a plain value";
+const RUNTIME_READ: &str = "runtime-sized array cannot be read as a plain value";
 const WRITE_ONLY: &str = "write-only reference cannot be read";
 const ADDRESS_OF_COMPONENT: &str = "address of a vector component is not allowed";
 const NOT_A_REFERENCE: &str = "operand is not a reference";
@@ -308,27 +309,6 @@ fn literal_type(literal: &Literal) -> Type {
     Type::Scalar(scalar)
 }
 
-/// 参照を値にする。`atomic` を指す参照と書き込み専用の参照は拒否する。
-fn read(typed: Typed, span: Span) -> Result<Typed, SemanticError> {
-    let stage = typed.stage;
-    match typed.ty {
-        Type::Reference { space, store } => {
-            if matches!(*store, Type::Atomic(_)) {
-                return err(ATOMIC_READ, span);
-            }
-            if access_of(space) == AccessMode::Write {
-                return err(WRITE_ONLY, span);
-            }
-            Ok(Typed::value(*store, stage))
-        }
-        ty => Ok(Typed {
-            ty,
-            stage,
-            component: false,
-        }),
-    }
-}
-
 fn access_from_name(name: &str) -> Option<AccessMode> {
     match name {
         "read" => Some(AccessMode::Read),
@@ -579,6 +559,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// 参照を値にする。`atomic` を含む型・実行時サイズの配列を含む型を指す参照と、
+    /// 書き込み専用の参照は拒否する。
+    fn read(&self, typed: Typed, span: Span) -> Result<Typed, SemanticError> {
+        let stage = typed.stage;
+        match typed.ty {
+            Type::Reference { space, store } => {
+                if self.type_has_atomic(&store) {
+                    return err(ATOMIC_READ, span);
+                }
+                if self.type_has_runtime_array(&store) {
+                    return err(RUNTIME_READ, span);
+                }
+                if access_of(space) == AccessMode::Write {
+                    return err(WRITE_ONLY, span);
+                }
+                Ok(Typed::value(*store, stage))
+            }
+            ty => Ok(Typed {
+                ty,
+                stage,
+                component: false,
+            }),
+        }
+    }
+
+    /// 型が実行時サイズの配列そのもの、またはそれを含むか。
+    fn type_has_runtime_array(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Array {
+                count: ArrayCount::Runtime,
+                ..
+            } => true,
+            Type::Array { element, .. } => self.type_has_runtime_array(element),
+            Type::Struct(n) => self.struct_info(*n).is_some_and(|i| {
+                i.members
+                    .iter()
+                    .any(|(_, t)| self.type_has_runtime_array(t))
+            }),
+            _ => false,
+        }
+    }
+
     fn type_has_atomic(&self, ty: &Type) -> bool {
         match ty {
             Type::Atomic(_) => true,
@@ -622,23 +644,32 @@ impl<'a> Checker<'a> {
                 }))
             }
             Declaration::Const(d) => {
-                let (ty, init) = self.initialized(d.ty.as_ref(), Some(&d.initializer), false)?;
+                let (ty, init) =
+                    self.initialized(d.ty.as_ref(), Some(&d.initializer), false, d.span)?;
                 if init != Some(Stage::Const) {
                     return err(NOT_CONST_INITIALIZER, d.initializer.span);
                 }
                 Ok(Decl::Value(Typed::value(ty, Stage::Const)))
             }
             Declaration::Override(d) => {
-                let (ty, init) = self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true)?;
+                let (ty, init) =
+                    self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
                 if init == Some(Stage::Runtime) {
-                    return err(NOT_MODULE_INITIALIZER, d.span);
+                    return err(
+                        NOT_MODULE_INITIALIZER,
+                        d.initializer.as_ref().map_or(d.span, |e| e.span),
+                    );
                 }
                 Ok(Decl::Value(Typed::value(ty, Stage::Override)))
             }
             Declaration::Variable(d) => {
-                let (ty, init) = self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true)?;
+                let (ty, init) =
+                    self.initialized(d.ty.as_ref(), d.initializer.as_ref(), true, d.span)?;
                 if init == Some(Stage::Runtime) {
-                    return err(NOT_MODULE_INITIALIZER, d.span);
+                    return err(
+                        NOT_MODULE_INITIALIZER,
+                        d.initializer.as_ref().map_or(d.span, |e| e.span),
+                    );
                 }
                 Ok(Decl::Value(self.module_variable(d, ty)?))
             }
@@ -660,12 +691,13 @@ impl<'a> Checker<'a> {
     /// 型の指定と初期値から宣言の型を決める。初期値の段も返す。
     ///
     /// 指定があれば初期値がそこへ自動変換できるかを照らし、無ければ初期値の型の具体化を採る
-    /// （`keep_abstract` が偽のとき抽象の型のまま残す）。
+    /// （`concretize` が偽のとき抽象の型のまま残す）。
     fn initialized(
         &self,
         declared: Option<&TypeSpecifier>,
         initializer: Option<&Expression>,
         concretize: bool,
+        span: Span,
     ) -> Result<(Type, Option<Stage>), SemanticError> {
         let locals = LocalTypes::default();
         let declared = match declared {
@@ -692,10 +724,7 @@ impl<'a> Checker<'a> {
                 };
                 Ok((ty, Some(typed.stage)))
             }
-            (None, None) => {
-                let span = Span::new(0, 0);
-                err(NO_DECLARED_TYPE, span)
-            }
+            (None, None) => err(NO_DECLARED_TYPE, span),
         }
     }
 
@@ -951,7 +980,9 @@ impl<'a> Checker<'a> {
             return err(BAD_TEMPLATE, list.span);
         };
         let element_ty = self.type_arg(element)?;
-        if matches!(element_ty, Type::Pointer { .. } | Type::Reference { .. }) {
+        if matches!(element_ty, Type::Pointer { .. } | Type::Reference { .. })
+            || self.type_has_runtime_array(&element_ty)
+        {
             return err(BAD_ELEMENT, element.span);
         }
         let count = match args.get(1) {
@@ -1026,7 +1057,7 @@ impl<'a> Checker<'a> {
         locals: &LocalTypes,
         expression: &Expression,
     ) -> Result<Typed, SemanticError> {
-        read(self.expression(locals, expression)?, expression.span)
+        self.read(self.expression(locals, expression)?, expression.span)
     }
 
     fn identifier(
@@ -1056,13 +1087,14 @@ impl<'a> Checker<'a> {
         let mut current = self.expression(locals, &u.operand)?;
         let mut span = u.operand.span;
         for operation in u.operators.iter().rev() {
-            current = Self::apply_unary(current, operation, span)?;
+            current = self.apply_unary(current, operation, span)?;
             span = operation.operator_span;
         }
         Ok(current)
     }
 
     fn apply_unary(
+        &self,
         current: Typed,
         operation: &UnaryOperation,
         operand_span: Span,
@@ -1080,7 +1112,7 @@ impl<'a> Checker<'a> {
                 }
             }
             UnaryOperator::Indirection => {
-                let value = read(current, operand_span)?;
+                let value = self.read(current, operand_span)?;
                 let stage = value.stage;
                 match value.ty {
                     Type::Pointer { space, store } => {
@@ -1090,7 +1122,7 @@ impl<'a> Checker<'a> {
                 }
             }
             operator => {
-                let value = read(current, operand_span)?;
+                let value = self.read(current, operand_span)?;
                 match unary_type(operator, &value.ty) {
                     Some(ty) => Ok(Typed::value(ty, value.stage)),
                     None => err(BAD_UNARY, span),
@@ -1150,6 +1182,10 @@ impl<'a> Checker<'a> {
                 }
                 if len == 1 {
                     return Ok(Self::lift(space, Type::Scalar(*scalar), stage, true));
+                }
+                // 複数成分は値になるので、参照の読み出しの検査をここで行う。
+                if space.is_some_and(|sp| access_of(sp) == AccessMode::Write) {
+                    return err(WRITE_ONLY, name.span);
                 }
                 match size_from(len) {
                     Some(size) => Ok(Typed::value(
@@ -1564,7 +1600,13 @@ mod tests {
         const k = 4;\noverride ov: f32 = 1;\n\
         var<private> g: S;\nvar<private> gv: vec4<f32>;\nvar<private> ga: array<i32, 3>;\n\
         var<workgroup> at: atomic<u32>;\n\
-        fn add(a: f32, b: f32) -> f32 { return a; }\nfn nothing() {}\n";
+        var<workgroup> sa: A;\nvar<workgroup> saa: array<A, 2>;\n\
+        var<storage, read_write> ra: array<u32>;\n\
+        var<storage, read> st: array<u32>;\n\
+        var<storage, write> wv: vec4<f32>;\n\
+        fn add(a: f32, b: f32) -> f32 { return a; }\nfn nothing() {}\n\
+        struct R { n: u32, d: array<u32> }\n\
+        var<storage, read_write> rt: R;\n";
 
     /// 宣言と仮引数のもとで、式の型・段または誤りと位置を返す。
     fn check(params: &str, expr: &str) -> Result<Typed, (&'static str, (u32, u32))> {
@@ -1624,6 +1666,11 @@ mod tests {
         );
         assert_eq!(ty("", "gv + gv"), vecn(VectorSize::Four, W::F32));
         assert_eq!(msg("", "at + 1u"), ATOMIC_READ);
+        assert_eq!(msg("", "sa + sa"), ATOMIC_READ);
+        assert_eq!(msg("", "saa + saa"), ATOMIC_READ);
+        assert_eq!(msg("", "rt + rt"), RUNTIME_READ);
+        assert_eq!(msg("", "ra + ra"), RUNTIME_READ);
+        assert_eq!(msg("", "wv.xy + wv.xy"), WRITE_ONLY);
         assert_eq!(msg("", "add"), NOT_A_VALUE);
         assert_eq!(msg("", "vec3<f32>"), TEMPLATE_ON_VALUE);
     }
@@ -1820,6 +1867,7 @@ mod tests {
             COUNT_NOT_CONST,
             COUNT_ZERO,
             ATOMIC_READ,
+            RUNTIME_READ,
             WRITE_ONLY,
             ADDRESS_OF_COMPONENT,
             NOT_A_REFERENCE,
@@ -1886,6 +1934,7 @@ mod tests {
             arr(ArrayCount::Override(3))
         );
         assert_eq!(msg("a: array<f32, 0>", "a"), COUNT_ZERO);
+        assert_eq!(msg("a: array<array<f32>, 4>", "a"), BAD_ELEMENT);
         assert_eq!(msg("a: array<f32, ov>", "a[0.5]"), BAD_INDEX_TYPE);
     }
 }
