@@ -47,6 +47,18 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
 - doctest は `UpperDevice` の rustdoc に、通る例 1 本と `compile_fail` 2 本（範囲の値を別のスレッドへ移す例・`Send` でない処理を渡す例）。`cargo test -p fandhe-silicon-upper --doc` で流れる。
 
+## 完了通知と完了状態の試験
+
+| ファイル | 試験 |
+| -------- | ---- |
+| `crates/upper/tests/upper_work_done_poll.rs` | 3 本（呼び出しが 1 回・別の device の印は `Lost`・閉包の受け渡し） |
+| `crates/upper/tests/upper_completion.rs` | `work_done_maps_to_on_complete_once`・`work_done_passes_lost_as_is`・`work_done_keeps_no_token`・`poll_values_pass_through`・`unknown_is_not_rounded`・`poll_calls_once` |
+
+- 試験用の device は、`poll`・`poll_ex`・`wait_blocking` に故障の筋書き（`PassThrough`・`CompletionUnknown`・`RuntimeError`）を差し込める。
+- 筋書きごとに、上の層の `poll`・`poll_ex` の値は、同じ筋書きの別の device へ契約の口を直接呼んだ値と等しい。記録は 1 回の呼び出しにつき `Poll` が 1 件。
+- 完了通知は、同じ device の印では `Complete`、別の device の印では `Lost` で 1 回だけ呼ばれる。登録の前後で `UpperDevice`・`Queue` の大きさは変わらない。
+- 流し方: `cargo test -p fandhe-silicon-upper --test upper_completion`（feature なしと `--features native-blocking-wait`）。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-upper --doc`（feature なしと `--features native-blocking-wait`）

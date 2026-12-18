@@ -19,6 +19,7 @@ use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::stub_device::StubDevice;
 
@@ -76,8 +77,9 @@ pub fn dispatch_args(
 }
 
 /// 戻り値の差し替え。何も入れなければ `StubDevice` の値がそのまま返る。
-#[derive(Default)]
 pub struct Overrides {
+    /// `poll`・`poll_ex`・`wait_blocking` に差し込む筋書き。既定は `PassThrough`。
+    pub script: FaultScript,
     /// `submit` を `Err` にする。
     pub submit: Option<ContractError>,
     /// `gpu_timing` の値。
@@ -96,9 +98,27 @@ pub struct Overrides {
     pub wait_device: Option<ContractError>,
 }
 
+impl Default for Overrides {
+    fn default() -> Self {
+        Self {
+            script: FaultScript::PassThrough,
+            submit: None,
+            gpu_timing: None,
+            query_ex: None,
+            dispatch_checked: RefCell::new(VecDeque::new()),
+            #[cfg(feature = "native-blocking-wait")]
+            wait_blocking: None,
+            poll_device: None,
+            #[cfg(feature = "native-blocking-wait")]
+            wait_device: None,
+        }
+    }
+}
+
 /// 呼び出しを記録する試験用の device。
 pub struct Recorder {
     inner: StubDevice,
+    fault: FaultInjecting<()>,
     overrides: Overrides,
     calls: RefCell<Vec<Call>>,
 }
@@ -112,6 +132,7 @@ impl Recorder {
                 profile: Profile::ComputeOnly,
                 ownership: DeviceOwnership::Shared,
             }),
+            fault: FaultInjecting::new((), overrides.script.clone()),
             overrides,
             calls: RefCell::new(Vec::new()),
         }
@@ -233,7 +254,13 @@ impl CommandQueue for Recorder {
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
         self.record(Call::Poll);
-        self.inner.queue().poll(token)
+        self.fault.poll_with(|_| self.inner.queue().poll(token))
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.record(Call::Poll);
+        self.fault
+            .poll_ex_with(|_| self.inner.queue().poll_ex(token))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -255,7 +282,9 @@ impl CommandQueue for Recorder {
         timeout: Option<Duration>,
     ) -> Result<(), ContractError> {
         self.record(Call::WaitBlocking { token, timeout });
-        let result = self.inner.queue().wait_blocking(token, timeout);
+        let result = self
+            .fault
+            .wait_blocking_with(|_| self.inner.queue().wait_blocking(token, timeout));
         match &self.overrides.wait_blocking {
             Some(e) => Err(e.clone()),
             None => result,
