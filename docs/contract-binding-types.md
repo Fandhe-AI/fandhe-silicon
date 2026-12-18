@@ -189,6 +189,20 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方は `cargo test -p fandhe-silicon-core --doc binding::` と `cargo test -p fandhe-silicon-core --lib binding::`。
 
+## 束縛の能力の鍵の試験（TASK-2004）
+
+置き場は `crates/core/tests/binding_capability_keys.rs`。feature `test-support` が要る。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `binding_capability_keys_are_fixed` | 一覧の文字列が 5 つのリテラルとこの順で一致し、重複がなく、どれも `cap:` で始まる |
+| `binding_capability_keys_are_apart_from_extension_keys` | 5 つのどれも `CAPABILITY_EXTENSION_KEYS` に無く、`BINDING_EXTENDED_*` の 7 つは有る |
+| `unlisted_keys_return_unknown_feature` | 行の無い表で、12 の鍵が `Unsupported`・`UnknownFeature`・根拠なしで検査を通る |
+| `unsupported_rows_carry_a_reason` | `NoApi`・`NotSupported` の `Unsupported` の行が検査を通り、値がそのまま返る |
+| `rule_violations_are_reported_for_the_keys` | 理由なしの `Unsupported`・理由つきの `S2`・根拠なしの `S3` が、その鍵の違反として返る |
+
+確かめ方は `cargo test -p fandhe-silicon-core --features test-support --test binding_capability_keys`。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
