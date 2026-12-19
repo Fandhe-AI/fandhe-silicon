@@ -192,7 +192,7 @@ pub(crate) enum NamedType {
     ModfResult {
         /// ベクトルの要素数。スカラーなら `None`。
         size: Option<VectorSize>,
-        /// 要素の型。抽象の浮動小数も取る（全引数が定数式のときの抽象版）。
+        /// 要素の型。組み込み関数から入るのは具体の浮動小数だけ（抽象の引数は f32 に具体化される）。
         scalar: Scalar,
     },
     /// `atomicCompareExchangeWeak` の結果の型（メンバー `old_value`・`exchanged`）。綴りからは作らない。
@@ -204,7 +204,7 @@ pub(crate) enum NamedType {
     FrexpResult {
         /// ベクトルの要素数。スカラーなら `None`。
         size: Option<VectorSize>,
-        /// 要素の型。抽象の浮動小数も取る（全引数が定数式のときの抽象版）。
+        /// 要素の型。組み込み関数から入るのは具体の浮動小数だけ（抽象の引数は f32 に具体化される）。
         scalar: Scalar,
     },
 }
