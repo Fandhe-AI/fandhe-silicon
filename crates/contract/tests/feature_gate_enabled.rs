@@ -1,5 +1,6 @@
 //! `native-blocking-wait` を有効にした構成で core の 2 アイテムが見えること、
 //! `ext-interop` を有効にした構成で core の `ExternalInterop` が見えることの確認。
+//! `api-validation` を有効にした構成で core の `ValidationLayer` が見えること、
 //! `cpu-ops` を有効にした構成で契約の crate の `cpu_ops` の型が見えることも確かめる。
 //! 無効側は `src/cfg_gate_doctest.rs` の doctest（`compile_fail`）が受け持つ。
 //! spec との対応: TASK-233 の 2/4・3/4・5/7・6/7、TASK-2457、BUILD-11〜13（ポインタ表記）。
@@ -27,6 +28,16 @@ fn ext_interop_gate_is_visible() {
     use fandhe_silicon_core::interop::ExternalInterop;
     fn probe(_: &dyn ExternalInterop) {}
     let _: fn(&dyn ExternalInterop) = probe;
+}
+
+#[cfg(feature = "api-validation")]
+#[test]
+fn api_validation_gate_is_visible() {
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::validation_layer::ValidationLayer;
+    fn probe(_: &dyn Device) {}
+    let _: fn(&dyn Device) = probe;
+    let _: fn(Box<dyn Device>) -> ValidationLayer = ValidationLayer::new;
 }
 
 #[cfg(feature = "cpu-ops")]
