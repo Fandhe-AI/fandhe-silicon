@@ -6,6 +6,7 @@
 use super::{TextureDescriptor, TextureDimension, TextureUsage};
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
 use crate::capability_requirement::{Requirement, check_requirements, satisfies};
+use crate::downlevel_key::DOWNLEVEL_VIEW_FORMATS;
 use crate::error::ContractError;
 use crate::feature_key::{
     FEATURE_MULTISAMPLE_ARRAY, FEATURE_TEXTURE_ATOMIC, FEATURE_TEXTURE_COMPRESSION_ASTC_SLICED_3D,
@@ -22,6 +23,32 @@ pub const TEXTURE_TRANSIENT_ATTACHMENT: FeatureId = FeatureId("cap:TEXTURE_TRANS
 
 /// サンプル数が 1 より大きいテクスチャを作れるかを問う鍵。
 pub const TEXTURE_MULTISAMPLE: FeatureId = FeatureId("cap:TEXTURE_MULTISAMPLE");
+
+/// 用途のビットと形式ごとの用途の要素の対応（`TextureUsage` の宣言の順）。
+const USAGE_ELEMENTS: [(TextureUsage, TextureFormatFeature); 7] = [
+    (TextureUsage::COPY_SRC, TextureFormatFeature::UsageCopySrc),
+    (TextureUsage::COPY_DST, TextureFormatFeature::UsageCopyDst),
+    (
+        TextureUsage::TEXTURE_BINDING,
+        TextureFormatFeature::UsageTextureBinding,
+    ),
+    (
+        TextureUsage::STORAGE_BINDING,
+        TextureFormatFeature::UsageStorageBinding,
+    ),
+    (
+        TextureUsage::RENDER_ATTACHMENT,
+        TextureFormatFeature::UsageRenderAttachment,
+    ),
+    (
+        TextureUsage::TRANSIENT_ATTACHMENT,
+        TextureFormatFeature::UsageTransientAttachment,
+    ),
+    (
+        TextureUsage::STORAGE_ATOMIC,
+        TextureFormatFeature::UsageStorageAtomic,
+    ),
+];
 
 /// BC 圧縮形式か。
 const fn is_bc(format: TextureFormat) -> bool {
@@ -140,6 +167,12 @@ fn require<C: Capabilities + ?Sized>(caps: &C, feature: FeatureId) -> Result<(),
 ///    （`feature` は形式の鍵、`actual` は要素の段階か `Unsupported`）。
 ///    形式の鍵が無い形式は `InvalidArgument`。
 /// 6. 用途に `STORAGE_ATOMIC` を含み、テクスチャの atomic の機能が足りない: `CapabilityInsufficient`。
+/// 7. 用途に `RENDER_ATTACHMENT` を含み、`TEXTURE_RENDER_ATTACHMENT` が足りない: `CapabilityInsufficient`。
+/// 8. 用途に `TRANSIENT_ATTACHMENT` を含み、`TEXTURE_TRANSIENT_ATTACHMENT` が足りない: `CapabilityInsufficient`。
+/// 9. 用途に含まれるビットごとの形式の用途の要素（`TextureUsage` の宣言の順）が足りない:
+///    `CapabilityInsufficient`（`feature` は形式の鍵、`actual` は要素の段階）。
+///    形式の鍵が無い形式は `InvalidArgument`。
+/// 10. `view_formats` に元の形式と違う形式があり、`DOWNLEVEL_VIEW_FORMATS` が足りない: `CapabilityInsufficient`。
 pub fn validate_texture_capabilities<C: Capabilities + ?Sized>(
     desc: &TextureDescriptor<'_>,
     caps: &C,
@@ -164,6 +197,51 @@ pub fn validate_texture_capabilities<C: Capabilities + ?Sized>(
     if desc.usage.contains(TextureUsage::STORAGE_ATOMIC) {
         require(caps, FEATURE_TEXTURE_ATOMIC)?;
     }
+    if desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+        require(caps, TEXTURE_RENDER_ATTACHMENT)?;
+    }
+    if desc.usage.contains(TextureUsage::TRANSIENT_ATTACHMENT) {
+        require(caps, TEXTURE_TRANSIENT_ATTACHMENT)?;
+    }
+    check_usages(desc, caps)?;
+    if desc.view_formats.iter().any(|f| *f != desc.format) {
+        require(caps, DOWNLEVEL_VIEW_FORMATS)?;
+    }
+    Ok(())
+}
+
+/// 形式の鍵を引く。無ければ `InvalidArgument`。
+fn format_key_or_err(format: TextureFormat) -> Result<FeatureId, ContractError> {
+    format_key(format).ok_or_else(|| {
+        ContractError::InvalidArgument(format!(
+            "texture capability [format]: texture format {format:?} has no capability key"
+        ))
+    })
+}
+
+/// 用途に含まれるビットごとの形式の用途の要素が `S2` を満たすことを求める。
+fn check_usages<C: Capabilities + ?Sized>(
+    desc: &TextureDescriptor<'_>,
+    caps: &C,
+) -> Result<(), ContractError> {
+    if desc.usage.is_empty() {
+        return Ok(());
+    }
+    let key = format_key_or_err(desc.format)?;
+    let features = caps.texture_format_features(desc.format);
+    for (bit, element) in USAGE_ELEMENTS {
+        if !desc.usage.contains(bit) {
+            continue;
+        }
+        let actual = features.feature(element).level;
+        if !satisfies(actual, CapabilityLevel::S2) {
+            return Err(ContractError::CapabilityInsufficient {
+                feature: key,
+                required: CapabilityLevel::S2,
+                actual,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -172,12 +250,7 @@ fn check_sample_count<C: Capabilities + ?Sized>(
     desc: &TextureDescriptor<'_>,
     caps: &C,
 ) -> Result<(), ContractError> {
-    let Some(key) = format_key(desc.format) else {
-        return Err(ContractError::InvalidArgument(format!(
-            "texture capability [format]: texture format {:?} has no capability key",
-            desc.format
-        )));
-    };
+    let key = format_key_or_err(desc.format)?;
     let element = match desc.sample_count {
         2 => Some(TextureFormatFeature::Multisample2),
         4 => Some(TextureFormatFeature::Multisample4),
@@ -209,7 +282,7 @@ mod tests {
     use crate::texture::{TextureExtent, validate_texture_descriptor};
     use crate::texture_format::{AstcBlock, AstcChannel};
     use crate::texture_format_features::TextureFormatFeatures;
-    use crate::texture_format_key::TEXFORMAT_RGBA8_UNORM;
+    use crate::texture_format_key::{TEXFORMAT_R32_UINT, TEXFORMAT_RGBA8_UNORM};
 
     static LIMITS: LimitsTable = LimitsTable {
         max_buffer_bytes: 0,
@@ -521,6 +594,152 @@ mod tests {
             .key(TEXTURE_TRANSIENT_ATTACHMENT, U)
             .key(TEXTURE_MULTISAMPLE, U);
         assert_eq!(run(&d, &caps), Ok(()));
+    }
+
+    fn e12() -> TextureDescriptor<'static> {
+        d2(
+            TextureFormat::R32Uint,
+            TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
+        )
+    }
+
+    fn transient() -> TextureDescriptor<'static> {
+        d2(
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TRANSIENT_ATTACHMENT | RA,
+        )
+    }
+
+    fn with_views(
+        mut d: TextureDescriptor<'static>,
+        v: &'static [TextureFormat],
+    ) -> TextureDescriptor<'static> {
+        d.view_formats = v;
+        d
+    }
+
+    #[test]
+    fn capability_check_render_attachment_key() {
+        let d = d2(TextureFormat::Rgba8Unorm, RA);
+        let caps = Caps::new().key(TEXTURE_RENDER_ATTACHMENT, U);
+        assert_eq!(run(&d, &caps), ci(TEXTURE_RENDER_ATTACHMENT, U));
+    }
+
+    #[test]
+    fn capability_check_transient_attachment_key() {
+        let caps = Caps::new().key(TEXTURE_TRANSIENT_ATTACHMENT, U);
+        assert_eq!(
+            run(&transient(), &caps),
+            ci(TEXTURE_TRANSIENT_ATTACHMENT, U)
+        );
+    }
+
+    #[test]
+    fn capability_check_storage_atomic_usage_element() {
+        let caps = Caps::new().element(TextureFormatFeature::UsageStorageAtomic, U);
+        assert_eq!(run(&e12(), &caps), ci(TEXFORMAT_R32_UINT, U));
+    }
+
+    #[test]
+    fn capability_check_atomic_key_before_usage_element() {
+        let caps = Caps::new()
+            .key(FEATURE_TEXTURE_ATOMIC, U)
+            .element(TextureFormatFeature::UsageStorageAtomic, U);
+        assert_eq!(run(&e12(), &caps), ci(FEATURE_TEXTURE_ATOMIC, U));
+    }
+
+    #[test]
+    fn capability_check_usage_elements_follow_bit_order() {
+        let d = d2(
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::COPY_SRC | TextureUsage::TEXTURE_BINDING,
+        );
+        let caps = Caps::new()
+            .element(TextureFormatFeature::UsageCopySrc, S1)
+            .element(TextureFormatFeature::UsageTextureBinding, U);
+        assert_eq!(run(&d, &caps), ci(TEXFORMAT_RGBA8_UNORM, S1));
+    }
+
+    #[test]
+    fn capability_check_view_formats_key() {
+        let d = with_views(
+            d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING),
+            &[TextureFormat::Rgba8UnormSrgb],
+        );
+        let caps = Caps::new().key(DOWNLEVEL_VIEW_FORMATS, U);
+        assert_eq!(run(&d, &caps), ci(DOWNLEVEL_VIEW_FORMATS, U));
+    }
+
+    #[test]
+    fn capability_check_same_view_format_skips_key() {
+        let d = with_views(
+            d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING),
+            &[TextureFormat::Rgba8Unorm],
+        );
+        let caps = Caps::new().key(DOWNLEVEL_VIEW_FORMATS, U);
+        assert_eq!(run(&d, &caps), Ok(()));
+    }
+
+    #[test]
+    fn capability_check_usage_element_before_view_formats_key() {
+        let d = with_views(
+            d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING),
+            &[TextureFormat::Rgba8UnormSrgb],
+        );
+        let caps = Caps::new()
+            .key(DOWNLEVEL_VIEW_FORMATS, U)
+            .element(TextureFormatFeature::UsageTextureBinding, U);
+        assert_eq!(run(&d, &caps), ci(TEXFORMAT_RGBA8_UNORM, U));
+    }
+
+    #[test]
+    fn capability_check_multisample_key_before_render_attachment_key() {
+        let d = ms(d2(TextureFormat::Rgba8Unorm, RA), 4);
+        let caps = Caps::new()
+            .key(TEXTURE_RENDER_ATTACHMENT, U)
+            .key(TEXTURE_TRANSIENT_ATTACHMENT, U)
+            .key(TEXTURE_MULTISAMPLE, U);
+        assert_eq!(run(&d, &caps), ci(TEXTURE_MULTISAMPLE, U));
+    }
+
+    #[test]
+    fn capability_check_sample_element_before_render_attachment_key() {
+        let d = ms(d2(TextureFormat::Rgba8Unorm, RA), 4);
+        let caps = Caps::new()
+            .key(TEXTURE_RENDER_ATTACHMENT, U)
+            .element(TextureFormatFeature::Multisample4, U);
+        assert_eq!(run(&d, &caps), ci(TEXFORMAT_RGBA8_UNORM, U));
+    }
+
+    #[test]
+    fn capability_check_atomic_key_before_render_attachment_key() {
+        let d = d2(
+            TextureFormat::R32Uint,
+            TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC | RA,
+        );
+        let caps = Caps::new()
+            .key(FEATURE_TEXTURE_ATOMIC, U)
+            .key(TEXTURE_RENDER_ATTACHMENT, U);
+        assert_eq!(run(&d, &caps), ci(FEATURE_TEXTURE_ATOMIC, U));
+    }
+
+    #[test]
+    fn capability_check_render_key_before_transient_key() {
+        let caps = Caps::new()
+            .key(TEXTURE_RENDER_ATTACHMENT, U)
+            .key(TEXTURE_TRANSIENT_ATTACHMENT, U);
+        assert_eq!(run(&transient(), &caps), ci(TEXTURE_RENDER_ATTACHMENT, U));
+    }
+
+    #[test]
+    fn capability_check_transient_key_before_usage_element() {
+        let caps = Caps::new()
+            .key(TEXTURE_TRANSIENT_ATTACHMENT, U)
+            .element(TextureFormatFeature::UsageRenderAttachment, U);
+        assert_eq!(
+            run(&transient(), &caps),
+            ci(TEXTURE_TRANSIENT_ATTACHMENT, U)
+        );
     }
 
     #[test]
