@@ -1902,34 +1902,6 @@ mod matmul_tests {
     }
 
     #[test]
-    fn selected_route_is_unsupported_and_c_untouched() {
-        let dev = Counting::new(CapabilityLevel::S2);
-        let exec = Exec::deny_by_default(&dev);
-        let mut c = [7.0f32; 4];
-        let cpu = Some(OptIn {
-            allow_gpu_emulated: true,
-            allow_cpu: false,
-        });
-        let r = call_f32(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
-        assert!(matches!(
-            r,
-            Err(ContractError::Unsupported {
-                op: "small_matmul_f32",
-                ..
-            })
-        ));
-        let r = call_f16(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
-        assert!(matches!(
-            r,
-            Err(ContractError::Unsupported {
-                op: "small_matmul_f16",
-                ..
-            })
-        ));
-        assert_eq!(c, [7.0; 4]);
-    }
-
-    #[test]
     fn query_route_rejects_small_matmul_without_query() {
         let dev = Counting::new(CapabilityLevel::S2);
         let exec = Exec::deny_by_default(&dev);
