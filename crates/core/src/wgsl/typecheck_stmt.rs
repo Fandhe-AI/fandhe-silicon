@@ -41,6 +41,7 @@ const MISMATCH: &str = "initializer type does not match the declared type";
 const NOT_CONST_INIT: &str = "initializer is not a constant expression";
 const TOO_MANY: &str = "too many declarations";
 const OUTSIDE_SOURCE: &str = "identifier is outside the source";
+const NO_SIGNATURE: &str = "function signature is not available";
 
 fn err<T>(message: &'static str, span: Span) -> Result<T, SemanticError> {
     Err(SemanticError::new(message, span))
@@ -67,14 +68,14 @@ pub(crate) fn check_bodies(
                     .map_err(|_| SemanticError::new(TOO_MANY, function.span))?;
                 let ret = checker
                     .function_return(number)
-                    .ok_or_else(|| SemanticError::new(OUTSIDE_SOURCE, function.span))?;
+                    .ok_or_else(|| SemanticError::new(NO_SIGNATURE, function.span))?;
                 let mut locals = checker.parameter_locals(number)?;
                 let body = Body {
                     checker,
                     resolution,
                     ret,
                 };
-                body.block(&mut locals, &function.body)?;
+                body.statements(&mut locals, &function.body)?;
             }
             Declaration::ConstAssert(assert) => {
                 let body = Body {
@@ -115,7 +116,14 @@ fn integer_scalar(ty: &Type) -> Option<Scalar> {
 }
 
 impl Body<'_, '_> {
+    /// 入れ子のブロック。内側の宣言は外へ出さないので、複製で検査して捨てる。
     fn block(&self, locals: &mut LocalTypes, block: &Block) -> Result<(), SemanticError> {
+        let mut inner = locals.clone();
+        self.statements(&mut inner, block)
+    }
+
+    /// 与えられた範囲の中で文を順に検査する（範囲は呼び手が決める）。
+    fn statements(&self, locals: &mut LocalTypes, block: &Block) -> Result<(), SemanticError> {
         for statement in &block.statements {
             self.statement(locals, statement)?;
         }
@@ -400,11 +408,14 @@ impl Body<'_, '_> {
         locals: &mut LocalTypes,
         s: &LoopStatement,
     ) -> Result<(), SemanticError> {
-        self.block(locals, &s.body)?;
+        // continuing は loop 本体の宣言を見られるので、同じ複製の中で検査する。
+        let mut inner = locals.clone();
+        self.statements(&mut inner, &s.body)?;
         if let Some(continuing) = &s.continuing {
-            self.block(locals, &continuing.body)?;
+            let mut after = inner.clone();
+            self.statements(&mut after, &continuing.body)?;
             if let Some(condition) = &continuing.break_if {
-                self.condition(locals, condition)?;
+                self.condition(&after, condition)?;
             }
         }
         Ok(())
@@ -415,16 +426,18 @@ impl Body<'_, '_> {
         locals: &mut LocalTypes,
         s: &ForStatement,
     ) -> Result<(), SemanticError> {
+        // 初期化の宣言は for の中だけで見える。
+        let mut inner = locals.clone();
         if let Some(initializer) = &s.initializer {
-            self.statement(locals, initializer)?;
+            self.statement(&mut inner, initializer)?;
         }
         if let Some(condition) = &s.condition {
-            self.condition(locals, condition)?;
+            self.condition(&inner, condition)?;
         }
         if let Some(update) = &s.update {
-            self.statement(locals, update)?;
+            self.statement(&mut inner, update)?;
         }
-        self.block(locals, &s.body)
+        self.block(&mut inner, &s.body)
     }
 
     fn while_statement(
@@ -684,6 +697,14 @@ mod tests {
     }
 
     #[test]
+    fn nested_scopes_check_and_continuing_sees_body() {
+        ok("{ let a = 1; } { let a = 2.0; let b = a + 1.0; }");
+        ok("if true { var a = 1; } else { var a = 2.0; }");
+        ok("for (var i = 0; i < 4; i++) { let a = i; } for (var i = 0.0; i < 4.0; i += 1.0) {}");
+        ok("loop { let done = true; continuing { break if done; } }");
+    }
+
+    #[test]
     fn messages_are_short_and_ascii() {
         let messages = [
             NOT_ASSIGNABLE,
@@ -708,6 +729,9 @@ mod tests {
             NOT_CONST_INIT,
             TOO_MANY,
             OUTSIDE_SOURCE,
+            NO_SIGNATURE,
+            NOT_FUNCTION,
+            NOT_LET_TYPE,
         ];
         for message in messages {
             assert!(message.is_ascii() && message.len() <= 128, "{message}");

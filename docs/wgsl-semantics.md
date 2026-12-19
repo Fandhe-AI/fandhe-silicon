@@ -88,7 +88,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 所在 | `crates/core/src/wgsl/typecheck_stmt.rs`。feature `wgsl` の裏で、crate の中だけにあり公開のパスは無い |
+| 所在 | `crates/core/src/wgsl/typecheck_stmt.rs`。feature `wgsl` の裏で、crate の中だけにあり公開のパスは無い。入口の `check_bodies` は、公開の検査の入口へはまだ接続していない（試験からだけ呼ぶ） |
 | 入力 | 式の型検査の `Checker`・構文木・名前解決の結果 |
 | 返し | 全関数の本体とモジュールの `const_assert` を宣言の順に型づけし、最初の誤り 1 件か成功 |
 | 宣言 | `let` は型指定との変換か初期値の具体化、`var` は `function` 空間だけで構築できる型に限り、`const` は定数の初期値だけ。実行時サイズの型は拒否 |
