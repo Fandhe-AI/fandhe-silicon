@@ -785,7 +785,7 @@ mod tests {
         );
     }
 
-    // TASK-1618: 基準が読み捨てる組は受理する。
+    // TASK-1618: 名前と宣言の種類が合わない組でも、挙げた形は受理する。
     #[test]
     fn tolerated_combinations() {
         accept("@id(0) var<private> x: i32;");
