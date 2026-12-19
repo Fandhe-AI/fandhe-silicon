@@ -7,7 +7,7 @@
 //! 扱わないもの: `override` 式の値・能力の判定。
 //! 誤りは固定の英語の句と位置（[`SemanticError`]）で、入力の断片を載せない。
 //! 値の要素・評価の手数・参照の深さに上限があり、確保の前に照らす。panic しない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;

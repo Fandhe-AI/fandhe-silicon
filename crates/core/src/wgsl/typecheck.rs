@@ -5,7 +5,7 @@
 //! 参照から値への読み出し、抽象の型の具体化と共通の型、ポインタ型の値への `.`・`[]` を扱う。
 //! 誤りは [`SemanticError`]（固定の英語の句と位置）で、最初の 1 件で返す。入力の断片は載せない。
 //! `enable`・能力・受理の判定は見ない。文・関数の本体・値の評価は持たない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。panic しない。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。panic しない。
 
 use std::collections::HashMap;
 
@@ -567,6 +567,14 @@ impl<'a> Checker<'a> {
         self.decls
             .get(usize::try_from(number).ok()?)
             .and_then(Option::as_ref)
+    }
+
+    /// モジュールの値の宣言（`const`・`override`・`var`）の型と段。値でない宣言は `None`。
+    pub(crate) fn module_value(&self, number: u32) -> Option<&Typed> {
+        match self.decl(number)? {
+            Decl::Value(typed) => Some(typed),
+            _ => None,
+        }
     }
 
     fn struct_info(&self, number: u32) -> Option<&StructInfo<'a>> {

@@ -12,9 +12,10 @@ use super::ast::{
     Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
     SwitchStatement, TranslationUnit, WhileStatement,
 };
+use super::const_eval::ConstEvaluator;
 use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
-use super::typecheck::{Checker, LocalTypes, Stage, binary_type, bool_scalar, is_integer};
+use super::typecheck::{Checker, LocalTypes, Stage, Typed, binary_type, bool_scalar, is_integer};
 use super::types::{Scalar, Type, access_of};
 
 const NOT_ASSIGNABLE: &str = "assignment target is not a reference";
@@ -53,6 +54,8 @@ struct Body<'c, 'a> {
     resolution: &'c Resolution,
     /// 戻り型。無ければ `None`。
     ret: Option<Type>,
+    /// 定数式を評価する評価器。無ければ型だけを検査する。
+    evaluator: Option<&'c ConstEvaluator<'c>>,
 }
 
 /// 全関数の本体とモジュールの `const_assert` を型づけする。
@@ -60,6 +63,7 @@ pub(crate) fn check_bodies(
     checker: &Checker<'_>,
     unit: &TranslationUnit,
     resolution: &Resolution,
+    evaluator: Option<&ConstEvaluator<'_>>,
 ) -> Result<(), SemanticError> {
     for (index, declaration) in unit.declarations.iter().enumerate() {
         match declaration {
@@ -74,6 +78,7 @@ pub(crate) fn check_bodies(
                     checker,
                     resolution,
                     ret,
+                    evaluator,
                 };
                 body.statements(&mut locals, &function.body)?;
             }
@@ -82,6 +87,7 @@ pub(crate) fn check_bodies(
                     checker,
                     resolution,
                     ret: None,
+                    evaluator,
                 };
                 body.const_assert(&LocalTypes::default(), &assert.expression)?;
             }
@@ -116,6 +122,28 @@ fn integer_scalar(ty: &Type) -> Option<Scalar> {
 }
 
 impl Body<'_, '_> {
+    /// 式を型づけし、評価器があれば定数の部分式の誤りも返す。
+    fn value(&self, locals: &LocalTypes, e: &Expression) -> Result<Typed, SemanticError> {
+        let typed = self.checker.value(locals, e)?;
+        self.fold(locals, e)?;
+        Ok(typed)
+    }
+
+    /// `value` の参照を残す版。
+    fn expression(&self, locals: &LocalTypes, e: &Expression) -> Result<Typed, SemanticError> {
+        let typed = self.checker.expression(locals, e)?;
+        self.fold(locals, e)?;
+        Ok(typed)
+    }
+
+    /// 評価器があれば式を評価し、値は捨てる。
+    fn fold(&self, locals: &LocalTypes, e: &Expression) -> Result<(), SemanticError> {
+        match self.evaluator {
+            Some(ev) => ev.evaluate(self.checker, locals, e).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
     /// 入れ子のブロック。内側の宣言は外へ出さないので、複製で検査して捨てる。
     fn block(&self, locals: &mut LocalTypes, block: &Block) -> Result<(), SemanticError> {
         let mut inner = locals.clone();
@@ -154,10 +182,13 @@ impl Body<'_, '_> {
                 if !callable {
                     return err(NOT_FUNCTION, call.callee.name.span);
                 }
-                self.checker.call_result(locals, call).map(|_| ())
+                self.checker.call_result(locals, call)?;
+                call.arguments
+                    .iter()
+                    .try_for_each(|argument| self.fold(locals, argument))
             }
             StatementKind::Let(d) => {
-                let init = self.checker.value(locals, &d.initializer)?;
+                let init = self.value(locals, &d.initializer)?;
                 let ty = match &d.ty {
                     Some(spec) => {
                         let declared = self.checker.type_spec(spec)?;
@@ -190,7 +221,7 @@ impl Body<'_, '_> {
                     None => None,
                 };
                 let init = match &d.initializer {
-                    Some(e) => Some((self.checker.value(locals, e)?, e.span)),
+                    Some(e) => Some((self.value(locals, e)?, e.span)),
                     None => None,
                 };
                 let ty = match (declared, init) {
@@ -227,9 +258,21 @@ impl Body<'_, '_> {
                     None => init.ty,
                 };
                 self.not_runtime_sized(&ty, d.span)?;
-                self.declare(locals, &d.name, LocalKind::Const, ty, Stage::Const)
+                self.declare(locals, &d.name, LocalKind::Const, ty, Stage::Const)?;
+                if let Some(ev) = self.evaluator
+                    && let Some(local) = self.resolution.declared_local(&d.name)
+                {
+                    ev.local_constant(self.checker, locals, local)?;
+                }
+                Ok(())
             }
-            StatementKind::ConstAssert(d) => self.const_assert(locals, &d.expression),
+            StatementKind::ConstAssert(d) => {
+                self.const_assert(locals, &d.expression)?;
+                match self.evaluator {
+                    Some(ev) => ev.const_assert(self.checker, locals, &d.expression),
+                    None => Ok(()),
+                }
+            }
             StatementKind::Assignment(a) => self.assignment(locals, a),
             StatementKind::Increment(target) | StatementKind::Decrement(target) => {
                 let store = self.read_write_store(locals, target)?;
@@ -268,7 +311,7 @@ impl Body<'_, '_> {
 
     /// 値の型が bool のスカラーであること。
     fn condition(&self, locals: &LocalTypes, expression: &Expression) -> Result<(), SemanticError> {
-        let typed = self.checker.value(locals, expression)?;
+        let typed = self.value(locals, expression)?;
         if typed.ty != Type::Scalar(bool_scalar()) {
             return err(NOT_BOOL, expression.span);
         }
@@ -296,7 +339,7 @@ impl Body<'_, '_> {
         locals: &LocalTypes,
         target: &Expression,
     ) -> Result<Type, SemanticError> {
-        let typed = self.checker.expression(locals, target)?;
+        let typed = self.expression(locals, target)?;
         let Type::Reference { space, store } = typed.ty else {
             return err(NOT_ASSIGNABLE, target.span);
         };
@@ -312,11 +355,11 @@ impl Body<'_, '_> {
         a: &AssignmentStatement,
     ) -> Result<(), SemanticError> {
         let Some(target) = &a.target else {
-            return self.checker.expression(locals, &a.value).map(|_| ());
+            return self.expression(locals, &a.value).map(|_| ());
         };
         if let Some(operator) = compound_operator(a.operator) {
             let store = self.read_write_store(locals, target)?;
-            let value = self.checker.value(locals, &a.value)?;
+            let value = self.value(locals, &a.value)?;
             let converts = binary_type(operator, &store, &value.ty)
                 .is_some_and(|result| result.converts_to(&store));
             if !converts {
@@ -324,14 +367,14 @@ impl Body<'_, '_> {
             }
             return Ok(());
         }
-        let typed = self.checker.expression(locals, target)?;
+        let typed = self.expression(locals, target)?;
         let Type::Reference { space, store } = typed.ty else {
             return err(NOT_ASSIGNABLE, target.span);
         };
         if access_of(space) == AccessMode::Read {
             return err(NOT_WRITABLE, target.span);
         }
-        let value = self.checker.value(locals, &a.value)?;
+        let value = self.value(locals, &a.value)?;
         if !value.ty.converts_to(&store) {
             return err(ASSIGN_TYPE, a.value.span);
         }
@@ -348,11 +391,11 @@ impl Body<'_, '_> {
             (None, None) => Ok(()),
             (None, Some(_)) => err(RETURN_MISSING, statement.span),
             (Some(e), None) => {
-                self.checker.value(locals, e)?;
+                self.value(locals, e)?;
                 err(RETURN_UNEXPECTED, e.span)
             }
             (Some(e), Some(ret)) => {
-                let typed = self.checker.value(locals, e)?;
+                let typed = self.value(locals, e)?;
                 if !typed.ty.converts_to(ret) {
                     return err(RETURN_TYPE, e.span);
                 }
@@ -379,7 +422,7 @@ impl Body<'_, '_> {
         locals: &mut LocalTypes,
         s: &SwitchStatement,
     ) -> Result<(), SemanticError> {
-        let selector = self.checker.value(locals, &s.selector)?;
+        let selector = self.value(locals, &s.selector)?;
         if integer_scalar(&selector.ty).is_none() {
             return err(BAD_SELECTOR, s.selector.span);
         }
@@ -389,7 +432,7 @@ impl Body<'_, '_> {
                 let CaseSelector::Expression(e) = case else {
                     continue;
                 };
-                let typed = self.checker.value(locals, e)?;
+                let typed = self.value(locals, e)?;
                 if integer_scalar(&typed.ty).is_none() {
                     return err(BAD_CASE, e.span);
                 }
@@ -485,7 +528,7 @@ mod tests {
             (e.message(), (loc.line, loc.column))
         };
         let checker = Checker::new(&unit, source, &resolution, &count).map_err(to_pos)?;
-        check_bodies(&checker, &unit, &resolution).map_err(to_pos)
+        check_bodies(&checker, &unit, &resolution, None).map_err(to_pos)
     }
 
     /// 戻り型 `ret`（`-> f32` の形か空）の関数の本体を検査する。

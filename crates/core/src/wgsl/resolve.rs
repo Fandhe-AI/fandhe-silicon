@@ -5,7 +5,7 @@
 //! 宣言の参照の連鎖は深さに上限があり、循環と関数の再帰は拒否する。
 //! 誤りは固定の英語の句と位置だけを持ち、識別子の綴りを載せない。panic しない。
 //! 型は作らず、`enable`・能力・受理の判定も見ない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,6 +57,7 @@ impl SemanticError {
     }
 
     /// 誤りの範囲。
+    #[cfg(test)]
     pub(crate) fn span(&self) -> Span {
         self.span
     }
@@ -116,11 +117,13 @@ impl LocalDecl {
     }
 
     /// 名前の範囲。
+    #[cfg(test)]
     pub(crate) fn name(&self) -> Span {
         self.name
     }
 
     /// 属する関数の宣言の添字。
+    #[cfg(test)]
     pub(crate) fn function(&self) -> u32 {
         self.function
     }
