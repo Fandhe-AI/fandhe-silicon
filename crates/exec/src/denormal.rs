@@ -12,7 +12,7 @@ use std::cell::Cell;
 /// 入力の要素数。
 pub(crate) const INPUT_LEN: usize = 768;
 /// 1 ブロックの要素数。
-const BLOCK_LEN: usize = 256;
+pub(crate) const BLOCK_LEN: usize = 256;
 /// 試しの実行の出力の数。
 const OUTPUT_LEN: usize = 3;
 /// 非正規化数を保つときの 3 つの出力のビット列。
@@ -60,7 +60,7 @@ fn atomic_input() -> ProbeInput {
 /// 操作の試しの実行の入力。判定を求めない操作は `None`。
 pub(crate) fn input_of(op: OpId) -> Option<ProbeInput> {
     match op {
-        OpId::SubgroupSumF32 => Some(subgroup_input()),
+        OpId::SubgroupSumF32 | OpId::SmallMatmulF32 => Some(subgroup_input()),
         OpId::AtomicAdd => Some(atomic_input()),
         OpId::F16Fma
         | OpId::SubgroupSumU32
@@ -69,7 +69,6 @@ pub(crate) fn input_of(op: OpId) -> Option<ProbeInput> {
         | OpId::ExternalInteropSharedMemory
         | OpId::HardwareRayTracing
         | OpId::UnifiedMemorySharing
-        | OpId::SmallMatmulF32
         | OpId::SmallMatmulF16 => None,
     }
 }
@@ -96,6 +95,7 @@ fn op_slot(op: OpId) -> Option<usize> {
     match op {
         OpId::SubgroupSumF32 => Some(0),
         OpId::AtomicAdd => Some(1),
+        OpId::SmallMatmulF32 => Some(2),
         OpId::F16Fma
         | OpId::SubgroupSumU32
         | OpId::IntegerDotProduct
@@ -103,7 +103,6 @@ fn op_slot(op: OpId) -> Option<usize> {
         | OpId::ExternalInteropSharedMemory
         | OpId::HardwareRayTracing
         | OpId::UnifiedMemorySharing
-        | OpId::SmallMatmulF32
         | OpId::SmallMatmulF16 => None,
     }
 }
@@ -120,7 +119,7 @@ fn route_slot(route: Route) -> usize {
 /// (操作, 経路) ごとの判定の保持。`Exec` の値ごとに 1 つ持つ。
 #[derive(Debug, Default)]
 pub(crate) struct HeldJudgments {
-    cells: [[Cell<Option<DenormalJudgment>>; 3]; 2],
+    cells: [[Cell<Option<DenormalJudgment>>; 3]; 3],
 }
 
 impl HeldJudgments {
@@ -189,6 +188,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn small_matmul_input_is_denormal_and_f16_has_none() {
+        let x = input_of(OpId::SmallMatmulF32).expect("input");
+        assert_eq!(x.len(), 768);
+        assert!(x.iter().all(|v| v.is_subnormal()));
+        assert!(input_of(OpId::SmallMatmulF16).is_none());
     }
 
     #[test]
