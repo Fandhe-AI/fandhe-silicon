@@ -191,7 +191,7 @@ fn size_from(len: usize) -> Option<VectorSize> {
     }
 }
 
-fn bool_scalar() -> Scalar {
+pub(super) fn bool_scalar() -> Scalar {
     Scalar::Concrete(WgslScalar::Bool)
 }
 
@@ -203,7 +203,7 @@ fn is_float(s: Scalar) -> bool {
     )
 }
 
-fn is_integer(s: Scalar) -> bool {
+pub(super) fn is_integer(s: Scalar) -> bool {
     matches!(
         s,
         Scalar::AbstractInt
@@ -430,7 +430,7 @@ fn bitwise_type(operator: BinaryOperator, a: &Type, b: &Type) -> Option<Type> {
     ok.then(|| build(sa, leaf))
 }
 
-fn binary_type(operator: BinaryOperator, a: &Type, b: &Type) -> Option<Type> {
+pub(super) fn binary_type(operator: BinaryOperator, a: &Type, b: &Type) -> Option<Type> {
     match operator {
         BinaryOperator::ShortCircuitOr | BinaryOperator::ShortCircuitAnd => {
             let boolean = Type::Scalar(bool_scalar());
@@ -548,6 +548,14 @@ impl<'a> Checker<'a> {
         Ok(locals)
     }
 
+    /// 関数の戻り型。`function` は宣言の添字。関数でなければ `None`、戻り型が無い関数は `Some(None)`。
+    pub(super) fn function_return(&self, function: u32) -> Option<Option<Type>> {
+        match self.decl(function)? {
+            Decl::Function(sig) => Some(sig.ret.clone()),
+            _ => None,
+        }
+    }
+
     fn text(&self, ident: &Ident) -> Result<&'a str, SemanticError> {
         ident
             .text(self.source)
@@ -593,7 +601,7 @@ impl<'a> Checker<'a> {
     }
 
     /// 型が実行時サイズの配列そのもの、またはそれを含むか。
-    fn type_has_runtime_array(&self, ty: &Type) -> bool {
+    pub(super) fn type_has_runtime_array(&self, ty: &Type) -> bool {
         match ty {
             Type::Array {
                 count: ArrayCount::Runtime,
@@ -614,7 +622,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn constructible(&self, ty: &Type) -> bool {
+    pub(super) fn constructible(&self, ty: &Type) -> bool {
         match ty {
             Type::Scalar(Scalar::Concrete(_)) | Type::Vector { .. } | Type::Matrix { .. } => true,
             Type::Array {
@@ -622,6 +630,14 @@ impl<'a> Checker<'a> {
                 count: ArrayCount::Fixed(_),
             } => self.constructible(element),
             Type::Struct(n) => self.struct_info(*n).is_some_and(|i| i.constructible),
+            // 組み込み関数の結果の構造体と予め宣言された構造体は、メンバーがすべて構築可能。
+            Type::Named(
+                NamedType::ModfResult { .. }
+                | NamedType::FrexpResult { .. }
+                | NamedType::AtomicCompareExchangeResult { .. }
+                | NamedType::RayDesc
+                | NamedType::RayIntersection,
+            ) => true,
             _ => false,
         }
     }
@@ -779,14 +795,14 @@ impl<'a> Checker<'a> {
 
     // ---- 型指定子から型 ----
 
-    fn enumerant_text(&self, expression: &Expression) -> Result<&'a str, SemanticError> {
+    pub(super) fn enumerant_text(&self, expression: &Expression) -> Result<&'a str, SemanticError> {
         match &expression.kind {
             ExpressionKind::Identifier(i) if i.template_list.is_none() => self.text(&i.name),
             _ => err(BAD_TEMPLATE, expression.span),
         }
     }
 
-    fn type_spec(&self, spec: &TypeSpecifier) -> Result<Type, SemanticError> {
+    pub(super) fn type_spec(&self, spec: &TypeSpecifier) -> Result<Type, SemanticError> {
         self.type_named(&spec.name, spec.template_list.as_ref())
     }
 

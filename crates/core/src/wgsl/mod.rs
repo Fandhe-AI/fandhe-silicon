@@ -34,6 +34,8 @@ mod type_rules;
 #[cfg_attr(not(test), expect(dead_code))]
 mod typecheck;
 #[cfg_attr(not(test), expect(dead_code))]
+mod typecheck_stmt;
+#[cfg_attr(not(test), expect(dead_code))]
 mod types;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
