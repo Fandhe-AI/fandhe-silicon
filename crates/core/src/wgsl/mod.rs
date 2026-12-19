@@ -13,7 +13,7 @@
 //! [`check_builtin_value`]・[`check_interpolation`] は入口点の組み込み値と補間の使われ方を受理表に照らす入口。
 //! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
 //! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
-//! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。
+//! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。[`ComputeEntry::overrides`] はそこから届く `override` の番号を返す。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -34,6 +34,7 @@ pub mod lexer;
 mod override_values;
 mod overrides;
 pub mod parser;
+mod reachable;
 mod resolve;
 pub mod span;
 mod stage_io;
