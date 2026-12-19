@@ -1512,6 +1512,8 @@ pub use multiview::{
 };
 mod multisample;
 pub use multisample::{MultisampleState, check_multisample_count_match, check_multisample_state};
+mod vertex_format;
+pub use vertex_format::{VertexFormat, VertexShaderInput, VertexShaderScalar};
 
 /// `PixelFormat`・`DepthFormat` の値の数と、`TextureFormat` への変換で名前が保たれることを core の中で固定する試験。
 /// 番号を返す `match` は `_` の腕を持たないので、値を足すとコンパイルが落ちて番号を足させる。
