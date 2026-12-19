@@ -1087,6 +1087,7 @@ pub(crate) struct ConstEvaluator<'a> {
     local_depth: Cell<usize>,
     nesting: Cell<usize>,
     walking: Cell<bool>,
+    walk_position: Cell<usize>,
 }
 
 fn collect_block<'a>(
@@ -1169,6 +1170,7 @@ impl<'a> ConstEvaluator<'a> {
             local_depth: Cell::new(0),
             nesting: Cell::new(0),
             walking: Cell::new(false),
+            walk_position: Cell::new(0),
         }
     }
 
@@ -1307,6 +1309,11 @@ impl<'a> ConstEvaluator<'a> {
     /// 自動の変換。値の抽象の葉を `target` の葉へ具体化し、範囲を照らす。具体の葉は変えない。
     pub(crate) fn convert(&self, value: ConstValue, target: &Type, span: Span) -> Eval<ConstValue> {
         self.tick(value.scalar_count(), span)?;
+        self.convert_uncounted(value, target, span)
+    }
+
+    /// 手数を数えない変換の本体。入れ子の配列は外側で一度だけ数える。
+    fn convert_uncounted(&self, value: ConstValue, target: &Type, span: Span) -> Eval<ConstValue> {
         let leaf =
             |v: &ScalarValue, t: Scalar| auto_leaf(v, t).map_err(|m| SemanticError::new(m, span));
         match (value, target) {
@@ -1332,7 +1339,7 @@ impl<'a> ConstEvaluator<'a> {
             (ConstValue::Array { items, .. }, Type::Array { element, .. }) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
-                    out.push(self.convert_nested(item, element, span)?);
+                    out.push(self.convert_uncounted(item, element, span)?);
                 }
                 Ok(ConstValue::Array {
                     element: (**element).clone(),
@@ -1341,11 +1348,6 @@ impl<'a> ConstEvaluator<'a> {
             }
             (other, _) => Ok(other),
         }
-    }
-
-    /// 配列の要素の変換。手数は外側で数え済み。
-    fn convert_nested(&self, value: ConstValue, target: &Type, span: Span) -> Eval<ConstValue> {
-        self.convert(value, target, span)
     }
 
     // ---- 評価の入口 ----
@@ -1421,6 +1423,24 @@ impl<'a> ConstEvaluator<'a> {
             ExpressionKind::Binary(b) => {
                 let mut current = self.evaluate(checker, locals, &b.first)?;
                 for operand in &b.rest {
+                    // 短絡: 左辺で決まるときは右辺を評価しない。右辺が定数式のときだけ左辺の値を保つ。
+                    let decided = matches!(
+                        (operand.operator, &current),
+                        (
+                            BinaryOperator::ShortCircuitAnd,
+                            Some(ConstValue::Scalar(ScalarValue::Bool(false)))
+                        ) | (
+                            BinaryOperator::ShortCircuitOr,
+                            Some(ConstValue::Scalar(ScalarValue::Bool(true)))
+                        )
+                    );
+                    if decided {
+                        let stage = checker.value(locals, &operand.operand)?.stage;
+                        if stage != Stage::Const {
+                            current = None;
+                        }
+                        continue;
+                    }
                     let right = self.evaluate(checker, locals, &operand.operand)?;
                     current = match (current, right) {
                         (Some(l), Some(r)) => {
@@ -1507,6 +1527,7 @@ impl<'a> ConstEvaluator<'a> {
     /// モジュールの `const` の値。参照先が先の順に、対象までの `const` を評価して控える。
     pub(crate) fn module_constant(&self, checker: &Checker<'_>, decl: u32) -> Eval<ConstValue> {
         let span = Span::new(0, 0);
+        self.tick(1, span)?;
         if let Some(value) = Self::memo_get(&self.module_memo, decl, span)? {
             return Ok(value);
         }
@@ -1522,11 +1543,15 @@ impl<'a> ConstEvaluator<'a> {
     }
 
     fn walk_to(&self, checker: &Checker<'_>, decl: u32) -> Eval<()> {
-        for &index in self.resolution.order() {
+        // 評価済みの先頭は走査しない。位置を保ち、走査 1 件ごとに手数を数える。
+        let order = self.resolution.order();
+        while let Some(&index) = order.get(self.walk_position.get()) {
+            self.tick(1, Span::new(0, 0))?;
             let slot = usize::try_from(index).ok();
             if let Some(Declaration::Const(d)) = slot.and_then(|s| self.unit.declarations.get(s)) {
                 self.eval_module_const(checker, index, d)?;
             }
+            self.walk_position.set(self.walk_position.get() + 1);
             if index == decl {
                 break;
             }
@@ -2220,6 +2245,14 @@ mod tests {
         assert_eq!(val("vec3(1, 2, 3)[1]"), s(V::AbstractInt(2)));
         assert_eq!(rej("array<i32, 3>(1, 2, 3)[3]"), INDEX_RANGE);
         assert_eq!(rej("array<i32, 3>(1, 2, 3)[-1]"), INDEX_RANGE);
+    }
+
+    #[test]
+    fn short_circuit_skips_decided_right_side() {
+        let get = |src: &str| module(src, "x").expect("value");
+        assert_eq!(get("const x = false && (1 / 0 == 0);"), s(V::Bool(false)));
+        assert_eq!(get("const x = true || (1 / 0 == 0);"), s(V::Bool(true)));
+        assert!(module("const x = true && (1 / 0 == 0);", "x").is_err());
     }
 
     #[test]
