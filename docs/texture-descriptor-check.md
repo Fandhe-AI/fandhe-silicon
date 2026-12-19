@@ -10,7 +10,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 実装 | `crates/core/src/texture/descriptor_check.rs` |
 | 実装（操作の時点） | `crates/core/src/texture/usage_check.rs` |
-| 公開のパス | `fandhe_silicon_core::texture::validate_texture_descriptor`、`fandhe_silicon_core::texture::max_mip_level_count`、`fandhe_silicon_core::texture::TextureUsageRole`、`fandhe_silicon_core::texture::validate_texture_usage_for_role`、`fandhe_silicon_core::texture::validate_texture_view_format` |
+| 実装（作成の能力） | `crates/core/src/texture/capability_check.rs` |
+| 公開のパス | `fandhe_silicon_core::texture::validate_texture_descriptor`、`fandhe_silicon_core::texture::max_mip_level_count`、`fandhe_silicon_core::texture::TextureUsageRole`、`fandhe_silicon_core::texture::validate_texture_usage_for_role`、`fandhe_silicon_core::texture::validate_texture_view_format`、`fandhe_silicon_core::texture::validate_texture_capabilities`、`fandhe_silicon_core::texture::TEXTURE_RENDER_ATTACHMENT`、`fandhe_silicon_core::texture::TEXTURE_TRANSIENT_ATTACHMENT`、`fandhe_silicon_core::texture::TEXTURE_MULTISAMPLE` |
 | feature | 条件なし |
 
 | 関数 | 入力 | 返し |
@@ -19,6 +20,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `max_mip_level_count` | `TextureDimension`、`TextureExtent` | `u32` |
 | `validate_texture_usage_for_role` | 作成の時に記録した `TextureUsage`、`TextureUsageRole` | `Result<(), ContractError>` |
 | `validate_texture_view_format` | 元の `TextureFormat`、`&[TextureFormat]`（`view_formats`）、求める `TextureFormat` | `Result<(), ContractError>` |
+| `validate_texture_capabilities` | `&TextureDescriptor`、`caps: &C`（`C: Capabilities + ?Sized`） | `Result<(), ContractError>` |
 
 型の所在は [texture-types.md](texture-types.md)（TASK-371）を参照。
 
@@ -146,6 +148,27 @@ mip の段数の検査に続けて、次の 3 つをこの順に照らす（番�
 | 元の形式とも `view_formats` のどれとも違う | `InvalidArgument` |
 | `view_formats` が空で、求める形式が元の形式の sRGB の対 | `InvalidArgument` |
 
+## 作成の能力の検査（7/10）
+
+`validate_texture_capabilities(desc, caps)` は、`validate_texture_descriptor` が `Ok` を返した記述子を `caps` に上から照らし、最初に当たった 1 件を返す。当たらなければ `Ok(())`。`label` と上限は読まない。要る段階はどれも `CapabilityLevel::S2`。
+
+| 順 | 条件 | 返し |
+| -- | ---- | ---- |
+| 1 | 形式が `required_feature()` を持ち、その鍵が足りない | `CapabilityInsufficient`（その鍵） |
+| 2 | `D3` で、BC なら BC の 3 次元の鍵、ASTC なら ASTC の 3 次元の鍵が足りない | `CapabilityInsufficient`（その鍵） |
+| 3 | サンプル数 > 1 かつ層 > 1 で、`FEATURE_MULTISAMPLE_ARRAY` が足りない | `CapabilityInsufficient` |
+| 4 | サンプル数 > 1 で、`TEXTURE_MULTISAMPLE` が足りない | `CapabilityInsufficient` |
+| 5 | サンプル数 > 1 で、`Multisample<N>`（N は 2・4・8・16）の要素が足りない。ほかの数は `Unsupported` | `CapabilityInsufficient`（形式の鍵）。形式の鍵が無ければ `InvalidArgument` |
+| 6 | 用途が `STORAGE_ATOMIC` を含み、`FEATURE_TEXTURE_ATOMIC` が足りない | `CapabilityInsufficient` |
+
+| 定数 | 文字列 |
+| ---- | ------ |
+| `TEXTURE_RENDER_ATTACHMENT` | `cap:TEXTURE_RENDER_ATTACHMENT` |
+| `TEXTURE_TRANSIENT_ATTACHMENT` | `cap:TEXTURE_TRANSIENT_ATTACHMENT` |
+| `TEXTURE_MULTISAMPLE` | `cap:TEXTURE_MULTISAMPLE` |
+
+確かめ方は `cargo test -p fandhe-silicon-core --lib capability_check` と `--doc validate_texture_capabilities`。
+
 ## 対応するテスト
 
 `crates/core/src/texture/descriptor_check.rs` の `mod tests`:
@@ -155,6 +178,10 @@ doctest は `validate_texture_descriptor` の `///` に 1 本（`Ok`・用途が
 `crates/core/src/texture/usage_check.rs` の `mod tests`:
 `texture_usage_check_roles_accept_required_usage`・`texture_usage_check_roles_reject_missing_usage`・`texture_usage_check_empty_usage_is_rejected`・`texture_usage_check_all_usages_pass`・`texture_usage_check_storage_atomic_alone_is_not_storage_binding`・`texture_usage_check_roles_require_distinct_single_bits`・`texture_usage_check_error_names_role_and_usage`・`texture_usage_check_view_format`。
 doctest は `validate_texture_usage_for_role` と `validate_texture_view_format` の `///` に 1 本ずつ。
+
+`crates/core/src/texture/capability_check.rs` の `mod tests`:
+`capability_check_plain_texture_is_ok`・`capability_check_format_feature_missing`・`capability_check_sliced_3d_bc`・`capability_check_sliced_3d_astc`・`capability_check_format_feature_before_sliced_3d`・`capability_check_uncompressed_3d_skips_sliced_keys`・`capability_check_multisample_array`・`capability_check_multisample_single_layer_skips_array_key`・`capability_check_multisample_key`・`capability_check_multisample_element`・`capability_check_multisample_count_without_element`・`capability_check_texture_atomic`・`capability_check_array_key_before_element`・`capability_check_multisample_key_before_element`・`capability_check_unrelated_rows_do_not_match`・`capability_check_key_strings`。
+doctest は `validate_texture_capabilities` の `///` に 1 本。
 
 `crates/core/tests/texture_descriptor_check.rs`（外の crate の統合の試験）:
 `empty_usage_is_rejected`・`d1_limits`・`d2_limits`・`d3_limits`・`mip_level_count_limits`・`sample_count_values`・`transient_attachment_constraints`・`view_formats_compatibility`・`compressed_block_multiple`・`usage_roles`・`render_attachment_dimension`・`rejection_is_repeatable`・`rejection_is_invalid_argument_only`。
@@ -189,6 +216,8 @@ cargo test -p fandhe-silicon-core --lib texture::usage_check
 cargo test -p fandhe-silicon-core --doc validate_texture_usage_for_role
 cargo test -p fandhe-silicon-core --doc validate_texture_view_format
 cargo test -p fandhe-silicon-core --test texture_descriptor_check
+cargo test -p fandhe-silicon-core --lib capability_check
+cargo test -p fandhe-silicon-core --doc validate_texture_capabilities
 make verify
 ```
 
@@ -232,5 +261,9 @@ make wasm-verify
 | 4/6 | #7659 | 操作の時点の用途と view の形式の検査 |
 | 5/6 | #7660 | 項目ごとの受理と拒否の入力の試験 |
 | 6/6 | #7661 | 完了の条件の確かめ（本頁の 6/6 の節） |
+| 7/10 | #22595 | 作成の能力の検査の関数と機能の鍵・サンプル数・atomic の照らし |
+| 8/10 | #22596 | 作成の能力の検査の描画先の鍵・形式の用途・view_formats の照らし |
+| 9/10 | #22597 | 作成の能力の検査の項目ごとの試験 |
+| 10/10 | #22598 | 頁と完了の条件の確かめ |
 
 - 関連: storage texture のアクセスの型と束縛の検査は [storage-texture-access.md](storage-texture-access.md)（TASK-1944）。
