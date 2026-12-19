@@ -615,3 +615,7 @@ required-features = ["wgsl", "test-support"]
 [[test]]
 name = "wgsl_declarations"
 required-features = ["wgsl", "test-support"]
+
+[[test]]
+name = "wgsl_semantics"
+required-features = ["wgsl"]
