@@ -15,8 +15,9 @@ use std::collections::HashMap;
 
 use super::WgslScalar;
 use super::ast::{
-    Accessor, BinaryOperator, Block, CallExpression, ConstDecl, Declaration, Expression,
-    ExpressionKind, Ident, Literal, Statement, StatementKind, TranslationUnit, UnaryOperator,
+    Accessor, BinaryExpression, BinaryOperand, BinaryOperator, Block, CallExpression, ConstDecl,
+    Declaration, Expression, ExpressionKind, Ident, Literal, PostfixExpression, Statement,
+    StatementKind, TranslationUnit, UnaryExpression, UnaryOperator,
 };
 use super::builtin_types::result_member;
 use super::const_builtin;
@@ -1469,109 +1470,155 @@ impl<'a> ConstEvaluator<'a> {
                 self.identifier(checker, locals, &ident.name, e.span)
             }
             ExpressionKind::Paren(inner) => self.evaluate(checker, locals, inner),
-            ExpressionKind::Unary(u) => {
-                let mut current = self.evaluate(checker, locals, &u.operand)?;
-                for operation in u.operators.iter().rev() {
-                    if matches!(
-                        operation.operator,
-                        UnaryOperator::Indirection | UnaryOperator::AddressOf
-                    ) {
-                        current = None;
-                        continue;
-                    }
-                    if let Some(value) = current {
-                        current =
-                            Some(self.unary(operation.operator, value, operation.operator_span)?);
-                    }
-                }
-                Ok(current)
+            ExpressionKind::Unary(u) => self.evaluate_unary(checker, locals, u),
+            ExpressionKind::Binary(b) => self.evaluate_binary(checker, locals, e, b),
+            ExpressionKind::Call(call) => self.call(checker, locals, call),
+            ExpressionKind::Postfix(p) => self.evaluate_postfix(checker, locals, p),
+        }
+    }
+
+    /// 単項式の評価。
+    /// `evaluate_inner` から呼ばれる。
+    #[inline(never)]
+    fn evaluate_unary(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        u: &UnaryExpression,
+    ) -> Eval<Option<ConstValue>> {
+        let mut current = self.evaluate(checker, locals, &u.operand)?;
+        for operation in u.operators.iter().rev() {
+            if matches!(
+                operation.operator,
+                UnaryOperator::Indirection | UnaryOperator::AddressOf
+            ) {
+                current = None;
+                continue;
             }
-            ExpressionKind::Binary(b) => {
-                let mut current = self.evaluate(checker, locals, &b.first)?;
-                let mut left_ty = checker.value(locals, &b.first)?.ty;
-                for operand in &b.rest {
-                    let right_ty = checker.value(locals, &operand.operand)?.ty;
-                    let operator_ty = binary_type(operand.operator, &left_ty, &right_ty);
-                    // 短絡: 左辺で決まるときは右辺を評価しない。右辺が定数式のときだけ左辺の値を保つ。
-                    let decided = matches!(
-                        (operand.operator, &current),
-                        (
-                            BinaryOperator::ShortCircuitAnd,
-                            Some(ConstValue::Scalar(ScalarValue::Bool(false)))
-                        ) | (
-                            BinaryOperator::ShortCircuitOr,
-                            Some(ConstValue::Scalar(ScalarValue::Bool(true)))
-                        )
-                    );
-                    if decided {
-                        let stage = checker.value(locals, &operand.operand)?.stage;
-                        if stage != Stage::Const {
-                            current = None;
-                        }
-                        continue;
-                    }
-                    let right = self.evaluate(checker, locals, &operand.operand)?;
-                    current = match (current, right) {
-                        (Some(l), Some(r)) => {
-                            Some(self.binary(operand.operator, operand.operator_span, l, r)?)
-                        }
-                        (Some(l), None) => {
-                            self.operand_range(
-                                operand.operator,
-                                &l,
-                                &left_ty,
-                                &right_ty,
-                                false,
-                                e.span,
-                            )?;
-                            None
-                        }
-                        (None, Some(r)) => {
-                            self.operand_range(
-                                operand.operator,
-                                &r,
-                                &right_ty,
-                                &left_ty,
-                                true,
-                                e.span,
-                            )?;
+            if let Some(value) = current {
+                current = Some(self.unary(operation.operator, value, operation.operator_span)?);
+            }
+        }
+        Ok(current)
+    }
+
+    /// 二項式の評価。`evaluate_inner` から呼ばれる。
+    /// 左辺の再帰の枠を小さく保つため、左辺を評価したらすぐ `binary_rest` へ渡す。
+    #[inline(never)]
+    fn evaluate_binary(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        e: &Expression,
+        b: &BinaryExpression,
+    ) -> Eval<Option<ConstValue>> {
+        let current = self.evaluate(checker, locals, &b.first)?;
+        self.binary_rest(checker, locals, e, b, current)
+    }
+
+    /// 二項式の左辺 `current` の後ろの演算を順に畳む。`evaluate_binary` から呼ばれる。
+    /// 右辺の再帰の道の上にあるので、演算ごとの畳み込みは `fold_operands` に出して枠を小さく保つ。
+    #[inline(never)]
+    fn binary_rest(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        e: &Expression,
+        b: &BinaryExpression,
+        mut current: Option<ConstValue>,
+    ) -> Eval<Option<ConstValue>> {
+        let mut left_ty = checker.value(locals, &b.first)?.ty;
+        for operand in &b.rest {
+            let right_ty = checker.value(locals, &operand.operand)?.ty;
+            let operator_ty = binary_type(operand.operator, &left_ty, &right_ty);
+            // 短絡: 左辺で決まるときは右辺を評価しない。右辺が定数式のときだけ左辺の値を保つ。
+            let decided = matches!(
+                (operand.operator, &current),
+                (
+                    BinaryOperator::ShortCircuitAnd,
+                    Some(ConstValue::Scalar(ScalarValue::Bool(false)))
+                ) | (
+                    BinaryOperator::ShortCircuitOr,
+                    Some(ConstValue::Scalar(ScalarValue::Bool(true)))
+                )
+            );
+            if decided {
+                let stage = checker.value(locals, &operand.operand)?.stage;
+                if stage != Stage::Const {
+                    current = None;
+                }
+                continue;
+            }
+            let right = self.evaluate(checker, locals, &operand.operand)?;
+            current = self.fold_operands(operand, (&left_ty, &right_ty), e.span, current, right)?;
+            left_ty = operator_ty.unwrap_or(left_ty);
+        }
+        Ok(current)
+    }
+
+    /// 左右の値を二項演算に畳む。片方だけが定数なら、その値が相手の型の葉へ入るかを照らして `None` を返す。
+    /// `binary_rest` から呼ばれる。
+    #[inline(never)]
+    fn fold_operands(
+        &self,
+        operand: &BinaryOperand,
+        (left_ty, right_ty): (&Type, &Type),
+        span: Span,
+        left: Option<ConstValue>,
+        right: Option<ConstValue>,
+    ) -> Eval<Option<ConstValue>> {
+        match (left, right) {
+            (Some(l), Some(r)) => Ok(Some(self.binary(
+                operand.operator,
+                operand.operator_span,
+                l,
+                r,
+            )?)),
+            (Some(l), None) => {
+                self.operand_range(operand.operator, &l, left_ty, right_ty, false, span)?;
+                Ok(None)
+            }
+            (None, Some(r)) => {
+                self.operand_range(operand.operator, &r, right_ty, left_ty, true, span)?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// 添字・メンバー参照の評価。`evaluate_inner` から呼ばれる。
+    #[inline(never)]
+    fn evaluate_postfix(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        p: &PostfixExpression,
+    ) -> Eval<Option<ConstValue>> {
+        let mut current = self.evaluate(checker, locals, &p.base)?;
+        for accessor in &p.accessors {
+            match accessor {
+                Accessor::Index { index: ie, span } => {
+                    let index = self.evaluate(checker, locals, ie)?;
+                    current = match (current, index) {
+                        (Some(base), Some(i)) => Some(self.index(base, &i, *span)?),
+                        (None, Some(i)) => {
+                            // 定数でない基底への定数の添字は、具体の整数型へ入る値かを照らす。
+                            let ty = checker.value(locals, ie)?.ty.concretize();
+                            self.convert(i, &ty, ie.span)?;
                             None
                         }
                         _ => None,
                     };
-                    left_ty = operator_ty.unwrap_or(left_ty);
                 }
-                Ok(current)
-            }
-            ExpressionKind::Call(call) => self.call(checker, locals, call),
-            ExpressionKind::Postfix(p) => {
-                let mut current = self.evaluate(checker, locals, &p.base)?;
-                for accessor in &p.accessors {
-                    match accessor {
-                        Accessor::Index { index: ie, span } => {
-                            let index = self.evaluate(checker, locals, ie)?;
-                            current = match (current, index) {
-                                (Some(base), Some(i)) => Some(self.index(base, &i, *span)?),
-                                (None, Some(i)) => {
-                                    // 定数でない基底への定数の添字は、具体の整数型へ入る値かを照らす。
-                                    let ty = checker.value(locals, ie)?.ty.concretize();
-                                    self.convert(i, &ty, ie.span)?;
-                                    None
-                                }
-                                _ => None,
-                            };
-                        }
-                        Accessor::Member(name) => {
-                            current = match current {
-                                Some(base) => Some(self.member(base, name)?),
-                                None => None,
-                            };
-                        }
-                    }
+                Accessor::Member(name) => {
+                    current = match current {
+                        Some(base) => Some(self.member(base, name)?),
+                        None => None,
+                    };
                 }
-                Ok(current)
             }
         }
+        Ok(current)
     }
 
     /// 片方の被演算子だけが定数式のとき、その値を相手の具体の型の葉へ変換できるか照らす。
@@ -1729,6 +1776,19 @@ impl<'a> ConstEvaluator<'a> {
         decl: &ConstDecl,
     ) -> Eval<ConstValue> {
         let value = self.constant(checker, locals, &decl.initializer)?;
+        self.finish_local_const(checker, local, decl, value)
+    }
+
+    /// 初期値の値 `value` を宣言の型へ変換して控える。`eval_local_const` から呼ばれる。
+    /// 参照の連鎖の再帰の道の上にあるので、変換の枠は別の関数に出す。
+    #[inline(never)]
+    fn finish_local_const(
+        &self,
+        checker: &Checker<'_>,
+        local: u32,
+        decl: &ConstDecl,
+        value: ConstValue,
+    ) -> Eval<ConstValue> {
         let value = match &decl.ty {
             Some(spec) => self.convert(value, &checker.type_spec(spec)?, decl.span)?,
             None => value,
@@ -2638,6 +2698,23 @@ mod tests {
         );
         assert_eq!(last_local(&chain(129)), Ok(s(V::AbstractInt(129))));
         assert_eq!(last_local(&chain(130)).expect_err("deep").0, TOO_DEEP);
+    }
+
+    /// 参照の連鎖の上限いっぱいの評価が、2 MiB より小さい 1 MiB のスレッドのスタックに収まること。
+    /// 溢れるとプロセスごと落ちるので、上限の内側の入力で呼び出し元を落とせないことの回帰の守りになる。
+    #[test]
+    fn reference_chain_fits_in_a_small_stack() {
+        let outcome = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let ok = last_local(&chain(129)) == Ok(s(V::AbstractInt(129)));
+                let deep = last_local(&chain(130)).expect_err("deep").0 == TOO_DEEP;
+                (ok, deep)
+            })
+            .expect("spawn")
+            .join()
+            .expect("no panic");
+        assert_eq!(outcome, (true, true));
     }
 
     #[test]

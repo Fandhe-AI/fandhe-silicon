@@ -58,6 +58,18 @@ pub fn parse(source: &str) -> Result<TranslationUnit, SyntaxError> {
     .translation_unit()
 }
 
+/// 前置の演算子の字句ならその演算子。`Parser::unary` が使う。
+fn unary_operator_of(token: Token) -> Option<UnaryOperator> {
+    match token.kind {
+        TokenKind::Symbol(Symbol::Minus) => Some(UnaryOperator::Negation),
+        TokenKind::Symbol(Symbol::Bang) => Some(UnaryOperator::LogicalNot),
+        TokenKind::Symbol(Symbol::Tilde) => Some(UnaryOperator::Complement),
+        TokenKind::Symbol(Symbol::Star) => Some(UnaryOperator::Indirection),
+        TokenKind::Symbol(Symbol::And) => Some(UnaryOperator::AddressOf),
+        _ => None,
+    }
+}
+
 /// 鎖で使う二項演算子に当たる字句の種類。
 fn symbol_of(operator: BinaryOperator) -> Option<TokenKind> {
     let symbol = match operator {
@@ -299,9 +311,17 @@ impl<'a> Parser<'a> {
     }
 
     /// 式。bitwise の鎖・`||`/`&&` の鎖・比較のいずれか 1 つの形を読む。
+    /// 入れ子の式は必ずここを通る再帰なので、枠を小さく保つため先頭の単項式だけを読み、続きは `expression_after` へ渡す。
     fn expression(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
         let first = self.unary()?;
+        self.expression_after(start, first)
+    }
+
+    /// 先頭の単項式 `first` の後ろを読む。`expression` から呼ばれる。
+    /// 再帰の道の上にあるので、鎖を読む loop は `bitwise_chain` に出して枠を重ねない。
+    #[inline(never)]
+    fn expression_after(&mut self, start: u32, first: Expression) -> PResult<Expression> {
         let bitwise = match self.peek_symbol() {
             Some(Symbol::And) => Some(BinaryOperator::And),
             Some(Symbol::Or) => Some(BinaryOperator::Or),
@@ -309,21 +329,38 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if let Some(operator) = bitwise {
-            let mut rest = Vec::new();
-            while let Some(token) = self.peek().filter(|t| Some(t.kind) == symbol_of(operator)) {
-                self.advance();
-                let operand = self.unary()?;
-                rest.push(BinaryOperand {
-                    operator,
-                    operator_span: token.span,
-                    operand,
-                });
-            }
-            return Ok(self.binary(start, first, rest));
+            return self.bitwise_chain(start, first, operator);
         }
         let shift = self.shift_from(start, first)?;
+        self.comparison_from(start, shift)
+    }
+
+    /// shift・加減算の式 `shift` の後ろの比較と `||`/`&&` の鎖を読む。`expression_after` から呼ばれる。
+    #[inline(never)]
+    fn comparison_from(&mut self, start: u32, shift: Expression) -> PResult<Expression> {
         let relational = self.relational_from(start, shift)?;
         self.logical_from(start, relational)
+    }
+
+    /// 同じ bitwise 演算子（`&`・`|`・`^`）の鎖。`expression_after` から呼ばれる。
+    #[inline(never)]
+    fn bitwise_chain(
+        &mut self,
+        start: u32,
+        first: Expression,
+        operator: BinaryOperator,
+    ) -> PResult<Expression> {
+        let mut rest = Vec::new();
+        while let Some(token) = self.peek().filter(|t| Some(t.kind) == symbol_of(operator)) {
+            self.advance();
+            let operand = self.unary()?;
+            rest.push(BinaryOperand {
+                operator,
+                operator_span: token.span,
+                operand,
+            });
+        }
+        Ok(self.binary(start, first, rest))
     }
 
     /// `||` か `&&` の同じ演算子の鎖。
@@ -380,6 +417,7 @@ impl<'a> Parser<'a> {
 
     /// `<<`・`>>` 1 回、なければ加減算の鎖。
     /// WGSL の文法は shift の両辺を単項式に限る（`a + b << c` は括弧が要り、拒否が正しい）。
+    /// 再帰の道の上にあるので、2 つの形は別の関数へ出し、ここには分岐だけを置く。
     fn shift_from(&mut self, start: u32, first: Expression) -> PResult<Expression> {
         let operator = match self.peek_symbol() {
             Some(Symbol::ShiftLeft) => Some(BinaryOperator::ShiftLeft),
@@ -387,38 +425,65 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if let (Some(operator), Some(token)) = (operator, self.peek()) {
-            self.advance();
-            let operand = self.unary()?;
-            let rest = vec![BinaryOperand {
-                operator,
-                operator_span: token.span,
-                operand,
-            }];
-            return Ok(self.binary(start, first, rest));
+            return self.shift_operation(start, first, operator, token);
         }
+        self.additive_from(start, first)
+    }
+
+    /// `<<`・`>>` 1 回の形。`shift_from` から呼ばれる。
+    #[inline(never)]
+    fn shift_operation(
+        &mut self,
+        start: u32,
+        first: Expression,
+        operator: BinaryOperator,
+        token: Token,
+    ) -> PResult<Expression> {
+        self.advance();
+        let operand = self.unary()?;
+        let rest = vec![BinaryOperand {
+            operator,
+            operator_span: token.span,
+            operand,
+        }];
+        Ok(self.binary(start, first, rest))
+    }
+
+    /// 加減算の鎖。`shift_from` から呼ばれる。
+    /// 右の項の読みと `rest` への追加は `additive_step` に出し、再帰の道の上のこの枠を小さく保つ。
+    #[inline(never)]
+    fn additive_from(&mut self, start: u32, first: Expression) -> PResult<Expression> {
         let mut term = self.multiplicative_from(start, first)?;
         let mut rest = Vec::new();
-        loop {
-            let operator = match self.peek_symbol() {
-                Some(Symbol::Plus) => BinaryOperator::Add,
-                Some(Symbol::Minus) => BinaryOperator::Subtract,
-                _ => break,
-            };
-            let Some(token) = self.peek() else { break };
-            self.advance();
-            let operand_start = self.next_offset();
-            let unary = self.unary()?;
-            let operand = self.multiplicative_from(operand_start, unary)?;
-            rest.push(BinaryOperand {
-                operator,
-                operator_span: token.span,
-                operand,
-            });
-        }
+        while self.additive_step(&mut rest)? {}
         if !rest.is_empty() {
             term = self.binary(start, term, rest);
         }
         Ok(term)
+    }
+
+    /// 次が `+`・`-` ならその右の項（単項式と、続く乗除の鎖）を読んで `rest` へ足し、`true` を返す。
+    /// どちらでもなければ何も読まず `false`。`additive_from` から呼ばれる。
+    #[inline(never)]
+    fn additive_step(&mut self, rest: &mut Vec<BinaryOperand>) -> PResult<bool> {
+        let operator = match self.peek_symbol() {
+            Some(Symbol::Plus) => BinaryOperator::Add,
+            Some(Symbol::Minus) => BinaryOperator::Subtract,
+            _ => return Ok(false),
+        };
+        let Some(token) = self.peek() else {
+            return Ok(false);
+        };
+        self.advance();
+        let operand_start = self.next_offset();
+        let unary = self.unary()?;
+        let operand = self.multiplicative_from(operand_start, unary)?;
+        rest.push(BinaryOperand {
+            operator,
+            operator_span: token.span,
+            operand,
+        });
+        Ok(true)
     }
 
     /// `*`・`/`・`%` の鎖。
@@ -444,17 +509,23 @@ impl<'a> Parser<'a> {
     }
 
     /// 前置の演算子の並び（ループで読む）と、後置つきの基本の式。
+    /// 入れ子の式の再帰の道の上にある。前置の演算子が無いときは `singular` へ直に進み、
+    /// 演算子を溜める処理の枠を道に載せない。
     fn unary(&mut self) -> PResult<Expression> {
+        if self.peek().is_some_and(|t| unary_operator_of(t).is_some()) {
+            return self.unary_with_operators();
+        }
+        self.singular()
+    }
+
+    /// 前置の演算子が 1 つ以上ある単項式。`unary` から呼ばれる。
+    #[inline(never)]
+    fn unary_with_operators(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
         let mut operators = Vec::new();
         while let Some(token) = self.peek() {
-            let operator = match token.kind {
-                TokenKind::Symbol(Symbol::Minus) => UnaryOperator::Negation,
-                TokenKind::Symbol(Symbol::Bang) => UnaryOperator::LogicalNot,
-                TokenKind::Symbol(Symbol::Tilde) => UnaryOperator::Complement,
-                TokenKind::Symbol(Symbol::Star) => UnaryOperator::Indirection,
-                TokenKind::Symbol(Symbol::And) => UnaryOperator::AddressOf,
-                _ => break,
+            let Some(operator) = unary_operator_of(token) else {
+                break;
             };
             self.advance();
             operators.push(UnaryOperation {
@@ -525,6 +596,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// 基本の式。入れ子の式の再帰の道の上にあるので、腕ごとに別の関数へ分け、ここには振り分けだけを置く。
     fn primary(&mut self) -> PResult<Expression> {
         let Some(token) = self.peek() else {
             return Err(self.error_here("expected expression"));
@@ -537,51 +609,55 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
-            TokenKind::Identifier => {
-                let word = self.peek_word();
-                if matches!(word, Some("true" | "false")) {
-                    self.advance();
-                    return Ok(Expression {
-                        kind: ExpressionKind::Literal(Literal::Bool(word == Some("true"))),
-                        span: token.span,
-                    });
-                }
-                let callee = self.template_elaborated_ident()?;
-                match self.peek() {
-                    _ if self.at_symbol(Symbol::ParenLeft) => {
-                        let arguments = self.call_arguments()?;
-                        let span = self.span_from(token.span.offset);
-                        Ok(Expression {
-                            kind: ExpressionKind::Call(CallExpression {
-                                callee,
-                                arguments,
-                                span,
-                            }),
-                            span,
-                        })
-                    }
-                    _ => {
-                        let span = callee.span;
-                        Ok(Expression {
-                            kind: ExpressionKind::Identifier(callee),
-                            span,
-                        })
-                    }
-                }
-            }
-            TokenKind::Symbol(Symbol::ParenLeft) => {
-                self.enter(token)?;
-                self.advance();
-                let inner = self.expression()?;
-                self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
-                self.leave();
-                Ok(Expression {
-                    kind: ExpressionKind::Paren(Box::new(inner)),
-                    span: self.span_from(token.span.offset),
-                })
-            }
+            TokenKind::Identifier => self.primary_word(token),
+            TokenKind::Symbol(Symbol::ParenLeft) => self.primary_paren(token),
             _ => Err(self.error_here("expected expression")),
         }
+    }
+
+    /// `true`・`false`・名前・呼び出し。`primary` から呼ばれる。
+    #[inline(never)]
+    fn primary_word(&mut self, token: Token) -> PResult<Expression> {
+        let word = self.peek_word();
+        if matches!(word, Some("true" | "false")) {
+            self.advance();
+            return Ok(Expression {
+                kind: ExpressionKind::Literal(Literal::Bool(word == Some("true"))),
+                span: token.span,
+            });
+        }
+        let callee = self.template_elaborated_ident()?;
+        if self.at_symbol(Symbol::ParenLeft) {
+            let arguments = self.call_arguments()?;
+            let span = self.span_from(token.span.offset);
+            return Ok(Expression {
+                kind: ExpressionKind::Call(CallExpression {
+                    callee,
+                    arguments,
+                    span,
+                }),
+                span,
+            });
+        }
+        let span = callee.span;
+        Ok(Expression {
+            kind: ExpressionKind::Identifier(callee),
+            span,
+        })
+    }
+
+    /// 括弧の式。`primary` から呼ばれる。
+    #[inline(never)]
+    fn primary_paren(&mut self, token: Token) -> PResult<Expression> {
+        self.enter(token)?;
+        self.advance();
+        let inner = Box::new(self.expression()?);
+        self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
+        self.leave();
+        Ok(Expression {
+            kind: ExpressionKind::Paren(inner),
+            span: self.span_from(token.span.offset),
+        })
     }
 
     /// `(` から `)` までの引数の並び。
@@ -894,6 +970,19 @@ impl<'a> Parser<'a> {
         self.advance();
         let condition = self.expression()?;
         let body = self.attributed_block()?;
+        self.if_rest(attributes, start, condition, body)
+    }
+
+    /// `if` の条件と本体の後ろの `else` の鎖を読んで文を組む。`if_statement` から呼ばれる。
+    /// 入れ子の文の再帰の道の上の `if_statement` の枠を小さく保つため、組み立ては別の関数に出す。
+    #[inline(never)]
+    fn if_rest(
+        &mut self,
+        attributes: Vec<Attribute>,
+        start: u32,
+        condition: Expression,
+        body: Block,
+    ) -> PResult<StatementKind> {
         let (else_ifs, otherwise) = self.else_clauses()?;
         Ok(StatementKind::If(Box::new(IfStatement {
             attributes,
