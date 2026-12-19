@@ -199,6 +199,9 @@ doctest は `validate_texture_capabilities` の `///` に 1 本。
 `crates/core/tests/texture_descriptor_check.rs`（外の crate の統合の試験）:
 `empty_usage_is_rejected`・`d1_limits`・`d2_limits`・`d3_limits`・`mip_level_count_limits`・`sample_count_values`・`transient_attachment_constraints`・`view_formats_compatibility`・`compressed_block_multiple`・`usage_roles`・`render_attachment_dimension`・`rejection_is_repeatable`・`rejection_is_invalid_argument_only`。
 
+`crates/core/tests/texture_capability_check.rs`（外の crate の統合の試験）:
+`format_required_feature_is_checked`・`sliced_3d_compression_is_checked`・`multisample_array_is_checked`・`device_texture_keys_are_checked`・`format_sample_counts_are_checked`・`texture_atomic_is_checked`・`format_usages_are_checked`・`view_formats_capability_is_checked`・`capability_order_is_fixed`・`descriptor_errors_come_before_capabilities`・`capability_rejection_is_repeatable`。
+
 ## 項目ごとの受理と拒否の入力の試験（5/6）
 
 置き場は `crates/core/tests/texture_descriptor_check.rs`（feature なし。公開のパスだけを使う外の crate の試験）。記述子は `TextureDescriptor::new` で作って欄を書き換え、上限は 1 次元 4096・2 次元 8192・3 次元 1024・層 256 の互いに違う値で渡す。拒否は `ContractError::InvalidArgument` の種類まで照らし、文言は照らさない。
@@ -219,6 +222,24 @@ doctest は `validate_texture_capabilities` の `///` に 1 本。
 | `rejection_is_repeatable` | 拒否の入力と受理の入力を同じ引数で 2 回 | 同じ `Err`、同じ `Ok(())` |
 | `rejection_is_invalid_argument_only` | 拒否の入力の一覧（記述子・役割・view の形式） | どれも `InvalidArgument` だけ |
 
+## 作成の能力の検査の項目ごとの試験（9/10）
+
+置き場は `crates/core/tests/texture_capability_check.rs`（feature なし。公開のパスだけを使う外の crate の試験）。`caps` は試験の中だけの `Capabilities` の実装で、既定はどの鍵も形式の要素も `S2`。試験ごとに鍵・`feature:` の鍵・形式の要素の段階を差し替え、問合せの呼ばれた数を数える。記述子は先に `validate_texture_descriptor`（上限 4096・8192・1024・256）が `Ok(())` を返すことを確かめてから渡す。能力の不足は返しの値の全体（`feature`・`required`・`actual`）を照らす。
+
+| 試験の名前 | 入力と期待 |
+| ---------- | ---------- |
+| `format_required_feature_is_checked` | BC 形式で BC の鍵が `Unsupported` は不足 / 形式の機能が要らない形式は鍵が全部 `Unsupported` でも `Ok(())` |
+| `sliced_3d_compression_is_checked` | 3 次元の BC・ASTC は各 3 次元の鍵、形式の鍵が先、圧縮でない 3 次元は `Ok(())` |
+| `multisample_array_is_checked` | サンプル 4 で層 2 は配列の鍵が不足、層 1 は `Ok(())`、要素と同時でも配列の鍵が先 |
+| `device_texture_keys_are_checked` | 3 つの鍵の文字列と、各鍵の段階が足りない作成の拒否 |
+| `format_sample_counts_are_checked` | サンプル 4 で `Multisample4` が不足 / サンプル 32 は全部 `S2` でも不足 / マルチサンプルの鍵が先 |
+| `texture_atomic_is_checked` | atomic の鍵、用途の要素、両方不足のとき鍵が先 |
+| `format_usages_are_checked` | atomic の要素、`COPY_SRC` の要素の不足（宣言の順で先を返す）、`TEXTURE_BINDING` の要素 |
+| `view_formats_capability_is_checked` | 元と違う `view_formats` は下位の鍵が不足 / 元と同じだけなら `Ok(())` / 用途の要素が先 |
+| `capability_order_is_fixed` | 上の各組で、上から照らして最初の 1 件を返す |
+| `descriptor_errors_come_before_capabilities` | 記述子の検査を先に呼ぶ組で、記述子の誤りは `InvalidArgument` を返し問合せは 0 回 / 通る記述子は 1 回以上 |
+| `capability_rejection_is_repeatable` | 拒否の入力は同じ `Err`、受理の入力は同じ `Ok(())` |
+
 ## 確かめ方
 
 ```sh
@@ -231,6 +252,7 @@ cargo test -p fandhe-silicon-core --doc validate_texture_view_format
 cargo test -p fandhe-silicon-core --test texture_descriptor_check
 cargo test -p fandhe-silicon-core --lib capability_check
 cargo test -p fandhe-silicon-core --doc validate_texture_capabilities
+cargo test -p fandhe-silicon-core --test texture_capability_check
 make verify
 ```
 
