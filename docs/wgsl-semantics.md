@@ -140,7 +140,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 公開の名前 | `check_source`・`check_unit`・`SemanticFailure`・`CheckedModule`・`OverrideInfo`・`OverrideIndex` |
 | 入力 | WGSL のソース、または構文木とそのソース |
 | 返し | 成功は `override` の一覧（宣言の順。番号・型・`@id`・既定値の有無）。失敗は位置つきの診断 1 件で、`ArtifactRejected { kind: "wgsl" }` に写せる |
-| 照らす順 | 構文、名前解決、型だけの検査、モジュールの `const`・`const_assert`、モジュールの `var`・`override` の初期値の定数の部分式、関数の本体の定数式、`override` の宣言。最初の誤り 1 件で止める |
+| 照らす順 | 構文、属性の形、名前解決、型だけの検査、モジュールの `const`・`const_assert`、モジュールの `var`・`override` の初期値の定数の部分式、関数の本体の定数式、属性の引数の値、`override` の宣言。最初の誤り 1 件で止める |
 | `override` の宣言 | 型は bool・i16・u16・i32・u32・f16・f32・f64。`@id` は 1 つで、引数は 0 から 65535 の定数の整数式。番号は重ならない |
 | 誤り | 固定の英語の句と位置。入力の綴りは載せない |
 
