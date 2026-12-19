@@ -218,6 +218,7 @@ impl Body<'_, '_> {
                 let ty = match &d.ty {
                     Some(spec) => {
                         let declared = self.checker.type_spec(spec)?;
+                        self.not_runtime_sized(&declared, d.span)?;
                         if !init.ty.converts_to(&declared) {
                             return err(MISMATCH, d.initializer.span);
                         }
@@ -225,6 +226,7 @@ impl Body<'_, '_> {
                     }
                     None => init.ty,
                 };
+                self.not_runtime_sized(&ty, d.span)?;
                 self.declare(locals, &d.name, LocalKind::Const, ty, Stage::Const)
             }
             StatementKind::ConstAssert(d) => self.const_assert(locals, &d.expression),
@@ -248,9 +250,12 @@ impl Body<'_, '_> {
         ty: Type,
         stage: Stage,
     ) -> Result<(), SemanticError> {
-        if let Some(local) = self.resolution.declared_local(name) {
-            locals.declare(local, kind, ty, stage);
-        }
+        // 宣言した名前が名前解決の結果に無いと後続の文から見えなくなるため、成功にせず拒否する。
+        let local = self
+            .resolution
+            .declared_local(name)
+            .ok_or_else(|| SemanticError::new(OUTSIDE_SOURCE, name.span))?;
+        locals.declare(local, kind, ty, stage);
         Ok(())
     }
 
@@ -516,6 +521,10 @@ mod tests {
         assert_eq!(rejected("var<function, read_write> v = 1;"), VAR_SPACE);
         assert_eq!(rejected("var a: atomic<u32>;"), NOT_STORABLE);
         assert_eq!(rejected("var a: array<u32>;"), RUNTIME_SIZED);
+        assert_eq!(
+            rejected("const a: array<u32> = array<u32, 2>(1u, 2u);"),
+            RUNTIME_SIZED
+        );
         assert_eq!(rejected("var a;"), NO_TYPE);
         assert_eq!(rejected("var a: f32 = 1u;"), MISMATCH);
         assert_eq!(rejected("const a = p;"), NOT_CONST_INIT);
