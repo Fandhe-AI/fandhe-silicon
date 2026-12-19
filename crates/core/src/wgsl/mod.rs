@@ -14,6 +14,7 @@
 //! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
 //! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
 //! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。[`ComputeEntry::overrides`] はそこから届く `override` の番号を返す。
+//! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -30,6 +31,7 @@ mod entry_point;
 pub mod error;
 mod extensions;
 mod host_layout;
+mod implicit_types;
 pub mod lexer;
 mod override_values;
 mod overrides;
@@ -58,6 +60,7 @@ pub use extensions::{
     check_language_extensions, enable_features,
 };
 pub use host_layout::{HostLayout, StructMember, check_host_layout};
+pub use implicit_types::check_implicit_types;
 pub use override_values::{OverrideValue, resolve_overrides};
 pub use stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
