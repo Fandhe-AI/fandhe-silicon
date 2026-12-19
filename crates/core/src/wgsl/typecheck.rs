@@ -1530,10 +1530,9 @@ impl<'a> Checker<'a> {
             args.iter()
                 .map(|a| match (component_of(a), column) {
                     (Some(Component::Vector(n, _)), _) => Type::Vector { size: n, scalar },
-                    (_, Some(rows)) if !matches!(a, Type::Scalar(_)) => Type::Vector {
-                        size: rows,
-                        scalar,
-                    },
+                    (_, Some(rows)) if !matches!(a, Type::Scalar(_)) => {
+                        Type::Vector { size: rows, scalar }
+                    }
                     _ => Type::Scalar(scalar),
                 })
                 .collect()
