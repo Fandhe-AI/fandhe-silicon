@@ -15,6 +15,7 @@
 //! `ext-interop` の core のアイテム（`ExternalInterop`）、
 //! `fault-injection`（core の `fault` モジュールと `Device::fault_hooks`。TASK-271）、`graphics`（core の `graphics` モジュールと `Device::graphics`。TASK-137）、
 //! `artifact-inspection`（core の `artifact` モジュールと `Device::artifact_hooks`。TASK-492）、
+//! `api-validation`（core の `validation_layer` モジュールの `ValidationLayer`。TASK-1563）、
 //! `cpu-ops`（契約の crate の `cpu_ops` モジュールと、`UnaryElementwiseOp` の網羅の `match` が E0004 で落ちること。TASK-2457）。
 //! feature に依らず通る `download_async`・`on_complete` の doctest も置く。
 
@@ -139,6 +140,16 @@ pub struct ArtifactInspectionGate;
 #[doc = "```"]
 #[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
 pub struct DeviceArtifactHooksGate;
+
+/// `api-validation` を有効にしない構成では core の `validation_layer` モジュールが解決できずコンパイルエラーになる
+/// （contract の feature が core の同名 feature へ転送されることの確かめ。TASK-1563）。
+#[cfg_attr(not(feature = "api-validation"), doc = "```compile_fail")]
+#[cfg_attr(feature = "api-validation", doc = "```")]
+#[doc = "use fandhe_silicon_core::validation_layer::ValidationLayer;"]
+#[doc = "fn probe(_: Option<ValidationLayer>) {}"]
+#[doc = "```"]
+#[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
+pub struct ValidationLayerGate;
 
 /// `cpu-ops` を有効にしない構成では契約の crate の `cpu_ops` モジュールが無く、参照するとコンパイルエラーになる（CPU-28）。
 #[cfg_attr(not(feature = "cpu-ops"), doc = "```compile_fail")]
