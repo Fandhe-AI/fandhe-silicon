@@ -12,7 +12,7 @@ use super::ast::{
     Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
     SwitchStatement, TranslationUnit, WhileStatement,
 };
-use super::resolve::{LocalKind, Resolution, SemanticError};
+use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes, Stage, binary_type, bool_scalar, is_integer};
 use super::types::{Scalar, Type, access_of};
@@ -33,6 +33,8 @@ const RETURN_MISSING: &str = "return needs a value";
 const RETURN_TYPE: &str = "returned value does not convert to the return type";
 const VAR_SPACE: &str = "variable in a function must use the function address space";
 const NOT_STORABLE: &str = "variable type is not constructible";
+const NOT_FUNCTION: &str = "call statement needs a function";
+const NOT_LET_TYPE: &str = "let type must be constructible or a pointer";
 const RUNTIME_SIZED: &str = "runtime-sized type is not allowed here";
 const NO_TYPE: &str = "declaration has neither a type nor an initializer";
 const MISMATCH: &str = "initializer type does not match the declared type";
@@ -135,7 +137,17 @@ impl Body<'_, '_> {
             StatementKind::Loop(s) => self.loop_statement(locals, s),
             StatementKind::For(s) => self.for_statement(locals, s),
             StatementKind::While(s) => self.while_statement(locals, s),
-            StatementKind::Call(call) => self.checker.call_result(locals, call).map(|_| ()),
+            StatementKind::Call(call) => {
+                let callable = match self.resolution.binding(&call.callee.name) {
+                    Some(Binding::BuiltinFunction) => true,
+                    Some(Binding::Module(n)) => self.checker.function_return(n).is_some(),
+                    _ => false,
+                };
+                if !callable {
+                    return err(NOT_FUNCTION, call.callee.name.span);
+                }
+                self.checker.call_result(locals, call).map(|_| ())
+            }
             StatementKind::Let(d) => {
                 let init = self.checker.value(locals, &d.initializer)?;
                 let ty = match &d.ty {
@@ -150,6 +162,9 @@ impl Body<'_, '_> {
                     None => init.ty.concretize(),
                 };
                 self.not_runtime_sized(&ty, d.span)?;
+                if !self.checker.constructible(&ty) && !matches!(ty, Type::Pointer { .. }) {
+                    return err(NOT_LET_TYPE, d.span);
+                }
                 self.declare(locals, &d.name, LocalKind::Let, ty, init.stage)
             }
             StatementKind::Variable(d) => {
@@ -284,7 +299,7 @@ impl Body<'_, '_> {
         a: &AssignmentStatement,
     ) -> Result<(), SemanticError> {
         let Some(target) = &a.target else {
-            return self.checker.value(locals, &a.value).map(|_| ());
+            return self.checker.expression(locals, &a.value).map(|_| ());
         };
         if let Some(operator) = compound_operator(a.operator) {
             let store = self.read_write_store(locals, target)?;
@@ -601,6 +616,11 @@ mod tests {
     #[test]
     fn call_statements() {
         ok("nothing(); add(1.0, 2.0); workgroupBarrier(); atomicAdd(&at, 1u);");
+        assert_eq!(rejected("f32(1.0);"), "call statement needs a function");
+        assert_eq!(
+            rejected("vec3<f32>(1.0);"),
+            "call statement needs a function"
+        );
         assert_eq!(
             rejected("add(1.0);"),
             "wrong number of arguments for function"
@@ -609,6 +629,29 @@ mod tests {
             rejected("add(1u, 2.0);"),
             "argument type does not match the parameter"
         );
+    }
+
+    #[test]
+    fn phony_assignment_takes_any_expression() {
+        ok("_ = ro; _ = wo; _ = at; _ = rw;");
+        ok("_ = p + 1.0;");
+    }
+
+    #[test]
+    fn builtin_result_structs_are_storable() {
+        ok(
+            "var a = frexp(1.5); var b = modf(p); var c = atomicCompareExchangeWeak(&at, 1u, 2u); let d = modf(p);",
+        );
+    }
+
+    #[test]
+    fn let_types_are_limited() {
+        let source = format!("{DECLS}fn g(s: sampler) {{ let a = s; }}\n");
+        assert_eq!(
+            run(&source).expect_err("sampler").0,
+            "let type must be constructible or a pointer"
+        );
+        ok("let a = p; let b = &gv; let c = vec2<f32>(p, p);");
     }
 
     #[test]

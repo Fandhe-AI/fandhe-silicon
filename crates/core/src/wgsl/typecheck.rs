@@ -630,6 +630,14 @@ impl<'a> Checker<'a> {
                 count: ArrayCount::Fixed(_),
             } => self.constructible(element),
             Type::Struct(n) => self.struct_info(*n).is_some_and(|i| i.constructible),
+            // 組み込み関数の結果の構造体と予め宣言された構造体は、メンバーがすべて構築可能。
+            Type::Named(
+                NamedType::ModfResult { .. }
+                | NamedType::FrexpResult { .. }
+                | NamedType::AtomicCompareExchangeResult { .. }
+                | NamedType::RayDesc
+                | NamedType::RayIntersection,
+            ) => true,
             _ => false,
         }
     }
