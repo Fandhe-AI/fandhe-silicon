@@ -13,6 +13,7 @@
 //! [`check_builtin_value`]・[`check_interpolation`] は入口点の組み込み値と補間の使われ方を受理表に照らす入口。
 //! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
 //! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
+//! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -25,6 +26,7 @@ mod check;
 mod const_builtin;
 mod const_eval;
 mod entry;
+mod entry_point;
 pub mod error;
 mod extensions;
 mod host_layout;
@@ -49,6 +51,7 @@ pub use check::{
     CheckedModule, OverrideIndex, OverrideInfo, SemanticFailure, check_source, check_unit,
 };
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
+pub use entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
 pub use extensions::{
     BindingArrayElement, BindingArrayVariable, REQUIRES_NAMES, binding_array_variables,
     check_language_extensions, enable_features,
