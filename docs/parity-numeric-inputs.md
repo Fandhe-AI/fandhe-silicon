@@ -72,7 +72,7 @@ lib の試験 9 本（整数の行の幅・誤りの順・`coincident`・NaN の
 cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs
 ```
 
-17 本（`17 passed`）。
+17 本（`17 passed`）。内訳は表の 6 本・比べ方の 6 本・i32・u32 への変換の 5 本（次の節の箇条書き）。
 
 - `boundary_values_are_fixed`: f16・f32・f64 の境界の 15 値がリテラルの並びと一致し、f16 は `S_VALUES` と同じ並び。
 - `boundary_rows_cover_all_tuples`: 型ごとの `Boundary` の行が 15 値の全組を重複なく覆い、合計 7,890 行。lo > hi の `Clamp` を独立に数えて `clamp_bounds_inverted()` と一致し、その行の `keep()`・`flush()` は `None`。
@@ -95,6 +95,11 @@ cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_
 - `zero_sign_free_rows_ignore_sign`: 旗が立つ参照の零は実測の零の符号を問わない。旗が立たない側は符号まで比べる。
 - `fma_rounding_classes`: `FmaRounding` の行で保つ参照は `Single`、2 回丸めの参照は `Double`、どちらとも違う値は `Neither`。ほかの群の行は `None`。
 - `tally_counts_by_op_and_type`: 演算と型ごとの `tally_bits` の件数と `coincident` が試験の中の数え方と一致。長さ 0 は `EmptyInput`、長さ違いは `LengthMismatch`。`fast_math_sensitive` が群と引数の値で決まる。
+- `int_conversion_rows_saturate_then_truncate`: f32 から i32・u32 への `Conversion` の行で、`keep()` が 0 方向への切り捨てと範囲での飽和（NaN は 0）の値になる。
+- `int_conversion_rows_differ_from_cast`: 範囲の境目・tie の入力で、`keep()` が Rust の `as` の変換や偶数丸めの値とは異なる。
+- `int_conversion_flush_matches_keep`: i32・u32 の全 52 行で `flush()` が `keep()` と同じ値で `Some`。零の符号の旗・`clamp_bounds_inverted()`・`double_rounded()` は立たず、`has_nan_operand()` が入力の NaN と一致。
+- `int_conversion_compare_width`: 負の i32 の行（9 行）と u32 の行で、`classify_bits` が 32 ビットを超える上位の bit を問わず `Keep`、下位 1 bit が違えば `Neither`。
+- `table_counts_after_int_conversion`: (群, 型) ごとの行数（`Conversion` は f32 が 252 行）と、型ごとの合計（f16 8,210・f32 8,526・f64 8,274）・全体 25,010 行。
 
 ## 完了の条件の確かめ（TASK-2150）
 
