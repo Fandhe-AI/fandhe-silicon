@@ -2731,8 +2731,16 @@ mod tests {
             last_local("const a = 2;\nconst b = a * 3;"),
             Ok(s(V::AbstractInt(6)))
         );
-        assert_eq!(last_local(&chain(129)), Ok(s(V::AbstractInt(129))));
-        assert_eq!(last_local(&chain(130)).expect_err("deep").0, TOO_DEEP);
+        // 参照の深さの上限まで再帰する。debug の枠は大きく、試験スレッドの既定の 2 MiB に収まる余裕が無いので、大きい枠の別スレッドで流す。
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                assert_eq!(last_local(&chain(129)), Ok(s(V::AbstractInt(129))));
+                assert_eq!(last_local(&chain(130)).expect_err("deep").0, TOO_DEEP);
+            })
+            .expect("spawn")
+            .join()
+            .expect("deep chain");
     }
 
     #[test]
