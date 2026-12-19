@@ -24,6 +24,7 @@
 
 | 確かめること | テスト |
 | ------------ | ------ |
+| 5 種の組み立て関数の生成・照合・等価性 | `crates/core/tests/binding_types.rs` の `rest_binding_type_constructors_build_matching_variants` |
 | 3 つの列挙が `#[non_exhaustive]` のまま | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004`・`compile_fail,E0639` |
 
 ## 確かめ方
