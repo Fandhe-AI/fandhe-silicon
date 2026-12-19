@@ -186,3 +186,16 @@ private spec 側の記録に従う（ポインタのみ）。
 | 見ないもの | `@workgroup_size` の値、`@size`・`@align` の値の規則、`var<private>` の `@id`、`override` と `fn` の属性 |
 
 試験の所在は `attributes.rs`・`overrides.rs`・`check.rs` の `tests`。
+
+## 名前の誤りの試験
+
+`crates/core/tests/wgsl_semantics.rs` は、公開の入口 `check_source`・`check_unit` を外の crate から確かめる統合テストで、`crates/core/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `undefined_names_are_rejected` | 宣言の無い識別子・型名・関数は位置つきの失敗。列はバイトで数える |
+| `references_before_a_local_declaration_are_rejected` | 関数の中の宣言の前と、スコープの外からの参照は失敗。モジュールの宣言は順に依らず通る |
+| `declaration_cycles_are_rejected` | モジュールの宣言の循環は失敗 |
+| `function_recursion_is_rejected` | 関数の再帰は失敗 |
+| `duplicate_and_misused_names_are_rejected` | 同じスコープの重複、型でない名前、呼べない名前は失敗 |
+| `reference_chains_are_limited_to_128_links` | 参照の連鎖は 128 段が通り、129 段は失敗。宣言の並びに依らない |
