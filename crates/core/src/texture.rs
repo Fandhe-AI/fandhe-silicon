@@ -507,6 +507,14 @@ pub use view_desc::{TextureAspect, TextureViewDescriptor, TextureViewDimension};
 mod view_check;
 pub use view_check::{ResolvedTextureView, resolve_texture_view};
 
+mod external;
+pub use external::{
+    ExternalTextureDescriptor, ExternalTextureFormat, ExternalTextureTransferFunction,
+};
+
+mod external_check;
+pub use external_check::validate_external_texture_descriptor;
+
 mod capability_check;
 pub use capability_check::{
     TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
