@@ -212,7 +212,7 @@ pub fn check_source(source: &str) -> Result<CheckedModule, SemanticFailure> {
         .map_err(|e| SemanticFailure::semantic(e, source))
 }
 
-/// 構文木を名前解決から `override` の宣言まで検査する。`source` は `unit` を作ったソース。
+/// 構文木を属性の形から `override` の宣言まで検査する。`source` は `unit` を作ったソース。
 ///
 /// ```
 /// use fandhe_silicon_core::wgsl::{check_unit, parse_source};
