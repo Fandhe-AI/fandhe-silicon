@@ -12,6 +12,7 @@ use super::overrides;
 use super::resolve::{SemanticError, resolve};
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::check_bodies;
+use super::types::Type;
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::error::ContractError;
 
@@ -208,14 +209,26 @@ fn check(unit: &TranslationUnit, source: &str) -> Result<CheckedModule, Semantic
     check_bodies(&checker, unit, &resolution, None)?;
     evaluator.module_constants(&checker)?;
     let locals = LocalTypes::default();
-    for declaration in &unit.declarations {
+    for (slot, declaration) in unit.declarations.iter().enumerate() {
         let initializer = match declaration {
             Declaration::Variable(d) => d.initializer.as_ref(),
             Declaration::Override(d) => d.initializer.as_ref(),
             _ => None,
         };
-        if let Some(e) = initializer {
-            evaluator.evaluate(&checker, &locals, e)?;
+        if let Some(e) = initializer
+            && let Some(value) = evaluator.evaluate(&checker, &locals, e)?
+        {
+            // 宣言先の具体の型（`var` は格納する型）へ変換し、範囲外を拒否する。
+            let target = u32::try_from(slot)
+                .ok()
+                .and_then(|n| checker.module_value(n))
+                .map(|typed| match &typed.ty {
+                    Type::Reference { store, .. } => (**store).clone(),
+                    ty => ty.clone(),
+                });
+            if let Some(target) = target {
+                evaluator.convert(value, &target.concretize(), e.span)?;
+            }
         }
     }
     check_bodies(&checker, unit, &resolution, Some(&evaluator))?;
@@ -298,6 +311,30 @@ mod tests {
         assert!(check_source("override a: i32 = 1;\noverride b: i32 = a / 2;").is_ok());
     }
 
+    // TASK-1618: 抽象の定数式が入る具体の型の範囲外は拒否する。
+    #[test]
+    fn rejects_out_of_range_concretization() {
+        for source in [
+            "override o: u32 = -1;",
+            "var<private> v: u32 = -1;",
+            "fn f() { let x: i32 = 3000000000; }",
+            "fn f() { var x: u32 = -1; }",
+            "fn f() { var x = 3000000000; }",
+            "fn f() { var x: u32 = 0; x = -1; }",
+            "fn f() -> u32 { return -1; }",
+            "fn f(s: i32) { switch s { case 3000000000: {} default: {} } }",
+        ] {
+            assert!(check_source(source).is_err(), "{source}");
+        }
+        for source in [
+            "override o: u32 = 1;",
+            "fn f() { let x: u32 = 4294967295; var y: i32 = -5; y = 2; }",
+            "fn f() -> u32 { return 1; }",
+        ] {
+            assert!(check_source(source).is_ok(), "{source}");
+        }
+    }
+
     // TASK-1618: 一覧は宣言の順で、型・`@id`・既定値の有無を返す。
     #[test]
     fn lists_overrides_in_declaration_order() {
@@ -347,9 +384,7 @@ mod tests {
             assert!(d.message.len() <= 128 && d.message.is_ascii());
             assert!(!d.message.contains("secretname"));
             assert!(!failure.to_string().contains("secretname"));
-            assert!(
-                !format!("{failure:?}").contains("secretname") || source.contains("secretname")
-            );
+            assert!(!format!("{failure:?}").contains("secretname"));
             assert!(!reason(source).contains("secretname"));
         }
     }

@@ -4,7 +4,8 @@
 //! 呼び出し・`const_assert`）を、式の型検査の上で型づけする。
 //! 入力は式の型検査の `Checker`・構文木・ソース・名前解決の結果で、宣言の順に最初の 1 件の誤りで返す。
 //! 仮引数と戻り型は式の型検査が作った型を使う。誤りは固定の英語の句と位置で、入力の断片は載せない。
-//! `enable`・能力・値の評価・戻り忘れ・`break` の置き場所は見ない。crate の中だけにあり、panic しない。
+//! `enable`・能力・戻り忘れ・`break` の置き場所は見ない。定数式の値の評価は `ConstEvaluator` を渡されたときに行い、
+//! 具体の型へ入る値は範囲を照らす。crate の中だけにあり、panic しない。
 
 use super::AccessMode;
 use super::ast::{
@@ -12,7 +13,7 @@ use super::ast::{
     Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
     SwitchStatement, TranslationUnit, WhileStatement,
 };
-use super::const_eval::ConstEvaluator;
+use super::const_eval::{ConstEvaluator, ConstValue};
 use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes, Stage, Typed, binary_type, bool_scalar, is_integer};
@@ -138,10 +139,43 @@ impl Body<'_, '_> {
 
     /// 評価器があれば式を評価し、値は捨てる。
     fn fold(&self, locals: &LocalTypes, e: &Expression) -> Result<(), SemanticError> {
+        self.fold_value(locals, e).map(|_| ())
+    }
+
+    /// 評価器があれば式を評価して定数式の値を返す。定数式でなければ `None`。
+    fn fold_value(
+        &self,
+        locals: &LocalTypes,
+        e: &Expression,
+    ) -> Result<Option<ConstValue>, SemanticError> {
         match self.evaluator {
-            Some(ev) => ev.evaluate(self.checker, locals, e).map(|_| ()),
-            None => Ok(()),
+            Some(ev) => ev.evaluate(self.checker, locals, e),
+            None => Ok(None),
         }
+    }
+
+    /// `value` に加えて定数式の値も返す版。
+    fn value_folded(
+        &self,
+        locals: &LocalTypes,
+        e: &Expression,
+    ) -> Result<(Typed, Option<ConstValue>), SemanticError> {
+        let typed = self.checker.value(locals, e)?;
+        let folded = self.fold_value(locals, e)?;
+        Ok((typed, folded))
+    }
+
+    /// 定数式の値があれば具体化先の型へ変換し、範囲外を拒否する。
+    fn concretize_to(
+        &self,
+        folded: Option<ConstValue>,
+        target: &Type,
+        span: Span,
+    ) -> Result<(), SemanticError> {
+        if let (Some(ev), Some(value)) = (self.evaluator, folded) {
+            ev.convert(value, target, span)?;
+        }
+        Ok(())
     }
 
     /// 入れ子のブロック。内側の宣言は外へ出さないので、複製で検査して捨てる。
@@ -188,7 +222,7 @@ impl Body<'_, '_> {
                     .try_for_each(|argument| self.fold(locals, argument))
             }
             StatementKind::Let(d) => {
-                let init = self.value(locals, &d.initializer)?;
+                let (init, folded) = self.value_folded(locals, &d.initializer)?;
                 let ty = match &d.ty {
                     Some(spec) => {
                         let declared = self.checker.type_spec(spec)?;
@@ -204,6 +238,7 @@ impl Body<'_, '_> {
                 if !self.checker.constructible(&ty) && !matches!(ty, Type::Pointer { .. }) {
                     return err(NOT_LET_TYPE, d.span);
                 }
+                self.concretize_to(folded, &ty, d.initializer.span)?;
                 self.declare(locals, &d.name, LocalKind::Let, ty, init.stage)
             }
             StatementKind::Variable(d) => {
@@ -221,23 +256,29 @@ impl Body<'_, '_> {
                     None => None,
                 };
                 let init = match &d.initializer {
-                    Some(e) => Some((self.value(locals, e)?, e.span)),
+                    Some(e) => {
+                        let (typed, folded) = self.value_folded(locals, e)?;
+                        Some((typed, e.span, folded))
+                    }
                     None => None,
                 };
-                let ty = match (declared, init) {
-                    (Some(ty), Some((typed, span))) => {
+                let (ty, folded) = match (declared, init) {
+                    (Some(ty), Some((typed, span, folded))) => {
                         if !typed.ty.converts_to(&ty) {
                             return err(MISMATCH, span);
                         }
-                        ty
+                        (ty, folded)
                     }
-                    (Some(ty), None) => ty,
-                    (None, Some((typed, _))) => typed.ty.concretize(),
+                    (Some(ty), None) => (ty, None),
+                    (None, Some((typed, _, folded))) => (typed.ty.concretize(), folded),
                     (None, None) => return err(NO_TYPE, d.span),
                 };
                 self.not_runtime_sized(&ty, d.span)?;
                 if !self.checker.constructible(&ty) {
                     return err(NOT_STORABLE, d.span);
+                }
+                if let Some(e) = &d.initializer {
+                    self.concretize_to(folded, &ty, e.span)?;
                 }
                 self.declare(locals, &d.name, LocalKind::Var, ty, Stage::Runtime)
             }
@@ -374,11 +415,11 @@ impl Body<'_, '_> {
         if access_of(space) == AccessMode::Read {
             return err(NOT_WRITABLE, target.span);
         }
-        let value = self.value(locals, &a.value)?;
+        let (value, folded) = self.value_folded(locals, &a.value)?;
         if !value.ty.converts_to(&store) {
             return err(ASSIGN_TYPE, a.value.span);
         }
-        Ok(())
+        self.concretize_to(folded, &store, a.value.span)
     }
 
     fn return_statement(
@@ -395,11 +436,11 @@ impl Body<'_, '_> {
                 err(RETURN_UNEXPECTED, e.span)
             }
             (Some(e), Some(ret)) => {
-                let typed = self.value(locals, e)?;
+                let (typed, folded) = self.value_folded(locals, e)?;
                 if !typed.ty.converts_to(ret) {
                     return err(RETURN_TYPE, e.span);
                 }
-                Ok(())
+                self.concretize_to(folded, ret, e.span)
             }
         }
     }
@@ -422,20 +463,22 @@ impl Body<'_, '_> {
         locals: &mut LocalTypes,
         s: &SwitchStatement,
     ) -> Result<(), SemanticError> {
-        let selector = self.value(locals, &s.selector)?;
+        let (selector, selector_folded) = self.value_folded(locals, &s.selector)?;
         if integer_scalar(&selector.ty).is_none() {
             return err(BAD_SELECTOR, s.selector.span);
         }
         let mut common = selector.ty;
+        let mut cases: Vec<(Option<ConstValue>, Span)> = Vec::new();
         for clause in &s.clauses {
             for case in &clause.selectors {
                 let CaseSelector::Expression(e) = case else {
                     continue;
                 };
-                let typed = self.value(locals, e)?;
+                let (typed, folded) = self.value_folded(locals, e)?;
                 if integer_scalar(&typed.ty).is_none() {
                     return err(BAD_CASE, e.span);
                 }
+                cases.push((folded, e.span));
                 if typed.stage != Stage::Const {
                     return err(NOT_CONST, e.span);
                 }
@@ -444,6 +487,12 @@ impl Body<'_, '_> {
                 };
                 common = next;
             }
+        }
+        // 選択子と各 case は共通の型（抽象なら具体化した型）へ変換して範囲を照らす。
+        let common = common.concretize();
+        self.concretize_to(selector_folded, &common, s.selector.span)?;
+        for (folded, span) in cases {
+            self.concretize_to(folded, &common, span)?;
         }
         for clause in &s.clauses {
             self.block(locals, &clause.body)?;
