@@ -14,7 +14,7 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 名前 | 種類 |
 | ---- | ---- |
 | `BindingDeclaration` | 構造体（`#[non_exhaustive]`。`binding`・`visibility`・`ty` が `pub`。`new` で作る） |
-| `BindingType` | enum（`#[non_exhaustive]`。変種は `Buffer { ty }` だけで、変種も `#[non_exhaustive]`。`buffer` で作る） |
+| `BindingType` | enum（`#[non_exhaustive]`。変種は `Buffer`・`Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` の 6 種で、変種も `#[non_exhaustive]`。`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture` で作る） |
 | `BufferBindingType` | enum（`#[non_exhaustive]`。`Uniform`・`Storage { read_only }`） |
 | `ShaderStageSet` | 構造体（内部のビットは非公開。`NONE`・単独の 9 値・`VERTEX_FRAGMENT` の定数、`is_empty`・`contains`・`BitOr`・`BitOrAssign`） |
 | `BindGroupLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`entries` が `pub`。`new` で作る） |
@@ -31,9 +31,9 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 束縛の種類 | `BindingType` の変種は `Buffer` だけ。読み書きの別は `BufferBindingType::Storage { read_only }` の中にある | `crates/core/tests/binding_types.rs` |
+| 束縛の種類 | `BindingType` の変種は `Buffer`・`Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` の 6 種。読み書きの別は `BufferBindingType::Storage { read_only }` の中にある | `crates/core/tests/binding_types.rs`（6 種の組み立て関数の生成・照合・等価性。`binding_types.rs` の `rest_binding_type_constructors_build_matching_variants`）、`docs/binding-type-check.md` |
 | 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れない（`bits`・`empty` と照らしの関数は TASK-2000 の節） | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
-| 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new` / `buffer` を使う | rustdoc の `compile_fail,E0639` |
+| 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new` と、`BindingType` の 6 種の組み立て関数（`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture`）を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
 | 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
@@ -274,6 +274,6 @@ feature なしの `cargo test -p fandhe-silicon-core` は failed 0 で、出力�
 
 ## 関連
 
-storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
+storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は 6 種である（[binding-type-check.md](binding-type-check.md)、TASK-1999）。
 
 バッファの範囲・全体から `BufferBinding`・`BindingResource` を作る口は `memory` モジュールにある（[buffer-slice.md](buffer-slice.md)、TASK-311）。
