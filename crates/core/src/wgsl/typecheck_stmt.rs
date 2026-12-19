@@ -7,7 +7,6 @@
 //! `enable`・能力・戻り忘れ・`break` の置き場所は見ない。定数式の値の評価は `ConstEvaluator` を渡されたときに行い、
 //! 具体の型へ入る値は範囲を照らす。crate の中だけにあり、panic しない。
 
-use super::AccessMode;
 use super::ast::{
     AssignmentOperator, AssignmentStatement, BinaryOperator, Block, CaseSelector, Declaration,
     Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
@@ -18,6 +17,7 @@ use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes, Stage, Typed, binary_type, bool_scalar, is_integer};
 use super::types::{Scalar, Type, access_of};
+use super::{AccessMode, WgslScalar};
 
 const NOT_ASSIGNABLE: &str = "assignment target is not a reference";
 const NOT_WRITABLE: &str = "assignment target cannot be written";
@@ -217,9 +217,17 @@ impl Body<'_, '_> {
                     return err(NOT_FUNCTION, call.callee.name.span);
                 }
                 self.checker.call_result(locals, call)?;
-                call.arguments
-                    .iter()
-                    .try_for_each(|argument| self.fold(locals, argument))
+                let params = match self.resolution.binding(&call.callee.name) {
+                    Some(Binding::Module(n)) => self.checker.function_params(n),
+                    _ => None,
+                };
+                for (index, argument) in call.arguments.iter().enumerate() {
+                    let folded = self.fold_value(locals, argument)?;
+                    if let Some(param) = params.and_then(|p| p.get(index)) {
+                        self.concretize_to(folded, param, argument.span)?;
+                    }
+                }
+                Ok(())
             }
             StatementKind::Let(d) => {
                 let (init, folded) = self.value_folded(locals, &d.initializer)?;
@@ -400,11 +408,39 @@ impl Body<'_, '_> {
         };
         if let Some(operator) = compound_operator(a.operator) {
             let store = self.read_write_store(locals, target)?;
-            let value = self.value(locals, &a.value)?;
+            let (value, folded) = self.value_folded(locals, &a.value)?;
             let converts = binary_type(operator, &store, &value.ty)
                 .is_some_and(|result| result.converts_to(&store));
             if !converts {
                 return err(COMPOUND_TYPE, a.operator_span);
+            }
+            // 抽象の右辺は、演算が要る具体の型（シフトは u32、ほかは左辺の葉）へ入る値かを照らす。
+            let shift = matches!(
+                operator,
+                BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight
+            );
+            let leaf = if shift {
+                Some(Scalar::Concrete(WgslScalar::U32))
+            } else {
+                store.leaf_scalar()
+            };
+            if let (true, Some(leaf)) = (value.ty.is_abstract(), leaf) {
+                let target = match &value.ty {
+                    Type::Scalar(_) => Some(Type::Scalar(leaf)),
+                    Type::Vector { size, .. } => Some(Type::Vector {
+                        size: *size,
+                        scalar: leaf,
+                    }),
+                    Type::Matrix { columns, rows, .. } => Some(Type::Matrix {
+                        columns: *columns,
+                        rows: *rows,
+                        scalar: leaf,
+                    }),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    self.concretize_to(folded, &target, a.value.span)?;
+                }
             }
             return Ok(());
         }

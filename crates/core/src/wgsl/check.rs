@@ -321,6 +321,11 @@ mod tests {
             "fn f() { var x: u32 = -1; }",
             "fn f() { var x = 3000000000; }",
             "fn f() { var x: u32 = 0; x = -1; }",
+            "fn f() { var x: u32 = 0; x += -1; }",
+            "fn f() { var x: u32 = 0; x <<= -1; }",
+            "fn f() { var x: vec2<u32>; x += vec2(-1, 1); }",
+            "fn g(a: u32) {}\nfn f() { g(-1); }",
+            "fn g(a: u32) -> u32 { return a; }\nfn f() { let y = g(-1); }",
             "fn f() -> u32 { return -1; }",
             "fn f(s: i32) { switch s { case 3000000000: {} default: {} } }",
         ] {
@@ -330,6 +335,8 @@ mod tests {
             "override o: u32 = 1;",
             "fn f() { let x: u32 = 4294967295; var y: i32 = -5; y = 2; }",
             "fn f() -> u32 { return 1; }",
+            "fn f() { var x: u32 = 0; x += 1; x <<= 2; var y: i32 = 0; y -= 5; }",
+            "fn g(a: u32) {}\nfn f() { g(1); g(4294967295); }",
         ] {
             assert!(check_source(source).is_ok(), "{source}");
         }

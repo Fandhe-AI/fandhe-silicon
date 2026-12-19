@@ -557,6 +557,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// 関数の仮引数の型。`function` は宣言の添字。関数でなければ `None`。
+    pub(super) fn function_params(&self, function: u32) -> Option<&[Type]> {
+        match self.decl(function)? {
+            Decl::Function(sig) => Some(&sig.params),
+            _ => None,
+        }
+    }
+
     fn text(&self, ident: &Ident) -> Result<&'a str, SemanticError> {
         ident
             .text(self.source)

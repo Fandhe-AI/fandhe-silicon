@@ -1870,9 +1870,19 @@ impl<'a> ConstEvaluator<'a> {
     ) -> Eval<Option<ConstValue>> {
         let mut values = Vec::with_capacity(call.arguments.len());
         let mut all_constant = true;
-        for argument in &call.arguments {
+        let params = match self.resolution.binding(&call.callee.name) {
+            Some(Binding::Module(number)) => checker.function_params(number),
+            _ => None,
+        };
+        for (index, argument) in call.arguments.iter().enumerate() {
             match self.evaluate(checker, locals, argument)? {
-                Some(value) => values.push(value),
+                Some(value) => {
+                    // ユーザー関数の実引数は、仮引数の型へ入る値かを照らす。
+                    if let Some(param) = params.and_then(|p| p.get(index)) {
+                        self.convert(value.clone(), param, argument.span)?;
+                    }
+                    values.push(value);
+                }
                 None => all_constant = false,
             }
         }
