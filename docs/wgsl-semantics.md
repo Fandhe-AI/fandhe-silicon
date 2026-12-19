@@ -199,3 +199,19 @@ private spec 側の記録に従う（ポインタのみ）。
 | `function_recursion_is_rejected` | 関数の再帰は失敗 |
 | `duplicate_and_misused_names_are_rejected` | 同じスコープの重複、型でない名前、呼べない名前は失敗 |
 | `reference_chains_are_limited_to_128_links` | 参照の連鎖は 128 段が通り、129 段は失敗。宣言の並びに依らない |
+
+## 型の誤りとポインタの試験
+
+所在は `crates/core/tests/wgsl_semantics.rs`。誤りの試験は `reason` の全文と位置をリテラルで照らす。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `operand_and_initializer_types_are_checked` | 演算の型の組と、初期値と宣言の型の違いは位置つきの失敗 |
+| `assignment_targets_are_checked` | 参照でない左辺、書き込めない左辺、値の型の違いは失敗 |
+| `return_types_are_checked` | 戻り型との違いと、値の有無の違いは失敗 |
+| `call_arguments_are_checked` | 関数・組み込み関数・型の構築子の引数の数と型の違いは失敗 |
+| `conditions_must_be_bool` | 条件が bool のスカラーでなければ失敗 |
+| `const_asserts_are_checked` | 偽、bool でない式、定数式でない式は失敗 |
+| `pointer_members_and_elements_have_the_pointee_types` | ポインタへの `.`・`[]` は `(*p)` と同じ型で、`requires` の有無に依らない |
+| `pointer_access_rules_do_not_depend_on_the_directive` | ポインタ越しの書き込みと誤りも `requires` の有無に依らない |
+| `check_failures_never_echo_identifiers`・`override_failures_never_echo_names` | 失敗の表示に識別子と鍵の名前の綴りが出ず、文言は 128 バイト以下 |
