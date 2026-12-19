@@ -11,41 +11,39 @@
 //! [`check_scalar_type`] などは宣言の型・アドレス空間・テクスチャ型を受理表に照らす入口。
 //! [`HostLayout`] は整列と大きさの組み立て、[`check_host_layout`] はその値をアドレス空間に照らす入口。
 //! [`check_builtin_value`]・[`check_interpolation`] は入口点の組み込み値と補間の使われ方を受理表に照らす入口。
+//! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
 pub mod ast;
 mod builtin_function;
-#[cfg_attr(not(test), expect(dead_code))]
 mod builtin_types;
-#[cfg_attr(not(test), expect(dead_code))]
 mod builtin_types_resource;
-#[cfg_attr(not(test), expect(dead_code))]
+mod check;
 mod const_builtin;
-#[cfg_attr(not(test), expect(dead_code))]
 mod const_eval;
 mod entry;
 pub mod error;
 mod extensions;
 mod host_layout;
 pub mod lexer;
+mod overrides;
 pub mod parser;
-#[cfg_attr(not(test), expect(dead_code))]
 mod resolve;
 pub mod span;
 mod stage_io;
 mod type_rules;
-#[cfg_attr(not(test), expect(dead_code))]
 mod typecheck;
-#[cfg_attr(not(test), expect(dead_code))]
 mod typecheck_stmt;
-#[cfg_attr(not(test), expect(dead_code))]
 mod types;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
 pub use builtin_function::{
     BuiltinAcceptance, BuiltinCall, BuiltinOperand, CooperativeMatrixSize, check_atomic_type,
     check_builtin_function, check_cooperative_matrix_type, check_ray_struct_type,
+};
+pub use check::{
+    CheckedModule, OverrideIndex, OverrideInfo, SemanticFailure, check_source, check_unit,
 };
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use extensions::{

@@ -3,7 +3,7 @@
 //! 語の綴りから [`ResourceBuiltin`] を引き、引数の型の組から使う形（引数ごとの変換先の型と結果の型）を選ぶ。
 //! 値を返さない語は結果が `None`。誤りは数値の語と同じ [`BuiltinTypeError`] で返す。
 //! 受理の判定の関数・`enable`・能力を見ない。入力の文字列を保持せず、panic しない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。
 
 use super::builtin_types::BuiltinTypeError;
 use super::types::{
