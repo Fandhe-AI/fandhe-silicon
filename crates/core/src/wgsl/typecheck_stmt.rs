@@ -216,15 +216,10 @@ impl Body<'_, '_> {
                 if !callable {
                     return err(NOT_FUNCTION, call.callee.name.span);
                 }
-                let parameters = self.checker.call_typed(locals, call)?.parameters;
-                let mut folded = Vec::new();
-                for (index, argument) in call.arguments.iter().enumerate() {
-                    if let Some(value) = self.fold_value(locals, argument)? {
-                        folded.push((index, value));
-                    }
-                }
+                self.checker.call_typed(locals, call)?;
                 if let Some(ev) = self.evaluator {
-                    ev.convert_arguments(parameters.as_deref(), &folded, call)?;
+                    // 式の位置と同じ入口で、定数の評価と引数の範囲検証を行う。
+                    ev.call_statement(self.checker, locals, call)?;
                 }
                 Ok(())
             }

@@ -1923,6 +1923,16 @@ impl<'a> ConstEvaluator<'a> {
 
     // ---- 呼び出し ----
 
+    /// 文の位置の呼び出しを、式の位置と同じ処理（定数の評価・引数の範囲検証）で検査する。値は捨てる。
+    pub(crate) fn call_statement(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+    ) -> Eval<()> {
+        self.call(checker, locals, call).map(|_| ())
+    }
+
     fn call(
         &self,
         checker: &Checker<'_>,
@@ -2549,6 +2559,11 @@ mod tests {
         let user = |arg: &str| bodies(&format!("fn g(v: u32) {{}}\nfn f() {{ g({arg}); }}\n"));
         assert!(user("-1").is_err());
         assert!(user("1").is_ok());
+        let whole = |expr: &str| bodies(&format!("fn f() {{ {expr}; }}\n"));
+        assert!(whole("clamp(1, 2, 0)").is_err());
+        assert!(whole("clamp(0, 1, 2)").is_ok());
+        assert!(whole("ldexp(1.0f, 200)").is_err());
+        assert!(whole("ldexp(1.0f, 2)").is_ok());
     }
 
     #[test]
