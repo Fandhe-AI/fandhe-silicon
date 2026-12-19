@@ -709,3 +709,213 @@ fn tally_counts_by_op_and_type() {
     );
     assert!(!fast_math_sensitive(&r));
 }
+
+const INT_BASE: [u32; 13] = [
+    0x0000_0000,
+    0x0000_0001,
+    0x3F00_0000,
+    0x3F80_0000,
+    0x3FC0_0000,
+    0x4030_0000,
+    0x4EFF_FFFF,
+    0x4F00_0000,
+    0x4F7F_FFFF,
+    0x4F80_0000,
+    0x7F7F_FFFF,
+    0x7F80_0000,
+    0x7FC0_0000,
+];
+
+/// f32 入力で、行き先が `target` の変換の行を表の順に返す。
+fn int_rows(rows: &[NumericRow], target: ConvertTarget) -> Vec<&NumericRow> {
+    rows_where(rows, |r| {
+        r.group() == NumericGroup::Conversion
+            && r.op() == NumericOp::Convert(target)
+            && r.input_type() == NumericType::F32
+    })
+}
+
+fn int_row(rows: &[NumericRow], target: ConvertTarget, bits: u32) -> &NumericRow {
+    let hit: Vec<&NumericRow> = int_rows(rows, target)
+        .into_iter()
+        .filter(|r| r.args()[0] == u64::from(bits))
+        .collect();
+    assert_eq!(hit.len(), 1, "{target:?} {bits:#x}");
+    hit[0]
+}
+
+// PARITY-56
+#[test]
+fn int_conversion_rows_saturate_then_truncate() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let inputs: Vec<u64> = INT_BASE
+        .iter()
+        .flat_map(|&b| [u64::from(b), u64::from(b ^ 0x8000_0000)])
+        .collect();
+    let i32_want: [i64; 26] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        -1,
+        1,
+        -1,
+        2,
+        -2,
+        2147483520,
+        -2147483520,
+        2147483520,
+        -2147483648,
+        2147483520,
+        -2147483648,
+        2147483520,
+        -2147483648,
+        2147483520,
+        -2147483648,
+        2147483520,
+        -2147483648,
+        0,
+        0,
+    ];
+    let u32_want: [u64; 26] = [
+        0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 2147483520, 0, 2147483648, 0, 4294967040, 0,
+        4294967040, 0, 4294967040, 0, 4294967040, 0, 0, 0,
+    ];
+    let i32_rows = int_rows(rows, ConvertTarget::I32);
+    let u32_rows = int_rows(rows, ConvertTarget::U32);
+    assert_eq!(i32_rows.len(), 26);
+    assert_eq!(u32_rows.len(), 26);
+    for (i, want) in inputs.iter().enumerate() {
+        assert_eq!(i32_rows[i].args(), [*want], "i32 {i}");
+        assert_eq!(u32_rows[i].args(), [*want], "u32 {i}");
+        assert_eq!(
+            i32_rows[i].keep(),
+            Some(i32_want[i] as u64),
+            "i32 {want:#x}"
+        );
+        assert_eq!(u32_rows[i].keep(), Some(u32_want[i]), "u32 {want:#x}");
+    }
+}
+
+// PARITY-56
+#[test]
+fn int_conversion_rows_differ_from_cast() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    for b in [
+        0x4F00_0000_u32,
+        0x4F7F_FFFF,
+        0x4F80_0000,
+        0x7F7F_FFFF,
+        0x7F80_0000,
+    ] {
+        let keep = int_row(rows, ConvertTarget::I32, b).keep().unwrap();
+        let cast = (f32::from_bits(b) as i32) as i64 as u64;
+        assert_eq!(cast, 2147483647, "{b:#x}");
+        assert_ne!(keep, cast, "i32 {b:#x}");
+    }
+    for b in [0x4F80_0000_u32, 0x7F7F_FFFF, 0x7F80_0000] {
+        let keep = int_row(rows, ConvertTarget::U32, b).keep().unwrap();
+        let cast = u64::from(f32::from_bits(b) as u32);
+        assert_eq!(cast, 4294967295, "{b:#x}");
+        assert_ne!(keep, cast, "u32 {b:#x}");
+    }
+    for b in [0x3FC0_0000_u32, 0xBFC0_0000, 0x4030_0000, 0xC030_0000] {
+        let keep = int_row(rows, ConvertTarget::I32, b).keep().unwrap();
+        let tie = f32::from_bits(b).round_ties_even() as i64 as u64;
+        assert_ne!(keep, tie, "i32 {b:#x}");
+    }
+    for b in [0x3FC0_0000_u32, 0x4030_0000] {
+        let keep = int_row(rows, ConvertTarget::U32, b).keep().unwrap();
+        let tie = f32::from_bits(b).round_ties_even() as i64 as u64;
+        assert_ne!(keep, tie, "u32 {b:#x}");
+    }
+}
+
+// PARITY-57
+#[test]
+fn int_conversion_flush_matches_keep() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let mut count = 0;
+    for target in [ConvertTarget::I32, ConvertTarget::U32] {
+        for r in int_rows(rows, target) {
+            count += 1;
+            assert!(r.flush().is_some(), "{target:?} {:?}", r.args());
+            assert_eq!(r.flush(), r.keep(), "{target:?} {:?}", r.args());
+            assert!(!r.keep_zero_sign_free());
+            assert!(!r.flush_zero_sign_free());
+            assert!(!r.clamp_bounds_inverted());
+            assert_eq!(r.double_rounded(), None);
+            assert_eq!(
+                r.has_nan_operand(),
+                is_nan(NumericType::F32, r.args()[0]),
+                "{target:?} {:?}",
+                r.args()
+            );
+        }
+    }
+    assert_eq!(count, 52);
+}
+
+// PARITY-56
+#[test]
+fn int_conversion_compare_width() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let negative: Vec<&NumericRow> = int_rows(rows, ConvertTarget::I32)
+        .into_iter()
+        .filter(|r| (r.keep().unwrap() as i64) < 0)
+        .collect();
+    assert_eq!(negative.len(), 9);
+    for r in negative {
+        let keep = r.keep().unwrap();
+        assert_eq!(classify_bits(r, keep), Some(BitClass::Keep));
+        assert_eq!(classify_bits(r, keep & 0xFFFF_FFFF), Some(BitClass::Keep));
+        assert_eq!(
+            classify_bits(r, (keep & 0xFFFF_FFFF) | 0x1234_5678_0000_0000),
+            Some(BitClass::Keep)
+        );
+        assert_eq!(classify_bits(r, keep ^ 1), Some(BitClass::Neither));
+    }
+    for r in int_rows(rows, ConvertTarget::U32) {
+        let keep = r.keep().unwrap();
+        assert_eq!(
+            classify_bits(r, keep | 0xFFFF_FFFF_0000_0000),
+            Some(BitClass::Keep)
+        );
+        assert_eq!(classify_bits(r, keep ^ 1), Some(BitClass::Neither));
+    }
+}
+
+// PARITY-56
+#[test]
+fn table_counts_after_int_conversion() {
+    let table = numeric_input_table().unwrap();
+    let rows = table.rows();
+    let count = |g: NumericGroup, ty: NumericType| {
+        rows_where(rows, |r| r.group() == g && r.input_type() == ty).len()
+    };
+    use NumericGroup::{Boundary, Conversion, FmaRounding, OutputSubnormal};
+    use NumericType::{F16, F32, F64};
+    let want = [
+        (Boundary, [7890, 7890, 7890]),
+        (OutputSubnormal, [256, 320, 320]),
+        (FmaRounding, [64, 64, 64]),
+        (Conversion, [0, 252, 0]),
+    ];
+    for (g, counts) in want {
+        for (ty, n) in [F16, F32, F64].into_iter().zip(counts) {
+            assert_eq!(count(g, ty), n, "{g:?} {ty:?}");
+        }
+    }
+    let total = |ty: NumericType| rows_where(rows, |r| r.input_type() == ty).len();
+    assert_eq!(total(F16), 8210);
+    assert_eq!(total(F32), 8526);
+    assert_eq!(total(F64), 8274);
+    assert_eq!(rows.len(), 25010);
+}
