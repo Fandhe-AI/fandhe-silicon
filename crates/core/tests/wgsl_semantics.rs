@@ -1,12 +1,15 @@
 //! WGSL の意味の検査を外の crate から入力ごとに確かめる統合テスト（TASK-1618）。
 //!
-//! 公開の入口 `check_source`・`check_unit` だけを使い、診断・`reason`・位置を確かめる。feature `wgsl` が要る。
+//! 公開の入口 `check_source`・`check_unit`・`resolve_overrides` だけを使い、診断・`reason`・位置を確かめる。feature `wgsl` が要る。
 
 use std::fmt::Write as _;
 
 use fandhe_silicon_core::compile_diagnostic::{DiagnosticSeverity, offset_of_line_column};
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::wgsl::{check_source, check_unit, parse_source};
+use fandhe_silicon_core::execution::{
+    FunctionConstantValue, PipelineConstant, PipelineConstantKey,
+};
+use fandhe_silicon_core::wgsl::{check_source, check_unit, parse_source, resolve_overrides};
 
 /// 失敗の共通の不変条件を照らし、`reason` の全文と、診断の範囲が指すソースの断片を返す。
 fn rejected(source: &str) -> (String, &str) {
@@ -334,5 +337,616 @@ fn reference_chains_are_limited_to_128_links() {
             (&chain(129, false, first, next), forward, "n128"),
             (&chain(129, true, first, next), backward, "n000"),
         ]);
+    }
+}
+
+// ART-177
+#[test]
+fn operand_and_initializer_types_are_checked() {
+    assert_rejected(&[
+        (
+            "const a = 1u + 1i;",
+            "1:14: operand types are not accepted by the binary operator",
+            "+",
+        ),
+        // 列は UTF-8 のバイトで数える。
+        (
+            "/* あ */ const a = 1u + 1i;",
+            "1:24: operand types are not accepted by the binary operator",
+            "+",
+        ),
+        (
+            "const a = true + false;",
+            "1:16: operand types are not accepted by the binary operator",
+            "+",
+        ),
+        (
+            "fn f(a: f32, b: i32) {\n    let c = a * b;\n}",
+            "2:15: operand types are not accepted by the binary operator",
+            "*",
+        ),
+        (
+            "fn f(a: vec2<f32>, b: vec3<f32>) {\n    let c = a + b;\n}",
+            "2:15: operand types are not accepted by the binary operator",
+            "+",
+        ),
+        (
+            "fn f(a: mat3x2<f32>, b: vec2<f32>) {\n    let c = a * b;\n}",
+            "2:15: operand types are not accepted by the binary operator",
+            "*",
+        ),
+        (
+            "fn f(a: u32, b: i32) -> bool {\n    return a == b;\n}",
+            "2:14: operand types are not accepted by the binary operator",
+            "==",
+        ),
+        (
+            "fn f(a: i32) -> bool {\n    return a && true;\n}",
+            "2:14: operand types are not accepted by the binary operator",
+            "&&",
+        ),
+        (
+            "fn f(a: u32, b: i32) {\n    let c = a << b;\n}",
+            "2:15: operand types are not accepted by the binary operator",
+            "<<",
+        ),
+        (
+            "fn f(a: u32) {\n    let b = -a;\n}",
+            "2:13: operand type is not accepted by the unary operator",
+            "-",
+        ),
+        (
+            "fn f(a: i32) {\n    let b = !a;\n}",
+            "2:13: operand type is not accepted by the unary operator",
+            "!",
+        ),
+        (
+            "const a: f32 = 1u;",
+            "1:16: initializer type does not match the declared type",
+            "1u",
+        ),
+        (
+            "fn f() {\n    let a: u32 = 1i;\n}",
+            "2:18: initializer type does not match the declared type",
+            "1i",
+        ),
+        (
+            "fn f() {\n    var a: i32 = 1.5;\n}",
+            "2:18: initializer type does not match the declared type",
+            "1.5",
+        ),
+    ]);
+    assert_accepted(&[
+        "const a = 1u + 1;\nconst b: f32 = 1;",
+        "fn f(a: mat3x2<f32>, b: vec3<f32>) -> vec2<f32> {\n    return a * b;\n}",
+        "fn f(a: u32, b: bool) -> bool {\n    let c: u32 = a << 2;\n    return c == a && !b;\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn assignment_targets_are_checked() {
+    assert_rejected(&[
+        (
+            "fn f() {\n    let a = 1;\n    a = 2;\n}",
+            "3:5: assignment target is not a reference",
+            "a",
+        ),
+        (
+            "fn f(a: i32) {\n    a = 2;\n}",
+            "2:5: assignment target is not a reference",
+            "a",
+        ),
+        (
+            "const a = 1;\nfn f() {\n    a = 2;\n}",
+            "3:5: assignment target is not a reference",
+            "a",
+        ),
+        (
+            "fn f() {\n    let a = 1;\n    a += 2;\n}",
+            "3:5: assignment target is not a reference",
+            "a",
+        ),
+        (
+            "fn f() {\n    let a = 1;\n    a++;\n}",
+            "3:5: assignment target is not a reference",
+            "a",
+        ),
+        (
+            "fn f(v: vec2<f32>) {\n    v.x = 1.0;\n}",
+            "2:5: assignment target is not a reference",
+            "v.x",
+        ),
+        (
+            "fn f() {\n    var v = vec2<f32>();\n    v.xy = vec2<f32>();\n}",
+            "3:5: assignment target is not a reference",
+            "v.xy",
+        ),
+        (
+            "@group(0) @binding(0) var<storage, read> s: array<u32>;\nfn f() {\n    s[0] = 1u;\n}",
+            "3:5: assignment target cannot be written",
+            "s[0]",
+        ),
+        (
+            "fn f() {\n    var a = 1;\n    a = 1u;\n}",
+            "3:9: assigned value does not convert to the target type",
+            "1u",
+        ),
+        (
+            "fn f() {\n    var a = 1;\n    a += 1.5;\n}",
+            "3:7: operand types are not accepted by the compound assignment",
+            "+=",
+        ),
+    ]);
+    assert_accepted(&[
+        "fn f() {\n    var a = 1;\n    a = 2;\n    a += 3;\n    a++;\n}",
+        "fn f() {\n    var v = vec2<f32>();\n    v.x = 1.0;\n    v[1] = 2;\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn return_types_are_checked() {
+    assert_rejected(&[
+        (
+            "fn f() -> f32 {\n    return 1u;\n}",
+            "2:12: returned value does not convert to the return type",
+            "1u",
+        ),
+        (
+            "fn f() -> u32 {\n    return 1.5;\n}",
+            "2:12: returned value does not convert to the return type",
+            "1.5",
+        ),
+        (
+            "fn f() -> vec2<f32> {\n    return vec3<f32>();\n}",
+            "2:12: returned value does not convert to the return type",
+            "vec3<f32>()",
+        ),
+        (
+            "fn f() -> f32 {\n    return;\n}",
+            "2:5: return needs a value",
+            "return;",
+        ),
+        (
+            "fn f() {\n    return 1;\n}",
+            "2:12: function does not return a value",
+            "1",
+        ),
+    ]);
+    assert_accepted(&[
+        "fn f() -> f32 {\n    return 1;\n}",
+        "fn f() {\n    return;\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn call_arguments_are_checked() {
+    assert_rejected(&[
+        (
+            "fn g(a: i32) {}\nfn f() {\n    g();\n}",
+            "3:5: wrong number of arguments for function",
+            "g()",
+        ),
+        (
+            "fn g(a: i32) {}\nfn f() {\n    g(1, 2);\n}",
+            "3:5: wrong number of arguments for function",
+            "g(1, 2)",
+        ),
+        (
+            "fn g(a: i32, b: f32) {}\nfn f() {\n    g(1, 2u);\n}",
+            "3:10: argument type does not match the parameter",
+            "2u",
+        ),
+        (
+            "fn f(a: f32) {\n    let b = max(a);\n}",
+            "2:13: wrong number of arguments for builtin function",
+            "max(a)",
+        ),
+        (
+            "fn f(a: f32) {\n    let b = max(a, 1u);\n}",
+            "2:20: argument type is not accepted by builtin function",
+            "1u",
+        ),
+        (
+            "fn f(a: u32) {\n    let b = sqrt(a);\n}",
+            "2:18: argument type is not accepted by builtin function",
+            "a",
+        ),
+        (
+            "const a = vec2<f32>(1, 2, 3);",
+            "1:11: arguments are not accepted by the type constructor",
+            "vec2<f32>(1, 2, 3)",
+        ),
+        (
+            "const a = vec2<f32>(1, 2u);",
+            "1:11: arguments are not accepted by the type constructor",
+            "vec2<f32>(1, 2u)",
+        ),
+        (
+            "fn g() {}\nfn f() {\n    let a = g();\n}",
+            "3:13: call does not produce a value",
+            "g()",
+        ),
+    ]);
+    assert_accepted(&[
+        "fn g(a: i32, b: f32) {}\nfn f(a: f32) {\n    g(1, 2);\n    let b = max(a, 1);\n    let c = vec2<f32>(1, 2);\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn conditions_must_be_bool() {
+    assert_rejected(&[
+        (
+            "fn f() {\n    if 1 {}\n}",
+            "2:8: expression must be a bool scalar",
+            "1",
+        ),
+        (
+            "fn f(a: i32) {\n    if a {}\n}",
+            "2:8: expression must be a bool scalar",
+            "a",
+        ),
+        (
+            "fn f(a: vec2<bool>) {\n    if a {}\n}",
+            "2:8: expression must be a bool scalar",
+            "a",
+        ),
+        (
+            "fn f() {\n    if true {} else if 1u {}\n}",
+            "2:24: expression must be a bool scalar",
+            "1u",
+        ),
+        (
+            "fn f(a: f32) {\n    while a {}\n}",
+            "2:11: expression must be a bool scalar",
+            "a",
+        ),
+        (
+            "fn f() {\n    for (var i = 0; i; i++) {}\n}",
+            "2:21: expression must be a bool scalar",
+            "i",
+        ),
+        (
+            "fn f() {\n    loop {\n        continuing {\n            break if 1;\n        }\n    }\n}",
+            "4:22: expression must be a bool scalar",
+            "1",
+        ),
+    ]);
+    assert_accepted(&[
+        "fn f(a: i32, b: bool) {\n    if a > 1 {} else if b {}\n    while b {}\n    for (var i = 0; i < a; i++) {}\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn const_asserts_are_checked() {
+    assert_rejected(&[
+        (
+            "const_assert false;",
+            "1:14: const assertion failed",
+            "false",
+        ),
+        (
+            "const a = 1;\nconst_assert a > 1;",
+            "2:14: const assertion failed",
+            "a > 1",
+        ),
+        (
+            "fn f() {\n    const_assert 1 == 2;\n}",
+            "2:18: const assertion failed",
+            "1 == 2",
+        ),
+        (
+            "const_assert 1;",
+            "1:14: expression must be a bool scalar",
+            "1",
+        ),
+        (
+            "override a = 1;\nconst_assert a == 1;",
+            "2:14: expression must be a constant expression",
+            "a == 1",
+        ),
+        (
+            "fn f(a: i32) {\n    const_assert a == 1;\n}",
+            "2:18: expression must be a constant expression",
+            "a == 1",
+        ),
+    ]);
+    assert_accepted(&["const a = 2;\nconst_assert a > 1;\nfn f() {\n    const_assert a == 2;\n}"]);
+}
+
+/// ポインタの試験の先頭。1 行目は指示の行で、指示が無いときは空行にして行の番号をそろえる。
+fn with_pointer_declarations(directive: &str, function: &str) -> String {
+    let declarations = [
+        "struct S { a: f32, v: vec3<f32>, n: array<i32, 3>, m: mat3x2<f32> }",
+        "var<private> gs: S;",
+        "var<private> gv: vec4<f32>;",
+        "@group(0) @binding(0) var<storage, read_write> sb: array<u32>;",
+        "@group(0) @binding(1) var<storage, read> ro: S;",
+        "var<workgroup> wg: array<vec2<u32>, 2>;",
+    ];
+    format!("{directive}\n{}\n{function}", declarations.join("\n"))
+}
+
+const POINTER_DIRECTIVES: [&str; 2] = ["", "requires pointer_composite_access;"];
+
+// ART-111
+#[test]
+fn pointer_members_and_elements_have_the_pointee_types() {
+    // (仮引数, 本体の先頭の宣言, ポインタ `p` への式, 式の型)
+    let rows = [
+        ("p: ptr<function, S>", "", "p.a", "f32"),
+        ("p: ptr<function, S>", "", "p.v", "vec3<f32>"),
+        ("p: ptr<function, S>", "", "p.n", "array<i32, 3>"),
+        ("p: ptr<function, S>", "", "p.m", "mat3x2<f32>"),
+        ("p: ptr<function, S>", "", "p.v.zx", "vec2<f32>"),
+        ("p: ptr<function, S>", "", "p.n[1]", "i32"),
+        ("p: ptr<function, S>", "", "p.m[1].y", "f32"),
+        ("p: ptr<function, vec4<f32>>", "", "p.x", "f32"),
+        ("p: ptr<function, vec4<f32>>", "", "p.wzyx", "vec4<f32>"),
+        ("p: ptr<function, vec4<f32>>", "", "p.rg", "vec2<f32>"),
+        ("p: ptr<function, vec4<f32>>", "", "p[2]", "f32"),
+        ("p: ptr<function, array<i32, 3>>, i: u32", "", "p[i]", "i32"),
+        (
+            "p: ptr<function, mat3x2<f32>>, i: i32",
+            "",
+            "p[i]",
+            "vec2<f32>",
+        ),
+        ("", "let p = &gs;", "p.v", "vec3<f32>"),
+        ("", "let p = &gs.n;", "p[0]", "i32"),
+        ("", "let p = &gv;", "p.yx", "vec2<f32>"),
+        ("", "let p = &sb;", "p[1]", "u32"),
+        ("", "let p = &ro;", "p.n[2]", "i32"),
+        ("", "let p = &wg;", "p[1].y", "u32"),
+        (
+            "",
+            "var b = vec2<bool>(); let p = &b;",
+            "p.yx",
+            "vec2<bool>",
+        ),
+    ];
+    for (params, before, access, ty) in rows {
+        let explicit = access.replacen('p', "(*p)", 1);
+        for directive in POINTER_DIRECTIVES {
+            for expression in [access, explicit.as_str()] {
+                // 具体の型は変換されないので、型を書いた `let` は同じ型だけを受ける。
+                let typed = |ty: &str| {
+                    let function =
+                        format!("fn f({params}) {{\n{before}\nlet r: {ty} = {expression};\n}}");
+                    with_pointer_declarations(directive, &function)
+                };
+                assert_accepted(&[&typed(ty)]);
+                let other = typed("vec4<i32>");
+                assert_eq!(
+                    rejected(&other),
+                    (
+                        "10:20: initializer type does not match the declared type".to_owned(),
+                        expression
+                    ),
+                    "{other}"
+                );
+            }
+        }
+    }
+}
+
+// ART-111
+#[test]
+fn pointer_access_rules_do_not_depend_on_the_directive() {
+    let accepted = [
+        "let p = &gs; p.a = 1.0; p.v.x += 1.0; p.n[1] = 2; p.n[0]++;",
+        "let p = &gv; p.x = 1.0; p[1] = 2.0;",
+        "let p = &sb; p[1] = 1u;",
+        "let p = &gs; let q = &p.v; q.x = 1.0;",
+    ];
+    let failing = [
+        (
+            "let p = &gs; let r = p.b;",
+            "9:24: type has no such member",
+            "b",
+        ),
+        (
+            "let p = &gv; let r = p.xg;",
+            "9:24: invalid vector component selection",
+            "xg",
+        ),
+        (
+            "let p = &gv; let r = p[1.5];",
+            "9:24: index must be an integer scalar",
+            "1.5",
+        ),
+        (
+            "let p = &gs; let r = p[0];",
+            "9:23: type cannot be indexed",
+            "[0]",
+        ),
+        (
+            "let p = &gs; p.a = 1u;",
+            "9:20: assigned value does not convert to the target type",
+            "1u",
+        ),
+        (
+            "let p = &ro; p.a = 1.0;",
+            "9:14: assignment target cannot be written",
+            "p.a",
+        ),
+        (
+            "let p = &gv; p.xy = vec2<f32>();",
+            "9:14: assignment target is not a reference",
+            "p.xy",
+        ),
+        (
+            "let p = &gv; let q = &p.x;",
+            "9:22: address of a vector component is not allowed",
+            "&",
+        ),
+    ];
+    for directive in POINTER_DIRECTIVES {
+        let source =
+            |body: &str| with_pointer_declarations(directive, &format!("fn f() {{\n{body}\n}}"));
+        for body in accepted {
+            assert_accepted(&[&source(body)]);
+        }
+        for (body, reason, spelled) in failing {
+            assert_rejected(&[(&source(body), reason, spelled)]);
+        }
+    }
+}
+
+const MARKER: &str = "zqxmarkerident";
+
+/// 入力の綴りが出ず、文言が 128 バイト以下の ASCII であることを照らす。
+fn assert_no_echo(context: &str, messages: &[&str], texts: &[String]) {
+    for message in messages {
+        assert!(
+            message.len() <= 128 && message.is_ascii(),
+            "{context}: {message}"
+        );
+    }
+    for text in texts {
+        assert!(!text.contains("zqxmarker"), "{context}: {text}");
+    }
+}
+
+// ART-177
+#[test]
+fn check_failures_never_echo_identifiers() {
+    let m = MARKER;
+    let rows = [
+        (format!("const a = {m};"), "1:11: unknown identifier"),
+        (
+            format!("const {m} = 1u;\nconst a = {m} + 1i;"),
+            "2:26: operand types are not accepted by the binary operator",
+        ),
+        (
+            format!("fn f({m}: i32) {{ {m} = 1; }}"),
+            "1:29: assignment target is not a reference",
+        ),
+        (
+            format!("fn f({m}: i32) -> u32 {{ return {m}; }}"),
+            "1:43: returned value does not convert to the return type",
+        ),
+        (
+            format!("fn {m}(a: i32) {{}}\nfn f() {{ {m}(); }}"),
+            "2:10: wrong number of arguments for function",
+        ),
+        (
+            format!("fn f({m}: i32) {{ if {m} {{}} }}"),
+            "1:32: expression must be a bool scalar",
+        ),
+        (
+            format!("const {m} = 1;\nconst_assert {m} == 2;"),
+            "2:14: const assertion failed",
+        ),
+        (
+            format!("struct S {{ a: i32 }}\nfn f(s: S) {{ let b = s.{m}; }}"),
+            "2:24: type has no such member",
+        ),
+        (
+            format!("override {m}: vec2<f32>;"),
+            "1:26: override type must be a bool, integer or floating-point scalar",
+        ),
+    ];
+    for (source, want) in &rows {
+        let (reason, _) = rejected(source);
+        assert_eq!(reason, *want, "{source}");
+        let failure = check_source(source).expect_err(source);
+        let error = failure.to_contract_error();
+        assert_no_echo(
+            source,
+            &[&failure.diagnostics()[0].message],
+            &[
+                reason,
+                failure.to_string(),
+                format!("{failure:?}"),
+                error.to_string(),
+                format!("{error:?}"),
+            ],
+        );
+    }
+}
+
+// ART-177
+#[test]
+fn override_failures_never_echo_names() {
+    let name = |key, value| PipelineConstant {
+        key: PipelineConstantKey::Name(key),
+        value,
+    };
+    let one = FunctionConstantValue::U32(1);
+    let plain = format!("override {MARKER}: u32;");
+    let with_id = format!("@id(3) override {MARKER}: u32;");
+    let zero = format!("override {MARKER}: u32;\noverride b = 1u / {MARKER};");
+    // (ソース, 渡す定数, 渡し方の失敗か, 文言)
+    let rows = [
+        (
+            &plain,
+            vec![],
+            false,
+            "1:1: override has no value and no default",
+        ),
+        (
+            &with_id,
+            vec![name(MARKER, one)],
+            false,
+            "constant 0 does not match any override",
+        ),
+        (
+            &plain,
+            vec![name("zqxmarkerother", one)],
+            false,
+            "constant 0 does not match any override",
+        ),
+        (
+            &plain,
+            vec![name(MARKER, FunctionConstantValue::I32(1))],
+            false,
+            "constant 0 has type i32 but the override has type u32",
+        ),
+        (
+            &plain,
+            vec![name(MARKER, one), name(MARKER, one)],
+            true,
+            "constant 1 repeats an earlier key",
+        ),
+        (
+            &plain,
+            vec![name(MARKER, FunctionConstantValue::F32(f32::NAN))],
+            true,
+            "constant 0 is not finite",
+        ),
+        (
+            &zero,
+            vec![name(MARKER, FunctionConstantValue::U32(0))],
+            false,
+            "2:1: override initializer failed: division by zero in a constant expression",
+        ),
+    ];
+    for (source, constants, is_argument, want) in &rows {
+        let module = check_source(source).expect(source);
+        let set: Vec<_> = module.overrides().iter().map(|o| o.index()).collect();
+        let error = resolve_overrides(&module, &set, constants).expect_err(want);
+        let (argument, reason) = match &error {
+            ContractError::InvalidArgument(reason) => (true, reason),
+            ContractError::ArtifactRejected { kind, reason } => {
+                assert_eq!(*kind, "wgsl");
+                (false, reason)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((argument, reason.as_str()), (*is_argument, *want));
+        assert_no_echo(
+            want,
+            &[reason],
+            &[
+                error.to_string(),
+                format!("{error:?}"),
+                format!("{module:?}"),
+            ],
+        );
     }
 }
