@@ -4,7 +4,7 @@
 //! 境界の値の全組・出力が非正規化数になる組・積和の丸めが 1 回と 2 回で違う組・変換の組を作り、
 //! 各行に「非正規化数を保つ参照」と「±0 に置き換える参照」を持たせる。
 //! 表は同じ seed から毎回同じバイト列になり、ファイルには置かない（[`NumericInputTable::sha256`] で照合する）。
-//! 生成は libm を使わず、ビットの組み立てと基本演算だけで行う。f32 から整数への変換は含まない。
+//! 生成は libm を使わず、ビットの組み立てと基本演算だけで行う。f32 から i32・u32 への変換は、端に飽和してから零の方向へ丸める。
 
 use super::binary16::{
     binary16_bits_to_f32, binary16_bits_to_f64, f32_to_binary16_bits, f64_to_binary16_bits,
@@ -41,6 +41,10 @@ pub enum ConvertTarget {
     Unorm8,
     /// 16 ビットの符号なし正規化整数。
     Unorm16,
+    /// 32 ビットの符号つき整数。
+    I32,
+    /// 32 ビットの符号なし整数。
+    U32,
 }
 
 /// 演算。
@@ -73,7 +77,7 @@ pub enum NumericGroup {
     OutputSubnormal,
     /// 入力が全て有限の正規化数で、丸め 1 回の参照と 2 回の参照のビットが違う組。
     FmaRounding,
-    /// f32 から 5 つの行き先への変換の組。
+    /// f32 から 7 つの行き先への変換の組。
     Conversion,
 }
 
@@ -82,8 +86,8 @@ pub const NUMERIC_INPUT_SEED: u64 = 0xD1B5_4A32_D192_ED03;
 
 /// [`NumericInputTable::sha256`] が返す値。
 pub const NUMERIC_INPUT_TABLE_SHA256: [u8; 32] = [
-    0x49, 0x17, 0x99, 0x47, 0x7A, 0xCF, 0x3F, 0x49, 0xC9, 0xA8, 0x2A, 0x93, 0xA4, 0x74, 0x71, 0x61,
-    0xA5, 0x8C, 0x3A, 0xC5, 0xEE, 0x35, 0x7E, 0x29, 0xE9, 0x9A, 0x56, 0x00, 0xE6, 0xCA, 0x09, 0x46,
+    0xC6, 0x4F, 0x51, 0xF8, 0xA8, 0x3B, 0x4B, 0x96, 0xC7, 0xC1, 0xFA, 0x01, 0x07, 0x74, 0x32, 0xC3,
+    0x0A, 0xFB, 0xC3, 0xA1, 0x5A, 0x67, 0xAD, 0x3A, 0x69, 0xBF, 0xB3, 0x7A, 0x74, 0x63, 0x91, 0x0C,
 ];
 
 /// 出力側の flush の群と積和の群の、(演算, 型) ごとの行数。
@@ -155,6 +159,23 @@ const CONVERSION_BASE: [u32; 20] = [
     0x3FC0_0000, // 1.5
 ];
 
+/// 整数への変換の群の入力（f32 のビット列）。各値の直後に符号を反転した値が続く。
+const INT_CONVERSION_BASE: [u32; 13] = [
+    0x0000_0000, // 0
+    0x0000_0001, // 最小の非正規化数
+    0x3F00_0000, // 0.5
+    0x3F80_0000, // 1
+    0x3FC0_0000, // 1.5
+    0x4030_0000, // 2.75
+    0x4EFF_FFFF, // 2147483520
+    0x4F00_0000, // 2^31
+    0x4F7F_FFFF, // 4294967040
+    0x4F80_0000, // 2^32
+    0x7F7F_FFFF, // 最大の有限値
+    0x7F80_0000, // +Inf
+    0x7FC0_0000, // NaN
+];
+
 /// 型ごとの境界の 15 値（ビット列）。
 ///
 /// 並びは +0・-0・最小の非正規化数（正負）・最大の非正規化数（正負）・最小の正規化数（正負）・
@@ -186,7 +207,7 @@ pub fn boundary_values(ty: NumericType) -> [u64; 15] {
 
 /// 表の 1 行。引数と参照は u64 のビット列で持つ（f16 は下位 16 ビット・f32 は下位 32 ビット）。
 ///
-/// snorm・unorm への変換の参照は、整数を i64 で作って `as u64` で持つ。
+/// snorm・unorm・i32 への変換の参照は、整数を i64 で作って `as u64` で持つ。u32 への変換の参照は `u64` で持つ。
 /// 結果が NaN の参照は、型ごとの正規の静かな NaN（f16 `0x7E00`・f32 `0x7FC0_0000`・f64 `0x7FF8_0000_0000_0000`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumericRow {
@@ -363,6 +384,7 @@ pub fn numeric_input_table() -> Result<NumericInputTable, ReferenceError> {
         .checked_mul(types.len())
         .and_then(|n| n.checked_add(SELECTED_ROWS * (14 + 3)))
         .and_then(|n| n.checked_add(CONVERSION_BASE.len() * 2 * 5))
+        .and_then(|n| n.checked_add(INT_CONVERSION_BASE.len() * 2 * 2))
         .ok_or(ReferenceError::SizeOverflow)?;
     let mut rows = Vec::new();
     rows.try_reserve_exact(capacity)?;
@@ -441,6 +463,8 @@ fn op_number(op: NumericOp) -> u8 {
         NumericOp::Convert(ConvertTarget::Snorm16) => 10,
         NumericOp::Convert(ConvertTarget::Unorm8) => 11,
         NumericOp::Convert(ConvertTarget::Unorm16) => 12,
+        NumericOp::Convert(ConvertTarget::I32) => 13,
+        NumericOp::Convert(ConvertTarget::U32) => 14,
     }
 }
 
@@ -744,7 +768,28 @@ fn convert(ty: NumericType, target: ConvertTarget, a: u64) -> Option<u64> {
         (NumericType::F32, ConvertTarget::Snorm16) => Some(quantize(to_f64(ty, a), true, 16)),
         (NumericType::F32, ConvertTarget::Unorm8) => Some(quantize(to_f64(ty, a), false, 8)),
         (NumericType::F32, ConvertTarget::Unorm16) => Some(quantize(to_f64(ty, a), false, 16)),
+        (NumericType::F32, ConvertTarget::I32) => {
+            Some(truncate_saturating(a, -2_147_483_648.0, 2_147_483_520.0) as u64)
+        }
+        (NumericType::F32, ConvertTarget::U32) => {
+            Some(truncate_saturating(a, 0.0, 4_294_967_040.0) as u64)
+        }
         _ => None,
+    }
+}
+
+/// f32 のビット列を [lo, hi] に飽和させてから零の方向へ丸める。NaN は 0。
+fn truncate_saturating(a: u64, lo: f64, hi: f64) -> i64 {
+    if is_nan(NumericType::F32, a) {
+        return 0;
+    }
+    let x = f64::from(f32::from_bits(a as u32));
+    if x < lo {
+        lo as i64
+    } else if x > hi {
+        hi as i64
+    } else {
+        x.trunc() as i64
     }
 }
 
@@ -883,7 +928,7 @@ fn push_boundary_rows(rows: &mut Vec<NumericRow>, op: NumericOp, ty: NumericType
     }
 }
 
-/// 変換の群の行（f32 の入力を値と符号反転の順に、5 つの行き先すべてへ）を足す。
+/// 変換の群の行（f32 の入力を値と符号反転の順に、行き先ごとに）を足す。
 fn push_conversion_rows(rows: &mut Vec<NumericRow>) {
     let targets = [
         ConvertTarget::F16,
@@ -894,6 +939,18 @@ fn push_conversion_rows(rows: &mut Vec<NumericRow>) {
     ];
     for target in targets {
         for base in CONVERSION_BASE {
+            for bits in [base, base ^ 0x8000_0000] {
+                rows.push(build_row(
+                    NumericOp::Convert(target),
+                    NumericType::F32,
+                    NumericGroup::Conversion,
+                    &[u64::from(bits)],
+                ));
+            }
+        }
+    }
+    for target in [ConvertTarget::I32, ConvertTarget::U32] {
+        for base in INT_CONVERSION_BASE {
             for bits in [base, base ^ 0x8000_0000] {
                 rows.push(build_row(
                     NumericOp::Convert(target),
@@ -1125,6 +1182,43 @@ mod tests {
         assert_eq!(conv(ConvertTarget::Unorm8, 0x3F00_0000), 128);
         // NaN は 0。
         assert_eq!(conv(ConvertTarget::Snorm16, 0x7FC0_0000), 0);
+    }
+
+    #[test]
+    fn conversion_to_32_bit_integers() {
+        let conv = |t, a: u32| {
+            f32_row(NumericOp::Convert(t), &[u64::from(a)])
+                .keep()
+                .unwrap_or(u64::MAX)
+        };
+        let i = |a: u32| conv(ConvertTarget::I32, a);
+        let u = |a: u32| conv(ConvertTarget::U32, a);
+        assert_eq!(i(0x0000_0001), 0);
+        assert_eq!(i(0x3FC0_0000), 1);
+        assert_eq!(i(0xBFC0_0000), (-1i64) as u64);
+        assert_eq!(i(0x4030_0000), 2);
+        assert_eq!(i(0xC030_0000), (-2i64) as u64);
+        assert_eq!(i(0x4EFF_FFFF), 2_147_483_520);
+        assert_eq!(i(0xCEFF_FFFF), (-2_147_483_520i64) as u64);
+        assert_eq!(i(0x4F00_0000), 2_147_483_520);
+        assert_eq!(i(0xCF00_0000), (-2_147_483_648i64) as u64);
+        assert_eq!(i(0x4F80_0000), 2_147_483_520);
+        assert_eq!(i(0x7F7F_FFFF), 2_147_483_520);
+        assert_eq!(i(0xFF80_0000), (-2_147_483_648i64) as u64);
+        assert_eq!(i(0x7F80_0000), 2_147_483_520);
+        assert_eq!(i(0xFFC0_0000), 0);
+        assert_eq!(u(0x3F00_0000), 0);
+        assert_eq!(u(0x3F80_0000), 1);
+        assert_eq!(u(0xBF80_0000), 0);
+        assert_eq!(u(0x4030_0000), 2);
+        assert_eq!(u(0xC030_0000), 0);
+        assert_eq!(u(0x4F00_0000), 2_147_483_648);
+        assert_eq!(u(0x4F7F_FFFF), 4_294_967_040);
+        assert_eq!(u(0x4F80_0000), 4_294_967_040);
+        assert_eq!(u(0x7F7F_FFFF), 4_294_967_040);
+        assert_eq!(u(0x7F80_0000), 4_294_967_040);
+        assert_eq!(u(0xFF7F_FFFF), 0);
+        assert_eq!(u(0x7FC0_0000), 0);
     }
 
     #[test]

@@ -5,7 +5,7 @@ private spec 側の記録に従う（ポインタのみ）。
 ## 所在
 
 `crates/core/src/parity/numeric_inputs.rs`。feature `test-support` の裏の `fandhe_silicon_core::parity::numeric_inputs`。
-背後実装・試験用の device には配線しない。f32 から整数への変換は含まない。
+背後実装・試験用の device には配線しない。f32 から i32・u32 への変換を含む。
 
 ## 表の並びと行の数
 
@@ -16,9 +16,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | `Boundary` | 型ごとに 7,890（計 23,670） | 境界の 15 値の全組。変換 15・2 引数 5 演算 × 225・3 引数 2 演算 × 3,375 |
 | `OutputSubnormal` | 896 | 14 組の (演算, 型) ごとに 64 行。入力は全て 0 でない正規化数で、保つ参照が 0 でない非正規化数 |
 | `FmaRounding` | 192 | 型ごとに 64 行。入力は全て有限の正規化数で、丸め 1 回と 2 回の参照のビットが違う |
-| `Conversion` | 200 | f32 の 20 値とその符号反転を、f16・snorm8・snorm16・unorm8・unorm16 へ |
+| `Conversion` | 252 | f32 の 20 値とその符号反転を f16・snorm8・snorm16・unorm8・unorm16 へ、f32 の 13 値とその符号反転を i32・u32 へ |
 
-合計は 24,958 行。選ぶ群は、候補を作って条件を満たす行だけを集める。候補は 1 組ごとに `1 << 20` 回まで試す。
+合計は 25,010 行。選ぶ群は、候補を作って条件を満たす行だけを集める。候補は 1 組ごとに `1 << 20` 回まで試す。
 
 ## バイト列
 
@@ -50,7 +50,7 @@ lib の試験 8 本（sha256 の一致・2 回の生成で同じバイト列・`
 
 `crates/core/src/parity/numeric_compare.rs`（feature `test-support` の裏）。行と実測のビット列を分類して数える。合否は返さず、閾値も使わない。
 
-- 比べる幅は出力の型のビット幅（f16 は 16、f32 は 32、f64 は 64、snorm8・unorm8 は 8、snorm16・unorm16 は 16）。参照と実測の両方に同じ幅の mask を掛けてから見る。整数の出力には NaN と零の符号の規則を当てない。
+- 比べる幅は出力の型のビット幅（f16 は 16、f32 は 32、f64 は 64、snorm8・unorm8 は 8、snorm16・unorm16 は 16、i32・u32 は 32）。参照と実測の両方に同じ幅の mask を掛けてから見る。整数の出力には NaN と零の符号の規則を当てない。
 - NaN の参照には、実測が NaN なら一致（payload と符号は見ない）。旗が立つ参照の零には、実測が零なら一致（符号は問わない）。
 - `classify_bits`: `keep()` が `None` の行は `None`。保つ参照を先に比べて一致なら `Keep`、次に落とす参照と一致なら `Flush`、ほかは `Neither`。二つの参照が同じビットなら `Keep`。
 - `classify_nan_propagation`: NaN の引数を持つ `Min`・`Max`・`Clamp` の行だけ `Some`。実測が NaN なら `Nan`、NaN でない引数と値が等しければ `OtherOperand`（+0 と -0 は等しい）、ほかは `Other`。
