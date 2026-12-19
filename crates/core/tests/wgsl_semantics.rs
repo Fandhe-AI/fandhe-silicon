@@ -10,7 +10,7 @@ use fandhe_silicon_core::execution::{
     FunctionConstantValue, PipelineConstant, PipelineConstantKey,
 };
 use fandhe_silicon_core::wgsl::{
-    OverrideValue, check_source, check_unit, parse_source, resolve_overrides,
+    OverrideValue, WgslScalar, check_source, check_unit, parse_source, resolve_overrides,
 };
 
 /// 失敗の共通の不変条件を照らし、`reason` の全文と、診断の範囲が指すソースの断片を返す。
@@ -1495,4 +1495,721 @@ fn long_constant_evaluations_are_rejected_without_a_panic() {
     let (reason, _) = rejected(&source);
     let (_, message) = reason.split_once(": ").expect("position");
     assert_eq!(message, "constant evaluation takes too many steps");
+}
+
+/// 受理した宣言の `override` を (番号, 型, `@id`, 既定値の有無) の列で返す。
+fn declared(source: &str) -> Vec<(usize, WgslScalar, Option<u32>, bool)> {
+    let module = check_source(source).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    module
+        .overrides()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            assert_eq!(
+                module.overrides()[i].index(),
+                o.index(),
+                "{source:?}: index"
+            );
+            (i, o.scalar(), o.id(), o.has_default())
+        })
+        .collect()
+}
+
+// ART-134
+#[test]
+fn override_declarations_are_checked() {
+    assert_rejected(&[
+        (
+            "@id(65536) override a: i32;",
+            "1:5: override id is out of range",
+            "65536",
+        ),
+        (
+            "@id(-1) override a: i32;",
+            "1:5: override id is out of range",
+            "-1",
+        ),
+        (
+            "@id(7) override a: i32;\n@id(7) override b: i32;",
+            "2:5: override id is already used",
+            "7",
+        ),
+        (
+            "@id(1) @id(2) override a: i32;",
+            "1:8: override id attribute is repeated",
+            "@id(2)",
+        ),
+        (
+            "@id override a: i32;",
+            "1:1: override id attribute needs one argument",
+            "@id",
+        ),
+        (
+            "@id(1.5) override a: i32;",
+            "1:5: override id must be a constant integer expression",
+            "1.5",
+        ),
+        (
+            "override n: i32;\n@id(n) override a: i32;",
+            "2:5: override id must be a constant integer expression",
+            "n",
+        ),
+        (
+            "override a = vec2(1, 2);",
+            "1:14: override type must be a bool, integer or floating-point scalar",
+            "vec2(1, 2)",
+        ),
+        (
+            "override a: i32 = 1.5;",
+            "1:19: initializer type does not match the declared type",
+            "1.5",
+        ),
+        (
+            "override a: u32 = true;",
+            "1:19: initializer type does not match the declared type",
+            "true",
+        ),
+        (
+            "override a: u32 = 1i;",
+            "1:19: initializer type does not match the declared type",
+            "1i",
+        ),
+        (
+            "override a: f32 = 1u;",
+            "1:19: initializer type does not match the declared type",
+            "1u",
+        ),
+        (
+            "override a: bool = 1;",
+            "1:20: initializer type does not match the declared type",
+            "1",
+        ),
+        (
+            "override a: u32 = -1;",
+            "1:19: value is out of range for the conversion target",
+            "-1",
+        ),
+        (
+            "override a: i32 = 2147483648;",
+            "1:19: value is out of range for the conversion target",
+            "2147483648",
+        ),
+    ]);
+    for ty in [
+        "vec2<f32>",
+        "i64",
+        "u64",
+        "mat2x2<f32>",
+        "array<i32, 2>",
+        "atomic<u32>",
+        "sampler",
+    ] {
+        assert_rejected(&[(
+            &format!("override a: {ty};"),
+            "1:13: override type must be a bool, integer or floating-point scalar",
+            ty,
+        )]);
+    }
+
+    use WgslScalar as S;
+    assert_eq!(
+        declared("@id(65535) override a: i32;"),
+        [(0, S::I32, Some(65535), false)]
+    );
+    assert_eq!(
+        declared("const k = 4;\n@id(k + 1) override a: i32;"),
+        [(0, S::I32, Some(5), false)]
+    );
+    assert_eq!(
+        declared("enable wgpu_int16;\n@id(i16(1)) override a: i32;"),
+        [(0, S::I32, Some(1), false)]
+    );
+    assert_eq!(
+        declared("enable wgpu_int16;\n@id(u16(65535)) override a: i32;"),
+        [(0, S::I32, Some(65535), false)]
+    );
+    let eight = "enable f16;\nenable wgpu_int16;\noverride a: bool;\noverride b: i16;\noverride c: u16;\noverride d: i32;\noverride e: u32;\noverride f: f16;\noverride g: f32;\noverride h: f64;";
+    let types: Vec<_> = declared(eight)
+        .into_iter()
+        .map(|d| (d.1, d.2, d.3))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            (S::Bool, None, false),
+            (S::I16, None, false),
+            (S::U16, None, false),
+            (S::I32, None, false),
+            (S::U32, None, false),
+            (S::F16, None, false),
+            (S::F32, None, false),
+            (S::F64, None, false),
+        ]
+    );
+    for (initializer, want) in [
+        ("true", S::Bool),
+        ("1", S::I32),
+        ("1.5", S::F32),
+        ("1u", S::U32),
+        ("1i", S::I32),
+        ("1f", S::F32),
+    ] {
+        assert_eq!(
+            declared(&format!("override a = {initializer};")),
+            [(0, want, None, true)],
+            "{initializer}"
+        );
+    }
+    assert_eq!(
+        declared("enable f16;\noverride a = 1h;"),
+        [(0, S::F16, None, true)]
+    );
+    assert_eq!(declared("override a: f32 = 1;"), [(0, S::F32, None, true)]);
+}
+
+fn by_name(key: &str, value: FunctionConstantValue) -> PipelineConstant<'_> {
+    PipelineConstant {
+        key: PipelineConstantKey::Name(key),
+        value,
+    }
+}
+
+fn by_id(id: u32, value: FunctionConstantValue) -> PipelineConstant<'static> {
+    PipelineConstant {
+        key: PipelineConstantKey::Id(id),
+        value,
+    }
+}
+
+/// 解決した値を「型 値」の綴りにする。浮動小数はビット列の 16 進。
+fn show(value: OverrideValue) -> String {
+    match value {
+        OverrideValue::Bool(v) => format!("bool {v}"),
+        OverrideValue::I16(v) => format!("i16 {v}"),
+        OverrideValue::U16(v) => format!("u16 {v}"),
+        OverrideValue::I32(v) => format!("i32 {v}"),
+        OverrideValue::U32(v) => format!("u32 {v}"),
+        OverrideValue::F16(bits) => format!("f16 {bits:04x}"),
+        OverrideValue::F32(v) => format!("f32 {:08x}", v.to_bits()),
+        OverrideValue::F64(v) => format!("f64 {:016x}", v.to_bits()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `set` の番号は宣言の順。範囲外の番号は `foreign` の `override` から取る。
+/// 成功は (番号, 値の綴り) の列、失敗は (渡し方の失敗か, 文言)。
+fn resolve(
+    source: &str,
+    set: &[usize],
+    constants: &[PipelineConstant<'_>],
+) -> Result<Vec<(usize, String)>, (bool, String)> {
+    let foreign = check_source(
+        "override a: i32;\noverride b: i32;\noverride c: i32;\noverride d: i32;\noverride e: i32;",
+    )
+    .expect("foreign");
+    let module = check_source(source).expect(source);
+    let own = module.overrides().len();
+    let indices: Vec<_> = set
+        .iter()
+        .map(|&i| {
+            if i < own {
+                module.overrides()[i].index()
+            } else {
+                foreign.overrides()[i].index()
+            }
+        })
+        .collect();
+    match resolve_overrides(&module, &indices, constants) {
+        Ok(values) => Ok(values
+            .into_iter()
+            .map(|(index, value)| {
+                let at = module
+                    .overrides()
+                    .iter()
+                    .position(|o| o.index() == index)
+                    .expect("known index");
+                (at, show(value))
+            })
+            .collect()),
+        Err(ContractError::InvalidArgument(reason)) => Err((true, reason)),
+        Err(ContractError::ArtifactRejected { kind, reason }) => {
+            assert_eq!(kind, "wgsl");
+            Err((false, reason))
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+fn assert_resolve_errors(source: &str, rows: &[(&[usize], Vec<PipelineConstant<'_>>, bool, &str)]) {
+    let mut bad = Vec::new();
+    for (set, constants, is_argument, want) in rows {
+        let got = resolve(source, set, constants);
+        if got != Err((*is_argument, (*want).to_owned())) {
+            bad.push(format!("{set:?} {constants:?}: got {got:?}, want {want:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+const S1: &str = "enable f16;\n@id(7) override a: u32 = 1;\noverride b: f32;\noverride c: f16 = 1.5;\noverride d: u32 = a / 0u;";
+const S2: &str =
+    "@id(2) override a: i32;\noverride b: i32 = a + 1;\noverride c: i32 = b * 2;\noverride d: f32;";
+
+// ART-134
+#[test]
+fn override_arguments_are_checked_first() {
+    use FunctionConstantValue as V;
+    let nan = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    let mut rows: Vec<(&[usize], Vec<PipelineConstant<'_>>, bool, &str)> = vec![
+        (
+            &[0, 4],
+            vec![],
+            true,
+            "override set entry 1 is out of range",
+        ),
+        (
+            &[0],
+            vec![by_id(7, V::U32(1)), by_id(7, V::U32(2))],
+            true,
+            "constant 1 (id 7) repeats an earlier key",
+        ),
+        (
+            &[0],
+            vec![by_name("b", V::F32(1.0)), by_name("b", V::F32(1.0))],
+            true,
+            "constant 1 repeats an earlier key",
+        ),
+        (
+            &[0, 4],
+            vec![by_name("zz", V::U32(1))],
+            true,
+            "override set entry 1 is out of range",
+        ),
+        (
+            &[0],
+            vec![by_name("zz", V::U32(1)), by_name("b", V::F32(f32::NAN))],
+            true,
+            "constant 1 is not finite",
+        ),
+    ];
+    for value in nan {
+        rows.push((
+            &[0],
+            vec![by_name("b", V::F32(value))],
+            true,
+            "constant 0 is not finite",
+        ));
+        rows.push((
+            &[0],
+            vec![by_id(7, V::F32(value))],
+            true,
+            "constant 0 (id 7) is not finite",
+        ));
+    }
+    assert_resolve_errors(S1, &rows);
+}
+
+// ART-134
+#[test]
+fn override_keys_and_types_must_match() {
+    use FunctionConstantValue as V;
+    let rows: Vec<(&[usize], Vec<PipelineConstant<'_>>, bool, &str)> = vec![
+        (
+            &[0],
+            vec![by_name("a", V::U32(1))],
+            false,
+            "constant 0 does not match any override",
+        ),
+        (
+            &[0],
+            vec![by_name("zz", V::U32(1))],
+            false,
+            "constant 0 does not match any override",
+        ),
+        (
+            &[0],
+            vec![by_id(8, V::U32(1))],
+            false,
+            "constant 0 (id 8) does not match any override",
+        ),
+        (
+            &[0],
+            vec![by_id(7, V::I32(1))],
+            false,
+            "constant 0 (id 7) has type i32 but the override has type u32",
+        ),
+        (
+            &[0],
+            vec![by_name("c", V::F32(1.0))],
+            false,
+            "constant 0 has type f32 but the override has type f16",
+        ),
+        (
+            &[0],
+            vec![by_name("b", V::Bool(true))],
+            false,
+            "constant 0 has type bool but the override has type f32",
+        ),
+        (
+            &[1],
+            vec![by_name("zz", V::U32(1))],
+            false,
+            "constant 0 does not match any override",
+        ),
+    ];
+    assert_resolve_errors(S1, &rows);
+    let wide = "enable wgpu_int16;\nenable f16;\noverride x: i16 = 1;\noverride y: u16 = 1;\noverride z: f64 = 1;";
+    let rows: Vec<(&[usize], Vec<PipelineConstant<'_>>, bool, &str)> = vec![
+        (
+            &[0, 1, 2],
+            vec![by_name("x", V::I32(1))],
+            false,
+            "constant 0 has type i32 but the override has type i16",
+        ),
+        (
+            &[0, 1, 2],
+            vec![by_name("y", V::U32(1))],
+            false,
+            "constant 0 has type u32 but the override has type u16",
+        ),
+        (
+            &[0, 1, 2],
+            vec![by_name("z", V::F32(1.0))],
+            false,
+            "constant 0 has type f32 but the override has type f64",
+        ),
+    ];
+    assert_resolve_errors(wide, &rows);
+}
+
+fn ok(values: &[(usize, &str)]) -> Result<Vec<(usize, String)>, (bool, String)> {
+    Ok(values.iter().map(|&(i, v)| (i, v.to_owned())).collect())
+}
+
+// ART-134
+#[test]
+fn missing_override_values_are_limited_to_what_is_needed() {
+    use FunctionConstantValue as V;
+    assert_resolve_errors(
+        S1,
+        &[(
+            &[1],
+            vec![],
+            false,
+            "3:1: override has no value and no default",
+        )],
+    );
+    assert_resolve_errors(
+        S2,
+        &[(
+            &[2],
+            vec![],
+            false,
+            "1:1: override (id 2) has no value and no default",
+        )],
+    );
+    assert_eq!(
+        resolve(S2, &[2], &[by_id(2, V::I32(4))]),
+        ok(&[(0, "i32 4"), (1, "i32 5"), (2, "i32 10")])
+    );
+    assert_eq!(
+        resolve(S2, &[2], &[by_name("b", V::I32(4))]),
+        ok(&[(1, "i32 4"), (2, "i32 8")])
+    );
+    assert_eq!(
+        resolve(S2, &[1], &[by_name("b", V::I32(4))]),
+        ok(&[(1, "i32 4")])
+    );
+    assert_eq!(
+        resolve(S2, &[2], &[by_name("c", V::I32(0))]),
+        ok(&[(2, "i32 0")])
+    );
+    assert_eq!(resolve(S1, &[], &[]), ok(&[]));
+    assert_eq!(resolve(S1, &[0], &[]), ok(&[(0, "u32 1")]));
+    assert_eq!(resolve(S1, &[0, 0, 0], &[]), ok(&[(0, "u32 1")]));
+    assert_eq!(
+        resolve(S1, &[2, 0], &[]),
+        ok(&[(0, "u32 1"), (2, "f16 3e00")])
+    );
+}
+
+// ART-134
+#[test]
+fn override_initializers_are_evaluated_last() {
+    use FunctionConstantValue as V;
+    assert_resolve_errors(
+        S1,
+        &[
+            (
+                &[3],
+                vec![],
+                false,
+                "5:1: override initializer failed: division by zero in a constant expression",
+            ),
+            (
+                &[1, 3],
+                vec![],
+                false,
+                "3:1: override has no value and no default",
+            ),
+        ],
+    );
+    assert_eq!(
+        resolve(S1, &[3], &[by_name("d", V::U32(5))]),
+        ok(&[(3, "u32 5")])
+    );
+    assert_eq!(
+        resolve(S1, &[0], &[by_name("d", V::U32(5)), by_id(7, V::U32(9))]),
+        ok(&[(0, "u32 9")])
+    );
+}
+
+// ART-134
+#[test]
+fn override_defaults_are_returned_for_every_type() {
+    let ints = "enable f16;\noverride a: bool = true;\noverride b: i16 = -2;\noverride c: u16 = 65535;\noverride d: i32 = -4;\noverride e: u32 = 4294967295;";
+    assert_eq!(
+        resolve(ints, &[0, 1, 2, 3, 4], &[]),
+        ok(&[
+            (0, "bool true"),
+            (1, "i16 -2"),
+            (2, "u16 65535"),
+            (3, "i32 -4"),
+            (4, "u32 4294967295"),
+        ])
+    );
+    let floats =
+        "enable f16;\noverride f: f16 = 1.5;\noverride g: f32 = 0.1;\noverride h: f64 = 0.1;";
+    let want_f32 = format!("f32 {:08x}", 0.1f32.to_bits());
+    let want_f64 = format!("f64 {:016x}", 0.1f64.to_bits());
+    assert_eq!(
+        resolve(floats, &[0, 1, 2], &[]),
+        ok(&[(0, "f16 3e00"), (1, &want_f32), (2, &want_f64)])
+    );
+}
+
+// ART-177
+#[test]
+fn attribute_shapes_are_checked() {
+    assert_rejected(&[
+        (
+            "@nope var<private> x: i32;",
+            "1:1: unknown attribute",
+            "@nope",
+        ),
+        ("@nope fn f() {}", "1:1: unknown attribute", "@nope"),
+        ("@nope override a: i32;", "1:1: unknown attribute", "@nope"),
+        ("fn f(@nope a: i32) {}", "1:6: unknown attribute", "@nope"),
+        (
+            "fn f() -> @nope i32 {\n    return 1;\n}",
+            "1:11: unknown attribute",
+            "@nope",
+        ),
+        (
+            "struct S {\n    @nope a: i32,\n}",
+            "2:5: unknown attribute",
+            "@nope",
+        ),
+        (
+            "@location(0) var<private> x: i32;",
+            "1:1: attribute is not allowed here",
+            "@location(0)",
+        ),
+        (
+            "struct S {\n    @group(0) a: i32,\n}",
+            "2:5: attribute is not allowed here",
+            "@group(0)",
+        ),
+        (
+            "fn f(@size(4) a: i32) {}",
+            "1:6: attribute is not allowed here",
+            "@size(4)",
+        ),
+        (
+            "fn f() -> @align(4) i32 {\n    return 1;\n}",
+            "1:11: attribute is not allowed here",
+            "@align(4)",
+        ),
+        (
+            "@group(0) var<uniform> u: vec4<f32>;",
+            "1:1: group and binding attributes must be used together",
+            "@group(0)",
+        ),
+        (
+            "@binding(0) var<uniform> u: vec4<f32>;",
+            "1:1: group and binding attributes must be used together",
+            "@binding(0)",
+        ),
+        (
+            "@group(0) @binding(0) fn f() {}",
+            "1:1: group and binding attributes are only allowed on variables",
+            "@group(0)",
+        ),
+        (
+            "struct S {\n    @blend_src(0) a: f32,\n}",
+            "2:5: attribute combination is not valid for an interface value",
+            "@blend_src(0)",
+        ),
+        (
+            "fn f(@blend_src(0) a: f32) {}",
+            "1:6: attribute combination is not valid for an interface value",
+            "@blend_src(0)",
+        ),
+        (
+            "struct S {\n    @location(0) @builtin(position) a: vec4<f32>,\n}",
+            "2:18: attribute combination is not valid for an interface value",
+            "@builtin(position)",
+        ),
+        (
+            "struct S {\n    @location(0) @location(1) a: f32,\n}",
+            "2:18: attribute is repeated",
+            "@location(1)",
+        ),
+        (
+            "@group(0) @group(1) @binding(0) var<uniform> u: vec4<f32>;",
+            "1:11: attribute is repeated",
+            "@group(1)",
+        ),
+        (
+            "@compute @vertex @workgroup_size(1) fn f() {}",
+            "1:10: only one shader stage attribute is allowed",
+            "@vertex",
+        ),
+        (
+            "@group @binding(0) var<uniform> u: vec4<f32>;",
+            "1:1: attribute needs one argument",
+            "@group",
+        ),
+        (
+            "@group() @binding(0) var<uniform> u: vec4<f32>;",
+            "1:1: attribute needs one argument",
+            "@group()",
+        ),
+        (
+            "struct S {\n    @location a: f32,\n}",
+            "2:5: attribute needs one argument",
+            "@location",
+        ),
+        (
+            "struct S {\n    @size a: f32,\n}",
+            "2:5: attribute needs one argument",
+            "@size",
+        ),
+        (
+            "@compute @workgroup_size fn f() {}",
+            "1:10: attribute needs one to three arguments",
+            "@workgroup_size",
+        ),
+        (
+            "@compute() @workgroup_size(1) fn f() {}",
+            "1:1: attribute takes no arguments",
+            "@compute()",
+        ),
+        (
+            "@compute fn f() {}",
+            "1:1: this shader stage needs a workgroup_size attribute",
+            "@compute",
+        ),
+        (
+            "@nope var<private> x: i32;\nconst a = missing;",
+            "1:1: unknown attribute",
+            "@nope",
+        ),
+    ]);
+    assert_accepted(&[
+        "@compute @workgroup_size(1, 2, 3) fn f(@builtin(global_invocation_id) g: vec3<u32>) {}",
+        "@vertex fn f(@location(0) p: vec4<f32>) -> @builtin(position) vec4<f32> {\n    return p;\n}",
+        "enable dual_source_blending;\nstruct I {\n    @builtin(position) @invariant p: vec4<f32>,\n    @location(0) @interpolate(flat) n: u32,\n}\nstruct O {\n    @location(0) @blend_src(0) a: vec4<f32>,\n    @location(0) @blend_src(1) b: vec4<f32>,\n}\n@fragment fn f(i: I) -> O {\n    return O(i.p, i.p);\n}",
+        "struct S {\n    @size(16) @align(16) a: f32,\n}\n@group(0) @binding(0) var<storage, read_write> s: S;",
+    ]);
+}
+
+// ART-177
+#[test]
+fn statement_attributes_are_rejected() {
+    let message = "attributes are not allowed on statements";
+    for (source, position, spelled) in [
+        ("fn f() {\n    @nope {}\n}", "2:5", "@nope"),
+        (
+            "fn f() {\n    @diagnostic(off, derivative_uniformity) if true {}\n}",
+            "2:5",
+            "@diagnostic(off, derivative_uniformity)",
+        ),
+        ("fn f() {\n    if true @nope {}\n}", "2:13", "@nope"),
+        (
+            "fn f() {\n    loop {\n        @nope { break; }\n    }\n}",
+            "3:9",
+            "@nope",
+        ),
+        ("fn f() @nope {}", "1:8", "@nope"),
+        (
+            "fn f() {\n    switch 1 @nope { default {} }\n}",
+            "2:14",
+            "@nope",
+        ),
+    ] {
+        assert_rejected(&[(source, &format!("{position}: {message}"), spelled)]);
+    }
+}
+
+/// 3 行目に `form`（`V` が値の位置）を置く。前の 2 行は `override` と `const`。
+fn with_attribute_value(form: &str, value: &str) -> String {
+    format!(
+        "override o: u32 = 16;\nconst k = 16;\n{}",
+        form.replacen('V', value, 1)
+    )
+}
+
+// ART-177
+#[test]
+fn attribute_values_are_checked() {
+    // (3 行目の形, 引数の列, 4294967296 を範囲外として照らすか)
+    let forms: [(&str, u32, bool); 7] = [
+        ("@group(V) @binding(0) var<uniform> u: vec4<f32>;", 8, true),
+        ("@group(0) @binding(V) var<uniform> u: vec4<f32>;", 20, true),
+        ("struct S { @location(V) a: f32 }", 22, true),
+        ("fn f() -> @location(V) f32 { return 1.0; }", 21, true),
+        ("struct S { @location(0) @blend_src(V) a: f32 }", 36, false),
+        ("struct S { @size(V) a: f32 }", 18, false),
+        ("struct S { @align(V) a: f32 }", 19, false),
+    ];
+    for (form, column, wide) in forms {
+        let mut cases = vec![
+            ("-1", "attribute argument is out of range"),
+            (
+                "1.5",
+                "attribute argument must be a constant integer expression",
+            ),
+            (
+                "true",
+                "attribute argument must be a constant integer expression",
+            ),
+            (
+                "o",
+                "attribute argument must be a constant integer expression",
+            ),
+            (
+                "o + 1",
+                "attribute argument must be a constant integer expression",
+            ),
+        ];
+        if wide {
+            cases.push(("4294967296", "attribute argument is out of range"));
+        }
+        for (value, message) in cases {
+            let source = with_attribute_value(form, value);
+            assert_rejected(&[(&source, &format!("3:{column}: {message}"), value)]);
+        }
+    }
+    let mut accepted = Vec::new();
+    for value in ["0", "4294967295", "k"] {
+        for form in &forms[..4] {
+            accepted.push(with_attribute_value(form.0, value));
+        }
+    }
+    accepted.push(with_attribute_value(forms[4].0, "0"));
+    accepted.push(with_attribute_value(forms[5].0, "k"));
+    accepted.push(with_attribute_value(forms[6].0, "k"));
+    let refs: Vec<&str> = accepted.iter().map(String::as_str).collect();
+    assert_accepted(&refs);
 }
