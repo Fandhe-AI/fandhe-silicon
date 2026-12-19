@@ -1,6 +1,6 @@
 //! 入口点から届く宣言の集合（TASK-1622）。
 //!
-//! 名前解決の参照をたどる。再帰を使わず、範囲外の添字は無視するので panic しない。
+//! 名前解決の参照をたどる（`override` の初期値の先はたどらない）。再帰を使わず、範囲外の添字は無視するので panic しない。
 //! crate の中だけで使う。
 
 use super::ast::Declaration;
@@ -22,6 +22,16 @@ pub(super) fn reachable_declarations(module: &CheckedModule, start: u32) -> Vec<
         };
         *mark = true;
         found.push(number);
+        // override の初期値の参照先は、値を渡した override では要らない。
+        // 未指定の override の推移的な解決は resolve_overrides の側が行うので、ここでは先をたどらない。
+        if matches!(
+            usize::try_from(number)
+                .ok()
+                .and_then(|i| unit.declarations.get(i)),
+            Some(Declaration::Override(_))
+        ) {
+            continue;
+        }
         pending.extend_from_slice(resolution.references(number));
     }
     found.sort_unstable();
@@ -114,13 +124,13 @@ mod tests {
         assert!(o.is_empty());
     }
 
-    // TASK-1622: override の初期値が別の override を指すとき両方が入る。
+    // TASK-1622: override の初期値の参照先は集合に入れない（解決は resolve_overrides に委ねる）。
     #[test]
-    fn override_default_chain() {
+    fn override_default_not_followed() {
         let (_, o) = run(
             "override b: u32 = 1;\noverride a: u32 = b;\n@compute @workgroup_size(a) fn e() {}",
         );
-        assert_eq!(o, vec![0, 1]);
+        assert_eq!(o, vec![1]);
     }
 
     // TASK-1622: 関数内の同名のローカルは隠す。
