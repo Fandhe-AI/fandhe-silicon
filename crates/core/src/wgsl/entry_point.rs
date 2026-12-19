@@ -4,8 +4,9 @@
 //! 当たらない場合はすべて `Err` で、渡された名前やソースの断片を失敗の句に載せない。
 
 use super::ast::Declaration;
-use super::check::CheckedModule;
+use super::check::{CheckedModule, OverrideIndex};
 use super::entry::{REJECTION_KIND, artifact_rejected};
+use super::reachable::{overrides_in, reachable_declarations};
 use super::resolve::SemanticError;
 use crate::capability::BackendKind;
 use crate::error::ContractError;
@@ -27,19 +28,37 @@ const RAY_STAGE_MISS: &str = "entry point is a miss stage, not compute";
 ///
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::wgsl::ComputeEntry;
-/// let _ = ComputeEntry { name: String::new(), declaration: 0 };
+/// let _ = ComputeEntry { name: String::new(), declaration: 0, overrides: vec![] };
 /// ```
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ComputeEntry {
     name: String,
     declaration: u32,
+    overrides: Vec<OverrideIndex>,
 }
 
 impl ComputeEntry {
     /// 渡された名前そのまま。
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// 入口点から届く `override` の番号。昇順で重複なし。`resolve_overrides` の集合に渡せる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::BackendKind;
+    /// use fandhe_silicon_core::wgsl::{check_source, resolve_compute_entry, resolve_overrides};
+    /// let module = check_source(
+    ///     "override a: u32 = 1;\noverride b: u32 = 2;\n@compute @workgroup_size(b) fn e() {}",
+    /// )
+    /// .unwrap();
+    /// let entry = resolve_compute_entry(&module, "e", BackendKind::Metal).unwrap();
+    /// assert_eq!(entry.overrides(), &module.overrides()[1..2].iter().map(|o| o.index()).collect::<Vec<_>>());
+    /// assert!(resolve_overrides(&module, entry.overrides(), &[]).is_ok());
+    /// ```
+    pub fn overrides(&self) -> &[OverrideIndex] {
+        &self.overrides
     }
 }
 
@@ -140,10 +159,15 @@ pub fn resolve_compute_entry(
         .find(|s| !matches!(s, Stage::None))
         .unwrap_or(Stage::None);
     match stage {
-        Stage::Compute => Ok(ComputeEntry {
-            name: entry_point.to_string(),
-            declaration: u32::try_from(index).map_err(|_| not_found())?,
-        }),
+        Stage::Compute => {
+            let declaration = u32::try_from(index).map_err(|_| not_found())?;
+            let reached = reachable_declarations(module, declaration);
+            Ok(ComputeEntry {
+                name: entry_point.to_string(),
+                declaration,
+                overrides: overrides_in(module, &reached),
+            })
+        }
         Stage::None => Err(located(NOT_AN_ENTRY)),
         Stage::Render(_) if backend == BackendKind::Cuda => Err(ContractError::Unsupported {
             op: "create_pipeline",
@@ -334,5 +358,22 @@ mod tests {
         assert!(!format!("{entry:?}").contains("secret_fn"));
         let reason = reason(resolve_compute_entry(&m, "other_fn", BackendKind::Metal).unwrap_err());
         assert!(!reason.contains("other_fn"));
+    }
+
+    // TASK-1622: 選んだ入口点から届く override だけが返り、解決に渡せる。
+    #[test]
+    fn entry_overrides_follow_selection() {
+        let m = module(
+            "override a: u32;\noverride b: u32;\n@compute @workgroup_size(a) fn x() {}\n@compute @workgroup_size(b) fn y() {}\n@compute @workgroup_size(1) fn z() {}",
+        );
+        let get = |n: &str| resolve_compute_entry(&m, n, BackendKind::Metal).unwrap();
+        let idx: Vec<_> = m.overrides().iter().map(|o| o.index()).collect();
+        assert_eq!(get("x").overrides(), &idx[0..1]);
+        assert_eq!(get("y").overrides(), &idx[1..2]);
+        assert!(get("z").overrides().is_empty());
+        let none = crate::wgsl::resolve_overrides(&m, get("z").overrides(), &[]).unwrap();
+        assert!(none.is_empty());
+        let e = crate::wgsl::resolve_overrides(&m, get("x").overrides(), &[]).unwrap_err();
+        assert!(matches!(e, ContractError::ArtifactRejected { .. }));
     }
 }
