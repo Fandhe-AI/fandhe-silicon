@@ -21,6 +21,8 @@ mod builtin_types;
 #[cfg_attr(not(test), expect(dead_code))]
 mod builtin_types_resource;
 #[cfg_attr(not(test), expect(dead_code))]
+mod const_builtin;
+#[cfg_attr(not(test), expect(dead_code))]
 mod const_eval;
 mod entry;
 pub mod error;

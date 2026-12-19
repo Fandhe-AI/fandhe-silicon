@@ -3,7 +3,8 @@
 //! 入力は構文木・ソース・名前解決の結果と、型検査の `Checker`。
 //! 返すのはスカラー・ベクトル・行列・配列・構造体の値で、定数式でない式は `None`。
 //! 扱うもの: リテラル・`const` の参照・単項・二項・型の構築子と変換・添字・メンバー・swizzle・`const_assert`。
-//! 扱わないもの: 組み込み関数の値（定数の引数の呼び出しは誤り）・`override` 式の値・能力の判定。
+//! 組み込み関数の呼び出しの値は `const_builtin` が求める。
+//! 扱わないもの: `override` 式の値・能力の判定。
 //! 誤りは固定の英語の句と位置（[`SemanticError`]）で、入力の断片を載せない。
 //! 値の要素・評価の手数・参照の深さに上限があり、確保の前に照らす。panic しない。
 //! crate の中だけにあり、module の中の試験から呼ばれる。
@@ -17,11 +18,13 @@ use super::ast::{
     Accessor, BinaryOperator, Block, CallExpression, ConstDecl, Declaration, Expression,
     ExpressionKind, Ident, Literal, Statement, StatementKind, TranslationUnit, UnaryOperator,
 };
+use super::builtin_types::result_member;
+use super::const_builtin;
 use super::lexer::NumberKind;
 use super::resolve::{Binding, LocalKind, MAX_REFERENCE_DEPTH, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes, Stage, binary_type};
-use super::types::{ArrayCount, Scalar, Type, VectorSize};
+use super::types::{ArrayCount, NamedType, Scalar, Type, VectorSize};
 
 /// 1 つの値のスカラーの数の上限。
 pub(crate) const MAX_VALUE_ELEMENTS: u64 = 65_536;
@@ -33,21 +36,20 @@ const MAX_NESTING: usize = 512;
 const LITERAL_OUTSIDE: &str = "literal is outside the source";
 const LITERAL_RANGE: &str = "numeric literal is out of range for its type";
 const HEX_FLOAT_INEXACT: &str = "hexadecimal float literal is not exactly representable";
-const OVERFLOW: &str = "constant expression overflows";
+pub(super) const OVERFLOW: &str = "constant expression overflows";
 const DIV_ZERO: &str = "division by zero in a constant expression";
 const REM_ZERO: &str = "remainder by zero in a constant expression";
 const SHIFT_AMOUNT: &str = "shift amount is out of range in a constant expression";
 const SHIFT_OVERFLOW: &str = "left shift overflows in a constant expression";
-const NOT_FINITE: &str = "floating-point result is not finite";
-const CONVERT_RANGE: &str = "value is out of range for the conversion target";
+pub(super) const NOT_FINITE: &str = "floating-point result is not finite";
+pub(super) const CONVERT_RANGE: &str = "value is out of range for the conversion target";
 const INDEX_RANGE: &str = "index is out of range in a constant expression";
 const ASSERT_FAILED: &str = "const assertion failed";
 const TOO_MANY_ELEMENTS: &str = "constant value has too many elements";
 const TOO_MANY_STEPS: &str = "constant evaluation takes too many steps";
 const TOO_DEEP: &str = "constant reference chain is too deep";
-const NOT_CONSTANT: &str = "expression is not a constant expression";
-const BUILTIN_NOT_EVALUATED: &str = "built-in function calls are not evaluated here";
-const NO_VALUE: &str = "constant expression has no value here";
+pub(super) const NOT_CONSTANT: &str = "expression is not a constant expression";
+pub(super) const NO_VALUE: &str = "constant expression has no value here";
 const SHAPE_MISMATCH: &str = "constant value does not match the shape of the target type";
 const COUNT_RANGE: &str = "count must be a positive integer within range";
 
@@ -60,7 +62,7 @@ fn fail<T>(message: &'static str, span: Span) -> Eval<T> {
 // ---- f16 の補助 ----
 
 /// 2 の `k` 乗。`k` は -1074 以上 1023 以下。
-fn pow2_f64(k: i64) -> f64 {
+pub(super) fn pow2_f64(k: i64) -> f64 {
     if k >= -1022 {
         f64::from_bits(u64::try_from(k + 1023).unwrap_or(0) << 52)
     } else {
@@ -299,7 +301,7 @@ fn concrete(w: WgslScalar) -> Scalar {
 }
 
 /// 整数の型の幅と符号。整数でなければ `None`。
-fn int_info(s: Scalar) -> Option<(u32, bool)> {
+pub(super) fn int_info(s: Scalar) -> Option<(u32, bool)> {
     Some(match s {
         Scalar::AbstractInt => (64, true),
         Scalar::Concrete(w) => match w {
@@ -317,14 +319,14 @@ fn int_info(s: Scalar) -> Option<(u32, bool)> {
 
 /// 浮動小数の型の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FloatKind {
+pub(super) enum FloatKind {
     Abstract,
     F64,
     F32,
     F16,
 }
 
-fn float_kind(s: Scalar) -> Option<FloatKind> {
+pub(super) fn float_kind(s: Scalar) -> Option<FloatKind> {
     Some(match s {
         Scalar::AbstractFloat => FloatKind::Abstract,
         Scalar::Concrete(WgslScalar::F64) => FloatKind::F64,
@@ -335,7 +337,7 @@ fn float_kind(s: Scalar) -> Option<FloatKind> {
 }
 
 /// 2 の補数で `bits` 幅へ折り返す（`bits` は 64 以下）。
-fn wrap_int(v: i128, bits: u32, signed: bool) -> i128 {
+pub(super) fn wrap_int(v: i128, bits: u32, signed: bool) -> i128 {
     let modulus: u128 = 1u128 << bits;
     let low = (v as u128) % modulus;
     if signed && low >= modulus >> 1 {
@@ -364,14 +366,14 @@ impl ScalarValue {
         }
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(super) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
-    fn as_int(&self) -> Option<i128> {
+    pub(super) fn as_int(&self) -> Option<i128> {
         Some(match *self {
             Self::AbstractInt(v) | Self::I64(v) => i128::from(v),
             Self::I32(v) => i128::from(v),
@@ -383,7 +385,7 @@ impl ScalarValue {
         })
     }
 
-    fn as_float(&self) -> Option<f64> {
+    pub(super) fn as_float(&self) -> Option<f64> {
         Some(match *self {
             Self::AbstractFloat(v) | Self::F64(v) => v,
             Self::F32(v) => f64::from(v),
@@ -393,7 +395,7 @@ impl ScalarValue {
     }
 
     /// 整数の型 `kind` の値。範囲の外なら `None`。
-    fn from_int(kind: Scalar, v: i128) -> Option<Self> {
+    pub(super) fn from_int(kind: Scalar, v: i128) -> Option<Self> {
         match kind {
             Scalar::AbstractInt => i64::try_from(v).ok().map(Self::AbstractInt),
             Scalar::Concrete(WgslScalar::I32) => i32::try_from(v).ok().map(Self::I32),
@@ -407,7 +409,7 @@ impl ScalarValue {
     }
 
     /// 浮動小数の型 `kind` の値へ丸める。浮動小数の型でなければ `None`。
-    fn from_float(kind: Scalar, x: f64) -> Option<Self> {
+    pub(super) fn from_float(kind: Scalar, x: f64) -> Option<Self> {
         Some(match float_kind(kind)? {
             FloatKind::Abstract => Self::AbstractFloat(x),
             FloatKind::F64 => Self::F64(x),
@@ -447,9 +449,16 @@ pub(crate) enum ConstValue {
         /// メンバーの値（宣言の順）。
         members: Vec<ConstValue>,
     },
+    /// `modf`・`frexp` の結果の構造体（メンバーは `fract` と `whole`・`exp` の順）。
+    BuiltinResult {
+        /// 結果の型。
+        ty: NamedType,
+        /// メンバーの値。
+        members: Vec<ConstValue>,
+    },
 }
 
-fn vector_size(len: usize) -> Option<VectorSize> {
+pub(super) fn vector_size(len: usize) -> Option<VectorSize> {
     match len {
         2 => Some(VectorSize::Two),
         3 => Some(VectorSize::Three),
@@ -458,7 +467,7 @@ fn vector_size(len: usize) -> Option<VectorSize> {
     }
 }
 
-fn size_len(size: VectorSize) -> usize {
+pub(super) fn size_len(size: VectorSize) -> usize {
     match size {
         VectorSize::Two => 2,
         VectorSize::Three => 3,
@@ -488,6 +497,7 @@ impl ConstValue {
                 count: ArrayCount::Fixed(u32::try_from(items.len()).ok()?),
             },
             Self::Struct { decl, .. } => Type::Struct(*decl),
+            Self::BuiltinResult { ty, .. } => Type::Named(*ty),
         })
     }
 
@@ -498,7 +508,9 @@ impl ConstValue {
             Self::Vector(items) => items.len() as u64,
             Self::Matrix(columns) => columns.iter().map(|c| c.len() as u64).sum(),
             Self::Array { items, .. } => items.iter().map(Self::scalar_count).sum(),
-            Self::Struct { members, .. } => members.iter().map(Self::scalar_count).sum(),
+            Self::Struct { members, .. } | Self::BuiltinResult { members, .. } => {
+                members.iter().map(Self::scalar_count).sum()
+            }
         }
     }
 }
@@ -709,7 +721,12 @@ fn apply32(op: BinaryOperator, a: f32, b: f32) -> Result<f32, &'static str> {
 }
 
 /// 浮動小数の 1 演算。その型で丸め、有限でなければ拒否する。
-fn float_arith(kind: FloatKind, op: BinaryOperator, a: f64, b: f64) -> Result<f64, &'static str> {
+pub(super) fn float_arith(
+    kind: FloatKind,
+    op: BinaryOperator,
+    a: f64,
+    b: f64,
+) -> Result<f64, &'static str> {
     let result = match kind {
         FloatKind::Abstract | FloatKind::F64 => apply64(op, a, b)?,
         FloatKind::F32 => f64::from(apply32(op, a as f32, b as f32)?),
@@ -838,7 +855,7 @@ fn compare(
 }
 
 /// 2 つのスカラーの二項演算。両方とも `common`（シフトは左の型と右の整数）にそろっている。
-fn leaf_op(
+pub(super) fn leaf_op(
     op: BinaryOperator,
     common: Scalar,
     a: &ScalarValue,
@@ -909,7 +926,7 @@ fn unary_leaf(op: UnaryOperator, v: &ScalarValue) -> Result<ScalarValue, &'stati
 // ---- ベクトル・行列の演算の下ごしらえ ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(super) enum Shape {
     Scalar,
     Vector(usize),
     /// 列数と行数。
@@ -917,12 +934,12 @@ enum Shape {
 }
 
 /// 形と、列優先に並べた成分。
-struct Flat {
-    shape: Shape,
-    leaves: Vec<ScalarValue>,
+pub(super) struct Flat {
+    pub(super) shape: Shape,
+    pub(super) leaves: Vec<ScalarValue>,
 }
 
-fn flatten(v: &ConstValue) -> Option<Flat> {
+pub(super) fn flatten(v: &ConstValue) -> Option<Flat> {
     Some(match v {
         ConstValue::Scalar(s) => Flat {
             shape: Shape::Scalar,
@@ -940,7 +957,7 @@ fn flatten(v: &ConstValue) -> Option<Flat> {
     })
 }
 
-fn rebuild(shape: Shape, leaves: Vec<ScalarValue>) -> Option<ConstValue> {
+pub(super) fn rebuild(shape: Shape, leaves: Vec<ScalarValue>) -> Option<ConstValue> {
     match shape {
         Shape::Scalar => match leaves.as_slice() {
             [one] => Some(ConstValue::Scalar(*one)),
@@ -962,7 +979,7 @@ fn rebuild(shape: Shape, leaves: Vec<ScalarValue>) -> Option<ConstValue> {
 }
 
 /// 項ごとの乗算と加算を順に行い、毎回有限かを照らす。
-fn dot<'v>(
+pub(super) fn dot<'v>(
     common: Scalar,
     terms: impl Iterator<Item = (&'v ScalarValue, &'v ScalarValue)>,
 ) -> Result<ScalarValue, &'static str> {
@@ -1175,7 +1192,12 @@ impl<'a> ConstEvaluator<'a> {
         }
     }
 
-    fn tick(&self, amount: u64, span: Span) -> Eval<()> {
+    #[cfg(test)]
+    pub(super) fn steps(&self) -> u64 {
+        self.steps.get()
+    }
+
+    pub(super) fn tick(&self, amount: u64, span: Span) -> Eval<()> {
         let next = self
             .steps
             .get()
@@ -1386,6 +1408,10 @@ impl<'a> ConstEvaluator<'a> {
                 })
             }
             (v @ ConstValue::Struct { .. }, Type::Struct(_)) => Ok(v),
+            (v @ ConstValue::BuiltinResult { .. }, Type::Named(n)) => match &v {
+                ConstValue::BuiltinResult { ty, .. } if ty == n => Ok(v),
+                _ => fail(SHAPE_MISMATCH, span),
+            },
             _ => fail(SHAPE_MISMATCH, span),
         }
     }
@@ -1805,6 +1831,16 @@ impl<'a> ConstEvaluator<'a> {
                 self.tick(value.scalar_count(), name.span)?;
                 Ok(value)
             }
+            ConstValue::BuiltinResult { ty, members } => {
+                result_member(ty, text).ok_or_else(|| SemanticError::new(NO_VALUE, name.span))?;
+                let position = usize::from(text != "fract");
+                let value = members
+                    .into_iter()
+                    .nth(position)
+                    .ok_or_else(|| SemanticError::new(NO_VALUE, name.span))?;
+                self.tick(value.scalar_count(), name.span)?;
+                Ok(value)
+            }
             ConstValue::Vector(items) => {
                 let positions =
                     swizzle(text).ok_or_else(|| SemanticError::new(NO_VALUE, name.span))?;
@@ -1843,11 +1879,15 @@ impl<'a> ConstEvaluator<'a> {
         match self.resolution.binding(&call.callee.name) {
             Some(Binding::BuiltinFunction) => {
                 let typed = checker.call_result(locals, call)?;
-                if typed.is_some_and(|t| t.stage == Stage::Const) {
-                    fail(BUILTIN_NOT_EVALUATED, call.span)
-                } else {
-                    Ok(None)
+                if !all_constant || !typed.is_some_and(|t| t.stage == Stage::Const) {
+                    return Ok(None);
                 }
+                let name = call
+                    .callee
+                    .name
+                    .text(self.source)
+                    .ok_or_else(|| SemanticError::new(LITERAL_OUTSIDE, call.span))?;
+                const_builtin::evaluate(self, name, values, call.span)
             }
             Some(Binding::Module(number)) => {
                 let slot = usize::try_from(number).ok();
@@ -2345,8 +2385,10 @@ mod tests {
     }
 
     #[test]
-    fn builtin_calls_are_not_evaluated() {
-        assert_eq!(rej("abs(1)"), BUILTIN_NOT_EVALUATED);
+    fn builtin_calls_are_evaluated_or_left_to_runtime() {
+        assert_eq!(val("abs(-1)"), s(V::AbstractInt(1)));
+        assert_eq!(rej("extractBits(1u, 0u, 1u)"), NOT_CONSTANT);
+        assert_eq!(runtime("extractBits(1u, 0u, 1u)"), Ok(None));
         assert_eq!(runtime("abs(p)"), Ok(None));
     }
 
@@ -2428,7 +2470,6 @@ mod tests {
             TOO_MANY_STEPS,
             TOO_DEEP,
             NOT_CONSTANT,
-            BUILTIN_NOT_EVALUATED,
             NO_VALUE,
             COUNT_RANGE,
         ] {
