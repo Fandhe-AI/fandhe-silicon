@@ -9,7 +9,7 @@ use super::ast::{Declaration, TranslationUnit};
 use super::const_eval::ConstEvaluator;
 use super::entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 use super::overrides;
-use super::resolve::{SemanticError, resolve};
+use super::resolve::{Resolution, SemanticError, resolve};
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::check_bodies;
 use super::types::Type;
@@ -152,13 +152,30 @@ impl OverrideInfo {
 /// use fandhe_silicon_core::wgsl::CheckedModule;
 /// let _ = CheckedModule { overrides: vec![] };
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct CheckedModule {
     overrides: Vec<OverrideInfo>,
+    unit: TranslationUnit,
+    source: String,
+    resolution: Resolution,
+}
+
+// ソースと識別子を `Debug` に出さないため、一覧だけを出す。
+impl std::fmt::Debug for CheckedModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckedModule")
+            .field("overrides", &self.overrides)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CheckedModule {
+    /// 値の解決が保持する構文木・ソース・名前解決の結果。
+    pub(super) fn parts(&self) -> (&TranslationUnit, &str, &Resolution) {
+        (&self.unit, &self.source, &self.resolution)
+    }
+
     /// `override` の宣言の一覧。宣言の順。
     pub fn overrides(&self) -> &[OverrideInfo] {
         &self.overrides
@@ -184,7 +201,14 @@ impl CheckedModule {
 /// ```
 pub fn check_source(source: &str) -> Result<CheckedModule, SemanticFailure> {
     let unit = parse_source(source).map_err(SemanticFailure::syntax)?;
-    check_unit(&unit, source)
+    check(&unit, source)
+        .map(|(overrides, resolution)| CheckedModule {
+            overrides,
+            unit,
+            source: source.to_owned(),
+            resolution,
+        })
+        .map_err(|e| SemanticFailure::semantic(e, source))
 }
 
 /// 構文木を名前解決から `override` の宣言まで検査する。`source` は `unit` を作ったソース。
@@ -197,10 +221,20 @@ pub fn check_source(source: &str) -> Result<CheckedModule, SemanticFailure> {
 /// assert!(!module.overrides()[0].has_default());
 /// ```
 pub fn check_unit(unit: &TranslationUnit, source: &str) -> Result<CheckedModule, SemanticFailure> {
-    check(unit, source).map_err(|e| SemanticFailure::semantic(e, source))
+    check(unit, source)
+        .map(|(overrides, resolution)| CheckedModule {
+            overrides,
+            unit: unit.clone(),
+            source: source.to_owned(),
+            resolution,
+        })
+        .map_err(|e| SemanticFailure::semantic(e, source))
 }
 
-fn check(unit: &TranslationUnit, source: &str) -> Result<CheckedModule, SemanticError> {
+fn check(
+    unit: &TranslationUnit,
+    source: &str,
+) -> Result<(Vec<OverrideInfo>, Resolution), SemanticError> {
     let resolution = resolve(unit, source)?;
     let evaluator = ConstEvaluator::new(unit, source, &resolution);
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
@@ -233,7 +267,7 @@ fn check(unit: &TranslationUnit, source: &str) -> Result<CheckedModule, Semantic
     }
     check_bodies(&checker, unit, &resolution, Some(&evaluator))?;
     let overrides = overrides::check(&checker, &evaluator, unit, source)?;
-    Ok(CheckedModule { overrides })
+    Ok((overrides, resolution))
 }
 
 #[cfg(test)]

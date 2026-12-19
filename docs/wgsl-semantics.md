@@ -145,3 +145,16 @@ private spec 側の記録に従う（ポインタのみ）。
 | 誤り | 固定の英語の句と位置。入力の綴りは載せない |
 
 試験の所在は `check.rs`・`overrides.rs` の `tests`。
+
+## `override` の値の解決
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 所在 | `crates/core/src/wgsl/override_values.rs`。公開のパスは `fandhe_silicon_core::wgsl` で、feature `wgsl` の裏 |
+| 公開の名前 | `resolve_overrides`・`OverrideValue` |
+| 入力 | `CheckedModule`、値を求める `override` の集合（`OverrideIndex` の並び）、渡す定数の並び（鍵は `@id` の番号か名前） |
+| 返し | 集合の `override` と、値を渡されていないものの初期値が参照する `override` の値。宣言の順で、集合の重複は 1 件。失敗は `InvalidArgument` か `ArtifactRejected { kind: "wgsl" }` |
+| 照らす順 | 渡し方、鍵と型の照合、値の欠け、初期値の評価。最初の 1 件で止める。値を渡した `override` の初期値は評価しない |
+| 誤り | 固定の英語の句と、渡した列の位置または宣言の位置。識別子と鍵の名前は載せない |
+
+試験の所在は `override_values.rs` の `tests`。
