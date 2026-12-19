@@ -229,3 +229,16 @@ private spec 側の記録に従う（ポインタのみ）。
 | `eighteen_functions_are_rejected_where_a_constant_is_required` | `const`・`const_assert`・配列の個数・`@binding` の引数では失敗し、`let` の初期値では通る |
 | `constant_values_are_limited_to_65536_elements`・`constant_reference_chains_are_evaluated_up_to_128_links` | 上限ちょうどは通り、1 つ超えると失敗 |
 | `long_constant_evaluations_are_rejected_without_a_panic` | 手数の上限を大きく超える入力は失敗 |
+
+## `override` と属性の試験
+
+所在は `crates/core/tests/wgsl_semantics.rs`。公開の入口だけを使い、`reason` の全文・位置・返る値をリテラルで照らす。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `override_declarations_are_checked` | `@id` の範囲・重複、型、初期値の違いは位置つきの失敗。受理は番号・型・既定値の有無まで確かめる |
+| `override_arguments_are_checked_first`・`override_keys_and_types_must_match` | 集合の範囲外・鍵の重複・有限でない値は引数の失敗、鍵と型の不一致は位置なしの失敗で、前者が先 |
+| `missing_override_values_are_limited_to_what_is_needed`・`override_initializers_are_evaluated_last` | 値の欠けは閉包の中だけで失敗し、初期値の評価は最後 |
+| `override_defaults_are_returned_for_every_type` | 8 型の既定値が型どおりに返る |
+| `attribute_shapes_are_checked`・`statement_attributes_are_rejected` | 属性の名前・場所・組合せ・繰り返し・引数の数は位置つきの失敗。正しい形は通る |
+| `attribute_values_are_checked` | 属性の引数の負・小数・`true`・`override` の参照は失敗、`const` の参照は通る |
