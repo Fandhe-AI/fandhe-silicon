@@ -216,16 +216,15 @@ impl Body<'_, '_> {
                 if !callable {
                     return err(NOT_FUNCTION, call.callee.name.span);
                 }
-                self.checker.call_result(locals, call)?;
-                let params = match self.resolution.binding(&call.callee.name) {
-                    Some(Binding::Module(n)) => self.checker.function_params(n),
-                    _ => None,
-                };
+                let parameters = self.checker.call_typed(locals, call)?.parameters;
+                let mut folded = Vec::new();
                 for (index, argument) in call.arguments.iter().enumerate() {
-                    let folded = self.fold_value(locals, argument)?;
-                    if let Some(param) = params.and_then(|p| p.get(index)) {
-                        self.concretize_to(folded, param, argument.span)?;
+                    if let Some(value) = self.fold_value(locals, argument)? {
+                        folded.push((index, value));
                     }
+                }
+                if let Some(ev) = self.evaluator {
+                    ev.convert_arguments(parameters.as_deref(), &folded, call)?;
                 }
                 Ok(())
             }

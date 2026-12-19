@@ -84,6 +84,23 @@ pub(crate) struct Typed {
     pub(crate) component: bool,
 }
 
+/// 呼び出しの型づけの結果。
+pub(crate) struct CallTyped {
+    /// 結果。値を返さない呼び出しは `None`。
+    pub(crate) result: Option<Typed>,
+    /// 選ばれた形の仮引数の型（引数と同じ数）。型の構築など仮引数を持たない呼び出しは `None`。
+    pub(crate) parameters: Option<Vec<Type>>,
+}
+
+impl CallTyped {
+    fn constructed(result: Typed) -> Self {
+        Self {
+            result: Some(result),
+            parameters: None,
+        }
+    }
+}
+
 impl Typed {
     /// 値の式。
     pub(crate) fn value(ty: Type, stage: Stage) -> Self {
@@ -1330,6 +1347,17 @@ impl<'a> Checker<'a> {
         locals: &LocalTypes,
         call: &CallExpression,
     ) -> Result<Option<Typed>, SemanticError> {
+        self.call_typed(locals, call).map(|c| c.result)
+    }
+
+    /// 呼び出しの結果と、選ばれた形の仮引数の型（引数ごとの変換先）。
+    /// 式の呼び出しと文の呼び出しが、定数の引数を同じ基準で範囲検証するための入口。
+    /// 仮引数の型はユーザー関数と組み込み関数だけが持ち、型の構築などは `None`。
+    pub(crate) fn call_typed(
+        &self,
+        locals: &LocalTypes,
+        call: &CallExpression,
+    ) -> Result<CallTyped, SemanticError> {
         let callee = &call.callee;
         let text = self.text(&callee.name)?;
         let mut args = Vec::with_capacity(call.arguments.len());
@@ -1339,16 +1367,21 @@ impl<'a> Checker<'a> {
         match self.resolution.binding(&callee.name) {
             Some(Binding::BuiltinFunction) => self.builtin_call(text, call, &args),
             Some(Binding::Module(number)) => match self.decl(number) {
-                Some(Decl::Function(sig)) => self.user_call(call, sig, &args),
+                Some(Decl::Function(sig)) => {
+                    self.user_call(call, sig, &args).map(|result| CallTyped {
+                        result,
+                        parameters: Some(sig.params.clone()),
+                    })
+                }
                 Some(Decl::Alias(_) | Decl::Struct(_)) if callee.template_list.is_some() => {
                     err(BAD_TEMPLATE, callee.span)
                 }
                 Some(Decl::Alias(ty)) => self
                     .construct(Target::Explicit(ty.clone()), &args, call)
-                    .map(Some),
+                    .map(CallTyped::constructed),
                 Some(Decl::Struct(_)) => self
                     .construct(Target::Explicit(Type::Struct(number)), &args, call)
-                    .map(Some),
+                    .map(CallTyped::constructed),
                 _ => err(NOT_CALLABLE, callee.name.span),
             },
             Some(Binding::PredeclaredType) => {
@@ -1357,7 +1390,8 @@ impl<'a> Checker<'a> {
                 }
                 let ty = predeclared_type(text)
                     .ok_or_else(|| SemanticError::new(NOT_CALLABLE, callee.name.span))?;
-                self.construct(Target::Explicit(ty), &args, call).map(Some)
+                self.construct(Target::Explicit(ty), &args, call)
+                    .map(CallTyped::constructed)
             }
             Some(Binding::TypeGenerator) => {
                 let target = match (&callee.template_list, type_generator(text)) {
@@ -1371,7 +1405,8 @@ impl<'a> Checker<'a> {
                     (None, Some(TypeGenerator::Array)) => Target::PartialArray,
                     _ => return err(NOT_CALLABLE, callee.name.span),
                 };
-                self.construct(target, &args, call).map(Some)
+                self.construct(target, &args, call)
+                    .map(CallTyped::constructed)
             }
             _ => err(NOT_CALLABLE, callee.name.span),
         }
@@ -1382,7 +1417,7 @@ impl<'a> Checker<'a> {
         text: &str,
         call: &CallExpression,
         args: &[Typed],
-    ) -> Result<Option<Typed>, SemanticError> {
+    ) -> Result<CallTyped, SemanticError> {
         let template = match &call.callee.template_list {
             Some(list) => match list.arguments.as_slice() {
                 [one] => Some(self.type_arg(one)?),
@@ -1407,7 +1442,10 @@ impl<'a> Checker<'a> {
             let overload = word
                 .resolve(template.as_ref(), &types, all_constant)
                 .map_err(to_error)?;
-            return Ok(Some(Typed::value(overload.result, stage)));
+            return Ok(CallTyped {
+                result: Some(Typed::value(overload.result, stage)),
+                parameters: Some(overload.parameters),
+            });
         }
         let Some(word) = resource_builtin(text) else {
             return err(NOT_CALLABLE, call.callee.name.span);
@@ -1427,7 +1465,10 @@ impl<'a> Checker<'a> {
                 return err(NOT_CONST_ARGUMENT, span);
             }
         }
-        Ok(overload.result.map(|ty| Typed::value(ty, Stage::Runtime)))
+        Ok(CallTyped {
+            result: overload.result.map(|ty| Typed::value(ty, Stage::Runtime)),
+            parameters: Some(overload.parameters),
+        })
     }
 
     fn user_call(

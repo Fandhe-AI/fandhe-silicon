@@ -1932,25 +1932,10 @@ impl<'a> ConstEvaluator<'a> {
         let mut values = Vec::with_capacity(call.arguments.len());
         let mut all_constant = true;
         let mut const_args: Vec<(usize, ConstValue)> = Vec::new();
-        let params = match self.resolution.binding(&call.callee.name) {
-            Some(Binding::Module(number)) => checker.function_params(number),
-            _ => None,
-        };
         for (index, argument) in call.arguments.iter().enumerate() {
             match self.evaluate(checker, locals, argument)? {
                 Some(value) => {
-                    // ユーザー関数の実引数は、仮引数の型へ入る値かを照らす。
-                    if let Some(param) = params.and_then(|p| p.get(index)) {
-                        self.convert(value.clone(), param, argument.span)?;
-                    }
-                    if !all_constant
-                        || matches!(
-                            self.resolution.binding(&call.callee.name),
-                            Some(Binding::BuiltinFunction)
-                        )
-                    {
-                        const_args.push((index, value.clone()));
-                    }
+                    const_args.push((index, value.clone()));
                     values.push(value);
                 }
                 None => all_constant = false,
@@ -1958,11 +1943,9 @@ impl<'a> ConstEvaluator<'a> {
         }
         match self.resolution.binding(&call.callee.name) {
             Some(Binding::BuiltinFunction) => {
-                let typed = checker.call_result(locals, call)?;
-                if !all_constant || !typed.is_some_and(|t| t.stage == Stage::Const) {
-                    if !all_constant {
-                        self.builtin_arg_range(checker, locals, call, &const_args)?;
-                    }
+                let typed = checker.call_typed(locals, call)?;
+                self.convert_arguments(typed.parameters.as_deref(), &const_args, call)?;
+                if !all_constant || !typed.result.is_some_and(|t| t.stage == Stage::Const) {
                     return Ok(None);
                 }
                 let name = call
@@ -1978,6 +1961,7 @@ impl<'a> ConstEvaluator<'a> {
                     slot.and_then(|s| self.unit.declarations.get(s)),
                     Some(Declaration::Function(_))
                 ) {
+                    self.convert_arguments(checker.function_params(number), &const_args, call)?;
                     return Ok(None);
                 }
                 self.construct_call(checker, locals, call, all_constant, values)
@@ -1989,38 +1973,22 @@ impl<'a> ConstEvaluator<'a> {
         }
     }
 
-    /// 定数でない引数を持つ組み込み関数の呼び出しで、定数の引数が具体の引数の葉へ入るかを照らす。
-    /// 具体の数値の葉を持つ引数があるとき、その葉へ定数の抽象の葉を変換して範囲外を拒否する。
-    fn builtin_arg_range(
+    /// 呼び出しの定数の引数を、選ばれた形の仮引数の型へ個別に変換して範囲外を拒否する。
+    /// 式の呼び出し（ユーザー関数・組み込み関数）と文の呼び出しの共通の入口。
+    /// `parameters` は引数ごとの変換先（`Checker::call_typed` が返す）で、`None` なら何もしない。
+    pub(crate) fn convert_arguments(
         &self,
-        checker: &Checker<'_>,
-        locals: &LocalTypes,
-        call: &CallExpression,
+        parameters: Option<&[Type]>,
         const_args: &[(usize, ConstValue)],
+        call: &CallExpression,
     ) -> Eval<()> {
-        let mut target = None;
-        for argument in &call.arguments {
-            let leaf = checker.value(locals, argument)?.ty.leaf_scalar();
-            if let Some(s) = leaf
-                && !s.is_abstract()
-                && s != Scalar::Concrete(WgslScalar::Bool)
-            {
-                target = Some(s);
-                break;
-            }
-        }
-        let Some(target) = target else {
+        let Some(parameters) = parameters else {
             return Ok(());
         };
         for (index, value) in const_args {
-            let span = call.arguments.get(*index).map_or(call.span, |a| a.span);
-            if let Some(flat) = flatten(value) {
-                for leaf in &flat.leaves {
-                    if matches!(leaf, ScalarValue::Bool(_)) {
-                        continue;
-                    }
-                    auto_leaf(leaf, target).map_err(|m| SemanticError::new(m, span))?;
-                }
+            if let Some(param) = parameters.get(*index) {
+                let span = call.arguments.get(*index).map_or(call.span, |a| a.span);
+                self.convert(value.clone(), param, span)?;
             }
         }
         Ok(())
@@ -2518,6 +2486,44 @@ mod tests {
         assert!(runtime("p << 1").is_ok());
         assert!(runtime("max(p, 3000000000)").is_err());
         assert_eq!(runtime("max(p, 1)"), Ok(None));
+    }
+
+    /// 関数の本体を丸ごと型づけし（定数の評価つき）、最初の拒否を返す。文の呼び出しの照合に使う。
+    fn bodies(source: &str) -> Result<(), Failure> {
+        run(source, |ev, checker, unit, resolution| {
+            crate::wgsl::typecheck_stmt::check_bodies(checker, unit, resolution, Some(ev))
+        })
+    }
+
+    #[test]
+    fn builtin_arguments_convert_per_parameter() {
+        let call = |expr: &str| runtime(expr).map(|_| ());
+        // 仮引数ごとに個別の変換先を使う。
+        assert!(call("ldexp(1.5f, 3000000000)").is_err());
+        assert!(call("ldexp(1.5f, 3)").is_ok());
+        assert!(call("extractBits(p, -1, 1)").is_err());
+        assert!(call("extractBits(p, 0, 1)").is_ok());
+        assert!(call("extractBits(-1, u32(p), 1)").is_ok());
+        assert!(call("extractBits(-1, u32(p), -1)").is_err());
+        assert!(call("max(u32(p), -1)").is_err());
+        assert!(call("max(u32(p), 1)").is_ok());
+    }
+
+    #[test]
+    fn call_statements_use_the_overload_parameters() {
+        let ok = |body: &str| bodies(&format!("fn f(x: u32, a: i32) {{ {body} }}\n"));
+        assert!(ok("_ = max(x, -1);").is_err());
+        assert!(ok("_ = max(x, 1);").is_ok());
+        let atomic = |arg: &str| {
+            bodies(&format!(
+                "var<workgroup> w: atomic<u32>;\nfn f() {{ atomicAdd(&w, {arg}); }}\n"
+            ))
+        };
+        assert!(atomic("-1").is_err());
+        assert!(atomic("1").is_ok());
+        let user = |arg: &str| bodies(&format!("fn g(v: u32) {{}}\nfn f() {{ g({arg}); }}\n"));
+        assert!(user("-1").is_err());
+        assert!(user("1").is_ok());
     }
 
     #[test]
