@@ -1505,11 +1505,7 @@ fn declared(source: &str) -> Vec<(usize, WgslScalar, Option<u32>, bool)> {
         .iter()
         .enumerate()
         .map(|(i, o)| {
-            assert_eq!(
-                module.overrides()[i].index(),
-                o.index(),
-                "{source:?}: index"
-            );
+            assert_eq!(o.index().get() as usize, i, "{source:?}: index");
             (i, o.scalar(), o.id(), o.has_default())
         })
         .collect()
