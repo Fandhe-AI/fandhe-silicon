@@ -1190,14 +1190,30 @@ impl<'a> ConstEvaluator<'a> {
         }
     }
 
-    fn memo_get(
+    /// 控えの有無だけを複製なしで調べる。
+    fn memo_contains(memo: &RefCell<HashMap<u32, ConstValue>>, key: u32, span: Span) -> Eval<bool> {
+        match memo.try_borrow() {
+            Ok(map) => Ok(map.contains_key(&key)),
+            Err(_) => fail(NO_VALUE, span),
+        }
+    }
+
+    /// 控えの値を、複製の前に大きさの分の手数を数えてから返す。
+    fn memo_get_charged(
+        &self,
         memo: &RefCell<HashMap<u32, ConstValue>>,
         key: u32,
         span: Span,
     ) -> Eval<Option<ConstValue>> {
-        match memo.try_borrow() {
-            Ok(map) => Ok(map.get(&key).cloned()),
-            Err(_) => fail(NO_VALUE, span),
+        let Ok(map) = memo.try_borrow() else {
+            return fail(NO_VALUE, span);
+        };
+        match map.get(&key) {
+            Some(value) => {
+                self.tick(value.scalar_count(), span)?;
+                Ok(Some(value.clone()))
+            }
+            None => Ok(None),
         }
     }
 
@@ -1533,7 +1549,7 @@ impl<'a> ConstEvaluator<'a> {
     // ---- const の値 ----
 
     fn eval_module_const(&self, checker: &Checker<'_>, index: u32, d: &ConstDecl) -> Eval<()> {
-        if Self::memo_get(&self.module_memo, index, d.span)?.is_some() {
+        if Self::memo_contains(&self.module_memo, index, d.span)? {
             return Ok(());
         }
         let value = self.constant(checker, &LocalTypes::default(), &d.initializer)?;
@@ -1548,9 +1564,8 @@ impl<'a> ConstEvaluator<'a> {
     pub(crate) fn module_constant(&self, checker: &Checker<'_>, decl: u32) -> Eval<ConstValue> {
         let span = Span::new(0, 0);
         self.tick(1, span)?;
-        if let Some(value) = Self::memo_get(&self.module_memo, decl, span)? {
-            // 控えの値の複製は大きさの分だけ手数を数える（最大でも複製 1 回分で止まる）。
-            self.tick(value.scalar_count(), span)?;
+        // 控えの値は複製の前に大きさの分の手数を数える。
+        if let Some(value) = self.memo_get_charged(&self.module_memo, decl, span)? {
             return Ok(value);
         }
         if self.walking.get() {
@@ -1560,10 +1575,8 @@ impl<'a> ConstEvaluator<'a> {
         let walked = self.walk_to(checker, decl);
         self.walking.set(false);
         walked?;
-        let value = Self::memo_get(&self.module_memo, decl, span)?
-            .ok_or_else(|| SemanticError::new(NO_VALUE, span))?;
-        self.tick(value.scalar_count(), span)?;
-        Ok(value)
+        self.memo_get_charged(&self.module_memo, decl, span)?
+            .ok_or_else(|| SemanticError::new(NO_VALUE, span))
     }
 
     fn walk_to(&self, checker: &Checker<'_>, decl: u32) -> Eval<()> {
@@ -1594,8 +1607,7 @@ impl<'a> ConstEvaluator<'a> {
             .local_consts
             .get(&local)
             .map_or(Span::new(0, 0), |d| d.span);
-        if let Some(value) = Self::memo_get(&self.local_memo, local, span)? {
-            self.tick(value.scalar_count(), span)?;
+        if let Some(value) = self.memo_get_charged(&self.local_memo, local, span)? {
             return Ok(value);
         }
         let Some(decl) = self.local_consts.get(&local).copied() else {
