@@ -1488,7 +1488,10 @@ impl<'a> ConstEvaluator<'a> {
             }
             ExpressionKind::Binary(b) => {
                 let mut current = self.evaluate(checker, locals, &b.first)?;
+                let mut left_ty = checker.value(locals, &b.first)?.ty;
                 for operand in &b.rest {
+                    let right_ty = checker.value(locals, &operand.operand)?.ty;
+                    let operator_ty = binary_type(operand.operator, &left_ty, &right_ty);
                     // 短絡: 左辺で決まるときは右辺を評価しない。右辺が定数式のときだけ左辺の値を保つ。
                     let decided = matches!(
                         (operand.operator, &current),
@@ -1512,8 +1515,17 @@ impl<'a> ConstEvaluator<'a> {
                         (Some(l), Some(r)) => {
                             Some(self.binary(operand.operator, operand.operator_span, l, r)?)
                         }
+                        (Some(l), None) => {
+                            self.operand_range(operand.operator, &l, &left_ty, &right_ty, e.span)?;
+                            None
+                        }
+                        (None, Some(r)) => {
+                            self.operand_range(operand.operator, &r, &right_ty, &left_ty, e.span)?;
+                            None
+                        }
                         _ => None,
                     };
+                    left_ty = operator_ty.unwrap_or(left_ty);
                 }
                 Ok(current)
             }
@@ -1540,6 +1552,33 @@ impl<'a> ConstEvaluator<'a> {
                 Ok(current)
             }
         }
+    }
+
+    /// 片方の被演算子だけが定数式のとき、その値を相手の具体の型の葉へ変換できるか照らす。
+    /// 式全体は定数式でなくても、`x + -1`（`x: u32`）のような範囲外を拒否する。シフトは対象外。
+    fn operand_range(
+        &self,
+        op: BinaryOperator,
+        constant: &ConstValue,
+        constant_ty: &Type,
+        other_ty: &Type,
+        span: Span,
+    ) -> Eval<()> {
+        if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
+            return Ok(());
+        }
+        let (Some(a), Some(b)) = (constant_ty.leaf_scalar(), other_ty.leaf_scalar()) else {
+            return Ok(());
+        };
+        let Some(common) = a.combine(b) else {
+            return Ok(());
+        };
+        if let Some(flat) = flatten(constant) {
+            for leaf in &flat.leaves {
+                auto_leaf(leaf, common).map_err(|m| SemanticError::new(m, span))?;
+            }
+        }
+        Ok(())
     }
 
     fn identifier(

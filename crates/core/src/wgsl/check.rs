@@ -328,6 +328,10 @@ mod tests {
             "fn g(a: u32) -> u32 { return a; }\nfn f() { let y = g(-1); }",
             "fn f() -> u32 { return -1; }",
             "fn f(s: i32) { switch s { case 3000000000: {} default: {} } }",
+            "fn f(x: u32) { let y = x + -1; }",
+            "fn f(x: u32) { let y = -1 + x; }",
+            "fn f(x: u32) { let y = x * 2 + -1; }",
+            "fn f(x: i32) { let y = x < 3000000000; }",
         ] {
             assert!(check_source(source).is_err(), "{source}");
         }
@@ -337,6 +341,7 @@ mod tests {
             "fn f() -> u32 { return 1; }",
             "fn f() { var x: u32 = 0; x += 1; x <<= 2; var y: i32 = 0; y -= 5; }",
             "fn g(a: u32) {}\nfn f() { g(1); g(4294967295); }",
+            "fn f(x: u32, z: i32) { let y = x + 1; let w = z + -1; let v = x << 1; }",
         ] {
             assert!(check_source(source).is_ok(), "{source}");
         }
