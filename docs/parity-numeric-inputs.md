@@ -44,7 +44,7 @@ cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_
 cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_
 ```
 
-lib の試験 8 本（sha256 の一致・2 回の生成で同じバイト列・`Boundary` の行の数と lo > hi の `Clamp`・選ぶ群の条件・変換結果・flush・旗・fast_math_sensitive）と doctest 2 本。
+lib の試験 9 本（sha256 の一致・2 回の生成で同じバイト列・`Boundary` の行の数と lo > hi の `Clamp`・選ぶ群の条件・変換結果・i32・u32 への変換結果・flush・旗・fast_math_sensitive）と doctest 2 本。
 
 ## 比べ方（numeric_compare）
 
@@ -72,7 +72,7 @@ lib の試験 9 本（整数の行の幅・誤りの順・`coincident`・NaN の
 cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs
 ```
 
-6 本（`6 passed`）。
+17 本（`17 passed`）。
 
 - `boundary_values_are_fixed`: f16・f32・f64 の境界の 15 値がリテラルの並びと一致し、f16 は `S_VALUES` と同じ並び。
 - `boundary_rows_cover_all_tuples`: 型ごとの `Boundary` の行が 15 値の全組を重複なく覆い、合計 7,890 行。lo > hi の `Clamp` を独立に数えて `clamp_bounds_inverted()` と一致し、その行の `keep()`・`flush()` は `None`。
@@ -83,7 +83,7 @@ cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_
 
 ## 外からの試験（比べ方）
 
-同じ `crates/core/tests/parity_numeric_inputs.rs` に、比べ方の公開の関数（`classify_bits`・`classify_nan_propagation`・`classify_fma_rounding`・`tally_bits`）と `fast_math_sensitive` を呼ぶ試験を足す（TASK-2150）。期待はリテラルか試験の中の独立した数え方で書き、製品の関数から作らない。このファイルの試験は合わせて 12 本（`12 passed`）。
+同じ `crates/core/tests/parity_numeric_inputs.rs` に、比べ方の公開の関数（`classify_bits`・`classify_nan_propagation`・`classify_fma_rounding`・`tally_bits`）と `fast_math_sensitive` を呼ぶ試験を足す（TASK-2150）。期待はリテラルか試験の中の独立した数え方で書き、製品の関数から作らない。このファイルの試験は合わせて 17 本（`17 passed`）。
 
 ```text
 cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs
