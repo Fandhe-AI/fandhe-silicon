@@ -513,6 +513,74 @@ mod tests {
         assert_eq!(got, want);
     }
 
+    /// 宣言の順に並べた期待値（バイト数、シェーダー入力の（成分の型の番号、成分数））。
+    /// `None` は `shader_input()` が `None` の形式。
+    const EXPECTED: [(u64, Option<(usize, u32)>); 45] = [
+        (1, Some((0, 1))),  // Uint8
+        (2, Some((0, 2))),  // Uint8x2
+        (4, Some((0, 4))),  // Uint8x4
+        (1, Some((1, 1))),  // Sint8
+        (2, Some((1, 2))),  // Sint8x2
+        (4, Some((1, 4))),  // Sint8x4
+        (1, Some((2, 1))),  // Unorm8
+        (2, Some((2, 2))),  // Unorm8x2
+        (4, Some((2, 4))),  // Unorm8x4
+        (1, Some((2, 1))),  // Snorm8
+        (2, Some((2, 2))),  // Snorm8x2
+        (4, Some((2, 4))),  // Snorm8x4
+        (2, Some((0, 1))),  // Uint16
+        (4, Some((0, 2))),  // Uint16x2
+        (8, Some((0, 4))),  // Uint16x4
+        (2, Some((1, 1))),  // Sint16
+        (4, Some((1, 2))),  // Sint16x2
+        (8, Some((1, 4))),  // Sint16x4
+        (2, Some((2, 1))),  // Unorm16
+        (4, Some((2, 2))),  // Unorm16x2
+        (8, Some((2, 4))),  // Unorm16x4
+        (2, Some((2, 1))),  // Snorm16
+        (4, Some((2, 2))),  // Snorm16x2
+        (8, Some((2, 4))),  // Snorm16x4
+        (2, Some((2, 1))),  // Float16
+        (4, Some((2, 2))),  // Float16x2
+        (8, Some((2, 4))),  // Float16x4
+        (4, Some((2, 1))),  // Float32
+        (8, Some((2, 2))),  // Float32x2
+        (12, Some((2, 3))), // Float32x3
+        (16, Some((2, 4))), // Float32x4
+        (4, Some((0, 1))),  // Uint32
+        (8, Some((0, 2))),  // Uint32x2
+        (12, Some((0, 3))), // Uint32x3
+        (16, Some((0, 4))), // Uint32x4
+        (4, Some((1, 1))),  // Sint32
+        (8, Some((1, 2))),  // Sint32x2
+        (12, Some((1, 3))), // Sint32x3
+        (16, Some((1, 4))), // Sint32x4
+        (8, None),          // Float64
+        (16, None),         // Float64x2
+        (24, None),         // Float64x3
+        (32, None),         // Float64x4
+        (4, Some((2, 4))),  // Unorm10_10_10_2
+        (4, Some((2, 4))),  // Unorm8x4Bgra
+    ];
+
+    #[test]
+    fn vertex_format_values_match_expected_table_for_all_formats() {
+        for f in VertexFormat::ALL {
+            let (size, input) = EXPECTED[format_index(*f)];
+            assert_eq!(f.byte_size(), size, "byte_size of {f:?}");
+            let got = f
+                .shader_input()
+                .map(|i| (scalar_index(i.scalar()), i.components()));
+            assert_eq!(got, input, "shader_input of {f:?}");
+            assert_eq!(f.is_64bit(), input.is_none(), "is_64bit of {f:?}");
+            assert_eq!(
+                f.is_64bit(),
+                f.shader_input().is_none(),
+                "consistency of {f:?}"
+            );
+        }
+    }
+
     #[test]
     fn vertex_shader_scalar_values_are_complete_and_in_order() {
         let all = [
