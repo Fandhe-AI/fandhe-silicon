@@ -1964,10 +1964,10 @@ impl<'a> ConstEvaluator<'a> {
                     self.convert_arguments(checker.function_params(number), &const_args, call)?;
                     return Ok(None);
                 }
-                self.construct_call(checker, locals, call, all_constant, values)
+                self.construct_call(checker, locals, call, (all_constant, values, &const_args))
             }
             Some(Binding::PredeclaredType | Binding::TypeGenerator) => {
-                self.construct_call(checker, locals, call, all_constant, values)
+                self.construct_call(checker, locals, call, (all_constant, values, &const_args))
             }
             _ => Ok(None),
         }
@@ -1999,10 +1999,12 @@ impl<'a> ConstEvaluator<'a> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         call: &CallExpression,
-        all_constant: bool,
-        values: Vec<ConstValue>,
+        (all_constant, values, const_args): (bool, Vec<ConstValue>, &[(usize, ConstValue)]),
     ) -> Eval<Option<ConstValue>> {
         if !all_constant {
+            // 非定数の引数があっても、定数の引数は要素・メンバーの型へ入るかを照らす。
+            let typed = checker.call_typed(locals, call)?;
+            self.convert_arguments(typed.parameters.as_deref(), const_args, call)?;
             return Ok(None);
         }
         let typed = checker
@@ -2507,6 +2509,29 @@ mod tests {
         assert!(call("extractBits(-1, u32(p), -1)").is_err());
         assert!(call("max(u32(p), -1)").is_err());
         assert!(call("max(u32(p), 1)").is_ok());
+    }
+
+    #[test]
+    fn constructor_arguments_convert_per_element() {
+        let src = |ty: &str, body: &str| {
+            bodies(&format!(
+                "struct S {{ a: u32, b: u32 }}\nfn f(x: u32, v: vec2<u32>) {{ {ty} {body}; }}\n"
+            ))
+        };
+        let init = |e: &str| src("let y =", e);
+        assert!(init("vec2<u32>(x, -1)").is_err());
+        assert!(init("vec2<u32>(x, 1)").is_ok());
+        assert!(init("vec2(x, -1)").is_err());
+        assert!(init("vec2(x, 1)").is_ok());
+        assert!(init("vec3<u32>(v, -1)").is_err());
+        assert!(init("vec3<u32>(v, 1)").is_ok());
+        assert!(init("array<u32, 2>(x, -1)").is_err());
+        assert!(init("array<u32, 2>(x, 1)").is_ok());
+        assert!(init("array(x, -1)").is_err());
+        assert!(init("S(x, -1)").is_err());
+        assert!(init("S(x, 1)").is_ok());
+        assert!(init("mat2x2<f32>(f32(x), -1, 1, 1)").is_ok());
+        assert!(init("mat2x2<f32>(f32(x), 1e50, 1, 1)").is_err());
     }
 
     #[test]
