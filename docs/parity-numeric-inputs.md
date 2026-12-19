@@ -167,3 +167,61 @@ feature なしの `cargo test -p fandhe-silicon-core` は failed 0 で、出力�
 | 結論 | success |
 
 5/6 の squash 自身の push の run（`50282905243`）の結論は cancelled。
+
+## 完了の条件の確かめ（i32・u32 への変換）
+
+引く対象は `429e90440f872c0b52b8138391242f1b9eec356c`（8/9 の squash）。作業木の 3 つのファイル（`parity/numeric_inputs.rs`・`parity/numeric_compare.rs`・`tests/parity_numeric_inputs.rs`）は、`git diff 429e9044 -- <3 ファイル>` で、この squash との差が 0。
+
+### 名前の所在
+
+`ConvertTarget` の変種は `git grep -nE '^ *I32,$'` と `git grep -nE '^ *U32,$'` で引いた。関数は `git grep -nE '^ *(pub(\([a-z]+\))? )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。
+
+| 段 | ファイル | 名前 | 件数 |
+| -- | -------- | ---- | ---- |
+| 7/9 | `parity/numeric_inputs.rs` | `ConvertTarget::I32`・`ConvertTarget::U32` | 各 1 |
+| 7/9 | 同上の module の試験 | `conversion_to_32_bit_integers` | 1 |
+| 8/9 | `tests/parity_numeric_inputs.rs` の試験 5 | `int_conversion_rows_saturate_then_truncate`・`int_conversion_rows_differ_from_cast`・`int_conversion_flush_matches_keep`・`int_conversion_compare_width`・`table_counts_after_int_conversion` | 各 1 |
+
+### 試験の件数
+
+このブランチの作業木で流した。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features test-support --test parity_numeric_inputs` | 17 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --lib parity::numeric_` | 18 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --doc parity::numeric_` | 6 | 0 | 0 |
+
+### 表の行の数と sha256
+
+`numeric_input_table()` の `rows()` を (群, 型) で数えた値を、試験 `table_counts_after_int_conversion` が assert する。
+
+| 群 | f16 | f32 | f64 |
+| -- | --- | --- | --- |
+| `Boundary` | 7,890 | 7,890 | 7,890 |
+| `OutputSubnormal` | 256 | 320 | 320 |
+| `FmaRounding` | 64 | 64 | 64 |
+| `Conversion` | 0 | 252 | 0 |
+| 型の合計 | 8,210 | 8,526 | 8,274 |
+
+総計は 25,010 行。`NUMERIC_INPUT_TABLE_SHA256` の 16 進は `c64f51f8a83b4b96c7c1fa01077432c30afbc3a15a67ad3a69bfb37a7463910c`。module の試験 `sha256_matches_constant` が通る。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、3 つのファイルのどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`git show <squash>`）で測った。依存はルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`。
+
+| 段 | squash | 依存の差 | 変更行の `unsafe` | 変更行の `#[ignore` |
+| -- | ------ | -------- | ----------------- | ------------------- |
+| 7/9 | `281a6bb8` | 0 行 | 0 | 0 |
+| 8/9 | `429e9044` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 8/9 を祖先に持つ main の push の run | `50432002954`（head `429e90440f872c0b52b8138391242f1b9eec356c`） |
+| 結論 | success |
