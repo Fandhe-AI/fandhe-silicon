@@ -433,6 +433,7 @@ fn out_mask(r: &NumericRow) -> u64 {
     match r.op() {
         NumericOp::Convert(ConvertTarget::Snorm8 | ConvertTarget::Unorm8) => 0xFF,
         NumericOp::Convert(ConvertTarget::Snorm16 | ConvertTarget::Unorm16) => 0xFFFF,
+        NumericOp::Convert(ConvertTarget::I32 | ConvertTarget::U32) => 0xFFFF_FFFF,
         _ => match out_type(r.input_type(), r.op()) {
             Some(NumericType::F16) => 0xFFFF,
             Some(NumericType::F32) => 0xFFFF_FFFF,
@@ -654,6 +655,8 @@ fn tally_counts_by_op_and_type() {
         NumericOp::Convert(ConvertTarget::Snorm16),
         NumericOp::Convert(ConvertTarget::Unorm8),
         NumericOp::Convert(ConvertTarget::Unorm16),
+        NumericOp::Convert(ConvertTarget::I32),
+        NumericOp::Convert(ConvertTarget::U32),
     ];
     let mut total = 0;
     for op in ops {

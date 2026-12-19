@@ -67,6 +67,7 @@ fn output_of(row: &NumericRow) -> Output {
         NumericOp::Convert(ConvertTarget::F32) => Output::Float(NumericType::F32),
         NumericOp::Convert(ConvertTarget::Snorm8 | ConvertTarget::Unorm8) => Output::Int(8),
         NumericOp::Convert(ConvertTarget::Snorm16 | ConvertTarget::Unorm16) => Output::Int(16),
+        NumericOp::Convert(ConvertTarget::I32 | ConvertTarget::U32) => Output::Int(32),
         _ => Output::Float(row.input_type()),
     }
 }
