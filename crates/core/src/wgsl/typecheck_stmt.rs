@@ -192,6 +192,8 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    /// 文 1 つの検査。入れ子の文の再帰の道の上にあるので、入れ子を作らない文は
+    /// 枠の大きい `simple_statement` に任せ、この関数には振り分けだけを置く。
     fn statement(
         &self,
         locals: &mut LocalTypes,
@@ -199,14 +201,33 @@ impl Body<'_, '_> {
     ) -> Result<(), SemanticError> {
         match &statement.kind {
             StatementKind::Block(block) => self.block(locals, block),
-            StatementKind::Return(value) => {
-                self.return_statement(locals, value.as_ref(), statement)
-            }
             StatementKind::If(s) => self.if_statement(locals, s),
             StatementKind::Switch(s) => self.switch_statement(locals, s),
             StatementKind::Loop(s) => self.loop_statement(locals, s),
             StatementKind::For(s) => self.for_statement(locals, s),
             StatementKind::While(s) => self.while_statement(locals, s),
+            _ => self.simple_statement(locals, statement),
+        }
+    }
+
+    /// 入れ子を作らない文（宣言・代入・呼び出しなど）の検査。`statement` から呼ばれる。
+    #[inline(never)]
+    fn simple_statement(
+        &self,
+        locals: &mut LocalTypes,
+        statement: &Statement,
+    ) -> Result<(), SemanticError> {
+        match &statement.kind {
+            StatementKind::Return(value) => {
+                self.return_statement(locals, value.as_ref(), statement)
+            }
+            // 入れ子を作る文は `statement` が先に受けるので、ここへは来ない。来ても同じ検査に戻す。
+            StatementKind::Block(_)
+            | StatementKind::If(_)
+            | StatementKind::Switch(_)
+            | StatementKind::Loop(_)
+            | StatementKind::For(_)
+            | StatementKind::While(_) => self.statement(locals, statement),
             StatementKind::Call(call) => {
                 let callable = match self.resolution.binding(&call.callee.name) {
                     Some(Binding::BuiltinFunction) => true,

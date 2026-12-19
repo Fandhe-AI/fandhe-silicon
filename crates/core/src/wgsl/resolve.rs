@@ -598,56 +598,89 @@ impl<'a> Resolver<'a> {
         Ok(())
     }
 
+    /// 文 1 つの名前の引き。入れ子の文の再帰の道の上にあるので、振り分けだけを置き、
+    /// 腕の本体は種類ごとの別の関数（`#[inline(never)]`）へ出して枠を重ねない。
     fn statement(&mut self, statement: &'a Statement) -> Result<(), SemanticError> {
         match &statement.kind {
             StatementKind::Block(block) => self.block(block),
+            StatementKind::If(s) => self.if_statement(s),
+            StatementKind::Switch(s) => self.switch_statement(s),
+            StatementKind::Loop(s) => self.loop_statement(s),
+            StatementKind::For(s) => self.for_statement(s),
+            StatementKind::While(s) => self.while_statement(s),
+            _ => self.simple_statement(statement),
+        }
+    }
+
+    /// `if` 文。`statement` から呼ばれる。
+    #[inline(never)]
+    fn if_statement(&mut self, s: &'a super::ast::IfStatement) -> Result<(), SemanticError> {
+        self.attributes(&s.attributes)?;
+        self.expression(&s.condition)?;
+        self.block(&s.body)?;
+        for clause in &s.else_ifs {
+            self.expression(&clause.condition)?;
+            self.block(&clause.body)?;
+        }
+        match &s.otherwise {
+            Some(block) => self.block(block),
+            None => Ok(()),
+        }
+    }
+
+    /// `switch` 文。`statement` から呼ばれる。
+    #[inline(never)]
+    fn switch_statement(
+        &mut self,
+        s: &'a super::ast::SwitchStatement,
+    ) -> Result<(), SemanticError> {
+        self.attributes(&s.attributes)?;
+        self.expression(&s.selector)?;
+        self.attributes(&s.body_attributes)?;
+        for clause in &s.clauses {
+            for selector in &clause.selectors {
+                if let super::ast::CaseSelector::Expression(e) = selector {
+                    self.expression(e)?;
+                }
+            }
+            self.block(&clause.body)?;
+        }
+        Ok(())
+    }
+
+    /// `loop` 文。`statement` から呼ばれる。
+    #[inline(never)]
+    fn loop_statement(&mut self, s: &'a super::ast::LoopStatement) -> Result<(), SemanticError> {
+        self.attributes(&s.attributes)?;
+        self.scopes.push(HashMap::new());
+        let result = self.loop_body(s);
+        self.scopes.pop();
+        result
+    }
+
+    /// `for` 文。`statement` から呼ばれる。
+    #[inline(never)]
+    fn for_statement(&mut self, s: &'a super::ast::ForStatement) -> Result<(), SemanticError> {
+        self.attributes(&s.attributes)?;
+        self.scopes.push(HashMap::new());
+        let result = self.for_parts(s);
+        self.scopes.pop();
+        result
+    }
+
+    /// `while` 文。`statement` から呼ばれる。
+    #[inline(never)]
+    fn while_statement(&mut self, s: &'a super::ast::WhileStatement) -> Result<(), SemanticError> {
+        self.attributes(&s.attributes)?;
+        self.expression(&s.condition)?;
+        self.block(&s.body)
+    }
+
+    /// 入れ子を作らない文（宣言・代入・呼び出しなど）。`statement` から呼ばれる。
+    #[inline(never)]
+    fn simple_statement(&mut self, statement: &'a Statement) -> Result<(), SemanticError> {
+        match &statement.kind {
             StatementKind::Return(value) => self.optional_expression(value.as_ref()),
-            StatementKind::If(s) => {
-                self.attributes(&s.attributes)?;
-                self.expression(&s.condition)?;
-                self.block(&s.body)?;
-                for clause in &s.else_ifs {
-                    self.expression(&clause.condition)?;
-                    self.block(&clause.body)?;
-                }
-                match &s.otherwise {
-                    Some(block) => self.block(block),
-                    None => Ok(()),
-                }
-            }
-            StatementKind::Switch(s) => {
-                self.attributes(&s.attributes)?;
-                self.expression(&s.selector)?;
-                self.attributes(&s.body_attributes)?;
-                for clause in &s.clauses {
-                    for selector in &clause.selectors {
-                        if let super::ast::CaseSelector::Expression(e) = selector {
-                            self.expression(e)?;
-                        }
-                    }
-                    self.block(&clause.body)?;
-                }
-                Ok(())
-            }
-            StatementKind::Loop(s) => {
-                self.attributes(&s.attributes)?;
-                self.scopes.push(HashMap::new());
-                let result = self.loop_body(s);
-                self.scopes.pop();
-                result
-            }
-            StatementKind::For(s) => {
-                self.attributes(&s.attributes)?;
-                self.scopes.push(HashMap::new());
-                let result = self.for_parts(s);
-                self.scopes.pop();
-                result
-            }
-            StatementKind::While(s) => {
-                self.attributes(&s.attributes)?;
-                self.expression(&s.condition)?;
-                self.block(&s.body)
-            }
             StatementKind::Call(call) => self.call(call),
             StatementKind::Let(d) => {
                 self.optional_type(d.ty.as_ref())?;
