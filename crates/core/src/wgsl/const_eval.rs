@@ -1548,10 +1548,16 @@ impl<'a> ConstEvaluator<'a> {
                 let mut current = self.evaluate(checker, locals, &p.base)?;
                 for accessor in &p.accessors {
                     match accessor {
-                        Accessor::Index { index, span } => {
-                            let index = self.evaluate(checker, locals, index)?;
+                        Accessor::Index { index: ie, span } => {
+                            let index = self.evaluate(checker, locals, ie)?;
                             current = match (current, index) {
                                 (Some(base), Some(i)) => Some(self.index(base, &i, *span)?),
+                                (None, Some(i)) => {
+                                    // 定数でない基底への定数の添字は、具体の整数型へ入る値かを照らす。
+                                    let ty = checker.value(locals, ie)?.ty.concretize();
+                                    self.convert(i, &ty, ie.span)?;
+                                    None
+                                }
                                 _ => None,
                             };
                         }
@@ -1570,7 +1576,7 @@ impl<'a> ConstEvaluator<'a> {
 
     /// 片方の被演算子だけが定数式のとき、その値を相手の具体の型の葉へ変換できるか照らす。
     /// 式全体は定数式でなくても、`x + -1`（`x: u32`）のような範囲外を拒否する。
-    /// シフトは右辺だけが `u32` の葉へ変換できるかを照らし、左辺は対象外。
+    /// シフトは右辺を `u32`、左辺を演算の結果の型の葉へ変換できるかを照らす。
     fn operand_range(
         &self,
         op: BinaryOperator,
@@ -1581,10 +1587,15 @@ impl<'a> ConstEvaluator<'a> {
         span: Span,
     ) -> Eval<()> {
         if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
-            if constant_is_right && let Some(flat) = flatten(constant) {
+            // 右辺は `u32` の葉へ、左辺は演算の結果の型の葉（右辺が具体なら抽象整数は `i32`）へ入るかを照らす。
+            let target = if constant_is_right {
+                Some(Scalar::Concrete(WgslScalar::U32))
+            } else {
+                binary_type(op, constant_ty, other_ty).and_then(|t| t.leaf_scalar())
+            };
+            if let (Some(target), Some(flat)) = (target, flatten(constant)) {
                 for leaf in &flat.leaves {
-                    auto_leaf(leaf, Scalar::Concrete(WgslScalar::U32))
-                        .map_err(|m| SemanticError::new(m, span))?;
+                    auto_leaf(leaf, target).map_err(|m| SemanticError::new(m, span))?;
                 }
             }
             return Ok(());
@@ -2519,6 +2530,37 @@ mod tests {
         assert!(call("extractBits(-1, u32(p), -1)").is_err());
         assert!(call("max(u32(p), -1)").is_err());
         assert!(call("max(u32(p), 1)").is_ok());
+    }
+
+    /// 抽象の定数が実行時の値と組み合わさって具体の型へ落ちる箇所を、拒否と受理の両方向で照らす。
+    #[test]
+    fn abstract_constants_are_range_checked_where_they_concretize() {
+        let body = |b: &str| {
+            bodies(&format!(
+                "var<private> g: u32;\nfn f(x: u32, xi: i32) {{ var a: array<u32, 2>; {b} }}\n"
+            ))
+        };
+        // シフトの左辺（右辺が具体の `u32`）は結果の型 `i32` の範囲で照らす。
+        assert!(body("let y = 3000000000 << x;").is_err());
+        assert!(body("let y = 3000000000 >> x;").is_err());
+        assert!(body("let y = (3000000000 << x) + 1;").is_err());
+        assert!(body("let y = -(3000000000 << x);").is_err());
+        assert!(body("if (3000000000 << x) == 0 {}").is_err());
+        assert!(body("let y = 3 << x;").is_ok());
+        assert!(body("let y = 3000000000u << x;").is_ok());
+        // シフトの右辺は `u32` の範囲で照らす。
+        assert!(body("let y = x << 5000000000;").is_err());
+        assert!(body("g <<= 5000000000;").is_err());
+        assert!(body("g <<= 3000000000;").is_ok());
+        // 値を捨てる代入は値を具体の型へ落とす。
+        assert!(body("_ = 3000000000;").is_err());
+        assert!(body("_ = 3000000000 << x;").is_err());
+        assert!(body("_ = 5;").is_ok());
+        // 定数でない基底への定数の添字は具体の整数型の範囲で照らす。
+        assert!(body("let y = a[3000000000];").is_err());
+        assert!(body("let y = a[3000000000 << x];").is_err());
+        assert!(body("let y = a[1];").is_ok());
+        assert!(body("let y = a[x + 1];").is_ok());
     }
 
     #[test]

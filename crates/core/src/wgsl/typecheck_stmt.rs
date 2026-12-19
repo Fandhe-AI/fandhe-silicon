@@ -398,7 +398,10 @@ impl Body<'_, '_> {
         a: &AssignmentStatement,
     ) -> Result<(), SemanticError> {
         let Some(target) = &a.target else {
-            return self.expression(locals, &a.value).map(|_| ());
+            // `_ = e` は値を具体の型へ落とすので、抽象の定数も具体の型の範囲で照らす。
+            let typed = self.expression(locals, &a.value)?;
+            let folded = self.fold_value(locals, &a.value)?;
+            return self.concretize_to(folded, &typed.ty.concretize(), a.value.span);
         };
         if let Some(operator) = compound_operator(a.operator) {
             let store = self.read_write_store(locals, target)?;
