@@ -210,7 +210,6 @@ mod tests {
     use crate::texture_format::{AstcBlock, AstcChannel};
     use crate::texture_format_features::TextureFormatFeatures;
     use crate::texture_format_key::TEXFORMAT_RGBA8_UNORM;
-    use std::cell::Cell;
 
     static LIMITS: LimitsTable = LimitsTable {
         max_buffer_bytes: 0,
@@ -218,12 +217,11 @@ mod tests {
         max_texture_size: 0,
     };
 
-    /// 鍵と要素の段階を差し替えられ、問合せの数を数える `Capabilities`。既定は全部 `S2`。
+    /// 鍵と要素の段階を差し替えられる `Capabilities`。既定は全部 `S2`。
     struct Caps {
         keys: Vec<(FeatureId, CapabilityLevel)>,
         all_features: Option<CapabilityLevel>,
         elements: Vec<(TextureFormatFeature, CapabilityLevel)>,
-        calls: Cell<u32>,
     }
 
     impl Caps {
@@ -232,7 +230,6 @@ mod tests {
                 keys: Vec::new(),
                 all_features: None,
                 elements: Vec::new(),
-                calls: Cell::new(0),
             }
         }
 
@@ -263,7 +260,6 @@ mod tests {
 
     impl Capabilities for Caps {
         fn query(&self, key: FeatureId) -> CapabilityLevel {
-            self.calls.set(self.calls.get() + 1);
             if let Some((_, l)) = self.keys.iter().find(|(k, _)| *k == key) {
                 return *l;
             }
@@ -278,7 +274,6 @@ mod tests {
         }
 
         fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
-            self.calls.set(self.calls.get() + 1);
             let all: Vec<_> = TextureFormatFeature::ALL
                 .iter()
                 .map(|&f| {
