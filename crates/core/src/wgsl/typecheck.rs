@@ -131,8 +131,9 @@ impl LocalTypes {
     }
 }
 
-/// 配列の個数の式から値を求める口。呼び手が渡す。
-pub(crate) type CountEvaluator<'a> = &'a dyn Fn(&Expression) -> Result<u32, SemanticError>;
+/// 配列の個数の式から値を求める口。呼び手が渡す。作りかけの `Checker` を受け、参照先の宣言の型を引ける。
+pub(crate) type CountEvaluator<'a> =
+    &'a dyn Fn(&Checker<'a>, &Expression) -> Result<u32, SemanticError>;
 
 /// 構造体の宣言から作る情報。
 #[derive(Debug, Clone)]
@@ -1070,7 +1071,7 @@ impl<'a> Checker<'a> {
         if !integer || typed.stage != Stage::Const {
             return err(COUNT_NOT_CONST, expression.span);
         }
-        match (self.count)(expression)? {
+        match (self.count)(self, expression)? {
             0 => err(COUNT_ZERO, expression.span),
             n => Ok(n),
         }
@@ -1640,8 +1641,10 @@ mod tests {
             scalar: Scalar::Concrete(w),
         }
     }
-    fn lit_count(source: &str) -> impl Fn(&Expression) -> Result<u32, SemanticError> + '_ {
-        move |e| {
+    fn lit_count(
+        source: &str,
+    ) -> impl Fn(&Checker<'_>, &Expression) -> Result<u32, SemanticError> + '_ {
+        move |_, e| {
             e.text(source)
                 .and_then(|t| t.parse::<u32>().ok())
                 .ok_or_else(|| SemanticError::new("count is not a literal", e.span))

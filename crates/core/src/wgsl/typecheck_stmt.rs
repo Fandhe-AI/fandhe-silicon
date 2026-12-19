@@ -475,7 +475,7 @@ mod tests {
     fn run(source: &str) -> Result<(), Failure> {
         let unit = parse_source(source).expect("parse");
         let resolution = resolve(&unit, source).expect("resolve");
-        let count = |e: &Expression| {
+        let count = |_: &Checker<'_>, e: &Expression| {
             e.text(source)
                 .and_then(|t| t.parse::<u32>().ok())
                 .ok_or_else(|| SemanticError::new("count is not a literal", e.span))
