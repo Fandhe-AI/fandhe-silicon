@@ -48,6 +48,7 @@ const TOO_DEEP: &str = "constant reference chain is too deep";
 const NOT_CONSTANT: &str = "expression is not a constant expression";
 const BUILTIN_NOT_EVALUATED: &str = "built-in function calls are not evaluated here";
 const NO_VALUE: &str = "constant expression has no value here";
+const SHAPE_MISMATCH: &str = "constant value does not match the shape of the target type";
 const COUNT_RANGE: &str = "count must be a positive integer within range";
 
 type Eval<T> = Result<T, SemanticError>;
@@ -1318,13 +1319,30 @@ impl<'a> ConstEvaluator<'a> {
             |v: &ScalarValue, t: Scalar| auto_leaf(v, t).map_err(|m| SemanticError::new(m, span));
         match (value, target) {
             (ConstValue::Scalar(v), Type::Scalar(t)) => Ok(ConstValue::Scalar(leaf(&v, *t)?)),
-            (ConstValue::Vector(items), Type::Vector { scalar, .. }) => Ok(ConstValue::Vector(
-                items
-                    .iter()
-                    .map(|v| leaf(v, *scalar))
-                    .collect::<Eval<Vec<_>>>()?,
-            )),
-            (ConstValue::Matrix(columns), Type::Matrix { scalar, .. }) => {
+            (ConstValue::Vector(items), Type::Vector { size, scalar }) => {
+                if items.len() != size_len(*size) {
+                    return fail(SHAPE_MISMATCH, span);
+                }
+                Ok(ConstValue::Vector(
+                    items
+                        .iter()
+                        .map(|v| leaf(v, *scalar))
+                        .collect::<Eval<Vec<_>>>()?,
+                ))
+            }
+            (
+                ConstValue::Matrix(columns),
+                Type::Matrix {
+                    columns: c,
+                    rows,
+                    scalar,
+                },
+            ) => {
+                if columns.len() != size_len(*c)
+                    || columns.iter().any(|col| col.len() != size_len(*rows))
+                {
+                    return fail(SHAPE_MISMATCH, span);
+                }
                 let mut out = Vec::with_capacity(columns.len());
                 for column in &columns {
                     out.push(
@@ -1336,7 +1354,12 @@ impl<'a> ConstEvaluator<'a> {
                 }
                 Ok(ConstValue::Matrix(out))
             }
-            (ConstValue::Array { items, .. }, Type::Array { element, .. }) => {
+            (ConstValue::Array { items, .. }, Type::Array { element, count }) => {
+                if let ArrayCount::Fixed(n) = count
+                    && usize::try_from(*n).ok() != Some(items.len())
+                {
+                    return fail(SHAPE_MISMATCH, span);
+                }
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
                     out.push(self.convert_uncounted(item, element, span)?);
@@ -1346,7 +1369,8 @@ impl<'a> ConstEvaluator<'a> {
                     items: out,
                 })
             }
-            (other, _) => Ok(other),
+            (v @ ConstValue::Struct { .. }, Type::Struct(_)) => Ok(v),
+            _ => fail(SHAPE_MISMATCH, span),
         }
     }
 
@@ -1481,19 +1505,15 @@ impl<'a> ConstEvaluator<'a> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         name: &Ident,
-        span: Span,
+        _span: Span,
     ) -> Eval<Option<ConstValue>> {
         match self.resolution.binding(name) {
             Some(Binding::Module(number)) => {
                 let slot = usize::try_from(number).ok();
                 match slot.and_then(|s| self.unit.declarations.get(s)) {
                     Some(Declaration::Const(_)) => {
-                        let value = match Self::memo_get(&self.module_memo, number, span)? {
-                            Some(value) => value,
-                            None => self.module_constant(checker, number)?,
-                        };
-                        self.tick(value.scalar_count(), span)?;
-                        Ok(Some(value))
+                        // 手数の計上（複製の大きさ）は module_constant の中で行う。
+                        Ok(Some(self.module_constant(checker, number)?))
                     }
                     _ => Ok(None),
                 }
@@ -1529,6 +1549,8 @@ impl<'a> ConstEvaluator<'a> {
         let span = Span::new(0, 0);
         self.tick(1, span)?;
         if let Some(value) = Self::memo_get(&self.module_memo, decl, span)? {
+            // 控えの値の複製は大きさの分だけ手数を数える（最大でも複製 1 回分で止まる）。
+            self.tick(value.scalar_count(), span)?;
             return Ok(value);
         }
         if self.walking.get() {
@@ -1538,8 +1560,10 @@ impl<'a> ConstEvaluator<'a> {
         let walked = self.walk_to(checker, decl);
         self.walking.set(false);
         walked?;
-        Self::memo_get(&self.module_memo, decl, span)?
-            .ok_or_else(|| SemanticError::new(NO_VALUE, span))
+        let value = Self::memo_get(&self.module_memo, decl, span)?
+            .ok_or_else(|| SemanticError::new(NO_VALUE, span))?;
+        self.tick(value.scalar_count(), span)?;
+        Ok(value)
     }
 
     fn walk_to(&self, checker: &Checker<'_>, decl: u32) -> Eval<()> {
