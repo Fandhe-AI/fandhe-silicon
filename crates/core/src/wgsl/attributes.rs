@@ -1,6 +1,7 @@
 //! 属性の名前・場所・引数の形・繰り返し・組の検査（TASK-1618）。
 //!
-//! 名前解決の前に宣言の順で走り、最初の誤り 1 件で止める。式は評価せず、名前は引かない。
+//! `check_shape` は名前解決の前に宣言の順で走り、式は評価せず、名前は引かない。
+//! `check_values` は型検査の後に走り、引数の値を定数式として求める。どちらも最初の誤り 1 件で止める。
 //! `parse_source` の受理は変えず、`check_source`・`check_unit` だけが拒否する。
 //! `override` の `@id` は知っている名前として通し、数と繰り返しは `overrides.rs` が照らす。
 //! 誤りは固定の英語の句と属性の位置で、入力の断片は載せない。crate の中だけにあり、panic しない。
@@ -11,7 +12,10 @@ use super::ast::{
     Accessor, Attribute, Block, Declaration, Expression, ExpressionKind, FunctionDecl, Ident,
     Statement, StatementKind, TranslationUnit,
 };
+use super::const_eval::ConstEvaluator;
+use super::overrides::constant_integer;
 use super::resolve::SemanticError;
+use super::typecheck::Checker;
 
 const UNKNOWN: &str = "unknown attribute";
 const NOT_HERE: &str = "attribute is not allowed here";
@@ -31,6 +35,8 @@ const NEEDS_WORKGROUP_SIZE: &str = "this shader stage needs a workgroup_size att
 const NEEDS_PAYLOAD: &str = "this shader stage needs an incoming_payload attribute";
 const IO_COMBINATION: &str = "attribute combination is not valid for an interface value";
 const STATEMENT: &str = "attributes are not allowed on statements";
+const VALUE_NOT_CONSTANT: &str = "attribute argument must be a constant integer expression";
+const VALUE_RANGE: &str = "attribute argument is out of range";
 
 /// 引数の形。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -395,6 +401,73 @@ fn check_interface_pairs(seen: &[(&str, &Attribute)], source: &str) -> Result<()
         Some(a) => err(IO_COMBINATION, a),
         None => Ok(()),
     }
+}
+
+/// 値を検査する属性の名前。持ち主ごとに、値を求める順に並べる。
+const VARIABLE_VALUES: &[&str] = &["group", "binding"];
+const MEMBER_VALUES: &[&str] = &["size", "align", "blend_src", "location"];
+const INTERFACE_VALUES: &[&str] = &["blend_src", "location"];
+
+/// `@group`・`@binding`・`@location`・`@blend_src`・`@size`・`@align` の引数の値を宣言の順に検査する。
+/// 最初の誤り 1 件で `Err` を返す。値は捨てる。
+pub(crate) fn check_values(
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    unit: &TranslationUnit,
+    source: &str,
+) -> Result<(), SemanticError> {
+    let check = |attributes: &[Attribute], names: &[&str]| {
+        check_owner_values(checker, evaluator, attributes, names, source)
+    };
+    for declaration in &unit.declarations {
+        match declaration {
+            Declaration::Variable(d) => check(&d.attributes, VARIABLE_VALUES)?,
+            Declaration::Function(f) => {
+                for parameter in &f.parameters {
+                    check(&parameter.attributes, INTERFACE_VALUES)?;
+                }
+                if let Some(return_type) = &f.return_type {
+                    check(&return_type.attributes, INTERFACE_VALUES)?;
+                }
+            }
+            Declaration::Struct(s) => {
+                for member in &s.members {
+                    check(&member.attributes, MEMBER_VALUES)?;
+                }
+            }
+            Declaration::Override(_)
+            | Declaration::Const(_)
+            | Declaration::Alias(_)
+            | Declaration::ConstAssert(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// 1 つの持ち主の属性のうち `names` の順に、引数を整数の定数式として求めて u32 の範囲を照らす。
+fn check_owner_values(
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    attributes: &[Attribute],
+    names: &[&str],
+    source: &str,
+) -> Result<(), SemanticError> {
+    for name in names {
+        let Some(attribute) = attributes
+            .iter()
+            .find(|a| a.name.text(source) == Some(*name))
+        else {
+            continue;
+        };
+        let [argument] = attribute.arguments.as_deref().unwrap_or_default() else {
+            return err(ARGS_ONE, attribute);
+        };
+        let value = constant_integer(checker, evaluator, argument, VALUE_NOT_CONSTANT)?;
+        if u32::try_from(value).is_err() {
+            return Err(SemanticError::new(VALUE_RANGE, argument.span));
+        }
+    }
+    Ok(())
 }
 
 /// 文・複文・本体の `{` の前・`switch` の `{` の前の属性を、入れ子の中も含めて拒否する。
@@ -878,5 +951,162 @@ mod tests {
         let unit = parse_source("@vertex fn f() {}").unwrap();
         assert!(check_shape(&unit, "").is_err());
         assert!(check_shape(&unit, "@vertex fn f() {}").is_ok());
+    }
+
+    // TASK-1618: 引数の値は 0 以上 4294967295 以下の整数の定数式を受ける。
+    #[test]
+    fn argument_values_accept() {
+        accept("@group(0) @binding(0) var<private> x: i32;");
+        accept("@group(0u) @binding(1i) var<private> x: i32;");
+        accept("@group(4294967295) @binding(4294967295u) var<private> x: i32;");
+        accept("@group(0) @binding(k) var<private> x: i32;\nconst k = 1;");
+        for value in [
+            "2147483648",
+            "3000000000",
+            "4294967295",
+            "4294967295u",
+            "1 + 2",
+            "u32(1.5)",
+            "1i",
+        ] {
+            accept(&format!("@group(0) @binding({value}) var<private> x: i32;"));
+        }
+        for ty in ["i16", "u16"] {
+            accept(&format!(
+                "enable wgpu_int16;\n@group(0) @binding({ty}(1)) var<private> x: i32;"
+            ));
+        }
+        accept("fn f(@location(0) a: f32, @location(k) b: f32) {}\nconst k = 1;");
+        accept("fn f() -> @location(0) f32 { return 1; }");
+        accept("struct S { @size(16) @align(16) a: f32, @size(k) b: f32 }\nconst k = 16;");
+        accept("enable dual_source_blending;\nstruct S { @location(0) @blend_src(1) a: f32 }");
+        accept("@id(-1) var<private> x: i32;");
+    }
+
+    // TASK-1618: 負の値・整数でない値・`override` の参照は、引数の式の位置で拒否する。
+    #[test]
+    fn argument_values_reject() {
+        let decls = "override o: u32 = 1;\nvar<private> p: u32;\n";
+        let bad = [
+            "-1",
+            "-1i",
+            "1 - 2",
+            "1.5",
+            "1.0",
+            "1f",
+            "true",
+            "vec2(0, 1)",
+            "i64(1)",
+            "u64(1)",
+            "o",
+            "o + 1",
+            "p",
+        ];
+        for attribute in ["group", "binding"] {
+            for value in bad {
+                let other = if attribute == "group" {
+                    "@binding(0)"
+                } else {
+                    "@group(0)"
+                };
+                let source = format!("{decls}@{attribute}({value}) {other} var<private> x: i32;");
+                let failure = check_source(&source).expect_err(&source);
+                let message = failure.diagnostics()[0].message.clone();
+                assert!(
+                    message == VALUE_NOT_CONSTANT || message == VALUE_RANGE,
+                    "{source}: {message}"
+                );
+                let offset = source.find(&format!("@{attribute}(")).unwrap() + attribute.len() + 2;
+                let location = failure.diagnostics()[0].location.as_ref().unwrap();
+                assert_eq!(location.offset, u32::try_from(offset).unwrap(), "{source}");
+            }
+        }
+        reject(
+            "@group(-1) @binding(0) var<private> x: i32;",
+            "-1",
+            VALUE_RANGE,
+        );
+        reject(
+            "@group(0) @binding(4294967296) var<private> x: i32;",
+            "4294967296",
+            VALUE_RANGE,
+        );
+        reject(
+            "@group(1.5) @binding(0) var<private> x: i32;",
+            "1.5",
+            VALUE_NOT_CONSTANT,
+        );
+        reject(
+            "override o: u32 = 1;\n@group(o) @binding(0) var<private> x: i32;",
+            "o)",
+            VALUE_NOT_CONSTANT,
+        );
+        reject(
+            "@group(1 / 0) @binding(0) var<private> x: i32;",
+            "/ 0",
+            "division by zero in a constant expression",
+        );
+    }
+
+    // TASK-1618: `@location` は仮引数・戻り値・メンバーのどれでも値を照らす。
+    #[test]
+    fn interface_values_reject() {
+        let o = "override o: u32 = 1;\n";
+        for value in ["-1", "1.5", "o"] {
+            for source in [
+                format!("{o}fn f(@location({value}) a: f32) {{}}"),
+                format!("{o}fn f() -> @location({value}) f32 {{ return 1; }}"),
+                format!("{o}struct S {{ @location({value}) a: f32 }}"),
+            ] {
+                let failure = check_source(&source).expect_err(&source);
+                let message = &failure.diagnostics()[0].message;
+                assert!(
+                    message == VALUE_NOT_CONSTANT || message == VALUE_RANGE,
+                    "{source}"
+                );
+            }
+        }
+        let blend = "enable dual_source_blending;\n";
+        for value in ["-1", "1.5", "o"] {
+            let source = format!(
+                "{blend}{}struct S {{ @location(0) @blend_src({value}) a: f32 }}",
+                "override o: u32 = 1;\n"
+            );
+            assert!(check_source(&source).is_err(), "{source}");
+        }
+        for attribute in ["size", "align"] {
+            for value in ["-16", "16.0", "o"] {
+                let source = format!("{o}struct S {{ @{attribute}({value}) a: f32 }}");
+                assert!(check_source(&source).is_err(), "{source}");
+            }
+        }
+    }
+
+    // TASK-1618: 使われない宣言も照らし、宣言の中の順は名前の順に固定する。
+    #[test]
+    fn unused_declarations_and_order() {
+        reject("fn f(@location(-1) a: f32) {}", "-1", VALUE_RANGE);
+        reject("struct S { @location(-1) a: f32 }", "-1", VALUE_RANGE);
+        reject(
+            "@group(0) @binding(-1) var<private> x: i32;",
+            "-1",
+            VALUE_RANGE,
+        );
+        let source = "@binding(-1) @group(-1) var<private> x: i32;";
+        let failure = check_source(source).expect_err(source);
+        let offset = source.find("@group(").unwrap() + "@group(".len();
+        let location = failure.diagnostics()[0].location.as_ref().unwrap();
+        assert_eq!(location.offset, u32::try_from(offset).unwrap());
+        let source = "struct S { @location(-1) @size(1.5) a: f32 }";
+        let failure = check_source(source).expect_err(source);
+        assert_eq!(failure.diagnostics()[0].message, VALUE_NOT_CONSTANT);
+    }
+
+    // TASK-1618: 新しい文言は固定の英語の句。
+    #[test]
+    fn value_messages_are_short_ascii() {
+        for message in [VALUE_NOT_CONSTANT, VALUE_RANGE] {
+            assert!(message.is_ascii() && message.len() <= 128);
+        }
     }
 }

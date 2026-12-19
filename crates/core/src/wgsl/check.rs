@@ -1,6 +1,6 @@
 //! WGSL の意味の検査の入口（TASK-1618）。
 //!
-//! 構文・名前解決・式と文の型検査（定数式の評価を含む）・`override` の宣言の検査をこの順に通し、
+//! 構文・属性の形・名前解決・式と文の型検査（定数式の評価を含む）・属性の引数の値・`override` の宣言の検査をこの順に通し、
 //! どれかが失敗したら最初の 1 件で止める。失敗は固定の英語の句と位置で、入力の断片を載せない。
 //! 失敗は `ContractError::ArtifactRejected { kind: "wgsl", .. }` に写せる。
 
@@ -269,6 +269,7 @@ fn check(
         }
     }
     check_bodies(&checker, unit, &resolution, Some(&evaluator))?;
+    attributes::check_values(&checker, &evaluator, unit, source)?;
     let overrides = overrides::check(&checker, &evaluator, unit, source)?;
     Ok((overrides, resolution))
 }
@@ -313,6 +314,16 @@ mod tests {
         );
         // 関数の本体の定数の誤りが override の宣言より先。
         assert!(reason("override o: vec2<f32>;\nfn f() { const a = 1 / 0; }").starts_with("2:"));
+        // 関数の本体の誤りが属性の引数の値より先（属性がソースの前にあっても）。
+        assert_eq!(
+            reason("@group(-1) @binding(0) var<private> x: i32;\nfn f() { const a = 1 / 0; }"),
+            "2:22: division by zero in a constant expression"
+        );
+        // 属性の引数の値が override の宣言より先（override がソースの前にあっても）。
+        assert_eq!(
+            reason("override o: vec2<f32>;\n@group(-1) @binding(0) var<private> x: i32;"),
+            "2:8: attribute argument is out of range"
+        );
     }
 
     // TASK-1618: 属性の誤りは名前解決より先で、構文の誤りは属性の誤りより先。

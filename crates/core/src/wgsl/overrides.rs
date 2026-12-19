@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use super::WgslScalar;
-use super::ast::{Attribute, Declaration, OverrideDecl, TranslationUnit};
+use super::ast::{Attribute, Declaration, Expression, OverrideDecl, TranslationUnit};
 use super::check::{OverrideIndex, OverrideInfo};
 use super::const_eval::{ConstEvaluator, ConstValue};
 use super::resolve::SemanticError;
@@ -85,6 +85,36 @@ fn scalar_type(
     }
 }
 
+/// 整数の定数式の値。受ける型は抽象の整数・i16・u16・i32・u32で、違えば `not_constant` で拒否する。
+pub(super) fn constant_integer(
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    argument: &Expression,
+    not_constant: &'static str,
+) -> Result<i128, SemanticError> {
+    let locals = LocalTypes::default();
+    let typed = checker.value(&locals, argument)?;
+    let integer = matches!(
+        typed.ty,
+        Type::Scalar(
+            Scalar::AbstractInt
+                | Scalar::Concrete(
+                    WgslScalar::I16 | WgslScalar::U16 | WgslScalar::I32 | WgslScalar::U32
+                )
+        )
+    );
+    if !integer || typed.stage != Stage::Const {
+        return err(not_constant, argument.span);
+    }
+    let ConstValue::Scalar(value) = evaluator.constant(checker, &locals, argument)? else {
+        return err(not_constant, argument.span);
+    };
+    match value.as_int() {
+        Some(n) => Ok(n),
+        None => err(not_constant, argument.span),
+    }
+}
+
 /// `@id` の番号。無ければ `None`。
 fn override_id(
     checker: &Checker<'_>,
@@ -109,19 +139,8 @@ fn override_id(
     let [argument] = attribute.arguments.as_deref().unwrap_or_default() else {
         return err(ID_ARGUMENTS, attribute.span);
     };
-    let locals = LocalTypes::default();
-    let typed = checker.value(&locals, argument)?;
-    let integer = matches!(
-        typed.ty,
-        Type::Scalar(Scalar::AbstractInt | Scalar::Concrete(WgslScalar::I32 | WgslScalar::U32))
-    );
-    if !integer || typed.stage != Stage::Const {
-        return err(ID_NOT_CONSTANT, argument.span);
-    }
-    let ConstValue::Scalar(value) = evaluator.constant(checker, &locals, argument)? else {
-        return err(ID_NOT_CONSTANT, argument.span);
-    };
-    let Some(id) = value.as_int().and_then(|n| u16::try_from(n).ok()) else {
+    let value = constant_integer(checker, evaluator, argument, ID_NOT_CONSTANT)?;
+    let Some(id) = u16::try_from(value).ok() else {
         return err(ID_RANGE, argument.span);
     };
     if !used.insert(id) {
@@ -167,6 +186,22 @@ mod tests {
             message("override n: i32;\n@id(n) override a: i32;"),
             ID_NOT_CONSTANT
         );
+    }
+
+    // TASK-1618: `@id` は i16・u16 の定数式も受ける。
+    #[test]
+    fn id_accepts_sixteen_bit_integers() {
+        let module = check_source(
+            "enable wgpu_int16;\n@id(i16(1)) override a: i32;\n@id(u16(65535)) override b: i32;",
+        )
+        .unwrap();
+        assert_eq!(module.overrides()[0].id(), Some(1));
+        assert_eq!(module.overrides()[1].id(), Some(65535));
+        assert_eq!(
+            message("enable wgpu_int16;\n@id(i16(-1)) override a: i32;"),
+            ID_RANGE
+        );
+        assert_eq!(message("@id(i64(1)) override a: i32;"), ID_NOT_CONSTANT);
     }
 
     // TASK-1618: 型は 8 つのスカラーだけ。
