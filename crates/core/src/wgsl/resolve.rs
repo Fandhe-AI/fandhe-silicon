@@ -136,9 +136,19 @@ pub(crate) struct Resolution {
     uses: HashMap<u32, Binding>,
     locals: Vec<LocalDecl>,
     local_of_decl: HashMap<u32, u32>,
+    /// 宣言ごとの参照先の添字。重複なし・参照の出現の順。
+    references: Vec<Vec<u32>>,
 }
 
 impl Resolution {
+    /// 宣言 `declaration` が直接参照するモジュールの宣言の添字。重複なしで、出現の順。
+    pub(crate) fn references(&self, declaration: u32) -> &[u32] {
+        usize::try_from(declaration)
+            .ok()
+            .and_then(|i| self.references.get(i))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// 宣言の添字を、参照先が先になる順に並べたもの（`const_assert` を含む全宣言）。
     pub(crate) fn order(&self) -> &[u32] {
         &self.order
@@ -172,6 +182,7 @@ pub(crate) fn resolve(unit: &TranslationUnit, source: &str) -> Result<Resolution
             uses: HashMap::new(),
             locals: Vec::new(),
             local_of_decl: HashMap::new(),
+            references: Vec::new(),
         },
         edges: Vec::new(),
         current: 0,
@@ -183,6 +194,7 @@ pub(crate) fn resolve(unit: &TranslationUnit, source: &str) -> Result<Resolution
         resolver.declaration(declaration)?;
     }
     resolver.resolution.order = resolver.reference_order()?;
+    resolver.resolution.references = resolver.reference_targets()?;
     Ok(resolver.resolution)
 }
 
@@ -725,6 +737,23 @@ impl<'a> Resolver<'a> {
         self.block(&s.body)
     }
 
+    /// 宣言ごとの参照先の添字を、重複を除いて出現の順に並べる。
+    fn reference_targets(&self) -> Result<Vec<Vec<u32>>, SemanticError> {
+        let mut all = Vec::with_capacity(self.edges.len());
+        for edges in &self.edges {
+            let mut targets: Vec<u32> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for &(target, _) in edges {
+                let target = index32(target)?;
+                if seen.insert(target) {
+                    targets.push(target);
+                }
+            }
+            all.push(targets);
+        }
+        Ok(all)
+    }
+
     /// 参照先が先になる順を、深さの上限と循環の検査をしながら作る。
     fn reference_order(&self) -> Result<Vec<u32>, SemanticError> {
         let count = self.edges.len();
@@ -831,6 +860,15 @@ mod tests {
         let error = run(source).expect_err("resolve error");
         let loc = error.span().location(source).expect("location");
         (error.message(), (loc.line, loc.column))
+    }
+
+    // TASK-1618: 宣言ごとの参照先は重複なしで出現の順に引ける。
+    #[test]
+    fn references_are_unique_and_ordered() {
+        let (_, res) = run("override c = 1;\noverride a = 2;\noverride b = a + c + a;").unwrap();
+        assert_eq!(res.references(2), &[1, 0]);
+        assert!(res.references(0).is_empty());
+        assert!(res.references(99).is_empty());
     }
 
     #[test]

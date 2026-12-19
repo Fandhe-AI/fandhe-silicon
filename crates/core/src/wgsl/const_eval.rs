@@ -4,7 +4,8 @@
 //! 返すのはスカラー・ベクトル・行列・配列・構造体の値で、定数式でない式は `None`。
 //! 扱うもの: リテラル・`const` の参照・単項・二項・型の構築子と変換・添字・メンバー・swizzle・`const_assert`。
 //! 組み込み関数の呼び出しの値は `const_builtin` が求める。
-//! 扱わないもの: `override` 式の値・能力の判定。
+//! `override` の値の表を持つ評価器（[`ConstEvaluator::with_override_values`]）だけが、`override` を含む式も評価する。
+//! 扱わないもの: 能力の判定。
 //! 誤りは固定の英語の句と位置（[`SemanticError`]）で、入力の断片を載せない。
 //! 値の要素・評価の手数・参照の深さに上限があり、確保の前に照らす。panic しない。
 //! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。
@@ -24,7 +25,7 @@ use super::const_builtin;
 use super::lexer::NumberKind;
 use super::resolve::{Binding, LocalKind, MAX_REFERENCE_DEPTH, Resolution, SemanticError};
 use super::span::Span;
-use super::typecheck::{Checker, LocalTypes, Stage, binary_type};
+use super::typecheck::{CallTyped, Checker, LocalTypes, Stage, binary_type};
 use super::types::{ArrayCount, NamedType, Scalar, Type, VectorSize};
 
 /// 1 つの値のスカラーの数の上限。
@@ -1110,6 +1111,8 @@ pub(crate) struct ConstEvaluator<'a> {
     nesting: Cell<usize>,
     walking: Cell<bool>,
     walk_position: Cell<usize>,
+    /// `override` の宣言の添字から値への表。`None` なら `override` を含む式は値なしになる。
+    override_values: Option<RefCell<HashMap<u32, ScalarValue>>>,
 }
 
 fn collect_block<'a>(
@@ -1193,6 +1196,47 @@ impl<'a> ConstEvaluator<'a> {
             nesting: Cell::new(0),
             walking: Cell::new(false),
             walk_position: Cell::new(0),
+            override_values: None,
+        }
+    }
+
+    /// `override` の値の表を持つ評価器にする。表は空で始まる。
+    pub(super) fn with_override_values(mut self) -> Self {
+        self.override_values = Some(RefCell::new(HashMap::new()));
+        self
+    }
+
+    /// `override`（宣言の添字 `declaration`）の値を表に置く。表が無ければ何もしない。
+    pub(super) fn set_override_value(&self, declaration: u32, value: ScalarValue) {
+        if let Some(table) = &self.override_values
+            && let Ok(mut map) = table.try_borrow_mut()
+        {
+            map.insert(declaration, value);
+        }
+    }
+
+    fn override_value(&self, declaration: u32) -> Option<ScalarValue> {
+        let table = self.override_values.as_ref()?;
+        table.try_borrow().ok()?.get(&declaration).copied()
+    }
+
+    /// 段 `stage` の式を評価できるか。表を持つときは `override` を含む式も評価する。
+    fn evaluates(&self, stage: Stage) -> bool {
+        stage == Stage::Const || (stage == Stage::Override && self.override_values.is_some())
+    }
+
+    /// `override` の初期値を評価し、宣言の型 `target` の値にしてスカラーで返す。
+    /// 定数式でない・スカラーでない・範囲外のときは `Err`。
+    pub(super) fn override_initializer(
+        &self,
+        checker: &Checker<'_>,
+        e: &Expression,
+        target: &Type,
+    ) -> Eval<ScalarValue> {
+        let value = self.constant(checker, &LocalTypes::default(), e)?;
+        match self.convert(value, target, e.span)? {
+            ConstValue::Scalar(v) => Ok(v),
+            _ => fail(NO_VALUE, e.span),
         }
     }
 
@@ -1553,7 +1597,7 @@ impl<'a> ConstEvaluator<'a> {
             );
             if decided {
                 let stage = checker.value(locals, &operand.operand)?.stage;
-                if stage != Stage::Const {
+                if !self.evaluates(stage) {
                     current = None;
                 }
                 continue;
@@ -1622,7 +1666,18 @@ impl<'a> ConstEvaluator<'a> {
                 Accessor::Index { index: ie, span } => {
                     let index = self.evaluate(checker, locals, ie)?;
                     current = match (current, index) {
-                        (Some(base), Some(i)) => Some(self.index(base, &i, *span)?),
+                        (Some(base), Some(i)) => {
+                            // 定数でない添字の前に、抽象の基底は具体の型へ変換する。
+                            let base = if checker.value(locals, ie)?.stage == Stage::Const {
+                                base
+                            } else {
+                                match base.ty() {
+                                    Some(ty) => self.convert(base, &ty.concretize(), *span)?,
+                                    None => base,
+                                }
+                            };
+                            Some(self.index(base, &i, *span)?)
+                        }
                         (None, Some(i)) => {
                             // 定数でない基底への定数の添字は、具体の整数型へ入る値かを照らす。
                             let ty = checker.value(locals, ie)?.ty.concretize();
@@ -1697,6 +1752,12 @@ impl<'a> ConstEvaluator<'a> {
                     Some(Declaration::Const(_)) => {
                         // 手数の計上（複製の大きさ）は module_constant の中で行う。
                         Ok(Some(self.module_constant(checker, number)?))
+                    }
+                    Some(Declaration::Override(d)) if self.override_values.is_some() => {
+                        match self.override_value(number) {
+                            Some(value) => Ok(Some(ConstValue::Scalar(value))),
+                            None => fail(NO_VALUE, d.span),
+                        }
                     }
                     _ => Ok(None),
                 }
@@ -2074,7 +2135,8 @@ impl<'a> ConstEvaluator<'a> {
             Some(Binding::BuiltinFunction) => {
                 let typed = checker.call_typed(locals, call)?;
                 self.convert_arguments(typed.parameters.as_deref(), &const_args, call)?;
-                if !all_constant || !typed.result.is_some_and(|t| t.stage == Stage::Const) {
+                let result = typed.result.as_ref();
+                if !all_constant || !result.is_some_and(|t| self.evaluates(t.stage)) {
                     return Ok(None);
                 }
                 let name = call
@@ -2082,6 +2144,9 @@ impl<'a> ConstEvaluator<'a> {
                     .name
                     .text(self.source)
                     .ok_or_else(|| SemanticError::new(LITERAL_OUTSIDE, call.span))?;
+                if result.is_some_and(|t| t.stage == Stage::Override) {
+                    return self.override_builtin(name, values, &typed, call.span);
+                }
                 const_builtin::evaluate(self, name, values, call.span)
             }
             Some(Binding::Module(number)) => {
@@ -2099,6 +2164,34 @@ impl<'a> ConstEvaluator<'a> {
                 self.construct_call(checker, locals, call, (all_constant, values, &const_args))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// `override` を含む組み込み関数の呼び出しを、型検査が選んだ具体の型で評価する。
+    /// 引数を仮引数の型へ変換してから計算し、結果も型検査が決めた型へ変換する。
+    fn override_builtin(
+        &self,
+        name: &str,
+        values: Vec<ConstValue>,
+        typed: &CallTyped,
+        span: Span,
+    ) -> Eval<Option<ConstValue>> {
+        let Some(parameters) = typed.parameters.as_deref() else {
+            return Ok(None);
+        };
+        let mut converted = Vec::with_capacity(values.len());
+        for (index, value) in values.into_iter().enumerate() {
+            match parameters.get(index) {
+                Some(parameter) => converted.push(self.convert(value, parameter, span)?),
+                None => return fail(NO_VALUE, span),
+            }
+        }
+        let Some(value) = const_builtin::evaluate(self, name, converted, span)? else {
+            return Ok(None);
+        };
+        match typed.result.as_ref() {
+            Some(result) => Ok(Some(self.convert(value, &result.ty, span)?)),
+            None => Ok(Some(value)),
         }
     }
 
@@ -2744,8 +2837,16 @@ mod tests {
             last_local("const a = 2;\nconst b = a * 3;"),
             Ok(s(V::AbstractInt(6)))
         );
-        assert_eq!(last_local(&chain(129)), Ok(s(V::AbstractInt(129))));
-        assert_eq!(last_local(&chain(130)).expect_err("deep").0, TOO_DEEP);
+        // 参照の深さの上限まで再帰する。debug の枠は大きく、試験スレッドの既定の 2 MiB に収まる余裕が無いので、大きい枠の別スレッドで流す。
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                assert_eq!(last_local(&chain(129)), Ok(s(V::AbstractInt(129))));
+                assert_eq!(last_local(&chain(130)).expect_err("deep").0, TOO_DEEP);
+            })
+            .expect("spawn")
+            .join()
+            .expect("deep chain");
     }
 
     /// 参照の連鎖の上限いっぱいの評価が、2 MiB より小さい 1 MiB のスレッドのスタックに収まること。

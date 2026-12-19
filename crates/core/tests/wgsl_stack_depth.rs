@@ -4,9 +4,9 @@
 //! 既定の 2 MiB より小さい 1.25 MiB のスレッドで、道ごとに構文の入れ子の上限まで潜る入力を流す。
 //! 溢れるとプロセスごと落ちるので、道ごとに別の試験にして落ちた名前で道が分かるようにする。
 //!
-//! feature `wgsl` が要る。機材は要らない。
+//! feature `wgsl` が要る。GPU も device も要らない。
 
-use fandhe_silicon_core::wgsl::{check_source, parser};
+use fandhe_silicon_core::wgsl::{check_source, parser, resolve_overrides};
 
 /// 試験のスレッドのスタックの大きさ（バイト）。既定の 2 MiB より小さく、道ごとの最小（Linux の debug で最大 847 KiB）に
 /// 対して aarch64 の枠の差（約 1.1 倍）を見込んだ余裕を持たせる。
@@ -173,4 +173,38 @@ fn nested_template_arguments() {
         nest("array<", "i32", ", 1>", NEST),
         nest("array<", "i32", ", 1>", NEST)
     )));
+}
+
+/// `source` を検査し、すべての `override` の値を解決して、全部が解決できたかを返す。
+fn resolve_all_small_stack(source: String) -> bool {
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || {
+            let Ok(module) = check_source(&source) else {
+                return false;
+            };
+            let set: Vec<_> = module.overrides().iter().map(|o| o.index()).collect();
+            resolve_overrides(&module, &set, &[]).is_ok_and(|v| v.len() == set.len())
+        })
+        .expect("spawn")
+        .join()
+        .expect("no panic")
+}
+
+#[test]
+fn override_reference_chain_and_nested_initializers() {
+    let mut chain = String::from("override o0: i32 = 1;\n");
+    for i in 1..CHAIN {
+        chain.push_str(&format!("override o{i}: i32 = o{} + 1;\n", i - 1));
+    }
+    assert!(resolve_all_small_stack(chain));
+    for expr in [
+        nest("1 + (", "1", ")", NEST),
+        nest("1 + -array(", "1", ")[0]", NEST),
+        nest("abs(", "1", ")", NEST),
+    ] {
+        assert!(resolve_all_small_stack(format!(
+            "override o: i32 = {expr};\n"
+        )));
+    }
 }

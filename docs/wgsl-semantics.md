@@ -145,3 +145,29 @@ private spec 側の記録に従う（ポインタのみ）。
 | 誤り | 固定の英語の句と位置。入力の綴りは載せない |
 
 試験の所在は `check.rs`・`overrides.rs` の `tests`。
+
+## `override` の値の解決
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 所在 | `crates/core/src/wgsl/override_values.rs`。公開のパスは `fandhe_silicon_core::wgsl` で、feature `wgsl` の裏 |
+| 公開の名前 | `resolve_overrides`・`OverrideValue` |
+| 入力 | `CheckedModule`、値を求める `override` の集合（`OverrideIndex` の並び）、渡す定数の並び（鍵は `@id` の番号か名前） |
+| 返し | 集合の `override` と、値を渡されていないものの初期値が参照する `override` の値。宣言の順で、集合の重複は 1 件。失敗は `InvalidArgument` か `ArtifactRejected { kind: "wgsl" }` |
+| 照らす順 | 渡し方、鍵と型の照合、値の欠け、初期値の評価。最初の 1 件で止める。値を渡した `override` の初期値は評価しない |
+| 誤り | 固定の英語の句と、渡した列の位置または宣言の位置。識別子と鍵の名前は載せない |
+
+試験の所在は `override_values.rs` の `tests`。
+
+## 属性の名前・場所・引数の形・組の検査
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 所在 | `crates/core/src/wgsl/attributes.rs`。crate の中だけで、公開の名前は増えない |
+| 入力 | 構文木とそのソース |
+| 返し | 成功は何も返さない。失敗は属性の位置つきの診断 1 件で、`check_source`・`check_unit` が `ArtifactRejected { kind: "wgsl" }` に写せる形で返す |
+| 照らす順 | 構文の後、名前解決の前。宣言の順に、属性ごとに名前と場所、引数の形、繰り返し、続けて組、仮引数、戻り値の型、本体 |
+| 誤り | 知らない名前、付けられない場所、引数の形、繰り返し、合わない組、文の属性。固定の英語の句で、入力の綴りは載せない |
+| 見ないもの | 引数の値、`enable`、`override` の `@id` の数と繰り返し。`parse_source` の受理は変わらない |
+
+試験の所在は `attributes.rs` と `check.rs` の `tests`。
