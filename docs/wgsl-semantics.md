@@ -171,3 +171,18 @@ private spec 側の記録に従う（ポインタのみ）。
 | 見ないもの | 引数の値、`enable`、`override` の `@id` の数と繰り返し。`parse_source` の受理は変わらない |
 
 試験の所在は `attributes.rs` と `check.rs` の `tests`。
+
+## 属性の引数の値の検査
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 所在 | `crates/core/src/wgsl/attributes.rs`。整数の定数式の判定は `@id` と共有。公開の名前なし |
+| 入力 | 構文木・ソース・型検査と評価の道具 |
+| 返し | 成功は何も返さず、値は残さない。失敗は引数の式の位置つきの診断 1 件 |
+| 照らす対象 | モジュールの `var` の `@group`・`@binding`、仮引数・戻り値の型・メンバーの `@location`・`@blend_src`、メンバーの `@size`・`@align`。使われない宣言も |
+| 照らす順 | 本体の検査の後、`override` の宣言の検査の前。宣言の順で、1 つの宣言の中は名前の順（`var` は `@group`・`@binding`、メンバーは `@size`・`@align`・`@blend_src`・`@location`、仮引数と戻り値は `@blend_src`・`@location`） |
+| 受ける値 | 抽象の整数・i16・u16・i32・u32の定数式で、0 以上 4294967295 以下。`@id` も同じ型を受ける |
+| 誤り | 型の誤り、定数式の評価の誤り、整数の定数式でない、u32 に入らない。固定の英語の句 |
+| 見ないもの | `@workgroup_size` の値、`@size`・`@align` の値の規則、`var<private>` の `@id`、`override` と `fn` の属性 |
+
+試験の所在は `attributes.rs`・`overrides.rs`・`check.rs` の `tests`。
