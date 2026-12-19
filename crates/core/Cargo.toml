@@ -469,6 +469,10 @@ name = "graphics_multisample"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_vertex_format"
+required-features = ["graphics"]
+
+[[test]]
 name = "route_evidence_check"
 required-features = ["test-support"]
 

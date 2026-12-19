@@ -41,3 +41,22 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::vertex_format
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::vertex_format
 ```
+
+## 外の crate からの試験（4/6）
+
+`crates/core/tests/graphics_vertex_format.rs`（feature `graphics`）。公開のパスだけを使い、期待は試験の中の 45 行の表と照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `variant_names_match_the_literal_list` | `ALL` の `Debug` の名前と表の名前に、足りないもの・余ったもの・重なりが無い |
+| `integer_formats_match_the_table` | `Uint*`・`Sint*` の 20 値で、3 つの関数の返す値が表と等しい |
+| `normalized_formats_match_the_table` | `Unorm8`・`Snorm8`・`Unorm16`・`Snorm16` の系の 12 値で、同じ |
+| `float_formats_match_the_table` | `Float16`・`Float32` の系の 7 値で、同じ |
+| `float64_formats_have_no_shader_input` | `Float64` の系の 4 値は `shader_input` が `None`・`is_64bit` が `true`、残りの 41 値は `Some` と `false` |
+| `packed_formats_match_the_table` | `Unorm10_10_10_2`・`Unorm8x4Bgra` で、3 つの関数の返す値が表と等しい |
+| `values_are_distinct_and_bounded` | 45 値に重なりが無く、バイト長は 1〜32、成分の数は 1〜4。バイト長が最大の値は `Float64x4` だけ |
+| `functions_are_usable_in_const` | `VertexFormat` の 3 つの関数と、`scalar()`・`components()` を `const` の中で呼べる |
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_vertex_format
+```
