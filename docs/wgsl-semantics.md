@@ -215,3 +215,17 @@ private spec 側の記録に従う（ポインタのみ）。
 | `pointer_members_and_elements_have_the_pointee_types` | ポインタへの `.`・`[]` は `(*p)` と同じ型で、`requires` の有無に依らない |
 | `pointer_access_rules_do_not_depend_on_the_directive` | ポインタ越しの書き込みと誤りも `requires` の有無に依らない |
 | `check_failures_never_echo_identifiers`・`override_failures_never_echo_names` | 失敗の表示に識別子と鍵の名前の綴りが出ず、文言は 128 バイト以下 |
+
+## 定数式の評価の試験
+
+所在は `crates/core/tests/wgsl_semantics.rs`。値は `const_assert` の比較か、`override` の初期値に渡して読んだビット列をリテラルと照らす。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `abstract_constants_concretize_to_the_context_type` | 抽象の値は使う所の型になり、入らない値は失敗 |
+| `integer_and_logical_constants_have_exact_values`・`float_constants_are_rounded_at_every_operation` | 整数・論理・ベクトル・行列の値と、演算ごとに丸めた f32・f16 のビット列 |
+| `integer_overflow_and_division_by_zero_are_rejected`・`non_finite_results_are_rejected`・`conversions_out_of_range_are_rejected` | 位置つきの失敗 |
+| `eleven_functions_are_evaluated_in_constant_expressions`・`inexact_functions_are_accepted_with_their_types` | 前者は値、後者は受理と型 |
+| `eighteen_functions_are_rejected_where_a_constant_is_required` | `const`・`const_assert`・配列の個数・`@binding` の引数では失敗し、`let` の初期値では通る |
+| `constant_values_are_limited_to_65536_elements`・`constant_reference_chains_are_evaluated_up_to_128_links` | 上限ちょうどは通り、1 つ超えると失敗 |
+| `long_constant_evaluations_are_rejected_without_a_panic` | 手数の上限を大きく超える入力は失敗 |

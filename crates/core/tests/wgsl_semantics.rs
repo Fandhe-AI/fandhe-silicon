@@ -9,7 +9,9 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     FunctionConstantValue, PipelineConstant, PipelineConstantKey,
 };
-use fandhe_silicon_core::wgsl::{check_source, check_unit, parse_source, resolve_overrides};
+use fandhe_silicon_core::wgsl::{
+    OverrideValue, check_source, check_unit, parse_source, resolve_overrides,
+};
 
 /// 失敗の共通の不変条件を照らし、`reason` の全文と、診断の範囲が指すソースの断片を返す。
 fn rejected(source: &str) -> (String, &str) {
@@ -949,4 +951,548 @@ fn override_failures_never_echo_names() {
             ],
         );
     }
+}
+
+/// `const a = <式>;` の値を、等しい比較が通り等しくない比較が偽になることで照らす。
+fn assert_constants(rows: &[(&str, &str)]) {
+    for (expression, value) in rows {
+        let source = |operator: &str| {
+            format!("const a = {expression};\nconst_assert all(a {operator} {value});")
+        };
+        assert_accepted(&[&source("==")]);
+        let (reason, _) = rejected(&source("!="));
+        assert_eq!(reason, "2:14: const assertion failed", "{expression}");
+    }
+}
+
+/// 表の行: (`const a = <式>;` の式, 誤りの式の中のバイト位置, 文言, 範囲が指す綴り)。
+fn assert_constant_errors(rows: &[(&str, usize, &str, &str)]) {
+    for &(expression, offset, message, spelled) in rows {
+        let source = format!("const a = {expression};");
+        let reason = format!("1:{}: {message}", offset + 11);
+        assert_rejected(&[(&source, &reason, spelled)]);
+    }
+}
+
+/// `const` の値を、その値を初期値に持つ `override` の値として読む。
+fn constant_as(ty: &str, expression: &str) -> OverrideValue {
+    let source = format!("const a = {expression};\noverride o: {ty} = a;");
+    let module = check_source(&source).expect(&source);
+    let set = [module.overrides()[0].index()];
+    let values = resolve_overrides(&module, &set, &[]).expect(&source);
+    assert_eq!(values.len(), 1, "{source}");
+    values[0].1
+}
+
+fn f32_bits(expression: &str) -> u32 {
+    match constant_as("f32", expression) {
+        OverrideValue::F32(value) => value.to_bits(),
+        other => panic!("{expression}: {other:?}"),
+    }
+}
+
+fn f16_bits(expression: &str) -> u16 {
+    match constant_as("f16", expression) {
+        OverrideValue::F16(bits) => bits,
+        other => panic!("{expression}: {other:?}"),
+    }
+}
+
+// ART-177
+#[test]
+fn abstract_constants_concretize_to_the_context_type() {
+    for (value, ty) in [
+        ("1", "i32"),
+        ("1.5", "f32"),
+        ("1 + 0.5", "f32"),
+        ("vec2(1, 2)", "vec2<i32>"),
+        ("vec2(1, 2.5)", "vec2<f32>"),
+        ("1u + 1", "u32"),
+        ("1 + 1.5h", "f16"),
+    ] {
+        let source = |ty: &str| {
+            format!("const a = {value};\nfn f() {{\n    let b = a;\n    let c: {ty} = b;\n}}")
+        };
+        assert_accepted(&[&source(ty)]);
+        assert_rejected(&[(
+            &source("bool"),
+            "4:19: initializer type does not match the declared type",
+            "b",
+        )]);
+    }
+    assert_accepted(&[
+        "const a = 1;\nconst b: i32 = a;\nconst c: u32 = a;\nconst d: f32 = a;\nconst e: f16 = a;",
+        "const a = 3000000000;\nconst b: u32 = a;",
+        "const a = vec2(1, 2);\nconst b: vec2<u32> = a;\nconst c: vec2<f32> = a;",
+    ]);
+    assert_rejected(&[
+        (
+            "const a = 1.0;\nconst b: i32 = a;",
+            "2:16: initializer type does not match the declared type",
+            "a",
+        ),
+        (
+            "const a: i32 = 1;\nconst b: u32 = a;",
+            "2:16: initializer type does not match the declared type",
+            "a",
+        ),
+        (
+            "fn f() {\n    let a = 3000000000;\n}",
+            "2:13: value is out of range for the conversion target",
+            "3000000000",
+        ),
+        (
+            "fn f() {\n    var a = 1e39;\n}",
+            "2:13: value is out of range for the conversion target",
+            "1e39",
+        ),
+        (
+            "const a: u32 = -1;",
+            "1:1: value is out of range for the conversion target",
+            "const a: u32 = -1;",
+        ),
+        (
+            "const a: vec2<u32> = vec2(1, -1);",
+            "1:1: value is out of range for the conversion target",
+            "const a: vec2<u32> = vec2(1, -1);",
+        ),
+    ]);
+    assert!(matches!(constant_as("i32", "7"), OverrideValue::I32(7)));
+    assert!(matches!(constant_as("u32", "7"), OverrideValue::U32(7)));
+    assert_eq!(f32_bits("7"), 0x40E0_0000);
+    assert_eq!(f16_bits("7"), 0x4700);
+    assert_eq!(f32_bits("0.1 + 0.2"), 0x3E99_999A);
+}
+
+// ART-177
+#[test]
+fn integer_and_logical_constants_have_exact_values() {
+    assert_constants(&[
+        ("1 + 2 * 3", "7"),
+        ("(1 + 2) * 3", "9"),
+        ("7 / 2", "3"),
+        ("-7 / 2", "-3"),
+        ("-7 % 3", "-1"),
+        ("7u % 4u", "3u"),
+        ("2147483647i + 1i", "-2147483647i - 1i"),
+        ("0u - 1u", "4294967295u"),
+        ("65537u * 65537u", "131073u"),
+        ("6 & 3", "2"),
+        ("6 | 3", "7"),
+        ("6 ^ 3", "5"),
+        ("~0u", "4294967295u"),
+        ("~5i", "-6i"),
+        ("1u << 31u", "2147483648u"),
+        ("1 << 62", "4611686018427387904"),
+        ("-8i >> 1u", "-4i"),
+        ("0xF0u >> 4u", "15u"),
+        ("i32(-1.9f)", "-1i"),
+        ("u32(1.9f)", "1u"),
+        ("i32(2147483520.0f)", "2147483520i"),
+        ("i32(-2147483648.0f)", "-2147483647i - 1i"),
+        ("u32(4294967040.0f)", "4294967040u"),
+        ("u32(-1i)", "4294967295u"),
+        ("i32(2147483648u)", "-2147483647i - 1i"),
+        ("u32(true)", "1u"),
+        ("bool(2)", "true"),
+        ("bool(0.0f)", "false"),
+        ("3 > 2 && 2 >= 2", "true"),
+        ("1 == 2 || 1 != 1", "false"),
+        ("false && 1 / 0 == 0", "false"),
+        ("true || 1 / 0 == 0", "true"),
+        ("vec3(1, 2, 3) + 1", "vec3(2, 3, 4)"),
+        ("vec3(1, 2, 3).zx", "vec2(3, 1)"),
+        ("vec3(1, 2, 3)[1]", "2"),
+        ("array(4u, 5u, 6u)[2]", "6u"),
+        ("mat2x2<f32>(1, 2, 3, 4)[1]", "vec2<f32>(3, 4)"),
+        (
+            "mat2x2<f32>(1, 2, 3, 4) * vec2<f32>(1, 1)",
+            "vec2<f32>(4, 6)",
+        ),
+        (
+            "vec2<f32>(1, 1) * mat2x2<f32>(1, 2, 3, 4)",
+            "vec2<f32>(3, 7)",
+        ),
+        ("max(2, 5) - min(2, 5)", "3"),
+        ("clamp(9, 1, 3)", "3"),
+        ("countOneBits(7u)", "3u"),
+        ("reverseBits(1u)", "2147483648u"),
+        ("dot(vec2(1, 2), vec2(3, 4))", "11"),
+        ("dot4I8Packed(0xFFFFFFFFu, 0x01010101u)", "-4i"),
+        ("dot4U8Packed(0xFFFFFFFFu, 0x01010101u)", "1020u"),
+        ("select(1, 2, true)", "2"),
+    ]);
+    assert_accepted(&[
+        "const b = a + 1;\nconst a = 2;\nconst_assert b * a == 6;",
+        "struct S {\n    a: i32,\n    b: f32,\n}\nconst s = S(1, 2);\nconst_assert s.a == 1 && s.b == 2 && S().b == 0;",
+        "const n = 3;\nvar<private> a: array<i32, n * 2>;\nfn f() {\n    let b: array<i32, 6> = a;\n}",
+    ]);
+}
+
+// ART-177
+#[test]
+fn float_constants_are_rounded_at_every_operation() {
+    let f32_rows = [
+        ("0.1f + 0.2f", 0x3E99_999A),
+        ("1.0f / 3.0f", 0x3EAA_AAAB),
+        ("sqrt(2.0f)", 0x3FB5_04F3),
+        // 積を丸めてから引くと 0 になる。
+        (
+            "1.000244140625f * 1.000244140625f - 1.00048828125f",
+            0x0000_0000,
+        ),
+        ("16777216.0f + 1.0f + 1.0f", 0x4B80_0000),
+        ("f32(16777217i)", 0x4B80_0000),
+        ("f32(16777219u)", 0x4B80_0002),
+        ("f32(1.0h / 3.0h)", 0x3EAA_A000),
+        ("quantizeToF16(0.1f)", 0x3DCC_C000),
+        ("quantizeToF16(1.0f / 3.0f)", 0x3EAA_A000),
+        ("quantizeToF16(-65504.0f)", 0xC77F_E000),
+    ];
+    for (expression, bits) in f32_rows {
+        assert_eq!(f32_bits(expression), bits, "{expression}");
+    }
+    let f16_rows = [
+        ("0.1h + 0.2h", 0x34CC),
+        ("1.0h - 0.1h", 0x3B33),
+        ("0.1h * 3.0h", 0x34CC),
+        ("1.0h / 3.0h", 0x3555),
+        ("7.0h % 2.5h", 0x4000),
+        // ちょうど中間の値は偶数の側へ丸める。
+        ("2048.0h + 1.0h", 0x6800),
+        ("2048.0h + 3.0h", 0x6802),
+        ("65504.0h + 8.0h", 0x7BFF),
+        ("sqrt(2.0h)", 0x3DA8),
+        ("sqrt(3.0h)", 0x3EEE),
+        ("f16(0.1f)", 0x2E66),
+        ("f16(2051i)", 0x6802),
+        ("f16(65504.0f)", 0x7BFF),
+    ];
+    for (expression, bits) in f16_rows {
+        assert_eq!(f16_bits(expression), bits, "{expression}");
+    }
+}
+
+// ART-177
+#[test]
+fn integer_overflow_and_division_by_zero_are_rejected() {
+    const OVERFLOW: &str = "constant expression overflows";
+    const DIVISION: &str = "division by zero in a constant expression";
+    const REMAINDER: &str = "remainder by zero in a constant expression";
+    const LEFT_SHIFT: &str = "left shift overflows in a constant expression";
+    const SHIFT_AMOUNT: &str = "shift amount is out of range in a constant expression";
+    const LITERAL: &str = "numeric literal is out of range for its type";
+    assert_constant_errors(&[
+        ("9223372036854775807 + 1", 20, OVERFLOW, "+"),
+        ("-9223372036854775807 - 2", 21, OVERFLOW, "-"),
+        ("4611686018427387904 * 2", 20, OVERFLOW, "*"),
+        ("-(-9223372036854775807 - 1)", 0, OVERFLOW, "-"),
+        ("(-2147483647i - 1i) / -1i", 20, OVERFLOW, "/"),
+        ("(-2147483647i - 1i) % -1i", 20, OVERFLOW, "%"),
+        ("9223372036854775808", 0, LITERAL, "9223372036854775808"),
+        ("2147483648i", 0, LITERAL, "2147483648i"),
+        ("4294967296u", 0, LITERAL, "4294967296u"),
+        ("1 << 63", 2, LEFT_SHIFT, "<<"),
+        ("1i << 31u", 3, LEFT_SHIFT, "<<"),
+        ("0xFFFFFFFFu << 1u", 12, LEFT_SHIFT, "<<"),
+        ("1u << 32u", 3, SHIFT_AMOUNT, "<<"),
+        ("1u >> 32u", 3, SHIFT_AMOUNT, ">>"),
+        ("1 / 0", 2, DIVISION, "/"),
+        ("1i / 0i", 3, DIVISION, "/"),
+        ("1u / 0u", 3, DIVISION, "/"),
+        ("vec2(1, 2) / vec2(1, 0)", 11, DIVISION, "/"),
+        ("1 + 2 * (3 / 0)", 11, DIVISION, "/"),
+        ("true && 1 / 0 == 0", 10, DIVISION, "/"),
+        ("1 % 0", 2, REMAINDER, "%"),
+        ("1i % 0i", 3, REMAINDER, "%"),
+        ("1u % 0u", 3, REMAINDER, "%"),
+        ("vec2<i32>(1, 2) % 0", 16, REMAINDER, "%"),
+    ]);
+    assert_rejected(&[
+        (
+            "fn f() {\n    const a = 1 / 0;\n}",
+            "2:17: division by zero in a constant expression",
+            "/",
+        ),
+        (
+            "fn f(a: i32) {\n    let b = a + 1 / 0;\n}",
+            "2:19: division by zero in a constant expression",
+            "/",
+        ),
+        (
+            "var<private> a = 1 / 0;",
+            "1:20: division by zero in a constant expression",
+            "/",
+        ),
+        (
+            "override a: i32 = 1 / 0;",
+            "1:21: division by zero in a constant expression",
+            "/",
+        ),
+        (
+            "const_assert 1 / 0 == 0;",
+            "1:16: division by zero in a constant expression",
+            "/",
+        ),
+        (
+            "const a = 1 / 0;\nconst b = 1 % 0;",
+            "1:13: division by zero in a constant expression",
+            "/",
+        ),
+    ]);
+}
+
+// ART-177
+#[test]
+fn non_finite_results_are_rejected() {
+    const NOT_FINITE: &str = "floating-point result is not finite";
+    const LITERAL: &str = "numeric literal is out of range for its type";
+    assert_constant_errors(&[
+        ("1.0 / 0.0", 4, NOT_FINITE, "/"),
+        ("0.0 / 0.0", 4, NOT_FINITE, "/"),
+        ("1.0f / 0.0f", 5, NOT_FINITE, "/"),
+        ("1.0h / 0.0h", 5, NOT_FINITE, "/"),
+        ("1.0 % 0.0", 4, NOT_FINITE, "%"),
+        ("1e308 * 10.0", 6, NOT_FINITE, "*"),
+        ("3e38f * 10.0f", 6, NOT_FINITE, "*"),
+        ("3e38f + 3e38f", 6, NOT_FINITE, "+"),
+        ("-3e38f - 3e38f", 7, NOT_FINITE, "-"),
+        ("65504.0h + 16.0h", 9, NOT_FINITE, "+"),
+        ("256.0h * 256.0h", 7, NOT_FINITE, "*"),
+        ("vec2<f32>(3e38, 1.0) * 10.0", 21, NOT_FINITE, "*"),
+        ("sqrt(-1.0)", 0, NOT_FINITE, "sqrt(-1.0)"),
+        ("sqrt(-1.0f)", 0, NOT_FINITE, "sqrt(-1.0f)"),
+        ("sqrt(-1.0h)", 0, NOT_FINITE, "sqrt(-1.0h)"),
+        ("1e309", 0, LITERAL, "1e309"),
+        ("1e39f", 0, LITERAL, "1e39f"),
+        ("65520.0h", 0, LITERAL, "65520.0h"),
+    ]);
+}
+
+// ART-177
+#[test]
+fn conversions_out_of_range_are_rejected() {
+    // 範囲が指すのは変換の呼び出しの全体。
+    for expression in [
+        "i32(2147483648.0f)",
+        "i32(-2147483904.0f)",
+        "u32(4294967296.0f)",
+        "u32(-1.0f)",
+        "i32(3e9)",
+        "u32(-1.0)",
+        "i32(3000000000)",
+        "u32(-1)",
+        "vec2<i32>(vec2<f32>(1.0, 3e9))",
+        "f32(1e39)",
+        "f16(65520.0f)",
+        "f16(-65520.0f)",
+        "f16(100000i)",
+        "quantizeToF16(65520.0)",
+        "quantizeToF16(-65520.0f)",
+        "quantizeToF16(vec2<f32>(1.0, 1e5))",
+    ] {
+        assert_constant_errors(&[(
+            expression,
+            0,
+            "value is out of range for the conversion target",
+            expression,
+        )]);
+    }
+    // 実行されない枝の中の定数式も照らす。
+    assert_rejected(&[(
+        "fn f() {\n    if false {\n        let a = i32(3e9f);\n    }\n}",
+        "3:17: value is out of range for the conversion target",
+        "i32(3e9f)",
+    )]);
+}
+
+// ART-177
+#[test]
+fn eleven_functions_are_evaluated_in_constant_expressions() {
+    assert_constants(&[
+        ("modf(1.5).fract", "0.5"),
+        ("modf(vec2(1.5, 2.25)).whole", "vec2(1.0, 2.0)"),
+        ("frexp(8.0).fract", "0.5"),
+        ("frexp(8.0).exp", "4i"),
+        ("ldexp(1.0f, 3)", "8.0f"),
+        (
+            "faceForward(vec2(1.0, 2.0), vec2(1.0, 0.0), vec2(1.0, 0.0))",
+            "vec2(-1.0, -2.0)",
+        ),
+        ("reflect(vec2(1.0, -1.0), vec2(0.0, 1.0))", "vec2(1.0, 1.0)"),
+        (
+            "refract(vec2(0.0, -1.0), vec2(0.0, 1.0), 1.0)",
+            "vec2(0.0, -1.0)",
+        ),
+        ("mix(0.0, 10.0, 0.25)", "2.5"),
+        ("smoothstep(0.0, 1.0, 0.5)", "0.5"),
+        (
+            "transpose(mat2x3<f32>(1, 2, 3, 4, 5, 6))[1]",
+            "vec2<f32>(2, 5)",
+        ),
+        ("determinant(mat2x2<f32>(1, 2, 3, 4))", "-2.0f"),
+        ("quantizeToF16(1.5)", "1.5f"),
+    ]);
+}
+
+// ART-177
+#[test]
+fn inexact_functions_are_accepted_with_their_types() {
+    for call in [
+        "acos(0.5f)",
+        "acosh(1.5f)",
+        "asin(0.5f)",
+        "asinh(0.5f)",
+        "atan(0.5f)",
+        "atan2(1.0f, 2.0f)",
+        "atanh(0.5f)",
+        "cos(0.5f)",
+        "cosh(0.5f)",
+        "exp(0.5f)",
+        "exp2(0.5f)",
+        "fma(1.0f, 2.0f, 3.0f)",
+        "inverseSqrt(2.0f)",
+        "log(1.5f)",
+        "log2(1.5f)",
+        "pow(2.0f, 3.0f)",
+        "sin(0.5f)",
+        "sinh(0.5f)",
+        "tan(0.5f)",
+        "tanh(0.5f)",
+    ] {
+        let source = |ty: &str| format!("const a = {call};\nconst b: {ty} = a;");
+        assert_accepted(&[&source("f32")]);
+        assert_rejected(&[(
+            &source("f16"),
+            "2:16: initializer type does not match the declared type",
+            "a",
+        )]);
+    }
+}
+
+// ART-177
+#[test]
+fn eighteen_functions_are_rejected_where_a_constant_is_required() {
+    const MESSAGE: &str = "expression is not a constant expression";
+    for call in [
+        "extractBits(7u, 1u, 2u)",
+        "insertBits(0u, 3u, 1u, 2u)",
+        "pack4xI8(vec4<i32>(1, 2, 3, 4))",
+        "pack4xU8(vec4<u32>(1, 2, 3, 4))",
+        "pack4xI8Clamp(vec4<i32>(1, 2, 3, 4))",
+        "pack4xU8Clamp(vec4<u32>(1, 2, 3, 4))",
+        "unpack4xI8(1u)",
+        "unpack4xU8(1u)",
+        "pack4x8snorm(vec4<f32>())",
+        "pack4x8unorm(vec4<f32>())",
+        "pack2x16snorm(vec2<f32>())",
+        "pack2x16unorm(vec2<f32>())",
+        "pack2x16float(vec2<f32>())",
+        "unpack4x8snorm(1u)",
+        "unpack4x8unorm(1u)",
+        "unpack2x16snorm(1u)",
+        "unpack2x16unorm(1u)",
+        "unpack2x16float(1u)",
+    ] {
+        let comparison = format!("all({call} == {call})");
+        assert_rejected(&[
+            (
+                &format!("const a = {call};"),
+                &format!("1:11: {MESSAGE}"),
+                call,
+            ),
+            (
+                &format!("fn f() {{\n    const a = {call};\n}}"),
+                &format!("2:15: {MESSAGE}"),
+                call,
+            ),
+            (
+                &format!("const_assert {comparison};"),
+                &format!("1:14: {MESSAGE}"),
+                &comparison,
+            ),
+        ]);
+        assert_accepted(&[&format!("fn f() {{\n    let a = {call};\n}}")]);
+    }
+    for call in ["extractBits(7u, 1u, 2u)", "pack2x16unorm(vec2<f32>(1, 0))"] {
+        assert_rejected(&[
+            (
+                &format!("var<private> a: array<u32, {call}>;"),
+                &format!("1:28: {MESSAGE}"),
+                call,
+            ),
+            (
+                &format!("@group(0) @binding({call}) var<uniform> a: u32;"),
+                &format!("1:20: {MESSAGE}"),
+                call,
+            ),
+        ]);
+    }
+}
+
+// ART-177
+#[test]
+fn constant_values_are_limited_to_65536_elements() {
+    let message = "constant value has too many elements";
+    assert_accepted(&[
+        "const a = array<i32, 65536>();",
+        "const a = array<vec4<f32>, 16384>();",
+        "struct S { a: array<i32, 65535>, b: i32 }\nconst a = S();",
+        // 値を作らない型の要素の数には当てない。
+        "var<private> a: array<i32, 65537>;",
+    ]);
+    assert_rejected(&[
+        (
+            "const a = array<i32, 65537>();",
+            &format!("1:11: {message}"),
+            "array<i32, 65537>()",
+        ),
+        (
+            "const a = array<vec4<f32>, 16385>();",
+            &format!("1:11: {message}"),
+            "array<vec4<f32>, 16385>()",
+        ),
+        (
+            "struct S { a: array<i32, 65536>, b: i32 }\nconst a = S();",
+            &format!("2:11: {message}"),
+            "S()",
+        ),
+        (
+            "const a = array<array<array<i32, 4294967295>, 4294967295>, 4294967295>();",
+            &format!("1:11: {message}"),
+            "array<array<array<i32, 4294967295>, 4294967295>, 4294967295>()",
+        ),
+    ]);
+}
+
+// ART-177
+#[test]
+fn constant_reference_chains_are_evaluated_up_to_128_links() {
+    let source = |links: u32| {
+        let mut source = chain(links, false, "const n000 = 1;", |n| {
+            format!("const n{n:03} = n{:03} + 1;", n - 1)
+        });
+        writeln!(source, "const_assert n{links:03} == {};", links + 1).expect("write");
+        source
+    };
+    // `const_assert` からの参照も 1 段に数える。
+    assert_accepted(&[&source(127)]);
+    assert_rejected(&[(
+        &source(128),
+        "130:14: declaration reference chain is too deep",
+        "n128",
+    )]);
+}
+
+// ART-177
+#[test]
+fn long_constant_evaluations_are_rejected_without_a_panic() {
+    let mut source = "const a = array<i32, 65536>();\n".to_owned();
+    for n in 0..256 {
+        writeln!(source, "const b{n} = a[{n}];").expect("write");
+    }
+    // 手数の数え方に依る位置は照らさない。
+    let (reason, _) = rejected(&source);
+    let (_, message) = reason.split_once(": ").expect("position");
+    assert_eq!(message, "constant evaluation takes too many steps");
 }
