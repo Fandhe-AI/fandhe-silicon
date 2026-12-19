@@ -169,6 +169,19 @@ mip の段数の検査に続けて、次の 3 つをこの順に照らす（番�
 
 確かめ方は `cargo test -p fandhe-silicon-core --lib capability_check` と `--doc validate_texture_capabilities`。
 
+## 描画先の鍵・形式の用途・view_formats（8/10）
+
+同じ関数が、7/10 の 6 番の後に次を順に照らす。要る段階はどれも `S2`。
+
+| 順 | 条件 | 返し |
+| -- | ---- | ---- |
+| 7 | 用途が `RENDER_ATTACHMENT` を含み、`TEXTURE_RENDER_ATTACHMENT` が足りない | `CapabilityInsufficient` |
+| 8 | 用途が `TRANSIENT_ATTACHMENT` を含み、`TEXTURE_TRANSIENT_ATTACHMENT` が足りない | `CapabilityInsufficient` |
+| 9 | 用途に含まれるビットの形式の用途の要素（`UsageCopySrc`・`UsageCopyDst`・`UsageTextureBinding`・`UsageStorageBinding`・`UsageRenderAttachment`・`UsageTransientAttachment`・`UsageStorageAtomic` の順）が足りない | `CapabilityInsufficient`（形式の鍵、`actual` は要素の段階）。形式の鍵が無ければ `InvalidArgument` |
+| 10 | `view_formats` に元の形式と違う形式があり、`DOWNLEVEL_VIEW_FORMATS` が足りない | `CapabilityInsufficient` |
+
+`view_formats` が元の形式だけなら 10 は照らさない。確かめ方は `cargo test -p fandhe-silicon-core --lib capability_check`。
+
 ## 対応するテスト
 
 `crates/core/src/texture/descriptor_check.rs` の `mod tests`:
@@ -180,7 +193,7 @@ doctest は `validate_texture_descriptor` の `///` に 1 本（`Ok`・用途が
 doctest は `validate_texture_usage_for_role` と `validate_texture_view_format` の `///` に 1 本ずつ。
 
 `crates/core/src/texture/capability_check.rs` の `mod tests`:
-`capability_check_plain_texture_is_ok`・`capability_check_format_feature_missing`・`capability_check_sliced_3d_bc`・`capability_check_sliced_3d_astc`・`capability_check_format_feature_before_sliced_3d`・`capability_check_uncompressed_3d_skips_sliced_keys`・`capability_check_multisample_array`・`capability_check_multisample_single_layer_skips_array_key`・`capability_check_multisample_key`・`capability_check_multisample_element`・`capability_check_multisample_count_without_element`・`capability_check_texture_atomic`・`capability_check_array_key_before_element`・`capability_check_multisample_key_before_element`・`capability_check_unrelated_rows_do_not_match`・`capability_check_key_strings`。
+`capability_check_plain_texture_is_ok`・`capability_check_format_feature_missing`・`capability_check_sliced_3d_bc`・`capability_check_sliced_3d_astc`・`capability_check_format_feature_before_sliced_3d`・`capability_check_uncompressed_3d_skips_sliced_keys`・`capability_check_multisample_array`・`capability_check_multisample_single_layer_skips_array_key`・`capability_check_multisample_key`・`capability_check_multisample_element`・`capability_check_multisample_count_without_element`・`capability_check_texture_atomic`・`capability_check_array_key_before_element`・`capability_check_multisample_key_before_element`・`capability_check_unrelated_rows_do_not_match`・`capability_check_render_attachment_key`・`capability_check_transient_attachment_key`・`capability_check_storage_atomic_usage_element`・`capability_check_atomic_key_before_usage_element`・`capability_check_usage_elements_follow_bit_order`・`capability_check_view_formats_key`・`capability_check_same_view_format_skips_key`・`capability_check_usage_element_before_view_formats_key`・`capability_check_multisample_key_before_render_attachment_key`・`capability_check_sample_element_before_render_attachment_key`・`capability_check_atomic_key_before_render_attachment_key`・`capability_check_render_key_before_transient_key`・`capability_check_transient_key_before_usage_element`・`capability_check_key_strings`。
 doctest は `validate_texture_capabilities` の `///` に 1 本。
 
 `crates/core/tests/texture_descriptor_check.rs`（外の crate の統合の試験）:
