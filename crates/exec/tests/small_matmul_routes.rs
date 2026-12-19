@@ -275,14 +275,21 @@ fn usable_level_never_selects_native() {
                     let exec = Exec::new(&dev, d);
                     let (r, untouched) = call(&exec, op, over);
                     let tag = format!("{level:?} {op:?} {over:?} {d:?}");
-                    assert!(untouched, "{tag}");
                     let selected = effective(over, d) != NONE;
                     match r {
                         Ok(Outcome::Unavailable { report }) => {
+                            assert!(untouched, "{tag}");
                             assert!(!selected, "{tag}");
                             assert_eq!(report.route, None, "{tag}");
                         }
-                        Err(ContractError::Unsupported { .. }) => assert!(selected, "{tag}"),
+                        Ok(Outcome::Ran { report }) => {
+                            assert_eq!(effective(over, d), C_ONLY, "{tag}");
+                            assert_eq!(report.route, Some(Route::Cpu), "{tag}");
+                        }
+                        Err(ContractError::Unsupported { .. }) => {
+                            assert!(untouched, "{tag}");
+                            assert!(selected, "{tag}");
+                        }
                         other => panic!("{tag}: {other:?}"),
                     }
                     // 事前の問い合わせで、`Ok` の報告の経路を照らす。
@@ -312,7 +319,7 @@ fn usable_level_never_selects_native() {
 #[test]
 fn route_without_compute_is_an_error() {
     for query in all_answers() {
-        for over in [G_ONLY, C_ONLY, BOTH] {
+        for over in [G_ONLY, BOTH] {
             for op in OPS {
                 let tag = format!("{op:?} {query:?} {over:?}");
                 let dev = Scripted::answering(query);
@@ -349,6 +356,10 @@ fn query_matches_entry_report() {
 
                     match entry {
                         Ok(Outcome::Unavailable { report }) => {
+                            assert_eq!(pre.unwrap(), report, "{tag}");
+                        }
+                        Ok(Outcome::Ran { report }) => {
+                            assert_eq!(report.route, Some(Route::Cpu), "{tag}");
                             assert_eq!(pre.unwrap(), report, "{tag}");
                         }
                         Err(ContractError::Unsupported { .. }) => {

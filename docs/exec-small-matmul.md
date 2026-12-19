@@ -13,6 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 理由の値 | 同じファイルの `UnavailableReason::NativeShapesUnknown` |
 | 長さの検査 | `crates/exec/src/length.rs` の `check_matmul_lengths`（非公開。3 つの要素数を返す） |
 | 経路の選び方 | `crates/exec/src/select.rs` の `select_route`（行列積の腕） |
+| 計算 | `crates/exec/src/cpu.rs` の `small_matmul_f32`・`small_matmul_f16`（非公開。経路が `Cpu` の host の形） |
 | 試験 | `length.rs` の `matmul_*`・`check_lengths_rejects_matmul_ops`、`select.rs` の `matmul_never_selects_native` |
 | 公開面の検査 | `scripts/exec-surface-check.sh` の `OP_FNS`（11 件） |
 
@@ -39,8 +40,9 @@ f32 の型は a・b・c とも `f32`。f16 の型は a・b が binary16 のビ�
 | 場合 | 返り値 |
 | ---- | ------ |
 | 印がどちらも無い | `Ok(Outcome::Unavailable { report })`。`route` は `None`、`fallback_reason` は `OptInNotGiven` |
-| 経路が決まった（f32） | `Err(Unsupported { op: "small_matmul_f32", .. })`。c に書かない |
-| 経路が決まった（f16） | `Err(Unsupported { op: "small_matmul_f16", .. })`。c に書かない |
+| 経路が `Cpu`・host の形 | `Ok(Outcome::Ran { report })`。c を計算して書く |
+| 経路が `Cpu`・device の形（feature `native-blocking-wait`） | `Err(Unsupported { op: 入口の名前, .. })`。buffer に触れない |
+| 経路が `GpuEmulated` | `Err(Unsupported { op: 入口の名前, .. })`。c に書かない |
 
 段階が `S2`〜`S6` でも `Native` は候補に入らず、`native_reason` は `NativeShapesUnknown`。
 能力の鍵は `FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`。
@@ -58,12 +60,14 @@ host の列は受けない。
 | ---- | ------ |
 | 印がどちらも無い | `Ok(report)`。入口の `Outcome::Unavailable` の `report` と等しい |
 | 経路が決まった（f16） | `Ok(report)`。`route` は `Cpu` か `GpuEmulated`、`f32_denormal` は `None` |
-| 経路が決まった（f32） | `Err(Unsupported { op: "query_route_small_matmul", .. })` |
+| 経路が `Cpu`（f32） | `Ok(report)`。`f32_denormal` は `Preserve`・`Observed`。入口が `Ran` を返すときの `report` と等しい |
+| 経路が `GpuEmulated`（f32） | `Err(Unsupported { op: "query_route_small_matmul", .. })` |
 
 試験は `crates/exec/src/entry.rs` の `matmul_tests` にある。
 `query_route_small_matmul_rejects_other_ops_without_query`・`query_route_small_matmul_rejects_bad_dims_without_query`・
 `query_route_small_matmul_equals_entry_report_without_opt_in`・`query_route_small_matmul_f16_reports_selected_route`・
-`query_route_small_matmul_f32_selected_route_is_unsupported`。
+`query_route_small_matmul_f32_selected_route_is_unsupported`・`cpu_only_f32_report_is_preserve_and_matches_query`・
+`f32_judgment_runs_once_and_f16_never`・`gpu_emulated_only_is_unsupported_and_c_untouched`。
 公開面の検査の `OTHER_FNS` に `("Exec", "query_route_small_matmul")` を足してある。
 
 ## 長さの拒否の入口経由の試験
@@ -100,9 +104,9 @@ host の列は受けない。
 | ---- | ---------- |
 | `capability_key_is_the_only_input` | 行列積の鍵だけが `observed_level`・`native_reason` を決める |
 | `no_opt_in_reports_unavailable` | 印が両方とも不許可なら `Ok(Unavailable)`。報告の 6 欄・c が番兵のまま・`memory()`・`queue()` の数えが 0 |
-| `usable_level_never_selects_native` | `S2`〜`S6` でも経路は `Native` にならず、`native_reason` は `NativeShapesUnknown` |
-| `route_without_compute_is_an_error` | 印がどちらかを許すと `Err(Unsupported)`。`op` は入口の名前、c は番兵のまま |
-| `query_matches_entry_report` | 入口の報告と事前の問い合わせの報告が等しい。`query_ex()` は 1 回 |
+| `usable_level_never_selects_native` | `S2`〜`S6` でも経路は `Native` にならず、`native_reason` は `NativeShapesUnknown`。`Ran` は効く印が `Cpu` だけのときに限る |
+| `route_without_compute_is_an_error` | 印が `GpuEmulated` を許すと `Err(Unsupported)`。`op` は入口の名前、c は番兵のまま |
+| `query_matches_entry_report` | 入口の報告と事前の問い合わせの報告が等しい（`Ran` の報告の経路は `Cpu`）。`query_ex()` は 1 回 |
 | `query_rejects_the_same_shapes` | 長さの拒否が事前の問い合わせにも当たり、`query_ex()` は 0 回 |
 | `query_route_rejects_matmul_ops` | `query_route` は 2 値を `InvalidArgument` で拒み、ほかの操作は変わらない |
 
@@ -114,6 +118,15 @@ host の列は受けない。
 cargo test -p fandhe-silicon-exec --locked --test small_matmul_routes
 cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --test small_matmul_device
 ```
+
+## CPU の経路
+
+経路が `Cpu` に決まった host の形では、`crates/exec/src/cpu.rs` が std だけで c を計算する（TASK-2174）。
+
+- 各要素は `+0.0` から始め、k の昇順に `f32::mul_add` で積む。c の元の値は読まない。f16 は a・b の要素を f32 に広げて同じ順で積み、f16 へ丸め戻さない
+- k・n は `usize::try_from` で変換し、入らなければ列に触れる前に `InvalidArgument` を返す
+- f32 の非正規化数の判定は、固定の入力 768 要素を 3 行 256 列の a、全部 1.0 の 256 行 1 列の b として同じ計算で流し、3 つの出力のビット列で決める。結果は `Exec` の値ごとに保持する。f16 は判定を持たない
+- device の形は経路が `Cpu` に決まっても `Err(Unsupported)`。`GpuEmulated` も同じで、`Cpu` へ移さない
 
 ## 完了の条件の確かめ（6/6）
 
