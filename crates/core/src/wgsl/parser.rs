@@ -58,6 +58,17 @@ pub fn parse(source: &str) -> Result<TranslationUnit, SyntaxError> {
     .translation_unit()
 }
 
+/// `?` の代わりに `match` で誤りを返す。debug のビルドでは `?` が `ControlFlow` の一時値の分だけ枠を余分に使うので、
+/// 入れ子の式・文の再帰の道の上の関数（スタックの余裕を測る試験 `wgsl_stack_depth` が見ている）だけで使う。
+macro_rules! bubble {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        }
+    };
+}
+
 /// 前置の演算子の字句ならその演算子。`Parser::unary` が使う。
 fn unary_operator_of(token: Token) -> Option<UnaryOperator> {
     match token.kind {
@@ -314,7 +325,7 @@ impl<'a> Parser<'a> {
     /// 入れ子の式は必ずここを通る再帰なので、枠を小さく保つため先頭の単項式だけを読み、続きは `expression_after` へ渡す。
     fn expression(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
-        let first = self.unary()?;
+        let first = bubble!(self.unary());
         self.expression_after(start, first)
     }
 
@@ -331,14 +342,14 @@ impl<'a> Parser<'a> {
         if let Some(operator) = bitwise {
             return self.bitwise_chain(start, first, operator);
         }
-        let shift = self.shift_from(start, first)?;
+        let shift = bubble!(self.shift_from(start, first));
         self.comparison_from(start, shift)
     }
 
     /// shift・加減算の式 `shift` の後ろの比較と `||`/`&&` の鎖を読む。`expression_after` から呼ばれる。
     #[inline(never)]
     fn comparison_from(&mut self, start: u32, shift: Expression) -> PResult<Expression> {
-        let relational = self.relational_from(start, shift)?;
+        let relational = bubble!(self.relational_from(start, shift));
         self.logical_from(start, relational)
     }
 
@@ -440,7 +451,7 @@ impl<'a> Parser<'a> {
         token: Token,
     ) -> PResult<Expression> {
         self.advance();
-        let operand = self.unary()?;
+        let operand = bubble!(self.unary());
         let rest = vec![BinaryOperand {
             operator,
             operator_span: token.span,
@@ -453,9 +464,9 @@ impl<'a> Parser<'a> {
     /// 右の項の読みと `rest` への追加は `additive_step` に出し、再帰の道の上のこの枠を小さく保つ。
     #[inline(never)]
     fn additive_from(&mut self, start: u32, first: Expression) -> PResult<Expression> {
-        let mut term = self.multiplicative_from(start, first)?;
+        let mut term = bubble!(self.multiplicative_from(start, first));
         let mut rest = Vec::new();
-        while self.additive_step(&mut rest)? {}
+        while bubble!(self.additive_step(&mut rest)) {}
         if !rest.is_empty() {
             term = self.binary(start, term, rest);
         }
@@ -476,8 +487,8 @@ impl<'a> Parser<'a> {
         };
         self.advance();
         let operand_start = self.next_offset();
-        let unary = self.unary()?;
-        let operand = self.multiplicative_from(operand_start, unary)?;
+        let unary = bubble!(self.unary());
+        let operand = bubble!(self.multiplicative_from(operand_start, unary));
         rest.push(BinaryOperand {
             operator,
             operator_span: token.span,
@@ -498,7 +509,7 @@ impl<'a> Parser<'a> {
             };
             let Some(token) = self.peek() else { break };
             self.advance();
-            let operand = self.unary()?;
+            let operand = bubble!(self.unary());
             rest.push(BinaryOperand {
                 operator,
                 operator_span: token.span,
@@ -519,9 +530,18 @@ impl<'a> Parser<'a> {
     }
 
     /// 前置の演算子が 1 つ以上ある単項式。`unary` から呼ばれる。
+    /// 演算子を溜める loop は `prefix_operators` に出し、再帰の道の上のこの枠を小さく保つ。
     #[inline(never)]
     fn unary_with_operators(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
+        let operators = self.prefix_operators();
+        let operand = bubble!(self.singular());
+        Ok(self.wrap_unary(start, operators, operand))
+    }
+
+    /// 並んだ前置の演算子を読み切る。`unary_with_operators` から呼ばれる。
+    #[inline(never)]
+    fn prefix_operators(&mut self) -> Vec<UnaryOperation> {
         let mut operators = Vec::new();
         while let Some(token) = self.peek() {
             let Some(operator) = unary_operator_of(token) else {
@@ -533,8 +553,7 @@ impl<'a> Parser<'a> {
                 operator_span: token.span,
             });
         }
-        let operand = self.singular()?;
-        Ok(self.wrap_unary(start, operators, operand))
+        operators
     }
 
     fn wrap_unary(
@@ -558,7 +577,7 @@ impl<'a> Parser<'a> {
     /// 基本の式に続く `[式]`・`.名前` の並び。
     fn singular(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
-        let base = self.primary()?;
+        let base = bubble!(self.primary());
         self.postfix_from(start, base)
     }
 
@@ -626,9 +645,9 @@ impl<'a> Parser<'a> {
                 span: token.span,
             });
         }
-        let callee = self.template_elaborated_ident()?;
+        let callee = bubble!(self.template_elaborated_ident());
         if self.at_symbol(Symbol::ParenLeft) {
-            let arguments = self.call_arguments()?;
+            let arguments = bubble!(self.call_arguments());
             let span = self.span_from(token.span.offset);
             return Ok(Expression {
                 kind: ExpressionKind::Call(CallExpression {
@@ -649,9 +668,9 @@ impl<'a> Parser<'a> {
     /// 括弧の式。`primary` から呼ばれる。
     #[inline(never)]
     fn primary_paren(&mut self, token: Token) -> PResult<Expression> {
-        self.enter(token)?;
+        bubble!(self.enter(token));
         self.advance();
-        let inner = Box::new(self.expression()?);
+        let inner = Box::new(bubble!(self.expression()));
         self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
         self.leave();
         Ok(Expression {
@@ -663,10 +682,10 @@ impl<'a> Parser<'a> {
     /// `(` から `)` までの引数の並び。
     fn call_arguments(&mut self) -> PResult<Vec<Expression>> {
         let open = self.expect_symbol(Symbol::ParenLeft, "expected '('")?;
-        self.enter(open)?;
+        bubble!(self.enter(open));
         let mut arguments = Vec::new();
         while !self.at_symbol(Symbol::ParenRight) {
-            arguments.push(self.expression()?);
+            arguments.push(bubble!(self.expression()));
             if self.at_symbol(Symbol::Comma) {
                 self.advance();
             } else {
@@ -738,17 +757,17 @@ impl<'a> Parser<'a> {
     /// `{` から `}` までの複文。中の文を読む。
     fn block(&mut self, attributes: Vec<Attribute>) -> PResult<Block> {
         let open = self.expect_symbol(Symbol::BraceLeft, "expected '{'")?;
-        self.enter(open)?;
+        bubble!(self.enter(open));
         let mut statements = Vec::new();
-        while self.next_statement_start()? {
-            statements.push(self.statement()?);
+        while bubble!(self.next_statement_start()) {
+            statements.push(bubble!(self.statement()));
         }
         Ok(self.close_block(attributes, statements, open))
     }
 
     /// 本体の `{` の前の属性を読んでから複文を読む。
     fn attributed_block(&mut self) -> PResult<Block> {
-        let attributes = self.attributes()?;
+        let attributes = bubble!(self.attributes());
         self.block(attributes)
     }
 
@@ -854,12 +873,12 @@ impl<'a> Parser<'a> {
     }
 
     fn statement(&mut self) -> PResult<Statement> {
-        let attributes = self.attributes()?;
+        let attributes = bubble!(self.attributes());
         let start = match attributes.first() {
             Some(a) => a.span.offset,
             None => self.next_offset(),
         };
-        let kind = self.statement_kind(attributes, start)?;
+        let kind = bubble!(self.statement_kind(attributes, start));
         Ok(Statement {
             kind,
             span: self.span_from(start),
@@ -968,8 +987,8 @@ impl<'a> Parser<'a> {
 
     fn if_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
         self.advance();
-        let condition = self.expression()?;
-        let body = self.attributed_block()?;
+        let condition = bubble!(self.expression());
+        let body = bubble!(self.attributed_block());
         self.if_rest(attributes, start, condition, body)
     }
 
@@ -983,7 +1002,7 @@ impl<'a> Parser<'a> {
         condition: Expression,
         body: Block,
     ) -> PResult<StatementKind> {
-        let (else_ifs, otherwise) = self.else_clauses()?;
+        let (else_ifs, otherwise) = bubble!(self.else_clauses());
         Ok(StatementKind::If(Box::new(IfStatement {
             attributes,
             condition,
@@ -995,24 +1014,36 @@ impl<'a> Parser<'a> {
     }
 
     /// `else if` の鎖（ループで読む）と最後の `else`。
+    /// 入れ子の文の再帰の道の上にあるので、`else if` 1 つ分の読みは `else_if_into` に出して枠を小さく保つ。
     fn else_clauses(&mut self) -> PResult<ElseClauses> {
         let mut else_ifs = Vec::new();
         while self.peek_word() == Some("else") {
-            let else_start = self.next_offset();
-            self.advance();
-            if self.peek_word() != Some("if") {
-                return Ok((else_ifs, Some(self.attributed_block()?)));
+            if !bubble!(self.else_if_into(&mut else_ifs)) {
+                return Ok((else_ifs, Some(bubble!(self.attributed_block()))));
             }
-            self.advance();
-            let condition = self.expression()?;
-            let body = self.attributed_block()?;
-            else_ifs.push(ElseIfClause {
-                condition,
-                body,
-                span: self.span_from(else_start),
-            });
         }
         Ok((else_ifs, None))
+    }
+
+    /// `else` を読み、続きが `if` なら `else if` の節を `out` へ足して `true` を返す。
+    /// 続きが `if` でなければ `else` だけを読んで `false` を返す（`{` からは呼び手が読む）。
+    /// `else_clauses` から呼ばれる。
+    #[inline(never)]
+    fn else_if_into(&mut self, out: &mut Vec<ElseIfClause>) -> PResult<bool> {
+        let else_start = self.next_offset();
+        self.advance();
+        if self.peek_word() != Some("if") {
+            return Ok(false);
+        }
+        self.advance();
+        let condition = bubble!(self.expression());
+        let body = bubble!(self.attributed_block());
+        out.push(ElseIfClause {
+            condition,
+            body,
+            span: self.span_from(else_start),
+        });
+        Ok(true)
     }
 
     fn switch_statement(

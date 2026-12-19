@@ -1,23 +1,24 @@
 //! 深さの上限の内側の入力を `check_source` に通しても、小さいスタックの呼び出し元を溢れさせないことの試験。
 //!
 //! 入力の WGSL は信頼できない値で、検査の再帰は呼び出し元のスレッドのスタックを使う。
-//! 既定の 2 MiB より小さい 1 MiB のスレッドで、道ごとに構文の入れ子の上限まで潜る入力を流す。
+//! 既定の 2 MiB より小さい 1.25 MiB のスレッドで、道ごとに構文の入れ子の上限まで潜る入力を流す。
 //! 溢れるとプロセスごと落ちるので、道ごとに別の試験にして落ちた名前で道が分かるようにする。
 //!
 //! feature `wgsl` が要る。機材は要らない。
 
-use fandhe_silicon_core::wgsl::check_source;
+use fandhe_silicon_core::wgsl::{check_source, parser};
 
-/// 試験のスレッドのスタックの大きさ（バイト）。既定の 2 MiB の半分。
-const STACK_BYTES: usize = 1024 * 1024;
+/// 試験のスレッドのスタックの大きさ（バイト）。既定の 2 MiB より小さく、道ごとの最小（Linux の debug で最大 847 KiB）に
+/// 対して aarch64 の枠の差（約 1.1 倍）を見込んだ余裕を持たせる。
+const STACK_BYTES: usize = 1280 * 1024;
 
-/// 構文の入れ子の上限（`(`・`[`・`{`・テンプレート引数の合計）の内側で、入口の分を引いた深さ。
-const NEST: usize = 126;
+/// 構文の入れ子の上限（`(`・`[`・`{`・テンプレート引数の合計）の内側で、関数本体の `{` の分を引いた深さ。
+const NEST: usize = parser::MAX_NESTING_DEPTH - 2;
 
 /// 名前解決の参照の連鎖の上限いっぱいの段数。
 const CHAIN: usize = 128;
 
-/// `source` を 1 MiB のスレッドで検査し、受理なら `true` を返す。スタックが溢れるとプロセスごと落ちる。
+/// `source` を `STACK_BYTES` のスレッドで検査し、受理なら `true` を返す。スタックが溢れるとプロセスごと落ちる。
 fn check_small_stack(source: String) -> bool {
     std::thread::Builder::new()
         .stack_size(STACK_BYTES)
@@ -126,5 +127,50 @@ fn nested_statements() {
     assert!(check_small_stack(format!(
         "fn f() {{ {} }}\n",
         nest("{ ", "let a = 1;", " }", NEST)
+    )));
+}
+
+#[test]
+fn nested_mixed_operators() {
+    // 二項・前置・添字・呼び出しを 1 段に重ねる（式の評価は 1 段で複数回入る）。
+    both_places(&nest("1 + -array(", "1", ")[0]", NEST));
+    assert!(check_small_stack(format!(
+        "fn f(p: i32) {{ let a = {}; }}
+",
+        nest("p + -array(", "p", ")[0]", NEST)
+    )));
+}
+
+#[test]
+fn nested_else_and_loop_statements() {
+    assert!(check_small_stack(format!(
+        "fn f() {{ {} }}
+",
+        nest("if true { } else { ", "", " }", NEST)
+    )));
+    assert!(check_small_stack(format!(
+        "fn f() {{ {} }}
+",
+        nest("loop { ", "break;", " }", NEST)
+    )));
+    assert!(check_small_stack(format!(
+        "fn f(p: i32) {{ {} }}
+",
+        nest("if p == 1 { } else if p == 2 { } else { ", "", " }", NEST)
+    )));
+}
+
+#[test]
+fn nested_template_arguments() {
+    assert!(check_small_stack(format!(
+        "var<private> a: {};
+",
+        nest("array<", "i32", ", 1>", NEST)
+    )));
+    assert!(check_small_stack(format!(
+        "fn f() {{ var a: {}; let b = {}(); }}
+",
+        nest("array<", "i32", ", 1>", NEST),
+        nest("array<", "i32", ", 1>", NEST)
     )));
 }

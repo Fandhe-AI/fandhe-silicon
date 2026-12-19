@@ -34,6 +34,9 @@ pub(crate) const MAX_EVALUATION_STEPS: u64 = 1_048_576;
 /// 式の入れ子（`evaluate` の再帰）の上限。スタックを守る。
 const MAX_NESTING: usize = 512;
 
+/// 呼び出しの引数の評価の結果（定数の値の並び・全部が定数か・定数の引数の位置と値）。
+type EvaluatedArguments = (Vec<ConstValue>, bool, Vec<(usize, ConstValue)>);
+
 const LITERAL_OUTSIDE: &str = "literal is outside the source";
 const LITERAL_RANGE: &str = "numeric literal is out of range for its type";
 const HEX_FLOAT_INEXACT: &str = "hexadecimal float literal is not exactly representable";
@@ -1455,17 +1458,7 @@ impl<'a> ConstEvaluator<'a> {
     ) -> Eval<Option<ConstValue>> {
         self.tick(1, e.span)?;
         match &e.kind {
-            ExpressionKind::Literal(Literal::Bool(b)) => {
-                Ok(Some(ConstValue::Scalar(ScalarValue::Bool(*b))))
-            }
-            ExpressionKind::Literal(Literal::Number(kind)) => {
-                let text = e
-                    .text(self.source)
-                    .ok_or_else(|| SemanticError::new(LITERAL_OUTSIDE, e.span))?;
-                let value =
-                    literal_value(*kind, text).map_err(|m| SemanticError::new(m, e.span))?;
-                Ok(Some(ConstValue::Scalar(value)))
-            }
+            ExpressionKind::Literal(literal) => self.evaluate_literal(e, literal),
             ExpressionKind::Identifier(ident) => {
                 self.identifier(checker, locals, &ident.name, e.span)
             }
@@ -1474,6 +1467,22 @@ impl<'a> ConstEvaluator<'a> {
             ExpressionKind::Binary(b) => self.evaluate_binary(checker, locals, e, b),
             ExpressionKind::Call(call) => self.call(checker, locals, call),
             ExpressionKind::Postfix(p) => self.evaluate_postfix(checker, locals, p),
+        }
+    }
+
+    /// リテラルの値。`evaluate_inner` から呼ばれる。再帰の道の枠に腕の局所変数を重ねないため別の関数にしてある。
+    #[inline(never)]
+    fn evaluate_literal(&self, e: &Expression, literal: &Literal) -> Eval<Option<ConstValue>> {
+        match literal {
+            Literal::Bool(b) => Ok(Some(ConstValue::Scalar(ScalarValue::Bool(*b)))),
+            Literal::Number(kind) => {
+                let text = e
+                    .text(self.source)
+                    .ok_or_else(|| SemanticError::new(LITERAL_OUTSIDE, e.span))?;
+                let value =
+                    literal_value(*kind, text).map_err(|m| SemanticError::new(m, e.span))?;
+                Ok(Some(ConstValue::Scalar(value)))
+            }
         }
     }
 
@@ -1594,7 +1603,20 @@ impl<'a> ConstEvaluator<'a> {
         locals: &LocalTypes,
         p: &PostfixExpression,
     ) -> Eval<Option<ConstValue>> {
-        let mut current = self.evaluate(checker, locals, &p.base)?;
+        let current = self.evaluate(checker, locals, &p.base)?;
+        self.postfix_rest(checker, locals, p, current)
+    }
+
+    /// 基底の値 `current` に添字・メンバーの参照を順に当てる。`evaluate_postfix` から呼ばれる。
+    /// 基底の再帰の枠を小さく保つため、基底を評価したらすぐここへ渡す。
+    #[inline(never)]
+    fn postfix_rest(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        p: &PostfixExpression,
+        mut current: Option<ConstValue>,
+    ) -> Eval<Option<ConstValue>> {
         for accessor in &p.accessors {
             match accessor {
                 Accessor::Index { index: ie, span } => {
@@ -2010,6 +2032,19 @@ impl<'a> ConstEvaluator<'a> {
         locals: &LocalTypes,
         call: &CallExpression,
     ) -> Eval<Option<ConstValue>> {
+        let arguments = self.evaluate_arguments(checker, locals, call)?;
+        self.call_resolved(checker, locals, call, arguments)
+    }
+
+    /// 呼び出しの引数を左から評価する。`call` から呼ばれる。
+    /// 引数の再帰の道の上にあるので、結果の組み立ては `call_resolved` に分けて枠を小さく保つ。
+    #[inline(never)]
+    fn evaluate_arguments(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+    ) -> Eval<EvaluatedArguments> {
         let mut values = Vec::with_capacity(call.arguments.len());
         let mut all_constant = true;
         let mut const_args: Vec<(usize, ConstValue)> = Vec::new();
@@ -2022,6 +2057,19 @@ impl<'a> ConstEvaluator<'a> {
                 None => all_constant = false,
             }
         }
+        Ok((values, all_constant, const_args))
+    }
+
+    /// 評価した引数から、組み込み関数・ユーザー関数・型の構築のどれかとして呼び出しを処理する。
+    /// `call` から呼ばれる。
+    #[inline(never)]
+    fn call_resolved(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+        (values, all_constant, const_args): EvaluatedArguments,
+    ) -> Eval<Option<ConstValue>> {
         match self.resolution.binding(&call.callee.name) {
             Some(Binding::BuiltinFunction) => {
                 let typed = checker.call_typed(locals, call)?;
