@@ -115,11 +115,11 @@ impl Scan<'_> {
     }
 
     /// 積んだ式の部分式を、明示の作業列で尽きるまでたどる。
-    fn drain<'x>(
+    fn drain(
         &self,
         checker: &Checker<'_>,
         locals: &LocalTypes,
-        mut pending: Vec<&'x Expression>,
+        mut pending: Vec<&Expression>,
     ) -> Result<(), SemanticError> {
         while let Some(e) = pending.pop() {
             match &e.kind {
