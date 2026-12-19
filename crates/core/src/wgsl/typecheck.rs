@@ -5,7 +5,7 @@
 //! 参照から値への読み出し、抽象の型の具体化と共通の型、ポインタ型の値への `.`・`[]` を扱う。
 //! 誤りは [`SemanticError`]（固定の英語の句と位置）で、最初の 1 件で返す。入力の断片は載せない。
 //! `enable`・能力・受理の判定は見ない。文・関数の本体・値の評価は持たない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。panic しない。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。panic しない。
 
 use std::collections::HashMap;
 
@@ -82,6 +82,23 @@ pub(crate) struct Typed {
     pub(crate) stage: Stage,
     /// ベクトルの成分の参照なら真（`Type::Reference` では表せないため）。
     pub(crate) component: bool,
+}
+
+/// 呼び出しの型づけの結果。
+pub(crate) struct CallTyped {
+    /// 結果。値を返さない呼び出しは `None`。
+    pub(crate) result: Option<Typed>,
+    /// 選ばれた形の仮引数の型（引数と同じ数）。型の構築など仮引数を持たない呼び出しは `None`。
+    pub(crate) parameters: Option<Vec<Type>>,
+}
+
+impl CallTyped {
+    fn constructed(result: Typed, parameters: Option<Vec<Type>>) -> Self {
+        Self {
+            result: Some(result),
+            parameters,
+        }
+    }
 }
 
 impl Typed {
@@ -557,6 +574,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// 関数の仮引数の型。`function` は宣言の添字。関数でなければ `None`。
+    pub(super) fn function_params(&self, function: u32) -> Option<&[Type]> {
+        match self.decl(function)? {
+            Decl::Function(sig) => Some(&sig.params),
+            _ => None,
+        }
+    }
+
     fn text(&self, ident: &Ident) -> Result<&'a str, SemanticError> {
         ident
             .text(self.source)
@@ -567,6 +592,14 @@ impl<'a> Checker<'a> {
         self.decls
             .get(usize::try_from(number).ok()?)
             .and_then(Option::as_ref)
+    }
+
+    /// モジュールの値の宣言（`const`・`override`・`var`）の型と段。値でない宣言は `None`。
+    pub(crate) fn module_value(&self, number: u32) -> Option<&Typed> {
+        match self.decl(number)? {
+            Decl::Value(typed) => Some(typed),
+            _ => None,
+        }
     }
 
     fn struct_info(&self, number: u32) -> Option<&StructInfo<'a>> {
@@ -1314,6 +1347,17 @@ impl<'a> Checker<'a> {
         locals: &LocalTypes,
         call: &CallExpression,
     ) -> Result<Option<Typed>, SemanticError> {
+        self.call_typed(locals, call).map(|c| c.result)
+    }
+
+    /// 呼び出しの結果と、選ばれた形の仮引数の型（引数ごとの変換先）。
+    /// 式の呼び出しと文の呼び出しが、定数の引数を同じ基準で範囲検証するための入口。
+    /// 型の構築では、結果の型が決めた要素・メンバーの型（1 引数の変換や分割の形は `None`）。
+    pub(crate) fn call_typed(
+        &self,
+        locals: &LocalTypes,
+        call: &CallExpression,
+    ) -> Result<CallTyped, SemanticError> {
         let callee = &call.callee;
         let text = self.text(&callee.name)?;
         let mut args = Vec::with_capacity(call.arguments.len());
@@ -1323,16 +1367,21 @@ impl<'a> Checker<'a> {
         match self.resolution.binding(&callee.name) {
             Some(Binding::BuiltinFunction) => self.builtin_call(text, call, &args),
             Some(Binding::Module(number)) => match self.decl(number) {
-                Some(Decl::Function(sig)) => self.user_call(call, sig, &args),
+                Some(Decl::Function(sig)) => {
+                    self.user_call(call, sig, &args).map(|result| CallTyped {
+                        result,
+                        parameters: Some(sig.params.clone()),
+                    })
+                }
                 Some(Decl::Alias(_) | Decl::Struct(_)) if callee.template_list.is_some() => {
                     err(BAD_TEMPLATE, callee.span)
                 }
                 Some(Decl::Alias(ty)) => self
                     .construct(Target::Explicit(ty.clone()), &args, call)
-                    .map(Some),
+                    .map(|(typed, parameters)| CallTyped::constructed(typed, parameters)),
                 Some(Decl::Struct(_)) => self
                     .construct(Target::Explicit(Type::Struct(number)), &args, call)
-                    .map(Some),
+                    .map(|(typed, parameters)| CallTyped::constructed(typed, parameters)),
                 _ => err(NOT_CALLABLE, callee.name.span),
             },
             Some(Binding::PredeclaredType) => {
@@ -1341,7 +1390,8 @@ impl<'a> Checker<'a> {
                 }
                 let ty = predeclared_type(text)
                     .ok_or_else(|| SemanticError::new(NOT_CALLABLE, callee.name.span))?;
-                self.construct(Target::Explicit(ty), &args, call).map(Some)
+                self.construct(Target::Explicit(ty), &args, call)
+                    .map(|(typed, parameters)| CallTyped::constructed(typed, parameters))
             }
             Some(Binding::TypeGenerator) => {
                 let target = match (&callee.template_list, type_generator(text)) {
@@ -1355,7 +1405,8 @@ impl<'a> Checker<'a> {
                     (None, Some(TypeGenerator::Array)) => Target::PartialArray,
                     _ => return err(NOT_CALLABLE, callee.name.span),
                 };
-                self.construct(target, &args, call).map(Some)
+                self.construct(target, &args, call)
+                    .map(|(typed, parameters)| CallTyped::constructed(typed, parameters))
             }
             _ => err(NOT_CALLABLE, callee.name.span),
         }
@@ -1366,7 +1417,7 @@ impl<'a> Checker<'a> {
         text: &str,
         call: &CallExpression,
         args: &[Typed],
-    ) -> Result<Option<Typed>, SemanticError> {
+    ) -> Result<CallTyped, SemanticError> {
         let template = match &call.callee.template_list {
             Some(list) => match list.arguments.as_slice() {
                 [one] => Some(self.type_arg(one)?),
@@ -1391,7 +1442,10 @@ impl<'a> Checker<'a> {
             let overload = word
                 .resolve(template.as_ref(), &types, all_constant)
                 .map_err(to_error)?;
-            return Ok(Some(Typed::value(overload.result, stage)));
+            return Ok(CallTyped {
+                result: Some(Typed::value(overload.result, stage)),
+                parameters: Some(overload.parameters),
+            });
         }
         let Some(word) = resource_builtin(text) else {
             return err(NOT_CALLABLE, call.callee.name.span);
@@ -1411,7 +1465,10 @@ impl<'a> Checker<'a> {
                 return err(NOT_CONST_ARGUMENT, span);
             }
         }
-        Ok(overload.result.map(|ty| Typed::value(ty, Stage::Runtime)))
+        Ok(CallTyped {
+            result: overload.result.map(|ty| Typed::value(ty, Stage::Runtime)),
+            parameters: Some(overload.parameters),
+        })
     }
 
     fn user_call(
@@ -1442,7 +1499,7 @@ impl<'a> Checker<'a> {
         target: Target,
         args: &[Typed],
         call: &CallExpression,
-    ) -> Result<Typed, SemanticError> {
+    ) -> Result<(Typed, Option<Vec<Type>>), SemanticError> {
         let stage = args.iter().map(|a| a.stage).max().unwrap_or(Stage::Const);
         let types: Vec<&Type> = args.iter().map(|a| &a.ty).collect();
         let result = match target {
@@ -1454,8 +1511,41 @@ impl<'a> Checker<'a> {
             Target::PartialArray => self.construct_partial_array(&types),
         };
         match result {
-            Some(ty) => Ok(Typed::value(ty, stage)),
+            Some(ty) => {
+                let parameters = self.constructor_parameters(&ty, &types);
+                Ok((Typed::value(ty, stage), parameters))
+            }
             None => err(BAD_CONSTRUCTOR, call.span),
+        }
+    }
+
+    /// 構築の結果の型から、引数ごとの変換先（要素・列・メンバーの型）を決める。
+    /// 型の引数が無い形も、推論で決まった結果の型を使う。
+    /// 1 引数の形（変換・分割・複製）と、引数の無い形は `None`。
+    fn constructor_parameters(&self, ty: &Type, args: &[&Type]) -> Option<Vec<Type>> {
+        if args.len() < 2 && !matches!(ty, Type::Array { .. } | Type::Struct(_)) {
+            return None;
+        }
+        let per_component = |scalar: Scalar, column: Option<VectorSize>| -> Vec<Type> {
+            args.iter()
+                .map(|a| match (component_of(a), column) {
+                    (Some(Component::Vector(n, _)), _) => Type::Vector { size: n, scalar },
+                    (_, Some(rows)) if !matches!(a, Type::Scalar(_)) => {
+                        Type::Vector { size: rows, scalar }
+                    }
+                    _ => Type::Scalar(scalar),
+                })
+                .collect()
+        };
+        match ty {
+            Type::Vector { scalar, .. } => Some(per_component(*scalar, None)),
+            Type::Matrix { scalar, rows, .. } => Some(per_component(*scalar, Some(*rows))),
+            Type::Array { element, .. } => Some(vec![(**element).clone(); args.len()]),
+            Type::Struct(number) => {
+                let info = self.struct_info(*number)?;
+                Some(info.members.iter().map(|(_, m)| m.clone()).collect())
+            }
+            _ => None,
         }
     }
 

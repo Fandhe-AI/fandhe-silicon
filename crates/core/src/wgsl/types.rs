@@ -33,6 +33,7 @@ impl Scalar {
     }
 
     /// 値に依る具体化で試す具体の型の順。具体の型は空。
+    #[cfg(test)]
     pub(crate) fn concretization_candidates(self) -> &'static [WgslScalar] {
         match self {
             Scalar::AbstractInt => &[WgslScalar::I32, WgslScalar::U32, WgslScalar::F32],

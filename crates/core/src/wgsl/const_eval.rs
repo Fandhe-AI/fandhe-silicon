@@ -7,7 +7,7 @@
 //! 扱わないもの: `override` 式の値・能力の判定。
 //! 誤りは固定の英語の句と位置（[`SemanticError`]）で、入力の断片を載せない。
 //! 値の要素・評価の手数・参照の深さに上限があり、確保の前に照らす。panic しない。
-//! crate の中だけにあり、module の中の試験から呼ばれる。
+//! crate の中だけにあり、`check_source`・`check_unit` から呼ばれる。
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -1488,7 +1488,10 @@ impl<'a> ConstEvaluator<'a> {
             }
             ExpressionKind::Binary(b) => {
                 let mut current = self.evaluate(checker, locals, &b.first)?;
+                let mut left_ty = checker.value(locals, &b.first)?.ty;
                 for operand in &b.rest {
+                    let right_ty = checker.value(locals, &operand.operand)?.ty;
+                    let operator_ty = binary_type(operand.operator, &left_ty, &right_ty);
                     // 短絡: 左辺で決まるときは右辺を評価しない。右辺が定数式のときだけ左辺の値を保つ。
                     let decided = matches!(
                         (operand.operator, &current),
@@ -1512,8 +1515,31 @@ impl<'a> ConstEvaluator<'a> {
                         (Some(l), Some(r)) => {
                             Some(self.binary(operand.operator, operand.operator_span, l, r)?)
                         }
+                        (Some(l), None) => {
+                            self.operand_range(
+                                operand.operator,
+                                &l,
+                                &left_ty,
+                                &right_ty,
+                                false,
+                                e.span,
+                            )?;
+                            None
+                        }
+                        (None, Some(r)) => {
+                            self.operand_range(
+                                operand.operator,
+                                &r,
+                                &right_ty,
+                                &left_ty,
+                                true,
+                                e.span,
+                            )?;
+                            None
+                        }
                         _ => None,
                     };
+                    left_ty = operator_ty.unwrap_or(left_ty);
                 }
                 Ok(current)
             }
@@ -1522,10 +1548,16 @@ impl<'a> ConstEvaluator<'a> {
                 let mut current = self.evaluate(checker, locals, &p.base)?;
                 for accessor in &p.accessors {
                     match accessor {
-                        Accessor::Index { index, span } => {
-                            let index = self.evaluate(checker, locals, index)?;
+                        Accessor::Index { index: ie, span } => {
+                            let index = self.evaluate(checker, locals, ie)?;
                             current = match (current, index) {
                                 (Some(base), Some(i)) => Some(self.index(base, &i, *span)?),
+                                (None, Some(i)) => {
+                                    // 定数でない基底への定数の添字は、具体の整数型へ入る値かを照らす。
+                                    let ty = checker.value(locals, ie)?.ty.concretize();
+                                    self.convert(i, &ty, ie.span)?;
+                                    None
+                                }
                                 _ => None,
                             };
                         }
@@ -1540,6 +1572,46 @@ impl<'a> ConstEvaluator<'a> {
                 Ok(current)
             }
         }
+    }
+
+    /// 片方の被演算子だけが定数式のとき、その値を相手の具体の型の葉へ変換できるか照らす。
+    /// 式全体は定数式でなくても、`x + -1`（`x: u32`）のような範囲外を拒否する。
+    /// シフトは右辺を `u32`、左辺を演算の結果の型の葉へ変換できるかを照らす。
+    fn operand_range(
+        &self,
+        op: BinaryOperator,
+        constant: &ConstValue,
+        constant_ty: &Type,
+        other_ty: &Type,
+        constant_is_right: bool,
+        span: Span,
+    ) -> Eval<()> {
+        if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
+            // 右辺は `u32` の葉へ、左辺は演算の結果の型の葉（右辺が具体なら抽象整数は `i32`）へ入るかを照らす。
+            let target = if constant_is_right {
+                Some(Scalar::Concrete(WgslScalar::U32))
+            } else {
+                binary_type(op, constant_ty, other_ty).and_then(|t| t.leaf_scalar())
+            };
+            if let (Some(target), Some(flat)) = (target, flatten(constant)) {
+                for leaf in &flat.leaves {
+                    auto_leaf(leaf, target).map_err(|m| SemanticError::new(m, span))?;
+                }
+            }
+            return Ok(());
+        }
+        let (Some(a), Some(b)) = (constant_ty.leaf_scalar(), other_ty.leaf_scalar()) else {
+            return Ok(());
+        };
+        let Some(common) = a.combine(b) else {
+            return Ok(());
+        };
+        if let Some(flat) = flatten(constant) {
+            for leaf in &flat.leaves {
+                auto_leaf(leaf, common).map_err(|m| SemanticError::new(m, span))?;
+            }
+        }
+        Ok(())
     }
 
     fn identifier(
@@ -1862,6 +1934,16 @@ impl<'a> ConstEvaluator<'a> {
 
     // ---- 呼び出し ----
 
+    /// 文の位置の呼び出しを、式の位置と同じ処理（定数の評価・引数の範囲検証）で検査する。値は捨てる。
+    pub(crate) fn call_statement(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+    ) -> Eval<()> {
+        self.call(checker, locals, call).map(|_| ())
+    }
+
     fn call(
         &self,
         checker: &Checker<'_>,
@@ -1870,16 +1952,21 @@ impl<'a> ConstEvaluator<'a> {
     ) -> Eval<Option<ConstValue>> {
         let mut values = Vec::with_capacity(call.arguments.len());
         let mut all_constant = true;
-        for argument in &call.arguments {
+        let mut const_args: Vec<(usize, ConstValue)> = Vec::new();
+        for (index, argument) in call.arguments.iter().enumerate() {
             match self.evaluate(checker, locals, argument)? {
-                Some(value) => values.push(value),
+                Some(value) => {
+                    const_args.push((index, value.clone()));
+                    values.push(value);
+                }
                 None => all_constant = false,
             }
         }
         match self.resolution.binding(&call.callee.name) {
             Some(Binding::BuiltinFunction) => {
-                let typed = checker.call_result(locals, call)?;
-                if !all_constant || !typed.is_some_and(|t| t.stage == Stage::Const) {
+                let typed = checker.call_typed(locals, call)?;
+                self.convert_arguments(typed.parameters.as_deref(), &const_args, call)?;
+                if !all_constant || !typed.result.is_some_and(|t| t.stage == Stage::Const) {
                     return Ok(None);
                 }
                 let name = call
@@ -1895,15 +1982,37 @@ impl<'a> ConstEvaluator<'a> {
                     slot.and_then(|s| self.unit.declarations.get(s)),
                     Some(Declaration::Function(_))
                 ) {
+                    self.convert_arguments(checker.function_params(number), &const_args, call)?;
                     return Ok(None);
                 }
-                self.construct_call(checker, locals, call, all_constant, values)
+                self.construct_call(checker, locals, call, (all_constant, values, &const_args))
             }
             Some(Binding::PredeclaredType | Binding::TypeGenerator) => {
-                self.construct_call(checker, locals, call, all_constant, values)
+                self.construct_call(checker, locals, call, (all_constant, values, &const_args))
             }
             _ => Ok(None),
         }
+    }
+
+    /// 呼び出しの定数の引数を、選ばれた形の仮引数の型へ個別に変換して範囲外を拒否する。
+    /// 式の呼び出し（ユーザー関数・組み込み関数）と文の呼び出しの共通の入口。
+    /// `parameters` は引数ごとの変換先（`Checker::call_typed` が返す）で、`None` なら何もしない。
+    pub(crate) fn convert_arguments(
+        &self,
+        parameters: Option<&[Type]>,
+        const_args: &[(usize, ConstValue)],
+        call: &CallExpression,
+    ) -> Eval<()> {
+        let Some(parameters) = parameters else {
+            return Ok(());
+        };
+        for (index, value) in const_args {
+            if let Some(param) = parameters.get(*index) {
+                let span = call.arguments.get(*index).map_or(call.span, |a| a.span);
+                self.convert(value.clone(), param, span)?;
+            }
+        }
+        Ok(())
     }
 
     fn construct_call(
@@ -1911,10 +2020,12 @@ impl<'a> ConstEvaluator<'a> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         call: &CallExpression,
-        all_constant: bool,
-        values: Vec<ConstValue>,
+        (all_constant, values, const_args): (bool, Vec<ConstValue>, &[(usize, ConstValue)]),
     ) -> Eval<Option<ConstValue>> {
         if !all_constant {
+            // 非定数の引数があっても、定数の引数は要素・メンバーの型へ入るかを照らす。
+            let typed = checker.call_typed(locals, call)?;
+            self.convert_arguments(typed.parameters.as_deref(), const_args, call)?;
             return Ok(None);
         }
         let typed = checker
@@ -2390,6 +2501,111 @@ mod tests {
         assert_eq!(rej("extractBits(1u, 0u, 1u)"), NOT_CONSTANT);
         assert_eq!(runtime("extractBits(1u, 0u, 1u)"), Ok(None));
         assert_eq!(runtime("abs(p)"), Ok(None));
+    }
+
+    #[test]
+    fn runtime_operands_are_range_checked() {
+        assert!(runtime("p << -1").is_err());
+        assert!(runtime("p << 1").is_ok());
+        assert!(runtime("max(p, 3000000000)").is_err());
+        assert_eq!(runtime("max(p, 1)"), Ok(None));
+    }
+
+    /// 関数の本体を丸ごと型づけし（定数の評価つき）、最初の拒否を返す。文の呼び出しの照合に使う。
+    fn bodies(source: &str) -> Result<(), Failure> {
+        run(source, |ev, checker, unit, resolution| {
+            crate::wgsl::typecheck_stmt::check_bodies(checker, unit, resolution, Some(ev))
+        })
+    }
+
+    #[test]
+    fn builtin_arguments_convert_per_parameter() {
+        let call = |expr: &str| runtime(expr).map(|_| ());
+        // 仮引数ごとに個別の変換先を使う。
+        assert!(call("ldexp(1.5f, 3000000000)").is_err());
+        assert!(call("ldexp(1.5f, 3)").is_ok());
+        assert!(call("extractBits(p, -1, 1)").is_err());
+        assert!(call("extractBits(p, 0, 1)").is_ok());
+        assert!(call("extractBits(-1, u32(p), 1)").is_ok());
+        assert!(call("extractBits(-1, u32(p), -1)").is_err());
+        assert!(call("max(u32(p), -1)").is_err());
+        assert!(call("max(u32(p), 1)").is_ok());
+    }
+
+    /// 抽象の定数が実行時の値と組み合わさって具体の型へ落ちる箇所を、拒否と受理の両方向で照らす。
+    #[test]
+    fn abstract_constants_are_range_checked_where_they_concretize() {
+        let body = |b: &str| {
+            bodies(&format!(
+                "var<private> g: u32;\nfn f(x: u32, xi: i32) {{ var a: array<u32, 2>; {b} }}\n"
+            ))
+        };
+        // シフトの左辺（右辺が具体の `u32`）は結果の型 `i32` の範囲で照らす。
+        assert!(body("let y = 3000000000 << x;").is_err());
+        assert!(body("let y = 3000000000 >> x;").is_err());
+        assert!(body("let y = (3000000000 << x) + 1;").is_err());
+        assert!(body("let y = -(3000000000 << x);").is_err());
+        assert!(body("if (3000000000 << x) == 0 {}").is_err());
+        assert!(body("let y = 3 << x;").is_ok());
+        assert!(body("let y = 3000000000u << x;").is_ok());
+        // シフトの右辺は `u32` の範囲で照らす。
+        assert!(body("let y = x << 5000000000;").is_err());
+        assert!(body("g <<= 5000000000;").is_err());
+        assert!(body("g <<= 3000000000;").is_ok());
+        // 値を捨てる代入は値を具体の型へ落とす。
+        assert!(body("_ = 3000000000;").is_err());
+        assert!(body("_ = 3000000000 << x;").is_err());
+        assert!(body("_ = 5;").is_ok());
+        // 定数でない基底への定数の添字は具体の整数型の範囲で照らす。
+        assert!(body("let y = a[3000000000];").is_err());
+        assert!(body("let y = a[3000000000 << x];").is_err());
+        assert!(body("let y = a[1];").is_ok());
+        assert!(body("let y = a[x + 1];").is_ok());
+    }
+
+    #[test]
+    fn constructor_arguments_convert_per_element() {
+        let src = |ty: &str, body: &str| {
+            bodies(&format!(
+                "struct S {{ a: u32, b: u32 }}\nfn f(x: u32, v: vec2<u32>) {{ {ty} {body}; }}\n"
+            ))
+        };
+        let init = |e: &str| src("let y =", e);
+        assert!(init("vec2<u32>(x, -1)").is_err());
+        assert!(init("vec2<u32>(x, 1)").is_ok());
+        assert!(init("vec2(x, -1)").is_err());
+        assert!(init("vec2(x, 1)").is_ok());
+        assert!(init("vec3<u32>(v, -1)").is_err());
+        assert!(init("vec3<u32>(v, 1)").is_ok());
+        assert!(init("array<u32, 2>(x, -1)").is_err());
+        assert!(init("array<u32, 2>(x, 1)").is_ok());
+        assert!(init("array(x, -1)").is_err());
+        assert!(init("S(x, -1)").is_err());
+        assert!(init("S(x, 1)").is_ok());
+        assert!(init("mat2x2<f32>(f32(x), -1, 1, 1)").is_ok());
+        assert!(init("mat2x2<f32>(f32(x), 1e50, 1, 1)").is_err());
+    }
+
+    #[test]
+    fn call_statements_use_the_overload_parameters() {
+        let ok = |body: &str| bodies(&format!("fn f(x: u32, a: i32) {{ {body} }}\n"));
+        assert!(ok("_ = max(x, -1);").is_err());
+        assert!(ok("_ = max(x, 1);").is_ok());
+        let atomic = |arg: &str| {
+            bodies(&format!(
+                "var<workgroup> w: atomic<u32>;\nfn f() {{ atomicAdd(&w, {arg}); }}\n"
+            ))
+        };
+        assert!(atomic("-1").is_err());
+        assert!(atomic("1").is_ok());
+        let user = |arg: &str| bodies(&format!("fn g(v: u32) {{}}\nfn f() {{ g({arg}); }}\n"));
+        assert!(user("-1").is_err());
+        assert!(user("1").is_ok());
+        let whole = |expr: &str| bodies(&format!("fn f() {{ {expr}; }}\n"));
+        assert!(whole("clamp(1, 2, 0)").is_err());
+        assert!(whole("clamp(0, 1, 2)").is_ok());
+        assert!(whole("ldexp(1.0f, 200)").is_err());
+        assert!(whole("ldexp(1.0f, 2)").is_ok());
     }
 
     #[test]

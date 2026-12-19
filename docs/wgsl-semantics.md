@@ -88,7 +88,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 所在 | `crates/core/src/wgsl/typecheck_stmt.rs`。feature `wgsl` の裏で、crate の中だけにあり公開のパスは無い。入口の `check_bodies` は、公開の検査の入口へはまだ接続していない（試験からだけ呼ぶ） |
+| 所在 | `crates/core/src/wgsl/typecheck_stmt.rs`。feature `wgsl` の裏で、crate の中だけにあり公開のパスは無い。入口の `check_bodies` は、`check_source`・`check_unit` から呼ばれ、`ConstEvaluator` を渡されると定数式の値も評価して具体の型へ入る値の範囲を照らす |
 | 入力 | 式の型検査の `Checker`・構文木・名前解決の結果 |
 | 返し | 全関数の本体とモジュールの `const_assert` を宣言の順に型づけし、最初の誤り 1 件か成功 |
 | 宣言 | `let` は型指定との変換か初期値の具体化、`var` は `function` 空間だけで構築できる型に限り、`const` は定数の初期値だけ。実行時サイズの型は拒否 |
@@ -96,7 +96,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 制御 | 条件は bool のスカラー。`switch` の判定と `case` は整数のスカラーで、`case` は定数かつ共通の型がとれること。`return` の値は戻り型へ変換でき、有無も合うこと |
 | 呼び出し | 値を返す呼び出しも返さない呼び出しも文にできる |
 | 誤り | 固定の英語の句と位置。入力の綴りは載せない |
-| 見ないもの | 戻り忘れ・`break` の置き場所・`case` の重複・値の評価 |
+| 見ないもの | 戻り忘れ・`break` の置き場所・`case` の重複 |
 
 試験の所在は `typecheck_stmt.rs` の `tests`。
 
@@ -131,3 +131,17 @@ private spec 側の記録に従う（ポインタのみ）。
 | 見ないもの | `override` 式の値・`enable`・能力 |
 
 試験の所在は `const_builtin.rs` の `tests`。
+
+## `override` の宣言の検査と検査の入口
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 所在 | `crates/core/src/wgsl/check.rs`・`overrides.rs`。公開のパスは `fandhe_silicon_core::wgsl` で、feature `wgsl` の裏 |
+| 公開の名前 | `check_source`・`check_unit`・`SemanticFailure`・`CheckedModule`・`OverrideInfo`・`OverrideIndex` |
+| 入力 | WGSL のソース、または構文木とそのソース |
+| 返し | 成功は `override` の一覧（宣言の順。番号・型・`@id`・既定値の有無）。失敗は位置つきの診断 1 件で、`ArtifactRejected { kind: "wgsl" }` に写せる |
+| 照らす順 | 構文、名前解決、型だけの検査、モジュールの `const`・`const_assert`、モジュールの `var`・`override` の初期値の定数の部分式、関数の本体の定数式、`override` の宣言。最初の誤り 1 件で止める |
+| `override` の宣言 | 型は bool・i16・u16・i32・u32・f16・f32・f64。`@id` は 1 つで、引数は 0 から 65535 の定数の整数式。番号は重ならない |
+| 誤り | 固定の英語の句と位置。入力の綴りは載せない |
+
+試験の所在は `check.rs`・`overrides.rs` の `tests`。
