@@ -368,6 +368,7 @@ fn int_leaf(name: &str, c: Scalar, a: &[ScalarValue]) -> R<ScalarValue> {
     let mask: u128 = (1u128 << bits) - 1;
     let u = (x as u128) & mask;
     match name {
+        "abs" if c == Scalar::AbstractInt && x.abs() > i64::MAX as i128 => Err(OVERFLOW),
         "abs" => make(x.abs()),
         "sign" => make(x.signum()),
         "min" => make(x.min(i(1)?)),
@@ -961,6 +962,7 @@ mod tests {
     #[test]
     fn integer_words() {
         assert_eq!(val("abs(-2147483647i - 1i)"), s(V::I32(i32::MIN)));
+        assert_eq!(rej("abs(-9223372036854775807 - 1)").0, OVERFLOW);
         assert_eq!(
             rej("dot(vec2(4611686018427387904, 0), vec2(4, 0))").0,
             OVERFLOW
