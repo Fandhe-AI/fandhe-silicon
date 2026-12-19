@@ -17,6 +17,7 @@
 
 mod acceptance;
 pub mod ast;
+mod attributes;
 mod builtin_function;
 mod builtin_types;
 mod builtin_types_resource;

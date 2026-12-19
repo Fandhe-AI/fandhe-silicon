@@ -6,6 +6,7 @@
 
 use super::WgslScalar;
 use super::ast::{Declaration, TranslationUnit};
+use super::attributes;
 use super::const_eval::ConstEvaluator;
 use super::entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 use super::overrides;
@@ -235,6 +236,8 @@ fn check(
     unit: &TranslationUnit,
     source: &str,
 ) -> Result<(Vec<OverrideInfo>, Resolution), SemanticError> {
+    // 属性の形は名前解決の前に照らす。
+    attributes::check_shape(unit, source)?;
     let resolution = resolve(unit, source)?;
     let evaluator = ConstEvaluator::new(unit, source, &resolution);
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
@@ -310,6 +313,19 @@ mod tests {
         );
         // 関数の本体の定数の誤りが override の宣言より先。
         assert!(reason("override o: vec2<f32>;\nfn f() { const a = 1 / 0; }").starts_with("2:"));
+    }
+
+    // TASK-1618: 属性の誤りは名前解決より先で、構文の誤りは属性の誤りより先。
+    #[test]
+    fn attribute_errors_come_after_syntax_and_before_names() {
+        assert_eq!(
+            reason("@nope var<private> x: i32;\nconst a = missing;"),
+            "1:1: unknown attribute"
+        );
+        assert_eq!(
+            reason("@nope var<private> x: i32 = ;"),
+            "1:29: expected expression"
+        );
     }
 
     // TASK-1618: 関数の本体の定数式も評価する。
