@@ -9,6 +9,8 @@ use core::num::NonZeroU64;
 use core::ops::{BitOr, BitOrAssign};
 
 use crate::memory::BufferHandle;
+use crate::texture::{StorageTextureAccess, TextureViewDimension};
+use crate::texture_format::TextureFormat;
 
 mod visibility_check;
 pub use visibility_check::{
@@ -79,7 +81,7 @@ impl BindingDeclaration {
     }
 }
 
-/// 束縛の種類。変種は `Buffer` だけ。
+/// 束縛の種類。変種は `Buffer`・`Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` の 6 種。
 ///
 /// `_` の腕のない `match` は拒まれる。
 ///
@@ -88,14 +90,19 @@ impl BindingDeclaration {
 /// let t = BindingType::buffer(BufferBindingType::Uniform);
 /// match t {
 ///     BindingType::Buffer { .. } => (),
+///     BindingType::Sampler { .. } => (),
+///     BindingType::Texture { .. } => (),
+///     BindingType::StorageTexture { .. } => (),
+///     BindingType::AccelerationStructure { .. } => (),
+///     BindingType::ExternalTexture { .. } => (),
 /// }
 /// ```
 ///
-/// 変種の構造体式は拒まれる。`buffer` で作る。
+/// 変種の構造体式は拒まれる。組み立ての関数で作る。
 ///
 /// ```compile_fail,E0639
-/// use fandhe_silicon_core::binding::{BindingType, BufferBindingType};
-/// let _ = BindingType::Buffer { ty: BufferBindingType::Uniform };
+/// use fandhe_silicon_core::binding::{BindingType, SamplerBindingType};
+/// let _ = BindingType::Sampler { ty: SamplerBindingType::Filtering };
 /// ```
 ///
 /// ```
@@ -112,12 +119,88 @@ pub enum BindingType {
         /// バッファの束縛の種類。
         ty: BufferBindingType,
     },
+    /// サンプラーの束縛。
+    #[non_exhaustive]
+    Sampler {
+        /// サンプラーの束縛の種類。
+        ty: SamplerBindingType,
+    },
+    /// 標本化するテクスチャの束縛。
+    #[non_exhaustive]
+    Texture {
+        /// 標本の型。
+        sample_type: TextureSampleType,
+        /// view の次元。
+        view_dimension: TextureViewDimension,
+        /// マルチサンプルなら `true`。
+        multisampled: bool,
+    },
+    /// storage テクスチャの束縛。
+    #[non_exhaustive]
+    StorageTexture {
+        /// アクセスの種類。
+        access: StorageTextureAccess,
+        /// テクスチャの形式。
+        format: TextureFormat,
+        /// view の次元。
+        view_dimension: TextureViewDimension,
+    },
+    /// 加速構造の束縛。
+    #[non_exhaustive]
+    AccelerationStructure {
+        /// 頂点の返却を要するなら `true`。
+        vertex_return: bool,
+    },
+    /// 外部テクスチャの束縛。
+    #[non_exhaustive]
+    ExternalTexture,
 }
 
 impl BindingType {
     /// バッファの束縛の種類を作る。外の crate が `Buffer` を組み立てる口。
     pub const fn buffer(ty: BufferBindingType) -> Self {
         Self::Buffer { ty }
+    }
+
+    /// サンプラーの束縛の種類を作る。検査はしない。
+    pub const fn sampler(ty: SamplerBindingType) -> Self {
+        Self::Sampler { ty }
+    }
+
+    /// テクスチャの束縛の種類を作る。検査はしない。
+    pub const fn texture(
+        sample_type: TextureSampleType,
+        view_dimension: TextureViewDimension,
+        multisampled: bool,
+    ) -> Self {
+        Self::Texture {
+            sample_type,
+            view_dimension,
+            multisampled,
+        }
+    }
+
+    /// storage テクスチャの束縛の種類を作る。検査はしない。
+    pub const fn storage_texture(
+        access: StorageTextureAccess,
+        format: TextureFormat,
+        view_dimension: TextureViewDimension,
+    ) -> Self {
+        Self::StorageTexture {
+            access,
+            format,
+            view_dimension,
+        }
+    }
+
+    /// 加速構造の束縛の種類を作る。検査はしない。
+    pub const fn acceleration_structure(vertex_return: bool) -> Self {
+        Self::AccelerationStructure { vertex_return }
+    }
+
+    /// 外部テクスチャの束縛の種類を作る。検査はしない。
+    pub const fn external_texture() -> Self {
+        Self::ExternalTexture
     }
 }
 
@@ -132,6 +215,56 @@ pub enum BufferBindingType {
         /// 読み取り専用なら `true`。
         read_only: bool,
     },
+}
+
+/// サンプラーの束縛の種類。
+///
+/// ```compile_fail,E0004
+/// use fandhe_silicon_core::binding::SamplerBindingType;
+/// let t = SamplerBindingType::Filtering;
+/// match t {
+///     SamplerBindingType::Filtering => (),
+///     SamplerBindingType::NonFiltering => (),
+///     SamplerBindingType::Comparison => (),
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SamplerBindingType {
+    /// フィルタリングするサンプラー。
+    Filtering,
+    /// フィルタリングしないサンプラー。
+    NonFiltering,
+    /// 比較サンプラー。
+    Comparison,
+}
+
+/// テクスチャの標本の型。
+///
+/// ```compile_fail,E0004
+/// use fandhe_silicon_core::binding::TextureSampleType;
+/// let t = TextureSampleType::Depth;
+/// match t {
+///     TextureSampleType::Float { .. } => (),
+///     TextureSampleType::Depth => (),
+///     TextureSampleType::Sint => (),
+///     TextureSampleType::Uint => (),
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextureSampleType {
+    /// 浮動小数。
+    Float {
+        /// フィルタ可なら `true`。
+        filterable: bool,
+    },
+    /// 深度。
+    Depth,
+    /// 符号つき整数。
+    Sint,
+    /// 符号なし整数。
+    Uint,
 }
 
 /// 可視性（段の集合）。内部のビットは非公開で、ビット列から値は作れない。
