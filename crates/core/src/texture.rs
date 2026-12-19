@@ -506,3 +506,9 @@ pub use view_desc::{TextureAspect, TextureViewDescriptor, TextureViewDimension};
 
 mod view_check;
 pub use view_check::{ResolvedTextureView, resolve_texture_view};
+
+mod capability_check;
+pub use capability_check::{
+    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    validate_texture_capabilities,
+};
