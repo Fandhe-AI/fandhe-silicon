@@ -1516,11 +1516,25 @@ impl<'a> ConstEvaluator<'a> {
                             Some(self.binary(operand.operator, operand.operator_span, l, r)?)
                         }
                         (Some(l), None) => {
-                            self.operand_range(operand.operator, &l, &left_ty, &right_ty, e.span)?;
+                            self.operand_range(
+                                operand.operator,
+                                &l,
+                                &left_ty,
+                                &right_ty,
+                                false,
+                                e.span,
+                            )?;
                             None
                         }
                         (None, Some(r)) => {
-                            self.operand_range(operand.operator, &r, &right_ty, &left_ty, e.span)?;
+                            self.operand_range(
+                                operand.operator,
+                                &r,
+                                &right_ty,
+                                &left_ty,
+                                true,
+                                e.span,
+                            )?;
                             None
                         }
                         _ => None,
@@ -1555,16 +1569,24 @@ impl<'a> ConstEvaluator<'a> {
     }
 
     /// 片方の被演算子だけが定数式のとき、その値を相手の具体の型の葉へ変換できるか照らす。
-    /// 式全体は定数式でなくても、`x + -1`（`x: u32`）のような範囲外を拒否する。シフトは対象外。
+    /// 式全体は定数式でなくても、`x + -1`（`x: u32`）のような範囲外を拒否する。
+    /// シフトは右辺だけが `u32` の葉へ変換できるかを照らし、左辺は対象外。
     fn operand_range(
         &self,
         op: BinaryOperator,
         constant: &ConstValue,
         constant_ty: &Type,
         other_ty: &Type,
+        constant_is_right: bool,
         span: Span,
     ) -> Eval<()> {
         if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
+            if constant_is_right && let Some(flat) = flatten(constant) {
+                for leaf in &flat.leaves {
+                    auto_leaf(leaf, Scalar::Concrete(WgslScalar::U32))
+                        .map_err(|m| SemanticError::new(m, span))?;
+                }
+            }
             return Ok(());
         }
         let (Some(a), Some(b)) = (constant_ty.leaf_scalar(), other_ty.leaf_scalar()) else {
@@ -1909,6 +1931,7 @@ impl<'a> ConstEvaluator<'a> {
     ) -> Eval<Option<ConstValue>> {
         let mut values = Vec::with_capacity(call.arguments.len());
         let mut all_constant = true;
+        let mut const_args: Vec<(usize, ConstValue)> = Vec::new();
         let params = match self.resolution.binding(&call.callee.name) {
             Some(Binding::Module(number)) => checker.function_params(number),
             _ => None,
@@ -1920,6 +1943,14 @@ impl<'a> ConstEvaluator<'a> {
                     if let Some(param) = params.and_then(|p| p.get(index)) {
                         self.convert(value.clone(), param, argument.span)?;
                     }
+                    if !all_constant
+                        || matches!(
+                            self.resolution.binding(&call.callee.name),
+                            Some(Binding::BuiltinFunction)
+                        )
+                    {
+                        const_args.push((index, value.clone()));
+                    }
                     values.push(value);
                 }
                 None => all_constant = false,
@@ -1929,6 +1960,9 @@ impl<'a> ConstEvaluator<'a> {
             Some(Binding::BuiltinFunction) => {
                 let typed = checker.call_result(locals, call)?;
                 if !all_constant || !typed.is_some_and(|t| t.stage == Stage::Const) {
+                    if !all_constant {
+                        self.builtin_arg_range(checker, locals, call, &const_args)?;
+                    }
                     return Ok(None);
                 }
                 let name = call
@@ -1953,6 +1987,43 @@ impl<'a> ConstEvaluator<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// 定数でない引数を持つ組み込み関数の呼び出しで、定数の引数が具体の引数の葉へ入るかを照らす。
+    /// 具体の数値の葉を持つ引数があるとき、その葉へ定数の抽象の葉を変換して範囲外を拒否する。
+    fn builtin_arg_range(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+        const_args: &[(usize, ConstValue)],
+    ) -> Eval<()> {
+        let mut target = None;
+        for argument in &call.arguments {
+            let leaf = checker.value(locals, argument)?.ty.leaf_scalar();
+            if let Some(s) = leaf
+                && !s.is_abstract()
+                && s != Scalar::Concrete(WgslScalar::Bool)
+            {
+                target = Some(s);
+                break;
+            }
+        }
+        let Some(target) = target else {
+            return Ok(());
+        };
+        for (index, value) in const_args {
+            let span = call.arguments.get(*index).map_or(call.span, |a| a.span);
+            if let Some(flat) = flatten(value) {
+                for leaf in &flat.leaves {
+                    if matches!(leaf, ScalarValue::Bool(_)) {
+                        continue;
+                    }
+                    auto_leaf(leaf, target).map_err(|m| SemanticError::new(m, span))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn construct_call(
@@ -2439,6 +2510,14 @@ mod tests {
         assert_eq!(rej("extractBits(1u, 0u, 1u)"), NOT_CONSTANT);
         assert_eq!(runtime("extractBits(1u, 0u, 1u)"), Ok(None));
         assert_eq!(runtime("abs(p)"), Ok(None));
+    }
+
+    #[test]
+    fn runtime_operands_are_range_checked() {
+        assert!(runtime("p << -1").is_err());
+        assert!(runtime("p << 1").is_ok());
+        assert!(runtime("max(p, 3000000000)").is_err());
+        assert_eq!(runtime("max(p, 1)"), Ok(None));
     }
 
     #[test]
