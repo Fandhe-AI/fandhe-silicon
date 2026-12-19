@@ -15,8 +15,9 @@
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
-//! 小さな行列積の 2 つの入口 `small_matmul_f32`・`small_matmul_f16` は、m・k・n と host の列の長さを検査し、
-//! 経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す（TASK-2171）。
+//! 小さな行列積の 2 つの入口 `small_matmul_f32`・`small_matmul_f16` は、m・k・n と host の列の長さを検査する（TASK-2171）。
+//! 経路が `Route::Cpu` で host の形なら計算して `Ok(Outcome::Ran { .. })` を返し、
+//! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す（TASK-2174）。
 //! `Exec::query_route_small_matmul` は m・k・n を受けて、この 2 つの入口を呼ぶ前に経路の報告を返す（同 TASK-2171）。
 //! 下-1 の `memory()` を呼ぶのは 4 つの入口の device の形で経路が `Route::Cpu` のときだけで、
 //! どの入口も下-1 の投入と buffer の確保・解放を呼ばない。
@@ -72,6 +73,16 @@ fn native_probe_request(
         n: crate::denormal::INPUT_LEN as u64,
         m,
     })
+}
+
+/// 行列積の k・n を `usize` にする。入らなければ、列に触れる前に `InvalidArgument` を返す。
+fn matmul_inner_dims(k: u64, n: u64) -> Result<(usize, usize), ContractError> {
+    match (usize::try_from(k), usize::try_from(n)) {
+        (Ok(k), Ok(n)) => Ok((k, n)),
+        _ => Err(ContractError::InvalidArgument(
+            "matrix dimension does not fit in usize".to_string(),
+        )),
+    }
 }
 
 /// 操作に対応する機能の問合せの鍵。能力を問い合わせない操作は、固定の報告に載せる理由を `Err` で返す。
@@ -229,9 +240,9 @@ impl<'d> Exec<'d> {
     /// 効く印・`query_ex` の 1 回・選び方・報告の組み立てを通す、4 つの入口と `query_route` の共通の処理。
     ///
     /// 経路の選び方が判定を求めたとき、(操作, 経路) の保持があればそれを使い、無ければ試しの実行を
-    /// 1 回流して判定を保持する。(`OpId::SubgroupSumF32`, `Route::Cpu`)・(`OpId::AtomicAdd`, `Route::Cpu`) 以外の組で、runner も `native_kernels()` も無く試しの実行が `Err` を返すときは `name` の `Unsupported` を返す。
+    /// 1 回流して判定を保持する。(`OpId::SubgroupSumF32`, `Route::Cpu`)・(`OpId::AtomicAdd`, `Route::Cpu`)・(`OpId::SmallMatmulF32`, `Route::Cpu`) 以外の組で、runner も `native_kernels()` も無く試しの実行が `Err` を返すときは `name` の `Unsupported` を返す。
     /// `run_f32_probe` の `Err` はそのまま返す。いずれも保持しない。その `Err` は選び方を中断してそのまま返る。
-    /// `OpId::SmallMatmulF32` は判定を求められた時点で `name` の `Unsupported` を返す（保持しない）。
+    /// `OpId::SmallMatmulF32` の `Route::Cpu` は判定を CPU で計算する。ほかの経路は `name` の `Unsupported` を返す（保持しない）。
     fn route_report(
         &self,
         op: OpId,
@@ -243,10 +254,6 @@ impl<'d> Exec<'d> {
             Err(reason) => return Ok(no_route_report(op, reason)),
         };
         let judge = |route: Route| -> Result<DenormalJudgment, ContractError> {
-            // 小さな行列積の f32 は試しの実行が無いので、判定を求められた時点で `Unsupported` を返す（保持しない）。
-            if op == OpId::SmallMatmulF32 {
-                return Err(self.unsupported(name));
-            }
             self.held
                 .judge(op, route, |input| self.probe(op, route, input, name))
         };
@@ -310,9 +317,10 @@ impl<'d> Exec<'d> {
     /// （0・要素数とバイト数のあふれ・`max_buffer_bytes` の超過）に当たるときは、`query_ex` を呼ばず
     /// `Err(ContractError::InvalidArgument(..))` を返す。host の列の長さは受けないので照らさない。
     /// 検査を通れば `query_ex` を 1 回だけ呼び、下-1 の投入・確保・読み出しを呼ばない。
-    /// `OpId::SmallMatmulF16` は経路が決まった報告も `Ok` で返す（入口は `Unsupported`）。
-    /// `OpId::SmallMatmulF32` は印が `Route::Cpu`・`Route::GpuEmulated` のどちらかを許すと
-    /// `Err(ContractError::Unsupported { op: "query_route_small_matmul", backend })` を返す。
+    /// `OpId::SmallMatmulF16` は経路が決まった報告も `Ok` で返す（入口は host の形の `Route::Cpu` だけ計算する）。
+    /// `OpId::SmallMatmulF32` は `Route::Cpu` の判定を CPU で計算し、`f32_denormal` が
+    /// `behavior: Preserve`・`basis: Observed` の報告を `Ok` で返す（入口が `Ran` を返すときの `report` と等しい）。
+    /// `Route::GpuEmulated` に届くときは `Err(ContractError::Unsupported { op: "query_route_small_matmul", backend })` を返す。
     pub fn query_route_small_matmul(
         &self,
         op: OpId,
@@ -329,8 +337,9 @@ impl<'d> Exec<'d> {
     /// feature `native-blocking-wait` で device が `native_kernels()` を持つとき、f32 の 2 操作の `Native`・`GpuEmulated` は
     /// `run_f32_probe` の出力を返し、その `Err` はそのまま返す。
     /// runner も `native_kernels()` も無ければ、(`OpId::SubgroupSumF32`, `Route::Cpu`) は入力を CPU の経路の f32 の総和の関数で、
-    /// (`OpId::AtomicAdd`, `Route::Cpu`) は CPU の経路の atomic の加算の関数で
-    /// 計算した 3 つの出力を返し、ほかの組は `name` の `Unsupported` を返す。
+    /// (`OpId::AtomicAdd`, `Route::Cpu`) は CPU の経路の atomic の加算の関数で、
+    /// (`OpId::SmallMatmulF32`, `Route::Cpu`) は入力を 3 行 256 列の a・全部 1.0 の 256 行 1 列の b とみなした
+    /// CPU の経路の行列積の関数で計算した 3 つの出力を返し、ほかの組は `name` の `Unsupported` を返す。
     fn probe(
         &self,
         op: OpId,
@@ -361,6 +370,12 @@ impl<'d> Exec<'d> {
             (OpId::AtomicAdd, Route::Cpu) => {
                 let mut out = [0.0f32; 3];
                 crate::cpu::atomic_add(input, &mut out);
+                Ok(out)
+            }
+            (OpId::SmallMatmulF32, Route::Cpu) => {
+                let b = [1.0f32; crate::denormal::BLOCK_LEN];
+                let mut out = [0.0f32; 3];
+                crate::cpu::small_matmul_f32(input, &b, crate::denormal::BLOCK_LEN, 1, &mut out);
                 Ok(out)
             }
             _ => Err(self.unsupported(name)),
@@ -600,8 +615,10 @@ impl<'d> Exec<'d> {
     /// のどれかなら `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
     /// host の形で `a`・`b`・`c` の長さが m×k・k×n・m×n と違うときも同じ。device の形は buffer の長さを照らさない。
     /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず `c` に書かない。
-    /// 経路が決まった呼び出しは `Err(ContractError::Unsupported { op: "small_matmul_f32", .. })` を返し、`c` に書かない。
-    /// `memory()`・`queue()` を呼ばない。
+    /// 経路が `Route::Cpu` で host の形なら、`c` の各要素を +0.0 から始めて k の昇順に f32 で `mul_add` して書き
+    /// （`c` の元の値は読まない）、`Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
+    /// device の形は経路が `Route::Cpu` に決まっても `Err(ContractError::Unsupported { op: "small_matmul_f32", .. })` を返し、buffer に触れない。
+    /// ほかの経路が決まった呼び出しも同じ `Unsupported` を返し、`c` に書かない。
     pub fn small_matmul_f32(
         &self,
         opt_in: Option<OptIn>,
@@ -622,9 +639,14 @@ impl<'d> Exec<'d> {
             SmallMatmulF32Operands::Device { .. } => {}
         }
         let report = self.route_report(op, opt_in, "small_matmul_f32")?;
-        match report.route {
-            None => Ok(Outcome::Unavailable { report }),
-            Some(_) => Err(self.unsupported("small_matmul_f32")),
+        match (report.route, operands) {
+            (None, _) => Ok(Outcome::Unavailable { report }),
+            (Some(Route::Cpu), SmallMatmulF32Operands::Host { a, b, c }) => {
+                let (k, n) = matmul_inner_dims(k, n)?;
+                crate::cpu::small_matmul_f32(a, b, k, n, c);
+                Ok(Outcome::Ran { report })
+            }
+            (Some(_), _) => Err(self.unsupported("small_matmul_f32")),
         }
     }
 
@@ -633,8 +655,10 @@ impl<'d> Exec<'d> {
     /// のどれかなら `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
     /// host の形で `a`・`b`・`c` の長さが m×k・k×n・m×n と違うときも同じ。device の形は buffer の長さを照らさない。
     /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず `c` に書かない。
-    /// 経路が決まった呼び出しは `Err(ContractError::Unsupported { op: "small_matmul_f16", .. })` を返し、`c` に書かない。
-    /// `memory()`・`queue()` を呼ばない。
+    /// 経路が `Route::Cpu` で host の形なら、`c` の各要素を +0.0 から始めて k の昇順に、f16 を f32 へ広げた要素で `mul_add` して書き
+    /// （`c` の元の値は読まない）、`Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
+    /// device の形は経路が `Route::Cpu` に決まっても `Err(ContractError::Unsupported { op: "small_matmul_f16", .. })` を返し、buffer に触れない。
+    /// ほかの経路が決まった呼び出しも同じ `Unsupported` を返し、`c` に書かない。
     pub fn small_matmul_f16(
         &self,
         opt_in: Option<OptIn>,
@@ -655,9 +679,14 @@ impl<'d> Exec<'d> {
             SmallMatmulF16Operands::Device { .. } => {}
         }
         let report = self.route_report(op, opt_in, "small_matmul_f16")?;
-        match report.route {
-            None => Ok(Outcome::Unavailable { report }),
-            Some(_) => Err(self.unsupported("small_matmul_f16")),
+        match (report.route, operands) {
+            (None, _) => Ok(Outcome::Unavailable { report }),
+            (Some(Route::Cpu), SmallMatmulF16Operands::Host { a, b, c }) => {
+                let (k, n) = matmul_inner_dims(k, n)?;
+                crate::cpu::small_matmul_f16(a, b, k, n, c);
+                Ok(Outcome::Ran { report })
+            }
+            (Some(_), _) => Err(self.unsupported("small_matmul_f16")),
         }
     }
 
@@ -1873,34 +1902,6 @@ mod matmul_tests {
     }
 
     #[test]
-    fn selected_route_is_unsupported_and_c_untouched() {
-        let dev = Counting::new(CapabilityLevel::S2);
-        let exec = Exec::deny_by_default(&dev);
-        let mut c = [7.0f32; 4];
-        let cpu = Some(OptIn {
-            allow_gpu_emulated: false,
-            allow_cpu: true,
-        });
-        let r = call_f32(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
-        assert!(matches!(
-            r,
-            Err(ContractError::Unsupported {
-                op: "small_matmul_f32",
-                ..
-            })
-        ));
-        let r = call_f16(&exec, cpu, (2, 2, 2), (4, 4, 4), &mut c);
-        assert!(matches!(
-            r,
-            Err(ContractError::Unsupported {
-                op: "small_matmul_f16",
-                ..
-            })
-        ));
-        assert_eq!(c, [7.0; 4]);
-    }
-
-    #[test]
     fn query_route_rejects_small_matmul_without_query() {
         let dev = Counting::new(CapabilityLevel::S2);
         let exec = Exec::deny_by_default(&dev);
@@ -1994,24 +1995,102 @@ mod matmul_tests {
     fn query_route_small_matmul_f32_selected_route_is_unsupported() {
         let dev = Counting::new(CapabilityLevel::S2);
         let exec = Exec::deny_by_default(&dev);
-        for opt_in in [
-            OptIn {
-                allow_gpu_emulated: false,
-                allow_cpu: true,
-            },
-            OptIn {
-                allow_gpu_emulated: true,
-                allow_cpu: false,
-            },
-        ] {
-            let r = exec.query_route_small_matmul(OpId::SmallMatmulF32, Some(opt_in), 2, 2, 2);
-            assert!(matches!(
-                r,
-                Err(ContractError::Unsupported {
-                    op: "query_route_small_matmul",
-                    ..
-                })
-            ));
+        let opt_in = OptIn {
+            allow_gpu_emulated: true,
+            allow_cpu: false,
+        };
+        let r = exec.query_route_small_matmul(OpId::SmallMatmulF32, Some(opt_in), 2, 2, 2);
+        assert!(matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "query_route_small_matmul",
+                ..
+            })
+        ));
+    }
+
+    fn cpu_only() -> Option<OptIn> {
+        Some(OptIn {
+            allow_gpu_emulated: false,
+            allow_cpu: true,
+        })
+    }
+
+    #[test]
+    fn cpu_only_f32_report_is_preserve_and_matches_query() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let exec = Exec::deny_by_default(&dev);
+        let mut c = [7.0f32; 4];
+        let r = call_f32(&exec, cpu_only(), (2, 2, 2), (4, 4, 4), &mut c);
+        let Ok(Outcome::Ran { report }) = r else {
+            panic!("expected Ran, got {r:?}");
+        };
+        assert_eq!(report.route, Some(Route::Cpu));
+        let judged = report.f32_denormal.expect("f32 judgment");
+        assert_eq!(judged.behavior, F32DenormalBehavior::Preserve);
+        assert_eq!(judged.basis, crate::report::F32DenormalBasis::Observed);
+        let q = exec
+            .query_route_small_matmul(OpId::SmallMatmulF32, cpu_only(), 2, 2, 2)
+            .unwrap();
+        assert_eq!(q, report);
+        assert_eq!(c, [2.0; 4]);
+    }
+
+    #[test]
+    fn f32_judgment_runs_once_and_f16_never() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let calls = Cell::new(0u32);
+        let runner = |_: OpId, _: Route, input: &crate::denormal::ProbeInput| {
+            calls.set(calls.get() + 1);
+            let mut out = [0.0f32; 3];
+            crate::cpu::small_matmul_f32(input, &[1.0; 256], 256, 1, &mut out);
+            Ok(out)
+        };
+        let exec = Exec::deny_by_default(&dev).with_probe(&runner);
+        let mut c = [7.0f32; 4];
+        for _ in 0..2 {
+            let r = call_f32(&exec, cpu_only(), (2, 2, 2), (4, 4, 4), &mut c);
+            assert!(matches!(r, Ok(Outcome::Ran { .. })));
         }
+        exec.query_route_small_matmul(OpId::SmallMatmulF32, cpu_only(), 2, 2, 2)
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        let r = call_f16(&exec, cpu_only(), (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(r, Ok(Outcome::Ran { .. })));
+        assert_eq!(calls.get(), 1);
+        let fresh = Exec::deny_by_default(&dev).with_probe(&runner);
+        let r = call_f16(&fresh, cpu_only(), (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(r, Ok(Outcome::Ran { .. })));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn gpu_emulated_only_is_unsupported_and_c_untouched() {
+        let dev = Counting::new(CapabilityLevel::S2);
+        let exec = Exec::deny_by_default(&dev);
+        let gpu = Some(OptIn {
+            allow_gpu_emulated: true,
+            allow_cpu: false,
+        });
+        let mut c = [7.0f32; 4];
+        let r = call_f32(&exec, gpu, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "small_matmul_f32",
+                ..
+            })
+        ));
+        let r = call_f16(&exec, gpu, (2, 2, 2), (4, 4, 4), &mut c);
+        assert!(matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "small_matmul_f16",
+                ..
+            })
+        ));
+        let r = exec.query_route_small_matmul(OpId::SmallMatmulF32, gpu, 2, 2, 2);
+        assert!(matches!(r, Err(ContractError::Unsupported { .. })));
+        assert_eq!(c, [7.0; 4]);
     }
 }

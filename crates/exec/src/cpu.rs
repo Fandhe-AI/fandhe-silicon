@@ -1,5 +1,7 @@
 //! 経路が `Route::Cpu` に決まった入口（`f16_fma`・u32 と f32 の subgroup 総和・atomic の加算）が、host の列で計算する本体の置き場（`docs/spec/05-tasks.md` の TASK-930〜TASK-932）。
 //!
+//! 小さな行列積の 2 つの入口（f32・f16）の計算もここに置く（TASK-2174）。
+//!
 //! `Exec` の入口（`entry`）から呼ばれる。下-1 の `memory()`・`queue()` を呼ばない。
 
 use crate::binary16::{from_f32, to_f32};
@@ -43,6 +45,36 @@ pub(crate) fn atomic_add(x: &[f32], out: &mut [f32]) {
             *o += v;
         }
     }
+}
+
+/// 小さな行列積の本体。`a` は m 行 k 列、`b` は k 行 n 列、`c` は m 行 n 列の行優先。
+/// `c` の各要素を +0.0 から始め、k の昇順に `f32::mul_add` で積み上げる。`c` の元の値は読まない。
+/// `n` が 0 なら `c` に触れず、`k` が 0 なら `c` を +0.0 にする。
+fn small_matmul<T: Copy>(a: &[T], b: &[T], k: usize, n: usize, c: &mut [f32], widen: fn(T) -> f32) {
+    if n == 0 {
+        return;
+    }
+    for (i, row) in c.chunks_exact_mut(n).enumerate() {
+        for (j, out) in row.iter_mut().enumerate() {
+            let a_row = a.iter().skip(i * k).take(k);
+            let b_col = b.iter().skip(j).step_by(n);
+            *out = a_row
+                .zip(b_col)
+                .fold(0.0f32, |acc, (&x, &y)| widen(x).mul_add(widen(y), acc));
+        }
+    }
+}
+
+/// f32 の小さな行列積。`c` の各要素を +0.0 から始め、k の昇順に `f32::mul_add` で積み上げる。
+/// 列の長さ（m×k・k×n・m×n）は呼び手（入口の照合）が揃える。
+pub(crate) fn small_matmul_f32(a: &[f32], b: &[f32], k: usize, n: usize, c: &mut [f32]) {
+    small_matmul(a, b, k, n, c, |v| v);
+}
+
+/// f16 の小さな行列積。要素ごとに f16 を f32 へ広げ、f32 のまま `small_matmul_f32` と同じ順で積み上げて
+/// `c` に書く（f16 へは丸め戻さない）。列の長さは呼び手（入口の照合）が揃える。
+pub(crate) fn small_matmul_f16(a: &[u16], b: &[u16], k: usize, n: usize, c: &mut [f32]) {
+    small_matmul(a, b, k, n, c, to_f32);
 }
 
 #[cfg(test)]
@@ -113,5 +145,37 @@ mod tests {
         atomic_add(&[1.0e8, -1.0e8, 1.0], &mut out);
         assert_eq!(out, [1.0]);
         atomic_add(&[1.0], &mut []);
+    }
+
+    #[test]
+    fn small_matmul_hand_computed() {
+        let a: Vec<f32> = (1..=6).map(|v| v as f32).collect();
+        let b: Vec<f32> = (7..=12).map(|v| v as f32).collect();
+        let mut c = [-1.0f32; 4];
+        small_matmul_f32(&a, &b, 3, 2, &mut c);
+        assert_eq!(c, [58.0, 64.0, 139.0, 154.0]);
+        let a16 = [0x3C00u16, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600];
+        let b16 = [0x4700u16, 0x4800, 0x4880, 0x4900, 0x4980, 0x4A00];
+        let mut c = [-1.0f32; 4];
+        small_matmul_f16(&a16, &b16, 3, 2, &mut c);
+        assert_eq!(c, [58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn small_matmul_accumulates_in_index_order() {
+        let ones = [1.0f32; 3];
+        let mut c = [7.0f32; 1];
+        small_matmul_f32(&[1.0e8, 1.0, -1.0e8], &ones, 3, 1, &mut c);
+        assert_eq!(c, [0.0]);
+        small_matmul_f32(&[1.0e8, -1.0e8, 1.0], &ones, 3, 1, &mut c);
+        assert_eq!(c, [1.0]);
+        let mut c = [7.0f32; 2];
+        small_matmul_f32(&[], &[], 0, 2, &mut c);
+        assert_eq!(c.map(f32::to_bits), [0, 0]);
+        let mut c = [7.0f32; 2];
+        small_matmul_f32(&[1.0, 2.0], &[], 3, 0, &mut c);
+        assert_eq!(c, [7.0, 7.0]);
+        small_matmul_f32(&[], &[], 0, 0, &mut []);
+        small_matmul_f16(&[], &[], 0, 0, &mut []);
     }
 }
