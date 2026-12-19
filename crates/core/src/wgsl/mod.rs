@@ -12,6 +12,7 @@
 //! [`HostLayout`] は整列と大きさの組み立て、[`check_host_layout`] はその値をアドレス空間に照らす入口。
 //! [`check_builtin_value`]・[`check_interpolation`] は入口点の組み込み値と補間の使われ方を受理表に照らす入口。
 //! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
+//! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -27,6 +28,7 @@ pub mod error;
 mod extensions;
 mod host_layout;
 pub mod lexer;
+mod override_values;
 mod overrides;
 pub mod parser;
 mod resolve;
@@ -51,6 +53,7 @@ pub use extensions::{
     check_language_extensions, enable_features,
 };
 pub use host_layout::{HostLayout, StructMember, check_host_layout};
+pub use override_values::{OverrideValue, resolve_overrides};
 pub use stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
     StageIoDirection, StageIoType, check_builtin_value, check_interpolation,
