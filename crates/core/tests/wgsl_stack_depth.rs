@@ -135,8 +135,7 @@ fn nested_mixed_operators() {
     // 二項・前置・添字・呼び出しを 1 段に重ねる（式の評価は 1 段で複数回入る）。
     both_places(&nest("1 + -array(", "1", ")[0]", NEST));
     assert!(check_small_stack(format!(
-        "fn f(p: i32) {{ let a = {}; }}
-",
+        "fn f(p: i32) {{ let a = {}; }}\n",
         nest("p + -array(", "p", ")[0]", NEST)
     )));
 }
@@ -144,18 +143,15 @@ fn nested_mixed_operators() {
 #[test]
 fn nested_else_and_loop_statements() {
     assert!(check_small_stack(format!(
-        "fn f() {{ {} }}
-",
+        "fn f() {{ {} }}\n",
         nest("if true { } else { ", "", " }", NEST)
     )));
     assert!(check_small_stack(format!(
-        "fn f() {{ {} }}
-",
+        "fn f() {{ {} }}\n",
         nest("loop { ", "break;", " }", NEST)
     )));
     assert!(check_small_stack(format!(
-        "fn f(p: i32) {{ {} }}
-",
+        "fn f(p: i32) {{ {} }}\n",
         nest("if p == 1 { } else if p == 2 { } else { ", "", " }", NEST)
     )));
 }
@@ -163,13 +159,11 @@ fn nested_else_and_loop_statements() {
 #[test]
 fn nested_template_arguments() {
     assert!(check_small_stack(format!(
-        "var<private> a: {};
-",
+        "var<private> a: {};\n",
         nest("array<", "i32", ", 1>", NEST)
     )));
     assert!(check_small_stack(format!(
-        "fn f() {{ var a: {}; let b = {}(); }}
-",
+        "fn f() {{ var a: {}; let b = {}(); }}\n",
         nest("array<", "i32", ", 1>", NEST),
         nest("array<", "i32", ", 1>", NEST)
     )));
