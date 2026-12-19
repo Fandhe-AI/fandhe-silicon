@@ -340,7 +340,8 @@ const WORDS: &[(&str, Rule)] = &[
         "quantizeToF16",
         u(1, Forms::ScalarOrVec, Set::One(F32), Res::Same),
     ),
-    // `modf`・`frexp` は全引数が定数式のとき抽象の浮動小数版の結果の型も持つ。
+    // `modf`・`frexp` は具体の浮動小数だけを受ける。抽象の浮動小数の引数は
+    // f32 に具体化した版（`fract`・`whole` は f32、`exp` は i32）に解決される。
     ("modf", u(1, Forms::ScalarOrVec, Set::Flt, Res::Modf)),
     ("frexp", u(1, Forms::ScalarOrVec, Set::Flt, Res::Frexp)),
     ("ldexp", Rule::Ldexp),
@@ -477,6 +478,10 @@ fn candidates(rule: Rule, all_constant: bool) -> Vec<BuiltinOverload> {
     match rule {
         Rule::Uniform(uniform) => {
             for s in uniform.set.members(all_constant) {
+                // `modf`・`frexp` に抽象の版は無い（抽象の引数は f32 の版に収まる）。
+                if s.is_abstract() && matches!(uniform.result, Res::Modf | Res::Frexp) {
+                    continue;
+                }
                 for form in uniform.forms.list() {
                     let ty = form.make(s);
                     if let Some(result) = uniform_result(uniform.result, form, s, &ty) {
@@ -765,11 +770,13 @@ pub(crate) fn result_member(named: NamedType, member: &str) -> Option<Type> {
     match (member, frexp) {
         ("fract", _) | ("whole", false) => Some(shape(scalar)),
         // メンバー名は `fract` と `exp`（`exponent` ではない）。
-        // `exp` は要素の幅によらず i32（f16 でも i32）。抽象版は抽象の整数。
-        ("exp", true) => Some(shape(match scalar {
-            Scalar::Concrete(_) => concrete(WgslScalar::I32),
-            _ => Scalar::AbstractInt,
-        })),
+        // `exp` は要素の浮動小数と同じ幅の符号付き整数（f16 は i16・f32 は i32・f64 は i64）。
+        // 抽象の浮動小数は組み込み関数からは出ないが、f32 に具体化した版の i32 にそろえる。
+        ("exp", true) => Some(shape(concrete(match scalar {
+            Scalar::Concrete(WgslScalar::F16) => WgslScalar::I16,
+            Scalar::Concrete(WgslScalar::F64) => WgslScalar::I64,
+            _ => WgslScalar::I32,
+        }))),
         _ => None,
     }
 }
@@ -1241,10 +1248,28 @@ mod tests {
         ok(
             "modf",
             &[af()],
-            &[af()],
+            &[s(W::F32)],
             Type::Named(NamedType::ModfResult {
                 size: None,
-                scalar: Scalar::AbstractFloat,
+                scalar: concrete(W::F32),
+            }),
+        );
+        ok(
+            "frexp",
+            &[af()],
+            &[s(W::F32)],
+            Type::Named(NamedType::FrexpResult {
+                size: None,
+                scalar: concrete(W::F32),
+            }),
+        );
+        ok(
+            "frexp",
+            &[avec2()],
+            &[v(Two, W::F32)],
+            Type::Named(NamedType::FrexpResult {
+                size: Some(Two),
+                scalar: concrete(W::F32),
             }),
         );
         ok("ldexp", &[af(), ai()], &[af(), ai()], af());
@@ -1376,8 +1401,13 @@ mod tests {
             scalar: concrete(W::F16),
         };
         assert_eq!(result_member(frexp, "fract"), Some(s(W::F16)));
-        assert_eq!(result_member(frexp, "exp"), Some(s(W::I32)));
+        assert_eq!(result_member(frexp, "exp"), Some(s(W::I16)));
         assert_eq!(result_member(frexp, "whole"), None);
+        let frexp64 = NamedType::FrexpResult {
+            size: Some(Two),
+            scalar: concrete(W::F64),
+        };
+        assert_eq!(result_member(frexp64, "exp"), Some(v(Two, W::I64)));
         let frexp3 = NamedType::FrexpResult {
             size: Some(Three),
             scalar: concrete(W::F32),
@@ -1388,7 +1418,7 @@ mod tests {
             scalar: Scalar::AbstractFloat,
         };
         assert_eq!(result_member(abstract_frexp, "fract"), Some(af()));
-        assert_eq!(result_member(abstract_frexp, "exp"), Some(ai()));
+        assert_eq!(result_member(abstract_frexp, "exp"), Some(s(W::I32)));
         assert_eq!(result_member(NamedType::RayDesc, "fract"), None);
     }
 
