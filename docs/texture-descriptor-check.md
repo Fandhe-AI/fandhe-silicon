@@ -286,6 +286,22 @@ make wasm-verify
 - `crates/core/src/texture/descriptor_check.rs`・`crates/core/src/texture/usage_check.rs`・`crates/core/tests/texture_descriptor_check.rs` を変えたとき
 - `TextureFormat`・`TextureUsage` に値が増えたとき
 
+## 完了の条件の確かめ（10/10）
+
+10/10（#22598）で、本リポで観測できる事実だけを記録した（ポインタ: `docs/spec/05-tasks.md` の TASK-1942）。GPU の実機なしの Linux で実行し、件数は実測。引いたコミットは `1e841f6a32e333c6d86d7097548cecf8e8e53cfc`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 作成の能力の検査の名前の公開 | `git grep -nE '^ *pub (const\|fn) (TEXTURE_RENDER_ATTACHMENT\|TEXTURE_TRANSIENT_ATTACHMENT\|TEXTURE_MULTISAMPLE\|validate_texture_capabilities)\b' -- crates`、`texture.rs` の `pub use capability_check::`、`cargo check -p fandhe-silicon-core`（feature なし） | 定義は各 1 件（計 4）、再公開 1 か所（511 行目）、終了コード 0 |
+| (2) | 項目ごとの試験 | `cargo test -p fandhe-silicon-core --test texture_capability_check` | 「対応するテスト」の並びの 11 本とも `ok` |
+| (3) | 試験の件数 | `--lib capability_check`・`--doc validate_texture_capabilities`・`--test texture_capability_check` | 29 passed・1 passed・11 passed（failed 0・ignored 0） |
+| (4) | 背後実装を呼ばない | `grep -n '^use ' crates/core/src/texture/capability_check.rs`、`git show --stat --format= <sha> -- crates/contract crates/core/src/stub_device.rs`（`546fd49d`・`d3d1234f`・`1e841f6a` のそれぞれ） | `use` は `super::`・`crate::` だけ、3 コミットとも差分 0 |
+| (5) | 依存 0・unsafe 0 | 3 コミットそれぞれで `git show --stat --format= <sha> -- Cargo.toml Cargo.lock deps-approved.toml crates/core/Cargo.toml`、`grep -c unsafe`（`capability_check.rs`・`texture_capability_check.rs`）、`grep -n 'forbid(unsafe_code)' crates/core/src/lib.rs` | 3 コミットとも差分 0、`unsafe` は 2 ファイルとも 0 件、59 行目に `#![forbid(unsafe_code)]` |
+| (6) | `#[ignore]` の数 | `grep -cE '^ *#\[ignore'`（上の 2 ファイル） | 2 ファイルとも 0 件 |
+| (7) | main の push の CI | `gh run list --branch main --workflow ci.yml --event push` | `50472591867`（head `a1b7a742`。`1e841f6a` を祖先に持つ）が `success` |
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1942）。
+
 ## 段の表
 
 | 段 | Issue | 内容 |
@@ -299,6 +315,6 @@ make wasm-verify
 | 7/10 | #22595 | 作成の能力の検査の関数と機能の鍵・サンプル数・atomic の照らし |
 | 8/10 | #22596 | 作成の能力の検査の描画先の鍵・形式の用途・view_formats の照らし |
 | 9/10 | #22597 | 作成の能力の検査の項目ごとの試験 |
-| 10/10 | #22598 | 頁と完了の条件の確かめ |
+| 10/10 | #22598 | 完了の条件の確かめ（本頁の 10/10 の節） |
 
 - 関連: storage texture のアクセスの型と束縛の検査は [storage-texture-access.md](storage-texture-access.md)（TASK-1944）。
