@@ -85,6 +85,7 @@ pub(super) fn check_indices<'x>(
             push_template(call.callee.template_list.as_ref(), &mut pending);
         }
         Seen::Type(spec) => push_template(spec.template_list.as_ref(), &mut pending),
+        Seen::Write { .. } => {}
     }
     while let Some(e) = pending.pop() {
         budget.tick(1, e.span)?;

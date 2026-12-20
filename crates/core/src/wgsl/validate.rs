@@ -353,10 +353,11 @@ pub(super) fn validate_with<'m>(
             Seen::Expression(e) => e.span,
             Seen::Call(c) => c.span,
             Seen::Type(t) => t.span,
+            Seen::Write { span, .. } => span,
         };
         budget.tick(1, span)?;
         check_indices(checker, locals, &seen, &evaluator, budget)?;
-        match acceptor.seen(checker, locals, &seen) {
+        match acceptor.seen(checker, locals, &seen, &stages) {
             Ok(()) => {}
             Err(RuleFailure::Semantic(e)) => return Err(e),
             Err(RuleFailure::Rule { error, span }) => {

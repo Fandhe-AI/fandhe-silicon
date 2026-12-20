@@ -412,8 +412,13 @@ impl<'c> Acceptor<'c> {
             })?;
             let of = stages.get(slot).copied().unwrap_or(ShaderStageSet::NONE);
             let unavailable = |span| RuleFailure::from(SemanticError::new(UNAVAILABLE, span));
+            let none = LocalTypes::default();
+            let args = |spec: &TypeSpecifier| self.template_args(checker, &none, spec);
             match declaration {
                 Declaration::Variable(d) => {
+                    if let Some(t) = &d.ty {
+                        args(t)?;
+                    }
                     let span = d.ty.as_ref().map_or(d.span, |t| t.span);
                     let typed = checker
                         .module_value(index)
@@ -437,6 +442,9 @@ impl<'c> Acceptor<'c> {
                     }
                 }
                 Declaration::Override(d) => {
+                    if let Some(t) = &d.ty {
+                        args(t)?;
+                    }
                     let span = d.ty.as_ref().map_or(d.span, |t| t.span);
                     let typed = checker
                         .module_value(index)
@@ -444,6 +452,9 @@ impl<'c> Acceptor<'c> {
                     self.walk(&typed.ty, None, ShaderStageSet::NONE, span)?;
                 }
                 Declaration::Const(d) => {
+                    if let Some(t) = &d.ty {
+                        args(t)?;
+                    }
                     let span = d.ty.as_ref().map_or(d.span, |t| t.span);
                     let typed = checker
                         .module_value(index)
@@ -452,6 +463,7 @@ impl<'c> Acceptor<'c> {
                     self.expressions(checker, &LocalTypes::default(), vec![&d.initializer], None)?;
                 }
                 Declaration::Alias(d) => {
+                    args(&d.ty)?;
                     let ty = checker.type_spec(&d.ty)?;
                     self.walk(&ty, None, ShaderStageSet::NONE, d.ty.span)?;
                 }
@@ -460,6 +472,7 @@ impl<'c> Acceptor<'c> {
                         .struct_member_types(index)
                         .ok_or_else(|| unavailable(d.span))?;
                     for (member, ty) in d.members.iter().zip(members) {
+                        args(&member.ty)?;
                         self.walk(ty, None, ShaderStageSet::NONE, member.ty.span)?;
                     }
                 }
@@ -468,7 +481,11 @@ impl<'c> Acceptor<'c> {
                         .function_params(index)
                         .ok_or_else(|| unavailable(d.span))?;
                     for (parameter, ty) in d.parameters.iter().zip(params) {
+                        args(&parameter.ty)?;
                         self.walk(ty, None, of, parameter.ty.span)?;
+                    }
+                    if let Some(ret) = &d.return_type {
+                        args(&ret.ty)?;
                     }
                     if let (Some(ret), Some(Some(ty))) =
                         (&d.return_type, checker.function_return(index))
@@ -488,17 +505,52 @@ impl<'c> Acceptor<'c> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         seen: &Seen<'_>,
+        stages: &[ShaderStageSet],
     ) -> Result<(), RuleFailure> {
         match *seen {
-            Seen::Type(spec) => self.type_spec(checker, spec),
+            Seen::Type(spec) => self.type_spec(checker, locals, spec),
+            Seen::Write {
+                space,
+                function,
+                span,
+            } => {
+                let of = usize::try_from(function)
+                    .ok()
+                    .and_then(|i| stages.get(i))
+                    .copied()
+                    .unwrap_or(ShaderStageSet::NONE);
+                Self::rule(
+                    check_address_space(space, of, true, self.enabled, None, &RulesOnly),
+                    span,
+                )
+            }
             Seen::Expression(e) => self.expressions(checker, locals, vec![e], None),
             Seen::Call(call) => self.expressions(checker, locals, Vec::new(), Some(call)),
         }
     }
 
-    fn type_spec(&self, checker: &Checker<'_>, spec: &TypeSpecifier) -> Result<(), RuleFailure> {
+    fn type_spec(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        spec: &TypeSpecifier,
+    ) -> Result<(), RuleFailure> {
         let ty = checker.type_spec(spec)?;
-        self.walk(&ty, None, ShaderStageSet::NONE, spec.span)
+        self.walk(&ty, None, ShaderStageSet::NONE, spec.span)?;
+        self.template_args(checker, locals, spec)
+    }
+
+    /// 型の指定のテンプレート引数の式を、リテラルと呼び出しの規則へ渡す。
+    fn template_args(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        spec: &TypeSpecifier,
+    ) -> Result<(), RuleFailure> {
+        match &spec.template_list {
+            Some(list) => self.expressions(checker, locals, list.arguments.iter().collect(), None),
+            None => Ok(()),
+        }
     }
 
     /// 式の木を作業列でたどり、リテラルと呼び出しの結果の型を照らす。
@@ -666,6 +718,32 @@ mod tests {
     }
 
     // TASK-1619: 不透明な型・レイの構造体・協調行列は宣言の `enable` を要る。
+    #[test]
+    fn template_argument_expressions() {
+        for source in [
+            "alias A = array<u32, u32(1h)>;",
+            "alias A = array<u32, u32(1.0h)>;",
+            "var<private> v: array<u32, u32(1h)>;",
+            "fn f(a: array<u32, u32(1h)>) {}",
+            "struct S { a: array<u32, u32(1h)> }",
+            "fn f() { var a: array<u32, u32(1h)>; }",
+        ] {
+            rejects(source);
+        }
+        accepts("enable f16;\nalias A = array<u32, u32(1h)>;");
+    }
+
+    #[test]
+    fn task_payload_write_from_mesh() {
+        let head = "enable wgpu_mesh_shader;\nvar<task_payload> t: u32;\n";
+        rejects(&format!(
+            "{head}@mesh(t) @workgroup_size(1) fn m() {{ t = 1u; }}"
+        ));
+        rejects(&format!(
+            "{head}@mesh(t) @workgroup_size(1) fn m() {{ t += 1u; }}"
+        ));
+    }
+
     #[test]
     fn opaque_and_cooperative() {
         rejects("@group(0) @binding(0) var q: acceleration_structure;");

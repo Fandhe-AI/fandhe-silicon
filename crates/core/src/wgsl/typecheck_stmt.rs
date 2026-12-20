@@ -17,7 +17,7 @@ use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes, Stage, Typed, binary_type, bool_scalar, is_integer};
 use super::types::{Scalar, Type, access_of};
-use super::{AccessMode, WgslScalar};
+use super::{AccessMode, AddressSpace, WgslScalar};
 
 const NOT_ASSIGNABLE: &str = "assignment target is not a reference";
 const NOT_WRITABLE: &str = "assignment target cannot be written";
@@ -54,6 +54,12 @@ pub(super) enum Seen<'s> {
     Expression(&'s Expression),
     Call(&'s CallExpression),
     Type(&'s TypeSpecifier),
+    /// 代入・増減の書き込み先の空間。`function` は含む関数の宣言の添字。
+    Write {
+        space: AddressSpace,
+        function: u32,
+        span: Span,
+    },
 }
 
 /// 通知を受ける関数。その時点の局所の型の枠を渡される。
@@ -70,6 +76,8 @@ struct Body<'c, 'a> {
     evaluator: Option<&'c ConstEvaluator<'c>>,
     /// 型づけの直後に呼ぶ通知。無ければ何もしない。
     observer: Option<Observer<'c>>,
+    /// 本体を持つ関数の宣言の添字（モジュールの `const_assert` は `u32::MAX`）。
+    function: u32,
 }
 
 /// 全関数の本体とモジュールの `const_assert` を型づけする。
@@ -137,6 +145,7 @@ fn bodies(
                     ret,
                     evaluator,
                     observer,
+                    function: number,
                 };
                 body.statements(&mut locals, &function.body)?;
             }
@@ -147,6 +156,7 @@ fn bodies(
                     ret: None,
                     evaluator,
                     observer,
+                    function: u32::MAX,
                 };
                 body.const_assert(&LocalTypes::default(), &assert.expression)?;
             }
@@ -250,6 +260,18 @@ impl Body<'_, '_> {
             Some(observer) => observer(self.checker, locals, seen),
             None => Ok(()),
         }
+    }
+
+    fn observe_write(&self, space: AddressSpace, span: Span) -> Result<(), SemanticError> {
+        let function = self.function;
+        self.observe(
+            &LocalTypes::default(),
+            Seen::Write {
+                space,
+                function,
+                span,
+            },
+        )
     }
 
     /// 型の指定を型づけし、通知を渡す。
@@ -511,6 +533,7 @@ impl Body<'_, '_> {
         if access_of(space) != AccessMode::ReadWrite {
             return err(NOT_READ_WRITE, target.span);
         }
+        self.observe_write(space, target.span)?;
         Ok(*store)
     }
 
@@ -570,6 +593,7 @@ impl Body<'_, '_> {
         if access_of(space) == AccessMode::Read {
             return err(NOT_WRITABLE, target.span);
         }
+        self.observe_write(space, target.span)?;
         let (value, folded) = self.value_folded(locals, &a.value)?;
         if !value.ty.converts_to(&store) {
             return err(ASSIGN_TYPE, a.value.span);
