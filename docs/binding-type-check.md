@@ -86,3 +86,73 @@ cargo test -p fandhe-silicon-core --test binding_type_check
 | `sampling_pairs` | サンプラー 3 種 × テクスチャの種類の組 |
 
 能力の値は 2 種の試験用の実装で与える。値を作る側は問合せに常に `S2` を返し、数える側は問合せられた鍵を順に記録する。
+
+## 完了の条件の確かめ
+
+下の値は `8b83b282d6be35dde4ff021c89f99de4668b67e5`（origin/main）で取った出力。private spec 側の記録に従う（ポインタのみ）。
+
+### 所在
+
+TASK-1999 の各段の squash は次のとおり。
+
+| 段 | squash | PR |
+| -- | ------ | -- |
+| 2/6 | `a93b2cd5` | #22637 |
+| 3/6 | `ed5c14ed` | #22649 |
+| 4/6 | `4cc0e839` | #22656 |
+
+名前は各 squash の差分の `+` 行から取り、次の式で引いた。
+
+```text
+git grep -nE '^ *pub (const )?(fn|enum|struct) <名前>\b' <base> -- <ファイル>
+git grep -nE '^ *(#\[non_exhaustive\] *)?<変種>\b' <base> -- crates/core/src/binding.rs
+```
+
+| 名前 | ファイル | 引いた数 |
+| ---- | -------- | -------- |
+| `BindingType` の変種 `Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` | `crates/core/src/binding.rs` | 5 |
+| 組み立ての関数 `sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture` | `crates/core/src/binding.rs` | 5 |
+| 列挙 `SamplerBindingType`・`TextureSampleType` | `crates/core/src/binding.rs` | 2 |
+| 検査の関数 `check_binding_type` など 8 つ（`pub fn`） | `crates/core/src/binding/type_check.rs` | 8 |
+
+### 件数
+
+| 数えたもの | コマンドの形 | ファイルごとの件数 |
+| ---------- | ------------ | ------------------ |
+| `#[test]` | `git grep -c '#\[test\]' <base> -- <ファイル>` | `binding/type_check.rs` 12、`tests/binding_type_check.rs` 14、`tests/binding_non_exhaustive.rs` 5、`tests/binding_types.rs` 8 |
+| `#[ignore` | `git grep -cE '^[[:space:]]*#\[ignore' <base> -- <ファイル>` | 上の 4 ファイルと `binding.rs` のすべてで 0 |
+
+### 試験
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test binding_type_check` | 14 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_non_exhaustive` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_types` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib binding::type_check` | 12 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc binding` | 32 | 0 | 0 |
+
+`--lib binding::type_check` と `--doc binding` は名前の部分一致で絞るので、ほかの module の試験も混ざりうる。`--doc binding` の出力には `test result:` の行がもう 1 つあり、19 passed・0 failed・0 ignored だった。
+
+### 公開 API の検査
+
+`make public-api-check` は終了コード 0 で、末尾の行は `ok: 10 public API document(s) checked` で始まる。記録の行は `documents=10 public_items_total=31534`。
+
+### 依存・unsafe（`#[ignore]` は上の「件数」節）
+
+各 squash の差を次の形で測った。
+
+```text
+git show <sha> -U0 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+git show --name-only --format= <sha> | grep -cE 'Cargo\.(toml|lock)|deps-approved'
+```
+
+| squash | unsafe を含む差の行 | 依存の記録のファイルの差 |
+| ------ | ------------------- | ------------------------ |
+| `a93b2cd5` | 0 | 0 |
+| `ed5c14ed` | 0 | 0 |
+| `4cc0e839` | 0 | 0 |
+
+### CI
+
+`4cc0e839` は `8b83b282` の祖先。`4cc0e839` を head とする main の push の ci.yml の run は 50621234098（run 番号 6118）で、conclusion は success。
