@@ -328,6 +328,17 @@ mod cuda_dispatch_checked_device_tests;
 ))]
 mod cuda_uniform_arg_device_tests;
 
+// CUDA の device で、検証の層の有無によるメモリとキューの操作の値の違いを比べる device の要る試験（TASK-1566 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    feature = "api-validation",
+    not(target_arch = "wasm32")
+))]
+mod cuda_validation_layer_device_tests;
+
 // `dispatch_checked` の既定の本体が Vulkan の device の queue の上で `dispatch_ex` を呼ぶ回数を数える試験とその純粋な部品（TASK-449 のポインタ）。
 #[cfg(all(
     test,
