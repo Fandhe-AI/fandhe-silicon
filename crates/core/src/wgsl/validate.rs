@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use super::acceptance::EnabledExtensions;
-use super::ast::{Declaration, FunctionDecl, TranslationUnit};
+use super::ast::{Declaration, FunctionDecl};
 use super::check::CheckedModule;
 use super::const_eval::ConstEvaluator;
 use super::const_eval::ConstValue;
@@ -16,9 +16,10 @@ use super::reachable::reachable_declarations;
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
-use super::typecheck_stmt::{Observer, Seen, observe_bodies};
+use super::typecheck_stmt::{Seen, observe_bodies};
 use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
+use super::validate_types::check_declaration_types;
 use crate::binding::ShaderStageSet;
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
@@ -165,7 +166,7 @@ fn stage_set(name: &str) -> ShaderStageSet {
 }
 
 /// 関数の段の属性が指す段。無ければ `NONE`。
-fn function_stage(function: &FunctionDecl, source: &str) -> ShaderStageSet {
+pub(super) fn function_stage(function: &FunctionDecl, source: &str) -> ShaderStageSet {
     function
         .attributes
         .iter()
@@ -268,19 +269,6 @@ fn entry_points(
     Ok((entries, stages))
 }
 
-/// 型の表を作り直し、全部の関数の本体を 1 回たどる。通知ごとに `observer` を呼ぶ。
-fn walk(
-    module: &CheckedModule,
-    unit: &TranslationUnit,
-    evaluator: &ConstEvaluator<'_>,
-    observer: Observer<'_>,
-) -> Result<(), SemanticError> {
-    let (_, source, resolution) = module.parts();
-    let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
-    let checker = Checker::new(unit, source, resolution, &count)?;
-    observe_bodies(&checker, unit, resolution, observer)
-}
-
 const CASE_NOT_INTEGER: &str = "case value is not an integer constant";
 const DUPLICATE_CASE: &str = "duplicate case value in switch";
 const INTERNAL_BORROW: &str = "validation state is unavailable";
@@ -295,6 +283,9 @@ pub(super) fn validate_with<'m>(
     let case_spans = check_flow(unit, budget).map_err(failed)?;
     let (_, _, resolution) = module.parts();
     let evaluator = ConstEvaluator::new(unit, source, resolution);
+    let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
+    let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
+    check_declaration_types(&checker, unit, source, resolution, budget).map_err(failed)?;
     let seen_cases: RefCell<HashMap<u32, HashMap<i128, Span>>> = RefCell::new(HashMap::new());
     let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
         let span = match seen {
@@ -321,7 +312,7 @@ pub(super) fn validate_with<'m>(
             _ => Ok(()),
         }
     };
-    walk(module, unit, &evaluator, &observer).map_err(failed)?;
+    observe_bodies(&checker, unit, resolution, &observer).map_err(failed)?;
     Ok(Validated {
         module,
         entries,

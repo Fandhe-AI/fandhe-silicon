@@ -53,6 +53,8 @@ mod validate;
 mod validate_flow;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_index;
+#[cfg_attr(not(test), expect(dead_code))]
+mod validate_types;
 mod workgroup_size;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
