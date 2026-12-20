@@ -60,6 +60,11 @@ impl ComputeEntry {
     pub fn overrides(&self) -> &[OverrideIndex] {
         &self.overrides
     }
+
+    /// モジュールの宣言の添字。
+    pub(super) fn declaration(&self) -> u32 {
+        self.declaration
+    }
 }
 
 impl std::fmt::Debug for ComputeEntry {
@@ -121,6 +126,7 @@ pub fn check_entry_point_name(entry_point: &str) -> Result<(), ContractError> {
 ///
 /// 名前が無い・空・関数でない・段の無い関数・compute でない段はすべて `Err`。
 /// 描画の段の入口点は、`backend` が描画の段を扱わない背後実装のときだけ `Unsupported` になる。
+/// 名前を引く前に、モジュールの全部の入口点の `@workgroup_size` の定数の引数を照らす。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::BackendKind;
@@ -137,6 +143,7 @@ pub fn resolve_compute_entry(
     backend: BackendKind,
 ) -> Result<ComputeEntry, ContractError> {
     check_entry_point_name(entry_point)?;
+    super::workgroup_size::check_constant_workgroup_sizes(module)?;
     let (unit, source, _) = module.parts();
     let found = unit
         .declarations

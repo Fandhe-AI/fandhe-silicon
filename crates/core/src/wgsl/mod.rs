@@ -14,6 +14,7 @@
 //! [`check_source`]・[`check_unit`] は構文から `override` の宣言までを通す意味の検査の入口。
 //! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
 //! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。[`ComputeEntry::overrides`] はそこから届く `override` の番号を返す。
+//! [`resolve_workgroup_size`] は選んだ入口点の `@workgroup_size` を `override` を代入した後の値で返す。
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
@@ -44,6 +45,7 @@ mod type_rules;
 mod typecheck;
 mod typecheck_stmt;
 mod types;
+mod workgroup_size;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};
 pub use builtin_function::{
@@ -70,3 +72,4 @@ pub use type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
     check_texture_type, storage_texel_format,
 };
+pub use workgroup_size::resolve_workgroup_size;
