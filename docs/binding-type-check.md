@@ -53,7 +53,7 @@ make doctest-error-code-check
 
 - `check_binding_type` は storage のアクセスと形式の能力、加速構造・外部テクスチャの機能を照らさない。
 - `check_texture_binding` の `features` は view の形式の値、`sample_count` は元のテクスチャの値を呼び手が渡す。
-- 照らす順と拒否の条件は、各関数の rustdoc の `# Errors` 節にある。
+- 照らす順と拒否の条件は、各関数の rustdoc の `# Errors` 節にある。各条件と順序は `crates/core/src/binding/type_check.rs` の単体試験（`*_rejections_follow_the_documented_order`）が確かめる。
 
 ```text
 cargo test -p fandhe-silicon-core --lib binding::type_check

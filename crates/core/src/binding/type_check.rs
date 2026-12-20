@@ -650,4 +650,301 @@ mod tests {
             );
         }
     }
+
+    use crate::capability::{CapabilityQuery, LimitsTable};
+    use crate::sampler::{CompareFunction, SamplerDescriptor, check_sampler_descriptor};
+    use crate::texture::{
+        TextureDescriptor, TextureDimension, TextureExtent, TextureViewDescriptor,
+        resolve_texture_view,
+    };
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    struct Dev;
+
+    impl Capabilities for Dev {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    fn msg(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    fn texture_desc(format: TextureFormat, mips: u32) -> TextureDescriptor<'static> {
+        let size = TextureExtent {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        let mut t = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            format,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC,
+        );
+        t.mip_level_count = mips;
+        t
+    }
+
+    fn view_of(
+        format: TextureFormat,
+        mips: u32,
+        vd: &TextureViewDescriptor,
+    ) -> ResolvedTextureView {
+        resolve_texture_view(&texture_desc(format, mips), vd, &Dev).unwrap()
+    }
+
+    fn sampler(f: impl FnOnce(&mut SamplerDescriptor<'_>)) -> ResolvedSampler {
+        let mut d = SamplerDescriptor::default();
+        f(&mut d);
+        check_sampler_descriptor(&d, &Dev, |_| CapabilityLevel::S1).unwrap()
+    }
+
+    fn s2() -> CapabilityQuery {
+        CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: None,
+        }
+    }
+
+    fn features(filterable: bool) -> TextureFormatFeatures {
+        let list: &[(TextureFormatFeature, CapabilityQuery)] = if filterable {
+            &[(TextureFormatFeature::Filterable, s2())]
+        } else {
+            &[]
+        };
+        TextureFormatFeatures::new(s2(), list).unwrap()
+    }
+
+    #[test]
+    fn binding_type_rejections_follow_the_documented_order() {
+        let dim = TextureViewDimension::D2;
+        let filt = TextureSampleType::Float { filterable: true };
+        // 1 と 2 が両方当たるときは 1 が先。
+        let both = BindingType::texture(filt, TextureViewDimension::D2Array, true);
+        assert!(msg(check_binding_type(&both)).contains("two-dimensional"));
+        let ms_filt = BindingType::texture(filt, dim, true);
+        assert!(msg(check_binding_type(&ms_filt)).contains("filterable"));
+        let ms_ok = BindingType::texture(TextureSampleType::Depth, dim, true);
+        assert!(check_binding_type(&ms_ok).is_ok());
+        let ms_nonfilt =
+            BindingType::texture(TextureSampleType::Float { filterable: false }, dim, true);
+        assert!(check_binding_type(&ms_nonfilt).is_ok());
+        for d in [TextureViewDimension::Cube, TextureViewDimension::CubeArray] {
+            let st = BindingType::storage_texture(
+                crate::texture::StorageTextureAccess::WriteOnly,
+                TextureFormat::Rgba8Unorm,
+                d,
+            );
+            assert!(msg(check_binding_type(&st)).contains("cube"));
+        }
+        let st = BindingType::storage_texture(
+            crate::texture::StorageTextureAccess::WriteOnly,
+            TextureFormat::Rgba8Unorm,
+            dim,
+        );
+        assert!(check_binding_type(&st).is_ok());
+    }
+
+    #[test]
+    fn sampler_binding_rejections_follow_the_documented_order() {
+        let nearest = sampler(|_| {});
+        let linear_mag = sampler(|d| d.mag_filter = FilterMode::Linear);
+        let linear_min = sampler(|d| d.min_filter = FilterMode::Linear);
+        let linear_mip = sampler(|d| d.mipmap_filter = MipmapFilterMode::Linear);
+        let cmp = sampler(|d| d.compare = Some(CompareFunction::Less));
+        let cmp_linear = sampler(|d| {
+            d.compare = Some(CompareFunction::Less);
+            d.mag_filter = FilterMode::Linear;
+        });
+        let non = SamplerBindingType::NonFiltering;
+        assert!(check_sampler_binding(non, &nearest).is_ok());
+        for s in [&linear_mag, &linear_min, &linear_mip] {
+            assert!(msg(check_sampler_binding(non, s)).contains("nearest"));
+        }
+        assert!(msg(check_sampler_binding(non, &cmp)).contains("comparison"));
+        // 1 が 3 より先。
+        assert!(msg(check_sampler_binding(non, &cmp_linear)).contains("nearest"));
+        let c = SamplerBindingType::Comparison;
+        assert!(msg(check_sampler_binding(c, &nearest)).contains("requires"));
+        assert!(check_sampler_binding(c, &cmp).is_ok());
+        let f = SamplerBindingType::Filtering;
+        assert!(check_sampler_binding(f, &linear_mag).is_ok());
+        assert!(msg(check_sampler_binding(f, &cmp)).contains("does not accept"));
+    }
+
+    #[test]
+    fn texture_binding_rejections_follow_the_documented_order() {
+        let d2 = TextureViewDimension::D2;
+        let float_f = TextureSampleType::Float { filterable: true };
+        let vd = TextureViewDescriptor::new();
+        let rgba = view_of(TextureFormat::Rgba8Unorm, 1, &vd);
+        let nofeat = features(false);
+        let ok = |ty, ms, v: &ResolvedTextureView, n, f| check_texture_binding(ty, d2, ms, v, n, f);
+        let feat = features(true);
+        assert!(ok(float_f, false, &rgba, 1, &feat).is_ok());
+        // 1: aspect All の深度とステンシルの形式（ほかの不一致より先）。
+        let ds = view_of(TextureFormat::Depth24PlusStencil8, 1, &vd);
+        assert!(msg(ok(TextureSampleType::Depth, true, &ds, 0, &feat)).contains("single aspect"));
+        let ds_depth = view_of(
+            TextureFormat::Depth24PlusStencil8,
+            1,
+            &TextureViewDescriptor {
+                aspect: TextureAspect::DepthOnly,
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(ok(TextureSampleType::Depth, false, &ds_depth, 1, &feat).is_ok());
+        // 2: サンプル数（種別の不一致より先）。
+        for (ms, n) in [(false, 0), (false, 4), (true, 1)] {
+            assert!(msg(ok(TextureSampleType::Uint, ms, &rgba, n, &feat)).contains("sample count"));
+        }
+        assert!(ok(float_f, true, &rgba, 4, &feat).is_ok());
+        // 3: 種別（次元の不一致より先）。
+        let other = check_texture_binding(
+            TextureSampleType::Uint,
+            TextureViewDimension::D2Array,
+            false,
+            &rgba,
+            1,
+            &feat,
+        );
+        assert!(msg(other).contains("format does not match"));
+        assert!(msg(ok(float_f, false, &rgba, 1, &nofeat)).contains("format does not match"));
+        assert!(
+            ok(
+                TextureSampleType::Float { filterable: false },
+                false,
+                &rgba,
+                1,
+                &nofeat
+            )
+            .is_ok()
+        );
+        // 4: 次元。
+        let dim = check_texture_binding(
+            float_f,
+            TextureViewDimension::D2Array,
+            false,
+            &rgba,
+            1,
+            &feat,
+        );
+        assert!(msg(dim).contains("dimension"));
+    }
+
+    #[test]
+    fn storage_texture_binding_rejections_follow_the_documented_order() {
+        let d2 = TextureViewDimension::D2;
+        let rgba = TextureFormat::Rgba8Unorm;
+        let one = view_of(rgba, 1, &TextureViewDescriptor::new());
+        let four = view_of(rgba, 4, &TextureViewDescriptor::new());
+        assert!(check_storage_texture_binding(rgba, d2, &one).is_ok());
+        // 1 が 2・3 より先。
+        let r = check_storage_texture_binding(
+            TextureFormat::Bgra8Unorm,
+            TextureViewDimension::D2Array,
+            &four,
+        );
+        assert!(msg(r).contains("dimension"));
+        // 2 が 3 より先。
+        let r = check_storage_texture_binding(TextureFormat::Bgra8Unorm, d2, &four);
+        assert!(msg(r).contains("format"));
+        assert!(msg(check_storage_texture_binding(rgba, d2, &four)).contains("mip"));
+    }
+
+    #[test]
+    fn external_texture_view_rejections_follow_the_documented_order() {
+        let vd = TextureViewDescriptor::new();
+        let rgba = view_of(TextureFormat::Rgba8Unorm, 1, &vd);
+        for f in [
+            TextureFormat::Rgba8Unorm,
+            TextureFormat::Bgra8Unorm,
+            TextureFormat::Rgba16Float,
+        ] {
+            assert!(check_external_texture_view(&view_of(f, 1, &vd), 1).is_ok());
+        }
+        // 5 の単独。
+        let no_binding = view_of(
+            TextureFormat::Rgba8Unorm,
+            1,
+            &TextureViewDescriptor {
+                usage: Some(TextureUsage::COPY_SRC),
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(msg(check_external_texture_view(&no_binding, 1)).contains("usage"));
+        // 4 は 5 より先、3 は 4 より先、2 は 3 より先。
+        let bad_fmt = view_of(
+            TextureFormat::R8Unorm,
+            1,
+            &TextureViewDescriptor {
+                usage: Some(TextureUsage::COPY_SRC),
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(msg(check_external_texture_view(&bad_fmt, 1)).contains("format"));
+        let bad_fmt2 = view_of(TextureFormat::R8Unorm, 1, &vd);
+        assert!(msg(check_external_texture_view(&bad_fmt2, 4)).contains("single-sampled"));
+        let mips = view_of(TextureFormat::R8Unorm, 4, &vd);
+        assert!(msg(check_external_texture_view(&mips, 4)).contains("mip"));
+        // 1 は 2 より先。
+        let arr = view_of(
+            TextureFormat::R8Unorm,
+            4,
+            &TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(msg(check_external_texture_view(&arr, 4)).contains("two-dimensional"));
+        assert!(check_external_texture_view(&rgba, 1).is_ok());
+    }
+
+    #[test]
+    fn sampling_pair_rejections_follow_the_documented_order() {
+        let d2 = TextureViewDimension::D2;
+        let tex = |t| BindingType::texture(t, d2, false);
+        let filtering = SamplerBindingType::Filtering;
+        for t in [
+            TextureSampleType::Float { filterable: false },
+            TextureSampleType::Sint,
+            TextureSampleType::Uint,
+        ] {
+            assert!(msg(check_sampling_pair(&tex(t), filtering)).contains("filtering sampler"));
+            assert!(check_sampling_pair(&tex(t), SamplerBindingType::NonFiltering).is_ok());
+            assert!(check_sampling_pair(&tex(t), SamplerBindingType::Comparison).is_ok());
+        }
+        for t in [
+            TextureSampleType::Float { filterable: true },
+            TextureSampleType::Depth,
+        ] {
+            assert!(check_sampling_pair(&tex(t), filtering).is_ok());
+        }
+        assert!(check_sampling_pair(&BindingType::ExternalTexture, filtering).is_ok());
+        let st = BindingType::storage_texture(
+            crate::texture::StorageTextureAccess::WriteOnly,
+            TextureFormat::Rgba8Unorm,
+            d2,
+        );
+        let sam = BindingType::sampler(SamplerBindingType::Filtering);
+        for ty in [&st, &sam] {
+            assert!(msg(check_sampling_pair(ty, filtering)).contains("cannot be sampled"));
+        }
+        let accel = BindingType::acceleration_structure(false);
+        assert!(msg(check_sampling_pair(&accel, filtering)).contains("cannot be sampled"));
+    }
 }
