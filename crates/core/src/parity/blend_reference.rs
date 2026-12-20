@@ -291,4 +291,311 @@ mod tests {
             assert_eq!(&out[..3], &expected[..], "{factor:?}");
         }
     }
+
+    fn base_inputs() -> BlendInputs {
+        BlendInputs {
+            src: [0.5, 0.25, 0.125, 0.75],
+            src1: None,
+            dst: [0.25, 0.5, 0.75, 0.5],
+            constant: [0.0; 4],
+        }
+    }
+
+    fn comp(src: BlendFactor, dst: BlendFactor, op: BlendOperation) -> BlendComponent {
+        BlendComponent {
+            src_factor: src,
+            dst_factor: dst,
+            operation: op,
+        }
+    }
+
+    fn state(color: BlendComponent, alpha: BlendComponent) -> BlendState {
+        BlendState { color, alpha }
+    }
+
+    #[test]
+    fn input_out_of_range_for_every_input() {
+        let st = BlendState::REPLACE;
+        for bad in [-0.125, 1.5, f32::NAN, f32::INFINITY] {
+            for which in 0..4 {
+                let mut i = base_inputs();
+                i.src1 = Some([0.0; 4]);
+                match which {
+                    0 => i.src[2] = bad,
+                    1 => i.src1 = Some([0.0, bad, 0.0, 0.0]),
+                    2 => i.dst[3] = bad,
+                    _ => i.constant[0] = bad,
+                }
+                assert_eq!(
+                    reference_blend(Some(&st), ColorWrites::ALL, &i),
+                    Err(BlendReferenceError::InputOutOfRange),
+                    "{bad} {which}"
+                );
+            }
+        }
+        // 範囲の端は受け入れる。
+        let mut i = base_inputs();
+        i.src = [0.0, 1.0, 0.0, 1.0];
+        assert!(reference_blend(Some(&st), ColorWrites::ALL, &i).is_ok());
+    }
+
+    #[test]
+    fn second_source_missing_and_present() {
+        let st = state(
+            comp(BlendFactor::Src1, BlendFactor::Zero, BlendOperation::Add),
+            BlendComponent::REPLACE,
+        );
+        let mut i = base_inputs();
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALL, &i),
+            Err(BlendReferenceError::SecondSourceMissing)
+        );
+        // alpha 側の係数でも拒む。
+        let st_a = state(
+            BlendComponent::REPLACE,
+            comp(
+                BlendFactor::One,
+                BlendFactor::Src1Alpha,
+                BlendOperation::Add,
+            ),
+        );
+        assert_eq!(
+            reference_blend(Some(&st_a), ColorWrites::ALL, &i),
+            Err(BlendReferenceError::SecondSourceMissing)
+        );
+        i.src1 = Some([0.5; 4]);
+        assert!(reference_blend(Some(&st), ColorWrites::ALL, &i).is_ok());
+    }
+
+    #[test]
+    fn saturated_alpha_factor_rejected_only_in_alpha() {
+        let sat = |src, dst| comp(src, dst, BlendOperation::Add);
+        let i = base_inputs();
+        for alpha in [
+            sat(BlendFactor::SrcAlphaSaturated, BlendFactor::Zero),
+            sat(BlendFactor::One, BlendFactor::SrcAlphaSaturated),
+        ] {
+            assert_eq!(
+                reference_blend(
+                    Some(&state(BlendComponent::REPLACE, alpha)),
+                    ColorWrites::ALL,
+                    &i
+                ),
+                Err(BlendReferenceError::SaturatedAlphaFactor)
+            );
+        }
+        let ok = state(
+            sat(BlendFactor::SrcAlphaSaturated, BlendFactor::Zero),
+            BlendComponent::REPLACE,
+        );
+        assert!(reference_blend(Some(&ok), ColorWrites::ALL, &i).is_ok());
+    }
+
+    #[test]
+    fn min_max_requires_both_factors_one() {
+        let i = base_inputs();
+        for op in [BlendOperation::Min, BlendOperation::Max] {
+            for (s, d) in [
+                (BlendFactor::Zero, BlendFactor::One),
+                (BlendFactor::One, BlendFactor::Zero),
+                (BlendFactor::SrcAlpha, BlendFactor::SrcAlpha),
+            ] {
+                let st = state(comp(s, d, op), BlendComponent::REPLACE);
+                assert_eq!(
+                    reference_blend(Some(&st), ColorWrites::ALL, &i),
+                    Err(BlendReferenceError::MinMaxFactorNotOne)
+                );
+                let st = state(BlendComponent::REPLACE, comp(s, d, op));
+                assert_eq!(
+                    reference_blend(Some(&st), ColorWrites::ALL, &i),
+                    Err(BlendReferenceError::MinMaxFactorNotOne)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn error_priority_order() {
+        let mut bad_range = base_inputs();
+        bad_range.src[0] = 2.0;
+        // 入力の範囲が、成分の組み合わせの検査より先。
+        let all_bad = state(
+            comp(BlendFactor::Src1, BlendFactor::Zero, BlendOperation::Min),
+            comp(
+                BlendFactor::SrcAlphaSaturated,
+                BlendFactor::Zero,
+                BlendOperation::Add,
+            ),
+        );
+        assert_eq!(
+            reference_blend(Some(&all_bad), ColorWrites::ALL, &bad_range),
+            Err(BlendReferenceError::InputOutOfRange)
+        );
+        // 同じ成分の中では、2 つ目の入力の欠落が Min/Max より先。
+        let i = base_inputs();
+        let st = state(
+            comp(BlendFactor::Src1, BlendFactor::Zero, BlendOperation::Min),
+            BlendComponent::REPLACE,
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALL, &i),
+            Err(BlendReferenceError::SecondSourceMissing)
+        );
+        // alpha の中では、飽和が Min/Max より先。
+        let st = state(
+            BlendComponent::REPLACE,
+            comp(
+                BlendFactor::SrcAlphaSaturated,
+                BlendFactor::Zero,
+                BlendOperation::Max,
+            ),
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALL, &i),
+            Err(BlendReferenceError::SaturatedAlphaFactor)
+        );
+        // color の誤りが alpha の誤りより先。
+        let st = state(
+            comp(BlendFactor::Zero, BlendFactor::Zero, BlendOperation::Min),
+            comp(
+                BlendFactor::SrcAlphaSaturated,
+                BlendFactor::Zero,
+                BlendOperation::Add,
+            ),
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALL, &i),
+            Err(BlendReferenceError::MinMaxFactorNotOne)
+        );
+    }
+
+    #[test]
+    fn operations_hand_values() {
+        // a = src * SrcAlpha(0.75)、b = dst * One。
+        let i = base_inputs();
+        let run = |op| {
+            let c = comp(BlendFactor::SrcAlpha, BlendFactor::One, op);
+            reference_blend(
+                Some(&state(c, BlendComponent::REPLACE)),
+                ColorWrites::ALL,
+                &i,
+            )
+            .unwrap()
+        };
+        // a = [0.375, 0.1875, 0.09375]、b = [0.25, 0.5, 0.75]
+        assert_eq!(&run(BlendOperation::Add)[..3], &[0.625, 0.6875, 0.84375]);
+        assert_eq!(
+            &run(BlendOperation::Subtract)[..3],
+            &[0.125, -0.3125, -0.65625]
+        );
+        assert_eq!(
+            &run(BlendOperation::ReverseSubtract)[..3],
+            &[-0.125, 0.3125, 0.65625]
+        );
+        // alpha は REPLACE のまま src の値。
+        assert_eq!(run(BlendOperation::Add)[3], 0.75);
+        // Min・Max は係数 One・One で、src と dst の成分ごとの最小・最大。
+        let mm = |op| {
+            let c = comp(BlendFactor::One, BlendFactor::One, op);
+            reference_blend(Some(&state(c, c)), ColorWrites::ALL, &i).unwrap()
+        };
+        assert_eq!(mm(BlendOperation::Min), [0.25, 0.25, 0.125, 0.5]);
+        assert_eq!(mm(BlendOperation::Max), [0.5, 0.5, 0.75, 0.75]);
+    }
+
+    #[test]
+    fn alpha_component_uses_own_operation_and_factors() {
+        let mut i = base_inputs();
+        i.constant = [0.0, 0.0, 0.0, 0.5];
+        i.src1 = Some([0.0, 0.0, 0.0, 0.25]);
+        // color は Zero 同士、alpha は src_a * Constant + dst_a * Src1Alpha。
+        let st = state(
+            comp(BlendFactor::Zero, BlendFactor::Zero, BlendOperation::Add),
+            comp(
+                BlendFactor::Constant,
+                BlendFactor::Src1Alpha,
+                BlendOperation::Add,
+            ),
+        );
+        let out = reference_blend(Some(&st), ColorWrites::ALL, &i).unwrap();
+        assert_eq!(out[..3], [0.0, 0.0, 0.0]);
+        // 0.75 * 0.5 + 0.5 * 0.25
+        assert_eq!(out[3], 0.5);
+        // DstAlpha・OneMinusSrcAlpha もアルファ値で決まる。
+        let st = state(
+            BlendComponent::REPLACE,
+            comp(
+                BlendFactor::DstAlpha,
+                BlendFactor::OneMinusSrcAlpha,
+                BlendOperation::Subtract,
+            ),
+        );
+        // 0.75 * 0.5 - 0.5 * 0.25
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALL, &i).unwrap()[3],
+            0.25
+        );
+    }
+
+    #[test]
+    fn saturated_both_branches() {
+        let st = state(
+            comp(
+                BlendFactor::SrcAlphaSaturated,
+                BlendFactor::Zero,
+                BlendOperation::Add,
+            ),
+            BlendComponent::REPLACE,
+        );
+        let run = |sa: f32, da: f32| {
+            let mut i = base_inputs();
+            i.src = [1.0, 1.0, 1.0, sa];
+            i.dst[3] = da;
+            reference_blend(Some(&st), ColorWrites::ALL, &i).unwrap()[0]
+        };
+        // src_a < 1 - dst_a: 係数は src_a。
+        assert_eq!(run(0.25, 0.5), 0.25);
+        // src_a > 1 - dst_a: 係数は 1 - dst_a。
+        assert_eq!(run(0.75, 0.5), 0.5);
+    }
+
+    #[test]
+    fn blend_none_returns_src_with_mask() {
+        let i = base_inputs();
+        assert_eq!(reference_blend(None, ColorWrites::ALL, &i).unwrap(), i.src);
+        // blend なしでも書き込みマスクが効き、マスク外は dst のまま。
+        assert_eq!(
+            reference_blend(None, ColorWrites::RED, &i).unwrap(),
+            [0.5, 0.5, 0.75, 0.5]
+        );
+        // blend なしは係数の検査をしない（入力の範囲だけ）。
+        let mut bad = base_inputs();
+        bad.src[0] = -1.0;
+        assert_eq!(
+            reference_blend(None, ColorWrites::ALL, &bad),
+            Err(BlendReferenceError::InputOutOfRange)
+        );
+    }
+
+    #[test]
+    fn write_mask_keeps_dst_outside_mask() {
+        let i = base_inputs();
+        let st = BlendState::REPLACE;
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::COLOR, &i).unwrap(),
+            [0.5, 0.25, 0.125, 0.5]
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::ALPHA, &i).unwrap(),
+            [0.25, 0.5, 0.75, 0.75]
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::GREEN, &i).unwrap(),
+            [0.25, 0.25, 0.75, 0.5]
+        );
+        assert_eq!(
+            reference_blend(Some(&st), ColorWrites::BLUE, &i).unwrap(),
+            [0.25, 0.5, 0.125, 0.5]
+        );
+    }
 }
