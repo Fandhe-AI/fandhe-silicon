@@ -137,6 +137,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |
+| `docs/blend-state-types.md` | ブレンドの状態の型と検査の関数（TASK-2236）の所在 |
 | `docs/draw-ops-types.md` | mesh shader の描画の操作と試験用の device の返し（TASK-839）の所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d） |
 | `docs/render-debug-types.md` | 描画パスのデバッグ用のマーカーとグループの操作（TASK-840）の所在・名前の検査・開いたグループの数え・試験用の device の返し・問合せの添字の照らしと遮蔽の offset の計算・確かめ方・外の crate からの試験 |
 | `docs/render-query-ops.md` | 描画パスの問合せの組の種類と添字の照らしと記録先の数え（TASK-840）の所在・種類と添字の照らし・記録先の数え・試験・確かめ方・タイムスタンプの書き込みとパイプライン統計の開始の操作・外の crate からの試験（7/8） |
