@@ -28,6 +28,8 @@ graphics = []
 artifact-inspection = []
 # WGSL のソースの解析の module（`wgsl`）を載せる。既定にも本番の組にも入れない。契約の crate の同名の feature から転送される（説明は docs/wgsl-syntax.md）。
 wgsl = []
+# device を包む検証の層（`validation_layer` module）を載せる。既定にも本番の組にも入れない（説明は docs/validation-layer.md）。
+api-validation = []
 
 [[test]]
 name = "fault_hooks_types"
@@ -417,6 +419,10 @@ name = "stub_device_create_keys"
 required-features = ["test-support"]
 
 [[test]]
+name = "validation_layer_forward"
+required-features = ["api-validation"]
+
+[[test]]
 name = "graphics_pass_types"
 required-features = ["graphics"]
 
@@ -466,6 +472,10 @@ required-features = ["graphics"]
 
 [[test]]
 name = "graphics_multisample"
+required-features = ["graphics"]
+
+[[test]]
+name = "graphics_vertex_format"
 required-features = ["graphics"]
 
 [[test]]
