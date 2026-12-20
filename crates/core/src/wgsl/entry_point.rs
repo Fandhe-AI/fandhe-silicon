@@ -36,6 +36,7 @@ pub struct ComputeEntry {
     name: String,
     declaration: u32,
     overrides: Vec<OverrideIndex>,
+    module_id: u64,
 }
 
 impl ComputeEntry {
@@ -64,6 +65,11 @@ impl ComputeEntry {
     /// モジュールの宣言の添字。
     pub(super) fn declaration(&self) -> u32 {
         self.declaration
+    }
+
+    /// 生成元のモジュールの識別子。
+    pub(super) fn module_id(&self) -> u64 {
+        self.module_id
     }
 }
 
@@ -173,6 +179,7 @@ pub fn resolve_compute_entry(
                 name: entry_point.to_string(),
                 declaration,
                 overrides: overrides_in(module, &reached),
+                module_id: module.id(),
             })
         }
         Stage::None => Err(located(NOT_AN_ENTRY)),

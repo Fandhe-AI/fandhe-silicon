@@ -176,6 +176,10 @@ pub fn resolve_workgroup_size(
 ) -> Result<[u32; 3], ContractError> {
     let (unit, source, resolution) = module.parts();
     let foreign = || ContractError::InvalidArgument(FOREIGN_ENTRY.to_string());
+    // 添字を引く前に、入口点がこのモジュールから作られたものか照合する。
+    if entry.module_id() != module.id() {
+        return Err(foreign());
+    }
     let slot = usize::try_from(entry.declaration()).map_err(|_| foreign())?;
     let Some(Declaration::Function(function)) = unit.declarations.get(slot) else {
         return Err(foreign());
@@ -443,6 +447,14 @@ mod tests {
         );
         assert!(matches!(
             resolve_workgroup_size(&task, &entry, &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 添字・名前・段が同じでも別のモジュールの入口点は弾く（大きさだけが違う）。
+        let twin = module(
+            "const a = 1;\nconst b = 2;\nconst c = 3;\n@compute @workgroup_size(2) fn e() {}",
+        );
+        assert!(matches!(
+            resolve_workgroup_size(&twin, &entry, &[]),
             Err(ContractError::InvalidArgument(_))
         ));
         let konst = module("const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;");
