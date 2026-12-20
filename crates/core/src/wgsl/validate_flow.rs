@@ -210,9 +210,10 @@ impl Walker<'_> {
             let after = self.block(&continuing.body, Flow::CONTINUING)?;
             if set & (NEXT | CONTINUE) != 0 {
                 set |= after;
-            }
-            if continuing.break_if.is_some() {
-                set |= BREAK;
+                // `break if` は continuing の末尾に届くときだけ抜け道になる。
+                if continuing.break_if.is_some() && after & NEXT != 0 {
+                    set |= BREAK;
+                }
             }
         }
         Ok(leave_loop(set, false))
@@ -241,14 +242,15 @@ impl Walker<'_> {
     }
 }
 
-/// 繰り返しの振る舞い。`break` に届く経路があるか、条件で抜けうるときだけ `NEXT` を付ける。
+/// 繰り返しの振る舞い。本体の `NEXT` は先頭へ戻るので落とし、
+/// `break` に届く経路があるか条件で抜けうるときだけ `NEXT` を付ける。
 fn leave_loop(set: Behavior, exits_by_condition: bool) -> Behavior {
     let next = if exits_by_condition || set & BREAK != 0 {
         NEXT
     } else {
         0
     };
-    (set & !(BREAK | CONTINUE)) | next
+    (set & !(BREAK | CONTINUE | NEXT)) | next
 }
 
 /// 入れ子を作らない文。置き場所を照らし、振る舞いを返す。
@@ -399,7 +401,6 @@ mod tests {
             "fn f(c: bool) -> i32 { if c { return 1; } }",
             "fn f(c: bool) -> i32 { if c { return 1; } else {} }",
             "fn f(c: bool) -> i32 { loop { if c { break; } return 1; } }",
-            "fn f() -> i32 { loop { return 1; continuing { break if true; } } }",
             "fn f() -> i32 { for (;;) { break; } }",
             "fn f() -> i32 { for (var i = 0; i < 2; i++) { return 1; } }",
             "fn f() -> i32 { while true { return 1; } }",
@@ -420,6 +421,9 @@ mod tests {
             super::NO_RETURN
         );
         accept("fn f() -> i32 { loop { return 1; } }");
+        accept("fn f() -> i32 { loop { } }");
+        accept("fn f() -> i32 { for (;;) { } }");
+        accept("fn f() -> i32 { loop { return 1; continuing { break if true; } } }");
         accept("fn f() -> i32 { for (;;) { return 1; } }");
         accept("fn f() -> i32 { loop { switch 1 { default: { break; } } return 1; } }");
         accept("fn f() -> i32 { return 1; var a = 1; a = 2; }");
