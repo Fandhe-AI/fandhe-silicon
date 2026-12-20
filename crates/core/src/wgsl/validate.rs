@@ -22,6 +22,7 @@ use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
 use super::validate_layout::{LayoutFailure, check_layouts};
 use super::validate_types::check_declaration_types;
+use super::validate_usage::check_entry_usage;
 use crate::binding::ShaderStageSet;
 use crate::capability::{
     Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
@@ -220,6 +221,8 @@ pub(super) struct EntryPoint {
     pub(super) stage: ShaderStageSet,
     /// 入口点自身を含む、届く関数の宣言の添字（昇順）。
     pub(super) functions: Vec<u32>,
+    /// 届く `var` の宣言の添字（昇順）。
+    pub(super) variables: Vec<u32>,
 }
 
 /// 検証を通ったモジュールの途中の結果。crate の中だけで使う。
@@ -284,23 +287,26 @@ fn entry_points(
         let count = u64::try_from(reached.len()).unwrap_or(u64::MAX);
         budget.tick(count.max(1), function.name.span)?;
         let mut functions = Vec::new();
+        let mut variables = Vec::new();
         for &d in &reached {
             let Some(slot) = usize::try_from(d).ok().and_then(|i| stages.get_mut(i)) else {
                 continue;
             };
             *slot |= stage;
-            let is_function = usize::try_from(d)
+            match usize::try_from(d)
                 .ok()
                 .and_then(|i| unit.declarations.get(i))
-                .is_some_and(|x| matches!(x, Declaration::Function(_)));
-            if is_function {
-                functions.push(d);
+            {
+                Some(Declaration::Function(_)) => functions.push(d),
+                Some(Declaration::Variable(_)) => variables.push(d),
+                _ => {}
             }
         }
         entries.push(EntryPoint {
             declaration: number,
             stage,
             functions,
+            variables,
         });
     }
     Ok((entries, stages))
@@ -318,7 +324,8 @@ pub(super) fn validate_with<'m>(
     let (unit, source, _) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
     let (entries, stages) = entry_points(module, budget).map_err(failed)?;
-    let case_spans = check_flow(unit, budget).map_err(failed)?;
+    let flow = check_flow(unit, budget).map_err(failed)?;
+    let case_spans = flow.case_spans;
     let (_, _, resolution) = module.parts();
     let evaluator = ConstEvaluator::new(unit, source, resolution);
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
@@ -390,6 +397,17 @@ pub(super) fn validate_with<'m>(
         Some((error, span)) => ValidationFailure::located(error, span, source),
         None => failed(e),
     })?;
+    check_entry_usage(
+        &checker,
+        unit,
+        source,
+        &evaluator,
+        &entries,
+        &stages,
+        &flow.discards,
+        budget,
+    )
+    .map_err(failed)?;
     Ok(Validated {
         module,
         entries,
@@ -458,6 +476,7 @@ mod tests {
         );
         let v = validate(&m).unwrap();
         assert_eq!(v.entries()[0].functions, vec![2]);
+        assert_eq!(v.entries()[0].variables, vec![1]);
         assert_eq!(v.stages_of(0), ShaderStageSet::COMPUTE);
         assert_eq!(v.stages_of(1), ShaderStageSet::COMPUTE);
     }
