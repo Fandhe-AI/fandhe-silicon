@@ -190,7 +190,8 @@ mod device {
         let back = memory.download_blocking(&a, 0, 64);
         assert_eq!(back.as_deref(), Ok(pattern().as_slice()));
         log.push(outcome("download a", &back));
-        let only = memory.download_blocking(&r, 0, 16).map(|v| v.len());
+        let only: Result<usize, ContractError> =
+            memory.download_blocking(&r, 0, 16).map(|v| v.len());
         log.push(outcome("download r", &only));
 
         let got = fetch_async(device, &a, 8, 16);
