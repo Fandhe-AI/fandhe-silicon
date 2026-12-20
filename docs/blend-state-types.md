@@ -70,3 +70,17 @@ cargo test -p fandhe-silicon-core --features graphics --doc blend
 ```text
 cargo test -p fandhe-silicon-core --features test-support,graphics --lib blend_reference
 ```
+
+## 外の crate からの試験
+
+- `crates/core/tests/graphics_blend.rs`（feature `graphics`）: 9 本。`factor_queries`・`predefined_states_and_defaults`・`color_writes_bits`・`second_source_is_limited_to_a_single_target`・`min_max_need_one_factors`・`format_must_be_blendable`・`feature_shortages`・`independent_blend_compares_present_targets`・`first_failure_is_returned_in_order`（TASK-2236）。
+- `crates/core/tests/parity_blend_reference.rs`（feature `test-support` と `graphics`）: 7 本。`thirteen_factors_match_hand_values`・`second_source_factors_match_hand_values`・`five_operations`・`predefined_states`・`write_mask_keeps_destination`・`inputs_outside_the_range_are_rejected`・`rejected_combinations`。
+- どちらも公開のパスだけを使い、期待は手で計算したリテラルで書く。参照の入力は 2 進でちょうど表せる値で、比べは `==`。
+- 検査の試験は、能力の問合せを試験の中の `Capabilities` の実装で与え、`query` と `texture_format_features` の呼び出しを数える。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_blend
+cargo test -p fandhe-silicon-core --features test-support,graphics --test parity_blend_reference
+```

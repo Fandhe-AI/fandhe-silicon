@@ -483,6 +483,14 @@ name = "graphics_vertex_format"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_blend"
+required-features = ["graphics"]
+
+[[test]]
+name = "parity_blend_reference"
+required-features = ["test-support", "graphics"]
+
+[[test]]
 name = "route_evidence_check"
 required-features = ["test-support"]
 
