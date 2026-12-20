@@ -3,18 +3,21 @@
 //! 入口点ごとに届く関数と宣言ごとの段の和を求め、全部の関数の本体を型づけの流れで 1 回たどる。
 //! 失敗は固定の英語の句と位置で、入力の断片を載せない。panic せず、新しい再帰を持たない。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use super::acceptance::EnabledExtensions;
 use super::ast::{Declaration, FunctionDecl, TranslationUnit};
 use super::check::CheckedModule;
 use super::const_eval::ConstEvaluator;
+use super::const_eval::ConstValue;
 use super::entry::artifact_rejected;
 use super::reachable::reachable_declarations;
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Observer, Seen, observe_bodies};
+use super::validate_flow::check_flow;
 use crate::binding::ShaderStageSet;
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
@@ -24,10 +27,10 @@ use crate::error::ContractError;
 const MAX_VALIDATION_STEPS: u64 = 1_048_576;
 
 /// 手数が上限を超えたときの固定の句。
-const TOO_MANY_STEPS: &str = "too many validation steps";
+pub(super) const TOO_MANY_STEPS: &str = "too many validation steps";
 
 /// 検証の手数の数え。1 つの検証で共有する。
-struct Budget {
+pub(super) struct Budget {
     used: Cell<u64>,
     limit: u64,
 }
@@ -37,7 +40,7 @@ impl Budget {
         Self::with_limit(MAX_VALIDATION_STEPS)
     }
 
-    fn with_limit(limit: u64) -> Self {
+    pub(super) fn with_limit(limit: u64) -> Self {
         Self {
             used: Cell::new(0),
             limit,
@@ -45,7 +48,7 @@ impl Budget {
     }
 
     /// `amount` 手を数える。上限を超えたら `span` の位置で拒否する。
-    fn tick(&self, amount: u64, span: Span) -> Result<(), SemanticError> {
+    pub(super) fn tick(&self, amount: u64, span: Span) -> Result<(), SemanticError> {
         match self.used.get().checked_add(amount) {
             Some(total) if total <= self.limit => {
                 self.used.set(total);
@@ -268,14 +271,18 @@ fn entry_points(
 fn walk(
     module: &CheckedModule,
     unit: &TranslationUnit,
+    evaluator: &ConstEvaluator<'_>,
     observer: Observer<'_>,
 ) -> Result<(), SemanticError> {
     let (_, source, resolution) = module.parts();
-    let evaluator = ConstEvaluator::new(unit, source, resolution);
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
     let checker = Checker::new(unit, source, resolution, &count)?;
     observe_bodies(&checker, unit, resolution, observer)
 }
+
+const CASE_NOT_INTEGER: &str = "case value is not an integer constant";
+const DUPLICATE_CASE: &str = "duplicate case value in switch";
+const INTERNAL_BORROW: &str = "validation state is unavailable";
 
 fn validate_with<'m>(
     module: &'m CheckedModule,
@@ -284,15 +291,35 @@ fn validate_with<'m>(
     let (unit, source, _) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
     let (entries, stages) = entry_points(module, budget).map_err(failed)?;
-    let observer = |_: &Checker<'_>, _: &LocalTypes, seen: Seen<'_>| {
+    let case_spans = check_flow(unit, budget).map_err(failed)?;
+    let (_, _, resolution) = module.parts();
+    let evaluator = ConstEvaluator::new(unit, source, resolution);
+    let seen_cases: RefCell<HashMap<u32, HashMap<i128, Span>>> = RefCell::new(HashMap::new());
+    let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
         let span = match seen {
             Seen::Expression(e) => e.span,
             Seen::Call(c) => c.span,
             Seen::Type(t) => t.span,
         };
-        budget.tick(1, span)
+        budget.tick(1, span)?;
+        let (Seen::Expression(e), Some(&switch)) = (&seen, case_spans.get(&span)) else {
+            return Ok(());
+        };
+        // 範囲は検査の段で共通の型に対して照らし済みなので、整数の値は型の変換で変わらない。
+        let value = match evaluator.evaluate(checker, locals, e)? {
+            Some(ConstValue::Scalar(v)) => v.as_int(),
+            _ => None,
+        }
+        .ok_or_else(|| SemanticError::new(CASE_NOT_INTEGER, span))?;
+        let mut all = seen_cases
+            .try_borrow_mut()
+            .map_err(|_| SemanticError::new(INTERNAL_BORROW, span))?;
+        match all.entry(switch).or_default().insert(value, span) {
+            Some(previous) if previous != span => Err(SemanticError::new(DUPLICATE_CASE, span)),
+            _ => Ok(()),
+        }
     };
-    walk(module, unit, &observer).map_err(failed)?;
+    walk(module, unit, &evaluator, &observer).map_err(failed)?;
     Ok(Validated {
         module,
         entries,
