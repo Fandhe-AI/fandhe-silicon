@@ -56,6 +56,8 @@
 //! 描画パスの問合せの添字と組の種類を照らす純粋関数と、記録先が使った問合せの数えの口と、遮蔽の問合せの結果の offset を数える純粋関数も `graphics` モジュールにある。
 //!
 //! feature `wgsl` を有効にしたときだけ、WGSL のソース上の範囲の型と、offset から行・列を求める部品・診断の位置を作る部品（`wgsl` モジュール）が公開される。
+//!
+//! feature `api-validation` を有効にしたときだけ、device を包む検証の層の型（`validation_layer` モジュール）が公開される。
 #![forbid(unsafe_code)]
 
 pub mod adapter;
@@ -145,6 +147,9 @@ pub mod graphics;
 
 #[cfg(feature = "wgsl")]
 pub mod wgsl;
+
+#[cfg(feature = "api-validation")]
+pub mod validation_layer;
 
 pub mod error_scope;
 

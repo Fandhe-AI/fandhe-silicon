@@ -54,6 +54,7 @@ NATIVE_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith"      # spec TASK-220（TASK-942。BUILD-3 の組に vulkan-shader-arith を足した組）
   "contract-core,cpu-isa,cpu-ops,backend-metal,graphics,native-handles"           # spec TASK-198（Metal の組に graphics と native-handles を足した組）
   "backend-metal,native-handles"                                                   # spec TASK-198（graphics を付けない形の native-handles。テクスチャの行が作られない形の試験を流す）
+  "api-validation"                                                                 # spec TASK-1563（検証の層の feature だけを足した組）
 )
 
 # wasm32 の組
@@ -62,6 +63,7 @@ WASM_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-metal"   # spec BUILD-22
   "contract-core,cpu-isa,cpu-ops,backend-vulkan"  # spec BUILD-23
   "contract-core,cpu-isa,cpu-ops,backend-cuda"    # spec BUILD-23
+  "contract-core,cpu-isa,cpu-ops,api-validation"  # spec TASK-1563
 )
 
 # コマンドを表示してから実行する。

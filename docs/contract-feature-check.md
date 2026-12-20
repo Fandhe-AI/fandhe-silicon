@@ -173,3 +173,12 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | -- | ----------------- | -------------- |
 | 「組ごとの build / clippy / test」の確かめ方と「CI での走り方」の確かめ方の `grep -A` | 配列が 33〜51 行目で `-A20` → 配列が 34〜53 行目、閉じ括弧が 54 行目、`NATIVE_SETS=(` の行が 33 行目なので `-A21` が要る | `grep -n 'NATIVE_SETS' -A21 scripts/build-profiles.sh`（先頭の当たりは 33 行目で、54 行目の `)` まで出る） |
 | 「CI での走り方」の表の `make build-profiles` | `NATIVE_SETS` は 19 組、`cargo test -p fandhe-silicon-contract` の回数は 21 → `NATIVE_SETS` は 20 組、回数は 22（既定の組 1 回、`NATIVE_SETS` の 20 組、`--all-features` 1 回） | `sed -n 34,53p scripts/build-profiles.sh \| grep -c '^  "'`（20） |
+
+## 今の値の補い（`api-validation` を足した後）
+
+記録時点の表と既存の節は書き換えない。契約の crate にテスト・診断専用の feature `api-validation` が加わった（[validation-layer](validation-layer.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| テスト・診断専用の feature の数 | 4 つ → 5 つ目として `api-validation = ["fandhe-silicon-core/api-validation"]`（`crates/contract/Cargo.toml`）が加わる。`default` と本番の組の含意の閉包に入らない点は変わらず、`feature_default_scope.rs` が検査する | `git grep -n 'api-validation' -- crates/contract/Cargo.toml crates/contract/tests/feature_default_scope.rs` |
+| `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 23 組・25 回 → 24 組（`"api-validation"` の 1 行が加わる）・26 回（既定の組 1 回、`NATIVE_SETS` の 24 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（24） |
