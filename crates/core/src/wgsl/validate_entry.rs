@@ -225,16 +225,22 @@ impl<'a> Cx<'_, 'a> {
         Ok(())
     }
 
-    /// `@workgroup_size` の大きさ。`override` に依るもの・読めないものは `None`。
+    /// `@workgroup_size` の大きさ。Y・Z が `override` に依る・読めないときは `None`。
+    /// X は組み込み値の規則が見ないので、依るとき・読めないときは 1 を置く。
     fn workgroup(&self, attributes: &[Attribute]) -> Option<[u32; 3]> {
         let arguments = find(attributes, self.source, "workgroup_size")?
             .arguments
             .as_deref()?;
         let mut size = [1u32; 3];
-        for (slot, argument) in size.iter_mut().zip(arguments) {
-            let value =
-                constant_integer(self.checker, self.evaluator, argument, VALUE_UNAVAILABLE).ok()?;
-            *slot = u32::try_from(value).ok()?;
+        for (index, (slot, argument)) in size.iter_mut().zip(arguments).enumerate() {
+            let value = constant_integer(self.checker, self.evaluator, argument, VALUE_UNAVAILABLE)
+                .ok()
+                .and_then(|v| u32::try_from(v).ok());
+            match value {
+                Some(v) => *slot = v,
+                None if index == 0 => {}
+                None => return None,
+            }
         }
         Some(size)
     }
@@ -402,17 +408,25 @@ impl<'a> Cx<'_, 'a> {
             return Err(fail(COMPUTE_LOCATION, location.span));
         }
         let interpolate = find(attributes, self.source, "interpolate");
-        let names = |attribute: Option<&Attribute>| -> [Option<&'a str>; 2] {
-            let mut out = [None, None];
-            if let Some(arguments) = attribute.and_then(|a| a.arguments.as_deref()) {
-                for (slot, argument) in out.iter_mut().zip(arguments) {
-                    *slot = self.checker.enumerant_text(argument).ok();
-                }
+        let mut names: [Option<&'a str>; 2] = [None, None];
+        if let Some(arguments) = interpolate.and_then(|a| a.arguments.as_deref()) {
+            for (slot, argument) in names.iter_mut().zip(arguments) {
+                *slot = Some(
+                    self.checker
+                        .enumerant_text(argument)
+                        .map_err(RuleFailure::Semantic)?,
+                );
             }
-            out
-        };
-        let [kind, sampling] = names(interpolate);
+        }
+        let [kind, sampling_name] = names;
         let interpolation = kind.and_then(Interpolation::from_name);
+        let sampling = sampling_name.and_then(InterpolationSampling::from_name);
+        if let Some(a) = interpolate
+            && (kind.is_some() != interpolation.is_some()
+                || sampling_name.is_some() != sampling.is_some())
+        {
+            return Err(fail(UNAVAILABLE, a.span));
+        }
         if interpolation != Some(Interpolation::PerVertex) && !location_type(ty) {
             return Err(fail(BAD_TYPE, location.span));
         }
@@ -433,7 +447,7 @@ impl<'a> Cx<'_, 'a> {
         if let Some(i) = interpolation {
             usage = usage.with_interpolation(i);
         }
-        if let Some(s) = sampling.and_then(InterpolationSampling::from_name) {
+        if let Some(s) = sampling {
             usage = usage.with_sampling(s);
         }
         let span = interpolate.map_or(location.span, |a| a.span);
@@ -501,6 +515,8 @@ mod tests {
         reject("@fragment fn f(@location(0) a: bool) {}");
         reject("@fragment fn f(@location(0) a: mat2x2f) {}");
         reject("@fragment fn f(@location(0) a: array<f32, 2>) {}");
+        reject("@fragment fn f(@location(0) @interpolate(bogus) a: f32) {}");
+        reject("@fragment fn f(@location(0) @interpolate(linear, bogus) a: f32) {}");
         accept(
             "@fragment fn f(@location(0) a: vec3f, @location(1) @interpolate(flat) b: vec3<u32>) {}",
         );
@@ -562,6 +578,10 @@ mod tests {
         reject(
             "override n: u32 = 1;\n\
             @compute @workgroup_size(4, n) fn c(@builtin(subgroup_id) i: u32) {}",
+        );
+        accept(
+            "enable subgroups;\noverride n: u32 = 1;\n\
+            @compute @workgroup_size(n) fn c(@builtin(subgroup_id) i: u32) {}",
         );
         accept(
             "enable subgroups;\n@compute @workgroup_size(64) fn c(@builtin(subgroup_id) i: u32, @builtin(local_invocation_id) l: vec3u) {}",
