@@ -9,8 +9,8 @@
 
 use super::ast::{
     AssignmentOperator, AssignmentStatement, BinaryOperator, Block, CallExpression, CaseSelector,
-    Declaration, Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
-    SwitchStatement, TranslationUnit, TypeSpecifier, WhileStatement,
+    Declaration, Expression, ForStatement, IfStatement, LoopStatement, OverrideDecl, Statement,
+    StatementKind, SwitchStatement, TranslationUnit, TypeSpecifier, VariableDecl, WhileStatement,
 };
 use super::const_eval::{ConstEvaluator, ConstValue};
 use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
@@ -149,6 +149,23 @@ fn bodies(
                     observer,
                 };
                 body.const_assert(&LocalTypes::default(), &assert.expression)?;
+            }
+            Declaration::Variable(VariableDecl {
+                ty, initializer, ..
+            })
+            | Declaration::Override(OverrideDecl {
+                ty, initializer, ..
+            }) if only.is_none() => {
+                // モジュール宣言の型の指定と初期値も、関数の本体と同じく通知する。
+                if let Some(observe) = observer {
+                    let locals = LocalTypes::default();
+                    if let Some(spec) = ty {
+                        observe(checker, &locals, Seen::Type(spec))?;
+                    }
+                    if let Some(init) = initializer {
+                        observe(checker, &locals, Seen::Expression(init))?;
+                    }
+                }
             }
             _ => {}
         }

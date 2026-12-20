@@ -332,6 +332,17 @@ fn f(p: ptr<function, array<u32, 4>>, q: array<u32, 4>) {{\n  var a: array<u32, 
         accepted(&in_fn("a[3] = 1u; let l = &a[2];"));
     }
 
+    // TASK-1619: モジュール宣言の初期値の定数添字も見る。
+    #[test]
+    fn module_initializers() {
+        let head = "override n = 1.0;\n";
+        rejected(&format!("{head}override o = vec2f(n, 2.0)[3];"));
+        rejected(&format!("{head}var<private> p = vec2f(n, 2.0)[3];"));
+        accepted(&format!(
+            "{head}override o = vec2f(n, 2.0)[1];\nvar<private> p = vec2f(n, 2.0)[0];"
+        ));
+    }
+
     // TASK-1619: 句は位置つきで固定、入力の断片を含まない。
     #[test]
     fn reason_shape() {
