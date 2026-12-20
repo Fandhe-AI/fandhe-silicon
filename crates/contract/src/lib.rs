@@ -218,6 +218,16 @@ mod cuda_coopmat_device_tests;
 ))]
 mod cuda_cudac_options_device_tests;
 
+// `CudaCWithOptions` に渡した定数の定義が、カーネルの出力の値に届くことを確かめる device の要る試験とその純粋な部品（TASK-1679 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_cudac_defines_device_tests;
+
 // `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
 #[cfg(all(
     test,
