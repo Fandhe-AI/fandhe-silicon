@@ -133,3 +133,53 @@ cargo test -p fandhe-silicon-core --test execution_pipeline_input
 | 3/6 | #16460 |
 | 4/6 | #16461 |
 | 5/6 | #16462 |
+
+## 完了の条件の確かめ（6/6）
+
+TASK-1679 の 2/6〜5/6 が足した型・関数・試験を、base `c00ca215bb13aa8df6c8712dd219ce6dbb00c71b` で 1 つずつ引いた件数を置く。
+
+### 型・関数・試験の所在（件数）
+
+件数は `git grep -wn <名前> <base> -- crates | wc -l`。試験は名前ごとに 1 件ずつ。
+
+| 名前 | 件数 |
+| ---- | ---- |
+| `CudaDefine` | 42 |
+| `with_defines` | 20 |
+| `define_refs` | 3 |
+| `specialization_tag` | 10 |
+
+| 段 | 試験（各 1 件） |
+| -- | ---------------- |
+| 2/6 | `defines_follow_the_seed_in_the_given_order`・`empty_defines_keep_the_list`・`value_lexemes_follow_the_type`・`f32_lexemes_round_trip`・`invalid_define_names_are_invalid_argument`・`repeated_define_name_is_invalid_argument`・`non_finite_f32_is_invalid_argument`・`defines_are_checked_after_include_paths_and_before_capability`・`classify_copies_the_defines`・`invalid_define_is_rejected_without_calling_the_compiler`・`module_input_passes_the_defines_to_the_compiler`・`cuda_c_options_carry_defines` |
+| 3/6 | `cuda_c_with_options_without_defines_keeps_the_key`・`defines_enter_the_specialization_hash_in_the_given_order`・`define_value_tags_follow_the_type`・`changing_a_define_changes_both_hashes`・`include_paths_with_defines_return_no_key`・`invalid_define_returns_no_key` |
+| 4/6 | `the_source_declares_one_entry_and_no_include`・`expected_words_follow_the_defines`・`defines_reach_the_kernel_values`・`invalid_define_is_rejected_before_compiling` |
+| 5/6 | `different_defines_give_different_ptx`・`different_defines_give_different_keys_on_the_device`・`defines_with_include_paths_return_no_key_on_the_device` |
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/contract/src/cuda_cudac_defines_device_tests.rs` | 2 |
+| `crates/contract/src/backend_cuda/cudac_defines_device_tests.rs` | 3 |
+| `crates/contract/src/backend_cuda/nvrtc_options.rs` | 0 |
+| `crates/core/src/execution.rs` | 0 |
+| `crates/core/src/pipeline_build.rs` | 0 |
+| `crates/core/tests/execution_pipeline_input.rs` | 0 |
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml '*Cargo.toml' | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | PR | 依存の差（行） | unsafe の差（行） | `#[ignore]` の増 / 減（行） |
+| -- | ------ | -- | -------------- | ----------------- | --------------------------- |
+| 2/6 | `4cb502ee` | #22671 | 0 | 0 | 0 / 0 |
+| 3/6 | `1c27011c` | #22674 | 0 | 0 | 0 / 0 |
+| 4/6 | `b2cf0758` | #22676 | 0 | 0 | 2 / 0 |
+| 5/6 | `49f16e3c` | #22678 | 0 | 0 | 3 / 0 |
+
+### CI の run
+
+5/6 のマージ（`49f16e3cda2d71518ee4375525c516c4c4fd7df0`）を head に持つ main の push の run は `50667173807`（conclusion は success）。
