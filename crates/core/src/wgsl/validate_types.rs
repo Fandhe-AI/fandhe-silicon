@@ -77,10 +77,10 @@ impl Props {
             AddressSpace::Workgroup => self.data && self.sized,
             AddressSpace::Uniform => self.data && self.sized && self.fixed && self.host,
             AddressSpace::Storage(_) => self.data && self.fixed && self.host,
-            AddressSpace::Immediate => self.data && self.sized && self.host,
+            AddressSpace::Immediate => self.data && self.sized && self.fixed && self.host,
             AddressSpace::TaskPayload
             | AddressSpace::RayPayload
-            | AddressSpace::IncomingRayPayload => self.data && self.sized,
+            | AddressSpace::IncomingRayPayload => self.data && self.sized && self.fixed,
         }
     }
 }
@@ -174,7 +174,6 @@ fn is_resource(ty: &Type) -> bool {
             NamedType::Sampler { .. }
                 | NamedType::Texture { .. }
                 | NamedType::AccelerationStructure { .. }
-                | NamedType::RayQuery { .. }
         )
     )
 }
@@ -392,6 +391,11 @@ mod tests {
             "var<private> t: texture_2d<f32>;",
             "var<workgroup> t: sampler;",
             "var r: RayDesc;",
+            "@group(0) @binding(0) var rq: ray_query;",
+            "override n = 4;\nvar<immediate> i: array<u32, n>;",
+            "override n = 4;\nvar<task_payload> t: array<u32, n>;",
+            "override n = 4;\nvar<ray_payload> t: array<u32, n>;",
+            "override n = 4;\nvar<incoming_ray_payload> t: array<u32, n>;",
             "@group(0) @binding(0) var<uniform> u: ptr<private, u32>;",
         ] {
             let source = format!("enable wgpu_ray_query;\n{src}");
