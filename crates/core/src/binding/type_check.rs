@@ -675,6 +675,98 @@ mod tests {
         }
     }
 
+    /// 問い合わせられた鍵を順に記録し、`weak` に挙げた鍵だけ S1 を返す device。
+    struct Recording {
+        weak: Vec<FeatureId>,
+        seen: std::cell::RefCell<Vec<FeatureId>>,
+    }
+
+    impl Capabilities for Recording {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            self.seen.borrow_mut().push(f);
+            if self.weak.contains(&f) {
+                CapabilityLevel::S1
+            } else {
+                CapabilityLevel::S2
+            }
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    fn recording(weak: &[FeatureId]) -> Recording {
+        Recording {
+            weak: weak.to_vec(),
+            seen: Default::default(),
+        }
+    }
+
+    fn insufficient_feature(r: Result<(), ContractError>) -> FeatureId {
+        match r {
+            Err(ContractError::CapabilityInsufficient { feature, .. }) => feature,
+            other => panic!("expected CapabilityInsufficient, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn acceleration_structure_queries_only_ray_query_without_vertex_return() {
+        let dev = recording(&[]);
+        assert!(
+            check_acceleration_structure_capability(false, &dev, |_| CapabilityLevel::S2).is_ok()
+        );
+        assert_eq!(*dev.seen.borrow(), [FEATURE_EXPERIMENTAL_RAY_QUERY]);
+    }
+
+    #[test]
+    fn acceleration_structure_queries_ray_query_then_vertex_return() {
+        let dev = recording(&[]);
+        assert!(
+            check_acceleration_structure_capability(true, &dev, |_| CapabilityLevel::S2).is_ok()
+        );
+        assert_eq!(
+            *dev.seen.borrow(),
+            [
+                FEATURE_EXPERIMENTAL_RAY_QUERY,
+                FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN
+            ]
+        );
+    }
+
+    #[test]
+    fn acceleration_structure_reports_first_insufficient_key_in_order() {
+        let both = recording(&[
+            FEATURE_EXPERIMENTAL_RAY_QUERY,
+            FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN,
+        ]);
+        let r = check_acceleration_structure_capability(true, &both, |_| CapabilityLevel::S2);
+        assert_eq!(insufficient_feature(r), FEATURE_EXPERIMENTAL_RAY_QUERY);
+
+        let only_vertex = recording(&[FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN]);
+        let r =
+            check_acceleration_structure_capability(true, &only_vertex, |_| CapabilityLevel::S2);
+        assert_eq!(
+            insufficient_feature(r),
+            FEATURE_EXPERIMENTAL_RAY_HIT_VERTEX_RETURN
+        );
+
+        // vertex_return が false なら、2 つめの鍵が不足でも通る。
+        let r =
+            check_acceleration_structure_capability(false, &only_vertex, |_| CapabilityLevel::S2);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn external_texture_queries_its_key_and_reports_it_when_insufficient() {
+        let ok = recording(&[]);
+        assert!(check_external_texture_capability(&ok, |_| CapabilityLevel::S2).is_ok());
+        assert_eq!(*ok.seen.borrow(), [FEATURE_EXTERNAL_TEXTURE]);
+
+        let weak = recording(&[FEATURE_EXTERNAL_TEXTURE]);
+        let r = check_external_texture_capability(&weak, |_| CapabilityLevel::S2);
+        assert_eq!(insufficient_feature(r), FEATURE_EXTERNAL_TEXTURE);
+    }
+
     fn msg(r: Result<(), ContractError>) -> String {
         match r {
             Err(ContractError::InvalidArgument(m)) => m,
