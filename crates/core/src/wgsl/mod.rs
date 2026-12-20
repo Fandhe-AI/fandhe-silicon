@@ -54,6 +54,8 @@ mod validate_accept;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_builtin;
 #[cfg_attr(not(test), expect(dead_code))]
+mod validate_entry;
+#[cfg_attr(not(test), expect(dead_code))]
 mod validate_flow;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_index;

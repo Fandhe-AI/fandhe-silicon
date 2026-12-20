@@ -18,6 +18,7 @@ use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies};
 use super::validate_accept::{Acceptor, RuleFailure};
+use super::validate_entry::check_entry_io;
 use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
 use super::validate_layout::{LayoutFailure, check_layouts};
@@ -408,6 +409,10 @@ pub(super) fn validate_with<'m>(
         budget,
     )
     .map_err(failed)?;
+    check_entry_io(
+        &checker, unit, source, &evaluator, &enabled, &entries, budget,
+    )
+    .map_err(rule_error)?;
     Ok(Validated {
         module,
         entries,
