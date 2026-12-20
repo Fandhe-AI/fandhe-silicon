@@ -40,6 +40,27 @@ private spec 側の記録に従う（ポインタのみ）。
 - 中の口が途中で無くなると、`query_sets()` の操作は `Unsupported` を返す
 - 範囲・整列・device の一致・handle の生存は照らさない。中の device の検査がそのまま働く
 
+## 描画と相互運用の操作の検査
+
+この節は、前の節の `external_interop()`・`graphics()` の記述より後の動きを示す。
+
+- `external_interop()`・`graphics()` は、中が `Some` のとき層自身を返す。層が実装する trait は `ExternalInterop`（feature `ext-interop`）と `GraphicsOps`（feature `graphics`）で、どの method も中の同じ method を 1 回呼ぶ
+- 用途を照らす操作は、前の節と同じ形で、食い違えば中を呼ばず `ValidationFailed("<操作の名前>: …")` を返す。記録先（`RenderEncoder`・`CommandEncoder`）には何もしないので、拒否の直後に同じ記録先で正しい呼び出しができる
+
+| 操作 | 照らす引数 | 要る用途 |
+| ---- | ---------- | -------- |
+| `draw`・`draw_ex`・`set_vertex_buffer` | 頂点のバッファ | `VERTEX` |
+| `set_index_buffer` | `buffer` | `INDEX` |
+| `draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect` | `indirect` | `INDIRECT` |
+| `multi_draw_mesh_tasks_indirect_count` | `indirect`、`count_buffer` の順 | どちらも `INDIRECT` |
+| `copy_target_to_buffer` | `dst` | `UPLOAD` |
+| `export_memory` | `buffer` | `EXPORTABLE` |
+
+- `import_memory` は中が `Ok` を返した時に、渡された用途を返ってきた handle の用途として覚える。`Err` のときは覚えない
+- 中の口が途中で無くなると、`Result` を返す操作は `Unsupported` を返し、範囲へ 1 回写す。`create_render_encoder`・`create_render_encoder_with_depth` は拒否つきの記録先（世代は中の世代、識別子と device の識別子は 0）を返し、`Unsupported` を範囲へ 1 回写す。`destroy_offscreen_target` は何もしない
+- 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 17 になる（`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、描画の 8 操作は `graphics` の裏）
+- 足した試験: `validation_layer_forward` の `interop_and_graphics_ports_that_disappear_return_unsupported`・`render_encoders_are_rejected_when_the_graphics_port_disappears`、`validation_layer_checks` の `render_and_interop_operations_*`・`a_rejected_call_leaves_the_recorders_usable`・`the_indirect_count_operation_checks_the_arguments_then_the_count_buffer`・`an_imported_buffer_*`・`every_checked_operation_is_listed_once`
+
 ## feature の扱い
 
 | 場所 | 内容 |
