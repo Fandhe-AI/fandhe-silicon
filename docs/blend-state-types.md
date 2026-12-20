@@ -84,3 +84,64 @@ cargo test -p fandhe-silicon-core --features test-support,graphics --lib blend_r
 cargo test -p fandhe-silicon-core --features graphics --test graphics_blend
 cargo test -p fandhe-silicon-core --features test-support,graphics --test parity_blend_reference
 ```
+
+## 完了の条件の確かめ（6/6）
+
+引く対象は、2/6 の squash `c9da22c70a6cd737fcdec45500d8377333384fe8`、3/6 の squash `1361c33c1a136465032bf891b55f578f7703fab0`、4/6 の squash `7aa55a7be8834e1a06c7c9f603a233b486f544cd`。件数は `git grep` の出力の行数と `cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *pub (struct|enum) <名前>\b'`（型）、`'^ *(pub )?(const )?fn <名前>\b'`（関数）、`'^ *pub const <名前>\b'`（定数）、`'fn <名前>\b'`（試験）を名前ごとに引いた。次の注記のほかは各 1 件。
+
+- `REPLACE` は `BlendComponent` と `BlendState` の 2 か所に当たり、2 件。
+- `new` は `'pub fn new\(format'` で絞って引き、1 件（`ColorTargetState::new`）。絞らないと試験の補助の `new` を含む 2 件。
+- `bits`・`contains` は `'pub const fn <名前>\b'` で引き、各 1 件。
+
+| 種別 | コミット | ファイル | 名前 |
+| ---- | -------- | -------- | ---- |
+| 型 6 | 2/6 | `crates/core/src/graphics/blend.rs` | `BlendFactor`・`BlendOperation`・`BlendComponent`・`BlendState`・`ColorWrites`・`ColorTargetState` |
+| 関数 6 | 2/6 | 同上 | `check_color_targets`・`uses_second_source`・`uses_constant`・`bits`・`contains`・`new` |
+| 定数 12（11 名） | 2/6 | 同上 | `REPLACE`（2）・`OVER`・`ALPHA_BLENDING`・`PREMULTIPLIED_ALPHA_BLENDING`・`ADDITIVE`・`RED`・`GREEN`・`BLUE`・`ALPHA`・`COLOR`・`ALL` |
+| module の中の試験 2 | 2/6 | 同上 | `predefined_values_fields`・`check_returns_each_row` |
+| 型 2 | 3/6 | `crates/core/src/parity/blend_reference.rs` | `BlendInputs`・`BlendReferenceError` |
+| 関数 1 | 3/6 | 同上 | `reference_blend` |
+| module の中の試験 12 | 3/6 | 同上 | `display_strings`・`factor_values_match_hand_values`・`input_out_of_range_for_every_input`・`second_source_missing_and_present`・`saturated_alpha_factor_rejected_only_in_alpha`・`min_max_requires_both_factors_one`・`error_priority_order`・`operations_hand_values`・`alpha_component_uses_own_operation_and_factors`・`saturated_both_branches`・`blend_none_returns_src_with_mask`・`write_mask_keeps_dst_outside_mask` |
+| 外の crate の試験 9 | 4/6 | `crates/core/tests/graphics_blend.rs` | 「外の crate からの試験」の節の 9 本 |
+| 外の crate の試験 7 | 4/6 | `crates/core/tests/parity_blend_reference.rs` | 同節の 7 本 |
+
+### 試験の件数
+
+| コマンド（`-p fandhe-silicon-core --features test-support,graphics`） | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test … --test graphics_blend` | 9 | 0 | 0 |
+| `cargo test … --test parity_blend_reference` | 7 | 0 | 0 |
+| `cargo test … --lib blend` | 14 | 0 | 0 |
+| `cargo test … --doc graphics::blend` | 8（通常 6 + `compile_fail` 2） | 0 | 0 |
+
+`--lib blend` の 14 本の内訳は、`graphics::blend` の 2 本、`parity::blend_reference` の 12 本、それ以外 0 本。
+
+### `make public-api-check`
+
+終了コードは 0。最後の行は `ok: 10 public API document(s) checked` で始まる。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、4 つのファイルのどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`c^..c`）で測った。4/6 が `crates/core/Cargo.toml` に足したのは `[[test]]` の 2 項目（`graphics_blend` と `parity_blend_reference`。どちらも `name` と `required-features`）だけで、依存の行ではない。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/6 | `c9da22c7` | 0 行 | 0 | 0 |
+| 3/6 | `1361c33c` | 0 行 | 0 | 0 |
+| 4/6 | `7aa55a7b` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 4/6 を祖先に持つ main の push の run | `50624570382` |
+| run の head | `7aa55a7be8834e1a06c7c9f603a233b486f544cd` |
+| 結論 | success |
