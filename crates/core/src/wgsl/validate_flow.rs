@@ -94,28 +94,48 @@ struct Walker<'b> {
     budget: &'b Budget,
     spans: CaseSpans,
     switches: u32,
+    /// 今たどっている関数の宣言の添字。
+    function: u32,
+    /// 関数ごとの最初の `discard` の範囲（宣言の順）。
+    discards: Vec<(u32, Span)>,
 }
 
-/// 全部の関数の制御の流れを検査し、`case` の式の範囲の表を返す。最初の 1 件で止める。
+/// 制御の流れの検査の結果。
+#[derive(Debug)]
+pub(super) struct FlowFacts {
+    /// `case` の式の範囲の表。
+    pub(super) case_spans: CaseSpans,
+    /// 関数ごとの最初の `discard` の範囲。宣言の順で、関数ごとに高々 1 件。
+    pub(super) discards: Vec<(u32, Span)>,
+}
+
+/// 全部の関数の制御の流れを検査し、`case` の式の範囲の表と `discard` の位置を返す。最初の 1 件で止める。
 pub(super) fn check_flow(
     unit: &TranslationUnit,
     budget: &Budget,
-) -> Result<CaseSpans, SemanticError> {
+) -> Result<FlowFacts, SemanticError> {
     let mut walker = Walker {
         budget,
         spans: HashMap::new(),
         switches: 0,
+        function: 0,
+        discards: Vec::new(),
     };
-    for declaration in &unit.declarations {
+    for (index, declaration) in unit.declarations.iter().enumerate() {
         let Declaration::Function(function) = declaration else {
             continue;
         };
+        walker.function = u32::try_from(index)
+            .map_err(|_| SemanticError::new(TOO_MANY_STEPS, function.name.span))?;
         let behavior = walker.block(&function.body, Flow::FUNCTION)?;
         if function.return_type.is_some() && behavior & NEXT != 0 {
             return Err(SemanticError::new(NO_RETURN, function.name.span));
         }
     }
-    Ok(walker.spans)
+    Ok(FlowFacts {
+        case_spans: walker.spans,
+        discards: walker.discards,
+    })
 }
 
 impl Walker<'_> {
@@ -141,7 +161,23 @@ impl Walker<'_> {
             StatementKind::Loop(s) => self.loop_statement(s, flow),
             StatementKind::For(s) => self.for_statement(s, flow),
             StatementKind::While(s) => self.while_statement(s, flow),
+            StatementKind::Discard => {
+                self.note_discard(statement.span);
+                Ok(NEXT)
+            }
             _ => simple_statement(statement, flow),
+        }
+    }
+
+    /// 今の関数の最初の `discard` だけを覚える。
+    #[inline(never)]
+    fn note_discard(&mut self, span: Span) {
+        if self
+            .discards
+            .last()
+            .is_none_or(|&(f, _)| f != self.function)
+        {
+            self.discards.push((self.function, span));
         }
     }
 
@@ -467,6 +503,20 @@ mod tests {
             "switch 1 { default: {".repeat(h),
             "}}".repeat(h)
         ));
+    }
+
+    // TASK-1619: discard の位置は関数ごとに最初の 1 件だけを宣言の順で返す。
+    #[test]
+    fn discard_per_function() {
+        let m = check_source(
+            "fn a() { discard; discard; }\nfn b() {}\nfn c() { if true { discard; } }",
+        )
+        .unwrap();
+        let (unit, _, _) = m.parts();
+        let facts = super::check_flow(unit, &super::Budget::with_limit(1000)).unwrap();
+        let got: Vec<u32> = facts.discards.iter().map(|d| d.0).collect();
+        assert_eq!(got, vec![0, 2]);
+        assert!(facts.discards[0].1.offset < facts.discards[1].1.offset);
     }
 
     // TASK-1619: 手数の上限は固定の句で拒否する。
