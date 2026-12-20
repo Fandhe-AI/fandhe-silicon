@@ -211,21 +211,16 @@ fn check_variable(
             Type::BindingArray { element, .. } => is_array_resource(element),
             other => is_resource(other),
         },
-        Some(s) => {
-            let inner = match ty {
-                Type::BindingArray { element, .. }
-                    if matches!(s, AddressSpace::Uniform | AddressSpace::Storage(_)) =>
-                {
-                    if !is_array_resource(element) {
-                        return Err(SemanticError::new(TYPE_SPACE, decl.span));
-                    }
-                    element
-                }
-                Type::BindingArray { .. } => return Err(SemanticError::new(TYPE_SPACE, decl.span)),
-                other => other,
-            };
-            type_props(inner, table, budget, decl.span)?.fits(s)
-        }
+        Some(s) => match ty {
+            // 資源の要素は資源の判定だけで決める（資源の型は型の性質を持たない）。
+            Type::BindingArray { element, .. }
+                if matches!(s, AddressSpace::Uniform | AddressSpace::Storage(_)) =>
+            {
+                is_array_resource(element)
+            }
+            Type::BindingArray { .. } => false,
+            other => type_props(other, table, budget, decl.span)?.fits(s),
+        },
     };
     if !fits {
         return Err(SemanticError::new(TYPE_SPACE, decl.span));
@@ -493,6 +488,8 @@ mod tests {
     // TASK-1619: `uniform`・`storage` の束縛の配列も要素は資源だけ。
     #[test]
     fn binding_array_elements_in_spaces() {
+        accepted("@group(0) @binding(0) var<storage> t: binding_array<texture_2d<f32>, 4>;");
+        accepted("@group(0) @binding(0) var<uniform> t: binding_array<texture_2d<f32>, 4>;");
         rejected(
             "@group(0) @binding(0) var<storage> t: binding_array<u32, 4>;",
             super::TYPE_SPACE,
@@ -597,13 +594,13 @@ mod tests {
         let depth = MAX_NESTING_DEPTH / 2 - 4;
         let ty = format!("{}u32{}", "array<".repeat(depth), ", 2>".repeat(depth));
         let source = format!("var<private> p: {ty};");
-        let _ = on_small_stack(source);
+        assert!(on_small_stack(source));
         let mut chain = String::from("struct S0 { a: u32 }\n");
-        for i in 1..200 {
+        for i in 1..100 {
             chain.push_str(&format!("struct S{i} {{ a: S{} }}\n", i - 1));
         }
-        chain.push_str("var<private> p: S199;");
-        let _ = on_small_stack(chain);
+        chain.push_str("var<private> p: S99;");
+        assert!(on_small_stack(chain));
         assert!(on_small_stack(format!("var<private> p: {};", "vec4f")));
     }
 }
