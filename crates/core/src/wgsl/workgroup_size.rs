@@ -5,8 +5,8 @@
 //! 誤りは固定の英語の句と引数の位置で、識別子やソースの断片は載せない。再帰で宣言をたどらず、panic しない。
 
 use super::WgslScalar;
-use super::ast::{Declaration, Expression, FunctionDecl};
-use super::check::CheckedModule;
+use super::ast::{Declaration, Expression, FunctionDecl, TranslationUnit};
+use super::check::{CheckedModule, OverrideIndex};
 use super::const_eval::{ConstEvaluator, ConstValue, ScalarValue};
 use super::entry::artifact_rejected;
 use super::entry_point::ComputeEntry;
@@ -175,8 +175,29 @@ pub fn resolve_workgroup_size(
     constants: &[PipelineConstant<'_>],
 ) -> Result<[u32; 3], ContractError> {
     let (unit, source, resolution) = module.parts();
-    let foreign = || ContractError::InvalidArgument(FOREIGN_ENTRY.to_string());
-    // 添字を引く前に、入口点がこのモジュールから作られたものか照合する。
+    let arguments = entry_arguments(module, entry)?;
+    let values = resolve_overrides(module, entry.overrides(), constants)?;
+
+    let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
+    let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
+    let checker =
+        Checker::new(unit, source, resolution, &count).map_err(|e| located(&e, source))?;
+    apply_override_values(unit, &evaluator, &values)?;
+    resolved_size(&evaluator, &checker, arguments, source)
+}
+
+fn foreign() -> ContractError {
+    ContractError::InvalidArgument(FOREIGN_ENTRY.to_string())
+}
+
+/// 入口点がこのモジュールの `@compute` の関数から作られたものか照合し、`@workgroup_size` の引数を返す。
+///
+/// 添字を引く前に所属を見る。違えば `InvalidArgument`。
+pub(super) fn entry_arguments<'m>(
+    module: &'m CheckedModule,
+    entry: &ComputeEntry,
+) -> Result<&'m [Expression], ContractError> {
+    let (unit, source, _) = module.parts();
     if entry.module_id() != module.id() {
         return Err(foreign());
     }
@@ -192,36 +213,58 @@ pub fn resolve_workgroup_size(
     if !is_compute || function.name.text(source) != Some(entry.name()) {
         return Err(foreign());
     }
-    let Some(arguments) = workgroup_arguments(function, source) else {
-        return Err(foreign());
-    };
-    let values = resolve_overrides(module, entry.overrides(), constants)?;
+    workgroup_arguments(function, source).ok_or_else(foreign)
+}
 
-    let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
-    let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
-    let checker =
-        Checker::new(unit, source, resolution, &count).map_err(|e| located(&e, source))?;
-    // `override` の番号（宣言の順の序数）から宣言の添字を引く。
-    let slots: Vec<u32> = unit
-        .declarations
+/// 解決した `override` の値を、宣言の添字で評価器の表に置く。
+pub(super) fn apply_override_values(
+    unit: &TranslationUnit,
+    evaluator: &ConstEvaluator<'_>,
+    values: &[(OverrideIndex, OverrideValue)],
+) -> Result<(), ContractError> {
+    let slots = override_slots(unit);
+    for (index, value) in values {
+        let declaration = declaration_of(&slots, *index)?;
+        evaluator.set_override_value(declaration, to_scalar(*value));
+    }
+    Ok(())
+}
+
+/// `override` の番号（宣言の順の序数）から引く、宣言の添字の表。
+pub(super) fn override_slots(unit: &TranslationUnit) -> Vec<u32> {
+    unit.declarations
         .iter()
         .zip(0u32..)
         .filter(|(d, _)| matches!(d, Declaration::Override(_)))
         .map(|(_, slot)| slot)
-        .collect();
-    for (index, value) in values {
-        let ordinal = usize::try_from(index.get()).map_err(|_| foreign())?;
-        let declaration = slots.get(ordinal).ok_or_else(foreign)?;
-        evaluator.set_override_value(*declaration, to_scalar(value));
-    }
+        .collect()
+}
 
+/// `override` の番号の宣言の添字。表に無ければ入口点の所属の誤りと同じ `InvalidArgument`。
+pub(super) fn declaration_of(slots: &[u32], index: OverrideIndex) -> Result<u32, ContractError> {
+    let ordinal = usize::try_from(index.get()).map_err(|_| foreign())?;
+    slots.get(ordinal).copied().ok_or_else(foreign)
+}
+
+/// 値を置いた評価器で `@workgroup_size` の引数を評価し、範囲を照らす。省いた次元は 1。
+pub(super) fn resolved_size(
+    evaluator: &ConstEvaluator<'_>,
+    checker: &Checker<'_>,
+    arguments: &[Expression],
+    source: &str,
+) -> Result<[u32; 3], ContractError> {
     let mut result = [1u32; 3];
     for (out, argument) in result.iter_mut().zip(arguments) {
-        check_type_and_stage(&checker, argument, source)?;
-        let value = evaluate_integer(&evaluator, &checker, argument, source)?;
+        check_type_and_stage(checker, argument, source)?;
+        let value = evaluate_integer(evaluator, checker, argument, source)?;
         *out = in_range(value).ok_or_else(|| rejected(OUT_OF_RANGE_RESOLVED, argument, source))?;
     }
     Ok(result)
+}
+
+/// 位置つきの `ArtifactRejected` にする。
+pub(super) fn located_error(error: &SemanticError, source: &str) -> ContractError {
+    located(error, source)
 }
 
 #[cfg(test)]
