@@ -64,6 +64,29 @@ pub(super) fn nvrtc_options(
     Ok(list)
 }
 
+/// `specialization_hash` の材料の文字列を作る。
+///
+/// 先頭は `entry=<入口名>`。定義ごとに、渡した順で `;define=<名前>:<値のタグ>` を続ける（定義が空なら `entry=<入口名>` のまま）。
+/// 値のタグは `U32(<10 進>)`・`Bool(true|false)`・`I32(<10 進>)`・`F32(0x<to_bits の小文字 16 進 8 桁>)`。
+/// 知らない値の型があるときは `None`。名前の検査はしないので、先に `nvrtc_options` を通す。
+pub(super) fn specialization_tag(entry_point: &str, defines: &[CudaDefine<'_>]) -> Option<String> {
+    let mut tag = format!("entry={entry_point}");
+    for define in defines {
+        let value = match define.value {
+            FunctionConstantValue::Bool(b) => format!("Bool({b})"),
+            FunctionConstantValue::U32(v) => format!("U32({v})"),
+            FunctionConstantValue::I32(v) => format!("I32({v})"),
+            FunctionConstantValue::F32(v) => format!("F32(0x{:08x})", v.to_bits()),
+            _ => return None,
+        };
+        tag.push_str(";define=");
+        tag.push_str(define.name);
+        tag.push(':');
+        tag.push_str(&value);
+    }
+    Some(tag)
+}
+
 /// 定義の名前と値を添字の順に検査する。
 fn check_defines(defines: &[CudaDefine<'_>]) -> Result<(), ContractError> {
     for (i, define) in defines.iter().enumerate() {
