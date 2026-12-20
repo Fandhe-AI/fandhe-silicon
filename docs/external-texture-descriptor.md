@@ -44,3 +44,26 @@ cargo test -p fandhe-silicon-core --lib texture::external
 cargo test -p fandhe-silicon-core --doc texture::external
 make doctest-error-code-check
 ```
+
+## 外の crate からの試験（3/4）
+
+置き場は `crates/core/tests/external_texture_descriptor.rs`（feature なし。公開のパスだけを使う外の crate の試験）。拒否は `ContractError::InvalidArgument` の種類と、文字列に当たった欄の名前が入ることを照らす。
+
+| 試験の名前 | 入力 | 期待 |
+| ---------- | ---- | ---- |
+| `rgba_needs_one_plane` | `Rgba` に平面の数 1 / 0・2・3 | 通る / `InvalidArgument` |
+| `nv12_needs_two_planes` | `Nv12` に 2 / 0・1・3 | 通る / `InvalidArgument` |
+| `yu12_needs_three_planes` | `Yu12` に 3 / 0・1・2・4 | 通る / `InvalidArgument` |
+| `transfer_function_default_is_identity` | `Default` と、3 つの形式の `new` | 母数が 4 つとも 1.0 |
+| `transfer_function_rejects_non_finite` | 2 つの転送関数の 4 つの母数に NaN・正負の無限（24 組）/ 0.0・-1.0 | `InvalidArgument` / 通る |
+| `transforms_and_matrices_reject_non_finite` | `Nv12` の 4 つの行列の全要素に NaN・正の無限を 1 つずつ（74 組）/ 回転と反転の有限の行列 | `InvalidArgument` / 通る |
+| `rgba_ignores_the_yuv_matrix` | `yuv_conversion_matrix` だけが NaN の `Rgba` / `Nv12`・`Yu12` | 通る / `InvalidArgument` |
+| `size_is_both_zero_or_both_non_zero` | (0, 0)・(1, 1)・(`u32::MAX`, `u32::MAX`) / (0, 1)・(1, 0) | 通る / `InvalidArgument` |
+| `first_failure_is_returned_in_order` | 8 つの違反を入れた `Nv12` から、先の違反を 1 つずつ直す | 返る文字列が上の表の順に変わり、全部直すと通る。検査の前後で記述子の `Debug` の文字列が同じ |
+| `label_is_not_read` | ラベルが空・内側に NUL・65,536 バイト | ラベルなしと同じ結果 |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test external_texture_descriptor
+```
