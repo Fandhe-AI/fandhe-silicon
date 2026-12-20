@@ -32,6 +32,7 @@ feature は `backend-cuda`。
 - 置き場所の検査を capability の検査より先に行う。
 - `options_only` は列だけを持つ `CompileOptions` を作り、型つきの欄は既定のまま NVRTC に渡す。
 - 選択が既定のままなら、列は `CudaC` の `compile_options` と同じになる。
+- 定数の定義の要素は [cuda-cudac-defines.md](cuda-cudac-defines.md) にある。
 
 ## キー
 

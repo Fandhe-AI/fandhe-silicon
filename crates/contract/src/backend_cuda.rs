@@ -185,9 +185,10 @@ use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
-    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, GpuTiming,
-    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken,
-    ThreadgroupMemory, required_bytes, validate_declared_operands,
+    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, CudaDefine,
+    FunctionConstantValue, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
+    PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory, required_bytes,
+    validate_declared_operands,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -1451,7 +1452,7 @@ fn guard_memory_panic<T>(
 }
 
 /// `create_pipeline` が受け付けた入力。`classify_pipeline_input` が返し、`module_input` が読み込む PTX にする。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum AcceptedInput<'a> {
     /// NVRTC で PTX にする CUDA C のソースと入口名。
     CudaC {
@@ -1466,6 +1467,7 @@ enum AcceptedInput<'a> {
         include_paths: &'a [&'a str],
         fmad: bool,
         seed: Option<u64>,
+        defines: &'a [CudaDefine<'a>],
     },
     /// NVRTC に渡さずにそのまま読み込む PTX のテキストと入口名。
     Ptx {
@@ -1473,6 +1475,78 @@ enum AcceptedInput<'a> {
         entry_point: &'a str,
     },
 }
+
+/// 定数の値の比べ。`F32` はビット列で比べる。
+fn constant_value_eq(a: FunctionConstantValue, b: FunctionConstantValue) -> bool {
+    match (a, b) {
+        (FunctionConstantValue::U32(x), FunctionConstantValue::U32(y)) => x == y,
+        (FunctionConstantValue::Bool(x), FunctionConstantValue::Bool(y)) => x == y,
+        (FunctionConstantValue::I32(x), FunctionConstantValue::I32(y)) => x == y,
+        (FunctionConstantValue::F32(x), FunctionConstantValue::F32(y)) => {
+            x.to_bits() == y.to_bits()
+        }
+        _ => false,
+    }
+}
+
+impl PartialEq for AcceptedInput<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::CudaC {
+                    source: s1,
+                    entry_point: e1,
+                },
+                Self::CudaC {
+                    source: s2,
+                    entry_point: e2,
+                },
+            )
+            | (
+                Self::Ptx {
+                    source: s1,
+                    entry_point: e1,
+                },
+                Self::Ptx {
+                    source: s2,
+                    entry_point: e2,
+                },
+            ) => s1 == s2 && e1 == e2,
+            (
+                Self::CudaCWithOptions {
+                    source: s1,
+                    entry_point: e1,
+                    include_paths: i1,
+                    fmad: f1,
+                    seed: d1,
+                    defines: c1,
+                },
+                Self::CudaCWithOptions {
+                    source: s2,
+                    entry_point: e2,
+                    include_paths: i2,
+                    fmad: f2,
+                    seed: d2,
+                    defines: c2,
+                },
+            ) => {
+                s1 == s2
+                    && e1 == e2
+                    && i1 == i2
+                    && f1 == f2
+                    && d1 == d2
+                    && c1.len() == c2.len()
+                    && c1
+                        .iter()
+                        .zip(c2.iter())
+                        .all(|(a, b)| a.name == b.name && constant_value_eq(a.value, b.value))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for AcceptedInput<'_> {}
 
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
@@ -1502,6 +1576,7 @@ fn classify_pipeline_input<'a>(
                 include_paths: options.include_paths,
                 fmad: options.fmad,
                 seed: options.seed,
+                defines: options.defines,
             });
         }
         PipelineInput::Ptx {
@@ -1939,9 +2014,11 @@ fn cuda_c_options<'a>(
     include_paths: &'a [&'a str],
     fmad: bool,
     seed: Option<u64>,
+    defines: &'a [CudaDefine<'a>],
 ) -> CudaCOptions<'a> {
     let mut options = CudaCOptions::new()
         .with_include_paths(include_paths)
+        .with_defines(defines)
         .with_fmad(fmad);
     if let Some(seed) = seed {
         options = options.with_seed(seed);
@@ -1971,7 +2048,12 @@ fn diagnostics_for_input(
             include_paths,
             fmad,
             seed,
-        } => (source, entry_point, Some((include_paths, fmad, seed))),
+            defines,
+        } => (
+            source,
+            entry_point,
+            Some((include_paths, fmad, seed, defines)),
+        ),
         AcceptedInput::Ptx { .. } => {
             return Err(ContractError::Unsupported {
                 op: "compile_diagnostics",
@@ -1992,9 +2074,9 @@ fn diagnostics_for_input(
     check_unique_slots(&layout.slots)?;
     let list = match options {
         None => None,
-        Some((include_paths, fmad, seed)) => Some(nvrtc_options(
+        Some((include_paths, fmad, seed, defines)) => Some(nvrtc_options(
             capability,
-            &cuda_c_options(include_paths, fmad, seed),
+            &cuda_c_options(include_paths, fmad, seed, defines),
         )?),
     };
     Ok(match compile(source, list)? {
@@ -2026,9 +2108,10 @@ fn module_input<'a>(
             include_paths,
             fmad,
             seed,
+            defines,
         } => {
             check_no_nul(source, entry_point)?;
-            let options = cuda_c_options(include_paths, fmad, seed);
+            let options = cuda_c_options(include_paths, fmad, seed, defines);
             let list = nvrtc_options(capability, &options)?;
             Ok((compile(source, Some(list))?, entry_point))
         }
@@ -17611,7 +17694,86 @@ mod cuda_c_options_input_tests {
             include_paths: paths,
             fmad,
             seed,
+            defines: &[],
         }
+    }
+
+    fn defined_input<'a>(defines: &'a [CudaDefine<'a>]) -> AcceptedInput<'a> {
+        AcceptedInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            include_paths: &[],
+            fmad: true,
+            seed: None,
+            defines,
+        }
+    }
+
+    fn named(name: &'static str, value: FunctionConstantValue) -> CudaDefine<'static> {
+        CudaDefine { name, value }
+    }
+
+    // ART-9
+    /// 分類は定数の定義の並びを写す。
+    #[test]
+    fn classify_copies_the_defines() {
+        let defs = [
+            named("A", FunctionConstantValue::U32(1)),
+            named("B", FunctionConstantValue::F32(0.5)),
+        ];
+        let input = PipelineInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            options: CudaCOptions::new().with_defines(&defs),
+        };
+        assert_eq!(classify_pipeline_input(&input), Ok(defined_input(&defs)));
+        let other = [named("A", FunctionConstantValue::U32(2)), defs[1]];
+        assert_ne!(defined_input(&other), defined_input(&defs));
+    }
+
+    // ART-10
+    /// 不正な定義は、呼び出し口を 1 度も呼ばずに拒否する。
+    #[test]
+    fn invalid_define_is_rejected_without_calling_the_compiler() {
+        let defs = [named("1a", FunctionConstantValue::Bool(true))];
+        let seen = RefCell::new(Vec::new());
+        let r = module_input(
+            defined_input(&defs),
+            (12, 1),
+            recording(&seen, Ok("compiled")),
+        );
+        assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(seen.borrow().len(), 0);
+
+        let input = PipelineInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            options: CudaCOptions::new().with_defines(&defs),
+        };
+        let calls = RefCell::new(0usize);
+        let r = diagnostics_for_input(&input, &BindingLayout::new(vec![]), (12, 1), |_, _| {
+            *calls.borrow_mut() += 1;
+            Ok(None)
+        });
+        assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(*calls.borrow(), 0);
+    }
+
+    // ART-10
+    /// 呼び出し口は `nvrtc_options` の列を受け、末尾に定義の要素が付く。
+    #[test]
+    fn module_input_passes_the_defines_to_the_compiler() {
+        let defs = [named("N", FunctionConstantValue::U32(8))];
+        let seen = RefCell::new(Vec::new());
+        module_input(
+            defined_input(&defs),
+            (12, 1),
+            recording(&seen, Ok("compiled")),
+        )
+        .expect("defines");
+        let expected = nvrtc_options((12, 1), &CudaCOptions::new().with_defines(&defs)).unwrap();
+        assert_eq!(expected.last().map(String::as_str), Some("-DN=8u"));
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), Some(expected))]);
     }
 
     // ART-9
@@ -17737,6 +17899,7 @@ mod cuda_c_options_input_tests {
             include_paths: &[],
             fmad: true,
             seed: None,
+            defines: &[],
         };
         let nul_entry = AcceptedInput::CudaCWithOptions {
             source: "src",
@@ -17744,6 +17907,7 @@ mod cuda_c_options_input_tests {
             include_paths: &[],
             fmad: true,
             seed: None,
+            defines: &[],
         };
         let empty_path = ["/a", ""];
         let nul_path = ["/a\0"];

@@ -3,8 +3,8 @@
 //! feature なしで動く。`#[non_exhaustive]` の型の `match` には `_` の腕が要る。
 
 use fandhe_silicon_core::execution::{
-    CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
-    PipelineInput,
+    CudaCOptions, CudaDefine, FunctionConstant, FunctionConstantValue, MslFloatFunctions,
+    MslMathMode, PipelineInput,
 };
 
 /// variant ごとに入口名を取り出す（外の crate からの見え方の確認）。
@@ -203,4 +203,31 @@ fn execution_cuda_c_options_defaults_and_setters() {
         }
         _ => panic!("unexpected variant"),
     }
+}
+
+#[test]
+fn cuda_c_options_carry_defines() {
+    assert!(CudaCOptions::new().defines.is_empty());
+    let defs = [
+        CudaDefine {
+            name: "A",
+            value: FunctionConstantValue::U32(1),
+        },
+        CudaDefine {
+            name: "B",
+            value: FunctionConstantValue::Bool(false),
+        },
+    ];
+    let o = CudaCOptions::new().with_defines(&defs).with_seed(3);
+    assert_eq!(o.defines.len(), 2);
+    assert_eq!(o.defines[0].name, "A");
+    assert_eq!(o.defines[1].name, "B");
+    assert!(matches!(o.defines[0].value, FunctionConstantValue::U32(1)));
+    assert!(matches!(
+        o.defines[1].value,
+        FunctionConstantValue::Bool(false)
+    ));
+    assert!(o.include_paths.is_empty());
+    assert!(o.fmad);
+    assert_eq!(o.seed, Some(3));
 }
