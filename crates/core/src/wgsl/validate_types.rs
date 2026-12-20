@@ -400,9 +400,10 @@ mod tests {
             } else {
                 src.to_string()
             };
-            if check_source(&source).is_err() {
-                continue;
-            }
+            assert!(
+                check_source(&source).is_ok(),
+                "入力が構文・名前の検査を通らない: {src}"
+            );
             rejected(&source, super::TYPE_SPACE);
         }
         accepted("var<private> p: array<u32, 4> = array(1u, 2u, 3u, 4u);");
