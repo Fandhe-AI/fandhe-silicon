@@ -101,7 +101,7 @@ cargo test -p fandhe-silicon-core --features test-support,graphics --test parity
 | ---- | -------- | -------- | ---- |
 | 型 6 | 2/6 | `crates/core/src/graphics/blend.rs` | `BlendFactor`・`BlendOperation`・`BlendComponent`・`BlendState`・`ColorWrites`・`ColorTargetState` |
 | 関数 6 | 2/6 | 同上 | `check_color_targets`・`uses_second_source`・`uses_constant`・`bits`・`contains`・`new` |
-| 定数 11 | 2/6 | 同上 | `REPLACE`（2）・`OVER`・`ALPHA_BLENDING`・`PREMULTIPLIED_ALPHA_BLENDING`・`ADDITIVE`・`RED`・`GREEN`・`BLUE`・`ALPHA`・`COLOR`・`ALL` |
+| 定数 12（11 名） | 2/6 | 同上 | `REPLACE`（2）・`OVER`・`ALPHA_BLENDING`・`PREMULTIPLIED_ALPHA_BLENDING`・`ADDITIVE`・`RED`・`GREEN`・`BLUE`・`ALPHA`・`COLOR`・`ALL` |
 | module の中の試験 2 | 2/6 | 同上 | `predefined_values_fields`・`check_returns_each_row` |
 | 型 2 | 3/6 | `crates/core/src/parity/blend_reference.rs` | `BlendInputs`・`BlendReferenceError` |
 | 関数 1 | 3/6 | 同上 | `reference_blend` |
