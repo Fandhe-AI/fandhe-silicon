@@ -76,11 +76,12 @@ fn missing_return_forms() {
             NO_RETURN,
         );
     }
-    // 入れ子の中の `if` の片側だけ返す形も拒否する。
+    // `discard` で終わる形も拒否する。
     reject_with(
         "@fragment fn f() -> @location(0) vec4f { discard; }",
         NO_RETURN,
     );
+    // 入れ子の中の `if` の片側だけ返す形も拒否する。
     reject_with(
         "fn f(c: bool) -> i32 { if c { if c { return 1; } } else { return 2; } }",
         NO_RETURN,
@@ -109,9 +110,11 @@ fn missing_return_position() {
 // TASK-1619: 共通の型へ変換した後の値の重複を、書き方や置き場が違っても拒否する。
 #[test]
 fn switch_duplicate_cases() {
-    let dup = "switch case value is duplicated";
-    let phrase = reject("fn f(x: u32) { switch x { case 1, 1u: {} default: {} } }").2;
-    assert!(!phrase.is_empty());
+    let dup = "duplicate case value in switch";
+    reject_with(
+        "fn f(x: u32) { switch x { case 1, 1u: {} default: {} } }",
+        dup,
+    );
     for source in [
         "fn f(x: u32) { switch x { case 1u: {} case 1: {} default: {} } }",
         "fn f(x: u32) { switch x { case 0x1: {} case 1: {} default: {} } }",
@@ -120,7 +123,7 @@ fn switch_duplicate_cases() {
         "const k = 5;\nfn f(x: i32) { switch x { case 5: {} case k: {} default: {} } }",
         "const k = 5;\nconst j = 5;\nfn f(x: i32) { switch x { case k: {} case j: {} default: {} } }",
     ] {
-        assert_eq!(reject(source).2, phrase, "{source} ({dup})");
+        reject_with(source, dup);
     }
     accept("fn f(x: u32) { switch x { case 1: {} case 2: {} case 3, 4: {} default: {} } }");
     accept("fn f(x: i32) { switch x { case -1: {} case 1: {} default: {} } }");
