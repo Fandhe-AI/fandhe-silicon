@@ -100,6 +100,16 @@ impl StructMember {
 }
 
 impl HostLayout {
+    /// ホストと共有しない `bool` の整列と大きさ（どちらも 1）。crate の中の検証だけで使う。
+    pub(super) const fn unshared_bool() -> Self {
+        Self {
+            kind: Kind::Scalar,
+            align: 1,
+            size: Some(1),
+            uniform_ok: false,
+        }
+    }
+
     /// 数値型。`Bool` は拒む。
     pub fn scalar(scalar: WgslScalar) -> Result<Self, ContractError> {
         let w = width(scalar).ok_or_else(|| reject(Kind::Scalar, Rule::Type))?;

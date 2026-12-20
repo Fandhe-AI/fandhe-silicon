@@ -19,6 +19,7 @@ use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies};
 use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
+use super::validate_layout::{LayoutFailure, check_layouts};
 use super::validate_types::check_declaration_types;
 use crate::binding::ShaderStageSet;
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
@@ -101,6 +102,21 @@ impl ValidationFailure {
             diagnostics: vec![diagnostic],
             rejection: error,
         }
+    }
+
+    /// 位置の無い拒否に、`span` の行・列の前置きを付けて運ぶ。位置が作れなければ前置きなし。
+    pub(super) fn located(error: ContractError, span: Span, source: &str) -> Self {
+        let location = span.location(source);
+        let error = match (error, location) {
+            (ContractError::ArtifactRejected { kind, reason }, Some(l)) => {
+                ContractError::ArtifactRejected {
+                    kind,
+                    reason: format!("{}:{}: {reason}", l.line, l.column),
+                }
+            }
+            (other, _) => other,
+        };
+        Self::rejection(error, location)
     }
 
     /// 診断の一覧。
@@ -286,6 +302,19 @@ pub(super) fn validate_with<'m>(
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
     check_declaration_types(&checker, unit, source, resolution, budget).map_err(failed)?;
+    check_layouts(
+        &checker,
+        unit,
+        source,
+        resolution,
+        &evaluator,
+        &|_| None,
+        budget,
+    )
+    .map_err(|e| match e {
+        LayoutFailure::Semantic(e) => failed(e),
+        LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
+    })?;
     let seen_cases: RefCell<HashMap<u32, HashMap<i128, Span>>> = RefCell::new(HashMap::new());
     let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
         let span = match seen {
