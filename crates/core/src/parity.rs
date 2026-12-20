@@ -6,9 +6,12 @@
 //! 参照（f16-fma の積和・subgroup-sum・atomic-add の CPU の参照）は `fallback_reference`（TASK-929 の 4/6）。
 //! 数値の入力の表と CPU の参照（非正規化数を保つ・±0 に置き換える）は `numeric_inputs`（TASK-2150）。
 //! 小さな行列積の試験の入力と形の表は `small_matmul_inputs`、CPU の参照は `small_matmul_reference`（TASK-2172）。
+//! ブレンドの式の値の CPU の参照は `blend_reference`（feature `graphics` もあるときだけ。TASK-2236）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。
 
 pub mod binary16;
+#[cfg(feature = "graphics")]
+pub mod blend_reference;
 pub mod case_inputs;
 pub mod complex_reference;
 pub mod cpu_reference;
