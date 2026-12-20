@@ -53,6 +53,33 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 写して戻した入力 | `pipeline_build.rs` の `copy_of_round_trips_all_variants` |
 | 欄と `with_defines` | `crates/core/tests/execution_pipeline_input.rs` の `cuda_c_options_carry_defines` |
 
+## キー
+
+`cuda_cache_key` は `CudaCWithOptions` の `specialization_hash` を次の文字列の `sha256_u64` にする。
+
+- 先頭は `entry=<入口名>`。定義ごとに、渡した順で `;define=<名前>:<値のタグ>` を続ける。
+- 定義が空なら `entry=<入口名>` のままで、`CudaC`・`Ptx` と同じ値になる。
+- 値のタグは次のとおり。
+
+| 値の型 | タグ |
+| ------ | ---- |
+| `U32` | `U32(<10 進>)` |
+| `Bool` | `Bool(true)`・`Bool(false)` |
+| `I32` | `I32(<10 進。負は先頭に ->)` |
+| `F32` | `F32(0x<to_bits の小文字 16 進 8 桁>)`（`0.0` と `-0.0` は別のタグ） |
+
+- 定義は `options_hash`（`-D` の列）にも入るので、定義を変えると両方の欄が変わり、ほかの欄は変わらない。
+- 置き場所が 1 件でもあると `None`。不正な定義（`nvrtc_options` が失敗する入力）も `None`。
+- 材料の組み立ては `nvrtc_options.rs` の `specialization_tag`（知らない値の型は `None`）。
+
+試験は `backend_cuda.rs` の `tests`（`cuda_c_with_options_without_defines_keeps_the_key`・`defines_enter_the_specialization_hash_in_the_given_order`・`value_tags_follow_the_type`・`changing_a_define_changes_both_hashes`・`include_paths_with_defines_return_no_key`・`invalid_define_returns_no_key`）。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib define
+```
+
+段は 3/6（#16460）。
+
 ## 確かめ方
 
 ```sh
@@ -66,3 +93,4 @@ cargo test -p fandhe-silicon-core --test execution_pipeline_input
 | 段 | Issue |
 | -- | ----- |
 | 2/6 | #16459 |
+| 3/6 | #16460 |
