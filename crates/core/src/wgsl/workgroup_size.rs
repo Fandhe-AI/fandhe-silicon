@@ -180,6 +180,14 @@ pub fn resolve_workgroup_size(
     let Some(Declaration::Function(function)) = unit.declarations.get(slot) else {
         return Err(foreign());
     };
+    // 同じ添字の別名の関数・`@compute` でない関数は別のモジュールの入口点として弾く。
+    let is_compute = function
+        .attributes
+        .iter()
+        .any(|a| a.name.text(source) == Some("compute"));
+    if !is_compute || function.name.text(source) != Some(entry.name()) {
+        return Err(foreign());
+    }
     let Some(arguments) = workgroup_arguments(function, source) else {
         return Err(foreign());
     };
@@ -420,6 +428,21 @@ mod tests {
         let small = module("const a = 1;");
         assert!(matches!(
             resolve_workgroup_size(&small, &entry, &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 同じ添字に別名の compute 関数・task 関数があっても弾く。
+        let alias = module(
+            "const a = 1;\nconst b = 2;\nconst c = 3;\n@compute @workgroup_size(2) fn f() {}",
+        );
+        assert!(matches!(
+            resolve_workgroup_size(&alias, &entry, &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let task = module(
+            "enable wgpu_mesh_shader;\nconst a = 1;\nconst b = 2;\nconst c = 3;\n@task @workgroup_size(2) fn e() {}",
+        );
+        assert!(matches!(
+            resolve_workgroup_size(&task, &entry, &[]),
             Err(ContractError::InvalidArgument(_))
         ));
         let konst = module("const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;");
