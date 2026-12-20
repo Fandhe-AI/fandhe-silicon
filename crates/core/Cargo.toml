@@ -653,3 +653,7 @@ required-features = ["wgsl"]
 [[test]]
 name = "wgsl_entry_point"
 required-features = ["wgsl"]
+
+[[test]]
+name = "wgsl_validation"
+required-features = ["wgsl"]
