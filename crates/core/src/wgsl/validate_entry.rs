@@ -26,8 +26,11 @@ use super::types::{ArrayCount, Scalar, Type, VectorSize};
 use super::validate::Budget;
 use super::validate::{EntryPoint, RulesOnly};
 use super::validate_accept::RuleFailure;
-use super::validate_layout::{LayoutFailure, Mode, has_override_count, layout_of, struct_layouts};
+use super::validate_layout::{
+    LayoutFailure, Mode, StructLayout, has_override_count, layout_of, struct_layouts,
+};
 use crate::binding::ShaderStageSet;
+use std::cell::OnceCell;
 
 const NEEDS_BINDING: &str = "entry point input or output needs @location or @builtin";
 const MEMBER_NEEDS_BINDING: &str =
@@ -54,6 +57,8 @@ const PAYLOAD_MISSING: &str = "task entry point needs @payload";
 const PAYLOAD_VAR: &str = "@payload needs a task_payload variable";
 const PAYLOAD_OTHER: &str = "entry point reaches a task_payload variable other than @payload";
 const PAYLOAD_SIZE: &str = "task payload type is smaller than 4 bytes";
+const INCOMING_OTHER: &str =
+    "entry point reaches an incoming_ray_payload variable other than @incoming_payload";
 const INCOMING_VAR: &str = "@incoming_payload needs an incoming_ray_payload variable";
 const MESH_VAR: &str = "@mesh needs a workgroup variable";
 const MESH_MEMBERS: &str =
@@ -162,6 +167,8 @@ struct Cx<'c, 'a> {
     evaluator: &'c ConstEvaluator<'c>,
     enabled: &'c EnabledExtensions,
     budget: &'c Budget,
+    /// 構造体の配置の表。最初に要ったときに 1 回だけ作る。
+    layouts: OnceCell<Vec<Option<StructLayout>>>,
 }
 
 /// 入口点の入出力と、構造体の `@blend_src` の組を検証する。最初の 1 件で止める。
@@ -181,6 +188,7 @@ pub(super) fn check_entry_io<'a>(
         evaluator,
         enabled,
         budget,
+        layouts: OnceCell::new(),
     };
     cx.structs()?;
     for entry in entries {
@@ -423,9 +431,9 @@ impl<'a> Cx<'_, 'a> {
             own = Some(number);
             self.payload_size(store, a.span)?;
         }
-        if !task_or_mesh {
-            return Ok(());
-        }
+        let incoming = find(attributes, self.source, "incoming_payload")
+            .and_then(|a| self.module_var(a))
+            .map(|(number, _, _)| number);
         for &variable in &entry.variables {
             let Some(typed) = self.checker.module_value(variable) else {
                 continue;
@@ -433,7 +441,12 @@ impl<'a> Cx<'_, 'a> {
             let Type::Reference { space, .. } = &typed.ty else {
                 continue;
             };
-            if *space == AddressSpace::TaskPayload && own != Some(variable) {
+            let message = match space {
+                AddressSpace::TaskPayload if task_or_mesh && own != Some(variable) => PAYLOAD_OTHER,
+                AddressSpace::IncomingRayPayload if incoming != Some(variable) => INCOMING_OTHER,
+                _ => continue,
+            };
+            {
                 let span = usize::try_from(variable)
                     .ok()
                     .and_then(|i| self.unit.declarations.get(i))
@@ -442,7 +455,7 @@ impl<'a> Cx<'_, 'a> {
                         _ => None,
                     })
                     .unwrap_or(name_span);
-                return Err(fail(PAYLOAD_OTHER, span));
+                return Err(fail(message, span));
             }
         }
         Ok(())
@@ -453,17 +466,21 @@ impl<'a> Cx<'_, 'a> {
         if self.has_override(store, span)? {
             return Ok(());
         }
-        let table = struct_layouts(
-            self.checker,
-            self.unit,
-            self.source,
-            self.resolution,
-            self.evaluator,
-            &|_| None,
-            self.budget,
-        )
-        .map_err(layout_failure)?;
-        let layout = layout_of(store, &table, &|_| None, Mode::Any, self.budget, span)
+        if self.layouts.get().is_none() {
+            let built = struct_layouts(
+                self.checker,
+                self.unit,
+                self.source,
+                self.resolution,
+                self.evaluator,
+                &|_| None,
+                self.budget,
+            )
+            .map_err(layout_failure)?;
+            let _ = self.layouts.set(built);
+        }
+        let table = self.layouts.get().ok_or_else(|| fail(UNAVAILABLE, span))?;
+        let layout = layout_of(store, table, &|_| None, Mode::Any, self.budget, span)
             .map_err(layout_failure)?;
         match layout.and_then(|l| l.size()) {
             Some(size) if size < 4 => Err(fail(PAYLOAD_SIZE, span)),
@@ -1265,6 +1282,9 @@ mod tests {
             "{RAY}@ray_generation fn r(@location(0) a: f32) {{}}"
         ));
         reject(&format!("{RAY}@miss @incoming_payload(g) fn m() {{}}"));
+        reject(&format!(
+            "{RAY}var<incoming_ray_payload> jp: f32;\n@miss @incoming_payload(ip) fn m() {{ jp = 1.0; }}"
+        ));
     }
 
     // TASK-1619: 段の宣言の enable。
