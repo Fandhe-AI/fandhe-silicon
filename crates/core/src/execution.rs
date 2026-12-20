@@ -144,10 +144,29 @@ pub struct PipelineConstant<'a> {
     pub value: FunctionConstantValue,
 }
 
+/// CUDA C のコンパイルに渡す定数の定義 1 件（名前と型つきの値）。
+///
+/// 値の字句は型から作られ、呼び出し側の文字列は使われない。名前の検査は NVRTC の引数を作る段で行う。
+///
+/// ```
+/// use fandhe_silicon_core::execution::{CudaDefine, FunctionConstantValue};
+///
+/// let d = CudaDefine { name: "TILE", value: FunctionConstantValue::U32(16) };
+/// assert_eq!(d.name, "TILE");
+/// assert!(matches!(d.value, FunctionConstantValue::U32(16)));
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct CudaDefine<'a> {
+    /// 定義するマクロの名前。
+    pub name: &'a str,
+    /// マクロに与える値。
+    pub value: FunctionConstantValue,
+}
+
 /// CUDA C のコンパイルの選択を持つ値。
 ///
-/// include の探索先の並び・fmad の真偽・seed を保持するだけで、値の検査はしない。
-/// 既定は探索先が空・fmad が `true`・seed が `None`。`#[non_exhaustive]` なので、
+/// include の探索先の並び・fmad の真偽・seed・定数の定義の並びを保持するだけで、値の検査はしない。
+/// 既定は探索先が空・fmad が `true`・seed が `None`・定義が空。`#[non_exhaustive]` なので、
 /// 外の crate は構造体式で作れず、[`CudaCOptions::new`]（または `Default`）と `with_*` で作る。
 ///
 /// ```
@@ -162,9 +181,16 @@ pub struct PipelineConstant<'a> {
 ///     .with_include_paths(&["inc"])
 ///     .with_fmad(false)
 ///     .with_seed(7);
+/// assert!(d.defines.is_empty());
 /// assert_eq!(o.include_paths, &["inc"]);
 /// assert!(!o.fmad);
 /// assert_eq!(o.seed, Some(7));
+///
+/// use fandhe_silicon_core::execution::{CudaDefine, FunctionConstantValue};
+/// let defs = [CudaDefine { name: "N", value: FunctionConstantValue::I32(4) }];
+/// let p = CudaCOptions::new().with_defines(&defs);
+/// assert_eq!(p.defines.len(), 1);
+/// assert_eq!(p.defines[0].name, "N");
 /// ```
 ///
 /// 外の crate からの構造体式は拒まれる。
@@ -172,7 +198,7 @@ pub struct PipelineConstant<'a> {
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::execution::CudaCOptions;
 ///
-/// let _ = CudaCOptions { include_paths: &[], fmad: true, seed: None };
+/// let _ = CudaCOptions { include_paths: &[], fmad: true, seed: None, defines: &[] };
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -183,16 +209,19 @@ pub struct CudaCOptions<'a> {
     pub fmad: bool,
     /// seed の値。指定が無ければ `None`。
     pub seed: Option<u64>,
+    /// 定数の定義の並び。渡した順に NVRTC の引数へ写される。
+    pub defines: &'a [CudaDefine<'a>],
 }
 
 impl<'a> CudaCOptions<'a> {
-    /// 既定の値（探索先が空・fmad が `true`・seed が `None`）を作る。
+    /// 既定の値（探索先が空・fmad が `true`・seed が `None`・定義が空）を作る。
     #[must_use]
     pub const fn new() -> Self {
         Self {
             include_paths: &[],
             fmad: true,
             seed: None,
+            defines: &[],
         }
     }
 
@@ -214,6 +243,13 @@ impl<'a> CudaCOptions<'a> {
     #[must_use]
     pub const fn with_seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// 定数の定義の並びを置き換えた値を返す。
+    #[must_use]
+    pub const fn with_defines(mut self, defines: &'a [CudaDefine<'a>]) -> Self {
+        self.defines = defines;
         self
     }
 }

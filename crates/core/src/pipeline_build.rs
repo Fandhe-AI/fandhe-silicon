@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::ContractError;
 use crate::execution::{
-    BindingLayout, CudaCOptions, FunctionConstant, MslFloatFunctions, MslMathMode, PipelineHandle,
-    PipelineInput,
+    BindingLayout, CudaCOptions, CudaDefine, FunctionConstant, FunctionConstantValue,
+    MslFloatFunctions, MslMathMode, PipelineHandle, PipelineInput,
 };
 
 /// 作成の仕事が `PipelineHandle` を返さなかった理由。
@@ -187,7 +187,8 @@ impl PipelineBuild {
             return Err(PipelineBuildError::Cancelled(CancelCause::Requested));
         }
         let includes = input.include_refs().map_err(PipelineBuildError::Failed)?;
-        let result = job.create(input.as_input(&includes), &layout);
+        let defines = input.define_refs().map_err(PipelineBuildError::Failed)?;
+        let result = job.create(input.as_input(&includes, &defines), &layout);
         let cause = job
             .lost_generation()
             .map(|generation| CancelCause::DeviceLost { generation })
@@ -309,6 +310,7 @@ enum OwnedInput {
         include_paths: Vec<String>,
         fmad: bool,
         seed: Option<u64>,
+        defines: Vec<(String, FunctionConstantValue)>,
     },
 }
 
@@ -391,10 +393,16 @@ impl OwnedInput {
                     include_paths,
                     fmad,
                     seed,
+                    defines,
                 } = options;
                 let mut copied = reserved::<String>(include_paths.len())?;
                 for path in *include_paths {
                     copied.push(copy_str(path)?);
+                }
+                let mut copied_defines =
+                    reserved::<(String, FunctionConstantValue)>(defines.len())?;
+                for define in *defines {
+                    copied_defines.push((copy_str(define.name)?, define.value));
                 }
                 Self::CudaCWithOptions {
                     source: copy_str(source)?,
@@ -402,6 +410,7 @@ impl OwnedInput {
                     include_paths: copied,
                     fmad: *fmad,
                     seed: *seed,
+                    defines: copied_defines,
                 }
             }
         })
@@ -427,7 +436,34 @@ impl OwnedInput {
         }
     }
 
-    fn as_input<'a>(&'a self, includes: &'a [&'a str]) -> PipelineInput<'a> {
+    /// 定数の定義の借用の列を組む。無い variant は空。
+    fn define_refs(&self) -> Result<Vec<CudaDefine<'_>>, ContractError> {
+        match self {
+            Self::CudaCWithOptions { defines, .. } => {
+                let mut refs = reserved::<CudaDefine<'_>>(defines.len())?;
+                refs.extend(defines.iter().map(|(name, value)| CudaDefine {
+                    name,
+                    value: *value,
+                }));
+                Ok(refs)
+            }
+            Self::Msl { .. }
+            | Self::SpirV { .. }
+            | Self::CudaC { .. }
+            | Self::Ptx { .. }
+            | Self::Dxil { .. }
+            | Self::Wgsl { .. }
+            | Self::MslSpecialized { .. }
+            | Self::MslWithOptions { .. }
+            | Self::MslSpecializedWithOptions { .. } => Ok(Vec::new()),
+        }
+    }
+
+    fn as_input<'a>(
+        &'a self,
+        includes: &'a [&'a str],
+        defines: &'a [CudaDefine<'a>],
+    ) -> PipelineInput<'a> {
         match self {
             Self::Msl {
                 source,
@@ -499,6 +535,7 @@ impl OwnedInput {
             } => {
                 let options = CudaCOptions::new()
                     .with_include_paths(includes)
+                    .with_defines(defines)
                     .with_fmad(*fmad);
                 let options = match seed {
                     Some(seed) => options.with_seed(*seed),
@@ -575,7 +612,8 @@ mod tests {
     fn round_trip(input: &PipelineInput<'_>) {
         let owned = OwnedInput::copy_of(input).unwrap();
         let includes = owned.include_refs().unwrap();
-        let back = owned.as_input(&includes);
+        let defines = owned.define_refs().unwrap();
+        let back = owned.as_input(&includes, &defines);
         assert_eq!(format!("{input:?}"), format!("{back:?}"));
     }
 
@@ -592,6 +630,16 @@ mod tests {
             },
         ];
         let inc = ["inc_a", "inc_b"];
+        let defs = [
+            CudaDefine {
+                name: "TILE",
+                value: FunctionConstantValue::U32(16),
+            },
+            CudaDefine {
+                name: "SCALE",
+                value: FunctionConstantValue::F32(0.5),
+            },
+        ];
         let inputs = [
             PipelineInput::Msl {
                 source: "msl",
@@ -651,6 +699,11 @@ mod tests {
                 source: "s9",
                 entry_point: "e9",
                 options: CudaCOptions::new(),
+            },
+            PipelineInput::CudaCWithOptions {
+                source: "s9",
+                entry_point: "e9",
+                options: CudaCOptions::new().with_defines(&defs),
             },
         ];
         for input in &inputs {
