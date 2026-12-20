@@ -15,7 +15,8 @@
 | 型 | 形 |
 | -- | -- |
 | `PipelineInput<'a>` | `#[non_exhaustive]` の enum。variant は 10 個（`Msl`・`SpirV`・`CudaC`・`Ptx`・`Dxil`・`Wgsl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`CudaCWithOptions`）。成果物と入口名は借用で持つ |
-| `CudaCOptions<'a>` | `#[non_exhaustive]` の struct。公開フィールド `include_paths: &[&str]`・`fmad: bool`・`seed: Option<u64>`。`Clone`・`Default`。`new`（探索先が空・fmad が `true`・seed が `None`）と `with_include_paths`・`with_fmad`・`with_seed` で作る。`PipelineInput::CudaCWithOptions { source, entry_point, options }` が持つ |
+| `CudaCOptions<'a>` | `#[non_exhaustive]` の struct。公開フィールド `include_paths: &[&str]`・`fmad: bool`・`seed: Option<u64>`・`defines: &[CudaDefine]`。`Clone`・`Default`。`new`（探索先が空・fmad が `true`・seed が `None`・定義が空）と `with_include_paths`・`with_fmad`・`with_seed`・`with_defines` で作る。`PipelineInput::CudaCWithOptions { source, entry_point, options }` が持つ |
+| `CudaDefine<'a>` | 公開フィールド `name: &str`・`value: FunctionConstantValue`。`Debug`・`Clone`・`Copy`。`CudaCOptions` の `defines` の 1 件 |
 | `MslMathMode` | `#[non_exhaustive]` の enum（`Safe`・`Fast`）。`Copy`・`PartialEq`・`Eq` |
 | `MslFloatFunctions` | `#[non_exhaustive]` の enum（`Fast`・`Precise`）。`Copy`・`PartialEq`・`Eq` |
 | `FunctionConstant` | 公開フィールド `index: u32`・`value: FunctionConstantValue` の struct。`Copy` |
