@@ -233,6 +233,11 @@ fn entry_points(
         }
         let number = u32::try_from(index)
             .map_err(|_| SemanticError::new(TOO_MANY_STEPS, function.name.span))?;
+        // 走査は宣言の数だけの配列を毎回初期化するので、走査の前に入口点ごとに宣言の数を計上する。
+        budget.tick(
+            u64::try_from(unit.declarations.len()).unwrap_or(u64::MAX),
+            function.name.span,
+        )?;
         let reached = reachable_declarations(module, number);
         let count = u64::try_from(reached.len()).unwrap_or(u64::MAX);
         budget.tick(count.max(1), function.name.span)?;
