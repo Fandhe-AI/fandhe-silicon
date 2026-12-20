@@ -61,6 +61,14 @@ private spec 側の記録に従う（ポインタのみ）。
 - 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 17 になる（`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、描画の 8 操作は `graphics` の裏）
 - 足した試験: `validation_layer_forward` の `interop_and_graphics_ports_that_disappear_return_unsupported`・`render_encoders_are_rejected_when_the_graphics_port_disappears`、`validation_layer_checks` の `render_and_interop_operations_*`・`a_rejected_call_leaves_the_recorders_usable`・`the_indirect_count_operation_checks_the_arguments_then_the_count_buffer`・`an_imported_buffer_*`・`every_checked_operation_is_listed_once`
 
+## 層の有無とロストの順の試験
+
+- 試験用の device へ同じ呼び出しの列を層なしと層つきで流し、結果の値が同じになる: 確保・`upload`・`download_async` で取り出した中身・問合せの組の作成と解決・投入と `poll`・`free`・`free` の後の handle への `upload`（`correct_calls_return_the_same_values`）。試験用の device が提供しない `copy_buffer_to_buffer`・`clear_buffer`・`Occlusion` の問合せの組・`dispatch_ex` の `Unsupported` も同じ（`unsupported_calls_return_the_same_errors`）
+- 申告していない用途への `upload` は、層なしでは通って中身が変わり、層つきでは `ValidationFailed` で中身が変わらない（`misuse_is_caught_only_with_the_layer`）
+- 用途も範囲も食い違う `upload` は、層なしで `InvalidArgument`、層つきで `ValidationFailed` になる。層の検査が先に当たる（`layer_is_checked_before_the_always_on_checks`）
+- 層が作った `Err` は、開いた範囲へ 1 件入る。範囲が無いときは、捕捉されなかったエラーの保持にも登録した受け口の関数にも届かない（`scope_receives_the_error_once`）
+- ロストの順（`validation_layer_checks`）: 中の世代が進んでロストした後の食い違う呼び出しは、中へ渡って `DeviceLost` が返る（`lost_device_with_a_new_generation_goes_to_the_inner_device`）。世代が同じままのロストは、今の世代と同じ `DeviceLost` を 1 回返した後から中へ渡り、違う世代の `DeviceLost` は覚えず、ロストが解けても戻らない（`lost_device_with_the_same_generation_is_remembered`）
+
 ## feature の扱い
 
 | 場所 | 内容 |

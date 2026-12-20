@@ -712,3 +712,266 @@ fn every_checked_operation_is_listed_once() {
             + 8 * usize::from(cfg!(feature = "graphics"))
     );
 }
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+};
+use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::error_scope::{ErrorRouter, UncapturedErrorNotify};
+use fandhe_silicon_core::execution::CommandQueue;
+use fandhe_silicon_core::validation::ValidationReporter;
+
+/// 途中でロストと世代を切り替えられる device。ロスト中は `Result` の操作が `DeviceLost` を返し、
+/// それ以外は中の `Counted` へ渡す。
+struct Switchable {
+    inner: Counted,
+    lost: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+    lost_generation: Rc<Cell<u64>>,
+}
+
+/// 試験の側に残す切り替えの口。
+struct Switches {
+    lost: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+    lost_generation: Rc<Cell<u64>>,
+}
+
+fn switchable() -> (ValidationLayer, Switches, Log) {
+    let (inner, ops, _) = Counted::new(None);
+    let lost = Rc::new(Cell::new(false));
+    let generation = Rc::new(Cell::new(7));
+    let lost_generation = Rc::new(Cell::new(7));
+    let switches = Switches {
+        lost: Rc::clone(&lost),
+        generation: Rc::clone(&generation),
+        lost_generation: Rc::clone(&lost_generation),
+    };
+    let device = Switchable {
+        inner,
+        lost,
+        generation,
+        lost_generation,
+    };
+    (ValidationLayer::new(Box::new(device)), switches, ops)
+}
+
+impl Switchable {
+    fn loss(&self) -> Option<ContractError> {
+        self.lost.get().then(|| ContractError::DeviceLost {
+            generation: self.lost_generation.get(),
+        })
+    }
+}
+
+impl Capabilities for Switchable {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.inner.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.inner.limits()
+    }
+}
+
+impl Device for Switchable {
+    fn backend(&self) -> BackendKind {
+        self.inner.backend()
+    }
+
+    fn ownership(&self) -> &DeviceOwnership {
+        self.inner.ownership()
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    fn memory(&self) -> &dyn MemoryOps {
+        self
+    }
+
+    fn queue(&self) -> &dyn CommandQueue {
+        self.inner.queue()
+    }
+
+    fn diagnostics(&self) -> DeviceDiagnostics {
+        self.inner.diagnostics()
+    }
+
+    fn errors(&self) -> &ErrorRouter {
+        self.inner.errors()
+    }
+
+    fn destroy(self: Box<Self>) {}
+}
+
+impl MemoryOps for Switchable {
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.allocate(byte_len, usage),
+        }
+    }
+
+    fn upload(&self, dst: &BufferHandle, offset: u64, bytes: &[u8]) -> Result<(), ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.upload(dst, offset, bytes),
+        }
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn download_blocking(
+        &self,
+        src: &BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.download_blocking(src, offset, len),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        match self.loss() {
+            Some(e) => callback(Err(e)),
+            None => self.inner.download_async(src, offset, len, callback),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
+    ) {
+        match self.loss() {
+            Some(e) => callback(Err(e)),
+            None => self.inner.download_async(src, offset, len, callback),
+        }
+    }
+
+    fn free(&self, buffer: BufferHandle) {
+        self.inner.free(buffer);
+    }
+
+    fn copy_buffer_to_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self
+                .inner
+                .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size),
+        }
+    }
+
+    fn clear_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.clear_buffer(encoder, buffer, offset, size),
+        }
+    }
+}
+
+// ERR-78
+#[test]
+fn scope_receives_the_error_once() {
+    let (mut inner, _, _) = Counted::new(None);
+    let reporter = Arc::new(ValidationReporter::new());
+    inner.errors = ErrorRouter::with_validation(Arc::clone(&reporter));
+    let called = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&called);
+    reporter.set_callback(Box::new(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    let returned = layer.memory().upload(&buffer, 0, &[0; 4]).unwrap_err();
+    assert_eq!(scope.suppressed_count(), 0);
+    assert_eq!(scope.pop(), Ok(Some(returned)));
+
+    layer.memory().upload(&buffer, 0, &[0; 4]).unwrap_err();
+    assert_eq!(layer.errors().take_uncaptured_errors(), (vec![], 0));
+    assert_eq!(reporter.delivered_count(), 0);
+    assert_eq!(reporter.undelivered_count(), 0);
+    assert_eq!(called.load(Ordering::SeqCst), 0);
+}
+
+// ERR-78
+#[test]
+fn lost_device_with_a_new_generation_goes_to_the_inner_device() {
+    let (layer, switches, ops) = switchable();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    failed_message(layer.memory().upload(&buffer, 0, &[0; 4]));
+    assert_eq!(count(&ops, "upload"), 0);
+
+    switches.lost.set(true);
+    switches.generation.set(8);
+    switches.lost_generation.set(8);
+    assert_eq!(
+        layer.memory().upload(&buffer, 0, &[0; 4]),
+        Err(ContractError::DeviceLost { generation: 8 })
+    );
+}
+
+// ERR-78
+#[test]
+fn lost_device_with_the_same_generation_is_remembered() {
+    let (layer, switches, _) = switchable();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    failed_message(layer.memory().upload(&buffer, 0, &[0; 4]));
+
+    // 今の世代と違う `DeviceLost` は覚えない。
+    switches.lost.set(true);
+    switches.lost_generation.set(3);
+    assert_eq!(
+        layer.memory().allocate(8, BufferUsage::VERTEX).err(),
+        Some(ContractError::DeviceLost { generation: 3 })
+    );
+    failed_message(layer.memory().upload(&buffer, 0, &[0; 4]));
+
+    // 今の世代と同じ `DeviceLost` を 1 回返した後は、検査を飛ばして中へ渡す。
+    switches.lost_generation.set(7);
+    assert_eq!(
+        layer.memory().allocate(8, BufferUsage::VERTEX).err(),
+        Some(ContractError::DeviceLost { generation: 7 })
+    );
+    assert_eq!(
+        layer.memory().upload(&buffer, 0, &[0; 4]),
+        Err(ContractError::DeviceLost { generation: 7 })
+    );
+
+    // ロストが解けても覚えた状態は戻らない。
+    switches.lost.set(false);
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Ok(()));
+}
