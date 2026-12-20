@@ -100,7 +100,10 @@ mod device {
         Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
     };
     use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+    use fandhe_silicon_core::execution::{Binding, BindingLayout, PipelineHandle, PipelineInput};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
     use fandhe_silicon_core::validation_layer::ValidationLayer;
 
     const LIMIT: Duration = Duration::from_secs(30);
@@ -361,6 +364,255 @@ mod device {
                 assert_rejected(&e, is_layered, "upload");
                 device.memory().free(dst);
             }
+        });
+    }
+
+    const SCALE_KERNEL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        kernel void scale_u32(\n\
+            device const uint* src [[buffer(0)]],\n\
+            device uint* dst [[buffer(1)]],\n\
+            uint gid [[thread_position_in_grid]]) {\n\
+            dst[gid] = src[gid] * 3u + 1u;\n\
+        }\n";
+    const ELEMENTS: u32 = 64;
+    const OUT_BYTES: u64 = ELEMENTS as u64 * 4;
+
+    fn to_bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    fn scale_input() -> Vec<u8> {
+        to_bytes(&(0..ELEMENTS).collect::<Vec<_>>())
+    }
+
+    /// 入力の各要素に `x * 3 + 1` を掛けた CPU の期待。
+    fn scale_expected() -> Vec<u8> {
+        to_bytes(&(0..ELEMENTS).map(|x| x * 3 + 1).collect::<Vec<_>>())
+    }
+
+    fn scale_pipeline(device: &dyn Device) -> Result<PipelineHandle, ContractError> {
+        device.compute().expect("compute").create_pipeline(
+            PipelineInput::Msl {
+                source: SCALE_KERNEL,
+                entry_point: "scale_u32",
+            },
+            &BindingLayout::new(vec![0, 1]),
+        )
+    }
+
+    fn unit<T>(r: &Result<T, ContractError>) -> Result<(), ContractError> {
+        r.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    /// 計算の投入を含む正しい列を流し、段ごとの結果と出力のバイト列を行にして返す。
+    fn dispatch_run(device: &dyn Device) -> Vec<String> {
+        let mut log = Vec::new();
+        let memory = device.memory();
+        let queue = device.queue();
+
+        let pipeline = scale_pipeline(device);
+        log.push(outcome("create pipeline", &unit(&pipeline)));
+        let pipeline = pipeline.unwrap();
+        let src = memory.allocate(OUT_BYTES, all()).unwrap();
+        let dst = memory.allocate(OUT_BYTES, all()).unwrap();
+        log.push(outcome(
+            "upload src",
+            &memory.upload(&src, 0, &scale_input()),
+        ));
+        log.push(outcome("upload dst", &memory.upload(&dst, 0, &[0; 256])));
+
+        let mut enc = queue.create_encoder();
+        log.push(outcome(
+            "dispatch",
+            &queue.dispatch(
+                &mut enc,
+                &pipeline,
+                &[Binding::new(0, &src, 0), Binding::new(1, &dst, 0)],
+                [ELEMENTS, 1, 1],
+            ),
+        ));
+        let token = queue.submit(enc, &[]);
+        log.push(outcome("submit", &token));
+        log.push(outcome(
+            "wait",
+            &queue.wait_blocking(token.unwrap(), Some(LIMIT)),
+        ));
+        let out = memory.download_blocking(&dst, 0, OUT_BYTES);
+        assert_eq!(out.as_deref(), Ok(scale_expected().as_slice()));
+        log.push(outcome("download dst", &out));
+        memory.free(src);
+        memory.free(dst);
+        log
+    }
+
+    // ERR-78
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn correct_dispatch_returns_the_same_output_with_and_without_the_layer() {
+        within(|| {
+            let bare = dispatch_run(&*new_device());
+            let layer = dispatch_run(&*layered());
+            assert!(bare.len() >= 6);
+            assert_eq!(bare, layer);
+        });
+    }
+
+    /// `STORAGE` の無い出力を束ねた投入を拒ませ、同じ記録先へ正しい投入を足して出力を確かめる。
+    fn dispatch_misuse_run(device: &dyn Device, is_layered: bool) {
+        let memory = device.memory();
+        let queue = device.queue();
+        let pipeline = scale_pipeline(device).unwrap();
+        let src = memory.allocate(OUT_BYTES, all()).unwrap();
+        let dst = memory.allocate(OUT_BYTES, all()).unwrap();
+        let bad = memory
+            .allocate(OUT_BYTES, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+            .unwrap();
+        memory.upload(&src, 0, &scale_input()).unwrap();
+        memory.upload(&dst, 0, &[0; 256]).unwrap();
+        let marks: Vec<u8> = (0..OUT_BYTES as usize).map(|i| (i % 251) as u8).collect();
+        memory.upload(&bad, 0, &marks).unwrap();
+
+        let mut enc = queue.create_encoder();
+        let e = queue
+            .dispatch(
+                &mut enc,
+                &pipeline,
+                &[Binding::new(0, &src, 0), Binding::new(1, &bad, 0)],
+                [ELEMENTS, 1, 1],
+            )
+            .unwrap_err();
+        assert_rejected(&e, is_layered, "dispatch");
+        queue
+            .dispatch(
+                &mut enc,
+                &pipeline,
+                &[Binding::new(0, &src, 0), Binding::new(1, &dst, 0)],
+                [ELEMENTS, 1, 1],
+            )
+            .unwrap();
+        let token = queue.submit(enc, &[]).unwrap();
+        queue.wait_blocking(token, Some(LIMIT)).unwrap();
+        assert_eq!(
+            memory.download_blocking(&dst, 0, OUT_BYTES).unwrap(),
+            scale_expected()
+        );
+        assert_eq!(memory.download_blocking(&bad, 0, OUT_BYTES).unwrap(), marks);
+        memory.free(src);
+        memory.free(dst);
+        memory.free(bad);
+    }
+
+    // ERR-78
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn dispatch_misuse_is_rejected_and_the_encoder_stays_usable() {
+        within(|| {
+            dispatch_misuse_run(&*new_device(), false);
+            dispatch_misuse_run(&*layered(), true);
+        });
+    }
+
+    /// 組の作成の結果と、組があるときの誤用の拒否・正しい解決の結果を行にして返す。
+    fn query_run(device: &dyn Device, is_layered: bool) -> Vec<String> {
+        let mut log = Vec::new();
+        let ops = device.query_sets().expect("query_sets");
+        let set = ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4));
+        log.push(outcome("create query set", &unit(&set)));
+        let Ok(set) = set else {
+            return log;
+        };
+        let memory = device.memory();
+        let queue = device.queue();
+        let bad = memory
+            .allocate(256, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+            .unwrap();
+        let good = memory
+            .allocate(
+                256,
+                BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+            )
+            .unwrap();
+        let marks: Vec<u8> = (0..=255u8).collect();
+        memory.upload(&bad, 0, &marks).unwrap();
+        memory.upload(&good, 0, &[0; 256]).unwrap();
+
+        let mut enc = queue.create_encoder();
+        ops.write_timestamp(&mut enc, &set, 0).unwrap();
+        ops.write_timestamp(&mut enc, &set, 1).unwrap();
+        let e = ops
+            .resolve_query_set(&mut enc, &set, 0, 4, &bad, 0)
+            .unwrap_err();
+        assert_rejected(&e, is_layered, "resolve_query_set");
+        ops.resolve_query_set(&mut enc, &set, 0, 4, &good, 0)
+            .unwrap();
+        let token = queue.submit(enc, &[]);
+        log.push(outcome("submit", &token));
+        log.push(outcome(
+            "wait",
+            &queue.wait_blocking(token.unwrap(), Some(LIMIT)),
+        ));
+
+        let read = memory.download_blocking(&good, 0, 256);
+        log.push(outcome("download good", &read.clone().map(|v| v.len())));
+        let bytes = read.unwrap();
+        let t: Vec<u64> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
+            .collect();
+        log.push(format!("first two written: {}", t[0] != 0 && t[1] != 0));
+        log.push(format!("ascending: {}", t[1] >= t[0]));
+        log.push(format!("rest untouched: {}", t[2] == 0 && t[3] == 0));
+        assert_eq!(memory.download_blocking(&bad, 0, 256).unwrap(), marks);
+        ops.destroy(set);
+        memory.free(bad);
+        memory.free(good);
+        log
+    }
+
+    // ERR-78
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn query_resolve_misuse_is_rejected_before_the_inner_device() {
+        within(|| {
+            let bare = query_run(&*new_device(), false);
+            let layer = query_run(&*layered(), true);
+            assert_eq!(bare, layer);
+        });
+    }
+
+    // ERR-78
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn the_layer_error_enters_the_open_scope_once_on_the_device() {
+        within(|| {
+            let layer = ValidationLayer::new(new_device());
+            let dst = layer.memory().allocate(64, BufferUsage::DOWNLOAD).unwrap();
+            let starts_with_upload = |e: &ContractError| matches!(e, ContractError::ValidationFailed(m) if m.starts_with("upload: "));
+
+            let scope = layer
+                .inner()
+                .errors()
+                .push_error_scope(ErrorFilter::Validation);
+            let e = layer.memory().upload(&dst, 0, &[7; 16]).unwrap_err();
+            assert!(starts_with_upload(&e), "{}", variant_name(&e));
+            assert_eq!(scope.suppressed_count(), 0);
+            let recorded = scope.pop().unwrap();
+            assert!(
+                recorded.as_ref().is_some_and(starts_with_upload),
+                "{recorded:?}"
+            );
+
+            let e = layer.memory().upload(&dst, 0, &[7; 16]).unwrap_err();
+            assert!(starts_with_upload(&e), "{}", variant_name(&e));
+            let later = layer
+                .inner()
+                .errors()
+                .push_error_scope(ErrorFilter::Validation);
+            assert_eq!(later.pop(), Ok(None));
+            layer.memory().free(dst);
         });
     }
 }
