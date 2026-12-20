@@ -1,4 +1,4 @@
-//! 公開の入口 `check_source` だけを使う、`f32` から整数への変換の試験（TASK-1619）。
+//! 公開の入口 `check_source` だけを使う試験（TASK-1619）。`f32` から整数への変換と、検査を通る入力の範囲を見る。
 //!
 //! 定数式の範囲外の変換は検査の段で位置つきに拒否され、実行時の値の変換は拒否されない。
 //! feature `wgsl` が要る。GPU も device も要らない。
@@ -58,6 +58,24 @@ fn runtime_conversions_are_accepted() {
         "var<private> g: f32;\nfn f() -> u32 { return u32(g); }",
         "fn f(p: vec2f) -> vec2<i32> { return vec2<i32>(p); }",
         "const ok = i32(3.5f);\nconst m = u32(255.9f);",
+    ] {
+        assert!(check_source(source).is_ok(), "{source}");
+    }
+}
+
+// TASK-1619: `check_source` は、規則の違反になる入力のうち検査を通るものを拒否しない。
+#[test]
+fn rule_violating_inputs_pass_check_source() {
+    for source in [
+        "var<private> v: f16;",
+        "var<private> a: atomic<u32>;",
+        "fn h() -> f32 { return dpdx(1.0); }\n@compute @workgroup_size(1) fn c() { _ = h(); }",
+        "@group(0) @binding(0) var<uniform> a: vec4f;\n@group(0) @binding(0) var<storage, read> b: array<u32>;\n@compute @workgroup_size(1) fn e() { _ = a; _ = b[0]; }",
+        "fn h() { discard; }\n@compute @workgroup_size(1) fn c() { h(); }",
+        "@fragment fn f(secret_name: vec4f) {}",
+        "@compute @workgroup_size(1) fn c(@location(0) a: f32) {}",
+        "enable wgpu_mesh_shader;\n@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        "enable wgpu_ray_tracing_pipeline;\nvar<private> g: f32;\n@miss @incoming_payload(g) fn r() {}",
     ] {
         assert!(check_source(source).is_ok(), "{source}");
     }
