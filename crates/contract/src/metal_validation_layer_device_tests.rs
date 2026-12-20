@@ -522,8 +522,11 @@ mod device {
         let ops = device.query_sets().expect("query_sets");
         let set = ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4));
         log.push(outcome("create query set", &unit(&set)));
-        let Ok(set) = set else {
-            return log;
+        let set = match set {
+            Ok(set) => set,
+            // 提供しない環境だけが作成の失敗で早く終えてよい。層の有無で同じ行になる。
+            Err(ContractError::Unsupported { .. }) => return log,
+            Err(e) => panic!("create_query_set failed unexpectedly: {e:?}"),
         };
         let memory = device.memory();
         let queue = device.queue();
