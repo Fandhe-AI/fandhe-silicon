@@ -79,7 +79,26 @@ pub(crate) fn check_bodies(
     resolution: &Resolution,
     evaluator: Option<&ConstEvaluator<'_>>,
 ) -> Result<(), SemanticError> {
-    bodies(checker, unit, resolution, evaluator, None)
+    bodies(checker, unit, resolution, evaluator, None, None)
+}
+
+/// `declarations`（昇順の宣言の添字）に入る関数の本体だけを、`evaluator` で評価しながら型づけする。
+/// モジュールの `const_assert` はたどらない。
+pub(super) fn check_reached_bodies(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    resolution: &Resolution,
+    evaluator: &ConstEvaluator<'_>,
+    declarations: &[u32],
+) -> Result<(), SemanticError> {
+    bodies(
+        checker,
+        unit,
+        resolution,
+        Some(evaluator),
+        None,
+        Some(declarations),
+    )
 }
 
 /// `check_bodies` と同じ道で型だけをたどり、型づけした式・呼び出し・型の指定を `observer` へ渡す。
@@ -89,7 +108,7 @@ pub(super) fn observe_bodies(
     resolution: &Resolution,
     observer: Observer<'_>,
 ) -> Result<(), SemanticError> {
-    bodies(checker, unit, resolution, None, Some(observer))
+    bodies(checker, unit, resolution, None, Some(observer), None)
 }
 
 fn bodies(
@@ -98,12 +117,16 @@ fn bodies(
     resolution: &Resolution,
     evaluator: Option<&ConstEvaluator<'_>>,
     observer: Option<Observer<'_>>,
+    only: Option<&[u32]>,
 ) -> Result<(), SemanticError> {
     for (index, declaration) in unit.declarations.iter().enumerate() {
         match declaration {
             Declaration::Function(function) => {
                 let number = u32::try_from(index)
                     .map_err(|_| SemanticError::new(TOO_MANY, function.span))?;
+                if only.is_some_and(|list| list.binary_search(&number).is_err()) {
+                    continue;
+                }
                 let ret = checker
                     .function_return(number)
                     .ok_or_else(|| SemanticError::new(NO_SIGNATURE, function.span))?;
@@ -117,7 +140,7 @@ fn bodies(
                 };
                 body.statements(&mut locals, &function.body)?;
             }
-            Declaration::ConstAssert(assert) => {
+            Declaration::ConstAssert(assert) if only.is_none() => {
                 let body = Body {
                     checker,
                     resolution,
