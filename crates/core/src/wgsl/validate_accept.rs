@@ -1,0 +1,803 @@
+//! 検証の段の型・アドレス空間・テクスチャ・`atomic` の受理の規則の呼び出し（TASK-1619）。crate の中だけにある。
+//!
+//! 宣言の型と、関数の本体に現れる型・リテラル・呼び出しの結果の型を、型の木の走査で規則の関数へ渡す。
+//! 能力は規則だけを照らす値を使う。構造体の中身は参照先が先の順に 1 回だけ要約し、型の木は作業列でたどる。
+//! 位置は呼び手が付ける。失敗は規則の関数の句か固定の英語の句で、入力の断片を載せない。
+//! panic せず、新しい再帰を持たない。
+
+use super::acceptance::{AddressSpace, EnabledExtensions};
+use super::ast::{Accessor, CallExpression, Declaration, Expression, ExpressionKind, Literal};
+use super::ast::{TemplateList, TranslationUnit, TypeSpecifier};
+use super::builtin_function::{
+    check_atomic_type, check_cooperative_matrix_type, check_ray_struct_type,
+};
+use super::resolve::{Resolution, SemanticError};
+use super::span::Span;
+use super::type_rules::{
+    check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
+    check_texture_type,
+};
+use super::typecheck::{Checker, LocalTypes};
+use super::typecheck_stmt::Seen;
+use super::types::{NamedType, Scalar, TextureClass, TextureDim, Type};
+use super::validate::{Budget, RulesOnly};
+use super::{CooperativeMatrixSize, WgslScalar};
+use crate::binding::ShaderStageSet;
+use crate::error::ContractError;
+
+const UNAVAILABLE: &str = "declaration type is unavailable";
+
+/// 協調行列の形の一覧。規則だけを照らすので、全部の組を持つ側に置く。
+const ALL_SHAPES: [(CooperativeMatrixSize, WgslScalar); 20] = {
+    const SIZES: [CooperativeMatrixSize; 2] = [
+        CooperativeMatrixSize::Size8x8,
+        CooperativeMatrixSize::Size16x16,
+    ];
+    const SCALARS: [WgslScalar; 10] = [
+        WgslScalar::Bool,
+        WgslScalar::I32,
+        WgslScalar::U32,
+        WgslScalar::F32,
+        WgslScalar::F16,
+        WgslScalar::F64,
+        WgslScalar::I16,
+        WgslScalar::U16,
+        WgslScalar::I64,
+        WgslScalar::U64,
+    ];
+    let mut out = [(CooperativeMatrixSize::Size8x8, WgslScalar::Bool); 20];
+    let mut i = 0;
+    while i < 20 {
+        out[i] = (SIZES[i / 10], SCALARS[i % 10]);
+        i += 1;
+    }
+    out
+};
+
+/// 受理の規則の検証の失敗。
+#[derive(Debug)]
+pub(super) enum RuleFailure {
+    /// 型づけ・手数の誤り。
+    Semantic(SemanticError),
+    /// 規則の関数が返した拒否。位置は呼び手が付ける。
+    Rule { error: ContractError, span: Span },
+}
+
+impl From<SemanticError> for RuleFailure {
+    fn from(error: SemanticError) -> Self {
+        RuleFailure::Semantic(error)
+    }
+}
+
+/// 構造体の木に現れる、空間に依る葉の数値型（重複なし）。
+#[derive(Debug, Default, Clone)]
+struct Summary {
+    scalars: Vec<WgslScalar>,
+    atomics: Vec<WgslScalar>,
+}
+
+fn push_unique(list: &mut Vec<WgslScalar>, value: WgslScalar) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+/// テクスチャの型の綴り。表に無い組は空（規則の関数が未知の名前として拒否する）。
+fn texture_spelling(dim: TextureDim, arrayed: bool, class: &TextureClass) -> &'static str {
+    use TextureDim::{Cube, D1, D2, D3};
+    match (class, dim, arrayed) {
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            D1,
+            false,
+        ) => "texture_1d",
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            D2,
+            false,
+        ) => "texture_2d",
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            D2,
+            true,
+        ) => "texture_2d_array",
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            D3,
+            false,
+        ) => "texture_3d",
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            Cube,
+            false,
+        ) => "texture_cube",
+        (
+            TextureClass::Sampled {
+                multisampled: false,
+                ..
+            },
+            Cube,
+            true,
+        ) => "texture_cube_array",
+        (
+            TextureClass::Sampled {
+                multisampled: true, ..
+            },
+            D2,
+            false,
+        ) => "texture_multisampled_2d",
+        (
+            TextureClass::Depth {
+                multisampled: false,
+            },
+            D2,
+            false,
+        ) => "texture_depth_2d",
+        (
+            TextureClass::Depth {
+                multisampled: false,
+            },
+            D2,
+            true,
+        ) => "texture_depth_2d_array",
+        (
+            TextureClass::Depth {
+                multisampled: false,
+            },
+            Cube,
+            false,
+        ) => "texture_depth_cube",
+        (
+            TextureClass::Depth {
+                multisampled: false,
+            },
+            Cube,
+            true,
+        ) => "texture_depth_cube_array",
+        (TextureClass::Depth { multisampled: true }, D2, false) => "texture_depth_multisampled_2d",
+        (TextureClass::Storage { .. }, D1, false) => "texture_storage_1d",
+        (TextureClass::Storage { .. }, D2, false) => "texture_storage_2d",
+        (TextureClass::Storage { .. }, D2, true) => "texture_storage_2d_array",
+        (TextureClass::Storage { .. }, D3, false) => "texture_storage_3d",
+        (TextureClass::External, _, _) => "texture_external",
+        _ => "",
+    }
+}
+
+/// 型の木を規則の関数に照らす走査。
+pub(super) struct Acceptor<'c> {
+    enabled: &'c EnabledExtensions,
+    budget: &'c Budget,
+    summaries: Vec<Option<Summary>>,
+}
+
+impl<'c> Acceptor<'c> {
+    /// 構造体の要約を参照先が先の順に 1 回ずつ作る。
+    pub(super) fn new(
+        checker: &Checker<'_>,
+        unit: &TranslationUnit,
+        resolution: &Resolution,
+        enabled: &'c EnabledExtensions,
+        budget: &'c Budget,
+    ) -> Result<Self, SemanticError> {
+        let mut summaries: Vec<Option<Summary>> = vec![None; unit.declarations.len()];
+        for &index in resolution.order() {
+            let Some(slot) = usize::try_from(index).ok() else {
+                continue;
+            };
+            let Some(Declaration::Struct(decl)) = unit.declarations.get(slot) else {
+                continue;
+            };
+            let Some(members) = checker.struct_member_types(index) else {
+                continue;
+            };
+            let mut summary = Summary::default();
+            let mut pending: Vec<&Type> = members.collect();
+            while let Some(ty) = pending.pop() {
+                budget.tick(1, decl.span)?;
+                match ty {
+                    Type::Scalar(Scalar::Concrete(s))
+                    | Type::Vector {
+                        scalar: Scalar::Concrete(s),
+                        ..
+                    }
+                    | Type::Matrix {
+                        scalar: Scalar::Concrete(s),
+                        ..
+                    } => push_unique(&mut summary.scalars, *s),
+                    Type::Atomic(s) => push_unique(&mut summary.atomics, *s),
+                    Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                        pending.push(element);
+                    }
+                    Type::Struct(n) => {
+                        let inner = usize::try_from(*n)
+                            .ok()
+                            .and_then(|i| summaries.get(i))
+                            .and_then(Option::as_ref);
+                        if let Some(inner) = inner {
+                            budget.tick(1, decl.span)?;
+                            for &s in &inner.scalars {
+                                push_unique(&mut summary.scalars, s);
+                            }
+                            for &s in &inner.atomics {
+                                push_unique(&mut summary.atomics, s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(entry) = summaries.get_mut(slot) {
+                *entry = Some(summary);
+            }
+        }
+        Ok(Self {
+            enabled,
+            budget,
+            summaries,
+        })
+    }
+
+    fn rule(result: Result<(), ContractError>, span: Span) -> Result<(), RuleFailure> {
+        result.map_err(|error| RuleFailure::Rule { error, span })
+    }
+
+    fn scalar(
+        &self,
+        s: WgslScalar,
+        space: Option<AddressSpace>,
+        span: Span,
+    ) -> Result<(), RuleFailure> {
+        Self::rule(
+            check_scalar_type(s, space, self.enabled, None, &RulesOnly),
+            span,
+        )
+    }
+
+    fn atomic(&self, s: WgslScalar, space: AddressSpace, span: Span) -> Result<(), RuleFailure> {
+        Self::rule(check_atomic_type(s, space, None, &RulesOnly), span)?;
+        self.scalar(s, Some(space), span)
+    }
+
+    fn named(
+        &self,
+        named: &NamedType,
+        stages: ShaderStageSet,
+        span: Span,
+    ) -> Result<(), RuleFailure> {
+        let enabled = self.enabled;
+        let caps = &RulesOnly;
+        let opaque = |name: &str, vertex_return: bool| {
+            Self::rule(
+                check_opaque_type(name, vertex_return, enabled, None, caps),
+                span,
+            )
+        };
+        match named {
+            NamedType::Sampler { comparison } => opaque(
+                if *comparison {
+                    "sampler_comparison"
+                } else {
+                    "sampler"
+                },
+                false,
+            ),
+            NamedType::AccelerationStructure { vertex_return } => {
+                opaque("acceleration_structure", *vertex_return)
+            }
+            NamedType::RayQuery { vertex_return } => opaque("ray_query", *vertex_return),
+            NamedType::Texture {
+                dim,
+                arrayed,
+                class,
+            } => {
+                let name = texture_spelling(*dim, *arrayed, class);
+                match class {
+                    TextureClass::Storage { format, access } => Self::rule(
+                        check_storage_texture_type(name, *format, *access, stages, None, caps),
+                        span,
+                    ),
+                    TextureClass::Sampled { scalar, .. } => {
+                        Self::rule(check_texture_type(name, None, caps), span)?;
+                        self.scalar(*scalar, None, span)
+                    }
+                    _ => Self::rule(check_texture_type(name, None, caps), span),
+                }
+            }
+            NamedType::RayDesc => {
+                Self::rule(check_ray_struct_type("RayDesc", enabled, None, caps), span)
+            }
+            NamedType::RayIntersection => Self::rule(
+                check_ray_struct_type("RayIntersection", enabled, None, caps),
+                span,
+            ),
+            NamedType::CooperativeMatrix { size, scalar } => {
+                Self::rule(
+                    check_cooperative_matrix_type(*size, *scalar, &ALL_SHAPES, enabled, None, caps),
+                    span,
+                )?;
+                self.scalar(*scalar, None, span)
+            }
+            NamedType::ModfResult { .. }
+            | NamedType::FrexpResult { .. }
+            | NamedType::AtomicCompareExchangeResult { .. } => Ok(()),
+        }
+    }
+
+    /// 型の木をたどり、葉ごとに規則の関数へ渡す。`space` は変数の空間（無ければ `None`）。
+    fn walk(
+        &self,
+        root: &Type,
+        space: Option<AddressSpace>,
+        stages: ShaderStageSet,
+        span: Span,
+    ) -> Result<(), RuleFailure> {
+        let mut pending: Vec<(&Type, Option<AddressSpace>)> = vec![(root, space)];
+        while let Some((ty, space)) = pending.pop() {
+            self.budget.tick(1, span)?;
+            match ty {
+                Type::Scalar(Scalar::Concrete(s))
+                | Type::Vector {
+                    scalar: Scalar::Concrete(s),
+                    ..
+                }
+                | Type::Matrix {
+                    scalar: Scalar::Concrete(s),
+                    ..
+                } => self.scalar(*s, space, span)?,
+                Type::Scalar(_) | Type::Vector { .. } | Type::Matrix { .. } => {}
+                Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                    pending.push((element, space));
+                }
+                Type::Atomic(s) => match space {
+                    Some(sp) => self.atomic(*s, sp, span)?,
+                    None => self.scalar(*s, None, span)?,
+                },
+                Type::Pointer { space: p, store } => {
+                    Self::rule(
+                        check_address_space(*p, stages, false, self.enabled, None, &RulesOnly),
+                        span,
+                    )?;
+                    pending.push((store, Some(*p)));
+                }
+                Type::Reference { space: p, store } => pending.push((store, Some(*p))),
+                Type::Named(named) => self.named(named, stages, span)?,
+                Type::Struct(n) => {
+                    let (Some(sp), Some(summary)) = (
+                        space,
+                        usize::try_from(*n)
+                            .ok()
+                            .and_then(|i| self.summaries.get(i))
+                            .and_then(Option::as_ref),
+                    ) else {
+                        continue;
+                    };
+                    for &s in &summary.scalars {
+                        self.scalar(s, Some(sp), span)?;
+                    }
+                    for &s in &summary.atomics {
+                        self.atomic(s, sp, span)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 全部の宣言の型を宣言の順に照らす。最初の 1 件で止める。`stages` は宣言ごとの段の和。
+    pub(super) fn declarations(
+        &self,
+        checker: &Checker<'_>,
+        unit: &TranslationUnit,
+        stages: &[ShaderStageSet],
+    ) -> Result<(), RuleFailure> {
+        for (slot, declaration) in unit.declarations.iter().enumerate() {
+            let index = u32::try_from(slot).map_err(|_| {
+                SemanticError::new(super::validate::TOO_MANY_STEPS, Span::new(0, 0))
+            })?;
+            let of = stages.get(slot).copied().unwrap_or(ShaderStageSet::NONE);
+            let unavailable = |span| RuleFailure::from(SemanticError::new(UNAVAILABLE, span));
+            match declaration {
+                Declaration::Variable(d) => {
+                    let span = d.ty.as_ref().map_or(d.span, |t| t.span);
+                    let typed = checker
+                        .module_value(index)
+                        .ok_or_else(|| unavailable(d.span))?;
+                    match &typed.ty {
+                        Type::Reference { space, store } => {
+                            Self::rule(
+                                check_address_space(
+                                    *space,
+                                    of,
+                                    false,
+                                    self.enabled,
+                                    None,
+                                    &RulesOnly,
+                                ),
+                                span,
+                            )?;
+                            self.walk(store, Some(*space), of, span)?;
+                        }
+                        other => self.walk(other, None, of, span)?,
+                    }
+                }
+                Declaration::Override(d) => {
+                    let span = d.ty.as_ref().map_or(d.span, |t| t.span);
+                    let typed = checker
+                        .module_value(index)
+                        .ok_or_else(|| unavailable(d.span))?;
+                    self.walk(&typed.ty, None, ShaderStageSet::NONE, span)?;
+                }
+                Declaration::Const(d) => {
+                    let span = d.ty.as_ref().map_or(d.span, |t| t.span);
+                    let typed = checker
+                        .module_value(index)
+                        .ok_or_else(|| unavailable(d.span))?;
+                    self.walk(&typed.ty, None, ShaderStageSet::NONE, span)?;
+                    self.expressions(checker, &LocalTypes::default(), vec![&d.initializer], None)?;
+                }
+                Declaration::Alias(d) => {
+                    let ty = checker.type_spec(&d.ty)?;
+                    self.walk(&ty, None, ShaderStageSet::NONE, d.ty.span)?;
+                }
+                Declaration::Struct(d) => {
+                    let members = checker
+                        .struct_member_types(index)
+                        .ok_or_else(|| unavailable(d.span))?;
+                    for (member, ty) in d.members.iter().zip(members) {
+                        self.walk(ty, None, ShaderStageSet::NONE, member.ty.span)?;
+                    }
+                }
+                Declaration::Function(d) => {
+                    let params = checker
+                        .function_params(index)
+                        .ok_or_else(|| unavailable(d.span))?;
+                    for (parameter, ty) in d.parameters.iter().zip(params) {
+                        self.walk(ty, None, of, parameter.ty.span)?;
+                    }
+                    if let (Some(ret), Some(Some(ty))) =
+                        (&d.return_type, checker.function_return(index))
+                    {
+                        self.walk(&ty, None, of, ret.ty.span)?;
+                    }
+                }
+                Declaration::ConstAssert(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// 本体の通知 1 件を照らす。
+    pub(super) fn seen(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        seen: &Seen<'_>,
+    ) -> Result<(), RuleFailure> {
+        match *seen {
+            Seen::Type(spec) => self.type_spec(checker, spec),
+            Seen::Expression(e) => self.expressions(checker, locals, vec![e], None),
+            Seen::Call(call) => self.expressions(checker, locals, Vec::new(), Some(call)),
+        }
+    }
+
+    fn type_spec(&self, checker: &Checker<'_>, spec: &TypeSpecifier) -> Result<(), RuleFailure> {
+        let ty = checker.type_spec(spec)?;
+        self.walk(&ty, None, ShaderStageSet::NONE, spec.span)
+    }
+
+    /// 式の木を作業列でたどり、リテラルと呼び出しの結果の型を照らす。
+    ///
+    /// 型づけし直す手間は部分木の大きさだけ数える。`call` は文の位置の呼び出し。
+    fn expressions<'x>(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        roots: Vec<&'x Expression>,
+        call: Option<&'x CallExpression>,
+    ) -> Result<(), RuleFailure> {
+        enum Node<'x> {
+            Expr(&'x Expression),
+            Statement(&'x CallExpression),
+        }
+        let mut nodes: Vec<(Node<'x>, usize)> = Vec::new();
+        let mut pending: Vec<(Node<'x>, usize)> = roots
+            .into_iter()
+            .map(|e| (Node::Expr(e), usize::MAX))
+            .collect();
+        if let Some(c) = call {
+            pending.push((Node::Statement(c), usize::MAX));
+        }
+        while let Some((node, parent)) = pending.pop() {
+            let (span, call) = match &node {
+                Node::Expr(e) => (
+                    e.span,
+                    match &e.kind {
+                        ExpressionKind::Call(c) => Some(c),
+                        _ => None,
+                    },
+                ),
+                Node::Statement(c) => (c.span, Some(*c)),
+            };
+            self.budget.tick(1, span)?;
+            let me = nodes.len();
+            let mut children: Vec<&'x Expression> = Vec::new();
+            let push_template = |list: Option<&'x TemplateList>, out: &mut Vec<&'x Expression>| {
+                if let Some(list) = list {
+                    out.extend(list.arguments.iter());
+                }
+            };
+            if let Some(c) = call {
+                children.extend(c.arguments.iter());
+                push_template(c.callee.template_list.as_ref(), &mut children);
+            } else if let Node::Expr(e) = &node {
+                match &e.kind {
+                    ExpressionKind::Literal(_) | ExpressionKind::Call(_) => {}
+                    ExpressionKind::Identifier(i) => {
+                        push_template(i.template_list.as_ref(), &mut children);
+                    }
+                    ExpressionKind::Paren(inner) => children.push(inner),
+                    ExpressionKind::Unary(u) => children.push(&u.operand),
+                    ExpressionKind::Binary(b) => {
+                        children.push(&b.first);
+                        children.extend(b.rest.iter().map(|r| &r.operand));
+                    }
+                    ExpressionKind::Postfix(p) => {
+                        children.push(&p.base);
+                        for accessor in &p.accessors {
+                            if let Accessor::Index { index, .. } = accessor {
+                                children.push(index);
+                            }
+                        }
+                    }
+                }
+            }
+            nodes.push((node, parent));
+            pending.extend(children.into_iter().map(|e| (Node::Expr(e), me)));
+        }
+        let mut sizes = vec![1u64; nodes.len()];
+        for i in (0..nodes.len()).rev() {
+            let parent = nodes.get(i).map_or(usize::MAX, |n| n.1);
+            let own = sizes.get(i).copied().unwrap_or(1);
+            if let Some(slot) = sizes.get_mut(parent) {
+                *slot = slot.saturating_add(own);
+            }
+        }
+        for (i, (node, _)) in nodes.iter().enumerate() {
+            let size = sizes.get(i).copied().unwrap_or(1);
+            let typed = match node {
+                Node::Expr(e) => match &e.kind {
+                    ExpressionKind::Literal(Literal::Number(_) | Literal::Bool(_)) => {
+                        self.budget.tick(size, e.span)?;
+                        Some((checker.expression(locals, e)?, e.span))
+                    }
+                    ExpressionKind::Call(c) => {
+                        self.budget.tick(size, e.span)?;
+                        checker.call_result(locals, c)?.map(|t| (t, e.span))
+                    }
+                    _ => None,
+                },
+                Node::Statement(c) => {
+                    self.budget.tick(size, c.span)?;
+                    checker.call_result(locals, c)?.map(|t| (t, c.span))
+                }
+            };
+            if let Some((typed, span)) = typed {
+                self.walk(&typed.ty, None, ShaderStageSet::NONE, span)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::check::check_source;
+    use super::super::parser::MAX_NESTING_DEPTH;
+    use super::super::validate::{Budget, validate, validate_with};
+    use super::*;
+    use crate::capability::{Capabilities, CapabilityLevel};
+    use crate::capability_requirement::satisfies;
+    use crate::texture::StorageTextureAccess;
+    use crate::texture_format::TextureFormat;
+    use crate::texture_format_features::TextureFormatFeature;
+
+    fn reason(source: &str) -> Option<String> {
+        let m = check_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        match validate(&m) {
+            Ok(_) => None,
+            Err(f) => match f.to_contract_error() {
+                ContractError::ArtifactRejected { kind, reason } => {
+                    assert_eq!(kind, "wgsl");
+                    assert!(reason.len() <= 128, "{reason}");
+                    assert!(!reason.contains("secret_name"), "{reason}");
+                    Some(reason)
+                }
+                other => panic!("unexpected {other:?}"),
+            },
+        }
+    }
+
+    fn rejects(source: &str) {
+        let r = reason(source).unwrap_or_else(|| panic!("accepted: {source}"));
+        let (head, _) = r.split_once(": ").unwrap_or(("", ""));
+        assert!(head.contains(':'), "no position: {r}");
+    }
+
+    fn accepts(source: &str) {
+        if let Some(r) = reason(source) {
+            panic!("rejected: {source}\n{r}");
+        }
+    }
+
+    // TASK-1619: 数値型の宣言の規則は、宣言と本体の式の両方に効く。
+    #[test]
+    fn scalar_rules() {
+        for source in [
+            "var<private> v: f16;",
+            "struct S { a: f16 }",
+            "fn f() { let a: f16 = 1h; }",
+            "fn f() { let a = 1.0h; }",
+            "fn f() { let a = vec2h(); }",
+            "const c = 1.0h;",
+            "fn f(a: f16) {}",
+            "fn f() -> f16 { return 1h; }",
+            "alias A = vec2<f16>;",
+            "enable f16;\nvar<immediate> i: f16;",
+        ] {
+            rejects(source);
+        }
+        accepts("enable f16;\nvar<private> v: f16;\nfn f() { let a = vec2h(1h); }");
+    }
+
+    // TASK-1619: 不透明な型・レイの構造体・協調行列は宣言の `enable` を要る。
+    #[test]
+    fn opaque_and_cooperative() {
+        rejects("@group(0) @binding(0) var q: acceleration_structure;");
+        rejects("fn f() { var r: RayDesc; }");
+        rejects("alias M = coop_mat8x8<f32, A>;");
+        accepts("enable wgpu_ray_query;\n@group(0) @binding(0) var q: acceleration_structure;");
+        accepts("enable wgpu_ray_query;\nfn f() { var r: RayDesc; }");
+        accepts("enable wgpu_cooperative_matrix;\nalias M = coop_mat8x8<f32, A>;");
+    }
+
+    // TASK-1619: テクスチャは規則だけの能力で受理する。
+    #[test]
+    fn textures_accepted() {
+        accepts(
+            &[
+                "@group(0) @binding(0) var a: texture_cube_array<f32>;",
+                "fn g(e: texture_external) {}",
+                "@group(0) @binding(2) var c: texture_storage_2d<rgba8unorm, write>;",
+                "@group(0) @binding(3) var d: texture_depth_multisampled_2d;",
+                "@group(0) @binding(4) var e: sampler_comparison;",
+                "@group(0) @binding(5) var<storage, read_write> z: array<u32>;",
+            ]
+            .join("\n"),
+        );
+    }
+
+    // TASK-1619: 綴りの表は 17 個を覆い、表に無い組は空を返す。
+    #[test]
+    fn texture_spellings() {
+        use TextureDim::{Cube, D1, D2, D3};
+        let sampled = TextureClass::Sampled {
+            scalar: WgslScalar::F32,
+            multisampled: false,
+        };
+        assert_eq!(texture_spelling(D2, true, &sampled), "texture_2d_array");
+        assert_eq!(texture_spelling(D3, true, &sampled), "");
+        assert_eq!(
+            texture_spelling(Cube, true, &TextureClass::External),
+            "texture_external"
+        );
+        let depth = TextureClass::Depth { multisampled: true };
+        assert_eq!(
+            texture_spelling(D2, false, &depth),
+            "texture_depth_multisampled_2d"
+        );
+        assert_eq!(texture_spelling(D1, false, &depth), "");
+    }
+
+    // TASK-1619: `atomic` は workgroup と書き込める storage だけ。構造体を通しても同じ。
+    #[test]
+    fn atomic_spaces() {
+        rejects("var<private> a: atomic<u32>;");
+        rejects("@group(0) @binding(0) var<storage> a: atomic<u32>;");
+        rejects("struct S { a: atomic<u32> }\nvar<private> s: S;");
+        accepts("var<workgroup> a: atomic<u32>;");
+        accepts("@group(0) @binding(0) var<storage, read_write> a: atomic<u32>;");
+        accepts("struct S { a: atomic<u32> }\nvar<workgroup> s: S;");
+    }
+
+    // TASK-1619: アドレス空間の段と宣言の規則。
+    #[test]
+    fn address_spaces() {
+        rejects("var<workgroup> w: u32;\n@fragment fn f() { _ = w; }");
+        rejects("@group(0) @binding(0) var<storage, write> s: array<u32>;");
+        rejects("var<task_payload> t: u32;");
+        rejects("var<ray_payload> t: u32;");
+        accepts("var<workgroup> w: u32;\n@compute @workgroup_size(1) fn f() { _ = w; }");
+    }
+
+    // TASK-1619: 規則だけの能力は形式ごとの値を全部 S6 で返す。
+    #[test]
+    fn rules_only_formats() {
+        let v = RulesOnly.texture_format_features(TextureFormat::Rgba8Unorm);
+        for &f in TextureFormatFeature::ALL {
+            assert!(satisfies(v.feature(f).level, CapabilityLevel::S2));
+        }
+        let ok = check_storage_texture_type(
+            "texture_storage_2d",
+            TextureFormat::Rgba8Unorm,
+            StorageTextureAccess::WriteOnly,
+            ShaderStageSet::COMPUTE | ShaderStageSet::VERTEX | ShaderStageSet::FRAGMENT,
+            None,
+            &RulesOnly,
+        );
+        assert!(ok.is_ok());
+    }
+
+    // TASK-1619: 手数の上限を超えると固定の句で拒否する。
+    #[test]
+    fn budget_rejects() {
+        let m = check_source(
+            "enable f16;\nstruct S { a: f16 }\nvar<private> p: S;\nfn f() { let a = vec2h(1h); }",
+        )
+        .unwrap();
+        assert!(validate_with(&m, &Budget::with_limit(1 << 20)).is_ok());
+        for limit in [0, 3, 8, 12] {
+            let failure = validate_with(&m, &Budget::with_limit(limit)).unwrap_err();
+            let ContractError::ArtifactRejected { reason, .. } = failure.to_contract_error() else {
+                panic!("not a rejection");
+            };
+            assert!(
+                reason.ends_with(": too many validation steps"),
+                "{limit}: {reason}"
+            );
+        }
+    }
+
+    fn on_small_stack(source: String) -> bool {
+        std::thread::Builder::new()
+            .stack_size(1280 * 1024)
+            .spawn(move || {
+                check_source(&source)
+                    .map(|m| validate(&m).is_ok())
+                    .unwrap_or(false)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    // TASK-1619: 深い型・構造体の連鎖・互いを 2 回含む鎖でも溢れず、指数にならない。
+    #[test]
+    fn deep_inputs() {
+        let depth = MAX_NESTING_DEPTH / 2 - 4;
+        let ty = format!("{}u32{}", "array<".repeat(depth), ", 2>".repeat(depth));
+        assert!(on_small_stack(format!("var<private> p: {ty};")));
+        let mut chain = String::from("struct S0 { a: u32 }\n");
+        for i in 1..100 {
+            chain.push_str(&format!("struct S{i} {{ a: S{}, b: S{} }}\n", i - 1, i - 1));
+        }
+        chain.push_str("var<private> p: S99;");
+        // 配置の検査が先に拒否するので結果は問わず、指数の展開なしに終わることだけを見る。
+        let _ = on_small_stack(chain);
+    }
+}

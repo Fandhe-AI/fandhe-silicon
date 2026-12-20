@@ -17,14 +17,19 @@ use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies};
+use super::validate_accept::{Acceptor, RuleFailure};
 use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
 use super::validate_layout::{LayoutFailure, check_layouts};
 use super::validate_types::check_declaration_types;
 use crate::binding::ShaderStageSet;
-use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+use crate::capability::{
+    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+};
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
 use crate::error::ContractError;
+use crate::texture_format::TextureFormat;
+use crate::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 
 /// 検証の手数の上限。
 const MAX_VALIDATION_STEPS: u64 = 1_048_576;
@@ -163,7 +168,23 @@ impl Capabilities for RulesOnly {
     fn limits(&self) -> &LimitsTable {
         &RULES_ONLY_LIMITS
     }
+
+    /// 形式によらず、全部の要素を `S6` にする（既定の実装は根拠が無く、storage の照合が全部落ちる）。
+    fn texture_format_features(&self, _format: TextureFormat) -> TextureFormatFeatures {
+        let all: Vec<_> = TextureFormatFeature::ALL
+            .iter()
+            .map(|&f| (f, RULES_ONLY_QUERY))
+            .collect();
+        TextureFormatFeatures::new(RULES_ONLY_QUERY, &all)
+            .unwrap_or_else(|_| TextureFormatFeatures::capture_failed())
+    }
 }
+
+const RULES_ONLY_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S6,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ImplementationLedger),
+};
 
 /// 段の属性の名前から段の集合を引く。段の属性でなければ `NONE`。
 fn stage_set(name: &str) -> ShaderStageSet {
@@ -287,6 +308,7 @@ fn entry_points(
 
 const CASE_NOT_INTEGER: &str = "case value is not an integer constant";
 const DUPLICATE_CASE: &str = "duplicate case value in switch";
+const RULE_STOP: &str = "type rule rejected";
 const INTERNAL_BORROW: &str = "validation state is unavailable";
 
 pub(super) fn validate_with<'m>(
@@ -315,6 +337,16 @@ pub(super) fn validate_with<'m>(
         LayoutFailure::Semantic(e) => failed(e),
         LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
     })?;
+    let enabled = EnabledExtensions::from_unit(unit, source);
+    let acceptor = Acceptor::new(&checker, unit, resolution, &enabled, budget).map_err(failed)?;
+    let rule_error = |e: RuleFailure| match e {
+        RuleFailure::Semantic(e) => failed(e),
+        RuleFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
+    };
+    acceptor
+        .declarations(&checker, unit, &stages)
+        .map_err(rule_error)?;
+    let rule_slot: RefCell<Option<(ContractError, Span)>> = RefCell::new(None);
     let seen_cases: RefCell<HashMap<u32, HashMap<i128, Span>>> = RefCell::new(HashMap::new());
     let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
         let span = match seen {
@@ -324,6 +356,17 @@ pub(super) fn validate_with<'m>(
         };
         budget.tick(1, span)?;
         check_indices(checker, locals, &seen, &evaluator, budget)?;
+        match acceptor.seen(checker, locals, &seen) {
+            Ok(()) => {}
+            Err(RuleFailure::Semantic(e)) => return Err(e),
+            Err(RuleFailure::Rule { error, span }) => {
+                let mut slot = rule_slot
+                    .try_borrow_mut()
+                    .map_err(|_| SemanticError::new(INTERNAL_BORROW, span))?;
+                *slot = Some((error, span));
+                return Err(SemanticError::new(RULE_STOP, span));
+            }
+        }
         let (Seen::Expression(e), Some(&switch)) = (&seen, case_spans.get(&span)) else {
             return Ok(());
         };
@@ -341,12 +384,15 @@ pub(super) fn validate_with<'m>(
             _ => Ok(()),
         }
     };
-    observe_bodies(&checker, unit, resolution, &observer).map_err(failed)?;
+    observe_bodies(&checker, unit, resolution, &observer).map_err(|e| match rule_slot.take() {
+        Some((error, span)) => ValidationFailure::located(error, span, source),
+        None => failed(e),
+    })?;
     Ok(Validated {
         module,
         entries,
         stages,
-        enabled: EnabledExtensions::from_unit(unit, source),
+        enabled,
     })
 }
 
