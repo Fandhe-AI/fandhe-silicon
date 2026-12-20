@@ -10397,7 +10397,7 @@ mod tests {
     // ART-135
     /// 値のタグは型に従う（`F32` は `to_bits` の 16 進 8 桁）。
     #[test]
-    fn value_tags_follow_the_type() {
+    fn define_value_tags_follow_the_type() {
         let tag = specialization_tag(
             "e",
             &[

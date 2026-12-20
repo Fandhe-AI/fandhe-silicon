@@ -72,7 +72,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 置き場所が 1 件でもあると `None`。不正な定義（`nvrtc_options` が失敗する入力）も `None`。
 - 材料の組み立ては `nvrtc_options.rs` の `specialization_tag`（知らない値の型は `None`）。
 
-試験は `backend_cuda.rs` の `tests`（`cuda_c_with_options_without_defines_keeps_the_key`・`defines_enter_the_specialization_hash_in_the_given_order`・`value_tags_follow_the_type`・`changing_a_define_changes_both_hashes`・`include_paths_with_defines_return_no_key`・`invalid_define_returns_no_key`）。
+試験は `backend_cuda.rs` の `tests`（`cuda_c_with_options_without_defines_keeps_the_key`・`defines_enter_the_specialization_hash_in_the_given_order`・`define_value_tags_follow_the_type`・`changing_a_define_changes_both_hashes`・`include_paths_with_defines_return_no_key`・`invalid_define_returns_no_key`）。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib define
