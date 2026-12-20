@@ -94,3 +94,69 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 make upper-layer-check
 make build-profiles
 ```
+
+## 完了の条件の確かめ（8/8）
+
+引く対象は、2/8 の squash `97a4136f3771a10cb9928379a3be48e004433c14`、3/8 の squash `0e59b3d3fc832371a6159d594d678d85e284c6eb`、4/8 の squash `c9e6814cad07ec8cab26b4fd88a58cf822466679`、5/8 の squash `3106c06dbf92eeb995e800903ad64da6e1fdf5fc`。件数は `git grep` の出力の行数と `cargo test` の出力の件数。
+
+### 名前の所在
+
+型は `git grep -nE '^ *pub struct ValidationLayer\b'`、関数は `crates/core/src/validation_layer.rs` を `'^ *pub fn <名前>\b'` で、試験は `'^ *#\[test\]'` の行数で引いた。いずれも各 1 件か、次の表の件数。
+
+| 種別 | コミット | ファイル | 名前 | 件数 |
+| ---- | -------- | -------- | ---- | ---- |
+| 型 | 2/8 | `crates/core/src/validation_layer.rs` | `ValidationLayer` | 1 |
+| 関数 | 2/8 | 同上 | `new`・`into_inner`・`inner` | 各 1 |
+| 試験 | 2/8（3/8・4/8 が追加） | `crates/core/tests/validation_layer_forward.rs` | `#[test]` の行 | 12 |
+| 試験 | 3/8（4/8・5/8 が追加） | `crates/core/tests/validation_layer_checks.rs` | `#[test]` の行 | 22 |
+| 試験 | 5/8 | `crates/core/tests/validation_layer_stub.rs` | `#[test]` の行 | 4 |
+
+検査の実装は 3/8 が `crates/core/src/validation_layer/ops.rs`、4/8 が `crates/core/src/validation_layer/graphics.rs` に置いた。
+
+### 試験の件数
+
+| コマンド（`-p fandhe-silicon-core`） | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `--all-features --test validation_layer_forward` | 12 | 0 | 0 |
+| `--all-features --test validation_layer_checks` | 22 | 0 | 0 |
+| `--all-features --test validation_layer_stub` | 4 | 0 | 0 |
+| `--all-features --doc validation_layer` | 2（通常 1 + `compile_fail` 1） | 0 | 0 |
+| `--features api-validation --test validation_layer_forward` | 10 | 0 | 0 |
+| `--features api-validation --test validation_layer_checks` | 16 | 0 | 0 |
+| `--features api-validation --doc validation_layer` | 2（通常 1 + `compile_fail` 1） | 0 | 0 |
+| `-p fandhe-silicon-contract --test feature_default_scope` | 21 | 0 | 0 |
+
+`--features api-validation` だけでは、`validation_layer_stub` は `required-features` に `test-support` が入っているため対象から外れ、cargo がその旨のエラーで終える。
+
+### 検査の結果
+
+`make upper-layer-check` と `make core-deps-check` の終了コードはどちらも 0。最後の行はそれぞれ `ok: 21 .rs file(s) and 3 direct dependenc(ies) checked, …`、`ok: common crate dependencies match the expected set …` で始まる。
+
+### 既定の feature
+
+`crates/core/Cargo.toml` と `crates/contract/Cargo.toml` の `default` の行、`scripts/build-profiles.sh` の `# spec BUILD-1`〜`BUILD-4` の行（8 行）は、2/8 の直前と今で同じ。契約の crate の `default` は `["contract-core", "cpu-isa", "cpu-ops"]`。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、3 つの試験ファイルと `crates/core/src/validation_layer*` のどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`c^..c`）で測った。`crates/*/Cargo.toml` に足したのは `[features]` の項目と `[[test]]` の項目だけで、依存の行ではない。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/8 | `97a4136f` | 0 行 | 0 | 0 |
+| 3/8 | `0e59b3d3` | 0 行 | 0 | 0 |
+| 4/8 | `c9e6814c` | 0 行 | 0 | 0 |
+| 5/8 | `3106c06d` | 0 行 | 0 | 0 |
+
+### CI の run
+
+5/8 自身の push の run は cancelled。5/8 を祖先に持つ次の push の run は次のとおり。
+
+| 項目 | 値 |
+| ---- | -- |
+| 5/8 を祖先に持つ main の push の run | `50626791565` |
+| run の head | `18212293aefd8c3b3e1d467f6494aeeea73e810b` |
+| 結論 | success |
