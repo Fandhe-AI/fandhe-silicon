@@ -394,7 +394,7 @@ fn struct_attribute_rules() {
     accept("struct S { @size(8) a: u32 }");
 }
 
-// TASK-1619: 実行時の長さの配列は最後のメンバーだけ。構造体に包んだものも置けない。空の構造体は拒否する。
+// TASK-1619: 実行時の長さの配列は最後のメンバーだけ。構造体に包んだものも置けない。
 #[test]
 fn struct_shape_rules() {
     let layout = struct_phrase();
@@ -485,8 +485,7 @@ fn layout_positions() {
     assert_eq!((line, column), position(source, "@size"));
     let source = "struct S { a: bool }\n\n@group(0) @binding(0) var<storage, read_write> s: S;";
     let (line, column, _) = reject(source);
-    assert!(line >= 1 && column >= 1);
-    assert_eq!(line, position(source, "var<storage").0.min(line));
+    assert_eq!((line, column), position(source, "@group"));
 }
 
 // TASK-1619: 異なる群の誤りが重なっても、診断は 1 件で最初の誤りだけを返す。
