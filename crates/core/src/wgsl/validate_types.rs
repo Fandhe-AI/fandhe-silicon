@@ -166,25 +166,18 @@ fn struct_props(
     Ok(table)
 }
 
-/// 空間を書かない `var` に置ける資源の型。
+/// 資源の型。サンプラー・外部以外のテクスチャ・加速構造。レイクエリと外部テクスチャは含まない。
 fn is_resource(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Named(
-            NamedType::Sampler { .. }
-                | NamedType::Texture { .. }
-                | NamedType::AccelerationStructure { .. }
-        )
-    )
-}
-
-/// 束縛の配列の要素に置ける資源の型。レイクエリと外部テクスチャは置けない。
-fn is_array_resource(ty: &Type) -> bool {
     match ty {
         Type::Named(NamedType::Texture { class, .. }) => !matches!(class, TextureClass::External),
         Type::Named(NamedType::Sampler { .. } | NamedType::AccelerationStructure { .. }) => true,
         _ => false,
     }
+}
+
+/// 束縛の配列の要素に置ける資源の型。
+fn is_array_resource(ty: &Type) -> bool {
+    is_resource(ty)
 }
 
 fn find<'a>(attributes: &'a [Attribute], source: &str, names: &[&str]) -> Option<&'a Attribute> {
@@ -223,6 +216,9 @@ fn check_variable(
                 Type::BindingArray { element, .. }
                     if matches!(s, AddressSpace::Uniform | AddressSpace::Storage(_)) =>
                 {
+                    if !is_array_resource(element) {
+                        return Err(SemanticError::new(TYPE_SPACE, decl.span));
+                    }
                     element
                 }
                 Type::BindingArray { .. } => return Err(SemanticError::new(TYPE_SPACE, decl.span)),
@@ -238,11 +234,14 @@ fn check_variable(
         space,
         None | Some(AddressSpace::Uniform | AddressSpace::Storage(_))
     );
-    let binding = find(&decl.attributes, source, &["group", "binding"]);
-    match (resource, binding) {
-        (true, None) => return Err(SemanticError::new(RESOURCE_BINDING, decl.span)),
-        (false, Some(a)) => return Err(SemanticError::new(BINDING_NON_RESOURCE, a.span)),
-        _ => {}
+    let group = find(&decl.attributes, source, &["group"]);
+    let binding = find(&decl.attributes, source, &["binding"]);
+    if resource {
+        if group.is_none() || binding.is_none() {
+            return Err(SemanticError::new(RESOURCE_BINDING, decl.span));
+        }
+    } else if let Some(a) = group.or(binding) {
+        return Err(SemanticError::new(BINDING_NON_RESOURCE, a.span));
     }
     if decl.initializer.is_some() && space != Some(AddressSpace::Private) {
         return Err(SemanticError::new(INITIALIZER_SPACE, decl.span));
@@ -448,6 +447,10 @@ mod tests {
         rejected("var<storage> s: array<u32>;", super::RESOURCE_BINDING);
         rejected("var t: texture_2d<f32>;", super::RESOURCE_BINDING);
         rejected(
+            "@group(0) @binding(0) var t: texture_external;",
+            super::TYPE_SPACE,
+        );
+        rejected(
             "@group(0) @binding(0) var<private> p: u32;",
             super::BINDING_NON_RESOURCE,
         );
@@ -483,6 +486,19 @@ mod tests {
         );
         rejected(
             "@group(0) @binding(0) var t: binding_array<u32, 4>;",
+            super::TYPE_SPACE,
+        );
+    }
+
+    // TASK-1619: `uniform`・`storage` の束縛の配列も要素は資源だけ。
+    #[test]
+    fn binding_array_elements_in_spaces() {
+        rejected(
+            "@group(0) @binding(0) var<storage> t: binding_array<u32, 4>;",
+            super::TYPE_SPACE,
+        );
+        rejected(
+            "@group(0) @binding(0) var<uniform> t: binding_array<u32, 4>;",
             super::TYPE_SPACE,
         );
     }
