@@ -420,7 +420,10 @@ mod device {
             "upload src",
             &memory.upload(&src, 0, &scale_input()),
         ));
-        log.push(outcome("upload dst", &memory.upload(&dst, 0, &[0; 256])));
+        log.push(outcome(
+            "upload dst",
+            &memory.upload(&dst, 0, &[0; OUT_BYTES as usize]),
+        ));
 
         let mut enc = queue.create_encoder();
         log.push(outcome(
@@ -469,7 +472,7 @@ mod device {
             .allocate(OUT_BYTES, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
             .unwrap();
         memory.upload(&src, 0, &scale_input()).unwrap();
-        memory.upload(&dst, 0, &[0; 256]).unwrap();
+        memory.upload(&dst, 0, &[0; OUT_BYTES as usize]).unwrap();
         let marks: Vec<u8> = (0..OUT_BYTES as usize).map(|i| (i % 251) as u8).collect();
         memory.upload(&bad, 0, &marks).unwrap();
 
@@ -562,6 +565,9 @@ mod device {
             .iter()
             .map(|c| u64::from_le_bytes(*c))
             .collect();
+        assert!(t[0] != 0 && t[1] != 0, "timestamps not written: {t:?}");
+        assert!(t[1] >= t[0], "timestamps not ascending: {t:?}");
+        assert!(t[2] == 0 && t[3] == 0, "unwritten slots touched: {t:?}");
         log.push(format!("first two written: {}", t[0] != 0 && t[1] != 0));
         log.push(format!("ascending: {}", t[1] >= t[0]));
         log.push(format!("rest untouched: {}", t[2] == 0 && t[3] == 0));
