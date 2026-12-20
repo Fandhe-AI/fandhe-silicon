@@ -213,7 +213,7 @@ fn has_runtime(ty: &Type, structs: &[Option<StructLayout>]) -> bool {
 }
 
 /// 配列の連なりのどこかに `override` の個数があるか。
-fn has_override_count(ty: &Type) -> bool {
+pub(super) fn has_override_count(ty: &Type) -> bool {
     let mut current = ty;
     while let Type::Array { element, count } = current {
         if matches!(count, ArrayCount::Override(_)) {

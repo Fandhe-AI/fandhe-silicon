@@ -1,18 +1,21 @@
 //! 入口点の入出力の検証（TASK-1619）。crate の中だけにある。
 //!
-//! compute・頂点・fragment の入口点の仮引数と戻り値について、`@location`・`@builtin` の束縛、
+//! 全部の段の入口点の仮引数と戻り値について、`@location`・`@builtin` の束縛、
 //! 型、値の重なり、`@blend_src`・`@per_primitive` の置き場を照らす。
+//! task・mesh では `@payload`・`@mesh` の出力の変数とその頂点・プリミティブの出力の構造体、
+//! レイの段では `@incoming_payload` の指す `var` も照らす。
 //! 構造体の宣言では `@blend_src` の組を照らす。
 //! 失敗は固定の英語の句と位置で、入力の断片を載せない。panic せず、新しい再帰を持たない。
 
 use std::collections::HashSet;
 
+use super::AddressSpace;
 use super::WgslScalar;
 use super::acceptance::EnabledExtensions;
-use super::ast::{Attribute, Declaration, TranslationUnit};
+use super::ast::{Attribute, Declaration, ExpressionKind, TranslationUnit};
 use super::const_eval::ConstEvaluator;
 use super::overrides::constant_integer;
-use super::resolve::SemanticError;
+use super::resolve::{Binding, Resolution, SemanticError};
 use super::span::Span;
 use super::stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
@@ -23,6 +26,7 @@ use super::types::{ArrayCount, Scalar, Type, VectorSize};
 use super::validate::Budget;
 use super::validate::{EntryPoint, RulesOnly};
 use super::validate_accept::RuleFailure;
+use super::validate_layout::{LayoutFailure, Mode, has_override_count, layout_of, struct_layouts};
 use crate::binding::ShaderStageSet;
 
 const NEEDS_BINDING: &str = "entry point input or output needs @location or @builtin";
@@ -41,8 +45,33 @@ const BLEND_BOTH: &str = "@blend_src needs both index 0 and 1";
 const BLEND_TYPES: &str = "@blend_src members need the same type";
 const BLEND_BESIDE: &str = "@location is not allowed beside @blend_src members";
 const PER_PRIMITIVE: &str = "@per_primitive is not allowed here";
+const TASK_RETURN: &str = "task entry point must return @builtin(mesh_task_size) vec3<u32>";
+const MESH_RETURN: &str = "mesh entry point cannot have a return value";
+const NEEDS_MESH_ENABLE: &str = "mesh shader stage needs enable wgpu_mesh_shader";
+const NEEDS_RAY_ENABLE: &str = "ray tracing stage needs enable wgpu_ray_tracing_pipeline";
+const PAYLOAD_STAGE: &str = "@payload is only allowed on task and mesh entry points";
+const PAYLOAD_MISSING: &str = "task entry point needs @payload";
+const PAYLOAD_VAR: &str = "@payload needs a task_payload variable";
+const PAYLOAD_OTHER: &str = "entry point reaches a task_payload variable other than @payload";
+const PAYLOAD_SIZE: &str = "task payload type is smaller than 4 bytes";
+const INCOMING_VAR: &str = "@incoming_payload needs an incoming_ray_payload variable";
+const MESH_VAR: &str = "@mesh needs a workgroup variable";
+const MESH_MEMBERS: &str =
+    "mesh output variable needs vertices and primitives builtin members only";
+const MESH_MEMBER_TYPE: &str = "mesh output variable member has an invalid type";
+const MESH_ELEMENT: &str = "mesh vertex and primitive outputs need a struct type";
+const MESH_PER_PRIMITIVE: &str = "@location in a mesh primitive output needs @per_primitive";
+const MESH_INDEX: &str =
+    "mesh primitive output needs exactly one of point_index, line_indices or triangle_indices";
 const UNAVAILABLE: &str = "declaration type is unavailable";
 const VALUE_UNAVAILABLE: &str = "@location value is unavailable";
+
+fn layout_failure(failure: LayoutFailure) -> RuleFailure {
+    match failure {
+        LayoutFailure::Semantic(e) => RuleFailure::Semantic(e),
+        LayoutFailure::Rule { error, span } => RuleFailure::Rule { error, span },
+    }
+}
 
 fn fail(message: &'static str, span: Span) -> RuleFailure {
     RuleFailure::Semantic(SemanticError::new(message, span))
@@ -121,12 +150,15 @@ struct Site {
     stage: ShaderStageSet,
     direction: StageIoDirection,
     workgroup: Option<[u32; 3]>,
+    /// 入口点の関数が `@payload` を持つか。
+    has_task_payload: bool,
 }
 
 struct Cx<'c, 'a> {
     checker: &'c Checker<'a>,
     unit: &'c TranslationUnit,
     source: &'a str,
+    resolution: &'c Resolution,
     evaluator: &'c ConstEvaluator<'c>,
     enabled: &'c EnabledExtensions,
     budget: &'c Budget,
@@ -135,8 +167,7 @@ struct Cx<'c, 'a> {
 /// 入口点の入出力と、構造体の `@blend_src` の組を検証する。最初の 1 件で止める。
 pub(super) fn check_entry_io<'a>(
     checker: &Checker<'a>,
-    unit: &TranslationUnit,
-    source: &'a str,
+    (unit, source, resolution): (&TranslationUnit, &'a str, &Resolution),
     evaluator: &ConstEvaluator<'_>,
     enabled: &EnabledExtensions,
     entries: &[EntryPoint],
@@ -146,6 +177,7 @@ pub(super) fn check_entry_io<'a>(
         checker,
         unit,
         source,
+        resolution,
         evaluator,
         enabled,
         budget,
@@ -247,15 +279,6 @@ impl<'a> Cx<'_, 'a> {
 
     fn entry(&self, entry: &EntryPoint) -> Result<(), RuleFailure> {
         let stage = entry.stage;
-        if ![
-            ShaderStageSet::COMPUTE,
-            ShaderStageSet::VERTEX,
-            ShaderStageSet::FRAGMENT,
-        ]
-        .contains(&stage)
-        {
-            return Ok(());
-        }
         let Some(Declaration::Function(function)) = usize::try_from(entry.declaration)
             .ok()
             .and_then(|i| self.unit.declarations.get(i))
@@ -264,6 +287,8 @@ impl<'a> Cx<'_, 'a> {
         };
         self.budget.tick(1, function.name.span)?;
         let name_span = function.name.span;
+        self.declared(&function.attributes)?;
+        self.payload(entry, &function.attributes, name_span)?;
         let params = self
             .checker
             .function_params(entry.declaration)
@@ -272,15 +297,23 @@ impl<'a> Cx<'_, 'a> {
             .checker
             .function_return(entry.declaration)
             .ok_or_else(|| fail(UNAVAILABLE, name_span))?;
-        let workgroup = if stage == ShaderStageSet::COMPUTE {
+        let workgroup = if [
+            ShaderStageSet::COMPUTE,
+            ShaderStageSet::TASK,
+            ShaderStageSet::MESH,
+        ]
+        .contains(&stage)
+        {
             self.workgroup(&function.attributes)
         } else {
             None
         };
+        let has_task_payload = find(&function.attributes, self.source, "payload").is_some();
         let site = |direction| Site {
             stage,
             direction,
             workgroup,
+            has_task_payload,
         };
         let mut inputs = IoSet::default();
         for (parameter, ty) in function.parameters.iter().zip(params) {
@@ -296,7 +329,13 @@ impl<'a> Cx<'_, 'a> {
             if stage == ShaderStageSet::COMPUTE {
                 return Err(fail(COMPUTE_RETURN, return_type.span));
             }
+            if stage == ShaderStageSet::MESH {
+                return Err(fail(MESH_RETURN, return_type.span));
+            }
             let ty = ret.ok_or_else(|| fail(UNAVAILABLE, return_type.span))?;
+            if stage == ShaderStageSet::TASK {
+                self.task_return(&return_type.attributes, &ty, return_type.span)?;
+            }
             let mut outputs = IoSet::default();
             self.item(
                 &mut outputs,
@@ -305,8 +344,332 @@ impl<'a> Cx<'_, 'a> {
                 &ty,
                 return_type.span,
             )?;
+        } else if stage == ShaderStageSet::TASK {
+            return Err(fail(TASK_RETURN, name_span));
+        }
+        if stage == ShaderStageSet::MESH {
+            self.mesh_output(
+                &function.attributes,
+                site(StageIoDirection::Input),
+                name_span,
+            )?;
+        }
+        if let Some(a) = find(&function.attributes, self.source, "incoming_payload")
+            && !matches!(
+                self.module_var(a),
+                Some((_, AddressSpace::IncomingRayPayload, _))
+            )
+        {
+            return Err(fail(INCOMING_VAR, a.span));
         }
         Ok(())
+    }
+
+    /// 段・`@payload`・`@incoming_payload` の属性が要る `enable` を照らす。
+    fn declared(&self, attributes: &[Attribute]) -> Result<(), RuleFailure> {
+        for attribute in attributes {
+            let (name, message) = match attribute.name.text(self.source) {
+                Some("task" | "mesh" | "payload") => ("wgpu_mesh_shader", NEEDS_MESH_ENABLE),
+                Some(
+                    "ray_generation" | "any_hit" | "closest_hit" | "miss" | "incoming_payload",
+                ) => ("wgpu_ray_tracing_pipeline", NEEDS_RAY_ENABLE),
+                _ => continue,
+            };
+            if !self.enabled.contains(name) {
+                return Err(fail(message, attribute.span));
+            }
+        }
+        Ok(())
+    }
+
+    /// 属性の引数が指すモジュールの `var`。宣言の添字・空間・指す先の型。
+    fn module_var(&self, attribute: &Attribute) -> Option<(u32, AddressSpace, &Type)> {
+        let argument = attribute.arguments.as_ref()?.first()?;
+        let ExpressionKind::Identifier(ident) = &argument.kind else {
+            return None;
+        };
+        let Binding::Module(number) = self.resolution.binding(&ident.name)? else {
+            return None;
+        };
+        let typed = self.checker.module_value(number)?;
+        let Type::Reference { space, store } = &typed.ty else {
+            return None;
+        };
+        Some((number, *space, store))
+    }
+
+    /// `@payload` の置き場と、届く `task_payload` の `var`、受け渡しの型の大きさを照らす。
+    fn payload(
+        &self,
+        entry: &EntryPoint,
+        attributes: &[Attribute],
+        name_span: Span,
+    ) -> Result<(), RuleFailure> {
+        let payload = find(attributes, self.source, "payload");
+        let task_or_mesh = [ShaderStageSet::TASK, ShaderStageSet::MESH].contains(&entry.stage);
+        if let Some(a) = payload
+            && !task_or_mesh
+        {
+            return Err(fail(PAYLOAD_STAGE, a.span));
+        }
+        if payload.is_none() && entry.stage == ShaderStageSet::TASK {
+            return Err(fail(PAYLOAD_MISSING, name_span));
+        }
+        let mut own = None;
+        if let Some(a) = payload {
+            let Some((number, AddressSpace::TaskPayload, store)) = self.module_var(a) else {
+                return Err(fail(PAYLOAD_VAR, a.span));
+            };
+            own = Some(number);
+            self.payload_size(store, a.span)?;
+        }
+        if !task_or_mesh {
+            return Ok(());
+        }
+        for &variable in &entry.variables {
+            let Some(typed) = self.checker.module_value(variable) else {
+                continue;
+            };
+            let Type::Reference { space, .. } = &typed.ty else {
+                continue;
+            };
+            if *space == AddressSpace::TaskPayload && own != Some(variable) {
+                let span = usize::try_from(variable)
+                    .ok()
+                    .and_then(|i| self.unit.declarations.get(i))
+                    .and_then(|d| match d {
+                        Declaration::Variable(v) => Some(v.span),
+                        _ => None,
+                    })
+                    .unwrap_or(name_span);
+                return Err(fail(PAYLOAD_OTHER, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// 受け渡しの型の大きさが 4 バイト以上であること。個数が `override` の配列を含む型は照らさない。
+    fn payload_size(&self, store: &Type, span: Span) -> Result<(), RuleFailure> {
+        if self.has_override(store, span)? {
+            return Ok(());
+        }
+        let table = struct_layouts(
+            self.checker,
+            self.unit,
+            self.source,
+            self.resolution,
+            self.evaluator,
+            &|_| None,
+            self.budget,
+        )
+        .map_err(layout_failure)?;
+        let layout = layout_of(store, &table, &|_| None, Mode::Any, self.budget, span)
+            .map_err(layout_failure)?;
+        match layout.and_then(|l| l.size()) {
+            Some(size) if size < 4 => Err(fail(PAYLOAD_SIZE, span)),
+            _ => Ok(()),
+        }
+    }
+
+    /// 型の中（入れ子の構造体を含む）に、個数が `override` の配列があるか。作業列でたどる。
+    fn has_override(&self, ty: &Type, span: Span) -> Result<bool, RuleFailure> {
+        let mut pending = vec![ty];
+        let mut seen: HashSet<u32> = HashSet::new();
+        while let Some(current) = pending.pop() {
+            self.budget.tick(1, span)?;
+            if has_override_count(current) {
+                return Ok(true);
+            }
+            let mut leaf = current;
+            while let Type::Array { element, .. } = leaf {
+                leaf = element;
+            }
+            if let Type::Struct(number) = leaf
+                && seen.insert(*number)
+                && let Some(types) = self.checker.struct_member_types(*number)
+            {
+                pending.extend(types);
+            }
+        }
+        Ok(false)
+    }
+
+    /// task の戻り値は `@builtin(mesh_task_size)` の `vec3<u32>` だけ。
+    fn task_return(
+        &self,
+        attributes: &[Attribute],
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), RuleFailure> {
+        let named = find(attributes, self.source, "builtin")
+            .and_then(|a| a.arguments.as_ref())
+            .and_then(|a| a.first())
+            .and_then(|a| self.checker.enumerant_text(a).ok())
+            == Some("mesh_task_size");
+        let vec3_u32 = matches!(
+            ty,
+            Type::Vector {
+                size: VectorSize::Three,
+                scalar: Scalar::Concrete(WgslScalar::U32),
+            }
+        );
+        if named && vec3_u32 {
+            Ok(())
+        } else {
+            Err(fail(TASK_RETURN, span))
+        }
+    }
+
+    /// `@mesh` の出力の変数と、頂点・プリミティブの出力の構造体を照らす。
+    fn mesh_output(
+        &self,
+        attributes: &[Attribute],
+        site: Site,
+        name_span: Span,
+    ) -> Result<(), RuleFailure> {
+        let Some(mesh) = find(attributes, self.source, "mesh") else {
+            return Err(fail(MESH_VAR, name_span));
+        };
+        let Some((_, AddressSpace::Workgroup, Type::Struct(number))) = self.module_var(mesh) else {
+            return Err(fail(MESH_VAR, mesh.span));
+        };
+        let decl = usize::try_from(*number)
+            .ok()
+            .and_then(|i| self.unit.declarations.get(i));
+        let (Some(Declaration::Struct(decl)), Some(types)) =
+            (decl, self.checker.struct_member_types(*number))
+        else {
+            return Err(fail(UNAVAILABLE, mesh.span));
+        };
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut elements: [Option<u32>; 2] = [None, None];
+        for (member, ty) in decl.members.iter().zip(types) {
+            self.budget.tick(1, member.span)?;
+            let name = match (
+                find(&member.attributes, self.source, "builtin"),
+                find(&member.attributes, self.source, "location"),
+            ) {
+                (Some(builtin), None) => builtin
+                    .arguments
+                    .as_ref()
+                    .and_then(|a| a.first())
+                    .and_then(|a| self.checker.enumerant_text(a).ok()),
+                _ => None,
+            };
+            let Some(name) = name else {
+                return Err(fail(MESH_MEMBERS, member.span));
+            };
+            if !["vertex_count", "primitive_count", "vertices", "primitives"].contains(&name)
+                || !seen.insert(name)
+            {
+                return Err(fail(MESH_MEMBERS, member.span));
+            }
+            let usage = BuiltinValueUse::new(
+                name,
+                site.stage,
+                StageIoDirection::MeshOutputVariable,
+                stage_io_type(ty),
+            );
+            check_builtin_value(&usage, self.enabled, &RulesOnly).map_err(|error| {
+                RuleFailure::Rule {
+                    error,
+                    span: member.span,
+                }
+            })?;
+            let slot = match name {
+                "vertices" => 0,
+                "primitives" => 1,
+                _ => continue,
+            };
+            let Type::Array { element, count } = ty else {
+                return Err(fail(MESH_MEMBER_TYPE, member.span));
+            };
+            if matches!(count, ArrayCount::Runtime) {
+                return Err(fail(MESH_MEMBER_TYPE, member.span));
+            }
+            let Type::Struct(element) = element.as_ref() else {
+                return Err(fail(MESH_ELEMENT, member.span));
+            };
+            if let Some(cell) = elements.get_mut(slot) {
+                *cell = Some(*element);
+            }
+        }
+        let [Some(vertex), Some(primitive)] = elements else {
+            return Err(fail(MESH_MEMBERS, decl.name.span));
+        };
+        let mut vertex_set = IoSet::default();
+        self.mesh_struct(
+            &mut vertex_set,
+            Site {
+                direction: StageIoDirection::MeshVertexOutput,
+                ..site
+            },
+            vertex,
+            mesh.span,
+        )?;
+        let mut primitive_set = IoSet {
+            locations: std::mem::take(&mut vertex_set.locations),
+            builtins: HashSet::new(),
+        };
+        let indices = self.mesh_struct(
+            &mut primitive_set,
+            Site {
+                direction: StageIoDirection::MeshPrimitiveOutput,
+                ..site
+            },
+            primitive,
+            mesh.span,
+        )?;
+        if indices != 1 {
+            return Err(fail(MESH_INDEX, mesh.span));
+        }
+        Ok(())
+    }
+
+    /// 頂点・プリミティブの出力の構造体のメンバーを照らす。添字の組み込み値の数を返す。
+    fn mesh_struct(
+        &self,
+        set: &mut IoSet<'a>,
+        site: Site,
+        number: u32,
+        span: Span,
+    ) -> Result<u32, RuleFailure> {
+        let decl = usize::try_from(number)
+            .ok()
+            .and_then(|i| self.unit.declarations.get(i));
+        let (Some(Declaration::Struct(decl)), Some(types)) =
+            (decl, self.checker.struct_member_types(number))
+        else {
+            return Err(fail(UNAVAILABLE, span));
+        };
+        let mut indices = 0u32;
+        for (member, ty) in decl.members.iter().zip(types) {
+            self.budget.tick(1, member.span)?;
+            if let Some(a) = find(&member.attributes, self.source, "blend_src") {
+                return Err(fail(BLEND_STAGE, a.span));
+            }
+            if !self.bound(&member.attributes) {
+                return Err(fail(MEMBER_NEEDS_BINDING, member.span));
+            }
+            if site.direction == StageIoDirection::MeshPrimitiveOutput
+                && find(&member.attributes, self.source, "location").is_some()
+                && find(&member.attributes, self.source, "per_primitive").is_none()
+            {
+                return Err(fail(MESH_PER_PRIMITIVE, member.span));
+            }
+            self.leaf(set, site, &member.attributes, ty)?;
+            let builtin = find(&member.attributes, self.source, "builtin")
+                .and_then(|a| a.arguments.as_ref())
+                .and_then(|a| a.first())
+                .and_then(|a| self.checker.enumerant_text(a).ok());
+            if matches!(
+                builtin,
+                Some("point_index" | "line_indices" | "triangle_indices")
+            ) {
+                indices = indices.saturating_add(1);
+            }
+        }
+        Ok(indices)
     }
 
     /// 仮引数・戻り値 1 件。束縛が無ければ構造体を 1 段だけ展開する。
@@ -368,6 +731,7 @@ impl<'a> Cx<'_, 'a> {
         if let Some(a) = find(attributes, self.source, "per_primitive")
             && !(site.stage == ShaderStageSet::FRAGMENT
                 && site.direction == StageIoDirection::Input)
+            && site.direction != StageIoDirection::MeshPrimitiveOutput
         {
             return Err(fail(PER_PRIMITIVE, a.span));
         }
@@ -394,6 +758,9 @@ impl<'a> Cx<'_, 'a> {
             if let Some(size) = site.workgroup {
                 usage = usage.with_workgroup_size(size);
             }
+            if site.stage == ShaderStageSet::MESH {
+                usage = usage.with_task_payload(site.has_task_payload);
+            }
             return check_builtin_value(&usage, self.enabled, &RulesOnly).map_err(|error| {
                 RuleFailure::Rule {
                     error,
@@ -404,7 +771,12 @@ impl<'a> Cx<'_, 'a> {
         let Some(location) = find(attributes, self.source, "location") else {
             return Err(fail(UNAVAILABLE, Span::new(0, 0)));
         };
-        if site.stage == ShaderStageSet::COMPUTE {
+        let mesh_output = matches!(
+            site.direction,
+            StageIoDirection::MeshVertexOutput | StageIoDirection::MeshPrimitiveOutput
+        );
+        if ![ShaderStageSet::VERTEX, ShaderStageSet::FRAGMENT].contains(&site.stage) && !mesh_output
+        {
             return Err(fail(COMPUTE_LOCATION, location.span));
         }
         let interpolate = find(attributes, self.source, "interpolate");
@@ -666,6 +1038,250 @@ mod tests {
         .unwrap();
         let mut failed = false;
         for n in 1..2000 {
+            match validate_with(&m, &Budget::with_limit(n)) {
+                Err(f) => {
+                    let ContractError::ArtifactRejected { reason, .. } = f.to_contract_error()
+                    else {
+                        panic!()
+                    };
+                    assert!(reason.contains("too many validation steps"), "{reason}");
+                    failed = true;
+                }
+                Ok(_) => {
+                    assert!(failed);
+                    return;
+                }
+            }
+        }
+        panic!("never passed");
+    }
+
+    const MESH_HEAD: &str = "enable wgpu_mesh_shader;\n\
+        var<task_payload> p: vec4f;\n\
+        struct V { @builtin(position) pos: vec4f, @location(0) a: vec4f }\n\
+        struct P { @builtin(triangle_indices) t: vec3u, @location(1) @per_primitive b: vec4f }\n\
+        struct Out { @builtin(vertex_count) vc: u32, @builtin(primitive_count) pc: u32, @builtin(vertices) v: array<V, 3>, @builtin(primitives) p: array<P, 1> }\n\
+        var<workgroup> o: Out;\n";
+
+    fn mesh(extra: &str, body: &str) -> String {
+        format!("{MESH_HEAD}{extra}@mesh(o) @payload(p) @workgroup_size(1) fn m() {body}")
+    }
+
+    fn task() -> &'static str {
+        "@task @payload(p) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }"
+    }
+
+    // TASK-1619: task・mesh・fragment がそろったモジュールを受理する。
+    #[test]
+    fn mesh_pipeline_accepted() {
+        accept(&format!(
+            "{}\n{}\n@fragment fn f(@location(0) a: vec4f, @location(1) @per_primitive b: vec4f) {{}}",
+            mesh("", "{}"),
+            task()
+        ));
+        accept(&mesh("", "{}"));
+        accept(
+            &mesh("", "{}")
+                .replace("@payload(p) ", "")
+                .replace("var<task_payload> p: vec4f;", ""),
+        );
+    }
+
+    // TASK-1619: 同じ組み込み値は頂点の出力とプリミティブの出力の両方に置ける。
+    #[test]
+    fn mesh_builtin_per_struct() {
+        accept(
+            &mesh("", "{}")
+                .replace("t: vec3u,", "t: vec3u, q: vec4f,")
+                .replace(
+                    "struct P { @builtin(triangle_indices) t: vec3u, q: vec4f,",
+                    "struct P { @builtin(triangle_indices) t: vec3u, @builtin(position) q: vec4f,",
+                ),
+        );
+    }
+
+    // TASK-1619: task の戻り値と @payload。
+    #[test]
+    fn task_rules() {
+        let head =
+            "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\nvar<private> g: vec3u;\n";
+        let r = reject(&format!(
+            "{head}@task @payload(p) @workgroup_size(1) fn t() {{}}"
+        ));
+        assert!(r.contains("mesh_task_size"), "{r}");
+        reject(&format!(
+            "{head}struct S {{ @builtin(mesh_task_size) a: vec3u }}\n@task @payload(p) @workgroup_size(1) fn t() -> S {{ return S(); }}"
+        ));
+        reject(&format!(
+            "{head}@task @payload(p) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3<i32> {{ return vec3<i32>(); }}"
+        ));
+        reject(&format!(
+            "{head}@task @payload(p) @workgroup_size(1) fn t() -> @location(0) vec3u {{ return vec3u(); }}"
+        ));
+        reject(&format!(
+            "{head}@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u {{ return vec3u(); }}"
+        ));
+        reject(&format!(
+            "{head}@task @payload(g) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u {{ return vec3u(); }}"
+        ));
+        reject(
+            "enable wgpu_mesh_shader;\n@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+        reject(
+            "enable wgpu_mesh_shader;\nconst c = 1;\n@task @payload(c) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+        reject(
+            "@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+    }
+
+    // TASK-1619: @payload の置き場・届く var・大きさ。
+    #[test]
+    fn payload_rules() {
+        let head = "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n";
+        reject(&format!(
+            "{head}@compute @payload(p) @workgroup_size(1) fn c() {{}}"
+        ));
+        reject(&format!(
+            "{head}@vertex @payload(p) fn v() -> @builtin(position) vec4f {{ return vec4f(); }}"
+        ));
+        reject(&format!("{head}@fragment @payload(p) fn f() {{}}"));
+        reject(&mesh(
+            "var<task_payload> q: f32;\nfn h() -> f32 { return q; }\n",
+            "{ _ = h(); }",
+        ));
+        let r = reject(
+            "enable f16;\nenable wgpu_mesh_shader;\nvar<task_payload> p: f16;\n@task @payload(p) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+        assert!(r.contains("smaller than 4 bytes"), "{r}");
+        accept(
+            "enable wgpu_mesh_shader;\nvar<task_payload> p: array<u32, 4>;\n@task @payload(p) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+    }
+
+    // TASK-1619: mesh の戻り値と出力の変数。
+    #[test]
+    fn mesh_variable_rules() {
+        let r = reject(&mesh("", "-> u32 { return 0; }"));
+        assert!(r.contains("mesh entry point"), "{r}");
+        let bad = |from: &str, to: &str| reject(&mesh("", "{}").replace(from, to));
+        bad("var<workgroup> o: Out;", "var<private> o: Out;");
+        bad("var<workgroup> o: Out;", "var<workgroup> o: u32;");
+        bad("@builtin(vertex_count) vc: u32,", "pc0: u32,");
+        bad(
+            "@builtin(vertex_count) vc: u32,",
+            "@builtin(vertex_count) vc: u32, @builtin(vertex_count) vc2: u32,",
+        );
+        bad(
+            "@builtin(vertex_count) vc: u32",
+            "@builtin(vertex_count) vc: i32",
+        );
+        bad("array<V, 3>", "array<V>");
+        bad(
+            "@builtin(primitives) p: array<P, 1>",
+            "@builtin(position) p: vec4f",
+        );
+        bad("array<P, 1>", "array<u32, 1>");
+        bad("@builtin(vertex_count) vc: u32,", "@location(0) vc: u32,");
+        accept(&mesh("override k: u32 = 3;\n", "{}").replace("array<V, 3>", "array<V, k>"));
+    }
+
+    // TASK-1619: 頂点・プリミティブの出力の構造体。
+    #[test]
+    fn mesh_output_structs() {
+        let bad = |from: &str, to: &str| reject(&mesh("", "{}").replace(from, to));
+        bad("@location(0) a: vec4f }", "a: vec4f }");
+        bad(
+            "@location(0) a: vec4f }",
+            "@location(0) @per_primitive a: vec4f }",
+        );
+        bad("@location(1) @per_primitive b", "@location(1) b");
+        bad("@builtin(triangle_indices) t: vec3u, ", "");
+        bad(
+            "@builtin(triangle_indices) t: vec3u,",
+            "@builtin(triangle_indices) t: vec3u, @builtin(line_indices) l: vec2u,",
+        );
+        bad(
+            "@location(1) @per_primitive b: vec4f",
+            "@location(1) @per_primitive b: vec4u",
+        );
+        bad("@location(1) @per_primitive", "@location(0) @per_primitive");
+        accept(&mesh("", "{}").replace(
+            "@location(1) @per_primitive b: vec4f",
+            "@location(1) @per_primitive @interpolate(flat) b: vec4u",
+        ));
+    }
+
+    // TASK-1619: mesh の入力。
+    #[test]
+    fn mesh_inputs() {
+        let draw = |payload: bool| {
+            let m = format!("enable draw_index;\n{}", mesh("", "{}"));
+            let m = m.replace("fn m()", "fn m(@builtin(draw_index) d: u32)");
+            if payload {
+                m
+            } else {
+                m.replace("@payload(p) ", "")
+                    .replace("var<task_payload> p: vec4f;", "")
+            }
+        };
+        reject(&draw(true));
+        accept(&draw(false));
+        reject(
+            "enable subgroups;\nenable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n@task @payload(p) @workgroup_size(8, 2) fn t(@builtin(subgroup_id) i: u32) -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+        reject(
+            &task()
+                .replace("fn t()", "fn t(@location(0) a: f32)")
+                .replace(
+                    "@task",
+                    "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n@task",
+                ),
+        );
+        reject(&mesh("", "{}").replace("fn m()", "fn m(@location(0) a: f32)"));
+    }
+
+    const RAY: &str = "enable wgpu_ray_tracing_pipeline;\nvar<incoming_ray_payload> ip: f32;\nvar<private> g: f32;\n";
+
+    // TASK-1619: レイの入口点。
+    #[test]
+    fn ray_entries() {
+        accept(&format!(
+            "{RAY}@ray_generation fn r(@builtin(ray_invocation_id) i: vec3u) {{}}"
+        ));
+        accept(&format!(
+            "{RAY}@miss @incoming_payload(ip) fn m(@builtin(world_ray_origin) o: vec3f) {{}}"
+        ));
+        accept(&format!(
+            "{RAY}@closest_hit @incoming_payload(ip) fn c(@builtin(instance_index) i: u32) {{}}"
+        ));
+        reject(&format!(
+            "{RAY}@ray_generation fn r(@builtin(world_ray_origin) o: vec3f) {{}}"
+        ));
+        reject(&format!(
+            "{RAY}@ray_generation fn r() -> u32 {{ return 0; }}"
+        ));
+        reject(&format!(
+            "{RAY}@ray_generation fn r(@location(0) a: f32) {{}}"
+        ));
+        reject(&format!("{RAY}@miss @incoming_payload(g) fn m() {{}}"));
+    }
+
+    // TASK-1619: 段の宣言の enable。
+    #[test]
+    fn stage_enables() {
+        reject("@ray_generation fn r() {}");
+        reject(
+            "@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        );
+    }
+
+    // TASK-1619: mesh のモジュールも手数の上限で拒否する。
+    #[test]
+    fn mesh_step_limit() {
+        let m = check_source(&format!("{}\n{}", mesh("", "{}"), task())).unwrap();
+        let mut failed = false;
+        for n in 1..4000 {
             match validate_with(&m, &Budget::with_limit(n)) {
                 Err(f) => {
                     let ContractError::ArtifactRejected { reason, .. } = f.to_contract_error()
