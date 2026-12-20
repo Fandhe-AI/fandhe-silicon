@@ -60,3 +60,62 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::vertex_for
 ```text
 cargo test -p fandhe-silicon-core --features graphics --test graphics_vertex_format
 ```
+
+## 完了の条件の確かめ（6/6）
+
+引く対象は、2/6 の squash `77246b932e05b9fd7e9da79ec6eb9d81db27f119` と 4/6 の squash `587b4a4397129f8bb131c0c626b4fbfd8ad6e661`。件数は `git grep` の出力の行数と `cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。どれも 1 件。`ALL` だけは `git grep -nE '^ *pub const ALL\b'` で引いた。1 件。
+
+| 種別 | コミット | ファイル | 名前 | 件数 |
+| ---- | -------- | -------- | ---- | ---- |
+| 型 3 | 2/6 | `crates/core/src/graphics/vertex_format.rs` | `VertexFormat`・`VertexShaderScalar`・`VertexShaderInput` | 各 1 |
+| 関数 5 | 2/6 | 同上 | `byte_size`・`shader_input`・`is_64bit`・`scalar`・`components` | 各 1 |
+| 定数 1 | 2/6 | 同上 | `ALL` | 1 |
+| module の中の試験 3 | 2/6 | 同上 | `vertex_format_all_is_complete_and_in_order`・`vertex_format_values_match_expected_table_for_all_formats`・`vertex_shader_scalar_values_are_complete_and_in_order` | 各 1 |
+| 外の crate の試験 8 | 4/6 | `crates/core/tests/graphics_vertex_format.rs` | `variant_names_match_the_literal_list`・`integer_formats_match_the_table`・`normalized_formats_match_the_table`・`float_formats_match_the_table`・`float64_formats_have_no_shader_input`・`packed_formats_match_the_table`・`values_are_distinct_and_bounded`・`functions_are_usable_in_const` | 各 1 |
+
+### `ALL` の要素の数
+
+4/6 の squash の `vertex_format.rs` で、`pub const ALL` の行から次の `];` までの `^ *Self::` の行を `awk` で数えた。件数は 45。
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features graphics --test graphics_vertex_format` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --lib graphics::vertex_format` | 3 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::vertex_format` | 8（通常 5 + `compile_fail` 3） | 0 | 0 |
+
+### feature なしの実行
+
+`cargo test -p fandhe-silicon-core`（feature なし）は成功し、出力で `graphics_vertex_format` を検索した件数は 0。この試験のファイルは流れない（`[[test]]` に `required-features = ["graphics"]` がある）。
+
+### `make public-api-check`
+
+終了コードは 0。最後の行は `ok: 10 public API document(s) checked` で始まる。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`vertex_format.rs` と `graphics_vertex_format.rs` のどちらも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`c^..c`）で測った。4/6 が `crates/core/Cargo.toml` に足したのは `[[test]]` の 1 項目（`name = "graphics_vertex_format"`・`required-features = ["graphics"]`）だけで、依存の行ではない。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/6 | `77246b93` | 0 行 | 0 | 0 |
+| 4/6 | `587b4a43` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 4/6 を祖先に持つ main の push の run | `50493816186` |
+| run の head | `97a4136f3771a10cb9928379a3be48e004433c14` |
+| 結論 | success |
+
+2/6 の squash 自身の push の run（`50489339950`）と 4/6 の squash 自身の push の run（`50493289570`）の結論は、どちらも cancelled。
