@@ -543,8 +543,12 @@ mod tests {
     // TASK-1619: 書き込み専用の `storage`・`atomic` の空間は、ここでは見ない。`bool` の置き場は、この関数の句では拒否しない。
     #[test]
     fn leaves_other_stages_rules_alone() {
-        accepted("@group(0) @binding(0) var<storage, write> s: array<u32>;");
-        accepted("var<private> a: atomic<u32>;");
+        for source in [
+            "@group(0) @binding(0) var<storage, write> s: array<u32>;",
+            "var<private> a: atomic<u32>;",
+        ] {
+            assert!(reject_reason(source).is_some_and(|r| !r.ends_with(super::TYPE_SPACE)));
+        }
         let source = "@group(0) @binding(0) var<uniform> u: bool;";
         assert!(reject_reason(source).is_some_and(|r| !r.ends_with(super::TYPE_SPACE)));
     }

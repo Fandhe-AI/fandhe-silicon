@@ -110,6 +110,7 @@ impl Scan<'_> {
             Seen::Expression(e) => pending.push(e),
             Seen::Call(call) => self.call(checker, locals, call, &mut pending)?,
             Seen::Type(spec) => push_type(spec, &mut pending),
+            Seen::Write { .. } => {}
         }
         self.drain(checker, locals, pending)
     }
