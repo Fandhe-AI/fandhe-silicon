@@ -180,3 +180,96 @@ fn backend_new_copies_values_without_checking() {
         _ => panic!("unexpected variant"),
     }
 }
+
+#[test]
+fn rest_binding_type_constructors_build_matching_variants() {
+    use fandhe_silicon_core::binding::{SamplerBindingType, TextureSampleType};
+    use fandhe_silicon_core::texture::{StorageTextureAccess, TextureViewDimension};
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    for ty in [
+        SamplerBindingType::Filtering,
+        SamplerBindingType::NonFiltering,
+        SamplerBindingType::Comparison,
+    ] {
+        assert!(matches!(
+            BindingType::sampler(ty),
+            BindingType::Sampler { ty: t, .. } if t == ty
+        ));
+    }
+    assert_ne!(
+        BindingType::sampler(SamplerBindingType::Filtering),
+        BindingType::sampler(SamplerBindingType::Comparison)
+    );
+
+    for st in [
+        TextureSampleType::Float { filterable: true },
+        TextureSampleType::Float { filterable: false },
+        TextureSampleType::Depth,
+        TextureSampleType::Sint,
+        TextureSampleType::Uint,
+    ] {
+        let t = BindingType::texture(st, TextureViewDimension::D2Array, true);
+        assert!(matches!(
+            t,
+            BindingType::Texture {
+                sample_type,
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: true,
+                ..
+            } if sample_type == st
+        ));
+    }
+    assert_ne!(
+        BindingType::texture(TextureSampleType::Depth, TextureViewDimension::D2, false),
+        BindingType::texture(TextureSampleType::Depth, TextureViewDimension::D2, true)
+    );
+
+    let s = BindingType::storage_texture(
+        StorageTextureAccess::ReadWrite,
+        TextureFormat::Rgba8Unorm,
+        TextureViewDimension::D1,
+    );
+    assert!(matches!(
+        s,
+        BindingType::StorageTexture {
+            access: StorageTextureAccess::ReadWrite,
+            format: TextureFormat::Rgba8Unorm,
+            view_dimension: TextureViewDimension::D1,
+            ..
+        }
+    ));
+    assert_ne!(
+        s,
+        BindingType::storage_texture(
+            StorageTextureAccess::Atomic,
+            TextureFormat::Rgba8Unorm,
+            TextureViewDimension::D1,
+        )
+    );
+
+    assert!(matches!(
+        BindingType::acceleration_structure(true),
+        BindingType::AccelerationStructure {
+            vertex_return: true,
+            ..
+        }
+    ));
+    assert_ne!(
+        BindingType::acceleration_structure(true),
+        BindingType::acceleration_structure(false)
+    );
+
+    assert_eq!(
+        BindingType::external_texture(),
+        BindingType::external_texture()
+    );
+    assert!(matches!(
+        BindingType::external_texture(),
+        BindingType::ExternalTexture { .. }
+    ));
+    assert_ne!(
+        BindingType::external_texture(),
+        BindingType::sampler(SamplerBindingType::Filtering)
+    );
+}
