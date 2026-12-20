@@ -11,16 +11,17 @@ use super::ast::{TemplateList, TranslationUnit, TypeSpecifier};
 use super::builtin_function::{
     check_atomic_type, check_cooperative_matrix_type, check_ray_struct_type,
 };
-use super::resolve::{Resolution, SemanticError};
+use super::resolve::{Binding, Resolution, SemanticError};
 use super::span::Span;
 use super::type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
     check_texture_type,
 };
-use super::typecheck::{Checker, LocalTypes};
+use super::typecheck::{Checker, LocalTypes, Typed};
 use super::typecheck_stmt::Seen;
 use super::types::{NamedType, Scalar, TextureClass, TextureDim, Type};
 use super::validate::{Budget, RulesOnly};
+use super::validate_builtin::check_call;
 use super::{CooperativeMatrixSize, WgslScalar};
 use crate::binding::ShaderStageSet;
 use crate::error::ContractError;
@@ -183,7 +184,20 @@ fn texture_spelling(dim: TextureDim, arrayed: bool, class: &TextureClass) -> &'s
 pub(super) struct Acceptor<'c> {
     enabled: &'c EnabledExtensions,
     budget: &'c Budget,
+    resolution: &'c Resolution,
+    source: &'c str,
     summaries: Vec<Option<Summary>>,
+    /// 関数の宣言の範囲（先頭・終わり・宣言の添字）。宣言の順で、重ならない。
+    functions: Vec<(u32, u32, usize)>,
+}
+
+/// 呼び出しの式を照らすときの文脈。
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    /// 宣言ごとの段の和。
+    stages: &'a [ShaderStageSet],
+    /// 構文の上で定数式になる位置か。
+    constant: bool,
 }
 
 impl<'c> Acceptor<'c> {
@@ -191,7 +205,8 @@ impl<'c> Acceptor<'c> {
     pub(super) fn new(
         checker: &Checker<'_>,
         unit: &TranslationUnit,
-        resolution: &Resolution,
+        source: &'c str,
+        resolution: &'c Resolution,
         enabled: &'c EnabledExtensions,
         budget: &'c Budget,
     ) -> Result<Self, SemanticError> {
@@ -246,10 +261,22 @@ impl<'c> Acceptor<'c> {
                 *entry = Some(summary);
             }
         }
+        let mut functions = Vec::new();
+        for (slot, declaration) in unit.declarations.iter().enumerate() {
+            if let Declaration::Function(d) = declaration
+                && let Some(end) = d.span.end()
+            {
+                budget.tick(1, d.span)?;
+                functions.push((d.span.offset, end, slot));
+            }
+        }
         Ok(Self {
             enabled,
             budget,
+            resolution,
+            source,
             summaries,
+            functions,
         })
     }
 
@@ -413,7 +440,11 @@ impl<'c> Acceptor<'c> {
             let of = stages.get(slot).copied().unwrap_or(ShaderStageSet::NONE);
             let unavailable = |span| RuleFailure::from(SemanticError::new(UNAVAILABLE, span));
             let none = LocalTypes::default();
-            let args = |spec: &TypeSpecifier| self.template_args(checker, &none, spec);
+            let context = Context {
+                stages,
+                constant: false,
+            };
+            let args = |spec: &TypeSpecifier| self.template_args(checker, &none, spec, context);
             match declaration {
                 Declaration::Variable(d) => {
                     if let Some(t) = &d.ty {
@@ -460,7 +491,17 @@ impl<'c> Acceptor<'c> {
                         .module_value(index)
                         .ok_or_else(|| unavailable(d.span))?;
                     self.walk(&typed.ty, None, ShaderStageSet::NONE, span)?;
-                    self.expressions(checker, &LocalTypes::default(), vec![&d.initializer], None)?;
+                    let context = Context {
+                        stages,
+                        constant: true,
+                    };
+                    self.expressions(
+                        checker,
+                        &LocalTypes::default(),
+                        vec![&d.initializer],
+                        None,
+                        context,
+                    )?;
                 }
                 Declaration::Alias(d) => {
                     args(&d.ty)?;
@@ -507,8 +548,12 @@ impl<'c> Acceptor<'c> {
         seen: &Seen<'_>,
         stages: &[ShaderStageSet],
     ) -> Result<(), RuleFailure> {
+        let context = Context {
+            stages,
+            constant: false,
+        };
         match *seen {
-            Seen::Type(spec) => self.type_spec(checker, locals, spec),
+            Seen::Type(spec) => self.type_spec(checker, locals, spec, context),
             Seen::Write {
                 space,
                 function,
@@ -524,8 +569,8 @@ impl<'c> Acceptor<'c> {
                     span,
                 )
             }
-            Seen::Expression(e) => self.expressions(checker, locals, vec![e], None),
-            Seen::Call(call) => self.expressions(checker, locals, Vec::new(), Some(call)),
+            Seen::Expression(e) => self.expressions(checker, locals, vec![e], None, context),
+            Seen::Call(call) => self.expressions(checker, locals, Vec::new(), Some(call), context),
         }
     }
 
@@ -534,10 +579,11 @@ impl<'c> Acceptor<'c> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         spec: &TypeSpecifier,
+        context: Context<'_>,
     ) -> Result<(), RuleFailure> {
         let ty = checker.type_spec(spec)?;
         self.walk(&ty, None, ShaderStageSet::NONE, spec.span)?;
-        self.template_args(checker, locals, spec)
+        self.template_args(checker, locals, spec, context)
     }
 
     /// 型の指定のテンプレート引数の式を、リテラルと呼び出しの規則へ渡す。
@@ -546,11 +592,61 @@ impl<'c> Acceptor<'c> {
         checker: &Checker<'_>,
         locals: &LocalTypes,
         spec: &TypeSpecifier,
+        context: Context<'_>,
     ) -> Result<(), RuleFailure> {
         match &spec.template_list {
-            Some(list) => self.expressions(checker, locals, list.arguments.iter().collect(), None),
+            Some(list) => self.expressions(
+                checker,
+                locals,
+                list.arguments.iter().collect(),
+                None,
+                context,
+            ),
             None => Ok(()),
         }
+    }
+
+    /// 呼び出しを型づけし、組み込み関数なら受理の規則へ渡す。結果を返す。
+    fn call(
+        &self,
+        checker: &Checker<'_>,
+        locals: &LocalTypes,
+        call: &CallExpression,
+        result_used: bool,
+        context: Context<'_>,
+    ) -> Result<Option<Typed>, RuleFailure> {
+        let typed = checker.call_typed(locals, call)?;
+        if self.resolution.binding(&call.callee.name) == Some(Binding::BuiltinFunction) {
+            self.budget.tick(1, call.span)?;
+            let word = call
+                .callee
+                .name
+                .text(self.source)
+                .ok_or_else(|| SemanticError::new(UNAVAILABLE, call.span))?;
+            check_call(
+                self.enabled,
+                word,
+                self.stages_at(call.span, context.stages),
+                typed.parameters.as_deref(),
+                result_used,
+                context.constant,
+                call.span,
+            )?;
+        }
+        Ok(typed.result)
+    }
+
+    /// 位置を含む関数が届く段の和。どの関数にも入らない位置は空。
+    fn stages_at(&self, span: Span, stages: &[ShaderStageSet]) -> ShaderStageSet {
+        let at = self
+            .functions
+            .partition_point(|&(start, _, _)| start <= span.offset);
+        at.checked_sub(1)
+            .and_then(|i| self.functions.get(i))
+            .filter(|&&(_, end, _)| span.offset < end)
+            .and_then(|&(_, _, slot)| stages.get(slot))
+            .copied()
+            .unwrap_or(ShaderStageSet::NONE)
     }
 
     /// 式の木を作業列でたどり、リテラルと呼び出しの結果の型を照らす。
@@ -562,6 +658,7 @@ impl<'c> Acceptor<'c> {
         locals: &LocalTypes,
         roots: Vec<&'x Expression>,
         call: Option<&'x CallExpression>,
+        context: Context<'_>,
     ) -> Result<(), RuleFailure> {
         enum Node<'x> {
             Expr(&'x Expression),
@@ -640,13 +737,15 @@ impl<'c> Acceptor<'c> {
                     }
                     ExpressionKind::Call(c) => {
                         self.budget.tick(size, e.span)?;
-                        checker.call_result(locals, c)?.map(|t| (t, e.span))
+                        self.call(checker, locals, c, true, context)?
+                            .map(|t| (t, e.span))
                     }
                     _ => None,
                 },
                 Node::Statement(c) => {
                     self.budget.tick(size, c.span)?;
-                    checker.call_result(locals, c)?.map(|t| (t, c.span))
+                    self.call(checker, locals, c, false, context)?
+                        .map(|t| (t, c.span))
                 }
             };
             if let Some((typed, span)) = typed {

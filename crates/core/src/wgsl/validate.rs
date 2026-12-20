@@ -338,7 +338,8 @@ pub(super) fn validate_with<'m>(
         LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
     })?;
     let enabled = EnabledExtensions::from_unit(unit, source);
-    let acceptor = Acceptor::new(&checker, unit, resolution, &enabled, budget).map_err(failed)?;
+    let acceptor =
+        Acceptor::new(&checker, unit, source, resolution, &enabled, budget).map_err(failed)?;
     let rule_error = |e: RuleFailure| match e {
         RuleFailure::Semantic(e) => failed(e),
         RuleFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
