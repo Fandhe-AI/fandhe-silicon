@@ -67,3 +67,75 @@ make doctest-error-code-check
 ```text
 cargo test -p fandhe-silicon-core --test external_texture_descriptor
 ```
+
+## 完了の条件の確かめ（4/4）
+
+TASK-1946 の 2/4（`3f546786`）と 3/4（`539cdaa7`）が足した型・関数・試験を、base `8e7fb7e1ad941a3c59e39cdba35a73ec7c8226e7` で 1 つずつ引いた出力を置く。
+
+### 型・関数・試験の所在
+
+宣言は `git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <base> -- <ファイル>` で引いた。`Default` の実装は `git grep -n '^impl Default for ExternalTextureTransferFunction' <base> -- crates/core/src/texture/external.rs`、module の宣言は `git grep -nE '(mod|use) external' <base> -- crates/core/src/texture.rs` で引いた。出力は `パス:行:宣言` の形で、先頭の `<base>:` は落とした。試験の補助の関数は載せていない。
+
+```text
+crates/core/src/texture.rs:510:mod external;
+crates/core/src/texture.rs:511:pub use external::{
+crates/core/src/texture.rs:515:mod external_check;
+crates/core/src/texture.rs:516:pub use external_check::validate_external_texture_descriptor;
+crates/core/src/texture/external.rs:31:pub enum ExternalTextureFormat {
+crates/core/src/texture/external.rs:43:    pub const fn plane_count(self) -> usize {
+crates/core/src/texture/external.rs:56:pub struct ExternalTextureTransferFunction {
+crates/core/src/texture/external.rs:67:impl Default for ExternalTextureTransferFunction {
+crates/core/src/texture/external.rs:117:pub struct ExternalTextureDescriptor<'a> {
+crates/core/src/texture/external.rs:144:    pub fn new(format: ExternalTextureFormat) -> Self {
+crates/core/src/texture/external_check.rs:42:pub fn validate_external_texture_descriptor(
+```
+
+```text
+crates/core/src/texture/external_check.rs:90:    fn new_descriptor_passes_with_own_plane_count() {
+crates/core/src/texture/external_check.rs:101:    fn each_failure_returns_its_exact_message() {
+crates/core/tests/external_texture_descriptor.rs:46:fn rgba_needs_one_plane() {
+crates/core/tests/external_texture_descriptor.rs:56:fn nv12_needs_two_planes() {
+crates/core/tests/external_texture_descriptor.rs:66:fn yu12_needs_three_planes() {
+crates/core/tests/external_texture_descriptor.rs:76:fn transfer_function_default_is_identity() {
+crates/core/tests/external_texture_descriptor.rs:93:fn transfer_function_rejects_non_finite() {
+crates/core/tests/external_texture_descriptor.rs:136:fn transforms_and_matrices_reject_non_finite() {
+crates/core/tests/external_texture_descriptor.rs:175:fn rgba_ignores_the_yuv_matrix() {
+crates/core/tests/external_texture_descriptor.rs:188:fn size_is_both_zero_or_both_non_zero() {
+crates/core/tests/external_texture_descriptor.rs:204:fn first_failure_is_returned_in_order() {
+crates/core/tests/external_texture_descriptor.rs:246:fn label_is_not_read() {
+```
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test external_texture_descriptor` | 10 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --lib texture::external` | 2 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc texture::external` | 5（実行 3・`compile_fail` 2） | 0 | 0 |
+
+### 公開 API の検査
+
+`make public-api-check` の最後の行: `ok: 10 public API document(s) checked, no wgpu-family references`
+
+### `#[ignore]` の数
+
+行頭の属性の行だけを数える。コマンドは `git show <base>:<ファイル> | grep -cE '^[[:space:]]*#\[ignore'`。
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/core/src/texture/external.rs` | 0 |
+| `crates/core/src/texture/external_check.rs` | 0 |
+| `crates/core/tests/external_texture_descriptor.rs` | 0 |
+
+### 依存と unsafe の差
+
+2/4・3/4 の squash そのものの差で測る。依存の差は `git show --format= <sha> -- Cargo.lock deps-approved.toml Cargo.toml | wc -l`、`crates/core/Cargo.toml` の差は `git show --format= <sha> -- crates/core/Cargo.toml | wc -l`、unsafe の差は `git show --format= -U0 <sha> -- crates` の変更行（`---`・`+++` を除く）のうち `unsafe` を含む行の数、`#[ignore]` の増減は `git show --format= -U0 <sha>` の変更行のうち行頭の `#[ignore` の属性の行の数。
+
+| 段 | squash | 依存の差（行） | `crates/core/Cargo.toml` の差（行） | unsafe の差（行） | `#[ignore]` の増減（行） |
+| -- | ------ | -------------- | ------------------------------------ | ----------------- | ------------------------ |
+| 2/4 | `3f546786` | 0 | 0 | 0 | 0 |
+| 3/4 | `539cdaa7` | 0 | 0 | 0 | 0 |
+
+### CI の run
+
+3/4 のマージ（`539cdaa76e7862e8e5cacc4d6357baaa1d2319bd`）を祖先に持つ main の push の run は `50609595010`（head は `539cdaa76e7862e8e5cacc4d6357baaa1d2319bd`、conclusion は success）。
