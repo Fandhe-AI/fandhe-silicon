@@ -41,6 +41,7 @@ feature は `backend-cuda`。
 - 置き場所が 1 件でもあると `None`。
 - 置き場所が空なら、`options_hash` は列を `"\n"` でつないだ文字列の `sha256_u64`。
 - `compiler_id`・`target`・`specialization_hash` は `CudaC` と同じ。
+- 定義があるときの `specialization_hash` は [cuda-cudac-defines.md](cuda-cudac-defines.md) にある。
 - NVRTC の版を保持していないとき、または列の組み立てが失敗したときは `None`。
 
 ## 拒否の値

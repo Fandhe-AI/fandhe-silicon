@@ -214,7 +214,7 @@ use fandhe_silicon_core::memory::{
 };
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
-use nvrtc_options::nvrtc_options;
+use nvrtc_options::{nvrtc_options, specialization_tag};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Cuda;
@@ -1782,9 +1782,9 @@ fn nvrtc_version_gate(version: NvrtcVersion) -> Result<(i32, i32), ContractError
 ///
 /// `CudaC`・`CudaCWithOptions`・`Ptx` で `Some` を返し、ほかの入力は `None`。`CudaC` は `nvrtc` が `Known` でないとき、または
 /// `compile_options` が失敗するときも `None`。`CudaCWithOptions` は `nvrtc` が `Known` でないとき、または `nvrtc_options` が
-/// 失敗するとき（負の compute capability・空または NUL を含む置き場所）と、置き場所が 1 件でもあるとき（改行を含む置き場所も同じ）も `None`
+/// 失敗するとき（負の compute capability・空または NUL を含む置き場所・不正な定義）と、置き場所が 1 件でもあるとき（改行を含む置き場所も同じ）も `None`
 /// （置き場所の先のヘッダの内容はキーに入らないため、ヘッダを更新しても同じキーのままになることを避ける）。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
-/// `specialization_hash` は `entry=<入口名>` の `sha256_u64`、`bounds_checked` は引数の値、`driver_version` は
+/// `specialization_hash` は `entry=<入口名>` の `sha256_u64`（`CudaCWithOptions` は定義ごとの `;define=<名前>:<値のタグ>` を渡した順に続けた文字列の `sha256_u64`）、`bounds_checked` は引数の値、`driver_version` は
 /// `driver_version` の 10 進の文字列の `sha256_u64` の `Some`。`CudaC` は `compiler_id` が `"nvrtc"`、`compiler_version` が
 /// `nvrtc <major>.<minor>` の `sha256_u64`、`options_hash` が `compile_options` の列を改行でつないだ文字列の `sha256_u64`。
 /// `CudaCWithOptions` は `compiler_id`・`compiler_version` が `CudaC` と同じで、`options_hash` が `nvrtc_options` の列を
@@ -1799,7 +1799,7 @@ fn cuda_cache_key(
     nvrtc: NvrtcVersion,
 ) -> Option<CacheKey> {
     let driver = sha256_u64(driver_version.to_string().as_bytes());
-    let (source, entry_point, compiler_id, compiler_version, options) = match input {
+    let (source, compiler_id, compiler_version, options, specialization) = match input {
         PipelineInput::CudaC {
             source,
             entry_point,
@@ -1810,10 +1810,10 @@ fn cuda_cache_key(
             let options = compile_options(capability).ok()?.options.join("\n");
             (
                 *source,
-                *entry_point,
                 "nvrtc",
                 sha256_u64(format!("nvrtc {major}.{minor}").as_bytes()),
                 options,
+                format!("entry={entry_point}"),
             )
         }
         PipelineInput::CudaCWithOptions {
@@ -1829,13 +1829,15 @@ fn cuda_cache_key(
             if !options.include_paths.is_empty() {
                 return None;
             }
-            let options = nvrtc_options(capability, options).ok()?.join("\n");
+            let list = nvrtc_options(capability, options).ok()?.join("\n");
+            // 不正な定義は上の `nvrtc_options` で落ちているので、名前に区切りの字は入らない。
+            let specialization = specialization_tag(entry_point, options.defines)?;
             (
                 *source,
-                *entry_point,
                 "nvrtc",
                 sha256_u64(format!("nvrtc {major}.{minor}").as_bytes()),
-                options,
+                list,
+                specialization,
             )
         }
         PipelineInput::Ptx {
@@ -1845,10 +1847,10 @@ fn cuda_cache_key(
             let (major, minor) = capability;
             (
                 *source,
-                *entry_point,
                 "cuda-driver-jit",
                 driver,
                 format!("sm={major}.{minor}"),
+                format!("entry={entry_point}"),
             )
         }
         _ => return None,
@@ -1860,7 +1862,7 @@ fn cuda_cache_key(
         target: "cuda-ptx",
         options_hash: sha256_u64(options.as_bytes()),
         bounds_checked,
-        specialization_hash: sha256_u64(format!("entry={entry_point}").as_bytes()),
+        specialization_hash: sha256_u64(specialization.as_bytes()),
         driver_version: Some(driver),
     })
 }
@@ -7790,6 +7792,7 @@ impl ComputeOps for CudaDevice {
     /// `cuda_cache_key` に渡す。パイプラインは作らない。
     /// NVRTC の版を保持していない device の `CudaC`・`CudaCWithOptions` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
     /// `CudaCWithOptions` は置き場所（`include_paths`）が 1 件でもあるときも `None`（ヘッダの内容がキーに入らないため）。
+    /// `CudaCWithOptions` の定義は、名前と値の型つきのタグとして渡した順に `specialization_hash` に入る。
     fn pipeline_cache_key(
         &self,
         input: &PipelineInput<'_>,
@@ -10340,6 +10343,144 @@ mod tests {
                 driver_version: Some(H_DRIVER_13000),
             })
         );
+    }
+
+    /// 定義つきの `CudaCWithOptions` のキーを、入口名を指定して組み立てる。
+    fn defines_key(entry_point: &str, defines: &[CudaDefine<'_>]) -> Option<CacheKey> {
+        cuda_cache_key(
+            &PipelineInput::CudaCWithOptions {
+                source: "src",
+                entry_point,
+                options: CudaCOptions::new().with_defines(defines),
+            },
+            false,
+            (12, 1),
+            13000,
+            NVRTC_13_0,
+        )
+    }
+
+    fn def(name: &'static str, value: FunctionConstantValue) -> CudaDefine<'static> {
+        CudaDefine { name, value }
+    }
+
+    // ART-135
+    /// 定義が空の `CudaCWithOptions` のキーは、既存の期待の定数と等しい。
+    #[test]
+    fn cuda_c_with_options_without_defines_keeps_the_key() {
+        let k = defines_key("main", &[]).unwrap();
+        assert_eq!(k.specialization_hash, H_ENTRY_MAIN);
+        assert_eq!(k.options_hash, H_ARCH_121);
+        assert_eq!(k.source_hash, H_SRC);
+        assert_eq!(k.compiler_version, H_NVRTC_13_0);
+        assert_eq!(k.driver_version, Some(H_DRIVER_13000));
+    }
+
+    // ART-135
+    /// 定義は渡した順に、名前と値の型つきのタグとして `specialization_hash` の材料に入る。
+    #[test]
+    fn defines_enter_the_specialization_hash_in_the_given_order() {
+        let k = defines_key(
+            "e",
+            &[
+                def("N", FunctionConstantValue::U32(16)),
+                def("F", FunctionConstantValue::F32(1.5)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            k.specialization_hash,
+            sha256_u64(b"entry=e;define=N:U32(16);define=F:F32(0x3fc00000)")
+        );
+    }
+
+    // ART-135
+    /// 値のタグは型に従う（`F32` は `to_bits` の 16 進 8 桁）。
+    #[test]
+    fn define_value_tags_follow_the_type() {
+        let tag = specialization_tag(
+            "e",
+            &[
+                def("A", FunctionConstantValue::Bool(false)),
+                def("B", FunctionConstantValue::I32(-5)),
+                def("C", FunctionConstantValue::F32(-0.0)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            tag,
+            "entry=e;define=A:Bool(false);define=B:I32(-5);define=C:F32(0x80000000)"
+        );
+    }
+
+    // ART-135
+    /// 値の変更・順の入れ替え・1 件の追加・`0.0` と `-0.0` の違いで、`options_hash` と `specialization_hash` の両方が変わる。
+    #[test]
+    fn changing_a_define_changes_both_hashes() {
+        let n = |v| def("N", FunctionConstantValue::U32(v));
+        let f = |v| def("F", FunctionConstantValue::F32(v));
+        let base = defines_key("e", &[n(1), f(1.5)]).unwrap();
+        let variants = [
+            defines_key("e", &[n(2), f(1.5)]).unwrap(),
+            defines_key("e", &[f(1.5), n(1)]).unwrap(),
+            defines_key(
+                "e",
+                &[n(1), f(1.5), def("G", FunctionConstantValue::Bool(true))],
+            )
+            .unwrap(),
+        ];
+        let zero = defines_key("e", &[f(0.0)]).unwrap();
+        let neg_zero = defines_key("e", &[f(-0.0)]).unwrap();
+        for (a, b) in variants
+            .iter()
+            .map(|v| (&base, v))
+            .chain([(&zero, &neg_zero)])
+        {
+            assert_ne!(a.options_hash, b.options_hash);
+            assert_ne!(a.specialization_hash, b.specialization_hash);
+            assert_eq!(
+                CacheKey {
+                    options_hash: a.options_hash,
+                    specialization_hash: a.specialization_hash,
+                    ..*b
+                },
+                *a
+            );
+        }
+    }
+
+    // ART-135
+    /// 置き場所が 1 件あると、定義があってもキーは `None`。
+    #[test]
+    fn include_paths_with_defines_return_no_key() {
+        let d = [def("N", FunctionConstantValue::U32(1))];
+        assert_eq!(
+            with_options_key(
+                CudaCOptions::new()
+                    .with_include_paths(&["/a"])
+                    .with_defines(&d),
+                (12, 1),
+                NVRTC_13_0
+            ),
+            None
+        );
+    }
+
+    // ART-135
+    /// 空の名前・重複した名前・有限でない `F32` の定義は `None`。
+    #[test]
+    fn invalid_define_returns_no_key() {
+        let bad: [&[CudaDefine<'static>]; 3] = [
+            &[def("", FunctionConstantValue::U32(1))],
+            &[
+                def("N", FunctionConstantValue::U32(1)),
+                def("N", FunctionConstantValue::U32(2)),
+            ],
+            &[def("F", FunctionConstantValue::F32(f32::NAN))],
+        ];
+        for defines in bad {
+            assert_eq!(defines_key("e", defines), None);
+        }
     }
 
     // ART-40
