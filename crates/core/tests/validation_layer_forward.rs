@@ -8,6 +8,8 @@ mod scoped_device;
 use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
 use fandhe_silicon_core::error::ContractError;
+#[cfg(any(feature = "ext-interop", feature = "graphics"))]
+use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::query_set::QuerySetHandle;
@@ -82,13 +84,28 @@ fn every_declared_method_is_forwarded() {
         }
     }
     let ops_src = include_str!("../src/validation_layer/ops.rs");
+    let graphics_src = include_str!("../src/validation_layer/graphics.rs");
     let ported = [
-        ("MemoryOps", include_str!("../src/memory/ops.rs")),
-        ("CommandQueue", include_str!("../src/execution/submit.rs")),
-        ("QuerySetOps", include_str!("../src/query_set.rs")),
+        ("MemoryOps", include_str!("../src/memory/ops.rs"), ops_src),
+        (
+            "CommandQueue",
+            include_str!("../src/execution/submit.rs"),
+            ops_src,
+        ),
+        ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
+        (
+            "ExternalInterop",
+            include_str!("../src/interop.rs"),
+            ops_src,
+        ),
+        (
+            "GraphicsOps",
+            include_str!("../src/graphics.rs"),
+            graphics_src,
+        ),
     ];
-    for (name, src) in ported {
-        let squeezed = squeeze(impl_body(ops_src, name, "ValidationLayer"));
+    for (name, src, impl_src) in ported {
+        let squeezed = squeeze(impl_body(impl_src, name, "ValidationLayer"));
         let methods = declared_methods(src, name);
         assert!(!methods.is_empty(), "no methods found in {name}");
         let mut distinct = methods.clone();
@@ -275,4 +292,95 @@ fn the_query_set_port_follows_the_inner_device() {
             ..
         })
     ));
+}
+
+/// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
+#[cfg(any(feature = "ext-interop", feature = "graphics"))]
+fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
+    const OTHER_PORTS: [&str; 14] = [
+        "create_pipeline",
+        "compute_pipeline_extension_values",
+        "create_pipeline_checked",
+        "create_pipeline_with_requirements",
+        "create_pipeline_checked_with_requirements",
+        "compile_diagnostics",
+        "begin_create_pipeline",
+        "create_texture",
+        "create_sampler",
+        "create_query_set",
+        "QuerySetOps::write_timestamp",
+        "resolve_query_set",
+        "timestamp_period",
+        "run",
+    ];
+    scoped_device::port_failable()
+        .into_iter()
+        .filter(|(name, _)| !OTHER_PORTS.contains(name))
+        .collect()
+}
+
+// DEV-173
+#[cfg(any(feature = "ext-interop", feature = "graphics"))]
+#[test]
+fn interop_and_graphics_ports_that_disappear_return_unsupported() {
+    let (inner, ops, gets) = Counted::with_ports(None, Ports::FirstOnly);
+    let device = ValidationLayer::new(Box::new(inner));
+    let rows = interop_and_graphics_failable();
+    let expected_rows = 8 * usize::from(cfg!(feature = "ext-interop"))
+        + 27 * usize::from(cfg!(feature = "graphics"));
+    assert_eq!(rows.len(), expected_rows);
+    for (name, call) in rows {
+        gets.borrow_mut().clear();
+        let op = name.rsplit("::").next().unwrap();
+        let expected = ContractError::Unsupported {
+            op,
+            backend: BackendKind::Vulkan,
+        };
+        let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+        assert_eq!(call(&device), Err(expected.clone()), "returned by {name}");
+        assert_eq!(scope.pop(), Ok(Some(expected)), "copied by {name}");
+    }
+    assert!(ops.borrow().is_empty());
+}
+
+// DEV-173
+#[cfg(feature = "graphics")]
+#[test]
+fn render_encoders_are_rejected_when_the_graphics_port_disappears() {
+    use fandhe_silicon_core::render_target::RenderTargetHandle;
+    let (inner, ops, gets) = Counted::with_ports(None, Ports::FirstOnly);
+    let device = ValidationLayer::new(Box::new(inner));
+    let target = RenderTargetHandle::__backend_new(1, 1, 1);
+    for (op, make) in [
+        (
+            "create_render_encoder",
+            (|d: &dyn Device, t: &RenderTargetHandle| {
+                d.graphics().unwrap().create_render_encoder(t)
+            }) as fn(&dyn Device, &RenderTargetHandle) -> _,
+        ),
+        ("create_render_encoder_with_depth", |d, t| {
+            d.graphics()
+                .unwrap()
+                .create_render_encoder_with_depth(t, t, [0.0; 4])
+        }),
+    ] {
+        gets.borrow_mut().clear();
+        let expected = ContractError::Unsupported {
+            op,
+            backend: BackendKind::Vulkan,
+        };
+        let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+        let encoder = make(&device, &target);
+        assert_eq!(encoder.__backend_generation(), 7, "generation of {op}");
+        assert_eq!(encoder.__backend_id(), 0, "id of {op}");
+        assert_eq!(encoder.__backend_device_id(), 0, "device id of {op}");
+        assert_eq!(encoder.__backend_rejected(), Some(&expected), "{op}");
+        assert_eq!(scope.pop(), Ok(Some(expected)), "copied by {op}");
+    }
+
+    gets.borrow_mut().clear();
+    let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    device.graphics().unwrap().destroy_offscreen_target(target);
+    assert_eq!(scope.pop(), Ok(None));
+    assert!(ops.borrow().is_empty());
 }

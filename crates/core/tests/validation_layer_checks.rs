@@ -354,3 +354,361 @@ fn checks_stop_once_the_inner_generation_differs_from_wrapping() {
     assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Ok(()));
     assert_eq!(count(&ops, "upload"), 1);
 }
+
+/// 描画・外部連携の操作の呼び出し。記録先は呼び元が持つので、同じ物で続けて呼べる。
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+type UsageRun =
+    fn(&ValidationLayer, &mut Recorders, &BufferHandle, &BufferHandle) -> Result<(), ContractError>;
+
+/// 操作が受ける 2 種の記録先。
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+struct Recorders {
+    #[cfg(feature = "graphics")]
+    render: fandhe_silicon_core::graphics::RenderEncoder,
+    #[cfg(feature = "graphics")]
+    command: CommandEncoder,
+}
+
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+impl Recorders {
+    fn new() -> Self {
+        Self {
+            #[cfg(feature = "graphics")]
+            render: fandhe_silicon_core::graphics::RenderEncoder::__backend_new(1, 1, 1),
+            #[cfg(feature = "graphics")]
+            command: encoder(),
+        }
+    }
+}
+
+/// 操作の名前・足りない用途・足りる用途・要る用途の名前・呼び出し。呼び出しの 2 つ目のバッファは、層の表に無い handle を渡す。
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+type UsageCase = (
+    &'static str,
+    BufferUsage,
+    BufferUsage,
+    &'static str,
+    UsageRun,
+);
+
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+#[allow(clippy::vec_init_then_push)]
+fn usage_cases() -> Vec<UsageCase> {
+    let mut cases: Vec<UsageCase> = Vec::new();
+    #[cfg(feature = "graphics")]
+    {
+        use fandhe_silicon_core::graphics::IndexFormat;
+        use fandhe_silicon_core::render_target::RenderTargetHandle;
+        let vertex = BufferUsage::VERTEX;
+        let index = BufferUsage::INDEX;
+        let indirect = BufferUsage::INDIRECT;
+        cases.push(("draw", index, vertex, "VERTEX", |l, r, b, _| {
+            l.graphics().unwrap().draw(&mut r.render, &pipeline(), b, 3)
+        }));
+        cases.push(("draw_ex", index, vertex, "VERTEX", |l, r, b, _| {
+            l.graphics()
+                .unwrap()
+                .draw_ex(&mut r.render, &pipeline(), b, 3, &[])
+        }));
+        cases.push((
+            "set_vertex_buffer",
+            index,
+            vertex,
+            "VERTEX",
+            |l, r, b, _| {
+                l.graphics()
+                    .unwrap()
+                    .set_vertex_buffer(&mut r.render, 0, b, 0, None)
+            },
+        ));
+        cases.push(("set_index_buffer", vertex, index, "INDEX", |l, r, b, _| {
+            l.graphics()
+                .unwrap()
+                .set_index_buffer(&mut r.render, b, IndexFormat::Uint32, 0, None)
+        }));
+        cases.push((
+            "draw_mesh_tasks_indirect",
+            vertex,
+            indirect,
+            "INDIRECT",
+            |l, r, b, _| {
+                l.graphics()
+                    .unwrap()
+                    .draw_mesh_tasks_indirect(&mut r.render, b, 0)
+            },
+        ));
+        cases.push((
+            "multi_draw_mesh_tasks_indirect",
+            vertex,
+            indirect,
+            "INDIRECT",
+            |l, r, b, _| {
+                l.graphics()
+                    .unwrap()
+                    .multi_draw_mesh_tasks_indirect(&mut r.render, b, 0, 2)
+            },
+        ));
+        cases.push((
+            "copy_target_to_buffer",
+            vertex,
+            BufferUsage::UPLOAD,
+            "UPLOAD",
+            |l, r, b, _| {
+                l.graphics().unwrap().copy_target_to_buffer(
+                    &mut r.command,
+                    &RenderTargetHandle::__backend_new(1, 1, 1),
+                    b,
+                    0,
+                )
+            },
+        ));
+    }
+    #[cfg(feature = "ext-interop")]
+    cases.push((
+        "export_memory",
+        BufferUsage::VERTEX,
+        BufferUsage::EXPORTABLE,
+        "EXPORTABLE",
+        |l, _, b, _| l.external_interop().unwrap().export_memory(b).map(drop),
+    ));
+    cases
+}
+
+// ERR-78
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+#[test]
+fn render_and_interop_operations_reject_a_mismatched_usage_before_the_inner_call() {
+    for (name, bad, _, usage_name, run) in usage_cases() {
+        let (layer, ops) = layer();
+        let buffer = alloc(&layer, bad);
+        let message = failed_message(run(&layer, &mut Recorders::new(), &buffer, &unknown()));
+        assert!(
+            message.starts_with(&format!("{name}:")),
+            "{name}: {message}"
+        );
+        assert!(message.contains(usage_name), "{name}: {message}");
+        assert_eq!(count(&ops, name), 0, "{name} reached the inner device");
+    }
+}
+
+// ERR-78
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+#[test]
+fn render_and_interop_operations_reach_the_inner_device_with_a_matching_usage() {
+    for (name, _, good, _, run) in usage_cases() {
+        let (layer, ops) = layer();
+        let buffer = alloc(&layer, good);
+        let result = run(&layer, &mut Recorders::new(), &buffer, &unknown());
+        assert_eq!(result, Ok(()), "{name}");
+        assert_eq!(count(&ops, name), 1, "{name}");
+    }
+}
+
+// ERR-78
+#[cfg(any(feature = "graphics", feature = "ext-interop"))]
+#[test]
+fn a_rejected_call_leaves_the_recorders_usable() {
+    for (name, bad, good, _, run) in usage_cases() {
+        let (layer, ops) = layer();
+        let mut recorders = Recorders::new();
+        let buffer = alloc(&layer, bad);
+        assert!(run(&layer, &mut recorders, &buffer, &unknown()).is_err());
+        let buffer = alloc(&layer, good);
+        assert_eq!(run(&layer, &mut recorders, &buffer, &unknown()), Ok(()));
+        assert_eq!(count(&ops, name), 1, "{name}");
+    }
+}
+
+// ERR-78
+#[cfg(feature = "graphics")]
+#[test]
+fn the_indirect_count_operation_checks_the_arguments_then_the_count_buffer() {
+    use fandhe_silicon_core::graphics::RenderEncoder;
+    let name = "multi_draw_mesh_tasks_indirect_count";
+    let call = |l: &ValidationLayer, indirect: &BufferHandle, count_buffer: &BufferHandle| {
+        l.graphics().unwrap().multi_draw_mesh_tasks_indirect_count(
+            &mut RenderEncoder::__backend_new(1, 1, 1),
+            indirect,
+            0,
+            count_buffer,
+            0,
+            2,
+        )
+    };
+
+    let (layer, ops) = layer();
+    let bad = alloc(&layer, BufferUsage::VERTEX);
+    for result in [
+        call(&layer, &bad, &unknown()),
+        call(&layer, &unknown(), &bad),
+    ] {
+        let message = failed_message(result);
+        assert!(message.starts_with(&format!("{name}:")) && message.contains("INDIRECT"));
+    }
+    assert_eq!(count(&ops, name), 0);
+
+    let good = alloc(&layer, BufferUsage::INDIRECT);
+    assert_eq!(call(&layer, &good, &unknown()), Ok(()));
+    assert_eq!(call(&layer, &unknown(), &good), Ok(()));
+    assert_eq!(count(&ops, name), 2);
+}
+
+// ERR-78
+#[cfg(all(feature = "graphics", feature = "ext-interop"))]
+#[test]
+fn an_imported_buffer_is_checked_with_its_declared_usage() {
+    use fandhe_silicon_core::graphics::RenderEncoder;
+    use fandhe_silicon_core::interop::ExternalMemoryHandle;
+    let import = |usage: BufferUsage| {
+        let (layer, ops) = layer();
+        let handle = layer
+            .external_interop()
+            .unwrap()
+            .import_memory(
+                ExternalMemoryHandle::__backend_new(64, false, None),
+                8,
+                usage,
+            )
+            .unwrap();
+        let result = layer.graphics().unwrap().draw_mesh_tasks_indirect(
+            &mut RenderEncoder::__backend_new(1, 1, 1),
+            &handle,
+            0,
+        );
+        (result, count(&ops, "draw_mesh_tasks_indirect"))
+    };
+    assert_eq!(import(BufferUsage::INDIRECT), (Ok(()), 1));
+    let (result, reached) = import(BufferUsage::VERTEX);
+    assert!(failed_message(result).contains("INDIRECT"));
+    assert_eq!(reached, 0);
+}
+
+// ERR-78
+#[cfg(feature = "ext-interop")]
+#[test]
+fn an_imported_buffer_needs_the_export_usage_to_be_exported() {
+    use fandhe_silicon_core::interop::ExternalMemoryHandle;
+    for (usage, accepted) in [
+        (BufferUsage::EXPORTABLE, true),
+        (BufferUsage::VERTEX, false),
+    ] {
+        let (layer, ops) = layer();
+        let interop = layer.external_interop().unwrap();
+        let handle = interop
+            .import_memory(
+                ExternalMemoryHandle::__backend_new(64, false, None),
+                8,
+                usage,
+            )
+            .unwrap();
+        let result = interop.export_memory(&handle).map(drop);
+        assert_eq!(result.is_ok(), accepted);
+        assert_eq!(count(&ops, "export_memory"), usize::from(accepted));
+        assert_eq!(count(&ops, "import_memory"), 1);
+    }
+}
+
+/// 検査する操作の全部を、食い違う用途の handle で 1 回ずつ呼び、拒否の文字列の先頭の名前を集める。
+fn rejected_operation_names() -> Vec<String> {
+    let mismatch = BufferUsage::MAP_READ;
+    let mut names = Vec::new();
+    let mut push = |result: Result<(), ContractError>| {
+        let message = failed_message(result);
+        names.push(message.split(':').next().unwrap().to_string());
+    };
+    for (_, _, _, run) in single_buffer_cases() {
+        let (layer, _) = layer();
+        let buffer = alloc(&layer, mismatch);
+        push(run(&layer, &buffer));
+    }
+    let (layer, _) = layer();
+    let buffer = alloc(&layer, mismatch);
+    push(
+        layer
+            .memory()
+            .copy_buffer_to_buffer(&mut encoder(), &buffer, 0, &unknown(), 0, 4),
+    );
+    let bindings = [Binding::new(0, &buffer, 0)];
+    for (_, result) in dispatch_all(&layer, &bindings) {
+        push(result);
+    }
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    layer.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |r| sink.lock().unwrap().push(r)),
+    );
+    let result = got.lock().unwrap().remove(0).map(drop);
+    push(result);
+    #[cfg(any(feature = "graphics", feature = "ext-interop"))]
+    for (_, _, _, _, run) in usage_cases() {
+        push(run(&layer, &mut Recorders::new(), &buffer, &unknown()));
+    }
+    #[cfg(feature = "graphics")]
+    {
+        use fandhe_silicon_core::graphics::RenderEncoder;
+        push(
+            layer
+                .graphics()
+                .unwrap()
+                .multi_draw_mesh_tasks_indirect_count(
+                    &mut RenderEncoder::__backend_new(1, 1, 1),
+                    &buffer,
+                    0,
+                    &unknown(),
+                    0,
+                    2,
+                ),
+        );
+    }
+    names
+}
+
+// ERR-78
+#[test]
+fn every_checked_operation_is_listed_once() {
+    let mut expected = vec![
+        "upload",
+        "download_async",
+        "copy_buffer_to_buffer",
+        "dispatch",
+        "dispatch_ex",
+        "dispatch_checked",
+        "resolve_query_set",
+    ];
+    #[cfg(feature = "native-blocking-wait")]
+    expected.push("download_blocking");
+    #[cfg(feature = "ext-interop")]
+    expected.push("export_memory");
+    #[cfg(feature = "graphics")]
+    expected.extend([
+        "draw",
+        "draw_ex",
+        "set_vertex_buffer",
+        "set_index_buffer",
+        "draw_mesh_tasks_indirect",
+        "multi_draw_mesh_tasks_indirect",
+        "multi_draw_mesh_tasks_indirect_count",
+        "copy_target_to_buffer",
+    ]);
+    let mut actual = rejected_operation_names();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+    let all_features = cfg!(all(
+        feature = "native-blocking-wait",
+        feature = "ext-interop",
+        feature = "graphics"
+    ));
+    if all_features {
+        assert_eq!(actual.len(), 17);
+    }
+    assert_eq!(
+        actual.len(),
+        7 + usize::from(cfg!(feature = "native-blocking-wait"))
+            + usize::from(cfg!(feature = "ext-interop"))
+            + 8 * usize::from(cfg!(feature = "graphics"))
+    );
+}

@@ -1,13 +1,19 @@
 //! `ValidationLayer` のメモリ・キュー・問合せの組の操作（TASK-1563 のポインタ）。
 //!
 //! 用途を照らす操作は、食い違えば中を呼ばずに `ValidationFailed` を返す。ほかの操作は中の同じ名前の method を 1 回呼ぶ。
-//! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`）が返す層自身。
+//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
+//! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`・`external_interop()`）が返す層自身。
 
 use super::ValidationLayer;
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::execution::{
     Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
     OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+};
+#[cfg(feature = "ext-interop")]
+use crate::interop::{
+    ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
+    ExternalSemaphoreHandle, ImportedImageHandle,
 };
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole};
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
@@ -330,6 +336,96 @@ impl QuerySetOps for ValidationLayer {
         self.call(|d| match d.query_sets() {
             Some(ops) => ops.timestamp_period(),
             None => Err(self.missing("timestamp_period")),
+        })
+    }
+}
+
+#[cfg(feature = "ext-interop")]
+impl ExternalInterop for ValidationLayer {
+    fn export_memory(&self, buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
+        self.checked(
+            "export_memory",
+            [(buffer, UsageRole::Export)],
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory(buffer),
+                None => Err(self.missing("export_memory")),
+            },
+        )
+    }
+
+    fn import_memory(
+        &self,
+        external: ExternalMemoryHandle,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| match d.external_interop() {
+            Some(ops) => ops.import_memory(external, byte_len, usage),
+            None => Err(self.missing("import_memory")),
+        })?;
+        self.usages.borrow_mut().insert(Self::key(&handle), usage);
+        Ok(handle)
+    }
+
+    fn export_semaphore(
+        &self,
+        token: SubmitToken,
+    ) -> Result<ExternalSemaphoreHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_semaphore(token),
+            None => Err(self.missing("export_semaphore")),
+        })
+    }
+
+    fn import_semaphore(
+        &self,
+        external: ExternalSemaphoreHandle,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.import_semaphore(external),
+            None => Err(self.missing("import_semaphore")),
+        })
+    }
+
+    fn export_image(
+        &self,
+        desc: ExternalImageDescriptor,
+    ) -> Result<ExternalImageHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_image(desc),
+            None => Err(self.missing("export_image")),
+        })
+    }
+
+    fn import_image(
+        &self,
+        external: ExternalImageHandle,
+        desc: ExternalImageDescriptor,
+    ) -> Result<ImportedImageHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.import_image(external, desc),
+            None => Err(self.missing("import_image")),
+        })
+    }
+
+    fn export_semaphore_timeline(
+        &self,
+        token: SubmitToken,
+    ) -> Result<(ExternalSemaphoreHandle, u64), ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_semaphore_timeline(token),
+            None => Err(self.missing("export_semaphore_timeline")),
+        })
+    }
+
+    fn import_semaphore_timeline(
+        &self,
+        external: ExternalSemaphoreHandle,
+        wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.import_semaphore_timeline(external, wait_value),
+            None => Err(self.missing("import_semaphore_timeline")),
         })
     }
 }

@@ -1,8 +1,9 @@
 //! device を包む検証の層の型（TASK-1563 のポインタ）。feature `api-validation` の裏。
 //!
 //! 呼び手が明示に包んだときだけ働く。`Capabilities` と `Device` の method は中の device の同じ method へ渡す。
-//! `memory()`・`queue()` は層自身を返し、`query_sets()` は中が `Some` のとき層自身を返す。この 3 つの口の操作は、
-//! 確保の時に申告された用途と操作の役割が食い違えば、中を呼ばずに `ContractError::ValidationFailed` を返す。
+//! `memory()`・`queue()` は層自身を返し、`query_sets()`・`external_interop()`・`graphics()` は中が `Some` のとき層自身を返す。
+//! この 5 つの口の操作は、確保の時に申告された用途と操作の役割が食い違えば、
+//! 中を呼ばずに `ContractError::ValidationFailed` を返す。
 //! 層が用途を知らない handle（包む前に作った物など）は照らさず中へ渡す。
 //! 層は安全の検査の代わりにならない。中の device の常時の検査はそのまま働く。
 
@@ -50,6 +51,9 @@ pub struct ValidationLayer {
 type UsageKey = (u64, u64, u64);
 
 mod ops;
+
+#[cfg(feature = "graphics")]
+mod graphics;
 
 impl ValidationLayer {
     /// `inner` を包む。
@@ -152,6 +156,17 @@ impl ValidationLayer {
         result
     }
 
+    /// 描画の口が無くなったときに返す、拒否つきの記録先。device の識別子は 0 にする。
+    #[cfg(feature = "graphics")]
+    fn missing_encoder(&self, op: &'static str) -> crate::graphics::RenderEncoder {
+        crate::graphics::RenderEncoder::__backend_new_rejected(
+            self.inner.generation(),
+            0,
+            0,
+            self.missing(op),
+        )
+    }
+
     /// 用途を照らしてから中を呼ぶ。食い違えば中を呼ばない。
     fn checked<'a, T>(
         &self,
@@ -241,12 +256,16 @@ impl Device for ValidationLayer {
 
     #[cfg(feature = "graphics")]
     fn graphics(&self) -> Option<&dyn crate::graphics::GraphicsOps> {
-        self.inner.graphics()
+        self.inner
+            .graphics()
+            .map(|_| self as &dyn crate::graphics::GraphicsOps)
     }
 
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn crate::interop::ExternalInterop> {
-        self.inner.external_interop()
+        self.inner
+            .external_interop()
+            .map(|_| self as &dyn crate::interop::ExternalInterop)
     }
 
     #[cfg(feature = "ext-interop")]
