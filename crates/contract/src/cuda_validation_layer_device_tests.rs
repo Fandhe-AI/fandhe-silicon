@@ -3,7 +3,7 @@
 //! 同じメモリとキューの呼び出しの列を層なしと層つきの device へ流して値を比べ、
 //! 誤用が層つきのときは中の device より先に拒まれることを確かめる。
 //! 契約の crate の単体試験のビルドの中にだけ置き、device の要る試験はすべて `#[ignore]` 付き。
-//! 純粋な部品とその試験はどの OS でも流れる。
+//! 部品とその試験は、この module を含むビルドの条件（`lib.rs` の cfg）を満たすときに流れる。
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::SubmitToken;
@@ -108,6 +108,7 @@ mod device {
     }
 
     /// 本体を別のスレッドで流し、上限の時間で打ち切る。device は本体の中で作る。
+    /// 打ち切ったときは子のスレッドと device を残して panic する（試験の process ごと終わる前提）。
     fn within(body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
@@ -162,6 +163,9 @@ mod device {
     fn pattern() -> Vec<u8> {
         (0..64u8).collect()
     }
+
+    /// `correct_run` が返す行の数。段を足し引きしたらここも直す。
+    const CORRECT_RUN_LINES: usize = 17;
 
     /// 正しいメモリとキューの操作の列を流し、段ごとの結果を行にして返す。
     fn correct_run(device: &dyn Device) -> Vec<String> {
@@ -223,18 +227,7 @@ mod device {
         assert_eq!(&bytes[48..64], &[0xA5; 16]);
         log.push(outcome("download t", &after));
 
-        let stale = BufferHandle::__backend_new(
-            a.__backend_generation(),
-            a.__backend_id(),
-            a.__backend_device_id(),
-            64,
-            all(),
-        );
         memory.free(a);
-        log.push(outcome(
-            "upload after free",
-            &memory.upload(&stale, 0, &[1; 4]),
-        ));
         memory.free(t);
         memory.free(r);
         memory.free(w);
@@ -248,7 +241,7 @@ mod device {
         within(|| {
             let bare = correct_run(&*new_device());
             let layer = correct_run(&*layered());
-            assert!(bare.len() > 15);
+            assert_eq!(bare.len(), CORRECT_RUN_LINES);
             assert_eq!(bare, layer);
         });
     }
@@ -285,6 +278,19 @@ mod device {
         assert_rejected(&e, is_layered, "upload");
         assert_eq!(memory.download_blocking(&dst, 0, 64).unwrap(), before);
         memory.free(dst);
+
+        // 解放後の handle への upload: 層なしは常時の検査、層つきは層が拒む。
+        let live = memory.allocate(64, all()).unwrap();
+        let stale = BufferHandle::__backend_new(
+            live.__backend_generation(),
+            live.__backend_id(),
+            live.__backend_device_id(),
+            64,
+            all(),
+        );
+        memory.free(live);
+        let e = memory.upload(&stale, 0, &[1; 4]).unwrap_err();
+        assert_rejected(&e, is_layered, "upload");
 
         // download_blocking: 元が UPLOAD だけ。
         let src = memory.allocate(64, BufferUsage::UPLOAD).unwrap();
