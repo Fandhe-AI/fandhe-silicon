@@ -386,6 +386,7 @@ pub fn check_sampler_binding(
 /// 2. `sample_count` が 0、または 2 以上かどうかが `multisampled` と違う。
 /// 3. view の形式の種別が標本の型に合わない。
 /// 4. view の次元が `view_dimension` と違う。
+/// 5. view の用途に `TEXTURE_BINDING` が無い。
 pub fn check_texture_binding(
     sample_type: TextureSampleType,
     view_dimension: TextureViewDimension,
@@ -415,6 +416,9 @@ pub fn check_texture_binding(
     if view.dimension() != view_dimension {
         return Err(invalid("texture view dimension does not match the binding"));
     }
+    if !view.usage().contains(TextureUsage::TEXTURE_BINDING) {
+        return Err(invalid("texture view requires texture binding usage"));
+    }
     Ok(())
 }
 
@@ -424,12 +428,15 @@ pub fn check_texture_binding(
 ///
 /// ```
 /// use fandhe_silicon_core::binding::check_storage_texture_binding;
-/// use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::capability::{
+///     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+/// };
 /// use fandhe_silicon_core::texture::{
 ///     TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, TextureViewDescriptor,
 ///     TextureViewDimension, resolve_texture_view,
 /// };
 /// use fandhe_silicon_core::texture_format::TextureFormat;
+/// use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 /// # static LIMITS: LimitsTable = LimitsTable {
 /// #     max_buffer_bytes: 0,
 /// #     max_dispatch_dims: [0, 0, 0],
@@ -443,13 +450,18 @@ pub fn check_texture_binding(
 /// #     fn limits(&self) -> &LimitsTable {
 /// #         &LIMITS
 /// #     }
+/// #     fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+/// #         let s2 = CapabilityQuery { level: CapabilityLevel::S2, unsupported_reason: None, evidence: None };
+/// #         let all: Vec<_> = TextureFormatFeature::ALL.iter().map(|&f| (f, s2)).collect();
+/// #         TextureFormatFeatures::new(s2, &all).unwrap()
+/// #     }
 /// # }
 /// let size = TextureExtent { width: 8, height: 8, depth_or_array_layers: 1 };
 /// let texture = TextureDescriptor::new(
 ///     TextureDimension::D2,
 ///     size,
 ///     TextureFormat::Rgba8Unorm,
-///     TextureUsage::TEXTURE_BINDING,
+///     TextureUsage::STORAGE_BINDING,
 /// );
 /// let view = resolve_texture_view(&texture, &TextureViewDescriptor::new(), &Dev).unwrap();
 /// let dim = TextureViewDimension::D2;
@@ -464,6 +476,7 @@ pub fn check_texture_binding(
 /// 1. view の次元が `view_dimension` と違う。
 /// 2. view の形式が `format` と違う。
 /// 3. view の mip の段の数が 1 でない。
+/// 4. view の用途に `STORAGE_BINDING` が無い。
 pub fn check_storage_texture_binding(
     format: TextureFormat,
     view_dimension: TextureViewDimension,
@@ -480,6 +493,11 @@ pub fn check_storage_texture_binding(
     if view.mip_level_count() != 1 {
         return Err(invalid(
             "storage texture view must have exactly one mip level",
+        ));
+    }
+    if !view.usage().contains(TextureUsage::STORAGE_BINDING) {
+        return Err(invalid(
+            "storage texture view requires storage binding usage",
         ));
     }
     Ok(())
@@ -673,6 +691,13 @@ mod tests {
         fn limits(&self) -> &LimitsTable {
             &LIMITS
         }
+        fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+            let all: Vec<_> = TextureFormatFeature::ALL
+                .iter()
+                .map(|&f| (f, s2()))
+                .collect();
+            TextureFormatFeatures::new(s2(), &all).unwrap()
+        }
     }
 
     /// 問い合わせられた鍵を順に記録し、`weak` に挙げた鍵だけ S1 を返す device。
@@ -784,7 +809,7 @@ mod tests {
             TextureDimension::D2,
             size,
             format,
-            TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::STORAGE_BINDING | TextureUsage::COPY_SRC,
         );
         t.mip_level_count = mips;
         t
@@ -936,6 +961,21 @@ mod tests {
             &feat,
         );
         assert!(msg(dim).contains("dimension"));
+        // 5 の単独。4 は 5 より先。
+        let copy_vd = TextureViewDescriptor {
+            usage: Some(TextureUsage::COPY_SRC),
+            ..TextureViewDescriptor::new()
+        };
+        let copy_only = view_of(TextureFormat::Rgba8Unorm, 1, &copy_vd);
+        let r = check_texture_binding(
+            TextureSampleType::Float { filterable: true },
+            d2,
+            false,
+            &copy_only,
+            1,
+            &features(true),
+        );
+        assert!(msg(r).contains("usage"));
     }
 
     #[test]
@@ -956,6 +996,26 @@ mod tests {
         let r = check_storage_texture_binding(TextureFormat::Bgra8Unorm, d2, &four);
         assert!(msg(r).contains("format"));
         assert!(msg(check_storage_texture_binding(rgba, d2, &four)).contains("mip"));
+        // 4 の単独。
+        let copy_only = view_of(
+            rgba,
+            1,
+            &TextureViewDescriptor {
+                usage: Some(TextureUsage::COPY_SRC),
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(msg(check_storage_texture_binding(rgba, d2, &copy_only)).contains("usage"));
+        // 3 は 4 より先。
+        let copy_four = view_of(
+            rgba,
+            4,
+            &TextureViewDescriptor {
+                usage: Some(TextureUsage::COPY_SRC),
+                ..TextureViewDescriptor::new()
+            },
+        );
+        assert!(msg(check_storage_texture_binding(rgba, d2, &copy_four)).contains("mip"));
     }
 
     #[test]
