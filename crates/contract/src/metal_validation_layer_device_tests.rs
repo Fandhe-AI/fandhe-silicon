@@ -386,7 +386,7 @@ mod device {
         to_bytes(&(0..ELEMENTS).collect::<Vec<_>>())
     }
 
-    /// 入力の各要素に `x * 3 + 1` を掛けた CPU の期待。
+    /// 入力の各要素を `x * 3 + 1` に写した CPU の期待。
     fn scale_expected() -> Vec<u8> {
         to_bytes(&(0..ELEMENTS).map(|x| x * 3 + 1).collect::<Vec<_>>())
     }
