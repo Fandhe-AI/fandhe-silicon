@@ -1,0 +1,356 @@
+//! 検証の層のバッファの用途の検査の公開テスト（TASK-1563 のポインタのみ）。
+//!
+//! 試験用の device を `ValidationLayer` で包み、確保の時の用途と食い違う操作が中を呼ばずに
+//! `ValidationFailed` で拒まれること、用途を知らない handle は中へ渡ることを確かめる。機材には触れない。
+
+mod scoped_device;
+
+use std::sync::{Arc, Mutex};
+
+use fandhe_silicon_core::device::Device;
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+use fandhe_silicon_core::execution::{Binding, CommandEncoder, PipelineHandle};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
+use fandhe_silicon_core::validation_layer::ValidationLayer;
+
+use scoped_device::{Counted, Log};
+
+/// 1 つのバッファを受ける操作の呼び出し。
+type Run = fn(&ValidationLayer, &BufferHandle) -> Result<(), ContractError>;
+
+/// 試験用の device を包んだ層と、中が受けた操作の記録。
+fn layer() -> (ValidationLayer, Log) {
+    let (inner, ops, _) = Counted::new(None);
+    (ValidationLayer::new(Box::new(inner)), ops)
+}
+
+/// 層を通して確保する。試験用の device はいつも同じ番号の handle を返す。
+fn alloc(layer: &ValidationLayer, usage: BufferUsage) -> BufferHandle {
+    layer.memory().allocate(8, usage).unwrap()
+}
+
+/// 層の表に無い番号の handle。
+fn unknown() -> BufferHandle {
+    BufferHandle::__backend_new(1, 12, 1, 8, BufferUsage::VERTEX)
+}
+
+fn count(ops: &Log, name: &str) -> usize {
+    ops.borrow().iter().filter(|n| **n == name).count()
+}
+
+fn encoder() -> CommandEncoder {
+    CommandEncoder::__backend_new(1, None)
+}
+
+fn pipeline() -> PipelineHandle {
+    PipelineHandle::__backend_new(1, 1)
+}
+
+fn failed_message(result: Result<(), ContractError>) -> String {
+    match result {
+        Err(ContractError::ValidationFailed(m)) => m,
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+}
+
+/// 操作の名前・要る用途・用途の名前・呼び出し。
+fn single_buffer_cases() -> Vec<(&'static str, BufferUsage, &'static str, Run)> {
+    #[cfg_attr(not(feature = "native-blocking-wait"), allow(unused_mut))]
+    let mut cases: Vec<(&'static str, BufferUsage, &'static str, Run)> = vec![
+        ("upload", BufferUsage::UPLOAD, "UPLOAD", |l, b| {
+            l.memory().upload(b, 0, &[0; 4])
+        }),
+        (
+            "resolve_query_set",
+            BufferUsage::QUERY_RESOLVE,
+            "QUERY_RESOLVE",
+            |l, b| {
+                let set = QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4);
+                l.query_sets()
+                    .unwrap()
+                    .resolve_query_set(&mut encoder(), &set, 0, 1, b, 0)
+            },
+        ),
+    ];
+    #[cfg(feature = "native-blocking-wait")]
+    cases.push((
+        "download_blocking",
+        BufferUsage::DOWNLOAD,
+        "DOWNLOAD",
+        |l, b| l.memory().download_blocking(b, 0, 4).map(drop),
+    ));
+    cases
+}
+
+// ERR-78
+#[test]
+fn a_mismatched_usage_is_rejected_before_the_inner_call() {
+    for (name, _, usage_name, run) in single_buffer_cases() {
+        let (layer, ops) = layer();
+        let buffer = alloc(&layer, BufferUsage::VERTEX);
+        let message = failed_message(run(&layer, &buffer));
+        assert!(message.contains(name), "{name}: {message}");
+        assert!(message.contains(usage_name), "{name}: {message}");
+        assert_eq!(count(&ops, name), 0, "{name} reached the inner device");
+    }
+}
+
+// ERR-78
+#[test]
+fn a_matching_usage_reaches_the_inner_device_once() {
+    for (name, usage, _, run) in single_buffer_cases() {
+        let (layer, ops) = layer();
+        let buffer = alloc(&layer, usage);
+        assert_eq!(run(&layer, &buffer), Ok(()), "{name}");
+        assert_eq!(count(&ops, name), 1, "{name}");
+    }
+}
+
+// ERR-78
+#[test]
+fn download_async_reports_a_mismatch_through_its_callback_once() {
+    let (layer, ops) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    layer.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |r| sink.lock().unwrap().push(r)),
+    );
+    {
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(matches!(
+            &got[0],
+            Err(ContractError::ValidationFailed(m)) if m.contains("download_async") && m.contains("DOWNLOAD")
+        ));
+    }
+    assert_eq!(count(&ops, "download_async"), 0);
+
+    let buffer = alloc(&layer, BufferUsage::DOWNLOAD);
+    let sink = Arc::clone(&got);
+    layer.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |r| sink.lock().unwrap().push(r)),
+    );
+    assert_eq!(count(&ops, "download_async"), 1);
+    assert_eq!(got.lock().unwrap()[1], Ok(vec![9]));
+}
+
+// ERR-78
+#[test]
+fn copy_buffer_to_buffer_checks_the_source_then_the_destination() {
+    let (layer, ops) = layer();
+    let copy = |l: &ValidationLayer, src: &BufferHandle, dst: &BufferHandle| {
+        l.memory()
+            .copy_buffer_to_buffer(&mut encoder(), src, 0, dst, 0, 4)
+    };
+
+    let src = alloc(&layer, BufferUsage::UPLOAD);
+    let message = failed_message(copy(&layer, &src, &unknown()));
+    assert!(message.contains("copy_buffer_to_buffer") && message.contains("DOWNLOAD"));
+
+    let dst = alloc(&layer, BufferUsage::DOWNLOAD);
+    let message = failed_message(copy(&layer, &unknown(), &dst));
+    assert!(message.contains("copy_buffer_to_buffer") && message.contains("UPLOAD"));
+    assert_eq!(count(&ops, "copy_buffer_to_buffer"), 0);
+
+    let src = alloc(&layer, BufferUsage::DOWNLOAD);
+    assert_eq!(copy(&layer, &src, &unknown()), Ok(()));
+    let dst = alloc(&layer, BufferUsage::UPLOAD);
+    assert_eq!(copy(&layer, &unknown(), &dst), Ok(()));
+    assert_eq!(count(&ops, "copy_buffer_to_buffer"), 2);
+}
+
+/// `dispatch` の 3 つの操作を、束縛の並びを変えて呼ぶ。
+fn dispatch_all(
+    layer: &ValidationLayer,
+    bindings: &[Binding<'_>],
+) -> Vec<(&'static str, Result<(), ContractError>)> {
+    let queue = layer.queue();
+    vec![
+        (
+            "dispatch",
+            queue.dispatch(&mut encoder(), &pipeline(), bindings, [1, 1, 1]),
+        ),
+        (
+            "dispatch_ex",
+            queue.dispatch_ex(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+        ),
+        (
+            "dispatch_checked",
+            queue.dispatch_checked(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+        ),
+    ]
+}
+
+// ERR-78
+#[test]
+fn dispatch_checks_every_binding_in_order() {
+    for target_first in [true, false] {
+        let (layer, ops) = layer();
+        let bad = alloc(&layer, BufferUsage::VERTEX);
+        let other = unknown();
+        let bindings = if target_first {
+            [Binding::new(0, &bad, 0), Binding::new(1, &other, 0)]
+        } else {
+            [Binding::new(0, &other, 0), Binding::new(1, &bad, 0)]
+        };
+        for (name, result) in dispatch_all(&layer, &bindings) {
+            let message = failed_message(result);
+            assert!(
+                message.contains(name) && message.contains("STORAGE"),
+                "{message}"
+            );
+            assert_eq!(count(&ops, name), 0, "{name} reached the inner device");
+        }
+
+        let good = alloc(&layer, BufferUsage::STORAGE);
+        let bindings = if target_first {
+            [Binding::new(0, &good, 0), Binding::new(1, &other, 0)]
+        } else {
+            [Binding::new(0, &other, 0), Binding::new(1, &good, 0)]
+        };
+        for (name, result) in dispatch_all(&layer, &bindings) {
+            assert_eq!(result, Ok(()), "{name}");
+            assert_eq!(count(&ops, name), 1, "{name}");
+        }
+    }
+}
+
+// ERR-78
+#[test]
+fn a_freed_handle_and_a_handle_from_before_wrapping_pass_through() {
+    let (layer, ops) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    assert!(layer.memory().upload(&buffer, 0, &[0; 4]).is_err());
+    layer.memory().free(buffer);
+    let same_number = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::VERTEX);
+    assert_eq!(layer.memory().upload(&same_number, 0, &[0; 4]), Ok(()));
+    assert_eq!(count(&ops, "upload"), 1);
+
+    let (inner, ops, _) = Counted::new(None);
+    let before = inner.allocate(8, BufferUsage::VERTEX).unwrap();
+    let layer = ValidationLayer::new(Box::new(inner));
+    assert_eq!(layer.memory().upload(&before, 0, &[0; 4]), Ok(()));
+    assert_eq!(count(&ops, "upload"), 1);
+}
+
+// ERR-78
+#[test]
+fn clear_buffer_reaches_the_inner_device_whatever_the_usage() {
+    let (layer, ops) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    let cleared = layer.memory().clear_buffer(&mut encoder(), &buffer, 0, 4);
+    assert_eq!(cleared, Ok(()));
+    assert_eq!(count(&ops, "clear_buffer"), 1);
+}
+
+// ERR-78
+#[test]
+fn the_recorded_usage_decides_not_the_handle_usage() {
+    let (layer, ops) = layer();
+    let _ = alloc(&layer, BufferUsage::VERTEX);
+    let claims_upload = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::UPLOAD);
+    assert!(layer.memory().upload(&claims_upload, 0, &[0; 4]).is_err());
+    assert_eq!(count(&ops, "upload"), 0);
+
+    let _ = alloc(&layer, BufferUsage::UPLOAD);
+    let claims_vertex = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::VERTEX);
+    assert_eq!(layer.memory().upload(&claims_vertex, 0, &[0; 4]), Ok(()));
+    assert_eq!(count(&ops, "upload"), 1);
+}
+
+// ERR-78
+#[test]
+fn a_rejection_is_copied_into_the_open_scope_once() {
+    let (layer, _) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    let returned = layer.memory().upload(&buffer, 0, &[0; 4]).unwrap_err();
+    assert_eq!(scope.pop(), Ok(Some(returned)));
+
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    layer
+        .memory()
+        .download_async(&buffer, 0, 4, Box::new(|_| {}));
+    assert_eq!(scope.pop(), Ok(None));
+}
+
+/// 中へ渡ったかを見るため、用途が食い違う `download_async` を 1 回呼び、中の呼び出しの数を返す。
+fn download_async_reaches_inner(layer: &ValidationLayer, ops: &Log, buffer: &BufferHandle) -> bool {
+    layer
+        .memory()
+        .download_async(buffer, 0, 4, Box::new(|_| {}));
+    count(ops, "download_async") == 1
+}
+
+// ERR-78
+#[test]
+fn checks_stop_after_the_inner_device_reports_its_loss() {
+    let (inner, ops, _) = Counted::new(None);
+    let upload_fail = std::rc::Rc::clone(&inner.upload_fail);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    assert!(!download_async_reaches_inner(&layer, &ops, &buffer));
+
+    let lost = ContractError::DeviceLost { generation: 7 };
+    *upload_fail.borrow_mut() = Some(lost.clone());
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Err(lost));
+    *upload_fail.borrow_mut() = None;
+
+    assert!(download_async_reaches_inner(&layer, &ops, &buffer));
+}
+
+// ERR-78
+#[test]
+fn a_loss_of_another_generation_does_not_stop_the_checks() {
+    let (inner, ops, _) = Counted::new(None);
+    let upload_fail = std::rc::Rc::clone(&inner.upload_fail);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    let other = ContractError::DeviceLost { generation: 3 };
+    *upload_fail.borrow_mut() = Some(other.clone());
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Err(other));
+    *upload_fail.borrow_mut() = None;
+
+    assert!(!download_async_reaches_inner(&layer, &ops, &buffer));
+}
+
+// ERR-78
+#[test]
+fn checks_stop_once_the_inner_generation_differs_from_wrapping() {
+    let (inner, ops, _) = Counted::new(None);
+    let generation = std::rc::Rc::clone(&inner.generation_now);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    assert!(layer.memory().upload(&buffer, 0, &[0; 4]).is_err());
+    assert_eq!(count(&ops, "upload"), 0);
+
+    generation.set(8);
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Ok(()));
+    assert_eq!(count(&ops, "upload"), 1);
+}

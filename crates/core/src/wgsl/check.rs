@@ -160,6 +160,7 @@ pub struct CheckedModule {
     unit: TranslationUnit,
     source: String,
     resolution: Resolution,
+    id: u64,
 }
 
 // ソースと識別子を `Debug` に出さないため、一覧だけを出す。
@@ -171,7 +172,18 @@ impl std::fmt::Debug for CheckedModule {
     }
 }
 
+/// 検査のたびに新しい識別子を払い出す（入口点の所属の照合用。複製は同じ識別子を引き継ぐ）。
+fn next_module_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl CheckedModule {
+    /// 生成元の識別子。
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// 値の解決が保持する構文木・ソース・名前解決の結果。
     pub(super) fn parts(&self) -> (&TranslationUnit, &str, &Resolution) {
         (&self.unit, &self.source, &self.resolution)
@@ -208,6 +220,7 @@ pub fn check_source(source: &str) -> Result<CheckedModule, SemanticFailure> {
             unit,
             source: source.to_owned(),
             resolution,
+            id: next_module_id(),
         })
         .map_err(|e| SemanticFailure::semantic(e, source))
 }
@@ -228,6 +241,7 @@ pub fn check_unit(unit: &TranslationUnit, source: &str) -> Result<CheckedModule,
             unit: unit.clone(),
             source: source.to_owned(),
             resolution,
+            id: next_module_id(),
         })
         .map_err(|e| SemanticFailure::semantic(e, source))
 }

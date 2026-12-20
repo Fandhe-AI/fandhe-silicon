@@ -1,0 +1,335 @@
+//! `ValidationLayer` のメモリ・キュー・問合せの組の操作（TASK-1563 のポインタ）。
+//!
+//! 用途を照らす操作は、食い違えば中を呼ばずに `ValidationFailed` を返す。ほかの操作は中の同じ名前の method を 1 回呼ぶ。
+//! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`）が返す層自身。
+
+use super::ValidationLayer;
+use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
+use crate::execution::{
+    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
+    OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+};
+use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole};
+use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
+
+impl MemoryOps for ValidationLayer {
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| d.memory().allocate(byte_len, usage))?;
+        self.usages.borrow_mut().insert(Self::key(&handle), usage);
+        Ok(handle)
+    }
+
+    fn upload(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), ContractError> {
+        self.checked("upload", [(dst, UsageRole::UploadDestination)], |d| {
+            d.memory().upload(dst, dst_offset, bytes)
+        })
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn download_blocking(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.checked(
+            "download_blocking",
+            [(src, UsageRole::ReadbackSource)],
+            |d| d.memory().download_blocking(src, src_offset, byte_len),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        if !self.skip_checks()
+            && let Err(e) = self.check("download_async", [(src, UsageRole::ReadbackSource)])
+        {
+            callback(Err(e));
+            return;
+        }
+        self.inner
+            .memory()
+            .download_async(src, src_offset, byte_len, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
+    ) {
+        if !self.skip_checks()
+            && let Err(e) = self.check("download_async", [(src, UsageRole::ReadbackSource)])
+        {
+            callback(Err(e));
+            return;
+        }
+        self.inner
+            .memory()
+            .download_async(src, src_offset, byte_len, callback)
+    }
+
+    fn free(&self, buffer: BufferHandle) {
+        self.usages.borrow_mut().remove(&Self::key(&buffer));
+        self.inner.memory().free(buffer)
+    }
+
+    fn copy_buffer_to_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.checked(
+            "copy_buffer_to_buffer",
+            [
+                (src, UsageRole::CopyBufferSource),
+                (dst, UsageRole::CopyBufferDestination),
+            ],
+            |d| {
+                d.memory()
+                    .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size)
+            },
+        )
+    }
+
+    fn clear_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().clear_buffer(encoder, buffer, offset, size))
+    }
+
+    fn pending_release_count(&self) -> Option<u64> {
+        self.inner.memory().pending_release_count()
+    }
+}
+
+impl CommandQueue for ValidationLayer {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.inner.queue().create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.call(|d| d.queue().submit(commands, wait))
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.call(|d| d.queue().submit_many(commands, after, wait))
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.inner.queue().poll(token)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.inner.queue().on_complete(token, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
+        self.inner.queue().on_complete(token, callback)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.queue().wait_blocking(token, timeout))
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.inner.queue().poll_ex(token)
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.call(|d| d.queue().submit_ex(commands, wait, retry))
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.call(|d| d.queue().submit_exportable(commands, wait, exportable))
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.inner.queue().gpu_timing(token)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_ex", storage_items(bindings), |d| {
+            d.queue().dispatch_ex(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        })
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch", storage_items(bindings), |d| {
+            d.queue()
+                .dispatch(encoder, pipeline, bindings, dispatch_dims)
+        })
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.inner.queue().max_buffer_bytes()
+    }
+
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_checked", storage_items(bindings), |d| {
+            d.queue().dispatch_checked(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                declared,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        })
+    }
+}
+
+/// 束縛の各バッファを storage の役割で並びの順に照らす対。
+fn storage_items<'a>(
+    bindings: &'a [Binding<'_>],
+) -> impl Iterator<Item = (&'a BufferHandle, UsageRole)> {
+    bindings
+        .iter()
+        .map(|b| (b.buffer, UsageRole::StorageBinding))
+}
+
+impl QuerySetOps for ValidationLayer {
+    fn create_query_set(
+        &self,
+        desc: &QuerySetDescriptor<'_>,
+    ) -> Result<QuerySetHandle, ContractError> {
+        self.call(|d| match d.query_sets() {
+            Some(ops) => ops.create_query_set(desc),
+            None => Err(self.missing("create_query_set")),
+        })
+    }
+
+    fn write_timestamp(
+        &self,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        query_index: u32,
+    ) -> Result<(), ContractError> {
+        self.call(|d| match d.query_sets() {
+            Some(ops) => ops.write_timestamp(encoder, query_set, query_index),
+            None => Err(self.missing("write_timestamp")),
+        })
+    }
+
+    fn resolve_query_set(
+        &self,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        first_query: u32,
+        query_count: u32,
+        destination: &BufferHandle,
+        destination_offset: u64,
+    ) -> Result<(), ContractError> {
+        self.checked(
+            "resolve_query_set",
+            [(destination, UsageRole::QueryResolveDestination)],
+            |d| match d.query_sets() {
+                Some(ops) => ops.resolve_query_set(
+                    encoder,
+                    query_set,
+                    first_query,
+                    query_count,
+                    destination,
+                    destination_offset,
+                ),
+                None => Err(self.missing("resolve_query_set")),
+            },
+        )
+    }
+
+    fn destroy(&self, query_set: QuerySetHandle) {
+        if let Some(ops) = self.inner.query_sets() {
+            ops.destroy(query_set)
+        }
+    }
+
+    fn timestamp_period(&self) -> Result<f64, ContractError> {
+        self.call(|d| match d.query_sets() {
+            Some(ops) => ops.timestamp_period(),
+            None => Err(self.missing("timestamp_period")),
+        })
+    }
+}

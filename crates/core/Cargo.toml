@@ -423,6 +423,10 @@ name = "validation_layer_forward"
 required-features = ["api-validation"]
 
 [[test]]
+name = "validation_layer_checks"
+required-features = ["api-validation"]
+
+[[test]]
 name = "graphics_pass_types"
 required-features = ["graphics"]
 
