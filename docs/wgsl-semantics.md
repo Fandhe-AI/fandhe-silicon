@@ -253,3 +253,58 @@ private spec 側の記録に従う（ポインタのみ）。
 | `pipeline_input_source_matches_direct_call` | `PipelineInput::Wgsl` の `source` を通した結果が直接渡した結果と同じ |
 | `accepts_well_typed_modules` | 型の合う入力は通り、`override` の番号と既定値の有無が返る |
 | `messages_never_echo_input` | 失敗の表示に入力の綴りが出ず、文言は 128 バイト以下 |
+
+## 完了の条件の確かめ
+
+下の値は、`ed5c14ed3252eb4970ea91caf9b9d83f96dc9aee`（`origin/main`）で取った出力。private spec 側の記録に従う（ポインタのみ）。
+
+### 所在
+
+2/18 から 17/18 までの 18 件の squash（12/18 の追加の 2 件を含む）のうち、公開の名前を足したのは 3 件。次の一覧は `git grep -noE '^ *pub (fn|struct|enum|const) <名前>\b' <base> -- <ファイル>` の出力を、ファイルごとに 1 行へ並べ直した整形済みの要約で、出力そのままではない（`fn` だけの行は `impl` の中の method）。`I32(`・`F32(` は enum のバリアントの行で、上の式には一致しないため `git grep -nE '^ *(I32|F32)\(' <base> -- crates/core/src/execution.rs` で別に引いた。
+
+```text
+execution.rs:99   I32(          execution.rs:101  F32(
+execution.rs:118  pub enum PipelineConstantKey
+execution.rs:140  pub struct PipelineConstant
+wgsl/check.rs:30  pub struct SemanticFailure
+wgsl/check.rs:59  fn diagnostics     :64 fn into_diagnostics   :69 fn to_contract_error
+wgsl/check.rs:84  pub struct OverrideIndex     :92 fn get
+wgsl/check.rs:107 pub struct OverrideInfo
+wgsl/check.rs:130 fn index   :135 fn scalar   :140 fn id   :145 fn has_default
+wgsl/check.rs:158 pub struct CheckedModule     :181 fn overrides
+wgsl/check.rs:203 pub fn check_source          :224 pub fn check_unit
+wgsl/override_values.rs:28  pub enum OverrideValue
+wgsl/override_values.rs:123 pub fn resolve_overrides
+```
+
+### 件数
+
+公開でない名前と試験の関数は名前を並べず、`git grep -c` の出力だけを載せる。
+
+| 数えたもの | コマンドの形 | ファイルごとの件数 |
+| ---------- | ------------ | ------------------ |
+| `pub(crate)`・`pub(super)` | `-cE '^ *pub\((crate\|super)\) '` | attributes 2・builtin_types 9・builtin_types_resource 9・check 3・const_builtin 1・const_eval 53・override_values 0・overrides 2・resolve 19・typecheck 30・typecheck_stmt 4・types 21 |
+| module の中の `#[test]` | `-c '#\[test\]'` | execution 4・attributes 18・builtin_types 9・builtin_types_resource 13・check 9・const_builtin 14・const_eval 24・override_values 9・overrides 5・resolve 15・typecheck 15・typecheck_stmt 17・types 12・tests/execution_type_coverage 3 |
+| 試験の `fn` | `-cE '^ *fn [a-z0-9_]+\(\)'` | tests/wgsl_semantics 37・contract の tests/wgsl_semantics_front 5 |
+
+### 試験
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features wgsl --test wgsl_semantics` | 37 | 0 | 0 |
+| `cargo test -p fandhe-silicon-contract --features wgsl --test wgsl_semantics_front` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` | 359 | 0 | 0 |
+
+`--lib wgsl::` は名前の部分一致で絞るので、ほかの wgsl の module の試験も含む。`wgsl_semantics_front` の `fn` 5 件のうち 1 件は試験でない補助。
+
+### `#[ignore]`
+
+`git show <base>:<f> | grep -cE '^[[:space:]]*#\[ignore'` は、`tests/wgsl_semantics.rs`・contract の `tests/wgsl_semantics_front.rs`・`tests/execution_type_coverage.rs`・`execution.rs` のどれも 0。
+
+### 依存と unsafe
+
+各 squash の `git show --format= -U0 <sha> -- crates` で、変更行（`---`・`+++` を除く）のうち `unsafe` を含む行は 18 件とも 0。`Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の `[dependencies]` の行の増減も 18 件とも 0。`[[test]]` の追加は 13/18（`crates/core/Cargo.toml`）と 17/18（`crates/contract/Cargo.toml`）の各 1 項目。`#[ignore` の行の増減は 18 件とも 0。
+
+### CI の run
+
+`cace1c12`（17/18）を祖先に持つ main の push の CI で success の run は 50614068424（head `5857f2320d56c746f0eee07a533f5981c9a35bdf`）。`cace1c12` 自身の run 50612933070 は cancelled。この run の head は上の base と異なり、base を確かめた run ではない。

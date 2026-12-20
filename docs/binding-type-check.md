@@ -59,3 +59,30 @@ make doctest-error-code-check
 cargo test -p fandhe-silicon-core --lib binding::type_check
 cargo test -p fandhe-silicon-core --doc binding
 ```
+
+## 外の crate からの試験
+
+`crates/core/tests/binding_type_check.rs` に置く。公開のパスだけを使い、期待は文字列と値のリテラルで書く（TASK-1999）。確かめ方は次のとおり。
+
+```text
+cargo test -p fandhe-silicon-core --test binding_type_check
+```
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `constructors_keep_the_fields` | 組み立ての関数が、渡した値の欄を持つ |
+| `multisampled_textures_are_two_dimensional_and_unfilterable` | 6 次元 × `multisampled` × 標本の型。次元の規則がフィルタの規則より先 |
+| `storage_textures_reject_cube_views` | 6 次元 × 4 アクセス。`Cube`・`CubeArray` だけ拒む |
+| `buffer_sampler_and_external_declarations_pass` | 残りの種類の宣言は通る |
+| `acceleration_structure_needs_its_features` | 頂点の返却の有無で問う鍵の列、足りないときの 3 欄 |
+| `external_texture_needs_its_feature` | 同じ形で、外部テクスチャの鍵を問う |
+| `sampler_filters_follow_the_declaration` | 3 つのフィルタの 8 組 × 3 値 |
+| `sampler_comparison_follows_the_declaration` | 比較関数の有無 × 3 値。フィルタの規則が先 |
+| `float_declarations_follow_filterability` | `Filterable` の段階と浮動小数・深度・整数の受け入れ |
+| `depth_and_integer_declarations` | 深度・符号つき・符号なし整数と、面の指定の扱い |
+| `texture_samples_and_dimension_must_match` | 標本の数・種別・次元の順の拒否 |
+| `storage_view_must_match` | 次元・形式（sRGB の対を含む）・mip の段の数 |
+| `external_texture_view_limits` | 受ける 3 形式と 5 つの規則の順 |
+| `sampling_pairs` | サンプラー 3 種 × テクスチャの種類の組 |
+
+能力の値は 2 種の試験用の実装で与える。値を作る側は問合せに常に `S2` を返し、数える側は問合せられた鍵を順に記録する。

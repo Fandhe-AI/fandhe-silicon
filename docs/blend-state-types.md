@@ -44,3 +44,29 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-core --features graphics --lib blend
 cargo test -p fandhe-silicon-core --features graphics --doc blend
 ```
+
+## CPU の参照
+
+- 所在: `crates/core/src/parity/blend_reference.rs`。公開のパスは `fandhe_silicon_core::parity::blend_reference::{BlendInputs, BlendReferenceError, reference_blend}`。feature `test-support` と `graphics` の両方があるときだけ公開される（TASK-2236）。
+- `reference_blend(blend, write_mask, &inputs)` は、成分 R・G・B・A の順の `f32` で式の値を返す。形式への変換・丸め・切り詰めはしない。係数を先に出し、積 2 つを作り、最後に足し引き（`Min`・`Max` は 2 つの積の小さい方・大きい方）する。
+- 照らす順:
+    1. `src`・`src1`（`Some` のとき）・`dst`・`constant` の全成分が有限で 0 以上 1 以下であること。使わない入力も照らす。外れれば `InputOutOfRange`。
+    2. `blend` が `None` なら結果の元は `src`。
+    3. `Some` なら `color`、`alpha` の順に 1 成分ずつ照らす。
+- 成分ごとに返す `Err`:
+
+| 場合 | 返す値 |
+| ---- | ------ |
+| 2 つ目の入力を使う係数があり `src1` が `None` | `SecondSourceMissing` |
+| `alpha` の係数のどちらかが `SrcAlphaSaturated` | `SaturatedAlphaFactor` |
+| `Min`・`Max` で係数のどちらかが `One` でない | `MinMaxFactorNotOne` |
+
+- `color` の `SrcAlphaSaturated` は `min(src のアルファ, 1 - dst のアルファ)` として計算する。
+- `write_mask` に無いチャネルは、`blend` が `None` でも `dst` の値のまま返す。
+- module 内の試験が、エラー 4 種の `Display` の文字列と、17 係数の値を手で計算した値との一致を照らす。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --features test-support,graphics --lib blend_reference
+```
