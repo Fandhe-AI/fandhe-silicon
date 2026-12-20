@@ -53,7 +53,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | なし | - | 同上 | `Unsupported`（今まで通り） |
 | どちらも | - | `Cpu` | host の関数 |
 
-試験は `crates/exec/tests/native_probe_routes.rs`（表は `docs/exec-denormal-judgment.md`）。
+試験は `crates/exec/tests/native_probe_routes.rs`（表は `docs/exec-denormal-judgment.md`、今の値は `docs/exec-denormal-judgment-current.md`）。
 
 ```sh
 cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injection
