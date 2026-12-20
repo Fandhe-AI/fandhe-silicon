@@ -167,6 +167,9 @@ pub fn resolve_override_expressions(
                 for ty in checker.function_params(number).unwrap_or_default() {
                     check_counts(&evaluation, &checker, ty, f.name.span, source)?;
                 }
+                if let Some(Some(ty)) = checker.function_return(number) {
+                    check_counts(&evaluation, &checker, &ty, f.name.span, source)?;
+                }
             }
             _ => {}
         }
@@ -344,6 +347,14 @@ mod tests {
             assert!(run(&source, "e", &[named("n", 3)]).is_ok(), "{source}");
             assert!(run(&source, "e", &[named("n", 0)]).is_err(), "{source}");
         }
+    }
+
+    // TASK-1622: 関数の戻り値の型の個数も見る。
+    #[test]
+    fn checks_counts_in_return_types() {
+        let source = "override n: u32;\nfn f() -> array<u32, n> { loop {} }\n@compute @workgroup_size(1) fn e() { f(); }";
+        assert!(run(source, "e", &[named("n", 3)]).is_ok());
+        assert!(run(source, "e", &[named("n", 0)]).is_err());
     }
 
     // TASK-1622: 届く範囲だけを見る。
