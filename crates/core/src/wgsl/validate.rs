@@ -410,7 +410,12 @@ pub(super) fn validate_with<'m>(
     )
     .map_err(failed)?;
     check_entry_io(
-        &checker, unit, source, &evaluator, &enabled, &entries, budget,
+        &checker,
+        (unit, source, resolution),
+        &evaluator,
+        &enabled,
+        &entries,
+        budget,
     )
     .map_err(rule_error)?;
     Ok(Validated {
