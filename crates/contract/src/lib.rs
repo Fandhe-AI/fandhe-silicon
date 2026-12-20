@@ -167,6 +167,10 @@ mod metal_g9_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_query_set_device_tests;
 
+// 検証の層の有無で Metal の device の値を比べる試験とその純粋な部品（TASK-1564 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "api-validation"))]
+mod metal_validation_layer_device_tests;
+
 // N・G のカーネルの出力の形の device の要る試験とその純粋な部品（TASK-933 のポインタ）。
 #[cfg(all(
     test,
