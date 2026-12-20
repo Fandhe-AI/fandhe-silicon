@@ -40,7 +40,7 @@ fn device() -> CudaDevice {
         profile: Profile::ComputeOnly,
         ownership: DeviceOwnership::ProductIndependent,
     })
-    .expect("CUDA device")
+    .unwrap_or_else(|_| panic!("CUDA device"))
 }
 
 /// 定義の列から NVRTC の引数を組み、`SOURCE` を PTX のテキストにする。
@@ -49,9 +49,9 @@ fn ptx(d: &CudaDevice, defines: &[CudaDefine<'_>]) -> String {
         d.compute_capability,
         &CudaCOptions::new().with_defines(defines),
     )
-    .expect("nvrtc options");
+    .unwrap_or_else(|_| panic!("nvrtc options"));
     compile_cuda_c_with_options(SOURCE, list)
-        .expect("NVRTC")
+        .unwrap_or_else(|_| panic!("NVRTC"))
         .to_src()
 }
 
