@@ -57,7 +57,7 @@ const PAYLOAD_SIZE: &str = "task payload type is smaller than 4 bytes";
 const INCOMING_VAR: &str = "@incoming_payload needs an incoming_ray_payload variable";
 const MESH_VAR: &str = "@mesh needs a workgroup variable";
 const MESH_MEMBERS: &str =
-    "mesh output variable needs vertices and primitives builtin members only";
+    "mesh output needs vertices and primitives; only 4 unique builtin members allowed";
 const MESH_MEMBER_TYPE: &str = "mesh output variable member has an invalid type";
 const MESH_ELEMENT: &str = "mesh vertex and primitive outputs need a struct type";
 const MESH_PER_PRIMITIVE: &str = "@location in a mesh primitive output needs @per_primitive";
