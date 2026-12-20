@@ -144,6 +144,9 @@
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
 mod nvrtc_diagnostics;
+// `CudaCWithOptions` の定義の違いが PTX とキャッシュキーに反映されることを確かめる device の要る試験（TASK-1679 のポインタ）。
+#[cfg(test)]
+mod cudac_defines_device_tests;
 mod nvrtc_options;
 mod ptx_entries;
 mod query;

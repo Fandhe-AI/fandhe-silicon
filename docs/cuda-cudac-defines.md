@@ -99,6 +99,24 @@ device の無い環境では device の要る 2 本は `ignored` と数えられ
 
 段は 4/6（#16461）。
 
+## PTX とキーの反映を確かめる device の要る試験（5/6）
+
+`crates/contract/src/backend_cuda/cudac_defines_device_tests.rs` に置く。4/6 のソースと定義の組 A・B を使い、3 本とも device の要る（`ignore`）。
+
+| 試験 | 期待 |
+| ---- | ---- |
+| `different_defines_give_different_ptx` | A と B で PTX のテキストが異なり、A を 2 回作ったテキストは等しい |
+| `different_defines_give_different_keys_on_the_device` | A と B のキーは `options_hash` と `specialization_hash` が異なり、`source_hash`・`compiler_id`・`compiler_version`・`target`・`driver_version` は等しい。A を 2 回取ったキーは全体で等しい |
+| `defines_with_include_paths_return_no_key_on_the_device` | 定義に include の置き場所が加わるとキーは返らない |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::cudac_defines_device_tests
+```
+
+フィルタに `backend_cuda::` を付ける（付けないと 4/6 の `cuda_cudac_defines_device_tests` にも当たる）。device の無い環境では 3 本は `ignored` と数えられる。
+
+段は 5/6（#16462）。
+
 ## 確かめ方
 
 ```sh
@@ -114,3 +132,4 @@ cargo test -p fandhe-silicon-core --test execution_pipeline_input
 | 2/6 | #16459 |
 | 3/6 | #16460 |
 | 4/6 | #16461 |
+| 5/6 | #16462 |
