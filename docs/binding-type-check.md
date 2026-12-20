@@ -138,7 +138,7 @@ git grep -nE '^ *(#\[non_exhaustive\] *)?<変種>\b' <base> -- crates/core/src/b
 
 `make public-api-check` は終了コード 0 で、末尾の行は `ok: 10 public API document(s) checked` で始まる。記録の行は `documents=10 public_items_total=31534`。
 
-### `#[ignore]`・依存・unsafe
+### 依存・unsafe（`#[ignore]` は上の「件数」節）
 
 各 squash の差を次の形で測った。
 
