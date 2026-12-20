@@ -62,6 +62,8 @@ fault-injection = ["fandhe-silicon-core/fault-injection", "objc2-metal?/MTLEvent
 artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection", "objc2-metal?/MTLBinaryArchive"]
 # pvrtc-probe も backend-metal を要求し、Metal の device で PVRTC の形式のテクスチャの作成を試みる単体試験のために objc2-metal の 2 つの header の feature を有効にする（説明は docs/metal-pvrtc-create-check.md）。
 pvrtc-probe = ["backend-metal", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLTexture"]
+# core の同名 feature（検証の層。説明は docs/validation-layer.md）へ転送する。
+api-validation = ["fandhe-silicon-core/api-validation"]
 
 [[test]]
 name = "backend_cuda_capability"

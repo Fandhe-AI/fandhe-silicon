@@ -128,6 +128,23 @@ cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --tes
 - f32 の非正規化数の判定は、固定の入力 768 要素を 3 行 256 列の a、全部 1.0 の 256 行 1 列の b として同じ計算で流し、3 つの出力のビット列で決める。結果は `Exec` の値ごとに保持する。f16 は判定を持たない
 - device の形は経路が `Cpu` に決まっても `Err(Unsupported)`。`GpuEmulated` も同じで、`Cpu` へ移さない
 
+### CPU の経路の入口経由の試験
+
+`crates/exec/tests/cpu_small_matmul.rs` は、公開のパスから 2 つの入口を host の形・印が `Cpu` だけで呼ぶ（TASK-2174。feature は要らない）。
+device は `common::Scripted`、形は `fandhe_silicon_core::parity::small_matmul_inputs` の `SMALL_MATMUL_SHAPES` の 12 個、入力と参照は同じ `parity` の生成と参照の関数を使う。
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `cpu_only_runs_without_submission` | 段階 8 値・印の渡し方 2 通りで `Ok(Ran)`・経路は `Cpu`。報告が事前の問い合わせと等しい。`query_ex()` は 1 回、`memory()`・`queue()` は 0 回 |
+| `f32_exact_outputs_match_bits` | 整数の入力で、参照を f32 に丸めた値と `compare_bits_f32` で一致 |
+| `f32_general_is_within_relative_bound` | 一様な入力で、`compare_relative_sum_f64_reference` の不一致が 0 |
+| `f32_special_values_match` | NaN・無限大・零を含む入力で、同じ関数の不一致が 0 |
+| `f32_subnormal_inputs_are_kept` | a に非正規化数を含む入力（b の非正規化数の要素は 1.0 に置き換える）で、同じ関数の不一致が 0。出力に非正規化数が 1 つ以上ある |
+| `f16_outputs_are_within_relative_bound` | f16 の一様な入力と特別な値を含む入力で、同じ関数の不一致が 0 |
+| `repeated_calls_are_bit_identical` | 同じ `Exec` の 2 回と別の `Exec` の 1 回で、出力のビット列と報告が等しい |
+
+確かめるコマンドは `cargo test -p fandhe-silicon-exec --locked --test cpu_small_matmul`。
+
 ## 完了の条件の確かめ（6/6）
 
 引く対象は `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7`（5/6 の squash）。件数は、このコミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。試験は HEAD `17815cd6f39dbbaccb051dbe51903077d949c0df` で流した。
@@ -196,4 +213,59 @@ feature を付けない構成の出力に `small_matmul_device` は 0 回。こ�
 | 5/6 の squash | `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7` |
 | 5/6 を祖先に持つ main の push の run | `50172323643` |
 | run の head | `8445e52cb3898ea64cfb1b08bdc7fb2bf1db1db7` |
+| 結論 | success |
+
+## CPU の経路の完了の条件の確かめ
+
+引く対象は `e48c6e619991bed820f7003efb6329b6d7d15b22`（2/4 の squash）と `00fc5f999af39a73ffb7f5c3b27c8f1adac02eee`（3/4 の squash）。
+件数は、各コミットに対する `git grep` の出力の行数と、`cargo test` の出力の件数。試験は HEAD `539cdaa76e7862e8e5cacc4d6357baaa1d2319bd` で流した（TASK-2174）。
+
+### 関数・試験の所在
+
+関数は `git grep -nE '^ *(pub(\(crate\))? )?fn <名前>\b[<(]' <コミット> -- <ファイル>`、試験は `#[test]` の直後の `fn` の名前を名前ごとに引いた。
+
+| コミット | ファイル | 名前 | 件数 |
+| -------- | -------- | ---- | ---- |
+| 2/4 | `crates/exec/src/cpu.rs` | 関数 `small_matmul_f32`・`small_matmul_f16`、試験 `small_matmul_hand_computed`・`small_matmul_accumulates_in_index_order` | 各 1 |
+| 2/4 | `crates/exec/src/denormal.rs` | 試験 `small_matmul_input_is_denormal_and_f16_has_none` | 1 |
+| 2/4 | `crates/exec/src/entry.rs` | 試験 `cpu_only_f32_report_is_preserve_and_matches_query`・`f32_judgment_runs_once_and_f16_never`・`gpu_emulated_only_is_unsupported_and_c_untouched` | 各 1 |
+| 3/4 | `crates/exec/tests/cpu_small_matmul.rs` | 試験 `cpu_only_runs_without_submission`・`f32_exact_outputs_match_bits`・`f32_general_is_within_relative_bound`・`f32_special_values_match`・`f32_subnormal_inputs_are_kept`・`f16_outputs_are_within_relative_bound`・`repeated_calls_are_bit_identical` | 各 1 |
+
+### 試験の件数
+
+結果の行（`test result:`）を全部足した。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-exec --locked` | 178 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait` | 230 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features fault-injection` | 216 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --test cpu_small_matmul` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --test small_matmul_routes` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-exec --locked --features native-blocking-wait --test small_matmul_device` | 2 | 0 | 0 |
+
+### 公開の面の検査
+
+`make exec-surface-check` の `record:` の行は `op_fns=11`・`op_fns_with_report=11`・`other_fns=6`・`unlisted_fns=0`・`shader_inputs=0`。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`cpu.rs`・`denormal.rs`・`entry.rs` と `cpu_small_matmul.rs`・`small_matmul_routes.rs`・`small_matmul_device.rs` のどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのもの（`<c>^..<c>`）の差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 2/4 | `e48c6e61` | 0 行 | 0 | 0 |
+| 3/4 | `00fc5f99` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 の squash | `00fc5f999af39a73ffb7f5c3b27c8f1adac02eee` |
+| 3/4 を祖先に持つ main の push の run | `50493816186` |
+| run の head | `97a4136f3771a10cb9928379a3be48e004433c14` |
 | 結論 | success |
