@@ -260,7 +260,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ### 所在
 
-2/18 から 17/18 までの 18 件の squash（12/18 の追加の 2 件を含む）のうち、公開の名前を足したのは 3 件。`git grep -noE '^ *pub (fn|struct|enum|const) <名前>\b' <base> -- <ファイル>` の出力は次のとおり（`fn` だけの行は `impl` の中の method）。
+2/18 から 17/18 までの 18 件の squash（12/18 の追加の 2 件を含む）のうち、公開の名前を足したのは 3 件。次の一覧は `git grep -noE '^ *pub (fn|struct|enum|const) <名前>\b' <base> -- <ファイル>` の出力を、ファイルごとに 1 行へ並べ直した整形済みの要約で、出力そのままではない（`fn` だけの行は `impl` の中の method）。`I32(`・`F32(` は enum のバリアントの行で、上の式には一致しないため `git grep -nE '^ *(I32|F32)\(' <base> -- crates/core/src/execution.rs` で別に引いた。
 
 ```text
 execution.rs:99   I32(          execution.rs:101  F32(
