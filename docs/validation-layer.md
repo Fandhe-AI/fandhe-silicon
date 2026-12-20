@@ -160,3 +160,49 @@ make build-profiles
 | 5/8 を祖先に持つ main の push の run | `50626791565` |
 | run の head | `18212293aefd8c3b3e1d467f6494aeeea73e810b` |
 | 結論 | success |
+
+## Metal の device での確かめ（TASK-1564）
+
+### 置き場
+
+試験は `crates/contract/src/metal_validation_layer_device_tests.rs` にある。`crates/contract/src/lib.rs` の門は `#[cfg(all(test, feature = "backend-metal", feature = "api-validation"))]`。device の要る試験は `#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))] mod device` にあり、すべて `#[ignore]` 付き。純粋な部品 `outcome`・`variant_name` とその試験 `pure_tests` は、どの OS でも流れる。
+
+### 試験
+
+同じ呼び出しの列を層なしの device と `ValidationLayer` で包んだ device に流して比べる。比べる行は、成否・`Err` の種類・読み戻したバイト列だけで、handle・識別子・トークンの数値と `Err` の文言は落とす。
+
+| 試験 | 比べるもの |
+| ---- | ---------- |
+| `outcome_keeps_the_variant_and_bytes_and_drops_ids_and_messages`（純粋） | `Err` の種類とバイト列を残し、識別子と文言を落とすこと |
+| `correct_memory_calls_return_the_same_values_with_and_without_the_layer` | 確保・書き込み・読み戻しの正しい列の行が、層の有無で一致すること |
+| `memory_misuse_is_rejected_before_the_inner_device` | 用途の足りない書き込み・読み戻しが、層つきは `ValidationFailed`、層なしは `InvalidArgument` で拒まれ、中身が変わらないこと |
+| `layer_is_checked_before_the_always_on_checks_on_the_device` | 用途も範囲も合わない書き込みが、層つきでは層の拒否（`ValidationFailed`）になること |
+| `correct_dispatch_returns_the_same_output_with_and_without_the_layer` | パイプラインの作成から投入・待ち・読み戻しまでの行と出力が、層の有無で一致すること |
+| `dispatch_misuse_is_rejected_and_the_encoder_stays_usable` | `STORAGE` の無い出力を束ねた投入が拒まれ、同じ記録先へ正しい投入を足して出力が期待どおりになること。拒まれた出力は変わらないこと |
+| `query_resolve_misuse_is_rejected_before_the_inner_device` | `QUERY_RESOLVE` の無い出力への解決が拒まれ、正しい解決の結果が層の有無で一致すること |
+| `the_layer_error_enters_the_open_scope_once_on_the_device` | 層の拒否が、開いている `Validation` の scope に 1 回だけ入り、pop 後の次の scope は空であること |
+
+### 流し方
+
+純粋な部品の試験は、次のコマンドで流れる。Linux では passed 1・ignored 0。
+
+```sh
+cargo test -p fandhe-silicon-contract --lib --features backend-metal,api-validation,native-blocking-wait metal_validation_layer
+```
+
+device の要る試験は、同じコマンドに `-- --ignored` を付けたものを、Metal の device がある macOS の回でだけ流す。結果は書かない。
+
+### 完了の条件の確かめ（4/4）
+
+引く先は 2/4 の squash `ac62131cb3cb038510915b58c50bdd4d6c51937f`（#22672）と、3/4 の squash `0bca61addc4ea712a5919fdcfaacff1eb40ea03c`（#22675）。
+
+- 試験の名前を `git grep -c "fn <名前>" -- crates` で 1 つずつ引いた件数は、上の 8 つともすべて 1
+- 行頭の `#[ignore` の属性（`grep -cE '^\s*#\[ignore'`）は、試験のファイルに 7。段ごとの増えた行（`git diff -U0 <c>^ <c> -- crates | grep -cE '^\+\s*#\[ignore'`）は 2/4 が 3、3/4 が 4。理由の字句は全部 `"touches the Metal device; run only in a dedicated device session"`
+- 各 squash の `crates` の変更行のうち `unsafe` を含む行は 0
+- 各 squash のルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` と `crates/contract/Cargo.toml` の差は 0 行。変更は 2/4 が `lib.rs` の 4 行と試験のファイルの 366 行、3/4 が試験のファイルの 261 行
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 自身の push の main の run | `50658637254` |
+| run の head | `0bca61addc4ea712a5919fdcfaacff1eb40ea03c` |
+| 結論 | success |
