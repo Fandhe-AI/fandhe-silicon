@@ -299,3 +299,58 @@ fn a_rejection_is_copied_into_the_open_scope_once() {
         .download_async(&buffer, 0, 4, Box::new(|_| {}));
     assert_eq!(scope.pop(), Ok(None));
 }
+
+/// 中へ渡ったかを見るため、用途が食い違う `download_async` を 1 回呼び、中の呼び出しの数を返す。
+fn download_async_reaches_inner(layer: &ValidationLayer, ops: &Log, buffer: &BufferHandle) -> bool {
+    layer
+        .memory()
+        .download_async(buffer, 0, 4, Box::new(|_| {}));
+    count(ops, "download_async") == 1
+}
+
+// ERR-78
+#[test]
+fn checks_stop_after_the_inner_device_reports_its_loss() {
+    let (inner, ops, _) = Counted::new(None);
+    let upload_fail = std::rc::Rc::clone(&inner.upload_fail);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    assert!(!download_async_reaches_inner(&layer, &ops, &buffer));
+
+    let lost = ContractError::DeviceLost { generation: 7 };
+    *upload_fail.borrow_mut() = Some(lost.clone());
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Err(lost));
+    *upload_fail.borrow_mut() = None;
+
+    assert!(download_async_reaches_inner(&layer, &ops, &buffer));
+}
+
+// ERR-78
+#[test]
+fn a_loss_of_another_generation_does_not_stop_the_checks() {
+    let (inner, ops, _) = Counted::new(None);
+    let upload_fail = std::rc::Rc::clone(&inner.upload_fail);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    let other = ContractError::DeviceLost { generation: 3 };
+    *upload_fail.borrow_mut() = Some(other.clone());
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Err(other));
+    *upload_fail.borrow_mut() = None;
+
+    assert!(!download_async_reaches_inner(&layer, &ops, &buffer));
+}
+
+// ERR-78
+#[test]
+fn checks_stop_once_the_inner_generation_differs_from_wrapping() {
+    let (inner, ops, _) = Counted::new(None);
+    let generation = std::rc::Rc::clone(&inner.generation_now);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    assert!(layer.memory().upload(&buffer, 0, &[0; 4]).is_err());
+    assert_eq!(count(&ops, "upload"), 0);
+
+    generation.set(8);
+    assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Ok(()));
+    assert_eq!(count(&ops, "upload"), 1);
+}
