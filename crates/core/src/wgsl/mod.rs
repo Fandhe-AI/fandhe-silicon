@@ -61,6 +61,8 @@ mod validate_flow;
 mod validate_index;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_layout;
+#[cfg(test)]
+mod validate_tests;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_types;
 #[cfg_attr(not(test), expect(dead_code))]
