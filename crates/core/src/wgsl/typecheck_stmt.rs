@@ -8,9 +8,9 @@
 //! 具体の型へ入る値は範囲を照らす。crate の中だけにあり、panic しない。
 
 use super::ast::{
-    AssignmentOperator, AssignmentStatement, BinaryOperator, Block, CaseSelector, Declaration,
-    Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
-    SwitchStatement, TranslationUnit, WhileStatement,
+    AssignmentOperator, AssignmentStatement, BinaryOperator, Block, CallExpression, CaseSelector,
+    Declaration, Expression, ForStatement, IfStatement, LoopStatement, Statement, StatementKind,
+    SwitchStatement, TranslationUnit, TypeSpecifier, WhileStatement,
 };
 use super::const_eval::{ConstEvaluator, ConstValue};
 use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
@@ -49,6 +49,17 @@ fn err<T>(message: &'static str, span: Span) -> Result<T, SemanticError> {
     Err(SemanticError::new(message, span))
 }
 
+/// 型づけを終えた式・呼び出し・型の指定の通知。
+pub(super) enum Seen<'s> {
+    Expression(&'s Expression),
+    Call(&'s CallExpression),
+    Type(&'s TypeSpecifier),
+}
+
+/// 通知を受ける関数。その時点の局所の型の枠を渡される。
+pub(super) type Observer<'o> =
+    &'o dyn Fn(&Checker<'_>, &LocalTypes, Seen<'_>) -> Result<(), SemanticError>;
+
 /// 1 つの関数の本体を検査する間の文脈。
 struct Body<'c, 'a> {
     checker: &'c Checker<'a>,
@@ -57,6 +68,8 @@ struct Body<'c, 'a> {
     ret: Option<Type>,
     /// 定数式を評価する評価器。無ければ型だけを検査する。
     evaluator: Option<&'c ConstEvaluator<'c>>,
+    /// 型づけの直後に呼ぶ通知。無ければ何もしない。
+    observer: Option<Observer<'c>>,
 }
 
 /// 全関数の本体とモジュールの `const_assert` を型づけする。
@@ -65,6 +78,26 @@ pub(crate) fn check_bodies(
     unit: &TranslationUnit,
     resolution: &Resolution,
     evaluator: Option<&ConstEvaluator<'_>>,
+) -> Result<(), SemanticError> {
+    bodies(checker, unit, resolution, evaluator, None)
+}
+
+/// `check_bodies` と同じ道で型だけをたどり、型づけした式・呼び出し・型の指定を `observer` へ渡す。
+pub(super) fn observe_bodies(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    resolution: &Resolution,
+    observer: Observer<'_>,
+) -> Result<(), SemanticError> {
+    bodies(checker, unit, resolution, None, Some(observer))
+}
+
+fn bodies(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    resolution: &Resolution,
+    evaluator: Option<&ConstEvaluator<'_>>,
+    observer: Option<Observer<'_>>,
 ) -> Result<(), SemanticError> {
     for (index, declaration) in unit.declarations.iter().enumerate() {
         match declaration {
@@ -80,6 +113,7 @@ pub(crate) fn check_bodies(
                     resolution,
                     ret,
                     evaluator,
+                    observer,
                 };
                 body.statements(&mut locals, &function.body)?;
             }
@@ -89,6 +123,7 @@ pub(crate) fn check_bodies(
                     resolution,
                     ret: None,
                     evaluator,
+                    observer,
                 };
                 body.const_assert(&LocalTypes::default(), &assert.expression)?;
             }
@@ -126,6 +161,7 @@ impl Body<'_, '_> {
     /// 式を型づけし、評価器があれば定数の部分式の誤りも返す。
     fn value(&self, locals: &LocalTypes, e: &Expression) -> Result<Typed, SemanticError> {
         let typed = self.checker.value(locals, e)?;
+        self.observe(locals, Seen::Expression(e))?;
         self.fold(locals, e)?;
         Ok(typed)
     }
@@ -133,6 +169,7 @@ impl Body<'_, '_> {
     /// `value` の参照を残す版。
     fn expression(&self, locals: &LocalTypes, e: &Expression) -> Result<Typed, SemanticError> {
         let typed = self.checker.expression(locals, e)?;
+        self.observe(locals, Seen::Expression(e))?;
         self.fold(locals, e)?;
         Ok(typed)
     }
@@ -161,8 +198,29 @@ impl Body<'_, '_> {
         e: &Expression,
     ) -> Result<(Typed, Option<ConstValue>), SemanticError> {
         let typed = self.checker.value(locals, e)?;
+        self.observe(locals, Seen::Expression(e))?;
         let folded = self.fold_value(locals, e)?;
         Ok((typed, folded))
+    }
+
+    /// 通知があれば渡す。再帰の道の枠を増やさないよう、本体は別の関数に置く。
+    #[inline(never)]
+    fn observe(&self, locals: &LocalTypes, seen: Seen<'_>) -> Result<(), SemanticError> {
+        match self.observer {
+            Some(observer) => observer(self.checker, locals, seen),
+            None => Ok(()),
+        }
+    }
+
+    /// 型の指定を型づけし、通知を渡す。
+    fn declared_type(
+        &self,
+        locals: &LocalTypes,
+        spec: &TypeSpecifier,
+    ) -> Result<Type, SemanticError> {
+        let declared = self.checker.type_spec(spec)?;
+        self.observe(locals, Seen::Type(spec))?;
+        Ok(declared)
     }
 
     /// 定数式の値があれば具体化先の型へ変換し、範囲外を拒否する。
@@ -238,6 +296,7 @@ impl Body<'_, '_> {
                     return err(NOT_FUNCTION, call.callee.name.span);
                 }
                 self.checker.call_typed(locals, call)?;
+                self.observe(locals, Seen::Call(call))?;
                 if let Some(ev) = self.evaluator {
                     // 式の位置と同じ入口で、定数の評価と引数の範囲検証を行う。
                     ev.call_statement(self.checker, locals, call)?;
@@ -248,7 +307,7 @@ impl Body<'_, '_> {
                 let (init, folded) = self.value_folded(locals, &d.initializer)?;
                 let ty = match &d.ty {
                     Some(spec) => {
-                        let declared = self.checker.type_spec(spec)?;
+                        let declared = self.declared_type(locals, spec)?;
                         self.not_runtime_sized(&declared, d.span)?;
                         if !init.ty.converts_to(&declared) {
                             return err(MISMATCH, d.initializer.span);
@@ -275,7 +334,7 @@ impl Body<'_, '_> {
                     }
                 }
                 let declared = match &d.ty {
-                    Some(spec) => Some(self.checker.type_spec(spec)?),
+                    Some(spec) => Some(self.declared_type(locals, spec)?),
                     None => None,
                 };
                 let init = match &d.initializer {
@@ -307,12 +366,13 @@ impl Body<'_, '_> {
             }
             StatementKind::Const(d) => {
                 let init = self.checker.value(locals, &d.initializer)?;
+                self.observe(locals, Seen::Expression(&d.initializer))?;
                 if init.stage != Stage::Const {
                     return err(NOT_CONST_INIT, d.initializer.span);
                 }
                 let ty = match &d.ty {
                     Some(spec) => {
-                        let declared = self.checker.type_spec(spec)?;
+                        let declared = self.declared_type(locals, spec)?;
                         self.not_runtime_sized(&declared, d.span)?;
                         if !init.ty.converts_to(&declared) {
                             return err(MISMATCH, d.initializer.span);
@@ -388,6 +448,7 @@ impl Body<'_, '_> {
         expression: &Expression,
     ) -> Result<(), SemanticError> {
         let typed = self.checker.value(locals, expression)?;
+        self.observe(locals, Seen::Expression(expression))?;
         if typed.ty != Type::Scalar(bool_scalar()) {
             return err(NOT_BOOL, expression.span);
         }

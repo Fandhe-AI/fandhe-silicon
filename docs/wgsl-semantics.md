@@ -242,3 +242,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | `override_defaults_are_returned_for_every_type` | 8 型の既定値が型どおりに返る |
 | `attribute_shapes_are_checked`・`statement_attributes_are_rejected` | 属性の名前・場所・組合せ・繰り返し・引数の数は位置つきの失敗。正しい形は通る |
 | `attribute_values_are_checked` | 属性の引数の負・小数・`true`・`override` の参照は失敗、`const` の参照は通る |
+
+## 契約の crate の feature 越しの試験
+
+所在は `crates/contract/tests/wgsl_semantics_front.rs`（`crates/contract/Cargo.toml` の `[[test]]` で feature `wgsl` を要求する）。公開の入口だけを使い、判定に背後実装の feature の分岐を使わない。device・背後実装・`create_pipeline` には触れず、背後実装の feature の組を変えても同じリテラルで通る。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `type_error_table_is_identical_across_feature_sets` | 型の誤り 11 行の文言・位置・`reason` の全文と記録の SHA-256 がリテラルと一致 |
+| `pipeline_input_source_matches_direct_call` | `PipelineInput::Wgsl` の `source` を通した結果が直接渡した結果と同じ |
+| `accepts_well_typed_modules` | 型の合う入力は通り、`override` の番号と既定値の有無が返る |
+| `messages_never_echo_input` | 失敗の表示に入力の綴りが出ず、文言は 128 バイト以下 |
