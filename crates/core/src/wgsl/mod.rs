@@ -45,6 +45,8 @@ mod type_rules;
 mod typecheck;
 mod typecheck_stmt;
 mod types;
+#[cfg_attr(not(test), expect(dead_code))]
+mod validate;
 mod workgroup_size;
 
 pub use acceptance::{AccessMode, AddressSpace, EnabledExtensions, WgslScalar};

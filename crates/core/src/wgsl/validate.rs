@@ -1,0 +1,495 @@
+//! 検査を通したモジュールの検証の入口と走査の土台（TASK-1619）。crate の中だけにある。
+//!
+//! 入口点ごとに届く関数と宣言ごとの段の和を求め、全部の関数の本体を型づけの流れで 1 回たどる。
+//! 失敗は固定の英語の句と位置で、入力の断片を載せない。panic せず、新しい再帰を持たない。
+
+use std::cell::Cell;
+
+use super::acceptance::EnabledExtensions;
+use super::ast::{Declaration, FunctionDecl, TranslationUnit};
+use super::check::CheckedModule;
+use super::const_eval::ConstEvaluator;
+use super::entry::artifact_rejected;
+use super::reachable::reachable_declarations;
+use super::resolve::SemanticError;
+use super::span::Span;
+use super::typecheck::{Checker, LocalTypes};
+use super::typecheck_stmt::{Observer, Seen, observe_bodies};
+use crate::binding::ShaderStageSet;
+use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
+use crate::error::ContractError;
+
+/// 検証の手数の上限。
+const MAX_VALIDATION_STEPS: u64 = 1_048_576;
+
+/// 手数が上限を超えたときの固定の句。
+const TOO_MANY_STEPS: &str = "too many validation steps";
+
+/// 検証の手数の数え。1 つの検証で共有する。
+struct Budget {
+    used: Cell<u64>,
+    limit: u64,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self::with_limit(MAX_VALIDATION_STEPS)
+    }
+
+    fn with_limit(limit: u64) -> Self {
+        Self {
+            used: Cell::new(0),
+            limit,
+        }
+    }
+
+    /// `amount` 手を数える。上限を超えたら `span` の位置で拒否する。
+    fn tick(&self, amount: u64, span: Span) -> Result<(), SemanticError> {
+        match self.used.get().checked_add(amount) {
+            Some(total) if total <= self.limit => {
+                self.used.set(total);
+                Ok(())
+            }
+            _ => Err(SemanticError::new(TOO_MANY_STEPS, span)),
+        }
+    }
+}
+
+/// 検証の失敗。診断は重大度 `Error` の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ValidationFailure {
+    diagnostics: Vec<CompileDiagnostic>,
+    rejection: ContractError,
+}
+
+impl ValidationFailure {
+    /// 意味の検査の誤りから作る。拒否は診断を `artifact_rejected` に当てたもの。
+    fn semantic(error: SemanticError, source: &str) -> Self {
+        let diagnostic = error.to_diagnostic(source);
+        Self {
+            rejection: artifact_rejected(&diagnostic),
+            diagnostics: vec![diagnostic],
+        }
+    }
+
+    /// 受理の規則の関数が返した拒否を、そのまま運ぶ。
+    /// 診断の文言は、`reason` から `location` の前置きを除いたもの。
+    fn rejection(error: ContractError, location: Option<DiagnosticLocation>) -> Self {
+        let message = match &error {
+            ContractError::ArtifactRejected { reason, .. } => {
+                let prefix = location.map(|l| format!("{}:{}: ", l.line, l.column));
+                prefix
+                    .as_deref()
+                    .and_then(|p| reason.strip_prefix(p))
+                    .unwrap_or(reason)
+                    .to_string()
+            }
+            other => other.to_string(),
+        };
+        let diagnostic = CompileDiagnostic::new(DiagnosticSeverity::Error, message);
+        let diagnostic = match location {
+            Some(l) => diagnostic.with_location(l),
+            None => diagnostic,
+        };
+        Self {
+            diagnostics: vec![diagnostic],
+            rejection: error,
+        }
+    }
+
+    /// 診断の一覧。
+    pub(super) fn diagnostics(&self) -> &[CompileDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// 診断の一覧を取り出す。
+    pub(super) fn into_diagnostics(self) -> Vec<CompileDiagnostic> {
+        self.diagnostics
+    }
+
+    /// 拒否の値。
+    pub(super) fn to_contract_error(&self) -> ContractError {
+        self.rejection.clone()
+    }
+}
+
+impl std::fmt::Display for ValidationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = self.diagnostics.first().map_or("", |d| d.message.as_str());
+        write!(f, "wgsl validation error: {message}")
+    }
+}
+
+impl std::error::Error for ValidationFailure {}
+
+/// 規則だけを照らすための能力の値。全部の鍵に `S6` を返す。
+///
+/// これで `Ok` になっても受理を意味しない。
+pub(super) struct RulesOnly;
+
+static RULES_ONLY_LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: u64::MAX,
+    max_dispatch_dims: [u32::MAX; 3],
+    max_texture_size: u32::MAX,
+};
+
+impl Capabilities for RulesOnly {
+    fn query(&self, _feature: FeatureId) -> CapabilityLevel {
+        CapabilityLevel::S6
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        &RULES_ONLY_LIMITS
+    }
+}
+
+/// 段の属性の名前から段の集合を引く。段の属性でなければ `NONE`。
+fn stage_set(name: &str) -> ShaderStageSet {
+    match name {
+        "compute" => ShaderStageSet::COMPUTE,
+        "vertex" => ShaderStageSet::VERTEX,
+        "fragment" => ShaderStageSet::FRAGMENT,
+        "task" => ShaderStageSet::TASK,
+        "mesh" => ShaderStageSet::MESH,
+        "ray_generation" => ShaderStageSet::RAY_GENERATION,
+        "any_hit" => ShaderStageSet::ANY_HIT,
+        "closest_hit" => ShaderStageSet::CLOSEST_HIT,
+        "miss" => ShaderStageSet::MISS,
+        _ => ShaderStageSet::NONE,
+    }
+}
+
+/// 関数の段の属性が指す段。無ければ `NONE`。
+fn function_stage(function: &FunctionDecl, source: &str) -> ShaderStageSet {
+    function
+        .attributes
+        .iter()
+        .filter_map(|a| a.name.text(source))
+        .map(stage_set)
+        .find(|s| *s != ShaderStageSet::NONE)
+        .unwrap_or(ShaderStageSet::NONE)
+}
+
+/// 入口点 1 件と、そこから届く関数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EntryPoint {
+    pub(super) declaration: u32,
+    pub(super) stage: ShaderStageSet,
+    /// 入口点自身を含む、届く関数の宣言の添字（昇順）。
+    pub(super) functions: Vec<u32>,
+}
+
+/// 検証を通ったモジュールの途中の結果。crate の中だけで使う。
+#[derive(Debug)]
+pub(super) struct Validated<'m> {
+    module: &'m CheckedModule,
+    entries: Vec<EntryPoint>,
+    stages: Vec<ShaderStageSet>,
+    enabled: EnabledExtensions,
+}
+
+impl<'m> Validated<'m> {
+    /// 入口点。宣言の順。
+    pub(super) fn entries(&self) -> &[EntryPoint] {
+        &self.entries
+    }
+
+    /// 宣言から届く段の和。届かない宣言と範囲外は `NONE`。
+    pub(super) fn stages_of(&self, declaration: u32) -> ShaderStageSet {
+        usize::try_from(declaration)
+            .ok()
+            .and_then(|i| self.stages.get(i))
+            .copied()
+            .unwrap_or(ShaderStageSet::NONE)
+    }
+
+    /// `enable` の名前の集合。
+    pub(super) fn enabled(&self) -> &EnabledExtensions {
+        &self.enabled
+    }
+
+    /// 検査を通したモジュール。
+    pub(super) fn module(&self) -> &'m CheckedModule {
+        self.module
+    }
+}
+
+/// 入口点と宣言ごとの段の和を求める。
+fn entry_points(
+    module: &CheckedModule,
+    budget: &Budget,
+) -> Result<(Vec<EntryPoint>, Vec<ShaderStageSet>), SemanticError> {
+    let (unit, source, _) = module.parts();
+    let mut stages = vec![ShaderStageSet::NONE; unit.declarations.len()];
+    let mut entries = Vec::new();
+    for (index, declaration) in unit.declarations.iter().enumerate() {
+        let Declaration::Function(function) = declaration else {
+            continue;
+        };
+        let stage = function_stage(function, source);
+        if stage == ShaderStageSet::NONE {
+            continue;
+        }
+        let number = u32::try_from(index)
+            .map_err(|_| SemanticError::new(TOO_MANY_STEPS, function.name.span))?;
+        let reached = reachable_declarations(module, number);
+        let count = u64::try_from(reached.len()).unwrap_or(u64::MAX);
+        budget.tick(count.max(1), function.name.span)?;
+        let mut functions = Vec::new();
+        for &d in &reached {
+            let Some(slot) = usize::try_from(d).ok().and_then(|i| stages.get_mut(i)) else {
+                continue;
+            };
+            *slot |= stage;
+            let is_function = usize::try_from(d)
+                .ok()
+                .and_then(|i| unit.declarations.get(i))
+                .is_some_and(|x| matches!(x, Declaration::Function(_)));
+            if is_function {
+                functions.push(d);
+            }
+        }
+        entries.push(EntryPoint {
+            declaration: number,
+            stage,
+            functions,
+        });
+    }
+    Ok((entries, stages))
+}
+
+/// 型の表を作り直し、全部の関数の本体を 1 回たどる。通知ごとに `observer` を呼ぶ。
+fn walk(
+    module: &CheckedModule,
+    unit: &TranslationUnit,
+    observer: Observer<'_>,
+) -> Result<(), SemanticError> {
+    let (_, source, resolution) = module.parts();
+    let evaluator = ConstEvaluator::new(unit, source, resolution);
+    let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
+    let checker = Checker::new(unit, source, resolution, &count)?;
+    observe_bodies(&checker, unit, resolution, observer)
+}
+
+fn validate_with<'m>(
+    module: &'m CheckedModule,
+    budget: &Budget,
+) -> Result<Validated<'m>, ValidationFailure> {
+    let (unit, source, _) = module.parts();
+    let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
+    let (entries, stages) = entry_points(module, budget).map_err(failed)?;
+    let observer = |_: &Checker<'_>, _: &LocalTypes, seen: Seen<'_>| {
+        let span = match seen {
+            Seen::Expression(e) => e.span,
+            Seen::Call(c) => c.span,
+            Seen::Type(t) => t.span,
+        };
+        budget.tick(1, span)
+    };
+    walk(module, unit, &observer).map_err(failed)?;
+    Ok(Validated {
+        module,
+        entries,
+        stages,
+        enabled: EnabledExtensions::from_unit(unit, source),
+    })
+}
+
+/// 検査を通したモジュールを検証する入口。最初の 1 件で止める。
+pub(super) fn validate(module: &CheckedModule) -> Result<Validated<'_>, ValidationFailure> {
+    validate_with(module, &Budget::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::WgslScalar;
+    use super::super::check::check_source;
+    use super::super::extensions::first_satisfied;
+    use super::super::parser::MAX_NESTING_DEPTH;
+    use super::super::type_rules::check_scalar_type;
+    use super::*;
+    use crate::capability_requirement::satisfies;
+    use crate::feature_key::FEATURE_QUERY_KEYS;
+
+    fn module(source: &str) -> CheckedModule {
+        check_source(source).unwrap()
+    }
+
+    const SHARED: &str = "@compute @workgroup_size(1) fn c() { h(); }\n\
+        @fragment fn g() -> @location(0) vec4f { h(); return vec4f(); }\n\
+        fn h() {}\nfn u() {}";
+
+    // TASK-1619: 入口点が無くても、あっても受理される。
+    #[test]
+    fn accepts_modules() {
+        assert!(validate(&module("fn f() {}")).is_ok());
+        assert!(validate(&module(SHARED)).is_ok());
+    }
+
+    // TASK-1619: 補助の関数は呼び出し元の段の和になり、届かない関数は NONE。
+    #[test]
+    fn stage_union() {
+        let m = module(SHARED);
+        let v = validate(&m).unwrap();
+        assert!(std::ptr::eq(v.module(), &m));
+        assert_eq!(v.stages_of(0), ShaderStageSet::COMPUTE);
+        assert_eq!(v.stages_of(1), ShaderStageSet::FRAGMENT);
+        assert_eq!(
+            v.stages_of(2),
+            ShaderStageSet::COMPUTE | ShaderStageSet::FRAGMENT
+        );
+        assert_eq!(v.stages_of(3), ShaderStageSet::NONE);
+        assert_eq!(v.stages_of(99), ShaderStageSet::NONE);
+        let e = v.entries();
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].declaration, e[0].stage), (0, ShaderStageSet::COMPUTE));
+        assert_eq!(e[0].functions, vec![0, 2]);
+        assert_eq!(e[1].functions, vec![1, 2]);
+    }
+
+    // TASK-1619: 関数でない宣言は functions に入らない。
+    #[test]
+    fn functions_only() {
+        let m = module(
+            "const k = 1u;\nvar<private> p: u32;\n@compute @workgroup_size(k) fn e() { p = k; }",
+        );
+        let v = validate(&m).unwrap();
+        assert_eq!(v.entries()[0].functions, vec![2]);
+        assert_eq!(v.stages_of(0), ShaderStageSet::COMPUTE);
+        assert_eq!(v.stages_of(1), ShaderStageSet::COMPUTE);
+    }
+
+    // TASK-1619: 段の名前の表。
+    #[test]
+    fn stage_names() {
+        let table = [
+            ("compute", ShaderStageSet::COMPUTE),
+            ("vertex", ShaderStageSet::VERTEX),
+            ("fragment", ShaderStageSet::FRAGMENT),
+            ("task", ShaderStageSet::TASK),
+            ("mesh", ShaderStageSet::MESH),
+            ("ray_generation", ShaderStageSet::RAY_GENERATION),
+            ("any_hit", ShaderStageSet::ANY_HIT),
+            ("closest_hit", ShaderStageSet::CLOSEST_HIT),
+            ("miss", ShaderStageSet::MISS),
+        ];
+        for (name, set) in table {
+            assert_eq!(stage_set(name), set);
+        }
+        assert_eq!(stage_set("workgroup_size"), ShaderStageSet::NONE);
+        assert_eq!(stage_set(""), ShaderStageSet::NONE);
+    }
+
+    // TASK-1619: override の初期値の先は段の和に入らない。
+    #[test]
+    fn override_initializer_not_reached() {
+        let m =
+            module("const k = 2u;\noverride n: u32 = k;\n@compute @workgroup_size(n) fn e() {}");
+        let v = validate(&m).unwrap();
+        assert_eq!(v.stages_of(1), ShaderStageSet::COMPUTE);
+        assert_eq!(v.stages_of(0), ShaderStageSet::NONE);
+    }
+
+    // TASK-1619: 規則だけの能力は全部の鍵で S6 を返し、規則の違反は能力に依らず残る。
+    #[test]
+    fn rules_only_capabilities() {
+        let caps = RulesOnly;
+        for &key in FEATURE_QUERY_KEYS {
+            assert_eq!(caps.query(key), CapabilityLevel::S6);
+        }
+        for level in [
+            CapabilityLevel::S1,
+            CapabilityLevel::S2,
+            CapabilityLevel::S3,
+            CapabilityLevel::S4,
+            CapabilityLevel::S5,
+            CapabilityLevel::S6,
+        ] {
+            assert!(satisfies(caps.query(FEATURE_QUERY_KEYS[0]), level));
+        }
+        assert!(first_satisfied(FEATURE_QUERY_KEYS, &caps).is_ok());
+        assert_eq!(caps.limits().max_texture_size, u32::MAX);
+        assert_eq!(caps.limits().max_buffer_bytes, u64::MAX);
+        assert_eq!(caps.limits().max_dispatch_dims, [u32::MAX; 3]);
+        let without = module("fn f() {}");
+        let with = module("enable f16;\nfn f() {}");
+        let enabled = |m: &CheckedModule| {
+            let (unit, source, _) = m.parts();
+            EnabledExtensions::from_unit(unit, source)
+        };
+        assert!(check_scalar_type(WgslScalar::F16, None, &enabled(&without), None, &caps).is_err());
+        assert!(check_scalar_type(WgslScalar::F16, None, &enabled(&with), None, &caps).is_ok());
+        let v = validate(&with).unwrap();
+        assert!(check_scalar_type(WgslScalar::F16, None, v.enabled(), None, &caps).is_ok());
+    }
+
+    // TASK-1619: 手数の上限を超えると位置つきの固定の句で拒否する。
+    #[test]
+    fn step_limit_rejects() {
+        let m = module("fn secret_name() { let a = 1 + 2 + 3; }");
+        let failure = validate_with(&m, &Budget::with_limit(0)).unwrap_err();
+        let ContractError::ArtifactRejected { kind, reason } = failure.to_contract_error() else {
+            panic!("not a rejection");
+        };
+        assert_eq!(kind, "wgsl");
+        assert!(reason.ends_with(": too many validation steps"));
+        assert!(reason.len() <= 128);
+        assert!(!reason.contains("secret_name"));
+        assert!(validate_with(&m, &Budget::with_limit(1 << 20)).is_ok());
+        let entry = module("@compute @workgroup_size(1) fn e() {}");
+        assert!(validate_with(&entry, &Budget::with_limit(0)).is_err());
+    }
+
+    // TASK-1619: 失敗の型の口。
+    #[test]
+    fn failure_shapes() {
+        let source = "fn f() {}";
+        let failure = ValidationFailure::semantic(
+            SemanticError::new(TOO_MANY_STEPS, Span::new(0, 2)),
+            source,
+        );
+        assert_eq!(failure.diagnostics().len(), 1);
+        let d = &failure.diagnostics()[0];
+        assert_eq!(d.severity, DiagnosticSeverity::Error);
+        assert!(d.location.is_some());
+        let ContractError::ArtifactRejected { kind, reason } = failure.to_contract_error() else {
+            panic!("not a rejection");
+        };
+        assert_eq!(kind, "wgsl");
+        assert!(reason.starts_with("1:1: "));
+        assert!(failure.to_string().starts_with("wgsl validation error: "));
+        assert_eq!(failure.clone().into_diagnostics(), failure.diagnostics());
+
+        let location = DiagnosticLocation::new(3, 4, 10, 1);
+        let given = ContractError::ArtifactRejected {
+            kind: "wgsl",
+            reason: "3:4: some fixed phrase".to_string(),
+        };
+        let carried = ValidationFailure::rejection(given.clone(), Some(location));
+        assert_eq!(carried.to_contract_error(), given);
+        assert_eq!(carried.diagnostics()[0].message, "some fixed phrase");
+        assert_eq!(carried.diagnostics()[0].location, Some(location));
+        let bare = ValidationFailure::rejection(
+            ContractError::ArtifactRejected {
+                kind: "wgsl",
+                reason: "plain".to_string(),
+            },
+            None,
+        );
+        assert_eq!(bare.diagnostics()[0].message, "plain");
+    }
+
+    // TASK-1619: 深い入力でもスタックを溢れさせない。
+    #[test]
+    fn deep_expression_does_not_overflow() {
+        let depth = MAX_NESTING_DEPTH - 8;
+        let source = format!(
+            "fn f() -> u32 {{ return {}1u{}; }}",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let m = check_source(&source).unwrap();
+        assert!(validate(&m).is_ok());
+    }
+}
