@@ -110,6 +110,16 @@ impl HostLayout {
         }
     }
 
+    /// ホストと共有しない `bool` のベクトルの整列（1）と大きさ（成分数）。crate の中の検証だけで使う。
+    pub(super) const fn unshared_bool_vector(size: u32) -> Self {
+        Self {
+            kind: Kind::Vector,
+            align: 1,
+            size: Some(size),
+            uniform_ok: false,
+        }
+    }
+
     /// 数値型。`Bool` は拒む。
     pub fn scalar(scalar: WgslScalar) -> Result<Self, ContractError> {
         let w = width(scalar).ok_or_else(|| reject(Kind::Scalar, Rule::Type))?;

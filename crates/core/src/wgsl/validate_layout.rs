@@ -61,6 +61,8 @@ pub(super) enum Mode {
 pub(super) struct StructLayout {
     layout: Option<HostLayout>,
     has_bool: bool,
+    /// 実行時の長さの配列を（入れ子の構造体も含めて）持つか。`layout` が `None` でも保つ。
+    has_runtime: bool,
 }
 
 /// メンバー 1 件の材料。
@@ -68,6 +70,8 @@ pub(super) struct StructLayout {
 pub(super) struct MemberInput {
     /// 大きさを決められない型（組み立てを持たない型）なら `None`。
     pub(super) layout: Option<HostLayout>,
+    /// 型が実行時の長さの配列（入れ子の構造体の中を含む）を持つ。`layout` が `None` でも保つ。
+    pub(super) runtime: bool,
     /// メンバーの型が構造体そのもの。
     pub(super) struct_type: bool,
     /// 配列の連なりのどこかに `override` の個数がある。
@@ -104,7 +108,7 @@ fn leaf_layout(
             scalar: Scalar::Concrete(w),
         } => {
             if *w == WgslScalar::Bool && mode == Mode::Any {
-                return Ok(None);
+                return Ok(Some(HostLayout::unshared_bool_vector(dim(*size))));
             }
             HostLayout::vector(dim(*size), *w).map(Some)
         }
@@ -188,6 +192,26 @@ fn has_bool(ty: &Type, structs: &[Option<StructLayout>]) -> bool {
     }
 }
 
+/// 型が実行時の長さの配列を持つか（配列の連なり・構造体の表を引く）。
+fn has_runtime(ty: &Type, structs: &[Option<StructLayout>]) -> bool {
+    let mut current = ty;
+    while let Type::Array { element, count } = current {
+        if matches!(count, ArrayCount::Runtime) {
+            return true;
+        }
+        current = element;
+    }
+    match current {
+        Type::Struct(n) => usize::try_from(*n)
+            .ok()
+            .and_then(|i| structs.get(i))
+            .copied()
+            .flatten()
+            .is_some_and(|s| s.has_runtime),
+        _ => false,
+    }
+}
+
 /// 配列の連なりのどこかに `override` の個数があるか。
 fn has_override_count(ty: &Type) -> bool {
     let mut current = ty;
@@ -212,57 +236,65 @@ pub(super) fn check_struct_members(
     for (index, member) in members.iter().enumerate() {
         budget.tick(1, member.span)?;
         let last = index + 1 == total;
-        if let Some(base) = member.layout
-            && base.size().is_none()
-            && (!last || member.struct_type)
-        {
+        let unsized_member =
+            member.runtime || member.layout.is_some_and(|base| base.size().is_none());
+        if unsized_member && (!last || member.struct_type) {
             return Err(struct_rejection(member.span));
         }
         if let Some((size, span)) = member.size {
+            // 組み立てを持たない型・大きさの決まらない型には `@size` を付けられない。
             let bad = member.override_count
-                || member.layout.is_some_and(|base| {
+                || unsized_member
+                || member.layout.is_none_or(|base| {
                     HostLayout::structure(&[StructMember::new(base).with_size(size)]).is_err()
                 });
             if bad {
                 return Err(struct_rejection(span));
             }
         }
-        if let (Some((align, span)), Some(base)) = (member.align, member.layout)
-            && HostLayout::structure(&[StructMember::new(base).with_align(align)]).is_err()
-        {
-            return Err(struct_rejection(span));
+        if let Some((align, span)) = member.align {
+            // 型が分からないときも、2 の冪と上限は最小の整列（1）の型に対して照らす。
+            let base = member.layout.unwrap_or(HostLayout::unshared_bool());
+            if HostLayout::structure(&[StructMember::new(base).with_align(align)]).is_err() {
+                return Err(struct_rejection(span));
+            }
         }
     }
-    let Some(all) = members
+    // 組み立てのあるメンバーだけを積算する（組み立てのないメンバーは大きさを足さないので、溢れは本物）。
+    let known: Vec<(StructMember, Span)> = members
         .iter()
-        .map(|m| {
+        .filter_map(|m| {
             m.layout.map(|base| {
                 let member = StructMember::new(base);
                 let member = m.size.map_or(member, |(s, _)| member.with_size(s));
-                m.align.map_or(member, |(a, _)| member.with_align(a))
+                (
+                    m.align.map_or(member, |(a, _)| member.with_align(a)),
+                    m.span,
+                )
             })
         })
-        .collect::<Option<Vec<_>>>()
-    else {
+        .collect();
+    if known.is_empty() && !members.is_empty() {
         return Ok(None);
-    };
+    }
+    let all: Vec<StructMember> = known.iter().map(|(m, _)| *m).collect();
     match HostLayout::structure(&all) {
-        Ok(layout) => Ok(Some(layout)),
+        Ok(layout) => Ok((known.len() == members.len()).then_some(layout)),
         Err(error) => {
             // 失敗する最短の先頭からの件数を二分探索で求め、その最後のメンバーの位置で拒否する。
-            let (mut low, mut high) = (1usize, all.len());
+            let (mut low, mut high) = (1usize, all.len().max(1));
             while low < high {
                 let mid = low + (high - low) / 2;
-                let span = members.get(mid - 1).map_or(Span::new(0, 0), |m| m.span);
+                let span = known.get(mid - 1).map_or(Span::new(0, 0), |m| m.1);
                 budget.tick(u64::try_from(mid).unwrap_or(u64::MAX), span)?;
                 match all.get(..mid) {
                     Some(prefix) if HostLayout::structure(prefix).is_err() => high = mid,
                     _ => low = mid + 1,
                 }
             }
-            let span = members
+            let span = known
                 .get(low.saturating_sub(1))
-                .map_or(Span::new(0, 0), |m| m.span);
+                .map_or(Span::new(0, 0), |m| m.1);
             Err(rule(error, span))
         }
     }
@@ -318,10 +350,14 @@ pub(super) fn struct_layouts(
         let types: Vec<&Type> = types.collect();
         let mut inputs = Vec::with_capacity(types.len());
         let mut shares_bool = false;
+        let mut runtime = false;
         for (member, ty) in decl.members.iter().zip(&types) {
             budget.tick(1, member.span)?;
             shares_bool |= has_bool(ty, &table);
+            let member_runtime = has_runtime(ty, &table);
+            runtime |= member_runtime;
             inputs.push(MemberInput {
+                runtime: member_runtime,
                 layout: layout_of(ty, &table, counts, Mode::Any, budget, member.span)?,
                 struct_type: matches!(ty, Type::Struct(_)),
                 override_count: has_override_count(ty),
@@ -335,6 +371,7 @@ pub(super) fn struct_layouts(
             *entry = Some(StructLayout {
                 layout,
                 has_bool: shares_bool,
+                has_runtime: runtime,
             });
         }
     }
@@ -529,6 +566,63 @@ mod tests {
         assert!(phrase.ends_with("scalar: type"), "{phrase}");
     }
 
+    // TASK-1619: `bool` のベクトルも共有しない型では整列 1 で属性と上限を照らす。
+    #[test]
+    fn bool_vector_rules() {
+        accepted("struct S { @align(1) @size(2) b: vec2<bool> }");
+        accepted("struct S { @size(8) b: vec2<bool> }");
+        for src in [
+            "struct S { @align(3) b: vec2<bool> }",
+            "struct S { @size(0) b: vec2<bool> }",
+            "struct S { @size(1) b: vec2<bool> }",
+        ] {
+            let (place, phrase) = rejected(src);
+            assert_eq!(place, at(src, "@"), "{src}");
+            assert_eq!(phrase, struct_layout_phrase());
+        }
+        let src =
+            "struct S { a: array<vec4f, 100000000>, b: array<vec4f, 100000000>, c: vec2<bool> }";
+        let (place, _) = rejected(src);
+        assert_eq!(place, at(src, "b:"));
+        rejected("struct S { a: array<vec2<bool>, 4000000000> }");
+    }
+
+    // TASK-1619: 組み立てを持たない型が混ざっても、実行時の長さの入れ子・属性・溢れを照らす。
+    #[test]
+    fn unknown_layout_members() {
+        let budget = Budget::with_limit(1 << 20);
+        let f32_ = HostLayout::scalar(WgslScalar::F32).unwrap();
+        let unknown = || {
+            let mut m = input(f32_);
+            m.layout = None;
+            m
+        };
+        let mut rt = unknown();
+        rt.runtime = true;
+        rt.struct_type = true;
+        assert!(check_struct_members(&[rt], &budget).is_err());
+        let mut a = unknown();
+        a.align = Some((3, Span::new(2, 3)));
+        assert!(check_struct_members(&[a], &budget).is_err());
+        let mut a = unknown();
+        a.align = Some((8, Span::new(2, 3)));
+        assert!(check_struct_members(&[a], &budget).unwrap().is_none());
+        let mut s = unknown();
+        s.size = Some((8, Span::new(2, 3)));
+        assert!(check_struct_members(&[s], &budget).is_err());
+        let big = HostLayout::array(
+            &HostLayout::vector(4, WgslScalar::F32).unwrap(),
+            Some(100_000_000),
+        )
+        .unwrap();
+        assert!(check_struct_members(&[input(big), unknown(), input(big)], &budget).is_err());
+        assert!(
+            check_struct_members(&[input(f32_), unknown()], &budget)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     // TASK-1619: uniform の規則。
     #[test]
     fn uniform_rules() {
@@ -553,6 +647,7 @@ mod tests {
     fn input(layout: HostLayout) -> MemberInput {
         MemberInput {
             layout: Some(layout),
+            runtime: false,
             struct_type: false,
             override_count: false,
             size: None,
