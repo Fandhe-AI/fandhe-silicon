@@ -215,7 +215,7 @@ impl Walker<'_> {
                 set |= BREAK;
             }
         }
-        Ok((set & !(BREAK | CONTINUE)) | NEXT)
+        Ok(leave_loop(set, false))
     }
 
     #[inline(never)]
@@ -227,7 +227,7 @@ impl Walker<'_> {
             self.statement(update, flow)?;
         }
         let set = self.block(&s.body, flow.in_loop())?;
-        Ok((set & !(BREAK | CONTINUE)) | NEXT)
+        Ok(leave_loop(set, s.condition.is_some()))
     }
 
     #[inline(never)]
@@ -237,8 +237,18 @@ impl Walker<'_> {
         flow: Flow,
     ) -> Result<Behavior, SemanticError> {
         let set = self.block(&s.body, flow.in_loop())?;
-        Ok((set & !(BREAK | CONTINUE)) | NEXT)
+        Ok(leave_loop(set, true))
     }
+}
+
+/// 繰り返しの振る舞い。`break` に届く経路があるか、条件で抜けうるときだけ `NEXT` を付ける。
+fn leave_loop(set: Behavior, exits_by_condition: bool) -> Behavior {
+    let next = if exits_by_condition || set & BREAK != 0 {
+        NEXT
+    } else {
+        0
+    };
+    (set & !(BREAK | CONTINUE)) | next
 }
 
 /// 入れ子を作らない文。置き場所を照らし、振る舞いを返す。
@@ -388,8 +398,10 @@ mod tests {
             "fn f() -> i32 { g(); }\nfn g() {}",
             "fn f(c: bool) -> i32 { if c { return 1; } }",
             "fn f(c: bool) -> i32 { if c { return 1; } else {} }",
-            "fn f() -> i32 { loop { return 1; } }",
-            "fn f() -> i32 { for (;;) { return 1; } }",
+            "fn f(c: bool) -> i32 { loop { if c { break; } return 1; } }",
+            "fn f() -> i32 { loop { return 1; continuing { break if true; } } }",
+            "fn f() -> i32 { for (;;) { break; } }",
+            "fn f() -> i32 { for (var i = 0; i < 2; i++) { return 1; } }",
             "fn f() -> i32 { while true { return 1; } }",
             "fn f() -> i32 { switch 1 { default: { break; } } }",
             "fn f(c: bool) -> i32 { switch 1 { default: { if c { break; } return 1; } } }",
@@ -407,6 +419,9 @@ mod tests {
             phrase("@fragment fn f() -> @location(0) vec4f { discard; }"),
             super::NO_RETURN
         );
+        accept("fn f() -> i32 { loop { return 1; } }");
+        accept("fn f() -> i32 { for (;;) { return 1; } }");
+        accept("fn f() -> i32 { loop { switch 1 { default: { break; } } return 1; } }");
         accept("fn f() -> i32 { return 1; var a = 1; a = 2; }");
         accept("fn f() -> i32 { return 1; {} }");
         accept("fn f() -> i32 { return 1; let a = 2; }");
@@ -436,6 +451,12 @@ mod tests {
             "}".repeat(n)
         ));
         accept(&format!("fn f() {{ {}{} }}", "{".repeat(n), "}".repeat(n)));
+        let c = n / 4;
+        accept(&format!(
+            "fn f(a: bool) {{ {}{} }}",
+            "if a { } else if a {".repeat(c),
+            "}".repeat(c)
+        ));
         let h = n / 2;
         accept(&format!(
             "fn f() {{ {}{} }}",
