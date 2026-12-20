@@ -185,10 +185,6 @@ fn render_stages_are_unsupported_only_where_the_backend_says_so() {
                 }
             } else {
                 let reason = rejected(error);
-                assert!(
-                    reason.starts_with(&located_at(&source, "fn e(")[..0]),
-                    "{reason}"
-                );
                 let prefix = located_at(&source, "e()");
                 assert!(reason.starts_with(&prefix), "{stage}: {reason}");
                 assert!(reason.contains(stage), "{stage}: {reason}");
@@ -357,7 +353,7 @@ fn reached_overrides_do_not_follow_initializers() {
 fn overrides_are_reached_through_declarations_and_calls() {
     let cases = [
         "override n: u32 = 1;\nalias T = array<u32, n>;\nvar<workgroup> a: T;\n@compute @workgroup_size(1) fn e() { _ = a[0]; }",
-        "override n: u32 = 1;\nalias T = array<u32, n>;\nvar<workgroup> a: T;\n@compute @workgroup_size(1) fn e() { _ = a[0]; }",
+        "override n: u32 = 1;\nalias T = array<u32, n>;\nalias U = T;\nvar<workgroup> a: U;\n@compute @workgroup_size(1) fn e() { _ = a[0]; }",
         "override n: u32 = 1;\nvar<workgroup> a: array<u32, n>;\n@compute @workgroup_size(1) fn e() { _ = a[0]; }",
         "override n: u32 = 1;\nfn f() -> u32 { return n; }\nfn g() -> u32 { return f(); }\n@compute @workgroup_size(1) fn e() { _ = g(); }",
         "override n: u32 = 1;\nvar<private> p: u32 = n;\n@compute @workgroup_size(1) fn e() { _ = p; }",
