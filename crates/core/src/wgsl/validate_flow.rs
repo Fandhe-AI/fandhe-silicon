@@ -111,42 +111,11 @@ pub(super) fn check_flow(
             continue;
         };
         let behavior = walker.block(&function.body, Flow::FUNCTION)?;
-        if function.return_type.is_some() && (behavior & NEXT != 0 || !tail_returns(&function.body))
-        {
+        if function.return_type.is_some() && behavior & NEXT != 0 {
             return Err(SemanticError::new(NO_RETURN, function.name.span));
         }
     }
     Ok(walker.spans)
-}
-
-/// 本体の末尾の形が、値を返すか終わる文になっているか。
-fn tail_returns(block: &Block) -> bool {
-    let last = block.statements.iter().rev().find(|s| {
-        !matches!(
-            s.kind,
-            StatementKind::Let(_)
-                | StatementKind::Variable(_)
-                | StatementKind::Const(_)
-                | StatementKind::ConstAssert(_)
-        )
-    });
-    let Some(last) = last else {
-        return false;
-    };
-    match &last.kind {
-        StatementKind::Return(_)
-        | StatementKind::Discard
-        | StatementKind::Break
-        | StatementKind::Continue => true,
-        StatementKind::Block(b) => tail_returns(b),
-        StatementKind::If(s) => {
-            s.otherwise.as_ref().is_some_and(tail_returns)
-                && tail_returns(&s.body)
-                && s.else_ifs.iter().all(|e| tail_returns(&e.body))
-        }
-        StatementKind::Switch(s) => s.clauses.iter().all(|c| tail_returns(&c.body)),
-        _ => false,
-    }
 }
 
 impl Walker<'_> {
@@ -246,11 +215,7 @@ impl Walker<'_> {
                 set |= BREAK;
             }
         }
-        Ok(if set & BREAK != 0 {
-            (set & !(BREAK | CONTINUE)) | NEXT
-        } else {
-            set & !(CONTINUE | NEXT)
-        })
+        Ok((set & !(BREAK | CONTINUE)) | NEXT)
     }
 
     #[inline(never)]
@@ -262,11 +227,7 @@ impl Walker<'_> {
             self.statement(update, flow)?;
         }
         let set = self.block(&s.body, flow.in_loop())?;
-        Ok(if s.condition.is_some() || set & BREAK != 0 {
-            (set & !(BREAK | CONTINUE)) | NEXT
-        } else {
-            set & !(CONTINUE | NEXT)
-        })
+        Ok((set & !(BREAK | CONTINUE)) | NEXT)
     }
 
     #[inline(never)]
@@ -296,7 +257,6 @@ fn simple_statement(statement: &Statement, flow: Flow) -> Result<Behavior, Seman
             gate_check(flow.ret, LEAVES_CONTINUING, statement.span)?;
             Ok(RETURN)
         }
-        StatementKind::Discard => Ok(RETURN),
         _ => Ok(NEXT),
     }
 }
@@ -443,7 +403,12 @@ mod tests {
         accept("fn f() -> i32 { return 1; }");
         accept("fn f(c: bool) -> i32 { if c { return 1; } else { return 2; } }");
         accept("fn f() -> i32 { switch 1 { case 1: { return 1; } default: { return 2; } } }");
-        accept("@fragment fn f() -> @location(0) vec4f { discard; }");
+        assert_eq!(
+            phrase("@fragment fn f() -> @location(0) vec4f { discard; }"),
+            super::NO_RETURN
+        );
+        accept("fn f() -> i32 { return 1; var a = 1; a = 2; }");
+        accept("fn f() -> i32 { return 1; {} }");
         accept("fn f() -> i32 { return 1; let a = 2; }");
         accept("fn f() {}");
     }
