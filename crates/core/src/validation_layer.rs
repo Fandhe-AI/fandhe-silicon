@@ -1,6 +1,9 @@
 //! device を包む検証の層の型（TASK-1563 のポインタ）。feature `api-validation` の裏。
 //!
-//! 呼び手が明示に包んだときだけ働く。この段の層は、`Capabilities` と `Device` の全 method を中の device の同じ method へ渡すだけで、用途の検査はしない。
+//! 呼び手が明示に包んだときだけ働く。`Capabilities` と `Device` の method は中の device の同じ method へ渡す。
+//! `memory()`・`queue()` は層自身を返し、`query_sets()` は中が `Some` のとき層自身を返す。この 3 つの口の操作は、
+//! 確保の時に申告された用途と操作の役割が食い違えば、中を呼ばずに `ContractError::ValidationFailed` を返す。
+//! 層が用途を知らない handle（包む前に作った物など）は照らさず中へ渡す。
 //! 層は安全の検査の代わりにならない。中の device の常時の検査はそのまま働く。
 
 use crate::capability::{
@@ -10,15 +13,16 @@ use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use crate::error::CompletionStateEx;
-#[cfg(feature = "native-blocking-wait")]
 use crate::error::ContractError;
-use crate::error_scope::ErrorRouter;
+use crate::error_scope::{ErrorFilter, ErrorRouter};
 use crate::limit_value::LimitValueQuery;
-use crate::memory::MemoryOps;
+use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_usage_for_role};
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
 use crate::value_key::ValueKey;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// 中の device を持つ検証の層。`Drop` は実装しない（`into_inner`・`destroy` で欄を取り出すため）。
 ///
@@ -34,7 +38,18 @@ use crate::value_key::ValueKey;
 /// ```
 pub struct ValidationLayer {
     inner: Box<dyn Device>,
+    /// 確保の時に申告された用途。鍵は handle の（device の識別子・世代・識別子）。
+    usages: RefCell<HashMap<UsageKey, BufferUsage>>,
+    /// 包んだ時に読んだ中の device の世代。
+    generation_at_wrap: u64,
+    /// 中の device のロストを見たら立て、戻さない。
+    lost_seen: Cell<bool>,
 }
+
+/// 用途の表の鍵。
+type UsageKey = (u64, u64, u64);
+
+mod ops;
 
 impl ValidationLayer {
     /// `inner` を包む。
@@ -51,19 +66,105 @@ impl ValidationLayer {
     /// ```
     #[must_use]
     pub fn new(inner: Box<dyn Device>) -> Self {
-        Self { inner }
+        let generation_at_wrap = inner.generation();
+        Self {
+            inner,
+            usages: RefCell::default(),
+            generation_at_wrap,
+            lost_seen: Cell::new(false),
+        }
     }
 
     /// 包みを外して中の device を返す。
     #[must_use]
     pub fn into_inner(self) -> Box<dyn Device> {
-        self.inner
+        let Self { inner, .. } = self;
+        inner
     }
 
     /// 中の device を借りる。
     #[must_use]
     pub fn inner(&self) -> &dyn Device {
         &*self.inner
+    }
+
+    /// handle の用途の表の鍵。
+    fn key(buffer: &BufferHandle) -> UsageKey {
+        (
+            buffer.__backend_device_id(),
+            buffer.__backend_generation(),
+            buffer.__backend_id(),
+        )
+    }
+
+    /// 検査を飛ばして中へ渡す状態か。中の世代が包んだ時と違うか、ロストを見ている。
+    fn skip_checks(&self) -> bool {
+        self.lost_seen.get() || self.inner.generation() != self.generation_at_wrap
+    }
+
+    /// `items` を並びの順に照らし、最初に食い違った 1 件で `ValidationFailed` を返す。表に無い handle は飛ばす。
+    fn check<'a>(
+        &self,
+        op: &'static str,
+        items: impl IntoIterator<Item = (&'a BufferHandle, UsageRole)>,
+    ) -> Result<(), ContractError> {
+        for (buffer, role) in items {
+            let declared = self.usages.borrow().get(&Self::key(buffer)).copied();
+            let Some(declared) = declared else { continue };
+            if let Err(e) = validate_usage_for_role(declared, role) {
+                let message = match e {
+                    ContractError::InvalidArgument(m) => m,
+                    other => other.to_string(),
+                };
+                return Err(ContractError::ValidationFailed(format!("{op}: {message}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// 層が作った `Err` の複製を、呼んだスレッドの開いた範囲へ 1 回写して返す。
+    fn layer_error(&self, error: ContractError) -> ContractError {
+        self.inner
+            .errors()
+            .record_returned(ErrorFilter::of(&error), &error);
+        error
+    }
+
+    /// 中の口が無くなったときの `Unsupported`。範囲へ写してから返す。
+    fn missing(&self, op: &'static str) -> ContractError {
+        self.layer_error(ContractError::Unsupported {
+            op,
+            backend: self.inner.backend(),
+        })
+    }
+
+    /// 中を 1 回呼ぶ。`DeviceLost` の世代が呼んだ後の中の世代と同じなら、ロストを覚える。値はそのまま返す。
+    fn call<T>(
+        &self,
+        f: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+    ) -> Result<T, ContractError> {
+        let result = f(&*self.inner);
+        if let Err(ContractError::DeviceLost { generation }) = &result
+            && *generation == self.inner.generation()
+        {
+            self.lost_seen.set(true);
+        }
+        result
+    }
+
+    /// 用途を照らしてから中を呼ぶ。食い違えば中を呼ばない。
+    fn checked<'a, T>(
+        &self,
+        op: &'static str,
+        items: impl IntoIterator<Item = (&'a BufferHandle, UsageRole)>,
+        f: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+    ) -> Result<T, ContractError> {
+        if !self.skip_checks()
+            && let Err(e) = self.check(op, items)
+        {
+            return Err(self.layer_error(e));
+        }
+        self.call(f)
     }
 }
 
@@ -119,11 +220,11 @@ impl Device for ValidationLayer {
     }
 
     fn memory(&self) -> &dyn MemoryOps {
-        self.inner.memory()
+        self
     }
 
     fn queue(&self) -> &dyn crate::execution::CommandQueue {
-        self.inner.queue()
+        self
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {
@@ -163,7 +264,9 @@ impl Device for ValidationLayer {
     }
 
     fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
-        self.inner.query_sets()
+        self.inner
+            .query_sets()
+            .map(|_| self as &dyn crate::query_set::QuerySetOps)
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -186,7 +289,7 @@ impl Device for ValidationLayer {
     }
 
     fn destroy(self: Box<Self>) {
-        let Self { inner } = *self;
+        let Self { inner, .. } = *self;
         inner.destroy();
     }
 }

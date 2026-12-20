@@ -11,11 +11,34 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 型と関数（骨組みの段）
 
-- 持つ欄は中の `Box<dyn Device>` が 1 つだけ。型引数は無く、`Debug` と `Drop` は実装しない。外から構造体式では作れない（`compile_fail,E0451` の doctest）
+- 骨組みの段の時点で持つ欄は中の `Box<dyn Device>` が 1 つだけ（用途の表・wrap 時の世代・ロストの観測の欄は次の節で足した）。型引数は無く、`Debug` と `Drop` は実装しない。外から構造体式では作れない（`compile_fail,E0451` の doctest）
 - `new(Box<dyn Device>)`・`into_inner(self) -> Box<dyn Device>`・`inner(&self) -> &dyn Device`
-- `Capabilities` と `Device` の全 method を、既定の本体を持つ method も含めて中の同じ method へ渡す。`memory()`・`queue()`・`query_sets()`・`external_interop()`・`graphics()` も中の値をそのまま返す
+- `Capabilities` と `Device` の全 method を、既定の本体を持つ method も含めて中の同じ method へ渡す。`memory()`・`queue()`・`query_sets()`・`external_interop()`・`graphics()` も、この段では中の値をそのまま返す
 - `destroy` は中の `destroy` を 1 回呼ぶ
-- この段は用途の検査をしない。層は安全の検査の代わりにならず、中の device の常時の検査がそのまま働く
+- この段（骨組みの時点）は用途の検査をしない。層は安全の検査の代わりにならず、中の device の常時の検査がそのまま働く
+
+## メモリとキューの操作の検査
+
+この節は、骨組みの段の節の `memory()`・`queue()`・`query_sets()` の記述より後の動きを示す。
+
+- `memory()`・`queue()` は層自身を返し、`query_sets()` は中が `Some` のとき層自身を返す。`external_interop()`・`graphics()` は中の値のまま
+- 層が実装する trait は `MemoryOps`・`CommandQueue`・`QuerySetOps`。どの method も、既定の本体を持つ物を含めて中の同じ method を 1 回呼ぶ
+- 用途は `allocate` が `Ok` を返した時に層が覚え、`free` で外す。判定には `BufferHandle::usage()` を使わず、層が覚えた用途で決める
+- 食い違えば中を呼ばず、`ValidationFailed("<操作の名前>: …")` を返す。複数の引数は並びの順に照らし、最初の 1 件で返す。層が作った `Err` は呼んだスレッドの開いた範囲へ 1 回写す
+
+| 操作 | 照らす引数 | 要る用途 |
+| ---- | ---------- | -------- |
+| `upload` | `dst` | `UPLOAD` |
+| `download_blocking`・`download_async` | `src` | `DOWNLOAD` |
+| `copy_buffer_to_buffer` | `src`、`dst` の順 | `DOWNLOAD`、`UPLOAD` |
+| `dispatch`・`dispatch_ex`・`dispatch_checked` | `bindings` の各 `buffer` | `STORAGE` |
+| `resolve_query_set` | `destination` | `QUERY_RESOLVE` |
+
+- `download_async` は、食い違えば呼び出しの中で callback へ `Err(ValidationFailed)` を 1 回渡す。範囲へは写さない
+- 層が用途を覚えていない handle（包む前に作った物・`free` の後の物・別の番号の物）は照らさず中へ渡す。`clear_buffer` は用途に依らず中へ渡す
+- 検査を飛ばして中へ渡す状態がある。中の `generation()` が包んだ時の値と違うとき、または中が返した `DeviceLost` の世代がその時の中の世代と同じだったときで、後者は覚えたら戻さない。この状態では用途を照らさず、どの操作も中へそのまま渡す。他の世代の `DeviceLost` では飛ばさない
+- 中の口が途中で無くなると、`query_sets()` の操作は `Unsupported` を返す
+- 範囲・整列・device の一致・handle の生存は照らさない。中の device の検査がそのまま働く
 
 ## feature の扱い
 
@@ -29,7 +52,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 試験
 
-- `validation_layer_forward`（`crates/core/tests/validation_layer_forward.rs`）: trait のソースから method の名前を読み、層の `impl` に宣言の数だけあり中の同じ method を呼ぶこと、口の有無・識別の値・能力の値が包む前と同じこと、`destroy` が中へ 1 回届くこと、`inner()`・`into_inner()` の返す device から元の型が引けること
+- `validation_layer_forward`（`crates/core/tests/validation_layer_forward.rs`）: trait のソースから method の名前を取り出し、層の `impl` に宣言の数だけあり中の同じ method を呼ぶこと、口の有無・識別の値・能力の値が包む前と同じこと、`destroy` が中へ 1 回届くこと、`inner()`・`into_inner()` の返す device から元の型が引けること。3 つの trait の転送・値・中の `Err` が変わらないことも同じ試験で確かめる
+- `validation_layer_checks`（`crates/core/tests/validation_layer_checks.rs`）: 表の操作ごとに、用途が足りない handle で `ValidationFailed` と中の呼び出し 0 回、足りる handle で中の呼び出し 1 回、`download_async` の callback、表に無い handle の素通し、層が覚えた用途が判定を決めること、検査を飛ばす 2 つの状態（ロストの観測後・世代の変化後）で中へ渡すこと、他の世代のロストでは飛ばさないこと
 
 ## 確かめ方
 

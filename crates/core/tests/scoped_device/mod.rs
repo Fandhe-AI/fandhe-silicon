@@ -4,7 +4,7 @@
 
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -93,6 +93,10 @@ pub struct Counted {
     pub hooks: bool,
     /// 次に呼ばれた操作が、名前を記録した後に `report_queue` へ積む報告。
     pub reports: RefCell<Vec<ContractError>>,
+    /// `upload` だけが返す失敗。呼び出しの途中で差し替えられる。
+    pub upload_fail: Rc<RefCell<Option<ContractError>>>,
+    /// `generation` が返す値。呼び出しの途中で差し替えられる。
+    pub generation_now: Rc<Cell<u64>>,
 }
 
 impl Counted {
@@ -115,6 +119,8 @@ impl Counted {
             reject: None,
             hooks: false,
             reports: RefCell::default(),
+            upload_fail: Rc::default(),
+            generation_now: Rc::new(Cell::new(7)),
         };
         (device, ops, gets)
     }
@@ -213,6 +219,9 @@ impl MemoryOps for Counted {
 
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
         self.op("upload");
+        if let Some(e) = self.upload_fail.borrow().clone() {
+            return Err(e);
+        }
         self.result(())
     }
 
@@ -1096,7 +1105,7 @@ impl Device for Counted {
 
     fn generation(&self) -> u64 {
         self.get("generation");
-        7
+        self.generation_now.get()
     }
 
     fn memory(&self) -> &dyn MemoryOps {

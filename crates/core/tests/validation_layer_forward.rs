@@ -7,9 +7,13 @@ mod scoped_device;
 
 use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::memory::BufferHandle;
+use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::query_set::QuerySetHandle;
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
-use scoped_device::{Counted, Ports};
+use scoped_device::{Counted, Ports, failable, others};
 
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
@@ -67,9 +71,37 @@ fn every_declared_method_is_forwarded() {
                 + squeezed.matches(&format!("fn{method}<")).count();
             assert_eq!(wrapped, expected, "{name}::{method} version count");
             // `destroy` は `self` を消費するので、取り出した欄から呼ぶ。
-            let reaches = squeezed.contains(&format!("self.inner.{method}("))
-                || (method == "destroy" && squeezed.contains("inner.destroy("));
+            let reaches = if matches!(method.as_str(), "memory" | "queue") {
+                squeezed.contains(&format!("fn{method}(&self)->&dyn"))
+                    && squeezed.contains("{self}")
+            } else {
+                squeezed.contains(&format!("self.inner.{method}("))
+                    || (method == "destroy" && squeezed.contains("inner.destroy("))
+            };
             assert!(reaches, "{name}::{method} does not reach the inner method");
+        }
+    }
+    let ops_src = include_str!("../src/validation_layer/ops.rs");
+    let ported = [
+        ("MemoryOps", include_str!("../src/memory/ops.rs")),
+        ("CommandQueue", include_str!("../src/execution/submit.rs")),
+        ("QuerySetOps", include_str!("../src/query_set.rs")),
+    ];
+    for (name, src) in ported {
+        let squeezed = squeeze(impl_body(ops_src, name, "ValidationLayer"));
+        let methods = declared_methods(src, name);
+        assert!(!methods.is_empty(), "no methods found in {name}");
+        let mut distinct = methods.clone();
+        distinct.dedup();
+        for method in &distinct {
+            let expected = methods.iter().filter(|m| *m == method).count();
+            let wrapped = squeezed.matches(&format!("fn{method}(")).count()
+                + squeezed.matches(&format!("fn{method}<")).count();
+            assert_eq!(wrapped, expected, "{name}::{method} version count");
+            assert!(
+                squeezed.contains(&format!(".{method}(")),
+                "{name}::{method} does not reach the inner method"
+            );
         }
     }
 }
@@ -153,4 +185,94 @@ fn inner_and_into_inner_return_the_wrapped_device() {
     assert!(as_custom::<Counted>(layer.inner()).is_some());
     let device = layer.into_inner();
     assert!(as_custom::<Counted>(&*device).is_some());
+}
+
+fn alloc_failed() -> ContractError {
+    ContractError::AllocationFailed { requested_bytes: 8 }
+}
+
+// DEV-173
+#[test]
+fn each_call_reaches_the_same_method_once() {
+    let (inner, ops, _) = Counted::new(None);
+    let device = ValidationLayer::new(Box::new(inner));
+    for (name, call) in failable() {
+        ops.borrow_mut().clear();
+        let _ = call(&device);
+        assert_eq!(*ops.borrow(), vec![name], "failable {name}");
+    }
+    for (name, call) in others() {
+        ops.borrow_mut().clear();
+        call(&device);
+        assert_eq!(*ops.borrow(), vec![name], "other {name}");
+    }
+}
+
+// DEV-173
+#[test]
+fn values_are_returned_unchanged() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let buffer = device.memory().allocate(7, BufferUsage::STORAGE).unwrap();
+    assert_eq!(buffer.size(), 7);
+    assert_eq!(buffer.usage(), BufferUsage::STORAGE);
+    let token = device
+        .queue()
+        .submit(device.queue().create_encoder(), &[])
+        .unwrap();
+    assert_eq!(token.sequence, 101);
+    assert_eq!(device.queue().create_encoder().__backend_id(), 42);
+    assert_eq!(device.queue().max_buffer_bytes(), 4096);
+    assert_eq!(device.memory().pending_release_count(), Some(5));
+
+    let sets = device.query_sets().unwrap();
+    let unknown = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);
+    let set = QuerySetHandle::__backend_new(
+        1,
+        1,
+        1,
+        fandhe_silicon_core::query_set::QueryType::Timestamp,
+        4,
+    );
+    sets.resolve_query_set(
+        &mut device.queue().create_encoder(),
+        &set,
+        1,
+        2,
+        &unknown,
+        16,
+    )
+    .unwrap();
+    assert_eq!(*args.borrow(), vec![1, 2, 16]);
+    assert_eq!(sets.timestamp_period(), Ok(1.5));
+}
+
+// DEV-174
+#[test]
+fn an_inner_error_is_returned_unchanged() {
+    let (inner, _, _) = Counted::new(Some(alloc_failed()));
+    let device = ValidationLayer::new(Box::new(inner));
+    for (name, call) in failable() {
+        assert_eq!(call(&device), Err(alloc_failed()), "returned by {name}");
+    }
+}
+
+// DEV-173
+#[test]
+fn the_query_set_port_follows_the_inner_device() {
+    let (inner, _, _) = Counted::with_ports(None, Ports::Nothing);
+    let device = ValidationLayer::new(Box::new(inner));
+    assert!(device.query_sets().is_none());
+
+    let (inner, _, _) = Counted::with_ports(None, Ports::FirstOnly);
+    let device = ValidationLayer::new(Box::new(inner));
+    let sets = device.query_sets().expect("first call has the port");
+    assert!(matches!(
+        sets.timestamp_period(),
+        Err(ContractError::Unsupported {
+            op: "timestamp_period",
+            ..
+        })
+    ));
 }
