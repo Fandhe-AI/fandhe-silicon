@@ -18,6 +18,7 @@ use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Observer, Seen, observe_bodies};
 use super::validate_flow::check_flow;
+use super::validate_index::check_indices;
 use crate::binding::ShaderStageSet;
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
@@ -284,7 +285,7 @@ const CASE_NOT_INTEGER: &str = "case value is not an integer constant";
 const DUPLICATE_CASE: &str = "duplicate case value in switch";
 const INTERNAL_BORROW: &str = "validation state is unavailable";
 
-fn validate_with<'m>(
+pub(super) fn validate_with<'m>(
     module: &'m CheckedModule,
     budget: &Budget,
 ) -> Result<Validated<'m>, ValidationFailure> {
@@ -302,6 +303,7 @@ fn validate_with<'m>(
             Seen::Type(t) => t.span,
         };
         budget.tick(1, span)?;
+        check_indices(checker, locals, &seen, &evaluator, budget)?;
         let (Seen::Expression(e), Some(&switch)) = (&seen, case_spans.get(&span)) else {
             return Ok(());
         };
