@@ -11,11 +11,11 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 型と関数（骨組みの段）
 
-- 持つ欄は中の `Box<dyn Device>` が 1 つだけ。型引数は無く、`Debug` と `Drop` は実装しない。外から構造体式では作れない（`compile_fail,E0451` の doctest）
+- 骨組みの段の時点で持つ欄は中の `Box<dyn Device>` が 1 つだけ（用途の表・wrap 時の世代・ロストの観測の欄は次の節で足した）。型引数は無く、`Debug` と `Drop` は実装しない。外から構造体式では作れない（`compile_fail,E0451` の doctest）
 - `new(Box<dyn Device>)`・`into_inner(self) -> Box<dyn Device>`・`inner(&self) -> &dyn Device`
-- `Capabilities` と `Device` の全 method を、既定の本体を持つ method も含めて中の同じ method へ渡す。`memory()`・`queue()`・`query_sets()`・`external_interop()`・`graphics()` も中の値をそのまま返す
+- `Capabilities` と `Device` の全 method を、既定の本体を持つ method も含めて中の同じ method へ渡す。`memory()`・`queue()`・`query_sets()`・`external_interop()`・`graphics()` も、この段では中の値をそのまま返す
 - `destroy` は中の `destroy` を 1 回呼ぶ
-- この段は用途の検査をしない。層は安全の検査の代わりにならず、中の device の常時の検査がそのまま働く
+- この段（骨組みの時点）は用途の検査をしない。層は安全の検査の代わりにならず、中の device の常時の検査がそのまま働く
 
 ## メモリとキューの操作の検査
 
