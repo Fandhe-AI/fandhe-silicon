@@ -104,11 +104,14 @@ pub(super) fn check_entry_usage(
 ) -> Result<(), SemanticError> {
     for &(function, span) in discards {
         budget.tick(1, span)?;
-        let union = usize::try_from(function)
+        let Some(union) = usize::try_from(function)
             .ok()
             .and_then(|i| stages.get(i))
             .copied()
-            .unwrap_or(ShaderStageSet::NONE);
+        else {
+            return Err(SemanticError::new(BINDING_VALUE, span));
+        };
+        // どの入口点からも届かない関数は NONE で、段の制約を受けないので通す。
         if union != ShaderStageSet::NONE && !ShaderStageSet::FRAGMENT.contains(union) {
             return Err(SemanticError::new(DISCARD_STAGE, span));
         }
@@ -183,6 +186,21 @@ mod tests {
         let (line, col, reason) = reject(&src);
         assert_eq!((line, col), (2, 1));
         assert!(reason.contains("@group and @binding"), "{reason}");
+    }
+
+    // TASK-1619: 宣言の順を入れ替えても、同じ (group, binding) の重なりは拒否される。
+    #[test]
+    fn binding_overlap_declaration_order() {
+        reject(
+            "@group(0) @binding(0) var<storage, read> secret_name: array<u32>;\n\
+            @group(0) @binding(0) var<uniform> a: vec4f;\n\
+            @compute @workgroup_size(1) fn e() { _ = a; _ = secret_name[0]; }",
+        );
+        reject(
+            "@binding(0) @group(0) var<uniform> a: vec4f;\n\
+            @group(0) @binding(0) var<storage, read> secret_name: array<u32>;\n\
+            @compute @workgroup_size(1) fn e() { _ = secret_name[0]; _ = a; }",
+        );
     }
 
     // TASK-1619: 補助の関数を通した使用も数える。
