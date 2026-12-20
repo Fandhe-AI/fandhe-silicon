@@ -602,6 +602,12 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// 構造体（宣言の添字 `number`）のメンバーの型。構造体でなければ `None`。
+    pub(super) fn struct_member_types(&self, number: u32) -> Option<impl Iterator<Item = &Type>> {
+        self.struct_info(number)
+            .map(|info| info.members.iter().map(|(_, ty)| ty))
+    }
+
     fn struct_info(&self, number: u32) -> Option<&StructInfo<'a>> {
         match self.decl(number)? {
             Decl::Struct(info) => Some(info),

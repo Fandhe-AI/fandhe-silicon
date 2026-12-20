@@ -15,6 +15,7 @@
 //! [`resolve_overrides`] は渡された定数と既定値から `override` の値を求める。
 //! [`resolve_compute_entry`] は名前で指した compute の入口点を 1 つ選ぶ。[`ComputeEntry::overrides`] はそこから届く `override` の番号を返す。
 //! [`resolve_workgroup_size`] は選んだ入口点の `@workgroup_size` を `override` を代入した後の値で返す。
+//! [`resolve_override_expressions`] は選んだ入口点から届く `override` を使う式を、値を代入して評価する。
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
@@ -34,6 +35,7 @@ mod extensions;
 mod host_layout;
 mod implicit_types;
 pub mod lexer;
+mod override_expressions;
 mod override_values;
 mod overrides;
 pub mod parser;
@@ -63,6 +65,7 @@ pub use extensions::{
 };
 pub use host_layout::{HostLayout, StructMember, check_host_layout};
 pub use implicit_types::check_implicit_types;
+pub use override_expressions::{OverrideEvaluation, resolve_override_expressions};
 pub use override_values::{OverrideValue, resolve_overrides};
 pub use stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
