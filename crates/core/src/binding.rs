@@ -29,6 +29,13 @@ pub use array_layout::{
     ArrayLayout, ArrayLayoutDeclaration, check_array_layout_matches, check_array_layout_range,
 };
 
+mod type_check;
+pub use type_check::{
+    check_acceleration_structure_capability, check_binding_type, check_external_texture_capability,
+    check_external_texture_view, check_sampler_binding, check_sampling_pair,
+    check_storage_texture_binding, check_texture_binding,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類を持つ。
