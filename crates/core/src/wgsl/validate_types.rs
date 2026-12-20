@@ -540,12 +540,13 @@ mod tests {
         accepted("@fragment fn f(@location(0) x: f32) -> @location(0) f32 { return x; }");
     }
 
-    // TASK-1619: 書き込み専用の `storage`・`atomic` の空間・`bool` の置き場は、ここでは見ない。
+    // TASK-1619: 書き込み専用の `storage`・`atomic` の空間は、ここでは見ない。`bool` の置き場は、この関数の句では拒否しない。
     #[test]
     fn leaves_other_stages_rules_alone() {
         accepted("@group(0) @binding(0) var<storage, write> s: array<u32>;");
         accepted("var<private> a: atomic<u32>;");
-        accepted("@group(0) @binding(0) var<uniform> u: bool;");
+        let source = "@group(0) @binding(0) var<uniform> u: bool;";
+        assert!(reject_reason(source).is_some_and(|r| !r.ends_with(super::TYPE_SPACE)));
     }
 
     // TASK-1619: 句は位置つきで固定、入力の断片を含まない。
