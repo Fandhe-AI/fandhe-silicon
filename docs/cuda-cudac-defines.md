@@ -80,6 +80,25 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib define
 
 段は 3/6（#16460）。
 
+## 値の反映を確かめる device の要る試験（4/6）
+
+`crates/contract/src/cuda_cudac_defines_device_tests.rs`。カーネルはスレッド 0 だけが 5 つのマクロの値を出力の 6 語に書き、期待は定義の値から Rust の側で組む。定義の組 A は `FLAG` を渡し、組 B は渡さない。
+
+| 試験 | 種類 | 期待 |
+| ---- | ---- | ---- |
+| `the_source_declares_one_entry_and_no_include` | CI で流れる | ソースが入口名を 1 回含み、`#include` を含まず、5 つのマクロ名を含む |
+| `expected_words_follow_the_defines` | CI で流れる | A・B の期待の 6 語が、手で置いた数と一致する |
+| `defines_reach_the_kernel_values` | device の要る（`ignore`） | A・B それぞれで `CudaCWithOptions` から作ったパイプラインを 1 回投入し、読んだ 6 語が期待とビットで一致する |
+| `invalid_define_is_rejected_before_compiling` | device の要る（`ignore`） | 名前が空の定義で `create_pipeline` が `InvalidArgument` を返す |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_cudac_defines_device_tests
+```
+
+device の無い環境では device の要る 2 本は `ignored` と数えられる。
+
+段は 4/6（#16461）。
+
 ## 確かめ方
 
 ```sh
@@ -94,3 +113,4 @@ cargo test -p fandhe-silicon-core --test execution_pipeline_input
 | -- | ----- |
 | 2/6 | #16459 |
 | 3/6 | #16460 |
+| 4/6 | #16461 |
