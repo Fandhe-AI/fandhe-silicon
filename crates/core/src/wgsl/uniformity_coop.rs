@@ -27,13 +27,16 @@ struct Facts {
     cut_discard: bool,
     /// `coopMultiplyAdd` を直に、または呼び出し先の中に持つ。
     has_coop: bool,
+    /// 途切れの外も含め、`discard` を直に、または呼び出し先の中に持つ。
+    has_discard: bool,
 }
 
-/// 呼び出し先の事実が無いときの倒し方。
+/// 呼び出し先の事実が無いときは、最も保守的な側へ倒す。
 const UNKNOWN_FACTS: Facts = Facts {
     nonuniform_result: true,
-    cut_discard: false,
-    has_coop: false,
+    cut_discard: true,
+    has_coop: true,
+    has_discard: true,
 };
 
 /// 全関数を呼ばれる側から先に走査し、途切れの中の `coopMultiplyAdd` を拒否する。
@@ -65,6 +68,7 @@ pub(super) fn check_coop(
             locals: HashMap::new(),
             region: false,
             sticky: false,
+            target_loop: false,
             own: Facts::default(),
         };
         walker.function(decl)?;
@@ -87,6 +91,8 @@ struct Walker<'w, 'a> {
     region: bool,
     /// 途切れの中の `return`・`discard` の後にいる。
     sticky: bool,
+    /// `break` の行き先が（`switch` でなく）ループか。
+    target_loop: bool,
     own: Facts,
 }
 
@@ -137,6 +143,8 @@ impl Walker<'_, '_> {
                     self.own.nonuniform_result = true;
                 }
                 if self.cut() {
+                    // 途切れの中で返す値は、リテラルでも一様でない。
+                    self.own.nonuniform_result = true;
                     self.sticky = true;
                 }
                 Ok(())
@@ -148,19 +156,27 @@ impl Walker<'_, '_> {
                 if let Some(init) = &f.initializer {
                     self.statement(init)?;
                 }
-                if let Some(c) = &f.condition {
-                    self.expression(c)?;
-                }
-                self.block(&f.body)?;
-                match &f.update {
-                    Some(update) => self.statement(update),
-                    None => Ok(()),
-                }
+                self.repeat(|s, base| {
+                    s.region = base;
+                    let nonuniform = match &f.condition {
+                        Some(c) => s.expression(c)?,
+                        None => false,
+                    };
+                    s.region = base || nonuniform;
+                    s.block(&f.body)?;
+                    if let Some(update) = &f.update {
+                        s.statement(update)?;
+                    }
+                    Ok(false)
+                })
             }
-            StatementKind::While(w) => {
-                self.expression(&w.condition)?;
-                self.block(&w.body)
-            }
+            StatementKind::While(w) => self.repeat(|s, base| {
+                s.region = base;
+                let nonuniform = s.expression(&w.condition)?;
+                s.region = base || nonuniform;
+                s.block(&w.body)?;
+                Ok(false)
+            }),
             StatementKind::Call(c) => self.call(c).map(|_| ()),
             StatementKind::Let(decl) => {
                 let nonuniform = self.expression(&decl.initializer)?;
@@ -183,16 +199,27 @@ impl Walker<'_, '_> {
                 self.expression(e).map(|_| ())
             }
             StatementKind::Discard => {
+                self.own.has_discard = true;
                 if self.cut() {
                     self.sticky = true;
                     self.own.cut_discard = true;
                 }
                 Ok(())
             }
-            StatementKind::Const(_)
-            | StatementKind::ConstAssert(_)
-            | StatementKind::Break
-            | StatementKind::Continue => Ok(()),
+            StatementKind::Break => {
+                // ループを抜ける `break` が途切れの中にあれば、以降の反復は一部のスレッドだけが進む。
+                if self.target_loop && self.cut() {
+                    self.sticky = true;
+                }
+                Ok(())
+            }
+            StatementKind::Continue => {
+                if self.cut() {
+                    self.sticky = true;
+                }
+                Ok(())
+            }
+            StatementKind::Const(_) | StatementKind::ConstAssert(_) => Ok(()),
         }
     }
 
@@ -238,7 +265,10 @@ impl Walker<'_, '_> {
         for clause in &s.clauses {
             self.region = outer || nonuniform;
             self.sticky = chain;
-            self.block(&clause.body)?;
+            let target = std::mem::replace(&mut self.target_loop, false);
+            let result = self.block(&clause.body);
+            self.target_loop = target;
+            result?;
             after |= self.sticky;
         }
         self.region = outer;
@@ -248,14 +278,38 @@ impl Walker<'_, '_> {
 
     #[inline(never)]
     fn loop_statement(&mut self, l: &LoopStatement) -> Result<(), SemanticError> {
-        self.block(&l.body)?;
-        if let Some(continuing) = &l.continuing {
-            self.block(&continuing.body)?;
-            if let Some(condition) = &continuing.break_if {
-                self.expression(condition)?;
+        self.repeat(|s, base| {
+            s.region = base;
+            s.block(&l.body)?;
+            let mut nonuniform = false;
+            if let Some(continuing) = &l.continuing {
+                s.block(&continuing.body)?;
+                if let Some(condition) = &continuing.break_if {
+                    nonuniform = s.expression(condition)?;
+                }
             }
+            Ok(nonuniform)
+        })
+    }
+
+    /// ループを走査する。`pass(自身, 基底の region)` は、反復の回数が一様でないかを返す。
+    /// 後半で立った `sticky` と一様でない反復回数は先頭にも及ぶので、その場合はもう 1 回走査する。
+    fn repeat(
+        &mut self,
+        mut pass: impl FnMut(&mut Self, bool) -> Result<bool, SemanticError>,
+    ) -> Result<(), SemanticError> {
+        let outer = self.region;
+        let before = self.sticky;
+        let target = std::mem::replace(&mut self.target_loop, true);
+        let mut result = pass(self, outer);
+        if let Ok(nonuniform) = result
+            && ((!before && self.sticky) || (nonuniform && !outer))
+        {
+            result = pass(self, outer || nonuniform);
         }
-        Ok(())
+        self.region = outer;
+        self.target_loop = target;
+        result.map(|_| ())
     }
 
     /// 式を走査し、値が一様でないかを返す。
@@ -387,7 +441,10 @@ impl Walker<'_, '_> {
                         return Err(SemanticError::new(UNIFORMITY_VIOLATION, call.span));
                     }
                 }
-                if facts.cut_discard {
+                if facts.has_discard {
+                    self.own.has_discard = true;
+                }
+                if facts.cut_discard || (self.cut() && facts.has_discard) {
                     self.sticky = true;
                     self.own.cut_discard = true;
                 }

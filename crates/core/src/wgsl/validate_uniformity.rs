@@ -266,6 +266,32 @@ mod tests {
         assert!(reason_of(&ok).is_none());
     }
 
+    // TASK-1619: ループの条件・後半の途切れ・途切れ内の return と discard の伝搬。
+    #[test]
+    fn loops_and_propagation() {
+        rejects(&format!("var x = u; while x > 0u {{ {COOP} x = 0u; }}"));
+        rejects(&format!(
+            "var x = u; for (var i = x; i < 2u; i++) {{ {COOP} }}"
+        ));
+        accepts(&format!("var i = 0u; while u > i {{ i++; }} {COOP}"));
+        rejects(&format!(
+            "var x = u; loop {{ {COOP} if x > 0 {{ return; }} }}"
+        ));
+        rejects(&format!(
+            "var x = u; loop {{ {COOP} if x > 0 {{ break; }} }}"
+        ));
+        rejects(&format!(
+            "var x = u; loop {{ {COOP} continuing {{ break if x > 3u; }} }}"
+        ));
+        let ret = "fn r() -> u32 { var x = u; if x > 0 { return 1u; } return 2u; }";
+        rejects_in(ret, &format!("if r() > 0 {{ {COOP} }}"));
+        let head = format!("{DECLS}fn d() {{ discard; }}\n");
+        let bad = format!("{head}fn f() {{ var x = u; if x > 0 {{ d(); }} {COOP} }}");
+        assert!(reason_of(&bad).is_some());
+        let good = format!("{head}fn f() {{ if u > 0 {{ d(); }} {COOP} }}");
+        assert!(reason_of(&good).is_none());
+    }
+
     // TASK-1619: 入口点の仮引数に直に付いた `workgroup_id` だけが一様。
     #[test]
     fn entry_parameters() {
