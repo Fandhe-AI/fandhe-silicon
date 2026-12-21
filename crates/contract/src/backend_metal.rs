@@ -22060,7 +22060,8 @@ mod imp {
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
-        /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
+        /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
+        /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
             let finished = {
                 let mut buffers = self.lock_buffers();
@@ -37226,6 +37227,8 @@ mod imp {
             assert!(started.elapsed() < GATE_EXPIRY / 2);
             open(&device);
             assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            // 期限付きの待ちが戻った時点では回収が済んでいるとは限らないので、回収の点を 1 回通してから数を見る。
+            assert_eq!(device.poll(token), CompletionState::Complete);
             assert_eq!(device.test_pending_release_count(), 0);
             assert_eq!(device.test_pool_len(), pool_before);
             assert_eq!(
@@ -37318,6 +37321,8 @@ mod imp {
             }
             open(&device);
             assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            // 期限付きの待ちが戻った時点では回収が済んでいるとは限らないので、回収の点を 1 回通してから数を見る。
+            assert_eq!(device.poll(token), CompletionState::Complete);
             assert_eq!(seen.lock().expect("lock").len(), 1);
             assert_eq!(device.test_pending_release_count(), 0);
         }
