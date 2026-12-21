@@ -4,15 +4,163 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 所在
 
-`crates/core/src/wgsl/validate.rs`。feature `wgsl` の裏にあり、crate の中だけで使う。公開のパスは無く、本番の経路からは呼ばれない。
+| 項目 | 内容 |
+| ---- | ---- |
+| ファイル | `crates/core/src/wgsl/` の `validate.rs`・`validate_flow.rs`・`validate_index.rs`・`validate_types.rs`・`validate_layout.rs`・`validate_accept.rs`・`validate_builtin.rs`・`validate_usage.rs`・`validate_entry.rs`・`validate_uniformity.rs`・`uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs`・`validate_compute.rs`。module の中の試験は `validate_tests.rs` と各ファイルの `tests` |
+| 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏 |
+| 公開しないもの | 上の module は crate の中だけ。公開するのは次節の名前だけ |
+| 呼び出し元 | `create_pipeline` など本番の経路からは呼ばれていない |
 
-## 入口と土台
+## 公開の入口
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 公開の名前 | `validate_compute`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`）・`WgslBinding`（`new`・フィールド `group`・`binding`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
+| 入力 | ソース・入口点の名前・`WgslBinding` の列・`PipelineConstant` の列・`Capabilities`・`BackendKind` |
+| 照らす順 | 名前、ソースの意味の検査、規則の検証、入口点の解決、`override` の代入と評価、代入した後の添字とレイアウト、束縛の集合、`workgroup` の上限、能力に照らした受理の規則 |
+| 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
+| 作り方 | `ValidatedCompute` は外から構造体式では作れない（`compile_fail` の doctest）。`Debug` は名前を出さない |
+
+## 検証の土台
 
 - 入口は検査を通したモジュール（`CheckedModule`）を受ける
-- 失敗は位置つきの診断 1 件で、`ArtifactRejected`（`kind` は `wgsl`）に写せる
+- 失敗は位置つきの診断 1 件で、`ArtifactRejected` に写せる。入力の断片を載せない
 - 入口点ごとに届く関数と、宣言ごとの段の和を求める
 - 全部の関数の本体を型づけの流れで 1 回たどる
-- 手数に上限があり、超えると固定の句で拒否する
-- 規則だけを照らす能力の値を、crate の中に持つ
+- 手数に上限があり、超えると固定の句で拒否する。panic せず、新しい再帰を持たない
 
-試験は `validate.rs` の `tests` にある。
+## 検証の中身
+
+| module | 照らすもの |
+| ------ | ---------- |
+| `validate_flow.rs` | `break`・`continue`・`return` の置き場所、`switch` の `default` の個数、値を返さない経路 |
+| `validate_index.rs` | 値が検証の時点で決まる添字の、基底の長さに対する範囲。判定は値と長さを受けるので、代入した後の長さでも呼べる |
+| `validate_types.rs` | モジュールの `var` の空間・型・束縛・初期値・メモリ属性、関数の引数と戻り型 |
+| `validate_layout.rs` | 構造体メンバーの `@align`・`@size`・実行時の長さの置き場・大きさの上限、`var` の空間ごとのレイアウト。個数が `override` の配列は個数を引く口で受ける |
+| `validate_accept.rs` | 宣言と本体に現れる型・リテラル・呼び出しの結果の型を、型・空間・テクスチャ・`atomic` の受理の規則へ渡す |
+| `validate_builtin.rs` | 組み込み関数の呼び出しを受理の規則へ渡す。一様な制御流を要する語は、一様性の解析が要件を照らす語だけ受理し、ほかは拒否 |
+| `validate_usage.rs` | 入口点から届く `var` の `@group`・`@binding` の重なり、`var<immediate>` の 2 つ以上の使用、fragment 以外から届く `discard` |
+| `validate_entry.rs` | 全部の段の入口点の入出力。`@location`・`@builtin` の束縛・型・重なり、`@blend_src`・`@per_primitive`、task・mesh の出力、レイの段の `@incoming_payload` |
+| `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
+| `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
+
+## 束縛と上限
+
+- `bindings` は集合として扱い、並びと重複は結果に効かない
+- 入口点から届く `@group`・`@binding` つきの `var` が集合に無ければ拒否する。届かない `var` と、集合だけにある組は拒否しない
+- 上限は次元ごとの 3 つと呼び出し数の 1 つの値の鍵から読む。読めないとき・超えるときは拒否し、上限なしは受理する
+- `override` を代入した後の `@workgroup_size`・添字・レイアウトを見直す。届かない宣言は見ない
+
+## 試験
+
+| 所在 | 内容 |
+| ---- | ---- |
+| module の中 | `validate_tests.rs` と各ファイルの `tests`（拒否 1 つ・受理 1 つ以上） |
+| `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件と `mod validate_compute_public` の 10 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
+| `crates/contract/tests/wgsl_validation_front.rs` | 4 件。`crates/contract/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device・背後実装には触れない |
+
+`crates/core/tests/wgsl_validation.rs` の最上位:
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `constant_conversions_out_of_range_are_rejected` | 範囲外の定数の変換は位置つきの句で拒否される |
+| `rejection_reason_has_no_spelling` | 拒否の `reason` に入力の綴りが載らない |
+| `runtime_conversions_are_accepted` | 実行時の値の変換は拒否されない |
+| `rule_violating_inputs_pass_check_source` | 規則の違反になる入力のうち、`check_source` は拒否しないものがある |
+| `runtime_indices_pass_check_source` | 実行時の添字は `check_source` を通る |
+| `runtime_division_by_zero_passes_check_source` | 実行時の 0 での除算は `check_source` を通る |
+| `unbounded_loops_pass_check_source` | 上限の無いループは `check_source` を通る |
+| `whole_modules_pass_check_source` | 資源・添字・ループ・組み込み関数を使う compute と描画のモジュールが通る |
+
+`mod validate_compute_public` の中:
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `override_index_after_substitution` | 代入した値で添字を照らす。端は受理し、届かない関数は見ない |
+| `override_layout_after_substitution` | 個数が `override` の `workgroup` 配列を代入した後の大きさで照らす |
+| `bindings_set` | 届く `var` の束縛が集合に無ければ拒否。余分・重複・並びは効かない |
+| `entry_point_errors` | 入口点の選び方の誤りの種類 |
+| `workgroup_limits` | 次元ごと・積・ちょうどの境目 |
+| `limit_values_unavailable_or_unlimited` | 鍵の値が無い・形が違うと拒否し、上限なしは受理 |
+| `override_workgroup_size_is_limited` | `override` で決まる大きさを代入した後の値で照らす |
+| `capability_gates` | 能力が足りない拡張・型は拒否 |
+| `order_and_syntax` | 規則の誤りは能力の不足より先に返り、構文の誤りは同じ句で返る |
+| `result_value` | 結果の値の読み出しと `Debug` |
+
+`crates/contract/tests/wgsl_validation_front.rs`:
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `validation_table_is_identical_across_feature_sets` | 同じ入力の結果が feature の組に依らずバイトで同じ |
+| `failure_accessors_agree` | 失敗の 3 つの取り出し口が同じ内容を返す |
+| `input_spelling_is_not_echoed` | 拒否に入力の綴りが載らない |
+| `pipeline_input_matches_direct_call` | パイプラインの入力として渡した結果が直接の呼び出しと一致する |
+
+## 完了の条件の確かめ
+
+下の値は `95bd1b37f25d747ecc5766d888178bcdb2a43501`（`origin/main`）で取った出力。名前の行は `git grep -noE '^ *pub (const )?(fn|struct|enum|const) [A-Za-z_0-9]+'` の出力を並べ直したもので、出力そのままではない。
+
+private spec 側の記録に従う（ポインタのみ）。
+
+公開の名前（行番号つき）:
+
+```text
+validate.rs:75:pub struct ValidationFailure
+validate.rs:131:    pub fn diagnostics
+validate.rs:136:    pub fn into_diagnostics
+validate.rs:141:    pub fn to_contract_error
+validate_compute.rs:58:pub struct WgslBinding
+validate_compute.rs:68:    pub const fn new
+validate_compute.rs:83:pub struct ValidatedCompute
+validate_compute.rs:90:    pub fn entry_point
+validate_compute.rs:95:    pub fn workgroup_size
+validate_compute.rs:208:pub fn validate_compute
+mod.rs:98:pub use validate::ValidationFailure;
+mod.rs:99:pub use validate_compute::{ValidatedCompute, WgslBinding, validate_compute};
+```
+
+件数（ファイルごと。`pub(crate)` は全ファイルで 0）:
+
+| ファイル | `pub(super)` | `#[test]` | `#[ignore` |
+| -------- | ------------ | --------- | ---------- |
+| `validate.rs` | 21 | 9 | 0 |
+| `validate_accept.rs` | 6 | 11 | 0 |
+| `validate_builtin.rs` | 1 | 5 | 0 |
+| `validate_compute.rs` | 0 | 3 | 0 |
+| `validate_entry.rs` | 2 | 19 | 0 |
+| `validate_flow.rs` | 5 | 9 | 0 |
+| `validate_index.rs` | 5 | 11 | 0 |
+| `validate_layout.rs` | 19 | 15 | 0 |
+| `validate_tests.rs` | 0 | 49 | 0 |
+| `validate_types.rs` | 1 | 14 | 0 |
+| `validate_uniformity.rs` | 3 | 13 | 0 |
+| `validate_usage.rs` | 2 | 10 | 0 |
+| `uniformity.rs` | 60 | 21 | 0 |
+| `uniformity_coop.rs` | 1 | 0 | 0 |
+| `uniformity_flow.rs` | 10 | 22 | 0 |
+| `wgsl_validation.rs`（`fn` 28） | - | 18 | 0 |
+| `wgsl_validation_front.rs`（`fn` 22） | - | 4 | 0 |
+
+試験の結果:
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `-p fandhe-silicon-core --features wgsl --test wgsl_validation` | 18 | 0 | 0 |
+| `-p fandhe-silicon-contract --features wgsl --test wgsl_validation_front` | 4 | 0 | 0 |
+| `-p fandhe-silicon-core --features wgsl --lib wgsl::`（うち `wgsl::validate` 168・`wgsl::uniformity` 43） | 592 | 0 | 0 |
+| `-p fandhe-silicon-core --features wgsl --doc wgsl`（通常 42・`compile_fail` 11） | 53 | 0 | 0 |
+
+`make doctest-error-code-check` の最後の行は `doctest error codes ok`。
+
+2/20〜19/20 の squash ごとの差（`git show --format= -U0 <sha> -- crates` など）。`unsafe` を含む変更行・`Cargo.lock`・`deps-approved.toml`・`[dependencies]`・`#[ignore` の行の増減は、全部の段で 0。`[[test]]` を足したのは 12/20（`ddd38fc4`、core）と 19/20（`95bd1b37`、contract）の 2 段だけ。
+
+| 段 | squash | 段 | squash | 段 | squash |
+| -- | ------ | -- | ------ | -- | ------ |
+| 2 | `18212293` | 8 | `c00ca215` | 14 | `2b2ecc37` |
+| 3 | `63cfd7c4` | 9 | `cf28e716` | 15 | `56cbdd8f` |
+| 4 | `66038959` | 10 | `a78e00a8` | 16 | `d80cf0df` |
+| 5 | `6220c263` | 11 | `b3a6e9bb` | 17 | `91072e5d` |
+| 6 | `6af536f3` | 12 | `ddd38fc4` | 18 | `12452c59` |
+| 7 | `99b4274d` | 13 | `d1fe74f9` | 19 | `95bd1b37` |
+
+19/20 のマージを祖先に持つ main の push の CI の run: 50744326255（head は `95bd1b37`、`success`）。
