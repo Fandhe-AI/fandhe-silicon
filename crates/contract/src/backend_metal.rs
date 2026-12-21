@@ -105,8 +105,9 @@ use fandhe_silicon_core::compute_extension::{
     ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_BULK_COPY, ASYNC_MEMORY_CLUSTER_STORE,
     ASYNC_MEMORY_MULTICAST, CLUSTER_LAUNCH_CONTROL, COMPUTE_DERIVATIVES, DEPENDENT_LAUNCH,
     DEVICE_SIDE_LAUNCH, DYNAMIC_SHARED_MEMORY_OPT_IN, EXECUTION_CONTEXT_PARTITION,
-    EXECUTION_CONTEXT_PRIORITY, SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL,
-    WORK_GRAPHS, WORKGROUP_CLUSTER,
+    EXECUTION_CONTEXT_PRIORITY, MemoryOrder, MemoryScope, SHADER_CLOCK_DEVICE,
+    SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
+    WORKGROUP_CLUSTER,
 };
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
@@ -8270,6 +8271,83 @@ static METAL_COMPUTE_EXTENSION_TABLE: [FeatureRow<MetalRule>; 16] = [
     },
 ];
 
+/// 同期の組の行が持つ規則。`MetalRule` とは別の型。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetalSyncRule {
+    /// 捕捉の失敗は `S0`。Apple の family なし・1〜6 は `Unsupported`（`NotSupported`・`RuntimeApi`）。
+    /// 7〜9 は `UNLISTED_FEATURE_QUERY`。
+    AtomicOrderBelowApple7,
+}
+
+/// 同期の組の表の 1 行。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct SyncCombinationRow {
+    combination: SyncCombination,
+    rule: MetalSyncRule,
+    #[allow(dead_code)]
+    source: &'static str,
+}
+
+/// 同期の組の表。ここに行の無い組は `UNLISTED_FEATURE_QUERY`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static METAL_SYNC_COMBINATION_TABLE: [SyncCombinationRow; 2] = [
+    SyncCombinationRow {
+        combination: SyncCombination {
+            operation: SyncOperation::AtomicAccess,
+            scope: MemoryScope::Device,
+            order: MemoryOrder::Acquire,
+        },
+        rule: MetalSyncRule::AtomicOrderBelowApple7,
+        source: "Metal Feature Set Tables",
+    },
+    SyncCombinationRow {
+        combination: SyncCombination {
+            operation: SyncOperation::AtomicAccess,
+            scope: MemoryScope::Device,
+            order: MemoryOrder::Release,
+        },
+        rule: MetalSyncRule::AtomicOrderBelowApple7,
+        source: "Metal Feature Set Tables",
+    },
+];
+
+/// 同期の組の規則を捕捉した値に当てる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_sync_evaluate(
+    rule: MetalSyncRule,
+    snapshot: Option<&MetalCapabilitySnapshot>,
+) -> CapabilityQuery {
+    match rule {
+        MetalSyncRule::AtomicOrderBelowApple7 => match snapshot {
+            None => CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            Some(s) => match s.apple_family {
+                Some(g) if g >= 7 => UNLISTED_FEATURE_QUERY,
+                Some(_) | None => metal_runtime_decided(false),
+            },
+        },
+    }
+}
+
+/// 捕捉した値と同期の組の表から 1 つの組の値を決める純粋な関数。下位の API を呼ばない。
+/// 表に行の無い組は `UNLISTED_FEATURE_QUERY`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_sync_combination_of(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    combination: SyncCombination,
+) -> CapabilityQuery {
+    METAL_SYNC_COMBINATION_TABLE
+        .iter()
+        .find(|row| row.combination == combination)
+        .map_or(UNLISTED_FEATURE_QUERY, |row| {
+            metal_sync_evaluate(row.rule, snapshot)
+        })
+}
+
 /// 表示先の鍵の表。`METAL_FEATURE_TABLE`・形式の鍵の表・compute の拡張の表のどれにも行の無い鍵のときに引く。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
@@ -12984,6 +13062,168 @@ mod compute_extension_tests {
             for s in captures() {
                 check_query(key, metal_capability_of(s.as_ref(), key))
                     .unwrap_or_else(|e| panic!("{key:?} {s:?}: {e:?}"));
+            }
+        }
+    }
+}
+
+// TASK-2047 のポインタ。
+#[cfg(test)]
+mod sync_combination_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+
+    fn all_combinations() -> Vec<SyncCombination> {
+        let mut all = Vec::new();
+        for operation in [SyncOperation::AtomicAccess, SyncOperation::Barrier] {
+            for scope in [
+                MemoryScope::Thread,
+                MemoryScope::Subgroup,
+                MemoryScope::Workgroup,
+                MemoryScope::Device,
+            ] {
+                for order in [
+                    MemoryOrder::Relaxed,
+                    MemoryOrder::Acquire,
+                    MemoryOrder::Release,
+                    MemoryOrder::AcqRel,
+                ] {
+                    all.push(SyncCombination {
+                        operation,
+                        scope,
+                        order,
+                    });
+                }
+            }
+        }
+        all
+    }
+
+    fn has_row(c: SyncCombination) -> bool {
+        c.operation == SyncOperation::AtomicAccess
+            && c.scope == MemoryScope::Device
+            && matches!(c.order, MemoryOrder::Acquire | MemoryOrder::Release)
+    }
+
+    fn expected(s: Option<&MetalCapabilitySnapshot>, c: SyncCombination) -> CapabilityQuery {
+        if !has_row(c) {
+            return UNLISTED_FEATURE_QUERY;
+        }
+        match s {
+            None => CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            Some(s) => match s.apple_family {
+                Some(7..=9) => UNLISTED_FEATURE_QUERY,
+                _ => CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn every_combination_has_one_fixed_value_per_capture() {
+        let all = all_combinations();
+        assert_eq!(all.len(), 32);
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[..i].contains(a), "{a:?}");
+        }
+        for s in captures() {
+            for &c in &all {
+                assert_eq!(
+                    metal_sync_combination_of(s.as_ref(), c),
+                    expected(s.as_ref(), c),
+                    "{c:?} {s:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn atomic_orders_other_than_relaxed_have_no_row() {
+        let mut checked = 0;
+        for c in all_combinations() {
+            let atomic_non_relaxed =
+                c.operation == SyncOperation::AtomicAccess && c.order != MemoryOrder::Relaxed;
+            if atomic_non_relaxed && !has_row(c) {
+                checked += 1;
+                for s in captures() {
+                    assert_eq!(
+                        metal_sync_combination_of(s.as_ref(), c),
+                        UNLISTED_FEATURE_QUERY,
+                        "{c:?} {s:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(checked, 10);
+    }
+
+    #[test]
+    fn no_combination_reaches_a_supported_level() {
+        for s in captures() {
+            for c in all_combinations() {
+                let q = metal_sync_combination_of(s.as_ref(), c);
+                assert!(
+                    matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported),
+                    "{c:?} {s:?} {q:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_capture_failure_gives_s0_only_on_rows_that_read_the_capture() {
+        for c in all_combinations() {
+            let q = metal_sync_combination_of(None, c);
+            if has_row(c) {
+                assert_eq!(q.level, CapabilityLevel::S0, "{c:?}");
+                assert_eq!(q.unsupported_reason, None, "{c:?}");
+                assert_eq!(q.evidence, None, "{c:?}");
+            } else {
+                for s in captures().into_iter().flatten() {
+                    assert_eq!(q, metal_sync_combination_of(Some(&s), c), "{c:?} {s:?}");
+                }
+                assert_eq!(q, UNLISTED_FEATURE_QUERY, "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_are_unique_and_sourced() {
+        assert_eq!(METAL_SYNC_COMBINATION_TABLE.len(), 2);
+        for (i, row) in METAL_SYNC_COMBINATION_TABLE.iter().enumerate() {
+            assert!(!row.source.is_empty(), "{:?}", row.combination);
+            for other in &METAL_SYNC_COMBINATION_TABLE[..i] {
+                assert_ne!(other.combination, row.combination);
+            }
+        }
+    }
+
+    #[test]
+    fn the_existing_queries_do_not_change() {
+        use fandhe_silicon_core::compute_extension::{COMPUTE_EXTENSION_KEYS, SPLIT_BARRIER};
+        for key in COMPUTE_EXTENSION_KEYS
+            .iter()
+            .copied()
+            .chain([SPLIT_BARRIER])
+        {
+            let want = if find_row(&METAL_COMPUTE_EXTENSION_TABLE, key).is_some() {
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NoApi),
+                    evidence: None,
+                }
+            } else {
+                UNLISTED_FEATURE_QUERY
+            };
+            for s in captures() {
+                assert_eq!(metal_capability_of(s.as_ref(), key), want, "{key:?} {s:?}");
             }
         }
     }
@@ -22473,6 +22713,15 @@ mod imp {
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
+        }
+
+        /// 捕捉した能力の判定の材料と同期の組の表から決める。下位の API を呼ばない。
+        /// 表に行の無い組は `UNLISTED_FEATURE_QUERY`。
+        fn query_sync_combination(
+            &self,
+            combination: fandhe_silicon_core::compute_extension::SyncCombination,
+        ) -> CapabilityQuery {
+            super::metal_sync_combination_of(self.capabilities.as_ref(), combination)
         }
     }
 
