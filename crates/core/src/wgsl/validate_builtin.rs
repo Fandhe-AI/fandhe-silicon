@@ -1,7 +1,7 @@
 //! 組み込み関数の呼び出し 1 件を受理の規則へ渡す（TASK-1619）。crate の中だけにある。
 //!
 //! 語の綴りから引数の種別を作り、`check_builtin_function` を規則だけの能力で呼ぶ。
-//! 一様な制御流の確かめが要る語は拒否にする。失敗は規則の関数の句か固定の英語の句で、入力の断片を載せない。
+//! 一様な制御流の確かめが要る語は、一様性の解析が要件を照らす語だけ受理し、ほかは拒否にする。失敗は規則の関数の句か固定の英語の句で、入力の断片を載せない。
 
 use super::acceptance::EnabledExtensions;
 use super::builtin_function::{
@@ -12,6 +12,7 @@ use super::span::Span;
 use super::types::{NamedType, Scalar, TextureClass, Type};
 use super::validate::RulesOnly;
 use super::validate_accept::RuleFailure;
+use super::validate_uniformity::covered;
 use crate::binding::ShaderStageSet;
 
 const UNIFORM_FLOW: &str = "call requires uniform control flow";
@@ -73,6 +74,8 @@ fn operand(word: &str, first: Option<&Type>, result_used: bool) -> Option<Builti
 ///
 /// `parameters` は選ばれた形の仮引数の型、`result_used` は戻り値を使う位置か、
 /// `constant` は構文の上で定数式になる位置か。
+///
+/// 一様な制御流を要する語を受理するのは、同じ検証の中で一様性の解析が必ず走る経路だけ（`validate_with`）。
 pub(super) fn check_call(
     enabled: &EnabledExtensions,
     word: &str,
@@ -91,6 +94,7 @@ pub(super) fn check_call(
     }
     match check_builtin_function(&call, enabled, &RulesOnly) {
         Ok(BuiltinAcceptance::Accepted) => Ok(()),
+        Ok(BuiltinAcceptance::RequiresUniformControlFlow) if covered(word) => Ok(()),
         Ok(_) => Err(SemanticError::new(UNIFORM_FLOW, span).into()),
         Err(error) => Err(RuleFailure::Rule { error, span }),
     }
@@ -155,7 +159,7 @@ mod tests {
         accepts("@vertex fn v() -> @builtin(position) vec4f { return vec4f(sin(1.0)); }");
     }
 
-    // TASK-1619: どの組でも拒む語と一様性を要する語は、届かない関数でも拒否する。
+    // TASK-1619: どの組でも拒む語は、届かない関数でも拒否する。一様な流れの barrier は受理する。
     #[test]
     fn unconditional_rules() {
         rejects(
@@ -166,7 +170,7 @@ fn h() -> u32 { return arrayLength(&a); }",
             "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
 @compute @workgroup_size(1) fn c() { let n = arrayLength(&a); }",
         );
-        rejects("@compute @workgroup_size(1) fn c() { workgroupBarrier(); }");
+        accepts("@compute @workgroup_size(1) fn c() { workgroupBarrier(); }");
     }
 
     // TASK-1619: 位置の前置きは 1 回だけ付き、句は固定。
