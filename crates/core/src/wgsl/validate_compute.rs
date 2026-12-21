@@ -18,7 +18,7 @@ use super::override_expressions::{OverrideEvaluation, resolve_override_expressio
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
-use super::typecheck_stmt::{Seen, observe_bodies};
+use super::typecheck_stmt::{Seen, observe_bodies, observe_reached_bodies};
 use super::validate::{Budget, EntryPoint, ValidationFailure, validate};
 use super::validate_accept::{Acceptor, RuleFailure};
 use super::validate_entry::check_entry_io_with;
@@ -299,29 +299,13 @@ fn check_reached(
     check_reached_variable_layouts(checker, unit, &structs, &counts, &reached.variables, budget)
         .map_err(located)?;
 
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    for &slot in &reached.functions {
-        let declaration = usize::try_from(slot)
-            .ok()
-            .and_then(|i| unit.declarations.get(i));
-        if let Some(Declaration::Function(f)) = declaration
-            && let Some(end) = f.span.end()
-        {
-            ranges.push((f.span.offset, end));
-        }
-    }
+    // 届く関数の本体だけをたどる。式ごとの通知は手数に数える。
     let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
         let span = seen_span(&seen);
-        if !ranges
-            .iter()
-            .any(|&(start, end)| span.offset >= start && span.offset < end)
-        {
-            return Ok(());
-        }
         budget.tick(1, span)?;
         check_indices_with_counts(checker, locals, &seen, evaluator, &counts, budget)
     };
-    observe_bodies(checker, unit, resolution, &observer).map_err(failed)
+    observe_reached_bodies(checker, unit, resolution, &observer, &reached.functions).map_err(failed)
 }
 
 /// 届く `var` の `(@group, @binding)` が `bindings` の集合に入っていることを照らす。
@@ -470,6 +454,16 @@ mod tests {
         let source = "@compute @workgroup_size(4, 2) fn e() {}";
         assert_eq!(run(source, true).unwrap().workgroup_size(), [4, 2, 1]);
         assert!(run(source, false).is_err());
+    }
+
+    // TASK-1619: 手数の上限を超える入力は、検査を終えずに拒否する。
+    #[test]
+    fn rejects_input_over_step_limit() {
+        let body = "x = 1u;\n".repeat(600_000);
+        let source = format!(
+            "fn f() {{ var x = 0u; {body} }}\n@compute @workgroup_size(1) fn e() {{ f(); }}"
+        );
+        assert!(run(&source, true).is_err());
     }
 
     // TASK-1619: 深い入力でもスタックを溢れさせない。
