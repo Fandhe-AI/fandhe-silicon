@@ -179,6 +179,8 @@ impl<'b> Graph<'b> {
             *slot = true;
             self.budget.tick(1, span)?;
             if let Some(prev) = usize::try_from(node).ok().and_then(|n| rev.get(n)) {
+                self.budget
+                    .tick(u64::try_from(prev.len()).unwrap_or(u64::MAX), span)?;
                 stack.extend(prev.iter().copied());
             }
         }
@@ -873,6 +875,36 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         self.join(&nodes, expr.span)
     }
 
+    /// `var` の今の値の写し。
+    fn save_vars(&self, span: Span) -> Result<BTreeMap<u32, NodeId>, SemanticError> {
+        self.graph
+            .budget()
+            .tick(u64::try_from(self.vars.len()).unwrap_or(u64::MAX), span)?;
+        Ok(self.vars.clone())
+    }
+
+    /// `saved` の値と今の値を鍵ごとに合流させ、両方へ書く。
+    fn merge_vars(
+        &mut self,
+        saved: &mut BTreeMap<u32, NodeId>,
+        span: Span,
+    ) -> Result<(), SemanticError> {
+        self.graph
+            .budget()
+            .tick(u64::try_from(self.vars.len()).unwrap_or(u64::MAX), span)?;
+        let keys: Vec<u32> = self.vars.keys().copied().collect();
+        for key in keys {
+            let now = self.vars.get(&key).copied().unwrap_or(UNKNOWN);
+            let old = saved.get(&key).copied().unwrap_or(now);
+            if old != now {
+                let node = self.join(&[old, now], span)?;
+                self.vars.insert(key, node);
+            }
+        }
+        saved.clone_from(&self.vars);
+        Ok(())
+    }
+
     #[inline(never)]
     fn binary_value(&mut self, flow: NodeId, expr: &Expression) -> Result<NodeId, SemanticError> {
         let ExpressionKind::Binary(b) = &expr.kind else {
@@ -887,8 +919,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         let first = self.value(flow, &b.first)?;
         if short_circuit {
             let mut left = first;
+            // 右辺は実行されないことがあるので、実行の前後の `var` の値を合流させる。
+            let mut saved = self.save_vars(expr.span)?;
             for operand in &b.rest {
                 left = self.value(left, &operand.operand)?;
+                self.merge_vars(&mut saved, expr.span)?;
             }
             return Ok(left);
         }

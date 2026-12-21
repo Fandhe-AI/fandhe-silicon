@@ -626,14 +626,9 @@ pub(super) fn apply_summary<'c, 'a>(
             let place = fg.place(flow, argument)?;
             let node = fg.pointer_value(flow, &place, argument.span)?;
             let in_function_space = *space == AddressSpace::Function;
-            let before = if in_function_space {
-                fg.read_place(flow, &place, argument.span)?
-            } else {
-                UNKNOWN
-            };
             args.push(Argument {
                 node,
-                before,
+                before: UNKNOWN,
                 place: Some(place),
                 in_function_space,
             });
@@ -645,6 +640,12 @@ pub(super) fn apply_summary<'c, 'a>(
                 place: None,
                 in_function_space: false,
             });
+        }
+    }
+    // 中身は、全部の引数の評価の後の、呼び出しの直前の値を読む。
+    for arg in &mut args {
+        if let (true, Some(place)) = (arg.in_function_space, &arg.place) {
+            arg.before = fg.read_place(flow, place, span)?;
         }
     }
     if let Some(at) = summary.flow {
@@ -671,6 +672,8 @@ pub(super) fn apply_summary<'c, 'a>(
         }
     }
     let result = fg.join(&nodes, span)?;
+    // 同じ `var` を指す引数が複数あるとき、前の引数の後の値を落とさない。
+    let mut written: Vec<(u32, NodeId)> = Vec::new();
     for (index, arg) in args.iter().enumerate() {
         let Some(place) = &arg.place else {
             continue;
@@ -706,9 +709,12 @@ pub(super) fn apply_summary<'c, 'a>(
                     fg.graph_mut().add_edge(after, arg.before, span)?;
                     fg.graph_mut().add_edge(after, arg.node, span)?;
                 }
-                if let Some(at) = summary.contents.get(index).copied().flatten() {
-                    fg.require(after, at)?;
+                // 入力の中身への要件は呼び出しの前の値に当て済み。後の値には依存だけを写す。
+                if let Some(&(_, prev)) = written.iter().find(|(l, _)| *l == local) {
+                    fg.graph_mut().add_edge(after, prev, span)?;
                 }
+                written.retain(|(l, _)| *l != local);
+                written.push((local, after));
                 fg.vars.insert(local, after);
             }
             Root::Unknown => fg.poison_vars(span)?,
@@ -1084,6 +1090,67 @@ mod tests {
         assert!(verdict("", "", &body).is_ok());
         body.push_str(" else { if lid > 0 { workgroupBarrier(); } }");
         assert!(verdict("", "", &body).is_err());
+    }
+
+    // TASK-1619: 中身は全部の引数の評価の後の、呼び出しの直前の値を読む。
+    #[test]
+    fn contents_read_after_all_arguments() {
+        let extra = "fn f(p: ptr<function, u32>, y: u32) { if *p > 0 { workgroupBarrier(); } }\n\
+            fn g(q: ptr<function, u32>) -> u32 { *q = s; return 0u; }";
+        rejects_with(extra, "var x = 0u; f(&x, g(&x));");
+        accepts_with(extra, "var x = 0u; var z = 0u; f(&x, g(&z));");
+    }
+
+    // TASK-1619: 入力の中身への要件は呼び出しの前の値だけに当たる。
+    #[test]
+    fn input_requirement_not_on_output() {
+        let extra = "fn f(p: ptr<function, u32>) { if *p > 0 { workgroupBarrier(); } *p = s; }";
+        accepts_with(extra, "var x = 0u; f(&x);");
+        rejects_with(extra, "var x = s; f(&x);");
+        rejects_with(extra, "var x = 0u; f(&x); if x > 0 { workgroupBarrier(); }");
+    }
+
+    // TASK-1619: 同じ `var` の別の要素を指す引数の書き込みは落ちない。
+    #[test]
+    fn aliased_pointer_arguments_join() {
+        let extra = "fn h(p: ptr<function, u32>, q: ptr<function, u32>) { *p = s; *q = 1u; }";
+        rejects_with(
+            extra,
+            "var a2: array<u32, 2>; h(&a2[0], &a2[1]); if a2[1] > 0 { workgroupBarrier(); }",
+        );
+        accepts_with(
+            extra,
+            "var a2: array<u32, 2>; var b2: u32 = 0u; h(&a2[0], &b2); if b2 > 0 { workgroupBarrier(); }",
+        );
+    }
+
+    // TASK-1619: 短絡評価の右辺の中の更新は、実行されない経路の値と合流する。
+    #[test]
+    fn short_circuit_rhs_merges_vars() {
+        let extra = "fn reset(p: ptr<function, u32>) -> bool { *p = 0u; return true; }";
+        rejects_with(
+            extra,
+            "var x = s; let b = u > 0 && reset(&x); if x > 0 { workgroupBarrier(); }",
+        );
+        accepts_with(
+            extra,
+            "var x = u; let b = u > 0 && reset(&x); if x > 0 { workgroupBarrier(); }",
+        );
+    }
+
+    // TASK-1619: 逆向きの探索も辺の走査を手数に数える。
+    #[test]
+    fn reverse_search_counts_edges() {
+        let body = "var x = 0u; if u > 0 { x = 1u; } if x > 0 { workgroupBarrier(); }\n\
+            workgroupBarrier();";
+        let source = program("", "fn f(p: ptr<function, u32>, q: u32) { *p = q; }", body);
+        assert!(module(&source, 1 << 22).is_ok());
+        let mut limit = 1u64;
+        while module(&source, limit).is_err() {
+            limit += 1;
+        }
+        assert!(limit > 1);
+        assert!(module(&source, limit - 1).is_err());
     }
 
     // TASK-1619: 手数の上限を超えたら固定の句で拒否する。
