@@ -569,13 +569,18 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         let mut nodes = vec![flow];
         nodes.extend(&place.indices);
         match place.root {
-            Root::Var(l) | Root::Pointer(l) => {
+            Root::Var(l) => {
                 nodes.push(self.vars.get(&l).copied().unwrap_or(UNKNOWN));
             }
-            Root::Foreign(_, space) => {
+            Root::Pointer(l) => {
+                nodes.push(self.vars.get(&l).copied().unwrap_or(UNKNOWN));
+                nodes.push(self.params.get(&l).map_or(UNKNOWN, |p| p.value));
+            }
+            Root::Foreign(l, space) => {
                 if access_of(space) != AccessMode::Read {
                     return Ok(UNKNOWN);
                 }
+                nodes.push(self.params.get(&l).map_or(UNKNOWN, |p| p.value));
             }
             Root::Module(n) => {
                 if self.module_var_writable(n) {
@@ -1099,10 +1104,9 @@ mod tests {
             "@builtin(subgroup_invocation_id) n: u32",
             ""
         )));
-        assert!(
-            check(&params("@vertex", "@builtin(vertex_index) n: u32", "").replace("{  }", "{ }"))
-                || true
-        );
+        assert!(check(
+            "@vertex fn main(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f { return vec4f(); }"
+        ));
         let structs = "struct A { @builtin(workgroup_id) w: vec3u, @builtin(num_workgroups) n: vec3u }\n\
             struct B { @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32 }\n";
         assert!(!check(&format!("{structs}{}", params(compute, "a: A", ""))));
@@ -1134,6 +1138,27 @@ mod tests {
             )
         });
         assert_eq!(result.ok(), Some((false, true, true, true, false, true)));
+    }
+
+    // TASK-1619: 読み取り専用のポインタ仮引数の逆参照は、仮引数自身の値に依る。
+    #[test]
+    fn read_pointer_param_deref_depends_on_param() {
+        let source = "@group(0) @binding(0) var<storage, read> s: array<u32>;\n\
+            fn h(p: ptr<storage, u32, read>, q: ptr<function, u32>) { let x = *p; let y = *q; }\n\
+            @compute @workgroup_size(1) fn main() {}";
+        let budget = Budget::with_limit(1 << 20);
+        let result = analyze(source, "h", &budget, |fg, decl, res| {
+            let local = |i: usize| {
+                res.declared_local(&decl.parameters[i].name)
+                    .unwrap_or(u32::MAX)
+            };
+            let p = fg.param(local(0)).map(|p| p.value).unwrap_or(UNKNOWN);
+            let q = fg.param(local(1)).map(|p| p.value).unwrap_or(UNKNOWN);
+            let x = let_node(fg, decl, res, source, "x");
+            let y = let_node(fg, decl, res, source, "y");
+            (fg.graph().reaches(x, p), fg.graph().reaches(y, q))
+        });
+        assert_eq!(result.ok(), Some((true, true)));
     }
 
     // TASK-1619: `var` の値は、初期値と代入で決まり、不定の後の全部への代入で一様に戻る。
