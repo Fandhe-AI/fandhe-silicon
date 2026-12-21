@@ -1084,3 +1084,258 @@ fn deep_rule_inputs_validate() {
     );
     reject_at(&source, "discard", "discard needs a fragment entry point");
 }
+
+// ART-178
+#[test]
+fn runtime_indices_are_accepted() {
+    for source in [
+        "fn f(i: u32) -> f32 { var a: array<f32, 4>; return a[i]; }",
+        "fn f(i: u32) -> f32 { var v = vec4f(); return v[i]; }",
+        "fn f(i: u32, j: u32) -> f32 { var m: mat4x4f; return m[i][j]; }",
+        "fn f(i: u32, j: u32) -> f32 { var m: mat3x3f; return m[i * 2u % 3u][j + 1u - 1u]; }",
+        "fn f(i: u32) -> f32 { var a: array<f32, 4>; let p = &a; return (*p)[i]; }",
+        "fn f(i: u32) -> f32 { var a: array<f32, 4>; let p = &a; return p[i]; }",
+        "fn f(i: u32) { var a: array<u32, 4>; a[i] = 1u; a[i + 1u] += 2u; }",
+        "fn f() -> f32 { var i = 2u; var a: array<f32, 4>; i = i + 1u; return a[i]; }",
+        "struct S { a: array<f32, 8>, n: u32 }\nfn f(s: S, i: u32) -> f32 { return s.a[i]; }",
+        "struct S { a: array<f32, 8> }\nfn f(i: u32) { var s: S; s.a[i] = 1.0; }",
+        "var<private> a: array<u32, 4>;\nfn f(i: u32) -> u32 { return a[i]; }",
+        "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\nfn f(i: u32) { a[i] = a[i + 1u]; }",
+        "@group(0) @binding(0) var<storage, read> a: array<u32>;\n@compute @workgroup_size(1) fn c(@builtin(global_invocation_id) g: vec3u) { _ = a[g.x]; }",
+        "var<workgroup> w: array<u32, 4>;\nfn f(i: u32) { w[i] = 1u; }",
+        "var<workgroup> w: array<u32, 4>;\nvar<workgroup> s: array<u32, 64>;\n\
+        @compute @workgroup_size(64) fn c(@builtin(local_invocation_index) i: u32) { s[i] = w[i % 4u]; }",
+    ] {
+        accept(source);
+    }
+}
+
+// ART-178
+#[test]
+fn runtime_division_by_zero_is_accepted() {
+    for source in [
+        "fn f(a: i32, d: i32) -> i32 { return a / d; }",
+        "fn f(a: u32, d: u32) -> u32 { return a % d; }",
+        "fn f(a: f32, d: f32) -> f32 { return a / d; }",
+        "fn f(a: f32, d: f32) -> f32 { return a % d; }",
+        "fn f(a: vec3f, d: vec3f) -> vec3f { return a / d; }",
+        "fn f(a: vec2<i32>, d: i32) -> vec2<i32> { return a / d; }",
+        "fn f(a: vec2<u32>, d: vec2<u32>) -> vec2<u32> { return a % d; }",
+        "fn f(a: i32) -> i32 { var d = 0; d = d + a; return 1 / d; }",
+        "fn f(a: i32) -> i32 { var d = 0; return a % d; }",
+        "var<private> d: u32;\nfn f(a: u32) -> u32 { return a / d; }",
+        "@group(0) @binding(0) var<uniform> d: u32;\nfn f(a: u32) -> u32 { return a % d; }",
+        "fn f(a: u32, d: u32) -> u32 { var x = a; x /= d; x %= d; return x; }",
+        "fn f(a: i32, d: i32) { var x = a; x /= d; x %= d; }",
+        "@group(0) @binding(0) var<uniform> d: u32;\n\
+        @compute @workgroup_size(1) fn c() { var x = 8u; x /= d; x %= d; }",
+        "@fragment fn f(@location(0) @interpolate(flat) d: u32) -> @location(0) vec4f { return vec4f(f32(8u / d)); }",
+    ] {
+        accept(source);
+    }
+}
+
+// ART-178
+#[test]
+fn unbounded_loops_are_accepted() {
+    for source in [
+        "fn f() { loop {} }",
+        "fn f() { while true {} }",
+        "fn f() { for (;;) {} }",
+        "fn f() { loop { continuing {} } }",
+        "fn f() { var i = 0u; loop { i++; } }",
+        "fn f(n: u32) { var i = 0u; loop { i++; continuing { break if i >= n; } } }",
+        "fn f(n: u32) { for (var i = 0u; i < n; i++) {} }",
+        "fn f(n: u32) { var i = 0u; while i < n { i++; } }",
+        "fn f() -> i32 { loop {} }",
+        "fn f(c: bool) -> i32 { while c { } loop {} }",
+        "@compute @workgroup_size(1) fn c() { loop {} }",
+        "@fragment fn f() { for (;;) {} }",
+    ] {
+        accept(source);
+    }
+}
+
+const MESH_PIPELINE: &str = "enable wgpu_mesh_shader;\n\
+    var<task_payload> p: vec4f;\n\
+    struct V { @builtin(position) pos: vec4f, @location(0) a: vec4f }\n\
+    struct P { @builtin(triangle_indices) t: vec3u, @location(1) @per_primitive b: vec4f }\n\
+    struct Out { @builtin(vertex_count) vc: u32, @builtin(primitive_count) pc: u32, @builtin(vertices) v: array<V, 3>, @builtin(primitives) p: array<P, 1> }\n\
+    var<workgroup> o: Out;\n\
+    @task @payload(p) @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }\n\
+    @mesh(o) @payload(p) @workgroup_size(1) fn m() {}\n\
+    @fragment fn f(@location(0) a: vec4f, @location(1) @per_primitive b: vec4f) {}\n";
+
+const COMPUTE_MODULE: &str = "\
+struct Params { scale: vec3f, k: f32, base: vec4f }\n\
+struct Item { a: f32, b: u32 }\n\
+struct Tail { n: u32, data: array<u32> }\n\
+@group(0) @binding(0) var<uniform> params: Params;\n\
+@group(0) @binding(1) var<storage, read> items: array<Item>;\n\
+@group(0) @binding(2) var<storage, read_write> tail: Tail;\n\
+@group(0) @binding(3) var<storage, read_write> counter: atomic<u32>;\n\
+@group(0) @binding(4) var tex: texture_2d<f32>;\n\
+@group(0) @binding(5) var out_tex: texture_storage_2d<rgba8unorm, write>;\n\
+var<workgroup> w: array<u32, 64>;\n\
+var<private> acc: f32;\n\
+fn helper(x: f32, d: f32) -> f32 { return sqrt(abs(x)) / d; }\n\
+@compute @workgroup_size(64)\n\
+fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {\n\
+    var i = g.x;\n\
+    loop {\n\
+        if i >= tail.n { break; }\n\
+        tail.data[i] = tail.data[i] + u32(items[i].a) / max(items[i].b, 1u);\n\
+        w[l] = tail.data[i];\n\
+        _ = atomicAdd(&counter, 1u);\n\
+        acc = acc + helper(params.k, params.scale.x);\n\
+        i += 64u;\n\
+    }\n\
+    let c = textureLoad(tex, vec2<i32>(i32(g.x), 0), 0);\n\
+    _ = textureDimensions(tex);\n\
+    textureStore(out_tex, vec2<i32>(i32(g.x), 0), c * params.base);\n\
+}\n";
+
+const RENDER_MODULE: &str = "\
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) id: u32 }\n\
+@group(0) @binding(0) var tex: texture_2d<f32>;\n\
+@group(0) @binding(1) var samp: sampler;\n\
+@vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) p: vec2f) -> VOut {\n\
+    var o: VOut;\n\
+    o.pos = vec4f(p, 0.0, 1.0);\n\
+    o.uv = p * 0.5 + vec2f(0.5);\n\
+    o.id = vi;\n\
+    return o;\n\
+}\n\
+@fragment fn fs(v: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {\n\
+    if v.id == 7u { discard; }\n\
+    let c = textureSample(tex, samp, v.uv);\n\
+    let g = dpdx(v.uv.x);\n\
+    return select(c, vec4f(g), ff);\n\
+}\n";
+
+// TASK-1619: 制御の流れの有効な入力を通す。
+#[test]
+fn valid_control_flow_is_accepted() {
+    for source in [
+        "fn f(n: u32) { for (var i = 0u; i < n; i++) { for (var j = 0u; j < n; j++) { if j == 1u { continue; } if i == 2u { break; } } } }",
+        "fn f(n: u32) { var i = 0u; loop { if i > n { break; } i++; continuing { break if i > 3u; } } }",
+        "fn f(n: u32) { var i = 0u; loop { i++; continuing { break if i >= n; } } }",
+        "fn f(x: u32) -> u32 { switch x { case 1u: { return 1u; } default: { return 0u; } case 2u, 3u: { return 2u; } } }",
+        "fn f(x: u32) { switch x { case 1u: { } default: { } case 2u: { } } }",
+        "fn f(x: i32, c: bool) -> i32 { if c { if x > 0 { return 1; } else { return 2; } } else { switch x { default: { return 3; } } } }",
+        "fn f(c: bool) -> i32 { if c { return 1; } else if !c { return 2; } else { return 3; } }",
+        "fn f(n: u32) { for (var i = 0u; i < n; i++) { switch i { case 0u: { continue; } default: { break; } } } }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: 関数の型とモジュールの `var` の有効な入力を通す。
+#[test]
+fn valid_functions_and_module_vars_are_accepted() {
+    for source in [
+        "fn f(p: ptr<function, f32>) { *p = 1.0; }\nfn g() { var x = 0.0; f(&x); }",
+        "var<private> v: f32;\nfn f(p: ptr<private, f32>) { *p = 2.0; }\nfn g() { f(&v); }",
+        "struct S { a: f32, b: vec2f }\nfn f() -> S { return S(1.0, vec2f()); }",
+        "@group(0) @binding(0) var<uniform> u: vec4f;\n@group(0) @binding(1) var<storage, read> s: array<u32>;\n@group(1) @binding(0) var<storage, read_write> r: array<u32>;\n\
+        @compute @workgroup_size(1) fn c() { r[0] = s[0] + u32(u.x); }",
+        "var<private> p: f32 = 1.5;\nvar<workgroup> w: array<u32, 8>;\n@compute @workgroup_size(1) fn c() { _ = p; _ = w[0]; }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: レイアウトの規則を満たす有効な入力を通す。
+#[test]
+fn valid_layouts_are_accepted() {
+    for source in [
+        "struct S { a: vec3f, b: f32, c: vec4f }\n@group(0) @binding(0) var<uniform> u: S;\n@compute @workgroup_size(1) fn c() { _ = u; }",
+        "struct S { @align(16) a: f32, @size(16) b: f32 }\n@group(0) @binding(0) var<uniform> u: S;\n@compute @workgroup_size(1) fn c() { _ = u; }",
+        "struct S { a: array<vec4f, 4>, @align(16) b: f32 }\n@group(0) @binding(0) var<uniform> u: S;\n@compute @workgroup_size(1) fn c() { _ = u; }",
+        "struct S { a: f32, b: vec3f }\n@group(0) @binding(0) var<storage, read> s: array<S>;\n@compute @workgroup_size(1) fn c() { _ = s[0]; }",
+        "struct S { n: u32, d: array<vec4f> }\n@group(0) @binding(0) var<storage, read_write> s: S;\n@compute @workgroup_size(1) fn c() { s.d[0] = vec4f(); }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: 型と空間の有効な入力を通す。
+#[test]
+fn valid_types_and_spaces_are_accepted() {
+    for source in [
+        "@group(0) @binding(0) var a: texture_2d<f32>;\n@group(0) @binding(1) var b: texture_cube<f32>;\n@group(0) @binding(2) var c: texture_depth_2d;\n\
+        @group(0) @binding(3) var d: sampler;\n@group(0) @binding(4) var e: sampler_comparison;\n@group(0) @binding(5) var f: texture_storage_2d<rgba8unorm, read_write>;\n\
+        @compute @workgroup_size(1) fn m() { _ = a; _ = b; _ = c; _ = d; _ = e; _ = f; }",
+        "@group(0) @binding(0) var<storage, read_write> a: atomic<u32>;\nvar<workgroup> b: atomic<u32>;\n\
+        @compute @workgroup_size(1) fn c() { atomicStore(&a, 1u); atomicStore(&b, 2u); }",
+        "enable f16;\nvar<private> v: f16;\nfn f(x: f16) -> f16 { return x + v; }",
+        "enable f16;\nvar<private> v: vec3<f16>;\nfn f() -> vec3<f16> { return v * 2h; }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: 組み込み関数の有効な入力を通す。
+#[test]
+fn valid_builtin_calls_are_accepted() {
+    for source in [
+        "@compute @workgroup_size(1) fn c() { var x = 1.0; x = sin(x) + cos(x) + sqrt(x) + clamp(x, 0.0, 1.0) + max(x, 2.0) + pow(x, 2.0); }",
+        "@group(0) @binding(0) var<storage, read_write> a: atomic<u32>;\n@compute @workgroup_size(1) fn c() { _ = atomicAdd(&a, 1u); _ = atomicLoad(&a); }",
+        "@group(0) @binding(0) var t: texture_2d<f32>;\n@group(0) @binding(1) var o: texture_storage_2d<rgba8unorm, write>;\n\
+        @compute @workgroup_size(1) fn c() { let d = textureDimensions(t); textureStore(o, vec2<i32>(0, 0), textureLoad(t, vec2<i32>(0, 0), 0)); _ = d; }",
+        "@group(0) @binding(0) var t: texture_2d<f32>;\n@group(0) @binding(1) var s: sampler;\n\
+        @fragment fn f(@location(0) uv: vec2f) -> @location(0) vec4f { return textureSample(t, s, uv) * dpdx(uv.x); }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: 入口点の資源の使い方の有効な入力を通す。
+#[test]
+fn valid_resource_usage_is_accepted() {
+    for source in [
+        "@group(0) @binding(0) var<uniform> a: vec4f;\n@group(0) @binding(1) var<storage, read> b: array<u32>;\n\
+        @compute @workgroup_size(1) fn c() { _ = a; _ = b[0]; }",
+        "@group(0) @binding(0) var<uniform> a: vec4f;\n\
+        @compute @workgroup_size(1) fn c() { _ = a; }\n@fragment fn f() { _ = a; }",
+        "enable wgpu_immediates;\nstruct I { a: u32 }\nvar<immediate> i: I;\n\
+        @compute @workgroup_size(1) fn c() { _ = i.a; }\n@fragment fn f() { _ = i.a; }",
+        "fn h() { discard; }\n@fragment fn f() { h(); }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: 入口点の入出力の有効な入力を通す。
+#[test]
+fn valid_entry_io_is_accepted() {
+    for source in [
+        "struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) n: u32 }\n\
+        @vertex fn v() -> O { return O(); }\n@fragment fn f(i: O) {}",
+        "@fragment fn f(@builtin(front_facing) ff: bool) -> @location(0) vec4f { return vec4f(); }",
+        "@compute @workgroup_size(4) fn c(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(num_workgroups) n: vec3u) {}",
+        "enable dual_source_blending;\nstruct O { @location(0) @blend_src(0) a: vec4f, @location(0) @blend_src(1) b: vec4f }\n\
+        @fragment fn f() -> O { return O(); }",
+    ] {
+        accept(source);
+    }
+}
+
+// TASK-1619: mesh とレイの入口点の有効な入力を通す。
+#[test]
+fn valid_mesh_and_ray_entries_are_accepted() {
+    accept(MESH_PIPELINE);
+    accept(
+        "enable wgpu_ray_tracing_pipeline;\nvar<incoming_ray_payload> ip: f32;\n\
+        @ray_generation fn r(@builtin(ray_invocation_id) i: vec3u) {}\n\
+        @miss @incoming_payload(ip) fn m(@builtin(world_ray_origin) o: vec3f) {}\n\
+        @closest_hit @incoming_payload(ip) fn c(@builtin(instance_index) i: u32) {}",
+    );
+}
+
+// TASK-1619: 群をまたぐ compute と描画の 1 モジュールを通す。
+#[test]
+fn valid_whole_modules_are_accepted() {
+    accept(COMPUTE_MODULE);
+    accept(RENDER_MODULE);
+}
