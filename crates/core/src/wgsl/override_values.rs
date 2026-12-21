@@ -698,8 +698,14 @@ mod tests {
         );
         let big = [(name("o"), FunctionConstantValue::F32(3.0e38))];
         assert!(all("override o: f32;\noverride p = o * 10.0;", &big).is_err());
-        let neg = [(name("o"), FunctionConstantValue::F32(1.0e10))];
-        assert!(all("override o: f32;\noverride p = quantizeToF16(o);", &neg).is_err());
+        let over_f16 = [(name("o"), FunctionConstantValue::F32(1.0e10))];
+        assert!(
+            all(
+                "override o: f32;\noverride p = quantizeToF16(o);",
+                &over_f16
+            )
+            .is_err()
+        );
         assert_eq!(
             all(
                 "override o: u32;\noverride p = extractBits(o, 0u, 1u);",
