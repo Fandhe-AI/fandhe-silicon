@@ -26,6 +26,7 @@ use crate::memory::BufferUsage;
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest};
 use crate::pipeline_build::PipelineBuild;
+use crate::pipeline_compile_info::PipelineCompileInfo;
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
@@ -134,6 +135,30 @@ impl ComputeOps for ScopedDevice {
         self.run(|d| match d.compute() {
             Some(ops) => ops.begin_create_pipeline(input, layout),
             None => Err(self.unsupported("begin_create_pipeline")),
+        })
+    }
+
+    fn pipeline_compile_info(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<PipelineCompileInfo, ContractError> {
+        self.run(|d| match d.compute() {
+            Some(ops) => ops.pipeline_compile_info(pipeline),
+            None => Err(self.unsupported("pipeline_compile_info")),
+        })
+    }
+
+    fn pipeline_occupancy(
+        &self,
+        pipeline: &PipelineHandle,
+        threads_per_group: u32,
+        dynamic_group_memory_bytes: u64,
+    ) -> Result<u32, ContractError> {
+        self.run(|d| match d.compute() {
+            Some(ops) => {
+                ops.pipeline_occupancy(pipeline, threads_per_group, dynamic_group_memory_bytes)
+            }
+            None => Err(self.unsupported("pipeline_occupancy")),
         })
     }
 

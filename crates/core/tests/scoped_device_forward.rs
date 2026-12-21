@@ -20,14 +20,14 @@ use scoped_device::{Counted, Ports, failable, others, port_failable, port_others
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    47 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    49 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 30 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    23 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    25 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 27 * usize::from(cfg!(feature = "graphics"))
 }
@@ -527,6 +527,11 @@ fn port_values(
         compute.compile_diagnostics(input(), &layout).unwrap(),
         vec![CompileDiagnostic::new(DiagnosticSeverity::Warning, "w")]
     );
+    assert_eq!(
+        compute.pipeline_compile_info(&pipeline).unwrap(),
+        scoped_device::compile_info()
+    );
+    assert_eq!(compute.pipeline_occupancy(&pipeline, 64, 0).unwrap(), 7);
 
     let textures = device.textures().unwrap();
     assert_eq!(

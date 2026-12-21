@@ -297,7 +297,7 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 14] = [
+    const OTHER_PORTS: [&str; 16] = [
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
@@ -305,6 +305,8 @@ fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
         "create_pipeline_checked_with_requirements",
         "compile_diagnostics",
         "begin_create_pipeline",
+        "pipeline_compile_info",
+        "pipeline_occupancy",
         "create_texture",
         "create_sampler",
         "create_query_set",

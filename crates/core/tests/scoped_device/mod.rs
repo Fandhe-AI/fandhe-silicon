@@ -43,6 +43,9 @@ use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
 };
 use fandhe_silicon_core::pipeline_build::{__BackendBuildJob, PipelineBuild};
+use fandhe_silicon_core::pipeline_compile_info::{
+    CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
+};
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -497,6 +500,19 @@ impl ComputeOps for Counted {
         self.result(diagnostics())
     }
 
+    fn pipeline_compile_info(
+        &self,
+        _: &PipelineHandle,
+    ) -> Result<PipelineCompileInfo, ContractError> {
+        self.op("pipeline_compile_info");
+        self.result(compile_info())
+    }
+
+    fn pipeline_occupancy(&self, _: &PipelineHandle, _: u32, _: u64) -> Result<u32, ContractError> {
+        self.op("pipeline_occupancy");
+        self.result(7)
+    }
+
     fn begin_create_pipeline(
         &self,
         input: PipelineInput<'_>,
@@ -552,6 +568,17 @@ pub fn cache_key(bounds_checked: bool) -> CacheKey {
         specialization_hash: 3,
         driver_version: Some(4),
     }
+}
+
+/// `pipeline_compile_info` が返す値。
+pub fn compile_info() -> PipelineCompileInfo {
+    PipelineCompileInfo::new(vec![
+        PipelineExecutableInfo::new("main", "").with_statistics(vec![CompileStatistic::new(
+            "n",
+            "",
+            CompileStatisticValue::U64(3),
+        )]),
+    ])
 }
 
 /// `compile_diagnostics` が返す値。
@@ -1337,6 +1364,18 @@ pub fn port_failable() -> Vec<Failable> {
             d.compute()
                 .unwrap()
                 .compile_diagnostics(input(), &layout())
+                .map(drop)
+        }),
+        ("pipeline_compile_info", |d| {
+            d.compute()
+                .unwrap()
+                .pipeline_compile_info(&pipeline())
+                .map(drop)
+        }),
+        ("pipeline_occupancy", |d| {
+            d.compute()
+                .unwrap()
+                .pipeline_occupancy(&pipeline(), 64, 0)
                 .map(drop)
         }),
         ("begin_create_pipeline", |d| {
