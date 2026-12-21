@@ -369,10 +369,9 @@ def inspect(doc, words):
                 need(
                     isinstance(sig, dict) and isinstance(sig.get("inputs"), list),
                     "pipeline-creating function lacks a valid sig")
-                if reads_pipeline_handle_only(sig["inputs"]):
-                    continue
-                ok = mentions_pipeline_input(sig["inputs"]) or mentions_pipeline_input(fn.get("generics"))
-                pfuncs.append((clean(nm), ok))
+                if not reads_pipeline_handle_only(sig["inputs"]):
+                    ok = mentions_pipeline_input(sig["inputs"]) or mentions_pipeline_input(fn.get("generics"))
+                    pfuncs.append((clean(nm), ok))
         elif isinstance(inner.get("use"), dict):
             kind = "use"
             if isinstance(inner["use"].get("name"), str):

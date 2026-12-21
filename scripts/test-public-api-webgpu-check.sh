@@ -232,6 +232,7 @@ put("core_fn_handle_free", core_base({"5": sfn(5, "pipeline_compile_info", [["pi
 put("core_fn_handle_and_bytes", core_base({"5": sfn(5, "compile_pipeline", [SELF, ["pipeline", ref(rp(PH))], ["bytes", ref({"slice": {"primitive": "u8"}})]])}))
 put("core_fn_handle_slice", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref({"slice": rp(PH)})]])}))
 put("core_fn_handle_option", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", {"resolved_path": {"path": "Option", "id": 2, "args": {"angle_bracketed": {"args": [{"type": rp(PH)}]}}}}]])}))
+put("core_fn_handle_blocking", core_base({"5": sfn(5, "compile_pipeline_zzblock", [SELF, ["pipeline", ref(rp(PH))]])}))
 put("core_fn_handle_x", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rp(PH + "X"))]])}))
 put("core_fn_self_only", core_base({"5": sfn(5, "new_pipeline", [SELF])}))
 d_broken = core_base({"5": sfn(5, "new_pipeline", [])})
@@ -807,6 +808,7 @@ check "handle と bytes を取る関数は外さない" 1 "pipeline_create_funct
 check "handle の slice は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_slice)"
 check "Option<handle> は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_option)"
 check "名前の最後が PipelineHandleX は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_x)"
+check "handle だけを受ける関数でも (1) の語は照合する" 1 - "item=compile_pipeline_zzblock kind=function word=zzblock" --config "${C}" --json "$(J core_fn_handle_blocking)"
 check "self だけの関数は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_self_only)"
 check "入力の形が崩れていれば外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_malformed)"
 check "non_exhaustive の印が無い" 1 "pipeline_input_violations_total=1" "violation: crate=fandhe_silicon_core features=- check=pipeline-input reason=not-non-exhaustive" --config "${C}" --json "$(J core_no_attr)"
