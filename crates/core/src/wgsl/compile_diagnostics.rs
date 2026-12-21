@@ -188,7 +188,7 @@ mod tests {
         ));
     }
 
-    // TASK-1621: 3 つの backend で結果が同じ。
+    // TASK-1621: 4 つの backend（Dx12Compute を含む）で結果が同じ。
     #[test]
     fn same_across_backends() {
         for (source, entry) in [(OK, "e"), ("fn f() {", "e"), (OK, "missing"), (OK, "e\0")] {
@@ -196,8 +196,9 @@ mod tests {
                 .iter()
                 .map(|b| format!("{:?}", run(source, entry, *b)))
                 .collect();
-            assert_eq!(shown[0], shown[1]);
-            assert_eq!(shown[1], shown[2]);
+            for other in &shown[1..] {
+                assert_eq!(&shown[0], other);
+            }
         }
     }
 
