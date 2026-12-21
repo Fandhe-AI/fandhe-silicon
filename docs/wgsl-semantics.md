@@ -109,7 +109,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 返し | 式の値（スカラー・ベクトル・行列・配列・構造体）。定数式でない式は値なし |
 | リテラル | 綴りから値を求め、型の範囲の外は拒否する。正確に表せない 16 進の浮動小数と `h` つきの 16 進は拒否する |
 | 演算 | 抽象の整数の溢れ・0 で割る・0 の剰余・shift の溢れは拒否し、具体の整数の加減乗は折り返す。浮動小数は演算ごとにその型で丸め、有限でない結果は拒否する。f16 は f32 で計算して 1 回丸める |
-| 変換 | 抽象の値は変換先の範囲を照らす。浮動小数から整数・f16 への範囲の外は拒否し、飽和させない |
+| 変換 | 抽象の値は変換先の範囲を照らす。浮動小数から整数への変換は、0 の方向へ切り捨てた値が範囲の外なら、変換先の型と元の型の両方で正確に表せる最も近い値に寄せる。浮動小数から f16 への範囲の外は拒否する |
 | 上限 | 1 つの値のスカラー 65,536・評価の手数 1,048,576・参照の連鎖 128。確保の前に照らす |
 | 誤り | 固定の英語の句と位置。入力の綴りは載せない |
 | 見ないもの | `override` 式の値・能力 |
@@ -225,6 +225,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `abstract_constants_concretize_to_the_context_type` | 抽象の値は使う所の型になり、入らない値は失敗 |
 | `integer_and_logical_constants_have_exact_values`・`float_constants_are_rounded_at_every_operation` | 整数・論理・ベクトル・行列の値と、演算ごとに丸めた f32・f16 のビット列 |
 | `integer_overflow_and_division_by_zero_are_rejected`・`non_finite_results_are_rejected`・`conversions_out_of_range_are_rejected` | 位置つきの失敗 |
+| `float_to_integer_conversions_clamp_to_the_bounds` | 浮動小数から整数への定数の変換は、範囲の外なら境界の値になる |
 | `eleven_functions_are_evaluated_in_constant_expressions`・`inexact_functions_are_accepted_with_their_types` | 前者は値、後者は受理と型 |
 | `eighteen_functions_are_rejected_where_a_constant_is_required` | `const`・`const_assert`・配列の個数・`@binding` の引数では失敗し、`let` の初期値では通る |
 | `constant_values_are_limited_to_65536_elements`・`constant_reference_chains_are_evaluated_up_to_128_links` | 上限ちょうどは通り、1 つ超えると失敗 |

@@ -61,7 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 公開の名前 | `resolve_override_expressions`・`OverrideEvaluation`（`workgroup_size()`・`overrides()`） |
 | 評価する式 | 代入した後の `@workgroup_size`、届く `workgroup` 変数の配列の個数、届く `private` 変数の初期値、届く関数の本体の式 |
 | 照らす順 | 入口点の所属（`InvalidArgument`）、`resolve_overrides` の誤り、代入した後の `@workgroup_size`、届く宣言（宣言の順）、届く関数の本体 |
-| 失敗 | `ArtifactRejected`。0 での除算・あふれ・範囲外の変換・1 未満の配列の個数 |
+| 失敗 | `ArtifactRejected`。0 での除算・あふれ・範囲外の変換（浮動小数から整数への変換は境界の値に寄せ、拒否しない）・1 未満の配列の個数 |
 | 評価しないもの | 届かない宣言と、値を渡した `override` の初期値 |
 | 作り方 | 外から構造体式では作れない（`compile_fail` の doctest） |
 | 手数 | 型は作業列でたどり再帰しない。評価の手数の上限は入口点 1 つの評価の全体で 1 つ |

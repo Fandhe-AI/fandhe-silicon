@@ -86,7 +86,7 @@ fn count_of(value: OverrideValue) -> Option<u32> {
 ///
 /// 照らす順は、入口点の所属（`InvalidArgument`）、`resolve_overrides` の誤り、代入した後の
 /// `@workgroup_size`、届く宣言（宣言の順）、届く関数の本体。誤りは `ArtifactRejected`。
-/// 0 での除算・あふれ・範囲外の変換・1 未満の配列の個数が拒否される。
+/// 0 での除算・あふれ・範囲外の変換（浮動小数から整数への変換は境界の値に寄せる）・1 未満の配列の個数が拒否される。
 /// 届かない宣言と、値を渡した `override` の初期値は評価しない。
 ///
 /// ```
@@ -305,7 +305,7 @@ mod tests {
             let text = reason(run(&source, "e", &[named("n", 0)]).unwrap_err());
             assert!(text.contains("zero"), "{text}");
         }
-        let source = "override f: f32;\n@compute @workgroup_size(1) fn e() { let x = i32(f); }";
+        let source = "override f: f32;\n@compute @workgroup_size(1) fn e() { let x = i32(quantizeToF16(f)); }";
         assert!(run(source, "e", &[real("f", 1.0e10)]).is_err());
         assert!(run(source, "e", &[real("f", 7.0)]).is_ok());
     }
@@ -313,7 +313,7 @@ mod tests {
     // TASK-1622: private の初期値の範囲外の変換・0 での除算。
     #[test]
     fn rejects_private_initializer() {
-        let source = "override f: f32;\nvar<private> p: i32 = i32(f);\n@compute @workgroup_size(1) fn e() { p = 1; }";
+        let source = "override f: f32;\nvar<private> p: i32 = i32(quantizeToF16(f));\n@compute @workgroup_size(1) fn e() { p = 1; }";
         assert!(run(source, "e", &[real("f", 3.0)]).is_ok());
         assert!(run(source, "e", &[real("f", 1.0e10)]).is_err());
         let source = "override n: u32;\nvar<private> p: u32 = 8u / n;\n@compute @workgroup_size(1) fn e() { p = 1u; }";
