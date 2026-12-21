@@ -16,6 +16,7 @@ use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
 use crate::pipeline_build::PipelineBuild;
+use crate::pipeline_compile_info::PipelineCompileInfo;
 use std::num::NonZeroU32;
 
 /// 生成済みの compute パイプラインを指す印。
@@ -652,6 +653,96 @@ pub trait ComputeOps {
     ) -> Result<PipelineBuild, ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "begin_create_pipeline",
+        })
+    }
+
+    /// 作った後のパイプラインのコンパイル結果の情報を返す。
+    ///
+    /// 既定の本体は入力を読まず `UnsupportedExtensionDefault { op: "pipeline_compile_info" }` を返す。
+    /// 上書きした実装の値は包みを通してもそのまま戻り、ハンドルは変わらない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+    /// struct C;
+    /// impl ComputeOps for C {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    ///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///     }
+    ///     fn compute_pipeline_extension_values(
+    ///         &self,
+    ///         _p: &PipelineHandle,
+    ///         _t: [u32; 3],
+    ///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
+    /// }
+    /// let p = PipelineHandle::__backend_new(1, 1);
+    /// assert!(matches!(
+    ///     C.pipeline_compile_info(&p),
+    ///     Err(ContractError::UnsupportedExtensionDefault { op: "pipeline_compile_info" })
+    /// ));
+    /// ```
+    fn pipeline_compile_info(
+        &self,
+        _pipeline: &PipelineHandle,
+    ) -> Result<PipelineCompileInfo, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "pipeline_compile_info",
+        })
+    }
+
+    /// 作った後のパイプラインの occupancy を返す。
+    ///
+    /// 既定の本体は入力を読まず `UnsupportedExtensionDefault { op: "pipeline_occupancy" }` を返す。
+    /// 上書きした実装の値は包みを通してもそのまま戻り、ハンドルは変わらない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+    /// struct C;
+    /// impl ComputeOps for C {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    ///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+    ///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+    ///     }
+    ///     fn compute_pipeline_extension_values(
+    ///         &self,
+    ///         _p: &PipelineHandle,
+    ///         _t: [u32; 3],
+    ///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+    ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
+    /// }
+    /// let p = PipelineHandle::__backend_new(1, 1);
+    /// assert!(matches!(
+    ///     C.pipeline_occupancy(&p, 64, 0),
+    ///     Err(ContractError::UnsupportedExtensionDefault { op: "pipeline_occupancy" })
+    /// ));
+    /// ```
+    fn pipeline_occupancy(
+        &self,
+        _pipeline: &PipelineHandle,
+        _threads_per_group: u32,
+        _dynamic_group_memory_bytes: u64,
+    ) -> Result<u32, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "pipeline_occupancy",
         })
     }
 
