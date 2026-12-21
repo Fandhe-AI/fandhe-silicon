@@ -995,3 +995,13 @@ fn lost_device_with_the_same_generation_is_remembered() {
     switches.lost.set(false);
     assert_eq!(layer.memory().upload(&buffer, 0, &[0; 4]), Ok(()));
 }
+
+// ERR-78
+#[test]
+fn destroy_does_not_fall_back_to_the_inner_free() {
+    let (layer, ops) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    layer.memory().destroy(buffer);
+    assert_eq!(count(&ops, "free"), 0);
+    assert_eq!(count(&ops, "MemoryOps::destroy"), 1);
+}
