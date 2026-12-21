@@ -18,6 +18,7 @@
 //! [`resolve_override_expressions`] は選んだ入口点から届く `override` を使う式を、値を代入して評価する。
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! [`validate_compute`] は compute の入口点 1 つ分を検証し、通ったときだけ [`ValidatedCompute`] を返す。
+//! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -41,6 +42,7 @@ mod override_values;
 mod overrides;
 pub mod parser;
 mod reachable;
+mod render_entry;
 mod resolve;
 pub mod span;
 mod stage_io;
@@ -87,6 +89,7 @@ pub use host_layout::{HostLayout, StructMember, check_host_layout};
 pub use implicit_types::check_implicit_types;
 pub use override_expressions::{OverrideEvaluation, resolve_override_expressions};
 pub use override_values::{OverrideValue, resolve_overrides};
+pub use render_entry::{RenderEntry, RenderStage, resolve_render_entry};
 pub use stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
     StageIoDirection, StageIoType, check_builtin_value, check_interpolation,
