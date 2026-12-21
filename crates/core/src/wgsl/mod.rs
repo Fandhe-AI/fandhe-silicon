@@ -19,6 +19,7 @@
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! [`validate_compute`] は compute の入口点 1 つ分を検証し、通ったときだけ [`ValidatedCompute`] を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
+//! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -28,6 +29,7 @@ mod builtin_function;
 mod builtin_types;
 mod builtin_types_resource;
 mod check;
+mod compile_diagnostics;
 mod const_builtin;
 mod const_eval;
 mod entry;
@@ -79,6 +81,7 @@ pub use builtin_function::{
 pub use check::{
     CheckedModule, OverrideIndex, OverrideInfo, SemanticFailure, check_source, check_unit,
 };
+pub use compile_diagnostics::compile_diagnostics;
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
 pub use extensions::{
