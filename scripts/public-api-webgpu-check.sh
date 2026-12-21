@@ -34,7 +34,7 @@
 #   F1 公開の関数・メソッドのうち、名前を `_` で区切って小文字にした語に pipeline と生成の語（create / build / compile / load /
 #      make / new）が 1 つずつ以上あるものは、引数の型か generics に `PipelineInput`（パスの最後の区切りで照合。参照・入れ子・
 #      `impl Into<..>` の中を含む）を持つこと。持たない関数は違反（ネイティブの成果物だけを受け付ける口を作らない）。
-#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外したパスの最後の区切りで `PipelineHandle` のもの
+#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外すと、`paths` で core の `PipelineHandle` と確かめられるもの
 #      （作った後のパイプラインの handle だけを受ける操作）は生成の関数に数えない（その handle は `PipelineInput` を通した生成からしか得られない）。
 #   形の崩れ（attrs・variants が並びでない、variant の id が解決できない、名前が当たった関数の sig が読めない）は終了コード 2。
 #   `--json` の経路で core の文書が無いときは E1・E2 をかけず、`record:` の pipeline_input_checked=0 で明示する（F1 と
@@ -268,8 +268,9 @@ def mentions_pipeline_input(node):
     return False
 
 
-def reads_pipeline_handle_only(inputs):
-    """self を除く引数がちょうど 1 つで、参照を外した型が PipelineHandle そのものか。入れ子は探さない。形が崩れていれば False。"""
+def reads_pipeline_handle_only(doc, inputs):
+    """self を除く引数がちょうど 1 つで、参照を外した型が core の `PipelineHandle` そのものか。入れ子は探さない。
+    id を `paths` で引き、core の定義と確かめられたものだけを真にする（解決できない id・別 crate・形が崩れたものは False）。"""
     rest = []
     for ent in inputs:
         if not (isinstance(ent, list) and len(ent) == 2 and isinstance(ent[0], str)):
@@ -282,8 +283,12 @@ def reads_pipeline_handle_only(inputs):
     while isinstance(t, dict) and isinstance(t.get("borrowed_ref"), dict):
         t = t["borrowed_ref"].get("type")
     rpath = t.get("resolved_path") if isinstance(t, dict) else None
-    p = rpath.get("path") if isinstance(rpath, dict) else None
-    return isinstance(p, str) and p.split("::")[-1] == PIPELINE_HANDLE
+    if not (isinstance(rpath, dict) and is_int(rpath.get("id"))):
+        return False
+    ent = doc["paths"].get(str(rpath["id"]))
+    pth = ent.get("path") if isinstance(ent, dict) else None
+    return (isinstance(pth, list) and bool(pth) and all(isinstance(x, str) for x in pth)
+            and pth[0] == CORE_CRATE and pth[-1] == PIPELINE_HANDLE)
 
 
 def is_pipeline_create(name):
@@ -369,7 +374,7 @@ def inspect(doc, words):
                 need(
                     isinstance(sig, dict) and isinstance(sig.get("inputs"), list),
                     "pipeline-creating function lacks a valid sig")
-                if not reads_pipeline_handle_only(sig["inputs"]):
+                if not reads_pipeline_handle_only(doc, sig["inputs"]):
                     ok = mentions_pipeline_input(sig["inputs"]) or mentions_pipeline_input(fn.get("generics"))
                     pfuncs.append((clean(nm), ok))
         elif isinstance(inner.get("use"), dict):
