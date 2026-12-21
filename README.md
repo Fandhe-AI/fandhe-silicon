@@ -162,6 +162,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/wgsl-validation.md` | WGSL の検証（TASK-1619）の所在 |
 | `docs/wgsl-entry-point.md` | WGSL の compute の入口点の解決（TASK-1622）の所在 |
 | `docs/wgsl-render-entry-point.md` | WGSL の描画の入口点の解決（TASK-1734）の所在 |
+| `docs/wgsl-compile-diagnostics.md` | WGSL の診断の一覧（TASK-1621）の所在 |
 | `docs/compute-encoder-lifetime-check.md` | compute の記録先の借用の寿命と定数の渡し方の試験（TASK-772）の所在と、本リポの現状の事実・記録先の型と借用の試験（1/3）・定数を dispatch ごとに渡す形の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d） |
 | `docs/contract-submit-types.md` | 投入まわりの公開の型と `CommandQueue`（TASK-588）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/contract-interop-types.md` | 相互運用の公開の型と `ExternalInterop`（TASK-717）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
