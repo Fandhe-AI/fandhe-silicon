@@ -26,6 +26,22 @@
 cargo run --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-smoke
 ```
 
+## WGSL の検証の照合の試験
+
+`crates/gemm-arm/tests/wgsl_parity.rs`（TASK-1620）は、同じ WGSL のソースを `wgpu::naga` の解析（`front::wgsl::parse_str`）と検証（`valid::Validator`。override の値を渡す入力だけ `back::pipeline_constants::process_overrides` まで）と、製品の `crates/core`（feature `wgsl`。`[dev-dependencies]` の path の依存）の `validate_compute` へ流す。入力ごとに両方の受理・拒否を 1 行ずつ出力し、入力ごとに決めた組を `assert` する。基盤の側は Metal・Vulkan・CUDA の 3 つで同じ結果になることも確かめる。device は使わない。
+
+```bash
+cargo test --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --test wgsl_parity --locked -- --nocapture
+```
+
+`make baseline-verify`（CI の Linux の `deny` ジョブと macOS のジョブが呼ぶ）でも流れる。出力の行の形は次のとおり。
+
+```text
+wgsl-parity case=<名> reference=<accept|parse-reject|validate-reject|override-reject> ours=<accept|reject:<reason>|not-applicable>
+```
+
+`<名>` は試験の中の入力の名前（英小文字とハイフン）。`not-applicable` は、描画の段の入口のように `validate_compute` へ渡せない入力のときに出る。
+
 ## 今の値の補い（base d082bc1）
 
 上の節は書き換えていない。以下は base `d082bc1` で確かめた今の値。
