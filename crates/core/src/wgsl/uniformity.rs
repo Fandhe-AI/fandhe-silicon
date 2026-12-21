@@ -1221,6 +1221,20 @@ mod tests {
         assert!(!uniform("var x = lid; let p = &x; let v = *p;", "v"));
     }
 
+    // TASK-1619: `&*q` は `q` の値の依存を失わない。
+    #[test]
+    fn address_of_indirection_keeps_pointer_value() {
+        assert!(!uniform(
+            "var a: array<u32, 4>; let q = &a[lid]; let r = &*q;",
+            "r"
+        ));
+        assert!(uniform(
+            "var a: array<u32, 4>; let q = &a[0]; let r = &*q;",
+            "r"
+        ));
+        assert!(uniform("var x = 0u; let r = &*&x;", "r"));
+    }
+
     // TASK-1619: 複合代入は読んでから代入し、増減は一様を保つ。
     #[test]
     fn compound_and_step() {
