@@ -12,7 +12,7 @@ use crate::execution::PipelineConstant;
 /// [`validate_compute`] を同じ引数で 1 回だけ呼ぶ。
 ///
 /// - 通れば `Ok` の空の一覧（警告・情報の診断は作らない）。
-/// - 検証が拒否したときは `Ok` で、検証が返した診断の一覧（重大度 `Error` の 1 件と位置）。
+/// - 検証が拒否したときは `Ok` で、検証が返した診断の一覧（重大度 `Error` の 1 件。位置は特定できる場合だけ付き、存在しない入口点名などでは `location` が `None` になり得る）。
 /// - 名前に NUL があれば `Err(InvalidArgument)`、CUDA で描画の段の名前を指せば `Err(Unsupported)`。
 ///
 /// `backend` を替えても、CUDA で描画の段の名前を指したときを除き結果は同じ。
@@ -126,7 +126,12 @@ mod tests {
         }
     }
 
-    const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
+    const BACKENDS: [BackendKind; 4] = [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Dx12Compute,
+    ];
     const OK: &str = "@compute @workgroup_size(4) fn e() {}";
 
     fn run(
