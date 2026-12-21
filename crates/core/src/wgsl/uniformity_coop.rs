@@ -167,7 +167,7 @@ impl Walker<'_, '_> {
                     if let Some(update) = &f.update {
                         s.statement(update)?;
                     }
-                    Ok(false)
+                    Ok(nonuniform)
                 })
             }
             StatementKind::While(w) => self.repeat(|s, base| {
@@ -175,7 +175,7 @@ impl Walker<'_, '_> {
                 let nonuniform = s.expression(&w.condition)?;
                 s.region = base || nonuniform;
                 s.block(&w.body)?;
-                Ok(false)
+                Ok(nonuniform)
             }),
             StatementKind::Call(c) => self.call(c).map(|_| ()),
             StatementKind::Let(decl) => {
