@@ -184,7 +184,7 @@ def core_base(extra=None):
         "format_version": 61,
         "includes_private": False,
         "external_crates": {},
-        "paths": {},
+        "paths": {"60": {"crate_id": 0, "path": ["fandhe_silicon_core", "execution", "PipelineHandle"], "kind": "struct"}},
         "index": {
             "0": item(0, "fandhe_silicon_core", {"module": {"is_crate": True, "items": [1]}}),
             "1": item(1, PI, {"enum": {"variants": [3, 4]}}),
@@ -210,6 +210,50 @@ def pfn(iid, name, inputs, vis="public", generics=None):
     sig = {"inputs": [["a%d" % i, t] for i, t in enumerate(inputs)], "output": None, "is_c_variadic": False}
     fn = {"sig": sig, "generics": generics or {"params": [], "where_predicates": []}}
     return item(iid, name, {"function": fn}, vis=vis)
+
+
+def sfn(iid, name, named_inputs, vis="public"):
+    sig = {"inputs": [[n, t] for n, t in named_inputs], "output": None, "is_c_variadic": False}
+    fn = {"sig": sig, "generics": {"params": [], "where_predicates": []}}
+    return item(iid, name, {"function": fn}, vis=vis)
+
+
+def mref(t):
+    return {"borrowed_ref": {"lifetime": None, "is_mutable": True, "type": t}}
+
+
+SELF = ["self", ref({"generic": "Self"})]
+PH = "PipelineHandle"
+
+
+def rph(path=PH, iid=60):
+    return {"resolved_path": {"path": path, "id": iid, "args": None}}
+
+
+put("core_fn_handle_only", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["pipeline", ref(rph())]])}))
+put("core_fn_handle_value", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["pipeline", rph()]])}))
+put("core_fn_handle_path", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["pipeline", ref(rph("fandhe_silicon_core::execution::" + PH))]])}))
+put("core_fn_handle_mut", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["pipeline", mref(rph())]])}))
+put("core_fn_handle_free", core_base({"5": sfn(5, "pipeline_compile_info", [["pipeline", ref(rph())]])}))
+put("core_fn_handle_and_bytes", core_base({"5": sfn(5, "compile_pipeline", [SELF, ["pipeline", ref(rph())], ["bytes", ref({"slice": {"primitive": "u8"}})]])}))
+put("core_fn_handle_slice", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref({"slice": rph()})]])}))
+put("core_fn_handle_option", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", {"resolved_path": {"path": "Option", "id": 2, "args": {"angle_bracketed": {"args": [{"type": rph()}]}}}}]])}))
+put("core_fn_handle_blocking", core_base({"5": sfn(5, "compile_pipeline_zzblock", [SELF, ["pipeline", ref(rph())]])}))
+put("core_fn_handle_x", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH + "X", 61))]])}))
+d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 62))]])})
+d["paths"]["62"] = {"crate_id": 1, "path": ["other_crate", PH], "kind": "struct"}
+put("core_fn_handle_other_crate", d)
+d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 63))]])})
+d["paths"]["63"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "other", "Inner"], "kind": "struct"}
+put("core_fn_handle_other_name", d)
+d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 64))]])})
+d["paths"]["64"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "other", PH], "kind": "struct"}
+put("core_fn_handle_other_module", d)
+put("core_fn_handle_unresolved", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 99))]])}))
+put("core_fn_self_only", core_base({"5": sfn(5, "new_pipeline", [SELF])}))
+d_broken = core_base({"5": sfn(5, "new_pipeline", [])})
+d_broken["index"]["5"]["inner"]["function"]["sig"]["inputs"] = [["self"]]
+put("core_fn_handle_malformed", d_broken)
 
 
 def into_bound():
@@ -768,9 +812,25 @@ check "impl Into<PipelineInput>" 0 "pipeline_create_functions_total=1 pipeline_i
 check "generics の bound の PipelineInput" 0 "pipeline_create_functions_total=1 pipeline_input_checked=1 pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_fn_generic)"
 check "名前が当たらない関数は数えず sig も読まない" 0 "pipeline_create_functions_total=0 pipeline_input_checked=1 pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_fn_unrelated)"
 check "非公開の生成の関数は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_private)"
+check "作った後の handle だけを受ける操作は数えない" 0 "pipeline_create_functions_total=0 pipeline_input_checked=1 pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_fn_handle_only)"
+check "handle を値で受ける操作は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_value)"
+check "完全なパスの handle は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_path)"
+check "&mut の handle は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_mut)"
+check "self の無い関数で handle 1 つは数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_free)"
 check "旧表記の non_exhaustive の印" 0 "pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_old_attr)"
 check "再公開は定義に数えない" 0 "pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_reexport)"
 
+check "handle と bytes を取る関数は外さない" 1 "pipeline_create_functions_total=1" "violation: crate=fandhe_silicon_core features=- item=compile_pipeline kind=function check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_and_bytes)"
+check "handle の slice は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_slice)"
+check "Option<handle> は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_option)"
+check "core 以外の同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_crate)"
+check "paths が core の別名の型は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_name)"
+check "core 内の別モジュールの同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_module)"
+check "解決できない id の handle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_unresolved)"
+check "名前の最後が PipelineHandleX は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_x)"
+check "handle だけを受ける関数でも (1) の語は照合する" 1 - "item=compile_pipeline_zzblock kind=function word=zzblock" --config "${C}" --json "$(J core_fn_handle_blocking)"
+check "self だけの関数は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_self_only)"
+check "入力の形が崩れていれば外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_malformed)"
 check "non_exhaustive の印が無い" 1 "pipeline_input_violations_total=1" "violation: crate=fandhe_silicon_core features=- check=pipeline-input reason=not-non-exhaustive" --config "${C}" --json "$(J core_no_attr)"
 check "別の属性だけでは印にならない" 1 - "reason=not-non-exhaustive" --config "${C}" --json "$(J core_other_attr)"
 check "Wgsl の variant が無い" 1 - "check=pipeline-input reason=no-wgsl" --config "${C}" --json "$(J core_no_wgsl)"
