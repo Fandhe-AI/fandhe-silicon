@@ -267,6 +267,10 @@ impl MemoryOps for FailingOps {
     fn free(&self, h: BufferHandle) {
         self.freed.borrow_mut().push(h.size());
     }
+
+    fn destroy(&self, h: BufferHandle) {
+        self.freed.borrow_mut().push(h.size());
+    }
 }
 
 #[test]

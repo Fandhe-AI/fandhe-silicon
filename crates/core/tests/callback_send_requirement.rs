@@ -80,6 +80,8 @@ impl MemoryOps for Stub {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]

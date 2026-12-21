@@ -6052,8 +6052,6 @@ impl CudaDevice {
     /// 検査は `free` と同じで、別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。
     /// 最後に使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
     /// 既存の回収の点で手放す（TASK-350）。
-    // 契約の口（`MemoryOps`）からは呼ばない。この module の試験だけが呼ぶ。
-    #[allow(dead_code)]
     fn destroy_buffer(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
         if buffer.__backend_device_id() != self.id {
@@ -7678,6 +7676,11 @@ impl MemoryOps for CudaDevice {
                 std::panic::resume_unwind(payload);
             }
         }
+    }
+
+    /// 明示の破棄。内部の `destroy_buffer` へ渡す。
+    fn destroy(&self, buffer: BufferHandle) {
+        self.destroy_buffer(buffer)
     }
 
     /// 解放を保留しているバッファの数を返す。

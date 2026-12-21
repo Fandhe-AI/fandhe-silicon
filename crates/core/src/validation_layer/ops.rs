@@ -93,6 +93,11 @@ impl MemoryOps for ValidationLayer {
         self.inner.memory().free(buffer)
     }
 
+    fn destroy(&self, buffer: BufferHandle) {
+        self.usages.borrow_mut().remove(&Self::key(&buffer));
+        self.inner.memory().destroy(buffer)
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,

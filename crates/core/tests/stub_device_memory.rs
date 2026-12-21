@@ -227,6 +227,39 @@ fn free_ignores_foreign_and_unknown_handles() {
 }
 
 #[test]
+fn destroyed_handle_is_invalid_argument() {
+    let d = device();
+    let mem = d.memory();
+    let h = mem.allocate(4, usage()).expect("alloc");
+    let copy = dup(&h);
+    mem.destroy(h);
+    assert!(is_invalid(mem.upload(&copy, 0, &[1])));
+    let (n, r) = download(mem, &copy, 0, 1);
+    assert_eq!(n, 1);
+    assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+}
+
+#[test]
+fn destroy_ignores_foreign_and_unknown_handles() {
+    let owner = device();
+    let other = device();
+    let mem = owner.memory();
+    let h = mem.allocate(4, usage()).expect("alloc");
+    mem.upload(&h, 0, &[1, 2, 3, 4]).expect("pattern");
+    other.memory().destroy(dup(&h));
+    mem.destroy(forge(
+        &h,
+        h.__backend_generation(),
+        h.__backend_id() + 100,
+        h.__backend_device_id(),
+        4,
+    ));
+    let (_, r) = download(mem, &h, 0, 4);
+    assert_eq!(r.expect("still readable"), vec![1, 2, 3, 4]);
+    mem.upload(&h, 0, &[5]).expect("still writable");
+}
+
+#[test]
 fn pending_release_count_is_none() {
     let d = device();
     assert_eq!(d.memory().pending_release_count(), None);

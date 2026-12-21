@@ -102,6 +102,11 @@ impl MemoryOps for CountingMemory {
         self.frees.fetch_add(1, Ordering::SeqCst);
         self.inner.free(buffer);
     }
+
+    fn destroy(&self, buffer: BufferHandle) {
+        self.frees.fetch_add(1, Ordering::SeqCst);
+        self.inner.destroy(buffer);
+    }
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。

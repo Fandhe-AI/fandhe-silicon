@@ -196,6 +196,11 @@ impl MemoryOps for MemoryProbe {
         self.inner.memory().free(buffer);
     }
 
+    fn destroy(&self, buffer: BufferHandle) {
+        let _ = self.enter(MemCall::Other("MemoryOps::destroy"));
+        self.inner.memory().destroy(buffer);
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,

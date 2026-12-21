@@ -72,6 +72,8 @@ impl MemoryOps for PassThroughOps {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 /// 陽性対照用。わざと大きさと用途をずらして渡す。
@@ -147,6 +149,8 @@ impl MemoryOps for SkewedOps {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 const LENS: [u64; 5] = [0, 1, 16, 4096, u64::MAX];

@@ -213,6 +213,10 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
         bump(&self.memory_calls);
     }
 
+    fn destroy(&self, _: BufferHandle) {
+        bump(&self.memory_calls);
+    }
+
     fn pending_release_count(&self) -> Option<u64> {
         bump(&self.memory_calls);
         None

@@ -101,6 +101,8 @@ impl MemoryOps for RecordingOps {
     }
 
     fn free(&self, _buffer: BufferHandle) {}
+
+    fn destroy(&self, _buffer: BufferHandle) {}
 }
 
 /// `mask` のビットが立つ定数を `|` で合わせる。
