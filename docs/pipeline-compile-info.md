@@ -113,3 +113,75 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 - `compile_info_has_one_executable_named_after_the_entry_point`
 - `compile_info_statistics_are_the_two_static_values`
 - `occupancy_is_unsupported_and_queries_match_the_fields`
+
+## 完了の条件の確かめ（4/4）
+
+基準は main のコミット `fba5232c`。TASK-1688 の 2/4・3/4 が足したものを、このコミットで引いた件数と名前で示す。device の要る試験はこの確かめでは流していない。
+
+### squash
+
+| 段 | PR | 短い SHA |
+| -- | -- | -------- |
+| 2/4 | #22722 | `343ef4f3` |
+| 3/4 | #22723 | `fba5232c` |
+
+### 名前の件数
+
+`git grep -cwE '<名前>' fba5232c -- crates` で引いた、ファイルごとの件数（core は `crates/core/`、contract は `crates/contract/`）。
+
+| 名前 | 件数 |
+| ---- | ---- |
+| `PipelineCompileInfo` | core の src/pipeline_compile_info.rs 4・src/execution/compute.rs 2・src/scoped_device/ops.rs 2・tests/pipeline_compile_info.rs 2・tests/scoped_device/mod.rs 4、contract の src/backend_metal.rs 3 |
+| `PipelineExecutableInfo` | src/pipeline_compile_info.rs 10・tests/pipeline_compile_info.rs 2・tests/scoped_device/mod.rs 2（以上 core）、src/backend_metal.rs 2 |
+| `CompileStatistic` | src/pipeline_compile_info.rs 6・tests/pipeline_compile_info.rs 2・tests/scoped_device/mod.rs 2（以上 core）、src/backend_metal.rs 3 |
+| `CompileStatisticValue` | src/pipeline_compile_info.rs 8・tests/pipeline_compile_info.rs 3・tests/scoped_device/mod.rs 2（以上 core）、src/backend_metal.rs 3・tests/backend_metal_pipeline_compile_info.rs 3 |
+| `InternalRepresentation` | core の src/pipeline_compile_info.rs 6・tests/pipeline_compile_info.rs 2 |
+| `PIPELINE_COMPILE_INFO_KEYS` | src/pipeline_compile_info.rs 1・tests/pipeline_compile_info.rs 5（以上 core）、src/backend_metal.rs 4・tests/backend_metal_pipeline_compile_info.rs 2 |
+
+5 つの鍵（`PIPELINE_COMPILE_INFO`・`PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD`・`PIPELINE_COMPILE_INFO_STATISTICS`・`PIPELINE_COMPILE_INFO_REPRESENTATIONS`・`PIPELINE_OCCUPANCY`）は、どれも次の件数で同じ。core の src は `PIPELINE_COMPILE_INFO` と `PIPELINE_OCCUPANCY` が 2、残りは 3。
+
+- core の src/pipeline_compile_info.rs 2〜3・core の tests 3・contract の src/backend_metal.rs 4・contract の tests 2
+
+method 2 つ（`pipeline_compile_info` と `pipeline_occupancy`）は、trait の `crates/core/src/execution/compute.rs`、転送の `crates/core/src/scoped_device/ops.rs`、Metal の上書きの `crates/contract/src/backend_metal.rs` のどれにも 1 件以上ある。
+
+### 試験の名前の件数
+
+次の 10 本は `git grep -cwE` で 1 本ずつ引くと、どれも 1 件。
+
+- `crates/core/tests/pipeline_compile_info.rs`: keys_are_the_five_in_order_with_cap_prefix・keys_do_not_overlap_other_key_lists・builders_keep_values_and_distinguish_none_from_empty・statistic_values_compare_by_variant_and_value・default_bodies_return_unsupported_extension_default
+- `crates/contract/src/backend_metal.rs`: pipeline_compile_info_keys_ignore_capture_and_probe・pipeline_compile_info_keys_are_not_in_the_ledger_and_query_is_closed
+- `crates/contract/tests/backend_metal_pipeline_compile_info.rs`: compile_info_has_one_executable_named_after_the_entry_point・compile_info_statistics_are_the_two_static_values・occupancy_is_unsupported_and_queries_match_the_fields
+
+### 試験の件数
+
+Linux で流した `test result:` の行から写した。
+
+| コマンド | passed | ignored |
+| -------- | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test pipeline_compile_info` | 5 | 0 |
+| `cargo test -p fandhe-silicon-core --doc pipeline_compile_info` | 6 と compile_fail の 1 | 0 |
+| `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib pipeline_compile_info` | 2 | 0 |
+
+統合の試験の file（`backend_metal_pipeline_compile_info`）は `#![cfg(target_os = "macos")]` なので Linux では 0 本流れる。
+
+### `#[ignore]` の数
+
+`git show fba5232c | grep -cE '^\+\s*#\[ignore'` は 3。理由の字句は 3 件とも同じ 1 種。`git show 343ef4f3 | grep -cE '^\+\s*#\[ignore'` は 0。
+
+### unsafe の差と依存の差
+
+| squash | unsafe の差（行） | 依存の差 |
+| ------ | ----------------- | -------- |
+| `343ef4f3` | 0 | なし |
+| `fba5232c` | 0 | `crates/contract/Cargo.toml` の `[[test]]` 1 項目（4 行） |
+
+- unsafe: `git diff -U0 <c>^ <c> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe`
+- 依存: `git diff --stat <c>^ <c> -- Cargo.toml Cargo.lock crates/core/Cargo.toml crates/contract/Cargo.toml deps-approved.toml`。`fba5232c` の差は `[[test]]` の追加だけで、`[dependencies]`・`Cargo.lock`・`deps-approved.toml` の差は無い
+- `git diff --stat 343ef4f3^ fba5232c -- crates/contract/tests/backend_metal_unsafe_count.rs` の出力が空
+
+### CI の run
+
+- run 番号: `50868184142`（event は push、branch は main）
+- headSha: `fba5232c9004796e61b5f936d523755e614db583`
+- conclusion: `success`
+- 確かめ: `gh run view 50868184142 --json conclusion,headSha,jobs`。PR の題の job は `skipped`、ほかの 8 つの job（`ci-complete` を含む）は `success`
