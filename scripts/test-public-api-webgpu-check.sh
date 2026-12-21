@@ -184,7 +184,7 @@ def core_base(extra=None):
         "format_version": 61,
         "includes_private": False,
         "external_crates": {},
-        "paths": {"60": {"crate_id": 0, "path": ["fandhe_silicon_core", "execution", "PipelineHandle"], "kind": "struct"}},
+        "paths": {"60": {"crate_id": 0, "path": ["fandhe_silicon_core", "execution", "compute", "PipelineHandle"], "kind": "struct"}},
         "index": {
             "0": item(0, "fandhe_silicon_core", {"module": {"is_crate": True, "items": [1]}}),
             "1": item(1, PI, {"enum": {"variants": [3, 4]}}),
@@ -249,6 +249,9 @@ put("core_fn_handle_other_name", d)
 d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 64))]])})
 d["paths"]["64"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "other", PH], "kind": "struct"}
 put("core_fn_handle_other_module", d)
+d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 65))]])})
+d["paths"]["65"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "execution", PH], "kind": "struct"}
+put("core_fn_handle_reexport_path", d)
 put("core_fn_handle_unresolved", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 99))]])}))
 put("core_fn_self_only", core_base({"5": sfn(5, "new_pipeline", [SELF])}))
 d_broken = core_base({"5": sfn(5, "new_pipeline", [])})
@@ -826,6 +829,7 @@ check "Option<handle> は外さない" 1 - "check=pipeline-create reason=no-pipe
 check "core 以外の同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_crate)"
 check "paths が core の別名の型は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_name)"
 check "core 内の別モジュールの同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_module)"
+check "定義の場所でなく再公開側の 3 区間のパスは外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_reexport_path)"
 check "解決できない id の handle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_unresolved)"
 check "名前の最後が PipelineHandleX は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_x)"
 check "handle だけを受ける関数でも (1) の語は照合する" 1 - "item=compile_pipeline_zzblock kind=function word=zzblock" --config "${C}" --json "$(J core_fn_handle_blocking)"
@@ -1295,6 +1299,20 @@ impl Own {
     pub fn create_pipeline(&self, bytes: &[u8]) -> u32 { bytes.len() as u32 }
 }"
     real real_pipeline_method 1 - "item=create_pipeline kind=function check=pipeline-create"
+    # (h) 定義の場所（core の execution::compute）から再公開された PipelineHandle だけを受ける操作は、core と contract の両文書で数えない。
+    libs "${CORE_OK}
+pub mod execution {
+    mod compute { pub struct PipelineHandle; }
+    pub use compute::PipelineHandle;
+    pub struct Q;
+    impl Q {
+        pub fn pipeline_compile_info(&self, p: &PipelineHandle) { let _ = p; }
+    }
+}" "pub struct Own;
+impl Own {
+    pub fn pipeline_compile_info(&self, p: &fandhe_silicon_core::execution::PipelineHandle) { let _ = p; }
+}"
+    real real_pipeline_handle_only 0 "pipeline_create_functions_total=0" -
 
     # ---- (3) の陽性対照（実物の rustdoc の JSON。外す feature ごとに 2 回 JSON を作る）----
     EXEC_MOD='pub mod execution {
