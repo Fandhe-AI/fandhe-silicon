@@ -18,6 +18,7 @@ use super::resolve::{Binding, LocalKind, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::Checker;
 use super::types::{NamedType, TextureClass, Type, access_of};
+use super::uniformity_flow::{BuiltinRequirement, Summaries, apply_summary};
 use super::validate::{Budget, TOO_MANY_STEPS, function_stage};
 use crate::binding::ShaderStageSet;
 use crate::texture::StorageTextureAccess;
@@ -112,6 +113,80 @@ impl<'b> Graph<'b> {
         seen
     }
 
+    /// 手数の数え。
+    pub(super) fn budget(&self) -> &'b Budget {
+        self.budget
+    }
+
+    /// `reached` と同じ走査で、訪ねた節ごとに手数を数える。
+    pub(super) fn reached_counted(
+        &self,
+        from: NodeId,
+        span: Span,
+    ) -> Result<Vec<bool>, SemanticError> {
+        let mut seen = vec![false; self.edges.len()];
+        let mut stack = vec![from];
+        while let Some(node) = stack.pop() {
+            let Some(slot) = usize::try_from(node).ok().and_then(|n| seen.get_mut(n)) else {
+                continue;
+            };
+            if *slot {
+                continue;
+            }
+            *slot = true;
+            self.budget.tick(1, span)?;
+            if let Some(next) = usize::try_from(node).ok().and_then(|n| self.edges.get(n)) {
+                self.budget
+                    .tick(u64::try_from(next.len()).unwrap_or(u64::MAX), span)?;
+                stack.extend(next.iter().copied());
+            }
+        }
+        Ok(seen)
+    }
+
+    /// 辺の向きを逆にした隣接。辺ごとに手数を数える。
+    pub(super) fn reverse(&self, span: Span) -> Result<Vec<Vec<NodeId>>, SemanticError> {
+        let mut rev = vec![Vec::new(); self.edges.len()];
+        for (from, targets) in self.edges.iter().enumerate() {
+            self.budget
+                .tick(u64::try_from(targets.len()).unwrap_or(u64::MAX), span)?;
+            let from = u32::try_from(from).map_err(|_| SemanticError::new(TOO_MANY_STEPS, span))?;
+            for &to in targets {
+                if let Some(slot) = usize::try_from(to).ok().and_then(|t| rev.get_mut(t)) {
+                    slot.push(from);
+                }
+            }
+        }
+        Ok(rev)
+    }
+
+    /// 逆向きの隣接 `rev` で、`target` へ届く節の表。節ごとに手数を数える。
+    pub(super) fn reaching(
+        &self,
+        rev: &[Vec<NodeId>],
+        target: NodeId,
+        span: Span,
+    ) -> Result<Vec<bool>, SemanticError> {
+        let mut seen = vec![false; rev.len()];
+        let mut stack = vec![target];
+        while let Some(node) = stack.pop() {
+            let Some(slot) = usize::try_from(node).ok().and_then(|n| seen.get_mut(n)) else {
+                continue;
+            };
+            if *slot {
+                continue;
+            }
+            *slot = true;
+            self.budget.tick(1, span)?;
+            if let Some(prev) = usize::try_from(node).ok().and_then(|n| rev.get(n)) {
+                self.budget
+                    .tick(u64::try_from(prev.len()).unwrap_or(u64::MAX), span)?;
+                stack.extend(prev.iter().copied());
+            }
+        }
+        Ok(seen)
+    }
+
     /// `from` から `to` へ届くか。
     pub(super) fn reaches(&self, from: NodeId, to: NodeId) -> bool {
         usize::try_from(to)
@@ -177,14 +252,14 @@ pub(super) struct ParamNodes {
     /// 引数の値。
     pub(super) value: NodeId,
     /// ポインタの仮引数のアドレス空間。
-    space: Option<AddressSpace>,
+    pub(super) space: Option<AddressSpace>,
     /// 関数の空間のポインタの、入りの中身と出の中身。
     pub(super) contents: Option<(NodeId, NodeId)>,
 }
 
 /// 参照・ポインタの根。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Root {
+pub(super) enum Root {
     /// 関数の中の `var`（局所の番号）。
     Var(u32),
     /// 関数の空間のポインタの仮引数（局所の番号）。擬似の `var` として追う。
@@ -199,16 +274,16 @@ enum Root {
 
 /// 参照・ポインタの行き先。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
-    root: Root,
+pub(super) struct Place {
+    pub(super) root: Root,
     /// 根の全部を指すか。
-    whole: bool,
+    pub(super) whole: bool,
     /// 行き先の中の添字の値の節。
-    indices: Vec<NodeId>,
+    pub(super) indices: Vec<NodeId>,
 }
 
 impl Place {
-    fn new(root: Root) -> Self {
+    pub(super) fn new(root: Root) -> Self {
         Self {
             root,
             whole: true,
@@ -219,17 +294,23 @@ impl Place {
 
 /// 関数 1 つの式と直線の文から、値のグラフを作る。
 pub(super) struct FunctionGraph<'c, 'a> {
-    checker: &'c Checker<'a>,
-    unit: &'a TranslationUnit,
-    source: &'a str,
-    resolution: &'a Resolution,
-    function: u32,
-    graph: Graph<'c>,
-    params: HashMap<u32, ParamNodes>,
+    pub(super) checker: &'c Checker<'a>,
+    pub(super) unit: &'a TranslationUnit,
+    pub(super) source: &'a str,
+    pub(super) resolution: &'a Resolution,
+    pub(super) function: u32,
+    pub(super) graph: Graph<'c>,
+    pub(super) params: HashMap<u32, ParamNodes>,
     /// `var`（と関数の空間のポインタの仮引数）の今の値。
-    vars: BTreeMap<u32, NodeId>,
-    lets: HashMap<u32, NodeId>,
-    pointers: HashMap<u32, Place>,
+    pub(super) vars: BTreeMap<u32, NodeId>,
+    pub(super) lets: HashMap<u32, NodeId>,
+    pub(super) pointers: HashMap<u32, Place>,
+    /// 呼び出し先の要約。無ければ呼び出しの結果と引数の中身を一様でない側へ倒す。
+    summaries: Option<&'c Summaries>,
+    /// 組み込み関数の一様性の要件。無ければ要件を当てない。
+    requirements: Option<&'c (dyn Fn(&str) -> BuiltinRequirement + 'c)>,
+    /// `REQUIRED` から辺を張った節と、その位置。
+    pub(super) required: Vec<(NodeId, Span)>,
 }
 
 impl<'c, 'a> FunctionGraph<'c, 'a> {
@@ -258,9 +339,30 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
             vars: BTreeMap::new(),
             lets: HashMap::new(),
             pointers: HashMap::new(),
+            summaries: None,
+            requirements: None,
+            required: Vec::new(),
         };
         this.declare_params(decl)?;
         Ok(Some(this))
+    }
+
+    /// 呼び出し先の要約と組み込み関数の要件を渡す。
+    pub(super) fn with_context(
+        mut self,
+        summaries: Option<&'c Summaries>,
+        requirements: Option<&'c (dyn Fn(&str) -> BuiltinRequirement + 'c)>,
+    ) -> Self {
+        self.summaries = summaries;
+        self.requirements = requirements;
+        self
+    }
+
+    /// `node` が一様でなければならないと記録する。
+    pub(super) fn require(&mut self, node: NodeId, span: Span) -> Result<(), SemanticError> {
+        self.graph.add_edge(REQUIRED, node, span)?;
+        self.required.push((node, span));
+        Ok(())
     }
 
     /// グラフ。
@@ -370,7 +472,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         }
     }
 
-    fn join(&mut self, nodes: &[NodeId], span: Span) -> Result<NodeId, SemanticError> {
+    pub(super) fn join(&mut self, nodes: &[NodeId], span: Span) -> Result<NodeId, SemanticError> {
         self.graph.join(nodes, span)
     }
 
@@ -386,7 +488,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         Ok(())
     }
 
-    fn statement(&mut self, flow: NodeId, statement: &Statement) -> Result<(), SemanticError> {
+    pub(super) fn statement(
+        &mut self,
+        flow: NodeId,
+        statement: &Statement,
+    ) -> Result<(), SemanticError> {
         self.graph.budget.tick(1, statement.span)?;
         match &statement.kind {
             StatementKind::Block(block) => self.straight_line(flow, block),
@@ -406,7 +512,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     #[inline(never)]
-    fn let_decl(&mut self, flow: NodeId, decl: &LetDecl) -> Result<(), SemanticError> {
+    pub(super) fn let_decl(&mut self, flow: NodeId, decl: &LetDecl) -> Result<(), SemanticError> {
         let Some(local) = self.resolution.declared_local(&decl.name) else {
             return Ok(());
         };
@@ -424,7 +530,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     #[inline(never)]
-    fn var_decl(&mut self, flow: NodeId, decl: &VariableDecl) -> Result<(), SemanticError> {
+    pub(super) fn var_decl(
+        &mut self,
+        flow: NodeId,
+        decl: &VariableDecl,
+    ) -> Result<(), SemanticError> {
         let Some(local) = self.resolution.declared_local(&decl.name) else {
             return Ok(());
         };
@@ -441,7 +551,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
 
     /// 代入・複合代入・増減。左辺の参照の式は 1 回だけ評価する。
     #[inline(never)]
-    fn assignment(&mut self, flow: NodeId, statement: &Statement) -> Result<(), SemanticError> {
+    pub(super) fn assignment(
+        &mut self,
+        flow: NodeId,
+        statement: &Statement,
+    ) -> Result<(), SemanticError> {
         let span = statement.span;
         match &statement.kind {
             StatementKind::Assignment(a) => {
@@ -487,7 +601,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     /// 参照・ポインタの式の行き先。読まない。左辺と `&` の被演算子で使う。
-    fn place(&mut self, flow: NodeId, expr: &Expression) -> Result<Place, SemanticError> {
+    pub(super) fn place(
+        &mut self,
+        flow: NodeId,
+        expr: &Expression,
+    ) -> Result<Place, SemanticError> {
         self.graph.budget.tick(1, expr.span)?;
         match &expr.kind {
             ExpressionKind::Paren(inner) => self.place(flow, inner),
@@ -560,7 +678,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     /// 場所の中身を読んだ値。
-    fn read_place(
+    pub(super) fn read_place(
         &mut self,
         flow: NodeId,
         place: &Place,
@@ -602,7 +720,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     /// ポインタの値。流・行き先の添字・ポインタの仮引数の引数の値に依る。
-    fn pointer_value(
+    pub(super) fn pointer_value(
         &mut self,
         flow: NodeId,
         place: &Place,
@@ -617,7 +735,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     /// 場所へ値を書く。関数の中の `var` だけを追う。
-    fn write_place(
+    pub(super) fn write_place(
         &mut self,
         flow: NodeId,
         place: &Place,
@@ -641,7 +759,7 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
     }
 
     /// 行き先を決められない書き込みの後、全部の `var` の値を一様でない側へ合流させる。
-    fn poison_vars(&mut self, span: Span) -> Result<(), SemanticError> {
+    pub(super) fn poison_vars(&mut self, span: Span) -> Result<(), SemanticError> {
         let keys: Vec<u32> = self.vars.keys().copied().collect();
         for key in keys {
             let old = self.vars.get(&key).copied().unwrap_or(UNKNOWN);
@@ -757,6 +875,36 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         self.join(&nodes, expr.span)
     }
 
+    /// `var` の今の値の写し。
+    fn save_vars(&self, span: Span) -> Result<BTreeMap<u32, NodeId>, SemanticError> {
+        self.graph
+            .budget()
+            .tick(u64::try_from(self.vars.len()).unwrap_or(u64::MAX), span)?;
+        Ok(self.vars.clone())
+    }
+
+    /// `saved` の値と今の値を鍵ごとに合流させ、両方へ書く。
+    fn merge_vars(
+        &mut self,
+        saved: &mut BTreeMap<u32, NodeId>,
+        span: Span,
+    ) -> Result<(), SemanticError> {
+        self.graph
+            .budget()
+            .tick(u64::try_from(self.vars.len()).unwrap_or(u64::MAX), span)?;
+        let keys: Vec<u32> = self.vars.keys().copied().collect();
+        for key in keys {
+            let now = self.vars.get(&key).copied().unwrap_or(UNKNOWN);
+            let old = saved.get(&key).copied().unwrap_or(now);
+            if old != now {
+                let node = self.join(&[old, now], span)?;
+                self.vars.insert(key, node);
+            }
+        }
+        saved.clone_from(&self.vars);
+        Ok(())
+    }
+
     #[inline(never)]
     fn binary_value(&mut self, flow: NodeId, expr: &Expression) -> Result<NodeId, SemanticError> {
         let ExpressionKind::Binary(b) = &expr.kind else {
@@ -771,8 +919,11 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         let first = self.value(flow, &b.first)?;
         if short_circuit {
             let mut left = first;
+            // 右辺は実行されないことがあるので、実行の前後の `var` の値を合流させる。
+            let mut saved = self.save_vars(expr.span)?;
             for operand in &b.rest {
                 left = self.value(left, &operand.operand)?;
+                self.merge_vars(&mut saved, expr.span)?;
             }
             return Ok(left);
         }
@@ -821,6 +972,9 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
         call: &CallExpression,
         function: u32,
     ) -> Result<NodeId, SemanticError> {
+        if let Some(summaries) = self.summaries {
+            return apply_summary(self, summaries, flow, call, function);
+        }
         let checker = self.checker;
         let types = checker.function_params(function).unwrap_or(&[]);
         let mut effects = Vec::new();
@@ -849,8 +1003,12 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
             return Ok(UNKNOWN);
         };
         let returns = builtin_returns(word);
+        let requirement = self.requirements.map(|f| f(word));
         let mut ray_place = None;
         let mut nodes = vec![flow];
+        if requirement.is_some_and(|r| r.site) {
+            self.require(flow, call.span)?;
+        }
         for (index, argument) in call.arguments.iter().enumerate() {
             if index == 0 && returns == Returns::RayQuery {
                 let place = self.place(flow, argument)?;
@@ -858,6 +1016,10 @@ impl<'c, 'a> FunctionGraph<'c, 'a> {
                 ray_place = Some(place);
             } else {
                 nodes.push(self.value(flow, argument)?);
+            }
+            if requirement.is_some_and(|r| r.args.contains(&index)) {
+                let node = nodes.last().copied().unwrap_or(UNKNOWN);
+                self.require(node, call.span)?;
             }
         }
         if let Some(place) = ray_place {
