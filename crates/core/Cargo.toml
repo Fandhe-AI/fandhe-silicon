@@ -665,3 +665,7 @@ required-features = ["test-support"]
 [[test]]
 name = "wgsl_render_entry"
 required-features = ["wgsl"]
+
+[[test]]
+name = "wgsl_compile_diagnostics"
+required-features = ["wgsl"]

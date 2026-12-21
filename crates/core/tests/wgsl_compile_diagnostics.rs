@@ -1,0 +1,391 @@
+//! 公開の入口 `compile_diagnostics` だけを使う統合試験（TASK-1621）。feature `wgsl` が要る。
+//!
+//! 能力の値は試験の中のスタブで、device・背後実装・GPU は使わない。
+//! 試験で決める固有の名前（識別子・入口点名・`override` 名）は全部 `zqx` で始める。
+
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+};
+use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::{
+    FunctionConstantValue, PipelineConstant, PipelineConstantKey,
+};
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+use fandhe_silicon_core::value_key::{
+    LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+    LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, ValueKey,
+};
+use fandhe_silicon_core::wgsl::{
+    WgslBinding, artifact_rejected, compile_diagnostics, validate_compute,
+};
+
+const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
+
+static LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: u64::MAX,
+    max_dispatch_dims: [u32::MAX; 3],
+    max_texture_size: u32::MAX,
+};
+
+/// 段階と、4 つの上限の値（`None` は鍵なし）を設定できる試験用の能力。
+#[derive(Clone, Copy)]
+struct Caps {
+    level: CapabilityLevel,
+    values: [Option<LimitValue>; 4],
+}
+
+impl Caps {
+    fn limits(x: u64, y: u64, z: u64, inv: u64) -> Self {
+        Self {
+            level: CapabilityLevel::S2,
+            values: [
+                Some(LimitValue::Integer(x)),
+                Some(LimitValue::Integer(y)),
+                Some(LimitValue::Integer(z)),
+                Some(LimitValue::Integer(inv)),
+            ],
+        }
+    }
+
+    fn standard() -> Self {
+        Self::limits(256, 256, 64, 256)
+    }
+}
+
+impl Capabilities for Caps {
+    fn query(&self, _: FeatureId) -> CapabilityLevel {
+        self.level
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        &LIMITS
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        let slot = if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X {
+            0
+        } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y {
+            1
+        } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z {
+            2
+        } else if key == LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP {
+            3
+        } else {
+            return UNLISTED_LIMIT_VALUE_QUERY;
+        };
+        match self.values[slot] {
+            Some(v) => LimitValueQuery::with_value(
+                CapabilityLevel::S2,
+                Some(CapabilityEvidence::RuntimeApi),
+                v,
+            )
+            .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY),
+            None => UNLISTED_LIMIT_VALUE_QUERY,
+        }
+    }
+}
+
+/// 表の 1 行。`fragment` は、行が狙う段の文言の一部。
+struct Row {
+    source: String,
+    entry: &'static str,
+    bindings: Vec<WgslBinding>,
+    constants: Vec<(&'static str, FunctionConstantValue)>,
+    caps: Caps,
+    fragment: &'static str,
+}
+
+fn row(source: &str, fragment: &'static str) -> Row {
+    Row {
+        source: source.to_string(),
+        entry: "zqxmain",
+        bindings: vec![],
+        constants: vec![],
+        caps: Caps::standard(),
+        fragment,
+    }
+}
+
+fn consts(r: &Row) -> Vec<PipelineConstant<'_>> {
+    r.constants
+        .iter()
+        .map(|(n, v)| PipelineConstant {
+            key: PipelineConstantKey::Name(n),
+            value: *v,
+        })
+        .collect()
+}
+
+fn run(r: &Row, backend: BackendKind) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    compile_diagnostics(
+        &r.source,
+        r.entry,
+        &r.bindings,
+        &consts(r),
+        &r.caps,
+        backend,
+    )
+}
+
+fn direct_error(r: &Row, backend: BackendKind) -> fandhe_silicon_core::wgsl::ValidationFailure {
+    match validate_compute(
+        &r.source,
+        r.entry,
+        &r.bindings,
+        &consts(r),
+        &r.caps,
+        backend,
+    ) {
+        Ok(_) => panic!("validate_compute accepted: {}", r.source),
+        Err(f) => f,
+    }
+}
+
+fn u32c(v: u32) -> FunctionConstantValue {
+    FunctionConstantValue::U32(v)
+}
+
+const BUF: &str = "@group(0) @binding(0) var<storage, read_write> zqxbuf: array<u32>;\n";
+
+fn accepted_rows() -> Vec<Row> {
+    let mut bound = row(
+        &format!("{BUF}@compute @workgroup_size(1) fn zqxmain() {{ zqxbuf[0] = 1u; }}"),
+        "",
+    );
+    bound.bindings = vec![WgslBinding::new(0, 0)];
+    let mut over = row(
+        "override zqxval: u32;\n@compute @workgroup_size(zqxval) fn zqxmain() {}",
+        "",
+    );
+    over.constants = vec![("zqxval", u32c(4))];
+    vec![
+        row("@compute @workgroup_size(4) fn zqxmain() {}", ""),
+        bound,
+        over,
+    ]
+}
+
+fn rejected_rows() -> Vec<Row> {
+    let compute = |body: &str| format!("@compute @workgroup_size(1) fn zqxmain() {{ {body} }}");
+    let mut rows = vec![
+        row("fn zqxmain( {", "expected identifier"),
+        row(&compute("_ = zqxnope;"), "unknown identifier"),
+        row(
+            &compute("let zqxv = 1u + 1i;"),
+            "operand types are not accepted by the binary operator",
+        ),
+        row(&compute("if 1u { }"), "expression must be a bool scalar"),
+        row(
+            "@compute @workgroup_size(4) fn zqxmain(@builtin(local_invocation_index) zqxi: u32) { if zqxi == 1u { workgroupBarrier(); } }",
+            "uniformity requirement is not met",
+        ),
+        row(
+            "var<workgroup> zqxarr: array<u32, 2>;\n@compute @workgroup_size(1) fn zqxmain() { zqxarr[3] = 1u; }",
+            "constant index is out of bounds",
+        ),
+    ];
+    let mut missing = row(
+        "@compute @workgroup_size(1) fn zqxmain() {}",
+        "entry point not found",
+    );
+    missing.entry = "zqxmissing";
+    rows.push(missing);
+    let mut plain = row("fn zqxplain() {}", "function has no stage attribute");
+    plain.entry = "zqxplain";
+    rows.push(plain);
+
+    let ovr = "override zqxval: u32;\n@compute @workgroup_size(zqxval) fn zqxmain() {}";
+    let mut stray = row(ovr, "does not match any override");
+    stray.constants = vec![("zqxval", u32c(4)), ("zqxother", u32c(1))];
+    rows.push(stray);
+    let mut wrong = row(ovr, "has type");
+    wrong.constants = vec![("zqxval", FunctionConstantValue::Bool(true))];
+    rows.push(wrong);
+    rows.push(row(ovr, "has no value and no default"));
+
+    let mut unbound = row(
+        &format!("{BUF}@compute @workgroup_size(1) fn zqxmain() {{ zqxbuf[0] = 1u; }}"),
+        "resource binding is not in the provided set",
+    );
+    unbound.bindings = vec![WgslBinding::new(0, 7)];
+    rows.push(unbound);
+
+    let mut big = row(
+        "@compute @workgroup_size(9) fn zqxmain() {}",
+        "workgroup size exceeds the device limit",
+    );
+    big.caps = Caps::limits(8, 4, 2, 32);
+    rows.push(big);
+    let mut unreadable = row(
+        "@compute @workgroup_size(1) fn zqxmain() {}",
+        "device limit value is unavailable",
+    );
+    unreadable.caps.values[0] = None;
+    rows.push(unreadable);
+
+    let mut gated = row(
+        "enable f16;\nvar<private> zqxh: f16;\n@compute @workgroup_size(1) fn zqxmain() { _ = zqxh; }",
+        "enable extension not supported by device",
+    );
+    gated.caps.level = CapabilityLevel::S1;
+    rows.push(gated);
+    rows
+}
+
+const FRAG: &str = "@fragment fn zqxfrag() -> @location(0) vec4<f32> { return vec4<f32>(); }";
+
+fn render_row() -> Row {
+    let mut r = row(FRAG, "not compute");
+    r.entry = "zqxfrag";
+    r
+}
+
+fn unwrap_list(r: Result<Vec<CompileDiagnostic>, ContractError>) -> Vec<CompileDiagnostic> {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("expected Ok: {e:?}"),
+    }
+}
+
+// ART-177
+#[test]
+fn accepted_sources_give_empty_list() {
+    for r in accepted_rows() {
+        for b in BACKENDS {
+            assert_eq!(run(&r, b), Ok(vec![]), "{b:?}: {}", r.source);
+        }
+    }
+}
+
+// ART-177
+#[test]
+fn rejections_are_single_error_equal_to_validation() {
+    for r in rejected_rows() {
+        for b in BACKENDS {
+            let list = unwrap_list(run(&r, b));
+            assert_eq!(list.len(), 1, "{b:?}: {}", r.source);
+            assert_eq!(list[0].severity, DiagnosticSeverity::Error);
+            assert!(
+                list[0].message.contains(r.fragment),
+                "{b:?}: {:?} lacks {:?}",
+                list[0].message,
+                r.fragment
+            );
+            assert_eq!(list, direct_error(&r, b).diagnostics(), "{b:?}");
+        }
+    }
+}
+
+// ART-177
+#[test]
+fn rejection_list_agrees_with_artifact_rejected_value() {
+    let mut located = 0;
+    let mut unlocated = 0;
+    for r in rejected_rows() {
+        for b in BACKENDS {
+            let list = unwrap_list(run(&r, b));
+            if list[0].location.is_some() {
+                located += 1;
+            } else {
+                unlocated += 1;
+            }
+            assert_eq!(
+                artifact_rejected(&list[0]),
+                direct_error(&r, b).to_contract_error(),
+                "{b:?}: {}",
+                r.source
+            );
+        }
+    }
+    assert!(located > 0 && unlocated > 0);
+}
+
+// ART-177
+#[test]
+fn results_are_identical_across_backends() {
+    let rows: Vec<Row> = accepted_rows().into_iter().chain(rejected_rows()).collect();
+    for r in rows {
+        let shown: Vec<String> = BACKENDS
+            .iter()
+            .map(|b| format!("{:?}", run(&r, *b)))
+            .collect();
+        assert_eq!(shown[0], shown[1], "{}", r.source);
+        assert_eq!(shown[0], shown[2], "{}", r.source);
+    }
+}
+
+// ART-177
+#[test]
+fn invalid_arguments_are_errors_not_lists() {
+    let mut nul = row("@compute @workgroup_size(1) fn zqxmain() {}", "");
+    nul.entry = "zqx\0main";
+    let ovr = "override zqxval: u32 = 1;\n@compute @workgroup_size(zqxval) fn zqxmain() {}";
+    let mut dup = row(ovr, "");
+    dup.constants = vec![("zqxval", u32c(1)), ("zqxval", u32c(2))];
+    let mut nan = row(ovr, "");
+    nan.constants = vec![("zqxval", FunctionConstantValue::F32(f32::NAN))];
+    for r in [nul, dup, nan] {
+        for b in BACKENDS {
+            assert!(
+                matches!(run(&r, b), Err(ContractError::InvalidArgument(_))),
+                "{b:?}: {:?}",
+                run(&r, b)
+            );
+        }
+    }
+}
+
+// ART-177
+#[test]
+fn render_stage_name_is_list_except_on_cuda() {
+    let r = render_row();
+    for b in [BackendKind::Metal, BackendKind::Vulkan] {
+        let list = unwrap_list(run(&r, b));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].severity, DiagnosticSeverity::Error);
+        assert!(list[0].message.contains(r.fragment), "{}", list[0].message);
+        assert_eq!(list, direct_error(&r, b).diagnostics());
+    }
+    assert_eq!(
+        format!("{:?}", run(&r, BackendKind::Metal)),
+        format!("{:?}", run(&r, BackendKind::Vulkan))
+    );
+    assert!(matches!(
+        run(&r, BackendKind::Cuda),
+        Err(ContractError::Unsupported { .. })
+    ));
+}
+
+// ART-177
+#[test]
+fn messages_are_short_ascii_and_do_not_echo_names() {
+    let mut rows = rejected_rows();
+    rows.push(render_row());
+    let mut nul = row("@compute @workgroup_size(1) fn zqxmain() {}", "");
+    nul.entry = "zqx\0main";
+    rows.push(nul);
+    for r in rows {
+        for b in BACKENDS {
+            let result = run(&r, b);
+            assert!(!format!("{result:?}").contains("zqx"), "{b:?}: {result:?}");
+            match &result {
+                Ok(list) => {
+                    for d in list {
+                        assert!(d.message.is_ascii() && d.message.len() <= 128, "{d:?}");
+                        let value = artifact_rejected(d);
+                        let shown = value.to_string();
+                        assert!(!shown.contains("zqx"), "{shown}");
+                        match value {
+                            ContractError::ArtifactRejected { reason, .. } => {
+                                assert!(reason.is_ascii() && reason.len() <= 128, "{reason}");
+                            }
+                            other => panic!("unexpected: {other:?}"),
+                        }
+                    }
+                }
+                Err(e) => assert!(!e.to_string().contains("zqx"), "{e}"),
+            }
+        }
+    }
+}
