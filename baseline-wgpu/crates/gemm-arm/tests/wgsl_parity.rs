@@ -7,6 +7,9 @@ use fandhe_silicon_core::capability::{
     LimitsTable,
 };
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::{
+    FunctionConstantValue, PipelineConstant, PipelineConstantKey,
+};
 use fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::value_key::{
@@ -14,7 +17,10 @@ use fandhe_silicon_core::value_key::{
     LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, ValueKey,
 };
 use fandhe_silicon_core::wgsl::{WgslBinding, validate_compute};
+use wgpu::naga::back::PipelineConstants;
+use wgpu::naga::back::pipeline_constants::{PipelineConstantError, process_overrides};
 use wgpu::naga::front::wgsl::parse_str;
+use wgpu::naga::ir::ShaderStage;
 use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
 
 static LIMITS: LimitsTable = LimitsTable {
@@ -62,23 +68,46 @@ impl CoreCapabilities for Stub {
     }
 }
 
-/// 基準側の結果。解析の拒否・検証の拒否・受理の 3 値。
-fn reference(source: &str, caps: Capabilities) -> &'static str {
+/// 基準側の結果。解析の拒否・検証の拒否・override の値の欠けの拒否・受理の 4 値。
+/// `overrides` があるときだけ、検証の後に compute の入口点 `main` へ値を適用する段まで流す。
+fn reference(source: &str, caps: Capabilities, overrides: Option<&[(&str, f64)]>) -> &'static str {
     let Ok(module) = parse_str(source) else {
         return "parse-reject";
     };
-    match Validator::new(ValidationFlags::all(), caps).validate(&module) {
+    let Ok(info) = Validator::new(ValidationFlags::all(), caps).validate(&module) else {
+        return "validate-reject";
+    };
+    let Some(values) = overrides else {
+        return "accept";
+    };
+    let mut constants = PipelineConstants::default();
+    for (name, value) in values {
+        constants.insert((*name).to_string(), *value);
+    }
+    match process_overrides(
+        &module,
+        &info,
+        Some((ShaderStage::Compute, "main")),
+        &constants,
+    ) {
         Ok(_) => "accept",
+        Err(PipelineConstantError::MissingValue(_)) => "override-reject",
         Err(_) => "validate-reject",
     }
 }
 
 /// 基盤側の結果。3 つの背後実装で同じ文字列になることも確かめる。
-fn ours(source: &str, entry: &str, bindings: &[WgslBinding], stub: &Stub) -> String {
+fn ours(
+    source: &str,
+    entry: &str,
+    bindings: &[WgslBinding],
+    constants: &[PipelineConstant<'_>],
+    stub: &Stub,
+) -> String {
     let outputs: Vec<String> = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda]
         .into_iter()
         .map(
-            |backend| match validate_compute(source, entry, bindings, &[], stub, backend) {
+            |backend| match validate_compute(source, entry, bindings, constants, stub, backend) {
                 Ok(_) => "accept".to_string(),
                 Err(error) => match error.to_contract_error() {
                     ContractError::ArtifactRejected { reason, .. } => format!("reject:{reason}"),
@@ -103,6 +132,12 @@ struct Case {
     f16: bool,
     reference: Option<&'static str>,
     ours_accepts: bool,
+    /// 基盤側へ渡す override の値。
+    constants: Vec<PipelineConstant<'static>>,
+    /// 基準側で検証の後に適用する override の値。`None` は適用の段を流さない。
+    overrides: Option<&'static [(&'static str, f64)]>,
+    /// 偽のとき基盤側を流さない（描画の段の入口は `validate_compute` に渡せない）。
+    ours_applicable: bool,
 }
 
 const S: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n";
@@ -125,6 +160,9 @@ fn case(
         f16: true,
         reference,
         ours_accepts,
+        constants: vec![],
+        overrides: None,
+        ours_applicable: true,
     }
 }
 
@@ -250,7 +288,108 @@ fn cases() -> Vec<Case> {
         c.bindings = b01.clone();
         v.push(c);
     }
+    v.extend(uniformity_cases());
+    v.push(override_missing_value_case());
     v
+}
+
+const MAIN_LID: &str =
+    "@compute @workgroup_size(1) fn main(@builtin(local_invocation_index) lid: u32)";
+
+/// 一様性・subgroup・微分の入力。入口点は `main`、資源は `S` の `a` だけ。
+fn uniformity_cases() -> Vec<Case> {
+    let wg = "var<workgroup> w: u32;\nvar<workgroup> arr: array<u32, 4>;\nvar<workgroup> at: atomic<u32>;\n";
+    let coop = "enable wgpu_cooperative_matrix;\nvar<workgroup> ca: coop_mat8x8<f32, A>;\nvar<workgroup> cb: coop_mat8x8<f32, B>;\nvar<workgroup> cc: coop_mat8x8<f32, C>;\n";
+    let main = |decls: &str, body: &str| format!("{decls}{S}{wg}{MAIN_LID} {{ {body} }}");
+    let nonuniform_barrier = "if lid > 0u { workgroupBarrier(); }";
+    let mut v = vec![
+        case(
+            "nonuniform-barrier",
+            main("", nonuniform_barrier),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "nonuniform-workgroup-uniform-load",
+            main("", "if lid > 0u { a[0] = workgroupUniformLoad(&w); }"),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "nonuniform-pointer-workgroup-uniform-load",
+            main("", "a[0] = workgroupUniformLoad(&arr[lid % 4u]);"),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "coop-multiply-add-after-break",
+            main(
+                coop,
+                "loop { if lid > 3u { break; } _ = coopMultiplyAdd(ca, cb, cc); }",
+            ),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "coop-multiply-add-through-call",
+            format!(
+                "{coop}{S}{wg}fn f() {{ _ = coopMultiplyAdd(ca, cb, cc); }}\n{MAIN_LID} {{ if lid > 0u {{ f(); }} }}"
+            ),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "diagnostic-does-not-weaken",
+            format!(
+                "diagnostic(off, derivative_uniformity);\n{}",
+                main("", nonuniform_barrier)
+            ),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "atomic-value-condition",
+            main("", "if atomicLoad(&at) > 0u { workgroupBarrier(); }"),
+            Some("accept"),
+            false,
+        ),
+        case(
+            "subgroup-and-quad-words",
+            main(
+                "",
+                "if lid > 0u { a[0] = subgroupAdd(1u) + quadSwapX(1u); }",
+            ),
+            Some("accept"),
+            true,
+        ),
+    ];
+    let mut fragment = case(
+        "fragment-derivative",
+        "@fragment fn main(@location(0) x: f32) -> @location(0) vec4f { if x > 0.0 { return vec4f(dpdx(x)); } return vec4f(0.0); }".to_string(),
+        Some("accept"),
+        false,
+    );
+    fragment.bindings = vec![];
+    fragment.ours_applicable = false;
+    v.push(fragment);
+    v
+}
+
+/// `a` が `b` の値を使う override。入口点は `a` だけを使い、`a` にだけ値を渡す。
+fn override_missing_value_case() -> Case {
+    let source = "override b: u32;\noverride a: u32 = b;\n@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(1) fn main() { out[0] = a; }".to_string();
+    let mut c = case(
+        "override-missing-value",
+        source,
+        Some("override-reject"),
+        true,
+    );
+    c.constants = vec![PipelineConstant {
+        key: PipelineConstantKey::Name("a"),
+        value: FunctionConstantValue::U32(7),
+    }];
+    c.overrides = Some(&[("a", 7.0)]);
+    c
 }
 
 // ART-178
@@ -264,8 +403,18 @@ fn naga_and_core_validation_agree_on_each_input() {
         } else {
             Capabilities::empty()
         };
-        let r = reference(&c.source, caps);
-        let o = ours(&c.source, c.entry, &c.bindings, &Stub { f16: c.f16 });
+        let r = reference(&c.source, caps, c.overrides);
+        let o = if c.ours_applicable {
+            ours(
+                &c.source,
+                c.entry,
+                &c.bindings,
+                &c.constants,
+                &Stub { f16: c.f16 },
+            )
+        } else {
+            "not-applicable".to_string()
+        };
         println!("wgsl-parity case={} reference={r} ours={o}", c.name);
         rows.push((c, r, o));
     }
@@ -274,7 +423,11 @@ fn naga_and_core_validation_agree_on_each_input() {
             Some(expected) => *r == expected,
             None => *r != "accept",
         };
-        let ours_ok = (o == "accept") == c.ours_accepts;
+        let ours_ok = if c.ours_applicable {
+            (o == "accept") == c.ours_accepts
+        } else {
+            o == "not-applicable"
+        };
         if !reference_ok || !ours_ok {
             mismatches.push(c.name);
         }
