@@ -2,6 +2,7 @@
 
 use super::check::check_source;
 use super::parser::MAX_NESTING_DEPTH;
+use super::resolve::MAX_REFERENCE_DEPTH;
 use super::validate::{Budget, validate, validate_with};
 use crate::error::ContractError;
 
@@ -595,4 +596,491 @@ fn runtime_float_to_integer_is_accepted() {
 fn constant_float_to_integer_stops_before_validation() {
     assert!(check_source("const c = i32(3e9f);").is_err());
     assert!(check_source("fn f() { let i = u32(-1.0f); }").is_err());
+}
+
+const TEX: &str =
+    "@group(0) @binding(0) var t: texture_2d<f32>;\n@group(0) @binding(1) var s: sampler;\n";
+const TWO_BINDINGS: &str = "@group(0) @binding(0) var<uniform> a: vec4f;\n\
+@group(0) @binding(0) var<storage, read> b: array<u32>;\n";
+const MESH_HEAD: &str = "enable wgpu_mesh_shader;\n\
+var<task_payload> p: vec4f;\n\
+struct V { @builtin(position) pos: vec4f, @location(0) a: vec4f }\n\
+struct P { @builtin(triangle_indices) t: vec3u, @location(1) @per_primitive b: vec4f }\n\
+struct Out { @builtin(vertex_count) vc: u32, @builtin(primitive_count) pc: u32, @builtin(vertices) v: array<V, 3>, @builtin(primitives) p: array<P, 1> }\n\
+var<workgroup> o: Out;\n";
+
+/// `source` の拒否を `(行, 列, 句)` で照らし、`reason` の前置きが 1 回だけであることも確かめる。
+fn reject_at(source: &str, needle: &str, phrase: &str) {
+    let (line, column, found) = reject(source);
+    assert_eq!((line, column), position(source, needle), "{source}");
+    assert_eq!(found, phrase, "{source}");
+    let ContractError::ArtifactRejected { reason, .. } = failure_of(source).to_contract_error()
+    else {
+        panic!("not a rejection: {source}");
+    };
+    assert_eq!(
+        reason.matches(&format!("{line}:{column}")).count(),
+        1,
+        "{reason}"
+    );
+}
+
+fn failure_of(source: &str) -> super::validate::ValidationFailure {
+    let module = check_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    validate(&module).map(|_| ()).expect_err(source)
+}
+
+// TASK-1619: 宣言の型の規則の拒否は、`reason` の全文と宣言の位置で固定する。
+#[test]
+fn declaration_rule_positions() {
+    reject_at(
+        "fn g() {}\nvar<private> v: f16;",
+        "f16",
+        "language rule not satisfied: f16: enable f16",
+    );
+    reject_at(
+        "var<private> a: atomic<u32>;",
+        "atomic",
+        "language rule not satisfied: atomic<u32>: address space",
+    );
+    reject_at(
+        "@group(0) @binding(0) var<storage, write> a: array<u32>;",
+        "array<u32>",
+        "language rule not satisfied: storage: access mode",
+    );
+    reject_at(
+        "@group(0) @binding(0) var q: acceleration_structure;",
+        "acceleration_structure",
+        "language rule not satisfied: acceleration_structure: enable wgpu_ray_query or wgpu_ray_tracing_pipeline",
+    );
+    reject_at(
+        "var<task_payload> t: u32;",
+        "u32",
+        "language rule not satisfied: task_payload: enable wgpu_mesh_shader",
+    );
+    reject_at(
+        "fn f() {\n    let a = 1.0h;\n}",
+        "1.0h",
+        "language rule not satisfied: f16: enable f16",
+    );
+}
+
+// TASK-1619: 入口点から届かない宣言と、入口点のあるモジュールの中の届かない宣言にも規則が当たる。
+#[test]
+fn rules_reach_unused_declarations() {
+    let f16 = "language rule not satisfied: f16: enable f16";
+    for (source, needle) in [
+        ("fn unused() { let a = 1.0h; }", "1.0h"),
+        ("struct S { a: f16 }", "f16"),
+        ("alias A = vec2<f16>;", "vec2<f16>"),
+        ("var<private> v: f16;", "f16"),
+        ("fn unused(a: f16) {}", "f16"),
+    ] {
+        reject_at(source, needle, f16);
+        let with_entry = format!("{source}\n@compute @workgroup_size(1) fn e() {{}}");
+        reject_at(&with_entry, needle, f16);
+        if source.starts_with("fn unused()") {
+            let reached = format!("{source}\n@compute @workgroup_size(1) fn e() {{ unused(); }}");
+            reject_at(&reached, needle, f16);
+        }
+    }
+    accept("enable f16;\nfn unused() { let a = 1.0h; }\n@compute @workgroup_size(1) fn e() {}");
+}
+
+// TASK-1619: 補助の関数を fragment と compute の両方から呼ぶと、fragment だけの語は拒否される。
+#[test]
+fn builtin_rules_across_stages() {
+    let helper = format!(
+        "{TEX}fn h() -> vec4f {{\n    return textureSample(t, s, vec2f(0.0));\n}}\n\
+@fragment fn f() -> @location(0) vec4f {{ return h(); }}\n"
+    );
+    accept(&helper);
+    let both = format!("{helper}@compute @workgroup_size(1) fn c() {{ _ = h(); }}");
+    reject_at(
+        &both,
+        "textureSample",
+        "language rule not satisfied: textureSample: stage",
+    );
+    reject_at(
+        "fn h() -> f32 { return dpdx(1.0); }\n@compute @workgroup_size(1) fn c() { _ = h(); }",
+        "dpdx",
+        "language rule not satisfied: dpdx: stage",
+    );
+    accept("fn h() -> f32 { return dpdx(1.0); }\n@fragment fn f() { _ = h(); }");
+    // `arrayLength` は届く・届かないにかかわらず拒否する。
+    let array_length = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+fn h() -> u32 { return arrayLength(&a); }";
+    let phrase = "language item not accepted: arrayLength";
+    reject_at(array_length, "arrayLength", phrase);
+    let reached = format!("{array_length}\n@compute @workgroup_size(1) fn c() {{ _ = h(); }}");
+    reject_at(&reached, "arrayLength", phrase);
+    // subgroup・quad の値の語は fragment から届くと拒否し、compute からは規則の違反にならない。
+    reject_at(
+        "fn h() -> u32 { return subgroupAdd(1u); }\n@fragment fn f() { _ = h(); }",
+        "subgroupAdd",
+        "language rule not satisfied: subgroupAdd: stage",
+    );
+    reject_at(
+        "fn h() -> u32 { return quadSwapX(1u); }\n@fragment fn f() { _ = h(); }",
+        "quadSwapX",
+        "language rule not satisfied: quadSwapX: stage",
+    );
+    accept(
+        "enable subgroups;\nfn h() -> u32 { return subgroupAdd(1u); }\n@compute @workgroup_size(1) fn c() { _ = h(); }",
+    );
+    // 組み込みの名前を覆う利用者の関数は表に当てない。
+    accept(
+        "fn dpdx(x: f32) -> f32 { return x; }\n@compute @workgroup_size(1) fn c() { _ = dpdx(1.0); }",
+    );
+}
+
+// TASK-1619: 資源の重なり・`var<immediate>`・`discard` は、入口点ごとに届くものだけを数える。
+#[test]
+fn entry_usage_across_entries() {
+    let overlap = "entry point uses two resources with the same @group and @binding";
+    let via_helper = format!(
+        "{TWO_BINDINGS}fn h() -> u32 {{ return b[0]; }}\n\
+@compute @workgroup_size(1) fn e() {{ _ = a; _ = h(); }}"
+    );
+    reject_at(&via_helper, "@group(0) @binding(0) var<storage", overlap);
+    accept(&format!(
+        "{TWO_BINDINGS}fn h() -> u32 {{ return b[0]; }}\n\
+@compute @workgroup_size(1) fn e1() {{ _ = a; }}\n@compute @workgroup_size(1) fn e2() {{ _ = h(); }}"
+    ));
+    let imm = "enable immediate_address_space;\nvar<immediate> p: u32;\nvar<immediate> q: u32;\n";
+    let two = format!(
+        "{imm}fn h() -> u32 {{ return q; }}\n@compute @workgroup_size(1) fn e() {{ _ = p; _ = h(); }}"
+    );
+    reject_at(
+        &two,
+        "var<immediate> q",
+        "entry point uses more than one immediate variable",
+    );
+    accept(&format!(
+        "{imm}fn h() -> u32 {{ return q; }}\n\
+@compute @workgroup_size(1) fn e1() {{ _ = p; }}\n@compute @workgroup_size(1) fn e2() {{ _ = h(); }}"
+    ));
+    let discard = "fn h2() { h1(); }\nfn h1() {\n    discard;\n}\n@fragment fn f() { h2(); }\n";
+    accept(discard);
+    reject_at(
+        &format!("{discard}@vertex fn v() -> @builtin(position) vec4f {{ h2(); return vec4f(); }}"),
+        "discard",
+        "discard needs a fragment entry point",
+    );
+}
+
+// TASK-1619: compute・頂点・fragment の入出力の誤りを、代表ごとに `reason` の全文と位置で固定する。
+#[test]
+fn entry_io_positions() {
+    reject_at(
+        "@fragment fn f(secret_name: vec4f) {}",
+        "secret_name",
+        "entry point input or output needs @location or @builtin",
+    );
+    reject_at(
+        "@fragment fn f() -> vec4f { return vec4f(); }",
+        "vec4f {",
+        "entry point input or output needs @location or @builtin",
+    );
+    reject_at(
+        "@fragment fn f(@location(0) a: bool) {}",
+        "@location(0) a: bool",
+        "type cannot be an entry point input or output",
+    );
+    reject_at(
+        "@fragment fn f(@location(0) a: f32, @location(0) b: f32) {}",
+        "@location(0) b",
+        "@location is repeated in entry point inputs or outputs",
+    );
+    reject_at(
+        "@fragment fn f(@builtin(position) a: vec4f, @builtin(position) b: vec4f) {}",
+        "@builtin(position) b",
+        "@builtin is repeated in entry point inputs or outputs",
+    );
+    reject_at(
+        "@compute @workgroup_size(1) fn c(@location(0) a: f32) {}",
+        "@location",
+        "@location is not allowed for this shader stage",
+    );
+    reject_at(
+        "@compute @workgroup_size(1) fn c() -> @builtin(position) vec4f { return vec4f(); }",
+        "@builtin(position)",
+        "compute entry point cannot have a return value",
+    );
+    reject_at(
+        "@vertex fn v(@builtin(position) p: vec4f) -> @builtin(position) vec4f { return p; }",
+        "@builtin(position) p:",
+        "language rule not satisfied: position: direction",
+    );
+    reject_at(
+        "@fragment fn f(@location(0) @interpolate(bogus) a: f32) {}",
+        "@interpolate(bogus)",
+        "declaration type is unavailable",
+    );
+    reject_at(
+        "enable dual_source_blending;\nstruct O { @location(0) @blend_src(0) a: vec4f }",
+        "O {",
+        "@blend_src needs both index 0 and 1",
+    );
+    reject_at(
+        "enable wgpu_mesh_shader;\nstruct O { @builtin(position) p: vec4f, @location(0) @per_primitive v: f32 }\n@vertex fn v() -> O { return O(); }",
+        "@per_primitive",
+        "@per_primitive is not allowed here",
+    );
+}
+
+// TASK-1619: task・mesh・レイの入口点の誤りを、代表ごとに句と位置で固定する。
+#[test]
+fn mesh_and_ray_positions() {
+    reject_at(
+        "@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        "@task",
+        "mesh shader stage needs enable wgpu_mesh_shader",
+    );
+    reject_at(
+        "enable wgpu_mesh_shader;\n@task @workgroup_size(1) fn t() -> @builtin(mesh_task_size) vec3u { return vec3u(); }",
+        "t()",
+        "task entry point needs @payload",
+    );
+    reject_at(
+        "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n@task @payload(p) @workgroup_size(1) fn t() {}",
+        "t() {}",
+        "task entry point must return @builtin(mesh_task_size) vec3<u32>",
+    );
+    reject_at(
+        "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n@compute @payload(p) @workgroup_size(1) fn c() {}",
+        "vec4f;",
+        "language rule not satisfied: task_payload: stage",
+    );
+    let mesh = |from: &str, to: &str| {
+        format!("{MESH_HEAD}@mesh(o) @payload(p) @workgroup_size(1) fn m() {{}}").replace(from, to)
+    };
+    reject_at(
+        &mesh("var<workgroup> o: Out;", "var<private> o: Out;"),
+        "@mesh",
+        "@mesh needs a workgroup variable",
+    );
+    reject_at(
+        &mesh("array<V, 3>", "array<V>"),
+        "var<workgroup>",
+        "type is not allowed in this address space",
+    );
+    reject_at(
+        &mesh("@location(0) a: vec4f }", "a: vec4f }"),
+        "a: vec4f }",
+        "struct member of an entry point input or output needs @location or @builtin",
+    );
+    reject_at(
+        &mesh("fn m() {}", "fn m(@location(0) a: f32) {}"),
+        "@location(0) a: f32",
+        "@location is not allowed for this shader stage",
+    );
+    reject_at(
+        &format!(
+            "{MESH_HEAD}@mesh(o) @payload(p) @workgroup_size(1) fn m() -> u32 {{ return 0; }}"
+        ),
+        "u32 {",
+        "mesh entry point cannot have a return value",
+    );
+    let ray = "enable wgpu_ray_tracing_pipeline;\n";
+    reject_at(
+        "var<incoming_ray_payload> ip: f32;",
+        "f32",
+        "language rule not satisfied: incoming_ray_payload: enable wgpu_ray_tracing_pipeline",
+    );
+    reject_at(
+        &format!("{ray}var<incoming_ray_payload> ip: f32;\n@ray_generation fn r() {{ _ = ip; }}"),
+        "f32;",
+        "language rule not satisfied: incoming_ray_payload: stage",
+    );
+    reject_at(
+        &format!("{ray}@ray_generation fn r(@location(0) a: f32) {{}}"),
+        "@location",
+        "@location is not allowed for this shader stage",
+    );
+    reject_at(
+        &format!("{ray}var<private> g: f32;\n@miss @incoming_payload(g) fn r() {{}}"),
+        "@incoming_payload(g)",
+        "@incoming_payload needs an incoming_ray_payload variable",
+    );
+}
+
+// TASK-1619: 2 つの群の誤りが重なると、宣言の順に依らず呼び出しの順の早い側の 1 件だけが返る。
+#[test]
+fn first_error_order_across_groups() {
+    const ATOMIC: &str = "language rule not satisfied: atomic<u32>: address space";
+    let no_return = "fn f() -> i32 {}\n";
+    let layout = "struct S { @size(1) a: u32 }\n";
+    let f16 = "var<private> v: f16;\n";
+    let atomic = "var<private> a: atomic<u32>;\n";
+    let dpdx = "@compute @workgroup_size(1) fn c() { _ = dpdx(1.0); }\n";
+    let overlap = format!("{TWO_BINDINGS}@fragment fn e() {{ _ = a; _ = b[0]; }}\n");
+    let io = "@fragment fn g(secret_name: vec4f) {}\n";
+    // 制御の流れ < 宣言の受理の規則。
+    reject_at(&format!("{no_return}{f16}"), "f()", NO_RETURN);
+    reject_at(&format!("{f16}{no_return}"), "f()", NO_RETURN);
+    // レイアウト < 宣言の受理の規則。
+    let size = "language rule not satisfied: struct: layout";
+    reject_at(&format!("{layout}{f16}"), "@size", size);
+    reject_at(&format!("{f16}{layout}"), "@size", size);
+    // 宣言の受理の規則 < 入口点の入出力。
+    reject_at(&format!("{atomic}{io}"), "atomic", ATOMIC);
+    reject_at(&format!("{io}{atomic}"), "atomic", ATOMIC);
+    // 本体の組み込み関数 < 資源の使い方。
+    let source = format!(
+        "{TWO_BINDINGS}@compute @workgroup_size(1) fn c() {{ _ = a; _ = b[0]; _ = dpdx(1.0); }}"
+    );
+    reject_at(&source, "dpdx", "language rule not satisfied: dpdx: stage");
+    let source =
+        format!("{dpdx}{TWO_BINDINGS}@compute @workgroup_size(1) fn e() {{ _ = a; _ = b[0]; }}");
+    reject_at(&source, "dpdx", "language rule not satisfied: dpdx: stage");
+    // 資源の使い方 < 入口点の入出力。
+    let usage = "entry point uses two resources with the same @group and @binding";
+    let source = format!("{overlap}{io}");
+    reject_at(&source, "@group(0) @binding(0) var<storage", usage);
+    let source = format!("{io}{overlap}");
+    reject_at(&source, "@group(0) @binding(0) var<storage", usage);
+    // 添字の範囲 < 資源の使い方。
+    let index = "fn h() { var q: array<u32, 2>; let x = q[5]; }\n";
+    let source = format!("{TWO_BINDINGS}@fragment fn e() {{ _ = a; _ = b[0]; }}\n{index}");
+    let (line, column, _) = reject(&source);
+    assert_eq!((line, column), position(&source, "[5]"));
+}
+
+// TASK-1619: 受理の規則・入口点の群の拒否も、診断は 1 件で、位置の前置きと文言が一致し、綴りを載せない。
+#[test]
+fn rule_failures_have_one_diagnostic_and_no_spelling() {
+    let mesh = format!("{MESH_HEAD}@mesh(o) @payload(p) @workgroup_size(1) fn m() {{}}")
+        .replace("@location(0) a: vec4f }", "secret_name: vec4f }");
+    let two = TWO_BINDINGS.replace("var<storage, read> b", "var<storage, read> secret_name");
+    for source in [
+        "struct secret_name { a: f16 }".to_string(),
+        "var<private> secret_name: atomic<u32>;".to_string(),
+        "fn secret_name() -> f32 { return dpdx(1.0); }\n@compute @workgroup_size(1) fn c() { _ = secret_name(); }".to_string(),
+        format!("{two}@compute @workgroup_size(1) fn e() {{ _ = a; _ = secret_name[0]; }}"),
+        "enable immediate_address_space;\nvar<immediate> p: u32;\nvar<immediate> secret_name: u32;\n@compute @workgroup_size(1) fn e() { _ = p; _ = secret_name; }".to_string(),
+        "fn secret_name() { discard; }\n@compute @workgroup_size(1) fn c() { secret_name(); }".to_string(),
+        "@fragment fn f(secret_name: vec4f) {}".to_string(),
+        "@compute @workgroup_size(1) fn secret_name(@location(0) a: f32) {}".to_string(),
+        mesh,
+        "enable wgpu_ray_tracing_pipeline;\nvar<private> secret_name: f32;\n@miss @incoming_payload(secret_name) fn r() {}".to_string(),
+    ] {
+        let failure = failure_of(&source);
+        let ContractError::ArtifactRejected { reason, .. } = failure.to_contract_error() else {
+            panic!("not a rejection: {source}");
+        };
+        let [diagnostic] = failure.diagnostics() else {
+            panic!("{source}: {:?}", failure.diagnostics());
+        };
+        let location = diagnostic.location.expect("location");
+        let prefix = format!("{}:{}: ", location.line, location.column);
+        assert_eq!(reason.strip_prefix(&prefix), Some(diagnostic.message.as_str()), "{source}");
+        assert!(reason.len() <= 128, "{reason}");
+        for text in [
+            reason,
+            failure.to_string(),
+            format!("{failure:?}"),
+            diagnostic.message.clone(),
+        ] {
+            assert!(!text.contains("secret_name"), "{source}: {text}");
+        }
+    }
+}
+
+// TASK-1619: 手数の上限が小さいと、群ごとに固定の句で位置つきに拒否し、panic せず、ある上限から受理する。
+#[test]
+fn small_budget_rejects_rule_groups() {
+    let mesh = format!("{MESH_HEAD}@mesh(o) @payload(p) @workgroup_size(1) fn m() {{}}");
+    for source in [
+        "enable f16;\nvar<private> v: f16;\nfn f() { let a = vec2h(1h); }".to_string(),
+        format!(
+            "{TEX}fn h() -> vec4f {{ return textureSample(t, s, vec2f(0.0)); }}\n\
+@fragment fn f() -> @location(0) vec4f {{ return h(); }}"
+        ),
+        format!("{TWO_BINDINGS}@compute @workgroup_size(1) fn e() {{ _ = a; }}"),
+        "@fragment fn f(@location(0) a: vec4f) -> @location(0) vec4f { return a; }".to_string(),
+        mesh,
+    ] {
+        let module = check_source(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let mut first_ok = None;
+        for n in 0..20_000 {
+            match validate_with(&module, &Budget::with_limit(n)) {
+                Ok(_) => {
+                    first_ok = Some(n);
+                    break;
+                }
+                Err(failure) => {
+                    let ContractError::ArtifactRejected { reason, .. } =
+                        failure.to_contract_error()
+                    else {
+                        panic!("not a rejection: {source}");
+                    };
+                    assert!(
+                        reason.ends_with(": too many validation steps"),
+                        "{source}: {reason}"
+                    );
+                    let mut parts = reason.splitn(3, ':');
+                    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{reason}");
+                    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{reason}");
+                }
+            }
+        }
+        let first_ok = first_ok.unwrap_or_else(|| panic!("never accepted: {source}"));
+        assert!(first_ok > 0, "{source}");
+        assert!(
+            validate_with(&module, &Budget::with_limit(first_ok + 1)).is_ok(),
+            "{source}"
+        );
+    }
+}
+
+/// 受理される最大の `n`（`1..=limit` の範囲）。
+fn deepest_accepted(limit: usize, build: impl Fn(usize) -> String) -> usize {
+    (1..=limit)
+        .take_while(|&n| check_source(&build(n)).is_ok())
+        .last()
+        .expect("some depth is accepted")
+}
+
+// TASK-1619: 深い型の鎖と呼び出しの鎖が、既定の試験のスレッドのまま受理の規則と資源の検証まで通る。
+#[test]
+fn deep_rule_inputs_validate() {
+    let structs = |n: usize| {
+        let mut source = String::from("struct S0 { a: u32 }\n");
+        for i in 1..n {
+            source.push_str(&format!("struct S{i} {{ a: S{} }}\n", i - 1));
+        }
+        source.push_str(&format!("var<private> v: S{};\n", n - 1));
+        source
+    };
+    let deepest = deepest_accepted(MAX_REFERENCE_DEPTH + 4, structs);
+    assert!(deepest >= MAX_REFERENCE_DEPTH - 4, "{deepest}");
+    accept(&structs(deepest));
+    let arrays = |n: usize| {
+        format!(
+            "var<private> v: {}u32{};\n",
+            "array<".repeat(n),
+            ", 1>".repeat(n)
+        )
+    };
+    let deepest = deepest_accepted(MAX_NESTING_DEPTH + 4, arrays);
+    assert!(deepest >= MAX_NESTING_DEPTH - 4, "{deepest}");
+    accept(&arrays(deepest));
+    let calls = |n: usize| {
+        let mut source = String::from("fn h0() {\n    discard;\n}\n");
+        for i in 1..n {
+            source.push_str(&format!("fn h{i}() {{ h{}(); }}\n", i - 1));
+        }
+        source.push_str(&format!("@fragment fn f() {{ h{}(); }}\n", n - 1));
+        source
+    };
+    let deepest = deepest_accepted(MAX_REFERENCE_DEPTH + 4, calls);
+    assert!(deepest >= MAX_REFERENCE_DEPTH - 4, "{deepest}");
+    let source = calls(deepest);
+    accept(&source);
+    let source = format!(
+        "{source}@compute @workgroup_size(1) fn c() {{ h{}(); }}\n",
+        deepest - 1
+    );
+    reject_at(&source, "discard", "discard needs a fragment entry point");
 }
