@@ -228,9 +228,10 @@ pub fn resolve_render_entry(
     };
     let mut selected = None;
     for (index, function) in functions {
-        if check_stage(stage, declared(function).unwrap_or(Declared::Compute)).is_err()
-            || declared(function).is_none()
-        {
+        let Some(d) = declared(function) else {
+            continue;
+        };
+        if check_stage(stage, d).is_err() {
             continue;
         }
         if selected.is_some() {
