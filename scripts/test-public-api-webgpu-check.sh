@@ -246,6 +246,9 @@ put("core_fn_handle_other_crate", d)
 d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 63))]])})
 d["paths"]["63"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "other", "Inner"], "kind": "struct"}
 put("core_fn_handle_other_name", d)
+d = core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 64))]])})
+d["paths"]["64"] = {"crate_id": 0, "path": ["fandhe_silicon_core", "other", PH], "kind": "struct"}
+put("core_fn_handle_other_module", d)
 put("core_fn_handle_unresolved", core_base({"5": sfn(5, "pipeline_compile_info", [SELF, ["p", ref(rph(PH, 99))]])}))
 put("core_fn_self_only", core_base({"5": sfn(5, "new_pipeline", [SELF])}))
 d_broken = core_base({"5": sfn(5, "new_pipeline", [])})
@@ -822,6 +825,7 @@ check "handle の slice は外さない" 1 - "check=pipeline-create reason=no-pi
 check "Option<handle> は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_option)"
 check "core 以外の同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_crate)"
 check "paths が core の別名の型は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_name)"
+check "core 内の別モジュールの同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_module)"
 check "解決できない id の handle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_unresolved)"
 check "名前の最後が PipelineHandleX は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_x)"
 check "handle だけを受ける関数でも (1) の語は照合する" 1 - "item=compile_pipeline_zzblock kind=function word=zzblock" --config "${C}" --json "$(J core_fn_handle_blocking)"

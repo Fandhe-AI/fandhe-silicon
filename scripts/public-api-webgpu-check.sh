@@ -34,7 +34,7 @@
 #   F1 公開の関数・メソッドのうち、名前を `_` で区切って小文字にした語に pipeline と生成の語（create / build / compile / load /
 #      make / new）が 1 つずつ以上あるものは、引数の型か generics に `PipelineInput`（パスの最後の区切りで照合。参照・入れ子・
 #      `impl Into<..>` の中を含む）を持つこと。持たない関数は違反（ネイティブの成果物だけを受け付ける口を作らない）。
-#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外すと、`paths` で core の `PipelineHandle` と確かめられるもの
+#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外すと、`paths` の完全なパスが `fandhe_silicon_core::execution::PipelineHandle` と一致するもの
 #      （作った後のパイプラインの handle だけを受ける操作）は生成の関数に数えない（その handle は `PipelineInput` を通した生成からしか得られない）。
 #   形の崩れ（attrs・variants が並びでない、variant の id が解決できない、名前が当たった関数の sig が読めない）は終了コード 2。
 #   `--json` の経路で core の文書が無いときは E1・E2 をかけず、`record:` の pipeline_input_checked=0 で明示する（F1 と
@@ -148,6 +148,7 @@ CREATE_WORDS = ("create", "build", "compile", "load", "make", "new")
 EXTERNAL_INTEROP = "ExternalInterop"
 SEMAPHORE_HANDLE = "ImportedSemaphoreHandle"
 HANDLE_PATH = (CORE_CRATE, "execution", SEMAPHORE_HANDLE)
+PIPELINE_HANDLE_PATH = (CORE_CRATE, "execution", PIPELINE_HANDLE)
 SUBMIT_WORDS = ("submit",)
 WAIT_PARAM = "wait"
 INTEROP_OPS = ("export_memory", "import_memory", "export_semaphore", "import_semaphore")
@@ -288,7 +289,7 @@ def reads_pipeline_handle_only(doc, inputs):
     ent = doc["paths"].get(str(rpath["id"]))
     pth = ent.get("path") if isinstance(ent, dict) else None
     return (isinstance(pth, list) and bool(pth) and all(isinstance(x, str) for x in pth)
-            and pth[0] == CORE_CRATE and pth[-1] == PIPELINE_HANDLE)
+            and tuple(pth) == PIPELINE_HANDLE_PATH)
 
 
 def is_pipeline_create(name):
