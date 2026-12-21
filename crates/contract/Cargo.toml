@@ -633,5 +633,9 @@ required-features = ["wgsl"]
 name = "wgsl_entry_point_front"
 required-features = ["wgsl"]
 
+[[test]]
+name = "wgsl_validation_front"
+required-features = ["wgsl"]
+
 [lints]
 workspace = true
