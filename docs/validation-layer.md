@@ -221,7 +221,7 @@ device の要る試験は、同じコマンドに `-- --ignored` を付けたも
 | ---- | ---------- |
 | `outcome_keeps_the_variant_and_bytes_and_drops_ids_and_messages`（純粋） | `Err` の種類とバイト列を残し、識別子と文言を落とすこと |
 | `correct_memory_calls_return_the_same_values_with_and_without_the_layer` | 確保・書き込み・読み戻し・コピー・クリア・投入・待ちの行が、層の有無で一致すること |
-| `memory_misuse_is_rejected_before_the_inner_device` | 用途の足りない書き込み・読み戻し・コピーと解放後の handle が、層つきは `ValidationFailed`、層なしは `InvalidArgument` で拒まれること |
+| `memory_misuse_is_rejected_before_the_inner_device` | 用途の足りない書き込み・読み戻し・コピーが、層つきは `ValidationFailed`、層なしは `InvalidArgument` で拒まれること。解放後の handle への書き込みは層が照らさず中へ渡し、層の有無で同じ `Err` の種類になること |
 | `layer_is_checked_before_the_always_on_checks_on_the_device` | 用途も範囲も合わない書き込みが、層つきでは `ValidationFailed` になること |
 | `correct_dispatch_returns_the_same_output_with_and_without_the_layer` | パイプラインの作成から投入・待ち・読み戻しまでの行と出力が、層の有無で一致すること |
 | `dispatch_misuse_is_rejected_and_the_encoder_stays_usable` | `STORAGE` の無い出力を束ねた投入が拒まれ、同じ記録先への正しい投入の出力が期待どおりになること |
