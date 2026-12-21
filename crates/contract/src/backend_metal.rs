@@ -37063,6 +37063,304 @@ mod imp {
         }
     }
 
+    /// バッファの明示の破棄の device の要る試験（TASK-324）。破棄したバッファが再利用の一覧へ回らないこと、
+    /// 使用中のバッファの手放しが回収の点まで遅れること、拒む入力で何も変わらないことを照らす。
+    /// 経過の照らしは、門の上限（`GATE_EXPIRY`）の半分。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod buffer_destroy_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        type Reads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// 同じ識別子・世代・払い出し元のハンドルを作り直す。
+        fn dup(handle: &BufferHandle) -> BufferHandle {
+            BufferHandle::__backend_new(
+                handle.__backend_generation(),
+                handle.__backend_id(),
+                handle.__backend_device_id(),
+                handle.size(),
+                handle.usage(),
+            )
+        }
+
+        /// 門を仕込み、`src` の全体を `dst` へ写す投入を流す。
+        fn gated_copy(device: &MetalDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        /// `poll` が `Complete` を返すまで 1 ms ごとに確かめる。`WAIT_LIMIT` を過ぎたら落とす。
+        fn poll_until_complete(device: &MetalDevice, token: SubmitToken) {
+            let started = Instant::now();
+            while device.poll(token) != CompletionState::Complete {
+                assert!(
+                    started.elapsed() < WAIT_LIMIT,
+                    "poll did not reach Complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // MEM-43
+        /// 使っていないバッファの `destroy` は再利用の一覧へ回さず、次の確保はネイティブの確保になる。
+        /// 対照の `free` は一覧に入り、次の確保がそれを再利用する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_an_unused_buffer_skips_the_reuse_pool() {
+            let device = new_device();
+            let doomed = buffer_with(&device, &ramp());
+            let pool_before = device.test_pool_len();
+            MemoryOps::destroy(&device, doomed);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before);
+            let native_before = device.test_native_allocation_calls();
+            let reuse_before = device.test_pool_reuse_count();
+            let fresh = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(device.test_native_allocation_calls(), native_before + 1);
+            assert_eq!(device.test_pool_reuse_count(), reuse_before);
+            device.free(fresh);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            let reuse_before = device.test_pool_reuse_count();
+            let _reused = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(device.test_pool_reuse_count(), reuse_before + 1);
+        }
+
+        // MEM-43
+        /// 識別子 0・`u64::MAX`・破棄した後の写し・世代違い・別の device の識別子のハンドルの `destroy` は何も変えない。
+        /// 自分のバッファは `upload` が通り、最後に破棄できる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_foreign_unknown_or_stale_handles_is_ignored() {
+            let device = new_device();
+            let own = buffer_with(&device, &ramp());
+            let gone = buffer_with(&device, &ramp());
+            let gone_copy = dup(&gone);
+            MemoryOps::destroy(&device, gone);
+            let own_slot = device.test_slot_of(&own).expect("slot");
+            let pool_before = device.test_pool_len();
+            let make = |generation: u64, id: u64, device_id: u64| {
+                BufferHandle::__backend_new(generation, id, device_id, LEN, rw())
+            };
+            let g = own.__backend_generation();
+            let id = own.__backend_id();
+            let dev = own.__backend_device_id();
+            let ignored = [
+                make(g, 0, dev),
+                make(g, u64::MAX, dev),
+                gone_copy,
+                make(g.wrapping_add(1), id, dev),
+                make(g, id, dev.wrapping_add(1)),
+            ];
+            for handle in ignored {
+                MemoryOps::destroy(&device, handle);
+                assert_eq!(device.test_slot_of(&own), Some(own_slot));
+                assert_eq!(device.test_pool_len(), pool_before);
+                assert_eq!(device.test_pending_release_count(), 0);
+            }
+            device.upload(&own, 0, &[7; 4]).expect("upload");
+            MemoryOps::destroy(&device, own);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        // MEM-43
+        /// 門で止めたコピーの元を `destroy` すると、手放しは回収の点まで遅れ、再利用の一覧へは回らない。
+        /// 完了の後の回収で手放しを遅らせた一覧が空になり、写し先は投入の時点の内容になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_a_buffer_of_a_gated_copy_defers_until_reclaim() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let pool_before = device.test_pool_len();
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            MemoryOps::destroy(&device, src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        // MEM-43
+        /// 待ちが `Timeout` で戻った投入のバッファの `destroy` は、回収の点を通しても手放しを遅らせた一覧に残る。
+        /// 門を開けて完了した後に、その一覧が空になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_a_buffer_of_a_timed_out_submission_keeps_it() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            assert_eq!(
+                device.wait_blocking(token, Some(Duration::from_millis(100))),
+                Err(ContractError::Timeout)
+            );
+            MemoryOps::destroy(&device, src);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            poll_until_complete(&device, token);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        // MEM-43
+        /// 破棄したバッファを使うコピーの記録は `InvalidArgument`。記録の後に元を破棄したコピーの投入も
+        /// `InvalidArgument` で、投入の数は増えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_destroyed_buffer_is_rejected_by_later_records_and_submissions() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let src_copy = dup(&src);
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            MemoryOps::destroy(&device, src);
+            let submitted_before = device.test_submitted_count();
+            let submit = device.submit(enc, &[]);
+            assert!(
+                matches!(submit, Err(ContractError::InvalidArgument(_))),
+                "{submit:?}"
+            );
+            assert_eq!(device.test_submitted_count(), submitted_before);
+            let mut later = device.create_encoder();
+            let record = device.copy_buffer_to_buffer(&mut later, &src_copy, 0, &dst, 0, LEN);
+            assert!(
+                matches!(record, Err(ContractError::InvalidArgument(_))),
+                "{record:?}"
+            );
+        }
+
+        // MEM-43
+        /// 門で止めた投入が参照するバッファに待たせた読み戻しは、`destroy` の中で 1 回だけ `InvalidArgument` で呼ばれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_cancels_a_waiting_read() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let token = gated_copy(&device, &src, &dst);
+            let seen: Reads = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            device.download_async(
+                &dst,
+                0,
+                LEN,
+                Box::new(move |result| sink.lock().expect("lock").push(result)),
+            );
+            assert!(seen.lock().expect("lock").is_empty());
+            device.memory().destroy(dst);
+            {
+                let calls = seen.lock().expect("lock");
+                assert_eq!(calls.len(), 1);
+                assert!(
+                    matches!(calls[0], Err(ContractError::InvalidArgument(_))),
+                    "{:?}",
+                    calls[0]
+                );
+            }
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(seen.lock().expect("lock").len(), 1);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        // MEM-43
+        /// 模擬のロストの後の `destroy` は panic せず、表から外れる。写しの 2 回目は何もしない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_after_a_simulated_loss_does_not_panic() {
+            let device = new_device();
+            let buf = buffer_with(&device, &ramp());
+            let copy = dup(&buf);
+            assert_eq!(
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown)
+                ),
+                Ok(())
+            );
+            MemoryOps::destroy(&device, buf);
+            assert_eq!(device.test_slot_of(&copy), None);
+            MemoryOps::destroy(&device, copy);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        // MEM-43
+        /// 門で止めた投入が参照するバッファを `destroy` した後、門を開けずに device を落としても panic せず、上限を待たずに戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_the_device_with_a_deferred_destroy_does_not_panic() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            MemoryOps::destroy(&device, src);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert_eq!(device.test_pending_release_count(), 1);
+            drop(device);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+    }
+
     /// ロストの後の解放の保留の回収の device の要る試験（TASK-322）。門で止めた投入が参照するバッファを `free` して保留にし、
     /// 模擬のロストの後に、ロストの前の印の `poll`・`poll_ex` が `Lost` のまま保留を回収することを照らす。
     /// 回収の点は、ロストの前の印の `poll`・`poll_ex`。経過の照らしは、門の上限（`GATE_EXPIRY`）の半分。
