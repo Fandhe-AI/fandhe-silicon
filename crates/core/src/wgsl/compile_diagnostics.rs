@@ -142,7 +142,7 @@ mod tests {
         compile_diagnostics(source, entry, &[], &[], &Caps, backend)
     }
 
-    // TASK-1621: 通るソースは 3 つの backend で空の一覧。
+    // TASK-1621: 通るソースは 全 backend で空の一覧。
     #[test]
     fn accepted_source_is_empty() {
         for backend in BACKENDS {
