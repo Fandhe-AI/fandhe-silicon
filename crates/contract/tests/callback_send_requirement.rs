@@ -82,6 +82,8 @@ impl MemoryOps for Stub {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 impl CommandQueue for Stub {

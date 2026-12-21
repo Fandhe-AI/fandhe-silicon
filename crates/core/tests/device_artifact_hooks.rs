@@ -89,6 +89,8 @@ impl MemoryOps for NoMemory {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 /// 何も投入しない最小の投入の窓口。

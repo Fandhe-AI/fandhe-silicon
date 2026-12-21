@@ -94,6 +94,8 @@ impl MemoryOps for NoMemory {
     }
 
     fn free(&self, _: BufferHandle) {}
+
+    fn destroy(&self, _: BufferHandle) {}
 }
 
 struct Interop;

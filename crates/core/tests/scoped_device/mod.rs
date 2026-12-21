@@ -264,6 +264,10 @@ impl MemoryOps for Counted {
         self.op("free");
     }
 
+    fn destroy(&self, _: BufferHandle) {
+        self.op("MemoryOps::destroy");
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         _: &mut CommandEncoder,
@@ -1812,6 +1816,7 @@ fn base_others() -> Vec<Other> {
             d.memory().download_async(&buffer(), 0, 4, Box::new(|_| {}))
         }),
         ("free", |d| d.memory().free(buffer())),
+        ("MemoryOps::destroy", |d| d.memory().destroy(buffer())),
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),

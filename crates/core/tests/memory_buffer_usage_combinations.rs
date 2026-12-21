@@ -121,6 +121,8 @@ impl MemoryOps for PassThroughOps {
     }
 
     fn free(&self, _buffer: BufferHandle) {}
+
+    fn destroy(&self, _buffer: BufferHandle) {}
 }
 
 /// 128 通りで `allocate` → `usage()` を照合し、渡した値と食い違った mask を返す。

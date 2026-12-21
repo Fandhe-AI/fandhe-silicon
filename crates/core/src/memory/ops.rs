@@ -72,6 +72,79 @@ pub trait MemoryOps {
     /// ハンドルを値で受け取って解放する。呼んだ後に同じハンドルは使えない。
     fn free(&self, buffer: BufferHandle);
 
+    /// ハンドルを値で受け取って破棄する。呼んだ後に同じハンドルは使えない（TASK-324）。
+    ///
+    /// `Result` を返さない。使用中（終わっていない投入が参照している）でも待たず、拒まない。
+    /// 戻った時点でネイティブの資源の手放しが済んだとは限らず、使用中だったときは、
+    /// そのバッファを使った投入が終わった後の回収で手放す。
+    /// `free` と違い、再利用の一覧へ回さず、0 埋めもしない。
+    ///
+    /// 範囲・束縛の値が生きている間は、元のハンドルを渡すコードはコンパイルが通らない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let s = buffer.as_entire_slice();
+    ///     ops.destroy(buffer);
+    ///     let _ = s.size();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let binding = buffer.as_entire_slice().to_buffer_binding();
+    ///     ops.destroy(buffer);
+    ///     let _ = binding.is_ok();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let resource = buffer.as_entire_binding();
+    ///     ops.destroy(buffer);
+    ///     let _ = resource.is_ok();
+    /// }
+    /// ```
+    ///
+    /// 渡した後のハンドルは、もう一度渡すことも使うこともできない。
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     ops.destroy(buffer);
+    ///     ops.free(buffer);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     ops.destroy(buffer);
+    ///     let _ = ops.upload(&buffer, 0, &[0]);
+    /// }
+    /// ```
+    ///
+    /// 範囲・束縛の値を使い終えた後は渡せる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let size = buffer.as_entire_slice().size();
+    ///     let binding_ok = buffer.as_entire_binding().is_ok();
+    ///     ops.destroy(buffer);
+    ///     let _ = (size, binding_ok);
+    /// }
+    /// ```
+    fn destroy(&self, buffer: BufferHandle);
+
     /// `src` の `src_offset` から `size` バイトを `dst` の `dst_offset` へ写す操作を `encoder` に記録する。記録は投入まで効かない。
     fn copy_buffer_to_buffer(
         &self,
@@ -94,8 +167,8 @@ pub trait MemoryOps {
 
     /// 解放待ちの個数。観測できない背後実装は既定の `None` を返す（MEM-82 のポインタ）。
     ///
-    /// 数えるのは、`free` が解放を保留したバッファで、回収の点で保留から外れるまで数える。
-    /// 投入が終わった後も外れるまでは数え、数えを読んでも保留は外れない。
+    /// 数えるのは、`free` と `destroy` が手放しを遅らせたバッファの合計で、回収の点で外れるまで数える。
+    /// 投入が終わった後も外れるまでは数え、数えを読んでも外れない。
     fn pending_release_count(&self) -> Option<u64> {
         None
     }

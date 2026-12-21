@@ -667,6 +667,11 @@ mod pure_tests {
             self.inner.memory().free(buffer);
         }
 
+        fn destroy(&self, buffer: BufferHandle) {
+            self.state.live.set(self.state.live.get() - 1);
+            self.inner.memory().destroy(buffer);
+        }
+
         fn copy_buffer_to_buffer(
             &self,
             encoder: &mut CommandEncoder,

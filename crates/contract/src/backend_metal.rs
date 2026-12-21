@@ -10238,6 +10238,8 @@ mod render_custom_port_tests {
         }
 
         fn free(&self, _: BufferHandle) {}
+
+        fn destroy(&self, _: BufferHandle) {}
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -18884,6 +18886,8 @@ mod imp {
             }
 
             fn free(&self, _: BufferHandle) {}
+
+            fn destroy(&self, _: BufferHandle) {}
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -19957,6 +19961,15 @@ mod imp {
         Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
+    /// 表から外したバッファの手放し方。
+    #[derive(Clone, Copy)]
+    enum ReleaseTo {
+        /// 0 埋めして再利用の一覧へ回す（`free`）。
+        Pool,
+        /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+        Native,
+    }
+
     /// device が持つバッファの 1 本。
     struct BufferEntry {
         /// Metal のバッファ。`free` で表から外すまで device が保持する。
@@ -19990,7 +20003,7 @@ mod imp {
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外してゼロ化し、再利用の一覧へ回す。device の Drop ではゼロ化せずに落とす。
-        pending: PendingReleases<BufferEntry>,
+        pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
@@ -22054,8 +22067,11 @@ mod imp {
                     subs.is_finished(sequence, |group| self.group_state_settled(group))
                 })
             };
-            for entry in finished {
-                self.retire_entry(entry);
+            for (entry, to) in finished {
+                match to {
+                    ReleaseTo::Pool => self.retire_entry(entry),
+                    ReleaseTo::Native => drop(entry),
+                }
             }
             let released = {
                 let mut sets = self.lock_query_sets();
@@ -26087,6 +26103,30 @@ mod imp {
         /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で
         /// 1 回だけ `InvalidArgument` で呼ぶ（内容は渡さない。どの錠も持たずに呼ぶ）。
         fn free(&self, buffer: BufferHandle) {
+            self.release_buffer(buffer, ReleaseTo::Pool);
+        }
+
+        /// 明示の破棄。表から外し、再利用の一覧へ回さず 0 埋めもせずにネイティブの資源を手放す。
+        ///
+        /// 使った投入が終わっていなければ待たず拒まず、回収の点で手放す。
+        /// 別の device・表に無い識別子・世代違いのハンドルは何もしない。読み戻しの待ちの扱いは `free` と同じ。
+        fn destroy(&self, buffer: BufferHandle) {
+            self.release_buffer(buffer, ReleaseTo::Native);
+        }
+
+        /// 解放の保留の一覧にあるバッファの数を `Some` で返す。
+        ///
+        /// 数えるのは、`free` と `destroy` が手放しを遅らせたバッファの合計で、回収の点で外れるまで数える。
+        /// 1 つの投入が参照するバッファも 1 つずつ数える。
+        /// 数を読むだけでは一覧から外さない（TASK-320）。
+        fn pending_release_count(&self) -> Option<u64> {
+            Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
+        }
+    }
+
+    impl MetalDevice {
+        /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
+        fn release_buffer(&self, buffer: BufferHandle, to: ReleaseTo) {
             if buffer.__backend_device_id() != self.id {
                 return;
             }
@@ -26114,26 +26154,22 @@ mod imp {
                 };
                 if in_use {
                     let uses = std::mem::take(&mut entry.in_flight);
-                    buffers.pending.push(uses, entry);
+                    buffers.pending.push(uses, (entry, to));
                     (None, cancelled)
                 } else {
                     (Some(entry), cancelled)
                 }
             };
             if let Some(entry) = entry {
-                self.retire_entry(entry);
+                match to {
+                    ReleaseTo::Pool => self.retire_entry(entry),
+                    // どの錠も持たずに、ネイティブの資源をここで手放す。
+                    ReleaseTo::Native => drop(entry),
+                }
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
                 std::panic::resume_unwind(payload);
             }
-        }
-
-        /// 解放の保留の一覧にあるバッファの数を `Some` で返す。
-        ///
-        /// 1 つの投入が参照するバッファも 1 つずつ数え、回収の点で一覧から外れるまで数える。
-        /// 数を読むだけでは一覧から外さない（TASK-320）。
-        fn pending_release_count(&self) -> Option<u64> {
-            Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
     }
 

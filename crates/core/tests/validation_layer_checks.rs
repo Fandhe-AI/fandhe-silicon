@@ -870,6 +870,10 @@ impl MemoryOps for Switchable {
         self.inner.free(buffer);
     }
 
+    fn destroy(&self, buffer: BufferHandle) {
+        self.inner.destroy(buffer);
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,
