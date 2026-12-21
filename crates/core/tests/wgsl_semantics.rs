@@ -1274,15 +1274,8 @@ fn non_finite_results_are_rejected() {
 fn conversions_out_of_range_are_rejected() {
     // 範囲が指すのは変換の呼び出しの全体。
     for expression in [
-        "i32(2147483648.0f)",
-        "i32(-2147483904.0f)",
-        "u32(4294967296.0f)",
-        "u32(-1.0f)",
-        "i32(3e9)",
-        "u32(-1.0)",
         "i32(3000000000)",
         "u32(-1)",
-        "vec2<i32>(vec2<f32>(1.0, 3e9))",
         "f32(1e39)",
         "f16(65520.0f)",
         "f16(-65520.0f)",
@@ -1300,10 +1293,27 @@ fn conversions_out_of_range_are_rejected() {
     }
     // 実行されない枝の中の定数式も照らす。
     assert_rejected(&[(
-        "fn f() {\n    if false {\n        let a = i32(3e9f);\n    }\n}",
+        "fn f() {\n    if false {\n        let a = i32(3000000000);\n    }\n}",
         "3:17: value is out of range for the conversion target",
-        "i32(3e9f)",
+        "i32(3000000000)",
     )]);
+}
+
+// ART-177
+#[test]
+fn float_to_integer_conversions_clamp_to_the_bounds() {
+    assert_constants(&[
+        ("i32(3e9f)", "2147483520i"),
+        ("i32(-3e9f)", "-2147483647i - 1i"),
+        ("i32(2147483648.0f)", "2147483520i"),
+        ("i32(-2147483904.0f)", "-2147483647i - 1i"),
+        ("u32(4294967296.0f)", "4294967040u"),
+        ("u32(-1.0f)", "0u"),
+        ("i32(3e9)", "2147483647i"),
+        ("u32(-1.0)", "0u"),
+        ("u32(1e20)", "4294967295u"),
+        ("vec2<i32>(vec2<f32>(1.0, 3e9))", "vec2(1i, 2147483520i)"),
+    ]);
 }
 
 // ART-177

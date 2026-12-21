@@ -363,7 +363,7 @@ mod tests {
             "var v = 1; v = 2 / 0;",
             "if 1 / 0 == 1 { }",
             "var v = 1; v += 1 / 0;",
-            "const x = i32(1.0e10);",
+            "const x = i32(3000000000);",
         ] {
             let source = format!("fn f() {{ {body} }}");
             assert!(check_source(&source).is_err(), "{body}");

@@ -63,7 +63,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 試験 | 入力と返し |
 | ---- | ---------- |
-| `constant_conversions_out_of_range_are_rejected` | 範囲外の定数の変換は位置つきの句で拒否される |
+| `constant_conversions_out_of_range_are_rejected` | 抽象の整数の範囲外の定数の変換は位置つきの句で拒否される |
 | `rejection_reason_has_no_spelling` | 拒否の `reason` に入力の綴りが載らない |
 | `runtime_conversions_are_accepted` | 実行時の値の変換は拒否されない |
 | `rule_violating_inputs_pass_check_source` | 規則の違反になる入力のうち、`check_source` は拒否しないものがある |

@@ -657,7 +657,8 @@ fn finite_float(target: Scalar, x: f64) -> Result<ScalarValue, &'static str> {
     }
 }
 
-/// スカラーを `target` へ変換する（構築子の変換。抽象の整数は範囲を照らし、具体の整数はビットを読み替える）。
+/// スカラーを `target` へ変換する（構築子の変換。抽象の整数は範囲を照らし、具体の整数はビットを読み替える。
+/// 浮動小数から整数は、範囲の外なら境界の値へ寄せる）。
 fn convert_scalar(v: &ScalarValue, target: Scalar) -> Result<ScalarValue, &'static str> {
     if v.scalar() == target {
         return Ok(*v);
@@ -688,10 +689,44 @@ fn convert_scalar(v: &ScalarValue, target: Scalar) -> Result<ScalarValue, &'stat
         return finite_float(target, int_to_float(target, i));
     }
     let x = v.as_float().ok_or(CONVERT_RANGE)?;
-    if int_info(target).is_some() {
-        return ScalarValue::from_int(target, x.trunc() as i128).ok_or(CONVERT_RANGE);
+    if let Some((bits, signed)) = int_info(target) {
+        let value = float_to_int_clamped(x, float_precision(v.scalar()), bits, signed);
+        return ScalarValue::from_int(target, value).ok_or(CONVERT_RANGE);
     }
     finite_float(target, x)
+}
+
+/// 浮動小数の元の型の仮数の幅（暗黙の先頭の 1 を含む）。
+fn float_precision(source: Scalar) -> u32 {
+    match float_kind(source) {
+        Some(FloatKind::F16) => 11,
+        Some(FloatKind::F32) => 24,
+        _ => 53,
+    }
+}
+
+/// 0 の方向へ切り捨てた値が整数の型の範囲の外なら、変換先と元の型の両方で
+/// 正確に表せる最も近い境界の値へ寄せる。`precision` は元の型の仮数の幅。
+fn float_to_int_clamped(x: f64, precision: u32, bits: u32, signed: bool) -> i128 {
+    let magnitude_bits = if signed { bits - 1 } else { bits };
+    let max: i128 = if magnitude_bits > precision {
+        (1i128 << magnitude_bits) - (1i128 << (magnitude_bits - precision))
+    } else {
+        (1i128 << magnitude_bits) - 1
+    };
+    let min: i128 = if signed {
+        -(1i128 << magnitude_bits)
+    } else {
+        0
+    };
+    let t = x.trunc();
+    if t >= max as f64 {
+        max
+    } else if t <= min as f64 {
+        min
+    } else {
+        t as i128
+    }
 }
 
 /// 自動の変換。抽象の葉だけを変える。
@@ -2567,9 +2602,9 @@ mod tests {
 
     #[test]
     fn conversions() {
-        assert_eq!(rej("i32(3e9)"), CONVERT_RANGE);
-        assert_eq!(rej("u32(-1.0)"), CONVERT_RANGE);
-        assert_eq!(rej("i32(3e9f)"), CONVERT_RANGE);
+        assert_eq!(val("i32(3e9)"), s(V::I32(i32::MAX)));
+        assert_eq!(val("u32(-1.0)"), s(V::U32(0)));
+        assert_eq!(val("i32(3e9f)"), s(V::I32(2_147_483_520)));
         assert_eq!(rej("f16(70000.0)"), CONVERT_RANGE);
         assert_eq!(rej("u32(-1)"), CONVERT_RANGE);
         assert_eq!(val("i32(1.9)"), s(V::I32(1)));
@@ -2583,6 +2618,44 @@ mod tests {
         assert_eq!(val("f32(1.0h)"), s(V::F32(1.0)));
         assert_eq!(val("f16(1.5f)"), s(V::F16(0x3E00)));
         assert_eq!(val("i32(2.5f) + 1"), s(V::I32(3)));
+    }
+
+    #[test]
+    fn float_to_integer_conversions_clamp_to_the_bounds() {
+        assert_eq!(val("i32(3e9f)"), s(V::I32(2_147_483_520)));
+        assert_eq!(val("i32(-3e9f)"), s(V::I32(i32::MIN)));
+        assert_eq!(val("i32(2147483648.0f)"), s(V::I32(2_147_483_520)));
+        assert_eq!(val("i32(-2147483904.0f)"), s(V::I32(i32::MIN)));
+        assert_eq!(val("u32(4294967296.0f)"), s(V::U32(4_294_967_040)));
+        assert_eq!(val("u32(-1.0f)"), s(V::U32(0)));
+        assert_eq!(val("i32(3e9)"), s(V::I32(i32::MAX)));
+        assert_eq!(val("u32(1e20)"), s(V::U32(u32::MAX)));
+        assert_eq!(
+            val("vec2<i32>(vec2<f32>(1.0, 3e9))"),
+            ConstValue::Vector(vec![V::I32(1), V::I32(2_147_483_520)])
+        );
+
+        let conv = |v: ScalarValue, t: WgslScalar| convert_scalar(&v, Scalar::Concrete(t));
+        let big16 = V::F16(0x7BFF); // 65504
+        let neg16 = V::F16(0xFBFF); // -65504
+        assert_eq!(conv(big16, WgslScalar::U16), Ok(V::U16(65504)));
+        assert_eq!(conv(neg16, WgslScalar::U16), Ok(V::U16(0)));
+        assert_eq!(conv(big16, WgslScalar::I16), Ok(V::I16(32752)));
+        assert_eq!(conv(neg16, WgslScalar::I16), Ok(V::I16(i16::MIN)));
+        assert_eq!(conv(V::F32(1e10), WgslScalar::I16), Ok(V::I16(i16::MAX)));
+        assert_eq!(
+            conv(V::F32(1e30), WgslScalar::I64),
+            Ok(V::I64(i64::MAX - (1 << 39) + 1))
+        );
+        assert_eq!(
+            conv(V::F64(1e30), WgslScalar::I64),
+            Ok(V::I64(i64::MAX - (1 << 10) + 1))
+        );
+        assert_eq!(
+            conv(V::AbstractFloat(1e30), WgslScalar::U64),
+            Ok(V::U64(u64::MAX - (1 << 11) + 1))
+        );
+        assert_eq!(conv(V::AbstractFloat(-1.0), WgslScalar::U64), Ok(V::U64(0)));
     }
 
     #[test]

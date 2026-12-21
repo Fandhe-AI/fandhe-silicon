@@ -593,9 +593,9 @@ fn runtime_float_to_integer_is_accepted() {
 
 // TASK-1619: 定数式の範囲外の変換は、検証の前の段で拒否される。
 #[test]
-fn constant_float_to_integer_stops_before_validation() {
-    assert!(check_source("const c = i32(3e9f);").is_err());
-    assert!(check_source("fn f() { let i = u32(-1.0f); }").is_err());
+fn constant_conversion_out_of_range_stops_before_validation() {
+    assert!(check_source("const c = i32(3000000000);").is_err());
+    assert!(check_source("fn f() { let i = u32(-1); }").is_err());
 }
 
 const TEX: &str =

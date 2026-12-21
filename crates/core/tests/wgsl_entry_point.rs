@@ -420,7 +420,9 @@ fn expressions_over_reached_declarations_are_evaluated() {
             named_u32("n", 0),
         ),
         (
-            format!("override f: f32;\nvar<private> p: i32 = i32(f);\n{tail} {{ p = 1; }}"),
+            format!(
+                "override f: f32;\nvar<private> p: i32 = i32(quantizeToF16(f));\n{tail} {{ p = 1; }}"
+            ),
             named_f32("f", 3.0),
             named_f32("f", 1.0e10),
         ),
