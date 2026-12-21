@@ -13,6 +13,7 @@ use super::typecheck::{Checker, LocalTypes, Stage};
 use super::typecheck_stmt::Seen;
 use super::types::{ArrayCount, Type};
 use super::validate::Budget;
+use super::validate_layout::OverrideCounts;
 
 const OUT_OF_BOUNDS: &str = "constant index is out of bounds";
 const NO_VALUE: &str = "constant index has no value";
@@ -77,6 +78,32 @@ pub(super) fn check_indices<'x>(
     evaluator: &ConstEvaluator<'_>,
     budget: &Budget,
 ) -> Result<(), SemanticError> {
+    scan_indices(checker, locals, seen, evaluator, None, budget)
+}
+
+/// `override` を代入した後の値で、添字を長さに照らす。
+///
+/// 添字の段が `override` の式も評価し、値が無ければ見ない。個数が `override` の配列は `counts` の個数で照らす。
+pub(super) fn check_indices_with_counts<'x>(
+    checker: &Checker<'_>,
+    locals: &LocalTypes,
+    seen: &Seen<'x>,
+    evaluator: &ConstEvaluator<'_>,
+    counts: OverrideCounts<'_>,
+    budget: &Budget,
+) -> Result<(), SemanticError> {
+    scan_indices(checker, locals, seen, evaluator, Some(counts), budget)
+}
+
+/// 作業列で式をたどり、添字を判定する共通の走査。`counts` が `Some` のときは代入した後の照合。
+fn scan_indices<'x>(
+    checker: &Checker<'_>,
+    locals: &LocalTypes,
+    seen: &Seen<'x>,
+    evaluator: &ConstEvaluator<'_>,
+    counts: Option<OverrideCounts<'_>>,
+    budget: &Budget,
+) -> Result<(), SemanticError> {
     let mut pending: Vec<&'x Expression> = Vec::new();
     match *seen {
         Seen::Expression(e) => pending.push(e),
@@ -117,7 +144,7 @@ pub(super) fn check_indices<'x>(
                 // 基底と添字を型づけし直す手間を数える。
                 budget.tick(indices, e.span)?;
                 checker.for_each_index(locals, p, &mut |inner, index, span| {
-                    check_one(checker, locals, evaluator, inner, index, span)
+                    check_one(checker, locals, evaluator, counts, inner, index, span)
                 })?;
             }
         }
@@ -130,19 +157,32 @@ fn check_one(
     checker: &Checker<'_>,
     locals: &LocalTypes,
     evaluator: &ConstEvaluator<'_>,
+    counts: Option<OverrideCounts<'_>>,
     inner: &Type,
     index: &Expression,
     span: Span,
 ) -> Result<(), SemanticError> {
-    if checker.value(locals, index)?.stage != Stage::Const {
+    let stage = checker.value(locals, index)?.stage;
+    let after_override = counts.is_some() && stage == Stage::Override;
+    if stage != Stage::Const && !after_override {
         return Ok(());
     }
     let value = match evaluator.evaluate(checker, locals, index)? {
         Some(ConstValue::Scalar(v)) => v.as_int(),
         _ => None,
-    }
-    .ok_or_else(|| SemanticError::new(NO_VALUE, index.span))?;
-    match index_bound(inner) {
+    };
+    let value = match value {
+        Some(v) => v,
+        None if after_override => return Ok(()),
+        None => return Err(SemanticError::new(NO_VALUE, index.span)),
+    };
+    let bound = match (index_bound(inner), counts) {
+        (Some(IndexBound::Override(d)), Some(counts)) => {
+            Some(counts(d).map_or(IndexBound::Override(d), |n| IndexBound::Known(u64::from(n))))
+        }
+        (bound, _) => bound,
+    };
+    match bound {
         Some(bound) => check_constant_index(value, &bound, span),
         None => Ok(()),
     }

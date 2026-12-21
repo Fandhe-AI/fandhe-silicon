@@ -70,16 +70,16 @@ impl Budget {
     }
 }
 
-/// 検証の失敗。診断は重大度 `Error` の 1 件。
+/// 検証の失敗。診断は重大度 `Error` の 1 件で、拒否の値と同じ内容を持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ValidationFailure {
+pub struct ValidationFailure {
     diagnostics: Vec<CompileDiagnostic>,
     rejection: ContractError,
 }
 
 impl ValidationFailure {
     /// 意味の検査の誤りから作る。拒否は診断を `artifact_rejected` に当てたもの。
-    fn semantic(error: SemanticError, source: &str) -> Self {
+    pub(super) fn semantic(error: SemanticError, source: &str) -> Self {
         let diagnostic = error.to_diagnostic(source);
         Self {
             rejection: artifact_rejected(&diagnostic),
@@ -89,7 +89,7 @@ impl ValidationFailure {
 
     /// 受理の規則の関数が返した拒否を、そのまま運ぶ。
     /// 診断の文言は、`reason` から `location` の前置きを除いたもの。
-    fn rejection(error: ContractError, location: Option<DiagnosticLocation>) -> Self {
+    pub(super) fn rejection(error: ContractError, location: Option<DiagnosticLocation>) -> Self {
         let message = match &error {
             ContractError::ArtifactRejected { reason, .. } => {
                 let prefix = location.map(|l| format!("{}:{}: ", l.line, l.column));
@@ -128,17 +128,17 @@ impl ValidationFailure {
     }
 
     /// 診断の一覧。
-    pub(super) fn diagnostics(&self) -> &[CompileDiagnostic] {
+    pub fn diagnostics(&self) -> &[CompileDiagnostic] {
         &self.diagnostics
     }
 
     /// 診断の一覧を取り出す。
-    pub(super) fn into_diagnostics(self) -> Vec<CompileDiagnostic> {
+    pub fn into_diagnostics(self) -> Vec<CompileDiagnostic> {
         self.diagnostics
     }
 
     /// 拒否の値。
-    pub(super) fn to_contract_error(&self) -> ContractError {
+    pub fn to_contract_error(&self) -> ContractError {
         self.rejection.clone()
     }
 }

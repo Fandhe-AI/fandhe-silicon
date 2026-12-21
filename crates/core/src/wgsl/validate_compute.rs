@@ -1,0 +1,486 @@
+//! compute の入口点 1 つ分の検証の入口と、検証済みの結果の型（TASK-1619）。
+//!
+//! 信頼しない WGSL のソースを、構文・意味・規則・入口点の解決・`override` の代入・
+//! 束縛の集合・上限・能力の順に照らし、全部通ったときだけ結果を返す。
+//! 失敗は固定の英語の句と位置で、入口点の名前や入力の断片を載せない。panic せず、新しい再帰を持たない。
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use super::acceptance::EnabledExtensions;
+use super::ast::{Declaration, Expression, FunctionDecl};
+use super::check::{CheckedModule, check_source};
+use super::const_eval::ConstEvaluator;
+use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
+use super::extensions::check_language_extensions;
+use super::implicit_types::check_implicit_types;
+use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
+use super::resolve::SemanticError;
+use super::span::Span;
+use super::typecheck::{Checker, LocalTypes};
+use super::typecheck_stmt::{Seen, observe_bodies};
+use super::validate::{Budget, EntryPoint, ValidationFailure, validate};
+use super::validate_accept::{Acceptor, RuleFailure};
+use super::validate_entry::check_entry_io_with;
+use super::validate_index::check_indices_with_counts;
+use super::validate_layout::{LayoutFailure, check_reached_variable_layouts, struct_layouts};
+use super::validate_usage::variable_binding;
+use super::workgroup_size::apply_override_values;
+use crate::binding::ShaderStageSet;
+use crate::capability::{BackendKind, Capabilities};
+use crate::error::ContractError;
+use crate::execution::PipelineConstant;
+use crate::limit_value::LimitValue;
+use crate::value_key::{
+    LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+    LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+};
+
+/// 検証の手数の上限。
+const MAX_STEPS: u64 = 1_048_576;
+
+const BINDING_MISSING: &str = "resource binding is not in the provided set";
+const SIZE_OVER_LIMIT: &str = "workgroup size exceeds the device limit";
+const LIMIT_UNAVAILABLE: &str = "device limit value is unavailable";
+const ENTRY_UNAVAILABLE: &str = "entry point is unavailable";
+const RULE_STOP: &str = "type rule rejected";
+const INTERNAL_BORROW: &str = "validation state is unavailable";
+
+/// 束縛の 1 件。`@group` と `@binding` の組。
+///
+/// ```
+/// use fandhe_silicon_core::wgsl::WgslBinding;
+/// let b = WgslBinding::new(1, 2);
+/// assert_eq!((b.group, b.binding), (1, 2));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct WgslBinding {
+    /// `@group` の値。
+    pub group: u32,
+    /// `@binding` の値。
+    pub binding: u32,
+}
+
+impl WgslBinding {
+    /// 組から作る。
+    #[must_use]
+    pub const fn new(group: u32, binding: u32) -> Self {
+        Self { group, binding }
+    }
+}
+
+/// 検証を通した compute の入口点。
+///
+/// 外から構造体式では作れない。[`validate_compute`] が返す。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::wgsl::ValidatedCompute;
+/// let _ = ValidatedCompute { entry_point: String::new(), workgroup_size: [1, 1, 1] };
+/// ```
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct ValidatedCompute {
+    entry_point: String,
+    workgroup_size: [u32; 3],
+}
+
+impl ValidatedCompute {
+    /// 入口点の名前。渡された名前そのまま。
+    pub fn entry_point(&self) -> &str {
+        &self.entry_point
+    }
+
+    /// `override` を代入した後の `@workgroup_size`。省いた次元は 1。
+    pub fn workgroup_size(&self) -> [u32; 3] {
+        self.workgroup_size
+    }
+}
+
+impl std::fmt::Debug for ValidatedCompute {
+    /// 名前を出さない（大きさだけ）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidatedCompute")
+            .field("workgroup_size", &self.workgroup_size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `Seen` の範囲。
+fn seen_span(seen: &Seen<'_>) -> Span {
+    match *seen {
+        Seen::Expression(e) => e.span,
+        Seen::Call(c) => c.span,
+        Seen::Type(t) => t.span,
+        Seen::Write { span, .. } => span,
+    }
+}
+
+/// 位置の無い拒否をそのまま運ぶ。
+fn carried(error: ContractError) -> ValidationFailure {
+    ValidationFailure::rejection(error, None)
+}
+
+fn entry_function<'m>(module: &'m CheckedModule, entry: &ComputeEntry) -> Option<&'m FunctionDecl> {
+    let (unit, _, _) = module.parts();
+    let slot = usize::try_from(entry.declaration()).ok()?;
+    match unit.declarations.get(slot) {
+        Some(Declaration::Function(f)) => Some(f),
+        _ => None,
+    }
+}
+
+/// 上限の鍵 1 つの値。`None` は上限なし。読めなければ `Err`。
+fn limit_of<C: Capabilities + ?Sized>(
+    capabilities: &C,
+    key: crate::value_key::ValueKey,
+) -> Result<Option<u64>, ()> {
+    match capabilities.query_value(key).value() {
+        Some(LimitValue::Integer(n)) => Ok(Some(n)),
+        Some(LimitValue::Unlimited) => Ok(None),
+        _ => Err(()),
+    }
+}
+
+/// 代入した後の `@workgroup_size` を、次元ごとの上限と呼び出し数の上限に照らす。
+fn check_limits<C: Capabilities + ?Sized>(
+    size: [u32; 3],
+    capabilities: &C,
+    span: Span,
+    source: &str,
+) -> Result<(), ValidationFailure> {
+    let fail = |message: &'static str| {
+        ValidationFailure::semantic(SemanticError::new(message, span), source)
+    };
+    let keys = [
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    ];
+    for (value, key) in size.iter().zip(keys) {
+        match limit_of(capabilities, key).map_err(|()| fail(LIMIT_UNAVAILABLE))? {
+            Some(limit) if u64::from(*value) > limit => return Err(fail(SIZE_OVER_LIMIT)),
+            _ => {}
+        }
+    }
+    let invocations = limit_of(capabilities, LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP)
+        .map_err(|()| fail(LIMIT_UNAVAILABLE))?;
+    let product = size
+        .iter()
+        .try_fold(1u64, |acc, &v| acc.checked_mul(u64::from(v)))
+        .ok_or_else(|| fail(SIZE_OVER_LIMIT))?;
+    match invocations {
+        Some(limit) if product > limit => Err(fail(SIZE_OVER_LIMIT)),
+        _ => Ok(()),
+    }
+}
+
+/// 信頼しない WGSL のソースを、compute の入口点 1 つ分だけ検証する。
+///
+/// 照らす順は、入口点の名前、ソースの意味の検査、規則の検証、入口点の解決、
+/// `override` の代入と評価、代入した後の添字とレイアウト、`bindings` の集合、`workgroup` の上限、
+/// `capabilities` に照らした受理の規則。最初の 1 件で止め、誤りの種類は次のとおり。
+/// 名前に NUL があれば `InvalidArgument`、それ以外の拒否は `ArtifactRejected`
+/// （CUDA で描画の段を指したときだけ `Unsupported`）。
+/// 入口点から届く `@group`・`@binding` つきの `var` は、`bindings` の集合に入っていなければならない。
+/// 集合の並びと重複は結果に効かず、届かない `var` と集合だけにある組は拒否しない。
+/// 上限が読めない、または超えているときは拒否する。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::wgsl::{WgslBinding, validate_compute};
+/// struct Open;
+/// static LIMITS: LimitsTable = LimitsTable {
+///     max_buffer_bytes: u64::MAX,
+///     max_dispatch_dims: [u32::MAX; 3],
+///     max_texture_size: u32::MAX,
+/// };
+/// impl Capabilities for Open {
+///     fn query(&self, _: FeatureId) -> CapabilityLevel { CapabilityLevel::S2 }
+///     fn limits(&self) -> &LimitsTable { &LIMITS }
+/// }
+/// let source = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+///     @compute @workgroup_size(4) fn main() { a[0] = 1u; }";
+/// // 上限の値を答えない能力は拒否される。
+/// let missing = validate_compute(source, "main", &[WgslBinding::new(0, 0)], &[], &Open, BackendKind::Vulkan);
+/// assert!(missing.is_err());
+/// ```
+pub fn validate_compute<C: Capabilities + ?Sized>(
+    source: &str,
+    entry_point: &str,
+    bindings: &[WgslBinding],
+    constants: &[PipelineConstant<'_>],
+    capabilities: &C,
+    backend: BackendKind,
+) -> Result<ValidatedCompute, ValidationFailure> {
+    check_entry_point_name(entry_point).map_err(carried)?;
+    let module = check_source(source).map_err(|f| {
+        ValidationFailure::rejection(
+            f.to_contract_error(),
+            f.diagnostics().first().and_then(|d| d.location),
+        )
+    })?;
+    let validated = validate(&module)?;
+    let entry = resolve_compute_entry(&module, entry_point, backend).map_err(carried)?;
+    let evaluation = resolve_override_expressions(&module, &entry, constants).map_err(carried)?;
+    let (unit, source, resolution) = module.parts();
+    let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
+    let function = entry_function(&module, &entry)
+        .ok_or_else(|| failed(SemanticError::new(ENTRY_UNAVAILABLE, Span::new(0, 0))))?;
+    let reached = validated
+        .entries()
+        .iter()
+        .find(|e| e.declaration == entry.declaration())
+        .ok_or_else(|| failed(SemanticError::new(ENTRY_UNAVAILABLE, function.name.span)))?;
+    let budget = Budget::with_limit(MAX_STEPS);
+
+    let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
+    apply_override_values(unit, &evaluator, evaluation.overrides()).map_err(carried)?;
+    let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
+    let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
+
+    check_reached(&module, &checker, &evaluator, &evaluation, reached, &budget)?;
+    check_bindings(
+        &checker, &evaluator, unit, source, reached, bindings, &budget,
+    )?;
+    let size_span = function
+        .attributes
+        .iter()
+        .find(|a| a.name.text(source) == Some("workgroup_size"))
+        .map_or(function.name.span, |a| a.span);
+    check_limits(evaluation.workgroup_size(), capabilities, size_span, source)?;
+    check_acceptance(
+        &module,
+        &checker,
+        &validated_stages(&module, &validated),
+        validated.enabled(),
+        validated.entries(),
+        capabilities,
+        &evaluator,
+        &budget,
+    )?;
+    Ok(ValidatedCompute {
+        entry_point: entry.name().to_string(),
+        workgroup_size: evaluation.workgroup_size(),
+    })
+}
+
+/// 宣言ごとの段の和。
+fn validated_stages(
+    module: &CheckedModule,
+    validated: &super::validate::Validated<'_>,
+) -> Vec<ShaderStageSet> {
+    let (unit, _, _) = module.parts();
+    (0..unit.declarations.len())
+        .map(|i| validated.stages_of(u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect()
+}
+
+/// 代入した後の添字とレイアウトを、選んだ入口点から届く宣言だけで見直す。
+fn check_reached(
+    module: &CheckedModule,
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    evaluation: &OverrideEvaluation,
+    reached: &EntryPoint,
+    budget: &Budget,
+) -> Result<(), ValidationFailure> {
+    let (unit, source, resolution) = module.parts();
+    let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
+    let counts = |d: u32| evaluation.array_count(d);
+    let located = |e: LayoutFailure| match e {
+        LayoutFailure::Semantic(e) => failed(e),
+        LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
+    };
+    let structs = struct_layouts(
+        checker, unit, source, resolution, evaluator, &counts, budget,
+    )
+    .map_err(located)?;
+    check_reached_variable_layouts(checker, unit, &structs, &counts, &reached.variables, budget)
+        .map_err(located)?;
+
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &slot in &reached.functions {
+        let declaration = usize::try_from(slot)
+            .ok()
+            .and_then(|i| unit.declarations.get(i));
+        if let Some(Declaration::Function(f)) = declaration
+            && let Some(end) = f.span.end()
+        {
+            ranges.push((f.span.offset, end));
+        }
+    }
+    let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
+        let span = seen_span(&seen);
+        if !ranges
+            .iter()
+            .any(|&(start, end)| span.offset >= start && span.offset < end)
+        {
+            return Ok(());
+        }
+        budget.tick(1, span)?;
+        check_indices_with_counts(checker, locals, &seen, evaluator, &counts, budget)
+    };
+    observe_bodies(checker, unit, resolution, &observer).map_err(failed)
+}
+
+/// 届く `var` の `(@group, @binding)` が `bindings` の集合に入っていることを照らす。
+fn check_bindings(
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    unit: &super::ast::TranslationUnit,
+    source: &str,
+    reached: &EntryPoint,
+    bindings: &[WgslBinding],
+    budget: &Budget,
+) -> Result<(), ValidationFailure> {
+    let provided: HashSet<(u32, u32)> = bindings.iter().map(|b| (b.group, b.binding)).collect();
+    let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
+    for &slot in &reached.variables {
+        let Some(Declaration::Variable(variable)) = usize::try_from(slot)
+            .ok()
+            .and_then(|i| unit.declarations.get(i))
+        else {
+            continue;
+        };
+        budget.tick(1, variable.span).map_err(failed)?;
+        let key = variable_binding(checker, evaluator, variable, source).map_err(failed)?;
+        if let Some(key) = key
+            && !provided.contains(&key)
+        {
+            return Err(failed(SemanticError::new(BINDING_MISSING, variable.span)));
+        }
+    }
+    Ok(())
+}
+
+/// 受理の規則を本物の能力で走らせ直し、言語拡張と暗に入る型も照らす。
+#[allow(clippy::too_many_arguments)]
+fn check_acceptance<'a, C: Capabilities + ?Sized>(
+    module: &'a CheckedModule,
+    checker: &Checker<'a>,
+    stages: &[ShaderStageSet],
+    enabled: &EnabledExtensions,
+    entries: &[EntryPoint],
+    capabilities: &C,
+    evaluator: &ConstEvaluator<'_>,
+    budget: &Budget,
+) -> Result<(), ValidationFailure> {
+    let (unit, source, resolution) = module.parts();
+    let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
+    check_language_extensions(unit, source, capabilities).map_err(carried)?;
+    let rule_error = |e: RuleFailure| match e {
+        RuleFailure::Semantic(e) => failed(e),
+        RuleFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
+    };
+    let acceptor = Acceptor::new(checker, unit, source, resolution, enabled, budget)
+        .map_err(failed)?
+        .with_capabilities(capabilities);
+    acceptor
+        .declarations(checker, unit, stages)
+        .map_err(rule_error)?;
+    let rule_slot: RefCell<Option<(ContractError, Span)>> = RefCell::new(None);
+    let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {
+        let span = seen_span(&seen);
+        budget.tick(1, span)?;
+        match acceptor.seen(checker, locals, &seen, stages) {
+            Ok(()) => Ok(()),
+            Err(RuleFailure::Semantic(e)) => Err(e),
+            Err(RuleFailure::Rule { error, span }) => {
+                let mut slot = rule_slot
+                    .try_borrow_mut()
+                    .map_err(|_| SemanticError::new(INTERNAL_BORROW, span))?;
+                *slot = Some((error, span));
+                Err(SemanticError::new(RULE_STOP, span))
+            }
+        }
+    };
+    observe_bodies(checker, unit, resolution, &observer).map_err(|e| match rule_slot.take() {
+        Some((error, span)) => ValidationFailure::located(error, span, source),
+        None => failed(e),
+    })?;
+    check_entry_io_with(
+        checker,
+        (unit, source, resolution),
+        evaluator,
+        enabled,
+        entries,
+        budget,
+        capabilities,
+    )
+    .map_err(rule_error)?;
+    check_implicit_types(module, capabilities).map_err(carried)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parser::MAX_NESTING_DEPTH;
+    use super::*;
+    use crate::capability::{CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable};
+    use crate::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+    use crate::value_key::ValueKey;
+
+    /// 上限の 4 つの鍵に整数を返す能力。`limited` が偽なら値を答えない。
+    struct Caps {
+        limited: bool,
+    }
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: u64::MAX,
+        max_dispatch_dims: [u32::MAX; 3],
+        max_texture_size: u32::MAX,
+    };
+
+    impl Capabilities for Caps {
+        fn query(&self, _feature: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+
+        fn query_value(&self, _key: ValueKey) -> LimitValueQuery {
+            if !self.limited {
+                return UNLISTED_LIMIT_VALUE_QUERY;
+            }
+            LimitValueQuery::with_value(
+                CapabilityLevel::S2,
+                Some(CapabilityEvidence::RuntimeApi),
+                LimitValue::Integer(1024),
+            )
+            .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+        }
+    }
+
+    fn run(source: &str, limited: bool) -> Result<ValidatedCompute, ValidationFailure> {
+        validate_compute(
+            source,
+            "e",
+            &[],
+            &[],
+            &Caps { limited },
+            BackendKind::Vulkan,
+        )
+    }
+
+    // TASK-1619: 受理と、上限の値が読めない拒否。
+    #[test]
+    fn accepts_and_rejects() {
+        let source = "@compute @workgroup_size(4, 2) fn e() {}";
+        assert_eq!(run(source, true).unwrap().workgroup_size(), [4, 2, 1]);
+        assert!(run(source, false).is_err());
+    }
+
+    // TASK-1619: 深い入力でもスタックを溢れさせない。
+    #[test]
+    fn deep_expression_does_not_overflow() {
+        let depth = MAX_NESTING_DEPTH - 8;
+        let source = format!(
+            "fn f() -> u32 {{ return {}1u{}; }}\n@compute @workgroup_size(1) fn e() {{}}",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        assert!(run(&source, true).is_ok());
+    }
+}

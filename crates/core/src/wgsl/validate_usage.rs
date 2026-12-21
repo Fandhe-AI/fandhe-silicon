@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use super::acceptance::AddressSpace;
-use super::ast::{Attribute, Declaration, TranslationUnit};
+use super::ast::{Attribute, Declaration, TranslationUnit, VariableDecl};
 use super::const_eval::ConstEvaluator;
 use super::overrides::constant_integer;
 use super::resolve::SemanticError;
@@ -50,6 +50,18 @@ fn attribute_u32(
     u32::try_from(value)
         .map(Some)
         .map_err(|_| SemanticError::new(BINDING_VALUE, attribute.span))
+}
+
+/// 変数 1 件の `(@group, @binding)`。どちらかが無ければ `None`。
+pub(super) fn variable_binding(
+    checker: &Checker<'_>,
+    evaluator: &ConstEvaluator<'_>,
+    variable: &VariableDecl,
+    source: &str,
+) -> Result<Option<(u32, u32)>, SemanticError> {
+    let group = attribute_u32(checker, evaluator, &variable.attributes, source, "group")?;
+    let binding = attribute_u32(checker, evaluator, &variable.attributes, source, "binding")?;
+    Ok(group.zip(binding))
 }
 
 /// 宣言ごとの変数の事実の表を作る。変数でない宣言は `None`。

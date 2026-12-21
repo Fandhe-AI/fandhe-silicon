@@ -386,10 +386,39 @@ pub(super) fn check_variable_layouts(
     counts: OverrideCounts<'_>,
     budget: &Budget,
 ) -> Result<(), LayoutFailure> {
+    variable_layouts(checker, unit, structs, counts, None, budget)
+}
+
+/// 届く `var`（宣言の添字の昇順の一覧）だけを空間のレイアウトの規則に照らす。
+pub(super) fn check_reached_variable_layouts(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    structs: &[Option<StructLayout>],
+    counts: OverrideCounts<'_>,
+    reached: &[u32],
+    budget: &Budget,
+) -> Result<(), LayoutFailure> {
+    variable_layouts(checker, unit, structs, counts, Some(reached), budget)
+}
+
+/// `only` があれば、その宣言の添字だけを照らす。
+fn variable_layouts(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    structs: &[Option<StructLayout>],
+    counts: OverrideCounts<'_>,
+    only: Option<&[u32]>,
+    budget: &Budget,
+) -> Result<(), LayoutFailure> {
     for (slot, declaration) in unit.declarations.iter().enumerate() {
         let Declaration::Variable(decl) = declaration else {
             continue;
         };
+        if let Some(list) = only
+            && !u32::try_from(slot).is_ok_and(|n| list.binary_search(&n).is_ok())
+        {
+            continue;
+        }
         budget.tick(1, decl.span)?;
         let index = u32::try_from(slot)
             .map_err(|_| SemanticError::new(super::validate::TOO_MANY_STEPS, decl.span))?;
