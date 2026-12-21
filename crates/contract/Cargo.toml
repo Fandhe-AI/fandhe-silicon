@@ -230,6 +230,10 @@ name = "backend_metal_compute_extension_query"
 required-features = ["backend-metal"]
 
 [[test]]
+name = "backend_metal_pipeline_compile_info"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_capability_insufficient"
 required-features = ["backend-metal", "fault-injection"]
 

@@ -8356,6 +8356,28 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
     source: "Metal API reference",
 }];
 
+/// パイプラインのコンパイル結果の情報の 5 つの鍵の値（TASK-1688）。ほかの鍵は `None`。
+/// 操作と統計は取れるので `CUSTOM_PORT_AVAILABLE` と同じ値、レジスタ数・内部表現・occupancy は
+/// `NATIVE_PORT_NO_API` と同じ値を返す。捕捉の値によらず、台帳にも行を持たない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::pipeline_compile_info::{
+        PIPELINE_COMPILE_INFO, PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD,
+        PIPELINE_COMPILE_INFO_REPRESENTATIONS, PIPELINE_COMPILE_INFO_STATISTICS,
+        PIPELINE_OCCUPANCY,
+    };
+    if feature == PIPELINE_COMPILE_INFO || feature == PIPELINE_COMPILE_INFO_STATISTICS {
+        Some(CUSTOM_PORT_AVAILABLE)
+    } else if feature == PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD
+        || feature == PIPELINE_COMPILE_INFO_REPRESENTATIONS
+        || feature == PIPELINE_OCCUPANCY
+    {
+        Some(fandhe_silicon_core::capability::NATIVE_PORT_NO_API)
+    } else {
+        None
+    }
+}
+
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
@@ -8369,6 +8391,8 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// instance の 2 つの鍵には `NATIVE_PORT_NO_API`、device の 3 つの鍵には feature `native-handles`
 /// （テクスチャを取り込む鍵は `graphics` も）が有効なら `NATIVE_PORT_AVAILABLE`、でなければ
 /// `NATIVE_PORT_NOT_BUILT` を、表を引かずに返す。
+/// パイプラインのコンパイル結果の情報の 5 つの鍵（TASK-1688）も鍵の一覧の外にあり、捕捉の値・probe によらず
+/// `metal_pipeline_compile_info_query` の値を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -8383,6 +8407,9 @@ fn metal_capability_of(
     }
     if feature == API_RENDER_PIPELINE_AS_CUSTOM || feature == API_RENDER_PASS_AS_CUSTOM {
         return CUSTOM_PORT_AVAILABLE;
+    }
+    if let Some(q) = metal_pipeline_compile_info_query(feature) {
+        return q;
     }
     if feature == API_INSTANCE_FROM_CORE {
         return CORE_PORT_UNSUPPORTED;
@@ -18268,6 +18295,9 @@ mod imp {
     use fandhe_silicon_core::native_kernel::{
         NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
     };
+    use fandhe_silicon_core::pipeline_compile_info::{
+        CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
+    };
     use fandhe_silicon_core::query_set::{RecordedUse, ResolveLedger};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -20264,6 +20294,9 @@ mod imp {
                 BindingLayout,
             ),
         >,
+        /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
+        /// 破棄の口も上限も無いのは `map` と同じ。
+        entry_names: HashMap<u64, String>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
@@ -21934,6 +21967,7 @@ mod imp {
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
                     map: HashMap::new(),
+                    entry_names: HashMap::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
@@ -23553,19 +23587,21 @@ mod imp {
         fn register_pipeline(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
-            self.register_pipeline_requiring(state, layout, Vec::new())
+            self.register_pipeline_requiring(state, function, layout, Vec::new())
         }
 
         /// `register_pipeline` に、まとめた能力の要求の列を持たせた handle を返す（TASK-176 のポインタ）。
         fn register_pipeline_requiring(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
             requirements: Vec<Requirement>,
         ) -> Result<PipelineHandle, ContractError> {
-            let handle = self.register_pipeline_entry(state, layout)?;
+            let handle = self.register_pipeline_entry(state, function, layout)?;
             Ok(PipelineHandle::__backend_new_with_requirements(
                 handle.__backend_id(),
                 self.id,
@@ -23573,12 +23609,14 @@ mod imp {
             ))
         }
 
-        /// パイプライン状態を表に置き、要求の無い handle を返す。
+        /// パイプライン状態を表に置き、要求の無い handle を返す。作った関数の名前も別の表へ同時に置く。
         fn register_pipeline_entry(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
+            let entry_name = function.name().to_string();
             let mut pipelines = self.lock_pipelines();
             let id =
                 take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
@@ -23587,6 +23625,7 @@ mod imp {
                     detail: "pipeline id space is exhausted".into(),
                 })?;
             pipelines.map.insert(id, (state, layout.clone()));
+            pipelines.entry_names.insert(id, entry_name);
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
@@ -23679,7 +23718,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, layout)
+            self.register_pipeline(state, &function, layout)
         }
 
         /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
@@ -23701,7 +23740,7 @@ mod imp {
             let function = self.compile_function(&input, layout)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, layout)
+            self.register_pipeline(state, &function, layout)
         }
 
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
@@ -23724,7 +23763,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline_requiring(state, layout, merged)
+            self.register_pipeline_requiring(state, &function, layout, merged)
         }
 
         /// MSL の 4 つの入力のキャッシュキーを返す（TASK-501 のポインタ）。パイプラインは作らない。
@@ -23770,6 +23809,69 @@ mod imp {
                 Ok(_library) => Ok(Vec::new()),
                 Err(e) => Ok(diagnostics_from_description(source, &describe(&e))),
             }
+        }
+
+        /// パイプラインを作った入口の名前と、2 つの静的な値を返す。
+        ///
+        /// - 順: ロスト、別の device の handle（`DeviceMismatch`）、表に無い handle（描画のパイプラインの
+        ///   handle を含む。`InvalidArgument`）
+        /// - 戻り値: 実行単位 1 つ。名前は作成に使った関数の名前、説明は空、`registers_per_thread` と
+        ///   `representations` は `None`。`statistics` は `static_threadgroup_memory_length`・
+        ///   `thread_execution_width` の順の 2 件（値は `U64`、説明は空）
+        fn pipeline_compile_info(
+            &self,
+            pipeline: &PipelineHandle,
+        ) -> Result<PipelineCompileInfo, ContractError> {
+            self.check_not_lost()?;
+            if pipeline.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            let (name, static_memory, execution_width) = {
+                let pipelines = self.lock_pipelines();
+                let id = pipeline.__backend_id();
+                let Some((state, _layout)) = pipelines.map.get(&id) else {
+                    return Err(ContractError::InvalidArgument(
+                        "pipeline handle is not in this device's table".into(),
+                    ));
+                };
+                // `entry_names` は `map` と同じ錠の下で同時に入れるので、欠けは起きない。
+                // 欠けても panic せず空の名前にする。
+                let name = pipelines.entry_names.get(&id).cloned().unwrap_or_default();
+                (
+                    name,
+                    to_u64(state.staticThreadgroupMemoryLength())?,
+                    to_u64(state.threadExecutionWidth())?,
+                )
+            };
+            let statistics = vec![
+                CompileStatistic::new(
+                    "static_threadgroup_memory_length",
+                    "",
+                    CompileStatisticValue::U64(static_memory),
+                ),
+                CompileStatistic::new(
+                    "thread_execution_width",
+                    "",
+                    CompileStatisticValue::U64(execution_width),
+                ),
+            ];
+            Ok(PipelineCompileInfo::new(vec![
+                PipelineExecutableInfo::new(name, "").with_statistics(statistics),
+            ]))
+        }
+
+        /// occupancy は取れない。ロストの後は `DeviceLost`、それ以外は入力を読まずに `Unsupported`。
+        fn pipeline_occupancy(
+            &self,
+            _pipeline: &PipelineHandle,
+            _threads_per_group: u32,
+            _dynamic_group_memory_bytes: u64,
+        ) -> Result<u32, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "pipeline_occupancy",
+                backend: BACKEND,
+            })
         }
     }
 
@@ -23819,7 +23921,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, layout)
+            self.register_pipeline(state, &function, layout)
         }
     }
 
@@ -23976,7 +24078,7 @@ mod imp {
             };
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, &layout)
+            self.register_pipeline(state, &function, &layout)
         }
     }
 
@@ -27166,7 +27268,9 @@ mod imp {
                     }
                 );
                 assert_eq!(device.lock_pipelines().map.len(), before);
-                let handle = device.register_pipeline(state, &layout).expect("register");
+                let handle = device
+                    .register_pipeline(state, &function, &layout)
+                    .expect("register");
                 assert_eq!(device.lock_pipelines().map.len(), before + 1);
                 assert_eq!(handle.__backend_device_id(), device.id);
             }
@@ -28827,7 +28931,9 @@ mod imp {
                     .device
                     .newComputePipelineStateWithFunction_error(&function)
                     .expect("pipeline state");
-                let p = device.register_pipeline(state, &layout).expect("register");
+                let p = device
+                    .register_pipeline(state, &function, &layout)
+                    .expect("register");
                 assert_eq!(run_two_words(&device, &p), [11, 22]);
             }
 
@@ -40015,7 +40121,7 @@ mod imp {
                 .device
                 .newComputePipelineStateWithFunction_error(&function)
                 .expect("pipeline state");
-            d.register_pipeline_requiring(state, &layout, requirements)
+            d.register_pipeline_requiring(state, &function, &layout, requirements)
                 .expect("register")
         }
 
@@ -47927,5 +48033,84 @@ mod shared_table_tests {
         let got = upgrade_unless_lost(Some(&weak), |_| false).expect("live");
         assert!(Rc::ptr_eq(&rc, &got));
         assert!(upgrade_unless_lost(Some(&weak), |_| true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pipeline_compile_info_capability_tests {
+    //! パイプラインのコンパイル結果の情報の 5 つの鍵の値の確かめ（TASK-1688。どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+    use fandhe_silicon_core::pipeline_compile_info::{
+        PIPELINE_COMPILE_INFO, PIPELINE_COMPILE_INFO_KEYS,
+        PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD, PIPELINE_COMPILE_INFO_REPRESENTATIONS,
+        PIPELINE_COMPILE_INFO_STATISTICS, PIPELINE_OCCUPANCY,
+    };
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    fn expected(key: FeatureId) -> CapabilityQuery {
+        if key == PIPELINE_COMPILE_INFO || key == PIPELINE_COMPILE_INFO_STATISTICS {
+            CUSTOM_PORT_AVAILABLE
+        } else {
+            assert!(
+                key == PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD
+                    || key == PIPELINE_COMPILE_INFO_REPRESENTATIONS
+                    || key == PIPELINE_OCCUPANCY
+            );
+            fandhe_silicon_core::capability::NATIVE_PORT_NO_API
+        }
+    }
+
+    /// 5 つの鍵は、捕捉の値・probe の結果のどれでも同じ値を返す。
+    #[test]
+    fn pipeline_compile_info_keys_ignore_capture_and_probe() {
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for &key in PIPELINE_COMPILE_INFO_KEYS {
+            for s in captures() {
+                assert_eq!(metal_capability_of(s.as_ref(), key), expected(key));
+                for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), probe, key),
+                        expected(key),
+                        "{key:?} {s:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 実装台帳の行は 5 つの鍵を持たず、5 つの鍵以外には値を返さない。
+    #[test]
+    fn pipeline_compile_info_keys_are_not_in_the_ledger_and_query_is_closed() {
+        for row in &METAL_LEDGER_TABLE {
+            assert!(!PIPELINE_COMPILE_INFO_KEYS.contains(&row.feature));
+        }
+        for &key in PIPELINE_COMPILE_INFO_KEYS {
+            assert!(metal_pipeline_compile_info_query(key).is_some());
+        }
+        for &key in FEATURE_QUERY_KEYS {
+            assert_eq!(metal_pipeline_compile_info_query(key), None, "{key:?}");
+        }
     }
 }
