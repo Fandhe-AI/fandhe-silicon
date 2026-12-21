@@ -2,6 +2,7 @@
 
 TASK-2051 の作業のうち、Metal の背後実装が compute の拡張の鍵ごとに返す値と、それを固定する試験の所在を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。鍵の意味は [compute-extension-capability](compute-extension-capability.md) にある。
+同期の組の問合せの値は [metal-sync-combination](metal-sync-combination.md) にある。
 
 ## 記録の所在
 
