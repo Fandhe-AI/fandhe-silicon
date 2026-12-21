@@ -50,6 +50,8 @@ mod types;
 #[cfg_attr(not(test), expect(dead_code))]
 mod uniformity;
 #[cfg_attr(not(test), expect(dead_code))]
+mod uniformity_coop;
+#[cfg_attr(not(test), expect(dead_code))]
 mod uniformity_flow;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate;
@@ -69,6 +71,8 @@ mod validate_layout;
 mod validate_tests;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_types;
+#[cfg_attr(not(test), expect(dead_code))]
+mod validate_uniformity;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_usage;
 mod workgroup_size;

@@ -20,7 +20,7 @@ use super::uniformity::{FunctionGraph, NodeId, ParamNodes, RETURN, Root, START, 
 use super::validate::{Budget, TOO_MANY_STEPS};
 
 /// 一様性の要件を満たさない。
-const UNIFORMITY_VIOLATION: &str = "uniformity requirement is not met";
+pub(super) const UNIFORMITY_VIOLATION: &str = "uniformity requirement is not met";
 /// 呼び出し先の要約が無い。
 const MISSING_SUMMARY: &str = "function summary is missing";
 

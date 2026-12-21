@@ -23,6 +23,7 @@ use super::validate_flow::check_flow;
 use super::validate_index::check_indices;
 use super::validate_layout::{LayoutFailure, check_layouts};
 use super::validate_types::check_declaration_types;
+use super::validate_uniformity::check_uniformity;
 use super::validate_usage::check_entry_usage;
 use crate::binding::ShaderStageSet;
 use crate::capability::{
@@ -418,6 +419,7 @@ pub(super) fn validate_with<'m>(
         budget,
     )
     .map_err(rule_error)?;
+    check_uniformity(&checker, (unit, source, resolution), budget).map_err(failed)?;
     Ok(Validated {
         module,
         entries,
