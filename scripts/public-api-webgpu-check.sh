@@ -34,6 +34,10 @@
 #   F1 公開の関数・メソッドのうち、名前を `_` で区切って小文字にした語に pipeline と生成の語（create / build / compile / load /
 #      make / new）が 1 つずつ以上あるものは、引数の型か generics に `PipelineInput`（パスの最後の区切りで照合。参照・入れ子・
 #      `impl Into<..>` の中を含む）を持つこと。持たない関数は違反（ネイティブの成果物だけを受け付ける口を作らない）。
+#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外したパスの最後の区切りで `PipelineHandle` のもの
+#      （作った後のパイプラインの handle だけを受ける操作）は生成の関数に数えない（その handle は `PipelineInput` を通した生成からしか得られない）。
+#      ただし、`self` 以外の引数がちょうど 1 つで、その型が参照を外したパスの最後の区切りで `PipelineHandle` のもの
+#      （作った後のパイプラインの handle だけを受ける操作）は生成の関数に数えない（その handle は `PipelineInput` を通した生成からしか得られない）。
 #   形の崩れ（attrs・variants が並びでない、variant の id が解決できない、名前が当たった関数の sig が読めない）は終了コード 2。
 #   `--json` の経路で core の文書が無いときは E1・E2 をかけず、`record:` の pipeline_input_checked=0 で明示する（F1 と
 #   core 以外の文書にある定義の検出はかける）。既定の経路は core と contract がそろわなければ終了コード 2 なので常に 1。
@@ -138,6 +142,7 @@ NAME_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 # 内容の (2) の照合の名前（構造の事実なので語の一覧の conf には持たない）。
 CORE_CRATE = "fandhe_silicon_core"
 PIPELINE_INPUT = "PipelineInput"
+PIPELINE_HANDLE = "PipelineHandle"
 REQUIRED_VARIANT = "Wgsl"
 PIPELINE_WORDS = ("pipeline",)
 CREATE_WORDS = ("create", "build", "compile", "load", "make", "new")
@@ -265,6 +270,24 @@ def mentions_pipeline_input(node):
     return False
 
 
+def reads_pipeline_handle_only(inputs):
+    """self を除く引数がちょうど 1 つで、参照を外した型が PipelineHandle そのものか。入れ子は探さない。形が崩れていれば False。"""
+    rest = []
+    for ent in inputs:
+        if not (isinstance(ent, list) and len(ent) == 2 and isinstance(ent[0], str)):
+            return False
+        if ent[0] != "self":
+            rest.append(ent[1])
+    if len(rest) != 1:
+        return False
+    t = rest[0]
+    while isinstance(t, dict) and isinstance(t.get("borrowed_ref"), dict):
+        t = t["borrowed_ref"].get("type")
+    rpath = t.get("resolved_path") if isinstance(t, dict) else None
+    p = rpath.get("path") if isinstance(rpath, dict) else None
+    return isinstance(p, str) and p.split("::")[-1] == PIPELINE_HANDLE
+
+
 def is_pipeline_create(name):
     parts = name.lower().split("_")
     return any(w in parts for w in PIPELINE_WORDS) and any(w in parts for w in CREATE_WORDS)
@@ -348,6 +371,8 @@ def inspect(doc, words):
                 need(
                     isinstance(sig, dict) and isinstance(sig.get("inputs"), list),
                     "pipeline-creating function lacks a valid sig")
+                if reads_pipeline_handle_only(sig["inputs"]):
+                    continue
                 ok = mentions_pipeline_input(sig["inputs"]) or mentions_pipeline_input(fn.get("generics"))
                 pfuncs.append((clean(nm), ok))
         elif isinstance(inner.get("use"), dict):
