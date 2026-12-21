@@ -206,3 +206,49 @@ device の要る試験は、同じコマンドに `-- --ignored` を付けたも
 | 3/4 自身の push の main の run | `50658637254` |
 | run の head | `0bca61addc4ea712a5919fdcfaacff1eb40ea03c` |
 | 結論 | success |
+
+## CUDA の device での確かめ（TASK-1566）
+
+### 置き場
+
+試験は `crates/contract/src/cuda_validation_layer_device_tests.rs` にある。`crates/contract/src/lib.rs` の門は `#[cfg(all(test, feature = "backend-cuda", feature = "native-blocking-wait", feature = "test-support", feature = "api-validation", not(target_arch = "wasm32")))]`。`mod device` に内側の `cfg` は無く、device の要る試験 7 本はすべて `#[ignore]` 付き。純粋な部品 `outcome`・`variant_name` と試験 `pure_tests` は、この門を満たすビルドで流れる。
+
+### 試験
+
+同じ呼び出しの列を層なしの device と `ValidationLayer` で包んだ device に流して比べる。比べる行は、成否・`Err` の種類・読み戻したバイト列（`download_async` は callback を含む）で、handle・識別子・トークンの数値と `Err` の文言は落とす。
+
+| 試験 | 比べるもの |
+| ---- | ---------- |
+| `outcome_keeps_the_variant_and_bytes_and_drops_ids_and_messages`（純粋） | `Err` の種類とバイト列を残し、識別子と文言を落とすこと |
+| `correct_memory_calls_return_the_same_values_with_and_without_the_layer` | 確保・書き込み・読み戻し・コピー・クリア・投入・待ちの行が、層の有無で一致すること |
+| `memory_misuse_is_rejected_before_the_inner_device` | 用途の足りない書き込み・読み戻し・コピーと解放後の handle が、層つきは `ValidationFailed`、層なしは `InvalidArgument` で拒まれること |
+| `layer_is_checked_before_the_always_on_checks_on_the_device` | 用途も範囲も合わない書き込みが、層つきでは `ValidationFailed` になること |
+| `correct_dispatch_returns_the_same_output_with_and_without_the_layer` | パイプラインの作成から投入・待ち・読み戻しまでの行と出力が、層の有無で一致すること |
+| `dispatch_misuse_is_rejected_and_the_encoder_stays_usable` | `STORAGE` の無い出力を束ねた投入が拒まれ、同じ記録先への正しい投入の出力が期待どおりになること |
+| `query_resolve_misuse_is_rejected_before_the_inner_device` | `QUERY_RESOLVE` の無い出力への解決が拒まれ、正しい解決の行が層の有無で一致すること |
+| `the_layer_error_enters_the_open_scope_once_on_the_device` | 層の拒否が開いている `Validation` の scope に 1 回だけ入り、次の scope は空であること |
+
+### 流し方
+
+純粋な部品の試験は次のコマンドで流れる。Linux では passed 1・ignored 7。
+
+```sh
+cargo test -p fandhe-silicon-contract --lib --features backend-cuda,api-validation,native-blocking-wait,test-support cuda_validation_layer
+```
+
+device の要る試験は、同じコマンドに `-- --ignored` を付けて、CUDA の device がある回でだけ流す。結果は書かない。
+
+### 完了の条件の確かめ（4/4）
+
+対象は 2/4 の squash `5deffcb7cce9205455badd65274da131b1248673`（#22683）と、3/4 の squash `a88b80677e4baff78fe6ea17fbba26daf75a1b04`（#22701）。
+
+- 試験の名前を `git grep -c "fn <名前>" -- crates/contract/src/cuda_validation_layer_device_tests.rs` で 1 つずつ引いた件数は、上の 8 つともすべて 1
+- 行頭の `#[ignore` の属性（`grep -cE '^\s*#\[ignore'`）は、試験のファイルに 7。各 squash の差で増えた行は 2/4 が 3、3/4 が 4。理由の字句は全部 `"requires a CUDA device"`
+- 各 squash の `crates` の変更行で `unsafe` を含む行は 0
+- 各 squash のルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` と `crates/contract/Cargo.toml` の差は 0 行。変更は 2/4 が `lib.rs` 11 行・試験のファイル 367 行、3/4 が試験のファイルの追加 252 行・削除 2 行（`//!`）
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 自身の push の main の run | `50766805307` |
+| run の head | `a88b80677e4baff78fe6ea17fbba26daf75a1b04` |
+| 結論 | success |
