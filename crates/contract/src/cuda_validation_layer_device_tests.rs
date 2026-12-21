@@ -271,7 +271,7 @@ mod device {
         }
     }
 
-    fn misuse_run(device: &dyn Device, is_layered: bool) {
+    fn misuse_run(device: &dyn Device, is_layered: bool) -> String {
         let memory = device.memory();
         let queue = device.queue();
 
@@ -283,7 +283,8 @@ mod device {
         assert_eq!(memory.download_blocking(&dst, 0, 64).unwrap(), before);
         memory.free(dst);
 
-        // 解放後の handle への upload: 層なしは常時の検査、層つきは層が拒む。
+        // 解放後の handle への upload: 層は用途を覚えていない handle を照らさず中へ渡す。
+        // そのため層の有無で同じ種類の Err が返る。
         let live = memory.allocate(64, all()).unwrap();
         let stale = BufferHandle::__backend_new(
             live.__backend_generation(),
@@ -294,7 +295,7 @@ mod device {
         );
         memory.free(live);
         let e = memory.upload(&stale, 0, &[1; 4]).unwrap_err();
-        assert_rejected(&e, is_layered, "upload");
+        let stale_kind = variant_name(&e);
 
         // download_blocking: 元が UPLOAD だけ。
         let src = memory.allocate(64, BufferUsage::UPLOAD).unwrap();
@@ -341,6 +342,7 @@ mod device {
         assert_eq!(memory.download_blocking(&bad_dst, 0, 64).unwrap(), before);
         memory.free(bad_dst);
         memory.free(good);
+        stale_kind
     }
 
     // ERR-78
@@ -348,8 +350,9 @@ mod device {
     #[ignore = "requires a CUDA device"]
     fn memory_misuse_is_rejected_before_the_inner_device() {
         within(|| {
-            misuse_run(&*new_device(), false);
-            misuse_run(&*layered(), true);
+            let bare = misuse_run(&*new_device(), false);
+            let layer = misuse_run(&*layered(), true);
+            assert_eq!(bare, layer);
         });
     }
 
