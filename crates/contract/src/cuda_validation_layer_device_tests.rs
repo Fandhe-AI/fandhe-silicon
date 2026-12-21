@@ -556,12 +556,13 @@ mod device {
             .unwrap();
         let token = queue.submit(enc, &[]);
         log.push(outcome("submit", &token));
-        log.push(outcome(
-            "wait",
-            &queue.wait_blocking(token.unwrap(), Some(LIMIT)),
-        ));
+        let waited = queue.wait_blocking(token.unwrap(), Some(LIMIT));
+        log.push(outcome("wait", &waited));
+        // 層の有無で同じエラーが返っても通らないよう、正常な解決の成功を直接確かめる。
+        assert!(waited.is_ok(), "wait: {:?}", waited.as_ref().err());
         let read = memory.download_blocking(&good, 0, 256).map(|v| v.len());
         log.push(outcome("download good", &read));
+        assert_eq!(read.as_ref().ok(), Some(&256), "download good");
         assert_eq!(memory.download_blocking(&bad, 0, 256).unwrap(), marks);
         ops.destroy(set);
         memory.free(bad);
