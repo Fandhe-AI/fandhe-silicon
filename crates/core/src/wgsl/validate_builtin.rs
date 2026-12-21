@@ -10,10 +10,10 @@ use super::builtin_function::{
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::types::{NamedType, Scalar, TextureClass, Type};
-use super::validate::RulesOnly;
 use super::validate_accept::RuleFailure;
 use super::validate_uniformity::covered;
 use crate::binding::ShaderStageSet;
+use crate::capability::Capabilities;
 
 const UNIFORM_FLOW: &str = "call requires uniform control flow";
 
@@ -76,8 +76,10 @@ fn operand(word: &str, first: Option<&Type>, result_used: bool) -> Option<Builti
 /// `constant` は構文の上で定数式になる位置か。
 ///
 /// 一様な制御流を要する語を受理するのは、同じ検証の中で一様性の解析が必ず走る経路だけ（`validate_with`）。
-pub(super) fn check_call(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_call<C: Capabilities + ?Sized>(
     enabled: &EnabledExtensions,
+    caps: &C,
     word: &str,
     stages: ShaderStageSet,
     parameters: Option<&[Type]>,
@@ -92,7 +94,7 @@ pub(super) fn check_call(
     if constant {
         call = call.in_const_expression();
     }
-    match check_builtin_function(&call, enabled, &RulesOnly) {
+    match check_builtin_function(&call, enabled, caps) {
         Ok(BuiltinAcceptance::Accepted) => Ok(()),
         Ok(BuiltinAcceptance::RequiresUniformControlFlow) if covered(word) => Ok(()),
         Ok(_) => Err(SemanticError::new(UNIFORM_FLOW, span).into()),

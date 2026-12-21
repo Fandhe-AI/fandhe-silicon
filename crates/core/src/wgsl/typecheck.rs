@@ -1233,7 +1233,6 @@ impl<'a> Checker<'a> {
     /// 後置の式の添字ごとに、添字を当てる基底の中の型と添字の式を `visit` へ渡す。
     ///
     /// 参照・ポインタは指す先の型にして渡す。型づけの誤りは通常の型づけと同じ句で返す。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) fn for_each_index(
         &self,
         locals: &LocalTypes,

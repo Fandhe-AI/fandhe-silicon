@@ -24,6 +24,7 @@ use super::validate::{Budget, RulesOnly};
 use super::validate_builtin::check_call;
 use super::{CooperativeMatrixSize, WgslScalar};
 use crate::binding::ShaderStageSet;
+use crate::capability::Capabilities;
 use crate::error::ContractError;
 
 const UNAVAILABLE: &str = "declaration type is unavailable";
@@ -181,7 +182,8 @@ fn texture_spelling(dim: TextureDim, arrayed: bool, class: &TextureClass) -> &'s
 }
 
 /// 型の木を規則の関数に照らす走査。
-pub(super) struct Acceptor<'c> {
+pub(super) struct Acceptor<'c, C: Capabilities + ?Sized = RulesOnly> {
+    caps: &'c C,
     enabled: &'c EnabledExtensions,
     budget: &'c Budget,
     resolution: &'c Resolution,
@@ -200,7 +202,7 @@ struct Context<'a> {
     constant: bool,
 }
 
-impl<'c> Acceptor<'c> {
+impl<'c> Acceptor<'c, RulesOnly> {
     /// 構造体の要約を参照先が先の順に 1 回ずつ作る。
     pub(super) fn new(
         checker: &Checker<'_>,
@@ -271,6 +273,7 @@ impl<'c> Acceptor<'c> {
             }
         }
         Ok(Self {
+            caps: &RulesOnly,
             enabled,
             budget,
             resolution,
@@ -280,6 +283,24 @@ impl<'c> Acceptor<'c> {
         })
     }
 
+    /// 能力を差し替える。以降の規則の関数は渡した能力で照らす。
+    pub(super) fn with_capabilities<D: Capabilities + ?Sized>(
+        self,
+        caps: &'c D,
+    ) -> Acceptor<'c, D> {
+        Acceptor {
+            caps,
+            enabled: self.enabled,
+            budget: self.budget,
+            resolution: self.resolution,
+            source: self.source,
+            summaries: self.summaries,
+            functions: self.functions,
+        }
+    }
+}
+
+impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
     fn rule(result: Result<(), ContractError>, span: Span) -> Result<(), RuleFailure> {
         result.map_err(|error| RuleFailure::Rule { error, span })
     }
@@ -291,13 +312,13 @@ impl<'c> Acceptor<'c> {
         span: Span,
     ) -> Result<(), RuleFailure> {
         Self::rule(
-            check_scalar_type(s, space, self.enabled, None, &RulesOnly),
+            check_scalar_type(s, space, self.enabled, None, self.caps),
             span,
         )
     }
 
     fn atomic(&self, s: WgslScalar, space: AddressSpace, span: Span) -> Result<(), RuleFailure> {
-        Self::rule(check_atomic_type(s, space, None, &RulesOnly), span)?;
+        Self::rule(check_atomic_type(s, space, None, self.caps), span)?;
         self.scalar(s, Some(space), span)
     }
 
@@ -308,7 +329,7 @@ impl<'c> Acceptor<'c> {
         span: Span,
     ) -> Result<(), RuleFailure> {
         let enabled = self.enabled;
-        let caps = &RulesOnly;
+        let caps = self.caps;
         let opaque = |name: &str, vertex_return: bool| {
             Self::rule(
                 check_opaque_type(name, vertex_return, enabled, None, caps),
@@ -397,7 +418,7 @@ impl<'c> Acceptor<'c> {
                 },
                 Type::Pointer { space: p, store } => {
                     Self::rule(
-                        check_address_space(*p, stages, false, self.enabled, None, &RulesOnly),
+                        check_address_space(*p, stages, false, self.enabled, None, self.caps),
                         span,
                     )?;
                     pending.push((store, Some(*p)));
@@ -463,7 +484,7 @@ impl<'c> Acceptor<'c> {
                                     false,
                                     self.enabled,
                                     None,
-                                    &RulesOnly,
+                                    self.caps,
                                 ),
                                 span,
                             )?;
@@ -565,7 +586,7 @@ impl<'c> Acceptor<'c> {
                     .copied()
                     .unwrap_or(ShaderStageSet::NONE);
                 Self::rule(
-                    check_address_space(space, of, true, self.enabled, None, &RulesOnly),
+                    check_address_space(space, of, true, self.enabled, None, self.caps),
                     span,
                 )
             }
@@ -625,6 +646,7 @@ impl<'c> Acceptor<'c> {
                 .ok_or_else(|| SemanticError::new(UNAVAILABLE, call.span))?;
             check_call(
                 self.enabled,
+                self.caps,
                 word,
                 self.stages_at(call.span, context.stages),
                 typed.parameters.as_deref(),

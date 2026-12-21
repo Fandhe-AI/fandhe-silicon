@@ -30,6 +30,7 @@ use super::validate_layout::{
     LayoutFailure, Mode, StructLayout, has_override_count, layout_of, struct_layouts,
 };
 use crate::binding::ShaderStageSet;
+use crate::capability::Capabilities;
 use std::cell::OnceCell;
 
 const NEEDS_BINDING: &str = "entry point input or output needs @location or @builtin";
@@ -159,7 +160,8 @@ struct Site {
     has_task_payload: bool,
 }
 
-struct Cx<'c, 'a> {
+struct Cx<'c, 'a, C: Capabilities + ?Sized> {
+    caps: &'c C,
     checker: &'c Checker<'a>,
     unit: &'c TranslationUnit,
     source: &'a str,
@@ -171,16 +173,32 @@ struct Cx<'c, 'a> {
     layouts: OnceCell<Vec<Option<StructLayout>>>,
 }
 
-/// 入口点の入出力と、構造体の `@blend_src` の組を検証する。最初の 1 件で止める。
+/// 入口点の入出力と、構造体の `@blend_src` の組を、規則だけの能力で検証する。最初の 1 件で止める。
 pub(super) fn check_entry_io<'a>(
+    checker: &Checker<'a>,
+    parts: (&TranslationUnit, &'a str, &Resolution),
+    evaluator: &ConstEvaluator<'_>,
+    enabled: &EnabledExtensions,
+    entries: &[EntryPoint],
+    budget: &Budget,
+) -> Result<(), RuleFailure> {
+    check_entry_io_with(
+        checker, parts, evaluator, enabled, entries, budget, &RulesOnly,
+    )
+}
+
+/// `check_entry_io` を `caps` の能力で照らす。
+pub(super) fn check_entry_io_with<'a, C: Capabilities + ?Sized>(
     checker: &Checker<'a>,
     (unit, source, resolution): (&TranslationUnit, &'a str, &Resolution),
     evaluator: &ConstEvaluator<'_>,
     enabled: &EnabledExtensions,
     entries: &[EntryPoint],
     budget: &Budget,
+    caps: &C,
 ) -> Result<(), RuleFailure> {
     let cx = Cx {
+        caps,
         checker,
         unit,
         source,
@@ -197,7 +215,7 @@ pub(super) fn check_entry_io<'a>(
     Ok(())
 }
 
-impl<'a> Cx<'_, 'a> {
+impl<'a, C: Capabilities + ?Sized> Cx<'_, 'a, C> {
     fn value(&self, attribute: &Attribute) -> Result<Option<i128>, RuleFailure> {
         let Some(argument) = attribute.arguments.as_ref().and_then(|a| a.first()) else {
             return Ok(None);
@@ -587,7 +605,7 @@ impl<'a> Cx<'_, 'a> {
                 StageIoDirection::MeshOutputVariable,
                 stage_io_type(ty),
             );
-            check_builtin_value(&usage, self.enabled, &RulesOnly).map_err(|error| {
+            check_builtin_value(&usage, self.enabled, self.caps).map_err(|error| {
                 RuleFailure::Rule {
                     error,
                     span: member.span,
@@ -778,7 +796,7 @@ impl<'a> Cx<'_, 'a> {
             if site.stage == ShaderStageSet::MESH {
                 usage = usage.with_task_payload(site.has_task_payload);
             }
-            return check_builtin_value(&usage, self.enabled, &RulesOnly).map_err(|error| {
+            return check_builtin_value(&usage, self.enabled, self.caps).map_err(|error| {
                 RuleFailure::Rule {
                     error,
                     span: builtin.span,
@@ -840,7 +858,7 @@ impl<'a> Cx<'_, 'a> {
             usage = usage.with_sampling(s);
         }
         let span = interpolate.map_or(location.span, |a| a.span);
-        check_interpolation(&usage, self.enabled, &RulesOnly)
+        check_interpolation(&usage, self.enabled, self.caps)
             .map_err(|error| RuleFailure::Rule { error, span })
     }
 }

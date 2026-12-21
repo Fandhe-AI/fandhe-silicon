@@ -17,6 +17,7 @@
 //! [`resolve_workgroup_size`] は選んだ入口点の `@workgroup_size` を `override` を代入した後の値で返す。
 //! [`resolve_override_expressions`] は選んだ入口点から届く `override` を使う式を、値を代入して評価する。
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
+//! [`validate_compute`] は compute の入口点 1 つ分を検証し、通ったときだけ [`ValidatedCompute`] を返す。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;
@@ -49,31 +50,22 @@ mod typecheck_stmt;
 mod types;
 #[cfg_attr(not(test), expect(dead_code))]
 mod uniformity;
-#[cfg_attr(not(test), expect(dead_code))]
 mod uniformity_coop;
-#[cfg_attr(not(test), expect(dead_code))]
 mod uniformity_flow;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_accept;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_builtin;
-#[cfg_attr(not(test), expect(dead_code))]
+mod validate_compute;
 mod validate_entry;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_flow;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_index;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_layout;
 #[cfg(test)]
 mod validate_tests;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_types;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_uniformity;
-#[cfg_attr(not(test), expect(dead_code))]
 mod validate_usage;
 mod workgroup_size;
 
@@ -103,4 +95,6 @@ pub use type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
     check_texture_type, storage_texel_format,
 };
+pub use validate::ValidationFailure;
+pub use validate_compute::{ValidatedCompute, WgslBinding, validate_compute};
 pub use workgroup_size::resolve_workgroup_size;

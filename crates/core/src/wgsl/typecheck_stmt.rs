@@ -119,6 +119,24 @@ pub(super) fn observe_bodies(
     bodies(checker, unit, resolution, None, Some(observer), None)
 }
 
+/// `observe_bodies` を、`declarations`（昇順の宣言の添字）に入る関数の本体だけに絞る。
+pub(super) fn observe_reached_bodies(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    resolution: &Resolution,
+    observer: Observer<'_>,
+    declarations: &[u32],
+) -> Result<(), SemanticError> {
+    bodies(
+        checker,
+        unit,
+        resolution,
+        None,
+        Some(observer),
+        Some(declarations),
+    )
+}
+
 fn bodies(
     checker: &Checker<'_>,
     unit: &TranslationUnit,
