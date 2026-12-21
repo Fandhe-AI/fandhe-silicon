@@ -949,6 +949,17 @@ mod tests {
         budget: &Budget,
         run: impl FnOnce(&mut FunctionGraph<'_, '_>, &FunctionDecl, &Resolution) -> R,
     ) -> Result<R, SemanticError> {
+        analyze_with(source, name, budget, true, run)
+    }
+
+    /// `analyze` の本体。`walk_body` が偽なら本体の直線解析を経ず、仮引数の節だけを持つグラフで `run` を呼ぶ。
+    fn analyze_with<R>(
+        source: &str,
+        name: &str,
+        budget: &Budget,
+        walk_body: bool,
+        run: impl FnOnce(&mut FunctionGraph<'_, '_>, &FunctionDecl, &Resolution) -> R,
+    ) -> Result<R, SemanticError> {
         let module = check_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         let (unit, text, resolution) = module.parts();
         let evaluator = ConstEvaluator::new(unit, text, resolution);
@@ -966,7 +977,9 @@ mod tests {
         let number = u32::try_from(index).unwrap_or(u32::MAX);
         let mut fg = FunctionGraph::new(&checker, (unit, text, resolution), number, budget)?
             .unwrap_or_else(|| panic!("not a function"));
-        fg.straight_line(START, &decl.body)?;
+        if walk_body {
+            fg.straight_line(START, &decl.body)?;
+        }
         Ok(run(&mut fg, decl, resolution))
     }
 
@@ -1072,7 +1085,7 @@ mod tests {
             |stage: &str, args: &str, body: &str| format!("{stage} fn main({args}) {{ {body} }}");
         let check = |src: &str| {
             let budget = Budget::with_limit(1 << 20);
-            analyze(src, "main", &budget, |fg, decl, res| {
+            analyze_with(src, "main", &budget, false, |fg, decl, res| {
                 let first = decl
                     .parameters
                     .first()
@@ -1081,7 +1094,7 @@ mod tests {
                 let _ = fg.graph_mut().add_edge(REQUIRED, node, decl.span);
                 fg.graph().reaches(REQUIRED, UNKNOWN)
             })
-            .unwrap_or(true)
+            .unwrap_or_else(|e| panic!("{src}: {}", e.message()))
         };
         let compute = "@compute @workgroup_size(1)";
         assert!(!check(&params(
