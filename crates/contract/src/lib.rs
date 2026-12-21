@@ -188,6 +188,10 @@ mod metal_native_probe_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_air_search_device_tests;
 
+// 2 つの workgroup が flag と値で通信するカーネルの device の要る試験とその純粋な部品（TASK-2047 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_sync_combination_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,

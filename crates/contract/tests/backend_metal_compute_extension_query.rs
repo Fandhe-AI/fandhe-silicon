@@ -1,16 +1,19 @@
-//! Metal の device から問い合わせた、compute の拡張の 21 の鍵の値と、拡張の値の口の値の確認（TASK-2051 のポインタ）。
+//! Metal の device から問い合わせた、compute の拡張の 21 の鍵の値・拡張の値の口の値・同期の組の問合せの確認（TASK-2051 のポインタ）。
 //!
 //! device に触らない試験は `src/backend_metal.rs` の module `compute_extension_tests` にある。
-//! ここの 2 本は device に触るので `#[ignore]` を付け、専用の device の回でだけ流す。
-//! どちらも本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
+//! ここの 3 本は device に触るので `#[ignore]` を付け、専用の device の回でだけ流す。
+//! いずれも本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
 //! macOS 以外ではこのファイルは 0 件になる。説明は `docs/metal-compute-extension-capability.md`。
 
 #![cfg(target_os = "macos")]
 
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
-use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability::{
+    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
 use fandhe_silicon_core::compute_extension::{
-    COMPUTE_EXTENSION_KEYS, ComputeExtensionValues, DEVICE_GENERATED_DISPATCH, SPLIT_BARRIER,
+    COMPUTE_EXTENSION_KEYS, ComputeExtensionValues, DEVICE_GENERATED_DISPATCH, MemoryOrder,
+    MemoryScope, SPLIT_BARRIER, SyncCombination, SyncOperation,
 };
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -68,6 +71,50 @@ const UNKNOWN_FEATURE: CapabilityQuery = CapabilityQuery {
     unsupported_reason: Some(UnsupportedReason::UnknownFeature),
     evidence: None,
 };
+
+/// 行の有る組の値（`Unsupported`・`NotSupported`・`RuntimeApi`）。
+const NOT_SUPPORTED_RUNTIME: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NotSupported),
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
+/// 2 × 4 × 4 の 32 組を並べる。
+fn all_sync_combinations() -> Vec<SyncCombination> {
+    let operations = [SyncOperation::AtomicAccess, SyncOperation::Barrier];
+    let scopes = [
+        MemoryScope::Thread,
+        MemoryScope::Subgroup,
+        MemoryScope::Workgroup,
+        MemoryScope::Device,
+    ];
+    let orders = [
+        MemoryOrder::Relaxed,
+        MemoryOrder::Acquire,
+        MemoryOrder::Release,
+        MemoryOrder::AcqRel,
+    ];
+    let mut all = Vec::new();
+    for operation in operations {
+        for scope in scopes {
+            for order in orders {
+                all.push(SyncCombination {
+                    operation,
+                    scope,
+                    order,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// 表に行の有る 2 組（atomic の読み書き・device・acquire か release）。
+fn has_row(c: SyncCombination) -> bool {
+    c.operation == SyncOperation::AtomicAccess
+        && c.scope == MemoryScope::Device
+        && matches!(c.order, MemoryOrder::Acquire | MemoryOrder::Release)
+}
 
 /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
 fn within(body: impl FnOnce() + Send + 'static) {
@@ -172,6 +219,33 @@ fn the_extension_value_ports_return_the_current_values() {
                 assert_eq!(backend, BackendKind::Metal);
             }
             other => panic!("expected Unsupported, got {other:?}"),
+        }
+    });
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn sync_combinations_from_the_device_match_the_table() {
+    within(|| {
+        // 32 件で互いに異なる。
+        let combinations = all_sync_combinations();
+        assert_eq!(combinations.len(), 32);
+        for (i, c) in combinations.iter().enumerate() {
+            assert!(!combinations[..i].contains(c), "{c:?}");
+        }
+
+        let device = new_device();
+        // 同じ問合せを繰り返しても同じ値を返すこと。
+        for &c in &combinations {
+            let q = device.query_sync_combination(c);
+            assert_eq!(q.level, CapabilityLevel::Unsupported, "{c:?}");
+            if has_row(c) {
+                assert!(q == UNKNOWN_FEATURE || q == NOT_SUPPORTED_RUNTIME, "{c:?}");
+            } else {
+                assert_eq!(q, UNKNOWN_FEATURE, "{c:?}");
+            }
+            // 2 回目の問合せが 1 回目と同じ値を返すこと。
+            assert_eq!(device.query_sync_combination(c), q, "{c:?}");
         }
     });
 }
