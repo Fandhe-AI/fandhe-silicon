@@ -190,6 +190,16 @@ impl StubMemory {
         }
     }
 
+    /// 自分の払い出したハンドルなら表・用途・台帳から外す。別の device・解放済みは何もしない。
+    fn release_buffer(&self, buffer: BufferHandle) {
+        let mut guard = lock(&self.buffers);
+        if self.check(&mut guard.map, &buffer).is_ok() {
+            guard.map.remove(&buffer.__backend_id());
+            guard.usages.remove(&buffer.__backend_id());
+            lock(&self.ledger).release(buffer.__backend_id());
+        }
+    }
+
     /// ハンドルが自分の払い出したものか照合し、表の中の記録を返す。
     fn check<'a>(
         &self,
@@ -354,12 +364,11 @@ impl MemoryOps for StubMemory {
     }
 
     fn free(&self, buffer: BufferHandle) {
-        let mut guard = lock(&self.buffers);
-        if self.check(&mut guard.map, &buffer).is_ok() {
-            guard.map.remove(&buffer.__backend_id());
-            guard.usages.remove(&buffer.__backend_id());
-            lock(&self.ledger).release(buffer.__backend_id());
-        }
+        self.release_buffer(buffer);
+    }
+
+    fn destroy(&self, buffer: BufferHandle) {
+        self.release_buffer(buffer);
     }
 }
 

@@ -87,6 +87,8 @@ macro_rules! stub_required_methods {
         }
 
         fn free(&self, _buffer: BufferHandle) {}
+
+        fn destroy(&self, _buffer: BufferHandle) {}
     };
 }
 

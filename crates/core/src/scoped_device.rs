@@ -162,6 +162,10 @@ impl MemoryOps for ScopedDevice {
         self.inner.memory().free(buffer)
     }
 
+    fn destroy(&self, buffer: BufferHandle) {
+        self.inner.memory().destroy(buffer)
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,

@@ -99,6 +99,10 @@ impl MemoryOps for Stub {
     fn free(&self, buffer: BufferHandle) {
         self.store.borrow_mut().remove(&buffer.__backend_id());
     }
+
+    fn destroy(&self, buffer: BufferHandle) {
+        self.store.borrow_mut().remove(&buffer.__backend_id());
+    }
 }
 
 #[test]

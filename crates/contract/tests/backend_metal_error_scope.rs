@@ -90,6 +90,10 @@ impl MemoryOps for FailingAllocation {
         self.target().memory().free(buffer);
     }
 
+    fn destroy(&self, buffer: BufferHandle) {
+        self.target().memory().destroy(buffer);
+    }
+
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,

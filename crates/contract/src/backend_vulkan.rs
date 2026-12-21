@@ -3943,6 +3943,11 @@ impl MemoryOps for VulkanDevice {
         }
     }
 
+    /// 明示の破棄。内部の `destroy_buffer` へ渡す。
+    fn destroy(&self, buffer: BufferHandle) {
+        self.destroy_buffer(buffer)
+    }
+
     /// 解放を保留しているバッファの数を返す。
     ///
     /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
@@ -3957,8 +3962,6 @@ impl VulkanDevice {
     ///
     /// 別 device・表に無い識別子・世代違いのハンドルは何もしない。最後に使った投入が終わっていなければ待たず拒まず、
     /// `free` と同じ保留の列に積み、既存の回収の点で手放す（TASK-337）。
-    // 契約の口（`MemoryOps`）からは呼ばない。この module の試験だけが呼ぶ。
-    #[allow(dead_code)]
     fn destroy_buffer(&self, buffer: BufferHandle) {
         let mut buffers = self.lock();
         let Some(mut entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
