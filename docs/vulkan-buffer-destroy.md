@@ -211,3 +211,13 @@ buffer_destroy_device_tests::free_returns_a_used_buffer_to_the_reuse_pool_but_de
 | 2/4 | 破棄したバッファの扱いの device の要る試験を足す | #13876 |
 | 3/4 | 使用中のバッファの破棄と `free` との違いの device の要る試験を足す | #13877 |
 | 4/4 | 完了の条件の確かめ | #13878 |
+
+## 共通の口からの呼び出し（TASK-324）
+
+`destroy_buffer` は、共通の口 `MemoryOps::destroy` の実装（`impl MemoryOps` の `fn destroy`）から呼ばれる。上の節の「共通の口には足さず」の行は、`destroy_buffer` を呼ぶ入口が `MemoryOps` に無かった時点の記述である。
+
+```sh
+git grep -n "fn destroy(&self" -- crates/contract/src/backend_vulkan.rs
+```
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-324。ポインタのみ）。Metal の所在は [metal-buffer-destroy.md](metal-buffer-destroy.md)。

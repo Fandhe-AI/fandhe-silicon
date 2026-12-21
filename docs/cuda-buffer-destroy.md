@@ -210,3 +210,13 @@ make deny (cargo-deny): success
 make verify (fmt + clippy + test): success
 make verify + build-profiles (macos-latest): success
 ```
+
+## 共通の口からの呼び出し（TASK-324）
+
+`destroy_buffer` は、共通の口 `MemoryOps::destroy` の実装（`impl MemoryOps` の `fn destroy`）から呼ばれる。
+
+```sh
+git grep -n "fn destroy(&self" -- crates/contract/src/backend_cuda.rs
+```
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-324。ポインタのみ）。Metal の所在は [metal-buffer-destroy.md](metal-buffer-destroy.md)。
