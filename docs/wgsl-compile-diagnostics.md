@@ -1,0 +1,74 @@
+# WGSL の診断の一覧（TASK-1621）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+## 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| ファイル | `crates/core/src/wgsl/compile_diagnostics.rs` |
+| 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏（`wgsl/mod.rs` の `pub use compile_diagnostics::compile_diagnostics`） |
+| 統合試験 | `crates/core/tests/wgsl_compile_diagnostics.rs`（`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る） |
+| 署名 | 引数は `source`・`entry_point`・`bindings`・`constants`・`capabilities`・`backend` の順。戻りは `Result<Vec<CompileDiagnostic>, ContractError>` |
+
+## 返す値
+
+| 場合 | 返し |
+| ---- | ---- |
+| `validate_compute` が通る | `Ok` の空の一覧 |
+| `validate_compute` が拒否する（`to_contract_error()` が `ArtifactRejected`） | `Ok` で、`ValidationFailure::into_diagnostics()` の一覧をそのまま。重大度 `Error` の 1 件。位置は検証が付けたとおりで、存在しない入口点名などでは `location` が `None` |
+| 名前に NUL | `Err(ContractError::InvalidArgument(_))` |
+| `backend` が `BackendKind::Cuda` で、描画の段（`@fragment` 等）の関数名を指す | `Err(ContractError::Unsupported { .. })` |
+
+- `validate_compute` を同じ引数で 1 回だけ呼ぶ。device を使わない純粋な関数
+- `BackendKind` を替えても、上の `Cuda` の場合を除いて結果は同じ
+- 一覧の先頭を `artifact_rejected` に当てた値は、`validate_compute(..)` の `Err` の `to_contract_error()` と等しい
+
+## 試験
+
+統合試験は 7 件。能力の値は試験の中のスタブ。
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `accepted_sources_give_empty_list` | 通るソースは空の一覧 |
+| `rejections_are_single_error_equal_to_validation` | 拒否は重大度 `Error` の 1 件で、検証が返す診断と等しい |
+| `rejection_list_agrees_with_artifact_rejected_value` | 一覧の先頭が `ArtifactRejected` の値と合う |
+| `results_are_identical_across_backends` | `BackendKind` を替えても結果が同じ |
+| `invalid_arguments_are_errors_not_lists` | NUL を含む名前は `Err(InvalidArgument)` で、一覧にならない |
+| `render_stage_name_is_list_except_on_cuda` | 描画の段の名前は一覧を返し、`Cuda` だけ `Err(Unsupported)` |
+| `messages_are_short_ascii_and_do_not_echo_names` | メッセージは短い ASCII で、渡した名前を載せない |
+
+module の中の単体試験は 6 件、`wgsl::compile_diagnostics` の doctest は 1 件。
+
+## 完了の条件の確かめ
+
+下の値は、`343ef4f3c5c627b9adbee55e779ac4ff8fa8683e`（`origin/main`）で取った出力。private spec 側の記録に従う（ポインタのみ）。
+
+### 所在
+
+`git log --oneline <base> --grep='TASK-1621'` は 2 件: `6e797df9`（2/4、#22713）・`2ab725ee`（3/4、#22720）。
+
+| 引き方 | 件数 |
+| ------ | ---- |
+| `git grep -nE '^ *pub fn compile_diagnostics\b' <base> -- crates/core/src/wgsl/compile_diagnostics.rs` | 1 |
+| `git grep -n 'pub use compile_diagnostics::' <base> -- crates/core/src/wgsl/mod.rs` | 1 |
+
+### 試験
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features wgsl --test wgsl_compile_diagnostics` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::compile_diagnostics` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features wgsl --doc compile_diagnostics`（`wgsl::compile_diagnostics` の 1 件を含む。ほかの 1 件は `ComputeOps::compile_diagnostics`） | 2 | 0 | 0 |
+
+### `#[ignore]`
+
+`git show <base>:<f> | grep -cE '^[[:space:]]*#\[ignore'` は、`crates/core/src/wgsl/compile_diagnostics.rs`・`crates/core/tests/wgsl_compile_diagnostics.rs` のどちらも 0。2 件の squash で `#[ignore` の行の増減は 0。
+
+### 依存と unsafe
+
+各 squash の `git show --format= -U0 <sha> -- crates` で、変更行（`---`・`+++` を除く）のうち `unsafe` を含む行は 2 件とも 0。`Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の `[dependencies]` の行の増減も 2 件とも 0。`[[test]]` の追加は 3/4 の `crates/core/Cargo.toml` の 1 項目だけ。
+
+### CI の run
+
+3/4（`2ab725ee`）を祖先に持つ main の push の CI で success の run は 50861140159（head `343ef4f3`）。3/4 自身の head の run 50856115995 は cancelled。
