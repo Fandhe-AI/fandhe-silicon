@@ -261,6 +261,22 @@ fn a_freed_handle_and_a_handle_from_before_wrapping_pass_through() {
 
 // ERR-78
 #[test]
+fn destroy_forwards_and_drops_the_recorded_usage() {
+    let (layer, ops) = layer();
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    assert!(layer.memory().upload(&buffer, 0, &[0; 4]).is_err());
+    layer.memory().destroy(buffer);
+    assert_eq!(count(&ops, "MemoryOps::destroy"), 1);
+    // 用途の記録が消えたので、同じ番号の handle は検査されず中へ渡る。
+    let same_number = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::VERTEX);
+    assert_eq!(layer.memory().upload(&same_number, 0, &[0; 4]), Ok(()));
+    // 未登録の handle の destroy も中へ渡り、落ちない。
+    layer.memory().destroy(unknown());
+    assert_eq!(count(&ops, "MemoryOps::destroy"), 2);
+}
+
+// ERR-78
+#[test]
 fn clear_buffer_reaches_the_inner_device_whatever_the_usage() {
     let (layer, ops) = layer();
     let buffer = alloc(&layer, BufferUsage::VERTEX);

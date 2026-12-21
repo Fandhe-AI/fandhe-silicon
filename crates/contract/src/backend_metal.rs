@@ -20001,8 +20001,9 @@ mod imp {
         next_slot: u64,
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
-        /// 表から外したが、使った投入が終わっていないバッファの一覧。ゼロ化も再利用の一覧への回しもまだしていない。
-        /// 終わったものは回収の点で外してゼロ化し、再利用の一覧へ回す。device の Drop ではゼロ化せずに落とす。
+        /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
+        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し、`Native` ならゼロ化せずネイティブの資源を手放す。
+        /// device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
@@ -22055,7 +22056,8 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
+        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。
+        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
@@ -28902,6 +28904,47 @@ mod imp {
                 wait_done(&device, token);
                 assert_eq!(device.test_pending_release_count(), 0);
                 assert_eq!(device.test_pool_len(), pool_before + 1);
+            }
+
+            /// 完了済みのバッファの `destroy` は即座に手放され、再利用の一覧にも保留の一覧にも入らない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn destroying_an_idle_buffer_releases_it_without_pooling() {
+                let device = new_device();
+                let buf = zeroed(&device, 4);
+                let pool_before = device.test_pool_len();
+                MemoryOps::destroy(&device, buf);
+                assert_eq!(device.test_pending_release_count(), 0);
+                assert_eq!(device.test_pool_len(), pool_before);
+            }
+
+            /// 投入の完了前の `destroy` は保留に置かれ、完了の後の回収で再利用の一覧へ回さずに手放される。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn destroying_a_buffer_of_a_held_submission_defers_without_pooling() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[1, 2, 3, 4]);
+                let dst = zeroed(&device, 4);
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch(
+                        &mut enc,
+                        &p,
+                        &[Binding::new(0, &src, 0), Binding::new(1, &dst, 0)],
+                        [4, 1, 1],
+                    )
+                    .expect("dispatch");
+                let token = device.submit(enc, &[]).expect("submit");
+                let pool_before = device.test_pool_len();
+                MemoryOps::destroy(&device, dst);
+                assert_eq!(device.test_pending_release_count(), 1);
+                assert_eq!(device.test_pool_len(), pool_before);
+                held.release();
+                wait_done(&device, token);
+                assert_eq!(device.test_pending_release_count(), 0);
+                assert_eq!(device.test_pool_len(), pool_before);
             }
 
             /// 使用中のバッファの `upload`・`read_range` は拒まれ、`download_async` は登録して戻り完了の後に 1 回だけ内容を渡す。
