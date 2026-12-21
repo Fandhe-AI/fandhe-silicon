@@ -78,27 +78,36 @@ fn a_given_name_selects_only_that_entry_point() {
     );
     let m = module(&source);
     let mut bad = Vec::new();
-    for (stage, wanted, others) in [
+    for (stage, wanted, same_stage, other_stage) in [
         (
             RenderStage::Vertex,
             "zq_vert_b",
-            ["zq_vert_a", "zq_frag_a", "zq_frag_b", "zq_compute"],
+            ["zq_vert_a"],
+            ["zq_frag_a", "zq_frag_b", "zq_compute"],
         ),
         (
             RenderStage::Fragment,
             "zq_frag_a",
-            ["zq_frag_b", "zq_vert_a", "zq_vert_b", "zq_compute"],
+            ["zq_frag_b"],
+            ["zq_vert_a", "zq_vert_b", "zq_compute"],
         ),
     ] {
         let entry = resolve_render_entry(&m, stage, Some(wanted)).unwrap();
         if entry.name() != wanted || entry.stage() != stage {
             bad.push(format!("{wanted}: {:?}", entry.stage()));
         }
-        for other in others {
-            if let Ok(e) = resolve_render_entry(&m, stage, Some(other))
-                && e.name() != other
-            {
-                bad.push(format!("{other} selected {}", e.name()));
+        // 同じ段の別の入口点は成功し、名前と段が一致する。
+        for other in same_stage {
+            match resolve_render_entry(&m, stage, Some(other)) {
+                Ok(e) if e.name() == other && e.stage() == stage => {}
+                Ok(e) => bad.push(format!("{other} selected {} ({:?})", e.name(), e.stage())),
+                Err(e) => bad.push(format!("{other} failed: {e:?}")),
+            }
+        }
+        // 別の段・計算の入口点は拒否される。
+        for other in other_stage {
+            if let Ok(e) = resolve_render_entry(&m, stage, Some(other)) {
+                bad.push(format!("{other} accepted as {}", e.name()));
             }
         }
     }
