@@ -4,7 +4,7 @@
 //! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の
 //! 入力だけを下位の作成へ進める。ほかの入力とほかのビルドには `Unsupported` を返す。
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。
-//! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持つ。
+//! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持ち、投入はここからセットを取る。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
-use super::dispatch::{BindingWrite, KernelFacts};
+use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
 use super::{BACKEND, VulkanDevice};
 
 /// 失敗の値に載せる操作の名前。
@@ -459,7 +459,6 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
 }
 
 /// 記述子セットの確保と書き込みの呼び出し。
-#[cfg_attr(not(test), allow(dead_code))]
 trait DescriptorSetCalls {
     fn allocate_set(
         &self,
@@ -469,9 +468,55 @@ trait DescriptorSetCalls {
     fn write_set(&self, set: vk::DescriptorSet, writes: &[BindingWrite<vk::Buffer>]);
 }
 
+impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
+    fn allocate_set(
+        &self,
+        pool: vk::DescriptorPool,
+        set_layout: vk::DescriptorSetLayout,
+    ) -> Result<vk::DescriptorSet, vk::Result> {
+        let set_layouts = [set_layout];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool)
+            .set_layouts(&set_layouts);
+        // SAFETY: `device` は開いている device で、`pool` と `set_layout` はパイプラインの表の同じ 1 件の生きている値。
+        // `pool` の外部同期は、呼ぶ側が握るパイプラインの表の錠が担う。1 つの pool から確保するのは
+        // `DESC_SET_POOL_CAPACITY` 個まで（`DescriptorSets::take` が照らす）。`info` と配列は呼び出しの間だけ生きる局所の値。
+        let sets = unsafe { self.device.allocate_descriptor_sets(&info) }?;
+        sets.into_iter().next().ok_or(vk::Result::ERROR_UNKNOWN)
+    }
+
+    fn write_set(&self, set: vk::DescriptorSet, writes: &[BindingWrite<vk::Buffer>]) {
+        let buffers: Vec<[vk::DescriptorBufferInfo; 1]> = writes
+            .iter()
+            .map(|write| {
+                [vk::DescriptorBufferInfo::default()
+                    .buffer(write.buffer)
+                    .offset(write.offset)
+                    .range(write.range)]
+            })
+            .collect();
+        let writes: Vec<vk::WriteDescriptorSet> = writes
+            .iter()
+            .zip(&buffers)
+            .map(|(write, info)| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(write.slot)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(info)
+            })
+            .collect();
+        // SAFETY: `set` はこの device のパイプラインの表の pool から確保した値で、終わっていない投入にも、同じ投入の
+        // 前の dispatch にも使われていない（`DescriptorSets::take` が照らす）。外部同期は表の錠が担う。番号は set layout に
+        // ある（記録の時点の照らし）。バッファは呼ぶ側がバッファの表の錠を握る間の生きているバッファで `STORAGE` の用途を
+        // 持つ。offset は長さより小さく整列の倍数、range は 1 以上の残りの長さで、`maxStorageBufferRange` 以下
+        // （`max_buffer_bytes` がその値以下）。配列は呼び出しの間だけ生きる局所の値。
+        unsafe { self.device.update_descriptor_sets(&writes, &[]) };
+    }
+}
+
 /// 確保した記述子セット 1 つと、最後に使った投入の通し番号。
 struct DescriptorSlot {
-    #[cfg_attr(not(test), allow(dead_code))]
     set: vk::DescriptorSet,
     last_submission: Option<u64>,
 }
@@ -487,7 +532,6 @@ impl DescriptorSets {
     ///
     /// 使っていないか、使った投入が終わり、`taken`（同じ投入の中で取ったセット）に無いものを先に使い、無ければ
     /// `DESC_SET_POOL_CAPACITY` まで確保する。それも無ければ `Ok(None)`。確保の失敗は表を変えずに結果コードを返す。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn take(
         &mut self,
         calls: &impl DescriptorSetCalls,
@@ -521,7 +565,6 @@ impl DescriptorSets {
     }
 
     /// 投入が通った後に、使ったセットへ投入の通し番号を付ける。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn mark_submitted(&mut self, used: &[vk::DescriptorSet], sequence: u64) {
         for slot in &mut self.slots {
             if used.contains(&slot.set) {
@@ -551,6 +594,20 @@ struct PipelineObjects {
     sets: DescriptorSets,
 }
 
+/// 1 回の投入の中で取ったセット。ハンドルの値は別の pool どうしで重なりうるので、パイプラインの識別子ごとに分ける。
+pub(super) type TakenSets = BTreeMap<u64, Vec<vk::DescriptorSet>>;
+
+/// dispatch 1 件の投入先を取れなかった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TakeTargetError {
+    /// 表に無いパイプライン。
+    UnknownPipeline,
+    /// 使えるセットが無く、これ以上確保しない。
+    NoFreeSet,
+    /// セットの確保の失敗。
+    Allocation(vk::Result),
+}
+
 /// device が持つ compute パイプラインの表。識別子は 1 から払い出し、再利用しない。
 #[derive(Default)]
 pub(super) struct PipelineTable {
@@ -571,6 +628,63 @@ impl PipelineTable {
         self.map
             .get(&id)
             .map_or(0, |objects| objects.sets.unfinished_count(unfinished))
+    }
+
+    /// パイプライン `id` のセットを 1 つ取って `writes` を書き、投入先を返す。取ったセットは `taken` に控える。
+    ///
+    /// 失敗の後も、確保したセットは使っていないものとして表に残る。
+    pub(super) fn take_target(
+        &mut self,
+        device: &ash::Device,
+        id: u64,
+        writes: &[BindingWrite<vk::Buffer>],
+        taken: &mut TakenSets,
+        unfinished: impl Fn(u64) -> bool,
+    ) -> Result<DispatchTarget, TakeTargetError> {
+        let calls = VulkanPipelineCalls { device };
+        self.take_target_with(&calls, id, writes, taken, unfinished)
+    }
+
+    fn take_target_with(
+        &mut self,
+        calls: &impl DescriptorSetCalls,
+        id: u64,
+        writes: &[BindingWrite<vk::Buffer>],
+        taken: &mut TakenSets,
+        unfinished: impl Fn(u64) -> bool,
+    ) -> Result<DispatchTarget, TakeTargetError> {
+        let objects = self
+            .map
+            .get_mut(&id)
+            .ok_or(TakeTargetError::UnknownPipeline)?;
+        let used = taken.entry(id).or_default();
+        let set = objects
+            .sets
+            .take(
+                calls,
+                objects.pool,
+                objects.set_layout,
+                writes,
+                used,
+                unfinished,
+            )
+            .map_err(TakeTargetError::Allocation)?
+            .ok_or(TakeTargetError::NoFreeSet)?;
+        used.push(set);
+        Ok(DispatchTarget {
+            pipeline: objects.pipeline,
+            layout: objects.layout,
+            set,
+        })
+    }
+
+    /// 投入が通った後に、`taken` のセットへ投入の通し番号を付ける。
+    pub(super) fn mark_submitted(&mut self, taken: &TakenSets, sequence: u64) {
+        for (id, used) in taken {
+            if let Some(objects) = self.map.get_mut(id) {
+                objects.sets.mark_submitted(used, sequence);
+            }
+        }
     }
 }
 
@@ -1452,6 +1566,108 @@ mod tests {
         );
         assert_eq!(take(&mut sets, &calls, &writes, &[], &[]), Ok(Some(1)));
         assert_eq!(calls.made.get(), 4);
+    }
+
+    /// 表の口で投入先を 1 つ取る。
+    fn target(
+        table: &mut PipelineTable,
+        calls: &SetRecorder,
+        id: u64,
+        taken: &mut TakenSets,
+        unfinished: &[u64],
+    ) -> Result<DispatchTarget, TakeTargetError> {
+        table.take_target_with(calls, id, &one_write(), taken, |sequence| {
+            unfinished.contains(&sequence)
+        })
+    }
+
+    #[test]
+    fn a_dispatch_target_pairs_the_pipeline_with_the_taken_set() {
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
+        let calls = SetRecorder::default();
+        let mut taken = TakenSets::new();
+        let found = target(&mut table, &calls, 1, &mut taken, &[]).expect("a free set");
+        assert_eq!(found.layout, vk::PipelineLayout::from_raw(3));
+        assert_eq!(found.pipeline, vk::Pipeline::from_raw(4));
+        assert_eq!(found.set, vk::DescriptorSet::from_raw(1));
+        assert_eq!(
+            taken,
+            TakenSets::from([(1, vec![vk::DescriptorSet::from_raw(1)])])
+        );
+    }
+
+    #[test]
+    fn equal_set_values_of_two_pipelines_do_not_hide_each_other() {
+        let mut table = PipelineTable::default();
+        let calls = Recorder::default();
+        assert_eq!(register(&calls, &mut table, 1), Ok(1));
+        assert_eq!(register(&calls, &mut table, 1), Ok(2));
+        // 確保する値がどちらも 1 になるように、記録の値を分ける。
+        let (first, second) = (SetRecorder::default(), SetRecorder::default());
+        let mut taken = TakenSets::new();
+        assert!(target(&mut table, &first, 1, &mut taken, &[]).is_ok());
+        assert!(target(&mut table, &second, 2, &mut taken, &[]).is_ok());
+        table.mark_submitted(&TakenSets::from([(1, taken[&1].clone())]), 10);
+        assert_eq!(table.unfinished_sets(1, |_| true), 1);
+        assert_eq!(table.unfinished_sets(2, |_| true), 0);
+        // 次の投入では、2 つ目のパイプラインは確保してある同じ値のセットを使い回す。
+        let mut next = TakenSets::new();
+        let reused = target(&mut table, &second, 2, &mut next, &[10]).expect("a free set");
+        assert_eq!(reused.set, vk::DescriptorSet::from_raw(1));
+        assert_eq!(second.made.get(), 1);
+    }
+
+    #[test]
+    fn a_dispatch_target_needs_a_known_pipeline_and_a_free_set() {
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
+        let calls = SetRecorder::default();
+        let mut taken = TakenSets::new();
+        assert_eq!(
+            target(&mut table, &calls, 2, &mut taken, &[]),
+            Err(TakeTargetError::UnknownPipeline)
+        );
+        for _ in 0..4 {
+            assert!(target(&mut table, &calls, 1, &mut taken, &[]).is_ok());
+        }
+        assert_eq!(
+            target(&mut table, &calls, 1, &mut taken, &[]),
+            Err(TakeTargetError::NoFreeSet)
+        );
+    }
+
+    #[test]
+    fn a_failed_allocation_for_a_target_marks_nothing() {
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
+        let calls = SetRecorder::default();
+        let mut taken = TakenSets::new();
+        calls.fail.set(Some(vk::Result::ERROR_DEVICE_LOST));
+        assert_eq!(
+            target(&mut table, &calls, 1, &mut taken, &[]),
+            Err(TakeTargetError::Allocation(vk::Result::ERROR_DEVICE_LOST))
+        );
+        table.mark_submitted(&taken, 10);
+        assert_eq!(table.unfinished_sets(1, |_| true), 0);
+        calls.fail.set(None);
+        assert!(target(&mut table, &calls, 1, &mut taken, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_submitted_set_is_not_taken_until_its_submission_finishes() {
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
+        let calls = SetRecorder::default();
+        let mut first = TakenSets::new();
+        let used = target(&mut table, &calls, 1, &mut first, &[]).expect("a free set");
+        table.mark_submitted(&first, 10);
+        let while_running =
+            target(&mut table, &calls, 1, &mut TakenSets::new(), &[10]).expect("a new set");
+        assert_ne!(while_running.set, used.set);
+        let after = target(&mut table, &calls, 1, &mut TakenSets::new(), &[]).expect("a free set");
+        assert_eq!(after.set, used.set);
+        assert_eq!(calls.made.get(), 2);
     }
 
     #[test]

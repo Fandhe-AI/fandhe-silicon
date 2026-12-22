@@ -233,3 +233,12 @@ $ gh run view 46556522790 --job 142332871502 --log | grep -oE 'test (a_recorded_
 | 1/3 | バッファのコピーとクリアの記録と投入と解放の保留を実装する | #11819 |
 | 2/3 | バッファのコピーとクリアの device の要る試験を ignore 付きで足す | #11821 |
 | 3/3 | 完了の条件の確かめ | #11822 |
+
+## 今の値の補い（base d5eee79a）
+
+上の節の値のうち、TASK-791 の 3/6 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-dispatch-record](vulkan-dispatch-record.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| バリアの表の「各記録の前」 | `TRANSFER`・`COMPUTE_SHADER` の `TRANSFER_WRITE`・`SHADER_WRITE` → `TRANSFER`・`COMPUTE_SHADER` の `TRANSFER_READ`・`TRANSFER_WRITE`・`SHADER_READ`・`SHADER_WRITE` | `grep -n -A30 'fn barrier_masks' crates/contract/src/backend_vulkan.rs` |
+| 同じ表の「列の最後」 | `TRANSFER`・`COMPUTE_SHADER` の `TRANSFER_WRITE`・`SHADER_WRITE` → `HOST` の `HOST_READ`・`HOST_WRITE` | 同上 |
