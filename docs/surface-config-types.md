@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 - 実装: `crates/core/src/graphics/display_info.rs`
 - 公開のパス: `fandhe_silicon_core::graphics::{DisplayHdrInfo, DisplayLuminance, DisplayHeadroom, DisplayChromaticity, DisplayCoarseRange, DisplayGamut, PresentationTimestamp}`（feature `graphics` の裏。`graphics` モジュールは [graphics-types.md](graphics-types.md)）
 - 実装: `crates/core/src/graphics/surface_config.rs`
-- 公開のパス: `fandhe_silicon_core::graphics::{SurfaceFormatCapabilities, SurfaceCapabilities, SurfaceConfiguration, default_surface_configuration, validate_surface_usage, validate_surface_view_formats, clamp_frame_latency, frame_latency_image_count}`（feature `graphics` の裏）
+- 公開のパス: `fandhe_silicon_core::graphics::{SurfaceFormatCapabilities, SurfaceCapabilities, SurfaceConfiguration, default_surface_configuration, validate_surface_usage, validate_surface_format, validate_surface_view_formats, clamp_frame_latency, frame_latency_image_count}`（feature `graphics` の裏）
 
 ## HDR 情報の型（1/5）
 
@@ -97,8 +97,8 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 
 - doctest: `checked_duration_since`（`Some` と `None`）、`DisplayHdrInfo`（構造体式は `E0639`）、`DisplayGamut`（ワイルドカードの無い `match` は `E0004`）
 - `display_info.rs` の `mod tests`: `non_finite_luminance_is_none`・`non_finite_headroom_is_none`・`non_finite_chromaticity_component_makes_field_none`・`finite_values_are_kept_bit_for_bit`・`absent_values_stay_absent`・`constructors_keep_field_order`・`timestamp_difference`・`timestamp_order_and_round_trip`
-- doctest: `default_surface_configuration`、`validate_surface_view_formats`、`clamp_frame_latency`、`SurfaceConfiguration`（構造体式は `E0639`）
-- `surface_config.rs` の `mod tests`: `default_configuration_has_default_values`・`default_configuration_without_formats_is_rejected`・`default_configuration_keeps_size_as_given`・`capability_constructors_keep_field_order_and_values`・`usage_must_be_non_empty_and_supported`・`view_formats_accept_only_srgb_difference`・`frame_latency_is_clamped_to_range`・`image_count_adds_one_or_is_none`
+- doctest: `default_surface_configuration`、`validate_surface_format`、`validate_surface_view_formats`、`clamp_frame_latency`、`SurfaceConfiguration`（構造体式は `E0639`）
+- `surface_config.rs` の `mod tests`: `default_configuration_has_default_values`・`default_configuration_without_formats_is_rejected`・`default_configuration_keeps_size_as_given`・`capability_constructors_keep_field_order_and_values`・`usage_must_be_non_empty_and_supported`・`view_formats_accept_only_srgb_difference`・`frame_latency_is_clamped_to_range`・`image_count_adds_one_or_is_none`・`format_rejection_names_format_and_color_space`・`format_is_rejected_by_empty_capabilities`
 
 ## 公開テスト（3/5）
 
@@ -122,6 +122,26 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 | `SurfaceConfiguration` | 9 欄を既定と違う値に書き換える | 書いた値が読める |
 
 試験の名前: `hdr_info_absent_items_are_none`・`luminance_non_finite_is_none`・`headroom_keeps_sdr_value`・`chromaticity_partial_non_finite_is_none`・`coarse_range_keeps_false_and_absent_apart`・`default_configuration_values`・`default_configuration_keeps_size_unchecked`・`default_configuration_without_formats_is_rejected`・`usage_outside_the_supported_set_is_rejected`・`frame_latency_is_clamped`・`view_formats_accept_only_srgb_difference`・`timestamps_compare_and_subtract`・`configuration_fields_can_be_replaced`
+
+## 形式の照らし
+
+`validate_surface_format(format, color_space, capabilities)` は、色空間の指定ごとに次の一覧に形式があるかを見る。項目の `color_spaces` は見ない。
+
+| `color_space` | 見る一覧 | 形式がある | 形式が無い |
+| ------------- | -------- | ---------- | ---------- |
+| `Auto` | `formats` | `Ok(())` | `InvalidArgument` |
+| ほかの 7 値 | `format_capabilities` の項目の `format` | `Ok(())` | `InvalidArgument` |
+
+`InvalidArgument` の文言の先頭は `surface configuration: ` で、`format` と `color_space` の値を載せる。
+
+公開テスト `crates/core/tests/surface_config.rs` が次の入力を当てる。
+
+| 試験の名前 | 入力の組 | 期待 |
+| ---------- | -------- | ---- |
+| `format_for_auto_is_looked_up_in_formats` | `Auto` と、片方の一覧だけにある形式 | `formats` にある形式は `Ok(())`、`format_capabilities` だけにある形式は `InvalidArgument` |
+| `format_for_a_named_color_space_is_looked_up_in_format_capabilities` | 7 値と、片方の一覧だけにある形式・両方に無い形式（両方に無い形式は `Auto` も） | `format_capabilities` にある形式だけ `Ok(())` |
+| `format_check_does_not_read_the_color_space_set` | 7 値と、`color_spaces` が空の項目 | `Ok(())` |
+| `format_check_accepts_what_resolve_color_space_accepts` | 2 形式それぞれの一覧の有無と `color_spaces`（空・1 つ・全部）の全組 x 8 値（1,024 組） | `resolve_color_space` が `Ok` の組は `Ok(())` |
 
 ## 確かめ方
 
