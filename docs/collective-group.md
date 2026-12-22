@@ -30,7 +30,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 
 ## 拒否
 
-重なる条件でどれが返るかは `errors_follow_the_check_order` が示す。
+`errors_follow_the_check_order` が示す重なりの順は、`Unsupported`・`DeviceLost`・重複の `InvalidArgument` の 3 つの間（この順に先のものが返る）。
 
 | 条件 | 返し |
 | ---- | ---- |
