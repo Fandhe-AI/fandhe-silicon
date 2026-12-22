@@ -487,6 +487,10 @@ name = "graphics_multiview"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_transient_attachment"
+required-features = ["graphics"]
+
+[[test]]
 name = "graphics_multisample"
 required-features = ["graphics"]
 
@@ -500,6 +504,10 @@ required-features = ["graphics"]
 
 [[test]]
 name = "graphics_render_pass_desc"
+required-features = ["graphics"]
+
+[[test]]
+name = "graphics_render_pass_check"
 required-features = ["graphics"]
 
 [[test]]
@@ -677,6 +685,10 @@ required-features = ["test-support"]
 [[test]]
 name = "collective_group"
 required-features = ["test-support"]
+
+[[test]]
+name = "collective_stub"
+required-features = ["test-support", "native-blocking-wait"]
 
 [[test]]
 name = "wgsl_render_entry"

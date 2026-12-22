@@ -24,3 +24,18 @@ fn backend_cuda_dispatch_execution_gate_stays_closed_outside_unit_tests() {
         "plan must reject recorded dispatches while the gate is closed"
     );
 }
+
+/// 製品のビルドで走らせてよい出どころの一覧が空で、投入の照らしがそれを使うことを、ソースの行の完全一致で守る。
+#[test]
+fn backend_cuda_no_pipeline_origin_runs_in_product_builds() {
+    assert_eq!(
+        exact_lines("const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];"),
+        1,
+        "no pipeline origin may run in non-test builds"
+    );
+    assert_eq!(
+        exact_lines("|id| pipelines.map.get(&id).map(|entry| entry.origin),"),
+        1,
+        "plan must look up the origin of every recorded pipeline"
+    );
+}

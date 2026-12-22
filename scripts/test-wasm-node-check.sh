@@ -4121,11 +4121,11 @@ check "151 operand_check_words nonzero return is a call failure" "$(grep -qF 'ca
 check "151 operand_check_words unwritten output keeps the fill word" "$(grep -qF '"output":["7fc0dead","7fc0dead","7fc0dead"]' "${work}/glue/oc-nowrite.jsonl" && echo 0 || echo 1)"
 check "151 operand_check_words missing export is a call failure" "$(grep -qF 'call failed' "${work}/glue/oc-none.jsonl" && echo 0 || echo 1)"
 # 実物の cases.json の行
-check "151 real cases hold 43 scalar and 4 simd128 operand_check_words rows" "$(python3 -I -c 'import json,sys
+check "151 real cases hold 171 scalar and 4 simd128 operand_check_words rows" "$(python3 -I -c 'import json,sys
 r=[x for x in json.load(open(sys.argv[1]))["rows"] if x["export"]=="operand_check_words"]
 sc=[x for x in r if x["build"]=="scalar"]
 sd={x["id"]:x for x in r if x["build"]=="simd128"}
-ok=len(r)==47 and len(sc)==43 and all(x["id"].startswith("operand-check-") and not x["id"].endswith("-simd128") for x in sc)
+ok=len(r)==175 and len(sc)==171 and all(x["id"].startswith("operand-check-") and not x["id"].endswith("-simd128") for x in sc)
 ok=ok and sorted(sd)==sorted("operand-check-"+n+"-simd128" for n in ("pos-gemm","c1-layout-count","c4-capacity","order-c8-c7"))
 ok=ok and all(x["reference_source"]=="fixed" and len(x["reference"])==3 for x in r)
 by={x["id"]:x for x in sc}

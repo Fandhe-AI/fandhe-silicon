@@ -295,3 +295,26 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 | `dispatch_ex` の照らす順 | `dispatch_dims` の後・`check_dispatch_record` の前に、`offset` と定数の合計が入る | `the_offset_is_checked_before_the_constant_total` |
 | 2/4 の 3 の文 | 和が確保の長さを超えないことは、記録の時点に照らしてある | `an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot` |
 | 3/4 の `dispatch_ex_adds_the_offset_to_the_pointer_without_an_upper_check` の行 | 名前は `dispatch_ex_adds_the_offset_to_the_pointer`。長さ 4096 のバッファに 16 と 4096 | `dispatch_ex_adds_the_offset_to_the_pointer`（device の要る試験） |
+
+## パイプラインの出どころの印（TASK-2970 の 1/8）
+
+パイプラインの中身の出どころ（`PipelineOrigin`）は、作る口が device の表に 1 つずつ書き、書いた後は変えない。公開の引数からは選べない（`crates/contract/src/backend_cuda.rs`）。
+
+| 印 | 付ける口 |
+| -- | -------- |
+| `Bundled`（基盤が同梱するカーネル） | `native_pipeline` |
+| `Caller`（公開の作る口に渡された入力） | `create_pipeline`・`create_pipeline_with_requirements`・`create_pipeline_checked`・`create_pipeline_checked_with_requirements` |
+
+- 照らしは投入の組み立て `plan` の中の、投入の門 `check_dispatch_gate` の直前にある。`DISPATCH_EXECUTION_ENABLED` が偽のビルドだけで行う。
+- 記録が使うパイプラインの印を、走らせてよい出どころの一覧 `PRODUCT_RUNNABLE_ORIGINS` に照らす。一覧は空。
+- 一覧に無い印と、表から引けないパイプラインは `Unsupported`（`op` は `submit`）で、1 件でも外れれば投入の全体を拒む。
+- 製品のビルドでは、dispatch の記録を含む投入は、今までと同じ値で拒まれる。dispatch の記録の無い投入は、この照らしで拒まれない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `pipeline_origin_tests::the_product_list_is_empty_and_refuses_every_origin` | 一覧が空で、どの印も拒む（device に触らない） |
+| `pipeline_origin_tests::only_listed_origins_pass_and_one_refused_pipeline_refuses_all` | 一覧にある印だけを通し、1 件でも外れれば全体を拒む（device に触らない） |
+| `backend_cuda_no_pipeline_origin_runs_in_product_builds`（`crates/contract/tests/backend_cuda_dispatch_gate.rs`） | 空の一覧と、印を引く行がソースにある |
+| `pipelines_record_where_they_came_from` | `native_pipeline`・`create_pipeline`・`create_pipeline_with_requirements` が表に書く印（device の要る試験） |
+
+`crates/contract/src/backend_cuda.rs` の行頭（字下げを除く）の `#[ignore` の件数は、220 から 221 になる。
