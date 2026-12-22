@@ -446,3 +446,286 @@ mod validate_compute_public {
         assert!(!format!("{ok:?}").contains("secret_name"));
     }
 }
+
+mod validate_compute_for_slots_public {
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::limit_value::{
+        LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
+    };
+    use fandhe_silicon_core::value_key::ValueKey;
+    use fandhe_silicon_core::wgsl::{
+        ValidatedCompute, ValidationFailure, WgslBinding, validate_compute,
+        validate_compute_for_slots,
+    };
+
+    const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: u64::MAX,
+        max_dispatch_dims: [u32::MAX; 3],
+        max_texture_size: u32::MAX,
+    };
+
+    /// 値の鍵に整数を返す能力。`answers` が偽なら値を答えない。
+    struct Caps {
+        answers: bool,
+    }
+
+    impl Capabilities for Caps {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+
+        fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+            if !self.answers {
+                return UNLISTED_LIMIT_VALUE_QUERY;
+            }
+            LimitValueQuery::with_value(
+                CapabilityLevel::S2,
+                Some(CapabilityEvidence::RuntimeApi),
+                LimitValue::Integer(1024),
+            )
+            .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+        }
+    }
+
+    fn run(source: &str, slots: &[u32]) -> Result<ValidatedCompute, ValidationFailure> {
+        validate_compute_for_slots(
+            source,
+            "main",
+            slots,
+            &[],
+            &Caps { answers: true },
+            BackendKind::Metal,
+        )
+    }
+
+    fn main_with(head: &str, body: &str) -> String {
+        format!("{head}\n@compute @workgroup_size(1) fn main() {{ {body} }}")
+    }
+
+    fn unsupported(backend: BackendKind) -> ContractError {
+        ContractError::Unsupported {
+            op: "create_pipeline",
+            backend,
+        }
+    }
+
+    /// 受けない束縛の形。`(先頭の宣言, 使う文)`。
+    const REFUSED: [(&str, &str); 11] = [
+        (
+            "@group(1) @binding(0) var<storage, read> a: array<u32>;",
+            "_ = a[0];",
+        ),
+        ("@group(0) @binding(0) var<uniform> a: vec4f;", "_ = a;"),
+        (
+            "@group(0) @binding(0) var a: texture_2d<f32>;",
+            "_ = textureLoad(a, vec2u(0), 0);",
+        ),
+        ("@group(0) @binding(0) var a: sampler;", "_ = a;"),
+        ("var<immediate> a: u32;", "_ = a;"),
+        (
+            "enable wgpu_ray_query;\n@group(0) @binding(0) var a: acceleration_structure;",
+            "_ = a;",
+        ),
+        (
+            "enable wgpu_binding_array;\n\
+            @group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+        ),
+        (
+            "enable wgpu_binding_array;\n\
+            @group(0) @binding(0) var a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+        ),
+        (
+            "enable wgpu_binding_array;\nalias T = binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(0) var<storage, read> a: T;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+        ),
+        (
+            "enable wgpu_binding_array;\nalias T = binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(0) var a: T;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+        ),
+        (
+            "alias T = vec4f;\n@group(0) @binding(0) var<uniform> a: T;",
+            "_ = a;",
+        ),
+    ];
+
+    // TASK-496: 受けない束縛は、直接でも関数ごしでも届けば `Unsupported`、届かなければ通る。
+    #[test]
+    fn refused_bindings() {
+        for (head, body) in REFUSED {
+            let direct = main_with(head, body);
+            let through = main_with(&format!("{head}\nfn f() {{ {body} }}"), "f();");
+            for source in [direct, through] {
+                let failure = run(&source, &[0]).unwrap_err();
+                assert_eq!(
+                    failure.to_contract_error(),
+                    unsupported(BackendKind::Metal),
+                    "{source}"
+                );
+            }
+            let unreached = main_with(&format!("{head}\nfn f() {{ {body} }}"), "");
+            let ok = run(&unreached, &[]).unwrap();
+            assert_eq!(ok.storage_buffer_bindings(), [], "{unreached}");
+        }
+    }
+
+    // TASK-496: `private` と `workgroup` は束縛の段で拒否されない。
+    #[test]
+    fn private_and_workgroup_pass() {
+        let source = main_with(
+            "var<private> p: u32;\nvar<workgroup> w: u32;",
+            "p = 1u; w = p;",
+        );
+        assert!(run(&source, &[]).is_ok());
+    }
+
+    const TWO: &str = "@group(0) @binding(3) var<storage, read_write> a: array<u32>;\n\
+        @group(0) @binding(1) var<storage, read> b: array<u32>;\n\
+        @compute @workgroup_size(1) fn main() { a[0] = b[0]; }";
+
+    // TASK-496: 無い番号は位置つきの `ArtifactRejected`。並び・重複・余分は結果に効かない。
+    #[test]
+    fn slot_numbers() {
+        for slots in [&[1, 3][..], &[3, 1], &[3, 3, 1, 1], &[0, 1, 2, 3, 9]] {
+            assert!(run(TWO, slots).is_ok(), "{slots:?}");
+        }
+        let failure = run(TWO, &[1]).unwrap_err();
+        assert_eq!(
+            failure.to_contract_error(),
+            ContractError::ArtifactRejected {
+                kind: "wgsl",
+                reason: "1:1: resource binding is not in the provided set".to_string(),
+            }
+        );
+        assert_eq!(
+            failure.diagnostics()[0].message,
+            "resource binding is not in the provided set"
+        );
+        assert!(failure.diagnostics()[0].location.is_some());
+    }
+
+    // TASK-496: 不足の `var` が先に宣言されていても、受けない束縛の `Unsupported` が先。
+    #[test]
+    fn refused_binding_comes_before_missing_number() {
+        let source = main_with(
+            "@group(0) @binding(5) var<storage, read> a: array<u32>;\n\
+            @group(0) @binding(0) var<uniform> u: vec4f;",
+            "_ = a[0]; _ = u;",
+        );
+        let failure = run(&source, &[]).unwrap_err();
+        assert_eq!(failure.to_contract_error(), unsupported(BackendKind::Metal));
+    }
+
+    // TASK-496: 束縛の段は上限より先。受ける束縛は上限が読めない拒否に進む。
+    #[test]
+    fn binding_stage_comes_before_limits() {
+        let silent = Caps { answers: false };
+        let go = |source: &str| {
+            validate_compute_for_slots(source, "main", &[1, 3], &[], &silent, BackendKind::Metal)
+                .unwrap_err()
+        };
+        assert_eq!(
+            go(TWO).diagnostics()[0].message,
+            "device limit value is unavailable"
+        );
+        let source = main_with("@group(0) @binding(0) var<uniform> u: vec4f;", "_ = u;");
+        assert_eq!(
+            go(&source).to_contract_error(),
+            unsupported(BackendKind::Metal)
+        );
+    }
+
+    // TASK-496: 3 つの背後実装で同じ結果。`Unsupported` の `backend` の欄だけが違う。
+    #[test]
+    fn same_result_per_backend() {
+        let caps = Caps { answers: true };
+        let uniform = main_with("@group(0) @binding(0) var<uniform> u: vec4f;", "_ = u;");
+        let outcome = |source: &str, slots: &[u32], backend| {
+            validate_compute_for_slots(source, "main", slots, &[], &caps, backend)
+                .map(|v| v.storage_buffer_bindings().to_vec())
+                .map_err(|f| f.to_contract_error())
+        };
+        for backend in BACKENDS {
+            assert_eq!(outcome(&uniform, &[0], backend), Err(unsupported(backend)));
+            assert_eq!(
+                outcome(TWO, &[1, 3], backend),
+                outcome(TWO, &[1, 3], BackendKind::Metal)
+            );
+            assert_eq!(
+                outcome(TWO, &[1], backend),
+                outcome(TWO, &[1], BackendKind::Metal)
+            );
+        }
+    }
+
+    // TASK-496: `Unsupported` の失敗は診断が空で、`Display` は拒否の値の文で終わる。
+    #[test]
+    fn unsupported_failure_accessors() {
+        let source = main_with("@group(0) @binding(0) var<uniform> u: vec4f;", "_ = u;");
+        let failure = run(&source, &[0]).unwrap_err();
+        assert!(failure.diagnostics().is_empty());
+        let value = unsupported(BackendKind::Metal);
+        assert_eq!(failure.to_contract_error(), value);
+        assert_eq!(
+            failure.to_string(),
+            format!("wgsl validation error: {value}")
+        );
+        assert!(failure.into_diagnostics().is_empty());
+    }
+
+    // TASK-496: 届く storage の組は昇順で、届かないものは入らない。
+    #[test]
+    fn storage_bindings_are_sorted_and_reached_only() {
+        let source = main_with(
+            "@group(0) @binding(3) var<storage, read_write> a: array<u32>;\n\
+            @group(0) @binding(1) var<storage, read> b: array<u32>;\n\
+            @group(0) @binding(2) var<storage, read> unused: array<u32>;",
+            "a[0] = b[0];",
+        );
+        let ok = run(&source, &[1, 3]).unwrap();
+        assert_eq!(
+            ok.storage_buffer_bindings(),
+            [WgslBinding::new(0, 1), WgslBinding::new(0, 3)]
+        );
+    }
+
+    // TASK-496: 組の集合の入口でも同じ欄が読め、グループ 1 以上と `binding_array` を含む。
+    #[test]
+    fn storage_bindings_from_the_set_entry() {
+        let source = "enable wgpu_binding_array;\n\
+            @group(1) @binding(0) var<storage, read> a: array<u32>;\n\
+            @group(0) @binding(2) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(1) var<uniform> u: vec4f;\n\
+            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = textureLoad(t[0], vec2u(0), 0); _ = u; }";
+        let set = [
+            WgslBinding::new(1, 0),
+            WgslBinding::new(0, 2),
+            WgslBinding::new(0, 1),
+        ];
+        let ok = validate_compute(
+            source,
+            "main",
+            &set,
+            &[],
+            &Caps { answers: true },
+            BackendKind::Vulkan,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.storage_buffer_bindings(),
+            [WgslBinding::new(0, 2), WgslBinding::new(1, 0)]
+        );
+    }
+}

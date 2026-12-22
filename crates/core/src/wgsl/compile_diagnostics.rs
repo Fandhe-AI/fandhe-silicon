@@ -1,7 +1,7 @@
 //! WGSL の検証の結果を診断の一覧として返す入口（TASK-1621）。
 
 use super::validate::ValidationFailure;
-use super::validate_compute::{WgslBinding, validate_compute};
+use super::validate_compute::{WgslBinding, validate_compute, validate_compute_for_slots};
 use crate::capability::{BackendKind, Capabilities};
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::error::ContractError;
@@ -79,6 +79,56 @@ pub fn compile_diagnostics<C: Capabilities + ?Sized>(
     ) {
         Ok(_) => Ok(Vec::new()),
         Err(failure) => split(failure),
+    }
+}
+
+/// バッファの番号の並び `slots` に照らす検証の結果を、診断の一覧として返す。
+///
+/// [`validate_compute_for_slots`] を同じ引数で 1 回だけ呼ぶ。通れば `Ok` の空の一覧、
+/// `ArtifactRejected` は `Ok` の 1 件、ほかは `Err`。`Unsupported` の `op` は `compile_diagnostics`。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::wgsl::compile_diagnostics_for_slots;
+/// # struct Open;
+/// # static LIMITS: LimitsTable = LimitsTable {
+/// #     max_buffer_bytes: u64::MAX,
+/// #     max_dispatch_dims: [u32::MAX; 3],
+/// #     max_texture_size: u32::MAX,
+/// # };
+/// # impl Capabilities for Open {
+/// #     fn query(&self, _: FeatureId) -> CapabilityLevel { CapabilityLevel::S2 }
+/// #     fn limits(&self) -> &LimitsTable { &LIMITS }
+/// # }
+/// let run = |source: &str| {
+///     compile_diagnostics_for_slots(source, "main", &[0], &[], &Open, BackendKind::Metal)
+/// };
+/// assert_eq!(run("fn main( {").unwrap().len(), 1);
+/// let uniform = "@group(0) @binding(0) var<uniform> a: vec4f;\n\
+///     @compute @workgroup_size(1) fn main() { _ = a; }";
+/// assert!(matches!(
+///     run(uniform),
+///     Err(ContractError::Unsupported { op: "compile_diagnostics", .. })
+/// ));
+/// ```
+pub fn compile_diagnostics_for_slots<C: Capabilities + ?Sized>(
+    source: &str,
+    entry_point: &str,
+    slots: &[u32],
+    constants: &[PipelineConstant<'_>],
+    capabilities: &C,
+    backend: BackendKind,
+) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    match validate_compute_for_slots(source, entry_point, slots, constants, capabilities, backend) {
+        Ok(_) => Ok(Vec::new()),
+        Err(failure) => split(failure).map_err(|error| match error {
+            ContractError::Unsupported { backend, .. } => ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend,
+            },
+            other => other,
+        }),
     }
 }
 

@@ -7,9 +7,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | 項目 | 内容 |
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/compile_diagnostics.rs` |
-| 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏（`wgsl/mod.rs` の `pub use compile_diagnostics::compile_diagnostics`） |
+| 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏（`wgsl/mod.rs` の `pub use compile_diagnostics::{compile_diagnostics, compile_diagnostics_for_slots}`） |
 | 統合試験 | `crates/core/tests/wgsl_compile_diagnostics.rs`（`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る） |
-| 署名 | 引数は `source`・`entry_point`・`bindings`・`constants`・`capabilities`・`backend` の順。戻りは `Result<Vec<CompileDiagnostic>, ContractError>` |
+| 署名 | 引数は `source`・`entry_point`・`bindings`・`constants`・`capabilities`・`backend` の順。戻りは `Result<Vec<CompileDiagnostic>, ContractError>`。`compile_diagnostics_for_slots` は `bindings` の代わりに `slots`（`u32` の列） |
 
 ## 返す値
 
@@ -24,9 +24,11 @@ private spec 側の記録に従う（ポインタのみ）。
 - `BackendKind` を替えても、上の `Cuda` の場合を除いて結果は同じ
 - 一覧の先頭を `artifact_rejected` に当てた値は、`validate_compute(..)` の `Err` の `to_contract_error()` と等しい
 
+`compile_diagnostics_for_slots` は `validate_compute_for_slots` を同じ引数で 1 回だけ呼ぶ。通れば空の一覧、`ArtifactRejected` は `Ok` の 1 件、名前の NUL は `Err(InvalidArgument)`。受けない束縛と、`Cuda` で指した描画の段の名前は `Err(Unsupported)` で、`op` は `compile_diagnostics`。
+
 ## 試験
 
-統合試験は 7 件。能力の値は試験の中のスタブ。
+統合試験は 10 件。能力の値は試験の中のスタブ。
 
 | 試験 | 入力と返し |
 | ---- | ---------- |
@@ -37,8 +39,11 @@ private spec 側の記録に従う（ポインタのみ）。
 | `invalid_arguments_are_errors_not_lists` | NUL を含む名前は `Err(InvalidArgument)` で、一覧にならない |
 | `render_stage_name_is_list_except_on_cuda` | 描画の段の名前は一覧を返し、`Cuda` だけ `Err(Unsupported)` |
 | `messages_are_short_ascii_and_do_not_echo_names` | メッセージは短い ASCII で、渡した名前を載せない |
+| `slot_diagnostics_list_and_argument_error` | 番号の列の入口は、通れば空、拒否は検証と同じ 1 件、NUL は `Err` |
+| `slot_diagnostics_unsupported_names_the_diagnostics_op` | 受けない束縛と `Cuda` の描画の段の名前は `op` が `compile_diagnostics` の `Err` |
+| `set_diagnostics_keeps_the_pipeline_op` | `compile_diagnostics` の `Cuda` の描画の段の名前は `op` が `create_pipeline` |
 
-module の中の単体試験は 6 件、`wgsl::compile_diagnostics` の doctest は 1 件。
+module の中の単体試験は 6 件、`wgsl::compile_diagnostics` の doctest は 2 件。
 
 ## 完了の条件の確かめ
 
