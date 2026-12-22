@@ -33,6 +33,7 @@
 
 - `make gl-target-check` は型検査だけでリンクしない。target が未導入のときは終了コード 2 で止まる
 - `make gl-target-check` の回帰テストは `make test-gl-target-check`（`scripts/test-gl-target-check.sh`）
+- `make gl-windows-clippy` の回帰テストは `make test-gl-windows-clippy`（`scripts/test-gl-windows-clippy.sh`）
 
 ## `unsafe` の個数の試験
 

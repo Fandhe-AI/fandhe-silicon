@@ -56,7 +56,7 @@ impl<'d> CollectiveGroup<'d> {
     ///
     /// - `InvalidArgument`: `name` か `devices` が空、`devices.len()` が `u32` を超える、
     ///   または同じ device が 2 回ある（`(backend(), generation())` が一致する 2 要素）。
-    /// - `Unsupported`: `Vulkan`・`Dx12Compute` がある（並びで先の device の種類を返す）。
+    /// - `Unsupported`: `Vulkan`・`Dx12Compute`・`Gl` がある（並びで先の device の種類を返す）。
     /// - `DeviceLost`: 続けて読んだ `generation()` が違う。続く重複の `InvalidArgument` より先に返る。
     pub fn new(
         name: &str,
@@ -81,7 +81,7 @@ impl<'d> CollectiveGroup<'d> {
         for &(backend, _) in &identities {
             match backend {
                 BackendKind::Metal | BackendKind::Cuda => {}
-                BackendKind::Vulkan | BackendKind::Dx12Compute => {
+                BackendKind::Vulkan | BackendKind::Dx12Compute | BackendKind::Gl => {
                     return Err(ContractError::Unsupported {
                         op: "collective_group",
                         backend,

@@ -21,6 +21,7 @@
 use core::any::Any;
 use core::fmt;
 
+use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{BackendKind, Capabilities};
 use crate::error::{CompletionStateEx, ContractError};
 use crate::execution::CommandQueue;
@@ -140,6 +141,12 @@ pub trait Device: Capabilities + Any {
 
     /// device の世代。背後実装ごとにプロセスの中で 1 から単調に増える値で、device を作るときに 1 つ取る。
     fn generation(&self) -> u64;
+
+    /// この device が段階 `level` に対応するかを返す。
+    /// 既定は、`backend()` を [`crate::adapter::feature_level_support`] に渡した値。
+    fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
+        crate::adapter::feature_level_support(self.backend(), level)
+    }
 
     /// `create_pipeline` の種類の照らしを通る入力の種類の集合。中身の検査の成否は含まない。
     /// 既定は、`compute()` が `None` なら空、`Some` なら背後実装ごとの表の値。

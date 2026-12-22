@@ -204,3 +204,13 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 | 「現状の形（2/8）」の `CompletionState` の行 | `Pending`・`Complete`・`Lost` の閉じた 3 値 → `Cancelled` を足した閉じた 4 値。`derive` は同じで `#[non_exhaustive]` は付けない | `grep -n -B2 -A12 'pub enum CompletionState\b' crates/core/src/error.rs` |
 | 「現状の形（3/8）」の「閉じた 3 値」 | 3 値 → 4 値。`completion_state_is_closed_four_values` が 4 値を並べる | `cargo test -p fandhe-silicon-core --test completion_state_closed` |
 | B7 の行（閉じた `CompletionState`） | `_` なしの網羅の `match` が 3 値で通る → 4 値で通る。`#[non_exhaustive]` は付いていない | `cargo test -p fandhe-silicon-core --test completion_state_closed`・`grep -n -B2 'pub enum CompletionState\b' crates/core/src/error.rs` |
+
+## 今の値の補い（base 64b00862）
+
+記録時点の表と既存の節は書き換えない。以下は base `64b00862` に非対応の理由の値 `RequiresBackend` と `BackendKind` の値 `Gl` を足した後の今の値（TASK-1408。[adapter-types](adapter-types.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `UnsupportedReason` の値（「今の値の補い（base 1dcd7241）」の 4 値） | 4 値 → `RequiresBackend { backend: BackendKind }` を足した 5 値。`backend` は、理由が名指す背後実装。`derive` と `#[non_exhaustive]` は同じ。`unsupported_reason_stays_non_exhaustive` が 5 値を並べる | `cargo test -p fandhe-silicon-core --test error_non_exhaustive` |
+| `BackendKind` の値 | `Metal`・`Vulkan`・`Cuda`・`Dx12Compute` の 4 値 → `Gl` を足した 5 値。`#[non_exhaustive]` は同じ | `cargo test -p fandhe-silicon-core --test device_capability_non_exhaustive` |
+| `error.rs` の単体テストの名前 | `unsupported_reason_has_four_values` → `unsupported_reason_has_five_values` | `cargo test -p fandhe-silicon-core --lib error` |

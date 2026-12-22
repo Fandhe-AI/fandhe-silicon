@@ -4,18 +4,19 @@ use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::capability::BackendKind;
 
 const UNKNOWN: u32 = 1 << 20;
-const ELEMENTS: [BackendSet; 4] = [
+const ELEMENTS: [BackendSet; 5] = [
     BackendSet::METAL,
     BackendSet::VULKAN,
     BackendSet::CUDA,
     BackendSet::DX12_COMPUTE,
+    BackendSet::GL,
 ];
 
 // TASK-139 のポインタ（`all` の行）
 #[test]
 fn all_has_every_element() {
     const A: BackendSet = BackendSet::all();
-    assert_eq!(A.bits(), 0b1111);
+    assert_eq!(A.bits(), 0b1_1111);
     assert!(A.is_all());
     for e in ELEMENTS {
         assert!(A.contains(e));
@@ -50,10 +51,10 @@ fn empty_has_no_element() {
 // TASK-139 のポインタ（`from_bits` の行）
 #[test]
 fn from_bits_accepts_only_known_bits() {
-    for x in [0, 1, 2, 4, 8, 0b1111] {
+    for x in [0, 1, 2, 4, 8, 16, 0b1_1111] {
         assert_eq!(BackendSet::from_bits(x).map(BackendSet::bits), Some(x));
     }
-    for x in [1 << 4, UNKNOWN, 1 | UNKNOWN, u32::MAX] {
+    for x in [1 << 5, UNKNOWN, 1 | UNKNOWN, u32::MAX] {
         assert_eq!(BackendSet::from_bits(x), None);
     }
 }
@@ -66,7 +67,7 @@ fn from_bits_retain_keeps_unknown_bits() {
         assert_eq!(s.bits(), x);
         assert_ne!(s, BackendSet::from_bits_truncate(x));
     }
-    for x in [0, 1, 0b1010, 0b1111] {
+    for x in [0, 1, 0b1010, 0b1_1111] {
         assert_eq!(
             BackendSet::from_bits_retain(x),
             BackendSet::from_bits(x).unwrap()
@@ -83,7 +84,7 @@ fn from_bits_truncate_drops_unknown_bits() {
     );
     assert_eq!(BackendSet::from_bits_truncate(UNKNOWN), BackendSet::empty());
     assert_eq!(BackendSet::from_bits_truncate(u32::MAX), BackendSet::all());
-    for x in [0, 1, 0b1010, 0b1111] {
+    for x in [0, 1, 0b1010, 0b1_1111] {
         assert_eq!(BackendSet::from_bits_truncate(x).bits(), x);
     }
 }
@@ -130,7 +131,8 @@ fn intersects_checks_common_element() {
 #[test]
 fn is_all_ignores_unknown_bits() {
     assert!(BackendSet::all().is_all());
-    assert!(BackendSet::from_bits_retain(0b1111 | UNKNOWN).is_all());
+    assert!(BackendSet::from_bits_retain(0b1_1111 | UNKNOWN).is_all());
+    assert!(!BackendSet::from_bits_retain(0b1111).is_all());
     assert!(!BackendSet::from_bits_retain(0b0111).is_all());
     assert!(!BackendSet::empty().is_all());
     assert!(!BackendSet::from_bits_retain(UNKNOWN).is_all());
@@ -153,13 +155,16 @@ fn from_name_matches_exact_constant_names() {
         ("VULKAN", BackendSet::VULKAN),
         ("CUDA", BackendSet::CUDA),
         ("DX12_COMPUTE", BackendSet::DX12_COMPUTE),
+        ("GL", BackendSet::GL),
     ];
     for (name, set) in table {
         let got = BackendSet::from_name(name);
         assert_eq!(got, Some(set));
         assert!(got.unwrap().to_kind().is_some());
     }
-    for name in ["", "metal", "Metal", " METAL", "METAL ", "DX12", "UNKNOWN"] {
+    for name in [
+        "", "metal", "Metal", " METAL", "METAL ", "gl", "DX12", "UNKNOWN",
+    ] {
         assert_eq!(BackendSet::from_name(name), None, "{name:?}");
     }
 }
@@ -172,6 +177,7 @@ fn kind_round_trip_and_none_cases() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
     for k in kinds {
         assert_eq!(BackendSet::from_kind(k).to_kind(), Some(k));
@@ -199,14 +205,14 @@ fn complement_flips_known_bits_and_drops_unknown() {
     assert_eq!(BackendSet::all().complement(), BackendSet::empty());
     for e in ELEMENTS {
         assert_eq!(e.complement(), BackendSet::all().difference(e));
-        assert_eq!(e.complement().bits(), 0b1111 ^ e.bits());
+        assert_eq!(e.complement().bits(), 0b1_1111 ^ e.bits());
         assert_eq!(e.complement().complement(), e);
     }
-    assert_eq!(s(1 | UNKNOWN).complement().bits(), 0b1110);
+    assert_eq!(s(1 | UNKNOWN).complement().bits(), 0b1_1110);
     assert_eq!(s(UNKNOWN).complement(), BackendSet::all());
     assert_eq!(s(u32::MAX).complement(), BackendSet::empty());
     for x in [0, 1 | UNKNOWN, u32::MAX] {
-        assert_eq!(s(x).complement().bits() & !0b1111, 0);
+        assert_eq!(s(x).complement().bits() & !0b1_1111, 0);
     }
 }
 
@@ -214,8 +220,8 @@ fn complement_flips_known_bits_and_drops_unknown() {
 #[test]
 fn difference_removes_other_bits_including_unknown() {
     const D: BackendSet = BackendSet::all().difference(BackendSet::METAL);
-    assert_eq!(D.bits(), 0b1110);
-    for x in [0, 0b0101, 0b1111, 1 | UNKNOWN] {
+    assert_eq!(D.bits(), 0b1_1110);
+    for x in [0, 0b0101, 0b1_1111, 1 | UNKNOWN] {
         let v = s(x);
         assert_eq!(v.difference(BackendSet::empty()), v);
         assert!(v.difference(v).is_empty());
@@ -321,7 +327,7 @@ fn insert_adds_bits() {
 fn remove_drops_bits() {
     let mut a = BackendSet::all();
     a.remove(BackendSet::VULKAN);
-    assert_eq!(a.bits(), 0b1101);
+    assert_eq!(a.bits(), 0b1_1101);
     let mut b = BackendSet::METAL;
     b.remove(BackendSet::CUDA);
     assert_eq!(b, BackendSet::METAL);
@@ -408,6 +414,7 @@ fn iter_names_yields_named_elements_only() {
             ("VULKAN", BackendSet::VULKAN),
             ("CUDA", BackendSet::CUDA),
             ("DX12_COMPUTE", BackendSet::DX12_COMPUTE),
+            ("GL", BackendSet::GL),
         ]
     );
     assert_eq!(
@@ -436,12 +443,14 @@ fn element_bits_follow_declaration_order() {
     assert_eq!(BackendSet::VULKAN.bits(), 2);
     assert_eq!(BackendSet::CUDA.bits(), 4);
     assert_eq!(BackendSet::DX12_COMPUTE.bits(), 8);
-    assert_eq!(BackendSet::all().bits(), 0b1111);
+    assert_eq!(BackendSet::GL.bits(), 16);
+    assert_eq!(BackendSet::all().bits(), 0b1_1111);
     let kinds = [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
     for (i, k) in kinds.into_iter().enumerate() {
         assert_eq!(BackendSet::from_kind(k).bits(), 1 << i);
