@@ -24,6 +24,9 @@ const HEADER: &str = "fandhe-silicon-trace 1\n";
 /// 1 つのディレクトリの中で試すファイルの番号の上限。
 const MAX_FILES: u32 = 9_999;
 
+/// 1 行に書く欄。名前と数の組。
+pub(crate) type Fields = Vec<(&'static str, u64)>;
+
 /// 開いた記録のファイル。落とすと閉じる。
 pub struct TraceRecording {
     state: Mutex<State<File>>,

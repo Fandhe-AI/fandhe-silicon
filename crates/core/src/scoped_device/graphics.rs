@@ -6,6 +6,7 @@
 
 use super::ScopedDevice;
 use crate::capability_requirement::Requirement;
+use crate::device_trace::Fields;
 use crate::error::ContractError;
 use crate::execution::{
     BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
@@ -24,6 +25,16 @@ impl ScopedDevice {
     fn missing_encoder(&self, op: &'static str) -> RenderEncoder {
         RenderEncoder::__backend_new_rejected(self.inner.generation(), 0, 0, self.unsupported(op))
     }
+
+    /// 記録先を作る操作の 1 行を書く。拒否つきの記録先なら、その値の名前を書く。
+    fn record_encoder(&self, op: &'static str, encoder: &RenderEncoder, targets: Option<Fields>) {
+        let fields = targets.map(|mut fields| {
+            fields.push(("id", encoder.__backend_id()));
+            fields
+        });
+        let result = encoder.__backend_rejected().map_or(Ok(()), Err);
+        self.record(op, result, fields);
+    }
 }
 
 impl GraphicsOps for ScopedDevice {
@@ -33,10 +44,16 @@ impl GraphicsOps for ScopedDevice {
         fs: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_render_pipeline(vs, fs, layout),
-            None => Err(self.unsupported("create_render_pipeline")),
-        })
+        let fields = self.fields(|| vec![("slots", layout.slots.len() as u64)]);
+        self.run(
+            "graphics.create_render_pipeline",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.create_render_pipeline(vs, fs, layout),
+                None => Err(self.unsupported("create_render_pipeline")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn create_render_pipeline_with_depth(
@@ -46,10 +63,16 @@ impl GraphicsOps for ScopedDevice {
         layout: &BindingLayout,
         depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_render_pipeline_with_depth(vs, fs, layout, depth_format),
-            None => Err(self.unsupported("create_render_pipeline_with_depth")),
-        })
+        let fields = self.fields(|| vec![("slots", layout.slots.len() as u64)]);
+        self.run(
+            "graphics.create_render_pipeline_with_depth",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.create_render_pipeline_with_depth(vs, fs, layout, depth_format),
+                None => Err(self.unsupported("create_render_pipeline_with_depth")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn create_render_pipeline_with_requirements(
@@ -59,10 +82,23 @@ impl GraphicsOps for ScopedDevice {
         layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_render_pipeline_with_requirements(vs, fs, layout, requirements),
-            None => Err(self.unsupported("create_render_pipeline_with_requirements")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("requirements", requirements.len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.create_render_pipeline_with_requirements",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => {
+                    ops.create_render_pipeline_with_requirements(vs, fs, layout, requirements)
+                }
+                None => Err(self.unsupported("create_render_pipeline_with_requirements")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn create_render_pipeline_with_depth_and_requirements(
@@ -73,16 +109,27 @@ impl GraphicsOps for ScopedDevice {
         depth_format: DepthFormat,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_render_pipeline_with_depth_and_requirements(
-                vs,
-                fs,
-                layout,
-                depth_format,
-                requirements,
-            ),
-            None => Err(self.unsupported("create_render_pipeline_with_depth_and_requirements")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("requirements", requirements.len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.create_render_pipeline_with_depth_and_requirements",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.create_render_pipeline_with_depth_and_requirements(
+                    vs,
+                    fs,
+                    layout,
+                    depth_format,
+                    requirements,
+                ),
+                None => Err(self.unsupported("create_render_pipeline_with_depth_and_requirements")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn create_offscreen_target(
@@ -91,10 +138,17 @@ impl GraphicsOps for ScopedDevice {
         height: u32,
         format: PixelFormat,
     ) -> Result<RenderTargetHandle, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_offscreen_target(width, height, format),
-            None => Err(self.unsupported("create_offscreen_target")),
-        })
+        let fields =
+            self.fields(|| vec![("width", u64::from(width)), ("height", u64::from(height))]);
+        self.run(
+            "graphics.create_offscreen_target",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.create_offscreen_target(width, height, format),
+                None => Err(self.unsupported("create_offscreen_target")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn create_offscreen_target_with_depth(
@@ -104,23 +158,37 @@ impl GraphicsOps for ScopedDevice {
         color_format: PixelFormat,
         depth: DepthConfig,
     ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.create_offscreen_target_with_depth(width, height, color_format, depth),
-            None => Err(self.unsupported("create_offscreen_target_with_depth")),
-        })
+        let fields =
+            self.fields(|| vec![("width", u64::from(width)), ("height", u64::from(height))]);
+        self.run(
+            "graphics.create_offscreen_target_with_depth",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => {
+                    ops.create_offscreen_target_with_depth(width, height, color_format, depth)
+                }
+                None => Err(self.unsupported("create_offscreen_target_with_depth")),
+            },
+            |v| vec![("id", v.0.__backend_id()), ("depth_id", v.1.__backend_id())],
+        )
     }
 
     fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
         if let Some(ops) = self.inner.graphics() {
+            let fields = self.fields(|| vec![("target", target.__backend_id())]);
             ops.destroy_offscreen_target(target);
+            self.record("graphics.destroy_offscreen_target", Ok(()), fields);
         }
     }
 
     fn create_render_encoder(&self, target: &RenderTargetHandle) -> RenderEncoder {
-        match self.inner.graphics() {
+        let encoder = match self.inner.graphics() {
             Some(ops) => ops.create_render_encoder(target),
             None => self.missing_encoder("create_render_encoder"),
-        }
+        };
+        let fields = self.fields(|| vec![("target", target.__backend_id())]);
+        self.record_encoder("graphics.create_render_encoder", &encoder, fields);
+        encoder
     }
 
     fn create_render_encoder_with_depth(
@@ -129,10 +197,22 @@ impl GraphicsOps for ScopedDevice {
         depth_target: &RenderTargetHandle,
         clear_color: [f32; 4],
     ) -> RenderEncoder {
-        match self.inner.graphics() {
+        let encoder = match self.inner.graphics() {
             Some(ops) => ops.create_render_encoder_with_depth(target, depth_target, clear_color),
             None => self.missing_encoder("create_render_encoder_with_depth"),
-        }
+        };
+        let fields = self.fields(|| {
+            vec![
+                ("target", target.__backend_id()),
+                ("depth_target", depth_target.__backend_id()),
+            ]
+        });
+        self.record_encoder(
+            "graphics.create_render_encoder_with_depth",
+            &encoder,
+            fields,
+        );
+        encoder
     }
 
     fn draw(
@@ -142,10 +222,23 @@ impl GraphicsOps for ScopedDevice {
         vertex_buffer: &BufferHandle,
         vertex_count: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.draw(encoder, pipeline, vertex_buffer, vertex_count),
-            None => Err(self.unsupported("draw")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("pipeline", pipeline.__backend_id()),
+                ("vertex_buffer", vertex_buffer.__backend_id()),
+                ("vertices", u64::from(vertex_count)),
+            ]
+        });
+        self.run(
+            "graphics.draw",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw(encoder, pipeline, vertex_buffer, vertex_count),
+                None => Err(self.unsupported("draw")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn draw_ex(
@@ -156,16 +249,30 @@ impl GraphicsOps for ScopedDevice {
         vertex_count: u32,
         vertex_constants: &[ConstantBinding<'_>],
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.draw_ex(
-                encoder,
-                pipeline,
-                vertex_buffer,
-                vertex_count,
-                vertex_constants,
-            ),
-            None => Err(self.unsupported("draw_ex")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("pipeline", pipeline.__backend_id()),
+                ("vertex_buffer", vertex_buffer.__backend_id()),
+                ("vertices", u64::from(vertex_count)),
+                ("constants", vertex_constants.len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.draw_ex",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw_ex(
+                    encoder,
+                    pipeline,
+                    vertex_buffer,
+                    vertex_count,
+                    vertex_constants,
+                ),
+                None => Err(self.unsupported("draw_ex")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_pipeline(
@@ -173,10 +280,21 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         pipeline: &PipelineHandle,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_pipeline(encoder, pipeline),
-            None => Err(self.unsupported("set_pipeline")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("pipeline", pipeline.__backend_id()),
+            ]
+        });
+        self.run(
+            "graphics.set_pipeline",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_pipeline(encoder, pipeline),
+                None => Err(self.unsupported("set_pipeline")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_vertex_buffer(
@@ -187,10 +305,25 @@ impl GraphicsOps for ScopedDevice {
         offset: u64,
         size: Option<u64>,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_vertex_buffer(encoder, slot, buffer, offset, size),
-            None => Err(self.unsupported("set_vertex_buffer")),
-        })
+        let fields = self.fields(|| {
+            let mut fields = vec![
+                ("encoder", encoder.__backend_id()),
+                ("slot", u64::from(slot)),
+                ("buffer", buffer.__backend_id()),
+                ("offset", offset),
+            ];
+            fields.extend(size.map(|v| ("bytes", v)));
+            fields
+        });
+        self.run(
+            "graphics.set_vertex_buffer",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_vertex_buffer(encoder, slot, buffer, offset, size),
+                None => Err(self.unsupported("set_vertex_buffer")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_index_buffer(
@@ -201,10 +334,24 @@ impl GraphicsOps for ScopedDevice {
         offset: u64,
         size: Option<u64>,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_index_buffer(encoder, buffer, format, offset, size),
-            None => Err(self.unsupported("set_index_buffer")),
-        })
+        let fields = self.fields(|| {
+            let mut fields = vec![
+                ("encoder", encoder.__backend_id()),
+                ("buffer", buffer.__backend_id()),
+                ("offset", offset),
+            ];
+            fields.extend(size.map(|v| ("bytes", v)));
+            fields
+        });
+        self.run(
+            "graphics.set_index_buffer",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_index_buffer(encoder, buffer, format, offset, size),
+                None => Err(self.unsupported("set_index_buffer")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_immediates(
@@ -213,10 +360,22 @@ impl GraphicsOps for ScopedDevice {
         offset: u32,
         data: &[u8],
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_immediates(encoder, offset, data),
-            None => Err(self.unsupported("set_immediates")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("offset", u64::from(offset)),
+                ("bytes", data.len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.set_immediates",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_immediates(encoder, offset, data),
+                None => Err(self.unsupported("set_immediates")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_viewport(
@@ -224,10 +383,16 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         viewport: Viewport,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_viewport(encoder, viewport),
-            None => Err(self.unsupported("set_viewport")),
-        })
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "graphics.set_viewport",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_viewport(encoder, viewport),
+                None => Err(self.unsupported("set_viewport")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_scissor_rect(
@@ -235,10 +400,24 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         rect: ScissorRect,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_scissor_rect(encoder, rect),
-            None => Err(self.unsupported("set_scissor_rect")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("x", u64::from(rect.x)),
+                ("y", u64::from(rect.y)),
+                ("width", u64::from(rect.width)),
+                ("height", u64::from(rect.height)),
+            ]
+        });
+        self.run(
+            "graphics.set_scissor_rect",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_scissor_rect(encoder, rect),
+                None => Err(self.unsupported("set_scissor_rect")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_blend_constant(
@@ -246,10 +425,16 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         color: [f32; 4],
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_blend_constant(encoder, color),
-            None => Err(self.unsupported("set_blend_constant")),
-        })
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "graphics.set_blend_constant",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_blend_constant(encoder, color),
+                None => Err(self.unsupported("set_blend_constant")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn set_stencil_reference(
@@ -257,10 +442,21 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         reference: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.set_stencil_reference(encoder, reference),
-            None => Err(self.unsupported("set_stencil_reference")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("reference", u64::from(reference)),
+            ]
+        });
+        self.run(
+            "graphics.set_stencil_reference",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_stencil_reference(encoder, reference),
+                None => Err(self.unsupported("set_stencil_reference")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn draw_mesh_tasks(
@@ -268,10 +464,23 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         group_count: [u32; 3],
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.draw_mesh_tasks(encoder, group_count),
-            None => Err(self.unsupported("draw_mesh_tasks")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("x", u64::from(group_count[0])),
+                ("y", u64::from(group_count[1])),
+                ("z", u64::from(group_count[2])),
+            ]
+        });
+        self.run(
+            "graphics.draw_mesh_tasks",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw_mesh_tasks(encoder, group_count),
+                None => Err(self.unsupported("draw_mesh_tasks")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn draw_mesh_tasks_indirect(
@@ -280,10 +489,22 @@ impl GraphicsOps for ScopedDevice {
         indirect: &BufferHandle,
         indirect_offset: u64,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.draw_mesh_tasks_indirect(encoder, indirect, indirect_offset),
-            None => Err(self.unsupported("draw_mesh_tasks_indirect")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("indirect", indirect.__backend_id()),
+                ("offset", indirect_offset),
+            ]
+        });
+        self.run(
+            "graphics.draw_mesh_tasks_indirect",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw_mesh_tasks_indirect(encoder, indirect, indirect_offset),
+                None => Err(self.unsupported("draw_mesh_tasks_indirect")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn multi_draw_mesh_tasks_indirect(
@@ -293,12 +514,25 @@ impl GraphicsOps for ScopedDevice {
         indirect_offset: u64,
         count: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => {
-                ops.multi_draw_mesh_tasks_indirect(encoder, indirect, indirect_offset, count)
-            }
-            None => Err(self.unsupported("multi_draw_mesh_tasks_indirect")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("indirect", indirect.__backend_id()),
+                ("offset", indirect_offset),
+                ("count", u64::from(count)),
+            ]
+        });
+        self.run(
+            "graphics.multi_draw_mesh_tasks_indirect",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => {
+                    ops.multi_draw_mesh_tasks_indirect(encoder, indirect, indirect_offset, count)
+                }
+                None => Err(self.unsupported("multi_draw_mesh_tasks_indirect")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn multi_draw_mesh_tasks_indirect_count(
@@ -310,17 +544,32 @@ impl GraphicsOps for ScopedDevice {
         count_offset: u64,
         max_count: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.multi_draw_mesh_tasks_indirect_count(
-                encoder,
-                indirect,
-                indirect_offset,
-                count_buffer,
-                count_offset,
-                max_count,
-            ),
-            None => Err(self.unsupported("multi_draw_mesh_tasks_indirect_count")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("indirect", indirect.__backend_id()),
+                ("offset", indirect_offset),
+                ("count_buffer", count_buffer.__backend_id()),
+                ("count_offset", count_offset),
+                ("max_count", u64::from(max_count)),
+            ]
+        });
+        self.run(
+            "graphics.multi_draw_mesh_tasks_indirect_count",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.multi_draw_mesh_tasks_indirect_count(
+                    encoder,
+                    indirect,
+                    indirect_offset,
+                    count_buffer,
+                    count_offset,
+                    max_count,
+                ),
+                None => Err(self.unsupported("multi_draw_mesh_tasks_indirect_count")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn insert_debug_marker(
@@ -328,10 +577,16 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         label: &str,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.insert_debug_marker(encoder, label),
-            None => Err(self.unsupported("insert_debug_marker")),
-        })
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "graphics.insert_debug_marker",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.insert_debug_marker(encoder, label),
+                None => Err(self.unsupported("insert_debug_marker")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn push_debug_group(
@@ -339,17 +594,29 @@ impl GraphicsOps for ScopedDevice {
         encoder: &mut RenderEncoder,
         label: &str,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.push_debug_group(encoder, label),
-            None => Err(self.unsupported("push_debug_group")),
-        })
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "graphics.push_debug_group",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.push_debug_group(encoder, label),
+                None => Err(self.unsupported("push_debug_group")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.pop_debug_group(encoder),
-            None => Err(self.unsupported("pop_debug_group")),
-        })
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "graphics.pop_debug_group",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.pop_debug_group(encoder),
+                None => Err(self.unsupported("pop_debug_group")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn write_timestamp(
@@ -358,10 +625,22 @@ impl GraphicsOps for ScopedDevice {
         query_set: &QuerySetHandle,
         index: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.write_timestamp(encoder, query_set, index),
-            None => Err(self.unsupported("write_timestamp")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("query_set", query_set.__backend_id()),
+                ("index", u64::from(index)),
+            ]
+        });
+        self.run(
+            "graphics.write_timestamp",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.write_timestamp(encoder, query_set, index),
+                None => Err(self.unsupported("write_timestamp")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn begin_pipeline_statistics_query(
@@ -370,10 +649,22 @@ impl GraphicsOps for ScopedDevice {
         query_set: &QuerySetHandle,
         index: u32,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.begin_pipeline_statistics_query(encoder, query_set, index),
-            None => Err(self.unsupported("begin_pipeline_statistics_query")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("query_set", query_set.__backend_id()),
+                ("index", u64::from(index)),
+            ]
+        });
+        self.run(
+            "graphics.begin_pipeline_statistics_query",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.begin_pipeline_statistics_query(encoder, query_set, index),
+                None => Err(self.unsupported("begin_pipeline_statistics_query")),
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn submit_render(
@@ -381,10 +672,20 @@ impl GraphicsOps for ScopedDevice {
         encoder: RenderEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.submit_render(encoder, wait),
-            None => Err(self.unsupported("submit_render")),
-        })
+        let fields = self.fields(|| {
+            let mut fields = vec![("encoder", encoder.__backend_id())];
+            fields.extend(wait.iter().map(|s| ("wait", s.__backend_id())));
+            fields
+        });
+        self.run(
+            "graphics.submit_render",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.submit_render(encoder, wait),
+                None => Err(self.unsupported("submit_render")),
+            },
+            |v| vec![("sequence", v.sequence)],
+        )
     }
 
     fn copy_target_to_buffer(
@@ -394,9 +695,22 @@ impl GraphicsOps for ScopedDevice {
         dst: &BufferHandle,
         dst_offset: u64,
     ) -> Result<(), ContractError> {
-        self.run(|d| match d.graphics() {
-            Some(ops) => ops.copy_target_to_buffer(encoder, target, dst, dst_offset),
-            None => Err(self.unsupported("copy_target_to_buffer")),
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("target", target.__backend_id()),
+                ("dst", dst.__backend_id()),
+                ("offset", dst_offset),
+            ]
+        });
+        self.run(
+            "graphics.copy_target_to_buffer",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.copy_target_to_buffer(encoder, target, dst, dst_offset),
+                None => Err(self.unsupported("copy_target_to_buffer")),
+            },
+            |_| Vec::new(),
+        )
     }
 }
