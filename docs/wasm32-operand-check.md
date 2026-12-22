@@ -177,6 +177,21 @@ size: combo=release-scalar target=web label=ok gzip_bytes=14433 files=2 limit=60
 size: combo=wasm-size-scalar target=web label=ok gzip_bytes=13804 files=2 limit=60000 raw_bytes=37652 exports=7/7
 ```
 
+## 入力の表の残りの行
+
+| 群 | 件数 | 内容 |
+| -- | ---- | ---- |
+| `decl_` | 23 | 宣言の件数と次元数の検査の入力と、その検査が投入の検査より前に止める入力 |
+| `disp_` | 105 | 投入の検査の境目の入力（長さ 0 と上限、容量、整列、定数のバイト数、束縛と定数の slot、違反の順、同じ slot の宣言） |
+
+- `Row` の `uncapped_slot` に slot を持つ行は、その slot の束縛だけ容量の有無を 0 にする（`cap_of`）
+- `cases.json` の `operand_check_words` の行は、scalar が 171、simd128 が 4
+
+```bash
+cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check
+make test-wasm-node-check
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -185,5 +200,6 @@ size: combo=wasm-size-scalar target=web label=ok gzip_bytes=13804 files=2 limit=
 | 2/4 | 入力の表と native の試験 | #13944 |
 | 3/4 | Node の照合の行 | #13945 |
 | 4/4 | 完了の条件の確かめ | #13946 |
+| 補い | 入力の表の残りの行 | #22800 |
 
 親 Issue は #1194。
