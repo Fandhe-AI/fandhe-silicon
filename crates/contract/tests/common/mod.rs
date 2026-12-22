@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 /// 枠が知っている背後実装の名前。背後実装を足すときの登録点（テストファイルの存在も検査する）。
-pub const BACKENDS: &[&str] = &["metal", "vulkan", "cuda"];
+pub const BACKENDS: &[&str] = &["metal", "vulkan", "cuda", "gl"];
 
 /// 背後実装の外で `unsafe` を持てるファイル。`(名前, src/ からの相対パス)`。名前は `check_backend` に渡し、
 /// テストファイルは `tests/<名前>_unsafe_count.rs`。
