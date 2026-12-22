@@ -87,11 +87,14 @@ impl DeviceDescriptor {
     /// 誤りがあれば `ContractError::InvalidArgument`。
     pub fn check_values(&self) -> Result<(), ContractError> {
         check_experimental_use(self.experimental_features, &self.required_features)?;
-        if let Some(bad) = self.required_features.iter().find(|r| {
-            matches!(
-                r.required,
-                CapabilityLevel::S0 | CapabilityLevel::Unsupported
-            )
+        if let Some(bad) = self.required_features.iter().find(|r| match r.required {
+            CapabilityLevel::S0 | CapabilityLevel::Unsupported => true,
+            CapabilityLevel::S1
+            | CapabilityLevel::S2
+            | CapabilityLevel::S3
+            | CapabilityLevel::S4
+            | CapabilityLevel::S5
+            | CapabilityLevel::S6 => false,
         }) {
             return Err(ContractError::InvalidArgument(format!(
                 "required feature level must be S1 to S6: feature={}",
