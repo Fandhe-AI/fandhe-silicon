@@ -188,6 +188,8 @@ impl CheckedRenderPass {
     ///
     /// - 順: 解決先を除く添付の開始、解決先の `WriteAll`、解決先を除く添付の `Discard`。それぞれ色（枠の順）・深度・ステンシルの順で、解決先は枠の順。
     /// - 開始: `Load` と操作の欄が `None` は `Read`、`Clear` と `DontCare` は `WriteAll`。
+    /// - `DontCare` の前提: パスを実行する側は、開始で面の全体に値を書く。書かずに始める側は、この並びを台帳に渡してはならない
+    ///   （描かれなかった画素が、中身のある面として数えられる）。
     /// - 層: `view_mask` が無いときは 1 枚。あるときは `WriteAll` が立っている view の層、`Read` と `Discard` が 0 から最上位の view まで。
     #[must_use]
     pub fn content_uses(&self) -> &[AttachmentContentUse] {
