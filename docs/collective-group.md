@@ -159,7 +159,7 @@ feature `native-blocking-wait` の試験。
 | `a_rank_cannot_read_or_finish_before_every_rank_arrives` | 全部の `arrive` の前は、投入した rank の `read` と `finish` を拒む |
 | `a_failure_reaches_every_rank` | 失敗が全部の rank の待ち・`poll`・`read` に出て、`work` は流れない |
 | `dropping_the_completions_and_the_group_keeps_the_operation` | 完了の値・group・device を落としても操作が終わる |
-| `dropping_the_stub_wakes_a_waiting_thread` | 途中の手放しで、待ちが `BackendFailure` で戻る |
+| `dropping_the_stub_wakes_a_waiting_thread` | 途中の手放しで、待ちが `BackendFailure` で戻り、先に受けた `StubRead::bytes` も `BackendFailure` になる |
 | `a_group_of_one_completes_with_rank_zero` | 1 個の group は rank 0 だけで完了する |
 | `bad_arguments_and_repeated_calls_are_rejected` | バッファの数の違い・`rank >= size`・2 回目の呼び出しを拒む |
 

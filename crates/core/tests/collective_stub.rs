@@ -249,6 +249,7 @@ fn dropping_the_stub_wakes_a_waiting_thread() {
     let runs = Arc::new(AtomicUsize::new(0));
     let stub = collective(2, &runs);
     let mut completions = arrive_all(&stub, 2);
+    let read = stub.read(0, &[&completions[0]]).expect("read");
     finish(&stub, [0]);
     let receiver = wait_in_thread(completions.remove(0));
     assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
@@ -256,6 +257,10 @@ fn dropping_the_stub_wakes_a_waiting_thread() {
     assert!(matches!(
         receiver.recv_timeout(GIVE_UP),
         Ok(Err(ContractError::BackendFailure { .. }))
+    ));
+    assert!(matches!(
+        read.bytes(),
+        Err(ContractError::BackendFailure { .. })
     ));
     assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
