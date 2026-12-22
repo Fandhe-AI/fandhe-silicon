@@ -366,9 +366,14 @@ fn value_types_have_listed_variants() {
     }
     fn compare(c: CompareFunction) -> u8 {
         match c {
-            CompareFunction::Less => 0,
-            CompareFunction::LessEqual => 1,
-            CompareFunction::Always => 2,
+            CompareFunction::Never => 0,
+            CompareFunction::Less => 1,
+            CompareFunction::Equal => 2,
+            CompareFunction::LessEqual => 3,
+            CompareFunction::Greater => 4,
+            CompareFunction::NotEqual => 5,
+            CompareFunction::GreaterEqual => 6,
+            CompareFunction::Always => 7,
             _ => 99,
         }
     }
@@ -376,9 +381,14 @@ fn value_types_have_listed_variants() {
     assert_eq!(pixel(PixelFormat::Bgra8Unorm), 1);
     assert_eq!(pixel(PixelFormat::Rgba32Float), 2);
     assert_eq!(depth(DepthFormat::Depth32Float), 0);
-    assert_eq!(compare(CompareFunction::Less), 0);
-    assert_eq!(compare(CompareFunction::LessEqual), 1);
-    assert_eq!(compare(CompareFunction::Always), 2);
+    assert_eq!(compare(CompareFunction::Never), 0);
+    assert_eq!(compare(CompareFunction::Less), 1);
+    assert_eq!(compare(CompareFunction::Equal), 2);
+    assert_eq!(compare(CompareFunction::LessEqual), 3);
+    assert_eq!(compare(CompareFunction::Greater), 4);
+    assert_eq!(compare(CompareFunction::NotEqual), 5);
+    assert_eq!(compare(CompareFunction::GreaterEqual), 6);
+    assert_eq!(compare(CompareFunction::Always), 7);
 }
 
 #[test]
