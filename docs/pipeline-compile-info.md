@@ -114,6 +114,64 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 - `compile_info_statistics_are_the_two_static_values`
 - `occupancy_is_unsupported_and_queries_match_the_fields`
 
+## CUDA の背後実装
+
+`CudaDevice` は 2 つの操作を上書きする（`crates/contract/src/backend_cuda.rs`。TASK-1690）。どちらも関数を問い合わせる前に、device の context を呼んだスレッドに結ぶ。
+
+### CUDA の `pipeline_compile_info`
+
+照らす順は、ロスト（`DeviceLost`）、別の device の handle（`DeviceMismatch`）、表に無い handle（`InvalidArgument`）。
+
+| 欄 | 値 |
+| -- | -- |
+| `executables` | 1 件。`name` は作成に使った入口の名前、`description` は空 |
+| `registers_per_thread` | `Some`（関数の属性 `num_regs`） |
+| `representations` | `None` |
+| `statistics` | `Some` の 5 件（下表） |
+
+値はどれも `CompileStatisticValue::I64`、説明は空で、属性の値をそのまま持つ。
+
+| 順 | 名前 |
+| -- | ---- |
+| 1 | `shared_size_bytes` |
+| 2 | `const_size_bytes` |
+| 3 | `local_size_bytes` |
+| 4 | `ptx_version` |
+| 5 | `binary_version` |
+
+driver の呼び出しの失敗は `BackendFailure`（`op` は `bind_to_thread` か `cuFuncGetAttribute`）、sticky error は `DeviceLost`。`num_regs` が負のときは `BackendFailure`（`op` は `cuFuncGetAttribute`）。
+
+### CUDA の `pipeline_occupancy`
+
+照らす順は、ロスト（`DeviceLost`）、別の device の handle（`DeviceMismatch`）、表に無い handle（`InvalidArgument`）、入力の範囲（`InvalidArgument`）。ここまでは driver を呼ばない。
+
+| 入力 | 受け付ける範囲 |
+| ---- | -------------- |
+| `threads_per_group` | 1 から `i32::MAX` まで |
+| `dynamic_group_memory_bytes` | `usize` に収まる値 |
+
+戻り値は、SM あたりで同時に実行できるブロック数の最大として driver が返した値。driver の失敗は `BackendFailure`（`op` は `bind_to_thread` か `cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags`）、sticky error は `DeviceLost`。
+
+### CUDA の 5 つの鍵の値
+
+compute capability・ホストメモリのマップの可否・probe の結果によらず、機能の表と probe の表に行を持たない。
+
+| 鍵 | 段階 | 理由 | 根拠 |
+| -- | ---- | ---- | ---- |
+| `PIPELINE_COMPILE_INFO` | `S2` | なし | `RuntimeApi` |
+| `PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD` | `S2` | なし | `RuntimeApi` |
+| `PIPELINE_COMPILE_INFO_STATISTICS` | `S2` | なし | `RuntimeApi` |
+| `PIPELINE_COMPILE_INFO_REPRESENTATIONS` | `Unsupported` | `NoApi` | なし |
+| `PIPELINE_OCCUPANCY` | `S2` | なし | `RuntimeApi` |
+
+### CUDA の試験
+
+鍵の値・2 つの表に行が無いこと・入力の変換の試験は device に触らない。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info
+```
+
 ## 完了の条件の確かめ（4/4）
 
 基準は main のコミット `fba5232c`。TASK-1688 の 2/4・3/4 が足したものを、このコミットで引いた件数と名前で示す。device の要る試験はこの確かめでは流していない。

@@ -215,6 +215,9 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::pipeline_compile_info::{
+    CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
+};
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use nvrtc_options::{nvrtc_options, specialization_tag};
@@ -1170,7 +1173,11 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// `cuda_capability_with_probe` と `capture_cuda_probe` から呼ばれる。
 /// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 表示先の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-203）。
+/// コンパイル結果の情報の 5 つの鍵も表を引かず、`cuda_pipeline_compile_info_query` の値を返す（TASK-1690）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
+    if let Some(q) = cuda_pipeline_compile_info_query(feature) {
+        return q;
+    }
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
     }
@@ -1182,6 +1189,50 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
         evaluate(rule, snapshot)
+    })
+}
+
+/// パイプラインのコンパイル結果の情報の 5 つの鍵の値。ほかの鍵は `None`（TASK-1690）。
+/// 内部表現の鍵だけが提供なしで、値は捕捉の値と probe の結果に依らない。
+fn cuda_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::pipeline_compile_info::{
+        PIPELINE_COMPILE_INFO, PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD,
+        PIPELINE_COMPILE_INFO_REPRESENTATIONS, PIPELINE_COMPILE_INFO_STATISTICS,
+        PIPELINE_OCCUPANCY,
+    };
+    if feature == PIPELINE_COMPILE_INFO
+        || feature == PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD
+        || feature == PIPELINE_COMPILE_INFO_STATISTICS
+        || feature == PIPELINE_OCCUPANCY
+    {
+        Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE)
+    } else if feature == PIPELINE_COMPILE_INFO_REPRESENTATIONS {
+        Some(fandhe_silicon_core::capability::NATIVE_PORT_NO_API)
+    } else {
+        None
+    }
+}
+
+/// `num_regs` の属性値をスレッドあたりのレジスタ数にする。負の値は `BackendFailure`。
+fn registers_from_attribute(value: i32) -> Result<u32, ContractError> {
+    u32::try_from(value).map_err(|e| backend_failure("cuFuncGetAttribute", e))
+}
+
+/// `pipeline_occupancy` の入力の範囲を照らし、動的な共有メモリの量を `usize` にして返す。
+/// cudarc がスレッド数を `c_int` に変換するので、`i32::MAX` を超える値もここで拒む。
+fn check_occupancy_inputs(
+    threads_per_group: u32,
+    dynamic_group_memory_bytes: u64,
+) -> Result<usize, ContractError> {
+    if threads_per_group == 0 || i32::try_from(threads_per_group).is_err() {
+        return Err(ContractError::InvalidArgument(
+            "pipeline_occupancy: threads_per_group must be between 1 and i32::MAX".into(),
+        ));
+    }
+    usize::try_from(dynamic_group_memory_bytes).map_err(|_| {
+        ContractError::InvalidArgument(
+            "pipeline_occupancy: dynamic_group_memory_bytes does not fit in usize".into(),
+        )
     })
 }
 
@@ -4365,10 +4416,12 @@ struct Pipelines {
 /// パイプラインの表の 1 件。`CudaFunction` はモジュールを保持しないので、モジュールを同じ値に持たせて
 /// 関数より長く生かす（`CudaModule` の drop が `cuModuleUnload` を呼ぶ）。
 /// フィールドは宣言順に drop されるので、関数、配置、モジュールの順で解放される。
+/// 入口の名前は `pipeline_compile_info` が返す。
 struct PipelineEntry {
     _function: CudaFunction,
     _layout: BindingLayout,
     _module: Arc<CudaModule>,
+    entry_point: String,
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -7714,6 +7767,83 @@ impl ComputeOps for CudaDevice {
         })
     }
 
+    /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
+    ///
+    /// - 照らす順: ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
+    /// - 戻り値: 入口の名前、`num_regs`、関数の属性の統計 5 件。内部表現は `None`。
+    /// - エラー: driver の失敗と負の `num_regs` は `BackendFailure`（sticky error は `DeviceLost`）。
+    fn pipeline_compile_info(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<PipelineCompileInfo, ContractError> {
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        // `function` は `_module` より先に drop される。
+        let (_module, function, name) = self.pipeline_parts("pipeline_compile_info", pipeline)?;
+        self.bind_for_function_query()?;
+        let registers = registers_from_attribute(self.function_attribute(|| function.num_regs())?)?;
+        let statistic = |name: &str, value: i32| {
+            CompileStatistic::new(name, "", CompileStatisticValue::I64(i64::from(value)))
+        };
+        let statistics = vec![
+            statistic(
+                "shared_size_bytes",
+                self.function_attribute(|| function.shared_size_bytes())?,
+            ),
+            statistic(
+                "const_size_bytes",
+                self.function_attribute(|| function.const_size_bytes())?,
+            ),
+            statistic(
+                "local_size_bytes",
+                self.function_attribute(|| function.local_size_bytes())?,
+            ),
+            statistic(
+                "ptx_version",
+                self.function_attribute(|| function.ptx_version())?,
+            ),
+            statistic(
+                "binary_version",
+                self.function_attribute(|| function.binary_version())?,
+            ),
+        ];
+        Ok(PipelineCompileInfo::new(vec![
+            PipelineExecutableInfo::new(name, "")
+                .with_registers_per_thread(registers)
+                .with_statistics(statistics),
+        ]))
+    }
+
+    /// SM あたりで同時に実行できるブロック数の最大を返す（TASK-1690）。
+    ///
+    /// - 照らす順: ロスト、別の device、表に無い、入力の範囲（スレッド数は 1 から `i32::MAX`）。
+    /// - 戻り値: driver が返した値。
+    /// - エラー: 範囲を外れた入力は `InvalidArgument`、driver の失敗は `BackendFailure`（sticky error は `DeviceLost`）。
+    fn pipeline_occupancy(
+        &self,
+        pipeline: &PipelineHandle,
+        threads_per_group: u32,
+        dynamic_group_memory_bytes: u64,
+    ) -> Result<u32, ContractError> {
+        const OP: &str = "cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags";
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        let (_module, function, _) = self.pipeline_parts("pipeline_occupancy", pipeline)?;
+        let bytes = check_occupancy_inputs(threads_per_group, dynamic_group_memory_bytes)?;
+        self.bind_for_function_query()?;
+        guard_memory_panic(OP, || {
+            self.driver_result(
+                OP,
+                function.occupancy_max_active_blocks_per_multiprocessor(
+                    threads_per_group,
+                    bytes,
+                    None,
+                ),
+                |e| backend_failure(OP, e),
+            )
+        })
+    }
+
     /// 入力の分類、`slots` の重複、NUL のバイトの順に照らし、最初に当たったものを返す。
     /// 通った `CudaC` は NVRTC で PTX にし、モジュールの読み込みと関数の取得を経て、
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
@@ -7902,6 +8032,7 @@ impl CudaDevice {
                 _function: function,
                 _layout: layout.clone(),
                 _module: module,
+                entry_point: entry_point.to_owned(),
             },
         );
         Ok(PipelineHandle::__backend_new_with_requirements(
@@ -7928,6 +8059,58 @@ impl CudaDevice {
                 .unwrap_or_else(|| backend_failure("cuFuncGetParamInfo", code))
         };
         collect_kernel_params(|index| kernel_param_info(function, index, failure))
+    }
+
+    /// 表からモジュール・関数・入口名の写しを取り、錠を外してから返す。
+    ///
+    /// 別の device のハンドルは `DeviceMismatch`、表に無ければ `InvalidArgument`。関数はモジュールを
+    /// 保持しないので、呼び出し元はモジュールを関数より後に drop する。
+    fn pipeline_parts(
+        &self,
+        op: &'static str,
+        pipeline: &PipelineHandle,
+    ) -> Result<(Arc<CudaModule>, CudaFunction, String), ContractError> {
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let pipelines = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pipelines
+            .map
+            .get(&pipeline.__backend_id())
+            .map(|entry| {
+                (
+                    Arc::clone(&entry._module),
+                    entry._function.clone(),
+                    entry.entry_point.clone(),
+                )
+            })
+            .ok_or_else(|| ContractError::InvalidArgument(format!("{op}: unknown pipeline")))
+    }
+
+    /// device の context を今のスレッドに結ぶ。コンパイル結果の情報と occupancy の操作が使う。
+    fn bind_for_function_query(&self) -> Result<(), ContractError> {
+        guard_memory_panic("bind_to_thread", || {
+            self.driver_result(
+                "bind_to_thread",
+                self.stream.context().bind_to_thread(),
+                |e| backend_failure("bind_to_thread", e),
+            )
+        })
+    }
+
+    /// 関数の属性を `read` で 1 つ読む。
+    fn function_attribute(
+        &self,
+        read: impl FnOnce() -> Result<i32, DriverError>,
+    ) -> Result<i32, ContractError> {
+        guard_memory_panic("cuFuncGetAttribute", || {
+            self.driver_result("cuFuncGetAttribute", read(), |e| {
+                backend_failure("cuFuncGetAttribute", e)
+            })
+        })
     }
 }
 
@@ -29513,5 +29696,139 @@ mod memory_decoration_coherent_feature_tests {
                 FEATURE_MEMORY_DECORATION_COHERENT,
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod pipeline_compile_info_tests {
+    //! コンパイル結果の情報の 5 つの鍵の値と、入力の変換の確かめ（TASK-1690。device に触らない）。
+    use super::*;
+    use fandhe_silicon_core::capability::{CUSTOM_PORT_AVAILABLE, NATIVE_PORT_NO_API};
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+    use fandhe_silicon_core::pipeline_compile_info::{
+        PIPELINE_COMPILE_INFO, PIPELINE_COMPILE_INFO_KEYS,
+        PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD, PIPELINE_COMPILE_INFO_REPRESENTATIONS,
+        PIPELINE_COMPILE_INFO_STATISTICS, PIPELINE_OCCUPANCY,
+    };
+
+    const AVAILABLE_KEYS: [FeatureId; 4] = [
+        PIPELINE_COMPILE_INFO,
+        PIPELINE_COMPILE_INFO_REGISTERS_PER_THREAD,
+        PIPELINE_COMPILE_INFO_STATISTICS,
+        PIPELINE_OCCUPANCY,
+    ];
+
+    #[test]
+    fn keys_return_the_same_values_for_every_capture_and_probe() {
+        let probes = [
+            None,
+            Some(CudaProbeSnapshot::from_passed(
+                [false; CUDA_PROBE_TABLE.len()],
+            )),
+            Some(CudaProbeSnapshot::from_passed(
+                [true; CUDA_PROBE_TABLE.len()],
+            )),
+        ];
+        let mut seen = 0;
+        for &key in PIPELINE_COMPILE_INFO_KEYS {
+            let expected = if AVAILABLE_KEYS.contains(&key) {
+                CUSTOM_PORT_AVAILABLE
+            } else {
+                assert_eq!(key, PIPELINE_COMPILE_INFO_REPRESENTATIONS);
+                NATIVE_PORT_NO_API
+            };
+            seen += 1;
+            let fields = if key == PIPELINE_COMPILE_INFO_REPRESENTATIONS {
+                (
+                    CapabilityLevel::Unsupported,
+                    Some(UnsupportedReason::NoApi),
+                    None,
+                )
+            } else {
+                (
+                    CapabilityLevel::S2,
+                    None,
+                    Some(CapabilityEvidence::RuntimeApi),
+                )
+            };
+            assert_eq!(
+                (
+                    expected.level,
+                    expected.unsupported_reason,
+                    expected.evidence
+                ),
+                fields,
+                "{key:?}"
+            );
+            for compute_capability in [(5, 3), (7, 4), (7, 5), (9, 0)] {
+                for can_map_host_memory in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability,
+                        can_map_host_memory,
+                    };
+                    assert_eq!(cuda_capability_of(&snapshot, key), expected, "{key:?}");
+                    for probe in &probes {
+                        assert_eq!(
+                            cuda_capability_with_probe(&snapshot, probe.as_ref(), key),
+                            expected,
+                            "{key:?} {snapshot:?}"
+                        );
+                        assert_eq!(
+                            cuda_query_level(&snapshot, probe.as_ref(), key),
+                            expected.level,
+                            "{key:?} {snapshot:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 5);
+    }
+
+    #[test]
+    fn keys_are_outside_the_tables() {
+        for &key in PIPELINE_COMPILE_INFO_KEYS {
+            assert!(
+                fandhe_silicon_core::capability_table::find_row(&CUDA_FEATURE_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(
+                CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+        for &key in FEATURE_QUERY_KEYS {
+            assert_eq!(cuda_pipeline_compile_info_query(key), None, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn occupancy_inputs_outside_the_range_are_invalid() {
+        for threads in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(
+                matches!(
+                    check_occupancy_inputs(threads, 0),
+                    Err(ContractError::InvalidArgument(ref reason))
+                        if reason.starts_with("pipeline_occupancy: ")
+                ),
+                "{threads}"
+            );
+        }
+        for threads in [1, i32::MAX as u32] {
+            assert_eq!(check_occupancy_inputs(threads, 256).ok(), Some(256));
+        }
+    }
+
+    #[test]
+    fn negative_register_count_is_a_backend_failure() {
+        assert_eq!(registers_from_attribute(0).ok(), Some(0));
+        assert_eq!(registers_from_attribute(32).ok(), Some(32));
+        assert!(matches!(
+            registers_from_attribute(-1),
+            Err(ContractError::BackendFailure {
+                op: "cuFuncGetAttribute",
+                ..
+            })
+        ));
     }
 }
