@@ -140,3 +140,50 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_pipeline_gate
 
 1 つ目は単体試験のビルドの device の要る試験が、2 つ目は device の要る試験の全部が `ignored` になる。
 device の要る試験を流すときは `-- --ignored` を足す。
+
+## 完了の条件の確かめ（5/6）
+
+| 段 | PR | 短い SHA |
+| -- | -- | -------- |
+| 1/6 | #22731 | `d4e9173d` |
+| 2/6 | #22735 | `1e60336d` |
+| 3/6 | #22750 | `ea212fb8` |
+| 4/6 | #22774 | `3ba00034` |
+
+### 試験
+
+| ファイルと module | device の要否 | 本数 | 名前 | 数えたコマンド |
+| ----------------- | ------------- | ---- | ---- | -------------- |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 18 | `accepted_inputs_follow_the_gate_value`・`checks_run_in_a_fixed_order`・`creation_runs_in_order_and_ids_start_at_one`・`descriptor_pool_size_overflow_is_rejected`・`driver_failures_are_mapped_per_call`・`duplicate_slots_report_the_first_repeated_number`・`each_failed_creation_destroys_what_was_made`・`entry_point_with_nul_is_rejected`・`every_input_variant_is_classified_with_and_without_the_gate`・`exhausted_ids_call_nothing`・`gate_admits_only_the_fixed_words_and_entry_point`・`gate_is_open_in_the_unit_test_build`・`push_constant_range_and_descriptor_pool_sizes`・`release_destroys_each_object_once_unless_leaking`・`set_layout_bindings_keep_the_given_order`・`slot_count_is_limited`・`slots_become_bindings_in_the_given_order`・`storage_buffer_limit_is_the_smallest_of_the_three_limits` | A から B を除く |
+| `crates/contract/tests/backend_vulkan_create_pipeline.rs` | 要る（門が閉じたビルド） | 5 | `compute_port_is_present_and_accepts_no_inputs`・`create_pipeline_after_the_loss_returns_device_lost`・`layout_and_entry_point_are_checked_before_the_gate`・`other_inputs_are_rejected_as_artifacts`・`spirv_and_wgsl_are_unsupported` | C |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod pipeline_device_tests` | 要る（単体試験のビルド） | 4 | `accepted_inputs_match_the_kind_check`・`create_pipeline_after_the_loss_leaves_the_table_unchanged`・`create_pipeline_returns_a_handle`・`pipelines_are_released_with_the_device` | B |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 3 | `creation_loss_is_settled_after_the_table_lock`・`pipeline_creation_gate_stays_closed_outside_unit_tests`・`pipelines_are_released_before_the_device_is_destroyed` | D |
+
+```sh
+# A
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::compute -- --list
+# B
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::compute -- --list --ignored
+# C
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_create_pipeline -- --list --ignored
+# D（`--features backend-vulkan` を足しても同じ本数）
+cargo test -p fandhe-silicon-contract --test backend_vulkan_pipeline_gate -- --list
+```
+
+### 依存の増減
+
+外部の依存と feature の追加は 0。4 つの squash の `*.toml`・`*.lock` の差は、2/6 の `crates/contract/Cargo.toml` の `[[test]]` 1 項目だけ。
+各 `<SHA>` に次のコマンドを流した。
+
+```sh
+git diff --stat <SHA>^ <SHA> -- '*.toml' '*.lock'
+```
+
+### CI
+
+main の push の `ci.yml` の run `51006348960`（headSha `9621cb1746ce48d1f6242a0be5c853e7b3fce2e3`。4/6 の squash を祖先に持つ）の結論は `success`。
+
+```sh
+git merge-base --is-ancestor 3ba00034 9621cb1746ce48d1f6242a0be5c853e7b3fce2e3
+gh run view 51006348960 --json conclusion,headSha,jobs
+```
