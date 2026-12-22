@@ -32970,6 +32970,7 @@ mod imp {
     #[cfg(all(test, feature = "graphics"))]
     mod render_draw_device_tests {
         use super::*;
+        use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
         use fandhe_silicon_core::graphics::{
             CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
         };
@@ -33710,6 +33711,163 @@ mod imp {
                 Ok(())
             );
             assert_eq!(drawn(&device, &encoder).len(), 2);
+        }
+
+        fn fd_requirement() -> Requirement {
+            Requirement {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+            }
+        }
+
+        fn shortage() -> ContractError {
+            ContractError::CapabilityInsufficient {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            }
+        }
+
+        /// 同じパイプラインを指し、満たせない要求を持つ handle。生成の口は不足する宣言を断るので直接組む。
+        fn short_of(pipeline: &PipelineHandle) -> PipelineHandle {
+            PipelineHandle::__backend_new_with_requirements(
+                pipeline.__backend_id(),
+                pipeline.__backend_device_id(),
+                vec![fd_requirement()],
+            )
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_and_draw_ex_recheck_the_pipeline_requirements_before_recording() {
+            let device = new_graphics_device();
+            assert_eq!(
+                device.query(FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                CapabilityLevel::Unsupported
+            );
+            let bare_pipeline = bare(&device);
+            let plain_pipeline = plain(&device);
+            let short_bare = short_of(&bare_pipeline);
+            let short_plain = short_of(&plain_pipeline);
+            for pipeline in [&bare_pipeline, &plain_pipeline] {
+                assert!(pipeline.__backend_requirements().is_empty());
+            }
+            for pipeline in [&short_bare, &short_plain] {
+                assert_eq!(
+                    pipeline.__backend_requirements(),
+                    [fd_requirement()].as_slice()
+                );
+            }
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let scale = [1_u8; 16];
+            let constants = [ConstantBinding::new(1, &scale)];
+            for count in [0, 1] {
+                assert_eq!(
+                    device.draw(&mut encoder, &short_bare, &buffer, 3),
+                    Err(shortage())
+                );
+                assert_eq!(drawn(&device, &encoder).len(), count);
+                assert_eq!(
+                    device.draw_ex(&mut encoder, &short_bare, &buffer, 3, &[]),
+                    Err(shortage())
+                );
+                assert_eq!(drawn(&device, &encoder).len(), count);
+                assert_eq!(
+                    device.draw_ex(&mut encoder, &short_plain, &buffer, 3, &constants),
+                    Err(shortage())
+                );
+                assert_eq!(drawn(&device, &encoder).len(), count);
+                if count == 0 {
+                    assert_still_records(&device, &mut encoder, &bare_pipeline, &buffer);
+                }
+            }
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_checks_the_arguments_before_the_pipeline_requirements() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let pipeline = bare(&device);
+            let short = short_of(&pipeline);
+            let buffer = vertex_buffer(&device);
+            let foreign_buffer = vertex_buffer(&other);
+            let mut encoder = color_encoder(&device);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+
+            let mismatch = Err(ContractError::DeviceMismatch);
+            assert_eq!(
+                device.draw(&mut encoder, &short, &foreign_buffer, 3),
+                mismatch
+            );
+            assert_eq!(
+                device.draw_ex(&mut encoder, &short, &foreign_buffer, 3, &[]),
+                mismatch
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+
+            let mut rejected = rejected_encoder(&device, &other);
+            let held = Err(rejected
+                .__backend_rejected()
+                .expect("rejected value")
+                .clone());
+            assert_eq!(device.draw(&mut rejected, &short, &buffer, 3), held);
+            assert_eq!(device.draw_ex(&mut rejected, &short, &buffer, 3, &[]), held);
+            assert!(device.recorded_draws(&rejected).is_none());
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+
+            // 長さは 1 頂点 4 バイトで照らすので、128 バイトのバッファを超える最小の頂点数は 33。
+            let msg = assert_invalid(device.draw(&mut encoder, &short, &buffer, 33), "draw");
+            assert!(msg.contains("exceeds the vertex buffer length"), "{msg}");
+            let msg = assert_invalid(
+                device.draw_ex(&mut encoder, &short, &buffer, 33, &[]),
+                "draw_ex",
+            );
+            assert!(msg.contains("exceeds the vertex buffer length"), "{msg}");
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+
+            let scale = [1_u8; 16];
+            let msg = assert_invalid(
+                device.draw_ex(
+                    &mut encoder,
+                    &short,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &scale)],
+                ),
+                "draw_ex",
+            );
+            assert!(msg.contains("slot 1 is not in the binding layout"), "{msg}");
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+
+            let bgra_target = device
+                .create_offscreen_target(64, 64, PixelFormat::Bgra8Unorm)
+                .expect("create bgra target");
+            let mut bgra = device.create_render_encoder(&bgra_target);
+            assert!(bgra.__backend_rejected().is_none(), "{bgra:?}");
+            let msg = assert_invalid(device.draw(&mut bgra, &short, &buffer, 3), "draw");
+            assert!(msg.contains("color format"), "{msg}");
+            let msg = assert_invalid(
+                device.draw_ex(&mut bgra, &short, &buffer, 3, &[]),
+                "draw_ex",
+            );
+            assert!(msg.contains("color format"), "{msg}");
+            assert!(drawn(&device, &bgra).is_empty());
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+
+            assert_eq!(
+                device.draw(&mut encoder, &short, &buffer, 3),
+                Err(shortage())
+            );
+            assert_eq!(
+                device.draw_ex(&mut encoder, &short, &buffer, 3, &[]),
+                Err(shortage())
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
         }
     }
 
