@@ -5,7 +5,8 @@ use std::thread;
 
 use fandhe_silicon_core::adapter::{
     ADAPTER_ALREADY_CONSUMED, AdapterConsumption, NO_ADAPTERS_FOUND, NO_COMPATIBLE_ADAPTER,
-    NO_FALLBACK_ADAPTER, no_adapters_found, no_compatible_adapter, no_fallback_adapter,
+    NO_FALLBACK_ADAPTER, NO_FEATURE_LEVEL_ADAPTER, NO_PREFERRED_ADAPTER, no_adapters_found,
+    no_compatible_adapter, no_fallback_adapter, no_feature_level_adapter, no_preferred_adapter,
 };
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
@@ -78,6 +79,75 @@ fn no_adapter_phrases_are_fixed_and_distinct() {
         NO_ADAPTERS_FOUND,
         NO_FALLBACK_ADAPTER,
         NO_COMPATIBLE_ADAPTER,
+    ];
+    for (i, a) in phrases.iter().enumerate() {
+        for (j, b) in phrases.iter().enumerate() {
+            // 自分自身だけが前置きになる。
+            assert_eq!(a.starts_with(b), i == j, "{a:?} / {b:?}");
+        }
+    }
+}
+
+// DEV-253
+#[test]
+fn level_and_preference_errors_are_device_unavailable() {
+    let cases = [
+        (
+            no_feature_level_adapter(BackendKind::Metal),
+            "no adapter supporting the feature level (backend Metal)",
+        ),
+        (
+            no_feature_level_adapter(BackendKind::Vulkan),
+            "no adapter supporting the feature level (backend Vulkan)",
+        ),
+        (
+            no_feature_level_adapter(BackendKind::Cuda),
+            "no adapter supporting the feature level (backend Cuda)",
+        ),
+        (
+            no_feature_level_adapter(BackendKind::Dx12Compute),
+            "no adapter supporting the feature level (backend Dx12Compute)",
+        ),
+        (
+            no_preferred_adapter(BackendKind::Metal),
+            "no adapter matching the power preference (backend Metal)",
+        ),
+        (
+            no_preferred_adapter(BackendKind::Vulkan),
+            "no adapter matching the power preference (backend Vulkan)",
+        ),
+        (
+            no_preferred_adapter(BackendKind::Cuda),
+            "no adapter matching the power preference (backend Cuda)",
+        ),
+        (
+            no_preferred_adapter(BackendKind::Dx12Compute),
+            "no adapter matching the power preference (backend Dx12Compute)",
+        ),
+    ];
+    for (err, message) in cases {
+        assert_eq!(err, ContractError::DeviceUnavailable(message.to_string()));
+        assert_eq!(err.to_string(), format!("device unavailable: {message}"));
+    }
+}
+
+// DEV-253
+#[test]
+fn all_adapter_phrases_are_distinct() {
+    assert_eq!(
+        NO_FEATURE_LEVEL_ADAPTER,
+        "no adapter supporting the feature level"
+    );
+    assert_eq!(
+        NO_PREFERRED_ADAPTER,
+        "no adapter matching the power preference"
+    );
+    let phrases = [
+        NO_ADAPTERS_FOUND,
+        NO_FALLBACK_ADAPTER,
+        NO_COMPATIBLE_ADAPTER,
+        NO_FEATURE_LEVEL_ADAPTER,
+        NO_PREFERRED_ADAPTER,
     ];
     for (i, a) in phrases.iter().enumerate() {
         for (j, b) in phrases.iter().enumerate() {
