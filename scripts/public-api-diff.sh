@@ -48,7 +48,11 @@
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
+#   no_mangle と export_name は外に出るシンボル名にして比べる（trait の実装の method を含む。parts=symbol）。
 #   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
+#   link_section。
+#   dyn Trait を含む型に向けた固有の実装は rustdoc の JSON に出ないので、差分にも出ない。
+#   外部の trait の実装のうち、crate の struct・enum を型にも trait の型引数にも持たない dyn Trait 向けのものも同じ。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
@@ -165,6 +169,16 @@ def namespaces(kind, body):
     if kind in ("macro", "proc_macro", "proc_attribute", "proc_derive"):
         return ("macro",)
     return ("type",)
+
+
+def symbol(it):
+    """項目が外に出すシンボル名。export_name の値、無ければ no_mangle のときの項目名、どちらも無ければ None。"""
+    attrs = it.get("attrs")
+    need(isinstance(attrs, list), "malformed attrs")
+    for a in attrs:
+        if isinstance(a, dict) and "export_name" in a:
+            return a["export_name"]
+    return it.get("name") if "no_mangle" in attrs else None
 
 
 class Surface:
@@ -450,6 +464,7 @@ class Surface:
             "target_feature": sorted(
                 f for a in attrs if isinstance(a, dict) and "target_feature" in a for f in a["target_feature"]["enable"]
             ),
+            "symbol": symbol(it),
         }
 
     def emit(self, it, path, extra=None, in_trait=False):
@@ -545,12 +560,14 @@ class Surface:
             key_for = self.show(self.positional(target, names, seen))
             key_trait = self.show_path(self.positional(self.norm(body["trait"]), names, seen))
             trait = ("!" if body["is_negative"] else "") + key_trait
-            types = {}
+            types, symbols = {}, {}
             for cid in self.ids(body, "items"):
                 c = self.item(cid)
+                if symbol(c) is not None:
+                    symbols[c["name"]] = symbol(c)
                 if "assoc_type" in c["inner"]:
                     types[c["name"]] = self.norm(c["inner"]["assoc_type"]["type"])
-            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types})
+            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types, "symbol": symbols})
             self.record("impl", key_for + ":" + trait, head)
 
 
