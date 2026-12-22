@@ -51,6 +51,7 @@
 #   no_mangle の有無と export_name の値を比べる（trait の実装の method を含む。parts=symbol）。
 #   trait の実装に書かれた method の引数の型・返しの型・型引数と境界・unsafe などを比べる（parts=sig,generics,header）。
 #   JSON の実装には書かれた method だけが出るので、既定の実装を持つ method の上書きの付け外しも、同じ 3 つの変化として出る。
+#   実装に書かれた method の target_feature（parts=target_feature）と、関連定数の型（parts=assoc_consts。値は比べない）も比べる。
 #   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API・link_section。
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
@@ -179,6 +180,13 @@ def symbol(it):
     if "no_mangle" in attrs:
         found.append("no_mangle=%s" % it.get("name"))
     return sorted(found)
+
+
+def target_features(it):
+    """target_feature の機能名。並びは呼び出し側に意味が無いのでそろえる。"""
+    attrs = it.get("attrs")
+    need(isinstance(attrs, list), "malformed attrs")
+    return sorted(f for a in attrs if isinstance(a, dict) and "target_feature" in a for f in a["target_feature"]["enable"])
 
 
 class Surface:
@@ -461,9 +469,7 @@ class Surface:
             "non_exhaustive": "non_exhaustive" in attrs,
             "repr": [self.norm(a) for a in attrs if isinstance(a, dict) and "repr" in a],
             "deprecated": it.get("deprecation") is not None,
-            "target_feature": sorted(
-                f for a in attrs if isinstance(a, dict) and "target_feature" in a for f in a["target_feature"]["enable"]
-            ),
+            "target_feature": target_features(it),
             "symbol": symbol(it),
         }
 
@@ -560,7 +566,7 @@ class Surface:
             key_for = self.show(self.positional(target, names, seen))
             key_trait = self.show_path(self.positional(self.norm(body["trait"]), names, seen))
             trait = ("!" if body["is_negative"] else "") + key_trait
-            types, symbols = {}, {}
+            types, consts, symbols, features = {}, {}, {}, {}
             # 書かれた method のシグネチャ。trait の宣言より狭い型や緩い境界で実装できるので、trait 側の比較では足りない。
             methods = {"sig": {}, "generics": {}, "header": {}}
             for cid in self.ids(body, "items"):
@@ -570,9 +576,15 @@ class Surface:
                         found[c["name"]] = self.norm(c["inner"]["function"][k])
                 if symbol(c):
                     symbols[c["name"]] = symbol(c)
+                if target_features(c):
+                    features[c["name"]] = target_features(c)
+                if "assoc_const" in c["inner"]:
+                    # 型だけを比べる（値は比べない）。
+                    consts[c["name"]] = self.norm(c["inner"]["assoc_const"]["type"])
                 if "assoc_type" in c["inner"]:
                     types[c["name"]] = self.norm(c["inner"]["assoc_type"]["type"])
-            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types, "symbol": symbols}, **methods)
+            head.update({"assoc_types": types, "assoc_consts": consts, "symbol": symbols, "target_feature": features})
+            head.update({"is_unsafe": body["is_unsafe"]}, **methods)
             self.record("impl", key_for + ":" + trait, head)
 
 

@@ -412,6 +412,20 @@ sigs["impl_method_relaxed"] = impl_method(param="U")
 sigs["impl_method_bounded"] = impl_method(bound=["Send"], param="U")
 sigs["impl_method_param_renamed"] = impl_method(param="V")
 sigs["impl_method_unsafe"] = impl_method(unsafe=True)
+sigs["impl_method_target_feature"] = with_attrs("S.fmt", {"target_feature": {"enable": ["avx2", "fma"]}})
+sigs["impl_method_target_feature_reordered"] = with_attrs(
+    "S.fmt", {"target_feature": {"enable": ["fma"]}}, {"target_feature": {"enable": ["avx2"]}})
+
+
+# trait の実装の関連定数。型は lifetime の違い、値だけの違いも作る。
+def impl_assoc_const(lifetime, value="x"):
+    ty = {"borrowed_ref": {"lifetime": lifetime, "is_mutable": False, "type": {"primitive": "str"}}}
+    return sig_doc(also("impl2", "items", "S.C", ("default", {"assoc_const": {"type": ty, "value": value}})))
+
+
+sigs["impl_assoc_const_static"] = impl_assoc_const("'static")
+sigs["impl_assoc_const_narrowed"] = impl_assoc_const("'a")
+sigs["impl_assoc_const_value_only"] = impl_assoc_const("'static", "y")
 # 既定の実装を持つ method の上書き。JSON の実装には、書いたときだけ出る。
 sigs["impl_method_override"] = sig_doc(also("impl2", "items", "S.extra", fn([SELF], None, vis="default")))
 
@@ -782,6 +796,14 @@ sig impl_method_unsafe 1 impl_method_unsafe "${IMPL_DEBUG} parts=header" "o:chan
 sig impl_method_override_added 1 impl_method_override "${IMPL_DEBUG} parts=generics,header,sig" "o:added=0 removed=0 changed=1 "
 pair impl_method_override_removed 1 impl_method_override base "${IMPL_DEBUG} parts=generics,header,sig" \
   "o:added=0 removed=0 changed=1 "
+# trait の実装の method の target_feature と、関連定数の型（値は比べない）
+sig impl_method_target_feature_added 1 impl_method_target_feature "${IMPL_DEBUG} parts=target_feature" "o:changed=1 "
+pair impl_method_target_feature_removed 1 impl_method_target_feature base "${IMPL_DEBUG} parts=target_feature" "o:changed=1 "
+pair impl_method_target_feature_reordered 0 impl_method_target_feature impl_method_target_feature_reordered \
+  "o:ok: no public API differences"
+pair impl_assoc_const_type 1 impl_assoc_const_static impl_assoc_const_narrowed "${IMPL_DEBUG} parts=assoc_consts" \
+  "o:added=0 removed=0 changed=1 "
+pair impl_assoc_const_value 0 impl_assoc_const_static impl_assoc_const_value_only "o:ok: no public API differences"
 # 宣言順: variant は常に、フィールドは repr(C) のときだけ比べる
 sig variant_reordered 1 variant_reordered "o:changed: kind=variant path=dummy::E::A parts=order" \
   "o:changed: kind=variant path=dummy::E::B parts=order" "o:added=0 removed=0 changed=2 "

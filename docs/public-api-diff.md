@@ -61,9 +61,10 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | 公開のフィールド・variant・関連定数・関連型の有無と型、非公開のフィールドの有無 | `removed:` / `added:`、または `changed:` |
 | trait の項目の有無と、既定の実装の有無 | `removed:` / `added:`、または `changed: … parts=provided` |
 | trait の実装に書かれた method の引数の型・返しの型・型引数と境界・`const`・`unsafe`・`async`・ABI（trait の宣言より狭い型や緩い境界で書いた実装の変化を含む） | `changed: kind=impl path=<型>:<trait> parts=sig,generics,header` のうち変わった部分。実装には書かれた method だけが出るので、既定の実装を持つ method の上書きを足す・外すだけでも 3 つとも出る |
+| trait の実装に書かれた関連定数の型（値は比べない） | `changed: kind=impl path=<型>:<trait> parts=assoc_consts`。既定値を持つ関連定数の上書きを足す・外すだけでも出る |
 | trait の実装の有無（`Send`・`Sync` などの auto trait を含む） | `kind=impl path=<型>:<trait>`。実装の型引数・lifetime の名前は、現れた順の印（`#0`・`'#1`）にする |
 | method のレシーバが `self` かどうか | `changed: … parts=sig` |
-| `#[target_feature]` の有無と機能名（並びは比べない） | `changed: … parts=target_feature` |
+| `#[target_feature]` の有無と機能名（並びは比べない。trait の実装の method を含む） | `changed: … parts=target_feature`（trait の実装の method は `kind=impl` に出る） |
 | `#[no_mangle]` の有無と `#[export_name]` の値（trait の実装の method を含む） | `changed: … parts=symbol`（trait の実装の method は `kind=impl` に出る） |
 | enum の variant の宣言順、`repr(C)` か整数の `repr` を持つ型の名前つきフィールドの宣言順 | `changed: … parts=order` |
 | `#[non_exhaustive]`・`repr`・`#[deprecated]`（module を含む）の有無、定数の型、型の別名、macro の形 | `changed:` |
@@ -76,6 +77,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - 比べないもの: 引数の名前（レシーバの `self` かどうかは比べる）、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係、`#[link_section]`
 - `dyn Trait` 向けの固有の実装（`impl dyn Tr { … }`）と、crate の struct・enum を含まない `dyn Trait` 向けの外部 trait の実装（`impl From<u8> for Box<dyn Tr>` など）は、rustdoc の JSON に出ないので差分にも出ない
 - 型引数・lifetime の名前だけの変更も `changed:` に出る
+- API が変わらない書き方だけの変更でも `changed:` に出る形がある。`-> S` を `-> Self` にする（`parts=sig`）、`<T: Copy>` を `where T: Copy` にする（`parts=generics`）、明示した lifetime を省略にする（`parts=generics,sig`）
 - 引数位置の `impl Trait` は trait の境界で比べる（書き方と、`+` の順は比べない）
 - const 引数の式は JSON にソースの文字列しか無いのでそろえず、式の書き方だけの変更も差分に出る。逆に、名前つきの定数を使う式は、定数の値が変わっても式の字が同じなら差分に出ない。rustdoc が式を `{ _ }` に省いて値も出さない形が公開の項目にあると、終了コード 2
 - 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
@@ -138,6 +140,8 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: `no_mangle`・`export_name` の付け外しと値の変更は `changed:`。`link_section` は差分なし | `sig_no_mangle_added`・`sig_no_mangle_removed`・`sig_export_name_added`・`sig_export_name_changed`・`sig_impl_method_export_name`・`sig_no_mangle_as_export_name`・`sig_no_mangle_beside_export_name`・`sig_link_section` |
 | `--signatures`: variant と `repr(C)` のフィールドの並べ替えは `changed:`、`repr` の無いフィールドの並べ替えは差分なし | `sig_variant_reordered`・`sig_glob_enum_reordered`・`sig_repr_c_fields_reordered`・`sig_repr_c_variant_fields_reordered`・`sig_plain_fields_reordered`・`sig_plain_variant_fields_reordered` |
 | `--signatures`: trait の実装の method の返しの型・境界・型引数の名前・`unsafe` の変化と、上書きの付け外しは、実装の `changed:` | `sig_impl_method_return`・`sig_impl_method_bound_added`・`sig_impl_method_param_renamed`・`sig_impl_method_unsafe`・`sig_impl_method_override_added`・`sig_impl_method_override_removed` |
+| `--signatures`: trait の実装の method の `#[target_feature]` の付け外しは、実装の `changed:`。機能名の並びの違いは差分なし | `sig_impl_method_target_feature_added`・`sig_impl_method_target_feature_removed`・`sig_impl_method_target_feature_reordered` |
+| `--signatures`: trait の実装の関連定数の型の変化は、実装の `changed:`。値だけの違いは差分なし | `sig_impl_assoc_const_type`・`sig_impl_assoc_const_value` |
 | `--signatures`: レシーバの `self` が普通の引数になると `changed:` | `sig_receiver_lost`・`sig_trait_receiver_lost` |
 | `--signatures`: 実装の型引数・lifetime の名前だけの変更は、実装の `changed:`。型引数の当て方が違う実装は別の鍵 | `sig_impl_param_renamed`・`sig_impl_lifetime_renamed`・`sig_impl_const_renamed`・`sig_impl_param_moved` |
 | `--signatures`: 式の字が同じ const 引数は、定数の値が変わっても差分なし | `sig_const_expr_same_text` |
