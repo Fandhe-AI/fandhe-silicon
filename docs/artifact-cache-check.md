@@ -222,7 +222,20 @@ TASK-483 に当たる試験関数（複数の項目をまたぐ索引は作ら�
 ```bash
 cargo test -p fandhe-silicon-core --lib artifact_cache
 cargo test -p fandhe-silicon-core --doc artifact_cache
+cargo test -p fandhe-silicon-core --test artifact_cache_storage
 ```
+
+`crates/core/tests/artifact_cache_storage.rs` の試験:
+
+- `store_passes_scope_key_bytes_and_sha256`
+- `round_trip_returns_the_same_entry`
+- `flipped_bytes_are_rejected`
+- `rewritten_sha256_is_rejected`
+- `absent_entry_is_a_key_mismatch`
+- `another_scope_does_not_see_the_entry`
+- `store_error_is_returned_unchanged`
+- `rejection_does_not_call_the_storage_again`
+- `load_trusts_the_storage_for_the_key`
 
 ## 依存の承認の件数の現状
 
