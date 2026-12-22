@@ -88,7 +88,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ------------ |
 | `allowed_set_has_18_distinct_listed_keys` | 18 件で重複が無く、すべて `FEATURE_QUERY_KEYS` に入る |
 | `apply_strict_without_flag_returns_answer` | 旗なしでは全鍵で答えが変わらない |
-| `apply_strict_with_flag_gates_only_listed_keys_outside_set` | 旗ありで `FEATURE_QUERY_KEYS` の集合の外の鍵だけが絞られ、`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`・`FEATURE_SURFACE` は変わらない |
+| `apply_strict_with_flag_gates_only_listed_keys_outside_set` | 旗ありで `FEATURE_QUERY_KEYS` のうち許可の集合の外の鍵だけが絞られ、`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`・`FEATURE_SURFACE` は変わらない |
 | `other_flags_do_not_gate` | `STRICT_WEBGPU_COMPLIANCE` 以外の旗では全鍵で答えが変わらない |
 | `gate_query_matches_query_ex_level` | `query` と `query_ex` の段階が一致する |
 | `gate_forwards_limits_and_format_features` | 上限の表と形式ごとの能力の値が包んだ値のまま |
