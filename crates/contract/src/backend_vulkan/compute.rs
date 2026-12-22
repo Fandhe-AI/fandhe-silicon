@@ -1,10 +1,14 @@
-//! Vulkan の背後実装の compute の口と、compute パイプラインの作成の計画（TASK-790 のポインタ）。
+//! Vulkan の背後実装の compute の口と、compute パイプラインの作成（TASK-790 のポインタ）。
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
-//! `create_pipeline` は計画の照らしまでを行い、生成の門が閉じているのでパイプライン生成の下位の API を呼ばない。
+//! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の
+//! 入力だけを下位の作成へ進める。ほかの入力とほかのビルドには `Unsupported` を返す。
+//! 作った物は device の表が持ち、device の `Drop` が破棄する。
+//! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
 
-use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, CString};
+use std::sync::PoisonError;
 
 use ash::vk;
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
@@ -25,8 +29,57 @@ const PUSH_CONSTANT_CAPACITY: u32 = 128;
 /// 1 つのパイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
 const DESC_SET_POOL_CAPACITY: u32 = 4;
 
-/// compute パイプラインの生成の門。偽の間、`create_pipeline` はパイプライン生成の下位の API を呼ばない。
-pub(super) const PIPELINE_CREATION_ENABLED: bool = false;
+/// compute パイプラインの生成の門。真になるのはこの crate の単体試験のビルドだけ。
+/// 偽のビルドの `create_pipeline` は、パイプライン生成の下位の API を呼ばない。
+pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);
+
+/// 門が通す唯一の語の列。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+const ADMITTED_WORDS: [u32; 34] = [
+    0x0723_0203, // magic
+    0x0001_0000, // version 1.0
+    0,           // generator
+    5,           // id bound
+    0,           // schema
+    0x0002_0011, // OpCapability
+    1,           // Shader
+    0x0003_000E, // OpMemoryModel
+    0,           // Logical
+    1,           // GLSL450
+    0x0004_000F, // OpEntryPoint
+    5,           // GLCompute
+    3,           // %3
+    0x0000_006B, // "k"
+    0x0006_0010, // OpExecutionMode
+    3,           // %3
+    17,          // LocalSize
+    1,
+    1,
+    1,
+    0x0002_0013, // OpTypeVoid
+    1,           // %1
+    0x0003_0021, // OpTypeFunction
+    2,           // %2
+    1,           // returns %1
+    0x0005_0036, // OpFunction
+    1,           // result type %1
+    3,           // result %3
+    0,           // control none
+    2,           // function type %2
+    0x0002_00F8, // OpLabel
+    4,           // %4
+    0x0001_00FD, // OpReturn
+    0x0001_0038, // OpFunctionEnd
+];
+
+/// `ADMITTED_WORDS` の compute の入口名。
+const ADMITTED_ENTRY_POINT: &CStr = c"k";
+
+/// 下位の作成へ進めてよいか。門が開いていて、語の列と入口名が固定の値と完全に一致するときだけ真。
+///
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列がドライバーへ届く。
+fn gate_admits(enabled: bool, words: &[u32], entry_point: &CStr) -> bool {
+    enabled && words == ADMITTED_WORDS && entry_point == ADMITTED_ENTRY_POINT
+}
 
 /// 受け付ける入力の種類。`enabled` が偽なら空、真なら `SpirV` だけ。
 pub(super) fn accepted_inputs(enabled: bool) -> PipelineInputKinds {
@@ -221,10 +274,276 @@ fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> 
     }
 }
 
+/// set 0 の layout の binding の列。各番号に storage buffer を 1 個、compute の段に置く。順は `numbers` のまま。
+fn set_layout_bindings(numbers: &[u32]) -> Vec<vk::DescriptorSetLayoutBinding<'static>> {
+    numbers
+        .iter()
+        .map(|&binding| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(binding)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        })
+        .collect()
+}
+
+/// 下位の呼び出し。実物は `VulkanPipelineCalls`、試験は記録するだけの値。
+trait PipelineCalls {
+    fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result>;
+    fn destroy_shader_module(&self, module: vk::ShaderModule);
+    fn create_descriptor_set_layout(
+        &self,
+        bindings: &[u32],
+    ) -> Result<vk::DescriptorSetLayout, vk::Result>;
+    fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout);
+    fn create_pipeline_layout(
+        &self,
+        set_layout: vk::DescriptorSetLayout,
+    ) -> Result<vk::PipelineLayout, vk::Result>;
+    fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout);
+    fn create_compute_pipeline(
+        &self,
+        module: vk::ShaderModule,
+        entry_point: &CStr,
+        layout: vk::PipelineLayout,
+    ) -> Result<vk::Pipeline, vk::Result>;
+    fn destroy_pipeline(&self, pipeline: vk::Pipeline);
+    fn create_descriptor_pool(
+        &self,
+        size: vk::DescriptorPoolSize,
+    ) -> Result<vk::DescriptorPool, vk::Result>;
+    fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool);
+}
+
+/// 開いている device への下位の呼び出し。
+struct VulkanPipelineCalls<'a> {
+    device: &'a ash::Device,
+}
+
+impl PipelineCalls for VulkanPipelineCalls<'_> {
+    fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
+        let info = vk::ShaderModuleCreateInfo::default().code(words);
+        // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
+        // 語の列は `ADMITTED_WORDS` だけ（`create_pipeline` が `gate_admits` で照らす）。
+        unsafe { self.device.create_shader_module(&info, None) }
+    }
+
+    fn destroy_shader_module(&self, module: vk::ShaderModule) {
+        // SAFETY: `module` は同じ開いている device が作った作りかけの値で、1 回だけ渡す。パイプラインの作成は
+        // 戻っていて、この module を使う呼び出しも投入も残っていない。
+        unsafe { self.device.destroy_shader_module(module, None) }
+    }
+
+    fn create_descriptor_set_layout(
+        &self,
+        bindings: &[u32],
+    ) -> Result<vk::DescriptorSetLayout, vk::Result> {
+        let bindings = set_layout_bindings(bindings);
+        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        // SAFETY: `device` は開いている device。`info` と binding の列は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // 無い。binding の番号は重ならず、数は物理 device から読んだ上限以下（`plan_pipeline` が照らす）。
+        unsafe { self.device.create_descriptor_set_layout(&info, None) }
+    }
+
+    fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
+        // SAFETY: `set_layout` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
+        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        unsafe { self.device.destroy_descriptor_set_layout(set_layout, None) }
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        set_layout: vk::DescriptorSetLayout,
+    ) -> Result<vk::PipelineLayout, vk::Result> {
+        let set_layouts = [set_layout];
+        let ranges = [push_constant_range()];
+        let info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&set_layouts)
+            .push_constant_ranges(&ranges);
+        // SAFETY: `device` は開いている device で、`set_layout` は同じ device が直前に作った生きている値。`info` と
+        // 配列は呼び出しの間だけ生きる局所の値で、`pNext` は無い。push constant の 128 バイトは、Vulkan が全 device に
+        // 求める `maxPushConstantsSize` の下限以下。
+        unsafe { self.device.create_pipeline_layout(&info, None) }
+    }
+
+    fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
+        // SAFETY: `layout` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
+        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        unsafe { self.device.destroy_pipeline_layout(layout, None) }
+    }
+
+    fn create_compute_pipeline(
+        &self,
+        module: vk::ShaderModule,
+        entry_point: &CStr,
+        layout: vk::PipelineLayout,
+    ) -> Result<vk::Pipeline, vk::Result> {
+        let stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(module)
+            .name(entry_point);
+        let infos = [vk::ComputePipelineCreateInfo::default()
+            .stage(stage)
+            .layout(layout)];
+        // SAFETY: `device` は開いている device で、`module` と `layout` は同じ device が作った生きている値。`infos` と
+        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_WORDS` と
+        // `ADMITTED_ENTRY_POINT` だけで（`create_pipeline` が `gate_admits` で照らす）、その入口は descriptor も
+        // push constant も使わないので `layout` と食い違わない。
+        let created = unsafe {
+            self.device
+                .create_compute_pipelines(vk::PipelineCache::null(), &infos, None)
+        };
+        match created {
+            Ok(pipelines) => pipelines
+                .into_iter()
+                .next()
+                .ok_or(vk::Result::ERROR_UNKNOWN),
+            // 失敗のときの列は読まない。1 件だけ渡したので、有効なパイプラインは無い。
+            Err((_, result)) => Err(result),
+        }
+    }
+
+    fn destroy_pipeline(&self, pipeline: vk::Pipeline) {
+        // SAFETY: `pipeline` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
+        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        unsafe { self.device.destroy_pipeline(pipeline, None) }
+    }
+
+    fn create_descriptor_pool(
+        &self,
+        size: vk::DescriptorPoolSize,
+    ) -> Result<vk::DescriptorPool, vk::Result> {
+        let sizes = [size];
+        let info = vk::DescriptorPoolCreateInfo::default()
+            .max_sets(DESC_SET_POOL_CAPACITY)
+            .pool_sizes(&sizes);
+        // SAFETY: `device` は開いている device。`info` と大きさの列は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // 無い。セットの数と記述子の数はどちらも 1 以上。
+        unsafe { self.device.create_descriptor_pool(&info, None) }
+    }
+
+    fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
+        // SAFETY: `pool` は同じ device が作り、表から外した値で、1 回だけ渡す。この pool のセットを使う投入は残って
+        // いない（`leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        unsafe { self.device.destroy_descriptor_pool(pool, None) }
+    }
+}
+
+/// 1 つのパイプラインが持ち続ける物。shader module は持たない。
+struct PipelineObjects {
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    set_layout: vk::DescriptorSetLayout,
+    pool: vk::DescriptorPool,
+}
+
+/// device が持つ compute パイプラインの表。識別子は 1 から払い出し、再利用しない。
+#[derive(Default)]
+pub(super) struct PipelineTable {
+    last_id: u64,
+    map: BTreeMap<u64, PipelineObjects>,
+}
+
+/// shader module から set layout・pipeline layout・パイプラインを順に作る。失敗したら、ここで作った物を逆の順に
+/// 破棄してから、失敗した呼び出しと結果コードを返す。`module` は破棄しない。
+fn create_from_module(
+    calls: &impl PipelineCalls,
+    plan: &PipelinePlan<'_>,
+    module: vk::ShaderModule,
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), (PipelineCall, vk::Result)>
+{
+    let set_layout = calls
+        .create_descriptor_set_layout(&plan.bindings)
+        .map_err(|result| (PipelineCall::DescriptorSetLayout, result))?;
+    let layout = match calls.create_pipeline_layout(set_layout) {
+        Ok(layout) => layout,
+        Err(result) => {
+            calls.destroy_descriptor_set_layout(set_layout);
+            return Err((PipelineCall::PipelineLayout, result));
+        }
+    };
+    match calls.create_compute_pipeline(module, &plan.entry_point, layout) {
+        Ok(pipeline) => Ok((set_layout, layout, pipeline)),
+        Err(result) => {
+            calls.destroy_pipeline_layout(layout);
+            calls.destroy_descriptor_set_layout(set_layout);
+            Err((PipelineCall::ComputePipelines, result))
+        }
+    }
+}
+
+/// 計画の内容から物を作る。shader module は成否によらず pool の前に破棄する。失敗の後に作った物は残らない。
+fn create_objects(
+    calls: &impl PipelineCalls,
+    plan: &PipelinePlan<'_>,
+) -> Result<PipelineObjects, (PipelineCall, vk::Result)> {
+    let module = calls
+        .create_shader_module(plan.words)
+        .map_err(|result| (PipelineCall::ShaderModule, result))?;
+    let created = create_from_module(calls, plan, module);
+    calls.destroy_shader_module(module);
+    let (set_layout, layout, pipeline) = created?;
+    match calls.create_descriptor_pool(plan.pool_size) {
+        Ok(pool) => Ok(PipelineObjects {
+            pipeline,
+            layout,
+            set_layout,
+            pool,
+        }),
+        Err(result) => {
+            calls.destroy_pipeline(pipeline);
+            calls.destroy_pipeline_layout(layout);
+            calls.destroy_descriptor_set_layout(set_layout);
+            Err((PipelineCall::DescriptorPool, result))
+        }
+    }
+}
+
+/// パイプラインを作り、表に入れて識別子を返す。識別子が尽きていたら下位を呼ばない。失敗の後は表も `last_id` も変えない。
+fn create_and_register(
+    calls: &impl PipelineCalls,
+    table: &mut PipelineTable,
+    plan: &PipelinePlan<'_>,
+    generation: u64,
+) -> Result<u64, ContractError> {
+    let id = table
+        .last_id
+        .checked_add(1)
+        .ok_or_else(|| ContractError::BackendFailure {
+            op: OP,
+            backend: BACKEND,
+            detail: "pipeline id space is exhausted".to_string(),
+        })?;
+    let objects = create_objects(calls, plan)
+        .map_err(|(call, result)| pipeline_failure(call, result, generation))?;
+    table.last_id = id;
+    table.map.insert(id, objects);
+    Ok(id)
+}
+
+/// device の破棄で、表に残る物を全部破棄する。`leak` のときは破棄せずに手放す。
+pub(super) fn release_on_drop(device: &ash::Device, table: &mut PipelineTable, leak: bool) {
+    release_all(&VulkanPipelineCalls { device }, table, leak);
+}
+
+fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable, leak: bool) {
+    for objects in std::mem::take(&mut table.map).into_values() {
+        if !leak {
+            calls.destroy_descriptor_pool(objects.pool);
+            calls.destroy_pipeline(objects.pipeline);
+            calls.destroy_pipeline_layout(objects.layout);
+            calls.destroy_descriptor_set_layout(objects.set_layout);
+        }
+    }
+}
+
 impl ComputeOps for VulkanDevice {
-    /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らす。
+    /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らし、全部を通れば
+    /// パイプラインを作る。
     ///
-    /// ロストの後は `DeviceLost`、照らしを通った入力は `Unsupported`。パイプライン生成の下位の API を呼ばない。
+    /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名の入力だけ。
+    /// ほかは `Unsupported` で、パイプライン生成の下位の API を呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
     /// 先頭のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
     fn create_pipeline(
         &self,
@@ -232,13 +551,38 @@ impl ComputeOps for VulkanDevice {
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         self.check_not_lost()?;
-        plan_pipeline(
+        let plan = plan_pipeline(
             &input,
             layout,
             self.max_compute_storage_buffers,
             PIPELINE_CREATION_ENABLED,
         )?;
-        Err(super::unsupported(OP))
+        if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {
+            return Err(super::unsupported(OP));
+        }
+        let Some(device) = self.native.device.as_ref() else {
+            return Err(ContractError::DeviceUnavailable(
+                "create_pipeline: device is not open".to_string(),
+            ));
+        };
+        let calls = VulkanPipelineCalls { device };
+        let result = {
+            let mut table = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let generation = self.current_generation();
+            let result = create_and_register(&calls, &mut table, &plan, generation);
+            if matches!(result, Err(ContractError::DeviceLost { .. })) {
+                self.note_loss(vk::Result::ERROR_DEVICE_LOST);
+            }
+            result
+        };
+        // 成功のときは呼ばない。表に残る登録を持ったまま失敗を返さないため。
+        if matches!(result, Err(ContractError::DeviceLost { .. })) {
+            self.settle_observed_loss()?;
+        }
+        Ok(PipelineHandle::__backend_new(result?, self.id))
     }
 
     fn compute_extension_values(&self) -> ComputeExtensionValues {
@@ -257,6 +601,9 @@ impl ComputeOps for VulkanDevice {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use ash::vk::Handle;
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::execution::{
         CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
@@ -496,6 +843,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gate_admits_only_the_fixed_words_and_entry_point() {
+        assert!(gate_admits(true, &ADMITTED_WORDS, c"k"));
+        assert!(!gate_admits(false, &ADMITTED_WORDS, c"k"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS, c"main"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS, c""));
+        assert!(!gate_admits(true, &[], c"k"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS[..33], c"k"));
+        let mut longer = ADMITTED_WORDS.to_vec();
+        longer.push(0);
+        assert!(!gate_admits(true, &longer, c"k"));
+        for index in 0..ADMITTED_WORDS.len() {
+            let mut words = ADMITTED_WORDS;
+            words[index] ^= 1;
+            assert!(!gate_admits(true, &words, c"k"), "{index}");
+        }
+    }
+
     // COMP-24
     #[test]
     fn push_constant_range_and_descriptor_pool_sizes() {
@@ -572,5 +937,274 @@ mod tests {
             };
             assert_eq!(pipeline_failure(call, vk::Result::ERROR_UNKNOWN, 9), other);
         }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        ShaderModule,
+        SetLayout,
+        PipelineLayout,
+        Pipeline,
+        Pool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Event {
+        Create(Kind),
+        Destroy(Kind, u64),
+    }
+
+    /// 呼ばれた下位の呼び出しを順に記録し、1 種類の作成に結果コードを差し込む。作った値は 1 からの連番。
+    #[derive(Default)]
+    struct Recorder {
+        events: RefCell<Vec<Event>>,
+        made: Cell<u64>,
+        fail: Cell<Option<(Kind, vk::Result)>>,
+    }
+
+    impl Recorder {
+        fn create<T: Handle>(&self, kind: Kind) -> Result<T, vk::Result> {
+            self.events.borrow_mut().push(Event::Create(kind));
+            match self.fail.get() {
+                Some((failing, result)) if failing == kind => Err(result),
+                _ => {
+                    self.made.set(self.made.get() + 1);
+                    Ok(T::from_raw(self.made.get()))
+                }
+            }
+        }
+
+        fn destroy(&self, kind: Kind, handle: impl Handle) {
+            self.events
+                .borrow_mut()
+                .push(Event::Destroy(kind, handle.as_raw()));
+        }
+
+        fn take(&self) -> Vec<Event> {
+            self.events.take()
+        }
+    }
+
+    impl PipelineCalls for Recorder {
+        fn create_shader_module(&self, _words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
+            self.create(Kind::ShaderModule)
+        }
+        fn destroy_shader_module(&self, module: vk::ShaderModule) {
+            self.destroy(Kind::ShaderModule, module);
+        }
+        fn create_descriptor_set_layout(
+            &self,
+            _bindings: &[u32],
+        ) -> Result<vk::DescriptorSetLayout, vk::Result> {
+            self.create(Kind::SetLayout)
+        }
+        fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
+            self.destroy(Kind::SetLayout, set_layout);
+        }
+        fn create_pipeline_layout(
+            &self,
+            _set_layout: vk::DescriptorSetLayout,
+        ) -> Result<vk::PipelineLayout, vk::Result> {
+            self.create(Kind::PipelineLayout)
+        }
+        fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
+            self.destroy(Kind::PipelineLayout, layout);
+        }
+        fn create_compute_pipeline(
+            &self,
+            _module: vk::ShaderModule,
+            _entry_point: &CStr,
+            _layout: vk::PipelineLayout,
+        ) -> Result<vk::Pipeline, vk::Result> {
+            self.create(Kind::Pipeline)
+        }
+        fn destroy_pipeline(&self, pipeline: vk::Pipeline) {
+            self.destroy(Kind::Pipeline, pipeline);
+        }
+        fn create_descriptor_pool(
+            &self,
+            _size: vk::DescriptorPoolSize,
+        ) -> Result<vk::DescriptorPool, vk::Result> {
+            self.create(Kind::Pool)
+        }
+        fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
+            self.destroy(Kind::Pool, pool);
+        }
+    }
+
+    fn register(
+        calls: &Recorder,
+        table: &mut PipelineTable,
+        generation: u64,
+    ) -> Result<u64, ContractError> {
+        let layout = BindingLayout::new(vec![0, 1]);
+        let input = spirv("main");
+        let plan = match plan_pipeline(&input, &layout, 8, true) {
+            Ok(plan) => plan,
+            Err(error) => panic!("{error}"),
+        };
+        create_and_register(calls, table, &plan, generation)
+    }
+
+    /// 成功の呼び出しの列。作った値は module、set layout、pipeline layout、pipeline、pool の順に 1〜5。
+    const SUCCESS_EVENTS: [Event; 6] = [
+        Event::Create(Kind::ShaderModule),
+        Event::Create(Kind::SetLayout),
+        Event::Create(Kind::PipelineLayout),
+        Event::Create(Kind::Pipeline),
+        Event::Destroy(Kind::ShaderModule, 1),
+        Event::Create(Kind::Pool),
+    ];
+
+    #[test]
+    fn creation_runs_in_order_and_ids_start_at_one() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&calls, &mut table, 1), Ok(1));
+        assert_eq!(calls.take(), SUCCESS_EVENTS);
+        assert_eq!(register(&calls, &mut table, 1), Ok(2));
+        assert_eq!(table.last_id, 2);
+        assert_eq!(table.map.len(), 2);
+    }
+
+    #[test]
+    fn each_failed_creation_destroys_what_was_made() {
+        use Event::{Create, Destroy};
+        let cases = [
+            (
+                Kind::ShaderModule,
+                PipelineCall::ShaderModule,
+                vec![Create(Kind::ShaderModule)],
+            ),
+            (
+                Kind::SetLayout,
+                PipelineCall::DescriptorSetLayout,
+                vec![
+                    Create(Kind::ShaderModule),
+                    Create(Kind::SetLayout),
+                    Destroy(Kind::ShaderModule, 1),
+                ],
+            ),
+            (
+                Kind::PipelineLayout,
+                PipelineCall::PipelineLayout,
+                vec![
+                    Create(Kind::ShaderModule),
+                    Create(Kind::SetLayout),
+                    Create(Kind::PipelineLayout),
+                    Destroy(Kind::SetLayout, 2),
+                    Destroy(Kind::ShaderModule, 1),
+                ],
+            ),
+            (
+                Kind::Pipeline,
+                PipelineCall::ComputePipelines,
+                vec![
+                    Create(Kind::ShaderModule),
+                    Create(Kind::SetLayout),
+                    Create(Kind::PipelineLayout),
+                    Create(Kind::Pipeline),
+                    Destroy(Kind::PipelineLayout, 3),
+                    Destroy(Kind::SetLayout, 2),
+                    Destroy(Kind::ShaderModule, 1),
+                ],
+            ),
+            (
+                Kind::Pool,
+                PipelineCall::DescriptorPool,
+                [
+                    &SUCCESS_EVENTS[..],
+                    &[
+                        Destroy(Kind::Pipeline, 4),
+                        Destroy(Kind::PipelineLayout, 3),
+                        Destroy(Kind::SetLayout, 2),
+                    ],
+                ]
+                .concat(),
+            ),
+        ];
+        for (kind, call, events) in cases {
+            for result in [vk::Result::ERROR_UNKNOWN, vk::Result::ERROR_DEVICE_LOST] {
+                let calls = Recorder::default();
+                calls.fail.set(Some((kind, result)));
+                let mut table = PipelineTable::default();
+                assert_eq!(
+                    register(&calls, &mut table, 7),
+                    Err(pipeline_failure(call, result, 7)),
+                    "{kind:?}"
+                );
+                assert_eq!(calls.take(), events, "{kind:?}");
+                assert_eq!(table.last_id, 0);
+                assert!(table.map.is_empty());
+                calls.fail.set(None);
+                assert_eq!(register(&calls, &mut table, 7), Ok(1), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exhausted_ids_call_nothing() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable {
+            last_id: u64::MAX,
+            ..PipelineTable::default()
+        };
+        assert_eq!(
+            register(&calls, &mut table, 1),
+            Err(ContractError::BackendFailure {
+                op: "create_pipeline",
+                backend: BackendKind::Vulkan,
+                detail: "pipeline id space is exhausted".to_string(),
+            })
+        );
+        assert_eq!(calls.take(), []);
+        assert!(table.map.is_empty());
+    }
+
+    #[test]
+    fn release_destroys_each_object_once_unless_leaking() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&calls, &mut table, 1), Ok(1));
+        calls.take();
+        release_all(&calls, &mut table, false);
+        assert_eq!(
+            calls.take(),
+            [
+                Event::Destroy(Kind::Pool, 5),
+                Event::Destroy(Kind::Pipeline, 4),
+                Event::Destroy(Kind::PipelineLayout, 3),
+                Event::Destroy(Kind::SetLayout, 2),
+            ]
+        );
+        release_all(&calls, &mut table, false);
+        assert_eq!(calls.take(), []);
+
+        assert_eq!(register(&calls, &mut table, 1), Ok(2));
+        calls.take();
+        release_all(&calls, &mut table, true);
+        assert_eq!(calls.take(), []);
+        assert!(table.map.is_empty());
+    }
+
+    #[test]
+    fn set_layout_bindings_keep_the_given_order() {
+        let bindings = set_layout_bindings(&[4, 0, 1]);
+        let numbers: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
+        assert_eq!(numbers, [4, 0, 1]);
+        for binding in &bindings {
+            assert!(binding.descriptor_type == vk::DescriptorType::STORAGE_BUFFER);
+            assert_eq!(binding.descriptor_count, 1);
+            assert!(binding.stage_flags == vk::ShaderStageFlags::COMPUTE);
+        }
+        assert!(set_layout_bindings(&[]).is_empty());
+    }
+
+    #[test]
+    fn gate_is_open_in_the_unit_test_build() {
+        assert_eq!(
+            accepted_inputs(PIPELINE_CREATION_ENABLED),
+            PipelineInputKinds::new().with(PipelineInputKind::SpirV)
+        );
     }
 }
