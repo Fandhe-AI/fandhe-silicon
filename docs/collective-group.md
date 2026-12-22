@@ -127,6 +127,7 @@ feature `native-blocking-wait` の試験。
 | `another_thread_wakes_on_the_last_report` | 最後の報告で待ちが戻る |
 | `another_thread_wakes_on_a_failure` | 失敗の報告で待ちが戻る |
 | `another_thread_wakes_when_the_operation_is_dropped` | 手放しで待ちが戻る |
+| `a_wait_without_a_deadline_stays_until_the_last_report` | `None` と `Duration::MAX` の待ちが、終わっていない操作で `Timeout` にならず、最後の報告で `Ok` を返す |
 
 ## 確かめ方
 

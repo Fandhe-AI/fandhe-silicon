@@ -675,17 +675,15 @@ mod tests {
             assert_eq!(uses.check(&used, &[]), Ok(()));
         }
 
-        /// 別のスレッドが待ちに入ってから `advance` を呼び、その待ちの戻り値を返す。
+        /// 別のスレッドが `limit` の待ちに入ってから `advance` を呼び、その待ちの戻り値を返す。
         fn wait_across(
+            limit: Option<Duration>,
             advance: impl FnOnce(__BackendCollectiveOperation),
         ) -> Result<(), ContractError> {
             let operation = operation(1);
             let completion = operation.completion();
             let (sender, receiver) = mpsc::channel();
-            thread::spawn(move || {
-                let limit = Some(Duration::from_secs(120));
-                sender.send(completion.wait_blocking(limit))
-            });
+            thread::spawn(move || sender.send(completion.wait_blocking(limit)));
             while operation.shared.lock().waiters == 0 {
                 assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
                 thread::yield_now();
@@ -696,9 +694,12 @@ mod tests {
                 .expect("the waiting thread returns")
         }
 
+        /// 起こされずに残った待ちが試験を止め続けないための上限。
+        const LIMIT: Option<Duration> = Some(Duration::from_secs(120));
+
         #[test]
         fn another_thread_wakes_on_the_last_report() {
-            let result = wait_across(|operation| {
+            let result = wait_across(LIMIT, |operation| {
                 operation.report_done(0).expect("report");
             });
             assert_eq!(result, Ok(()));
@@ -706,7 +707,7 @@ mod tests {
 
         #[test]
         fn another_thread_wakes_on_a_failure() {
-            let result = wait_across(|operation| {
+            let result = wait_across(LIMIT, |operation| {
                 operation.report_failed(0, failure()).expect("report");
             });
             assert_eq!(result, Err(failure()));
@@ -714,8 +715,19 @@ mod tests {
 
         #[test]
         fn another_thread_wakes_when_the_operation_is_dropped() {
-            let result = wait_across(drop);
+            let result = wait_across(LIMIT, drop);
             assert!(matches!(result, Err(ContractError::BackendFailure { .. })));
+        }
+
+        #[test]
+        fn a_wait_without_a_deadline_stays_until_the_last_report() {
+            // `Duration::MAX` は期限の時刻を表せないので、`None` と同じく期限なしになる。
+            for limit in [None, Some(Duration::MAX)] {
+                let result = wait_across(limit, |operation| {
+                    operation.report_done(0).expect("report");
+                });
+                assert_eq!(result, Ok(()), "{limit:?}");
+            }
         }
     }
 }
