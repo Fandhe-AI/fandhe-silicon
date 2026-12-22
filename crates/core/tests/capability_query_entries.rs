@@ -223,16 +223,19 @@ fn strict_gate_entries_follow_flag() {
     assert_eq!(v, rows_table());
     assert_eq!(open.inner().calls(), 1);
 
-    for flags in [
-        InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
-        InstanceFlags::empty(),
-    ] {
-        let gate = StrictFeatureGate::new(Rows::new(), flags);
-        for key in CAPABILITY_ENTRY_KEYS {
-            assert_eq!(gate.query_entries(*key), rows_table(), "{key:?}");
-        }
-        assert_eq!(gate.inner().calls(), 14);
+    let gate = StrictFeatureGate::new(Rows::new(), InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
+    for key in CAPABILITY_ENTRY_KEYS {
+        let v = gate.query_entries(*key);
+        assert_eq!(v.key_query(), GATED_VALUE, "{key:?}");
+        assert!(v.entries().is_empty(), "{key:?}");
     }
+    assert_eq!(gate.inner().calls(), 0);
+
+    let gate = StrictFeatureGate::new(Rows::new(), InstanceFlags::empty());
+    for key in CAPABILITY_ENTRY_KEYS {
+        assert_eq!(gate.query_entries(*key), rows_table(), "{key:?}");
+    }
+    assert_eq!(gate.inner().calls(), 14);
 }
 
 #[test]

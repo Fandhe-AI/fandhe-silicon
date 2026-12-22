@@ -8,6 +8,8 @@
 //!
 //! 背後実装の種類を要素にする集合の型（`backend_set` モジュール）も feature の条件なしで公開される。
 //!
+//! 名前を付けた group と rank の型（`collective` モジュール）も feature の条件なしで公開される。
+//!
 //! adapter の選択の指定と、adapter の情報の型（`adapter` モジュール）も feature の条件なしで公開される。
 //!
 //! 外部依存なしの SHA-256（`hash` モジュール）は feature の条件なしで公開され、製品の経路から使える。
@@ -68,6 +70,7 @@ pub mod binding;
 pub mod capability;
 pub mod capability_requirement;
 pub mod capability_table;
+pub mod collective;
 pub mod compile_diagnostic;
 pub mod complex;
 pub mod decision;

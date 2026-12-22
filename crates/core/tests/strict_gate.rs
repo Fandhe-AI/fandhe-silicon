@@ -4,22 +4,34 @@
 //! 段階を選べる `CapabilityTable` と、固定の答えを返す `StubDevice` の両方を `StrictFeatureGate` で包む。
 //! 絞られた値の期待は試験の側に字面で書き、試験対象の定数から作らない。
 
+use fandhe_silicon_core::binding::BINDING_CAPABILITY_KEYS;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     KeyList, LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
+use fandhe_silicon_core::capability_extension_key::{CAPABILITY_EXTENSION_KEYS, SUBGROUP_SET_KEYS};
 use fandhe_silicon_core::capability_requirement::{Requirement, check_requirements};
 use fandhe_silicon_core::capability_rule::CapabilityTable;
+use fandhe_silicon_core::compute_extension::COMPUTE_EXTENSION_KEYS;
 use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::{
-    FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SURFACE,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
+use fandhe_silicon_core::limit_value::LIMIT_CAPABILITY_KEYS;
+use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
+use fandhe_silicon_core::pipeline_compile_info::PIPELINE_COMPILE_INFO_KEYS;
 use fandhe_silicon_core::strict_gate::{
     STRICT_ALLOWED_FEATURES, StrictFeatureGate, is_strictly_allowed,
 };
 use fandhe_silicon_core::stub_device::StubDevice;
+use fandhe_silicon_core::texture::{
+    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    TextureDescriptor, TextureDimension, TextureExtent, TextureUsage,
+    validate_texture_capabilities, validate_texture_descriptor,
+};
+use fandhe_silicon_core::texture_extension_key::{SAMPLER_EXTENSION_KEYS, TEXTURE_EXTENSION_KEYS};
 use fandhe_silicon_core::texture_format::TextureFormat;
 
 const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
@@ -328,4 +340,166 @@ fn already_unsupported_keys_become_not_supported() {
         strict.query(FEATURE_SHADER_FLOAT32_ATOMIC),
         CapabilityLevel::Unsupported
     );
+}
+
+/// 公開の 9 つの鍵の一覧を、重なりを除いてつなぐ。
+fn extension_keys() -> Vec<FeatureId> {
+    let lists = [
+        CAPABILITY_EXTENSION_KEYS,
+        SUBGROUP_SET_KEYS,
+        COMPUTE_EXTENSION_KEYS,
+        BINDING_CAPABILITY_KEYS,
+        LIMIT_CAPABILITY_KEYS,
+        OUT_OF_BOUNDS_ACCESS_KEYS,
+        PIPELINE_COMPILE_INFO_KEYS,
+        SAMPLER_EXTENSION_KEYS,
+        TEXTURE_EXTENSION_KEYS,
+    ];
+    let mut keys = Vec::new();
+    for &key in lists.into_iter().flatten() {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// どの鍵も、3 つの口が絞られた答えを返すことを確かめる。
+fn assert_all_gated<C: Capabilities>(gate: &StrictFeatureGate<C>, keys: &[FeatureId]) {
+    for &key in keys {
+        assert_eq!(gate.query_ex(key), GATED, "{key:?}");
+        assert_eq!(gate.query(key), CapabilityLevel::Unsupported, "{key:?}");
+        let entries = gate.query_entries(key);
+        assert_eq!(entries.key_query(), GATED, "{key:?}");
+        assert!(entries.entries().is_empty(), "{key:?}");
+    }
+}
+
+/// どの鍵も、3 つの口が包んだ値と同じ答えを返すことを確かめる。
+fn assert_entries_and_answers_as_inner<C: Capabilities>(
+    gate: &StrictFeatureGate<C>,
+    keys: &[FeatureId],
+) {
+    assert_same_as_inner(gate, keys);
+    for &key in keys {
+        assert_eq!(
+            gate.query_entries(key),
+            gate.inner().query_entries(key),
+            "{key:?}"
+        );
+    }
+}
+
+// DEV-234
+#[test]
+fn strict_gates_every_extension_key() {
+    let keys = extension_keys();
+    assert_eq!(keys.len(), 151);
+    let count = |prefix: &str| keys.iter().filter(|k| k.0.starts_with(prefix)).count();
+    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (144, 7));
+    assert_all_gated(&StrictFeatureGate::new(open_table(), STRICT), &keys);
+    assert_all_gated(&StrictFeatureGate::new(stub(), STRICT), &keys);
+}
+
+// DEV-234
+#[test]
+fn extension_keys_follow_the_inner_without_strict() {
+    let keys = extension_keys();
+    for flags in [
+        InstanceFlags::empty(),
+        InstanceFlags::all().difference(STRICT),
+    ] {
+        assert_entries_and_answers_as_inner(&StrictFeatureGate::new(open_table(), flags), &keys);
+        assert_entries_and_answers_as_inner(&StrictFeatureGate::new(stub(), flags), &keys);
+    }
+}
+
+/// 旗があっても包んだ値のまま返る、許可の集合の外の鍵。
+const KEPT_KEYS: [FeatureId; 4] = [
+    FEATURE_SURFACE,
+    TEXTURE_RENDER_ATTACHMENT,
+    TEXTURE_TRANSIENT_ATTACHMENT,
+    TEXTURE_MULTISAMPLE,
+];
+
+// DEV-234
+#[test]
+fn strict_keeps_surface_and_texture_usage_keys() {
+    for key in KEPT_KEYS {
+        assert!(!is_strictly_allowed(key), "{key:?}");
+    }
+    let table = StrictFeatureGate::new(open_table(), STRICT);
+    assert_entries_and_answers_as_inner(&table, &KEPT_KEYS);
+    assert_entries_and_answers_as_inner(&StrictFeatureGate::new(stub(), STRICT), &KEPT_KEYS);
+    for key in KEPT_KEYS {
+        assert_eq!(table.query_ex(key), OPEN, "{key:?}");
+    }
+}
+
+/// 2 次元・16x16・1 層・mip 1 の `Rgba8Unorm` の記述子。
+fn target(usage: TextureUsage, sample_count: u32) -> TextureDescriptor<'static> {
+    let size = TextureExtent {
+        width: 16,
+        height: 16,
+        depth_or_array_layers: 1,
+    };
+    let mut desc =
+        TextureDescriptor::new(TextureDimension::D2, size, TextureFormat::Rgba8Unorm, usage);
+    desc.sample_count = sample_count;
+    desc
+}
+
+// DEV-234
+#[test]
+fn strict_does_not_change_texture_creation_checks() {
+    let descriptors = [
+        target(TextureUsage::RENDER_ATTACHMENT, 1),
+        target(
+            TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
+            1,
+        ),
+        target(TextureUsage::RENDER_ATTACHMENT, 4),
+    ];
+    let tables = || {
+        std::iter::once(open_table()).chain(
+            [
+                TEXTURE_RENDER_ATTACHMENT,
+                TEXTURE_TRANSIENT_ATTACHMENT,
+                TEXTURE_MULTISAMPLE,
+            ]
+            .map(|key| open_table().with(key, NO_API)),
+        )
+    };
+    for d in &descriptors {
+        assert_eq!(
+            validate_texture_descriptor(d, 8192, 8192, 2048, 256),
+            Ok(()),
+            "{d:?}"
+        );
+        for (i, (plain, strict)) in tables().zip(tables()).enumerate() {
+            let plain = StrictFeatureGate::new(plain, InstanceFlags::empty());
+            let strict = StrictFeatureGate::new(strict, STRICT);
+            assert_eq!(
+                validate_texture_capabilities(d, &strict),
+                validate_texture_capabilities(d, &plain),
+                "table {i}: {d:?}"
+            );
+        }
+    }
+}
+
+// DEV-234
+#[test]
+fn strict_rejects_requirements_on_extension_keys() {
+    let plain = StrictFeatureGate::new(open_table(), InstanceFlags::empty());
+    let strict = StrictFeatureGate::new(open_table(), STRICT);
+    for key in extension_keys() {
+        let r = [req(key, CapabilityLevel::S1)];
+        assert_eq!(check_requirements(&plain, &r), Ok(()), "{key:?}");
+        assert_eq!(
+            check_requirements(&strict, &r),
+            insufficient(key, CapabilityLevel::S1, CapabilityLevel::Unsupported),
+            "{key:?}"
+        );
+    }
 }
