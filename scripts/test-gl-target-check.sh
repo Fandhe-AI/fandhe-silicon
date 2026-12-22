@@ -17,7 +17,9 @@ reject_args "$(basename "$0")" "$@"
 require_cmd cargo
 
 TOOL="${DIR}/gl-target-check.sh"
-work="$(mktemp -d "${TMPDIR:-/tmp}/test-gl-target-check.XXXXXX")"
+# 末尾の `/` を除く（`//` が入ると、偽の cargo が畳んだパスと `work` の確かめが一致しない）。
+tmp_base="${TMPDIR:-/tmp}"
+work="$(mktemp -d "${tmp_base%/}/test-gl-target-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
 OUT_F="${work}/stdout.txt"
 ERR_F="${work}/stderr.txt"
