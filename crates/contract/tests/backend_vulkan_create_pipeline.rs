@@ -7,6 +7,7 @@
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;
 use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::compute_extension::ComputeExtensionValues;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -160,13 +161,17 @@ fn other_inputs() -> [PipelineInput<'static>; 8] {
     ]
 }
 
-/// `ComputeOnly` の device に compute の口があり、受け付ける種類は空。
+/// `ComputeOnly` の device に compute の口があり、受け付ける種類は空で、compute の拡張の値は全欄が値なし。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn compute_port_is_present_and_accepts_no_inputs() {
     let device = new_device();
     assert!(device.compute().is_some());
     assert_eq!(device.accepted_pipeline_inputs(), PipelineInputKinds::new());
+    assert_eq!(
+        compute(device.as_ref()).compute_extension_values(),
+        ComputeExtensionValues::new()
+    );
 }
 
 /// 照らしを通る `SpirV` と `Wgsl` は `Unsupported` で、その後も device を使える。

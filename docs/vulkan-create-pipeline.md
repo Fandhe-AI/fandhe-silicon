@@ -15,9 +15,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | `Device::compute()` | `Some` |
 | `Device::accepted_pipeline_inputs()` | 空 |
 | `compute_extension_values` | `ComputeExtensionValues::new()` |
-| `compute_pipeline_extension_values` | `Unsupported { op: "compute_pipeline_extension_values", backend: Vulkan }` |
 
-`ComputeOps` のほかのメソッドは既定の本体のまま。
+`ComputeOps` の既定の本体を持つメソッドは上書きしない。
 
 ## `create_pipeline` の照らす順と返す値
 
@@ -44,7 +43,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `compute_port_is_present_and_accepts_no_inputs` | `compute()` が `Some`、受け付ける種類が空 |
+| `compute_port_is_present_and_accepts_no_inputs` | `compute()` が `Some`、受け付ける種類が空、`compute_extension_values` が `ComputeExtensionValues::new()` |
 | `spirv_and_wgsl_are_unsupported` | `SpirV` と `Wgsl` が `Unsupported` で、その後も確保できる |
 | `other_inputs_are_rejected_as_artifacts` | 残り 8 種が `ArtifactRejected`。10 種とも問合せの値と成否が一致する |
 | `layout_and_entry_point_are_checked_before_the_gate` | 重複した `slots` と NUL を含む入口名の拒否、入力の種類が重複より先 |
