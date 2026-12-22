@@ -272,7 +272,8 @@ extern "C" __global__ void fandhe_native_atomic_add_f32_g(
   }
   if (i < p.n) {
     unsigned long long j = i % p.m;
-    unsigned int old = out[j];
+    // 初めの値は、0 を 0 に替える atomicCAS で読む（値は変わらない）。ほかの thread と同時に触る要素を普通の読み取りで読まない。
+    unsigned int old = atomicCAS(&out[j], 0u, 0u);
     unsigned int assumed;
     do {
       assumed = old;
