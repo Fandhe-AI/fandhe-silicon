@@ -7778,7 +7778,6 @@ impl ComputeOps for CudaDevice {
     ) -> Result<PipelineCompileInfo, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        // `function` は `_module` より先に drop される。
         let (_module, function, name) = self.pipeline_parts("pipeline_compile_info", pipeline)?;
         self.bind_for_function_query()?;
         let registers = registers_from_attribute(self.function_attribute(|| function.num_regs())?)?;
