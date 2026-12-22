@@ -47,7 +47,8 @@ impl<'d> CollectiveGroup<'d> {
     ///
     /// # Errors
     ///
-    /// - `InvalidArgument`: `name` か `devices` が空、または `devices.len()` が `u32` を超える。
+    /// - `InvalidArgument`: `name` か `devices` が空、`devices.len()` が `u32` を超える、
+    ///   または同じ device が 2 回ある（`(backend(), generation())` が一致する 2 要素）。
     /// - `Unsupported`: `Vulkan`・`Dx12Compute` がある（並びで先の device の種類を返す）。
     /// - `DeviceLost`: 続けて読んだ `generation()` が違う。続く重複の `InvalidArgument` より先に返る。
     pub fn new(
@@ -199,8 +200,8 @@ mod tests {
     fn size_from_len_rejects_over_u32_max() {
         let over = usize::try_from(u64::from(u32::MAX) + 1).expect("64-bit usize");
         assert!(matches!(
-            size_from_len("g", over),
-            Err(ContractError::InvalidArgument(_))
+            size_from_len("workers", over),
+            Err(ContractError::InvalidArgument(message)) if message.contains("\"workers\"")
         ));
     }
 }
