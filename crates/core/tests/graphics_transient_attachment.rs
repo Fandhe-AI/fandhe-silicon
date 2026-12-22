@@ -68,7 +68,6 @@ fn check(desc: &RenderPassDescriptor<'_>, transient: &[u64]) -> Result<(), Contr
 fn assert_rejected(r: Result<(), ContractError>, head: &str, target: &str, case: &str) {
     match r {
         Err(ContractError::InvalidArgument(m)) => {
-            assert!(m.starts_with(head), "{case}: message {m:?}");
             assert_eq!(m, format!("{head}: {target}"), "{case}");
         }
         other => panic!("{case}: expected InvalidArgument, got {other:?}"),
