@@ -30,12 +30,13 @@ pub enum NoSurface {}
 /// 外の crate は構造体の式では作れない。`default()` の後に欄へ代入して組み立てる。
 ///
 /// ```
-/// use fandhe_silicon_core::adapter::{AdapterOptions, NoSurface, PowerPreference};
+/// use fandhe_silicon_core::adapter::{AdapterOptions, FeatureLevel, NoSurface, PowerPreference};
 ///
 /// let mut options = AdapterOptions::<NoSurface>::default();
 /// assert_eq!(options.power_preference, PowerPreference::None);
 /// assert!(!options.force_fallback_adapter);
 /// assert!(options.compatible_surface.is_none());
+/// assert_eq!(options.feature_level, FeatureLevel::Core);
 /// options.power_preference = PowerPreference::HighPerformance;
 /// options.force_fallback_adapter = true;
 /// assert_eq!(options.power_preference, PowerPreference::HighPerformance);
@@ -45,12 +46,13 @@ pub enum NoSurface {}
 /// 構造体の式では作れない。
 ///
 /// ```compile_fail,E0639
-/// use fandhe_silicon_core::adapter::{AdapterOptions, NoSurface, PowerPreference};
+/// use fandhe_silicon_core::adapter::{AdapterOptions, FeatureLevel, NoSurface, PowerPreference};
 ///
 /// let _options: AdapterOptions<NoSurface> = AdapterOptions {
 ///     power_preference: PowerPreference::None,
 ///     force_fallback_adapter: false,
 ///     compatible_surface: None,
+///     feature_level: FeatureLevel::Core,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,8 @@ pub struct AdapterOptions<S = NoSurface> {
     pub force_fallback_adapter: bool,
     /// 合わせる表示先。既定は `None`。
     pub compatible_surface: Option<S>,
+    /// 求める機能の段階。既定は `FeatureLevel::Core`。
+    pub feature_level: FeatureLevel,
 }
 
 // `S: Default` を求めないため、derive にせず手で書く。
@@ -71,6 +75,7 @@ impl<S> Default for AdapterOptions<S> {
             power_preference: PowerPreference::None,
             force_fallback_adapter: false,
             compatible_surface: Option::None,
+            feature_level: FeatureLevel::Core,
         }
     }
 }
@@ -220,6 +225,10 @@ pub const NO_ADAPTERS_FOUND: &str = "no adapters found";
 pub const NO_FALLBACK_ADAPTER: &str = "no fallback adapter";
 /// 表示先に合う候補が無いときの句。
 pub const NO_COMPATIBLE_ADAPTER: &str = "no adapter compatible with the surface";
+/// 機能の段階を満たす候補が無いときの句。
+pub const NO_FEATURE_LEVEL_ADAPTER: &str = "no adapter supporting the feature level";
+/// 電力の好みに合う候補が無いときの句。
+pub const NO_PREFERRED_ADAPTER: &str = "no adapter matching the power preference";
 /// 消費済みの adapter をもう一度使おうとしたときの句。
 pub const ADAPTER_ALREADY_CONSUMED: &str = "adapter is already consumed";
 
@@ -254,6 +263,18 @@ pub fn no_fallback_adapter(backend: BackendKind) -> ContractError {
 #[must_use]
 pub fn no_compatible_adapter(backend: BackendKind) -> ContractError {
     device_unavailable(NO_COMPATIBLE_ADAPTER, backend)
+}
+
+/// 機能の段階を満たす候補が無いときの失敗を作る。
+#[must_use]
+pub fn no_feature_level_adapter(backend: BackendKind) -> ContractError {
+    device_unavailable(NO_FEATURE_LEVEL_ADAPTER, backend)
+}
+
+/// 電力の好みに合う候補が無いときの失敗を作る。
+#[must_use]
+pub fn no_preferred_adapter(backend: BackendKind) -> ContractError {
+    device_unavailable(NO_PREFERRED_ADAPTER, backend)
 }
 
 /// adapter を 1 回だけ消費させる印。

@@ -5,8 +5,8 @@
 - 実装: `crates/core/src/adapter.rs`
 - 公開のパス: `fandhe_silicon_core::adapter`（feature の条件なし）
 - 型: `PowerPreference`・`NoSurface`・`AdapterOptions`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`UnavailableReason`・`InfoValue`・`AdapterInfo`
-- 失敗の句の定数: `NO_ADAPTERS_FOUND`・`NO_FALLBACK_ADAPTER`・`NO_COMPATIBLE_ADAPTER`・`ADAPTER_ALREADY_CONSUMED`
-- 失敗を作る関数: `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter`
+- 失敗の句の定数: `NO_ADAPTERS_FOUND`・`NO_FALLBACK_ADAPTER`・`NO_COMPATIBLE_ADAPTER`・`NO_FEATURE_LEVEL_ADAPTER`・`NO_PREFERRED_ADAPTER`・`ADAPTER_ALREADY_CONSUMED`
+- 失敗を作る関数: `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter`・`no_feature_level_adapter`・`no_preferred_adapter`
 - 消費済みの印: `AdapterConsumption`・`ConsumptionAttempt`
 - 頁が参照する、ほかの module の型: `ContractError`・`UnsupportedReason`（`crates/core/src/error.rs`、公開のパスは `fandhe_silicon_core::error`）、`BackendKind`（`crates/core/src/capability.rs`）
 
@@ -16,7 +16,7 @@
 | -- | ------ | ----------------- | ------ |
 | `PowerPreference` | `None`・`LowPower`・`HighPerformance` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default`（`None`） | 値をそのまま書く |
 | `NoSurface` | 値なし | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`。`Default` なし | 値を作れない |
-| `AdapterOptions<S = NoSurface>` | `power_preference`・`force_fallback_adapter`・`compatible_surface: Option<S>` | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書きで `S` に `Default` を求めない（既定は `None`・`false`・`None`） | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `AdapterOptions<S = NoSurface>` | `power_preference`・`force_fallback_adapter`・`compatible_surface: Option<S>`・`feature_level: FeatureLevel` | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書きで `S` に `Default` を求めない（既定は `None`・`false`・`None`・`Core`） | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `DeviceType` | `Other`・`IntegratedGpu`・`DiscreteGpu`・`VirtualGpu`・`Cpu` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`。`Default` なし | 値をそのまま書く |
 | `FeatureLevel` | `Core`・`Compatibility` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default`（`Core`） | 値をそのまま書く |
 | `FeatureLevelSupport` | `Supported`・`Unsupported(UnsupportedReason)` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq` | 値をそのまま書く |
@@ -42,6 +42,8 @@ cargo test -p fandhe-silicon-core --doc adapter
 | `NO_ADAPTERS_FOUND` | `no adapters found` | `no_adapters_found(backend)` | `DeviceUnavailable` |
 | `NO_FALLBACK_ADAPTER` | `no fallback adapter` | `no_fallback_adapter(backend)` | `DeviceUnavailable` |
 | `NO_COMPATIBLE_ADAPTER` | `no adapter compatible with the surface` | `no_compatible_adapter(backend)` | `DeviceUnavailable` |
+| `NO_FEATURE_LEVEL_ADAPTER` | `no adapter supporting the feature level` | `no_feature_level_adapter(backend)` | `DeviceUnavailable` |
+| `NO_PREFERRED_ADAPTER` | `no adapter matching the power preference` | `no_preferred_adapter(backend)` | `DeviceUnavailable` |
 
 文字列は、句、空白、`(backend <BackendKind の Debug>)` の順。
 
@@ -178,3 +180,18 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out
 ### CI の run
 
 5/6 のマージ（`247b05f9fb4c22b54847e14b816c82cc60884850`）を祖先に持つ main の push の run は `50261413180`（`ci.yml`・success。head は `2335c8ca7df126daaba693b1db54b5d2fded7e65`）。
+
+## 段階の欄と失敗の句の試験（7/8）
+
+| 試験 | ファイル | 確かめること |
+| ---- | -------- | ------------ |
+| `options_default_asks_for_core_level` | `crates/core/tests/adapter_types.rs` | `AdapterOptions::default()` の段階は `Core`。段階を `Compatibility` に替えた値は、ほかの 3 欄が既定のままで、既定の値と等しくならない |
+| `level_and_preference_errors_are_device_unavailable` | `crates/core/tests/adapter_failure.rs` | `no_feature_level_adapter`・`no_preferred_adapter` は `BackendKind` の 4 値の 8 組で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
+| `all_adapter_phrases_are_distinct` | `crates/core/tests/adapter_failure.rs` | 定数 `NO_FEATURE_LEVEL_ADAPTER`・`NO_PREFERRED_ADAPTER` の値。候補が無いときの句の定数 5 つは、どれもほかの句の前置きでない |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test adapter_types
+cargo test -p fandhe-silicon-core --test adapter_failure
+```
