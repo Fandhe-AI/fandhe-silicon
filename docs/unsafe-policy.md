@@ -11,7 +11,7 @@
 | ---- | ---- | -------- |
 | `unsafe` の禁止 | `crates/core`・`crates/exec`・`crates/upper` の `lib.rs` に `#![forbid(unsafe_code)]` | 各 `src/lib.rs` |
 | 記述の強制 | ルート `Cargo.toml` の `[workspace.lints]` で `unsafe_op_in_unsafe_fn`・`clippy::undocumented_unsafe_blocks`・`clippy::missing_safety_doc` を deny | ルート `Cargo.toml` |
-| 背後実装のモジュール | `crates/contract/src/backend_{metal,vulkan,cuda,gl}.rs`。4 つとも `crates/contract/src/backend_<名前>/` に子モジュールを持つ | `ls crates/contract/src` |
+| 背後実装のモジュール | `crates/contract/src/backend_{metal,vulkan,cuda,gl}.rs`。Vulkan・CUDA・GL は `crates/contract/src/backend_<名前>/` に子モジュールを持つ | `ls crates/contract/src` |
 | `contract` の crate 直下 | `lib.rs` に `#![deny(unsafe_code)]`、`pub mod backend_{metal,vulkan,cuda,gl};` の宣言と `cpu_ops.rs` の `mod neon;` の宣言に `#[allow(unsafe_code)]`（backend と `cpu_ops/neon.rs` の外に `unsafe` を書くとビルドが失敗する） | `crates/contract/src/lib.rs` |
 | cfg ゲート | Metal は feature のみ、Vulkan・CUDA・GL は feature かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs`、`crates/contract/tests/backend_cfg_gate.rs` |
 | 個数テスト | `crates/contract/tests/backend_{metal,vulkan,cuda,gl}_unsafe_count.rs`・`crates/contract/tests/cpu_ops_neon_unsafe_count.rs` と `crates/contract/tests/common/mod.rs`。道具を見本で確かめるテストは `common_unsafe_count_samples.rs` と `common_scanner_regression.rs` | `ls crates/contract/tests` |

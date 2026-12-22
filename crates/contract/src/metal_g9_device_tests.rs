@@ -909,9 +909,16 @@ mod pure_tests {
 
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("metal-g9-tests-{tag}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("dir");
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "metal-g9-tests-{tag}-{}-{}-{nanos}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).expect("dir");
             Self(dir)
         }
     }

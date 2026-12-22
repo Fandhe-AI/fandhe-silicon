@@ -58,6 +58,7 @@ impl ErrorFilter {
             | ContractError::ArtifactRejected { .. }
             | ContractError::Unsupported { .. }
             | ContractError::CapabilityInsufficient { .. }
+            | ContractError::LimitInsufficient { .. }
             | ContractError::DeviceIdentityMismatch { .. }
             | ContractError::UnsupportedExtensionDefault { .. } => Some(Self::Validation),
             ContractError::AllocationFailed { .. } => Some(Self::OutOfMemory),
@@ -1098,21 +1099,29 @@ mod tests {
                 Some(Internal),
             ),
             (ContractError::PropagatedFailure { op: "o" }, Some(Internal)),
+            (
+                ContractError::LimitInsufficient {
+                    limit: crate::value_key::ValueKey("limit:test"),
+                    required: 8,
+                    actual: Some(4),
+                },
+                Some(Validation),
+            ),
             (ContractError::DeviceLost { generation: 1 }, None),
             (ContractError::Timeout, None),
             (ContractError::DeviceUnavailable("a".into()), None),
         ];
-        assert_eq!(table.len(), 16);
+        assert_eq!(table.len(), 17);
         let kinds: std::collections::HashSet<_> = table
             .iter()
             .map(|(e, _)| std::mem::discriminant(e))
             .collect();
-        assert_eq!(kinds.len(), 16);
+        assert_eq!(kinds.len(), 17);
         for (e, want) in &table {
             assert_eq!(ErrorFilter::of(e), *want, "{e:?}");
         }
         let count = |k: Option<ErrorFilter>| table.iter().filter(|(_, w)| *w == k).count();
-        assert_eq!(count(Some(Validation)), 9);
+        assert_eq!(count(Some(Validation)), 10);
         assert_eq!(count(Some(OutOfMemory)), 1);
         assert_eq!(count(Some(Internal)), 3);
         assert_eq!(count(None), 3);

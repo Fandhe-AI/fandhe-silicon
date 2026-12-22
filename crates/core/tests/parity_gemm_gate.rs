@@ -277,8 +277,9 @@ fn selection_parses_exact_ids() {
     assert!(invalid(&"a".repeat(65)));
     // 母数に入らない腕も、セルとしては流せる。
     assert!(!invalid("mps-sq512-f32"));
-    // 腕が流さない dtype の組は存在しない。
-    assert!(invalid("g1-sq512-f16acc"));
+    assert!(!invalid("g1-sq512-f16acc"));
+    // 表に無い dtype の名前の組は存在しない。
+    assert!(invalid("g1-sq512-f16"));
 }
 
 #[test]
