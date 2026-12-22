@@ -46,9 +46,11 @@
 #      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
+#   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
 #   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
+#   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
 #
 # path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
 # 入力は読むだけで、ファイルを作らず、ネットワークを使わない。Python 3.8 以上の標準ライブラリだけ。
@@ -164,7 +166,7 @@ def namespaces(kind, body):
 
 
 class Surface:
-    """公開の項目を {(kind, 公開のパス): [部分の dict, ...]} に集める。S1〜S5。"""
+    """公開の項目を {(kind, 公開のパス): [部分の dict, ...]} に集める。S1〜S6。"""
 
     def __init__(self, doc):
         """公開のパスを集めるまで。名前を選んで項目を集めるのは collect。"""
@@ -172,6 +174,7 @@ class Surface:
         self.names = {}
         self.hidden = {}
         self.items = {}
+        self.order = {}
         self.queue = []
         self.glob_uses = []
         self.open_modules = []
@@ -191,11 +194,35 @@ class Surface:
             if iid not in self.names and ent.get("crate_id") == 0 and ent.get("kind") not in ("module", "variant"):
                 name = ent["path"][-1]
                 self.hidden[name] = self.hidden.get(name, 0) + 1
+        self.declaration_order()
         for prefix, iid, source in self.glob_uses:
             self.record("use", prefix + "::*:" + self.full(iid, source), {})
         for iid, item, path in self.queue:
             self.emit(item, path)
         return self.items
+
+    def declaration_order(self):
+        """宣言順が効く項目の {id: 順番}。enum の variant と、repr(C) などのフィールド（S6）。"""
+        for it in self.doc["index"].values():
+            if not isinstance(it, dict) or it.get("crate_id") != 0 or not isinstance(it.get("inner"), dict):
+                continue
+            attrs = it.get("attrs") or []
+            reprs = [a["repr"] for a in attrs if isinstance(a, dict) and "repr" in a]
+            fixed = any(r["kind"] == "c" or r["int"] is not None for r in reprs)
+            ordered = []
+            if "enum" in it["inner"]:
+                variants = self.ids(it["inner"]["enum"], "variants")
+                ordered.append(variants)
+                for vid in variants if fixed else []:
+                    kind = self.item(vid)["inner"]["variant"]["kind"]
+                    if isinstance(kind, dict) and "struct" in kind:
+                        ordered.append(self.ids(kind["struct"], "fields"))
+            elif "struct" in it["inner"] and fixed:
+                kind = it["inner"]["struct"]["kind"]
+                if isinstance(kind, dict) and "plain" in kind:
+                    ordered.append(self.ids(kind["plain"], "fields"))
+            for ids in ordered:
+                self.order.update((str(i), n) for n, i in enumerate(ids))
 
     # 読み取り
 
@@ -401,12 +428,17 @@ class Surface:
             "non_exhaustive": "non_exhaustive" in attrs,
             "repr": [self.norm(a) for a in attrs if isinstance(a, dict) and "repr" in a],
             "deprecated": it.get("deprecation") is not None,
+            "target_feature": sorted(
+                f for a in attrs if isinstance(a, dict) and "target_feature" in a for f in a["target_feature"]["enable"]
+            ),
         }
 
     def emit(self, it, path, extra=None, in_trait=False):
         kind, body = self.split(it)
         parts = self.common(it)
         parts.update(extra or {})
+        if str(it.get("id")) in self.order:
+            parts["order"] = self.order[str(it.get("id"))]
         if kind == "function":
             for k in ("sig", "generics", "header"):
                 parts[k] = self.norm(body[k])

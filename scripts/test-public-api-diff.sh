@@ -369,6 +369,49 @@ sigs["impl_trait_changed"] = sig_doc(impl_arg("crate::hidden::X", ["Debug", "Syn
 sigs["const_elided"] = sig_doc(put("f", fn([], ref("Vec", {"angle_bracketed": {
     "args": [{"const": {"expr": "{ _ }", "value": None, "is_literal": False}}], "constraints": []}}))))
 
+
+# #[target_feature] の有無と、機能名の並び。
+def target_features(*groups):
+    return sig_doc(attrs={"f": [{"target_feature": {"enable": list(g)}} for g in groups]})
+
+
+sigs["target_feature"] = target_features(["avx2", "fma"])
+sigs["target_feature_reordered"] = target_features(["fma"], ["avx2"])
+
+
+# 宣言順。C を付けると repr(C) にする。
+def repr_attr(kind):
+    return {"repr": {"kind": kind, "align": None, "packed": None, "int": None}}
+
+
+def swap(owner, key):
+    """owner の並び key を逆順にする。"""
+    def run(d):
+        body = next(iter(d[owner][1].values()))
+        body = body["kind"]["plain"] if key == "fields" else body
+        body = body["kind"]["struct"] if key == "variant_fields" else body
+        body["fields" if key == "variant_fields" else key].reverse()
+    return run
+
+
+two_fields = add(
+    put("S", struct(["S.x", "S.y"], ["impl1", "impl2", "impl3", "impl4"])),
+    put("S.y", ("public", {"struct_field": U32})),
+)
+struct_variant = add(
+    put("E.A", ("default", {"variant": {"kind": {"struct": {"fields": ["@E.A.x", "@E.A.y"], "has_stripped_fields": False}}, "discriminant": None}})),
+    put("E.A.x", ("default", {"struct_field": U32})),
+    put("E.A.y", ("default", {"struct_field": U32})),
+)
+glob_enum = item("dummy", "use2", use("E", "E", glob=True))
+sigs["variant_reordered"] = sig_doc(swap("E", "variants"))
+sigs["glob_enum_reordered"] = sig_doc(add(glob_enum, swap("E", "variants")))
+for tag, kinds in (("plain", []), ("repr_c", [repr_attr("c")])):
+    sigs[tag + "_fields"] = sig_doc(two_fields, attrs={"S": kinds})
+    sigs[tag + "_fields_reordered"] = sig_doc(add(two_fields, swap("S", "fields")), attrs={"S": kinds})
+    sigs[tag + "_variant_fields"] = sig_doc(struct_variant, attrs={"E": kinds})
+    sigs[tag + "_variant_fields_reordered"] = sig_doc(add(struct_variant, swap("E.A", "variant_fields")), attrs={"E": kinds})
+
 for name, d in sigs.items():
     cases["sig_" + name] = d
 
@@ -617,6 +660,21 @@ for c in moved short reordered; do
 done
 pair impl_trait_changed 1 impl_trait impl_trait_changed "o:changed: kind=function path=dummy::take parts=generics,sig" \
   "o:added=0 removed=0 changed=1 "
+# #[target_feature]
+sig target_feature_added 1 target_feature "o:changed: kind=function path=dummy::f parts=target_feature" "o:changed=1 "
+pair target_feature_removed 1 target_feature base "o:changed: kind=function path=dummy::f parts=target_feature" "o:changed=1 "
+pair target_feature_reordered 0 target_feature target_feature_reordered "o:ok: no public API differences"
+# 宣言順: variant は常に、フィールドは repr(C) のときだけ比べる
+sig variant_reordered 1 variant_reordered "o:changed: kind=variant path=dummy::E::A parts=order" \
+  "o:changed: kind=variant path=dummy::E::B parts=order" "o:added=0 removed=0 changed=2 "
+pair glob_enum_reordered 1 glob_enum glob_enum_reordered "o:changed: kind=variant path=dummy::A parts=order" \
+  "o:changed: kind=variant path=dummy::E::A parts=order"
+pair repr_c_fields_reordered 1 repr_c_fields repr_c_fields_reordered "o:changed: kind=struct_field path=dummy::S::x parts=order" \
+  "o:changed: kind=struct_field path=dummy::S::y parts=order" "o:added=0 removed=0 changed=2 "
+pair plain_fields_reordered 0 plain_fields plain_fields_reordered "o:ok: no public API differences"
+pair repr_c_variant_fields_reordered 1 repr_c_variant_fields repr_c_variant_fields_reordered \
+  "o:changed: kind=struct_field path=dummy::E::A::x parts=order" "o:added=0 removed=0 changed=2 "
+pair plain_variant_fields_reordered 0 plain_variant_fields plain_variant_fields_reordered "o:ok: no public API differences"
 # 読み切れない入力
 sig const_elided 2 const_elided "e:error: unreadable const expression"
 sig dangling 2 dangling

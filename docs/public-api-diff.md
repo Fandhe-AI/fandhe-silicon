@@ -61,6 +61,8 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | 公開のフィールド・variant・関連定数・関連型の有無と型、非公開のフィールドの有無 | `removed:` / `added:`、または `changed:` |
 | trait の項目の有無と、既定の実装の有無 | `removed:` / `added:`、または `changed: … parts=provided` |
 | trait の実装の有無（`Send`・`Sync` などの auto trait を含む） | `kind=impl path=<型>:<trait>` |
+| `#[target_feature]` の有無と機能名（並びは比べない） | `changed: … parts=target_feature` |
+| enum の variant の宣言順、`repr(C)` か整数の `repr` を持つ型の名前つきフィールドの宣言順 | `changed: … parts=order` |
 | `#[non_exhaustive]`・`repr`・`#[deprecated]`（module を含む）の有無、定数の型、型の別名、macro の形 | `changed:` |
 
 - 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。glob の再公開の名前は、同じ module の直接の項目か単独の再公開が同じ名前空間で持つときは数えない。非公開の module の間の移動と、id の付け替えは差分にしない
@@ -68,13 +70,13 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - 公開のパスを持たない型は、非公開の module のパスを含まない名前にする。同じ名前の型が 2 つ以上あるときはパスのままなので、移動が `changed:` に出る
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
-- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）
+- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係
 - 型引数・lifetime の名前だけの変更も `changed:` に出る
 - 引数位置の `impl Trait` は trait の境界で比べる（書き方と、`+` の順は比べない）
 - const 引数の式は JSON にソースの文字列しか無いのでそろえず、式の書き方だけの変更も差分に出る。rustdoc が式を `{ _ }` に省いて値も出さない形が公開の項目にあると、終了コード 2
 - 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
 
-規則は、スクリプトの先頭コメントの S1〜S5 を正とする。
+規則は、スクリプトの先頭コメントの S1〜S6 を正とする。
 
 ## 比べる 2 つの JSON の作り方
 
@@ -128,6 +130,8 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: シグネチャ・定数の型の変化 | `sig_param_type`・`sig_return_arg`・`sig_now_unsafe`・`sig_const_type` |
 | 付けないときは、シグネチャの変化を差分なしにする | `default_ignores_signatures` |
 | `--signatures`: method・フィールド・variant の変化 | `sig_method_gone`・`sig_method_type`・`sig_field_gone`・`sig_field_private`・`sig_field_type`・`sig_non_exhaustive`・`sig_variant_added`・`sig_variant_shape` |
+| `--signatures`: `#[target_feature]` の付け外しは `changed:`、機能名の並びの違いは差分なし | `sig_target_feature_added`・`sig_target_feature_removed`・`sig_target_feature_reordered` |
+| `--signatures`: variant と `repr(C)` のフィールドの並べ替えは `changed:`、`repr` の無いフィールドの並べ替えは差分なし | `sig_variant_reordered`・`sig_glob_enum_reordered`・`sig_repr_c_fields_reordered`・`sig_repr_c_variant_fields_reordered`・`sig_plain_fields_reordered`・`sig_plain_variant_fields_reordered` |
 | `--signatures`: trait の項目と実装の変化 | `sig_trait_required`・`sig_trait_default_gone`・`sig_impl_gone`・`sig_auto_gone`・`sig_auto_negative` |
 | `--signatures`: 再公開の名前・有無・外部 crate・自分を含む module への glob | `sig_reexport_renamed`・`sig_reexport_gone`・`sig_reexport_external`・`sig_glob_cycle` |
 | `--signatures`: 短い再公開を足すだけ・外すだけは `added:` / `removed:` だけ | `sig_short_reexport_added`・`sig_short_reexport_removed` |
