@@ -652,7 +652,7 @@ mod tests {
     }
 
     /// `SpirV` のほかの 9 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
-    fn non_spirv_inputs<'a>(
+    pub(super) fn non_spirv_inputs<'a>(
         constants: &'a [FunctionConstant],
         bytes: &'a [u8],
     ) -> [(PipelineInput<'a>, Option<&'static str>); 9] {
@@ -1206,5 +1206,167 @@ mod tests {
             accepted_inputs(PIPELINE_CREATION_ENABLED),
             PipelineInputKinds::new().with(PipelineInputKind::SpirV)
         );
+    }
+}
+
+/// 本物の device でパイプラインの生成を通す試験（TASK-790 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 下位の作成へ進める入力は、門が通す固定の語の列と入口名だけにする。
+#[cfg(test)]
+mod pipeline_device_tests {
+    use std::time::{Duration, Instant};
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::error::CompletionState;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::error::DeviceLostReason;
+    use fandhe_silicon_core::execution::{
+        CommandQueue, FunctionConstant, FunctionConstantValue, SubmitToken,
+    };
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
+
+    use super::super::open_device;
+    use super::tests::non_spirv_inputs;
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// 門が通す固定の入力。
+    fn admitted() -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words: &ADMITTED_WORDS,
+            entry_point: ADMITTED_ENTRY_POINT
+                .to_str()
+                .expect("the entry point is UTF-8"),
+        }
+    }
+
+    fn create(d: &VulkanDevice, slots: &[u32]) -> Result<PipelineHandle, ContractError> {
+        d.create_pipeline(admitted(), &BindingLayout::new(slots.to_vec()))
+    }
+
+    /// パイプラインの表の件数と、最後に払い出した識別子。
+    fn table_state(d: &VulkanDevice) -> (usize, u64) {
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        (table.map.len(), table.last_id)
+    }
+
+    /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
+    fn poll_until_complete(d: &VulkanDevice, t: &SubmitToken) {
+        let start = Instant::now();
+        loop {
+            let copy =
+                SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id());
+            match d.poll(copy) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {}
+                other => panic!("unexpected state: {other:?}"),
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the token did not complete in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // COMP-21
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn create_pipeline_returns_a_handle() {
+        let d = open();
+        let mut ids = BTreeSet::new();
+        for slots in [&[][..], &[0], &[0, 1, 4]] {
+            let handle = match create(&d, slots) {
+                Ok(handle) => handle,
+                Err(error) => panic!("{slots:?}: {error}"),
+            };
+            assert!(ids.insert(handle.__backend_id()), "{slots:?}");
+            assert_eq!(handle.__backend_device_id(), d.id, "{slots:?}");
+        }
+        assert_eq!(table_state(&d).0, 3);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn accepted_inputs_match_the_kind_check() {
+        let d = open();
+        let accepted = d.accepted_pipeline_inputs();
+        assert_eq!(
+            accepted,
+            PipelineInputKinds::new().with(PipelineInputKind::SpirV)
+        );
+        let constants = [FunctionConstant {
+            index: 0,
+            value: FunctionConstantValue::U32(4),
+        }];
+        let bytes = [0x44_u8];
+        let others = non_spirv_inputs(&constants, &bytes).map(|(input, _)| input);
+        for input in others.into_iter().chain([admitted()]) {
+            let kind = input.kind();
+            let created = d.create_pipeline(input, &BindingLayout::new(vec![0]));
+            assert_eq!(accepted.contains(kind), created.is_ok(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn pipelines_are_released_with_the_device() {
+        const LEN: u64 = 16;
+        let d = open();
+        for index in 0..64 {
+            assert!(create(&d, &[0]).is_ok(), "{index}");
+        }
+        assert_eq!(table_state(&d).0, 64);
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let src = d.allocate(LEN, usage).expect("allocate");
+        let dst = d.allocate(LEN, usage).expect("allocate");
+        let mut encoder = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, LEN),
+            Ok(())
+        );
+        let token = d.submit(encoder, &[]).expect("submit");
+        poll_until_complete(&d, &token);
+        d.free(src);
+        d.free(dst);
+        drop(d);
+
+        let d = open();
+        assert!(create(&d, &[0]).is_ok());
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn create_pipeline_after_the_loss_leaves_the_table_unchanged() {
+        let d = open();
+        assert!(create(&d, &[0]).is_ok());
+        let before = table_state(&d);
+        assert_eq!(
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            create(&d, &[0]).map(|_| ()),
+            Err(ContractError::DeviceLost {
+                generation: d.generation()
+            })
+        );
+        assert_eq!(table_state(&d), before);
+        drop(d);
     }
 }

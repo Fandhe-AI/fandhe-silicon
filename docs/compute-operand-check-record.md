@@ -83,6 +83,14 @@ private spec 側の記録に従う（ポインタのみ）。TASK-771。
 | 束縛 slot 0・定数 slot 1 | `execution_dispatch_check.rs` | `c7_const_slot_overlapping_binding_slot_is_rejected` | 受理 |
 | 定数の側の 4 通り（宣言なし 2 通り、束縛との重なり 2 通り） | `execution_dispatch_check.rs` | `c7_const_rejection_messages_name_constant_slot` | 先頭 `C7` で拒否（文言の全体を照らす） |
 | 束縛の側の 2 通り（宣言なし、重複） | `execution_dispatch_check.rs` | `c7_const_rejection_messages_name_constant_slot` | 先頭 `C7` で拒否（`constant` の語を含まない） |
+| 配列の宣言（`binding` 2・要素 4）に束縛 slot 0・1・3・5 | `execution_dispatch_check.rs` | `c7_array_element_index_is_not_a_slot` | 先頭 `C7` で拒否 |
+| 配列の宣言（`binding` 2・要素 4）に束縛 slot 2 | `execution_dispatch_check.rs` | `c7_array_element_index_is_not_a_slot` | 受理 |
+| 同じ配列の宣言に束縛 slot 2 が 2 件（`offset` 0 と 0、0 と 4） | `execution_dispatch_check.rs` | `c7_array_binding_passed_twice_is_rejected` | 先頭 `C7` で拒否 |
+| 同じ配列の宣言に束縛 slot 2 が 1 件 | `execution_dispatch_check.rs` | `c7_array_binding_passed_twice_is_rejected` | 受理 |
+| 同じ配列の宣言に定数 slot 2 が 2 件（束縛なし） | `execution_dispatch_check.rs` | `c7_array_slot_in_consts_passed_twice_is_rejected` | 先頭 `C7` で拒否 |
+| 同じ配列の宣言に定数 slot 2 が 1 件 | `execution_dispatch_check.rs` | `c7_array_slot_in_consts_passed_twice_is_rejected` | 受理 |
+| 配列でない宣言と要素の数 `1`・`4`・`u32::MAX` の配列に、束縛 slot 0・1・3・5、または slot 2 が 2 件 | `execution_dispatch_check.rs` | `c7_result_does_not_depend_on_the_element_count` | 先頭 `C7` で拒否 |
+| 配列でない宣言と要素の数 `1`・`4`・`u32::MAX` の配列に、束縛 slot 2 が 1 件 | `execution_dispatch_check.rs` | `c7_result_does_not_depend_on_the_element_count` | 受理 |
 
 ### C4（バッファの残容量）
 

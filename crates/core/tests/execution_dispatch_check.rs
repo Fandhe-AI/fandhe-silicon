@@ -9,7 +9,14 @@
 //! 戻り値の型の固定と、C4〜C8 の拒否がどれも `InvalidArgument` であることは `contract_error_` で始まる試験で確かめる（TASK-2951 の 2/2）。
 //! alignment 0 の宣言は C5 を判定せず、C4・C6 は判定することも確かめる（TASK-425・BIND-59 のポインタ）。
 //! 定数の側の C7 の文言の全体と、alignment 4・8・64 の C5 の倍数の判定も確かめる（TASK-476・ART-90・ART-92 のポインタ）。
+//! 配列を持つ宣言から作った入力の C7 も確かめる（TASK-422）。
 
+use core::num::NonZeroU32;
+
+use fandhe_silicon_core::binding::{
+    BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration, BindingType, BufferBindingType,
+    ShaderStageSet,
+};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     DType, OperandBinding, OperandConstant, OperandSpec, required_bytes, validate_dispatch_operands,
@@ -508,6 +515,99 @@ fn c7_const_slot_overlapping_binding_slot_is_rejected() {
     let r = run(&declared, &[b(0), b(1)], &c(1), None);
     assert!(is_rejected_by(&r, "C7"), "{r:?}");
     assert_eq!(run(&declared, &[b(0)], &c(1), None), Ok(()));
+}
+
+/// 宣言の試験で使う種類（書き込める storage バッファ）。
+fn storage_type() -> BindingType {
+    BindingType::buffer(BufferBindingType::Storage { read_only: false })
+}
+
+/// 配列でない宣言を作る。
+fn single_entry(binding: u32) -> BindingDeclaration {
+    BindingDeclaration::new(binding, ShaderStageSet::COMPUTE, storage_type())
+}
+
+/// 要素の数 `count` の配列の宣言を作る。
+fn array_entry(binding: u32, count: u32) -> BindingDeclaration {
+    let count = NonZeroU32::new(count).expect("non-zero");
+    BindingDeclaration::array(binding, ShaderStageSet::COMPUTE, storage_type(), count)
+}
+
+/// 宣言の並びから配置を作り、各 `binding` の番号を F32 `[1]` の検査の入力に写す。
+fn declared_from(entries: &[BindingDeclaration]) -> Vec<OperandSpec<'static>> {
+    let desc = BindGroupLayoutDescriptor::new(entries);
+    let layout = BindGroupLayout::__backend_new(0, &desc);
+    layout
+        .entries()
+        .iter()
+        .map(|d| spec(d.binding, DType::F32, &[1]))
+        .collect()
+}
+
+// BIND-38
+/// `binding` 2・要素 4 の配列では、束縛の `slot` 2 は通り、0・1・3・5 は C7 で拒否される。
+#[test]
+fn c7_array_element_index_is_not_a_slot() {
+    let declared = declared_from(&[array_entry(2, 4)]);
+    let at = |slot: u32| run(&declared, &[OperandBinding { slot, offset: 0 }], &[], None);
+    assert_eq!(at(2), Ok(()));
+    for slot in [0, 1, 3, 5] {
+        let r = at(slot);
+        assert!(is_rejected_by(&r, "C7"), "slot {slot}: {r:?}");
+    }
+}
+
+// BIND-39
+/// 配列の `binding` 2 を `slot` 2 で 2 件束縛すると C7 で拒否され、1 件なら通る。
+#[test]
+fn c7_array_binding_passed_twice_is_rejected() {
+    let declared = declared_from(&[array_entry(2, 4)]);
+    let b = |offset: u64| OperandBinding { slot: 2, offset };
+    for second in [0, 4] {
+        let r = run(&declared, &[b(0), b(second)], &[], None);
+        assert!(is_rejected_by(&r, "C7"), "offset {second}: {r:?}");
+    }
+    assert_eq!(run(&declared, &[b(0)], &[], None), Ok(()));
+}
+
+// BIND-41
+/// 配列の `binding` 2 に `slot` 2 の定数を 2 件渡すと C7 で拒否され、1 件なら通る。
+#[test]
+fn c7_array_slot_in_consts_passed_twice_is_rejected() {
+    let declared = declared_from(&[array_entry(2, 4)]);
+    let c = || OperandConstant {
+        slot: 2,
+        bytes: &[0u8; 4],
+    };
+    let r = run(&declared, &[], &[c(), c()], None);
+    assert!(is_rejected_by(&r, "C7"), "{r:?}");
+    assert_eq!(run(&declared, &[], &[c()], None), Ok(()));
+}
+
+// BIND-38, BIND-39
+/// 配列でない宣言と、要素の数 1・4・`u32::MAX` の配列で、同じ束縛の結果が同じになる。
+#[test]
+fn c7_result_does_not_depend_on_the_element_count() {
+    let entries = [
+        single_entry(2),
+        array_entry(2, 1),
+        array_entry(2, 4),
+        array_entry(2, u32::MAX),
+    ];
+    for entry in entries {
+        let declared = declared_from(core::slice::from_ref(&entry));
+        let b = |slot: u32, offset: u64| OperandBinding { slot, offset };
+        let r = run(&declared, &[b(2, 0)], &[], None);
+        assert_eq!(r, Ok(()), "{entry:?}");
+        for slot in [0, 1, 3, 5] {
+            let r = run(&declared, &[b(slot, 0)], &[], None);
+            assert!(is_rejected_by(&r, "C7"), "slot {slot} {entry:?}: {r:?}");
+        }
+        for second in [0, 4] {
+            let r = run(&declared, &[b(2, 0), b(2, second)], &[], None);
+            assert!(is_rejected_by(&r, "C7"), "offset {second} {entry:?}: {r:?}");
+        }
+    }
 }
 
 /// 戻り値の型が契約のエラー型 `Result<(), ContractError>` であることを署名ごとコンパイル時に固定する（TASK-2951 の 2/2 のポインタ）。
