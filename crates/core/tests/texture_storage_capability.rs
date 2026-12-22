@@ -1,6 +1,6 @@
-//! storage texture の束縛の能力の検査を、別の crate から公開のパスだけで確かめる（TASK-1944 のポインタ）。
+//! storage texture の束縛の能力の検査と、1 回の dispatch の中のテクスチャの使い方の検査を、別の crate から公開のパスだけで確かめる（TASK-1944 のポインタ）。
 //!
-//! feature なしで流れる。能力の不足は返しの値の全体を照らす。
+//! feature なしで流れる。能力の不足は返しの値の全体を照らし、`InvalidArgument` は種類だけを照らす。
 
 use std::cell::{Cell, RefCell};
 
@@ -131,5 +131,92 @@ fn key_and_element_of_each_access() {
                 assert_eq!(c.formats.get(), u32::from(!device));
             }
         }
+    }
+}
+
+fn tex(id: u64, generation: u64, device: u64) -> (TextureHandle, TextureDescriptor<'static>) {
+    let mut d = TextureDescriptor::new(
+        TextureDimension::D2,
+        TextureExtent {
+            width: 16,
+            height: 16,
+            depth_or_array_layers: 4,
+        },
+        TextureFormat::R32Float,
+        TextureUsage::STORAGE_BINDING | TextureUsage::TEXTURE_BINDING,
+    );
+    d.mip_level_count = 4;
+    (TextureHandle::__backend_new(generation, id, device, &d), d)
+}
+fn view(
+    d: &TextureDescriptor<'_>,
+    mip: u32,
+    mips: u32,
+    layer: u32,
+    layers: u32,
+) -> ResolvedTextureView {
+    let mut v = TextureViewDescriptor::new();
+    v.dimension = Some(TextureViewDimension::D2Array);
+    v.base_mip_level = mip;
+    v.mip_level_count = Some(mips);
+    v.base_array_layer = layer;
+    v.array_layer_count = Some(layers);
+    resolve_texture_view(d, &v, &caps(None, None)).unwrap()
+}
+#[test]
+fn a_written_range_is_used_by_one_binding_only() {
+    let (t, d) = tex(1, 1, 1);
+    let base = view(&d, 1, 1, 1, 2);
+    let ranges = [
+        ((1, 1, 1, 2), true),
+        ((0, 2, 0, 2), true),
+        ((0, 4, 2, 2), true),
+        ((0, 1, 1, 2), false),
+        ((2, 2, 1, 2), false),
+        ((1, 1, 0, 1), false),
+        ((1, 1, 3, 1), false),
+    ];
+    for a in A::ALL {
+        for ((m, n, l, k), overlap) in ranges {
+            let v = view(&d, m, n, l, k);
+            let first = DispatchTextureUse::storage(&t, base, *a);
+            let mut others = vec![(DispatchTextureUse::sampled(&t, v), false)];
+            others.extend(
+                A::ALL
+                    .iter()
+                    .map(|b| (DispatchTextureUse::storage(&t, v, *b), b.writes())),
+            );
+            for (o, w) in others {
+                let bad = overlap && (a.writes() || w);
+                for uses in [[first, o], [o, first]] {
+                    let r = validate_dispatch_texture_uses(&uses);
+                    assert_eq!(
+                        matches!(r, Err(ContractError::InvalidArgument(_))),
+                        bad,
+                        "{uses:?}"
+                    );
+                    assert_eq!(r.is_ok(), !bad);
+                }
+            }
+        }
+    }
+    assert_eq!(validate_dispatch_texture_uses(&[]), Ok(()));
+    assert_eq!(
+        validate_dispatch_texture_uses(&[DispatchTextureUse::storage(&t, base, A::WriteOnly)]),
+        Ok(())
+    );
+}
+#[test]
+fn other_textures_do_not_collide_and_order_does_not_matter() {
+    let (t, d) = tex(1, 1, 1);
+    let v = view(&d, 0, 4, 0, 4);
+    let w = DispatchTextureUse::storage(&t, v, A::Atomic);
+    for (id, g, dev) in [(2, 1, 1), (1, 2, 1), (1, 1, 2)] {
+        let (o, _) = tex(id, g, dev);
+        let s = DispatchTextureUse::sampled(&o, v);
+        assert_eq!(validate_dispatch_texture_uses(&[s, w, s, s]), Ok(()));
+        assert!(
+            validate_dispatch_texture_uses(&[w, s, s, DispatchTextureUse::sampled(&t, v)]).is_err()
+        );
     }
 }
