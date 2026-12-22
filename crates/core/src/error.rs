@@ -358,6 +358,13 @@ pub enum UnsupportedReason {
         /// その機能を受け持つ背後実装。
         backend: BackendKind,
     },
+    /// 問い合わせた device は対応せず、`backend` の背後実装の device なら対応する。
+    ///
+    /// [`Self::ProvidedBySameGpu`] と違い、同じ GPU であることは含まない。
+    RequiresBackend {
+        /// 対応する device の背後実装。
+        backend: BackendKind,
+    },
 }
 
 #[cfg(test)]
@@ -389,9 +396,9 @@ mod tests {
         assert!(seen.iter().all(|b| *b));
     }
 
-    /// `UnsupportedReason` の 4 値の一覧を固定する。値を足すときはこの試験も直す。
+    /// `UnsupportedReason` の 5 値の一覧を固定する。値を足すときはこの試験も直す。
     #[test]
-    fn unsupported_reason_has_four_values() {
+    fn unsupported_reason_has_five_values() {
         let all = [
             UnsupportedReason::NoApi,
             UnsupportedReason::NotSupported,
@@ -399,14 +406,18 @@ mod tests {
             UnsupportedReason::ProvidedBySameGpu {
                 backend: BackendKind::Vulkan,
             },
+            UnsupportedReason::RequiresBackend {
+                backend: BackendKind::Gl,
+            },
         ];
-        let mut seen = [false; 4];
+        let mut seen = [false; 5];
         for v in all {
             let i = match v {
                 UnsupportedReason::NoApi => 0,
                 UnsupportedReason::NotSupported => 1,
                 UnsupportedReason::UnknownFeature => 2,
                 UnsupportedReason::ProvidedBySameGpu { backend: _ } => 3,
+                UnsupportedReason::RequiresBackend { backend: _ } => 4,
             };
             seen[i] = true;
         }

@@ -7,6 +7,7 @@
 //! 層が用途を知らない handle（包む前に作った物など）は照らさず中へ渡す。
 //! 層は安全の検査の代わりにならない。中の device の常時の検査はそのまま働く。
 
+use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
@@ -228,6 +229,10 @@ impl Device for ValidationLayer {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
+        self.inner.feature_level_support(level)
     }
 
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {

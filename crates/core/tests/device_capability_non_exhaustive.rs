@@ -17,6 +17,7 @@ fn backend_kind_stays_non_exhaustive() {
             BackendKind::Vulkan => "Vulkan",
             BackendKind::Cuda => "Cuda",
             BackendKind::Dx12Compute => "Dx12Compute",
+            BackendKind::Gl => "Gl",
             _ => "other",
         }
     }
@@ -24,6 +25,7 @@ fn backend_kind_stays_non_exhaustive() {
     assert_eq!(label(BackendKind::Vulkan), "Vulkan");
     assert_eq!(label(BackendKind::Cuda), "Cuda");
     assert_eq!(label(BackendKind::Dx12Compute), "Dx12Compute");
+    assert_eq!(label(BackendKind::Gl), "Gl");
 }
 
 #[test]

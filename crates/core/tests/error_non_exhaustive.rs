@@ -204,6 +204,7 @@ fn unsupported_reason_stays_non_exhaustive() {
             UnsupportedReason::NotSupported => "NotSupported",
             UnsupportedReason::UnknownFeature => "UnknownFeature",
             UnsupportedReason::ProvidedBySameGpu { .. } => "ProvidedBySameGpu",
+            UnsupportedReason::RequiresBackend { .. } => "RequiresBackend",
             _ => "other",
         }
     }
@@ -213,6 +214,9 @@ fn unsupported_reason_stays_non_exhaustive() {
         UnsupportedReason::UnknownFeature,
         UnsupportedReason::ProvidedBySameGpu {
             backend: BackendKind::Vulkan,
+        },
+        UnsupportedReason::RequiresBackend {
+            backend: BackendKind::Gl,
         },
     ]
     .into_iter()
@@ -224,7 +228,8 @@ fn unsupported_reason_stays_non_exhaustive() {
             "NoApi",
             "NotSupported",
             "UnknownFeature",
-            "ProvidedBySameGpu"
+            "ProvidedBySameGpu",
+            "RequiresBackend"
         ]
     );
 }

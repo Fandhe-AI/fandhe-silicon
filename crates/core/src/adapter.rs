@@ -2,6 +2,7 @@
 //! adapter の情報の型（`AdapterInfo`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`InfoValue`・`UnavailableReason`）を持つ。
 //! どの型も値を持つだけで、adapter を探す・読む動きは持たない（TASK-1408）。
 //! 読めた材料から `DeviceType` を決める関数もここが持つ。
+//! 背後実装の種類と段階から対応の有無を答える関数もここが持つ。
 //! adapter が無いときの失敗を作る関数と、消費済みの印（`AdapterConsumption`・`ConsumptionAttempt`）もここが持つ。
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -197,6 +198,39 @@ pub enum FeatureLevelSupport {
     Supported,
     /// 対応しない。理由を持つ。
     Unsupported(UnsupportedReason),
+}
+
+/// 背後実装の種類 `backend` の device が段階 `level` に対応するかを返す。device には触れない。
+///
+/// `Metal`・`Vulkan`・`Cuda` は `Core` に対応し、`Compatibility` の理由は `backend` が `Gl` の
+/// `RequiresBackend`。`Dx12Compute`・`Gl` はどちらの段階も理由が `NotSupported`。
+///
+/// ```
+/// use fandhe_silicon_core::adapter::{FeatureLevel, FeatureLevelSupport, feature_level_support};
+/// use fandhe_silicon_core::capability::BackendKind;
+///
+/// let core = feature_level_support(BackendKind::Metal, FeatureLevel::Core);
+/// assert_eq!(core, FeatureLevelSupport::Supported);
+/// ```
+#[must_use]
+pub const fn feature_level_support(
+    backend: BackendKind,
+    level: FeatureLevel,
+) -> FeatureLevelSupport {
+    match (backend, level) {
+        (BackendKind::Metal | BackendKind::Vulkan | BackendKind::Cuda, FeatureLevel::Core) => {
+            FeatureLevelSupport::Supported
+        }
+        (
+            BackendKind::Metal | BackendKind::Vulkan | BackendKind::Cuda,
+            FeatureLevel::Compatibility,
+        ) => FeatureLevelSupport::Unsupported(UnsupportedReason::RequiresBackend {
+            backend: BackendKind::Gl,
+        }),
+        (BackendKind::Dx12Compute | BackendKind::Gl, _) => {
+            FeatureLevelSupport::Unsupported(UnsupportedReason::NotSupported)
+        }
+    }
 }
 
 /// 情報の値が無い理由。

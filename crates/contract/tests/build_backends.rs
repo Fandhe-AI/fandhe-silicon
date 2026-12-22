@@ -29,11 +29,12 @@ fn expected() -> BackendSet {
     BackendSet::from_bits_retain(METAL_EXPECTED | VULKAN_EXPECTED | CUDA_EXPECTED)
 }
 
-const KINDS: [(BackendKind, &str); 4] = [
+const KINDS: [(BackendKind, &str); 5] = [
     (BackendKind::Metal, "Metal"),
     (BackendKind::Vulkan, "Vulkan"),
     (BackendKind::Cuda, "Cuda"),
     (BackendKind::Dx12Compute, "Dx12Compute"),
+    (BackendKind::Gl, "Gl"),
 ];
 
 fn request(backend: BackendKind) -> DeviceRequest {
@@ -65,6 +66,12 @@ fn enabled_backends_match_the_features_and_target() {
 #[test]
 fn dx12_compute_is_not_counted() {
     assert!(!enabled_backends().contains(BackendSet::DX12_COMPUTE));
+}
+
+// TASK-1408
+#[test]
+fn gl_is_not_counted() {
+    assert!(!enabled_backends().contains(BackendSet::GL));
 }
 
 // TASK-139

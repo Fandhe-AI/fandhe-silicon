@@ -199,6 +199,35 @@ fn vulkan_and_dx12_devices_are_unsupported() {
 
 // MEM-157
 #[test]
+fn gl_devices_are_unsupported() {
+    let metal = device(BackendKind::Metal, 1);
+    let vulkan = device(BackendKind::Vulkan, 2);
+    let dx12 = device(BackendKind::Dx12Compute, 3);
+    let gl = device(BackendKind::Gl, 4);
+
+    for (devices, backend) in [
+        (vec![&gl], BackendKind::Gl),
+        (vec![&gl, &metal], BackendKind::Gl),
+        (vec![&metal, &gl], BackendKind::Gl),
+        (vec![&metal, &gl, &vulkan], BackendKind::Gl),
+        (vec![&gl, &dx12], BackendKind::Gl),
+        (vec![&gl, &gl], BackendKind::Gl),
+        (vec![&metal, &vulkan, &gl], BackendKind::Vulkan),
+        (vec![&dx12, &gl], BackendKind::Dx12Compute),
+    ] {
+        let devices: Vec<&dyn Device> = devices.into_iter().map(|d| d as &dyn Device).collect();
+        assert_eq!(
+            CollectiveGroup::new("g", &devices).err(),
+            Some(ContractError::Unsupported {
+                op: "collective_group",
+                backend,
+            })
+        );
+    }
+}
+
+// MEM-157
+#[test]
 fn equal_generations_on_different_backends_are_distinct_devices() {
     let metal = device(BackendKind::Metal, 7);
     let cuda = device(BackendKind::Cuda, 7);
