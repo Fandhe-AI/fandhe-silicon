@@ -8063,8 +8063,7 @@ impl CudaDevice {
 
     /// 表からモジュール・関数・入口名の写しを取り、錠を外してから返す。
     ///
-    /// 別の device のハンドルは `DeviceMismatch`、表に無ければ `InvalidArgument`。関数はモジュールを
-    /// 保持しないので、呼び出し元はモジュールを関数より後に drop する。
+    /// 別の device のハンドルは `DeviceMismatch`、表に無ければ `InvalidArgument`。
     fn pipeline_parts(
         &self,
         op: &'static str,
