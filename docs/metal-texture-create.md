@@ -31,6 +31,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. 次のどれかに当たる記述子は `Unsupported { op: "create_texture", backend: Metal }`: Apple の GPU family を捕捉していない device、`texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、形式ごとの受ける用途の外の用途、サンプル数が 2 以上で 4 でないもの・形式が 4 サンプルを受けないもの・層数が 2 以上のもの、device が 4 サンプルを受けないもの。
 - 種類は、1 次元が `Type1D`、2 次元で 1 層・1 サンプルが `Type2D`、2 層以上が `Type2DArray`、4 サンプルが `Type2DMultisample`、3 次元が `Type3D`。幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数は記述子の値を渡す（奥行きは 3 次元だけ、配列の長さは 2 次元の配列だけが `depth_or_array_layers`、ほかは 1）。
 - 用途は、`TEXTURE_BINDING` が `ShaderRead`、`STORAGE_BINDING` が `ShaderRead | ShaderWrite`、`RENDER_ATTACHMENT` が `RenderTarget`。`view_formats` に元と違う形式があれば `PixelFormatView` を足す。`TRANSIENT_ATTACHMENT` を含めば置き場を `Memoryless`、ほかは `Private` にする。`COPY_SRC`・`COPY_DST` は旗を足さない。
+    - `STORAGE_ATOMIC` の写しと作る条件は [metal-texture-atomic](metal-texture-atomic.md)（TASK-1951 のポインタ）。
 - 形式は `texture_format_floor` の 115 形式（16 ビット正規化・BC・ETC2・EAC・ASTC・depth-stencil の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` と `Depth32FloatStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
