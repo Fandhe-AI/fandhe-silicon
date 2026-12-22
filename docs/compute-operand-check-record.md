@@ -36,6 +36,12 @@ private spec 側の記録に従う（ポインタのみ）。TASK-771。
 | 宣言 2 件・`slots` 2 件 | `execution_declared_check.rs` | `c1_binding_count_match_is_accepted` | 受理 |
 | 宣言 3 件（slot 0・1・2）・`slots` 2 件 | `execution_declared_check.rs` | `c1_more_declared_than_slots_is_rejected` | 先頭 `C1` で拒否 |
 | 同じ宣言の先頭 2 件・`slots` 2 件 | `execution_declared_check.rs` | `c1_more_declared_than_slots_is_rejected` | 受理 |
+| 要素 4 の配列の束縛 1 つ・宣言 4 件（slot 0〜3）と 0 件 | `execution_declared_check.rs` | `c1_array_declaration_counts_as_one` | 先頭 `C1` で拒否 |
+| 要素 4 の配列の束縛 1 つ・宣言 1 件 | `execution_declared_check.rs` | `c1_array_declaration_counts_as_one` | 受理 |
+| 要素 4 の配列の束縛と配列でない束縛・宣言 5 件（slot 0〜4） | `execution_declared_check.rs` | `c1_array_and_single_declarations_are_counted_per_binding` | 先頭 `C1` で拒否 |
+| 要素 4 の配列の束縛と配列でない束縛・宣言 2 件 | `execution_declared_check.rs` | `c1_array_and_single_declarations_are_counted_per_binding` | 受理 |
+| 配列でない束縛と要素の数 `1`・`4`・`u32::MAX` の配列の束縛（各 1 つ）・宣言 2 件 | `execution_declared_check.rs` | `c1_result_does_not_depend_on_the_element_count` | 先頭 `C1` で拒否 |
+| 配列でない束縛と要素の数 `1`・`4`・`u32::MAX` の配列の束縛（各 1 つ）・宣言 1 件 | `execution_declared_check.rs` | `c1_result_does_not_depend_on_the_element_count` | 受理 |
 
 ### C3（shape と stride の次元数）
 
@@ -45,6 +51,8 @@ private spec 側の記録に従う（ポインタのみ）。TASK-771。
 | `shape` `[4, 4]`・`stride` `[4, 1]` | `execution_declared_check.rs` | `c3_shape_stride_dimension_mismatch_is_rejected` | 受理 |
 | `shape` `[4]`・`stride` `[1, 1]` | `execution_declared_check.rs` | `c3_stride_with_more_dimensions_than_shape_is_rejected` | 先頭 `C3` で拒否 |
 | `shape` `[4, 4]`・`stride` `[1, 1]` | `execution_declared_check.rs` | `c3_stride_with_more_dimensions_than_shape_is_rejected` | 受理 |
+| 要素 4 の配列の束縛 1 つ・`shape` `[4, 4]`・`stride` `[1]` と `[16, 4, 1]` | `execution_declared_check.rs` | `c3_array_declaration_adds_no_dimension` | 先頭 `C3` で拒否 |
+| 要素 4 の配列の束縛 1 つ・`shape` `[4, 4]`・`stride` `[4, 1]` | `execution_declared_check.rs` | `c3_array_declaration_adds_no_dimension` | 受理 |
 
 ### C8（必要バイト数と上限）
 
