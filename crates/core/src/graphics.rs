@@ -1537,6 +1537,11 @@ pub use render_pass_desc::{
     AttachmentSource, Color, ColorAttachment, DepthAttachment, LoadOp, Operations,
     RenderPassDescriptor, RenderPassTimestampWrites, StencilAttachment, StoreOp,
 };
+mod render_pass_check;
+pub use render_pass_check::{
+    AttachmentFacts, AttachmentResource, AttachmentRole, CheckedRenderPass, DepthStencilPlacement,
+    RenderPassLimits, check_render_pass_descriptor,
+};
 
 /// `PixelFormat`・`DepthFormat` の値の数と、`TextureFormat` への変換で名前が保たれることを core の中で固定する試験。
 /// 番号を返す `match` は `_` の腕を持たないので、値を足すとコンパイルが落ちて番号を足させる。
