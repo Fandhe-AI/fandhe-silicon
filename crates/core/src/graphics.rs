@@ -1494,6 +1494,13 @@ pub use display_info::{
     DisplayLuminance, PresentationTimestamp,
 };
 
+mod surface_config;
+pub use surface_config::{
+    SurfaceCapabilities, SurfaceConfiguration, SurfaceFormatCapabilities, clamp_frame_latency,
+    default_surface_configuration, frame_latency_image_count, validate_surface_usage,
+    validate_surface_view_formats,
+};
+
 mod pass_state;
 pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
 
