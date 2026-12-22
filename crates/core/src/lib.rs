@@ -175,6 +175,9 @@ pub mod shape_check;
 #[doc(hidden)]
 pub mod scoped_device;
 
+#[doc(hidden)]
+pub mod device_trace;
+
 pub mod queue_assignment;
 
 pub mod capability_entries;
