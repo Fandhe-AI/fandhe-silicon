@@ -172,6 +172,17 @@ compute capability・ホストメモリのマップの可否・probe の結果�
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info
 ```
 
+device の要る 4 本は `crates/contract/src/backend_cuda.rs` の module `pipeline_compile_info_device_tests` にあり、`#[ignore]` を付けてある。driver の失敗は結果の差し替えで作る。CUDA の device がある環境で `--ignored` を付けて流す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info_device_tests -- --ignored
+```
+
+- `compile_info_and_occupancy_return_the_driver_values`
+- `handles_and_inputs_are_checked`
+- `driver_failures_are_backend_failures`
+- `a_sticky_error_loses_the_device_and_loss_is_checked_first`
+
 ## 完了の条件の確かめ（4/4）
 
 基準は main のコミット `fba5232c`。TASK-1688 の 2/4・3/4 が足したものを、このコミットで引いた件数と名前で示す。device の要る試験はこの確かめでは流していない。

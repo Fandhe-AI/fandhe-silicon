@@ -29830,3 +29830,211 @@ mod pipeline_compile_info_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod pipeline_compile_info_device_tests {
+    //! コンパイル結果の情報と occupancy の 2 操作を device で確かめる（TASK-1690）。
+    //! driver の失敗は結果の差し替えで作る。本体は別のスレッドで流し、上限の時間を過ぎたら失敗とする。
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 試験 1 本の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// 共有メモリの配列（4 バイト × 64 = 256 バイト）を書いて読むカーネル。
+    const KERNEL: &str = "extern \"C\" __global__ void k(float* out) { \
+        __shared__ float values[64]; \
+        values[threadIdx.x % 64] = (float)threadIdx.x; \
+        __syncthreads(); \
+        out[threadIdx.x] = values[(threadIdx.x + 1) % 64]; }";
+
+    const OCCUPANCY_OP: &str = "cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn pipeline(d: &CudaDevice) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: KERNEL,
+                entry_point: "k",
+            },
+            &BindingLayout::new(vec![0]),
+        )
+        .expect("pipeline")
+    }
+
+    /// 同じ device の識別子で、表に無い番号のハンドル。
+    fn unknown(d: &CudaDevice) -> PipelineHandle {
+        PipelineHandle::__backend_new(u64::MAX, d.id)
+    }
+
+    // ART-144
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn compile_info_and_occupancy_return_the_driver_values() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let info = d.pipeline_compile_info(&p).expect("info");
+            assert_eq!(info.executables.len(), 1);
+            let exe = &info.executables[0];
+            assert_eq!(exe.name, "k");
+            assert_eq!(exe.description, "");
+            assert!(exe.registers_per_thread.is_some_and(|n| n > 0));
+            assert!(exe.representations.is_none());
+            let statistics = exe.statistics.as_ref().expect("statistics");
+            let names: Vec<&str> = statistics.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "shared_size_bytes",
+                    "const_size_bytes",
+                    "local_size_bytes",
+                    "ptx_version",
+                    "binary_version",
+                ]
+            );
+            let values: Vec<i64> = statistics
+                .iter()
+                .map(|s| match s.value {
+                    CompileStatisticValue::I64(v) => v,
+                    _ => panic!("{} is not I64", s.name),
+                })
+                .collect();
+            assert!(values[0] >= 256, "{values:?}");
+            assert!(values[1] >= 0 && values[2] >= 0, "{values:?}");
+            assert!(values[3] > 0 && values[4] > 0, "{values:?}");
+
+            let blocks = d.pipeline_occupancy(&p, 64, 0).expect("occupancy");
+            assert!(blocks > 0);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn handles_and_inputs_are_checked() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let p = pipeline(&d);
+            let foreign = pipeline(&other);
+            assert_eq!(
+                d.pipeline_compile_info(&foreign).map(|_| ()),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                d.pipeline_occupancy(&foreign, 0, 0),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert!(matches!(
+                d.pipeline_compile_info(&unknown(&d)),
+                Err(ContractError::InvalidArgument(ref reason))
+                    if reason == "pipeline_compile_info: unknown pipeline"
+            ));
+            assert!(matches!(
+                d.pipeline_occupancy(&unknown(&d), 0, 0),
+                Err(ContractError::InvalidArgument(ref reason))
+                    if reason == "pipeline_occupancy: unknown pipeline"
+            ));
+            assert!(matches!(
+                d.pipeline_occupancy(&p, 0, 0),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn driver_failures_are_backend_failures() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            for op in ["bind_to_thread", "cuFuncGetAttribute"] {
+                d.injection.arm(op, R::CUDA_ERROR_INVALID_VALUE);
+                let got = d.pipeline_compile_info(&p).map(|_| ());
+                assert!(
+                    matches!(
+                        got,
+                        Err(ContractError::BackendFailure { op: failed, .. }) if failed == op
+                    ),
+                    "{op} {got:?}"
+                );
+            }
+            for op in ["bind_to_thread", OCCUPANCY_OP] {
+                d.injection.arm(op, R::CUDA_ERROR_INVALID_VALUE);
+                let got = d.pipeline_occupancy(&p, 64, 0);
+                assert!(
+                    matches!(
+                        got,
+                        Err(ContractError::BackendFailure { op: failed, .. }) if failed == op
+                    ),
+                    "{op} {got:?}"
+                );
+            }
+            // 失敗は device をロストにしない。
+            assert!(!d.is_lost());
+            assert!(d.pipeline_compile_info(&p).is_ok());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_error_loses_the_device_and_loss_is_checked_first() {
+        within(|| {
+            let other = device();
+            let foreign = pipeline(&other);
+            for (op, occupancy) in [("cuFuncGetAttribute", false), (OCCUPANCY_OP, true)] {
+                let d = device();
+                let p = pipeline(&d);
+                d.injection.arm(op, R::CUDA_ERROR_ILLEGAL_ADDRESS);
+                let got = if occupancy {
+                    d.pipeline_occupancy(&p, 64, 0).map(|_| ())
+                } else {
+                    d.pipeline_compile_info(&p).map(|_| ())
+                };
+                let lost = Err(ContractError::DeviceLost {
+                    generation: d.generation(),
+                });
+                assert!(d.is_lost(), "{op}");
+                assert_eq!(got, lost, "{op}");
+                // ロストの後は、ハンドルと入力の照らしより先に `DeviceLost` を返す。
+                for handle in [&p, &foreign, &unknown(&d)] {
+                    assert_eq!(d.pipeline_compile_info(handle).map(|_| ()), lost, "{op}");
+                    assert_eq!(d.pipeline_occupancy(handle, 0, 0).map(|_| ()), lost, "{op}");
+                }
+            }
+        });
+    }
+}
