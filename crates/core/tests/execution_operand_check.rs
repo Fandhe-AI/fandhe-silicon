@@ -446,7 +446,7 @@ fn c7_of_bindings_is_returned_before_c7_of_consts() {
         bytes: &[0u8; 4],
     };
     // 束縛は宣言に無い slot と、2 件目での重複。定数は宣言に無い slot・重複・束縛との重なり。
-    let bad_bindings = [vec![at(9)], vec![at(0), at(0)]];
+    let bad_bindings = [vec![at(0), at(9)], vec![at(0), at(0)]];
     let bad_consts = [
         vec![constant(8)],
         vec![constant(1), constant(1)],
