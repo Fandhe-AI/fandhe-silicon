@@ -56,7 +56,9 @@ case "${ROOT_DIR}" in
     ;;
 esac
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/gl-target-check.XXXXXX")"
+# 末尾の `/` を除く（`//` が入ると、出力の一時パスの除外が一致しない）。
+tmp_base="${TMPDIR:-/tmp}"
+work="$(mktemp -d "${tmp_base%/}/gl-target-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
 
 # toolchain を rust-toolchain.toml にそろえる。
