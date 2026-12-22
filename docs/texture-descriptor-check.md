@@ -318,3 +318,4 @@ make wasm-verify
 | 10/10 | #22598 | 完了の条件の確かめ（本頁の 10/10 の節） |
 
 - 関連: storage texture のアクセスの型と束縛の検査は [storage-texture-access.md](storage-texture-access.md)（TASK-1944）。
+- 関連: 一時的な描画先を描画パスに置くときの検査は [transient-attachment-check.md](transient-attachment-check.md)。
