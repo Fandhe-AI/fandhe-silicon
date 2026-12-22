@@ -185,3 +185,13 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | ------ | --------------- | -------------- |
 | 「所在」の表の「表」の行 | `METAL_FEATURE_TABLE` は 14 行のまま。別の表 `METAL_COMPUTE_EXTENSION_TABLE`（16 行・規則はどれも `MetalRule::NoApi`。TASK-2051）が加わった | `grep -n 'static METAL_COMPUTE_EXTENSION_TABLE' crates/contract/src/backend_metal.rs` |
 | 「表に行の無い鍵」の行 | 当たるのは、`METAL_COMPUTE_EXTENSION_TABLE` を含むどの表にも行の無い鍵 | `grep -n -B 2 'METAL_SURFACE_TABLE$' crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（base 03ae1ba9）
+
+記録時点の表と既存の節は書き換えない。以下は base `03ae1ba9` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表」の行の行数 | `METAL_FEATURE_TABLE` は 14 行 → 15 行（`FEATURE_TEXTURE_ATOMIC` の 1 行を足した。規則は `MetalRule::AppleFamilyAndMsl`。TASK-1951。[metal-texture-atomic](metal-texture-atomic.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+| 「所在」の表の「規則の型」の行 | `MetalCapabilitySnapshot` に欄 `msl_version` が加わった | `grep -n 'msl_version: Option' crates/contract/src/backend_metal.rs` |
+| `FEATURE_TEXTURE_ATOMIC` の値 | `Unsupported`・`UnknownFeature` → 捕捉した値で決まる値（値が変わった鍵はこの鍵だけ） | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::msl_version_tests` |
