@@ -26,23 +26,21 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 最初に当たった 1 件で返す。
 - 1 つの対象の中では load を store より先に照らす。
 
-## 拒む入力と文の頭
+## 拒む入力と文言
 
-どれも `InvalidArgument`。
+一時的な対象が次に当たると `InvalidArgument`。
 
-| 対象 | 一時的な描画先で拒む場合 | 文の頭 |
-| ---- | ------------------------ | ------ |
-| 色・深度・ステンシル | load が `Clear`・`DontCare` のどちらでもない | `transient attachment must be cleared or marked as don't care on load` |
-| 色・深度・ステンシル | store が `Discard` でない | `transient attachment must be discarded on store` |
-| 深度・ステンシル | 操作（`depth_ops`・`stencil_ops`）が `None` | `transient attachment must have load and store operations` |
-| 色の解決先 | 解決先が一時的な描画先（色の load・store に依らない） | `transient attachment must not be a resolve target` |
+- load が `Clear`・`DontCare` でない: `transient attachment must be cleared or marked as don't care on load`
+- store が `Discard` でない: `transient attachment must be discarded on store`
+- 深度・ステンシルの操作が `None`: `transient attachment must have load and store operations`
+- 解決先にした: `transient attachment must not be a resolve target`
 
-文の頭の後ろには `: ` と対象が続く（`color attachment N`・`depth attachment`・`stencil attachment`・`resolve target N`。N は枠の番号）。
+文言の後ろには `: ` と対象の種類が続く（`color attachment N`・`depth attachment`・`stencil attachment`・`resolve target N`。N は枠の番号）。
 
 通る入力の例は次のとおり。
 
 - load が `Clear` か `DontCare` で、store が `Discard`
-- 一時的な描画先を解決の元にし（load と store は上の組）、解決先は一時的でない
+- load が `DontCare`・store が `Discard` の一時的な色を解決の元にし、解決先が一時的でない
 - 一時的でない対象は、load・store のどの組でも通る
 
 ## 試験
@@ -51,18 +49,18 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `color_load_store_combinations` | 一時的な色で load 3 値と store 2 値の 6 組。通るのは `Clear`・`DontCare` と `Discard` の 2 組で、ほかは表の文で拒む |
+| `color_load_store_combinations` | 一時的な色で load 3 値と store 2 値の 6 組。`Clear` と `Discard`、`DontCare` と `Discard` の組は通り、ほかの 4 組は `InvalidArgument` |
 | `depth_load_store_combinations` | 一時的な深度で同じ 6 組 |
 | `stencil_load_store_combinations` | 一時的なステンシルで同じ 6 組 |
-| `transient_depth_and_stencil_require_operations` | 一時的な深度・ステンシルは、操作が `None` だと拒む |
+| `transient_depth_and_stencil_require_operations` | 深度・ステンシルの操作が `None` の一時的な対象を拒む |
 | `only_the_transient_side_of_depth_and_stencil_is_checked` | 深度とステンシルの片方だけが一時的なとき、他方の操作が `Load`・`Store` の組でも `None` でも通る |
 | `transient_resolve_target_is_rejected` | 解決先が一時的な描画先だと、色の load・store の 2 通りのどちらでも拒む |
 | `transient_resolve_source_is_allowed` | 一時的な色を解決の元にし、解決先が一時的でないと通る |
 | `non_transient_attachments_accept_every_combination` | 一時的でない色・深度・ステンシルは、描画先の handle と texture の view の両方で、load・store の全部の組が通る。深度・ステンシルは `None` も通る |
-| `the_first_violation_wins` | load と store の両方に当たると load の文。複数の対象に当たると、色、深度、ステンシル、解決先の順で最初の 1 件 |
+| `the_first_violation_wins` | 色の load が `Load`・store が `Store` のときは load の文言を返す。複数の対象に当たると、色、深度、ステンシル、解決先の順で最初の 1 件 |
 | `usage_is_called_once_per_target_in_order` | `usage` が色、深度、ステンシル、解決先の順に、置いた対象ごとに 1 回呼ばれる |
 | `a_usage_error_is_returned_as_is_and_stops_the_check` | `usage` の `Err` がそのまま返り、以後は呼ばれない |
-| `the_returned_usage_decides_not_the_handle_usage` | handle の `usage()` と `usage` の返す値が食い違うとき、返す値で決まる |
+| `the_returned_usage_decides_not_the_handle_usage` | handle の用途だけが一時的なら通り、`usage` の返す値だけが一時的なら拒む |
 | `empty_and_none_slots` | 色が空の記述子では `usage` を呼ばずに通る。`None` の枠が混ざるとき、文の枠の番号は記述子の枠の番号 |
 | `the_same_input_gives_the_same_result` | 同じ入力を 2 回照らすと同じ結果 |
 
