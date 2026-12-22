@@ -51,11 +51,41 @@ device の記述子の型・申告の検査・呼び出しの記録の所在と�
 | `consent_decides_only_the_experimental_requirements` | 承諾の有無で変わるのは実験機能の要求だけ |
 | `the_first_mistake_is_consent_then_level_then_range` | 照らす順 |
 
-doctest は 10 本（うちコンパイルが通らないことを見るもの 5 本）。
+doctest は 11 本（うちコンパイルが通らないことを見るもの 5 本）。
+
+## 申告を能力の問合せに当てる検査（2/5）
+
+`DeviceDescriptor::check_requirements` は、`Capabilities` を満たす値を受け、機能の申告を並びの順に `query` で照らし、全部が満たされた後に上限の申告を並びの順に `query_value` で照らす。最初の 1 件で止め、後ろは問い合わせない。
+
+| 場合 | 返す値 |
+| ---- | ------ |
+| 機能の段階が足りない（`S0`・`Unsupported` を含む） | `CapabilityInsufficient { feature, required, actual }` |
+| 上限の値が足りない | `LimitInsufficient { limit, required, actual: Some(値) }` |
+| 上限の値が得られない（段階が `S0`・`Unsupported`） | `LimitInsufficient { limit, required, actual: None }` |
+| 申告の値の形が違う・adapter の値が小数・`xlimit:subgroup_min_size` の申告 | `InvalidArgument` |
+
+- 整列の最小の 5 つの鍵（`limit:min_uniform_buffer_offset_alignment`・`limit:min_storage_buffer_offset_alignment`・`xlimit:min_texture_to_buffer_copy_alignment`・`xlimit:min_intersection_function_buffer_alignment`・`xlimit:min_intersection_function_stride_alignment`）は、申告の値が adapter の値以上なら満たす。ほかの鍵は、申告の値が adapter の値以下なら満たす
+- `LimitValue::Unlimited` は、どの申告も満たす。幅と高さの組は、幅・高さの順に照らし、`required`・`actual` に満たさない成分の値を載せる。同じ鍵が 2 度あれば、どちらも照らす
+- `ContractError::LimitInsufficient` の失敗の種類は `Capability`、エラーの範囲の種類は `Validation`
+
+`crates/core/tests/device_descriptor_requirements.rs`（9 本）
+
+| 名前 | 確かめること |
+| ---- | ------------ |
+| `an_empty_descriptor_passes_without_asking` | 申告が無ければ問い合わせない |
+| `every_pair_of_levels_follows_the_order_from_s1_to_s6` | 段階の 48 組と、`query` の値が変わらないこと |
+| `every_listed_limit_is_compared_in_its_own_direction` | `LIMIT_VALUE_KEYS` と `XLIMIT_VALUE_KEYS` の全部の鍵の向き |
+| `an_extent_is_compared_by_width_then_height` | 組の成分ごとの照らし |
+| `a_limit_without_a_value_is_insufficient` | 値の無い問合せ 2 通りと、一覧に無い鍵 |
+| `every_level_with_a_value_is_compared` | `S1`〜`S6` |
+| `shapes_must_match_unless_the_limit_is_unlimited` | 値の形の 8 組 |
+| `features_come_before_limits_and_the_first_failure_stops` | 照らす順と、止まる位置 |
+| `a_device_behind_dyn_can_be_checked` | `&dyn Capabilities` |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --test device_descriptor_values
+cargo test -p fandhe-silicon-core --test device_descriptor_requirements
 cargo test -p fandhe-silicon-core --doc device_descriptor
 ```

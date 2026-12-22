@@ -5,17 +5,34 @@
 //! `MemoryHints::Performance`・`Trace::Off`。
 //!
 //! 背後実装は、下位の資源を作る前に `check_values` を呼び、値の誤りを `ContractError::InvalidArgument` で返す。
+//! 通ったら、adapter の能力の問合せを渡して `check_requirements` を呼び、申告が満たされないときは device を返さない。
 //! 実験機能を要る操作は、下位の API を呼ぶ前に `check_experimental_use` を通す。
 //! feature の条件なしで公開される。
 
-use crate::capability::{CapabilityLevel, FeatureId};
-use crate::capability_requirement::Requirement;
+use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
+use crate::capability_requirement::{Requirement, check_requirements};
 use crate::error::ContractError;
-use crate::value_key::ValueKey;
+use crate::limit_value::{
+    LimitValue, XLIMIT_MIN_INTERSECTION_FUNCTION_BUFFER_ALIGNMENT,
+    XLIMIT_MIN_INTERSECTION_FUNCTION_STRIDE_ALIGNMENT, XLIMIT_MIN_TEXTURE_TO_BUFFER_COPY_ALIGNMENT,
+    XLIMIT_SUBGROUP_MIN_SIZE,
+};
+use crate::value_key::{
+    LIMIT_MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT, LIMIT_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT, ValueKey,
+};
 use std::path::PathBuf;
 
 /// 実験機能の鍵の接頭辞。
 const EXPERIMENTAL_PREFIX: &str = "feature:EXPERIMENTAL_";
+
+/// 小さいほど能力が高い上限の鍵。ほかの鍵は、大きいほど能力が高いとして比べる。
+const SMALLER_IS_BETTER: [ValueKey; 5] = [
+    LIMIT_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+    LIMIT_MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+    XLIMIT_MIN_TEXTURE_TO_BUFFER_COPY_ALIGNMENT,
+    XLIMIT_MIN_INTERSECTION_FUNCTION_BUFFER_ALIGNMENT,
+    XLIMIT_MIN_INTERSECTION_FUNCTION_STRIDE_ALIGNMENT,
+];
 
 /// device を作るときに渡す記述子。
 ///
@@ -112,6 +129,155 @@ impl DeviceDescriptor {
             )));
         }
         Ok(())
+    }
+
+    /// 申告を能力の問合せに当て、満たさない最初の 1 件を返す。`check_values` を通った記述子に使う。
+    ///
+    /// 機能の申告を並びの順に `query` で照らし、全部が満たされた後に、上限の申告を並びの順に `query_value` で照らす。
+    /// 申告は、問合せの値も `limits()` の値も変えない。
+    ///
+    /// 上限の照らし方:
+    /// - 段階が `S1`〜`S6` で値を持つときだけ比べる。値が得られない上限は満たさない（`actual` は `None`）
+    /// - 整列の最小の 5 つの鍵は、申告の値が adapter の値以上なら満たす。ほかの鍵は、申告の値が adapter の値以下なら満たす
+    /// - `LimitValue::Unlimited` は、どの申告も満たす
+    /// - 幅と高さの組は、幅・高さの順に照らす
+    /// - 同じ鍵が 2 度あれば、どちらも照らす
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::device_descriptor::{DeviceDescriptor, RequiredLimitValue};
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery};
+    /// use fandhe_silicon_core::value_key::{LIMIT_MAX_BIND_GROUPS, ValueKey};
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// struct Adapter;
+    /// impl Capabilities for Adapter {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::S2
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    ///     fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+    ///         LimitValueQuery::with_value(
+    ///             CapabilityLevel::S2,
+    ///             Some(CapabilityEvidence::RuntimeApi),
+    ///             LimitValue::Integer(4),
+    ///         )
+    ///         .unwrap()
+    ///     }
+    /// }
+    ///
+    /// let mut desc = DeviceDescriptor::default();
+    /// desc.required_limits.push((LIMIT_MAX_BIND_GROUPS, RequiredLimitValue::Integer(4)));
+    /// assert_eq!(desc.check_requirements(&Adapter), Ok(()));
+    /// desc.required_limits.push((LIMIT_MAX_BIND_GROUPS, RequiredLimitValue::Integer(5)));
+    /// assert_eq!(
+    ///     desc.check_requirements(&Adapter),
+    ///     Err(ContractError::LimitInsufficient {
+    ///         limit: LIMIT_MAX_BIND_GROUPS,
+    ///         required: 5,
+    ///         actual: Some(4),
+    ///     })
+    /// );
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - 満たさない機能があれば `ContractError::CapabilityInsufficient`
+    /// - 満たさない上限があれば `ContractError::LimitInsufficient`
+    /// - 上限の申告の値の形が adapter の値の形と違うとき、adapter の値が小数のとき、
+    ///   `xlimit:subgroup_min_size` を申告したときは `ContractError::InvalidArgument`
+    pub fn check_requirements<C: Capabilities + ?Sized>(
+        &self,
+        caps: &C,
+    ) -> Result<(), ContractError> {
+        check_requirements(caps, &self.required_features)?;
+        for (limit, required) in &self.required_limits {
+            check_limit(caps, *limit, *required)?;
+        }
+        Ok(())
+    }
+}
+
+/// 上限の申告 1 件を adapter の値に当てる。
+fn check_limit<C: Capabilities + ?Sized>(
+    caps: &C,
+    limit: ValueKey,
+    required: RequiredLimitValue,
+) -> Result<(), ContractError> {
+    if limit == XLIMIT_SUBGROUP_MIN_SIZE {
+        return Err(ContractError::InvalidArgument(format!(
+            "limit cannot be required: limit={}",
+            limit.0
+        )));
+    }
+    let query = caps.query_value(limit);
+    let actual = match query.level() {
+        CapabilityLevel::S0 | CapabilityLevel::Unsupported => None,
+        CapabilityLevel::S1
+        | CapabilityLevel::S2
+        | CapabilityLevel::S3
+        | CapabilityLevel::S4
+        | CapabilityLevel::S5
+        | CapabilityLevel::S6 => query.value(),
+    };
+    match (required, actual) {
+        (RequiredLimitValue::Integer(r), None) => Err(limit_insufficient(limit, r, None)),
+        (RequiredLimitValue::Extent { width, .. }, None) => {
+            Err(limit_insufficient(limit, u64::from(width), None))
+        }
+        (_, Some(LimitValue::Unlimited)) => Ok(()),
+        (RequiredLimitValue::Integer(r), Some(LimitValue::Integer(a))) => {
+            check_component(limit, r, a)
+        }
+        (
+            RequiredLimitValue::Extent { width, height },
+            Some(LimitValue::Extent {
+                width: actual_width,
+                height: actual_height,
+            }),
+        ) => {
+            check_component(limit, u64::from(width), u64::from(actual_width))?;
+            check_component(limit, u64::from(height), u64::from(actual_height))
+        }
+        (_, Some(LimitValue::Float(_)))
+        | (RequiredLimitValue::Integer(_), Some(LimitValue::Extent { .. }))
+        | (RequiredLimitValue::Extent { .. }, Some(LimitValue::Integer(_))) => {
+            Err(ContractError::InvalidArgument(format!(
+                "required limit value has a different shape: limit={}",
+                limit.0
+            )))
+        }
+    }
+}
+
+/// 成分 1 つを、鍵の向きで比べる。
+fn check_component(limit: ValueKey, required: u64, actual: u64) -> Result<(), ContractError> {
+    let met = if SMALLER_IS_BETTER.contains(&limit) {
+        required >= actual
+    } else {
+        required <= actual
+    };
+    if met {
+        Ok(())
+    } else {
+        Err(limit_insufficient(limit, required, Some(actual)))
+    }
+}
+
+fn limit_insufficient(limit: ValueKey, required: u64, actual: Option<u64>) -> ContractError {
+    ContractError::LimitInsufficient {
+        limit,
+        required,
+        actual,
     }
 }
 

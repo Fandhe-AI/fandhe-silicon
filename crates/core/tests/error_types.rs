@@ -7,6 +7,7 @@ use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, IdentityMismatchReason,
     RetryPolicy, UnsupportedReason,
 };
+use fandhe_silicon_core::value_key::ValueKey;
 
 #[test]
 fn contract_error_variants_construct_and_clone() {
@@ -47,8 +48,13 @@ fn contract_error_variants_construct_and_clone() {
             capacity: 4,
         },
         ContractError::PropagatedFailure { op: "o" },
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:test"),
+            required: 8,
+            actual: Some(4),
+        },
     ];
-    assert_eq!(values.len(), 16);
+    assert_eq!(values.len(), 17);
     for v in &values {
         assert_eq!(&v.clone(), v);
     }
