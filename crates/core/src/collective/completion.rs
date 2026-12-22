@@ -30,6 +30,9 @@ struct State {
     reported: Vec<bool>,
     unreported: usize,
     outcome: Outcome,
+    /// 起こされる前の待ちの数。試験が、待ちに入ったことを確かめるのに使う。
+    #[cfg(all(test, feature = "native-blocking-wait"))]
+    waiters: usize,
 }
 
 enum Outcome {
@@ -159,20 +162,30 @@ impl CollectiveCompletion {
                 Outcome::Failed(error) => return Err(error.clone()),
                 Outcome::Pending => {}
             }
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                return Err(ContractError::Timeout);
+            }
+            // 錠は待ちが不可分に放すので、錠を取れた側には数えた待ちが止まって見える。
+            #[cfg(all(test, feature = "native-blocking-wait"))]
+            {
+                state.waiters += 1;
+            }
             let changed = &self.shared.changed;
-            state = match deadline {
+            state = match remaining {
                 None => changed.wait(state).unwrap_or_else(PoisonError::into_inner),
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(ContractError::Timeout);
-                    }
+                Some(remaining) => {
                     changed
                         .wait_timeout(state, remaining)
                         .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }
             };
+            #[cfg(all(test, feature = "native-blocking-wait"))]
+            {
+                state.waiters -= 1;
+            }
         }
     }
 }
@@ -201,6 +214,8 @@ impl __BackendCollectiveOperation {
                     reported: vec![false; size],
                     unreported: size,
                     outcome: Outcome::Pending,
+                    #[cfg(all(test, feature = "native-blocking-wait"))]
+                    waiters: 0,
                 }),
                 changed: Condvar::new(),
                 observed: AtomicBool::new(false),
@@ -660,7 +675,7 @@ mod tests {
             assert_eq!(uses.check(&used, &[]), Ok(()));
         }
 
-        /// 別のスレッドで待ち、`advance` の後の戻り値を返す。
+        /// 別のスレッドが待ちに入ってから `advance` を呼び、その待ちの戻り値を返す。
         fn wait_across(
             advance: impl FnOnce(__BackendCollectiveOperation),
         ) -> Result<(), ContractError> {
@@ -671,6 +686,10 @@ mod tests {
                 let limit = Some(Duration::from_secs(120));
                 sender.send(completion.wait_blocking(limit))
             });
+            while operation.shared.lock().waiters == 0 {
+                assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+                thread::yield_now();
+            }
             advance(operation);
             receiver
                 .recv_timeout(Duration::from_secs(60))
