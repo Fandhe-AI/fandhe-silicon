@@ -249,3 +249,14 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base f7f6efc4）」の「23 行」 | `CUDA_FEATURE_TABLE` の行は 23 行 → 24 行（`FEATURE_MEMORY_DECORATION_COHERENT` の `CudaRule::NoApi` の 1 行を末尾に足した） | `awk '/static CUDA_FEATURE_TABLE/{p=1} p&&/feature: FEATURE_/{n++} p&&/^\];/{print n; exit}' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 46adb51c）
+
+記録時点の表と既存の節は書き換えない。以下は base `46adb51c` に、1 組のスレッドの上限の 4 つの値の鍵の答えを足した今の値（TASK-1261）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `limit:max_compute_invocations_per_workgroup` の `query_value`・`query_ex`・`query` | `UNLISTED_LIMIT_VALUE_QUERY`（`query`・`query_ex` は `UnknownFeature`） → `S2`・`RuntimeApi`・属性 `CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK` の値 | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda --lib workgroup_limit_tests` |
+| `limit:max_compute_workgroup_size_x`・`_y`・`_z` の同じ 3 つの口 | 同じ前の値 → `S2`・`RuntimeApi`・属性 `CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X`・`_Y`・`_Z` の値 | 同上 |
+| `request` が断る条件 | 4 つの属性のどれかが読めないか 0 以下のとき、属性の名前を入れた `DeviceUnavailable` | 同上 |
+| device の要る試験 | `workgroup_limits_follow_an_independent_query`（`#[ignore]`、`requires a CUDA device`）を足した | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda --lib workgroup_limits_follow_an_independent_query -- --ignored --nocapture` |
