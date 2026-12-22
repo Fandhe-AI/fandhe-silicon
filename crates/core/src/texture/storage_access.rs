@@ -6,8 +6,15 @@
 //! 束縛の用途と、配置とシェーダーの形式・アクセスの照合を値だけで照らす純粋関数も置く。
 
 use super::{TextureUsage, TextureUsageRole, validate_texture_usage_for_role};
+use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
+use crate::capability_requirement::{Requirement, check_requirements, satisfies};
 use crate::error::ContractError;
+use crate::feature_key::FEATURE_TEXTURE_ATOMIC;
 use crate::texture_format::TextureFormat;
+use crate::texture_format_features::{TextureFormatFeature, format_key};
+
+/// storage texture を `ReadWrite` で束縛できるかを問う鍵。
+pub const STORAGE_TEXTURE_READ_WRITE: FeatureId = FeatureId("cap:STORAGE_TEXTURE_READ_WRITE");
 
 /// storage texture の束縛のアクセス。書く・読むは `writes`・`reads` で問う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,6 +148,96 @@ pub fn validate_storage_texture_shader_access(
     Err(ContractError::InvalidArgument(format!(
         "C2: shader access {shader_access:?} is not allowed for layout access {layout_access:?}"
     )))
+}
+
+/// 宣言したアクセスと形式を、device の能力の問合せの値に照らす。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// static LIMITS: LimitsTable = LimitsTable {
+///     max_buffer_bytes: 0,
+///     max_dispatch_dims: [0, 0, 0],
+///     max_texture_size: 0,
+/// };
+/// struct Dev;
+/// impl Capabilities for Dev {
+///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+///         CapabilityLevel::Unsupported
+///     }
+///     fn limits(&self) -> &LimitsTable {
+///         &LIMITS
+///     }
+/// }
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::texture::{
+///     STORAGE_TEXTURE_READ_WRITE, StorageTextureAccess, validate_storage_texture_capability,
+/// };
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+///
+/// let r = validate_storage_texture_capability(
+///     StorageTextureAccess::ReadWrite,
+///     TextureFormat::R32Float,
+///     &Dev,
+/// );
+/// assert_eq!(
+///     r,
+///     Err(ContractError::CapabilityInsufficient {
+///         feature: STORAGE_TEXTURE_READ_WRITE,
+///         required: CapabilityLevel::S2,
+///         actual: CapabilityLevel::Unsupported,
+///     })
+/// );
+/// ```
+///
+/// # Errors
+///
+/// 次の順に照らし、最初に当たった 1 件を返す。どれも要る段階は `S2`。
+///
+/// 1. `ReadWrite` で `STORAGE_TEXTURE_READ_WRITE` が、`Atomic` でテクスチャの atomic の機能が足りない:
+///    `ContractError::CapabilityInsufficient`（`feature` はその鍵）。
+/// 2. 形式の、そのアクセスの要素が足りない: `ContractError::CapabilityInsufficient`
+///    （`feature` は形式の鍵、`actual` は要素の段階）。形式の鍵が無い形式は `ContractError::InvalidArgument`。
+pub fn validate_storage_texture_capability<C: Capabilities + ?Sized>(
+    access: StorageTextureAccess,
+    format: TextureFormat,
+    caps: &C,
+) -> Result<(), ContractError> {
+    let (key, element) = match access {
+        StorageTextureAccess::WriteOnly => (None, TextureFormatFeature::StorageWriteOnly),
+        StorageTextureAccess::ReadOnly => (None, TextureFormatFeature::StorageReadOnly),
+        StorageTextureAccess::ReadWrite => (
+            Some(STORAGE_TEXTURE_READ_WRITE),
+            TextureFormatFeature::StorageReadWrite,
+        ),
+        StorageTextureAccess::Atomic => (
+            Some(FEATURE_TEXTURE_ATOMIC),
+            TextureFormatFeature::StorageAtomic,
+        ),
+    };
+    if let Some(feature) = key {
+        check_requirements(
+            caps,
+            &[Requirement {
+                feature,
+                required: CapabilityLevel::S2,
+            }],
+        )?;
+    }
+    let feature = format_key(format).ok_or_else(|| {
+        ContractError::InvalidArgument(format!(
+            "storage texture [format]: texture format {format:?} has no capability key"
+        ))
+    })?;
+    let actual = caps.texture_format_features(format).feature(element).level;
+    if satisfies(actual, CapabilityLevel::S2) {
+        Ok(())
+    } else {
+        Err(ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+            actual,
+        })
+    }
 }
 
 #[cfg(test)]

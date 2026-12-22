@@ -1,4 +1,4 @@
-# 名前を付けた group と rank
+# 名前を付けた group と rank・集合通信の完了の値
 
 TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
@@ -7,9 +7,10 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | 物 | 場所 |
 | -- | ---- |
 | 型と単体試験 | `crates/core/src/collective.rs` |
+| 完了の値・報告の口・使用の表と単体試験 | `crates/core/src/collective/completion.rs` |
 | 公開テスト | `crates/core/tests/collective_group.rs` |
-| 公開のパス | `fandhe_silicon_core::collective::{CollectiveGroup, CollectiveParticipant}` |
-| feature | 型は条件なし。公開テストは `test-support` |
+| 公開のパス | `fandhe_silicon_core::collective::{CollectiveGroup, CollectiveParticipant, CollectiveCompletion, CollectiveStatus}` |
+| feature | 型は条件なし。`wait_blocking` は `native-blocking-wait`。公開テストは `test-support` |
 
 ## 口
 
@@ -61,8 +62,76 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 
 長さの変換の境界は `collective.rs` の単体試験で確かめる。
 
+## 完了の値と待ち
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `CollectiveCompletion::poll` | 完了の値 | 待たずに `CollectiveStatus`（`Pending`・`Complete`）か、失敗の `Err` |
+| `CollectiveCompletion::wait_blocking` | `Option<Duration>` | 終わるまで待って `Ok` か `Err`。上限を超えると `Timeout` |
+
+- `report_done` が `size` 回そろうと `Complete`。`report_failed` が 1 回でもあれば、直後から `poll` は先着の `error` を `Err` で返す。
+- `Err(Timeout)` の後も `poll` は `Pending` で、待ちを呼び直せる。`limit` が `None` の呼び出しに `Timeout` は無い。
+- `CollectiveCompletion` は `Clone` を持たない（rustdoc の例。`E0277`）。
+
+## 背後実装の口
+
+`#[doc(hidden)]` で、背後実装だけが使う。
+
+| 口 | 動き |
+| -- | ---- |
+| `__BackendCollectiveOperation::__backend_new` | group と操作の名前から 1 回分を作る。group は借り続けない |
+| `completion` | 同じ状態を見る完了の値を返す |
+| `report_done`・`report_failed` | rank の結果を 1 回だけ受ける。`rank >= size` と 2 回目は `InvalidArgument` |
+| 手放し | 報告していない rank が残り、失敗が無ければ `BackendFailure`（`backend` は rank 0 の device の種類） |
+| `__BackendCollectiveUses::record` | バッファを使う集合通信を載せる |
+| `__BackendCollectiveUses::check` | 投入がバッファを使えるかを返す（下の表） |
+| `__BackendCollectiveUses::in_use` | 載せた集合通信に、報告の回数が `size` に届かないものがあるか |
+
+表は `BufferHandle` の `__backend_generation`・`__backend_id`・`__backend_device_id` の組で引く（`the_key_is_generation_id_and_device_id`）。
+
+`check` の返しは、`record` で載せた集合通信ごとに決まる。1 つでも拒まれれば `Err`。
+
+| `poll`・`wait_blocking` の側の状態 | `after` が指すか | `check` | 試験 |
+| --------------------------------- | ---------------- | ------- | ---- |
+| `Complete` か `Ok` を返した後 | どちらでも | `Ok` | `check_rejects_a_finished_operation_until_it_is_observed` |
+| どちらも返していない（失敗なし） | 指す | `Ok` | `check_accepts_only_the_listed_completions` |
+| どちらも返していない（失敗なし） | 指さない | `InvalidArgument` | 同上 |
+| `Err` になる | どちらでも | `InvalidArgument` | `a_failed_operation_is_rejected_even_when_listed` |
+
+## 完了の値と使用の表の試験
+
+`collective/completion.rs` の単体試験。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `completes_only_after_every_rank_reports` | 全部の報告まで `Pending`。2 つの完了の値が同じ状態を見る |
+| `the_first_failure_is_shown_at_once_and_kept` | 失敗はすぐ見え、最初の値が残る |
+| `bad_and_repeated_reports_are_rejected_without_a_change` | `rank >= size` と 2 回目の報告を拒む |
+| `dropping_before_every_report_fails_the_operation` | 手放しが `BackendFailure`。先の失敗は残る |
+| `check_rejects_a_finished_operation_until_it_is_observed` | 完了を見るまで `check` が拒む |
+| `check_accepts_only_the_listed_completions` | `after` に全部そろったときだけ通す |
+| `a_failed_operation_is_rejected_even_when_listed` | 失敗は `after` にあっても拒む |
+| `the_key_is_generation_id_and_device_id` | 鍵の 3 つのどれかが違えば別のバッファ |
+| `a_failed_buffer_stays_in_use_until_every_rank_reports` | 失敗の後も報告が残る間は `in_use` が `true` |
+| `a_dropped_operation_keeps_the_buffer_in_use` | 手放しの後も `in_use` が `true` |
+| `observed_operations_leave_the_table_and_failed_ones_stay` | 完了を見たものは表から消え、失敗は残る |
+| `the_shared_values_are_send_and_sync` | 3 つの型が `Send + Sync` |
+
+feature `native-blocking-wait` の試験。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `a_zero_limit_looks_once_and_can_be_retried` | `Timeout` の後にもう一度待てる |
+| `a_wait_without_a_limit_returns_a_finished_result` | `None` の待ちが、成功と失敗の結果を返す |
+| `a_successful_wait_observes_the_completion` | `wait_blocking` の `Ok` で完了を見たことになる |
+| `another_thread_wakes_on_the_last_report` | 最後の報告で待ちが戻る |
+| `another_thread_wakes_on_a_failure` | 失敗の報告で待ちが戻る |
+| `another_thread_wakes_when_the_operation_is_dropped` | 手放しで待ちが戻る |
+| `a_wait_without_a_deadline_stays_until_the_last_report` | `None` と `Duration::MAX` の待ちが、終わっていない操作で `Timeout` にならず、最後の報告で `Ok` を返す |
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_group`
 - `cargo test -p fandhe-silicon-core --lib collective`
+- `cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collective`
 - `cargo test -p fandhe-silicon-core --doc collective`

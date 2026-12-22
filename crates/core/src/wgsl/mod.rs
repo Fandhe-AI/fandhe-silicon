@@ -81,7 +81,7 @@ pub use builtin_function::{
 pub use check::{
     CheckedModule, OverrideIndex, OverrideInfo, SemanticFailure, check_source, check_unit,
 };
-pub use compile_diagnostics::compile_diagnostics;
+pub use compile_diagnostics::{compile_diagnostics, compile_diagnostics_for_slots};
 pub use entry::{REJECTION_KIND, SyntaxFailure, artifact_rejected, parse_source};
 pub use entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
 pub use extensions::{
@@ -102,5 +102,7 @@ pub use type_rules::{
     check_texture_type, storage_texel_format,
 };
 pub use validate::ValidationFailure;
-pub use validate_compute::{ValidatedCompute, WgslBinding, validate_compute};
+pub use validate_compute::{
+    ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots,
+};
 pub use workgroup_size::resolve_workgroup_size;
