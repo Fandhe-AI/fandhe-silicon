@@ -16,10 +16,11 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 8] = [
+const OFF_BY_DEFAULT: [&str; 9] = [
     "backend-metal",
     "backend-vulkan",
     "backend-cuda",
+    "backend-gl",
     "graphics",
     "ext-interop",
     "native-blocking-wait",

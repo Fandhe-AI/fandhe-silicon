@@ -1,6 +1,6 @@
 //! fandhe-silicon の下-1 crate（チップごとの薄い呼び出し）。
 //!
-//! `fandhe-silicon-core` の共通型を入口に、Metal / Vulkan / CUDA の背後実装を
+//! `fandhe-silicon-core` の共通型を入口に、Metal / Vulkan / CUDA / GL の背後実装を
 //! `backend-*` feature で切り替えて提供する。`unsafe` と FFI はこの crate の backend
 //! モジュールに閉じ込め（`unsafe` は `cpu_ops/neon.rs` にも置く）、公開 API は safe なラッパーとして下-2・上へ渡す。
 //! 例外は、既定で無効の feature `native-handles` の裏の、ネイティブの物を受け渡す `unsafe fn` だけ。
@@ -45,6 +45,11 @@ pub mod backend_vulkan;
 #[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
 #[allow(unsafe_code)]
 pub mod backend_cuda;
+
+// GL は wasm32 ではモジュールを持たない（TASK-2583 のポインタ）。
+#[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+pub mod backend_gl;
 
 // CPU の演算（TASK-1351 のポインタ）。
 #[cfg(feature = "cpu-ops")]
