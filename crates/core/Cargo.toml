@@ -391,6 +391,10 @@ name = "texture_format_query_contract"
 required-features = ["test-support", "fault-injection"]
 
 [[test]]
+name = "texture_format_creation_check"
+required-features = ["test-support"]
+
+[[test]]
 name = "texture_format_features_contract"
 required-features = ["test-support", "fault-injection"]
 

@@ -4,14 +4,21 @@
 //! 共通の規則（`capability_rule::check_query`。頁は `docs/capability-query-rules.md`）と
 //! 段階の一致を確かめる（TASK-1314 のポインタ）。鍵の一覧は `texture_format_key` モジュール
 //! （TASK-1313 のポインタ）にあり、呼ぶ側が渡す。
+//! `check_texture_format_creation` は、標本化の用途の要素の段階と、テクスチャの作成の結果を形式ごとに照らす
+//! （TASK-1948 のポインタ）。
 //! 製品の経路からは使わない。`crate::fault` は参照しない（`test-support` だけの組でもビルドされるため）。
 
 use crate::capability::{Capabilities, CapabilityLevel, CapabilityQuery, FeatureId};
+use crate::capability_requirement::satisfies;
 use crate::capability_rule::{CapabilityRuleViolation, check_query};
 use crate::capability_table::UNLISTED_FEATURE_QUERY;
-use crate::error::UnsupportedReason;
+use crate::error::{ContractError, UnsupportedReason};
+use crate::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureOps, TextureUsage,
+};
 use crate::texture_format::TextureFormat;
-use crate::texture_format_key::TextureFormatRow;
+use crate::texture_format_features::TextureFormatFeature;
+use crate::texture_format_key::{TextureFormatKey, TextureFormatRow};
 
 /// 形式の問合せの戻り値が検査に外れた 1 件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +139,199 @@ pub fn check_texture_format_features<D: Capabilities + ?Sized>(
     } else {
         Err(violations)
     }
+}
+
+/// テクスチャの作成の結果が、標本化の用途の要素の段階に合わなかった 1 件。
+///
+/// `level` は `texture_format_features` の `UsageTextureBinding` の段階。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextureFormatCreateViolation {
+    /// 段階が `S2` を満たさないのに、作成が成功した。
+    Created {
+        /// 検査した形式。
+        format: TextureFormat,
+        /// 要素の段階。
+        level: CapabilityLevel,
+    },
+    /// 段階が `S2` を満たさず、返ったエラーが能力の不足を示す形でない。
+    ErrorMismatch {
+        /// 検査した形式。
+        format: TextureFormat,
+        /// 要素の段階。
+        level: CapabilityLevel,
+        /// 作成が返したエラー。
+        error: ContractError,
+    },
+    /// 段階が `S2` を満たすのに、作成が失敗した。
+    Refused {
+        /// 検査した形式。
+        format: TextureFormat,
+        /// 要素の段階。
+        level: CapabilityLevel,
+        /// 作成が返したエラー。
+        error: ContractError,
+    },
+}
+
+/// `rows` の形式ごとに `create_texture` を 1 回呼び、標本化の用途の要素の段階と結果を照らす。
+///
+/// - 作る記述子: 2 次元、ブロックの 4 倍の幅と高さ、用途は `TEXTURE_BINDING`。作れた handle は破棄する。
+/// - 段階が `S2` を満たす形式: 成功だけを通す。
+/// - 満たさない形式: `required` が `S2` の `CapabilityInsufficient` だけを通す。`feature` と `actual` は、
+///   形式の鍵と要素の段階の組か、形式の要る機能とその `query` の段階（`S2` を満たさないもの）の組。
+/// - 戻り値: 違反を `rows` の順・鍵の順に全部集める。無ければ `Ok`。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{
+///     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+/// };
+/// use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
+/// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+/// use fandhe_silicon_core::texture::{
+///     validate_texture_capabilities, TextureDescriptor, TextureHandle, TextureOps, TextureView,
+/// };
+/// use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_ROWS;
+/// use fandhe_silicon_core::texture_format_query_check::{
+///     check_texture_format_creation, TextureFormatCreateViolation,
+/// };
+///
+/// static LIMITS: LimitsTable = LimitsTable {
+///     max_buffer_bytes: 0,
+///     max_dispatch_dims: [0, 0, 0],
+///     max_texture_size: 0,
+/// };
+/// struct Dev {
+///     always_unsupported: bool,
+/// }
+/// impl Capabilities for Dev {
+///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+///         CapabilityLevel::Unsupported
+///     }
+///     fn limits(&self) -> &LimitsTable {
+///         &LIMITS
+///     }
+///     fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+///         CapabilityQuery {
+///             level: CapabilityLevel::Unsupported,
+///             unsupported_reason: Some(UnsupportedReason::NotSupported),
+///             evidence: None,
+///         }
+///     }
+/// }
+/// impl TextureOps for Dev {
+///     fn create_texture(
+///         &self,
+///         desc: &TextureDescriptor<'_>,
+///     ) -> Result<TextureHandle, ContractError> {
+///         if self.always_unsupported {
+///             return Err(ContractError::Unsupported {
+///                 op: "create_texture",
+///                 backend: fandhe_silicon_core::capability::BackendKind::Metal,
+///             });
+///         }
+///         validate_texture_capabilities(desc, self)?;
+///         Ok(TextureHandle::__backend_new(1, 1, 1, desc))
+///     }
+///     fn destroy_texture(&self, _: TextureHandle) {}
+///     fn destroy_view(&self, _: TextureView<'_>) {}
+///     fn create_sampler(
+///         &self,
+///         _: &SamplerDescriptor<'_>,
+///     ) -> Result<SamplerHandle, ContractError> {
+///         Ok(SamplerHandle::__backend_new(1, 1, 1))
+///     }
+/// }
+///
+/// let rows = &TEXTURE_FORMAT_ROWS[..1];
+/// let dev = Dev { always_unsupported: false };
+/// assert_eq!(check_texture_format_creation(&dev, &dev, rows), Ok(()));
+///
+/// let dev = Dev { always_unsupported: true };
+/// let err = check_texture_format_creation(&dev, &dev, rows).unwrap_err();
+/// assert!(matches!(
+///     err[..],
+///     [TextureFormatCreateViolation::ErrorMismatch { .. }]
+/// ));
+/// ```
+pub fn check_texture_format_creation<C: Capabilities + ?Sized>(
+    caps: &C,
+    textures: &dyn TextureOps,
+    rows: &[TextureFormatRow],
+) -> Result<(), Vec<TextureFormatCreateViolation>> {
+    let mut violations = Vec::new();
+    for k in rows.iter().flat_map(|row| row.keys.iter()) {
+        let format = k.format;
+        let level = caps
+            .texture_format_features(format)
+            .feature(TextureFormatFeature::UsageTextureBinding)
+            .level;
+        let usable = satisfies(level, CapabilityLevel::S2);
+        let (width, height) = format.block_dimensions();
+        let size = TextureExtent {
+            width: width.saturating_mul(4),
+            height: height.saturating_mul(4),
+            depth_or_array_layers: 1,
+        };
+        let desc = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            format,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        match textures.create_texture(&desc) {
+            Ok(handle) => {
+                textures.destroy_texture(handle);
+                if !usable {
+                    violations.push(TextureFormatCreateViolation::Created { format, level });
+                }
+            }
+            Err(error) if usable => {
+                violations.push(TextureFormatCreateViolation::Refused {
+                    format,
+                    level,
+                    error,
+                });
+            }
+            Err(error) => {
+                if !is_expected_refusal(caps, k, level, &error) {
+                    violations.push(TextureFormatCreateViolation::ErrorMismatch {
+                        format,
+                        level,
+                        error,
+                    });
+                }
+            }
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// 要素の段階が足りない形式で通すエラーか。
+fn is_expected_refusal<C: Capabilities + ?Sized>(
+    caps: &C,
+    k: &TextureFormatKey,
+    level: CapabilityLevel,
+    error: &ContractError,
+) -> bool {
+    let &ContractError::CapabilityInsufficient {
+        feature,
+        required: CapabilityLevel::S2,
+        actual,
+    } = error
+    else {
+        return false;
+    };
+    if feature == k.key && actual == level {
+        return true;
+    }
+    k.format.required_feature().is_some_and(|f| {
+        feature == f && actual == caps.query(f) && !satisfies(actual, CapabilityLevel::S2)
+    })
 }
 
 /// 行の無い鍵の試しに使う鍵。一覧に無い綴りで、互いに異なる。

@@ -150,6 +150,10 @@ name = "backend_cuda_pending_release"
 required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_cuda_pipeline_compile_info"
+required-features = ["backend-cuda"]
+
+[[test]]
 name = "backend_cuda_poll"
 required-features = ["backend-cuda", "fault-injection"]
 
@@ -463,6 +467,10 @@ required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
 name = "backend_vulkan_sampler"
+required-features = ["backend-vulkan", "fault-injection"]
+
+[[test]]
+name = "backend_vulkan_create_pipeline"
 required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
