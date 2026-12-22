@@ -43,6 +43,7 @@
 #   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
+#      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2
 #   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
 #   型引数と lifetime の名前の変更は、変化として出る。
@@ -149,6 +150,18 @@ def dump(v):
     return json.dumps(v, sort_keys=True, separators=(",", ":"))
 
 
+def namespaces(kind, body):
+    """項目の名前が入る名前空間。先頭が、その項目を隠すかの判定に使うもの。body が無ければ外部の項目。"""
+    braced = kind == "struct" and (body is None or (isinstance(body["kind"], dict) and "plain" in body["kind"]))
+    if kind == "variant" or (kind == "struct" and not braced):
+        return ("type", "value")
+    if kind in ("function", "constant", "static"):
+        return ("value",)
+    if kind in ("macro", "proc_macro", "proc_attribute", "proc_derive"):
+        return ("macro",)
+    return ("type",)
+
+
 class Surface:
     """公開の項目を {(kind, 公開のパス): [部分の dict, ...]} に集める。S1〜S5。"""
 
@@ -202,42 +215,68 @@ class Surface:
 
     # S1: 公開のパスを付ける
 
-    def module(self, it, prefix):
+    def module(self, it, prefix, shadowed=frozenset()):
+        """shadowed は、glob の展開で外側の module に隠される (名前空間, 名前)。"""
         kind, body = self.split(it)
         need(kind == "module", "root or module item is not a module")
         self.visits += 1
         need(self.visits < 100000, "too many modules")
         self.open_modules.append(it.get("id"))
-        for iid in self.ids(body, "items"):
-            self.child(iid, prefix)
+        ids = self.ids(body, "items")
+        own = shadowed | self.explicit_names(ids)
+        for iid in ids:
+            self.child(iid, prefix, shadowed, own)
         self.open_modules.pop()
 
-    def child(self, iid, prefix):
+    def explicit_names(self, ids):
+        """module の直接の項目と単独の再公開が持つ (名前空間, 名前)。同じ module の glob より優先される。"""
+        found = set()
+        for iid in ids:
+            it = self.item(iid)
+            kind, body = self.split(it)
+            name = it.get("name")
+            if kind == "use":
+                need(isinstance(body, dict), "malformed use item")
+                if body.get("is_glob") is True:
+                    continue
+                name = body.get("name")
+                if str(body.get("id")) in self.doc["index"]:
+                    kind, body = self.split(self.item(body["id"]))
+                else:
+                    ent = self.doc["paths"].get(str(body.get("id")))
+                    kind, body = ent.get("kind") if isinstance(ent, dict) else None, None
+            if kind != "impl" and isinstance(name, str):
+                found.update((ns, name) for ns in namespaces(kind, body))
+        return found
+
+    def child(self, iid, prefix, shadowed, globbed=None):
+        """shadowed はこの項目の名前を、globbed はこの項目が glob のときの展開先の名前を隠すもの。"""
         it = self.item(iid)
         kind, body = self.split(it)
         if it.get("visibility") not in ("public", "default"):
             return
         if kind == "use":
-            self.reexport(it, body, prefix)
+            self.reexport(it, body, prefix, shadowed, shadowed if globbed is None else globbed)
             return
         name = it.get("name")
         if kind == "impl":
             return
         need(isinstance(name, str), "item without a name")
-        self.place(iid, it, prefix + "::" + name)
+        if (namespaces(kind, body)[0], name) not in shadowed:
+            self.place(iid, it, prefix + "::" + name)
 
     def place(self, iid, it, path):
         kind = self.split(it)[0]
         self.paths_of.setdefault(str(iid), set()).add(path)
         self.public.add((kind, path))
         if kind == "module":
-            self.record("module", path, {})
+            self.record("module", path, self.common(it))
             if it.get("id") not in self.open_modules:
                 self.module(it, path)
         else:
             self.queue.append((iid, it, path))
 
-    def reexport(self, it, body, prefix):
+    def reexport(self, it, body, prefix, shadowed, globbed):
         need(isinstance(body, dict), "malformed use item")
         need(isinstance(body.get("source"), str) and isinstance(body.get("name"), str), "malformed use item")
         target = self.doc["index"].get(str(body.get("id"))) if body.get("id") is not None else None
@@ -245,19 +284,24 @@ class Surface:
         if target is None:
             # 外部 crate の再公開。中身は比べず、指す先だけを見る。
             name = "*:" + self.full(body.get("id"), body["source"]) if glob else body["name"]
+            ent = self.doc["paths"].get(str(body.get("id")))
+            ns = namespaces(ent.get("kind") if isinstance(ent, dict) else None, None)[0]
+            if not glob and (ns, name) in shadowed:
+                return
             self.record("use", prefix + "::" + name, {"target": self.full(body.get("id"), body["source"])})
             return
         kind, inner = self.split(target)
         if not glob:
-            self.place(body["id"], target, prefix + "::" + body["name"])
+            if (namespaces(kind, inner)[0], body["name"]) not in shadowed:
+                self.place(body["id"], target, prefix + "::" + body["name"])
         elif kind == "module" and target.get("id") in self.open_modules:
             # 辿っている途中の module の glob は、展開が終わらないので、再公開そのものを 1 件に数える。
             self.glob_uses.append((prefix, body["id"], body["source"]))
         elif kind == "module":
-            self.module(target, prefix)
+            self.module(target, prefix, globbed)
         elif kind == "enum":
             for vid in self.ids(inner, "variants"):
-                self.child(vid, prefix)
+                self.child(vid, prefix, globbed)
         else:
             raise Misuse("glob re-export of an unexpected item")
 

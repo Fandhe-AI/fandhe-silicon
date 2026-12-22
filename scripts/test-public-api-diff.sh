@@ -189,7 +189,7 @@ EXTERNAL = {"Vec": ["alloc", "vec", "Vec"], "Debug": ["core", "fmt", "Debug"], "
             "Into": ["core", "convert", "Into"], "Sync": ["core", "marker", "Sync"]}
 
 
-def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None):
+def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None, deprecated=()):
     items = sig_base()
     if edit:
         edit(items)
@@ -211,7 +211,7 @@ def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None):
         kind = next(iter(inner))
         name = None if kind in ("impl", "use") else n.split(".")[-1]
         index[str(ids[n])] = {"id": ids[n], "crate_id": 0, "name": name, "visibility": vis, "attrs": (attrs or {}).get(n, []),
-                              "deprecation": None, "inner": number(inner)}
+                              "deprecation": {"since": None, "note": None} if n in deprecated else None, "inner": number(inner)}
         if kind in kinds and vis != "crate":
             where = [private_module] if n in ("Moved", "U") else []
             paths[str(ids[n])] = {"crate_id": 0, "kind": kind, "path": ["dummy"] + where + ([] if n == "dummy" else n.split("."))}
@@ -321,6 +321,30 @@ sigs["glob_module"] = sig_doc(add(
     item("dummy", "use2", use("mm", "mm", glob=True)),
 ))
 sigs["glob_enum"] = sig_doc(item("dummy", "use2", use("E", "E", glob=True)))
+sigs["module_deprecated"] = sig_doc(deprecated=("inner",))
+
+
+# 非公開の module の glob と、同じ名前の直接の項目。make は ret の型を返す。
+def shadow(ret, hidden_type=U32):
+    return add(
+        put("mm", ("crate", {"module": {"is_crate": False, "items": ["@mm.X", "@mm.make", "@mm.N"], "is_stripped": False}})),
+        put("mm.X", struct(["mm.X.a"], [])), put("mm.X.a", ("public", {"struct_field": hidden_type})),
+        put("mm.make", fn([], ref(ret))), put("mm.N", fn()),
+        item("dummy", "X", struct([], [])),
+        item("dummy", "N", struct([], [])),
+        item("dummy", "use2", use("mm", "mm", glob=True)),
+    )
+
+
+sigs["shadow"] = sig_doc(shadow("mm.X"))
+sigs["shadow_return_moved"] = sig_doc(shadow("X"))
+sigs["shadow_hidden_content"] = sig_doc(shadow("mm.X", {"primitive": "u64"}))
+# 単独の再公開も glob の同じ名前を隠す。
+sigs["shadow_single"] = sig_doc(add(
+    put("mm", ("crate", {"module": {"is_crate": False, "items": ["@mm.Moved"], "is_stripped": False}})),
+    put("mm.Moved", struct(["mm.Moved.a"], [])), put("mm.Moved.a", ("public", {"struct_field": U32})),
+    item("dummy", "use2", use("mm", "mm", glob=True)),
+))
 
 for name, d in sigs.items():
     cases["sig_" + name] = d
@@ -554,6 +578,16 @@ pair hidden_same_name_moved 1 hidden_same_name hidden_same_name_moved "o:changed
 # glob の再公開の展開
 sig glob_module 1 glob_module "o:added: kind=struct path=dummy::X" "o:added=1 removed=0 changed=0 " "!kind=use"
 sig glob_enum 1 glob_enum "o:added: kind=variant path=dummy::A" "o:added: kind=variant path=dummy::B" "o: removed=0 changed=0 " "!kind=use"
+# 同じ名前の直接の項目・単独の再公開は、glob の名前を隠す（名前空間ごと）
+pair shadow_return_moved 1 shadow shadow_return_moved "o:changed: kind=function path=dummy::make parts=sig" \
+  "o:added=0 removed=0 changed=1 "
+pair shadow_hidden_content 0 shadow shadow_hidden_content "o:ok: no public API differences" "o:changed=0 "
+sig shadow_namespace 1 shadow "o:added: kind=struct path=dummy::N" "o:added: kind=function path=dummy::N" \
+  "o:added: kind=struct path=dummy::X" "o:added=4 removed=0 changed=0 " "!path=dummy::X::a"
+sig shadow_single 0 shadow_single
+# module の属性
+sig module_deprecated 1 module_deprecated "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
+pair module_undeprecated 1 module_deprecated base "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
 # 読み切れない入力
 sig dangling 2 dangling
 sig no_sig 2 no_sig

@@ -61,9 +61,9 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | 公開のフィールド・variant・関連定数・関連型の有無と型、非公開のフィールドの有無 | `removed:` / `added:`、または `changed:` |
 | trait の項目の有無と、既定の実装の有無 | `removed:` / `added:`、または `changed: … parts=provided` |
 | trait の実装の有無（`Send`・`Sync` などの auto trait を含む） | `kind=impl path=<型>:<trait>` |
-| `#[non_exhaustive]`・`repr`・`#[deprecated]` の有無、定数の型、型の別名、macro の形 | `changed:` |
+| `#[non_exhaustive]`・`repr`・`#[deprecated]`（module を含む）の有無、定数の型、型の別名、macro の形 | `changed:` |
 
-- 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。非公開の module の間の移動と、id の付け替えは差分にしない
+- 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。glob の再公開の名前は、同じ module の直接の項目か単独の再公開が同じ名前空間で持つときは数えない。非公開の module の間の移動と、id の付け替えは差分にしない
 - 型に公開のパスが複数あるときは、もう一方の版にもあるパスを使う。短い再公開を足しただけでは `added:` だけが出る
 - 公開のパスを持たない型は、非公開の module のパスを含まない名前にする。同じ名前の型が 2 つ以上あるときはパスのままなので、移動が `changed:` に出る
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
@@ -128,6 +128,12 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: method・フィールド・variant の変化 | `sig_method_gone`・`sig_method_type`・`sig_field_gone`・`sig_field_private`・`sig_field_type`・`sig_non_exhaustive`・`sig_variant_added`・`sig_variant_shape` |
 | `--signatures`: trait の項目と実装の変化 | `sig_trait_required`・`sig_trait_default_gone`・`sig_impl_gone`・`sig_auto_gone`・`sig_auto_negative` |
 | `--signatures`: 再公開の名前・有無・外部 crate・自分を含む module への glob | `sig_reexport_renamed`・`sig_reexport_gone`・`sig_reexport_external`・`sig_glob_cycle` |
+| `--signatures`: 短い再公開を足すだけ・外すだけは `added:` / `removed:` だけ | `sig_short_reexport_added`・`sig_short_reexport_removed` |
+| `--signatures`: 公開のパスを持たない型の移動と中身は差分なし。同じ名前が 2 つ以上なら移動は `changed:` | `sig_hidden_type_moved`・`sig_hidden_type_content`・`sig_hidden_same_name_moved` |
+| `--signatures`: module と enum の glob の再公開は展開する | `sig_glob_module`・`sig_glob_enum` |
+| `--signatures`: glob の名前は、同じ名前空間の直接の項目・単独の再公開に隠れる | `sig_shadow_return_moved`・`sig_shadow_hidden_content`・`sig_shadow_namespace`・`sig_shadow_single` |
+| `--signatures`: module の `#[deprecated]` の有無 | `sig_module_deprecated`・`sig_module_undeprecated` |
+| 1 本目の誤りは、2 本目を読む前に出る | `first_input_checked_first` |
 | `--signatures`: 読み切れない JSON・誤用は 2 | `sig_dangling`・`sig_no_sig`・`sig_two_inner`・`sig_format_version_mismatch`・`sig_args_one`・`sig_abbreviated_option` |
 | format_version・root の crate 名の食い違いは 2 で終わる | `format_version_mismatch`・`format_version_mismatch_rev`・`root_name_mismatch` |
 | includes_private が true なら 2 で終わる | `includes_private_true`・`includes_private_true_first` |
