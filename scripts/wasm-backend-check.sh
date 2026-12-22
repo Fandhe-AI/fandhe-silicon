@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 背後実装の feature を付けたまま wasm32 向けに契約の crate が `cargo check` を通ること、Vulkan・CUDA のモジュールが外れ
+# 背後実装の feature を付けたまま wasm32 向けに契約の crate が `cargo check` を通ること、Vulkan・CUDA・GL のモジュールが外れ
 # Metal のモジュールが公開のアイテムを持たないこと、wasm32 の依存グラフにチップの SDK が載らないことを行ごとに出す
 # （spec TASK-238・BUILD-22・BUILD-23 のポインタ。親 Issue #1155 の 1/2）。
 # 呼び出し元: `make wasm-backend-check` と CI の `deny` ジョブ。回帰テストは `make test-wasm-backend-check`
@@ -7,13 +7,13 @@
 # この検査はそれに加えてモジュールの有無と依存グラフの件数を出す（重複ではなく、判別できる事実を足す役）。
 #
 # 使い方:
-#   scripts/wasm-backend-check.sh                                          3 構成を実際に check / rustdoc / tree で調べる
+#   scripts/wasm-backend-check.sh                                          4 構成を実際に check / rustdoc / tree で調べる
 #   scripts/wasm-backend-check.sh --rustdoc-json <feature>=<path> ... --tree-text <feature>=<path> ... --native-tree-text <feature>=<path> ...
-#     渡した入力だけで module: と deps: を判定する（cargo・git を呼ばない。回帰テスト用。3 構成ぶんを 3 種すべてそろえる。
+#     渡した入力だけで module: と deps: を判定する（cargo・git を呼ばない。回帰テスト用。4 構成ぶんを 3 種すべてそろえる。
 #     check: は not-run とし、終了コードは 1 になる）
 # 終了コード: 0 全行 match / 1 mismatch または not-run が 1 行以上 / 2 誤用・前提の不足・cargo の rustdoc / tree / metadata の失敗・読めない入力。
 # 標準出力: `check:`・`module:`・`deps:` の行（result は match / mismatch / not-run）、終了コード 0 と 1 のときだけ `record:`、合格時の `ok:`。
-#   `record: commit=<rev|-> configs=3 check=<k|->/3 module=<k>/3 sdk_wasm32_total=<n> sdk_native_total=<n>`
+#   `record: commit=<rev|-> configs=4 check=<k|->/4 module=<k>/4 sdk_wasm32_total=<n> sdk_native_total=<n>`
 # 標準エラー: `violation:`・`FAILED:`・`error:`。ホストの絶対パス・環境変数の値は出力しない。ソースを変更しない。
 #
 # 数え方・構成・期待は Python 部先頭の「定義」ブロックにだけ置く。数えるのは一意の package（名前, 版）で、名前は小文字にして `_` を `-` にそろえた完全一致。
@@ -50,6 +50,7 @@ CONFIGS = {
     "backend-metal": ("backend_metal", "present-empty"),
     "backend-vulkan": ("backend_vulkan", "absent"),
     "backend-cuda": ("backend_cuda", "absent"),
+    "backend-gl": ("backend_gl", "absent"),
 }
 FLAG_ENVS = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "RUSTC_BOOTSTRAP",
