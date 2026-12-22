@@ -1645,9 +1645,9 @@ fn driven_generation(drive: impl FnOnce(u64), read: impl Fn() -> u64) -> u64 {
     read()
 }
 
-/// [`IdMap`] のハッシュ。今の値を左へ 5 ビット回して入力との排他的論理和をとり、奇数の定数を掛ける。
+/// 払い出した番号を鍵にする表（[`IdMap`]）の、種を持たないハッシュ。
 ///
-/// 種を持たないので、鍵にはこの crate の払い出した番号だけを入れる。外から来た番号は引くだけで、表に入れない。
+/// 種が無いので、鍵には基盤（core と contract）が払い出した番号だけを入れる。外から来た番号は引くだけで、表に入れない。
 #[derive(Default)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct IdHasher(u64);
