@@ -20,6 +20,7 @@ use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::fault::stub::FaultStub;
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::validation::ValidationIntake;
+use fandhe_silicon_core::value_key::ValueKey;
 
 const FEATURE: FeatureId = FeatureId("feature:contract");
 
@@ -66,6 +67,7 @@ fn class_by_match(e: &ContractError) -> Option<FailureClass> {
         ContractError::DeviceLost { .. } => Some(FailureClass::DeviceLost),
         ContractError::Timeout => Some(FailureClass::CompletionUnknown),
         ContractError::CapabilityInsufficient { .. }
+        | ContractError::LimitInsufficient { .. }
         | ContractError::Unsupported { .. }
         | ContractError::UnsupportedExtensionDefault { .. } => Some(FailureClass::Capability),
         _ => None,
@@ -432,6 +434,11 @@ fn all_contract_errors() -> Vec<ContractError> {
         },
         ContractError::UnsupportedExtensionDefault { op: "o" },
         ContractError::PropagatedFailure { op: "o" },
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:test"),
+            required: 8,
+            actual: Some(4),
+        },
     ]
 }
 
@@ -447,7 +454,7 @@ const ALL_STATES: [CompletionStateEx; 5] = [
 fn err21_entry_returns_a_class_for_every_contract_error_and_agrees_with_match() {
     let all = all_contract_errors();
     // `ContractError` は `#[non_exhaustive]` で外から網羅を取れない。値が増えたら一覧と件数を足す。
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 17);
     for e in &all {
         assert_eq!(Some(e.failure_class()), class_by_match(e), "{e:?}");
     }
