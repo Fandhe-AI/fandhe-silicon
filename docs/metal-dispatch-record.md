@@ -325,3 +325,21 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 束縛の番号 30・31 と束縛・定数の重なりは `slot_limit_duplicates_and_layout_mismatch_are_rejected`、共有メモリの index 30・31 と 0 の重なりは `threadgroup_memory_index_alignment_duplicates_and_total_are_checked` が確かめる。
 
 確かめるコマンド: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::`
+
+## 投入で記録を写さない（TASK-67 の 3/5）
+
+`commit_records` は、記録を区切りへ 1 回だけ分け、`touched_resolve_keys` と `commit_records_inner` へ借用で渡す。
+投入 1 回（待ち直しが無いとき）の、記録の全部の写しの回数は 2 → 0。`DispatchRecord`・`TransferRecord`・`EncoderRecord`・`RecordSegment` は `Clone` を持たないので、写すコードはコンパイルできない。
+
+- `commit_records_inner` が記録の中身を取り出すのは、前の投入の解決が残っているか（`has_unsettled_resolves`）の判定の後。待ち直すときの記録は手つかず
+- `commit_records` は、1 回の試みごとに `objc2::rc::autoreleasepool` で包む
+
+所在は `grep -n 'fn commit_records\|fn touched_resolve_keys\|autoreleasepool' crates/contract/src/backend_metal.rs` で確かめる。
+
+`imp::device_tests::dispatch` の試験（`#[ignore]` 付き。device の要る試験は流していない）。`commit_records_inner` を 2 回呼んで確かめる。タイムスタンプの組が非対応の device では何もせずに戻る。
+
+| 試験 | 入力と期待 |
+| ---- | ---------- |
+| `a_retried_submission_encodes_every_record_once` | 前の投入の解決が残る間の 1 回目は待ち直しになり、通し番号と記録は変わらない。解決を済ませた後の 2 回目は記録が空になり、通し番号が 1 進む。束縛したバッファの各要素は元の値 + 2、コピー先は元の値 + 1 |
+
+行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 349 → 350。数えたコマンド: `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`
