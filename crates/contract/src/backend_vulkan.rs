@@ -54,13 +54,13 @@
 //! サンプラーの作成は子モジュール `sampler` が行い、表の項目は device の `Drop` で破棄する
 //! （TASK-404 のポインタ。説明は `docs/vulkan-sampler-create.md`）。
 //!
-//! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、通った入力にも `Unsupported` を返して
-//! パイプライン生成の下位の API を呼ばない。先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ
-//! 移すことがある（子モジュール `compute`。TASK-790 のポインタ。説明は `docs/vulkan-create-pipeline.md`）。
+//! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、この crate の単体試験のビルドでは固定の
+//! 語の列と入口名の入力から compute パイプラインを作り、ほかは `Unsupported` を返してパイプライン生成の下位の API を呼ばない。
+//! 先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ移すことがある。作った物は device の
+//! `Drop` で破棄する（子モジュール `compute`。TASK-790 のポインタ。説明は `docs/vulkan-create-pipeline.md`）。
 //!
 //! spec との対応: TASK-5（ポインタ表記）。
 
-#[cfg_attr(not(test), allow(dead_code))]
 mod compute;
 mod format_query;
 #[cfg(feature = "graphics")]
@@ -2998,6 +2998,8 @@ struct VulkanDevice {
     max_compute_storage_buffers: u32,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
     samplers: Mutex<sampler::SamplerTable>,
+    /// compute パイプラインの表。専用の錠で、ほかの表・投入の錠と同時に持たない。
+    pipelines: Mutex<compute::PipelineTable>,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
     /// queue と投入済みの表。queue と command pool に触るのはこの錠を握っている間だけ。
@@ -3027,7 +3029,8 @@ struct VulkanDevice {
 
 impl Drop for VulkanDevice {
     /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）・
-    /// 描画先（feature `graphics` のビルド）・問合せの組・再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
+    /// 描画先（feature `graphics` のビルド）・問合せの組・サンプラー・compute パイプラインの物・再利用の一覧のバッファを、
+    /// `Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
         // 待つ前に門を全部開け、門の semaphore と device を錠から外す。開けられなければ待たずに手放す。
         #[cfg(feature = "fault-injection")]
@@ -3145,6 +3148,13 @@ impl Drop for VulkanDevice {
             sampler::release_on_drop(
                 device,
                 self.samplers
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner),
+                leak,
+            );
+            compute::release_on_drop(
+                device,
+                self.pipelines
                     .get_mut()
                     .unwrap_or_else(PoisonError::into_inner),
                 leak,
@@ -3554,6 +3564,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
         max_compute_storage_buffers: compute::storage_buffer_limit(&properties.limits),
         samplers: Mutex::new(sampler::SamplerTable::default()),
+        pipelines: Mutex::new(compute::PipelineTable::default()),
         memory_types,
         heap_sizes,
         query,
