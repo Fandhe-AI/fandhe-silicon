@@ -1,7 +1,7 @@
 //! Vulkan の背後実装の compute の口と、compute パイプラインの作成の計画（TASK-790 のポインタ）。
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
-//! `create_pipeline` は計画の照らしまでを行い、生成の門が閉じているので下位の API を呼ばない。
+//! `create_pipeline` は計画の照らしまでを行い、生成の門が閉じているのでパイプライン生成の下位の API を呼ばない。
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
@@ -25,7 +25,7 @@ const PUSH_CONSTANT_CAPACITY: u32 = 128;
 /// 1 つのパイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
 const DESC_SET_POOL_CAPACITY: u32 = 4;
 
-/// compute パイプラインの生成の門。偽の間、`create_pipeline` は下位の API を呼ばない。
+/// compute パイプラインの生成の門。偽の間、`create_pipeline` はパイプライン生成の下位の API を呼ばない。
 pub(super) const PIPELINE_CREATION_ENABLED: bool = false;
 
 /// 受け付ける入力の種類。`enabled` が偽なら空、真なら `SpirV` だけ。
@@ -224,7 +224,8 @@ fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> 
 impl ComputeOps for VulkanDevice {
     /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らす。
     ///
-    /// ロストの後は `DeviceLost`、照らしを通った入力は `Unsupported`。下位の API を呼ばず、device の状態を変えない。
+    /// ロストの後は `DeviceLost`、照らしを通った入力は `Unsupported`。パイプライン生成の下位の API を呼ばない。
+    /// 先頭のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
     fn create_pipeline(
         &self,
         input: PipelineInput<'_>,
