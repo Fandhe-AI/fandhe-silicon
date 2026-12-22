@@ -134,7 +134,7 @@ cargo test -p fandhe-silicon-core --features test-support,graphics --lib stub_de
 | ファイル | 試験 | 確かめること |
 | -------- | ---- | ------------ |
 | `crates/core/tests/graphics_types.rs` | `graphics_ops_is_implementable_and_object_safe` | 局所の型で 10 操作を実装でき、`Box<dyn GraphicsOps>` 越しに 10 操作を呼べる。戻り値が固定の値と一致し、`submit_render` が記録先を値で受けて投入の印を返す |
-| 同上 | `value_types_have_listed_variants` | `PixelFormat` 3 値・`DepthFormat` 1 値・`CompareFunction` 8 値が、ワイルドカードの腕つきの `match` で想定の番号になる |
+| 同上 | `value_types_have_listed_variants` | `PixelFormat` 3 値・`DepthFormat` 1 値・`CompareFunction` 8 値が、ワイルドカードの腕つきの `match` で想定の番号になる。`CompareFunction` の既定は `Always`、`needs_ref_value` は `Never`・`Always` だけ `false` で、8 値は `HashSet` で別の値になる |
 | 同上 | `depth_config_is_built_from_outside` | 構造体式で `DepthConfig` を作れ、コピーの後も元を使え、欄の違いで `PartialEq` が分かれる |
 | 同上 | `render_encoder_is_static` | `RenderEncoder` が `'static` |
 

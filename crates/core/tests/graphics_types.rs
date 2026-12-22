@@ -389,6 +389,22 @@ fn value_types_have_listed_variants() {
     assert_eq!(compare(CompareFunction::NotEqual), 5);
     assert_eq!(compare(CompareFunction::GreaterEqual), 6);
     assert_eq!(compare(CompareFunction::Always), 7);
+
+    assert_eq!(CompareFunction::default(), CompareFunction::Always);
+    let mut seen = std::collections::HashSet::new();
+    for (c, uses_ref) in [
+        (CompareFunction::Never, false),
+        (CompareFunction::Less, true),
+        (CompareFunction::Equal, true),
+        (CompareFunction::LessEqual, true),
+        (CompareFunction::Greater, true),
+        (CompareFunction::NotEqual, true),
+        (CompareFunction::GreaterEqual, true),
+        (CompareFunction::Always, false),
+    ] {
+        assert_eq!(c.needs_ref_value(), uses_ref, "{c:?}");
+        assert!(seen.insert(c), "{c:?}");
+    }
 }
 
 #[test]
