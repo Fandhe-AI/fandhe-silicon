@@ -132,3 +132,27 @@ cargo test -p fandhe-silicon-core --features graphics --lib graphics::surface_co
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::surface_config
 cargo test -p fandhe-silicon-core --features graphics --test surface_config
 ```
+
+## 公開 API の検査と確かめ（4/5）
+
+4/5（#19327）で本リポで観測した事実を記録する。private spec 側の記録に従う（ポインタのみ。TASK-2321）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 型と関数が feature `graphics` の裏に公開されている | `grep -nE 'mod display_info\|pub use display_info\|mod surface_config\|pub use surface_config' crates/core/src/graphics.rs`・`cargo check -p fandhe-silicon-core --features graphics`・`cargo check -p fandhe-silicon-core` | `graphics.rs:1491`〜`:1502` に 2 つの `mod` と `pub use`（公開のパスは型 10・関数 5）。終了コードはどちらも 0 |
+| 2 | 試験の宣言の数 | `grep -c '#\[test\]'` | `display_info.rs` 8・`surface_config.rs` 8・`tests/surface_config.rs` 13 |
+| 3 | 公開テスト | `cargo test -p fandhe-silicon-core --features graphics --test surface_config` | `hdr_info_absent_items_are_none`・`luminance_non_finite_is_none`・`headroom_keeps_sdr_value`・`chromaticity_partial_non_finite_is_none`・`coarse_range_keeps_false_and_absent_apart`・`default_configuration_values`・`default_configuration_keeps_size_unchecked`・`default_configuration_without_formats_is_rejected`・`usage_outside_the_supported_set_is_rejected`・`frame_latency_is_clamped`・`view_formats_accept_only_srgb_difference`・`timestamps_compare_and_subtract`・`configuration_fields_can_be_replaced` の 13 本が passed |
+| 4 | crate の中の試験と doctest | `--features graphics` で `--lib graphics::display_info`・`--lib graphics::surface_config`・`--doc graphics::display_info`・`--doc graphics::surface_config` | 順に 8 passed・8 passed・3 passed・4 passed（failed は全部 0） |
+| 5 | 公開 API の検査 | `make public-api-check`・`make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check`・`make doctest-error-code-check` | 終了コードはいずれも 0。`record:` の行から引いた欄は、順に `public_items_total=32633`・`public_items_total=28761 name_hits_total=0 source_hits_total=0 field_hits_total=0`・`public_items_total=8318 blocking_wait_names_total=0 pipeline_input_violations_total=0`・`sdk_type_refs_total=0 sdk_other_refs_total=0`・`unexpected=0 missing=0 forward_violations=0`。`doctest-error-code-check` は `doctest error codes ok` |
+| 6 | unsafe・依存・`#[ignore]` の増減 | 1/5〜3/5 の commit `03ae1ba9`・`2945a5d6`・`bcd997a7` の `git show <sha> -- Cargo.lock deps-approved.toml`・`git show -U0 <sha> -- crates` の変更行の `unsafe` と `#[ignore` の数、2 つの実装ファイルと `tests/surface_config.rs` の `grep -c`、`grep -n forbid crates/core/src/lib.rs` | 2 つのファイルの差は 3 つの commit とも 0 行。変更行の `unsafe` と `#[ignore` は 0。3 つのファイルの `unsafe` と `#[ignore` は 0。`lib.rs:61` に `#![forbid(unsafe_code)]`。`Cargo.toml` の差は `[[test]]` の `surface_config`（`required-features = ["graphics"]`）だけ |
+| 7 | crate 全体の試験 | `cargo test -p fandhe-silicon-core --features graphics` | 合計 2396 passed・0 failed・0 ignored・終了コード 0 |
+| 8 | main の push の CI（`ci.yml`） | `gh run list`・`gh run view` | `bcd997a7` を祖先に持つ run 50985233921（head `a6a39f2f78914607650188deea1bdf3e99b11b90`）の結論は `success` |
+
+品質ゲートの終了コード: `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make profile-test-count-check`・`make wasm-verify`・`cargo fmt --all -- --check` はいずれも 0。
+
+確かめた base は `bcd997a723e26bfef5042a1ecbb4c1f70620645f`。
+
+### 再実行の契機
+
+- `crates/core/src/graphics/display_info.rs`・`crates/core/src/graphics/surface_config.rs`・`crates/core/tests/surface_config.rs` を変えたとき。
+- 公開 API の検査のスクリプトを変えたとき。
