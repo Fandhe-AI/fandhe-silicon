@@ -62,6 +62,8 @@
 //! spec との対応: TASK-5（ポインタ表記）。
 
 mod compute;
+#[cfg_attr(not(test), allow(dead_code))]
+mod dispatch;
 mod format_query;
 #[cfg(feature = "graphics")]
 mod graphics;
