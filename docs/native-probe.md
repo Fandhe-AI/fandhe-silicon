@@ -61,7 +61,7 @@ cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injectio
 
 ## Metal の device の要る試験（3/4）（TASK-1347）
 
-`crates/contract/src/metal_native_probe_device_tests.rs` が、`run_f32_probe` を Metal の device（`Profile::ComputeOnly`）で呼ぶ。`crates/contract/src/lib.rs` の宣言は feature `backend-metal`・`native-blocking-wait` と単体試験のビルドの下にあり、製品のビルドには入らない。
+`crates/contract/src/metal_native_probe_device_tests.rs` が、`run_f32_probe` を Metal の device（`Profile::ComputeOnly`）で呼ぶ。`crates/contract/src/lib.rs` の宣言は feature `backend-metal`・`native-blocking-wait` と単体試験のビルドの下にあり、製品のビルドには入らない。純粋な部品とその単体試験（下の試験の表の上 3 行）は `crates/contract/src/native_probe_test_shared.rs` にあり、CUDA の試験と共有する。
 
 | 項目 | 値 |
 | ---- | ---- |
@@ -77,7 +77,7 @@ cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injectio
 | `subgroup_sum_f32_native_probe`・`subgroup_sum_f32_gpu_emulated_probe`・`atomic_add_native_probe`・`atomic_add_gpu_emulated_probe` | macOS（`#[ignore]` 付き） | `Ok` と出力の長さ 3。`probe op=<名前> route=<N または G> bits=<3 つの 16 進>` の 1 行を標準出力へ書く。判定の値は固定しない |
 
 ```sh
-cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib metal_native_probe_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib native_probe_test_shared::pure_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib metal_native_probe_device_tests::device -- --ignored --nocapture
 ```
 
@@ -92,7 +92,7 @@ make verify
 
 private spec 側の記録に従う（ポインタのみ）。
 
-時点のコミット: `255e7052`。
+時点のコミット: `255e7052`。以下の記録は、純粋な部品を `native_probe_test_shared` へ切り出す前のもの。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | ---- | ---- | ---- | ---- |
@@ -133,7 +133,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 
 ## CUDA の device の要る試験（TASK-1349）
 
-`crates/contract/src/cuda_native_probe_device_tests.rs` が、`run_f32_probe` を CUDA の device（`Profile::ComputeOnly`）で呼ぶ。`crates/contract/src/lib.rs` の宣言は単体試験のビルド・feature `backend-cuda`・`native-blocking-wait`・wasm32 以外の下にあり、製品のビルドには入らない。
+`crates/contract/src/cuda_native_probe_device_tests.rs` が、`run_f32_probe` を CUDA の device（`Profile::ComputeOnly`）で呼ぶ。`crates/contract/src/lib.rs` の宣言は単体試験のビルド・feature `backend-cuda`・`native-blocking-wait`・wasm32 以外の下にあり、製品のビルドには入らない。純粋な部品とその単体試験（下の試験の表の上 3 行）は `crates/contract/src/native_probe_test_shared.rs` にあり、Metal の試験と共有する。
 
 | 項目 | 値 |
 | ---- | ---- |
@@ -149,6 +149,6 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 | `subgroup_sum_f32_native_probe`・`subgroup_sum_f32_gpu_emulated_probe`・`atomic_add_native_probe`・`atomic_add_gpu_emulated_probe` | CUDA の device（`#[ignore]` 付き） | `Ok` と出力の長さ 3。`probe op=<名前> route=<N または G> bits=<3 つの 16 進>` の 1 行を標準出力へ書く。判定の値は固定しない |
 
 ```sh
-cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib cuda_native_probe_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_probe_test_shared::pure_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib cuda_native_probe_device_tests::device -- --ignored --nocapture
 ```
