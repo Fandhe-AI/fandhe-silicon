@@ -1,9 +1,10 @@
-//! `dispatch_ex` の引数を記録の時点に照らす関数と、照らしを通った記録の型。device に触らない。
+//! `dispatch_ex` の引数を記録の時点に照らす関数と、記録の型と、記録から束縛の書き込みを計画する関数。device に触らない。
 //!
 //! spec との対応: TASK-791（ポインタ表記）。
 
 use std::collections::BTreeSet;
 
+use ash::vk;
 use fandhe_silicon_core::error::ContractError;
 
 use super::RecordedBuffer;
@@ -27,6 +28,54 @@ pub(super) struct DispatchRecord {
     pub(super) buffers: Vec<(u32, RecordedBuffer, u64)>,
     pub(super) constants: DispatchConstants,
     pub(super) dims: [u32; 3],
+}
+
+/// 投入の時に dispatch 1 件が使うパイプライン・pipeline layout・記述子セット。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DispatchTarget {
+    pub(super) pipeline: vk::Pipeline,
+    pub(super) layout: vk::PipelineLayout,
+    pub(super) set: vk::DescriptorSet,
+}
+
+/// 記述子セットの 1 つの番号へ書く内容。`range` は `offset` より後ろの残りの長さ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BindingWrite<B> {
+    pub(super) slot: u32,
+    pub(super) buffer: B,
+    pub(super) offset: u64,
+    pub(super) range: u64,
+}
+
+/// 記録の束縛を、記録の並び（slot の昇順）のまま書き込みの列にする。
+///
+/// `lookup` は識別子から（バッファ, 長さ）を引く。引けないか、`offset` が長さ以上なら `InvalidArgument`。
+pub(super) fn binding_writes<B>(
+    record: &DispatchRecord,
+    lookup: impl Fn(u64) -> Option<(B, u64)>,
+) -> Result<Vec<BindingWrite<B>>, ContractError> {
+    record
+        .buffers
+        .iter()
+        .map(|&(slot, recorded, offset)| {
+            let (buffer, len) = lookup(recorded.buffer_id)
+                .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
+            let range = len
+                .checked_sub(offset)
+                .filter(|range| *range > 0)
+                .ok_or_else(|| {
+                    invalid(format_args!(
+                        "binding slot {slot} offset is not less than the buffer length"
+                    ))
+                })?;
+            Ok(BindingWrite {
+                slot,
+                buffer,
+                offset,
+                range,
+            })
+        })
+        .collect()
 }
 
 /// 束縛 1 件の引数。`buffer_len` は確保の長さ。
@@ -414,6 +463,35 @@ mod tests {
             assert_eq!(check_dispatch_dims(dims, max), Err(over.clone()));
         }
         assert_eq!(check_dispatch_dims([9, 0, 1], max), Err(zero));
+    }
+
+    #[test]
+    fn binding_writes_cover_the_rest_of_each_buffer_in_slot_order() {
+        let record = record_of(&[0, 3], &[arg(3, B, 16, 64), arg(0, A, 0, 32)], &[]).unwrap();
+        let lookup = |len: u64| move |id: u64| Some((id * 10, len));
+        let write = |slot, buffer, offset, range| BindingWrite {
+            slot,
+            buffer,
+            offset,
+            range,
+        };
+        assert_eq!(
+            binding_writes(&record, lookup(64)),
+            Ok(vec![write(0, 10, 0, 64), write(3, 20, 16, 48)])
+        );
+        assert_eq!(
+            binding_writes(&record, lookup(17)),
+            Ok(vec![write(0, 10, 0, 17), write(3, 20, 16, 1)])
+        );
+        let outside =
+            rejected("dispatch_ex: binding slot 3 offset is not less than the buffer length");
+        for len in [16, 15] {
+            assert_eq!(binding_writes(&record, lookup(len)), Err(outside.clone()));
+        }
+        assert_eq!(
+            binding_writes(&record, |_| None::<(u64, u64)>),
+            Err(rejected("unknown buffer handle"))
+        );
     }
 
     // COMP-112

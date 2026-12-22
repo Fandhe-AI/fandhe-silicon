@@ -1,6 +1,7 @@
 //! 名前を付けた group と、その中で device を指す rank の型（TASK-1801）。
 //!
-//! rank `r` は `new` に渡したスライスの添字 `r` の device を指す。背後実装には device の種類と世代だけを問い合わせる。
+//! rank `r` は `new` に渡したスライスの添字 `r` の device を指す。
+//! 集合通信の完了は [`CollectiveCompletion`] で見る。
 
 use core::fmt;
 use std::collections::HashMap;
@@ -8,6 +9,12 @@ use std::collections::HashMap;
 use crate::capability::BackendKind;
 use crate::device::Device;
 use crate::error::ContractError;
+
+mod completion;
+
+pub use completion::{
+    __BackendCollectiveOperation, __BackendCollectiveUses, CollectiveCompletion, CollectiveStatus,
+};
 
 /// rank で引ける、名前付きの device の借用の列。
 ///
