@@ -59,7 +59,7 @@ pool の大きさは storage buffer が `4 × slots の数` 個で、`slots` が
 | ほか（`create_compute_pipelines`） | `ArtifactRejected { kind: "compute-pipeline" }` |
 | ほか（set layout・pipeline layout・記述子 pool の作成） | `BackendFailure` |
 
-どの値も、失敗した呼び出しの名前と結果コードを持つ。`BackendFailure` の `op` は呼び出しの名前。
+`DeviceLost` 以外の値は、失敗した呼び出しの名前と結果コードを持つ。`BackendFailure` の `op` は呼び出しの名前。
 
 ## device の破棄での解放
 
