@@ -218,15 +218,11 @@ fn reject(message: String) -> Result<(), ContractError> {
 
 /// 記述子の値の規則を照らし、最初に当たった 1 件を `InvalidArgument` で返す。
 ///
-/// 呼ぶ側は先に、ロスト・別の device・表に無い handle を照らし、`view_mask` があれば
-/// [`check_view_mask`]・[`view_mask_requirements`](crate::graphics::view_mask_requirements)
-/// （`check_requirements`）・[`check_view_mask_limit`](crate::graphics::check_view_mask_limit)
-/// の順に通してから呼ぶ。
-///
-/// `facts` は置かれた添付ごとに 1 回ずつ、色（枠の順）・深度・ステンシル・解決先（枠の順）で呼ぶ。
-/// `facts` の `Err` はそのまま返し、以後は呼ばない。色の並びが長すぎるときは 1 回も呼ばない。
-/// 能力が要る組は拒まず、返す値の [`CheckedRenderPass::stores_and_resolves`] と
-/// [`CheckedRenderPass::depth_stencil_placement`] で知らせる。
+/// - 前提: ロスト・別の device・表に無い handle を照らし、`view_mask` があれば次をこの順に通してから呼ぶ。
+///   [`check_view_mask`]・[`view_mask_requirements`](super::view_mask_requirements)（`check_requirements`）・[`check_view_mask_limit`](super::check_view_mask_limit)
+/// - `facts`: 置かれた添付ごとに 1 回ずつ、色（枠の順）・深度・ステンシル・解決先（枠の順）で呼ぶ。色の並びが長すぎるときは呼ばない。
+/// - エラー: `facts` の `Err` はそのまま返し、以後は呼ばない。
+/// - 戻り値: 能力が要る組は拒まず、[`CheckedRenderPass::stores_and_resolves`] と [`CheckedRenderPass::depth_stencil_placement`] で知らせる。
 ///
 /// ```
 /// use fandhe_silicon_core::graphics::{
