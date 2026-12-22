@@ -27,7 +27,8 @@ use super::validate_uniformity::check_uniformity;
 use super::validate_usage::check_entry_usage;
 use crate::binding::ShaderStageSet;
 use crate::capability::{
-    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    LimitsTable,
 };
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity};
 use crate::error::ContractError;
@@ -71,6 +72,7 @@ impl Budget {
 }
 
 /// 検証の失敗。診断は重大度 `Error` の 1 件で、拒否の値と同じ内容を持つ。
+/// 受けない束縛を指す `Unsupported` のときは、診断が空になる。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationFailure {
     diagnostics: Vec<CompileDiagnostic>,
@@ -127,6 +129,14 @@ impl ValidationFailure {
         Self::rejection(error, location)
     }
 
+    /// 診断を持たない `Unsupported` の失敗。
+    pub(super) fn unsupported(op: &'static str, backend: BackendKind) -> Self {
+        Self {
+            diagnostics: Vec::new(),
+            rejection: ContractError::Unsupported { op, backend },
+        }
+    }
+
     /// 診断の一覧。
     pub fn diagnostics(&self) -> &[CompileDiagnostic] {
         &self.diagnostics
@@ -145,8 +155,10 @@ impl ValidationFailure {
 
 impl std::fmt::Display for ValidationFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let message = self.diagnostics.first().map_or("", |d| d.message.as_str());
-        write!(f, "wgsl validation error: {message}")
+        match self.diagnostics.first() {
+            Some(d) => write!(f, "wgsl validation error: {}", d.message),
+            None => write!(f, "wgsl validation error: {}", self.rejection),
+        }
     }
 }
 

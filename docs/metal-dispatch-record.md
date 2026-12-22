@@ -263,3 +263,35 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 178 → 179（足したのは 8×8×8 の GEMM の投入と CPU の参照との比べの 1 本。所在は [metal-compile-options](metal-compile-options.md)） | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
+
+## バッファの表の錠を取る回数（TASK-67 の 1/5）
+
+`dispatch_ex` と `dispatch_checked` は、束縛ごとに同じ錠を取り直さない。`dispatch_ex` は、全部の束縛のハンドルを device の識別子、表、世代の順に照らしてから、用途を照らす。
+
+| 所 | 事実 |
+| -- | ---- |
+| `lock_buffers` | バッファの表の錠を取る。試験のビルドだけ、取った回数を `buffers_lock_calls` に数える |
+| `with_buffer` | 呼び出し側が錠を取った表を受け、device の識別子、表、世代の順に照らす。錠は取らない |
+| `dispatch_ex` | パイプラインの表の錠を放した後に 1 回取り、全部の束縛のハンドルと長さ、続けて全部の束縛の用途を照らして放す |
+| `dispatch_checked` | 引数の宣言の照らしの間に 1 回取り、`dispatch_ex` を呼ぶ前に放す |
+| `Pipelines` の `map` | `BindingLayout` を `Arc` で持ち、`dispatch_ex` は `slots` を写さずに読む |
+
+所在は `grep -n 'fn lock_buffers\|fn with_buffer<\|fn dispatch_ex(\|fn dispatch_checked(' crates/contract/src/backend_metal.rs` で確かめる。
+
+束縛が n 件（n は 1 以上）のときの、1 回の呼び出しで取る回数（コードから読める値）。
+
+| 入口 | 束縛ごとに取る形 | この形 |
+| ---- | ---------------- | ------ |
+| `dispatch_ex` | 2n | 1 |
+| `dispatch_checked`（宣言の照らしが通るとき） | 3n | 2 |
+
+`imp::device_tests::dispatch` の試験（`#[ignore]` 付き。device の要る試験は流していない）。
+
+| 試験 | 入力と期待 |
+| ---- | ---------- |
+| `each_record_takes_the_buffer_table_lock_a_fixed_number_of_times` | 束縛 1 件と 3 件。回数の差は `dispatch_ex` が 1、`dispatch_checked` が 2 |
+| `a_later_unknown_handle_is_reported_before_an_earlier_usage_shortage` | 1 件目の用途が足りず、3 件目が表に無い。3 件目のハンドルの文が返り、記録は増えない |
+
+別の device の束縛が用途の照らしより先に断られることは、`crates/contract/tests/backend_metal_usage_binding.rs` の `binding_handle_checks_come_before_the_usage_check` が確かめる。
+
+行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 347 → 349。数えたコマンド: `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`
