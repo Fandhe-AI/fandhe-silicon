@@ -111,6 +111,65 @@ cargo check -p fandhe-silicon-core
 make wasm-verify
 ```
 
+## アクセスと形式の能力の照らし（5/6）
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 実装 | `crates/core/src/texture/storage_access.rs` |
+| 公開のパス | `fandhe_silicon_core::texture::STORAGE_TEXTURE_READ_WRITE`・`fandhe_silicon_core::texture::validate_storage_texture_capability` |
+| feature の条件 | なし |
+
+`STORAGE_TEXTURE_READ_WRITE` の綴りは `cap:STORAGE_TEXTURE_READ_WRITE`。
+
+`validate_storage_texture_capability(access, format, caps)` は、アクセスに応じて次を問い合わせる。
+
+| `access` | device の鍵 | 形式の要素 |
+| -------- | ----------- | ---------- |
+| `WriteOnly` | なし | `StorageWriteOnly` |
+| `ReadOnly` | なし | `StorageReadOnly` |
+| `ReadWrite` | `STORAGE_TEXTURE_READ_WRITE` | `StorageReadWrite` |
+| `Atomic` | `FEATURE_TEXTURE_ATOMIC` | `StorageAtomic` |
+
+照らす順は次のとおりで、足りない段があればそこで返る。要る段階はどちらも `S2`。
+
+1. device の鍵（`ReadWrite`・`Atomic` だけ）。足りなければ `CapabilityInsufficient` で、`feature` はその鍵。この場合は形式の能力を問い合わせない。
+2. 形式の要素。足りなければ `CapabilityInsufficient` で、`feature` は形式の鍵、`actual` は要素の段階。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test texture_storage_capability
+cargo test -p fandhe-silicon-core --doc validate_storage_texture_capability
+```
+
+## dispatch の中の範囲の重なりの検査（6/6）
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 実装 | `crates/core/src/texture/storage_access.rs` |
+| 公開のパス | `fandhe_silicon_core::texture::DispatchTextureUse`・`fandhe_silicon_core::texture::validate_dispatch_texture_uses` |
+| feature の条件 | なし |
+
+`DispatchTextureUse` はテクスチャの束縛 1 つを表す。`storage(texture, view, access)` は `access.writes()` が真なら書き込む束縛で、`sampled(texture, view)` は読むだけの束縛。
+
+`validate_dispatch_texture_uses(uses)` は、同じテクスチャ（device・世代・番号がそろう）の束縛どうしで、mip の段の範囲と層の範囲を照らす。
+
+| 束縛の組 | 結果 |
+| -------- | ---- |
+| 同じテクスチャで段と層の両方が重なり、どちらかが書き込む（書き込みどうしを含む） | `InvalidArgument` |
+| 同じテクスチャで段と層の両方が重なり、どちらも読むだけ | Ok |
+| 同じテクスチャで段か層のどちらかが重ならない | Ok |
+| device・世代・番号のどれかが違うテクスチャ | Ok |
+| 束縛が 0 件か 1 件 | Ok |
+
+呼び出し側は、その dispatch の全部のテクスチャの束縛（配列の束縛は要素ごと）を `uses` に渡す。関数は渡された束縛だけを照らす。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test texture_storage_capability
+```
+
 ## 段の表
 
 | 段 | Issue | 内容 |
@@ -119,5 +178,7 @@ make wasm-verify
 | 2/4 | #7744 | 束縛の用途とシェーダーとの照合 |
 | 3/4 | #7745 | 項目ごとの受理と拒否の入力の試験 |
 | 4/4 | #7746 | 完了の条件の確かめ |
+| 5/6 | #22792 | アクセスと形式の能力の照らし |
+| 6/6 | #22793 | dispatch の中の範囲の重なりの検査 |
 
 親 Issue は #1823。

@@ -4,10 +4,21 @@
 //! 値だけを扱う型で、背後実装の API は呼ばない。
 //! 書く・読むの問いは [`StorageTextureAccess::writes`]・[`StorageTextureAccess::reads`] が返す。
 //! 束縛の用途と、配置とシェーダーの形式・アクセスの照合を値だけで照らす純粋関数も置く。
+//! 1 回の dispatch の中の束縛どうしの範囲の重なりを照らす関数も置く。
 
-use super::{TextureUsage, TextureUsageRole, validate_texture_usage_for_role};
+use super::{
+    ResolvedTextureView, TextureHandle, TextureUsage, TextureUsageRole,
+    validate_texture_usage_for_role,
+};
+use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
+use crate::capability_requirement::{Requirement, check_requirements, satisfies};
 use crate::error::ContractError;
+use crate::feature_key::FEATURE_TEXTURE_ATOMIC;
 use crate::texture_format::TextureFormat;
+use crate::texture_format_features::{TextureFormatFeature, format_key};
+
+/// storage texture を `ReadWrite` で束縛できるかを問う鍵。
+pub const STORAGE_TEXTURE_READ_WRITE: FeatureId = FeatureId("cap:STORAGE_TEXTURE_READ_WRITE");
 
 /// storage texture の束縛のアクセス。書く・読むは `writes`・`reads` で問う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,6 +152,185 @@ pub fn validate_storage_texture_shader_access(
     Err(ContractError::InvalidArgument(format!(
         "C2: shader access {shader_access:?} is not allowed for layout access {layout_access:?}"
     )))
+}
+
+/// 宣言したアクセスと形式を、device の能力の問合せの値に照らす。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// static LIMITS: LimitsTable = LimitsTable {
+///     max_buffer_bytes: 0,
+///     max_dispatch_dims: [0, 0, 0],
+///     max_texture_size: 0,
+/// };
+/// struct Dev;
+/// impl Capabilities for Dev {
+///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+///         CapabilityLevel::Unsupported
+///     }
+///     fn limits(&self) -> &LimitsTable {
+///         &LIMITS
+///     }
+/// }
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::texture::{
+///     STORAGE_TEXTURE_READ_WRITE, StorageTextureAccess, validate_storage_texture_capability,
+/// };
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+///
+/// let r = validate_storage_texture_capability(
+///     StorageTextureAccess::ReadWrite,
+///     TextureFormat::R32Float,
+///     &Dev,
+/// );
+/// assert_eq!(
+///     r,
+///     Err(ContractError::CapabilityInsufficient {
+///         feature: STORAGE_TEXTURE_READ_WRITE,
+///         required: CapabilityLevel::S2,
+///         actual: CapabilityLevel::Unsupported,
+///     })
+/// );
+/// ```
+///
+/// # Errors
+///
+/// 次の順に照らし、最初に当たった 1 件を返す。どれも要る段階は `S2`。
+///
+/// 1. `ReadWrite` で `STORAGE_TEXTURE_READ_WRITE` が、`Atomic` でテクスチャの atomic の機能が足りない:
+///    `ContractError::CapabilityInsufficient`（`feature` はその鍵）。
+/// 2. 形式の、そのアクセスの要素が足りない: `ContractError::CapabilityInsufficient`
+///    （`feature` は形式の鍵、`actual` は要素の段階）。形式の鍵が無い形式は `ContractError::InvalidArgument`。
+pub fn validate_storage_texture_capability<C: Capabilities + ?Sized>(
+    access: StorageTextureAccess,
+    format: TextureFormat,
+    caps: &C,
+) -> Result<(), ContractError> {
+    let (key, element) = match access {
+        StorageTextureAccess::WriteOnly => (None, TextureFormatFeature::StorageWriteOnly),
+        StorageTextureAccess::ReadOnly => (None, TextureFormatFeature::StorageReadOnly),
+        StorageTextureAccess::ReadWrite => (
+            Some(STORAGE_TEXTURE_READ_WRITE),
+            TextureFormatFeature::StorageReadWrite,
+        ),
+        StorageTextureAccess::Atomic => (
+            Some(FEATURE_TEXTURE_ATOMIC),
+            TextureFormatFeature::StorageAtomic,
+        ),
+    };
+    if let Some(feature) = key {
+        check_requirements(
+            caps,
+            &[Requirement {
+                feature,
+                required: CapabilityLevel::S2,
+            }],
+        )?;
+    }
+    let feature = format_key(format).ok_or_else(|| {
+        ContractError::InvalidArgument(format!(
+            "storage texture [format]: texture format {format:?} has no capability key"
+        ))
+    })?;
+    let actual = caps.texture_format_features(format).feature(element).level;
+    if satisfies(actual, CapabilityLevel::S2) {
+        Ok(())
+    } else {
+        Err(ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+            actual,
+        })
+    }
+}
+
+/// 1 回の dispatch で使うテクスチャの束縛 1 つ。
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchTextureUse<'a> {
+    texture: &'a TextureHandle,
+    view: ResolvedTextureView,
+    writes: bool,
+}
+
+impl<'a> DispatchTextureUse<'a> {
+    /// storage texture の束縛。書き込むかは `access` で決まる。
+    #[must_use]
+    pub const fn storage(
+        texture: &'a TextureHandle,
+        view: ResolvedTextureView,
+        access: StorageTextureAccess,
+    ) -> Self {
+        Self {
+            texture,
+            view,
+            writes: access.writes(),
+        }
+    }
+
+    /// 標本化するテクスチャの束縛。
+    #[must_use]
+    pub const fn sampled(texture: &'a TextureHandle, view: ResolvedTextureView) -> Self {
+        Self {
+            texture,
+            view,
+            writes: false,
+        }
+    }
+
+    /// 同じテクスチャの束縛をまとめる値。
+    fn key(&self) -> (u64, u64, u64) {
+        (
+            self.texture.__backend_device_id(),
+            self.texture.__backend_generation(),
+            self.texture.__backend_id(),
+        )
+    }
+}
+
+/// 始まりと数で表した 2 つの範囲が重なるか。
+fn ranges_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+}
+
+/// 書き込むアクセスで束縛した範囲（mip の段と層）を、同じ dispatch の別の束縛が使わないことを照らす。
+///
+/// `uses` は、その dispatch が使う全部の組の、全部のテクスチャの束縛（配列の束縛は要素ごと）を渡す。
+/// 書き込む束縛どうしの重なりも拒む。読むだけの束縛どうしの重なりは通す。
+/// 面の違いは見ない（同じ段と層なら重なりと扱う）。
+///
+/// # Errors
+///
+/// 重なりがあれば `ContractError::InvalidArgument`。
+pub fn validate_dispatch_texture_uses(
+    uses: &[DispatchTextureUse<'_>],
+) -> Result<(), ContractError> {
+    let mut sorted: Vec<&DispatchTextureUse<'_>> = uses.iter().collect();
+    sorted.sort_by_key(|u| u.key());
+    for group in sorted.chunk_by(|a, b| a.key() == b.key()) {
+        for (i, written) in group.iter().enumerate().filter(|(_, u)| u.writes) {
+            let overlaps = |other: &DispatchTextureUse<'_>| {
+                let (a, b) = (&written.view, &other.view);
+                ranges_overlap(
+                    (a.base_mip_level(), a.mip_level_count()),
+                    (b.base_mip_level(), b.mip_level_count()),
+                ) && ranges_overlap(
+                    (a.base_array_layer(), a.array_layer_count()),
+                    (b.base_array_layer(), b.array_layer_count()),
+                )
+            };
+            if group
+                .iter()
+                .enumerate()
+                .any(|(j, other)| i != j && overlaps(other))
+            {
+                return Err(ContractError::InvalidArgument(
+                    "texture subresource written by one binding is used by another binding in the same dispatch"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

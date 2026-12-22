@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use super::acceptance::EnabledExtensions;
+use super::acceptance::{AddressSpace, EnabledExtensions};
 use super::ast::{Declaration, Expression, FunctionDecl};
 use super::check::{CheckedModule, check_source};
 use super::const_eval::ConstEvaluator;
@@ -19,6 +19,7 @@ use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies, observe_reached_bodies};
+use super::types::Type;
 use super::validate::{Budget, EntryPoint, ValidationFailure, validate};
 use super::validate_accept::{Acceptor, RuleFailure};
 use super::validate_entry::check_entry_io_with;
@@ -72,7 +73,7 @@ impl WgslBinding {
 
 /// 検証を通した compute の入口点。
 ///
-/// 外から構造体式では作れない。[`validate_compute`] が返す。
+/// 外から構造体式では作れない。[`validate_compute`] と [`validate_compute_for_slots`] が返す。
 ///
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::wgsl::ValidatedCompute;
@@ -83,6 +84,7 @@ impl WgslBinding {
 pub struct ValidatedCompute {
     entry_point: String,
     workgroup_size: [u32; 3],
+    storage_buffer_bindings: Vec<WgslBinding>,
 }
 
 impl ValidatedCompute {
@@ -94,6 +96,49 @@ impl ValidatedCompute {
     /// `override` を代入した後の `@workgroup_size`。省いた次元は 1。
     pub fn workgroup_size(&self) -> [u32; 3] {
         self.workgroup_size
+    }
+
+    /// 入口点から届く `var<storage>` の組。`(group, binding)` の昇順で重複なし。
+    ///
+    /// 要素が `binding_array` の `var<storage>` も含む。
+    ///
+    /// ```
+    /// # use fandhe_silicon_core::capability::{
+    /// #     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+    /// # };
+    /// # use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+    /// # use fandhe_silicon_core::value_key::ValueKey;
+    /// use fandhe_silicon_core::wgsl::{WgslBinding, validate_compute_for_slots};
+    /// # struct Caps;
+    /// # static LIMITS: LimitsTable = LimitsTable {
+    /// #     max_buffer_bytes: u64::MAX,
+    /// #     max_dispatch_dims: [u32::MAX; 3],
+    /// #     max_texture_size: u32::MAX,
+    /// # };
+    /// # impl Capabilities for Caps {
+    /// #     fn query(&self, _: FeatureId) -> CapabilityLevel { CapabilityLevel::S2 }
+    /// #     fn limits(&self) -> &LimitsTable { &LIMITS }
+    /// #     fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+    /// #         LimitValueQuery::with_value(
+    /// #             CapabilityLevel::S2,
+    /// #             Some(CapabilityEvidence::RuntimeApi),
+    /// #             LimitValue::Integer(1024),
+    /// #         )
+    /// #         .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+    /// #     }
+    /// # }
+    /// let source = "@group(0) @binding(1) var<storage, read_write> a: array<u32>;\n\
+    ///     @group(0) @binding(0) var<storage, read> b: array<u32>;\n\
+    ///     @compute @workgroup_size(1) fn main() { a[0] = b[0]; }";
+    /// let ok = validate_compute_for_slots(source, "main", &[0, 1], &[], &Caps, BackendKind::Metal)
+    ///     .unwrap();
+    /// assert_eq!(
+    ///     ok.storage_buffer_bindings(),
+    ///     [WgslBinding::new(0, 0), WgslBinding::new(0, 1)]
+    /// );
+    /// ```
+    pub fn storage_buffer_bindings(&self) -> &[WgslBinding] {
+        &self.storage_buffer_bindings
     }
 }
 
@@ -213,6 +258,110 @@ pub fn validate_compute<C: Capabilities + ?Sized>(
     capabilities: &C,
     backend: BackendKind,
 ) -> Result<ValidatedCompute, ValidationFailure> {
+    validate_with_bindings(
+        source,
+        entry_point,
+        BindingRule::Set(bindings),
+        constants,
+        capabilities,
+        backend,
+    )
+}
+
+/// 信頼しない WGSL の compute の入口点 1 つ分を、バッファの番号の並び `slots` に照らして検証する。
+///
+/// 段の順と失敗の値は [`validate_compute`] と同じで、束縛の段だけが違う。
+/// 届く `var` のうち受けるのは、`var<private>`・`var<workgroup>` と、`@group(0)` の
+/// `var<storage>`（`binding_array` を除く）。ほかが 1 つでもあれば診断の無い `Unsupported`。
+/// 全部受けるときに、`@binding(n)` の `n` が `slots` に無ければ `ArtifactRejected`。
+/// `slots` の並びと重複は結果に効かず、届かない `var` と `slots` だけにある番号は拒否しない。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::wgsl::validate_compute_for_slots;
+/// # struct Open;
+/// # static LIMITS: LimitsTable = LimitsTable {
+/// #     max_buffer_bytes: u64::MAX,
+/// #     max_dispatch_dims: [u32::MAX; 3],
+/// #     max_texture_size: u32::MAX,
+/// # };
+/// # impl Capabilities for Open {
+/// #     fn query(&self, _: FeatureId) -> CapabilityLevel { CapabilityLevel::S2 }
+/// #     fn limits(&self) -> &LimitsTable { &LIMITS }
+/// # }
+/// let source = "@group(0) @binding(0) var<uniform> a: vec4f;\n\
+///     @compute @workgroup_size(1) fn main() { _ = a; }";
+/// let failure = validate_compute_for_slots(source, "main", &[0], &[], &Open, BackendKind::Metal)
+///     .unwrap_err();
+/// assert!(matches!(failure.to_contract_error(), ContractError::Unsupported { .. }));
+/// assert!(failure.diagnostics().is_empty());
+/// ```
+pub fn validate_compute_for_slots<C: Capabilities + ?Sized>(
+    source: &str,
+    entry_point: &str,
+    slots: &[u32],
+    constants: &[PipelineConstant<'_>],
+    capabilities: &C,
+    backend: BackendKind,
+) -> Result<ValidatedCompute, ValidationFailure> {
+    validate_with_bindings(
+        source,
+        entry_point,
+        BindingRule::Slots { slots, backend },
+        constants,
+        capabilities,
+        backend,
+    )
+}
+
+/// 束縛の段で照らす規則。
+#[derive(Clone, Copy)]
+enum BindingRule<'a> {
+    /// 組の集合に入っていること。
+    Set(&'a [WgslBinding]),
+    /// `@group(0)` の storage のバッファだけを受け、番号が列に入っていること。
+    Slots {
+        slots: &'a [u32],
+        backend: BackendKind,
+    },
+}
+
+/// 型検査の結果で決めた `var` の種類。
+enum VariableKind {
+    /// 束縛を持たない空間（`private`・`workgroup`）。
+    Unbound,
+    /// storage のバッファ。
+    StorageBuffer,
+    /// storage の `binding_array`。
+    StorageArray,
+    /// ほかの空間・参照でない型・型が引けないもの。
+    Other,
+}
+
+fn variable_kind(checker: &Checker<'_>, declaration: u32) -> VariableKind {
+    match checker.module_value(declaration).map(|t| &t.ty) {
+        Some(Type::Reference { space, store }) => match space {
+            AddressSpace::Private | AddressSpace::Workgroup => VariableKind::Unbound,
+            AddressSpace::Storage(_) if matches!(**store, Type::BindingArray { .. }) => {
+                VariableKind::StorageArray
+            }
+            AddressSpace::Storage(_) => VariableKind::StorageBuffer,
+            _ => VariableKind::Other,
+        },
+        _ => VariableKind::Other,
+    }
+}
+
+/// 束縛の段を `rule` で照らし、全部の段の順を実行する。
+fn validate_with_bindings<C: Capabilities + ?Sized>(
+    source: &str,
+    entry_point: &str,
+    rule: BindingRule<'_>,
+    constants: &[PipelineConstant<'_>],
+    capabilities: &C,
+    backend: BackendKind,
+) -> Result<ValidatedCompute, ValidationFailure> {
     check_entry_point_name(entry_point).map_err(carried)?;
     let module = check_source(source).map_err(|f| {
         ValidationFailure::rejection(
@@ -240,9 +389,8 @@ pub fn validate_compute<C: Capabilities + ?Sized>(
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
 
     check_reached(&module, &checker, &evaluator, &evaluation, reached, &budget)?;
-    check_bindings(
-        &checker, &evaluator, unit, source, reached, bindings, &budget,
-    )?;
+    let storage_buffer_bindings =
+        check_bindings(&checker, &evaluator, unit, source, reached, rule, &budget)?;
     let size_span = function
         .attributes
         .iter()
@@ -262,6 +410,7 @@ pub fn validate_compute<C: Capabilities + ?Sized>(
     Ok(ValidatedCompute {
         entry_point: entry.name().to_string(),
         workgroup_size: evaluation.workgroup_size(),
+        storage_buffer_bindings,
     })
 }
 
@@ -308,20 +457,30 @@ fn check_reached(
     observe_reached_bodies(checker, unit, resolution, &observer, &reached.functions).map_err(failed)
 }
 
-/// 届く `var` の `(@group, @binding)` が `bindings` の集合に入っていることを照らす。
+/// 届く `var` の束縛を `rule` に照らし、届く storage の組を昇順・重複なしで返す。
 fn check_bindings(
     checker: &Checker<'_>,
     evaluator: &ConstEvaluator<'_>,
     unit: &super::ast::TranslationUnit,
     source: &str,
     reached: &EntryPoint,
-    bindings: &[WgslBinding],
+    rule: BindingRule<'_>,
     budget: &Budget,
-) -> Result<(), ValidationFailure> {
-    let provided: HashSet<(u32, u32)> = bindings.iter().map(|b| (b.group, b.binding)).collect();
+) -> Result<Vec<WgslBinding>, ValidationFailure> {
+    let (set, slots): (HashSet<(u32, u32)>, HashSet<u32>) = match rule {
+        BindingRule::Set(bindings) => (
+            bindings.iter().map(|b| (b.group, b.binding)).collect(),
+            HashSet::new(),
+        ),
+        BindingRule::Slots { slots, .. } => (HashSet::new(), slots.iter().copied().collect()),
+    };
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
-    for &slot in &reached.variables {
-        let Some(Declaration::Variable(variable)) = usize::try_from(slot)
+    let missing = |span: Span| failed(SemanticError::new(BINDING_MISSING, span));
+    let mut storage = Vec::new();
+    // 受けない束縛を番号の不足より先に返すため、最初の不足の位置はループの後で返す。
+    let mut first_missing = None;
+    for &declaration in &reached.variables {
+        let Some(Declaration::Variable(variable)) = usize::try_from(declaration)
             .ok()
             .and_then(|i| unit.declarations.get(i))
         else {
@@ -329,13 +488,39 @@ fn check_bindings(
         };
         budget.tick(1, variable.span).map_err(failed)?;
         let key = variable_binding(checker, evaluator, variable, source).map_err(failed)?;
-        if let Some(key) = key
-            && !provided.contains(&key)
+        let kind = variable_kind(checker, declaration);
+        if let (VariableKind::StorageBuffer | VariableKind::StorageArray, Some((group, binding))) =
+            (&kind, key)
         {
-            return Err(failed(SemanticError::new(BINDING_MISSING, variable.span)));
+            storage.push(WgslBinding::new(group, binding));
+        }
+        match rule {
+            BindingRule::Set(_) => {
+                if let Some(key) = key
+                    && !set.contains(&key)
+                {
+                    return Err(missing(variable.span));
+                }
+            }
+            BindingRule::Slots { backend, .. } => match (kind, key) {
+                (VariableKind::Unbound, None) => {}
+                (VariableKind::StorageBuffer, Some((0, binding))) => {
+                    if !slots.contains(&binding) {
+                        first_missing.get_or_insert(variable.span);
+                    }
+                }
+                _ => {
+                    return Err(ValidationFailure::unsupported("create_pipeline", backend));
+                }
+            },
         }
     }
-    Ok(())
+    if let Some(span) = first_missing {
+        return Err(missing(span));
+    }
+    storage.sort_unstable_by_key(|b| (b.group, b.binding));
+    storage.dedup();
+    Ok(storage)
 }
 
 /// 受理の規則を本物の能力で走らせ直し、言語拡張と暗に入る型も照らす。
