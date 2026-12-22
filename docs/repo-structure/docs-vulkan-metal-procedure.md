@@ -18,5 +18,6 @@
 ├── docs/repo-structure-details.md  # リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引
 ├── docs/repo-structure/      # リポジトリ構造の詳細: `docs/` の一覧（`CLAUDE.md` の Repository Structure から移したツリーの行。原文のまま）
 ├── docs/rules/               # `.claude/rules/contract-shaping-escalation.md` から移した細目（原文のまま）
+├── docs/claude-md-details.md  # `CLAUDE.md` から原文のまま移した詳細
 ├── docs/spec/                # private submodule（明示取得が必要）
 ```

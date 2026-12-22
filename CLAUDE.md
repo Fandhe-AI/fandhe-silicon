@@ -114,6 +114,7 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 | [poc-carry-over.md](.claude/rules/poc-carry-over.md) | PoC の隔離 workspace から持ち込むときの守り方（依存グラフに足場 0 件・記録を写さない・測定 → 製品の一方向。区分の正は private spec） |
 | [private-context.md](.claude/rules/private-context.md) | 自動実装のエージェントが TASK の材料を読む置き場（`.git` の中の抜粋）・無ければ止める・spec リポへ書き込まない・公開側に書き写さない・親を閉じるコメントの形（P0） |
 | [context-budget.md](.claude/rules/context-budget.md) | context 予算（CLAUDE.md・`paths:` の無い rules・agents の上限と、書き足すときの原則） |
+| [worktree.md](.claude/rules/worktree.md) | worktree を作成・削除・棚卸しする前に必ず読む（`paths:` 付き。置き場は `_/worktrees/`、操作は `manage-worktrees`） |
 
 ## Current Skills
 
@@ -123,19 +124,7 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 
 ### Fandhe-AI/agent-cli-skills（ワークフロー）
 
-| スキル | 用途 |
-| ------ | ---- |
-| create-commit | Conventional Commits 形式のコミット作成 |
-| create-pr | PR 作成（OWASP チェック込み） |
-| create-issue / create-issue-tree / update-issue-tree | Issue・Issue ツリーの作成と棚卸し |
-| create-plan | 実装計画の作成（`_/local-plans/`） |
-| implement-issue / implement-issue-tree | Issue 単体実装 / ツリー並列実装 |
-| implement-review / implement-review-pr | ローカル diff / PR のレビュー |
-| comment-code | code-comment-style に従ったコメント補強 |
-| update-docs | CLAUDE.md の更新 |
-| init-claude / update-claude | `.claude/` 体系の初期化 / 差分充実 |
-| setup-repo-guards | CI ガード・branch protection 導入 |
-| contribute-skill | スキル改修の upstream 貢献 |
+ワークフロースキルの一覧と用途は [docs/claude-md-details.md](docs/claude-md-details.md) を参照。
 
 ### Fandhe-AI/agent-reference-skills（リファレンス）
 
@@ -163,6 +152,7 @@ main セッションは計画・委譲・レビュー・統合に徹し、ファ
 - **EditorConfig**: 生成・編集したファイルは editorconfig-checker を通す（pre-commit で staged を検査）。`*.rs` は 4 スペース、staged の `*.rs` は pre-commit で `rustfmt --check`
 - **セキュリティレビュー**: PR 作成前に OWASP Top 10・秘密情報・spec 漏えいを確認（[security](.claude/rules/security.md)）
 - **ユーザー承認フロー**: implement-issue は計画承認後に実装。依存追加・Issue 起票・スコープ外対応はユーザー承認を経る
+- **開発原則**: 設計・実装・レビュー・デバッグで判断に迷ったら、`dev-principles` の索引から場面に合う原則を選び、`references/<群>.md` の該当節だけを読む（本書と rules の規約が優先）
 
 ## hooks（settings.json）
 
