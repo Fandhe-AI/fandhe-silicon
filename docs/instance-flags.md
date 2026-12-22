@@ -68,8 +68,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ## STRICT を立てたときの機能 ID の絞り（3/6）
 
 `strict_gate` は `InstanceFlags::STRICT_WEBGPU_COMPLIANCE` を立てたときに、能力の問合せの機能 ID の答えを絞る。
-`is_strictly_allowed` が true の 18 の鍵と、機能の問合せの鍵の一覧（`FEATURE_QUERY_KEYS`）に入らない鍵は、旗の有無に依らず答えを変えない。
-旗があり、一覧に入っていて、18 の鍵の外の鍵は、段階 `Unsupported`・理由 `NotSupported`・根拠なしの値になる。元の答えが `Unsupported` で別の理由でも、`NotSupported` に置き換わる。
+`is_strictly_allowed` が true の 18 の鍵、`FEATURE_SURFACE`、`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・`TEXTURE_MULTISAMPLE`、`feature:` でも `cap:` でも始まらない鍵は、旗の有無に依らず答えを変えない。
+旗があるとき、`feature:` か `cap:` で始まる残りの鍵は、段階 `Unsupported`・理由 `NotSupported`・根拠なしの値になる。元の答えが `Unsupported` で別の理由でも、`NotSupported` に置き換わる。
 ほかの 7 つの旗は結果を変えない。
 
 許可の 18 の鍵（`feature_key` の定数名）: `DEPTH_CLIP_CONTROL`・`DEPTH32FLOAT_STENCIL8`・`TEXTURE_COMPRESSION_BC`・`TEXTURE_COMPRESSION_BC_SLICED_3D`・`TEXTURE_COMPRESSION_ETC2`・`TEXTURE_COMPRESSION_ASTC`・`TEXTURE_COMPRESSION_ASTC_SLICED_3D`・`TIMESTAMP_QUERY`・`INDIRECT_FIRST_INSTANCE`・`SHADER_F16`・`RG11B10UFLOAT_RENDERABLE`・`BGRA8UNORM_STORAGE`・`FLOAT32_FILTERABLE`・`FLOAT32_BLENDABLE`・`DUAL_SOURCE_BLENDING`・`CLIP_DISTANCES`・`IMMEDIATES`・`PRIMITIVE_INDEX`。
@@ -79,7 +79,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `STRICT_ALLOWED_FEATURES` | 18 の鍵の配列。`FEATURE_QUERY_KEYS` の並びの順 |
 | `is_strictly_allowed` | 鍵が配列に入っているかを返す |
 | `apply_strict` | 旗・鍵・元の答えから、絞った答えまたは元の答えを返す純粋関数 |
-| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`limits` と `texture_format_features` は包んだ値のまま |
+| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`query_entries` は絞られる鍵で内側を呼ばず要素の空の表を返す。`limits`・`texture_format_features`・`query_value`・`query_sync_combination` は包んだ値のまま |
 | `new`・`flags`・`inner`・`into_inner` | 組み立てと取り出し |
 
 `query` の段階は `query_ex` の段階と一致する。`query_list` は機能の一覧だけを絞り、上限・downlevel・形式の一覧は包んだ値のまま返す。
@@ -88,12 +88,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ------------ |
 | `allowed_set_has_18_distinct_listed_keys` | 18 件で重複が無く、すべて `FEATURE_QUERY_KEYS` に入る |
 | `apply_strict_without_flag_returns_answer` | 旗なしでは全鍵で答えが変わらない |
-| `apply_strict_with_flag_gates_only_listed_keys_outside_set` | 旗ありで集合の外の鍵だけが絞られ、一覧の外の鍵は変わらない |
+| `apply_strict_with_flag_gates_only_listed_keys_outside_set` | 旗ありで `FEATURE_QUERY_KEYS` の集合の外の鍵だけが絞られ、`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`・`FEATURE_SURFACE` は変わらない |
 | `other_flags_do_not_gate` | `STRICT_WEBGPU_COMPLIANCE` 以外の旗では全鍵で答えが変わらない |
 | `gate_query_matches_query_ex_level` | `query` と `query_ex` の段階が一致する |
 | `gate_forwards_limits_and_format_features` | 上限の表と形式ごとの能力の値が包んだ値のまま |
 | `gate_query_list_forwards_inner_and_gates_features` | 機能の一覧だけ絞られ、ほかの一覧は包んだ値と同じ |
 | `accessors_return_parts` | 組み立てと取り出しの往復 |
+| `query_entries_is_gated_without_calling_inner` | 旗ありで、絞られる鍵の `query_entries` は内側を呼ばず要素の空の表を返し、許可の鍵と前置きの無い鍵は内側の値が返る |
+| `only_feature_and_cap_prefixes_are_gated` | 旗ありで `feature:x`・`cap:x` が絞られ、前置きの違う鍵とコロンの無い `feature`・`cap` は変わらない。旗なしではどれも変わらない |
 
 ## 旗の型の全組の試験（4/6）
 
@@ -137,6 +139,11 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `limits_downlevel_and_formats_do_not_depend_on_flags` | 3 通りの旗で、`limits`・上限と downlevel と形式の一覧と各鍵・`TextureFormat::all()` ごとの形式の能力が包んだ値と同じ |
 | `strict_rejects_requirements_outside_the_set` | 集合の外の 61 の鍵への要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`）。集合の内の要求は通る。内外が混ざる列では最初の外の鍵が返る |
 | `already_unsupported_keys_become_not_supported` | 元の答えが理由 `NoApi` の鍵で、`STRICT` ありのとき集合の外は理由 `NotSupported` になり、集合の内は `NoApi` のまま。旗なしではどちらも `NoApi` |
+| `strict_gates_every_extension_key` | 公開の 9 つの鍵の一覧を重なりを除いてつないだ 151 件（`cap:` が 144、`feature:SUBGROUP.` が 7）が、`STRICT` ありで `query`・`query_ex`・`query_entries` とも絞られる |
+| `extension_keys_follow_the_inner_without_strict` | 旗なしと、`STRICT` を除いた 7 つの旗で、151 件の `query`・`query_ex`・`query_entries` が包んだ値と同じ |
+| `strict_keeps_surface_and_texture_usage_keys` | `STRICT` ありでも、`FEATURE_SURFACE` とテクスチャの 3 つの鍵が包んだ値と同じ |
+| `strict_does_not_change_texture_creation_checks` | 描画先・一時的な描画先・標本の数 4 の記述子で、`validate_texture_capabilities` の結果が旗の有無で等しい。テクスチャの 3 つの鍵を順に `NoApi` にした表でも等しい |
+| `strict_rejects_requirements_on_extension_keys` | 151 件の鍵への段階 `S1` の要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`） |
 
 ## 確かめ方
 
@@ -186,3 +193,4 @@ cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 | 5/6 | #15459 | 旗の有無で絞りが変わる試験 |
 | 6/6 | #15460 | 完了の条件の確かめ |
 | 7/7 | #22742 | 残りの集合の操作 |
+| 8/8 | #22756 | STRICT の絞りを拡張の鍵にも効かせる |
