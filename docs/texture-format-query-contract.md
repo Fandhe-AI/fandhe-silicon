@@ -143,6 +143,53 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 - `TEXTURE_FORMAT_QUERY_KEYS` の鍵が変わったとき。
 - 公開 API の検査（`scripts/public-api-check.sh` ほか）を変えたとき。
 
+## 作成の結果との一致の検査（TASK-1948）
+
+`texture_format_query_check` モジュール（feature `test-support`）の `check_texture_format_creation` は、形式ごとに、標本化の用途の要素の段階とテクスチャの作成の結果を照らす。
+
+引数は `(caps, textures, rows)` で、`caps` は `Capabilities` の実装、`textures` は `&dyn TextureOps`、`rows` は `TextureFormatRow` の列。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 段階 | `caps.texture_format_features(format)` の `UsageTextureBinding` の要素の段階。`S2` を満たすかを `satisfies` で判定する |
+| 作成 | 形式ごとに `create_texture` を 1 回呼ぶ。2 次元・幅と高さはブロックの 4 倍・層 1・用途 `TEXTURE_BINDING` |
+| 後始末 | 作れた handle は `destroy_texture` へ渡す |
+| 戻り値 | 違反を `rows` の順・鍵の順に全部集める。無ければ `Ok(())`（空の `rows` も同じ） |
+
+違反の型 `TextureFormatCreateViolation`（`#[non_exhaustive]`）
+
+| variant | 持つ値 | 出る場合 |
+| ------- | ------ | -------- |
+| `Created` | `format`・`level` | 段階が `S2` を満たさず、作成が成功した |
+| `ErrorMismatch` | `format`・`level`・`error` | 段階が `S2` を満たさず、エラーが下の形でない |
+| `Refused` | `format`・`level`・`error` | 段階が `S2` を満たし、作成が失敗した |
+
+段階が `S2` を満たさない形式で通すエラーは、`required` が `S2` の `CapabilityInsufficient` で、次のどちらかのもの。
+
+- `feature` が形式の鍵で、`actual` が要素の段階
+- `feature` が形式の要る機能（`required_feature`）で、`actual` がその `query` の段階。その段階は `S2` を満たさない
+
+対応するテスト（`crates/core/tests/texture_format_creation_check.rs`。試験用の device はファイルの中に置く）: 10 本。
+
+- `agreeing_device_passes_for_every_level`
+- `missing_required_feature_is_accepted`
+- `created_despite_unsupported_is_reported`
+- `unsupported_operation_error_is_reported`
+- `wrong_fields_are_reported`
+- `refused_usable_format_is_reported`
+- `required_feature_disagreeing_with_element_is_reported`
+- `violations_keep_row_order_and_empty_rows_pass`
+- `descriptor_uses_sampling_usage_and_block_multiple`
+- `check_composes_with_test_frame_judge`
+
+確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --lib texture_format_query_check
+cargo test -p fandhe-silicon-core --features test-support --doc texture_format_query_check
+cargo test -p fandhe-silicon-core --features test-support --test texture_format_creation_check
+```
+
 ## 段の表
 
 | 段 | Issue | 内容 |
