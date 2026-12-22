@@ -28401,6 +28401,7 @@ mod surface_query_device_tests {
         );
     }
 }
+
 /// 描画先のテクスチャの 3 つの鍵の値の、device に触らない試験（TASK-1979）。
 #[cfg(test)]
 mod texture_attachment_query_tests {
