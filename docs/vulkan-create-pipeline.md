@@ -85,11 +85,58 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | `layout_and_entry_point_are_checked_before_the_gate` | 重複した `slots` と NUL を含む入口名の拒否、入力の種類が重複より先 |
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
+2 組目は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
+下位の作成へ進める入力は、固定の語の列と入口名だけ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `create_pipeline_returns_a_handle` | `slots` が `[]`・`[0]`・`[0, 1, 4]` で `Ok`。識別子が全部違い、device の識別子を持つ |
+| `accepted_inputs_match_the_kind_check` | 受け付ける種類が `SpirV` だけで、10 種とも問合せの値と成否が一致する |
+| `pipelines_are_released_with_the_device` | 64 個作り、投入の完了の後に device を落とせて、作り直した device でも `Ok` |
+| `create_pipeline_after_the_loss_leaves_the_table_unchanged`（feature `fault-injection`） | 模擬のロストの後は `DeviceLost` で、表の件数と最後の識別子が変わらない |
+
+device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_gate.rs`（ソースの行を照らす）。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値と照らしの行があり、拒否の返却が作成の呼び出しより前にある |
+| `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行と、ロストへ移す行がこの順にある |
+| `pipelines_are_released_before_the_device_is_destroyed` | `VulkanDevice` の `Drop` で待ちの後にパイプラインの解放があり、logical device の破棄は `Native` の `Drop` にある |
+
+事実と、それを守る試験の対応は次のとおり。
+
+| 事実 | 守る試験 |
+| ---- | -------- |
+| 固定の入力で `Ok(PipelineHandle)` | `create_pipeline_returns_a_handle`・`accepted_inputs_match_the_kind_check` |
+| ロストの後の `DeviceLost` と、表が変わらないこと | `create_pipeline_after_the_loss_leaves_the_table_unchanged`・`create_pipeline_after_the_loss_returns_device_lost` |
+| 作成の失敗で返す値と、作りかけの物の破棄 | `mod tests` の、記録するだけの呼び出しの試験 |
+| 作成が `ERROR_DEVICE_LOST` を返した後に、device をロストへ移すこと | `creation_loss_is_settled_after_the_table_lock`。ソースの行で守り、device で起こして確かめてはいない |
+| device の `Drop` で 1 回ずつ破棄すること | `pipelines_are_released_with_the_device`・`release_destroys_each_object_once_unless_leaking` |
+| logical device の破棄より前という順 | `pipelines_are_released_before_the_device_is_destroyed`。ソースの並びで守る |
+
+## 語の列の検証
+
+次の 34 語は `ADMITTED_WORDS` と同じ順。ファイルに書いて `spirv-val` に渡すコマンドは次のとおり。
+
+```sh
+words="0x07230203 0x00010000 0x00000000 0x00000005 0x00000000 0x00020011
+0x00000001 0x0003000e 0x00000000 0x00000001 0x0004000f 0x00000005
+0x00000003 0x0000006b 0x00060010 0x00000003 0x00000011 0x00000001
+0x00000001 0x00000001 0x00020013 0x00000001 0x00030021 0x00000002
+0x00000001 0x00050036 0x00000001 0x00000003 0x00000000 0x00000002
+0x000200f8 0x00000004 0x000100fd 0x00010038"
+file="$(mktemp)"
+python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<34I", *(int(w, 16) for w in sys.argv[1].split())))' "$words" > "$file"
+spirv-val --target-env vulkan1.0 "$file"
+```
+
 ## コマンド
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::compute
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_create_pipeline
+cargo test -p fandhe-silicon-contract --test backend_vulkan_pipeline_gate
 ```
 
-2 つ目は device の要る試験が全部 `ignored` になる。device の要る試験を流すときは `-- --ignored` を足す。
+1 つ目は単体試験のビルドの device の要る試験が、2 つ目は device の要る試験の全部が `ignored` になる。
+device の要る試験を流すときは `-- --ignored` を足す。

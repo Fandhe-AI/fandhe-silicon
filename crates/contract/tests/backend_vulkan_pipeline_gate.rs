@@ -1,0 +1,110 @@
+//! Vulkan の背後実装の、compute パイプラインの生成の門・ロストの反映・破棄の順を守る（TASK-790 のポインタ）。
+//!
+//! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
+
+/// compute の口のソース。
+const COMPUTE: &str = include_str!("../src/backend_vulkan/compute.rs");
+
+/// Vulkan の背後実装のソース。
+const BACKEND: &str = include_str!("../src/backend_vulkan.rs");
+
+/// `line` と前後の空白を除いて同じ行の位置。コメントの行と、ほかの字句に埋まった行は数えない。
+fn exact_line_positions(source: &str, line: &str) -> Vec<usize> {
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim() == line)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// 行頭の `head` の行から、次の行頭の `}` の行まで。`head` の行は 1 つだけであることも確かめる。
+fn body_of(source: &str, head: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let starts: Vec<usize> = (0..lines.len())
+        .filter(|&index| lines[index].starts_with(head))
+        .collect();
+    assert_eq!(starts.len(), 1, "expected exactly one line: {head}");
+    let length = lines[starts[0]..]
+        .iter()
+        .position(|l| *l == "}")
+        .expect("the block has no closing line");
+    lines[starts[0]..=starts[0] + length].join("\n")
+}
+
+/// `source` の中で `line` が 1 つだけあることを確かめて、その位置を返す。
+fn single_line(source: &str, line: &str) -> usize {
+    let positions = exact_line_positions(source, line);
+    assert_eq!(positions.len(), 1, "expected exactly one line: {line}");
+    positions[0]
+}
+
+/// 単体試験のほかのビルドで、下位の作成へ進む前に門が拒むことを、ソースの行で守る。
+#[test]
+fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
+    single_line(
+        COMPUTE,
+        "pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);",
+    );
+    let branch = single_line(
+        COMPUTE,
+        "if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {",
+    );
+    single_line(
+        COMPUTE,
+        "enabled && words == ADMITTED_WORDS && entry_point == ADMITTED_ENTRY_POINT",
+    );
+    let implementation = single_line(COMPUTE, "impl ComputeOps for VulkanDevice {");
+    assert!(
+        implementation < branch,
+        "the gate must be inside the ComputeOps implementation"
+    );
+    let lines: Vec<&str> = COMPUTE.lines().collect();
+    assert_eq!(
+        lines[branch + 1].trim(),
+        "return Err(super::unsupported(OP));",
+        "a closed gate must return Unsupported"
+    );
+    let creation = lines
+        .iter()
+        .position(|l| l.contains("create_and_register(&calls,"))
+        .expect("the creation call is missing");
+    assert!(branch + 1 < creation, "the gate must precede the creation");
+}
+
+/// 作成で観測したロストを、表の錠の外でロストへ移す 2 行の順を守る。
+#[test]
+fn creation_loss_is_settled_after_the_table_lock() {
+    let note = single_line(COMPUTE, "self.note_loss(vk::Result::ERROR_DEVICE_LOST);");
+    let settle = single_line(COMPUTE, "self.settle_observed_loss()?;");
+    assert!(note < settle, "the loss must be noted before it is settled");
+}
+
+/// パイプラインの物を、待った後で logical device の破棄より前に破棄することを、ソースの並びで守る。
+#[test]
+fn pipelines_are_released_before_the_device_is_destroyed() {
+    let device = body_of(BACKEND, "impl Drop for VulkanDevice {");
+    let waits: Vec<usize> = device
+        .match_indices("device.device_wait_idle()")
+        .map(|(index, _)| index)
+        .collect();
+    let releases: Vec<usize> = device
+        .match_indices("compute::release_on_drop(")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(waits.len(), 1, "expected exactly one wait");
+    assert_eq!(releases.len(), 1, "expected exactly one pipeline release");
+    assert!(waits[0] < releases[0], "the wait must precede the release");
+    assert_eq!(
+        device.matches("destroy_device(").count(),
+        0,
+        "the logical device must not be destroyed here"
+    );
+    // `VulkanDevice` の欄である `Native` は、この `Drop` の本体が終わった後に落ちる。
+    let native = body_of(BACKEND, "impl Drop for Native {");
+    assert_eq!(
+        native.matches("device.destroy_device(None)").count(),
+        1,
+        "Native must destroy the logical device once"
+    );
+}
