@@ -179,3 +179,14 @@ GPU の実機なしで、末尾の base で実行した値。件数は実測。
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 冒頭の表の「依存・unsafe」の行 | 記録は `crates/contract` の macOS 向けの 4 件だけ → 記録は `crates/contract` の 5 件（macOS 向けの `objc2` 系 4 件と、wasm32 以外向けの `cudarc` 1 件）。`fandhe-silicon-core` を `used_by` に持つ記録は 0 件のまま | `grep -c '^\[\[approval\]\]' deps-approved.toml`（5 が返る）、`grep -c '^used_by = .*fandhe-silicon-core' deps-approved.toml`（0 が返る） |
+
+## 母数の外の f16acc のセル（TASK-1013）
+
+「母数の表（3/6）」の節の 2 行（腕と dtype・件数）は記録時点の値。今の値は次のとおり。母数の 60 件は変わらない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 腕と dtype | 9 つの腕がどれも f32 と f16acc を持つ | `runs_matches_dtypes`、`every_gate_cell_belongs_to_exactly_one_group` |
+| 母数の外のセル | `g1`・`g2`・`g5`・`g7` の f16acc の 20 件。`GemmGateCell::is_supplementary` が真で、`supplementary_cells` が返す。`in_population` は偽 | `supplementary_cells_are_the_twenty_f16acc_cells_of_four_arms` |
+| 件数 | 門の run のセルは 90（母数 60・母数の外の f16acc 20・`mps` 10）。どのセルも 3 つのうち 1 つだけに入る | `population_is_sixty`、`every_gate_cell_belongs_to_exactly_one_group` |
+| 腕の側 | f16acc のセルを流す形が無い腕は、device を作る前に `Err` を返す | 腕の crate の試験 |
