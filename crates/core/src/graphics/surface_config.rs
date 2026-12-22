@@ -193,6 +193,51 @@ pub fn validate_surface_usage(
     Ok(())
 }
 
+/// 形式 `format` が、色空間の指定 `color_space` に応じた能力の一覧にあることを照らす。
+///
+/// `Auto` は `formats`、ほかの値は `format_capabilities` の項目を見る。見るのは形式の有無で、
+/// 項目の `color_spaces` は見ない。
+///
+/// ```
+/// # use fandhe_silicon_core::graphics::SurfaceCapabilities;
+/// use fandhe_silicon_core::graphics::{SurfaceColorSpace, validate_surface_format};
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+/// # let capabilities = SurfaceCapabilities::__backend_new(
+/// #     vec![TextureFormat::Bgra8Unorm],
+/// #     Vec::new(),
+/// #     Vec::new(),
+/// #     Vec::new(),
+/// #     fandhe_silicon_core::texture::TextureUsage::RENDER_ATTACHMENT,
+/// # );
+/// let format = TextureFormat::Bgra8Unorm;
+/// assert!(validate_surface_format(format, SurfaceColorSpace::Auto, &capabilities).is_ok());
+/// assert!(validate_surface_format(format, SurfaceColorSpace::Srgb, &capabilities).is_err());
+/// ```
+///
+/// # Errors
+///
+/// 見る一覧に `format` が無いとき `ContractError::InvalidArgument`。
+pub fn validate_surface_format(
+    format: TextureFormat,
+    color_space: SurfaceColorSpace,
+    capabilities: &SurfaceCapabilities,
+) -> Result<(), ContractError> {
+    let listed = match color_space {
+        SurfaceColorSpace::Auto => capabilities.formats.contains(&format),
+        _ => capabilities
+            .format_capabilities
+            .iter()
+            .any(|c| c.format == format),
+    };
+    if !listed {
+        return Err(ContractError::InvalidArgument(format!(
+            "surface configuration: format {format:?} is not in the supported formats \
+            for color space {color_space:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// view の形式の各要素が、`format` と sRGB かどうかだけの違いであることを照らす。
 ///
 /// `format` と等しい要素、空の一覧、同じ要素の重なりは通す。
@@ -411,5 +456,38 @@ mod tests {
         assert_eq!(frame_latency_image_count(0), Some(1));
         assert_eq!(frame_latency_image_count(2), Some(3));
         assert_eq!(frame_latency_image_count(u32::MAX), None);
+    }
+
+    #[test]
+    fn format_rejection_names_format_and_color_space() {
+        let m = message(validate_surface_format(
+            TextureFormat::Bgra8Unorm,
+            SurfaceColorSpace::DisplayP3,
+            &capabilities(Vec::new()),
+        ));
+        assert!(m.contains("format Bgra8Unorm "), "{m}");
+        assert!(m.contains("color space DisplayP3"), "{m}");
+    }
+
+    #[test]
+    fn format_is_rejected_by_empty_capabilities() {
+        use SurfaceColorSpace::*;
+        let caps = capabilities(Vec::new());
+        for color_space in [
+            Auto,
+            Srgb,
+            ExtendedSrgbLinear,
+            DisplayP3,
+            Bt2100Pq,
+            Bt2100Hlg,
+            ExtendedSrgb,
+            ExtendedDisplayP3,
+        ] {
+            message(validate_surface_format(
+                TextureFormat::Bgra8Unorm,
+                color_space,
+                &caps,
+            ));
+        }
     }
 }
