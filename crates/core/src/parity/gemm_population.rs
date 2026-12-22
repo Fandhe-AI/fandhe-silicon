@@ -7,7 +7,7 @@
 
 use super::gemm_inputs::{GemmGateRow, GemmInputDtype};
 
-/// 母数に入る件数（母数に入る腕 × 行 × dtype の数。表から数えた値と試験で一致を確かめる）。
+/// 母数に入るセルの数（[`GemmGateCell::in_population`] が真のもの。表から数えた値と試験で一致を確かめる）。
 pub const GEMM_GATE_POPULATION: usize = 60;
 
 const F32_AND_F16ACC: [GemmInputDtype; 2] = [GemmInputDtype::F32, GemmInputDtype::F16Acc];
