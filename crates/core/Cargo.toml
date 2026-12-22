@@ -671,6 +671,10 @@ name = "stub_device_memory_destroy"
 required-features = ["test-support"]
 
 [[test]]
+name = "collective_group"
+required-features = ["test-support"]
+
+[[test]]
 name = "wgsl_render_entry"
 required-features = ["wgsl"]
 
