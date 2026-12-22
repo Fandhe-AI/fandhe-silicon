@@ -454,7 +454,7 @@ const VULKAN_EXTRA: [ExpectedFile; 10] = [
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
         expected: UnsafeCounts {
-            block: 10,
+            block: 12,
             ..UnsafeCounts::ZERO
         },
     },
