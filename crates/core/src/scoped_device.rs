@@ -2,7 +2,7 @@
 //!
 //! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
-//! 呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
+//! 記録のファイルを渡して包んだときは、その操作 1 つを 1 行で書く（TASK-1422 のポインタ）。呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）・`__backend_scoped_with_trace`（記録を付けて包む）・`__backend_unscoped`（外側の 1 段を外す）だけ。
 
 use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{
@@ -11,6 +11,7 @@ use crate::capability::{
 use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
+use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::error_scope::{ErrorFilter, ErrorRouter};
 use crate::execution::{
@@ -23,16 +24,35 @@ use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
 use crate::value_key::ValueKey;
+use std::sync::Arc;
 
 /// 中の device を持つ包み。`Drop` は実装しない（`destroy` で欄を取り出すため）。
 struct ScopedDevice {
     inner: Box<dyn Device>,
+    /// 呼び出しの記録。`None` なら書かない。
+    trace: Option<Arc<TraceRecording>>,
 }
 
 /// `inner` を包んだ device を返す。包みは `inner` の操作が返した `Err` を `inner.errors()` の範囲へ写す。
 #[doc(hidden)]
 pub fn __backend_scoped(inner: Box<dyn Device>) -> Box<dyn Device> {
-    Box::new(ScopedDevice { inner })
+    __backend_scoped_with_trace(inner, None)
+}
+
+/// `__backend_scoped` に、呼び出しの記録を付ける。`trace` は `__backend_begin_trace` が返した値をそのまま渡す。
+///
+/// 書くのは、`Result` を返す操作と、資源を作る・手放す操作と、device の破棄。
+/// 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作は書かない。
+/// 行は、中の device が答えた後、範囲への写しの後、報告の配送の前に書く。`download_async` は結果が届いた時点で書く。
+#[doc(hidden)]
+pub fn __backend_scoped_with_trace(
+    inner: Box<dyn Device>,
+    trace: Option<TraceRecording>,
+) -> Box<dyn Device> {
+    Box::new(ScopedDevice {
+        inner,
+        trace: trace.map(Arc::new),
+    })
 }
 
 /// `device` が `__backend_scoped` の返した包みなら中の device を、違えば `device` をそのまま返す。外側の 1 段だけを外す。
@@ -58,11 +78,27 @@ impl ScopedDevice {
         }
     }
 
+    /// 記録があるときだけ欄を組み立てる。渡した値を中へ移す前に呼ぶ。
+    fn fields(&self, build: impl FnOnce() -> Fields) -> Option<Fields> {
+        self.trace.as_ref().map(|_| build())
+    }
+
+    /// 記録があるときだけ 1 行を書く。`fields` が `None` なら何もしない。
+    fn record(&self, op: &'static str, result: Result<(), &ContractError>, fields: Option<Fields>) {
+        if let (Some(trace), Some(fields)) = (&self.trace, fields) {
+            trace.__backend_record(op, result, &fields);
+        }
+    }
+
     /// `Result` を返す操作の共通の道。入口で保留の配送を行い、`Err` は値を変えずに返しつつ複製を範囲へ写す。
     /// 返す前に `ErrorRouter::deliver_reports` で、操作の間に積まれた報告を配る。
+    /// 記録があれば、`fields` に、成功したときの値から `output` が作る欄を足して書く。
     fn run<T>(
         &self,
+        name: &'static str,
+        fields: Option<Fields>,
         op: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+        output: impl FnOnce(&T) -> Fields,
     ) -> Result<T, ContractError> {
         let errors = self.inner.errors();
         errors.deliver_pending();
@@ -70,9 +106,70 @@ impl ScopedDevice {
         if let Err(e) = &result {
             errors.record_returned(ErrorFilter::of(e), e);
         }
+        if let Some(mut fields) = fields {
+            if let Ok(value) = &result {
+                fields.extend(output(value));
+            }
+            self.record(name, result.as_ref().map(|_| ()), Some(fields));
+        }
         errors.deliver_reports();
         result
     }
+}
+
+/// 読み出しの欄。
+fn download_fields(src: &BufferHandle, src_offset: u64, byte_len: u64) -> Fields {
+    vec![
+        ("src", src.__backend_id()),
+        ("offset", src_offset),
+        ("bytes", byte_len),
+    ]
+}
+
+/// 投入の欄。
+fn submit_fields(commands: &[CommandEncoder], wait: &[ImportedSemaphoreHandle]) -> Fields {
+    let encoders = commands.iter().map(|c| ("encoder", c.__backend_id()));
+    let waits = wait.iter().map(|s| ("wait", s.__backend_id()));
+    encoders.chain(waits).collect()
+}
+
+/// dispatch の欄。束縛は `slot`・`buffer`・`offset` を束縛の数だけ繰り返す。
+fn dispatch_fields(
+    encoder: &CommandEncoder,
+    pipeline: &PipelineHandle,
+    bindings: &[Binding<'_>],
+    dispatch_dims: [u32; 3],
+) -> Fields {
+    let mut fields = vec![
+        ("encoder", encoder.__backend_id()),
+        ("pipeline", pipeline.__backend_id()),
+        ("x", u64::from(dispatch_dims[0])),
+        ("y", u64::from(dispatch_dims[1])),
+        ("z", u64::from(dispatch_dims[2])),
+    ];
+    for b in bindings {
+        fields.extend([
+            ("slot", u64::from(b.slot)),
+            ("buffer", b.buffer.__backend_id()),
+            ("offset", b.offset),
+        ]);
+    }
+    fields
+}
+
+/// 定数の束縛とスレッドグループの欄。定数の中身は書かず、数だけを書く。
+fn group_fields(
+    consts: &[ConstantBinding<'_>],
+    threads: [u32; 3],
+    memory: &[ThreadgroupMemory],
+) -> Fields {
+    vec![
+        ("constants", consts.len() as u64),
+        ("threads_x", u64::from(threads[0])),
+        ("threads_y", u64::from(threads[1])),
+        ("threads_z", u64::from(threads[2])),
+        ("threadgroup_memory", memory.len() as u64),
+    ]
 }
 
 impl Capabilities for ScopedDevice {
@@ -111,7 +208,13 @@ impl Capabilities for ScopedDevice {
 
 impl MemoryOps for ScopedDevice {
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
-        self.run(|d| d.memory().allocate(byte_len, usage))
+        let fields = self.fields(|| vec![("bytes", byte_len), ("usage", u64::from(usage.bits()))]);
+        self.run(
+            "memory.allocate",
+            fields,
+            |d| d.memory().allocate(byte_len, usage),
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn upload(
@@ -120,7 +223,19 @@ impl MemoryOps for ScopedDevice {
         dst_offset: u64,
         bytes: &[u8],
     ) -> Result<(), ContractError> {
-        self.run(|d| d.memory().upload(dst, dst_offset, bytes))
+        let fields = self.fields(|| {
+            vec![
+                ("dst", dst.__backend_id()),
+                ("offset", dst_offset),
+                ("bytes", bytes.len() as u64),
+            ]
+        });
+        self.run(
+            "memory.upload",
+            fields,
+            |d| d.memory().upload(dst, dst_offset, bytes),
+            |_| Vec::new(),
+        )
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -130,7 +245,13 @@ impl MemoryOps for ScopedDevice {
         src_offset: u64,
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
-        self.run(|d| d.memory().download_blocking(src, src_offset, byte_len))
+        let fields = self.fields(|| download_fields(src, src_offset, byte_len));
+        self.run(
+            "memory.download_blocking",
+            fields,
+            |d| d.memory().download_blocking(src, src_offset, byte_len),
+            |_| Vec::new(),
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -141,6 +262,18 @@ impl MemoryOps for ScopedDevice {
         byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
+        let callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send> = match &self.trace {
+            Some(trace) => {
+                let trace = Arc::clone(trace);
+                let fields = download_fields(src, src_offset, byte_len);
+                Box::new(move |result| {
+                    let outcome = result.as_ref().map(|_| ());
+                    trace.__backend_record("memory.download_async", outcome, &fields);
+                    callback(result);
+                })
+            }
+            None => callback,
+        };
         self.inner
             .memory()
             .download_async(src, src_offset, byte_len, callback)
@@ -154,17 +287,33 @@ impl MemoryOps for ScopedDevice {
         byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
     ) {
+        let callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)> = match &self.trace {
+            Some(trace) => {
+                let trace = Arc::clone(trace);
+                let fields = download_fields(src, src_offset, byte_len);
+                Box::new(move |result| {
+                    let outcome = result.as_ref().map(|_| ());
+                    trace.__backend_record("memory.download_async", outcome, &fields);
+                    callback(result);
+                })
+            }
+            None => callback,
+        };
         self.inner
             .memory()
             .download_async(src, src_offset, byte_len, callback)
     }
 
     fn free(&self, buffer: BufferHandle) {
-        self.inner.memory().free(buffer)
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.inner.memory().free(buffer);
+        self.record("memory.free", Ok(()), fields);
     }
 
     fn destroy(&self, buffer: BufferHandle) {
-        self.inner.memory().destroy(buffer)
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.inner.memory().destroy(buffer);
+        self.record("memory.destroy", Ok(()), fields);
     }
 
     fn copy_buffer_to_buffer(
@@ -176,10 +325,25 @@ impl MemoryOps for ScopedDevice {
         dst_offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
-        self.run(|d| {
-            d.memory()
-                .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size)
-        })
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("src", src.__backend_id()),
+                ("src_offset", src_offset),
+                ("dst", dst.__backend_id()),
+                ("dst_offset", dst_offset),
+                ("bytes", size),
+            ]
+        });
+        self.run(
+            "memory.copy_buffer_to_buffer",
+            fields,
+            |d| {
+                d.memory()
+                    .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size)
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn clear_buffer(
@@ -189,7 +353,20 @@ impl MemoryOps for ScopedDevice {
         offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
-        self.run(|d| d.memory().clear_buffer(encoder, buffer, offset, size))
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("buffer", buffer.__backend_id()),
+                ("offset", offset),
+                ("bytes", size),
+            ]
+        });
+        self.run(
+            "memory.clear_buffer",
+            fields,
+            |d| d.memory().clear_buffer(encoder, buffer, offset, size),
+            |_| Vec::new(),
+        )
     }
 
     fn pending_release_count(&self) -> Option<u64> {
@@ -199,7 +376,10 @@ impl MemoryOps for ScopedDevice {
 
 impl CommandQueue for ScopedDevice {
     fn create_encoder(&self) -> CommandEncoder {
-        self.inner.queue().create_encoder()
+        let encoder = self.inner.queue().create_encoder();
+        let fields = self.fields(|| vec![("id", encoder.__backend_id())]);
+        self.record("queue.create_encoder", Ok(()), fields);
+        encoder
     }
 
     fn submit(
@@ -207,7 +387,13 @@ impl CommandQueue for ScopedDevice {
         commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.run(|d| d.queue().submit(commands, wait))
+        let fields = self.fields(|| submit_fields(std::slice::from_ref(&commands), wait));
+        self.run(
+            "queue.submit",
+            fields,
+            |d| d.queue().submit(commands, wait),
+            |v| vec![("sequence", v.sequence)],
+        )
     }
 
     fn submit_many(
@@ -216,7 +402,17 @@ impl CommandQueue for ScopedDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.run(|d| d.queue().submit_many(commands, after, wait))
+        let fields = self.fields(|| {
+            let mut fields = submit_fields(&commands, wait);
+            fields.extend(after.iter().map(|t| ("after", t.sequence)));
+            fields
+        });
+        self.run(
+            "queue.submit_many",
+            fields,
+            |d| d.queue().submit_many(commands, after, wait),
+            |v| vec![("sequence", v.sequence)],
+        )
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
@@ -242,7 +438,13 @@ impl CommandQueue for ScopedDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        self.run(|d| d.queue().wait_blocking(token, timeout))
+        let fields = self.fields(|| vec![("sequence", token.sequence)]);
+        self.run(
+            "queue.wait_blocking",
+            fields,
+            |d| d.queue().wait_blocking(token, timeout),
+            |_| Vec::new(),
+        )
     }
 
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
@@ -258,7 +460,13 @@ impl CommandQueue for ScopedDevice {
         wait: &[ImportedSemaphoreHandle],
         retry: RetryPolicy,
     ) -> Result<SubmitToken, ContractError> {
-        self.run(|d| d.queue().submit_ex(commands, wait, retry))
+        let fields = self.fields(|| submit_fields(std::slice::from_ref(&commands), wait));
+        self.run(
+            "queue.submit_ex",
+            fields,
+            |d| d.queue().submit_ex(commands, wait, retry),
+            |v| vec![("sequence", v.sequence)],
+        )
     }
 
     #[cfg(feature = "ext-interop")]
@@ -268,7 +476,17 @@ impl CommandQueue for ScopedDevice {
         wait: &[ImportedSemaphoreHandle],
         exportable: bool,
     ) -> Result<SubmitToken, ContractError> {
-        self.run(|d| d.queue().submit_exportable(commands, wait, exportable))
+        let fields = self.fields(|| {
+            let mut fields = submit_fields(std::slice::from_ref(&commands), wait);
+            fields.push(("exportable", u64::from(exportable)));
+            fields
+        });
+        self.run(
+            "queue.submit_exportable",
+            fields,
+            |d| d.queue().submit_exportable(commands, wait, exportable),
+            |v| vec![("sequence", v.sequence)],
+        )
     }
 
     fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
@@ -285,17 +503,31 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.run(|d| {
-            d.queue().dispatch_ex(
-                encoder,
-                pipeline,
-                bindings,
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
+            fields.extend(group_fields(
                 consts,
-                dispatch_dims,
                 threads_per_threadgroup,
                 threadgroup_memory,
-            )
-        })
+            ));
+            fields
+        });
+        self.run(
+            "queue.dispatch_ex",
+            fields,
+            |d| {
+                d.queue().dispatch_ex(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn dispatch(
@@ -305,10 +537,16 @@ impl CommandQueue for ScopedDevice {
         bindings: &[Binding<'_>],
         dispatch_dims: [u32; 3],
     ) -> Result<(), ContractError> {
-        self.run(|d| {
-            d.queue()
-                .dispatch(encoder, pipeline, bindings, dispatch_dims)
-        })
+        let fields = self.fields(|| dispatch_fields(encoder, pipeline, bindings, dispatch_dims));
+        self.run(
+            "queue.dispatch",
+            fields,
+            |d| {
+                d.queue()
+                    .dispatch(encoder, pipeline, bindings, dispatch_dims)
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn max_buffer_bytes(&self) -> u64 {
@@ -326,18 +564,33 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.run(|d| {
-            d.queue().dispatch_checked(
-                encoder,
-                pipeline,
-                bindings,
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
+            fields.extend(group_fields(
                 consts,
-                declared,
-                dispatch_dims,
                 threads_per_threadgroup,
                 threadgroup_memory,
-            )
-        })
+            ));
+            fields.push(("declared", declared.len() as u64));
+            fields
+        });
+        self.run(
+            "queue.dispatch_checked",
+            fields,
+            |d| {
+                d.queue().dispatch_checked(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    declared,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
     }
 }
 
@@ -379,7 +632,13 @@ impl Device for ScopedDevice {
 
     #[cfg(feature = "native-blocking-wait")]
     fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
-        self.run(|d| d.wait_device(timeout))
+        let fields = self.fields(Vec::new);
+        self.run(
+            "device.wait_device",
+            fields,
+            |d| d.wait_device(timeout),
+            |_| Vec::new(),
+        )
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {
@@ -445,7 +704,30 @@ impl Device for ScopedDevice {
     }
 
     fn destroy(self: Box<Self>) {
-        let Self { inner } = *self;
+        let Self { inner, trace } = *self;
         inner.destroy();
+        if let Some(trace) = trace {
+            trace.__backend_record("device.destroy", Ok(()), &[]);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+    use crate::device::{DeviceRequest, Profile};
+    use crate::stub_device::StubDevice;
+
+    #[test]
+    fn fields_are_not_built_without_a_recording() {
+        let device = ScopedDevice {
+            inner: Box::new(StubDevice::new(DeviceRequest {
+                backend: BackendKind::Vulkan,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::Shared,
+            })),
+            trace: None,
+        };
+        assert!(device.fields(|| panic!("fields were built")).is_none());
     }
 }

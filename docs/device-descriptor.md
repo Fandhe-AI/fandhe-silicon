@@ -98,6 +98,39 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `crates/core/tests/device_trace_file.rs`（6 本）が実際のファイルで、`device_trace.rs` の `mod tests`（3 本）が行の形と書き込みの失敗を確かめる。
 
+## 操作の記録（4/5）
+
+`crates/core/src/scoped_device.rs` の `__backend_scoped_with_trace` が、device を包む型に記録を付ける。`__backend_scoped` は記録なしで包む。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 書く操作 | `Result` を返す操作の全部と、資源を作る・手放す `Result` を返さない操作（`download_async`・`free`・`destroy`・`create_encoder`・`destroy_texture`・`destroy_view`・問合せの組の `destroy`・`destroy_offscreen_target`・`create_render_encoder`・`create_render_encoder_with_depth`）と、device の破棄 |
+| 書かない操作 | 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作 |
+| 操作の名前 | `<口>.<method>`（`memory.allocate`・`queue.submit`・`compute.create_pipeline`・`textures.create_texture`・`query_sets.write_timestamp`・`external_interop.import_memory`・`native_kernels.run`・`graphics.draw`・`device.destroy` など） |
+| 欄 | 識別子・大きさ・オフセット・個数。同じ名前の欄は並べて繰り返す（束縛の `slot`・`buffer`・`offset`、投入の `encoder`・`wait`・`after`） |
+| 欄にしないもの | 定数・`upload` のバイト列・シェーダーのソース・ラベル・小数の値・外部のハンドルの値 |
+| 書く時点 | 中の device が答えた後、エラーの範囲への写しの後、報告の配送の前。`download_async` は結果が届いた時点で、呼び手の関数を呼ぶ前 |
+| 拒否つきの描画の記録先 | 持っているエラーの値の名前を結果に書く |
+| 記録が無いとき | 欄を組み立てない |
+
+`begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
+
+`crates/core/tests/device_trace_ops.rs`（9 本）
+
+| 名前 | 確かめること |
+| ---- | ------------ |
+| `every_operation_that_returns_a_result_writes_one_line` | 操作の表の全行の、成功と失敗の 1 行ずつと、名前が重ならないこと |
+| `a_missing_port_is_written_as_unsupported` | 中の口が無くなった操作 |
+| `only_operations_that_make_or_release_a_resource_write_among_the_others` | `Result` を返さない操作のうち書くもの |
+| `the_numbers_of_a_line_come_from_the_arguments_and_the_result` | 9 つの操作の行の全文 |
+| `a_failed_download_is_written_with_the_value_the_callback_receives` | `download_async` の失敗 |
+| `a_line_is_written_before_the_functions_of_the_caller_run` | 報告を受ける関数と `download_async` の呼び手の関数が呼ばれた時点で、行が書かれていること |
+| `a_rejected_render_encoder_is_written_by_the_name_of_its_error` | 拒否つきの記録先 |
+| `waiting_for_the_device_is_written` | `wait_device` |
+| `a_recorded_wrapper_can_be_taken_off` | `__backend_unscoped` |
+
+`scoped_device.rs` の `mod tests`（1 本）が、記録なしで欄を組み立てないことを確かめる。
+
 ## 確かめ方
 
 ```sh
@@ -105,5 +138,7 @@ cargo test -p fandhe-silicon-core --test device_descriptor_values
 cargo test -p fandhe-silicon-core --test device_descriptor_requirements
 cargo test -p fandhe-silicon-core --test device_trace_file
 cargo test -p fandhe-silicon-core --lib device_trace
+cargo test -p fandhe-silicon-core --all-features --test device_trace_ops
+cargo test -p fandhe-silicon-core --features test-support --lib scoped_device
 cargo test -p fandhe-silicon-core --doc device_descriptor
 ```
