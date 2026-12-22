@@ -44,7 +44,8 @@
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
 #      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
-#   S5 辿る先の id が index に無い・形が読めないときは終了コード 2
+#   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
+#      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
@@ -142,7 +143,7 @@ def surface(doc):
     return root["name"], fv, items
 
 
-UNORDERED = ("bounds", "where_predicates", "constraints", "traits")
+UNORDERED = ("bounds", "where_predicates", "constraints", "traits", "impl_trait")
 SHAPES = ("plain", "tuple", "unit", "struct")
 
 
@@ -326,6 +327,12 @@ class Surface:
             return [self.norm(x) for x in v]
         if not isinstance(v, dict):
             return v
+        # 式が省かれて値も無い const 引数は、違う式が同じ字になるので比べられない。
+        need(not (v.get("expr") == "{ _ }" and v.get("value") is None), "unreadable const expression")
+        kind = v.get("kind")
+        if "name" in v and isinstance(kind, dict) and isinstance(kind.get("type"), dict) and kind["type"].get("is_synthetic") is True:
+            # 引数位置の impl Trait の型引数の名前は、ソースの文字列。中身は bounds で比べる。
+            v = dict(v, name="impl")
         if "id" in v and "path" in v:
             out = {k: self.norm(x) for k, x in v.items() if k not in ("id", "path")}
             out["path"] = self.full(v["id"], v["path"])

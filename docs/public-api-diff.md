@@ -70,6 +70,8 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
 - 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）
 - 型引数・lifetime の名前だけの変更も `changed:` に出る
+- 引数位置の `impl Trait` は trait の境界で比べる（書き方と、`+` の順は比べない）
+- const 引数の式は JSON にソースの文字列しか無いのでそろえず、式の書き方だけの変更も差分に出る。rustdoc が式を `{ _ }` に省いて値も出さない形が公開の項目にあると、終了コード 2
 - 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
 
 規則は、スクリプトの先頭コメントの S1〜S5 を正とする。
@@ -133,6 +135,8 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: module と enum の glob の再公開は展開する | `sig_glob_module`・`sig_glob_enum` |
 | `--signatures`: glob の名前は、同じ名前空間の直接の項目・単独の再公開に隠れる | `sig_shadow_return_moved`・`sig_shadow_hidden_content`・`sig_shadow_namespace`・`sig_shadow_single` |
 | `--signatures`: module の `#[deprecated]` の有無 | `sig_module_deprecated`・`sig_module_undeprecated` |
+| `--signatures`: 引数位置の `impl Trait` の移動・短い書き方・境界の順は差分なし。trait の変更は `changed:` | `sig_impl_trait_moved`・`sig_impl_trait_short`・`sig_impl_trait_reordered`・`sig_impl_trait_changed` |
+| `--signatures`: `{ _ }` に省かれた値の無い const 引数は 2 | `sig_const_elided` |
 | 1 本目の誤りは、2 本目を読む前に出る | `first_input_checked_first` |
 | `--signatures`: 読み切れない JSON・誤用は 2 | `sig_dangling`・`sig_no_sig`・`sig_two_inner`・`sig_format_version_mismatch`・`sig_args_one`・`sig_abbreviated_option` |
 | format_version・root の crate 名の食い違いは 2 で終わる | `format_version_mismatch`・`format_version_mismatch_rev`・`root_name_mismatch` |

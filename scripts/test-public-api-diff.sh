@@ -346,6 +346,29 @@ sigs["shadow_single"] = sig_doc(add(
     item("dummy", "use2", use("mm", "mm", glob=True)),
 ))
 
+
+
+# 引数位置の impl Trait。型引数の名前はソースの文字列。
+def impl_arg(written, traits):
+    bounds = [{"trait_bound": {
+        "trait": {"path": written, "id": "@" + t, "args": None}, "generic_params": [], "modifier": "none",
+    }} for t in traits]
+    value = fn([["a", {"impl_trait": bounds}]])
+    value[1]["function"]["generics"]["params"] = [{
+        "name": "impl " + " + ".join(written for _ in traits),
+        "kind": {"type": {"bounds": bounds, "default": None, "is_synthetic": True}},
+    }]
+    return item("dummy", "take", value)
+
+
+sigs["impl_trait"] = sig_doc(impl_arg("crate::hidden::X", ["Debug", "Send"]))
+sigs["impl_trait_moved"] = sig_doc(impl_arg("crate::elsewhere::X", ["Debug", "Send"]))
+sigs["impl_trait_short"] = sig_doc(impl_arg("X", ["Debug", "Send"]))
+sigs["impl_trait_reordered"] = sig_doc(impl_arg("crate::hidden::X", ["Send", "Debug"]))
+sigs["impl_trait_changed"] = sig_doc(impl_arg("crate::hidden::X", ["Debug", "Sync"]))
+sigs["const_elided"] = sig_doc(put("f", fn([], ref("Vec", {"angle_bracketed": {
+    "args": [{"const": {"expr": "{ _ }", "value": None, "is_literal": False}}], "constraints": []}}))))
+
 for name, d in sigs.items():
     cases["sig_" + name] = d
 
@@ -588,7 +611,14 @@ sig shadow_single 0 shadow_single
 # module の属性
 sig module_deprecated 1 module_deprecated "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
 pair module_undeprecated 1 module_deprecated base "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
+# 引数位置の impl Trait
+for c in moved short reordered; do
+  pair "impl_trait_${c}" 0 impl_trait "impl_trait_${c}" "o:ok: no public API differences" "o:changed=0 "
+done
+pair impl_trait_changed 1 impl_trait impl_trait_changed "o:changed: kind=function path=dummy::take parts=generics,sig" \
+  "o:added=0 removed=0 changed=1 "
 # 読み切れない入力
+sig const_elided 2 const_elided "e:error: unreadable const expression"
 sig dangling 2 dangling
 sig no_sig 2 no_sig
 sig two_inner 2 two_inner
