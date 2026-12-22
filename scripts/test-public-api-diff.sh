@@ -393,6 +393,29 @@ sigs["impl_method_export_name"] = with_attrs("S.fmt", {"export_name": "one"})
 sigs["link_section"] = with_attrs("f", {"link_section": ".text.one"})
 
 
+# trait の実装の method。S.fmt の返しの型・境界・header・型引数の名前を変える。
+def impl_method(output=None, bound=(), unsafe=False, param=None):
+    value = fn([SELF], output, unsafe=unsafe, vis="default")
+    if param:
+        bounds = [{"trait_bound": {
+            "trait": {"path": t, "id": "@" + t, "args": None}, "generic_params": [], "modifier": "none",
+        }} for t in bound]
+        value[1]["function"]["sig"]["inputs"].append(["u", {"generic": param}])
+        value[1]["function"]["generics"]["params"] = [
+            {"name": param, "kind": {"type": {"bounds": bounds, "default": None, "is_synthetic": False}}}]
+    return sig_doc(put("S.fmt", value))
+
+
+sigs["impl_method_return_u8"] = impl_method({"primitive": "u8"})
+sigs["impl_method_return_u16"] = impl_method({"primitive": "u16"})
+sigs["impl_method_relaxed"] = impl_method(param="U")
+sigs["impl_method_bounded"] = impl_method(bound=["Send"], param="U")
+sigs["impl_method_param_renamed"] = impl_method(param="V")
+sigs["impl_method_unsafe"] = impl_method(unsafe=True)
+# 既定の実装を持つ method の上書き。JSON の実装には、書いたときだけ出る。
+sigs["impl_method_override"] = sig_doc(also("impl2", "items", "S.extra", fn([SELF], None, vis="default")))
+
+
 # 宣言順。C を付けると repr(C) にする。
 def repr_attr(kind):
     return {"repr": {"kind": kind, "align": None, "packed": None, "int": None}}
@@ -748,6 +771,17 @@ pair no_mangle_beside_export_name 1 export_name both_symbol_attrs "o:changed: ki
 sig impl_method_export_name 1 impl_method_export_name "o:changed: kind=impl path=dummy::S:core::fmt::Debug parts=symbol" \
   "o:changed=1 "
 sig link_section 0 link_section
+# trait の実装の method のシグネチャ
+IMPL_DEBUG="o:changed: kind=impl path=dummy::S:core::fmt::Debug"
+pair impl_method_return 1 impl_method_return_u8 impl_method_return_u16 "${IMPL_DEBUG} parts=sig" "o:added=0 removed=0 changed=1 "
+pair impl_method_bound_added 1 impl_method_relaxed impl_method_bounded "${IMPL_DEBUG} parts=generics" \
+  "o:added=0 removed=0 changed=1 "
+pair impl_method_param_renamed 1 impl_method_relaxed impl_method_param_renamed "${IMPL_DEBUG} parts=generics,sig" \
+  "o:added=0 removed=0 changed=1 "
+sig impl_method_unsafe 1 impl_method_unsafe "${IMPL_DEBUG} parts=header" "o:changed=1 "
+sig impl_method_override_added 1 impl_method_override "${IMPL_DEBUG} parts=generics,header,sig" "o:added=0 removed=0 changed=1 "
+pair impl_method_override_removed 1 impl_method_override base "${IMPL_DEBUG} parts=generics,header,sig" \
+  "o:added=0 removed=0 changed=1 "
 # 宣言順: variant は常に、フィールドは repr(C) のときだけ比べる
 sig variant_reordered 1 variant_reordered "o:changed: kind=variant path=dummy::E::A parts=order" \
   "o:changed: kind=variant path=dummy::E::B parts=order" "o:added=0 removed=0 changed=2 "

@@ -60,6 +60,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | 関数・method の引数の型・返しの型・型引数・`const`・`unsafe`・`async`・ABI | `changed: kind=function path=<パス> parts=sig,generics,header` のうち変わった部分 |
 | 公開のフィールド・variant・関連定数・関連型の有無と型、非公開のフィールドの有無 | `removed:` / `added:`、または `changed:` |
 | trait の項目の有無と、既定の実装の有無 | `removed:` / `added:`、または `changed: … parts=provided` |
+| trait の実装に書かれた method の引数の型・返しの型・型引数と境界・`const`・`unsafe`・`async`・ABI（trait の宣言より狭い型や緩い境界で書いた実装の変化を含む） | `changed: kind=impl path=<型>:<trait> parts=sig,generics,header` のうち変わった部分。実装には書かれた method だけが出るので、既定の実装を持つ method の上書きを足す・外すだけでも 3 つとも出る |
 | trait の実装の有無（`Send`・`Sync` などの auto trait を含む） | `kind=impl path=<型>:<trait>`。実装の型引数・lifetime の名前は、現れた順の印（`#0`・`'#1`）にする |
 | method のレシーバが `self` かどうか | `changed: … parts=sig` |
 | `#[target_feature]` の有無と機能名（並びは比べない） | `changed: … parts=target_feature` |
@@ -136,6 +137,7 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: `#[target_feature]` の付け外しは `changed:`、機能名の並びの違いは差分なし | `sig_target_feature_added`・`sig_target_feature_removed`・`sig_target_feature_reordered` |
 | `--signatures`: `no_mangle`・`export_name` の付け外しと値の変更は `changed:`。`link_section` は差分なし | `sig_no_mangle_added`・`sig_no_mangle_removed`・`sig_export_name_added`・`sig_export_name_changed`・`sig_impl_method_export_name`・`sig_no_mangle_as_export_name`・`sig_no_mangle_beside_export_name`・`sig_link_section` |
 | `--signatures`: variant と `repr(C)` のフィールドの並べ替えは `changed:`、`repr` の無いフィールドの並べ替えは差分なし | `sig_variant_reordered`・`sig_glob_enum_reordered`・`sig_repr_c_fields_reordered`・`sig_repr_c_variant_fields_reordered`・`sig_plain_fields_reordered`・`sig_plain_variant_fields_reordered` |
+| `--signatures`: trait の実装の method の返しの型・境界・型引数の名前・`unsafe` の変化と、上書きの付け外しは、実装の `changed:` | `sig_impl_method_return`・`sig_impl_method_bound_added`・`sig_impl_method_param_renamed`・`sig_impl_method_unsafe`・`sig_impl_method_override_added`・`sig_impl_method_override_removed` |
 | `--signatures`: レシーバの `self` が普通の引数になると `changed:` | `sig_receiver_lost`・`sig_trait_receiver_lost` |
 | `--signatures`: 実装の型引数・lifetime の名前だけの変更は、実装の `changed:`。型引数の当て方が違う実装は別の鍵 | `sig_impl_param_renamed`・`sig_impl_lifetime_renamed`・`sig_impl_const_renamed`・`sig_impl_param_moved` |
 | `--signatures`: 式の字が同じ const 引数は、定数の値が変わっても差分なし | `sig_const_expr_same_text` |

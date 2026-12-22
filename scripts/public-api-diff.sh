@@ -49,6 +49,8 @@
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
 #   no_mangle の有無と export_name の値を比べる（trait の実装の method を含む。parts=symbol）。
+#   trait の実装に書かれた method の引数の型・返しの型・型引数と境界・unsafe などを比べる（parts=sig,generics,header）。
+#   JSON の実装には書かれた method だけが出るので、既定の実装を持つ method の上書きの付け外しも、同じ 3 つの変化として出る。
 #   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API・link_section。
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
@@ -559,13 +561,18 @@ class Surface:
             key_trait = self.show_path(self.positional(self.norm(body["trait"]), names, seen))
             trait = ("!" if body["is_negative"] else "") + key_trait
             types, symbols = {}, {}
+            # 書かれた method のシグネチャ。trait の宣言より狭い型や緩い境界で実装できるので、trait 側の比較では足りない。
+            methods = {"sig": {}, "generics": {}, "header": {}}
             for cid in self.ids(body, "items"):
                 c = self.item(cid)
+                if "function" in c["inner"]:
+                    for k, found in methods.items():
+                        found[c["name"]] = self.norm(c["inner"]["function"][k])
                 if symbol(c):
                     symbols[c["name"]] = symbol(c)
                 if "assoc_type" in c["inner"]:
                     types[c["name"]] = self.norm(c["inner"]["assoc_type"]["type"])
-            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types, "symbol": symbols})
+            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types, "symbol": symbols}, **methods)
             self.record("impl", key_for + ":" + trait, head)
 
 
