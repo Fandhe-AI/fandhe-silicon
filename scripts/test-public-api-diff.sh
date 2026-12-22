@@ -213,7 +213,7 @@ def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None):
         index[str(ids[n])] = {"id": ids[n], "crate_id": 0, "name": name, "visibility": vis, "attrs": (attrs or {}).get(n, []),
                               "deprecation": None, "inner": number(inner)}
         if kind in kinds and vis != "crate":
-            where = [private_module] if n == "Moved" else []
+            where = [private_module] if n in ("Moved", "U") else []
             paths[str(ids[n])] = {"crate_id": 0, "kind": kind, "path": ["dummy"] + where + ([] if n == "dummy" else n.split("."))}
     for n, p in EXTERNAL.items():
         paths[str(ids[n])] = {"crate_id": 1, "kind": "struct", "path": p}
@@ -277,6 +277,47 @@ sigs = {
     "no_sig": sig_doc(lambda d: d["f"][1]["function"].pop("sig")),
     "two_inner": sig_doc(lambda d: d["f"][1].update({"struct": {}})),
 }
+
+
+# 2 本の組で比べる入力（基準の形ではないもの）。
+def add(*edits):
+    def run(d):
+        for e in edits:
+            e(d)
+    return run
+
+
+def item(owner, name, value):
+    return also(owner, "items", name, value)
+
+
+# 長いパスだけを持つ型と trait。deep_short はそれに短い再公開を足す。
+deep = add(
+    item("inner", "inner.Deep", struct([], ["impl5"])),
+    put("impl5", impl("inner.Deep", trait="Send")),
+    item("inner", "inner.Tr", ("public", {"trait": {
+        "is_auto": False, "is_unsafe": False, "is_dyn_compatible": True, "items": [],
+        "generics": NO_GENERICS, "bounds": [], "implementations": ["@impl6"],
+    }})),
+    put("impl6", impl("S", trait="inner.Tr")),
+    item("dummy", "h", fn([["d", ref("inner.Deep")]], ref("inner.Deep"))),
+)
+sigs["deep"] = sig_doc(deep)
+sigs["deep_short"] = sig_doc(add(deep, item("dummy", "use2", use("Deep", "inner.Deep")), item("dummy", "use3", use("Tr", "inner.Tr"))))
+# どの module にも無い型 U を返す関数。
+hidden = add(put("U", struct([], [])), item("dummy", "make", fn([], ref("U"))))
+sigs["hidden_type"] = sig_doc(hidden)
+sigs["hidden_type_moved"] = sig_doc(hidden, private_module="elsewhere")
+sigs["hidden_type_content"] = sig_doc(add(
+    put("U", struct(["U.y"], [])), put("U.y", ("public", {"struct_field": U32})), item("dummy", "make", fn([], ref("U")))))
+# 非公開の module と enum の glob の再公開。
+sigs["glob_module"] = sig_doc(add(
+    put("mm", ("crate", {"module": {"is_crate": False, "items": ["@mm.X"], "is_stripped": False}})),
+    put("mm.X", struct([], [])),
+    item("dummy", "use2", use("mm", "mm", glob=True)),
+))
+sigs["glob_enum"] = sig_doc(item("dummy", "use2", use("E", "E", glob=True)))
+
 for name, d in sigs.items():
     cases["sig_" + name] = d
 
@@ -489,6 +530,24 @@ sig reexport_renamed 1 reexport_renamed "o:removed: kind=struct path=dummy::Move
 sig reexport_gone 1 reexport_gone "o:removed: kind=struct path=dummy::Moved" "o:added=0 removed=1 "
 sig reexport_external 1 reexport_external "o:added: kind=use path=dummy::Vec" "o:removed: kind=struct path=dummy::Moved"
 sig glob_cycle 1 glob_cycle "o:added: kind=use path=dummy::inner::*:dummy" "o:added=1 removed=0 changed=0 "
+# pair <名前> <期待コード> <旧> <新> [語...]
+pair() {
+  local name="$1" want="$2" a="$3" b="$4"
+  shift 4
+  run_tool --signatures "${work}/sig_${a}.json" "${work}/sig_${b}.json"
+  judge "sig_${name}" "${want}" "$@"
+}
+# 短い再公開を足すだけ・外すだけ
+pair short_reexport_added 1 deep deep_short "o:added: kind=struct path=dummy::Deep" "o:added: kind=trait path=dummy::Tr" \
+  "o: removed=0 changed=0 " "!removed: kind=" "!changed: kind="
+pair short_reexport_removed 1 deep_short deep "o:removed: kind=struct path=dummy::Deep" "o:added=0 " "o: changed=0 " \
+  "!added: kind=" "!changed: kind="
+# 公開のパスを持たない型
+pair hidden_type_moved 0 hidden_type hidden_type_moved "o:ok: no public API differences" "o:changed=0 "
+pair hidden_type_content 0 hidden_type hidden_type_content "o:ok: no public API differences" "o:changed=0 "
+# glob の再公開の展開
+sig glob_module 1 glob_module "o:added: kind=struct path=dummy::X" "o:added=1 removed=0 changed=0 " "!kind=use"
+sig glob_enum 1 glob_enum "o:added: kind=variant path=dummy::A" "o:added: kind=variant path=dummy::B" "o: removed=0 changed=0 " "!kind=use"
 # 読み切れない入力
 sig dangling 2 dangling
 sig no_sig 2 no_sig
@@ -511,6 +570,10 @@ judge "args_three" 2 "e:usage: " "!ok: " "!summary: "
 # 未知のオプションの語は出力に出さない
 run_tool --bogusflagword "${work}/base.json" "${work}/base.json"
 judge "unknown_option" 2 "e:usage: " "!bogusflagword" "!ok: " "!summary: "
+
+# 1 本目の誤りを先に出す（2 本目は存在しないファイル）
+run_tool "${work}/not_object.json" "${work}/does_not_exist.json"
+judge "first_input_checked_first" 2 "e:error: top level is not an object" "!ok: " "!summary: "
 
 # ---- ファイルを作らない ----
 

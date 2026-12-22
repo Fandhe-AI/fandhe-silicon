@@ -10,7 +10,7 @@
 #   --signatures（TASK-1519 のポインタ）: 項目の有無に加えて、method・フィールド・trait の項目・trait の実装と、シグネチャの変化を比べる。
 #   付けないときの動きと出力は、下の D1〜D6 のとおり。
 # 終了コード（diff(1) の意味にそろえる）:
-#   0 差分なし / 1 差分あり（足された項目か消えた項目が 1 件以上） / 2 誤用・前提の不足・JSON を読み切れない・想定外の例外
+#   0 差分なし / 1 差分あり（足された項目か消えた項目が 1 件以上。--signatures では changed も数える） / 2 誤用・前提の不足・JSON を読み切れない・想定外の例外
 #   （2 を成功扱いにしない。読めない入力を「差分なし」と読ませない）
 # 標準出力（終了コード 0 と 1 のとき）: 鍵で並べた決定的な行。
 #   `removed: kind=<種別> path=<パス>` → `added: kind=<種別> path=<パス>` → 締めの
@@ -38,12 +38,15 @@
 #   `summary: added=<n> removed=<n> changed=<n> unchanged=<n> format_version=<n> mode=signatures`。
 #   S1 root の module から公開の項目を辿り、利用者が書ける公開のパスを鍵にする（再公開は、その名前で展開する。外部 crate の再公開は kind=use）
 #   S2 型の中の id は、公開のパス（外部 crate は paths のパス）に置き換えて比べる。id の付け替えと、非公開の module の間の移動は差分にしない
+#      公開のパスが複数あるときは、もう一方の版にもあるパスのうち最も短いもの（共通が無ければ、その版で最も短いもの）
+#      公開のパスを持たない crate 内の型は `<crate>::(unexported)::<名前>`（同じ名前が 2 つ以上あるときは paths のパスのまま）
 #   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2
 #   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
 #   型引数と lifetime の名前の変更は、変化として出る。
+#   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。公開だけの rustdoc の JSON は、その型の impl を持たない。
 #
 # path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
 # 入力は読むだけで、ファイルを作らず、ネットワークを使わない。Python 3.8 以上の標準ライブラリだけ。
@@ -150,17 +153,35 @@ class Surface:
     """公開の項目を {(kind, 公開のパス): [部分の dict, ...]} に集める。S1〜S5。"""
 
     def __init__(self, doc):
+        """公開のパスを集めるまで。名前を選んで項目を集めるのは collect。"""
         self.doc = doc
         self.names = {}
+        self.hidden = {}
         self.items = {}
         self.queue = []
+        self.glob_uses = []
         self.open_modules = []
         self.visits = 0
         root = self.item(doc["root"])
-        self.names[str(doc["root"])] = root["name"]
+        self.paths_of = {str(doc["root"]): {root["name"]}}
+        self.public = {("module", root["name"])}
         self.module(root, root["name"])
+
+    def collect(self, other_public):
+        """other_public はもう一方の版の {(kind, 公開のパス)}。型の名前は両方の版にあるパスを優先する。"""
+        for iid, paths in self.paths_of.items():
+            kind = self.split(self.item(iid))[0]
+            shared = [p for p in paths if (kind, p) in other_public]
+            self.names[iid] = min(shared or paths, key=lambda p: (p.count("::"), p))
+        for iid, ent in self.doc["paths"].items():
+            if iid not in self.names and ent.get("crate_id") == 0 and ent.get("kind") not in ("module", "variant"):
+                name = ent["path"][-1]
+                self.hidden[name] = self.hidden.get(name, 0) + 1
+        for prefix, iid, source in self.glob_uses:
+            self.record("use", prefix + "::*:" + self.full(iid, source), {})
         for iid, item, path in self.queue:
             self.emit(item, path)
+        return self.items
 
     # 読み取り
 
@@ -206,10 +227,10 @@ class Surface:
         self.place(iid, it, prefix + "::" + name)
 
     def place(self, iid, it, path):
-        old = self.names.get(str(iid))
-        if old is None or (path.count("::"), path) < (old.count("::"), old):
-            self.names[str(iid)] = path
-        if self.split(it)[0] == "module":
+        kind = self.split(it)[0]
+        self.paths_of.setdefault(str(iid), set()).add(path)
+        self.public.add((kind, path))
+        if kind == "module":
             self.record("module", path, {})
             if it.get("id") not in self.open_modules:
                 self.module(it, path)
@@ -231,7 +252,7 @@ class Surface:
             self.place(body["id"], target, prefix + "::" + body["name"])
         elif kind == "module" and target.get("id") in self.open_modules:
             # 辿っている途中の module の glob は、展開が終わらないので、再公開そのものを 1 件に数える。
-            self.record("use", prefix + "::*:" + self.full(body["id"], body["source"]), {})
+            self.glob_uses.append((prefix, body["id"], body["source"]))
         elif kind == "module":
             self.module(target, prefix)
         elif kind == "enum":
@@ -248,7 +269,11 @@ class Surface:
                 return self.names[str(iid)]
             ent = self.doc["paths"].get(str(iid))
             if isinstance(ent, dict) and isinstance(ent.get("path"), list):
-                return "::".join(ent["path"])
+                p = ent["path"]
+                if ent.get("crate_id") == 0 and p and self.hidden.get(p[-1]) == 1:
+                    # 公開のパスが無い型は、非公開の module のパスを名前に含めない。
+                    return p[0] + "::(unexported)::" + p[-1]
+                return "::".join(p)
         need(isinstance(written, str), "malformed path")
         return "?" + written
 
@@ -423,18 +448,20 @@ class Surface:
             self.record("impl", self.show(target) + ":" + trait, head)
 
 
-def signatures(doc):
+def signatures(doc_a, doc_b):
     try:
-        found = Surface(doc).items
+        sa, sb = Surface(doc_a), Surface(doc_b)
+        found = sa.collect(sb.public), sb.collect(sa.public)
     except (KeyError, TypeError, AttributeError, IndexError):
         raise Misuse("malformed item")
-    for v in found.values():
-        v.sort(key=dump)
+    for items in found:
+        for v in items.values():
+            v.sort(key=dump)
     return found
 
 
 def compare_signatures(doc_a, doc_b, fv):
-    a, b = signatures(doc_a), signatures(doc_b)
+    a, b = signatures(doc_a, doc_b)
     need(a and b, "no public items found")
     removed = sorted(set(a) - set(b))
     added = sorted(set(b) - set(a))
@@ -469,8 +496,10 @@ def main():
         sys.exit(0 if e.code in (0, None) else 2)
     if len(args.paths) != 2:
         ap.error("")
-    doc_a, doc_b = load(args.paths[0]), load(args.paths[1])
+    # 1 本ずつ読んで検証する（1 本目の誤りを先に出す）。
+    doc_a = load(args.paths[0])
     name_a, fv_a, a = surface(doc_a)
+    doc_b = load(args.paths[1])
     name_b, fv_b, b = surface(doc_b)
     need(fv_a == fv_b, "format_version differs between inputs")
     need(name_a == name_b, "root crate name differs between inputs")

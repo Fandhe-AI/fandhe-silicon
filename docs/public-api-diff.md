@@ -27,7 +27,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | コード | 意味 |
 | ------ | ---- |
 | 0 | 差分なし |
-| 1 | 差分あり（足された項目か消えた項目が 1 件以上） |
+| 1 | 差分あり（足された項目か消えた項目が 1 件以上。`--signatures` では `changed:` も数える） |
 | 2 | 誤用・前提の不足・JSON を読み切れない・想定外の例外（成功扱いにしない） |
 
 出力:
@@ -64,9 +64,11 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | `#[non_exhaustive]`・`repr`・`#[deprecated]` の有無、定数の型、型の別名、macro の形 | `changed:` |
 
 - 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。非公開の module の間の移動と、id の付け替えは差分にしない
+- 型に公開のパスが複数あるときは、もう一方の版にもあるパスを使う。短い再公開を足しただけでは `added:` だけが出る
+- 公開のパスを持たない型は、非公開の module のパスを含まない名前にする。同じ名前の型が 2 つ以上あるときはパスのままなので、移動が `changed:` に出る
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
-- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl
+- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装。公開だけの rustdoc の JSON は、その型の impl を持たない）
 - 型引数・lifetime の名前だけの変更も `changed:` に出る
 - 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
 
