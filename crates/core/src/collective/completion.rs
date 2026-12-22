@@ -123,6 +123,7 @@ impl CollectiveCompletion {
     /// # Errors
     ///
     /// どれかの rank が失敗した後は、最初の失敗の値を毎回返す。
+    /// 全部の rank が報告する前に背後実装の側の値が手放され、先の失敗が無ければ `BackendFailure`。
     pub fn poll(&self) -> Result<CollectiveStatus, ContractError> {
         let status = match &self.shared.lock().outcome {
             Outcome::Pending => CollectiveStatus::Pending,
@@ -144,6 +145,7 @@ impl CollectiveCompletion {
     ///
     /// - `Timeout`: `limit` までに終わらなかった。状態は変わらず、もう一度待てる。
     /// - ほか: どれかの rank が失敗した（最初の失敗の値）。
+    /// - `BackendFailure`: 全部の rank が報告する前に背後実装の側の値が手放された（先の失敗が無いとき）。
     #[cfg(feature = "native-blocking-wait")]
     pub fn wait_blocking(&self, limit: Option<Duration>) -> Result<(), ContractError> {
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
