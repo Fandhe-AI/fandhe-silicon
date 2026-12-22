@@ -493,7 +493,7 @@ fn creation_after_a_simulated_loss_is_device_lost() {
 }
 
 /// 4 形式の `STORAGE_ATOMIC` の作成の可否が、能力の問合せの値と Apple の family の世代に従うことを照らす
-/// (TASK-1951 のポインタ)。
+/// （TASK-1951 のポインタ）。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn storage_atomic_textures_are_created_by_family_and_match_the_feature_key() {
@@ -565,7 +565,7 @@ fn storage_atomic_textures_are_created_by_family_and_match_the_feature_key() {
 }
 
 /// 4 形式の外の `STORAGE_ATOMIC` が `Unsupported` で、識別子を使わないことを照らす
-/// (TASK-1951 のポインタ)。
+/// （TASK-1951 のポインタ）。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn storage_atomic_is_rejected_for_other_formats() {
