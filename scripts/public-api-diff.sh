@@ -41,13 +41,15 @@
 #      公開のパスが複数あるときは、もう一方の版にもあるパスのうち最も短いもの（共通が無ければ、その版で最も短いもの）
 #      公開のパスを持たない crate 内の型は `<crate>::(unexported)::<名前>`（同じ名前が 2 つ以上あるときは paths のパスのまま）
 #   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
+#      鍵の中の実装の型引数・lifetime の名前は、現れた順の印（`#0`・`'#1`）にする
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
 #      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
-#   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
+#   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
+#   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
 #   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
@@ -369,7 +371,8 @@ class Surface:
         if "inputs" in v and "is_c_variadic" in v:
             need(all(isinstance(p, list) and len(p) == 2 for p in v["inputs"]), "malformed signature")
             out = {k: self.norm(x) for k, x in v.items() if k != "inputs"}
-            out["inputs"] = [self.norm(p[1]) for p in v["inputs"]]
+            # 引数の名前は比べないが、レシーバ（名前が self）は method 呼び出しの可否が変わるので印を残す。
+            out["inputs"] = [{"self": self.norm(p[1])} if p[0] == "self" else self.norm(p[1]) for p in v["inputs"]]
             return out
         out = {}
         for k, x in v.items():
@@ -377,6 +380,22 @@ class Surface:
             if k in UNORDERED and isinstance(n, list):
                 n = sorted(n, key=dump)
             out[k] = n
+        return out
+
+    def positional(self, v, names, seen):
+        """実装の鍵用。実装の型引数・lifetime の名前を、現れた順の印に置き換える（Self や 'static は残る）。"""
+        if isinstance(v, list):
+            return [self.positional(x, names, seen) for x in v]
+        if not isinstance(v, dict):
+            return v
+        out = {}
+        for k in sorted(v):
+            x = v[k]
+            if k in ("generic", "lifetime", "expr", "len") and isinstance(x, str) and x in names:
+                mark = "'#" if x.startswith("'") else "#"
+                out[k] = seen.setdefault(x, mark + str(len(seen)))
+            else:
+                out[k] = self.positional(x, names, seen)
         return out
 
     def show(self, t):
@@ -521,14 +540,18 @@ class Surface:
                     if c.get("visibility") == "public":
                         self.emit(c, path + "::" + c["name"], extra=head)
                 continue
-            trait = ("!" if body["is_negative"] else "") + self.show_path(self.norm(body["trait"]))
+            names = {p["name"] for p in body["generics"]["params"]}
+            seen = {}
+            key_for = self.show(self.positional(target, names, seen))
+            key_trait = self.show_path(self.positional(self.norm(body["trait"]), names, seen))
+            trait = ("!" if body["is_negative"] else "") + key_trait
             types = {}
             for cid in self.ids(body, "items"):
                 c = self.item(cid)
                 if "assoc_type" in c["inner"]:
                     types[c["name"]] = self.norm(c["inner"]["assoc_type"]["type"])
             head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types})
-            self.record("impl", self.show(target) + ":" + trait, head)
+            self.record("impl", key_for + ":" + trait, head)
 
 
 def signatures(doc_a, doc_b):

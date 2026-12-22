@@ -412,6 +412,53 @@ for tag, kinds in (("plain", []), ("repr_c", [repr_attr("c")])):
     sigs[tag + "_variant_fields"] = sig_doc(struct_variant, attrs={"E": kinds})
     sigs[tag + "_variant_fields_reordered"] = sig_doc(add(struct_variant, swap("E.A", "variant_fields")), attrs={"E": kinds})
 
+
+# レシーバの self が普通の引数になる。
+THIS = ["this", {"generic": "Self"}]
+sigs["receiver_lost"] = sig_doc(put("S.get", fn([THIS], U32)))
+sigs["trait_receiver_lost"] = sig_doc(put("T.need", fn([THIS], None, body=False, vis="default")))
+
+
+# 型引数を持つ実装。S に Into の実装を足す。
+def generic_impl(params, target_args, trait_arg):
+    value = impl("S", trait="Into", assoc={"angle_bracketed": {"args": [trait_arg], "constraints": []}})
+    value[1]["impl"]["generics"] = {"params": [{"name": p, "kind": {}} for p in params], "where_predicates": []}
+    value[1]["impl"]["for"] = ref("S", {"angle_bracketed": {"args": target_args, "constraints": []}})
+    return sig_doc(also("S", "impls", "impl9", value))
+
+
+def param(name):
+    return {"type": {"generic": name}}
+
+
+def borrowed(lifetime):
+    return {"type": {"borrowed_ref": {"lifetime": lifetime, "is_mutable": False, "type": U32}}}
+
+
+def const_arg(expr):
+    return {"const": {"expr": expr, "value": None, "is_literal": False}}
+
+
+sigs["impl_param"] = generic_impl(["T", "U"], [param("T"), param("U")], param("T"))
+sigs["impl_param_renamed"] = generic_impl(["A", "B"], [param("A"), param("B")], param("A"))
+sigs["impl_param_moved"] = generic_impl(["T", "U"], [param("T"), param("U")], param("U"))
+sigs["impl_lifetime"] = generic_impl(["'a"], [], borrowed("'a"))
+sigs["impl_lifetime_renamed"] = generic_impl(["'b"], [], borrowed("'b"))
+sigs["impl_const"] = generic_impl(["N"], [const_arg("N")], param("u8"))
+sigs["impl_const_renamed"] = generic_impl(["M"], [const_arg("M")], param("u8"))
+
+
+# 名前つきの定数を使う const 引数。JSON には式の字だけが残る。
+def const_expr(value):
+    return sig_doc(add(
+        put("K", ("public", {"constant": {"type": U32, "const": {"expr": value, "value": value + "u32", "is_literal": True}}})),
+        put("f", fn([], ref("Vec", {"angle_bracketed": {"args": [const_arg("K")], "constraints": []}}))),
+    ))
+
+
+sigs["const_expr"] = const_expr("1")
+sigs["const_expr_changed"] = const_expr("2")
+
 for name, d in sigs.items():
     cases["sig_" + name] = d
 
@@ -619,6 +666,9 @@ sig trait_default_gone 1 trait_default_gone "o:changed: kind=function path=dummy
 sig impl_gone 1 impl_gone "o:removed: kind=impl path=dummy::S:core::fmt::Debug" "o:removed=1 changed=0 "
 sig auto_gone 1 auto_gone "o:removed: kind=impl path=dummy::S:core::marker::Send" "o:removed=1 changed=0 "
 sig auto_negative 1 auto_negative "o:removed: kind=impl path=dummy::S:core::marker::Send" "o:added: kind=impl path=dummy::S:!core::marker::Send"
+# レシーバ
+sig receiver_lost 1 receiver_lost "o:changed: kind=function path=dummy::S::get parts=sig" "o:changed=1 "
+sig trait_receiver_lost 1 trait_receiver_lost "o:changed: kind=function path=dummy::T::need parts=sig" "o:changed=1 "
 # 再公開
 sig reexport_renamed 1 reexport_renamed "o:removed: kind=struct path=dummy::Moved" "o:added: kind=struct path=dummy::Renamed" "o:changed: kind=function path=dummy::inner::g parts=sig" "!hidden"
 sig reexport_gone 1 reexport_gone "o:removed: kind=struct path=dummy::Moved" "o:added=0 removed=1 "
@@ -654,6 +704,15 @@ sig shadow_single 0 shadow_single
 # module の属性
 sig module_deprecated 1 module_deprecated "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
 pair module_undeprecated 1 module_deprecated base "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
+# 実装の型引数・lifetime の名前だけの変更は、削除と追加にしない
+pair impl_param_renamed 1 impl_param impl_param_renamed "o:changed: kind=impl path=dummy::S<#0,#1>:core::convert::Into<#0> " \
+  "o:added=0 removed=0 changed=1 "
+pair impl_lifetime_renamed 1 impl_lifetime impl_lifetime_renamed "o:changed: kind=impl path=dummy::S:core::convert::Into<&'#0+u32> " \
+  "o:added=0 removed=0 changed=1 "
+pair impl_const_renamed 1 impl_const impl_const_renamed "o:changed: kind=impl " "o:added=0 removed=0 changed=1 "
+pair impl_param_moved 1 impl_param impl_param_moved "o:removed: kind=impl " "o:added: kind=impl " "o:added=1 removed=1 changed=0 "
+# 式の字が同じなら、定数の値が違っても差分なし（JSON に値が無い）
+pair const_expr_same_text 0 const_expr const_expr_changed "o:ok: no public API differences"
 # 引数位置の impl Trait
 for c in moved short reordered; do
   pair "impl_trait_${c}" 0 impl_trait "impl_trait_${c}" "o:ok: no public API differences" "o:changed=0 "
