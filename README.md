@@ -107,7 +107,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-length-check.md` | 下-2 の入口の長さの検査の所在と、本リポの現状の事実・入口の最初の長さの検査（1/4）・長さ 0 と出力の数 0 の入口経由の試験（2/4）・上限を差し替えた device とバイト数のあふれの入口経由の試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）（TASK-924） |
 | `docs/exec-denormal-judgment.md` | 下-2 の f32 の非正規化数の判定の所在と、本リポの現状の事実・判定と操作・経路ごとの保持（1/6）・報告の資料の記述の項（2/6）・拒否した呼び出しと経路の無い呼び出しで試しの実行を流さない試験（3/6）・試しの実行の失敗をそのまま返す試験（4/6）・組み合わせの表の呼び出しの回数と判定できない経路を外す試験（5/6）・完了の条件の確かめ（6/6）・段の表（今の値の補いは `docs/exec-denormal-judgment-current.md`）（TASK-925） |
 | `docs/exec-denormal-judgment-current.md` | 下-2 の f32 の非正規化数の判定の今の値の補い（base dbbb5c0・515bb19・8e4b99b・1f51b26）（TASK-925） |
-| `docs/native-probe.md` | f32 の小さな確かめを device で流す口（core の `run_f32_probe`）の所在・動き・試験・確かめ方・`Exec::probe` の配線（2/4）・Metal の device の要る試験（3/4）・完了の条件の確かめ（4/4）（TASK-1347）・CUDA の device の要る試験（TASK-1349） |
+| `docs/native-probe.md` | f32 の小さな確かめを device で流す口（core の `run_f32_probe`）の所在・動き・試験・確かめ方・`Exec::probe` の配線（2/4）・Metal の device の要る試験（3/4）・完了の条件の確かめ（4/4）（TASK-1347）・CUDA の device の要る試験（TASK-1349）・CUDA の完了の条件の確かめ（TASK-1349） |
 | `docs/exec-cpu-route.md` | 下-2 の CPU の経路の所在と、本リポの現状の事実・host の列の長さと要素数の照合（1/4）・CPU の経路の f16 の積和（2/4）・入力の組と CPU の参照との比べの試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base dbbb5c0）（TASK-930）・subgroup の総和の host の列の長さと出力の数の照合（1/6）・CPU の経路の subgroup の総和（2/6）・CPU の経路の f32 の総和の非正規化数の判定（3/6）・入力の組と CPU の参照との比べの試験（4/6）・出力の sha256 の行（5/6）・完了の条件の確かめ（6/6）・段の表・今の値の補い（base 515bb19）（TASK-931）・atomic の加算の host の列の長さと出力の数の照合（1/4）・CPU の経路の atomic の加算と非正規化数の判定（2/4）・入力の組と CPU の参照との比べと出力の sha256 の行（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 8e4b99b）（TASK-932）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-device-cpu-route.md` | 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260） |
 | `docs/exec-no-route-ops.md` | 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927） |
@@ -196,9 +196,11 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/capability-webgpu-ports.md` | WebGPU の口に当たる能力の問合せの行（TASK-155）の所在と現状の事実・Metal の背後実装の返し（1/5）・Vulkan の背後実装の返し（2/5）・CUDA の背後実装の返し（3/5）・完了の条件の確かめ（5/5） |
 | `docs/capability-query-list.md` | 能力の一覧の問合せと Metal の背後実装の一覧・形式単位・表示先の鍵・上限（TASK-179）の所在と、本リポの現状の事実・鍵の一覧の識別と一覧の問合せ（1/4）・Metal の表示先の鍵の行（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）・今の値の補い（base c11c5493） |
 | `docs/capability-requirements.md` | 能力の要求の宣言・パイプラインが持つ要求・要求を照らす共通の関数（TASK-2961）の所在と、本リポの現状の事実・要求の型と共通の関数（1/4）・パイプラインが持つ要求と compute の口（2/4）・描画のパイプラインの要求と描画の口（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base afd723c）・今の値の補い（base 8da468ea） |
+| `docs/device-descriptor.md` | device の記述子（TASK-1422）の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5） |
 | `docs/texture-format-types.md` | テクスチャの形式の型（TASK-1312）の所在と、本リポの現状の事実・現状の形（2/6）・CI への組み込み（3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・既存の 2 型からの変換（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 2f36d3d） |
 | `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371） |
 | `docs/texture-descriptor-check.md` | テクスチャの作成の記述子の検査の所在と、本リポの現状の事実・現状の振る舞い（1/6）・形式と次元の組・mip の段数（2/6）・一時的な描画先・マルチサンプル・view_formats（3/6）・操作の時点の用途と view の形式（4/6）・対応するテスト・項目ごとの受理と拒否の入力の試験（5/6）・確かめ方・完了の条件の確かめ（6/6）・作成の能力の検査（7/10）・描画先の鍵・形式の用途・view_formats（8/10）・作成の能力の検査の項目ごとの試験（9/10）・完了の条件の確かめ（10/10）・段の表（TASK-1942） |
+| `docs/transient-attachment-check.md` | 一時的な描画先を描画パスに置くときの検査（TASK-1942）の所在と、照らす順・返し・試験の一覧・確かめの結果（12/12） |
 | `docs/storage-texture-access.md` | storage texture のアクセスの型と束縛の検査の所在・アクセスの型（1/4）・束縛の用途とシェーダーとの照合（2/4）・項目ごとの受理と拒否の入力の試験（3/4）・完了の条件の確かめ（4/4）・アクセスと形式の能力の照らし（5/6）・dispatch の中の範囲の重なりの検査（6/6）（TASK-1944） |
 | `docs/texture-view-destroy-copy.md` | テクスチャのコピーの指定の型・view の型・描画先の破棄の操作・テクスチャと view の破棄の操作の所在・コピーの転送元・転送先の指定の型（1/5）・view の型と元のテクスチャの問い合わせ（2/5）・描画先の破棄の操作と試験用の device の描画先の表（3/5）・項目ごとの共通の試験（4/5）・完了の条件の確かめ（5/5）・テクスチャと view の破棄の操作・今の値の補い（base 6b35dd9）（TASK-372） |
 | `docs/texture-view-descriptor.md` | view の記述子・次元・aspect の型の所在・型（2/6）・解決と検査（3/6）・既定の解決と引数の拒否の試験（4/6）・能力の不足と順の試験（5/6）・完了の条件の確かめ（6/6）（TASK-1943） |
@@ -237,7 +239,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/buffer-slice.md` | バッファの部分範囲の型（TASK-311）の所在・部分範囲の型と作る口（1/5）・確かめ方・入れ子の絞りと解放の後の型検査（2/5）・境界の入力の試験（3/5）・入れ子と全体の範囲の試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 801a89d）・範囲と全体を束縛の値へ写す口（6/6） |
 | `docs/mapped-range.md` | 書き込み用のビューの型（TASK-312）の所在・書き込み用のビューの型と長さ・空の判定（1/4）・確かめ方・範囲の絞り（2/4）・境界の入力と絞りの試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799） |
-| `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値の所在（TASK-1801） |
+| `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在・完了の条件の確かめ（4/4）（TASK-1801） |
 | `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い（TASK-9） |
 | `docs/unsafe-policy-current-values.md` | `unsafe` の局所化の文書の、base ごとの今の値の補い（TASK-9） |
 | `docs/inventory-trace-check.md` | 一覧と項目の対応を確かめる検査（TASK-16）の所在・検査のスクリプト・対応するテスト・確かめ方・追随分の取り込みの手順（TASK-17） |
@@ -441,7 +443,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-lost-release.md` | CUDA の背後実装の模擬のロストの後の解放の保留と回収（TASK-348）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・device の要る試験の強め（3/4）・完了の条件の確かめ（4/4）・3/4 の経過の照らしの点の補い |
 | `docs/cuda-error-mapping.md` | CUDA の背後実装のエラーの写し方（TASK-291）の所在と、本リポの現状の事実・受け付けない入力の理由と失敗の写し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base f3990c4c）・今の値の補い（base 931ba492） |
 | `docs/cuda-error-values.md` | CUDA の背後実装の能力の取得の失敗と確認済みの非対応の区別（TASK-560）の所在と、本リポの現状の事実・device の要る試験（3/4）・段 |
-| `docs/cuda-dispatch-record.md` | CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795） |
+| `docs/cuda-dispatch-record.md` | CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795）・パイプラインの出どころの印（TASK-2970 の 1/8） |
 | `docs/cuda-dispatch-check.md` | CUDA の背後実装の dispatch の記録時の照らし（TASK-806）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base e57d795） |
 | `docs/cuda-dispatch-usage.md` | CUDA の dispatch の束縛の用途の検査（TASK-1812）の所在と、本リポの現状の事実・束縛の用途の照らし（1/4）・段・用途の申告と申告のない操作の拒否の device の要る試験（2/4）・`UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/cuda-dispatch-handle-check.md` | CUDA の背後実装の dispatch に渡すハンドルの拒否の試験（TASK-456）の所在と、本リポの現状の事実・現状と前提の確認（1/4）・device の要る試験（2/4・3/4）・完了の条件の確かめ（4/4）・段 |
@@ -523,6 +525,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-shader-arith.md` | Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/vulkan-dispatch-checked.md` | Vulkan の背後実装の `dispatch_checked` の宣言の照らしと `dispatch_ex` の呼び出しの数の試験（TASK-449）の所在と、本リポの現状の事実・`dispatch_ex` を数える包みと device に触る陽性対照の試験（1/4）・容量不足の束縛の C4 と上限を超える宣言の C8 の device の要る試験（2/4）・存在しない BufferHandle を束縛した M=0 の拒否と C5〜C8 のあふれの device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/vulkan-graphics-device.md` | Vulkan の背後実装の描画の device の要件（TASK-870）の所在と、本リポの現状の事実・要件を照らす関数の入力と返す値・差し込みの入口・試験 |
+| `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |
 | `docs/repo-structure-details.md` | リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引 |

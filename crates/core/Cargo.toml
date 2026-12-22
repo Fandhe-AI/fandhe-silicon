@@ -511,6 +511,10 @@ name = "graphics_render_pass_check"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_attachment_contents"
+required-features = ["graphics"]
+
+[[test]]
 name = "parity_blend_reference"
 required-features = ["test-support", "graphics"]
 
@@ -685,6 +689,10 @@ required-features = ["test-support"]
 [[test]]
 name = "collective_group"
 required-features = ["test-support"]
+
+[[test]]
+name = "collective_stub"
+required-features = ["test-support", "native-blocking-wait"]
 
 [[test]]
 name = "wgsl_render_entry"

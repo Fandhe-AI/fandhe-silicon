@@ -182,3 +182,12 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | ------ | --------------- | -------------- |
 | テスト・診断専用の feature の数 | 4 つ → 5 つ目として `api-validation = ["fandhe-silicon-core/api-validation"]`（`crates/contract/Cargo.toml`）が加わる。`default` と本番の組の含意の閉包に入らない点は変わらず、`feature_default_scope.rs` が検査する | `git grep -n 'api-validation' -- crates/contract/Cargo.toml crates/contract/tests/feature_default_scope.rs` |
 | `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 23 組・25 回 → 24 組（`"api-validation"` の 1 行が加わる）・26 回（既定の組 1 回、`NATIVE_SETS` の 24 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（24） |
+
+## 今の値の補い（`backend-gl` を足した後）
+
+記録時点の表と既存の節は書き換えない。契約の crate に GL の背後実装の feature `backend-gl` が加わった（[gl-backend-skeleton](gl-backend-skeleton.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 本リポの現状の「既定で無効の feature」の行 | `backend-*` などの並び → `backend-gl = ["contract-core"]`（`crates/contract/Cargo.toml`）が加わり、`feature_default_scope.rs` の `OFF_BY_DEFAULT` は 9 件。`default` の含意の閉包に入らない点は変わらず、同じ試験が検査する | `git grep -n 'backend-gl' -- crates/contract/Cargo.toml crates/contract/tests/feature_default_scope.rs`、`grep -n 'OFF_BY_DEFAULT: ' crates/contract/tests/feature_default_scope.rs` |
+| `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 24 組・26 回 → 25 組（`"backend-gl"` の 1 行が加わる）・27 回（既定の組 1 回、`NATIVE_SETS` の 25 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（25） |

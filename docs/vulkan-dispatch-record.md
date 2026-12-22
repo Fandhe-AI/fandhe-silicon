@@ -3,17 +3,19 @@
 Vulkan の背後実装の `dispatch_ex` の照らし、投入の計画、記述子セットの管理について、本リポの現状の事実を置く頁。
 private spec 側の記録に従う（ポインタのみ）。
 
-`dispatch_ex` は、照らしを全部通っても `Unsupported` を返し、記録先を変えない。GPU に compute の仕事は積まない。
+生成の門が開くビルド（契約の crate の単体試験のビルド）では、`dispatch_ex` は照らしを通った dispatch を記録先に積み、
+`submit`・`submit_many` が、コピーなどと同じ command buffer に記録して投入する。
+ほかのビルドの `dispatch_ex` は `Unsupported` を返し、記録先を変えない。
 
 ## 所在
 
 - `crates/contract/src/backend_vulkan/dispatch.rs`。引数の照らし、記録の型 `DispatchRecord`、束縛の書き込みの計画
-- `crates/contract/src/backend_vulkan/compute.rs`。カーネルの事実の表、パイプラインの表の読み取り、記述子セットの管理
-- `crates/contract/src/backend_vulkan.rs`。`dispatch_ex`、件から命令の列への計画、件数と上限
+- `crates/contract/src/backend_vulkan/compute.rs`。カーネルの事実の表、パイプラインの表、記述子セットの管理と確保・書き込み
+- `crates/contract/src/backend_vulkan.rs`。`dispatch_ex`、件から命令の列への計画、件数と上限、command buffer への記録
 
 ## `dispatch_ex` の照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。どの行でも記録先もパイプラインの表も変えない。
+上の行から順に照らし、当たった行の値を返す。拒否の行（1〜12 行目）は、記録先もパイプラインの表も変えない。
 2 行目より下へ進むのは、生成の門 `PIPELINE_CREATION_ENABLED` が開くビルド（契約の crate の単体試験のビルド）だけ。
 
 | 順 | 照らすもの | 返す値 |
@@ -30,11 +32,12 @@ private spec 側の記録に従う（ポインタのみ）。
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
 | 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計 | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
-| 13 | 上の全部を通る | `Unsupported { op: "dispatch_ex", backend: Vulkan }` |
+| 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
 12 行目は、開いている全部の記録先にあるそのパイプラインの dispatch の件数と、終わっていない投入が使うセットの数の合計を見る。
 合計が 4 以上のときだけ、投入済みの表を 1 回回収して数え直す。回収でロストを観測したら、錠を放してから device をロストへ移し、
 `DeviceLost` を返す。
+12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
 共有メモリのバイト数を持つ。行は 1 つで、番号なし・定数 0 バイト・`LocalSize` `[1, 1, 1]`・共有メモリ 0 バイト。
@@ -46,25 +49,56 @@ private spec 側の記録に従う（ポインタのみ）。
 | 解放済みの照らし | 全記録先の記録を並びの順に見て、最初に当たった記録の文にする。dispatch の束縛は `a bound buffer was freed before submit (binding slot <slot>)` |
 | 範囲の照らし直し | `offset` が表の長さより小さいことを照らす |
 | 確かめていない解決先 | 束縛のバッファを、使う側として数える |
+| 投入先の用意 | 全件の束縛の書き込みの列を作ってから、件ごとに記述子セットを取って書く |
 | 件から命令の列 | 転送どうしのバリアと dispatch の 2 命令。パイプラインとセットが決まっていない件は `BackendFailure` |
-
-dispatch の記録を含む投入は、入口で、何も積まずに `Unsupported { op: "submit" }` を返す。
-command buffer への記録の関数は、dispatch の命令では何も呼ばない。
+| 投入の後 | 束縛のバッファと取ったセットに、投入の通し番号を付ける |
 
 束縛の書き込みの計画は、slot の昇順の列で、書く長さは確保の長さから `offset` を引いた残り。残りが無ければ `InvalidArgument`。
+
+パイプラインの表の錠は、dispatch の記録がある投入だけが取り、セットを取る前から番号を付けるまで握る。
+錠の順は、バッファの表、投入済みの表、パイプラインの表。
+
+### command buffer への記録
+
+dispatch 1 件は、次の順で記録する。
+
+1. `vkCmdBindPipeline`（compute）
+2. `vkCmdBindDescriptorSets`（set 0、動的な offset なし）
+3. `vkCmdPushConstants`（compute の段、offset 0。定数が 0 件なら呼ばない）
+4. `vkCmdDispatch`
+
+### バリア
+
+各件の前と、列の最後に置く全体のメモリバリア。dispatch の無い投入も同じ値。問合せの命令の前のバリアはこの表の外。
+
+| 位置 | 元の段と access | 先の段と access |
+| ---- | --------------- | --------------- |
+| コピー・クリア・dispatch の前 | `TRANSFER`・`COMPUTE_SHADER` の `TRANSFER_WRITE`・`SHADER_WRITE` | `TRANSFER`・`COMPUTE_SHADER` の `TRANSFER_READ`・`TRANSFER_WRITE`・`SHADER_READ`・`SHADER_WRITE` |
+| 列の最後 | 同上 | `HOST` の `HOST_READ`・`HOST_WRITE` |
+
+### 失敗の値
+
+どれも何も投入せず、番号を消費しない。確保したセットは、使っていないものとして表に残る。
+
+| 事情 | 返す値 |
+| ---- | ------ |
+| 表に無いパイプライン | `InvalidArgument("dispatch_ex: unknown pipeline")` |
+| 使えるセットが無い | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
+| セットの確保の失敗 | `VK_ERROR_DEVICE_LOST` は `DeviceLost`、ほかは `BackendFailure { op: "allocate_descriptor_sets", .. }` |
 
 ## 記述子セットの管理
 
 パイプラインの表の 1 件が、確保したセットと、各セットを最後に使った投入の通し番号を持つ。
 
 - 使っていないか、使った投入が終わったセットのうち、同じ投入の中で取っていないものを先に使う
+- 同じ投入の中で取ったセットは、パイプラインの識別子ごとに控える
 - 無ければ 4 つまで確保し、それも無ければ空きなし
-- 書き込みは、セットを取った後に 1 回。束縛が 0 件なら呼ばない
+- 書き込みは、セットを取った後に 1 回の `vkUpdateDescriptorSets`。束縛が 0 件なら呼ばない
 - 確保の失敗では表を変えず、結果コードを返す
 - 通し番号は、投入が通った後に付ける
 - セットの個別の解放と pool のリセットは行わない
 
-確保と書き込みは trait の裏に置き、実装は試験の記録するだけの値だけ。
+確保と書き込みは trait の裏に置く。実物は `compute.rs` にあり、試験は記録するだけの値を使う。
 
 ## 試験
 
@@ -82,9 +116,15 @@ command buffer への記録の関数は、dispatch の命令では何も呼ば�
 | 同上 | `descriptor_sets_are_allocated_up_to_four_and_reused_after_completion` | セットの確保と使い回し |
 | 同上 | `a_failed_allocation_leaves_the_sets_unchanged` | 確保の失敗の後の状態 |
 | 同上 | `an_empty_binding_list_is_not_written` | 束縛 0 件 |
+| 同上 | `a_dispatch_target_pairs_the_pipeline_with_the_taken_set` | 投入先の組 |
+| 同上 | `equal_set_values_of_two_pipelines_do_not_hide_each_other` | 控えがパイプラインごとに分かれる |
+| 同上 | `a_dispatch_target_needs_a_known_pipeline_and_a_free_set` | 表に無い識別子と空きなし |
+| 同上 | `a_failed_allocation_for_a_target_marks_nothing` | 確保の失敗の後の状態 |
+| 同上 | `a_submitted_set_is_not_taken_until_its_submission_finishes` | 終わるまで渡さない |
+| `backend_vulkan.rs` の `mod copy_clear_tests` | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | バリアの段と access の値 |
 | `dispatch.rs` の `mod tests` | `binding_writes_cover_the_rest_of_each_buffer_in_slot_order` | 書き込みの長さと順 |
 
-`dispatch_ex` の照らしの順を device で通す試験は無い。各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
+`dispatch_ex` の照らしの順と、command buffer への記録を device で通す試験は無い。各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
 
 ## コマンド
 

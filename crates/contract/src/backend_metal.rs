@@ -792,7 +792,7 @@ const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 ///
 /// 定数の bytes は写しを持つ。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct DispatchRecord {
     pipeline: u64,
     bindings: Vec<RecordedBinding>,
@@ -814,7 +814,7 @@ struct RecordedBuffer {
 ///
 /// 長さ 0 は積まないので、`size` は 1 以上。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum TransferRecord {
     Copy {
         src: RecordedBuffer,
@@ -877,7 +877,7 @@ struct TimestampRecord {
 
 /// 記録先の列の 1 件。dispatch・コピー・クリア・タイムスタンプの書き込みを、記録の順のまま 1 つの列に持つ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum EncoderRecord {
     Dispatch(DispatchRecord),
     Transfer(TransferRecord),
@@ -911,7 +911,7 @@ impl PartialEq<DispatchRecord> for EncoderRecord {
 
 /// 続く同じ種類の記録を 1 つにまとめた並び。投入の時に、compute encoder と blit encoder へ積み分ける単位。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum RecordSegment {
     Compute(Vec<DispatchRecord>),
     Transfer(Vec<TransferRecord>),
@@ -1645,13 +1645,47 @@ fn driven_generation(drive: impl FnOnce(u64), read: impl Fn() -> u64) -> u64 {
     read()
 }
 
+/// 払い出した番号を鍵にする表（[`IdMap`]）の、種を持たないハッシュ。
+///
+/// 種が無いので、鍵には基盤（core と contract）が払い出した番号だけを入れる。外から来た番号は引くだけで、表に入れない。
+#[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct IdHasher(u64);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl IdHasher {
+    fn mix(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.mix(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+}
+
+/// 払い出した番号を鍵にする表。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+type IdMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<IdHasher>>;
+
 /// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
 ///
 /// 識別子は払い出しのたびに新しいので、一致する項目はそのハンドルを払い出したときの項目だけ。
 /// 世代が違う・表に無い識別子は何も外さない。`free` が使う（ロストの後でも、ロスト前のハンドルで外せる）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn remove_issued<T>(
-    map: &mut HashMap<u64, T>,
+fn remove_issued<T, S: std::hash::BuildHasher>(
+    map: &mut HashMap<u64, T, S>,
     id: u64,
     generation: u64,
     issued_generation: impl Fn(&T) -> u64,
@@ -2239,19 +2273,19 @@ impl<G, C> Submissions<G, C> {
 /// 記録は Objective-C の型を持たない plain な値なので `Send + Sync` で、記録先が device より長く生きても安全に使える。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct OpenEncoders {
-    ids: Mutex<HashMap<u64, Vec<EncoderRecord>>>,
+    ids: Mutex<IdMap<Vec<EncoderRecord>>>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl OpenEncoders {
     fn new() -> Self {
         Self {
-            ids: Mutex::new(HashMap::new()),
+            ids: Mutex::new(IdMap::default()),
         }
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Vec<EncoderRecord>>> {
+    fn lock(&self) -> MutexGuard<'_, IdMap<Vec<EncoderRecord>>> {
         self.ids.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -4234,6 +4268,8 @@ struct TexturePlan {
 /// `Depth32FloatStencil8`（`required_feature()` を持つ）は機能が前提で、描画先を含む用途・4 サンプル・1 テクセル 8 バイトを持つ。
 /// ETC2・EAC の 10 形式と ASTC の 42 通りも基本の用途・マルチサンプルなしで、1 ブロックのバイト数は
 /// `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
+/// `Rg32Sint` は `STORAGE_ATOMIC` を受けない。Metal がこの形式の `ShaderAtomic` をエラーの値で返さず、作成の中で
+/// プロセスを止めるので、呼ぶ前に断る。
 /// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -4270,8 +4306,8 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::Rgba8Snorm => (storage, false, 4),
         F::Rgb9e5Ufloat => (basic, false, 4),
         F::Rg11b10Ufloat => (basic, true, 4),
-        F::Rg32Uint | F::Rg32Sint => (all | TextureUsage::STORAGE_ATOMIC, false, 8),
-        F::Rg32Float => (all, false, 8),
+        F::Rg32Uint => (all | TextureUsage::STORAGE_ATOMIC, false, 8),
+        F::Rg32Sint | F::Rg32Float => (all, false, 8),
         F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
         F::R16Unorm | F::R16Snorm => (storage, true, 2),
         F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
@@ -4353,7 +4389,7 @@ fn storage_atomic_min_family(format: TextureFormat) -> u8 {
     use TextureFormat as F;
     match format {
         F::R32Uint | F::R32Sint => 6,
-        F::Rg32Uint | F::Rg32Sint => 8,
+        F::Rg32Uint => 8,
         _ => u8::MAX,
     }
 }
@@ -6475,7 +6511,6 @@ mod texture_plan_tests {
                             TextureFormat::R32Uint
                                 | TextureFormat::R32Sint
                                 | TextureFormat::Rg32Uint
-                                | TextureFormat::Rg32Sint
                         ),
                         "{format:?}"
                     );
@@ -11220,11 +11255,10 @@ mod texture_atomic_tests {
     use fandhe_silicon_core::texture::TextureExtent;
 
     const MAX: u32 = 16384;
-    const FORMATS: [(TextureFormat, u8); 4] = [
+    const FORMATS: [(TextureFormat, u8); 3] = [
         (TextureFormat::R32Uint, 6),
         (TextureFormat::R32Sint, 6),
         (TextureFormat::Rg32Uint, 8),
-        (TextureFormat::Rg32Sint, 8),
     ];
 
     fn desc(
@@ -11293,6 +11327,7 @@ mod texture_atomic_tests {
             if FORMATS.iter().any(|(f, _)| *f == format) {
                 continue;
             }
+            assert_eq!(storage_atomic_min_family(format), u8::MAX, "{format:?}");
             let (width, height) = format.block_dimensions();
             for usage in atomic_usages() {
                 let d = desc(TextureDimension::D2, width, height, 1, format, usage);
@@ -11302,6 +11337,47 @@ mod texture_atomic_tests {
         }
         assert_eq!(checked, TextureFormat::all().len() - FORMATS.len());
         assert!(TextureFormat::all().contains(&TextureFormat::R64Uint));
+    }
+
+    #[test]
+    fn rg32sint_is_rejected_only_for_the_atomic_usage() {
+        let others = [
+            TextureUsage::COPY_SRC,
+            TextureUsage::COPY_DST,
+            TextureUsage::TEXTURE_BINDING,
+            TextureUsage::STORAGE_BINDING,
+            TextureUsage::RENDER_ATTACHMENT,
+        ];
+        for family in 1..=20u8 {
+            for (dimension, height, layers) in [
+                (TextureDimension::D1, 1, 1),
+                (TextureDimension::D2, 8, 1),
+                (TextureDimension::D2, 8, 3),
+                (TextureDimension::D3, 8, 4),
+            ] {
+                let plan = |usage| {
+                    let format = TextureFormat::Rg32Sint;
+                    let d = desc(dimension, 8, height, layers, format, usage);
+                    texture_plan(&d, MAX, Some(family))
+                };
+                for usage in atomic_usages() {
+                    assert_eq!(plan(usage), Err(unsupported()), "{family} {dimension:?}");
+                }
+                for usage in others {
+                    if dimension == TextureDimension::D1 && usage == TextureUsage::RENDER_ATTACHMENT
+                    {
+                        continue;
+                    }
+                    let atomic = usage | TextureUsage::STORAGE_ATOMIC;
+                    assert_eq!(plan(atomic), Err(unsupported()), "{family} {atomic:?}");
+                    assert_eq!(
+                        plan(usage).map(|p| p.usage.shader_atomic),
+                        Ok(false),
+                        "{family} {dimension:?} {usage:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -15815,10 +15891,11 @@ mod resolve_record_tests {
             RecordSegment::Transfer(vec![resolve_record(DST)]),
         ];
         for segment in uses {
-            let r = check_submission_resolves(&group(vec![segment.clone()]), &ledger);
+            let label = format!("{segment:?}");
+            let r = check_submission_resolves(&group(vec![segment]), &ledger);
             assert!(
                 matches!(r, Err(ContractError::InvalidArgument(_))),
-                "{segment:?}"
+                "{label}"
             );
         }
         assert_eq!(ledger, before);
@@ -16148,7 +16225,7 @@ mod timestamp_record_tests {
         assert!(!open.is_open(2));
         write(&open, 1, operand(4), 1).unwrap();
         write(&open, 1, operand(4), 1).unwrap();
-        let records = open.lock().get(&1).unwrap().clone();
+        let records = open.claim(&[1]).unwrap().remove(0);
         assert_eq!(records.len(), 2);
         assert_eq!(records[0], records[1]);
     }
@@ -16309,7 +16386,7 @@ mod timestamp_record_tests {
         write(&open, 1, operand(4), 0).unwrap();
         open.record(1, EncoderRecord::Transfer(clear(1))).unwrap();
         write(&open, 1, operand(4), 0).unwrap();
-        let records = open.lock().get(&1).unwrap().clone();
+        let records = open.claim(&[1]).unwrap().remove(0);
         let segments = split_record_segments(records);
         assert_eq!(
             segments,
@@ -18667,6 +18744,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    use super::IdMap;
     use super::PendingReads;
     use super::ReadOutcome;
     use super::accept_compute_request;
@@ -18802,7 +18880,7 @@ mod imp {
     use fandhe_silicon_core::validation::{
         ValidationCallback, ValidationIntake, ValidationReporter,
     };
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{NSObjectProtocol, ProtocolObject};
     use objc2::sel;
     // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
@@ -20730,7 +20808,7 @@ mod imp {
         /// 次に払い出すバッファの識別子。
         next_id: u64,
         /// 識別子からバッファへの表。
-        map: HashMap<u64, BufferEntry>,
+        map: IdMap<BufferEntry>,
         /// 次に払い出す slot。
         next_slot: u64,
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
@@ -20758,7 +20836,7 @@ mod imp {
         /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。写しは `Arc` で持ち、
         /// dispatch の記録は参照を増やして錠の外で読む。
         /// パイプラインの破棄の口は無く、作った分だけ件数が増え続ける（上限も無い）。
-        map: HashMap<u64, ComputeEntry>,
+        map: IdMap<ComputeEntry>,
         /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
         /// 破棄の口も上限も無いのは `map` と同じ。
         entry_names: HashMap<u64, String>,
@@ -21697,10 +21775,8 @@ mod imp {
 
         /// 投入が触れる標本の入れ物と、バッファ（解決先を含む）の鍵を並べる。表に無いものは無視する（投入の本体が拒む）。
         /// バッファの表の錠と組の表の錠は、順に一時的に取る。
-        fn touched_resolve_keys(&self, records: &[Vec<EncoderRecord>]) -> ResolveTouch {
-            let segments: Vec<Vec<RecordSegment>> =
-                records.iter().cloned().map(split_record_segments).collect();
-            let buffer_ids = touched_buffer_ids(&segments);
+        fn touched_resolve_keys(&self, records: &[Vec<RecordSegment>]) -> ResolveTouch {
+            let buffer_ids = touched_buffer_ids(records);
             let buffers = {
                 let table = self.lock_buffers();
                 buffer_ids
@@ -21709,7 +21785,7 @@ mod imp {
                     .map(|entry| buffer_key(&entry.buffer))
                     .collect()
             };
-            let ids = touched_query_set_ids(&segments);
+            let ids = touched_query_set_ids(records);
             let sets = self.lock_query_sets();
             let samples = ids
                 .iter()
@@ -22070,33 +22146,31 @@ mod imp {
             open_gates(&mut self.lock_gate());
         }
 
-        /// 記録を、バッファの確かめ・積み・確定・登録の順で投入し、通し番号の印を返す。
+        /// 記録を、確かめ・積み・登録・確定の順で投入し、通し番号の印を返す。`submit`・`submit_many` が共有する。
         ///
-        /// `submit`・`submit_many` が共有する。`records` は記録先ごとの記録の列（渡した順）。
-        /// バッファの表の錠を取ったまま、全記録のバッファ（dispatch の束縛、コピーの元と先、クリアの対象）が有効なことを
-        /// 確かめ（外れれば `InvalidArgument` で command buffer も通し番号も作らない）、command buffer を 1 つ作り、
-        /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
-        /// 使う各バッファの使っている投入の組には、払い出した通し番号を確定の前に足す。記録がまったく無いときは encoder を開かず、
-        /// 空の command buffer を確定する。
-        /// 標本を取る記録があれば、どの錠よりも前に `sample_anchor` の錠（葉）で最小のカーネルのパイプラインを 1 回だけ用意する。
-        /// 錠の順は バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
-        /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
-        /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
-        /// 試験ビルドだけ、`commit_or_hold` で確定を遅らせて溜めることがある（数個まで。上限には届かない）。
+        /// - 前提: `records` は記録先ごとの記録の列（渡した順）。写さず、区切りへ分けて `commit_records_inner` へ貸す。
+        /// - エラー: 記録したバッファや問合せの組が無効なら、command buffer も通し番号も作らずに拒む。
+        /// - 順序: command buffer 1 つに記録の順で積む。使う各バッファと組への通し番号の登録は、確定の前に行う。
+        /// - 錠の順: バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
+        ///   `sample_anchor` の錠は葉で、ほかの錠より前に取る。製品の経路では、確定していない command buffer を溜めない
+        ///   （錠の中の `commandBuffer()` が戻らなくなる）。
         fn commit_records(
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
         ) -> Result<SubmitToken, ContractError> {
-            // 前の投入の CPU の解決が済んでいないまま、新しい command buffer を確定しない（確定の前の直列化）。
-            // 錠を取る前に済ませる。ほかのスレッドが挟まる分は、`commit_records_inner` が錠の中でもう一度済ませる。
-            // 待つのは、この投入が使う組と同じ標本の入れ物の解決と、この投入が使うバッファを解決先にする解決だけ。確定した後に別のスレッドが挟まった分は、
-            // `commit_records_inner` が錠の中で確かめ、残っていれば錠を放して、ここから待ち直す。
+            // 前の投入の CPU の解決が残ったまま確定しない。待つのは、この投入と同じ標本の入れ物か解決先に触れる解決だけ。
+            // 錠の前に待ち、後から挟まった分は `commit_records_inner` が錠の中で見つけて、ここから待ち直させる。
+            let mut records: Vec<Vec<RecordSegment>> =
+                records.into_iter().map(split_record_segments).collect();
             let touch = self.touched_resolve_keys(&records);
             loop {
                 self.settle_unsettled_resolves(Some(&touch));
                 let retry = std::cell::Cell::new(false);
-                let result = self.commit_records_inner(generation, records.clone(), &touch, &retry);
+                // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
+                let result = autoreleasepool(|_| {
+                    self.commit_records_inner(generation, &mut records, &touch, &retry)
+                });
                 if !retry.get() {
                     return result;
                 }
@@ -22104,10 +22178,12 @@ mod imp {
         }
 
         /// 投入の本体。`commit_records` が呼ぶ。
+        ///
+        /// `records` の中身を取り出すのは、待ち直しの判定を通った後だけ。`retry` を立てて返るときは手つかず。
         fn commit_records_inner(
             &self,
             generation: u64,
-            records: Vec<Vec<EncoderRecord>>,
+            records: &mut Vec<Vec<RecordSegment>>,
             touch: &ResolveTouch,
             retry: &std::cell::Cell<bool>,
         ) -> Result<SubmitToken, ContractError> {
@@ -22118,7 +22194,7 @@ mod imp {
                 && records
                     .iter()
                     .flatten()
-                    .any(|record| matches!(record, EncoderRecord::Timestamp(_)))
+                    .any(|segment| matches!(segment, RecordSegment::Timestamp(_)))
             {
                 Some(self.sample_anchor_state()?)
             } else {
@@ -22133,8 +22209,6 @@ mod imp {
                 .clone();
             let mut buffers = self.lock_buffers();
             let mut sets = self.lock_query_sets();
-            let records: Vec<Vec<RecordSegment>> =
-                records.into_iter().map(split_record_segments).collect();
             let current = self.current_generation();
             let lookup = |id: u64| buffers.map.get(&id).map(|entry| entry.generation);
             let set_lookup = |id: u64| sets.map.get(&id).map(|entry| entry.generation);
@@ -22155,9 +22229,9 @@ mod imp {
                 }
             }
             // 確かめていない解決先を使う記録を、通し番号も command buffer も作る前に拒む。
-            let resolve_dsts = check_submission_resolves(&records, &buffers.resolves)?;
+            let resolve_dsts = check_submission_resolves(records, &buffers.resolves)?;
             // 解決より後に、その解決の範囲の添字へ標本を書く記録は、完了の後に読む CPU の解決が後の値を読むので拒む。
-            check_no_write_after_resolve(&records)?;
+            check_no_write_after_resolve(records)?;
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
             // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
@@ -22166,7 +22240,7 @@ mod imp {
                     backend: BackendKind::Metal,
                 });
             }
-            let touched_ids = touched_buffer_ids(&records);
+            let touched_ids = touched_buffer_ids(records);
             // 読み戻しの待ちの間のバッファを使う投入は、通し番号も command buffer も作る前に拒む。
             {
                 let reads = self.lock_reads();
@@ -22174,7 +22248,17 @@ mod imp {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
                 }
             }
-            let touched_set_ids = touched_query_set_ids(&records);
+            let touched_set_ids = touched_query_set_ids(records);
+            // 別のスレッドが確定した、同じ標本の入れ物の解決が残っていれば、錠の中では待たずに、何も確定せず返して待ち直させる。
+            // 解決の登録はバッファの表の錠の中だけなので、この判定から確定までの間に残りは増えない。
+            if self.has_unsettled_resolves(touch) {
+                retry.set(true);
+                return Err(ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "an earlier resolve is not settled yet".into(),
+                });
+            }
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
             // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
@@ -22183,7 +22267,7 @@ mod imp {
             let mut cpu_resolves: Vec<CpuResolve> = Vec::new();
             {
                 let pipelines = self.lock_pipelines();
-                for segment in records.into_iter().flatten() {
+                for segment in std::mem::take(records).into_iter().flatten() {
                     match segment {
                         RecordSegment::Compute(dispatches) => {
                             let groups = prepare_groups(&buffers, &pipelines, vec![dispatches])?;
@@ -22224,15 +22308,6 @@ mod imp {
                 }
             }
 
-            // 別のスレッドが確定した、同じ標本の入れ物の解決が残っていれば、錠の中では待たずに、何も確定せず返して待ち直させる。
-            if self.has_unsettled_resolves(touch) {
-                retry.set(true);
-                return Err(ContractError::BackendFailure {
-                    op: "submit",
-                    backend: BACKEND,
-                    detail: "an earlier resolve is not settled yet".into(),
-                });
-            }
             let mut subs = self.lock_submissions();
             subs.reclaim(|group| self.observe_group(group));
             // 回収で見つけたロストも照らす。
@@ -22427,7 +22502,7 @@ mod imp {
                 queue,
                 buffers: Mutex::new(Buffers {
                     next_id: 1,
-                    map: HashMap::new(),
+                    map: IdMap::default(),
                     next_slot: 1,
                     pool: SizePool::new(),
                     pending: PendingReleases::new(),
@@ -22436,7 +22511,7 @@ mod imp {
                 sample_anchor: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
-                    map: HashMap::new(),
+                    map: IdMap::default(),
                     entry_names: HashMap::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
@@ -27556,6 +27631,7 @@ mod imp {
         use fandhe_silicon_core::execution::{
             FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
         };
+        use fandhe_silicon_core::query_set::QueryType;
 
         fn new_device() -> MetalDevice {
             // 具体型で数の口を読むため、`request_with` を通さず同じ手順で作る。
@@ -30504,6 +30580,99 @@ mod imp {
                     assert_eq!(after - before, 2, "{count}");
                     assert_eq!(record_count(&device, id), Some(2));
                 }
+            }
+
+            /// 待ち直しになる試みは記録を残し、次の試みが全部の記録を記録の順に 1 回ずつ積む。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_retried_submission_encodes_every_record_once() {
+                const BUMP: &str = "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void bump(device uint* x [[buffer(0)]],\n\
+                            uint gid [[thread_position_in_grid]]) {\n\
+                            x[gid] += 1;\n\
+                        }\n";
+                let device = new_device();
+                let set = match device
+                    .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4))
+                {
+                    Ok(set) => set,
+                    Err(ContractError::Unsupported { op, .. }) => {
+                        assert_eq!(op, "create_query_set");
+                        eprintln!("skipped: timestamp query sets are unsupported on this device");
+                        return;
+                    }
+                    Err(other) => panic!("unexpected {other:?}"),
+                };
+                let bump = device
+                    .create_pipeline(
+                        PipelineInput::Msl {
+                            source: BUMP,
+                            entry_point: "bump",
+                        },
+                        &BindingLayout::new(vec![0]),
+                    )
+                    .expect("create_pipeline");
+                let x = buffer_of(&device, &[10, 20, 30, 40]);
+                let y = zeroed(&device, 4);
+                let resolved = device
+                    .allocate(
+                        16,
+                        BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+                    )
+                    .expect("allocate");
+
+                // 後の投入の記録は、前の投入を出す前に作る。
+                let mut later = device.create_encoder();
+                let bind = [Binding::new(0, &x, 0)];
+                device
+                    .dispatch(&mut later, &bump, &bind, [4, 1, 1])
+                    .expect("dispatch");
+                device
+                    .copy_buffer_to_buffer(&mut later, &x, 0, &y, 0, 16)
+                    .expect("copy");
+                QuerySetOps::write_timestamp(&device, &mut later, &set, 2).expect("write 2");
+                device
+                    .dispatch(&mut later, &bump, &bind, [4, 1, 1])
+                    .expect("dispatch");
+
+                // 前の投入は出すだけで観測しないので、解決は書かれないまま残る。
+                let mut earlier = device.create_encoder();
+                QuerySetOps::write_timestamp(&device, &mut earlier, &set, 0).expect("write 0");
+                QuerySetOps::write_timestamp(&device, &mut earlier, &set, 1).expect("write 1");
+                device
+                    .resolve_query_set(&mut earlier, &set, 0, 2, &resolved, 0)
+                    .expect("resolve");
+                device.submit(earlier, &[]).expect("submit");
+
+                let records = device.open.claim(&[later.__backend_id()]).expect("claim");
+                later.__backend_disarm_closer();
+                let mut records: Vec<Vec<RecordSegment>> =
+                    records.into_iter().map(split_record_segments).collect();
+                let touch = device.touched_resolve_keys(&records);
+                let generation = device.current_generation();
+                let next_sequence = || device.lock_submissions().next_sequence;
+                let recorded = format!("{records:?}");
+                let sequence = next_sequence();
+
+                let retry = std::cell::Cell::new(false);
+                let r = device.commit_records_inner(generation, &mut records, &touch, &retry);
+                assert!(retry.get());
+                assert!(r.is_err(), "{r:?}");
+                assert_eq!(next_sequence(), sequence);
+                assert_eq!(format!("{records:?}"), recorded);
+
+                device.settle_unsettled_resolves(Some(&touch));
+                retry.set(false);
+                let r = device.commit_records_inner(generation, &mut records, &touch, &retry);
+                assert!(!retry.get());
+                let token = r.expect("commit");
+                assert!(records.is_empty());
+                assert_eq!(next_sequence(), sequence + 1);
+
+                wait_done(&device, token);
+                assert_eq!(read_u32s(&device, &x, 4), [12, 22, 32, 42]);
+                assert_eq!(read_u32s(&device, &y, 4), [11, 21, 31, 41]);
             }
 
             /// 後ろの束縛の表に無いハンドルは、前の束縛の用途の不足より先に報告する。
@@ -46150,84 +46319,60 @@ mod copy_clear_check_tests {
 
     #[test]
     fn usage_rejections_name_the_operation_and_the_missing_usage() {
-        for (result, usage) in [
-            (
-                check_copy_record(with_usage(src(), BufferUsage::UPLOAD), 0, dst(), 0, 4),
-                "DOWNLOAD",
-            ),
-            (
-                check_copy_record(src(), 0, with_usage(dst(), BufferUsage::DOWNLOAD), 0, 4),
-                "UPLOAD",
-            ),
-        ] {
-            assert_invalid(result.clone(), "copy_buffer_to_buffer");
-            assert_invalid(result, usage);
-        }
-        let cleared = check_clear_record(with_usage(dst(), BufferUsage::DOWNLOAD), 0, 4);
-        assert_invalid(cleared.clone(), "clear_buffer");
-        assert_invalid(cleared, "UPLOAD");
+        let copy_from =
+            || check_copy_record(with_usage(src(), BufferUsage::UPLOAD), 0, dst(), 0, 4);
+        let copy_to =
+            || check_copy_record(src(), 0, with_usage(dst(), BufferUsage::DOWNLOAD), 0, 4);
+        assert_invalid(copy_from(), "copy_buffer_to_buffer");
+        assert_invalid(copy_from(), "DOWNLOAD");
+        assert_invalid(copy_to(), "copy_buffer_to_buffer");
+        assert_invalid(copy_to(), "UPLOAD");
+        let cleared = || check_clear_record(with_usage(dst(), BufferUsage::DOWNLOAD), 0, 4);
+        assert_invalid(cleared(), "clear_buffer");
+        assert_invalid(cleared(), "UPLOAD");
     }
 
-    fn dispatch(pipeline: u64) -> EncoderRecord {
-        EncoderRecord::Dispatch(DispatchRecord {
+    fn dispatch(pipeline: u64) -> DispatchRecord {
+        DispatchRecord {
             pipeline,
             bindings: Vec::new(),
             constants: Vec::new(),
             dispatch_dims: [1, 1, 1],
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
-        })
+        }
     }
 
-    fn clear(buffer_id: u64) -> EncoderRecord {
-        EncoderRecord::Transfer(TransferRecord::Clear {
+    fn clear(buffer_id: u64) -> TransferRecord {
+        TransferRecord::Clear {
             buffer: RecordedBuffer {
                 buffer_id,
                 generation: GEN,
             },
             offset: 0,
             size: 4,
-        })
-    }
-
-    fn as_dispatch(record: &EncoderRecord) -> DispatchRecord {
-        match record {
-            EncoderRecord::Dispatch(d) => d.clone(),
-            other => panic!("expected a dispatch, got {other:?}"),
-        }
-    }
-
-    fn as_transfer(record: &EncoderRecord) -> TransferRecord {
-        match record {
-            EncoderRecord::Transfer(t) => t.clone(),
-            other => panic!("expected a transfer, got {other:?}"),
         }
     }
 
     #[test]
     fn segments_keep_the_record_order_and_group_the_same_kind() {
         assert!(split_record_segments(Vec::new()).is_empty());
-        let records = vec![
-            clear(1),
-            clear(2),
-            dispatch(1),
-            dispatch(2),
-            dispatch(3),
-            clear(3),
-            dispatch(4),
+        let records: Vec<EncoderRecord> = vec![
+            clear(1).into(),
+            clear(2).into(),
+            dispatch(1).into(),
+            dispatch(2).into(),
+            dispatch(3).into(),
+            clear(3).into(),
+            dispatch(4).into(),
         ];
-        let segments = split_record_segments(records.clone());
         assert_eq!(
-            segments,
+            split_record_segments(records),
             vec![
-                RecordSegment::Transfer(vec![as_transfer(&records[0]), as_transfer(&records[1])]),
-                RecordSegment::Compute(vec![
-                    as_dispatch(&records[2]),
-                    as_dispatch(&records[3]),
-                    as_dispatch(&records[4]),
-                ]),
-                RecordSegment::Transfer(vec![as_transfer(&records[5])]),
-                RecordSegment::Compute(vec![as_dispatch(&records[6])]),
+                RecordSegment::Transfer(vec![clear(1), clear(2)]),
+                RecordSegment::Compute(vec![dispatch(1), dispatch(2), dispatch(3)]),
+                RecordSegment::Transfer(vec![clear(3)]),
+                RecordSegment::Compute(vec![dispatch(4)]),
             ]
         );
     }
@@ -48517,6 +48662,78 @@ mod dispatch_arg_list_tests {
             }
         });
         assert_eq!(result, Err(ContractError::DeviceMismatch));
+    }
+}
+
+#[cfg(test)]
+mod id_map_tests {
+    use super::{IdHasher, IdMap, remove_issued};
+    use std::hash::Hasher;
+
+    #[test]
+    fn different_ids_find_their_own_entries() {
+        let ids = [
+            0,
+            1,
+            2,
+            u64::from(u32::MAX) - 1,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+            u64::MAX,
+        ];
+        let mut map: IdMap<u64> = IdMap::default();
+        for &id in &ids {
+            map.insert(id, !id);
+        }
+        assert_eq!(map.len(), ids.len());
+        for &id in &ids {
+            assert_eq!(map.get(&id), Some(&!id));
+        }
+        for absent in [3, u64::from(u32::MAX) + 2, u64::MAX - 1] {
+            assert_eq!(map.get(&absent), None);
+        }
+    }
+
+    #[test]
+    fn a_removed_id_is_not_found_and_the_others_remain() {
+        // 項目は (払い出しの世代, 中身)。
+        let mut map: IdMap<(u64, char)> = IdMap::default();
+        map.insert(1, (1, 'a'));
+        map.insert(2, (1, 'b'));
+        map.insert(3, (2, 'c'));
+
+        assert_eq!(map.remove(&1), Some((1, 'a')));
+        assert_eq!(map.get(&1), None);
+
+        assert_eq!(remove_issued(&mut map, 2, 2, |e| e.0), None);
+        assert_eq!(map.get(&2), Some(&(1, 'b')));
+        assert_eq!(remove_issued(&mut map, 2, 1, |e| e.0), Some((1, 'b')));
+        assert_eq!(map.get(&2), None);
+        assert_eq!(map.get(&3), Some(&(2, 'c')));
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn a_hundred_thousand_consecutive_ids_are_all_found() {
+        const COUNT: u64 = 100_000;
+        let mut map: IdMap<u64> = IdMap::default();
+        for id in 1..=COUNT {
+            map.insert(id, !id);
+        }
+        assert_eq!(map.len(), 100_000);
+        for id in 1..=COUNT {
+            assert_eq!(map.get(&id), Some(&!id));
+        }
+    }
+
+    #[test]
+    fn the_byte_input_takes_any_length() {
+        let bytes = [0xA5_u8; 64];
+        for len in [0, 1, 7, 8, 9, 64] {
+            let mut hasher = IdHasher::default();
+            hasher.write(&bytes[..len]);
+            assert_eq!(hasher.finish() == 0, len == 0, "len {len}");
+        }
     }
 }
 

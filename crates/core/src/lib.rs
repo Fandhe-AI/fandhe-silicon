@@ -21,6 +21,7 @@
 //! instance の旗の集合の型（`instance_flags` モジュール）も feature の条件なしで公開される。
 //! `STRICT_WEBGPU_COMPLIANCE` を立てたときの機能 ID の絞り（`strict_gate` モジュール）も feature の条件なしで公開される。
 //! エラー・完了状態・理由の型（`error` モジュール）と、能力問合せの型（`capability` モジュール）、device の要求・所有形態の型（`device` モジュール）も feature の条件なしで公開される。
+//! device の記述子の型と、記述子の値の検査・申告を能力の問合せに当てる検査（`device_descriptor` モジュール）も feature の条件なしで公開される。
 //! 描画先の handle の型と、device の識別子の照合の関数（`render_target` モジュール）も feature の条件なしで公開される。
 //! テクスチャの形式の型と、機材に依らない性質を返す関数（`texture_format` モジュール）も feature の条件なしで公開される。
 //! テクスチャの形式の問合せの鍵の一覧と、機能一覧の行・形式の値との対応の表（`texture_format_key` モジュール）も feature の条件なしで公開される。
@@ -49,6 +50,7 @@
 //! feature `test-support` を有効にしたときだけ、背後実装の出力を比べるための検証用の道具
 //! （`parity` モジュール）と、契約の試験の共通の枠（`test_frame` モジュール。宣言と実行の可否、結果のラベルの決定、組み合わせごとの集計）と、
 //! 流し直しの照合の型と実行の口（`rerun` モジュール）と、能力の問合せの共通の規則の試験の部品（`capability_rule` モジュール）と、能力の表の鍵と値の検査の道具と差分の台帳の行の型（`capability_table_check` モジュール）と、形式の問合せの鍵を能力の問合せの口へ流して戻り値を検査する関数と、形式ごとの能力の値の形式の単位の一致を確かめる関数（`texture_format_query_check` モジュール）と、能力の鍵のうち行の無いものを問合せの口へ流して検査する関数（`capability_extension_check` モジュール）と、GPU も背後実装も使わない試験用の device と provider（`stub_device` モジュール）と、dispatch の引数の検査に当てる名前つきの入力の組と入力から契約の型の値を作る関数（`dispatch_inputs` モジュール）と、返した経路と読んだ値を突き合わせる値の型と 1 回の呼び出しの照合の関数と、照合の結果を呼び出しの列として数える型 `EvidenceTally`（`run_result()` で試験の枠の結果にする）（`route_evidence` モジュール）が公開される。
+//! GPU も背後実装も使わない模擬の集合通信の参加者（`stub_collective` モジュール）も `test-support` の裏にある。
 //! これら `test-support` の裏のモジュールは製品の経路からは使わない。
 //!
 //! feature `fault-injection` を有効にしたときだけ、テスト専用の故障の差し込み口（`fault` モジュール）が公開される。
@@ -75,6 +77,7 @@ pub mod compile_diagnostic;
 pub mod complex;
 pub mod decision;
 pub mod device;
+pub mod device_descriptor;
 pub mod device_fingerprint;
 pub mod device_lost;
 pub mod downlevel_key;
@@ -126,6 +129,9 @@ pub mod rerun;
 
 #[cfg(feature = "test-support")]
 pub mod stub_device;
+
+#[cfg(feature = "test-support")]
+pub mod stub_collective;
 
 #[cfg(feature = "test-support")]
 pub mod dispatch_inputs;

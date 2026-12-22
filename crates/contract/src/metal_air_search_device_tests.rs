@@ -334,7 +334,7 @@ mod device {
                 nanos,
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));
-            std::fs::create_dir_all(&dir).expect("create scratch dir");
+            std::fs::create_dir(&dir).expect("create scratch dir");
             Self(dir)
         }
     }

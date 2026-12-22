@@ -25,6 +25,8 @@
 //! 回収し、空でない `wait` と開いていない記録先を拒み、記録の列のバッファを表に照らし直してから、記録先ごとの command buffer に
 //! バリアとコピー・塗りつぶしを記録して fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。device の破棄は queue の仕事を
 //! 待ってから投入済みの fence と command buffer を解放する（TASK-598・TASK-618 のポインタ。説明は `docs/vulkan-command-submit.md`）。
+//! 生成の門が開くビルド（この crate の単体試験のビルド）では、`dispatch_ex` の記録も同じ列に積み、同じ command buffer に
+//! 記録して投入する（TASK-791 のポインタ。説明は `docs/vulkan-dispatch-record.md`）。
 //!
 //! 表示先の鍵 `FEATURE_SURFACE` は 能力の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
 //! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
@@ -62,7 +64,6 @@
 //! spec との対応: TASK-5（ポインタ表記）。
 
 mod compute;
-#[cfg_attr(not(test), allow(dead_code))]
 mod dispatch;
 mod format_query;
 #[cfg(feature = "graphics")]
@@ -1440,8 +1441,7 @@ enum TransferRecord {
     Timestamp(query::TimestampRecord),
     /// 問合せの結果の解決。`resolve_query_set` が照らしの後に積む。
     Resolve(query::ResolveRecord),
-    /// compute の dispatch 1 件。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// compute の dispatch 1 件。`dispatch_ex` が照らしの後に積む。
     Dispatch(dispatch::DispatchRecord),
 }
 
@@ -1809,9 +1809,9 @@ fn plan_transfers(
 /// command buffer に記録する命令 1 つ。`B` は native のバッファで、試験では素の値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TransferCommand<B> {
-    /// 前の転送の書き込みを、後の転送の読み書きに見せる全体のメモリバリア。
+    /// 前の転送と dispatch の書き込みを、後の転送と dispatch の読み書きに見せる全体のメモリバリア。
     TransferBarrier,
-    /// 転送の書き込みを host の読み書きに見せる全体のメモリバリア。
+    /// 転送と dispatch の書き込みを host の読み書きに見せる全体のメモリバリア。
     HostBarrier,
     /// `vkCmdCopyBuffer` の 1 領域。
     Copy {
@@ -1960,35 +1960,96 @@ fn barrier_masks(
     vk::AccessFlags,
     vk::AccessFlags,
 ) {
+    let stages = vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER;
+    let writes = vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::SHADER_WRITE;
     if host {
         (
-            vk::PipelineStageFlags::TRANSFER,
+            stages,
             vk::PipelineStageFlags::HOST,
-            vk::AccessFlags::TRANSFER_WRITE,
+            writes,
             vk::AccessFlags::HOST_READ | vk::AccessFlags::HOST_WRITE,
         )
     } else {
         (
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::AccessFlags::TRANSFER_WRITE,
-            vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE,
+            stages,
+            stages,
+            writes,
+            vk::AccessFlags::TRANSFER_READ
+                | vk::AccessFlags::TRANSFER_WRITE
+                | vk::AccessFlags::SHADER_READ
+                | vk::AccessFlags::SHADER_WRITE,
         )
     }
 }
 
-/// 命令 1 つ（バリア・コピー・塗りつぶし・問合せのリセット・時刻の書き込み）を、`begin` した recording 状態の command buffer に記録する。
+/// 命令 1 つ（バリア・コピー・塗りつぶし・問合せの命令・dispatch）を、`begin` した recording 状態の command buffer に記録する。
 ///
 /// 呼ぶのは、バッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけ。呼び出しの前提（command pool と
-/// command buffer の外部同期、命令が指すバッファの生存）は、呼ぶ側が握る錠が守る。
+/// command buffer の外部同期、命令が指すバッファの生存）は、呼ぶ側が握る錠が守る。dispatch の命令があるときは、
+/// 呼ぶ側はパイプラインの表の錠も握る。
 fn record_transfer_command(
     device: &ash::Device,
     command_buffer: vk::CommandBuffer,
     command: TransferCommand<vk::Buffer>,
 ) {
     match command {
-        // dispatch を含む投入は `issue_recorded` の入口で拒むので、ここには届かない。
-        TransferCommand::Dispatch { .. } => {}
+        TransferCommand::Dispatch {
+            target,
+            constants,
+            dims,
+        } => {
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態で、
+            // render pass の外。使う queue family は `COMPUTE` を持つ（`select_queue_family`）。`target.pipeline` は
+            // この device のパイプラインの表の compute パイプラインで、表は device の `Drop` まで破棄しない。
+            unsafe {
+                device.cmd_bind_pipeline(
+                    command_buffer,
+                    vk::PipelineBindPoint::COMPUTE,
+                    target.pipeline,
+                )
+            };
+            let sets = [target.set];
+            // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じ。`target.layout` と `target.set` は束縛した
+            // パイプラインと表の同じ 1 件の値で、set 0 に 1 つだけ渡し、動的な offset は無い。セットは投入の前に書き終え、
+            // この投入が終わるまで書き換えない（`DescriptorSets::take` は終わっていない投入のセットを渡さない）。
+            // 配列は呼び出しの間だけ生きる局所の値。
+            unsafe {
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::COMPUTE,
+                    target.layout,
+                    0,
+                    &sets,
+                    &[],
+                )
+            };
+            if constants.len > 0 {
+                // 長さは配列以下なので全体へは落ちない。落ちても layout の範囲の中。
+                let bytes = constants
+                    .bytes
+                    .get(..constants.len)
+                    .unwrap_or(&constants.bytes);
+                // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じ。`target.layout` は compute の段の
+                // offset 0 から 128 バイトの範囲を持ち、`bytes` は長さが 4 の倍数で 1 以上 128 以下
+                // （記録の時点の定数の照らし）。
+                unsafe {
+                    device.cmd_push_constants(
+                        command_buffer,
+                        target.layout,
+                        vk::ShaderStageFlags::COMPUTE,
+                        0,
+                        bytes,
+                    )
+                };
+            }
+            let [x, y, z] = dims;
+            // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じで、パイプライン・セットは束縛した。グループの数は
+            // 軸ごとに 1 以上で `maxComputeWorkGroupCount` 以下（記録の時点の照らし）。カーネルが使う番号の記述子と定数は
+            // 全部書いてある（記録の時点の `check_kernel_facts`）。指すバッファは、この投入が終わるまで解放も使い回しも
+            // しない（投入の後に最後に使った投入として登録する）。
+            unsafe { device.cmd_dispatch(command_buffer, x, y, z) };
+        }
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
             let (src_stage, dst_stage, src_access, dst_access) =
                 barrier_masks(matches!(command, TransferCommand::HostBarrier));
@@ -1999,7 +2060,8 @@ fn record_transfer_command(
             // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
             // command buffer で、render pass の外。全体のメモリバリアを 1 つだけ渡し、配列は呼び出しの間だけ生きる局所の値。段と access の組は
             // `barrier_masks` の 2 通りで、access はそれぞれの段で起きる種類だけ（TRANSFER の段に TRANSFER の読み書き、
-            // HOST の段に HOST の読み書き）。
+            // COMPUTE_SHADER の段に SHADER の読み書き、HOST の段に HOST の読み書き）。COMPUTE_SHADER の段は、
+            // `COMPUTE` を持つ queue family で使える。
             unsafe {
                 device.cmd_pipeline_barrier(
                     command_buffer,
@@ -2995,11 +3057,29 @@ fn check_set_limit<S>(
     if !full(count(state)) {
         return Ok(());
     }
-    Err(ContractError::CapacityExceeded {
+    Err(set_limit_exceeded())
+}
+
+/// パイプラインの記述子セットの上限を超えたときの値。
+fn set_limit_exceeded() -> ContractError {
+    ContractError::CapacityExceeded {
         op: "dispatch_ex",
         backend: BACKEND,
-        capacity,
-    })
+        capacity: compute::DESC_SET_POOL_CAPACITY,
+    }
+}
+
+/// 投入の時に dispatch の投入先を取れなかったときの値。
+fn take_target_failure(error: compute::TakeTargetError, generation: u64) -> ContractError {
+    match error {
+        compute::TakeTargetError::UnknownPipeline => {
+            ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
+        }
+        compute::TakeTargetError::NoFreeSet => set_limit_exceeded(),
+        compute::TakeTargetError::Allocation(result) => {
+            submit_failure("allocate_descriptor_sets", result, generation)
+        }
+    }
 }
 
 /// 投入の部品の失敗の値。`VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`（device はロストへ移り、世代を取り直す）、
@@ -4615,7 +4695,8 @@ impl VulkanDevice {
                 record_transfer_command(device, command_buffer, *command);
             }
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは
-            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写しだけ（命令の無い記録先は空のまま）。
+            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写し、
+            // パイプラインとセットの束縛・push constant・dispatch だけ（命令の無い記録先は空のまま）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
@@ -4720,8 +4801,10 @@ impl VulkanDevice {
 
     /// 記録先ごとの記録の列をバッファの表に照らし直し、command buffer に積んで投入し、通し番号を返す。
     ///
-    /// dispatch の記録があれば何も積まずに `Unsupported`。照らし直しで外れれば何も積まずに `InvalidArgument` で、番号を消費しない。投入が通れば、記録が触ったバッファの
-    /// 最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    /// 照らし直しで外れれば何も積まずに `InvalidArgument`。dispatch の記録があれば、件ごとに記述子セットを取って書き、
+    /// 取れなければ何も積まずに失敗を返す。どの失敗も番号を消費しない。投入が通れば、記録が触ったバッファと取った
+    /// セットの最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。
     fn issue_recorded(
         &self,
         buffers: &mut Buffers,
@@ -4730,14 +4813,7 @@ impl VulkanDevice {
         generation: u64,
         call: &'static str,
     ) -> Result<u64, ContractError> {
-        if groups
-            .iter()
-            .flatten()
-            .any(|record| matches!(record, TransferRecord::Dispatch(_)))
-        {
-            return Err(unsupported("submit"));
-        }
-        let jobs = plan_transfers(
+        let mut jobs = plan_transfers(
             groups,
             |id| {
                 buffers
@@ -4756,6 +4832,22 @@ impl VulkanDevice {
             generation,
         )?;
         let resolve_dsts = query::check_submission_resolves(groups, &buffers.resolves)?;
+        // コピーだけの投入は、`create_pipeline` が握る錠を待たない。
+        let mut pipelines = jobs
+            .iter()
+            .flatten()
+            .any(|job| matches!(job, TransferJob::Dispatch { .. }))
+            .then(|| {
+                self.pipelines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+        let mut taken = compute::TakenSets::new();
+        if let Some(table) = pipelines.as_deref_mut() {
+            self.assign_dispatch_targets(
+                buffers, state, table, &mut jobs, &mut taken, generation, call,
+            )?;
+        }
         let commands = jobs
             .iter()
             .map(|group| {
@@ -4786,7 +4878,63 @@ impl VulkanDevice {
         for id in resolve_dsts {
             buffers.resolves.register_resolve(id, sequence);
         }
+        if let Some(table) = pipelines.as_deref_mut() {
+            table.mark_submitted(&taken, sequence);
+        }
         Ok(sequence)
+    }
+
+    /// 全部の dispatch の件の書き込みの列を作ってから、件ごとに記述子セットを取って `target` を埋める。
+    ///
+    /// バッファの表・投入済みの表・パイプラインの表の錠を握る `issue_recorded` から呼ぶ。
+    #[allow(clippy::too_many_arguments)]
+    fn assign_dispatch_targets(
+        &self,
+        buffers: &Buffers,
+        state: &QueueState,
+        table: &mut compute::PipelineTable,
+        jobs: &mut [Vec<TransferJob<'_>>],
+        taken: &mut compute::TakenSets,
+        generation: u64,
+        call: &'static str,
+    ) -> Result<(), ContractError> {
+        let Some(device) = self.native.device.as_ref() else {
+            return Err(ContractError::BackendFailure {
+                op: call,
+                backend: BACKEND,
+                detail: "device is not available".into(),
+            });
+        };
+        let planned = jobs
+            .iter_mut()
+            .flatten()
+            .filter_map(|job| match job {
+                TransferJob::Dispatch { record, target } => Some(
+                    dispatch::binding_writes(record, |id| {
+                        buffers
+                            .map
+                            .get(&id)
+                            .map(|entry| (entry.raw.buffer, entry.byte_len))
+                    })
+                    .map(|writes| (record.pipeline, writes, target)),
+                ),
+                _ => None,
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (pipeline, writes, target) in planned {
+            let found = table
+                .take_target(device, pipeline, &writes, taken, |sequence| {
+                    state.submissions.is_unfinished(sequence)
+                })
+                .map_err(|error| {
+                    if let compute::TakeTargetError::Allocation(result) = error {
+                        self.note_loss(result);
+                    }
+                    take_target_failure(error, generation)
+                })?;
+            *target = Some(found);
+        }
+        Ok(())
     }
 
     /// `submit`・`submit_many` の錠の中の段。錠はバッファの表、次に投入済みの表の順に取り、関数を出るときに放す。
@@ -5025,7 +5173,8 @@ impl CommandQueue for VulkanDevice {
         result
     }
 
-    /// 引数を照らし、全部を通っても `Unsupported` を返す。記録先・パイプラインの表は変えない。
+    /// 引数を照らし、全部を通れば dispatch を記録先に積む。GPU への記録と投入は `submit`・`submit_many` が行う。
+    /// 拒否では記録先もパイプラインの表も変えない。
     ///
     /// 照らす順は、ロスト、生成の門（閉じたビルドは `Unsupported`）、記録先、パイプラインの device と表、束縛のハンドル
     /// （渡された順）、用途、`dispatch_dims`、slot と定数、`offset`、カーネルの事実、記述子セットの上限。
@@ -5089,7 +5238,8 @@ impl CommandQueue for VulkanDevice {
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
         dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
-        let within_limit = {
+        // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う（別スレッドが間に積まないように）。
+        let recorded = {
             let mut state = self.lock_submit();
             check_set_limit(
                 &mut *state,
@@ -5104,11 +5254,20 @@ impl CommandQueue for VulkanDevice {
                 },
                 |state| self.reclaim_submitted(state),
             )
+            .and_then(|()| {
+                if self.loss_seen.load(Ordering::Acquire) {
+                    return Err(ContractError::DeviceLost {
+                        generation: self.current_generation(),
+                    });
+                }
+                self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
+            })
         };
-        // 回収で観測したロストは、錠を全部放してからロストへ移す。
-        self.settle_observed_loss()?;
-        within_limit?;
-        Err(unsupported("dispatch_ex"))
+        // 失敗のときだけ、観測したロストを錠を全部放してから移す。積んだ記録を残したまま失敗を返さないため。
+        if recorded.is_err() {
+            self.settle_observed_loss()?;
+        }
+        recorded
     }
 
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
@@ -8221,21 +8380,28 @@ mod copy_clear_tests {
                 dst_access.as_raw(),
             )
         };
+        let stages =
+            (vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER).as_raw();
+        let writes = (vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::SHADER_WRITE).as_raw();
         assert_eq!(
             raw(false),
             (
-                vk::PipelineStageFlags::TRANSFER.as_raw(),
-                vk::PipelineStageFlags::TRANSFER.as_raw(),
-                vk::AccessFlags::TRANSFER_WRITE.as_raw(),
-                (vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE).as_raw(),
+                stages,
+                stages,
+                writes,
+                (vk::AccessFlags::TRANSFER_READ
+                    | vk::AccessFlags::TRANSFER_WRITE
+                    | vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE)
+                    .as_raw(),
             )
         );
         assert_eq!(
             raw(true),
             (
-                vk::PipelineStageFlags::TRANSFER.as_raw(),
+                stages,
                 vk::PipelineStageFlags::HOST.as_raw(),
-                vk::AccessFlags::TRANSFER_WRITE.as_raw(),
+                writes,
                 (vk::AccessFlags::HOST_READ | vk::AccessFlags::HOST_WRITE).as_raw(),
             )
         );

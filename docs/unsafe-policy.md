@@ -11,10 +11,10 @@
 | ---- | ---- | -------- |
 | `unsafe` の禁止 | `crates/core`・`crates/exec`・`crates/upper` の `lib.rs` に `#![forbid(unsafe_code)]` | 各 `src/lib.rs` |
 | 記述の強制 | ルート `Cargo.toml` の `[workspace.lints]` で `unsafe_op_in_unsafe_fn`・`clippy::undocumented_unsafe_blocks`・`clippy::missing_safety_doc` を deny | ルート `Cargo.toml` |
-| 背後実装のモジュール | `crates/contract/src/backend_{metal,vulkan,cuda}.rs`。Vulkan は `crates/contract/src/backend_vulkan/` に子モジュールを持つ | `ls crates/contract/src` |
-| `contract` の crate 直下 | `lib.rs` に `#![deny(unsafe_code)]`、`pub mod backend_{metal,vulkan,cuda};` の宣言と `cpu_ops.rs` の `mod neon;` の宣言に `#[allow(unsafe_code)]`（backend と `cpu_ops/neon.rs` の外に `unsafe` を書くとビルドが失敗する） | `crates/contract/src/lib.rs` |
-| cfg ゲート | Metal は feature のみ、Vulkan・CUDA は feature かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs`、`crates/contract/tests/backend_cfg_gate.rs` |
-| 個数テスト | `crates/contract/tests/backend_{metal,vulkan,cuda}_unsafe_count.rs`・`crates/contract/tests/cpu_ops_neon_unsafe_count.rs` と `crates/contract/tests/common/mod.rs`。道具を見本で確かめるテストは `common_unsafe_count_samples.rs` と `common_scanner_regression.rs` | `ls crates/contract/tests` |
+| 背後実装のモジュール | `crates/contract/src/backend_{metal,vulkan,cuda,gl}.rs`。Vulkan・CUDA・GL は `crates/contract/src/backend_<名前>/` に子モジュールを持つ | `ls crates/contract/src` |
+| `contract` の crate 直下 | `lib.rs` に `#![deny(unsafe_code)]`、`pub mod backend_{metal,vulkan,cuda,gl};` の宣言と `cpu_ops.rs` の `mod neon;` の宣言に `#[allow(unsafe_code)]`（backend と `cpu_ops/neon.rs` の外に `unsafe` を書くとビルドが失敗する） | `crates/contract/src/lib.rs` |
+| cfg ゲート | Metal は feature のみ、Vulkan・CUDA・GL は feature かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs`、`crates/contract/tests/backend_cfg_gate.rs` |
+| 個数テスト | `crates/contract/tests/backend_{metal,vulkan,cuda,gl}_unsafe_count.rs`・`crates/contract/tests/cpu_ops_neon_unsafe_count.rs` と `crates/contract/tests/common/mod.rs`。道具を見本で確かめるテストは `common_unsafe_count_samples.rs` と `common_scanner_regression.rs` | `ls crates/contract/tests` |
 | 外部依存 | `crates/contract` の背後実装だけが外部依存を持つ。Metal は macOS 向けに `objc2` 系の 4 件、CUDA は wasm32 以外に `cudarc` の 1 件（`deps-approved.toml`）。ほかの crate は 0 件。追加はユーザー承認制（[dependency-policy](../.claude/rules/dependency-policy.md)） | `Cargo.lock`・`deps-approved.toml` |
 
 ## `unsafe` を置ける場所
@@ -91,7 +91,7 @@ unsafe fn raw_ptr(handle: RawHandle) -> *mut u8 {
 
 | 振る舞い | テスト |
 | -------- | ------ |
-| 各背後実装の実ファイルの個数が表どおり | `backend_metal_unsafe_count_matches_expected`・`backend_vulkan_unsafe_count_matches_expected`・`backend_cuda_unsafe_count_matches_expected`（各 `backend_<名前>_unsafe_count.rs`） |
+| 各背後実装の実ファイルの個数が表どおり | `backend_metal_unsafe_count_matches_expected`・`backend_vulkan_unsafe_count_matches_expected`・`backend_cuda_unsafe_count_matches_expected`・`backend_gl_unsafe_count_matches_expected`（各 `backend_<名前>_unsafe_count.rs`） |
 | コメントの中・文字列リテラルの中の `unsafe` を数えない。その後ろの実物は数える | `unsafe_inside_comments_is_not_counted`・`real_block_after_comment_is_still_counted`・`unsafe_inside_string_literals_is_not_counted`・`real_block_after_literal_is_still_counted` |
 | `unsafe` を含む識別子（`forbid(unsafe_code)` や `r#unsafe`）を数えない | `identifiers_containing_unsafe_are_not_counted` |
 | `unsafe extern` ブロックと `unsafe extern "C" fn` の区別 | `unsafe_extern_block_and_fn_are_distinguished` |
@@ -102,7 +102,7 @@ unsafe fn raw_ptr(handle: RawHandle) -> *mut u8 {
 | 実ファイルの表を 1 ずらすと背後実装ごとに失敗する | `check_backend_fails_when_expected_is_off_by_one` |
 | 文字リテラルのエスケープ・結合文字を含む識別子で取りこぼさない | `escaped_quote_char_literal_does_not_hide_unsafe`・`escaped_quote_byte_literal_does_not_hide_unsafe`・`hex_and_unicode_escapes_are_skipped_whole`・`backslash_char_literal_is_skipped`・`identifier_with_combining_mark_is_not_the_keyword`（`common_scanner_regression.rs`） |
 | `cpu_ops/neon.rs` の行を照合し、登録の無いファイルを持ち場にしない | `check_backend_covers_only_the_registered_module`（`common_unsafe_count_samples.rs`）・`cpu_ops_neon_unsafe_count_matches_expected`（`cpu_ops_neon_unsafe_count.rs`） |
-| feature を有効にした背後実装のモジュールが見える | `backend_metal_module_is_visible`・`backend_vulkan_module_is_visible`・`backend_cuda_module_is_visible`（`backend_cfg_gate.rs`） |
+| feature を有効にした背後実装のモジュールが見える | `backend_metal_module_is_visible`・`backend_vulkan_module_is_visible`・`backend_cuda_module_is_visible`・`backend_gl_module_is_visible`（`backend_cfg_gate.rs`） |
 
 公開テストから到達させていない検査（コードにはある）: 表に無い `.rs` の検出、持ち場の外のファイルの `unsafe` の検出、シンボリックリンクの拒否、表の重複の検出、`BACKENDS` と `UNSAFE_MODULES` に無い名前の拒否。
 
@@ -178,7 +178,7 @@ unsafe fn raw_ptr(handle: RawHandle) -> *mut u8 {
 
 worktree のルートで実行する。
 
-- `cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count`（`vulkan`・`cuda` も同様）: 背後実装ごとの個数
+- `cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count`（`vulkan`・`cuda`・`gl` も同様）: 背後実装ごとの個数
 - `cargo test -p fandhe-silicon-contract --test cpu_ops_neon_unsafe_count`: `cpu_ops/neon.rs` の個数
 - `cargo test -p fandhe-silicon-contract --test common_unsafe_count_samples --test common_scanner_regression`: 数える道具
 - `make verify`・`make build-profiles`: どの feature の組でも個数テストが走ること

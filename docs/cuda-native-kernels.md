@@ -38,6 +38,7 @@ G の入口は末尾が `_g` の同じ 4 本（`fandhe_native_f16_fma_g`・`fand
   積は f32 で正確だが、和を f32 に丸めてから f16 へ丸めるため、N の `fma.rn.f16`（1 回の丸め）とは二重丸めでまれに最終ビットが 1 つずれうる。値の試験は整数だけの入力でビット一致を確かめ、境界の入力（全 65536 通りの f16・中間点・非正規化数・オーバーフロー・符号付きゼロ）は device の要る試験 `emulated_f16_fma_matches_the_exact_reference_on_boundaries` が、実際の補助関数を通して f32 の積和を f16 へ丸めた厳密な参照と比べる。
 - 総和は共有メモリに 256 要素を置き、128 から 1 までの幅の木の和で束ねる。各段の `__syncthreads` は全 thread が通る位置に置く。
 - atomic の加算は `unsigned int*` への `atomicCAS` を成功するまで繰り返して f32 の和を書く。phase の流れは N と同じ。
+  最初の値は 0 を 0 に替える `atomicCAS` で読み、外れたら `atomicCAS` が返した値に替える。出力の要素を普通の読み取りで読まない（`native_kernel_tests` の `cuda_source_emulated_atomic_add_touches_the_output_only_through_atomic_cas` が、ソースの走査で確かめる）。
 - G の入口は `__shfl` 系の命令と float の `atomicAdd` を使わない（ソースの走査で確かめる）。
 - G の入口の本文は inline PTX（`asm`）と `cvt`・`f16`・`half` の字句を持たず、ソース先頭から最初の入口までにも `asm` が無い（`native_kernel_tests` の `cuda_source_emulated_entries_carry_no_inline_ptx_or_sixteen_bit_float_words` と `cuda_source_helpers_before_the_first_entry_carry_no_inline_ptx` が、ソースの走査で確かめる）。
 

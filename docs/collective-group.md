@@ -8,9 +8,10 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | -- | ---- |
 | 型と単体試験 | `crates/core/src/collective.rs` |
 | 完了の値・報告の口・使用の表と単体試験 | `crates/core/src/collective/completion.rs` |
-| 公開テスト | `crates/core/tests/collective_group.rs` |
+| 模擬の参加者（`test-support`） | `crates/core/src/stub_collective.rs` |
+| 公開テスト | `crates/core/tests/collective_group.rs`・`crates/core/tests/collective_stub.rs` |
 | 公開のパス | `fandhe_silicon_core::collective::{CollectiveGroup, CollectiveParticipant, CollectiveCompletion, CollectiveStatus}` |
-| feature | 型は条件なし。`wait_blocking` は `native-blocking-wait`。公開テストは `test-support` |
+| feature | 型は条件なし。`wait_blocking` は `native-blocking-wait`。`StubCollective`・`StubRead`（`fandhe_silicon_core::stub_collective`）は `test-support`。`collective_group` は `test-support`、`collective_stub` は `test-support` と `native-blocking-wait` |
 
 ## 口
 
@@ -129,9 +130,78 @@ feature `native-blocking-wait` の試験。
 | `another_thread_wakes_when_the_operation_is_dropped` | 手放しで待ちが戻る |
 | `a_wait_without_a_deadline_stays_until_the_last_report` | `None` と `Duration::MAX` の待ちが、終わっていない操作で `Timeout` にならず、最後の報告で `Ok` を返す |
 
+## 模擬の参加者
+
+`StubCollective` は、GPU も背後実装も使わずに 1 回分の集合通信を流す。バッファはホストのバイト列。
+
+| 口 | 動き |
+| -- | ---- |
+| `StubCollective::new` | group・rank ごとのバッファ・`work` を受ける。バッファの数が `group.size()` と違えば `InvalidArgument`。group は借り続けない |
+| `arrive` | その rank のバッファを使用の表に載せ、完了の値を返す。`rank >= size` と 2 回目は `InvalidArgument` |
+| `finish` | その rank の成功。全部の rank の `arrive` の前は `InvalidArgument`。最後の呼び出しが `work` を 1 回だけ流してから報告する |
+| `fail` | その rank の失敗。以後 `work` は流れない |
+| `read` | 使用の表の `check` を通ったときだけ `StubRead` を返す |
+| `StubRead::bytes` | 待たずに、全部の rank の成功の報告の後は結果の写し、失敗なら `Err`、ほかは `Ok(None)`。成功の経路では完了を見たことにしない |
+
+`finish`・`fail` を呼んだ rank への `finish`・`fail` と、`rank >= size` は `InvalidArgument`。全部の rank の報告の前に `StubCollective` を落とすと、先の失敗が無ければ `BackendFailure` になる。
+
+## 模擬の参加者の試験
+
+`crates/core/tests/collective_stub.rs`。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `every_rank_gets_the_result_after_completion` | 完了の後、全部の rank の結果が要素ごとの和に一致し、`work` は 1 回 |
+| `a_wait_past_the_limit_times_out_and_can_be_repeated` | 上限を超えた待ちは `Timeout`。その間は `read` を拒み、待ち直すと `Ok` |
+| `a_waiting_thread_returns_after_the_last_finish` | 別のスレッドの待ちが、最後の `finish` の後に戻る |
+| `a_finished_operation_is_rejected_until_its_completion_is_observed` | 終わっていても、完了を見る前の `read` は拒む |
+| `a_read_after_the_completion_is_accepted_before_the_end` | `after` つきの `read` は終わる前でも受ける。別の集合通信の完了の値では通らない |
+| `a_rank_cannot_read_or_finish_before_every_rank_arrives` | 全部の `arrive` の前は、投入した rank の `read` と `finish` を拒む |
+| `a_failure_reaches_every_rank` | 失敗が全部の rank の待ち・`poll`・`read` に出て、`work` は流れない |
+| `dropping_the_completions_and_the_group_keeps_the_operation` | 完了の値・group・device を落としても操作が終わる |
+| `dropping_the_stub_wakes_a_waiting_thread` | 途中の手放しで、待ちが `BackendFailure` で戻り、先に受けた `StubRead::bytes` も `BackendFailure` になる |
+| `a_group_of_one_completes_with_rank_zero` | 1 個の group は rank 0 だけで完了する |
+| `bad_arguments_and_repeated_calls_are_rejected` | バッファの数の違い・`rank >= size`・2 回目の呼び出しを拒む |
+
+`crates/core/src/stub_collective.rs` の単体試験 `bytes_waits_for_every_report` は、結果があっても報告がそろうまで `bytes` が `Ok(None)` を返し、`bytes` の後も `after` の無い `read` を拒むことを示す。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_group`
+- `cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_stub`
 - `cargo test -p fandhe-silicon-core --lib collective`
+- `cargo test -p fandhe-silicon-core --features test-support --lib stub_collective`
 - `cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collective`
 - `cargo test -p fandhe-silicon-core --doc collective`
+
+## 完了の条件の確かめ（4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+時点のコミット: `1c87f731`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| ---- | ---- | ---- | ---- |
+| 1 | group と rank の試験 | `crates/core/tests/collective_group.rs` の `#[test]` の名前を `git grep` で引く | 11 本（下の表の「group・rank」） |
+| 2 | 完了待ちの試験 | `crates/core/tests/collective_stub.rs` の `#[test]` の名前を `git grep` で引き、`collective/completion.rs` の単体試験を流す | 公開テストは 11 本（下の表の「完了待ち」）。単体試験は下のコマンドの 3 番目の `--lib collective` に入り、feature `native-blocking-wait` の裏の待ちの試験（`collective::completion::tests::blocking`）は 5 番目の `--features native-blocking-wait --lib collective` にだけ入る |
+| 3 | 流した試験 | 下の 6 つの `cargo test` | 上から順に `ok. 11 passed; 0 failed`、`ok. 11 passed; 0 failed`、`ok. 14 passed; 0 failed`、`ok. 1 passed; 0 failed`、`ok. 21 passed; 0 failed`、`--doc` は `ok. 2 passed; 0 failed` が 2 回。終了コードはどれも 0 |
+| 4 | unsafe の差 | 3 段の squash 自身の差（`<c>^..<c>`）の `crates` の追加行から、コメント行を除いて `unsafe` を数える | `0ba3657e`・`0ad675cc`・`05b70565` の順に 0・0・0 |
+| 5 | 依存の差 | 同じ範囲の `Cargo.lock`・`deps-approved.toml`・`deny.toml`・`crates/core/Cargo.toml` の差、`make deps-check` | `Cargo.lock`・`deps-approved.toml`・`deny.toml` の差は無し。`crates/core/Cargo.toml` の差は `0ba3657e` と `05b70565` が `[[test]]` の 1 節だけ、`0ad675cc` は無し。`make deps-check` の終了コードは 0 |
+| 6 | main の push の CI | `gh run view 51074456368 --json conclusion,headSha,event,headBranch,jobs` | run `51074456368`・conclusion `success`・event `push`・branch `main`・headSha `05b705654396fc17d96a21c14c820b41c1b47410`。`PR title (Conventional Commits)` は `skipped`、ほかの 8 ジョブ（`ci-complete` を含む）は `success`。headSha は 3/4 のマージの commit そのもので、祖先の確かめ（`git merge-base --is-ancestor`）の終了コードは 0 |
+
+| 区分 | 試験 |
+| ---- | ---- |
+| group・rank | `ranks_follow_the_given_order`・`empty_name_and_empty_list_are_rejected`・`the_same_device_twice_is_rejected`・`vulkan_and_dx12_devices_are_unsupported`・`equal_generations_on_different_backends_are_distinct_devices`・`a_generation_that_changes_is_device_lost`・`a_rank_not_less_than_the_size_is_rejected`・`ranks_and_names_may_be_repeated`・`debug_shows_only_the_name_and_the_size`・`errors_follow_the_check_order`・`separately_created_stub_devices_are_distinct` |
+| 完了待ち | `every_rank_gets_the_result_after_completion`・`a_wait_past_the_limit_times_out_and_can_be_repeated`・`a_waiting_thread_returns_after_the_last_finish`・`a_finished_operation_is_rejected_until_its_completion_is_observed`・`a_read_after_the_completion_is_accepted_before_the_end`・`a_rank_cannot_read_or_finish_before_every_rank_arrives`・`a_failure_reaches_every_rank`・`dropping_the_completions_and_the_group_keeps_the_operation`・`dropping_the_stub_wakes_a_waiting_thread`・`a_group_of_one_completes_with_rank_zero`・`bad_arguments_and_repeated_calls_are_rejected` |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test collective_group
+cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_stub
+cargo test -p fandhe-silicon-core --lib collective
+cargo test -p fandhe-silicon-core --features test-support --lib stub_collective
+cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collective
+cargo test -p fandhe-silicon-core --doc collective
+make deps-check
+```
+
+この module が持たない操作: 和・最大などの演算の口、rank ごとの投入の引数の突き合わせ、`MemoryOps` の `upload`・`download_blocking`・`download_async` に使用の表を当てる処理。

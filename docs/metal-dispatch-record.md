@@ -325,3 +325,40 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 束縛の番号 30・31 と束縛・定数の重なりは `slot_limit_duplicates_and_layout_mismatch_are_rejected`、共有メモリの index 30・31 と 0 の重なりは `threadgroup_memory_index_alignment_duplicates_and_total_are_checked` が確かめる。
 
 確かめるコマンド: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::`
+
+## 投入で記録を写さない（TASK-67 の 3/5）
+
+`commit_records` は、記録を区切りへ 1 回だけ分け、`touched_resolve_keys` と `commit_records_inner` へ借用で渡す。
+投入 1 回（待ち直しが無いとき）の、記録の全部の写しの回数は 2 → 0。`DispatchRecord`・`TransferRecord`・`EncoderRecord`・`RecordSegment` は `Clone` を持たないので、写すコードはコンパイルできない。
+
+- `commit_records_inner` が記録の中身を取り出すのは、前の投入の解決が残っているか（`has_unsettled_resolves`）の判定の後。待ち直すときの記録は手つかず
+- `commit_records` は、1 回の試みごとに `objc2::rc::autoreleasepool` で包む
+
+所在は `grep -n 'fn commit_records\|fn touched_resolve_keys\|autoreleasepool' crates/contract/src/backend_metal.rs` で確かめる。
+
+`imp::device_tests::dispatch` の試験（`#[ignore]` 付き。device の要る試験は流していない）。`commit_records_inner` を 2 回呼んで確かめる。タイムスタンプの組が非対応の device では何もせずに戻る。
+
+| 試験 | 入力と期待 |
+| ---- | ---------- |
+| `a_retried_submission_encodes_every_record_once` | 前の投入の解決が残る間の 1 回目は待ち直しになり、通し番号と記録は変わらない。解決を済ませた後の 2 回目は記録が空になり、通し番号が 1 進む。束縛したバッファの各要素は元の値 + 2、コピー先は元の値 + 1 |
+
+行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 349 → 350。数えたコマンド: `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`
+
+## 番号で引く表のハッシュ（TASK-67 の 4/5）
+
+非公開の `IdHasher` を使う `IdMap<V>` は `Buffers`・`Pipelines` の `map` と `OpenEncoders` の `ids` だけ（`grep -nE 'IdHasher|IdMap' crates/contract/src/backend_metal.rs`）。
+
+表を順に回す・まとめて捨てる所。並びに依る処理は無い。
+
+- `discard_all`・最後の `Arc` の破棄（`ids`）: 記録は `Drop` を持たない
+- `MetalDevice` の破棄（2 つの `map`）: 参照を手放すだけ
+- 試験 `mismatched_slots_still_create_and_the_layout_copy_is_stored` の `values().next()`: 項目は 1 件
+
+`id_map_tests` の試験（device に触らない。確かめるコマンドは 2/5 の節と同じ）。
+
+- `different_ids_find_their_own_entries`: 0・1・2・`u32::MAX` の前後・`u64::MAX`、無い番号
+- `a_removed_id_is_not_found_and_the_others_remain`: `remove` と `remove_issued`（世代違いを含む）
+- `a_hundred_thousand_consecutive_ids_are_all_found`: 連続 100,000 件
+- `the_byte_input_takes_any_length`: 長さ 0・1・7・8・9・64
+
+行頭の `#[ignore` の件数は 350 のまま。

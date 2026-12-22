@@ -3512,6 +3512,40 @@ impl TransferJob {
 /// 利用者のカーネルを走らせる門。単体の試験のビルドだけで開き、ほかのビルドでは dispatch の記録を含む投入を `Unsupported` で拒む。
 const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 
+/// パイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
+///
+/// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineOrigin {
+    /// 基盤が同梱するカーネル。`native_pipeline` だけが付ける。
+    #[cfg_attr(not(feature = "native-blocking-wait"), allow(dead_code))]
+    Bundled,
+    /// 公開の作る口に渡された入力。
+    Caller,
+}
+
+/// 製品のビルドで、投入の時に走らせてよい出どころの一覧。空なので、どの出どころも走らせない。
+const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
+
+/// 記録が使うパイプラインの出どころを、走らせてよい出どころの一覧に照らす。device に触らない。
+///
+/// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
+fn check_pipeline_origins(
+    pipelines: impl IntoIterator<Item = u64>,
+    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+    runnable: &[PipelineOrigin],
+) -> Result<(), ContractError> {
+    for id in pipelines {
+        if !origin_of(id).is_some_and(|origin| runnable.contains(&origin)) {
+            return Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BACKEND,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// dispatch の記録を含む記録先の列を、カーネルを走らせる門に照らす。門が閉じていれば `Unsupported`（`op` は `submit`）。
 ///
 /// 解放済みの確かめと範囲の照らし（`plan_transfers`）の後に呼ぶ。コピー・クリアだけの列は門に関わらず通す。
@@ -4435,6 +4469,8 @@ struct PipelineEntry {
     _layout: BindingLayout,
     _module: Arc<CudaModule>,
     entry_point: String,
+    /// 中身の出どころ。投入の時の照らしが読む。
+    origin: PipelineOrigin,
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -6034,6 +6070,22 @@ impl CudaDevice {
             self.current_generation(),
         )?;
         self.check_recorded_query_sets(records)?;
+        // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
+        if !DISPATCH_EXECUTION_ENABLED {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let used = jobs.iter().filter_map(|job| match job {
+                TransferJob::Dispatch(dispatch) => Some(dispatch.pipeline),
+                _ => None,
+            });
+            check_pipeline_origins(
+                used,
+                |id| pipelines.map.get(&id).map(|entry| entry.origin),
+                PRODUCT_RUNNABLE_ORIGINS,
+            )?;
+        }
         check_dispatch_gate(&jobs, DISPATCH_EXECUTION_ENABLED)?;
         Ok(jobs)
     }
@@ -7867,7 +7919,7 @@ impl ComputeOps for CudaDevice {
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, &[], None)
+        self.create_pipeline_requiring(input, layout, &[], None, PipelineOrigin::Caller)
     }
 
     /// CUDA C をコンパイルして診断の一覧を返す。パイプラインは作らない。
@@ -7900,7 +7952,7 @@ impl ComputeOps for CudaDevice {
         layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, requirements, None)
+        self.create_pipeline_requiring(input, layout, requirements, None, PipelineOrigin::Caller)
     }
 
     /// 宣言を `validate_declared_operands`（C1・C3）で照らし、通れば `create_pipeline` と同じ照らしを行う。
@@ -7914,7 +7966,13 @@ impl ComputeOps for CudaDevice {
         declared: &[OperandSpec<'_>],
     ) -> Result<PipelineHandle, ContractError> {
         validate_declared_operands(declared, layout)?;
-        self.create_pipeline_requiring(input, layout, &[], Some((C2_OP_CHECKED, declared)))
+        self.create_pipeline_requiring(
+            input,
+            layout,
+            &[],
+            Some((C2_OP_CHECKED, declared)),
+            PipelineOrigin::Caller,
+        )
     }
 
     /// 宣言を `validate_declared_operands`（C1・C3）で照らし、通れば `create_pipeline_with_requirements` と同じ照らしを行う。
@@ -7933,6 +7991,7 @@ impl ComputeOps for CudaDevice {
             layout,
             requirements,
             Some((C2_OP_CHECKED_WITH_REQUIREMENTS, declared)),
+            PipelineOrigin::Caller,
         )
     }
 
@@ -7961,13 +8020,14 @@ impl CudaDevice {
     /// `create_pipeline_checked_with_requirements` の共通の本体。`requirements` が空なら能力を問い合わせない。
     /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
-    /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。
+    /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
         layout: &BindingLayout,
         requirements: &[Requirement],
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
+        origin: PipelineOrigin,
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
@@ -8045,6 +8105,7 @@ impl CudaDevice {
                 _layout: layout.clone(),
                 _module: module,
                 entry_point: entry_point.to_owned(),
+                origin,
             },
         );
         Ok(PipelineHandle::__backend_new_with_requirements(
@@ -8677,13 +8738,15 @@ impl CudaDevice {
         };
         let entry_point = kernel_entry(op, route).ok_or_else(unsupported)?;
         let last = u32::try_from(op.input_count()).map_err(|_| unsupported())? + 2;
-        let handle = Arc::new(ComputeOps::create_pipeline(
-            self,
+        let handle = Arc::new(self.create_pipeline_requiring(
             PipelineInput::CudaC {
                 source: NATIVE_KERNELS_CU,
                 entry_point,
             },
             &BindingLayout::new((0..=last).collect()),
+            &[],
+            None,
+            PipelineOrigin::Bundled,
         )?);
         self.native_pipelines
             .lock()
@@ -21022,6 +21085,21 @@ mod native_kernel_tests {
         }
     }
 
+    /// G の atomic の加算は、出力の要素を phase 0 の 0 化と `atomicCAS` だけで触り、普通の読み取りを持たない。
+    #[test]
+    fn cuda_source_emulated_atomic_add_touches_the_output_only_through_atomic_cas() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        let name = kernel_entry(NativeKernelOp::AtomicAdd, NativeKernelRoute::GpuEmulated).unwrap();
+        let decl = format!("{DECL} {name}(");
+        let start = NATIVE_KERNELS_CU.find(&decl).unwrap();
+        let rest = &NATIVE_KERNELS_CU[start + decl.len()..];
+        let body = &rest[..rest.find(DECL).unwrap_or(rest.len())];
+        assert_eq!(body.matches("out[").count(), 3, "{name}");
+        assert_eq!(body.matches("= out[").count(), 0, "{name}");
+        assert_eq!(body.matches("out[i] = 0u;").count(), 1, "{name}");
+        assert_eq!(body.matches("atomicCAS(&out[j],").count(), 2, "{name}");
+    }
+
     // FB-21
     /// 最初の入口より前の補助の関数に inline PTX が無く、入口が 8 つのままであることを確かめる。
     #[test]
@@ -21434,6 +21512,45 @@ mod native_kernel_device_tests {
     /// 入力の `i` 番目の整数（`run_values` と同じ式）。
     fn input_value(i: u64, col: u64) -> u32 {
         ((i * 7 + col * 3) % 9) as u32
+    }
+
+    /// 同梱のカーネルのパイプラインは `Bundled`、公開の作る口のものは `Caller` で表に入る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn pipelines_record_where_they_came_from() {
+        within(|| {
+            let d = device();
+            let origin = |h: &PipelineHandle| {
+                d.pipelines
+                    .lock()
+                    .unwrap()
+                    .map
+                    .get(&h.__backend_id())
+                    .map(|entry| entry.origin)
+            };
+            for route in [NativeKernelRoute::GpuEmulated, NativeKernelRoute::Native] {
+                for op in OPS {
+                    let h = d.native_pipeline(op, route).expect("native_pipeline");
+                    assert_eq!(
+                        origin(&h),
+                        Some(PipelineOrigin::Bundled),
+                        "{op:?} {route:?}"
+                    );
+                }
+            }
+            let input = || PipelineInput::CudaC {
+                source: "extern \"C\" __global__ void k(int *a) { a[0] = 1; }",
+                entry_point: "k",
+            };
+            let layout = BindingLayout::new(vec![0]);
+            let a = d.create_pipeline(input(), &layout).expect("create");
+            let b = d
+                .create_pipeline_with_requirements(input(), &layout, &[])
+                .expect("create with requirements");
+            for h in [&a, &b] {
+                assert_eq!(origin(h), Some(PipelineOrigin::Caller));
+            }
+        });
     }
 
     /// G と N の出力の値を CPU の参照と比べる。n は 1・256・257 と複数の block にまたがる長さ。
@@ -30261,5 +30378,65 @@ mod pipeline_compile_info_device_tests {
                 }
             });
         });
+    }
+}
+
+/// パイプラインの出どころの照らしの試験。device に触らない。
+#[cfg(test)]
+mod pipeline_origin_tests {
+    use super::*;
+
+    const REFUSED: ContractError = ContractError::Unsupported {
+        op: "submit",
+        backend: BACKEND,
+    };
+
+    /// 1 は同梱、2 は公開の作る口、ほかは表に無い。
+    fn origin_of(id: u64) -> Option<PipelineOrigin> {
+        match id {
+            1 => Some(PipelineOrigin::Bundled),
+            2 => Some(PipelineOrigin::Caller),
+            _ => None,
+        }
+    }
+
+    /// 製品のビルドの一覧は空で、どの出どころも断る。
+    #[test]
+    fn the_product_list_is_empty_and_refuses_every_origin() {
+        assert!(PRODUCT_RUNNABLE_ORIGINS.is_empty());
+        for id in [1, 2, 3] {
+            assert_eq!(
+                check_pipeline_origins([id], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+                Err(REFUSED),
+                "pipeline {id}"
+            );
+        }
+        assert_eq!(
+            check_pipeline_origins([], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+            Ok(())
+        );
+    }
+
+    /// 一覧にある出どころだけを通し、1 件でも外れれば位置によらず全体を断る。表に無いものはどの一覧でも断る。
+    #[test]
+    fn only_listed_origins_pass_and_one_refused_pipeline_refuses_all() {
+        let bundled = [PipelineOrigin::Bundled];
+        let both = [PipelineOrigin::Bundled, PipelineOrigin::Caller];
+        for (ids, runnable, passes) in [
+            (&[1, 1][..], &bundled[..], true),
+            (&[2][..], &bundled[..], false),
+            (&[1, 2][..], &bundled[..], false),
+            (&[2, 1][..], &bundled[..], false),
+            (&[2, 1][..], &both[..], true),
+            (&[3][..], &both[..], false),
+            (&[1, 2, 3][..], &both[..], false),
+        ] {
+            let expected = if passes { Ok(()) } else { Err(REFUSED) };
+            assert_eq!(
+                check_pipeline_origins(ids.iter().copied(), origin_of, runnable),
+                expected,
+                "{ids:?} {runnable:?}"
+            );
+        }
     }
 }
