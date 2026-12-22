@@ -275,6 +275,72 @@ feature なしの `cargo test -p fandhe-silicon-core` は failed 0 で、出力�
 
 5/6 の squash 自身の push の run（`50277000511`）の結論は cancelled。
 
+## 束縛の配列の型と試験の所在（TASK-1147）
+
+引く対象は `a6a39f2f78914607650188deea1bdf3e99b11b90`（1/2 の squash）。下の件数は、`git grep` の出力の行数と、`cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+名前ごとに次の式で引いた。
+
+- 型・関数・試験: `git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>`
+- 定数: `git grep -nE '^ *pub const <名前>\b' <コミット> -- <ファイル>`
+- 欄: `git grep -nE '^ *pub <名前>:' <コミット> -- <ファイル>`
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 型 1 | `crates/core/src/binding.rs` | `BindGroupLayoutFlags` | 1 |
+| 関数 3 | 同上 | `array`・`with_flags`・`flags` | 各 1 |
+| 関数 4（`ShaderStageSet` と `BindGroupLayoutFlags` の 2 つの impl にある） | 同上 | `is_empty`・`contains`・`bitor`・`bitor_assign` | 各 2 |
+| 定数 1 | 同上 | `NON_UNIFORM_INDEXING` | 1 |
+| 定数 1（同じく 2 つの impl にある） | 同上 | `NONE` | 2 |
+| 欄 2 | 同上 | `count`（`BindingDeclaration`）・`flags`（`BindGroupLayoutDescriptor`） | 各 1 |
+| 外の crate の試験 8 | `crates/core/tests/binding_array_declaration.rs` | `array_keeps_fields_for_every_binding_type`・`zero_count_is_not_representable`・`count_distinguishes_declarations`・`flags_are_a_set`・`descriptor_flags_default_to_none_and_with_flags_keeps_entries`・`layout_copies_declarations_and_flags`・`pipeline_layout_keeps_flags_and_counts`・`stage_visibility_result_is_same_for_arrays` | 各 1 |
+
+### 試験の件数
+
+このブランチの作業木で流した。`binding.rs`・`binding/` と下の 4 つの試験のファイルは、引く対象との差が 0。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test binding_array_declaration` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_types` | 8 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_non_exhaustive` | 5 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --test binding_visibility` | 15 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc binding`（`test result` の 1 行目） | 35 | 0 | 0 |
+| 同（`test result` の 2 行目） | 21 | 0 | 0 |
+
+### `make public-api-check`
+
+最終行は `ok: 10 public API document(s) checked, no wgpu-family references`。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`binding.rs` と `binding_array_declaration.rs` のどちらも 0。
+
+### 依存と unsafe の差
+
+1/2 の squash そのものの差（`a6a39f2f^..a6a39f2f`）で測った。
+
+| 項目 | 値 |
+| ---- | -- |
+| `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`deny.toml` の差 | 0 行 |
+| `crates` の変更行のうち `unsafe` を含む行 | 0 |
+| 同じく `#[ignore` を含む行 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 1/2 の squash | `a6a39f2f78914607650188deea1bdf3e99b11b90` |
+| 1/2 を祖先に持つ main の push の run | `50985233921` |
+| run の head | `a6a39f2f78914607650188deea1bdf3e99b11b90` |
+| 結論 | success |
+
+### この module が持たないもの
+
+`BindingResource` の変種は `Buffer` だけで配列の資源の変種は無く、配列の宣言について種類ごとの可否を照らす処理も `binding` の module に無い。
+
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は 6 種である（[binding-type-check.md](binding-type-check.md)、TASK-1999）。
