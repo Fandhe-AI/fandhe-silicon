@@ -54,6 +54,10 @@
 //! サンプラーの作成は子モジュール `sampler` が行い、表の項目は device の `Drop` で破棄する
 //! （TASK-404 のポインタ。説明は `docs/vulkan-sampler-create.md`）。
 //!
+//! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、通った入力にも `Unsupported` を返して
+//! パイプライン生成の下位の API を呼ばない。先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ
+//! 移すことがある（子モジュール `compute`。TASK-790 のポインタ。説明は `docs/vulkan-create-pipeline.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -97,7 +101,8 @@ use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
-    ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    ComputeOps, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken,
+    ThreadgroupMemory,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -109,6 +114,7 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 
@@ -2988,6 +2994,8 @@ struct VulkanDevice {
     query: query::QueryContext,
     /// 同時に生きるサンプラーの数の上限（`maxSamplerAllocationCount`）。`open_device` が捕捉する。
     max_sampler_allocation_count: u32,
+    /// compute の 1 段に束縛できる storage buffer の数の上限。`open_device` が捕捉する。
+    max_compute_storage_buffers: u32,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
     samplers: Mutex<sampler::SamplerTable>,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
@@ -3544,6 +3552,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
+        max_compute_storage_buffers: compute::storage_buffer_limit(&properties.limits),
         samplers: Mutex::new(sampler::SamplerTable::default()),
         memory_types,
         heap_sizes,
@@ -3625,6 +3634,13 @@ impl Device for VulkanDevice {
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
         self.texture.version_supported.then_some(self)
+    }
+    fn compute(&self) -> Option<&dyn ComputeOps> {
+        Some(self)
+    }
+    /// 生成の門の値から決まる、`create_pipeline` が受け付ける種類。
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        compute::accepted_inputs(compute::PIPELINE_CREATION_ENABLED)
     }
     fn backend(&self) -> BackendKind {
         BACKEND

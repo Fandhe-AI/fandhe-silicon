@@ -1488,6 +1488,12 @@ pub use color_space::{
     SurfaceColorSpace, SurfaceColorSpaces, auto_color_space, resolve_color_space,
 };
 
+mod display_info;
+pub use display_info::{
+    DisplayChromaticity, DisplayCoarseRange, DisplayGamut, DisplayHdrInfo, DisplayHeadroom,
+    DisplayLuminance, PresentationTimestamp,
+};
+
 mod pass_state;
 pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
 
