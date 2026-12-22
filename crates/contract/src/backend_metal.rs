@@ -1645,13 +1645,47 @@ fn driven_generation(drive: impl FnOnce(u64), read: impl Fn() -> u64) -> u64 {
     read()
 }
 
+/// [`IdMap`] のハッシュ。今の値を左へ 5 ビット回して入力との排他的論理和をとり、奇数の定数を掛ける。
+///
+/// 種を持たないので、鍵にはこの crate の払い出した番号だけを入れる。外から来た番号は引くだけで、表に入れない。
+#[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct IdHasher(u64);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl IdHasher {
+    fn mix(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.mix(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+}
+
+/// 払い出した番号を鍵にする表。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+type IdMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<IdHasher>>;
+
 /// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
 ///
 /// 識別子は払い出しのたびに新しいので、一致する項目はそのハンドルを払い出したときの項目だけ。
 /// 世代が違う・表に無い識別子は何も外さない。`free` が使う（ロストの後でも、ロスト前のハンドルで外せる）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn remove_issued<T>(
-    map: &mut HashMap<u64, T>,
+fn remove_issued<T, S: std::hash::BuildHasher>(
+    map: &mut HashMap<u64, T, S>,
     id: u64,
     generation: u64,
     issued_generation: impl Fn(&T) -> u64,
@@ -2239,19 +2273,19 @@ impl<G, C> Submissions<G, C> {
 /// 記録は Objective-C の型を持たない plain な値なので `Send + Sync` で、記録先が device より長く生きても安全に使える。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct OpenEncoders {
-    ids: Mutex<HashMap<u64, Vec<EncoderRecord>>>,
+    ids: Mutex<IdMap<Vec<EncoderRecord>>>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl OpenEncoders {
     fn new() -> Self {
         Self {
-            ids: Mutex::new(HashMap::new()),
+            ids: Mutex::new(IdMap::default()),
         }
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Vec<EncoderRecord>>> {
+    fn lock(&self) -> MutexGuard<'_, IdMap<Vec<EncoderRecord>>> {
         self.ids.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -18710,6 +18744,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    use super::IdMap;
     use super::PendingReads;
     use super::ReadOutcome;
     use super::accept_compute_request;
@@ -20773,7 +20808,7 @@ mod imp {
         /// 次に払い出すバッファの識別子。
         next_id: u64,
         /// 識別子からバッファへの表。
-        map: HashMap<u64, BufferEntry>,
+        map: IdMap<BufferEntry>,
         /// 次に払い出す slot。
         next_slot: u64,
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
@@ -20801,7 +20836,7 @@ mod imp {
         /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。写しは `Arc` で持ち、
         /// dispatch の記録は参照を増やして錠の外で読む。
         /// パイプラインの破棄の口は無く、作った分だけ件数が増え続ける（上限も無い）。
-        map: HashMap<u64, ComputeEntry>,
+        map: IdMap<ComputeEntry>,
         /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
         /// 破棄の口も上限も無いのは `map` と同じ。
         entry_names: HashMap<u64, String>,
@@ -22467,7 +22502,7 @@ mod imp {
                 queue,
                 buffers: Mutex::new(Buffers {
                     next_id: 1,
-                    map: HashMap::new(),
+                    map: IdMap::default(),
                     next_slot: 1,
                     pool: SizePool::new(),
                     pending: PendingReleases::new(),
@@ -22476,7 +22511,7 @@ mod imp {
                 sample_anchor: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
-                    map: HashMap::new(),
+                    map: IdMap::default(),
                     entry_names: HashMap::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
@@ -48627,6 +48662,78 @@ mod dispatch_arg_list_tests {
             }
         });
         assert_eq!(result, Err(ContractError::DeviceMismatch));
+    }
+}
+
+#[cfg(test)]
+mod id_map_tests {
+    use super::{IdHasher, IdMap, remove_issued};
+    use std::hash::Hasher;
+
+    #[test]
+    fn different_ids_find_their_own_entries() {
+        let ids = [
+            0,
+            1,
+            2,
+            u64::from(u32::MAX) - 1,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+            u64::MAX,
+        ];
+        let mut map: IdMap<u64> = IdMap::default();
+        for &id in &ids {
+            map.insert(id, !id);
+        }
+        assert_eq!(map.len(), ids.len());
+        for &id in &ids {
+            assert_eq!(map.get(&id), Some(&!id));
+        }
+        for absent in [3, u64::from(u32::MAX) + 2, u64::MAX - 1] {
+            assert_eq!(map.get(&absent), None);
+        }
+    }
+
+    #[test]
+    fn a_removed_id_is_not_found_and_the_others_remain() {
+        // 項目は (払い出しの世代, 中身)。
+        let mut map: IdMap<(u64, char)> = IdMap::default();
+        map.insert(1, (1, 'a'));
+        map.insert(2, (1, 'b'));
+        map.insert(3, (2, 'c'));
+
+        assert_eq!(map.remove(&1), Some((1, 'a')));
+        assert_eq!(map.get(&1), None);
+
+        assert_eq!(remove_issued(&mut map, 2, 2, |e| e.0), None);
+        assert_eq!(map.get(&2), Some(&(1, 'b')));
+        assert_eq!(remove_issued(&mut map, 2, 1, |e| e.0), Some((1, 'b')));
+        assert_eq!(map.get(&2), None);
+        assert_eq!(map.get(&3), Some(&(2, 'c')));
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn a_hundred_thousand_consecutive_ids_are_all_found() {
+        const COUNT: u64 = 100_000;
+        let mut map: IdMap<u64> = IdMap::default();
+        for id in 1..=COUNT {
+            map.insert(id, !id);
+        }
+        assert_eq!(map.len(), 100_000);
+        for id in 1..=COUNT {
+            assert_eq!(map.get(&id), Some(&!id));
+        }
+    }
+
+    #[test]
+    fn the_byte_input_takes_any_length() {
+        let bytes = [0xA5_u8; 64];
+        for len in [0, 1, 7, 8, 9, 64] {
+            let mut hasher = IdHasher::default();
+            hasher.write(&bytes[..len]);
+            assert_eq!(hasher.finish() == 0, len == 0, "len {len}");
+        }
     }
 }
 
