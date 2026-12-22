@@ -183,7 +183,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | # | 確かめる項目 | 方法 | 結果 |
 | ---- | ---- | ---- | ---- |
 | 1 | group と rank の試験 | `crates/core/tests/collective_group.rs` の `#[test]` の名前を `git grep` で引く | 11 本（下の表の「group・rank」） |
-| 2 | 完了待ちの試験 | `crates/core/tests/collective_stub.rs` の `#[test]` の名前を `git grep` で引き、`collective/completion.rs` の単体試験を流す | 公開テストは 11 本（下の表の「完了待ち」）。単体試験は 3 行目の `--lib collective` に入る |
+| 2 | 完了待ちの試験 | `crates/core/tests/collective_stub.rs` の `#[test]` の名前を `git grep` で引き、`collective/completion.rs` の単体試験を流す | 公開テストは 11 本（下の表の「完了待ち」）。単体試験は下のコマンドの 3 番目の `--lib collective` に入り、feature `native-blocking-wait` の裏の待ちの試験（`collective::completion::tests::blocking`）は 5 番目の `--features native-blocking-wait --lib collective` にだけ入る |
 | 3 | 流した試験 | 下の 6 つの `cargo test` | 上から順に `ok. 11 passed; 0 failed`、`ok. 11 passed; 0 failed`、`ok. 14 passed; 0 failed`、`ok. 1 passed; 0 failed`、`ok. 21 passed; 0 failed`、`--doc` は `ok. 2 passed; 0 failed` が 2 回。終了コードはどれも 0 |
 | 4 | unsafe の差 | 3 段の squash 自身の差（`<c>^..<c>`）の `crates` の追加行から、コメント行を除いて `unsafe` を数える | `0ba3657e`・`0ad675cc`・`05b70565` の順に 0・0・0 |
 | 5 | 依存の差 | 同じ範囲の `Cargo.lock`・`deps-approved.toml`・`deny.toml`・`crates/core/Cargo.toml` の差、`make deps-check` | `Cargo.lock`・`deps-approved.toml`・`deny.toml` の差は無し。`crates/core/Cargo.toml` の差は `0ba3657e` と `05b70565` が `[[test]]` の 1 節だけ、`0ad675cc` は無し。`make deps-check` の終了コードは 0 |
