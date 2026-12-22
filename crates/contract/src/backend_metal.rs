@@ -81,6 +81,7 @@
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
 //! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
 //! compute の拡張の 16 の鍵の行は `METAL_COMPUTE_EXTENSION_TABLE` にあり、規則はどれも `MetalRule::NoApi`（TASK-2051 のポインタ）。
+//! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
 use std::cell::RefCell;
@@ -128,9 +129,9 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
     FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
-    FEATURE_SURFACE, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
-    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_SURFACE, FEATURE_TEXTURE_ATOMIC, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{ScissorRect, Viewport};
@@ -4116,6 +4117,8 @@ struct TextureUsagePlan {
     render_target: bool,
     /// `PixelFormatView` を付ける（`view_formats` に元と違う形式がある）。
     pixel_format_view: bool,
+    /// `ShaderAtomic` を付ける（`STORAGE_ATOMIC`）。
+    shader_atomic: bool,
     /// 置き場を `Memoryless` にする（`TRANSIENT_ATTACHMENT`）。偽なら `Private`。
     memoryless: bool,
 }
@@ -4177,7 +4180,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         | F::Rg8Sint
         | F::Depth16Unorm => (attachment, true, 2),
         F::Rg8Snorm => (basic, false, 2),
-        F::R32Uint | F::R32Sint => (all, false, 4),
+        F::R32Uint | F::R32Sint => (all | TextureUsage::STORAGE_ATOMIC, false, 4),
         F::R32Float | F::Rgba8Unorm | F::Rgba8Uint | F::Rgba8Sint => (all, true, 4),
         F::Rg16Uint
         | F::Rg16Sint
@@ -4192,7 +4195,8 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::Rgba8Snorm => (storage, false, 4),
         F::Rgb9e5Ufloat => (basic, false, 4),
         F::Rg11b10Ufloat => (basic, true, 4),
-        F::Rg32Uint | F::Rg32Sint | F::Rg32Float => (all, false, 8),
+        F::Rg32Uint | F::Rg32Sint => (all | TextureUsage::STORAGE_ATOMIC, false, 8),
+        F::Rg32Float => (all, false, 8),
         F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
         F::R16Unorm | F::R16Snorm => (storage, true, 2),
         F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
@@ -4266,6 +4270,33 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
     }
 }
 
+/// 形式ごとに、`STORAGE_ATOMIC` を含むテクスチャを作る最も低い Apple GPU family の世代を返す。
+/// `STORAGE_ATOMIC` を受けない形式は、どの世代も届かない値を返す。`texture_plan` が使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn storage_atomic_min_family(format: TextureFormat) -> u8 {
+    use TextureFormat as F;
+    match format {
+        F::R32Uint | F::R32Sint => 6,
+        F::Rg32Uint | F::Rg32Sint => 8,
+        _ => u8::MAX,
+    }
+}
+
+/// 用途の `STORAGE_ATOMIC` を MSL の版が許すかを返す。含まなければ常に真。含むときは、捕捉があり
+/// 版が `TEXTURE_ATOMIC_MIN_MSL` 以上のときだけ真。テクスチャの作成と取り込みが、Metal を呼ぶ前に使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn storage_atomic_creatable(
+    usage: TextureUsage,
+    snapshot: Option<&MetalCapabilitySnapshot>,
+) -> bool {
+    !usage.contains(TextureUsage::STORAGE_ATOMIC)
+        || snapshot
+            .and_then(|s| s.msl_version)
+            .is_some_and(|v| v >= TEXTURE_ATOMIC_MIN_MSL)
+}
+
 /// BC の形式を作ってよいかを返す。BC でない形式は常に真。BC の形式は、捕捉があり
 /// `bc_texture_compression` が真のときだけ真。`create_texture` が計画の後、Metal を呼ぶ前に使う。
 #[cfg(feature = "graphics")]
@@ -4297,7 +4328,8 @@ fn bc_creatable(format: TextureFormat, snapshot: Option<&MetalCapabilitySnapshot
 /// 共通の crate の作成の検査 `validate_texture_descriptor` を、1 次元・2 次元の上限 `max_texture_size`、
 /// 3 次元の上限 `MAX_TEXTURE_DIMENSION_3D`、層数の上限 `MAX_TEXTURE_ARRAY_LAYERS` で先に通し、そのエラーは値のまま返す。
 /// 続けて、この背後実装が作る範囲の外の記述子を `Unsupported` で返す: Apple の GPU family を捕捉していない device、
-/// `texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、その形式の受ける用途の外の用途、2 以上のサンプル数で
+/// `texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、その形式の受ける用途の外の用途、
+/// `STORAGE_ATOMIC` を含み世代が `storage_atomic_min_family` に届かないもの、2 以上のサンプル数で
 /// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの、圧縮形式の 3 次元。
 /// `requested_bytes` は幅と高さをブロックの大きさで切り上げたブロック数で数える。`create_texture` が使う。
 #[cfg(feature = "graphics")]
@@ -4329,6 +4361,11 @@ fn texture_plan(
     if !allowed.contains(desc.usage) {
         return Err(unsupported());
     }
+    if desc.usage.contains(TextureUsage::STORAGE_ATOMIC)
+        && family < storage_atomic_min_family(desc.format)
+    {
+        return Err(unsupported());
+    }
     let layers = desc.size.depth_or_array_layers;
     if desc.sample_count > 1
         && (desc.sample_count != TEXTURE_MULTISAMPLE_COUNT || !multisample || layers > 1)
@@ -4357,6 +4394,7 @@ fn texture_plan(
         shader_write: desc.usage.contains(TextureUsage::STORAGE_BINDING),
         render_target: desc.usage.contains(TextureUsage::RENDER_ATTACHMENT),
         pixel_format_view: desc.view_formats.iter().any(|f| *f != desc.format),
+        shader_atomic: desc.usage.contains(TextureUsage::STORAGE_ATOMIC),
         memoryless: desc.usage.contains(TextureUsage::TRANSIENT_ATTACHMENT),
     };
     let too_large =
@@ -6204,13 +6242,6 @@ mod texture_plan_tests {
             &d2(TextureFormat::Bgra8Unorm, TextureUsage::STORAGE_BINDING),
             APPLE9,
         );
-        rejected(
-            &d2(
-                TextureFormat::R32Uint,
-                TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
-            ),
-            APPLE9,
-        );
         let mut ms = d2(TextureFormat::R32Uint, rt);
         ms.sample_count = 4;
         rejected(&ms, APPLE9);
@@ -6362,7 +6393,17 @@ mod texture_plan_tests {
                 Some((usage, _, bytes)) => {
                     provided.push(format);
                     assert!(usage.contains(basic), "{format:?}");
-                    assert!(!usage.contains(TextureUsage::STORAGE_ATOMIC), "{format:?}");
+                    assert_eq!(
+                        usage.contains(TextureUsage::STORAGE_ATOMIC),
+                        matches!(
+                            format,
+                            TextureFormat::R32Uint
+                                | TextureFormat::R32Sint
+                                | TextureFormat::Rg32Uint
+                                | TextureFormat::Rg32Sint
+                        ),
+                        "{format:?}"
+                    );
                     assert!([1, 2, 4, 8, 16].contains(&bytes), "{format:?}");
                 }
                 None => assert!(format.required_feature().is_some(), "{format:?}"),
@@ -6618,6 +6659,7 @@ mod texture_plan_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: family,
                 bc_texture_compression: bc,
+                msl_version: None,
             })
         };
         let captures = [
@@ -6955,7 +6997,7 @@ mod offscreen_size_plan_tests {
     }
 }
 
-/// 能力の判定の材料。device を作るときに 1 回だけ GPU family を問い合わせて捕捉し、
+/// 能力の判定の材料。device を作るときに 1 回だけ GPU family などを問い合わせて捕捉し、
 /// `query`・`query_ex` は読み直さない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6964,6 +7006,30 @@ struct MetalCapabilitySnapshot {
     apple_family: Option<u8>,
     /// device を作るときに 1 回だけ捕捉する、BC の圧縮形式を受けるかの性質。
     bc_texture_compression: bool,
+    /// 使える MSL の最も新しい版（主、副）。`msl_version_for_macos` が OS の版から引く。引けなければ `None`。
+    msl_version: Option<(u8, u8)>,
+}
+
+/// テクスチャの atomic に要る MSL の版（主、副）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TEXTURE_ATOMIC_MIN_MSL: (u8, u8) = (3, 1);
+
+/// macOS の版から、使える MSL の最も新しい版（主、副）を引く。表の下限に届かない版は `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn msl_version_for_macos(major: isize, minor: isize) -> Option<(u8, u8)> {
+    /// macOS の版の下限と MSL の版の組。新しい順。
+    const FLOORS: [((isize, isize), (u8, u8)); 6] = [
+        ((27, 0), (4, 1)),
+        ((26, 0), (4, 0)),
+        ((15, 0), (3, 2)),
+        ((14, 0), (3, 1)),
+        ((13, 0), (3, 0)),
+        ((12, 0), (2, 4)),
+    ];
+    FLOORS
+        .iter()
+        .find(|(floor, _)| (major, minor) >= *floor)
+        .map(|&(_, msl)| msl)
 }
 
 /// Apple の GPU family の世代を 9 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
@@ -7009,11 +7075,14 @@ enum MetalRule {
     /// 捕捉した `bc_texture_compression` が真なら `S2`、偽なら `Unsupported`（`NotSupported`・`RuntimeApi`）。
     /// 捕捉に失敗していれば `S0`。Apple の GPU family の世代は読まない。
     BcCompression,
+    /// Apple の GPU family の世代が `min` 以上で MSL の版が `min_msl` 以上なら `S2`、ほかは
+    /// `Unsupported`（`NotSupported`・`RuntimeApi`）。捕捉に失敗していれば `S0`。
+    AppleFamilyAndMsl { min: u8, min_msl: (u8, u8) },
 }
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 14] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 15] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -7112,6 +7181,14 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 14] = [
         rule: MetalRule::VendorTable,
         source: "Metal API reference objc2-metal 0.3.2: MTLTriangleFillMode",
     },
+    FeatureRow {
+        feature: FEATURE_TEXTURE_ATOMIC,
+        rule: MetalRule::AppleFamilyAndMsl {
+            min: 6,
+            min_msl: TEXTURE_ATOMIC_MIN_MSL,
+        },
+        source: "Metal Feature Set Tables; Metal Shading Language Specification",
+    },
 ];
 
 /// 資料だけを根拠にする `S1` の値。
@@ -7149,7 +7226,7 @@ fn not_met(v: NotMet) -> CapabilityQuery {
     }
 }
 
-/// 1 つの行の規則を捕捉した値に当てる。`snapshot` が `None`（捕捉の失敗）なら、family の行と BC の行は `S0`。
+/// 1 つの行の規則を捕捉した値に当てる。`snapshot` が `None`（捕捉の失敗）なら、family を読む行と BC の行は `S0`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) -> CapabilityQuery {
     match *rule {
@@ -7187,6 +7264,17 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
                 evidence: None,
             },
             Some(s) => metal_runtime_decided(s.bc_texture_compression),
+        },
+        MetalRule::AppleFamilyAndMsl { min, min_msl } => match snapshot {
+            None => CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            Some(s) => metal_runtime_decided(
+                s.apple_family.is_some_and(|g| g >= min)
+                    && s.msl_version.is_some_and(|v| v >= min_msl),
+            ),
         },
     }
 }
@@ -8710,6 +8798,7 @@ mod capability_tests {
         MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         }
     }
 
@@ -8962,6 +9051,7 @@ mod probe_rule_tests {
         MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         }
     }
 
@@ -9151,6 +9241,7 @@ mod probe_fault_tests {
         MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         }
     }
 
@@ -9300,6 +9391,7 @@ mod ledger_rule_tests {
         MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         }
     }
 
@@ -9649,6 +9741,7 @@ mod family_answer_tests {
             let snapshot = MetalCapabilitySnapshot {
                 apple_family: highest_apple_family(Some(ceiling), |_| true),
                 bc_texture_compression: false,
+                msl_version: None,
             };
             for (feature, values) in EXPECTED {
                 let got = metal_capability_of(Some(&snapshot), feature);
@@ -9708,12 +9801,14 @@ mod vulkan_only_feature_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: None,
                 bc_texture_compression: false,
+                msl_version: None,
             }),
         ];
         all.extend((1..=9).map(|g| {
             Some(MetalCapabilitySnapshot {
                 apple_family: Some(g),
                 bc_texture_compression: false,
+                msl_version: None,
             })
         }));
         all
@@ -10962,6 +11057,260 @@ mod polygon_line_feature_tests {
     }
 }
 
+#[cfg(test)]
+mod msl_version_tests {
+    //! MSL の版の表と、テクスチャの atomic の能力の行の確かめ（TASK-1951。どの OS でも流れる）。
+    use super::*;
+
+    #[test]
+    fn msl_version_follows_the_macos_version_floors() {
+        let cases = [
+            ((27, 0), Some((4, 1))),
+            ((26, 0), Some((4, 0))),
+            ((15, 0), Some((3, 2))),
+            ((14, 0), Some((3, 1))),
+            ((13, 0), Some((3, 0))),
+            ((12, 0), Some((2, 4))),
+            ((26, 9), Some((4, 0))),
+            ((25, 9), Some((3, 2))),
+            ((16, 0), Some((3, 2))),
+            ((14, 9), Some((3, 1))),
+            ((13, 9), Some((3, 0))),
+            ((12, 9), Some((2, 4))),
+            ((28, 0), Some((4, 1))),
+            ((11, 9), None),
+            ((11, 0), None),
+            ((10, 15), None),
+            ((0, 0), None),
+            ((-1, 0), None),
+        ];
+        for ((major, minor), expected) in cases {
+            assert_eq!(
+                msl_version_for_macos(major, minor),
+                expected,
+                "{major}.{minor}"
+            );
+        }
+    }
+
+    #[test]
+    fn texture_atomic_row_needs_the_family_and_the_msl_version() {
+        for family in [None, Some(1), Some(5), Some(6), Some(9)] {
+            for version in [None, Some((3, 0)), Some((3, 1)), Some((4, 0))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let supported =
+                    matches!(family, Some(6 | 9)) && matches!(version, Some((3, 1)) | Some((4, 0)));
+                let (level, reason) = if supported {
+                    (CapabilityLevel::S2, None)
+                } else {
+                    (
+                        CapabilityLevel::Unsupported,
+                        Some(UnsupportedReason::NotSupported),
+                    )
+                };
+                assert_eq!(
+                    metal_capability_of(Some(&snapshot), FEATURE_TEXTURE_ATOMIC),
+                    CapabilityQuery {
+                        level,
+                        unsupported_reason: reason,
+                        evidence: Some(CapabilityEvidence::RuntimeApi),
+                    },
+                    "{family:?} {version:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn texture_atomic_row_is_s0_when_the_capture_failed() {
+        assert_eq!(
+            metal_capability_of(None, FEATURE_TEXTURE_ATOMIC),
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            }
+        );
+    }
+}
+
+#[cfg(all(test, feature = "graphics"))]
+mod texture_atomic_tests {
+    //! `STORAGE_ATOMIC` を持つテクスチャの作成の計画の確かめ（TASK-1951。どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    const MAX: u32 = 16384;
+    const FORMATS: [(TextureFormat, u8); 4] = [
+        (TextureFormat::R32Uint, 6),
+        (TextureFormat::R32Sint, 6),
+        (TextureFormat::Rg32Uint, 8),
+        (TextureFormat::Rg32Sint, 8),
+    ];
+
+    fn desc(
+        dimension: TextureDimension,
+        width: u32,
+        height: u32,
+        layers: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        }
+    }
+
+    fn atomic_usages() -> [TextureUsage; 2] {
+        [
+            TextureUsage::STORAGE_ATOMIC,
+            TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
+        ]
+    }
+
+    #[test]
+    fn atomic_formats_are_planned_from_their_min_family() {
+        for (format, min) in FORMATS {
+            assert_eq!(storage_atomic_min_family(format), min, "{format:?}");
+            for family in [5u8, 6, 7, 8, 9] {
+                for usage in atomic_usages() {
+                    for (dimension, height, layers, kind) in [
+                        (TextureDimension::D1, 1, 1, TextureKind::D1),
+                        (TextureDimension::D2, 8, 1, TextureKind::D2),
+                        (TextureDimension::D2, 8, 3, TextureKind::D2Array),
+                        (TextureDimension::D3, 8, 4, TextureKind::D3),
+                    ] {
+                        let d = desc(dimension, 8, height, layers, format, usage);
+                        let planned = texture_plan(&d, MAX, Some(family));
+                        if family < min {
+                            assert_eq!(planned, Err(unsupported()), "{d:?} {family}");
+                        } else {
+                            assert_eq!(planned.map(|p| p.kind), Ok(kind), "{d:?} {family}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_formats_reject_the_atomic_usage() {
+        let mut checked = 0;
+        for &format in TextureFormat::all() {
+            if FORMATS.iter().any(|(f, _)| *f == format) {
+                continue;
+            }
+            let (width, height) = format.block_dimensions();
+            for usage in atomic_usages() {
+                let d = desc(TextureDimension::D2, width, height, 1, format, usage);
+                assert_eq!(texture_plan(&d, MAX, Some(9)), Err(unsupported()), "{d:?}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, TextureFormat::all().len() - FORMATS.len());
+        assert!(TextureFormat::all().contains(&TextureFormat::R64Uint));
+    }
+
+    #[test]
+    fn storage_atomic_creatable_needs_the_msl_version_only_for_the_atomic_usage() {
+        let snapshot = |msl_version| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: Some(9),
+                bc_texture_compression: false,
+                msl_version,
+            })
+        };
+        for (capture, enough) in [
+            (None, false),
+            (snapshot(None), false),
+            (snapshot(Some((3, 0))), false),
+            (snapshot(Some((3, 1))), true),
+        ] {
+            assert!(storage_atomic_creatable(
+                TextureUsage::STORAGE_BINDING,
+                capture.as_ref()
+            ));
+            for usage in atomic_usages() {
+                assert_eq!(
+                    storage_atomic_creatable(usage, capture.as_ref()),
+                    enough,
+                    "{capture:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_atomic_usage_maps_to_its_own_flag() {
+        let plan = |usage| {
+            let d = desc(TextureDimension::D2, 8, 8, 1, TextureFormat::R32Uint, usage);
+            texture_plan(&d, MAX, Some(9)).map(|p| p.usage)
+        };
+        assert_eq!(
+            plan(TextureUsage::STORAGE_ATOMIC),
+            Ok(TextureUsagePlan {
+                shader_atomic: true,
+                ..TextureUsagePlan::default()
+            })
+        );
+        assert_eq!(
+            plan(TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC),
+            Ok(TextureUsagePlan {
+                shader_read: true,
+                shader_write: true,
+                shader_atomic: true,
+                ..TextureUsagePlan::default()
+            })
+        );
+        assert_eq!(
+            plan(TextureUsage::STORAGE_BINDING).map(|u| u.shader_atomic),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn r32uint_creation_agrees_with_the_capability_row() {
+        for family in [None, Some(1), Some(5), Some(6), Some(9)] {
+            for version in [None, Some((3, 0)), Some((3, 1)), Some((4, 0))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let level = metal_capability_of(Some(&snapshot), FEATURE_TEXTURE_ATOMIC).level;
+                for usage in atomic_usages() {
+                    let d = desc(TextureDimension::D2, 8, 8, 1, TextureFormat::R32Uint, usage);
+                    let creatable = texture_plan(&d, MAX, family).is_ok()
+                        && storage_atomic_creatable(usage, Some(&snapshot));
+                    assert_eq!(
+                        creatable,
+                        level == CapabilityLevel::S2,
+                        "{family:?} {version:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// 8 ビット系 15 形式の鍵の値の試験（TASK-1315。どの OS でも流れる）。
 #[cfg(test)]
 mod texture_format_key_tests {
@@ -11132,6 +11481,7 @@ mod texture_format_key_tests {
         Some(MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         })
     }
 
@@ -11298,6 +11648,7 @@ mod texture_format_capture_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         let q = |level, reason, evidence| CapabilityQuery {
@@ -11456,6 +11807,7 @@ mod texture_format_wide_packed_capture_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         let q = |level, reason, evidence| CapabilityQuery {
@@ -11648,6 +12000,7 @@ mod texture_format_sixteen_bit_capture_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         let q = |level, reason, evidence| CapabilityQuery {
@@ -11836,6 +12189,7 @@ mod texture_format_sixteen_bit_capture_tests {
                 let snap = MetalCapabilitySnapshot {
                     apple_family: g,
                     bc_texture_compression: false,
+                    msl_version: None,
                 };
                 let plan = texture_plan(&d, 16384, g);
                 let level = metal_capability_of(Some(&snap), key).level;
@@ -11922,6 +12276,7 @@ mod texture_format_bc_capture_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: bc,
+                msl_version: None,
             })
         };
         let q = |level, reason, evidence| CapabilityQuery {
@@ -12231,6 +12586,7 @@ mod texture_format_etc2_eac_astc_capture_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         [
@@ -12322,6 +12678,7 @@ mod texture_format_etc2_eac_astc_capture_tests {
                 let s = Some(MetalCapabilitySnapshot {
                     apple_family: Some(g),
                     bc_texture_compression: false,
+                    msl_version: None,
                 });
                 metal_capability_of(s.as_ref(), k).level
             };
@@ -12561,6 +12918,7 @@ mod texture_format_depth_stencil_capture_tests {
         Some(MetalCapabilitySnapshot {
             apple_family: g,
             bc_texture_compression: false,
+            msl_version: None,
         })
     }
 
@@ -12809,6 +13167,7 @@ mod create_key_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         [
@@ -12827,6 +13186,7 @@ mod create_key_tests {
             let s = Some(MetalCapabilitySnapshot {
                 apple_family: Some(g),
                 bc_texture_compression: false,
+                msl_version: None,
             });
             assert_eq!(
                 metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
@@ -12846,6 +13206,7 @@ mod create_key_tests {
         let s = Some(MetalCapabilitySnapshot {
             apple_family: None,
             bc_texture_compression: false,
+            msl_version: None,
         });
         assert_eq!(
             metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
@@ -16707,6 +17068,7 @@ mod native_kernel_tests {
             Some(&MetalCapabilitySnapshot {
                 apple_family: family,
                 bc_texture_compression: false,
+                msl_version: None,
             }),
             f,
         )
@@ -17706,13 +18068,14 @@ struct NativeTextureFacts {
     shader_write: bool,
     render_target: bool,
     pixel_format_view: bool,
+    shader_atomic: bool,
     /// 物の置き場が `Memoryless` か。
     memoryless: bool,
 }
 
 /// ネイティブのテクスチャの性質を計画と照らす。device に触らない。
 ///
-/// - 順: device → 種類 → 幅 → 高さ → 奥行き → 配列の長さ → mip → サンプル数 → 形式 → 用途の旗 4 つ → メモリレス。最初に外れた性質で返す。
+/// - 順: device → 種類 → 幅 → 高さ → 奥行き → 配列の長さ → mip → サンプル数 → 形式 → 用途の旗 5 つ → メモリレス。最初に外れた性質で返す。
 /// - エラー: device の違いは `DeviceMismatch`、ほかは性質の名前を載せた `InvalidArgument`。
 /// - 用途: 計画が求める旗を物が全部持つこと（余分な旗は許す）。メモリレスは計画と等しいこと。
 #[cfg(all(feature = "graphics", feature = "native-handles"))]
@@ -17772,6 +18135,11 @@ fn check_native_texture(
             "pixel format view usage",
             facts.pixel_format_view,
             plan.usage.pixel_format_view,
+        ),
+        (
+            "shader atomic usage",
+            facts.shader_atomic,
+            plan.usage.shader_atomic,
         ),
     ];
     for (name, actual, wanted) in flags {
@@ -17914,6 +18282,7 @@ mod native_texture_tests {
             shader_write: plan.usage.shader_write,
             render_target: plan.usage.render_target,
             pixel_format_view: plan.usage.pixel_format_view,
+            shader_atomic: plan.usage.shader_atomic,
             memoryless: plan.usage.memoryless,
         }
     }
@@ -18014,6 +18383,22 @@ mod native_texture_tests {
         let mut facts = facts_for(&plan);
         facts.pixel_format_view = false;
         assert!(msg(check_native_texture(&plan, &facts)).contains("pixel format view"));
+    }
+
+    // TASK-1951 のポインタ。
+    #[test]
+    fn the_atomic_flag_is_required_only_when_the_plan_wants_it() {
+        let mut desc = base_desc(TextureUsage::STORAGE_ATOMIC);
+        desc.format = TextureFormat::R32Uint;
+        let plan = plan_for(&desc);
+        let mut facts = facts_for(&plan);
+        assert_eq!(check_native_texture(&plan, &facts), Ok(()));
+        facts.shader_atomic = false;
+        assert!(msg(check_native_texture(&plan, &facts)).contains("shader atomic"));
+        let plan = plan_2d();
+        let mut facts = facts_for(&plan);
+        facts.shader_atomic = true;
+        assert_eq!(check_native_texture(&plan, &facts), Ok(()));
     }
 
     #[test]
@@ -18272,14 +18657,14 @@ mod imp {
     use super::{InFlightUses, touched_buffer_ids};
     use super::{
         MetalCapabilitySnapshot, MetalProbeRow, MetalProbeSnapshot, highest_apple_family,
-        metal_capability_with_ledger, metal_probe_inject, metal_probe_run,
+        metal_capability_with_ledger, metal_probe_inject, metal_probe_run, msl_version_for_macos,
     };
     #[cfg(feature = "graphics")]
     use super::{MetalCopyLocation, resolve_texture_copy};
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
-    use super::{TextureKind, TexturePlan, bc_creatable, texture_plan};
+    use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use fandhe_silicon_core::capability_requirement::Requirement;
@@ -18781,7 +19166,7 @@ mod imp {
     /// 呼び出し元が持つネイティブの `MTLTexture` を、基盤のテクスチャの表に登録して handle を返す。
     ///
     /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、(2) ロスト済みか（`DeviceLost`）、
-    /// (3) null か（`InvalidArgument`）、(4) `create_texture` と同じ記述子の計画・BC・サンプル数・形式の写しの検査、
+    /// (3) null か（`InvalidArgument`）、(4) `create_texture` と同じ記述子の計画・BC・MSL の版・サンプル数・形式の写しの検査、
     /// (5) 物の性質の計画との照合（`DeviceMismatch` か `InvalidArgument`）、(6) 表への登録（識別子が尽きたら `AllocationFailed`）。
     /// 非対応の拒否の `op` は `"texture_from_native"` に揃える。
     /// (4) までは物に触れない。どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。
@@ -18828,6 +19213,9 @@ mod imp {
             backend: BACKEND,
         };
         if !bc_creatable(desc.format, metal.capabilities.as_ref()) {
+            return Err(unsupported());
+        }
+        if !storage_atomic_creatable(desc.usage, metal.capabilities.as_ref()) {
             return Err(unsupported());
         }
         if plan.sample_count > 1 && !metal.device.supportsTextureSampleCount(plan.sample_count) {
@@ -18880,6 +19268,7 @@ mod imp {
                 shader_write: usage.contains(MTLTextureUsage::ShaderWrite),
                 render_target: usage.contains(MTLTextureUsage::RenderTarget),
                 pixel_format_view: usage.contains(MTLTextureUsage::PixelFormatView),
+                shader_atomic: usage.contains(MTLTextureUsage::ShaderAtomic),
                 memoryless: texture.storageMode() == MTLStorageMode::Memoryless,
             }
         }
@@ -22623,9 +23012,11 @@ mod imp {
                 .get(usize::from(generation).wrapping_sub(1))
                 .is_some_and(|&family| device.supportsFamily(family))
         });
+        let os = NSProcessInfo::processInfo().operatingSystemVersion();
         MetalCapabilitySnapshot {
             apple_family,
             bc_texture_compression: device.supportsBCTextureCompression(),
+            msl_version: msl_version_for_macos(os.majorVersion, os.minorVersion),
         }
     }
 
@@ -24982,6 +25373,9 @@ mod imp {
             if plan.usage.pixel_format_view {
                 usage |= MTLTextureUsage::PixelFormatView;
             }
+            if plan.usage.shader_atomic {
+                usage |= MTLTextureUsage::ShaderAtomic;
+            }
             descriptor.setUsage(usage);
             self.device.newTextureWithDescriptor(&descriptor)
         }
@@ -25658,6 +26052,7 @@ mod imp {
         /// ロストの照らし、作成の計画（`texture_plan`）、BC の性質の照らし、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
         ///
         /// ロストの後は `DeviceLost`。計画のエラーはそのまま返す。BC の形式を device が受けないとき、
+        /// `STORAGE_ATOMIC` を含み MSL の版が `TEXTURE_ATOMIC_MIN_MSL` に届かないとき、
         /// 2 以上のサンプル数を device が受けないときと、写し先の無い形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は
         /// `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。handle は記述子の値をそのまま持つ。
         fn create_texture(
@@ -25673,6 +26068,9 @@ mod imp {
                 backend: BACKEND,
             };
             if !bc_creatable(desc.format, self.capabilities.as_ref()) {
+                return Err(unsupported());
+            }
+            if !storage_atomic_creatable(desc.usage, self.capabilities.as_ref()) {
                 return Err(unsupported());
             }
             if plan.sample_count > 1 && !self.device.supportsTextureSampleCount(plan.sample_count) {
@@ -47770,6 +48168,7 @@ mod compute_requirement_tests {
                 ..Self::new(Some(MetalCapabilitySnapshot {
                     apple_family: Some(9),
                     bc_texture_compression: false,
+                    msl_version: None,
                 }))
             }
         }
@@ -47860,6 +48259,7 @@ mod compute_requirement_tests {
         let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
             apple_family: Some(9),
             bc_texture_compression: false,
+            msl_version: None,
         }));
         let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
         let cuda_c = PipelineInput::CudaC {
@@ -47919,6 +48319,7 @@ mod compute_requirement_tests {
         let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
             apple_family: Some(9),
             bc_texture_compression: false,
+            msl_version: None,
         }));
         let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
         assert_eq!(
@@ -48058,6 +48459,7 @@ mod pipeline_compile_info_capability_tests {
             Some(MetalCapabilitySnapshot {
                 apple_family: g,
                 bc_texture_compression: false,
+                msl_version: None,
             })
         };
         [
