@@ -59,6 +59,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `Device::accepted_pipeline_inputs(&self) -> PipelineInputKinds` の既定 | `compute()` が `None` なら空。`Some` なら `accepted_pipeline_inputs(backend())`（表の値） |
 | `StubDevice` | 入力を照らさないので、`compute()` があれば 10 種の全部、なければ空 |
 | `__backend_scoped` の包み | 中の device の値をそのまま返す |
+| `VulkanDevice` | 上書きして空を返す（`docs/vulkan-create-pipeline.md`） |
 
 中身の検査の成否は含まない。呼び出しの前後で値は変わらない。
 

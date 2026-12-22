@@ -1,16 +1,20 @@
-//! Vulkan の背後実装の compute パイプラインの作成の計画（TASK-790 のポインタ）。
+//! Vulkan の背後実装の compute の口と、compute パイプラインの作成の計画（TASK-790 のポインタ）。
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
+//! `create_pipeline` は計画の照らしまでを行い、生成の門が閉じているので下位の API を呼ばない。
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
 
 use ash::vk;
+use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+use fandhe_silicon_core::execution::{
+    BindingLayout, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
+};
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
-use super::BACKEND;
+use super::{BACKEND, VulkanDevice};
 
 /// 失敗の値に載せる操作の名前。
 const OP: &str = "create_pipeline";
@@ -21,13 +25,24 @@ const PUSH_CONSTANT_CAPACITY: u32 = 128;
 /// 1 つのパイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
 const DESC_SET_POOL_CAPACITY: u32 = 4;
 
+/// compute パイプラインの生成の門。偽の間、`create_pipeline` は下位の API を呼ばない。
+pub(super) const PIPELINE_CREATION_ENABLED: bool = false;
+
 /// 受け付ける入力の種類。`enabled` が偽なら空、真なら `SpirV` だけ。
-fn accepted_inputs(enabled: bool) -> PipelineInputKinds {
+pub(super) fn accepted_inputs(enabled: bool) -> PipelineInputKinds {
     if enabled {
         PipelineInputKinds::new().with(PipelineInputKind::SpirV)
     } else {
         PipelineInputKinds::new()
     }
+}
+
+/// compute の 1 段に束縛できる storage buffer の数の上限。物理 device の 3 つの上限の最小。
+pub(super) fn storage_buffer_limit(limits: &vk::PhysicalDeviceLimits) -> u32 {
+    limits
+        .max_per_stage_descriptor_storage_buffers
+        .min(limits.max_descriptor_set_storage_buffers)
+        .min(limits.max_per_stage_resources)
 }
 
 /// 入力を分類し、`SpirV` の語の列と入口名を返す。`device` にも下位の API にも触らない。
@@ -206,6 +221,39 @@ fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> 
     }
 }
 
+impl ComputeOps for VulkanDevice {
+    /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らす。
+    ///
+    /// ロスト済みは `DeviceLost`、照らしを通った入力は `Unsupported`。下位の API を呼ばず、device の状態を変えない。
+    fn create_pipeline(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.check_not_lost()?;
+        plan_pipeline(
+            &input,
+            layout,
+            self.max_compute_storage_buffers,
+            PIPELINE_CREATION_ENABLED,
+        )?;
+        Err(super::unsupported(OP))
+    }
+
+    fn compute_extension_values(&self) -> ComputeExtensionValues {
+        ComputeExtensionValues::new()
+    }
+
+    fn compute_pipeline_extension_values(
+        &self,
+        _pipeline: &PipelineHandle,
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        Err(super::unsupported("compute_pipeline_extension_values"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fandhe_silicon_core::capability::BackendKind;
@@ -358,6 +406,19 @@ mod tests {
                 assert_eq!(actual, Err(expected), "{input:?} {enabled}");
                 assert!(!format!("{actual:?}").contains(MARK), "{actual:?}");
             }
+        }
+    }
+
+    #[test]
+    fn storage_buffer_limit_is_the_smallest_of_the_three_limits() {
+        for values in [[3, 8, 9], [8, 3, 9], [8, 9, 3]] {
+            let limits = vk::PhysicalDeviceLimits {
+                max_per_stage_descriptor_storage_buffers: values[0],
+                max_descriptor_set_storage_buffers: values[1],
+                max_per_stage_resources: values[2],
+                ..Default::default()
+            };
+            assert_eq!(storage_buffer_limit(&limits), 3, "{values:?}");
         }
     }
 
