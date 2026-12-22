@@ -11,6 +11,7 @@ use fandhe_silicon_core::device::{Device, as_custom};
 use fandhe_silicon_core::device_descriptor::Trace;
 use fandhe_silicon_core::device_trace::__backend_begin_trace;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error_scope::UncapturedErrorNotify;
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, ConstantBinding, ImportedSemaphoreHandle, PipelineInput,
 };
@@ -230,6 +231,47 @@ fn a_failed_download_is_written_with_the_value_the_callback_receives() {
         [format!(
             "memory.download_async InvalidArgument src={id} offset=0 bytes=4"
         )]
+    );
+}
+
+#[test]
+fn a_line_is_written_before_the_functions_of_the_caller_run() {
+    let (inner, _, _) = Counted::new(None);
+    inner
+        .reports
+        .borrow_mut()
+        .push(ContractError::AllocationFailed { requested_bytes: 8 });
+    let (device, recording) = Recording::wrap(inner);
+    let path = recording.dir.join("fandhe-silicon-trace-1.txt");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    // 呼び手の関数が呼ばれた時点の、記録の最後の行を控える。
+    let last_line = move || {
+        let text = std::fs::read_to_string(&path).expect("read the recording");
+        text.lines().last().unwrap().to_string()
+    };
+
+    let (read, sink) = (last_line.clone(), std::sync::Arc::clone(&seen));
+    device
+        .errors()
+        .set_uncaptured_error_callback(Box::new(move |_| sink.lock().unwrap().push(read())));
+    let buffer = device.memory().allocate(4, BufferUsage::STORAGE).unwrap();
+
+    let sink = std::sync::Arc::clone(&seen);
+    device.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |_| sink.lock().unwrap().push(last_line())),
+    );
+
+    let seen = seen.lock().unwrap();
+    let [report, download] = &seen[..] else {
+        panic!("expected two calls, got {seen:?}");
+    };
+    assert!(report.starts_with("memory.allocate ok "), "{report}");
+    assert!(
+        download.starts_with("memory.download_async ok "),
+        "{download}"
     );
 }
 

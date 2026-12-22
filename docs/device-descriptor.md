@@ -115,7 +115,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（8 本）
+`crates/core/tests/device_trace_ops.rs`（9 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -124,6 +124,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `only_operations_that_make_or_release_a_resource_write_among_the_others` | `Result` を返さない操作のうち書くもの |
 | `the_numbers_of_a_line_come_from_the_arguments_and_the_result` | 9 つの操作の行の全文 |
 | `a_failed_download_is_written_with_the_value_the_callback_receives` | `download_async` の失敗 |
+| `a_line_is_written_before_the_functions_of_the_caller_run` | 報告を受ける関数と `download_async` の呼び手の関数が呼ばれた時点で、行が書かれていること |
 | `a_rejected_render_encoder_is_written_by_the_name_of_its_error` | 拒否つきの記録先 |
 | `waiting_for_the_device_is_written` | `wait_device` |
 | `a_recorded_wrapper_can_be_taken_off` | `__backend_unscoped` |
