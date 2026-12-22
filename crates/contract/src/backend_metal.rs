@@ -26155,10 +26155,15 @@ mod imp {
         fn copy_target_to_buffer(
             &self,
             _encoder: &mut CommandEncoder,
-            _target: &RenderTargetHandle,
+            target: &RenderTargetHandle,
             _dst: &BufferHandle,
             _dst_offset: u64,
         ) -> Result<(), ContractError> {
+            // 描画先の device は、記録先・表・バッファに触れる前に照らす。
+            self.check_not_lost()?;
+            if target.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
             graphics_unsupported("copy_target_to_buffer")
         }
     }

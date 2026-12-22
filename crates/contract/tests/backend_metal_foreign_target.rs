@@ -1,6 +1,8 @@
-//! Metal の背後実装で、別の device の描画先を記録先の作成に渡したときの拒否を、公開の口だけから確かめる（TASK-384 のポインタ）。
+//! Metal の背後実装で、別の device の描画先の拒否を、公開の口だけから確かめる（TASK-384 のポインタ）。
+//! 対象は記録先の作成と、描画先からバッファへの写しの記録。
 //!
 //! 記録先の作成は `Result` を返さないので、拒否は返った記録先への `draw`・`draw_ex` の `DeviceMismatch` で見る。
+//! 写しの記録は `Result` を返すので、戻り値を直接見る。
 //! パイプラインと頂点バッファは必ず自 device で作り、違いを描画先の device だけにする。
 //! どの試験も Metal の device に触るので `#[ignore]` を付け、専用の device の回でだけ流す。
 //! macOS 以外ではこのファイルは 0 件になる。
@@ -29,6 +31,9 @@ const SHADERS: &str = "#include <metal_stdlib>\n\
 
 /// 頂点バッファの大きさ。頂点数 3 の呼び出しが収まる。
 const VERTEX_BYTES: u64 = 16 * 8;
+
+/// 写しの先の大きさ。`color_target` の全画素（4 バイトずつ）が収まる。
+const COPY_BYTES: u64 = 64 * 64 * 4;
 
 fn new_device() -> Box<dyn Device> {
     match MetalDeviceProvider::request(DeviceRequest {
@@ -77,6 +82,13 @@ fn vertex_buffer(device: &dyn Device) -> BufferHandle {
     device
         .memory()
         .allocate(VERTEX_BYTES, BufferUsage::STORAGE)
+        .expect("allocate")
+}
+
+fn copy_destination(device: &dyn Device) -> BufferHandle {
+    device
+        .memory()
+        .allocate(COPY_BYTES, BufferUsage::UPLOAD)
         .expect("allocate")
 }
 
@@ -208,5 +220,62 @@ fn a_rejected_target_leaves_the_own_device_usable() {
     assert_eq!(
         fresh_ops.draw(&mut fresh_encoder, &fresh_pipeline, &fresh_buffer, 3),
         after_result
+    );
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_foreign_target_rejects_copy_target_to_buffer_and_the_encoder_stays_usable() {
+    let device = new_device();
+    let other = new_device();
+    let ops = graphics(device.as_ref());
+    let destination = copy_destination(device.as_ref());
+    let foreign = color_target(other.as_ref());
+    let own = color_target(device.as_ref());
+
+    let mut encoder = device.queue().create_encoder();
+    assert_eq!(
+        ops.copy_target_to_buffer(&mut encoder, &foreign, &destination, 0),
+        Err(ContractError::DeviceMismatch)
+    );
+    // 写しの呼び出しは自 device では記録先を読まないので、記録先を使うクリアの記録で確かめる。
+    assert_eq!(
+        device
+            .memory()
+            .clear_buffer(&mut encoder, &destination, 0, COPY_BYTES),
+        Ok(())
+    );
+    let after = ops.copy_target_to_buffer(&mut encoder, &own, &destination, 0);
+    assert!(
+        matches!(
+            after,
+            Err(ContractError::Unsupported {
+                op: "copy_target_to_buffer",
+                ..
+            })
+        ),
+        "{after:?}"
+    );
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn an_own_target_reports_copy_target_to_buffer_as_unsupported() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let destination = copy_destination(device.as_ref());
+    let own = color_target(device.as_ref());
+
+    let mut encoder = device.queue().create_encoder();
+    let result = ops.copy_target_to_buffer(&mut encoder, &own, &destination, 0);
+    assert!(
+        matches!(
+            result,
+            Err(ContractError::Unsupported {
+                op: "copy_target_to_buffer",
+                ..
+            })
+        ),
+        "{result:?}"
     );
 }
