@@ -142,6 +142,34 @@ cargo test -p fandhe-silicon-core --test texture_storage_capability
 cargo test -p fandhe-silicon-core --doc validate_storage_texture_capability
 ```
 
+## dispatch の中の範囲の重なりの検査（6/6）
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 実装 | `crates/core/src/texture/storage_access.rs` |
+| 公開のパス | `fandhe_silicon_core::texture::DispatchTextureUse`・`fandhe_silicon_core::texture::validate_dispatch_texture_uses` |
+| feature の条件 | なし |
+
+`DispatchTextureUse` はテクスチャの束縛 1 つを表す。`storage(texture, view, access)` は `access.writes()` が真なら書き込む束縛で、`sampled(texture, view)` は読むだけの束縛。
+
+`validate_dispatch_texture_uses(uses)` は、同じテクスチャ（device・世代・番号がそろう）の束縛どうしで、mip の段の範囲と層の範囲を照らす。
+
+| 束縛の組 | 結果 |
+| -------- | ---- |
+| 同じテクスチャで段と層の両方が重なり、どちらかが書き込む（書き込みどうしを含む） | `InvalidArgument` |
+| 同じテクスチャで段と層の両方が重なり、どちらも読むだけ | Ok |
+| 同じテクスチャで段か層のどちらかが重ならない | Ok |
+| device・世代・番号のどれかが違うテクスチャ | Ok |
+| 束縛が 0 件か 1 件 | Ok |
+
+呼び出し側は、その dispatch の全部のテクスチャの束縛（配列の束縛は要素ごと）を `uses` に渡す。関数は渡された束縛だけを照らす。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --test texture_storage_capability
+```
+
 ## 段の表
 
 | 段 | Issue | 内容 |
@@ -151,5 +179,6 @@ cargo test -p fandhe-silicon-core --doc validate_storage_texture_capability
 | 3/4 | #7745 | 項目ごとの受理と拒否の入力の試験 |
 | 4/4 | #7746 | 完了の条件の確かめ |
 | 5/6 | #22792 | アクセスと形式の能力の照らし |
+| 6/6 | #22793 | dispatch の中の範囲の重なりの検査 |
 
 親 Issue は #1823。
