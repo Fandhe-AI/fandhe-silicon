@@ -48339,6 +48339,8 @@ mod constant_total_tests {
     }
 }
 
+/// dispatch の引数の照らしの番号の集合と `ArgList` を、device に触らず確かめる試験（TASK-67 のポインタ）。
+/// どの OS でも流れる。
 #[cfg(test)]
 mod dispatch_arg_list_tests {
     use super::*;

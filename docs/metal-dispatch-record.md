@@ -300,6 +300,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 `check_dispatch_args` は、束縛と定数の番号の集合と、共有メモリの index の集合を `u32` のビットで持つ。配置の番号が `MAX_DISPATCH_SLOT` を超えるときは `has_slot` が「渡されていない」と扱う。
 `ArgList` は、32 件（`INLINE_ARGS`）まではヒープを使わず、超えたら中身の全部を `Vec` に移す列。件数の上限は無い。
+所在は `grep -n 'struct ArgList\|fn has_slot\|fn check_dispatch_args(' crates/contract/src/backend_metal.rs` で確かめる。
 
 | 使う所 | 列 |
 | ------ | -- |
