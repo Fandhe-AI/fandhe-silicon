@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。書き込む場所が x だけで決まるカーネルは、続けて `dispatch_dims` の y・z が 1 であること、カーネルの番号に同じバッファが渡されていないこと | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`writes_by_x_only` が真のカーネルは、続けて `dispatch_dims` の y・z と、`storage_slots` のバッファの重なり | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -40,19 +40,19 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数、書き込む場所が x だけで決まるかを持つ。行は次の 3 つ。
+共有メモリのバイト数、`writes_by_x_only` を持つ。行は次の 3 つ。
 
-| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | x だけで決まる |
+| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | `writes_by_x_only` |
 | ------ | --------------------- | -------------- | ----------- | -------------------- | -------------- |
-| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | いいえ |
-| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | はい |
-| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | はい |
+| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | 偽 |
+| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | 真 |
+| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | 真 |
 
-書き込む場所が x だけで決まるカーネルは、`dispatch_dims` の y か z が 1 でなければ
-`InvalidArgument("dispatch_ex: dispatch_dims y and z must be 1 for this kernel")`、カーネルの番号の 2 つに同じバッファ
-（識別子と世代が等しい）が渡されていれば、`offset` によらず
-`InvalidArgument("dispatch_ex: kernel storage buffer slots <小さい番号> and <大きい番号> share a buffer")` を返す。
-カーネルの使わない番号に渡した同じバッファは拒まない。
+`writes_by_x_only` が真の行で追加で返る `InvalidArgument` の文は次の 2 つ。上から順に照らす。
+
+- `dispatch_ex: dispatch_dims y and z must be 1 for this kernel`。`dispatch_dims` が `[x, 1, 1]` の形でないとき
+- `dispatch_ex: kernel storage buffer slots <a> and <b> share a buffer`。`storage_slots` の `a` と `b`（`a` が小さい側）の
+  `buffer_id` と `generation` がそろって一致するとき。`offset` の値は見ない。`storage_slots` に無い slot は比べない
 
 ## 投入の計画
 

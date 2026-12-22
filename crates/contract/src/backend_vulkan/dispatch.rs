@@ -94,7 +94,7 @@ pub(super) struct KernelFacts {
     pub(super) constant_bytes: usize,
     pub(super) local_size: [u32; 3],
     pub(super) threadgroup_memory_bytes: u32,
-    /// 書き込む場所を `GlobalInvocationId.x` だけで決め、storage buffer どうしが別の領域である前提を持つ。
+    /// 真なら、dispatch の y・z が 1 で、`storage_slots` のバッファが互いに別であることを記録の時点で求める。
     pub(super) writes_by_x_only: bool,
 }
 
@@ -276,7 +276,7 @@ pub(super) fn check_kernel_facts(
 
 /// `dims` の y・z が 1 で、カーネルの番号のバッファが互いに別であることを照らす。
 ///
-/// 束縛の範囲は `offset` から確保の終わりまでなので、同じバッファの 2 つの束縛は `offset` によらず重なる。
+/// `offset` を比べないのは、`binding_writes` がどの束縛にもバッファの末尾までを書くため。
 fn check_x_only_writes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {
     let [_, y, z] = record.dims;
     if y != 1 || z != 1 {
@@ -606,7 +606,6 @@ mod tests {
         check_kernel_facts(facts, record, [4, 1, 1], &[])
     }
 
-    // COMP-112
     #[test]
     fn x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one() {
         let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
@@ -626,7 +625,6 @@ mod tests {
         }
     }
 
-    // COMP-112
     #[test]
     fn x_only_kernels_reject_one_buffer_on_two_kernel_slots() {
         let shared = rejected("dispatch_ex: kernel storage buffer slots 0 and 1 share a buffer");
@@ -646,7 +644,7 @@ mod tests {
             let r = x_only_record(&[arg(0, A, 0, 16), arg(1, second, 0, 16)], [1, 1, 1]);
             assert_eq!(check_x_only(&X_ONLY, &r), Ok(()));
         }
-        // カーネルの使わない番号と同じバッファは通る。
+        // slot 2 は `storage_slots` に無いので、比べる対象に入らない。
         let r = x_only_record(
             &[arg(0, A, 0, 16), arg(1, B, 0, 16), arg(2, A, 0, 16)],
             [1, 1, 1],
