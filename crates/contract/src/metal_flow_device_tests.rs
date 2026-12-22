@@ -219,15 +219,6 @@ fn hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// パスの最後の要素。空・`.`・`..`・`\` を含むパスは `None`。
-fn path_file_name(path: &str) -> Option<&str> {
-    let last = path.rsplit('/').next()?;
-    if last.is_empty() || last == "." || last == ".." || path.contains('\\') {
-        return None;
-    }
-    Some(last)
-}
-
 /// `rev` の形（40 桁の小文字の 16 進）か。
 fn is_rev(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| hex_digit(b).is_some())
@@ -245,7 +236,7 @@ fn is_source_path(s: &str) -> bool {
 }
 
 /// パスの最後の `/` より後。
-fn last_component(path: &str) -> &str {
+pub(crate) fn last_component(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
@@ -313,21 +304,14 @@ pub(crate) fn check_manifest_shape(text: &str) -> Result<(), usize> {
 pub(crate) fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
     check_manifest_shape(text).map_err(FlowError::ManifestMalformed)?;
     let body = text.strip_suffix('\n').unwrap_or(text);
-    if body.is_empty() {
-        return Err(FlowError::ManifestMalformed(0));
-    }
     let mut out = Vec::new();
     for (i, raw) in body.split('\n').enumerate() {
         let n = i + 1;
         let bad = || FlowError::ManifestMalformed(n);
-        if raw.is_empty() || raw.chars().any(char::is_control) {
-            return Err(bad());
-        }
         let fields: Vec<&str> = raw.split(' ').collect();
         let [_rev, path, sha, mode, entry] = fields[..] else {
             return Err(bad());
         };
-        let file_name = path_file_name(path).ok_or_else(bad)?;
         let sha256 = parse_sha256_hex(sha).ok_or_else(bad)?;
         let mode = match mode {
             "msl" => Mode::Msl,
@@ -335,7 +319,7 @@ pub(crate) fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, Flow
             _ => return Err(bad()),
         };
         out.push(ManifestLine {
-            file_name: file_name.to_owned(),
+            file_name: last_component(path).to_owned(),
             sha256,
             mode,
             entry: entry.to_owned(),

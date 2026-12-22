@@ -221,15 +221,6 @@ fn hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// パスの最後の要素。空・`.`・`..`・`\` を含むパスは `None`。
-fn path_file_name(path: &str) -> Option<&str> {
-    let last = path.rsplit('/').next()?;
-    if last.is_empty() || last == "." || last == ".." || path.contains('\\') {
-        return None;
-    }
-    Some(last)
-}
-
 /// 一覧のテキストを行に分け、各行の 5 欄から使う欄を取り出す。
 ///
 /// 改行は LF で、最後の LF は付けても付けなくてもよい。欄は半角の空白 1 つで区切る。
@@ -238,21 +229,14 @@ fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
     crate::metal_flow_device_tests::check_manifest_shape(text)
         .map_err(FlowError::ManifestMalformed)?;
     let body = text.strip_suffix('\n').unwrap_or(text);
-    if body.is_empty() {
-        return Err(FlowError::ManifestMalformed(0));
-    }
     let mut out = Vec::new();
     for (i, raw) in body.split('\n').enumerate() {
         let n = i + 1;
         let bad = || FlowError::ManifestMalformed(n);
-        if raw.is_empty() || raw.chars().any(char::is_control) {
-            return Err(bad());
-        }
         let fields: Vec<&str> = raw.split(' ').collect();
         let [_rev, path, sha, mode, entry] = fields[..] else {
             return Err(bad());
         };
-        let file_name = path_file_name(path).ok_or_else(bad)?;
         let sha256 = parse_sha256_hex(sha).ok_or_else(bad)?;
         let mode = match mode {
             "msl" => Mode::Msl,
@@ -260,7 +244,7 @@ fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
             _ => return Err(bad()),
         };
         out.push(ManifestLine {
-            file_name: file_name.to_owned(),
+            file_name: crate::metal_flow_device_tests::last_component(path).to_owned(),
             sha256,
             mode,
             entry: entry.to_owned(),
