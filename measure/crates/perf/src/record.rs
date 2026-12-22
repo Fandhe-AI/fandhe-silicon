@@ -798,8 +798,11 @@ mod tests {
 
     #[test]
     fn failed_write_leaves_no_partial_file_and_allows_retry() {
-        let dir = std::env::temp_dir().join(format!("perf-wn-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("perf-wn-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let path = dir.join("rec.json");
         let err = write_new_with(&path, |f| {
             f.write_all(b"partial")?;

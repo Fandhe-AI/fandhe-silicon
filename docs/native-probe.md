@@ -152,3 +152,53 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_probe_test_shared::pure_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib cuda_native_probe_device_tests::device -- --ignored --nocapture
 ```
+
+## CUDA の完了の条件の確かめ（TASK-1349）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+時点のコミット: `5f7d6f13`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| ---- | ---- | ---- | ---- |
+| 1 | 2 操作 × 3 経路の呼び出し | 下の表の試験の名前を `git grep` で引く | 6 つの組すべてに対応する試験がある。`Native`・`GpuEmulated` は CUDA の device の要る 4 本、`Cpu` は `cpu_is_judged_on_host_without_device_requests` |
+| 2 | 判定の値が返ること | `crates/exec/tests/native_probe_routes.rs` の 3 つの試験が assert する値を見て、下の exec のコマンドを流す | `test result: ok. 6 passed; 0 failed; 0 ignored`。値は下の表のとおりで、試験用の device の値 |
+| 3 | CUDA の device の要る試験 | `#[ignore = "requires a CUDA device"]` の行を数える | 4 行。ほかの `#[ignore` は無い。`--ignored` は付けていない |
+| 4 | device に触れない試験 | 下の contract のコマンド | `test result: ok. 3 passed; 0 failed; 4 ignored`。通った 3 本は `native_probe_test_shared::pure_tests` にある |
+| 5 | unsafe・依存の差 | 1/2 の squash のコミット `a75a7228` とその 1 つ前のコミットの差（`a75a7228^` と `a75a7228`）。`crates` の追加行と削除行の `unsafe` を数え、`*Cargo.toml`・`*Cargo.lock`・`deps-approved.toml`・`deny.toml` の差のファイル名を出す | `unsafe` は 0 行。依存のファイルの差は無し。`crates` で変わったファイルは下の 4 つ |
+| 6 | main の push の CI | `gh run view 51085731230 --json conclusion,headSha,event,headBranch,jobs` | run `51085731230`・conclusion `success`・event `push`・branch `main`・headSha `e3bde0d7ab4ce794c7182788822a5c1ba8e2f57d`。`PR title` のジョブは `skipped` で、ほかのジョブは `success`。`a75a7228` は headSha の祖先（`git merge-base --is-ancestor` の終了コード 0） |
+
+| 経路 | 試験 | 試験が assert する値 |
+| ---- | ---- | ---- |
+| `GpuEmulated` | `gpu_emulated_is_judged_through_stub_kernels` | `FlushToZero`・根拠 `Observed` |
+| `Native` | `native_is_judged_through_recording_kernels` | `FlushToZero`・根拠 `Observed` |
+| `Cpu` | `cpu_is_judged_on_host_without_device_requests` | `Preserve`。device への要求は 0 |
+
+`git grep` の出力（`5f7d6f13`）。
+
+```text
+crates/contract/src/cuda_native_probe_device_tests.rs:66:    fn subgroup_sum_f32_native_probe() {
+crates/contract/src/cuda_native_probe_device_tests.rs:72:    fn subgroup_sum_f32_gpu_emulated_probe() {
+crates/contract/src/cuda_native_probe_device_tests.rs:81:    fn atomic_add_native_probe() {
+crates/contract/src/cuda_native_probe_device_tests.rs:87:    fn atomic_add_gpu_emulated_probe() {
+crates/exec/tests/native_probe_routes.rs:206:fn gpu_emulated_is_judged_through_stub_kernels() {
+crates/exec/tests/native_probe_routes.rs:228:fn native_is_judged_through_recording_kernels() {
+crates/exec/tests/native_probe_routes.rs:246:fn cpu_is_judged_on_host_without_device_requests() {
+crates/contract/src/native_probe_test_shared.rs:59:    fn probe_input_is_768_positive_subnormals() {
+crates/contract/src/native_probe_test_shared.rs:73:    fn probe_requests_have_three_outputs() {
+crates/contract/src/native_probe_test_shared.rs:88:    fn probe_line_has_the_fixed_form() {
+```
+
+`git diff --name-only a75a7228^ a75a7228 -- crates` の出力。
+
+```text
+crates/contract/src/cuda_native_probe_device_tests.rs
+crates/contract/src/lib.rs
+crates/contract/src/metal_native_probe_device_tests.rs
+crates/contract/src/native_probe_test_shared.rs
+```
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_probe
+cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injection --test native_probe_routes
+```

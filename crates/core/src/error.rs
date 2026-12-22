@@ -14,6 +14,7 @@
 use std::fmt;
 
 use crate::capability::{BackendKind, CapabilityLevel, FeatureId};
+use crate::value_key::ValueKey;
 
 /// 契約の操作が返すエラー。
 ///
@@ -108,6 +109,27 @@ pub enum ContractError {
         /// 止めた操作の名前。
         op: &'static str,
     },
+    /// device の記述子で申告した上限を、adapter の値が満たさない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::{ContractError, FailureClass};
+    /// use fandhe_silicon_core::value_key::LIMIT_MAX_BUFFER_SIZE;
+    /// let e = ContractError::LimitInsufficient {
+    ///     limit: LIMIT_MAX_BUFFER_SIZE,
+    ///     required: 8,
+    ///     actual: None,
+    /// };
+    /// assert!(e.to_string().starts_with("limit insufficient for limit:max_buffer_size: "));
+    /// assert_eq!(e.failure_class(), FailureClass::Capability);
+    /// ```
+    LimitInsufficient {
+        /// 対象の上限の鍵。
+        limit: ValueKey,
+        /// 申告の値。幅と高さの組では、満たさない成分の値。
+        required: u64,
+        /// adapter の値。値が得られないときは `None`。
+        actual: Option<u64>,
+    },
 }
 
 impl fmt::Display for ContractError {
@@ -156,6 +178,24 @@ impl fmt::Display for ContractError {
                 "capacity exceeded on {backend:?}: {op} (capacity {capacity})"
             ),
             Self::PropagatedFailure { op } => write!(f, "skipped after a failed launch: {op}"),
+            Self::LimitInsufficient {
+                limit,
+                required,
+                actual: Some(actual),
+            } => write!(
+                f,
+                "limit insufficient for {}: requires {required}, actual {actual}",
+                limit.0
+            ),
+            Self::LimitInsufficient {
+                limit,
+                required,
+                actual: None,
+            } => write!(
+                f,
+                "limit insufficient for {}: requires {required}, no value available",
+                limit.0
+            ),
         }
     }
 }
@@ -200,6 +240,7 @@ impl ContractError {
             Self::DeviceLost { .. } => FailureClass::DeviceLost,
             Self::Timeout => FailureClass::CompletionUnknown,
             Self::CapabilityInsufficient { .. }
+            | Self::LimitInsufficient { .. }
             | Self::Unsupported { .. }
             | Self::UnsupportedExtensionDefault { .. } => FailureClass::Capability,
         }
