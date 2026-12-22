@@ -147,3 +147,14 @@ make verify
 | 9 | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make wasm-verify` | すべて終了コード 0 |
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-426）。確かめた base は `459e26f`、`docs/spec` の gitlink は `5f6d802c905938bba1ed963340029d61fe3651a0`。
+
+## C8 の中の順と、束縛と定数の C7 が同時の入力の試験（TASK-478）
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `c8_reasons_follow_the_order_within_a_declaration_and_then_the_declarations` | 1 つの宣言が長さ 0 とあふれの両方に当たる。1 つの宣言があふれと上限の超過の両方に当たる。違反する宣言が 2 件ある | 長さ 0 の拒否。あふれの拒否。理由の種類によらず前の宣言の拒否 |
+| `c7_of_bindings_is_returned_before_c7_of_consts` | 束縛の `C7` と定数の `C7` が同時に起きる | 束縛の拒否。束縛を直すと定数の拒否 |
+
+```bash
+cargo test -p fandhe-silicon-core --test execution_operand_check
+```

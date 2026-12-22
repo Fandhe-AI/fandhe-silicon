@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
 use fandhe_silicon_core::parity::gemm_population::{
-    GEMM_GATE_POPULATION, GemmGateArm, gate_cells, population_cells,
+    GEMM_GATE_POPULATION, GemmGateArm, gate_cells, population_cells, supplementary_cells,
 };
 use fandhe_silicon_core::test_frame::TestId;
 
@@ -74,7 +74,40 @@ fn mps_is_outside_population() {
             .iter()
             .all(|c| c.arm() != GemmGateArm::Mps)
     );
-    assert_eq!(gate_cells().len(), 70);
+}
+
+#[test]
+fn supplementary_cells_are_the_twenty_f16acc_cells_of_four_arms() {
+    use GemmGateArm::*;
+    let extra = supplementary_cells();
+    assert_eq!(extra.len(), 20);
+    for arm in [G1, G2, G5, G7] {
+        let rows: Vec<_> = extra
+            .iter()
+            .filter(|c| c.arm() == arm)
+            .map(|c| c.row())
+            .collect();
+        assert_eq!(rows, GemmGateRow::ALL, "{}", arm.name());
+    }
+    assert!(extra.iter().all(|c| c.dtype() == GemmInputDtype::F16Acc));
+}
+
+#[test]
+fn every_gate_cell_belongs_to_exactly_one_group() {
+    let mut counts = [0_usize; 3];
+    for c in gate_cells() {
+        let groups = [
+            c.in_population(),
+            c.is_supplementary(),
+            c.arm() == GemmGateArm::Mps,
+        ];
+        assert_eq!(groups.iter().filter(|g| **g).count(), 1, "{}", c.id());
+        for (n, g) in counts.iter_mut().zip(groups) {
+            *n += usize::from(g);
+        }
+    }
+    assert_eq!(counts, [60, 20, 10]);
+    assert_eq!(gate_cells().len(), 90);
 }
 
 #[test]
@@ -104,7 +137,8 @@ fn ids_are_test_ids() {
 fn order_is_fixed() {
     let ids: Vec<String> = gate_cells().iter().map(|c| c.id()).collect();
     assert_eq!(ids[0], "g1-sq512-f32");
-    assert_eq!(ids[1], "g1-sq2048-f32");
+    assert_eq!(ids[1], "g1-sq512-f16acc");
+    assert_eq!(ids[2], "g1-sq2048-f32");
     assert_eq!(ids[ids.len() - 1], "mps-odd37x41x53-f16acc");
     assert_eq!(ids[ids.len() - 2], "mps-odd37x41x53-f32");
 }

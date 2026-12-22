@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use fandhe_silicon_core::parity::gemm_inputs::GemmGateRow;
+use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, gate_cells};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::coopmat::{
@@ -13,11 +13,11 @@ use measure_metal_gemm_arm::coopmat::{
 use measure_metal_gemm_arm::launch::pad8_dim;
 
 #[test]
-fn only_g7_cells_have_a_coopmat_launch() {
+fn only_f32_g7_cells_have_a_coopmat_launch() {
     let mut some = 0;
     for cell in gate_cells() {
         let launch = coopmat_launch_for(cell);
-        if cell.arm() == GemmGateArm::G7 {
+        if cell.arm() == GemmGateArm::G7 && cell.dtype() == GemmInputDtype::F32 {
             assert!(launch.is_some());
             some += 1;
         } else {

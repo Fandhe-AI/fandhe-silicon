@@ -1,16 +1,15 @@
 //! GEMM の門の run の母数の表と数え方（spec TASK-1005 の 3/6）。
 //!
-//! 腕の中身は各腕のタスク（TASK-774・TASK-1008〜TASK-1011）が持ち、本モジュールは腕の識別名と
+//! 腕の中身は各腕のタスク（TASK-774・TASK-1008〜TASK-1011・TASK-1013）が持ち、本モジュールは腕の識別名と
 //! 流す dtype と「母数に入るか」だけを持つ。門の run の枠と各腕の試験から、セル（腕 × 行 × dtype）を
 //! キーにして呼ばれる。行と dtype は [`super::gemm_inputs`] の定義をそのまま使う。
 //! 採否の規則と照合の集計は本モジュールの範囲の外（件数を数えるだけ）。
 
 use super::gemm_inputs::{GemmGateRow, GemmInputDtype};
 
-/// 母数に入る件数（母数に入る腕 × 行 × dtype の数。表から数えた値と試験で一致を確かめる）。
+/// 母数に入るセルの数（[`GemmGateCell::in_population`] が真のもの。表から数えた値と試験で一致を確かめる）。
 pub const GEMM_GATE_POPULATION: usize = 60;
 
-const F32_ONLY: [GemmInputDtype; 1] = [GemmInputDtype::F32];
 const F32_AND_F16ACC: [GemmInputDtype; 2] = [GemmInputDtype::F32, GemmInputDtype::F16Acc];
 
 /// 門の run で流す腕。`Mps` は参考の腕で、母数に入らない。
@@ -67,10 +66,7 @@ impl GemmGateArm {
 
     /// 門の run で流す dtype（`F32` → `F16Acc` の順）。
     pub fn dtypes(self) -> &'static [GemmInputDtype] {
-        match self {
-            Self::G1 | Self::G2 | Self::G5 | Self::G7 => &F32_ONLY,
-            Self::G3 | Self::G3Prime | Self::G6 | Self::G9 | Self::Mps => &F32_AND_F16ACC,
-        }
+        &F32_AND_F16ACC
     }
 
     /// この腕が `dtype` を門の run で流すか。
@@ -78,7 +74,7 @@ impl GemmGateArm {
         self.dtypes().contains(&dtype)
     }
 
-    /// 母数に入るか。`Mps` だけ入らない。
+    /// 母数に入る腕か。`Mps` だけ入らない。dtype ごとの区別は [`GemmGateCell::in_population`] が持つ。
     pub fn in_population(self) -> bool {
         !matches!(self, Self::Mps)
     }
@@ -118,9 +114,19 @@ impl GemmGateCell {
         )
     }
 
-    /// 母数に入るか（腕の値をそのまま返す）。
+    /// 母数に入るか。母数の外の腕のセルと、[`Self::is_supplementary`] のセルは入らない。
     pub fn in_population(self) -> bool {
-        self.arm.in_population()
+        self.arm.in_population() && !self.is_supplementary()
+    }
+
+    /// 母数に入る腕の、母数の外で流すセルか（TASK-1013 のポインタ）。
+    ///
+    /// `G1`・`G2`・`G5`・`G7` の `F16Acc` のセルだけが当たる。`Mps` は腕ごと母数の外なので当たらない。
+    pub fn is_supplementary(self) -> bool {
+        matches!(
+            self.arm,
+            GemmGateArm::G1 | GemmGateArm::G2 | GemmGateArm::G5 | GemmGateArm::G7
+        ) && self.dtype == GemmInputDtype::F16Acc
     }
 
     /// 識別名（[`Self::id`] の形）と完全一致したときだけセルを返す。大小文字や前後の空白は許さない。
@@ -131,7 +137,7 @@ impl GemmGateCell {
     }
 }
 
-/// 門の run で流す全セル（`Mps` を含む）。順は 腕 → 行 → dtype で決定的。
+/// 門の run で流す全セル（`Mps` と母数の外のセルを含む）。順は 腕 → 行 → dtype で決定的。
 pub fn gate_cells() -> Vec<GemmGateCell> {
     let mut cells = Vec::new();
     for arm in GemmGateArm::ALL {
@@ -144,10 +150,18 @@ pub fn gate_cells() -> Vec<GemmGateCell> {
     cells
 }
 
-/// 母数に入るセル（[`gate_cells`] から `Mps` を除いたもの）。
+/// 母数に入るセル（[`GemmGateCell::in_population`] が真のもの）。
 pub fn population_cells() -> Vec<GemmGateCell> {
     gate_cells()
         .into_iter()
         .filter(|c| c.in_population())
+        .collect()
+}
+
+/// 母数の外で流す補いのセル（[`GemmGateCell::is_supplementary`] が真のもの）。母数の表とは別に数える。
+pub fn supplementary_cells() -> Vec<GemmGateCell> {
+    gate_cells()
+        .into_iter()
+        .filter(|c| c.is_supplementary())
         .collect()
 }
