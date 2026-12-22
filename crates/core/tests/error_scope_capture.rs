@@ -13,6 +13,7 @@ use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::fault::stub::FaultStub;
 use fandhe_silicon_core::validation::ValidationIntake;
+use fandhe_silicon_core::value_key::ValueKey;
 
 const FEATURE: FeatureId = FeatureId("feature:capture");
 const KINDS: [ErrorFilter; 3] = [
@@ -65,7 +66,7 @@ fn insufficient() -> ContractError {
     d.create_pipeline_with::<(), _>(|_| Ok(())).unwrap_err()
 }
 
-/// 試験の側に持つ、16 値と期待の種類の表。
+/// 試験の側に持つ、17 値と期待の種類の表。
 fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
     use ErrorFilter::{Internal, OutOfMemory, Validation};
     vec![
@@ -132,6 +133,14 @@ fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
             Some(Internal),
         ),
         (ContractError::PropagatedFailure { op: "o" }, Some(Internal)),
+        (
+            ContractError::LimitInsufficient {
+                limit: ValueKey("limit:test"),
+                required: 8,
+                actual: Some(4),
+            },
+            Some(Validation),
+        ),
     ]
 }
 
@@ -231,9 +240,9 @@ fn internal_scope_keeps_the_first_matching_error() {
 #[test]
 fn every_error_enters_only_the_scope_of_its_kind() {
     let table = cases();
-    assert_eq!(table.len(), 16);
+    assert_eq!(table.len(), 17);
     let kinds: HashSet<_> = table.iter().map(|(e, _)| discriminant(e)).collect();
-    assert_eq!(kinds.len(), 16);
+    assert_eq!(kinds.len(), 17);
 
     let mut runs = 0;
     for (e, expected) in &table {
@@ -259,7 +268,7 @@ fn every_error_enters_only_the_scope_of_its_kind() {
             }
         }
     }
-    assert_eq!(runs, 96);
+    assert_eq!(runs, 102);
 }
 
 #[test]

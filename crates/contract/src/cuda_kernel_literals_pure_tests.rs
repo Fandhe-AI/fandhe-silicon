@@ -1660,12 +1660,15 @@ const C: &str = r"c";
     impl Tmp {
         fn new(tag: &str) -> Self {
             static N: AtomicUsize = AtomicUsize::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
             let p = std::env::temp_dir().join(format!(
-                "fandhe-silicon-kernel-literals-{tag}-{}-{}",
+                "fandhe-silicon-kernel-literals-{tag}-{}-{}-{nanos}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
-            std::fs::create_dir_all(&p).expect("create temp dir");
+            std::fs::create_dir(&p).expect("create temp dir");
             Self(p)
         }
 

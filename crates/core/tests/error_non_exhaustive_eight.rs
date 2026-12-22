@@ -16,6 +16,7 @@ use fandhe_silicon_core::error::{
     CompletionStateEx, ContractError, DeviceLostReason, IdentityMismatchReason, RetryPolicy,
     UnsupportedReason,
 };
+use fandhe_silicon_core::value_key::ValueKey;
 
 #[test]
 fn eight_types_accept_wildcard_match() {
@@ -58,6 +59,11 @@ fn eight_types_accept_wildcard_match() {
             capacity: 4,
         },
         ContractError::PropagatedFailure { op: "o" },
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:test"),
+            required: 8,
+            actual: Some(4),
+        },
     ] {
         match v {
             ContractError::InvalidCombination(_)
@@ -75,7 +81,8 @@ fn eight_types_accept_wildcard_match() {
             | ContractError::UnsupportedExtensionDefault { .. }
             | ContractError::BackendFailure { .. }
             | ContractError::CapacityExceeded { .. }
-            | ContractError::PropagatedFailure { .. } => matched += 1,
+            | ContractError::PropagatedFailure { .. }
+            | ContractError::LimitInsufficient { .. } => matched += 1,
             _ => unreachable!("a value listed above fell into the wildcard"),
         }
     }
@@ -190,6 +197,6 @@ fn eight_types_accept_wildcard_match() {
         }
     }
 
-    // 16 + 4 + 5 + 2 + 4 + 2 + 8 + 6
-    assert_eq!(matched, 47);
+    // 17 + 4 + 5 + 2 + 4 + 2 + 8 + 6
+    assert_eq!(matched, 48);
 }
