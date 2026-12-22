@@ -25,7 +25,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 順 | 照らすもの | 返す値 |
 | -- | ---------- | ------ |
-| 1 | device がロスト済み | `DeviceLost { generation }` |
+| 1 | device のロストの後 | `DeviceLost { generation }` |
 | 2 | 入力が `Wgsl` か知らない variant | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 | 2 | 入力が `SpirV`・`Wgsl` のほかの 8 種 | `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | `slots` の重複 | `InvalidArgument` |

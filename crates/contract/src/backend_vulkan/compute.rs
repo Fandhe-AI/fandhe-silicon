@@ -224,7 +224,7 @@ fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> 
 impl ComputeOps for VulkanDevice {
     /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らす。
     ///
-    /// ロスト済みは `DeviceLost`、照らしを通った入力は `Unsupported`。下位の API を呼ばず、device の状態を変えない。
+    /// ロストの後は `DeviceLost`、照らしを通った入力は `Unsupported`。下位の API を呼ばず、device の状態を変えない。
     fn create_pipeline(
         &self,
         input: PipelineInput<'_>,
