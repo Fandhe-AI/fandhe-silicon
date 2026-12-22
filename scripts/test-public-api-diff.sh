@@ -348,6 +348,45 @@ sigs["shadow_single"] = sig_doc(add(
 
 
 
+# 2 つの glob が同じ名前を持ち込む。別の参照先なら曖昧で数えず、同じ参照先なら数える。
+def glob_of(key, *children):
+    return put(key, ("crate", {"module": {"is_crate": False, "items": ["@" + c for c in children], "is_stripped": False}}))
+
+
+def two_globs(*extra):
+    return add(
+        glob_of("ga", "ga.X"), put("ga.X", struct([], [])),
+        item("dummy", "use2", use("ga", "ga", glob=True)), *extra,
+    )
+
+
+sigs["glob_one"] = sig_doc(two_globs())
+sigs["glob_ambiguous"] = sig_doc(two_globs(
+    glob_of("gb", "gb.X"), put("gb.X", struct([], [])), item("dummy", "use3", use("gb", "gb", glob=True))))
+# gc は ga を glob で持ち直すだけなので、同じ参照先になる。
+sigs["glob_diamond"] = sig_doc(two_globs(
+    glob_of("gc", "gc.use"), put("gc.use", use("ga", "ga", glob=True)), item("dummy", "use3", use("gc", "gc", glob=True))))
+# gc の glob を通して入る曖昧な名前も数えない。
+sigs["glob_ambiguous_nested"] = sig_doc(two_globs(
+    glob_of("gb", "gb.X"), put("gb.X", struct([], [])), glob_of("gc", "gc.use"), put("gc.use", use("gb", "gb", glob=True)),
+    item("dummy", "use3", use("gc", "gc", glob=True))))
+
+
+# 型の別名。rustdoc は、公開のパスを持たない型の impls を空で出す。
+def type_alias(written, target):
+    path = {"resolved_path": {"path": written, "id": "@" + target, "args": None}}
+    return ("public", {"type_alias": {"type": path, "generics": NO_GENERICS}})
+
+
+private_type = add(
+    put("P", struct([], [])), item("dummy", "Alias", type_alias("hidden::P", "P")))
+sigs["alias_hidden"] = sig_doc(private_type)
+sigs["alias_chain_hidden"] = sig_doc(add(
+    put("P", struct([], [])), put("mid", type_alias("hidden::P", "P")), item("dummy", "Alias", type_alias("mid", "mid"))))
+sigs["alias_public"] = sig_doc(item("dummy", "Alias", type_alias("S", "S")))
+sigs["alias_external"] = sig_doc(item("dummy", "Alias", type_alias("core::fmt::Debug", "Debug")))
+
+
 # 引数位置の impl Trait。型引数の名前はソースの文字列。
 def impl_arg(written, traits):
     bounds = [{"trait_bound": {
@@ -745,6 +784,15 @@ pair hidden_same_name_moved 1 hidden_same_name hidden_same_name_moved "o:changed
 # glob の再公開の展開
 sig glob_module 1 glob_module "o:added: kind=struct path=dummy::X" "o:added=1 removed=0 changed=0 " "!kind=use"
 sig glob_enum 1 glob_enum "o:added: kind=variant path=dummy::A" "o:added: kind=variant path=dummy::B" "o: removed=0 changed=0 " "!kind=use"
+# 2 つの glob の同じ名前は、別の参照先なら消失として出し、同じ参照先なら差分にしない
+pair glob_ambiguous 1 glob_one glob_ambiguous "o:removed: kind=struct path=dummy::X" "o:added=0 removed=1 changed=0 "
+pair glob_ambiguous_nested 1 glob_one glob_ambiguous_nested "o:removed: kind=struct path=dummy::X" "o:added=0 removed=1 changed=0 "
+pair glob_diamond 0 glob_one glob_diamond "o:ok: no public API differences"
+# 型の別名が公開のパスを持たない型を指すと、method を読めないので 2
+sig alias_hidden 2 alias_hidden "e:error: type alias to a type without a public path"
+sig alias_chain_hidden 2 alias_chain_hidden "e:error: type alias to a type without a public path"
+sig alias_public 1 alias_public "o:added: kind=type_alias path=dummy::Alias" "o:added=1 removed=0 changed=0 "
+sig alias_external 1 alias_external "o:added: kind=type_alias path=dummy::Alias" "o:added=1 removed=0 changed=0 "
 # 同じ名前の直接の項目・単独の再公開は、glob の名前を隠す（名前空間ごと）
 pair shadow_return_moved 1 shadow shadow_return_moved "o:changed: kind=function path=dummy::make parts=sig" \
   "o:added=0 removed=0 changed=1 "

@@ -45,7 +45,10 @@
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
 #      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
+#      同じ module の複数の glob が、同じ名前空間の同じ名前で別の参照先を持ち込むものは、曖昧で使えないので数えない
+#      （同じ参照先が 2 つの glob から来るものは数える。JSON に出ない候補との衝突は分からない）
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
+#      公開の型の別名が、公開のパスを持たない crate 内の型を指すときも 2（JSON にその型の method と trait の実装が出ない）
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
 #   no_mangle の有無と export_name の値を比べる（trait の実装の method を含む。parts=symbol）。
@@ -275,30 +278,61 @@ class Surface:
         need(self.visits < 100000, "too many modules")
         self.open_modules.append(it.get("id"))
         ids = self.ids(body, "items")
-        own = shadowed | self.explicit_names(ids)
+        own = shadowed | set(self.explicit_names(ids))
+        ambiguous = {k for k, v in self.glob_names(ids, {str(it.get("id"))}).items() if len(v) > 1}
         for iid in ids:
-            self.child(iid, prefix, shadowed, own)
+            self.child(iid, prefix, shadowed, own | ambiguous)
         self.open_modules.pop()
 
     def explicit_names(self, ids):
-        """module の直接の項目と単独の再公開が持つ (名前空間, 名前)。同じ module の glob より優先される。"""
-        found = set()
+        """module の直接の項目と単独の再公開が持つ {(名前空間, 名前): {参照先の id}}。同じ module の glob より優先される。"""
+        found = {}
         for iid in ids:
             it = self.item(iid)
             kind, body = self.split(it)
             name = it.get("name")
+            target = str(iid)
             if kind == "use":
                 need(isinstance(body, dict), "malformed use item")
                 if body.get("is_glob") is True:
                     continue
                 name = body.get("name")
+                target = str(body.get("id")) if body.get("id") is not None else "?%s" % body.get("source")
                 if str(body.get("id")) in self.doc["index"]:
                     kind, body = self.split(self.item(body["id"]))
                 else:
                     ent = self.doc["paths"].get(str(body.get("id")))
                     kind, body = ent.get("kind") if isinstance(ent, dict) else None, None
             if kind != "impl" and isinstance(name, str):
-                found.update((ns, name) for ns in namespaces(kind, body))
+                for ns in namespaces(kind, body):
+                    found.setdefault((ns, name), set()).add(target)
+        return found
+
+    def glob_names(self, ids, visiting):
+        """公開の glob の再公開が持ち込む {(名前空間, 名前): {参照先の id}}。visiting は展開中の module の id。"""
+        found = {}
+        for iid in ids:
+            it = self.item(iid)
+            kind, body = self.split(it)
+            if kind != "use" or it.get("visibility") not in ("public", "default"):
+                continue
+            need(isinstance(body, dict), "malformed use item")
+            key = str(body.get("id"))
+            if body.get("is_glob") is not True or key not in self.doc["index"]:
+                continue  # 外部 crate の glob は中身の名前が分からない
+            kind, inner = self.split(self.item(key))
+            if kind == "enum":
+                names = self.explicit_names(self.ids(inner, "variants"))
+            elif kind == "module" and key not in visiting:
+                self.visits += 1
+                need(self.visits < 100000, "too many modules")
+                sub = self.ids(inner, "items")
+                names = self.glob_names(sub, visiting | {key})
+                names.update(self.explicit_names(sub))
+            else:
+                continue
+            for name, targets in names.items():
+                found.setdefault(name, set()).update(targets)
         return found
 
     def child(self, iid, prefix, shadowed, globbed=None):
@@ -473,12 +507,35 @@ class Surface:
             "symbol": symbol(it),
         }
 
+    def check_alias(self, body):
+        """型の別名の指す先を辿り、method を読めない crate 内の型なら止める（S5）。外部の型と型以外の形は通す。"""
+        seen = set()
+        while True:
+            need(isinstance(body, dict), "malformed type alias")
+            t = body.get("type")
+            path = t.get("resolved_path") if isinstance(t, dict) else None
+            if not isinstance(path, dict) or path.get("id") is None:
+                return
+            key = str(path["id"])
+            target = self.doc["index"].get(key)
+            if isinstance(target, dict) and "type_alias" in target.get("inner", {}) and key not in seen:
+                seen.add(key)
+                body = target["inner"]["type_alias"]
+                continue
+            ent = self.doc["paths"].get(key)
+            external = isinstance(ent, dict) and ent.get("crate_id") != 0
+            # 公開のパスを持たない型は、rustdoc の JSON の impls が空になり、method の消失を比べられない。
+            need(key in self.paths_of or external, "type alias to a type without a public path")
+            return
+
     def emit(self, it, path, extra=None, in_trait=False):
         kind, body = self.split(it)
         parts = self.common(it)
         parts.update(extra or {})
         if str(it.get("id")) in self.order:
             parts["order"] = self.order[str(it.get("id"))]
+        if kind == "type_alias":
+            self.check_alias(body)
         if kind == "function":
             for k in ("sig", "generics", "header"):
                 parts[k] = self.norm(body[k])
