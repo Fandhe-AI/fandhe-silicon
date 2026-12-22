@@ -304,3 +304,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 15 passed
 ```
+
+## 今の値の補い（base d665536b）
+
+`backend_metal_texture.rs` の試験は 5 本から 7 本になり、macOS の `ignored` は 7 件になる（足した 2 本は `STORAGE_ATOMIC` の作成。TASK-1951。[metal-texture-atomic](metal-texture-atomic.md)）。
