@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fandhe_silicon_core::hash::sha256_bytes;
 
 use crate::ArmError;
-use crate::coopmat::{COOPMAT_MSL, METALLIB_FILE_NAME, MSL_FILE_NAME, compile_commands};
+use crate::coopmat::{CoopmatKernel, compile_commands};
 
 /// offline compiler の絶対パス。
 const XCRUN: &str = "/usr/bin/xcrun";
@@ -71,8 +71,8 @@ impl Built {
     }
 }
 
-/// 一意の名前で作業のディレクトリを作り、MSL を書いて 2 つのコマンドで metallib を作る。
-pub(crate) fn build_metallib() -> Result<Built, ArmError> {
+/// 一意の名前で作業のディレクトリを作り、`kernel` の MSL を書いて 2 つのコマンドで metallib を作る。
+pub(crate) fn build_metallib(kernel: &CoopmatKernel) -> Result<Built, ArmError> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -88,13 +88,13 @@ pub(crate) fn build_metallib() -> Result<Built, ArmError> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir.path().join(MSL_FILE_NAME))
+        .open(dir.path().join(kernel.msl_file))
         .map_err(|_| ArmError::WorkDirFailed)?;
-    file.write_all(COOPMAT_MSL.as_bytes())
+    file.write_all(kernel.msl.as_bytes())
         .map_err(|_| ArmError::WorkDirFailed)?;
     drop(file);
 
-    for args in compile_commands(dir.path()) {
+    for args in compile_commands(dir.path(), kernel) {
         let status = Command::new(XCRUN)
             .args(&args)
             .stdin(Stdio::null())
@@ -107,7 +107,7 @@ pub(crate) fn build_metallib() -> Result<Built, ArmError> {
         }
     }
 
-    let metallib = dir.path().join(METALLIB_FILE_NAME);
+    let metallib = dir.path().join(kernel.metallib_file);
     let bytes = read_limited(&metallib, METALLIB_LIMIT)?;
     let sha256 = sha256_bytes(&bytes);
     Ok(Built {

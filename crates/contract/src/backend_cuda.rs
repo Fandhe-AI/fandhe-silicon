@@ -214,6 +214,7 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
 };
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
@@ -223,6 +224,7 @@ use fandhe_silicon_core::pipeline_compile_info::{
 };
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
+use fandhe_silicon_core::value_key::ValueKey;
 use nvrtc_options::{nvrtc_options, specialization_tag};
 
 /// この provider が受け持つ背後実装。
@@ -695,6 +697,71 @@ fn read_grid_dims<E: std::fmt::Debug>(
     Ok(dims)
 }
 
+/// 1 組のスレッドの上限の 4 つを属性の閉包で順に読み、1 つでも失敗か 0 以下の値なら `DeviceUnavailable` にする。
+/// 閉包の引数は 0 が総数、1〜3 が x・y・z。
+fn read_workgroup_limits<E: std::fmt::Debug>(
+    mut attr: impl FnMut(usize) -> Result<i32, E>,
+) -> Result<WorkgroupLimits, ContractError> {
+    const NAMES: [&str; 4] = [
+        "MAX_THREADS_PER_BLOCK",
+        "MAX_BLOCK_DIM_X",
+        "MAX_BLOCK_DIM_Y",
+        "MAX_BLOCK_DIM_Z",
+    ];
+    let mut read = [0_u32; 4];
+    for (index, (slot, name)) in read.iter_mut().zip(NAMES).enumerate() {
+        let v = attr(index).map_err(|e| {
+            ContractError::DeviceUnavailable(format!("CudaContext::attribute({name}): {e:?}"))
+        })?;
+        *slot = u32::try_from(v).ok().filter(|v| *v > 0).ok_or_else(|| {
+            ContractError::DeviceUnavailable(format!(
+                "CudaContext::attribute({name}): invalid value {v}"
+            ))
+        })?;
+    }
+    let [invocations, x, y, z] = read;
+    Ok(WorkgroupLimits {
+        invocations,
+        size: [x, y, z],
+    })
+}
+
+/// 1 組のスレッドの上限の 4 つ。device を作るときに 1 回だけ読む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WorkgroupLimits {
+    /// 総数。
+    invocations: u32,
+    /// x・y・z の大きさ。
+    size: [u32; 3],
+}
+
+/// 4 つの値の鍵に当たれば、読んだ値と根拠を返す。ほかの鍵は `None`。
+fn workgroup_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    };
+    let value = if key == LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP {
+        limits.invocations
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X {
+        limits.size[0]
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y {
+        limits.size[1]
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z {
+        limits.size[2]
+    } else {
+        return None;
+    };
+    Some(
+        LimitValueQuery::with_value(
+            CapabilityLevel::S2,
+            Some(CapabilityEvidence::RuntimeApi),
+            LimitValue::Integer(u64::from(value)),
+        )
+        .unwrap_or(LimitValueQuery::capture_failed()),
+    )
+}
+
 /// driver の版の問合せの閉包を呼び、失敗を `DeviceUnavailable`（呼んだ関数の名前と結果コード）に写す。
 /// 閉包の panic（cudarc が driver の関数を見つけられないときなど）も `guard_driver_panic` で
 /// `DeviceUnavailable` に写す。閉包で受けるので、単体試験からは device に触らず呼べる。
@@ -805,6 +872,14 @@ fn open_device_with(
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z,
             })
         })?;
+        let workgroup_limits = read_workgroup_limits(|index| {
+            ctx.attribute(match index {
+                0 => Attr::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+                1 => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X,
+                2 => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y,
+                _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
+            })
+        })?;
         let driver_version = read_driver_version(query_driver_version)?;
         let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
@@ -839,6 +914,7 @@ fn open_device_with(
                 max_dispatch_dims: grid_dims,
                 max_texture_size: 0,
             },
+            workgroup_limits,
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
@@ -4498,6 +4574,8 @@ struct CudaDevice {
     nvrtc_version: NvrtcVersion,
     /// `query`・`query_ex` が読む能力の判定の材料。`open_device` で 1 回だけ捕捉する。
     capabilities: CapabilitySnapshot,
+    /// 1 組のスレッドの上限の 4 つ。
+    workgroup_limits: WorkgroupLimits,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
     probe: Option<CudaProbeSnapshot>,
     /// probe が 1 行を試した回数。試験のビルドだけで数える。
@@ -7218,6 +7296,9 @@ struct ReadStart {
 
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+            return q.level();
+        }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
@@ -7225,7 +7306,14 @@ impl Capabilities for CudaDevice {
         &self.limits
     }
 
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        workgroup_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+    }
+
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+            return q.query();
+        }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)
     }
 }
@@ -27623,6 +27711,53 @@ mod capability_list_device_tests {
         );
         assert_eq!(limits.max_texture_size, 0);
     }
+
+    /// 4 つの鍵の値が、同じ context から属性を直に読み直した値と等しい。値を 1 行で標準出力に出す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn workgroup_limits_follow_an_independent_query() {
+        use fandhe_silicon_core::value_key::{
+            LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+            LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+        };
+        let d = open_device(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device");
+        let ctx = d.stream.context();
+        let pairs = [
+            (
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP,
+                Attr::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+            ),
+            (
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+                Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X,
+            ),
+            (
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y,
+                Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y,
+            ),
+            (
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+                Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
+            ),
+        ];
+        let native = pairs.map(|(key, attr)| (key, ctx.attribute(attr).expect("attribute")));
+        println!("workgroup limits: {native:?}");
+        for (key, v) in native {
+            let got = d.query_value(key);
+            assert_eq!(
+                got.value(),
+                Some(LimitValue::Integer(u64::try_from(v).expect("limit"))),
+                "{key:?}"
+            );
+            assert_eq!(got.query(), d.query_ex(FeatureId(key.0)), "{key:?}");
+            assert_eq!(got.level(), d.query(FeatureId(key.0)), "{key:?}");
+        }
+    }
 }
 
 /// 契約の `CudaC` の経路で同じ CUDA C を繰り返し作り、NVRTC が返した PTX の再現を測る試験（TASK-536）。
@@ -30437,6 +30572,77 @@ mod pipeline_origin_tests {
                 expected,
                 "{ids:?} {runnable:?}"
             );
+        }
+    }
+}
+
+/// 1 組のスレッドの上限の 4 つの読み取りと、鍵ごとの答え。device に触らない。
+#[cfg(test)]
+mod workgroup_limit_tests {
+    use super::*;
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, LIMIT_VALUE_KEYS,
+    };
+
+    /// 4 つの鍵は渡した値を返し、残りの値の鍵はどれも `None`。
+    #[test]
+    fn four_keys_answer_and_the_rest_do_not() {
+        let limits = WorkgroupLimits {
+            invocations: 11,
+            size: [12, 13, 14],
+        };
+        let expected = [
+            (LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, 11),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X, 12),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, 13),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, 14),
+        ];
+        for (key, value) in expected {
+            let q = workgroup_limit_of(&limits, key).expect("answered key");
+            assert_eq!(q.value(), Some(LimitValue::Integer(value)), "{key:?}");
+            assert_eq!(q.level(), CapabilityLevel::S2, "{key:?}");
+            assert_eq!(q.evidence(), Some(CapabilityEvidence::RuntimeApi));
+            assert_eq!(q.unsupported_reason(), None, "{key:?}");
+        }
+        let rest: Vec<ValueKey> = LIMIT_VALUE_KEYS
+            .iter()
+            .copied()
+            .filter(|k| expected.iter().all(|(e, _)| e != k))
+            .collect();
+        assert_eq!(rest.len(), 53);
+        for key in rest {
+            assert_eq!(workgroup_limit_of(&limits, key), None, "{key:?}");
+        }
+    }
+
+    /// 属性の順と欄が合う。どの位置の読み取りの失敗・0・負の値も、属性の名前を入れて断る。
+    #[test]
+    fn attributes_map_in_order_and_bad_values_are_rejected() {
+        let values = [21, 22, 23, 24];
+        assert_eq!(
+            read_workgroup_limits(|i| Ok::<i32, ()>(values[i])),
+            Ok(WorkgroupLimits {
+                invocations: 21,
+                size: [22, 23, 24],
+            })
+        );
+        let names = [
+            "MAX_THREADS_PER_BLOCK",
+            "MAX_BLOCK_DIM_X",
+            "MAX_BLOCK_DIM_Y",
+            "MAX_BLOCK_DIM_Z",
+        ];
+        for (at, name) in names.into_iter().enumerate() {
+            for bad in [Err(()), Ok(0), Ok(-1), Ok(i32::MIN)] {
+                let got = read_workgroup_limits(|i| if i == at { bad } else { Ok(values[i]) });
+                match got {
+                    Err(ContractError::DeviceUnavailable(msg)) => {
+                        assert!(msg.contains(name), "{msg}");
+                    }
+                    other => panic!("{name} {bad:?}: {other:?}"),
+                }
+            }
         }
     }
 }

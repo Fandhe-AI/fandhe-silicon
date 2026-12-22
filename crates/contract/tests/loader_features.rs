@@ -490,8 +490,12 @@ fn a_feature_added_through_a_renamed_dependency_is_reported() {
 /// 手書きの解析が見逃す形（`["features"]` の見出し・`/` のエスケープ）も同じ検査に届く。
 #[test]
 fn escaped_or_quoted_toml_forms_reach_the_same_check() {
-    let dir = std::env::temp_dir().join(format!("loader_features_{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("loader_features_{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&dir).expect("mkdir");
+    std::fs::create_dir(dir.join("src")).expect("mkdir src");
     std::fs::write(dir.join("src/lib.rs"), "").expect("lib");
     let cases = [
         "[\"features\"]\nextra = [\"ash/linked\"]\n",

@@ -346,8 +346,16 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("across-runs-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&p).unwrap();
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let p = std::env::temp_dir().join(format!(
+            "across-runs-{tag}-{}-{}-{nanos}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&p).unwrap();
         Self(p)
     }
     fn write(&self, name: &str, body: &str) -> PathBuf {
