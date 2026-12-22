@@ -679,6 +679,10 @@ name = "collective_group"
 required-features = ["test-support"]
 
 [[test]]
+name = "collective_stub"
+required-features = ["test-support", "native-blocking-wait"]
+
+[[test]]
 name = "wgsl_render_entry"
 required-features = ["wgsl"]
 
