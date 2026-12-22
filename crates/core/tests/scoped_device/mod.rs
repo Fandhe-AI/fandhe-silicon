@@ -1,4 +1,4 @@
-//! `scoped_device_forward`・`scoped_device_scopes` の試験の部品（TASK-140 のポインタのみ）。
+//! `scoped_device_forward`・`scoped_device_scopes`・`device_trace_ops` などの試験の部品（TASK-140 のポインタのみ）。
 //!
 //! 全 method を自分で持つ device `Counted` と、操作の表。機材には触れない。
 
