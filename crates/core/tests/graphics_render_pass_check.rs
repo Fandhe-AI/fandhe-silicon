@@ -530,6 +530,46 @@ fn earlier_rule_wins() {
         ),
         "color attachment bytes per sample exceed the limit",
     );
+    // 0 のマスクと層の数。
+    assert_rejects(
+        run_colors(&[two_layers], Some(0), None),
+        "view mask must not be zero",
+    );
+    // 重なりと 1 サンプルあたりのバイト数。
+    assert_rejects(run_colors(&[huge, huge], None, None), "attachments overlap");
+
+    // 解決先と深度の Clear の値。
+    let occlusion = QuerySetHandle::__backend_new(1, 2, 3, QueryType::Occlusion, 2);
+    let timestamp = QuerySetHandle::__backend_new(1, 2, 4, QueryType::Timestamp, 2);
+    let mut bad_depth = DepthAttachment::new(source(&t));
+    if let Some(ops) = bad_depth.depth_ops.as_mut() {
+        ops.load = LoadOp::Clear(2.0);
+    }
+    let mut resolving = ColorAttachment::new(source(&t));
+    resolving.resolve_target = Some(source(&t));
+    let colors = [Some(resolving)];
+    let mut desc = RenderPassDescriptor::new(&colors);
+    desc.depth_attachment = Some(bad_depth);
+    assert_rejects(
+        run(&desc, &[color(1), depth_stencil(2), color(3)]),
+        "resolve target does not match the color attachment",
+    );
+    // 深度の Clear の値と遮蔽の問合せの組の種類。
+    let mut desc = RenderPassDescriptor::new(&[]);
+    desc.depth_attachment = Some(bad_depth);
+    desc.occlusion_query_set = Some(&timestamp);
+    assert_rejects(
+        run(&desc, &[depth_stencil(1)]),
+        "depth clear value must be within 0..=1",
+    );
+    // 遮蔽の問合せの組の種類とタイムスタンプ。
+    desc.depth_attachment = Some(DepthAttachment::new(source(&t)));
+    desc.timestamp_writes = Some(RenderPassTimestampWrites::new(&occlusion));
+    desc.occlusion_query_set = Some(&timestamp);
+    assert_rejects(
+        run(&desc, &[depth_stencil(1)]),
+        "occlusion query set must have the occlusion type",
+    );
 }
 
 #[test]
