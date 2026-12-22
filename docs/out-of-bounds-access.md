@@ -261,3 +261,13 @@ crates/core/tests/out_of_bounds_access_check.rs:400:fn the_two_buffer_guarantees
 ### CI の run
 
 5/6 のマージを含む main の push の run は `49868165127`（head は `dfe1a570eb51667a4119f75d8117bec2d60aa31b`）。
+
+## 鍵が問う内容
+
+| 定数 | 問う内容 |
+| ---- | -------- |
+| `OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED` | バッファの範囲を超えるアクセスが、そのバッファに結び付いたメモリの範囲に収まるかを問う鍵。 |
+| `OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO` | 束縛した範囲を超えるバッファの読み出しが 0 を返し、書き込みが捨てられるかを問う鍵。 |
+| `OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO` | 画像の範囲を超える読み出しが、RGB は 0、A は 0 か 1 になるかを問う鍵。 |
+| `OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING` | 資源を結び付けない束縛を device が許すかを問う鍵。 |
+| `OUT_OF_BOUNDS_ACCESS_PER_PIPELINE` | パイプライン単位の要求を受け付けるかを問う鍵。 |

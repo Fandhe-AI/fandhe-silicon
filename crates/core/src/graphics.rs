@@ -1497,8 +1497,8 @@ pub use display_info::{
 mod surface_config;
 pub use surface_config::{
     SurfaceCapabilities, SurfaceConfiguration, SurfaceFormatCapabilities, clamp_frame_latency,
-    default_surface_configuration, frame_latency_image_count, validate_surface_usage,
-    validate_surface_view_formats,
+    default_surface_configuration, frame_latency_image_count, validate_surface_format,
+    validate_surface_usage, validate_surface_view_formats,
 };
 
 mod pass_state;
