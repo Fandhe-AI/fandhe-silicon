@@ -1419,7 +1419,7 @@ struct RecordedBuffer {
     generation: u64,
 }
 
-/// 記録先に積んだバッファのコピー・クリア 1 件。`copy_buffer_to_buffer`・`clear_buffer` が照らしの後に積む。
+/// 記録先に積んだ 1 件。コピー・クリアは `copy_buffer_to_buffer`・`clear_buffer` が照らしの後に積む。
 ///
 /// 長さ 0 は積まないので、`size` は 1 以上。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1440,16 +1440,24 @@ enum TransferRecord {
     Timestamp(query::TimestampRecord),
     /// 問合せの結果の解決。`resolve_query_set` が照らしの後に積む。
     Resolve(query::ResolveRecord),
+    /// compute の dispatch 1 件。
+    #[cfg_attr(not(test), allow(dead_code))]
+    Dispatch(dispatch::DispatchRecord),
 }
 
 impl TransferRecord {
-    /// この記録が触るバッファを並びの順に返す。
+    /// この記録が触るバッファを並びの順（dispatch は slot の昇順）に返す。
     fn buffers(&self) -> Vec<RecordedBuffer> {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
             TransferRecord::Timestamp(_) => Vec::new(),
             TransferRecord::Resolve(record) => vec![record.dst],
+            TransferRecord::Dispatch(record) => record
+                .buffers
+                .iter()
+                .map(|&(_, buffer, _)| buffer)
+                .collect(),
         }
     }
 
@@ -1626,7 +1634,7 @@ fn check_clear_record(
 
 /// 投入の時に command buffer へ積む 1 件。バッファは識別子で指し、範囲は表の長さで照らし直した値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransferJob {
+enum TransferJob<'a> {
     Copy {
         src: u64,
         src_offset: u64,
@@ -1651,9 +1659,14 @@ enum TransferJob {
         dst: u64,
         dst_offset: u64,
     },
+    /// compute の dispatch。`target` が無い件は命令の列にできない。
+    Dispatch {
+        record: &'a dispatch::DispatchRecord,
+        target: Option<dispatch::DispatchTarget>,
+    },
 }
 
-impl TransferJob {
+impl TransferJob<'_> {
     /// この件が触るバッファの識別子を並びの順に返す。
     fn buffer_ids(&self) -> Vec<u64> {
         match self {
@@ -1661,6 +1674,11 @@ impl TransferJob {
             TransferJob::Clear { buffer, .. } => vec![*buffer],
             TransferJob::Timestamp { .. } => Vec::new(),
             TransferJob::Resolve { dst, .. } => vec![*dst],
+            TransferJob::Dispatch { record, .. } => record
+                .buffers
+                .iter()
+                .map(|(_, buffer, _)| buffer.buffer_id)
+                .collect(),
         }
     }
 }
@@ -1679,25 +1697,34 @@ fn check_recorded_range(offset: u64, size: u64, len: u64) -> Result<(), Contract
 /// 投入の時に、記録先ごとの記録の列を command buffer へ積む件の列へ組み立てる。device に触らない。
 ///
 /// `lookup` は識別子から（払い出しの世代, 長さ）を引く。先に全記録先の全記録の全バッファを並びの順に見て、表に無い・
-/// 表の世代が記録の世代と違う・記録の世代が今の世代と違うものがあれば、範囲を見ずに `InvalidArgument`。通れば各記録の
-/// 範囲を表の長さで照らし直す。記録先の分け方と並びはそのまま保つ。
+/// 表の世代が記録の世代と違う・記録の世代が今の世代と違うものがあれば、範囲を見ずに、最初に当たった記録の
+/// `InvalidArgument`（dispatch の束縛は slot を含む文）。通れば各記録の範囲と dispatch の `offset` を表の長さで照らし直す。
+/// 記録先の分け方と並びはそのまま保つ。dispatch の件の `target` は `None`。
 fn plan_transfers(
     groups: &[Vec<TransferRecord>],
     lookup: impl Fn(u64) -> Option<(u64, u64)>,
     current_generation: u64,
-) -> Result<Vec<Vec<TransferJob>>, ContractError> {
+) -> Result<Vec<Vec<TransferJob<'_>>>, ContractError> {
     let alive = |buffer: &RecordedBuffer| {
         buffer.generation == current_generation
             && lookup(buffer.buffer_id).map(|(generation, _)| generation) == Some(buffer.generation)
     };
-    if !groups
-        .iter()
-        .flatten()
-        .all(|record| record.buffers().iter().all(alive))
-    {
-        return Err(ContractError::InvalidArgument(
-            "a copied or cleared buffer was freed before submit".into(),
-        ));
+    for record in groups.iter().flatten() {
+        if let TransferRecord::Dispatch(dispatch) = record {
+            if let Some((slot, _, _)) = dispatch
+                .buffers
+                .iter()
+                .find(|(_, buffer, _)| !alive(buffer))
+            {
+                return Err(ContractError::InvalidArgument(format!(
+                    "a bound buffer was freed before submit (binding slot {slot})"
+                )));
+            }
+        } else if !record.buffers().iter().all(alive) {
+            return Err(ContractError::InvalidArgument(
+                "a copied or cleared buffer was freed before submit".into(),
+            ));
+        }
     }
     let length_of = |id: u64| {
         lookup(id)
@@ -1710,6 +1737,15 @@ fn plan_transfers(
             records
                 .iter()
                 .map(|record| match *record {
+                    TransferRecord::Dispatch(ref record) => {
+                        for &(_, buffer, offset) in &record.buffers {
+                            check_recorded_range(offset, 1, length_of(buffer.buffer_id)?)?;
+                        }
+                        Ok(TransferJob::Dispatch {
+                            record,
+                            target: None,
+                        })
+                    }
                     TransferRecord::Copy {
                         src,
                         src_offset,
@@ -1807,12 +1843,19 @@ enum TransferCommand<B> {
         dst: B,
         dst_offset: u64,
     },
+    /// compute の dispatch 1 件。
+    Dispatch {
+        target: dispatch::DispatchTarget,
+        constants: dispatch::DispatchConstants,
+        dims: [u32; 3],
+    },
 }
 
 /// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
 ///
 /// 各件の前に転送どうしのバリア（タイムスタンプの件は全段のバリア、解決の件は写しの段へのバリア）を 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
-/// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令、解決の件は区切りのバリアと写しの 2 命令になる。
+/// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令、解決の件は区切りのバリアと写しの 2 命令、dispatch の
+/// 件は転送どうしのバリアと dispatch の 2 命令になる。`target` の無い dispatch の件は `BackendFailure`。
 /// `buffer_of` は識別子から native のバッファを、`pool_of` は組の native の pool を引き、引けなければ `InvalidArgument`。
 fn command_plan<B: Copy>(
     jobs: &[TransferJob],
@@ -1824,6 +1867,20 @@ fn command_plan<B: Copy>(
     };
     let mut commands = Vec::new();
     for job in jobs {
+        if let TransferJob::Dispatch { record, target } = *job {
+            let target = target.ok_or_else(|| ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: "dispatch target is not resolved".into(),
+            })?;
+            commands.push(TransferCommand::TransferBarrier);
+            commands.push(TransferCommand::Dispatch {
+                target,
+                constants: record.constants,
+                dims: record.dims,
+            });
+            continue;
+        }
         if let TransferJob::Timestamp { query_set, index } = *job {
             // 同じ添字への先の書き込み（`BOTTOM_OF_PIPE`）をリセットの前に終わらせるため、転送どうしでなく全段のバリアを置く。
             commands.push(TransferCommand::QueryBarrier);
@@ -1883,7 +1940,9 @@ fn command_plan<B: Copy>(
                 offset,
                 size,
             },
-            TransferJob::Timestamp { .. } | TransferJob::Resolve { .. } => continue,
+            TransferJob::Timestamp { .. }
+            | TransferJob::Resolve { .. }
+            | TransferJob::Dispatch { .. } => continue,
         });
     }
     if !commands.is_empty() {
@@ -1928,6 +1987,8 @@ fn record_transfer_command(
     command: TransferCommand<vk::Buffer>,
 ) {
     match command {
+        // dispatch を含む投入は `issue_recorded` の入口で拒むので、ここには届かない。
+        TransferCommand::Dispatch { .. } => {}
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
             let (src_stage, dst_stage, src_access, dst_access) =
                 barrier_masks(matches!(command, TransferCommand::HostBarrier));
@@ -2840,7 +2901,7 @@ impl<F: FnMut() -> Option<PanicPayload>> Drop for OnReturn<F> {
     }
 }
 
-/// 開いている記録先の識別子と、その記録先に積んだコピー・クリアの列。`CommandEncoder` の破棄の hook を兼ねる。
+/// 開いている記録先の識別子と、その記録先に積んだ記録の列。`CommandEncoder` の破棄の hook を兼ねる。
 ///
 /// `create_encoder` が入れ、`submit` の `claim` と、投入されずに破棄されたときの `close` が外す。
 #[derive(Default)]
@@ -2879,6 +2940,17 @@ impl OpenEncoders {
         }
     }
 
+    /// 開いている全部の記録先にある、パイプライン `pipeline` の dispatch の件数。
+    fn dispatch_count(&self, pipeline: u64) -> usize {
+        self.lock()
+            .values()
+            .flatten()
+            .filter(
+                |record| matches!(record, TransferRecord::Dispatch(d) if d.pipeline == pipeline),
+            )
+            .count()
+    }
+
     /// 渡された識別子が全部開いていれば表から外し、各記録先の列を渡された順に返す。
     ///
     /// 1 つでも無い（0 を含む）・重複していれば `InvalidArgument` で、表は変えない。
@@ -2904,6 +2976,30 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     fn close(&self, id: u64) {
         self.lock().remove(&id);
     }
+}
+
+/// パイプラインの記述子セットの上限の照らし。`count` は記録した dispatch と使用中のセットの合計を数える。
+///
+/// 上限に届いたときだけ `reclaim` を 1 回呼んで数え直し、届いたままなら `CapacityExceeded`。
+fn check_set_limit<S>(
+    state: &mut S,
+    count: impl Fn(&S) -> usize,
+    reclaim: impl FnOnce(&mut S),
+) -> Result<(), ContractError> {
+    let capacity = compute::DESC_SET_POOL_CAPACITY;
+    let full = |used: usize| u32::try_from(used).map_or(true, |used| used >= capacity);
+    if !full(count(state)) {
+        return Ok(());
+    }
+    reclaim(state);
+    if !full(count(state)) {
+        return Ok(());
+    }
+    Err(ContractError::CapacityExceeded {
+        op: "dispatch_ex",
+        backend: BACKEND,
+        capacity,
+    })
 }
 
 /// 投入の部品の失敗の値。`VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`（device はロストへ移り、世代を取り直す）、
@@ -3033,9 +3129,12 @@ struct VulkanDevice {
     max_sampler_allocation_count: u32,
     /// compute の 1 段に束縛できる storage buffer の数の上限。`open_device` が捕捉する。
     max_compute_storage_buffers: u32,
+    /// storage buffer の `offset` が守る倍数（`minStorageBufferOffsetAlignment`）。`open_device` が捕捉する。
+    min_storage_buffer_offset_alignment: u64,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
     samplers: Mutex<sampler::SamplerTable>,
-    /// compute パイプラインの表。専用の錠で、ほかの表・投入の錠と同時に持たない。
+    /// compute パイプラインの表。専用の錠。錠の順はバッファの表、投入済みの表、この表、開いている記録先。
+    /// この錠を持ったまま、前の 2 つを取らない。
     pipelines: Mutex<compute::PipelineTable>,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
@@ -3600,6 +3699,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
         max_compute_storage_buffers: compute::storage_buffer_limit(&properties.limits),
+        min_storage_buffer_offset_alignment: properties.limits.min_storage_buffer_offset_alignment,
         samplers: Mutex::new(sampler::SamplerTable::default()),
         pipelines: Mutex::new(compute::PipelineTable::default()),
         memory_types,
@@ -4620,7 +4720,7 @@ impl VulkanDevice {
 
     /// 記録先ごとの記録の列をバッファの表に照らし直し、command buffer に積んで投入し、通し番号を返す。
     ///
-    /// 照らし直しで外れれば何も積まずに `InvalidArgument` で、番号を消費しない。投入が通れば、記録が触ったバッファの
+    /// dispatch の記録があれば何も積まずに `Unsupported`。照らし直しで外れれば何も積まずに `InvalidArgument` で、番号を消費しない。投入が通れば、記録が触ったバッファの
     /// 最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
     fn issue_recorded(
         &self,
@@ -4630,6 +4730,13 @@ impl VulkanDevice {
         generation: u64,
         call: &'static str,
     ) -> Result<u64, ContractError> {
+        if groups
+            .iter()
+            .flatten()
+            .any(|record| matches!(record, TransferRecord::Dispatch(_)))
+        {
+            return Err(unsupported("submit"));
+        }
         let jobs = plan_transfers(
             groups,
             |id| {
@@ -4918,17 +5025,89 @@ impl CommandQueue for VulkanDevice {
         result
     }
 
+    /// 引数を照らし、全部を通っても `Unsupported` を返す。記録先・パイプラインの表は変えない。
+    ///
+    /// 照らす順は、ロスト、生成の門（閉じたビルドは `Unsupported`）、記録先、パイプラインの device と表、束縛のハンドル
+    /// （渡された順）、用途、`dispatch_dims`、slot と定数、`offset`、カーネルの事実、記述子セットの上限。
     fn dispatch_ex(
         &self,
-        _encoder: &mut CommandEncoder,
-        _pipeline: &PipelineHandle,
-        _bindings: &[Binding<'_>],
-        _consts: &[ConstantBinding<'_>],
-        _dispatch_dims: [u32; 3],
-        _threads_per_threadgroup: [u32; 3],
-        _threadgroup_memory: &[ThreadgroupMemory],
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
         self.check_not_lost()?;
+        if !compute::PIPELINE_CREATION_ENABLED {
+            return Err(unsupported("dispatch_ex"));
+        }
+        self.ensure_encoder_open(encoder)?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let id = pipeline.__backend_id();
+        let info = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dispatch_info(id);
+        let Some((slots, facts)) = info else {
+            return Err(ContractError::InvalidArgument(
+                "dispatch_ex: unknown pipeline".into(),
+            ));
+        };
+        let mut usages = Vec::with_capacity(bindings.len());
+        let buffer_args = {
+            let buffers = self.lock();
+            bindings
+                .iter()
+                .map(|binding| {
+                    let entry =
+                        check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))?;
+                    usages.push(entry.usage);
+                    Ok(dispatch::DispatchBufferArg {
+                        slot: binding.slot,
+                        buffer: RecordedBuffer {
+                            buffer_id: entry.buffer_id,
+                            generation: entry.generation,
+                        },
+                        offset: binding.offset,
+                        buffer_len: entry.allocation_len,
+                    })
+                })
+                .collect::<Result<Vec<_>, ContractError>>()?
+        };
+        for usage in usages {
+            check_transfer_usage("dispatch_ex", usage, UsageRole::StorageBinding)?;
+        }
+        dispatch::check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
+        let record =
+            dispatch::check_dispatch_record(id, &slots, &buffer_args, &const_args, dispatch_dims)?;
+        dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
+        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
+        dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
+        let within_limit = {
+            let mut state = self.lock_submit();
+            check_set_limit(
+                &mut *state,
+                |state| {
+                    let pipelines = self
+                        .pipelines
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let in_flight = pipelines
+                        .unfinished_sets(id, |sequence| state.submissions.is_unfinished(sequence));
+                    self.open.dispatch_count(id).saturating_add(in_flight)
+                },
+                |state| self.reclaim_submitted(state),
+            )
+        };
+        // 回収で観測したロストは、錠を全部放してからロストへ移す。
+        self.settle_observed_loss()?;
+        within_limit?;
         Err(unsupported("dispatch_ex"))
     }
 
@@ -11275,5 +11454,244 @@ mod on_complete_device_tests {
         assert_eq!(seen.len(), 1);
         assert_ne!(seen[0].0, CompletionState::Pending);
         assert_eq!(seen[0].1, std::thread::current().id());
+    }
+}
+
+/// dispatch の記録と投入の計画を、device に触らずに確かめる試験。
+#[cfg(test)]
+mod dispatch_plan_tests {
+    use ash::vk::Handle;
+
+    use super::*;
+
+    fn recorded(buffer_id: u64) -> RecordedBuffer {
+        RecordedBuffer {
+            buffer_id,
+            generation: 1,
+        }
+    }
+
+    /// 束縛が `(slot, バッファ, offset)` の dispatch。
+    fn dispatch_of(pipeline: u64, buffers: &[(u32, u64, u64)]) -> dispatch::DispatchRecord {
+        dispatch::DispatchRecord {
+            pipeline,
+            buffers: buffers
+                .iter()
+                .map(|&(slot, id, offset)| (slot, recorded(id), offset))
+                .collect(),
+            constants: dispatch::DispatchConstants {
+                bytes: [0; 128],
+                len: 0,
+            },
+            dims: [2, 3, 4],
+        }
+    }
+
+    fn bound(buffers: &[(u32, u64, u64)]) -> TransferRecord {
+        TransferRecord::Dispatch(dispatch_of(7, buffers))
+    }
+
+    fn copy(src: u64, dst: u64) -> TransferRecord {
+        TransferRecord::Copy {
+            src: recorded(src),
+            src_offset: 0,
+            dst: recorded(dst),
+            dst_offset: 0,
+            size: 4,
+        }
+    }
+
+    /// 識別子 1・2・3 が世代 1 で表にあり、長さは 16。
+    fn table(id: u64) -> Option<(u64, u64)> {
+        (1..=3).contains(&id).then_some((1, 16))
+    }
+
+    fn invalid(message: &str) -> ContractError {
+        ContractError::InvalidArgument(message.into())
+    }
+
+    // COMP-39
+    #[test]
+    fn a_freed_buffer_is_reported_by_the_first_record_that_uses_it() {
+        let copied = invalid("a copied or cleared buffer was freed before submit");
+        let slot = |n: u32| {
+            invalid(&format!(
+                "a bound buffer was freed before submit (binding slot {n})"
+            ))
+        };
+        let plan = |groups: &[Vec<TransferRecord>]| plan_transfers(groups, table, 1).map(|_| ());
+        assert_eq!(
+            plan(&[vec![bound(&[(0, 9, 0)])], vec![copy(9, 1)]]),
+            Err(slot(0))
+        );
+        assert_eq!(
+            plan(&[vec![copy(9, 1)], vec![bound(&[(0, 9, 0)])]]),
+            Err(copied)
+        );
+        assert_eq!(
+            plan(&[vec![copy(1, 2), bound(&[(0, 1, 0), (3, 9, 0)])]]),
+            Err(slot(3))
+        );
+        let reissued = |id: u64| table(id).map(|(_, len)| (2, len));
+        assert_eq!(
+            plan_transfers(&[vec![bound(&[(5, 1, 0)])]], reissued, 1).map(|_| ()),
+            Err(slot(5))
+        );
+        // 解放済みの照らしは、前の記録の範囲の照らしより先。
+        let wide = TransferRecord::Clear {
+            buffer: recorded(1),
+            offset: 8,
+            size: 16,
+        };
+        assert_eq!(plan(&[vec![wide, bound(&[(0, 9, 0)])]]), Err(slot(0)));
+    }
+
+    #[test]
+    fn dispatch_offsets_are_rechecked_and_the_target_is_left_unset() {
+        let outside = invalid("recorded transfer range exceeds the buffer");
+        for offset in [16, 17, u64::MAX] {
+            let groups = [vec![bound(&[(0, 1, offset)])]];
+            assert_eq!(
+                plan_transfers(&groups, table, 1).map(|_| ()),
+                Err(outside.clone())
+            );
+        }
+        let groups = [vec![bound(&[(0, 1, 15), (1, 2, 0)])]];
+        let jobs = plan_transfers(&groups, table, 1).expect("plan");
+        assert!(matches!(
+            jobs[0][..],
+            [TransferJob::Dispatch { target: None, .. }]
+        ));
+        assert_eq!(jobs[0][0].buffer_ids(), [1, 2]);
+    }
+
+    #[test]
+    fn dispatch_jobs_get_a_transfer_barrier_and_need_a_target() {
+        let record = dispatch_of(7, &[(0, 1, 0)]);
+        let target = dispatch::DispatchTarget {
+            pipeline: vk::Pipeline::from_raw(1),
+            layout: vk::PipelineLayout::from_raw(2),
+            set: vk::DescriptorSet::from_raw(3),
+        };
+        let pool = vk::QueryPool::from_raw(4);
+        let copy = TransferJob::Copy {
+            src: 1,
+            src_offset: 0,
+            dst: 2,
+            dst_offset: 0,
+            size: 4,
+        };
+        let bound = TransferJob::Dispatch {
+            record: &record,
+            target: Some(target),
+        };
+        let resolve = TransferJob::Resolve {
+            query_set: 1,
+            first: 0,
+            count: 1,
+            dst: 2,
+            dst_offset: 0,
+        };
+        let command = TransferCommand::Dispatch {
+            target,
+            constants: record.constants,
+            dims: [2, 3, 4],
+        };
+        assert_eq!(
+            command_plan(&[copy, bound, bound, resolve, bound], Some, |_| Some(pool)),
+            Ok(vec![
+                TransferCommand::TransferBarrier,
+                TransferCommand::Copy {
+                    src: 1,
+                    src_offset: 0,
+                    dst: 2,
+                    dst_offset: 0,
+                    size: 4,
+                },
+                TransferCommand::TransferBarrier,
+                command,
+                TransferCommand::TransferBarrier,
+                command,
+                TransferCommand::ResolveBarrier,
+                TransferCommand::CopyQueryResults {
+                    pool,
+                    first: 0,
+                    count: 1,
+                    dst: 2,
+                    dst_offset: 0,
+                },
+                TransferCommand::TransferBarrier,
+                command,
+                TransferCommand::HostBarrier,
+            ])
+        );
+        let unset = TransferJob::Dispatch {
+            record: &record,
+            target: None,
+        };
+        assert_eq!(
+            command_plan(&[unset], Some, |_| None),
+            Err(ContractError::BackendFailure {
+                op: "submit",
+                backend: BackendKind::Vulkan,
+                detail: "dispatch target is not resolved".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn dispatch_bindings_count_as_uses_of_an_unconfirmed_destination() {
+        let mut ledger = ResolveLedger::new();
+        ledger.register_resolve(2, 1);
+        let used = [vec![bound(&[(0, 1, 0), (1, 2, 0)])]];
+        assert!(query::check_submission_resolves(&used, &ledger).is_err());
+        let unused = [vec![bound(&[(0, 1, 0)])]];
+        assert_eq!(
+            query::check_submission_resolves(&unused, &ledger),
+            Ok(Vec::new())
+        );
+    }
+
+    // BIND-32
+    #[test]
+    fn set_limit_counts_every_open_encoder_and_reclaims_only_when_full() {
+        let open = OpenEncoders::default();
+        for id in [1, 2] {
+            open.open(id);
+        }
+        let record = |encoder: u64, pipeline: u64| {
+            let record = TransferRecord::Dispatch(dispatch_of(pipeline, &[]));
+            assert_eq!(open.record(encoder, record), Ok(()));
+        };
+        // `state` は（終わっていない投入のセットの数, 回収の回数）。回収は `freed` 個を空ける。
+        let check = |in_flight: usize, freed: usize| {
+            let mut state = (in_flight, 0);
+            let result = check_set_limit(
+                &mut state,
+                |state| open.dispatch_count(7).saturating_add(state.0),
+                |state| {
+                    state.0 = state.0.saturating_sub(freed);
+                    state.1 += 1;
+                },
+            );
+            (result, state.1)
+        };
+        let full = Err(ContractError::CapacityExceeded {
+            op: "dispatch_ex",
+            backend: BackendKind::Vulkan,
+            capacity: 4,
+        });
+        for encoder in [1, 1, 2] {
+            record(encoder, 7);
+        }
+        record(2, 8);
+        assert_eq!(check(0, 0), (Ok(()), 0));
+        assert_eq!(check(1, 0), (full.clone(), 1));
+        assert_eq!(check(1, 1), (Ok(()), 1));
+        record(2, 7);
+        assert_eq!(check(0, 0), (full.clone(), 1));
+        assert_eq!(check(usize::MAX, 0), (full, 1));
+        __BackendSharedEncoderCloser::close(&open, 2);
+        assert_eq!(check(0, 0), (Ok(()), 0));
     }
 }
