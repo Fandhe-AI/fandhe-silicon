@@ -1,7 +1,8 @@
 //! 成果物キャッシュの照合の部品の置き場（TASK-483・ART-52 のポインタ）。
 //!
 //! 現状はエントリの型 [`CacheEntry`]・読み込み時の照合（[`RejectReason`]・[`LoadOutcome`]・[`verify_entry`]）・
-//! エントリを複数持つ最小のメモリ上の入れ物 [`CacheStore`]・背後実装へ渡す直前のバイト列の SHA-256 を記録する台帳 [`Ledger`] を持つ。保存先は持たない（後の段で扱う）。
+//! エントリを複数持つ最小のメモリ上の入れ物 [`CacheStore`]・背後実装へ渡す直前のバイト列の SHA-256 を記録する台帳 [`Ledger`] を持つ。
+//! 保存先は呼び出し側が trait [`CacheStorage`] で与え、区画は [`IsolationKey`] で表す（保存は [`store_entry`]、読み込みと照合は [`load_entry`]）。
 //! `fandhe-silicon-exec` / `fandhe-silicon-contract` が成果物を保存・復元するときに、
 //! キーとバイト列とそのバイト列の SHA-256 を組にして受け渡すための共通の型である。
 //!
@@ -11,6 +12,7 @@
 //! SHA-256 は完全性の識別のためのもので、認証や改ざん耐性（秘密の比較・MAC）の用途は対象外。
 //! 秘密を比べないので、ダイジェストの比較は定数時間でなくてよい。
 
+use crate::error::ContractError;
 use crate::execution::CacheKey;
 use crate::hash::sha256_bytes;
 
@@ -109,6 +111,169 @@ pub fn verify_entry(entry: &CacheEntry, requested: &CacheKey) -> Result<(), Reje
         return Err(RejectReason::HashMismatch);
     }
     Ok(())
+}
+
+/// 保存先の区画を表すキー（意味を解釈しないバイト列）。
+///
+/// [`CacheKey`] には含めず、[`CacheStorage`] の呼び出しに別の引数で渡す。`Debug` は長さだけを出す。
+///
+/// ```
+/// use fandhe_silicon_core::artifact_cache::IsolationKey;
+///
+/// assert!(IsolationKey::new(b"").is_err());
+/// let max = vec![7u8; IsolationKey::MAX_BYTES];
+/// assert_eq!(IsolationKey::new(&max).unwrap().as_bytes(), max.as_slice());
+/// assert!(IsolationKey::new(&vec![7u8; IsolationKey::MAX_BYTES + 1]).is_err());
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct IsolationKey {
+    bytes: Vec<u8>,
+}
+
+impl IsolationKey {
+    /// 受け付けるバイト列の長さの上限。
+    pub const MAX_BYTES: usize = 256;
+
+    /// バイト列を写して区画のキーを作る。
+    ///
+    /// # Errors
+    ///
+    /// 空、または [`IsolationKey::MAX_BYTES`] を超える長さは [`ContractError::InvalidArgument`]。
+    pub fn new(bytes: &[u8]) -> Result<Self, ContractError> {
+        if bytes.is_empty() || bytes.len() > Self::MAX_BYTES {
+            return Err(ContractError::InvalidArgument(format!(
+                "isolation key must be 1 to {} bytes, got {}",
+                Self::MAX_BYTES,
+                bytes.len()
+            )));
+        }
+        Ok(Self {
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    /// 区画のキーのバイト列。
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl std::fmt::Debug for IsolationKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IsolationKey")
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// 呼び出し側が実装する、エントリの保存先。
+///
+/// 区画とキーに合うエントリを返すのは実装する側の責務である。
+pub trait CacheStorage {
+    /// 区画とキーに対応するバイト列と SHA-256 を返す。無ければ `None`。
+    fn load(&self, scope: &IsolationKey, key: &CacheKey) -> Option<(Vec<u8>, [u8; 32])>;
+
+    /// バイト列と SHA-256 を区画とキーに対応づけて保存する。
+    ///
+    /// 渡された SHA-256 はそのまま保存し、[`CacheStorage::load`] で返す。
+    ///
+    /// # Errors
+    ///
+    /// 保存できなかったときは実装が選んだ [`ContractError`] を返す。
+    fn store(
+        &self,
+        scope: &IsolationKey,
+        key: &CacheKey,
+        bytes: &[u8],
+        sha256: &[u8; 32],
+    ) -> Result<(), ContractError>;
+}
+
+/// バイト列の SHA-256 を計算し、[`CacheStorage::store`] を 1 回呼ぶ。
+///
+/// ```
+/// use std::cell::RefCell;
+/// use std::collections::HashMap;
+///
+/// use fandhe_silicon_core::artifact_cache::{
+///     CacheStorage, IsolationKey, RejectReason, load_entry, store_entry,
+/// };
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::execution::CacheKey;
+///
+/// #[derive(Default)]
+/// struct Memory(RefCell<HashMap<(Vec<u8>, CacheKey), (Vec<u8>, [u8; 32])>>);
+///
+/// impl CacheStorage for Memory {
+///     fn load(&self, scope: &IsolationKey, key: &CacheKey) -> Option<(Vec<u8>, [u8; 32])> {
+///         self.0.borrow().get(&(scope.as_bytes().to_vec(), *key)).cloned()
+///     }
+///
+///     fn store(
+///         &self,
+///         scope: &IsolationKey,
+///         key: &CacheKey,
+///         bytes: &[u8],
+///         sha256: &[u8; 32],
+///     ) -> Result<(), ContractError> {
+///         self.0
+///             .borrow_mut()
+///             .insert((scope.as_bytes().to_vec(), *key), (bytes.to_vec(), *sha256));
+///         Ok(())
+///     }
+/// }
+///
+/// let storage = Memory::default();
+/// let scope = IsolationKey::new(b"area-1")?;
+/// let key = CacheKey {
+///     source_hash: 1,
+///     compiler_id: "c",
+///     compiler_version: 1,
+///     target: "t",
+///     options_hash: 0,
+///     bounds_checked: true,
+///     specialization_hash: 0,
+///     driver_version: None,
+/// };
+/// assert_eq!(load_entry(&storage, &scope, &key), Err(RejectReason::KeyMismatch));
+/// store_entry(&storage, &scope, &key, b"artifact")?;
+/// let entry = load_entry(&storage, &scope, &key).unwrap();
+/// assert_eq!(entry.bytes(), b"artifact");
+/// # Ok::<(), ContractError>(())
+/// ```
+///
+/// # Errors
+///
+/// [`CacheStorage::store`] の `Err` をそのまま返す。
+pub fn store_entry(
+    storage: &dyn CacheStorage,
+    scope: &IsolationKey,
+    key: &CacheKey,
+    bytes: &[u8],
+) -> Result<(), ContractError> {
+    storage.store(scope, key, bytes, &sha256_bytes(bytes))
+}
+
+/// [`CacheStorage::load`] を 1 回呼び、返った内容を [`verify_entry`] で照合する。
+///
+/// 確かめるのはバイト列と返った SHA-256 の一致だけである。
+/// 別のキー・別の区画の内容をその SHA-256 と一緒に返されると通る。
+/// SHA-256 は完全性の識別で、改ざんへの耐性ではない。
+///
+/// # Errors
+///
+/// 保存先が `None` を返せば [`RejectReason::KeyMismatch`]、
+/// SHA-256 が一致しなければ [`RejectReason::HashMismatch`]。
+pub fn load_entry(
+    storage: &dyn CacheStorage,
+    scope: &IsolationKey,
+    key: &CacheKey,
+) -> Result<CacheEntry, RejectReason> {
+    let (bytes, sha256) = storage.load(scope, key).ok_or(RejectReason::KeyMismatch)?;
+    let entry = CacheEntry::from_parts(*key, bytes, sha256);
+    verify_entry(&entry, key)?;
+    Ok(entry)
 }
 
 /// エントリを複数持つ最小のメモリ上の入れ物。
@@ -222,6 +387,33 @@ mod tests {
                 RejectReason::KeyMismatch | RejectReason::HashMismatch => {}
             }
         }
+    }
+
+    #[test]
+    fn isolation_key_accepts_one_to_max_bytes() {
+        assert!(matches!(
+            IsolationKey::new(&[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        for len in [1, IsolationKey::MAX_BYTES] {
+            let bytes = vec![0x7a; len];
+            assert_eq!(IsolationKey::new(&bytes).unwrap().as_bytes(), bytes);
+        }
+        assert!(matches!(
+            IsolationKey::new(&vec![0x7a; IsolationKey::MAX_BYTES + 1]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn isolation_key_bytes_do_not_appear_in_messages() {
+        let hidden = |s: &str| !s.contains("zq") && !s.contains("122, 113");
+        let key = IsolationKey::new(b"zqzqzq").unwrap();
+        assert!(hidden(&format!("{key:?}")));
+        let over = b"zq".repeat(IsolationKey::MAX_BYTES);
+        let err = IsolationKey::new(&over).unwrap_err();
+        assert!(hidden(&err.to_string()));
+        assert!(hidden(&format!("{err:?}")));
     }
 
     #[test]
