@@ -102,6 +102,21 @@ fn options_default_has_no_conditions() {
     assert!(d.compatible_surface.is_none());
 }
 
+// DEV-252
+#[test]
+fn options_default_asks_for_core_level() {
+    let base: AdapterOptions = AdapterOptions::default();
+    assert_eq!(base.feature_level, FeatureLevel::Core);
+
+    let mut o: AdapterOptions = AdapterOptions::default();
+    o.feature_level = FeatureLevel::Compatibility;
+    assert_eq!(o.feature_level, FeatureLevel::Compatibility);
+    assert_eq!(o.power_preference, PowerPreference::None);
+    assert!(!o.force_fallback_adapter);
+    assert!(o.compatible_surface.is_none());
+    assert_ne!(o, base);
+}
+
 // DEV-262
 #[test]
 fn info_new_keeps_backend_and_type() {
