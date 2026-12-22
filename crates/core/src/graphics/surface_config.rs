@@ -386,6 +386,11 @@ mod tests {
         ));
         assert!(m.contains("Rgba8UnormSrgb"), "{m}");
         assert!(!m.contains("Rgba32Float"), "{m}");
+        let m = message(validate_surface_view_formats(
+            F::Bgra8Unorm,
+            &[F::Bgra8UnormSrgb, F::Rgba8Unorm, F::Bgra8Unorm],
+        ));
+        assert!(m.contains("entry Rgba8Unorm "), "{m}");
     }
 
     #[test]

@@ -51,7 +51,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 
 ## 表示先の能力と設定の型（2/5）
 
-どの型も `#[non_exhaustive]` で、欄は公開。derive は `Debug`・`Clone`・`PartialEq`・`Eq`、`SurfaceFormatCapabilities` は加えて `Copy`。能力の 2 型は、受けた値を検査せずに持つ。
+どの型も `#[non_exhaustive]` で、欄は公開。derive は `Debug`・`Clone`・`PartialEq`・`Eq`、`SurfaceFormatCapabilities` は加えて `Copy`。
 
 | 型 | 欄 | 欄の型 |
 | -- | -- | ------ |
