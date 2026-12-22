@@ -29,7 +29,7 @@ rc=0
 # 本体の一時ディレクトリを `work` の下に置き、出力の一時パスの確かめが効くようにする。
 mkdir "${work}/bin" "${work}/nocargo" "${work}/tmp"
 
-# 偽の cargo。--target・Cargo.toml の feature・src/lib.rs の経路から答えを決め、FAKE_MODE で 1 行だけ変える。
+# 偽の cargo。--target・Cargo.toml の feature・src/lib.rs の経路から出力を決め、FAKE_MODE で 1 行だけ変える。
 cat >"${work}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "ARGS: $*" >>"${FAKE_LOG}"
@@ -232,10 +232,18 @@ one_ng no-code "${R_WINDOWS_OFF}"
 one_ng pass-row-fails "${R_WINDOWS_MODULE}" "error[E0425]: cannot find value \`boom\`"
 # 一時パスとリポジトリのパスを含む `error` の行は出さない。
 one_ng path-leak "${R_WINDOWS_MODULE}" "error: could not compile" "!failed to parse manifest" "!failed to read"
-# TMPDIR の末尾が `/` でも同じ。
+# TMPDIR の末尾が `/` でも同じ。`//` を畳む mktemp でも効くよう、テンプレートの親の部分をそのまま返す。
+mkdir "${work}/shim"
+cat >"${work}/shim/mktemp" <<'EOF'
+#!/usr/bin/env bash
+out="$("${REAL_MKTEMP}" "$@")" || exit 1
+printf '%s/%s\n' "${2%/*}" "${out##*/}"
+EOF
+chmod +x "${work}/shim/mktemp"
+real_mktemp="$(command -v mktemp)"
 : >"${LOG_F}"
 rc=0
-TMPDIR="${work}/tmp/" PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE=path-leak \
+REAL_MKTEMP="${real_mktemp}" TMPDIR="${work}/tmp/" PATH="${work}/shim:${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE=path-leak \
   FAKE_LOCK="${ROOT_DIR}/Cargo.lock" FAKE_ROOT="${ROOT_DIR}" "${TOOL}" >"${OUT_F}" 2>"${ERR_F}" || rc=$?
 expect "path-leak-slash" 1 "${R_WINDOWS_MODULE} result=ng" "1 probe(s) failed" \
   "!failed to parse manifest" "!failed to read" "${NO_ROOT}"
