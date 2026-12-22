@@ -48,6 +48,7 @@ private spec 側の記録に従う（ポインタのみ）。
 push constant 128 バイト）、compute パイプライン、shader module の破棄、記述子 pool（4 セット分）の順。
 pool の大きさは storage buffer が `4 × slots の数` 個で、`slots` が空なら 1 個。
 途中で失敗したら、作った物を逆の順に 1 回ずつ破棄してから返し、表も次の識別子も変えない。
+表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持つ（`docs/vulkan-dispatch-record.md`）。
 
 識別子は 1 から払い出し、再利用しない。尽きたら下位の API を呼ばずに
 `BackendFailure { op: "create_pipeline", detail: "pipeline id space is exhausted" }` を返す。

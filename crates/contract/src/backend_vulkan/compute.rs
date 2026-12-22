@@ -4,6 +4,7 @@
 //! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の
 //! 入力だけを下位の作成へ進める。ほかの入力とほかのビルドには `Unsupported` を返す。
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。
+//! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持つ。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
+use super::dispatch::{BindingWrite, KernelFacts};
 use super::{BACKEND, VulkanDevice};
 
 /// 失敗の値に載せる操作の名前。
@@ -27,7 +29,7 @@ const OP: &str = "create_pipeline";
 const PUSH_CONSTANT_CAPACITY: u32 = 128;
 
 /// 1 つのパイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
-const DESC_SET_POOL_CAPACITY: u32 = 4;
+pub(super) const DESC_SET_POOL_CAPACITY: u32 = 4;
 
 /// compute パイプラインの生成の門。真になるのはこの crate の単体試験のビルドだけ。
 /// 偽のビルドの `create_pipeline` は、パイプライン生成の下位の API を呼ばない。
@@ -73,6 +75,32 @@ const ADMITTED_WORDS: [u32; 34] = [
 
 /// `ADMITTED_WORDS` の compute の入口名。
 const ADMITTED_ENTRY_POINT: &CStr = c"k";
+
+/// 門が通すカーネル 1 件の語の列・入口名・事実。
+struct AdmittedKernel {
+    words: &'static [u32],
+    entry_point: &'static CStr,
+    facts: KernelFacts,
+}
+
+/// 門が通すカーネルの表。
+static ADMITTED_KERNELS: [AdmittedKernel; 1] = [AdmittedKernel {
+    words: &ADMITTED_WORDS,
+    entry_point: ADMITTED_ENTRY_POINT,
+    facts: KernelFacts {
+        storage_slots: &[],
+        constant_bytes: 0,
+        local_size: [1, 1, 1],
+        threadgroup_memory_bytes: 0,
+    },
+}];
+
+/// 語の列と入口名が完全に一致する表の行。
+fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
+    ADMITTED_KERNELS
+        .iter()
+        .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
+}
 
 /// 下位の作成へ進めてよいか。門が開いていて、語の列と入口名が固定の値と完全に一致するときだけ真。
 ///
@@ -430,12 +458,97 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 }
 
+/// 記述子セットの確保と書き込みの呼び出し。
+#[cfg_attr(not(test), allow(dead_code))]
+trait DescriptorSetCalls {
+    fn allocate_set(
+        &self,
+        pool: vk::DescriptorPool,
+        set_layout: vk::DescriptorSetLayout,
+    ) -> Result<vk::DescriptorSet, vk::Result>;
+    fn write_set(&self, set: vk::DescriptorSet, writes: &[BindingWrite<vk::Buffer>]);
+}
+
+/// 確保した記述子セット 1 つと、最後に使った投入の通し番号。
+struct DescriptorSlot {
+    #[cfg_attr(not(test), allow(dead_code))]
+    set: vk::DescriptorSet,
+    last_submission: Option<u64>,
+}
+
+/// 1 つのパイプラインの記述子セットの空きの管理。
+#[derive(Default)]
+struct DescriptorSets {
+    slots: Vec<DescriptorSlot>,
+}
+
+impl DescriptorSets {
+    /// 使えるセットを 1 つ取り、`writes` が空でなければ書く。
+    ///
+    /// 使っていないか、使った投入が終わり、`taken`（同じ投入の中で取ったセット）に無いものを先に使い、無ければ
+    /// `DESC_SET_POOL_CAPACITY` まで確保する。それも無ければ `Ok(None)`。確保の失敗は表を変えずに結果コードを返す。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn take(
+        &mut self,
+        calls: &impl DescriptorSetCalls,
+        pool: vk::DescriptorPool,
+        set_layout: vk::DescriptorSetLayout,
+        writes: &[BindingWrite<vk::Buffer>],
+        taken: &[vk::DescriptorSet],
+        unfinished: impl Fn(u64) -> bool,
+    ) -> Result<Option<vk::DescriptorSet>, vk::Result> {
+        let reusable = self.slots.iter().find(|slot| {
+            !slot.last_submission.is_some_and(&unfinished) && !taken.contains(&slot.set)
+        });
+        let set = match reusable {
+            Some(slot) => slot.set,
+            None => {
+                if u32::try_from(self.slots.len()).map_or(true, |n| n >= DESC_SET_POOL_CAPACITY) {
+                    return Ok(None);
+                }
+                let set = calls.allocate_set(pool, set_layout)?;
+                self.slots.push(DescriptorSlot {
+                    set,
+                    last_submission: None,
+                });
+                set
+            }
+        };
+        if !writes.is_empty() {
+            calls.write_set(set, writes);
+        }
+        Ok(Some(set))
+    }
+
+    /// 投入が通った後に、使ったセットへ投入の通し番号を付ける。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn mark_submitted(&mut self, used: &[vk::DescriptorSet], sequence: u64) {
+        for slot in &mut self.slots {
+            if used.contains(&slot.set) {
+                slot.last_submission = Some(sequence);
+            }
+        }
+    }
+
+    /// 終わっていない投入が使うセットの数。
+    fn unfinished_count(&self, unfinished: impl Fn(u64) -> bool) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.last_submission.is_some_and(&unfinished))
+            .count()
+    }
+}
+
 /// 1 つのパイプラインが持ち続ける物。shader module は持たない。
 struct PipelineObjects {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
+    /// binding の番号。作成に渡した `slots` の順のまま。
+    slots: Vec<u32>,
+    facts: &'static KernelFacts,
+    sets: DescriptorSets,
 }
 
 /// device が持つ compute パイプラインの表。識別子は 1 から払い出し、再利用しない。
@@ -443,6 +556,22 @@ struct PipelineObjects {
 pub(super) struct PipelineTable {
     last_id: u64,
     map: BTreeMap<u64, PipelineObjects>,
+}
+
+impl PipelineTable {
+    /// 識別子のパイプラインの `slots` の写しと事実。表に無ければ `None`。
+    pub(super) fn dispatch_info(&self, id: u64) -> Option<(Vec<u32>, &'static KernelFacts)> {
+        self.map
+            .get(&id)
+            .map(|objects| (objects.slots.clone(), objects.facts))
+    }
+
+    /// 識別子のパイプラインで、終わっていない投入が使うセットの数。表に無ければ 0。
+    pub(super) fn unfinished_sets(&self, id: u64, unfinished: impl Fn(u64) -> bool) -> usize {
+        self.map
+            .get(&id)
+            .map_or(0, |objects| objects.sets.unfinished_count(unfinished))
+    }
 }
 
 /// shader module から set layout・pipeline layout・パイプラインを順に作る。失敗したら、ここで作った物を逆の順に
@@ -477,6 +606,7 @@ fn create_from_module(
 fn create_objects(
     calls: &impl PipelineCalls,
     plan: &PipelinePlan<'_>,
+    facts: &'static KernelFacts,
 ) -> Result<PipelineObjects, (PipelineCall, vk::Result)> {
     let module = calls
         .create_shader_module(plan.words)
@@ -490,6 +620,9 @@ fn create_objects(
             layout,
             set_layout,
             pool,
+            slots: plan.bindings.clone(),
+            facts,
+            sets: DescriptorSets::default(),
         }),
         Err(result) => {
             calls.destroy_pipeline(pipeline);
@@ -505,6 +638,7 @@ fn create_and_register(
     calls: &impl PipelineCalls,
     table: &mut PipelineTable,
     plan: &PipelinePlan<'_>,
+    facts: &'static KernelFacts,
     generation: u64,
 ) -> Result<u64, ContractError> {
     let id = table
@@ -515,7 +649,7 @@ fn create_and_register(
             backend: BACKEND,
             detail: "pipeline id space is exhausted".to_string(),
         })?;
-    let objects = create_objects(calls, plan)
+    let objects = create_objects(calls, plan, facts)
         .map_err(|(call, result)| pipeline_failure(call, result, generation))?;
     table.last_id = id;
     table.map.insert(id, objects);
@@ -560,6 +694,10 @@ impl ComputeOps for VulkanDevice {
         if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {
             return Err(super::unsupported(OP));
         }
+        let Some(kernel) = admitted_kernel(plan.words, &plan.entry_point) else {
+            return Err(super::unsupported(OP));
+        };
+        let facts = &kernel.facts;
         let Some(device) = self.native.device.as_ref() else {
             return Err(ContractError::DeviceUnavailable(
                 "create_pipeline: device is not open".to_string(),
@@ -572,7 +710,7 @@ impl ComputeOps for VulkanDevice {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let generation = self.current_generation();
-            let result = create_and_register(&calls, &mut table, &plan, generation);
+            let result = create_and_register(&calls, &mut table, &plan, facts, generation);
             if matches!(result, Err(ContractError::DeviceLost { .. })) {
                 self.note_loss(vk::Result::ERROR_DEVICE_LOST);
             }
@@ -1043,7 +1181,7 @@ mod tests {
             Ok(plan) => plan,
             Err(error) => panic!("{error}"),
         };
-        create_and_register(calls, table, &plan, generation)
+        create_and_register(calls, table, &plan, &ADMITTED_KERNELS[0].facts, generation)
     }
 
     /// 成功の呼び出しの列。作った値は module、set layout、pipeline layout、pipeline、pool の順に 1〜5。
@@ -1198,6 +1336,147 @@ mod tests {
             assert!(binding.stage_flags == vk::ShaderStageFlags::COMPUTE);
         }
         assert!(set_layout_bindings(&[]).is_empty());
+    }
+
+    #[test]
+    fn admitted_kernel_table_holds_the_fixed_facts() {
+        assert_eq!(ADMITTED_KERNELS.len(), 1);
+        let kernel = admitted_kernel(&ADMITTED_WORDS, c"k").expect("the fixed kernel");
+        assert!(kernel.facts.storage_slots.is_empty());
+        assert_eq!(kernel.facts.constant_bytes, 0);
+        assert_eq!(kernel.facts.local_size, [1, 1, 1]);
+        assert_eq!(kernel.facts.threadgroup_memory_bytes, 0);
+        assert!(admitted_kernel(&ADMITTED_WORDS, c"main").is_none());
+        assert!(admitted_kernel(&ADMITTED_WORDS[..33], c"k").is_none());
+    }
+
+    #[test]
+    fn a_registered_pipeline_keeps_its_slots_and_facts() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&calls, &mut table, 1), Ok(1));
+        let (slots, facts) = table.dispatch_info(1).expect("the registered pipeline");
+        assert_eq!(slots, [0, 1]);
+        assert!(std::ptr::eq(facts, &ADMITTED_KERNELS[0].facts));
+        assert!(table.dispatch_info(2).is_none());
+        assert_eq!(table.unfinished_sets(1, |_| true), 0);
+        assert_eq!(table.unfinished_sets(2, |_| true), 0);
+    }
+
+    /// 確保と書き込みを記録する。確保した値は 1 からの連番。
+    #[derive(Default)]
+    struct SetRecorder {
+        made: Cell<u64>,
+        writes: RefCell<Vec<(u64, usize)>>,
+        fail: Cell<Option<vk::Result>>,
+    }
+
+    impl DescriptorSetCalls for SetRecorder {
+        fn allocate_set(
+            &self,
+            _pool: vk::DescriptorPool,
+            _set_layout: vk::DescriptorSetLayout,
+        ) -> Result<vk::DescriptorSet, vk::Result> {
+            if let Some(result) = self.fail.get() {
+                return Err(result);
+            }
+            self.made.set(self.made.get() + 1);
+            Ok(vk::DescriptorSet::from_raw(self.made.get()))
+        }
+
+        fn write_set(&self, set: vk::DescriptorSet, writes: &[BindingWrite<vk::Buffer>]) {
+            self.writes.borrow_mut().push((set.as_raw(), writes.len()));
+        }
+    }
+
+    /// セットを 1 つ取り、値を素の数で返す。
+    fn take(
+        sets: &mut DescriptorSets,
+        calls: &SetRecorder,
+        writes: &[BindingWrite<vk::Buffer>],
+        taken: &[u64],
+        unfinished: &[u64],
+    ) -> Result<Option<u64>, vk::Result> {
+        let taken: Vec<_> = taken
+            .iter()
+            .map(|&raw| vk::DescriptorSet::from_raw(raw))
+            .collect();
+        sets.take(
+            calls,
+            vk::DescriptorPool::null(),
+            vk::DescriptorSetLayout::null(),
+            writes,
+            &taken,
+            |sequence| unfinished.contains(&sequence),
+        )
+        .map(|set| set.map(Handle::as_raw))
+    }
+
+    fn one_write() -> [BindingWrite<vk::Buffer>; 1] {
+        [BindingWrite {
+            slot: 0,
+            buffer: vk::Buffer::null(),
+            offset: 0,
+            range: 4,
+        }]
+    }
+
+    #[test]
+    fn descriptor_sets_are_allocated_up_to_four_and_reused_after_completion() {
+        let calls = SetRecorder::default();
+        let mut sets = DescriptorSets::default();
+        let writes = one_write();
+        let mut taken = Vec::new();
+        for expected in 1..=4 {
+            assert_eq!(
+                take(&mut sets, &calls, &writes, &taken, &[]),
+                Ok(Some(expected))
+            );
+            taken.push(expected);
+        }
+        // 同じ投入の中では 2 回渡さない。
+        assert_eq!(take(&mut sets, &calls, &writes, &taken, &[]), Ok(None));
+        assert_eq!(calls.writes.take(), [(1, 1), (2, 1), (3, 1), (4, 1)]);
+
+        for (index, sequence) in [(0, 10), (1, 11), (2, 12), (3, 13)] {
+            sets.mark_submitted(&[vk::DescriptorSet::from_raw(taken[index])], sequence);
+        }
+        assert_eq!(sets.unfinished_count(|s| s > 11), 2);
+        // 終わっていない投入のセットは渡さない。
+        let all = [10, 11, 12, 13];
+        assert_eq!(take(&mut sets, &calls, &writes, &[], &all), Ok(None));
+        assert_eq!(calls.writes.take(), []);
+        assert_eq!(
+            take(&mut sets, &calls, &writes, &[], &[10, 12, 13]),
+            Ok(Some(2))
+        );
+        assert_eq!(take(&mut sets, &calls, &writes, &[], &[]), Ok(Some(1)));
+        assert_eq!(calls.made.get(), 4);
+    }
+
+    #[test]
+    fn a_failed_allocation_leaves_the_sets_unchanged() {
+        let calls = SetRecorder::default();
+        let mut sets = DescriptorSets::default();
+        let writes = one_write();
+        calls.fail.set(Some(vk::Result::ERROR_OUT_OF_POOL_MEMORY));
+        assert_eq!(
+            take(&mut sets, &calls, &writes, &[], &[]),
+            Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY)
+        );
+        assert!(sets.slots.is_empty());
+        assert_eq!(calls.writes.take(), []);
+        calls.fail.set(None);
+        assert_eq!(take(&mut sets, &calls, &writes, &[], &[]), Ok(Some(1)));
+        assert_eq!(sets.slots.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_binding_list_is_not_written() {
+        let calls = SetRecorder::default();
+        let mut sets = DescriptorSets::default();
+        assert_eq!(take(&mut sets, &calls, &[], &[], &[]), Ok(Some(1)));
+        assert_eq!(calls.writes.take(), []);
     }
 
     #[test]
