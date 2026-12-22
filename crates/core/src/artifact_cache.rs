@@ -416,6 +416,95 @@ mod tests {
         assert!(hidden(&format!("{err:?}")));
     }
 
+    /// [`FixedStorage`] が記録する 1 回分の `store` の引数。
+    type StoredCall = (IsolationKey, CacheKey, Vec<u8>, [u8; 32]);
+
+    /// `load` は決めた内容を返し、`store` は受けた値を記録して決めた失敗を返す保存先。
+    #[derive(Default)]
+    struct FixedStorage {
+        content: Option<(Vec<u8>, [u8; 32])>,
+        store_error: Option<ContractError>,
+        stored: std::cell::RefCell<Vec<StoredCall>>,
+    }
+
+    impl CacheStorage for FixedStorage {
+        fn load(&self, _scope: &IsolationKey, _key: &CacheKey) -> Option<(Vec<u8>, [u8; 32])> {
+            self.content.clone()
+        }
+
+        fn store(
+            &self,
+            scope: &IsolationKey,
+            key: &CacheKey,
+            bytes: &[u8],
+            sha256: &[u8; 32],
+        ) -> Result<(), ContractError> {
+            self.stored
+                .borrow_mut()
+                .push((scope.clone(), *key, bytes.to_vec(), *sha256));
+            match &self.store_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    fn storage_key() -> CacheKey {
+        CacheKey {
+            source_hash: 1,
+            compiler_id: "c",
+            compiler_version: 2,
+            target: "t",
+            options_hash: 3,
+            bounds_checked: true,
+            specialization_hash: 4,
+            driver_version: None,
+        }
+    }
+
+    #[test]
+    fn load_entry_rejects_content_that_does_not_match_the_sha256() {
+        let scope = IsolationKey::new(b"area").unwrap();
+        for content in [
+            (b"artifacT".to_vec(), sha256_bytes(b"artifact")),
+            (b"artifact".to_vec(), [7u8; 32]),
+        ] {
+            let storage = FixedStorage {
+                content: Some(content),
+                ..FixedStorage::default()
+            };
+            assert_eq!(
+                load_entry(&storage, &scope, &storage_key()),
+                Err(RejectReason::HashMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn store_entry_passes_values_once_and_returns_the_error_unchanged() {
+        let scope = IsolationKey::new(b"area").unwrap();
+        let error = ContractError::AllocationFailed {
+            requested_bytes: 4321,
+        };
+        let storage = FixedStorage {
+            store_error: Some(error.clone()),
+            ..FixedStorage::default()
+        };
+        assert_eq!(
+            store_entry(&storage, &scope, &storage_key(), b"artifact"),
+            Err(error)
+        );
+        assert_eq!(
+            *storage.stored.borrow(),
+            [(
+                scope,
+                storage_key(),
+                b"artifact".to_vec(),
+                sha256_bytes(b"artifact")
+            )]
+        );
+    }
+
     #[test]
     fn load_outcome_variants_are_covered() {
         let e = CacheEntry::new(
