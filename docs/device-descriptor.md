@@ -96,7 +96,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | 載らないもの | バッファの中身・エラーの説明の文字列・パス・ホストの情報（引数の型が `&'static str` と `u64` だけ） |
 | 途中で書けなくなったとき | 操作の結果は変えない。それより後は書かず、`write_error` が最初の失敗の種類を返す |
 
-`crates/core/tests/device_trace_file.rs`（5 本）が実際のファイルで、`device_trace.rs` の `mod tests`（3 本）が行の形と書き込みの失敗を確かめる。
+`crates/core/tests/device_trace_file.rs`（6 本）が実際のファイルで、`device_trace.rs` の `mod tests`（3 本）が行の形と書き込みの失敗を確かめる。
 
 ## 確かめ方
 

@@ -107,6 +107,23 @@ fn a_missing_directory_a_file_and_an_empty_path_are_refused_without_a_path() {
 }
 
 #[test]
+fn nothing_is_created_when_the_numbers_run_out() {
+    let scratch = Scratch::new();
+    for n in 1..=9_999 {
+        let path = scratch.0.join(format!("fandhe-silicon-trace-{n}.txt"));
+        std::fs::File::create(path).expect("create");
+    }
+    match begin(&scratch.0) {
+        Err(ContractError::DeviceUnavailable(s)) => {
+            assert!(!s.contains("device-trace-"), "{s}");
+            assert!(s.starts_with("trace "), "{s}");
+        }
+        other => panic!("expected DeviceUnavailable, got {other:?}"),
+    }
+    assert_eq!(scratch.names().len(), 9_999);
+}
+
+#[test]
 fn lines_from_several_threads_are_not_mixed() {
     let scratch = Scratch::new();
     let recording = begin(&scratch.0).expect("begin").expect("a recording");
