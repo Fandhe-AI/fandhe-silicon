@@ -112,7 +112,7 @@ GEMM と GEMM→加算→Relu の device の要る試験と、その純粋な部
 | device の部分 | module `device`。さらに `#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`。その下に `gemm`（2 本）と `flow`（3 本）と `bindings`（4 本。[metal-dispatch-bindings](metal-dispatch-bindings.md)） |
 | feature の組 | `backend-metal,native-blocking-wait,test-support` |
 
-純粋な部分は、一覧のテキストを LF で行に分け、各行を半角の空白 1 つで 5 欄に分ける（欄の数が 5 でない行は `Err`）。使う欄は `path` の最後の要素・`sha256`（64 桁の小文字の 16 進）・`mode`・入口名。ソースは `<ディレクトリ>/<ファイル名>` を大きさの上限（一覧 64 KiB、ソース 1 MiB）を読む前に照らして読み、`sha256_bytes` の値と一覧の値を比べ、UTF-8 として受ける。どれも device を作る前に済ませる。環境変数の読み出しは `&dyn Fn(&str) -> Option<OsString>` の差し替え口で受け、device の試験は `std::env::var_os` を渡す。エラーは固定の英語の文言で、値・パス・入口名・ソースを含まない。
+純粋な部分は、一覧のテキストを LF で行に分ける前に、`measure-kernel-accept` の `parse` と同じ入力を拒む照らしを通す。行ごとの形に加えて、行をまたぐ照らし（`rev` の一致、同じパスの行の連続と `sha256` の一致、ファイル名の重なり、入口名の重なり。[行をまたぐ検査](#行をまたぐ検査)）があり、違反は行の番号つきのエラー（空と行数の超過は 0）になる。通った一覧は各行を半角の空白 1 つで 5 欄に分ける。使う欄は `path` の最後の要素・`sha256`（64 桁の小文字の 16 進）・`mode`・入口名。ソースは `<ディレクトリ>/<ファイル名>` を大きさの上限（一覧 64 KiB、ソース 1 MiB）を読む前に照らして読み、`sha256_bytes` の値と一覧の値を比べ、UTF-8 として受ける。どれも device を作る前に済ませる。環境変数の読み出しは `&dyn Fn(&str) -> Option<OsString>` の差し替え口で受け、device の試験は `std::env::var_os` を渡す。エラーは固定の英語の文言で、値・パス・入口名・ソースを含まない。
 
 device の部分は、公開の `MetalDeviceProvider` とカーネルの供給を `dispatch_flow` の本体（[metal-dispatch-bindings](metal-dispatch-bindings.md) の「2 つのフローの共通の本体」）に渡して流す。`flow` は 3 段を 1 つの記録先に続けて積み、1 回で投入する。確保の前に、3 段すべてのカーネルの役割と入力の長さを照らす。
 

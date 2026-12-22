@@ -50,7 +50,7 @@ fn expect_one_more(slot: usize, label: &str, call: RequestFn, req: DeviceRequest
 fn each_backend_counts_only_its_own_provider_requests() {
     assert_eq!(counts(), [0, 0, 0]);
 
-    let vulkan: [(&str, RequestFn); 8] = [
+    let vulkan: [(&str, RequestFn); 9] = [
         (
             "VulkanDeviceProvider",
             backend_vulkan::VulkanDeviceProvider::request,
@@ -74,6 +74,10 @@ fn each_backend_counts_only_its_own_provider_requests() {
         (
             "VulkanNoQueueFamilyProvider",
             backend_vulkan::VulkanNoQueueFamilyProvider::request,
+        ),
+        (
+            "VulkanNoDynamicRenderingProvider",
+            backend_vulkan::VulkanNoDynamicRenderingProvider::request,
         ),
         (
             "VulkanCreateDeviceFailsProvider",
