@@ -50,7 +50,8 @@ impl std::fmt::Debug for TraceRecording {
 /// # Errors
 ///
 /// ディレクトリでない・作れない・書けない・番号が尽きたとき `ContractError::DeviceUnavailable`。
-/// 文字列は失敗した呼び出しの名前とエラーの `Debug` で、パスは入れない。
+/// 文字列は、呼び出しが失敗した場合はその名前とエラーの `Debug`、
+/// ディレクトリでない・番号が尽きた場合は固定の文。パスは入れない。
 #[doc(hidden)]
 pub fn __backend_begin_trace(trace: &Trace) -> Result<Option<TraceRecording>, ContractError> {
     let dir = match trace {
