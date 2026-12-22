@@ -5,7 +5,8 @@
 
 use crate::error::ContractError;
 use crate::graphics::{
-    AttachmentSource, LoadOp, RenderPassDescriptor, StoreOp, ViewMask, check_view_mask,
+    AttachmentAspect, AttachmentContentUse, AttachmentSource, AttachmentSubresource, LoadOp,
+    Operations, RenderPassDescriptor, StoreOp, ViewMask, check_view_mask,
 };
 use crate::query_set::QueryType;
 use crate::texture::{TextureAspect, TextureDimension};
@@ -149,6 +150,7 @@ pub struct CheckedRenderPass {
     sample_count: u32,
     stores_and_resolves: bool,
     depth_stencil_placement: DepthStencilPlacement,
+    content_uses: Vec<AttachmentContentUse>,
 }
 
 impl CheckedRenderPass {
@@ -180,6 +182,16 @@ impl CheckedRenderPass {
     #[must_use]
     pub fn depth_stencil_placement(&self) -> DepthStencilPlacement {
         self.depth_stencil_placement
+    }
+
+    /// 添付の面への操作の並び。[`AttachmentContents::plan`](super::AttachmentContents::plan) に渡す。
+    ///
+    /// - 順: 解決先を除く添付の開始、解決先の `WriteAll`、解決先を除く添付の `Discard`。それぞれ色（枠の順）・深度・ステンシルの順で、解決先は枠の順。
+    /// - 開始: `Load` と操作の欄が `None` は `Read`、`Clear` と `DontCare` は `WriteAll`。
+    /// - 層: `view_mask` が無いときは 1 枚。あるときは `WriteAll` が立っている view の層、`Read` と `Discard` が 0 から最上位の view まで。
+    #[must_use]
+    pub fn content_uses(&self) -> &[AttachmentContentUse] {
+        &self.content_uses
     }
 }
 
@@ -339,6 +351,7 @@ pub fn check_render_pass_descriptor<'a>(
         sample_count,
         stores_and_resolves,
         depth_stencil_placement: placement(desc, &placed),
+        content_uses: content_uses(desc, &placed)?,
     })
 }
 
@@ -537,4 +550,108 @@ fn placement(desc: &RenderPassDescriptor<'_>, placed: &[Placed]) -> DepthStencil
     } else {
         DepthStencilPlacement::SharedMixed
     }
+}
+
+/// 開始で面の全体を書くかと、終わりで捨てるかの組。`None` は読み、捨てない。
+fn writes_all_and_discards<V>(ops: Option<&Operations<V>>) -> (bool, bool) {
+    ops.map_or((false, false), |ops| {
+        let writes_all = match ops.load {
+            LoadOp::Clear(_) | LoadOp::DontCare => true,
+            LoadOp::Load => false,
+        };
+        (writes_all, ops.store == StoreOp::Discard)
+    })
+}
+
+/// 添付 1 つの操作が指す層。`set_views_only` はマスクの立っている view の層に絞る。
+fn use_layers(
+    p: &Placed,
+    view_mask: Option<ViewMask>,
+    set_views_only: bool,
+) -> Result<Vec<u32>, ContractError> {
+    let Some(mask) = view_mask else {
+        return Ok(vec![p.layers().0]);
+    };
+    mask.highest_view()
+        .into_iter()
+        .flat_map(|highest| 0..=highest)
+        .filter(|&view| !set_views_only || mask.bits() & (1 << view) != 0)
+        .map(|view| {
+            p.facts.base_array_layer.checked_add(view).ok_or_else(|| {
+                ContractError::InvalidArgument(format!(
+                    "attachment layer count does not match the render pass: {}",
+                    p.facts.array_layer_count
+                ))
+            })
+        })
+        .collect()
+}
+
+/// 添付 1 つの操作 `make` を、指す層の数だけ `uses` に足す。面の種類は欄の役割で決まる。
+fn push_uses(
+    uses: &mut Vec<AttachmentContentUse>,
+    p: &Placed,
+    view_mask: Option<ViewMask>,
+    set_views_only: bool,
+    make: fn(AttachmentSubresource) -> AttachmentContentUse,
+) -> Result<(), ContractError> {
+    let aspect = match p.role {
+        AttachmentRole::Color | AttachmentRole::Resolve => AttachmentAspect::Color,
+        AttachmentRole::Depth => AttachmentAspect::Depth,
+        AttachmentRole::Stencil => AttachmentAspect::Stencil,
+    };
+    for layer in use_layers(p, view_mask, set_views_only)? {
+        uses.push(make(AttachmentSubresource::new(
+            p.facts.resource,
+            aspect,
+            p.facts.base_mip_level,
+            layer,
+        )));
+    }
+    Ok(())
+}
+
+/// 照らしを通ったパスの、面への操作の並びを作る。
+fn content_uses(
+    desc: &RenderPassDescriptor<'_>,
+    placed: &[Placed],
+) -> Result<Vec<AttachmentContentUse>, ContractError> {
+    let ops_of = |p: &Placed| match p.role {
+        AttachmentRole::Color => writes_all_and_discards(
+            desc.color_attachments
+                .get(p.slot)
+                .and_then(Option::as_ref)
+                .map(|c| &c.ops),
+        ),
+        AttachmentRole::Depth => writes_all_and_discards(
+            desc.depth_attachment
+                .as_ref()
+                .and_then(|d| d.depth_ops.as_ref()),
+        ),
+        AttachmentRole::Stencil => writes_all_and_discards(
+            desc.stencil_attachment
+                .as_ref()
+                .and_then(|s| s.stencil_ops.as_ref()),
+        ),
+        AttachmentRole::Resolve => (true, false),
+    };
+    let mut uses = Vec::new();
+    let mask = desc.view_mask;
+    let targets = || placed.iter().filter(|p| p.role != AttachmentRole::Resolve);
+    for p in targets() {
+        if ops_of(p).0 {
+            push_uses(&mut uses, p, mask, true, AttachmentContentUse::WriteAll)?;
+        } else {
+            push_uses(&mut uses, p, mask, false, AttachmentContentUse::Read)?;
+        }
+    }
+    for p in placed.iter().filter(|p| p.role == AttachmentRole::Resolve) {
+        push_uses(&mut uses, p, mask, true, AttachmentContentUse::WriteAll)?;
+    }
+    for p in targets() {
+        if ops_of(p).1 {
+            push_uses(&mut uses, p, mask, false, AttachmentContentUse::Discard)?;
+        }
+    }
+    Ok(uses)
 }
