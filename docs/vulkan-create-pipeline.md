@@ -5,22 +5,24 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 所在
 
-- `crates/contract/src/backend_vulkan/compute.rs`。`VulkanDevice` の `ComputeOps`・計画の関数・生成の門 `PIPELINE_CREATION_ENABLED`（値は `false`）
+- `crates/contract/src/backend_vulkan/compute.rs`。`VulkanDevice` の `ComputeOps`・計画の関数・生成の門 `PIPELINE_CREATION_ENABLED`（値は `cfg!(test)`。真になるのは契約の crate の単体試験のビルドだけ）
 - `crates/contract/src/backend_vulkan.rs`。`Device::compute()` と `Device::accepted_pipeline_inputs` の上書き
 
 ## device の値
 
-| 口 | 値 |
-| -- | -- |
-| `Device::compute()` | `Some` |
-| `Device::accepted_pipeline_inputs()` | 空 |
-| `compute_extension_values` | `ComputeExtensionValues::new()` |
+| 口 | 契約の crate の単体試験のビルド | ほかのビルド |
+| -- | -------------------------------- | ------------ |
+| `Device::compute()` | `Some` | `Some` |
+| `Device::accepted_pipeline_inputs()` | `SpirV` だけ | 空 |
+| `compute_extension_values` | `ComputeExtensionValues::new()` | `ComputeExtensionValues::new()` |
+
+拒否の `reason` の末尾は、受け付ける種類が空のビルドでは `it accepts no inputs`、ほかは `accepted inputs are SpirV`。
 
 `ComputeOps` の既定の本体を持つメソッドは上書きしない。
 
 ## `create_pipeline` の照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。どの行もパイプライン生成の下位の API を呼ばない。
+上の行から順に照らし、当たった行の値を返す。1〜5 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
 1 行目のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
 
 | 順 | 照らすもの | 返す値 |
@@ -31,16 +33,49 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
 | 5 | 入口名が NUL を含む | `InvalidArgument` |
-| 6 | 生成の門（上の全部を通った入力） | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
+| 6 | 上の全部を通り、固定の語の列と入口名を持つ入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 6 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
 上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小で、
-`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。SPIR-V の語の列の中身は照らさない。
+`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
+
+固定の語の列と入口名は `compute.rs` の `ADMITTED_WORDS`（34 語）と `ADMITTED_ENTRY_POINT`（`k`）で、完全に一致する入力だけが
+門を通る。storage buffer も push constant も使わず、何もしない compute の入口を持つ。一般の SPIR-V の検証はしない。
+
+## 生成の順と持つ物
+
+下位の呼び出しは、shader module、set 0 の layout（`slots` の各番号に storage buffer を 1 個）、pipeline layout（compute の段の
+push constant 128 バイト）、compute パイプライン、shader module の破棄、記述子 pool（4 セット分）の順。
+pool の大きさは storage buffer が `4 × slots の数` 個で、`slots` が空なら 1 個。
+途中で失敗したら、作った物を逆の順に 1 回ずつ破棄してから返し、表も次の識別子も変えない。
+
+識別子は 1 から払い出し、再利用しない。尽きたら下位の API を呼ばずに
+`BackendFailure { op: "create_pipeline", detail: "pipeline id space is exhausted" }` を返す。
+
+## 下位の失敗の値
+
+| 結果コード | 返す値 |
+| ---------- | ------ |
+| `ERROR_DEVICE_LOST` | `DeviceLost { generation }`。device をロストへ移す |
+| `ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY` | `BackendFailure` |
+| ほか（`create_shader_module`） | `ArtifactRejected { kind: "spir-v" }` |
+| ほか（`create_compute_pipelines`） | `ArtifactRejected { kind: "compute-pipeline" }` |
+| ほか（set layout・pipeline layout・記述子 pool の作成） | `BackendFailure` |
+
+`DeviceLost` 以外の値は、失敗した呼び出しの名前と結果コードを持つ。`BackendFailure` の `op` は呼び出しの名前。
+
+## device の破棄での解放
+
+表の pool・パイプライン・pipeline layout・set layout は、device の `Drop` が queue の仕事を待った後、logical device を
+破棄する前に 1 回ずつ破棄する。待ちを確かめられなかったときは破棄せずに手放す。
 
 ## 試験
 
-device に触らない試験は `crates/contract/src/backend_vulkan/compute.rs` の `mod tests`。
+device に触らない試験は `crates/contract/src/backend_vulkan/compute.rs` の `mod tests`。生成の順、失敗ごとの破棄の列、識別子の枯渇、
+解放は、記録するだけの呼び出しで確かめる。
 
 device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.rs`（どれも `#[ignore]`）。
+この試験は門が閉じたビルドの契約の crate を外から使う。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
