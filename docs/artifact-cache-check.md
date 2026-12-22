@@ -251,7 +251,7 @@ cargo test -p fandhe-silicon-core --test artifact_cache_storage
 | コードの振る舞い | 試験の名前 |
 | ---------- | ---------- |
 | `store_entry` は区画・キー・バイト列・SHA-256 を `CacheStorage::store` へ渡し、`load_entry` は区画とキーを `CacheStorage::load` へ渡す。区画ごとに内容を持つ試験のスタブでは、保存したのと別の区画を読むと `load` が `None` を返し、`Err(RejectReason::KeyMismatch)` になる | `store_passes_scope_key_bytes_and_sha256`・`absent_entry_is_a_key_mismatch`・`another_scope_does_not_see_the_entry` |
-| 保存した後にバイト列か SHA-256 を書き換えると、`load_entry` は `Err(RejectReason::HashMismatch)` | `flipped_bytes_are_rejected`・`rewritten_sha256_is_rejected`・`load_entry_rejects_content_that_does_not_match_the_sha256` |
+| `CacheStorage::load` が返したバイト列と SHA-256 が一致しないと、`load_entry` は `Err(RejectReason::HashMismatch)` | `flipped_bytes_are_rejected`・`rewritten_sha256_is_rejected`・`load_entry_rejects_content_that_does_not_match_the_sha256` |
 
 - 1/3 の 4 本（`src/artifact_cache.rs` の `mod tests`）: `isolation_key_accepts_one_to_max_bytes`・`isolation_key_bytes_do_not_appear_in_messages`・`load_entry_rejects_content_that_does_not_match_the_sha256`・`store_entry_passes_values_once_and_returns_the_error_unchanged`。doctest も 2 つ足した
 - 2/3 の 9 本は前の節の一覧のとおり
