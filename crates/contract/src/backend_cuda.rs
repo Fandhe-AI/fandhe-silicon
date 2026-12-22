@@ -43,6 +43,9 @@
 //! 表示先の鍵 `FEATURE_SURFACE` は、捕捉した値を読まずに `Unsupported`・同じ GPU の Vulkan の背後実装が受け持つことを表す値
 //! （`ProvidedBySameGpu`）・根拠なしを返す（TASK-203。説明は `docs/cuda-surface-query.md`）。
 //!
+//! 描画先のテクスチャの 3 つの鍵（`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・
+//! `TEXTURE_MULTISAMPLE`）も、表示先の鍵と同じ値を返す（TASK-1979）。
+//!
 //! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
 //! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
 //!
@@ -1174,6 +1177,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 表示先の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-203）。
 /// コンパイル結果の情報の 5 つの鍵も表を引かず、`cuda_pipeline_compile_info_query` の値を返す（TASK-1690）。
+/// 描画先のテクスチャの 3 つの鍵も表を引かず、捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-1979）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
@@ -1185,6 +1189,15 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
         return texture::create_texture_query(true);
     }
     if feature == fandhe_silicon_core::feature_key::FEATURE_SURFACE {
+        return PROVIDED_BY_VULKAN_QUERY;
+    }
+    use fandhe_silicon_core::texture::{
+        TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    };
+    if feature == TEXTURE_RENDER_ATTACHMENT
+        || feature == TEXTURE_TRANSIENT_ATTACHMENT
+        || feature == TEXTURE_MULTISAMPLE
+    {
         return PROVIDED_BY_VULKAN_QUERY;
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
@@ -28388,6 +28401,197 @@ mod surface_query_device_tests {
         );
     }
 }
+
+/// 描画先のテクスチャの 3 つの鍵の値の、device に触らない試験（TASK-1979）。
+#[cfg(test)]
+mod texture_attachment_query_tests {
+    use super::*;
+    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    use fandhe_silicon_core::texture::{
+        TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    };
+
+    const KEYS: [FeatureId; 3] = [
+        TEXTURE_RENDER_ATTACHMENT,
+        TEXTURE_TRANSIENT_ATTACHMENT,
+        TEXTURE_MULTISAMPLE,
+    ];
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        }),
+        evidence: None,
+    };
+
+    /// どの compute capability・属性の捕捉でも、3 つの鍵は `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    fn the_three_keys_are_provided_by_vulkan_for_every_snapshot() {
+        for key in KEYS {
+            for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+                for map in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_eq!(
+                        cuda_capability_of(&snapshot, key),
+                        EXPECTED,
+                        "{key:?} {cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 理由は `NoApi`・`NotSupported`・`UnknownFeature` と区別され、行の無い鍵の値とも異なる。
+    #[test]
+    fn the_three_answers_are_told_apart_from_the_other_unsupported_reasons() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (9, 0),
+            can_map_host_memory: Some(true),
+        };
+        for key in KEYS {
+            let answer = cuda_capability_of(&snapshot, key);
+            for other in [
+                UnsupportedReason::NoApi,
+                UnsupportedReason::NotSupported,
+                UnsupportedReason::UnknownFeature,
+            ] {
+                assert_ne!(answer.unsupported_reason, Some(other), "{key:?}");
+            }
+            assert_ne!(answer, UNLISTED_FEATURE_QUERY, "{key:?}");
+        }
+    }
+
+    /// probe の結果（なし・全部通る・全部通らない）によらず同じ値。
+    #[test]
+    fn the_three_answers_ignore_the_probe_result() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (7, 5),
+            can_map_host_memory: Some(true),
+        };
+        let all_passed = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let none_passed = CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()]);
+        for key in KEYS {
+            for probe in [None, Some(&all_passed), Some(&none_passed)] {
+                assert_eq!(
+                    cuda_capability_with_probe(&snapshot, probe, key),
+                    EXPECTED,
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    /// 名前の近い ID には分岐が広がらず、行の無い鍵の値のまま。
+    #[test]
+    fn ids_next_to_the_three_keys_stay_unlisted() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (9, 0),
+            can_map_host_memory: Some(true),
+        };
+        for id in [
+            "cap:texture_render_attachment",
+            "cap:TEXTURE_RENDER_ATTACHMENT ",
+            "feature:TEXTURE_RENDER_ATTACHMENT",
+            "cap:texture_transient_attachment",
+            "cap:TEXTURE_TRANSIENT_ATTACHMENT ",
+            "feature:TEXTURE_TRANSIENT_ATTACHMENT",
+            "cap:texture_multisample",
+            "cap:TEXTURE_MULTISAMPLE ",
+            "feature:TEXTURE_MULTISAMPLE",
+        ] {
+            assert_eq!(
+                cuda_capability_of(&snapshot, FeatureId(id)),
+                UNLISTED_FEATURE_QUERY,
+                "{id:?}"
+            );
+        }
+    }
+}
+
+/// 描画先のテクスチャの 3 つの鍵の値とテクスチャの作成の、device の要る試験（TASK-1979）。
+#[cfg(test)]
+mod texture_attachment_query_device_tests {
+    use super::*;
+    use fandhe_silicon_core::texture::{
+        TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+        TextureDescriptor, TextureDimension, TextureExtent, TextureUsage,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    fn device() -> Box<dyn Device> {
+        CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request")
+    }
+
+    /// 開いた device で 3 つの鍵が非提供で、描画先の作成は拒まれ、そのあとも描画先でないテクスチャは作れる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_three_keys_and_the_texture_creation_over_the_device() {
+        let d = device();
+        for key in [
+            TEXTURE_RENDER_ATTACHMENT,
+            TEXTURE_TRANSIENT_ATTACHMENT,
+            TEXTURE_MULTISAMPLE,
+        ] {
+            let q = d.query_ex(key);
+            assert_eq!(
+                q,
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                        backend: BackendKind::Vulkan,
+                    }),
+                    evidence: None,
+                },
+                "{key:?}"
+            );
+            assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+            println!(
+                "{}: level={:?} reason={:?} evidence={:?}",
+                key.0, q.level, q.unsupported_reason, q.evidence
+            );
+        }
+        #[cfg(feature = "graphics")]
+        assert!(d.graphics().is_none());
+
+        let ops = d.textures().expect("textures");
+        let size = TextureExtent {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        };
+        let attachment = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        assert!(matches!(
+            ops.create_texture(&attachment),
+            Err(ContractError::Unsupported {
+                op: "create_texture",
+                backend: BackendKind::Cuda,
+            })
+        ));
+        let sampled = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+        );
+        let texture = ops.create_texture(&sampled).expect("create_texture");
+        ops.destroy_texture(texture);
+    }
+}
+
 /// 解決の書き込みの決着・錠の順・書き込み待ちの間の完了状態（device に触らない）。
 #[cfg(test)]
 mod resolve_settle_tests {

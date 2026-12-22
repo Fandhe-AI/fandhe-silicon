@@ -578,6 +578,7 @@ mod tests {
         for usage in [
             TextureUsage::RENDER_ATTACHMENT,
             TextureUsage::STORAGE_ATOMIC | TextureUsage::STORAGE_BINDING,
+            TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
         ] {
             let mut d = desc2d(TextureFormat::Rgba8Unorm);
             d.usage = usage;
