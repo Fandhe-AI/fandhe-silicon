@@ -273,6 +273,27 @@ fn missing_required_feature_is_accepted() {
 }
 
 #[test]
+fn wrong_required_feature_refusal_is_reported() {
+    let (format, feature) = format_with_feature();
+    let level = CapabilityLevel::Unsupported;
+    // 試験用の device の `query` は S2。1 件目は値の食い違い、2 件目は値が合うが S2 を満たす。
+    let wrong = [
+        insufficient(feature, CapabilityLevel::S2, CapabilityLevel::Unsupported),
+        insufficient(feature, CapabilityLevel::S2, CapabilityLevel::S2),
+    ];
+    for error in wrong {
+        assert_eq!(
+            check_with_error(format, level, error.clone()),
+            Err(vec![TextureFormatCreateViolation::ErrorMismatch {
+                format,
+                level,
+                error,
+            }])
+        );
+    }
+}
+
+#[test]
 fn created_despite_unsupported_is_reported() {
     let format = TextureFormat::Rgba8Unorm;
     let mut dev = Dev::new();

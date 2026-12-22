@@ -169,10 +169,11 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 - `feature` が形式の鍵で、`actual` が要素の段階
 - `feature` が形式の要る機能（`required_feature`）で、`actual` がその `query` の段階。その段階は `S2` を満たさない
 
-対応するテスト（`crates/core/tests/texture_format_creation_check.rs`。試験用の device はファイルの中に置く）: 10 本。
+対応するテスト（`crates/core/tests/texture_format_creation_check.rs`。試験用の device はファイルの中に置く）: 11 本。
 
 - `agreeing_device_passes_for_every_level`
 - `missing_required_feature_is_accepted`
+- `wrong_required_feature_refusal_is_reported`
 - `created_despite_unsupported_is_reported`
 - `unsupported_operation_error_is_reported`
 - `wrong_fields_are_reported`
