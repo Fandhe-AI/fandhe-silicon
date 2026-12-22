@@ -1,6 +1,7 @@
 //! adapter の選択の型（`AdapterOptions`・`PowerPreference`・`NoSurface`）と、
 //! adapter の情報の型（`AdapterInfo`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`InfoValue`・`UnavailableReason`）を持つ。
 //! どの型も値を持つだけで、adapter を探す・読む動きは持たない（TASK-1408）。
+//! 読めた材料から `DeviceType` を決める関数もここが持つ。
 //! adapter が無いときの失敗を作る関数と、消費済みの印（`AdapterConsumption`・`ConsumptionAttempt`）もここが持つ。
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -94,6 +95,87 @@ pub enum DeviceType {
     VirtualGpu,
     /// CPU。
     Cpu,
+}
+
+impl DeviceType {
+    /// 統合メモリかどうかの値から種別を決める。
+    ///
+    /// `Some(true)` は `IntegratedGpu`、`Some(false)` は `DiscreteGpu`、`None` は `Other` を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::adapter::DeviceType;
+    ///
+    /// assert_eq!(DeviceType::from_unified_memory(Some(true)), DeviceType::IntegratedGpu);
+    /// assert_eq!(DeviceType::from_unified_memory(Some(false)), DeviceType::DiscreteGpu);
+    /// assert_eq!(DeviceType::from_unified_memory(None), DeviceType::Other);
+    /// ```
+    #[must_use]
+    pub const fn from_unified_memory(unified: Option<bool>) -> Self {
+        match unified {
+            Some(true) => Self::IntegratedGpu,
+            Some(false) => Self::DiscreteGpu,
+            None => Self::Other,
+        }
+    }
+
+    /// 物理 device の種別の数から種別を決める。
+    ///
+    /// 1 は `IntegratedGpu`、2 は `DiscreteGpu`、3 は `VirtualGpu`、4 は `Cpu` を返す。
+    /// ほかの値は `Other` を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::adapter::DeviceType;
+    ///
+    /// assert_eq!(DeviceType::from_physical_device_type(2), DeviceType::DiscreteGpu);
+    /// assert_eq!(DeviceType::from_physical_device_type(0), DeviceType::Other);
+    /// ```
+    #[must_use]
+    pub const fn from_physical_device_type(raw: i32) -> Self {
+        match raw {
+            1 => Self::IntegratedGpu,
+            2 => Self::DiscreteGpu,
+            3 => Self::VirtualGpu,
+            4 => Self::Cpu,
+            _ => Self::Other,
+        }
+    }
+
+    /// 統合かどうかの数の読み出しの結果から種別を決める。
+    ///
+    /// `op` は失敗した呼び出しの名前、`read` の `Err` はその説明。`Ok(1)` は `IntegratedGpu`、
+    /// `Ok(0)` は `DiscreteGpu` を返す。
+    ///
+    /// # Errors
+    ///
+    /// 0・1 のほかの値と読み出しの失敗は `DeviceUnavailable`。
+    /// 文字列は、ほかの値では `<op>: unexpected value`、失敗では `<op>: <Err の文字列>`。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::adapter::DeviceType;
+    /// use fandhe_silicon_core::error::ContractError;
+    ///
+    /// let found = DeviceType::from_integrated_attribute("read_attribute", Ok(1));
+    /// assert!(matches!(found, Ok(DeviceType::IntegratedGpu)));
+    ///
+    /// let failed = DeviceType::from_integrated_attribute("read_attribute", Err("code 3".to_string()));
+    /// let Err(ContractError::DeviceUnavailable(s)) = failed else {
+    ///     panic!("DeviceUnavailable ではない");
+    /// };
+    /// assert_eq!(s, "read_attribute: code 3");
+    /// ```
+    pub fn from_integrated_attribute(
+        op: &'static str,
+        read: Result<i32, String>,
+    ) -> Result<Self, ContractError> {
+        match read {
+            Ok(1) => Ok(Self::IntegratedGpu),
+            Ok(0) => Ok(Self::DiscreteGpu),
+            Ok(_) => Err(ContractError::DeviceUnavailable(format!(
+                "{op}: unexpected value"
+            ))),
+            Err(detail) => Err(ContractError::DeviceUnavailable(format!("{op}: {detail}"))),
+        }
+    }
 }
 
 /// 機能の段階。
