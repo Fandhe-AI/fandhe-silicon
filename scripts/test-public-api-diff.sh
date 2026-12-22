@@ -387,7 +387,8 @@ def with_attrs(name, *values):
 sigs["no_mangle"] = with_attrs("f", "no_mangle")
 sigs["export_name"] = with_attrs("f", {"export_name": "one"})
 sigs["export_name_changed"] = with_attrs("f", {"export_name": "two"})
-sigs["export_name_same_symbol"] = with_attrs("f", {"export_name": "f"})
+sigs["export_name_item_name"] = with_attrs("f", {"export_name": "f"})
+sigs["both_symbol_attrs"] = with_attrs("f", {"export_name": "one"}, "no_mangle")
 sigs["impl_method_export_name"] = with_attrs("S.fmt", {"export_name": "one"})
 sigs["link_section"] = with_attrs("f", {"link_section": ".text.one"})
 
@@ -736,12 +737,14 @@ pair impl_trait_changed 1 impl_trait impl_trait_changed "o:changed: kind=functio
 sig target_feature_added 1 target_feature "o:changed: kind=function path=dummy::f parts=target_feature" "o:changed=1 "
 pair target_feature_removed 1 target_feature base "o:changed: kind=function path=dummy::f parts=target_feature" "o:changed=1 "
 pair target_feature_reordered 0 target_feature target_feature_reordered "o:ok: no public API differences"
-# no_mangle と export_name はシンボル名として比べる。link_section は比べない
+# no_mangle の有無と export_name の値は比べる。link_section は比べない
 sig no_mangle_added 1 no_mangle "o:changed: kind=function path=dummy::f parts=symbol" "o:changed=1 "
 pair no_mangle_removed 1 no_mangle base "o:changed: kind=function path=dummy::f parts=symbol" "o:changed=1 "
 sig export_name_added 1 export_name "o:changed: kind=function path=dummy::f parts=symbol" "o:changed=1 "
 pair export_name_changed 1 export_name export_name_changed "o:changed: kind=function path=dummy::f parts=symbol" "o:changed=1 "
-pair no_mangle_as_export_name 0 no_mangle export_name_same_symbol "o:ok: no public API differences"
+pair no_mangle_as_export_name 1 no_mangle export_name_item_name "o:changed: kind=function path=dummy::f parts=symbol" "o:changed=1 "
+pair no_mangle_beside_export_name 1 export_name both_symbol_attrs "o:changed: kind=function path=dummy::f parts=symbol" \
+  "o:changed=1 "
 sig impl_method_export_name 1 impl_method_export_name "o:changed: kind=impl path=dummy::S:core::fmt::Debug parts=symbol" \
   "o:changed=1 "
 sig link_section 0 link_section
