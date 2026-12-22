@@ -382,6 +382,89 @@ fn dispatch_checks_return_earlier_of_two_violations() {
     assert!(is_rejected_by(&r, "C5"), "{r:?}");
 }
 
+/// 上限 `max` で、束縛も定数も渡さずに `validate_dispatch_operands` を呼ぶ。
+fn dispatch_with_limit(declared: &[OperandSpec<'_>], max: u64) -> Result<(), ContractError> {
+    validate_dispatch_operands(declared, &[], &[], |_| None, max)
+}
+
+/// C8 の 3 つの理由（長さ 0・`u64` のあふれ・上限の超過）は、1 つの宣言の中ではこの順に照らされ、
+/// 宣言が複数あるときは理由の種類によらず前の宣言の拒否が返る（TASK-478 のポインタ）。
+///
+/// 期待の値は、違反が 1 つだけの入力の結果から取る。長さ 0 の宣言は必要バイト数が 0 で、上限の超過と同時には起きない。
+#[test]
+fn c8_reasons_follow_the_order_within_a_declaration_and_then_the_declarations() {
+    let zero = |slot| spec(slot, DType::F32, &[0], &[], 0);
+    let overflow = |slot| spec(slot, DType::F32, &[u64::MAX, 4], &[], 0);
+    let zero_and_overflow = |slot| spec(slot, DType::F32, &[u64::MAX, 4, 0], &[], 0);
+    let over_limit = |slot| spec(slot, DType::F32, &[5], &[], 0);
+
+    // 違反が 1 つだけの入力。3 つとも先頭が C8 で、互いに違う値になる。
+    let only_zero = dispatch_with_limit(&[zero(0)], u64::MAX);
+    let only_overflow = dispatch_with_limit(&[overflow(0)], u64::MAX);
+    let only_over_limit = dispatch_with_limit(&[over_limit(0)], 16);
+    for r in [&only_zero, &only_overflow, &only_over_limit] {
+        assert!(is_rejected_by(r, "C8:"), "{r:?}");
+    }
+    assert_ne!(only_zero, only_overflow);
+    assert_ne!(only_overflow, only_over_limit);
+    assert_ne!(only_over_limit, only_zero);
+
+    // 1 つの宣言の中: 長さ 0 とあふれは長さ 0、あふれと上限の超過はあふれ。
+    assert_eq!(
+        dispatch_with_limit(&[zero_and_overflow(0)], u64::MAX),
+        only_zero
+    );
+    assert_eq!(dispatch_with_limit(&[overflow(0)], 16), only_overflow);
+
+    // 宣言をまたぐと、理由の種類によらず前の宣言の拒否が返る。
+    assert_eq!(
+        dispatch_with_limit(&[over_limit(0), zero(1)], 16),
+        only_over_limit
+    );
+    assert_eq!(
+        dispatch_with_limit(&[over_limit(0), overflow(1)], 16),
+        only_over_limit
+    );
+    assert_eq!(
+        dispatch_with_limit(&[overflow(0), zero(1)], u64::MAX),
+        only_overflow
+    );
+}
+
+/// 束縛の C7 と定数の C7 が同時に起きる入力では、束縛の拒否が返る（TASK-478 のポインタ）。
+///
+/// 期待の値は、束縛だけが違反する入力の結果から取る。束縛を直すと定数の拒否が返る。
+#[test]
+fn c7_of_bindings_is_returned_before_c7_of_consts() {
+    let d = [
+        spec(0, DType::F32, &[1], &[], 0),
+        spec(1, DType::F32, &[1], &[], 0),
+    ];
+    let at = |slot| OperandBinding { slot, offset: 0 };
+    let constant = |slot| OperandConstant {
+        slot,
+        bytes: &[0u8; 4],
+    };
+    // 束縛は宣言に無い slot と、2 件目での重複。定数は宣言に無い slot・重複・束縛との重なり。
+    let bad_bindings = [vec![at(0), at(9)], vec![at(0), at(0)]];
+    let bad_consts = [
+        vec![constant(8)],
+        vec![constant(1), constant(1)],
+        vec![constant(0)],
+    ];
+    for bindings in &bad_bindings {
+        let only_bindings = dispatch(&d, bindings, &[], |_| None);
+        assert!(is_rejected_by(&only_bindings, "C7:"), "{only_bindings:?}");
+        for consts in &bad_consts {
+            let both = dispatch(&d, bindings, consts, |_| None);
+            assert_eq!(both, only_bindings, "{bindings:?} {consts:?}");
+            let only_consts = dispatch(&d, &[at(0)], consts, |_| None);
+            assert!(is_rejected_by(&only_consts, "C7:"), "{only_consts:?}");
+            assert_ne!(only_consts, only_bindings, "{bindings:?} {consts:?}");
+        }
+    }
+}
+
 /// 同じ slot の宣言が複数あるとき、C8 は前後どちらの宣言の違反も拒否する（BIND-45）。
 #[test]
 fn duplicate_declarations_c8_checks_every_declaration() {
