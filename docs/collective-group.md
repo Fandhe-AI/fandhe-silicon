@@ -39,7 +39,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | `name.is_empty()` | `InvalidArgument` |
 | `devices.is_empty()` | `InvalidArgument` |
 | `u32::try_from(devices.len())` が失敗 | `InvalidArgument` |
-| `backend()` が `Vulkan`・`Dx12Compute` | 添字が最小のものの `Unsupported { op: "collective_group", backend }` |
+| `backend()` が `Vulkan`・`Dx12Compute`・`Gl` | 添字が最小のものの `Unsupported { op: "collective_group", backend }` |
 | 2 回の `generation()` が不一致 | `DeviceLost`（2 回目の値） |
 | `(backend(), generation())` が一致する 2 要素 | `InvalidArgument`（文言に 2 つの添字） |
 
@@ -53,6 +53,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | `empty_name_and_empty_list_are_rejected` | 空の名前と空の並びを拒む |
 | `the_same_device_twice_is_rejected` | 同じ device の重複を拒み、その後は同じ device で作れる |
 | `vulkan_and_dx12_devices_are_unsupported` | `Vulkan`・`Dx12Compute` が混じると `Unsupported` |
+| `gl_devices_are_unsupported` | `Gl` が混じると `Unsupported`。返る種類は、並びで先に拒まれる device のもの |
 | `equal_generations_on_different_backends_are_distinct_devices` | 背後実装が違えば、世代が同じでも別の device |
 | `a_generation_that_changes_is_device_lost` | 世代が変わる device は `DeviceLost` |
 | `a_rank_not_less_than_the_size_is_rejected` | `rank >= size` を拒み、文言に名前が入る |

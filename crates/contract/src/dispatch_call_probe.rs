@@ -17,6 +17,7 @@
 
 use std::cell::RefCell;
 
+use fandhe_silicon_core::adapter::{FeatureLevel, FeatureLevelSupport};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
@@ -344,6 +345,10 @@ impl Device for CallProbe {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
+        self.inner.feature_level_support(level)
     }
 
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {

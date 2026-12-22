@@ -4,6 +4,7 @@
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
 //! 呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）と `__backend_unscoped`（外側の 1 段を外す）だけ。
 
+use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
@@ -351,6 +352,10 @@ impl Device for ScopedDevice {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
+        self.inner.feature_level_support(level)
     }
 
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
