@@ -496,6 +496,74 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
 /// dispatch の束縛・定数の slot と、共有メモリの index の上限（含む）。これを超える番号は拒否する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MAX_DISPATCH_SLOT: u32 = 30;
+const _: () = assert!(MAX_DISPATCH_SLOT < u32::BITS);
+
+/// 番号の集合 `mask` に `slot` があるか。`MAX_DISPATCH_SLOT` を超える番号は無いと扱う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn has_slot(mask: u32, slot: u32) -> bool {
+    slot <= MAX_DISPATCH_SLOT && mask & (1_u32 << slot) != 0
+}
+
+/// `ArgList` がヒープを使わずに持てる件数。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const INLINE_ARGS: usize = 32;
+
+/// dispatch の引数の照らしに渡す列。32 件まではヒープを使わず、超えたら `Vec` に移す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct ArgList<T> {
+    // `heap` が空なら中身は `inline[..len]`、空でなければ中身は全部 `heap` にある。
+    inline: [T; INLINE_ARGS],
+    len: usize,
+    heap: Vec<T>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<T: Copy> ArgList<T> {
+    /// 空の列。`fill` は未使用の位置を埋める値で、中身には数えない。
+    fn new(fill: T) -> Self {
+        Self {
+            inline: [fill; INLINE_ARGS],
+            len: 0,
+            heap: Vec::new(),
+        }
+    }
+
+    fn from_items(fill: T, items: impl IntoIterator<Item = T>) -> Self {
+        let mut list = Self::new(fill);
+        for item in items {
+            list.push(item);
+        }
+        list
+    }
+
+    fn push(&mut self, item: T) {
+        if self.heap.is_empty() {
+            if let Some(entry) = self.inline.get_mut(self.len) {
+                *entry = item;
+                self.len += 1;
+                return;
+            }
+            self.heap.extend_from_slice(&self.inline);
+        }
+        self.heap.push(item);
+    }
+
+    fn as_slice(&self) -> &[T] {
+        if self.heap.is_empty() {
+            self.inline.get(..self.len).unwrap_or_default()
+        } else {
+            &self.heap
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        if self.heap.is_empty() {
+            self.inline.get_mut(..self.len).unwrap_or_default()
+        } else {
+            &mut self.heap
+        }
+    }
+}
 
 /// 定数 1 件の bytes の長さの上限（含む）。これを超えるものは拒否する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -620,7 +688,7 @@ fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
         _ => return invalid("threads_per_threadgroup exceeds the pipeline thread limit".into()),
     }
 
-    let mut used = HashSet::new();
+    let mut used = 0_u32;
     let slots = args
         .bindings
         .iter()
@@ -630,14 +698,16 @@ fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
         if slot > MAX_DISPATCH_SLOT {
             return invalid(format!("slot {slot} exceeds the maximum slot"));
         }
-        if !used.insert(slot) {
+        let bit = 1_u32 << slot;
+        if used & bit != 0 {
             return invalid(format!("duplicate slot in dispatch: {slot}"));
         }
+        used |= bit;
         if !args.layout_slots.contains(&slot) {
             return invalid(format!("slot {slot} is not in the binding layout"));
         }
     }
-    if let Some(slot) = args.layout_slots.iter().find(|s| !used.contains(s)) {
+    if let Some(slot) = args.layout_slots.iter().find(|s| !has_slot(used, **s)) {
         return invalid(format!("slot {slot} of the binding layout is not provided"));
     }
 
@@ -671,7 +741,7 @@ fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
     }
     check_constant_total(args.constants.iter().map(|c| c.len))?;
 
-    let mut seen = HashSet::new();
+    let mut seen = 0_u32;
     let mut total = args.pipeline_static_threadgroup_memory;
     for t in args.threadgroup_memory {
         if t.index > MAX_DISPATCH_SLOT {
@@ -680,9 +750,11 @@ fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
                 t.index
             ));
         }
-        if !seen.insert(t.index) {
+        let bit = 1_u32 << t.index;
+        if seen & bit != 0 {
             return invalid(format!("duplicate threadgroup memory index: {}", t.index));
         }
+        seen |= bit;
         if t.bytes % THREADGROUP_MEMORY_ALIGN != 0 {
             return invalid(format!(
                 "threadgroup memory index {} length is not a multiple of {THREADGROUP_MEMORY_ALIGN}",
@@ -2973,17 +3045,20 @@ fn check_declared_operands(
     capacity: impl Fn(usize) -> Result<u64, ContractError>,
     max_buffer_bytes: u64,
 ) -> Result<(), ContractError> {
-    let lens: RefCell<Vec<Option<u64>>> = RefCell::new(vec![None; bindings.len()]);
+    let lens = RefCell::new(ArgList::from_items(
+        None,
+        std::iter::repeat_n(None, bindings.len()),
+    ));
     let first_err: RefCell<Option<ContractError>> = RefCell::new(None);
     // 引いた結果を位置ごとに保持する。`capacity` を呼んでいる間は借用を持たない。
     let fetch = |pos: usize| -> Option<u64> {
-        let known = lens.borrow().get(pos).copied().flatten();
+        let known = lens.borrow().as_slice().get(pos).copied().flatten();
         if known.is_some() {
             return known;
         }
         match capacity(pos) {
             Ok(len) => {
-                if let Some(entry) = lens.borrow_mut().get_mut(pos) {
+                if let Some(entry) = lens.borrow_mut().as_mut_slice().get_mut(pos) {
                     *entry = Some(len);
                 }
                 Some(len)
@@ -18617,7 +18692,7 @@ mod imp {
     use super::unissued_wait_error;
     #[cfg(feature = "native-blocking-wait")]
     use super::wait_result;
-    use super::{BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
+    use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
         BufState, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord, GroupState,
         OpenEncoders, PendingReleases, PipelineReflection, RecordSegment, RecordedBinding,
@@ -23575,7 +23650,11 @@ mod imp {
                 )
             };
 
-            let mut binding_args = Vec::with_capacity(bindings.len());
+            let mut binding_args = ArgList::new(BindingArg {
+                slot: 0,
+                offset: 0,
+                buffer_len: 0,
+            });
             {
                 // 表の錠は 1 回だけ取る。全部のハンドルの照らしを、用途の照らしより先に済ませる。
                 let buffers = self.lock_buffers();
@@ -23594,28 +23673,28 @@ mod imp {
                     super::check_binding_usage(usage)?;
                 }
             }
-            let constant_args: Vec<ConstantArg> = consts
-                .iter()
-                .map(|c| ConstantArg {
+            let constant_args = ArgList::from_items(
+                ConstantArg { slot: 0, len: 0 },
+                consts.iter().map(|c| ConstantArg {
                     slot: c.slot,
                     len: c.bytes.len(),
-                })
-                .collect();
-            let threadgroup_args: Vec<ThreadgroupArg> = threadgroup_memory
-                .iter()
-                .map(|t| ThreadgroupArg {
+                }),
+            );
+            let threadgroup_args = ArgList::from_items(
+                ThreadgroupArg { index: 0, bytes: 0 },
+                threadgroup_memory.iter().map(|t| ThreadgroupArg {
                     index: t.index,
                     bytes: t.bytes,
-                })
-                .collect();
+                }),
+            );
 
             let max_threads = self.device.maxThreadsPerThreadgroup();
             check_dispatch_args(&DispatchArgs {
                 dispatch_dims,
                 threads_per_threadgroup,
-                bindings: &binding_args,
-                constants: &constant_args,
-                threadgroup_memory: &threadgroup_args,
+                bindings: binding_args.as_slice(),
+                constants: constant_args.as_slice(),
+                threadgroup_memory: threadgroup_args.as_slice(),
                 layout_slots: &layout.slots,
                 pipeline_max_total_threads,
                 pipeline_static_threadgroup_memory,
@@ -23691,20 +23770,23 @@ mod imp {
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
-            let operand_bindings: Vec<OperandBinding> = bindings
-                .iter()
-                .map(|b| OperandBinding {
+            let operand_bindings = ArgList::from_items(
+                OperandBinding { slot: 0, offset: 0 },
+                bindings.iter().map(|b| OperandBinding {
                     slot: b.slot,
                     offset: b.offset,
-                })
-                .collect();
-            let operand_consts: Vec<OperandConstant<'_>> = consts
-                .iter()
-                .map(|c| OperandConstant {
+                }),
+            );
+            let operand_consts = ArgList::from_items(
+                OperandConstant {
+                    slot: 0,
+                    bytes: &[],
+                },
+                consts.iter().map(|c| OperandConstant {
                     slot: c.slot,
                     bytes: c.bytes,
-                })
-                .collect();
+                }),
+            );
             {
                 // 表の錠は 1 回だけ取る。`dispatch_ex` も同じ錠を取るので、呼ぶ前に放す。
                 let buffers = self.lock_buffers();
@@ -23725,8 +23807,8 @@ mod imp {
                 };
                 check_declared_operands(
                     declared,
-                    &operand_bindings,
-                    &operand_consts,
+                    operand_bindings.as_slice(),
+                    operand_consts.as_slice(),
                     capacity,
                     self.limits.max_buffer_bytes,
                 )?;
@@ -48254,6 +48336,185 @@ mod constant_total_tests {
             check(8, &consts(&[4])),
             "binding slot 0 offset exceeds the buffer length",
         );
+    }
+}
+
+#[cfg(test)]
+mod dispatch_arg_list_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::DType;
+    use std::cell::RefCell;
+
+    fn bindings(slots: &[u32]) -> Vec<BindingArg> {
+        slots
+            .iter()
+            .map(|&slot| BindingArg {
+                slot,
+                offset: 0,
+                buffer_len: 16,
+            })
+            .collect()
+    }
+
+    /// 渡した束縛・定数・配置・共有メモリのほかは通る値にして `check_dispatch_args` を呼ぶ。
+    fn check(
+        bindings: &[BindingArg],
+        constants: &[ConstantArg],
+        layout_slots: &[u32],
+        threadgroup_memory: &[ThreadgroupArg],
+    ) -> Result<(), ContractError> {
+        check_dispatch_args(&DispatchArgs {
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [1, 1, 1],
+            bindings,
+            constants,
+            threadgroup_memory,
+            layout_slots,
+            pipeline_max_total_threads: 1024,
+            pipeline_static_threadgroup_memory: 0,
+            device_max_threadgroup_memory: 32768,
+            device_max_threads_per_threadgroup: [1024, 1024, 64],
+            max_dispatch_dims: [4, 4, 4],
+        })
+    }
+
+    fn invalid(message: &str) -> Result<(), ContractError> {
+        Err(ContractError::InvalidArgument(message.into()))
+    }
+
+    #[test]
+    fn thirty_one_bindings_covering_every_slot_pass() {
+        let slots: Vec<u32> = (0..=30).collect();
+        assert_eq!(check(&bindings(&slots), &[], &slots, &[]), Ok(()));
+    }
+
+    #[test]
+    fn constant_slot_thirty_passes_and_thirty_one_is_rejected() {
+        let constant = |slot| [ConstantArg { slot, len: 4 }];
+        assert_eq!(check(&[], &constant(30), &[30], &[]), Ok(()));
+        assert_eq!(
+            check(&[], &constant(31), &[31], &[]),
+            invalid("slot 31 exceeds the maximum slot")
+        );
+    }
+
+    #[test]
+    fn a_repeated_slot_thirty_is_rejected() {
+        let expected = invalid("duplicate slot in dispatch: 30");
+        assert_eq!(check(&bindings(&[30, 30]), &[], &[30], &[]), expected);
+        let constants = [ConstantArg { slot: 30, len: 4 }; 2];
+        assert_eq!(check(&[], &constants, &[30], &[]), expected);
+    }
+
+    #[test]
+    fn a_layout_slot_above_the_maximum_is_reported_as_not_provided() {
+        for slot in [31, 32, 63, 64, u32::MAX] {
+            assert_eq!(
+                check(&bindings(&[0]), &[], &[0, slot], &[]),
+                invalid(&format!(
+                    "slot {slot} of the binding layout is not provided"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn thirty_three_bindings_are_checked_in_order() {
+        let slots: Vec<u32> = (0..=32).collect();
+        assert_eq!(
+            check(&bindings(&slots), &[], &slots, &[]),
+            invalid("slot 31 exceeds the maximum slot")
+        );
+        let repeated: Vec<u32> = (0..=30).chain([0, 1]).collect();
+        assert_eq!(repeated.len(), 33);
+        assert_eq!(
+            check(&bindings(&repeated), &[], &repeated, &[]),
+            invalid("duplicate slot in dispatch: 0")
+        );
+    }
+
+    #[test]
+    fn a_repeated_threadgroup_memory_index_thirty_is_rejected() {
+        let memory = [ThreadgroupArg {
+            index: 30,
+            bytes: 16,
+        }; 2];
+        assert_eq!(
+            check(&[], &[], &[], &memory),
+            invalid("duplicate threadgroup memory index: 30")
+        );
+    }
+
+    #[test]
+    fn arg_list_keeps_the_items_and_uses_the_heap_only_above_32() {
+        for count in [0_u32, 1, 32, 33, 70] {
+            let items: Vec<u32> = (0..count).collect();
+            let mut list = ArgList::from_items(u32::MAX, items.iter().copied());
+            assert_eq!(list.as_slice(), items.as_slice());
+            if items.len() <= 32 {
+                assert_eq!(list.heap.capacity(), 0);
+            } else {
+                assert_eq!(list.heap, items);
+            }
+            for item in list.as_mut_slice() {
+                *item += 1;
+            }
+            let written: Vec<u32> = (1..=count).collect();
+            assert_eq!(list.as_slice(), written.as_slice());
+        }
+    }
+
+    /// `count` 件の束縛と同数の宣言を照らし、結果と容量を引いた位置の列を返す。
+    fn check_operands(
+        count: u32,
+        answer: impl Fn(usize) -> Result<u64, ContractError>,
+    ) -> (Result<(), ContractError>, Vec<usize>) {
+        let shape = [4_u64];
+        let declared: Vec<OperandSpec<'_>> = (0..count)
+            .map(|slot| OperandSpec {
+                slot,
+                dtype: DType::F32,
+                shape: &shape,
+                stride: &[],
+                alignment: 0,
+            })
+            .collect();
+        let bindings: Vec<OperandBinding> = (0..count)
+            .map(|slot| OperandBinding { slot, offset: 0 })
+            .collect();
+        let seen = RefCell::new(Vec::new());
+        let result = check_declared_operands(
+            &declared,
+            &bindings,
+            &[],
+            |pos| {
+                seen.borrow_mut().push(pos);
+                answer(pos)
+            },
+            1 << 20,
+        );
+        (result, seen.into_inner())
+    }
+
+    #[test]
+    fn declared_operands_look_up_each_position_once_at_32_and_33_bindings() {
+        for count in [32_u32, 33] {
+            let (result, seen) = check_operands(count, |_| Ok(16));
+            assert_eq!(result, Ok(()));
+            assert_eq!(seen, (0..count as usize).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn declared_operands_return_the_error_of_the_33rd_lookup() {
+        let (result, _) = check_operands(33, |pos| {
+            if pos == 32 {
+                Err(ContractError::DeviceMismatch)
+            } else {
+                Ok(16)
+            }
+        });
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
     }
 }
 

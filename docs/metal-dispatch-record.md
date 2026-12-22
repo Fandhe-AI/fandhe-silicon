@@ -295,3 +295,32 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 別の device の束縛が用途の照らしより先に断られることは、`crates/contract/tests/backend_metal_usage_binding.rs` の `binding_handle_checks_come_before_the_usage_check` が確かめる。
 
 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 347 → 349。数えたコマンド: `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`
+
+## 引数の照らしの使い捨ての列（TASK-67 の 2/5）
+
+`check_dispatch_args` は、束縛と定数の番号の集合と、共有メモリの index の集合を `u32` のビットで持つ。配置の番号が `MAX_DISPATCH_SLOT` を超えるときは `has_slot` が「渡されていない」と扱う。
+`ArgList` は、32 件（`INLINE_ARGS`）まではヒープを使わず、超えたら中身の全部を `Vec` に移す列。件数の上限は無い。
+
+| 使う所 | 列 |
+| ------ | -- |
+| `dispatch_ex` | `binding_args`・`constant_args`・`threadgroup_args` |
+| `dispatch_checked` | `operand_bindings`・`operand_consts` |
+| `check_declared_operands` | `lens` |
+
+`dispatch_arg_list_tests` の試験（device に触らない。拒否は文の全文で照らす）。
+
+| 試験 | 入力 |
+| ---- | ---- |
+| `thirty_one_bindings_covering_every_slot_pass` | 束縛 31 件（番号 0〜30） |
+| `constant_slot_thirty_passes_and_thirty_one_is_rejected` | 定数の番号 30 と 31 |
+| `a_repeated_slot_thirty_is_rejected` | 束縛どうし・定数どうしの番号 30 の重なり |
+| `a_layout_slot_above_the_maximum_is_reported_as_not_provided` | 配置の番号 31・32・63・64・`u32::MAX` |
+| `thirty_three_bindings_are_checked_in_order` | 束縛 33 件（番号の上限、番号の重なり） |
+| `a_repeated_threadgroup_memory_index_thirty_is_rejected` | 共有メモリの index 30 の重なり |
+| `arg_list_keeps_the_items_and_uses_the_heap_only_above_32` | 0・1・32・33・70 件 |
+| `declared_operands_look_up_each_position_once_at_32_and_33_bindings` | 束縛 32 件と 33 件の宣言の照らし |
+| `declared_operands_return_the_error_of_the_33rd_lookup` | 33 件目の容量の取得だけが失敗 |
+
+束縛の番号 30・31 と束縛・定数の重なりは `slot_limit_duplicates_and_layout_mismatch_are_rejected`、共有メモリの index 30・31 と 0 の重なりは `threadgroup_memory_index_alignment_duplicates_and_total_are_checked` が確かめる。
+
+確かめるコマンド: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::`
