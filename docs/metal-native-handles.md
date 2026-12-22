@@ -79,7 +79,7 @@ make darwin-clippy
 
 `texture_from_native(&dyn Device, *mut c_void, &TextureDescriptor)` は、呼び出し元が持つ `MTLTexture` を基盤のテクスチャの表に登録し、`TextureHandle` を返す。
 
-- 照らす順: Metal の device か（`InvalidCombination`）、ロスト済みか（`DeviceLost`）、null か（`InvalidArgument`）、`create_texture` と同じ記述子の計画・BC・サンプル数・形式の写しの検査、物の性質と計画の照合（`check_native_texture`）、表への登録（識別子が尽きたら `AllocationFailed`）。
+- 照らす順: Metal の device か（`InvalidCombination`）、ロスト済みか（`DeviceLost`）、null か（`InvalidArgument`）、`create_texture` と同じ記述子の計画・BC・MSL の版・サンプル数・形式の写しの検査、物の性質と計画の照合（`check_native_texture`）、表への登録（識別子が尽きたら `AllocationFailed`）。
 - 照合する性質は、device・種類・幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数・形式・用途の旗 5 つ・メモリレス。device の違いは `DeviceMismatch`、ほかは性質の名前を載せた `InvalidArgument`。用途は計画が求める旗を物が全部持てばよく、メモリレスは計画と等しいこと。
 - どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。登録した後の `destroy_texture` と device の破棄も表の参照を落とすだけで、呼び出し元の参照は残る。表の錠は登録の間だけ取り、物の性質は錠の外で読む。
 - `/// # Safety` の約束は、有効な `MTLTexture` を指すこと・基盤の device と handle が使われる間その物を生かし壊さず置き換えないこと・外部の同期を守ること。公開の署名に objc2 系の型は出ない。
