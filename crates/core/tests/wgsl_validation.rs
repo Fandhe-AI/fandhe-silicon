@@ -601,6 +601,16 @@ mod validate_compute_for_slots_public {
         for slots in [&[1, 3][..], &[3, 1], &[3, 3, 1, 1], &[0, 1, 2, 3, 9]] {
             assert!(run(TWO, slots).is_ok(), "{slots:?}");
         }
+        // 不足が 2 つあるときは、宣言の順で最初の位置。
+        for (slots, place) in [(&[3][..], "2:1"), (&[], "1:1")] {
+            assert_eq!(
+                run(TWO, slots).unwrap_err().to_contract_error(),
+                ContractError::ArtifactRejected {
+                    kind: "wgsl",
+                    reason: format!("{place}: resource binding is not in the provided set"),
+                }
+            );
+        }
         let failure = run(TWO, &[1]).unwrap_err();
         assert_eq!(
             failure.to_contract_error(),
