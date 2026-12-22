@@ -38,6 +38,10 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 /// 入口名の長さの上限（バイト）。
 const MAX_ENTRY_BYTES: usize = 64;
+/// 一覧の行数の上限。
+const MAX_MANIFEST_LINES: usize = 1024;
+/// 一覧の `path` の長さの上限（バイト）。
+const MAX_SOURCE_PATH_BYTES: usize = 4096;
 
 /// この module が扱う形状。
 const FLOW_ROWS: [GemmGateRow; 3] = [
@@ -224,10 +228,90 @@ fn path_file_name(path: &str) -> Option<&str> {
     Some(last)
 }
 
+/// `rev` の形（40 桁の小文字の 16 進）か。
+fn is_rev(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| hex_digit(b).is_some())
+}
+
+/// 空でも絶対パスでもオプションの形でもない、素直な相対パスか。
+fn is_source_path(s: &str) -> bool {
+    !(s.is_empty()
+        || s.len() > MAX_SOURCE_PATH_BYTES
+        || s.starts_with('-')
+        || s.starts_with('/')
+        || s.chars()
+            .any(|c| matches!(c, '\\' | '\0' | '\n' | '\r' | ':'))
+        || s.split('/').any(|c| matches!(c, "" | "." | "..")))
+}
+
+/// パスの最後の `/` より後。
+fn last_component(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// 一覧の形を、`measure-kernel-accept` の `parse` と同じ順で照らす（大きさの上限は読み込み側が見る）。
+///
+/// `Err` は最初に違反した行の番号（1 始まり）。空と行数の超過は 0。
+pub(crate) fn check_manifest_shape(text: &str) -> Result<(), usize> {
+    if text.is_empty() {
+        return Err(0);
+    }
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.matches('\n').count() >= MAX_MANIFEST_LINES {
+        return Err(0);
+    }
+    let mut first_rev: Option<&str> = None;
+    // 通った行の (path, sha256, 入口名)。
+    let mut seen: Vec<(&str, [u8; 32], &str)> = Vec::new();
+    for (i, raw) in body.split('\n').enumerate() {
+        let n = i + 1;
+        if raw.is_empty() || raw.chars().any(char::is_control) {
+            return Err(n);
+        }
+        let fields: Vec<&str> = raw.split(' ').collect();
+        let [rev, path, sha, mode, entry] = fields[..] else {
+            return Err(n);
+        };
+        if !is_rev(rev) || !is_source_path(path) {
+            return Err(n);
+        }
+        let sha256 = parse_sha256_hex(sha).ok_or(n)?;
+        if !matches!(mode, "msl" | "specialized") || !is_entry_name(entry) {
+            return Err(n);
+        }
+        if *first_rev.get_or_insert(rev) != rev {
+            return Err(n);
+        }
+        match seen.last() {
+            Some(&(last_path, last_sha, _)) if last_path == path => {
+                if last_sha != sha256 {
+                    return Err(n);
+                }
+            }
+            _ => {
+                // 前に出たパスそのものも、ファイル名の重なりに含まれる。
+                if seen
+                    .iter()
+                    .any(|&(p, _, _)| last_component(p) == last_component(path))
+                {
+                    return Err(n);
+                }
+            }
+        }
+        if seen.iter().any(|&(_, _, e)| e == entry) {
+            return Err(n);
+        }
+        seen.push((path, sha256, entry));
+    }
+    Ok(())
+}
+
 /// 一覧のテキストを行に分け、各行の 5 欄から使う欄を取り出す。
 ///
+/// 先に [`check_manifest_shape`] で形を照らす。
 /// 改行は LF で、最後の LF は付けても付けなくてもよい。欄は半角の空白 1 つで区切る。
 pub(crate) fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
+    check_manifest_shape(text).map_err(FlowError::ManifestMalformed)?;
     let body = text.strip_suffix('\n').unwrap_or(text);
     if body.is_empty() {
         return Err(FlowError::ManifestMalformed(0));
@@ -990,6 +1074,8 @@ mod pure_tests {
     use super::*;
     use fandhe_silicon_core::parity::gemm_inputs::generate_f32;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -1011,14 +1097,25 @@ mod pure_tests {
         as_u32s(b)
     }
 
-    /// 試験ごとに一意の一時ディレクトリ。`Drop` で消す。
+    /// process の中の一時ディレクトリの連番。
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
+
+    /// 試験ごとに新しく作る一時ディレクトリ。`Drop` で消す。
     struct TempDir(PathBuf);
 
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("metal-flow-tests-{tag}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("dir");
+            let n = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "metal-flow-tests-{tag}-{}-{n}-{nanos}",
+                std::process::id()
+            ));
+            // 既にあれば失敗にする。作れたときだけ `Drop` の対象にする。
+            std::fs::create_dir(&dir).expect("create scratch dir");
             Self(dir)
         }
     }
@@ -1340,11 +1437,125 @@ mod pure_tests {
     fn an_entry_listed_twice_is_rejected() {
         let h = hex(&sha256_bytes(b"x"));
         let text = [line(&h, "msl", "dup_name"), line(&h, "msl", "dup_name")].join("\n");
-        let lines = parse_manifest_lines(&text).expect("lines");
+        assert_eq!(
+            parse_manifest_lines(&text),
+            Err(FlowError::ManifestMalformed(2))
+        );
+        let row = ManifestLine {
+            file_name: "x.src".to_owned(),
+            sha256: sha256_bytes(b"x"),
+            mode: Mode::Msl,
+            entry: "dup_name".to_owned(),
+        };
+        let lines = [row.clone(), row];
         let lookup = lookup_with(&[(RELU_ENV, "dup_name")]);
         let err = resolve_entry(&lines, Role::Relu, &lookup).unwrap_err();
         assert_eq!(err, FlowError::EntryListedTwice(Role::Relu));
         assert!(!err.to_string().contains("dup_name"));
+    }
+
+    #[test]
+    fn manifest_shape_accepts_well_formed_text() {
+        let rev = &hex(&sha256_bytes(b"rev"))[..40];
+        let h = hex(&sha256_bytes(b"x"));
+        let two = format!("{rev} a/x.src {h} msl e0\n{rev} a/x.src {h} specialized e1");
+        let long_path = "a".repeat(MAX_SOURCE_PATH_BYTES);
+        let many = (0..MAX_MANIFEST_LINES)
+            .map(|i| format!("{rev} a/x.src {h} msl e{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in [
+            format!("{two}\n"),
+            two,
+            format!("{rev} a/x.src {h} msl e0\n{rev} b/y.src {h} msl e1"),
+            format!("{rev} {long_path} {h} msl e0"),
+            format!("{many}\n"),
+            many,
+        ] {
+            assert_eq!(check_manifest_shape(&text), Ok(()));
+        }
+    }
+
+    #[test]
+    fn manifest_shape_reports_the_first_bad_line() {
+        let rev = &hex(&sha256_bytes(b"rev"))[..40];
+        let other_rev = &hex(&sha256_bytes(b"other"))[..40];
+        let h = hex(&sha256_bytes(b"x"));
+        let h2 = hex(&sha256_bytes(b"y"));
+        let row = |r: &str, path: &str, sha: &str, mode: &str, entry: &str| {
+            format!("{r} {path} {sha} {mode} {entry}")
+        };
+        let good = row(rev, "a/x.src", &h, "msl", "e0");
+        let with_path = |path: &str| row(rev, path, &h, "msl", "e0");
+        let after = |tail: String| format!("{good}\n{tail}");
+
+        // 空と行数の超過は 0。行数は行ごとの照らしより先に見る。
+        let too_many = "bad\n".repeat(MAX_MANIFEST_LINES + 1);
+        assert_eq!(check_manifest_shape(""), Err(0));
+        assert_eq!(check_manifest_shape(&too_many), Err(0));
+
+        let mut cases = vec![
+            ("\n".to_owned(), 1),
+            (format!("{good}\n\n{good}"), 2),
+            (format!("{good}\r"), 1),
+            (good.replace(' ', "\t"), 1),
+            (format!("{rev} a/x.src {h} msl"), 1),
+            (format!("{good} extra"), 1),
+            (good.replacen(' ', "  ", 1), 1),
+            (row(&rev[..39], "a/x.src", &h, "msl", "e0"), 1),
+            (row(&rev.to_uppercase(), "a/x.src", &h, "msl", "e0"), 1),
+            (row(&"g".repeat(40), "a/x.src", &h, "msl", "e0"), 1),
+            (row(rev, "a/x.src", &h[..63], "msl", "e0"), 1),
+            (row(rev, "a/x.src", &h.to_uppercase(), "msl", "e0"), 1),
+            (row(rev, "a/x.src", &h, "other", "e0"), 1),
+            (row(rev, "a/x.src", &h, "msl", "1bad"), 1),
+            (row(rev, "a/x.src", &h, "msl", &"e".repeat(65)), 1),
+            (with_path(&"a".repeat(MAX_SOURCE_PATH_BYTES + 1)), 1),
+            (after(row(other_rev, "a/x.src", &h, "msl", "e1")), 2),
+            (after(row(rev, "a/x.src", &h2, "msl", "e1")), 2),
+            (after(row(rev, "b/x.src", &h, "msl", "e1")), 2),
+            (after(row(rev, "a/x.src", &h, "msl", "e0")), 2),
+            (
+                [
+                    good.clone(),
+                    row(rev, "b/y.src", &h, "msl", "e1"),
+                    row(rev, "a/x.src", &h, "msl", "e2"),
+                ]
+                .join("\n"),
+                3,
+            ),
+            // 違反が 2 つあるときは先の行。
+            ([good.clone(), good.clone(), "bad".to_owned()].join("\n"), 2),
+            (
+                [
+                    good.clone(),
+                    "bad".to_owned(),
+                    row(other_rev, "a/x.src", &h, "msl", "e1"),
+                ]
+                .join("\n"),
+                2,
+            ),
+        ];
+        for path in [
+            "", "-a", "/a", "a\\b", "a:b", "a//b", "a/", "./a", "a/../b", "a\0b",
+        ] {
+            cases.push((with_path(path), 1));
+        }
+        for (i, (text, line)) in cases.iter().enumerate() {
+            assert_eq!(check_manifest_shape(text), Err(*line), "case {i}");
+        }
+    }
+
+    #[test]
+    fn scratch_dirs_with_one_tag_do_not_share_a_path() {
+        let a = TempDir::new("twice");
+        let b = TempDir::new("twice");
+        let (pa, pb) = (a.0.clone(), b.0.clone());
+        assert_ne!(pa, pb);
+        assert!(pa.is_dir() && pb.is_dir());
+        drop(a);
+        drop(b);
+        assert!(!pa.exists() && !pb.exists());
     }
 
     #[test]

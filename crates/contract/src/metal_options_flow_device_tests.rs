@@ -233,7 +233,10 @@ fn path_file_name(path: &str) -> Option<&str> {
 /// 一覧のテキストを行に分け、各行の 5 欄から使う欄を取り出す。
 ///
 /// 改行は LF で、最後の LF は付けても付けなくてもよい。欄は半角の空白 1 つで区切る。
+/// 先に `check_manifest_shape` で形を照らす。
 fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
+    crate::metal_flow_device_tests::check_manifest_shape(text)
+        .map_err(FlowError::ManifestMalformed)?;
     let body = text.strip_suffix('\n').unwrap_or(text);
     if body.is_empty() {
         return Err(FlowError::ManifestMalformed(0));
@@ -1239,6 +1242,8 @@ mod pure_tests {
     use super::*;
     use fandhe_silicon_core::parity::gemm_inputs::generate_f32;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -1260,16 +1265,25 @@ mod pure_tests {
         as_u32s(b)
     }
 
-    /// 試験ごとに一意の一時ディレクトリ。`Drop` で消す。
+    /// process の中の一時ディレクトリの連番。
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
+
+    /// 試験ごとに新しく作る一時ディレクトリ。`Drop` で消す。
     struct TempDir(PathBuf);
 
     impl TempDir {
         fn new(tag: &str) -> Self {
+            let n = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "metal-options-flow-tests-{tag}-{}",
+                "metal-options-flow-tests-{tag}-{}-{n}-{nanos}",
                 std::process::id()
             ));
-            std::fs::create_dir_all(&dir).expect("dir");
+            // 既にあれば失敗にする。作れたときだけ `Drop` の対象にする。
+            std::fs::create_dir(&dir).expect("create scratch dir");
             Self(dir)
         }
     }
@@ -1514,6 +1528,11 @@ mod pure_tests {
             format!("{rev} a/x\\y {h} msl name_a"),
             format!("{rev}  a/x.src {h} msl name_a"),
             format!("{good}\r"),
+            format!(
+                "{good}\n{} a/x.src {h} msl name_b",
+                &hex(&sha256_bytes(b"other"))[..40]
+            ),
+            format!("{good}\n{rev} b/x.src {h} msl name_b"),
         ];
         for c in cases {
             assert!(
@@ -1605,7 +1624,17 @@ mod pure_tests {
     fn an_entry_listed_twice_is_rejected() {
         let h = hex(&sha256_bytes(b"x"));
         let text = [line(&h, "msl", "dup_name"), line(&h, "msl", "dup_name")].join("\n");
-        let lines = parse_manifest_lines(&text).expect("lines");
+        assert_eq!(
+            parse_manifest_lines(&text),
+            Err(FlowError::ManifestMalformed(2))
+        );
+        let row = ManifestLine {
+            file_name: "x.src".to_owned(),
+            sha256: sha256_bytes(b"x"),
+            mode: Mode::Msl,
+            entry: "dup_name".to_owned(),
+        };
+        let lines = [row.clone(), row];
         let lookup = lookup_with(&[(RELU_ENV, "dup_name")]);
         let err = resolve_entry(&lines, Role::Relu, &lookup).unwrap_err();
         assert_eq!(err, FlowError::EntryListedTwice(Role::Relu));

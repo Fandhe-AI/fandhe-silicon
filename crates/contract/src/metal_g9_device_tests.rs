@@ -1356,7 +1356,17 @@ mod pure_tests {
         let h = hex(&sha256_bytes(SRC.as_bytes()));
         let line = format!("{rev} v/gemm.metal {h} specialized {ENTRY_F32}");
         let text = format!("{line}\n{line}");
-        let lines = crate::metal_flow_device_tests::parse_manifest_lines(&text).expect("lines");
+        assert_eq!(
+            crate::metal_flow_device_tests::parse_manifest_lines(&text),
+            Err(FlowError::ManifestMalformed(2))
+        );
+        let row = ManifestLine {
+            file_name: "gemm.metal".to_owned(),
+            sha256: sha256_bytes(SRC.as_bytes()),
+            mode: Mode::Specialized,
+            entry: ENTRY_F32.to_owned(),
+        };
+        let lines = [row.clone(), row];
         assert_eq!(
             listed_row(&lines, ENTRY_F32).unwrap_err(),
             G9Error::EntryListedTwice
