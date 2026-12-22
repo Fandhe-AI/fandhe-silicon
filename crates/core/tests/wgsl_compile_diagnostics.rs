@@ -17,7 +17,8 @@ use fandhe_silicon_core::value_key::{
     LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, ValueKey,
 };
 use fandhe_silicon_core::wgsl::{
-    WgslBinding, artifact_rejected, compile_diagnostics, validate_compute,
+    WgslBinding, artifact_rejected, compile_diagnostics, compile_diagnostics_for_slots,
+    validate_compute, validate_compute_for_slots,
 };
 
 const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
@@ -388,4 +389,67 @@ fn messages_are_short_ascii_and_do_not_echo_names() {
             }
         }
     }
+}
+
+fn run_for_slots(
+    source: &str,
+    entry: &str,
+    backend: BackendKind,
+) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    compile_diagnostics_for_slots(source, entry, &[0], &[], &Caps::standard(), backend)
+}
+
+const UNIFORM: &str = "@group(0) @binding(0) var<uniform> zqxu: vec4f;\n\
+    @compute @workgroup_size(1) fn zqxmain() { _ = zqxu; }";
+
+// TASK-496: 通る入力は空、拒否は検証の診断と同じ 1 件、NUL は `Err`。
+#[test]
+fn slot_diagnostics_list_and_argument_error() {
+    let ok = format!("{BUF}@compute @workgroup_size(1) fn zqxmain() {{ zqxbuf[0] = 1u; }}");
+    let missing = ok.replace("@binding(0)", "@binding(7)");
+    for b in BACKENDS {
+        assert_eq!(run_for_slots(&ok, "zqxmain", b), Ok(vec![]));
+        for source in [missing.as_str(), "fn zqxmain( {"] {
+            let list = unwrap_list(run_for_slots(source, "zqxmain", b));
+            assert_eq!(list.len(), 1);
+            let direct =
+                validate_compute_for_slots(source, "zqxmain", &[0], &[], &Caps::standard(), b)
+                    .unwrap_err();
+            assert_eq!(list, direct.diagnostics());
+        }
+        assert!(matches!(
+            run_for_slots(&ok, "zqx\0main", b),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+}
+
+// TASK-496: 受けない束縛と CUDA の描画の段の名前は、`op` が `compile_diagnostics` の `Err`。
+#[test]
+fn slot_diagnostics_unsupported_names_the_diagnostics_op() {
+    let unsupported = |backend| {
+        Err(ContractError::Unsupported {
+            op: "compile_diagnostics",
+            backend,
+        })
+    };
+    for b in BACKENDS {
+        assert_eq!(run_for_slots(UNIFORM, "zqxmain", b), unsupported(b));
+    }
+    assert_eq!(
+        run_for_slots(FRAG, "zqxfrag", BackendKind::Cuda),
+        unsupported(BackendKind::Cuda)
+    );
+}
+
+// TASK-496: `compile_diagnostics` の CUDA の描画の段の名前は `create_pipeline` のまま。
+#[test]
+fn set_diagnostics_keeps_the_pipeline_op() {
+    assert_eq!(
+        run(&render_row(), BackendKind::Cuda),
+        Err(ContractError::Unsupported {
+            op: "create_pipeline",
+            backend: BackendKind::Cuda,
+        })
+    );
 }
