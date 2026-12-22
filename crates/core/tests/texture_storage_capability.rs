@@ -220,3 +220,26 @@ fn other_textures_do_not_collide_and_order_does_not_matter() {
         );
     }
 }
+#[test]
+fn different_aspects_of_one_range_still_collide() {
+    let (_, mut d) = tex(1, 1, 1);
+    d.format = TextureFormat::Depth24PlusStencil8;
+    let t = TextureHandle::__backend_new(1, 1, 1, &d);
+    let [depth, stencil] = [TextureAspect::DepthOnly, TextureAspect::StencilOnly].map(|aspect| {
+        let mut v = TextureViewDescriptor::new();
+        v.aspect = aspect;
+        v.mip_level_count = Some(1);
+        v.array_layer_count = Some(1);
+        resolve_texture_view(&d, &v, &caps(None, None)).unwrap()
+    });
+    for (a, b) in [(depth, stencil), (stencil, depth)] {
+        let uses = [
+            DispatchTextureUse::storage(&t, a, A::WriteOnly),
+            DispatchTextureUse::sampled(&t, b),
+        ];
+        assert!(matches!(
+            validate_dispatch_texture_uses(&uses),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+}
