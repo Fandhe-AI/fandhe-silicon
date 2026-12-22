@@ -379,6 +379,10 @@ name = "surface_color_space"
 required-features = ["graphics"]
 
 [[test]]
+name = "surface_config"
+required-features = ["graphics"]
+
+[[test]]
 name = "feature_key_table"
 required-features = ["test-support"]
 

@@ -100,6 +100,29 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 - doctest: `default_surface_configuration`、`validate_surface_view_formats`、`clamp_frame_latency`、`SurfaceConfiguration`（構造体式は `E0639`）
 - `surface_config.rs` の `mod tests`: `default_configuration_has_default_values`・`default_configuration_without_formats_is_rejected`・`default_configuration_keeps_size_as_given`・`capability_constructors_keep_field_order_and_values`・`usage_must_be_non_empty_and_supported`・`view_formats_accept_only_srgb_difference`・`frame_latency_is_clamped_to_range`・`image_count_adds_one_or_is_none`
 
+## 公開テスト（3/5）
+
+外の crate の試験 `crates/core/tests/surface_config.rs`（feature `graphics`）が、公開のパス `fandhe_silicon_core::graphics::…` から次の入力を当てる。期待値は試験の側で組む。
+
+| 対象 | 入力の組 | 期待 |
+| ---- | -------- | ---- |
+| `DisplayHdrInfo` | 全部 `None`、5 欄のうち 1 つだけ `Some` の 5 通り | 渡した欄だけ `Some` |
+| `DisplayLuminance` | 4 欄 x 有限でない 3 値 | その欄だけ `None` |
+| `DisplayHeadroom` | `1.0`、3 欄 x 有限でない 3 値 | `1.0` は `Some(1.0)`、有限でない欄だけ `None` |
+| `DisplayChromaticity` | 4 欄 x（x だけ・y だけ）x 有限でない 3 値 | その欄だけ `None` |
+| `DisplayCoarseRange` | `high_dynamic_range` の `Some(false)`・`Some(true)`・`None`、3 つの色域 | 渡した値のまま |
+| `default_surface_configuration` | 先頭の形式が違う 2 つの能力 | 9 欄が既定の設定の値 |
+| `default_surface_configuration` | 幅・高さが 0・1・`u32::MAX` の全組 | 値は引数のまま |
+| `default_surface_configuration` | `formats` が空 | `InvalidArgument` |
+| `validate_surface_usage` | 用途の 7 定数の部分集合の全組（128 x 128） | `usage` が空でなく `supported` に含まれるときだけ `Ok(())` |
+| `clamp_frame_latency` | `requested` 0〜5 x `min` 0〜4 x `max` 0〜4、`u32::MAX` を含む組 | `min` が `max` より大きいと `None`、ほかは丸めた値 |
+| `frame_latency_image_count` | 0・2・`u32::MAX - 1`・`u32::MAX` | 1 を足した値、`u32::MAX` は `None` |
+| `validate_surface_view_formats` | `TextureFormat::all` の全組（118 x 118、1 要素の一覧） | 等しいか sRGB の接尾を外して等しいときだけ `Ok(())` |
+| `PresentationTimestamp` | 0・1・2・`u128::MAX` の全組 | 順序と差が整数の演算と一致 |
+| `SurfaceConfiguration` | 9 欄を既定と違う値に書き換える | 書いた値が読める |
+
+試験の名前: `hdr_info_absent_items_are_none`・`luminance_non_finite_is_none`・`headroom_keeps_sdr_value`・`chromaticity_partial_non_finite_is_none`・`coarse_range_keeps_false_and_absent_apart`・`default_configuration_values`・`default_configuration_keeps_size_unchecked`・`default_configuration_without_formats_is_rejected`・`usage_outside_the_supported_set_is_rejected`・`frame_latency_is_clamped`・`view_formats_accept_only_srgb_difference`・`timestamps_compare_and_subtract`・`configuration_fields_can_be_replaced`
+
 ## 確かめ方
 
 ```sh
@@ -107,4 +130,5 @@ cargo test -p fandhe-silicon-core --features graphics --lib graphics::display_in
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::display_info
 cargo test -p fandhe-silicon-core --features graphics --lib graphics::surface_config
 cargo test -p fandhe-silicon-core --features graphics --doc graphics::surface_config
+cargo test -p fandhe-silicon-core --features graphics --test surface_config
 ```
