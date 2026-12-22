@@ -98,7 +98,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ## 旗の型の全組の試験（4/6）
 
 `crates/core/tests/instance_flags.rs` は feature なしで流れ、`fandhe_silicon_core::instance_flags::InstanceFlags` の公開のパスだけを使う。
-期待値は生の `u32` の演算で作る。
+期待値は生の `u32` の演算と字面の名前で作る。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
