@@ -21085,6 +21085,21 @@ mod native_kernel_tests {
         }
     }
 
+    /// G の atomic の加算は、出力の要素を phase 0 の 0 化と `atomicCAS` だけで触り、普通の読み取りを持たない。
+    #[test]
+    fn cuda_source_emulated_atomic_add_touches_the_output_only_through_atomic_cas() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        let name = kernel_entry(NativeKernelOp::AtomicAdd, NativeKernelRoute::GpuEmulated).unwrap();
+        let decl = format!("{DECL} {name}(");
+        let start = NATIVE_KERNELS_CU.find(&decl).unwrap();
+        let rest = &NATIVE_KERNELS_CU[start + decl.len()..];
+        let body = &rest[..rest.find(DECL).unwrap_or(rest.len())];
+        assert_eq!(body.matches("out[").count(), 3, "{name}");
+        assert_eq!(body.matches("= out[").count(), 0, "{name}");
+        assert_eq!(body.matches("out[i] = 0u;").count(), 1, "{name}");
+        assert_eq!(body.matches("atomicCAS(&out[j],").count(), 2, "{name}");
+    }
+
     // FB-21
     /// 最初の入口より前の補助の関数に inline PTX が無く、入口が 8 つのままであることを確かめる。
     #[test]

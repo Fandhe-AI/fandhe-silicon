@@ -47,14 +47,14 @@ device を作るときに、`NSProcessInfo` の `operatingSystemVersion` の `ma
 
 ## 作成が受ける形式と条件
 
-`texture_format_floor` の用途に `STORAGE_ATOMIC` を含むのは次の 4 形式。`texture_plan` は、用途に `STORAGE_ATOMIC` を含むとき、世代が `storage_atomic_min_family` に届かなければ `Unsupported` を返す。
+`texture_format_floor` の用途に `STORAGE_ATOMIC` を含むのは次の 3 形式。`texture_plan` は、用途に `STORAGE_ATOMIC` を含むとき、世代が `storage_atomic_min_family` に届かなければ `Unsupported` を返す。
 
 | 形式 | 世代の下限 |
 | ---- | ---------- |
 | `R32Uint`・`R32Sint` | 6 |
-| `Rg32Uint`・`Rg32Sint` | 8 |
+| `Rg32Uint` | 8 |
 
-- ほかの形式の `STORAGE_ATOMIC` は `Unsupported`。
+- ほかの形式の `STORAGE_ATOMIC` は `Unsupported`。`Rg32Sint` も、どの世代でも Metal を呼ぶ前に `Unsupported` を返す。`Rg32Sint` のほかの用途は受ける。
 - `create_texture` は、計画の後に `storage_atomic_creatable` を照らす。用途に `STORAGE_ATOMIC` を含み、捕捉した MSL の版が (3, 1) に届かないときは `Unsupported { op: "create_texture", backend: Metal }` を返す。
 - Metal の用途の旗は、`STORAGE_ATOMIC` が `ShaderAtomic`。`STORAGE_ATOMIC` だけの用途では `ShaderRead`・`ShaderWrite` を足さない。
 
@@ -72,8 +72,9 @@ device を作るときに、`NSProcessInfo` の `operatingSystemVersion` の `ma
 | `msl_version_tests::msl_version_follows_the_macos_version_floors` | 版の表の下限と、その間と外の版 |
 | `msl_version_tests::texture_atomic_row_needs_the_family_and_the_msl_version` | 世代と版の組ごとの能力の行の値 |
 | `msl_version_tests::texture_atomic_row_is_s0_when_the_capture_failed` | 捕捉の失敗の値 |
-| `texture_atomic_tests::atomic_formats_are_planned_from_their_min_family` | 4 形式の世代の下限と、次元ごとの計画 |
+| `texture_atomic_tests::atomic_formats_are_planned_from_their_min_family` | 3 形式の世代の下限と、次元ごとの計画 |
 | `texture_atomic_tests::other_formats_reject_the_atomic_usage` | ほかの全形式の `Unsupported` |
+| `texture_atomic_tests::rg32sint_is_rejected_only_for_the_atomic_usage` | `Rg32Sint` の `STORAGE_ATOMIC` がどの世代でも `Unsupported` で、ほかの用途は計画できること |
 | `texture_atomic_tests::storage_atomic_creatable_needs_the_msl_version_only_for_the_atomic_usage` | 版の照らし |
 | `texture_atomic_tests::the_atomic_usage_maps_to_its_own_flag` | 計画の用途の旗 |
 | `texture_atomic_tests::r32uint_creation_agrees_with_the_capability_row` | 能力の行と `R32Uint` の作成の一致 |
@@ -85,8 +86,8 @@ device を作るときに、`NSProcessInfo` の `operatingSystemVersion` の `ma
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `storage_atomic_textures_are_created_by_family_and_match_the_feature_key` | `FEATURE_TEXTURE_ATOMIC` の問合せが `S2`・`RuntimeApi` のとき、`R32Uint`・`R32Sint` の作成は `Ok`、`Rg32Uint`・`Rg32Sint` は Apple の family の世代が 8 以上なら `Ok`。ほかは `Unsupported`。2 次元と 3 次元、用途 2 通り。作れた handle の 9 つの問い合わせ |
-| `storage_atomic_is_rejected_for_other_formats` | `R32Float`・`Rgba8Unorm`・`R64Uint` の `STORAGE_ATOMIC` が `Unsupported` で、その後の作成の識別子が 1 |
+| `storage_atomic_textures_are_created_by_family_and_match_the_feature_key` | `FEATURE_TEXTURE_ATOMIC` の問合せが `S2`・`RuntimeApi` のとき、`R32Uint`・`R32Sint` の作成は `Ok`、`Rg32Uint` は Apple の family の世代が 8 以上なら `Ok`。ほかは `Unsupported`。2 次元と 3 次元、用途 2 通り。作れた handle の 9 つの問い合わせ |
+| `storage_atomic_is_rejected_for_other_formats` | `R32Float`・`Rgba8Unorm`・`R64Uint`・`Rg32Sint` の `STORAGE_ATOMIC` が `Unsupported` で、その後の作成の識別子が 1 |
 
 `#[ignore]` の理由文は、同じファイルのほかの試験と同じ。
 
@@ -104,9 +105,11 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib ba
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles --lib backend_metal::native_texture_tests
 ```
 
-順に `3 passed`・`5 passed`・`8 passed` で、どれも `0 failed; 0 ignored` になる。
+順に `3 passed`・`6 passed`・`8 passed` で、どれも `0 failed; 0 ignored` になる。
 
 ## 確かめの記録（3/3）
+
+この節は 3/3 の時点の記録。その後に `Rg32Sint` を受ける形式から外し、`texture_atomic_tests` は 5 本から 6 本になった。
 
 1/3 の squash は `d665536b`（#22740）、2/3 の squash は `71781ecb`（#22754）。下の `cargo test` は `a6a39f2f` の作業木で、Linux で流した。`71781ecb` から `a6a39f2f` まで `crates/contract` の差はない。
 

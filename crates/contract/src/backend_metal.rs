@@ -4234,6 +4234,8 @@ struct TexturePlan {
 /// `Depth32FloatStencil8`（`required_feature()` を持つ）は機能が前提で、描画先を含む用途・4 サンプル・1 テクセル 8 バイトを持つ。
 /// ETC2・EAC の 10 形式と ASTC の 42 通りも基本の用途・マルチサンプルなしで、1 ブロックのバイト数は
 /// `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
+/// `Rg32Sint` は `STORAGE_ATOMIC` を受けない。Metal がこの形式の `ShaderAtomic` をエラーの値で返さず、作成の中で
+/// プロセスを止めるので、呼ぶ前に断る。
 /// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -4270,8 +4272,8 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::Rgba8Snorm => (storage, false, 4),
         F::Rgb9e5Ufloat => (basic, false, 4),
         F::Rg11b10Ufloat => (basic, true, 4),
-        F::Rg32Uint | F::Rg32Sint => (all | TextureUsage::STORAGE_ATOMIC, false, 8),
-        F::Rg32Float => (all, false, 8),
+        F::Rg32Uint => (all | TextureUsage::STORAGE_ATOMIC, false, 8),
+        F::Rg32Sint | F::Rg32Float => (all, false, 8),
         F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
         F::R16Unorm | F::R16Snorm => (storage, true, 2),
         F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
@@ -4353,7 +4355,7 @@ fn storage_atomic_min_family(format: TextureFormat) -> u8 {
     use TextureFormat as F;
     match format {
         F::R32Uint | F::R32Sint => 6,
-        F::Rg32Uint | F::Rg32Sint => 8,
+        F::Rg32Uint => 8,
         _ => u8::MAX,
     }
 }
@@ -6475,7 +6477,6 @@ mod texture_plan_tests {
                             TextureFormat::R32Uint
                                 | TextureFormat::R32Sint
                                 | TextureFormat::Rg32Uint
-                                | TextureFormat::Rg32Sint
                         ),
                         "{format:?}"
                     );
@@ -11220,11 +11221,10 @@ mod texture_atomic_tests {
     use fandhe_silicon_core::texture::TextureExtent;
 
     const MAX: u32 = 16384;
-    const FORMATS: [(TextureFormat, u8); 4] = [
+    const FORMATS: [(TextureFormat, u8); 3] = [
         (TextureFormat::R32Uint, 6),
         (TextureFormat::R32Sint, 6),
         (TextureFormat::Rg32Uint, 8),
-        (TextureFormat::Rg32Sint, 8),
     ];
 
     fn desc(
@@ -11293,6 +11293,7 @@ mod texture_atomic_tests {
             if FORMATS.iter().any(|(f, _)| *f == format) {
                 continue;
             }
+            assert_eq!(storage_atomic_min_family(format), u8::MAX, "{format:?}");
             let (width, height) = format.block_dimensions();
             for usage in atomic_usages() {
                 let d = desc(TextureDimension::D2, width, height, 1, format, usage);
@@ -11302,6 +11303,47 @@ mod texture_atomic_tests {
         }
         assert_eq!(checked, TextureFormat::all().len() - FORMATS.len());
         assert!(TextureFormat::all().contains(&TextureFormat::R64Uint));
+    }
+
+    #[test]
+    fn rg32sint_is_rejected_only_for_the_atomic_usage() {
+        let others = [
+            TextureUsage::COPY_SRC,
+            TextureUsage::COPY_DST,
+            TextureUsage::TEXTURE_BINDING,
+            TextureUsage::STORAGE_BINDING,
+            TextureUsage::RENDER_ATTACHMENT,
+        ];
+        for family in 1..=20u8 {
+            for (dimension, height, layers) in [
+                (TextureDimension::D1, 1, 1),
+                (TextureDimension::D2, 8, 1),
+                (TextureDimension::D2, 8, 3),
+                (TextureDimension::D3, 8, 4),
+            ] {
+                let plan = |usage| {
+                    let format = TextureFormat::Rg32Sint;
+                    let d = desc(dimension, 8, height, layers, format, usage);
+                    texture_plan(&d, MAX, Some(family))
+                };
+                for usage in atomic_usages() {
+                    assert_eq!(plan(usage), Err(unsupported()), "{family} {dimension:?}");
+                }
+                for usage in others {
+                    if dimension == TextureDimension::D1 && usage == TextureUsage::RENDER_ATTACHMENT
+                    {
+                        continue;
+                    }
+                    let atomic = usage | TextureUsage::STORAGE_ATOMIC;
+                    assert_eq!(plan(atomic), Err(unsupported()), "{family} {atomic:?}");
+                    assert_eq!(
+                        plan(usage).map(|p| p.usage.shader_atomic),
+                        Ok(false),
+                        "{family} {dimension:?} {usage:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

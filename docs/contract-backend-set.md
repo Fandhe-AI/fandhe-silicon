@@ -21,7 +21,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | 集合の型と問合せの関数 | 集合の型 `BackendSet` は `crates/core/src/backend_set.rs` にあり、`lib.rs` が条件なしで `pub mod backend_set` を置く。要素の定数 `METAL`・`VULKAN`・`CUDA`・`DX12_COMPUTE` の bit は `BackendKind` の宣言の順に 1・2・4・8。同じ module に、集合の演算 5 つ（`complement`・`difference`・`intersection`・`symmetric_difference`・`union`）、その場で変える口 4 つ（`insert`・`remove`・`set`・`toggle`）、列挙 2 つ（`iter`・`iter_names`）がある。`complement` は未知の bit を落とし、`difference` は `other` の未知の bit も落とし、ほかの演算は未知の bit を bit の演算のまま保つ。`iter` は宣言の順に 1 要素ずつ返して未知の bit を末尾に 1 つの値でまとめ、`iter_names` は名前のある要素だけを返す。ビルドが持つ背後実装は、契約の crate の `crates/contract/src/build_backends.rs` の `enabled_backends`（引数なしの `const fn`）が返す。`lib.rs` は `#[cfg(feature = "contract-core")] pub mod build_backends` を置く | `grep -n 'pub struct BackendSet' crates/core/src/backend_set.rs`（1 件）。`grep -n 'pub const fn enabled_backends' crates/contract/src/build_backends.rs`（1 件）。`cargo test -p fandhe-silicon-contract build_backends`。`git grep -n -e bitflags -- crates`（0 件）。`grep -n -e 'pub const fn complement' -e 'pub fn iter' crates/core/src/backend_set.rs`（3 件）。`cargo test -p fandhe-silicon-core backend_set` |
 | 集合の行の試験 | 外の crate からの試験が `crates/core/tests/backend_set_rows.rs` にある。`all`・`bits`・`empty`・`from_bits`・`from_bits_retain`・`from_bits_truncate`・`contains`・`intersects`・`is_all`・`is_empty`・`from_name` と、橋の口 `from_kind`・`to_kind`、後半の `complement`・`difference`・`intersection`・`symmetric_difference`・`union`・`insert`・`remove`・`set`・`toggle`・`iter`・`iter_names`、既存の要素の bit の値と宣言の順の対応を公開のパスだけで確かめる。`Cargo.toml` の `[[test]]` の節は無く、feature の条件なしで流れる | `cargo test -p fandhe-silicon-core --test backend_set_rows`（24 件）。`grep -c '#\[test\]' crates/core/tests/backend_set_rows.rs` |
 | feature の組ごとの試験 | `crates/contract/tests/build_backends.rs` に、ビルドが持つ集合と要求の戻り値の試験がある。`[[test]]` の節は無く、`contract-core` の下でどの組でも流れる。期待の集合は `cfg` の属性で別に書く。含まれない種類の要求は、provider でも純粋な関数でも名前を含む `InvalidCombination` で拒まれる。含まれる種類は `Unsupported`・`DeviceUnavailable` で返る。`fault-injection` の下では provider の呼び出しの数を差で見る。device には触らない | `cargo test -p fandhe-silicon-contract --test build_backends`（既定の組で 7 件）。`--all-features` の組で、macOS 以外は 9 件・macOS は 8 件（`metal_feature_off_macos_is_not_counted` が macOS 以外だけで流れる） |
-| `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`build_backends`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
+| `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`backend_gl`・`build_backends`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
 | 走る場所 | 本書の対象は device を使わない | — |
 
 ### 背後実装の module の条件
@@ -31,6 +31,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | `backend-metal` | `backend_metal` | feature だけ。macOS 以外では実装が空で、公開の項目を持たない（feature `native-handles` の下の返す型 `NativeDeviceObjects` は除く。module の `//!` のとおり） |
 | `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない |
 | `backend-cuda` | `backend_cuda` | feature かつ wasm32 でない |
+| `backend-gl` | `backend_gl` | feature かつ wasm32 でない。公開の項目を持たない |
 | `backend-dx12-compute` | なし | `Cargo.toml` の feature は `contract-core` だけを有効にし、対応する module は無い |
 
 ### `enabled_backends()` が数える背後実装
@@ -40,6 +41,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | Metal | feature `backend-metal` かつ macOS |
 | Vulkan | feature `backend-vulkan` かつ wasm32 でない |
 | CUDA | feature `backend-cuda` かつ wasm32 でない |
+| GL | 数えない |
 | DX12 の compute | 数えない |
 
 ## 完了の条件の確かめ（8/8）
