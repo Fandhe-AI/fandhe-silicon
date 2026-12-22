@@ -9,14 +9,16 @@ use crate::feature_key::{
     FEATURE_BGRA8UNORM_STORAGE, FEATURE_CLIP_DISTANCES, FEATURE_DEPTH_CLIP_CONTROL,
     FEATURE_DEPTH32FLOAT_STENCIL8, FEATURE_DUAL_SOURCE_BLENDING, FEATURE_FLOAT32_BLENDABLE,
     FEATURE_FLOAT32_FILTERABLE, FEATURE_IMMEDIATES, FEATURE_INDIRECT_FIRST_INSTANCE,
-    FEATURE_PRIMITIVE_INDEX, FEATURE_QUERY_KEYS, FEATURE_RG11B10UFLOAT_RENDERABLE,
-    FEATURE_SHADER_F16, FEATURE_TEXTURE_COMPRESSION_ASTC,
-    FEATURE_TEXTURE_COMPRESSION_ASTC_SLICED_3D, FEATURE_TEXTURE_COMPRESSION_BC,
-    FEATURE_TEXTURE_COMPRESSION_BC_SLICED_3D, FEATURE_TEXTURE_COMPRESSION_ETC2,
-    FEATURE_TIMESTAMP_QUERY,
+    FEATURE_PRIMITIVE_INDEX, FEATURE_RG11B10UFLOAT_RENDERABLE, FEATURE_SHADER_F16, FEATURE_SURFACE,
+    FEATURE_TEXTURE_COMPRESSION_ASTC, FEATURE_TEXTURE_COMPRESSION_ASTC_SLICED_3D,
+    FEATURE_TEXTURE_COMPRESSION_BC, FEATURE_TEXTURE_COMPRESSION_BC_SLICED_3D,
+    FEATURE_TEXTURE_COMPRESSION_ETC2, FEATURE_TIMESTAMP_QUERY,
 };
 use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
+use crate::texture::{
+    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+};
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
 use crate::value_key::ValueKey;
@@ -62,11 +64,21 @@ pub fn is_strictly_allowed(feature: FeatureId) -> bool {
     STRICT_ALLOWED_FEATURES.contains(&feature)
 }
 
-/// 旗があり、`feature` が機能の問合せの鍵の一覧にあり、許可の集合の外のときに true。
+/// 許可の集合の外で、旗があっても答えを変えない鍵。
+const STRICT_PASSTHROUGH: [FeatureId; 4] = [
+    FEATURE_SURFACE,
+    TEXTURE_RENDER_ATTACHMENT,
+    TEXTURE_TRANSIENT_ATTACHMENT,
+    TEXTURE_MULTISAMPLE,
+];
+
+/// 旗があり、`feature` が `feature:` か `cap:` で始まり、
+/// 許可の集合にも `STRICT_PASSTHROUGH` にも入らないときに true。
 fn is_gated(flags: InstanceFlags, feature: FeatureId) -> bool {
     flags.contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
-        && FEATURE_QUERY_KEYS.contains(&feature)
+        && (feature.0.starts_with("feature:") || feature.0.starts_with("cap:"))
         && !is_strictly_allowed(feature)
+        && !STRICT_PASSTHROUGH.contains(&feature)
 }
 
 const GATED: CapabilityQuery = CapabilityQuery {
@@ -75,8 +87,14 @@ const GATED: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-/// `flags` に `STRICT_WEBGPU_COMPLIANCE` があるとき、許可の集合の外の機能 ID の答えを
+/// `flags` に `STRICT_WEBGPU_COMPLIANCE` があるとき、`feature:` か `cap:` で始まる鍵の答えを
 /// 非対応（理由 `NotSupported`・根拠なし）に置き換える。それ以外は `answer` をそのまま返す。
+///
+/// 置き換えない鍵は、許可の集合の 18 件、
+/// [`FEATURE_SURFACE`](crate::feature_key::FEATURE_SURFACE)、
+/// [`TEXTURE_RENDER_ATTACHMENT`](crate::texture::TEXTURE_RENDER_ATTACHMENT)、
+/// [`TEXTURE_TRANSIENT_ATTACHMENT`](crate::texture::TEXTURE_TRANSIENT_ATTACHMENT)、
+/// [`TEXTURE_MULTISAMPLE`](crate::texture::TEXTURE_MULTISAMPLE)。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
@@ -111,7 +129,7 @@ pub fn apply_strict(
 }
 
 /// `Capabilities` を包み、`query`・`query_ex`・`query_list` に [`apply_strict`] を当て、`query_entries` も絞られる鍵では内側を呼ばず空の表を返す。
-/// `limits` と `texture_format_features` は包んだ値のまま返す。
+/// `limits`・`texture_format_features`・`query_value`・`query_sync_combination` は包んだ値のまま返す。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::{
@@ -260,7 +278,7 @@ mod tests {
     use crate::capability::{WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT};
     use crate::capability_entries::{CapabilityElement, CapabilityEntry, NumericType};
     use crate::compute_extension::{MemoryOrder, MemoryScope, SyncCombination, SyncOperation};
-    use crate::feature_key::{FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SURFACE};
+    use crate::feature_key::{FEATURE_QUERY_KEYS, FEATURE_SHADER_FLOAT32_ATOMIC};
     use crate::limit_value::LimitValue;
     use crate::texture_format_features::TextureFormatFeature;
 
@@ -464,8 +482,33 @@ mod tests {
             .unwrap();
         let strict = StrictFeatureGate::new(Counting(std::cell::Cell::new(0)), STRICT);
         assert_eq!(strict.query_entries(allowed), counting_row());
-        assert_eq!(strict.query_entries(FeatureId("cap:x")), counting_row());
+        let other = strict.query_entries(FeatureId("cap:x"));
+        assert_eq!(other.key_query(), GATED);
+        assert!(other.entries().is_empty());
+        assert_eq!(strict.inner().0.get(), 1);
+        assert_eq!(strict.query_entries(FeatureId("x")), counting_row());
         assert_eq!(strict.inner().0.get(), 2);
+    }
+
+    #[test]
+    fn only_feature_and_cap_prefixes_are_gated() {
+        for key in [FeatureId("feature:x"), FeatureId("cap:x")] {
+            assert_eq!(apply_strict(STRICT, key, OPEN), GATED, "{key:?}");
+            assert_eq!(apply_strict(InstanceFlags::empty(), key, OPEN), OPEN);
+        }
+        for text in [
+            "x",
+            "feature",
+            "cap",
+            "api:x",
+            "downlevel:x",
+            "limit:x",
+            "texformat:x",
+        ] {
+            for flags in [InstanceFlags::empty(), STRICT] {
+                assert_eq!(apply_strict(flags, FeatureId(text), OPEN), OPEN, "{text}");
+            }
+        }
     }
 
     /// `query_value` の呼ばれた回数を数え、値を持つ組を返す内側。
