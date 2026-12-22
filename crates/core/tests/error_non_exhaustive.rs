@@ -15,6 +15,7 @@ use fandhe_silicon_core::error::{
     CompletionStateEx, ContractError, DeviceLostReason, IdentityMismatchReason, RetryPolicy,
     UnsupportedReason,
 };
+use fandhe_silicon_core::value_key::ValueKey;
 
 #[test]
 fn contract_error_stays_non_exhaustive() {
@@ -36,6 +37,7 @@ fn contract_error_stays_non_exhaustive() {
             ContractError::BackendFailure { .. } => "BackendFailure",
             ContractError::CapacityExceeded { .. } => "CapacityExceeded",
             ContractError::PropagatedFailure { .. } => "PropagatedFailure",
+            ContractError::LimitInsufficient { .. } => "LimitInsufficient",
             _ => "other",
         }
     }
@@ -76,6 +78,11 @@ fn contract_error_stays_non_exhaustive() {
             capacity: 4,
         },
         ContractError::PropagatedFailure { op: "o" },
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:test"),
+            required: 8,
+            actual: Some(4),
+        },
     ];
     let labels: Vec<_> = values.iter().map(label).collect();
     assert_eq!(
@@ -97,6 +104,7 @@ fn contract_error_stays_non_exhaustive() {
             "BackendFailure",
             "CapacityExceeded",
             "PropagatedFailure",
+            "LimitInsufficient",
         ]
     );
 }

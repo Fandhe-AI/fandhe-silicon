@@ -9,6 +9,7 @@
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason, IdentityMismatchReason};
+use fandhe_silicon_core::value_key::ValueKey;
 
 const BACKENDS: [BackendKind; 4] = [
     BackendKind::Metal,
@@ -163,6 +164,49 @@ fn propagated_failure_op_round_trips() {
 }
 
 #[test]
+fn limit_insufficient_fields_round_trip() {
+    const LIMIT: ValueKey = ValueKey("limit:test");
+    let base = ContractError::LimitInsufficient {
+        limit: LIMIT,
+        required: 8,
+        actual: Some(4),
+    };
+    for a in [None, Some(0), Some(u64::MAX)] {
+        let v = ContractError::LimitInsufficient {
+            limit: LIMIT,
+            required: 8,
+            actual: a,
+        };
+        assert_ne!(v, base);
+        let ContractError::LimitInsufficient {
+            limit,
+            required,
+            actual,
+        } = v
+        else {
+            panic!("expected LimitInsufficient");
+        };
+        assert_eq!((limit, required, actual), (LIMIT, 8, a));
+    }
+    assert_ne!(
+        base,
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:other"),
+            required: 8,
+            actual: Some(4),
+        }
+    );
+    assert_ne!(
+        base,
+        ContractError::LimitInsufficient {
+            limit: LIMIT,
+            required: 9,
+            actual: Some(4),
+        }
+    );
+}
+
+#[test]
 fn backend_failure_fields_round_trip() {
     for b in BACKENDS {
         let v = ContractError::BackendFailure {
@@ -305,7 +349,7 @@ fn changing_one_field_breaks_equality() {
     }
 }
 
-/// フィールドを持つ 14 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
+/// フィールドを持つ 15 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
 #[test]
 fn all_field_carrying_values_are_covered() {
     let all = [
@@ -343,8 +387,13 @@ fn all_field_carrying_values_are_covered() {
             capacity: 1,
         },
         ContractError::PropagatedFailure { op: "o" },
+        ContractError::LimitInsufficient {
+            limit: ValueKey("limit:test"),
+            required: 8,
+            actual: Some(4),
+        },
     ];
-    assert_eq!(all.len(), 14);
+    assert_eq!(all.len(), 15);
     for v in all {
         match v {
             ContractError::InvalidCombination(_)
@@ -360,7 +409,8 @@ fn all_field_carrying_values_are_covered() {
             | ContractError::UnsupportedExtensionDefault { .. }
             | ContractError::BackendFailure { .. }
             | ContractError::CapacityExceeded { .. }
-            | ContractError::PropagatedFailure { .. } => {}
+            | ContractError::PropagatedFailure { .. }
+            | ContractError::LimitInsufficient { .. } => {}
             other => panic!("unexpected field-less value: {other:?}"),
         }
     }
