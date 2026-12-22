@@ -79,6 +79,23 @@ device を作るときに、`NSProcessInfo` の `operatingSystemVersion` の `ma
 | `texture_atomic_tests::r32uint_creation_agrees_with_the_capability_row` | 能力の行と `R32Uint` の作成の一致 |
 | `native_texture_tests::the_atomic_flag_is_required_only_when_the_plan_wants_it` | ネイティブの旗の照らし（feature `native-handles`） |
 
+### device の要る試験
+
+`crates/contract/tests/backend_metal_texture.rs` に置く。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `storage_atomic_textures_are_created_by_family_and_match_the_feature_key` | `FEATURE_TEXTURE_ATOMIC` の問合せが `S2`・`RuntimeApi` のとき、`R32Uint`・`R32Sint` の作成は `Ok`、`Rg32Uint`・`Rg32Sint` は Apple の family の世代が 8 以上なら `Ok`。ほかは `Unsupported`。2 次元と 3 次元、用途 2 通り。作れた handle の 9 つの問い合わせ |
+| `storage_atomic_is_rejected_for_other_formats` | `R32Float`・`Rgba8Unorm`・`R64Uint` の `STORAGE_ATOMIC` が `Unsupported` で、その後の作成の識別子が 1 |
+
+`#[ignore]` の理由文は、同じファイルのほかの試験と同じ。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_texture
+```
+
+このコマンドは、macOS では 7 件が `ignored` になり、macOS 以外では `running 0 tests` になる。
+
 ## 確かめ方
 
 ```bash

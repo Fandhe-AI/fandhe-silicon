@@ -13,12 +13,13 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 
 | 名前 | 種類 |
 | ---- | ---- |
-| `BindingDeclaration` | 構造体（`#[non_exhaustive]`。`binding`・`visibility`・`ty` が `pub`。`new` で作る） |
+| `BindingDeclaration` | 構造体（`#[non_exhaustive]`。`binding`・`visibility`・`ty`・`count` が `pub`。`count` は `Option<NonZeroU32>`。`new`（配列でない）か `array`（配列）で作る） |
 | `BindingType` | enum（`#[non_exhaustive]`。変種は `Buffer`・`Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` の 6 種で、変種も `#[non_exhaustive]`。`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture` で作る） |
 | `BufferBindingType` | enum（`#[non_exhaustive]`。`Uniform`・`Storage { read_only }`） |
 | `ShaderStageSet` | 構造体（内部のビットは非公開。`NONE`・単独の 9 値・`VERTEX_FRAGMENT` の定数、`is_empty`・`contains`・`BitOr`・`BitOrAssign`） |
-| `BindGroupLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`entries` が `pub`。`new` で作る） |
-| `BindGroupLayout` | 構造体（欄は非公開。`entries()` で読む） |
+| `BindGroupLayoutFlags` | 構造体（内部のビットは非公開。`NONE`・`NON_UNIFORM_INDEXING` の定数、`is_empty`・`contains`・`BitOr`・`BitOrAssign`） |
+| `BindGroupLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`entries`・`flags` が `pub`。`new` で作り、`with_flags` で旗を置き換える） |
+| `BindGroupLayout` | 構造体（欄は非公開。`entries()`・`flags()` で読む） |
 | `PipelineLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`bind_group_layouts`・`immediate_size` が `pub`。`new` で作る） |
 | `PipelineLayout` | 構造体（欄は非公開。`bind_group_layouts()`・`immediate_size()` で読む。寿命の引数を持たない） |
 | `BindingResource<'a>` | enum（`#[non_exhaustive]`。変種は `Buffer` だけ） |
@@ -32,8 +33,9 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 束縛の種類 | `BindingType` の変種は `Buffer`・`Sampler`・`Texture`・`StorageTexture`・`AccelerationStructure`・`ExternalTexture` の 6 種。読み書きの別は `BufferBindingType::Storage { read_only }` の中にある | `crates/core/tests/binding_types.rs`（6 種の組み立て関数の生成・照合・等価性。`binding_types.rs` の `rest_binding_type_constructors_build_matching_variants`）、`docs/binding-type-check.md` |
+| 配列の宣言と旗 | `array` で作る宣言は要素の数 `count` を持ち、`new` の宣言は `None`。要素の数 0 は型で表せない。配置は宣言の要素の数と旗をそのまま写す（TASK-1147） | `crates/core/tests/binding_array_declaration.rs`、rustdoc の `compile_fail,E0308`・`E0423` |
 | 可視性 | `ShaderStageSet` の単独の定数 9 値は互いに重ならず、`VERTEX_FRAGMENT` は `VERTEX | FRAGMENT` に等しい。ビット列から値は作れない（`bits`・`empty` と照らしの関数は TASK-2000 の節） | `binding_types.rs`、rustdoc の `compile_fail,E0423` |
-| 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new` と、`BindingType` の 6 種の組み立て関数（`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture`）を使う | rustdoc の `compile_fail,E0639` |
+| 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new`・`BindingDeclaration::array` と、`BindingType` の 6 種の組み立て関数（`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture`）を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
 | 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
@@ -47,9 +49,10 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | テスト | 内容 |
 | ------ | ---- |
 | `crates/core/tests/binding_types.rs` | 宣言の欄と複製、種類の区別と `match`、可視性の重ならない定数と和、2 つの配置の写しと空き、組の配置の借用と項目の写し |
+| `crates/core/tests/binding_array_declaration.rs` | 配列の宣言の欄と等価性、旗の集合、記述子と配置の旗、パイプラインの配置への写し、配列の宣言での可視性の照らし（TASK-1147） |
 | `crates/core/tests/binding_non_exhaustive.rs` | 5 つの列挙（`BindingType`・`SamplerBindingType`・`TextureSampleType`・`BufferBindingType`・`BindingResource`）が別の crate から `_` の腕つきでだけ `match` できること |
 | `binding.rs` の rustdoc（`compile_fail,E0639`） | 宣言・種類の変種・2 つの記述子・`BufferBinding`・`BindGroupEntry` の構造体式が拒まれること。それぞれ通る書き方の陽性対照つき |
-| 同（`compile_fail,E0004`・`E0423`） | `_` の腕のない `match`、`ShaderStageSet(1)` が拒まれること |
+| 同（`compile_fail,E0004`・`E0423`） | `_` の腕のない `match`、`ShaderStageSet(1)`・`BindGroupLayoutFlags(1)` が拒まれること |
 | 同（`compile_fail,E0451`） | `BindGroupLayout`・`PipelineLayout`・`BindGroup` の構造体式が拒まれること |
 | 同（`compile_fail,E0599`・`E0505`・`E0597`） | `BindGroup` の `clone`、組が生きている間の資源・配置の手放しが拒まれること。資源を組の後に手放す書き方の陽性対照つき |
 

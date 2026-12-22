@@ -5,7 +5,7 @@
 //! 背後実装（下-1）だけが使う `__backend_new` は検査をせず、渡された値をそのまま写す。
 //! 対応づけ: TASK-419（ポインタのみ）。
 
-use core::num::NonZeroU64;
+use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{BitOr, BitOrAssign};
 
 use crate::memory::BufferHandle;
@@ -38,9 +38,9 @@ pub use type_check::{
 
 // ---- 束縛の宣言 ----
 
-/// 束縛の宣言 1 件。番号・可視性・種類を持つ。
+/// 束縛の宣言 1 件。番号・可視性・種類・配列の要素の数を持つ。
 ///
-/// 外の crate は構造体式で作れない。`new` で作る。欄は `pub` で読み書きできる。
+/// 外の crate は構造体式で作れない。`new` か `array` で作る。欄は `pub` で、読むことも書き換えることもできる。
 ///
 /// ```
 /// use fandhe_silicon_core::binding::{
@@ -75,15 +75,62 @@ pub struct BindingDeclaration {
     pub visibility: ShaderStageSet,
     /// 束縛の種類。
     pub ty: BindingType,
+    /// 配列の要素の数。`None` は配列でない。
+    ///
+    /// 整数はそのまま入れられない。
+    ///
+    /// ```compile_fail,E0308
+    /// use fandhe_silicon_core::binding::{
+    ///     BindingDeclaration, BindingType, BufferBindingType, ShaderStageSet,
+    /// };
+    /// let mut d = BindingDeclaration::new(
+    ///     0,
+    ///     ShaderStageSet::COMPUTE,
+    ///     BindingType::buffer(BufferBindingType::Uniform),
+    /// );
+    /// d.count = Some(4);
+    /// ```
+    pub count: Option<NonZeroU32>,
 }
 
 impl BindingDeclaration {
-    /// 番号・可視性・種類から宣言を作る。検査はしない。
+    /// 番号・可視性・種類から、配列でない宣言を作る。検査はしない。
     pub fn new(binding: u32, visibility: ShaderStageSet, ty: BindingType) -> Self {
         Self {
             binding,
             visibility,
             ty,
+            count: None,
+        }
+    }
+
+    /// 番号・可視性・種類・要素の数から、配列の宣言を作る。検査はしない。
+    ///
+    /// ```
+    /// use core::num::NonZeroU32;
+    /// use fandhe_silicon_core::binding::{
+    ///     BindingDeclaration, BindingType, BufferBindingType, ShaderStageSet,
+    /// };
+    /// let count = NonZeroU32::new(4).unwrap();
+    /// let d = BindingDeclaration::array(
+    ///     0,
+    ///     ShaderStageSet::COMPUTE,
+    ///     BindingType::buffer(BufferBindingType::Uniform),
+    ///     count,
+    /// );
+    /// assert_eq!(d.count, Some(count));
+    /// ```
+    pub fn array(
+        binding: u32,
+        visibility: ShaderStageSet,
+        ty: BindingType,
+        count: NonZeroU32,
+    ) -> Self {
+        Self {
+            binding,
+            visibility,
+            ty,
+            count: Some(count),
         }
     }
 }
@@ -357,6 +404,54 @@ impl BitOrAssign for ShaderStageSet {
 
 // ---- 束縛の組の配置 ----
 
+/// 束縛の組の配置の旗の集合。内部のビットは非公開で、ビット列から値は作れない。
+///
+/// ```
+/// use fandhe_silicon_core::binding::BindGroupLayoutFlags;
+/// let f = BindGroupLayoutFlags::NONE | BindGroupLayoutFlags::NON_UNIFORM_INDEXING;
+/// assert!(f.contains(BindGroupLayoutFlags::NON_UNIFORM_INDEXING));
+/// ```
+///
+/// ```compile_fail,E0423
+/// use fandhe_silicon_core::binding::BindGroupLayoutFlags;
+/// let _ = BindGroupLayoutFlags(1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindGroupLayoutFlags(u32);
+
+impl BindGroupLayoutFlags {
+    /// どの旗も含まない。
+    pub const NONE: Self = Self(0);
+    /// 配列の添字が非一様であることの指定。配置の中の配列の宣言すべてに掛かる。
+    pub const NON_UNIFORM_INDEXING: Self = Self(1 << 0);
+
+    /// どの旗も含まないとき `true`。
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// `other` の旗をすべて含むとき `true`。
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl BitOr for BindGroupLayoutFlags {
+    type Output = Self;
+
+    /// 2 つの集合の和を返す。
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for BindGroupLayoutFlags {
+    /// 旗を足す。
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
 /// 束縛の組の配置を作る操作に渡す記述子。宣言の並びを借りる。
 ///
 /// ```
@@ -374,27 +469,50 @@ impl BitOrAssign for ShaderStageSet {
 pub struct BindGroupLayoutDescriptor<'a> {
     /// 宣言の並び。
     pub entries: &'a [BindingDeclaration],
+    /// 配置の旗。
+    pub flags: BindGroupLayoutFlags,
 }
 
 impl<'a> BindGroupLayoutDescriptor<'a> {
-    /// 宣言の並びから記述子を作る。
+    /// 宣言の並びから、旗が `NONE` の記述子を作る。
     pub fn new(entries: &'a [BindingDeclaration]) -> Self {
-        Self { entries }
+        Self {
+            entries,
+            flags: BindGroupLayoutFlags::NONE,
+        }
+    }
+
+    /// 旗を `flags` に置き換えた記述子を返す。宣言の並びは変えない。検査はしない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::binding::{BindGroupLayoutDescriptor, BindGroupLayoutFlags};
+    /// let d = BindGroupLayoutDescriptor::new(&[])
+    ///     .with_flags(BindGroupLayoutFlags::NON_UNIFORM_INDEXING);
+    /// assert_eq!(d.flags, BindGroupLayoutFlags::NON_UNIFORM_INDEXING);
+    /// ```
+    #[must_use]
+    pub fn with_flags(self, flags: BindGroupLayoutFlags) -> Self {
+        Self { flags, ..self }
     }
 }
 
-/// 束縛の組の配置。device の識別子と宣言の並びだけを持つ純粋なデータ。
+/// 束縛の組の配置。device の識別子・宣言の並び・旗だけを持つ純粋なデータ。
 ///
 /// 欄は非公開で、構造体式は拒まれる。
 ///
 /// ```compile_fail,E0451
-/// use fandhe_silicon_core::binding::BindGroupLayout;
-/// let _ = BindGroupLayout { device_id: 0, entries: Vec::new() };
+/// use fandhe_silicon_core::binding::{BindGroupLayout, BindGroupLayoutFlags};
+/// let _ = BindGroupLayout {
+///     device_id: 0,
+///     entries: Vec::new(),
+///     flags: BindGroupLayoutFlags::NONE,
+/// };
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct BindGroupLayout {
     device_id: u64,
     entries: Vec<BindingDeclaration>,
+    flags: BindGroupLayoutFlags,
 }
 
 impl BindGroupLayout {
@@ -403,7 +521,12 @@ impl BindGroupLayout {
         &self.entries
     }
 
-    /// 背後実装が配置を作る。記述子の宣言を写す。検査はしない。
+    /// 配置の旗を返す。`__backend_new` に渡された値をそのまま返す。背後実装を呼ばず、失敗しない。
+    pub fn flags(&self) -> BindGroupLayoutFlags {
+        self.flags
+    }
+
+    /// 背後実装が配置を作る。記述子の宣言と旗を写す。検査はしない。
     ///
     /// 背後実装（下-1）だけが使う口。safe で誰でも値を作れるため、
     /// 背後実装はこの値を自分の記録で照らしてから下位の API に渡すこと。
@@ -412,6 +535,7 @@ impl BindGroupLayout {
         Self {
             device_id,
             entries: desc.entries.to_vec(),
+            flags: desc.flags,
         }
     }
 
