@@ -483,7 +483,8 @@ pub use usage_check::{
 
 mod storage_access;
 pub use storage_access::{
-    StorageTextureAccess, validate_storage_texture_shader_access, validate_storage_texture_usage,
+    STORAGE_TEXTURE_READ_WRITE, StorageTextureAccess, validate_storage_texture_capability,
+    validate_storage_texture_shader_access, validate_storage_texture_usage,
 };
 
 mod ops;
