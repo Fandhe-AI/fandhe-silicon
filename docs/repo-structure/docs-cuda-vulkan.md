@@ -50,6 +50,7 @@
 ├── docs/cuda-subgroup-feature-query.md  # CUDA の背後実装の subgroup の 3 機能の問合せの値（TASK-1135）の所在と、本リポの現状の事実・3 機能の行（1/6〜2/6）・device に触らない試験・warp 組み込み関数のカーネルを実行する device の要る試験（4/6）・3 機能の問合せの値を device で読む試験（5/6）・完了の条件の確かめ（6/6）
 ├── docs/cuda-vendor-table-query.md  # CUDA の背後実装の資料を根拠にする能力の値（TASK-146）の所在と、本リポの現状の事実・資料を根拠にする行（3/6）・device に触らない試験（5/6）
 ├── docs/cuda-surface-query.md  # CUDA の背後実装の表示先の鍵の非対応の返し（TASK-203）の所在と本リポの現状・表示先の鍵の値と試験（1/2）・完了の条件の確かめ（2/2）
+├── docs/cuda-texture-attachment-query.md  # CUDA の背後実装の描画先のテクスチャの 3 つの鍵の値（TASK-1979）の所在と本リポの現状・3 つの鍵の値と試験（1/2）・確かめ（2/2）
 ├── docs/metal-broken-artifact.md  # 壊した binary archive・metallib の読み込みの観察（TASK-500）の所在と、本リポの現状の事実・壊し方・行の書式・`Reading` の純粋な部品（1/4）・binary archive の device の要る試験（2/4）・metallib の device の要る試験（3/4）
 ├── docs/metal-cache-check.md  # Metal の成果物キャッシュの照らしの試験（TASK-503）の所在と、本リポの現状の事実・試験の枠と device に触らない部品（1/8）・archive の破損の拒否と作り直し（2/8）・archive のキーの 3 欄の書き換えの拒否と作り直し（3/8）・数学モードの変更の拒否と取り違えの無さ（4/8）・options_hash から数学モードを落とした組み立ての対照（5/8）・metallib の経路（6/8）・完了の条件の確かめ（7/8）
 ├── docs/cuda-cache-check.md  # CUDA の背後実装の成果物キャッシュの照合（TASK-539）の所在と、本リポの現状の事実・成果物キャッシュの照合の device の要る試験（1/2）・完了の条件の確かめ（2/2）
