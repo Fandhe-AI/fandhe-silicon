@@ -310,6 +310,28 @@ sigs["hidden_type"] = sig_doc(hidden)
 sigs["hidden_type_moved"] = sig_doc(hidden, private_module="elsewhere")
 sigs["hidden_type_content"] = sig_doc(add(
     put("U", struct(["U.y"], [])), put("U.y", ("public", {"struct_field": U32})), item("dummy", "make", fn([], ref("U")))))
+# U の先の V のフィールド、impl Trait で返る trait の method、trait の実装の関連型で返る型も、JSON に出る中身を比べる。
+def hidden_nested(field):
+    return sig_doc(add(
+        hidden, put("U", struct(["U.v"], [])), put("U.v", ("public", {"struct_field": ref("V")})),
+        put("V", struct(["V.y"], [])), put("V.y", ("public", {"struct_field": field}))))
+
+
+def hidden_trait_return(*methods):
+    bound = {"trait_bound": {"trait": {"path": "Tr", "id": "@Hidden", "args": None}, "generic_params": [], "modifier": "none"}}
+    return sig_doc(add(
+        put("Hidden", ("public", {"trait": {
+            "is_auto": False, "is_unsafe": False, "is_dyn_compatible": True, "items": ["@" + m for m in methods],
+            "generics": NO_GENERICS, "bounds": [], "implementations": [],
+        }})),
+        put("m1", fn([SELF])), put("m2", fn([SELF])),
+        item("dummy", "make", fn([], {"impl_trait": [bound]}))))
+
+
+sigs["hidden_nested_u32"] = hidden_nested(U32)
+sigs["hidden_nested_u64"] = hidden_nested({"primitive": "u64"})
+sigs["hidden_trait_two"] = hidden_trait_return("m1", "m2")
+sigs["hidden_trait_one"] = hidden_trait_return("m1")
 # 公開のパスを持たない型 U が 2 つあるときは、paths のパスのまま比べる。
 same_name = add(hidden, put("a.U", struct([], [])), item("dummy", "make2", fn([], ref("a.U"))))
 sigs["hidden_same_name"] = sig_doc(same_name)
@@ -778,7 +800,14 @@ pair short_reexport_removed 1 deep_short deep "o:removed: kind=struct path=dummy
   "!added: kind=" "!changed: kind="
 # 公開のパスを持たない型
 pair hidden_type_moved 0 hidden_type hidden_type_moved "o:ok: no public API differences" "o:changed=0 "
-pair hidden_type_content 0 hidden_type hidden_type_content "o:ok: no public API differences" "o:changed=0 "
+pair hidden_type_content 1 hidden_type hidden_type_content "o:added: kind=struct_field path=dummy::(unexported)::U::y" \
+  "o:added=1 removed=0 changed=0 "
+pair hidden_type_field_gone 1 hidden_type_content hidden_type "o:removed: kind=struct_field path=dummy::(unexported)::U::y" \
+  "o:added=0 removed=1 changed=0 "
+pair hidden_nested_type 1 hidden_nested_u32 hidden_nested_u64 \
+  "o:changed: kind=struct_field path=dummy::(unexported)::V::y parts=type" "o:added=0 removed=0 changed=1 "
+pair hidden_trait_method_gone 1 hidden_trait_two hidden_trait_one "o:removed: kind=function path=dummy::(unexported)::" \
+  "o:added=0 removed=1 changed=0 "
 pair hidden_same_name_moved 1 hidden_same_name hidden_same_name_moved "o:changed: kind=function path=dummy::make parts=sig" \
   "o:added=0 removed=0 changed=1 "
 # glob の再公開の展開
@@ -796,7 +825,8 @@ sig alias_external 1 alias_external "o:added: kind=type_alias path=dummy::Alias"
 # 同じ名前の直接の項目・単独の再公開は、glob の名前を隠す（名前空間ごと）
 pair shadow_return_moved 1 shadow shadow_return_moved "o:changed: kind=function path=dummy::make parts=sig" \
   "o:added=0 removed=0 changed=1 "
-pair shadow_hidden_content 0 shadow shadow_hidden_content "o:ok: no public API differences" "o:changed=0 "
+pair shadow_hidden_content 1 shadow shadow_hidden_content \
+  "o:changed: kind=struct_field path=dummy::(unexported)::X::a parts=type" "o:added=0 removed=0 changed=1 "
 sig shadow_namespace 1 shadow "o:added: kind=struct path=dummy::N" "o:added: kind=function path=dummy::N" \
   "o:added: kind=struct path=dummy::X" "o:added=4 removed=0 changed=0 " "!path=dummy::X::a"
 sig shadow_single 0 shadow_single

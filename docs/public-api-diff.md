@@ -72,9 +72,10 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。glob の再公開の名前は、同じ module の直接の項目か単独の再公開が同じ名前空間で持つときは数えない。同じ module の複数の glob が同じ名前空間の同じ名前で別の参照先を持ち込むときは、曖昧で使えないので数えない（同じ参照先なら数える）。非公開の module の間の移動と、id の付け替えは差分にしない
 - 型に公開のパスが複数あるときは、もう一方の版にもあるパスを使う。短い再公開を足しただけでは `added:` だけが出る
 - 公開のパスを持たない型は、非公開の module のパスを含まない名前にする。同じ名前の型が 2 つ以上あるときはパスのままなので、移動が `changed:` に出る
+- 公開の項目の型（返しの型・フィールド・関連型など）から届く、公開のパスを持たない型・trait・型の別名は、JSON に出る中身（フィールド・variant・trait の method）を `<crate>::(unexported)::<名前>` の下で比べる。両方の版で届くものだけを比べ、片方だけのものは、届く元の項目の差として出る
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
-- 比べないもの: 引数の名前（レシーバの `self` かどうかは比べる）、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係、`#[link_section]`
+- 比べないもの: 引数の名前（レシーバの `self` かどうかは比べる）、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の固有の method と trait の実装（rustdoc の JSON に出ない）、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係、`#[link_section]`
 - 公開の型の別名が、公開のパスを持たない crate 内の型を指すときは、終了コード 2。rustdoc の JSON にはその型の method と trait の実装が出ないので、別名から使える method の消失や変化を比べられない
 - 複数の glob の衝突は、候補が JSON に出るときだけ分かる。非公開の module の glob どうしが衝突すると、rustdoc の JSON に片方の型が出ないことがあり、そのパスの消失は差分に出ない
 - `dyn Trait` 向けの固有の実装（`impl dyn Tr { … }`）と、crate の struct・enum を含まない `dyn Trait` 向けの外部 trait の実装（`impl From<u8> for Box<dyn Tr>` など）は、rustdoc の JSON に出ないので差分にも出ない
@@ -150,9 +151,10 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: trait の項目と実装の変化 | `sig_trait_required`・`sig_trait_default_gone`・`sig_impl_gone`・`sig_auto_gone`・`sig_auto_negative` |
 | `--signatures`: 再公開の名前・有無・外部 crate・自分を含む module への glob | `sig_reexport_renamed`・`sig_reexport_gone`・`sig_reexport_external`・`sig_glob_cycle` |
 | `--signatures`: 短い再公開を足すだけ・外すだけは `added:` / `removed:` だけ | `sig_short_reexport_added`・`sig_short_reexport_removed` |
-| `--signatures`: 公開のパスを持たない型の移動と中身は差分なし。同じ名前が 2 つ以上なら移動は `changed:` | `sig_hidden_type_moved`・`sig_hidden_type_content`・`sig_hidden_same_name_moved` |
+| `--signatures`: 公開のパスを持たない型の移動は差分なし。同じ名前が 2 つ以上なら移動は `changed:` | `sig_hidden_type_moved`・`sig_hidden_same_name_moved` |
+| `--signatures`: 公開の項目から届く、公開のパスを持たない型のフィールドと trait の method の変化は差分 | `sig_hidden_type_content`・`sig_hidden_type_field_gone`・`sig_hidden_nested_type`・`sig_hidden_trait_method_gone` |
 | `--signatures`: module と enum の glob の再公開は展開する | `sig_glob_module`・`sig_glob_enum` |
-| `--signatures`: glob の名前は、同じ名前空間の直接の項目・単独の再公開に隠れる | `sig_shadow_return_moved`・`sig_shadow_hidden_content`・`sig_shadow_namespace`・`sig_shadow_single` |
+| `--signatures`: glob の名前は、同じ名前空間の直接の項目・単独の再公開に隠れる（隠れた型が返り続ければ、その中身は比べる） | `sig_shadow_return_moved`・`sig_shadow_hidden_content`・`sig_shadow_namespace`・`sig_shadow_single` |
 | `--signatures`: 複数の glob の同じ名前は、別の参照先なら `removed:`、同じ参照先なら差分なし | `sig_glob_ambiguous`・`sig_glob_ambiguous_nested`・`sig_glob_diamond` |
 | `--signatures`: 型の別名が公開のパスを持たない型を指すと 2。公開の型・外部の型の別名は比べる | `sig_alias_hidden`・`sig_alias_chain_hidden`・`sig_alias_public`・`sig_alias_external` |
 | `--signatures`: module の `#[deprecated]` の有無 | `sig_module_deprecated`・`sig_module_undeprecated` |

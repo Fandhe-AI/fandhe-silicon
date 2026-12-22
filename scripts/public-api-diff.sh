@@ -49,6 +49,8 @@
 #      （同じ参照先が 2 つの glob から来るものは数える。JSON に出ない候補との衝突は分からない）
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
 #      公開の型の別名が、公開のパスを持たない crate 内の型を指すときも 2（JSON にその型の method と trait の実装が出ない）
+#      公開の項目の型から届く、公開のパスを持たない型・trait・型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
+#      （両方の版で届くものだけ。片方だけのものは、届く元の項目の差として出る）
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
 #   no_mangle の有無と export_name の値を比べる（trait の実装の method を含む。parts=symbol）。
@@ -59,7 +61,7 @@
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
-#   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
+#   公開のパスを持たない型の固有の method と trait の実装は、JSON に出ないので比べない。
 #   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
 #
 # path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
@@ -203,6 +205,10 @@ class Surface:
         self.items = {}
         self.order = {}
         self.queue = []
+        # 公開の面から届く公開のパスの無いアイテム。from_hidden は {その path: そこから出た鍵}。
+        self.reached = []
+        self.from_hidden = {}
+        self.current = None
         self.glob_uses = []
         self.open_modules = []
         self.visits = 0
@@ -226,6 +232,16 @@ class Surface:
             self.record("use", prefix + "::*:" + self.full(iid, source), {})
         for iid, item, path in self.queue:
             self.emit(item, path)
+        done = set()
+        while self.reached:
+            iid = self.reached.pop()
+            if iid in done:
+                continue
+            done.add(iid)
+            it = self.item(iid)
+            self.current = self.full(int(iid), it["name"])
+            self.from_hidden.setdefault(self.current, set())
+            self.emit(it, self.current)
         return self.items
 
     def declaration_order(self):
@@ -491,7 +507,26 @@ class Surface:
 
     # 項目を集める
 
+    def reach(self, v):
+        """型 v が指す、公開のパスを持たない crate 内のアイテムを、比べる対象に積む。"""
+        if isinstance(v, list):
+            for x in v:
+                self.reach(x)
+            return
+        if not isinstance(v, dict):
+            return
+        if "path" in v and v.get("id") is not None:
+            key = str(v["id"])
+            it = self.doc["index"].get(key)
+            # index に無いものは、比べる中身が JSON に無い。
+            if key not in self.paths_of and isinstance(it, dict) and it.get("crate_id") == 0:
+                self.reached.append(key)
+        for x in v.values():
+            self.reach(x)
+
     def record(self, kind, path, parts):
+        if self.current is not None and (path == self.current or path.startswith(self.current + "::")):
+            self.from_hidden[self.current].add((kind, path))
         self.items.setdefault((kind, path), [])
         if parts not in self.items[(kind, path)]:
             self.items[(kind, path)].append(parts)
@@ -536,6 +571,7 @@ class Surface:
             parts["order"] = self.order[str(it.get("id"))]
         if kind == "type_alias":
             self.check_alias(body)
+        self.reach(body)
         if kind == "function":
             for k in ("sig", "generics", "header"):
                 parts[k] = self.norm(body[k])
@@ -628,6 +664,7 @@ class Surface:
             methods = {"sig": {}, "generics": {}, "header": {}}
             for cid in self.ids(body, "items"):
                 c = self.item(cid)
+                self.reach(c["inner"])
                 if "function" in c["inner"]:
                     for k, found in methods.items():
                         found[c["name"]] = self.norm(c["inner"]["function"][k])
@@ -649,6 +686,10 @@ def signatures(doc_a, doc_b):
     try:
         sa, sb = Surface(doc_a), Surface(doc_b)
         found = sa.collect(sb.public), sb.collect(sa.public)
+        for side, other, items in ((sa, sb, found[0]), (sb, sa, found[1])):
+            for path in set(side.from_hidden) - set(other.from_hidden):
+                for key in side.from_hidden[path]:
+                    del items[key]
     except (KeyError, TypeError, AttributeError, IndexError):
         raise Misuse("malformed item")
     for items in found:
