@@ -40,7 +40,13 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数を持つ。行は 1 つで、番号なし・定数 0 バイト・`LocalSize` `[1, 1, 1]`・共有メモリ 0 バイト。
+共有メモリのバイト数を持つ。行は次の 3 つ。
+
+| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 |
+| ------ | --------------------- | -------------- | ----------- | -------------------- |
+| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 |
+| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 |
+| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 |
 
 ## 投入の計画
 
@@ -112,6 +118,11 @@ dispatch 1 件は、次の順で記録する。
 | 同上 | `dispatch_bindings_count_as_uses_of_an_unconfirmed_destination` | 確かめていない解決先の照らし |
 | 同上 | `set_limit_counts_every_open_encoder_and_reclaims_only_when_full` | 件数、上限、回収の回数 |
 | `compute.rs` の `mod tests` | `admitted_kernel_table_holds_the_fixed_facts` | カーネルの事実の表の値 |
+| 同上 | `gate_admits_only_the_fixed_words_and_entry_point` | 門の開閉と、語の列・入口名の違い |
+| 同上 | `gate_returns_the_matching_row_when_slots_cover_it` | 番号がそろう `slots` で、一致した行が返る |
+| 同上 | `gate_rejects_any_difference_from_every_row` | 全部の行で、門の閉鎖・語と入口名の違いが通らない |
+| 同上 | `gate_requires_every_slot_the_kernel_uses` | 行の番号が `slots` に欠けると通らない |
+| 同上 | `admitted_constants_fit_the_push_constant_range` | 定数のバイト数が 4 の倍数で 128 以下 |
 | 同上 | `a_registered_pipeline_keeps_its_slots_and_facts` | 表の 1 件が持つ slot と事実 |
 | 同上 | `descriptor_sets_are_allocated_up_to_four_and_reused_after_completion` | セットの確保と使い回し |
 | 同上 | `a_failed_allocation_leaves_the_sets_unchanged` | 確保の失敗の後の状態 |

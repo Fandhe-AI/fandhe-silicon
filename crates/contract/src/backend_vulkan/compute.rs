@@ -1,8 +1,9 @@
 //! Vulkan の背後実装の compute の口と、compute パイプラインの作成（TASK-790 のポインタ）。
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
-//! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の
-//! 入力だけを下位の作成へ進める。ほかの入力とほかのビルドには `Unsupported` を返す。
+//! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名を
+//! 持ち、カーネルの使う番号が `slots` に全部ある入力だけを下位の作成へ進める。ほかの入力とほかのビルドには
+//! `Unsupported` を返す。
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。
 //! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持ち、投入はここからセットを取る。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
@@ -35,7 +36,7 @@ pub(super) const DESC_SET_POOL_CAPACITY: u32 = 4;
 /// 偽のビルドの `create_pipeline` は、パイプライン生成の下位の API を呼ばない。
 pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);
 
-/// 門が通す唯一の語の列。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+/// 門が通す 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
 const ADMITTED_WORDS: [u32; 34] = [
     0x0723_0203, // magic
     0x0001_0000, // version 1.0
@@ -76,6 +77,116 @@ const ADMITTED_WORDS: [u32; 34] = [
 /// `ADMITTED_WORDS` の compute の入口名。
 const ADMITTED_ENTRY_POINT: &CStr = c"k";
 
+/// `SCALE_ADD_WORDS`・`INCREMENT_WORDS` の compute の入口名。
+const MAIN_ENTRY_POINT: &CStr = c"main";
+
+/// 束縛 0 の各要素に定数を掛けて足し、束縛 1 へ書く compute の入口を持つ。
+/// storage buffer は番号 0・1、定数は 8 バイト（乗数、加数の順）、`LocalSize` は `[4, 1, 1]`。
+/// 添字が両方の束縛の要素の数より小さいときだけ読み書きする。
+const SCALE_ADD_WORDS: [u32; 414] = [
+    0x07230203, 0x00010000, 0x0008000b, 0x0000003e, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0006000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000b, 0x00060010, 0x00000004,
+    0x00000011, 0x00000004, 0x00000001, 0x00000001, 0x00030003, 0x00000002, 0x000001c2, 0x00040005,
+    0x00000004, 0x6e69616d, 0x00000000, 0x00030005, 0x00000008, 0x00000069, 0x00080005, 0x0000000b,
+    0x475f6c67, 0x61626f6c, 0x766e496c, 0x7461636f, 0x496e6f69, 0x00000044, 0x00030005, 0x00000013,
+    0x00637253, 0x00040006, 0x00000013, 0x00000000, 0x00637273, 0x00030005, 0x00000015, 0x00000000,
+    0x00030005, 0x0000001f, 0x00747344, 0x00040006, 0x0000001f, 0x00000000, 0x00747364, 0x00030005,
+    0x00000021, 0x00000000, 0x00030005, 0x0000002f, 0x00006350, 0x00040006, 0x0000002f, 0x00000000,
+    0x006c756d, 0x00040006, 0x0000002f, 0x00000001, 0x00646461, 0x00030005, 0x00000031, 0x00006370,
+    0x00040047, 0x0000000b, 0x0000000b, 0x0000001c, 0x00040047, 0x00000012, 0x00000006, 0x00000004,
+    0x00030047, 0x00000013, 0x00000003, 0x00040048, 0x00000013, 0x00000000, 0x00000018, 0x00050048,
+    0x00000013, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000015, 0x00000018, 0x00040047,
+    0x00000015, 0x00000021, 0x00000000, 0x00040047, 0x00000015, 0x00000022, 0x00000000, 0x00040047,
+    0x0000001e, 0x00000006, 0x00000004, 0x00030047, 0x0000001f, 0x00000003, 0x00050048, 0x0000001f,
+    0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000021, 0x00000021, 0x00000001, 0x00040047,
+    0x00000021, 0x00000022, 0x00000000, 0x00030047, 0x0000002f, 0x00000002, 0x00050048, 0x0000002f,
+    0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x0000002f, 0x00000001, 0x00000023, 0x00000004,
+    0x00040047, 0x0000003d, 0x0000000b, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00040020, 0x00000007, 0x00000007,
+    0x00000006, 0x00040017, 0x00000009, 0x00000006, 0x00000003, 0x00040020, 0x0000000a, 0x00000001,
+    0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000001, 0x0004002b, 0x00000006, 0x0000000c,
+    0x00000000, 0x00040020, 0x0000000d, 0x00000001, 0x00000006, 0x00020014, 0x00000010, 0x0003001d,
+    0x00000012, 0x00000006, 0x0003001e, 0x00000013, 0x00000012, 0x00040020, 0x00000014, 0x00000002,
+    0x00000013, 0x0004003b, 0x00000014, 0x00000015, 0x00000002, 0x00040015, 0x00000017, 0x00000020,
+    0x00000001, 0x0003001d, 0x0000001e, 0x00000006, 0x0003001e, 0x0000001f, 0x0000001e, 0x00040020,
+    0x00000020, 0x00000002, 0x0000001f, 0x0004003b, 0x00000020, 0x00000021, 0x00000002, 0x0004002b,
+    0x00000017, 0x00000029, 0x00000000, 0x00040020, 0x0000002c, 0x00000002, 0x00000006, 0x0004001e,
+    0x0000002f, 0x00000006, 0x00000006, 0x00040020, 0x00000030, 0x00000009, 0x0000002f, 0x0004003b,
+    0x00000030, 0x00000031, 0x00000009, 0x00040020, 0x00000032, 0x00000009, 0x00000006, 0x0004002b,
+    0x00000017, 0x00000036, 0x00000001, 0x0004002b, 0x00000006, 0x0000003b, 0x00000004, 0x0004002b,
+    0x00000006, 0x0000003c, 0x00000001, 0x0006002c, 0x00000009, 0x0000003d, 0x0000003b, 0x0000003c,
+    0x0000003c, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005,
+    0x0004003b, 0x00000007, 0x00000008, 0x00000007, 0x00050041, 0x0000000d, 0x0000000e, 0x0000000b,
+    0x0000000c, 0x0004003d, 0x00000006, 0x0000000f, 0x0000000e, 0x0003003e, 0x00000008, 0x0000000f,
+    0x0004003d, 0x00000006, 0x00000011, 0x00000008, 0x00050044, 0x00000006, 0x00000016, 0x00000015,
+    0x00000000, 0x0004007c, 0x00000017, 0x00000018, 0x00000016, 0x0004007c, 0x00000006, 0x00000019,
+    0x00000018, 0x000500b0, 0x00000010, 0x0000001a, 0x00000011, 0x00000019, 0x000300f7, 0x0000001c,
+    0x00000000, 0x000400fa, 0x0000001a, 0x0000001b, 0x0000001c, 0x000200f8, 0x0000001b, 0x0004003d,
+    0x00000006, 0x0000001d, 0x00000008, 0x00050044, 0x00000006, 0x00000022, 0x00000021, 0x00000000,
+    0x0004007c, 0x00000017, 0x00000023, 0x00000022, 0x0004007c, 0x00000006, 0x00000024, 0x00000023,
+    0x000500b0, 0x00000010, 0x00000025, 0x0000001d, 0x00000024, 0x000200f9, 0x0000001c, 0x000200f8,
+    0x0000001c, 0x000700f5, 0x00000010, 0x00000026, 0x0000001a, 0x00000005, 0x00000025, 0x0000001b,
+    0x000300f7, 0x00000028, 0x00000000, 0x000400fa, 0x00000026, 0x00000027, 0x00000028, 0x000200f8,
+    0x00000027, 0x0004003d, 0x00000006, 0x0000002a, 0x00000008, 0x0004003d, 0x00000006, 0x0000002b,
+    0x00000008, 0x00060041, 0x0000002c, 0x0000002d, 0x00000015, 0x00000029, 0x0000002b, 0x0004003d,
+    0x00000006, 0x0000002e, 0x0000002d, 0x00050041, 0x00000032, 0x00000033, 0x00000031, 0x00000029,
+    0x0004003d, 0x00000006, 0x00000034, 0x00000033, 0x00050084, 0x00000006, 0x00000035, 0x0000002e,
+    0x00000034, 0x00050041, 0x00000032, 0x00000037, 0x00000031, 0x00000036, 0x0004003d, 0x00000006,
+    0x00000038, 0x00000037, 0x00050080, 0x00000006, 0x00000039, 0x00000035, 0x00000038, 0x00060041,
+    0x0000002c, 0x0000003a, 0x00000021, 0x00000029, 0x0000002a, 0x0003003e, 0x0000003a, 0x00000039,
+    0x000200f9, 0x00000028, 0x000200f8, 0x00000028, 0x000100fd, 0x00010038,
+];
+
+/// 束縛 0 の各要素に 1 を足して、束縛 1 へ書く compute の入口を持つ。
+/// storage buffer は番号 0・1、定数なし、`LocalSize` は `[1, 1, 1]`。
+/// 添字が両方の束縛の要素の数より小さいときだけ読み書きする。
+const INCREMENT_WORDS: [u32; 340] = [
+    0x07230203, 0x00010000, 0x0008000b, 0x00000033, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0006000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000b, 0x00060010, 0x00000004,
+    0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00030003, 0x00000002, 0x000001c2, 0x00040005,
+    0x00000004, 0x6e69616d, 0x00000000, 0x00030005, 0x00000008, 0x00000069, 0x00080005, 0x0000000b,
+    0x475f6c67, 0x61626f6c, 0x766e496c, 0x7461636f, 0x496e6f69, 0x00000044, 0x00030005, 0x00000013,
+    0x00637253, 0x00040006, 0x00000013, 0x00000000, 0x00637273, 0x00030005, 0x00000015, 0x00000000,
+    0x00030005, 0x0000001f, 0x00747344, 0x00040006, 0x0000001f, 0x00000000, 0x00747364, 0x00030005,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000b, 0x0000000b, 0x0000001c, 0x00040047, 0x00000012,
+    0x00000006, 0x00000004, 0x00030047, 0x00000013, 0x00000003, 0x00040048, 0x00000013, 0x00000000,
+    0x00000018, 0x00050048, 0x00000013, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000015,
+    0x00000018, 0x00040047, 0x00000015, 0x00000021, 0x00000000, 0x00040047, 0x00000015, 0x00000022,
+    0x00000000, 0x00040047, 0x0000001e, 0x00000006, 0x00000004, 0x00030047, 0x0000001f, 0x00000003,
+    0x00050048, 0x0000001f, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000021, 0x00000021,
+    0x00000001, 0x00040047, 0x00000021, 0x00000022, 0x00000000, 0x00040047, 0x00000032, 0x0000000b,
+    0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006,
+    0x00000020, 0x00000000, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017, 0x00000009,
+    0x00000006, 0x00000003, 0x00040020, 0x0000000a, 0x00000001, 0x00000009, 0x0004003b, 0x0000000a,
+    0x0000000b, 0x00000001, 0x0004002b, 0x00000006, 0x0000000c, 0x00000000, 0x00040020, 0x0000000d,
+    0x00000001, 0x00000006, 0x00020014, 0x00000010, 0x0003001d, 0x00000012, 0x00000006, 0x0003001e,
+    0x00000013, 0x00000012, 0x00040020, 0x00000014, 0x00000002, 0x00000013, 0x0004003b, 0x00000014,
+    0x00000015, 0x00000002, 0x00040015, 0x00000017, 0x00000020, 0x00000001, 0x0003001d, 0x0000001e,
+    0x00000006, 0x0003001e, 0x0000001f, 0x0000001e, 0x00040020, 0x00000020, 0x00000002, 0x0000001f,
+    0x0004003b, 0x00000020, 0x00000021, 0x00000002, 0x0004002b, 0x00000017, 0x00000029, 0x00000000,
+    0x00040020, 0x0000002c, 0x00000002, 0x00000006, 0x0004002b, 0x00000006, 0x0000002f, 0x00000001,
+    0x0006002c, 0x00000009, 0x00000032, 0x0000002f, 0x0000002f, 0x0000002f, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003b, 0x00000007, 0x00000008,
+    0x00000007, 0x00050041, 0x0000000d, 0x0000000e, 0x0000000b, 0x0000000c, 0x0004003d, 0x00000006,
+    0x0000000f, 0x0000000e, 0x0003003e, 0x00000008, 0x0000000f, 0x0004003d, 0x00000006, 0x00000011,
+    0x00000008, 0x00050044, 0x00000006, 0x00000016, 0x00000015, 0x00000000, 0x0004007c, 0x00000017,
+    0x00000018, 0x00000016, 0x0004007c, 0x00000006, 0x00000019, 0x00000018, 0x000500b0, 0x00000010,
+    0x0000001a, 0x00000011, 0x00000019, 0x000300f7, 0x0000001c, 0x00000000, 0x000400fa, 0x0000001a,
+    0x0000001b, 0x0000001c, 0x000200f8, 0x0000001b, 0x0004003d, 0x00000006, 0x0000001d, 0x00000008,
+    0x00050044, 0x00000006, 0x00000022, 0x00000021, 0x00000000, 0x0004007c, 0x00000017, 0x00000023,
+    0x00000022, 0x0004007c, 0x00000006, 0x00000024, 0x00000023, 0x000500b0, 0x00000010, 0x00000025,
+    0x0000001d, 0x00000024, 0x000200f9, 0x0000001c, 0x000200f8, 0x0000001c, 0x000700f5, 0x00000010,
+    0x00000026, 0x0000001a, 0x00000005, 0x00000025, 0x0000001b, 0x000300f7, 0x00000028, 0x00000000,
+    0x000400fa, 0x00000026, 0x00000027, 0x00000028, 0x000200f8, 0x00000027, 0x0004003d, 0x00000006,
+    0x0000002a, 0x00000008, 0x0004003d, 0x00000006, 0x0000002b, 0x00000008, 0x00060041, 0x0000002c,
+    0x0000002d, 0x00000015, 0x00000029, 0x0000002b, 0x0004003d, 0x00000006, 0x0000002e, 0x0000002d,
+    0x00050080, 0x00000006, 0x00000030, 0x0000002e, 0x0000002f, 0x00060041, 0x0000002c, 0x00000031,
+    0x00000021, 0x00000029, 0x0000002a, 0x0003003e, 0x00000031, 0x00000030, 0x000200f9, 0x00000028,
+    0x000200f8, 0x00000028, 0x000100fd, 0x00010038,
+];
+
 /// 門が通すカーネル 1 件の語の列・入口名・事実。
 struct AdmittedKernel {
     words: &'static [u32],
@@ -84,16 +195,38 @@ struct AdmittedKernel {
 }
 
 /// 門が通すカーネルの表。
-static ADMITTED_KERNELS: [AdmittedKernel; 1] = [AdmittedKernel {
-    words: &ADMITTED_WORDS,
-    entry_point: ADMITTED_ENTRY_POINT,
-    facts: KernelFacts {
-        storage_slots: &[],
-        constant_bytes: 0,
-        local_size: [1, 1, 1],
-        threadgroup_memory_bytes: 0,
+static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
+    AdmittedKernel {
+        words: &ADMITTED_WORDS,
+        entry_point: ADMITTED_ENTRY_POINT,
+        facts: KernelFacts {
+            storage_slots: &[],
+            constant_bytes: 0,
+            local_size: [1, 1, 1],
+            threadgroup_memory_bytes: 0,
+        },
     },
-}];
+    AdmittedKernel {
+        words: &SCALE_ADD_WORDS,
+        entry_point: MAIN_ENTRY_POINT,
+        facts: KernelFacts {
+            storage_slots: &[0, 1],
+            constant_bytes: 8,
+            local_size: [4, 1, 1],
+            threadgroup_memory_bytes: 0,
+        },
+    },
+    AdmittedKernel {
+        words: &INCREMENT_WORDS,
+        entry_point: MAIN_ENTRY_POINT,
+        facts: KernelFacts {
+            storage_slots: &[0, 1],
+            constant_bytes: 0,
+            local_size: [1, 1, 1],
+            threadgroup_memory_bytes: 0,
+        },
+    },
+];
 
 /// 語の列と入口名が完全に一致する表の行。
 fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
@@ -102,11 +235,27 @@ fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static Admitte
         .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
 }
 
-/// 下位の作成へ進めてよいか。門が開いていて、語の列と入口名が固定の値と完全に一致するときだけ真。
+/// 下位の作成へ進めてよい表の行。門が開いていて、語の列と入口名が 1 行と完全に一致し、その行の番号が全部
+/// `slots` にあるときだけ返す。
 ///
-/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列がドライバーへ届く。
-fn gate_admits(enabled: bool, words: &[u32], entry_point: &CStr) -> bool {
-    enabled && words == ADMITTED_WORDS && entry_point == ADMITTED_ENTRY_POINT
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列や、layout に無い番号を
+/// 使うカーネルがドライバーへ届く。
+fn gate_admits(
+    enabled: bool,
+    words: &[u32],
+    entry_point: &CStr,
+    slots: &[u32],
+) -> Option<&'static AdmittedKernel> {
+    if !enabled {
+        return None;
+    }
+    admitted_kernel(words, entry_point).filter(|kernel| {
+        kernel
+            .facts
+            .storage_slots
+            .iter()
+            .all(|slot| slots.contains(slot))
+    })
 }
 
 /// 受け付ける入力の種類。`enabled` が偽なら空、真なら `SpirV` だけ。
@@ -353,7 +502,7 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
         let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
-        // 語の列は `ADMITTED_WORDS` だけ（`create_pipeline` が `gate_admits` で照らす）。
+        // 語の列は `ADMITTED_KERNELS` の行のどれかだけ（`create_pipeline` が `gate_admits` で照らす）。
         unsafe { self.device.create_shader_module(&info, None) }
     }
 
@@ -415,9 +564,9 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
             .stage(stage)
             .layout(layout)];
         // SAFETY: `device` は開いている device で、`module` と `layout` は同じ device が作った生きている値。`infos` と
-        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_WORDS` と
-        // `ADMITTED_ENTRY_POINT` だけで（`create_pipeline` が `gate_admits` で照らす）、その入口は descriptor も
-        // push constant も使わないので `layout` と食い違わない。
+        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_KERNELS` の同じ
+        // 1 行と一致し、入口の storage buffer の番号は全部 `slots` にあって layout が持つ（`gate_admits` と
+        // `set_layout_bindings`）。push constant は layout の offset 0 からの 128 バイトに収まる。
         let created = unsafe {
             self.device
                 .create_compute_pipelines(vk::PipelineCache::null(), &infos, None)
@@ -790,8 +939,9 @@ impl ComputeOps for VulkanDevice {
     /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らし、全部を通れば
     /// パイプラインを作る。
     ///
-    /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名の入力だけ。
-    /// ほかは `Unsupported` で、パイプライン生成の下位の API を呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
+    /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名を持ち、
+    /// カーネルの使う番号が `slots` に全部ある入力だけ。ほかは `Unsupported` で、パイプライン生成の下位の API を
+    /// 呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
     /// 先頭のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
     fn create_pipeline(
         &self,
@@ -805,10 +955,12 @@ impl ComputeOps for VulkanDevice {
             self.max_compute_storage_buffers,
             PIPELINE_CREATION_ENABLED,
         )?;
-        if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {
-            return Err(super::unsupported(OP));
-        }
-        let Some(kernel) = admitted_kernel(plan.words, &plan.entry_point) else {
+        let Some(kernel) = gate_admits(
+            PIPELINE_CREATION_ENABLED,
+            plan.words,
+            &plan.entry_point,
+            &plan.bindings,
+        ) else {
             return Err(super::unsupported(OP));
         };
         let facts = &kernel.facts;
@@ -1097,19 +1249,81 @@ mod tests {
 
     #[test]
     fn gate_admits_only_the_fixed_words_and_entry_point() {
-        assert!(gate_admits(true, &ADMITTED_WORDS, c"k"));
-        assert!(!gate_admits(false, &ADMITTED_WORDS, c"k"));
-        assert!(!gate_admits(true, &ADMITTED_WORDS, c"main"));
-        assert!(!gate_admits(true, &ADMITTED_WORDS, c""));
-        assert!(!gate_admits(true, &[], c"k"));
-        assert!(!gate_admits(true, &ADMITTED_WORDS[..33], c"k"));
+        let admits = |enabled, words: &[u32], entry_point: &CStr| {
+            gate_admits(enabled, words, entry_point, &[]).is_some()
+        };
+        assert!(admits(true, &ADMITTED_WORDS, c"k"));
+        assert!(!admits(false, &ADMITTED_WORDS, c"k"));
+        assert!(!admits(true, &ADMITTED_WORDS, c"main"));
+        assert!(!admits(true, &ADMITTED_WORDS, c""));
+        assert!(!admits(true, &[], c"k"));
+        assert!(!admits(true, &ADMITTED_WORDS[..33], c"k"));
         let mut longer = ADMITTED_WORDS.to_vec();
         longer.push(0);
-        assert!(!gate_admits(true, &longer, c"k"));
+        assert!(!admits(true, &longer, c"k"));
         for index in 0..ADMITTED_WORDS.len() {
             let mut words = ADMITTED_WORDS;
             words[index] ^= 1;
-            assert!(!gate_admits(true, &words, c"k"), "{index}");
+            assert!(!admits(true, &words, c"k"), "{index}");
+        }
+    }
+
+    #[test]
+    fn gate_returns_the_matching_row_when_slots_cover_it() {
+        for row in &ADMITTED_KERNELS {
+            for slots in [&[0, 1][..], &[1, 0], &[3, 1, 2, 0]] {
+                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+                assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
+            }
+        }
+    }
+
+    #[test]
+    fn gate_rejects_any_difference_from_every_row() {
+        let slots = [0, 1];
+        for row in &ADMITTED_KERNELS {
+            let admits = |enabled, words: &[u32], entry_point: &CStr| {
+                gate_admits(enabled, words, entry_point, &slots).is_some()
+            };
+            assert!(!admits(false, row.words, row.entry_point));
+            let mut longer = row.words.to_vec();
+            longer.push(0);
+            assert!(!admits(true, &longer, row.entry_point));
+            assert!(!admits(
+                true,
+                &row.words[..row.words.len() - 1],
+                row.entry_point
+            ));
+            for index in 0..row.words.len() {
+                let mut words = row.words.to_vec();
+                words[index] ^= 1;
+                assert!(!admits(true, &words, row.entry_point), "{index}");
+            }
+            assert!(!admits(true, row.words, c""));
+            for other in &ADMITTED_KERNELS {
+                if other.entry_point != row.entry_point {
+                    assert!(!admits(true, row.words, other.entry_point));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gate_requires_every_slot_the_kernel_uses() {
+        for row in &ADMITTED_KERNELS {
+            for slots in [&[][..], &[0], &[1], &[2, 3]] {
+                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+                assert_eq!(admitted.is_some(), row.facts.storage_slots.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn admitted_constants_fit_the_push_constant_range() {
+        for row in &ADMITTED_KERNELS {
+            let bytes = row.facts.constant_bytes;
+            assert!(u32::try_from(bytes).is_ok_and(|n| n <= PUSH_CONSTANT_CAPACITY));
+            assert_eq!(bytes % 4, 0);
         }
     }
 
@@ -1454,7 +1668,7 @@ mod tests {
 
     #[test]
     fn admitted_kernel_table_holds_the_fixed_facts() {
-        assert_eq!(ADMITTED_KERNELS.len(), 1);
+        assert_eq!(ADMITTED_KERNELS.len(), 3);
         let kernel = admitted_kernel(&ADMITTED_WORDS, c"k").expect("the fixed kernel");
         assert!(kernel.facts.storage_slots.is_empty());
         assert_eq!(kernel.facts.constant_bytes, 0);
@@ -1462,6 +1676,16 @@ mod tests {
         assert_eq!(kernel.facts.threadgroup_memory_bytes, 0);
         assert!(admitted_kernel(&ADMITTED_WORDS, c"main").is_none());
         assert!(admitted_kernel(&ADMITTED_WORDS[..33], c"k").is_none());
+        let scale_add = admitted_kernel(&SCALE_ADD_WORDS, c"main").expect("the fixed kernel");
+        assert_eq!(scale_add.facts.storage_slots, [0, 1]);
+        assert_eq!(scale_add.facts.constant_bytes, 8);
+        assert_eq!(scale_add.facts.local_size, [4, 1, 1]);
+        assert_eq!(scale_add.facts.threadgroup_memory_bytes, 0);
+        let increment = admitted_kernel(&INCREMENT_WORDS, c"main").expect("the fixed kernel");
+        assert_eq!(increment.facts.storage_slots, [0, 1]);
+        assert_eq!(increment.facts.constant_bytes, 0);
+        assert_eq!(increment.facts.local_size, [1, 1, 1]);
+        assert_eq!(increment.facts.threadgroup_memory_bytes, 0);
     }
 
     #[test]
