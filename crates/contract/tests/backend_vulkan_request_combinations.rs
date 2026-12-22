@@ -8,7 +8,7 @@ use fandhe_silicon_contract::backend_vulkan::{
     VulkanCreateCommandPoolFailsProvider, VulkanCreateDeviceFailsProvider,
     VulkanCreateInstanceFailsProvider, VulkanDeviceProvider,
     VulkanEnumeratePhysicalDevicesFailsProvider, VulkanLoaderMissingProvider,
-    VulkanNoPhysicalDeviceProvider, VulkanNoQueueFamilyProvider,
+    VulkanNoDynamicRenderingProvider, VulkanNoPhysicalDeviceProvider, VulkanNoQueueFamilyProvider,
 };
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
@@ -27,8 +27,8 @@ fn request(backend: BackendKind, profile: Profile) -> DeviceRequest {
     }
 }
 
-/// 差し込みの provider 7 個の `request`。
-fn injected_providers() -> [(&'static str, RequestFn); 7] {
+/// 差し込みの provider 8 個の `request`。
+fn injected_providers() -> [(&'static str, RequestFn); 8] {
     [
         (
             "VulkanLoaderMissingProvider",
@@ -49,6 +49,10 @@ fn injected_providers() -> [(&'static str, RequestFn); 7] {
         (
             "VulkanNoQueueFamilyProvider",
             VulkanNoQueueFamilyProvider::request,
+        ),
+        (
+            "VulkanNoDynamicRenderingProvider",
+            VulkanNoDynamicRenderingProvider::request,
         ),
         (
             "VulkanCreateDeviceFailsProvider",
