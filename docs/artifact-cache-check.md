@@ -197,6 +197,33 @@ TASK-483 に当たる試験関数（複数の項目をまたぐ索引は作ら�
 
 [artifact-input-types](artifact-input-types.md)・[sha256-hash](sha256-hash.md)・[test-frame](test-frame.md)・[spec-confidentiality](../.claude/rules/spec-confidentiality.md)
 
+## 利用者が与える保存・読み込みの口
+
+型と関数は `fandhe_silicon_core::artifact_cache` にある（TASK-1701）。保存先は呼び出し側が trait `CacheStorage` を実装して与える。
+
+| 型・trait の操作 | 内容 |
+| ---------------- | ---- |
+| `IsolationKey::new` | 1〜`IsolationKey::MAX_BYTES`（256）バイトを写して区画のキーを作る。外れる長さは `ContractError::InvalidArgument` |
+| `IsolationKey::as_bytes` | 区画のキーのバイト列を返す。`Debug` は長さだけを出す |
+| `CacheStorage::load` | 区画とキーに対応するバイト列と SHA-256 を返す。無ければ `None` |
+| `CacheStorage::store` | バイト列と渡された SHA-256 を保存する |
+
+| 関数 | 条件 | 返す値 |
+| ---- | ---- | ------ |
+| `store_entry` | SHA-256 を計算して `store` を 1 回呼ぶ | `store` の結果そのまま |
+| `load_entry` | `load` が `None` | `Err(RejectReason::KeyMismatch)` |
+| `load_entry` | 返った SHA-256 がバイト列と一致しない | `Err(RejectReason::HashMismatch)` |
+| `load_entry` | 返った SHA-256 がバイト列と一致する | `Ok(CacheEntry)`（キーは求めたキー） |
+
+`load_entry` が確かめるのはバイト列と SHA-256 の一致だけで、区画とキーに合う内容を返すのは実装する側の責務である。
+
+確かめるコマンド:
+
+```bash
+cargo test -p fandhe-silicon-core --lib artifact_cache
+cargo test -p fandhe-silicon-core --doc artifact_cache
+```
+
 ## 依存の承認の件数の現状
 
 上の確かめの表と本書の記録の、依存の承認の件数（0 件）は記録時点の値で、書き換えない。今の値は次のとおり。
