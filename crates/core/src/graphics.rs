@@ -1552,6 +1552,11 @@ pub use primitive_state::{
     Face, FrontFace, PolygonMode, PrimitiveState, PrimitiveTopology, check_primitive_state,
     check_strip_index_format, primitive_requirements,
 };
+mod depth_stencil_state;
+pub use depth_stencil_state::{
+    DepthBiasState, DepthStencilState, StencilFaceState, StencilOperation, StencilState,
+    check_depth_stencil_state, depth_stencil_requirements,
+};
 mod multiview;
 pub use multiview::{
     ViewMask, check_view_mask, check_view_mask_limit, check_view_mask_match, view_mask_requirements,
