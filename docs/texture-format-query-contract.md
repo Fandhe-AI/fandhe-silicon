@@ -191,6 +191,44 @@ cargo test -p fandhe-silicon-core --features test-support --doc texture_format_q
 cargo test -p fandhe-silicon-core --features test-support --test texture_format_creation_check
 ```
 
+## 完了の条件の確かめ（TASK-1948 の 2/2）
+
+上の節の検査と試験を、base `1e60336d` で確かめた。この base は 1/2（#17032）の PR #22737 の squash `da5bb7bc089467e0986a9f5e1c663c92f1b7d474` を祖先に持つ。コードと試験は変えていない。
+
+### 確かめ
+
+| 確かめること | 当たる試験 | 結果 |
+| ------------ | ---------- | ---- |
+| 段階が `S2` を満たさない形式の作成の失敗を、試験の枠の `judge` の本体で確かめる。要素が `Unsupported` のとき、値の合う device は `Label::Ok`、作成がいつも `ContractError::Unsupported` を返す device は `Label::Ng`、設定が無ければ本体を呼ばず `NotRun` | `check_composes_with_test_frame_judge` | ok |
+| 要素の段階 8 値のそれぞれで、`S2` を満たせば作成が成功し、満たさなければ失敗して、違反が無い | `agreeing_device_passes_for_every_level` | ok |
+| 段階と作成の結果の食い違いを、形式を添えた違反として返す | `created_despite_unsupported_is_reported`・`unsupported_operation_error_is_reported`・`wrong_fields_are_reported`・`wrong_required_feature_refusal_is_reported`・`refused_usable_format_is_reported`・`required_feature_disagreeing_with_element_is_reported` | ok |
+| device を差し替えられる | 引数は `Capabilities` の実装と `&dyn TextureOps`。試験はファイルの中の device の値と返しを差し替えて流す | ok |
+
+足した試験は 11 本で、名前は上の節の一覧のとおり。
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features test-support --lib texture_format_query_check` | `8 passed; 0 failed; 0 ignored` |
+| `cargo test -p fandhe-silicon-core --features test-support --doc texture_format_query_check` | `5 passed; 0 failed; 0 ignored`（続くもう 1 組の結果の行は `0 passed; 0 failed`） |
+| `cargo test -p fandhe-silicon-core --features test-support --test texture_format_creation_check` | `11 passed; 0 failed; 0 ignored` |
+
+### 1/2 の差の増減
+
+| 項目 | 測ったコマンド | 結果 |
+| ---- | -------------- | ---- |
+| unsafe | `git show --format= -U0 da5bb7bc -- crates` の足し引きの行のうち `unsafe` を含む行の数 | 0 |
+| 依存 | `git show --format= da5bb7bc -- Cargo.lock deps-approved.toml Cargo.toml`、同 `-- crates/core/Cargo.toml` | 前者は差分なし。後者は `[[test]] texture_format_creation_check`（`required-features = ["test-support"]`）の 1 組だけ |
+| `#[ignore]` | 同じ足し引きの行のうち、行頭が `#[ignore` の属性の行の数 | 0 |
+
+### CI
+
+| 項目 | 値 |
+| ---- | -- |
+| run | `ci.yml` の main の push の run 50969307301 |
+| headSha | `1e60336d24e5532b2a03ce48f8ab7245415c9e30`（`da5bb7bc` を祖先に持つ） |
+| 結論 | `success` |
+| 確かめたコマンド | `gh run view 50969307301 --json status,conclusion,headSha`、`git merge-base --is-ancestor da5bb7bc 1e60336d` |
+
 ## 段の表
 
 | 段 | Issue | 内容 |
