@@ -507,6 +507,10 @@ name = "graphics_render_pass_desc"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_render_pass_check"
+required-features = ["graphics"]
+
+[[test]]
 name = "parity_blend_reference"
 required-features = ["test-support", "graphics"]
 
