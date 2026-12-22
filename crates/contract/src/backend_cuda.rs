@@ -30037,4 +30037,25 @@ mod pipeline_compile_info_device_tests {
             }
         });
     }
+
+    // ART-144
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn both_operations_work_on_a_thread_that_did_not_create_the_device() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let info = d.pipeline_compile_info(&p).expect("info");
+            let blocks = d.pipeline_occupancy(&p, 64, 0).expect("occupancy");
+            std::thread::scope(|s| {
+                let other = s.spawn(|| {
+                    assert_eq!(d.pipeline_compile_info(&p).expect("info"), info);
+                    assert_eq!(d.pipeline_occupancy(&p, 64, 0).expect("occupancy"), blocks);
+                });
+                if let Err(payload) = other.join() {
+                    std::panic::resume_unwind(payload);
+                }
+            });
+        });
+    }
 }
