@@ -54,8 +54,8 @@
 //! サンプラーの作成は子モジュール `sampler` が行い、表の項目は device の `Drop` で破棄する
 //! （TASK-404 のポインタ。説明は `docs/vulkan-sampler-create.md`）。
 //!
-//! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、通った入力は、この crate の単体試験の
-//! ビルドでは compute パイプラインを作り、ほかのビルドでは `Unsupported` を返してパイプライン生成の下位の API を呼ばない。
+//! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、この crate の単体試験のビルドでは固定の
+//! 語の列と入口名の入力から compute パイプラインを作り、ほかは `Unsupported` を返してパイプライン生成の下位の API を呼ばない。
 //! 先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ移すことがある。作った物は device の
 //! `Drop` で破棄する（子モジュール `compute`。TASK-790 のポインタ。説明は `docs/vulkan-create-pipeline.md`）。
 //!

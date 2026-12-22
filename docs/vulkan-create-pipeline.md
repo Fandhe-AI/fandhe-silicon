@@ -22,7 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## `create_pipeline` の照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。1〜5 の拒否と、門が閉じているビルドは、パイプライン生成の下位の API を呼ばず、表も変えない。
+上の行から順に照らし、当たった行の値を返す。1〜5 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
 1 行目のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
 
 | 順 | 照らすもの | 返す値 |
@@ -33,11 +33,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
 | 5 | 入口名が NUL を含む | `InvalidArgument` |
-| 6 | 上の全部を通った入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
-| 6 | 上の全部を通った入力（ほかのビルド） | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
+| 6 | 上の全部を通り、固定の語の列と入口名を持つ入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 6 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
 上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小で、
-`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。SPIR-V の語の列の中身と入口名の有無は照らさない。
+`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
+
+固定の語の列と入口名は `compute.rs` の `ADMITTED_WORDS`（34 語）と `ADMITTED_ENTRY_POINT`（`k`）で、完全に一致する入力だけが
+門を通る。storage buffer も push constant も使わず、何もしない compute の入口を持つ。一般の SPIR-V の検証はしない。
 
 ## 生成の順と持つ物
 

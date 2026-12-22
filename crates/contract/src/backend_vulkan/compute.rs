@@ -1,8 +1,8 @@
 //! Vulkan の背後実装の compute の口と、compute パイプラインの作成（TASK-790 のポインタ）。
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
-//! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）でだけ下位の作成へ進む。
-//! ほかのビルドは、照らしを通った入力にも `Unsupported` を返す。
+//! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の
+//! 入力だけを下位の作成へ進める。ほかの入力とほかのビルドには `Unsupported` を返す。
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
 
@@ -32,6 +32,54 @@ const DESC_SET_POOL_CAPACITY: u32 = 4;
 /// compute パイプラインの生成の門。真になるのはこの crate の単体試験のビルドだけ。
 /// 偽のビルドの `create_pipeline` は、パイプライン生成の下位の API を呼ばない。
 pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);
+
+/// 門が通す唯一の語の列。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+const ADMITTED_WORDS: [u32; 34] = [
+    0x0723_0203, // magic
+    0x0001_0000, // version 1.0
+    0,           // generator
+    5,           // id bound
+    0,           // schema
+    0x0002_0011, // OpCapability
+    1,           // Shader
+    0x0003_000E, // OpMemoryModel
+    0,           // Logical
+    1,           // GLSL450
+    0x0004_000F, // OpEntryPoint
+    5,           // GLCompute
+    3,           // %3
+    0x0000_006B, // "k"
+    0x0006_0010, // OpExecutionMode
+    3,           // %3
+    17,          // LocalSize
+    1,
+    1,
+    1,
+    0x0002_0013, // OpTypeVoid
+    1,           // %1
+    0x0003_0021, // OpTypeFunction
+    2,           // %2
+    1,           // returns %1
+    0x0005_0036, // OpFunction
+    1,           // result type %1
+    3,           // result %3
+    0,           // control none
+    2,           // function type %2
+    0x0002_00F8, // OpLabel
+    4,           // %4
+    0x0001_00FD, // OpReturn
+    0x0001_0038, // OpFunctionEnd
+];
+
+/// `ADMITTED_WORDS` の compute の入口名。
+const ADMITTED_ENTRY_POINT: &CStr = c"k";
+
+/// 下位の作成へ進めてよいか。門が開いていて、語の列と入口名が固定の値と完全に一致するときだけ真。
+///
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列がドライバーへ届く。
+fn gate_admits(enabled: bool, words: &[u32], entry_point: &CStr) -> bool {
+    enabled && words == ADMITTED_WORDS && entry_point == ADMITTED_ENTRY_POINT
+}
 
 /// 受け付ける入力の種類。`enabled` が偽なら空、真なら `SpirV` だけ。
 pub(super) fn accepted_inputs(enabled: bool) -> PipelineInputKinds {
@@ -277,8 +325,7 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
         let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
-        // 語の列の妥当性は、計画の照らしでは保証しない。生成の門が開くのはこの crate の単体試験のビルドだけで、
-        // そこで渡すのは試験が持つ固定の語の列に限る。
+        // 語の列は `ADMITTED_WORDS` だけ（`create_pipeline` が `gate_admits` で照らす）。
         unsafe { self.device.create_shader_module(&info, None) }
     }
 
@@ -340,8 +387,9 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
             .stage(stage)
             .layout(layout)];
         // SAFETY: `device` は開いている device で、`module` と `layout` は同じ device が作った生きている値。`infos` と
-        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。語の列と入口名の妥当性は、計画の照らしでは保証しない。
-        // 生成の門が開くのはこの crate の単体試験のビルドだけで、そこで渡すのは試験が持つ固定の語の列に限る。
+        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_WORDS` と
+        // `ADMITTED_ENTRY_POINT` だけで（`create_pipeline` が `gate_admits` で照らす）、その入口は descriptor も
+        // push constant も使わないので `layout` と食い違わない。
         let created = unsafe {
             self.device
                 .create_compute_pipelines(vk::PipelineCache::null(), &infos, None)
@@ -494,9 +542,8 @@ impl ComputeOps for VulkanDevice {
     /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らし、全部を通れば
     /// パイプラインを作る。
     ///
-    /// ロストの後は `DeviceLost`。生成の門が閉じているビルドでは、照らしを通った入力は `Unsupported` で、
-    /// パイプライン生成の下位の API を呼ばない。門が開くのはこの crate の単体試験のビルドだけで、語の列の中身と
-    /// 入口名の有無は照らさない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
+    /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名の入力だけ。
+    /// ほかは `Unsupported` で、パイプライン生成の下位の API を呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
     /// 先頭のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
     fn create_pipeline(
         &self,
@@ -510,7 +557,7 @@ impl ComputeOps for VulkanDevice {
             self.max_compute_storage_buffers,
             PIPELINE_CREATION_ENABLED,
         )?;
-        if !PIPELINE_CREATION_ENABLED {
+        if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {
             return Err(super::unsupported(OP));
         }
         let Some(device) = self.native.device.as_ref() else {
@@ -794,6 +841,24 @@ mod tests {
             plan_error(&spirv("ma\0in"), &[0, 1], 1, true),
             invalid("binding layout has 2 slots, which exceeds the limit of 1 storage buffers")
         );
+    }
+
+    #[test]
+    fn gate_admits_only_the_fixed_words_and_entry_point() {
+        assert!(gate_admits(true, &ADMITTED_WORDS, c"k"));
+        assert!(!gate_admits(false, &ADMITTED_WORDS, c"k"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS, c"main"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS, c""));
+        assert!(!gate_admits(true, &[], c"k"));
+        assert!(!gate_admits(true, &ADMITTED_WORDS[..33], c"k"));
+        let mut longer = ADMITTED_WORDS.to_vec();
+        longer.push(0);
+        assert!(!gate_admits(true, &longer, c"k"));
+        for index in 0..ADMITTED_WORDS.len() {
+            let mut words = ADMITTED_WORDS;
+            words[index] ^= 1;
+            assert!(!gate_admits(true, &words, c"k"), "{index}");
+        }
     }
 
     // COMP-24
