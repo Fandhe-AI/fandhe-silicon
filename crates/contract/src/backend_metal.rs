@@ -20669,20 +20669,21 @@ mod imp {
         resolves: ResolveLedger,
     }
 
+    /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写し。
+    type ComputeEntry = (
+        Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        Arc<BindingLayout>,
+    );
+
     /// device のパイプラインの表。識別子は device ごとに 1 から払い出す。
     struct Pipelines {
         /// 次に払い出すパイプラインの識別子の源。`take_next` で払い出す。
         /// compute と描画のパイプラインが 1 つの源を分け合うので、どちらの表でも番号は重ならない。
         next_id: AtomicU64,
-        /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。
+        /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。写しは `Arc` で持ち、
+        /// dispatch の記録は参照を増やして錠の外で読む。
         /// パイプラインの破棄の口は無く、作った分だけ件数が増え続ける（上限も無い）。
-        map: HashMap<
-            u64,
-            (
-                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-                BindingLayout,
-            ),
-        >,
+        map: HashMap<u64, ComputeEntry>,
         /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
         /// 破棄の口も上限も無いのは `map` と同じ。
         entry_names: HashMap<u64, String>,
@@ -20803,6 +20804,9 @@ mod imp {
         /// 呼んだ回数の通算。呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         compile_function_calls: AtomicU64,
+        /// 試験専用。`lock_buffers` でバッファの表の錠を取った回数の通算。製品のビルドには存在しない。
+        #[cfg(test)]
+        buffers_lock_calls: AtomicU64,
         /// 試験専用。描画先のテクスチャの作成（`newTextureWithDescriptor`）の回数と差し込み（TASK-382 のポインタ）。
         /// 製品のビルドには存在しない。
         #[cfg(all(test, feature = "graphics"))]
@@ -21723,6 +21727,8 @@ mod imp {
 
         /// 表の錠を取る。他のスレッドが panic して錠が汚れていても、表は壊れない更新だけなので中身を使う。
         fn lock_buffers(&self) -> MutexGuard<'_, Buffers> {
+            #[cfg(test)]
+            self.buffers_lock_calls.fetch_add(1, Ordering::SeqCst);
             self.buffers.lock().unwrap_or_else(|e| e.into_inner())
         }
 
@@ -22388,6 +22394,8 @@ mod imp {
                 probe_compile_calls: AtomicU64::new(0),
                 #[cfg(test)]
                 compile_function_calls: AtomicU64::new(0),
+                #[cfg(test)]
+                buffers_lock_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
                 #[cfg(feature = "fault-injection")]
@@ -22751,7 +22759,7 @@ mod imp {
 
         /// 使った投入が 1 つでも終わっていないバッファの読み書きを `InvalidArgument` で拒む。
         ///
-        /// 表の錠を持った所（`with_buffer` の `f` の中）から呼ぶ。投入済みの表の錠は判定の間だけ持つ。
+        /// 表の錠を持った所（`with_host_buffer` の `f` の中）から呼ぶ。投入済みの表の錠は判定の間だけ持つ。
         fn check_not_in_use(&self, entry: &BufferEntry) -> Result<(), ContractError> {
             let subs = self.lock_submissions();
             if entry
@@ -22795,20 +22803,21 @@ mod imp {
             }
         }
 
-        /// ハンドルを照合し、この device のバッファの表の項目を `&mut` で借りて `f` を呼ぶ。`f` の間は表の錠を持つ。
+        /// ハンドルを照合し、この device のバッファの表の項目を借りて `f` を呼ぶ。
+        /// 呼び出し側が錠を取った表を渡す。この関数は錠を取らない。
         ///
         /// 照合の順は、払い出し元の device の識別子（違えば `DeviceMismatch`）、表にある識別子、
         /// 世代の一致（表に無い・世代が違うものは偽造として `InvalidArgument`）。
         fn with_buffer<R>(
             &self,
+            buffers: &Buffers,
             handle: &BufferHandle,
-            f: impl FnOnce(&mut BufferEntry) -> Result<R, ContractError>,
+            f: impl FnOnce(&BufferEntry) -> Result<R, ContractError>,
         ) -> Result<R, ContractError> {
             if handle.__backend_device_id() != self.id {
                 return Err(ContractError::DeviceMismatch);
             }
-            let mut buffers = self.lock_buffers();
-            let Some(entry) = buffers.map.get_mut(&handle.__backend_id()) else {
+            let Some(entry) = buffers.map.get(&handle.__backend_id()) else {
                 return Err(ContractError::InvalidArgument(
                     "buffer handle is not in this device's table".into(),
                 ));
@@ -22898,7 +22907,7 @@ mod imp {
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
                     // `check_not_in_use` が確かめてからコピーすることに根拠を置く。
-                    // `with_buffer` が表の錠を持ったまま
+                    // `with_host_buffer` が表の錠を持ったまま
                     // `f` を呼ぶため、コピーの間は `free` でバッファが落ちない。`out` は新しく確保した
                     // `len` バイトの領域で、Metal の領域とは重ならない。
                     unsafe {
@@ -23552,7 +23561,7 @@ mod imp {
             if pipeline.__backend_device_id() != self.id {
                 return Err(ContractError::DeviceMismatch);
             }
-            let (layout_slots, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
+            let (layout, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
                 let pipelines = self.lock_pipelines();
                 let Some((state, layout)) = pipelines.map.get(&pipeline.__backend_id()) else {
                     return Err(ContractError::InvalidArgument(
@@ -23560,25 +23569,30 @@ mod imp {
                     ));
                 };
                 (
-                    layout.slots.clone(),
+                    Arc::clone(layout),
                     to_u64(state.maxTotalThreadsPerThreadgroup())?,
                     to_u64(state.staticThreadgroupMemoryLength())?,
                 )
             };
 
             let mut binding_args = Vec::with_capacity(bindings.len());
-            for binding in bindings {
-                let buffer_len =
-                    self.with_buffer(binding.buffer, |entry| Ok(entry.allocation_len))?;
-                binding_args.push(BindingArg {
-                    slot: binding.slot,
-                    offset: binding.offset,
-                    buffer_len,
-                });
-            }
-            for binding in bindings {
-                let usage = self.with_buffer(binding.buffer, |entry| Ok(entry.usage))?;
-                super::check_binding_usage(usage)?;
+            {
+                // 表の錠は 1 回だけ取る。全部のハンドルの照らしを、用途の照らしより先に済ませる。
+                let buffers = self.lock_buffers();
+                for binding in bindings {
+                    let buffer_len = self
+                        .with_buffer(&buffers, binding.buffer, |entry| Ok(entry.allocation_len))?;
+                    binding_args.push(BindingArg {
+                        slot: binding.slot,
+                        offset: binding.offset,
+                        buffer_len,
+                    });
+                }
+                for binding in bindings {
+                    let usage =
+                        self.with_buffer(&buffers, binding.buffer, |entry| Ok(entry.usage))?;
+                    super::check_binding_usage(usage)?;
+                }
             }
             let constant_args: Vec<ConstantArg> = consts
                 .iter()
@@ -23602,7 +23616,7 @@ mod imp {
                 bindings: &binding_args,
                 constants: &constant_args,
                 threadgroup_memory: &threadgroup_args,
-                layout_slots: &layout_slots,
+                layout_slots: &layout.slots,
                 pipeline_max_total_threads,
                 pipeline_static_threadgroup_memory,
                 device_max_threadgroup_memory: to_u64(self.device.maxThreadgroupMemoryLength())?,
@@ -23691,28 +23705,32 @@ mod imp {
                     bytes: c.bytes,
                 })
                 .collect();
-            let capacity = |i: usize| -> Result<u64, ContractError> {
-                let Some(binding) = bindings.get(i) else {
-                    return Err(ContractError::InvalidArgument(
-                        "binding position is out of range".into(),
-                    ));
+            {
+                // 表の錠は 1 回だけ取る。`dispatch_ex` も同じ錠を取るので、呼ぶ前に放す。
+                let buffers = self.lock_buffers();
+                let capacity = |i: usize| -> Result<u64, ContractError> {
+                    let Some(binding) = bindings.get(i) else {
+                        return Err(ContractError::InvalidArgument(
+                            "binding position is out of range".into(),
+                        ));
+                    };
+                    self.with_buffer(&buffers, binding.buffer, |entry| {
+                        check_handle_record(
+                            binding.buffer.__backend_generation(),
+                            binding.buffer.size(),
+                            entry.generation,
+                            entry.allocation_len,
+                        )
+                    })
                 };
-                self.with_buffer(binding.buffer, |entry| {
-                    check_handle_record(
-                        binding.buffer.__backend_generation(),
-                        binding.buffer.size(),
-                        entry.generation,
-                        entry.allocation_len,
-                    )
-                })
-            };
-            check_declared_operands(
-                declared,
-                &operand_bindings,
-                &operand_consts,
-                capacity,
-                self.limits.max_buffer_bytes,
-            )?;
+                check_declared_operands(
+                    declared,
+                    &operand_bindings,
+                    &operand_consts,
+                    capacity,
+                    self.limits.max_buffer_bytes,
+                )?;
+            }
             self.dispatch_ex(
                 encoder,
                 pipeline,
@@ -24015,7 +24033,7 @@ mod imp {
                     backend: BACKEND,
                     detail: "pipeline id space is exhausted".into(),
                 })?;
-            pipelines.map.insert(id, (state, layout.clone()));
+            pipelines.map.insert(id, (state, Arc::new(layout.clone())));
             pipelines.entry_names.insert(id, entry_name);
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
@@ -28911,7 +28929,7 @@ mod imp {
             let h = device.create_pipeline(msl("k"), &layout).expect("create");
             let pipelines = device.lock_pipelines();
             let entry = pipelines.map.values().next().expect("one entry");
-            assert_eq!(entry.1, layout);
+            assert_eq!(*entry.1, layout);
             assert_eq!(pipelines.map.len(), 1);
             drop(pipelines);
             assert_eq!(h.__backend_device_id(), device.id);
@@ -30366,6 +30384,85 @@ mod imp {
                 );
                 assert_eq!(r, Ok(()));
                 assert_eq!(record_count(&device, id), Some(1));
+            }
+
+            /// 束縛の件数に依らず、バッファの表の錠を取る回数は `dispatch_ex` が 1、`dispatch_checked` が 2。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn each_record_takes_the_buffer_table_lock_a_fixed_number_of_times() {
+                let device = new_device();
+                let locks = || device.buffers_lock_calls.load(Ordering::SeqCst);
+                let shape = [4u64];
+                for count in [1u32, 3] {
+                    let p = checked_pipeline(&device, "noop", (0..count).collect());
+                    let buffers: Vec<BufferHandle> =
+                        (0..count).map(|_| zeroed(&device, 4)).collect();
+                    let bindings: Vec<Binding<'_>> = (0..count)
+                        .zip(&buffers)
+                        .map(|(slot, h)| Binding::new(slot, h, 0))
+                        .collect();
+                    let declared: Vec<OperandSpec<'_>> = (0..count)
+                        .map(|slot| decl(slot, DType::U32, &shape, 0))
+                        .collect();
+                    let mut enc = device.create_encoder();
+                    let id = enc.__backend_id();
+
+                    let before = locks();
+                    let r =
+                        device.dispatch_ex(&mut enc, &p, &bindings, &[], [1, 1, 1], [1, 1, 1], &[]);
+                    let after = locks();
+                    assert_eq!(r, Ok(()));
+                    assert_eq!(after - before, 1, "{count}");
+                    assert_eq!(record_count(&device, id), Some(1));
+
+                    let before = locks();
+                    let r = checked_run(&device, &mut enc, &p, &bindings, &[], &declared);
+                    let after = locks();
+                    assert_eq!(r, Ok(()));
+                    assert_eq!(after - before, 2, "{count}");
+                    assert_eq!(record_count(&device, id), Some(2));
+                }
+            }
+
+            /// 後ろの束縛の表に無いハンドルは、前の束縛の用途の不足より先に報告する。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_later_unknown_handle_is_reported_before_an_earlier_usage_shortage() {
+                let device = new_device();
+                let p = checked_pipeline(&device, "noop", vec![0, 1, 2]);
+                let no_storage = device
+                    .allocate(16, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                    .expect("allocate");
+                let ok = zeroed(&device, 4);
+                let unknown = BufferHandle::__backend_new(
+                    ok.__backend_generation(),
+                    u64::MAX,
+                    ok.__backend_device_id(),
+                    ok.size(),
+                    BufferUsage::STORAGE,
+                );
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                let r = device.dispatch_ex(
+                    &mut enc,
+                    &p,
+                    &[
+                        Binding::new(0, &no_storage, 0),
+                        Binding::new(1, &ok, 0),
+                        Binding::new(2, &unknown, 0),
+                    ],
+                    &[],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                );
+                assert_eq!(
+                    r,
+                    Err(ContractError::InvalidArgument(
+                        "buffer handle is not in this device's table".into()
+                    ))
+                );
+                assert_eq!(record_count(&device, id), Some(0));
             }
 
             /// 表の項目と合わないハンドルは、通る宣言でも `dispatch_ex` の前に拒む。

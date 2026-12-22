@@ -1,0 +1,482 @@
+//! `dispatch_ex` の引数を記録の時点に照らす関数と、照らしを通った記録の型。device に触らない。
+//!
+//! spec との対応: TASK-791（ポインタ表記）。
+
+use std::collections::BTreeSet;
+
+use fandhe_silicon_core::error::ContractError;
+
+use super::RecordedBuffer;
+
+/// 1 つの dispatch に渡せる定数の合計のバイト数の上限。
+const MAX_CONSTANT_BYTES: usize = 128;
+/// 定数 1 件の長さが守る倍数。
+const CONSTANT_ALIGN: usize = 4;
+
+/// slot の昇順に連結した定数。`len` より後ろは 0。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DispatchConstants {
+    pub(super) bytes: [u8; MAX_CONSTANT_BYTES],
+    pub(super) len: usize,
+}
+
+/// 照らしを通った dispatch 1 件。`buffers` は `(slot, バッファ, offset)` で slot の昇順。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DispatchRecord {
+    pub(super) pipeline: u64,
+    pub(super) buffers: Vec<(u32, RecordedBuffer, u64)>,
+    pub(super) constants: DispatchConstants,
+    pub(super) dims: [u32; 3],
+}
+
+/// 束縛 1 件の引数。`buffer_len` は確保の長さ。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DispatchBufferArg {
+    pub(super) slot: u32,
+    pub(super) buffer: RecordedBuffer,
+    pub(super) offset: u64,
+    pub(super) buffer_len: u64,
+}
+
+/// カーネルが使う番号・定数のバイト数・`LocalSize`・共有メモリのバイト数。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KernelFacts {
+    pub(super) storage_slots: &'static [u32],
+    pub(super) constant_bytes: usize,
+    pub(super) local_size: [u32; 3],
+    pub(super) threadgroup_memory_bytes: u32,
+}
+
+fn invalid(message: impl std::fmt::Display) -> ContractError {
+    ContractError::InvalidArgument(format!("dispatch_ex: {message}"))
+}
+
+/// `dims` が 0 を含むか、軸ごとの `max` を超えれば `InvalidArgument`（0 を先に照らす）。
+pub(super) fn check_dispatch_dims(dims: [u32; 3], max: [u32; 3]) -> Result<(), ContractError> {
+    if dims.contains(&0) {
+        return Err(ContractError::InvalidArgument(
+            "dispatch_dims contains zero".into(),
+        ));
+    }
+    if dims.iter().zip(max).any(|(dim, max)| *dim > max) {
+        return Err(ContractError::InvalidArgument(
+            "dispatch_dims exceeds the limit".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 定数の長さの合計を返す。あふれるか上限を超えれば `InvalidArgument`。
+pub(super) fn check_constant_total(
+    lens: impl IntoIterator<Item = usize>,
+) -> Result<usize, ContractError> {
+    let total = lens
+        .into_iter()
+        .try_fold(0_usize, |total, len| total.checked_add(len))
+        .ok_or_else(|| invalid("constants total overflows"))?;
+    if total > MAX_CONSTANT_BYTES {
+        return Err(invalid(format_args!(
+            "constants total {total} bytes exceeds the limit of {MAX_CONSTANT_BYTES} bytes"
+        )));
+    }
+    Ok(total)
+}
+
+/// slot と定数を照らし、束縛を slot の昇順に、定数を slot の昇順に連結した記録を返す。
+///
+/// slot の誤り（重なり・配置に無い・渡されない）、定数の空・長さ、合計の順に `InvalidArgument`。
+/// `offset` と `dims` はここでは照らさない。
+pub(super) fn check_dispatch_record(
+    pipeline: u64,
+    layout_slots: &[u32],
+    bindings: &[DispatchBufferArg],
+    consts: &[(u32, &[u8])],
+    dims: [u32; 3],
+) -> Result<DispatchRecord, ContractError> {
+    let mut used = BTreeSet::new();
+    for slot in bindings
+        .iter()
+        .map(|b| b.slot)
+        .chain(consts.iter().map(|(slot, _)| *slot))
+    {
+        if !used.insert(slot) {
+            return Err(invalid(format_args!("duplicate slot in dispatch: {slot}")));
+        }
+        if !layout_slots.contains(&slot) {
+            return Err(invalid(format_args!(
+                "slot {slot} is not in the binding layout"
+            )));
+        }
+    }
+    if let Some(slot) = layout_slots.iter().find(|slot| !used.contains(slot)) {
+        return Err(invalid(format_args!(
+            "slot {slot} of the binding layout is not provided"
+        )));
+    }
+    for (slot, bytes) in consts {
+        if bytes.is_empty() {
+            return Err(invalid(format_args!("constant slot {slot} is empty")));
+        }
+        if !bytes.len().is_multiple_of(CONSTANT_ALIGN) {
+            return Err(invalid(format_args!(
+                "constant slot {slot} length is not a multiple of {CONSTANT_ALIGN}"
+            )));
+        }
+    }
+    let len = check_constant_total(consts.iter().map(|(_, bytes)| bytes.len()))?;
+
+    let mut ordered = consts.to_vec();
+    ordered.sort_by_key(|(slot, _)| *slot);
+    let mut joined = [0_u8; MAX_CONSTANT_BYTES];
+    let mut start = 0_usize;
+    for (_, part) in ordered {
+        let (end, dst) = start
+            .checked_add(part.len())
+            .and_then(|end| joined.get_mut(start..end).map(|dst| (end, dst)))
+            .ok_or_else(|| invalid("constants total overflows"))?;
+        dst.copy_from_slice(part);
+        start = end;
+    }
+
+    let mut buffers: Vec<_> = bindings
+        .iter()
+        .map(|b| (b.slot, b.buffer, b.offset))
+        .collect();
+    buffers.sort_by_key(|(slot, _, _)| *slot);
+    Ok(DispatchRecord {
+        pipeline,
+        buffers,
+        constants: DispatchConstants { bytes: joined, len },
+        dims,
+    })
+}
+
+/// 全部の束縛の `offset` が長さ未満で、次に `alignment` の倍数であることを照らす。
+///
+/// `alignment` が 0 なら、どの `offset` も拒む。
+pub(super) fn check_binding_offsets(
+    bindings: &[DispatchBufferArg],
+    alignment: u64,
+) -> Result<(), ContractError> {
+    if let Some(b) = bindings.iter().find(|b| b.offset >= b.buffer_len) {
+        return Err(invalid(format_args!(
+            "binding slot {} offset is not less than the buffer length",
+            b.slot
+        )));
+    }
+    if let Some(b) = bindings
+        .iter()
+        .find(|b| b.offset.checked_rem(alignment) != Some(0))
+    {
+        return Err(invalid(format_args!(
+            "binding slot {} offset is not a multiple of {alignment}",
+            b.slot
+        )));
+    }
+    Ok(())
+}
+
+/// 記録と実行の形がカーネルの事実に合うことを照らす。
+///
+/// 番号の束縛、定数のバイト数（事実以上）、`LocalSize`、共有メモリの合計（事実と等しい）の順に `InvalidArgument`。
+pub(super) fn check_kernel_facts(
+    facts: &KernelFacts,
+    record: &DispatchRecord,
+    threads_per_threadgroup: [u32; 3],
+    threadgroup_memory: &[u32],
+) -> Result<(), ContractError> {
+    if let Some(slot) = facts
+        .storage_slots
+        .iter()
+        .find(|slot| !record.buffers.iter().any(|(bound, _, _)| bound == *slot))
+    {
+        return Err(invalid(format_args!(
+            "kernel storage buffer slot {slot} is not bound to a buffer"
+        )));
+    }
+    if record.constants.len < facts.constant_bytes {
+        return Err(invalid(format_args!(
+            "constants total {} bytes is less than the {} bytes the kernel uses",
+            record.constants.len, facts.constant_bytes
+        )));
+    }
+    if threads_per_threadgroup != facts.local_size {
+        return Err(invalid(
+            "threads_per_threadgroup does not match the kernel local size",
+        ));
+    }
+    let total = threadgroup_memory
+        .iter()
+        .try_fold(0_u32, |total, bytes| total.checked_add(*bytes))
+        .ok_or_else(|| invalid("threadgroup memory total overflows"))?;
+    if total != facts.threadgroup_memory_bytes {
+        return Err(invalid(format_args!(
+            "threadgroup memory total {total} bytes does not match the {} bytes the kernel uses",
+            facts.threadgroup_memory_bytes
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: RecordedBuffer = RecordedBuffer {
+        buffer_id: 1,
+        generation: 10,
+    };
+    const B: RecordedBuffer = RecordedBuffer {
+        buffer_id: 2,
+        generation: 20,
+    };
+
+    fn arg(slot: u32, buffer: RecordedBuffer, offset: u64, buffer_len: u64) -> DispatchBufferArg {
+        DispatchBufferArg {
+            slot,
+            buffer,
+            offset,
+            buffer_len,
+        }
+    }
+
+    fn rejected(message: &str) -> ContractError {
+        ContractError::InvalidArgument(message.into())
+    }
+
+    fn record_of(
+        layout: &[u32],
+        bindings: &[DispatchBufferArg],
+        consts: &[(u32, &[u8])],
+    ) -> Result<DispatchRecord, ContractError> {
+        check_dispatch_record(7, layout, bindings, consts, [1, 1, 1])
+    }
+
+    fn constants_of(head: &[u8]) -> DispatchConstants {
+        let mut bytes = [0; MAX_CONSTANT_BYTES];
+        bytes[..head.len()].copy_from_slice(head);
+        DispatchConstants {
+            bytes,
+            len: head.len(),
+        }
+    }
+
+    #[test]
+    fn slot_errors_are_reported_per_slot_then_missing() {
+        let c: &[u8] = &[0; 4];
+        let duplicate = rejected("dispatch_ex: duplicate slot in dispatch: 0");
+        let unknown = rejected("dispatch_ex: slot 9 is not in the binding layout");
+        let missing = rejected("dispatch_ex: slot 1 of the binding layout is not provided");
+        let a = arg(0, A, 0, 16);
+        assert_eq!(record_of(&[0], &[a, a], &[]), Err(duplicate.clone()));
+        assert_eq!(
+            record_of(&[0], &[], &[(0, c), (0, c)]),
+            Err(duplicate.clone())
+        );
+        assert_eq!(record_of(&[0], &[a], &[(0, c)]), Err(duplicate.clone()));
+        assert_eq!(
+            record_of(&[0], &[arg(9, A, 0, 16)], &[]),
+            Err(unknown.clone())
+        );
+        assert_eq!(record_of(&[0, 1], &[a], &[]), Err(missing));
+        // 重なり・配置に無い、は渡された順に当たり、渡されないより先。
+        assert_eq!(record_of(&[0, 1], &[a, a], &[(9, c)]), Err(duplicate));
+        assert_eq!(
+            record_of(&[0, 1], &[arg(9, A, 0, 16), a, a], &[]),
+            Err(unknown.clone())
+        );
+        assert_eq!(record_of(&[0, 1], &[arg(9, A, 0, 16)], &[]), Err(unknown));
+        // slot の誤りは定数の誤りより先。
+        assert_eq!(
+            record_of(&[0, 1], &[], &[(0, &[])]),
+            Err(rejected(
+                "dispatch_ex: slot 1 of the binding layout is not provided"
+            ))
+        );
+    }
+
+    #[test]
+    fn each_constant_must_be_a_non_empty_multiple_of_four() {
+        assert_eq!(
+            record_of(&[3], &[], &[(3, &[])]),
+            Err(rejected("dispatch_ex: constant slot 3 is empty"))
+        );
+        for len in 1..4 {
+            assert_eq!(
+                record_of(&[3], &[], &[(3, &[1; 4][..len])]),
+                Err(rejected(
+                    "dispatch_ex: constant slot 3 length is not a multiple of 4"
+                ))
+            );
+        }
+        assert_eq!(
+            record_of(&[3], &[], &[(3, &[1; 4])]),
+            Ok(DispatchRecord {
+                pipeline: 7,
+                buffers: vec![],
+                constants: constants_of(&[1; 4]),
+                dims: [1, 1, 1],
+            })
+        );
+    }
+
+    // COMP-28
+    #[test]
+    fn constant_total_is_limited_to_128_bytes() {
+        let part = [1_u8; 132];
+        for len in [124, 128] {
+            assert_eq!(
+                record_of(&[0], &[], &[(0, &part[..len])]).map(|r| r.constants),
+                Ok(constants_of(&part[..len]))
+            );
+        }
+        let over =
+            rejected("dispatch_ex: constants total 132 bytes exceeds the limit of 128 bytes");
+        assert_eq!(record_of(&[0], &[], &[(0, &part)]), Err(over.clone()));
+        assert_eq!(
+            record_of(&[0, 1], &[], &[(0, &part[..128]), (1, &part[..4])]),
+            Err(over)
+        );
+        assert_eq!(check_constant_total([124, 4]), Ok(128));
+        assert_eq!(
+            check_constant_total([usize::MAX, 4]),
+            Err(rejected("dispatch_ex: constants total overflows"))
+        );
+    }
+
+    #[test]
+    fn record_orders_buffers_and_constants_by_slot() {
+        let record = check_dispatch_record(
+            7,
+            &[0, 1, 2, 3],
+            &[arg(2, B, 8, 16), arg(0, A, 4, 16)],
+            &[(3, &[5, 6, 7, 8]), (1, &[1, 2, 3, 4])],
+            [2, 3, 4],
+        );
+        assert_eq!(
+            record,
+            Ok(DispatchRecord {
+                pipeline: 7,
+                buffers: vec![(0, A, 4), (2, B, 8)],
+                constants: constants_of(&[1, 2, 3, 4, 5, 6, 7, 8]),
+                dims: [2, 3, 4],
+            })
+        );
+        assert_eq!(
+            record_of(&[0], &[arg(0, A, 0, 16)], &[]).map(|r| r.constants),
+            Ok(constants_of(&[]))
+        );
+    }
+
+    // COVL-74
+    #[test]
+    fn binding_offset_must_be_inside_the_buffer_and_aligned() {
+        let check = |offset, alignment| check_binding_offsets(&[arg(5, A, offset, 64)], alignment);
+        for offset in [0, 16, 48] {
+            assert_eq!(check(offset, 16), Ok(()));
+        }
+        let outside =
+            rejected("dispatch_ex: binding slot 5 offset is not less than the buffer length");
+        for offset in [64, 65, u64::MAX] {
+            assert_eq!(check(offset, 16), Err(outside.clone()));
+        }
+        assert_eq!(
+            check(8, 16),
+            Err(rejected(
+                "dispatch_ex: binding slot 5 offset is not a multiple of 16"
+            ))
+        );
+        assert_eq!(
+            check(0, 0),
+            Err(rejected(
+                "dispatch_ex: binding slot 5 offset is not a multiple of 0"
+            ))
+        );
+        // 長さの照らしは、先の束縛の整列より先に全部の束縛へかける。
+        assert_eq!(
+            check_binding_offsets(&[arg(1, A, 8, 64), arg(5, B, 64, 64)], 16),
+            Err(outside)
+        );
+    }
+
+    #[test]
+    fn dispatch_dims_reject_zero_and_over_the_limit() {
+        let max = [4, 5, 6];
+        let zero = rejected("dispatch_dims contains zero");
+        let over = rejected("dispatch_dims exceeds the limit");
+        for axis in 0..3 {
+            let mut dims = [1, 1, 1];
+            dims[axis] = 0;
+            assert_eq!(check_dispatch_dims(dims, max), Err(zero.clone()));
+            dims[axis] = max[axis];
+            assert_eq!(check_dispatch_dims(dims, max), Ok(()));
+            dims[axis] = max[axis] + 1;
+            assert_eq!(check_dispatch_dims(dims, max), Err(over.clone()));
+        }
+        assert_eq!(check_dispatch_dims([9, 0, 1], max), Err(zero));
+    }
+
+    // COMP-112
+    #[test]
+    fn kernel_facts_must_match_the_record() {
+        const FACTS: KernelFacts = KernelFacts {
+            storage_slots: &[0, 1],
+            constant_bytes: 8,
+            local_size: [4, 2, 3],
+            threadgroup_memory_bytes: 64,
+        };
+        let record = |layout: &[u32], bindings: &[DispatchBufferArg], constant_len: usize| {
+            let bytes = [1_u8; 12];
+            record_of(layout, bindings, &[(2, &bytes[..constant_len])]).unwrap()
+        };
+        let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
+        for len in [8, 12] {
+            let r = record(&[0, 1, 2], &both, len);
+            assert_eq!(check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]), Ok(()));
+            assert_eq!(check_kernel_facts(&FACTS, &r, [4, 2, 3], &[48, 16]), Ok(()));
+        }
+
+        let r = record(&[0, 2], &both[..1], 8);
+        let unbound =
+            rejected("dispatch_ex: kernel storage buffer slot 1 is not bound to a buffer");
+        assert_eq!(
+            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            Err(unbound.clone())
+        );
+        // 番号が定数の側に渡された場合。
+        let c: &[u8] = &[0; 4];
+        let r = record_of(&[0, 1], &both[..1], &[(1, c)]).unwrap();
+        assert_eq!(
+            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            Err(unbound)
+        );
+
+        let r = record(&[0, 1, 2], &both, 4);
+        assert_eq!(
+            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            Err(rejected(
+                "dispatch_ex: constants total 4 bytes is less than the 8 bytes the kernel uses"
+            ))
+        );
+
+        let r = record(&[0, 1, 2], &both, 8);
+        for threads in [[1, 2, 3], [4, 1, 3], [4, 2, 1]] {
+            assert_eq!(
+                check_kernel_facts(&FACTS, &r, threads, &[64]),
+                Err(rejected(
+                    "dispatch_ex: threads_per_threadgroup does not match the kernel local size"
+                ))
+            );
+        }
+        assert_eq!(
+            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[48]),
+            Err(rejected(
+                "dispatch_ex: threadgroup memory total 48 bytes does not match the 64 bytes the kernel uses"
+            ))
+        );
+        assert_eq!(
+            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[u32::MAX, 1]),
+            Err(rejected("dispatch_ex: threadgroup memory total overflows"))
+        );
+    }
+}
