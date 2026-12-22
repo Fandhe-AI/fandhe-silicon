@@ -11,8 +11,8 @@
 
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::{
-    API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityLevel,
-    CapabilityQuery,
+    API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityEvidence,
+    CapabilityLevel, CapabilityQuery,
 };
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
@@ -20,6 +20,7 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::fault::{HookFault, inject};
+use fandhe_silicon_core::feature_key::FEATURE_TEXTURE_ATOMIC;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
@@ -489,4 +490,110 @@ fn creation_after_a_simulated_loss_is_device_lost() {
         ),
     }
     assert_queries(&before, &d);
+}
+
+/// 4 形式の `STORAGE_ATOMIC` の作成の可否が、能力の問合せの値と Apple の family の世代に従うことを照らす
+/// (TASK-1951 のポインタ)。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn storage_atomic_textures_are_created_by_family_and_match_the_feature_key() {
+    let mtl = MTLCreateSystemDefaultDevice()
+        .expect("the default Metal device must exist in this session");
+    let apple6 = mtl.supportsFamily(MTLGPUFamily::Apple6);
+    let apple8 = mtl.supportsFamily(MTLGPUFamily::Apple8);
+    let device = new_device(Profile::Graphics);
+    let query = device.query_ex(FEATURE_TEXTURE_ATOMIC);
+    let available = query
+        == CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+    assert!(!available || apple6, "{query:?}");
+    let ops = textures(device.as_ref());
+    let unsupported = ContractError::Unsupported {
+        op: "create_texture",
+        backend: BackendKind::Metal,
+    };
+    let usages = [
+        TextureUsage::STORAGE_ATOMIC,
+        TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC | TextureUsage::COPY_SRC,
+    ];
+    let shapes = [
+        (TextureDimension::D2, (16, 16, 1)),
+        (TextureDimension::D3, (8, 8, 4)),
+    ];
+    let mut mismatches = Vec::new();
+    let mut created = Vec::new();
+    for (format, expected) in [
+        (TextureFormat::R32Uint, available),
+        (TextureFormat::R32Sint, available),
+        (TextureFormat::Rg32Uint, available && apple8),
+        (TextureFormat::Rg32Sint, available && apple8),
+    ] {
+        for usage in usages {
+            for (dimension, size) in shapes {
+                let d = desc(dimension, size, 1, 1, format, usage);
+                match ops.create_texture(&d) {
+                    Ok(handle) => {
+                        if !expected {
+                            mismatches.push(format!(
+                                "{format:?} {dimension:?} {usage:?}: expected Unsupported, got Ok"
+                            ));
+                        }
+                        created.push((handle, d));
+                    }
+                    Err(e) => {
+                        if expected || e != unsupported {
+                            mismatches.push(format!(
+                                "{format:?} {dimension:?} {usage:?}: expected ok = {expected}, got {e:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "unexpected create_texture results (query {query:?}, apple8 = {apple8}): {mismatches:#?}"
+    );
+    for (handle, d) in created {
+        assert_queries(&handle, &d);
+        ops.destroy_texture(handle);
+    }
+}
+
+/// 4 形式の外の `STORAGE_ATOMIC` が `Unsupported` で、識別子を使わないことを照らす
+/// (TASK-1951 のポインタ)。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn storage_atomic_is_rejected_for_other_formats() {
+    let device = new_device(Profile::Graphics);
+    let ops = textures(device.as_ref());
+    let unsupported = Some(ContractError::Unsupported {
+        op: "create_texture",
+        backend: BackendKind::Metal,
+    });
+    let d2 = |format, usage| desc(TextureDimension::D2, (8, 8, 1), 1, 1, format, usage);
+    for format in [
+        TextureFormat::R32Float,
+        TextureFormat::Rgba8Unorm,
+        TextureFormat::R64Uint,
+    ] {
+        for usage in [
+            TextureUsage::STORAGE_ATOMIC,
+            TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
+        ] {
+            let d = d2(format, usage);
+            assert_eq!(ops.create_texture(&d).err(), unsupported, "{d:?}");
+        }
+    }
+    let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+    let first = match ops.create_texture(&d) {
+        Ok(h) => h,
+        Err(e) => panic!("create_texture must succeed: {e:?}"),
+    };
+    assert_eq!(first.__backend_id(), 1);
+    ops.destroy_texture(first);
 }
