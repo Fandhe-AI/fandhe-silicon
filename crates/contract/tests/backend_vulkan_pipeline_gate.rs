@@ -72,12 +72,30 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
     assert!(branch + 1 < creation, "the gate must precede the creation");
 }
 
-/// 作成で観測したロストを、表の錠の外でロストへ移す 2 行の順を守る。
+/// 作成で観測したロストを、表の錠を持つブロックの中で印を立て、ブロックを閉じた後でロストへ移すことを守る。
 #[test]
 fn creation_loss_is_settled_after_the_table_lock() {
     let note = single_line(COMPUTE, "self.note_loss(vk::Result::ERROR_DEVICE_LOST);");
     let settle = single_line(COMPUTE, "self.settle_observed_loss()?;");
-    assert!(note < settle, "the loss must be noted before it is settled");
+    let open = single_line(COMPUTE, "let result = {");
+    let lines: Vec<&str> = COMPUTE.lines().collect();
+    // ブロックを閉じる行は、開く行と同じ字下げの最初の `};`。
+    let indent = &lines[open][..lines[open].len() - lines[open].trim_start().len()];
+    let closing = format!("{indent}}};");
+    let close = open
+        + lines[open..]
+            .iter()
+            .position(|l| *l == closing)
+            .expect("the lock block has no closing line");
+    assert!(
+        lines[open..note].iter().any(|l| l.trim() == ".lock()"),
+        "the block must take the table lock before the loss is noted"
+    );
+    assert!(note < close, "the loss must be noted inside the lock block");
+    assert!(
+        close < settle,
+        "the loss must be settled after the lock block"
+    );
 }
 
 /// パイプラインの物を、待った後で logical device の破棄より前に破棄することを、ソースの並びで守る。

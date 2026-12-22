@@ -85,7 +85,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | `layout_and_entry_point_are_checked_before_the_gate` | 重複した `slots` と NUL を含む入口名の拒否、入力の種類が重複より先 |
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
-2 組目は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
+もう 1 組は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
 下位の作成へ進める入力は、固定の語の列と入口名だけ。
 
 | 試験 | 確かめること |
@@ -100,7 +100,7 @@ device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_g
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値と照らしの行があり、拒否の返却が作成の呼び出しより前にある |
-| `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行と、ロストへ移す行がこの順にある |
+| `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行が表の錠を持つブロックの中にあり、ロストへ移す行がそのブロックより後にある |
 | `pipelines_are_released_before_the_device_is_destroyed` | `VulkanDevice` の `Drop` で待ちの後にパイプラインの解放があり、logical device の破棄は `Native` の `Drop` にある |
 
 事実と、それを守る試験の対応は次のとおり。
