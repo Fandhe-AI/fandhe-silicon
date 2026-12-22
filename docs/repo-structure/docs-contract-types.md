@@ -62,6 +62,7 @@
 ├── docs/multisample-state-types.md  # マルチサンプルの状態の型と検査の関数の所在（TASK-2231）
 ├── docs/vertex-format-types.md  # 頂点形式の型と表の所在（TASK-2210）
 ├── docs/blend-state-types.md  # ブレンドの状態の型と検査の関数の所在（TASK-2236）
+├── docs/render-pass-descriptor.md  # 描画パスの記述子の型の所在（TASK-2251）
 ├── docs/draw-ops-types.md   # mesh shader の描画の操作と試験用の device の返しの所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d）（TASK-839）
 ├── docs/render-debug-types.md  # 描画パスのデバッグ用のマーカーとグループの操作の所在・名前の検査・開いたグループの数え・試験用の device の返し・問合せの添字の照らしと遮蔽の offset の計算・外の crate からの試験（TASK-840）
 ├── docs/render-query-ops.md  # 描画パスの問合せの組の種類と添字の照らしと記録先の数えの所在・種類と添字の照らし・記録先の数え・試験・タイムスタンプの書き込みとパイプライン統計の開始の操作・外の crate からの試験（7/8）・完了の条件の確かめ（8/8）（TASK-840）
