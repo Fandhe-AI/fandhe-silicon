@@ -1,6 +1,6 @@
 # Metal の別の device の描画先の拒否（TASK-384）の所在と本リポの現状
 
-別の device で作った描画先の handle を、Metal の背後実装の記録先の作成に渡したときの拒否を、公開の口だけから確かめる試験の置き場。
+別の device で作った描画先の handle を、Metal の背後実装の記録先の作成と、描画先からバッファへの写しの記録に渡したときの拒否を、公開の口だけから確かめる試験の置き場。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。記録の正は private spec 側の記録に従う（ポインタのみ）。
 
 ## 記録先の作成の拒否（1/3）
@@ -35,5 +35,26 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_foreign_target
 ```
 
-macOS 以外ではこのファイルは 0 件になる。device の無い macOS では `#[ignore]` の 3 本が `ignored` と数えられる。
+macOS 以外ではこのファイルは 0 件になる。device の無い macOS では `#[ignore]` の 5 本（1/3 の 3 本と 2/3 の 2 本）が `ignored` と数えられる。
 device のある環境で流すときは `-- --ignored` を付ける。
+
+## 描画先からバッファへの写しの拒否（2/3）
+
+`copy_target_to_buffer` に別の device の描画先の handle を渡すと `Err(ContractError::DeviceMismatch)` が返る。
+自 device の描画先を渡すと `Unsupported { op: "copy_target_to_buffer", .. }` が返る。
+
+### 所在
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 実装 | `crates/contract/src/backend_metal.rs` の `copy_target_to_buffer` |
+| 試験 | `crates/contract/tests/backend_metal_foreign_target.rs`（公開の口だけを呼ぶ） |
+
+### 試験
+
+記録先と写しの先は自 device で作る。確かめ方は 1/3 の「確かめ方」と同じコマンド。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_foreign_target_rejects_copy_target_to_buffer_and_the_encoder_stays_usable` | 別の device の描画先、続けて同じ記録先に自 device の描画先 | 最初の呼び出しは `DeviceMismatch`、続く呼び出しは `Unsupported` |
+| `an_own_target_reports_copy_target_to_buffer_as_unsupported` | 拒否を起こしていない device で、自 device の描画先 | `Unsupported` |
