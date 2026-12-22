@@ -139,3 +139,67 @@ cargo test -p fandhe-silicon-core --features graphics --doc render_pass_check
 cargo test -p fandhe-silicon-core --features graphics --test graphics_attachment_contents
 cargo test -p fandhe-silicon-core --features graphics --doc attachment_contents
 ```
+
+## 完了の条件の確かめ（TASK-2251 の 4/4）
+
+main の `1c87f731` で測った結果。この段はコードと試験を変えない。
+
+### squash
+
+| 段 | PR | squash | 足した `#[test]` |
+| -- | -- | ------ | ---------------- |
+| 1/4 | #22799 | `868a7d8e` | 5 |
+| 2/4 | #22853 | `8662b072` | 21 |
+| 3/4 | #22863 | `e3bde0d7` | 18 |
+
+### 公開の名前
+
+どれも `fandhe_silicon_core::graphics::…`（feature `graphics`）から使う。置き場は `crates/core/src/graphics/` の下のファイル。
+
+| 段 | ファイル | 名前 |
+| -- | -------- | ---- |
+| 1/4 | `render_pass_desc.rs` | `LoadOp`・`StoreOp`・`Operations`・`Color`・`AttachmentSource`・`ColorAttachment`・`DepthAttachment`・`StencilAttachment`・`RenderPassTimestampWrites`・`RenderPassDescriptor` |
+| 2/4 | `render_pass_check.rs` | `check_render_pass_descriptor`・`AttachmentResource`・`AttachmentRole`・`AttachmentFacts`・`RenderPassLimits`・`DepthStencilPlacement`・`CheckedRenderPass` |
+| 3/4 | `attachment_contents.rs` | `AttachmentAspect`・`AttachmentSubresource`・`AttachmentContentUse`・`AttachmentShape`・`ContentFill`・`AttachmentContents`・`PlannedContents` |
+
+3/4 は、`CheckedRenderPass` に読む口 `content_uses`（`render_pass_check.rs`）も足す。
+
+### 試験の件数
+
+| コマンド（先頭の `cargo test -p fandhe-silicon-core --features graphics` は省く） | passed / failed / ignored |
+| ---- | ---- |
+| `--test graphics_render_pass_desc` | 5 / 0 / 0 |
+| `--test graphics_render_pass_check` | 21 / 0 / 0 |
+| `--test graphics_attachment_contents` | 18 / 0 / 0 |
+| `--doc graphics::render_pass_desc::`（`compile_fail` 1 を含む） | 2 / 0 / 0 |
+| `--doc graphics::render_pass_check::` | 2 / 0 / 0 |
+| `--doc graphics::attachment_contents::` | 1 / 0 / 0 |
+
+節「確かめ方」の `--doc render_pass_desc` は部分一致なので、`check_render_pass_descriptor` の例 2 本も流れ、合わせて 4 本になる。
+
+### feature なし
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core` | 成功。上の 3 つの試験のファイルは流れない |
+| `cargo test -p fandhe-silicon-core --test graphics_render_pass_desc` | 終了コード 101。target が feature `graphics` を要るというエラー |
+
+### 増減
+
+1/4〜3/4 の squash ごとに、親との差を測った。
+
+| 項目 | 測ったコマンド | 結果 |
+| ---- | -------------- | ---- |
+| `unsafe` | `git diff -U0 <squash>^ <squash> -- crates` の足し引きの行で `unsafe` を含むもの | 3 つとも 0 |
+| `#[ignore]` | 同じ差の足し引きの行で、行頭が `#[ignore` のもの | 3 つとも 0 |
+| 依存 | `git diff <squash>^ <squash> -- '*.toml' '*.lock'` | 外部の依存と feature の追加は 0。差は `crates/core/Cargo.toml` の `[[test]]` の登録 1 件ずつだけ |
+
+### CI
+
+| 欄 | 値 |
+| -- | -- |
+| run | `ci.yml` の `51085731230` |
+| head | `e3bde0d7ab4ce794c7182788822a5c1ba8e2f57d`（3/4 の squash） |
+| event・branch | `push`・`main` |
+| 結論 | `success`（`PR title` の job だけ `skipped`、ほかの job は `success`） |
+| 確かめたコマンド | `gh run view 51085731230 --json status,conclusion,headSha,event,headBranch,jobs` |
