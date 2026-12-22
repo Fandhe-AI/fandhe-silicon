@@ -204,6 +204,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
+            writes_by_x_only: false,
         },
     },
     AdmittedKernel {
@@ -214,6 +215,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 8,
             local_size: [4, 1, 1],
             threadgroup_memory_bytes: 0,
+            writes_by_x_only: true,
         },
     },
     AdmittedKernel {
@@ -224,6 +226,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
+            writes_by_x_only: true,
         },
     },
 ];
@@ -1674,6 +1677,7 @@ mod tests {
         assert_eq!(kernel.facts.constant_bytes, 0);
         assert_eq!(kernel.facts.local_size, [1, 1, 1]);
         assert_eq!(kernel.facts.threadgroup_memory_bytes, 0);
+        assert!(!kernel.facts.writes_by_x_only);
         assert!(admitted_kernel(&ADMITTED_WORDS, c"main").is_none());
         assert!(admitted_kernel(&ADMITTED_WORDS[..33], c"k").is_none());
         let scale_add = admitted_kernel(&SCALE_ADD_WORDS, c"main").expect("the fixed kernel");
@@ -1681,11 +1685,13 @@ mod tests {
         assert_eq!(scale_add.facts.constant_bytes, 8);
         assert_eq!(scale_add.facts.local_size, [4, 1, 1]);
         assert_eq!(scale_add.facts.threadgroup_memory_bytes, 0);
+        assert!(scale_add.facts.writes_by_x_only);
         let increment = admitted_kernel(&INCREMENT_WORDS, c"main").expect("the fixed kernel");
         assert_eq!(increment.facts.storage_slots, [0, 1]);
         assert_eq!(increment.facts.constant_bytes, 0);
         assert_eq!(increment.facts.local_size, [1, 1, 1]);
         assert_eq!(increment.facts.threadgroup_memory_bytes, 0);
+        assert!(increment.facts.writes_by_x_only);
     }
 
     #[test]

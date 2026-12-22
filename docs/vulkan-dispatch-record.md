@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計 | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。書き込む場所が x だけで決まるカーネルは、続けて `dispatch_dims` の y・z が 1 であること、カーネルの番号に同じバッファが渡されていないこと | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -40,13 +40,19 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数を持つ。行は次の 3 つ。
+共有メモリのバイト数、書き込む場所が x だけで決まるかを持つ。行は次の 3 つ。
 
-| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 |
-| ------ | --------------------- | -------------- | ----------- | -------------------- |
-| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 |
-| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 |
-| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 |
+| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | x だけで決まる |
+| ------ | --------------------- | -------------- | ----------- | -------------------- | -------------- |
+| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | いいえ |
+| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | はい |
+| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | はい |
+
+書き込む場所が x だけで決まるカーネルは、`dispatch_dims` の y か z が 1 でなければ
+`InvalidArgument("dispatch_ex: dispatch_dims y and z must be 1 for this kernel")`、カーネルの番号の 2 つに同じバッファ
+（識別子と世代が等しい）が渡されていれば、`offset` によらず
+`InvalidArgument("dispatch_ex: kernel storage buffer slots <小さい番号> and <大きい番号> share a buffer")` を返す。
+カーネルの使わない番号に渡した同じバッファは拒まない。
 
 ## 投入の計画
 
@@ -134,6 +140,9 @@ dispatch 1 件は、次の順で記録する。
 | 同上 | `a_submitted_set_is_not_taken_until_its_submission_finishes` | 終わるまで渡さない |
 | `backend_vulkan.rs` の `mod copy_clear_tests` | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | バリアの段と access の値 |
 | `dispatch.rs` の `mod tests` | `binding_writes_cover_the_rest_of_each_buffer_in_slot_order` | 書き込みの長さと順 |
+| 同上 | `x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one` | y・z の拒否と、欄が偽の事実では通ること |
+| 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
+| 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
 
 `dispatch_ex` の照らしの順と、command buffer への記録を device で通す試験は無い。各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
 
