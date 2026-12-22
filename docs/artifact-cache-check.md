@@ -237,6 +237,38 @@ cargo test -p fandhe-silicon-core --test artifact_cache_storage
 - `rejection_does_not_call_the_storage_again`
 - `load_trusts_the_storage_for_the_key`
 
+## 完了の条件の確かめ（TASK-1701 の 3/3）
+
+基準は main のコミット `d1ff3364`。
+
+| 段 | PR | 短い SHA | 足した `#[test]` の本数 |
+| -- | -- | -------- | ----------------------- |
+| 1/3 | #22728 | `379e4b05` | 4 |
+| 2/3 | #22734 | `d1ff3364` | 9 |
+
+口と試験の対応は次のとおり（口の置き場は `crates/core/src/artifact_cache.rs`）。
+
+| コードの振る舞い | 試験の名前 |
+| ---------- | ---------- |
+| `store_entry` は区画・キー・バイト列・SHA-256 を `CacheStorage::store` へ渡し、`load_entry` は区画とキーを `CacheStorage::load` へ渡す。区画ごとに内容を持つ試験のスタブでは、保存したのと別の区画を読むと `load` が `None` を返し、`Err(RejectReason::KeyMismatch)` になる | `store_passes_scope_key_bytes_and_sha256`・`absent_entry_is_a_key_mismatch`・`another_scope_does_not_see_the_entry` |
+| `CacheStorage::load` が返したバイト列と SHA-256 が一致しないと、`load_entry` は `Err(RejectReason::HashMismatch)` | `flipped_bytes_are_rejected`・`rewritten_sha256_is_rejected`・`load_entry_rejects_content_that_does_not_match_the_sha256` |
+
+- 1/3 の 4 本（`src/artifact_cache.rs` の `mod tests`）: `isolation_key_accepts_one_to_max_bytes`・`isolation_key_bytes_do_not_appear_in_messages`・`load_entry_rejects_content_that_does_not_match_the_sha256`・`store_entry_passes_values_once_and_returns_the_error_unchanged`。doctest も 2 つ足した
+- 2/3 の 9 本は前の節の一覧のとおり
+- `cargo test -p fandhe-silicon-core --lib artifact_cache`: 6 passed / 0 failed / 0 ignored（1/3 の 4 本と、前からある 2 本）
+- `cargo test -p fandhe-silicon-core --doc artifact_cache`: 2 passed / 0 failed / 0 ignored
+- `cargo test -p fandhe-silicon-core --test artifact_cache_storage`: 9 passed / 0 failed / 0 ignored
+
+増減は squash ごとに測った。`379e4b05`・`d1ff3364` のどちらも次のとおり。
+
+| 項目 | 増減 | 測ったコマンド |
+| ---- | ---- | -------------- |
+| `crates/` の unsafe を含む行 | 0 | `git diff -U0 <SHA>^ <SHA> -- crates` の足し引きの行を `unsafe` で数える |
+| 依存（`*.toml`・`*.lock`） | 差なし | `git diff --name-only <SHA>^ <SHA> -- '*.toml' '*.lock'` |
+| `#[ignore]` | 0 | `git diff -U0 <SHA>^ <SHA> -- crates` の足し引きの行を `#[ignore` で数える |
+
+2/3 の squash の main の push の CI は、run `50960820123`（headSha `d1ff33642a92919abf6f99b249db21157e819d91`）で、結論は `success`。
+
 ## 依存の承認の件数の現状
 
 上の確かめの表と本書の記録の、依存の承認の件数（0 件）は記録時点の値で、書き換えない。今の値は次のとおり。
