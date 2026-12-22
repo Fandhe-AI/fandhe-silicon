@@ -310,6 +310,10 @@ sigs["hidden_type"] = sig_doc(hidden)
 sigs["hidden_type_moved"] = sig_doc(hidden, private_module="elsewhere")
 sigs["hidden_type_content"] = sig_doc(add(
     put("U", struct(["U.y"], [])), put("U.y", ("public", {"struct_field": U32})), item("dummy", "make", fn([], ref("U")))))
+# 公開のパスを持たない型 U が 2 つあるときは、paths のパスのまま比べる。
+same_name = add(hidden, put("a.U", struct([], [])), item("dummy", "make2", fn([], ref("a.U"))))
+sigs["hidden_same_name"] = sig_doc(same_name)
+sigs["hidden_same_name_moved"] = sig_doc(same_name, private_module="elsewhere")
 # 非公開の module と enum の glob の再公開。
 sigs["glob_module"] = sig_doc(add(
     put("mm", ("crate", {"module": {"is_crate": False, "items": ["@mm.X"], "is_stripped": False}})),
@@ -545,6 +549,8 @@ pair short_reexport_removed 1 deep_short deep "o:removed: kind=struct path=dummy
 # 公開のパスを持たない型
 pair hidden_type_moved 0 hidden_type hidden_type_moved "o:ok: no public API differences" "o:changed=0 "
 pair hidden_type_content 0 hidden_type hidden_type_content "o:ok: no public API differences" "o:changed=0 "
+pair hidden_same_name_moved 1 hidden_same_name hidden_same_name_moved "o:changed: kind=function path=dummy::make parts=sig" \
+  "o:added=0 removed=0 changed=1 "
 # glob の再公開の展開
 sig glob_module 1 glob_module "o:added: kind=struct path=dummy::X" "o:added=1 removed=0 changed=0 " "!kind=use"
 sig glob_enum 1 glob_enum "o:added: kind=variant path=dummy::A" "o:added: kind=variant path=dummy::B" "o: removed=0 changed=0 " "!kind=use"
@@ -571,7 +577,7 @@ judge "args_three" 2 "e:usage: " "!ok: " "!summary: "
 run_tool --bogusflagword "${work}/base.json" "${work}/base.json"
 judge "unknown_option" 2 "e:usage: " "!bogusflagword" "!ok: " "!summary: "
 
-# 1 本目の誤りを先に出す（2 本目は存在しないファイル）
+# 1 本目の誤りは、2 本目を読む前に出る（2 本目は存在しないファイル）
 run_tool "${work}/not_object.json" "${work}/does_not_exist.json"
 judge "first_input_checked_first" 2 "e:error: top level is not an object" "!ok: " "!summary: "
 

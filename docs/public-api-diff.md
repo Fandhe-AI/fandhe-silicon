@@ -68,7 +68,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - 公開のパスを持たない型は、非公開の module のパスを含まない名前にする。同じ名前の型が 2 つ以上あるときはパスのままなので、移動が `changed:` に出る
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
-- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装。公開だけの rustdoc の JSON は、その型の impl を持たない）
+- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）
 - 型引数・lifetime の名前だけの変更も `changed:` に出る
 - 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
 

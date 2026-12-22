@@ -46,7 +46,7 @@
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2
 #   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
 #   型引数と lifetime の名前の変更は、変化として出る。
-#   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。公開だけの rustdoc の JSON は、その型の impl を持たない。
+#   公開のパスを持たない型の中身（method・フィールド・variant・trait の実装）も比べない。
 #
 # path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
 # 入力は読むだけで、ファイルを作らず、ネットワークを使わない。Python 3.8 以上の標準ライブラリだけ。
@@ -496,7 +496,7 @@ def main():
         sys.exit(0 if e.code in (0, None) else 2)
     if len(args.paths) != 2:
         ap.error("")
-    # 1 本ずつ読んで検証する（1 本目の誤りを先に出す）。
+    # 1 本ずつ読んで検証する（1 本目の誤りは、2 本目を読む前に出す）。
     doc_a = load(args.paths[0])
     name_a, fv_a, a = surface(doc_a)
     doc_b = load(args.paths[1])
