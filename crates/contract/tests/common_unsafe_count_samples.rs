@@ -429,8 +429,27 @@ const CUDA_EXTRA: [ExpectedFile; 6] = [
     },
 ];
 
+/// GL の背後実装の持ち場にある、ずらさない行。
+const GL_EXTRA: [ExpectedFile; 3] = [
+    ExpectedFile {
+        path: "src/backend_gl/egl.rs",
+        source: include_str!("../src/backend_gl/egl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/wgl.rs",
+        source: include_str!("../src/backend_gl/wgl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+];
+
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 9] = [
+const VULKAN_EXTRA: [ExpectedFile; 10] = [
     ExpectedFile {
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
@@ -438,6 +457,11 @@ const VULKAN_EXTRA: [ExpectedFile; 9] = [
             block: 10,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/dispatch.rs",
+        source: include_str!("../src/backend_vulkan/dispatch.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_vulkan/format_query.rs",
@@ -512,12 +536,15 @@ fn table_for(path: &'static str, source: &'static str, delta: usize) -> Vec<Expe
     if path == "src/backend_cuda.rs" {
         table.extend(CUDA_EXTRA);
     }
+    if path == "src/backend_gl.rs" {
+        table.extend(GL_EXTRA);
+    }
     table
 }
 
 #[test]
 fn check_backend_fails_when_expected_is_off_by_one() {
-    let rows: [(&str, &'static str, &'static str); 3] = [
+    let rows: [(&str, &'static str, &'static str); 4] = [
         (
             "metal",
             "src/backend_metal.rs",
@@ -532,6 +559,11 @@ fn check_backend_fails_when_expected_is_off_by_one() {
             "cuda",
             "src/backend_cuda.rs",
             include_str!("../src/backend_cuda.rs"),
+        ),
+        (
+            "gl",
+            "src/backend_gl.rs",
+            include_str!("../src/backend_gl.rs"),
         ),
     ];
     let names: Vec<&str> = rows.iter().map(|r| r.0).collect();

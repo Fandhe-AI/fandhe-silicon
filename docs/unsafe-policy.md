@@ -26,6 +26,7 @@
     - 二次の守り: 個数テストの枠（後述）が、`backend_<名前>/` 配下で期待値の表に無いファイルと、backend と `cpu_ops/neon.rs` の外のファイルの `unsafe` を検出する
     - `cpu_ops/neon.rs` は上の 2 つの守りの対象で、個数の期待値の表を `tests/cpu_ops_neon_unsafe_count.rs` に持つ。`#[allow(unsafe_code)]` は `cpu_ops.rs` の `mod neon;` の宣言だけに付ける。この module の変更は小節「承認」の PR ごとの承認を要する
     - `contract` の背後実装の module の、ネイティブの device・テクスチャ・バッファを取り込み・取り出す口に限り、既定で無効の feature `native-handles` の裏の `unsafe fn` を公開してよい。`/// # Safety` に呼び出し側の約束（有効な物を指すこと・基盤の値が終わるまで生かし壊さず置き換えないこと・外部の同期を守ること）を書き、基盤が確かめられること（null・device の一致・大きさ・形式・用途）は前提に入れず `Result` で返す。公開の署名にチップの SDK の型を出さない。口を足す PR と範囲を変える PR は小節「承認」の PR ごとの承認を要する
+    - `contract` の背後実装の module の、利用者が渡した MSL・CUDA C・PTX・SPIR-V からパイプラインを作る口に限り、既定で無効の feature `unchecked-shaders` の裏の `unsafe fn` を公開してよい。作ったパイプラインは、safe な投入の口で走らせてよい。safe な作る口は、これらの入力を走らせる形では受けない。`/// # Safety` に、基盤が確かめないこと 5 つ（束縛の範囲の外に触れないこと・終わること・宣言した束縛と中身が合うこと・device に無い機能を使わないこと・成果物が妥当であること）を、そのパイプラインで後に行う全部の実行にわたる呼び出し側の条件として書く。基盤が確かめられること（handle の取り違え・束縛の数と重なり・`offset` がバッファの長さを超えること・解放済みのバッファ）は前提に入れず `Result` で返す。公開の署名にチップの SDK の型を出さない。口を足す PR と範囲を変える PR は 小節「承認」の PR ごとの承認を要し、包括の承認の対象にしない
 - 比較の腕の crate（`baseline-wgpu/crates/`・`measure/crates/` の下で、下位の API〔Metal・MPS・wgpu の実験的な機能〕を呼ぶ橋。TASK-1008〜1011 のポインタ）にも置ける。製品の workspace（`crates/`）の範囲は変えない
     - `baseline-wgpu/`・`measure/` は製品の workspace の外の別 workspace（ルート `Cargo.toml` の `exclude`）で、腕の crate は `publish = false`。製品の crate（`crates/`）は腕の crate に依存しない（向きは測定・比較 → 製品の一方向。[poc-carry-over](../.claude/rules/poc-carry-over.md)）。したがって製品の crate の `#![forbid(unsafe_code)]`・置き場の制限・公開 API の safe の約束は変わらず、上位ライブラリの依存グラフに腕の crate の `unsafe` は入らない
     - 腕の crate は workspace の lints の `forbid(unsafe_code)` を継がず、自前の `[lints.rust]`・`[lints.clippy]` で `unsafe_code = "deny"` とし、`unsafe_op_in_unsafe_fn`・`clippy::undocumented_unsafe_blocks`・`clippy::missing_safety_doc` の deny と、その workspace のほかの lints も明記して保つ。`src/` の中の `#[allow(unsafe_code)]` は下位の API を呼ぶ 1 つの module（または関数）にだけ付ける（`tests/` の device の試験ファイルの扱いは下の箇条）
@@ -156,6 +157,7 @@ unsafe fn raw_ptr(handle: RawHandle) -> *mut u8 {
 - 期待値だけを先に、または後から変える PR を出す
 - `#[allow(unsafe_code)]` を backend・`cpu_ops` の NEON の module・比較の腕の crate の下位の API を呼ぶ module（または関数）以外に付ける（比較の腕の crate の `unsafe fn` を呼ぶ `#[ignore]` 付きの device の試験ファイルの先頭に、PR ごとの承認で置く `#![allow(unsafe_code)]` を除く）。`deny(unsafe_code)`・`forbid(unsafe_code)`・workspace の lints を緩める
 - 個数テストを `#[ignore]` や cfg で外す、検査を弱める
+- feature `unchecked-shaders` を `default`・`backend-*`・ほかの feature から含意する。safe な作る口から、この feature の裏の口と同じ経路へ通す
 - `git commit --no-verify` を使う
 - 文書・README・コメントに個数の値や変化の履歴を持つ
 
@@ -163,10 +165,10 @@ unsafe fn raw_ptr(handle: RawHandle) -> *mut u8 {
 
 本リポの運用の規則。
 
-- オーナーの明示の承認が要る変更: 個数の増加、背後実装の追加、数える道具の変更、`#[allow(unsafe_code)]` の範囲の変更。承認が出るまで自動でマージしない
+- オーナーの明示の承認が要る変更: 個数の増加、背後実装の追加、数える道具の変更、`#[allow(unsafe_code)]` の範囲の変更、feature `unchecked-shaders` の裏の口の追加と、その範囲の変更。承認が出るまで自動でマージしない
 - 個数の増加・背後実装の追加の承認は、PR ごとの承認のほか、オーナーが範囲を限って与える包括の承認でもよい。包括の承認は、TASK-9 の公開側の親 Issue（#50）のコメントに、対象と承認日を書いて置く
     - 包括の承認の下でマージする PR は、手順 7 の security-auditor と reviewer のレビューに P0・P1 の指摘が無く、PR 本文に増減の表と包括の承認のコメントへのリンクがあること。どれかを欠く PR は、PR ごとの承認を待つ
-    - 数える道具の変更と `#[allow(unsafe_code)]` の範囲の変更は、守りそのものを弱めうるため、包括の承認の対象にしない（PR ごとの承認だけ）
+    - 数える道具の変更と `#[allow(unsafe_code)]` の範囲の変更と、feature `unchecked-shaders` の裏の口の追加と、その範囲の変更は、守りそのものを弱めうるため、包括の承認の対象にしない（PR ごとの承認だけ）
 - レビュー（手順 7）で足りる変更: 個数の減少、個数 0 の行の追加
 - 記録は PR 本文の増減の表と、PR 上の承認または包括の承認のコメントへのリンクに置く（PR ごとの承認は、その PR が閉じる子の Issue のコメントへのリンクでもよい）。数値を別のファイルに二重に持たない
 - 検査の限界: 個数テストは表と実物の一致だけを見る。承認が本物かは判定できない。期待値のテストファイルに所有者レビューを必須にする設定はリポジトリ設定で、本書では変えない
@@ -192,46 +194,6 @@ worktree のルートで実行する。
 - [contract-shaping-escalation](../.claude/rules/contract-shaping-escalation.md)
 - [workspace-boundary](workspace-boundary.md)
 
-## 今の値の補い（base 55fd9c1）
+## 今の値の補い
 
-記録時点の表と既存の節は書き換えない。以下は base `55fd9c1` で観測した今の値（実行環境は GPU なしの Linux）。
-
-| 表の行 | 前の値 → 今の値 | 確かめ方 |
-| ------ | --------------- | -------- |
-| 所在の表の「個数テスト」の行 | 製品の `crates/contract/tests/` の個数テストだけを挙げている → 別 workspace の比較の腕の crate にも個数テストがある。`measure/crates/metal-gemm-arm/tests/unsafe_count.rs`（`src/metal.rs` の 1 行だけを表に持ち、block 11・ほか 0。5 件のテスト）と `baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs`（`src/bridge.rs` の 1 行だけを表に持ち、block 1・ほか 0。7 件のテスト）。どちらも数える道具をそのファイルの中に持ち、製品の crate のテストの道具には依存しない。`#[allow(unsafe_code)]` は腕の crate ごとに `src/lib.rs` の 1 箇所（`measure/crates/metal-gemm-arm/src/lib.rs` の 17 行目、`baseline-wgpu/crates/gemm-arm/src/lib.rs` の 10 行目） | `ls measure/crates/metal-gemm-arm/tests baseline-wgpu/crates/gemm-arm/tests`、`grep -n 'EXPECTED' -A2 measure/crates/metal-gemm-arm/tests/unsafe_count.rs baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs`、`cargo test --offline --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --test unsafe_count`（5 passed）、`cargo test --offline --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --test unsafe_count`（7 passed）、`grep -rn 'allow(unsafe_code)' measure/crates/metal-gemm-arm/src baseline-wgpu/crates/gemm-arm/src` |
-
-## 今の値の補い（base 5fa953d）
-
-記録時点の表と既存の節は書き換えない。以下は base `5fa953d` で観測した今の値（実行環境は GPU なしの Linux）。
-
-| 節・行 | 前の値 → 今の値 | 確かめ方 |
-| ------ | --------------- | -------- |
-| 前の補い（base 55fd9c1）の「個数テスト」の行（別 workspace の比較の腕の crate の個数テスト） | `measure/crates/metal-gemm-arm/tests/unsafe_count.rs` と `baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs` の 2 つ → 3 つ目として `baseline-wgpu/crates/mps/tests/unsafe_count.rs` がある。`src/mps.rs` の 1 行だけを表（`EXPECTED`）に持ち、block 8・extern block 1・ほか 0。テストは 7 件。数える道具はそのファイルの中に持ち、製品の crate のテストの道具には依存しない | `sed -n '/^const EXPECTED/,/^)\];/p' baseline-wgpu/crates/mps/tests/unsafe_count.rs`、`cargo test --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-mps --test unsafe_count`（7 件通過） |
-| 同「`#[allow(unsafe_code)]` の所在」 | 腕の crate ごとに下位の API を呼ぶ module の宣言にだけ付く → `baseline-wgpu/crates/mps` では `src/lib.rs` の `mod mps;` の宣言（49 行目。`#[cfg(target_os = "macos")]` の次の行）にだけ付く | `grep -n 'allow(unsafe_code)' baseline-wgpu/crates/mps/src/lib.rs` |
-
-## 今の値の補い（base ae152fb）
-
-記録時点の表と既存の節は書き換えない。以下は base `ae152fb` で観測した今の値（実行環境は GPU なしの Linux）。
-
-| 節・行 | 前の値 → 今の値 | 確かめ方 |
-| ------ | --------------- | -------- |
-| 前の補い（base 55fd9c1）の「個数テスト」の行の `measure/crates/metal-gemm-arm` の分（表は `src/metal.rs` の 1 行だけで block 11・ほか 0、`#[allow(unsafe_code)]` は `src/lib.rs` の 17 行目） | block 11 → block 15・ほか 0（表は今も `src/metal.rs` の 1 行だけ。`src/metallib.rs` は表に無く、全種別 0 を期待する）。`#[allow(unsafe_code)]` は 17 行目 → 21 行目（直後の 22 行目が `mod metal;`）。テストは今も 5 件 | `grep -n 'const EXPECTED' measure/crates/metal-gemm-arm/tests/unsafe_count.rs`、`grep -rn 'allow(unsafe_code)' measure/crates/metal-gemm-arm/src`、`cargo test --offline --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --test unsafe_count`（5 passed） |
-| 前の補い（base 5fa953d）の表の `measure/crates/metal-gemm-arm` の分 | 上の行のとおり（前の補い（base 5fa953d）は `measure/crates/metal-gemm-arm` の値を直していない） | 同上 |
-
-## 今の値の補い（base 2446902）
-
-記録時点の表と既存の節は書き換えない。以下は base `2446902` で観測した今の値（実行環境は GPU なしの Linux）。
-
-| 節・行 | 前の値 → 今の値 | 確かめ方 |
-| ------ | --------------- | -------- |
-| 前の補い（base ae152fb）の `measure/crates/metal-gemm-arm` の行（表は `src/metal.rs` の 1 行だけで block 15・ほか 0、`#[allow(unsafe_code)]` は `src/lib.rs` の 21 行目） | block 15・ほか 0 → block 15・fn 1・ほか 0（`unsafe fn` は `run_g5`。表は今も `src/metal.rs` の 1 行だけ）。`#[allow(unsafe_code)]` は 21 行目 → 25 行目（直後の 26 行目が `mod metal;`）。テストは今も 5 件 | `grep -n 'const EXPECTED' measure/crates/metal-gemm-arm/tests/unsafe_count.rs`、`grep -n 'allow(unsafe_code)' measure/crates/metal-gemm-arm/src/lib.rs`、`cargo test --offline --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --test unsafe_count`（5 passed） |
-| 前の補い（base 55fd9c1）の「個数テスト」の行の `baseline-wgpu/crates/gemm-arm` の分（表は `src/bridge.rs` の 1 行だけで block 1・ほか 0、`#[allow(unsafe_code)]` は `src/lib.rs` の 10 行目） | block 1・ほか 0 → block 10・fn 2・ほか 0（`unsafe fn` は `run_g2`・`run_g3prime`。表は今も `src/bridge.rs` の 1 行だけ）。`#[allow(unsafe_code)]` は 10 行目 → 17 行目（直後の 18 行目が `mod bridge;`）。テストは今も 7 件 | `sed -n '/^const EXPECTED/,/^)\];/p' baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs`、`grep -n 'allow(unsafe_code)' baseline-wgpu/crates/gemm-arm/src/lib.rs`、`cargo test --offline --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --test unsafe_count`（7 passed） |
-| 前の補い（base 55fd9c1）の「`#[allow(unsafe_code)]` は腕の crate ごとに `src/lib.rs` の 1 箇所」 | `src/lib.rs` の 1 箇所 → `src/lib.rs` の 1 箇所に加えて、`unsafe fn` を呼ぶ `#[ignore]` 付きの device の試験ファイルの先頭（8 行目）にも `#![allow(unsafe_code)]` がある。`measure/crates/metal-gemm-arm/tests/gate_g5.rs`・`baseline-wgpu/crates/gemm-arm/tests/gate_external.rs`・`baseline-wgpu/crates/gemm-arm/tests/gate_prime.rs` | `grep -n 'allow(unsafe_code)' measure/crates/metal-gemm-arm/tests/gate_g5.rs baseline-wgpu/crates/gemm-arm/tests/gate_external.rs baseline-wgpu/crates/gemm-arm/tests/gate_prime.rs` |
-
-## 今の値の補い（base 986bbeb）
-
-記録時点の表と既存の節は書き換えない。以下は base `986bbeb` の上で観測した今の値。
-
-| 箇所 | 前の値 → 今の値 |
-| ---- | --------------- |
-| 所在の表の「外部依存」の行 | Metal は macOS 向けに `objc2` 系の 4 件、CUDA は wasm32 以外に `cudarc` の 1 件 → 加えて Vulkan は wasm32 以外に `ash` の 1 件（`deps-approved.toml`）。ほかの crate は 0 件 |
+[unsafe-policy-current-values](unsafe-policy-current-values.md) にある（base 55fd9c1・5fa953d・ae152fb・2446902・986bbeb）。

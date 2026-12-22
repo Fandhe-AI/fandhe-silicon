@@ -68,6 +68,7 @@ putj("metal-private-child.json", doc([("backend_metal", [("f", "crate")])]))
 putj("none.json", doc([]))
 putj("vulkan-present.json", doc([("backend_vulkan", [])]))
 putj("cuda-present.json", doc([("backend_cuda", [])]))
+putj("gl-present.json", doc([("backend_gl", [])]))
 putj("hidden-other.json", doc([("cfg_gate_doctest", [("g", "public")])]))
 putj("no-root.json", {"index": {}})
 putj("no-index.json", {"root": 0})
@@ -124,13 +125,13 @@ expect() {
   fi
 }
 
-# run_offline <metal.json> <vulkan.json> <cuda.json> <wasm tree> <native tree>
+# run_offline <metal.json> <vulkan.json> <cuda.json> <wasm tree> <native tree> [gl.json（省略時 none.json）]
 run_offline() {
   local f="${work}/f"
   set +e
-  "${TOOL}" --rustdoc-json "backend-metal=${f}/$1" --rustdoc-json "backend-vulkan=${f}/$2" --rustdoc-json "backend-cuda=${f}/$3" \
-    --tree-text "backend-metal=${f}/$4" --tree-text "backend-vulkan=${f}/$4" --tree-text "backend-cuda=${f}/$4" \
-    --native-tree-text "backend-metal=${f}/$5" --native-tree-text "backend-vulkan=${f}/$5" --native-tree-text "backend-cuda=${f}/$5" \
+  "${TOOL}" --rustdoc-json "backend-metal=${f}/$1" --rustdoc-json "backend-vulkan=${f}/$2" --rustdoc-json "backend-cuda=${f}/$3" --rustdoc-json "backend-gl=${f}/${6:-none.json}" \
+    --tree-text "backend-metal=${f}/$4" --tree-text "backend-vulkan=${f}/$4" --tree-text "backend-cuda=${f}/$4" --tree-text "backend-gl=${f}/$4" \
+    --native-tree-text "backend-metal=${f}/$5" --native-tree-text "backend-vulkan=${f}/$5" --native-tree-text "backend-cuda=${f}/$5" --native-tree-text "backend-gl=${f}/$5" \
     >"${OUT_F}" 2>"${ERR_F}"
   rc=$?
   set -e
@@ -149,19 +150,22 @@ run_offline metal-ok.json none.json none.json tree-clean.txt tree-clean.txt
 expect "offline-all-match-but-check-not-run" 1 "check: feature=backend-metal target=wasm32-unknown-unknown result=not-run" \
   "module: feature=backend-metal module=backend_metal expect=present-empty found=present public_items=0 result=match" \
   "module: feature=backend-vulkan module=backend_vulkan expect=absent found=absent public_items=- result=match" \
+  "module: feature=backend-gl module=backend_gl expect=absent found=absent public_items=- result=match" \
   "deps: feature=backend-cuda name=ash wasm32_n=0 native_n=0 result=match" \
-  "record: commit=- configs=3 check=-/3 module=3/3 sdk_wasm32_total=0 sdk_native_total=0" "!ok:"
+  "record: commit=- configs=4 check=-/4 module=4/4 sdk_wasm32_total=0 sdk_native_total=0" "!ok:"
 run_offline metal-child.json none.json none.json tree-clean.txt tree-clean.txt
 expect "metal-public-child" 1 "module: feature=backend-metal module=backend_metal expect=present-empty found=present public_items=1 result=mismatch" \
   "violation: module: feature=backend-metal"
 run_offline metal-private-child.json none.json none.json tree-clean.txt tree-clean.txt
-expect "metal-private-child-not-counted" 1 "public_items=0 result=match" "module=3/3"
+expect "metal-private-child-not-counted" 1 "public_items=0 result=match" "module=4/4"
 run_offline none.json none.json none.json tree-clean.txt tree-clean.txt
-expect "metal-missing" 1 "module: feature=backend-metal module=backend_metal expect=present-empty found=absent public_items=- result=mismatch" "module=2/3"
+expect "metal-missing" 1 "module: feature=backend-metal module=backend_metal expect=present-empty found=absent public_items=- result=mismatch" "module=3/4"
 run_offline metal-ok.json vulkan-present.json none.json tree-clean.txt tree-clean.txt
 expect "vulkan-present" 1 "module: feature=backend-vulkan module=backend_vulkan expect=absent found=present public_items=0 result=mismatch"
 run_offline metal-ok.json none.json cuda-present.json tree-clean.txt tree-clean.txt
 expect "cuda-present" 1 "module: feature=backend-cuda module=backend_cuda expect=absent found=present public_items=0 result=mismatch"
+run_offline metal-ok.json none.json none.json tree-clean.txt tree-clean.txt gl-present.json
+expect "gl-present" 1 "module: feature=backend-gl module=backend_gl expect=absent found=present public_items=0 result=mismatch"
 run_offline metal-ok.json hidden-other.json none.json tree-clean.txt tree-clean.txt
 expect "other-module-not-counted" 1 "module: feature=backend-vulkan module=backend_vulkan expect=absent found=absent public_items=- result=match"
 run_offline no-root.json none.json none.json tree-clean.txt tree-clean.txt
@@ -177,7 +181,7 @@ expect "json-missing-file" 2 "error: cannot read an input file"
 
 # 2. 合成の tree。
 run_offline metal-ok.json none.json none.json tree-ash.txt tree-clean.txt
-expect "tree-ash" 1 "deps: feature=backend-metal name=ash wasm32_n=1 native_n=0 result=mismatch" "sdk_wasm32_total=3"
+expect "tree-ash" 1 "deps: feature=backend-metal name=ash wasm32_n=1 native_n=0 result=mismatch" "sdk_wasm32_total=4"
 run_offline metal-ok.json none.json none.json tree-ash-upper.txt tree-clean.txt
 expect "tree-ash-case-folded" 1 "name=ash wasm32_n=1"
 run_offline metal-ok.json none.json none.json tree-metal-underscore.txt tree-clean.txt
@@ -185,7 +189,7 @@ expect "tree-underscore-folded" 1 "name=objc2-metal wasm32_n=1"
 run_offline metal-ok.json none.json none.json tree-ash-sys.txt tree-clean.txt
 expect "tree-prefix-not-counted" 1 "name=ash wasm32_n=0" "name=cudarc wasm32_n=0" "name=objc2-metal wasm32_n=0" "sdk_wasm32_total=0"
 run_offline metal-ok.json none.json none.json tree-clean.txt tree-native.txt
-expect "tree-native-only-recorded" 1 "name=ash wasm32_n=0 native_n=1 result=match" "sdk_native_total=6" "sdk_wasm32_total=0"
+expect "tree-native-only-recorded" 1 "name=ash wasm32_n=0 native_n=1 result=match" "sdk_native_total=8" "sdk_wasm32_total=0"
 run_offline metal-ok.json none.json none.json tree-no-crate.txt tree-clean.txt
 expect "tree-crate-missing" 2 "error: the checked crate is missing from the dependency tree" "!record:"
 run_offline metal-ok.json none.json none.json tree-empty.txt tree-clean.txt
@@ -234,6 +238,7 @@ case "${sub}" in
     case "${feat}" in
       backend-metal) src=metal-ok.json ;;
       backend-vulkan) src=vulkan-present.json ;;
+      backend-gl) src=gl-present.json ;;
       *) src=cuda-present.json ;;
     esac
     cp "${FAKE_F}/${src}" "${td}/wasm32-unknown-unknown/doc/fandhe_silicon_contract.json"
@@ -293,17 +298,20 @@ expect_log() {
   fi
 }
 
-# 偽の rustdoc は vulkan / cuda の module が在る JSON を返すので、既定の経路は mismatch で終了コード 1 になる。
+# 偽の rustdoc は vulkan / cuda / gl の module が在る JSON を返すので、既定の経路は mismatch で終了コード 1 になる。
 run_fake X=1
 expect "fake-default" 1 "check: feature=backend-metal target=wasm32-unknown-unknown result=match" \
   "check: feature=backend-cuda target=wasm32-unknown-unknown result=match" \
   "module: feature=backend-vulkan module=backend_vulkan expect=absent found=present public_items=0 result=mismatch" \
   "module: feature=backend-cuda module=backend_cuda expect=absent found=present public_items=0 result=mismatch" \
+  "check: feature=backend-gl target=wasm32-unknown-unknown result=match" \
+  "module: feature=backend-gl module=backend_gl expect=absent found=present public_items=0 result=mismatch" \
   "module: feature=backend-metal module=backend_metal expect=present-empty found=present public_items=0 result=match" \
-  "record: commit=" "check=3/3 module=1/3"
+  "record: commit=" "check=4/4 module=1/4"
 expect_log "fake-args-metal" "ARGS check -p fandhe-silicon-contract --target wasm32-unknown-unknown --features backend-metal --locked"
 expect_log "fake-args-vulkan" "ARGS check -p fandhe-silicon-contract --target wasm32-unknown-unknown --features backend-vulkan --locked"
 expect_log "fake-args-cuda" "ARGS check -p fandhe-silicon-contract --target wasm32-unknown-unknown --features backend-cuda --locked"
+expect_log "fake-args-gl" "ARGS check -p fandhe-silicon-contract --target wasm32-unknown-unknown --features backend-gl --locked"
 expect_log "fake-default-features-kept" "!--no-default-features"
 expect_log "fake-bootstrap-only-rustdoc" "ENV sub=rustdoc BOOT=1" "ENV sub=check BOOT=unset" "ENV sub=tree BOOT=unset" "ENV sub=metadata BOOT=unset"
 expect_log "fake-flags-dropped" "!RUSTFLAGS=-C" "!ENC=-C"
@@ -311,19 +319,19 @@ expect_log "fake-tree-targets" "--target wasm32-unknown-unknown" "--target all" 
 expect_log "fake-rustdoc-json" "--output-format json" "/wasm-backend-check/rustdoc"
 # 構成ごとの JSON が別名で残り、上書きされない。
 kept=0
-for feat in backend-metal backend-vulkan backend-cuda; do
+for feat in backend-metal backend-vulkan backend-cuda backend-gl; do
   if [ -f "${work}/td/wasm-backend-check/rustdoc/wasm32-unknown-unknown/doc/fandhe_silicon_contract.${feat}.json" ]; then
     kept=$((kept + 1))
   fi
 done
-if [ "${kept}" -eq 3 ]; then
+if [ "${kept}" -eq 4 ]; then
   passed=$((passed + 1))
 else
   failed=$((failed + 1))
-  echo "FAIL fake-json-kept-per-feature: ${kept}/3" >&2
+  echo "FAIL fake-json-kept-per-feature: ${kept}/4" >&2
 fi
 run_fake FAKE_FAIL_CHECK=1
-expect "fake-check-fails" 1 "check: feature=backend-metal target=wasm32-unknown-unknown result=mismatch" "violation: check: feature=backend-metal" "check=0/3"
+expect "fake-check-fails" 1 "check: feature=backend-metal target=wasm32-unknown-unknown result=mismatch" "violation: check: feature=backend-metal" "check=0/4"
 run_fake FAKE_FAIL_RUSTDOC=1
 expect "fake-rustdoc-fails" 2 "error: cargo rustdoc failed for backend-metal" "!record:"
 run_fake FAKE_FAIL_TREE=1
@@ -360,14 +368,19 @@ set +e
 rc=$?
 set -e
 expect "real-all-match" 0 "check: feature=backend-metal target=wasm32-unknown-unknown result=match" \
+  "check: feature=backend-gl target=wasm32-unknown-unknown result=match" \
   "module: feature=backend-metal module=backend_metal expect=present-empty found=present public_items=0 result=match" \
   "module: feature=backend-vulkan module=backend_vulkan expect=absent found=absent public_items=- result=match" \
   "module: feature=backend-cuda module=backend_cuda expect=absent found=absent public_items=- result=match" \
+  "module: feature=backend-gl module=backend_gl expect=absent found=absent public_items=- result=match" \
   "deps: feature=backend-metal name=objc2-metal wasm32_n=0 native_n=1 result=match" \
   "deps: feature=backend-vulkan name=objc2-metal wasm32_n=0 native_n=0 result=match" \
   "deps: feature=backend-cuda name=objc2-metal wasm32_n=0 native_n=0 result=match" \
   "deps: feature=backend-cuda name=cudarc wasm32_n=0 native_n=1 result=match" \
-  "record: commit=" "check=3/3 module=3/3 sdk_wasm32_total=0 sdk_native_total=3" "ok:" "!violation:"
+  "deps: feature=backend-gl name=objc2-metal wasm32_n=0 native_n=0 result=match" \
+  "deps: feature=backend-gl name=ash wasm32_n=0 native_n=0 result=match" \
+  "deps: feature=backend-gl name=cudarc wasm32_n=0 native_n=0 result=match" \
+  "record: commit=" "check=4/4 module=4/4 sdk_wasm32_total=0 sdk_native_total=3" "ok:" "!violation:"
 # ホストの絶対パスが出力に出ない。
 if grep -q -F -e "${work}" -- "${OUT_F}" "${ERR_F}"; then
   failed=$((failed + 1))

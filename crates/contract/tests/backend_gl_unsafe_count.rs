@@ -1,0 +1,39 @@
+//! GL の背後実装（`src/backend_gl.rs` と `src/backend_gl/` 配下）の `unsafe` の個数を固定する。
+//!
+//! 期待値の表は本ファイルだけに置く。変えてよいのは `unsafe` の増減を入れる同じ PR の中に限る
+//! （入口: `docs/unsafe-policy.md`）。数える道具は `common` にある。
+//! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
+
+mod common;
+
+use common::{ExpectedFile, UnsafeCounts, check_backend};
+
+const EXPECTED: &[ExpectedFile] = &[
+    ExpectedFile {
+        path: "src/backend_gl.rs",
+        source: include_str!("../src/backend_gl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/egl.rs",
+        source: include_str!("../src/backend_gl/egl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/wgl.rs",
+        source: include_str!("../src/backend_gl/wgl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+];
+
+#[test]
+fn backend_gl_unsafe_count_matches_expected() {
+    if let Err(msg) = check_backend("gl", EXPECTED) {
+        panic!("unsafe count check failed:\n{msg}");
+    }
+}

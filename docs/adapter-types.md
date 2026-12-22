@@ -7,6 +7,7 @@
 - 型: `PowerPreference`・`NoSurface`・`AdapterOptions`・`DeviceType`・`FeatureLevel`・`FeatureLevelSupport`・`UnavailableReason`・`InfoValue`・`AdapterInfo`
 - 失敗の句の定数: `NO_ADAPTERS_FOUND`・`NO_FALLBACK_ADAPTER`・`NO_COMPATIBLE_ADAPTER`・`NO_FEATURE_LEVEL_ADAPTER`・`NO_PREFERRED_ADAPTER`・`ADAPTER_ALREADY_CONSUMED`
 - 失敗を作る関数: `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter`・`no_feature_level_adapter`・`no_preferred_adapter`
+- 種別を判定する関数: `DeviceType::from_unified_memory`・`DeviceType::from_physical_device_type`・`DeviceType::from_integrated_attribute`
 - 消費済みの印: `AdapterConsumption`・`ConsumptionAttempt`
 - 頁が参照する、ほかの module の型: `ContractError`・`UnsupportedReason`（`crates/core/src/error.rs`、公開のパスは `fandhe_silicon_core::error`）、`BackendKind`（`crates/core/src/capability.rs`）
 
@@ -194,4 +195,26 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out
 ```text
 cargo test -p fandhe-silicon-core --test adapter_types
 cargo test -p fandhe-silicon-core --test adapter_failure
+```
+
+## 種別の判定（8/8）
+
+| 関数 | 受ける値 | 返す値 |
+| ---- | -------- | ------ |
+| `DeviceType::from_unified_memory` | `Option<bool>` | `Some(true)` は `IntegratedGpu`、`Some(false)` は `DiscreteGpu`、`None` は `Other` |
+| `DeviceType::from_physical_device_type` | `i32` | 1 は `IntegratedGpu`、2 は `DiscreteGpu`、3 は `VirtualGpu`、4 は `Cpu`、ほかの値は `Other` |
+| `DeviceType::from_integrated_attribute` | 呼び出しの名前 `op` と `Result<i32, String>` | `Ok(1)` は `Ok(IntegratedGpu)`、`Ok(0)` は `Ok(DiscreteGpu)`。ほかの数は `DeviceUnavailable`（`<op>: unexpected value`）、`Err` は `DeviceUnavailable`（`<op>: <Err の文字列>`） |
+
+| 試験（`crates/core/tests/adapter_types.rs`） | 確かめること |
+| ---- | ------------ |
+| `unified_memory_decides_type` | 3 つの入力のそれぞれが表の値になる |
+| `physical_device_type_maps_known_values` | 0〜4 が表の値になり、`i32::MIN`・-1・5・1000000・`i32::MAX` は `Other` |
+| `integrated_attribute_accepts_zero_and_one` | `Ok(1)`・`Ok(0)` が表の値になる |
+| `integrated_attribute_failure_is_device_unavailable` | `Ok` の `i32::MIN`・-1・2・`i32::MAX` と `Err` は `DeviceUnavailable` で、文字列の全文が一致する |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test adapter_types
+cargo test -p fandhe-silicon-core --doc adapter
 ```

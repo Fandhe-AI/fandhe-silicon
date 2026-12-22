@@ -10,19 +10,23 @@ use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
 use crate::capability_requirement::{Requirement, satisfies};
 use crate::error::ContractError;
 
-/// バッファのアクセスが、束縛された範囲の内側に閉じ込められるかを問う鍵。
+/// バッファの範囲を超えるアクセスが、そのバッファに結び付いたメモリの範囲に収まるかを問う鍵。
+///
+/// 束縛した範囲やバッファの大きさに収まることは約束しない。束縛を通さず、アドレスを直接使うアクセスは含まない。
 pub const OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED: FeatureId =
     FeatureId("cap:OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED");
 
-/// バッファの範囲外の読み出しが 0 か破棄になるかを問う鍵。
+/// 束縛した範囲を超えるバッファの読み出しが 0 を返し、書き込みが捨てられるかを問う鍵。
+///
+/// 範囲の境は、device の丸めの単位まで広がることがある。
 pub const OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO: FeatureId =
     FeatureId("cap:OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO");
 
-/// 画像の範囲外の読み出しが 0 になるかを問う鍵。
+/// 画像の範囲を超える読み出しが、RGB は 0、A は 0 か 1 になるかを問う鍵。
 pub const OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO: FeatureId =
     FeatureId("cap:OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO");
 
-/// 空の束縛の扱いが定まっているかを問う鍵。
+/// 資源を結び付けない束縛を device が許すかを問う鍵。
 pub const OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING: FeatureId =
     FeatureId("cap:OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING");
 
@@ -70,7 +74,7 @@ pub const OUT_OF_BOUNDS_ACCESS_KEYS: &[FeatureId] = &[
 pub enum BufferOutOfBoundsTier {
     /// 規定の階。
     Baseline,
-    /// 範囲外の読み出しが 0 か破棄になる階。
+    /// 束縛した範囲を超える読み出しが 0 を返し、書き込みが捨てられる階。
     ZeroOrDiscard,
 }
 
@@ -98,7 +102,7 @@ impl BufferOutOfBoundsTier {
 pub enum ImageOutOfBoundsTier {
     /// 規定の階。
     Baseline,
-    /// 範囲外の読み出しが 0 になる階。
+    /// 範囲を超える読み出しが、RGB は 0、A は 0 か 1 になる階。
     ZeroRead,
 }
 

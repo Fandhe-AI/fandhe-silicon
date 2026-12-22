@@ -7,8 +7,10 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::graphics::{
     CompositeAlphaMode, DisplayChromaticity, DisplayCoarseRange, DisplayGamut, DisplayHdrInfo,
     DisplayHeadroom, DisplayLuminance, PresentMode, PresentationTimestamp, SurfaceCapabilities,
-    SurfaceColorSpace, SurfaceConfiguration, clamp_frame_latency, default_surface_configuration,
-    frame_latency_image_count, validate_surface_usage, validate_surface_view_formats,
+    SurfaceColorSpace, SurfaceColorSpaces, SurfaceConfiguration, SurfaceFormatCapabilities,
+    clamp_frame_latency, default_surface_configuration, frame_latency_image_count,
+    resolve_color_space, validate_surface_format, validate_surface_usage,
+    validate_surface_view_formats,
 };
 use fandhe_silicon_core::texture::TextureUsage;
 use fandhe_silicon_core::texture_format::TextureFormat;
@@ -321,4 +323,149 @@ fn configuration_fields_can_be_replaced() {
     assert_eq!(c.desired_maximum_frame_latency, 5);
     assert_eq!(c.alpha_mode, CompositeAlphaMode::Opaque);
     assert_eq!(c.view_formats, [TextureFormat::Rgba8Unorm]);
+}
+
+/// `Auto` を除く色空間の 7 値。
+const NAMED_COLOR_SPACES: [SurfaceColorSpace; 7] = [
+    SurfaceColorSpace::Srgb,
+    SurfaceColorSpace::ExtendedSrgbLinear,
+    SurfaceColorSpace::DisplayP3,
+    SurfaceColorSpace::Bt2100Pq,
+    SurfaceColorSpace::Bt2100Hlg,
+    SurfaceColorSpace::ExtendedSrgb,
+    SurfaceColorSpace::ExtendedDisplayP3,
+];
+
+/// 形式の 2 つの一覧を指定して能力を作る。
+fn format_lists(
+    formats: Vec<TextureFormat>,
+    format_capabilities: Vec<SurfaceFormatCapabilities>,
+) -> SurfaceCapabilities {
+    SurfaceCapabilities::__backend_new(
+        formats,
+        format_capabilities,
+        vec![PresentMode::Fifo],
+        vec![CompositeAlphaMode::Opaque],
+        TextureUsage::RENDER_ATTACHMENT,
+    )
+}
+
+#[test]
+fn format_for_auto_is_looked_up_in_formats() {
+    let listed = TextureFormat::Bgra8Unorm;
+    let paired = TextureFormat::Rgba16Float;
+    let caps = format_lists(
+        vec![listed],
+        vec![SurfaceFormatCapabilities::__backend_new(
+            paired,
+            SurfaceColorSpaces::all(),
+        )],
+    );
+    assert_eq!(
+        validate_surface_format(listed, SurfaceColorSpace::Auto, &caps),
+        Ok(())
+    );
+    assert_rejected(validate_surface_format(
+        paired,
+        SurfaceColorSpace::Auto,
+        &caps,
+    ));
+}
+
+#[test]
+fn format_for_a_named_color_space_is_looked_up_in_format_capabilities() {
+    let listed = TextureFormat::Bgra8Unorm;
+    let paired = TextureFormat::Rgba16Float;
+    let absent = TextureFormat::Rgba8Unorm;
+    let caps = format_lists(
+        vec![listed],
+        vec![SurfaceFormatCapabilities::__backend_new(
+            paired,
+            SurfaceColorSpaces::all(),
+        )],
+    );
+    for color_space in NAMED_COLOR_SPACES {
+        assert_eq!(validate_surface_format(paired, color_space, &caps), Ok(()));
+        assert_rejected(validate_surface_format(listed, color_space, &caps));
+        assert_rejected(validate_surface_format(absent, color_space, &caps));
+    }
+    assert_rejected(validate_surface_format(
+        absent,
+        SurfaceColorSpace::Auto,
+        &caps,
+    ));
+}
+
+#[test]
+fn format_check_does_not_read_the_color_space_set() {
+    let format = TextureFormat::Rgba16Float;
+    let caps = format_lists(
+        Vec::new(),
+        vec![SurfaceFormatCapabilities::__backend_new(
+            format,
+            SurfaceColorSpaces::empty(),
+        )],
+    );
+    for color_space in NAMED_COLOR_SPACES {
+        assert_eq!(validate_surface_format(format, color_space, &caps), Ok(()));
+    }
+}
+
+#[test]
+fn format_check_accepts_what_resolve_color_space_accepts() {
+    let formats = [TextureFormat::Rgba16Float, TextureFormat::Bgra8Unorm];
+    // 1 形式の状態は、`formats` にあるか（2 通り）と、項目なしか集合 3 通りの項目か。
+    let states: Vec<(bool, Option<SurfaceColorSpaces>)> = [false, true]
+        .into_iter()
+        .flat_map(|listed| {
+            [
+                None,
+                Some(SurfaceColorSpaces::empty()),
+                Some(SurfaceColorSpaces::DISPLAY_P3),
+                Some(SurfaceColorSpaces::all()),
+            ]
+            .map(|item| (listed, item))
+        })
+        .collect();
+    let requested: Vec<SurfaceColorSpace> = [SurfaceColorSpace::Auto]
+        .into_iter()
+        .chain(NAMED_COLOR_SPACES)
+        .collect();
+
+    let mut combinations = 0_usize;
+    let mut resolved = vec![false; requested.len()];
+    for first in &states {
+        for second in &states {
+            let per_format = [(formats[0], *first), (formats[1], *second)];
+            let caps = format_lists(
+                per_format
+                    .iter()
+                    .filter(|(_, (listed, _))| *listed)
+                    .map(|(format, _)| *format)
+                    .collect(),
+                per_format
+                    .iter()
+                    .filter_map(|(format, (_, item))| {
+                        item.map(|s| SurfaceFormatCapabilities::__backend_new(*format, s))
+                    })
+                    .collect(),
+            );
+            for (format, (_, item)) in per_format {
+                let spaces = item.unwrap_or(SurfaceColorSpaces::empty());
+                for (i, &color_space) in requested.iter().enumerate() {
+                    combinations += 1;
+                    if resolve_color_space(color_space, format, &caps.formats, spaces).is_ok() {
+                        resolved[i] = true;
+                        assert_eq!(
+                            validate_surface_format(format, color_space, &caps),
+                            Ok(()),
+                            "{format:?} {color_space:?} {caps:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(combinations, 1024);
+    assert_eq!(resolved, vec![true; requested.len()]);
 }

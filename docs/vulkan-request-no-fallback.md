@@ -117,3 +117,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「組み合わせの検査の試験（1/3）」の `the_vulkan_source_names_no_other_backend_provider` の行の対象 | `crates/contract/src/backend_vulkan.rs` に加えて `crates/contract/src/backend_vulkan/graphics.rs` のソースも照らす | `grep -n 'include_str' crates/contract/tests/backend_vulkan_request_combinations.rs` |
+
+## 今の値の補い（base 7c26bfae）
+
+上の節の値のうち、TASK-870 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-graphics-device](vulkan-graphics-device.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「組み合わせの検査の試験（1/3）」の差し込みの provider の数 | 8 個。加わったのは `VulkanNoDynamicRenderingProvider` | `grep -n 'fn injected_providers' -A 40 crates/contract/tests/backend_vulkan_request_combinations.rs` |

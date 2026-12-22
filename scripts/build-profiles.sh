@@ -38,6 +38,7 @@ NATIVE_SETS=(
   "backend-metal"                                                                  # spec TASK-5（含意で contract-core が入る）
   "backend-vulkan"                                                                 # spec TASK-5
   "backend-cuda"                                                                   # spec TASK-5
+  "backend-gl"                                                                     # spec TASK-2583
   "artifact-inspection"                                                            # spec BUILD-65
   "fault-injection"                                                                # spec TASK-271（テスト専用の feature 単独の組）
   "test-support"                                                                   # spec TASK-24（検証用の道具。背後実装なし）
@@ -63,6 +64,7 @@ WASM_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-metal"   # spec BUILD-22
   "contract-core,cpu-isa,cpu-ops,backend-vulkan"  # spec BUILD-23
   "contract-core,cpu-isa,cpu-ops,backend-cuda"    # spec BUILD-23
+  "contract-core,cpu-isa,cpu-ops,backend-gl"      # spec TASK-2583
   "contract-core,cpu-isa,cpu-ops,api-validation"  # spec TASK-1563
 )
 
