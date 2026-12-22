@@ -358,11 +358,11 @@ pub enum UnsupportedReason {
         /// その機能を受け持つ背後実装。
         backend: BackendKind,
     },
-    /// 問い合わせた device は対応せず、`backend` の背後実装の device なら対応する。
+    /// 問い合わせた device は対応せず、理由が背後実装 `backend` を名指す。
     ///
     /// [`Self::ProvidedBySameGpu`] と違い、同じ GPU であることは含まない。
     RequiresBackend {
-        /// 対応する device の背後実装。
+        /// 理由が名指す背後実装。
         backend: BackendKind,
     },
 }
