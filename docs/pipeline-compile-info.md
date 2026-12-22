@@ -265,3 +265,59 @@ Linux で流した `test result:` の行から写した。
 - headSha: `fba5232c9004796e61b5f936d523755e614db583`
 - conclusion: `success`
 - 確かめ: `gh run view 50868184142 --json conclusion,headSha,jobs`。PR の題の job は `skipped`、ほかの 8 つの job（`ci-complete` を含む）は `success`
+
+## CUDA の完了の条件の確かめ（4/4）
+
+基準は main のコミット `81ed723d`。TASK-1690 の 2/4・3/4 が足したものは、`CudaDevice` の 2 つの操作（`pipeline_compile_info` と `pipeline_occupancy`）の上書きと 5 つの鍵の値、試験 12 本である。device の要る試験はこの確かめでは流していない。
+
+### CUDA の squash
+
+| 段 | PR | 短い SHA |
+| -- | -- | -------- |
+| 2/4 | #22729 | `e2b21557` |
+| 3/4 | #22736 | `81ed723d` |
+
+### CUDA の足した試験の名前と本数
+
+12 本のうち、device に触らないものが 4 本、device の要るものが 8 本。どの名前も `git grep -cwE '<名前>' 81ed723d -- <ファイル>` をファイルを絞って引くと 1 件。
+
+| ファイルと module | 段 | device | 本数 | 名前 |
+| ----------------- | -- | ------ | ---- | ---- |
+| `crates/contract/src/backend_cuda.rs` の `pipeline_compile_info_tests` | 2/4 | 触らない | 4 | `keys_return_the_same_values_for_every_capture_and_probe`・`keys_are_outside_the_tables`・`occupancy_inputs_outside_the_range_are_invalid`・`negative_register_count_is_a_backend_failure` |
+| 同じファイルの `pipeline_compile_info_device_tests` | 2/4 | 要る | 4 | `compile_info_and_occupancy_return_the_driver_values`・`handles_and_inputs_are_checked`・`driver_failures_are_backend_failures`・`a_sticky_error_loses_the_device_and_loss_is_checked_first` |
+| 同じ module | 3/4 | 要る | 1 | `both_operations_work_on_a_thread_that_did_not_create_the_device` |
+| `crates/contract/tests/backend_cuda_pipeline_compile_info.rs` | 3/4 | 要る | 3 | `compile_info_has_one_executable_named_after_the_entry_point`・`compile_info_statistics_are_the_five_values`・`occupancy_checks_the_inputs_and_returns_a_count` |
+
+### CUDA の試験の件数
+
+device の無い Linux で `--ignored` を付けずに流し、`test result:` の行から写した。
+
+| コマンド | passed | ignored |
+| -------- | ------ | ------- |
+| `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info` | 4 | 5 |
+| `cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_pipeline_compile_info` | 0 | 3 |
+| `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_pipeline_compile_info` | 0 | 3 |
+| `cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count` | 1 | 0 |
+
+### CUDA の `#[ignore]` の数
+
+`git show <c> | grep -cE '^\+\s*#\[ignore'` は、`e2b21557` が 4、`81ed723d` が 4。理由の字句は 8 件とも同じ 1 種。
+
+### CUDA の unsafe の差と依存の差
+
+| squash | unsafe の差（行） | 依存の差 |
+| ------ | ----------------- | -------- |
+| `e2b21557` | 0 | なし |
+| `81ed723d` | 0 | `crates/contract/Cargo.toml` の `[[test]]` 1 項目（4 行） |
+
+- unsafe: `git diff -U0 <c>^ <c> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe`
+- 依存: `git diff --stat <c>^ <c> -- Cargo.toml Cargo.lock crates/core/Cargo.toml crates/contract/Cargo.toml deps-approved.toml`。`81ed723d` の差は `[[test]]` の追加だけで、`[dependencies]`・`Cargo.lock`・`deps-approved.toml` の差は無い
+- `git diff --stat <c>^ <c> -- crates/contract/tests/backend_cuda_unsafe_count.rs` の出力は、2 つの squash のどちらでも空
+
+### CUDA の CI の run
+
+- run 番号: `50969307301`（event は push、branch は main）
+- headSha: `1e60336d24e5532b2a03ce48f8ab7245415c9e30`
+- conclusion: `success`
+- `git merge-base --is-ancestor 81ed723d 1e60336d` は終了コード 0
+- 確かめ: `gh run view 50969307301 --json conclusion,headSha,jobs`。PR の題の job は `skipped`、ほかの 8 つの job（`ci-complete` を含む）は `success`
