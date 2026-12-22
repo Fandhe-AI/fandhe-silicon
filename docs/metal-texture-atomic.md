@@ -105,3 +105,42 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-h
 ```
 
 順に `3 passed`・`5 passed`・`8 passed` で、どれも `0 failed; 0 ignored` になる。
+
+## 確かめの記録（3/3）
+
+1/3 の squash は `d665536b`（#22740）、2/3 の squash は `71781ecb`（#22754）。下の `cargo test` は `a6a39f2f` の作業木で、Linux で流した。`71781ecb` から `a6a39f2f` まで `crates/contract` の差はない。
+
+| 項目 | 方法 | 結果 |
+| ---- | ---- | ---- |
+| 1/3 で足した device に触らない試験（9 本） | 「対応するテスト」の表の名前。`msl_version_tests` 3、`texture_atomic_tests` 5、`native_texture_tests` 1 | 下の出力で `failed` 0 |
+| 2/3 で足した device の要る試験（2 本） | `storage_atomic_textures_are_created_by_family_and_match_the_feature_key`、`storage_atomic_is_rejected_for_other_formats` | device の要る試験は流していない（`--ignored` を付けない） |
+| `#[ignore` の数 | `tests/backend_metal_texture.rs` の行頭を、1/3 の前・1/3・2/3 の順に数える | 5 → 5 → 7（増減は 2/3 の +2 だけ） |
+| unsafe の増減 | `backend_metal.rs` の `unsafe` を含む行を同じ順に数え、各 squash の `crates` の差の行も数える | 38 → 38 → 38、差の行は 0 |
+| 依存の増減 | 各 squash の `*.lock`・`*.toml` の差 | 空 |
+
+各コマンドの `test result:` の行の件数（どれも終了コード 0）。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles,test-support --lib
+854 passed; 0 failed; 0 ignored
+$ cargo test -p fandhe-silicon-contract --features backend-metal,native-handles,test-support --lib
+720 passed; 0 failed; 0 ignored
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::msl_version_tests
+3 passed; 0 failed; 0 ignored
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_atomic_tests
+5 passed; 0 failed; 0 ignored
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles --lib backend_metal::native_texture_tests
+8 passed; 0 failed; 0 ignored
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_texture
+running 0 tests
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
+backend_metal_no_recording: 24 passed; 0 failed; 0 ignored
+backend_metal_unsafe_count: 1 passed; 0 failed; 0 ignored
+```
+
+CI は、main の push の `ci.yml` の run `50985233921`（headSha `a6a39f2f`、`71781ecb` はその祖先）で、結論は `success`。`make verify + build-profiles (macos-latest)` のジョブのログは、`tests/backend_metal_texture.rs` が次の行になる。
+
+```text
+running 7 tests
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out
+```
