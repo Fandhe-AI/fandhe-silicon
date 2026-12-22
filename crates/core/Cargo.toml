@@ -487,6 +487,10 @@ name = "graphics_primitive_state"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_depth_stencil_state"
+required-features = ["graphics"]
+
+[[test]]
 name = "graphics_multiview"
 required-features = ["graphics"]
 

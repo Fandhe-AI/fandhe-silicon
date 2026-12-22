@@ -135,6 +135,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/graphics-types-supplements.md` | 描画の公開の型の今の値の補い・描画パスの状態の操作の型の試験の補い・今の値の補い（base 2f36d3d）・今の値の補い（base 78c172a）（graphics-types.md から分けた） |
 | `docs/render-pass-types.md` | 描画パスの状態の値の型と範囲つきの描画の範囲の型と検査（TASK-838）の所在と、記録の所在・描画パスの状態の値の型と範囲の型と検査（1/4）・描画パスの状態を設定する操作と試験用の device の返し（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d） |
 | `docs/primitive-state-types.md` | ラスタライズの状態の型と検査の関数（TASK-2221）の所在 |
+| `docs/depth-stencil-state-types.md` | 深度・ステンシルの状態の型と検査の関数（TASK-2243）の所在 |
 | `docs/multiview-types.md` | multiview の view のマスクの型（TASK-2203）の所在 |
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
