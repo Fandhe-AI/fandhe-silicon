@@ -272,6 +272,15 @@ mod cuda_shader_misc_device_tests;
 ))]
 mod cuda_native_kernel_device_tests;
 
+// f32 の小さな確かめを CUDA の device で流す試験とその純粋な部品（TASK-1349 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    not(target_arch = "wasm32")
+))]
+mod cuda_native_probe_device_tests;
+
 // N・G の 8 入口の PTX の検索の対応表と期待の判定の純粋な部品と試験（TASK-956 のポインタ）。
 #[cfg(all(
     test,
