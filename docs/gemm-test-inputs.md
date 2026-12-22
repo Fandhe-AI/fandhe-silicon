@@ -189,4 +189,4 @@ GPU の実機なしで、末尾の base で実行した値。件数は実測。
 | 腕と dtype | 9 つの腕がどれも f32 と f16acc を持つ | `runs_matches_dtypes`、`every_gate_cell_belongs_to_exactly_one_group` |
 | 母数の外のセル | `g1`・`g2`・`g5`・`g7` の f16acc の 20 件。`GemmGateCell::is_supplementary` が真で、`supplementary_cells` が返す。`in_population` は偽 | `supplementary_cells_are_the_twenty_f16acc_cells_of_four_arms` |
 | 件数 | 門の run のセルは 90（母数 60・母数の外の f16acc 20・`mps` 10）。どのセルも 3 つのうち 1 つだけに入る | `population_is_sixty`、`every_gate_cell_belongs_to_exactly_one_group` |
-| 腕の側 | f16acc のセルを流す形が無い腕は、device を作る前に `Err` を返す | 腕の crate の試験 |
+| 腕の側 | `g5`・`g7` の起動の形を返す関数は、f16acc のセルに `None` を返す | `only_f32_cells_of_the_external_arm_have_a_launch`、`only_f32_g7_cells_have_a_coopmat_launch` |
