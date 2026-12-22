@@ -107,7 +107,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-length-check.md` | 下-2 の入口の長さの検査の所在と、本リポの現状の事実・入口の最初の長さの検査（1/4）・長さ 0 と出力の数 0 の入口経由の試験（2/4）・上限を差し替えた device とバイト数のあふれの入口経由の試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）（TASK-924） |
 | `docs/exec-denormal-judgment.md` | 下-2 の f32 の非正規化数の判定の所在と、本リポの現状の事実・判定と操作・経路ごとの保持（1/6）・報告の資料の記述の項（2/6）・拒否した呼び出しと経路の無い呼び出しで試しの実行を流さない試験（3/6）・試しの実行の失敗をそのまま返す試験（4/6）・組み合わせの表の呼び出しの回数と判定できない経路を外す試験（5/6）・完了の条件の確かめ（6/6）・段の表（今の値の補いは `docs/exec-denormal-judgment-current.md`）（TASK-925） |
 | `docs/exec-denormal-judgment-current.md` | 下-2 の f32 の非正規化数の判定の今の値の補い（base dbbb5c0・515bb19・8e4b99b・1f51b26）（TASK-925） |
-| `docs/native-probe.md` | f32 の小さな確かめを device で流す口（core の `run_f32_probe`）の所在・動き・試験・確かめ方・`Exec::probe` の配線（2/4）・Metal の device の要る試験（3/4）・完了の条件の確かめ（4/4）（TASK-1347） |
+| `docs/native-probe.md` | f32 の小さな確かめを device で流す口（core の `run_f32_probe`）の所在・動き・試験・確かめ方・`Exec::probe` の配線（2/4）・Metal の device の要る試験（3/4）・完了の条件の確かめ（4/4）（TASK-1347）・CUDA の device の要る試験（TASK-1349） |
 | `docs/exec-cpu-route.md` | 下-2 の CPU の経路の所在と、本リポの現状の事実・host の列の長さと要素数の照合（1/4）・CPU の経路の f16 の積和（2/4）・入力の組と CPU の参照との比べの試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base dbbb5c0）（TASK-930）・subgroup の総和の host の列の長さと出力の数の照合（1/6）・CPU の経路の subgroup の総和（2/6）・CPU の経路の f32 の総和の非正規化数の判定（3/6）・入力の組と CPU の参照との比べの試験（4/6）・出力の sha256 の行（5/6）・完了の条件の確かめ（6/6）・段の表・今の値の補い（base 515bb19）（TASK-931）・atomic の加算の host の列の長さと出力の数の照合（1/4）・CPU の経路の atomic の加算と非正規化数の判定（2/4）・入力の組と CPU の参照との比べと出力の sha256 の行（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 8e4b99b）（TASK-932）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-device-cpu-route.md` | 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260） |
 | `docs/exec-no-route-ops.md` | 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927） |
@@ -140,6 +140,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |
 | `docs/blend-state-types.md` | ブレンドの状態の型と検査の関数（TASK-2236）の所在 |
+| `docs/render-pass-descriptor.md` | 描画パスの記述子の型（TASK-2251）の所在 |
 | `docs/draw-ops-types.md` | mesh shader の描画の操作と試験用の device の返し（TASK-839）の所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d） |
 | `docs/render-debug-types.md` | 描画パスのデバッグ用のマーカーとグループの操作（TASK-840）の所在・名前の検査・開いたグループの数え・試験用の device の返し・問合せの添字の照らしと遮蔽の offset の計算・確かめ方・外の crate からの試験 |
 | `docs/render-query-ops.md` | 描画パスの問合せの組の種類と添字の照らしと記録先の数え（TASK-840）の所在・種類と添字の照らし・記録先の数え・試験・確かめ方・タイムスタンプの書き込みとパイプライン統計の開始の操作・外の crate からの試験（7/8） |
@@ -237,7 +238,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/mapped-range.md` | 書き込み用のビューの型（TASK-312）の所在・書き込み用のビューの型と長さ・空の判定（1/4）・確かめ方・範囲の絞り（2/4）・境界の入力と絞りの試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799） |
 | `docs/collective-group.md` | 名前を付けた group と rank の型の所在（TASK-1801） |
-| `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い・今の値の補い（base 55fd9c1）・今の値の補い（base 5fa953d）・今の値の補い（base ae152fb）（TASK-9） |
+| `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い（TASK-9） |
+| `docs/unsafe-policy-current-values.md` | `unsafe` の局所化の文書の、base ごとの今の値の補い（TASK-9） |
 | `docs/inventory-trace-check.md` | 一覧と項目の対応を確かめる検査（TASK-16）の所在・検査のスクリプト・対応するテスト・確かめ方・追随分の取り込みの手順（TASK-17） |
 | `docs/implementation-scope.md` | 実装に含める範囲の決定の記録の所在と、本リポの現状の事実（TASK-43） |
 | `docs/vulkan-operand-extraction.md` | Vulkan の成果物からオペランドの宣言を取り出す道具の所在と、本リポの現状の事実・置き場と有効になる条件・公開面・取り出す内容と対象・対象外の形と拒否する入力・振る舞いとテストの対応・確かめ方（TASK-98）・binding ごとの不明を返す関数・入口の名前で絞る関数（TASK-513） |
@@ -625,7 +627,7 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make test-spirv-repro-check` | `scripts/test-spirv-repro-check.sh` | `scripts/spirv-repro-check.sh`（GLSL を SPIR-V にコンパイルして出力の再現と検証器の報告の件数を見る）の回帰テスト（偽のコマンドと合成の入力だけ。bash + python3。cargo・ネットワーク不要。CI の `test-hooks` ジョブも実行する）。本体は GLSL の引数が要るため make ターゲットを持たず、`scripts/spirv-repro-check.sh [--glslang <コマンド>] [--spirv-val <コマンド>] <名前>=<GLSL のパス>...` を直接実行する（終了コード 0 再現かつ報告なし・1 不一致または報告あり・2 誤用・前提の不足・コンパイルの失敗） |
 | `make test-wasm-size` | `scripts/test-wasm-size.sh` | `make wasm-size` の回帰テスト（合成の入力と偽の cargo / wasm-bindgen だけ。bash + python3。CLI・ネットワーク不要。リポジトリのファイルは変更しない。CI の `deny` ジョブも実行する） |
 | `make wasm-build-check` | `scripts/wasm-build-check.sh` | wasm32 の cdylib の 2 版の成果物の判別・公開の型の存在・simd128 の `cfg` を行ごとに match / mismatch / not-run で出す（bash + python3 + cargo + wasm32 の target。`Makefile` の入口は共通の crate の型の名前を `--require-type` で渡す。CI の `deny` ジョブも実行する。`--cfg-only` の `cfg:` の行は `make wasm-verify` の中でも流れる） |
-| `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | 背後実装の feature を付けた wasm32 の cargo check・Vulkan と CUDA のモジュールの除外と Metal のモジュールが空であること・wasm32 の依存グラフのチップの SDK の件数を行ごとに出す（bash + python3 + cargo + wasm32 の target。CI の `deny` ジョブも実行する） |
+| `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | 背後実装の feature を付けた wasm32 の cargo check・Vulkan・CUDA・GL のモジュールの除外と Metal のモジュールが空であること・wasm32 の依存グラフのチップの SDK の件数を行ごとに出す（bash + python3 + cargo + wasm32 の target。CI の `deny` ジョブも実行する） |
 | `make test-wasm-backend-check` | `scripts/test-wasm-backend-check.sh` | `make wasm-backend-check` の回帰テスト（合成の rustdoc JSON・tree と偽の cargo、一時 workspace の実物の検査と陽性対照。ネットワーク不要。リポジトリのファイルは変更しない。CI の `deny` ジョブも実行する） |
 | `make wasm-compile-probe-check` | `scripts/wasm-compile-probe-check.sh` | wasm32 の組（`build-profiles.sh` の注記の行の組）で一時の crate を `cargo check` し、呼べない呼び出しが期待のエラーコードで落ち、呼べる呼び出しと feature を足した陽性対照が通ることを行ごとに出す（bash + cargo + wasm32 の target。`make wasm-verify` の中でも流れる〔CI の deny・wasm-arm64 ジョブ〕） |
 | `make test-wasm-compile-probe-check` | `scripts/test-wasm-compile-probe-check.sh` | `make wasm-compile-probe-check` の回帰テスト（合成の `build-profiles.sh` と偽の cargo。CI の `deny` ジョブも実行する） |

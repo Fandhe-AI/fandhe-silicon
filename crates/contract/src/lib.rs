@@ -185,7 +185,18 @@ mod metal_validation_layer_device_tests;
 ))]
 mod metal_native_kernel_device_tests;
 
-// f32 の小さな確かめを Metal の device で流す試験とその純粋な部品（TASK-1347 のポインタ）。
+// Metal と CUDA の f32 の小さな確かめの試験が共有する、背後実装によらない純粋な部品とその単体試験（TASK-1347・TASK-1349 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "native-blocking-wait",
+    any(
+        feature = "backend-metal",
+        all(feature = "backend-cuda", not(target_arch = "wasm32"))
+    )
+))]
+mod native_probe_test_shared;
+
+// f32 の小さな確かめを Metal の device で流す試験（TASK-1347 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "native-blocking-wait"))]
 mod metal_native_probe_device_tests;
 
@@ -276,6 +287,15 @@ mod cuda_shader_misc_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod cuda_native_kernel_device_tests;
+
+// f32 の小さな確かめを CUDA の device で流す試験（TASK-1349 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    not(target_arch = "wasm32")
+))]
+mod cuda_native_probe_device_tests;
 
 // N・G の 8 入口の PTX の検索の対応表と期待の判定の純粋な部品と試験（TASK-956 のポインタ）。
 #[cfg(all(
