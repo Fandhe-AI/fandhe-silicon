@@ -1,7 +1,8 @@
 //! `InstanceFlags` の 8 つの旗を、256 通りの組み合わせと 24 bit 分の範囲外の値で別の crate から確かめる
 //! （TASK-1390 の 4/6 のポインタ）。feature なしで、公開のパスだけを使う。
 //!
-//! 期待値は生の `u32` の演算で作り、試験対象のメソッドから作らない。
+//! 期待値は生の `u32` の演算と字面の名前で作り、試験対象のメソッドから作らない。
+//! 既知の外の bit を保つ値と、列挙・名前の口も確かめる。
 
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
@@ -30,6 +31,28 @@ fn boundary_bits() -> Vec<u32> {
 /// 既知の bit だけから成る値を作る。
 fn flags(bits: u32) -> InstanceFlags {
     InstanceFlags::from_bits(bits).expect("known bits only")
+}
+
+/// 既知の外の bit の見本（1 bit の 3 つと、その和）。
+const UNKNOWN_SAMPLES: [u32; 4] = [1 << 8, 1 << 20, 1 << 31, (1 << 8) | (1 << 20) | (1 << 31)];
+
+/// 既知の外の bit も保つ値を作る。
+fn retain(bits: u32) -> InstanceFlags {
+    InstanceFlags::from_bits_retain(bits)
+}
+
+/// 8 つの定数名（宣言の順）。
+fn flag_names() -> [&'static str; 8] {
+    [
+        "DEBUG",
+        "VALIDATION",
+        "DISCARD_HAL_LABELS",
+        "ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
+        "GPU_BASED_VALIDATION",
+        "VALIDATION_INDIRECT_CALL",
+        "AUTOMATIC_TIMESTAMP_NORMALIZATION",
+        "STRICT_WEBGPU_COMPLIANCE",
+    ]
 }
 
 // DEV-219
@@ -155,5 +178,139 @@ fn set_operations_at_boundaries() {
                 assert_eq!(rem.bits(), x & !y, "{msg}");
             }
         }
+    }
+}
+
+// DEV-219
+#[test]
+fn from_bits_retain_keeps_every_bit() {
+    for b in 0..=ALL_BITS {
+        assert_eq!(retain(b).bits(), b, "bits {b:#010b}");
+        assert_eq!(
+            InstanceFlags::from_bits(b),
+            Some(retain(b)),
+            "bits {b:#010b}"
+        );
+        for x in UNKNOWN_SAMPLES {
+            assert_eq!(retain(b | x).bits(), b | x, "bits {:#034b}", b | x);
+        }
+    }
+}
+
+// DEV-219
+#[test]
+fn is_all_ignores_unknown_bits() {
+    for b in 0..=ALL_BITS {
+        assert_eq!(retain(b).is_all(), b == ALL_BITS, "bits {b:#010b}");
+    }
+    for x in UNKNOWN_SAMPLES {
+        assert!(retain(ALL_BITS | x).is_all(), "unknown {x:#034b}");
+        assert!(!retain(x).is_all(), "unknown {x:#034b}");
+    }
+}
+
+// DEV-219
+#[test]
+fn is_empty_is_false_for_unknown_bits() {
+    for x in UNKNOWN_SAMPLES {
+        assert!(!retain(x).is_empty(), "unknown {x:#034b}");
+    }
+}
+
+// DEV-219
+#[test]
+fn complement_over_all_256_values() {
+    for b in 0..=ALL_BITS {
+        let expected = !b & ALL_BITS;
+        assert_eq!(retain(b).complement().bits(), expected, "bits {b:#010b}");
+        for x in UNKNOWN_SAMPLES {
+            let v = b | x;
+            assert_eq!(retain(v).complement().bits(), expected, "bits {v:#034b}");
+        }
+    }
+}
+
+// DEV-219
+#[test]
+fn symmetric_difference_toggle_and_set_match_raw_bits() {
+    let extras: Vec<u32> = std::iter::once(0).chain(UNKNOWN_SAMPLES).collect();
+    for a in boundary_bits() {
+        for b in 0..=ALL_BITS {
+            for (p, q) in [(a, b), (b, a)] {
+                for (&u, &v) in extras
+                    .iter()
+                    .flat_map(|u| extras.iter().map(move |v| (u, v)))
+                {
+                    let (x, y) = (p | u, q | v);
+                    let (fx, fy) = (retain(x), retain(y));
+                    let msg = format!("x {x:#034b} y {y:#034b}");
+                    assert_eq!(fx.symmetric_difference(fy).bits(), x ^ y, "{msg}");
+                    let mut on = fx;
+                    on.set(fy, true);
+                    assert_eq!(on.bits(), x | y, "{msg}");
+                    let mut off = fx;
+                    off.set(fy, false);
+                    assert_eq!(off.bits(), x & !y, "{msg}");
+                    let mut t = fx;
+                    t.toggle(fy);
+                    assert_eq!(t.bits(), x ^ y, "{msg}");
+                    t.toggle(fy);
+                    assert_eq!(t.bits(), x, "{msg}");
+                }
+            }
+        }
+    }
+}
+
+// DEV-219
+#[test]
+fn iter_yields_flags_in_declaration_order() {
+    let unknown: u32 = (1 << 8) | (1 << 20);
+    for b in 0..=ALL_BITS {
+        let mut expected: Vec<u32> = (0..8).map(|p| 1u32 << p).filter(|m| b & m != 0).collect();
+        for v in [b, b | unknown] {
+            if v != b {
+                expected.push(unknown);
+            }
+            let got: Vec<InstanceFlags> = retain(v).iter().collect();
+            let bits: Vec<u32> = got.iter().map(|f| f.bits()).collect();
+            assert_eq!(bits, expected, "bits {v:#034b}");
+            let joined = got
+                .into_iter()
+                .fold(InstanceFlags::empty(), InstanceFlags::union);
+            assert_eq!(joined.bits(), v, "bits {v:#034b}");
+        }
+    }
+    assert_eq!(InstanceFlags::empty().iter().count(), 0);
+}
+
+// DEV-219
+#[test]
+fn iter_names_pairs_names_with_flags() {
+    let expected: Vec<(&str, InstanceFlags)> = flag_names()
+        .into_iter()
+        .zip(FLAGS.map(|(flag, _)| flag))
+        .collect();
+    let all: Vec<_> = InstanceFlags::all().iter_names().collect();
+    assert_eq!(all, expected);
+    for x in UNKNOWN_SAMPLES {
+        let got: Vec<_> = retain(ALL_BITS | x).iter_names().collect();
+        assert_eq!(got, expected, "unknown {x:#034b}");
+        assert_eq!(retain(x).iter_names().count(), 0, "unknown {x:#034b}");
+    }
+    assert_eq!(InstanceFlags::empty().iter_names().count(), 0);
+}
+
+// DEV-219
+#[test]
+fn from_name_is_exact_and_case_sensitive() {
+    for (name, (flag, _)) in flag_names().into_iter().zip(FLAGS) {
+        assert_eq!(InstanceFlags::from_name(name), Some(flag), "{name}");
+        for other in [name.to_lowercase(), format!(" {name}"), format!("{name} ")] {
+            assert_eq!(InstanceFlags::from_name(&other), None, "{other:?}");
+        }
+    }
+    for name in ["", "ALL", "UNKNOWN"] {
+        assert_eq!(InstanceFlags::from_name(name), None, "{name:?}");
     }
 }

@@ -34,7 +34,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 ## instance の旗の型（2/6）
 
-`InstanceFlags` は旗ごとに 1 bit を持つ集合の型で、bit は非公開の field に持つ。`Default` は空の集合。既知の外の bit は持てず、`from_bits` は `None` で拒み、`from_bits_truncate` は落とす。
+`InstanceFlags` は旗ごとに 1 bit を持つ集合の型で、bit は非公開の field に持つ。`Default` は空の集合。`from_bits_retain` は既知の外の bit を保ち、`from_bits_truncate` は落とし、`from_bits` は `None` で拒む。
 
 | 定数 | bit |
 | ---- | --- |
@@ -47,13 +47,15 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `AUTOMATIC_TIMESTAMP_NORMALIZATION` | 6 |
 | `STRICT_WEBGPU_COMPLIANCE` | 7 |
 
-口はすべて `const fn` で、`empty`・`all`・`bits`・`from_bits`・`from_bits_truncate`・`contains`・`intersects`・`is_empty`・`union`・`intersection`・`difference`・`insert`・`remove` がある。
+口は `empty`・`all`・`bits`・`from_bits`・`from_bits_retain`・`from_bits_truncate`・`from_name`・`contains`・`intersects`・`is_all`・`is_empty`・`union`・`intersection`・`difference`・`symmetric_difference`・`complement`・`insert`・`remove`・`set`・`toggle`・`iter`・`iter_names` がある。`iter` と `iter_names` のほかは `const fn`。
+`is_all` は 8 つの旗を全部持てば真で、`complement` は持っていない旗の集合を返す（どちらも既知の外の bit は見ない・残さない）。
+`iter` は持っている旗を bit の順に返し、既知の外の bit があればまとめた値を末尾に 1 つ返す。`iter_names` は旗と定数名の組を返し、`from_name` は定数名と大小文字を区別して完全一致した旗を返す。
 組の値は `debugging()`（`DEBUG`・`VALIDATION`・`VALIDATION_INDIRECT_CALL`）と `advanced_debugging()`（`debugging()` に `GPU_BASED_VALIDATION` を足したもの）。
 `effective` は `GPU_BASED_VALIDATION` を含む値に `VALIDATION` を足して返し、含まない値はそのまま返す。元の値は書き換えない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| doctest（型と公開の関数ごとに 1 本、計 17 本） | 型の `Default` が空であること、各口の返し |
+| doctest（型と公開の関数ごとに 1 本、計 26 本） | 型の `Default` が空であること、各口の返し |
 | `bit_positions_are_fixed` | 8 定数の bit が `1 << 0` から `1 << 7` |
 | `all_has_eight_flags` | `all()` が `0xFF` で 8 つの旗 |
 | `default_is_empty` | `Default` が `empty()` と等しい |
@@ -108,6 +110,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `presets_have_expected_bits` | `debugging()` が `0b10_0011`、`advanced_debugging()` が `0b11_0011`。`debugging()` は `GPU_BASED_VALIDATION` を含まない |
 | `effective_over_all_256_values` | `GPU_BASED_VALIDATION` を含む値は `VALIDATION` を足した値、含まない値は元の値になる。元の値は変わらず、2 回当てても結果は同じ |
 | `set_operations_at_boundaries` | 空・全部・1 bit の 10 値と全 256 値を両方の順で組み、`union`・`intersection`・`difference`・`contains`・`intersects`・`insert`・`remove` が生の演算と一致する |
+| `from_bits_retain_keeps_every_bit` | 0〜255 と、既知の外の bit の見本との和で、`bits` が渡した値のまま。0〜255 では `from_bits` の値と等しい |
+| `is_all_ignores_unknown_bits` | 0〜255 では `0xFF` だけ真。`0xFF` と既知の外の bit の和は真、既知の外の bit だけは偽 |
+| `is_empty_is_false_for_unknown_bits` | 既知の外の bit だけの値で偽 |
+| `complement_over_all_256_values` | 0〜255 で `!b & 0xFF`。既知の外の bit を足しても同じ |
+| `symmetric_difference_toggle_and_set_match_raw_bits` | 境界の値と全 256 値を両方の順で組み、既知の外の bit を足した値も含めて、`symmetric_difference`・`set`・`toggle` が生の演算と一致する。`toggle` を 2 回で元の値 |
+| `iter_yields_flags_in_declaration_order` | 0〜255 で立っている bit の昇順に返る。既知の外の bit 2 つは末尾の 1 値にまとまる。返った値の `union` が元の値で、空は 0 個 |
+| `iter_names_pairs_names_with_flags` | `all()` で宣言の順の名前と旗の 8 組。既知の外の bit を足しても同じ。空と既知の外の bit だけは 0 個 |
+| `from_name_is_exact_and_case_sensitive` | 8 つの定数名が対応する旗を返し、空文字列・小文字・前後の空白・`ALL`・`UNKNOWN` は `None` |
 
 ## 旗の有無で絞りが変わる試験（5/6）
 
@@ -175,3 +185,4 @@ cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 | 4/6 | #15458 | 旗の型の全組の試験 |
 | 5/6 | #15459 | 旗の有無で絞りが変わる試験 |
 | 6/6 | #15460 | 完了の条件の確かめ |
+| 7/7 | #22742 | 残りの集合の操作 |

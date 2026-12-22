@@ -1,7 +1,8 @@
 //! instance の旗の集合の型 [`InstanceFlags`]（TASK-1390）。
 //!
 //! 旗ごとに 1 bit を割り当て、宣言の順に下位から並べる。
-//! 既知の外の bit は持てない（`from_bits` は `None`、`from_bits_truncate` は落とす）。
+//! `from_bits_retain` は既知の外の bit を保ち、`from_bits_truncate` は落とし、
+//! `from_bits` は既知の外の bit があれば `None` で拒む。
 
 /// 既知の旗の bit の和。各旗の bit 定数の和として作る。
 const KNOWN: u32 = InstanceFlags::DEBUG.bits
@@ -70,7 +71,7 @@ impl InstanceFlags {
         Self { bits: 0 }
     }
 
-    /// 持っている bit を返す。
+    /// 持っている bit をそのまま返す（既知の外の bit も含む）。
     ///
     /// ```
     /// use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -97,6 +98,21 @@ impl InstanceFlags {
         }
     }
 
+    /// bit から作る。既知の外の bit も保つ。
+    ///
+    /// 外から受けた bit には [`Self::from_bits`] か [`Self::from_bits_truncate`] を使い、
+    /// この口は既知の外の bit を意図して保つ箇所に限る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let flags = InstanceFlags::from_bits_retain(1 | (1 << 8));
+    /// assert_eq!(flags.bits(), 1 | (1 << 8));
+    /// ```
+    pub const fn from_bits_retain(bits: u32) -> Self {
+        Self { bits }
+    }
+
     /// bit から作る。既知の外の bit は落とす。
     ///
     /// ```
@@ -107,6 +123,30 @@ impl InstanceFlags {
     /// ```
     pub const fn from_bits_truncate(bits: u32) -> Self {
         Self { bits: bits & KNOWN }
+    }
+
+    /// 定数名と大小文字を区別して完全一致した 1 つの旗を返す。一致しなければ `None`。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// assert_eq!(InstanceFlags::from_name("DEBUG"), Some(InstanceFlags::DEBUG));
+    /// assert_eq!(InstanceFlags::from_name("debug"), None);
+    /// ```
+    pub const fn from_name(name: &str) -> Option<Self> {
+        match name.as_bytes() {
+            b"DEBUG" => Some(Self::DEBUG),
+            b"VALIDATION" => Some(Self::VALIDATION),
+            b"DISCARD_HAL_LABELS" => Some(Self::DISCARD_HAL_LABELS),
+            b"ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER" => {
+                Some(Self::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
+            }
+            b"GPU_BASED_VALIDATION" => Some(Self::GPU_BASED_VALIDATION),
+            b"VALIDATION_INDIRECT_CALL" => Some(Self::VALIDATION_INDIRECT_CALL),
+            b"AUTOMATIC_TIMESTAMP_NORMALIZATION" => Some(Self::AUTOMATIC_TIMESTAMP_NORMALIZATION),
+            b"STRICT_WEBGPU_COMPLIANCE" => Some(Self::STRICT_WEBGPU_COMPLIANCE),
+            _ => None,
+        }
     }
 
     /// `other` の旗をすべて持つなら真。`other` が空なら常に真。
@@ -134,7 +174,19 @@ impl InstanceFlags {
         self.bits & other.bits != 0
     }
 
-    /// bit が 0 なら真。
+    /// 既知の全旗を持つなら真。既知の外の bit が残っていても真になる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// assert!(InstanceFlags::from_bits_retain(0xFF | (1 << 8)).is_all());
+    /// assert!(!InstanceFlags::DEBUG.is_all());
+    /// ```
+    pub const fn is_all(self) -> bool {
+        self.bits & KNOWN == KNOWN
+    }
+
+    /// bit が 0 なら真。既知の外の bit だけの集合は偽。
     ///
     /// ```
     /// use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -146,7 +198,7 @@ impl InstanceFlags {
         self.bits == 0
     }
 
-    /// どちらかが持つ旗の集合を返す。
+    /// どちらかが持つ旗の集合を返す。既知の外の bit も保つ。
     ///
     /// ```
     /// use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -160,7 +212,7 @@ impl InstanceFlags {
         }
     }
 
-    /// 両方が持つ旗の集合を返す。
+    /// 両方が持つ旗の集合を返す。既知の外の bit も bit の演算どおりに扱う。
     ///
     /// ```
     /// use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -175,6 +227,7 @@ impl InstanceFlags {
     }
 
     /// `self` から `other` の旗を除いた集合を返す。
+    /// `other` の既知の外の bit も `self` から落ちる。
     ///
     /// ```
     /// use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -186,6 +239,35 @@ impl InstanceFlags {
     pub const fn difference(self, other: Self) -> Self {
         Self {
             bits: self.bits & !other.bits,
+        }
+    }
+
+    /// 既知の旗のうち持っていないものの集合を返す。既知の外の bit は結果に残らない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let flags = InstanceFlags::DEBUG.complement();
+    /// assert_eq!(flags.bits(), 0xFE);
+    /// ```
+    pub const fn complement(self) -> Self {
+        Self {
+            bits: !self.bits & KNOWN,
+        }
+    }
+
+    /// どちらか一方だけが持つ bit の集合を返す。既知の外の bit も bit の演算どおりに扱う。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let flags = InstanceFlags::debugging().symmetric_difference(InstanceFlags::DEBUG);
+    /// assert!(!flags.contains(InstanceFlags::DEBUG));
+    /// assert!(flags.contains(InstanceFlags::VALIDATION));
+    /// ```
+    pub const fn symmetric_difference(self, other: Self) -> Self {
+        Self {
+            bits: self.bits ^ other.bits,
         }
     }
 
@@ -213,6 +295,38 @@ impl InstanceFlags {
     /// ```
     pub const fn remove(&mut self, other: Self) {
         self.bits &= !other.bits;
+    }
+
+    /// `value` が真なら `other` を加え、偽なら除く。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let mut flags = InstanceFlags::empty();
+    /// flags.set(InstanceFlags::DEBUG, true);
+    /// assert_eq!(flags, InstanceFlags::DEBUG);
+    /// flags.set(InstanceFlags::DEBUG, false);
+    /// assert!(flags.is_empty());
+    /// ```
+    pub const fn set(&mut self, other: Self, value: bool) {
+        if value {
+            self.insert(other);
+        } else {
+            self.remove(other);
+        }
+    }
+
+    /// `other` の旗の有無を反転する（`symmetric_difference` と同じ結果）。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let mut flags = InstanceFlags::DEBUG;
+    /// flags.toggle(InstanceFlags::DEBUG);
+    /// assert!(flags.is_empty());
+    /// ```
+    pub const fn toggle(&mut self, other: Self) {
+        self.bits ^= other.bits;
     }
 
     /// `DEBUG`・`VALIDATION`・`VALIDATION_INDIRECT_CALL` の組を返す。
@@ -260,6 +374,55 @@ impl InstanceFlags {
         } else {
             self
         }
+    }
+
+    /// 既知の旗の宣言の順の表。列挙の順と名前を決める。
+    const NAMED: [(&'static str, Self); 8] = [
+        ("DEBUG", Self::DEBUG),
+        ("VALIDATION", Self::VALIDATION),
+        ("DISCARD_HAL_LABELS", Self::DISCARD_HAL_LABELS),
+        (
+            "ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
+            Self::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+        ),
+        ("GPU_BASED_VALIDATION", Self::GPU_BASED_VALIDATION),
+        ("VALIDATION_INDIRECT_CALL", Self::VALIDATION_INDIRECT_CALL),
+        (
+            "AUTOMATIC_TIMESTAMP_NORMALIZATION",
+            Self::AUTOMATIC_TIMESTAMP_NORMALIZATION,
+        ),
+        ("STRICT_WEBGPU_COMPLIANCE", Self::STRICT_WEBGPU_COMPLIANCE),
+    ];
+
+    /// 持っている既知の旗を宣言の順に 1 つずつ返す。
+    /// 既知の外の bit があれば、末尾にそれらをまとめた 1 つの値を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let flags: Vec<_> = InstanceFlags::from_bits_retain(1 | (1 << 8)).iter().collect();
+    /// assert_eq!(flags, [InstanceFlags::DEBUG, InstanceFlags::from_bits_retain(1 << 8)]);
+    /// ```
+    pub fn iter(self) -> impl Iterator<Item = Self> {
+        let unknown = self.bits & !KNOWN;
+        self.iter_names()
+            .map(|(_, s)| s)
+            .chain((unknown != 0).then(|| Self::from_bits_retain(unknown)))
+    }
+
+    /// 持っている既知の旗を宣言の順に `(名前, 旗)` として返す。
+    /// 既知の外の bit は返さない。名前は [`Self::from_name`] が受ける字句。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// let names: Vec<_> = InstanceFlags::debugging().iter_names().map(|(n, _)| n).collect();
+    /// assert_eq!(names, ["DEBUG", "VALIDATION", "VALIDATION_INDIRECT_CALL"]);
+    /// ```
+    pub fn iter_names(self) -> impl Iterator<Item = (&'static str, Self)> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |&(_, s)| self.contains(s))
     }
 }
 
