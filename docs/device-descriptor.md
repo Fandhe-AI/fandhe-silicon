@@ -82,10 +82,28 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `features_come_before_limits_and_the_first_failure_stops` | 照らす順と、止まる位置 |
 | `a_device_behind_dyn_can_be_checked` | `&dyn Capabilities` |
 
+## 呼び出しの記録の書き出し（3/5）
+
+`crates/core/src/device_trace.rs`（`#[doc(hidden)]`。背後実装のための口）。`__backend_begin_trace` が記録を始め、`TraceRecording::__backend_record` が操作 1 つを 1 行で書く。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| `Trace::Off` | `Ok(None)`。ファイルを作らない |
+| ファイル | 指定のディレクトリの中の `fandhe-silicon-trace-<番号>.txt`。番号は 1 から順に試し、すでにある名前は上書きせず次へ進む（9,999 まで） |
+| 始められないとき | `DeviceUnavailable`。ディレクトリが無い・ディレクトリでない・作れない・書けない・番号が尽きた、の場合。文字列は、呼び出しが失敗した場合はその名前とエラーの `Debug`、ディレクトリでない・番号が尽きた場合は固定の文。パスは入らない |
+| 1 行目 | `fandhe-silicon-trace 1`（形式の名前と版） |
+| 2 行目から | `<操作の名前> <結果> <名前>=<数>...`。結果は `ok` か `ContractError` の値の名前 |
+| 載らないもの | バッファの中身・エラーの説明の文字列・パス・ホストの情報（引数の型が `&'static str` と `u64` だけ） |
+| 途中で書けなくなったとき | 操作の結果は変えない。それより後は書かず、`write_error` が最初の失敗の種類を返す |
+
+`crates/core/tests/device_trace_file.rs`（6 本）が実際のファイルで、`device_trace.rs` の `mod tests`（3 本）が行の形と書き込みの失敗を確かめる。
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --test device_descriptor_values
 cargo test -p fandhe-silicon-core --test device_descriptor_requirements
+cargo test -p fandhe-silicon-core --test device_trace_file
+cargo test -p fandhe-silicon-core --lib device_trace
 cargo test -p fandhe-silicon-core --doc device_descriptor
 ```
