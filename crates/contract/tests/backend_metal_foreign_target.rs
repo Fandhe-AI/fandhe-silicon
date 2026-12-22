@@ -238,6 +238,13 @@ fn a_foreign_target_rejects_copy_target_to_buffer_and_the_encoder_stays_usable()
         ops.copy_target_to_buffer(&mut encoder, &foreign, &destination, 0),
         Err(ContractError::DeviceMismatch)
     );
+    // 写しの呼び出しは自 device では記録先を読まないので、記録先を使うクリアの記録で確かめる。
+    assert_eq!(
+        device
+            .memory()
+            .clear_buffer(&mut encoder, &destination, 0, COPY_BYTES),
+        Ok(())
+    );
     let after = ops.copy_target_to_buffer(&mut encoder, &own, &destination, 0);
     assert!(
         matches!(

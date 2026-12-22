@@ -56,5 +56,5 @@ device のある環境で流すときは `-- --ignored` を付ける。
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
-| `a_foreign_target_rejects_copy_target_to_buffer_and_the_encoder_stays_usable` | 別の device の描画先、続けて同じ記録先に自 device の描画先 | 最初の呼び出しは `DeviceMismatch`、続く呼び出しは `Unsupported` |
+| `a_foreign_target_rejects_copy_target_to_buffer_and_the_encoder_stays_usable` | 別の device の描画先、続けて同じ記録先に `clear_buffer` と自 device の描画先の写し | 最初の呼び出しは `DeviceMismatch`、`clear_buffer` の記録は `Ok(())`、続く写しは `Unsupported` |
 | `an_own_target_reports_copy_target_to_buffer_as_unsupported` | 拒否を起こしていない device で、自 device の描画先 | `Unsupported` |
