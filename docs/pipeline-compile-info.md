@@ -172,7 +172,7 @@ compute capability・ホストメモリのマップの可否・probe の結果�
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info
 ```
 
-device の要る 4 本は `crates/contract/src/backend_cuda.rs` の module `pipeline_compile_info_device_tests` にあり、`#[ignore]` を付けてある。driver の失敗は結果の差し替えで作る。CUDA の device がある環境で `--ignored` を付けて流す。
+device の要る 5 本は `crates/contract/src/backend_cuda.rs` の module `pipeline_compile_info_device_tests` にあり、`#[ignore]` を付けてある。driver の失敗は結果の差し替えで作る。CUDA の device がある環境で `--ignored` を付けて流す。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib pipeline_compile_info_device_tests -- --ignored
@@ -182,6 +182,17 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib
 - `handles_and_inputs_are_checked`
 - `driver_failures_are_backend_failures`
 - `a_sticky_error_loses_the_device_and_loss_is_checked_first`
+- `both_operations_work_on_a_thread_that_did_not_create_the_device`
+
+公開の `Device` の口だけを通る 3 本は `crates/contract/tests/backend_cuda_pipeline_compile_info.rs` にあり、`#[ignore]` を付けてある。CUDA の device がある環境で `--ignored` を付けて流す。ロストの後の 2 つの操作の確かめは feature `fault-injection` を足したときだけ流れる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_pipeline_compile_info -- --ignored
+```
+
+- `compile_info_has_one_executable_named_after_the_entry_point`
+- `compile_info_statistics_are_the_five_values`
+- `occupancy_checks_the_inputs_and_returns_a_count`
 
 ## 完了の条件の確かめ（4/4）
 
