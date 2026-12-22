@@ -17,7 +17,7 @@
 ## 道具の流し方
 
 ```bash
-scripts/public-api-diff.sh <比較基準の JSON> <新しい版の JSON>
+scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版の JSON>
 ```
 
 引数の順を逆にすると、added と removed が入れ替わる。
@@ -42,11 +42,35 @@ scripts/public-api-diff.sh <比較基準の JSON> <新しい版の JSON>
 
 ### 比べないもの
 
+`--signatures` を付けないときに比べないもの。付けたときは「シグネチャまで比べる（TASK-1519）」の節を見る。
+
 - シグネチャ・型の変化
 - impl の下にだけ在るメソッド・フィールド・関連定数
 - 再公開（use）の別名
 - doc の文言
 - target 違いの API（wasm32 など）
+
+## シグネチャまで比べる（TASK-1519）
+
+`--signatures` を付けると、項目の有無に加えて、次を比べる。付けないときの動きと出力は変わらない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1519。ポインタのみ）。
+
+| 比べるもの | 出方 |
+| ---------- | ---- |
+| 関数・method の引数の型・返しの型・型引数・`const`・`unsafe`・`async`・ABI | `changed: kind=function path=<パス> parts=sig,generics,header` のうち変わった部分 |
+| 公開のフィールド・variant・関連定数・関連型の有無と型、非公開のフィールドの有無 | `removed:` / `added:`、または `changed:` |
+| trait の項目の有無と、既定の実装の有無 | `removed:` / `added:`、または `changed: … parts=provided` |
+| trait の実装の有無（`Send`・`Sync` などの auto trait を含む） | `kind=impl path=<型>:<trait>` |
+| `#[non_exhaustive]`・`repr`・`#[deprecated]` の有無、定数の型、型の別名、macro の形 | `changed:` |
+
+- 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。非公開の module の間の移動と、id の付け替えは差分にしない
+- `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
+- `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
+- 比べないもの: 引数の名前、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl
+- 型引数・lifetime の名前だけの変更も `changed:` に出る
+- 互換かどうかは判定しない。`added:` でも、trait の既定の実装の無い項目や、`#[non_exhaustive]` の無い enum の variant のように、利用者のコードが通らなくなるものがある
+
+規則は、スクリプトの先頭コメントの S1〜S5 を正とする。
 
 ## 比べる 2 つの JSON の作り方
 
@@ -96,6 +120,13 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | 引数の順を逆にすると added と removed が入れ替わる | `added_reversed` |
 | 出力の順が決定的 | `output_order` |
 | 制御文字は `?` に置き換える | `sanitized_path` |
+| `--signatures`: id・非公開の module・引数の名前・境界の順・定数の値・非公開の method・blanket impl の違いは差分なし | `sig_same`・`sig_renumbered`・`sig_private_move`・`sig_param_renamed`・`sig_bounds_reordered`・`sig_const_value`・`sig_hidden_changed`・`sig_blanket_dropped` |
+| `--signatures`: シグネチャ・定数の型の変化 | `sig_param_type`・`sig_return_arg`・`sig_now_unsafe`・`sig_const_type` |
+| 付けないときは、シグネチャの変化を差分なしにする | `default_ignores_signatures` |
+| `--signatures`: method・フィールド・variant の変化 | `sig_method_gone`・`sig_method_type`・`sig_field_gone`・`sig_field_private`・`sig_field_type`・`sig_non_exhaustive`・`sig_variant_added`・`sig_variant_shape` |
+| `--signatures`: trait の項目と実装の変化 | `sig_trait_required`・`sig_trait_default_gone`・`sig_impl_gone`・`sig_auto_gone`・`sig_auto_negative` |
+| `--signatures`: 再公開の名前・有無・外部 crate・自分を含む module への glob | `sig_reexport_renamed`・`sig_reexport_gone`・`sig_reexport_external`・`sig_glob_cycle` |
+| `--signatures`: 読み切れない JSON・誤用は 2 | `sig_dangling`・`sig_no_sig`・`sig_two_inner`・`sig_format_version_mismatch`・`sig_args_one`・`sig_abbreviated_option` |
 | format_version・root の crate 名の食い違いは 2 で終わる | `format_version_mismatch`・`format_version_mismatch_rev`・`root_name_mismatch` |
 | includes_private が true なら 2 で終わる | `includes_private_true`・`includes_private_true_first` |
 | 形の崩れた JSON は 2 で終わる | `format_version_string`・`not_object`・`missing_index`・`missing_root`・`malformed_paths_entry`・`malformed_paths_path`・`malformed_paths_crate_id`・`root_without_name`・`root_foreign_crate` |

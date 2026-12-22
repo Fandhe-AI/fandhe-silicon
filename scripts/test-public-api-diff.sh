@@ -109,6 +109,177 @@ cases["no_public_items"] = doc([("module", ["dummy"], "crate")])
 cases["escape_path"] = doc(BASE + [("function", ["dummy", "bad" + ESC + "[31mname"], "public")])
 cases["deep"] = None  # 下で文字列として書く
 
+
+# --signatures 用の合成 JSON。項目は名前で組み立て、id は最後に振る。
+def fn(inputs=(), output=None, unsafe=False, bounds=(), body=True, vis="public"):
+    return vis, {"function": {
+        "sig": {"inputs": [list(i) for i in inputs], "output": output, "is_c_variadic": False},
+        "generics": {"params": [], "where_predicates": [{"lifetime_predicate": {"lifetime": b, "outlives": []}} for b in bounds]},
+        "header": {"is_const": False, "is_unsafe": unsafe, "is_async": False, "abi": "Rust"},
+        "has_body": body,
+    }}
+
+
+def ref(name, args=None):
+    return {"resolved_path": {"path": name, "id": "@" + name, "args": args}}
+
+
+NO_GENERICS = {"params": [], "where_predicates": []}
+U32 = {"primitive": "u32"}
+SELF = ["self", {"generic": "Self"}]
+
+
+def impl(owner, items=(), trait=None, assoc=None, blanket=None, negative=False):
+    return "default", {"impl": {
+        "is_unsafe": False, "generics": NO_GENERICS, "provided_trait_methods": [],
+        "trait": None if trait is None else {"path": trait, "id": "@" + trait, "args": assoc},
+        "for": ref(owner), "items": ["@" + i for i in items], "is_negative": negative, "is_synthetic": False,
+        "blanket_impl": blanket,
+    }}
+
+
+def struct(fields, impls, stripped=False):
+    return "public", {"struct": {
+        "kind": {"plain": {"fields": ["@" + f for f in fields], "has_stripped_fields": stripped}},
+        "generics": NO_GENERICS, "impls": ["@" + i for i in impls],
+    }}
+
+
+def module(items):
+    return "public", {"module": {"is_crate": False, "items": ["@" + i for i in items], "is_stripped": False}}
+
+
+def use(name, target, glob=False):
+    return "public", {"use": {"source": target, "name": name, "id": "@" + target, "is_glob": glob}}
+
+
+def sig_base():
+    """名前つきの部品の表。値は (visibility, inner)。鍵の「.」の後ろが項目の名前。"""
+    return {
+        "dummy": module(["f", "S", "E", "T", "K", "inner", "use1"]),
+        "f": fn([["a", U32], ["b", ref("S")]], ref("Vec", {"angle_bracketed": {"args": [{"type": U32}], "constraints": []}}), bounds=["'a", "'b"]),
+        "S": struct(["S.x"], ["impl1", "impl2", "impl3", "impl4"]),
+        "S.x": ("public", {"struct_field": U32}),
+        "impl1": impl("S", ["S.get", "S.hidden"]),
+        "S.get": fn([SELF], U32),
+        "S.hidden": fn([SELF], U32, vis="crate"),
+        "impl2": impl("S", ["S.fmt"], trait="Debug"),
+        "S.fmt": fn([SELF], None, vis="default"),
+        "impl3": impl("S", trait="Send"),
+        "impl4": impl("S", trait="Into", blanket={"generic": "T"}),
+        "E": ("public", {"enum": {"generics": NO_GENERICS, "has_stripped_variants": False, "variants": ["@E.A", "@E.B"], "impls": []}}),
+        "E.A": ("default", {"variant": {"kind": "plain", "discriminant": None}}),
+        "E.B": ("default", {"variant": {"kind": {"tuple": ["@E.B.0", None]}, "discriminant": None}}),
+        "E.B.0": ("default", {"struct_field": U32}),
+        "T": ("public", {"trait": {
+            "is_auto": False, "is_unsafe": False, "is_dyn_compatible": True, "items": ["@T.need", "@T.given"],
+            "generics": NO_GENERICS, "bounds": [], "implementations": [],
+        }}),
+        "T.need": fn([SELF], None, body=False, vis="default"),
+        "T.given": fn([SELF], None, vis="default"),
+        "K": ("public", {"constant": {"type": U32, "const": {"expr": "1", "value": "1u32", "is_literal": True}}}),
+        "inner": module(["g"]),
+        "g": fn([["m", ref("Moved")]]),
+        "use1": use("Moved", "Moved"),
+        "Moved": struct([], []),
+    }
+
+
+EXTERNAL = {"Vec": ["alloc", "vec", "Vec"], "Debug": ["core", "fmt", "Debug"], "Send": ["core", "marker", "Send"],
+            "Into": ["core", "convert", "Into"], "Sync": ["core", "marker", "Sync"]}
+
+
+def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None):
+    items = sig_base()
+    if edit:
+        edit(items)
+    names = list(items) + list(EXTERNAL)
+    ids = {n: base_id + i for i, n in enumerate(names if base_id == 0 else reversed(names))}
+
+    def number(v):
+        if isinstance(v, dict):
+            return {k: number(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [number(x) for x in v]
+        if isinstance(v, str) and v.startswith("@"):
+            return ids.get(v[1:], 999999)
+        return v
+
+    kinds = ("function", "struct", "enum", "trait", "constant", "module", "variant")
+    index, paths = {}, {}
+    for n, (vis, inner) in items.items():
+        kind = next(iter(inner))
+        name = None if kind in ("impl", "use") else n.split(".")[-1]
+        index[str(ids[n])] = {"id": ids[n], "crate_id": 0, "name": name, "visibility": vis, "attrs": (attrs or {}).get(n, []),
+                              "deprecation": None, "inner": number(inner)}
+        if kind in kinds and vis != "crate":
+            where = [private_module] if n == "Moved" else []
+            paths[str(ids[n])] = {"crate_id": 0, "kind": kind, "path": ["dummy"] + where + ([] if n == "dummy" else n.split("."))}
+    for n, p in EXTERNAL.items():
+        paths[str(ids[n])] = {"crate_id": 1, "kind": "struct", "path": p}
+    return {"root": ids["dummy"], "format_version": 61, "includes_private": False, "external_crates": {}, "paths": paths, "index": index}
+
+
+def put(name, value):
+    return lambda d: d.update({name: value})
+
+
+def drop(owner, key, name):
+    """owner の並び key から name を外す。"""
+    def run(d):
+        body = next(iter(d[owner][1].values()))
+        body = body["kind"]["plain"] if key == "fields" else body
+        body[key].remove("@" + name)
+        del d[name]
+    return run
+
+
+def also(owner, key, name, value):
+    def run(d):
+        next(iter(d[owner][1].values()))[key].append("@" + name)
+        d[name] = value
+    return run
+
+
+VEC_U32 = {"angle_bracketed": {"args": [{"type": U32}], "constraints": []}}
+B = ref("S")
+sigs = {
+    "base": sig_doc(),
+    "renumbered": sig_doc(base_id=700),
+    "private_move": sig_doc(private_module="elsewhere"),
+    "param_renamed": sig_doc(put("f", fn([["z", U32], ["b", B]], ref("Vec", VEC_U32), bounds=["'a", "'b"]))),
+    "bounds_reordered": sig_doc(put("f", fn([["a", U32], ["b", B]], ref("Vec", VEC_U32), bounds=["'b", "'a"]))),
+    "const_value": sig_doc(put("K", ("public", {"constant": {"type": U32, "const": {"expr": "2", "value": "2u32", "is_literal": True}}}))),
+    "hidden_changed": sig_doc(put("S.hidden", fn([SELF], None, vis="crate"))),
+    "blanket_dropped": sig_doc(drop("S", "impls", "impl4")),
+    "param_type": sig_doc(put("f", fn([["a", {"primitive": "u64"}], ["b", B]], ref("Vec", VEC_U32), bounds=["'a", "'b"]))),
+    "return_arg": sig_doc(put("f", fn([["a", U32], ["b", B]], ref("Vec", {"angle_bracketed": {"args": [{"type": {"primitive": "u8"}}], "constraints": []}}), bounds=["'a", "'b"]))),
+    "now_unsafe": sig_doc(put("f", fn([["a", U32], ["b", B]], ref("Vec", VEC_U32), unsafe=True, bounds=["'a", "'b"]))),
+    "method_gone": sig_doc(drop("impl1", "items", "S.get")),
+    "method_type": sig_doc(put("S.get", fn([SELF], {"primitive": "u64"}))),
+    "field_gone": sig_doc(drop("S", "fields", "S.x")),
+    "field_private": sig_doc(lambda d: (drop("S", "fields", "S.x")(d), put("S", struct([], ["impl1", "impl2", "impl3", "impl4"], stripped=True))(d))),
+    "field_type": sig_doc(put("S.x", ("public", {"struct_field": {"primitive": "u64"}}))),
+    "non_exhaustive": sig_doc(attrs={"E": ["non_exhaustive"]}),
+    "variant_added": sig_doc(also("E", "variants", "E.C", ("default", {"variant": {"kind": "plain", "discriminant": None}}))),
+    "variant_shape": sig_doc(put("E.A", ("default", {"variant": {"kind": {"tuple": []}, "discriminant": None}}))),
+    "trait_required": sig_doc(also("T", "items", "T.more", fn([SELF], None, body=False, vis="default"))),
+    "trait_default_gone": sig_doc(put("T.given", fn([SELF], None, body=False, vis="default"))),
+    "impl_gone": sig_doc(drop("S", "impls", "impl2")),
+    "auto_gone": sig_doc(drop("S", "impls", "impl3")),
+    "auto_negative": sig_doc(put("impl3", impl("S", trait="Send", negative=True))),
+    "const_type": sig_doc(put("K", ("public", {"constant": {"type": {"primitive": "u8"}, "const": {"expr": "1", "value": "1u8", "is_literal": True}}}))),
+    "reexport_renamed": sig_doc(put("use1", use("Renamed", "Moved"))),
+    "reexport_gone": sig_doc(drop("dummy", "items", "use1")),
+    "reexport_external": sig_doc(put("use1", use("Vec", "Vec"))),
+    "glob_cycle": sig_doc(lambda d: (d["inner"][1]["module"]["items"].append("@loop"), d.update({"loop": use("dummy", "dummy", glob=True)}))),
+    "dangling": sig_doc(lambda d: d["dummy"][1]["module"]["items"].append("@nowhere")),
+    "no_sig": sig_doc(lambda d: d["f"][1]["function"].pop("sig")),
+    "two_inner": sig_doc(lambda d: d["f"][1].update({"struct": {}})),
+}
+for name, d in sigs.items():
+    cases["sig_" + name] = d
+
 for name, d in cases.items():
     if d is None:
         continue
@@ -272,6 +443,62 @@ run_tool "${work}/base.json" "${work}/missing_file.json"
 judge "missing_file" 2 "e:error: " "!ok: " "!summary: " "!missing_file"
 run_tool "${work}/base.json" "${work}"
 judge "directory_as_input" 2 "e:error: " "!ok: " "!summary: "
+
+# ---- --signatures ----
+
+# sig <名前> <期待コード> <新しい版> [語...]: 基準の sig_base と比べる。
+sig() {
+  local name="$1" want="$2" b="$3"
+  shift 3
+  run_tool --signatures "${work}/sig_base.json" "${work}/sig_${b}.json"
+  case "${want}" in
+    0) judge "sig_${name}" 0 "o:ok: no public API differences" "o:summary: added=0 removed=0 changed=0 " "!DIFFERENT" "$@" ;;
+    1) judge "sig_${name}" 1 "e:DIFFERENT: " "o: mode=signatures" "!ok: " "$@" ;;
+    *) judge "sig_${name}" 2 "e:error: " "!ok: " "!summary: " "!DIFFERENT" "$@" ;;
+  esac
+}
+
+# 差分なし
+sig same 0 base "o:unchanged=17 "
+for c in renumbered private_move param_renamed bounds_reordered const_value hidden_changed blanket_dropped; do
+  sig "${c}" 0 "${c}"
+done
+# シグネチャの変化。項目の有無だけを比べる既定の動きは、同じ 2 本を差分なしにする
+sig param_type 1 param_type "o:changed: kind=function path=dummy::f parts=sig" "o:added=0 removed=0 changed=1 "
+same default_ignores_signatures sig_base sig_param_type
+sig return_arg 1 return_arg "o:changed: kind=function path=dummy::f parts=sig" "o:changed=1 "
+sig now_unsafe 1 now_unsafe "o:changed: kind=function path=dummy::f parts=header" "o:changed=1 "
+sig const_type 1 const_type "o:changed: kind=constant path=dummy::K parts=type" "o:changed=1 "
+# method・フィールド・variant
+sig method_gone 1 method_gone "o:removed: kind=function path=dummy::S::get" "o:added=0 removed=1 changed=0 "
+sig method_type 1 method_type "o:changed: kind=function path=dummy::S::get parts=sig" "o:changed=1 "
+sig field_gone 1 field_gone "o:removed: kind=struct_field path=dummy::S::x" "o:removed=1 changed=0 "
+sig field_private 1 field_private "o:removed: kind=struct_field path=dummy::S::x" "o:changed: kind=struct path=dummy::S parts=private_fields"
+sig field_type 1 field_type "o:changed: kind=struct_field path=dummy::S::x parts=type"
+sig non_exhaustive 1 non_exhaustive "o:changed: kind=enum path=dummy::E parts=non_exhaustive" "o:changed=1 "
+sig variant_added 1 variant_added "o:added: kind=variant path=dummy::E::C" "o:added=1 removed=0 changed=0 "
+sig variant_shape 1 variant_shape "o:changed: kind=variant path=dummy::E::A parts=private_fields,shape"
+# trait の項目と実装
+sig trait_required 1 trait_required "o:added: kind=function path=dummy::T::more" "o:added=1 removed=0 changed=0 "
+sig trait_default_gone 1 trait_default_gone "o:changed: kind=function path=dummy::T::given parts=provided"
+sig impl_gone 1 impl_gone "o:removed: kind=impl path=dummy::S:core::fmt::Debug" "o:removed=1 changed=0 "
+sig auto_gone 1 auto_gone "o:removed: kind=impl path=dummy::S:core::marker::Send" "o:removed=1 changed=0 "
+sig auto_negative 1 auto_negative "o:removed: kind=impl path=dummy::S:core::marker::Send" "o:added: kind=impl path=dummy::S:!core::marker::Send"
+# 再公開
+sig reexport_renamed 1 reexport_renamed "o:removed: kind=struct path=dummy::Moved" "o:added: kind=struct path=dummy::Renamed" "o:changed: kind=function path=dummy::inner::g parts=sig" "!hidden"
+sig reexport_gone 1 reexport_gone "o:removed: kind=struct path=dummy::Moved" "o:added=0 removed=1 "
+sig reexport_external 1 reexport_external "o:added: kind=use path=dummy::Vec" "o:removed: kind=struct path=dummy::Moved"
+sig glob_cycle 1 glob_cycle "o:added: kind=use path=dummy::inner::*:dummy" "o:added=1 removed=0 changed=0 "
+# 読み切れない入力
+sig dangling 2 dangling
+sig no_sig 2 no_sig
+sig two_inner 2 two_inner
+run_tool --signatures "${work}/sig_base.json" "${work}/fv_62.json"
+judge "sig_format_version_mismatch" 2 "e:error: " "!ok: " "!summary: "
+run_tool --signatures "${work}/base.json"
+judge "sig_args_one" 2 "e:usage: " "!ok: " "!summary: "
+run_tool --sig "${work}/base.json" "${work}/base.json"
+judge "sig_abbreviated_option" 2 "e:usage: " "!ok: " "!summary: "
 
 # ---- 誤用 ----
 

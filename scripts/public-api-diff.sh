@@ -6,7 +6,9 @@
 # 実物を検査したと誤解させる（scripts/perf-record-check.sh と同じ扱い）。JSON の作り方は docs/public-api-diff.md の「比べる 2 つの JSON の作り方」の節を参照。
 #
 # 使い方:
-#   scripts/public-api-diff.sh <比較基準の JSON> <新しい版の JSON>
+#   scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版の JSON>
+#   --signatures（TASK-1519 のポインタ）: 項目の有無に加えて、method・フィールド・trait の項目・trait の実装と、シグネチャの変化を比べる。
+#   付けないときの動きと出力は、下の D1〜D6 のとおり。
 # 終了コード（diff(1) の意味にそろえる）:
 #   0 差分なし / 1 差分あり（足された項目か消えた項目が 1 件以上） / 2 誤用・前提の不足・JSON を読み切れない・想定外の例外
 #   （2 を成功扱いにしない。読めない入力を「差分なし」と読ませない）
@@ -30,7 +32,20 @@
 #
 # 比べないもの: シグネチャ・型の変化（added / removed だけ）、impl の下にだけ在るメソッド・フィールド・
 #   関連定数（paths に載らない）、再公開（use）の別名、doc の文言、wasm32 など target 違いの API。
-# path・kind は入力の値なので、[A-Za-z0-9_.:-] 以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
+#
+# --signatures のとき:
+#   出力は removed → added → changed → summary。`changed: kind=<種別> path=<パス> parts=<変わった部分>`。
+#   `summary: added=<n> removed=<n> changed=<n> unchanged=<n> format_version=<n> mode=signatures`。
+#   S1 root の module から公開の項目を辿り、利用者が書ける公開のパスを鍵にする（再公開は、その名前で展開する。外部 crate の再公開は kind=use）
+#   S2 型の中の id は、公開のパス（外部 crate は paths のパス）に置き換えて比べる。id の付け替えと、非公開の module の間の移動は差分にしない
+#   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
+#   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
+#      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
+#   S5 辿る先の id が index に無い・形が読めないときは終了コード 2
+#   比べないもの: 引数の名前・定数の値・doc の文言・must_use などの助言の属性・target 違いの API。
+#   型引数と lifetime の名前の変更は、変化として出る。
+#
+# path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
 # 入力は読むだけで、ファイルを作らず、ネットワークを使わない。Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +64,7 @@ if sys.version_info < (3, 8):
     print("error: python 3.8 or later is required", file=sys.stderr)
     sys.exit(2)
 
-USAGE = "usage: public-api-diff.sh <baseline.json> <new.json>"
+USAGE = "usage: public-api-diff.sh [--signatures] <baseline.json> <new.json>"
 
 
 class Misuse(Exception):
@@ -66,6 +81,11 @@ class Parser(argparse.ArgumentParser):
 def clean(text):
     """出力に出す名前から制御文字や想定外の文字を落とす。別の path が潰れ合わないよう長めに切る。"""
     return re.sub(r"[^A-Za-z0-9_.:-]", "?", str(text))[:256]
+
+
+def clean_path(text):
+    """--signatures の path 用。型の書き方に要る印だけを足して残す。空白は残さない（1 行の欄の区切りのため）。"""
+    return re.sub(r"[^A-Za-z0-9_.:<>&,()\[\]*'+=!;#?-]", "?", str(text))[:1024]
 
 
 def is_int(v):
@@ -118,8 +138,330 @@ def surface(doc):
     return root["name"], fv, items
 
 
+UNORDERED = ("bounds", "where_predicates", "constraints", "traits")
+SHAPES = ("plain", "tuple", "unit", "struct")
+
+
+def dump(v):
+    return json.dumps(v, sort_keys=True, separators=(",", ":"))
+
+
+class Surface:
+    """公開の項目を {(kind, 公開のパス): [部分の dict, ...]} に集める。S1〜S5。"""
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.names = {}
+        self.items = {}
+        self.queue = []
+        self.open_modules = []
+        self.visits = 0
+        root = self.item(doc["root"])
+        self.names[str(doc["root"])] = root["name"]
+        self.module(root, root["name"])
+        for iid, item, path in self.queue:
+            self.emit(item, path)
+
+    # 読み取り
+
+    def item(self, iid):
+        it = self.doc["index"].get(str(iid))
+        need(isinstance(it, dict) and isinstance(it.get("inner"), dict) and len(it["inner"]) == 1, "malformed index entry")
+        return it
+
+    @staticmethod
+    def split(it):
+        kind, body = next(iter(it["inner"].items()))
+        return kind, body
+
+    def ids(self, body, key):
+        v = body.get(key) if isinstance(body, dict) else None
+        need(isinstance(v, list), "malformed item list")
+        return v
+
+    # S1: 公開のパスを付ける
+
+    def module(self, it, prefix):
+        kind, body = self.split(it)
+        need(kind == "module", "root or module item is not a module")
+        self.visits += 1
+        need(self.visits < 100000, "too many modules")
+        self.open_modules.append(it.get("id"))
+        for iid in self.ids(body, "items"):
+            self.child(iid, prefix)
+        self.open_modules.pop()
+
+    def child(self, iid, prefix):
+        it = self.item(iid)
+        kind, body = self.split(it)
+        if it.get("visibility") not in ("public", "default"):
+            return
+        if kind == "use":
+            self.reexport(it, body, prefix)
+            return
+        name = it.get("name")
+        if kind == "impl":
+            return
+        need(isinstance(name, str), "item without a name")
+        self.place(iid, it, prefix + "::" + name)
+
+    def place(self, iid, it, path):
+        old = self.names.get(str(iid))
+        if old is None or (path.count("::"), path) < (old.count("::"), old):
+            self.names[str(iid)] = path
+        if self.split(it)[0] == "module":
+            self.record("module", path, {})
+            if it.get("id") not in self.open_modules:
+                self.module(it, path)
+        else:
+            self.queue.append((iid, it, path))
+
+    def reexport(self, it, body, prefix):
+        need(isinstance(body, dict), "malformed use item")
+        need(isinstance(body.get("source"), str) and isinstance(body.get("name"), str), "malformed use item")
+        target = self.doc["index"].get(str(body.get("id"))) if body.get("id") is not None else None
+        glob = body.get("is_glob") is True
+        if target is None:
+            # 外部 crate の再公開。中身は比べず、指す先だけを見る。
+            name = "*:" + self.full(body.get("id"), body["source"]) if glob else body["name"]
+            self.record("use", prefix + "::" + name, {"target": self.full(body.get("id"), body["source"])})
+            return
+        kind, inner = self.split(target)
+        if not glob:
+            self.place(body["id"], target, prefix + "::" + body["name"])
+        elif kind == "module" and target.get("id") in self.open_modules:
+            # 辿っている途中の module の glob は、展開が終わらないので、再公開そのものを 1 件に数える。
+            self.record("use", prefix + "::*:" + self.full(body["id"], body["source"]), {})
+        elif kind == "module":
+            self.module(target, prefix)
+        elif kind == "enum":
+            for vid in self.ids(inner, "variants"):
+                self.child(vid, prefix)
+        else:
+            raise Misuse("glob re-export of an unexpected item")
+
+    # S2: 型の書き方をそろえる
+
+    def full(self, iid, written):
+        if iid is not None:
+            if str(iid) in self.names:
+                return self.names[str(iid)]
+            ent = self.doc["paths"].get(str(iid))
+            if isinstance(ent, dict) and isinstance(ent.get("path"), list):
+                return "::".join(ent["path"])
+        need(isinstance(written, str), "malformed path")
+        return "?" + written
+
+    def norm(self, v):
+        if isinstance(v, list):
+            return [self.norm(x) for x in v]
+        if not isinstance(v, dict):
+            return v
+        if "id" in v and "path" in v:
+            out = {k: self.norm(x) for k, x in v.items() if k not in ("id", "path")}
+            out["path"] = self.full(v["id"], v["path"])
+            if out.get("args") == {"angle_bracketed": {"args": [], "constraints": []}}:
+                out["args"] = None
+            return out
+        if "inputs" in v and "is_c_variadic" in v:
+            need(all(isinstance(p, list) and len(p) == 2 for p in v["inputs"]), "malformed signature")
+            out = {k: self.norm(x) for k, x in v.items() if k != "inputs"}
+            out["inputs"] = [self.norm(p[1]) for p in v["inputs"]]
+            return out
+        out = {}
+        for k, x in v.items():
+            n = self.norm(x)
+            if k in UNORDERED and isinstance(n, list):
+                n = sorted(n, key=dump)
+            out[k] = n
+        return out
+
+    def show(self, t):
+        """鍵に入れる型の短い書き方。読み切れない形は、そろえた JSON をそのまま使う。"""
+        if isinstance(t, dict) and len(t) == 1:
+            k, b = next(iter(t.items()))
+            if k in ("primitive", "generic") and isinstance(b, str):
+                return b
+            if k == "resolved_path":
+                return self.show_path(b)
+            if k == "tuple":
+                return "(" + ",".join(self.show(x) for x in b) + ")"
+            if k == "slice":
+                return "[" + self.show(b) + "]"
+            if k == "array":
+                return "[" + self.show(b["type"]) + ";" + str(b["len"]) + "]"
+            if k == "borrowed_ref":
+                return "&" + (b["lifetime"] + "+" if b.get("lifetime") else "") + ("mut+" if b["is_mutable"] else "") + self.show(b["type"])
+        return dump(t)
+
+    def show_path(self, b):
+        args = b.get("args")
+        if args is None:
+            return b["path"]
+        ab = args.get("angle_bracketed")
+        if not ab or ab["constraints"]:
+            return b["path"] + "<" + dump(args) + ">"
+        parts = []
+        for a in ab["args"]:
+            if isinstance(a, dict) and "type" in a:
+                parts.append(self.show(a["type"]))
+            elif isinstance(a, dict) and "lifetime" in a:
+                parts.append(a["lifetime"])
+            else:
+                parts.append(dump(a))
+        return b["path"] + "<" + ",".join(parts) + ">"
+
+    # 項目を集める
+
+    def record(self, kind, path, parts):
+        self.items.setdefault((kind, path), [])
+        if parts not in self.items[(kind, path)]:
+            self.items[(kind, path)].append(parts)
+
+    def common(self, it):
+        attrs = it.get("attrs")
+        need(isinstance(attrs, list), "malformed attrs")
+        return {
+            "non_exhaustive": "non_exhaustive" in attrs,
+            "repr": [self.norm(a) for a in attrs if isinstance(a, dict) and "repr" in a],
+            "deprecated": it.get("deprecation") is not None,
+        }
+
+    def emit(self, it, path, extra=None, in_trait=False):
+        kind, body = self.split(it)
+        parts = self.common(it)
+        parts.update(extra or {})
+        if kind == "function":
+            for k in ("sig", "generics", "header"):
+                parts[k] = self.norm(body[k])
+            if in_trait:
+                parts["provided"] = body["has_body"]
+        elif kind in ("struct", "union", "enum"):
+            parts["generics"] = self.norm(body["generics"])
+            if kind == "enum":
+                parts["private_variants"] = body["has_stripped_variants"]
+                for vid in self.ids(body, "variants"):
+                    v = self.item(vid)
+                    self.emit(v, path + "::" + v["name"])
+            elif kind == "union":
+                parts["private_fields"] = body["has_stripped_fields"]
+                self.fields(body["fields"], path)
+            else:
+                self.shape(body["kind"], path, parts)
+            self.impls(self.ids(body, "impls"), path)
+        elif kind == "variant":
+            parts["discriminant"] = self.norm(body["discriminant"])
+            self.shape(body["kind"], path, parts)
+        elif kind == "struct_field":
+            parts["type"] = self.norm(body)
+        elif kind == "trait":
+            for k in ("is_auto", "is_unsafe", "is_dyn_compatible", "generics"):
+                parts[k] = self.norm(body[k])
+            parts["bounds"] = sorted(self.norm(body["bounds"]), key=dump)
+            for cid in self.ids(body, "items"):
+                c = self.item(cid)
+                self.emit(c, path + "::" + c["name"], in_trait=True)
+            self.impls(self.ids(body, "implementations"), None)
+        elif kind == "assoc_const":
+            parts["type"] = self.norm(body["type"])
+            if in_trait:
+                parts["provided"] = body["value"] is not None
+        elif kind == "assoc_type":
+            for k in ("generics", "type"):
+                parts[k] = self.norm(body[k])
+            parts["bounds"] = sorted(self.norm(body["bounds"]), key=dump)
+        elif kind == "constant":
+            parts["type"] = self.norm(body["type"])
+        else:
+            # type_alias・static・macro ほか。形をそのまま比べる（static の値は除く）。
+            parts["body"] = self.norm({k: v for k, v in body.items() if k != "expr"} if isinstance(body, dict) else body)
+        self.record(kind, path, parts)
+
+    def shape(self, kind, path, parts):
+        name, body = (kind, None) if isinstance(kind, str) else next(iter(kind.items()))
+        need(name in SHAPES, "unexpected item shape")
+        parts["shape"] = name
+        if name == "tuple":
+            parts["private_fields"] = [i for i, f in enumerate(body) if f is None]
+            self.fields([f for f in body if f is not None], path)
+        elif body is not None:
+            parts["private_fields"] = body["has_stripped_fields"]
+            self.fields(body["fields"], path)
+
+    def fields(self, ids, path):
+        for fid in ids:
+            f = self.item(fid)
+            if f.get("visibility") in ("public", "default"):
+                self.emit(f, path + "::" + f["name"])
+
+    def impls(self, ids, path):
+        for iid in ids:
+            it = self.doc["index"].get(str(iid))
+            if it is None and path is None:
+                continue  # 外部 crate にある実装
+            it = self.item(iid)
+            kind, body = self.split(it)
+            need(kind == "impl", "malformed impl list")
+            blanket = body["blanket_impl"] is not None
+            if path is not None and blanket:
+                continue
+            target = self.norm(body["for"])
+            head = {"for": target, "impl_generics": self.norm(body["generics"])}
+            if body["trait"] is None:
+                for cid in self.ids(body, "items"):
+                    c = self.item(cid)
+                    if c.get("visibility") == "public":
+                        self.emit(c, path + "::" + c["name"], extra=head)
+                continue
+            trait = ("!" if body["is_negative"] else "") + self.show_path(self.norm(body["trait"]))
+            types = {}
+            for cid in self.ids(body, "items"):
+                c = self.item(cid)
+                if "assoc_type" in c["inner"]:
+                    types[c["name"]] = self.norm(c["inner"]["assoc_type"]["type"])
+            head.update({"is_unsafe": body["is_unsafe"], "assoc_types": types})
+            self.record("impl", self.show(target) + ":" + trait, head)
+
+
+def signatures(doc):
+    try:
+        found = Surface(doc).items
+    except (KeyError, TypeError, AttributeError, IndexError):
+        raise Misuse("malformed item")
+    for v in found.values():
+        v.sort(key=dump)
+    return found
+
+
+def compare_signatures(doc_a, doc_b, fv):
+    a, b = signatures(doc_a), signatures(doc_b)
+    need(a and b, "no public items found")
+    removed = sorted(set(a) - set(b))
+    added = sorted(set(b) - set(a))
+    changed = []
+    for key in sorted(set(a) & set(b)):
+        x, y = a[key], b[key]
+        if x == y:
+            continue
+        if len(x) == 1 and len(y) == 1:
+            parts = sorted(k for k in set(x[0]) | set(y[0]) if x[0].get(k) != y[0].get(k))
+        else:
+            parts = ["multiple"]
+        changed.append((key, parts))
+    for word, keys in (("removed", removed), ("added", added)):
+        for kind, path in keys:
+            print("%s: kind=%s path=%s" % (word, clean(kind), clean_path(path)))
+    for (kind, path), parts in changed:
+        print("changed: kind=%s path=%s parts=%s" % (clean(kind), clean_path(path), ",".join(clean(p) for p in parts)))
+    same = len(set(a) & set(b)) - len(changed)
+    print("summary: added=%d removed=%d changed=%d unchanged=%d format_version=%d mode=signatures"
+          % (len(added), len(removed), len(changed), same, fv))
+    return len(removed) + len(added) + len(changed)
+
+
 def main():
-    ap = Parser(prog="public-api-diff.sh", add_help=True)
+    ap = Parser(prog="public-api-diff.sh", add_help=True, allow_abbrev=False)
+    ap.add_argument("--signatures", action="store_true")
     ap.add_argument("paths", nargs="*")
     try:
         args = ap.parse_args(sys.argv[1:])
@@ -127,10 +469,18 @@ def main():
         sys.exit(0 if e.code in (0, None) else 2)
     if len(args.paths) != 2:
         ap.error("")
-    name_a, fv_a, a = surface(load(args.paths[0]))
-    name_b, fv_b, b = surface(load(args.paths[1]))
+    doc_a, doc_b = load(args.paths[0]), load(args.paths[1])
+    name_a, fv_a, a = surface(doc_a)
+    name_b, fv_b, b = surface(doc_b)
     need(fv_a == fv_b, "format_version differs between inputs")
     need(name_a == name_b, "root crate name differs between inputs")
+    if args.signatures:
+        found = compare_signatures(doc_a, doc_b, fv_a)
+        if found:
+            print("DIFFERENT: %d difference(s)" % found, file=sys.stderr)
+            return 1
+        print("ok: no public API differences")
+        return 0
     need(a and b, "no public items found")
     removed = sorted(a - b)
     added = sorted(b - a)
