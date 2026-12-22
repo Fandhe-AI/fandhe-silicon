@@ -1523,6 +1523,8 @@ mod multiview;
 pub use multiview::{
     ViewMask, check_view_mask, check_view_mask_limit, check_view_mask_match, view_mask_requirements,
 };
+mod transient_attachment;
+pub use transient_attachment::check_transient_attachments;
 mod multisample;
 pub use multisample::{MultisampleState, check_multisample_count_match, check_multisample_state};
 mod vertex_format;
