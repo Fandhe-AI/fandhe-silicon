@@ -1,4 +1,4 @@
-//! cooperative matrix の GEMM の MSL と起動の形の試験（TASK-1009 のポインタ）。device と外部コマンドは使わない。
+//! cooperative matrix の GEMM の MSL と起動の形の試験（TASK-1009・TASK-1013 のポインタ）。device と外部コマンドは使わない。
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -7,24 +7,28 @@ use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, gate_cells};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::coopmat::{
-    AIR_FILE_NAME, COOPMAT_ENTRY, COOPMAT_MSL, COOPMAT_THREADS, METALLIB_FILE_NAME, MSL_FILE_NAME,
-    compile_commands, coopmat_launch_for,
+    COOPMAT_F16ACC, COOPMAT_F32, COOPMAT_THREADS, CoopmatKernel, compile_commands,
+    coopmat_launch_for,
 };
 use measure_metal_gemm_arm::launch::pad8_dim;
 
 #[test]
-fn only_f32_g7_cells_have_a_coopmat_launch() {
+fn only_g7_cells_have_a_coopmat_launch_with_the_kernel_of_their_dtype() {
     let mut some = 0;
     for cell in gate_cells() {
         let launch = coopmat_launch_for(cell);
-        if cell.arm() == GemmGateArm::G7 && cell.dtype() == GemmInputDtype::F32 {
-            assert!(launch.is_some());
+        if cell.arm() == GemmGateArm::G7 {
+            let want = match cell.dtype() {
+                GemmInputDtype::F32 => COOPMAT_F32,
+                GemmInputDtype::F16Acc => COOPMAT_F16ACC,
+            };
+            assert_eq!(launch.expect("launch").kernel, want);
             some += 1;
         } else {
             assert!(launch.is_none());
         }
     }
-    assert_eq!(some, 5);
+    assert_eq!(some, 10);
 }
 
 #[test]
@@ -75,10 +79,19 @@ fn os(items: &[&str]) -> Vec<OsString> {
 #[test]
 fn compile_commands_match_the_fixed_shape() {
     let dir = Path::new("/nonexistent/coopmat-dir");
-    let [first, second] = compile_commands(dir);
-    let msl = dir.join(MSL_FILE_NAME);
-    let air = dir.join(AIR_FILE_NAME);
-    let lib = dir.join(METALLIB_FILE_NAME);
+    for (kernel, stem) in [
+        (COOPMAT_F32, "coopmat_gemm_f32"),
+        (COOPMAT_F16ACC, "coopmat_gemm_f16acc"),
+    ] {
+        check_commands(dir, &kernel, stem);
+    }
+}
+
+fn check_commands(dir: &Path, kernel: &CoopmatKernel, stem: &str) {
+    let [first, second] = compile_commands(dir, kernel);
+    let msl = dir.join(kernel.msl_file);
+    let air = dir.join(kernel.air_file);
+    let lib = dir.join(kernel.metallib_file);
     let mut want_first = os(&[
         "-sdk",
         "macosx",
@@ -105,17 +118,50 @@ fn compile_commands_match_the_fixed_shape() {
     for path_arg in [&first[6], &first[7], &second[4], &second[5]] {
         assert!(Path::new(path_arg).starts_with(dir));
     }
-    assert_eq!(MSL_FILE_NAME, "coopmat_gemm_f32.metal");
-    assert_eq!(AIR_FILE_NAME, "coopmat_gemm_f32.air");
-    assert_eq!(METALLIB_FILE_NAME, "coopmat_gemm_f32.metallib");
+    assert_eq!(kernel.msl_file, format!("{stem}.metal"));
+    assert_eq!(kernel.air_file, format!("{stem}.air"));
+    assert_eq!(kernel.metallib_file, format!("{stem}.metallib"));
 }
 
 #[test]
 fn msl_has_the_entry_and_bindings() {
-    assert_eq!(COOPMAT_ENTRY, "coopmat_gemm_f32");
-    assert!(COOPMAT_MSL.contains(&format!("kernel void {COOPMAT_ENTRY}(")));
-    assert!(COOPMAT_MSL.contains("[[buffer(3)]]"));
-    assert!(COOPMAT_MSL.contains("#include <metal_simdgroup_matrix>"));
+    for (kernel, entry, input) in [
+        (COOPMAT_F32, "coopmat_gemm_f32", "float"),
+        (COOPMAT_F16ACC, "coopmat_gemm_f16acc", "half"),
+    ] {
+        assert_eq!(kernel.entry, entry);
+        for part in [
+            format!("kernel void {entry}("),
+            format!("device const {input}* a [[buffer(0)]]"),
+            format!("device const {input}* b [[buffer(1)]]"),
+            "device float* c [[buffer(2)]]".to_owned(),
+            "constant Dims& dims [[buffer(3)]]".to_owned(),
+            "#include <metal_simdgroup_matrix>".to_owned(),
+        ] {
+            assert_eq!(kernel.msl.matches(&part).count(), 1, "{entry}: {part}");
+        }
+    }
+}
+
+/// 2 つのカーネルの本文は、入口の名前と、A・B の要素の型だけが違う。
+#[test]
+fn the_two_kernels_differ_only_in_the_entry_name_and_the_input_type() {
+    let code = |msl: &str| {
+        msl.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut from_f16 = code(COOPMAT_F16ACC.msl);
+    for (half, full, count) in [
+        ("coopmat_gemm_f16acc", "coopmat_gemm_f32", 1),
+        ("device const half*", "device const float*", 2),
+        ("simdgroup_half8x8", "simdgroup_float8x8", 2),
+    ] {
+        assert_eq!(from_f16.matches(half).count(), count, "{half}");
+        from_f16 = from_f16.replace(half, full);
+    }
+    assert_eq!(from_f16, code(COOPMAT_F32.msl));
 }
 
 #[test]

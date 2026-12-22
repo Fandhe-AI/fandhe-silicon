@@ -151,3 +151,18 @@ TASK-1009 の 4/4（#6318）として、ここまでの成果物を本リポで�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 完了の条件の確かめの表の項目 1（`members` と `record:` の行） | `members = ["crates/cpu-ops-arm", "crates/detect", "crates/metal-gemm-arm", "crates/perf"]`（4 件）、`measure_pkgs=4 measure_contract_pkgs=1` → `members = ["crates/cpu-ops-arm", "crates/detect", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf"]`（5 件）、`measure_pkgs=5 measure_contract_pkgs=2`（`measure_forbidden=0`、`exclude` は変わらない。終了コード 0） | `grep -n '^members' measure/Cargo.toml`、`grep -n '^exclude' Cargo.toml`、`make upper-layer-check` |
+
+## binary16 の入力のカーネル（TASK-1013）
+
+`run_g7` は、門の `G7` の f16acc のセルも 1 回だけ投入する。上の節の定数の名前（`COOPMAT_MSL`・`COOPMAT_ENTRY`・3 つのファイル名）と「f32 のセルだけ」の文は記録時点の事実で、今は次のとおり。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| カーネルの組 | `CoopmatKernel`（MSL・入口の名前・3 つのファイル名）。f32 は `COOPMAT_F32`、f16acc は `COOPMAT_F16ACC`（`src/shaders/coopmat_gemm_f16acc.metal`、入口 `coopmat_gemm_f16acc`） | `msl_has_the_entry_and_bindings` |
+| 2 つの違い | 入口の名前と、A・B の要素の型（`float` と `half`）だけ。累積と C は、どちらも f32 | `the_two_kernels_differ_only_in_the_entry_name_and_the_input_type` |
+| 起動の形 | `coopmat_launch_for` は `G7` の 10 セルに `Some` を返し、dtype で変わるのは `kernel` だけ | `only_g7_cells_have_a_coopmat_launch_with_the_kernel_of_their_dtype` |
+| コマンド | `compile_commands(dir, kernel)`。オプション（`-fmetal-math-mode=safe`）は同じで、ファイル名だけが違う | `compile_commands_match_the_fixed_shape` |
+| 入力の種類 | f32 のセルに binary16、f16acc のセルに f32 を渡すと `DtypeMismatch`。別の行の入力は `LengthMismatch`。どちらも offline compiler と device に届く前に返る | `tests/coopmat_macos.rs` |
+| 出力 | f16acc のセルも `GateOutput::F32` を返す | `run_g7` |
+| 門の run | `tests/gate_g7.rs` は、値を出してから比べる。ビットの一致（`bit_mismatches()` が 0）は f32 のセルだけに求め、f16acc のセルは `comparison().is_match()` で見る | 同左 |
+| `unsafe` | 個数は変わらない | `--test unsafe_count` |
