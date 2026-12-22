@@ -15,6 +15,8 @@ use std::time::Instant;
 #[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 #[cfg(feature = "gemm-gate")]
+use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
+#[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
@@ -34,7 +36,7 @@ use objc2_metal::{
 
 use crate::ArmError;
 #[cfg(feature = "gemm-gate")]
-use crate::coopmat::{COOPMAT_ENTRY, COOPMAT_THREADS, coopmat_launch_for};
+use crate::coopmat::{CoopmatLaunch, coopmat_launch_for};
 #[cfg(feature = "gemm-gate")]
 use crate::external::{
     EXTERNAL_TILE, ExternalError, ExternalKernel, check_g5_request, external_launch_for,
@@ -421,35 +423,54 @@ pub fn run_g7(
         return Err(ArmError::UnsupportedCell);
     }
     let launch = coopmat_launch_for(cell).ok_or(ArmError::UnsupportedCell)?;
-    let GateInputs::F32(i) = inputs else {
-        return Err(ArmError::DtypeMismatch);
-    };
-    let (m, n, k) = (cell.row().m(), cell.row().n(), cell.row().k());
-    let a_padded = pad_matrix(i.a(), m, k, launch.eff_m, launch.eff_k, 0.0_f32)?;
-    let b_padded = pad_matrix(i.b(), k, n, launch.eff_k, launch.eff_n, 0.0_f32)?;
+    let dims = (cell.row().m(), cell.row().n(), cell.row().k());
+    match (cell.dtype(), inputs) {
+        (GemmInputDtype::F32, GateInputs::F32(i)) => {
+            dispatch_coopmat(&launch, dims, i.a(), i.b(), 0.0_f32)
+        }
+        (GemmInputDtype::F16Acc, GateInputs::Binary16(i)) => {
+            dispatch_coopmat(&launch, dims, i.a(), i.b(), 0_u16)
+        }
+        _ => Err(ArmError::DtypeMismatch),
+    }
+}
+
+/// `run_g7` の本体。入力の要素の型 `T`（f32 か binary16 のビット列）で A・B を詰め、カーネルを 1 回だけ投入する。
+///
+/// `T` はカーネルが宣言する A・B の要素の型と同じ大きさで、組は `run_g7` の `match` が決める。C は常に f32。
+#[cfg(feature = "gemm-gate")]
+fn dispatch_coopmat<T: Copy>(
+    launch: &CoopmatLaunch,
+    (m, n, k): (usize, usize, usize),
+    a: &[T],
+    b: &[T],
+    zero: T,
+) -> Result<(GateOutput, MetallibFacts), ArmError> {
+    let a_padded = pad_matrix(a, m, k, launch.eff_m, launch.eff_k, zero)?;
+    let b_padded = pad_matrix(b, k, n, launch.eff_k, launch.eff_n, zero)?;
     let c_elems = launch
         .eff_m
         .checked_mul(launch.eff_n)
         .ok_or(ArmError::Overflow)?;
 
     // 作業のディレクトリは出力を読み終えるまで保持する。
-    let built = crate::metallib::build_metallib()?;
+    let built = crate::metallib::build_metallib(&launch.kernel)?;
 
     let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
     let url = file_url(built.metallib())?;
     let library = new_library_from_url(&device, &url)?;
-    let name_string = make_nsstring(COOPMAT_ENTRY)?;
+    let name_string = make_nsstring(launch.kernel.entry)?;
     let function = new_function_by_name(&library, &name_string)?;
     let pipeline = device
         .newComputePipelineStateWithFunction_error(&function)
         .map_err(|_| ArmError::PipelineFailed)?;
     let max_threads = pipeline.maxTotalThreadsPerThreadgroup();
-    if COOPMAT_THREADS > max_threads {
+    if launch.threads > max_threads {
         return Err(ArmError::ThreadsExceeded);
     }
 
-    let a_buffer = new_shared_buffer(&device, a_padded.len(), size_of::<f32>())?;
-    let b_buffer = new_shared_buffer(&device, b_padded.len(), size_of::<f32>())?;
+    let a_buffer = new_shared_buffer(&device, a_padded.len(), size_of::<T>())?;
+    let b_buffer = new_shared_buffer(&device, b_padded.len(), size_of::<T>())?;
     let c_buffer = new_shared_buffer(&device, c_elems, size_of::<f32>())?;
     write_buffer(&a_buffer, &a_padded)?;
     write_buffer(&b_buffer, &b_padded)?;
@@ -475,7 +496,7 @@ pub fn run_g7(
             depth: 1,
         },
         MTLSize {
-            width: COOPMAT_THREADS,
+            width: launch.threads,
             height: 1,
             depth: 1,
         },
