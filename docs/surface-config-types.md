@@ -49,7 +49,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-2321）。
 
 ## 対応するテスト
 
-- doctest: `DisplayLuminance`（有限でない値が `None`）、`checked_duration_since`（`Some` と `None`）、`DisplayHdrInfo`（構造体式は `E0639`）、`DisplayGamut`（ワイルドカードの無い `match` は `E0004`）
+- doctest: `checked_duration_since`（`Some` と `None`）、`DisplayHdrInfo`（構造体式は `E0639`）、`DisplayGamut`（ワイルドカードの無い `match` は `E0004`）
 - `display_info.rs` の `mod tests`: `non_finite_luminance_is_none`・`non_finite_headroom_is_none`・`non_finite_chromaticity_component_makes_field_none`・`finite_values_are_kept_bit_for_bit`・`absent_values_stay_absent`・`constructors_keep_field_order`・`timestamp_difference`・`timestamp_order_and_round_trip`
 
 ## 確かめ方

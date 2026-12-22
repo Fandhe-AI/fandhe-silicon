@@ -65,14 +65,6 @@ fn finite_pair(value: Option<[f32; 2]>) -> Option<[f32; 2]> {
 /// 表示装置の輝度。
 ///
 /// 値を作るときに有限でない数は `None` になる。
-///
-/// ```
-/// use fandhe_silicon_core::graphics::DisplayLuminance;
-/// let l = DisplayLuminance::__backend_new(Some(f32::INFINITY), Some(600.0), Some(f32::NAN), None);
-/// assert_eq!(l.max_nits, None);
-/// assert_eq!(l.max_full_frame_nits, Some(600.0));
-/// assert_eq!(l.min_nits, None);
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct DisplayLuminance {
