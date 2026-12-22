@@ -25,6 +25,30 @@ struct Progress {
     pending: Option<Pending>,
 }
 
+/// [`StubCollective`] と [`StubRead`] が共有する、報告の進み具合と結果。
+///
+/// `reports` は `report_done`・`report_failed` の呼び出しをまたいで持つ。完了の値で終わりを
+/// 見た側が次にこの錠を取ると、下の数と印もそろって見える。
+#[derive(Default)]
+struct Outcome {
+    reports: Mutex<Reports>,
+    results: OnceLock<Vec<Vec<u8>>>,
+}
+
+#[derive(Default)]
+struct Reports {
+    /// 戻った `report_done` の数。
+    done: usize,
+    /// 失敗か、全部の報告の前の手放し。立った後は `poll` が `Complete` を返さない。
+    broken: bool,
+}
+
+impl Outcome {
+    fn lock(&self) -> MutexGuard<'_, Reports> {
+        self.reports.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// 模擬の集合通信 1 回分。全部の rank の報告の前に落とすと、先の失敗が無ければ `BackendFailure` になる。
 pub struct StubCollective {
     operation: __BackendCollectiveOperation,
@@ -32,7 +56,7 @@ pub struct StubCollective {
     /// 添字は rank。使用の表の鍵にする。
     handles: Vec<BufferHandle>,
     progress: Mutex<Progress>,
-    results: Arc<OnceLock<Vec<Vec<u8>>>>,
+    outcome: Arc<Outcome>,
 }
 
 impl StubCollective {
@@ -76,7 +100,7 @@ impl StubCollective {
                 ended: vec![false; size],
                 pending: Some(Pending { buffers, work }),
             }),
-            results: Arc::new(OnceLock::new()),
+            outcome: Arc::default(),
         })
     }
 
@@ -118,9 +142,12 @@ impl StubCollective {
         if let Some(Pending { mut buffers, work }) = pending {
             work(&mut buffers);
             // `pending` を取り出せるのは 1 回だけなので、ここは必ず空。
-            let _ = self.results.set(buffers);
+            let _ = self.outcome.results.set(buffers);
         }
-        self.operation.report_done(rank)
+        let mut reports = self.outcome.lock();
+        self.operation.report_done(rank)?;
+        reports.done += 1;
+        Ok(())
     }
 
     /// `rank` の仕事が `error` で失敗する。以後 `work` は流れない。
@@ -137,7 +164,10 @@ impl StubCollective {
         };
         // `work` の後始末は錠の外で行う。
         drop(pending);
-        self.operation.report_failed(rank, error)
+        let mut reports = self.outcome.lock();
+        self.operation.report_failed(rank, error)?;
+        reports.broken = true;
+        Ok(())
     }
 
     /// `rank` のバッファを読む投入。使用の表の照らしを通ったときだけ受ける。待たない。
@@ -154,7 +184,7 @@ impl StubCollective {
         self.uses.check(handle, after)?;
         Ok(StubRead {
             completion: self.operation.completion(),
-            results: Arc::clone(&self.results),
+            outcome: Arc::clone(&self.outcome),
             index,
         })
     }
@@ -171,30 +201,42 @@ impl StubCollective {
     }
 }
 
+/// 全部の報告の前の手放しを記録する。`operation` はこの後に落ちて失敗になる。
+impl Drop for StubCollective {
+    fn drop(&mut self) {
+        let mut reports = self.outcome.lock();
+        if reports.done < self.handles.len() {
+            reports.broken = true;
+        }
+    }
+}
+
 /// [`StubCollective::read`] が受けた投入。
 pub struct StubRead {
     completion: CollectiveCompletion,
-    results: Arc<OnceLock<Vec<Vec<u8>>>>,
+    outcome: Arc<Outcome>,
     index: usize,
 }
 
 impl StubRead {
-    /// 待たずに、`work` を流した後のその rank のバッファの写しを返す。結果が無い間は `Ok(None)`。
+    /// 待たずに、`work` を流した後のその rank のバッファの写しを返す。
+    ///
+    /// 全部の rank の成功の報告がそろうまでは `Ok(None)`。成功の経路では完了を見たことにしない。
     ///
     /// # Errors
     ///
     /// 集合通信が失敗していれば、`CollectiveCompletion::poll` と同じ値。
     pub fn bytes(&self) -> Result<Option<Vec<u8>>, ContractError> {
-        // 結果があるときは `poll` を呼ばない（`Complete` を返すと完了を見たことになる）。
-        if let Some(bytes) = self.copy() {
-            return Ok(Some(bytes));
+        let reports = self.outcome.lock();
+        let results = self.outcome.results.get();
+        if let Some(results) = results.filter(|results| results.len() == reports.done) {
+            return Ok(results.get(self.index).cloned());
         }
-        self.completion.poll()?;
-        Ok(self.copy())
-    }
-
-    fn copy(&self) -> Option<Vec<u8>> {
-        self.results.get()?.get(self.index).cloned()
+        // `poll` は `Complete` を返すと完了を見たことになるので、失敗の後にだけ呼ぶ。
+        if reports.broken {
+            self.completion.poll()?;
+        }
+        Ok(None)
     }
 }
 
@@ -211,4 +253,42 @@ fn end(progress: &mut Progress, index: usize) -> Result<(), ContractError> {
 
 fn invalid(reason: &str) -> ContractError {
     ContractError::InvalidArgument(format!("stub collective: {reason}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::BackendKind;
+    use crate::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+    use crate::stub_device::StubDevice;
+
+    /// `work` の後、報告がそろう前の状態を作る。並行の `finish` の途中に当たる。
+    #[test]
+    fn bytes_waits_for_every_report() {
+        let devices = [(), ()].map(|()| {
+            StubDevice::new(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::Shared,
+            })
+        });
+        let borrowed: [&dyn Device; 2] = [&devices[0], &devices[1]];
+        let group = CollectiveGroup::new("workers", &borrowed).expect("group");
+        let stub =
+            StubCollective::new(&group, vec![vec![1], vec![2]], Box::new(|_| {})).expect("stub");
+        let completion = stub.arrive(0).expect("arrive");
+        stub.arrive(1).expect("arrive");
+        let read = stub.read(0, &[&completion]).expect("read");
+
+        stub.outcome
+            .results
+            .set(vec![vec![3], vec![3]])
+            .expect("set");
+        assert_eq!(read.bytes(), Ok(None));
+        stub.finish(0).expect("finish");
+        assert_eq!(read.bytes(), Ok(None));
+        stub.finish(1).expect("finish");
+        assert_eq!(read.bytes(), Ok(Some(vec![3])));
+        assert!(stub.read(0, &[]).is_err());
+    }
 }

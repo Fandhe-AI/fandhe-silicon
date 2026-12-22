@@ -141,7 +141,7 @@ feature `native-blocking-wait` の試験。
 | `finish` | その rank の成功。全部の rank の `arrive` の前は `InvalidArgument`。最後の呼び出しが `work` を 1 回だけ流してから報告する |
 | `fail` | その rank の失敗。以後 `work` は流れない |
 | `read` | 使用の表の `check` を通ったときだけ `StubRead` を返す |
-| `StubRead::bytes` | 待たずに、結果があればその写し、失敗なら `Err`、ほかは `Ok(None)` |
+| `StubRead::bytes` | 待たずに、全部の rank の成功の報告の後は結果の写し、失敗なら `Err`、ほかは `Ok(None)`。成功の経路では完了を見たことにしない |
 
 `finish`・`fail` を呼んだ rank への `finish`・`fail` と、`rank >= size` は `InvalidArgument`。全部の rank の報告の前に `StubCollective` を落とすと、先の失敗が無ければ `BackendFailure` になる。
 
@@ -163,10 +163,13 @@ feature `native-blocking-wait` の試験。
 | `a_group_of_one_completes_with_rank_zero` | 1 個の group は rank 0 だけで完了する |
 | `bad_arguments_and_repeated_calls_are_rejected` | バッファの数の違い・`rank >= size`・2 回目の呼び出しを拒む |
 
+`crates/core/src/stub_collective.rs` の単体試験 `bytes_waits_for_every_report` は、結果があっても報告がそろうまで `bytes` が `Ok(None)` を返し、`bytes` の後も `after` の無い `read` を拒むことを示す。
+
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_group`
 - `cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_stub`
 - `cargo test -p fandhe-silicon-core --lib collective`
+- `cargo test -p fandhe-silicon-core --features test-support --lib stub_collective`
 - `cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collective`
 - `cargo test -p fandhe-silicon-core --doc collective`
