@@ -21,3 +21,10 @@ fn backend_cuda_module_is_visible() {
     #[allow(unused_imports)]
     use fandhe_silicon_contract::backend_cuda;
 }
+
+#[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
+#[test]
+fn backend_gl_module_is_visible() {
+    #[allow(unused_imports)]
+    use fandhe_silicon_contract::backend_gl;
+}

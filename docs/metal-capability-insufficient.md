@@ -104,6 +104,36 @@ module `requirement_render_device_tests`（cfg は `test`・`graphics`・`fault-
 | `a_render_pipeline_keeps_the_declared_requirements` | 空の宣言と、満たす機能の `S1` を 2 件重ねた宣言 | 空は空の列、後者はまとめた列と device の識別子を持ち、表が 2 件増え、深度つきの項目の深度は `Depth32Float` |
 | `the_render_input_checks_come_before_the_capability_check` | 重複した slot と不足の宣言・`S0` の宣言、ロストの後の同じ入力 | `InvalidArgument`・`merge_requirements` と同じ `InvalidArgument`・`DeviceLost`。表は不変 |
 
+## 描画の記録の当て直し
+
+`draw`・`draw_ex` は、引数の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直す。
+
+| 順 | 照らすもの | 外れたときの値 |
+| -- | ---------- | -------------- |
+| 1 | ロスト | `DeviceLost` |
+| 2 | 記録先・パイプライン・頂点バッファの device の識別子 | `DeviceMismatch` |
+| 3 | 記録先が持つ拒否の値 | その値 |
+| 4 | 記録先・パイプライン・頂点バッファの表 | `InvalidArgument` |
+| 5 | 引数の値（定数・配置・頂点数・形式） | `InvalidArgument` |
+| 6 | handle の要求 | 最初の不足 1 件の `CapabilityInsufficient` |
+
+- 拒否は何も記録せず、記録先は続けて使える
+
+device の要る試験（`render_draw_device_tests`。cfg は `test` と `graphics`。どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]`）:
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `draw_and_draw_ex_recheck_the_pipeline_requirements_before_recording` | `feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る handle を `draw`、定数なしの `draw_ex`、定数 1 件の `draw_ex` へ（記録の前と後の 2 回） | `CapabilityInsufficient { required: S1, actual: Unsupported }` で記録は増えず、同じ記録先に元の handle で記録できる |
+| `draw_checks_the_arguments_before_the_pipeline_requirements` | 不足する handle に、別の device の頂点バッファ・拒否の値を持つ記録先・超過する頂点数・配置に無い slot の定数・色の形式の違う記録先を 1 つずつ組にする | それぞれ `DeviceMismatch`・記録先の値・`InvalidArgument` が先に返り、記録は不変 |
+
+流し方:
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_device_tests
+```
+
+macOS では 18 件が `ignored` と数えられ、macOS 以外では 0 件になる。
+
 ## 公開の口からの実の不足（5/6）
 
 `Device::compute()` の `create_pipeline_with_requirements` と、`Profile::Graphics` の device の `graphics()` の宣言つきの 2 つの生成に、`feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る宣言を渡す。この機能は Metal では常に `Unsupported` を返す。

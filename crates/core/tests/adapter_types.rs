@@ -8,7 +8,7 @@ use fandhe_silicon_core::adapter::{
     PowerPreference, UnavailableReason,
 };
 use fandhe_silicon_core::capability::BackendKind;
-use fandhe_silicon_core::error::UnsupportedReason;
+use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 const ALL_DEVICE_TYPES: [DeviceType; 5] = [
     DeviceType::Other,
@@ -263,4 +263,66 @@ fn info_value_and_reason_stay_non_exhaustive() {
     assert_eq!(names, ["known", "unavailable", "unavailable", "failed"]);
     assert_eq!(reason_name(UnavailableReason::NoSource), "no-source");
     assert_eq!(reason_name(UnavailableReason::NotExposed), "not-exposed");
+}
+
+// DEV-247
+#[test]
+fn unified_memory_decides_type() {
+    let table = [
+        (Some(true), DeviceType::IntegratedGpu),
+        (Some(false), DeviceType::DiscreteGpu),
+        (None, DeviceType::Other),
+    ];
+    for (input, expected) in table {
+        assert_eq!(DeviceType::from_unified_memory(input), expected);
+    }
+}
+
+// DEV-246
+#[test]
+fn physical_device_type_maps_known_values() {
+    let table = [
+        (0, DeviceType::Other),
+        (1, DeviceType::IntegratedGpu),
+        (2, DeviceType::DiscreteGpu),
+        (3, DeviceType::VirtualGpu),
+        (4, DeviceType::Cpu),
+        (i32::MIN, DeviceType::Other),
+        (-1, DeviceType::Other),
+        (5, DeviceType::Other),
+        (1_000_000, DeviceType::Other),
+        (i32::MAX, DeviceType::Other),
+    ];
+    for (input, expected) in table {
+        assert_eq!(DeviceType::from_physical_device_type(input), expected);
+    }
+}
+
+// DEV-248
+#[test]
+fn integrated_attribute_accepts_zero_and_one() {
+    let table = [(1, DeviceType::IntegratedGpu), (0, DeviceType::DiscreteGpu)];
+    for (input, expected) in table {
+        let got = DeviceType::from_integrated_attribute("read_attribute", Ok(input));
+        assert!(matches!(got, Ok(t) if t == expected), "{input}: {got:?}");
+    }
+}
+
+// DEV-246
+#[test]
+fn integrated_attribute_failure_is_device_unavailable() {
+    let table = [
+        (Ok(i32::MIN), "read_attribute: unexpected value"),
+        (Ok(-1), "read_attribute: unexpected value"),
+        (Ok(2), "read_attribute: unexpected value"),
+        (Ok(i32::MAX), "read_attribute: unexpected value"),
+        (Err("code 3".to_string()), "read_attribute: code 3"),
+    ];
+    for (input, expected) in table {
+        let got = DeviceType::from_integrated_attribute("read_attribute", input);
+        let Err(ContractError::DeviceUnavailable(s)) = got else {
+            panic!("DeviceUnavailable ではない: {got:?}");
+        };
+        assert_eq!(s, expected);
+    }
 }

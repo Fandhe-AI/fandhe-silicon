@@ -446,6 +446,12 @@ injected_provider! {
     VulkanNoPhysicalDeviceProvider => injected_from(first_physical_device::<u8>(&[]));
     /// 要求を満たす queue family が無い失敗を差し込む入口。実際の故障ではなく、feature `fault-injection` の裏にある。
     VulkanNoQueueFamilyProvider => injected_from(select_queue_family(&[], Profile::ComputeOnly));
+    /// `dynamicRendering` が無い失敗を差し込む入口。実際の故障ではなく、feature `fault-injection` の裏にある。
+    VulkanNoDynamicRenderingProvider => injected_from(required_dynamic_rendering(
+        Profile::Graphics,
+        vk::API_VERSION_1_3,
+        || false,
+    ));
     /// logical device の作成の失敗を差し込む入口。実際の故障ではなく、feature `fault-injection` の裏にある。
     VulkanCreateDeviceFailsProvider => mark_injected(vk_failure(
         "create_device",
@@ -514,6 +520,35 @@ fn select_queue_family(
                     .into(),
             )
         })
+}
+
+/// `dynamicRendering` を有効にして device を作るかを返す。
+///
+/// `Profile::Graphics` 以外は `Ok(false)`。`read_feature` を呼ぶのは、`Profile::Graphics` で実効の版が
+/// 1.3 以上のときだけで、呼び出しは 1 回。
+/// `Profile::Graphics` で版が 1.3 未満か、`read_feature` が偽を返すと `DeviceUnavailable`。
+#[cfg_attr(not(any(test, feature = "fault-injection")), allow(dead_code))]
+fn required_dynamic_rendering(
+    profile: Profile,
+    effective_version: u32,
+    read_feature: impl FnOnce() -> bool,
+) -> Result<bool, ContractError> {
+    match profile {
+        Profile::Graphics => {
+            if !api_version_at_least_1_3(effective_version) {
+                return Err(ContractError::DeviceUnavailable(
+                    "get_physical_device_properties: Profile::Graphics requires Vulkan 1.3".into(),
+                ));
+            }
+            if !read_feature() {
+                return Err(ContractError::DeviceUnavailable(
+                    "get_physical_device_features2: dynamicRendering is not supported".into(),
+                ));
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// device の作成で有効にする機能。
@@ -5137,6 +5172,59 @@ mod tests {
             assert!(matches!(&r, Err(ContractError::DeviceUnavailable(_))));
         }
         assert!(select_queue_family(&[], Profile::ComputeOnly).is_err());
+    }
+
+    #[test]
+    fn required_dynamic_rendering_accepts_a_supporting_device() {
+        for version in [(1 << 22) | (3 << 12), (1 << 22) | (4 << 12)] {
+            let mut calls = 0;
+            let r = required_dynamic_rendering(Profile::Graphics, version, || {
+                calls += 1;
+                true
+            });
+            assert!(matches!(r, Ok(true)));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn required_dynamic_rendering_rejects_a_missing_feature() {
+        let r = required_dynamic_rendering(Profile::Graphics, (1 << 22) | (3 << 12), || false);
+        assert!(
+            matches!(&r, Err(ContractError::DeviceUnavailable(m)) if m.starts_with("get_physical_device_features2: "))
+        );
+    }
+
+    #[test]
+    fn required_dynamic_rendering_rejects_an_old_version_without_reading() {
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        for version in [1 << 22, (1 << 22) | (2 << 12), (1 << 29) | V1_3] {
+            let r =
+                required_dynamic_rendering(Profile::Graphics, version, || panic!("must not read"));
+            assert!(
+                matches!(&r, Err(ContractError::DeviceUnavailable(m)) if m.starts_with("get_physical_device_properties: "))
+            );
+        }
+    }
+
+    #[test]
+    fn required_dynamic_rendering_ignores_compute_only() {
+        for version in [1 << 22, (1 << 22) | (3 << 12)] {
+            let r = required_dynamic_rendering(Profile::ComputeOnly, version, || {
+                panic!("must not read")
+            });
+            assert!(matches!(r, Ok(false)));
+        }
+    }
+
+    #[test]
+    fn select_queue_family_graphics_without_a_graphics_family_is_device_unavailable() {
+        let fams = [
+            family(vk::QueueFlags::COMPUTE, 1),
+            family(vk::QueueFlags::GRAPHICS, 1),
+        ];
+        let r = select_queue_family(&fams, Profile::Graphics);
+        assert!(matches!(&r, Err(ContractError::DeviceUnavailable(_))));
     }
 
     #[test]
