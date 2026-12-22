@@ -50,6 +50,9 @@ fn array(binding: u32, count: u32) -> BindingDeclaration {
 }
 
 /// 束縛の組の配置を作り、`entries()` の `binding` の番号を並べて `BindingLayout` にする。
+///
+/// 配列の束縛を要素の数で展開せず 1 束縛として並べる変換は、このヘルパーが行う。
+/// このヘルパーを使う試験が確かめるのは、`BindGroupLayout::entries()` の保持する件数と `validate_declared_operands` の判定まで。
 fn layout_of(entries: &[BindingDeclaration]) -> BindingLayout {
     let group = BindGroupLayout::__backend_new(0, &BindGroupLayoutDescriptor::new(entries));
     BindingLayout::new(group.entries().iter().map(|d| d.binding).collect())
