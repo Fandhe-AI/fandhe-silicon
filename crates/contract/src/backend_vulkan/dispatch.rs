@@ -94,7 +94,8 @@ pub(super) struct KernelFacts {
     pub(super) constant_bytes: usize,
     pub(super) local_size: [u32; 3],
     pub(super) threadgroup_memory_bytes: u32,
-    /// 真なら、dispatch の y・z が 1 で、`storage_slots` のバッファが互いに別であることを記録の時点で求める。
+    /// 真なら、dispatch の y・z が 1 で、x と `LocalSize` の x の積が `u32` に収まり、`storage_slots` のバッファが
+    /// 互いに別であることを記録の時点で求める。
     pub(super) writes_by_x_only: bool,
 }
 
@@ -230,8 +231,8 @@ pub(super) fn check_binding_offsets(
 /// 記録と実行の形がカーネルの事実に合うことを照らす。
 ///
 /// 番号の束縛、定数のバイト数（事実以上）、`LocalSize`、共有メモリの合計（事実と等しい）の順に `InvalidArgument`。
-/// `writes_by_x_only` のカーネルは、続けて `dims` の y・z が 1 であることと、カーネルの番号に同じバッファが
-/// 2 回渡されていないことを照らす。下位の dispatch でのデータ競合を防ぐ前提。
+/// `writes_by_x_only` のカーネルは、続けて `dims` の y・z が 1 であること、`dims` の x と `LocalSize` の x の積が
+/// `u32` に収まること、カーネルの番号に同じバッファが 2 回渡されていないことを照らす。下位の dispatch でのデータ競合を防ぐ前提。
 pub(super) fn check_kernel_facts(
     facts: &KernelFacts,
     record: &DispatchRecord,
@@ -274,13 +275,19 @@ pub(super) fn check_kernel_facts(
     Ok(())
 }
 
-/// `dims` の y・z が 1 で、カーネルの番号のバッファが互いに別であることを照らす。
+/// `dims` の y・z が 1 で、x と `LocalSize` の x の積が `u32` に収まり、カーネルの番号のバッファが互いに別である
+/// ことを照らす。積が `u32` を超えると `GlobalInvocationId.x` が折り返し、同じ要素への書き込みが競合する。
 ///
 /// `offset` を比べないのは、`binding_writes` がどの束縛にもバッファの末尾までを書くため。
 fn check_x_only_writes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {
     let [_, y, z] = record.dims;
     if y != 1 || z != 1 {
         return Err(invalid("dispatch_dims y and z must be 1 for this kernel"));
+    }
+    if record.dims[0].checked_mul(facts.local_size[0]).is_none() {
+        return Err(invalid(
+            "dispatch_dims x times the kernel local size x must fit in u32 for this kernel",
+        ));
     }
     // `record.buffers` は slot の昇順なので、組は小さい番号から当たる。
     let mut used = record
@@ -620,6 +627,28 @@ mod tests {
         );
         for dims in [[1, 2, 1], [1, 1, 2]] {
             let r = x_only_record(&both, dims);
+            assert_eq!(check_x_only(&X_ONLY, &r), Err(over.clone()));
+            assert_eq!(check_x_only(&other, &r), Ok(()));
+        }
+    }
+
+    #[test]
+    fn x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32() {
+        let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
+        let over = rejected(
+            "dispatch_ex: dispatch_dims x times the kernel local size x must fit in u32 for this kernel",
+        );
+        let other = KernelFacts {
+            writes_by_x_only: false,
+            ..X_ONLY
+        };
+        let largest = u32::MAX / X_ONLY.local_size[0];
+        assert_eq!(
+            check_x_only(&X_ONLY, &x_only_record(&both, [largest, 1, 1])),
+            Ok(())
+        );
+        for x in [largest + 1, u32::MAX] {
+            let r = x_only_record(&both, [x, 1, 1]);
             assert_eq!(check_x_only(&X_ONLY, &r), Err(over.clone()));
             assert_eq!(check_x_only(&other, &r), Ok(()));
         }

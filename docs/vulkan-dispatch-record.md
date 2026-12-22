@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`writes_by_x_only` が真のカーネルは、続けて `dispatch_dims` の y・z と、`storage_slots` のバッファの重なり | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`writes_by_x_only` が真のカーネルは、続けて `dispatch_dims` の y・z と、x の invocation の総数と、`storage_slots` のバッファの重なり | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -48,9 +48,11 @@ private spec 側の記録に従う（ポインタのみ）。
 | `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | 真 |
 | `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | 真 |
 
-`writes_by_x_only` が真の行で追加で返る `InvalidArgument` の文は次の 2 つ。上から順に照らす。
+`writes_by_x_only` が真の行で追加で返る `InvalidArgument` の文は次の 3 つ。上から順に照らす。
 
 - `dispatch_ex: dispatch_dims y and z must be 1 for this kernel`。`dispatch_dims` が `[x, 1, 1]` の形でないとき
+- `dispatch_ex: dispatch_dims x times the kernel local size x must fit in u32 for this kernel`。`dispatch_dims` の x と
+  `LocalSize` の x の積が `u32` に収まらないとき
 - `dispatch_ex: kernel storage buffer slots <a> and <b> share a buffer`。`storage_slots` の `a` と `b`（`a` が小さい側）の
   `buffer_id` と `generation` がそろって一致するとき。`offset` の値は見ない。`storage_slots` に無い slot は比べない
 
@@ -141,6 +143,7 @@ dispatch 1 件は、次の順で記録する。
 | `backend_vulkan.rs` の `mod copy_clear_tests` | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | バリアの段と access の値 |
 | `dispatch.rs` の `mod tests` | `binding_writes_cover_the_rest_of_each_buffer_in_slot_order` | 書き込みの長さと順 |
 | 同上 | `x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one` | y・z の拒否と、欄が偽の事実では通ること |
+| 同上 | `x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32` | 積が収まる最大の x の受け入れと超える x の拒否、欄が偽の事実では通ること |
 | 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
 | 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
 
