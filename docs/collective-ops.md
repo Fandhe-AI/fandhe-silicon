@@ -9,8 +9,11 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | 要求の型と検査 | `crates/core/src/collective/request.rs` |
 | 突き合わせの表 | `crates/core/src/collective/matching.rs` |
 | 使用の表の照らしと登録 | `crates/core/src/collective/completion.rs` |
+| CPU の参照 | `crates/core/src/parity/collective_reference.rs` |
 | 公開テスト | `crates/core/tests/collective_match.rs` |
+| CPU の参照の公開テスト | `crates/core/tests/collective_ops.rs` |
 | 公開のパス | `fandhe_silicon_core::collective::{CollectiveRequest, CollectiveRange, ReduceOp}` |
+| CPU の参照の公開のパス | `fandhe_silicon_core::parity::collective_reference`（feature `test-support`） |
 | 背後実装の口（`#[doc(hidden)]`） | `fandhe_silicon_core::collective::{__BackendCollectiveMatcher, __BackendCollectiveMatch, __BackendCollectiveBuffer, __BackendCollectiveDependency}` |
 | feature | 型は条件なし。`collective_match` は `test-support`。上限つきの待ちの試験は `native-blocking-wait` も要る |
 
@@ -62,6 +65,19 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 - 突き合わせの表を落とすと、`Some` になっていない投入の完了の値は `BackendFailure` になり、そのバッファは使用の表から外れる。`Some` で返した `operation` には触れない。
 - 呼び手が守ることは `__BackendCollectiveMatcher::submit` の rustdoc のとおり。
 
+## CPU の参照
+
+入力と返しはバイト列。`inputs[r]` が rank `r` の入力。拒むときは `InvalidArgument`。
+
+| 関数 | 返し | 拒む入力 |
+| ---- | ---- | -------- |
+| `reference_all_reduce` | 全部の入力を要素ごとに `op` で合わせた結果 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、整数の `Mean` |
+| `reference_all_gather` | 入力を rank の順に並べた列 | 入力が無い、長さが 0・そろわない |
+| `reference_reduce_scatter` | 和を入力の数で等分し、添字 `r` に rank `r` の区間を入れた列 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、要素数が入力の数で割り切れない |
+| `reference_copy_from_rank` | rank `source` の入力 | 入力が無い、長さが 0・そろわない、`source` が入力の数以上 |
+
+整数の `Sum` は `wrapping_add` で足す（`U32` の `u32::MAX`・2・3 は 4、`I32` の `i32::MAX`・1 は `i32::MIN`）。`F32`・`F16` の和と平均は、rank 0 から順に f64 で足し（平均は f64 で割り）、要素の型へ 1 回だけ丸める。
+
 ## 試験
 
 | 試験 | 示す動き |
@@ -84,8 +100,13 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `dropping_the_matcher_fails_waiting_submissions_and_frees_their_buffers` | 手放しで、そろっていない投入が失敗して表から外れ、そろった分は残る |
 | `an_element_count_not_divisible_by_the_group_size_is_rejected` | 割り切れない要素数を拒む |
 | `a_send_without_its_receive_times_out` | 相手の無い `Send` の上限つきの待ちは `Timeout` で、相手が来て報告がそろうと `Ok`（`native-blocking-wait`） |
+| `reduction_references_have_fixed_values` | `U32`・`I32`・`F32`・`F16` の合わせた結果が固定の値と一致する |
+| `a_nan_in_any_rank_gives_a_nan` | どの rank の NaN も、4 つの演算の結果の同じ要素を NaN にする |
+| `copying_references_follow_the_rank_order` | 並べる・写す・分ける結果が rank の順になり、範囲外の `source` を拒む |
+| `references_reject_unusable_inputs` | 使えない入力を `InvalidArgument` で拒む |
 
 ## 確かめ方
 
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_match`
 - `cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_match`
+- `cargo test -p fandhe-silicon-core --features test-support --test collective_ops`
