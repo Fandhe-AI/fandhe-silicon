@@ -7,7 +7,7 @@
 - 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
-- 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）
+- 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）・`BackendKind`・`Capabilities`（`fandhe_silicon_core::capability`）・`ContractError`（`fandhe_silicon_core::error`）・`AdapterInfo`・`AdapterOptions`・`FeatureLevel`・`FeatureLevelSupport`・`NoSurface`（`fandhe_silicon_core::adapter`）・`Device`・`DeviceRequest`（`fandhe_silicon_core::device`）
 
 ## 記述子と閾値の型（2/8）
 
