@@ -43,6 +43,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 - device を作る 2 つの method は `&self` を取り、呼んだ後も adapter の値は呼び手に残る
 - 作成が `Ok` を返した adapter は、以後の作成に `ContractError::InvalidArgument` を返す。`Err` で終わった作成は回数に数えない
 - 元の `Instance` の値が破棄された後も、adapter から device を作れるようにする
+- 返した device は、`Instance`・`Adapter` の値が破棄された後も使えるように保つ
 - コールバックは 1 回だけ実行する。要求を見るだけで拒めるときは method が戻る前に実行し、渡す `Result` はその場で返す method の戻り値と揃える
 - `feature_level_support` の既定の実装は `info().backend` から答える
 - `dyn Adapter`・`dyn Instance` は `&dyn Any` へ変換でき、`downcast_ref` で実装の型を参照できる
@@ -55,7 +56,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 | `adapter_callback_is_called_once_with_the_sync_value` | adapter のコールバックは成功でも拒否でも 1 回で、操作から戻った時点で呼ばれ、値がその場で返す形と同じ |
 | `device_callback_is_called_once_with_the_sync_value` | device のコールバックの同じ 3 点（成功・作成の失敗・背後実装の食い違い） |
 | `adapter_creates_one_device_and_allows_retry_after_failure` | 食い違いは `InvalidCombination`、失敗の後は呼び直せ、成功の後は `InvalidArgument` |
-| `adapter_works_after_the_instance_is_dropped` | instance を落とした後も device を作れる |
+| `adapter_works_after_the_instance_is_dropped` | instance を落とした後も device を作れ、adapter を落とした後もその device を使える |
 | `trait_objects_are_send_and_sync` | 4 つの trait object が `Send + Sync` |
 | `concrete_types_are_reachable_through_any` | `dyn Adapter`・`dyn Instance` から実装の型を参照できる |
 | `default_feature_level_support_answers_from_the_adapter_backend` | 背後実装の種類 5 と段階 2 の 10 組の答え |

@@ -168,7 +168,7 @@ pub type RequestDeviceCallback = Box<dyn FnOnce(Result<Box<dyn Device>, Contract
 /// - device を作る 2 つの method は `&self` を取り、呼んだ後も adapter の値は呼び手に残る。
 /// - 作成が `Ok` を返した adapter は、以後の作成に `ContractError::InvalidArgument` を返す。
 ///   `Err` で終わった作成は回数に数えない。
-/// - 実装は、元の `Instance` の値が破棄された後も device を作れるようにする。
+/// - 実装は、`Instance` の破棄後も device を作れ、返した device を `Instance`・`Adapter` の破棄後も使えるようにする。
 /// - `dyn Adapter` は `&dyn Any` へ変換でき、`downcast_ref` で実装の型を参照できる。
 pub trait Adapter: Capabilities + Any + Send + Sync {
     /// adapter の情報を返す。

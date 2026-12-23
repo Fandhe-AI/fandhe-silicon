@@ -253,6 +253,7 @@ fn adapter_works_after_the_instance_is_dropped() {
         .expect("mock adapter");
     drop(instance);
     let device = adapter.request_device(good_request()).expect("device");
+    drop(adapter);
     assert_eq!(device.backend(), BackendKind::Vulkan);
 }
 
