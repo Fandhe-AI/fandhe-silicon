@@ -108,6 +108,12 @@ fn a_nan_in_any_rank_gives_a_nan() {
     }
 }
 
+#[track_caller]
+fn assert_invalid<T: std::fmt::Debug>(got: Result<T, fandhe_silicon_core::error::ContractError>) {
+    use fandhe_silicon_core::error::ContractError::InvalidArgument;
+    assert!(matches!(got, Err(InvalidArgument(_))), "{got:?}");
+}
+
 // MEM-159・MEM-160・MEM-161
 #[test]
 fn copying_references_follow_the_rank_order() {
@@ -118,7 +124,7 @@ fn copying_references_follow_the_rank_order() {
         Ok((1..=12).collect::<Vec<u8>>())
     );
     assert_eq!(reference_copy_from_rank(&all, 1), Ok(vec![5, 6, 7, 8]));
-    assert!(reference_copy_from_rank(&all, 3).is_err());
+    assert_invalid(reference_copy_from_rank(&all, 3));
     let words = [u32s(&[1, 2, 3, 4]), u32s(&[10, 20, 30, 40])];
     assert_eq!(
         reference_reduce_scatter(&slices(&words), DType::U32),
@@ -130,12 +136,22 @@ fn copying_references_follow_the_rank_order() {
 #[test]
 fn references_reject_unusable_inputs() {
     let sum = |inputs: &[&[u8]], dtype| reference_all_reduce(inputs, dtype, ReduceOp::Sum);
-    assert!(sum(&[], DType::U32).is_err());
-    assert!(sum(&[&[], &[]], DType::U32).is_err());
-    assert!(sum(&[&[0; 4], &[0; 8]], DType::U32).is_err());
-    assert!(sum(&[&[0; 6]], DType::U32).is_err());
-    assert!(sum(&[&[0; 4]], DType::Bool).is_err());
-    assert!(reference_all_reduce(&[&[0; 4]], DType::U32, ReduceOp::Mean).is_err());
-    assert!(reference_all_gather(&[&[0; 4], &[0; 8]]).is_err());
-    assert!(reference_reduce_scatter(&[&[0; 4], &[0; 4]], DType::U32).is_err());
+    assert_invalid(sum(&[], DType::U32));
+    assert_invalid(sum(&[&[], &[]], DType::U32));
+    assert_invalid(sum(&[&[0; 4], &[0; 8]], DType::U32));
+    assert_invalid(sum(&[&[0; 6]], DType::U32));
+    assert_invalid(sum(&[&[0; 4]], DType::Bool));
+    assert_invalid(reference_all_reduce(&[&[0; 4]], DType::U32, ReduceOp::Mean));
+    assert_invalid(reference_all_gather(&[]));
+    assert_invalid(reference_all_gather(&[&[], &[]]));
+    assert_invalid(reference_all_gather(&[&[0; 4], &[0; 8]]));
+    assert_invalid(reference_reduce_scatter(&[&[0; 4], &[0; 4]], DType::U32));
+    assert_invalid(reference_reduce_scatter(&[], DType::U32));
+    assert_invalid(reference_reduce_scatter(&[&[], &[]], DType::U32));
+    assert_invalid(reference_reduce_scatter(&[&[0; 4], &[0; 8]], DType::U32));
+    assert_invalid(reference_reduce_scatter(&[&[0; 6]], DType::U32));
+    assert_invalid(reference_reduce_scatter(&[&[0; 4]], DType::Bool));
+    assert_invalid(reference_copy_from_rank(&[], 0));
+    assert_invalid(reference_copy_from_rank(&[&[], &[]], 0));
+    assert_invalid(reference_copy_from_rank(&[&[0; 4], &[0; 8]], 0));
 }
