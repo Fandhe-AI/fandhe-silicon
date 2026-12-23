@@ -9,7 +9,9 @@ use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
 use fandhe_silicon_core::decision::{
     DataScale, Decision, DecisionInput, Residency, RouteCandidate, RouteOutput, ScalarKind, decide,
 };
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::device::{Device, DeviceProvider, DeviceRequest};
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::error::ContractError;
 
 /// 決定表に渡すデータ規模。
@@ -28,11 +30,13 @@ pub fn decision_for(level: CapabilityLevel) -> Decision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailFastError {
     /// `request` の失敗。受けた値のまま持つ。
+    #[cfg(feature = "sync-request")]
     Request(ContractError),
     /// 決定表が経路の候補を返さなかった。受けた `Decision` のまま持つ。
     NoRoute(Decision),
 }
 
+#[cfg(feature = "sync-request")]
 /// fail-fast の模擬の device の取得。名指した provider の `request` を 1 回だけ呼び、失敗は値のまま返す。
 pub fn request_or_fail<P: DeviceProvider>(
     req: DeviceRequest,

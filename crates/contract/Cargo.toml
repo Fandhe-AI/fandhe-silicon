@@ -40,15 +40,17 @@ native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait"]
 # 共通の crate の同名の feature へ転送し、Metal の背後実装の描画先と描画のパイプラインの作成のために objc2-metal の 3 つの header の feature を有効にし、描画の記録先の作成のために 3 つを足す。
 graphics = ["fandhe-silicon-core/graphics", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLRenderPipeline", "objc2-metal?/MTLTexture", "objc2-metal?/MTLRenderPass", "objc2-metal?/MTLRenderCommandEncoder", "objc2-metal?/MTLDepthStencil"]
 ext-interop = ["fandhe-silicon-core/ext-interop"]
+# 共通の crate の同名の feature（同期の request の口）へ転送する。背後実装の feature が有効にする。
+sync-request = ["fandhe-silicon-core/sync-request"]
 # backend-* は共通契約の入口（contract-core）を前提とする。artifact-inspection は Metal の成果物を検査するため backend-metal を要求する。
-backend-metal = ["contract-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics"]
-backend-vulkan = ["contract-core", "dep:ash"]
-backend-cuda = ["contract-core", "dep:cudarc"]
+backend-metal = ["contract-core", "sync-request", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics"]
+backend-vulkan = ["contract-core", "sync-request", "dep:ash"]
+backend-cuda = ["contract-core", "sync-request", "dep:cudarc"]
 # DX12 の compute の背後実装の置き場（中身なし・名前は仮。形は spec TASK-222、
 # モジュールの骨格と依存の閉じ込めは TASK-234。参照: BUILD-17・D-26・D-32）。
-backend-dx12-compute = ["contract-core"]
+backend-dx12-compute = ["contract-core", "sync-request"]
 # GL（GLES）の背後実装。公開の項目を持たないモジュール `backend_gl` を有効にする（TASK-2583 のポインタ）。
-backend-gl = ["contract-core"]
+backend-gl = ["contract-core", "sync-request"]
 # 物理 device が対応するときだけ f16・16bit storage・float の atomic の加算を device の作成で有効にする（説明は docs/vulkan-shader-arith.md）。
 vulkan-shader-arith = ["backend-vulkan"]
 # 既定で無効・空。Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の 3 つの行の値を選ぶ（説明は docs/metal-native-handles.md）。

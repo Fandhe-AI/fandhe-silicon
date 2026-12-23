@@ -17,13 +17,23 @@
 #![doc = "use fandhe_silicon_core::stub_device::{StubDevice, StubDeviceProvider};"]
 #![doc = "fn probe(_: &StubDevice, _: StubDeviceProvider) {}"]
 #![doc = "```"]
+//!
+//! `DeviceProvider` は feature `sync-request` の裏にある。無効な構成では解決できず、下の例はコンパイルに失敗する。
+//!
+#![cfg_attr(not(feature = "sync-request"), doc = "```compile_fail")]
+#![cfg_attr(feature = "sync-request", doc = "```")]
+#![doc = "use fandhe_silicon_core::device::DeviceProvider;"]
+#![doc = "fn probe<P: DeviceProvider>() {}"]
+#![doc = "```"]
 
 use core::any::Any;
 use core::fmt;
 
 use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{BackendKind, Capabilities};
-use crate::error::{CompletionStateEx, ContractError};
+use crate::error::CompletionStateEx;
+#[cfg(any(feature = "sync-request", feature = "native-blocking-wait"))]
+use crate::error::ContractError;
 use crate::execution::CommandQueue;
 use crate::memory::MemoryOps;
 use crate::pipeline_input_kind::PipelineInputKinds;
@@ -377,6 +387,7 @@ pub fn as_custom<T: Device>(device: &dyn Device) -> Option<&T> {
 /// `DeviceRequest` から device を作る入口。背後実装が実装する。
 ///
 /// 上・下-2 が背後実装の型を選んで `request` を呼ぶ。対応する項目のポインタ: DEV-67・DEV-68、TASK-265。
+#[cfg(feature = "sync-request")]
 pub trait DeviceProvider {
     /// 要求から device を作る。
     ///

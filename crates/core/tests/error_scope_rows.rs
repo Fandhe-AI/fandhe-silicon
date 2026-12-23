@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::capability::BackendKind;
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -195,14 +197,17 @@ fn scope_values_are_contract_errors() {
     assert_eq!(got, Some(ContractError::ValidationFailed("c".to_string())));
 }
 
+#[cfg(feature = "sync-request")]
 struct UnavailableProvider;
 
+#[cfg(feature = "sync-request")]
 impl DeviceProvider for UnavailableProvider {
     fn request(_req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
         Err(ContractError::DeviceUnavailable("synthetic".to_string()))
     }
 }
 
+#[cfg(feature = "sync-request")]
 // DEV-176
 #[test]
 fn user_provider_reports_failure_as_device_unavailable() {

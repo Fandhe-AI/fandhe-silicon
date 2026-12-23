@@ -5,19 +5,25 @@
 
 mod policy_mocks;
 
+#[cfg(feature = "sync-request")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
 use fandhe_silicon_core::decision::{
     Decision, DecisionReason, NoRouteReason, RouteCandidate, RouteOutput,
 };
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
+#[cfg(feature = "sync-request")]
 use fandhe_silicon_core::error::ContractError;
+#[cfg(feature = "sync-request")]
+use policy_mocks::request_or_fail;
 use policy_mocks::{
-    DegradeEvent, Degrading, FailFastError, PrimarySlot, decision_for, request_or_fail,
-    route_or_fail,
+    DegradeEvent, Degrading, FailFastError, PrimarySlot, decision_for, route_or_fail,
 };
 
 const FEATURE: FeatureId = FeatureId("feature:SYNTHETIC");
@@ -193,11 +199,14 @@ fn the_decision_source_names_no_product() {
     }
 }
 
+#[cfg(feature = "sync-request")]
 /// 呼ばれるたびに数を 1 つ足し、`DeviceUnavailable` を返す試験用の provider。
 struct UnavailableProvider;
 
+#[cfg(feature = "sync-request")]
 static UNAVAILABLE_CALLS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "sync-request")]
 impl DeviceProvider for UnavailableProvider {
     fn request(_req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
         UNAVAILABLE_CALLS.fetch_add(1, Ordering::SeqCst);
@@ -205,6 +214,7 @@ impl DeviceProvider for UnavailableProvider {
     }
 }
 
+#[cfg(feature = "sync-request")]
 // DEV-214
 /// fail-fast の模擬は、名指した provider の `request` を 1 回だけ呼び、その失敗を値のまま返す。
 #[test]

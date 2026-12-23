@@ -21,6 +21,7 @@
 //! instance の旗の集合の型（`instance_flags` モジュール）も feature の条件なしで公開される。
 //! `STRICT_WEBGPU_COMPLIANCE` を立てたときの機能 ID の絞り（`strict_gate` モジュール）も feature の条件なしで公開される。
 //! エラー・完了状態・理由の型（`error` モジュール）と、能力問合せの型（`capability` モジュール）、device の要求・所有形態の型（`device` モジュール）も feature の条件なしで公開される。
+//! ただし `device::DeviceProvider` は feature `sync-request` を有効にしたときだけ公開される。
 //! device の記述子の型と、記述子の値の検査・申告を能力の問合せに当てる検査（`device_descriptor` モジュール）も feature の条件なしで公開される。
 //! 描画先の handle の型と、device の識別子の照合の関数（`render_target` モジュール）も feature の条件なしで公開される。
 //! テクスチャの形式の型と、機材に依らない性質を返す関数（`texture_format` モジュール）も feature の条件なしで公開される。
