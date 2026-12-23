@@ -254,4 +254,4 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 | `DeviceProvider` が無い組 | `sync-request` も、上の行の feature も有効にしない構成 |
 | 解決できないことの確かめ | `device` モジュールの先頭の doctest（`cargo test -p fandhe-silicon-core --doc`） |
 | 含意の確かめ | `cargo test -p fandhe-silicon-contract --test feature_default_scope` |
-| `DeviceProvider` を実装する試験 | `cargo test -p fandhe-silicon-core --features sync-request`、`cargo test -p fandhe-silicon-contract --features sync-request` |
+| `DeviceProvider` を実装する試験 | `cargo test -p fandhe-silicon-core --features sync-request,fault-injection`、`cargo test -p fandhe-silicon-contract --features sync-request,fault-injection` |
