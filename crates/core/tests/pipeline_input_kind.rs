@@ -7,6 +7,7 @@ use fandhe_silicon_core::pipeline_input_kind::{
     __backend_check_pipeline_input, PipelineInputKind as K, PipelineInputKinds,
     accepted_pipeline_inputs,
 };
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
 const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
@@ -16,8 +17,8 @@ const BACKENDS: [BackendKind; 5] = [
     BackendKind::Gl,
 ];
 
-/// 宣言の順の 10 種。
-const ALL: [K; 10] = [
+/// 宣言の順の 11 種。
+const ALL: [K; 11] = [
     K::Msl,
     K::SpirV,
     K::CudaC,
@@ -28,10 +29,11 @@ const ALL: [K; 10] = [
     K::MslWithOptions,
     K::MslSpecializedWithOptions,
     K::CudaCWithOptions,
+    K::WgslWithOptions,
 ];
 
-/// 宣言の順の 10 入力。ソースと入口名は `src`・`entry` を使う。
-fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 10] {
+/// 宣言の順の 11 入力。ソースと入口名は `src`・`entry` を使う。
+fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 11] {
     [
         PipelineInput::Msl {
             source: src,
@@ -78,6 +80,11 @@ fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 10] {
             source: src,
             entry_point: entry,
             options: CudaCOptions::new(),
+        },
+        PipelineInput::WgslWithOptions {
+            source: src,
+            entry_point: entry,
+            options: WgslOptions::new(),
         },
     ]
 }
@@ -171,7 +178,7 @@ fn gate_matches_table_for_all_pairs() {
             let result = __backend_check_pipeline_input(backend, input);
             if accepted_pipeline_inputs(backend).contains(kind) {
                 assert_eq!(result, Ok(()));
-            } else if kind == K::Wgsl {
+            } else if matches!(kind, K::Wgsl | K::WgslWithOptions) {
                 assert_eq!(
                     result,
                     Err(ContractError::Unsupported {

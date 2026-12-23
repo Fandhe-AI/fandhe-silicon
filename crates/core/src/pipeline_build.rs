@@ -13,6 +13,7 @@ use crate::execution::{
     BindingLayout, CudaCOptions, CudaDefine, FunctionConstant, FunctionConstantValue,
     MslFloatFunctions, MslMathMode, PipelineHandle, PipelineInput,
 };
+use crate::shader_runtime_checks::WgslOptions;
 
 /// 作成の仕事が `PipelineHandle` を返さなかった理由。
 ///
@@ -312,6 +313,11 @@ enum OwnedInput {
         seed: Option<u64>,
         defines: Vec<(String, FunctionConstantValue)>,
     },
+    WgslWithOptions {
+        source: String,
+        entry_point: String,
+        options: WgslOptions,
+    },
 }
 
 impl OwnedInput {
@@ -413,6 +419,15 @@ impl OwnedInput {
                     defines: copied_defines,
                 }
             }
+            PipelineInput::WgslWithOptions {
+                source,
+                entry_point,
+                options,
+            } => Self::WgslWithOptions {
+                source: copy_str(source)?,
+                entry_point: copy_str(entry_point)?,
+                options: *options,
+            },
         })
     }
 
@@ -430,6 +445,7 @@ impl OwnedInput {
             | Self::Ptx { .. }
             | Self::Dxil { .. }
             | Self::Wgsl { .. }
+            | Self::WgslWithOptions { .. }
             | Self::MslSpecialized { .. }
             | Self::MslWithOptions { .. }
             | Self::MslSpecializedWithOptions { .. } => Ok(Vec::new()),
@@ -453,6 +469,7 @@ impl OwnedInput {
             | Self::Ptx { .. }
             | Self::Dxil { .. }
             | Self::Wgsl { .. }
+            | Self::WgslWithOptions { .. }
             | Self::MslSpecialized { .. }
             | Self::MslWithOptions { .. }
             | Self::MslSpecializedWithOptions { .. } => Ok(Vec::new()),
@@ -547,6 +564,15 @@ impl OwnedInput {
                     options,
                 }
             }
+            Self::WgslWithOptions {
+                source,
+                entry_point,
+                options,
+            } => PipelineInput::WgslWithOptions {
+                source,
+                entry_point,
+                options: *options,
+            },
         }
     }
 }
@@ -587,6 +613,7 @@ fn copy_str(src: &str) -> Result<String, ContractError> {
 mod tests {
     use super::*;
     use crate::execution::FunctionConstantValue;
+    use crate::shader_runtime_checks::ShaderRuntimeChecks;
 
     #[test]
     #[cfg(target_pointer_width = "64")]
@@ -704,6 +731,12 @@ mod tests {
                 source: "s9",
                 entry_point: "e9",
                 options: CudaCOptions::new().with_defines(&defs),
+            },
+            PipelineInput::WgslWithOptions {
+                source: "s10",
+                entry_point: "e10",
+                options: WgslOptions::new()
+                    .with_runtime_checks(ShaderRuntimeChecks::checked().with_bounds_checks(false)),
             },
         ];
         for input in &inputs {
