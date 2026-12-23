@@ -74,6 +74,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 - `report_done` が `size` 回そろうと `Complete`。`report_failed` が 1 回でもあれば、直後から `poll` は先着の `error` を `Err` で返す。
 - `Err(Timeout)` の後も `poll` は `Pending` で、待ちを呼び直せる。`limit` が `None` の呼び出しに `Timeout` は無い。
 - `CollectiveCompletion` は `Clone` を持たない（rustdoc の例。`E0277`）。
+- `CollectiveCompletion` の `Debug` の出力のフィールドは `group` と `size`（`completion_debug_shows_only_the_group_name_and_size`）。
 
 ## 背後実装の口
 
@@ -163,6 +164,7 @@ feature `native-blocking-wait` の試験。
 | `dropping_the_stub_wakes_a_waiting_thread` | 途中の手放しで、待ちが `BackendFailure` で戻り、先に受けた `StubRead::bytes` も `BackendFailure` になる |
 | `a_group_of_one_completes_with_rank_zero` | 1 個の group は rank 0 だけで完了する |
 | `bad_arguments_and_repeated_calls_are_rejected` | バッファの数の違い・`rank >= size`・2 回目の呼び出しを拒む |
+| `completion_debug_shows_only_the_group_name_and_size` | `CollectiveCompletion` の `Debug` に group の名前と大きさだけが出る |
 
 `crates/core/src/stub_collective.rs` の単体試験 `bytes_waits_for_every_report` は、結果があっても報告がそろうまで `bytes` が `Ok(None)` を返し、`bytes` の後も `after` の無い `read` を拒むことを示す。
 

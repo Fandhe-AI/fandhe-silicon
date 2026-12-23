@@ -307,3 +307,14 @@ fn bad_arguments_and_repeated_calls_are_rejected() {
     assert!(is_invalid(stub.finish(1)));
     assert_eq!(completions[0].poll(), Err(error));
 }
+
+#[test]
+fn completion_debug_shows_only_the_group_name_and_size() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let stub = collective(2, &runs);
+    let completion = stub.arrive(0).expect("arrive");
+    assert_eq!(
+        format!("{completion:?}"),
+        r#"CollectiveCompletion { group: "workers", size: 2, .. }"#
+    );
+}
