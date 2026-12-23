@@ -60,7 +60,7 @@ make verify
 
 ## 出力の形の試験（3/4）
 
-`cuda_native_kernel_device_tests.rs` は、8 つのカーネルの出力の形だけを確かめる。値は比べない。単体試験のビルドの中にだけある（投入の門が開くため）。
+`cuda_native_kernel_device_tests.rs` は、8 つのカーネルの出力の形と、拒まれた要求が出力と印を変えないことを確かめる。値は比べない。単体試験のビルドの中にだけある（投入の門が開くため）。
 
 - 長さの表 13 通り（`FALLBACK_LENGTHS`）と、atomic の加算の出力の要素数の表 3 通り（`ATOMIC_ADD_OUTPUT_COUNTS`）を使う。
 - 出力の長さは、f16 の積和が n、総和が 256 要素ごとのブロックの数、atomic の加算が m。共通の crate の `output_len` とは独立に書き、試験で一致を確かめる。
@@ -70,8 +70,8 @@ make verify
     - 余白は番兵のまま
     - 印が経路の値（N は `0x4E`、G は `0x47`）になる
 - 経路 `Native` が `Unsupported` を返す device では、能力の段階が S2 未満であることを確かめ、出力と印が元のままであることを確かめる。
-- 確保したバッファは、判定の前に解放する。
-- device に触らない試験は `pure_tests`。device の要る試験は `device` にあり、f16 の積和・u32 の総和・f32 の総和は N・G の 6 本、atomic の加算は N・G × m の 6 本。すべて `#[ignore = "requires a CUDA device"]` 付きで、1 本が 13 通りの長さを流す。
+- 形を判定する試験は、確保したバッファを判定の前に解放する。
+- device に触らない試験は `pure_tests`。device の要る試験は `device` にあり、f16 の積和・u32 の総和・f32 の総和は N・G の 6 本、atomic の加算は N・G × m の 6 本で、1 本が 13 通りの長さを流す。ほかに、拒まれる要求の 1 本がある。すべて `#[ignore = "requires a CUDA device"]` 付き。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support cuda_native_kernel_device_tests
@@ -125,3 +125,43 @@ CUDA の device のある Linux で、`--ignored` を付けてパスの前方一
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib -- --ignored cuda_native_kernel_device_tests::device
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib -- --ignored backend_cuda::native_kernel_device_tests
 ```
+
+## 照らした結果（8 入口）
+
+[bundled-kernel-review.md](bundled-kernel-review.md) の 4 つの点に、入口ごとに照らした結果（TASK-2970 のポインタ）。`g` は `base_group + block の番号`、`i` は `g * 256 + thread の番号` で、どちらも 64 ビットの符号なし整数。
+
+| 入口 | 範囲 | 終わること | 要る機能 |
+| ---- | ---- | ---------- | -------- |
+| `fandhe_native_f16_fma_n` | `a`・`b`・`c`・`out` の `[i]` は `i < n` の中 | 繰り返しなし | `SHADER_F16`（inline PTX の `fma.rn.f16`） |
+| `fandhe_native_f16_fma_g` | 同上 | 補助の関数 `fandhe_native_bits16_to_f32` の繰り返しは 10 回以下（下の説明） | なし（整数のビット操作と f32 の `fmaf` だけ） |
+| `fandhe_native_subgroup_sum_u32_n`・`fandhe_native_subgroup_sum_f32_n` | `x[i]` は `i < n` の中。`out[g]` の `g` は `n` を 256 で切り上げた数より小さい。`partials` の添字は、書く側が `thread の番号 / 32`、読む側が `k < 8` で、どちらも 8 より小さい | warp の中の束ねは 5 回、`partials` の束ねは 8 回。バリアは全 thread が 1 回通る | `SUBGROUP`（`__shfl_down_sync`） |
+| `fandhe_native_subgroup_sum_u32_g`・`fandhe_native_subgroup_sum_f32_g` | `x[i]` と `out[g]` は同上。`buf` の添字は `t` と `t + s`（`t` は thread の番号で `t < s`、`s <= 128`）で 256 より小さい | 幅 `s` が 128 から 1 までの 8 回。バリアは全 thread が 9 回通る | なし（共有メモリとバリアだけ） |
+| `fandhe_native_atomic_add_f32_n` | phase 0 の `out[i]` は `i < m` の中。phase 1 の `x[i]` は `i < n` の中、`out[i % m]` は `m` より小さい | 繰り返しなし | `SHADER_FLOAT32_ATOMIC`（f32 の `atomicAdd`） |
+| `fandhe_native_atomic_add_f32_g` | 同上 | 比較交換が失敗したときだけやり直す（下の 3 点） | なし（32 ビットの整数の `atomicCAS` だけ） |
+
+どの入口にも共通すること:
+
+- 印は `marker[0]` だけで、全体の番号 0 の thread 0 が書く（atomic の加算は phase 1 だけ）。印のバッファは 4 バイト以上。
+- block の数は、ホストの `native_launch_plan` が、`n`（atomic の加算の phase 0 は `m`）を 256 で切り上げて決める。余りの thread は、上の `i < n` か `i < m` の条件で、渡したバッファの要素を読み書きしない。
+- 1 つの block は、ホストの定数 `NATIVE_THREADS_PER_BLOCK`（256）で起動し、カーネルの `FANDHE_NATIVE_BLOCK` と同じ値。thread の番号は 256 より小さく、warp は 32 thread が全部そろう。共有メモリの添字の上限と warp の中の束ねは、この値に依る。
+- 総和の入口の余りの thread は、`x` を読まずに 0 として総和に加わる。N では、warp の中の束ねに 0 を出し、番号が 32 の倍数の thread は `partials` へ書く。G では、`buf` の自分の要素に 0 を書き、番号が `s` より小さい段で `buf` を読み書きする。
+- 添字の計算は 64 ビットで、`n`・`m` と要素のバイト数の積は、ホストの `check_operands` があふれと `max_buffer_bytes` の超過を拒むので、あふれない。
+- 剰余の右辺の `m` は、`check_operands` と `precheck_native_run` が 0 を拒む。
+- 共有メモリは総和だけが使い、N は 32 バイト（8 × 4）、G は 1024 バイト（256 × 4）。大きさはソースの宣言で決まり、`dispatch_ex` の共有メモリの指定は空。
+- 束縛は、入力 0..k（`const` のポインタ）・出力 k・印 k+1・定数 k+2。カーネルの引数の並びと同じ。
+- 定数の `Params` の欄の順と幅は、`native_kernels.cu` の構造体（`n`・`m`・`base_group` が 64 ビット、`phase`・`pad` が 32 ビット）と、ホストの `native_params_bytes` が組む 32 バイト（`pad` に当たる末尾の 4 バイトは 0）で同じ。ホストのバイト列は `backend_cuda::native_kernel_tests` の `params_bytes_follow_the_declared_layout` が固定する。
+- 出力と印は、ほかの引数と同じバッファを `check_operands` が拒む。同じ要素を複数の thread が触る所は、atomic の加算の phase 1 の `out` だけで、`atomicAdd`（N）か `atomicCAS`（G）を使う。phase 0 の `out[i]` は普通の書き込みで、1 つの要素に 1 つの thread だけが書き、phase 1 とは別の dispatch になる（1 つの記録に phase 0、phase 1 の順に入れ、`submit` が記録の順に 1 つの stream へ積む）。共有メモリは段ごとにバリアで分け、1 つの段の中では、ほかの thread が書く要素を読まない。
+- 経路 `Native` は、鍵の答えが S2〜S6 でなければ、投入の前に `Unsupported` を返す。
+
+`fandhe_native_bits16_to_f32` の繰り返しは、f16 の非正規化数（仮数の 10 ビットが 0 でない）のときだけ通る。1 回ごとに仮数を 1 ビット左へずらし、ビット 10 が立つと止まるので、どの入力でも 10 回以下で終わる。1 つの thread が呼ぶのは `a`・`b`・`c` の 3 回。
+
+`fandhe_native_atomic_add_f32_g` のやり直し:
+
+1. やり直しは同じ `out[j]` の比較交換だけで、ほかの thread の特定の書き込みを待たない。
+2. `atomicCAS` は呼ぶ前の値を返す。失敗したときはその値を `old` に入れ、次に比べる値にする。比べるのは整数のビットなので、NaN でも条件は外れる。
+3. 1 つの thread が行う加算は `i < n` のときの 1 回で、`n` は検査を通した値。
+
+引数の境目の試験（どの入口も同じ検査を通る）:
+
+- `backend_cuda::native_kernel_tests` の `precheck_holds_the_argument_bounds_of_every_entry`（0・上限ちょうど・上限を 1 つ超える・1 バイト足りないバッファ・入力の本数）、`precheck_rejects_an_output_or_marker_shared_with_another_operand`、`cuda_entries_declare_the_slots_the_host_binds`、`precheck_follows_the_capability_table`。
+- `cuda_native_kernel_device_tests::device` の `rejected_requests_leave_the_output_and_the_marker_untouched`（`#[ignore]` 付き。拒まれた後の出力と印が元のまま）。
