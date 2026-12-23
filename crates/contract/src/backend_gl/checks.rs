@@ -1,12 +1,16 @@
 //! 模擬が受けた GL・EGL・WGL の呼び出しを照らす道具。試験のビルドにだけ在る。
 //!
 //! 呼び出しの列は、名前・引数・失敗したかの 3 つを 1 行にした表と、行の数と順番も含めて照らす。
+//! 照らした結果は、feature `test-support` のビルドで共通の試験の枠の `Verdict` に変えられる。
+//! 契約の側が拒む操作は、`rejected_before_gl` で、拒否の間に呼び出しが 1 回も無いことを照らす。
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
 
-use super::simulation::{Call, Logged};
+use fandhe_silicon_core::error::ContractError;
+
+use super::simulation::{Call, Logged, Simulation};
 
 /// 期待の表の 1 行。呼び出し 1 回に当たる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,13 @@ impl CallComparison {
     }
 }
 
+#[cfg(feature = "test-support")]
+impl From<&CallComparison> for fandhe_silicon_core::test_frame::Verdict {
+    fn from(comparison: &CallComparison) -> Self {
+        Self::from_match(comparison.is_match())
+    }
+}
+
 /// 受けた呼び出しの列を、期待の表と照らす。
 pub(super) fn compare_calls(actual: &[Logged], expected: &[Row<'_>]) -> CallComparison {
     let show = |row: Option<Row<'_>>| row.map_or("nothing".to_string(), |row| row.to_string());
@@ -88,6 +99,30 @@ pub(super) fn assert_calls(actual: &[Logged], expected: &[Row<'_>]) {
     if let Some(mismatch) = compare_calls(actual, expected).mismatch {
         panic!("{mismatch}");
     }
+}
+
+/// `op` が失敗を返し、その間に `simulation` が呼び出しを 1 回も受けないことを照らし、失敗の値を返す。
+///
+/// 次のどれかなら panic する。
+///
+/// - `op` の前に `simulation` が呼び出しを 1 回も受けていない（`op` の先につながっていない模擬と見分けられない）
+/// - `op` が成功した
+/// - `op` の間に呼び出しがあった
+#[track_caller]
+pub(super) fn rejected_before_gl<T>(
+    simulation: &Simulation,
+    op: impl FnOnce() -> Result<T, ContractError>,
+) -> ContractError {
+    assert!(
+        !simulation.log().is_empty(),
+        "the simulation has recorded no call before the operation"
+    );
+    let (result, calls) = simulation.during(op);
+    let Err(error) = result else {
+        panic!("the operation succeeded");
+    };
+    assert_calls(&calls, &[]);
+    error
 }
 
 #[cfg(test)]
@@ -167,6 +202,70 @@ mod tests {
         assert_calls(&recorded(), &[]);
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_result_becomes_a_verdict_of_the_test_frame() {
+        use fandhe_silicon_core::test_frame::Verdict;
+
+        for (expected, verdict) in [
+            (&EXPECTED[..], Verdict::Match),
+            (&EXPECTED[1..], Verdict::Mismatch),
+        ] {
+            assert_eq!(
+                Verdict::from(&compare_calls(&recorded(), expected)),
+                verdict
+            );
+        }
+    }
+
+    /// `reach` が真なら `gl` の関数を 1 回呼んでから、`result` を返す操作を照らす。
+    fn check_rejection(
+        simulation: &Simulation,
+        reach: bool,
+        result: Result<(), ContractError>,
+    ) -> ContractError {
+        let gl = Current::simulated(simulation, &SAMPLE.gl, Box::new(NoContext));
+        rejected_before_gl(simulation, || {
+            if reach {
+                let _ = gl.string(StringName::Version);
+            }
+            result
+        })
+    }
+
+    /// 呼び出しを 1 回受けた模擬。
+    fn connected() -> Simulation {
+        let simulation = Simulation::new();
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(NoContext));
+        let _ = gl.string(StringName::Version);
+        drop(gl);
+        simulation
+    }
+
+    #[test]
+    fn a_rejection_without_calls_returns_its_error() {
+        let error = check_rejection(&connected(), false, Err(ContractError::Timeout));
+        assert_eq!(error, ContractError::Timeout);
+    }
+
+    #[test]
+    #[should_panic(expected = "call 0: expected nothing, got glGetString(Version)")]
+    fn a_rejection_after_a_call_panics() {
+        check_rejection(&connected(), true, Err(ContractError::Timeout));
+    }
+
+    #[test]
+    #[should_panic(expected = "the operation succeeded")]
+    fn a_success_is_not_a_rejection() {
+        check_rejection(&connected(), false, Ok(()));
+    }
+
+    #[test]
+    #[should_panic(expected = "the simulation has recorded no call before the operation")]
+    fn a_simulation_without_calls_shows_nothing() {
+        check_rejection(&Simulation::new(), false, Err(ContractError::Timeout));
+    }
+
     #[test]
     fn only_the_calls_of_the_operation_are_returned() {
         let simulation = Simulation::new();
@@ -176,5 +275,154 @@ mod tests {
         assert_eq!(vendor.as_deref(), Some("Simulated"));
         assert_calls(&calls, &[Row::passes(STRING, "Vendor")]);
         assert_eq!(simulation.during(|| ()), ((), vec![]));
+    }
+}
+
+/// 検証の層（`ValidationLayer`）が拒んだ操作が、中の device の `gl` の関数に届かないことの試験。
+#[cfg(all(test, feature = "api-validation"))]
+mod layer_tests {
+    use std::rc::Rc;
+
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+    use fandhe_silicon_core::error_scope::ErrorRouter;
+    use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+    use fandhe_silicon_core::validation_layer::ValidationLayer;
+
+    use super::super::gl::{Current, StringName};
+    use super::super::simulation::{GlCall, NoContext};
+    use super::super::values::SAMPLE;
+    use super::*;
+
+    /// `allocate` と `upload` で `gl` の関数を 1 回ずつ呼ぶ試験用の device。ほかの操作は持たない。
+    struct Probe {
+        simulation: Rc<Simulation>,
+        errors: ErrorRouter,
+    }
+
+    impl Probe {
+        fn read(&self, name: StringName) {
+            let _ =
+                Current::simulated(&self.simulation, &SAMPLE.gl, Box::new(NoContext)).string(name);
+        }
+    }
+
+    impl Capabilities for Probe {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::Unsupported
+        }
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+    }
+
+    impl Device for Probe {
+        fn backend(&self) -> BackendKind {
+            BackendKind::Gl
+        }
+        fn ownership(&self) -> &DeviceOwnership {
+            &DeviceOwnership::ProductIndependent
+        }
+        fn generation(&self) -> u64 {
+            1
+        }
+        fn memory(&self) -> &dyn MemoryOps {
+            self
+        }
+        fn queue(&self) -> &dyn CommandQueue {
+            unreachable!()
+        }
+        fn diagnostics(&self) -> DeviceDiagnostics {
+            unreachable!()
+        }
+        fn errors(&self) -> &ErrorRouter {
+            &self.errors
+        }
+    }
+
+    impl MemoryOps for Probe {
+        fn allocate(&self, len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+            self.read(StringName::Vendor);
+            Ok(BufferHandle::__backend_new(1, 1, 1, len, usage))
+        }
+        fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
+            self.read(StringName::Version);
+            Ok(())
+        }
+        #[cfg(feature = "native-blocking-wait")]
+        fn download_blocking(
+            &self,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<Vec<u8>, ContractError> {
+            unreachable!()
+        }
+        fn download_async(
+            &self,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+            _: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+        ) {
+            unreachable!()
+        }
+        fn free(&self, _: BufferHandle) {
+            unreachable!()
+        }
+        fn destroy(&self, _: BufferHandle) {
+            unreachable!()
+        }
+        fn copy_buffer_to_buffer(
+            &self,
+            _: &mut CommandEncoder,
+            _: &BufferHandle,
+            _: u64,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+        fn clear_buffer(
+            &self,
+            _: &mut CommandEncoder,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+    }
+
+    /// 模擬と、それにつながる device を包んだ検証の層を作る。
+    fn layered() -> (Rc<Simulation>, ValidationLayer) {
+        let simulation = Rc::new(Simulation::new());
+        let probe = Probe {
+            simulation: Rc::clone(&simulation),
+            errors: ErrorRouter::new(),
+        };
+        (simulation, ValidationLayer::new(Box::new(probe)))
+    }
+
+    #[test]
+    fn a_layer_rejection_does_not_reach_gl() {
+        let (simulation, layer) = layered();
+        let buffer = layer.allocate(4, BufferUsage::DOWNLOAD).unwrap();
+        let error = rejected_before_gl(&simulation, || layer.upload(&buffer, 0, &[0; 4]));
+        assert!(matches!(error, ContractError::ValidationFailed(_)));
+    }
+
+    #[test]
+    fn an_accepted_operation_reaches_gl_through_the_layer() {
+        let (simulation, layer) = layered();
+        let buffer = layer.allocate(4, BufferUsage::UPLOAD).unwrap();
+        let (result, calls) = simulation.during(|| layer.upload(&buffer, 0, &[0; 4]));
+        assert_eq!(result, Ok(()));
+        let get_string = Call::Gl(GlCall::GetString);
+        assert_calls(&calls, &[Row::passes(get_string, "Version")]);
     }
 }
