@@ -37,12 +37,13 @@
 #   出力は removed → added → changed → summary。`changed: kind=<種別> path=<パス> parts=<変わった部分>`。
 #   `summary: added=<n> removed=<n> changed=<n> unchanged=<n> format_version=<n> mode=signatures`。
 #   S1 root の module から公開の項目を辿り、利用者が書ける公開のパスを鍵にする（再公開は、その名前で展開する。外部 crate の再公開は kind=use）
+#      root の module 自身も、属性を持つ module として比べる
 #   S2 型の中の id は、公開のパス（外部 crate は paths のパス）に置き換えて比べる。id の付け替えと、非公開の module の間の移動は差分にしない
 #      公開のパスが複数あるときは、もう一方の版にもあるパスのうち最も短いもの（共通が無ければ、その版で最も短いもの）
 #      公開のパスを持たない crate 内の trait・型は `<crate>::(unexported)::<名前>`（同じ名前が 2 つ以上あるときは paths のパスのまま）
 #   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
 #      鍵の中の実装の型引数・lifetime の名前は、現れた順の印（`#0`・`'#1`）にする
-#   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
+#   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上（root の module は数えない）
 #      自分を含む module への glob の再公開は、展開せずに kind=use の 1 件に数える
 #      glob の再公開の名前のうち、同じ module の直接の項目か単独の再公開が同じ名前空間で持つものは数えない
 #      同じ module の複数の glob が、同じ名前空間の同じ名前で別の参照先を持ち込むものは、曖昧で使えないので数えない
@@ -50,6 +51,7 @@
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
 #      公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型・境界（実装の境界を含む）から
 #      公開のパスを持たない crate 内の struct・enum・union・trait へ届くときも 2（JSON に比べる実装が出ない）
+#      例外は、trait の親 trait（bounds に直接並ぶ trait）。止めずに中身を `(unexported)` の鍵で比べる（その型引数の中は 2 のまま）
 #      公開の項目の型から届く、公開のパスを持たない型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
 #      （両方の版で届くものだけ。片方だけのものは、届く元の項目の差として出る）
 #      辿る id が index にも paths にも無いときも 2（trait の実装の関連型の先だけは、比べずに通す）
@@ -216,6 +218,7 @@ class Surface:
         root = self.item(doc["root"])
         self.paths_of = {str(doc["root"]): {root["name"]}}
         self.public = {("module", root["name"])}
+        self.record("module", root["name"], self.common(root))
         self.module(root, root["name"])
 
     def collect(self, other_public):
@@ -544,6 +547,24 @@ class Surface:
         for x in v.values():
             self.reach(x, unknown_ok)
 
+    def reach_trait(self, body):
+        """reach の trait 用。公開のパスを持たない親 trait は、止めずに比べる対象に積む（S5）。
+
+        親 trait の実装を失った型は子の trait の実装も持てず、子の実装の消失は JSON に出る。
+        """
+        bounds = []
+        for b in body["bounds"]:
+            bound = b.get("trait_bound") if isinstance(b, dict) else None
+            if bound is not None:
+                key = str(bound["trait"].get("id"))
+                it = self.doc["index"].get(key)
+                if key not in self.paths_of and isinstance(it, dict) and it.get("crate_id") == 0 and "trait" in it["inner"]:
+                    self.reached.append(key)
+                    # trait 自身の id と path を外し、型引数などは今のとおり辿る。
+                    b = dict(bound, trait=bound["trait"].get("args"))
+            bounds.append(b)
+        self.reach(dict(body, bounds=bounds))
+
     def record(self, kind, path, parts):
         if self.current is not None and (path == self.current or path.startswith(self.current + "::")):
             self.from_hidden[self.current].add((kind, path))
@@ -591,7 +612,10 @@ class Surface:
             parts["order"] = self.order[str(it.get("id"))]
         if kind == "type_alias":
             self.check_alias(body)
-        self.reach(body)
+        if kind == "trait":
+            self.reach_trait(body)
+        else:
+            self.reach(body)
         if kind == "function":
             for k in ("sig", "generics", "header"):
                 parts[k] = self.norm(body[k])
@@ -727,7 +751,9 @@ def signatures(doc_a, doc_b):
 
 def compare_signatures(doc_a, doc_b, fv):
     a, b = signatures(doc_a, doc_b)
-    need(a and b, "no public items found")
+    # root の module はいつも載るので、0 件の判定には数えない。
+    root = ("module", doc_a["index"][str(doc_a["root"])]["name"])
+    need(set(a) - {root} and set(b) - {root}, "no public items found")
     removed = sorted(set(a) - set(b))
     added = sorted(set(b) - set(a))
     changed = []

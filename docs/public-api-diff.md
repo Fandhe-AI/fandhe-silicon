@@ -67,7 +67,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 | `#[target_feature]` の有無と機能名（並びは比べない。trait の実装の method を含む） | `changed: … parts=target_feature`（trait の実装の method は `kind=impl` に出る） |
 | `#[no_mangle]` の有無と `#[export_name]` の値（trait の実装の method を含む） | `changed: … parts=symbol`（trait の実装の method は `kind=impl` に出る） |
 | enum の variant の宣言順、`repr(C)` か整数の `repr` を持つ型の名前つきフィールドの宣言順 | `changed: … parts=order` |
-| `#[non_exhaustive]`・`repr`・`#[deprecated]`（module を含む）の有無、定数の型、型の別名、macro の形 | `changed:` |
+| `#[non_exhaustive]`・`repr`・`#[deprecated]`（module と crate のルートを含む）の有無、定数の型、型の別名、macro の形 | `changed:` |
 
 - 鍵は、利用者が書ける公開のパス。再公開は、その名前で展開する。glob の再公開の名前は、同じ module の直接の項目か単独の再公開が同じ名前空間で持つときは数えない。同じ module の複数の glob が同じ名前空間の同じ名前で別の参照先を持ち込むときは、曖昧で使えないので数えない（同じ参照先なら数える）。非公開の module の間の移動と、id の付け替えは差分にしない
 - 型に公開のパスが複数あるときは、もう一方の版にもあるパスを使う。短い再公開を足しただけでは `added:` だけが出る
@@ -76,7 +76,8 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
 - 比べないもの: 引数の名前（レシーバの `self` かどうかは比べる）、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係、`#[link_section]`
-- 公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型・境界（supertrait と実装の境界を含む）から公開のパスを持たない crate 内の struct・enum・union・trait へ届くとき（JSON の `paths` にだけ在って `index` に無いものを含む）は、終了コード 2。rustdoc の JSON には比べる実装が出ないので、method や trait の実装の消失や変化を比べられない
+- 公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型・境界（実装の境界を含む）から公開のパスを持たない crate 内の struct・enum・union・trait へ届くとき（JSON の `paths` にだけ在って `index` に無いものを含む）は、終了コード 2。rustdoc の JSON には比べる実装が出ないので、method や trait の実装の消失や変化を比べられない
+- 例外は、trait の親 trait（supertrait。trait の `bounds` に直接並ぶ trait）。公開のパスを持たなくても、定義が `index` にあれば止めず、中身を `<crate>::(unexported)::<名前>` の下で比べる（親 trait の実装を失った型は子の trait の実装も持てず、子の実装の消失は差分に出る）。親 trait の型引数の中と、ほかの位置は終了コード 2
 - 辿る id が `index` にも `paths` にも無いときも終了コード 2。trait の実装の関連型の先だけは比べずに通す（マクロの生成する型がこの形になる）ので、その型の中身の変化は差分に出ない
 - 複数の glob の衝突は、候補が JSON に出るときだけ分かる。非公開の module の glob どうしが衝突すると、rustdoc の JSON に片方の型が出ないことがあり、そのパスの消失は差分に出ない
 - `dyn Trait` 向けの固有の実装（`impl dyn Tr { … }`）と、crate の struct・enum を含まない `dyn Trait` 向けの外部 trait の実装（`impl From<u8> for Box<dyn Tr>` など）は、rustdoc の JSON に出ないので差分にも出ない
@@ -153,7 +154,9 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: 再公開の名前・有無・外部 crate・自分を含む module への glob | `sig_reexport_renamed`・`sig_reexport_gone`・`sig_reexport_external`・`sig_glob_cycle` |
 | `--signatures`: 短い再公開を足すだけ・外すだけは `added:` / `removed:` だけ | `sig_short_reexport_added`・`sig_short_reexport_removed` |
 | `--signatures`: 公開の項目の型から、公開のパスを持たない struct・enum・union へ届くと 2（片方の版だけで届くときも同じ） | `sig_hidden_type_moved`・`sig_hidden_same_name_moved`・`sig_hidden_type_content`・`sig_hidden_type_field_gone`・`sig_hidden_nested_type`・`sig_hidden_old_only`・`sig_hidden_new_only`・`sig_hidden_enum`・`sig_hidden_union`・`sig_hidden_impl_arg`・`sig_hidden_unindexed`・`sig_hidden_returned_same` |
-| `--signatures`: 公開の項目の型・境界から、公開のパスを持たない trait へ届くと 2（supertrait・実装の境界・`paths` にだけ在る trait を含む） | `sig_hidden_trait_method_gone`・`sig_hidden_trait_bound`・`sig_hidden_trait_unindexed`・`sig_hidden_super_trait`・`sig_hidden_impl_bound`・`sig_hidden_trait_impl_bound` |
+| `--signatures`: 公開の項目の型・境界から、公開のパスを持たない trait へ届くと 2（実装の境界・`paths` にだけ在る trait を含む） | `sig_hidden_trait_method_gone`・`sig_hidden_trait_bound`・`sig_hidden_trait_unindexed`・`sig_hidden_impl_bound`・`sig_hidden_trait_impl_bound` |
+| `--signatures`: 公開のパスを持たない親 trait は止めず、差分が無ければ 0、method の消失は `removed:` | `sig_hidden_super_trait`・`sig_hidden_super_trait_method_gone` |
+| `--signatures`: 親 trait の型引数に公開のパスを持たない型があると 2 | `sig_hidden_super_trait_arg` |
 | `--signatures`: どこにも無い id は 2、trait の実装の関連型の先だけは通す | `sig_unknown_return`・`sig_unknown_assoc_type` |
 | `--signatures`: 公開のパスを持たない型の別名の中身の変化は `changed:` | `sig_hidden_alias_changed` |
 | `--signatures`: 公開の項目の型に現れない型の移動は差分なし。同じ名前が 2 つ以上なら移動は差分 | `sig_hidden_implementor_moved`・`sig_hidden_same_implementor_moved` |
@@ -162,7 +165,7 @@ RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --manifest-path baseline-wgpu/Cargo.tom
 | `--signatures`: glob の名前は、同じ名前空間の直接の項目・単独の再公開に隠れる（隠れて公開のパスが無くなった型が返れば 2） | `sig_shadow_return_moved`・`sig_shadow_hidden_content`・`sig_shadow_namespace`・`sig_shadow_single` |
 | `--signatures`: 複数の glob の同じ名前は、別の参照先なら `removed:`、同じ参照先なら差分なし | `sig_glob_ambiguous`・`sig_glob_ambiguous_nested`・`sig_glob_diamond` |
 | `--signatures`: 型の別名が公開のパスを持たない型を指すと 2。公開の型・外部の型の別名は比べる | `sig_alias_hidden`・`sig_alias_chain_hidden`・`sig_alias_public`・`sig_alias_external` |
-| `--signatures`: module の `#[deprecated]` の有無 | `sig_module_deprecated`・`sig_module_undeprecated` |
+| `--signatures`: module と crate のルートの `#[deprecated]` の有無（公開の項目がルートの他に無ければ 2） | `sig_module_deprecated`・`sig_module_undeprecated`・`sig_root_deprecated`・`sig_root_undeprecated`・`sig_root_only` |
 | `--signatures`: 引数位置の `impl Trait` の移動・短い書き方・境界の順は差分なし。trait の変更は `changed:` | `sig_impl_trait_moved`・`sig_impl_trait_short`・`sig_impl_trait_reordered`・`sig_impl_trait_changed` |
 | `--signatures`: `{ _ }` に省かれた値の無い const 引数は 2 | `sig_const_elided` |
 | 1 本目の誤りは、2 本目を読む前に出る | `first_input_checked_first` |

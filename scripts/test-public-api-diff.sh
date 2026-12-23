@@ -387,7 +387,31 @@ sigs["hidden_trait_bound"] = sig_doc(add(HIDDEN_TRAIT, item("dummy", "take", bou
 # index に無く paths にだけ在る trait。
 sigs["hidden_trait_unindexed"] = sig_doc(item("dummy", "make", fn([], {"impl_trait": [hidden_bound("Gone")]})))
 sigs["hidden_trait_unindexed"]["paths"]["999999"] = {"crate_id": 0, "kind": "trait", "path": ["dummy", "hidden", "Hidden"]}
-sigs["hidden_super_trait"] = sig_doc(add(HIDDEN_TRAIT, lambda d: d["T"][1]["trait"].update({"bounds": [hidden_bound()]})))
+
+
+# 公開の trait T の親 trait が、公開のパスを持たない。
+def hidden_super(*methods):
+    def run(d):
+        d["Hidden"][1]["trait"]["items"] = ["@" + m for m in methods]
+        d["T"][1]["trait"]["bounds"] = [hidden_bound()]
+    return sig_doc(add(HIDDEN_TRAIT, put("m1", fn([SELF])), put("m2", fn([SELF])), run))
+
+
+sigs["hidden_super_trait"] = hidden_super("m1", "m2")
+sigs["hidden_super_trait_one"] = hidden_super("m1")
+
+
+# 親 trait の型引数に、公開のパスを持たない型 U がある。
+def super_arg(d):
+    bound = hidden_bound()
+    bound["trait_bound"]["trait"]["args"] = {"angle_bracketed": {"args": [{"type": ref("U")}], "constraints": []}}
+    d["U"] = struct([], [])
+    d["T"][1]["trait"]["bounds"] = [bound]
+
+
+sigs["hidden_super_trait_arg"] = sig_doc(add(HIDDEN_TRAIT, super_arg))
+sigs["root_only"] = sig_doc(put("dummy", module([])))
+sigs["root_deprecated"] = sig_doc(deprecated=("dummy",))
 
 
 # 固有の実装と trait の実装の境界だけが、公開のパスを持たない trait を指す。
@@ -843,7 +867,7 @@ sig() {
 }
 
 # 差分なし
-sig same 0 base "o:unchanged=17 "
+sig same 0 base "o:unchanged=18 "
 for c in renumbered private_move param_renamed bounds_reordered const_value hidden_changed blanket_dropped; do
   sig "${c}" 0 "${c}"
 done
@@ -918,9 +942,13 @@ sig impl_readable_key 1 readable_key "o:added: kind=impl path=dummy::S:core::con
 hidden_trait hidden_trait_method_gone hidden_trait_two hidden_trait_one
 hidden_trait hidden_trait_bound hidden_trait_bound hidden_trait_bound
 hidden_trait hidden_trait_unindexed hidden_trait_unindexed hidden_trait_unindexed
-hidden_trait hidden_super_trait hidden_super_trait hidden_super_trait
 hidden_trait hidden_impl_bound hidden_impl_bound hidden_impl_bound
 hidden_trait hidden_trait_impl_bound hidden_trait_impl_bound hidden_trait_impl_bound
+# 親 trait の位置だけは止めず、中身を比べる
+pair hidden_super_trait 0 hidden_super_trait hidden_super_trait "o:ok: no public API differences"
+pair hidden_super_trait_method_gone 1 hidden_super_trait hidden_super_trait_one \
+  "o:removed: kind=function path=dummy::(unexported)::Hidden::m2" "o:added=0 removed=1 changed=0 "
+unreachable_pair hidden_super_trait_arg hidden_super_trait_arg hidden_super_trait_arg
 pair hidden_alias_changed 1 hidden_alias_u32 hidden_alias_u64 "o:changed: kind=type_alias path=dummy::(unexported)::H" \
   "o:added=0 removed=0 changed=1 "
 unreachable_pair hidden_same_name_moved hidden_same_name hidden_same_name_moved
@@ -945,6 +973,10 @@ sig shadow_single 0 shadow_single
 # module の属性
 sig module_deprecated 1 module_deprecated "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
 pair module_undeprecated 1 module_deprecated base "o:changed: kind=module path=dummy::inner parts=deprecated" "o:changed=1 "
+# crate のルートの属性
+sig root_deprecated 1 root_deprecated "o:changed: kind=module path=dummy parts=deprecated" "o:changed=1 "
+pair root_undeprecated 1 root_deprecated base "o:changed: kind=module path=dummy parts=deprecated" "o:changed=1 "
+pair root_only 2 root_only root_only "e:error: no public items found" "!ok: " "!summary: "
 # 実装の型引数・lifetime の名前だけの変更は、削除と追加にしない
 pair impl_param_renamed 1 impl_param impl_param_renamed "o:changed: kind=impl path=dummy::S<#0,#1>:core::convert::Into<#0> " \
   "o:added=0 removed=0 changed=1 "
