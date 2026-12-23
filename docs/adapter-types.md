@@ -78,7 +78,7 @@ cargo test -p fandhe-silicon-core --doc adapter
 | `device_type_stays_non_exhaustive` | 5 つの腕と `_` の腕を持つ `match` で、各値が自分の腕に入る |
 | `power_preference_defaults_to_none` | 既定値が `None`。3 値が互いに違い、3 つの腕と `_` の腕を持つ `match` が通る |
 | `options_default_has_no_conditions` | `Default` を持たない表示先の型でも `AdapterOptions` の既定値が作れ、3 欄が既定。代入して読み戻せ、型の引数を省くと表示先は `None` |
-| `info_new_keeps_backend_and_type` | `BackendKind` 4 値 × `DeviceType` 5 値の 20 組で、`backend`・`device_type` は渡した値、ほかの 9 欄は `Unavailable(NoSource)` |
+| `info_new_keeps_backend_and_type` | `BackendKind` 5 値 × `DeviceType` 5 値の 25 組で、`backend`・`device_type` は渡した値、ほかの 9 欄は `Unavailable(NoSource)` |
 | `info_fields_hold_each_state` | 9 欄のそれぞれに `Known`・`Unavailable(NotExposed)`・`ReadFailed` を代入して読み戻せ、`clone` は元と等しく、1 欄だけ違う値とは等しくない |
 | `feature_level_values` | `FeatureLevel` の既定値が `Core`。`Supported` と `Unsupported` は違い、`Unsupported` は中身が同じときだけ等しい |
 | `info_value_and_reason_stay_non_exhaustive` | `InfoValue` と `UnavailableReason` が `_` の腕を要し、4 つの状態が互いに違う。`ReadFailed` は `op` と `detail` の両方が同じときだけ等しい |
@@ -95,7 +95,7 @@ cargo test -p fandhe-silicon-core --test adapter_types
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `no_adapter_errors_are_device_unavailable` | `no_adapters_found`・`no_fallback_adapter` は `BackendKind` の 4 値、`no_compatible_adapter` は 2 値で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
+| `no_adapter_errors_are_device_unavailable` | `no_adapters_found`・`no_fallback_adapter` は `BackendKind` の 5 値、`no_compatible_adapter` は 2 値で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
 | `no_adapter_phrases_are_fixed_and_distinct` | 句の定数 3 つの値。互いに違い、どれもほかの句の前置きでない |
 | `consumption_succeeds_once` | `commit` の後は印が立ち、2 度目の `try_begin` は `InvalidArgument` で、印は立ったまま |
 | `dropped_attempt_does_not_consume` | 試みの最中のほかの `try_begin` は `InvalidArgument`。`commit` せずに落とすと印が戻り、もう一度 `try_begin` が通る |
@@ -188,7 +188,7 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out
 | 試験 | ファイル | 確かめること |
 | ---- | -------- | ------------ |
 | `options_default_asks_for_core_level` | `crates/core/tests/adapter_types.rs` | `AdapterOptions::default()` の段階は `Core`。段階を `Compatibility` に替えた値は、ほかの 3 欄が既定のままで、既定の値と等しくならない |
-| `level_and_preference_errors_are_device_unavailable` | `crates/core/tests/adapter_failure.rs` | `no_feature_level_adapter`・`no_preferred_adapter` は `BackendKind` の 4 値の 8 組で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
+| `level_and_preference_errors_are_device_unavailable` | `crates/core/tests/adapter_failure.rs` | `no_feature_level_adapter`・`no_preferred_adapter` は `BackendKind` の 5 値の 10 組で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
 | `all_adapter_phrases_are_distinct` | `crates/core/tests/adapter_failure.rs` | 定数 `NO_FEATURE_LEVEL_ADAPTER`・`NO_PREFERRED_ADAPTER` の値。候補が無いときの句の定数 5 つは、どれもほかの句の前置きでない |
 
 ### 確かめ方

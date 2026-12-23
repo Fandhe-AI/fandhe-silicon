@@ -18,11 +18,12 @@ const ALL_DEVICE_TYPES: [DeviceType; 5] = [
     DeviceType::Cpu,
 ];
 
-const ALL_BACKENDS: [BackendKind; 4] = [
+const ALL_BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 fn device_type_name(t: DeviceType) -> &'static str {
@@ -139,7 +140,7 @@ fn info_new_keeps_backend_and_type() {
             count += 1;
         }
     }
-    assert_eq!(count, 20);
+    assert_eq!(count, 25);
 }
 
 fn base_info() -> AdapterInfo {
