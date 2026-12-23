@@ -2,7 +2,7 @@
 
 CI で動かす、機材（実機・GPU）の要らない検査の枠について、本リポのコードと公開テストから説明できる事実を記録する。
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-112・TASK-18。ポインタのみ）。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-ジョブ・runner の一覧は [ci-job-split](./ci-job-split.md) を指す。本書は「枠に関わる事実」と「どの検査をどのジョブが呼ぶか」だけを置く。
+ジョブ・runner の一覧は [ci-job-split](./ci-job-split.md) を指す。本書は「枠に関わる事実」だけを置き、「どの検査をどのジョブが呼ぶか」は [ci-device-free-jobs-make-targets](./ci-device-free-jobs-make-targets.md) を指す。
 
 ## 枠の対象
 
