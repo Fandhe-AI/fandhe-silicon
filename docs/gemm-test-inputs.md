@@ -138,6 +138,18 @@ TASK-1005 の作業を進めるにあたり、記録の所在と本リポの現�
 
 試験は `crates/core/tests/parity_gemm_special_inputs.rs`。GPU の実機は要らない。
 
+### Metal の G9 の経路に流す試験
+
+`crates/contract/src/metal_g9_device_tests.rs` の `g9_special_*_matches_reference`（5 行 × 2 dtype の 10 本。`#[ignore]` 付き、macOS・`backend-metal`・`test-support`・`native-blocking-wait`）が、`G9` の腕と同じ起動の値・ソースで 1 本につき 1 回投入する。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 標準出力 | `special row=` で始まる全要素の 1 行、`special-case` で始まる 13 行、`g9-special cell=` で始まる流した形の 1 行 | `every_special_run_has_its_own_subject_and_a_facts_line` |
+| 詰め物 | 非整列の行を 8 の倍数に詰めて計算し、切り出した結果は、詰めない参照と規則どおり一致する（CPU の参照で確かめる） | `padded_special_inputs_match_the_unpadded_reference` |
+| 判定 | 全要素の不一致 0 件・ケースごとの不一致 0 件・参照の区分が設計のとおりのときだけ成功する | `special_case` |
+
+device の要る試験は CI では流れない。
+
 ## 完了の条件の確かめ（6/6）
 
 6/6（#6302）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-1005）。
