@@ -1,4 +1,4 @@
-//! 背後実装を束ねる instance `BundledInstance` の作成・列挙・選択を持つ（TASK-2967）。
+//! 背後実装を束ねる instance `BundledInstance` の作成・列挙・選択と、adapter からの device の作成を持つ（TASK-2967）。
 //!
 //! 記述子の集合とビルドが持つ集合の積だけを作り、別の背後実装へは倒さない。
 
@@ -12,16 +12,14 @@ mod tests;
 use std::fmt;
 use std::sync::Arc;
 
-use fandhe_silicon_core::adapter::{AdapterInfo, AdapterOptions};
+use fandhe_silicon_core::adapter::{AdapterConsumption, AdapterInfo, AdapterOptions};
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
-#[cfg(feature = "sync-request")]
-use fandhe_silicon_core::device::Device;
-use fandhe_silicon_core::device::DeviceRequest;
+use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
     Adapter, BackendError, Instance, InstanceDescriptor, RequestAdapterCallback,
@@ -30,12 +28,13 @@ use fandhe_silicon_core::instance::{
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};
 use fandhe_silicon_core::limit_value::LimitValueQuery;
+use fandhe_silicon_core::strict_gate::StrictFeatureGate;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
 use fandhe_silicon_core::value_key::ValueKey;
 
 use crate::build_backends::enabled_backends;
-use part::{AdapterPart, BackendPart, PartCtor};
+use part::{AdapterPart, BackendPart, PartContext, PartCtor};
 
 /// 部品の無い背後実装の失敗の理由。
 const NOT_PROVIDED: &str = "adapter enumeration is not provided";
@@ -59,6 +58,7 @@ struct Listing {
 struct Shared {
     parts: Vec<(BackendKind, Arc<dyn BackendPart>)>,
     errors: Vec<BackendError>,
+    context: PartContext,
 }
 
 impl BundledInstance {
@@ -136,6 +136,10 @@ impl BundledInstance {
             shared: Arc::new(Shared {
                 parts: created,
                 errors,
+                context: PartContext {
+                    flags: descriptor.flags,
+                    memory_budget_thresholds: descriptor.memory_budget_thresholds,
+                },
             }),
         })
     }
@@ -159,9 +163,10 @@ impl BundledInstance {
     fn pick(&self, options: &AdapterOptions) -> Result<BundledAdapter, ContractError> {
         let Listing { adapters, failures } = self.list();
         match select::select(&adapters, options, select::no_surface) {
-            Ok(index) => Ok(BundledAdapter {
-                part: Arc::clone(&adapters[index]),
-            }),
+            Ok(index) => Ok(BundledAdapter::new(
+                Arc::clone(&adapters[index]),
+                self.shared.context,
+            )),
             Err(miss) => Err(self.selection_error(miss, &failures)),
         }
     }
@@ -245,7 +250,9 @@ impl SyncInstance for BundledInstance {
         }
         let adapters = adapters
             .into_iter()
-            .map(|part| Box::new(BundledAdapter { part }) as Box<dyn SyncAdapter>)
+            .map(|part| {
+                Box::new(BundledAdapter::new(part, self.shared.context)) as Box<dyn SyncAdapter>
+            })
             .collect();
         Ok(AdapterList::new(adapters, backend_errors(failures)))
     }
@@ -259,69 +266,135 @@ impl SyncInstance for BundledInstance {
     }
 }
 
-/// `BundledInstance` が返す adapter。情報と能力の問合せは部品の値をそのまま返す。
+/// 部品の能力の問合せを、`StrictFeatureGate` に渡せる形にする。
+struct PartQueries(Arc<dyn AdapterPart>);
+
+impl Capabilities for PartQueries {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.0.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.0.limits()
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.0.query_ex(feature)
+    }
+
+    fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.0.query_list(list)
+    }
+
+    fn query_sync_combination(&self, combination: SyncCombination) -> CapabilityQuery {
+        self.0.query_sync_combination(combination)
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.0.texture_format_features(format)
+    }
+
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        self.0.query_entries(key)
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.0.query_value(key)
+    }
+}
+
+/// `BundledInstance` が返す adapter。情報は部品の値で、能力の問合せは記述子の旗で絞った値を返す。
+///
+/// device は 1 つの値につき 1 回だけ作れる。
 struct BundledAdapter {
-    part: Arc<dyn AdapterPart>,
+    gate: StrictFeatureGate<PartQueries>,
+    context: PartContext,
+    consumption: AdapterConsumption,
 }
 
 impl BundledAdapter {
-    /// device を作る 2 つの method が返す失敗の値。
-    fn device_not_provided(&self) -> ContractError {
-        ContractError::DeviceUnavailable(format!(
-            "device creation is not provided (backend {:?})",
-            self.part.info().backend
-        ))
+    fn new(part: Arc<dyn AdapterPart>, context: PartContext) -> Self {
+        Self {
+            gate: StrictFeatureGate::new(PartQueries(part), context.flags),
+            context,
+            consumption: AdapterConsumption::new(),
+        }
+    }
+
+    fn part(&self) -> &dyn AdapterPart {
+        self.gate.inner().0.as_ref()
+    }
+
+    /// device を作る 2 つの method の本体。
+    ///
+    /// # Errors
+    ///
+    /// - `req.backend` が adapter の背後実装と違う: `ContractError::InvalidCombination`
+    /// - 消費済みか、別の作成の最中: `ContractError::InvalidArgument`
+    /// - 部品の失敗: 部品が返した値のまま（呼び直せる）
+    fn create_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        let backend = self.part().info().backend;
+        if req.backend != backend {
+            return Err(ContractError::InvalidCombination(format!(
+                "{backend:?} adapter cannot serve backend {:?}",
+                req.backend
+            )));
+        }
+        let attempt = self.consumption.try_begin("request_device")?;
+        let device = self.part().create_device(req, self.context)?;
+        attempt.commit();
+        Ok(device)
     }
 }
 
 impl Capabilities for BundledAdapter {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
-        self.part.query(feature)
+        self.gate.query(feature)
     }
 
     fn limits(&self) -> &LimitsTable {
-        self.part.limits()
+        self.gate.limits()
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-        self.part.query_ex(feature)
+        self.gate.query_ex(feature)
     }
 
     fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
-        self.part.query_list(list)
+        self.gate.query_list(list)
     }
 
     fn query_sync_combination(&self, combination: SyncCombination) -> CapabilityQuery {
-        self.part.query_sync_combination(combination)
+        self.gate.query_sync_combination(combination)
     }
 
     fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
-        self.part.texture_format_features(format)
+        self.gate.texture_format_features(format)
     }
 
     fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
-        self.part.query_entries(key)
+        self.gate.query_entries(key)
     }
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
-        self.part.query_value(key)
+        self.gate.query_value(key)
     }
 }
 
 impl Adapter for BundledAdapter {
     fn info(&self) -> &AdapterInfo {
-        self.part.info()
+        self.part().info()
     }
 
-    fn request_device_then(&self, _: DeviceRequest, callback: RequestDeviceCallback) {
-        callback(Err(self.device_not_provided()));
+    fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback) {
+        callback(self.create_device(req));
     }
 }
 
 #[cfg(feature = "sync-request")]
 impl SyncAdapter for BundledAdapter {
-    fn request_device(&self, _: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
-        Err(self.device_not_provided())
+    fn request_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        self.create_device(req)
     }
 }
 

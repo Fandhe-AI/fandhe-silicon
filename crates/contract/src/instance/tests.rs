@@ -2,16 +2,23 @@
 //! ビルドの集合は引数で渡すので、背後実装の feature と target の組に依らない。
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex};
 
 use fandhe_silicon_core::adapter::{DeviceType, FeatureLevel, InfoValue, PowerPreference};
 use fandhe_silicon_core::capability::{CUSTOM_PORT_AVAILABLE, CapabilityEvidence};
 use fandhe_silicon_core::compute_extension::{MemoryOrder, MemoryScope, SyncOperation};
-use fandhe_silicon_core::device::{DeviceOwnership, Profile};
+use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership, Profile};
+use fandhe_silicon_core::error::UnsupportedReason;
+use fandhe_silicon_core::error_scope::ErrorRouter;
+use fandhe_silicon_core::execution::CommandQueue;
+use fandhe_silicon_core::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC};
+use fandhe_silicon_core::instance::MemoryBudgetThresholds;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::{LimitValue, XLIMIT_SIMD_WIDTH};
+use fandhe_silicon_core::memory::MemoryOps;
 
 use super::select::{Miss, select};
 use super::*;
@@ -41,12 +48,94 @@ const MOCK_LIMITS: LimitsTable = LimitsTable {
     max_texture_size: 5,
 };
 
+/// 破棄された順の記録。
+type Drops = Arc<Mutex<Vec<&'static str>>>;
+
+/// 識別と `errors` だけに答える模擬の device。`Drop` は自分を記録してから `_part` を放す。
+struct MockDevice {
+    backend: BackendKind,
+    errors: ErrorRouter,
+    drops: Option<Drops>,
+    _part: Option<Arc<OwningPart>>,
+}
+
+impl MockDevice {
+    fn new(backend: BackendKind) -> Self {
+        Self {
+            backend,
+            errors: ErrorRouter::new(),
+            drops: None,
+            _part: None,
+        }
+    }
+}
+
+impl Drop for MockDevice {
+    fn drop(&mut self) {
+        if let Some(drops) = &self.drops {
+            drops.lock().unwrap().push("device");
+        }
+    }
+}
+
+impl Capabilities for MockDevice {
+    fn query(&self, _: FeatureId) -> CapabilityLevel {
+        unreachable!()
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        unreachable!()
+    }
+}
+
+impl Device for MockDevice {
+    fn backend(&self) -> BackendKind {
+        self.backend
+    }
+
+    fn ownership(&self) -> &DeviceOwnership {
+        &DeviceOwnership::ProductIndependent
+    }
+
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn memory(&self) -> &dyn MemoryOps {
+        unreachable!()
+    }
+
+    fn queue(&self) -> &dyn CommandQueue {
+        unreachable!()
+    }
+
+    fn diagnostics(&self) -> DeviceDiagnostics {
+        unreachable!()
+    }
+
+    fn errors(&self) -> &ErrorRouter {
+        &self.errors
+    }
+}
+
+/// device の作成の記録と台本。
+#[derive(Default)]
+struct Creation {
+    /// 部品が受けた要求の背後実装・プロファイルと、渡された値。
+    calls: Mutex<Vec<(BackendKind, Profile, PartContext)>>,
+    /// 先頭から 1 つずつ返す失敗。空なら成功する。
+    failures: Mutex<VecDeque<ContractError>>,
+    /// 最初の 1 回だけ、入った合図と再開の合図の 2 回待つ。
+    block: Mutex<Option<Arc<Barrier>>>,
+}
+
 /// 問合せの既定の本体からは出ない値を返し、呼ばれた method の名前を残す模擬の adapter。
 struct MockAdapter {
     info: AdapterInfo,
     fits: bool,
     fits_calls: AtomicUsize,
     calls: Mutex<Vec<&'static str>>,
+    creation: Creation,
 }
 
 impl MockAdapter {
@@ -73,7 +162,13 @@ impl Capabilities for MockAdapter {
 
     fn query_list(&self, _: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
         self.record("query_list");
-        vec![(FeatureId("mock"), MOCK_ROW)]
+        [
+            FeatureId("mock"),
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+            FEATURE_SHADER_F16,
+        ]
+        .map(|key| (key, MOCK_ROW))
+        .to_vec()
     }
 
     fn query_sync_combination(&self, _: SyncCombination) -> CapabilityQuery {
@@ -106,6 +201,27 @@ impl AdapterPart for MockAdapter {
         self.fits_calls.fetch_add(1, Ordering::Relaxed);
         self.fits
     }
+
+    fn create_device(
+        &self,
+        req: DeviceRequest,
+        context: PartContext,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        self.creation
+            .calls
+            .lock()
+            .unwrap()
+            .push((req.backend, req.profile, context));
+        let block = self.creation.block.lock().unwrap().take();
+        if let Some(block) = block {
+            block.wait();
+            block.wait();
+        }
+        match self.creation.failures.lock().unwrap().pop_front() {
+            Some(error) => Err(error),
+            None => Ok(Box::new(MockDevice::new(req.backend))),
+        }
+    }
 }
 
 const MOCK_ROW: CapabilityQuery = CapabilityQuery {
@@ -132,6 +248,7 @@ fn adapter(id: u32, backend: BackendKind, device_type: DeviceType, fits: bool) -
         fits,
         fits_calls: AtomicUsize::new(0),
         calls: Mutex::new(Vec::new()),
+        creation: Creation::default(),
     })
 }
 
@@ -833,7 +950,7 @@ fn first_adapter(instance: &BundledInstance) -> Box<dyn Adapter> {
 }
 
 #[test]
-fn adapter_forwards_every_query_and_refuses_device_creation() {
+fn adapter_forwards_every_query_once() {
     let part = discrete(1, BackendKind::Metal);
     let instance = instance(vec![(BackendKind::Metal, Ok(vec![Arc::clone(&part)]))]);
     let adapter = first_adapter(&instance);
@@ -847,7 +964,14 @@ fn adapter_forwards_every_query_and_refuses_device_creation() {
     assert_eq!(adapter.query(key), CapabilityLevel::S3);
     assert_eq!(adapter.limits(), &MOCK_LIMITS);
     assert_eq!(adapter.query_ex(key), MOCK_ROW);
-    assert_eq!(adapter.query_list(KeyList::Features), [(key, MOCK_ROW)]);
+    assert_eq!(
+        adapter.query_list(KeyList::Features),
+        [
+            (key, MOCK_ROW),
+            (FEATURE_SHADER_FLOAT32_ATOMIC, MOCK_ROW),
+            (FEATURE_SHADER_F16, MOCK_ROW),
+        ]
+    );
     assert_eq!(
         adapter.query_sync_combination(combination),
         CUSTOM_PORT_AVAILABLE
@@ -874,24 +998,308 @@ fn adapter_forwards_every_query_and_refuses_device_creation() {
             "query_value",
         ]
     );
+}
 
-    let refusal = ContractError::DeviceUnavailable(
-        "device creation is not provided (backend Metal)".to_owned(),
+/// `part` を 1 つ持つ Metal だけの instance の、記述子 `descriptor` の版。
+fn metal_instance(descriptor: &InstanceDescriptor, part: &Arc<MockAdapter>) -> BundledInstance {
+    bundled(
+        descriptor,
+        vec![(BackendKind::Metal, Ok(vec![Arc::clone(part)]))],
+        &[],
+    )
+}
+
+/// 既定の条件で、具象の型の adapter を 1 つ得る。
+fn picked_adapter(instance: &BundledInstance) -> BundledAdapter {
+    instance.pick(&AdapterOptions::default()).unwrap()
+}
+
+fn created(adapter: &BundledAdapter, req: DeviceRequest) -> Result<(), ContractError> {
+    adapter.create_device(req).map(|_| ())
+}
+
+fn creations(part: &MockAdapter) -> usize {
+    part.creation.calls.lock().unwrap().len()
+}
+
+fn fail_next(part: &MockAdapter, error: &ContractError) {
+    part.creation
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(error.clone());
+}
+
+fn vulkan_request() -> DeviceRequest {
+    DeviceRequest {
+        backend: BackendKind::Vulkan,
+        ..request()
+    }
+}
+
+fn mismatch() -> ContractError {
+    ContractError::InvalidCombination("Metal adapter cannot serve backend Vulkan".to_owned())
+}
+
+fn consumed() -> ContractError {
+    ContractError::InvalidArgument("request_device: adapter is already consumed".to_owned())
+}
+
+// DEV-10
+#[test]
+fn backend_mismatch_is_rejected_before_the_part_and_does_not_consume() {
+    let part = discrete(1, BackendKind::Metal);
+    let adapter = picked_adapter(&metal_instance(&descriptor(BackendSet::all()), &part));
+    assert_eq!(created(&adapter, vulkan_request()), Err(mismatch()));
+    assert_eq!(creations(&part), 0);
+    assert_eq!(created(&adapter, request()), Ok(()));
+    assert_eq!(created(&adapter, vulkan_request()), Err(mismatch()));
+}
+
+#[test]
+fn second_creation_is_rejected_without_calling_the_part() {
+    let part = discrete(1, BackendKind::Metal);
+    let instance = metal_instance(&descriptor(BackendSet::all()), &part);
+    let adapter = picked_adapter(&instance);
+    assert_eq!(created(&adapter, request()), Ok(()));
+    assert_eq!(created(&adapter, request()), Err(consumed()));
+    assert_eq!(creations(&part), 1);
+    assert_eq!(created(&picked_adapter(&instance), request()), Ok(()));
+}
+
+#[test]
+fn part_failure_is_returned_as_is_and_allows_retry() {
+    let part = discrete(1, BackendKind::Metal);
+    let adapter = picked_adapter(&metal_instance(&descriptor(BackendSet::all()), &part));
+    let failure = ContractError::DeviceUnavailable("boom".to_owned());
+    fail_next(&part, &failure);
+    assert_eq!(created(&adapter, request()), Err(failure));
+    assert_eq!(created(&adapter, request()), Ok(()));
+    assert_eq!(creations(&part), 2);
+}
+
+#[test]
+fn concurrent_creations_make_only_one_device() {
+    let part = discrete(1, BackendKind::Metal);
+    let adapter = picked_adapter(&metal_instance(&descriptor(BackendSet::all()), &part));
+    let barrier = Arc::new(Barrier::new(2));
+    *part.creation.block.lock().unwrap() = Some(Arc::clone(&barrier));
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| created(&adapter, request()));
+        barrier.wait();
+        let second = created(&adapter, request());
+        barrier.wait();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(second, Err(consumed()));
+    assert_eq!(creations(&part), 1);
+}
+
+/// 旗と閾値を持つ記述子と、部品が受けるはずの記録。
+fn flagged() -> (InstanceDescriptor, (BackendKind, Profile, PartContext)) {
+    let mut thresholds = MemoryBudgetThresholds::default();
+    thresholds.for_resource_creation = Some(80);
+    thresholds.for_device_loss = Some(95);
+    let mut descriptor = descriptor(BackendSet::all());
+    descriptor.flags = InstanceFlags::DEBUG.union(InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
+    descriptor.memory_budget_thresholds = thresholds;
+    let context = PartContext {
+        flags: descriptor.flags,
+        memory_budget_thresholds: thresholds,
+    };
+    (
+        descriptor,
+        (BackendKind::Metal, Profile::ComputeOnly, context),
+    )
+}
+
+#[test]
+fn flags_and_thresholds_reach_the_part() {
+    let (descriptor, expected) = flagged();
+    let part = discrete(1, BackendKind::Metal);
+    let adapter = picked_adapter(&metal_instance(&descriptor, &part));
+    assert_eq!(created(&adapter, request()), Ok(()));
+    assert_eq!(*part.creation.calls.lock().unwrap(), [expected]);
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn flags_and_thresholds_reach_the_part_from_an_enumerated_adapter() {
+    let (descriptor, expected) = flagged();
+    let part = discrete(1, BackendKind::Metal);
+    let list = metal_instance(&descriptor, &part)
+        .enumerate_adapters()
+        .unwrap();
+    assert_eq!(
+        list.adapters[0].request_device(request()).map(|_| ()),
+        Ok(())
     );
+    assert_eq!(*part.creation.calls.lock().unwrap(), [expected]);
+}
+
+// DEV-234
+#[test]
+fn strict_compliance_flag_narrows_the_adapter_queries() {
+    let gated = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: None,
+    };
+    let open = (
+        CapabilityLevel::S3,
+        MOCK_ROW,
+        CapabilityEntries::capture_failed(),
+    );
+    let closed = (
+        CapabilityLevel::Unsupported,
+        gated,
+        CapabilityEntries::new(gated, Vec::new()).unwrap(),
+    );
+    for (flags, outside) in [
+        (InstanceFlags::empty(), &open),
+        (InstanceFlags::STRICT_WEBGPU_COMPLIANCE, &closed),
+    ] {
+        let mut descriptor = descriptor(BackendSet::all());
+        descriptor.flags = flags;
+        let part = discrete(1, BackendKind::Metal);
+        let adapter = first_adapter(&metal_instance(&descriptor, &part));
+        let list = adapter.query_list(KeyList::Features);
+        for (key, (level, row, entries)) in [
+            (FEATURE_SHADER_FLOAT32_ATOMIC, outside),
+            (FEATURE_SHADER_F16, &open),
+        ] {
+            assert_eq!(adapter.query(key), *level, "{flags:?} {key:?}");
+            assert_eq!(adapter.query_ex(key), *row, "{flags:?} {key:?}");
+            assert!(list.contains(&(key, *row)), "{flags:?} {key:?}");
+            assert_eq!(adapter.query_entries(key), *entries, "{flags:?} {key:?}");
+        }
+    }
+}
+
+/// 部品の破棄を記録する、adapter と device に共有所有される部品。
+struct OwningPart {
+    drops: Drops,
+}
+
+impl Drop for OwningPart {
+    fn drop(&mut self) {
+        self.drops.lock().unwrap().push("part");
+    }
+}
+
+impl BackendPart for OwningPart {
+    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
+        Ok(vec![Arc::new(OwningAdapter {
+            info: AdapterInfo::new(BackendKind::Metal, DeviceType::DiscreteGpu),
+            part: self,
+        })])
+    }
+}
+
+struct OwningAdapter {
+    info: AdapterInfo,
+    part: Arc<OwningPart>,
+}
+
+impl Capabilities for OwningAdapter {
+    fn query(&self, _: FeatureId) -> CapabilityLevel {
+        unreachable!()
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        unreachable!()
+    }
+}
+
+impl AdapterPart for OwningAdapter {
+    fn info(&self) -> &AdapterInfo {
+        &self.info
+    }
+
+    fn fits(&self, _: PowerPreference) -> bool {
+        unreachable!()
+    }
+
+    fn create_device(
+        &self,
+        req: DeviceRequest,
+        _: PartContext,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        let mut device = MockDevice::new(req.backend);
+        device.drops = Some(Arc::clone(&self.part.drops));
+        device._part = Some(Arc::clone(&self.part));
+        Ok(Box::new(device))
+    }
+}
+
+#[test]
+fn device_outlives_the_instance_and_the_adapter_and_drops_before_the_part() {
+    let drops = Drops::default();
+    let sink = Arc::clone(&drops);
+    let ctor: Box<PartCtor> = Box::new(move |_| {
+        Ok(Arc::new(OwningPart {
+            drops: Arc::clone(&sink),
+        }))
+    });
+    let instance = BundledInstance::from_parts(
+        &descriptor(BackendSet::all()),
+        BackendSet::METAL,
+        &[(BackendKind::Metal, &*ctor)],
+    )
+    .unwrap();
+    let adapter = picked_adapter(&instance);
+    let device = adapter.create_device(request()).unwrap();
+    drop(instance);
+    drop(adapter);
+    assert!(drops.lock().unwrap().is_empty());
+    assert_eq!(device.backend(), BackendKind::Metal);
+    assert_eq!(device.generation(), 1);
+    drop(device);
+    assert_eq!(*drops.lock().unwrap(), ["device", "part"]);
+}
+
+/// コールバックの形で呼び、戻るまでに 1 回だけ呼ばれた値を返す。
+fn called_back(adapter: &dyn Adapter, req: DeviceRequest) -> Result<(), ContractError> {
     let results = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&results);
     adapter.request_device_then(
-        request(),
+        req,
         Box::new(move |device| sink.lock().unwrap().push(device.map(|_| ()))),
     );
-    assert_eq!(*results.lock().unwrap(), [Err(refusal.clone())]);
-    #[cfg(feature = "sync-request")]
-    assert_eq!(
-        instance
-            .request_adapter(&AdapterOptions::default())
-            .unwrap()
-            .request_device(request())
-            .map(|_| ()),
-        Err(refusal)
-    );
+    let mut results = results.lock().unwrap();
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+/// 食い違い・部品の失敗・成功・消費済みの順に `call` し、返った値を照らす。
+fn assert_creation_sequence(
+    part: &MockAdapter,
+    mut call: impl FnMut(DeviceRequest) -> Result<(), ContractError>,
+) {
+    let failure = ContractError::DeviceUnavailable("boom".to_owned());
+    fail_next(part, &failure);
+    assert_eq!(call(vulkan_request()), Err(mismatch()));
+    assert_eq!(call(request()), Err(failure));
+    assert_eq!(call(request()), Ok(()));
+    assert_eq!(call(request()), Err(consumed()));
+}
+
+#[test]
+fn device_callback_is_called_once_before_returning() {
+    let part = discrete(1, BackendKind::Metal);
+    let instance = metal_instance(&descriptor(BackendSet::all()), &part);
+    let adapter = first_adapter(&instance);
+    assert_creation_sequence(&part, |req| called_back(adapter.as_ref(), req));
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn sync_device_creation_returns_the_callback_values() {
+    let part = discrete(1, BackendKind::Metal);
+    let instance = metal_instance(&descriptor(BackendSet::all()), &part);
+    let adapter = instance
+        .request_adapter(&AdapterOptions::default())
+        .unwrap();
+    assert_creation_sequence(&part, |req| adapter.request_device(req).map(|_| ()));
 }
