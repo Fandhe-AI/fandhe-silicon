@@ -18,6 +18,7 @@
 //! ただし `MemoryOps::download_blocking` は feature `native-blocking-wait` の裏にある。
 //! 束縛の宣言・束縛の組・束縛の組の配置・パイプラインの配置の型（`binding` モジュール）も feature の条件なしで公開される。
 //! 成果物キャッシュのエントリの型・読み込み時の照合・台帳・利用者が与える保存と読み込みの口・区画のキー（`artifact_cache` モジュール）も feature の条件なしで公開される。
+//! instance の記述子とメモリ予算の閾値の型（`instance` モジュール）も feature の条件なしで公開される。
 //! instance の旗の集合の型（`instance_flags` モジュール）も feature の条件なしで公開される。
 //! `STRICT_WEBGPU_COMPLIANCE` を立てたときの機能 ID の絞り（`strict_gate` モジュール）も feature の条件なしで公開される。
 //! エラー・完了状態・理由の型（`error` モジュール）と、能力問合せの型（`capability` モジュール）、device の要求・所有形態の型（`device` モジュール）も feature の条件なしで公開される。
@@ -86,6 +87,7 @@ pub mod error;
 pub mod execution;
 pub mod feature_key;
 pub mod hash;
+pub mod instance;
 pub mod instance_flags;
 #[cfg(feature = "ext-interop")]
 pub mod interop;
