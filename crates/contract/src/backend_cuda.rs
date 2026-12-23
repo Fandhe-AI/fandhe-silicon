@@ -30833,6 +30833,11 @@ mod wgsl_input_tests {
         Err("unsupported construct")
     }
 
+    /// 同じ thread で前の試験が数えた値を持ち越さないよう、数える試験の先頭で呼ぶ。
+    fn reset_calls() {
+        CALLS.with(|c| c.set(0));
+    }
+
     fn calls() -> u32 {
         CALLS.with(Cell::get)
     }
@@ -30893,6 +30898,7 @@ mod wgsl_input_tests {
 
     #[test]
     fn accepted_input_goes_to_the_cuda_c_path() {
+        reset_calls();
         let translated = run(Some(translate), SOURCE, "k", &[2, 1, 0], Some(1024)).unwrap();
         assert_eq!(
             translated,
@@ -30933,6 +30939,7 @@ mod wgsl_input_tests {
 
     #[test]
     fn inputs_that_fail_validation_are_not_translated() {
+        reset_calls();
         let rejected = [
             run(Some(translate), "fn", "k", &[0], Some(1024)),
             run(
@@ -30976,6 +30983,7 @@ mod wgsl_input_tests {
 
     #[test]
     fn translation_failure_carries_only_the_returned_phrase() {
+        reset_calls();
         assert_eq!(
             run(Some(fail_to_translate), SOURCE, "k", &[0, 2], Some(1024)),
             Err(ContractError::ArtifactRejected {
@@ -30988,6 +30996,7 @@ mod wgsl_input_tests {
 
     #[test]
     fn the_earlier_stage_wins() {
+        reset_calls();
         assert_eq!(
             run(Some(translate), "fn", "k", &[0, 0], Some(1024)),
             Err(ContractError::InvalidArgument(
