@@ -873,21 +873,25 @@ fn api_version_at_least_1_3(v: u32) -> bool {
     variant == 0 && (major, minor) >= (1, 3)
 }
 
-/// `vkGetPhysicalDeviceProperties2` で読む、確保の上限の 2 つの値（1.1 core の `maxMemoryAllocationSize` と
+/// `vkGetPhysicalDeviceProperties2` で読む 3 つの値（1.1 core の `maxMemoryAllocationSize`・`maxPerSetDescriptors` と、
 /// 1.3 core の `maxBufferSize`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AllocationProperties {
     max_memory_allocation_size: u64,
     max_buffer_size: u64,
+    max_per_set_descriptors: u32,
 }
 
-/// 確保の上限の捕捉。`open_device` が device を作るときに 1 回だけ作り、`allocate` は読み直さない。
+/// 確保と束縛の番号の上限の捕捉。`open_device` が device を作るときに 1 回だけ作り、`allocate` と
+/// `create_pipeline` は読み直さない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BufferLimits {
     /// `limits()` と `CommandQueue::max_buffer_bytes` が返す値。
     max_buffer_bytes: u64,
     /// 1 回の `vkAllocateMemory` の上限。読まなかったときは 0。
     max_memory_allocation_size: u64,
+    /// 束縛の番号の上限（`maxPerSetDescriptors`）。読まなかったときは 0。
+    max_per_set_descriptors: u32,
 }
 
 /// マップした領域を `&mut [u8]` で借りる（`from_raw_parts_mut`）ときの長さの上限。`isize::MAX`。
@@ -924,7 +928,8 @@ fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> Alloca
 ///
 /// 実効の版が 1.3 以上のときだけ `read` を 1 回呼び、`max_buffer_bytes` を
 /// `maxStorageBufferRange`・`maxBufferSize`・`maxMemoryAllocationSize` の最小にする。1.3 未満（variant が 0 以外を含む）では
-/// `read` を呼ばず、どちらの値も 0 にする（`allocate` は上限の検査で拒む）。`open_device` から呼ばれる。
+/// `read` を呼ばず、どの値も 0 にする（`allocate` は上限の検査で、`create_pipeline` は空でない `slots` の番号の検査で拒む）。
+/// `open_device` から呼ばれる。
 fn capture_buffer_limits(
     api_version: u32,
     max_storage_buffer_range: u32,
@@ -934,6 +939,7 @@ fn capture_buffer_limits(
         return BufferLimits {
             max_buffer_bytes: 0,
             max_memory_allocation_size: 0,
+            max_per_set_descriptors: 0,
         };
     }
     let p = read();
@@ -943,6 +949,7 @@ fn capture_buffer_limits(
             .min(p.max_memory_allocation_size)
             .min(MAX_MAPPED_BYTES),
         max_memory_allocation_size: p.max_memory_allocation_size,
+        max_per_set_descriptors: p.max_per_set_descriptors,
     }
 }
 
@@ -3209,6 +3216,8 @@ struct VulkanDevice {
     max_sampler_allocation_count: u32,
     /// compute の 1 段に束縛できる storage buffer の数の上限。`open_device` が捕捉する。
     max_compute_storage_buffers: u32,
+    /// 束縛の番号の上限（`maxPerSetDescriptors`）。`open_device` が捕捉し、読まなかったときは 0。
+    max_per_set_descriptors: u32,
     /// storage buffer の `offset` が守る倍数（`minStorageBufferOffsetAlignment`）。`open_device` が捕捉する。
     min_storage_buffer_offset_alignment: u64,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
@@ -3547,6 +3556,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             AllocationProperties {
                 max_memory_allocation_size: maintenance3.max_memory_allocation_size,
                 max_buffer_size: maintenance4.max_buffer_size,
+                max_per_set_descriptors: maintenance3.max_per_set_descriptors,
             }
         },
     );
@@ -3779,6 +3789,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
         max_compute_storage_buffers: compute::storage_buffer_limit(&properties.limits),
+        max_per_set_descriptors: buffer_limits.max_per_set_descriptors,
         min_storage_buffer_offset_alignment: properties.limits.min_storage_buffer_offset_alignment,
         samplers: Mutex::new(sampler::SamplerTable::default()),
         pipelines: Mutex::new(compute::PipelineTable::default()),
@@ -4813,6 +4824,29 @@ impl VulkanDevice {
         generation: u64,
         call: &'static str,
     ) -> Result<u64, ContractError> {
+        // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
+        // dispatch の無い投入は、パイプラインの表の錠を取らない。
+        if !compute::PIPELINE_CREATION_ENABLED {
+            let mut used = groups
+                .iter()
+                .flatten()
+                .filter_map(|record| match record {
+                    TransferRecord::Dispatch(dispatch) => Some(dispatch.pipeline),
+                    _ => None,
+                })
+                .peekable();
+            if used.peek().is_some() {
+                let pipelines = self
+                    .pipelines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                compute::check_pipeline_origins(
+                    used,
+                    |id| pipelines.origin_of(id),
+                    compute::PRODUCT_RUNNABLE_ORIGINS,
+                )?;
+            }
+        }
         let mut jobs = plan_transfers(
             groups,
             |id| {
@@ -6531,8 +6565,8 @@ mod tests {
         }
     }
 
-    /// device が保持する物理 device から独立に取得した 3 つの値で、`open_device` が捕捉した `max_buffer_bytes` と
-    /// 1 回の確保の上限を突き合わせる。実効の版が 1.3 未満なら、どちらも 0 であることを確かめる。
+    /// device が保持する物理 device から独立に取得した値で、`open_device` が捕捉した `max_buffer_bytes`・
+    /// 1 回の確保の上限・束縛の番号の上限を突き合わせる。実効の版が 1.3 未満なら、どれも 0 であることを確かめる。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn max_buffer_bytes_of_an_opened_device_follows_an_independent_query() {
@@ -6549,7 +6583,7 @@ mod tests {
             vk::api_version_minor(api_version),
         ) >= (0, 1, 3)
             && vk::api_version_variant(api_version) == 0;
-        let (expected, expected_allocation) = if at_least_1_3 {
+        let (expected, expected_allocation, expected_descriptors) = if at_least_1_3 {
             let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
             let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
             let range = {
@@ -6573,13 +6607,14 @@ mod tests {
                 .min()
                 .expect("three values")
                 .min(MAX_MAPPED_BYTES);
-            (expected, allocation)
+            (expected, allocation, maintenance3.max_per_set_descriptors)
         } else {
-            (0, 0)
+            (0, 0, 0)
         };
         assert_eq!(device.limits().max_buffer_bytes, expected);
         assert_eq!(device.max_buffer_bytes(), expected);
         assert_eq!(device.max_memory_allocation_size, expected_allocation);
+        assert_eq!(device.max_per_set_descriptors, expected_descriptors);
         println!(
             "vulkan max_buffer_bytes={expected} max_memory_allocation_size={expected_allocation}"
         );
@@ -7168,10 +7203,12 @@ mod tests {
         AllocationProperties {
             max_memory_allocation_size,
             max_buffer_size,
+            max_per_set_descriptors: 1024,
         }
     }
 
-    /// 実効の版が 1.3 以上なら 3 つの値の最小を上限にし、1 回の確保の上限も持つ。どの値が最小でもその値になる。
+    /// 実効の版が 1.3 以上なら 3 つの値の最小を上限にし、1 回の確保の上限と束縛の番号の上限も持つ。
+    /// どの値が最小でもその値になる。
     #[test]
     fn buffer_limits_take_the_minimum_of_the_three_values_from_1_3() {
         let v1_3 = vk::make_api_version(0, 1, 3, 0);
@@ -7198,6 +7235,7 @@ mod tests {
                 assert_eq!(calls, 1);
                 assert_eq!(limits.max_buffer_bytes, expected);
                 assert_eq!(limits.max_memory_allocation_size, alloc);
+                assert_eq!(limits.max_per_set_descriptors, 1024);
             }
         }
     }
@@ -7246,7 +7284,7 @@ mod tests {
         assert_eq!(pool.len(), 0);
     }
 
-    /// 実効の版が 1.3 未満（variant が 0 以外を含む）なら性質を読まず、どちらの値も 0 にする。
+    /// 実効の版が 1.3 未満（variant が 0 以外を含む）なら性質を読まず、どの値も 0 にする。
     #[test]
     fn buffer_limits_stay_zero_below_1_3_without_reading() {
         for version in [
@@ -7263,6 +7301,7 @@ mod tests {
                 BufferLimits {
                     max_buffer_bytes: 0,
                     max_memory_allocation_size: 0,
+                    max_per_set_descriptors: 0,
                 }
             );
         }

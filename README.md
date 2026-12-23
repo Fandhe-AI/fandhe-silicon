@@ -96,7 +96,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cpu-ops-topk-sentinel.md` | 部分 Top-k の番兵の確かめの所在・番兵が現れる入力の試験（1/2）・完了の条件の確かめ（2/2）（TASK-2453） |
 | `docs/parity-element-rules.md` | T-1 の要素ごとの規則の確かめ（TASK-975）の所在と、本リポの現状の事実・完了の条件の確かめ（6/6）・今の値の補い（base 3e32680） |
 | `docs/parity-fallback-compare.md` | 代わりの実行の結果の比べ方の所在・振る舞い・対応するテスト・本リポの現状の事実・完了の条件の確かめ（8/8）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 3e32680）（TASK-928） |
-| `docs/gemm-test-inputs.md` | GEMM の試験の入力と参照・母数の表・累積の順の対照・門の run の枠・完了の条件の確かめ（6/6）（TASK-1005）の所在・振る舞い・対応するテスト・本リポの現状の事実・今の値の補い（base 3e32680） |
+| `docs/gemm-test-inputs.md` | GEMM の試験の入力と参照・母数の表・累積の順の対照・門の run の枠・特殊値の 13 ケースを置いた入力（TASK-1014）・完了の条件の確かめ（6/6）（TASK-1005）の所在・振る舞い・対応するテスト・本リポの現状の事実・今の値の補い（base 3e32680） |
 | `docs/parity-case-inputs.md` | 結果の一致の試験の共通の入力の所在・17 ケースの入力と参照の出力・追加の入力の振る舞い・対応するテスト・本リポの現状の事実・別 crate からの確かめ・完了の条件の確かめ（4/4）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 3e32680）・今の値の補い（base dd1a116）（TASK-977） |
 | `docs/parity-numeric-inputs.md` | 数値の入力の表と CPU の参照の所在・表の並びと行の数・バイト列・参照と旗・試験（TASK-2150） |
 | `docs/parity-fallback-inputs.md` | 代わりの実行の試験の入力と CPU の参照の所在・`f16-fma`・`subgroup-sum`・`atomic-add` の入力と CPU の参照の振る舞い・出力の形の規則の試験・対応するテスト・本リポの現状の事実・完了の条件の確かめ（6/6）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 3e32680）（TASK-929） |
@@ -127,7 +127,9 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/contract-backend-set.md` | 背後実装の集合とビルドが持つ背後実装の問合せ（TASK-139）の所在と、本リポの現状の事実・完了の条件の確かめ（8/8） |
 | `docs/instance-flags.md` | 背後実装の指定の対応の試験（TASK-1390）の所在・背後実装の指定の対応の試験（1/6）・確かめ方・段の表・instance の旗の型（2/6）・STRICT を立てたときの機能 ID の絞り（3/6）・旗の型の全組の試験（4/6）・旗の有無で絞りが変わる試験（5/6）・完了の条件の確かめ（6/6） |
 | `docs/contract-device-stub-check.md` | スタブの実装の契約テストの所在と、本リポの現状の事実・形の設計（2/6）・実装（3/6）・テスト（4/6）・CI への組み込み（5/6）・確かめ（6/6）・契約テストの実装（7/8）・完了の条件の確かめ（8/8）・compute の口の契約テスト（9/9）・描画の口の契約テスト（10/10）・成果物の検査の口の契約テスト（11/11）・今の値の補い（base 6b35dd9）・今の値の補い（base 3e32680）・今の値の補い（base 371a82d）・今の値の補い（base eda0509）・今の値の補い（base 3cd4a0c）・今の値の補い（base dfe9a2c）（TASK-137） |
-| `docs/stub-device.md` | 試験用の device（TASK-156）の所在と、本リポの現状の事実・現状の形（2/5）・試験（3/5）・公開 API の検査（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 6b35dd9）・今の値の補い（base 25d8dc2）・今の値の補い（base 2f36d3d）・今の値の補い（base 70ab958）・今の値の補い（base 2b3b38b）・今の値の補い（base 3cd4a0c） |
+| `docs/stub-device.md` | 試験用の device（TASK-156）の所在と、本リポの現状の事実・現状の形（2/5）・試験（3/5）・段の表と、分けた 2 つの頁の索引 |
+| `docs/stub-device-checks.md` | 試験用の device の公開 API の検査（4/5）・完了の条件の確かめ（5/5）（TASK-156） |
+| `docs/stub-device-supplements.md` | 試験用の device の今の値の補い（TASK-156） |
 | `docs/device-compute.md` | device から compute の口へ届く読み出し（TASK-2956）の所在と、本リポの現状の事実・現状の形（1/3）・Metal の上書き（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 6b35dd9）・今の値の補い（base d533488）・今の値の補い（base dd1a116）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base 36d319c8） |
 | `docs/device-textures.md` | device からテクスチャを作る操作へ届く口（TASK-150）の所在と、本リポの現状の事実・現状の形（1/4）・試験用の device の答え（2/4）・到達の試験（3/4）・完了の条件の確かめ（4/4）・段の表・サンプラーを作る操作・今の値の補い（base 6b35dd9）・作る操作の行の能力の問合せ（1/2）・作る操作の行の鍵の完了の条件の確かめ（2/2）（TASK-150）・今の値の補い（base 70ab958） |
 | `docs/render-target-handle.md` | 描画先の handle の型と照合の関数（TASK-375）の所在と、本リポの現状の事実・現状の形（1/4・2/4）・試験（3/4）・完了の条件の確かめ（4/4）・描画の操作越しの確かめ（5/5）・今の値の補い（base 6b35dd9） |
@@ -173,7 +175,9 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/interop-rejection-counting.md` | 同一 GPU の拒否の後の共有の操作の計数（TASK-753）の所在と、本リポの現状の事実・試験（1/3）・試験（2/3）・確かめ方・完了の条件の確かめ（3/3） |
 | `docs/interop-flow-check.md` | 外部メモリと完了の合図を別の device へ渡して描く 4 段の試験（TASK-991）の所在と、本リポの現状の事実・所在・4 段の試験（1/4）・例外 API の走査（2/4）・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/contract-buffer-query.md` | バッファの大きさ・用途の問合せ（TASK-310）の所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6） |
-| `docs/contract-fault-injection.md` | 故障の差し込みの部品（TASK-271）の所在と、本リポの現状の事実・現状の形（2/8〜6/8）・試験（7/8）・使い分けの手順（8/8）・完了の条件の確かめ（8/8）・能力の問合せの値の差し替え（TASK-921 の 1/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1c25605）・今の値の補い（base 075fb6da）・今の値の補い（base 3ae802a0）・今の値の補い（base 1dcd7241） |
+| `docs/contract-fault-injection.md` | 故障の差し込みの部品（TASK-271）の所在と、本リポの現状の事実・現状の形（2/8〜6/8）・試験（7/8）・能力の問合せの値の差し替え（TASK-921 の 1/6）・分けた 2 つの頁の索引 |
+| `docs/contract-fault-injection-usage.md` | 故障の差し込みの使い分けの手順（8/8）・完了の条件の確かめ（8/8）・背後実装ごとの `fault_hooks`・provider の request の呼び出しの数（TASK-271） |
+| `docs/contract-fault-injection-supplements.md` | 故障の差し込みの部品の今の値の補い（TASK-271） |
 | `docs/failure-class-contract-test.md` | 失敗の種類を戻り値だけで区別する共通の契約テスト（TASK-272）の所在と、本リポの現状の事実・対応する試験・完了の条件の確かめ |
 | `docs/validation-intake.md` | 検証レイヤーの不正の受け口と失敗の種類の入口（TASK-554）の所在と、本リポの現状の事実・現状の形・段の表・確かめ方 |
 | `docs/validation-layer.md` | device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563） |
@@ -243,6 +247,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/mapped-range.md` | 書き込み用のビューの型（TASK-312）の所在・書き込み用のビューの型と長さ・空の判定（1/4）・確かめ方・範囲の絞り（2/4）・境界の入力と絞りの試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799） |
 | `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在・完了の条件の確かめ（4/4）（TASK-1801） |
+| `docs/collective-ops.md` | 集合通信の要求の型と検査・投入の突き合わせの所在・拒否・試験（TASK-1802） |
 | `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い（TASK-9） |
 | `docs/unsafe-policy-current-values.md` | `unsafe` の局所化の文書の、base ごとの今の値の補い（TASK-9） |
 | `docs/inventory-trace-check.md` | 一覧と項目の対応を確かめる検査（TASK-16）の所在・検査のスクリプト・対応するテスト・確かめ方・追随分の取り込みの手順（TASK-17） |
@@ -520,7 +525,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-offscreen-lost.md` | Vulkan の背後実装の模擬のロストの後の描画先の作成（TASK-398）の所在と、本リポの現状の事実・所在・ロストの後の作成の返す値（1/2）・確かめ方・段・完了の条件の確かめ（2/2） |
 | `docs/vulkan-sampler-create.md` | Vulkan の背後実装のサンプラーの作成（TASK-404）の所在と、本リポの現状の事実・作成で照らす順と返す値（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 0970f0ec） |
 | `docs/vulkan-create-pipeline.md` | Vulkan の背後実装の compute の口と compute パイプラインの生成の門（TASK-790）の所在と、照らす順と返す値・問合せの値・試験 |
-| `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験 |
+| `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9） |
 | `docs/vulkan-query-set.md` | Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/vulkan-texture-format-query.md` | Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6）・16 ビット系 15 形式の行（TASK-1323 の 1/4）・16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）・完了の条件の確かめ（TASK-1323 の 4/4）・32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）・32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）・32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1324 の 4/6）・完了の条件の確かめ（TASK-1324 の 6/6）・BC 系 14 形式の行と機能の有効化（TASK-1326 の 1/4）・BC 系 14 鍵の値の試験（TASK-1326 の 2/4）・完了の条件の確かめ（BC 系）・ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）・ASTC の Hdr 14 鍵の行と機能の有効化（TASK-1327 の 3/6）・ETC2・EAC・ASTC の値の試験（TASK-1327 の 4/6）・完了の条件の確かめ（ETC2・EAC・ASTC）・`R64Uint` の行と機能の有効化（TASK-1325 の 2/6）・`NV12`・`P010` の行と機能の有効化（TASK-1325 の 3/6）・深度・ステンシル 5 形式の行と形式の選び（TASK-1328 の 2/6）・`R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）・完了の条件の確かめ（TASK-1325 の 6/6）・選んだ形式でのテクスチャの作成（TASK-1328 の 3/6）・深度・ステンシルの問合せと作成の試験（TASK-1328 の 4/6）・完了の条件の確かめ（TASK-1328 の 6/6） |
 | `docs/vulkan-texture-create.md` | Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |

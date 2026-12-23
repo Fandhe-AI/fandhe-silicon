@@ -22,7 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## `create_pipeline` の照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。1〜5 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
+上の行から順に照らし、当たった行の値を返す。1〜6 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
 1 行目のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
 
 | 順 | 照らすもの | 返す値 |
@@ -32,12 +32,18 @@ private spec 側の記録に従う（ポインタのみ）。
 | 2 | 入力が `SpirV`・`Wgsl` のほかの 8 種 | `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
-| 5 | 入口名が NUL を含む | `InvalidArgument` |
-| 6 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
-| 6 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
+| 5 | `slots` の番号が 30 を超えるか、device の `maxPerSetDescriptors` 以上 | `InvalidArgument` |
+| 6 | 入口名が NUL を含む | `InvalidArgument` |
+| 7 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 7 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
-上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小で、
-`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
+`slots` の数の上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小。
+
+`slots` の番号は 2 つの上限に照らす。決まった値 30（30 は通り、31 から拒む）と、物理 device の `maxPerSetDescriptors`
+（番号がこの値以上なら拒む）。`slots` の並びで最初に外れた番号の拒否を返し、1 つの番号では 30 を先に照らす。番号の飛びは拒まない。
+実効の Vulkan の版が 1.3 より古い device では `maxPerSetDescriptors` を読まずに 0 とし、`slots` が空でない配置を全部拒む。
+
+どの上限も `request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
 
 門の表は `compute.rs` の `ADMITTED_KERNELS` で、行は次の 3 つ。語の列と入口名が 1 行と完全に一致し、その行の番号が
 全部 `slots` にある入力だけが門を通る。`slots` にほかの番号があってもよい。一般の SPIR-V の検証はしない。
@@ -188,8 +194,8 @@ device の要る試験を流すときは `-- --ignored` を足す。
 | ----------------- | ------------- | ---- | ---- | -------------- |
 | `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 18 | `accepted_inputs_follow_the_gate_value`・`checks_run_in_a_fixed_order`・`creation_runs_in_order_and_ids_start_at_one`・`descriptor_pool_size_overflow_is_rejected`・`driver_failures_are_mapped_per_call`・`duplicate_slots_report_the_first_repeated_number`・`each_failed_creation_destroys_what_was_made`・`entry_point_with_nul_is_rejected`・`every_input_variant_is_classified_with_and_without_the_gate`・`exhausted_ids_call_nothing`・`gate_admits_only_the_fixed_words_and_entry_point`・`gate_is_open_in_the_unit_test_build`・`push_constant_range_and_descriptor_pool_sizes`・`release_destroys_each_object_once_unless_leaking`・`set_layout_bindings_keep_the_given_order`・`slot_count_is_limited`・`slots_become_bindings_in_the_given_order`・`storage_buffer_limit_is_the_smallest_of_the_three_limits` | A から B を除く |
 | `crates/contract/tests/backend_vulkan_create_pipeline.rs` | 要る（門が閉じたビルド） | 5 | `compute_port_is_present_and_accepts_no_inputs`・`create_pipeline_after_the_loss_returns_device_lost`・`layout_and_entry_point_are_checked_before_the_gate`・`other_inputs_are_rejected_as_artifacts`・`spirv_and_wgsl_are_unsupported` | C |
-| `crates/contract/src/backend_vulkan/compute.rs` の `mod pipeline_device_tests` | 要る（単体試験のビルド） | 4 | `accepted_inputs_match_the_kind_check`・`create_pipeline_after_the_loss_leaves_the_table_unchanged`・`create_pipeline_returns_a_handle`・`pipelines_are_released_with_the_device` | B |
-| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 3 | `creation_loss_is_settled_after_the_table_lock`・`pipeline_creation_gate_stays_closed_outside_unit_tests`・`pipelines_are_released_before_the_device_is_destroyed` | D |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod pipeline_device_tests` | 要る（単体試験のビルド） | 5 | `accepted_inputs_match_the_kind_check`・`create_pipeline_after_the_loss_leaves_the_table_unchanged`・`create_pipeline_returns_a_handle`・`pipelines_are_released_with_the_device`・`pipelines_record_where_they_came_from` | B |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 4 | `creation_loss_is_settled_after_the_table_lock`・`no_pipeline_origin_runs_in_product_builds`・`pipeline_creation_gate_stays_closed_outside_unit_tests`・`pipelines_are_released_before_the_device_is_destroyed` | D |
 
 ```sh
 # A

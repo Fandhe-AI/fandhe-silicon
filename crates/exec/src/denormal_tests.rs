@@ -402,6 +402,7 @@ mod documented {
             BackendKind::Metal,
             BackendKind::Vulkan,
             BackendKind::Dx12Compute,
+            BackendKind::Gl,
         ] {
             let r = report_of(backend, S2, OpId::AtomicAdd, None, false);
             assert_eq!(r.route, Some(Route::Native));

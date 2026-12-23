@@ -46,12 +46,13 @@ const S0_PLAIN: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-fn backends() -> [BackendKind; 4] {
+fn backends() -> [BackendKind; 5] {
     [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ]
 }
 
@@ -150,7 +151,7 @@ fn stub_device_returns_value_for_every_key() {
             combos += 1;
         }
     }
-    assert_eq!(combos, 12);
+    assert_eq!(combos, 15);
 }
 
 #[test]

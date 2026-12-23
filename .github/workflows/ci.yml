@@ -711,7 +711,8 @@ jobs:
     needs: check
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    # `make build-profiles` が大半を占め、runner の速さで所要時間が 24〜30 分に揺れるので、ほかのジョブの 30 分より長くする
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

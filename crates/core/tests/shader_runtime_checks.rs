@@ -81,6 +81,7 @@ fn every_backend_table_refuses_the_input_whatever_the_options_are() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         assert!(!accepted_pipeline_inputs(backend).contains(PipelineInputKind::WgslWithOptions));
         for checks in all_checks() {

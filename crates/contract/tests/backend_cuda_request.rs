@@ -33,6 +33,7 @@ fn other_backends_are_invalid_combinations() {
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let e = expect_err(CudaDeviceProvider::request(request(
             backend,

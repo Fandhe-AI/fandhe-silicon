@@ -94,11 +94,12 @@ const KEY_RAY: &str = "feature:EXPERIMENTAL_RAY_TRACING_PIPELINES";
 const KEY_PER_VERTEX: &str = "feature:SHADER_PER_VERTEX";
 const KEY_MSAA: &str = "downlevel:MULTISAMPLED_SHADING";
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 const fn scalar(s: WgslScalar) -> StageIoType {
@@ -1492,7 +1493,7 @@ fn ty_run(
     (result, read_keys(&log))
 }
 
-/// 段階 14 通り（`S0`〜`S6`・`Unsupported` の理由 3 つ・`ProvidedBySameGpu` の背後実装 4 つ）。
+/// 段階 15 通り（`S0`〜`S6`・`Unsupported` の理由 3 つ・`ProvidedBySameGpu` の背後実装 5 つ）。
 /// 各組は（問合せの値、拒否の文言に載る段階、通るか）。
 fn ty_levels() -> Vec<(CapabilityQuery, String, bool)> {
     let mut all = Vec::new();
@@ -1615,14 +1616,14 @@ fn ty_scalar_space_rejects(word: &str, space: Option<AddressSpace>) -> bool {
     }
 }
 
-// TASK-1625（ART-129）: 数値型は宣言、空間、能力の順に照らし、能力は要る型だけが段階 14 通りで読む
+// TASK-1625（ART-129）: 数値型は宣言、空間、能力の順に照らし、能力は要る型だけが段階 15 通りで読む
 #[test]
 fn scalar_types_follow_declaration_space_and_capability_order() {
     let mut spaces: Vec<Option<AddressSpace>> = vec![None];
     spaces.extend(ty_spaces().into_iter().map(Some));
     assert_eq!(spaces.len(), 12);
     let levels = ty_levels();
-    assert_eq!(levels.len(), 14);
+    assert_eq!(levels.len(), 15);
     for (scalar, word, decl, key) in TY_SCALARS {
         for space in &spaces {
             for declared_on in [false, true] {

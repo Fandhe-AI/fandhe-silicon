@@ -34,7 +34,9 @@
 ├── docs/contract-backend-set.md  # 背後実装の集合とビルドが持つ背後実装の問合せの所在と、本リポの現状の事実（TASK-139）・完了の条件の確かめ（8/8）
 ├── docs/instance-flags.md    # 背後実装の指定の対応の試験の所在と、背後実装の指定の対応の試験（1/6）・確かめ方・段の表・instance の旗の型（2/6）・STRICT を立てたときの機能 ID の絞り（3/6）・旗の型の全組の試験（4/6）・旗の有無で絞りが変わる試験（5/6）・完了の条件の確かめ（6/6）（TASK-1390）
 ├── docs/contract-device-stub-check.md  # スタブの実装の契約テストの所在と、本リポの現状の事実・形の設計（2/6）・実装（3/6）・テスト（4/6）・CI への組み込み（5/6）・確かめ（6/6）・契約テストの実装（7/8）・完了の条件の確かめ（8/8）・compute の口の契約テスト（9/9）・描画の口の契約テスト（10/10）・成果物の検査の口の契約テスト（11/11）・今の値の補い（base 6b35dd9）・今の値の補い（base 3e32680）・今の値の補い（base 371a82d）・今の値の補い（base eda0509）・今の値の補い（base 3cd4a0c）・今の値の補い（base dfe9a2c）（TASK-137）
-├── docs/stub-device.md       # 試験用の device の所在と、本リポの現状の事実・現状の形（2/5）・試験（3/5）・公開 API の検査（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 6b35dd9）・今の値の補い（base 25d8dc2）・今の値の補い（base 2f36d3d）（TASK-156）・今の値の補い（base 70ab958）・今の値の補い（base 2b3b38b）・今の値の補い（base 3cd4a0c）
+├── docs/stub-device.md       # 試験用の device の所在と、本リポの現状の事実・現状の形（2/5）・試験（3/5）・段の表と、分けた 2 つの頁の索引（TASK-156）
+├── docs/stub-device-checks.md  # 試験用の device の公開 API の検査（4/5）・完了の条件の確かめ（5/5）（TASK-156）
+├── docs/stub-device-supplements.md  # 試験用の device の今の値の補い（TASK-156）
 ├── docs/contract-memory-types.md  # バッファ・メモリ操作の公開の型の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）（TASK-308）・コールバックの `Send` 要求の型検査・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680）（TASK-240）
 ├── docs/contract-binding-types.md  # 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-419）
 ├── docs/binding-type-check.md  # 束縛の種類の型の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-1999）
@@ -51,8 +53,6 @@
 ├── docs/wgsl-compile-diagnostics.md  # WGSL の診断の一覧の所在（TASK-1621）
 ├── docs/compute-encoder-lifetime-check.md  # compute の記録先の借用の寿命と定数の渡し方の試験の所在と、本リポの現状の事実・記録先の型と借用の試験（1/3）・定数を dispatch ごとに渡す形の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）（TASK-772）
 ├── docs/device-compute.md   # device から compute の口へ届く読み出しの所在と、本リポの現状の事実・現状の形（1/3）・Metal の上書き（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 6b35dd9）・今の値の補い（base d533488）・今の値の補い（base dd1a116）（TASK-2956）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base 36d319c8）
-├── docs/device-textures.md  # device からテクスチャを作る操作へ届く口の所在と、本リポの現状の事実・現状の形（1/4）・試験用の device の答え（2/4）・到達の試験（3/4）・完了の条件の確かめ（4/4）・段の表・サンプラーを作る操作・今の値の補い（base 6b35dd9）・作る操作の行の能力の問合せ（1/2）・作る操作の行の鍵の完了の条件の確かめ（2/2）（TASK-150）・今の値の補い（base 70ab958）
-├── docs/texture-copy-check.md  # 形式の面ごとのブロックのバイト数（2/6）・配置の型と検査の関数（3/6）・面ごとのブロックのバイト数の試験（4/6）・コピーの検査の試験（5/6）・完了の条件の確かめ（6/6）の所在（TASK-1947）
 ├── docs/render-target-handle.md  # 描画先の handle の型（`RenderTargetHandle`）と照合の関数（`check_render_target_device`）の所在と、本リポの現状の事実・現状の形（1/4・2/4）・試験（3/4）・完了の条件の確かめ（4/4）・描画の操作越しの確かめ（5/5）・今の値の補い（base 6b35dd9）（TASK-375）
 ├── docs/graphics-types.md    # 描画の公開の型と操作の trait の所在・現状の形（1/4）・device の口と試験用の device（2/4）・CI への組み込み（3/4）・型の試験（4/4）・完了の条件の確かめ（4/4）・段の表・今の値の補いの索引（TASK-837）
 ├── docs/graphics-types-supplements.md  # 描画の公開の型の今の値の補い・描画パスの状態の操作の型の試験の補い・今の値の補い（base 2f36d3d）・今の値の補い（base 78c172a）（graphics-types.md から分けた）
@@ -82,14 +82,16 @@
 ├── docs/contract-buffer-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6）（TASK-310）
 ├── docs/memory-pool-ranges.md  # 割り当ての方針の値と範囲の表の所在（TASK-1799）
 ├── docs/collective-group.md  # 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在と、本リポの現状の事実・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-1801）
-├── docs/contract-fault-injection.md  # 故障の差し込みの部品の所在と、本リポの現状の事実・現状の形（2/8〜6/8）・試験（7/8）・使い分けの手順（8/8）・完了の条件の確かめ（8/8）（TASK-271）・完了不明の投入を再試行しないことの試験（TASK-274）・能力の問合せの値の差し替え（TASK-921 の 1/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1c25605）・今の値の補い（base 075fb6da）・今の値の補い（base 3ae802a0）・今の値の補い（base 1dcd7241）
+├── docs/collective-ops.md  # 集合通信の要求の型と検査・投入の突き合わせの所在と、本リポの現状の事実・拒否・試験・確かめ方（TASK-1802）
+├── docs/contract-fault-injection.md  # 故障の差し込みの部品の所在と、本リポの現状の事実・現状の形（2/8〜6/8）・試験（7/8）（TASK-271）・完了不明の投入を再試行しないことの試験（TASK-274）・能力の問合せの値の差し替え（TASK-921 の 1/6）・分けた 2 つの頁の索引
+├── docs/contract-fault-injection-usage.md  # 故障の差し込みの使い分けの手順（8/8）・完了の条件の確かめ（8/8）・背後実装ごとの `fault_hooks`・provider の request の呼び出しの数（TASK-271）
+├── docs/contract-fault-injection-supplements.md  # 故障の差し込みの部品の今の値の補い（TASK-271）
 ├── docs/validation-intake.md  # 検証レイヤーの不正の受け口と失敗の種類の入口の所在と、本リポの現状の事実・現状の形・段の表・確かめ方（TASK-554）
 ├── docs/validation-layer.md  # device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563）
 ├── docs/device-lost-notify.md  # ロストの通知先の関数の型を native と wasm32 で確かめる試験の所在と、本リポの現状の事実・確かめ方（TASK-138）
 ├── docs/error-scope.md       # 捕捉されなかったエラーの口とエラーの範囲の所在と、本リポの現状の事実（TASK-140）・捕捉されなかったエラーの口と保持（1/5）・範囲の開始と終了（2/5）・故障の差し込みの見本への配線と配送の順（3/5）・共通の crate と契約の crate の項目ごとの試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/error-scope-capture.md  # エラーの値から範囲の種類を引く関数と範囲が数えた件数の読み出し・種類ごとの捕捉の試験・入れ子と件数の試験・完了の条件の確かめ（TASK-1450）の所在と現状の事実
 ├── docs/out-of-bounds-access.md # 範囲外のアクセスの保証の鍵と階の型・有効な階・要求の照らし・公開のパスからの試験・要求の照らしと結果の保証の試験・完了の条件の確かめの出力の所在と、本リポの現状の事実（TASK-1586）
-├── docs/compute-extension-capability.md # compute の拡張の能力の鍵・語彙の型・device の値・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力の所在と、本リポの現状の事実（TASK-2041）
 ├── docs/entry-gate.md # 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめの所在と、本リポの現状の事実（TASK-2740）
 ├── docs/launch-failure-mark.md # 失敗した起動の印の表の所在と、本リポの現状の事実（TASK-1576）
 ├── docs/device-descriptor.md # device の記述子の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5）（TASK-1422）

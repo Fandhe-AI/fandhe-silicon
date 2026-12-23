@@ -274,11 +274,12 @@ mod tests {
     use crate::execution::{FunctionConstantValue, PipelineConstantKey};
     use crate::wgsl::{check_source, parser, resolve_compute_entry};
 
-    const ALL: [BackendKind; 4] = [
+    const ALL: [BackendKind; 5] = [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
 
     fn module(source: &str) -> CheckedModule {

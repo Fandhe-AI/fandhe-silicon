@@ -122,6 +122,34 @@ TASK-1005 の作業を進めるにあたり、記録の所在と本リポの現�
 
 確かめた base は `ca04e4b22f55837d724372ed08017f59ebe8d0b6`、`docs/spec` の gitlink は `86641485a76d52552027eada422e38a5a9ca411d`。
 
+## 特殊値の 13 ケースを置いた入力（TASK-1014）
+
+門の行の入力の一部を、`parity::case_inputs` の `G01`〜`G13` に当たる値で置き換え、1 回流して比べる枠。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 所在 | `crates/core/src/parity/gemm_special_inputs.rs`（feature `test-support` の裏） | ファイルの `//!`・`///` |
+| 1 要素のケースの置き方 | 出力が 1 要素の 12 ケースは、ケースごとに A の 1 行と B の 1 列（行・列とも 0〜11）を使う。先頭にケースの値、残りに `+0.0` を置く。交わる要素の CPU 参照は、5 行・2 つの dtype のどれでも、元のケースの CPU 参照とビット列が同じ（NaN は payload を見ない） | `the_crossing_element_has_the_bits_of_the_original_case_in_every_row_and_dtype` |
+| `G12` の置き方 | 行 12〜16 に、列 0 の NaN・列 1 の +Inf・列 2 の -Inf・全列の -0.0・全列の `+0.0` を置く | `values_outside_the_placed_rows_and_columns_are_the_gate_inputs`、`the_infinity_rows_never_meet_a_zero_outside_the_placed_columns` |
+| 零の符号 | 比べは零の符号を区別しない。元の 13 ケースの CPU 参照に -0.0 は無い | `the_sign_of_zero_is_not_compared`、`no_original_case_has_a_negative_zero_reference` |
+| 結果の欄 | 全要素の比べの集計、CPU 参照の NaN の数と ±Inf の数、出力の sha256、ケースごとの要素の数・不一致の数・参照の区分が設計のとおりか。`Display` は全要素の 1 行とケースの 13 行 | `a_matching_arm_reports_every_case_and_the_non_finite_counts`、`a_wrong_element_is_counted_in_its_case_and_in_the_total` |
+| ケースの範囲の外の有限でない値 | ケースの行と門の入力の列、門の入力の行とケースの列が交わる要素にも、NaN と ±Inf が出る。CPU 参照の NaN と ±Inf の数はそれも含む | 同上 |
+| 失敗 | 腕の失敗・長さの違い・`F32` の入力への binary16 の出力は `Err` | `a_failed_arm_and_a_short_output_are_errors`、`binary16_output_is_compared_with_the_rounded_reference` |
+
+試験は `crates/core/tests/parity_gemm_special_inputs.rs`。GPU の実機は要らない。
+
+### Metal の G9 の経路に流す試験
+
+`crates/contract/src/metal_g9_device_tests.rs` の `g9_special_*_matches_reference`（5 行 × 2 dtype の 10 本。`#[ignore]` 付き、macOS・`backend-metal`・`test-support`・`native-blocking-wait`）が、`G9` の腕と同じ起動の値・ソースで 1 本につき 1 回投入する。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 標準出力 | `special row=` で始まる全要素の 1 行、`special-case` で始まる 13 行、`g9-special cell=` で始まる流した形の 1 行 | `g9-special cell=` の行は `every_special_run_has_its_own_subject_and_a_facts_line`。前の 2 種類を合わせた 14 行の行数と一部の字句は `a_matching_arm_reports_every_case_and_the_non_finite_counts`（`crates/core/tests/parity_gemm_special_inputs.rs`） |
+| 詰め物 | 非整列の行を 8 の倍数に詰めて計算し、切り出した結果は、詰めない参照と規則どおり一致する（CPU の参照で確かめる） | `padded_special_inputs_match_the_unpadded_reference` |
+| 判定 | 全要素の不一致 0 件・ケースごとの不一致 0 件・参照の区分が設計のとおりのときだけ成功する | `special_case` |
+
+device の要る試験は CI では流れない。
+
 ## 完了の条件の確かめ（6/6）
 
 6/6（#6302）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-1005）。
