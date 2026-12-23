@@ -140,7 +140,7 @@
 //! （C1・C3）で照らし、NVRTC を呼ぶ前に、保持した driver の版を仮引数の情報の問合せの下限（12040）と照らす。下回れば `Unsupported`（`op` は入口の名に `(C2)` を付けた値）。関数を取得した後・
 //! パイプラインの表に登録する前に、カーネルの仮引数の数と大きさを、宣言を `slot` の昇順に並べた位置と照らし（C2。
 //! `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。仮引数の位置と型は
-//! 照らさない（TASK-458）。
+//! 照らさない（TASK-458）。`Wgsl` から作るときの C2 は、バッファの番号の宣言だけを照らす。
 //!
 //! `Device::query_sets()` は `Some` を返し、`Timestamp` の問合せの組を作って破棄できる（刻みの周期は 1.0）。
 //! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
@@ -8162,6 +8162,7 @@ impl ComputeOps for CudaDevice {
     /// NVRTC を呼ぶ前に、保持した driver の版が仮引数の情報の問合せの下限より前なら `Unsupported`
     /// （`op` は `create_pipeline_checked(C2)`）。関数の取得の後に、仮引数の数と大きさを宣言と照らし（C2。
     /// `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。
+    /// `Wgsl` から作るときは、バッファの番号の宣言だけを照らす。
     fn create_pipeline_checked(
         &self,
         input: PipelineInput<'_>,

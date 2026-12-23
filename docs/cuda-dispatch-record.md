@@ -326,6 +326,8 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 1/4 の束縛と定数が slot を持つ行（`args`） | 全部の束縛と定数 → `Wgsl` から作ったパイプラインはバッファの番号の slot だけ。ほかの束縛は `unpassed`（slot の昇順）、ほかの定数は記録しない | `wgsl_record_drops_unused_constants`・`wgsl_record_keeps_unused_buffers_apart`・`wgsl_record_without_buffer_slots_passes_nothing` |
-| 1/4 の空の定数の行 | 空の定数 → その前に、バッファの番号への定数を `InvalidArgument`（`slot {n} is a buffer in the WGSL source`）。slot の照らしはさらに前 | `wgsl_record_rejects_a_constant_for_a_buffer_slot` |
+| 1/4 の空の定数の行 | 空の定数 → その前に、バッファの番号への定数を `InvalidArgument`（`dispatch_ex: slot <slot> is a buffer in the WGSL source`）。slot の照らしはさらに前 | `wgsl_record_rejects_a_constant_for_a_buffer_slot` |
 | 1/4 の束縛のバッファが表に無い行（`buffers()`・`buffer_ids()` も同じ） | `args` のバッファ → `unpassed` のバッファも含む。照らすのは `args` が先 | `unused_buffers_count_as_touched`・`plan_rejects_a_freed_unused_buffer_with_its_slot` |
 | `create_pipeline_checked` の C2 に渡す宣言 | 全部の宣言 → `Wgsl` のときはバッファの番号の宣言だけ | `declarations_are_narrowed_to_the_buffer_slots` |
+
+上の「確かめ方」の `plan_` のフィルタは、`plan_rejects_a_freed_unused_buffer_with_its_slot` が加わるので、通る件数が 1 件から 2 件になる。
