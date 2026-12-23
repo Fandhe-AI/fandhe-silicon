@@ -635,8 +635,8 @@ fn destroy_delivers_cancelled_and_notifies_destroyed_once_each() {
     assert_eq!(queue.stub.lost_callback_count(), 1);
 }
 
-#[cfg(feature = "sync-request")]
 /// 生成を失敗させる段。
+#[cfg(feature = "sync-request")]
 #[derive(Clone, Copy)]
 enum FailAt {
     /// 何も作らないうち。
@@ -645,8 +645,8 @@ enum FailAt {
     AfterQueue,
 }
 
-#[cfg(feature = "sync-request")]
 /// 生成の途中で持つ部分。落ちた回数を数える。
+#[cfg(feature = "sync-request")]
 struct Part {
     queue: Arc<TestQueue>,
     drops: Rc<Cell<u32>>,
@@ -659,8 +659,8 @@ impl Drop for Part {
     }
 }
 
-#[cfg(feature = "sync-request")]
 /// 生成が作った部分を、`request` が戻った後に試験から見る控え。
+#[cfg(feature = "sync-request")]
 struct PartTrace {
     queue: Arc<TestQueue>,
     drops: Rc<Cell<u32>>,
@@ -673,8 +673,8 @@ thread_local! {
     static TRACE: RefCell<Option<PartTrace>> = const { RefCell::new(None) };
 }
 
-#[cfg(feature = "sync-request")]
 /// `FAIL_AT` の段で失敗する生成の入口。
+#[cfg(feature = "sync-request")]
 struct StagedProvider;
 
 #[cfg(feature = "sync-request")]
@@ -704,10 +704,10 @@ impl DeviceProvider for StagedProvider {
     }
 }
 
-#[cfg(feature = "sync-request")]
 /// 失敗の段を指定して同じ要求を出し、結果と作られた部分の控えを返す。
 ///
 /// 段と控えは呼ぶたびに置き直すので、同じスレッドで続けて走る試験へ残らない。
+#[cfg(feature = "sync-request")]
 fn request(fail_at: Option<FailAt>) -> (Result<Box<dyn Device>, ContractError>, Option<PartTrace>) {
     FAIL_AT.set(fail_at);
     TRACE.set(None);

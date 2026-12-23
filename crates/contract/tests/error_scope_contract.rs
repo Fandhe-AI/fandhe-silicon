@@ -71,8 +71,8 @@ impl DeviceProvider for UnavailableProvider {
     }
 }
 
-#[cfg(feature = "sync-request")]
 // DEV-176
+#[cfg(feature = "sync-request")]
 #[test]
 fn user_provider_reports_failure_as_device_unavailable() {
     let req = DeviceRequest {

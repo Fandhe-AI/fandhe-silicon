@@ -199,8 +199,8 @@ fn the_decision_source_names_no_product() {
     }
 }
 
-#[cfg(feature = "sync-request")]
 /// 呼ばれるたびに数を 1 つ足し、`DeviceUnavailable` を返す試験用の provider。
+#[cfg(feature = "sync-request")]
 struct UnavailableProvider;
 
 #[cfg(feature = "sync-request")]
@@ -214,9 +214,9 @@ impl DeviceProvider for UnavailableProvider {
     }
 }
 
-#[cfg(feature = "sync-request")]
 // DEV-214
 /// fail-fast の模擬は、名指した provider の `request` を 1 回だけ呼び、その失敗を値のまま返す。
+#[cfg(feature = "sync-request")]
 #[test]
 fn fail_fast_returns_a_request_failure_as_is() {
     let req = DeviceRequest {

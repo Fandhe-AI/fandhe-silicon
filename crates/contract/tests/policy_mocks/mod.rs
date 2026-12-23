@@ -36,8 +36,8 @@ pub enum FailFastError {
     NoRoute(Decision),
 }
 
-#[cfg(feature = "sync-request")]
 /// fail-fast の模擬の device の取得。名指した provider の `request` を 1 回だけ呼び、失敗は値のまま返す。
+#[cfg(feature = "sync-request")]
 pub fn request_or_fail<P: DeviceProvider>(
     req: DeviceRequest,
 ) -> Result<Box<dyn Device>, FailFastError> {
