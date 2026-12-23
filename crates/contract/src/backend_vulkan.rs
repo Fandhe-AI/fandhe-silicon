@@ -70,6 +70,9 @@ mod format_query;
 mod graphics;
 mod physical_features;
 mod query;
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(test), allow(dead_code))]
+mod render_pipeline;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
 mod shader_arith;
