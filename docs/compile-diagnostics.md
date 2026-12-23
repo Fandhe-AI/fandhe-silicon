@@ -315,7 +315,7 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda --
 | `nul_bytes_are_invalid_argument` | 入口名・ソースに NUL を含むと `InvalidArgument` |
 | `unsupported_inputs_are_rejected_without_a_list` | `Ptx` は `Unsupported { op: "compile_diagnostics" }`、空の `Wgsl` は `Ok` の 1 件、`SpirV` は `ArtifactRejected { kind: "unsupported-input" }` |
 | `duplicate_slots_are_invalid_argument` | slot の重複した配置は `InvalidArgument` |
-| `lost_device_returns_device_lost` | ロストの後は正しい CUDA C でも壊れた CUDA C でも `DeviceLost`（`generation` は device と等しい） |
+| `lost_device_returns_device_lost` | ロストの後は正しい CUDA C でも壊れた CUDA C でも `DeviceLost`（`generation` は device と等しい）。入口名に NUL を含む `Wgsl` も `DeviceLost` |
 | `diagnostics_leave_no_handle_behind` | 診断を呼んだ後に作るパイプラインの handle の番号が、診断を呼んでいない device と等しい |
 | `outcome_name_maps_each_result_shape`・`diagnostic_line_handles_location_and_multibyte_messages` | 結果を名前にする部品と出力の行の部品（device に触らない） |
 
