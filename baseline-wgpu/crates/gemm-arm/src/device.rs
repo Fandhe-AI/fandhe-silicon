@@ -174,6 +174,21 @@ fn le_bytes<T: Copy, const N: usize>(
     Ok(out)
 }
 
+/// binary16 のビット列を並べ、後ろに 0 を足して 4 バイトの倍数にする。
+///
+/// storage の束縛と buffer への書き込みの長さは 4 バイトの倍数でなければならない。足すのは多くて 1 要素で、
+/// カーネルは M・N・K の範囲だけを読むので、足した要素は使われない。
+fn binary16_storage_bytes(values: &[u16]) -> Result<Vec<u8>, ArmError> {
+    let mut out = le_bytes(values, u16::to_le_bytes)?;
+    let rest = out.len() % 4;
+    if rest != 0 {
+        out.try_reserve_exact(4 - rest)
+            .map_err(|_| ArmError::Layout(LayoutError::AllocationFailed))?;
+        out.resize(out.len() + (4 - rest), 0);
+    }
+    Ok(out)
+}
+
 /// g3 のセルを device で流す。門の run の枠の `run_cell` / `run_selected_from_env` の腕として渡す。
 ///
 /// g3 以外のセル・dtype と合わない入力は device に触れず `Err`。出力は常に f32（M×N、行優先）。
@@ -443,7 +458,8 @@ fn read_back(
 
 /// 実行時に受ける WGSL の経路の、device の前の検査。device にもソースにも触れない。
 ///
-/// 順は、セルの腕が `expected` か（違えば `WrongArm`）、セルの dtype と入力が f32 か（違えば `InputMismatch`）、
+/// 順は、セルの腕が `expected` か（違えば `WrongArm`）、セルの dtype と入力の種類が合うか（f32 は f32、f16acc は
+/// binary16。違えば `InputMismatch`）、
 /// 入力の長さが M×K・K×N か（違えば `LengthMismatch`）、検証レイヤーが有効か（無効なら `ValidationLayerRequired`）。
 pub(crate) fn check_request(
     expected: GemmGateArm,
@@ -453,12 +469,11 @@ pub(crate) fn check_request(
     if cell.arm() != expected {
         return Err(ArmError::WrongArm);
     }
-    let GateInputs::F32(i) = inputs else {
-        return Err(ArmError::InputMismatch);
+    let lens = match (cell.dtype(), inputs) {
+        (GemmInputDtype::F32, GateInputs::F32(i)) => (i.a().len(), i.b().len()),
+        (GemmInputDtype::F16Acc, GateInputs::Binary16(i)) => (i.a().len(), i.b().len()),
+        _ => return Err(ArmError::InputMismatch),
     };
-    if cell.dtype() != GemmInputDtype::F32 {
-        return Err(ArmError::InputMismatch);
-    }
     let row = cell.row();
     let a_len = row
         .m()
@@ -468,7 +483,7 @@ pub(crate) fn check_request(
         .k()
         .checked_mul(row.n())
         .ok_or(ArmError::Layout(LayoutError::SizeOverflow))?;
-    if i.a().len() != a_len || i.b().len() != b_len {
+    if lens != (a_len, b_len) {
         return Err(ArmError::LengthMismatch);
     }
     if !ValidationLayerSetting::from_env().is_enabled() {
@@ -509,10 +524,7 @@ pub(crate) fn run_tiled(
     create: fn(&wgpu::Device, &str) -> wgpu::ShaderModule,
 ) -> Result<(GateOutput, [u8; 32]), ArmError> {
     check_request(expected, cell, inputs)?;
-    let GateInputs::F32(i) = inputs else {
-        return Err(ArmError::InputMismatch);
-    };
-    let wgsl = ExternalWgsl::from_env()?;
+    let wgsl = ExternalWgsl::from_env(cell.dtype())?;
     let row = cell.row();
     let (m, n, k) = (row.m(), row.n(), row.k());
     let groups = tiled_workgroup_count(m, n)?;
@@ -524,15 +536,28 @@ pub(crate) fn run_tiled(
         .checked_mul(4)
         .and_then(|b| u64::try_from(b).ok())
         .ok_or(ArmError::Layout(LayoutError::SizeOverflow))?;
+    let (a, b, features) = match (cell.dtype(), inputs) {
+        (GemmInputDtype::F32, GateInputs::F32(i)) => (
+            le_bytes(i.a(), f32::to_le_bytes)?,
+            le_bytes(i.b(), f32::to_le_bytes)?,
+            wgpu::Features::empty(),
+        ),
+        (GemmInputDtype::F16Acc, GateInputs::Binary16(i)) => (
+            binary16_storage_bytes(i.a())?,
+            binary16_storage_bytes(i.b())?,
+            wgpu::Features::SHADER_F16,
+        ),
+        _ => return Err(ArmError::InputMismatch),
+    };
     let job = TiledJob {
-        a: le_bytes(i.a(), f32::to_le_bytes)?,
-        b: le_bytes(i.b(), f32::to_le_bytes)?,
+        a,
+        b,
         c_bytes,
         constants,
         groups,
     };
 
-    let (device, queue) = open_plain_device()?;
+    let (device, queue) = open_plain_device(features)?;
     let uncaptured = Arc::new(AtomicBool::new(false));
     {
         let flag = Arc::clone(&uncaptured);
@@ -566,17 +591,21 @@ struct TiledJob {
     groups: [u32; 3],
 }
 
-/// 追加の機能も実験的な機能も要求せずに device を要求する。
-fn open_plain_device() -> Result<(wgpu::Device, wgpu::Queue), ArmError> {
+/// 実験的な機能を要求せずに device を要求する。`features` はセルの入力の型に要る機能だけ（f32 は無し）。
+/// アダプタが持たなければ、device を要求する前に失敗する。
+fn open_plain_device(features: wgpu::Features) -> Result<(wgpu::Device, wgpu::Queue), ArmError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .map_err(|_| ArmError::NoAdapter)?;
+    if !adapter.features().contains(features) {
+        return Err(ArmError::MissingFeatures);
+    }
     block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("gemm-arm-external"),
-        required_features: wgpu::Features::empty(),
+        required_features: features,
         required_limits: adapter.limits(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -702,4 +731,22 @@ fn build_and_submit_tiled(
     encoder.copy_buffer_to_buffer(&c, 0, &readback, 0, job.c_bytes);
     queue.submit([encoder.finish()]);
     readback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::binary16_storage_bytes;
+
+    #[test]
+    fn binary16_bytes_are_little_endian_and_padded_to_four() {
+        let cases: [(&[u16], &[u8]); 4] = [
+            (&[], &[]),
+            (&[0x1234], &[0x34, 0x12, 0, 0]),
+            (&[0x1234, 0xabcd], &[0x34, 0x12, 0xcd, 0xab]),
+            (&[1, 2, 3], &[1, 0, 2, 0, 3, 0, 0, 0]),
+        ];
+        for (values, expected) in cases {
+            assert_eq!(binary16_storage_bytes(values).expect("bytes"), expected);
+        }
+    }
 }

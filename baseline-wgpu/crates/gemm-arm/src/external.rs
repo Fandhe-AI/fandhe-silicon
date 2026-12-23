@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crate::source_read::{parse_digest, read_capped};
 use fandhe_silicon_core::hash::sha256_bytes;
+use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
 use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
 use wgpu::naga::{AddressSpace, ArraySize, Module, Scalar, ShaderStage, StorageAccess, TypeInner};
 
@@ -90,13 +91,15 @@ impl fmt::Debug for ExternalWgsl {
 }
 
 impl ExternalWgsl {
-    /// 環境変数（[`KERNEL_SOURCE_ENV`]・[`KERNEL_SHA256_ENV`]）から作る。
-    pub fn from_env() -> Result<Self, ExternalWgslError> {
-        Self::from_lookup(|name| std::env::var_os(name))
+    /// 環境変数（[`KERNEL_SOURCE_ENV`]・[`KERNEL_SHA256_ENV`]）から作る。`input` は流すセルの入力の型。
+    pub fn from_env(input: GemmInputDtype) -> Result<Self, ExternalWgslError> {
+        Self::from_lookup(input, |name| std::env::var_os(name))
     }
 
     /// 名前から値を引く関数から作る。検査の順は固定で、最初に当たった失敗を返す。
-    pub fn from_lookup<F>(lookup: F) -> Result<Self, ExternalWgslError>
+    ///
+    /// A・B の束縛の要素の型は `input` に合うものだけを受ける（`F32` は f32、`F16Acc` は f16）。C はどちらも f32。
+    pub fn from_lookup<F>(input: GemmInputDtype, lookup: F) -> Result<Self, ExternalWgslError>
     where
         F: Fn(&str) -> Option<OsString>,
     {
@@ -114,7 +117,7 @@ impl ExternalWgsl {
             return Err(ExternalWgslError::DigestMismatch);
         }
         let text = String::from_utf8(bytes).map_err(|_| ExternalWgslError::NotUtf8)?;
-        check_shape(&text)?;
+        check_shape(&text, input)?;
         Ok(Self {
             text,
             sha256: actual,
@@ -133,9 +136,13 @@ impl ExternalWgsl {
 }
 
 /// 解析・検証を通し、入口と束縛の形を照らす。入口の名前は比べない。
-fn check_shape(text: &str) -> Result<(), ExternalWgslError> {
+fn check_shape(text: &str, input: GemmInputDtype) -> Result<(), ExternalWgslError> {
+    let (capabilities, operand) = match input {
+        GemmInputDtype::F32 => (Capabilities::empty(), Scalar::F32),
+        GemmInputDtype::F16Acc => (Capabilities::SHADER_FLOAT16, Scalar::F16),
+    };
     let module = wgpu::naga::front::wgsl::parse_str(text).map_err(|_| ExternalWgslError::Parse)?;
-    Validator::new(ValidationFlags::all(), Capabilities::empty())
+    Validator::new(ValidationFlags::all(), capabilities)
         .validate(&module)
         .map_err(|_| ExternalWgslError::Invalid)?;
     match module.entry_points.as_slice() {
@@ -146,11 +153,12 @@ fn check_shape(text: &str) -> Result<(), ExternalWgslError> {
         }
         _ => return Err(ExternalWgslError::EntryPoint),
     }
-    check_bindings(&module)
+    check_bindings(&module, operand)
 }
 
 /// `binding` を持つ global が、group 0 の 0・1・2・3 の 4 つだけで、型とアクセスが合うことを照らす。
-fn check_bindings(module: &Module) -> Result<(), ExternalWgslError> {
+/// `operand` は 0・1（A・B）の要素の型。
+fn check_bindings(module: &Module, operand: Scalar) -> Result<(), ExternalWgslError> {
     let read = StorageAccess::LOAD;
     let read_write = StorageAccess::LOAD | StorageAccess::STORE;
     let mut seen = [false; 4];
@@ -169,9 +177,11 @@ fn check_bindings(module: &Module) -> Result<(), ExternalWgslError> {
         *slot = true;
         let ty = &module.types[global.ty].inner;
         let matches = match (index, global.space) {
-            (0 | 1, AddressSpace::Storage { access }) => access == read && is_f32_array(module, ty),
+            (0 | 1, AddressSpace::Storage { access }) => {
+                access == read && is_array_of(module, ty, operand)
+            }
             (2, AddressSpace::Storage { access }) => {
-                access == read_write && is_f32_array(module, ty)
+                access == read_write && is_array_of(module, ty, Scalar::F32)
             }
             (3, AddressSpace::Uniform) => matches!(ty, TypeInner::Struct { span: 16, .. }),
             _ => false,
@@ -187,14 +197,14 @@ fn check_bindings(module: &Module) -> Result<(), ExternalWgslError> {
     }
 }
 
-/// 要素が f32 で大きさが実行時に決まる配列か。
-fn is_f32_array(module: &Module, ty: &TypeInner) -> bool {
+/// 要素が `scalar` で大きさが実行時に決まる配列か。
+fn is_array_of(module: &Module, ty: &TypeInner, scalar: Scalar) -> bool {
     match ty {
         TypeInner::Array {
             base,
             size: ArraySize::Dynamic,
             ..
-        } => module.types[*base].inner == TypeInner::Scalar(Scalar::F32),
+        } => module.types[*base].inner == TypeInner::Scalar(scalar),
         _ => false,
     }
 }
