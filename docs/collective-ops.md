@@ -11,7 +11,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | 使用の表の照らしと登録 | `crates/core/src/collective/completion.rs` |
 | CPU の参照 | `crates/core/src/parity/collective_reference.rs` |
 | 公開テスト | `crates/core/tests/collective_match.rs` |
-| CPU の参照の公開テスト | `crates/core/tests/collective_ops.rs` |
+| CPU の参照と、模擬の参加者の結果を比べる公開テスト | `crates/core/tests/collective_ops.rs` |
 | 公開のパス | `fandhe_silicon_core::collective::{CollectiveRequest, CollectiveRange, ReduceOp}` |
 | CPU の参照の公開のパス | `fandhe_silicon_core::parity::collective_reference`（feature `test-support`） |
 | 背後実装の口（`#[doc(hidden)]`） | `fandhe_silicon_core::collective::{__BackendCollectiveMatcher, __BackendCollectiveMatch, __BackendCollectiveBuffer, __BackendCollectiveDependency}` |
@@ -104,6 +104,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `a_nan_in_any_rank_gives_a_nan` | どの rank の NaN も、4 つの演算の結果の同じ要素を NaN にする |
 | `copying_references_follow_the_rank_order` | 並べる・写す・分ける結果が rank の順になり、範囲外の `source` を拒む |
 | `references_reject_unusable_inputs` | 使えない入力を `InvalidArgument` で拒む |
+| `simulated_participants_agree_with_the_references` | 1〜4 rank の模擬の参加者が投入してそろった集合通信の結果が、CPU の参照と一致する（`U32`・`I32` と `AllGather`・`CopyFromRank`・`Send`・`Receive` はバイト列の一致、`F32`・`F16` の合わせる要求は許容差 `T1`） |
 
 ## 確かめ方
 
