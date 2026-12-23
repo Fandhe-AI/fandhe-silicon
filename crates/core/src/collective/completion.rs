@@ -80,7 +80,7 @@ impl Shared {
             })?;
         if *slot {
             return Err(ContractError::InvalidArgument(format!(
-                "collective group {:?}: rank {rank} has already reported",
+                "collective group {:?}: rank {rank} has already reported or does not report for this operation",
                 self.group_name
             )));
         }
