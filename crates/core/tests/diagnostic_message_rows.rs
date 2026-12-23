@@ -442,6 +442,7 @@ fn log_kind_maps_to_severity_for_every_backend() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
     for backend in backends {
         for (kind, severity) in table {

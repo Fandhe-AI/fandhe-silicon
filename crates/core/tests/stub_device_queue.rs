@@ -164,6 +164,7 @@ fn dispatch_ex_and_dispatch_are_unsupported() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let d = device_for(backend);
         let q = d.queue();

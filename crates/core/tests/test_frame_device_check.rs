@@ -95,6 +95,7 @@ fn another_backend_is_device_mismatch_even_when_the_map_agrees() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let called = Cell::new(0);
         let r = on_acquired_device(

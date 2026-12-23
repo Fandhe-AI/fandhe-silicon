@@ -23,11 +23,12 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::stub_device::StubDevice;
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 fn request(backend: BackendKind) -> DeviceRequest {

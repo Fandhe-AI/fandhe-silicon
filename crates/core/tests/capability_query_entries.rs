@@ -124,12 +124,13 @@ impl Capabilities for Rows {
     }
 }
 
-fn backends() -> [BackendKind; 4] {
+fn backends() -> [BackendKind; 5] {
     [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ]
 }
 

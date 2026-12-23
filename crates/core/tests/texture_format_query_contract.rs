@@ -40,12 +40,13 @@ const ROW: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-fn backends() -> [BackendKind; 4] {
+fn backends() -> [BackendKind; 5] {
     [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ]
 }
 
@@ -126,7 +127,7 @@ fn stub_passes_texture_format_query_checks() {
             count += 1;
         }
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 15);
 }
 
 #[test]

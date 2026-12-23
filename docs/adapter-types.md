@@ -95,7 +95,7 @@ cargo test -p fandhe-silicon-core --test adapter_types
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `no_adapter_errors_are_device_unavailable` | `no_adapters_found`・`no_fallback_adapter` は `BackendKind` の 5 値、`no_compatible_adapter` は 2 値で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
+| `no_adapter_errors_are_device_unavailable` | `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter` は `BackendKind` の 5 値で、`DeviceUnavailable` の文字列の全文と `Display` の全文が一致する |
 | `no_adapter_phrases_are_fixed_and_distinct` | 句の定数 3 つの値。互いに違い、どれもほかの句の前置きでない |
 | `consumption_succeeds_once` | `commit` の後は印が立ち、2 度目の `try_begin` は `InvalidArgument` で、印は立ったまま |
 | `dropped_attempt_does_not_consume` | 試みの最中のほかの `try_begin` は `InvalidArgument`。`commit` せずに落とすと印が戻り、もう一度 `try_begin` が通る |

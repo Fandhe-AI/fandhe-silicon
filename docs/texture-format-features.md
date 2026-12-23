@@ -149,7 +149,7 @@ grep -n 'fn texture_format_features' crates/core/src/capability.rs
 
 | 名前 | 入力 | 期待 |
 | ---- | ---- | ---- |
-| `stub_device_returns_value_for_every_key` | 試験用の device（背後実装 4 値 × プロファイル 3 値の 12 組。`&dyn Device`） | `check_texture_format_features` が `Ok`。118 形式の全部で形式の単位・18 要素が `Unsupported`・`NotSupported`・根拠なし。上の鍵の `query_ex` が行の無い値（`Unsupported`）でも値が返る |
+| `stub_device_returns_value_for_every_key` | 試験用の device（背後実装 5 値 × プロファイル 3 値の 15 組。`&dyn Device`） | `check_texture_format_features` が `Ok`。118 形式の全部で形式の単位・18 要素が `Unsupported`・`NotSupported`・根拠なし。上の鍵の `query_ex` が行の無い値（`Unsupported`）でも値が返る |
 | `checker_reports_mismatch` | 1 形式だけ `capture_failed()` を返す実装 | `FeaturesFormatQueryMismatch` が 1 件で、その形式 |
 | `decorator_keeps_format_query_consistent` | `FaultInjecting` で包んだ試験用の device と表。筋書き `PassThrough`・`CapabilityQueryFails`・`CapabilityInsufficient` | どれも `check_texture_format_features` が `Ok`。`PassThrough` は包まない値と等しい。`CapabilityQueryFails` は全形式の形式の単位・要素が `S0`。`CapabilityInsufficient` は指定した形式だけ `Unsupported`・`NotSupported` で、ほかの 117 形式は変わらない |
 

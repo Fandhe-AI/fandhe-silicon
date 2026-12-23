@@ -176,11 +176,12 @@ mod tests {
         }
     }
 
-    const BACKENDS: [BackendKind; 4] = [
+    const BACKENDS: [BackendKind; 5] = [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
     const OK: &str = "@compute @workgroup_size(4) fn e() {}";
 
@@ -238,7 +239,7 @@ mod tests {
         ));
     }
 
-    // TASK-1621: 4 つの backend（Dx12Compute を含む）で結果が同じ。
+    // TASK-1621: 5 つの backend（Dx12Compute・Gl を含む）で結果が同じ。
     #[test]
     fn same_across_backends() {
         for (source, entry) in [(OK, "e"), ("fn f() {", "e"), (OK, "missing"), (OK, "e\0")] {
