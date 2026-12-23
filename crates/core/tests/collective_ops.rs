@@ -70,6 +70,10 @@ fn reduction_references_have_fixed_values() {
         let got = reference_all_reduce(&slices(&floats), DType::F32, op);
         assert_eq!(got, Ok(f32s(&want)), "{op:?}");
     }
+    // rank の順に足すと 1.0。逆の順では 0.0 になる。
+    let ordered = [f32s(&[1e30]), f32s(&[-1e30]), f32s(&[1.0])];
+    let got = reference_all_reduce(&slices(&ordered), DType::F32, Sum);
+    assert_eq!(got, Ok(f32s(&[1.0])));
     // 1.0・2^-11・2^-11 の和は 1 + 2^-10。binary16 で逐次に足すと 1.0 のまま。
     let halves = [
         f16s(&[0x3C00, 0x7BFF]),
@@ -146,6 +150,8 @@ fn references_reject_unusable_inputs() {
     assert_invalid(reference_all_gather(&[&[], &[]]));
     assert_invalid(reference_all_gather(&[&[0; 4], &[0; 8]]));
     assert_invalid(reference_reduce_scatter(&[&[0; 4], &[0; 4]], DType::U32));
+    // 入力の数が和のバイト数より多い（区間の長さが 0 になる）。
+    assert_invalid(reference_reduce_scatter(&[&[0; 4][..]; 5], DType::U32));
     assert_invalid(reference_reduce_scatter(&[], DType::U32));
     assert_invalid(reference_reduce_scatter(&[&[], &[]], DType::U32));
     assert_invalid(reference_reduce_scatter(&[&[0; 4], &[0; 8]], DType::U32));
