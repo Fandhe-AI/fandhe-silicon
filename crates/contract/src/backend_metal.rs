@@ -25666,7 +25666,7 @@ mod imp {
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
         ///
-        /// 投入も確定もせず、encoder は開いたまま表に置く（`Drop` が閉じる）。
+        /// 投入も確定もせず、encoder は開いたまま表に置く（表に残る間は `Drop` が閉じる。`submit_render` は `take_render_recording` で取り除いて閉じる）。
         /// 失敗した場合は、作った資源を落とす。開いた encoder は `endEncoding` を呼んでから落とす。
         fn new_render_recording(
             &self,
