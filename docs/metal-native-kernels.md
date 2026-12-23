@@ -120,3 +120,38 @@ gh run view --job <job の ID> --log | grep native_kernel
 
 - Linux の `make verify` の job には、上の 20 本が `... ok` で出て、device の要る試験の行は出ない。
 - macOS の `make verify + build-profiles` の job には、純粋な 20 本が `... ok`、device の要る 16 本が `... ignored, <理由>` で出る。
+
+## 照らした結果（8 入口）
+
+[bundled-kernel-review.md](bundled-kernel-review.md) の 4 つの点に、入口ごとに照らした結果（TASK-2968 のポインタ）。`i` は `(base_group + threadgroup の番号) * 256 + thread の番号`、`g` は `base_group + threadgroup の番号` で、どちらも `ulong`。
+
+| 入口 | 範囲 | 終わること | 要る機能 |
+| ---- | ---- | ---------- | -------- |
+| `fandhe_native_f16_fma_n` | `a`・`b`・`c`・`out` の `[i]` は `i < n` の中 | 繰り返しなし | `SHADER_F16` |
+| `fandhe_native_f16_fma_g` | 同上 | 繰り返しなし | なし（`half` と `float` の `fma` だけ） |
+| `fandhe_native_subgroup_sum_u32_n`・`fandhe_native_subgroup_sum_f32_n` | `x[i]` は `i < n` の中。`out[g]` の `g` は `n` を 256 で切り上げた数より小さい。`partials` の添字は simdgroup の番号で 256 より小さい | 束ねる繰り返しは simdgroup の数（256 以下）。バリアは全 thread が 1 回通る | `SUBGROUP` |
+| `fandhe_native_subgroup_sum_u32_g`・`fandhe_native_subgroup_sum_f32_g` | `x[i]` と `out[g]` は同上。`buf` の添字は `tid` と `tid + s`（`tid < s`、`s <= 128`）で 256 より小さい | 幅 `s` が 128 から 1 までの 8 回。バリアは全 thread が 9 回通る | なし（threadgroup のメモリとバリアだけ） |
+| `fandhe_native_atomic_add_f32_n` | phase 0 の `out[i]` は `i < m` の中。phase 1 の `x[i]` は `i < n` の中、`out[i % m]` は `m` より小さい | 繰り返しなし | `SHADER_FLOAT32_ATOMIC`（MSL 3.0 以上のときだけ定義する） |
+| `fandhe_native_atomic_add_f32_g` | 同上 | 比較交換が失敗したときだけやり直す（下の 3 点） | なし（`atomic_uint` の比較交換だけ） |
+
+どの入口にも共通すること:
+
+- 印は `marker[0]` だけで、全体の番号 0 の thread 0 が書く。印のバッファは 4 バイト以上。
+- threadgroup の数は、ホストの `native_launch_plan` が、`n`（atomic の加算の phase 0 は `m`）を 256 で切り上げて決める。余りの thread は、上の `if` か `i < n` の条件で、渡したバッファの要素を読み書きしない（総和の入口では、入力の値を 0 として総和に加わり、threadgroup のメモリも読み書きする）。
+- 添字の計算は `ulong` で、`n`・`m` と要素のバイト数の積はホストの `check_operands` があふれと `max_buffer_bytes` の超過を拒むので、あふれない。
+- 剰余の右辺の `m` は、`check_operands` が 0 を拒む。
+- 総和の threadgroup のメモリは 1024 バイト（256 × 4）。
+- 束縛は、入力 0..k（`device const`）・出力 k・印 k+1・定数 k+2。
+- 出力と印は、ほかの引数と同じバッファを `check_operands` が拒む。同じ要素を複数の thread が触る所は、atomic の加算の `out` だけで、`atomic_store_explicit`・`atomic_load_explicit`・比較交換・`atomic_fetch_add_explicit` を使う。threadgroup のメモリは、段ごとにバリアで分ける。
+- 経路 `Native` は、鍵の答えが S2〜S6 でなければ、投入の前に `Unsupported` を返す。
+
+`fandhe_native_atomic_add_f32_g` のやり直し:
+
+1. やり直しは同じ `out[j]` の比較交換だけで、ほかの thread の特定の書き込みを待たない。
+2. 失敗した比較交換が `old` に今の値を入れるので、次に比べる値は読み直した値になる。
+3. 1 つの thread が行う加算は `i < n` のときの 1 回で、`n` は検査を通した値。
+
+引数の境目の試験（どの入口も同じ検査を通る）:
+
+- `backend_metal::native_kernel_tests` の `precheck_holds_the_argument_bounds_of_every_entry`（0・上限ちょうど・上限を 1 つ超える・1 バイト足りないバッファ・入力の本数）、`precheck_rejects_an_output_or_marker_shared_with_another_operand`、`msl_entries_declare_the_slots_the_host_binds`、`precheck_follows_the_capability_table`。
+- `metal_native_kernel_device_tests::device` の `rejected_requests_leave_the_output_and_the_marker_untouched`（`#[ignore]` 付き。拒まれた後の出力と印が元のまま）。

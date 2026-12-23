@@ -222,7 +222,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
 | `docs/native-kernel-port.md` | N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答え（TASK-933）の所在・型の動き・試験・確かめ方・出力の見方 |
 | `docs/bundled-kernel-review.md` | 同梱のカーネルを足す・変えるときにレビューで照らす点（TASK-2968）の対象・範囲・終わること・束縛・要る機能・照らした結果の書き方・確かめ方 |
-| `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5） |
+| `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口） |
 | `docs/artifact-cache-check.md` | 成果物キャッシュの照合（TASK-483）の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・利用者が与える保存・読み込みの口・完了の条件の確かめ（TASK-1701 の 3/3） |
 | `docs/pipeline-cache-name.md` | device の識別の値の型とキャッシュの保存先の名前を作る関数（TASK-1683）の所在・動き・対応する試験・確かめ方 |
 | `docs/pipeline-cache-key.md` | 成果物のキャッシュキーの口（TASK-501）の所在と、本リポの現状の事実・キャッシュキーの口の既定（1/4）・Metal のキャッシュキー（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
