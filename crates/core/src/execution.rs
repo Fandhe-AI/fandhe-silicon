@@ -37,6 +37,8 @@ pub use query_check::{
 pub use submit::{__BackendEncoderCloser, __BackendSharedEncoderCloser, __backend_next_encoder_id};
 pub use submit::{CommandEncoder, CommandQueue, GpuTiming, SubmitToken};
 
+use crate::shader_runtime_checks::WgslOptions;
+
 /// 相互運用で取り込んだセマフォを `submit` に結び付ける不透明なハンドル。
 ///
 /// `ext-interop` の有無によらず置く。投入の型（`submit` モジュール）が `wait` の引数にこの型を使う。
@@ -350,6 +352,17 @@ pub enum PipelineInput<'a> {
         /// コンパイルの選択。
         options: CudaCOptions<'a>,
     },
+    /// 実行時の検査の指定を伴う WGSL のソース。
+    ///
+    /// 受けない背後実装は `Wgsl` と同じ `ContractError::Unsupported` を返す。
+    WgslWithOptions {
+        /// WGSL のソース文字列。
+        source: &'a str,
+        /// 入口の関数名。
+        entry_point: &'a str,
+        /// 実行時の検査の指定。
+        options: WgslOptions,
+    },
 }
 
 /// 引数 1 要素の型。
@@ -444,11 +457,12 @@ mod tests {
             PipelineInput::MslWithOptions { .. } => 7,
             PipelineInput::MslSpecializedWithOptions { .. } => 8,
             PipelineInput::CudaCWithOptions { .. } => 9,
+            PipelineInput::WgslWithOptions { .. } => 10,
         }
     }
 
     #[test]
-    fn execution_pipeline_input_has_ten_variants() {
+    fn execution_pipeline_input_has_eleven_variants() {
         let e = "main";
         let fc: &[FunctionConstant] = &[];
         let inputs = [
@@ -498,13 +512,18 @@ mod tests {
                 entry_point: e,
                 options: CudaCOptions::new(),
             },
+            PipelineInput::WgslWithOptions {
+                source: "",
+                entry_point: e,
+                options: WgslOptions::new(),
+            },
         ];
-        let mut seen = [false; 10];
+        let mut seen = [false; 11];
         for input in &inputs {
             seen[pipeline_index(input)] = true;
         }
         assert!(seen.iter().all(|s| *s));
-        assert_eq!(inputs.len(), 10);
+        assert_eq!(inputs.len(), 11);
     }
 
     #[test]
