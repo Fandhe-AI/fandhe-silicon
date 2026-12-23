@@ -562,6 +562,33 @@ fn each_stage_reports_its_own_miss_and_phrase() {
 
 // DEV-10
 #[test]
+fn each_stage_has_its_own_single_backend_failure() {
+    let table = [
+        (Miss::NoAdapters, "no adapters found (backend Metal)"),
+        (Miss::Fallback, "no fallback adapter (backend Metal)"),
+        (
+            Miss::Surface,
+            "no adapter compatible with the surface (backend Metal)",
+        ),
+        (
+            Miss::FeatureLevel,
+            "no adapter supporting the feature level (backend Metal)",
+        ),
+        (
+            Miss::Preference,
+            "no adapter matching the power preference (backend Metal)",
+        ),
+    ];
+    for (miss, text) in table {
+        assert_eq!(
+            miss.single(BackendKind::Metal),
+            ContractError::DeviceUnavailable(text.to_owned())
+        );
+    }
+}
+
+// DEV-10
+#[test]
 fn preference_applies_only_to_two_or_more_candidates() {
     use PowerPreference::{HighPerformance, LowPower, None as Unset};
     type Row = (PowerPreference, &'static [bool], Result<usize, Miss>, usize);
