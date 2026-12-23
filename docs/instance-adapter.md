@@ -15,7 +15,7 @@
 | `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds` | `BackendSet::all()`・空・2 欄とも `None` | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `MemoryBudgetThresholds` | `for_resource_creation: Option<u8>`・`for_device_loss: Option<u8>` | 2 欄とも `None` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
 
-閾値の単位は、予算に対する百分率。`None` は、その欄の閾値で拒まないことを表す。どちらの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
+どちらの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
