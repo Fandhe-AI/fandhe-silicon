@@ -116,6 +116,31 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
     );
 }
 
+/// 製品のビルドで走らせてよい出どころの一覧が空で、投入の照らしがそれを使うことを、ソースの行の完全一致で守る。
+#[test]
+fn no_pipeline_origin_runs_in_product_builds() {
+    single_line(
+        COMPUTE,
+        "pub(super) const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];",
+    );
+    let lookup = single_line(BACKEND, "|id| pipelines.origin_of(id),");
+    let list = single_line(BACKEND, "compute::PRODUCT_RUNNABLE_ORIGINS,");
+    let planning = single_line(BACKEND, "let mut jobs = plan_transfers(");
+    let submission = single_line(
+        BACKEND,
+        ".issue(|| self.submit_recorded(queue, &commands, generation, call))",
+    );
+    assert!(
+        lookup < list && list < planning && planning < submission,
+        "the origins must be checked before the submission is planned"
+    );
+    assert_eq!(
+        BACKEND.matches("submit_recorded(").count(),
+        2,
+        "recorded commands must be submitted from one place only"
+    );
+}
+
 /// 作成で観測したロストを、表の錠を持つブロックの中で印を立て、ブロックを閉じた後でロストへ移すことを守る。
 #[test]
 fn creation_loss_is_settled_after_the_table_lock() {
