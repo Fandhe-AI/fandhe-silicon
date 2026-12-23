@@ -9,3 +9,6 @@ mod egl;
 mod wgl;
 
 mod gl;
+
+#[cfg(test)]
+mod simulation;
