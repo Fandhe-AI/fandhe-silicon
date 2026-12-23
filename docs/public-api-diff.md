@@ -76,6 +76,7 @@ scripts/public-api-diff.sh [--signatures] <比較基準の JSON> <新しい版�
 - `changed:` は、同じ種別と同じパスの項目の中身が変わったときに出る。同じ鍵の項目が 2 つ以上あるときは `parts=multiple`
 - `summary:` の行に `changed=<n>` と `mode=signatures` が付く。終了コードの意味は同じで、`changed:` が 1 件でもあれば 1
 - 比べないもの: 引数の名前（レシーバの `self` かどうかは比べる）、定数の値、doc の文言、`#[must_use]` などの助言の属性、target 違いの API、型に当たる blanket impl、JSON に出ない項目（`#[doc(hidden)]` など）と非公開のフィールドとの前後関係、`#[link_section]`
+- 公開のパスを持たない trait を境界にした項目について、その trait を実装する型の増減も比べない（rustdoc の JSON に出ず、差分にも出ない）
 - 公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型から公開のパスを持たない crate 内の struct・enum・union へ届くとき（JSON の `paths` にだけ在って `index` に無い型を含む）は、終了コード 2。rustdoc の JSON にはその型の method と trait の実装が出ないので、method の消失や変化を比べられない
 - 複数の glob の衝突は、候補が JSON に出るときだけ分かる。非公開の module の glob どうしが衝突すると、rustdoc の JSON に片方の型が出ないことがあり、そのパスの消失は差分に出ない
 - `dyn Trait` 向けの固有の実装（`impl dyn Tr { … }`）と、crate の struct・enum を含まない `dyn Trait` 向けの外部 trait の実装（`impl From<u8> for Box<dyn Tr>` など）は、rustdoc の JSON に出ないので差分にも出ない

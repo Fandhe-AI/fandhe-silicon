@@ -60,6 +60,7 @@
 #   実装に書かれた method の target_feature（parts=target_feature）と、関連定数の型（parts=assoc_consts。値は比べない）も比べる。
 #   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API・link_section。
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
+#   公開のパスを持たない trait を境界にした項目について、その trait を実装する型の増減は JSON に出ず、差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
