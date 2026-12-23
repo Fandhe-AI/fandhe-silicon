@@ -17443,6 +17443,114 @@ mod native_kernel_tests {
         assert_eq!(NativeKernelRoute::Native.marker(), 0x4E);
     }
 
+    /// 要素数が上限ちょうどなら通り、0・上限を 1 つ超える・1 バイト足りないバッファ・入力の本数の違いは拒む。
+    #[test]
+    fn precheck_holds_the_argument_bounds_of_every_entry() {
+        const MAX_ELEMS: u64 = 1000;
+        for op in OPS {
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                let e = elem(op);
+                let max_bytes = MAX_ELEMS * e;
+                let run = |req: &NativeKernelRequest, inputs: &[u64], out: u64, mark: u64| {
+                    let inputs: Vec<BufferHandle> =
+                        inputs.iter().map(|size| buf(*size, DEVICE)).collect();
+                    let refs: Vec<&BufferHandle> = inputs.iter().collect();
+                    precheck_native_run(
+                        Ok(()),
+                        req,
+                        &refs,
+                        &buf(out, DEVICE),
+                        &buf(mark, DEVICE),
+                        DEVICE,
+                        max_bytes,
+                        |f| level(Some(9), f),
+                    )
+                };
+                let rejected = |got: Result<(), ContractError>, case: &str| {
+                    assert!(
+                        matches!(got, Err(ContractError::InvalidArgument(_))),
+                        "{op:?} {route:?} {case}: {got:?}"
+                    );
+                };
+                let k = op.input_count();
+                let ok = request(op, route, MAX_ELEMS, MAX_ELEMS);
+                let out = ok.output_len().unwrap() * e;
+                let full = vec![max_bytes; k];
+                // 大きさの不足で落ちないよう、外れた要素数には大きいバッファを渡す。
+                let roomy = vec![max_bytes * 2; k];
+                assert_eq!(run(&ok, &full, out, 4), Ok(()), "{op:?} {route:?}");
+                for n in [0, MAX_ELEMS + 1, u64::MAX] {
+                    let req = request(op, route, n, MAX_ELEMS);
+                    rejected(run(&req, &roomy, max_bytes * 2, 4), "n");
+                }
+                let bad_m: &[Option<u64>] = if op == NativeKernelOp::AtomicAdd {
+                    &[None, Some(0), Some(MAX_ELEMS + 1), Some(u64::MAX)]
+                } else {
+                    &[Some(1)]
+                };
+                for m in bad_m {
+                    let req = NativeKernelRequest { m: *m, ..ok };
+                    rejected(run(&req, &roomy, max_bytes * 2, 4), "m");
+                }
+                for i in 0..k {
+                    let mut short = full.clone();
+                    short[i] -= 1;
+                    rejected(run(&ok, &short, out, 4), "input size");
+                }
+                rejected(run(&ok, &full, out - 1, 4), "output size");
+                rejected(run(&ok, &full, out, 3), "marker size");
+                rejected(run(&ok, &full[1..], out, 4), "one input fewer");
+                rejected(run(&ok, &vec![max_bytes; k + 1], out, 4), "one input more");
+            }
+        }
+    }
+
+    /// 入口の引数の宣言が、ホストの束縛の番号（入力 0..k・出力 k・印 k+1・定数 k+2）と同じで、入力は読むだけ。
+    #[test]
+    fn msl_entries_declare_the_slots_the_host_binds() {
+        for op in OPS {
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                let name = kernel_entry(op, route).unwrap();
+                let decl = format!("kernel void {name}(");
+                let start = NATIVE_KERNELS_MSL.find(&decl).unwrap() + decl.len();
+                let rest = &NATIVE_KERNELS_MSL[start..];
+                let args: Vec<&str> = rest[..rest.find(") {").unwrap()]
+                    .split(",\n")
+                    .map(str::trim)
+                    .collect();
+                let k = op.input_count();
+                let bound: Vec<&str> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| a.contains("[[buffer("))
+                    .collect();
+                assert_eq!(bound.len(), k + 3, "{name}");
+                for (slot, arg) in bound.iter().enumerate() {
+                    assert!(
+                        arg.ends_with(&format!("[[buffer({slot})]]")),
+                        "{name}: {arg}"
+                    );
+                    let prefix = if slot < k {
+                        "device const "
+                    } else if slot == k + 2 {
+                        "constant Params& "
+                    } else {
+                        "device "
+                    };
+                    assert!(arg.starts_with(prefix), "{name}: {arg}");
+                    assert_eq!(arg.contains("const "), slot < k, "{name}: {arg}");
+                }
+                assert!(bound[k + 1].starts_with("device uint* marker "), "{name}");
+                let threadgroup = args.iter().filter(|a| a.contains("[[threadgroup(")).count();
+                let sums = matches!(
+                    op,
+                    NativeKernelOp::SubgroupSumU32 | NativeKernelOp::SubgroupSumF32
+                );
+                assert_eq!(threadgroup, usize::from(sums), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn precheck_rejects_an_output_or_marker_shared_with_another_operand() {
         for op in OPS {
