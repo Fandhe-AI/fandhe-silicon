@@ -193,7 +193,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 
 ### 試験の本数
 
-名前は上の「試験」の節にある。
+全部の名前は下の `--list` のコマンドで出る。
 
 | ファイルと module | device の要否 | 本数 | 数えたコマンド |
 | ----------------- | ------------- | ---- | -------------- |
