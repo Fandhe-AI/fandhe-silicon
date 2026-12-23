@@ -48,10 +48,11 @@
 #      同じ module の複数の glob が、同じ名前空間の同じ名前で別の参照先を持ち込むものは、曖昧で使えないので数えない
 #      （同じ参照先が 2 つの glob から来るものは数える。JSON に出ない候補との衝突は分からない）
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
-#      公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型から公開のパスを持たない
-#      crate 内の struct・enum・union へ届くときも 2（JSON にその型の method と trait の実装が出ない）
-#      公開の項目の型から届く、公開のパスを持たない trait・型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
+#      公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型・境界（実装の境界を含む）から
+#      公開のパスを持たない crate 内の struct・enum・union・trait へ届くときも 2（JSON に比べる実装が出ない）
+#      公開の項目の型から届く、公開のパスを持たない型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
 #      （両方の版で届くものだけ。片方だけのものは、届く元の項目の差として出る）
+#      辿る id が index にも paths にも無いときも 2（trait の実装の関連型の先だけは、比べずに通す）
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
 #   no_mangle の有無と export_name の値を比べる（trait の実装の method を含む。parts=symbol）。
@@ -60,7 +61,6 @@
 #   実装に書かれた method の target_feature（parts=target_feature）と、関連定数の型（parts=assoc_consts。値は比べない）も比べる。
 #   比べないもの: 引数の名前（レシーバの self かどうかは比べる）・定数の値・doc の文言・must_use などの助言の属性・target 違いの API・link_section。
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
-#   公開のパスを持たない trait を境界にした項目について、その trait を実装する型の増減は JSON に出ず、差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
 #   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
@@ -487,6 +487,11 @@ class Surface:
                 return "[" + self.show(b["type"]) + ";" + str(b["len"]) + "]"
             if k == "borrowed_ref":
                 return "&" + (b["lifetime"] + "+" if b.get("lifetime") else "") + ("mut+" if b["is_mutable"] else "") + self.show(b["type"])
+            if k == "raw_pointer":
+                return ("*mut+" if b["is_mutable"] else "*const+") + self.show(b["type"])
+            if k == "dyn_trait" and not any(t["generic_params"] for t in b["traits"]):
+                names = [self.show_path(t["trait"]) for t in b["traits"]]
+                return "+".join(["dyn"] + names + ([b["lifetime"]] if b["lifetime"] else []))
         return dump(t)
 
     def show_path(self, b):
@@ -502,17 +507,23 @@ class Surface:
                 parts.append(self.show(a["type"]))
             elif isinstance(a, dict) and "lifetime" in a:
                 parts.append(a["lifetime"])
+            elif isinstance(a, dict) and "const" in a and (a["const"]["is_literal"] or a["const"]["expr"].startswith("#")):
+                # 式の字だけで区別できるリテラルと、const 引数の印。
+                parts.append(a["const"]["expr"])
             else:
                 parts.append(dump(a))
         return b["path"] + "<" + ",".join(parts) + ">"
 
     # 項目を集める
 
-    def reach(self, v):
-        """型 v が指す、公開のパスを持たない crate 内のアイテムを、比べる対象に積む。struct・enum・union なら止める（S5）。"""
+    def reach(self, v, unknown_ok=False):
+        """型 v が指す、公開のパスを持たない crate 内の型の別名を、比べる対象に積む。他の種類は止める（S5）。
+
+        unknown_ok は、index にも paths にも無い id を通す（trait の実装の関連型だけ）。
+        """
         if isinstance(v, list):
             for x in v:
-                self.reach(x)
+                self.reach(x, unknown_ok)
             return
         if not isinstance(v, dict):
             return
@@ -520,17 +531,18 @@ class Surface:
             key = str(v["id"])
             it = self.doc["index"].get(key)
             if key not in self.paths_of:
-                # 公開のパスを持たない型は、rustdoc の JSON の impls が空になり、method の消失を比べられない。
+                # 公開のパスを持たない型・trait は、rustdoc の JSON に実装が出ず、消失を比べられない。
                 local = isinstance(it, dict) and it.get("crate_id") == 0
                 ent = it if local else self.doc["paths"].get(key)
+                need(isinstance(ent, dict) or unknown_ok, "public item reaches an unknown item")
                 if isinstance(ent, dict) and ent.get("crate_id") == 0:
                     kinds = set(it["inner"]) if local else {ent.get("kind")}
                     need(not kinds & {"struct", "enum", "union"}, "public item reaches a type without a public path")
-                # index に無いものは、比べる中身が JSON に無い。
-                if local:
+                    # 中身と指す先を読める型の別名だけを通す。
+                    need(local and kinds == {"type_alias"}, "public item reaches a trait or item without a public path")
                     self.reached.append(key)
         for x in v.values():
-            self.reach(x)
+            self.reach(x, unknown_ok)
 
     def record(self, kind, path, parts):
         if self.current is not None and (path == self.current or path.startswith(self.current + "::")):
@@ -654,6 +666,10 @@ class Surface:
             blanket = body["blanket_impl"] is not None
             if path is not None and blanket:
                 continue
+            # 実装の境界と実装先の型引数に、実装を読めないものがあれば止める（S5）。
+            self.reach(body["generics"])
+            if path is not None:
+                self.reach(body["for"])
             target = self.norm(body["for"])
             head = {"for": target, "impl_generics": self.norm(body["generics"])}
             if body["trait"] is None:
@@ -674,7 +690,8 @@ class Surface:
             methods = {"sig": {}, "generics": {}, "header": {}}
             for cid in self.ids(body, "items"):
                 c = self.item(cid)
-                self.reach(c["inner"])
+                # bitflags などの生成する型は、関連型の先が JSON のどこにも無い。
+                self.reach(c["inner"], unknown_ok="assoc_type" in c["inner"])
                 if "function" in c["inner"]:
                     for k, found in methods.items():
                         found[c["name"]] = self.norm(c["inner"]["function"][k])

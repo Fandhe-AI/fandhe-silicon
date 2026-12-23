@@ -205,7 +205,7 @@ def sig_doc(edit=None, base_id=0, private_module="hidden", attrs=None, deprecate
             return ids.get(v[1:], 999999)
         return v
 
-    kinds = ("function", "struct", "enum", "trait", "constant", "module", "variant")
+    kinds = ("function", "struct", "enum", "trait", "constant", "module", "variant", "type_alias")
     index, paths = {}, {}
     for n, (vis, inner) in items.items():
         kind = next(iter(inner))
@@ -361,6 +361,67 @@ sigs["hidden_nested_u32"] = hidden_nested(U32)
 sigs["hidden_nested_u64"] = hidden_nested({"primitive": "u64"})
 sigs["hidden_trait_two"] = hidden_trait_return("m1", "m2")
 sigs["hidden_trait_one"] = hidden_trait_return("m1")
+
+
+# 公開のパスを持たない trait Hidden。rustdoc は、その実装を JSON に出さない。
+def hidden_bound(written="Hidden"):
+    return {"trait_bound": {"trait": {"path": "Hidden", "id": "@" + written, "args": None},
+                            "generic_params": [], "modifier": "none"}}
+
+
+HIDDEN_TRAIT = put("Hidden", ("public", {"trait": {
+    "is_auto": False, "is_unsafe": False, "is_dyn_compatible": True, "items": [],
+    "generics": NO_GENERICS, "bounds": [], "implementations": [],
+}}))
+BOUNDED = {"params": [{"name": "T", "kind": {"type": {"bounds": [hidden_bound()], "default": None, "is_synthetic": False}}}],
+            "where_predicates": []}
+
+
+def bounded_fn():
+    value = fn([["a", {"generic": "T"}]])
+    value[1]["function"]["generics"] = BOUNDED
+    return value
+
+
+sigs["hidden_trait_bound"] = sig_doc(add(HIDDEN_TRAIT, item("dummy", "take", bounded_fn())))
+# index に無く paths にだけ在る trait。
+sigs["hidden_trait_unindexed"] = sig_doc(item("dummy", "make", fn([], {"impl_trait": [hidden_bound("Gone")]})))
+sigs["hidden_trait_unindexed"]["paths"]["999999"] = {"crate_id": 0, "kind": "trait", "path": ["dummy", "hidden", "Hidden"]}
+sigs["hidden_super_trait"] = sig_doc(add(HIDDEN_TRAIT, lambda d: d["T"][1]["trait"].update({"bounds": [hidden_bound()]})))
+
+
+# 固有の実装と trait の実装の境界だけが、公開のパスを持たない trait を指す。
+def bounded_impl(name, trait=None):
+    def run(d):
+        value = impl("S", ["S.m"] if trait is None else [], trait=trait)
+        value[1]["impl"]["generics"] = BOUNDED
+        if trait is None:
+            d["S.m"] = fn([SELF])
+        also("S", "impls", name, value)(d)
+    return run
+
+
+sigs["hidden_impl_bound"] = sig_doc(add(HIDDEN_TRAIT, bounded_impl("impl11")))
+sigs["hidden_trait_impl_bound"] = sig_doc(add(HIDDEN_TRAIT, bounded_impl("impl12", trait="Debug")))
+# 返り値の型の method を持つ版と持たない版。rustdoc は公開のパスの無い型の impls を空で出す。
+sigs["hidden_returned"] = sig_doc(add(put("U", struct([], [])), item("dummy", "make", fn([], ref("U")))))
+# 公開のパスを持たない型の別名の中身の変化。
+def hidden_alias(target):
+    return sig_doc(add(put("H", ("public", {"type_alias": {"type": target, "generics": NO_GENERICS}})),
+    item("dummy", "make", fn([], ref("H")))))
+
+
+# index にも paths にも無い型。trait の実装の関連型の先は通し、関数の返しの型は止める。
+sigs["unknown_assoc_type"] = sig_doc(add(
+    also("S", "impls", "impl13", impl("S", ["S.Item"], trait="Sync")),
+    put("S.Item", ("default", {"assoc_type": {"generics": NO_GENERICS, "bounds": [], "type": ref("Nowhere")}}))))
+sigs["unknown_return"] = sig_doc(item("dummy", "make", fn([], ref("Nowhere"))))
+sigs["readable_key"] = sig_doc(also("S", "impls", "impl14", impl("S", trait="Into", assoc={"angle_bracketed": {"args": [
+    {"type": {"raw_pointer": {"is_mutable": False, "type": U32}}},
+    {"type": {"dyn_trait": {"lifetime": None, "traits": [{"trait": {"path": "Debug", "id": "@Debug", "args": None}, "generic_params": []}]}}},
+    {"const": {"expr": "3", "value": None, "is_literal": True}}], "constraints": []}})))
+sigs["hidden_alias_u32"] = hidden_alias(U32)
+sigs["hidden_alias_u64"] = hidden_alias({"primitive": "u64"})
 # 公開のパスを持たない型 U が 2 つあり、どちらも公開の関数が返す。
 same_name = add(hidden, put("a.U", struct([], [])), item("dummy", "make2", fn([], ref("a.U"))))
 sigs["hidden_same_name"] = sig_doc(same_name)
@@ -833,6 +894,7 @@ unreachable_pair() {
   pair "$1" 2 "$2" "$3" "e:error: public item reaches a type without a public path" "!ok: " "!summary: " "!DIFFERENT"
 }
 unreachable_pair hidden_type_moved hidden_type hidden_type_moved
+unreachable_pair hidden_returned_same hidden_returned hidden_returned
 unreachable_pair hidden_type_content hidden_type hidden_type_content
 unreachable_pair hidden_type_field_gone hidden_type_content hidden_type
 unreachable_pair hidden_nested_type hidden_nested_u32 hidden_nested_u64
@@ -845,8 +907,22 @@ sig hidden_unindexed 2 hidden_unindexed "e:error: public item reaches a type wit
 pair hidden_implementor_moved 0 hidden_implementor hidden_implementor_moved "o:ok: no public API differences" "o:changed=0 "
 pair hidden_same_implementor_moved 1 hidden_same_implementor hidden_same_implementor_moved \
   "o:removed: kind=impl path=dummy::hidden::U:dummy::T" "o:added: kind=impl path=dummy::elsewhere::U:dummy::T" "o:added=1 removed=1 changed=0 "
-pair hidden_trait_method_gone 1 hidden_trait_two hidden_trait_one "o:removed: kind=function path=dummy::(unexported)::" \
-  "o:added=0 removed=1 changed=0 "
+# 公開のパスを持たない trait へ届くときも 2
+# hidden_trait <名前> <旧> <新>
+hidden_trait() {
+  pair "$1" 2 "$2" "$3" "e:error: public item reaches a trait or item without a public path" "!ok: " "!summary: " "!DIFFERENT"
+}
+pair unknown_assoc_type 0 unknown_assoc_type unknown_assoc_type "o:ok: no public API differences"
+sig unknown_return 2 unknown_return "e:error: public item reaches an unknown item"
+sig impl_readable_key 1 readable_key "o:added: kind=impl path=dummy::S:core::convert::Into<*const+u32,dyn+core::fmt::Debug,3>"
+hidden_trait hidden_trait_method_gone hidden_trait_two hidden_trait_one
+hidden_trait hidden_trait_bound hidden_trait_bound hidden_trait_bound
+hidden_trait hidden_trait_unindexed hidden_trait_unindexed hidden_trait_unindexed
+hidden_trait hidden_super_trait hidden_super_trait hidden_super_trait
+hidden_trait hidden_impl_bound hidden_impl_bound hidden_impl_bound
+hidden_trait hidden_trait_impl_bound hidden_trait_impl_bound hidden_trait_impl_bound
+pair hidden_alias_changed 1 hidden_alias_u32 hidden_alias_u64 "o:changed: kind=type_alias path=dummy::(unexported)::H" \
+  "o:added=0 removed=0 changed=1 "
 unreachable_pair hidden_same_name_moved hidden_same_name hidden_same_name_moved
 # glob の再公開の展開
 sig glob_module 1 glob_module "o:added: kind=struct path=dummy::X" "o:added=1 removed=0 changed=0 " "!kind=use"
