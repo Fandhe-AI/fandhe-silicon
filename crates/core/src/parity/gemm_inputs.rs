@@ -226,6 +226,11 @@ impl GemmInputsF32 {
         &self.b
     }
 
+    /// A・B の要素を書き換えるための参照（長さは変えられない）。`gemm_special_inputs` が値を置くときだけ使う。
+    pub(super) fn parts_mut(&mut self) -> (&mut [f32], &mut [f32]) {
+        (&mut self.a, &mut self.b)
+    }
+
     /// f32 の入力から binary16 へ 1 回だけ丸めた入力を作る（二重の丸めを経ない）。
     pub fn to_binary16(&self) -> Result<GemmInputsBinary16, ReferenceError> {
         Ok(GemmInputsBinary16 {
