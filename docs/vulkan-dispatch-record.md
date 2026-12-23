@@ -180,3 +180,79 @@ device の要る試験は、次のコマンドの末尾に `-- --ignored` を付
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::compute::dispatch_device_tests
 ```
+
+## 完了の条件の確かめ（6/6）
+
+| 段 | PR | 短い SHA |
+| -- | -- | -------- |
+| 1/6 | #22798 | `5f693469` |
+| 2/6 | #22846 | `d5eee79a` |
+| 3/6 | #22864 | `9e817e63` |
+| 4/6 | #22872 | `e7cb31a7` |
+| 5/6 | #22897 | `31229eda` |
+
+### 試験の本数
+
+名前は上の「試験」の節にある。
+
+| ファイルと module | device の要否 | 本数 | 数えたコマンド |
+| ----------------- | ------------- | ---- | -------------- |
+| `crates/contract/src/backend_vulkan/dispatch.rs` の `mod tests` | 要らない | 12 | A |
+| `crates/contract/src/backend_vulkan.rs` の `mod dispatch_plan_tests` | 要らない | 5 | B |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 32 | C |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod dispatch_device_tests` | 要る | 10 | D |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 3 | E |
+
+```sh
+# A
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::dispatch::tests -- --list
+# B
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::dispatch_plan_tests -- --list
+# C
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::compute::tests -- --list
+# D
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::compute::dispatch_device_tests -- --list --ignored
+# E（`--features backend-vulkan` を足しても同じ本数）
+cargo test -p fandhe-silicon-contract --test backend_vulkan_pipeline_gate -- --list
+```
+
+### `#[ignore]`・unsafe・依存の増減
+
+| 段 | `#[ignore` の属性の行の増加 | `crates/contract/src` の unsafe の変更行 | `*.toml`・`*.lock` の差 |
+| -- | --------------------------- | ---------------------------------------- | ----------------------- |
+| 1/6 | 0 | 0 | 0 行 |
+| 2/6 | 0 | 0 | 0 行 |
+| 3/6 | 0 | 6 | 0 行 |
+| 4/6 | 0 | 0 | 0 行 |
+| 5/6 | 10 | 0 | 0 行 |
+
+各 `<SHA>` に次のコマンドを流した。
+
+```sh
+git diff -U0 <SHA>^ <SHA> | grep -cE '^\+\s*#\[ignore'
+git diff -U0 <SHA>^ <SHA> -- crates/contract/src | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -cE 'unsafe *(\{|fn|impl|extern)'
+git diff <SHA>^ <SHA> -- '*.toml' '*.lock' | wc -l
+```
+
+`crates/contract/tests/backend_vulkan_unsafe_count.rs` の表の値は、`backend_vulkan.rs` が `block` 53、
+`backend_vulkan/compute.rs` が `block` 12、`backend_vulkan/dispatch.rs` が 0。
+
+### 生成の門
+
+次のコマンドの結果は 1 件（`compute.rs`）。
+
+```sh
+git grep -n 'PIPELINE_CREATION_ENABLED: bool = cfg!(test)' fd09a0cd -- crates/contract/src
+```
+
+### CI
+
+main の push の `ci.yml` の、headSha が `31229eda` の run `51220344584` の結論は `cancelled`。
+PR #22897 の `ci.yml` の run `51217846519` の結論は `success`。この run の headSha は
+`6a6cf234d80bc1eff422e649fd8d97334afb0fa0`（PR の先頭のコミット）で、squash の `31229eda` とは別のコミット。
+`verify-macos` と macos の hook の試験のジョブは `skipped`。
+
+```sh
+gh run view 51220344584 --json conclusion,headSha
+gh run view 51217846519 --json conclusion,headSha,jobs
+```
