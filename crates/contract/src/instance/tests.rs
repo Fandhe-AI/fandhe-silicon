@@ -1442,6 +1442,22 @@ fn request_uses_the_first_adapter_and_passes_flags_and_thresholds() {
     fail_next(&first, &failure);
     assert_eq!(requested(&descriptor, three(), &parts), Err(failure));
     assert_eq!(creations(&second), 0);
+
+    // 既定の選択条件には合わない adapter でも、列挙の先頭を使う。
+    let dx12 = discrete(3, BackendKind::Dx12Compute);
+    let part = listing_ctor(&log, BackendKind::Dx12Compute, Ok(vec![Arc::clone(&dx12)]));
+    let req = DeviceRequest {
+        backend: BackendKind::Dx12Compute,
+        ..request()
+    };
+    let result = request_from_parts(
+        &descriptor,
+        BackendSet::DX12_COMPUTE,
+        &[(BackendKind::Dx12Compute, &*part)],
+        req,
+    );
+    assert_eq!(result.map(|_| ()), Ok(()));
+    assert_eq!(creations(&dx12), 1);
 }
 
 // DEV-10
