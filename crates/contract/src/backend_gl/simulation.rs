@@ -4,6 +4,7 @@
 //! WGL の呼び出しの名前と失敗の番号も Windows 以外で使える（`wgl` のコード自体は Windows だけでコンパイルされる）。
 //! 呼び出しは `Simulation::call_with` を通る。失敗を差し込んだ呼び出しは値を作らずに失敗の番号を返し、
 //! ほかの呼び出しは表の値をそのまま返す。どちらも記録に残る。
+//! 回ごとに変わる値（GL のエラー・sync object の状態・query の結果）は、`Simulation::answering` で渡した順に `Simulation::answer` が返す。
 
 #![forbid(unsafe_code)]
 
@@ -34,11 +35,15 @@ macro_rules! calls {
 
 calls! {
     /// GL の呼び出し。
-    #[expect(clippy::enum_variant_names, reason = "named after the GL functions")]
     GlCall {
         GetString = "glGetString",
         GetStringi = "glGetStringi",
         GetIntegerv = "glGetIntegerv",
+        GetError = "glGetError",
+        GetSynciv = "glGetSynciv",
+        ClientWaitSync = "glClientWaitSync",
+        GetQueryObjectuiv = "glGetQueryObjectuiv",
+        GetQueryObjectui64v = "glGetQueryObjectui64v",
     }
 }
 
@@ -134,10 +139,11 @@ struct Planned {
 #[derive(Debug, Default)]
 struct State {
     planned: Vec<Planned>,
+    answers: Vec<(Call, u64)>,
     log: Vec<Logged>,
 }
 
-/// 模擬。失敗の差し込みと呼び出しの記録を持つ。複数のスレッドから使える。
+/// 模擬。失敗の差し込み・返す値・呼び出しの記録を持つ。複数のスレッドから使える。
 #[derive(Debug, Default)]
 pub(super) struct Simulation {
     state: Mutex<State>,
@@ -162,6 +168,34 @@ impl Simulation {
             });
         });
         self
+    }
+
+    /// `call` に返す値を、返す順に足す。`answer` が 1 回に 1 つずつ使う。
+    pub(super) fn answering(self, call: Call, values: &[u64]) -> Self {
+        self.with_state(|state| {
+            state
+                .answers
+                .extend(values.iter().map(|value| (call, *value)));
+        });
+        self
+    }
+
+    /// 値を返す呼び出しを 1 回受ける。失敗の回なら値を使わずに失敗を返し、そうでなければ `answering` の値を 1 つ返す。
+    ///
+    /// 値が残っていないときは、0 と取り違えないように panic する。
+    pub(super) fn answer(&self, call: Call, args: impl Into<String>) -> Result<u64, Failure> {
+        self.call_with(call, args, || {
+            let value = self.with_state(|state| {
+                let index = state.answers.iter().position(|(listed, _)| *listed == call);
+                index.map(|index| state.answers.remove(index).1)
+            });
+            value.unwrap_or_else(|| panic!("no answer is left for {}", call.function()))
+        })
+    }
+
+    /// 使われなかった値。試験の終わりに空であることを照らすと、呼ばれなかった問い合わせを見つけられる。
+    pub(super) fn unused_answers(&self) -> Vec<(Call, u64)> {
+        self.with_state(|state| state.answers.clone())
     }
 
     /// 呼び出しを 1 回受ける。失敗の回なら `value` を呼ばずに失敗を返し、そうでなければ `value` の値を返す。
@@ -319,6 +353,50 @@ mod tests {
         assert_eq!(simulation.unused_failures(), [Failure { call, code: 7 }]);
         let _ = simulation.call_with(call, "", || ());
         assert_eq!(simulation.unused_failures(), []);
+    }
+
+    #[test]
+    fn answers_are_returned_in_order_for_each_call() {
+        let status = Call::Gl(GlCall::GetSynciv);
+        let error = Call::Gl(GlCall::GetError);
+        let result = Call::Gl(GlCall::GetQueryObjectui64v);
+        let simulation = Simulation::new()
+            .answering(status, &[0x9118, 0x9119])
+            .answering(error, &[0x0505, 0])
+            .answering(result, &[u64::MAX]);
+        assert_eq!(simulation.answer(error, ""), Ok(0x0505));
+        assert_eq!(simulation.answer(status, "sync=1"), Ok(0x9118));
+        assert_eq!(simulation.answer(result, "query=4"), Ok(u64::MAX));
+        assert_eq!(simulation.answer(error, ""), Ok(0));
+        assert_eq!(simulation.unused_answers(), [(status, 0x9119)]);
+        assert_eq!(simulation.answer(status, "sync=1"), Ok(0x9119));
+        assert_eq!(simulation.unused_answers(), []);
+        let calls: Vec<Call> = simulation.log().iter().map(|l| l.call).collect();
+        assert_eq!(calls, [error, status, result, error, status]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no answer is left for glClientWaitSync")]
+    fn a_missing_answer_is_not_zero() {
+        let wait = Call::Gl(GlCall::ClientWaitSync);
+        let simulation = Simulation::new().answering(wait, &[0x911A]);
+        assert_eq!(simulation.answer(wait, ""), Ok(0x911A));
+        let _ = simulation.answer(wait, "");
+    }
+
+    #[test]
+    fn a_failed_call_keeps_its_answer() {
+        let call = Call::Gl(GlCall::GetQueryObjectuiv);
+        let simulation =
+            Simulation::new()
+                .answering(call, &[7])
+                .failing(call, When::Nth(1), 0x0502);
+        assert_eq!(
+            simulation.answer(call, "query=4"),
+            Err(Failure { call, code: 0x0502 })
+        );
+        assert_eq!(simulation.unused_answers(), [(call, 7)]);
+        assert_eq!(simulation.answer(call, "query=4"), Ok(7));
     }
 
     #[test]
