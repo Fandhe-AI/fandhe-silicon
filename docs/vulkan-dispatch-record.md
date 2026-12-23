@@ -199,7 +199,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 | ----------------- | ------------- | ---- | -------------- |
 | `crates/contract/src/backend_vulkan/dispatch.rs` の `mod tests` | 要らない | 12 | A |
 | `crates/contract/src/backend_vulkan.rs` の `mod dispatch_plan_tests` | 要らない | 5 | B |
-| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 35 | C |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 38 | C |
 | `crates/contract/src/backend_vulkan/compute.rs` の `mod dispatch_device_tests` | 要る | 10 | D |
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 4 | E |
 
