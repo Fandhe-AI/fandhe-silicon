@@ -10,6 +10,7 @@ use fandhe_silicon_core::execution::{
     CacheKey, CudaCOptions, DType, FunctionConstant, FunctionConstantValue, MslFloatFunctions,
     MslMathMode, OperandSpec, PipelineConstant, PipelineConstantKey, PipelineInput,
 };
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
 #[test]
 fn execution_enums_stay_non_exhaustive() {
@@ -115,6 +116,11 @@ fn execution_pipeline_input_stays_non_exhaustive() {
             entry_point: e,
             options: CudaCOptions::new(),
         },
+        PipelineInput::WgslWithOptions {
+            source: "",
+            entry_point: e,
+            options: WgslOptions::new(),
+        },
     ];
     let label = |i: &PipelineInput<'_>| match i {
         PipelineInput::Msl { .. } => "msl",
@@ -127,6 +133,7 @@ fn execution_pipeline_input_stays_non_exhaustive() {
         PipelineInput::MslWithOptions { .. } => "msl-opt",
         PipelineInput::MslSpecializedWithOptions { .. } => "msl-spec-opt",
         PipelineInput::CudaCWithOptions { .. } => "cuda-opt",
+        PipelineInput::WgslWithOptions { .. } => "wgsl-opt",
         _ => "other",
     };
     let labels: Vec<_> = inputs.iter().map(label).collect();
@@ -142,7 +149,8 @@ fn execution_pipeline_input_stays_non_exhaustive() {
             "msl-spec",
             "msl-opt",
             "msl-spec-opt",
-            "cuda-opt"
+            "cuda-opt",
+            "wgsl-opt"
         ]
     );
 }

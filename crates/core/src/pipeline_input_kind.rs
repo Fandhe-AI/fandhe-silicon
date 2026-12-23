@@ -31,11 +31,13 @@ pub enum PipelineInputKind {
     MslSpecializedWithOptions,
     /// `PipelineInput::CudaCWithOptions`。
     CudaCWithOptions,
+    /// `PipelineInput::WgslWithOptions`。
+    WgslWithOptions,
 }
 
 impl PipelineInputKind {
     /// 宣言の順の全種類。
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Msl,
         Self::SpirV,
         Self::CudaC,
@@ -46,9 +48,10 @@ impl PipelineInputKind {
         Self::MslWithOptions,
         Self::MslSpecializedWithOptions,
         Self::CudaCWithOptions,
+        Self::WgslWithOptions,
     ];
 
-    /// 集合の中のビット。10 種で `u32` の幅に収まる。
+    /// 集合の中のビット。11 種で `u32` の幅に収まる。
     const fn bit(self) -> u32 {
         1 << (self as u32)
     }
@@ -78,6 +81,7 @@ impl PipelineInput<'_> {
                 PipelineInputKind::MslSpecializedWithOptions
             }
             PipelineInput::CudaCWithOptions { .. } => PipelineInputKind::CudaCWithOptions,
+            PipelineInput::WgslWithOptions { .. } => PipelineInputKind::WgslWithOptions,
         }
     }
 }
@@ -165,9 +169,9 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
     }
 }
 
-/// 表に無い種類の入力を拒む関門。入力の中身は読まない。
+/// 表に無い種類の入力を拒む関門。ソース・語の列・入口名は読まない。
 ///
-/// 表が含む種類は `Ok(())`。含まない `Wgsl` は `Unsupported`、ほかは `ArtifactRejected`
+/// 表が含む種類は `Ok(())`。含まない `Wgsl`・`WgslWithOptions` は `Unsupported`、ほかは `ArtifactRejected`
 /// （`kind` は `"unsupported-input"`）。`reason` に種類と背後実装の名前だけを載せる。
 #[doc(hidden)]
 pub fn __backend_check_pipeline_input(
@@ -179,7 +183,10 @@ pub fn __backend_check_pipeline_input(
     if accepted.contains(kind) {
         return Ok(());
     }
-    if kind == PipelineInputKind::Wgsl {
+    if matches!(
+        kind,
+        PipelineInputKind::Wgsl | PipelineInputKind::WgslWithOptions
+    ) {
         return Err(ContractError::Unsupported {
             op: "create_pipeline",
             backend,
