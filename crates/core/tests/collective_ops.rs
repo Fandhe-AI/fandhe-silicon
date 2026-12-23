@@ -325,10 +325,15 @@ fn run(inputs: &[Vec<u8>], op: Op) -> Vec<Vec<u8>> {
                 from,
             },
         };
-        // 背後実装は、ハンドルの値ではなく自分の記録で答える。
+        // 大きさは、ハンドルの申告（`size`）ではなく、id ごとの自分の記録で答える。
         let resolve = |handle: &BufferHandle| {
+            let recorded = if handle.__backend_id() == 1 {
+                len
+            } else {
+                out_len
+            };
             Ok::<_, ContractError>(__BackendCollectiveBuffer {
-                byte_len: handle.size(),
+                byte_len: recorded as u64,
                 allocation: (handle.__backend_device_id(), handle.__backend_id()),
             })
         };
