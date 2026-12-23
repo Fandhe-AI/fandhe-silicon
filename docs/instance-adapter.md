@@ -126,7 +126,7 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 失敗はすべて `DeviceUnavailable` で、束ねた背後実装が 1 つなら `<句> (backend Metal)`、2 つ以上なら `<句> (backends Metal, Vulkan)`。
 列挙に失敗した背後実装があるときは、後ろに `; Vulkan: <理由>` を列挙の順で並べる。
 
-返す adapter の情報と能力の問合せは、部品の値と同じ。device を作る 2 つの method は `DeviceUnavailable`（`device creation is not provided (backend <種類>)`）を返し、コールバックは戻る前に 1 回実行する。
+返す adapter の情報は部品の値と同じ。能力の問合せと device の作成は次の節に記す。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -144,7 +144,43 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 | `failure_text_names_the_bundled_backends_and_enumeration_reasons` | 失敗の文字列の全文 |
 | `callback_and_sync_forms_return_the_same_value`（`sync-request`） | コールバックは 1 回で、その場で返す形と同じ値 |
 | `strict_compliance_flag_does_not_change_the_selection` | 旗 `STRICT_WEBGPU_COMPLIANCE` の有無で選択が同じ |
-| `adapter_forwards_every_query_and_refuses_device_creation` | 8 つの問合せが部品の答えのままで、device の作成は失敗する |
+| `adapter_forwards_every_query_once` | 旗が空なら 8 つの問合せが部品の答えのままで、部品へ 1 回ずつ届く |
+
+## adapter からの device の作成（6/8）
+
+`request_device_then` と `SyncAdapter::request_device` は同じ順で照らし、同じ値を返す。コールバックは戻る前に 1 回実行する。
+
+| 順 | 照らすこと | 外れたときの戻り値 |
+| -- | ---------- | ------------------ |
+| 1 | `req.backend` が adapter の `info().backend` と同じ | `InvalidCombination`（`Metal adapter cannot serve backend Vulkan`）。部品は呼ばず、消費もしない |
+| 2 | adapter の値が消費済みでも、別の作成の最中でもない | `InvalidArgument`（`request_device: adapter is already consumed`）。部品は呼ばない |
+| 3 | 部品の device の作成が成功する | 部品の失敗の値そのまま。呼び直せる |
+
+成功すると adapter の値は消費済みになる。消費の印は値ごとで、`request_adapter` を呼び直して得た別の値からは作れる。
+
+部品には、要求の `DeviceRequest` と、記述子の `flags`・`memory_budget_thresholds` を渡す。返す device は部品を共有所有で持ち、instance と adapter の値を破棄した後も使える。
+
+adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGate`（`fandhe_silicon_core::strict_gate`）で当てる。
+
+| 問合せ | `STRICT_WEBGPU_COMPLIANCE` |
+| ------ | -------------------------- |
+| `query`・`query_ex`・`query_list`・`query_entries` | 絞る対象の機能 ID は非対応になる |
+| `limits`・`texture_format_features`・`query_value`・`query_sync_combination` | 部品の値のまま |
+
+列挙と選択の結果は旗で変わらない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `backend_mismatch_is_rejected_before_the_part_and_does_not_consume` | 食い違いは部品を呼ばずに拒み、後の作成は成功する |
+| `second_creation_is_rejected_without_calling_the_part` | 2 回目は拒み、別の adapter の値からは作れる |
+| `part_failure_is_returned_as_is_and_allows_retry` | 部品の失敗の値がそのまま返り、呼び直せる |
+| `concurrent_creations_make_only_one_device` | 作成の最中の別のスレッドの呼び出しは拒み、部品の作成は 1 回 |
+| `flags_and_thresholds_reach_the_part` | 選択した adapter から、旗と閾値が部品に届く |
+| `flags_and_thresholds_reach_the_part_from_an_enumerated_adapter`（`sync-request`） | 列挙した adapter からも同じ値が届く |
+| `strict_compliance_flag_narrows_the_adapter_queries` | 旗の有無で、許可の集合の外の機能 ID の答えだけが変わる |
+| `device_outlives_the_instance_and_the_adapter_and_drops_before_the_part` | instance と adapter を先に落としても device が使え、部品の破棄は device の破棄の後 |
+| `device_callback_is_called_once_before_returning` | 食い違い・部品の失敗・成功・消費済みのどれでも、コールバックは戻る前に 1 回 |
+| `sync_device_creation_returns_the_callback_values`（`sync-request`） | その場で返す形が、コールバックと同じ値の列を返す |
 
 ## 確かめ方
 
