@@ -7,6 +7,7 @@
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。
 //! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持ち、投入はここからセットを取る。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
+//! 描画パイプラインの作成（`render_pipeline`）は、この下位の呼び出しと、識別子の払い出し・破棄を共有する。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -21,6 +22,8 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
 use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
+#[cfg(feature = "graphics")]
+use super::render_pipeline::RenderPipelineObjects;
 use super::{BACKEND, VulkanDevice};
 
 /// 失敗の値に載せる操作の名前。
@@ -516,8 +519,11 @@ fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> 
     }
 }
 
-/// set 0 の layout の binding の列。各番号に storage buffer を 1 個、compute の段に置く。順は `numbers` のまま。
-fn set_layout_bindings(numbers: &[u32]) -> Vec<vk::DescriptorSetLayoutBinding<'static>> {
+/// set 0 の layout の binding の列。各番号に storage buffer を 1 個、`stage` の段に置く。順は `numbers` のまま。
+fn set_layout_bindings(
+    numbers: &[u32],
+    stage: vk::ShaderStageFlags,
+) -> Vec<vk::DescriptorSetLayoutBinding<'static>> {
     numbers
         .iter()
         .map(|&binding| {
@@ -525,23 +531,25 @@ fn set_layout_bindings(numbers: &[u32]) -> Vec<vk::DescriptorSetLayoutBinding<'s
                 .binding(binding)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                .stage_flags(stage)
         })
         .collect()
 }
 
-/// 下位の呼び出し。実物は `VulkanPipelineCalls`、試験は記録するだけの値。
-trait PipelineCalls {
+/// compute と描画のパイプラインの作成が共に使う下位の呼び出し。実物は `VulkanPipelineCalls`、試験は記録するだけの値。
+pub(super) trait PipelineCalls {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result>;
     fn destroy_shader_module(&self, module: vk::ShaderModule);
     fn create_descriptor_set_layout(
         &self,
         bindings: &[u32],
+        stage: vk::ShaderStageFlags,
     ) -> Result<vk::DescriptorSetLayout, vk::Result>;
     fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout);
     fn create_pipeline_layout(
         &self,
         set_layout: vk::DescriptorSetLayout,
+        push_constants: vk::PushConstantRange,
     ) -> Result<vk::PipelineLayout, vk::Result>;
     fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout);
     fn create_compute_pipeline(
@@ -554,37 +562,42 @@ trait PipelineCalls {
     fn create_descriptor_pool(
         &self,
         size: vk::DescriptorPoolSize,
+        max_sets: u32,
     ) -> Result<vk::DescriptorPool, vk::Result>;
     fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool);
 }
 
 /// 開いている device への下位の呼び出し。
-struct VulkanPipelineCalls<'a> {
-    device: &'a ash::Device,
+pub(super) struct VulkanPipelineCalls<'a> {
+    pub(super) device: &'a ash::Device,
 }
 
 impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
         let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
-        // 語の列は `ADMITTED_KERNELS` の行のどれかだけ（`create_pipeline` が `gate_admits` で照らす）。
+        // 語の列は製品側の定数だけで、`ADMITTED_KERNELS` の行（`create_pipeline` が `gate_admits` で照らす）か、描画の
+        // `ADMITTED_RENDER_PIPELINES` の行（`make_render_pipeline` が同じ形の門で照らす）のどれか。SPIR-V の版は、前者が
+        // 1.0、後者が 1.6。1.6 は Vulkan 1.3 が受ける版で、描画の口は実効の版が 1.3 以上のときだけここへ進む。
         unsafe { self.device.create_shader_module(&info, None) }
     }
 
     fn destroy_shader_module(&self, module: vk::ShaderModule) {
-        // SAFETY: `module` は同じ開いている device が作った作りかけの値で、1 回だけ渡す。パイプラインの作成は
-        // 戻っていて、この module を使う呼び出しも投入も残っていない。
+        // SAFETY: `module` は同じ開いている device が作った作りかけの値で、1 回だけ渡す。この module を使う
+        // パイプラインの作成は、呼ぶ前か戻った後で、使っている呼び出しも投入も無い。
         unsafe { self.device.destroy_shader_module(module, None) }
     }
 
     fn create_descriptor_set_layout(
         &self,
         bindings: &[u32],
+        stage: vk::ShaderStageFlags,
     ) -> Result<vk::DescriptorSetLayout, vk::Result> {
-        let bindings = set_layout_bindings(bindings);
+        let bindings = set_layout_bindings(bindings, stage);
         let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         // SAFETY: `device` は開いている device。`info` と binding の列は呼び出しの間だけ生きる局所の値で、`pNext` は
-        // 無い。binding の番号は重ならず、数は物理 device から読んだ上限以下（`plan_pipeline` が照らす）。
+        // 無い。binding の番号は重ならず、数は物理 device から読んだ上限以下で、上限は段によらない（`plan_pipeline` と
+        // `plan_render_pipeline` が照らす）。段は compute か頂点の 1 つ。
         unsafe { self.device.create_descriptor_set_layout(&info, None) }
     }
 
@@ -597,15 +610,16 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_pipeline_layout(
         &self,
         set_layout: vk::DescriptorSetLayout,
+        push_constants: vk::PushConstantRange,
     ) -> Result<vk::PipelineLayout, vk::Result> {
         let set_layouts = [set_layout];
-        let ranges = [push_constant_range()];
+        let ranges = [push_constants];
         let info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&ranges);
         // SAFETY: `device` は開いている device で、`set_layout` は同じ device が直前に作った生きている値。`info` と
-        // 配列は呼び出しの間だけ生きる局所の値で、`pNext` は無い。push constant の 128 バイトは、Vulkan が全 device に
-        // 求める `maxPushConstantsSize` の下限以下。
+        // 配列は呼び出しの間だけ生きる局所の値で、`pNext` は無い。push constant の範囲は 1 つで、offset 0 から compute は
+        // 128、描画は 64 バイト。どちらも 4 の倍数で、Vulkan が全 device に求める `maxPushConstantsSize` の下限 128 以下。
         unsafe { self.device.create_pipeline_layout(&info, None) }
     }
 
@@ -655,13 +669,14 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_descriptor_pool(
         &self,
         size: vk::DescriptorPoolSize,
+        max_sets: u32,
     ) -> Result<vk::DescriptorPool, vk::Result> {
         let sizes = [size];
         let info = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(DESC_SET_POOL_CAPACITY)
+            .max_sets(max_sets)
             .pool_sizes(&sizes);
         // SAFETY: `device` は開いている device。`info` と大きさの列は呼び出しの間だけ生きる局所の値で、`pNext` は
-        // 無い。セットの数と記述子の数はどちらも 1 以上。
+        // 無い。セットの数と記述子の数はどちらも 1 以上（compute と描画の `descriptor_pool_size` と、2 つのセットの数の定数）。
         unsafe { self.device.create_descriptor_pool(&info, None) }
     }
 
@@ -824,14 +839,37 @@ pub(super) enum TakeTargetError {
     Allocation(vk::Result),
 }
 
-/// device が持つ compute パイプラインの表。識別子は 1 から払い出し、再利用しない。
+/// device が持つパイプラインの表。識別子は 1 から払い出し、再利用しない。
+///
+/// compute と描画は別の表で、識別子の源は 1 つ。描画の識別子を compute の口に渡しても、compute の表に当たらない。
 #[derive(Default)]
 pub(super) struct PipelineTable {
     last_id: u64,
     map: BTreeMap<u64, PipelineObjects>,
+    /// 描画パイプラインの表。
+    #[cfg(feature = "graphics")]
+    pub(super) render: BTreeMap<u64, RenderPipelineObjects>,
 }
 
 impl PipelineTable {
+    /// 次に払い出す識別子。尽きていたら `op` を載せた `BackendFailure`。表は変えない。
+    pub(super) fn next_id(&self, op: &'static str) -> Result<u64, ContractError> {
+        self.last_id
+            .checked_add(1)
+            .ok_or_else(|| ContractError::BackendFailure {
+                op,
+                backend: BACKEND,
+                detail: "pipeline id space is exhausted".to_string(),
+            })
+    }
+
+    /// `next_id` が返した `id` で描画パイプラインを表に入れる。
+    #[cfg(feature = "graphics")]
+    pub(super) fn insert_render(&mut self, id: u64, objects: RenderPipelineObjects) {
+        self.last_id = id;
+        self.render.insert(id, objects);
+    }
+
     /// 識別子のパイプラインの `slots` の写しと事実。表に無ければ `None`。
     pub(super) fn dispatch_info(&self, id: u64) -> Option<(Vec<u32>, &'static KernelFacts)> {
         self.map
@@ -918,9 +956,9 @@ fn create_from_module(
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), (PipelineCall, vk::Result)>
 {
     let set_layout = calls
-        .create_descriptor_set_layout(&plan.bindings)
+        .create_descriptor_set_layout(&plan.bindings, vk::ShaderStageFlags::COMPUTE)
         .map_err(|result| (PipelineCall::DescriptorSetLayout, result))?;
-    let layout = match calls.create_pipeline_layout(set_layout) {
+    let layout = match calls.create_pipeline_layout(set_layout, push_constant_range()) {
         Ok(layout) => layout,
         Err(result) => {
             calls.destroy_descriptor_set_layout(set_layout);
@@ -950,7 +988,7 @@ fn create_objects(
     let created = create_from_module(calls, plan, module);
     calls.destroy_shader_module(module);
     let (set_layout, layout, pipeline) = created?;
-    match calls.create_descriptor_pool(plan.pool_size) {
+    match calls.create_descriptor_pool(plan.pool_size, DESC_SET_POOL_CAPACITY) {
         Ok(pool) => Ok(PipelineObjects {
             pipeline,
             layout,
@@ -979,14 +1017,7 @@ fn create_and_register(
     origin: PipelineOrigin,
     generation: u64,
 ) -> Result<u64, ContractError> {
-    let id = table
-        .last_id
-        .checked_add(1)
-        .ok_or_else(|| ContractError::BackendFailure {
-            op: OP,
-            backend: BACKEND,
-            detail: "pipeline id space is exhausted".to_string(),
-        })?;
+    let id = table.next_id(OP)?;
     let objects = create_objects(calls, plan, facts, origin)
         .map_err(|(call, result)| pipeline_failure(call, result, generation))?;
     table.last_id = id;
@@ -999,13 +1030,19 @@ pub(super) fn release_on_drop(device: &ash::Device, table: &mut PipelineTable, l
     release_all(&VulkanPipelineCalls { device }, table, leak);
 }
 
-fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable, leak: bool) {
+pub(super) fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable, leak: bool) {
     for objects in std::mem::take(&mut table.map).into_values() {
         if !leak {
             calls.destroy_descriptor_pool(objects.pool);
             calls.destroy_pipeline(objects.pipeline);
             calls.destroy_pipeline_layout(objects.layout);
             calls.destroy_descriptor_set_layout(objects.set_layout);
+        }
+    }
+    #[cfg(feature = "graphics")]
+    for objects in std::mem::take(&mut table.render).into_values() {
+        if !leak {
+            objects.release(calls);
         }
     }
 }
@@ -1083,7 +1120,7 @@ impl ComputeOps for VulkanDevice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::{Cell, RefCell};
 
     use ash::vk::Handle;
@@ -1606,8 +1643,10 @@ mod tests {
 
     /// 呼ばれた下位の呼び出しを順に記録し、1 種類の作成に結果コードを差し込む。作った値は 1 からの連番。
     #[derive(Default)]
-    struct Recorder {
+    pub(in super::super) struct Recorder {
         events: RefCell<Vec<Event>>,
+        /// 段、push constant の範囲（段・offset・大きさ）、セットの数。渡された順。
+        passed: RefCell<Vec<u32>>,
         made: Cell<u64>,
         fail: Cell<Option<(Kind, vk::Result)>>,
     }
@@ -1645,7 +1684,9 @@ mod tests {
         fn create_descriptor_set_layout(
             &self,
             _bindings: &[u32],
+            stage: vk::ShaderStageFlags,
         ) -> Result<vk::DescriptorSetLayout, vk::Result> {
+            self.passed.borrow_mut().push(stage.as_raw());
             self.create(Kind::SetLayout)
         }
         fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
@@ -1654,7 +1695,11 @@ mod tests {
         fn create_pipeline_layout(
             &self,
             _set_layout: vk::DescriptorSetLayout,
+            range: vk::PushConstantRange,
         ) -> Result<vk::PipelineLayout, vk::Result> {
+            self.passed
+                .borrow_mut()
+                .extend([range.stage_flags.as_raw(), range.offset, range.size]);
             self.create(Kind::PipelineLayout)
         }
         fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
@@ -1674,7 +1719,9 @@ mod tests {
         fn create_descriptor_pool(
             &self,
             _size: vk::DescriptorPoolSize,
+            max_sets: u32,
         ) -> Result<vk::DescriptorPool, vk::Result> {
+            self.passed.borrow_mut().push(max_sets);
             self.create(Kind::Pool)
         }
         fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
@@ -1682,7 +1729,7 @@ mod tests {
         }
     }
 
-    fn register(
+    pub(in super::super) fn register(
         calls: &Recorder,
         table: &mut PipelineTable,
         generation: u64,
@@ -1722,6 +1769,14 @@ mod tests {
         assert_eq!(register(&calls, &mut table, 1), Ok(2));
         assert_eq!(table.last_id, 2);
         assert_eq!(table.map.len(), 2);
+    }
+
+    #[test]
+    fn creation_passes_the_compute_stage_range_and_set_count() {
+        let calls = Recorder::default();
+        assert_eq!(register(&calls, &mut PipelineTable::default(), 1), Ok(1));
+        let compute = vk::ShaderStageFlags::COMPUTE.as_raw();
+        assert_eq!(calls.passed.take(), [compute, compute, 0, 128, 4]);
     }
 
     #[test]
@@ -1846,7 +1901,7 @@ mod tests {
 
     #[test]
     fn set_layout_bindings_keep_the_given_order() {
-        let bindings = set_layout_bindings(&[4, 0, 1]);
+        let bindings = set_layout_bindings(&[4, 0, 1], vk::ShaderStageFlags::COMPUTE);
         let numbers: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
         assert_eq!(numbers, [4, 0, 1]);
         for binding in &bindings {
@@ -1854,7 +1909,7 @@ mod tests {
             assert_eq!(binding.descriptor_count, 1);
             assert!(binding.stage_flags == vk::ShaderStageFlags::COMPUTE);
         }
-        assert!(set_layout_bindings(&[]).is_empty());
+        assert!(set_layout_bindings(&[], vk::ShaderStageFlags::COMPUTE).is_empty());
     }
 
     #[test]
