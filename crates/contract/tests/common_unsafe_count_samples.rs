@@ -430,7 +430,12 @@ const CUDA_EXTRA: [ExpectedFile; 6] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 5] = [
+const GL_EXTRA: [ExpectedFile; 6] = [
+    ExpectedFile {
+        path: "src/backend_gl/checks.rs",
+        source: include_str!("../src/backend_gl/checks.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
     ExpectedFile {
         path: "src/backend_gl/egl.rs",
         source: include_str!("../src/backend_gl/egl.rs"),
