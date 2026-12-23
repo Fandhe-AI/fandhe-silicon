@@ -201,6 +201,74 @@ fn invalid_values_are_rejected() {
 }
 
 #[test]
+fn output_and_marker_must_not_share_a_buffer_with_another_operand() {
+    let d = device(Profile::ComputeOnly);
+    let port = d.native_kernels().expect("port");
+    for op in OPS {
+        let r = req(op, NativeKernelRoute::GpuEmulated, 8);
+        let s = set(&d, &r);
+        let ins: Vec<&BufferHandle> = s.inputs.iter().collect();
+        for shared in &ins {
+            // 出力が入力の 1 つと同じ
+            assert!(is_invalid(port.run(&r, &ins, shared, &s.marker)), "{op:?}");
+            // 印が入力の 1 つと同じ
+            assert!(is_invalid(port.run(&r, &ins, &s.output, shared)), "{op:?}");
+        }
+        // 印が出力と同じ
+        assert!(
+            is_invalid(port.run(&r, &ins, &s.output, &s.output)),
+            "{op:?}"
+        );
+    }
+    assert!(d.native_kernel_requests().is_empty());
+
+    // 入力どうしが同じなのは通る
+    let r = req(NativeKernelOp::F16Fma, NativeKernelRoute::GpuEmulated, 8);
+    let s = set(&d, &r);
+    let ins = [&s.inputs[0]; 3];
+    assert_eq!(port.run(&r, &ins, &s.output, &s.marker), Ok(()));
+    assert_eq!(d.native_kernel_requests(), [r]);
+
+    // 別の device のバッファでも、共有の照らしが先
+    let other = device(Profile::ComputeOnly);
+    let f = set(&other, &r);
+    let f_ins: Vec<&BufferHandle> = f.inputs.iter().collect();
+    assert!(is_invalid(port.run(&r, &f_ins, f_ins[0], &f.marker)));
+}
+
+#[test]
+fn sharing_is_decided_by_generation_id_and_device_id() {
+    let r = req(
+        NativeKernelOp::SubgroupSumU32,
+        NativeKernelRoute::GpuEmulated,
+        8,
+    );
+    let handle = |generation, id, device, bytes, usage| {
+        BufferHandle::__backend_new(generation, id, device, bytes, usage)
+    };
+    let storage = BufferUsage::STORAGE;
+    let input = handle(1, 1, 1, 32, storage);
+    let marker = handle(1, 9, 1, 4, storage);
+    let check = |output: &BufferHandle| r.check_operands(&[&input], output, &marker, 1 << 20);
+    // 3 つのうち 1 つでも違えば別のバッファ
+    for output in [
+        handle(2, 1, 1, 32, storage),
+        handle(1, 2, 1, 32, storage),
+        handle(1, 1, 2, 32, storage),
+    ] {
+        assert_eq!(check(&output), Ok(()), "{output:?}");
+    }
+    // 大きさと用途の違いは見ない
+    assert!(is_invalid(check(&handle(
+        1,
+        1,
+        1,
+        64,
+        storage | BufferUsage::UPLOAD
+    ))));
+}
+
+#[test]
 fn check_order_and_records() {
     let d = device(Profile::ComputeOnly);
     let other = device(Profile::ComputeOnly);
