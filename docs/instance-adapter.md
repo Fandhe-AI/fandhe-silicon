@@ -136,6 +136,8 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 | `total_enumeration_failure_reports_every_reason`（`sync-request`） | 理由が並ぶ `DeviceUnavailable` |
 | `zero_adapters_is_an_empty_list`（`sync-request`） | 0 件は空の列 |
 | `each_stage_reports_its_own_miss_and_phrase` | 段ごとの句 |
+| `each_stage_has_its_own_single_backend_failure` | 背後実装が 1 つのときの段ごとの失敗の値 |
+| `fallback_and_surface_stages_keep_the_matching_candidates` | 種別 `Cpu` と表示先に合う候補だけが残り、その先頭が選ばれる |
 | `preference_applies_only_to_two_or_more_candidates` | 好み 3 値・候補 0〜2・部品の答えの組と、問合せの回数 |
 | `earlier_stages_win_over_later_ones` | 先の段の句になる。1 つに絞れたら好みを問わない |
 | `a_cuda_adapter_that_fits_high_performance_can_be_picked` | `HighPerformance` に合うと答える CUDA の adapter が選ばれる |

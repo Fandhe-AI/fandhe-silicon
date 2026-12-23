@@ -589,6 +589,30 @@ fn each_stage_has_its_own_single_backend_failure() {
 
 // DEV-10
 #[test]
+fn fallback_and_surface_stages_keep_the_matching_candidates() {
+    let candidates: Vec<Arc<dyn AdapterPart>> = vec![
+        adapter(1, BackendKind::Metal, DeviceType::DiscreteGpu, true),
+        adapter(2, BackendKind::Metal, DeviceType::IntegratedGpu, true),
+        adapter(3, BackendKind::Metal, DeviceType::Cpu, true),
+        adapter(4, BackendKind::Metal, DeviceType::Cpu, true),
+    ];
+    let mut options = AdapterOptions::<()>::default();
+    options.force_fallback_adapter = true;
+    assert_eq!(select(&candidates, &options, |(), _| false), Ok(2));
+
+    options.force_fallback_adapter = false;
+    options.compatible_surface = Some(());
+    let second = |(): &(), part: &dyn AdapterPart| part.info().vendor == InfoValue::Known(2);
+    assert_eq!(select(&candidates, &options, second), Ok(1));
+
+    options.force_fallback_adapter = true;
+    let second_or_fourth =
+        |(): &(), part: &dyn AdapterPart| matches!(part.info().vendor, InfoValue::Known(2 | 4));
+    assert_eq!(select(&candidates, &options, second_or_fourth), Ok(3));
+}
+
+// DEV-10
+#[test]
 fn preference_applies_only_to_two_or_more_candidates() {
     use PowerPreference::{HighPerformance, LowPower, None as Unset};
     type Row = (PowerPreference, &'static [bool], Result<usize, Miss>, usize);
