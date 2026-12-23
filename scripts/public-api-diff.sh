@@ -39,7 +39,7 @@
 #   S1 root の module から公開の項目を辿り、利用者が書ける公開のパスを鍵にする（再公開は、その名前で展開する。外部 crate の再公開は kind=use）
 #   S2 型の中の id は、公開のパス（外部 crate は paths のパス）に置き換えて比べる。id の付け替えと、非公開の module の間の移動は差分にしない
 #      公開のパスが複数あるときは、もう一方の版にもあるパスのうち最も短いもの（共通が無ければ、その版で最も短いもの）
-#      公開のパスを持たない crate 内の型は `<crate>::(unexported)::<名前>`（同じ名前が 2 つ以上あるときは paths のパスのまま）
+#      公開のパスを持たない crate 内の trait・型は `<crate>::(unexported)::<名前>`（同じ名前が 2 つ以上あるときは paths のパスのまま）
 #   S3 trait の実装は `path=<型>:<trait>` を鍵にする（auto trait を含む。全ての型に当たる blanket impl は型の側では数えない）
 #      鍵の中の実装の型引数・lifetime の名前は、現れた順の印（`#0`・`'#1`）にする
 #   S4 D1〜D5 は同じ。D6 は、辿った公開項目が 1 件以上
@@ -508,7 +508,7 @@ class Surface:
     # 項目を集める
 
     def reach(self, v):
-        """型 v が指す、公開のパスを持たない crate 内のアイテムを、比べる対象に積む。"""
+        """型 v が指す、公開のパスを持たない crate 内のアイテムを、比べる対象に積む。struct・enum・union なら止める（S5）。"""
         if isinstance(v, list):
             for x in v:
                 self.reach(x)

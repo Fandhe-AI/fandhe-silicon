@@ -311,7 +311,6 @@ sigs["hidden_type_moved"] = sig_doc(hidden, private_module="elsewhere")
 sigs["public_make"] = sig_doc(item("dummy", "make", fn([], ref("S"))))
 sigs["hidden_type_content"] = sig_doc(add(
     put("U", struct(["U.y"], [])), put("U.y", ("public", {"struct_field": U32})), item("dummy", "make", fn([], ref("U")))))
-# 公開の型 U の先の V、enum、union、公開の型の trait の実装の型引数、index に無い型。
 def hidden_nested(field):
     return sig_doc(add(
         hidden, put("U", struct(["U.v"], [])), put("U.v", ("public", {"struct_field": ref("V")})),
@@ -329,6 +328,7 @@ def hidden_trait_return(*methods):
         item("dummy", "make", fn([], {"impl_trait": [bound]}))))
 
 
+# 公開の項目の型から届く、公開のパスを持たない enum・union・trait の実装の型引数・index に無い型。
 def into_u(d):
     d["U"] = struct([], [])
     also("S", "impls", "impl9", impl("S", trait="Into", assoc={"angle_bracketed": {"args": [{"type": ref("U")}], "constraints": []}}))(d)
@@ -350,11 +350,18 @@ implementor = add(
 )
 sigs["hidden_implementor"] = sig_doc(implementor)
 sigs["hidden_implementor_moved"] = sig_doc(implementor, private_module="elsewhere")
+# 公開の trait を実装する、同じ名前の型が 2 つ。
+two_implementors = add(
+    implementor, put("a.U", struct([], [])), put("impl10", impl("a.U", trait="T")),
+    lambda d: d["T"][1]["trait"].update({"implementations": ["@impl9", "@impl10"]}),
+)
+sigs["hidden_same_implementor"] = sig_doc(two_implementors)
+sigs["hidden_same_implementor_moved"] = sig_doc(two_implementors, private_module="elsewhere")
 sigs["hidden_nested_u32"] = hidden_nested(U32)
 sigs["hidden_nested_u64"] = hidden_nested({"primitive": "u64"})
 sigs["hidden_trait_two"] = hidden_trait_return("m1", "m2")
 sigs["hidden_trait_one"] = hidden_trait_return("m1")
-# 公開のパスを持たない型 U が 2 つあるときは、paths のパスのまま比べる。
+# 公開のパスを持たない型 U が 2 つあり、どちらも公開の関数が返す。
 same_name = add(hidden, put("a.U", struct([], [])), item("dummy", "make2", fn([], ref("a.U"))))
 sigs["hidden_same_name"] = sig_doc(same_name)
 sigs["hidden_same_name_moved"] = sig_doc(same_name, private_module="elsewhere")
@@ -836,6 +843,8 @@ unreachable_pair hidden_union public_make hidden_union
 sig hidden_impl_arg 2 hidden_impl_arg "e:error: public item reaches a type without a public path"
 sig hidden_unindexed 2 hidden_unindexed "e:error: public item reaches a type without a public path"
 pair hidden_implementor_moved 0 hidden_implementor hidden_implementor_moved "o:ok: no public API differences" "o:changed=0 "
+pair hidden_same_implementor_moved 1 hidden_same_implementor hidden_same_implementor_moved \
+  "o:removed: kind=impl path=dummy::hidden::U:dummy::T" "o:added: kind=impl path=dummy::elsewhere::U:dummy::T" "o:added=1 removed=1 changed=0 "
 pair hidden_trait_method_gone 1 hidden_trait_two hidden_trait_one "o:removed: kind=function path=dummy::(unexported)::" \
   "o:added=0 removed=1 changed=0 "
 unreachable_pair hidden_same_name_moved hidden_same_name hidden_same_name_moved
