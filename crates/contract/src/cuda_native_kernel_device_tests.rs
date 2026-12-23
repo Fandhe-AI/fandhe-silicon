@@ -456,6 +456,65 @@ mod device {
         }
     }
 
+    /// 値で拒む要求は、8 つの入口のどれでも出力と印に触れない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn rejected_requests_leave_the_output_and_the_marker_untouched() {
+        within(|| {
+            let device = open();
+            let ops = device.native_kernels().expect("native kernel port");
+            let memory = device.memory();
+            let (n, m) = (257, 64);
+            for op in [
+                NativeKernelOp::F16Fma,
+                NativeKernelOp::SubgroupSumU32,
+                NativeKernelOp::SubgroupSumF32,
+                NativeKernelOp::AtomicAdd,
+            ] {
+                for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                    let inputs: Vec<BufferHandle> = inputs_for(op, n)
+                        .iter()
+                        .map(|bytes| buffer_with(memory, bytes))
+                        .collect();
+                    let refs: Vec<&BufferHandle> = inputs.iter().collect();
+                    let output = buffer_with(memory, &sentinel_buffer(op, n, m));
+                    let marker = buffer_with(memory, &initial_marker());
+                    let ok = request_for(op, route, n, m);
+                    let rejected = |request: &NativeKernelRequest,
+                                    inputs: &[&BufferHandle],
+                                    output: &BufferHandle,
+                                    marker: &BufferHandle,
+                                    case: &str| {
+                        let got = ops.run(request, inputs, output, marker);
+                        assert!(
+                            matches!(got, Err(ContractError::InvalidArgument(_))),
+                            "{op:?} {route:?} {case}: {got:?}"
+                        );
+                    };
+                    let zero = NativeKernelRequest { n: 0, ..ok };
+                    rejected(&zero, &refs, &output, &marker, "n = 0");
+                    let over = NativeKernelRequest { n: n + 1, ..ok };
+                    rejected(&over, &refs, &output, &marker, "one element over");
+                    rejected(&ok, &refs[1..], &output, &marker, "one input fewer");
+                    rejected(&ok, &refs, refs[0], &marker, "output is an input");
+                    rejected(&ok, &refs, &output, refs[0], "marker is an input");
+                    rejected(&ok, &refs, &output, &output, "marker is the output");
+                    let read = |h: &BufferHandle| {
+                        memory.download_blocking(h, 0, h.size()).expect("download")
+                    };
+                    check_untouched(op, n, m, &read(&output), &read(&marker))
+                        .unwrap_or_else(|e| panic!("{op:?} {route:?}: {e:?}"));
+                    drop(refs);
+                    for handle in inputs {
+                        memory.free(handle);
+                    }
+                    memory.free(output);
+                    memory.free(marker);
+                }
+            }
+        });
+    }
+
     fn run_all_lengths(op: NativeKernelOp, route: NativeKernelRoute, m: u64) {
         within(move || {
             let device = open();

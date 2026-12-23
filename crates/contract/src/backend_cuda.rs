@@ -21157,6 +21157,119 @@ mod native_kernel_tests {
         ));
     }
 
+    /// 要素数が上限ちょうどなら通り、0・上限を 1 つ超える・1 バイト足りないバッファ・入力の本数の違いは拒む。
+    #[test]
+    fn precheck_holds_the_argument_bounds_of_every_entry() {
+        const MAX_ELEMS: u64 = 1000;
+        for op in OPS {
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                let e: u64 = if op == NativeKernelOp::F16Fma { 2 } else { 4 };
+                let max_bytes = MAX_ELEMS * e;
+                let run = |req: &NativeKernelRequest, inputs: &[u64], out: u64, mark: u64| {
+                    let inputs: Vec<BufferHandle> =
+                        inputs.iter().map(|size| buf(*size, DEVICE)).collect();
+                    let refs: Vec<&BufferHandle> = inputs.iter().collect();
+                    precheck_native_run(
+                        Ok(()),
+                        req,
+                        &NativeOperands {
+                            inputs: &refs,
+                            output: &buf(out, DEVICE),
+                            marker: &buf(mark, DEVICE),
+                        },
+                        DEVICE,
+                        max_bytes,
+                        |f| level((8, 6), f),
+                    )
+                };
+                let rejected = |got: Result<(), ContractError>, case: &str| {
+                    assert!(
+                        matches!(got, Err(ContractError::InvalidArgument(_))),
+                        "{op:?} {route:?} {case}: {got:?}"
+                    );
+                };
+                let k = op.input_count();
+                let ok = request(op, route, MAX_ELEMS, MAX_ELEMS);
+                let out = ok.output_len().unwrap() * e;
+                let full = vec![max_bytes; k];
+                // 大きさの不足で落ちないよう、外れた要素数には大きいバッファを渡す。
+                let roomy = vec![max_bytes * 2; k];
+                assert_eq!(run(&ok, &full, out, 4), Ok(()), "{op:?} {route:?}");
+                for n in [0, MAX_ELEMS + 1, u64::MAX] {
+                    let req = request(op, route, n, MAX_ELEMS);
+                    rejected(run(&req, &roomy, max_bytes * 2, 4), "n");
+                }
+                let bad_m: &[Option<u64>] = if op == NativeKernelOp::AtomicAdd {
+                    &[None, Some(0), Some(MAX_ELEMS + 1), Some(u64::MAX)]
+                } else {
+                    &[Some(1)]
+                };
+                for m in bad_m {
+                    let req = NativeKernelRequest { m: *m, ..ok };
+                    rejected(run(&req, &roomy, max_bytes * 2, 4), "m");
+                }
+                for i in 0..k {
+                    let mut short = full.clone();
+                    short[i] -= 1;
+                    rejected(run(&ok, &short, out, 4), "input size");
+                }
+                rejected(run(&ok, &full, out - 1, 4), "output size");
+                rejected(run(&ok, &full, out, 3), "marker size");
+                rejected(run(&ok, &full[1..], out, 4), "one input fewer");
+                rejected(run(&ok, &vec![max_bytes; k + 1], out, 4), "one input more");
+            }
+        }
+    }
+
+    /// 入口の引数の並びが、ホストの束縛の番号（入力 0..k・出力 k・印 k+1・定数 k+2）と同じで、入力は読むだけ。
+    #[test]
+    fn cuda_entries_declare_the_slots_the_host_binds() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        for op in OPS {
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                let name = kernel_entry(op, route).unwrap();
+                let decl = format!("{DECL} {name}(");
+                let start = NATIVE_KERNELS_CU.find(&decl).unwrap() + decl.len();
+                let rest = &NATIVE_KERNELS_CU[start..];
+                let (args, rest) = rest.split_once(") {").unwrap();
+                let args: Vec<&str> = args.split(',').map(str::trim).collect();
+                let k = op.input_count();
+                assert_eq!(args.len(), k + 3, "{name}");
+                let input = match op {
+                    NativeKernelOp::F16Fma => "const unsigned short* ",
+                    NativeKernelOp::SubgroupSumU32 => "const unsigned int* ",
+                    _ => "const float* ",
+                };
+                for arg in &args[..k] {
+                    assert!(arg.starts_with(input), "{name}: {arg}");
+                }
+                // G の atomic の加算は、出力を同じ 4 バイトの整数として比べて替える。
+                let output = match (op, route) {
+                    (NativeKernelOp::AtomicAdd, NativeKernelRoute::GpuEmulated) => {
+                        "unsigned int* out"
+                    }
+                    (NativeKernelOp::F16Fma, _) => "unsigned short* out",
+                    (NativeKernelOp::SubgroupSumU32, _) => "unsigned int* out",
+                    _ => "float* out",
+                };
+                assert_eq!(args[k..], [output, "unsigned int* marker", "Params p"]);
+                // 共有メモリは総和の 1 つだけで、大きさはソースの定数。
+                let body = &rest[..rest.find(DECL).unwrap_or(rest.len())];
+                let shared = match (op, route) {
+                    (NativeKernelOp::F16Fma | NativeKernelOp::AtomicAdd, _) => None,
+                    (_, NativeKernelRoute::Native) => Some("partials[FANDHE_NATIVE_WARPS];"),
+                    _ => Some("buf[FANDHE_NATIVE_BLOCK];"),
+                };
+                let found: Vec<&str> = body.lines().filter(|l| l.contains("__shared__")).collect();
+                assert_eq!(found.len(), usize::from(shared.is_some()), "{name}");
+                if let Some(shared) = shared {
+                    assert!(found[0].ends_with(shared), "{name}: {}", found[0]);
+                }
+            }
+        }
+        assert!(NATIVE_KERNELS_CU.contains("#define FANDHE_NATIVE_WARPS 8u"));
+    }
+
     #[test]
     fn precheck_rejects_an_output_or_marker_shared_with_another_operand() {
         for op in OPS {
