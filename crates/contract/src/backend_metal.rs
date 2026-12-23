@@ -3483,6 +3483,8 @@ struct TargetTable<T> {
     next_id: u64,
     /// 識別子から資源への表。
     map: HashMap<u64, T>,
+    /// 表から外したが、使った投入が終わっていない資源。破棄に `destroy` を使わない表では空のまま。
+    pending: PendingReleases<T>,
 }
 
 #[cfg(feature = "graphics")]
@@ -3493,6 +3495,7 @@ impl<T> TargetTable<T> {
         Self {
             next_id: 1,
             map: HashMap::new(),
+            pending: PendingReleases::new(),
         }
     }
 
@@ -3515,6 +3518,29 @@ impl<T> TargetTable<T> {
     /// 識別子の資源を表から外して返す。無ければ `None`。
     fn remove(&mut self, id: u64) -> Option<T> {
         self.map.remove(&id)
+    }
+
+    /// 識別子の資源を表から外す。`take_uses` で取り出した組が使用中なら手放しを遅らせて `None`、そうでなければ返す。
+    /// 表に無ければ `None` で、閉包は呼ばない。返した資源は、呼び出し側が錠の外で落とす。
+    fn destroy(
+        &mut self,
+        id: u64,
+        take_uses: impl FnOnce(&mut T) -> InFlightUses,
+        in_use: impl FnOnce(&InFlightUses) -> bool,
+    ) -> Option<T> {
+        let mut resource = self.map.remove(&id)?;
+        let uses = take_uses(&mut resource);
+        if in_use(&uses) {
+            self.pending.push(uses, resource);
+            None
+        } else {
+            Some(resource)
+        }
+    }
+
+    /// 使った投入が全部終わった、遅らせていた資源を外して返す。
+    fn take_finished(&mut self, is_finished: impl Fn(u64) -> bool) -> Vec<T> {
+        self.pending.take_finished(is_finished)
     }
 }
 
@@ -3977,6 +4003,69 @@ fn draw_request<T>(
     let found = lookup()?;
     check_values(&found)?;
     Ok(found)
+}
+
+/// 描画の投入の受け付けの順を固定する。ロスト・駆動・ロスト、記録先の device の識別子（`DeviceMismatch`）、
+/// `rejected` の複製、`take`、`check_wait` の順に当て、先に当たった拒否の後の閉包は呼ばない。
+/// 返すのは駆動の後の世代と `take` の値。`check_wait` の拒否ではその値をここで落とすので、
+/// `take` は落としてよい状態にしてから返すこと。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn render_submit_request<T>(
+    own_device_id: u64,
+    check_not_lost: impl Fn() -> Result<(), ContractError>,
+    drive_and_generation: impl FnOnce() -> u64,
+    encoder_device_id: u64,
+    rejected: Option<&ContractError>,
+    take: impl FnOnce() -> Result<T, ContractError>,
+    check_wait: impl FnOnce() -> Result<(), ContractError>,
+) -> Result<(u64, T), ContractError> {
+    offscreen_target_request(check_not_lost, drive_and_generation, || {
+        if encoder_device_id != own_device_id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if let Some(e) = rejected {
+            return Err(e.clone());
+        }
+        let taken = take()?;
+        check_wait()?;
+        Ok(taken)
+    })
+}
+
+/// 記録先が使う描画先の識別子が全部表にあることを照らす。無いものがあれば `InvalidArgument`。
+/// 識別子は使い回されないので、世代は見ない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_render_targets(used: &[u64], is_live: impl Fn(u64) -> bool) -> Result<(), ContractError> {
+    if used.iter().all(|&id| is_live(id)) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidArgument(
+            "submit_render: a recorded render target was destroyed before submit".into(),
+        ))
+    }
+}
+
+/// 記録先が使うバッファの (識別子, 世代) が全部生きていることを照らす。表に無い（`lookup` が `None`）・
+/// 表の世代が違う・今の世代が違う、のどれかがあれば `InvalidArgument`。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_render_buffers(
+    used: &[(u64, u64)],
+    lookup: impl Fn(u64) -> Option<u64>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    let alive = used.iter().all(|&(id, generation)| {
+        generation == current_generation && lookup(id) == Some(generation)
+    });
+    if alive {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidArgument(
+            "submit_render: a recorded buffer was freed before submit".into(),
+        ))
+    }
 }
 
 /// Metal の `MTLViewport` へ渡す値。欄は `f64` に広げて持つ。
@@ -4949,6 +5038,234 @@ mod render_draw_tests {
     }
 }
 
+/// 描画の投入の照らしの部品（`render_submit_request`・`check_render_buffers`・`check_render_targets`）の単体試験。
+/// device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod render_submit_check_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    /// `Drop` の回数を数える、取り除いた記録の代わり。
+    struct Taken<'a>(&'a Cell<u32>);
+
+    impl Drop for Taken<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// 各段で拒むかどうか。`Default` は全部の段を通る。
+    #[derive(Clone, Copy, Default)]
+    struct Stages {
+        lost_before: bool,
+        lost_after: bool,
+        other_device: bool,
+        rejected: bool,
+        missing: bool,
+        wait: bool,
+    }
+
+    fn stage_error(name: &str) -> ContractError {
+        ContractError::InvalidArgument(name.into())
+    }
+
+    /// 呼んだ閉包の並び、返した世代、取り除いた値が落ちた回数を返す。
+    fn run(stages: Stages) -> (Vec<&'static str>, Result<u64, ContractError>, u32) {
+        let calls = RefCell::new(Vec::new());
+        let driven = Cell::new(false);
+        let drops = Cell::new(0);
+        let rejected = stages.rejected.then(|| stage_error("rejected"));
+        let result = render_submit_request(
+            7,
+            || {
+                calls.borrow_mut().push("lost");
+                if driven.get() {
+                    lost_result(stages.lost_after, 2)
+                } else {
+                    lost_result(stages.lost_before, 1)
+                }
+            },
+            || {
+                calls.borrow_mut().push("drive");
+                driven.set(true);
+                5
+            },
+            if stages.other_device { 8 } else { 7 },
+            rejected.as_ref(),
+            || {
+                calls.borrow_mut().push("take");
+                if stages.missing {
+                    Err(stage_error("missing"))
+                } else {
+                    Ok(Taken(&drops))
+                }
+            },
+            || {
+                calls.borrow_mut().push("wait");
+                if stages.wait {
+                    Err(stage_error("wait"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let result = result.map(|(generation, taken)| {
+            assert_eq!(drops.get(), 0);
+            drop(taken);
+            generation
+        });
+        (calls.into_inner(), result, drops.get())
+    }
+
+    #[test]
+    fn request_returns_the_driven_generation_and_the_taken_value() {
+        let (calls, result, drops) = run(Stages::default());
+        assert_eq!(calls, ["lost", "drive", "lost", "take", "wait"]);
+        assert_eq!(result, Ok(5));
+        assert_eq!(drops, 1);
+    }
+
+    #[test]
+    fn request_stops_at_the_first_refusal() {
+        let pass = Stages::default();
+        let cases: [(Stages, ContractError, &[&str]); 5] = [
+            (
+                Stages {
+                    lost_before: true,
+                    ..pass
+                },
+                ContractError::DeviceLost { generation: 1 },
+                &["lost"],
+            ),
+            (
+                Stages {
+                    lost_after: true,
+                    ..pass
+                },
+                ContractError::DeviceLost { generation: 2 },
+                &["lost", "drive", "lost"],
+            ),
+            (
+                Stages {
+                    other_device: true,
+                    ..pass
+                },
+                ContractError::DeviceMismatch,
+                &["lost", "drive", "lost"],
+            ),
+            (
+                Stages {
+                    rejected: true,
+                    ..pass
+                },
+                stage_error("rejected"),
+                &["lost", "drive", "lost"],
+            ),
+            (
+                Stages {
+                    missing: true,
+                    ..pass
+                },
+                stage_error("missing"),
+                &["lost", "drive", "lost", "take"],
+            ),
+        ];
+        for (stages, error, expected) in cases {
+            let (calls, result, drops) = run(stages);
+            assert_eq!(result, Err(error));
+            assert_eq!(calls, expected);
+            assert_eq!(drops, 0);
+        }
+    }
+
+    #[test]
+    fn request_drops_the_taken_value_once_when_wait_refuses() {
+        let (calls, result, drops) = run(Stages {
+            wait: true,
+            ..Stages::default()
+        });
+        assert_eq!(calls, ["lost", "drive", "lost", "take", "wait"]);
+        assert_eq!(result, Err(stage_error("wait")));
+        assert_eq!(drops, 1);
+    }
+
+    #[test]
+    fn request_prefers_the_earlier_stage() {
+        let mut stages = Stages {
+            lost_before: true,
+            lost_after: false,
+            other_device: true,
+            rejected: true,
+            missing: true,
+            wait: true,
+        };
+        assert_eq!(
+            run(stages).1,
+            Err(ContractError::DeviceLost { generation: 1 })
+        );
+        stages.lost_before = false;
+        assert_eq!(run(stages).1, Err(ContractError::DeviceMismatch));
+        stages.other_device = false;
+        assert_eq!(run(stages).1, Err(stage_error("rejected")));
+        stages.rejected = false;
+        assert_eq!(run(stages).1, Err(stage_error("missing")));
+    }
+
+    /// 識別子 1〜3 が世代 4 で生きている表。
+    fn lookup(id: u64) -> Option<u64> {
+        (1..=3).contains(&id).then_some(4)
+    }
+
+    #[test]
+    fn buffers_pass_when_empty_or_all_alive() {
+        assert_eq!(check_render_buffers(&[], |_| None, 4), Ok(()));
+        assert_eq!(
+            check_render_buffers(&[(1, 4), (2, 4), (3, 4)], lookup, 4),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn buffers_reject_each_dead_entry_at_either_end() {
+        let freed = stage_error("submit_render: a recorded buffer was freed before submit");
+        // 1 つ目は表に無い。2 つ目は表の世代が違う。
+        for dead in [(9, 4), (2, 3)] {
+            for used in [[dead, (1, 4), (3, 4)], [(1, 4), (3, 4), dead]] {
+                assert_eq!(
+                    check_render_buffers(&used, lookup, 4),
+                    Err(freed.clone()),
+                    "{used:?}"
+                );
+            }
+        }
+        // 表の世代とは合うが、今の世代と違う。
+        assert_eq!(check_render_buffers(&[(1, 4)], lookup, 5), Err(freed));
+    }
+
+    #[test]
+    fn targets_pass_when_empty_or_all_alive() {
+        assert_eq!(check_render_targets(&[], |_| false), Ok(()));
+        assert_eq!(check_render_targets(&[1, 2], |_| true), Ok(()));
+    }
+
+    #[test]
+    fn targets_reject_a_missing_color_or_depth() {
+        let destroyed =
+            stage_error("submit_render: a recorded render target was destroyed before submit");
+        assert_eq!(
+            check_render_targets(&[1], |_| false),
+            Err(destroyed.clone())
+        );
+        for gone in [1, 2] {
+            assert_eq!(
+                check_render_targets(&[1, 2], |id| id != gone),
+                Err(destroyed.clone())
+            );
+        }
+    }
+}
+
 /// ビューポートとシザー矩形の値の検査（`check_viewport`・`check_scissor_rect`）の単体試験。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod fixed_state_check_tests {
@@ -5493,6 +5810,93 @@ mod offscreen_target_tests {
         assert_eq!(drops.get(), 1);
         assert!(table.map.is_empty());
         assert_eq!(table.next_id, u64::MAX);
+    }
+
+    /// 使っている投入の組と `Counted` を持つ、破棄の試験の資源。
+    struct Used {
+        uses: InFlightUses,
+        _counted: Counted,
+    }
+
+    fn used(drops: &Rc<Cell<u32>>, sequences: &[u64]) -> Used {
+        let mut uses = InFlightUses::default();
+        for &sequence in sequences {
+            uses.add(sequence, |_| false);
+        }
+        Used {
+            uses,
+            _counted: Counted(drops.clone()),
+        }
+    }
+
+    /// 通し番号が `finished` 以下の投入を終わったものとして破棄する。
+    fn destroy(table: &mut TargetTable<Used>, id: u64, finished: u64) -> Option<Used> {
+        table.destroy(
+            id,
+            |resource| std::mem::take(&mut resource.uses),
+            |uses| uses.in_use(|sequence| sequence <= finished),
+        )
+    }
+
+    #[test]
+    fn destroy_returns_an_unused_resource_at_once() {
+        let drops = Rc::new(Cell::new(0));
+        let mut table = TargetTable::new();
+        let idle = table.try_insert(used(&drops, &[])).ok().unwrap();
+        let done = table.try_insert(used(&drops, &[1, 2])).ok().unwrap();
+        for id in [idle, done] {
+            let removed = destroy(&mut table, id, 2);
+            assert!(removed.is_some());
+            drop(removed);
+        }
+        assert_eq!(table.pending.len(), 0);
+        assert_eq!(drops.get(), 2);
+        assert!(table.map.is_empty());
+    }
+
+    #[test]
+    fn destroy_holds_a_resource_in_use_until_its_submissions_finish() {
+        let drops = Rc::new(Cell::new(0));
+        let mut table = TargetTable::new();
+        let first = table.try_insert(used(&drops, &[1, 3])).ok().unwrap();
+        let second = table.try_insert(used(&drops, &[2])).ok().unwrap();
+        assert!(destroy(&mut table, first, 0).is_none());
+        assert!(destroy(&mut table, second, 0).is_none());
+        assert!(table.map.is_empty());
+        assert_eq!(table.pending.len(), 2);
+        assert_eq!(drops.get(), 0);
+
+        // 1 と 2 が終わると、3 を使う項目だけが残る。
+        let finished = table.take_finished(|sequence| sequence <= 2);
+        assert_eq!(finished.len(), 1);
+        drop(finished);
+        assert_eq!(table.pending.len(), 1);
+        assert_eq!(drops.get(), 1);
+
+        drop(table.take_finished(|sequence| sequence <= 3));
+        assert_eq!(table.pending.len(), 0);
+        assert_eq!(drops.get(), 2);
+        assert!(table.take_finished(|_| true).is_empty());
+    }
+
+    #[test]
+    fn destroy_of_a_missing_id_does_nothing_and_ids_are_not_reused() {
+        let drops = Rc::new(Cell::new(0));
+        let mut table = TargetTable::new();
+        let id = table.try_insert(used(&drops, &[1])).ok().unwrap();
+        assert!(destroy(&mut table, id, 0).is_none());
+        for missing in [id, id + 1, 0] {
+            let removed = table.destroy(
+                missing,
+                |_| panic!("take_uses must not run"),
+                |_| panic!("in_use must not run"),
+            );
+            assert!(removed.is_none());
+        }
+        assert_eq!(table.pending.len(), 1);
+        assert_eq!(drops.get(), 0);
+        let next = table.try_insert(used(&drops, &[])).ok().unwrap();
+        assert_eq!(next, id + 1);
     }
 
     #[test]
@@ -21974,15 +22378,7 @@ mod imp {
         /// 投入が触れる標本の入れ物と、バッファ（解決先を含む）の鍵を並べる。表に無いものは無視する（投入の本体が拒む）。
         /// バッファの表の錠と組の表の錠は、順に一時的に取る。
         fn touched_resolve_keys(&self, records: &[Vec<RecordSegment>]) -> ResolveTouch {
-            let buffer_ids = touched_buffer_ids(records);
-            let buffers = {
-                let table = self.lock_buffers();
-                buffer_ids
-                    .iter()
-                    .filter_map(|id| table.map.get(id))
-                    .map(|entry| buffer_key(&entry.buffer))
-                    .collect()
-            };
+            let buffers = self.buffer_resolve_keys(&touched_buffer_ids(records));
             let ids = touched_query_set_ids(records);
             let sets = self.lock_query_sets();
             let samples = ids
@@ -21991,6 +22387,16 @@ mod imp {
                 .map(|entry| sample_key(&entry.sample_buffer))
                 .collect();
             ResolveTouch { samples, buffers }
+        }
+
+        /// 識別子のバッファの鍵を並べる。表に無いものは無視する。バッファの表の錠は引く間だけ取る。
+        fn buffer_resolve_keys(&self, buffer_ids: &[u64]) -> Vec<usize> {
+            let table = self.lock_buffers();
+            buffer_ids
+                .iter()
+                .filter_map(|id| table.map.get(id))
+                .map(|entry| buffer_key(&entry.buffer))
+                .collect()
         }
 
         /// 確定する投入の解決の予定を、その command buffer の項目として登録する。確定の前に呼ぶ。
@@ -23020,6 +23426,13 @@ mod imp {
             self.lock_buffers().pending.len()
         }
 
+        /// 試験専用。手放しを遅らせている描画先の数。
+        #[cfg(all(test, feature = "graphics"))]
+        #[allow(dead_code)]
+        fn test_pending_target_release_count(&self) -> usize {
+            self.lock_targets().pending.len()
+        }
+
         /// 試験専用。`allocate` が Metal の確保 API を呼んだ回数の通算。
         #[cfg(test)]
         fn test_native_allocation_calls(&self) -> u64 {
@@ -23089,7 +23502,7 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。
+        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
@@ -23117,6 +23530,18 @@ mod imp {
                 })
             };
             drop(released);
+            // 錠の順は、描画先の表、投入済みの表。
+            #[cfg(feature = "graphics")]
+            {
+                let targets = {
+                    let mut targets = self.lock_targets();
+                    let subs = self.lock_submissions();
+                    targets.take_finished(|sequence| {
+                        subs.is_finished(sequence, |group| self.group_state_settled(group))
+                    })
+                };
+                drop(targets);
+            }
         }
 
         /// 使った投入が 1 つでも終わっていないバッファの読み書きを `InvalidArgument` で拒む。
@@ -25077,6 +25502,7 @@ mod imp {
                         width,
                         height,
                         depth,
+                        in_flight: InFlightUses::default(),
                     })
                 },
             )?;
@@ -25172,17 +25598,17 @@ mod imp {
             op: &'static str,
             target: &RenderTargetHandle,
         ) -> Result<RenderEncoder, ContractError> {
-            let (generation, texture) = offscreen_target_request(
+            let (generation, (color_id, texture)) = offscreen_target_request(
                 || self.check_not_lost(),
                 || self.drive_and_generation(),
                 || {
                     let (facts, texture) =
                         self.lookup_render_target(op, TargetRole::Color, target)?;
                     check_color_target(op, &facts)?;
-                    Ok(texture)
+                    Ok((facts.id, texture))
                 },
             )?;
-            self.new_render_recording(op, generation, texture, DEFAULT_CLEAR_COLOR, None)
+            self.new_render_recording(op, generation, texture, color_id, DEFAULT_CLEAR_COLOR, None)
         }
 
         /// 色と深度の描画先を引いて照らし、深度の添え物つきの記録先を作る。`create_render_encoder_with_depth` の本体。
@@ -25196,7 +25622,7 @@ mod imp {
             depth_target: &RenderTargetHandle,
             clear_color: [f32; 4],
         ) -> Result<RenderEncoder, ContractError> {
-            let (generation, (color, depth)) = offscreen_target_request(
+            let (generation, (color_id, color, depth)) = offscreen_target_request(
                 || self.check_not_lost(),
                 || self.drive_and_generation(),
                 || {
@@ -25217,8 +25643,10 @@ mod imp {
                     };
                     let compare = metal_compare_function(config.compare, op)?;
                     Ok((
+                        color_facts.id,
                         color,
                         DepthAttachmentInput {
+                            id: depth_facts.id,
                             texture: depth,
                             clear_value: config.clear_value,
                             write_enabled: config.write_enabled,
@@ -25227,7 +25655,7 @@ mod imp {
                     ))
                 },
             )?;
-            self.new_render_recording(op, generation, color, clear_color, Some(depth))
+            self.new_render_recording(op, generation, color, color_id, clear_color, Some(depth))
         }
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
@@ -25239,6 +25667,7 @@ mod imp {
             op: &'static str,
             generation: u64,
             color: Retained<ProtocolObject<dyn MTLTexture>>,
+            color_id: u64,
             clear_color: [f32; 4],
             depth: Option<DepthAttachmentInput>,
         ) -> Result<RenderEncoder, ContractError> {
@@ -25298,6 +25727,9 @@ mod imp {
             }
             #[cfg(test)]
             let fixed_state = RecordedFixedState::initial(color.width(), color.height());
+            let used_targets = std::iter::once(color_id)
+                .chain(depth.as_ref().map(|input| input.id))
+                .collect();
             let recording = RenderRecording {
                 command_buffer,
                 encoder,
@@ -25306,6 +25738,8 @@ mod imp {
                 depth_stencil: depth_state,
                 bound_buffers: Vec::new(),
                 bound_pipelines: Vec::new(),
+                used_buffers: Vec::new(),
+                used_targets,
                 #[cfg(test)]
                 descriptor,
                 #[cfg(test)]
@@ -25553,6 +25987,13 @@ mod imp {
             unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };
             push_unique(&mut entry.bound_buffers, &found.buffer);
             push_unique(&mut entry.bound_pipelines, &found.state);
+            let used = (
+                vertex_buffer.__backend_id(),
+                vertex_buffer.__backend_generation(),
+            );
+            if !entry.used_buffers.contains(&used) {
+                entry.used_buffers.push(used);
+            }
             #[cfg(test)]
             entry.drawn.push(RecordedDraw {
                 vertex_count: count,
@@ -25600,6 +26041,11 @@ mod imp {
         bound_buffers: Vec<MetalBuffer>,
         /// 描画で設定したパイプライン状態。同じ物は 1 つだけ保持する。
         bound_pipelines: Vec<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
+        /// 描画で束縛したバッファの (識別子, 世代)。同じ組は 1 つ。
+        /// バッファを束縛する口はどれもここへ足す（`check_render_buffers` が照らす）。
+        used_buffers: Vec<(u64, u64)>,
+        /// 使う描画先の識別子（色、あれば深度）。`check_render_targets` が照らす。
+        used_targets: Vec<u64>,
         /// 試験専用。作った描画パスの記述子。製品のビルドには無い。
         #[cfg(test)]
         descriptor: Retained<MTLRenderPassDescriptor>,
@@ -25663,6 +26109,7 @@ mod imp {
     /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
     #[cfg(feature = "graphics")]
     struct DepthAttachmentInput {
+        id: u64,
         texture: Retained<ProtocolObject<dyn MTLTexture>>,
         clear_value: f32,
         write_enabled: bool,
@@ -25681,6 +26128,8 @@ mod imp {
         width: u32,
         height: u32,
         depth: Option<DepthConfig>,
+        /// この描画先を使っている投入の通し番号の組。破棄のときに手放しを遅らせるかを決める。
+        in_flight: InFlightUses,
     }
 
     /// 描画先の形式を Metal の画素の形式と用途に写す。写せない形式は `Unsupported`。
@@ -26649,11 +27098,21 @@ mod imp {
         }
 
         fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
-            // 別の device の handle は無視する。自分の表から外すと、テクスチャは最後の参照が落ちて解放される。
+            // 別の device の handle は無視する。使った投入が終わっていない描画先は、表から外して手放しを遅らせる。
             if target.__backend_device_id() != self.id {
                 return;
             }
-            let removed = self.lock_targets().remove(target.__backend_id());
+            // 錠の順は、描画先の表、投入済みの表。資源は錠を放してから落とす。
+            let removed = self.lock_targets().destroy(
+                target.__backend_id(),
+                |entry| std::mem::take(&mut entry.in_flight),
+                |uses| {
+                    let subs = self.lock_submissions();
+                    uses.in_use(|used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    })
+                },
+            );
             drop(removed);
         }
 
