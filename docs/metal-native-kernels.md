@@ -137,7 +137,7 @@ gh run view --job <job の ID> --log | grep native_kernel
 どの入口にも共通すること:
 
 - 印は `marker[0]` だけで、全体の番号 0 の thread 0 が書く。印のバッファは 4 バイト以上。
-- threadgroup の数は、ホストの `native_launch_plan` が、`n`（atomic の加算の phase 0 は `m`）を 256 で切り上げて決める。余りの thread は、上の `if` か `i < n` の条件で読み書きしない。
+- threadgroup の数は、ホストの `native_launch_plan` が、`n`（atomic の加算の phase 0 は `m`）を 256 で切り上げて決める。余りの thread は、上の `if` か `i < n` の条件で、渡したバッファの要素を読み書きしない（総和の入口では、入力の値を 0 として総和に加わり、threadgroup のメモリも読み書きする）。
 - 添字の計算は `ulong` で、`n`・`m` と要素のバイト数の積はホストの `check_operands` があふれと `max_buffer_bytes` の超過を拒むので、あふれない。
 - 剰余の右辺の `m` は、`check_operands` が 0 を拒む。
 - 総和の threadgroup のメモリは 1024 バイト（256 × 4）。
