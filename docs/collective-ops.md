@@ -44,7 +44,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `to`・`from` が参加者の数以上か、自分の rank | `InvalidArgument` | `send_and_receive_are_matched_per_pair_in_either_order` |
 | 種類・型・演算・大きさ・`source` が、最初の投入と違う | `InvalidArgument` | `a_submission_that_differs_from_the_first_is_rejected_and_can_be_corrected`・`a_different_source_rank_is_rejected` |
 | `Send` と `Receive` の大きさが違う | `InvalidArgument`（後に来た側） | `send_and_receive_are_matched_per_pair_in_either_order` |
-| ほかの参加者の範囲と同じ実体で重なる | `InvalidArgument` | `a_range_shared_with_another_rank_is_rejected` |
+| ほかの参加者の範囲と同じ実体で重なる | `InvalidArgument` | `a_range_shared_with_another_rank_is_rejected`・`a_send_and_a_receive_that_share_a_range_are_rejected` |
 | 使用の表に載るバッファで、`after` が指さず完了を見ていない | `InvalidArgument` | `a_buffer_of_a_waiting_submission_needs_its_completion` |
 | 使用の表に載るバッファで、載せた集合通信が失敗している（`after` が指していても。突き合わせの表の手放しで取り下げたものを除く） | `InvalidArgument`（`__BackendCollectiveUses::check`） | `a_failed_operation_is_rejected_even_when_listed`（`completion.rs` の単体テスト） |
 
@@ -71,6 +71,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `a_different_source_rank_is_rejected` | 範囲外の `source` と、食い違う `source` を拒む |
 | `malformed_ranges_and_types_are_rejected` | 範囲・型・出力の大きさの誤りと、別の device のハンドルを拒む |
 | `a_range_shared_with_another_rank_is_rejected` | ほかの参加者と重なる範囲を拒み、重ならない範囲を受ける |
+| `a_send_and_a_receive_that_share_a_range_are_rejected` | 相手の範囲と重なる `Receive` を拒み、重ならない範囲でそろう |
 | `send_and_receive_are_matched_per_pair_in_either_order` | 組ごとに投入の順でそろい、2 つの rank の報告で完了する |
 | `send_and_receive_do_not_count_as_group_submissions` | `Send` は、ほかの要求の順の数えに入らない |
 | `a_buffer_of_a_waiting_submission_needs_its_completion` | 待っている投入のバッファは、`after` に完了の値があるときだけ受ける |

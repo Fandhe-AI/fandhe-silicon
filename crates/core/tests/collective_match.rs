@@ -268,6 +268,28 @@ fn a_range_shared_with_another_rank_is_rejected() {
     assert_matches(bench.submit(1, reduce(&b, 8), &[], "b"), &["a", "b"]);
 }
 
+// MEM-158・MEM-162
+#[test]
+fn a_send_and_a_receive_that_share_a_range_are_rejected() {
+    bench!(bench, 2);
+    let (a, b) = (buffer(0, 100), buffer(1, 100));
+    let send = CollectiveRequest::Send {
+        range: range(&a, 0, 8),
+        to: 1,
+    };
+    let receive = |offset| CollectiveRequest::Receive {
+        range: range(&b, offset, 8),
+        from: 0,
+    };
+    assert_waits(bench.submit(0, send, &[], "send"));
+    assert_invalid(bench.submit(1, receive(4), &[], "overlap"));
+    assert!(!bench.uses[1].in_use(&b));
+    assert_matches(
+        bench.submit(1, receive(8), &[], "receive"),
+        &["send", "receive"],
+    );
+}
+
 // MEM-162
 #[test]
 fn send_and_receive_are_matched_per_pair_in_either_order() {
