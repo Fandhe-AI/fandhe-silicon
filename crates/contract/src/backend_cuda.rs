@@ -3253,6 +3253,7 @@ impl TransferRecord {
                     RecordedArg::Buffer { buffer, .. } => Some(*buffer),
                     RecordedArg::Constant { .. } => None,
                 })
+                .chain(dispatch.unpassed.iter().map(|(_, buffer)| *buffer))
                 .collect(),
             TransferRecord::Timestamp { .. } => Vec::new(),
             TransferRecord::Resolve { dst, .. } => vec![*dst],
@@ -3273,11 +3274,13 @@ enum RecordedArg {
     Constant { slot: u32, bytes: Vec<u8> },
 }
 
-/// 記録した dispatch 1 件。引数は束縛と定数をあわせて slot の昇順に並べ、パイプラインは表の識別子で指す。
+/// 記録した dispatch 1 件。引数はカーネルに渡す束縛と定数を slot の昇順に並べ、パイプラインは表の識別子で指す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchRecord {
     pipeline: u64,
     args: Vec<RecordedArg>,
+    /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと最後に使った投入の更新は `args` のバッファと同じに扱う。
+    unpassed: Vec<(u32, RecordedBuffer)>,
     grid: [u32; 3],
     block: [u32; 3],
     /// `ThreadgroupMemory` の各 `bytes` の合計（動的な共有メモリのバイト数）。
@@ -3296,13 +3299,15 @@ struct DispatchBufferArg {
 
 /// `dispatch_ex` の記録の時点の、slot・定数・共有メモリの照らし。device に触らない。
 ///
-/// 照らす順は、slot（束縛・定数の順に slot ごとに重なり・配置に無い、その後で配置にあって渡されない）、定数の空、共有メモリの合計の
-/// あふれ。最初に当たったものを
-/// `dispatch_ex: ` を前置した `InvalidArgument` で返す。通れば、束縛と定数を slot の昇順に並べた記録を返す。
-/// `offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
+/// 照らす順は、slot（束縛・定数の順に slot ごとに重なり・配置に無い、その後で配置にあって渡されない）、`wgsl_buffer_slots` の
+/// slot への定数、定数の空、共有メモリの合計のあふれ。最初に当たったものを `dispatch_ex: ` を前置した `InvalidArgument` で返す。
+/// 通れば、束縛と定数を slot の昇順に並べた記録を返す。`wgsl_buffer_slots` が `Some` なら `args` はその slot だけで、
+/// ほかの束縛は `unpassed` に入り、ほかの定数は記録しない。`offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
+#[allow(clippy::too_many_arguments)]
 fn check_dispatch_record(
     pipeline: u64,
     layout_slots: &[u32],
+    wgsl_buffer_slots: Option<&[u32]>,
     bindings: &[DispatchBufferArg],
     consts: &[(u32, &[u8])],
     dispatch_dims: [u32; 3],
@@ -3330,6 +3335,11 @@ fn check_dispatch_record(
     if let Some(slot) = layout_slots.iter().find(|slot| !used.contains(slot)) {
         return invalid(format!("slot {slot} of the binding layout is not provided"));
     }
+    if let Some(buffer_slots) = wgsl_buffer_slots
+        && let Some((slot, _)) = consts.iter().find(|(slot, _)| buffer_slots.contains(slot))
+    {
+        return invalid(format!("slot {slot} is a buffer in the WGSL source"));
+    }
     if let Some((slot, _)) = consts.iter().find(|(_, bytes)| bytes.is_empty()) {
         return invalid(format!("constant slot {slot} is empty"));
     }
@@ -3339,24 +3349,38 @@ fn check_dispatch_record(
     else {
         return invalid("threadgroup memory total overflows".into());
     };
+    let passed = |slot: u32| wgsl_buffer_slots.is_none_or(|slots| slots.contains(&slot));
     let mut args: Vec<RecordedArg> = bindings
         .iter()
+        .filter(|b| passed(b.slot))
         .map(|b| RecordedArg::Buffer {
             slot: b.slot,
             buffer: b.buffer,
             offset: b.offset,
         })
-        .chain(consts.iter().map(|(slot, bytes)| RecordedArg::Constant {
-            slot: *slot,
-            bytes: bytes.to_vec(),
-        }))
+        .chain(
+            consts
+                .iter()
+                .filter(|(slot, _)| passed(*slot))
+                .map(|(slot, bytes)| RecordedArg::Constant {
+                    slot: *slot,
+                    bytes: bytes.to_vec(),
+                }),
+        )
         .collect();
     args.sort_by_key(|arg| match arg {
         RecordedArg::Buffer { slot, .. } | RecordedArg::Constant { slot, .. } => *slot,
     });
+    let mut unpassed: Vec<(u32, RecordedBuffer)> = bindings
+        .iter()
+        .filter(|b| !passed(b.slot))
+        .map(|b| (b.slot, b.buffer))
+        .collect();
+    unpassed.sort_by_key(|(slot, _)| *slot);
     Ok(DispatchRecord {
         pipeline,
         args,
+        unpassed,
         grid: dispatch_dims,
         block: threads_per_threadgroup,
         shared_mem_bytes,
@@ -3651,6 +3675,7 @@ impl TransferJob {
                     RecordedArg::Buffer { buffer, .. } => Some(buffer.buffer_id),
                     RecordedArg::Constant { .. } => None,
                 })
+                .chain(dispatch.unpassed.iter().map(|(_, buffer)| buffer.buffer_id))
                 .collect(),
             TransferJob::Timestamp { .. } => Vec::new(),
             TransferJob::Resolve { dst, .. } => vec![*dst],
@@ -3887,6 +3912,15 @@ fn check_declared_params(
     Ok(())
 }
 
+/// `declared` から `slot` が `slots` にある宣言だけを、渡された順のまま返す。
+fn declared_in_slots<'a>(declared: &[OperandSpec<'a>], slots: &[u32]) -> Vec<OperandSpec<'a>> {
+    declared
+        .iter()
+        .filter(|spec| slots.contains(&spec.slot))
+        .copied()
+        .collect()
+}
+
 /// 起動 1 件の引数 1 つ。`kernelParams` の各要素はこの値を指す。
 enum LaunchArg<'a> {
     /// 束縛のポインタ。解決と `offset` の足し算を終えた値。
@@ -3934,10 +3968,12 @@ fn plan_transfers(
     };
     for record in records {
         if let TransferRecord::Dispatch(dispatch) = record {
-            for arg in &dispatch.args {
-                if let RecordedArg::Buffer { slot, buffer, .. } = arg
-                    && !alive(buffer)
-                {
+            let passed = dispatch.args.iter().filter_map(|arg| match arg {
+                RecordedArg::Buffer { slot, buffer, .. } => Some((*slot, *buffer)),
+                RecordedArg::Constant { .. } => None,
+            });
+            for (slot, buffer) in passed.chain(dispatch.unpassed.iter().copied()) {
+                if !alive(&buffer) {
                     return Err(ContractError::InvalidArgument(format!(
                         "a bound buffer was freed before submit (binding slot {slot})"
                     )));
@@ -4620,6 +4656,8 @@ struct PipelineEntry {
     entry_point: String,
     /// 中身の出どころ。投入の時の照らしが読む。
     origin: PipelineOrigin,
+    /// `Wgsl` から作ったものだけ `Some`。カーネルに渡すバッファの番号（昇順）。
+    wgsl_buffer_slots: Option<Box<[u32]>>,
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -8187,6 +8225,7 @@ impl CudaDevice {
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
     /// `Wgsl` は、要求のまとめの後に `translate_wgsl` で CUDA C にしてから `CudaC` と同じ照らしに通す。
+    /// このとき C2 は、バッファの番号の宣言だけを照らす。
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
@@ -8205,10 +8244,17 @@ impl CudaDevice {
                 merge_requirements(&[], requirements)?;
                 let translated =
                     translate_wgsl(self.wgsl_translator(), source, entry_point, layout, self)?;
-                self.build_pipeline(translated.as_input(), layout, requirements, c2, origin)
-                    .map_err(mark_translated_rejection)
+                self.build_pipeline(
+                    translated.as_input(),
+                    layout,
+                    requirements,
+                    c2,
+                    origin,
+                    Some(&translated.buffer_slots),
+                )
+                .map_err(mark_translated_rejection)
             }
-            other => self.build_pipeline(other, layout, requirements, c2, origin),
+            other => self.build_pipeline(other, layout, requirements, c2, origin, None),
         }
     }
 
@@ -8232,6 +8278,7 @@ impl CudaDevice {
         requirements: &[Requirement],
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
         origin: PipelineOrigin,
+        wgsl_buffer_slots: Option<&[u32]>,
     ) -> Result<PipelineHandle, ContractError> {
         let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
         if let Some((op, _)) = c2 {
@@ -8282,7 +8329,13 @@ impl CudaDevice {
             },
             |function| match c2 {
                 Some((_, declared)) => {
-                    check_declared_params(declared, &self.kernel_params(function)?)
+                    let params = self.kernel_params(function)?;
+                    match wgsl_buffer_slots {
+                        Some(slots) => {
+                            check_declared_params(&declared_in_slots(declared, slots), &params)
+                        }
+                        None => check_declared_params(declared, &params),
+                    }
                 }
                 None => Ok(()),
             },
@@ -8308,6 +8361,7 @@ impl CudaDevice {
                 _module: module,
                 entry_point: entry_point.to_owned(),
                 origin,
+                wgsl_buffer_slots: wgsl_buffer_slots.map(Into::into),
             },
         );
         Ok(PipelineHandle::__backend_new_with_requirements(
@@ -8656,7 +8710,8 @@ impl CommandQueue for CudaDevice {
     /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
     /// `offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
-    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
+    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
+    /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
     fn dispatch_ex(
         &self,
         encoder: &mut CommandEncoder,
@@ -8672,7 +8727,7 @@ impl CommandQueue for CudaDevice {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let layout_slots = {
+        let (layout_slots, wgsl_buffer_slots) = {
             let pipelines = self
                 .pipelines
                 .lock()
@@ -8680,7 +8735,7 @@ impl CommandQueue for CudaDevice {
             pipelines
                 .map
                 .get(&pipeline.__backend_id())
-                .map(|entry| entry._layout.slots.clone())
+                .map(|entry| (entry._layout.slots.clone(), entry.wgsl_buffer_slots.clone()))
                 .ok_or_else(|| {
                     ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
                 })?
@@ -8726,6 +8781,7 @@ impl CommandQueue for CudaDevice {
         let record = check_dispatch_record(
             pipeline.__backend_id(),
             &layout_slots,
+            wgsl_buffer_slots.as_deref(),
             &buffer_args,
             &const_args,
             dispatch_dims,
@@ -20011,6 +20067,7 @@ mod dispatch_record_tests {
         let record = check_dispatch_record(
             5,
             &[0, 1, 2],
+            None,
             &[arg(2, 3, 16), arg(0, 1, 0)],
             &[(1, &bytes[..])],
             [4, 2, 1],
@@ -20038,6 +20095,7 @@ mod dispatch_record_tests {
                         offset: 16,
                     },
                 ],
+                unpassed: Vec::new(),
                 grid: [4, 2, 1],
                 block: [32, 1, 1],
                 shared_mem_bytes: 192,
@@ -20056,6 +20114,7 @@ mod dispatch_record_tests {
         let record = check_dispatch_record(
             1,
             &[0],
+            None,
             &[arg(0, 1, u64::MAX)],
             &[],
             [1, 1, 1],
@@ -20083,6 +20142,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[3, 4, 5],
+                None,
                 &[],
                 &[(5, empty), (3, empty), (4, &four[..])],
                 [1, 1, 1],
@@ -20095,6 +20155,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[3, 4, 5],
+                None,
                 &[],
                 &[(3, empty), (5, empty), (4, &four[..])],
                 [1, 1, 1],
@@ -20104,7 +20165,7 @@ mod dispatch_record_tests {
             "dispatch_ex: constant slot 3 is empty",
         );
         assert_invalid(
-            check_dispatch_record(1, &[0], &[], &[(0, empty)], [1, 1, 1], [1, 1, 1], &[]),
+            check_dispatch_record(1, &[0], None, &[], &[(0, empty)], [1, 1, 1], [1, 1, 1], &[]),
             "dispatch_ex: constant slot 0 is empty",
         );
     }
@@ -20118,6 +20179,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0, 3],
+                None,
                 &[arg(0, 1, 0)],
                 &[(3, empty)],
                 [1, 1, 1],
@@ -20130,6 +20192,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0, 3, 5],
+                None,
                 &[arg(0, 1, 0)],
                 &[(3, empty)],
                 [1, 1, 1],
@@ -20150,6 +20213,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0],
+                None,
                 &[arg(0, 1, 0)],
                 &[(0, &four[..])],
                 [1, 1, 1],
@@ -20162,6 +20226,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0],
+                None,
                 &[arg(0, 1, 0), arg(9, 2, 0)],
                 &[],
                 [1, 1, 1],
@@ -20171,7 +20236,16 @@ mod dispatch_record_tests {
             "dispatch_ex: slot 9 is not in the binding layout",
         );
         assert_invalid(
-            check_dispatch_record(1, &[0, 1], &[arg(0, 1, 0)], &[], [1, 1, 1], [1, 1, 1], &[]),
+            check_dispatch_record(
+                1,
+                &[0, 1],
+                None,
+                &[arg(0, 1, 0)],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
             "dispatch_ex: slot 1 of the binding layout is not provided",
         );
         // 束縛を定数より先に見るので、束縛の配置に無い slot が、定数の配置に無い slot より先に当たる。
@@ -20179,6 +20253,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0],
+                None,
                 &[arg(9, 1, 0)],
                 &[(8, &four[..])],
                 [1, 1, 1],
@@ -20192,6 +20267,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0],
+                None,
                 &[arg(9, 1, 0), arg(9, 2, 0)],
                 &[],
                 [1, 1, 1],
@@ -20206,7 +20282,7 @@ mod dispatch_record_tests {
     #[test]
     fn record_rejects_a_shared_memory_total_that_overflows() {
         assert_invalid(
-            check_dispatch_record(1, &[], &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 1]),
+            check_dispatch_record(1, &[], None, &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 1]),
             "dispatch_ex: threadgroup memory total overflows",
         );
         let empty: &[u8] = &[];
@@ -20214,6 +20290,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[0],
+                None,
                 &[],
                 &[(0, empty)],
                 [1, 1, 1],
@@ -20222,9 +20299,148 @@ mod dispatch_record_tests {
             ),
             "dispatch_ex: constant slot 0 is empty",
         );
-        let record = check_dispatch_record(1, &[], &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 0])
-            .expect("record");
+        let record =
+            check_dispatch_record(1, &[], None, &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 0])
+                .expect("record");
         assert_eq!(record.shared_mem_bytes, u32::MAX);
+    }
+
+    /// `Some` の記録。slot 0..=4 の配置で、`buffers` は（slot, 識別子）、定数は slot だけを渡す。
+    fn wgsl_record(
+        buffer_slots: &[u32],
+        buffers: &[(u32, u64)],
+        const_slots: &[u32],
+    ) -> Result<DispatchRecord, ContractError> {
+        let bytes = [9_u8; 4];
+        let bindings: Vec<DispatchBufferArg> =
+            buffers.iter().map(|&(slot, id)| arg(slot, id, 0)).collect();
+        let consts: Vec<(u32, &[u8])> = const_slots.iter().map(|&s| (s, &bytes[..])).collect();
+        check_dispatch_record(
+            1,
+            &[0, 1, 2, 3, 4],
+            Some(buffer_slots),
+            &bindings,
+            &consts,
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+    }
+
+    fn passed(slot: u32, id: u64) -> RecordedArg {
+        RecordedArg::Buffer {
+            slot,
+            buffer: recorded(id),
+            offset: 0,
+        }
+    }
+
+    /// バッファの番号でない定数は、前・間・後のどこにあっても記録しない。
+    #[test]
+    fn wgsl_record_drops_unused_constants() {
+        let record = wgsl_record(&[1, 3], &[(3, 2), (1, 1)], &[4, 0, 2]).expect("record");
+        assert_eq!(record.args, vec![passed(1, 1), passed(3, 2)]);
+        assert_eq!(record.unpassed, vec![]);
+    }
+
+    /// バッファの番号でない束縛は、前・間・後のどこにあっても `args` に入らず、slot の昇順で `unpassed` に入る。
+    #[test]
+    fn wgsl_record_keeps_unused_buffers_apart() {
+        let buffers = [(4, 5), (3, 4), (0, 1), (2, 3), (1, 2)];
+        let record = wgsl_record(&[1, 3], &buffers, &[]).expect("record");
+        assert_eq!(record.args, vec![passed(1, 2), passed(3, 4)]);
+        assert_eq!(
+            record.unpassed,
+            vec![(0, recorded(1)), (2, recorded(3)), (4, recorded(5))]
+        );
+    }
+
+    /// `unpassed` のバッファは、記録と投入の件が触るバッファに数える。
+    #[test]
+    fn unused_buffers_count_as_touched() {
+        let record = wgsl_record(&[1], &[(0, 1), (1, 2), (2, 3)], &[3, 4]).expect("record");
+        let record = TransferRecord::Dispatch(record);
+        assert_eq!(
+            record.buffers(),
+            vec![recorded(2), recorded(1), recorded(3)]
+        );
+        let jobs = plan_transfers(&[record], table, GEN).expect("plan");
+        assert_eq!(jobs[0].buffer_ids(), vec![2, 1, 3]);
+    }
+
+    /// `unpassed` の解放済みも slot を載せて拒む。`args` の解放済みがあれば、その slot が先。
+    #[test]
+    fn plan_rejects_a_freed_unused_buffer_with_its_slot() {
+        let plan = |buffers: &[(u32, u64)], generation: u64| {
+            let record = wgsl_record(&[4], buffers, &[1, 2, 3]).expect("record");
+            plan_transfers(&[TransferRecord::Dispatch(record)], table, generation)
+        };
+        assert_invalid(
+            plan(&[(4, 1), (0, 9)], GEN),
+            "a bound buffer was freed before submit (binding slot 0)",
+        );
+        assert_invalid(
+            plan(&[(4, 9), (0, 9)], GEN),
+            "a bound buffer was freed before submit (binding slot 4)",
+        );
+        let stale = DispatchRecord {
+            pipeline: 1,
+            args: Vec::new(),
+            unpassed: vec![(
+                2,
+                RecordedBuffer {
+                    buffer_id: 1,
+                    generation: GEN - 1,
+                },
+            )],
+            grid: [1, 1, 1],
+            block: [1, 1, 1],
+            shared_mem_bytes: 0,
+        };
+        assert_invalid(
+            plan_transfers(&[TransferRecord::Dispatch(stale)], table, GEN),
+            "a bound buffer was freed before submit (binding slot 2)",
+        );
+    }
+
+    /// バッファの番号への定数は拒む。slot の照らしが先で、空の定数の照らしは後。
+    #[test]
+    fn wgsl_record_rejects_a_constant_for_a_buffer_slot() {
+        assert_invalid(
+            wgsl_record(&[1, 3], &[(0, 1), (2, 2), (4, 3)], &[3, 1]),
+            "dispatch_ex: slot 3 is a buffer in the WGSL source",
+        );
+        assert_invalid(
+            wgsl_record(&[1], &[(0, 1)], &[1]),
+            "dispatch_ex: slot 2 of the binding layout is not provided",
+        );
+        assert_invalid(
+            wgsl_record(&[1], &[(0, 1)], &[0, 1]),
+            "dispatch_ex: duplicate slot in dispatch: 0",
+        );
+        let empty: &[u8] = &[];
+        let four = [0_u8; 4];
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0, 1],
+                Some(&[1]),
+                &[],
+                &[(0, empty), (1, &four[..])],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: slot 1 is a buffer in the WGSL source",
+        );
+    }
+
+    /// バッファの番号が無ければ、`args` は空で、束縛は全部 `unpassed`。
+    #[test]
+    fn wgsl_record_without_buffer_slots_passes_nothing() {
+        let record = wgsl_record(&[], &[(2, 2), (0, 1)], &[1, 3, 4]).expect("record");
+        assert_eq!(record.args, vec![]);
+        assert_eq!(record.unpassed, vec![(0, recorded(1)), (2, recorded(2))]);
     }
 
     fn dispatch_record(slot: u32, id: u64) -> TransferRecord {
@@ -20232,6 +20448,7 @@ mod dispatch_record_tests {
             check_dispatch_record(
                 1,
                 &[slot],
+                None,
                 &[arg(slot, id, 0)],
                 &[],
                 [1, 1, 1],
@@ -27236,6 +27453,26 @@ mod declared_param_tests {
         }
     }
 
+    /// 絞った宣言は渡された順のままで、絞れば仮引数の数が合い、絞らなければ数の食い違いになる。
+    #[test]
+    fn declarations_are_narrowed_to_the_buffer_slots() {
+        let declared = [
+            spec(3, DType::U32, &[1]),
+            spec(2, DType::F32, &[16]),
+            spec(1, DType::U32, &[1]),
+            spec(0, DType::F32, &[16]),
+        ];
+        let narrowed = declared_in_slots(&declared, &[0, 2]);
+        let slots: Vec<u32> = narrowed.iter().map(|spec| spec.slot).collect();
+        assert_eq!(slots, [2, 0]);
+        let params = [param(0, 8), param(8, 8)];
+        assert_eq!(check_declared_params(&narrowed, &params), Ok(()));
+        assert_eq!(
+            check_declared_params(&declared, &params),
+            c2("C2: the kernel takes 2 parameters but the declaration has 4")
+        );
+    }
+
     /// 仮引数の位置は照らさない。位置だけが違う並びでも通す。
     #[test]
     fn param_offsets_are_not_compared() {
@@ -31041,6 +31278,41 @@ mod wgsl_input_tests {
         assert_eq!(entry_point, "k");
         assert_eq!(compiled, [("translated source".to_string(), None)]);
         assert_eq!(calls(), 1);
+    }
+
+    /// 返した `buffer_slots` に絞った記録は、バッファの番号の束縛だけを渡す。
+    #[test]
+    fn the_translated_buffer_slots_select_the_kernel_arguments() {
+        let translated = run(Some(translate), SOURCE, "k", &[2, 1, 0], Some(1024)).unwrap();
+        let binding = |slot: u32| DispatchBufferArg {
+            slot,
+            buffer: RecordedBuffer {
+                buffer_id: u64::from(slot) + 1,
+                generation: 1,
+            },
+            offset: 0,
+            buffer_len: 16,
+        };
+        let record = check_dispatch_record(
+            1,
+            &[2, 1, 0],
+            Some(&translated.buffer_slots),
+            &[binding(2), binding(1), binding(0)],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+        .unwrap();
+        let passed: Vec<(u32, u64)> = record
+            .args
+            .iter()
+            .map(|arg| match arg {
+                RecordedArg::Buffer { slot, buffer, .. } => (*slot, buffer.buffer_id),
+                RecordedArg::Constant { .. } => panic!("unexpected constant"),
+            })
+            .collect();
+        assert_eq!(passed, [(0, 1), (2, 3)]);
     }
 
     #[test]
