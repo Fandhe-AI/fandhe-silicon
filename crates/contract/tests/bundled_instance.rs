@@ -1,9 +1,15 @@
-//! `BundledInstance::new` の戻り値を公開の口から確かめる（TASK-2967）。device には触らない。
+//! `BundledInstance::new` と `request_with` の戻り値を公開の口から確かめる（TASK-2967）。device には触らない。
 #![cfg(feature = "contract-core")]
 
 use fandhe_silicon_contract::build_backends::enabled_backends;
 use fandhe_silicon_contract::instance::BundledInstance;
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_contract::instance::request_with;
 use fandhe_silicon_core::backend_set::BackendSet;
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::capability::BackendKind;
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::InstanceDescriptor;
 
@@ -32,6 +38,43 @@ fn default_descriptor_follows_the_build_set() {
         assert!(
             matches!(result, Err(ContractError::DeviceUnavailable(_))),
             "{result:?}"
+        );
+    }
+}
+
+/// `descriptor` で `backend` を名指し、戻り値の device は捨てる。
+#[cfg(feature = "sync-request")]
+fn requested(descriptor: &InstanceDescriptor, backend: BackendKind) -> Result<(), ContractError> {
+    let req = DeviceRequest {
+        backend,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    request_with(descriptor, req).map(|_| ())
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_outside_the_descriptor_is_invalid() {
+    for backend in BackendSet::all().iter().filter_map(BackendSet::to_kind) {
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = BackendSet::all().difference(BackendSet::from_kind(backend));
+        let result = requested(&descriptor, backend);
+        assert!(
+            matches!(result, Err(ContractError::InvalidCombination(_))),
+            "{backend:?}: {result:?}"
+        );
+    }
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_in_the_build_is_unavailable() {
+    for backend in enabled_backends().iter().filter_map(BackendSet::to_kind) {
+        let result = requested(&InstanceDescriptor::default(), backend);
+        assert!(
+            matches!(result, Err(ContractError::DeviceUnavailable(_))),
+            "{backend:?}: {result:?}"
         );
     }
 }
