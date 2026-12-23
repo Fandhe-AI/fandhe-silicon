@@ -7,7 +7,7 @@
 - 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
-- 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`。公開のパスは `fandhe_silicon_contract::instance`
+- 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
 - `BundledInstance` の試験: `crates/contract/src/instance/tests.rs`・`crates/contract/tests/bundled_instance.rs`
 - 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）・`BackendKind`・`Capabilities`（`fandhe_silicon_core::capability`）・`ContractError`（`fandhe_silicon_core::error`）・`AdapterInfo`・`AdapterOptions`・`FeatureLevel`・`FeatureLevelSupport`・`NoSurface`（`fandhe_silicon_core::adapter`）・`Device`・`DeviceRequest`（`fandhe_silicon_core::device`）
 
@@ -70,7 +70,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 `BundledInstance::new` は `InstanceDescriptor` を受け、背後実装ごとの部品を作って 1 つに束ねる。
 作るのは、記述子の `backends` と、ビルドが持つ集合（`enabled_backends`）の積だけで、順は `BackendSet::iter` の順。
 `new` はどの背後実装の部品も渡さないので、積が空でなければ `DeviceUnavailable` を返す。
-`BundledInstance` は `Instance`・`SyncInstance` を実装しない。
+`BundledInstance` は `Instance` を条件なしで、`SyncInstance` を feature `sync-request` の裏で実装する（列挙と選択は次の節）。
 
 | 場合 | 戻り値 |
 | ---- | ------ |
@@ -98,6 +98,52 @@ trait を実装する側が守る振る舞いは次のとおり。
 | `requests_outside_the_build_are_invalid` | 空の集合と `Dx12Compute` だけの指定は `InvalidCombination` |
 | `default_descriptor_follows_the_build_set` | 既定の記述子は、ビルドの集合が空なら `InvalidCombination`、そうでなければ `DeviceUnavailable` |
 
+## 束ねた列挙と選択（5/8）
+
+列挙は、束ねた部品を宣言の順に 1 回ずつ呼び、1 つの列にする。背後実装の中は部品が返す順で、`SyncInstance::enumerate_adapters` が返す列と選択の候補は同じ順になる。
+
+| 場合 | `enumerate_adapters` の戻り値 |
+| ---- | ----------------------------- |
+| 失敗が無い | `Ok`。`errors` は空 |
+| 一部の部品が失敗 | `Ok`。残りの adapter と、失敗した背後実装の種類と `DeviceUnavailable` の理由 |
+| 全部の部品が失敗 | `DeviceUnavailable`（`no adapters could be enumerated (Metal: <理由>; Vulkan: <理由>)`） |
+| adapter が 0 件 | 空の列の `Ok` |
+
+`errors` に入るのは列挙の失敗だけで、作成の失敗は `backend_errors` が返す。
+
+選択（`request_adapter_then`・`SyncInstance::request_adapter`）は、次の順に候補を絞り、残った先頭を返す。
+
+| 段 | 絞り方 | 候補が残らないときの句 |
+| -- | ------ | ---------------------- |
+| 1 | 列挙の結果の全部 | `no adapters found` |
+| 2 | `force_fallback_adapter` なら種別 `Cpu` だけ | `no fallback adapter` |
+| 3 | `compatible_surface`（`NoSurface` は値を作れないので、この instance では当たらない） | `no adapter compatible with the surface` |
+| 4 | `feature_level_support` が `Supported` | `no adapter supporting the feature level` |
+| 5 | 候補が 2 つ以上で `power_preference` が `None` でないときだけ、部品が合うと答えるもの | `no adapter matching the power preference` |
+
+CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerformance` では合うものと数えるので選ばれうる。
+
+失敗はすべて `DeviceUnavailable` で、束ねた背後実装が 1 つなら `<句> (backend Metal)`、2 つ以上なら `<句> (backends Metal, Vulkan)`。
+列挙に失敗した背後実装があるときは、後ろに `; Vulkan: <理由>` を列挙の順で並べる。
+
+返す adapter の情報と能力の問合せは、部品の値と同じ。device を作る 2 つの method は `DeviceUnavailable`（`device creation is not provided (backend <種類>)`）を返し、コールバックは戻る前に 1 回実行する。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `enumeration_follows_the_declaration_order_and_keeps_each_part_order`（`sync-request`） | 渡す順に依らず宣言の順で、部品の中は返した順 |
+| `default_options_pick_the_first` | 条件を指定しないと先頭 |
+| `partial_enumeration_failure_returns_the_rest_and_the_reason`（`sync-request`） | 残りの adapter と失敗の 1 件。作成の失敗は混ざらない |
+| `total_enumeration_failure_reports_every_reason`（`sync-request`） | 理由が並ぶ `DeviceUnavailable` |
+| `zero_adapters_is_an_empty_list`（`sync-request`） | 0 件は空の列 |
+| `each_stage_reports_its_own_miss_and_phrase` | 段ごとの句 |
+| `preference_applies_only_to_two_or_more_candidates` | 好み 3 値・候補 0〜2・部品の答えの組と、問合せの回数 |
+| `earlier_stages_win_over_later_ones` | 先の段の句になる。1 つに絞れたら好みを問わない |
+| `a_cuda_adapter_that_fits_high_performance_can_be_picked` | `HighPerformance` に合うと答える CUDA の adapter が選ばれる |
+| `failure_text_names_the_bundled_backends_and_enumeration_reasons` | 失敗の文字列の全文 |
+| `callback_and_sync_forms_return_the_same_value`（`sync-request`） | コールバックは 1 回で、その場で返す形と同じ値 |
+| `strict_compliance_flag_does_not_change_the_selection` | 旗 `STRICT_WEBGPU_COMPLIANCE` の有無で選択が同じ |
+| `adapter_forwards_every_query_and_refuses_device_creation` | 8 つの問合せが部品の答えのままで、device の作成は失敗する |
+
 ## 確かめ方
 
 ```text
@@ -106,6 +152,7 @@ cargo test -p fandhe-silicon-core --features test-support --test instance_traits
 cargo test -p fandhe-silicon-core --doc src/instance.rs
 cargo test -p fandhe-silicon-core --features sync-request --doc src/instance.rs
 cargo test -p fandhe-silicon-contract --lib instance::
+cargo test -p fandhe-silicon-contract --features sync-request --lib instance::
 cargo test -p fandhe-silicon-contract --test bundled_instance
 cargo test -p fandhe-silicon-contract --doc src/instance.rs
 make wasm-verify

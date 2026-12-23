@@ -1,14 +1,219 @@
-//! `BundledInstance::from_parts` を模擬の部品で確かめる（TASK-2967）。
-//! ビルドの集合は引数で渡すので、feature と target の組に依らない。
+//! `BundledInstance` の作成・列挙・選択を模擬の部品で確かめる（TASK-2967）。
+//! ビルドの集合は引数で渡すので、背後実装の feature と target の組に依らない。
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fandhe_silicon_core::adapter::{DeviceType, FeatureLevel, InfoValue, PowerPreference};
+use fandhe_silicon_core::capability::{CUSTOM_PORT_AVAILABLE, CapabilityEvidence};
+use fandhe_silicon_core::compute_extension::{MemoryOrder, MemoryScope, SyncOperation};
+use fandhe_silicon_core::device::{DeviceOwnership, Profile};
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+use fandhe_silicon_core::limit_value::{LimitValue, XLIMIT_SIMD_WIDTH};
+
+use super::select::{Miss, select};
 use super::*;
 
-struct MockPart;
+/// 部品の列挙の結果。adapter の列か、失敗の理由。
+type Outcome = Result<Vec<Arc<MockAdapter>>, &'static str>;
 
-impl BackendPart for MockPart {}
+struct MockPart {
+    outcome: Outcome,
+}
+
+impl BackendPart for MockPart {
+    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
+        match &self.outcome {
+            Ok(adapters) => Ok(adapters
+                .iter()
+                .map(|adapter| Arc::clone(adapter) as Arc<dyn AdapterPart>)
+                .collect()),
+            Err(reason) => Err((*reason).to_owned()),
+        }
+    }
+}
+
+const MOCK_LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: 1,
+    max_dispatch_dims: [2, 3, 4],
+    max_texture_size: 5,
+};
+
+/// 問合せの既定の本体からは出ない値を返し、呼ばれた method の名前を残す模擬の adapter。
+struct MockAdapter {
+    info: AdapterInfo,
+    fits: bool,
+    fits_calls: AtomicUsize,
+    calls: Mutex<Vec<&'static str>>,
+}
+
+impl MockAdapter {
+    fn record(&self, name: &'static str) {
+        self.calls.lock().unwrap().push(name);
+    }
+}
+
+impl Capabilities for MockAdapter {
+    fn query(&self, _: FeatureId) -> CapabilityLevel {
+        self.record("query");
+        CapabilityLevel::S3
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.record("limits");
+        &MOCK_LIMITS
+    }
+
+    fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+        self.record("query_ex");
+        MOCK_ROW
+    }
+
+    fn query_list(&self, _: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.record("query_list");
+        vec![(FeatureId("mock"), MOCK_ROW)]
+    }
+
+    fn query_sync_combination(&self, _: SyncCombination) -> CapabilityQuery {
+        self.record("query_sync_combination");
+        CUSTOM_PORT_AVAILABLE
+    }
+
+    fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+        self.record("texture_format_features");
+        TextureFormatFeatures::capture_failed()
+    }
+
+    fn query_entries(&self, _: FeatureId) -> CapabilityEntries {
+        self.record("query_entries");
+        CapabilityEntries::capture_failed()
+    }
+
+    fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+        self.record("query_value");
+        mock_value()
+    }
+}
+
+impl AdapterPart for MockAdapter {
+    fn info(&self) -> &AdapterInfo {
+        &self.info
+    }
+
+    fn fits(&self, _: PowerPreference) -> bool {
+        self.fits_calls.fetch_add(1, Ordering::Relaxed);
+        self.fits
+    }
+}
+
+const MOCK_ROW: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
+fn mock_value() -> LimitValueQuery {
+    LimitValueQuery::with_value(
+        CapabilityLevel::S1,
+        Some(CapabilityEvidence::RuntimeApi),
+        LimitValue::Integer(7),
+    )
+    .unwrap()
+}
+
+/// `id` をベンダーの番号に持つ adapter。
+fn adapter(id: u32, backend: BackendKind, device_type: DeviceType, fits: bool) -> Arc<MockAdapter> {
+    let mut info = AdapterInfo::new(backend, device_type);
+    info.vendor = InfoValue::Known(id);
+    Arc::new(MockAdapter {
+        info,
+        fits,
+        fits_calls: AtomicUsize::new(0),
+        calls: Mutex::new(Vec::new()),
+    })
+}
+
+fn discrete(id: u32, backend: BackendKind) -> Arc<MockAdapter> {
+    adapter(id, backend, DeviceType::DiscreteGpu, true)
+}
+
+/// `present` を作る順の部品にし、`absent` は部品の無い背後実装にした instance。
+fn bundled(
+    descriptor: &InstanceDescriptor,
+    present: Vec<(BackendKind, Outcome)>,
+    absent: &[BackendKind],
+) -> BundledInstance {
+    let mut enabled = BackendSet::empty();
+    for kind in present.iter().map(|(kind, _)| kind).chain(absent) {
+        enabled.insert(BackendSet::from_kind(*kind));
+    }
+    let ctors: Vec<(BackendKind, Box<PartCtor>)> = present
+        .into_iter()
+        .map(|(kind, outcome)| {
+            let ctor: Box<PartCtor> = Box::new(move |_| {
+                Ok(Arc::new(MockPart {
+                    outcome: outcome.clone(),
+                }))
+            });
+            (kind, ctor)
+        })
+        .collect();
+    let parts: Vec<(BackendKind, &PartCtor)> =
+        ctors.iter().map(|(kind, ctor)| (*kind, &**ctor)).collect();
+    BundledInstance::from_parts(descriptor, enabled, &parts).unwrap()
+}
+
+fn instance(present: Vec<(BackendKind, Outcome)>) -> BundledInstance {
+    bundled(&descriptor(BackendSet::all()), present, &[])
+}
+
+/// 選択の結果を、比べられる `AdapterInfo` にする。
+fn picked(
+    instance: &BundledInstance,
+    options: &AdapterOptions,
+) -> Result<AdapterInfo, ContractError> {
+    let result = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&result);
+    instance.request_adapter_then(
+        options,
+        Box::new(move |adapter| {
+            sink.lock()
+                .unwrap()
+                .push(adapter.map(|adapter| adapter.info().clone()));
+        }),
+    );
+    let mut calls = result.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    calls.remove(0)
+}
+
+fn request() -> DeviceRequest {
+    DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    }
+}
+
+fn options(preference: PowerPreference, fallback: bool) -> AdapterOptions {
+    let mut options = AdapterOptions::default();
+    options.power_preference = preference;
+    options.force_fallback_adapter = fallback;
+    options
+}
+
+#[cfg(feature = "sync-request")]
+fn enumerated(instance: &BundledInstance) -> (Vec<AdapterInfo>, Vec<BackendError>) {
+    let list = instance.enumerate_adapters().unwrap();
+    let infos = list
+        .adapters
+        .iter()
+        .map(|adapter| adapter.info().clone())
+        .collect();
+    (infos, list.errors)
+}
 
 /// 部品の作成が呼ばれた背後実装の列。
 type Log = Rc<RefCell<Vec<BackendKind>>>;
@@ -20,7 +225,9 @@ fn ctor(log: &Log, kind: BackendKind, failure: Option<&'static str>) -> Box<Part
         log.borrow_mut().push(kind);
         match failure {
             Some(reason) => Err(reason.to_owned()),
-            None => Ok(Arc::new(MockPart)),
+            None => Ok(Arc::new(MockPart {
+                outcome: Ok(Vec::new()),
+            })),
         }
     })
 }
@@ -184,4 +391,456 @@ fn parts_are_built_in_declaration_order() {
     let order = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
     assert_eq!(*log.borrow(), order);
     assert_eq!(kinds(&instance), order);
+}
+
+// DEV-9
+#[cfg(feature = "sync-request")]
+#[test]
+fn enumeration_follows_the_declaration_order_and_keeps_each_part_order() {
+    let metal = [
+        discrete(2, BackendKind::Metal),
+        discrete(1, BackendKind::Metal),
+    ];
+    let vulkan = discrete(3, BackendKind::Vulkan);
+    let cuda = discrete(4, BackendKind::Cuda);
+    let instance = instance(vec![
+        (BackendKind::Cuda, Ok(vec![Arc::clone(&cuda)])),
+        (BackendKind::Vulkan, Ok(vec![Arc::clone(&vulkan)])),
+        (BackendKind::Metal, Ok(metal.to_vec())),
+    ]);
+    let (infos, errors) = enumerated(&instance);
+    let expected: Vec<AdapterInfo> = [&metal[0], &metal[1], &vulkan, &cuda]
+        .iter()
+        .map(|adapter| adapter.info.clone())
+        .collect();
+    assert_eq!(infos, expected);
+    assert!(errors.is_empty());
+    assert_eq!(instance.backends(), three());
+}
+
+// DEV-5
+#[test]
+fn default_options_pick_the_first() {
+    let first = discrete(1, BackendKind::Metal);
+    let instance = instance(vec![
+        (
+            BackendKind::Vulkan,
+            Ok(vec![discrete(2, BackendKind::Vulkan)]),
+        ),
+        (BackendKind::Metal, Ok(vec![Arc::clone(&first)])),
+    ]);
+    assert_eq!(
+        picked(&instance, &AdapterOptions::default()),
+        Ok(first.info.clone())
+    );
+}
+
+// DEV-218
+#[cfg(feature = "sync-request")]
+#[test]
+fn partial_enumeration_failure_returns_the_rest_and_the_reason() {
+    let metal = discrete(1, BackendKind::Metal);
+    let instance = bundled(
+        &descriptor(BackendSet::all()),
+        vec![
+            (BackendKind::Metal, Ok(vec![Arc::clone(&metal)])),
+            (BackendKind::Vulkan, Err("v")),
+        ],
+        &[BackendKind::Cuda],
+    );
+    let (infos, errors) = enumerated(&instance);
+    assert_eq!(infos, std::slice::from_ref(&metal.info));
+    assert_eq!(errors, [unavailable(BackendKind::Vulkan, "v")]);
+    assert_eq!(
+        instance.backend_errors(),
+        [unavailable(
+            BackendKind::Cuda,
+            "adapter enumeration is not provided"
+        )]
+    );
+}
+
+// DEV-218
+#[cfg(feature = "sync-request")]
+#[test]
+fn total_enumeration_failure_reports_every_reason() {
+    let instance = instance(vec![
+        (BackendKind::Vulkan, Err("v")),
+        (BackendKind::Metal, Err("m")),
+    ]);
+    assert_eq!(
+        instance.enumerate_adapters().map(|list| list.errors),
+        Err(ContractError::DeviceUnavailable(
+            "no adapters could be enumerated (Metal: m; Vulkan: v)".to_owned()
+        ))
+    );
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn zero_adapters_is_an_empty_list() {
+    let empty = instance(vec![(BackendKind::Metal, Ok(Vec::new()))]);
+    assert_eq!(enumerated(&empty), (Vec::new(), Vec::new()));
+    let with_failure = instance(vec![
+        (BackendKind::Metal, Ok(Vec::new())),
+        (BackendKind::Vulkan, Err("v")),
+    ]);
+    assert_eq!(
+        enumerated(&with_failure),
+        (Vec::new(), vec![unavailable(BackendKind::Vulkan, "v")])
+    );
+}
+
+/// 表示先を持つ条件で選ぶ。表示先との照らしはいつも偽を返す。
+fn select_without_surface_match(
+    candidates: &[Arc<MockAdapter>],
+    options: &AdapterOptions<()>,
+) -> Result<usize, Miss> {
+    let parts: Vec<Arc<dyn AdapterPart>> = candidates
+        .iter()
+        .map(|adapter| Arc::clone(adapter) as Arc<dyn AdapterPart>)
+        .collect();
+    select(&parts, options, |(), _| false)
+}
+
+// DEV-10
+#[test]
+fn each_stage_reports_its_own_miss_and_phrase() {
+    let plain = AdapterOptions::<()>::default;
+    let mut fallback = plain();
+    fallback.force_fallback_adapter = true;
+    let mut surface = plain();
+    surface.compatible_surface = Some(());
+    let mut compatibility = plain();
+    compatibility.feature_level = FeatureLevel::Compatibility;
+    let mut preference = plain();
+    preference.power_preference = PowerPreference::HighPerformance;
+
+    let vulkan = [discrete(1, BackendKind::Vulkan)];
+    let dx12 = [discrete(2, BackendKind::Dx12Compute)];
+    let unfit = [
+        adapter(3, BackendKind::Metal, DeviceType::DiscreteGpu, false),
+        adapter(4, BackendKind::Metal, DeviceType::DiscreteGpu, false),
+    ];
+    type Row<'a> = (&'a [Arc<MockAdapter>], AdapterOptions<()>, Miss, &'a str);
+    let table: [Row<'_>; 6] = [
+        (&[], plain(), Miss::NoAdapters, "no adapters found"),
+        (&vulkan, fallback, Miss::Fallback, "no fallback adapter"),
+        (
+            &vulkan,
+            surface,
+            Miss::Surface,
+            "no adapter compatible with the surface",
+        ),
+        (
+            &vulkan,
+            compatibility,
+            Miss::FeatureLevel,
+            "no adapter supporting the feature level",
+        ),
+        (
+            &dx12,
+            plain(),
+            Miss::FeatureLevel,
+            "no adapter supporting the feature level",
+        ),
+        (
+            &unfit,
+            preference,
+            Miss::Preference,
+            "no adapter matching the power preference",
+        ),
+    ];
+    for (candidates, options, miss, phrase) in table {
+        assert_eq!(
+            select_without_surface_match(candidates, &options),
+            Err(miss)
+        );
+        assert_eq!(miss.phrase(), phrase);
+    }
+}
+
+// DEV-10
+#[test]
+fn preference_applies_only_to_two_or_more_candidates() {
+    use PowerPreference::{HighPerformance, LowPower, None as Unset};
+    type Row = (PowerPreference, &'static [bool], Result<usize, Miss>, usize);
+    let table: [Row; 21] = [
+        (Unset, &[], Err(Miss::NoAdapters), 0),
+        (Unset, &[false], Ok(0), 0),
+        (Unset, &[true], Ok(0), 0),
+        (Unset, &[false, false], Ok(0), 0),
+        (Unset, &[false, true], Ok(0), 0),
+        (Unset, &[true, false], Ok(0), 0),
+        (Unset, &[true, true], Ok(0), 0),
+        (LowPower, &[], Err(Miss::NoAdapters), 0),
+        (LowPower, &[false], Ok(0), 0),
+        (LowPower, &[true], Ok(0), 0),
+        (LowPower, &[false, false], Err(Miss::Preference), 2),
+        (LowPower, &[false, true], Ok(1), 2),
+        (LowPower, &[true, false], Ok(0), 2),
+        (LowPower, &[true, true], Ok(0), 2),
+        (HighPerformance, &[], Err(Miss::NoAdapters), 0),
+        (HighPerformance, &[false], Ok(0), 0),
+        (HighPerformance, &[true], Ok(0), 0),
+        (HighPerformance, &[false, false], Err(Miss::Preference), 2),
+        (HighPerformance, &[false, true], Ok(1), 2),
+        (HighPerformance, &[true, false], Ok(0), 2),
+        (HighPerformance, &[true, true], Ok(0), 2),
+    ];
+    for (preference, fits, expected, calls) in table {
+        let candidates: Vec<Arc<MockAdapter>> = fits
+            .iter()
+            .map(|&fits| adapter(0, BackendKind::Metal, DeviceType::DiscreteGpu, fits))
+            .collect();
+        let mut options = AdapterOptions::<()>::default();
+        options.power_preference = preference;
+        assert_eq!(
+            select_without_surface_match(&candidates, &options),
+            expected,
+            "{preference:?} {fits:?}"
+        );
+        let asked: usize = candidates
+            .iter()
+            .map(|adapter| adapter.fits_calls.load(Ordering::Relaxed))
+            .sum();
+        assert_eq!(asked, calls, "{preference:?} {fits:?}");
+    }
+}
+
+// DEV-10
+#[test]
+fn earlier_stages_win_over_later_ones() {
+    let candidates = [
+        adapter(1, BackendKind::Vulkan, DeviceType::DiscreteGpu, false),
+        adapter(2, BackendKind::Vulkan, DeviceType::DiscreteGpu, false),
+    ];
+    let mut options = AdapterOptions::<()>::default();
+    options.force_fallback_adapter = true;
+    options.compatible_surface = Some(());
+    options.feature_level = FeatureLevel::Compatibility;
+    options.power_preference = PowerPreference::HighPerformance;
+    let miss = |options: &AdapterOptions<()>| select_without_surface_match(&candidates, options);
+    assert_eq!(miss(&options), Err(Miss::Fallback));
+    options.force_fallback_adapter = false;
+    assert_eq!(miss(&options), Err(Miss::Surface));
+    options.compatible_surface = Option::None;
+    assert_eq!(miss(&options), Err(Miss::FeatureLevel));
+
+    let narrowed = [
+        adapter(3, BackendKind::Dx12Compute, DeviceType::DiscreteGpu, true),
+        adapter(4, BackendKind::Metal, DeviceType::DiscreteGpu, false),
+    ];
+    options.feature_level = FeatureLevel::Core;
+    assert_eq!(select_without_surface_match(&narrowed, &options), Ok(1));
+    assert_eq!(narrowed[1].fits_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_cuda_adapter_that_fits_high_performance_can_be_picked() {
+    let cuda = adapter(2, BackendKind::Cuda, DeviceType::DiscreteGpu, true);
+    let instance = instance(vec![
+        (
+            BackendKind::Metal,
+            Ok(vec![adapter(
+                1,
+                BackendKind::Metal,
+                DeviceType::IntegratedGpu,
+                false,
+            )]),
+        ),
+        (BackendKind::Cuda, Ok(vec![Arc::clone(&cuda)])),
+    ]);
+    assert_eq!(
+        picked(&instance, &options(PowerPreference::HighPerformance, false)),
+        Ok(cuda.info.clone())
+    );
+}
+
+// DEV-10
+#[test]
+fn failure_text_names_the_bundled_backends_and_enumeration_reasons() {
+    use BackendKind::{Cuda, Metal, Vulkan};
+    let one = || vec![discrete(1, Metal)];
+    type Row = (
+        Vec<(BackendKind, Outcome)>,
+        &'static [BackendKind],
+        bool,
+        &'static str,
+    );
+    let table: [Row; 6] = [
+        (
+            vec![(Metal, Ok(Vec::new()))],
+            &[],
+            false,
+            "no adapters found (backend Metal)",
+        ),
+        (
+            vec![(Vulkan, Ok(Vec::new())), (Metal, Ok(one()))],
+            &[],
+            true,
+            "no fallback adapter (backends Metal, Vulkan)",
+        ),
+        (
+            vec![(Metal, Ok(one())), (Vulkan, Err("v"))],
+            &[],
+            true,
+            "no fallback adapter (backends Metal, Vulkan); Vulkan: v",
+        ),
+        (
+            vec![(Metal, Err("m"))],
+            &[],
+            false,
+            "no adapters found (backend Metal); Metal: m",
+        ),
+        (
+            vec![(Vulkan, Err("v")), (Metal, Err("m"))],
+            &[],
+            false,
+            "no adapters found (backends Metal, Vulkan); Metal: m; Vulkan: v",
+        ),
+        (
+            vec![(Metal, Ok(Vec::new())), (Vulkan, Err("v"))],
+            &[Cuda],
+            false,
+            "no adapters found (backends Metal, Vulkan); Vulkan: v",
+        ),
+    ];
+    for (present, absent, fallback, text) in table {
+        let instance = bundled(&descriptor(BackendSet::all()), present, absent);
+        assert_eq!(
+            picked(&instance, &options(PowerPreference::None, fallback)),
+            Err(ContractError::DeviceUnavailable(text.to_owned()))
+        );
+    }
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn callback_and_sync_forms_return_the_same_value() {
+    let instance = instance(vec![(
+        BackendKind::Metal,
+        Ok(vec![discrete(1, BackendKind::Metal)]),
+    )]);
+    for fallback in [false, true] {
+        let options = options(PowerPreference::None, fallback);
+        let sync = instance
+            .request_adapter(&options)
+            .map(|adapter| adapter.info().clone());
+        assert_eq!(sync.is_err(), fallback);
+        assert_eq!(picked(&instance, &options), sync);
+    }
+}
+
+// DEV-234
+#[test]
+fn strict_compliance_flag_does_not_change_the_selection() {
+    let build = |flags| {
+        let mut descriptor = descriptor(BackendSet::all());
+        descriptor.flags = flags;
+        bundled(
+            &descriptor,
+            vec![
+                (
+                    BackendKind::Metal,
+                    Ok(vec![adapter(
+                        1,
+                        BackendKind::Metal,
+                        DeviceType::IntegratedGpu,
+                        false,
+                    )]),
+                ),
+                (
+                    BackendKind::Vulkan,
+                    Ok(vec![discrete(2, BackendKind::Vulkan)]),
+                ),
+            ],
+            &[],
+        )
+    };
+    let open = build(InstanceFlags::empty());
+    let strict = build(InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
+    for options in [
+        options(PowerPreference::None, false),
+        options(PowerPreference::HighPerformance, false),
+        options(PowerPreference::None, true),
+    ] {
+        assert_eq!(picked(&open, &options), picked(&strict, &options));
+    }
+}
+
+/// 既定の条件で adapter を 1 つ得る。
+fn first_adapter(instance: &BundledInstance) -> Box<dyn Adapter> {
+    let slot = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&slot);
+    instance.request_adapter_then(
+        &AdapterOptions::default(),
+        Box::new(move |adapter| *sink.lock().unwrap() = Some(adapter)),
+    );
+    let adapter = slot.lock().unwrap().take();
+    adapter.unwrap().unwrap()
+}
+
+#[test]
+fn adapter_forwards_every_query_and_refuses_device_creation() {
+    let part = discrete(1, BackendKind::Metal);
+    let instance = instance(vec![(BackendKind::Metal, Ok(vec![Arc::clone(&part)]))]);
+    let adapter = first_adapter(&instance);
+    let key = FeatureId("mock");
+    let combination = SyncCombination {
+        operation: SyncOperation::Barrier,
+        scope: MemoryScope::Workgroup,
+        order: MemoryOrder::AcqRel,
+    };
+
+    assert_eq!(adapter.query(key), CapabilityLevel::S3);
+    assert_eq!(adapter.limits(), &MOCK_LIMITS);
+    assert_eq!(adapter.query_ex(key), MOCK_ROW);
+    assert_eq!(adapter.query_list(KeyList::Features), [(key, MOCK_ROW)]);
+    assert_eq!(
+        adapter.query_sync_combination(combination),
+        CUSTOM_PORT_AVAILABLE
+    );
+    assert_eq!(
+        adapter.texture_format_features(TextureFormat::Rgba8Unorm),
+        TextureFormatFeatures::capture_failed()
+    );
+    assert_eq!(
+        adapter.query_entries(key),
+        CapabilityEntries::capture_failed()
+    );
+    assert_eq!(adapter.query_value(XLIMIT_SIMD_WIDTH), mock_value());
+    assert_eq!(
+        *part.calls.lock().unwrap(),
+        [
+            "query",
+            "limits",
+            "query_ex",
+            "query_list",
+            "query_sync_combination",
+            "texture_format_features",
+            "query_entries",
+            "query_value",
+        ]
+    );
+
+    let refusal = ContractError::DeviceUnavailable(
+        "device creation is not provided (backend Metal)".to_owned(),
+    );
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&results);
+    adapter.request_device_then(
+        request(),
+        Box::new(move |device| sink.lock().unwrap().push(device.map(|_| ()))),
+    );
+    assert_eq!(*results.lock().unwrap(), [Err(refusal.clone())]);
+    #[cfg(feature = "sync-request")]
+    assert_eq!(
+        instance
+            .request_adapter(&AdapterOptions::default())
+            .unwrap()
+            .request_device(request())
+            .map(|_| ()),
+        Err(refusal)
+    );
 }
