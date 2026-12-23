@@ -1,4 +1,4 @@
-//! `BundledInstance` の作成・列挙・選択を模擬の部品で確かめる（TASK-2967）。
+//! `BundledInstance` の作成・列挙・選択と、記述子を受ける device の要求を模擬の部品で確かめる（TASK-2967）。
 //! ビルドの集合は引数で渡すので、背後実装の feature と target の組に依らない。
 
 use std::cell::RefCell;
@@ -1302,4 +1302,203 @@ fn sync_device_creation_returns_the_callback_values() {
         .request_adapter(&AdapterOptions::default())
         .unwrap();
     assert_creation_sequence(&part, |req| adapter.request_device(req).map(|_| ()));
+}
+
+/// 作成を `log` に残し、列挙が `outcome` を返す部品を作る関数。
+#[cfg(feature = "sync-request")]
+fn listing_ctor(log: &Log, kind: BackendKind, outcome: Outcome) -> Box<PartCtor> {
+    let log = Rc::clone(log);
+    Box::new(move |_| {
+        log.borrow_mut().push(kind);
+        Ok(Arc::new(MockPart {
+            outcome: outcome.clone(),
+        }))
+    })
+}
+
+/// Metal を名指して device を要求し、戻り値の device は捨てる。
+#[cfg(feature = "sync-request")]
+fn requested(
+    descriptor: &InstanceDescriptor,
+    enabled: BackendSet,
+    parts: &[(BackendKind, &PartCtor)],
+) -> Result<(), ContractError> {
+    request_from_parts(descriptor, enabled, parts, request()).map(|_| ())
+}
+
+// DEV-218
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_failure_reports_the_reason_and_builds_no_other_part() {
+    let log = Log::default();
+    let metal = ctor(&log, BackendKind::Metal, Some("boom"));
+    let vulkan = ctor(&log, BackendKind::Vulkan, None);
+    let cuda = ctor(&log, BackendKind::Cuda, None);
+    let parts: [(BackendKind, &PartCtor); 3] = [
+        (BackendKind::Metal, &*metal),
+        (BackendKind::Vulkan, &*vulkan),
+        (BackendKind::Cuda, &*cuda),
+    ];
+    let all = descriptor(BackendSet::all());
+    assert_eq!(
+        requested(&all, three(), &parts),
+        Err(ContractError::DeviceUnavailable(
+            "no backend could be created (Metal: boom)".to_owned()
+        ))
+    );
+    assert_eq!(*log.borrow(), [BackendKind::Metal]);
+    assert_eq!(
+        requested(&all, three(), &[]),
+        Err(ContractError::DeviceUnavailable(
+            "no backend could be created (Metal: adapter enumeration is not provided)".to_owned()
+        ))
+    );
+}
+
+// DEV-10
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_outside_the_descriptor_is_rejected() {
+    let log = Log::default();
+    let metal = ctor(&log, BackendKind::Metal, None);
+    assert_eq!(
+        requested(
+            &descriptor(BackendSet::VULKAN),
+            three(),
+            &[(BackendKind::Metal, &*metal)]
+        ),
+        Err(ContractError::InvalidCombination(
+            "backend Metal is not included in the descriptor".to_owned()
+        ))
+    );
+    assert!(log.borrow().is_empty());
+}
+
+// DEV-10
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_outside_the_build_is_rejected() {
+    let log = Log::default();
+    let metal = ctor(&log, BackendKind::Metal, None);
+    assert_eq!(
+        requested(
+            &descriptor(BackendSet::all()),
+            BackendSet::VULKAN,
+            &[(BackendKind::Metal, &*metal)]
+        ),
+        Err(ContractError::InvalidCombination(
+            "backend Metal is not included in this build".to_owned()
+        ))
+    );
+    assert!(log.borrow().is_empty());
+}
+
+// DEV-218
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_backend_without_adapters_or_with_a_failed_listing_is_unavailable() {
+    let table: [(Outcome, &str); 2] = [
+        (Ok(Vec::new()), "no adapters found (backend Metal)"),
+        (Err("m"), "no adapters found (backend Metal); Metal: m"),
+    ];
+    for (outcome, text) in table {
+        let log = Log::default();
+        let metal = listing_ctor(&log, BackendKind::Metal, outcome);
+        let vulkan = ctor(&log, BackendKind::Vulkan, None);
+        assert_eq!(
+            requested(
+                &descriptor(BackendSet::all()),
+                three(),
+                &[
+                    (BackendKind::Metal, &*metal),
+                    (BackendKind::Vulkan, &*vulkan)
+                ]
+            ),
+            Err(ContractError::DeviceUnavailable(text.to_owned()))
+        );
+        assert_eq!(*log.borrow(), [BackendKind::Metal]);
+    }
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn request_uses_the_first_adapter_and_passes_flags_and_thresholds() {
+    let (descriptor, expected) = flagged();
+    let first = discrete(1, BackendKind::Metal);
+    let second = discrete(2, BackendKind::Metal);
+    let log = Log::default();
+    let metal = listing_ctor(
+        &log,
+        BackendKind::Metal,
+        Ok(vec![Arc::clone(&first), Arc::clone(&second)]),
+    );
+    let parts: [(BackendKind, &PartCtor); 1] = [(BackendKind::Metal, &*metal)];
+    let device = request_from_parts(&descriptor, three(), &parts, request()).unwrap();
+    assert_eq!(device.backend(), BackendKind::Metal);
+    assert_eq!(*first.creation.calls.lock().unwrap(), [expected]);
+    assert_eq!(creations(&second), 0);
+
+    let failure = ContractError::InvalidArgument("boom".to_owned());
+    fail_next(&first, &failure);
+    assert_eq!(requested(&descriptor, three(), &parts), Err(failure));
+    assert_eq!(creations(&second), 0);
+
+    // 既定の選択条件には合わない adapter でも、列挙の先頭を使う。
+    let dx12 = discrete(3, BackendKind::Dx12Compute);
+    let part = listing_ctor(&log, BackendKind::Dx12Compute, Ok(vec![Arc::clone(&dx12)]));
+    let req = DeviceRequest {
+        backend: BackendKind::Dx12Compute,
+        ..request()
+    };
+    let result = request_from_parts(
+        &descriptor,
+        BackendSet::DX12_COMPUTE,
+        &[(BackendKind::Dx12Compute, &*part)],
+        req,
+    );
+    assert_eq!(result.map(|_| ()), Ok(()));
+    assert_eq!(creations(&dx12), 1);
+}
+
+// DEV-10
+#[cfg(feature = "sync-request")]
+#[test]
+fn adapter_of_another_backend_from_the_named_part_is_rejected() {
+    let other = discrete(1, BackendKind::Vulkan);
+    let log = Log::default();
+    let metal = listing_ctor(&log, BackendKind::Metal, Ok(vec![Arc::clone(&other)]));
+    assert_eq!(
+        requested(
+            &descriptor(BackendSet::all()),
+            three(),
+            &[(BackendKind::Metal, &*metal)]
+        ),
+        Err(ContractError::InvalidCombination(
+            "Vulkan adapter cannot serve backend Metal".to_owned()
+        ))
+    );
+    assert_eq!(creations(&other), 0);
+}
+
+#[cfg(feature = "sync-request")]
+#[test]
+fn named_device_keeps_its_part_alive() {
+    let drops = Drops::default();
+    let sink = Arc::clone(&drops);
+    let ctor: Box<PartCtor> = Box::new(move |_| {
+        Ok(Arc::new(OwningPart {
+            drops: Arc::clone(&sink),
+        }))
+    });
+    let device = request_from_parts(
+        &descriptor(BackendSet::all()),
+        BackendSet::METAL,
+        &[(BackendKind::Metal, &*ctor)],
+        request(),
+    )
+    .unwrap();
+    assert!(drops.lock().unwrap().is_empty());
+    assert_eq!(device.generation(), 1);
+    drop(device);
+    assert_eq!(*drops.lock().unwrap(), ["device", "part"]);
 }

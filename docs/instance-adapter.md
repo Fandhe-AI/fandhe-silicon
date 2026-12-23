@@ -8,7 +8,8 @@
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
 - 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
-- `BundledInstance` の試験: `crates/contract/src/instance/tests.rs`・`crates/contract/tests/bundled_instance.rs`
+- 記述子を受ける device の要求 `request_with`（feature `sync-request` の裏）: `crates/contract/src/instance.rs`。公開のパスは `fandhe_silicon_contract::instance`
+- `BundledInstance` と `request_with` の試験: `crates/contract/src/instance/tests.rs`・`crates/contract/tests/bundled_instance.rs`
 - 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）・`BackendKind`・`Capabilities`（`fandhe_silicon_core::capability`）・`ContractError`（`fandhe_silicon_core::error`）・`AdapterInfo`・`AdapterOptions`・`FeatureLevel`・`FeatureLevelSupport`・`NoSurface`（`fandhe_silicon_core::adapter`）・`Device`・`DeviceRequest`（`fandhe_silicon_core::device`）
 
 ## 記述子と閾値の型（2/8）
@@ -182,6 +183,41 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `device_callback_is_called_once_before_returning` | 食い違い・部品の失敗・成功・消費済みのどれでも、コールバックは戻る前に 1 回 |
 | `sync_device_creation_returns_the_callback_values`（`sync-request`） | その場で返す形が、コールバックと同じ値の列を返す |
 
+## 記述子を受ける request（7/8）
+
+`request_with` は `InstanceDescriptor` と `DeviceRequest` を受け、`req.backend` の背後実装だけで device を 1 つ作る（feature `sync-request` の裏）。
+
+| 順 | 照らすこと | 外れたときの戻り値 |
+| -- | ---------- | ------------------ |
+| 1 | `req.backend` が記述子の `backends` にある | `InvalidCombination`（`backend Metal is not included in the descriptor`）。部品は作らない |
+| 2 | `req.backend` がビルドの集合にある | `InvalidCombination`（`backend Metal is not included in this build`）。部品は作らない |
+| 3 | 名指した背後実装の部品を作れる（ほかの部品は作らない） | `DeviceUnavailable`（`no backend could be created (Metal: <理由>)`） |
+| 4 | 列挙に adapter がある | `DeviceUnavailable`（`no adapters found (backend Metal)`。列挙の失敗は後ろに `; Metal: <理由>`） |
+| 5 | 列挙の先頭の adapter で device を作れる | adapter からの device の作成（6/8）と同じ値 |
+
+先頭の adapter には、選択の条件（段階・好みなど）を当てない。
+記述子の `flags`・`memory_budget_thresholds` は部品に届く。
+`request_with` はどの背後実装の部品も渡さないので、順 1・2 を通ると `DeviceUnavailable`（理由は `adapter enumeration is not provided`）を返す。
+
+単体の試験は模擬の部品を使い、すべて `sync-request` の裏にある。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `named_backend_failure_reports_the_reason_and_builds_no_other_part` | 名指しの作成の失敗と部品の無い場合の理由。ほかの部品は作らない |
+| `named_backend_outside_the_descriptor_is_rejected` | 記述子に無い名指しは部品を作らずに拒む |
+| `named_backend_outside_the_build_is_rejected` | ビルドの集合に無い名指しは部品を作らずに拒む |
+| `named_backend_without_adapters_or_with_a_failed_listing_is_unavailable` | 0 件と列挙の失敗の文字列 |
+| `request_uses_the_first_adapter_and_passes_flags_and_thresholds` | 先頭の adapter だけを使い、旗と閾値が届く。作成の失敗の値はそのまま |
+| `adapter_of_another_backend_from_the_named_part_is_rejected` | 部品が別の背後実装の adapter を返すと、device を作らずに拒む |
+| `named_device_keeps_its_part_alive` | 戻った後も部品が残り、破棄は device の後 |
+
+公開の口の試験は次の 2 つ（`sync-request`）。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `named_backend_outside_the_descriptor_is_invalid` | 全種類について、記述子に無い名指しは `InvalidCombination` |
+| `named_backend_in_the_build_is_unavailable` | ビルドの集合の各種類の名指しは `DeviceUnavailable` |
+
 ## 確かめ方
 
 ```text
@@ -192,6 +228,8 @@ cargo test -p fandhe-silicon-core --features sync-request --doc src/instance.rs
 cargo test -p fandhe-silicon-contract --lib instance::
 cargo test -p fandhe-silicon-contract --features sync-request --lib instance::
 cargo test -p fandhe-silicon-contract --test bundled_instance
+cargo test -p fandhe-silicon-contract --features sync-request --test bundled_instance
 cargo test -p fandhe-silicon-contract --doc src/instance.rs
+cargo test -p fandhe-silicon-contract --features sync-request --doc src/instance.rs
 make wasm-verify
 ```

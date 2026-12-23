@@ -1,4 +1,4 @@
-//! 背後実装を束ねる instance `BundledInstance` の作成・列挙・選択と、adapter からの device の作成を持つ（TASK-2967）。
+//! 背後実装を束ねる instance `BundledInstance` の作成・列挙・選択、adapter からの device の作成、記述子を受ける device の要求を持つ（TASK-2967）。
 //!
 //! 記述子の集合とビルドが持つ集合の積だけを作り、別の背後実装へは倒さない。
 
@@ -196,6 +196,72 @@ impl BundledInstance {
             other => other,
         }
     }
+}
+
+/// `descriptor` を使い、`req.backend` の背後実装だけで device を 1 つ作る。
+///
+/// どの背後実装の部品も渡さないので、名指しが通っても `DeviceUnavailable` を返す。
+///
+/// # Errors
+///
+/// - `req.backend` が記述子の集合かビルドの集合に無い: `ContractError::InvalidCombination`
+/// - 部品を作れない・列挙の失敗・adapter が 0 件: `ContractError::DeviceUnavailable`
+/// - 部品の device の作成の失敗: 部品が返した値のまま
+///
+/// ```
+/// use fandhe_silicon_contract::instance::request_with;
+/// use fandhe_silicon_core::backend_set::BackendSet;
+/// use fandhe_silicon_core::capability::BackendKind;
+/// use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::instance::InstanceDescriptor;
+///
+/// let mut descriptor = InstanceDescriptor::default();
+/// descriptor.backends = BackendSet::VULKAN;
+/// let req = DeviceRequest {
+///     backend: BackendKind::Metal,
+///     profile: Profile::ComputeOnly,
+///     ownership: DeviceOwnership::ProductIndependent,
+/// };
+/// let result = request_with(&descriptor, req);
+/// assert!(matches!(result, Err(ContractError::InvalidCombination(_))));
+/// ```
+#[cfg(feature = "sync-request")]
+pub fn request_with(
+    descriptor: &InstanceDescriptor,
+    req: DeviceRequest,
+) -> Result<Box<dyn Device>, ContractError> {
+    request_from_parts(descriptor, enabled_backends(), &[], req)
+}
+
+/// `request_with` の本体。ビルドの集合 `enabled` と部品を作る関数 `parts` を引数で受ける。
+#[cfg(feature = "sync-request")]
+fn request_from_parts(
+    descriptor: &InstanceDescriptor,
+    enabled: BackendSet,
+    parts: &[(BackendKind, &PartCtor)],
+    req: DeviceRequest,
+) -> Result<Box<dyn Device>, ContractError> {
+    let named = BackendSet::from_kind(req.backend);
+    if !descriptor.backends.contains(named) {
+        return Err(ContractError::InvalidCombination(format!(
+            "backend {:?} is not included in the descriptor",
+            req.backend
+        )));
+    }
+    if !enabled.contains(named) {
+        return Err(ContractError::InvalidCombination(format!(
+            "backend {:?} is not included in this build",
+            req.backend
+        )));
+    }
+    // ビルドの集合の位置に名指しだけを渡し、ほかの背後実装の部品を作らない。
+    let instance = BundledInstance::from_parts(descriptor, named, parts)?;
+    let Listing { adapters, failures } = instance.list();
+    let Some(part) = adapters.into_iter().next() else {
+        return Err(instance.selection_error(select::Miss::NoAdapters, &failures));
+    };
+    BundledAdapter::new(part, instance.shared.context).create_device(req)
 }
 
 /// 失敗の組を `Metal: <理由>; Vulkan: <理由>` の形に並べる。
