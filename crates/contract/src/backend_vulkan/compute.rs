@@ -36,6 +36,34 @@ pub(super) const DESC_SET_POOL_CAPACITY: u32 = 4;
 /// 偽のビルドの `create_pipeline` は、パイプライン生成の下位の API を呼ばない。
 pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);
 
+/// パイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
+///
+/// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PipelineOrigin {
+    /// 公開の作る口に渡された入力。
+    Caller,
+}
+
+/// 製品のビルドで、投入の時に走らせてよい出どころの一覧。空なので、どの出どころも走らせない。
+pub(super) const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
+
+/// 記録が使うパイプラインの出どころを、走らせてよい出どころの一覧に照らす。device に触らない。
+///
+/// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
+pub(super) fn check_pipeline_origins(
+    pipelines: impl IntoIterator<Item = u64>,
+    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+    runnable: &[PipelineOrigin],
+) -> Result<(), ContractError> {
+    for id in pipelines {
+        if !origin_of(id).is_some_and(|origin| runnable.contains(&origin)) {
+            return Err(super::unsupported("submit"));
+        }
+    }
+    Ok(())
+}
+
 /// 門が通す 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
 const ADMITTED_WORDS: [u32; 34] = [
     0x0723_0203, // magic
@@ -743,6 +771,8 @@ struct PipelineObjects {
     /// binding の番号。作成に渡した `slots` の順のまま。
     slots: Vec<u32>,
     facts: &'static KernelFacts,
+    /// 中身の出どころ。投入の時の照らしが読む。
+    origin: PipelineOrigin,
     sets: DescriptorSets,
 }
 
@@ -773,6 +803,11 @@ impl PipelineTable {
         self.map
             .get(&id)
             .map(|objects| (objects.slots.clone(), objects.facts))
+    }
+
+    /// 識別子のパイプラインの中身の出どころ。表に無ければ `None`。
+    pub(super) fn origin_of(&self, id: u64) -> Option<PipelineOrigin> {
+        self.map.get(&id).map(|objects| objects.origin)
     }
 
     /// 識別子のパイプラインで、終わっていない投入が使うセットの数。表に無ければ 0。
@@ -873,6 +908,7 @@ fn create_objects(
     calls: &impl PipelineCalls,
     plan: &PipelinePlan<'_>,
     facts: &'static KernelFacts,
+    origin: PipelineOrigin,
 ) -> Result<PipelineObjects, (PipelineCall, vk::Result)> {
     let module = calls
         .create_shader_module(plan.words)
@@ -888,6 +924,7 @@ fn create_objects(
             pool,
             slots: plan.bindings.clone(),
             facts,
+            origin,
             sets: DescriptorSets::default(),
         }),
         Err(result) => {
@@ -905,6 +942,7 @@ fn create_and_register(
     table: &mut PipelineTable,
     plan: &PipelinePlan<'_>,
     facts: &'static KernelFacts,
+    origin: PipelineOrigin,
     generation: u64,
 ) -> Result<u64, ContractError> {
     let id = table
@@ -915,7 +953,7 @@ fn create_and_register(
             backend: BACKEND,
             detail: "pipeline id space is exhausted".to_string(),
         })?;
-    let objects = create_objects(calls, plan, facts)
+    let objects = create_objects(calls, plan, facts, origin)
         .map_err(|(call, result)| pipeline_failure(call, result, generation))?;
     table.last_id = id;
     table.map.insert(id, objects);
@@ -967,6 +1005,7 @@ impl ComputeOps for VulkanDevice {
             return Err(super::unsupported(OP));
         };
         let facts = &kernel.facts;
+        let origin = PipelineOrigin::Caller;
         let Some(device) = self.native.device.as_ref() else {
             return Err(ContractError::DeviceUnavailable(
                 "create_pipeline: device is not open".to_string(),
@@ -979,7 +1018,7 @@ impl ComputeOps for VulkanDevice {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let generation = self.current_generation();
-            let result = create_and_register(&calls, &mut table, &plan, facts, generation);
+            let result = create_and_register(&calls, &mut table, &plan, facts, origin, generation);
             if matches!(result, Err(ContractError::DeviceLost { .. })) {
                 self.note_loss(vk::Result::ERROR_DEVICE_LOST);
             }
@@ -1512,7 +1551,14 @@ mod tests {
             Ok(plan) => plan,
             Err(error) => panic!("{error}"),
         };
-        create_and_register(calls, table, &plan, &ADMITTED_KERNELS[0].facts, generation)
+        create_and_register(
+            calls,
+            table,
+            &plan,
+            &ADMITTED_KERNELS[0].facts,
+            PipelineOrigin::Caller,
+            generation,
+        )
     }
 
     /// 成功の呼び出しの列。作った値は module、set layout、pipeline layout、pipeline、pool の順に 1〜5。
@@ -1705,6 +1751,55 @@ mod tests {
         assert!(table.dispatch_info(2).is_none());
         assert_eq!(table.unfinished_sets(1, |_| true), 0);
         assert_eq!(table.unfinished_sets(2, |_| true), 0);
+    }
+
+    #[test]
+    fn a_registered_pipeline_keeps_its_origin() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&calls, &mut table, 1), Ok(1));
+        assert_eq!(table.origin_of(1), Some(PipelineOrigin::Caller));
+        assert_eq!(table.origin_of(2), None);
+    }
+
+    /// 製品のビルドの一覧は空で、表にあるものも無いものも断る。パイプラインの無い投入は通す。
+    #[test]
+    fn the_product_origin_list_is_empty_and_refuses_every_pipeline() {
+        let origin_of = |id| (id == 1).then_some(PipelineOrigin::Caller);
+        assert!(PRODUCT_RUNNABLE_ORIGINS.is_empty());
+        for id in [1, 2] {
+            assert_eq!(
+                check_pipeline_origins([id], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+                Err(ContractError::Unsupported {
+                    op: "submit",
+                    backend: BackendKind::Vulkan,
+                }),
+                "pipeline {id}"
+            );
+        }
+        assert_eq!(
+            check_pipeline_origins([], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+            Ok(())
+        );
+    }
+
+    /// 一覧にある出どころだけを通し、1 件でも外れれば位置によらず全体を断る。
+    #[test]
+    fn one_pipeline_without_a_listed_origin_refuses_all() {
+        let origin_of = |id| (id == 1).then_some(PipelineOrigin::Caller);
+        for (ids, passes) in [
+            (&[1, 1][..], true),
+            (&[2][..], false),
+            (&[1, 2][..], false),
+            (&[2, 1][..], false),
+        ] {
+            assert_eq!(
+                check_pipeline_origins(ids.iter().copied(), origin_of, &[PipelineOrigin::Caller])
+                    .is_ok(),
+                passes,
+                "{ids:?}"
+            );
+        }
     }
 
     /// 確保と書き込みを記録する。確保した値は 1 からの連番。
@@ -2020,6 +2115,25 @@ mod pipeline_device_tests {
             assert_eq!(handle.__backend_device_id(), d.id, "{slots:?}");
         }
         assert_eq!(table_state(&d).0, 3);
+    }
+
+    /// 公開の作る口のパイプラインは `Caller` で表に入る。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn pipelines_record_where_they_came_from() {
+        let d = open();
+        for slots in [&[][..], &[0]] {
+            let handle = match create(&d, slots) {
+                Ok(handle) => handle,
+                Err(error) => panic!("{slots:?}: {error}"),
+            };
+            let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(
+                table.origin_of(handle.__backend_id()),
+                Some(PipelineOrigin::Caller),
+                "{slots:?}"
+            );
+        }
     }
 
     #[test]
