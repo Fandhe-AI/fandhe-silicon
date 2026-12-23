@@ -116,7 +116,7 @@ dispatch 1 件は、次の順で記録する。
 
 ## 試験
 
-どれも device に触らない。
+次の表の試験は、どれも device に触らない。
 
 | 場所 | 試験 | 確かめること |
 | ---- | ---- | ------------ |
@@ -147,11 +147,36 @@ dispatch 1 件は、次の順で記録する。
 | 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
 | 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
 
-`dispatch_ex` の照らしの順と、command buffer への記録を device で通す試験は無い。各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
+各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
+
+### device の要る試験
+
+`compute.rs` の `mod dispatch_device_tests` に置き、`dispatch_ex` から投入と読み戻しまでを通す。
+module は `cfg(test)` と feature `native-blocking-wait`・`fault-injection` がそろうビルドにある。
+どれも `#[ignore = "requires a Vulkan device"]` が付く。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `dispatch_writes_scaled_values_only_for_the_dispatched_groups` | `dst[i] = src[i] * mul + add` が、グループの数の分の要素だけに書かれる |
+| `bound_offsets_shift_both_buffers_and_keep_the_bytes_before_them` | 元と先の `offset` の分だけ読み書きの位置がずれ、書いた範囲の外は変わらない |
+| `constants_are_joined_by_slot_whatever_the_argument_order` | 定数の引数の順を入れ替えても結果が同じ |
+| `dispatches_in_one_submission_run_in_recording_order` | 1 回の投入の中の dispatch が記録の順に働く |
+| `copies_and_dispatches_see_each_others_writes` | コピーと dispatch の書き込みが、同じ投入の中と次の投入で読める |
+| `a_buffer_freed_before_submit_rejects_the_whole_submission` | 解放済みの元・先で投入が拒まれ、同じ記録先のほかの記録も実行されない |
+| `the_fifth_recorded_dispatch_waits_for_a_free_descriptor_set` | 5 件目の記録が `CapacityExceeded` で、完了の後は記録が通る |
+| `rejected_dispatches_leave_the_recorded_list_unchanged` | 拒否される引数で記録の件数が増えない |
+| `the_short_dispatch_matches_dispatch_ex` | `dispatch` と `dispatch_ex` の結果が等しい |
+| `buffers_freed_while_a_dispatch_is_running_are_kept_until_it_finishes` | 終わっていない投入が使うバッファの解放が保留され、結果が保たれる |
 
 ## コマンド
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan
 cargo test -p fandhe-silicon-contract --test backend_vulkan_pipeline_gate
+```
+
+device の要る試験は、次のコマンドの末尾に `-- --ignored` を付けたときだけ走る。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::compute::dispatch_device_tests
 ```
