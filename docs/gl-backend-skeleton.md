@@ -1,7 +1,7 @@
 # GL の背後実装の骨格の所在
 
-契約の crate（`crates/contract`）にある GL（GLES）の背後実装の feature・モジュール・target ごとの子・試験用の模擬と、それを確かめる型検査・試験の所在を置く。
-対応は TASK-2583・TASK-2587（private spec 側の記録に従う。ポインタのみ）。
+契約の crate（`crates/contract`）にある GL（GLES）の背後実装の feature・モジュール・target ごとの子・試験用の模擬と照らす道具と、それを確かめる型検査・試験の所在を置く。
+対応は TASK-2583・TASK-2587・TASK-2643（private spec 側の記録に従う。ポインタのみ）。
 
 ## feature とモジュール
 
@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`・`wgl`・`gl` の 3 つと、試験のビルドにだけ在る `simulation`・`values` の 2 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs` |
+| 子 | `egl`・`wgl`・`gl` の 3 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs` |
 | 外部の依存 | `backend-gl` が有効にする外部の依存は無い | `grep -n '^backend-gl' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -21,7 +21,7 @@
 | `egl` | `not(target_os = "windows")` | 無い | 在る | 無い（親のモジュールが無い） |
 | `wgl` | `target_os = "windows"` | 在る | 無い | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
-| `simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
+| `checks`・`simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
 
 ## GL の関数の表と印
 
@@ -38,12 +38,13 @@
 
 ## 模擬
 
-試験のビルドにだけ在り、ドライバーもライブラリも呼ばない。どちらのファイルも `#![forbid(unsafe_code)]`。
+試験のビルドにだけ在り、ドライバーもライブラリも呼ばない。どのファイルも `#![forbid(unsafe_code)]`。
 
 | 置き場 | 持つもの |
 | ------ | -------- |
 | `crates/contract/src/backend_gl/values.rs` | GL・EGL・WGL の値の表（`Values`）と、土台の表 `SAMPLE`。表の出どころは `Source` で、作った値は `Simulated`、ドライバーの値を書き取ったものは `Recorded` |
-| `crates/contract/src/backend_gl/simulation.rs` | 呼び出しの名前の一覧（`GlCall`・`EglCall`・`WglCall`）、失敗の差し込み、受けた順の記録（`Simulation`） |
+| `crates/contract/src/backend_gl/simulation.rs` | 呼び出しの名前の一覧（`GlCall`・`EglCall`・`WglCall`）、失敗の差し込み、回ごとに変わる値の返し、受けた順の記録（`Simulation`） |
+| `crates/contract/src/backend_gl/checks.rs` | 呼び出しの列を期待の表（`Row` の並び）と照らす `compare_calls`・`assert_calls` と、拒否の間に呼び出しが無いことを照らす `rejected_before_gl` |
 
 - `Current::simulated` で作った印は、`gl` の同じ関数から表の値を返す。ドライバーの関数には届かない
 - 失敗は、呼び出しの名前と回（毎回か、何回目か）で差し込む。失敗した呼び出しは値を作らず、番号を返す
@@ -53,6 +54,28 @@
 - 呼び出しの名前を足すときは `calls!` に 1 行足す。`each_call_fails_alone` が一覧の全部を回る
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
+
+## 模擬の使い方
+
+`backend_gl` の子の単体試験から使う（TASK-2643 のポインタ）。
+
+| すること | 使うもの | 試験（`backend_gl` の下） |
+| -------- | -------- | ---- |
+| 版・拡張・整数の値を決める | `Values`・`GlValues` の表。`..SAMPLE.gl` で一部の欄だけを替える | `values::tests::every_combination_of_version_and_extensions_is_returned` |
+| GL のエラー・sync object の状態・query の結果を決める | `Simulation::answering(呼び出し, 値の並び)`。`Simulation::answer` が渡した順に 1 つずつ返し、残りが無ければ panic する | `simulation::tests::answers_are_returned_in_order_for_each_call`・`a_missing_answer_is_not_zero` |
+| 呼び出しを失敗させる | `Simulation::failing(呼び出し, 回, 番号)`。失敗した呼び出しは値を使わない | `simulation::tests::a_failed_call_keeps_its_answer` |
+| 模擬の印を作る | `Current::simulated(模擬, 値, Box::new(NoContext))` | `checks::tests::the_calls_of_the_gl_functions_match_the_table` |
+| 1 つの操作の間の呼び出しだけを取り出す | `Simulation::during(操作)` | `checks::tests::only_the_calls_of_the_operation_are_returned` |
+| 呼び出しの列を表と照らす | `assert_calls(受けた列, &[Row::passes(呼び出し, 引数), Row::fails(呼び出し, 引数)])`。名前・引数・失敗の有無・順番・数の最初の違いを示して panic する | `checks::tests::every_kind_of_difference_is_shown` |
+| 照らした結果を共通の試験の枠へ渡す | `Verdict::from(&compare_calls(..))`。feature `test-support` のビルドだけ（[test-frame](test-frame.md)） | `checks::tests::the_result_becomes_a_verdict_of_the_test_frame` |
+| 契約の側の拒否が GL に届かないことを照らす | `rejected_before_gl(模擬, 操作)`。失敗の値を返すので、種類は試験の側で照らす | `checks::tests::a_rejection_without_calls_returns_its_error`・`checks::layer_tests::a_layer_rejection_does_not_reach_gl` |
+
+- `rejected_before_gl` は、模擬が操作の前に呼び出しを 1 回も受けていないと panic する
+- 試験の終わりに `Simulation::unused_answers`・`unused_failures` が空であることを照らすと、使われなかった値と失敗が分かる
+- 共通の試験の枠の `Backend`・`MachineCombination` に GL の値は無い。`judge` は `MachineCombination` の宣言を受けるので、模擬の試験では使わない
+- `checks::layer_tests` は feature `api-validation` のビルドで流れ、`ValidationLayer`（[validation-layer](validation-layer.md)）で包んだ試験用の device を使う
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,test-support,api-validation --lib backend_gl`。
 
 ## 型検査の所在
 
@@ -168,3 +191,16 @@ record: probe=windows_off target=x86_64-pc-windows-msvc features=contract-core p
 [build-profiles.sh] cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-gl -- -D warnings
 [build-profiles.sh] cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl
 ```
+
+## 完了の条件の確かめ（TASK-2643 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `006039d0f7ebbb366ea9f47a3cba92e445b986ff`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4〜3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `39c102bc`（#22938）・`c04a31bb`（#22942）・`006039d0`（#22943）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 36 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | 3 つの feature の組の単体試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,test-support,api-validation --lib backend_gl` | 終了コード 0。33 passed、0 failed |
+| 4 | 「模擬の使い方」の表の試験（手元） | 3 の出力にある試験の名前との照らし | 表の 10 個がすべて出力にあり、ok |
+| 5 | main の push の CI | `gh run view 51351848888` と `git merge-base --is-ancestor 006039d0 006039d0f7ebbb366ea9f47a3cba92e445b986ff` | run `51351848888`（headSha `006039d0f7ebbb366ea9f47a3cba92e445b986ff`）は completed / success。祖先の確かめは終了コード 0 |
