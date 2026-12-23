@@ -1848,7 +1848,7 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
 }
 
 /// 能力の要求つきの生成の受け付け。宣言の誤り、入力の分類、`slots` の重複、能力の順に照らす。
-/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が NVRTC と下位の呼び出しの前に呼ぶ。
+/// 下位の API は呼ばない。`CudaDevice::build_pipeline` が NVRTC と下位の呼び出しの前に呼ぶ。
 /// 通れば受け付けた入力と、宣言をまとめた要求の列を返す（TASK-178）。
 fn accept_pipeline_request<'a, C: Capabilities + ?Sized>(
     caps: &C,
@@ -2344,7 +2344,7 @@ fn module_input<'a>(
 }
 
 /// 読み込む PTX のテキスト。NVRTC の出力は最初の NUL までを UTF-8 として読み、`from_src` のテキストはそのまま返す。
-/// テキストにできないとき（UTF-8 でない・CUBIN など）は `None`。`create_pipeline_requiring` が読み込みの前に呼ぶ（TASK-530）。
+/// テキストにできないとき（UTF-8 でない・CUBIN など）は `None`。`build_pipeline` が読み込みの前に呼ぶ（TASK-530）。
 fn ptx_text(ptx: &Ptx) -> Option<String> {
     match ptx.as_bytes() {
         Some(bytes) => {
@@ -2368,7 +2368,7 @@ fn reject_undeclared_entry(ptx_text: Option<&str>, entry_point: &str) -> Result<
 }
 
 /// モジュールの読み込み、入口名の判定、関数の取り出し、取り出した関数の照らし、の順に呼ぶ。
-/// 失敗したらその値を返して後ろを呼ばない。`create_pipeline_requiring` から呼ばれる。
+/// 失敗したらその値を返して後ろを呼ばない。`build_pipeline` から呼ばれる。
 fn load_entry_in_order<M, F>(
     ptx_text: Option<&str>,
     entry_point: &str,
@@ -31048,6 +31048,10 @@ mod wgsl_input_device_tests {
         Err("unsupported construct")
     }
 
+    fn translate_to_broken_source(_: &ValidatedCompute) -> Result<String, &'static str> {
+        Ok("this is not CUDA C".to_string())
+    }
+
     fn device() -> CudaDevice {
         let mut d = open_device(DeviceRequest {
             backend: BACKEND,
@@ -31145,6 +31149,27 @@ mod wgsl_input_device_tests {
             );
         }
         assert_eq!(state_of(&d), before);
+    }
+
+    /// 変換の後の CUDA C の拒否は、理由に前置きを付けて返る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejection_of_the_translated_source_is_prefixed() {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_broken_source);
+        let input = PipelineInput::Wgsl {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        let result = d.create_pipeline(input, &BindingLayout::new(vec![0]));
+        assert!(
+            matches!(
+                &result,
+                Err(ContractError::ArtifactRejected { kind: "cuda-c", reason })
+                    if reason.starts_with("translated from WGSL: ")
+            ),
+            "{result:?}"
+        );
     }
 
     /// 要求の誤りは、`Wgsl` の検証より先に返る。
