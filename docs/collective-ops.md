@@ -122,7 +122,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- | ---- | ---- |
 | 1 | 要求の検査と突き合わせの試験 | `crates/core/tests/collective_match.rs` の `#[test]` の名前を引き、下の 1 番目と 2 番目の `cargo test` を流す | 18 本（下の表の「検査・突き合わせ」）。`a_send_without_its_receive_times_out` は `native-blocking-wait` の裏で、2 番目にだけ入る |
 | 2 | CPU の参照と、模擬の参加者の試験 | `crates/core/tests/collective_ops.rs` の `#[test]` の名前を引き、下の 3 番目を流す | 5 本（下の表の「参照・模擬の参加者」） |
-| 3 | 完了の値の `Debug` の試験 | `crates/core/tests/collective_stub.rs` の下の表の「`Debug`」を、下の 4 番目で流す。表の手放しと失敗の単体試験は下の 5 番目の `--lib collective` に入る | 4 番目の `cargo test` の中で通る |
+| 3 | 完了の値の `Debug` の試験 | `crates/core/tests/collective_stub.rs` の下の表の「`Debug`」を、下の 4 番目で流す | 4 番目の `cargo test` の中で通る |
 | 4 | 流した試験 | 下の 6 つの `cargo test` | 上から順に `ok. 17 passed; 0 failed`、`ok. 18 passed; 0 failed`、`ok. 5 passed; 0 failed`、`ok. 12 passed; 0 failed`、`ok. 21 passed; 0 failed`、`--doc` は `ok. 2 passed; 0 failed` が 2 回。終了コードはどれも 0 |
 | 5 | unsafe の差 | 4 段の squash 自身の差（`<c>^..<c>`）の `crates` の追加行と削除行（コメント行を含む）から `unsafe` の語を数える | `fd09a0cd`・`1f6adf81`・`27cdd79c`・`61b85cc6` の順に 0・0・0・0 |
 | 6 | 依存の差 | 同じ範囲の `Cargo.lock`・`deps-approved.toml`・`deny.toml`・ルートの `Cargo.toml`・`crates/core/Cargo.toml` の差、`make deps-check` | `Cargo.lock`・`deps-approved.toml`・`deny.toml`・ルートの `Cargo.toml` の差は無し。`crates/core/Cargo.toml` の差は `1f6adf81` と `27cdd79c` が `[[test]]` の 1 節だけ、`fd09a0cd` と `61b85cc6` は無し。`make deps-check` の終了コードは 0 |
