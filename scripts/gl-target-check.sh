@@ -6,7 +6,7 @@
 # 試験の表は `probe_table` の 1 か所。一時の crate は `mktemp -d` の下に作って終了時に消す。
 # cargo の出力先は `target/gl-target-check` だけで、ソースは変更しない。
 #
-# 呼び出し元: `make gl-target-check`。CI では流さない。
+# 呼び出し元: `make gl-target-check`、CI の `verify` ジョブ。
 # 要るもの: bash・cargo・env・cp・cat・grep・mkdir・mktemp と、2 つの target
 #   （x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）。ネットワーク不要。target は導入しない。
 #

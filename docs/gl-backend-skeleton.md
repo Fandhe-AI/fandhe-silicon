@@ -60,8 +60,8 @@
 | ---- | ------ | ------------ | -------- | -------- |
 | `backend_gl_module_is_visible` | `crates/contract/tests/backend_cfg_gate.rs` | モジュールのパスが解決できる | `cargo test -p fandhe-silicon-contract --features backend-gl --test backend_cfg_gate` | 手元と CI（`make verify`・`make build-profiles` でも流れる） |
 | `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | wasm32 に `backend_gl` が無い（[wasm32-backend-check](wasm32-backend-check.md)） | `make wasm-backend-check` | 手元と CI |
-| `make gl-target-check` | `scripts/gl-target-check.sh` | `x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で、在る子は private のエラー（`E0603`）、無い子は解決できないエラー（`E0432`）になることを行ごとに照らす | `make gl-target-check` | 手元だけ（CI では流さない） |
-| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元だけ（CI では流さない） |
+| `make gl-target-check` | `scripts/gl-target-check.sh` | `x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で、在る子は private のエラー（`E0603`）、無い子は解決できないエラー（`E0432`）になることを行ごとに照らす | `make gl-target-check` | 手元と CI（`verify` ジョブ） |
+| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元と CI（`verify` ジョブ） |
 
 - `make gl-target-check` は型検査だけでリンクしない。target が未導入のときは終了コード 2 で止まる
 - `make gl-target-check` の回帰テストは `make test-gl-target-check`（`scripts/test-gl-target-check.sh`）
@@ -97,7 +97,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 6 | 依存の増減 0 | 5 つの squash ごとに `git show --name-only --format= <squash> -- '*.lock' deps-approved.toml Cargo.toml .github` と `crates/contract/Cargo.toml` の差 | 前者の出力は空。後者の差は 1/6 の feature の行とコメントだけ |
 | 7 | main の push の CI | `gh run view 51085731230` と `git merge-base --is-ancestor d77c2c5d e3bde0d7` | run `51085731230`（headSha `e3bde0d7ab4ce794c7182788822a5c1ba8e2f57d`）は completed / success。祖先の確かめは終了コード 0 |
 
-`make gl-target-check` と `make test-gl-target-check` は CI では流れない。
+上の時点のコミットでは、`make gl-target-check` と `make test-gl-target-check` は CI では流れない。
 
 `make gl-target-check` と `make wasm-backend-check` の `record:` の行。
 

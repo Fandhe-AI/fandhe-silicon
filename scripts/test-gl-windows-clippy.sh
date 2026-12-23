@@ -3,7 +3,7 @@
 #
 # PATH の先頭に置く偽の cargo・rustup で引数・終了コード・前提の不足を確かめ、次に一時 workspace（本体と lib.sh と
 # `crates/` の写し）で実物の cargo を通し、Windows でだけコンパイルされる子に lint の違反を足す陽性対照を通す。
-# 呼び出し元: `make test-gl-windows-clippy`（直接実行も可）。CI では流さない。
+# 呼び出し元: `make test-gl-windows-clippy`（直接実行も可）、CI の `verify` ジョブ。
 # 要るもの: bash・cargo・rustup と x86_64-pc-windows-msvc の target（未導入は失敗にし、skip しない。target は導入しない）。
 #   ネットワーク不要（実物の cargo は CARGO_NET_OFFLINE=true で流す）・リポジトリのファイルは変更しない。
 #

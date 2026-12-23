@@ -89,7 +89,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 - クリアは `fillBuffer_range_value`（値 0）、コピーは `copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size` で積む。`blitCommandEncoder()` が `None` ならcommit せずに `BackendFailure`（`op` は `submit`）を返す。
 - commit したら、dispatch の束縛・コピーの `src`・`dst`・クリアの対象の各バッファの最後に使った投入を、払い出した通し番号にする。
 - fence・event は足さない。
-- 記録を含む投入は、製品のビルドでは何も積まず commit せず `Unsupported` を返す（`DISPATCH_EXECUTION_ENABLED`。コピーとクリアだけの投入も同じ）。積み込みの形は単体試験のビルドだけが確かめる。
+- 製品のビルドでは、全部の記録先の全部の記録がコピーかクリアの投入を積んで commit する。dispatch・タイムスタンプの書き込み・解決が 1 件でもある投入は、位置と記録先によらず、何も積まず commit せず `Unsupported` を返す（`DISPATCH_EXECUTION_ENABLED`・`only_buffer_copies_and_clears`）。上の確かめで外れる投入は、`Unsupported` の前に `InvalidArgument` を返す。
 - 記録の後・投入の前に `free` したバッファを含む投入は `InvalidArgument`。投入の後の `free` は、投入の完了まで解放を保留する。
 
 ### device に触らない試験
@@ -105,6 +105,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 | `zero_length_records_nothing_unless_an_earlier_row_applies` | 長さ 0 の扱い |
 | `usage_rejections_name_the_operation_and_the_missing_usage` | 用途の拒否の文字列 |
 | `segments_keep_the_record_order_and_group_the_same_kind` | 並びの切り方 |
+| `only_copies_and_clears_are_told_apart_from_every_other_record` | 製品のビルドの投入が通す記録の並びと、通さない記録の並び |
 | `recorded_transfers_pass_when_every_buffer_is_alive`・`recorded_transfers_reject_a_freed_or_stale_buffer_in_each_position` | 投入の時点の確かめ |
 
 ```bash
@@ -114,7 +115,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 
 ## device の要る試験（3/4）
 
-9 本の試験は、どれも `#[ignore]` 付きで、device のある環境でだけ流れる。lib の 8 本は単体試験のビルドで投入が開くので、投入の後の内容を読み戻す。公開の口の 1 本は製品のビルドの動きを確かめる。
+12 本の試験は、どれも `#[ignore]` 付きで、device のある環境でだけ流れる。lib の 8 本は単体試験のビルドで投入が開くので、投入の後の内容を読み戻す。公開の口の 4 本は製品のビルドの動きを確かめる。
 
 | 試験 | 記録 | 呼ぶ口 | 照らす値 |
 | ---- | ---- | ------ | -------- |
@@ -126,7 +127,10 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 | `zero_length_records_nothing` | 長さ 0 のコピーとクリア、用途の無いバッファへの長さ 0 のクリア | 同上 | `Ok` と件数 0、内容が変わらない、用途の無い側は `InvalidArgument` |
 | `a_buffer_freed_before_submit_rejects_the_submit_and_enqueues_nothing` | 記録の後に `dst`（クリアは対象）を `free` | `free`・`submit` | `InvalidArgument`、通し番号が進まない |
 | `freeing_after_submit_defers_the_release_until_completion` | 確定を止めてコピーを投入し、`src`・`dst` を `free` | `free`・`test_pending_release_count`・`test_pool_len` | 2 つとも解放の保留にあり再利用の一覧は増えず、完了の後に保留が 0 |
-| `copy_and_clear_through_the_public_device_are_recorded_and_submit_is_unsupported` | 公開の `Device` の記録先にコピーとクリア | `Device::memory()`・`Device::queue()` | 別の device のバッファは `DeviceMismatch`、`submit` は `Unsupported { op: "submit", backend: BackendKind::Metal }`、`dst` の読み戻しが投入の前と同じ |
+| `copies_and_clears_through_the_public_device_are_submitted_and_take_effect` | 公開の `Device` の記録先にコピーとクリア | `Device::memory()`・`Device::queue()` | 別の device のバッファは `DeviceMismatch`、`submit` は通し番号 1、`dst` の読み戻しが期待と一致し、`src` は変わらない |
+| `submitted_copies_keep_their_source_after_free_and_run_in_the_given_order` | クリアの記録先とコピーの記録先を渡した順に投入し、直後に `src` を `free` | 同上 | `dst` の読み戻しが、クリアの後にコピーした期待と一致 |
+| `a_dispatch_mixed_with_copies_and_clears_refuses_the_whole_submission` | 1 つの記録先の先頭・中・末尾と、2 つの記録先のどちらかに dispatch | 同上 | `submit`・`submit_many` は `Unsupported { op: "submit", backend: BackendKind::Metal }`、`dst` は投入の前と同じ。続くコピーだけの投入は通し番号 1 |
+| `a_timestamp_or_a_resolve_mixed_with_a_copy_refuses_the_whole_submission` | コピーの後にタイムスタンプの書き込みか解決 | 同上と `Device::query_sets()` | 同じ `Unsupported`、`dst` と解決先は投入の前と同じ。問合せの組を作れない device では、その旨を印字して終わる |
 
 ## 用途で拒むときの下位の API の呼び出し
 

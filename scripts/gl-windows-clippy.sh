@@ -3,7 +3,7 @@
 # - 目的: `cfg(target_os = "windows")` でだけコンパイルされる GL の子モジュールの lint を拾う（TASK-2584 のポインタ）
 # - 前提: rustup の target `x86_64-pc-windows-msvc` が導入済み（無ければ skip せず失敗する。導入は CI の step か手元の rustup）
 # - 終了コード: 0 合格 / 1 clippy の失敗（cargo の非 0 を 1 にそろえる） / 2 誤用・前提の不足
-# 呼び出し元: `make gl-windows-clippy`。CI では流さない。ソースは変更しない。
+# 呼び出し元: `make gl-windows-clippy`、CI の `verify` ジョブ。ソースは変更しない。
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
