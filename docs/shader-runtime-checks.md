@@ -90,7 +90,7 @@ crates/core/tests/shader_runtime_checks.rs:177:fn a_refusal_shows_neither_the_so
 
 | 確かめたこと | 試験 |
 | ------------ | ---- |
-| 指定を渡す口 | `the_four_values_are_distinct`・`a_device_that_accepts_the_input_still_refuses_unbounded_loops`（打ち切りありの組を受ける側） |
+| 指定を渡す口 | `a_device_that_accepts_the_input_still_refuses_unbounded_loops`（打ち切りありの組を受ける側） |
 | 既定の値 | `the_default_has_both_checks` |
 | ループの打ち切りなしの拒否 | `disabling_loop_bounding_is_the_only_rejected_option`・`a_device_that_accepts_the_input_still_refuses_unbounded_loops`・`render_pipelines_refuse_unbounded_loops_in_either_stage`・`a_refusal_shows_neither_the_source_nor_the_entry_point` |
 | 背後実装の答え | `every_backend_table_refuses_the_input_whatever_the_options_are` |
