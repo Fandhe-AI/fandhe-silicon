@@ -48,8 +48,9 @@
 #      同じ module の複数の glob が、同じ名前空間の同じ名前で別の参照先を持ち込むものは、曖昧で使えないので数えない
 #      （同じ参照先が 2 つの glob から来るものは数える。JSON に出ない候補との衝突は分からない）
 #   S5 辿る先の id が index に無い・形が読めないときは終了コード 2。式が `{ _ }` に省かれた値の無い const 引数も同じ
-#      公開の型の別名が、公開のパスを持たない crate 内の型を指すときも 2（JSON にその型の method と trait の実装が出ない）
-#      公開の項目の型から届く、公開のパスを持たない型・trait・型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
+#      公開の型の別名が、公開のパスを持たない crate 内の型を指すときと、公開の項目の型から公開のパスを持たない
+#      crate 内の struct・enum・union へ届くときも 2（JSON にその型の method と trait の実装が出ない）
+#      公開の項目の型から届く、公開のパスを持たない trait・型の別名は、JSON に出る中身を `(unexported)` の鍵で比べる
 #      （両方の版で届くものだけ。片方だけのものは、届く元の項目の差として出る）
 #      引数位置の impl Trait の型引数は名前を比べず、impl Trait と dyn の境界は順序を比べない
 #   S6 enum の variant の宣言順と、repr(C) か整数の repr を持つ型の名前つきフィールドの宣言順を比べる
@@ -61,7 +62,6 @@
 #   dyn Trait 向けの固有の実装と、crate の struct・enum を含まない dyn Trait 向けの外部 trait の実装は、JSON に出ず差分にも出ない。
 #   const 引数の式は JSON にソースの字しか無いので、式の字が同じなら、指す定数の値が変わっても差分に出ない。
 #   型引数と lifetime の名前の変更は、変化として出る。
-#   公開のパスを持たない型の固有の method と trait の実装は、JSON に出ないので比べない。
 #   JSON に出ない項目（#[doc(hidden)] など）と非公開のフィールドとの前後関係も比べない。
 #
 # path・kind は入力の値なので、[A-Za-z0-9_.:-]（--signatures の path は <>&,()[]*'+=!;#? も）以外を ? にして出す。引数のファイルパス・ホストの絶対パス・環境変数の値は出さない。
@@ -518,9 +518,16 @@ class Surface:
         if "path" in v and v.get("id") is not None:
             key = str(v["id"])
             it = self.doc["index"].get(key)
-            # index に無いものは、比べる中身が JSON に無い。
-            if key not in self.paths_of and isinstance(it, dict) and it.get("crate_id") == 0:
-                self.reached.append(key)
+            if key not in self.paths_of:
+                # 公開のパスを持たない型は、rustdoc の JSON の impls が空になり、method の消失を比べられない。
+                local = isinstance(it, dict) and it.get("crate_id") == 0
+                ent = it if local else self.doc["paths"].get(key)
+                if isinstance(ent, dict) and ent.get("crate_id") == 0:
+                    kinds = set(it["inner"]) if local else {ent.get("kind")}
+                    need(not kinds & {"struct", "enum", "union"}, "public item reaches a type without a public path")
+                # index に無いものは、比べる中身が JSON に無い。
+                if local:
+                    self.reached.append(key)
         for x in v.values():
             self.reach(x)
 
@@ -658,6 +665,8 @@ class Surface:
             seen = {}
             key_for = self.show(self.positional(target, names, seen))
             key_trait = self.show_path(self.positional(self.norm(body["trait"]), names, seen))
+            if path is not None:
+                self.reach(body["trait"].get("args"))
             trait = ("!" if body["is_negative"] else "") + key_trait
             types, consts, symbols, features = {}, {}, {}, {}
             # 書かれた method のシグネチャ。trait の宣言より狭い型や緩い境界で実装できるので、trait 側の比較では足りない。
