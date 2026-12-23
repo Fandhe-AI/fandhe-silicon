@@ -42,7 +42,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 ## 本リポでの反映の方針
 
 - 機材の要らないジョブを足す・変える作業は、それを受け持つタスクの PR で行う（ポインタ: TASK-112）
-    - 枠の対象・分類・失敗の扱い・検査と make ターゲットの対応は [ci-device-free-jobs](ci-device-free-jobs.md)（検査と make ターゲットの対応は [ci-device-free-jobs-make-targets](ci-device-free-jobs-make-targets.md)）
+    - 枠の対象・分類・失敗の扱いは [ci-device-free-jobs](ci-device-free-jobs.md)、検査と make ターゲットの対応は [ci-device-free-jobs-make-targets](ci-device-free-jobs-make-targets.md)
 - ジョブを足すときの手順（`ci-complete` の `needs`・必須チェック）は [github-actions](../.claude/rules/github-actions.md) に従う
 
 ## 関連
