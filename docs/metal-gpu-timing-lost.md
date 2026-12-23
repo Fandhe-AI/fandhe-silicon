@@ -15,7 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `[[test]]` の feature | `backend-metal`・`native-blocking-wait`・`fault-injection` | `crates/contract/Cargo.toml` |
 | cfg | `target_os = "macos"`。macOS 以外では 0 件 | 下の「確かめ方」 |
 | `gpu_timing` のほかの device の試験 | `crates/contract/tests/backend_metal_device.rs` の `gpu_timing_` で始まる試験 | `grep -n "fn gpu_timing_" crates/contract/tests/backend_metal_device.rs` |
-| 模擬のロストの口 | `docs/contract-fault-injection.md` の節「Metal の `fault_hooks`（TASK-2932）」 | 同左 |
+| 模擬のロストの口 | `docs/contract-fault-injection-usage.md` の節「Metal の `fault_hooks`（TASK-2932）」 | 同左 |
 
 ## 模擬のロストの後の `gpu_timing` の device の要る試験（1/2）
 

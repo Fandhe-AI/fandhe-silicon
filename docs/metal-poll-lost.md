@@ -14,7 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験のファイル | `crates/contract/tests/backend_metal_poll_lost.rs` | 同左 |
 | `[[test]]` の feature | `backend-metal`・`native-blocking-wait`・`fault-injection` | `crates/contract/Cargo.toml` |
 | cfg | `target_os = "macos"`。macOS 以外では 0 件 | 下の「確かめ方」 |
-| 模擬のロストの口 | `docs/contract-fault-injection.md` の「Metal の `fault_hooks`（TASK-2932）」の節 | 同左 |
+| 模擬のロストの口 | `docs/contract-fault-injection-usage.md` の「Metal の `fault_hooks`（TASK-2932）」の節 | 同左 |
 
 ## 模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）
 
