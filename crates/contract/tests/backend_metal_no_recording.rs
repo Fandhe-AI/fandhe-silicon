@@ -962,6 +962,19 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
     );
 }
 
+/// 製品のビルドで走らせてよい出どころの一覧が空で、投入の照らしがそれを使うことを、ソースの文字列で守る。
+#[test]
+fn backend_metal_no_pipeline_origin_runs_in_product_builds() {
+    assert!(
+        SOURCE.contains("const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];"),
+        "no pipeline origin may run in non-test builds"
+    );
+    assert!(
+        SOURCE.contains("|id| pipelines.origins.get(&id).copied(),"),
+        "commit_records must look up the origin of every recorded pipeline"
+    );
+}
+
 /// 投入は、投入済みの表と、使うバッファの使っている投入の組への登録を、コマンドバッファの確定より前に行う。
 #[test]
 fn backend_metal_submission_is_registered_before_the_commit() {

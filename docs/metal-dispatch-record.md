@@ -265,3 +265,24 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 178 → 179（足したのは 8×8×8 の GEMM の投入と CPU の参照との比べの 1 本。所在は [metal-compile-options](metal-compile-options.md)） | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
 
 TASK-67 の節は [metal-dispatch-record-path](metal-dispatch-record-path.md) に置く。
+
+## パイプラインの出どころの印（TASK-2968 の 1/10）
+
+compute パイプラインの中身の出どころを、作る口が device の表に書き、製品のビルドの投入で照らす。所在は `crates/contract/src/backend_metal.rs`。
+
+| 印（`PipelineOrigin`） | 付ける口 |
+| ---------------------- | -------- |
+| `Bundled` | `native_pipeline`（基盤が同梱するカーネル） |
+| `Caller` | `create_pipeline` と、`register_pipeline_requiring` を通る作成の口（検査つき・要求つき・binary archive と metallib の口。公開の作る口に渡された入力） |
+
+- 照らしは `commit_records_inner` の中で、製品のビルドの投入の門の直前に置く。走らせてよい出どころの一覧 `PRODUCT_RUNNABLE_ORIGINS` は空である
+- 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。1 件でも外れれば投入の全体を断る
+- 製品のビルドの投入の答えは変わらない。コピーとクリアだけの投入は通り、ほかの記録が混ざる投入は同じ値で拒まれる
+
+| 足した試験 | 置き場 | device |
+| ---------- | ------ | ------ |
+| `the_product_list_is_empty_and_refuses_every_origin`・`only_listed_origins_pass_and_one_refused_pipeline_refuses_all` | `mod pipeline_origin_tests` | 不要 |
+| `native_pipelines_record_the_bundled_origin`・`the_public_create_paths_record_the_caller_origin` | `mod imp` の試験 | 要る（`#[ignore]`） |
+| `backend_metal_no_pipeline_origin_runs_in_product_builds` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |
+
+行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 350 → 352（`grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`）。
