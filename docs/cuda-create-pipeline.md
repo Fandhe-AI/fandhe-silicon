@@ -31,9 +31,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 入力 | 返す値 | 試験 |
 | ---- | ------ | ---- |
 | `CudaC` | 通る | `only_cuda_c_is_accepted_and_other_inputs_are_classified` |
-| `Ptx`・知らない variant | `Unsupported { op: "create_pipeline", backend: Cuda }` | 同上 |
+| `Ptx`・`Wgsl`・知らない variant | `Unsupported { op: "create_pipeline", backend: Cuda }` | 同上 |
 | `Msl`・`SpirV`・`Dxil`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` | `ArtifactRejected { kind: "unsupported-input" }` | 同上 |
-| `Wgsl`（WGSL から CUDA C への変換の口の無いビルド） | `Unsupported { op: "create_pipeline", backend: Cuda }`。口のある形は、`slots` の重複、WGSL の検証、変換の順に照らし、通れば `CudaC` と同じ経路に入る | `without_a_translator_the_input_is_not_read`・`accepted_input_goes_to_the_cuda_c_path` |
 | 重複した slot | `InvalidArgument`（重複した最初の番号を載せる） | `duplicate_slots_are_invalid_argument` |
 | ソースの NUL | `ArtifactRejected { kind: "cuda-c" }` | `nul_bytes_are_rejected_before_compilation` |
 | 入口名の NUL | `ArtifactRejected { kind: "function" }` | 同上 |
@@ -233,3 +232,12 @@ make deny (cargo-deny): success
 | ------ | --------------- | ---------- |
 | 「入力の分類と配置の検査（1/4）」の `create_pipeline` が照らす順 | 変わらない。`create_pipeline_with_requirements` は、入力の分類と `slots` の重複の後、NUL のバイトの前に能力を照らす | `pipeline_request_checks_declarations_input_slots_then_capability` |
 | 作るパイプラインの印 | 要求の列が空 → `create_pipeline_with_requirements` で作ると宣言をまとめた列を持つ | `create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements`（device の要る試験） |
+
+## 今の値の補い（base 26cd5acc）
+
+記録時点の表と既存の節は書き換えない。以下は base `26cd5acc` に対するこの変更の後の今の値（TASK-537）。所在は `crates/contract/src/backend_cuda.rs` の `create_pipeline_requiring`・`translate_wgsl`。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「今の値の補い（base 85bc0dbc）」の `Ptx` の行のうち `Wgsl` | `classify_pipeline_input` で `Unsupported` → `create_pipeline_requiring` が `translate_wgsl` へ回す。WGSL から CUDA C への変換の口の無いビルド（差し込みは試験のビルドだけ）は、入力を読まずに `Unsupported { op: "create_pipeline", backend: Cuda }` を返す | `without_a_translator_the_input_is_not_read` |
+| 「入力の分類と配置の検査（1/4）」の `create_pipeline` が照らす順（`Wgsl` の入力） | ロストの照らしの後、要求のまとめ、変換の口の有無、`slots` の重複、WGSL の検証、変換の順。通れば `CudaC` と同じ経路に入る | `without_a_translator_the_input_is_not_read`・`the_earlier_stage_wins`・`inputs_that_fail_validation_are_not_translated`・`translation_failure_carries_only_the_returned_phrase`・`accepted_input_goes_to_the_cuda_c_path`・`requirement_errors_come_before_validation`（device の要る試験） |
