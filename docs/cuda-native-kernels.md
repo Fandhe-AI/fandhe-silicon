@@ -149,6 +149,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 - 剰余の右辺の `m` は、`check_operands` と `precheck_native_run` が 0 を拒む。
 - 共有メモリは総和だけが使い、N は 32 バイト（8 × 4）、G は 1024 バイト（256 × 4）。大きさはソースの宣言で決まり、`dispatch_ex` の共有メモリの指定は空。
 - 束縛は、入力 0..k（`const` のポインタ）・出力 k・印 k+1・定数 k+2。カーネルの引数の並びと同じ。
+- 定数の `Params` の欄の順と幅は、`native_kernels.cu` の構造体（`n`・`m`・`base_group` が 64 ビット、`phase`・`pad` が 32 ビット）と、ホストの `native_params_bytes` が組む 32 バイト（`pad` に当たる末尾の 4 バイトは 0）で同じ。ホストのバイト列は `backend_cuda::native_kernel_tests` の `params_bytes_follow_the_declared_layout` が固定する。
 - 出力と印は、ほかの引数と同じバッファを `check_operands` が拒む。同じ要素を複数の thread が触る所は、atomic の加算の phase 1 の `out` だけで、`atomicAdd`（N）か `atomicCAS`（G）を使う。phase 0 の `out[i]` は普通の書き込みで、1 つの要素に 1 つの thread だけが書き、phase 1 とは別の dispatch になる（1 つの記録に phase 0、phase 1 の順に入れ、`submit` が記録の順に 1 つの stream へ積む）。共有メモリは段ごとにバリアで分け、1 つの段の中では、ほかの thread が書く要素を読まない。
 - 経路 `Native` は、鍵の答えが S2〜S6 でなければ、投入の前に `Unsupported` を返す。
 
