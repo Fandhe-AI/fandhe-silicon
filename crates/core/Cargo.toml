@@ -12,7 +12,9 @@ publish.workspace = true
 # テスト・検証専用（本番ビルドに含めない。default にも入れない）。
 # 置き場と feature 名の説明は docs/parity-tool.md の「所在」。
 [features]
-test-support = []
+# 同期の request の口（device::DeviceProvider）を載せる。既定は無効で、test-support と契約の crate の背後実装の feature が有効にする。
+sync-request = []
+test-support = ["sync-request"]
 # 故障の差し込み口（テスト専用。default にも本番の組にも入れない。説明は docs/contract-fault-injection.md）。
 fault-injection = []
 # download_blocking（ブロッキング待ちの取り出し）と native_kernel の口（Device::native_kernels）を載せる。native 向けで、既定にも本番の組にも入れない。

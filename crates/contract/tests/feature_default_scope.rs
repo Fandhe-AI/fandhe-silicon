@@ -16,7 +16,7 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 9] = [
+const OFF_BY_DEFAULT: [&str; 10] = [
     "backend-metal",
     "backend-vulkan",
     "backend-cuda",
@@ -26,6 +26,7 @@ const OFF_BY_DEFAULT: [&str; 9] = [
     "native-blocking-wait",
     "vulkan-shader-arith",
     "native-handles",
+    "sync-request",
 ];
 const TEST_ONLY: [&str; 5] = [
     "test-support",
@@ -372,6 +373,16 @@ fn violations(map: &Features) -> Vec<String> {
             v.push(format!("native-handles is reachable from {label}"));
         }
     }
+    // 背後実装の feature は sync-request に届き、CPU だけの本番の組（PRODUCTION_SETS の先頭）は届かない。
+    for name in map.keys().filter(|n| n.starts_with("backend-")) {
+        let roots = [name.clone()];
+        if !closure(map, &roots, &mut Vec::new()).contains("sync-request") {
+            v.push(format!("{name} must reach sync-request"));
+        }
+    }
+    if closure(map, &split_set(PRODUCTION_SETS[0]), &mut Vec::new()).contains("sync-request") {
+        v.push("sync-request is reachable from the CPU-only production set".into());
+    }
     match map.get("artifact-inspection") {
         Some(l) if l.iter().any(|i| i == "backend-metal") => {}
         _ => v.push("artifact-inspection must require backend-metal".into()),
@@ -646,5 +657,27 @@ fn control_native_handles_implied_by_production_set_member() {
                 .push("native-handles".into())
         },
         "backend-metal -> native-handles",
+    );
+}
+
+#[test]
+fn control_backend_feature_loses_sync_request() {
+    assert_caught(
+        |m| {
+            m.get_mut("backend-gl")
+                .unwrap()
+                .retain(|i| i != "sync-request")
+        },
+        "backend-gl without sync-request",
+    );
+}
+
+#[test]
+fn control_sync_request_implied_by_cpu_only_set() {
+    let mut m = real();
+    m.get_mut("cpu-ops").unwrap().push("sync-request".into());
+    assert!(
+        violations(&m)
+            .contains(&"sync-request is reachable from the CPU-only production set".to_string())
     );
 }
