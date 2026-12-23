@@ -131,6 +131,16 @@ fn invalid(msg: &str) -> ContractError {
     ContractError::InvalidArgument(msg.to_string())
 }
 
+/// 2 つのハンドルが同じバッファを指すとき `true`。
+///
+/// 世代・識別子・device の識別子の 3 つで照らす。大きさと用途は見ない。識別子は device ごとの番号なので、
+/// device の識別子が違えば別のバッファ。
+fn same_buffer(a: &BufferHandle, b: &BufferHandle) -> bool {
+    a.__backend_generation() == b.__backend_generation()
+        && a.__backend_id() == b.__backend_id()
+        && a.__backend_device_id() == b.__backend_device_id()
+}
+
 impl NativeKernelRequest {
     /// 出力の要素数。f16 の積和は `n`、総和は `n` を 256 で切り上げた数、atomic の加算は `m`。
     ///
@@ -150,7 +160,8 @@ impl NativeKernelRequest {
     /// 要求の値とバッファの本数・大きさを device に触らず検査する。
     ///
     /// 順は、`m` の有無、`n == 0`、`m == Some(0)`、バイト数のあふれ、`max_buffer_bytes` の超過、入力の本数、
-    /// 入力・出力・印の大きさの不足。外れは全て `InvalidArgument`。
+    /// 入力・出力・印の大きさの不足、出力か印がほかの引数と同じバッファ。外れは全て `InvalidArgument`。
+    /// 入力どうしが同じバッファなのは通す。
     pub fn check_operands(
         &self,
         inputs: &[&BufferHandle],
@@ -186,6 +197,12 @@ impl NativeKernelRequest {
         }
         if marker.size() < MARKER_BYTES {
             return Err(invalid("marker buffer is smaller than 4 bytes"));
+        }
+        if inputs.iter().any(|b| same_buffer(b, output)) {
+            return Err(invalid("output buffer is also an input buffer"));
+        }
+        if same_buffer(marker, output) || inputs.iter().any(|b| same_buffer(b, marker)) {
+            return Err(invalid("marker buffer is also an input or output buffer"));
         }
         Ok(())
     }
