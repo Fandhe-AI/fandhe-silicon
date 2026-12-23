@@ -71,7 +71,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | `CollectiveCompletion::poll` | 完了の値 | 待たずに `CollectiveStatus`（`Pending`・`Complete`）か、失敗の `Err` |
 | `CollectiveCompletion::wait_blocking` | `Option<Duration>` | 終わるまで待って `Ok` か `Err`。上限を超えると `Timeout` |
 
-- `report_done` が `size` 回そろうと `Complete`。`report_failed` が 1 回でもあれば、直後から `poll` は先着の `error` を `Err` で返す。
+- 報告の対象の rank の `report_done` がそろうと `Complete`。対象は、`Send`・`Receive` では組の 2 rank、ほかは group の全部の rank。`report_failed` が 1 回でもあれば、直後から `poll` は先着の `error` を `Err` で返す。
 - `Err(Timeout)` の後も `poll` は `Pending` で、待ちを呼び直せる。`limit` が `None` の呼び出しに `Timeout` は無い。
 - `CollectiveCompletion` は `Clone` を持たない（rustdoc の例。`E0277`）。
 - `CollectiveCompletion` の `Debug` の出力のフィールドは `group` と `size`（`completion_debug_shows_only_the_group_name_and_size`）。
@@ -84,7 +84,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | -- | ---- |
 | `__BackendCollectiveOperation::__backend_new` | group と操作の名前から 1 回分を作る。group は借り続けない |
 | `completion` | 同じ状態を見る完了の値を返す |
-| `report_done`・`report_failed` | rank の結果を 1 回だけ受ける。`rank >= size` と 2 回目は `InvalidArgument` |
+| `report_done`・`report_failed` | rank の結果を 1 回だけ受ける。`rank >= size`、報告の対象でない rank、2 回目は `InvalidArgument` |
 | 手放し | 報告していない rank が残り、失敗が無ければ `BackendFailure`（`backend` は rank 0 の device の種類） |
 | `__BackendCollectiveUses::record` | バッファを使う集合通信を載せる |
 | `__BackendCollectiveUses::check` | 投入がバッファを使えるかを返す（下の表） |

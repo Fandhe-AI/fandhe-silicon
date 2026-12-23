@@ -717,3 +717,7 @@ required-features = ["wgsl"]
 [[test]]
 name = "collective_match"
 required-features = ["test-support"]
+
+[[test]]
+name = "collective_ops"
+required-features = ["test-support"]

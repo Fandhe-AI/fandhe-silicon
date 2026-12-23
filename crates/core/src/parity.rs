@@ -13,6 +13,7 @@ pub mod binary16;
 #[cfg(feature = "graphics")]
 pub mod blend_reference;
 pub mod case_inputs;
+pub mod collective_reference;
 pub mod complex_reference;
 pub mod cpu_reference;
 pub mod fallback_compare;
