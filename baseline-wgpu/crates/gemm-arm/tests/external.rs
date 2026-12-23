@@ -12,7 +12,7 @@ use baseline_wgpu_gemm_arm::external::{
 };
 use baseline_wgpu_gemm_arm::layout::{LayoutError, tiled_constants_bytes, tiled_workgroup_count};
 use fandhe_silicon_core::hash::sha256_bytes;
-use fandhe_silicon_core::parity::gemm_inputs::GemmGateRow;
+use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
 
 /// 試験ごとの一時ディレクトリ。Drop で消す。
 struct Scratch(PathBuf);
@@ -59,11 +59,16 @@ fn lookup_of(path: &Path, digest: &str) -> impl Fn(&str) -> Option<OsString> {
     }
 }
 
-/// 本文を一時ファイルに書き、計算した sha256 を添えて受け取りを試みる。
+/// 本文を一時ファイルに書き、計算した sha256 を添えて、f32 のセルの受け取りを試みる。
 fn load(bytes: &[u8]) -> Result<ExternalWgsl, ExternalWgslError> {
+    load_for(GemmInputDtype::F32, bytes)
+}
+
+/// [`load`] と同じ手順で、`input` のセルの受け取りを試みる。
+fn load_for(input: GemmInputDtype, bytes: &[u8]) -> Result<ExternalWgsl, ExternalWgslError> {
     let scratch = Scratch::new();
     let path = scratch.write("kernel.wgsl", bytes);
-    ExternalWgsl::from_lookup(lookup_of(&path, &hex(&sha256_bytes(bytes))))
+    ExternalWgsl::from_lookup(input, lookup_of(&path, &hex(&sha256_bytes(bytes))))
 }
 
 /// 形の検査を通る合成の WGSL。束縛の無い `var<workgroup>` を 1 つ持つ。
@@ -111,15 +116,15 @@ fn missing_values_are_reported() {
     let only_digest = |name: &str| (name == KERNEL_SHA256_ENV).then(|| OsString::from(&digest));
     let neither = |_: &str| None;
     assert_eq!(
-        ExternalWgsl::from_lookup(only_path).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, only_path).unwrap_err(),
         ExternalWgslError::Missing
     );
     assert_eq!(
-        ExternalWgsl::from_lookup(only_digest).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, only_digest).unwrap_err(),
         ExternalWgslError::Missing
     );
     assert_eq!(
-        ExternalWgsl::from_lookup(neither).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, neither).unwrap_err(),
         ExternalWgslError::Missing
     );
 }
@@ -138,7 +143,7 @@ fn malformed_digests_are_rejected() {
     ];
     for digest in cases {
         assert_eq!(
-            ExternalWgsl::from_lookup(lookup_of(&path, &digest)).unwrap_err(),
+            ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&path, &digest)).unwrap_err(),
             ExternalWgslError::InvalidDigest
         );
     }
@@ -157,7 +162,7 @@ fn non_utf8_digest_is_rejected() {
         _ => None,
     };
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup).unwrap_err(),
         ExternalWgslError::InvalidDigest
     );
 }
@@ -170,7 +175,7 @@ fn digest_mismatch_is_rejected() {
     let first = if digest.starts_with('0') { "1" } else { "0" };
     digest.replace_range(0..1, first);
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup_of(&path, &digest)).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&path, &digest)).unwrap_err(),
         ExternalWgslError::DigestMismatch
     );
 }
@@ -181,11 +186,11 @@ fn missing_path_and_directory_are_unreadable() {
     let digest = hex(&sha256_bytes(GOOD.as_bytes()));
     let missing = scratch.0.join("absent.wgsl");
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup_of(&missing, &digest)).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&missing, &digest)).unwrap_err(),
         ExternalWgslError::Unreadable
     );
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup_of(&scratch.0, &digest)).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&scratch.0, &digest)).unwrap_err(),
         ExternalWgslError::Unreadable
     );
 }
@@ -215,7 +220,7 @@ fn checks_run_in_a_fixed_order() {
     // 形の誤りの sha と存在しないパス: sha の形が先。
     let missing = scratch.0.join("absent.wgsl");
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup_of(&missing, "zz")).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&missing, "zz")).unwrap_err(),
         ExternalWgslError::InvalidDigest
     );
     // 上限超えで sha が合う: 上限が先（形の検査まで進まない）。
@@ -224,7 +229,7 @@ fn checks_run_in_a_fixed_order() {
     // UTF-8 でなく sha が違う: sha の照合が先。
     let path = scratch.write("bad.bin", &[0xff, 0xfe]);
     assert_eq!(
-        ExternalWgsl::from_lookup(lookup_of(&path, &digest)).unwrap_err(),
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&path, &digest)).unwrap_err(),
         ExternalWgslError::DigestMismatch
     );
 }
@@ -339,7 +344,8 @@ fn errors_do_not_print_values() {
     let text = format!("{GOOD}\nfn {marker}( {{ bad");
     let path = scratch.write("kernel.wgsl", text.as_bytes());
     let digest = hex(&sha256_bytes(text.as_bytes()));
-    let err = ExternalWgsl::from_lookup(lookup_of(&path, &digest)).unwrap_err();
+    let err =
+        ExternalWgsl::from_lookup(GemmInputDtype::F32, lookup_of(&path, &digest)).unwrap_err();
     for shown in [format!("{err}"), format!("{err:?}")] {
         assert!(!shown.contains(marker));
         assert!(!shown.contains(&digest));
@@ -408,4 +414,55 @@ fn launch_shape_overflow_is_an_error() {
     );
     assert!(tiled_workgroup_count(u32::MAX as usize, u32::MAX as usize).is_ok());
     assert!(tiled_constants_bytes(u32::MAX as usize, 1, 1).is_ok());
+}
+
+/// 合成の WGSL の A・B だけを f16 にしたもの。
+fn good_f16() -> String {
+    let text = GOOD
+        .replace("a: array<f32>", "a: array<f16>")
+        .replace("b: array<f32>", "b: array<f16>")
+        .replace("a[0] + b[0]", "f32(a[0]) + f32(b[0])");
+    format!("enable f16;\n{text}")
+}
+
+#[test]
+fn the_operand_type_follows_the_cell_dtype() {
+    use GemmInputDtype::{F16Acc, F32};
+    let f16 = good_f16();
+    let loaded = load_for(F16Acc, f16.as_bytes()).expect("accepted");
+    assert_eq!(loaded.text(), f16);
+    // f32 のソースは f16acc のセルで、f16 のソースは f32 のセルで断る。
+    assert_eq!(
+        load_for(F16Acc, GOOD.as_bytes()).unwrap_err(),
+        ExternalWgslError::Bindings
+    );
+    assert_eq!(
+        load_for(F32, f16.as_bytes()).unwrap_err(),
+        ExternalWgslError::Invalid
+    );
+    // A・B の片方だけが f16 のものと、C まで f16 のものも断る。
+    for (from, to) in [
+        ("a: array<f16>", "a: array<f32>"),
+        ("b: array<f16>", "b: array<f32>"),
+    ] {
+        let text = f16.replace(from, to);
+        assert_ne!(text, f16);
+        assert_eq!(
+            load_for(F16Acc, text.as_bytes()).unwrap_err(),
+            ExternalWgslError::Bindings
+        );
+    }
+    let text = f16
+        .replace("c: array<f32>", "c: array<f16>")
+        .replace("tile[0] + f32(dims.m)", "f16(tile[0])");
+    assert_eq!(
+        load_for(F16Acc, text.as_bytes()).unwrap_err(),
+        ExternalWgslError::Bindings
+    );
+    // `enable f16;` の無いものは解析で断る。
+    let text = f16.replace("enable f16;\n", "");
+    assert_eq!(
+        load_for(F16Acc, text.as_bytes()).unwrap_err(),
+        ExternalWgslError::Parse
+    );
 }

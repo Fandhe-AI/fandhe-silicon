@@ -46,6 +46,7 @@
 //!
 //! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
 //! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
+//! `Profile::Graphics` の device の要件は `docs/vulkan-graphics-device.md`（TASK-870 のポインタ）。
 //!
 //! テクスチャの形式の鍵（`texformat:<形式>`）は子モジュール `format_query` の別の表で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性から決める（TASK-1322 のポインタ。説明は `docs/vulkan-texture-format-query.md`）。
@@ -374,6 +375,7 @@ fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
 /// Vulkan でない背後実装・`CpuOnly`・feature `graphics` の無いビルドの `Graphics` は
 /// `InvalidCombination`、`Shared`・`Imported` は `Unsupported` で拒む。検査を通った要求には
 /// device を作って返し、作る途中の失敗は `DeviceUnavailable("<呼び出し>: <エラー>")` で返す。
+/// `Graphics` の要件（queue family・実効の版 1.3 以上・`dynamicRendering`）を欠く GPU も `DeviceUnavailable`。
 /// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VulkanDeviceProvider;
@@ -533,7 +535,6 @@ fn select_queue_family(
 /// `Profile::Graphics` 以外は `Ok(false)`。`read_feature` を呼ぶのは、`Profile::Graphics` で実効の版が
 /// 1.3 以上のときだけで、呼び出しは 1 回。
 /// `Profile::Graphics` で版が 1.3 未満か、`read_feature` が偽を返すと `DeviceUnavailable`。
-#[cfg_attr(not(any(test, feature = "fault-injection")), allow(dead_code))]
 fn required_dynamic_rendering(
     profile: Profile,
     effective_version: u32,
@@ -3436,8 +3437,8 @@ fn device_extension_names(
 
 /// 要求どおりの device を作る。`VulkanDeviceProvider::request` から検査の後に呼ばれる。
 ///
-/// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質・
-/// queue family・機能の読み取り → device → command pool。どこで失敗しても、作り終えた分は `Native` の
+/// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質の読み取り →
+/// queue family の選択 → 描画の device の要件の照らし → 機能の読み取り → device → command pool。どこで失敗しても、作り終えた分は `Native` の
 /// `Drop` が解放する。instance の版の問合せの失敗（関数の無い 1.0 のローダを除く）は `vk_failure` で写して返す。
 fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let exhausted = || ContractError::DeviceUnavailable("device counter space is exhausted".into());
@@ -3585,6 +3586,16 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .get_physical_device_queue_family_properties(physical)
     };
     let family = select_queue_family(&families, req.profile)?;
+    let effective_version = effective_api_version(instance_version, properties.api_version);
+    let dynamic_rendering = required_dynamic_rendering(req.profile, effective_version, || {
+        physical_features::read_features2(
+            &native.instance,
+            physical,
+            effective_version,
+            physical_features::Features2Plan::dynamic_rendering_only(),
+        )
+        .dynamic_rendering
+    })?;
     let query = query::capture(&families, family, &properties.limits);
 
     // SAFETY: `physical` はこの instance の物理 device。
@@ -3729,6 +3740,14 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     } else {
         device_info
     };
+    // `dynamicRendering` を有効にする構造体（1.3 core。要件の照らしを通った描画の device だけ。拡張は要らない）。
+    let mut dynamic_rendering_features =
+        vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
+    let device_info = if dynamic_rendering {
+        device_info.push_next(&mut dynamic_rendering_features)
+    } else {
+        device_info
+    };
     let device_info = if extension_names.is_empty() {
         device_info
     } else {
@@ -3746,6 +3765,9 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // `pNext` に入る `VkPhysicalDeviceSamplerYcbcrConversionFeatures`（1.1 core）も同じで、同じ物理 device の
     // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値。実効の版が 1.1 以上のときだけ読むので拡張は要らず、
     // 鎖に `VkPhysicalDeviceVulkan11Features` は無く、型の重複は無い。
+    // `pNext` に入る `VkPhysicalDeviceDynamicRenderingFeatures`（1.3 core）は、`Profile::Graphics` で、実効の版が 1.3 以上、
+    // 同じ物理 device の `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値で、拡張は要らない。
+    // 鎖に `VkPhysicalDeviceVulkan13Features` は無く、型の重複は無い。
     // 拡張は、float の atomic の加算を有効にするとき（feature `vulkan-shader-arith` のビルド）と、版が 1.3 未満で
     // HDR の機能を有効にするとき、64 ビット整数の image atomic を有効にするときだけで、いずれも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に

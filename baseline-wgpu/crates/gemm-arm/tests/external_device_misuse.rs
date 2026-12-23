@@ -46,6 +46,26 @@ fn binary16_inputs_are_refused() {
 }
 
 #[test]
+fn f32_inputs_are_refused_on_an_f16acc_cell() {
+    let row = GemmGateRow::Odd37x41x53;
+    let c = cell(GemmGateArm::G1, row, GemmInputDtype::F16Acc);
+    assert!(matches!(
+        run_g1(c, &f32_inputs(row)),
+        Err(ArmError::InputMismatch)
+    ));
+}
+
+#[test]
+fn binary16_input_of_another_row_is_refused_on_an_f16acc_cell() {
+    let GateInputs::F32(i) = f32_inputs(GemmGateRow::Odd37x41x53) else {
+        unreachable!()
+    };
+    let inputs = GateInputs::Binary16(i.to_binary16().expect("binary16"));
+    let c = cell(GemmGateArm::G1, GemmGateRow::Sq512, GemmInputDtype::F16Acc);
+    assert!(matches!(run_g1(c, &inputs), Err(ArmError::LengthMismatch)));
+}
+
+#[test]
 fn input_of_another_row_is_refused() {
     let c = cell(
         GemmGateArm::G1,
@@ -77,22 +97,32 @@ fn spawn_child(test: &str, validation: bool) -> bool {
     cmd.status().expect("spawn").success()
 }
 
-fn valid_request() -> (GemmGateCell, GateInputs) {
+/// f32 のセルと f16acc のセルの、正しい入力。
+fn valid_requests() -> [(GemmGateCell, GateInputs); 2] {
     let row = GemmGateRow::Odd37x41x53;
-    (
-        cell(GemmGateArm::G1, row, GemmInputDtype::F32),
-        f32_inputs(row),
-    )
+    let f32s = generate_f32(row).expect("inputs");
+    let half = f32s.to_binary16().expect("binary16");
+    [
+        (
+            cell(GemmGateArm::G1, row, GemmInputDtype::F32),
+            GateInputs::F32(f32s),
+        ),
+        (
+            cell(GemmGateArm::G1, row, GemmInputDtype::F16Acc),
+            GateInputs::Binary16(half),
+        ),
+    ]
 }
 
 #[test]
 fn validation_layer_is_required() {
     if std::env::var_os(CHILD_MARK).is_some() {
-        let (c, inputs) = valid_request();
-        assert!(matches!(
-            run_g1(c, &inputs),
-            Err(ArmError::ValidationLayerRequired)
-        ));
+        for (c, inputs) in valid_requests() {
+            assert!(matches!(
+                run_g1(c, &inputs),
+                Err(ArmError::ValidationLayerRequired)
+            ));
+        }
         return;
     }
     assert!(spawn_child("validation_layer_is_required", false));
@@ -101,11 +131,12 @@ fn validation_layer_is_required() {
 #[test]
 fn missing_source_is_reported_before_a_device() {
     if std::env::var_os(CHILD_MARK).is_some() {
-        let (c, inputs) = valid_request();
-        assert!(matches!(
-            run_g1(c, &inputs),
-            Err(ArmError::Source(ExternalWgslError::Missing))
-        ));
+        for (c, inputs) in valid_requests() {
+            assert!(matches!(
+                run_g1(c, &inputs),
+                Err(ArmError::Source(ExternalWgslError::Missing))
+            ));
+        }
         return;
     }
     assert!(spawn_child(
