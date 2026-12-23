@@ -3,7 +3,7 @@
 #
 # PATH の先頭に置く偽の cargo で判定・引数・環境変数・出力を確かめ、次に一時 workspace（本体と lib.sh と
 # `crates/` の写し）で実物の cargo による全行の検査と、子の `cfg` を 1 行外す陽性対照 2 つを通す。
-# 呼び出し元: `make test-gl-target-check`（直接実行も可）。CI では流さない。
+# 呼び出し元: `make test-gl-target-check`（直接実行も可）、CI の `verify` ジョブ。
 # 要るもの: bash・cargo と x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc の target（未導入は失敗にし、
 #   skip しない。target は導入しない）。ネットワーク不要・リポジトリのファイルは変更しない。
 #

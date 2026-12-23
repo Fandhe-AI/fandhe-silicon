@@ -54,10 +54,10 @@ cat <<'EOF'
   profile-dep-graph-positive-control scripts/profile-dep-graph-positive-control.sh  profile-dep-graph-check の陽性対照。判定の名前の一覧に実物の依存グラフへ載っている名前を 1 件足して流し、全プロファイルで違反が出ることを確かめる（make deny も呼ぶ。bash + python3 + cargo + git）
   test-profile-dep-graph-positive-control scripts/test-profile-dep-graph-positive-control.sh  profile-dep-graph-positive-control 自体の回帰テスト（偽の内側の検査と実物のリポジトリ。bash + python3 + cargo + git）
   darwin-clippy   scripts/darwin-clippy.sh      macOS 向け（aarch64-apple-darwin）の clippy（-D warnings）を Linux でも流す型検査（cargo + rustup の target。CI の verify ジョブも実行する）
-  gl-target-check scripts/gl-target-check.sh    GL の背後実装のモジュールの型検査を 2 つの target（x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）で流す（cargo + rustup の target。未導入は失敗。CI では流さない）
-  test-gl-target-check scripts/test-gl-target-check.sh  gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI では流さない）
-  gl-windows-clippy scripts/gl-windows-clippy.sh  Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を契約の crate の backend-gl だけの組で流す（cargo + rustup の target。リンクしない・未導入は失敗。CI では流さない）
-  test-gl-windows-clippy scripts/test-gl-windows-clippy.sh  gl-windows-clippy 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI では流さない）
+  gl-target-check scripts/gl-target-check.sh    GL の背後実装のモジュールの型検査を 2 つの target（x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）で流す（cargo + rustup の target。未導入は失敗。CI の verify ジョブも実行する）
+  test-gl-target-check scripts/test-gl-target-check.sh  gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI の verify ジョブも実行する）
+  gl-windows-clippy scripts/gl-windows-clippy.sh  Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を契約の crate の backend-gl だけの組で流す（cargo + rustup の target。リンクしない・未導入は失敗。CI の verify ジョブも実行する）
+  test-gl-windows-clippy scripts/test-gl-windows-clippy.sh  gl-windows-clippy 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI の verify ジョブも実行する）
   profile-test-count-check scripts/profile-test-count-check.sh  stub_device_profiles を 3 つのプロファイルの組に test-support を足して流し、通った本数と graphics_ の試験の本数を期待と照らす検査（bash + cargo。CI の verify・verify-macos ジョブも実行する）
   test-profile-test-count-check scripts/test-profile-test-count-check.sh  profile-test-count-check 自体の回帰テスト（合成の build-profiles.sh と偽の cargo。bash。CI の verify ジョブも実行する）
   baseline-positive-control scripts/baseline-positive-control.sh  比較基準の別 workspace に依存グラフの検査と公開 API の検査を当てる陽性対照（狭い定義・広い定義・公開 API のそれぞれが 1 件以上で合格・どれか 0 件なら失敗・読めない入力や誤用は終了コード 2。件数は record: の行。bash + python3 + cargo + git・make deny には含めない・CI の deny ジョブが make deny の後に呼ぶ）
