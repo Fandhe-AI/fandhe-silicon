@@ -1,11 +1,23 @@
-//! 集合通信の CPU の参照を固定の値で確かめる公開テスト（TASK-1802）。
+//! 集合通信の CPU の参照を固定の値で確かめ、模擬の参加者の結果と比べる公開テスト（TASK-1802）。
+//!
+//! 模擬の仕事は、参照とは逆の rank の順に、要素の型の精度のまま合わせる。
 
-use fandhe_silicon_core::collective::ReduceOp;
+use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::collective::{
+    __BackendCollectiveBuffer, __BackendCollectiveMatcher, __BackendCollectiveUses,
+    CollectiveGroup, CollectiveRange, CollectiveRequest, CollectiveStatus, ReduceOp,
+};
+use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::DType;
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::parity::binary16::{binary16_bits_to_f32, f32_to_binary16_bits};
 use fandhe_silicon_core::parity::collective_reference::{
     reference_all_gather, reference_all_reduce, reference_copy_from_rank, reference_reduce_scatter,
 };
+use fandhe_silicon_core::parity::special_values::compare_f32_with_special_values;
+use fandhe_silicon_core::parity::tolerance::T1;
+use fandhe_silicon_core::stub_device::StubDevice;
 
 fn f32s(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -34,6 +46,18 @@ fn slices(inputs: &[Vec<u8>]) -> Vec<&[u8]> {
     inputs.iter().map(Vec::as_slice).collect()
 }
 
+#[track_caller]
+fn assert_same(dtype: DType, reference: &[u8], actual: &[u8]) {
+    let (reference, actual) = match dtype {
+        DType::F32 => (read_f32(reference), read_f32(actual)),
+        DType::F16 => (read_f16(reference), read_f16(actual)),
+        _ => return assert_eq!(reference, actual),
+    };
+    let compared = compare_f32_with_special_values(&reference, &actual, T1).expect("lengths");
+    assert!(compared.is_match(), "{reference:?} {actual:?}");
+}
+
+// MEM-158
 #[test]
 fn reduction_references_have_fixed_values() {
     use ReduceOp::{Max, Mean, Min, Sum};
@@ -160,4 +184,237 @@ fn references_reject_unusable_inputs() {
     assert_invalid(reference_copy_from_rank(&[], 0));
     assert_invalid(reference_copy_from_rank(&[&[], &[]], 0));
     assert_invalid(reference_copy_from_rank(&[&[0; 4], &[0; 8]], 0));
+}
+
+/// 要素の型の精度のまま合わせる 1 歩。
+fn step(dtype: DType, op: ReduceOp, a: &[u8], b: &[u8]) -> Vec<u8> {
+    let float = |x: f32, y: f32| match op {
+        ReduceOp::Sum | ReduceOp::Mean => x + y,
+        _ if x.is_nan() || y.is_nan() => f32::NAN,
+        ReduceOp::Max => x.max(y),
+        ReduceOp::Min => x.min(y),
+    };
+    let word = |x: [u8; 4], y: [u8; 4]| match (dtype, op) {
+        (DType::F32, _) => float(f32::from_le_bytes(x), f32::from_le_bytes(y)).to_le_bytes(),
+        (_, ReduceOp::Sum) => u32::from_le_bytes(x)
+            .wrapping_add(u32::from_le_bytes(y))
+            .to_le_bytes(),
+        (DType::U32, _) => {
+            let (x, y) = (u32::from_le_bytes(x), u32::from_le_bytes(y));
+            if (x > y) == (op == ReduceOp::Max) {
+                x
+            } else {
+                y
+            }
+            .to_le_bytes()
+        }
+        _ => {
+            let (x, y) = (i32::from_le_bytes(x), i32::from_le_bytes(y));
+            if (x > y) == (op == ReduceOp::Max) {
+                x
+            } else {
+                y
+            }
+            .to_le_bytes()
+        }
+    };
+    if dtype == DType::F16 {
+        let pairs = read_f16(a).into_iter().zip(read_f16(b));
+        return pairs
+            .flat_map(|(x, y)| f32_to_binary16_bits(float(x, y)).to_le_bytes())
+            .collect();
+    }
+    let pairs = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+    pairs.flat_map(|(x, y)| word(*x, *y)).collect()
+}
+
+fn reduce(inputs: &[Vec<u8>], dtype: DType, op: ReduceOp) -> Vec<u8> {
+    let sum = inputs
+        .iter()
+        .rev()
+        .cloned()
+        .reduce(|a, b| step(dtype, op, &a, &b))
+        .expect("inputs");
+    if op != ReduceOp::Mean {
+        return sum;
+    }
+    let count = inputs.len() as f32;
+    match dtype {
+        DType::F32 => f32s(&read_f32(&sum).iter().map(|v| v / count).collect::<Vec<_>>()),
+        _ => f16s(
+            &read_f16(&sum)
+                .iter()
+                .map(|v| f32_to_binary16_bits(v / count))
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Reduce(DType, ReduceOp),
+    Gather,
+    Scatter(DType),
+    Copy(u32),
+    /// 送り元と送り先。
+    Send(u32, u32),
+}
+
+/// `inputs[r]` を rank `r` が投入し、終わった後の rank ごとの出力を返す。
+fn run(inputs: &[Vec<u8>], op: Op) -> Vec<Vec<u8>> {
+    let count = inputs.len();
+    let devices: Vec<StubDevice> = (0..count)
+        .map(|_| {
+            StubDevice::new(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::Shared,
+            })
+        })
+        .collect();
+    let borrowed: Vec<&dyn Device> = devices.iter().map(|d| d as &dyn Device).collect();
+    let group = CollectiveGroup::new("workers", &borrowed).expect("group");
+    let mut matcher = __BackendCollectiveMatcher::__backend_new(&group);
+    let len = inputs[0].len();
+    let out_len = match op {
+        Op::Gather => len * count,
+        Op::Scatter(_) => len / count,
+        _ => len,
+    };
+    let mut completions = Vec::new();
+    let mut outputs = Vec::new();
+    for (rank, _) in (0u32..).zip(inputs) {
+        if matches!(op, Op::Send(from, to) if rank != from && rank != to) {
+            continue;
+        }
+        let handle = |id, len: usize| {
+            let len = len as u64;
+            BufferHandle::__backend_new(1, id, u64::from(rank), len, BufferUsage::STORAGE)
+        };
+        let (input, output) = (handle(1, len), handle(2, out_len));
+        let whole = |buffer| CollectiveRange {
+            buffer,
+            offset: 0,
+            size: BufferHandle::size(buffer),
+        };
+        let request = match op {
+            Op::Reduce(dtype, op) => CollectiveRequest::AllReduce {
+                range: whole(&input),
+                dtype,
+                op,
+            },
+            Op::Gather => CollectiveRequest::AllGather {
+                input: whole(&input),
+                output: whole(&output),
+            },
+            Op::Scatter(dtype) => CollectiveRequest::ReduceScatter {
+                input: whole(&input),
+                output: whole(&output),
+                dtype,
+            },
+            Op::Copy(source) => CollectiveRequest::CopyFromRank {
+                range: whole(&input),
+                source,
+            },
+            Op::Send(from, to) if rank == from => CollectiveRequest::Send {
+                range: whole(&input),
+                to,
+            },
+            Op::Send(from, _) => CollectiveRequest::Receive {
+                range: whole(&input),
+                from,
+            },
+        };
+        // 背後実装は、ハンドルの値ではなく自分の記録で答える。
+        let resolve = |handle: &BufferHandle| {
+            Ok::<_, ContractError>(__BackendCollectiveBuffer {
+                byte_len: handle.size(),
+                allocation: (handle.__backend_device_id(), handle.__backend_id()),
+            })
+        };
+        let uses = __BackendCollectiveUses::default();
+        let participant = group.participant(rank).expect("rank");
+        let (completion, matched) = matcher
+            .submit(&participant, &request, &resolve, &uses, &[], rank)
+            .expect("accepted");
+        completions.push(completion);
+        if let Some(matched) = matched {
+            // 投入のときに渡した rank で、そろった仕事の入力を引く。
+            let ranks = matched.payloads.iter().map(|rank| *rank as usize);
+            let held: Vec<_> = ranks.clone().map(|rank| inputs[rank].clone()).collect();
+            outputs = (0..held.len())
+                .map(|at| match op {
+                    Op::Reduce(dtype, op) => reduce(&held, dtype, op),
+                    Op::Gather => held.iter().flatten().copied().collect(),
+                    Op::Scatter(dtype) => {
+                        reduce(&held, dtype, ReduceOp::Sum)[at * out_len..][..out_len].to_vec()
+                    }
+                    Op::Copy(source) => held[source as usize].clone(),
+                    Op::Send(..) => held[0].clone(),
+                })
+                .collect();
+            for rank in &matched.payloads {
+                matched.operation.report_done(*rank).expect("report");
+            }
+        }
+    }
+    for completion in &completions {
+        assert_eq!(completion.poll(), Ok(CollectiveStatus::Complete));
+    }
+    assert_eq!(outputs.len(), completions.len());
+    outputs
+}
+
+/// rank ごとに違う、`dtype` の 24 要素。
+fn sample(dtype: DType, ranks: usize) -> Vec<Vec<u8>> {
+    (0..ranks as u32)
+        .map(|rank| {
+            let ints = (0..24u32).map(|i| (rank + 1).wrapping_mul(0x9E37_79B9).wrapping_mul(i + 1));
+            let floats = (0..24u32).map(|i| (rank * 7 + i * 3) as f32 * 0.37 + 0.1);
+            match dtype {
+                DType::F32 => f32s(&floats.collect::<Vec<_>>()),
+                DType::F16 => f16s(&floats.map(f32_to_binary16_bits).collect::<Vec<_>>()),
+                _ => u32s(&ints.collect::<Vec<_>>()),
+            }
+        })
+        .collect()
+}
+
+// MEM-158・MEM-159・MEM-160・MEM-161・MEM-162
+#[test]
+fn simulated_participants_agree_with_the_references() {
+    for ranks in 1..=4 {
+        for dtype in [DType::F32, DType::F16, DType::U32, DType::I32] {
+            let inputs = sample(dtype, ranks);
+            let all = slices(&inputs);
+            for op in [ReduceOp::Sum, ReduceOp::Mean, ReduceOp::Max, ReduceOp::Min] {
+                if op == ReduceOp::Mean && matches!(dtype, DType::U32 | DType::I32) {
+                    continue;
+                }
+                let want = reference_all_reduce(&all, dtype, op).expect("reference");
+                for got in run(&inputs, Op::Reduce(dtype, op)) {
+                    assert_same(dtype, &want, &got);
+                }
+            }
+            let want = reference_reduce_scatter(&all, dtype).expect("reference");
+            for (want, got) in want.iter().zip(run(&inputs, Op::Scatter(dtype))) {
+                assert_same(dtype, want, &got);
+            }
+        }
+        let inputs = sample(DType::U32, ranks);
+        let all = slices(&inputs);
+        let want = reference_all_gather(&all).expect("reference");
+        assert_eq!(run(&inputs, Op::Gather), vec![want; ranks]);
+        for source in 0..ranks {
+            let want = reference_copy_from_rank(&all, source).expect("reference");
+            assert_eq!(
+                run(&inputs, Op::Copy(source as u32)),
+                vec![want.clone(); ranks]
+            );
+            for to in (0..ranks).filter(|to| *to != source) {
+                let got = run(&inputs, Op::Send(source as u32, to as u32));
+                assert_eq!(got, vec![want.clone(); 2]);
+            }
+        }
+    }
 }
