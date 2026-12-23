@@ -475,6 +475,10 @@ name = "backend_vulkan_create_pipeline"
 required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_vulkan_render_pipeline"
+required-features = ["backend-vulkan", "graphics", "fault-injection"]
+
+[[test]]
 name = "backend_vulkan_transfer"
 required-features = ["backend-vulkan", "native-blocking-wait"]
 
