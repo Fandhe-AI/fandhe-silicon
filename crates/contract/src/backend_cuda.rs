@@ -31241,6 +31241,7 @@ mod workgroup_limit_tests {
 #[cfg(test)]
 mod wgsl_input_tests {
     use super::*;
+    use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -31439,6 +31440,32 @@ mod wgsl_input_tests {
                 })
                 .collect();
             assert_eq!(passed, [2, 3]);
+        }
+        // device の要る試験の宣言は、配置との照らしと、バッファの番号に絞った C2 を通る。
+        let shape = [8_u64];
+        let stride = [1_i64];
+        let spec = |slot| OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &shape,
+            stride: &stride,
+            alignment: 4,
+        };
+        let pointer = || KernelParam {
+            offset: 0,
+            size: BUFFER_PARAM_BYTES,
+        };
+        for (slots, declared) in [
+            (vec![2, 3], vec![spec(2), spec(3)]),
+            (DISPATCH_SLOTS.to_vec(), vec![spec(3), spec(0), spec(2)]),
+        ] {
+            let layout = BindingLayout::new(slots);
+            assert_eq!(validate_declared_operands(&declared, &layout), Ok(()));
+            let passed = declared_in_slots(&declared, &translated.buffer_slots);
+            assert_eq!(
+                check_declared_params(&passed, &[pointer(), pointer()]),
+                Ok(())
+            );
         }
     }
 
