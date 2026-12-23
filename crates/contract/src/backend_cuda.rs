@@ -225,7 +225,10 @@ use fandhe_silicon_core::pipeline_compile_info::{
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
-use fandhe_silicon_core::wgsl::{ValidatedCompute, validate_compute_for_slots};
+use fandhe_silicon_core::wgsl::{
+    ValidatedCompute, check_entry_point_name, compile_diagnostics_for_slots,
+    validate_compute_for_slots,
+};
 use nvrtc_options::{nvrtc_options, specialization_tag};
 
 /// この provider が受け持つ背後実装。
@@ -947,6 +950,8 @@ fn open_device_with(
             query_sets: Mutex::new(query::QuerySetTable::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            nvrtc_last_source: Mutex::new(None),
             #[cfg(test)]
             nvrtc_ptx_hashes: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -2244,10 +2249,23 @@ fn cuda_c_options<'a>(
     options
 }
 
-/// `compile_diagnostics` の本体。device に触れず、NVRTC の呼び出し口を `compile` で受ける。
+/// `Wgsl` の診断の本体。device にも下位の API にも触らない。入口名の NUL、`slots` の重複、共通の検証の順に照らす。
+/// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported`。
+fn wgsl_diagnostics<C: Capabilities + ?Sized>(
+    source: &str,
+    entry_point: &str,
+    layout: &BindingLayout,
+    caps: &C,
+) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    check_entry_point_name(entry_point)?;
+    check_unique_slots(&layout.slots)?;
+    compile_diagnostics_for_slots(source, entry_point, &layout.slots, &[], caps, BACKEND)
+}
+
+/// `Wgsl` 以外の `compile_diagnostics` の本体。device に触れず、NVRTC の呼び出し口を `compile` で受ける。
 /// 入力の分類、ソースと入口名の NUL、`slots` の重複、`CudaCWithOptions` の列の組み立ての順に照らし、
 /// 通れば `compile` を 1 回だけ呼ぶ。`compile` が `None`（成功）なら空の一覧、`Some(ログ)` なら `diagnostics_from_log` の一覧。
-/// `Ptx` の入力は `Unsupported { op: "compile_diagnostics" }`。
+/// `Ptx` の入力は `Unsupported { op: "compile_diagnostics" }`。`Wgsl` は呼び出し元が `wgsl_diagnostics` へ分ける。
 fn diagnostics_for_input(
     input: &PipelineInput<'_>,
     layout: &BindingLayout,
@@ -4731,6 +4749,9 @@ struct CudaDevice {
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
+    /// `compile_with_nvrtc` が版の照らしの後に最後に渡したソース。`compile_log_with_nvrtc` は記録しない。試験のビルドだけで持つ。
+    #[cfg(test)]
+    nvrtc_last_source: Mutex<Option<String>>,
     /// `compile_with_nvrtc` が成功して返した PTX のテキストの SHA-256 を、返した順に積む。試験のビルドだけで持つ。
     #[cfg(test)]
     nvrtc_ptx_hashes: Mutex<Vec<[u8; 32]>>,
@@ -5181,6 +5202,13 @@ impl CudaDevice {
         #[cfg(test)]
         self.nvrtc_calls.fetch_add(1, Ordering::SeqCst);
         nvrtc_version_gate(self.nvrtc_version)?;
+        #[cfg(test)]
+        {
+            *self
+                .nvrtc_last_source
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source.to_string());
+        }
         let ptx = match options {
             None => compile_cuda_c(source, self.compute_capability)?,
             Some(list) => compile_cuda_c_with_options(source, list)?,
@@ -8125,12 +8153,12 @@ impl ComputeOps for CudaDevice {
         self.create_pipeline_requiring(input, layout, &[], None, PipelineOrigin::Caller)
     }
 
-    /// CUDA C をコンパイルして診断の一覧を返す。パイプラインは作らない。
+    /// CUDA C は NVRTC のコンパイル、`Wgsl` は共通の検証で診断の一覧を返す。パイプラインは作らない。
     ///
-    /// - 順: ロスト、入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
-    /// - 戻り値: NVRTC のコンパイルの失敗は `Error` を含む一覧、成功は空の一覧
-    /// - エラー: `Ptx`・`Wgsl` は `Unsupported`、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の重複は
-    ///   `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
+    /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証。ほかは入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
+    /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
+    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の
+    ///   重複は `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
     fn compile_diagnostics(
         &self,
         input: PipelineInput<'_>,
@@ -8138,6 +8166,13 @@ impl ComputeOps for CudaDevice {
     ) -> Result<Vec<CompileDiagnostic>, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
+        if let PipelineInput::Wgsl {
+            source,
+            entry_point,
+        } = input
+        {
+            return wgsl_diagnostics(source, entry_point, layout, self);
+        }
         diagnostics_for_input(
             &input,
             layout,
@@ -18871,26 +18906,75 @@ mod compile_diagnostics_tests {
     }
 
     #[test]
-    fn ptx_and_wgsl_are_unsupported_without_a_call() {
+    fn ptx_is_unsupported_without_a_call() {
         let layout = BindingLayout::new(vec![0]);
-        let expected = ContractError::Unsupported {
-            op: "compile_diagnostics",
-            backend: BACKEND,
+        let input = PipelineInput::Ptx {
+            source: "p",
+            entry_point: "e",
         };
-        for input in [
-            PipelineInput::Ptx {
-                source: "p",
-                entry_point: "e",
-            },
-            PipelineInput::Wgsl {
-                source: "w",
-                entry_point: "e",
-            },
-        ] {
-            let (r, calls) = run(&input, &layout, Ok(None));
-            assert_eq!(r, Err(expected.clone()));
-            assert_eq!(calls, 0);
+        let (r, calls) = run(&input, &layout, Ok(None));
+        assert_eq!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BACKEND,
+            })
+        );
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn wgsl_is_validated_in_order() {
+        use super::wgsl_input_tests::LimitCaps;
+
+        let run = |source: &str, entry_point: &str, slots: &[u32], limit: Option<u64>| {
+            let layout = BindingLayout::new(slots.to_vec());
+            wgsl_diagnostics(source, entry_point, &layout, &LimitCaps(limit))
+        };
+        let valid = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+            @compute @workgroup_size(4) fn k() { a[0] = 1u; }";
+        assert_eq!(run(valid, "k", &[0], Some(1024)), Ok(Vec::new()));
+        let rejected = [
+            ("empty", run("", "k", &[0], Some(1024))),
+            ("syntax", run("fn", "k", &[0], Some(1024))),
+            (
+                "binding not in the layout",
+                run(valid, "k", &[1], Some(1024)),
+            ),
+            // workgroup の大きさ 4 が上限を超える。
+            ("over the limit", run(valid, "k", &[0], Some(3))),
+            ("no limit", run(valid, "k", &[0], None)),
+        ];
+        for (label, result) in rejected {
+            let list = result.expect(label);
+            assert_eq!(list.len(), 1, "{label}");
+            assert_eq!(list[0].severity, DiagnosticSeverity::Error, "{label}");
         }
+        let group_one = "@group(1) @binding(0) var<storage, read_write> a: array<u32>;\n\
+            @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
+        let uniform = "@group(0) @binding(0) var<uniform> a: vec4<u32>;\n\
+            @compute @workgroup_size(1) fn k() { _ = a; }";
+        for source in [group_one, uniform] {
+            assert_eq!(
+                run(source, "k", &[0], Some(1024)),
+                Err(ContractError::Unsupported {
+                    op: "compile_diagnostics",
+                    backend: BackendKind::Cuda,
+                })
+            );
+        }
+        assert_eq!(
+            run(valid, "k\0", &[0, 0], Some(1024)),
+            Err(ContractError::InvalidArgument(
+                "entry point name contains NUL".to_string()
+            ))
+        );
+        assert_eq!(
+            run("fn", "k", &[0, 0], Some(1024)),
+            Err(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 0".to_string()
+            ))
+        );
     }
 
     #[test]
@@ -31157,6 +31241,7 @@ mod workgroup_limit_tests {
 #[cfg(test)]
 mod wgsl_input_tests {
     use super::*;
+    use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -31193,8 +31278,27 @@ mod wgsl_input_tests {
         CALLS.with(Cell::get)
     }
 
+    /// 投入の試験の WGSL。番号 2 と 3 のバッファを、番号の逆の順に宣言する。
+    pub(super) const DISPATCH_WGSL: &str = "@group(0) @binding(3) var<storage, read> b: array<u32>;\n\
+        @group(0) @binding(2) var<storage, read_write> a: array<u32>;\n\
+        @compute @workgroup_size(4) fn k(@builtin(global_invocation_id) id: vec3<u32>) {\n\
+        a[id.x] = b[id.x] * 3u + 7u; }";
+
+    /// `DISPATCH_WGSL` と同じ計算の CUDA C。仮引数は番号 2・3 のバッファのポインタ。
+    pub(super) const DISPATCH_CUDA_C: &str = "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; a[i] = b[i] * 3u + 7u; }";
+
+    /// 番号 2・3 の前に、WGSL に無い番号 0 がある配置。
+    pub(super) const DISPATCH_SLOTS: [u32; 3] = [3, 0, 2];
+
+    /// 固定の `DISPATCH_CUDA_C` を返す変換の口。
+    pub(super) fn translate_to_dispatch_source(
+        _: &ValidatedCompute,
+    ) -> Result<String, &'static str> {
+        Ok(DISPATCH_CUDA_C.to_string())
+    }
+
     /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。
-    struct LimitCaps(Option<u64>);
+    pub(super) struct LimitCaps(pub(super) Option<u64>);
 
     impl Capabilities for LimitCaps {
         fn query(&self, _: FeatureId) -> CapabilityLevel {
@@ -31279,6 +31383,90 @@ mod wgsl_input_tests {
         assert_eq!(entry_point, "k");
         assert_eq!(compiled, [("translated source".to_string(), None)]);
         assert_eq!(calls(), 1);
+    }
+
+    /// device の要る投入の試験の入力は、検証を通り、番号 0 を仮引数にしない。
+    #[test]
+    fn the_dispatch_input_passes_only_its_two_buffers() {
+        let translated = run(
+            Some(translate_to_dispatch_source),
+            DISPATCH_WGSL,
+            "k",
+            &DISPATCH_SLOTS,
+            Some(1024),
+        )
+        .unwrap();
+        assert_eq!(translated.cuda_c, DISPATCH_CUDA_C);
+        assert_eq!(translated.buffer_slots, Box::from([2, 3]));
+        let binding = |slot: u32| DispatchBufferArg {
+            slot,
+            buffer: RecordedBuffer {
+                buffer_id: u64::from(slot) + 1,
+                generation: 1,
+            },
+            offset: 0,
+            buffer_len: 32,
+        };
+        let constant = [1_u8; 4];
+        let with_constant = check_dispatch_record(
+            1,
+            &DISPATCH_SLOTS,
+            Some(&translated.buffer_slots),
+            &[binding(3), binding(2)],
+            &[(0, &constant)],
+            [2, 1, 1],
+            [4, 1, 1],
+            &[],
+        )
+        .unwrap();
+        let with_buffer = check_dispatch_record(
+            1,
+            &DISPATCH_SLOTS,
+            Some(&translated.buffer_slots),
+            &[binding(3), binding(0), binding(2)],
+            &[],
+            [2, 1, 1],
+            [4, 1, 1],
+            &[],
+        )
+        .unwrap();
+        for record in [with_constant, with_buffer] {
+            let passed: Vec<u32> = record
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    RecordedArg::Buffer { slot, .. } => *slot,
+                    RecordedArg::Constant { .. } => panic!("unexpected constant"),
+                })
+                .collect();
+            assert_eq!(passed, [2, 3]);
+        }
+        // device の要る試験の宣言は、配置との照らしと、バッファの番号に絞った C2 を通る。
+        let shape = [8_u64];
+        let stride = [1_i64];
+        let spec = |slot| OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &shape,
+            stride: &stride,
+            alignment: 4,
+        };
+        let pointer = || KernelParam {
+            offset: 0,
+            size: BUFFER_PARAM_BYTES,
+        };
+        for (slots, declared) in [
+            (vec![2, 3], vec![spec(2), spec(3)]),
+            (DISPATCH_SLOTS.to_vec(), vec![spec(3), spec(0), spec(2)]),
+        ] {
+            let layout = BindingLayout::new(slots);
+            assert_eq!(validate_declared_operands(&declared, &layout), Ok(()));
+            let passed = declared_in_slots(&declared, &translated.buffer_slots);
+            assert_eq!(
+                check_declared_params(&passed, &[pointer(), pointer()]),
+                Ok(())
+            );
+        }
     }
 
     /// 返した `buffer_slots` に絞った記録は、バッファの番号の束縛だけを渡す。
@@ -31432,6 +31620,7 @@ mod wgsl_input_tests {
 /// WGSL の入力の入口の、device の要る試験。
 #[cfg(test)]
 mod wgsl_input_device_tests {
+    use super::wgsl_input_tests::{DISPATCH_CUDA_C, DISPATCH_WGSL, translate_to_dispatch_source};
     use super::*;
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
@@ -31567,6 +31756,49 @@ mod wgsl_input_device_tests {
         );
     }
 
+    /// WGSL から作るときの NVRTC の呼び出しは 1 回で、渡すソースは変換の返した文字列。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_translated_source_is_compiled_once() {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_dispatch_source);
+        let before = d.nvrtc_calls.load(Ordering::SeqCst);
+        let input = PipelineInput::Wgsl {
+            source: DISPATCH_WGSL,
+            entry_point: "k",
+        };
+        d.create_pipeline(input, &BindingLayout::new(vec![2, 3]))
+            .expect("pipeline");
+        assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), before + 1);
+        assert_eq!(
+            d.nvrtc_last_source
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref(),
+            Some(DISPATCH_CUDA_C)
+        );
+    }
+
+    /// `Wgsl` の診断は変換の口が無くても検証の結果を返し、NVRTC と driver を呼ばず、表を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn wgsl_diagnostics_compile_nothing() {
+        let mut d = device();
+        d.wgsl_translator = None;
+        let before = state_of(&d);
+        let layout = BindingLayout::new(vec![0]);
+        let diagnose = |source| {
+            let input = PipelineInput::Wgsl {
+                source,
+                entry_point: "k",
+            };
+            d.compile_diagnostics(input, &layout).expect("diagnostics")
+        };
+        assert_eq!(diagnose(SOURCE), Vec::new());
+        assert_eq!(diagnose("").len(), 1);
+        assert_eq!(state_of(&d), before);
+    }
+
     /// 要求の誤りは、`Wgsl` の検証より先に返る。
     #[test]
     #[ignore = "requires a CUDA device"]
@@ -31585,5 +31817,251 @@ mod wgsl_input_device_tests {
             d.create_pipeline_with_requirements(input, &BindingLayout::new(vec![0]), &[bad]);
         assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
         assert_eq!(state_of(&d), before);
+    }
+}
+
+/// WGSL から作ったパイプラインを投入する、device の要る試験。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod wgsl_dispatch_device_tests {
+    use super::wgsl_input_tests::{DISPATCH_SLOTS, DISPATCH_WGSL, translate_to_dispatch_source};
+    use super::*;
+    use fandhe_silicon_core::execution::DType;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    const INPUT: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    const OUTPUT: [u32; 8] = [10, 13, 16, 19, 22, 25, 28, 31];
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        let mut d = open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device");
+        d.wgsl_translator = Some(translate_to_dispatch_source);
+        d
+    }
+
+    fn input() -> PipelineInput<'static> {
+        PipelineInput::Wgsl {
+            source: DISPATCH_WGSL,
+            entry_point: "k",
+        }
+    }
+
+    fn words(d: &CudaDevice, values: &[u32; 8]) -> BufferHandle {
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let h = d.allocate(bytes.len() as u64, usage).expect("allocate");
+        d.upload(&h, 0, &bytes).expect("upload");
+        h
+    }
+
+    fn read_words(d: &CudaDevice, h: &BufferHandle) -> Vec<u32> {
+        let bytes = d.download_blocking(h, 0, h.size()).expect("download");
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        words.iter().map(|w| u32::from_ne_bytes(*w)).collect()
+    }
+
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    /// 起動の数は 2 ブロック × 4 スレッドで、バッファの 8 語と一致する。
+    fn record(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+    ) -> Result<(), ContractError> {
+        d.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            constants,
+            [2, 1, 1],
+            [4, 1, 1],
+            &[],
+        )
+    }
+
+    /// 4 つの作る操作が通り、それぞれのパイプラインの 1 回の投入が期待の値を書く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn every_creation_path_dispatches_the_translated_kernel() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![2, 3]);
+            let shape = [8_u64];
+            let stride = [1_i64];
+            let spec = |slot| OperandSpec {
+                slot,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            };
+            let declared = [spec(2), spec(3)];
+            let pipelines = [
+                d.create_pipeline(input(), &layout),
+                d.create_pipeline_with_requirements(input(), &layout, &[]),
+                d.create_pipeline_checked(input(), &layout, &declared),
+                d.create_pipeline_checked_with_requirements(input(), &layout, &declared, &[]),
+            ];
+            for (at, pipeline) in pipelines.into_iter().enumerate() {
+                let pipeline = pipeline.expect("pipeline");
+                let a = words(&d, &[0; 8]);
+                let b = words(&d, &INPUT);
+                let mut e = d.create_encoder();
+                record(
+                    &d,
+                    &mut e,
+                    &pipeline,
+                    &[Binding::new(2, &a, 0), Binding::new(3, &b, 0)],
+                    &[],
+                )
+                .expect("dispatch_ex");
+                d.submit(e, &[]).expect("submit");
+                assert_eq!(read_words(&d, &a), OUTPUT, "path {at}");
+                assert_eq!(read_words(&d, &b), INPUT, "path {at}");
+            }
+        });
+    }
+
+    /// WGSL に無い番号 0 への定数と別のバッファは、カーネルの引数の並びを変えず、渡したバッファは変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_slot_missing_from_the_source_is_not_passed_to_the_kernel() {
+        within(|| {
+            let d = device();
+            let pipeline = d
+                .create_pipeline(input(), &BindingLayout::new(DISPATCH_SLOTS.to_vec()))
+                .expect("pipeline");
+            let b = words(&d, &INPUT);
+            let constant = 9_u32.to_ne_bytes();
+
+            let a = words(&d, &[0; 8]);
+            let mut e = d.create_encoder();
+            record(
+                &d,
+                &mut e,
+                &pipeline,
+                &[Binding::new(3, &b, 0), Binding::new(2, &a, 0)],
+                &[ConstantBinding::new(0, &constant)],
+            )
+            .expect("dispatch_ex with a constant");
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_words(&d, &a), OUTPUT);
+            assert_eq!(read_words(&d, &b), INPUT);
+
+            let a = words(&d, &[0; 8]);
+            let unused = words(&d, &[0xa5a5_a5a5; 8]);
+            let mut e = d.create_encoder();
+            record(
+                &d,
+                &mut e,
+                &pipeline,
+                &[
+                    Binding::new(3, &b, 0),
+                    Binding::new(0, &unused, 0),
+                    Binding::new(2, &a, 0),
+                ],
+                &[],
+            )
+            .expect("dispatch_ex with another buffer");
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_words(&d, &a), OUTPUT);
+            assert_eq!(read_words(&d, &b), INPUT);
+            assert_eq!(read_words(&d, &unused), [0xa5a5_a5a5; 8]);
+        });
+    }
+
+    /// バッファの番号への定数は記録の時点で断り、同じ記録先への正しい投入は通る。
+    /// 宣言は配置の番号の全部で、C2 はバッファの番号の宣言だけを照らす。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_constant_for_a_buffer_of_the_source_is_rejected() {
+        within(|| {
+            let d = device();
+            let shape = [8_u64];
+            let stride = [1_i64];
+            let spec = |slot| OperandSpec {
+                slot,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            };
+            let pipeline = d
+                .create_pipeline_checked(
+                    input(),
+                    &BindingLayout::new(DISPATCH_SLOTS.to_vec()),
+                    &[spec(3), spec(0), spec(2)],
+                )
+                .expect("pipeline");
+            let a = words(&d, &[0; 8]);
+            let b = words(&d, &INPUT);
+            let constant = 9_u32.to_ne_bytes();
+            let mut e = d.create_encoder();
+            let rejected = record(
+                &d,
+                &mut e,
+                &pipeline,
+                &[Binding::new(2, &a, 0)],
+                &[
+                    ConstantBinding::new(0, &constant),
+                    ConstantBinding::new(3, &constant),
+                ],
+            );
+            assert_eq!(
+                rejected,
+                Err(ContractError::InvalidArgument(
+                    "dispatch_ex: slot 3 is a buffer in the WGSL source".to_string()
+                ))
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            record(
+                &d,
+                &mut e,
+                &pipeline,
+                &[Binding::new(2, &a, 0), Binding::new(3, &b, 0)],
+                &[ConstantBinding::new(0, &constant)],
+            )
+            .expect("dispatch_ex");
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_words(&d, &a), OUTPUT);
+        });
     }
 }

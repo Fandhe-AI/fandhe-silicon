@@ -295,36 +295,47 @@ fn nul_bytes_are_invalid_argument() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn empty_wgsl_returns_one_error() {
+    within(|| {
+        let device = new_device();
+        let layout = BindingLayout::new(vec![0]);
+        let wgsl = diagnose(
+            device.as_ref(),
+            PipelineInput::Wgsl {
+                source: "",
+                entry_point: "k",
+            },
+            &layout,
+        );
+        println!("case=wgsl outcome={}", outcome_name(&wgsl));
+        let list = wgsl.expect("a validation failure is reported as a list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].severity, DiagnosticSeverity::Error);
+    });
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn unsupported_inputs_are_rejected_without_a_list() {
     within(|| {
         let device = new_device();
         let layout = BindingLayout::new(vec![0]);
-        for (label, input) in [
-            (
-                "ptx",
-                PipelineInput::Ptx {
-                    source: "",
-                    entry_point: "k",
-                },
-            ),
-            (
-                "wgsl",
-                PipelineInput::Wgsl {
-                    source: "",
-                    entry_point: "k",
-                },
-            ),
-        ] {
-            let result = diagnose(device.as_ref(), input, &layout);
-            println!("case={label} outcome={}", outcome_name(&result));
-            assert!(matches!(
-                result,
-                Err(ContractError::Unsupported {
-                    op: "compile_diagnostics",
-                    backend: BackendKind::Cuda,
-                })
-            ));
-        }
+        let ptx = diagnose(
+            device.as_ref(),
+            PipelineInput::Ptx {
+                source: "",
+                entry_point: "k",
+            },
+            &layout,
+        );
+        println!("case=ptx outcome={}", outcome_name(&ptx));
+        assert!(matches!(
+            ptx,
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Cuda,
+            })
+        ));
         let spirv = diagnose(
             device.as_ref(),
             PipelineInput::SpirV {
@@ -375,6 +386,19 @@ fn lost_device_returns_device_lost() {
                 }
                 other => panic!("{label}: unexpected {other:?}"),
             }
+        }
+        // `Wgsl` の入口名の NUL より先に、ロストを返す。
+        let input = PipelineInput::Wgsl {
+            source: "",
+            entry_point: "k\0x",
+        };
+        let result = diagnose(device.as_ref(), input, &layout);
+        println!("case=lost-wgsl outcome={}", outcome_name(&result));
+        match result {
+            Err(ContractError::DeviceLost { generation }) => {
+                assert_eq!(generation, device.generation(), "wgsl: generation");
+            }
+            other => panic!("wgsl: unexpected {other:?}"),
         }
     });
 }

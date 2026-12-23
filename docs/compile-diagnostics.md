@@ -269,15 +269,16 @@ cargo test -p fandhe-silicon-contract --test common_unsafe_count_samples --test 
 
 ## CUDA の背後実装（`compile_diagnostics` の上書き）（TASK-541 の 2/4）
 
-CUDA C の入力を NVRTC でコンパイルし、診断の一覧を返す。パイプライン・module・関数・handle は作らない。
+CUDA C は NVRTC、`Wgsl` は共通の検証で診断の一覧を返す。パイプライン・module・関数・handle は作らない。
 
 | 項目 | 場所 |
 | ---- | ---- |
 | 上書き | `crates/contract/src/backend_cuda.rs` の `impl ComputeOps for CudaDevice` の `compile_diagnostics` |
-| device に触れない本体 | 同ファイルの `diagnostics_for_input`（NVRTC の呼び出し口を引数で受ける） |
-| NVRTC のログの口 | 同ファイルの `run_nvrtc_log`・`nvrtc_log_outcome`・`CudaDevice::compile_log_with_nvrtc` |
+| device に触れない本体 | 同 `diagnostics_for_input`（NVRTC の呼び出し口を引数で受ける） |
+| NVRTC のログの口 | 同 `run_nvrtc_log`・`nvrtc_log_outcome`・`CudaDevice::compile_log_with_nvrtc` |
 
-照らす順: ロスト、入力の分類、ソースと入口名の NUL（`InvalidArgument`・ソースが先）、`slots` の重複（`InvalidArgument`）、`CudaCWithOptions` の列の組み立て（置き場所の拒否は `create_pipeline` と同じ値）、NVRTC の版の照らし、NVRTC の呼び出し 1 回。拒否のときは NVRTC を呼ばない。
+照らす順（`Wgsl` 以外）: ロスト、入力の分類、ソースと入口名の NUL（`InvalidArgument`・ソースが先）、`slots` の重複（`InvalidArgument`）、`CudaCWithOptions` の列の組み立て（置き場所の拒否は `create_pipeline` と同じ値）、NVRTC の版の照らし、NVRTC の呼び出し 1 回。拒否なら NVRTC を呼ばない。
+`Wgsl` の順: ロスト、入口名の NUL、slot の重複、検証。
 
 入力ごとの戻り:
 
@@ -286,11 +287,12 @@ CUDA C の入力を NVRTC でコンパイルし、診断の一覧を返す。パ
 | `CudaC`・`CudaCWithOptions`、NVRTC が成功 | `Ok` の空の一覧 |
 | 同、`CompileError::CompileError` で `nvrtc` のコードが入力に原因のあるもの（コンパイルの失敗・不正なプログラム・不正なオプション・不正な入力） | `Ok(diagnostics_from_log(ログ))` |
 | 同、ほかの NVRTC の失敗（`CompileError::CompileError` でメモリ不足・内部エラーなどのコードのものを含む） | `create_pipeline` と同じ値の `Err` |
-| `Ptx`・`Wgsl` | `Unsupported { op: "compile_diagnostics" }` |
+| `Ptx` | `Unsupported { op: "compile_diagnostics" }` |
+| `Wgsl` | 検証の診断（NVRTC なし）。受けない束縛は `Unsupported`、NUL・slot の重複は `InvalidArgument` |
 | `Msl` 系・`SpirV`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }` |
 | NVRTC のライブラリが無い | `Unsupported { op: "compile_diagnostics" }` |
 
-対応する試験（`backend_cuda::compile_diagnostics_tests`）: `cuda_c_calls_the_compiler_once_without_a_list`・`options_input_calls_the_compiler_once_with_the_assembled_list`・`a_log_becomes_the_parsed_diagnostics`・`a_compiler_failure_is_returned_after_one_call`・`ptx_and_wgsl_are_unsupported_without_a_call`・`other_languages_are_rejected_without_a_call`・`nul_bytes_are_rejected_source_first_without_a_call`・`duplicate_slots_are_rejected_after_nul_without_a_call`・`bad_include_paths_are_rejected_without_a_call`・`log_outcome_maps_each_nvrtc_result`・`only_the_create_pipeline_unsupported_is_renamed`。
+対応する試験（`backend_cuda::compile_diagnostics_tests`）: `cuda_c_calls_the_compiler_once_without_a_list`・`options_input_calls_the_compiler_once_with_the_assembled_list`・`a_log_becomes_the_parsed_diagnostics`・`a_compiler_failure_is_returned_after_one_call`・`ptx_is_unsupported_without_a_call`・`wgsl_is_validated_in_order`・`other_languages_are_rejected_without_a_call`・`nul_bytes_are_rejected_source_first_without_a_call`・`duplicate_slots_are_rejected_after_nul_without_a_call`・`bad_include_paths_are_rejected_without_a_call`・`log_outcome_maps_each_nvrtc_result`・`only_the_create_pipeline_unsupported_is_renamed`。
 
 確かめ方:
 
@@ -307,18 +309,19 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda --
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `uncompilable_cuda_c_returns_error_diagnostics` | 文法の誤り・未宣言の識別子の CUDA C は `Ok` で、一覧が空でなく `Error` を含み、メッセージが空でない |
-| `missing_header_returns_error_diagnostics` | 探索先なしの `CudaC` で見つからないヘッダを include すると `Ok` で `Error` を含む |
+| `uncompilable_cuda_c_returns_error_diagnostics` | 文法の誤り・未宣言の識別子の CUDA C は `Ok` の空でない一覧で、`Error` を含み、メッセージがある |
+| `missing_header_returns_error_diagnostics` | 探索先なしの `CudaC` で無いヘッダを include すると `Ok` で `Error` を含む |
 | `valid_cuda_c_returns_an_empty_list` | 正しい CUDA C は `Ok` の空の一覧 |
-| `header_with_include_path_returns_an_empty_list` | 環境変数 `FANDHE_CUDA_INCLUDE_DIR` の探索先を `CudaCWithOptions` で渡すと、ヘッダを読む CUDA C は `Ok` の空の一覧（環境変数が無いときは panic する） |
+| `header_with_include_path_returns_an_empty_list` | 環境変数 `FANDHE_CUDA_INCLUDE_DIR` を `CudaCWithOptions` の探索先にすると、ヘッダを読む CUDA C は `Ok` の空の一覧（未設定なら panic） |
 | `nul_bytes_are_invalid_argument` | 入口名・ソースに NUL を含むと `InvalidArgument` |
-| `unsupported_inputs_are_rejected_without_a_list` | `Ptx`・`Wgsl` は `Unsupported { op: "compile_diagnostics" }`、`SpirV` は `ArtifactRejected { kind: "unsupported-input" }` |
-| `duplicate_slots_are_invalid_argument` | slot の重複した配置は `InvalidArgument` |
-| `lost_device_returns_device_lost` | ロストの後は正しい CUDA C でも壊れた CUDA C でも `DeviceLost`（`generation` は device と等しい） |
-| `diagnostics_leave_no_handle_behind` | 診断を呼んだ後に作るパイプラインの handle の番号が、診断を呼んでいない device と等しい |
-| `outcome_name_maps_each_result_shape`・`diagnostic_line_handles_location_and_multibyte_messages` | 結果を名前にする部品と出力の行の部品（device に触らない） |
+| `unsupported_inputs_are_rejected_without_a_list` | `Ptx` は `Unsupported { op: "compile_diagnostics" }`、`SpirV` は `ArtifactRejected { kind: "unsupported-input" }` |
+| `empty_wgsl_returns_one_error` | 空の `Wgsl` は `Ok` の `Error` 1 件 |
+| `duplicate_slots_are_invalid_argument` | slot の重複は `InvalidArgument` |
+| `lost_device_returns_device_lost` | ロスト後は、正誤どちらの CUDA C も、入口名に NUL を含む `Wgsl` も `DeviceLost`（`generation` は device と等しい） |
+| `diagnostics_leave_no_handle_behind` | 診断後に作るパイプラインの handle の番号が、診断しない device と等しい |
+| `outcome_name_maps_each_result_shape`・`diagnostic_line_handles_location_and_multibyte_messages` | 結果の名前と出力の行の部品（device に触れない） |
 
-出力は `case=<名前> outcome=<名前>` と、診断ごとの 1 行
+出力は `case=<名前> outcome=<名前>` と診断ごとの 1 行
 `diagnostic=<番号> severity=<Error|Warning|Info> location=<行:列:offset:長さ|none> message=<最初の行の頭 80 字>`。
 
 ```sh
