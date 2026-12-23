@@ -73,3 +73,54 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics::depth_sten
 ```text
 cargo test -p fandhe-silicon-core --features graphics --test graphics_depth_stencil_state
 ```
+
+## 完了の条件の確かめ（3/3）
+
+所在は `349c2fcdbd8c757eedb3ed8a4b4562d19207ce84`（2/3 の squash）に対する `git grep` の出力の行数。試験の件数は `211a21541c0993720bca4ce9706c235d01e58642` で流した `cargo test` の出力の件数。
+
+### 型・関数・試験の所在
+
+`git grep -nE '^ *(pub )?(const )?(fn|struct|enum) <名前>\b' <コミット> -- <ファイル>` を名前ごとに引いた。どれも 1 件。
+
+| 種別 | ファイル | 名前 | 件数 |
+| ---- | -------- | ---- | ---- |
+| 型 5 | `crates/core/src/graphics/depth_stencil_state.rs` | `StencilOperation`・`StencilFaceState`・`StencilState`・`DepthBiasState`・`DepthStencilState` | 各 1 |
+| 関数 2 | 同上 | `check_depth_stencil_state`・`depth_stencil_requirements` | 各 1 |
+| 比較関数の型とメソッド | `crates/core/src/graphics.rs` | `CompareFunction`・`needs_ref_value` | 各 1 |
+| 外の crate の試験 12 | `crates/core/tests/graphics_depth_stencil_state.rs` | 「外の crate からの試験」の表の 12 本 | 各 1 |
+| 値の一覧の試験 1 | `crates/core/tests/graphics_types.rs` | `value_types_have_listed_variants` | 1 |
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --features graphics --test graphics_depth_stencil_state` | 12 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --test graphics_types` | 7 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features graphics --doc graphics::depth_stencil_state` | 3（通常 1・`compile_fail` 2） | 0 | 0 |
+
+feature を付けない `cargo test -p fandhe-silicon-core` は成功し、出力に `graphics_depth_stencil_state` は 0 回。この試験のファイルは `required-features = ["graphics"]` で、流れない。
+
+### `#[ignore]` の数
+
+行頭の `#[ignore` の属性は、`depth_stencil_state.rs`・`graphics_depth_stencil_state.rs`・`graphics_types.rs` のどれも 0。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`<squash>^..<squash>`）で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`deny.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | -------------------------------------------------------------------------------- | ------------------------------------------ | -------------------------- |
+| 1/3 | `3811c17c` | 0 行 | 0 | 0 |
+| 2/3 | `349c2fcd` | 0 行 | 0 | 0 |
+
+`crates/core/Cargo.toml` の差は 2/3 だけにあり、`[[test]]` の 1 項目（`name = "graphics_depth_stencil_state"`・`required-features = ["graphics"]`）の 4 行。
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 2/3 の squash | `349c2fcdbd8c757eedb3ed8a4b4562d19207ce84` |
+| main の push の run | `51191465069` |
+| run の head | `211a21541c0993720bca4ce9706c235d01e58642` |
+| 祖先の関係 | `git merge-base --is-ancestor <2/3 の squash> <run の head>` が終了コード 0 |
+| 結論 | success |
