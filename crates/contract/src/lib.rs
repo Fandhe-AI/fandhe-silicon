@@ -31,6 +31,10 @@ pub mod callback_send_doctest;
 #[cfg(feature = "contract-core")]
 pub mod build_backends;
 
+// 背後実装を束ねる instance（TASK-2967 のポインタ）。
+#[cfg(feature = "contract-core")]
+pub mod instance;
+
 // 背後実装のモジュール。
 // Metal は feature のみでゲートする（spec BUILD-22）。
 #[cfg(feature = "backend-metal")]
