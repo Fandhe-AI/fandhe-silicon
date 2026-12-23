@@ -4814,20 +4814,27 @@ impl VulkanDevice {
         call: &'static str,
     ) -> Result<u64, ContractError> {
         // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
+        // dispatch の無い投入は、パイプラインの表の錠を取らない。
         if !compute::PIPELINE_CREATION_ENABLED {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let used = groups.iter().flatten().filter_map(|record| match record {
-                TransferRecord::Dispatch(dispatch) => Some(dispatch.pipeline),
-                _ => None,
-            });
-            compute::check_pipeline_origins(
-                used,
-                |id| pipelines.origin_of(id),
-                compute::PRODUCT_RUNNABLE_ORIGINS,
-            )?;
+            let mut used = groups
+                .iter()
+                .flatten()
+                .filter_map(|record| match record {
+                    TransferRecord::Dispatch(dispatch) => Some(dispatch.pipeline),
+                    _ => None,
+                })
+                .peekable();
+            if used.peek().is_some() {
+                let pipelines = self
+                    .pipelines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                compute::check_pipeline_origins(
+                    used,
+                    |id| pipelines.origin_of(id),
+                    compute::PRODUCT_RUNNABLE_ORIGINS,
+                )?;
+            }
         }
         let mut jobs = plan_transfers(
             groups,
