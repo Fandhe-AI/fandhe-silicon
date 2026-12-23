@@ -11,6 +11,9 @@ mod wgl;
 mod gl;
 
 #[cfg(test)]
+mod checks;
+
+#[cfg(test)]
 mod simulation;
 
 #[cfg(test)]
