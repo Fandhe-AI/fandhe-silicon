@@ -6,6 +6,7 @@ use fandhe_silicon_core::execution::{
     CudaCOptions, CudaDefine, FunctionConstant, FunctionConstantValue, MslFloatFunctions,
     MslMathMode, PipelineInput,
 };
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
 /// variant ごとに入口名を取り出す（外の crate からの見え方の確認）。
 fn entry_of<'a>(input: &PipelineInput<'a>) -> &'a str {
@@ -19,7 +20,8 @@ fn entry_of<'a>(input: &PipelineInput<'a>) -> &'a str {
         | PipelineInput::MslSpecialized { entry_point, .. }
         | PipelineInput::MslWithOptions { entry_point, .. }
         | PipelineInput::MslSpecializedWithOptions { entry_point, .. }
-        | PipelineInput::CudaCWithOptions { entry_point, .. } => entry_point,
+        | PipelineInput::CudaCWithOptions { entry_point, .. }
+        | PipelineInput::WgslWithOptions { entry_point, .. } => entry_point,
         _ => "",
     }
 }
@@ -57,6 +59,11 @@ fn execution_source_variants_keep_fields() {
             source: "o",
             entry_point: "e6",
             options: CudaCOptions::new(),
+        },
+        PipelineInput::WgslWithOptions {
+            source: "x",
+            entry_point: "e7",
+            options: WgslOptions::new(),
         },
     ];
     for (i, input) in inputs.iter().enumerate() {

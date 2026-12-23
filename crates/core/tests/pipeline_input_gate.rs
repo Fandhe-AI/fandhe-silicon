@@ -21,6 +21,7 @@ use fandhe_silicon_core::pipeline_input_kind::{
     __backend_check_pipeline_input, PipelineInputKind as K, PipelineInputKinds,
 };
 use fandhe_silicon_core::scoped_device::__backend_scoped;
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 use fandhe_silicon_core::stub_device::StubDevice;
 
 const BACKENDS: [BackendKind; 4] = [
@@ -30,8 +31,8 @@ const BACKENDS: [BackendKind; 4] = [
     BackendKind::Dx12Compute,
 ];
 
-/// 宣言の順の 10 種。
-const ALL: [K; 10] = [
+/// 宣言の順の 11 種。
+const ALL: [K; 11] = [
     K::Msl,
     K::SpirV,
     K::CudaC,
@@ -42,10 +43,11 @@ const ALL: [K; 10] = [
     K::MslWithOptions,
     K::MslSpecializedWithOptions,
     K::CudaCWithOptions,
+    K::WgslWithOptions,
 ];
 
-/// 宣言の順の 10 入力。呼ぶたびに作り直す。
-fn inputs() -> [PipelineInput<'static>; 10] {
+/// 宣言の順の 11 入力。呼ぶたびに作り直す。
+fn inputs() -> [PipelineInput<'static>; 11] {
     let (src, entry) = ("kernel", "main");
     [
         PipelineInput::Msl {
@@ -93,6 +95,11 @@ fn inputs() -> [PipelineInput<'static>; 10] {
             source: src,
             entry_point: entry,
             options: CudaCOptions::new(),
+        },
+        PipelineInput::WgslWithOptions {
+            source: src,
+            entry_point: entry,
+            options: WgslOptions::new(),
         },
     ]
 }
@@ -215,11 +222,11 @@ fn layout() -> BindingLayout {
 /// 拒否の値が関門の返しと同じ形であること。
 fn assert_rejection(kind: K, backend: BackendKind, err: &ContractError) {
     match (kind, err) {
-        (K::Wgsl, ContractError::Unsupported { op, backend: b }) => {
+        (K::Wgsl | K::WgslWithOptions, ContractError::Unsupported { op, backend: b }) => {
             assert_eq!(*op, "create_pipeline");
             assert_eq!(*b, backend);
         }
-        (K::Wgsl, other) => panic!("Wgsl on {backend:?}: {other:?}"),
+        (K::Wgsl | K::WgslWithOptions, other) => panic!("{kind:?} on {backend:?}: {other:?}"),
         (_, ContractError::ArtifactRejected { kind: k, .. }) => {
             assert_eq!(*k, "unsupported-input", "{kind:?} on {backend:?}");
         }
@@ -255,7 +262,7 @@ fn query_matches_creation_for_every_backend_and_input() {
             }
         }
     }
-    assert_eq!(pairs, 80);
+    assert_eq!(pairs, 88);
 }
 
 #[test]
