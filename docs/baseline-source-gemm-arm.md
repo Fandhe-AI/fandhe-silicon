@@ -343,6 +343,22 @@ TASK-1010 の 11/11（#8200）として、5/11〜11/11 の成果物を本リポ�
 
 確かめた base は `76570ca680aadff3973c2423a96ee50b365d4698`、`docs/spec` の gitlink は `c272f877055ba0939110b9552bc8a18c4c6b9e22`。
 
+## binary16 の入力のセル（TASK-1013）
+
+「実行時に照らす WGSL の読み込みと起動の形（5/11）」「2 つの device の経路（6/11）」「門の run の device の試験（7/11）」の節は、f32 のセルだけを流していた時点の記録。`g1`・`g2` の f16acc のセルは、次の点だけが違う。起動の形・定数・シェーダーの作成の口・C（f32）は同じ。
+
+| 項目 | f32 のセル | f16acc のセル | 確かめ方 |
+| ---- | ---------- | ------------- | -------- |
+| 受ける入力 | f32 | binary16 | `binary16_inputs_are_refused`、`f32_inputs_are_refused_on_an_f16acc_cell` |
+| `ExternalWgsl::from_env`・`from_lookup` の引数 | `GemmInputDtype::F32` | `GemmInputDtype::F16Acc` | `the_operand_type_follows_the_cell_dtype` |
+| 検証の `Capabilities` | 空 | `SHADER_FLOAT16` | 同上 |
+| binding 0・1 の型 | `array<f32>` | `array<f16>`（ほかの型は `Bindings`） | 同上 |
+| A・B の buffer | f32 の列 | binary16 の列。長さが 4 バイトの倍数でなければ、後ろに 0 の要素を 1 つ足す | `binary16_bytes_are_little_endian_and_padded_to_four` |
+| device に要求する機能 | なし | `SHADER_F16`。アダプタが持たなければ、device を要求する前に `MissingFeatures` | `src/device.rs` の `open_plain_device` |
+| `gate_external` の期待 | `T1` の比べとビットの一致 | `T1` の比べだけ | `tests/gate_external.rs` |
+
+ソースと sha256 を受ける環境変数は f32 のセルと同じ 2 つで、流す側がセルの入力の型に合うファイルを渡す。型の合わないファイルは device を作る前に断る。`src/` の `unsafe` の個数は変わらない。
+
 ## 段
 
 | 段 | 内容 | Issue |

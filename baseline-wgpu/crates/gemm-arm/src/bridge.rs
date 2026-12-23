@@ -69,9 +69,10 @@ pub(crate) fn experimental_features() -> wgpu::ExperimentalFeatures {
 fn create_unchecked_module(device: &wgpu::Device, wgsl: &str) -> wgpu::ShaderModule {
     // SAFETY: 渡すテキストは、実行時に渡された sha256 と一致し、compute の入口の数・workgroup の大きさ・
     // 束縛の宣言の形の照らしを通ったものだけ（共通の本体が `ExternalWgsl` から取る）。束縛する buffer の長さは
-    // M×K・K×N・M×N の f32 と 16 バイトの uniform で、uniform の値はその M・N・K。呼ぶのは検証レイヤーが
-    // 有効なことを確かめた後だけ。テキストの入口が束縛を宣言どおりにだけ使うことは、`run_g2` の
-    // `# Safety` で呼び出し側が保証する。
+    // M×K・K×N のセルの入力の型（f32 か f16。f16 の列は後ろを 0 で 4 バイトの倍数にそろえる）、M×N の f32、
+    // 16 バイトの uniform で、uniform の値はその M・N・K。入力の型の宣言がセルと違うテキストは受け取りで断る。
+    // 呼ぶのは検証レイヤーが有効なことを確かめた後だけ。テキストの入口が束縛を宣言どおりにだけ使うことは、
+    // `run_g2` の `# Safety` で呼び出し側が保証する。
     unsafe {
         device.create_shader_module_trusted(
             wgpu::ShaderModuleDescriptor {
@@ -94,7 +95,7 @@ fn create_unchecked_module(device: &wgpu::Device, wgsl: &str) -> wgpu::ShaderMod
 /// 環境変数が指すソースの sha256 の照合と形の照らしは、内容がそのバイト列であることと、入口の数・
 /// workgroup の大きさ・束縛の宣言の形しか保証しない。この関数はそのソースのシェーダーを
 /// `wgpu::ShaderRuntimeChecks::unchecked()` で作るので、呼び出し側は、そのソースの入口が、`@group(0)` の
-/// binding 0・1 を f32 の行優先の列 A・B（読み取りだけ）、binding 2 を f32 の行優先の列 C、binding 3 を
+/// binding 0・1 をセルの入力の型（f32 のセルは f32、f16acc は f16）の行優先の列 A・B（読み取りだけ）、binding 2 を f32 の行優先の列 C、binding 3 を
 /// M・N・K の定数として宣言どおりにだけ使い、範囲は M・N・K から決まり、範囲外のアクセスや競合する書き込み、
 /// 無限ループを持たない監査済みのカーネルであることを保証しなければならない。
 pub unsafe fn run_g2(
