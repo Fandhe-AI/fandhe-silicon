@@ -369,6 +369,37 @@ fn checked_binding_count(count: usize, limit: u32) -> Result<u32, ContractError>
     }
 }
 
+/// 束縛できる番号の最大。device の値によらない。
+const MAX_BINDING_NUMBER: u32 = 30;
+
+/// 計画が `slots` を照らす device の 2 つの上限。`open_device` が捕捉した値を渡す。
+#[derive(Debug, Clone, Copy)]
+struct BindingLimits {
+    /// 束縛できる storage buffer の数の上限。
+    storage_buffers: u32,
+    /// `maxPerSetDescriptors`。番号はこの値より小さい。読まなかった device では 0 で、どの番号も通らない。
+    descriptors_per_set: u32,
+}
+
+/// binding の番号の大きさを `bindings` の順に照らし、最初に外れた番号を載せて拒む。
+///
+/// 番号の飛びは拒まない。1 つの番号では `MAX_BINDING_NUMBER` を先に照らす。
+fn check_binding_numbers(bindings: &[u32], descriptors_per_set: u32) -> Result<(), ContractError> {
+    for &slot in bindings {
+        if slot > MAX_BINDING_NUMBER {
+            return Err(ContractError::InvalidArgument(format!(
+                "slot {slot} exceeds the largest binding number {MAX_BINDING_NUMBER}"
+            )));
+        }
+        if slot >= descriptors_per_set {
+            return Err(ContractError::InvalidArgument(format!(
+                "slot {slot} is not below the device limit of {descriptors_per_set} descriptors per set"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 記述子 pool の大きさ。storage buffer が `DESC_SET_POOL_CAPACITY × count` 個で、`count` が 0 なら 1 個。
 fn descriptor_pool_size(count: u32) -> Result<vk::DescriptorPoolSize, ContractError> {
     let descriptor_count = if count == 0 {
@@ -409,18 +440,18 @@ struct PipelinePlan<'a> {
     pool_size: vk::DescriptorPoolSize,
 }
 
-/// 入力の種類、`slots` の重複、`slots` の数、入口名の NUL の順に照らし、通ったときだけ計画を返す。
-///
-/// `limit` は束縛できる storage buffer の数の上限。
+/// 入力の種類、`slots` の重複、`slots` の数、番号の大きさ、入口名の NUL の順に照らし、通ったときだけ計画を返す。
 fn plan_pipeline<'a>(
     input: &PipelineInput<'a>,
     layout: &BindingLayout,
-    limit: u32,
+    limits: BindingLimits,
     enabled: bool,
 ) -> Result<PipelinePlan<'a>, ContractError> {
     let (words, entry_point) = classify_pipeline_input(input, enabled)?;
     let bindings = binding_numbers(layout)?;
-    let pool_size = descriptor_pool_size(checked_binding_count(bindings.len(), limit)?)?;
+    let count = checked_binding_count(bindings.len(), limits.storage_buffers)?;
+    check_binding_numbers(&bindings, limits.descriptors_per_set)?;
+    let pool_size = descriptor_pool_size(count)?;
     Ok(PipelinePlan {
         words,
         bindings,
@@ -977,8 +1008,8 @@ fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable, leak: bool
 }
 
 impl ComputeOps for VulkanDevice {
-    /// ロスト、入力の種類、`slots` の重複、`slots` の数、入口名の NUL、生成の門の順に照らし、全部を通れば
-    /// パイプラインを作る。
+    /// ロスト、入力の種類、`slots` の重複、`slots` の数、番号の大きさ、入口名の NUL、生成の門の順に照らし、
+    /// 全部を通ればパイプラインを作る。
     ///
     /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名を持ち、
     /// カーネルの使う番号が `slots` に全部ある入力だけ。ほかは `Unsupported` で、パイプライン生成の下位の API を
@@ -993,7 +1024,10 @@ impl ComputeOps for VulkanDevice {
         let plan = plan_pipeline(
             &input,
             layout,
-            self.max_compute_storage_buffers,
+            BindingLimits {
+                storage_buffers: self.max_compute_storage_buffers,
+                descriptors_per_set: self.max_per_set_descriptors,
+            },
             PIPELINE_CREATION_ENABLED,
         )?;
         let Some(kernel) = gate_admits(
@@ -1085,16 +1119,41 @@ mod tests {
         ContractError::InvalidArgument(message.to_string())
     }
 
+    /// 数の上限だけを指定する。device の番号の上限は 30 の照らしより先に当たらない値。
+    fn count_limit(storage_buffers: u32) -> BindingLimits {
+        BindingLimits {
+            storage_buffers,
+            descriptors_per_set: u32::MAX,
+        }
+    }
+
+    /// device の番号の上限だけを指定する。数の上限は当たらない値。
+    fn number_limit(descriptors_per_set: u32) -> BindingLimits {
+        BindingLimits {
+            storage_buffers: u32::MAX,
+            descriptors_per_set,
+        }
+    }
+
+    fn plan_error_with(
+        input: &PipelineInput<'_>,
+        slots: &[u32],
+        limits: BindingLimits,
+        enabled: bool,
+    ) -> ContractError {
+        match plan_pipeline(input, &BindingLayout::new(slots.to_vec()), limits, enabled) {
+            Ok(_) => panic!("{input:?} with {slots:?} is accepted"),
+            Err(error) => error,
+        }
+    }
+
     fn plan_error(
         input: &PipelineInput<'_>,
         slots: &[u32],
         limit: u32,
         enabled: bool,
     ) -> ContractError {
-        match plan_pipeline(input, &BindingLayout::new(slots.to_vec()), limit, enabled) {
-            Ok(_) => panic!("{input:?} with {slots:?} is accepted"),
-            Err(error) => error,
-        }
+        plan_error_with(input, slots, count_limit(limit), enabled)
     }
 
     /// `SpirV` のほかの 9 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
@@ -1227,9 +1286,9 @@ mod tests {
 
     #[test]
     fn slots_become_bindings_in_the_given_order() {
-        for slots in [&[][..], &[7], &[4, 0, 1], &[u32::MAX]] {
+        for slots in [&[][..], &[7], &[4, 0, 1], &[30]] {
             let layout = BindingLayout::new(slots.to_vec());
-            let plan = match plan_pipeline(&spirv("main"), &layout, 8, false) {
+            let plan = match plan_pipeline(&spirv("main"), &layout, count_limit(8), false) {
                 Ok(plan) => plan,
                 Err(error) => panic!("{slots:?}: {error}"),
             };
@@ -1253,13 +1312,81 @@ mod tests {
     #[test]
     fn slot_count_is_limited() {
         let at_limit = BindingLayout::new(vec![0, 1, 2]);
-        assert!(plan_pipeline(&spirv("main"), &at_limit, 3, true).is_ok());
+        assert!(plan_pipeline(&spirv("main"), &at_limit, count_limit(3), true).is_ok());
         assert_eq!(
             plan_error(&spirv("main"), &[0, 1, 2, 3], 3, true),
             invalid("binding layout has 4 slots, which exceeds the limit of 3 storage buffers")
         );
         let empty = BindingLayout::new(Vec::new());
-        assert!(plan_pipeline(&spirv("main"), &empty, 0, true).is_ok());
+        assert!(plan_pipeline(&spirv("main"), &empty, count_limit(0), true).is_ok());
+    }
+
+    fn planned_bindings(slots: &[u32], limits: BindingLimits) -> Vec<u32> {
+        match plan_pipeline(
+            &spirv("main"),
+            &BindingLayout::new(slots.to_vec()),
+            limits,
+            true,
+        ) {
+            Ok(plan) => plan.bindings,
+            Err(error) => panic!("{slots:?}: {error}"),
+        }
+    }
+
+    #[test]
+    fn binding_numbers_above_thirty_are_rejected() {
+        let limits = number_limit(u32::MAX);
+        for slots in [&[30][..], &[0, 2, 5, 30], &[30, 0]] {
+            assert_eq!(planned_bindings(slots, limits), slots);
+        }
+        for (slots, first) in [
+            (&[31][..], 31),
+            (&[u32::MAX], u32::MAX),
+            (&[0, 40, 31], 40),
+            (&[31, 40], 31),
+        ] {
+            assert_eq!(
+                plan_error_with(&spirv("main"), slots, limits, true),
+                invalid(&format!(
+                    "slot {first} exceeds the largest binding number 30"
+                )),
+                "{slots:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binding_numbers_stay_below_the_device_limit() {
+        let limits = number_limit(8);
+        assert_eq!(planned_bindings(&[7, 0], limits), [7, 0]);
+        for (slots, first) in [(&[8][..], 8), (&[30], 30), (&[1, 9, 31], 9)] {
+            assert_eq!(
+                plan_error_with(&spirv("main"), slots, limits, true),
+                invalid(&format!(
+                    "slot {first} is not below the device limit of 8 descriptors per set"
+                )),
+                "{slots:?}"
+            );
+        }
+        // 1 つの番号が両方から外れるときと、30 を超える番号が並びで先にあるときは、30 の拒否を返す。
+        for slots in [&[31][..], &[31, 9]] {
+            assert_eq!(
+                plan_error_with(&spirv("main"), slots, limits, true),
+                invalid("slot 31 exceeds the largest binding number 30"),
+                "{slots:?}"
+            );
+        }
+    }
+
+    /// 上限を読まなかった device（値は 0）では、空の `slots` だけが通る。
+    #[test]
+    fn a_device_limit_of_zero_admits_only_empty_slots() {
+        let limits = number_limit(0);
+        assert_eq!(planned_bindings(&[], limits), [0_u32; 0]);
+        assert_eq!(
+            plan_error_with(&spirv("main"), &[0], limits, true),
+            invalid("slot 0 is not below the device limit of 0 descriptors per set")
+        );
     }
 
     #[test]
@@ -1286,6 +1413,18 @@ mod tests {
         assert_eq!(
             plan_error(&spirv("ma\0in"), &[0, 1], 1, true),
             invalid("binding layout has 2 slots, which exceeds the limit of 1 storage buffers")
+        );
+        assert_eq!(
+            plan_error(&spirv("main"), &[31, 31], 8, true),
+            invalid("duplicate slot in binding layout: 31")
+        );
+        assert_eq!(
+            plan_error(&spirv("main"), &[31, 0], 1, true),
+            invalid("binding layout has 2 slots, which exceeds the limit of 1 storage buffers")
+        );
+        assert_eq!(
+            plan_error(&spirv("ma\0in"), &[31], 8, true),
+            invalid("slot 31 exceeds the largest binding number 30")
         );
     }
 
@@ -1547,7 +1686,7 @@ mod tests {
     ) -> Result<u64, ContractError> {
         let layout = BindingLayout::new(vec![0, 1]);
         let input = spirv("main");
-        let plan = match plan_pipeline(&input, &layout, 8, true) {
+        let plan = match plan_pipeline(&input, &layout, count_limit(8), true) {
             Ok(plan) => plan,
             Err(error) => panic!("{error}"),
         };
