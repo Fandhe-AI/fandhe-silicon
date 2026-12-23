@@ -1029,7 +1029,7 @@ impl QuerySetOps for StubQuerySets {
 }
 /// 描画の操作を満たす `GraphicsOps`。`StubDevice` が feature `graphics` のビルドで持つ。
 ///
-/// 入力・配置・形式・大きさは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
+/// 入力・配置・形式・大きさは、入力の `WgslWithOptions` の選択のほかは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
 /// パイプライン・描画先・記録先の通し番号は 1 つの源から 1 から増え、尽きたら `BackendFailure` を返す（panic しない）。
 /// 描画先の handle（`create_render_encoder*` の描画先、`copy_target_to_buffer` の描画先）と `draw`・`draw_ex` のパイプラインは
 /// `check_render_target_device` などで device の識別子を照らし、違えば `DeviceMismatch` を返す。
