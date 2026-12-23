@@ -22,7 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## `create_pipeline` の照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。1〜5 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
+上の行から順に照らし、当たった行の値を返す。1〜6 の拒否と、門を通らない入力は、パイプライン生成の下位の API を呼ばず、表も変えない。
 1 行目のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
 
 | 順 | 照らすもの | 返す値 |
@@ -32,12 +32,18 @@ private spec 側の記録に従う（ポインタのみ）。
 | 2 | 入力が `SpirV`・`Wgsl` のほかの 8 種 | `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
-| 5 | 入口名が NUL を含む | `InvalidArgument` |
-| 6 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
-| 6 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
+| 5 | `slots` の番号が 30 を超えるか、device の `maxPerSetDescriptors` 以上 | `InvalidArgument` |
+| 6 | 入口名が NUL を含む | `InvalidArgument` |
+| 7 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 7 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
-上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小で、
-`request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
+`slots` の数の上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小。
+
+`slots` の番号は 2 つの上限に照らす。決まった値 30（30 は通り、31 から拒む）と、物理 device の `maxPerSetDescriptors`
+（番号がこの値以上なら拒む）。`slots` の並びで最初に外れた番号の拒否を返し、1 つの番号では 30 を先に照らす。番号の飛びは拒まない。
+実効の Vulkan の版が 1.3 より古い device では `maxPerSetDescriptors` を読まずに 0 とし、`slots` が空でない配置を全部拒む。
+
+どの上限も `request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
 
 門の表は `compute.rs` の `ADMITTED_KERNELS` で、行は次の 3 つ。語の列と入口名が 1 行と完全に一致し、その行の番号が
 全部 `slots` にある入力だけが門を通る。`slots` にほかの番号があってもよい。一般の SPIR-V の検証はしない。
