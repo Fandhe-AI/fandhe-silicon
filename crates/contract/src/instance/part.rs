@@ -4,12 +4,22 @@ use std::sync::Arc;
 
 use fandhe_silicon_core::adapter::{AdapterInfo, PowerPreference};
 use fandhe_silicon_core::capability::Capabilities;
-use fandhe_silicon_core::instance::InstanceDescriptor;
+use fandhe_silicon_core::device::{Device, DeviceRequest};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds};
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+/// device を作るときに部品へ渡す、記述子の値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartContext {
+    pub(crate) flags: InstanceFlags,
+    pub(crate) memory_budget_thresholds: MemoryBudgetThresholds,
+}
 
 /// 背後実装 1 つ分の部品。
 ///
 /// 実装する側の約束:
-/// - 返す adapter は部品を共有所有で持つ。
+/// - 返す adapter と、その adapter が作る device は部品を共有所有で持つ。
 /// - 作成と列挙の失敗の文字列に機材の識別子を載せない。
 pub(crate) trait BackendPart: Send + Sync {
     /// adapter を背後実装の順で返す。失敗は理由の文字列。
@@ -17,6 +27,11 @@ pub(crate) trait BackendPart: Send + Sync {
 }
 
 /// adapter 1 つ分の部品。
+///
+/// 実装する側の約束:
+/// - 作る device は部品を共有所有で持つ。
+/// - device は `context.flags` の絞りを自分の能力の問合せに当てる。
+/// - device の作成の失敗の文字列に機材の識別子を載せない。
 pub(crate) trait AdapterPart: Capabilities + Send + Sync {
     /// adapter の情報を返す。
     fn info(&self) -> &AdapterInfo;
@@ -25,6 +40,15 @@ pub(crate) trait AdapterPart: Capabilities + Send + Sync {
     ///
     /// `PowerPreference::None` では呼ばれない。CUDA の部品は `HighPerformance` に真を返す。
     fn fits(&self, preference: PowerPreference) -> bool;
+
+    /// device を 1 つ作る。
+    ///
+    /// `req.backend` が `info().backend` と同じ要求だけを受ける。失敗した後は呼び直される。
+    fn create_device(
+        &self,
+        req: DeviceRequest,
+        context: PartContext,
+    ) -> Result<Box<dyn Device>, ContractError>;
 }
 
 /// 部品を作る関数の形。失敗は理由の文字列で返し、束ねる側が `DeviceUnavailable` に包む。
