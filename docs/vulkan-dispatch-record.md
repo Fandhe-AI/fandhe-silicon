@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計 | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`writes_by_x_only` が真のカーネルは、続けて `dispatch_dims` の y・z と、x の invocation の総数と、`storage_slots` のバッファの重なり | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -40,7 +40,21 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数を持つ。行は 1 つで、番号なし・定数 0 バイト・`LocalSize` `[1, 1, 1]`・共有メモリ 0 バイト。
+共有メモリのバイト数、`writes_by_x_only` を持つ。行は次の 3 つ。
+
+| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | `writes_by_x_only` |
+| ------ | --------------------- | -------------- | ----------- | -------------------- | -------------- |
+| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | 偽 |
+| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | 真 |
+| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | 真 |
+
+`writes_by_x_only` が真の行で追加で返る `InvalidArgument` の文は次の 3 つ。上から順に照らす。
+
+- `dispatch_ex: dispatch_dims y and z must be 1 for this kernel`。`dispatch_dims` が `[x, 1, 1]` の形でないとき
+- `dispatch_ex: dispatch_dims x times the kernel local size x must fit in u32 for this kernel`。`dispatch_dims` の x と
+  `LocalSize` の x の積が `u32` に収まらないとき
+- `dispatch_ex: kernel storage buffer slots <a> and <b> share a buffer`。`storage_slots` の `a` と `b`（`a` が小さい側）の
+  `buffer_id` と `generation` がそろって一致するとき。`offset` の値は見ない。`storage_slots` に無い slot は比べない
 
 ## 投入の計画
 
@@ -112,6 +126,11 @@ dispatch 1 件は、次の順で記録する。
 | 同上 | `dispatch_bindings_count_as_uses_of_an_unconfirmed_destination` | 確かめていない解決先の照らし |
 | 同上 | `set_limit_counts_every_open_encoder_and_reclaims_only_when_full` | 件数、上限、回収の回数 |
 | `compute.rs` の `mod tests` | `admitted_kernel_table_holds_the_fixed_facts` | カーネルの事実の表の値 |
+| 同上 | `gate_admits_only_the_fixed_words_and_entry_point` | 門の開閉と、語の列・入口名の違い |
+| 同上 | `gate_returns_the_matching_row_when_slots_cover_it` | 番号がそろう `slots` で、一致した行が返る |
+| 同上 | `gate_rejects_any_difference_from_every_row` | 全部の行で、門の閉鎖・語と入口名の違いが通らない |
+| 同上 | `gate_requires_every_slot_the_kernel_uses` | 行の番号が `slots` に欠けると通らない |
+| 同上 | `admitted_constants_fit_the_push_constant_range` | 定数のバイト数が 4 の倍数で 128 以下 |
 | 同上 | `a_registered_pipeline_keeps_its_slots_and_facts` | 表の 1 件が持つ slot と事実 |
 | 同上 | `descriptor_sets_are_allocated_up_to_four_and_reused_after_completion` | セットの確保と使い回し |
 | 同上 | `a_failed_allocation_leaves_the_sets_unchanged` | 確保の失敗の後の状態 |
@@ -123,6 +142,10 @@ dispatch 1 件は、次の順で記録する。
 | 同上 | `a_submitted_set_is_not_taken_until_its_submission_finishes` | 終わるまで渡さない |
 | `backend_vulkan.rs` の `mod copy_clear_tests` | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | バリアの段と access の値 |
 | `dispatch.rs` の `mod tests` | `binding_writes_cover_the_rest_of_each_buffer_in_slot_order` | 書き込みの長さと順 |
+| 同上 | `x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one` | y・z の拒否と、欄が偽の事実では通ること |
+| 同上 | `x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32` | 積が収まる最大の x の受け入れと超える x の拒否、欄が偽の事実では通ること |
+| 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
+| 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
 
 `dispatch_ex` の照らしの順と、command buffer への記録を device で通す試験は無い。各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
 

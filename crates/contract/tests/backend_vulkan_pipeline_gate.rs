@@ -39,6 +39,19 @@ fn single_line(source: &str, line: &str) -> usize {
     positions[0]
 }
 
+/// 前後の空白を除いて `block` と同じ行が続けて並ぶ所が 1 か所だけであることを確かめて、先頭の行の位置を返す。
+fn single_block(source: &str, block: &[&str]) -> usize {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let positions: Vec<usize> = lines
+        .windows(block.len())
+        .enumerate()
+        .filter(|(_, window)| *window == block)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(positions.len(), 1, "expected exactly one block: {block:?}");
+    positions[0]
+}
+
 /// 単体試験のほかのビルドで、下位の作成へ進む前に門が拒むことを、ソースの行で守る。
 #[test]
 fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
@@ -46,13 +59,46 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
         COMPUTE,
         "pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);",
     );
-    let branch = single_line(
-        COMPUTE,
-        "if !gate_admits(PIPELINE_CREATION_ENABLED, plan.words, &plan.entry_point) {",
+    let call = [
+        "let Some(kernel) = gate_admits(",
+        "PIPELINE_CREATION_ENABLED,",
+        "plan.words,",
+        "&plan.entry_point,",
+        "&plan.bindings,",
+        ") else {",
+        "return Err(super::unsupported(OP));",
+        "};",
+    ];
+    let branch = single_block(COMPUTE, &call);
+    assert_eq!(
+        body_of(COMPUTE, "fn gate_admits("),
+        r"fn gate_admits(
+    enabled: bool,
+    words: &[u32],
+    entry_point: &CStr,
+    slots: &[u32],
+) -> Option<&'static AdmittedKernel> {
+    if !enabled {
+        return None;
+    }
+    admitted_kernel(words, entry_point).filter(|kernel| {
+        kernel
+            .facts
+            .storage_slots
+            .iter()
+            .all(|slot| slots.contains(slot))
+    })
+}",
+        "the gate must reject a closed build and a missing slot"
     );
-    single_line(
-        COMPUTE,
-        "enabled && words == ADMITTED_WORDS && entry_point == ADMITTED_ENTRY_POINT",
+    assert_eq!(
+        body_of(COMPUTE, "fn admitted_kernel("),
+        r"fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
+    ADMITTED_KERNELS
+        .iter()
+        .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
+}",
+        "the words and the entry point must match one row exactly"
     );
     let implementation = single_line(COMPUTE, "impl ComputeOps for VulkanDevice {");
     assert!(
@@ -60,16 +106,14 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
         "the gate must be inside the ComputeOps implementation"
     );
     let lines: Vec<&str> = COMPUTE.lines().collect();
-    assert_eq!(
-        lines[branch + 1].trim(),
-        "return Err(super::unsupported(OP));",
-        "a closed gate must return Unsupported"
-    );
     let creation = lines
         .iter()
         .position(|l| l.contains("create_and_register(&calls,"))
         .expect("the creation call is missing");
-    assert!(branch + 1 < creation, "the gate must precede the creation");
+    assert!(
+        branch + call.len() <= creation,
+        "the gate must precede the creation"
+    );
 }
 
 /// 作成で観測したロストを、表の錠を持つブロックの中で印を立て、ブロックを閉じた後でロストへ移すことを守る。

@@ -33,14 +33,23 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
 | 5 | 入口名が NUL を含む | `InvalidArgument` |
-| 6 | 上の全部を通り、固定の語の列と入口名を持つ入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 6 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
 | 6 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
 上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小で、
 `request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
 
-固定の語の列と入口名は `compute.rs` の `ADMITTED_WORDS`（34 語）と `ADMITTED_ENTRY_POINT`（`k`）で、完全に一致する入力だけが
-門を通る。storage buffer も push constant も使わず、何もしない compute の入口を持つ。一般の SPIR-V の検証はしない。
+門の表は `compute.rs` の `ADMITTED_KERNELS` で、行は次の 3 つ。語の列と入口名が 1 行と完全に一致し、その行の番号が
+全部 `slots` にある入力だけが門を通る。`slots` にほかの番号があってもよい。一般の SPIR-V の検証はしない。
+
+| 語の列 | 語数 | 入口名 | storage buffer の番号 | 定数のバイト数 |
+| ------ | ---- | ------ | --------------------- | -------------- |
+| `ADMITTED_WORDS` | 34 | `k` | なし | 0 |
+| `SCALE_ADD_WORDS` | 414 | `main` | 0・1 | 8 |
+| `INCREMENT_WORDS` | 340 | `main` | 0・1 | 0 |
+
+`ADMITTED_WORDS` は storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+`SCALE_ADD_WORDS`・`INCREMENT_WORDS` の中身は `compute.rs` の定数。
 
 ## 生成の順と持つ物
 
@@ -87,7 +96,8 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
 もう 1 組は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
-下位の作成へ進める入力は、固定の語の列と入口名だけ。
+下位の作成へ進める入力は、門の表の行と一致し、その行の番号が `slots` に全部あるものだけ。この module の試験は
+`ADMITTED_WORDS` の行を使う。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -100,7 +110,7 @@ device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_g
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値と照らしの行があり、拒否の返却が作成の呼び出しより前にある |
+| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値の行、門の呼び出しと拒否の返却の行、門と表の照らしの本体があり、拒否の返却が作成の呼び出しより前にある |
 | `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行が表の錠を持つブロックの中にあり、ロストへ移す行がそのブロックより後にある |
 | `pipelines_are_released_before_the_device_is_destroyed` | `VulkanDevice` の `Drop` で待ちの後にパイプラインの解放があり、logical device の破棄は `Native` の `Drop` にある |
 
@@ -129,6 +139,27 @@ words="0x07230203 0x00010000 0x00000000 0x00000005 0x00000000 0x00020011
 file="$(mktemp)"
 python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<34I", *(int(w, 16) for w in sys.argv[1].split())))' "$words" > "$file"
 spirv-val --target-env vulkan1.0 "$file"
+```
+
+ほかの 2 つの語の列は `compute.rs` の定数。語を小端の 32 ビットで並べたバイト列の SHA-256 は次のとおり。
+
+| 語の列 | 語数 | SHA-256 |
+| ------ | ---- | ------- |
+| `SCALE_ADD_WORDS` | 414 | `bb6c76f1e8b8ab84c30711bbbd45a42e510dd707657921e61e55024717ecf1e2` |
+| `INCREMENT_WORDS` | 340 | `168409b71ef845d856833288311013937209f39f709b639323840bac898a4164` |
+
+次のコマンドは、`compute.rs` から 2 つの語の列を取り出して、語数と SHA-256 を出す。
+
+```sh
+python3 -I - crates/contract/src/backend_vulkan/compute.rs <<'PY'
+import hashlib, re, struct, sys
+source = open(sys.argv[1], encoding="utf-8").read()
+for name in ("SCALE_ADD_WORDS", "INCREMENT_WORDS"):
+    body = re.search(r"const " + name + r": \[u32; \d+\] = \[(.*?)\];", source, re.S).group(1)
+    words = [int(word, 0) for word in re.findall(r"0x[0-9a-fA-F]+|\d+", body)]
+    digest = hashlib.sha256(struct.pack(f"<{len(words)}I", *words)).hexdigest()
+    print(name, len(words), digest)
+PY
 ```
 
 ## コマンド
