@@ -3,6 +3,7 @@
 CUDA の背後実装が N・G のカーネルを走らせる口（`NativeKernelOps::run`。型は [native-kernel-port.md](native-kernel-port.md)）を実装する。
 ここでは経路 `Native`（チップの命令）と `GpuEmulated`（命令を使わない再現）の 4 操作（f16 の積和・u32 と f32 の subgroup の総和・f32 の atomic の加算）を扱う（TASK-952 のポインタ）。
 feature `native-blocking-wait` のビルドにだけある。
+カーネルを足す・変えるときにレビューで照らす点は [bundled-kernel-review.md](bundled-kernel-review.md)。
 
 ## 所在
 
