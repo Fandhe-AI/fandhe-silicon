@@ -60,7 +60,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 受けない束縛
 
-入口点から届く `var` のうち、`@group(1)` のものと `var<uniform>` は `Unsupported`。
+入口点から届く `var` のうち受けるのは、`var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）だけ（`validate_compute_for_slots`）。
+ほかが 1 つでもあれば `Unsupported`（公開テストは `var<uniform>`・`@group(1)`・テクスチャ・サンプラー・`binding_array` などで照らす）。
 受ける束縛だけのソースで、`@binding(n)` の `n` が `slots` に無ければ `ArtifactRejected { kind: "wgsl" }`。
 `slots` だけにある番号は拒否しない。
 
@@ -278,8 +279,6 @@ a0de330e 0
 出力 (5)（各試験の行はジョブのログに複数回出る。先頭の数は回数）:
 
 ```text
-$ git merge-base --is-ancestor a0de330e a0de330e; echo "exit=$?"
-exit=0
 $ gh run view 51395477406 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
 success
 a0de330e445b172c384639049063340fe01f7be9
