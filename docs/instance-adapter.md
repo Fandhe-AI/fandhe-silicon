@@ -7,6 +7,8 @@
 - 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
+- 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`。公開のパスは `fandhe_silicon_contract::instance`
+- `BundledInstance` の試験: `crates/contract/src/instance/tests.rs`・`crates/contract/tests/bundled_instance.rs`
 - 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）・`BackendKind`・`Capabilities`（`fandhe_silicon_core::capability`）・`ContractError`（`fandhe_silicon_core::error`）・`AdapterInfo`・`AdapterOptions`・`FeatureLevel`・`FeatureLevelSupport`・`NoSurface`（`fandhe_silicon_core::adapter`）・`Device`・`DeviceRequest`（`fandhe_silicon_core::device`）
 
 ## 記述子と閾値の型（2/8）
@@ -63,6 +65,39 @@ trait を実装する側が守る振る舞いは次のとおり。
 | `value_types_keep_the_given_fields` | `BackendError::new`・`AdapterList::new` の欄が渡した値のまま |
 | `wasm32` の module | wasm32 では `Send` でない関数がコールバックの 2 つの型に入る（型検査だけ） |
 
+## 背後実装を束ねる instance の作成（4/8）
+
+`BundledInstance::new` は `InstanceDescriptor` を受け、背後実装ごとの部品を作って 1 つに束ねる。
+作るのは、記述子の `backends` と、ビルドが持つ集合（`enabled_backends`）の積だけで、順は `BackendSet::iter` の順。
+`new` はどの背後実装の部品も渡さないので、積が空でなければ `DeviceUnavailable` を返す。
+`BundledInstance` は `Instance`・`SyncInstance` を実装しない。
+
+| 場合 | 戻り値 |
+| ---- | ------ |
+| 積が空 | `InvalidCombination`（`none of the requested backends [..] is included in this build`）。部品は作らない |
+| 1 つも作れない | `DeviceUnavailable`（`no backend could be created (Metal: <理由>; Vulkan: <理由>)`） |
+| 1 つ以上作れる | `Ok`。作れなかった背後実装は、種類と `DeviceUnavailable` の理由の組を作る順に保持する |
+
+部品の無い背後実装は、理由 `adapter enumeration is not provided` の失敗になる。
+
+単体の試験は、模擬の部品と、引数で渡す集合を使う。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `partial_failure_keeps_the_others_and_records_the_reason` | 3 つのうち 1 つが失敗すると、残りが束ねられ、失敗は種類と理由の 1 件になる |
+| `total_failure_reports_every_reason_in_order` | 全部失敗すると、理由が作る順に並ぶ `DeviceUnavailable` |
+| `empty_intersection_is_rejected_without_building_parts` | 積が空なら `InvalidCombination` で、部品の作成は 0 回 |
+| `backends_outside_the_descriptor_are_not_built` | 記述子に無い背後実装は作らない |
+| `backend_without_a_part_is_reported` | 部品の無い背後実装は理由つきの失敗になる |
+| `parts_are_built_in_declaration_order` | 渡す順に依らず、宣言の順に作る |
+
+公開の口の試験は次の 2 つ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `requests_outside_the_build_are_invalid` | 空の集合と `Dx12Compute` だけの指定は `InvalidCombination` |
+| `default_descriptor_follows_the_build_set` | 既定の記述子は、ビルドの集合が空なら `InvalidCombination`、そうでなければ `DeviceUnavailable` |
+
 ## 確かめ方
 
 ```text
@@ -70,5 +105,8 @@ cargo test -p fandhe-silicon-core --test instance_descriptor
 cargo test -p fandhe-silicon-core --features test-support --test instance_traits
 cargo test -p fandhe-silicon-core --doc src/instance.rs
 cargo test -p fandhe-silicon-core --features sync-request --doc src/instance.rs
+cargo test -p fandhe-silicon-contract --lib instance::
+cargo test -p fandhe-silicon-contract --test bundled_instance
+cargo test -p fandhe-silicon-contract --doc src/instance.rs
 make wasm-verify
 ```
