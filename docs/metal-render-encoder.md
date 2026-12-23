@@ -69,7 +69,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 - `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
 - `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度のテクスチャ（`create_render_encoder` では `None`）・depth-stencil 状態を持つ。
-- 記録先を作る操作は `commit` も `endEncoding` も呼ばない。単体試験のビルドの `submit_render` は、記録先を表から取り除いて `endEncoding` を呼ぶ（製品のビルドでは `Unsupported` を返し、表を変えない）。device の `Drop` は、表に残る render encoder に `endEncoding` を呼んでから手放す。
+- 記録先の作成が成功したときは、`commit` も `endEncoding` も呼ばない。単体試験のビルドの `submit_render` は、記録先を表から取り除いて `endEncoding` を呼ぶ（製品のビルドでは `Unsupported` を返し、表を変えない）。device の `Drop` は、表に残る render encoder に `endEncoding` を呼んでから手放す。
 
 ### 描画パスの設定
 
