@@ -191,3 +191,16 @@ TASK-1009 の 7/7（#8193）として、ここまでの成果物を本リポで�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 完了の条件の確かめの表の項目 1（`members` と `record:` の行） | `members = ["crates/cpu-ops-arm", "crates/detect", "crates/metal-gemm-arm", "crates/perf"]`（4 件）、`measure_pkgs=4 measure_contract_pkgs=1` → `members = ["crates/cpu-ops-arm", "crates/detect", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf"]`（5 件）、`measure_pkgs=5 measure_contract_pkgs=2`（`measure_forbidden=0`、`exclude` は変わらない。終了コード 0） | `grep -n '^members' measure/Cargo.toml`、`grep -n '^exclude' Cargo.toml`、`make upper-layer-check` |
+
+## binary16 の入力のセル（TASK-1013）
+
+「実行時に照らすソースの腕の手順（6/7）」「門の run の device の試験（7/7）」の節は、f32 のセルだけを流していた時点の記録。`g5` の f16acc のセルは、次の点だけが違う。起動の形・コンパイルのオプション・buffer 2（f32）・buffer 3 は同じ。
+
+| 項目 | f32 のセル | f16acc のセル | 確かめ方 |
+| ---- | ---------- | ------------- | -------- |
+| 受ける入力 | f32 | binary16。ほかの組は device を作る前に `DtypeMismatch` | `inputs_must_match_the_cell_dtype_and_row` |
+| 起動の形 | `external_launch_for` が返す | 同じ形を返す | `only_cells_of_the_external_arm_have_a_launch` |
+| buffer 0・1 | A・B（f32） | A・B（binary16） | `src/metal.rs` の `run_g5` |
+| `gate_g5` の期待 | `T1` の比べとビットの一致 | `T1` の比べだけ | `tests/gate_g5.rs` |
+
+ソース・sha256・入口名を受ける環境変数は f32 のセルと同じ 3 つ。この腕はソースの字句を読まないので、buffer の宣言の型がセルの入力の型に合うことは、`run_g5` の `# Safety` の契約として呼び出し側が保証する。`src/` の `unsafe` の個数は変わらない。

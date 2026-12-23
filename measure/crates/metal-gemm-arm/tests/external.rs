@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fandhe_silicon_core::hash::sha256_bytes;
-use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
+use fandhe_silicon_core::parity::gemm_gate::GateInputs;
+use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype, generate_f32};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, gate_cells};
+use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::external::{
     EXTERNAL_TILE, ExternalError, ExternalKernel, KERNEL_ENTRY_ENV, KERNEL_SHA256_ENV,
-    KERNEL_SOURCE_ENV, external_launch_for,
+    KERNEL_SOURCE_ENV, check_g5_request, external_launch_for,
 };
 use measure_metal_gemm_arm::source::{MAX_SOURCE_BYTES, SourceError};
 
@@ -187,11 +189,11 @@ fn matching_file_loads_with_computed_digest() {
 }
 
 #[test]
-fn only_f32_cells_of_the_external_arm_have_a_launch() {
+fn only_cells_of_the_external_arm_have_a_launch() {
     let mut some = 0;
     for cell in gate_cells() {
         let launch = external_launch_for(cell);
-        if cell.arm() == GemmGateArm::G5 && cell.dtype() == GemmInputDtype::F32 {
+        if cell.arm() == GemmGateArm::G5 {
             let l = launch.expect("launch");
             some += 1;
             assert_eq!((l.threads_width, l.threads_height), (16, 16));
@@ -202,5 +204,49 @@ fn only_f32_cells_of_the_external_arm_have_a_launch() {
             assert!(launch.is_none());
         }
     }
-    assert_eq!(some, 5);
+    // 5 行 × 2 つの dtype。
+    assert_eq!(some, 10);
+}
+
+/// 入力の種類と長さの食い違いは、検証レイヤーの確認より前に返る。device は作らない。
+#[test]
+fn inputs_must_match_the_cell_dtype_and_row() {
+    let cell = |row: GemmGateRow, dtype: GemmInputDtype| {
+        gate_cells()
+            .into_iter()
+            .find(|c| c.arm() == GemmGateArm::G5 && c.row() == row && c.dtype() == dtype)
+            .expect("g5 cell")
+    };
+    let f32s = generate_f32(GemmGateRow::Odd37x41x53).expect("inputs");
+    let half = GateInputs::Binary16(f32s.to_binary16().expect("binary16"));
+    let f32s = GateInputs::F32(f32s);
+    for (row, dtype, inputs, expected) in [
+        (
+            GemmGateRow::Odd37x41x53,
+            GemmInputDtype::F32,
+            &half,
+            ArmError::DtypeMismatch,
+        ),
+        (
+            GemmGateRow::Odd37x41x53,
+            GemmInputDtype::F16Acc,
+            &f32s,
+            ArmError::DtypeMismatch,
+        ),
+        (
+            GemmGateRow::Sq512,
+            GemmInputDtype::F32,
+            &f32s,
+            ArmError::LengthMismatch,
+        ),
+        (
+            GemmGateRow::Sq512,
+            GemmInputDtype::F16Acc,
+            &half,
+            ArmError::LengthMismatch,
+        ),
+    ] {
+        let result = check_g5_request(cell(row, dtype), inputs);
+        assert_eq!(result.err(), Some(expected));
+    }
 }
