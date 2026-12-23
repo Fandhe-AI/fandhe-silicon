@@ -340,8 +340,11 @@ fn run(inputs: &[Vec<u8>], op: Op) -> Vec<Vec<u8>> {
         completions.push(completion);
         if let Some(matched) = matched {
             // 投入のときに渡した rank で、そろった仕事の入力を引く。
-            let ranks = matched.payloads.iter().map(|rank| *rank as usize);
-            let held: Vec<_> = ranks.clone().map(|rank| inputs[rank].clone()).collect();
+            let held: Vec<_> = matched
+                .payloads
+                .iter()
+                .map(|rank| inputs[*rank as usize].clone())
+                .collect();
             outputs = (0..held.len())
                 .map(|at| match op {
                     Op::Reduce(dtype, op) => reduce(&held, dtype, op),
