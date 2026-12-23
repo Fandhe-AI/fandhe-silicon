@@ -20879,8 +20879,11 @@ mod native_kernel_tests {
         }
     }
 
+    /// 呼ぶたびに識別子の違うハンドルを作る。
     fn buf(size: u64, device: u64) -> BufferHandle {
-        BufferHandle::__backend_new(1, 1, device, size, BufferUsage::STORAGE)
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        BufferHandle::__backend_new(1, id, device, size, BufferUsage::STORAGE)
     }
 
     fn level(compute_capability: (i32, i32), f: FeatureId) -> CapabilityLevel {
@@ -21038,6 +21041,44 @@ mod native_kernel_tests {
             run((Ok(()), &ok, &own_mark, (7, 0))),
             Err(e) if e == unsupported(NativeKernelOp::F16Fma)
         ));
+    }
+
+    #[test]
+    fn precheck_rejects_an_output_or_marker_shared_with_another_operand() {
+        for op in OPS {
+            let req = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
+            let inputs: Vec<BufferHandle> =
+                (0..op.input_count()).map(|_| buf(64, DEVICE)).collect();
+            let refs: Vec<&BufferHandle> = inputs.iter().collect();
+            let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+            let run = |output: &BufferHandle, marker: &BufferHandle| {
+                precheck_native_run(
+                    Ok(()),
+                    &req,
+                    &NativeOperands {
+                        inputs: &refs,
+                        output,
+                        marker,
+                    },
+                    DEVICE,
+                    1 << 30,
+                    |f| level((8, 6), f),
+                )
+            };
+            assert_eq!(run(&out, &mark), Ok(()), "{op:?}");
+            for shared in &refs {
+                for got in [run(shared, &mark), run(&out, shared)] {
+                    assert!(
+                        matches!(got, Err(ContractError::InvalidArgument(_))),
+                        "{op:?}"
+                    );
+                }
+            }
+            assert!(
+                matches!(run(&out, &out), Err(ContractError::InvalidArgument(_))),
+                "{op:?}"
+            );
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::pipeline_build::{
     __BackendBuildJob, CancelCause, PipelineBuild, PipelineBuildError,
 };
+use fandhe_silicon_core::shader_runtime_checks::{ShaderRuntimeChecks, WgslOptions};
 
 const DEVICE_ID: u64 = 40;
 
@@ -174,7 +175,7 @@ fn failed_build_returns_the_same_error() {
     }
 }
 
-/// 10 種類の入力を順に渡す。借用元はこの関数を抜けると落ちる。
+/// 11 種類の入力を順に渡す。借用元はこの関数を抜けると落ちる。
 fn with_each_input(mut visit: impl FnMut(&PipelineInput<'_>)) {
     let (source, entry_point) = (String::from("source text"), String::from("entry"));
     let (source, entry_point) = (source.as_str(), entry_point.as_str());
@@ -242,6 +243,12 @@ fn with_each_input(mut visit: impl FnMut(&PipelineInput<'_>)) {
                 .with_fmad(false)
                 .with_seed(5),
         },
+        PipelineInput::WgslWithOptions {
+            source,
+            entry_point,
+            options: WgslOptions::new()
+                .with_runtime_checks(ShaderRuntimeChecks::checked().with_bounds_checks(false)),
+        },
     ];
     for input in &inputs {
         visit(input);
@@ -257,7 +264,7 @@ fn run_uses_copies_after_the_originals_are_dropped() {
         let build = probe.build(7, input, &BindingLayout::new(vec![0, 3, 9]));
         started.push((probe, build, format!("{input:?}")));
     });
-    assert_eq!(started.len(), 10);
+    assert_eq!(started.len(), 11);
     for (probe, build, expected) in started {
         build.run().expect("build must complete");
         let received = probe.state().received.take();

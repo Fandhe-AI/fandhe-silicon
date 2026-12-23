@@ -24,6 +24,7 @@
 ├── docs/decision-table.md    # 決定表の純関数と型の所在・公開名・対応するテスト・確かめ方（TASK-141・TASK-143）
 ├── docs/decision-policy-mocks.md  # 決定表の出力を受ける 2 つの利用コードの模擬（TASK-219）の所在と、本リポの現状の事実・利用コードの模擬と device に触らない試験（1/3）・Metal の request の失敗と能力の問合せの結果を利用コードの模擬へ流す試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/artifact-input-types.md  # 成果物の受け付けに使う公開の型の所在・現状の型・対応するテスト・確かめ方・完了の条件の確かめ（6/6）（TASK-470）
+├── docs/shader-runtime-checks.md  # 実行時の検査の指定と選択つきの WGSL の入力の所在と、本リポの現状の事実・型と作成の答え（1/2）・完了の条件の確かめ（2/2）（TASK-1684）
 ├── docs/pipeline-cache-name.md  # device の識別の値の型とキャッシュの保存先の名前を作る関数の所在・動き・対応する試験・確かめ方（TASK-1683）
 ├── docs/spirv-words.md       # SPIR-V のバイト列から語の列を作る操作の所在と、本リポの現状の事実・現状の形（2/5）・現状の形（3/5）・試験（4/5）・完了の条件の確かめ（5/5）（TASK-1682）
 ├── docs/contract-error-types.md  # 契約のエラー・完了状態の型の所在と、本リポの現状の事実・現状の形（2/8〜7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・今の値の補い（base 1dcd7241）・今の値の補い（base 4e35941a）（TASK-269）
@@ -101,7 +102,7 @@
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）
-├── docs/metal-native-kernels.md  # Metal の N・G のカーネル 8 入口と投入の所在・束縛・動き・確かめ方（TASK-933）・出力の形の試験（4/5）・完了の条件の確かめ（5/5）
+├── docs/metal-native-kernels.md  # Metal の N・G のカーネル 8 入口と投入の所在・束縛・動き・確かめ方（TASK-933）・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口）
 ├── docs/device-custom-ports.md  # 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）
 ├── docs/render-custom-ports.md  # 描画パイプラインと描画パスを利用者の具体型へ戻す行の能力の問合せ（TASK-867）の所在と動き・鍵と値と共通の検査と試験用の device の返し（1/4）・Metal の返しと device に触れない試験（2/4）・Metal の device の要る試験（3/4）・公開の口だけから呼ぶ契約テスト（3/4）・完了の条件の確かめ（4/4）
 ├── docs/parity-numeric-inputs.md  # 数値の入力の表と CPU の参照の所在・表の並びと行の数・バイト列・参照と旗・試験（TASK-2150）
