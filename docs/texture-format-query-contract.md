@@ -249,3 +249,11 @@ cargo test -p fandhe-silicon-core --features test-support --test texture_format_
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「`query_ex` の返し」の表の後の文 | `query` はどの鍵にも `Unsupported` → 上の 2 鍵だけ `CapabilityLevel::S2`、ほかの鍵は表のとおり `Unsupported` | `grep -n 'CREATE_OPERATION_QUERY' crates/core/src/stub_device.rs`、`cargo test -p fandhe-silicon-core --features test-support --test stub_device_create_keys` |
+
+## 今の値の補い（base b410c450）
+
+記録時点の表と既存の節は書き換えない。以下は base `b410c450` に対する、`BackendKind::Gl` を試験の並びに足した後の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「契約テスト（3/4）」の `stub_passes_texture_format_query_checks` | 背後実装 4 値 × プロファイル 3 値の 12 組 → 背後実装 5 値 × プロファイル 3 値の 15 組 | `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test texture_format_query_contract` |

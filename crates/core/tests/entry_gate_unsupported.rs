@@ -15,11 +15,12 @@ use fandhe_silicon_core::capability_table::{FeatureRow, UNLISTED_FEATURE_QUERY, 
 use fandhe_silicon_core::entry_gate::{OperationEntry, ProbeOutcome, admit_entry};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 5 つの領域の操作の名前と入口の鍵。

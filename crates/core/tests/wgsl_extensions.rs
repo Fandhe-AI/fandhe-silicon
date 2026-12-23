@@ -277,6 +277,7 @@ fn reasons_are_distinguished() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let reason = with(UnsupportedReason::ProvidedBySameGpu { backend });
         assert_eq!(reason, expected);

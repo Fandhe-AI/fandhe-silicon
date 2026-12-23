@@ -15,12 +15,13 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::stub_device::{StubDevice, StubDeviceProvider};
 
-fn backends() -> [BackendKind; 4] {
+fn backends() -> [BackendKind; 5] {
     [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ]
 }
 
@@ -74,7 +75,7 @@ fn request_succeeds_for_every_backend_profile_ownership() {
             }
         }
     }
-    assert_eq!(count, 36);
+    assert_eq!(count, 45);
 }
 
 #[test]

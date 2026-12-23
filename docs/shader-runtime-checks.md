@@ -29,7 +29,7 @@ WGSL から作る生成物に入れる実行時の検査の指定と、それを
 
 | 場合 | 答え |
 | ---- | ---- |
-| `Metal`・`Vulkan`・`Cuda`・`Dx12Compute` に渡す | 選択によらず `Unsupported { op: "create_pipeline", backend }`（受け付けの表に `WgslWithOptions` が無い） |
+| `Metal`・`Vulkan`・`Cuda`・`Dx12Compute`・`Gl` に渡す | 選択によらず `Unsupported { op: "create_pipeline", backend }`（受け付けの表に `WgslWithOptions` が無い） |
 | この種類を受ける device（いまは試験用の `StubDevice` だけ）に、ループの打ち切りなしで渡す | `InvalidCombination`。理由にソースと入口名を載せない |
 | 同じ device に、ループの打ち切りありで渡す | 範囲の検査の有無によらず `Ok`（`StubDevice` はシェーダーを走らせない） |
 
@@ -42,7 +42,7 @@ WGSL から作る生成物に入れる実行時の検査の指定と、それを
 | `the_default_has_both_checks` | 既定の値 |
 | `the_four_values_are_distinct` | 2 つの有無の 4 組 |
 | `disabling_loop_bounding_is_the_only_rejected_option` | 選択の検査の 4 組 |
-| `every_backend_table_refuses_the_input_whatever_the_options_are` | 4 つの `BackendKind` × 4 組 |
+| `every_backend_table_refuses_the_input_whatever_the_options_are` | 5 つの `BackendKind` × 4 組 |
 | `a_device_that_accepts_the_input_still_refuses_unbounded_loops` | compute の 3 つの作成 × 4 組と、拒否が通し番号を進めないこと |
 | `render_pipelines_refuse_unbounded_loops_in_either_stage` | 描画の 4 つの作成 × 2 段の組 |
 | `the_bounds_checks_flag_separates_cache_keys` | キーの `bounds_checked` |

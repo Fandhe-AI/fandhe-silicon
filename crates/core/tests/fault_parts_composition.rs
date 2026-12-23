@@ -275,6 +275,7 @@ fn runtime_error_keeps_backend_kind_from_script() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let d = FaultInjecting::new(
             CellInner::default(),

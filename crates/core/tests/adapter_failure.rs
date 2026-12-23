@@ -67,6 +67,18 @@ fn no_adapter_errors_are_device_unavailable() {
             no_compatible_adapter(BackendKind::Vulkan),
             "no adapter compatible with the surface (backend Vulkan)",
         ),
+        (
+            no_compatible_adapter(BackendKind::Cuda),
+            "no adapter compatible with the surface (backend Cuda)",
+        ),
+        (
+            no_compatible_adapter(BackendKind::Dx12Compute),
+            "no adapter compatible with the surface (backend Dx12Compute)",
+        ),
+        (
+            no_compatible_adapter(BackendKind::Gl),
+            "no adapter compatible with the surface (backend Gl)",
+        ),
     ];
     for (err, message) in cases {
         assert_eq!(err, ContractError::DeviceUnavailable(message.to_string()));

@@ -172,12 +172,13 @@ fn rowless_table() -> CapabilityTable {
     CapabilityTable::new().with_default(UNLISTED_FEATURE_QUERY)
 }
 
-fn backends() -> [BackendKind; 4] {
+fn backends() -> [BackendKind; 5] {
     [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ]
 }
 
@@ -277,7 +278,7 @@ fn rowless_keys_are_unknown_not_no_api() {
             count += 1;
         }
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 15);
 }
 
 #[test]

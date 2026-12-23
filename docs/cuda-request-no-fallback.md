@@ -24,7 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 入口 | 入力 | 確かめること |
 | ---- | ---- | ---- | ------------ |
-| `other_backends_with_graphics_or_cpu_only_are_invalid_combinations` | `CudaDeviceProvider` と差し込みの 5 つ | `Metal`・`Vulkan`・`Dx12Compute` と `Graphics`・`CpuOnly`（`ProductIndependent`）の全組 | どれも `InvalidCombination` |
+| `other_backends_with_graphics_or_cpu_only_are_invalid_combinations` | `CudaDeviceProvider` と差し込みの 5 つ | `Metal`・`Vulkan`・`Dx12Compute`・`Gl` と `Graphics`・`CpuOnly`（`ProductIndependent`）の全組 | どれも `InvalidCombination` |
 | `the_cuda_source_names_no_other_backend_provider` | なし | `crates/contract/src/backend_cuda.rs` のソース | `MetalDeviceProvider`・`VulkanDeviceProvider`・`backend_metal`・`backend_vulkan` を含まない |
 
 エラーは値の種類だけ（`matches!`）で見る。
