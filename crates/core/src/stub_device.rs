@@ -1676,14 +1676,14 @@ impl NativeKernelOps for StubNativeKernels {
 /// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
-/// `Some` の `create_pipeline` は `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
+/// `Some` の `create_pipeline` は、`WgslWithOptions` の選択のほかは `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
 /// `textures()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `create_texture` は記述子を検査せず `Ok(TextureHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 /// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄と `destroy_view` は何もしない。
 /// `Some` の `create_sampler` は記述子を検査せず `Ok(SamplerHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 ///
 /// feature `graphics` のビルドでは `graphics()` も `profile` で変わり、`CpuOnly`・`ComputeOnly` は `None`、`Graphics` は `Some` を返す。
-/// `Some` の描画パイプライン・描画先の生成は入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
+/// `Some` の描画パイプライン・描画先の生成は、入力の `WgslWithOptions` の選択のほかは入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
 /// 別 device の描画先やパイプラインを渡すと `DeviceMismatch` を返す（記録先の生成では、その値を持つ記録先を返す）。
 /// `submit_render` の印は `queue()` の `poll` で `Complete` になる。照合を通った `draw`・`draw_ex`・`copy_target_to_buffer` と、
 /// 待ちつきの `submit_render` は `Unsupported` を返す。通し番号が尽きたら `BackendFailure` を返す（記録先は拒否の値を持つ）。
