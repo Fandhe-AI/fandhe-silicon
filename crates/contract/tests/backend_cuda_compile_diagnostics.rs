@@ -394,7 +394,12 @@ fn lost_device_returns_device_lost() {
         };
         let result = diagnose(device.as_ref(), input, &layout);
         println!("case=lost-wgsl outcome={}", outcome_name(&result));
-        assert!(matches!(result, Err(ContractError::DeviceLost { .. })));
+        match result {
+            Err(ContractError::DeviceLost { generation }) => {
+                assert_eq!(generation, device.generation(), "wgsl: generation");
+            }
+            other => panic!("wgsl: unexpected {other:?}"),
+        }
     });
 }
 
