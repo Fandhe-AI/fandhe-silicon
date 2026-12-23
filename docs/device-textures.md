@@ -186,7 +186,7 @@ cargo test -p fandhe-silicon-core --features test-support --test stub_device_sam
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
 | `{cpu_only,compute_only,graphics}_{product_independent,shared,imported}_answers_s2_for_create_keys`（9 本） | 3 つのプロファイル × 3 つの所有形態 | 2 つの鍵で `query` が `S2`、`query_ex` が `S2`・理由なし・根拠なし、`check_query_ex` が `Ok`。`CpuOnly` は `textures()` が `None`、ほかは `Some` で `create_texture`・`create_sampler` が `Ok` |
-| `answers_do_not_depend_on_backend` | 4 つの `BackendKind` × `ComputeOnly`・`Shared`/`ProductIndependent` | 2 つの鍵の `query_ex` が同じ値 |
+| `answers_do_not_depend_on_backend` | 5 つの `BackendKind` × `ComputeOnly`・`Shared`/`ProductIndependent` | 2 つの鍵の `query_ex` が同じ値 |
 | `create_key_strings_are_fixed` | 2 つの定数 | 定義の文字列と等しい |
 | `create_keys_are_outside_other_key_lists` | 2 つの定数 | 互いに違い、形式・機能・上限・downlevel の鍵の一覧と WebGPU の口の 2 鍵のどれとも違う |
 | `other_keys_keep_their_answers` | `ComputeOnly`・`Shared` | `check_webgpu_ports` が `Ok`、表に無い鍵は `UNLISTED_FEATURE_QUERY`、`query` は `Unsupported` |
