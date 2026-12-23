@@ -72,9 +72,9 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | 関数 | 返し | 拒む入力 |
 | ---- | ---- | -------- |
 | `reference_all_reduce` | 全部の入力を要素ごとに `op` で合わせた結果 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、整数の `Mean` |
-| `reference_all_gather` | 入力を rank の順に並べた列 | 長さがそろわない |
-| `reference_reduce_scatter` | 和を入力の数で等分し、添字 `r` に rank `r` の区間を入れた列 | 要素数が入力の数で割り切れない |
-| `reference_copy_from_rank` | rank `source` の入力 | `source` が入力の数以上 |
+| `reference_all_gather` | 入力を rank の順に並べた列 | 入力が無い、長さが 0・そろわない |
+| `reference_reduce_scatter` | 和を入力の数で等分し、添字 `r` に rank `r` の区間を入れた列 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、要素数が入力の数で割り切れない |
+| `reference_copy_from_rank` | rank `source` の入力 | 入力が無い、長さが 0・そろわない、`source` が入力の数以上 |
 
 整数の `Sum` は `wrapping_add` で足す（`U32` の `u32::MAX`・2・3 は 4、`I32` の `i32::MAX`・1 は `i32::MIN`）。`F32`・`F16` の和と平均は、rank 0 から順に f64 で足し（平均は f64 で割り）、要素の型へ 1 回だけ丸める。
 
@@ -103,7 +103,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `reduction_references_have_fixed_values` | `U32`・`I32`・`F32`・`F16` の合わせた結果が固定の値と一致する |
 | `a_nan_in_any_rank_gives_a_nan` | どの rank の NaN も、4 つの演算の結果の同じ要素を NaN にする |
 | `copying_references_follow_the_rank_order` | 並べる・写す・分ける結果が rank の順になり、範囲外の `source` を拒む |
-| `references_reject_unusable_inputs` | 使えない入力を拒む |
+| `references_reject_unusable_inputs` | 使えない入力を `InvalidArgument` で拒む |
 
 ## 確かめ方
 
