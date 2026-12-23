@@ -53,8 +53,9 @@
 //!
 //! `compile_diagnostics`（TASK-504 のポインタ）は MSL のコンパイルの失敗の説明文から診断の一覧を作り、成功のときは空の一覧を返す。
 //!
-//! 製品のビルドでは、記録のある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。カーネルが触る範囲の保証が
-//! 入るまで、safe な経路から任意の MSL を走らせない。積み込みの形は単体試験のビルドだけが確かめる。
+//! 製品のビルドでは、バッファのコピーとクリアだけの投入を通し、ほかの記録（dispatch、タイムスタンプの書き込みと解決）が
+//! 1 件でもある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`・`only_buffer_copies_and_clears`）。カーネルが触る
+//! 範囲の保証が入るまで、safe な経路から任意の MSL を走らせない。拒む記録の積み込みの形は単体試験のビルドだけが確かめる。
 //!
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
@@ -784,7 +785,8 @@ struct RecordedBinding {
 
 /// dispatch の実行を許すか。`check_dispatch_args` は引数の数値と宣言の配置だけを見て、カーネルが実際に触る範囲は
 /// 保証しない。その保証（シェーダーの検証または実行時の範囲の制限）が入るまで、製品のビルドでは false にして
-/// 記録を含む投入を `Unsupported` で拒む。この crate の単体試験のビルドだけが、積み込みの形を確かめるために true にする。
+/// `only_buffer_copies_and_clears` が偽の投入を `Unsupported` で拒む。この crate の単体試験のビルドだけが、積み込みの形を
+/// 確かめるために true にする。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 
@@ -933,6 +935,21 @@ fn split_record_segments(records: Vec<EncoderRecord>) -> Vec<RecordSegment> {
         }
     }
     segments
+}
+
+/// 全部の記録がバッファのコピーかクリアなら真。記録が無い投入も真。製品のビルドの投入の門が、通す投入を決めるのに使う。
+///
+/// dispatch と、タイムスタンプの書き込み（標本を取るために最小のカーネルを走らせる）・解決が 1 件でもあれば偽。
+/// 種類を足したときに通す側へ落ちないよう、どの variant も名指しで分ける。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn only_buffer_copies_and_clears(groups: &[Vec<RecordSegment>]) -> bool {
+    groups.iter().flatten().all(|segment| match segment {
+        RecordSegment::Transfer(transfers) => transfers.iter().all(|transfer| match transfer {
+            TransferRecord::Copy { .. } | TransferRecord::Clear { .. } => true,
+            TransferRecord::Resolve { .. } => false,
+        }),
+        RecordSegment::Compute(_) | RecordSegment::Timestamp(_) => false,
+    })
 }
 
 /// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛、コピーの元と先、クリアの対象。
@@ -18947,7 +18964,7 @@ mod imp {
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
         metal_cache_key, usage_access_range,
     };
-    use super::{InFlightUses, touched_buffer_ids};
+    use super::{InFlightUses, only_buffer_copies_and_clears, touched_buffer_ids};
     use super::{
         MetalCapabilitySnapshot, MetalProbeRow, MetalProbeSnapshot, highest_apple_family,
         metal_capability_with_ledger, metal_probe_inject, metal_probe_run, msl_version_for_macos,
@@ -22329,7 +22346,7 @@ mod imp {
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
             // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
-            // 記録を含む投入を `Unsupported` で拒むビルド（`DISPATCH_EXECUTION_ENABLED` が偽）では、拒否の値の順を変えないよう用意しない。
+            // 標本を取る記録を含む投入を拒むビルド（`DISPATCH_EXECUTION_ENABLED` が偽）では、拒否の値の順を変えないよう用意しない。
             let anchor = if DISPATCH_EXECUTION_ENABLED
                 && records
                     .iter()
@@ -22372,9 +22389,9 @@ mod imp {
             let resolve_dsts = check_submission_resolves(records, &buffers.resolves)?;
             // 解決より後に、その解決の範囲の添字へ標本を書く記録は、完了の後に読む CPU の解決が後の値を読むので拒む。
             check_no_write_after_resolve(records)?;
-            // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
-            // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
-            if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
+            // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。カーネルを走らせないコピーとクリアだけの
+            // 投入のほかは、範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
+            if !DISPATCH_EXECUTION_ENABLED && !only_buffer_copies_and_clears(records) {
                 return Err(ContractError::Unsupported {
                     op: "submit",
                     backend: BackendKind::Metal,
@@ -46515,6 +46532,62 @@ mod copy_clear_check_tests {
                 RecordSegment::Compute(vec![dispatch(4)]),
             ]
         );
+    }
+
+    /// 製品のビルドの投入の門が通すのは、全部の記録先の全部の記録がコピーかクリアの投入と、記録の無い投入だけ。
+    /// ほかの種類が 1 件でもあれば、位置と記録先によらず偽。
+    #[test]
+    fn only_copies_and_clears_are_told_apart_from_every_other_record() {
+        let copy = || EncoderRecord::from(copy_of(recorded(1, GEN), recorded(2, GEN)));
+        let clear = |id| EncoderRecord::from(clear(id));
+        let query_set = RecordedQuerySet {
+            query_set_id: 1,
+            generation: GEN,
+        };
+        let refused: [fn(RecordedQuerySet) -> EncoderRecord; 3] = [
+            |_| dispatch(1).into(),
+            |query_set| {
+                EncoderRecord::from(TimestampRecord {
+                    query_set,
+                    index: 0,
+                })
+            },
+            |query_set| {
+                EncoderRecord::from(TransferRecord::Resolve {
+                    query_set,
+                    first_query: 0,
+                    query_count: 1,
+                    dst: recorded(3, GEN),
+                    dst_offset: 0,
+                })
+            },
+        ];
+        let check = |groups: Vec<Vec<EncoderRecord>>, passes: bool| {
+            let groups: Vec<_> = groups.into_iter().map(split_record_segments).collect();
+            assert_eq!(only_buffer_copies_and_clears(&groups), passes, "{groups:?}");
+        };
+        for groups in [
+            vec![],
+            vec![vec![]],
+            vec![vec![copy()]],
+            vec![vec![clear(1)]],
+            vec![vec![copy(), clear(1), copy()], vec![], vec![clear(2)]],
+        ] {
+            check(groups, true);
+        }
+        for make in refused {
+            let record = || make(query_set);
+            for groups in [
+                vec![vec![record()]],
+                vec![vec![record(), copy()]],
+                vec![vec![copy(), record()]],
+                vec![vec![copy(), record(), clear(1)]],
+                vec![vec![record()], vec![copy()]],
+                vec![vec![copy()], vec![], vec![clear(1), record()]],
+            ] {
+                check(groups, false);
+            }
+        }
     }
 
     fn recorded(buffer_id: u64, generation: u64) -> RecordedBuffer {

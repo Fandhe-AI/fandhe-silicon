@@ -81,7 +81,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_met
 - `submit`・`submit_many` は、記録の束縛のバッファを全件確かめる。1 件でも外れたら `InvalidArgument` で、何も積まず通し番号も進めない。
 - 通れば 1 つのコマンドバッファに、記録のある記録先ごとに compute encoder を開き、記録の順に積む。束縛した各バッファの最後に使った投入は、その投入の番号になる。
 - 共有メモリの index が欠けた記録では、encoder の run を区切り、パイプラインを設定し直す。
-- 製品のビルドでは `DISPATCH_EXECUTION_ENABLED`（`cfg!(test)`）が閉じている。記録のある投入は束縛を確かめた後に `Unsupported { op: "submit", backend: Metal }` を返し、何も積まない。積み込みを通すのは、この crate の lib の単体試験のビルドだけ。
+- 製品のビルドでは `DISPATCH_EXECUTION_ENABLED`（`cfg!(test)`）が閉じている。dispatch の記録がある投入は束縛を確かめた後に `Unsupported { op: "submit", backend: Metal }` を返し、何も積まない。dispatch の積み込みを通すのは、この crate の lib の単体試験のビルドだけ（コピーとクリアだけの投入は [metal-buffer-copy-clear](metal-buffer-copy-clear.md)）。
 - compute encoder へ設定する `unsafe` は `set_bindings`・`set_constants`・`set_threadgroup_memory` の 3 つの関数にある。個数は `crates/contract/tests/backend_metal_unsafe_count.rs` の表が持つ（[unsafe-policy](unsafe-policy.md)）。
 - `objc2-metal` の feature に `MTLCommandEncoder`・`MTLComputeCommandEncoder`・`MTLTypes` を含む。
 

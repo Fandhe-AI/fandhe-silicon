@@ -946,7 +946,7 @@ fn backend_metal_native_buffer_safety_comment_keeps_its_rationale() {
     );
 }
 
-/// 製品のビルドで dispatch を含む投入を拒む門が残っていることを、ソースの文字列で守る。
+/// 製品のビルドで、バッファのコピーとクリアだけの投入のほかを拒む門が残っていることを、ソースの文字列で守る。
 /// 外すときは、カーネルが触る範囲を保証する仕組みと、それを確かめる試験を同じ変更で入れる。
 #[test]
 fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
@@ -956,9 +956,9 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
     );
     assert!(
         SOURCE.contains(
-            "if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty())"
+            "if !DISPATCH_EXECUTION_ENABLED && !only_buffer_copies_and_clears(records) {"
         ),
-        "commit_records must reject recorded dispatches while the gate is closed"
+        "commit_records must reject everything but buffer copies and clears while the gate is closed"
     );
 }
 
