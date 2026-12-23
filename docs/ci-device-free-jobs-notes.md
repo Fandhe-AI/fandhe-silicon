@@ -97,6 +97,8 @@
 
 ## 今の値の補い（`verify` の `make darwin-clippy`）
 
+（注: この頁を分けたときに、[make ターゲットの対応表](./ci-device-free-jobs-make-targets.md)へ、`verify` の `make darwin-clippy` の行（`--features backend-metal` の組を含む 2 回の形）と、`make gl-target-check`・`make test-gl-target-check`・`make gl-windows-clippy`・`make test-gl-windows-clippy` の行を足した。`make darwin-clippy` についてのこの節と次の節の「記録の値」は、行を足す前の形）
+
 記録時点の表と既存の節は書き換えない。[make ターゲットの対応表](./ci-device-free-jobs-make-targets.md)の `verify` の行に、`make build-profiles` の後・`make profile-test-count-check` の前のステップとして `make darwin-clippy`（`scripts/darwin-clippy.sh`。macOS 向け〈`aarch64-apple-darwin`〉の clippy〈`-D warnings`〉を Linux で流す型検査）が加わる。直前に `rustup target add aarch64-apple-darwin` のステップがあり、どちらも `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` を持つ。`continue-on-error` は無く、check 名・`ci-complete` の `needs` は変えていない。
 
 | 節 | 記録の値 → 今の値 | 確かめ方 |
