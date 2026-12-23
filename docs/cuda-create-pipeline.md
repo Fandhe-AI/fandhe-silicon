@@ -31,8 +31,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 入力 | 返す値 | 試験 |
 | ---- | ------ | ---- |
 | `CudaC` | 通る | `only_cuda_c_is_accepted_and_other_inputs_are_classified` |
-| `Ptx`・`Wgsl`・知らない variant | `Unsupported { op: "create_pipeline", backend: Cuda }` | 同上 |
+| `Ptx`・知らない variant | `Unsupported { op: "create_pipeline", backend: Cuda }` | 同上 |
 | `Msl`・`SpirV`・`Dxil`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` | `ArtifactRejected { kind: "unsupported-input" }` | 同上 |
+| `Wgsl`（WGSL から CUDA C への変換の口の無いビルド） | `Unsupported { op: "create_pipeline", backend: Cuda }`。口のある形は、`slots` の重複、WGSL の検証、変換の順に照らし、通れば `CudaC` と同じ経路に入る | `without_a_translator_the_input_is_not_read`・`accepted_input_goes_to_the_cuda_c_path` |
 | 重複した slot | `InvalidArgument`（重複した最初の番号を載せる） | `duplicate_slots_are_invalid_argument` |
 | ソースの NUL | `ArtifactRejected { kind: "cuda-c" }` | `nul_bytes_are_rejected_before_compilation` |
 | 入口名の NUL | `ArtifactRejected { kind: "function" }` | 同上 |
