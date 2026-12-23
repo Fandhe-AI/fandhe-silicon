@@ -252,6 +252,11 @@ mod tests {
         }
     }
 
+    /// `glGetIntegerv` の模擬。`INTEGER` の値を `data` へ書く。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、呼び出しの間は書き込み可能な、有効で適切にアラインされた `i32` を指すこと。
     unsafe extern "system" fn integer_of(_name: u32, data: *mut i32) {
         if let Some(value) = INTEGER.get() {
             // SAFETY: `Current::integer` だけが呼び、生きている `i32` 1 つを渡す。
