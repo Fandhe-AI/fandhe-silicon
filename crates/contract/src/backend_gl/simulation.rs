@@ -10,6 +10,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use super::gl::HoldsCurrent;
+
 /// 呼び出しの一覧の型を作る。値ごとに 1 つの関数の名前を持つ。
 macro_rules! calls {
     ($(#[$attr:meta])* $name:ident { $($variant:ident = $function:literal,)+ }) => {
@@ -107,6 +109,11 @@ pub(super) struct Failure {
     /// 失敗の番号。
     pub(super) code: u32,
 }
+
+/// 何も保たない値。模擬の印は context を使わないので、`Current::simulated` に渡せる。
+pub(super) struct NoContext;
+
+impl HoldsCurrent for NoContext {}
 
 /// 失敗させる回。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +245,13 @@ impl Simulation {
     /// 受けた呼び出しを、受けた順に返す。
     pub(super) fn log(&self) -> Vec<Logged> {
         self.with_state(|state| state.log.clone())
+    }
+
+    /// `op` を呼び、その値と、`op` の間に受けた呼び出しを受けた順に返す。
+    pub(super) fn during<T>(&self, op: impl FnOnce() -> T) -> (T, Vec<Logged>) {
+        let before = self.with_state(|state| state.log.len());
+        let value = op();
+        (value, self.with_state(|state| state.log[before..].to_vec()))
     }
 
     /// 1 回も当たらなかった失敗。試験の終わりに空であることを照らすと、効いていない差し込みを見つけられる。
