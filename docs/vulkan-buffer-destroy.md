@@ -221,3 +221,11 @@ git grep -n "fn destroy(&self" -- crates/contract/src/backend_vulkan.rs
 ```
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-324。ポインタのみ）。Metal の所在は [metal-buffer-destroy.md](metal-buffer-destroy.md)。
+
+## 今の値の補い（base fd09a0cd）
+
+上の節の値のうち、TASK-791 で変わったもの。上の節の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-dispatch-record](vulkan-dispatch-record.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「試験（device の要る）」の、Vulkan の `dispatch_ex` が `unsupported` を返すという文 | 契約の crate の単体試験のビルドの `dispatch_ex` は記録先に積む。ほかのビルドは `Unsupported`。束縛を使う dispatch の試験は `compute.rs` の `mod dispatch_device_tests` にあり、使用中のバッファの `free` は `buffers_freed_while_a_dispatch_is_running_are_kept_until_it_finishes` が扱う | `grep -n 'fn buffers_freed_while_a_dispatch_is_running' crates/contract/src/backend_vulkan/compute.rs` |
