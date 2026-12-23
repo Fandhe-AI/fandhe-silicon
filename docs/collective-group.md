@@ -88,7 +88,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | 手放し | 報告していない rank が残り、失敗が無ければ `BackendFailure`（`backend` は rank 0 の device の種類） |
 | `__BackendCollectiveUses::record` | バッファを使う集合通信を載せる |
 | `__BackendCollectiveUses::check` | 投入がバッファを使えるかを返す（下の表） |
-| `__BackendCollectiveUses::in_use` | 載せた集合通信に、報告の回数が `size` に届かないものがあるか |
+| `__BackendCollectiveUses::in_use` | 載せた集合通信に、報告していない rank が残るものがあるか |
 
 表は `BufferHandle` の `__backend_generation`・`__backend_id`・`__backend_device_id` の組で引く（`the_key_is_generation_id_and_device_id`）。
 
@@ -99,7 +99,7 @@ TASK-1801。private spec の本文は写さない（[spec-confidentiality](../.c
 | `Complete` か `Ok` を返した後 | どちらでも | `Ok` | `check_rejects_a_finished_operation_until_it_is_observed` |
 | どちらも返していない（失敗なし） | 指す | `Ok` | `check_accepts_only_the_listed_completions` |
 | どちらも返していない（失敗なし） | 指さない | `InvalidArgument` | 同上 |
-| `Err` になる | どちらでも | `InvalidArgument` | `a_failed_operation_is_rejected_even_when_listed` |
+| 失敗した（突き合わせの表の手放しで取り下げたものを除く） | どちらでも | `InvalidArgument` | `a_failed_operation_is_rejected_even_when_listed` |
 
 ## 完了の値と使用の表の試験
 
