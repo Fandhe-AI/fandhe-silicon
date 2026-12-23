@@ -242,3 +242,16 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | `Device` の必須の method の数 | `backend`・`ownership`・`generation`・`memory`・`queue`・`diagnostics` の 6 つ → これに `errors` を加えた 7 つ（[error-scope-device](error-scope-device.md)） | `grep -n 'fn errors(&self)' crates/core/src/device.rs`（1 行が返る）、`cargo test -p fandhe-silicon-core --test device_errors` |
+
+## 同期の request の feature（TASK-2967）
+
+`DeviceProvider` は feature `sync-request` を有効にした構成にだけある。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| feature の名前 | `core` と契約の crate の `sync-request`（契約の側は `core` へ転送する）。既定では無効 |
+| 有効にする feature | 契約の crate の `backend-*`、`core` の `test-support`（契約の crate の `test-support` は `core` の同名 feature へ転送する） |
+| `DeviceProvider` が無い組 | `sync-request` も、上の行の feature も有効にしない構成 |
+| 解決できないことの確かめ | `device` モジュールの先頭の doctest（`cargo test -p fandhe-silicon-core --doc`） |
+| 含意の確かめ | `cargo test -p fandhe-silicon-contract --test feature_default_scope` |
+| `DeviceProvider` を実装する試験 | `cargo test -p fandhe-silicon-core --features sync-request,fault-injection`、`cargo test -p fandhe-silicon-contract --features sync-request,fault-injection` |

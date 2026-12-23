@@ -691,25 +691,32 @@ impl VulkanDevice {
     }
 }
 
-/// 描画先の作成と破棄だけを行う。ほかの操作は引数を見ずに `Unsupported` を返す（記録先を作る操作は、拒否の値を載せた記録先）。
+/// 描画先の作成と破棄を行う。描画パイプラインの作成の 2 つは入力を照らしてから返し、通った入力は `Unsupported`。
+/// ほかの操作は引数を見ずに `Unsupported` を返す（記録先を作る操作は、拒否の値を載せた記録先）。
 impl GraphicsOps for VulkanDevice {
     fn create_render_pipeline(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
-        Err(unsupported("create_render_pipeline"))
+        self.make_render_pipeline("create_render_pipeline", &vs, &fs, layout, None)
     }
 
     fn create_render_pipeline_with_depth(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
-        _depth_format: DepthFormat,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        layout: &BindingLayout,
+        depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
-        Err(unsupported("create_render_pipeline_with_depth"))
+        self.make_render_pipeline(
+            "create_render_pipeline_with_depth",
+            &vs,
+            &fs,
+            layout,
+            Some(depth_format),
+        )
     }
 
     /// 色の描画先（用途は `COLOR_ATTACHMENT | TRANSFER_SRC`）を 1 つ作る。

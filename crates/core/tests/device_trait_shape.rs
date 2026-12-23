@@ -10,9 +10,9 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
-use fandhe_silicon_core::device::{
-    Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
-};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::device::{DeviceProvider, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ImportedSemaphoreHandle, SubmitToken,
@@ -216,9 +216,21 @@ impl Device for DummyDevice {
     }
 }
 
+/// 指定の所有形態を持つダミーの device。
+fn dummy_device(ownership: DeviceOwnership) -> Box<dyn Device> {
+    Box::new(DummyDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+        ownership,
+        memory: DummyMemory,
+        queue: DummyQueue,
+    })
+}
+
 /// 組み合わせが成り立たない要求と、作れない要求を値の種類で返し分けるダミーの provider。
+#[cfg(feature = "sync-request")]
 struct DummyProvider;
 
+#[cfg(feature = "sync-request")]
 impl DeviceProvider for DummyProvider {
     fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
         match (req.profile, req.ownership) {
@@ -226,16 +238,12 @@ impl DeviceProvider for DummyProvider {
                 Err(ContractError::InvalidCombination("dummy".to_string()))
             }
             (Profile::Graphics, _) => Err(ContractError::DeviceUnavailable("dummy".to_string())),
-            (_, ownership) => Ok(Box::new(DummyDevice {
-                errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
-                ownership,
-                memory: DummyMemory,
-                queue: DummyQueue,
-            })),
+            (_, ownership) => Ok(dummy_device(ownership)),
         }
     }
 }
 
+#[cfg(feature = "sync-request")]
 fn request(profile: Profile, ownership: DeviceOwnership) -> DeviceRequest {
     DeviceRequest {
         backend: BackendKind::Metal,
@@ -244,6 +252,7 @@ fn request(profile: Profile, ownership: DeviceOwnership) -> DeviceRequest {
     }
 }
 
+#[cfg(feature = "sync-request")]
 #[test]
 fn request_returns_boxed_dyn_device() {
     // 関数ポインタへの代入で、戻り値の型が `Result<Box<dyn Device>, ContractError>` であることを固定する。
@@ -261,6 +270,7 @@ fn request_returns_boxed_dyn_device() {
     ));
 }
 
+#[cfg(feature = "sync-request")]
 #[test]
 fn request_failures_are_distinguished_by_variant() {
     let invalid = DummyProvider::request(request(Profile::CpuOnly, DeviceOwnership::Shared));
@@ -277,11 +287,7 @@ fn request_failures_are_distinguished_by_variant() {
 
 #[test]
 fn diagnostics_fields_read_clone_and_compare() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     let d = device.diagnostics();
     let DeviceDiagnostics {
         adapter_name,
@@ -306,11 +312,7 @@ fn diagnostics_fields_read_clone_and_compare() {
 
 #[test]
 fn device_exposes_capabilities_and_memory() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     let feature = FeatureId("any");
     assert_eq!(device.query(feature), CapabilityLevel::S1);
     assert_eq!(device.limits(), &LIMITS);
@@ -332,11 +334,7 @@ fn device_exposes_capabilities_and_memory() {
 
 #[test]
 fn device_exposes_the_command_queue() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     let queue: &dyn CommandQueue = device.queue();
     let encoder = queue.create_encoder();
     let token = queue.submit(encoder, &[]).expect("submit");
@@ -345,32 +343,20 @@ fn device_exposes_the_command_queue() {
 
 #[test]
 fn default_compute_is_none_through_dyn_device() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     assert!(device.compute().is_none());
 }
 
 #[cfg(feature = "graphics")]
 #[test]
 fn default_graphics_is_none_through_dyn_device() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     assert!(device.graphics().is_none());
 }
 
 #[test]
 fn default_textures_is_none_through_dyn_device() {
-    let device = DummyProvider::request(request(
-        Profile::ComputeOnly,
-        DeviceOwnership::ProductIndependent,
-    ))
-    .expect("device");
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
     assert!(device.textures().is_none());
 }
 

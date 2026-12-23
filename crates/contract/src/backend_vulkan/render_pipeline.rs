@@ -1,19 +1,20 @@
 //! Vulkan の描画パイプラインの生成の照らしと計画（TASK-871 のポインタ）。
 //!
 //! 入力の照らし・作成に使う値・下位の失敗の写しを、device にも下位の API にも触らない関数で持つ。
+//! `VulkanDevice` のメソッドだけが、ロストの確認で fence の状態を取得する。
 
 use std::ffi::CString;
 
 use ash::vk;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInput};
 use fandhe_silicon_core::graphics::DepthFormat;
 
-use super::BACKEND;
 use super::compute::{
-    BindingLimits, binding_numbers, check_binding_numbers, checked_binding_count,
-    classify_pipeline_input, entry_point_name,
+    BindingLimits, PIPELINE_CREATION_ENABLED, binding_numbers, check_binding_numbers,
+    checked_binding_count, classify_pipeline_input, entry_point_name,
 };
+use super::{BACKEND, VulkanDevice};
 
 /// pipeline layout に持たせる頂点の段の push constant の範囲のバイト数。
 const RENDER_PUSH_CONSTANT_CAPACITY: u32 = 64;
@@ -142,6 +143,69 @@ fn plan_render_pipeline<'a>(
         pool_size,
         depth_format: depth_attachment_format(op, depth)?,
     })
+}
+
+/// 照らしに使う、device が捕捉した値と門の値。
+struct CreationContext {
+    limits: BindingLimits,
+    /// 実効の版が 1.3 以上か。
+    version_supported: bool,
+    enabled: bool,
+}
+
+/// ロスト、`plan_render_pipeline` の照らし、実効の版の順に照らし、通ったときだけ計画を返す。
+///
+/// 版が足りないときは `Unsupported`。`not_lost` は入力を見る前に 1 回だけ呼ぶ。
+fn checked_plan<'a>(
+    op: &'static str,
+    vertex: &PipelineInput<'a>,
+    fragment: &PipelineInput<'a>,
+    layout: &BindingLayout,
+    depth: Option<DepthFormat>,
+    context: &CreationContext,
+    not_lost: impl FnOnce() -> Result<(), ContractError>,
+) -> Result<RenderPipelinePlan<'a>, ContractError> {
+    not_lost()?;
+    let plan = plan_render_pipeline(
+        op,
+        vertex,
+        fragment,
+        layout,
+        depth,
+        context.limits,
+        context.enabled,
+    )?;
+    if !context.version_supported {
+        return Err(super::unsupported(op));
+    }
+    Ok(plan)
+}
+
+impl VulkanDevice {
+    /// 描画パイプラインの作成の 2 つの口の本体。`op` は呼ばれた操作の名前。
+    ///
+    /// 照らしを通った入力は `Unsupported`。下位の作成の API は呼ばない。
+    pub(super) fn make_render_pipeline(
+        &self,
+        op: &'static str,
+        vertex: &PipelineInput<'_>,
+        fragment: &PipelineInput<'_>,
+        layout: &BindingLayout,
+        depth: Option<DepthFormat>,
+    ) -> Result<PipelineHandle, ContractError> {
+        let context = CreationContext {
+            limits: BindingLimits {
+                storage_buffers: self.max_compute_storage_buffers,
+                descriptors_per_set: self.max_per_set_descriptors,
+            },
+            version_supported: self.graphics.version_supported,
+            enabled: PIPELINE_CREATION_ENABLED,
+        };
+        checked_plan(op, vertex, fragment, layout, depth, &context, || {
+            self.check_not_lost()
+        })?;
+        Err(super::unsupported(op))
+    }
 }
 
 /// 作成で失敗しうる下位の呼び出しの種類。
@@ -557,6 +621,100 @@ mod tests {
             descriptor_pool_size(largest + 1).err(),
             Some(invalid("descriptor pool size overflows u32"))
         );
+    }
+
+    fn context(version_supported: bool) -> CreationContext {
+        CreationContext {
+            limits: wide(),
+            version_supported,
+            enabled: false,
+        }
+    }
+
+    fn checked_error(
+        op: &'static str,
+        vertex: &PipelineInput<'_>,
+        fragment: &PipelineInput<'_>,
+        slots: &[u32],
+        version_supported: bool,
+        lost: Result<(), ContractError>,
+    ) -> Option<ContractError> {
+        let layout = BindingLayout::new(slots.to_vec());
+        let context = context(version_supported);
+        checked_plan(op, vertex, fragment, &layout, None, &context, || lost).err()
+    }
+
+    #[test]
+    fn the_loss_check_comes_first() {
+        let lost = ContractError::DeviceLost { generation: 7 };
+        for (vs, slots, version_supported) in [
+            (vertex(), &[0][..], true),
+            (msl(), &[0], true),
+            (vertex(), &[0, 0], true),
+            (vertex(), &[0], false),
+        ] {
+            assert_eq!(
+                checked_error(
+                    OP,
+                    &vs,
+                    &fragment(),
+                    slots,
+                    version_supported,
+                    Err(lost.clone())
+                ),
+                Some(lost.clone()),
+                "{vs:?} {slots:?} {version_supported}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_version_is_checked_after_the_plan() {
+        let nul_vertex = spirv(&VERTEX_WORDS, "a\0");
+        for op in OPS {
+            let unsupported = ContractError::Unsupported {
+                op,
+                backend: BackendKind::Vulkan,
+            };
+            for (vs, slots, expected) in [
+                (vertex(), &[0][..], unsupported.clone()),
+                (msl(), &[0], rejected_msl("vertex")),
+                (
+                    vertex(),
+                    &[0, 0],
+                    invalid("duplicate slot in binding layout: 0"),
+                ),
+                (vertex(), &[1], invalid(NO_SLOT_ZERO)),
+            ] {
+                assert_eq!(
+                    checked_error(op, &vs, &fragment(), slots, false, Ok(())),
+                    Some(expected),
+                    "{op} {slots:?}"
+                );
+            }
+            assert_eq!(
+                checked_error(op, &nul_vertex, &fragment(), &[0], false, Ok(())),
+                Some(invalid(
+                    "vertex stage: entry point must not contain a NUL byte"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_passing_request_returns_the_plan_after_one_loss_check() {
+        let (vs, fs) = (vertex(), fragment());
+        let layout = BindingLayout::new(vec![0]);
+        let mut calls = 0;
+        let plan = checked_plan(OP, &vs, &fs, &layout, None, &context(true), || {
+            calls += 1;
+            Ok(())
+        });
+        match plan {
+            Ok(plan) => assert_eq!(plan.bindings, [0]),
+            Err(error) => panic!("{error}"),
+        }
+        assert_eq!(calls, 1);
     }
 
     #[test]

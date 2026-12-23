@@ -82,7 +82,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### ほかの操作
 
-`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。シェーダーの入力を受けるパイプラインの作成もこれに入る。`create_render_encoder`・`create_render_encoder_with_depth` は、同じ値を `__backend_new_rejected` で載せた記録先を返す。
+描画パイプラインの作成の 2 つは、入力を照らしてから返す（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。`create_render_encoder`・`create_render_encoder_with_depth` は、同じ値を `__backend_new_rejected` で載せた記録先を返す。
 
 ### 確かめ方
 
