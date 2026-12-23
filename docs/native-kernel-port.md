@@ -21,7 +21,8 @@ N・G のカーネルを走らせる口の型・`Device` の読み出し・試�
 - `NativeKernelRoute::marker` は `Native` が `0x4E`、`GpuEmulated` が `0x47`。
 - `NativeKernelRequest` は操作・経路・`n`・`m` を持つ。`m` は `AtomicAdd` のときだけ `Some`。
 - `output_len` は f16 の積和が `n`、総和が `n` を 256 で切り上げた数、atomic の加算が `m`。
-- `check_operands` は device に触らず、`m` の有無、`n == 0`、`m == Some(0)`、バイト数のあふれ、`max_buffer_bytes` の超過、入力の本数、入力・出力・印の大きさの不足の順に `InvalidArgument` で拒む。印の大きさは `MARKER_BYTES`（4）。
+- `check_operands` は device に触らず、`m` の有無、`n == 0`、`m == Some(0)`、バイト数のあふれ、`max_buffer_bytes` の超過、入力の本数、入力・出力・印の大きさの不足、出力か印がほかの引数と同じバッファ、の順に `InvalidArgument` で拒む。印の大きさは `MARKER_BYTES`（4）。
+- 同じバッファかは、ハンドルの世代・識別子・device の識別子の 3 つで照らす（大きさと用途は見ない）。入力どうしが同じバッファなのは通す。
 - `NativeKernelOps::run` はメソッド 1 つ。印のバッファは呼び出し側が確保して 0 で埋めて渡す。
 
 ## 試験用の device の答え
@@ -41,6 +42,6 @@ make verify
 
 ### 出力の見方
 
-- 1 本目の `native_kernel_device_default` は `ok. 1 passed; 0 failed`、`native_kernel_stub` は `ok. 5 passed; 0 failed`。
+- 1 本目の `native_kernel_device_default` は `ok. 2 passed; 0 failed`、`native_kernel_stub` は `ok. 7 passed; 0 failed`。
 - doctest の行は `failed 0`。`native_kernel` の `compile_fail` の例（`NativeKernelOp`・`NativeKernelRoute`）は `... compile fail ... ok` で出る。
 - 時点のコミットと CI の run は [docs/metal-native-kernels.md](metal-native-kernels.md) の「完了の条件の確かめ（5/5）」に書く。
