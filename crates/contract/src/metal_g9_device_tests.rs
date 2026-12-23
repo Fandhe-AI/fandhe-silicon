@@ -523,7 +523,7 @@ fn g9_subject(cell: GemmGateCell) -> Subject {
     Subject::from_parts(&id, &["COMP-20"], &["t-1"]).expect("subject")
 }
 
-/// 特殊値の入力を流す試験の対象。試験の ID は `gemm_special_` に行と dtype の名前を続けたもの。
+/// 特殊値の入力を流す試験の対象。試験の ID は `gemm_special_` にセルの識別名の `-` を `_` にしたものを続けたもの。
 fn g9_special_subject(cell: GemmGateCell) -> Subject {
     let id = format!("gemm_special_{}", cell.id().replace('-', "_"));
     Subject::from_parts(&id, &["PARITY-41"], &["t-1"]).expect("subject")
