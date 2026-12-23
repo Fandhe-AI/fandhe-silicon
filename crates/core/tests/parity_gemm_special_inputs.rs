@@ -140,6 +140,17 @@ fn values_outside_the_placed_rows_and_columns_are_the_gate_inputs() {
             assert_eq!(gate.a()[row * k + p], special.a()[row * k + p]);
         }
     }
+    // 置き換えた値はビットで見る（比べは零の符号を区別しないので、-0.0 はここでしか分からない）。
+    for (row, value) in (12..).zip([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]) {
+        assert_eq!(bits(special.a()[row * k + row - 12]), bits(value));
+    }
+    for (row, value) in [(15, -0.0_f32), (16, 0.0)] {
+        let placed = &special.a()[row * k..(row + 1) * k];
+        assert!(
+            placed.iter().all(|x| x.to_bits() == value.to_bits()),
+            "row {row}"
+        );
+    }
 }
 
 /// 参照と同じ値を返す腕。
@@ -166,15 +177,27 @@ fn a_matching_arm_reports_every_case_and_the_non_finite_counts() {
                 matches!(inputs, GateInputs::Binary16(_)),
                 dtype == GemmInputDtype::F16Acc
             );
-            Ok::<_, Infallible>(GateOutput::F32(values))
+            Ok::<_, Infallible>(GateOutput::F32(values.clone()))
         })
         .expect("run");
         assert_eq!(calls, 1);
         assert!(result.is_match());
         assert_eq!(result.comparison().compared(), 37 * 41);
         assert_eq!((result.reference_nan(), result.reference_inf()), (nan, inf));
-        // 1 要素のケース 10 個の有限でない値だけでなく、交わる行と列の要素も数に入る。
-        assert!(nan > 41 && inf > 41, "{nan} {inf}");
+        // 1 要素のケース 8 個の有限でない値と `G12` の行だけでなく、交わる行と列の要素も数に入る。
+        let single = |i: usize| values[i * 41 + i];
+        assert_eq!((0..12).filter(|&i| !single(i).is_finite()).count(), 8);
+        let crossing: Vec<f32> = values
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| {
+                let (i, j) = (at / 41, at % 41);
+                !(12..ROWS).contains(&i) && !(i < 12 && i == j)
+            })
+            .map(|(_, &x)| x)
+            .collect();
+        assert!(crossing.iter().any(|x| x.is_nan()));
+        assert!(crossing.iter().any(|x| x.is_infinite()));
         let counts: Vec<_> = result.cases().iter().map(|c| c.compared).collect();
         assert_eq!(counts, [vec![1; 12], vec![5 * 41]].concat());
         let text = result.to_string();
