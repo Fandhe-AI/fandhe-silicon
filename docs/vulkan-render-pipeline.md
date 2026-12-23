@@ -16,7 +16,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 順 | 照らすもの | 返す値 |
 | -- | ---------- | ------ |
 | 1 | device のロストの後 | `DeviceLost { generation }` |
-| 2 | 頂点の入力の種類 | `Wgsl` か知らない variant は `Unsupported { op, backend: Vulkan }`、`SpirV`・`Wgsl` のほかは `ArtifactRejected { kind: "unsupported-input" }` |
+| 2 | 頂点の入力の種類 | `Wgsl`・`WgslWithOptions` は `Unsupported { op, backend: Vulkan }`、`SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種は `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | フラグメントの入力の種類 | 同上 |
 | 4 | `slots` の重複 | `InvalidArgument` |
 | 5 | `slots` の数が上限を超える | `InvalidArgument` |
