@@ -8,6 +8,8 @@
 //! 非整列の行は、8 の倍数に詰めた大きさで投入し、出力は元の大きさに切り出す（`G6` の腕と同じ詰め方と起動の値）。
 //! 起動の値の表・詰め物・バイト列の変換・結果の行は、どの OS でも流れる純粋な部分である。
 //! device の部分は macOS で `native-blocking-wait` を有効にしたビルドの `device` module にあり、`#[ignore]` 付きである。
+//! 同じ起動の値で、特殊値の 13 ケースを置いた入力（`parity::gemm_special_inputs`）も行と dtype ごとに 1 回流す
+//! （TASK-1014 のポインタ）。
 //! エラーは固定の英語の文言で、値・パス・ソースを含めない。
 
 use std::fmt;
@@ -521,6 +523,33 @@ fn g9_subject(cell: GemmGateCell) -> Subject {
     Subject::from_parts(&id, &["COMP-20"], &["t-1"]).expect("subject")
 }
 
+/// 特殊値の入力を流す試験の対象。試験の ID は `gemm_special_` にセルの識別名の `-` を `_` にしたものを続けたもの。
+fn g9_special_subject(cell: GemmGateCell) -> Subject {
+    let id = format!("gemm_special_{}", cell.id().replace('-', "_"));
+    Subject::from_parts(&id, &["PARITY-41"], &["t-1"]).expect("subject")
+}
+
+/// 特殊値の結果の行の後に続ける、流した形の 1 行。欄は [`g9_line`] の後半と同じ。
+fn g9_special_facts_line(
+    cell: GemmGateCell,
+    launch: &G9Launch,
+    msl_sha256: &[u8; 32],
+    dispatches: usize,
+    validation_layer: bool,
+) -> String {
+    format!(
+        "g9-special cell={} msl_sha256={} math_mode={MATH_MODE_NAME} float_functions={FLOAT_FUNCTIONS_NAME} constants={} threadgroup_memory={} threads={} groups={}x{} dispatches={dispatches} validation={}",
+        cell.id(),
+        hex(msl_sha256),
+        constants_text(&launch.function_constants),
+        launch.threadgroup_memory.1,
+        launch.threads[0],
+        launch.groups[0],
+        launch.groups[1],
+        if validation_layer { "on" } else { "off" },
+    )
+}
+
 /// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
 mod device {
@@ -542,6 +571,7 @@ mod device {
     };
     use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
     use fandhe_silicon_core::parity::gemm_population::GemmGateCell;
+    use fandhe_silicon_core::parity::gemm_special_inputs::run_special;
     use fandhe_silicon_core::test_frame::{
         Declaration, Label, MachineCombination, RunResult, RunSetting, Subject, Verdict,
         judge_and_export,
@@ -549,7 +579,8 @@ mod device {
 
     use super::{
         G9Error, G9Launch, G9Source, check_padding, crop_matrix, f32s_from_ne_bytes, g9_cell,
-        g9_launch, g9_line, g9_subject, output_bytes, padded_operands, u16s_from_ne_bytes,
+        g9_launch, g9_line, g9_special_facts_line, g9_special_subject, g9_subject, output_bytes,
+        padded_operands, u16s_from_ne_bytes,
     };
     use crate::backend_metal::MetalDeviceProvider;
 
@@ -893,14 +924,129 @@ mod device {
     fn g9_odd37x41x53_f16acc_matches_reference() {
         cell_case(GemmGateRow::Odd37x41x53, GemmInputDtype::F16Acc);
     }
+
+    /// 特殊値の 13 ケースを置いた入力を 1 回流し、全要素の行・ケースの 13 行・流した形の 1 行を標準出力に出す。
+    /// 全要素が規則どおり一致し、参照の区分も設計のとおりのときだけ `Match`。
+    fn special_case(row: GemmGateRow, dtype: GemmInputDtype) {
+        let cell = g9_cell(row, dtype).expect("g9 cell");
+        let source = G9Source::from_lookup(&|n| std::env::var_os(n))
+            .unwrap_or_else(|e| panic!("kernel setup failed: {e}"));
+        let launch = g9_launch(cell).expect("launch");
+        within(move || {
+            judge(&g9_special_subject(cell), || {
+                let device = match open_device() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{e}");
+                        return Verdict::Mismatch;
+                    }
+                };
+                let mut dispatches = 0;
+                let outcome = run_special(row, dtype, |inputs| {
+                    let (out, f) = run_g9(&*device, cell, inputs, &source)?;
+                    dispatches = f.dispatches;
+                    Ok::<_, RunError>(out)
+                });
+                match outcome {
+                    Ok(result) => {
+                        println!("{result}");
+                        println!(
+                            "{}",
+                            g9_special_facts_line(
+                                cell,
+                                &launch,
+                                &source.sha256,
+                                dispatches,
+                                ValidationLayerSetting::from_env().is_enabled()
+                            )
+                        );
+                        if result.is_match() {
+                            Verdict::Match
+                        } else {
+                            Verdict::Mismatch
+                        }
+                    }
+                    Err(e) => {
+                        println!("{e}");
+                        Verdict::Mismatch
+                    }
+                }
+            });
+        });
+    }
+
+    // 項目 ID のポインタ: PARITY-41。行と dtype ごとに 1 本で流す。
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq512_f32_matches_reference() {
+        special_case(GemmGateRow::Sq512, GemmInputDtype::F32);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq512_f16acc_matches_reference() {
+        special_case(GemmGateRow::Sq512, GemmInputDtype::F16Acc);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq2048_f32_matches_reference() {
+        special_case(GemmGateRow::Sq2048, GemmInputDtype::F32);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq2048_f16acc_matches_reference() {
+        special_case(GemmGateRow::Sq2048, GemmInputDtype::F16Acc);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq4096_f32_matches_reference() {
+        special_case(GemmGateRow::Sq4096, GemmInputDtype::F32);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_sq4096_f16acc_matches_reference() {
+        special_case(GemmGateRow::Sq4096, GemmInputDtype::F16Acc);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_rect4096x1024x4096_f32_matches_reference() {
+        special_case(GemmGateRow::Rect4096x1024x4096, GemmInputDtype::F32);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_rect4096x1024x4096_f16acc_matches_reference() {
+        special_case(GemmGateRow::Rect4096x1024x4096, GemmInputDtype::F16Acc);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_odd37x41x53_f32_matches_reference() {
+        special_case(GemmGateRow::Odd37x41x53, GemmInputDtype::F32);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn g9_special_odd37x41x53_f16acc_matches_reference() {
+        special_case(GemmGateRow::Odd37x41x53, GemmInputDtype::F16Acc);
+    }
 }
 
 #[cfg(test)]
 mod pure_tests {
     use super::*;
     use fandhe_silicon_core::hash::sha256_bytes;
+    use fandhe_silicon_core::parity::binary16::round_slice_to_binary16;
+    use fandhe_silicon_core::parity::cpu_reference::{reference_gemm_f16acc, reference_gemm_f32};
     use fandhe_silicon_core::parity::gemm_gate::{GateOutput, ValidationLayerSetting, run_cell};
     use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, generate_f32, reference_for};
+    use fandhe_silicon_core::parity::gemm_special_inputs::run_special;
     use std::ffi::OsString;
     use std::path::PathBuf;
 
@@ -1257,6 +1403,49 @@ mod pure_tests {
                 launch.threadgroup_memory.1, launch.threads[0]
             )));
             assert!(line.contains("sha256="));
+        }
+    }
+
+    #[test]
+    fn every_special_run_has_its_own_subject_and_a_facts_line() {
+        let mut seen: Vec<String> = Vec::new();
+        for c in g9_cells() {
+            let s = format!("{:?}", g9_special_subject(c));
+            assert_ne!(s, format!("{:?}", g9_subject(c)));
+            assert!(!seen.contains(&s));
+            seen.push(s);
+        }
+        assert_eq!(seen.len(), 10);
+        let c = cell(GemmGateRow::Odd37x41x53, GemmInputDtype::F16Acc);
+        let line = g9_special_facts_line(c, &g9_launch(c).expect("launch"), &[0xab; 32], 1, true);
+        assert!(line.starts_with("g9-special cell=g9-odd37x41x53-f16acc msl_sha256=abab"));
+        assert!(line.contains(" math_mode=Safe float_functions=Precise constants=0="));
+        assert!(line.ends_with(" dispatches=1 validation=on"));
+    }
+
+    /// 詰めて切り出しても、特殊値の入力の参照は詰めない参照と規則どおり一致する。
+    #[test]
+    fn padded_special_inputs_match_the_unpadded_reference() {
+        let row = GemmGateRow::Odd37x41x53;
+        for dtype in [GemmInputDtype::F32, GemmInputDtype::F16Acc] {
+            let c = cell(row, dtype);
+            let launch = g9_launch(c).expect("launch");
+            let (m, n, k) = launch.eff;
+            let result = run_special(row, dtype, |inputs| {
+                let (a, b) = padded_operands(c, &launch, inputs)?;
+                Ok::<_, G9Error>(if launch.binary16 {
+                    let (a, b) = (u16s_from_ne_bytes(&a)?, u16s_from_ne_bytes(&b)?);
+                    let out = reference_gemm_f16acc(&a, &b, m, k, n).expect("reference");
+                    let out = crop_matrix(&out, m, n, row.m(), row.n())?;
+                    GateOutput::Binary16(round_slice_to_binary16(&out).expect("binary16"))
+                } else {
+                    let (a, b) = (f32s_from_ne_bytes(&a)?, f32s_from_ne_bytes(&b)?);
+                    let out = reference_gemm_f32(&a, &b, m, k, n).expect("reference");
+                    GateOutput::F32(crop_matrix(&out, m, n, row.m(), row.n())?)
+                })
+            })
+            .expect("run");
+            assert!(result.is_match(), "{result}");
         }
     }
 
