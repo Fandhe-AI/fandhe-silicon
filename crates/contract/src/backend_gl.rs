@@ -12,3 +12,6 @@ mod gl;
 
 #[cfg(test)]
 mod simulation;
+
+#[cfg(test)]
+mod values;
