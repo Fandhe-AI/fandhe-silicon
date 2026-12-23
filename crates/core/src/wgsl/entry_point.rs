@@ -196,11 +196,12 @@ mod tests {
     use super::*;
     use crate::wgsl::check_source;
 
-    const ALL: [BackendKind; 4] = [
+    const ALL: [BackendKind; 5] = [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
 
     fn module(source: &str) -> CheckedModule {
@@ -299,6 +300,7 @@ mod tests {
                 BackendKind::Metal,
                 BackendKind::Vulkan,
                 BackendKind::Dx12Compute,
+                BackendKind::Gl,
             ] {
                 let reason = reason(resolve_compute_entry(&m, "e", backend).unwrap_err());
                 assert_located(&reason, &source);

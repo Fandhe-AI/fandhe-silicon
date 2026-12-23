@@ -1,0 +1,91 @@
+# 集合通信の要求の検査と投入の突き合わせ
+
+TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 所在
+
+| 物 | 場所 |
+| -- | ---- |
+| 要求の型と検査 | `crates/core/src/collective/request.rs` |
+| 突き合わせの表 | `crates/core/src/collective/matching.rs` |
+| 使用の表の照らしと登録 | `crates/core/src/collective/completion.rs` |
+| 公開テスト | `crates/core/tests/collective_match.rs` |
+| 公開のパス | `fandhe_silicon_core::collective::{CollectiveRequest, CollectiveRange, ReduceOp}` |
+| 背後実装の口（`#[doc(hidden)]`） | `fandhe_silicon_core::collective::{__BackendCollectiveMatcher, __BackendCollectiveMatch, __BackendCollectiveBuffer, __BackendCollectiveDependency}` |
+| feature | 型は条件なし。`collective_match` は `test-support`。上限つきの待ちの試験は `native-blocking-wait` も要る |
+
+## 要求
+
+範囲は `CollectiveRange { buffer, offset, size }`（バイト）。`ReduceOp` は `Sum`・`Mean`・`Max`・`Min`。
+
+| 要求 | 入力 | 書き換わる範囲 |
+| ---- | ---- | -------------- |
+| `AllReduce` | `range`・`dtype`・`op` | 全部の rank の `range` |
+| `AllGather` | `input`・`output`（大きさは入力 × 参加者の数） | 全部の rank の `output` |
+| `ReduceScatter` | `input`・`output`（大きさは入力 ÷ 参加者の数）・`dtype` | 全部の rank の `output` |
+| `CopyFromRank` | `range`・`source` | `source` 以外の rank の `range` |
+| `Send` | `range`・`to` | 無し（`range` は読む範囲） |
+| `Receive` | `range`・`from` | その参加者の `range` |
+
+## 拒否
+
+`__BackendCollectiveMatcher::submit` が返す。拒むときは、突き合わせの表も使用の表も変えない。
+
+| 条件 | 返し | 試験 |
+| ---- | ---- | ---- |
+| 参加者の group の device の並びが、表を作った group と違う | `InvalidArgument` | `a_participant_of_a_group_of_other_devices_is_rejected` |
+| `resolve` が `Err` を返す | その値 | `malformed_ranges_and_types_are_rejected` |
+| 大きさ 0・4 の倍数でない位置や大きさ・バッファの外 | `InvalidArgument` | 同上 |
+| `AllReduce`・`ReduceScatter` の `Bool`、整数の `Mean` | `InvalidArgument` | 同上 |
+| 出力の大きさが、表の「要求」の関係と合わない | `InvalidArgument` | 同上 |
+| `ReduceScatter` の要素数が参加者の数で割り切れない | `InvalidArgument` | `an_element_count_not_divisible_by_the_group_size_is_rejected` |
+| 同じ投入の入力と出力が重なる | `InvalidArgument` | `malformed_ranges_and_types_are_rejected` |
+| `source` が参加者の数以上 | `InvalidArgument` | `a_different_source_rank_is_rejected` |
+| `to`・`from` が参加者の数以上か、自分の rank | `InvalidArgument` | `send_and_receive_are_matched_per_pair_in_either_order` |
+| 種類・型・演算・大きさ・`source` が、最初の投入と違う | `InvalidArgument` | `a_submission_that_differs_from_the_first_is_rejected_and_can_be_corrected`・`a_different_source_rank_is_rejected` |
+| `Send` と `Receive` の大きさが違う | `InvalidArgument`（後に来た側） | `send_and_receive_are_matched_per_pair_in_either_order` |
+| ほかの参加者の範囲と同じ実体で重なる | `InvalidArgument` | `a_range_shared_with_another_rank_is_rejected`・`a_send_and_a_receive_that_share_a_range_are_rejected` |
+| 使用の表に載るバッファで、`after` が指さず完了を見ていない | `InvalidArgument` | `a_buffer_of_a_waiting_submission_needs_its_completion` |
+| 使用の表に載るバッファで、載せた集合通信が失敗している（`after` が指していても。突き合わせの表の手放しで取り下げたものを除く） | `InvalidArgument`（`__BackendCollectiveUses::check`） | `a_failed_operation_is_rejected_even_when_listed`（`completion.rs` の単体テスト） |
+
+## 突き合わせの動き
+
+`submit` の `Ok` は、完了の値と `Option<__BackendCollectiveMatch<T>>` の組。
+
+- `Send`・`Receive` 以外の要求は、その rank で何回目の `submit` かで入る先が決まる。全部の rank の分が入った呼び出しで `Some` になる。`group_size()` が 1 なら毎回 `Some`。
+- `Send`・`Receive` は上の回数に数えない。(送り元, 送り先) を鍵にした列の先頭と向きが逆なら、その呼び出しで `Some` になり、逆でなければ列の末尾に入る。
+- `__BackendCollectiveMatch` は `operation`・`payloads`・`after` を持つ。`payloads` と `after` の添字は対応し、rank の番号順。`Send`・`Receive` では添字 0 が送る側。
+- `after` の要素の型 `__BackendCollectiveDependency` が持つ口は `poll` だけ。これが `Complete` を返しても、`__BackendCollectiveUses::check` の結果は変わらない。
+- `Send`・`Receive` の `operation` は、2 つの rank の `report_done` がそろうと `Complete` になる。
+- `submit` が `Ok` なら、2 つ目が `None` でも、渡した `uses` の `in_use` はそのバッファに `true` を返す。
+- `__BackendCollectiveUses::check_and_record` は、表の錠を 1 回取り、渡した全部のバッファの `check` が通ったときだけ載せる。
+- 突き合わせの表を落とすと、`Some` になっていない投入の完了の値は `BackendFailure` になり、そのバッファは使用の表から外れる。`Some` で返した `operation` には触れない。
+- 呼び手が守ることは `__BackendCollectiveMatcher::submit` の rustdoc のとおり。
+
+## 試験
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `the_kth_submissions_of_each_rank_are_matched` | 各 rank の k 番目の投入がそろい、全部の報告で完了する |
+| `a_submission_that_differs_from_the_first_is_rejected_and_can_be_corrected` | 食い違う投入を拒み、先の投入が残って、直した投入でそろう |
+| `a_different_source_rank_is_rejected` | 範囲外の `source` と、食い違う `source` を拒む |
+| `malformed_ranges_and_types_are_rejected` | 範囲・型・出力の大きさの誤りと、別の device のハンドルを拒む |
+| `a_range_shared_with_another_rank_is_rejected` | ほかの参加者と重なる範囲を拒み、重ならない範囲を受ける |
+| `a_send_and_a_receive_that_share_a_range_are_rejected` | 相手の範囲と重なる `Receive` を拒み、重ならない範囲でそろう |
+| `send_and_receive_are_matched_per_pair_in_either_order` | 組ごとに投入の順でそろい、2 つの rank の報告で完了する |
+| `send_and_receive_do_not_count_as_group_submissions` | `Send` は、ほかの要求の順の数えに入らない |
+| `a_buffer_of_a_waiting_submission_needs_its_completion` | 待っている投入のバッファは、`after` に完了の値があるときだけ受ける |
+| `a_match_returns_what_each_rank_waits_for` | そろったときに rank ごとの `after` が返る |
+| `a_send_can_match_before_the_waiting_submission_it_follows` | 待っている投入より先に `Send` がそろっても `after` が返り、表の手放しで前提が失敗になる |
+| `a_rejected_submission_records_none_of_its_buffers` | 拒んだ投入のバッファは 1 件も載らない |
+| `two_groups_that_share_a_device_do_not_both_take_a_buffer` | 1 つの使用の表を分け合う 2 つの突き合わせの表へ同じバッファを同時に投入すると、片方だけが通る |
+| `a_participant_of_a_group_of_other_devices_is_rejected` | 違う device の並びの group の参加者を拒み、同じ並びの group は受ける |
+| `a_group_of_one_is_matched_at_once` | 1 rank の group では、最初の呼び出しが `Some` を返す |
+| `dropping_the_matcher_fails_waiting_submissions_and_frees_their_buffers` | 手放しで、そろっていない投入が失敗して表から外れ、そろった分は残る |
+| `an_element_count_not_divisible_by_the_group_size_is_rejected` | 割り切れない要素数を拒む |
+| `a_send_without_its_receive_times_out` | 相手の無い `Send` の上限つきの待ちは `Timeout` で、相手が来て報告がそろうと `Ok`（`native-blocking-wait`） |
+
+## 確かめ方
+
+- `cargo test -p fandhe-silicon-core --features test-support --test collective_match`
+- `cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_match`

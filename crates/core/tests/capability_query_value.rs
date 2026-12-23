@@ -348,6 +348,7 @@ fn limit_rows_agree_on_the_stub_device() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         for profile in [Profile::CpuOnly, Profile::ComputeOnly, Profile::Graphics] {
             let dev = StubDevice::new(DeviceRequest {

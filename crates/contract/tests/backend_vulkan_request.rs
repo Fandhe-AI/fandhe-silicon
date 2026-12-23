@@ -33,6 +33,7 @@ fn non_vulkan_backend_is_invalid_combination() {
         BackendKind::Metal,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let e = expect_err(VulkanDeviceProvider::request(request(
             backend,

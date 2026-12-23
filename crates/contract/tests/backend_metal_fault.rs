@@ -37,6 +37,7 @@ fn checks_run_before_the_device_is_created_for_other_backends() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let e = expect_err(MetalDefaultDeviceNoneProvider::request(compute_request(
             backend,

@@ -84,6 +84,7 @@ fn other_backends_with_graphics_or_cpu_only_are_invalid_combinations() {
             BackendKind::Metal,
             BackendKind::Cuda,
             BackendKind::Dx12Compute,
+            BackendKind::Gl,
         ] {
             for profile in [Profile::Graphics, Profile::CpuOnly] {
                 let e = expect_err(label, call(request(backend, profile)));

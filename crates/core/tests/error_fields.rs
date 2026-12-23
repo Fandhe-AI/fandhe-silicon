@@ -11,11 +11,12 @@ use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason, IdentityMismatchReason};
 use fandhe_silicon_core::value_key::ValueKey;
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 const MULTILINE: &str = "line one\nline two: 失敗 \u{1F980}\n";

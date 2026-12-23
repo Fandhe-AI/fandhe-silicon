@@ -91,7 +91,7 @@ cargo test -p fandhe-silicon-core --features wgsl,test-support --test wgsl_decla
 
 所在は `crates/core/tests/wgsl_declarations.rs`（feature `wgsl` と `test-support` が要る。流し方は上の節と同じ）。公開のパスだけを使い、鍵の並びは `StepLog` から読む。
 
-- 数値型 10 個を、空間なしと 11 個の空間、宣言の有無、段階 14 通り（`S0`〜`S6`、`Unsupported` の理由 3 つ、`ProvidedBySameGpu` の背後実装 4 つ）に当てる。照らす順は宣言、空間、能力。能力を要らない型は鍵を引かず、拒否の文言に背後実装の名前は載らない
+- 数値型 10 個を、空間なしと 11 個の空間、宣言の有無、段階 15 通り（`S0`〜`S6`、`Unsupported` の理由 3 つ、`ProvidedBySameGpu` の背後実装 5 つ）に当てる。照らす順は宣言、空間、能力。能力を要らない型は鍵を引かず、拒否の文言に背後実装の名前は載らない
 - 名前だけの型は、`vertex_return` と 3 つの宣言の全 8 通り、能力の鍵の欠け方 6 通りで、宣言、型の規則、能力の順に照らす。表に無い名前は能力を引かずに拒み、載せられない名前はバイト数にする
 - 空間 11 個を、9 つの単独の段、段の和、空の集合、`writes` の真偽、宣言の有無に当てる。順は宣言、段、書き込み、能力。空の集合は段の規則と書き込みの鍵を当てず、宣言と能力は照らす
 - 書き込める storage の鍵は頂点と fragment の段だけが引き、`writes` に依らない。頂点と fragment の和で両方欠ければ頂点の鍵を返す。`Storage(Read)` は鍵を引かず、`Storage(Write)` は鍵を引く前に拒む

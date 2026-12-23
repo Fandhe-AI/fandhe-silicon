@@ -19,11 +19,12 @@ use fandhe_silicon_core::wgsl::{
     resolve_compute_entry, resolve_override_expressions, resolve_workgroup_size,
 };
 
-const ALL: [BackendKind; 4] = [
+const ALL: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 能力の問合せの回数を数える試験用の能力。
@@ -215,7 +216,7 @@ fn entry_point_table_is_identical_across_feature_sets() {
     ));
     assert_eq!(
         hex,
-        "0c4ac2bc0d302052c9a761a52b33ebd97a996e0b767e51c6a92e910de6887d83"
+        "1f8b6f6eb5078d218d72676ce7b77a95d62365498580011f0b79714d8104ca6e"
     );
 }
 

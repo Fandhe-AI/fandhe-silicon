@@ -70,9 +70,9 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 試験 | 入力 → 期待 |
 | ---- | ---------- |
-| 全入力の一致 | 4 つの `BackendKind` × 11 入力 × `create_pipeline`・`create_pipeline_checked`（88 組）→ 呼ぶ前の `contains` と `is_ok()` が等しい。受け付けで数えが 1 増え、拒否では増えず、拒否の値は返しの表のとおり |
+| 全入力の一致 | 5 つの `BackendKind` × 11 入力 × `create_pipeline`・`create_pipeline_checked`（110 組）→ 呼ぶ前の `contains` と `is_ok()` が等しい。受け付けで数えが 1 増え、拒否では増えず、拒否の値は返しの表のとおり |
 | 拒否の後も使える | 拒否の後に受け付ける種類を渡す → `Ok` |
-| 口が無い device | `compute()` が `None` → 4 つの `BackendKind` とも空 |
+| 口が無い device | `compute()` が `None` → 5 つの `BackendKind` とも空 |
 | 既定の値 | `Metal`・`Cuda` の値が表の列と順まで等しい |
 | 問合せは変わらない | 生成の成功と拒否の前後で同じ集合 |
 | `StubDevice` | `ComputeOnly`・`Graphics` は 11 種で、11 入力とも `Ok`。`CpuOnly` は空 |

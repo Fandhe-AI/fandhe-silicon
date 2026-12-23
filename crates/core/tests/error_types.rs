@@ -111,6 +111,7 @@ fn other_types_construct_and_clone() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         assert_eq!(v, v.clone());
     }
@@ -129,6 +130,7 @@ fn unsupported_reasons_are_distinct() {
         provided(BackendKind::Vulkan),
         provided(BackendKind::Cuda),
         provided(BackendKind::Dx12Compute),
+        provided(BackendKind::Gl),
     ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {
@@ -145,6 +147,7 @@ fn provided_by_same_gpu_backend_is_readable_from_a_copied_query() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let query = CapabilityQuery {
             level: CapabilityLevel::Unsupported,
