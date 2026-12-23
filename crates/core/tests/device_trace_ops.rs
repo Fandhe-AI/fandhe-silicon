@@ -1,0 +1,322 @@
+//! 記録を付けた包みが、操作ごとに 1 行を書くことを実際のファイルで確かめる（TASK-1422 のポインタ）。
+//!
+//! 中の device は、全 method を自分で持つ試験用の `Counted`。機材には触れない。
+
+mod scoped_device;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use fandhe_silicon_core::device::{Device, as_custom};
+use fandhe_silicon_core::device_descriptor::Trace;
+use fandhe_silicon_core::device_trace::__backend_begin_trace;
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error_scope::UncapturedErrorNotify;
+use fandhe_silicon_core::execution::{
+    Binding, BindingLayout, ConstantBinding, ImportedSemaphoreHandle, PipelineInput,
+};
+use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::scoped_device::{
+    __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
+};
+
+use scoped_device::{Counted, Ports, failable, others, port_failable};
+
+/// `Result` を返さない操作のうち、行を書くもの。
+const RECORDED_OTHERS: [&str; 10] = [
+    "download_async",
+    "free",
+    "MemoryOps::destroy",
+    "create_encoder",
+    "destroy_texture",
+    "destroy_view",
+    "QuerySetOps::destroy",
+    "destroy_offscreen_target",
+    "create_render_encoder",
+    "create_render_encoder_with_depth",
+];
+
+/// 記録のファイルを 1 つ持つディレクトリ。落とすと消す。
+struct Recording {
+    dir: PathBuf,
+    seen: usize,
+}
+
+impl Recording {
+    /// `inner` を記録つきで包む。
+    fn wrap(inner: Counted) -> (Box<dyn Device>, Self) {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "device-trace-ops-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).expect("create a scratch directory");
+        let trace = __backend_begin_trace(&Trace::Directory(dir.clone())).expect("begin");
+        assert!(trace.is_some());
+        let device = __backend_scoped_with_trace(Box::new(inner), trace);
+        (device, Self { dir, seen: 1 })
+    }
+
+    /// 前に読んだ後に書かれた行。
+    fn take(&mut self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.join("fandhe-silicon-trace-1.txt"))
+            .expect("read the recording");
+        assert!(text.ends_with('\n'));
+        let lines: Vec<_> = text.lines().skip(self.seen).map(str::to_string).collect();
+        self.seen += lines.len();
+        lines
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `ScopedDevice` の口の名前つきの行が、操作 `name` の `outcome` の 1 行であること。
+fn assert_line(lines: &[String], name: &str, outcome: &str) {
+    let [line] = lines else {
+        panic!("{name}: expected one line, got {lines:?}");
+    };
+    let mut words = line.split(' ');
+    let (port, method) = words.next().unwrap().split_once('.').expect("port.method");
+    let (want_port, want_method) = name.rsplit_once("::").unwrap_or(("", name));
+    assert_eq!(method, want_method);
+    match want_port {
+        "QuerySetOps" => assert_eq!(port, "query_sets"),
+        "MemoryOps" => assert_eq!(port, "memory"),
+        _ => {}
+    }
+    assert_eq!(words.next(), Some(outcome), "{name}");
+    for word in words {
+        let (key, value) = word.split_once('=').expect("key=value");
+        assert!(!key.is_empty() && value.parse::<u64>().is_ok(), "{word}");
+    }
+}
+
+#[test]
+fn every_operation_that_returns_a_result_writes_one_line() {
+    let error = ContractError::AllocationFailed { requested_bytes: 8 };
+    for (fail, outcome) in [(None, "ok"), (Some(error), "AllocationFailed")] {
+        let (inner, ops, _) = Counted::new(fail.clone());
+        let (device, mut recording) = Recording::wrap(inner);
+        let mut names = std::collections::BTreeSet::new();
+        for (name, call) in failable() {
+            ops.borrow_mut().clear();
+            assert_eq!(call(&*device).err(), fail, "{name}");
+            assert_eq!(ops.borrow().len(), 1);
+            let lines = recording.take();
+            assert_line(&lines, name, outcome);
+            names.insert(lines[0].split(' ').next().unwrap().to_string());
+        }
+        assert_eq!(names.len(), failable().len(), "line names are distinct");
+    }
+}
+
+#[test]
+fn a_missing_port_is_written_as_unsupported() {
+    // 口を得た後に中の口が無くなる場合。
+    for index in 0..port_failable().len() {
+        let (name, call) = port_failable()[index];
+        let (inner, ops, _) = Counted::with_ports(None, Ports::FirstOnly);
+        let (device, mut recording) = Recording::wrap(inner);
+        assert!(call(&*device).is_err());
+        assert!(ops.borrow().is_empty());
+        assert_line(&recording.take(), name, "Unsupported");
+    }
+}
+
+#[test]
+fn only_operations_that_make_or_release_a_resource_write_among_the_others() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let mut written = 0;
+    for (name, call) in others() {
+        call(&*device);
+        let lines = recording.take();
+        if RECORDED_OTHERS.contains(&name) {
+            assert_line(&lines, name, "ok");
+            written += 1;
+        } else {
+            assert!(lines.is_empty(), "{name}: {lines:?}");
+        }
+    }
+    let graphics = 3 * usize::from(cfg!(feature = "graphics"));
+    assert_eq!(written, RECORDED_OTHERS.len() - 3 + graphics);
+}
+
+#[test]
+fn the_numbers_of_a_line_come_from_the_arguments_and_the_result() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let usage = BufferUsage::STORAGE.bits();
+    let a = device.memory().allocate(7, BufferUsage::STORAGE).unwrap();
+    let id = a.__backend_id();
+    device.memory().upload(&a, 3, b"secret").unwrap();
+    let mut encoder = device.queue().create_encoder();
+    let pipeline = device
+        .compute()
+        .unwrap()
+        .create_pipeline(
+            PipelineInput::Wgsl {
+                source: "secret",
+                entry_point: "secret",
+            },
+            &BindingLayout::new(vec![0, 4]),
+        )
+        .unwrap();
+    let pid = pipeline.__backend_id();
+    device
+        .queue()
+        .dispatch_ex(
+            &mut encoder,
+            &pipeline,
+            &[Binding::new(4, &a, 16)],
+            &[ConstantBinding::new(9, b"secret")],
+            [2, 3, 5],
+            [8, 1, 1],
+            &[],
+        )
+        .unwrap();
+    device
+        .queue()
+        .submit(encoder, &[ImportedSemaphoreHandle::__backend_new(77)])
+        .unwrap();
+    device.memory().download_async(&a, 1, 2, Box::new(|_| {}));
+    device.memory().free(a);
+    device.destroy();
+    assert_eq!(
+        recording.take(),
+        [
+            format!("memory.allocate ok bytes=7 usage={usage} id={id}"),
+            format!("memory.upload ok dst={id} offset=3 bytes=6"),
+            "queue.create_encoder ok id=42".to_string(),
+            format!("compute.create_pipeline ok slots=2 id={pid}"),
+            format!(
+                "queue.dispatch_ex ok encoder=42 pipeline={pid} x=2 y=3 z=5 slot=4 buffer={id} \
+                offset=16 constants=1 threads_x=8 threads_y=1 threads_z=1 threadgroup_memory=0"
+            ),
+            "queue.submit ok encoder=42 wait=77 sequence=101".to_string(),
+            format!("memory.download_async ok src={id} offset=1 bytes=2"),
+            format!("memory.free ok buffer={id}"),
+            "device.destroy ok".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_download_is_written_with_the_value_the_callback_receives() {
+    let error = ContractError::InvalidArgument("secret".to_string());
+    let (inner, _, _) = Counted::new(Some(error.clone()));
+    let (device, mut recording) = Recording::wrap(inner);
+    let (buffer, _, _) = Counted::new(None);
+    let buffer = __backend_scoped(Box::new(buffer))
+        .memory()
+        .allocate(4, BufferUsage::STORAGE)
+        .unwrap();
+    let got = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let sink = std::sync::Arc::clone(&got);
+    device.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |r| *sink.lock().unwrap() = Some(r)),
+    );
+    assert_eq!(got.lock().unwrap().take(), Some(Err(error)));
+    let id = buffer.__backend_id();
+    assert_eq!(
+        recording.take(),
+        [format!(
+            "memory.download_async InvalidArgument src={id} offset=0 bytes=4"
+        )]
+    );
+}
+
+#[test]
+fn a_line_is_written_before_the_functions_of_the_caller_run() {
+    let (inner, _, _) = Counted::new(None);
+    inner
+        .reports
+        .borrow_mut()
+        .push(ContractError::AllocationFailed { requested_bytes: 8 });
+    let (device, recording) = Recording::wrap(inner);
+    let path = recording.dir.join("fandhe-silicon-trace-1.txt");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    // 呼び手の関数が呼ばれた時点の、記録の最後の行を控える。
+    let last_line = move || {
+        let text = std::fs::read_to_string(&path).expect("read the recording");
+        text.lines().last().unwrap().to_string()
+    };
+
+    let (read, sink) = (last_line.clone(), std::sync::Arc::clone(&seen));
+    device
+        .errors()
+        .set_uncaptured_error_callback(Box::new(move |_| sink.lock().unwrap().push(read())));
+    let buffer = device.memory().allocate(4, BufferUsage::STORAGE).unwrap();
+
+    let sink = std::sync::Arc::clone(&seen);
+    device.memory().download_async(
+        &buffer,
+        0,
+        4,
+        Box::new(move |_| sink.lock().unwrap().push(last_line())),
+    );
+
+    let seen = seen.lock().unwrap();
+    let [report, download] = &seen[..] else {
+        panic!("expected two calls, got {seen:?}");
+    };
+    assert!(report.starts_with("memory.allocate ok "), "{report}");
+    assert!(
+        download.starts_with("memory.download_async ok "),
+        "{download}"
+    );
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn a_rejected_render_encoder_is_written_by_the_name_of_its_error() {
+    use fandhe_silicon_core::render_target::RenderTargetHandle;
+
+    let (mut inner, _, _) = Counted::new(None);
+    inner.reject = Some(ContractError::DeviceMismatch);
+    let (device, mut recording) = Recording::wrap(inner);
+    let target = RenderTargetHandle::__backend_new(1, 5, 1);
+    let depth = RenderTargetHandle::__backend_new(1, 6, 1);
+    let gfx = device.graphics().unwrap();
+    let a = gfx.create_render_encoder(&target).__backend_id();
+    let b = gfx
+        .create_render_encoder_with_depth(&target, &depth, [0.0; 4])
+        .__backend_id();
+    assert_eq!(
+        recording.take(),
+        [
+            format!("graphics.create_render_encoder DeviceMismatch target=5 id={a}"),
+            format!(
+                "graphics.create_render_encoder_with_depth DeviceMismatch target=5 depth_target=6 id={b}"
+            ),
+        ]
+    );
+}
+
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+fn waiting_for_the_device_is_written() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let result = device.wait_device(None);
+    assert_line(
+        &recording.take(),
+        "wait_device",
+        if result.is_ok() { "ok" } else { "Unsupported" },
+    );
+}
+
+#[test]
+fn a_recorded_wrapper_can_be_taken_off() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, _recording) = Recording::wrap(inner);
+    assert!(as_custom::<Counted>(__backend_unscoped(&*device)).is_some());
+}

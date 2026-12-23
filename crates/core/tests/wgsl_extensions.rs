@@ -81,7 +81,7 @@ fn check_single(name: &str, key: FeatureId, feature: &str) {
             "{name} {level:?}"
         );
     }
-    let refused: [(CapabilityLevel, Option<UnsupportedReason>, &str); 6] = [
+    let refused: [(CapabilityLevel, Option<UnsupportedReason>, &str); 7] = [
         (CapabilityLevel::S0, None, "S0"),
         (CapabilityLevel::S1, None, "S1"),
         (
@@ -105,6 +105,13 @@ fn check_single(name: &str, key: FeatureId, feature: &str) {
                 backend: BackendKind::Vulkan,
             }),
             "Unsupported(ProvidedBySameGpu)",
+        ),
+        (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::RequiresBackend {
+                backend: BackendKind::Gl,
+            }),
+            "Unsupported(RequiresBackend)",
         ),
     ];
     for (level, reason, text) in refused {

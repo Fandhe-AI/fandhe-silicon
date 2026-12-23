@@ -333,6 +333,7 @@ pub(super) fn level_text(query: &CapabilityQuery) -> &'static str {
             Some(UnsupportedReason::NotSupported) => "Unsupported(NotSupported)",
             Some(UnsupportedReason::UnknownFeature) => "Unsupported(UnknownFeature)",
             Some(UnsupportedReason::ProvidedBySameGpu { .. }) => "Unsupported(ProvidedBySameGpu)",
+            Some(UnsupportedReason::RequiresBackend { .. }) => "Unsupported(RequiresBackend)",
         },
     }
 }

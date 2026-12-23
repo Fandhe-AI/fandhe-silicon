@@ -51,6 +51,8 @@ pub enum BackendKind {
     Cuda,
     /// DX12 の compute。
     Dx12Compute,
+    /// GL と GLES（1 つの値で表す）。
+    Gl,
 }
 
 /// 機能の識別子。静的な名前で機能を指す。

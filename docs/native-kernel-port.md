@@ -1,6 +1,7 @@
 # N・G のカーネルを走らせる口の型
 
 N・G のカーネルを走らせる口の型・`Device` の読み出し・試験用の device の答えの所在と動きをまとめる（TASK-933 のポインタ）。
+カーネルを足す・変えるときにレビューで照らす点は [bundled-kernel-review.md](bundled-kernel-review.md)。
 
 ## 所在
 

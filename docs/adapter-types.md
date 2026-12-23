@@ -8,6 +8,7 @@
 - 失敗の句の定数: `NO_ADAPTERS_FOUND`・`NO_FALLBACK_ADAPTER`・`NO_COMPATIBLE_ADAPTER`・`NO_FEATURE_LEVEL_ADAPTER`・`NO_PREFERRED_ADAPTER`・`ADAPTER_ALREADY_CONSUMED`
 - 失敗を作る関数: `no_adapters_found`・`no_fallback_adapter`・`no_compatible_adapter`・`no_feature_level_adapter`・`no_preferred_adapter`
 - 種別を判定する関数: `DeviceType::from_unified_memory`・`DeviceType::from_physical_device_type`・`DeviceType::from_integrated_attribute`
+- 段階の対応を答える関数: `feature_level_support`（device の側は `Device::feature_level_support`）
 - 消費済みの印: `AdapterConsumption`・`ConsumptionAttempt`
 - 頁が参照する、ほかの module の型: `ContractError`・`UnsupportedReason`（`crates/core/src/error.rs`、公開のパスは `fandhe_silicon_core::error`）、`BackendKind`（`crates/core/src/capability.rs`）
 
@@ -216,5 +217,28 @@ cargo test -p fandhe-silicon-core --test adapter_failure
 
 ```text
 cargo test -p fandhe-silicon-core --test adapter_types
+cargo test -p fandhe-silicon-core --doc adapter
+```
+
+## 段階の問合せ（9/9）
+
+`feature_level_support(backend, level)` は `FeatureLevelSupport` を返す `const fn` で、失敗せず、device に触れない。
+`Device::feature_level_support(level)` の既定は、`backend()` をこの関数に渡した値を返す。
+`__backend_scoped` の包みと `ValidationLayer` は、中の device の値をそのまま返す。
+
+| `BackendKind` | `FeatureLevel::Core` | `FeatureLevel::Compatibility` |
+| ------------- | -------------------- | ----------------------------- |
+| `Metal`・`Vulkan`・`Cuda` | `Supported` | `Unsupported(RequiresBackend { backend: Gl })` |
+| `Dx12Compute`・`Gl`（GL と GLES） | `Unsupported(NotSupported)` | `Unsupported(NotSupported)` |
+
+| 試験（`crates/core/tests/feature_level_support.rs`） | 確かめること |
+| ---- | ------------ |
+| `level_support_follows_the_backend_kind` | 5 つの種類と 2 つの段階の 10 組で、関数の値が表と一致する |
+| `device_default_answers_by_its_backend_kind` | 同じ 10 組で、`Box<dyn Device>` に入れた `StubDevice` の値が表と一致する |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test feature_level_support
 cargo test -p fandhe-silicon-core --doc adapter
 ```

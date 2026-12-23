@@ -8,11 +8,12 @@ use fandhe_silicon_core::pipeline_input_kind::{
     accepted_pipeline_inputs,
 };
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 宣言の順の 10 種。
@@ -141,6 +142,7 @@ fn table_values() {
     );
     assert!(accepted_pipeline_inputs(BackendKind::Vulkan).is_empty());
     assert!(accepted_pipeline_inputs(BackendKind::Dx12Compute).is_empty());
+    assert!(accepted_pipeline_inputs(BackendKind::Gl).is_empty());
 }
 
 #[test]

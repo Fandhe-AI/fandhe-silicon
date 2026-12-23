@@ -1,6 +1,6 @@
 //! 試験の中の名前の表と `BackendKind`・`BackendSet` の対応の総当たり（TASK-1390。集合の型は TASK-139）。
 //!
-//! 表は 5 行。3 行が単独の要素へ当たり、2 行は要素を持たない。`Cuda` に当たる行は無い。
+//! 表は 6 行。4 行が単独の要素へ当たり、2 行は要素を持たない。`Cuda` に当たる行は無い。
 
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::capability::{
@@ -17,24 +17,27 @@ enum Named {
     Vulkan,
     Metal,
     Dx12,
+    Gl,
     NullBackend,
     Browser,
 }
 
-const ROWS: [(Named, Option<BackendKind>); 5] = [
+const ROWS: [(Named, Option<BackendKind>); 6] = [
     (Named::Vulkan, Some(BackendKind::Vulkan)),
     (Named::Metal, Some(BackendKind::Metal)),
     (Named::Dx12, Some(BackendKind::Dx12Compute)),
+    (Named::Gl, Some(BackendKind::Gl)),
     (Named::NullBackend, None),
     (Named::Browser, None),
 ];
 
-/// 3 行の期待の単独の定数。
+/// 4 行の期待の単独の定数。
 fn expected_constant(row: Named) -> Option<BackendSet> {
     match row {
         Named::Vulkan => Some(BackendSet::VULKAN),
         Named::Metal => Some(BackendSet::METAL),
         Named::Dx12 => Some(BackendSet::DX12_COMPUTE),
+        Named::Gl => Some(BackendSet::GL),
         Named::NullBackend | Named::Browser => None,
     }
 }
@@ -43,8 +46,8 @@ fn expected_constant(row: Named) -> Option<BackendSet> {
 #[test]
 fn every_backend_kind_is_a_row_or_the_cuda_element() {
     let all = BackendSet::all();
-    assert_eq!(all.bits(), 0b1111);
-    assert_eq!(all.iter().count(), 4);
+    assert_eq!(all.bits(), 0b1_1111);
+    assert_eq!(all.iter().count(), 5);
     for element in all.iter() {
         let kind = element.to_kind().expect("each element maps to a kind");
         let in_rows = ROWS.iter().filter(|(_, k)| *k == Some(kind)).count();
@@ -73,7 +76,7 @@ fn named_rows_map_to_single_set_constants() {
 
 // DEV-218
 #[test]
-fn rows_without_an_element_leave_the_set_at_four() {
+fn rows_without_an_element_leave_the_set_at_five() {
     let empty_rows = ROWS.iter().filter(|(_, k)| k.is_none()).count();
     assert_eq!(empty_rows, 2);
     let union = ROWS
@@ -86,9 +89,10 @@ fn rows_without_an_element_leave_the_set_at_four() {
         BackendSet::VULKAN
             .union(BackendSet::METAL)
             .union(BackendSet::DX12_COMPUTE)
+            .union(BackendSet::GL)
     );
     assert_eq!(union.complement(), BackendSet::CUDA);
-    assert_eq!(BackendSet::all().iter().count(), 4);
+    assert_eq!(BackendSet::all().iter().count(), 5);
 }
 
 // DEV-218

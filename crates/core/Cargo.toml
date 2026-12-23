@@ -32,6 +32,10 @@ wgsl = []
 api-validation = []
 
 [[test]]
+name = "feature_level_support"
+required-features = ["test-support"]
+
+[[test]]
 name = "fault_hooks_types"
 required-features = ["fault-injection"]
 
@@ -480,6 +484,10 @@ required-features = ["graphics"]
 
 [[test]]
 name = "graphics_primitive_state"
+required-features = ["graphics"]
+
+[[test]]
+name = "graphics_depth_stencil_state"
 required-features = ["graphics"]
 
 [[test]]

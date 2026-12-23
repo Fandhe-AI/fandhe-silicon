@@ -47,7 +47,7 @@ description: >
 | `deny`・`deps-check`・`test-deps-check`・`core-deps-check`・`test-core-deps-check`・`exec-deps-check`・`test-exec-deps-check`・`exec-surface-check`・`test-exec-surface-check`・`dep-graph-wgpu-check`・`test-dep-graph-wgpu-check`・`profile-dep-graph-check`・`test-profile-dep-graph-check`・`profile-dep-graph-positive-control`・`test-profile-dep-graph-positive-control`・`profile-test-count-check`・`test-profile-test-count-check`・`baseline-positive-control`・`test-baseline-positive-control`・`upper-layer-check`・`test-upper-layer-check`・`upper-source-check`・`test-upper-source-check` | [makefile-deps-layers.md](./makefile-deps-layers.md) |
 | `test-inventory-trace-check`・`test-texture-format-key-check`・`feature-key-check`・`test-feature-key-check`・`test-session-record-check`・`test-perf-record-check`・`test-metal-session`・`test-record-summary`・`ci-frame-check`・`test-ci-frame-check`・`test-rerun-compare`・`test-spirv-repro-check`・`inventory-trace-check` | [makefile-records.md](./makefile-records.md) |
 
-このファイルに残す行（下の表）: `check`・`verify`・`build-profiles`・`darwin-clippy`・`gl-target-check`・`test-gl-target-check`・`measure-verify`・`baseline-verify`・`test-hooks`・`doctor`・`setup`。新しいターゲットの行は、主題の合うファイルの表に足す（合うものが無ければ下の表に足す）。
+このファイルに残す行（下の表）: `check`・`verify`・`build-profiles`・`darwin-clippy`・`gl-target-check`・`test-gl-target-check`・`gl-windows-clippy`・`test-gl-windows-clippy`・`measure-verify`・`baseline-verify`・`test-hooks`・`doctor`・`setup`。新しいターゲットの行は、主題の合うファイルの表に足す（合うものが無ければ下の表に足す）。
 
 | ターゲット | 契約 |
 | ---------- | ---- |
@@ -57,6 +57,8 @@ description: >
 | `darwin-clippy` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`。`--workspace --all-targets --all-features`）を Linux でも流す型検査（リンク・実行はしない）。ソースを変更しない。macOS でだけ使う依存が手元に無ければ、初回は依存の取得が要る。target 未導入は失敗（skip しない。終了コード 2）。CI の `verify` ジョブが target を入れた後に呼ぶ |
 | `gl-target-check` | GL の背後実装のモジュールの型検査。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で一時の crate を `cargo check --offline` し、試験の表の行ごとに `record:` を出す。引数なし。ソースを変更しない（出力先は `target/gl-target-check`）・ネットワーク不要。終了コード 0 全行 ok・1 ng あり・2 誤用か前提の不足（target 未導入を含む。skip せず、導入もしない）。CI では流さない |
 | `test-gl-target-check` | `gl-target-check` の回帰テスト。偽の cargo で判定・引数・環境変数・出力を、一時 workspace の写しの実物の cargo で全行と子の `cfg` を外す陽性対照を確かめる。実物の部分は cargo と `x86_64-unknown-linux-gnu`・`x86_64-pc-windows-msvc` の target が要り、未導入は失敗（skip しない）。ネットワーク不要・リポジトリのファイルを変更しない。CI では流さない |
+| `gl-windows-clippy` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`。契約の crate の `--all-targets --no-default-features --features backend-gl`）を Linux でも流す型検査（リンク・実行はしない）。引数なし。ソースを変更しない。target 未導入は失敗（skip しない。終了コード 2）。CI では流さない |
+| `test-gl-windows-clippy` | `gl-windows-clippy` の回帰テスト。偽の cargo・rustup で引数・終了コード・target 未導入・誤用を、一時 workspace の写しの実物の cargo で合格と、`wgl` の子に違反を足す陽性対照を確かめる。実物の部分は cargo と `x86_64-pc-windows-msvc` の target が要り、未導入は失敗（skip しない）。ネットワーク不要・リポジトリのファイルを変更しない。CI では流さない |
 | `measure-verify` | 測定専用の別 workspace（`measure/`）の `cargo fmt --check` + clippy（`-D warnings`）+ test（`--locked`）+ `deps-check.sh --allow-path-root crates measure/Cargo.toml`。ソースを変更しない・ネットワーク不要。ツール未導入は失敗。CI の `deny` ジョブが呼ぶ。回帰テストは持たない（検査本体を持たず既存の道具を順に呼ぶ入口のため） |
 | `baseline-verify` | 比較基準の別 workspace（`baseline-wgpu/`）の `cargo fmt --check` + clippy（`-D warnings`）+ test（`--locked`。`--all-features` なし）。ソースを変更しない・ネットワーク不要。ツール未導入は失敗。CI の `deny` ジョブが呼ぶ。回帰テストは持たない（検査本体を持たず既存の道具を順に呼ぶ入口のため） |
 | `test-hooks` | `scripts/hooks/` の回帰テスト（bash + git のみ） |

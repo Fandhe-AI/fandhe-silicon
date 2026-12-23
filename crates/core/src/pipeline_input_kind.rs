@@ -161,6 +161,7 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
             .with(PipelineInputKind::CudaCWithOptions),
         BackendKind::Vulkan => PipelineInputKinds::new(),
         BackendKind::Dx12Compute => PipelineInputKinds::new(),
+        BackendKind::Gl => PipelineInputKinds::new(),
     }
 }
 

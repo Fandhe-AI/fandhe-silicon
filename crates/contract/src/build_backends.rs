@@ -14,6 +14,7 @@ use fandhe_silicon_core::error::ContractError;
 /// - CUDA: feature `backend-cuda` かつ wasm32 でない
 ///
 /// DX12 の compute は背後実装の module が無いので数えない。
+/// GL は module に公開の項目が無いので数えない。
 pub const fn enabled_backends() -> BackendSet {
     let mut set = BackendSet::empty();
     if cfg!(all(feature = "backend-metal", target_os = "macos")) {
@@ -80,6 +81,12 @@ mod tests {
     }
 
     #[test]
+    fn gl_is_never_enabled() {
+        assert!(!enabled_backends().contains(BackendSet::GL));
+        assert_rejected_with_name(BackendKind::Gl, "Gl");
+    }
+
+    #[test]
     fn enabled_backends_are_accepted() {
         for one in enabled_backends().iter() {
             let kind = one.to_kind().expect("known single bit");
@@ -94,6 +101,7 @@ mod tests {
             (BackendKind::Vulkan, "Vulkan"),
             (BackendKind::Cuda, "Cuda"),
             (BackendKind::Dx12Compute, "Dx12Compute"),
+            (BackendKind::Gl, "Gl"),
         ];
         for (kind, name) in all {
             if !enabled_backends().contains(BackendSet::from_kind(kind)) {

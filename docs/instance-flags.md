@@ -21,16 +21,16 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 ## 背後実装の指定の対応の試験（1/6）
 
-試験の中に 5 行の表を持つ。3 行は `BackendKind` の `Vulkan`・`Metal`・`Dx12Compute` に当たり、残り 2 行は要素を持たない。`BackendKind::Cuda` に当たる行は無い。
+試験の中に 6 行の表を持つ。4 行は `BackendKind` の `Vulkan`・`Metal`・`Dx12Compute`・`Gl` に当たり、残り 2 行は要素を持たない。`BackendKind::Cuda` に当たる行は無い。
 `BackendKind` は `#[non_exhaustive]` なので、外の crate からは `_` の腕なしで `match` できない。網羅は `BackendSet::all()` の要素数と `to_kind` で実行時に確かめる。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `every_backend_kind_is_a_row_or_the_cuda_element` | `BackendSet::all()` の bit が `0b1111`、要素が 4 つ。各要素の `BackendKind` が表のちょうど 1 行に当たるか、`Cuda` である |
-| `named_rows_map_to_single_set_constants` | 3 行で `BackendSet::from_kind` が単独の定数と等しく、`to_kind` で元の値に戻る |
-| `rows_without_an_element_leave_the_set_at_four` | 要素を持たない行が 2 つ。3 行の `from_kind` の和の `complement()` が `BackendSet::CUDA`。要素数は 4 のまま |
+| `every_backend_kind_is_a_row_or_the_cuda_element` | `BackendSet::all()` の bit が `0b1_1111`、要素が 5 つ。各要素の `BackendKind` が表のちょうど 1 行に当たるか、`Cuda` である |
+| `named_rows_map_to_single_set_constants` | 4 行で `BackendSet::from_kind` が単独の定数と等しく、`to_kind` で元の値に戻る |
+| `rows_without_an_element_leave_the_set_at_five` | 要素を持たない行が 2 つ。4 行の `from_kind` の和の `complement()` が `BackendSet::CUDA`。要素数は 5 のまま |
 | `cuda_has_no_named_row` | 表のどの行も `Cuda` を持たない |
-| `browser_port_keys_are_unsupported_on_the_stub_device` | 4 つの背後実装と 3 つのプロファイルの `StubDevice` で、`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT` の `query_ex` が `WEBGPU_PORT_UNSUPPORTED`、`query` が `Unsupported`。`check_webgpu_ports` が通る |
+| `browser_port_keys_are_unsupported_on_the_stub_device` | 5 つの背後実装と 3 つのプロファイルの `StubDevice` で、`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT` の `query_ex` が `WEBGPU_PORT_UNSUPPORTED`、`query` が `Unsupported`。`check_webgpu_ports` が通る |
 
 ## instance の旗の型（2/6）
 

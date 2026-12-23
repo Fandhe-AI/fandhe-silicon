@@ -91,27 +91,60 @@ impl From<DepthFormat> for TextureFormat {
     }
 }
 
-/// 深度の比較関数。外の crate からは、ワイルドカードの腕の無い `match` は書けない。
+/// 深度とステンシルの比較関数。既定は `Always`。
+/// 外の crate からは、ワイルドカードの腕の無い `match` は書けない。
 ///
 /// ```compile_fail,E0004
 /// use fandhe_silicon_core::graphics::CompareFunction;
 /// fn f(c: CompareFunction) -> u8 {
 ///     match c {
-///         CompareFunction::Less => 0,
-///         CompareFunction::LessEqual => 1,
-///         CompareFunction::Always => 2,
+///         CompareFunction::Never => 0,
+///         CompareFunction::Less => 1,
+///         CompareFunction::Equal => 2,
+///         CompareFunction::LessEqual => 3,
+///         CompareFunction::Greater => 4,
+///         CompareFunction::NotEqual => 5,
+///         CompareFunction::GreaterEqual => 6,
+///         CompareFunction::Always => 7,
 ///     }
 /// }
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum CompareFunction {
-    /// 手前なら通す。
+    /// 常に通さない。
+    Never,
+    /// 新しい値（ステンシルでは参照値）が、描画先の値より小さいとき通す。
     Less,
-    /// 手前か同じなら通す。
+    /// 2 つの値が等しいとき通す。
+    Equal,
+    /// 新しい値（ステンシルでは参照値）が、描画先の値以下のとき通す。
     LessEqual,
+    /// 新しい値（ステンシルでは参照値）が、描画先の値より大きいとき通す。
+    Greater,
+    /// 2 つの値が違うとき通す。
+    NotEqual,
+    /// 新しい値（ステンシルでは参照値）が、描画先の値以上のとき通す。
+    GreaterEqual,
     /// 常に通す。
+    #[default]
     Always,
+}
+
+impl CompareFunction {
+    /// ステンシルの比較で参照値を使うか。`Never`・`Always` のとき `false`。
+    #[must_use]
+    pub const fn needs_ref_value(self) -> bool {
+        match self {
+            Self::Never | Self::Always => false,
+            Self::Less
+            | Self::Equal
+            | Self::LessEqual
+            | Self::Greater
+            | Self::NotEqual
+            | Self::GreaterEqual => true,
+        }
+    }
 }
 
 /// 深度の描画先の設定。欄は公開で、外の crate が構造体式で作れる。
@@ -1518,6 +1551,11 @@ mod primitive_state;
 pub use primitive_state::{
     Face, FrontFace, PolygonMode, PrimitiveState, PrimitiveTopology, check_primitive_state,
     check_strip_index_format, primitive_requirements,
+};
+mod depth_stencil_state;
+pub use depth_stencil_state::{
+    DepthBiasState, DepthStencilState, StencilFaceState, StencilOperation, StencilState,
+    check_depth_stencil_state, depth_stencil_requirements,
 };
 mod multiview;
 pub use multiview::{

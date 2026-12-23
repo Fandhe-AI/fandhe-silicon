@@ -10,7 +10,8 @@ use crate::capability::BackendKind;
 const KNOWN: u32 = BackendSet::METAL.bits
     | BackendSet::VULKAN.bits
     | BackendSet::CUDA.bits
-    | BackendSet::DX12_COMPUTE.bits;
+    | BackendSet::DX12_COMPUTE.bits
+    | BackendSet::GL.bits;
 
 /// 背後実装の種類の集合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +28,8 @@ impl BackendSet {
     pub const CUDA: Self = Self { bits: 1 << 2 };
     /// DX12 の compute だけの集合（bit 3）。
     pub const DX12_COMPUTE: Self = Self { bits: 1 << 3 };
+    /// GL と GLES だけの集合（bit 4）。
+    pub const GL: Self = Self { bits: 1 << 4 };
 
     /// 既知の全要素を持つ集合を返す。
     pub const fn all() -> Self {
@@ -87,7 +90,7 @@ impl BackendSet {
         self.bits == 0
     }
 
-    /// 定数名（`"METAL"`・`"VULKAN"`・`"CUDA"`・`"DX12_COMPUTE"`）と
+    /// 定数名（`"METAL"`・`"VULKAN"`・`"CUDA"`・`"DX12_COMPUTE"`・`"GL"`）と
     /// 大小文字を区別して完全一致した 1 要素の集合を返す。一致しなければ `None`。
     pub const fn from_name(name: &str) -> Option<Self> {
         match name.as_bytes() {
@@ -95,6 +98,7 @@ impl BackendSet {
             b"VULKAN" => Some(Self::VULKAN),
             b"CUDA" => Some(Self::CUDA),
             b"DX12_COMPUTE" => Some(Self::DX12_COMPUTE),
+            b"GL" => Some(Self::GL),
             _ => None,
         }
     }
@@ -106,6 +110,7 @@ impl BackendSet {
             BackendKind::Vulkan => Self::VULKAN,
             BackendKind::Cuda => Self::CUDA,
             BackendKind::Dx12Compute => Self::DX12_COMPUTE,
+            BackendKind::Gl => Self::GL,
         }
     }
 
@@ -120,17 +125,20 @@ impl BackendSet {
             Some(BackendKind::Cuda)
         } else if self.bits == Self::DX12_COMPUTE.bits {
             Some(BackendKind::Dx12Compute)
+        } else if self.bits == Self::GL.bits {
+            Some(BackendKind::Gl)
         } else {
             None
         }
     }
 
     /// 既知の要素の宣言の順の表。列挙の順と名前を決める。
-    const NAMED: [(&'static str, Self); 4] = [
+    const NAMED: [(&'static str, Self); 5] = [
         ("METAL", Self::METAL),
         ("VULKAN", Self::VULKAN),
         ("CUDA", Self::CUDA),
         ("DX12_COMPUTE", Self::DX12_COMPUTE),
+        ("GL", Self::GL),
     ];
 
     /// 既知の要素のうち持っていないものの集合を返す。未知の bit は結果に残らない。
@@ -219,7 +227,7 @@ mod tests {
 
     #[test]
     fn all_and_empty() {
-        assert_eq!(BackendSet::all().bits(), 0b1111);
+        assert_eq!(BackendSet::all().bits(), 0b1_1111);
         assert_eq!(BackendSet::empty().bits(), 0);
     }
 
@@ -229,14 +237,15 @@ mod tests {
         assert_eq!(BackendSet::VULKAN.bits(), 2);
         assert_eq!(BackendSet::CUDA.bits(), 4);
         assert_eq!(BackendSet::DX12_COMPUTE.bits(), 8);
+        assert_eq!(BackendSet::GL.bits(), 16);
         assert_eq!(BackendSet::from_bits_retain(UNKNOWN).bits(), UNKNOWN);
     }
 
     #[test]
     fn from_bits_rejects_unknown() {
         assert!(BackendSet::from_bits(0).is_some());
-        assert_eq!(BackendSet::from_bits(0b1111), Some(BackendSet::all()));
-        assert!(BackendSet::from_bits(1 << 4).is_none());
+        assert_eq!(BackendSet::from_bits(0b1_1111), Some(BackendSet::all()));
+        assert!(BackendSet::from_bits(1 << 5).is_none());
         assert!(BackendSet::from_bits(1 | UNKNOWN).is_none());
     }
 
@@ -276,7 +285,7 @@ mod tests {
     #[test]
     fn is_all_cases() {
         assert!(BackendSet::all().is_all());
-        assert!(BackendSet::from_bits_retain(0b1111 | UNKNOWN).is_all());
+        assert!(BackendSet::from_bits_retain(0b1_1111 | UNKNOWN).is_all());
         assert!(!BackendSet::from_bits_retain(0b0111).is_all());
     }
 
@@ -296,7 +305,8 @@ mod tests {
             BackendSet::from_name("DX12_COMPUTE"),
             Some(BackendSet::DX12_COMPUTE)
         );
-        for n in ["", "metal", "DX12", "UNKNOWN"] {
+        assert_eq!(BackendSet::from_name("GL"), Some(BackendSet::GL));
+        for n in ["", "metal", "gl", "DX12", "UNKNOWN"] {
             assert_eq!(BackendSet::from_name(n), None);
         }
     }
@@ -309,6 +319,7 @@ mod tests {
             BackendKind::Vulkan => 1,
             BackendKind::Cuda => 2,
             BackendKind::Dx12Compute => 3,
+            BackendKind::Gl => 4,
         }
     }
 
@@ -320,6 +331,7 @@ mod tests {
             BackendKind::Vulkan,
             BackendKind::Cuda,
             BackendKind::Dx12Compute,
+            BackendKind::Gl,
         ] {
             let bits = BackendSet::from_kind(k).bits();
             assert_eq!(bits, 1 << declaration_index(k));
@@ -335,6 +347,7 @@ mod tests {
             BackendKind::Vulkan,
             BackendKind::Cuda,
             BackendKind::Dx12Compute,
+            BackendKind::Gl,
         ] {
             assert_eq!(BackendSet::from_kind(k).to_kind(), Some(k));
         }
@@ -354,14 +367,14 @@ mod tests {
         assert_eq!(BackendSet::empty().complement(), BackendSet::all());
         assert_eq!(BackendSet::all().complement(), BackendSet::empty());
         let s = BackendSet::from_bits_retain(1 | UNKNOWN);
-        assert_eq!(s.complement().bits(), 0b1110);
+        assert_eq!(s.complement().bits(), 0b1_1110);
     }
 
     #[test]
     fn difference_cases() {
         assert_eq!(
             BackendSet::all().difference(BackendSet::METAL).bits(),
-            0b1110
+            0b1_1110
         );
         let s = BackendSet::from_bits_retain(1 | UNKNOWN);
         assert_eq!(
@@ -423,7 +436,8 @@ mod tests {
                 BackendSet::METAL,
                 BackendSet::VULKAN,
                 BackendSet::CUDA,
-                BackendSet::DX12_COMPUTE
+                BackendSet::DX12_COMPUTE,
+                BackendSet::GL
             ]
         );
         let mixed = BackendSet::from_bits_retain(1 | 4 | UNKNOWN);
@@ -449,7 +463,8 @@ mod tests {
                 ("METAL", BackendSet::METAL),
                 ("VULKAN", BackendSet::VULKAN),
                 ("CUDA", BackendSet::CUDA),
-                ("DX12_COMPUTE", BackendSet::DX12_COMPUTE)
+                ("DX12_COMPUTE", BackendSet::DX12_COMPUTE),
+                ("GL", BackendSet::GL)
             ]
         );
         let mixed = BackendSet::from_bits_retain(2 | UNKNOWN);
