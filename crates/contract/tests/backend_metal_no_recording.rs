@@ -152,6 +152,8 @@ const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn close(", 1),
     ("fn new_render_recording(", 1),
     ("impl Drop for MetalDevice::fn drop(", 1),
+    // 投入する描画の記録先の encoder を、表から取り除いた直後に閉じる。
+    ("fn take_render_recording(", 1),
 ];
 
 /// 持ち主を求める。行を囲む最も近い `fn` の宣言の頭。`fn drop(` のときはその `impl` の行を前に付ける。
@@ -584,7 +586,8 @@ const DRAW_SAFETY: &[(&str, &[&str])] = &[
             "記録先が保持",
             "0〜30",
             "表の錠",
-            "commit されず",
+            "RENDER_EXECUTION_ENABLED",
+            "確かめていない",
         ],
     ),
     (
@@ -593,7 +596,12 @@ const DRAW_SAFETY: &[(&str, &[&str])] = &[
     ),
     (
         "drawPrimitives_vertexStart_vertexCount",
-        &["検査済みの範囲", "commit されない", "表の錠"],
+        &[
+            "検査済みの範囲",
+            "RENDER_EXECUTION_ENABLED",
+            "確かめていない",
+            "表の錠",
+        ],
     ),
 ];
 
@@ -997,6 +1005,70 @@ fn backend_metal_submission_is_registered_before_the_commit() {
         pending < uses && uses < commit && commit < end,
         "register before commit: pending {pending}, uses {uses}, commit {commit}, end {end}\n{FIX_HINT}"
     );
+}
+
+/// 描画の投入は、単体試験のビルドの外では先頭で `Unsupported` を返し、確定へ進む呼び出しは 1 か所だけである。
+#[test]
+fn backend_metal_render_execution_gate_stays_closed_outside_unit_tests() {
+    assert!(
+        SOURCE.contains("const RENDER_EXECUTION_ENABLED: bool = cfg!(test);"),
+        "render execution must stay disabled in non-test builds"
+    );
+    let body: String = code_lines()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let head = "fnsubmit_render(&self,encoder:RenderEncoder,wait:&[ImportedSemaphoreHandle],)\
+                ->Result<SubmitToken,ContractError>{if!super::RENDER_EXECUTION_ENABLED{\
+                returngraphics_unsupported(\"submit_render\");}";
+    assert_eq!(
+        body.matches(head).count(),
+        1,
+        "submit_render must return Unsupported before anything else while the gate is closed"
+    );
+    assert_eq!(
+        body.matches("self.commit_render(").count(),
+        1,
+        "commit_render must be reached from submit_render only"
+    );
+}
+
+/// 描画の投入も、生存の照らし、投入済みの表と使っている投入の組への登録、確定の順で行う。
+#[test]
+fn backend_metal_render_submission_is_registered_before_the_commit() {
+    let code: Vec<&str> = code_lines().map(|(_, line)| line.trim()).collect();
+    let start = code
+        .iter()
+        .position(|line| line.starts_with("fn commit_render_inner("))
+        .expect("commit_render_inner");
+    let stop = start
+        + 1
+        + code[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("fn "))
+            .unwrap_or(code.len() - start - 1);
+    let body: String = code[start..stop]
+        .iter()
+        .flat_map(|line| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let steps = [
+        "super::check_render_buffers(",
+        "super::check_render_targets(",
+        "subs.pending.insert(sequence,",
+        "foridin&buffer_ids{ifletSome(entry)=buffers.map.get_mut(id){entry.in_flight.add(sequence,",
+        "foridin&recording.used_targets{ifletSome(entry)=targets.map.get_mut(id){entry.in_flight.add(sequence,",
+        "recording.command_buffer.commit();",
+        "self.commit_or_hold(&recording.command_buffer);",
+        "Ok(SubmitToken::__backend_new(generation,sequence,",
+    ];
+    let mut from = 0;
+    for step in steps {
+        let at = body[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("`{step}` is missing or out of order\n{FIX_HINT}"));
+        from += at + step.len();
+    }
 }
 
 #[test]
