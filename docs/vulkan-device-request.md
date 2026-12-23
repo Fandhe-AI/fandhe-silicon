@@ -280,6 +280,7 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「初期化の失敗の差し込み（3/5）」の provider の数と、試験の表の「7 個」 | 8 個。加わったのは `VulkanNoDynamicRenderingProvider`（文字列の頭は `get_physical_device_features2: `） | `grep -n 'VulkanNoDynamicRenderingProvider' crates/contract/src/backend_vulkan.rs` |
+| 「device の取得と診断（2/5）」の呼び出しの順の表と、作成で有効にする機能の箇条 | `Graphics` は家族の選択の後に実効の版 1.3 以上と `dynamicRendering` を照らし、欠けば `DeviceUnavailable`、満たせば `dynamicRendering` も有効にする。`ComputeOnly` は照らさず有効にしない | `grep -n 'required_dynamic_rendering(' crates/contract/src/backend_vulkan.rs` |
 
 ## 今の値の補い（base fd09a0cd）
 
