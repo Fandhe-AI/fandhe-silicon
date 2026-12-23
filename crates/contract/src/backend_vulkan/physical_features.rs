@@ -1,13 +1,13 @@
 //! 物理 device の拡張の一覧と `vkGetPhysicalDeviceFeatures2` の鎖の読み。
 //!
 //! 下位の呼び出しは、拡張の一覧の取得 1 か所と、機能の構造体の鎖の読み 1 か所だけにまとめる。
-//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換の捕捉）は、読む範囲を渡して結果の値だけを受ける。
+//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換の捕捉・描画の device の要件の照らし）は、読む範囲を渡して結果の値だけを受ける。
 
 use std::ffi::CStr;
 
 use ash::vk;
 
-use super::api_version_at_least_1_1;
+use super::{api_version_at_least_1_1, api_version_at_least_1_3};
 
 /// 版が 1.2 以上か。variant が 0 以外は偽。
 #[cfg(any(feature = "fault-injection", feature = "vulkan-shader-arith"))]
@@ -54,6 +54,8 @@ pub(super) struct Features2Plan {
     pub(super) image_int64_atomic: bool,
     /// `VkPhysicalDeviceSamplerYcbcrConversionFeatures`（1.1 core。実効の版が 1.1 以上のときだけ読む）。
     pub(super) sampler_ycbcr_conversion: bool,
+    /// `VkPhysicalDeviceDynamicRenderingFeatures`（1.3 core。実効の版が 1.3 以上のときだけ読む）。
+    pub(super) dynamic_rendering: bool,
 }
 
 impl Features2Plan {
@@ -71,6 +73,7 @@ impl Features2Plan {
             astc_hdr: true,
             image_int64_atomic: false,
             sampler_ycbcr_conversion: false,
+            dynamic_rendering: false,
         }
     }
 
@@ -96,6 +99,7 @@ impl Features2Plan {
             astc_hdr: false,
             image_int64_atomic: false,
             sampler_ycbcr_conversion: false,
+            dynamic_rendering: false,
         }
     }
 
@@ -103,6 +107,14 @@ impl Features2Plan {
     pub(super) fn sampler_ycbcr_conversion_only() -> Self {
         Self {
             sampler_ycbcr_conversion: true,
+            ..Self::default()
+        }
+    }
+
+    /// `dynamicRendering` の機能の構造体だけを読む範囲。
+    pub(super) fn dynamic_rendering_only() -> Self {
+        Self {
+            dynamic_rendering: true,
             ..Self::default()
         }
     }
@@ -122,10 +134,11 @@ pub(super) struct Features2Read {
     pub(super) texture_compression_astc_hdr: bool,
     pub(super) shader_image_int64_atomics: bool,
     pub(super) sampler_ycbcr_conversion: bool,
+    pub(super) dynamic_rendering: bool,
 }
 
 /// `plan` で立てた項目を 1 回の `vkGetPhysicalDeviceFeatures2` で読む。
-/// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら落とす。
+/// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら、1.3 core の `dynamic_rendering` は版が 1.3 未満なら落とす。
 /// 拡張に属する項目（`atomic_float`・`astc_hdr`・`image_int64_atomic`）は、呼び出し側が門を通したときだけ立てる。
 /// 1.1 core の項目（`sampler_ycbcr_conversion`）は、実効の版が 1.1 以上の門の後に拡張なしで読む。
 /// 読む項目が無ければ呼ばない。
@@ -141,6 +154,7 @@ pub(super) fn read_features2(
     }
     #[cfg(any(feature = "fault-injection", feature = "vulkan-shader-arith"))]
     let core12 = api_version_at_least_1_2(effective_version);
+    let core13 = api_version_at_least_1_3(effective_version);
     let mut any = false;
     let mut features2 = vk::PhysicalDeviceFeatures2::default();
     #[cfg(feature = "fault-injection")]
@@ -186,12 +200,18 @@ pub(super) fn read_features2(
         features2 = features2.push_next(&mut ycbcr);
         any = true;
     }
+    let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
+    if plan.dynamic_rendering && core13 {
+        features2 = features2.push_next(&mut dynamic);
+        any = true;
+    }
     if !any {
         return read;
     }
     // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
     // 実効の版が 1.1 以上であることを上で確かめたので、1.1 core の関数を拡張なしで使える。1.2 core の構造体は
-    // 版が 1.2 以上のときだけ、拡張・1.3 に属する構造体は呼び出し側が確かめた後にだけ `pNext` へつなぐ。
+    // 版が 1.2 以上のときだけ、1.3 core の `VkPhysicalDeviceDynamicRenderingFeatures` は版が 1.3 以上のときだけ
+    // `pNext` へつなぐ（どちらもこの関数で確かめる）。拡張の構造体と ASTC の HDR の構造体は呼び出し側が確かめた後にだけつなぐ。
     // 1.1 core の構造体は上の版の門の後に拡張なしでつなぐ。
     // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、鎖は `features2` から始まる 1 本だけ
     // （つなげる型は ash の `push_next` が型で縛る）。書き込む先は `features2` とつないだ構造体だけ。
@@ -215,6 +235,8 @@ pub(super) fn read_features2(
         plan.image_int64_atomic && int64.shader_image_int64_atomics == vk::TRUE;
     read.sampler_ycbcr_conversion =
         plan.sampler_ycbcr_conversion && ycbcr.sampler_ycbcr_conversion == vk::TRUE;
+    read.dynamic_rendering =
+        plan.dynamic_rendering && core13 && dynamic.dynamic_rendering == vk::TRUE;
     read
 }
 
@@ -249,6 +271,20 @@ mod tests {
         assert!(!Features2Plan::astc_hdr_only().sampler_ycbcr_conversion);
         assert!(!Features2Plan::image_int64_atomic_only().sampler_ycbcr_conversion);
         assert!(!Features2Read::default().sampler_ycbcr_conversion);
+    }
+
+    #[test]
+    fn dynamic_rendering_only_sets_just_its_own_item() {
+        let plan = Features2Plan::dynamic_rendering_only();
+        assert!(plan.dynamic_rendering);
+        assert!(!plan.astc_hdr && !plan.image_int64_atomic && !plan.sampler_ycbcr_conversion);
+        assert!(!Features2Plan::default().dynamic_rendering);
+        assert!(!Features2Plan::astc_hdr_only().dynamic_rendering);
+        assert!(!Features2Plan::image_int64_atomic_only().dynamic_rendering);
+        assert!(!Features2Plan::sampler_ycbcr_conversion_only().dynamic_rendering);
+        #[cfg(feature = "fault-injection")]
+        assert!(!Features2Plan::timeline_semaphore_only().dynamic_rendering);
+        assert!(!Features2Read::default().dynamic_rendering);
     }
 
     #[test]

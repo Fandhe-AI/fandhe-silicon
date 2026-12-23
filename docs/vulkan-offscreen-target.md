@@ -156,7 +156,7 @@ Vulkan の device に触る試験。どれも `#[ignore = "requires a Vulkan dev
 
 - 呼び出しの順と渡した値は、試験のビルドだけにある控え（同じファイルの `probe`）から読む。公開の操作と device の破棄が使う下位の呼び出しの口 `device_calls` が、試験のビルドでは実物の `VulkanTargetCalls` を控える包みに入れる。失敗させる呼び出しだけは Vulkan を呼ばずに結果コードを返す。公開の面と製品のビルドには出ない
 - Vulkan には、作った image の形式と大きさを読み戻す呼び出しが無い。形式・大きさ・用途は 2 段で確かめる。device の要る試験は、下位の呼び出しの口の `create_image` に渡した内容（`TargetSpec`）を読む。その内容から `vkCreateImage` に渡す値を作る `image_create_info` の欄は、下の device に触らない試験が確かめる
-- 実効の版が 1.3 以上の device が要る。1.3 未満の device では描画先の作成が `Unsupported` で、`Profile::ComputeOnly` の試験のほかは落ちる
+- 実効の版が 1.3 以上の device が要る。1.3 未満の device では `Profile::Graphics` の `request` が `DeviceUnavailable` を返し、`Profile::ComputeOnly` の試験のほかは落ちる
 - この試験は Vulkan の検証レイヤーを有効にしない。製品の instance も層を要求しないので、検証の報告を見るときは、Vulkan のローダの環境変数で層を足して流す
 
 ### device に触らない試験

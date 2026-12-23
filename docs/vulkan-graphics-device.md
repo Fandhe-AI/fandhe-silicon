@@ -1,6 +1,6 @@
 # Vulkan の背後実装の描画の device の要件（TASK-870）
 
-`Profile::Graphics` の device の要件を照らす関数と、その失敗の差し込みの、本リポの現状の事実を置く頁。
+`Profile::Graphics` の device の要件を照らす関数と、`request` での照らし、その失敗の差し込みの、本リポの現状の事実を置く頁。
 private spec 側の記録に従う（ポインタのみ）。
 
 ## 所在
@@ -9,7 +9,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | 関数 | `crates/contract/src/backend_vulkan.rs` の `required_dynamic_rendering`（非公開） |
 | 差し込みの provider | 同じファイルの `VulkanNoDynamicRenderingProvider`（公開。feature `fault-injection`） |
-| 単体試験 | 同じファイルの `mod tests` |
+| 機能の取得 | `crates/contract/src/backend_vulkan/physical_features.rs` の `read_features2`（範囲は `Features2Plan::dynamic_rendering_only()`） |
+| 単体試験 | 上の 2 つのファイルの `mod tests` |
 | 差し込みの試験 | `crates/contract/tests/backend_vulkan_fault.rs`・`backend_vulkan_request_combinations.rs`・`backend_request_call_count.rs` |
 
 ## `required_dynamic_rendering` の入力と返す値
@@ -24,6 +25,22 @@ native の資源には触れない。
 | `Graphics` | 1.3 以上 | 真 | `Ok(true)` | 1 回 |
 | `Graphics` | 1.3 以上 | 偽 | `DeviceUnavailable("get_physical_device_features2: dynamicRendering is not supported")` | 1 回 |
 
+## `request` での照らし
+
+`VulkanDeviceProvider::request` は、要求の検査の後、device を作る途中で次の順に照らす。どれを欠いても device を
+作らず `DeviceUnavailable` を返す。
+
+| 順 | 照らすこと | 欠けたときの文字列の頭 |
+| -- | ---------- | ---------------------- |
+| 1 | queue family の選択（`Graphics` は `COMPUTE` と `GRAPHICS` の両方） | `get_physical_device_queue_family_properties: ` |
+| 2 | 実効の版が 1.3 以上 | `get_physical_device_properties: ` |
+| 3 | 物理 device の `dynamicRendering` が真 | `get_physical_device_features2: ` |
+| 4 | device の作成 | `create_device: ` |
+
+- 2・3 の文字列の全体は、上の `required_dynamic_rendering` の表の値
+- 3 を通った `Profile::Graphics` の device は、`VkPhysicalDeviceDynamicRenderingFeatures` の `dynamicRendering` を有効にして作る。拡張は足さない
+- `Profile::ComputeOnly` は 2・3 の照らしを受けず、`dynamicRendering` を有効にしない
+
 ## 差し込みの入口
 
 `VulkanNoDynamicRenderingProvider` は、feature `fault-injection` を有効にした `backend-vulkan` のビルド（wasm32 以外）にある。
@@ -33,12 +50,14 @@ native の資源には触れない。
 ## 試験
 
 どれも device に触らない。`mod tests` の試験は次の名前で、入力と値は上の表と試験のコードが示す。
+`dynamic_rendering_only_sets_just_its_own_item` は `physical_features.rs`、ほかは `backend_vulkan.rs` にある。
 
 - `required_dynamic_rendering_accepts_a_supporting_device`
 - `required_dynamic_rendering_rejects_a_missing_feature`
 - `required_dynamic_rendering_rejects_an_old_version_without_reading`
 - `required_dynamic_rendering_ignores_compute_only`
 - `select_queue_family_graphics_without_a_graphics_family_is_device_unavailable`
+- `dynamic_rendering_only_sets_just_its_own_item`
 
 確かめ方:
 
