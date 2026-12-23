@@ -311,7 +311,7 @@ pub(super) fn storage_buffer_limit(limits: &vk::PhysicalDeviceLimits) -> u32 {
 /// - `SpirV` は `enabled` の値によらず通る。`enabled` は拒否の理由の末尾にだけ使う。
 /// - `Wgsl` と知らない variant は `Unsupported`。
 /// - ほかは `ArtifactRejected { kind: "unsupported-input" }`。理由にソース・語の列・入口名を載せない。
-fn classify_pipeline_input<'a>(
+pub(super) fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
     enabled: bool,
 ) -> Result<(&'a [u32], &'a str), ContractError> {
@@ -349,7 +349,7 @@ fn classify_pipeline_input<'a>(
 }
 
 /// `slots` を渡された順のまま binding の番号の列にする。重複は、最初に現れた重複の番号を載せて拒む。
-fn binding_numbers(layout: &BindingLayout) -> Result<Vec<u32>, ContractError> {
+pub(super) fn binding_numbers(layout: &BindingLayout) -> Result<Vec<u32>, ContractError> {
     let mut seen = BTreeSet::new();
     if let Some(slot) = layout.slots.iter().find(|slot| !seen.insert(**slot)) {
         return Err(ContractError::InvalidArgument(format!(
@@ -360,7 +360,7 @@ fn binding_numbers(layout: &BindingLayout) -> Result<Vec<u32>, ContractError> {
 }
 
 /// binding の数を照らして返す。`limit` を超えるなら `InvalidArgument`。
-fn checked_binding_count(count: usize, limit: u32) -> Result<u32, ContractError> {
+pub(super) fn checked_binding_count(count: usize, limit: u32) -> Result<u32, ContractError> {
     match u32::try_from(count) {
         Ok(n) if n <= limit => Ok(n),
         _ => Err(ContractError::InvalidArgument(format!(
@@ -374,17 +374,20 @@ const MAX_BINDING_NUMBER: u32 = 30;
 
 /// 計画が `slots` を照らす device の 2 つの上限。`open_device` が捕捉した値を渡す。
 #[derive(Debug, Clone, Copy)]
-struct BindingLimits {
+pub(super) struct BindingLimits {
     /// 束縛できる storage buffer の数の上限。
-    storage_buffers: u32,
+    pub(super) storage_buffers: u32,
     /// `maxPerSetDescriptors`。番号はこの値より小さい。読まなかった device では 0 で、どの番号も通らない。
-    descriptors_per_set: u32,
+    pub(super) descriptors_per_set: u32,
 }
 
 /// binding の番号の大きさを `bindings` の順に照らし、最初に外れた番号を載せて拒む。
 ///
 /// 番号の飛びは拒まない。1 つの番号では `MAX_BINDING_NUMBER` を先に照らす。
-fn check_binding_numbers(bindings: &[u32], descriptors_per_set: u32) -> Result<(), ContractError> {
+pub(super) fn check_binding_numbers(
+    bindings: &[u32],
+    descriptors_per_set: u32,
+) -> Result<(), ContractError> {
     for &slot in bindings {
         if slot > MAX_BINDING_NUMBER {
             return Err(ContractError::InvalidArgument(format!(
@@ -425,7 +428,7 @@ fn push_constant_range() -> vk::PushConstantRange {
 }
 
 /// 入口名を C の文字列にする。NUL を含むなら `InvalidArgument`。
-fn entry_point_name(entry_point: &str) -> Result<CString, ContractError> {
+pub(super) fn entry_point_name(entry_point: &str) -> Result<CString, ContractError> {
     CString::new(entry_point).map_err(|_| {
         ContractError::InvalidArgument("entry point must not contain a NUL byte".to_string())
     })

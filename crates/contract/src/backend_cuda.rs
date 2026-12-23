@@ -225,6 +225,7 @@ use fandhe_silicon_core::pipeline_compile_info::{
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
+use fandhe_silicon_core::wgsl::{ValidatedCompute, validate_compute_for_slots};
 use nvrtc_options::{nvrtc_options, specialization_tag};
 
 /// この provider が受け持つ背後実装。
@@ -905,6 +906,8 @@ fn open_device_with(
             lost: LostState::default(),
             #[cfg(test)]
             injection: DriverInjection::default(),
+            #[cfg(test)]
+            wgsl_translator: None,
             #[cfg(feature = "fault-injection")]
             gate: GateState::default(),
             ownership: DeviceOwnership::ProductIndependent,
@@ -1774,8 +1777,78 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
     Ok(())
 }
 
+/// 検証を通った WGSL の入口点を CUDA C にする変換の口。失敗は固定の英語の句。
+/// 返す CUDA C の入口の仮引数は、`TranslatedWgsl::buffer_slots` の順のバッファのポインタが 1 つずつで、ほかは無い。
+type WgslToCudaC = fn(&ValidatedCompute) -> Result<String, &'static str>;
+
+/// `translate_wgsl` が返す、WGSL から作った CUDA C。
+#[derive(Debug, PartialEq, Eq)]
+struct TranslatedWgsl {
+    cuda_c: String,
+    entry_point: String,
+    /// 入口点から届くバッファの番号（昇順）。
+    buffer_slots: Box<[u32]>,
+}
+
+impl TranslatedWgsl {
+    /// `CudaC` の入力として借りる。
+    fn as_input(&self) -> PipelineInput<'_> {
+        PipelineInput::CudaC {
+            source: &self.cuda_c,
+            entry_point: &self.entry_point,
+        }
+    }
+}
+
+/// WGSL を検証して CUDA C にする。device にも下位の API にも触らない。
+/// 順は、変換の口の有無、`slots` の重複、検証（定数は空）、変換で、失敗した段で止める。
+/// 口が無ければ `Unsupported`、検証の失敗は検証の値のまま、変換の失敗は `kind: "wgsl-translate"`。
+fn translate_wgsl<C: Capabilities + ?Sized>(
+    translate: Option<WgslToCudaC>,
+    source: &str,
+    entry_point: &str,
+    layout: &BindingLayout,
+    caps: &C,
+) -> Result<TranslatedWgsl, ContractError> {
+    let translate = translate.ok_or(ContractError::Unsupported {
+        op: "create_pipeline",
+        backend: BACKEND,
+    })?;
+    check_unique_slots(&layout.slots)?;
+    let validated =
+        validate_compute_for_slots(source, entry_point, &layout.slots, &[], caps, BACKEND)
+            .map_err(|f| f.to_contract_error())?;
+    let cuda_c = translate(&validated).map_err(|reason| ContractError::ArtifactRejected {
+        kind: "wgsl-translate",
+        reason: reason.to_string(),
+    })?;
+    Ok(TranslatedWgsl {
+        cuda_c,
+        entry_point: validated.entry_point().to_string(),
+        buffer_slots: validated
+            .storage_buffer_bindings()
+            .iter()
+            .map(|b| b.binding)
+            .collect(),
+    })
+}
+
+/// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
+fn mark_translated_rejection(err: ContractError) -> ContractError {
+    match err {
+        ContractError::ArtifactRejected {
+            kind: kind @ ("cuda-c" | "module" | "function"),
+            reason,
+        } => ContractError::ArtifactRejected {
+            kind,
+            reason: format!("translated from WGSL: {reason}"),
+        },
+        other => other,
+    }
+}
+
 /// 能力の要求つきの生成の受け付け。宣言の誤り、入力の分類、`slots` の重複、能力の順に照らす。
-/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が NVRTC と下位の呼び出しの前に呼ぶ。
+/// 下位の API は呼ばない。`CudaDevice::build_pipeline` が NVRTC と下位の呼び出しの前に呼ぶ。
 /// 通れば受け付けた入力と、宣言をまとめた要求の列を返す（TASK-178）。
 fn accept_pipeline_request<'a, C: Capabilities + ?Sized>(
     caps: &C,
@@ -2271,7 +2344,7 @@ fn module_input<'a>(
 }
 
 /// 読み込む PTX のテキスト。NVRTC の出力は最初の NUL までを UTF-8 として読み、`from_src` のテキストはそのまま返す。
-/// テキストにできないとき（UTF-8 でない・CUBIN など）は `None`。`create_pipeline_requiring` が読み込みの前に呼ぶ（TASK-530）。
+/// テキストにできないとき（UTF-8 でない・CUBIN など）は `None`。`build_pipeline` が読み込みの前に呼ぶ（TASK-530）。
 fn ptx_text(ptx: &Ptx) -> Option<String> {
     match ptx.as_bytes() {
         Some(bytes) => {
@@ -2295,7 +2368,7 @@ fn reject_undeclared_entry(ptx_text: Option<&str>, entry_point: &str) -> Result<
 }
 
 /// モジュールの読み込み、入口名の判定、関数の取り出し、取り出した関数の照らし、の順に呼ぶ。
-/// 失敗したらその値を返して後ろを呼ばない。`create_pipeline_requiring` から呼ばれる。
+/// 失敗したらその値を返して後ろを呼ばない。`build_pipeline` から呼ばれる。
 fn load_entry_in_order<M, F>(
     ptx_text: Option<&str>,
     entry_point: &str,
@@ -4558,6 +4631,9 @@ struct CudaDevice {
     /// driver の呼び出しの結果の差し替え。試験のビルドだけにある。
     #[cfg(test)]
     injection: DriverInjection,
+    /// WGSL の変換の口の差し込み。試験のビルドだけにある。
+    #[cfg(test)]
+    wgsl_translator: Option<WgslToCudaC>,
     /// 試験用の門の状態。
     #[cfg(feature = "fault-injection")]
     gate: GateState,
@@ -8001,6 +8077,7 @@ impl ComputeOps for CudaDevice {
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
     /// NVRTC のライブラリが無ければ `Unsupported`。
     /// 通った `Ptx` はテキストをそのまま読み込み、NVRTC の呼び出し口を通らない。
+    /// `Wgsl` は変換の口の無いビルドでは `Unsupported`（`create_pipeline_requiring`）。
     /// feature `fault-injection` のビルドで模擬のロストの後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す。
     fn create_pipeline(
         &self,
@@ -8109,6 +8186,7 @@ impl CudaDevice {
     /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
+    /// `Wgsl` は、要求のまとめの後に `translate_wgsl` で CUDA C にしてから `CudaC` と同じ照らしに通す。
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
@@ -8119,6 +8197,42 @@ impl CudaDevice {
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
+        match input {
+            PipelineInput::Wgsl {
+                source,
+                entry_point,
+            } => {
+                merge_requirements(&[], requirements)?;
+                let translated =
+                    translate_wgsl(self.wgsl_translator(), source, entry_point, layout, self)?;
+                self.build_pipeline(translated.as_input(), layout, requirements, c2, origin)
+                    .map_err(mark_translated_rejection)
+            }
+            other => self.build_pipeline(other, layout, requirements, c2, origin),
+        }
+    }
+
+    /// WGSL の変換の口。製品のビルドは `None`。
+    fn wgsl_translator(&self) -> Option<WgslToCudaC> {
+        #[cfg(test)]
+        {
+            self.wgsl_translator
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
+    }
+
+    /// `create_pipeline_requiring` のロストの照らしより後の本体。
+    fn build_pipeline(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        c2: Option<(&'static str, &[OperandSpec<'_>])>,
+        origin: PipelineOrigin,
+    ) -> Result<PipelineHandle, ContractError> {
         let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
         if let Some((op, _)) = c2 {
             c2_gate(op, self.driver_version)?;
@@ -30685,5 +30799,405 @@ mod workgroup_limit_tests {
                 }
             }
         }
+    }
+}
+
+/// WGSL の入力の入口の、device に触らない試験。
+#[cfg(test)]
+mod wgsl_input_tests {
+    use super::*;
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    };
+    use std::cell::Cell;
+
+    /// 束縛の宣言の順を番号の逆にした入力。
+    const SOURCE: &str = "@group(0) @binding(2) var<storage, read_write> a: array<u32>;\n\
+        @group(0) @binding(0) var<storage, read> b: array<u32>;\n\
+        @compute @workgroup_size(4) fn k() { a[0] = b[0]; }";
+
+    const CUDA_C: &str = "translated source";
+
+    thread_local! {
+        static CALLS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    fn translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+        CALLS.with(|c| c.set(c.get() + 1));
+        Ok(CUDA_C.to_string())
+    }
+
+    fn fail_to_translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+        CALLS.with(|c| c.set(c.get() + 1));
+        Err("unsupported construct")
+    }
+
+    /// 同じ thread で前の試験が数えた値を持ち越さないよう、数える試験の先頭で呼ぶ。
+    fn reset_calls() {
+        CALLS.with(|c| c.set(0));
+    }
+
+    fn calls() -> u32 {
+        CALLS.with(Cell::get)
+    }
+
+    /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。
+    struct LimitCaps(Option<u64>);
+
+    impl Capabilities for LimitCaps {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: u64::MAX,
+                max_dispatch_dims: [u32::MAX; 3],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+
+        fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+            let keys = [
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y,
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP,
+            ];
+            match self.0 {
+                Some(value) if keys.contains(&key) => LimitValueQuery::with_value(
+                    CapabilityLevel::S2,
+                    Some(CapabilityEvidence::RuntimeApi),
+                    LimitValue::Integer(value),
+                )
+                .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY),
+                _ => UNLISTED_LIMIT_VALUE_QUERY,
+            }
+        }
+    }
+
+    fn run(
+        translator: Option<WgslToCudaC>,
+        source: &str,
+        entry_point: &str,
+        slots: &[u32],
+        limit: Option<u64>,
+    ) -> Result<TranslatedWgsl, ContractError> {
+        let layout = BindingLayout::new(slots.to_vec());
+        translate_wgsl(translator, source, entry_point, &layout, &LimitCaps(limit))
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_pipeline",
+            backend: BackendKind::Cuda,
+        }
+    }
+
+    #[test]
+    fn accepted_input_goes_to_the_cuda_c_path() {
+        reset_calls();
+        let translated = run(Some(translate), SOURCE, "k", &[2, 1, 0], Some(1024)).unwrap();
+        assert_eq!(
+            translated,
+            TranslatedWgsl {
+                cuda_c: "translated source".to_string(),
+                entry_point: "k".to_string(),
+                buffer_slots: Box::new([0, 2]),
+            }
+        );
+        let layout = BindingLayout::new(vec![2, 1, 0]);
+        let (accepted, _) =
+            accept_pipeline_request(&LimitCaps(None), &translated.as_input(), &layout, &[])
+                .unwrap();
+        assert_eq!(
+            accepted,
+            AcceptedInput::CudaC {
+                source: "translated source",
+                entry_point: "k",
+            }
+        );
+        let mut compiled = Vec::new();
+        let (_, entry_point) = module_input(accepted, (8, 0), |source, options| {
+            compiled.push((source.to_string(), options));
+            Ok(Ptx::from_src("ptx"))
+        })
+        .unwrap();
+        assert_eq!(entry_point, "k");
+        assert_eq!(compiled, [("translated source".to_string(), None)]);
+        assert_eq!(calls(), 1);
+    }
+
+    #[test]
+    fn without_a_translator_the_input_is_not_read() {
+        assert_eq!(run(None, "not wgsl", "k", &[0], None), Err(unsupported()));
+        // 重複した slot より先に、口の有無が当たる。
+        assert_eq!(run(None, SOURCE, "k", &[0, 0], None), Err(unsupported()));
+    }
+
+    #[test]
+    fn inputs_that_fail_validation_are_not_translated() {
+        reset_calls();
+        let rejected = [
+            run(Some(translate), "fn", "k", &[0], Some(1024)),
+            run(
+                Some(translate),
+                "@compute @workgroup_size(1) fn k() { let x: u32 = 1.5; }",
+                "k",
+                &[0],
+                Some(1024),
+            ),
+            run(Some(translate), SOURCE, "absent", &[0, 2], Some(1024)),
+            run(Some(translate), SOURCE, "k", &[0], Some(1024)),
+            // workgroup の大きさ 4 が上限を超える。
+            run(Some(translate), SOURCE, "k", &[0, 2], Some(3)),
+            run(Some(translate), SOURCE, "k", &[0, 2], None),
+        ];
+        for result in rejected {
+            assert!(
+                matches!(
+                    result,
+                    Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+                ),
+                "{result:?}"
+            );
+        }
+        let group_one = "@group(1) @binding(0) var<storage, read_write> a: array<u32>;\n\
+            @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
+        let uniform = "@group(0) @binding(0) var<uniform> a: vec4<u32>;\n\
+            @compute @workgroup_size(1) fn k() { _ = a; }";
+        for source in [group_one, uniform] {
+            assert_eq!(
+                run(Some(translate), source, "k", &[0], Some(1024)),
+                Err(unsupported())
+            );
+        }
+        assert!(matches!(
+            run(Some(translate), SOURCE, "k\0", &[0, 2], Some(1024)),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(calls(), 0);
+    }
+
+    #[test]
+    fn translation_failure_carries_only_the_returned_phrase() {
+        reset_calls();
+        assert_eq!(
+            run(Some(fail_to_translate), SOURCE, "k", &[0, 2], Some(1024)),
+            Err(ContractError::ArtifactRejected {
+                kind: "wgsl-translate",
+                reason: "unsupported construct".to_string(),
+            })
+        );
+        assert_eq!(calls(), 1);
+    }
+
+    #[test]
+    fn the_earlier_stage_wins() {
+        reset_calls();
+        assert_eq!(
+            run(Some(translate), "fn", "k", &[0, 0], Some(1024)),
+            Err(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 0".to_string()
+            ))
+        );
+        assert!(matches!(
+            run(Some(fail_to_translate), "fn", "k", &[0], Some(1024)),
+            Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+        ));
+        assert_eq!(calls(), 0);
+    }
+
+    #[test]
+    fn only_rejections_of_the_translated_source_are_prefixed() {
+        let rejection = |kind, reason: &str| ContractError::ArtifactRejected {
+            kind,
+            reason: reason.to_string(),
+        };
+        for kind in ["cuda-c", "module", "function"] {
+            assert_eq!(
+                mark_translated_rejection(rejection(kind, "r")),
+                rejection(kind, "translated from WGSL: r")
+            );
+        }
+        for unchanged in [
+            rejection("unsupported-input", "r"),
+            unsupported(),
+            ContractError::BackendFailure {
+                op: "create_pipeline",
+                backend: BackendKind::Cuda,
+                detail: "d".into(),
+            },
+            ContractError::InvalidArgument("m".to_string()),
+            ContractError::CapabilityInsufficient {
+                feature: FEATURE_SHADER_F16,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            },
+            ContractError::DeviceLost { generation: 1 },
+        ] {
+            assert_eq!(mark_translated_rejection(unchanged.clone()), unchanged);
+        }
+    }
+}
+
+/// WGSL の入力の入口の、device の要る試験。
+#[cfg(test)]
+mod wgsl_input_device_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::DType;
+    use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
+
+    const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+        @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
+
+    fn fail_to_translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+        Err("unsupported construct")
+    }
+
+    fn translate_to_broken_source(_: &ValidatedCompute) -> Result<String, &'static str> {
+        Ok("this is not CUDA C".to_string())
+    }
+
+    fn device() -> CudaDevice {
+        let mut d = open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device");
+        d.wgsl_translator = Some(fail_to_translate);
+        d
+    }
+
+    /// 呼び出しの回数と、パイプラインの表の件数と次の識別子。
+    fn state_of(d: &CudaDevice) -> (u64, u64, usize, u64) {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+            pipelines.map.len(),
+            pipelines.next_id,
+        )
+    }
+
+    /// 4 つの作る操作の結果。
+    fn create_all(
+        d: &CudaDevice,
+        source: &str,
+        entry_point: &str,
+    ) -> [Result<(), ContractError>; 4] {
+        let input = || PipelineInput::Wgsl {
+            source,
+            entry_point,
+        };
+        let layout = BindingLayout::new(vec![0]);
+        let shape = [1_u64];
+        let stride = [1_i64];
+        let declared = [OperandSpec {
+            slot: 0,
+            dtype: DType::U32,
+            shape: &shape,
+            stride: &stride,
+            alignment: 4,
+        }];
+        [
+            d.create_pipeline(input(), &layout).map(|_| ()),
+            d.create_pipeline_with_requirements(input(), &layout, &[])
+                .map(|_| ()),
+            d.create_pipeline_checked(input(), &layout, &declared)
+                .map(|_| ()),
+            d.create_pipeline_checked_with_requirements(input(), &layout, &declared, &[])
+                .map(|_| ()),
+        ]
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn inputs_that_stop_before_compilation_change_nothing() {
+        let d = device();
+        let before = state_of(&d);
+        for result in create_all(&d, "fn", "k") {
+            assert!(
+                matches!(
+                    result,
+                    Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+                ),
+                "{result:?}"
+            );
+        }
+        let uniform = "@group(0) @binding(0) var<uniform> a: vec4<u32>;\n\
+            @compute @workgroup_size(1) fn k() { _ = a; }";
+        for result in create_all(&d, uniform, "k") {
+            assert_eq!(
+                result,
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline",
+                    backend: BackendKind::Cuda,
+                })
+            );
+        }
+        for result in create_all(&d, SOURCE, "k\0") {
+            assert!(
+                matches!(result, Err(ContractError::InvalidArgument(_))),
+                "{result:?}"
+            );
+        }
+        for result in create_all(&d, SOURCE, "k") {
+            assert_eq!(
+                result,
+                Err(ContractError::ArtifactRejected {
+                    kind: "wgsl-translate",
+                    reason: "unsupported construct".to_string(),
+                })
+            );
+        }
+        assert_eq!(state_of(&d), before);
+    }
+
+    /// 変換の後の CUDA C の拒否は、理由に前置きを付けて返る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejection_of_the_translated_source_is_prefixed() {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_broken_source);
+        let input = PipelineInput::Wgsl {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        let result = d.create_pipeline(input, &BindingLayout::new(vec![0]));
+        assert!(
+            matches!(
+                &result,
+                Err(ContractError::ArtifactRejected { kind: "cuda-c", reason })
+                    if reason.starts_with("translated from WGSL: ")
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// 要求の誤りは、`Wgsl` の検証より先に返る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn requirement_errors_come_before_validation() {
+        let d = device();
+        let before = state_of(&d);
+        let input = PipelineInput::Wgsl {
+            source: "fn",
+            entry_point: "k",
+        };
+        let bad = Requirement {
+            feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+            required: CapabilityLevel::S0,
+        };
+        let result =
+            d.create_pipeline_with_requirements(input, &BindingLayout::new(vec![0]), &[bad]);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(state_of(&d), before);
     }
 }
