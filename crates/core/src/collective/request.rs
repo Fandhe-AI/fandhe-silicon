@@ -11,9 +11,9 @@ const ALIGNMENT: u64 = 4;
 /// 要素ごとに合わせる演算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReduceOp {
-    /// 和。整数は 2 の補数で折り返す。
+    /// 和。
     Sum,
-    /// 和を参加者の数で割った値。
+    /// 平均。
     Mean,
     /// 最大。
     Max,
@@ -36,7 +36,7 @@ pub struct CollectiveRange<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum CollectiveRequest<'a> {
-    /// 全部の参加者の範囲を要素ごとに合わせ、結果で全部の範囲を書き換える。
+    /// 全部の参加者の範囲を要素ごとに合わせる要求。
     AllReduce {
         /// 入力で、結果の書き込み先。
         range: CollectiveRange<'a>,
@@ -45,14 +45,14 @@ pub enum CollectiveRequest<'a> {
         /// 合わせる演算。
         op: ReduceOp,
     },
-    /// 全部の参加者の入力を rank の順に並べ、全部の出力へ書く。
+    /// 全部の参加者の入力を集める要求。
     AllGather {
         /// 入力。
         input: CollectiveRange<'a>,
         /// 出力。大きさは入力 × 参加者の数。
         output: CollectiveRange<'a>,
     },
-    /// 全部の参加者の入力の和を等分し、rank の順の区間を各出力へ書く。
+    /// 全部の参加者の入力の和を分けて受け取る要求。
     ReduceScatter {
         /// 入力。
         input: CollectiveRange<'a>,
@@ -61,7 +61,7 @@ pub enum CollectiveRequest<'a> {
         /// 要素の型。
         dtype: DType,
     },
-    /// `source` の範囲の内容で、ほかの参加者の範囲を書き換える。
+    /// `source` の範囲をほかの参加者へ写す要求。
     CopyFromRank {
         /// `source` では読む範囲、ほかの rank では書き換える範囲。
         range: CollectiveRange<'a>,
