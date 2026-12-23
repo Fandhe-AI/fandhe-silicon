@@ -1,30 +1,58 @@
-//! 背後実装を束ねる instance `BundledInstance` の作成を持つ（TASK-2967）。
+//! 背後実装を束ねる instance `BundledInstance` の作成・列挙・選択を持つ（TASK-2967）。
 //!
 //! 記述子の集合とビルドが持つ集合の積だけを作り、別の背後実装へは倒さない。
 
 #![forbid(unsafe_code)]
 
 mod part;
+mod select;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 use std::sync::Arc;
 
+use fandhe_silicon_core::adapter::{AdapterInfo, AdapterOptions};
 use fandhe_silicon_core::backend_set::BackendSet;
-use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
+};
+use fandhe_silicon_core::capability_entries::CapabilityEntries;
+use fandhe_silicon_core::compute_extension::SyncCombination;
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::device::Device;
+use fandhe_silicon_core::device::DeviceRequest;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::instance::{BackendError, InstanceDescriptor};
+use fandhe_silicon_core::instance::{
+    Adapter, BackendError, Instance, InstanceDescriptor, RequestAdapterCallback,
+    RequestDeviceCallback,
+};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};
+use fandhe_silicon_core::limit_value::LimitValueQuery;
+use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
+use fandhe_silicon_core::value_key::ValueKey;
 
 use crate::build_backends::enabled_backends;
-use part::{BackendPart, PartCtor};
+use part::{AdapterPart, BackendPart, PartCtor};
 
 /// 部品の無い背後実装の失敗の理由。
 const NOT_PROVIDED: &str = "adapter enumeration is not provided";
 
 /// 背後実装ごとの部品を 1 つに束ねた instance。
+///
+/// - 列挙は `BackendKind` の宣言の順で、背後実装の中は部品が返す順。条件を指定しない選択は先頭を返す。
+/// - 電力の好みは、ほかの条件で残った候補が 2 つ以上のときだけ当て、合うものが無ければ失敗する。
+/// - CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerformance` では合うものと数えるので選ばれうる。
 pub struct BundledInstance {
     shared: Arc<Shared>,
+}
+
+/// 1 回の列挙の結果。失敗は、列挙に失敗した背後実装と理由の組。
+struct Listing {
+    adapters: Vec<Arc<dyn AdapterPart>>,
+    failures: Vec<(BackendKind, String)>,
 }
 
 /// `BundledInstance` の中身。束ねた集合は `parts` の種類の列が表す。
@@ -97,26 +125,203 @@ impl BundledInstance {
         }
 
         if created.is_empty() {
-            let detail: Vec<String> = failures
-                .iter()
-                .map(|(kind, reason)| format!("{kind:?}: {reason}"))
-                .collect();
             return Err(ContractError::DeviceUnavailable(format!(
                 "no backend could be created ({})",
-                detail.join("; ")
+                join_reasons(&failures)
             )));
         }
 
-        let errors = failures
-            .into_iter()
-            .map(|(kind, reason)| BackendError::new(kind, ContractError::DeviceUnavailable(reason)))
-            .collect();
+        let errors = backend_errors(failures);
         Ok(Self {
             shared: Arc::new(Shared {
                 parts: created,
                 errors,
             }),
         })
+    }
+
+    /// 部品ごとに 1 回ずつ列挙し、束ねた順の 1 つの列にする。
+    fn list(&self) -> Listing {
+        let mut listing = Listing {
+            adapters: Vec::new(),
+            failures: Vec::new(),
+        };
+        for (kind, part) in &self.shared.parts {
+            match Arc::clone(part).adapters() {
+                Ok(adapters) => listing.adapters.extend(adapters),
+                Err(reason) => listing.failures.push((*kind, reason)),
+            }
+        }
+        listing
+    }
+
+    /// 列挙して `options` に合う adapter を 1 つ選ぶ。
+    fn pick(&self, options: &AdapterOptions) -> Result<BundledAdapter, ContractError> {
+        let Listing { adapters, failures } = self.list();
+        match select::select(&adapters, options, select::no_surface) {
+            Ok(index) => Ok(BundledAdapter {
+                part: Arc::clone(&adapters[index]),
+            }),
+            Err(miss) => Err(self.selection_error(miss, &failures)),
+        }
+    }
+
+    /// 選べなかったときの失敗の値。束ねた背後実装の名前と、列挙の失敗の理由を載せる。
+    fn selection_error(
+        &self,
+        miss: select::Miss,
+        failures: &[(BackendKind, String)],
+    ) -> ContractError {
+        let error = match self.shared.parts.as_slice() {
+            [(kind, _)] => miss.single(*kind),
+            parts => {
+                let names: Vec<String> =
+                    parts.iter().map(|(kind, _)| format!("{kind:?}")).collect();
+                ContractError::DeviceUnavailable(format!(
+                    "{} (backends {})",
+                    miss.phrase(),
+                    names.join(", ")
+                ))
+            }
+        };
+        match error {
+            ContractError::DeviceUnavailable(text) if !failures.is_empty() => {
+                ContractError::DeviceUnavailable(format!("{text}; {}", join_reasons(failures)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// 失敗の組を `Metal: <理由>; Vulkan: <理由>` の形に並べる。
+fn join_reasons(failures: &[(BackendKind, String)]) -> String {
+    let detail: Vec<String> = failures
+        .iter()
+        .map(|(kind, reason)| format!("{kind:?}: {reason}"))
+        .collect();
+    detail.join("; ")
+}
+
+/// 失敗の組を、問合せで返す値にする。
+fn backend_errors(failures: Vec<(BackendKind, String)>) -> Vec<BackendError> {
+    failures
+        .into_iter()
+        .map(|(kind, reason)| BackendError::new(kind, ContractError::DeviceUnavailable(reason)))
+        .collect()
+}
+
+impl Instance for BundledInstance {
+    fn backends(&self) -> BackendSet {
+        self.shared
+            .parts
+            .iter()
+            .fold(BackendSet::empty(), |set, (kind, _)| {
+                set.union(BackendSet::from_kind(*kind))
+            })
+    }
+
+    fn backend_errors(&self) -> &[BackendError] {
+        &self.shared.errors
+    }
+
+    fn request_adapter_then(&self, options: &AdapterOptions, callback: RequestAdapterCallback) {
+        callback(
+            self.pick(options)
+                .map(|adapter| Box::new(adapter) as Box<dyn Adapter>),
+        );
+    }
+}
+
+#[cfg(feature = "sync-request")]
+impl SyncInstance for BundledInstance {
+    /// 一部の列挙の失敗は `errors` に添え、全部の部品が失敗したときだけ `Err` を返す。
+    fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
+        let Listing { adapters, failures } = self.list();
+        if failures.len() == self.shared.parts.len() {
+            return Err(ContractError::DeviceUnavailable(format!(
+                "no adapters could be enumerated ({})",
+                join_reasons(&failures)
+            )));
+        }
+        let adapters = adapters
+            .into_iter()
+            .map(|part| Box::new(BundledAdapter { part }) as Box<dyn SyncAdapter>)
+            .collect();
+        Ok(AdapterList::new(adapters, backend_errors(failures)))
+    }
+
+    fn request_adapter(
+        &self,
+        options: &AdapterOptions,
+    ) -> Result<Box<dyn SyncAdapter>, ContractError> {
+        self.pick(options)
+            .map(|adapter| Box::new(adapter) as Box<dyn SyncAdapter>)
+    }
+}
+
+/// `BundledInstance` が返す adapter。情報と能力の問合せは部品の値をそのまま返す。
+struct BundledAdapter {
+    part: Arc<dyn AdapterPart>,
+}
+
+impl BundledAdapter {
+    /// device を作る 2 つの method が返す失敗の値。
+    fn device_not_provided(&self) -> ContractError {
+        ContractError::DeviceUnavailable(format!(
+            "device creation is not provided (backend {:?})",
+            self.part.info().backend
+        ))
+    }
+}
+
+impl Capabilities for BundledAdapter {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.part.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.part.limits()
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.part.query_ex(feature)
+    }
+
+    fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.part.query_list(list)
+    }
+
+    fn query_sync_combination(&self, combination: SyncCombination) -> CapabilityQuery {
+        self.part.query_sync_combination(combination)
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.part.texture_format_features(format)
+    }
+
+    fn query_entries(&self, key: FeatureId) -> CapabilityEntries {
+        self.part.query_entries(key)
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.part.query_value(key)
+    }
+}
+
+impl Adapter for BundledAdapter {
+    fn info(&self) -> &AdapterInfo {
+        self.part.info()
+    }
+
+    fn request_device_then(&self, _: DeviceRequest, callback: RequestDeviceCallback) {
+        callback(Err(self.device_not_provided()));
+    }
+}
+
+#[cfg(feature = "sync-request")]
+impl SyncAdapter for BundledAdapter {
+    fn request_device(&self, _: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        Err(self.device_not_provided())
     }
 }
 
