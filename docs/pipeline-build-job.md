@@ -24,7 +24,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 入力の写し
 
-`__backend_new` は `PipelineInput` の 10 variant の全部と `BindingLayout` の `slots` を所有の値へ写す。
+`__backend_new` は `PipelineInput` の 11 variant の全部と `BindingLayout` の `slots` を所有の値へ写す。
 確保は `try_reserve_exact` の後に写し、失敗は `ContractError::AllocationFailed` で返る
 （要素数 × 要素の大きさ。あふれは `u64::MAX`）。
 
@@ -42,7 +42,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## この段の試験
 
-- `crates/core/src/pipeline_build.rs` の単体試験: 確保の失敗の値、10 variant の写しを借用へ戻したときの一致、`run` の順（create・discard の回数と引数を数える mock で、作成前のロスト・取り消し、作成後のロスト・`DeviceLost`・取り消し、`Failed` の素通し、`Ok` で原因なしなら discard しないこと）
+- `crates/core/src/pipeline_build.rs` の単体試験: 確保の失敗の値、11 variant の写しを借用へ戻したときの一致、`run` の順（create・discard の回数と引数を数える mock で、作成前のロスト・取り消し、作成後のロスト・`DeviceLost`・取り消し、`Failed` の素通し、`Ok` で原因なしなら discard しないこと）
 - 同ファイルの doctest: 複製した口からの `cancel` と `Cancelled(Requested)`、ロストでの `Cancelled(DeviceLost { .. })`、`Send` の確かめ、`run` の 2 回目が書けないこと
 
 ## 確かめ方
@@ -61,7 +61,7 @@ cargo test -p fandhe-silicon-core --doc pipeline_build
 | `starting_does_not_create` | 仕事を組んだだけでは作成を呼ばない |
 | `completed_build_returns_the_created_pipeline` | 作成が返したパイプラインがそのまま返る。作成は 1 回で、`discard` は呼ばれず、箱は 1 回落ちる |
 | `failed_build_returns_the_same_error` | 作成が返した 5 種類の `ContractError` が、`Failed` の中で同じ値のまま返る |
-| `run_uses_copies_after_the_originals_are_dropped` | 10 variant のそれぞれで、元の入力と配置を落とした後の `run` が同じ中身を作成へ渡す |
+| `run_uses_copies_after_the_originals_are_dropped` | 11 variant のそれぞれで、元の入力と配置を落とした後の `run` が同じ中身を作成へ渡す |
 | `failure_of_one_build_does_not_affect_another` | 片方の仕事が失敗しても、もう片方は完了する |
 | `create_runs_on_the_thread_that_calls_run` | 作成は `run` を呼んだスレッドで走る（wasm32 では外す） |
 | `display_and_source_of_each_error` | `Display` の全体と、`source()` が `Failed` のときだけ中のエラーを返すこと |

@@ -72,6 +72,7 @@ use crate::query_set::{
 #[cfg(feature = "graphics")]
 use crate::render_target::{RenderTargetHandle, check_render_target_device};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
+use crate::shader_runtime_checks::__backend_check_wgsl_options;
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
 use crate::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
 
@@ -640,7 +641,7 @@ impl CommandQueue for StubQueue {
 
 /// パイプラインの印を払い出す `ComputeOps`。`StubDevice` が持つ。
 ///
-/// 成果物と slot の並びは検査も解釈もしない。印の device の識別子は device の `generation()` と同じ値で、
+/// 成果物と slot の並びは、`WgslWithOptions` の選択のほかは検査も解釈もしない。印の device の識別子は device の `generation()` と同じ値で、
 /// 通し番号は device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_pipeline", .. }` を返す（panic しない）。
 struct StubCompute {
     backend: BackendKind,
@@ -690,9 +691,10 @@ impl StubCompute {
 impl ComputeOps for StubCompute {
     fn create_pipeline(
         &self,
-        _input: PipelineInput<'_>,
+        input: PipelineInput<'_>,
         _layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&input)?;
         Ok(PipelineHandle::__backend_new(self.next_serial()?, self.id))
     }
 
@@ -720,19 +722,28 @@ impl ComputeOps for StubCompute {
     }
 
     /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
-    /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物と slot の並びは読まない。
+    /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物と slot の並びは、`WgslWithOptions` の選択のほかは読まない。
     fn create_pipeline_with_requirements(
         &self,
-        _input: PipelineInput<'_>,
+        input: PipelineInput<'_>,
         _layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&input)?;
         let merged = checked_requirements(requirements)?;
         Ok(PipelineHandle::__backend_new_with_requirements(
             self.next_serial()?,
             self.id,
             merged,
         ))
+    }
+}
+
+/// `WgslWithOptions` の選択だけを照らす。ほかの種類は読まない。
+fn check_wgsl_options(input: &PipelineInput<'_>) -> Result<(), ContractError> {
+    match input {
+        PipelineInput::WgslWithOptions { options, .. } => __backend_check_wgsl_options(options),
+        _ => Ok(()),
     }
 }
 
@@ -1018,7 +1029,7 @@ impl QuerySetOps for StubQuerySets {
 }
 /// 描画の操作を満たす `GraphicsOps`。`StubDevice` が feature `graphics` のビルドで持つ。
 ///
-/// 入力・配置・形式・大きさは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
+/// 入力・配置・形式・大きさは、入力の `WgslWithOptions` の選択のほかは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
 /// パイプライン・描画先・記録先の通し番号は 1 つの源から 1 から増え、尽きたら `BackendFailure` を返す（panic しない）。
 /// 描画先の handle（`create_render_encoder*` の描画先、`copy_target_to_buffer` の描画先）と `draw`・`draw_ex` のパイプラインは
 /// `check_render_target_device` などで device の識別子を照らし、違えば `DeviceMismatch` を返す。
@@ -1222,41 +1233,49 @@ impl StubGraphics {
 impl GraphicsOps for StubGraphics {
     fn create_render_pipeline(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
         _layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&vs)?;
+        check_wgsl_options(&fs)?;
         self.pipeline("create_render_pipeline")
     }
 
     fn create_render_pipeline_with_depth(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
         _layout: &BindingLayout,
         _depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&vs)?;
+        check_wgsl_options(&fs)?;
         self.pipeline("create_render_pipeline_with_depth")
     }
 
     fn create_render_pipeline_with_requirements(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
         _layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&vs)?;
+        check_wgsl_options(&fs)?;
         self.pipeline_requiring("create_render_pipeline_with_requirements", requirements)
     }
 
     fn create_render_pipeline_with_depth_and_requirements(
         &self,
-        _vs: PipelineInput<'_>,
-        _fs: PipelineInput<'_>,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
         _layout: &BindingLayout,
         _depth_format: DepthFormat,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
+        check_wgsl_options(&vs)?;
+        check_wgsl_options(&fs)?;
         self.pipeline_requiring(
             "create_render_pipeline_with_depth_and_requirements",
             requirements,
@@ -1657,14 +1676,14 @@ impl NativeKernelOps for StubNativeKernels {
 /// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
-/// `Some` の `create_pipeline` は `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
+/// `Some` の `create_pipeline` は、`WgslWithOptions` の選択のほかは `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
 /// `textures()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `create_texture` は記述子を検査せず `Ok(TextureHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 /// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄と `destroy_view` は何もしない。
 /// `Some` の `create_sampler` は記述子を検査せず `Ok(SamplerHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 ///
 /// feature `graphics` のビルドでは `graphics()` も `profile` で変わり、`CpuOnly`・`ComputeOnly` は `None`、`Graphics` は `Some` を返す。
-/// `Some` の描画パイプライン・描画先の生成は入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
+/// `Some` の描画パイプライン・描画先の生成は、入力の `WgslWithOptions` の選択のほかは入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
 /// 別 device の描画先やパイプラインを渡すと `DeviceMismatch` を返す（記録先の生成では、その値を持つ記録先を返す）。
 /// `submit_render` の印は `queue()` の `poll` で `Complete` になる。照合を通った `draw`・`draw_ex`・`copy_target_to_buffer` と、
 /// 待ちつきの `submit_render` は `Unsupported` を返す。通し番号が尽きたら `BackendFailure` を返す（記録先は拒否の値を持つ）。
@@ -1854,7 +1873,7 @@ impl Device for StubDevice {
         self.id
     }
 
-    /// 入力の種類を照らさないので、`compute()` があれば 10 種の全部、なければ空を返す。
+    /// 入力の種類を照らさないので、`compute()` があれば 11 種の全部、なければ空を返す。
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
         match self.compute() {
             Some(_) => ALL_PIPELINE_INPUT_KINDS,

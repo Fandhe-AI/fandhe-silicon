@@ -36,6 +36,10 @@ fn no_adapter_errors_are_device_unavailable() {
             "no adapters found (backend Dx12Compute)",
         ),
         (
+            no_adapters_found(BackendKind::Gl),
+            "no adapters found (backend Gl)",
+        ),
+        (
             no_fallback_adapter(BackendKind::Metal),
             "no fallback adapter (backend Metal)",
         ),
@@ -50,6 +54,10 @@ fn no_adapter_errors_are_device_unavailable() {
         (
             no_fallback_adapter(BackendKind::Dx12Compute),
             "no fallback adapter (backend Dx12Compute)",
+        ),
+        (
+            no_fallback_adapter(BackendKind::Gl),
+            "no fallback adapter (backend Gl)",
         ),
         (
             no_compatible_adapter(BackendKind::Metal),
@@ -109,6 +117,10 @@ fn level_and_preference_errors_are_device_unavailable() {
             "no adapter supporting the feature level (backend Dx12Compute)",
         ),
         (
+            no_feature_level_adapter(BackendKind::Gl),
+            "no adapter supporting the feature level (backend Gl)",
+        ),
+        (
             no_preferred_adapter(BackendKind::Metal),
             "no adapter matching the power preference (backend Metal)",
         ),
@@ -123,6 +135,10 @@ fn level_and_preference_errors_are_device_unavailable() {
         (
             no_preferred_adapter(BackendKind::Dx12Compute),
             "no adapter matching the power preference (backend Dx12Compute)",
+        ),
+        (
+            no_preferred_adapter(BackendKind::Gl),
+            "no adapter matching the power preference (backend Gl)",
         ),
     ];
     for (err, message) in cases {
