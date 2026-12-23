@@ -199,9 +199,9 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 | ----------------- | ------------- | ---- | -------------- |
 | `crates/contract/src/backend_vulkan/dispatch.rs` の `mod tests` | 要らない | 12 | A |
 | `crates/contract/src/backend_vulkan.rs` の `mod dispatch_plan_tests` | 要らない | 5 | B |
-| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 32 | C |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod tests` | 要らない | 35 | C |
 | `crates/contract/src/backend_vulkan/compute.rs` の `mod dispatch_device_tests` | 要る | 10 | D |
-| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 3 | E |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 要らない | 4 | E |
 
 ```sh
 # A
@@ -273,5 +273,3 @@ gh run view 51217846519 --json conclusion,headSha,jobs
 | `compute.rs` の `mod tests` | `a_registered_pipeline_keeps_its_origin`・`the_product_origin_list_is_empty_and_refuses_every_pipeline`・`one_pipeline_without_a_listed_origin_refuses_all` |
 | `compute.rs` の `mod pipeline_device_tests`（Vulkan の device が要る） | `pipelines_record_where_they_came_from` |
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | `no_pipeline_origin_runs_in_product_builds` |
-
-`compute.rs` の `mod tests` の本数は 35。
