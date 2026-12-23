@@ -1,7 +1,21 @@
-//! instance を作るときの記述子の型（`InstanceDescriptor`）と、メモリ予算の閾値の型（`MemoryBudgetThresholds`）を持つ（TASK-2967）。
-//! どちらも値を持つだけで、背後実装を呼ぶ動きは持たない。feature の条件なしで公開される。
+//! instance と adapter の trait と、その値の型を持つ（TASK-2967）。
+//! `InstanceDescriptor`・`MemoryBudgetThresholds` の 2 つの型は値を持つだけで、背後実装を呼ぶ動きは持たない。
+//! trait の `Instance`・`Adapter` は結果をコールバックで受ける口で、feature の条件なしで公開される。
+//! その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
+//! 無効な構成では解決できず、下の例はコンパイルに失敗する。
+//!
+#![cfg_attr(not(feature = "sync-request"), doc = "```compile_fail,E0432")]
+#![cfg_attr(feature = "sync-request", doc = "```")]
+#![doc = "use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};"]
+#![doc = "```"]
 
+use core::any::Any;
+
+use crate::adapter::{AdapterInfo, AdapterOptions, FeatureLevel, FeatureLevelSupport, NoSurface};
 use crate::backend_set::BackendSet;
+use crate::capability::{BackendKind, Capabilities};
+use crate::device::{Device, DeviceRequest};
+use crate::error::ContractError;
 use crate::instance_flags::InstanceFlags;
 
 /// メモリ予算の閾値。単位は、予算に対する百分率。
@@ -89,4 +103,162 @@ impl Default for InstanceDescriptor {
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
         }
     }
+}
+
+/// 背後実装 1 つの失敗。どの背後実装が、どの値で失敗したかを持つ。
+///
+/// 外の crate は `new` で作る。構造体の式では作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::capability::BackendKind;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::instance::BackendError;
+///
+/// let _error = BackendError {
+///     backend: BackendKind::Metal,
+///     error: ContractError::DeviceMismatch,
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackendError {
+    /// 失敗した背後実装。
+    pub backend: BackendKind,
+    /// 失敗の値。
+    pub error: ContractError,
+}
+
+impl BackendError {
+    /// 2 欄を受けて値を作る。
+    #[must_use]
+    pub fn new(backend: BackendKind, error: ContractError) -> Self {
+        Self { backend, error }
+    }
+}
+
+/// `Adapter` を 1 つ得る操作の結果を受けるコールバック。1 回だけ実行される。
+///
+/// native では `Send` が要る。`Send` でない値を持つ関数は渡せない。
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::instance::{Adapter, RequestAdapterCallback};
+///
+/// let not_send = std::rc::Rc::new(0);
+/// let _callback: RequestAdapterCallback =
+///     Box::new(move |_: Result<Box<dyn Adapter>, ContractError>| drop(not_send));
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+pub type RequestAdapterCallback = Box<dyn FnOnce(Result<Box<dyn Adapter>, ContractError>) + Send>;
+
+/// `Adapter` を 1 つ得る操作の結果を受けるコールバック。1 回だけ実行される。wasm32 では `Send` が要らない。
+#[cfg(target_arch = "wasm32")]
+pub type RequestAdapterCallback = Box<dyn FnOnce(Result<Box<dyn Adapter>, ContractError>)>;
+
+/// device を得る操作の結果を受けるコールバック。1 回だけ実行される。native では `Send` が要る。
+#[cfg(not(target_arch = "wasm32"))]
+pub type RequestDeviceCallback = Box<dyn FnOnce(Result<Box<dyn Device>, ContractError>) + Send>;
+
+/// device を得る操作の結果を受けるコールバック。1 回だけ実行される。wasm32 では `Send` が要らない。
+#[cfg(target_arch = "wasm32")]
+pub type RequestDeviceCallback = Box<dyn FnOnce(Result<Box<dyn Device>, ContractError>)>;
+
+/// adapter。能力の問合せと情報を持ち、device を作る。
+///
+/// - device を作る 2 つの method は `&self` を取り、呼んだ後も adapter の値は呼び手に残る。
+/// - 作成が `Ok` を返した adapter は、以後の作成に `ContractError::InvalidArgument` を返す。
+///   `Err` で終わった作成は回数に数えない。
+/// - 実装は、`Instance` の破棄後も device を作れ、返した device を `Instance`・`Adapter` の破棄後も使えるようにする。
+/// - `dyn Adapter` は `&dyn Any` へ変換でき、`downcast_ref` で実装の型を参照できる。
+pub trait Adapter: Capabilities + Any + Send + Sync {
+    /// adapter の情報を返す。
+    fn info(&self) -> &AdapterInfo;
+
+    /// 段階 `level` への対応を返す。既定の実装は `info().backend` から答える。
+    fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
+        crate::adapter::feature_level_support(self.info().backend, level)
+    }
+
+    /// device を作り、結果を `callback` に渡す。`callback` は 1 回だけ実行する。
+    ///
+    /// 要求を見るだけで拒めるときは、この method が戻る前に実行する。渡す `Result` は `SyncAdapter::request_device` の戻り値と揃える。
+    fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback);
+}
+
+/// instance。背後実装の集合を持ち、adapter を選ぶ。型の引数 `S` は表示先の型。
+///
+/// `dyn Instance` は `&dyn Any` へ変換でき、`downcast_ref` で実装の型を参照できる。
+pub trait Instance<S = NoSurface>: Any + Send + Sync {
+    /// この instance が持つ背後実装の集合を返す。
+    fn backends(&self) -> BackendSet;
+
+    /// 背後実装ごとの失敗を返す。
+    fn backend_errors(&self) -> &[BackendError];
+
+    /// 条件に合う adapter を 1 つ選び、結果を `callback` に渡す。`callback` は 1 回だけ実行する。
+    ///
+    /// 要求を見るだけで拒めるときは、この method が戻る前に実行する。渡す `Result` は `SyncInstance::request_adapter` の戻り値と揃える。
+    fn request_adapter_then(&self, options: &AdapterOptions<S>, callback: RequestAdapterCallback);
+}
+
+/// device をその場で返す口を持つ adapter。
+#[cfg(feature = "sync-request")]
+pub trait SyncAdapter: Adapter {
+    /// device を作って返す。1 回だけの約束は `Adapter` と同じ。
+    ///
+    /// # Errors
+    ///
+    /// 消費済みなら `ContractError::InvalidArgument`。作成の失敗はその値を返し、呼び直せる。
+    fn request_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError>;
+}
+
+/// 列挙の結果。得られた adapter の列と、背後実装ごとの失敗の列を持つ。
+///
+/// 外の crate は `new` で作る。構造体の式では作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::instance::AdapterList;
+///
+/// let _list = AdapterList {
+///     adapters: Vec::new(),
+///     errors: Vec::new(),
+/// };
+/// ```
+#[cfg(feature = "sync-request")]
+#[non_exhaustive]
+pub struct AdapterList {
+    /// 得られた adapter の列。
+    pub adapters: Vec<Box<dyn SyncAdapter>>,
+    /// 背後実装ごとの失敗の列。
+    pub errors: Vec<BackendError>,
+}
+
+#[cfg(feature = "sync-request")]
+impl AdapterList {
+    /// 2 欄を受けて値を作る。
+    #[must_use]
+    pub fn new(adapters: Vec<Box<dyn SyncAdapter>>, errors: Vec<BackendError>) -> Self {
+        Self { adapters, errors }
+    }
+}
+
+/// 結果をその場で返す口を持つ instance。
+#[cfg(feature = "sync-request")]
+pub trait SyncInstance<S = NoSurface>: Instance<S> {
+    /// adapter を列挙して返す。
+    ///
+    /// # Errors
+    ///
+    /// 列挙そのものが失敗したときは、その値を返す。
+    fn enumerate_adapters(&self) -> Result<AdapterList, ContractError>;
+
+    /// 条件に合う adapter を 1 つ選んで返す。
+    ///
+    /// # Errors
+    ///
+    /// 選べないときは、その値を返す。
+    fn request_adapter(
+        &self,
+        options: &AdapterOptions<S>,
+    ) -> Result<Box<dyn SyncAdapter>, ContractError>;
 }
