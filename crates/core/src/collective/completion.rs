@@ -137,7 +137,8 @@ impl fmt::Debug for CollectiveCompletion {
 pub enum CollectiveStatus {
     /// 終わっていない。
     Pending,
-    /// 全部の rank の仕事が成功で終わった。
+    /// 報告の対象の rank の仕事が全部成功で終わった。
+    /// 対象は、`Send`・`Receive` では組の 2 rank、ほかは group の全部の rank。
     Complete,
 }
 
@@ -147,7 +148,7 @@ impl CollectiveCompletion {
     /// # Errors
     ///
     /// どれかの rank が失敗した後は、最初の失敗の値を毎回返す。
-    /// 全部の rank が報告する前に背後実装の側の値が手放され、先の失敗が無ければ `BackendFailure`。
+    /// 報告の対象の rank がそろって報告する前に背後実装の側の値が手放され、先の失敗が無ければ `BackendFailure`。
     pub fn poll(&self) -> Result<CollectiveStatus, ContractError> {
         let status = self.shared.status()?;
         if status == CollectiveStatus::Complete {
@@ -165,7 +166,7 @@ impl CollectiveCompletion {
     ///
     /// - `Timeout`: `limit` までに終わらなかった。状態は変わらず、もう一度待てる。
     /// - ほか: どれかの rank が失敗した（最初の失敗の値）。
-    /// - `BackendFailure`: 全部の rank が報告する前に背後実装の側の値が手放された（先の失敗が無いとき）。
+    /// - `BackendFailure`: 報告の対象の rank がそろって報告する前に背後実装の側の値が手放された（先の失敗が無いとき）。
     #[cfg(feature = "native-blocking-wait")]
     pub fn wait_blocking(&self, limit: Option<Duration>) -> Result<(), ContractError> {
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
@@ -234,7 +235,7 @@ impl __BackendCollectiveDependency {
 
 /// 集合通信を進める口。背後実装だけが使う。
 ///
-/// 全部の rank が報告する前に落とすと、先の失敗が無ければ `BackendFailure` になる。
+/// 報告の対象の rank がそろって報告する前に落とすと、先の失敗が無ければ `BackendFailure` になる。
 #[doc(hidden)]
 #[allow(non_camel_case_types)]
 pub struct __BackendCollectiveOperation {
@@ -295,7 +296,7 @@ impl __BackendCollectiveOperation {
     ///
     /// # Errors
     ///
-    /// `rank >= size` と、同じ rank の 2 回目の報告は `InvalidArgument`（状態は変わらない）。
+    /// `rank >= size`、報告の対象でない rank、同じ rank の 2 回目は `InvalidArgument`（状態は変わらない）。
     #[doc(hidden)]
     pub fn report_done(&self, rank: u32) -> Result<(), ContractError> {
         self.shared.report(rank, Ok(()))

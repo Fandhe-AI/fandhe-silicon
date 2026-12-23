@@ -46,6 +46,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `Send` と `Receive` の大きさが違う | `InvalidArgument`（後に来た側） | `send_and_receive_are_matched_per_pair_in_either_order` |
 | ほかの参加者の範囲と同じ実体で重なる | `InvalidArgument` | `a_range_shared_with_another_rank_is_rejected` |
 | 使用の表に載るバッファで、`after` が指さず完了を見ていない | `InvalidArgument` | `a_buffer_of_a_waiting_submission_needs_its_completion` |
+| 使用の表に載るバッファで、載せた集合通信が失敗している（`after` が指していても。突き合わせの表の手放しで取り下げたものを除く） | `InvalidArgument`（`__BackendCollectiveUses::check`） | `a_failed_operation_is_rejected_even_when_listed`（`completion.rs` の単体テスト） |
 
 ## 突き合わせの動き
 
