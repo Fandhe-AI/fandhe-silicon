@@ -96,7 +96,7 @@ fn wgsl() -> PipelineInput<'static> {
     }
 }
 
-/// `SpirV`・`Wgsl` のほかの 8 種。
+/// `SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種。
 fn other_inputs() -> [PipelineInput<'static>; 8] {
     [
         PipelineInput::Msl {
@@ -214,7 +214,7 @@ fn accepted_shapes_are_unsupported_through_both_entry_points() {
     }
 }
 
-/// `SpirV`・`Wgsl` のほかの 8 種は段の名前を持つ拒否で、`Wgsl` は `Unsupported`。両方の段が悪いときは頂点。
+/// `SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種は段の名前を持つ拒否で、`Wgsl` は `Unsupported`。両方の段が悪いときは頂点。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn other_inputs_are_rejected_with_the_stage() {
