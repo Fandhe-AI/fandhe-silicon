@@ -24,11 +24,12 @@ use fandhe_silicon_core::scoped_device::__backend_scoped;
 use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 use fandhe_silicon_core::stub_device::StubDevice;
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 宣言の順の 11 種。
@@ -262,7 +263,7 @@ fn query_matches_creation_for_every_backend_and_input() {
             }
         }
     }
-    assert_eq!(pairs, 88);
+    assert_eq!(pairs, 110);
 }
 
 #[test]

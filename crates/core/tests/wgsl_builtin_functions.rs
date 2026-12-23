@@ -1486,11 +1486,12 @@ const RAY_WORDS: [(&str, &str, &[&str]); 10] = [
 
 const RAY_TYPES: [&str; 2] = ["RayDesc", "RayIntersection"];
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 const COOP_TYPES: [(CooperativeMatrixSize, WgslScalar, &str); 20] = [

@@ -20,11 +20,12 @@ use fandhe_silicon_core::shape_check::{
     StridedRegion, validate_extents_match, validate_inner_dimension, validate_strided_region,
 };
 
-const BACKENDS: [BackendKind; 4] = [
+const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 5 つの領域の操作の名前と入口の鍵。

@@ -235,11 +235,12 @@ mod tests {
     use CapabilityLevel::{S0, S1, S2, S3, S4, S5, S6, Unsupported};
 
     const ALL: [CapabilityLevel; 8] = [S0, S1, S2, S3, S4, S5, S6, Unsupported];
-    const BACKENDS: [BackendKind; 4] = [
+    const BACKENDS: [BackendKind; 5] = [
         BackendKind::Metal,
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ];
     const KEY: FeatureId = FeatureId("feature:test-entry");
 

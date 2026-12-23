@@ -37,6 +37,7 @@ fn request_rejects_other_backends_as_invalid_combination() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         let e = expect_err(MetalDeviceProvider::request(request(
             backend,

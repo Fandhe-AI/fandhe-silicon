@@ -12,10 +12,11 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 
-const OTHER_BACKENDS: [BackendKind; 3] = [
+const OTHER_BACKENDS: [BackendKind; 4] = [
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 fn expect_err(r: Result<Box<dyn Device>, ContractError>) -> ContractError {

@@ -164,6 +164,7 @@ fn answers_do_not_depend_on_backend() {
         BackendKind::Vulkan,
         BackendKind::Cuda,
         BackendKind::Dx12Compute,
+        BackendKind::Gl,
     ] {
         for ownership in [DeviceOwnership::Shared, DeviceOwnership::ProductIndependent] {
             let d = device_on(backend, Profile::ComputeOnly, ownership);

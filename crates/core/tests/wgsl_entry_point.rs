@@ -17,11 +17,12 @@ use fandhe_silicon_core::wgsl::{
     resolve_compute_entry, resolve_override_expressions, resolve_overrides, resolve_workgroup_size,
 };
 
-const ALL: [BackendKind; 4] = [
+const ALL: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 /// 検査を通るソースから検査済みのモジュールを作る。

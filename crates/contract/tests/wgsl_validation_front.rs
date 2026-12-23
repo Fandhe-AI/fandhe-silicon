@@ -18,11 +18,12 @@ use fandhe_silicon_core::value_key::{
 };
 use fandhe_silicon_core::wgsl::{REJECTION_KIND, WgslBinding, validate_compute};
 
-const ALL: [BackendKind; 4] = [
+const ALL: [BackendKind; 5] = [
     BackendKind::Metal,
     BackendKind::Vulkan,
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
+    BackendKind::Gl,
 ];
 
 static LIMITS: LimitsTable = LimitsTable {
@@ -160,7 +161,7 @@ fn row(source: &str, expect: &'static str) -> Row {
     }
 }
 
-/// 全行を 4 つの背後実装で流し、食い違いを集めて返す。記録の文字列も返す。
+/// 全行を 5 つの背後実装で流し、食い違いを集めて返す。記録の文字列も返す。
 fn play(rows: &[Row]) -> (String, Vec<String>) {
     let mut record = String::new();
     let mut bad = Vec::new();
@@ -595,7 +596,7 @@ fn validation_table_is_identical_across_feature_sets() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     assert_eq!(
         hex(&record),
-        "8d6035164c54c1ded6af8a32fd1702c57100e4f224f2bc5a0bcfdd92763c2bdc"
+        "0a3576f4a364c98659535e3d750876ead626c1345d1c5ad1b01cd0046598af2b"
     );
 
     // digest とは別に、代表の値をリテラルで直接照らす。

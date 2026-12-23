@@ -70,7 +70,7 @@ TASK-2543 の作業の所在と、本リポの現状の事実を置く。spec �
 | ---- | ------------ |
 | `shader_model_and_capability_keys_match_literals` | 長さ 3 と 2 で、リテラルの配列と順も含めて一致 |
 | `shader_model_keys_are_outside_the_downlevel_list` | `downlevel:` で始まり `DOWNLEVEL_QUERY_KEYS` に無い。その一覧で作った表に 3 件の行を足すと、一覧の順に `RowKeyNotInList` が 3 件返る |
-| `rowless_stage_keys_are_unknown_not_no_api` | 行の無い表と、4 種類の backend と 3 つの profile の 12 個の `StubDevice` で、5 件が `check_rowless_capability_keys` を通る（`UNLISTED_FEATURE_QUERY` を返し、`NoApi` を返さない） |
+| `rowless_stage_keys_are_unknown_not_no_api` | 行の無い表と、5 種類の backend と 3 つの profile の 15 個の `StubDevice` で、5 件が `check_rowless_capability_keys` を通る（`UNLISTED_FEATURE_QUERY` を返し、`NoApi` を返さない） |
 | `rowless_stage_check_reports_every_mismatch` | 既定を理由 `NoApi` の値にした表では 5 件が渡した順に全部返り、1 件だけ外した表ではその 1 件だけが返る |
 
 ## 段階と値の組の規則の試験（7/8）
@@ -212,7 +212,7 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `limit_rows_agree_on_a_table_device` | 9 種類の行を鍵の位置で割り当てた型で、食い違いが 0 件。`dyn Capabilities` 越しでも 0 件で、9 種類の行がすべて使われる |
-| `limit_rows_agree_on_the_stub_device` | `BackendKind` の 4 つ × `Profile` の 3 つの `StubDevice` で、食い違いが 0 件、`query_value` が `UNLISTED_LIMIT_VALUE_QUERY` |
+| `limit_rows_agree_on_the_stub_device` | `BackendKind` の 5 つ × `Profile` の 3 つの `StubDevice` で、食い違いが 0 件、`query_value` が `UNLISTED_LIMIT_VALUE_QUERY` |
 | `limit_rows_agree_through_wrappers` | `StrictFeatureGate` に空の旗と `STRICT_WEBGPU_COMPLIANCE` を渡した 2 通りと、`FaultInjecting` の 4 つの台本で、食い違いが 0 件 |
 | `a_disagreeing_device_is_detected` | `query_value` を上書きしない型では、`disagreements` が `LIMIT_VALUE_KEYS` の 57 件すべてを返す |
 
