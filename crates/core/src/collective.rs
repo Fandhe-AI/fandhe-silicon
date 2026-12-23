@@ -11,10 +11,15 @@ use crate::device::Device;
 use crate::error::ContractError;
 
 mod completion;
+mod matching;
+mod request;
 
 pub use completion::{
-    __BackendCollectiveOperation, __BackendCollectiveUses, CollectiveCompletion, CollectiveStatus,
+    __BackendCollectiveDependency, __BackendCollectiveOperation, __BackendCollectiveUses,
+    CollectiveCompletion, CollectiveStatus,
 };
+pub use matching::{__BackendCollectiveMatch, __BackendCollectiveMatcher};
+pub use request::{__BackendCollectiveBuffer, CollectiveRange, CollectiveRequest, ReduceOp};
 
 /// rank で引ける、名前付きの device の借用の列。
 ///

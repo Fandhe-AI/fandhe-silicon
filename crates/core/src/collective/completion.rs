@@ -1,6 +1,7 @@
 //! 集合通信 1 回分の完了の値・待ち・報告の口と、使っているバッファの表（TASK-1801）。
 //!
-//! 進めるのは報告の口を持つ背後実装。錠は 1 度に 1 つだけ持つ。
+//! 進めるのは報告の口を持つ背後実装。錠の順は、使用の表、集合通信 1 回分の状態。
+//! 状態の錠を持ったまま、使用の表の錠や別の状態の錠は取らない。
 
 use core::fmt;
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ struct Shared {
     backend: BackendKind,
     state: Mutex<State>,
     changed: Condvar,
-    /// 利用者へ `Complete` を返したか。立った後は失敗へ変わらない。
+    /// 使用の表から除いてよいか。利用者へ `Complete` を返したときと、仕事を積む前に取り下げたときに立つ。
     observed: AtomicBool,
 }
 
@@ -54,6 +55,14 @@ impl Shared {
 
     fn is_observed(&self) -> bool {
         self.observed.load(Ordering::Acquire)
+    }
+
+    fn status(&self) -> Result<CollectiveStatus, ContractError> {
+        match &self.lock().outcome {
+            Outcome::Pending => Ok(CollectiveStatus::Pending),
+            Outcome::Complete => Ok(CollectiveStatus::Complete),
+            Outcome::Failed(error) => Err(error.clone()),
+        }
     }
 
     /// `rank` の結果を 1 回だけ受ける。拒むときは状態を変えない。
@@ -140,11 +149,7 @@ impl CollectiveCompletion {
     /// どれかの rank が失敗した後は、最初の失敗の値を毎回返す。
     /// 全部の rank が報告する前に背後実装の側の値が手放され、先の失敗が無ければ `BackendFailure`。
     pub fn poll(&self) -> Result<CollectiveStatus, ContractError> {
-        let status = match &self.shared.lock().outcome {
-            Outcome::Pending => CollectiveStatus::Pending,
-            Outcome::Complete => CollectiveStatus::Complete,
-            Outcome::Failed(error) => return Err(error.clone()),
-        };
+        let status = self.shared.status()?;
         if status == CollectiveStatus::Complete {
             self.shared.observe();
         }
@@ -202,6 +207,31 @@ impl CollectiveCompletion {
     }
 }
 
+/// 投入が前提にした集合通信の状態を見る値。背後実装だけが使う。
+#[doc(hidden)]
+#[allow(non_camel_case_types)]
+pub struct __BackendCollectiveDependency {
+    shared: Arc<Shared>,
+}
+
+impl __BackendCollectiveDependency {
+    pub(super) fn new(completion: &CollectiveCompletion) -> Self {
+        Self {
+            shared: Arc::clone(&completion.shared),
+        }
+    }
+
+    /// 待たずに状態を返す。`Complete` を返しても、利用者が完了を見たことにはならない。
+    ///
+    /// # Errors
+    ///
+    /// `CollectiveCompletion::poll` と同じ。
+    #[doc(hidden)]
+    pub fn poll(&self) -> Result<CollectiveStatus, ContractError> {
+        self.shared.status()
+    }
+}
+
 /// 集合通信を進める口。背後実装だけが使う。
 ///
 /// 全部の rank が報告する前に落とすと、先の失敗が無ければ `BackendFailure` になる。
@@ -236,6 +266,23 @@ impl __BackendCollectiveOperation {
         }
     }
 
+    /// `pair` の 2 つの rank だけが報告する集合通信を作る。ほかの rank は報告済みにする。
+    pub(super) fn __backend_new_pair(
+        group: &CollectiveGroup<'_>,
+        op: &'static str,
+        pair: (u32, u32),
+    ) -> Self {
+        let operation = Self::__backend_new(group, op);
+        {
+            let mut state = operation.shared.lock();
+            for (rank, reported) in (0u32..).zip(&mut state.reported) {
+                *reported = rank != pair.0 && rank != pair.1;
+            }
+            state.unreported = state.reported.iter().filter(|reported| !**reported).count();
+        }
+        operation
+    }
+
     /// 完了の値を返す。複数回呼んでも、値が指す状態は 1 つ。
     #[doc(hidden)]
     pub fn completion(&self) -> CollectiveCompletion {
@@ -262,6 +309,28 @@ impl __BackendCollectiveOperation {
     #[doc(hidden)]
     pub fn report_failed(&self, rank: u32, error: ContractError) -> Result<(), ContractError> {
         self.shared.report(rank, Err(error))
+    }
+
+    /// 仕事を積む前の集合通信を失敗にし、使用の表から外せる状態にする。
+    ///
+    /// 仕事を 1 つも積んでいないときだけ呼ぶ。待ちは `BackendFailure` で戻る。
+    pub(super) fn withdraw(self) {
+        let shared = &*self.shared;
+        let mut state = shared.lock();
+        state.reported.fill(true);
+        state.unreported = 0;
+        if matches!(state.outcome, Outcome::Pending) {
+            state.outcome = Outcome::Failed(ContractError::BackendFailure {
+                op: shared.op,
+                backend: shared.backend,
+                detail: format!(
+                    "collective group {:?}: dropped before every rank submitted",
+                    shared.group_name
+                ),
+            });
+        }
+        shared.observe();
+        shared.changed.notify_all();
     }
 }
 
@@ -294,27 +363,81 @@ fn key(buffer: &BufferHandle) -> BufferKey {
     )
 }
 
+type Table = HashMap<BufferKey, Vec<Arc<Shared>>>;
+
 /// バッファごとに、それを使う集合通信を持つ表。背後実装が device ごとに 1 つ持つ。
 #[doc(hidden)]
 #[allow(non_camel_case_types)]
 #[derive(Default)]
 pub struct __BackendCollectiveUses {
-    uses: Mutex<HashMap<BufferKey, Vec<Arc<Shared>>>>,
+    uses: Mutex<Table>,
 }
 
 impl __BackendCollectiveUses {
-    fn lock(&self) -> MutexGuard<'_, HashMap<BufferKey, Vec<Arc<Shared>>>> {
+    fn lock(&self) -> MutexGuard<'_, Table> {
         self.uses.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `operation` が `buffer` を使うことを載せる。完了を見た集合通信は表から除く。
+    /// `operation` が `buffer` を使うことを載せる。完了を見た集合通信と、取り下げたものは表から除く。
+    ///
+    /// 照らしてから載せるときは `check_and_record` を使う。
     #[doc(hidden)]
     pub fn record(&self, buffer: &BufferHandle, operation: &__BackendCollectiveOperation) {
+        record(&mut self.lock(), &[buffer], operation);
+    }
+
+    /// `after` を前提にする投入が `buffer` を使えるかを、待たずに照らす。
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgument`: `buffer` に載せた、取り下げていないもののうち、次のどちらかがある。
+    /// - 失敗した（`after` の中身は見ない）。
+    /// - `poll` の `Complete` も `wait_blocking` の `Ok` も返しておらず、`after` が指さない。
+    #[doc(hidden)]
+    pub fn check(
+        &self,
+        buffer: &BufferHandle,
+        after: &[&CollectiveCompletion],
+    ) -> Result<(), ContractError> {
+        check(&mut self.lock(), buffer, after)
+    }
+
+    /// `buffers` の全部を照らしてから、`operation` が使うことを載せる。
+    ///
+    /// 照らしてから載せ終わるまで、表の錠を放さない。
+    ///
+    /// # Errors
+    ///
+    /// どれかを `check` が拒めば、その値を返す。1 件も載せない。
+    #[doc(hidden)]
+    pub fn check_and_record(
+        &self,
+        buffers: &[&BufferHandle],
+        after: &[&CollectiveCompletion],
+        operation: &__BackendCollectiveOperation,
+    ) -> Result<(), ContractError> {
         let mut table = self.lock();
-        table.retain(|_, operations| {
-            operations.retain(|shared| !shared.is_observed());
-            !operations.is_empty()
-        });
+        for buffer in buffers {
+            check(&mut table, buffer, after)?;
+        }
+        record(&mut table, buffers, operation);
+        Ok(())
+    }
+
+    /// `buffer` に載せたものに、報告していない rank が残るものがあるか。
+    #[doc(hidden)]
+    pub fn in_use(&self, buffer: &BufferHandle) -> bool {
+        let operations = self.lock().get(&key(buffer)).cloned().unwrap_or_default();
+        operations.iter().any(|shared| shared.lock().unreported > 0)
+    }
+}
+
+fn record(table: &mut Table, buffers: &[&BufferHandle], operation: &__BackendCollectiveOperation) {
+    table.retain(|_, operations| {
+        operations.retain(|shared| !shared.is_observed());
+        !operations.is_empty()
+    });
+    for buffer in buffers {
         let operations = table.entry(key(buffer)).or_default();
         if !operations
             .iter()
@@ -323,63 +446,45 @@ impl __BackendCollectiveUses {
             operations.push(Arc::clone(&operation.shared));
         }
     }
+}
 
-    /// `after` を前提にする投入が `buffer` を使えるかを、待たずに照らす。
-    ///
-    /// # Errors
-    ///
-    /// `InvalidArgument`: `record` で `buffer` に載せたもののうち、次のどちらかがある。
-    /// - `poll` が `Err` になる（`after` の中身は見ない）。
-    /// - `poll` の `Complete` も `wait_blocking` の `Ok` も返しておらず、`after` が指さない。
-    #[doc(hidden)]
-    pub fn check(
-        &self,
-        buffer: &BufferHandle,
-        after: &[&CollectiveCompletion],
-    ) -> Result<(), ContractError> {
-        let operations = {
-            let key = key(buffer);
-            let mut table = self.lock();
-            match table.get_mut(&key) {
-                Some(operations) => {
-                    operations.retain(|shared| !shared.is_observed());
-                    let remaining = operations.clone();
-                    if remaining.is_empty() {
-                        table.remove(&key);
-                    }
-                    remaining
-                }
-                None => Vec::new(),
-            }
-        };
-        for shared in operations {
-            let failed = matches!(shared.lock().outcome, Outcome::Failed(_));
-            if failed {
-                return Err(ContractError::InvalidArgument(format!(
-                    "collective group {:?}: buffer is used by a failed {} operation",
-                    shared.group_name, shared.op
-                )));
-            }
-            let listed = after
-                .iter()
-                .any(|completion| Arc::ptr_eq(&completion.shared, &shared));
-            if !listed && !shared.is_observed() {
-                return Err(ContractError::InvalidArgument(format!(
-                    "collective group {:?}: buffer is used by a {} operation whose completion has not been observed",
-                    shared.group_name, shared.op
-                )));
-            }
+fn check(
+    table: &mut Table,
+    buffer: &BufferHandle,
+    after: &[&CollectiveCompletion],
+) -> Result<(), ContractError> {
+    let key = key(buffer);
+    let Some(operations) = table.get_mut(&key) else {
+        return Ok(());
+    };
+    operations.retain(|shared| !shared.is_observed());
+    if operations.is_empty() {
+        table.remove(&key);
+        return Ok(());
+    }
+    for shared in operations {
+        let failed = matches!(shared.lock().outcome, Outcome::Failed(_));
+        // 上で除いた後に、別のスレッドが完了を見たか取り下げた。
+        if shared.is_observed() {
+            continue;
         }
-        Ok(())
+        if failed {
+            return Err(ContractError::InvalidArgument(format!(
+                "collective group {:?}: buffer is used by a failed {} operation",
+                shared.group_name, shared.op
+            )));
+        }
+        let listed = after
+            .iter()
+            .any(|completion| Arc::ptr_eq(&completion.shared, shared));
+        if !listed {
+            return Err(ContractError::InvalidArgument(format!(
+                "collective group {:?}: buffer is used by a {} operation whose completion has not been observed",
+                shared.group_name, shared.op
+            )));
+        }
     }
-
-    /// `record` で `buffer` に載せたものに、`report_done`・`report_failed` の回数が
-    /// `size` に届かないものがあるか。
-    #[doc(hidden)]
-    pub fn in_use(&self, buffer: &BufferHandle) -> bool {
-        let operations = self.lock().get(&key(buffer)).cloned().unwrap_or_default();
-        operations.iter().any(|shared| shared.lock().unreported > 0)
-    }
+    Ok(())
 }
 
 #[cfg(test)]

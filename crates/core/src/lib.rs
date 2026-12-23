@@ -8,7 +8,7 @@
 //!
 //! 背後実装の種類を要素にする集合の型（`backend_set` モジュール）も feature の条件なしで公開される。
 //!
-//! 名前を付けた group と rank の型と、集合通信の完了の値（`collective` モジュール）も feature の条件なしで公開される。
+//! 名前を付けた group と rank の型と、集合通信の完了の値・要求の型（`collective` モジュール）も feature の条件なしで公開される。
 //!
 //! adapter の選択の指定と、adapter の情報の型（`adapter` モジュール）も feature の条件なしで公開される。
 //!
