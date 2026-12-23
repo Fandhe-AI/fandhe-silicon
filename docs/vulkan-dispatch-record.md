@@ -158,7 +158,7 @@ module は `cfg(test)` と feature `native-blocking-wait`・`fault-injection` �
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `dispatch_writes_scaled_values_only_for_the_dispatched_groups` | `dst[i] = src[i] * mul + add` が、グループの数の分の要素だけに書かれる |
-| `bound_offsets_shift_both_buffers_and_keep_the_bytes_before_them` | 元と先の `offset` の分だけ読み書きの位置がずれ、書いた範囲の外は変わらない |
+| `bound_offsets_shift_both_buffers_and_keep_the_bytes_before_them` | 元と先の `offset` の分だけ読み書きの位置がずれ、書いた範囲のほかは変わらない |
 | `constants_are_joined_by_slot_whatever_the_argument_order` | 定数の引数の順を入れ替えても結果が同じ |
 | `dispatches_in_one_submission_run_in_recording_order` | 1 回の投入の中の dispatch が記録の順に働く |
 | `copies_and_dispatches_see_each_others_writes` | コピーと dispatch の書き込みが、同じ投入の中と次の投入で読める |
