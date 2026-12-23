@@ -256,3 +256,22 @@ PR #22897 の `ci.yml` の run `51217846519` の結論は `success`。この run
 gh run view 51220344584 --json conclusion,headSha
 gh run view 51217846519 --json conclusion,headSha,jobs
 ```
+
+## パイプラインの出どころの印（TASK-2969 の 1/9）
+
+背後実装の中の enum `PipelineOrigin` が、パイプラインの中身の出どころを表す。種類は `Caller`（公開の作る口に渡された入力）の 1 つ。
+`create_pipeline` が `Caller` を付け、device の表の 1 件 `PipelineObjects` の欄 `origin` に置く。
+
+製品のビルドでは、`issue_recorded` の先頭（投入の計画より前）で、投入の dispatch の記録が使うパイプラインの出どころを、
+走らせてよい出どころの一覧 `PRODUCT_RUNNABLE_ORIGINS`（空）に照らす。一覧に無い出どころと、出どころを引けないパイプラインは
+`Unsupported { op: "submit", backend: Vulkan }` で、1 件でも外れれば投入の全体を断る。
+このため製品のビルドでは、dispatch の記録のある投入は拒まれる。`dispatch_ex` が返す値は変わらない。
+単体試験のビルドでは、この照らしを行わない。
+
+| 試験の置き場 | 名前 |
+| ------------ | ---- |
+| `compute.rs` の `mod tests` | `a_registered_pipeline_keeps_its_origin`・`the_product_origin_list_is_empty_and_refuses_every_pipeline`・`one_pipeline_without_a_listed_origin_refuses_all` |
+| `compute.rs` の `mod pipeline_device_tests`（Vulkan の device が要る） | `pipelines_record_where_they_came_from` |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | `no_pipeline_origin_runs_in_product_builds` |
+
+`compute.rs` の `mod tests` の本数は 35。
