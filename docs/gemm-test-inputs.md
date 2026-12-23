@@ -144,7 +144,7 @@ TASK-1005 の作業を進めるにあたり、記録の所在と本リポの現�
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 標準出力 | `special row=` で始まる全要素の 1 行、`special-case` で始まる 13 行、`g9-special cell=` で始まる流した形の 1 行 | `every_special_run_has_its_own_subject_and_a_facts_line` |
+| 標準出力 | `special row=` で始まる全要素の 1 行、`special-case` で始まる 13 行、`g9-special cell=` で始まる流した形の 1 行 | `g9-special cell=` の行は `every_special_run_has_its_own_subject_and_a_facts_line`。前の 2 種類を合わせた 14 行の行数と一部の字句は `a_matching_arm_reports_every_case_and_the_non_finite_counts`（`crates/core/tests/parity_gemm_special_inputs.rs`） |
 | 詰め物 | 非整列の行を 8 の倍数に詰めて計算し、切り出した結果は、詰めない参照と規則どおり一致する（CPU の参照で確かめる） | `padded_special_inputs_match_the_unpadded_reference` |
 | 判定 | 全要素の不一致 0 件・ケースごとの不一致 0 件・参照の区分が設計のとおりのときだけ成功する | `special_case` |
 
