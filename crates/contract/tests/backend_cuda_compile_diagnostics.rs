@@ -295,6 +295,27 @@ fn nul_bytes_are_invalid_argument() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn empty_wgsl_returns_one_error() {
+    within(|| {
+        let device = new_device();
+        let layout = BindingLayout::new(vec![0]);
+        let wgsl = diagnose(
+            device.as_ref(),
+            PipelineInput::Wgsl {
+                source: "",
+                entry_point: "k",
+            },
+            &layout,
+        );
+        println!("case=wgsl outcome={}", outcome_name(&wgsl));
+        let list = wgsl.expect("a validation failure is reported as a list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].severity, DiagnosticSeverity::Error);
+    });
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn unsupported_inputs_are_rejected_without_a_list() {
     within(|| {
         let device = new_device();
@@ -315,18 +336,6 @@ fn unsupported_inputs_are_rejected_without_a_list() {
                 backend: BackendKind::Cuda,
             })
         ));
-        let wgsl = diagnose(
-            device.as_ref(),
-            PipelineInput::Wgsl {
-                source: "",
-                entry_point: "k",
-            },
-            &layout,
-        );
-        println!("case=wgsl outcome={}", outcome_name(&wgsl));
-        let list = wgsl.expect("a validation failure is reported as a list");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].severity, DiagnosticSeverity::Error);
         let spirv = diagnose(
             device.as_ref(),
             PipelineInput::SpirV {
