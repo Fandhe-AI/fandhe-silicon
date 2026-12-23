@@ -2,6 +2,7 @@
 //!
 //! 進めるのは報告の口を持つ背後実装。錠は 1 度に 1 つだけ持つ。
 
+use core::fmt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -17,6 +18,7 @@ use crate::memory::BufferHandle;
 struct Shared {
     op: &'static str,
     group_name: String,
+    size: usize,
     /// rank 0 の device の種類。
     backend: BackendKind,
     state: Mutex<State>,
@@ -87,7 +89,7 @@ impl Shared {
     }
 }
 
-/// `__BackendCollectiveOperation` の状態を利用者が見る値。
+/// 集合通信 1 回分の完了の値。
 ///
 /// 複製できない。
 ///
@@ -110,13 +112,23 @@ pub struct CollectiveCompletion {
     shared: Arc<Shared>,
 }
 
+/// group の名前と大きさだけを書く。状態は書かない。
+impl fmt::Debug for CollectiveCompletion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CollectiveCompletion")
+            .field("group", &self.shared.group_name)
+            .field("size", &self.shared.size)
+            .finish_non_exhaustive()
+    }
+}
+
 /// 集合通信の、失敗でない状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CollectiveStatus {
     /// 終わっていない。
     Pending,
-    /// `report_done` が `size` 回そろい、`report_failed` が無い。
+    /// 全部の rank の仕事が成功で終わった。
     Complete,
 }
 
@@ -208,6 +220,7 @@ impl __BackendCollectiveOperation {
             shared: Arc::new(Shared {
                 op,
                 group_name: group.name.clone(),
+                size,
                 // `CollectiveGroup::new` は空の列を拒む。
                 backend: group.devices[0].backend(),
                 state: Mutex::new(State {

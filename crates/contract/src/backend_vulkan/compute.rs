@@ -2095,3 +2095,618 @@ mod pipeline_device_tests {
         drop(d);
     }
 }
+
+/// `dispatch_ex` から投入と読み戻しまでを device で照らす試験（TASK-791 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod dispatch_device_tests {
+    use std::time::{Duration, Instant};
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::error::CompletionState;
+    use fandhe_silicon_core::execution::{
+        Binding, CommandEncoder, CommandQueue, ConstantBinding, SubmitToken,
+    };
+    use fandhe_silicon_core::fault::FaultHooks;
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+
+    use super::super::{GATE_EXPIRY, open_device};
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn pipeline(d: &VulkanDevice, words: &'static [u32], slots: &[u32]) -> PipelineHandle {
+        let input = PipelineInput::SpirV {
+            words,
+            entry_point: MAIN_ENTRY_POINT.to_str().expect("the entry point is UTF-8"),
+        };
+        d.create_pipeline(input, &BindingLayout::new(slots.to_vec()))
+            .expect("create_pipeline")
+    }
+
+    /// slot 0 が元、1 が先、2 が乗数、3 が加数。`LocalSize` は `[4, 1, 1]`。
+    fn scale_add(d: &VulkanDevice) -> PipelineHandle {
+        pipeline(d, &SCALE_ADD_WORDS, &[0, 1, 2, 3])
+    }
+
+    /// slot 0 が元、1 が先。`LocalSize` は `[1, 1, 1]`。
+    fn increment(d: &VulkanDevice) -> PipelineHandle {
+        pipeline(d, &INCREMENT_WORDS, &[0, 1])
+    }
+
+    fn bytes_of(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    fn empty(d: &VulkanDevice, elements: usize) -> BufferHandle {
+        d.allocate(elements as u64 * 4, rw()).expect("allocate")
+    }
+
+    fn buffer_of(d: &VulkanDevice, values: &[u32]) -> BufferHandle {
+        let buffer = empty(d, values.len());
+        assert_eq!(d.upload(&buffer, 0, &bytes_of(values)), Ok(()));
+        buffer
+    }
+
+    fn read(d: &VulkanDevice, buffer: &BufferHandle) -> Vec<u32> {
+        d.download_blocking(buffer, 0, buffer.size())
+            .expect("download_blocking")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_ne_bytes(*c))
+            .collect()
+    }
+
+    /// `first` から 1 ずつ増える `len` 要素。
+    fn ramp(first: u32, len: usize) -> Vec<u32> {
+        (0..len as u32).map(|i| first.wrapping_add(i)).collect()
+    }
+
+    fn scaled(values: &[u32], mul: u32, add: u32) -> Vec<u32> {
+        values
+            .iter()
+            .map(|v| v.wrapping_mul(mul).wrapping_add(add))
+            .collect()
+    }
+
+    /// `(slot, バッファ, offset)` を束縛して `dispatch_ex` を呼ぶ。共有メモリは空。
+    fn record(
+        d: &VulkanDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[(u32, &BufferHandle, u64)],
+        consts: &[(u32, u32)],
+        groups: u32,
+        local_size: [u32; 3],
+    ) -> Result<(), ContractError> {
+        let bindings: Vec<_> = bindings
+            .iter()
+            .map(|&(slot, buffer, offset)| Binding::new(slot, buffer, offset))
+            .collect();
+        let bytes: Vec<_> = consts
+            .iter()
+            .map(|&(slot, value)| (slot, value.to_ne_bytes()))
+            .collect();
+        let consts: Vec<_> = bytes
+            .iter()
+            .map(|(slot, bytes)| ConstantBinding::new(*slot, bytes))
+            .collect();
+        d.dispatch_ex(
+            encoder,
+            pipeline,
+            &bindings,
+            &consts,
+            [groups, 1, 1],
+            local_size,
+            &[],
+        )
+    }
+
+    /// `dst[i] = src[i] * mul + add` を offset 0 で `groups * 4` 要素ぶん積む。
+    fn record_scale_add(
+        d: &VulkanDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        [src, dst]: [&BufferHandle; 2],
+        [mul, add]: [u32; 2],
+        groups: u32,
+    ) {
+        assert_eq!(
+            record(
+                d,
+                encoder,
+                pipeline,
+                &[(0, src, 0), (1, dst, 0)],
+                &[(2, mul), (3, add)],
+                groups,
+                [4, 1, 1],
+            ),
+            Ok(())
+        );
+    }
+
+    fn record_increment(
+        d: &VulkanDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        [src, dst]: [&BufferHandle; 2],
+        groups: u32,
+    ) -> Result<(), ContractError> {
+        record(
+            d,
+            encoder,
+            pipeline,
+            &[(0, src, 0), (1, dst, 0)],
+            &[],
+            groups,
+            [1, 1, 1],
+        )
+    }
+
+    fn wait(d: &VulkanDevice, token: SubmitToken) {
+        assert_eq!(
+            d.wait_blocking(token, Some(Duration::from_secs(10))),
+            Ok(())
+        );
+    }
+
+    fn submit_and_wait(d: &VulkanDevice, encoder: CommandEncoder) {
+        wait(d, d.submit(encoder, &[]).expect("submit"));
+    }
+
+    /// 払い出した通し番号の次の値と、投入済みの表の件数。
+    fn submission_state(d: &VulkanDevice) -> (u64, usize) {
+        let state = d.lock_submit();
+        (
+            state.submissions.next_sequence,
+            state.submissions.pending.len(),
+        )
+    }
+
+    fn invalid(message: &str) -> Result<(), ContractError> {
+        Err(ContractError::InvalidArgument(message.into()))
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dispatch_writes_scaled_values_only_for_the_dispatched_groups() {
+        let d = open();
+        let p = scale_add(&d);
+        for (groups, mul, add) in [(2_u32, 3_u32, 7_u32), (3, 0x1000_0001, 5)] {
+            let input = ramp(100, 16);
+            let before = ramp(9000, 16);
+            let src = buffer_of(&d, &input);
+            let dst = buffer_of(&d, &before);
+            let mut encoder = d.create_encoder();
+            record_scale_add(&d, &mut encoder, &p, [&src, &dst], [mul, add], groups);
+            submit_and_wait(&d, encoder);
+
+            let written = groups as usize * 4;
+            let mut expected = before.clone();
+            expected[..written].copy_from_slice(&scaled(&input[..written], mul, add));
+            assert_eq!(read(&d, &dst), expected, "{groups}");
+            assert_eq!(read(&d, &src), input, "{groups}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn bound_offsets_shift_both_buffers_and_keep_the_bytes_before_them() {
+        let d = open();
+        let p = scale_add(&d);
+        // `uint` の境界を保つため、4 バイト以上を単位にする。
+        let unit = d.min_storage_buffer_offset_alignment.max(4);
+        let unit_elements = usize::try_from(unit / 4).expect("the alignment fits in usize");
+        let elements = unit_elements * 4 + 16;
+        for (src_units, dst_units, mul, add) in [(1_usize, 2_usize, 3_u32, 1_u32), (2, 1, 5, 9)] {
+            let input = ramp(1, elements);
+            let before = ramp(700_000, elements);
+            let src = buffer_of(&d, &input);
+            let dst = buffer_of(&d, &before);
+            let mut encoder = d.create_encoder();
+            assert_eq!(
+                record(
+                    &d,
+                    &mut encoder,
+                    &p,
+                    &[
+                        (0, &src, unit * src_units as u64),
+                        (1, &dst, unit * dst_units as u64),
+                    ],
+                    &[(2, mul), (3, add)],
+                    2,
+                    [4, 1, 1],
+                ),
+                Ok(())
+            );
+            submit_and_wait(&d, encoder);
+
+            let from = unit_elements * src_units;
+            let to = unit_elements * dst_units;
+            let mut expected = before.clone();
+            expected[to..to + 8].copy_from_slice(&scaled(&input[from..from + 8], mul, add));
+            assert_eq!(read(&d, &dst), expected, "{src_units} {dst_units}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn constants_are_joined_by_slot_whatever_the_argument_order() {
+        let d = open();
+        let p = scale_add(&d);
+        for (mul, add) in [(3_u32, 11_u32), (13, 2)] {
+            let input = ramp(5, 8);
+            let src = buffer_of(&d, &input);
+            for consts in [[(2, mul), (3, add)], [(3, add), (2, mul)]] {
+                let dst = buffer_of(&d, &[0; 8]);
+                let mut encoder = d.create_encoder();
+                assert_eq!(
+                    record(
+                        &d,
+                        &mut encoder,
+                        &p,
+                        &[(0, &src, 0), (1, &dst, 0)],
+                        &consts,
+                        2,
+                        [4, 1, 1],
+                    ),
+                    Ok(())
+                );
+                submit_and_wait(&d, encoder);
+                assert_eq!(read(&d, &dst), scaled(&input, mul, add), "{consts:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dispatches_in_one_submission_run_in_recording_order() {
+        let d = open();
+        let p = scale_add(&d);
+        let (first_a, first_b) = (ramp(1, 8), ramp(50, 8));
+        for (to_b, to_a) in [([3, 1], [5, 2]), ([7, 4], [2, 9])] {
+            let [mul_b, add_b]: [u32; 2] = to_b;
+            let [mul_a, add_a]: [u32; 2] = to_a;
+            let b_then = scaled(&first_a, mul_b, add_b);
+            let a_to_b_first = (scaled(&b_then, mul_a, add_a), b_then);
+            let a_then = scaled(&first_b, mul_a, add_a);
+            let b_to_a_first = (a_then.clone(), scaled(&a_then, mul_b, add_b));
+            assert_ne!(a_to_b_first, b_to_a_first);
+
+            for (forward, expected) in [(true, &a_to_b_first), (false, &b_to_a_first)] {
+                let a = buffer_of(&d, &first_a);
+                let b = buffer_of(&d, &first_b);
+                let mut encoder = d.create_encoder();
+                let mut steps = [([&a, &b], to_b), ([&b, &a], to_a)];
+                if !forward {
+                    steps.reverse();
+                }
+                for (buffers, constants) in steps {
+                    record_scale_add(&d, &mut encoder, &p, buffers, constants, 2);
+                }
+                submit_and_wait(&d, encoder);
+                assert_eq!(&(read(&d, &a), read(&d, &b)), expected, "{forward}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn copies_and_dispatches_see_each_others_writes() {
+        let d = open();
+        let p = scale_add(&d);
+        for (first, mul, add) in [(10_u32, 3_u32, 4_u32), (900, 6, 1)] {
+            let input = ramp(first, 8);
+            let expected = scaled(&input, mul, add);
+            let size = 32;
+
+            let staging = buffer_of(&d, &input);
+            let src = buffer_of(&d, &[0; 8]);
+            let dst = buffer_of(&d, &[0; 8]);
+            let out = buffer_of(&d, &[0; 8]);
+            let mut encoder = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut encoder, &staging, 0, &src, 0, size),
+                Ok(())
+            );
+            record_scale_add(&d, &mut encoder, &p, [&src, &dst], [mul, add], 2);
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut encoder, &dst, 0, &out, 0, size),
+                Ok(())
+            );
+            submit_and_wait(&d, encoder);
+            assert_eq!(read(&d, &out), expected, "{first}");
+
+            let dst2 = buffer_of(&d, &[0; 8]);
+            let out2 = buffer_of(&d, &[0; 8]);
+            let mut dispatching = d.create_encoder();
+            record_scale_add(&d, &mut dispatching, &p, [&staging, &dst2], [mul, add], 2);
+            let mut copying = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut copying, &dst2, 0, &out2, 0, size),
+                Ok(())
+            );
+            let earlier = d.submit(dispatching, &[]).expect("submit");
+            let later = d.submit(copying, &[]).expect("submit");
+            wait(&d, later);
+            wait(&d, earlier);
+            assert_eq!(read(&d, &out2), expected, "{first}");
+        }
+    }
+
+    // COMP-39
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_buffer_freed_before_submit_rejects_the_whole_submission() {
+        let d = open();
+        let p = increment(&d);
+        for freed_slot in [0_u32, 1] {
+            let src = buffer_of(&d, &ramp(1, 8));
+            let dst = buffer_of(&d, &ramp(20, 8));
+            let other_values = ramp(300 + freed_slot, 8);
+            let other = buffer_of(&d, &other_values);
+            let mut encoder = d.create_encoder();
+            assert_eq!(d.clear_buffer(&mut encoder, &other, 0, 32), Ok(()));
+            assert_eq!(
+                record_increment(&d, &mut encoder, &p, [&src, &dst], 8),
+                Ok(())
+            );
+            let (kept, kept_values) = if freed_slot == 0 {
+                d.free(src);
+                (dst, ramp(20, 8))
+            } else {
+                d.free(dst);
+                (src, ramp(1, 8))
+            };
+            let before = submission_state(&d);
+            assert_eq!(
+                d.submit(encoder, &[]).map(|_| ()),
+                invalid(&format!(
+                    "a bound buffer was freed before submit (binding slot {freed_slot})"
+                ))
+            );
+            assert_eq!(submission_state(&d), before, "{freed_slot}");
+            assert_eq!(read(&d, &other), other_values, "{freed_slot}");
+            assert_eq!(read(&d, &kept), kept_values, "{freed_slot}");
+        }
+    }
+
+    // BIND-32
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_fifth_recorded_dispatch_waits_for_a_free_descriptor_set() {
+        let d = open();
+        let p = increment(&d);
+        let id = p.__backend_id();
+        for first in [10_u32, 5000] {
+            let start = ramp(first, 8);
+            let a = buffer_of(&d, &start);
+            let b = buffer_of(&d, &[0; 8]);
+            for round in 0..9 {
+                let mut encoder = d.create_encoder();
+                for buffers in [[&a, &b], [&b, &a], [&a, &b], [&b, &a]] {
+                    assert_eq!(
+                        record_increment(&d, &mut encoder, &p, buffers, 8),
+                        Ok(()),
+                        "{round}"
+                    );
+                }
+                assert_eq!(
+                    record_increment(&d, &mut encoder, &p, [&a, &b], 8),
+                    Err(ContractError::CapacityExceeded {
+                        op: "dispatch_ex",
+                        backend: BACKEND,
+                        capacity: 4,
+                    }),
+                    "{round}"
+                );
+                assert_eq!(d.open.dispatch_count(id), 4, "{round}");
+                submit_and_wait(&d, encoder);
+            }
+            // 1 回の投入で `a` は 4 増え、`b` は `a` より 1 小さくなる。
+            assert_eq!(read(&d, &a), scaled(&start, 1, 36));
+            assert_eq!(read(&d, &b), scaled(&start, 1, 35));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn rejected_dispatches_leave_the_recorded_list_unchanged() {
+        let d = open();
+        let p = scale_add(&d);
+        let id = p.__backend_id();
+        let align = d.min_storage_buffer_offset_alignment;
+        assert!(align > 1, "an unaligned offset needs an alignment above 1");
+        let elements = usize::try_from(align.max(4) / 4 * 4).expect("the length fits in usize");
+        let len = elements as u64 * 4;
+        let input = ramp(1, elements);
+        let before = ramp(40_000, elements);
+        let src = buffer_of(&d, &input);
+        let dst = buffer_of(&d, &before);
+        let mut encoder = d.create_encoder();
+        record_scale_add(&d, &mut encoder, &p, [&src, &dst], [3, 8], 1);
+
+        let both = [(0, &src, 0), (1, &dst, 0)];
+        let consts = [(2, 100_u32), (3, 200_u32)];
+        let missing =
+            |slot: u32| format!("dispatch_ex: slot {slot} of the binding layout is not provided");
+        let local = "dispatch_ex: threads_per_threadgroup does not match the kernel local size";
+        let past = |slot: u32| {
+            format!("dispatch_ex: binding slot {slot} offset is not less than the buffer length")
+        };
+        let unaligned = |slot: u32| {
+            format!("dispatch_ex: binding slot {slot} offset is not a multiple of {align}")
+        };
+        // 束縛・定数・`threads_per_threadgroup`・期待の文。
+        type Case<'a> = (
+            Vec<(u32, &'a BufferHandle, u64)>,
+            Vec<(u32, u32)>,
+            [u32; 3],
+            String,
+        );
+        let cases: Vec<Case<'_>> = vec![
+            (vec![both[0]], consts.to_vec(), [4, 1, 1], missing(1)),
+            (both.to_vec(), vec![consts[0]], [4, 1, 1], missing(3)),
+            (both.to_vec(), consts.to_vec(), [1, 1, 1], local.into()),
+            (both.to_vec(), consts.to_vec(), [4, 2, 1], local.into()),
+            (
+                vec![(0, &src, len), both[1]],
+                consts.to_vec(),
+                [4, 1, 1],
+                past(0),
+            ),
+            (
+                vec![both[0], (1, &dst, len)],
+                consts.to_vec(),
+                [4, 1, 1],
+                past(1),
+            ),
+            (
+                vec![(0, &src, align / 2), both[1]],
+                consts.to_vec(),
+                [4, 1, 1],
+                unaligned(0),
+            ),
+            (
+                vec![both[0], (1, &dst, align / 2)],
+                consts.to_vec(),
+                [4, 1, 1],
+                unaligned(1),
+            ),
+        ];
+        for (bindings, constants, local_size, message) in cases {
+            assert_eq!(
+                record(&d, &mut encoder, &p, &bindings, &constants, 1, local_size),
+                invalid(&message)
+            );
+            assert_eq!(d.open.dispatch_count(id), 1, "{message}");
+        }
+
+        let arguments = [Binding::new(0, &src, 0), Binding::new(1, &dst, 0)];
+        let (mul, add) = (100_u32.to_ne_bytes(), 200_u32.to_ne_bytes());
+        let constants = [ConstantBinding::new(2, &mul), ConstantBinding::new(3, &add)];
+        for (memory, total) in [
+            (vec![ThreadgroupMemory::new(0, 16)], 16),
+            (
+                vec![ThreadgroupMemory::new(0, 4), ThreadgroupMemory::new(1, 8)],
+                12,
+            ),
+        ] {
+            assert_eq!(
+                d.dispatch_ex(
+                    &mut encoder,
+                    &p,
+                    &arguments,
+                    &constants,
+                    [1, 1, 1],
+                    [4, 1, 1],
+                    &memory,
+                ),
+                invalid(&format!(
+                    "dispatch_ex: threadgroup memory total {total} bytes does not match the 0 bytes the kernel uses"
+                ))
+            );
+            assert_eq!(d.open.dispatch_count(id), 1, "{total}");
+        }
+
+        submit_and_wait(&d, encoder);
+        let mut expected = before.clone();
+        expected[..4].copy_from_slice(&scaled(&input[..4], 3, 8));
+        assert_eq!(read(&d, &dst), expected);
+        assert_eq!(read(&d, &src), input);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_short_dispatch_matches_dispatch_ex() {
+        let d = open();
+        let p = increment(&d);
+        for (first, groups) in [(7_u32, 8_u32), (u32::MAX - 2, 5)] {
+            let input = ramp(first, 8);
+            let src = buffer_of(&d, &input);
+            let short = buffer_of(&d, &[0; 8]);
+            let full = buffer_of(&d, &[0; 8]);
+            let mut encoder = d.create_encoder();
+            assert_eq!(
+                d.dispatch(
+                    &mut encoder,
+                    &p,
+                    &[Binding::new(0, &src, 0), Binding::new(1, &short, 0)],
+                    [groups, 1, 1],
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                record_increment(&d, &mut encoder, &p, [&src, &full], groups),
+                Ok(())
+            );
+            submit_and_wait(&d, encoder);
+
+            let mut expected = vec![0; 8];
+            let written = groups as usize;
+            expected[..written].copy_from_slice(&scaled(&input[..written], 1, 1));
+            assert_eq!(read(&d, &short), expected, "{first}");
+            assert_eq!(read(&d, &full), expected, "{first}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn buffers_freed_while_a_dispatch_is_running_are_kept_until_it_finishes() {
+        let d = open();
+        let p = increment(&d);
+        for first in [100_u32, 7000] {
+            let input = ramp(first, 8);
+            let src = buffer_of(&d, &input);
+            let dst = buffer_of(&d, &[0; 8]);
+            let out = buffer_of(&d, &[0; 8]);
+            let freed_slots = [d.test_slot_of(&src), d.test_slot_of(&dst)];
+            let mut encoder = d.create_encoder();
+            assert_eq!(
+                record_increment(&d, &mut encoder, &p, [&src, &dst], 8),
+                Ok(())
+            );
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut encoder, &dst, 0, &out, 0, 32),
+                Ok(())
+            );
+
+            let start = Instant::now();
+            assert_eq!(FaultHooks::arm_gate(&d), Ok(()));
+            let token = d.submit(encoder, &[]).expect("submit");
+            d.free(src);
+            d.free(dst);
+            assert_eq!(d.pending_release_count(), Some(2));
+            assert_eq!(d.poll(token), CompletionState::Pending);
+
+            let fresh_values = [ramp(first + 40, 8), ramp(first + 80, 8)];
+            let fresh = [empty(&d, 8), empty(&d, 8)];
+            for (buffer, values) in fresh.iter().zip(&fresh_values) {
+                let slot = d.test_slot_of(buffer);
+                assert!(slot.is_some() && !freed_slots.contains(&slot));
+                assert_eq!(d.upload(buffer, 0, &bytes_of(values)), Ok(()));
+            }
+            assert!(start.elapsed() < GATE_EXPIRY / 2, "the gate expired");
+            assert_eq!(FaultHooks::open_gate(&d), Ok(()));
+            wait(&d, token);
+
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(read(&d, &out), scaled(&input, 1, 1), "{first}");
+            for (buffer, values) in fresh.iter().zip(&fresh_values) {
+                assert_eq!(&read(&d, buffer), values, "{first}");
+            }
+        }
+    }
+}
