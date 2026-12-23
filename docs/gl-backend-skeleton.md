@@ -130,3 +130,41 @@ private spec 側の記録に従う（ポインタのみ）。
 | 6 | `make` の各ターゲット（手元） | `check`・`verify`・`build-profiles`・`deny`・`profile-test-count-check`・`public-api-check`・`public-name-check`・`wasm-backend-check`・`darwin-clippy`・`gl-target-check`・`test-gl-target-check` | どれも終了コード 0。`verify` は 8031 passed・0 failed・664 ignored、`build-profiles` は 28208 passed・0 failed・1468 ignored、`gl-target-check` は 10 行が `result=ok`、`test-gl-target-check` は 67 passed・0 failed |
 | 7 | 依存・CI・`lib.rs`・`crates/core` の変更 0 | 3 つの squash ごとに `git show --name-only --format= <squash> -- '*.lock' '*.toml' deps-approved.toml .github crates/contract/src/lib.rs crates/core` | どれも出力は空 |
 | 8 | main の push の CI | `gh run view 51271700519` と `git merge-base --is-ancestor 415b2601 415b2601` | run `51271700519`（headSha `415b260162d914094ce06c855ad3719223272feb`）は completed / success。祖先の確かめは終了コード 0 |
+
+## CI の実行（TASK-2584 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `9f20d15c09a8ae41c0ec2000ace510e0f3c26774`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4〜3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `35ed0e6c`（#22884）・`1fdd5834`（#22888）・`66f57007`（#22922）。どれも終了コード 0 |
+| 2 | main の push の CI | `gh run view 51300689131 --json status,conclusion,headSha` と `git merge-base --is-ancestor 66f57007 66f57007159252fa67623134d441037ddadce8de` | run `51300689131`（headSha `66f57007159252fa67623134d441037ddadce8de`）は completed / success。祖先の確かめは終了コード 0 |
+| 3 | `verify` ジョブに足した 5 つの step | 下のコマンド | `Install Rust target (x86_64-pc-windows-msvc)`・`make gl-target-check`・`make test-gl-target-check`・`make gl-windows-clippy`・`make test-gl-windows-clippy` がすべて success |
+| 4 | 2 つの target の型検査（CI） | 同じジョブのログの `record:` の行 | 10 行がすべて `result=ok` |
+| 5 | 回帰テスト 2 本（CI） | 同じジョブのログの `passed` の行 | `test-gl-target-check` は 67 passed、0 failed。`test-gl-windows-clippy` は 11 passed、0 failed |
+| 6 | Linux の `backend-gl` だけの組の build・clippy・test（CI） | 同じジョブのログの `[build-profiles.sh]` の行と、`make build-profiles` の step の結論 | 下の 3 行が流れ、step は success |
+
+step の結論を取ったコマンド。
+
+```bash
+gh run view 51300689131 --json jobs --jq '.jobs[] | select(.name | startswith("make verify (")) | .steps[] | select(.name | test("gl-|pc-windows")) | "\(.name) \(.conclusion)"'
+```
+
+`make gl-target-check` の `record:` の行と、`backend-gl` だけの組の `[build-profiles.sh]` の行。
+
+```text
+record: probe=linux_module target=x86_64-unknown-linux-gnu features=backend-gl path=backend_gl expect=pass code=- result=ok
+record: probe=linux_egl target=x86_64-unknown-linux-gnu features=backend-gl path=backend_gl::egl expect=fail code=E0603 result=ok
+record: probe=linux_gl target=x86_64-unknown-linux-gnu features=backend-gl path=backend_gl::gl expect=fail code=E0603 result=ok
+record: probe=linux_wgl target=x86_64-unknown-linux-gnu features=backend-gl path=backend_gl::wgl expect=fail code=E0432 result=ok
+record: probe=linux_off target=x86_64-unknown-linux-gnu features=contract-core path=backend_gl expect=fail code=E0432 result=ok
+record: probe=windows_module target=x86_64-pc-windows-msvc features=backend-gl path=backend_gl expect=pass code=- result=ok
+record: probe=windows_wgl target=x86_64-pc-windows-msvc features=backend-gl path=backend_gl::wgl expect=fail code=E0603 result=ok
+record: probe=windows_gl target=x86_64-pc-windows-msvc features=backend-gl path=backend_gl::gl expect=fail code=E0603 result=ok
+record: probe=windows_egl target=x86_64-pc-windows-msvc features=backend-gl path=backend_gl::egl expect=fail code=E0432 result=ok
+record: probe=windows_off target=x86_64-pc-windows-msvc features=contract-core path=backend_gl expect=fail code=E0432 result=ok
+[build-profiles.sh] cargo build -p fandhe-silicon-contract --no-default-features --features backend-gl
+[build-profiles.sh] cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-gl -- -D warnings
+[build-profiles.sh] cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl
+```

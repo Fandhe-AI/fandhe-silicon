@@ -790,6 +790,43 @@ struct RecordedBinding {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 
+/// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
+///
+/// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineOrigin {
+    /// 基盤が同梱するカーネル。`native_pipeline` だけが付ける。
+    #[cfg_attr(not(feature = "native-blocking-wait"), allow(dead_code))]
+    Bundled,
+    /// 公開の作る口に渡された入力。
+    Caller,
+}
+
+/// 製品のビルドで、投入の時に走らせてよい出どころの一覧。空なので、どの出どころも走らせない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
+
+/// 記録が使うパイプラインの出どころを、走らせてよい出どころの一覧に照らす。device に触らない。
+///
+/// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_pipeline_origins(
+    pipelines: impl IntoIterator<Item = u64>,
+    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+    runnable: &[PipelineOrigin],
+) -> Result<(), ContractError> {
+    for id in pipelines {
+        if !origin_of(id).is_some_and(|origin| runnable.contains(&origin)) {
+            return Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BackendKind::Metal,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// 記録した dispatch 1 件。`dispatch_ex` が検査の後に積み、投入の時に取り出して compute encoder に積む。
 ///
 /// 定数の bytes は写しを持つ。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
@@ -18961,8 +18998,9 @@ mod imp {
         resolve_render_target,
     };
     use super::{
-        DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
-        metal_cache_key, usage_access_range,
+        DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, PRODUCT_RUNNABLE_ORIGINS,
+        PipelineOrigin, cache_key_version, check_pipeline_origins, host_range, metal_cache_key,
+        usage_access_range,
     };
     use super::{InFlightUses, only_buffer_copies_and_clears, touched_buffer_ids};
     use super::{
@@ -20997,6 +21035,9 @@ mod imp {
         /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
         /// 破棄の口も上限も無いのは `map` と同じ。
         entry_names: HashMap<u64, String>,
+        /// 識別子から、パイプラインの中身の出どころへの表。`map` と同じ錠の下で同時に入れ、投入の時の照らしが読む。
+        /// 破棄の口も上限も無いのは `map` と同じ。
+        origins: HashMap<u64, PipelineOrigin>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
@@ -22389,6 +22430,19 @@ mod imp {
             let resolve_dsts = check_submission_resolves(records, &buffers.resolves)?;
             // 解決より後に、その解決の範囲の添字へ標本を書く記録は、完了の後に読む CPU の解決が後の値を読むので拒む。
             check_no_write_after_resolve(records)?;
+            // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
+            if !DISPATCH_EXECUTION_ENABLED {
+                let pipelines = self.lock_pipelines();
+                let used = records.iter().flatten().flat_map(|segment| match segment {
+                    RecordSegment::Compute(dispatches) => dispatches.as_slice(),
+                    RecordSegment::Transfer(_) | RecordSegment::Timestamp(_) => &[],
+                });
+                check_pipeline_origins(
+                    used.map(|dispatch| dispatch.pipeline),
+                    |id| pipelines.origins.get(&id).copied(),
+                    PRODUCT_RUNNABLE_ORIGINS,
+                )?;
+            }
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。カーネルを走らせないコピーとクリアだけの
             // 投入のほかは、範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && !only_buffer_copies_and_clears(records) {
@@ -22670,6 +22724,7 @@ mod imp {
                     next_id: AtomicU64::new(1),
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
+                    origins: HashMap::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
@@ -23363,14 +23418,14 @@ mod imp {
             let entry_point = kernel_entry(op, route).ok_or_else(unsupported)?;
             let slots = (0..=u32::try_from(op.input_count()).map_err(|_| unsupported())? + 2)
                 .collect::<Vec<u32>>();
-            let handle = Arc::new(ComputeOps::create_pipeline(
-                self,
+            let handle = Arc::new(self.create_pipeline_of(
                 PipelineInput::MslWithOptions {
                     source: NATIVE_KERNELS_MSL,
                     entry_point,
                     math_mode: MslMathMode::Safe,
                 },
                 &BindingLayout::new(slots),
+                PipelineOrigin::Bundled,
             )?);
             self.native_pipelines
                 .lock()
@@ -24324,7 +24379,8 @@ mod imp {
             layout: &BindingLayout,
             requirements: Vec<Requirement>,
         ) -> Result<PipelineHandle, ContractError> {
-            let handle = self.register_pipeline_entry(state, function, layout)?;
+            let handle =
+                self.register_pipeline_entry(state, function, layout, PipelineOrigin::Caller)?;
             Ok(PipelineHandle::__backend_new_with_requirements(
                 handle.__backend_id(),
                 self.id,
@@ -24332,12 +24388,32 @@ mod imp {
             ))
         }
 
-        /// パイプライン状態を表に置き、要求の無い handle を返す。作った関数の名前も別の表へ同時に置く。
+        /// 出どころを添えて compute パイプラインを作り、表に置く。`create_pipeline` と `native_pipeline` の共通の本体。
+        fn create_pipeline_of(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            origin: PipelineOrigin,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            let function = self.compile_function(&input, layout)?;
+            let state = self
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "compute-pipeline",
+                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+                })?;
+            self.register_pipeline_entry(state, &function, layout, origin)
+        }
+
+        /// パイプライン状態を表に置き、要求の無い handle を返す。作った関数の名前と出どころも別の表へ同時に置く。
         fn register_pipeline_entry(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
             function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
+            origin: PipelineOrigin,
         ) -> Result<PipelineHandle, ContractError> {
             let entry_name = function.name().to_string();
             let mut pipelines = self.lock_pipelines();
@@ -24349,6 +24425,7 @@ mod imp {
                 })?;
             pipelines.map.insert(id, (state, Arc::new(layout.clone())));
             pipelines.entry_names.insert(id, entry_name);
+            pipelines.origins.insert(id, origin);
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
@@ -24432,16 +24509,7 @@ mod imp {
             input: PipelineInput<'_>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
-            self.check_not_lost()?;
-            let function = self.compile_function(&input, layout)?;
-            let state = self
-                .device
-                .newComputePipelineStateWithFunction_error(&function)
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "compute-pipeline",
-                    reason: format!("pipeline state creation failed: {}", describe(&e)),
-                })?;
-            self.register_pipeline(state, &function, layout)
+            self.create_pipeline_of(input, layout, PipelineOrigin::Caller)
         }
 
         /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
@@ -27586,6 +27654,29 @@ mod imp {
             }
         }
 
+        /// 同梱のカーネルのパイプラインは、2 つの経路と 4 つの操作のどれも `Bundled` で表に入る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn native_pipelines_record_the_bundled_origin() {
+            let device = new_device();
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                for op in [
+                    NativeKernelOp::F16Fma,
+                    NativeKernelOp::SubgroupSumU32,
+                    NativeKernelOp::SubgroupSumF32,
+                    NativeKernelOp::AtomicAdd,
+                ] {
+                    let h = device.native_pipeline(op, route).expect("native_pipeline");
+                    assert_eq!(
+                        device.lock_pipelines().origins.get(&h.__backend_id()),
+                        Some(&PipelineOrigin::Bundled),
+                        "{op:?} {route:?}"
+                    );
+                }
+            }
+            assert_eq!(device.lock_pipelines().origins.len(), 8);
+        }
+
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn f16_fma_computes_every_element_and_writes_the_marker() {
@@ -28841,6 +28932,26 @@ mod imp {
                 .create_pipeline(msl("k"), &layout)
                 .expect("create_pipeline");
             assert!(plain.__backend_requirements().is_empty());
+        }
+
+        /// 公開の作る口は、どの口でも `Caller` を表に置く。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_public_create_paths_record_the_caller_origin() {
+            let device = new_device();
+            let layout = BindingLayout::new(vec![0]);
+            let a = device.create_pipeline(msl("k"), &layout).expect("a");
+            let b = device
+                .create_pipeline_with_requirements(msl("k"), &layout, &[])
+                .expect("b");
+            let pipelines = device.lock_pipelines();
+            for h in [&a, &b] {
+                assert_eq!(
+                    pipelines.origins.get(&h.__backend_id()),
+                    Some(&PipelineOrigin::Caller)
+                );
+            }
+            assert_eq!(pipelines.origins.len(), pipelines.map.len());
         }
 
         /// 2 回作ると識別子が違う。
@@ -49466,6 +49577,66 @@ mod pipeline_compile_info_capability_tests {
         }
         for &key in FEATURE_QUERY_KEYS {
             assert_eq!(metal_pipeline_compile_info_query(key), None, "{key:?}");
+        }
+    }
+}
+
+/// パイプラインの出どころの照らしの試験。device に触らない。
+#[cfg(test)]
+mod pipeline_origin_tests {
+    use super::*;
+
+    const REFUSED: ContractError = ContractError::Unsupported {
+        op: "submit",
+        backend: BackendKind::Metal,
+    };
+
+    /// 1 は同梱、2 は公開の作る口、ほかは表に無い。
+    fn origin_of(id: u64) -> Option<PipelineOrigin> {
+        match id {
+            1 => Some(PipelineOrigin::Bundled),
+            2 => Some(PipelineOrigin::Caller),
+            _ => None,
+        }
+    }
+
+    /// 製品のビルドの一覧は空で、どの出どころも断る。
+    #[test]
+    fn the_product_list_is_empty_and_refuses_every_origin() {
+        assert!(PRODUCT_RUNNABLE_ORIGINS.is_empty());
+        for id in [1, 2, 3] {
+            assert_eq!(
+                check_pipeline_origins([id], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+                Err(REFUSED),
+                "pipeline {id}"
+            );
+        }
+        assert_eq!(
+            check_pipeline_origins([], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+            Ok(())
+        );
+    }
+
+    /// 一覧にある出どころだけを通し、1 件でも外れれば位置によらず全体を断る。表に無いものはどの一覧でも断る。
+    #[test]
+    fn only_listed_origins_pass_and_one_refused_pipeline_refuses_all() {
+        let bundled = [PipelineOrigin::Bundled];
+        let both = [PipelineOrigin::Bundled, PipelineOrigin::Caller];
+        for (ids, runnable, passes) in [
+            (&[1, 1][..], &bundled[..], true),
+            (&[2][..], &bundled[..], false),
+            (&[1, 2][..], &bundled[..], false),
+            (&[2, 1][..], &bundled[..], false),
+            (&[2, 1][..], &both[..], true),
+            (&[3][..], &both[..], false),
+            (&[1, 2, 3][..], &both[..], false),
+        ] {
+            let expected = if passes { Ok(()) } else { Err(REFUSED) };
+            assert_eq!(
+                check_pipeline_origins(ids.iter().copied(), origin_of, runnable),
+                expected,
+                "{ids:?} {runnable:?}"
+            );
         }
     }
 }
