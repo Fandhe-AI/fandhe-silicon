@@ -82,7 +82,7 @@
 ├── docs/contract-buffer-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6）（TASK-310）
 ├── docs/memory-pool-ranges.md  # 割り当ての方針の値と範囲の表の所在（TASK-1799）
 ├── docs/collective-group.md  # 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在と、本リポの現状の事実・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-1801）
-├── docs/collective-ops.md  # 集合通信の要求の型と検査・投入の突き合わせの所在と、本リポの現状の事実・拒否・試験・確かめ方（TASK-1802）
+├── docs/collective-ops.md  # 集合通信の要求の型と検査・投入の突き合わせの所在と、本リポの現状の事実・拒否・試験・確かめ方・完了の条件の確かめ（5/5）（TASK-1802）
 ├── docs/contract-fault-injection.md  # 故障の差し込みの部品の所在と、本リポの現状の事実・現状の形（2/8〜6/8）・試験（7/8）（TASK-271）・完了不明の投入を再試行しないことの試験（TASK-274）・能力の問合せの値の差し替え（TASK-921 の 1/6）・分けた 2 つの頁の索引
 ├── docs/contract-fault-injection-usage.md  # 故障の差し込みの使い分けの手順（8/8）・完了の条件の確かめ（8/8）・背後実装ごとの `fault_hooks`・provider の request の呼び出しの数（TASK-271）
 ├── docs/contract-fault-injection-supplements.md  # 故障の差し込みの部品の今の値の補い（TASK-271）

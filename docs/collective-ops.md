@@ -111,3 +111,37 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_match`
 - `cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_match`
 - `cargo test -p fandhe-silicon-core --features test-support --test collective_ops`
+
+## 完了の条件の確かめ（5/5）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+時点のコミット: `9f20d15c`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| ---- | ---- | ---- | ---- |
+| 1 | 要求の検査と突き合わせの試験 | `crates/core/tests/collective_match.rs` の `#[test]` の名前を引き、下の 1 番目と 2 番目の `cargo test` を流す | 18 本（下の表の「検査・突き合わせ」）。`a_send_without_its_receive_times_out` は `native-blocking-wait` の裏で、2 番目にだけ入る |
+| 2 | CPU の参照と、模擬の参加者の試験 | `crates/core/tests/collective_ops.rs` の `#[test]` の名前を引き、下の 3 番目を流す | 5 本（下の表の「参照・模擬の参加者」） |
+| 3 | 完了の値の `Debug` の試験 | `crates/core/tests/collective_stub.rs` の下の表の「`Debug`」を、下の 4 番目で流す。表の手放しと失敗の単体試験は下の 5 番目の `--lib collective` に入る | 4 番目の `cargo test` の中で通る |
+| 4 | 流した試験 | 下の 6 つの `cargo test` | 上から順に `ok. 17 passed; 0 failed`、`ok. 18 passed; 0 failed`、`ok. 5 passed; 0 failed`、`ok. 12 passed; 0 failed`、`ok. 21 passed; 0 failed`、`--doc` は `ok. 2 passed; 0 failed` が 2 回。終了コードはどれも 0 |
+| 5 | unsafe の差 | 4 段の squash 自身の差（`<c>^..<c>`）の `crates` の追加行と削除行（コメント行を含む）から `unsafe` の語を数える | `fd09a0cd`・`1f6adf81`・`27cdd79c`・`61b85cc6` の順に 0・0・0・0 |
+| 6 | 依存の差 | 同じ範囲の `Cargo.lock`・`deps-approved.toml`・`deny.toml`・ルートの `Cargo.toml`・`crates/core/Cargo.toml` の差、`make deps-check` | `Cargo.lock`・`deps-approved.toml`・`deny.toml`・ルートの `Cargo.toml` の差は無し。`crates/core/Cargo.toml` の差は `1f6adf81` と `27cdd79c` が `[[test]]` の 1 節だけ、`fd09a0cd` と `61b85cc6` は無し。`make deps-check` の終了コードは 0 |
+| 7 | main の push の CI | `gh run view 51298069025 --json conclusion,headSha,event,headBranch,jobs` | run `51298069025`・conclusion `success`・event `push`・branch `main`・headSha `61b85cc63a6573337081bc730d7a34ae979559e0`。`PR title (Conventional Commits)` は `skipped`、ほかの 8 ジョブ（`ci-complete` を含む）は `success`。headSha は 4/5 のマージの commit そのもので、祖先の確かめ（`git merge-base --is-ancestor`）の終了コードは 0 |
+
+| 区分 | 試験 |
+| ---- | ---- |
+| 検査・突き合わせ | `the_kth_submissions_of_each_rank_are_matched`・`a_submission_that_differs_from_the_first_is_rejected_and_can_be_corrected`・`a_different_source_rank_is_rejected`・`malformed_ranges_and_types_are_rejected`・`a_range_shared_with_another_rank_is_rejected`・`a_send_and_a_receive_that_share_a_range_are_rejected`・`send_and_receive_are_matched_per_pair_in_either_order`・`send_and_receive_do_not_count_as_group_submissions`・`a_buffer_of_a_waiting_submission_needs_its_completion`・`a_match_returns_what_each_rank_waits_for`・`a_send_can_match_before_the_waiting_submission_it_follows`・`a_rejected_submission_records_none_of_its_buffers`・`two_groups_that_share_a_device_do_not_both_take_a_buffer`・`a_participant_of_a_group_of_other_devices_is_rejected`・`a_group_of_one_is_matched_at_once`・`dropping_the_matcher_fails_waiting_submissions_and_frees_their_buffers`・`an_element_count_not_divisible_by_the_group_size_is_rejected`・`a_send_without_its_receive_times_out` |
+| 参照・模擬の参加者 | `reduction_references_have_fixed_values`・`a_nan_in_any_rank_gives_a_nan`・`copying_references_follow_the_rank_order`・`references_reject_unusable_inputs`・`simulated_participants_agree_with_the_references` |
+| `Debug` | `completion_debug_shows_only_the_group_name_and_size` |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test collective_match
+cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_match
+cargo test -p fandhe-silicon-core --features test-support --test collective_ops
+cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test collective_stub
+cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collective
+cargo test -p fandhe-silicon-core --doc collective
+make deps-check
+```
+
+この module が持たない操作: 利用者が呼ぶ集合通信の操作の口（`CollectiveRequest` を引数に取る公開の関数は `#[doc(hidden)]` の `__BackendCollectiveMatcher::submit` だけで、`Device`・`CollectiveGroup`・`CollectiveParticipant` に要求を受ける method は無い）。
