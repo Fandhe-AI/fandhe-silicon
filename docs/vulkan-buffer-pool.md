@@ -165,3 +165,12 @@ make verify + build-profiles (macos-latest)	pass
 | 「確保の部品」の `select_memory_type` の行 | `MemoryTable::select`。要るメモリ型のビットが許す型のうち、必須の性質（バッファは `HOST_VISIBLE` と `HOST_COHERENT`）を全部持ち、`PROTECTED`・`LAZILY_ALLOCATED`・`DEVICE_COHERENT_AMD`・`DEVICE_UNCACHED_AMD` を 1 つも持たず、ヒープの大きさが要る大きさ以上の最初のもの。条件に合わない型は飛ばして次の型を見る。描画先の確保も使う | `grep -n 'struct MemoryTable' crates/contract/src/backend_vulkan.rs` |
 | 同じ表の `memory_type_for` の行 | 要る大きさが 1 回の確保の上限を超えるときに加え、性質の合う型はあるがどのヒープにも入らないときも `AllocationFailed { requested_bytes: byte_len }`。性質の合う型が無いときは `BackendFailure { op: "allocate", .. }` のまま。どちらも `vkAllocateMemory` を呼ばない。ヒープの大きさちょうどは通る | `grep -n 'fn memory_type_for' crates/contract/src/backend_vulkan.rs` |
 | 試験の表 | `select_memory_type_skips_excluded_types_and_heaps_that_are_too_small` が加わる。小さいヒープの型・除く性質の型が先にあるときの後ろの型の選び、ヒープの大きさのちょうどと 1 つの超過、使える型が無い 2 つの理由を確かめる | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::select_memory_type` |
+
+## 今の値の補い（束縛の番号の上限）
+
+上の節の値のうち、束縛の番号の上限を同じ呼び出しで読む形にして変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。番号の照らしは [vulkan-create-pipeline](vulkan-create-pipeline.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「確保の上限」の、版が 1.3 以上のときに読む値 | `maxPerSetDescriptors` も読む。呼び出しの数は変わらない。1.3 未満では読まず 0 | `grep -n 'max_per_set_descriptors' crates/contract/src/backend_vulkan.rs` |
+| `buffer_limits_take_the_minimum_of_the_three_values_from_1_3`・`buffer_limits_stay_zero_below_1_3_without_reading`・`max_buffer_bytes_of_an_opened_device_follows_an_independent_query` の行 | 束縛の番号の上限も照らす。1.3 未満ではどの値も 0 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib buffer_limits` |
