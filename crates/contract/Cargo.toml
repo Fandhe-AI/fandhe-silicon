@@ -43,7 +43,7 @@ ext-interop = ["fandhe-silicon-core/ext-interop"]
 # backend-* は共通契約の入口（contract-core）を前提とする。artifact-inspection は Metal の成果物を検査するため backend-metal を要求する。
 backend-metal = ["contract-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics"]
 backend-vulkan = ["contract-core", "dep:ash"]
-backend-cuda = ["contract-core", "dep:cudarc"]
+backend-cuda = ["contract-core", "dep:cudarc", "wgsl"]
 # DX12 の compute の背後実装の置き場（中身なし・名前は仮。形は spec TASK-222、
 # モジュールの骨格と依存の閉じ込めは TASK-234。参照: BUILD-17・D-26・D-32）。
 backend-dx12-compute = ["contract-core"]
@@ -53,7 +53,7 @@ backend-gl = ["contract-core"]
 vulkan-shader-arith = ["backend-vulkan"]
 # 既定で無効・空。Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の 3 つの行の値を選ぶ（説明は docs/metal-native-handles.md）。
 native-handles = []
-# 共通の crate の同名の feature へ転送する（説明は docs/wgsl-syntax.md）。
+# 共通の crate の同名の feature へ転送する。`backend-cuda` はこの feature を含む（説明は docs/wgsl-syntax.md）。
 wgsl = ["fandhe-silicon-core/wgsl"]
 # テスト・診断専用（本番ビルドに含めない）
 # test-support は core の同名 feature（検証用の道具）へ転送する（説明は docs/parity-tool.md の「所在」）。
