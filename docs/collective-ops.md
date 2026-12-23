@@ -99,6 +99,9 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | `a_group_of_one_is_matched_at_once` | 1 rank の group では、最初の呼び出しが `Some` を返す |
 | `dropping_the_matcher_fails_waiting_submissions_and_frees_their_buffers` | 手放しで、そろっていない投入が失敗して表から外れ、そろった分は残る |
 | `an_element_count_not_divisible_by_the_group_size_is_rejected` | 割り切れない要素数を拒む |
+| `every_operation_rejects_a_zero_or_misaligned_range` | `AllReduce` のほかの 5 つの要求が、大きさ 0 と、4 の倍数でない位置・大きさ・バッファを超える範囲を拒む |
+| `every_group_operation_rejects_a_size_or_type_that_differs_from_the_first` | `AllGather`・`ReduceScatter`・`CopyFromRank` が、先の投入と大きさか型の違う投入を拒み、直した投入でそろう |
+| `a_reduce_scatter_output_that_is_not_a_multiple_of_four_bytes_is_rejected` | `F16` の `ReduceScatter` が、出力の大きさが 4 の倍数でない投入を拒む |
 | `a_send_without_its_receive_times_out` | 相手の無い `Send` の上限つきの待ちは `Timeout` で、相手が来て報告がそろうと `Ok`（`native-blocking-wait`） |
 | `reduction_references_have_fixed_values` | `U32`・`I32`・`F32`・`F16` の合わせた結果が固定の値と一致する |
 | `a_nan_in_any_rank_gives_a_nan` | どの rank の NaN も、4 つの演算の結果の同じ要素を NaN にする |
@@ -143,5 +146,7 @@ cargo test -p fandhe-silicon-core --features native-blocking-wait --lib collecti
 cargo test -p fandhe-silicon-core --doc collective
 make deps-check
 ```
+
+拒む入力の試験を 3 本足した後の `collective_match` は、上の 1 番目の `cargo test` で 20 本、2 番目で 21 本（上の表の 17 本・18 本は、時点のコミットの値）。
 
 この module が持たない操作: 利用者が呼ぶ集合通信の操作の口（`CollectiveRequest` を引数に取る公開の関数は `#[doc(hidden)]` の `__BackendCollectiveMatcher::submit` だけで、`Device`・`CollectiveGroup`・`CollectiveParticipant` に要求を受ける method は無い）。

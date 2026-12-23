@@ -572,6 +572,98 @@ fn an_element_count_not_divisible_by_the_group_size_is_rejected() {
     assert_waits(bench.submit(0, scatter(20), &[], ""));
 }
 
+// MEM-159・MEM-160・MEM-161・MEM-162
+#[test]
+fn every_operation_rejects_a_zero_or_misaligned_range() {
+    bench!(bench, 2);
+    let (a, b) = (buffer(0, 1), buffer(0, 2));
+    for (offset, size) in [(0, 0), (2, 8), (0, 6), (60, 8)] {
+        let bad = range(&a, offset, size);
+        for request in [
+            CollectiveRequest::AllGather {
+                input: bad,
+                output: range(&b, 0, size * 2),
+            },
+            CollectiveRequest::ReduceScatter {
+                input: bad,
+                output: range(&b, 0, size / 2),
+                dtype: DType::F16,
+            },
+            CollectiveRequest::CopyFromRank {
+                range: bad,
+                source: 0,
+            },
+            CollectiveRequest::Send { range: bad, to: 1 },
+            CollectiveRequest::Receive {
+                range: bad,
+                from: 1,
+            },
+        ] {
+            assert_invalid(bench.submit(0, request, &[], ""));
+        }
+    }
+    assert!(!bench.uses[0].in_use(&a) && !bench.uses[0].in_use(&b));
+}
+
+// MEM-159・MEM-160・MEM-161
+#[test]
+fn every_group_operation_rejects_a_size_or_type_that_differs_from_the_first() {
+    bench!(bench, 2);
+    let (a, a2, b, b2) = (buffer(0, 1), buffer(0, 2), buffer(1, 1), buffer(1, 2));
+    let gather = |input, output, size| CollectiveRequest::AllGather {
+        input: range(input, 0, size),
+        output: range(output, 0, size * 2),
+    };
+    assert_waits(bench.submit(0, gather(&a, &a2, 8), &[], "a"));
+    assert_invalid(bench.submit(1, gather(&b, &b2, 16), &[], "b"));
+    assert_matches(bench.submit(1, gather(&b, &b2, 8), &[], "b"), &["a", "b"]);
+
+    bench!(bench, 2);
+    let scatter = |input, output, size, dtype| CollectiveRequest::ReduceScatter {
+        input: range(input, 0, size),
+        output: range(output, 0, size / 2),
+        dtype,
+    };
+    assert_waits(bench.submit(0, scatter(&a, &a2, 8, DType::U32), &[], "a"));
+    assert_invalid(bench.submit(1, scatter(&b, &b2, 16, DType::U32), &[], "b"));
+    assert_invalid(bench.submit(1, scatter(&b, &b2, 8, DType::I32), &[], "b"));
+    assert_matches(
+        bench.submit(1, scatter(&b, &b2, 8, DType::U32), &[], "b"),
+        &["a", "b"],
+    );
+
+    bench!(bench, 2);
+    let copy = |buffer, size| CollectiveRequest::CopyFromRank {
+        range: range(buffer, 0, size),
+        source: 0,
+    };
+    assert_waits(bench.submit(0, copy(&a, 8), &[], "a"));
+    assert_invalid(bench.submit(1, copy(&b, 16), &[], "b"));
+    assert_matches(bench.submit(1, copy(&b, 8), &[], "b"), &["a", "b"]);
+}
+
+// MEM-160
+#[test]
+fn a_reduce_scatter_output_that_is_not_a_multiple_of_four_bytes_is_rejected() {
+    bench!(bench, 2);
+    let (a, b) = (buffer(0, 1), buffer(0, 2));
+    // 要素数は参加者の数で割り切れるが、出力は `F16` の 1 要素と 3 要素。
+    for input in [4, 12] {
+        let request = CollectiveRequest::ReduceScatter {
+            input: range(&a, 0, input),
+            output: range(&b, 0, input / 2),
+            dtype: DType::F16,
+        };
+        assert_invalid(bench.submit(0, request, &[], ""));
+    }
+    let request = CollectiveRequest::ReduceScatter {
+        input: range(&a, 0, 8),
+        output: range(&b, 0, 4),
+        dtype: DType::F16,
+    };
+    assert_waits(bench.submit(0, request, &[], ""));
+}
+
 // MEM-162
 #[cfg(feature = "native-blocking-wait")]
 #[test]
