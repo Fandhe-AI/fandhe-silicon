@@ -9,6 +9,7 @@
 // 固定の行の値は Number を経由せず、f32 のビット列（8 桁の 16 進）を Uint32Array と Float32Array の同じ
 // ArrayBuffer のビューで受け渡す。NaN のペイロード・-0.0・±Inf を落とさないため。
 // 固定の行 operand_check_words（TASK-427）は u32 の語の列（8 桁の 16 進）を Uint32Array で受けて 3 語を返す。
+// 固定の行 reject_*（TASK-2460）は長さと寸法の語の列を受け、同じ名前の演算を呼んで、戻りの語と、番兵から変わった out の語の数の 2 語を返す。
 // 生成の行（gemm_*・topk_*・elementwise_*。TASK-996・TASK-997）は入力の .bin を読み、出力を <出力のディレクトリ>/<行の id>.bin にバイト列のまま書く。
 // 連鎖の行（TASK-1000）は gemm_simd（n=1）の出力を topk_simd へ渡し、topk の出力を書く。
 // 使うのは Node の組み込み（node: 付き）と引数で渡された glue だけ。npm パッケージには依存しない。
@@ -57,6 +58,30 @@ function readF32(file) {
   return new Float32Array(ab);
 }
 
+// 長さの合わない入力で演算を 1 回呼び、[戻りの語, 番兵から変わった out の語の数] を返す（TASK-2460）。
+// 戻りが非 0 でも呼び出しの失敗にせず、値として返す。
+function rejectWords(outLen, call) {
+  const out = new Float32Array(outLen);
+  const words = new Uint32Array(out.buffer).fill(FILL_WORD);
+  const ret = call(out) >>> 0;
+  return u32ToHex(Uint32Array.of(ret, words.filter((w) => w !== FILL_WORD).length));
+}
+
+// 入力の語: a の長さ・b の長さ・out の長さ・m・k・n。
+function rejectGemm(gemm, row) {
+  const [al, bl, ol, m, k, n] = hexToU32(row.input);
+  const a = new Float32Array(al).fill(1.5);
+  const b = new Float32Array(bl).fill(1.5);
+  return rejectWords(ol, (out) => gemm(a, b, m, k, n, out));
+}
+
+// 入力の語: op_code・a の長さ・out の長さ。
+function rejectElementwise(elementwise, row) {
+  const [op, al, ol] = hexToU32(row.input);
+  const a = new Float32Array(al).fill(1.5);
+  return rejectWords(ol, (out) => elementwise(op, 2, a, out));
+}
+
 // 呼べる export の許可表。入力由来の名前でプロパティを引かない。
 // 固定の行（kind "fixed"）は出力の 16 進の列を返し、生成の行（kind "gemm"・"topk"・"elementwise"）は戻りの語を返す。
 const EXPORTS = {
@@ -85,6 +110,10 @@ const EXPORTS = {
       return u32ToHex(out);
     },
   },
+  reject_gemm_scalar: { kind: "fixed", call: (glue, row) => rejectGemm(glue.gemm_scalar, row) },
+  reject_gemm_simd: { kind: "fixed", call: (glue, row) => rejectGemm(glue.gemm_simd, row) },
+  reject_elementwise_scalar: { kind: "fixed", call: (glue, row) => rejectElementwise(glue.elementwise_scalar, row) },
+  reject_elementwise_simd: { kind: "fixed", call: (glue, row) => rejectElementwise(glue.elementwise_simd, row) },
   gemm_scalar: { kind: "gemm", call: (glue, a, b, m, k, n, out) => glue.gemm_scalar(a, b, m, k, n, out) },
   gemm_simd: { kind: "gemm", call: (glue, a, b, m, k, n, out) => glue.gemm_simd(a, b, m, k, n, out) },
   topk_scalar: { kind: "topk", call: (glue, scores, k, out) => glue.topk_scalar(scores, k, out) },

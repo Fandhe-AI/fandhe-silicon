@@ -35,6 +35,8 @@
 # （export は gemm_scalar・gemm_simd・topk_scalar・topk_simd・elementwise_scalar・elementwise_simd。値は host 側の道具 `wasm-parity-host gen` が作る入力と
 # ネイティブの参照で、ケースの種類ごとの単位〔gemm・elementwise は 4 バイトの語・topk は 8 バイトの 1 件〕で完全一致に比べて件数を出す。
 # 種類の表は KINDS。行の export の種類と case の種類が違えば終了コード 2。TASK-996）。
+# 固定の行の擬似 export reject_*（TASK-2460）は、値でなく長さと寸法の語を受け、[戻りの語, 番兵から変わった out の語の数] の 2 語を返す。
+# 参照は「戻りが 1・変わった語が 0」だけを受け、語の数か参照が違えば終了コード 2。
 # 連鎖の種類 chain（TASK-1000）: 擬似 export chain_gemm_simd_topk_simd は gemm_simd（n=1）の出力を topk_simd へ渡し、topk の出力を書く。
 # 行の判定は実行の成功と出力の長さだけ。`chain: <行> slots=<n>/<k> set-diff=<n> score-bits=<n>/<k>` は記録で、判定と終了コードに関わらない
 # （数え直しも `recount-chain:` と同じ `chain:` の行を出す）。
@@ -108,7 +110,10 @@ import sys
 
 HEX = re.compile(r"[0-9a-f]{8}\Z")
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
-FIXED_EXPORTS = ("roundtrip_f32", "detect_isa_bits", "stub_flow_f32", "operand_check_words")
+# 長さの合わない入力の固定の行の擬似 export → 入力の語の数（TASK-2460）。参照は REJECT_REFERENCE だけを受ける。
+REJECT_EXPORTS = {"reject_gemm_scalar": 6, "reject_gemm_simd": 6, "reject_elementwise_scalar": 3, "reject_elementwise_simd": 3}
+REJECT_REFERENCE = ["00000001", "00000000"]
+FIXED_EXPORTS = ("roundtrip_f32", "detect_isa_bits", "stub_flow_f32", "operand_check_words") + tuple(REJECT_EXPORTS)
 # T1 の閾値（TASK-995）。要素ごとに、相対が T1_RELATIVE 未満か絶対が T1_ABSOLUTE 未満なら一致（厳密な `<`・誤差は f64）。
 # 共通の道具の `T1` と同じ値で、閾値で比べる行（KINDS の t1 の欄）の判定と `t1:` の行だけが読む。引数・環境変数・入力では変えない。
 # BEGIN t1-thresholds
@@ -562,6 +567,8 @@ def load_cases(path):
                 ref = hexlist(ref, "reference")
             if r["export"] == "stub_flow_f32" and ref is not None and ref != inp:
                 die("stub_flow_f32 reference must equal its input in row: " + rid)
+            if r["export"] in REJECT_EXPORTS and (len(inp) != REJECT_EXPORTS[r["export"]] or ref not in (None, REJECT_REFERENCE)):
+                die("reject row has a wrong input or reference: " + rid)
             row.update(case=None, src=src, inp=inp, ref=ref)
         rows.append(row)
     return rows, expect

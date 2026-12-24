@@ -1470,6 +1470,614 @@
       "reference": ["00000000", "00000008", "00000008"]
     },
     {
+      "id": "reject-gemm-scalar-a-short",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000005", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-a-long",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000007", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-b-short",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000006", "0000000e", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-b-long",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000006", "00000010", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-short",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "00000009", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-long",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "0000000b", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-empty",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "00000000", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-a-b-swapped",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["0000000f", "00000006", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-m",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000004", "00000000", "80000000", "00000002", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-k",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000000", "00000004", "00000002", "80000000", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-n",
+      "export": "reject_gemm_scalar",
+      "build": "scalar",
+      "input": ["00000004", "00000000", "00000000", "00000002", "00000002", "80000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-short",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-long",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-empty",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-a-empty",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000000", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-short",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-long",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-empty",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-a-empty",
+      "export": "reject_elementwise_scalar",
+      "build": "scalar",
+      "input": ["00000001", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-short",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000005", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-long",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000007", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-b-short",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000006", "0000000e", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-b-long",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000006", "00000010", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-short",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "00000009", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-long",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "0000000b", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-empty",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000006", "0000000f", "00000000", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-b-swapped",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["0000000f", "00000006", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-m",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000004", "00000000", "80000000", "00000002", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-k",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000000", "00000004", "00000002", "80000000", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-n",
+      "export": "reject_gemm_simd",
+      "build": "scalar",
+      "input": ["00000004", "00000000", "00000000", "00000002", "00000002", "80000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-short",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-long",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-empty",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-a-empty",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000000", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-short",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-long",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-empty",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000001", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-a-empty",
+      "export": "reject_elementwise_simd",
+      "build": "scalar",
+      "input": ["00000001", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-a-short-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000005", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-a-long-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000007", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-b-short-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000006", "0000000e", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-b-long-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000006", "00000010", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-short-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "00000009", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-long-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "0000000b", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-out-empty-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "00000000", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-a-b-swapped-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["0000000f", "00000006", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-m-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000004", "00000000", "80000000", "00000002", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-k-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000000", "00000004", "00000002", "80000000", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-scalar-overflow-n-simd128",
+      "export": "reject_gemm_scalar",
+      "build": "simd128",
+      "input": ["00000004", "00000000", "00000000", "00000002", "00000002", "80000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-short-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-long-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-out-empty-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-scalar-a-empty-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000000", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-short-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-long-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-out-empty-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-scalar-a-empty-simd128",
+      "export": "reject_elementwise_scalar",
+      "build": "simd128",
+      "input": ["00000001", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-short-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000005", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-long-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000007", "0000000f", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-b-short-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000006", "0000000e", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-b-long-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000006", "00000010", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-short-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "00000009", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-long-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "0000000b", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-out-empty-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000006", "0000000f", "00000000", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-a-b-swapped-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["0000000f", "00000006", "0000000a", "00000002", "00000003", "00000005"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-m-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000004", "00000000", "80000000", "00000002", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-k-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000000", "00000004", "00000002", "80000000", "00000002"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-gemm-simd-overflow-n-simd128",
+      "export": "reject_gemm_simd",
+      "build": "simd128",
+      "input": ["00000004", "00000000", "00000000", "00000002", "00000002", "80000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-short-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-long-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-out-empty-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-relu-simd-a-empty-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000000", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-short-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "00000008"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-long-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "0000000a"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-out-empty-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000001", "00000009", "00000000"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
+      "id": "reject-add-simd-a-empty-simd128",
+      "export": "reject_elementwise_simd",
+      "build": "simd128",
+      "input": ["00000001", "00000000", "00000001"],
+      "reference_source": "fixed",
+      "reference": ["00000001", "00000000"]
+    },
+    {
       "id": "gemm-64-scalar-gemm-scalar",
       "export": "gemm_scalar",
       "build": "scalar",
