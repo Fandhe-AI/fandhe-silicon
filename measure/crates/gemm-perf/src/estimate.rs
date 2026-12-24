@@ -143,9 +143,11 @@ pub fn run_estimate(session_dir: &Path, plan: &Path, out: &mut dyn Write) -> Res
             row_estimate(&perf, &rehearsal, &target, row, extra).map(|(ns, over)| (row, ns, over))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut total = 0_u128;
+    let total = rows
+        .iter()
+        .try_fold(0_u128, |sum, r| sum.checked_add(r.1))
+        .ok_or(OVERFLOW)?;
     for &(row, ns, _) in &rows {
-        total = total.checked_add(ns).ok_or(OVERFLOW)?;
         writeln!(out, "row={} secs={}", row.name(), ns.div_ceil(NS_PER_SEC)).map_err(|_| OUTPUT)?;
     }
     for (row, _, _) in rows.iter().filter(|r| r.2) {
