@@ -15,7 +15,7 @@ use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profil
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::instance::{
     Adapter, AdapterList, BackendError, Instance, RequestAdapterCallback, RequestDeviceCallback,
-    SyncAdapter, SyncInstance,
+    SyncAdapter, SyncInstance, as_custom_adapter, as_custom_instance,
 };
 use fandhe_silicon_core::stub_device::StubDevice;
 
@@ -277,6 +277,86 @@ fn concrete_types_are_reachable_through_any() {
     let any: &dyn Any = &*instance;
     let mock = any.downcast_ref::<MockInstance>().expect("mock instance");
     assert_eq!(mock.shared.backends, vec![BackendKind::Vulkan]);
+}
+
+/// `MockAdapter` を包む、利用者のもう 1 つの型。
+struct WrappedAdapter(MockAdapter);
+
+impl Capabilities for WrappedAdapter {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.0.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.0.limits()
+    }
+}
+
+impl Adapter for WrappedAdapter {
+    fn info(&self) -> &AdapterInfo {
+        self.0.info()
+    }
+
+    fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback) {
+        self.0.request_device_then(req, callback);
+    }
+}
+
+/// `MockInstance` を包む、利用者のもう 1 つの型。表示先の型は `S`。
+struct WrappedInstance(MockInstance);
+
+impl<S> Instance<S> for WrappedInstance {
+    fn backends(&self) -> BackendSet {
+        self.0.backends()
+    }
+
+    fn backend_errors(&self) -> &[BackendError] {
+        self.0.backend_errors()
+    }
+
+    fn request_adapter_then(&self, _: &AdapterOptions<S>, callback: RequestAdapterCallback) {
+        self.0
+            .request_adapter_then(&AdapterOptions::default(), callback);
+    }
+}
+
+// TASK-2929 のポインタ。
+#[test]
+fn a_user_adapter_returns_only_to_its_own_type() {
+    let boxed: Box<dyn SyncAdapter> = adapter();
+    let mock = as_custom_adapter::<MockAdapter>(&*boxed).expect("mock adapter");
+    assert_eq!(mock.info.backend, BackendKind::Vulkan);
+    assert!(as_custom_adapter::<WrappedAdapter>(&*boxed).is_none());
+
+    let shared = instance().shared;
+    let wrapped: Box<dyn Adapter> =
+        Box::new(WrappedAdapter(MockAdapter::new(BackendKind::Cuda, shared)));
+    let back = as_custom_adapter::<WrappedAdapter>(&*wrapped).expect("wrapped adapter");
+    assert_eq!(back.0.info.backend, BackendKind::Cuda);
+    assert!(as_custom_adapter::<MockAdapter>(&*wrapped).is_none());
+}
+
+// TASK-2929 のポインタ。
+#[test]
+fn a_user_instance_returns_only_to_its_own_type() {
+    let boxed: Box<dyn SyncInstance> = Box::new(instance());
+    let mock = as_custom_instance::<MockInstance, _>(&*boxed).expect("mock instance");
+    assert_eq!(mock.shared.backends, vec![BackendKind::Vulkan]);
+    assert!(as_custom_instance::<WrappedInstance, _>(&*boxed).is_none());
+
+    let wrapped: Box<dyn Instance> = Box::new(WrappedInstance(instance()));
+    assert!(as_custom_instance::<WrappedInstance, _>(&*wrapped).is_some());
+    assert!(as_custom_instance::<MockInstance, _>(&*wrapped).is_none());
+}
+
+// TASK-2929 のポインタ。
+#[test]
+fn an_instance_with_a_user_surface_type_returns_to_its_own_type() {
+    struct UserSurface;
+
+    let wrapped: Box<dyn Instance<UserSurface>> = Box::new(WrappedInstance(instance()));
+    let back = as_custom_instance::<WrappedInstance, UserSurface>(&*wrapped).expect("wrapped");
+    assert_eq!(back.0.shared.backends, vec![BackendKind::Vulkan]);
 }
 
 #[test]
