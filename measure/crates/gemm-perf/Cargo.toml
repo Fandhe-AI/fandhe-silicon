@@ -1,0 +1,22 @@
+# gemm-perf: 行列積の性能の run の計画と CPU の参照を書き出す測定の bin（TASK-1065 のポインタ）。
+# 共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。
+[package]
+name = "measure-gemm-perf"
+version = "0.0.0"
+description = "行列積の性能の run の計画と CPU の参照を書き出す測定の bin"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gemm-perf"
+path = "src/main.rs"
+
+[dependencies]
+# 参照と入力の生成器（parity）は test-support の裏にある。
+fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
+measure-perf = { path = "../perf" }
+
+[lints]
+workspace = true
