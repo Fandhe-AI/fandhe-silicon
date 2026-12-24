@@ -10,12 +10,15 @@ use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
 use fandhe_silicon_core::error::ContractError;
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+use fandhe_silicon_core::execution::{
+    Binding, CommandEncoder, ConstantBinding, DType, OperandSpec, PipelineHandle,
+};
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::query_set::QuerySetHandle;
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
-use scoped_device::{Counted, Ports, failable, others};
+use scoped_device::{CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others};
 
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
@@ -263,6 +266,52 @@ fn values_are_returned_unchanged() {
     .unwrap();
     assert_eq!(*args.borrow(), vec![1, 2, 16]);
     assert_eq!(sets.timestamp_period(), Ok(1.5));
+}
+
+/// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
+#[test]
+fn a_checked_set_passes_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let pipeline = PipelineHandle::__backend_new(3, 9);
+    let buffer = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);
+    let bindings = [Binding::new(2, &buffer, 4)];
+    let bytes = [7u8; 4];
+    let consts = [ConstantBinding::new(5, &bytes)];
+    let declared = [2, 5].map(|slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[1],
+        stride: &[1],
+        alignment: 0,
+    });
+    let Ok(checked) = device
+        .queue()
+        .check_bindings(&pipeline, &bindings, &consts, &declared)
+    else {
+        panic!("the set passes the checks");
+    };
+    assert!(std::ptr::eq(checked.pipeline(), &pipeline));
+    assert!(std::ptr::eq(checked.bindings(), &bindings[..]));
+    assert!(std::ptr::eq(checked.constants(), &consts[..]));
+    assert_eq!(checked.__backend_capacity(0), Some(CHECKED_CAPACITY));
+    assert_eq!(checked.__backend_max_buffer_bytes(), CHECKED_LIMIT);
+    device
+        .queue()
+        .dispatch_prechecked(
+            &mut CommandEncoder::__backend_new(1, None),
+            &checked,
+            [2, 3, 5],
+            [7, 11, 13],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(*ops.borrow(), ["check_bindings", "dispatch_prechecked"]);
+    assert_eq!(
+        *args.borrow(),
+        [CHECKED_LIMIT, CHECKED_CAPACITY, 2, 3, 5, 7, 11, 13]
+    );
 }
 
 // DEV-174

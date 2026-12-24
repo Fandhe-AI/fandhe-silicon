@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-mod part;
+pub(crate) mod part;
 mod select;
 #[cfg(test)]
 mod tests;

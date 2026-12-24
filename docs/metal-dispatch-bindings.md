@@ -27,7 +27,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -- | ---------- |
 | `Device::memory()`・`Device::queue()` | 包み自身を返す |
 | `allocate` | 内側の device へ渡し、通った確保を識別子と一緒に控える |
-| `dispatch_ex`・`dispatch`・`dispatch_checked` | 内側の同じ口へ渡し、束縛・定数と内側が受けたかを 1 件控える |
+| `dispatch_ex`・`dispatch`・`dispatch_checked`・`dispatch_prechecked` | 内側の同じ口へ渡し、束縛・定数と内側が受けたかを 1 件控える |
 | `submit`・`submit_many`・`submit_ex`・`submit_exportable` | 内側の同じ口へ渡し、通った投入を 1 件控える |
 | `copy_buffer_to_buffer`・`clear_buffer` | 1 件控えて、内側へ渡す |
 | 残りの口（既定の本体のあるものを含む） | 控えずに内側の同じ口へ渡す |
@@ -67,7 +67,7 @@ device に触らない試験:
 | `dispatch_call_probe::pure_tests` | `matching_calls_pass_with_one_or_two_submits` | 段ごとに投入する控えと、1 つの記録先に続けて記録して 1 回で投入する控えの両方が通る |
 | 同上 | `bindings_and_constants_are_compared_per_dispatch` | `offset`・束縛の slot・束縛の個数・定数の slot・定数の値・定数の個数・定数の順・dispatch の数の違いが、それぞれの食い違いになる |
 | 同上 | `allocations_transfers_and_missing_submits_are_detected` | 記録と投入の間の確保、確保の数の違い、先頭の前・途中・末尾の前の識別子の飛び、先頭または末尾の欠け、投入の欠け、コピーとクリアが、それぞれの食い違いになる |
-| 同上 | `every_recording_and_submitting_entry_is_recorded_once` | 試験用の device を包み、dispatch を記録する 3 つの口・投入する口・コピーとクリアを 1 回ずつ呼んだ控えの並び。内側の device が拒んだ dispatch は食い違いになる |
+| 同上 | `every_recording_and_submitting_entry_is_recorded_once` | 試験用の device を包み、dispatch を記録する 4 つの口・投入する口・コピーとクリアを 1 回ずつ呼んだ控えの並び。内側の device が拒んだ dispatch は食い違いになる |
 | 同上 | `an_allocation_inside_the_wrapped_device_shows_as_a_gap` | 最初の確保の前・確保の間・最後の確保の後のどこに包みを通らない確保を 1 件挟んでも、識別子の飛びの食い違いになる |
 | 同上 | `finish_checks_the_calls_only_when_the_output_matched` | 出力の判定が一致でなければ控えに触れずにその判定を返し、一致なら控えを照らす |
 | 同上 | `the_probe_forwards_every_method_of_the_traits` | 共通の crate の `Capabilities`・`Device`・`MemoryOps`・`CommandQueue` のソースにあるどの関数も、包みが内側の同じ名前の関数へ渡す（`memory()`・`queue()` は包み自身を返す） |

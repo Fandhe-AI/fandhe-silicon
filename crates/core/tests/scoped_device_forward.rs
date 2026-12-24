@@ -12,22 +12,26 @@ use fandhe_silicon_core::compute_extension::ComputeExtensionValues;
 use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedErrorNotify};
-use fandhe_silicon_core::execution::PipelineInput;
-use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::execution::{
+    Binding, CommandEncoder, ConstantBinding, DType, OperandSpec, PipelineHandle, PipelineInput,
+};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
-use scoped_device::{Counted, Ports, failable, others, port_failable, port_others};
+use scoped_device::{
+    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others, port_failable, port_others,
+};
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    49 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    51 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 30 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    25 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    27 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 27 * usize::from(cfg!(feature = "graphics"))
 }
@@ -246,6 +250,52 @@ fn values_are_returned_unchanged() {
     );
 }
 
+/// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
+#[test]
+fn a_checked_set_passes_through_the_wrapper_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = __backend_scoped(Box::new(inner));
+    let pipeline = PipelineHandle::__backend_new(3, 9);
+    let buffer = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);
+    let bindings = [Binding::new(2, &buffer, 4)];
+    let bytes = [7u8; 4];
+    let consts = [ConstantBinding::new(5, &bytes)];
+    let declared = [2, 5].map(|slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[1],
+        stride: &[1],
+        alignment: 0,
+    });
+    let Ok(checked) = device
+        .queue()
+        .check_bindings(&pipeline, &bindings, &consts, &declared)
+    else {
+        panic!("the set passes the checks");
+    };
+    assert!(std::ptr::eq(checked.pipeline(), &pipeline));
+    assert!(std::ptr::eq(checked.bindings(), &bindings[..]));
+    assert!(std::ptr::eq(checked.constants(), &consts[..]));
+    assert_eq!(checked.__backend_capacity(0), Some(CHECKED_CAPACITY));
+    assert_eq!(checked.__backend_max_buffer_bytes(), CHECKED_LIMIT);
+    device
+        .queue()
+        .dispatch_prechecked(
+            &mut CommandEncoder::__backend_new(1, None),
+            &checked,
+            [2, 3, 5],
+            [7, 11, 13],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(*ops.borrow(), ["check_bindings", "dispatch_prechecked"]);
+    assert_eq!(
+        *args.borrow(),
+        [CHECKED_LIMIT, CHECKED_CAPACITY, 2, 3, 5, 7, 11, 13]
+    );
+}
+
 // DEV-174
 #[test]
 fn a_failed_call_is_copied_into_the_matching_scope() {
@@ -448,7 +498,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    10 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    12 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

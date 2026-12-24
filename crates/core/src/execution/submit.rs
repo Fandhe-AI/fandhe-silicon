@@ -5,7 +5,10 @@
 //! ここには型と trait の形だけを置き、チップ固有の型・unsafe は持たない。
 //! `dispatch` 系・束縛の検査などは本モジュールの範囲の外。
 
-use super::{Binding, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, ThreadgroupMemory};
+use super::{
+    Binding, CheckedBindings, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
+    ThreadgroupMemory,
+};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 
 /// 記録先の識別子の源。背後実装をまたいで、プロセス全体で通し番号にする。0 は払い出さない。
@@ -272,7 +275,8 @@ impl Drop for CommandEncoder {
 ///
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
-/// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
+/// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
+/// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
 /// `submit_many`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
 pub trait CommandQueue {
     /// 記録先を作る。何も投入しない。
@@ -635,6 +639,77 @@ pub trait CommandQueue {
             pipeline,
             bindings,
             consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    /// 引数の宣言を 1 回照らし、通ったパイプライン・束縛・定数の組を返す。`dispatch_prechecked` が受ける。
+    ///
+    /// 既定の本体は `dispatch_checked` と同じ容量（束縛のハンドルの `size()`）・上限（`max_buffer_bytes()`）・順で
+    /// 照らす（BIND-53）。`dispatch_ex` は呼ばない。
+    ///
+    /// # Errors
+    ///
+    /// 宣言の照らしに違反があれば `ContractError::InvalidArgument`（文言の先頭は `C8:`・`C7:`・`C4:`・`C5:`・`C6:`）。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     Binding, CommandEncoder, CommandQueue, OperandSpec, PipelineHandle,
+    /// };
+    /// fn record_twice(
+    ///     queue: &dyn CommandQueue,
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &PipelineHandle,
+    ///     bindings: &[Binding<'_>],
+    ///     declared: &[OperandSpec<'_>],
+    /// ) -> Result<(), ContractError> {
+    ///     let checked = queue.check_bindings(pipeline, bindings, &[], declared)?;
+    ///     for x in [1, 2] {
+    ///         queue.dispatch_prechecked(encoder, &checked, [x, 1, 1], [1, 1, 1], &[])?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[super::OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        CheckedBindings::__backend_check(
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            |b| Ok(b.buffer.size()),
+            self.max_buffer_bytes(),
+        )
+    }
+
+    /// `check_bindings` が返した組で dispatch を記録する。同じ組を何回でも渡せる。
+    ///
+    /// 既定の本体は、宣言も、組を作った時点の値も照らさず、組の中身と残りの引数をそのまま `dispatch_ex` に渡して 1 回呼ぶ。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では `dispatch_ex` の結果。
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.dispatch_ex(
+            encoder,
+            checked.pipeline(),
+            checked.bindings(),
+            checked.constants(),
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,

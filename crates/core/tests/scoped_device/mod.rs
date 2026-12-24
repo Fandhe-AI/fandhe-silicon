@@ -21,9 +21,9 @@ use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
-    Binding, BindingLayout, CacheKey, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding,
-    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
-    ThreadgroupMemory,
+    Binding, BindingLayout, CacheKey, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps,
+    ConstantBinding, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
+    PipelineInput, SubmitToken, ThreadgroupMemory,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -63,6 +63,12 @@ pub const LIMITS: LimitsTable = LimitsTable {
     max_dispatch_dims: [64, 64, 64],
     max_texture_size: 2048,
 };
+
+/// `Counted::check_bindings` が返す組の、束縛ごとの容量。
+pub const CHECKED_CAPACITY: u64 = 1234;
+
+/// `Counted::check_bindings` が返す組の上限。
+pub const CHECKED_LIMIT: u64 = 5678;
 
 /// 呼ばれた method の名前を順に記録する入れ物。
 pub type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -426,6 +432,47 @@ impl CommandQueue for Counted {
         _: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
         self.op("dispatch_checked");
+        self.result(())
+    }
+
+    /// 組が持つ値は、既定の本体が使う大きさと上限のどちらとも違う `CHECKED_CAPACITY`・`CHECKED_LIMIT`。
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.op("check_bindings");
+        self.result(())?;
+        CheckedBindings::__backend_check(
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            |_| Ok(CHECKED_CAPACITY),
+            CHECKED_LIMIT,
+        )
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        _: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dims: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_prechecked");
+        self.args.borrow_mut().extend(
+            [
+                checked.__backend_max_buffer_bytes(),
+                checked.__backend_capacity(0).unwrap_or(0),
+            ]
+            .into_iter()
+            .chain(dims.map(u64::from))
+            .chain(threads.map(u64::from)),
+        );
         self.result(())
     }
 }
@@ -1781,6 +1828,14 @@ pub fn others() -> Vec<Other> {
     all
 }
 
+/// 束縛も定数も持たない組。包みを通さずに作る。
+fn empty_checked(pipeline: &PipelineHandle) -> CheckedBindings<'_> {
+    match CheckedBindings::__backend_check(pipeline, &[], &[], &[], |_| Ok(0), 0) {
+        Ok(checked) => checked,
+        Err(e) => panic!("the empty set passes the checks: {e:?}"),
+    }
+}
+
 fn base_failable() -> Vec<Failable> {
     #[cfg_attr(
         not(any(feature = "native-blocking-wait", feature = "ext-interop")),
@@ -1833,6 +1888,17 @@ fn base_failable() -> Vec<Failable> {
                 [1, 1, 1],
                 &[],
             )
+        }),
+        ("check_bindings", |d| {
+            d.queue()
+                .check_bindings(&pipeline(), &[], &[], &[])
+                .map(drop)
+        }),
+        ("dispatch_prechecked", |d| {
+            let pipeline = pipeline();
+            let checked = empty_checked(&pipeline);
+            d.queue()
+                .dispatch_prechecked(&mut encoder(), &checked, [1, 1, 1], [1, 1, 1], &[])
         }),
     ];
     #[cfg(feature = "native-blocking-wait")]
