@@ -9442,6 +9442,79 @@ mod tests {
         }
     }
 
+    /// Maxwell・Pascal・Volta の compute capability と、下限のすぐ下の値。
+    const OLD_COMPUTE_CAPABILITIES: [(i32, i32); 9] = [
+        (5, 0),
+        (5, 2),
+        (5, 3),
+        (6, 0),
+        (6, 1),
+        (6, 2),
+        (7, 0),
+        (7, 2),
+        (7, 4),
+    ];
+
+    /// 古い compute capability では、API のある行が全部 `Unsupported`（`NotSupported`・`RuntimeApi`）になる。
+    /// API の無い行と Vulkan が受け持つ行の値は変わらない。probe が通った結果を渡しても同じ（TASK-1498 のポインタ）。
+    #[test]
+    fn old_compute_capabilities_are_not_supported_in_every_row_with_an_api() {
+        let not_supported = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        let passed = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let mut with_api = 0;
+        for row in &CUDA_FEATURE_TABLE {
+            let supported = cuda_capability_of(&snapshot((7, 5), Some(true)), row.feature);
+            let expected = match row.rule {
+                CudaRule::NoApi | CudaRule::ProvidedByVulkan => supported,
+                CudaRule::MinComputeCapability { .. }
+                | CudaRule::CanMapHostMemory
+                | CudaRule::VendorTable(_) => {
+                    assert_ne!(supported.level, CapabilityLevel::Unsupported);
+                    with_api += 1;
+                    not_supported
+                }
+            };
+            for cc in OLD_COMPUTE_CAPABILITIES {
+                for map in [None, Some(false), Some(true)] {
+                    for probe in [None, Some(&passed)] {
+                        assert_eq!(
+                            cuda_capability_with_probe(&snapshot(cc, map), probe, row.feature),
+                            expected,
+                            "{:?} {cc:?} {map:?}",
+                            row.feature
+                        );
+                    }
+                }
+            }
+        }
+        assert!(with_api > 0 && with_api < CUDA_FEATURE_TABLE.len());
+    }
+
+    /// 表に行の無い鍵の値は、compute capability によらない（TASK-1498 のポインタ）。
+    #[test]
+    fn keys_without_a_row_do_not_depend_on_the_compute_capability() {
+        let mut keys = 0;
+        for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            if CUDA_FEATURE_TABLE.iter().any(|row| row.feature == key) {
+                continue;
+            }
+            keys += 1;
+            let current = cuda_capability_of(&snapshot((7, 5), Some(true)), key);
+            for cc in OLD_COMPUTE_CAPABILITIES {
+                assert_eq!(
+                    cuda_capability_of(&snapshot(cc, Some(true)), key),
+                    current,
+                    "{key:?} {cc:?}"
+                );
+            }
+        }
+        assert!(keys > 0);
+    }
+
     /// 規則の下限を下回る compute capability では `Unsupported` になる。
     #[test]
     fn a_rule_below_its_threshold_is_not_supported() {
