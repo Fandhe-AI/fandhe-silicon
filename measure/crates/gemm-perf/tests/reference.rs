@@ -66,6 +66,16 @@ fn manifest_is_written_last() {
 }
 
 #[test]
+fn manifest_loads_without_checking_reference_files() {
+    let dir = work_dir("unchecked-reference");
+    let written = write_references(&dir, &[ROW]).unwrap();
+    std::fs::write(&written[0].path, "zzq9").unwrap();
+    assert_eq!(load_manifest(&dir).unwrap(), written);
+    std::fs::remove_file(&written[0].path).unwrap();
+    assert_eq!(load_manifest(&dir).unwrap(), written);
+}
+
+#[test]
 fn edited_manifest_is_rejected() {
     let dir = work_dir("edited-manifest");
     write_references(&dir, &[ROW]).unwrap();

@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -230,4 +231,65 @@ fn existing_plan_is_not_overwritten() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "kept");
+}
+
+/// 副命令と引数をそのまま渡して bin を起動する。
+fn run_raw(arguments: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gemm-perf"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn bin_failure_prints_one_fixed_line_without_values_or_paths() {
+    let dir = work_dir("stderr");
+    let out = dir.join("zzq9-plan.json");
+    let check = |output: Output, code: i32, expected: &str| {
+        assert_eq!(output.status.code(), Some(code), "{expected}");
+        assert!(output.stdout.is_empty(), "{expected}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr, format!("error: {expected}\n"));
+        assert_eq!(stderr.lines().count(), 1);
+        assert!(!stderr.contains("zzq9"), "{stderr}");
+        assert!(!stderr.contains(dir.to_str().unwrap()), "{stderr}");
+    };
+
+    // 全部そろった引数から 1 か所だけを変える。
+    let changed = |name: &str, value: &'static str| {
+        let mut arguments = ARGUMENTS;
+        arguments.iter_mut().find(|a| a[0] == name).unwrap()[1] = value;
+        run_plan(&arguments, &out)
+    };
+    let added = |extra: [&'static str; 2]| {
+        let mut arguments = ARGUMENTS.to_vec();
+        arguments.push(extra);
+        run_plan(&arguments, &out)
+    };
+    check(added(["--zzq9", "1"]), 2, "usage: unknown argument");
+    check(added(["--cold", "1"]), 2, "usage: duplicate argument");
+    check(changed("--kind", "zzq9"), 2, "usage: unknown plan kind");
+    check(
+        changed("--limit-secs", "zzq9"),
+        2,
+        "usage: a limit must be <row>=<secs>",
+    );
+
+    let mut raw: Vec<&OsStr> = vec!["plan".as_ref()];
+    raw.extend(ARGUMENTS.iter().flatten().map(OsStr::new));
+    raw.push("--out".as_ref());
+    check(run_raw(&raw), 2, "usage: missing value");
+    check(
+        run_raw(&["zzq9".as_ref()]),
+        2,
+        "usage: expected plan or reference",
+    );
+    assert!(!out.exists());
+
+    std::fs::write(&out, "kept").unwrap();
+    check(
+        run_plan(&ARGUMENTS, &out),
+        1,
+        "io: cannot create the plan file",
+    );
 }
