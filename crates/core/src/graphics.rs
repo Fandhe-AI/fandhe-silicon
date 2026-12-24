@@ -1567,6 +1567,11 @@ mod multisample;
 pub use multisample::{MultisampleState, check_multisample_count_match, check_multisample_state};
 mod vertex_format;
 pub use vertex_format::{VertexFormat, VertexShaderInput, VertexShaderScalar};
+mod vertex_layout;
+pub use vertex_layout::{
+    VERTEX_STRIDE_ALIGNMENT, VertexAttribute, VertexBufferLayout, VertexInputLimits, VertexStep,
+    VertexStepMode, validate_vertex_buffers,
+};
 mod blend;
 pub use blend::{
     BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetState, ColorWrites,
