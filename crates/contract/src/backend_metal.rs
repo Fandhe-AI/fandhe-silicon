@@ -37244,8 +37244,53 @@ mod imp {
                     }
                     assert_eq!(recorded(), [1]);
                 }
+
+                // 読み戻しの待ちの間のバッファへの写しは拒む。
+                let busy = guarded(&device, need);
+                let mut clearing = device.create_encoder();
+                assert_eq!(device.clear_buffer(&mut clearing, &busy, 0, need), Ok(()));
+                let held = HeldCommits::new(&device);
+                let token = device.submit(clearing, &[]).expect("clear");
+                let reads = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&reads);
+                device.download_async(
+                    &busy,
+                    0,
+                    16,
+                    Box::new(move |read| sink.lock().expect("sink").push(read)),
+                );
+                assert!(reads.lock().expect("reads").is_empty());
+                assert_eq!(
+                    device.copy_target_to_buffer(&mut encoder, &target, &busy, 0),
+                    Err(invalid(PENDING_READ))
+                );
+                assert_eq!(recorded(), [1]);
+                drop(held);
+                wait(&device, token);
+                until(|| {
+                    device.poll(token);
+                    !reads.lock().expect("reads").is_empty()
+                });
+
                 wait(&device, device.submit(encoder, &[]).expect("submit"));
                 assert!(contents(&device, &dst).iter().all(|b| *b == 0));
+
+                // ロストの後の記録は `DeviceLost` で、記録先は変わらない。
+                #[cfg(feature = "fault-injection")]
+                {
+                    use fandhe_silicon_core::fault::{HookFault, inject};
+                    let mut encoder = record(&device, &target, &dst, 0);
+                    let loss = HookFault::DeviceLost(DeviceLostReason::Unknown);
+                    assert_eq!(inject(device.fault_hooks(), loss), Ok(()));
+                    let lost = ContractError::DeviceLost {
+                        generation: device.current_generation(),
+                    };
+                    assert_eq!(
+                        device.copy_target_to_buffer(&mut encoder, &target, &dst, 0),
+                        Err(lost)
+                    );
+                    assert_eq!(recorded(), [1]);
+                }
             }
 
             // TEX-13
