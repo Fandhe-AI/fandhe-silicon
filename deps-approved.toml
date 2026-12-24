@@ -69,3 +69,11 @@ used_by = ["fandhe-silicon-contract"]
 approved_on = "2026-10-20"
 approval_ref = "#422"
 purpose = "Vulkan の背後実装の device の取得・診断の FFI（ローダは実行時に動的に読み込む）"
+
+[[approval]]
+name = "libloading"
+version = "=0.9.0"
+used_by = ["fandhe-silicon-contract"]
+approved_on = "2026-12-22"
+approval_ref = "#1903"
+purpose = "GL の背後実装で EGL のライブラリを実行時に開き、関数の番地を引く（wasm32 以外だけ）"

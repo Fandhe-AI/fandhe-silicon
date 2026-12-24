@@ -7,10 +7,10 @@
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| feature | `backend-gl = ["contract-core"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
+| feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`）・`wgl`・`adapter`・`gl`・`version` の 5 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/display.rs` |
-| 外部の依存 | `backend-gl` が有効にする外部の依存は無い | `grep -n '^backend-gl' crates/contract/Cargo.toml` |
+| 子 | `egl`（中に `display`）・`wgl`・`adapter`・`gl`・`texture`・`version` の 6 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/display.rs` |
+| 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
 
@@ -22,6 +22,7 @@
 | `wgl` | `target_os = "windows"` | 在る | 無い | 無い（同上） |
 | `adapter` | なし | 在る | 在る | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
+| `texture` | なし | 在る | 在る | 無い（同上） |
 | `version` | なし | 在る | 在る | 無い（同上） |
 | `checks`・`simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
 
@@ -47,6 +48,19 @@
 - 失敗は `OpenFailure` で、どれも `ContractError::DeviceUnavailable` になる（`every_failure_is_device_unavailable_with_its_reason_and_cause`）
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::egl::display`。
+
+### EGL の呼び出し
+
+`crates/contract/src/backend_gl/egl.rs` にある。
+
+| 型・関数 | 事実 | 試験（`backend_gl::egl::tests`） |
+| -------- | ---- | ---- |
+| `Functions` | EGL の関数ポインタの表。`eglGetError`・`eglQueryString`・`eglGetDisplay` が無ければ失敗、`eglGetPlatformDisplay` は無くてもよい。開いたライブラリは、プロセスが終わるまで閉じない | `a_library_that_does_not_exist_is_not_opened`・`a_library_without_the_functions_is_a_failure` |
+| `NativeDisplay` | ウィンドウシステムへの接続。`unsafe fn` の `new` で作る。得た `Display` は、もとの接続より長く生きない | `each_route_passes_its_pointer_and_terminated_attributes` |
+| `open` | ライブラリを開き、経路を選んで display を得る。初期化はしない | — |
+
+- 試験は模擬の関数ポインタを使い、EGL のライブラリを開かない
+- 経路と接続の種類が合わないとき、`eglGetPlatformDisplay` が無いときは、呼ばずに失敗を返す（`a_missing_platform_function_or_another_window_system_is_not_called`）
 
 ## GL の関数の表と印
 
@@ -111,7 +125,7 @@
 | `make gl-target-check` | `scripts/gl-target-check.sh` | `x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で、在る子は private のエラー（`E0603`）、無い子は解決できないエラー（`E0432`）になることを行ごとに照らす | `make gl-target-check` | 手元と CI（`verify` ジョブ） |
 | `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元と CI（`verify` ジョブ） |
 
-- `make gl-target-check` は型検査だけでリンクしない。target が未導入のときは終了コード 2 で止まる
+- `make gl-target-check` は型検査だけでリンクしない。2 つの target の依存を先に取得する。target が未導入のときと、依存を取得できないときは終了コード 2 で止まる
 - `make gl-target-check` の回帰テストは `make test-gl-target-check`（`scripts/test-gl-target-check.sh`）
 - `make gl-windows-clippy` の回帰テストは `make test-gl-windows-clippy`（`scripts/test-gl-windows-clippy.sh`）
 
@@ -126,6 +140,7 @@
 ## 関連
 
 - [unsafe-policy](unsafe-policy.md)
+- [gl-texture-create](gl-texture-create.md)
 - [contract-backend-set](contract-backend-set.md)
 - [wasm32-backend-check](wasm32-backend-check.md)
 - [contract-feature-check](contract-feature-check.md)
