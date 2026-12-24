@@ -63,3 +63,36 @@ cargo test -p fandhe-silicon-core --all-features --test dispatch_checked_default
 cargo test -p fandhe-silicon-core --doc execution::submit
 cargo test -p fandhe-silicon-contract --all-features --lib -- dispatch_call_probe
 ```
+
+## 完了の条件の確かめ（TASK-569 の補い 2/2）
+
+1/2（squash は `e539a43f10185791c7fb2bcd3bffd268a298ea23`、PR `#22979`）を含むコミット `f90b9e42a45b9b55ba30d4cbbc47297207018109` で実行した結果。
+
+### コマンドと結果
+
+| コマンド | 終了コード | passed / failed / ignored |
+| -------- | ---------- | ------------------------- |
+| 「確かめ方」の 1 つ目（`device_trace_ops`） | 0 | 10 / 0 / 0 |
+| 同（`dispatch_checked_default`） | 0 | 17 / 0 / 0 |
+| 同（`scoped_device_forward`） | 0 | 12 / 0 / 0 |
+| 同（`validation_layer_checks`） | 0 | 24 / 0 / 0 |
+| 同（`validation_layer_forward`） | 0 | 13 / 0 / 0 |
+| 「確かめ方」の 2 つ目（`test result:` の 1 行目） | 0 | 5 / 0 / 0 |
+| 同（2 行目） | 0 | 12 / 0 / 0 |
+| 「確かめ方」の 3 つ目 | 0 | 9 / 0 / 0 |
+| `cargo test -p fandhe-silicon-contract --no-default-features --features test-support --doc memory_free_doctest`（1 行目） | 0 | 1 / 0 / 0 |
+| 同（2 行目。`BufferHandle` の `compile_fail` の試験） | 0 | 3 / 0 / 0 |
+
+「確かめ方」の 1 つ目の出力にある行。
+
+```text
+test check_bindings_rejects_over_capacity_and_over_limit ... ok
+```
+
+### CI の run
+
+1/2 の squash を祖先に持つ main の push の CI。
+
+| run | headSha | 結論 |
+| --- | ------- | ---- |
+| `51517320635` | `e9013286a6479f6380db1de3069242f869e0c613` | success |
