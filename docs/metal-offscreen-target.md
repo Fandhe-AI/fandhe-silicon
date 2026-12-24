@@ -162,3 +162,11 @@ ok: 4 profile(s) checked, no judged crates (judged=0)
 - 作成の 2 つの口は、幅・高さを照らす前にロストを照らし、ロストの後は呼んだ時点の `generation()` を載せた `DeviceLost` を返す。照らす順と失敗の値の所在は [metal-offscreen-checks](metal-offscreen-checks.md)（TASK-382）
 - 「描画先の作成と描画の口（1/3）」の「色は `create_offscreen_target` を呼んで作る」は、今のコードと違う。2 つの口は、照らし終えた内容を受ける `new_target` を共有して色のテクスチャを作る。色のテクスチャの形と、2 つの handle の世代が同じことは変わらない
 - 確かめ方: `grep -n 'fn offscreen_target_request\|fn new_target' crates/contract/src/backend_metal.rs`
+
+## 今の値の補い（base 336ad85b）
+
+記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
+
+- 「描画先の作成と描画の口（1/3）」の「残りのメソッドのうち `Result` を返すものは、引数を検査せずに `Unsupported` を返す」は、今のコードと違う。`draw`・`draw_ex` は描画を記録し（[metal-render-draw](metal-render-draw.md)）、単体試験のビルドの `submit_render` は記録を投入する（[metal-render-submit](metal-render-submit.md)）。それ以外のビルドの `submit_render` は `Unsupported` を返す
+- `copy_target_to_buffer` は、ロストと描画先の device の食い違いを照らしてから `Unsupported` を返す
+- `Unsupported` を返すままのメソッドの確かめ方: `grep -n 'graphics_unsupported("' crates/contract/src/backend_metal.rs`
