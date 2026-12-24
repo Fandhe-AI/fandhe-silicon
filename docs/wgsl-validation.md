@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ファイル | `crates/core/src/wgsl/` の `validate.rs`・`validate_flow.rs`・`validate_index.rs`・`validate_types.rs`・`validate_layout.rs`・`validate_accept.rs`・`validate_builtin.rs`・`validate_usage.rs`・`validate_entry.rs`・`validate_uniformity.rs`・`uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs`・`validate_compute.rs`。module の中の試験は `validate_tests.rs` と各ファイルの `tests` |
 | 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏 |
 | 公開しないもの | 上の module は crate の中だけ。公開するのは次節の名前だけ |
-| 呼び出し元 | `create_pipeline` など本番の経路からは呼ばれていない |
+| 呼び出し元 | CUDA の背後実装の `Wgsl` の入力が、作る操作で `validate_compute_for_slots`、`compile_diagnostics` で `compile_diagnostics_for_slots` を呼ぶ（[cuda-wgsl-input.md](./cuda-wgsl-input.md)）。ほかの背後実装と描画の操作からは呼ばれていない |
 
 ## 公開の入口
 
@@ -27,6 +27,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 失敗は位置つきの診断 1 件で、`ArtifactRejected` に写せる。入力の断片を載せない。受けない束縛の `Unsupported` は診断が空で、`Display` は拒否の値の文を出す
 - 入口点ごとに届く関数と、宣言ごとの段の和を求める
 - 全部の関数の本体を型づけの流れで 1 回たどる
+- 規則はモジュールの全部の入口点に当てる。選んだ入口点のほかの入口点の違反も拒否する
 - 手数に上限があり、超えると固定の句で拒否する。panic せず、新しい再帰を持たない
 
 ## 検証の中身
@@ -40,7 +41,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `validate_accept.rs` | 宣言と本体に現れる型・リテラル・呼び出しの結果の型を、型・空間・テクスチャ・`atomic` の受理の規則へ渡す |
 | `validate_builtin.rs` | 組み込み関数の呼び出しを受理の規則へ渡す。一様な制御流を要する語は、一様性の解析が要件を照らす語だけ受理し、ほかは拒否 |
 | `validate_usage.rs` | 入口点から届く `var` の `@group`・`@binding` の重なり、`var<immediate>` の 2 つ以上の使用、fragment 以外から届く `discard` |
-| `validate_entry.rs` | 全部の段の入口点の入出力。`@location`・`@builtin` の束縛・型・重なり、`@blend_src`・`@per_primitive`、task・mesh の出力、レイの段の `@incoming_payload` |
+| `validate_entry.rs` | 全部の段の入口点の入出力。`@location`・`@builtin` の束縛・型・重なり、`@blend_src`・`@per_primitive`、task・mesh の出力、レイの段の `@incoming_payload`。頂点の入口点に `@builtin(position)` の出力が無いことと、fragment 以外の入口点の `@early_depth_test` は拒否する |
 | `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
 | `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
 
@@ -60,6 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | module の中 | `validate_tests.rs` と各ファイルの `tests`（拒否 1 つ・受理 1 つ以上） |
 | `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 9 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
+| `crates/core/tests/wgsl_render_validation.rs` | 3 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。compute の入口点を選んだ検証が、同じモジュールの描画の入口点の誤りを位置つきの診断 1 件で返すこと |
 | `crates/contract/tests/wgsl_validation_front.rs` | 4 件。`crates/contract/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device・背後実装には触れない |
 
 `crates/core/tests/wgsl_validation.rs` の最上位:
