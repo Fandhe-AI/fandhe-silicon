@@ -9,7 +9,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
-/// device を作るときに部品へ渡す、記述子の値。
+/// device を作るときに部品へ渡す、記述子の値。`flags` は `InstanceFlags::effective` を当てた値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PartContext {
     pub(crate) flags: InstanceFlags,
@@ -51,5 +51,5 @@ pub(crate) trait AdapterPart: Capabilities + Send + Sync {
     ) -> Result<Box<dyn Device>, ContractError>;
 }
 
-/// 部品を作る関数の形。失敗は理由の文字列で返し、束ねる側が `DeviceUnavailable` に包む。
+/// 部品を作る関数の形。引数の `flags` は `InstanceFlags::effective` を当てた値。失敗は理由の文字列で返し、束ねる側が `DeviceUnavailable` に包む。
 pub(crate) type PartCtor = dyn Fn(&InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String>;
