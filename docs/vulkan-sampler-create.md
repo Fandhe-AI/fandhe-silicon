@@ -78,7 +78,7 @@ c は、device の作成で異方性の機能を有効にしていないので�
 | `rejected_descriptors_return_their_errors_without_skipping_an_identifier` | 記述子の値の拒否 7 種が `InvalidArgument`（欄の名前入り）、能力の 4 行が `CapabilityInsufficient`（`required` は S1、`actual` は device の問合せの値）、拒否の後の作成の識別子が飛ばない |
 | `creation_stops_at_exactly_the_sampler_allocation_limit` | 作れた数がちょうど `CapacityExceeded` の `capacity`、上限の後も同じ値を返す |
 
-前提: 実効の版が 1.3 以上の device（1.3 未満では `textures()` が `None` で試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。サンプラーの破棄の操作は公開しないので、試験は handle を解放しない。
+前提: 実効の版が 1.3 以上の device（1.3 未満では、`Profile::ComputeOnly` の `textures()` が `None`、`Profile::Graphics` の request が `DeviceUnavailable` で、試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。サンプラーの破棄の操作は公開しないので、試験は handle を解放しない。
 
 件数だけを確かめるコマンド（`5 ignored` で通る）:
 
@@ -123,7 +123,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection 
 
 ### device の要る 5 本
 
-どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では `textures()` が `None` になり、試験は落ちる。
+どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では、`Profile::ComputeOnly` の device の `textures()` が `None`、`Profile::Graphics` の `request` が `DeviceUnavailable` になる（描画の device の要件は [vulkan-graphics-device](vulkan-graphics-device.md)）。試験は `textures()` の `None` で落ちる（先頭の 1 本も `Profile::ComputeOnly` を先に照らす）。
 
 5 本をまとめて流す。
 
