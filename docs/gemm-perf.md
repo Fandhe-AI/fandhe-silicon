@@ -10,6 +10,9 @@
 | 試験 | `crates/core/tests/parity_gemm_perf.rs` |
 | 計画と参照の書き出し | `measure/crates/gemm-perf/`（package `measure-gemm-perf`、bin `gemm-perf`） |
 | 同じく試験 | `measure/crates/gemm-perf/tests/`・`src/reference.rs` の単体試験 |
+| 子の起動 | `measure/crates/gemm-perf/src/launch.rs` |
+| 門の結果の照らし | `measure/crates/gemm-perf/src/gatelog.rs` |
+| 1 セルの結果の読み | `measure/crates/gemm-perf/src/raw.rs` |
 
 ## 1 セルの枠
 
@@ -128,6 +131,79 @@ path で依存するのは core（`test-support`）と `measure-perf` だけ。
 ```bash
 cargo run --release --manifest-path measure/Cargo.toml -p measure-gemm-perf --locked -- reference --rows <行,行…> --out-dir <ディレクトリ>
 ```
+
+## 子の起動
+
+`launch` はライブラリの部品で、bin の副命令は持たない。`run_child` は絶対パスの実行ファイルを、シェルを介さず引数の配列で起動する。
+標準入力は空で、標準出力と標準エラーは呼び出し側が渡すファイルに書かせる。
+
+### 子に渡る環境変数
+
+子の環境は空から作り、`ChildSpec` の `env` に並べた変数だけを持つ。`child_env` は次の順に組む。
+
+| 変数 | 値 |
+| ---- | -- |
+| `PASSED_ENV`（`PATH`・`HOME`・`TMPDIR`・`DEVELOPER_DIR`） | 引く関数が返したものだけを、その値で |
+| `MTL_DEBUG_LAYER` | `0` |
+| 呼び出し側が足す変数 | 渡した値 |
+
+`run_child` は、同じ名が 2 回ある環境と、`MTL` で始まる名（値が `0` の `MTL_DEBUG_LAYER` を除く）がある環境を、起動せずに `Launch` で断る。
+`child_env` 自体は名前を検査しない。
+
+### 終わり方
+
+| 状況 | 返る値 |
+| ---- | ------ |
+| 終了コード 0 | `ChildEnd::Success` |
+| 0 以外の終了コード、またはシグナル | `ChildEnd::Failure` |
+| 上限を過ぎた（子を止めて回収する） | `ChildEnd::TimedOut` |
+| 相対パス・断る環境・起動の失敗・待ちの失敗・時計の読みの失敗 | `ToolError::Launch` |
+
+止めるのは起動した子だけで、子が起こした孫は止めない。プロセスの一覧も外部のコマンドも使わない。
+
+`read_probe` は `<script> probe` を `child_env` の環境で起動し、標準出力を作業のディレクトリの新しいファイル（`probe-<番号>.stdout`・`.stderr`）に受けて環境の断面にする。
+起動の失敗・0 以外の終了・上限・64 KiB を超える出力・断面にできない出力は `Session`、ファイルを作れないときは `Io`。
+
+| 振る舞い | 対応する試験 |
+| -------- | ------------ |
+| 子に渡るのは上の表の変数だけ | `child_sees_only_the_allowed_environment`・`debug_layer_is_passed_as_zero` |
+| 断る環境では子を起動しない | `own_mtl_variables_are_rejected` |
+| 相対パスは断る | `relative_program_is_rejected` |
+| 0 以外の終了とシグナルは失敗 | `non_zero_exit_is_a_failure` |
+| 上限で子を止める | `child_is_stopped_at_the_limit` |
+| probe の出力を断面にし、失敗はエラーにする | `probe_output_becomes_a_snapshot`・`failing_probe_is_an_error` |
+
+## 門の結果の照らし
+
+`gatelog::parse` は、門の run の標準出力を 1 つに集めたバイト列を行ごとに読む。
+
+- 結果の行は `cell=` を含む行で、`cell=` から行末までを、`GateCellResult` の表示のキー（`cell`・`compared`・`exceeded`・`non_finite`・`bit_mismatches`・`max_abs_diff`・`sha256`・`validation`）がこの順で空白 1 つ区切りの形として読む
+- カーネルの行は、結果の行の後に最初に来る `source_sha256=`（`g1`・`g2`・`g5`）か `metallib_sha256=`（`g7`）で始まる行
+- ほかの行は飛ばす。`g1`・`g2`・`g5`・`g7` の `f16acc` でないセルの結果の行は、書式を見た後に飛ばす
+
+`require_all` は、渡した行と `ARMS` の全部のセルを照らして `GateTable` を返す。次はすべて `ToolError::Gate`。
+
+| 断る条件 | 対応する試験 |
+| -------- | ------------ |
+| 1 行に `cell=` が 2 つ以上、キー・区切り・値の書式の違い、余り、知らない識別名 | `malformed_lines_are_rejected` |
+| カーネルの行が無い、種類が腕と違う、値の綴りが違う | `malformed_lines_are_rejected` |
+| 同じセルが 2 回ある | `duplicate_cell_is_rejected` |
+| 要るセルが無い、行の指定が空 | `missing_cell_is_rejected` |
+| `exceeded` か `non_finite` が 0 でない、`validation=off` | `validation_off_is_not_a_match` |
+| `g1`・`g2` の sha256 が WGSL の値と違う、`g5` が MSL の値と違う | `mismatched_kernel_digest_is_rejected` |
+| `g7` の sha256 が行の間でそろわない | `differing_metallib_digests_are_rejected` |
+
+読める形は `result_after_the_test_name_is_parsed`・`gate_lines_are_parsed` が確かめる。
+
+### 1 セルの結果の読み
+
+`raw::parse` は 1 セルの枠が書く 1 行の JSON を読む。次はすべて `ToolError::Record`。
+
+- キーの集まりと順の違い、型の違い、書式の名前の違い、`release` でないビルド、受けないセル
+- `submissions` の数が `counts` の合計と違う、要素が 3 つでない、`gpu_ns` の `null` と整数の混在
+- device の名前が 1〜128 バイトの ASCII の印字文字でない、または `"`・`\` を含む
+
+対応する試験は `raw_line_round_trips_from_the_core_report`・`raw_line_with_a_changed_key_is_rejected`。
 
 ## 確かめ方
 
