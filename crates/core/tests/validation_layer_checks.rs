@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
-use fandhe_silicon_core::execution::{Binding, CommandEncoder, PipelineHandle};
+use fandhe_silicon_core::execution::{
+    Binding, CheckedBindings, CommandEncoder, DType, OperandSpec, PipelineHandle,
+};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
@@ -168,13 +170,39 @@ fn copy_buffer_to_buffer_checks_the_source_then_the_destination() {
     assert_eq!(count(&ops, "copy_buffer_to_buffer"), 2);
 }
 
-/// `dispatch` の 3 つの操作を、束縛の並びを変えて呼ぶ。
+/// 束縛を受ける 5 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作る。
 fn dispatch_all(
     layer: &ValidationLayer,
     bindings: &[Binding<'_>],
 ) -> Vec<(&'static str, Result<(), ContractError>)> {
     let queue = layer.queue();
+    let made_for = pipeline();
+    let declared: Vec<_> = bindings
+        .iter()
+        .map(|b| OperandSpec {
+            slot: b.slot,
+            dtype: DType::U32,
+            shape: &[1],
+            stride: &[1],
+            alignment: 0,
+        })
+        .collect();
+    let checked =
+        CheckedBindings::__backend_check(&made_for, bindings, &[], &declared, |_| Ok(8), 8);
+    let Ok(checked) = checked else {
+        panic!("the set passes the checks");
+    };
     vec![
+        (
+            "check_bindings",
+            queue
+                .check_bindings(&made_for, bindings, &[], &declared)
+                .map(drop),
+        ),
+        (
+            "dispatch_prechecked",
+            queue.dispatch_prechecked(&mut encoder(), &checked, [1, 1, 1], [1, 1, 1], &[]),
+        ),
         (
             "dispatch",
             queue.dispatch(&mut encoder(), &pipeline(), bindings, [1, 1, 1]),
@@ -692,6 +720,8 @@ fn every_checked_operation_is_listed_once() {
         "dispatch",
         "dispatch_ex",
         "dispatch_checked",
+        "check_bindings",
+        "dispatch_prechecked",
         "resolve_query_set",
     ];
     #[cfg(feature = "native-blocking-wait")]
@@ -719,11 +749,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 17);
+        assert_eq!(actual.len(), 19);
     }
     assert_eq!(
         actual.len(),
-        7 + usize::from(cfg!(feature = "native-blocking-wait"))
+        9 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );
