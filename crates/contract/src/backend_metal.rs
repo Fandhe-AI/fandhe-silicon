@@ -116,13 +116,13 @@ use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
-use fandhe_silicon_core::execution::BindingLayout;
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, CacheKey, DType, FunctionConstant, FunctionConstantValue,
     GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandBinding,
     OperandConstant, OperandSpec, PipelineInput, SubmitToken, required_bytes,
     validate_dispatch_operands,
 };
+use fandhe_silicon_core::execution::{Binding, BindingLayout, CheckedBindings};
 use fandhe_silicon_core::execution::{
     QUERY_SIZE, validate_query_resolve, validate_query_set_count,
 };
@@ -3123,6 +3123,39 @@ fn check_handle_record(
         ));
     }
     Ok(buffer_len)
+}
+
+/// 照らしを通った組が持つ、作った時点の値を、いまの値と照らす（BIND-17）。
+///
+/// device の識別子（違えば `DeviceMismatch`）、上限、束縛ごとの容量の順に見る。上限か容量が違えば `InvalidArgument`。
+/// `capacity` は束縛の並びの順に 1 件 1 回ずつ呼び、いまの容量（ハンドルの照合を含む）を返す。その `Err` はそのまま返す。
+/// 組を作る口は、容量と上限を呼び出し側から受け取る。いまの値と違う値で作った組は、ここで拒まれる。
+/// 引数の宣言は照らさない。device に触らない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_prechecked_record(
+    checked: &CheckedBindings<'_>,
+    device_id: u64,
+    max_buffer_bytes: u64,
+    capacity: impl Fn(&Binding<'_>) -> Result<u64, ContractError>,
+) -> Result<(), ContractError> {
+    if checked.__backend_device_id() != device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if checked.__backend_max_buffer_bytes() != max_buffer_bytes {
+        return Err(ContractError::InvalidArgument(
+            "checked bindings were made with a different max_buffer_bytes".into(),
+        ));
+    }
+    for (index, binding) in checked.bindings().iter().enumerate() {
+        let current = capacity(binding)?;
+        if checked.__backend_capacity(index) != Some(current) {
+            return Err(ContractError::InvalidArgument(format!(
+                "slot {}: checked bindings were made with a different buffer length",
+                binding.slot
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// 引数の宣言を C8、C7、C4、C5、C6 の順に照らす。
@@ -19381,12 +19414,12 @@ mod imp {
         RecordedBuffer, ReflectedDataType, SizePool, Submissions, TransferEntry, TransferOperand,
         TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
         check_dispatch_args, check_handle_record, check_layout_matches_declared,
-        check_recorded_buffers, check_recorded_transfers, check_reflected_operands,
-        check_required_function_constants, check_token_owner, check_unique_slots,
-        classify_pipeline_input, classify_reflected_buffer, compile_plan, drive_table_with,
-        driven_generation, encode_plan, finish_all, group_state_of, needs_specialization,
-        observe_buffer, precheck_submit, precheck_submit_many, prepare_constants, register_table,
-        remove_issued, retire, split_record_segments, take_next,
+        check_prechecked_record, check_recorded_buffers, check_recorded_transfers,
+        check_reflected_operands, check_required_function_constants, check_token_owner,
+        check_unique_slots, classify_pipeline_input, classify_reflected_buffer, compile_plan,
+        drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
+        needs_specialization, observe_buffer, precheck_submit, precheck_submit_many,
+        prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
     };
     use super::{
         CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
@@ -23623,6 +23656,22 @@ mod imp {
             f(entry)
         }
 
+        /// ハンドルを `with_buffer` と `check_handle_record` で照合し、バッファの実際の長さを返す。錠は取らない。
+        fn bound_capacity(
+            &self,
+            buffers: &Buffers,
+            handle: &BufferHandle,
+        ) -> Result<u64, ContractError> {
+            self.with_buffer(buffers, handle, |entry| {
+                check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )
+            })
+        }
+
         /// `with_buffer` と同じ照らしの後に、確かめていない解決先でないことを照らして `f` を呼ぶ。
         ///
         /// ホストの読み書き（`upload`・`download_*`）が使う。確かめていない解決先は、用途・使用中・範囲の照らしより前に
@@ -24467,6 +24516,66 @@ mod imp {
             self.limits.max_buffer_bytes
         }
 
+        // TASK-437 のポインタ。
+        /// 引数の宣言を C8、C7、C4、C5、C6 の順に 1 回照らし、通った組を返す（BIND-16）。
+        ///
+        /// 容量・上限・ハンドルの照合と拒む順は `dispatch_checked` と同じ。組は、その容量と上限を持つ。
+        /// `pipeline` は照らさない。別の device のものは `dispatch_prechecked` が `DeviceMismatch` で返す。
+        fn check_bindings<'a>(
+            &self,
+            pipeline: &'a PipelineHandle,
+            bindings: &'a [fandhe_silicon_core::execution::Binding<'a>],
+            consts: &'a [fandhe_silicon_core::execution::ConstantBinding<'a>],
+            declared: &[OperandSpec<'_>],
+        ) -> Result<fandhe_silicon_core::execution::CheckedBindings<'a>, ContractError> {
+            self.check_not_lost()?;
+            let buffers = self.lock_buffers();
+            fandhe_silicon_core::execution::CheckedBindings::__backend_check(
+                pipeline,
+                bindings,
+                consts,
+                declared,
+                |binding| self.bound_capacity(&buffers, binding.buffer),
+                self.limits.max_buffer_bytes,
+            )
+        }
+
+        // TASK-437 のポインタ。
+        /// 組が持つ device の識別子・上限・束縛ごとの容量をいまの値と照らし、通ったら `dispatch_ex` を 1 回呼んで
+        /// その結果を返す（BIND-17）。照らしは呼び出しのたびに行い、引数の宣言は照らさない。
+        ///
+        /// 識別子が違えば `DeviceMismatch`、上限か容量が違えば `InvalidArgument`。束縛のハンドルの照合の結果は
+        /// `dispatch_checked` と同じ。どの拒否も `dispatch_ex` を呼ばず、記録先を変えない。
+        fn dispatch_prechecked(
+            &self,
+            encoder: &mut CommandEncoder,
+            checked: &fandhe_silicon_core::execution::CheckedBindings<'_>,
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            {
+                // 表の錠は 1 回だけ取る。`dispatch_ex` も同じ錠を取るので、呼ぶ前に放す。
+                let buffers = self.lock_buffers();
+                check_prechecked_record(
+                    checked,
+                    self.id,
+                    self.limits.max_buffer_bytes,
+                    |binding| self.bound_capacity(&buffers, binding.buffer),
+                )?;
+            }
+            self.dispatch_ex(
+                encoder,
+                checked.pipeline(),
+                checked.bindings(),
+                checked.constants(),
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
         // TASK-436 のポインタ。
         /// 引数の宣言を C8、C7、C4、C5、C6 の順に照らし、通ったら `dispatch_ex` を 1 回呼んでその結果を返す。
         ///
@@ -24514,14 +24623,7 @@ mod imp {
                             "binding position is out of range".into(),
                         ));
                     };
-                    self.with_buffer(&buffers, binding.buffer, |entry| {
-                        check_handle_record(
-                            binding.buffer.__backend_generation(),
-                            binding.buffer.size(),
-                            entry.generation,
-                            entry.allocation_len,
-                        )
-                    })
+                    self.bound_capacity(&buffers, binding.buffer)
                 };
                 check_declared_operands(
                     declared,
@@ -49097,6 +49199,403 @@ mod dispatch_checked_tests {
             Ok(u64::MAX)
         });
         assert!(starts_with(result, "C8:"));
+    }
+}
+
+/// 宣言と束縛の組を固定の種から順に作る（試験専用）。同じ件数なら毎回同じ列になる。
+#[cfg(test)]
+mod operand_cases {
+    use super::*;
+
+    /// 束縛が指すバッファの長さ（バイト）。
+    pub(super) const LENGTHS: [u64; 3] = [16, 1024, 4096];
+    /// 照らしに渡す上限（バイト）。
+    pub(super) const LIMIT: u64 = 1 << 20;
+
+    const SHAPES: [&[u64]; 9] = [
+        &[1],
+        &[4],
+        &[2, 4],
+        &[250],
+        &[256],
+        &[1000],
+        &[0, 4],
+        &[u64::MAX],
+        &[262_145],
+    ];
+    const OFFSETS: [u64; 5] = [0, 4, 16, 1000, 2000];
+    const ALIGNMENTS: [u32; 4] = [0, 4, 16, 64];
+    const CONSTANT_BYTES: [u8; 16] = [0; 16];
+
+    /// 1 件の入力。`bindings` は slot・`LENGTHS` の番号・オフセット。
+    #[derive(Debug)]
+    pub(super) struct Case {
+        pub(super) declared: Vec<OperandSpec<'static>>,
+        pub(super) bindings: Vec<(u32, usize, u64)>,
+        pub(super) constants: Vec<(u32, &'static [u8])>,
+    }
+
+    /// xorshift64。
+    struct Sequence(u64);
+
+    impl Sequence {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(n).expect("n")).expect("below n")
+        }
+
+        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len())]
+        }
+    }
+
+    pub(super) fn generate(count: usize) -> Vec<Case> {
+        let mut seq = Sequence(0x9E37_79B9_7F4A_7C15);
+        (0..count).map(|_| case(&mut seq)).collect()
+    }
+
+    /// slot ごとに宣言と束縛（または定数）を 1 件ずつ作り、3 回に 1 回は、どれか 1 件を重ねるか slot を変える。
+    fn case(seq: &mut Sequence) -> Case {
+        let mut out = Case {
+            declared: Vec::new(),
+            bindings: Vec::new(),
+            constants: Vec::new(),
+        };
+        for slot in (0..4u32).take(1 + seq.below(3)) {
+            // 小さい形を多めに引く。
+            let shape = if seq.below(3) == 0 {
+                seq.pick(&SHAPES)
+            } else {
+                SHAPES[seq.below(3)]
+            };
+            out.declared.push(OperandSpec {
+                slot,
+                dtype: seq.pick(&[DType::F32, DType::U32, DType::F16]),
+                shape,
+                stride: &[],
+                alignment: seq.pick(&ALIGNMENTS),
+            });
+            if slot > 0 && seq.below(4) == 0 {
+                let len = seq.pick(&[4usize, 8, 16]);
+                out.constants.push((slot, &CONSTANT_BYTES[..len]));
+            } else {
+                let offset = seq.pick(&OFFSETS);
+                out.bindings.push((slot, seq.below(LENGTHS.len()), offset));
+            }
+        }
+        if seq.below(3) == 0 {
+            match seq.below(4) {
+                0 => {
+                    let mut again = out.declared[seq.below(out.declared.len())];
+                    again.shape = seq.pick(&SHAPES);
+                    again.alignment = seq.pick(&ALIGNMENTS);
+                    out.declared.push(again);
+                }
+                1 => out
+                    .bindings
+                    .push(out.bindings[seq.below(out.bindings.len())]),
+                2 => out.bindings[0].0 = 9,
+                _ => out
+                    .constants
+                    .push((seq.pick(&[0u32, 9]), &CONSTANT_BYTES[..4])),
+            }
+        }
+        out
+    }
+
+    /// 結果の種類。違反は文の先頭の検査の番号（`C4` など）、通れば `ok`、ほかの `Err` は `other`。
+    pub(super) fn kind(result: &Result<(), ContractError>) -> &'static str {
+        const CHECKS: [&str; 5] = ["C4", "C5", "C6", "C7", "C8"];
+        match result {
+            Ok(()) => "ok",
+            Err(ContractError::InvalidArgument(m)) => CHECKS
+                .into_iter()
+                .find(|id| m.strip_prefix(id).is_some_and(|rest| rest.starts_with(':')))
+                .unwrap_or("other"),
+            Err(_) => "other",
+        }
+    }
+
+    /// `validate_dispatch_operands` の結果。容量は束縛が指すバッファの長さ。
+    pub(super) fn validated(case: &Case) -> Result<(), ContractError> {
+        let bindings: Vec<OperandBinding> = case
+            .bindings
+            .iter()
+            .map(|&(slot, _, offset)| OperandBinding { slot, offset })
+            .collect();
+        let constants: Vec<OperandConstant<'_>> = case
+            .constants
+            .iter()
+            .map(|&(slot, bytes)| OperandConstant { slot, bytes })
+            .collect();
+        validate_dispatch_operands(
+            &case.declared,
+            &bindings,
+            &constants,
+            |b| {
+                let found = case.bindings.iter().find(|(slot, ..)| *slot == b.slot)?;
+                Some(LENGTHS[found.1])
+            },
+            LIMIT,
+        )
+    }
+}
+
+/// 照らしを通った組を作る側と使う側の、device に触らない部分の試験（TASK-437。どの OS でも流れる）。
+#[cfg(test)]
+mod prechecked_record_tests {
+    use super::operand_cases::{Case, LENGTHS, LIMIT, generate, kind, validated};
+    use super::*;
+    use fandhe_silicon_core::execution::{ConstantBinding, PipelineHandle};
+    use fandhe_silicon_core::memory::BufferHandle;
+    use std::cell::RefCell;
+
+    const DEVICE: u64 = 7;
+
+    fn handle(id: u64, size: u64) -> BufferHandle {
+        BufferHandle::__backend_new(1, id, DEVICE, size, BufferUsage::STORAGE)
+    }
+
+    /// `U32` が 1 語の宣言。
+    fn word(slot: u32) -> OperandSpec<'static> {
+        OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &[1],
+            stride: &[],
+            alignment: 0,
+        }
+    }
+
+    /// 識別子が `id` のバッファのいまの長さ。
+    fn length(id: u64) -> u64 {
+        16 * id
+    }
+
+    /// slot 5・3 に識別子 1・2 のバッファを束縛した組を、指定の device のパイプライン・上限・容量で作って `f` に渡す。
+    fn with_set<R>(
+        device_id: u64,
+        limit: u64,
+        capacity: impl Fn(u64) -> u64,
+        f: impl FnOnce(&CheckedBindings<'_>) -> R,
+    ) -> R {
+        let pipeline = PipelineHandle::__backend_new(3, device_id);
+        let (a, b) = (handle(1, length(1)), handle(2, length(2)));
+        let bindings = [Binding::new(5, &a, 0), Binding::new(3, &b, 0)];
+        let checked = CheckedBindings::__backend_check(
+            &pipeline,
+            &bindings,
+            &[],
+            &[word(5), word(3)],
+            |b| Ok(capacity(b.buffer.__backend_id())),
+            limit,
+        );
+        match checked {
+            Ok(checked) => f(&checked),
+            Err(e) => panic!("the set passes the checks: {e:?}"),
+        }
+    }
+
+    /// 組をいまの値（`DEVICE`・`LIMIT`・`length`）と照らした結果と、容量を引いた識別子の並び。
+    fn run(checked: &CheckedBindings<'_>) -> (Result<(), ContractError>, Vec<u64>) {
+        let seen = RefCell::new(Vec::new());
+        let result = check_prechecked_record(checked, DEVICE, LIMIT, |b| {
+            seen.borrow_mut().push(b.buffer.__backend_id());
+            Ok(length(b.buffer.__backend_id()))
+        });
+        (result, seen.into_inner())
+    }
+
+    #[test]
+    fn a_set_with_the_current_values_passes_on_every_use() {
+        with_set(DEVICE, LIMIT, length, |checked| {
+            for _ in 0..2 {
+                assert_eq!(run(checked), (Ok(()), vec![1, 2]));
+            }
+        });
+    }
+
+    #[test]
+    fn a_set_of_another_device_is_a_mismatch_before_any_other_check() {
+        with_set(
+            DEVICE + 1,
+            LIMIT + 1,
+            |_| u64::MAX,
+            |checked| {
+                assert_eq!(run(checked), (Err(ContractError::DeviceMismatch), vec![]));
+            },
+        );
+    }
+
+    /// 上限は 1 バイトの違いも、大きい側と小さい側の両方で拒む。
+    #[test]
+    fn a_set_made_with_another_limit_is_rejected_before_any_lookup() {
+        for limit in [LIMIT - 1, LIMIT + 1, u64::MAX] {
+            with_set(
+                DEVICE,
+                limit,
+                |_| u64::MAX,
+                |checked| {
+                    let (result, seen) = run(checked);
+                    let message = "checked bindings were made with a different max_buffer_bytes";
+                    assert_eq!(result, Err(ContractError::InvalidArgument(message.into())));
+                    assert!(seen.is_empty());
+                },
+            );
+        }
+    }
+
+    /// 容量は 1 バイトの違いも、大きい側と小さい側の両方で拒み、最初に違う束縛の slot を示す。
+    #[test]
+    fn a_set_made_with_another_capacity_is_rejected_at_the_first_difference() {
+        let message = |slot: u32| {
+            Err(ContractError::InvalidArgument(format!(
+                "slot {slot}: checked bindings were made with a different buffer length"
+            )))
+        };
+        for (wrong, slot, looked_up) in [(1, 5, vec![1]), (2, 3, vec![1, 2])] {
+            for capacity in [length(wrong) - 1, length(wrong) + 1, 1 << 30, u64::MAX] {
+                let pick = |id| if id == wrong { capacity } else { length(id) };
+                with_set(DEVICE, LIMIT, pick, |checked| {
+                    assert_eq!(run(checked), (message(slot), looked_up.clone()));
+                });
+            }
+        }
+        with_set(
+            DEVICE,
+            LIMIT,
+            |_| 1 << 30,
+            |checked| {
+                assert_eq!(run(checked), (message(5), vec![1]));
+            },
+        );
+    }
+
+    #[test]
+    fn a_lookup_error_is_returned_as_it_is() {
+        with_set(
+            DEVICE,
+            LIMIT,
+            |_| 1 << 30,
+            |checked| {
+                for error in [
+                    ContractError::DeviceMismatch,
+                    ContractError::InvalidArgument("lookup".into()),
+                ] {
+                    let result =
+                        check_prechecked_record(checked, DEVICE, LIMIT, |_| Err(error.clone()));
+                    assert_eq!(result, Err(error));
+                }
+            },
+        );
+    }
+
+    /// `CheckedBindings` を作る口と `check_declared_operands` の結果。容量は束縛のハンドルの大きさ。
+    fn both(case: &Case) -> [Result<(), ContractError>; 2] {
+        let buffers = LENGTHS.map(|len| handle(len, len));
+        let bindings: Vec<Binding<'_>> = case
+            .bindings
+            .iter()
+            .map(|&(slot, buffer, offset)| Binding::new(slot, &buffers[buffer], offset))
+            .collect();
+        let constants: Vec<ConstantBinding<'_>> = case
+            .constants
+            .iter()
+            .map(|&(slot, bytes)| ConstantBinding::new(slot, bytes))
+            .collect();
+        let pipeline = PipelineHandle::__backend_new(3, DEVICE);
+        let made = CheckedBindings::__backend_check(
+            &pipeline,
+            &bindings,
+            &constants,
+            &case.declared,
+            |b| Ok(b.buffer.size()),
+            LIMIT,
+        );
+        let operands: Vec<OperandBinding> = bindings
+            .iter()
+            .map(|b| OperandBinding {
+                slot: b.slot,
+                offset: b.offset,
+            })
+            .collect();
+        let operand_constants: Vec<OperandConstant<'_>> = constants
+            .iter()
+            .map(|c| OperandConstant {
+                slot: c.slot,
+                bytes: c.bytes,
+            })
+            .collect();
+        let declared = check_declared_operands(
+            &case.declared,
+            &operands,
+            &operand_constants,
+            |i| Ok(bindings[i].buffer.size()),
+            LIMIT,
+        );
+        [made.map(drop), declared]
+    }
+
+    /// 生成した入力で、`check_bindings` と `dispatch_checked` が使う照らしの結果が、`validate_dispatch_operands` と
+    /// 値まで同じになる。どの検査の違反も、通る入力も十分に含む。
+    #[test]
+    fn generated_operands_get_the_same_result_from_every_check() {
+        let cases = generate(20_000);
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for case in &cases {
+            let expected = validated(case);
+            *kinds.entry(kind(&expected)).or_default() += 1;
+            for result in both(case) {
+                assert_eq!(result, expected, "{case:?}");
+            }
+        }
+        let names: Vec<&str> = kinds.keys().copied().collect();
+        assert_eq!(names, ["C4", "C5", "C6", "C7", "C8", "ok"]);
+        assert!(kinds.values().all(|n| *n >= 500), "{kinds:?}");
+    }
+
+    /// 生成した入力は、宣言・束縛の slot の重なりと、決めた値のオフセット・`alignment` を含む。
+    #[test]
+    fn generated_operands_cover_repeats_offsets_and_alignments() {
+        // device の試験が使う件数でも、どの種類も含む。
+        for count in [2_000, 20_000] {
+            let cases = generate(count);
+            let repeats =
+                |slots: Vec<u32>| slots.iter().collect::<HashSet<_>>().len() < slots.len();
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| repeats(c.declared.iter().map(|d| d.slot).collect()))
+            );
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| repeats(c.bindings.iter().map(|b| b.0).collect()))
+            );
+            for offset in [0, 4, 16, 1000, 2000] {
+                assert!(
+                    cases
+                        .iter()
+                        .any(|c| c.bindings.iter().any(|b| b.2 == offset))
+                );
+            }
+            for alignment in [0, 4, 16, 64] {
+                assert!(
+                    cases
+                        .iter()
+                        .any(|c| c.declared.iter().any(|d| d.alignment == alignment))
+                );
+            }
+            let kinds: HashSet<&str> = cases.iter().map(|c| kind(&validated(c))).collect();
+            assert_eq!(kinds.len(), 6, "{kinds:?}");
+            // 束縛が slot 0・1 だけで定数の無い、通る入力（device の試験で記録まで進む）。
+            assert!(cases.iter().any(|c| {
+                let slots: Vec<u32> = c.bindings.iter().map(|b| b.0).collect();
+                slots == [0, 1] && c.constants.is_empty() && validated(c).is_ok()
+            }));
+        }
     }
 }
 
