@@ -1,7 +1,7 @@
-# GL の背後実装の adapter の列挙（TASK-2596）
+# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603）
 
 GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
-対応は TASK-2596（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2596・TASK-2603（private spec 側の記録に従う。ポインタのみ）。
 
 ## adapter の列挙
 
@@ -10,8 +10,10 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 
 | 項目 | 事実 | 試験（`backend_gl::adapter` の下） |
 | ---- | ---- | ---- |
-| 件数 | 列挙ごとに口から印を作って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たせば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
-| 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing` |
+| 件数 | 列挙ごとに口から印を作って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たし、シェーダー言語の版も読めれば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
+| 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing`・`tests::an_unreadable_shading_language_version_lists_nothing` |
+| adapter を出さない理由 | 部品の中の値（`Rejection`）で返る | `tests::an_unlisted_context_leaves_its_reason` |
+| 版の保持 | adapter は、context の種類と版・profile・シェーダー言語の版を持つ | `tests::the_adapter_keeps_the_versions_it_was_listed_with` |
 | 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
 | 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
 | 情報 | `backend` は `BackendKind::Gl`、種別は `DeviceType::Other`、ほかの欄は値なし | `tests::the_adapter_belongs_to_gl` |
@@ -31,6 +33,22 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 - `BundledInstance::new` は GL の部品を渡さず、`enabled_backends()` は GL を数えない（`crates/contract/src/instance.rs`・`build_backends.rs`）
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::adapter`。
+
+## 版の読み方
+
+`crates/contract/src/backend_gl/version.rs` の `examine` にある（TASK-2603 のポインタ）。`#![forbid(unsafe_code)]`。
+`GL_VERSION`、profile、`GL_SHADING_LANGUAGE_VERSION` の順に問い合わせる。
+
+| 項目 | 事実 | 試験（`backend_gl::version::tests`） |
+| ---- | ---- | ---- |
+| 版 | 空白の前の `<major>.<minor>` を読む。minor は、先頭が `0` なら 0、それ以外は末尾の `0` を除いた数（`3.10` は 3.1）。読めなければ、最後の ` ES ` の後ろを GLES の版として読む | `versions_are_read_and_judged_against_the_minimum` |
+| 読めない版 | どちらの形でも読めない文字列、数字でない文字を含む major・minor、255 を超える数、値が無いとき。ほかの問い合わせをしない | `an_unreadable_version_is_rejected` |
+| profile | デスクトップの 3.2 以上だけ問い合わせる。core のビットが無ければ compatibility で、問い合わせの失敗も同じ。3.2 未満は legacy。値は adapter を出すかを変えない | `the_profile_is_asked_only_where_it_exists_and_changes_no_decision`・`a_failed_profile_query_still_lists_the_context` |
+| デスクトップの GLSL の版 | major×100＋minor×10。450 を超えたら 450 | `the_desktop_shading_language_is_capped_at_450` |
+| GLSL ES の版 | 最後の ` ES ` の後ろから読んだ major×100＋minor×10 | `the_es_shading_language_is_used_as_is` |
+| 出さない理由の文 | 理由ごとに違う英語の文。文言は約束にしない | `each_rejection_has_its_own_sentence` |
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::version`。
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
 
