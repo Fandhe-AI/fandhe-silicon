@@ -99,5 +99,5 @@ device のある環境では、次を流す。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib -- --ignored --test-threads=1 check_bindings_ dispatch::a_set_ a_checked_set_ one_set_ generated_operands_
-cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_device -- --ignored --test-threads=1 set_through_the_public_device
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --test backend_metal_device -- --ignored --test-threads=1 set_through_the_public_device
 ```
