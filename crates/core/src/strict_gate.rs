@@ -91,10 +91,10 @@ const GATED: CapabilityQuery = CapabilityQuery {
 /// 非対応（理由 `NotSupported`・根拠なし）に置き換える。それ以外は `answer` をそのまま返す。
 ///
 /// 置き換えない鍵は、許可の集合の 18 件、
-/// [`FEATURE_SURFACE`](crate::feature_key::FEATURE_SURFACE)、
-/// [`TEXTURE_RENDER_ATTACHMENT`](crate::texture::TEXTURE_RENDER_ATTACHMENT)、
-/// [`TEXTURE_TRANSIENT_ATTACHMENT`](crate::texture::TEXTURE_TRANSIENT_ATTACHMENT)、
-/// [`TEXTURE_MULTISAMPLE`](crate::texture::TEXTURE_MULTISAMPLE)。
+/// [`FEATURE_SURFACE`]、
+/// [`TEXTURE_RENDER_ATTACHMENT`]、
+/// [`TEXTURE_TRANSIENT_ATTACHMENT`]、
+/// [`TEXTURE_MULTISAMPLE`]。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
