@@ -28,7 +28,7 @@ private spec 側の記録に従う（ポインタのみ）。対象は TASK-489�
 
 ## 診断の文言の渡り方
 
-Metal の説明文（`NSError` の `localizedDescription`）は `reason` の文字列に載るだけである。`ComputeOps` に診断の一覧を返すメソッドは無い。
+Metal の説明文（`NSError` の `localizedDescription`）は `reason` の文字列に載る。診断の一覧は、パイプラインを作らない `ComputeOps::compile_diagnostics` が返す（[compile-diagnostics](compile-diagnostics.md)）。
 
 ## 試験
 

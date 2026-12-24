@@ -45,6 +45,20 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 各試験の末尾の陽性対照は、同じ存在しないハンドルを束縛した行数 1 の宣言を `dispatch_checked` へ渡す。共通の層を通って `dispatch_ex` が 1 回呼ばれ、内側が `InvalidArgument` の全文 `dispatch_ex: unknown buffer handle` で拒み、包まない queue の戻りと等しい。投入はしない。
 
+## 組を作る操作と使う操作（補い 1/1）
+
+背後実装は `check_bindings`・`dispatch_prechecked` を上書きせず、既定の本体（[dispatch-prechecked-default](dispatch-prechecked-default.md)）を使う。`dispatch_prechecked` は、組を作った時点の容量・上限を照らし直さず、`dispatch_ex` を 1 回呼ぶ。いずれも device の要る試験で、ignore 属性付き。パイプラインとバッファは上と同じ GEMM のもの（slot 0〜2 が 16・16・8 バイト）で、`a = [1, 2]`・`b = [[1, 2], [3, 4]]` を書いてから使う。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `prechecked_set_keeps_the_allocated_sizes_and_the_device_limit` | 16・8 バイトのバッファを、後ろの slot を先に並べて束縛する | 組が持つ容量は束縛の並びの順にバッファの大きさ、上限は `max_buffer_bytes()`、device の識別子はパイプラインのもの。包みの数 0 |
+| `prechecked_rejections_equal_dispatch_checked_without_calling_dispatch_ex` | 違反の宣言 9 通り（容量の不足 3〔1 つは上限ちょうどの宣言〕・上限を 1 バイト超える・長さ 0・大きさのあふれ・offset の整列・定数の長さ・宣言に無い slot）。後ろの 5 通りは存在しないハンドルを束縛する | `check_bindings` と `dispatch_checked` の戻りが同じ全文の `InvalidArgument`。包まない queue も同じ。包みの数 0 |
+| `prechecked_set_records_twice_and_completes` | 行数 1 の GEMM の組を 1 回作り、`dispatch_prechecked` に 2 回渡す。続けて大きさ `[0, 1, 1]` で渡す | 1 回ごとに包みの数が 1 増える。大きさ 0 は `dispatch_ex` の `InvalidArgument`（`dispatch_dims contains zero`）が値のまま返る。投入して完了する。slot 2 の中身は `[7, 10]` |
+| `prechecked_use_rejects_a_handle_size_that_differs_from_the_allocation` | 16 バイトの確保の識別子に、大きさ 8・64・`u64::MAX` を付けたハンドル | `check_bindings` は通り、`dispatch_prechecked` が `InvalidArgument`（`dispatch_ex: buffer handle size does not match the buffer length`）。同じ記録先に正しい組を続けて記録し、投入して完了する |
+| `prechecked_use_rejects_a_pipeline_and_a_buffer_of_another_device` | 2 つ目の device のパイプラインの組と、2 つ目の device のバッファの組 | `check_bindings` は通り、`dispatch_prechecked` が `DeviceMismatch` |
+
+device に触らない試験は 2 本を足す。`counting_queue_counts_dispatch_ex_reached_through_a_checked_set` は、偽の queue で上の表の 1・2 行目と同じ照らしを流し、組を 3 回渡すと `dispatch_ex` が 3 回呼ばれることを確かめる。`the_cuda_backend_does_not_override_the_checked_set_operations` は、`backend_cuda.rs` に 2 つの操作の上書きが無いことを確かめる。
+
 ## 確かめ方
 
 ```sh
@@ -52,7 +66,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait,test-support -- -D warnings
 ```
 
-device に触らない 2 件が通り、13 件が ignored になる。
+device に触らない 4 件が通り、19 件が ignored になる。
 
 ## 段
 
@@ -61,6 +75,7 @@ device に触らない 2 件が通り、13 件が ignored になる。
 | 1/3 | 容量不足の C4 と上限の C8 の試験 | #4861 |
 | 2/3 | 存在しないハンドルを束縛した M=0 と C5〜C8 のあふれの試験 | #4862 |
 | 3/3 | 完了の条件の確かめ | #4863 |
+| 補い 1/1 | 組を作る操作と使う操作の試験 | #22976 |
 
 ## 完了の条件の確かめ（3/3）
 
