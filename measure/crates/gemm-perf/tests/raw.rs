@@ -146,3 +146,16 @@ fn raw_line_with_a_changed_key_is_rejected() {
     }
     assert_rejected(&line.replace("fake device", &"d".repeat(129)));
 }
+
+#[test]
+fn compared_count_other_than_the_output_size_is_rejected() {
+    let (line, report) = written();
+    let size = report.comparison().compared();
+    for count in [0, size - 1, size + 1] {
+        assert_rejected(&line.replacen(
+            &format!("\"compared\":{size},"),
+            &format!("\"compared\":{count},"),
+            1,
+        ));
+    }
+}

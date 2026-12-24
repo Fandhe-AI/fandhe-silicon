@@ -15,7 +15,9 @@ use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::CommandQueue;
 use fandhe_silicon_core::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC};
-use fandhe_silicon_core::instance::MemoryBudgetThresholds;
+use fandhe_silicon_core::instance::{
+    MemoryBudgetThresholds, as_custom_adapter, as_custom_instance,
+};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::{LimitValue, XLIMIT_SIMD_WIDTH};
 use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
@@ -1587,4 +1589,77 @@ fn named_device_keeps_its_part_alive() {
     assert_eq!(device.generation(), 1);
     drop(device);
     assert_eq!(*drops.lock().unwrap(), ["device", "part"]);
+}
+
+/// 利用者が実装した adapter。束ねた adapter を包む。
+struct UserAdapter(Box<dyn Adapter>);
+
+impl Capabilities for UserAdapter {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.0.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.0.limits()
+    }
+}
+
+impl Adapter for UserAdapter {
+    fn info(&self) -> &AdapterInfo {
+        self.0.info()
+    }
+
+    fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback) {
+        self.0.request_device_then(req, callback);
+    }
+}
+
+/// 利用者が実装した instance。束ねた instance を包む。
+struct UserInstance(BundledInstance);
+
+impl Instance for UserInstance {
+    fn backends(&self) -> BackendSet {
+        self.0.backends()
+    }
+
+    fn backend_errors(&self) -> &[BackendError] {
+        self.0.backend_errors()
+    }
+
+    fn request_adapter_then(&self, options: &AdapterOptions, callback: RequestAdapterCallback) {
+        self.0.request_adapter_then(options, callback);
+    }
+}
+
+// TASK-2929 のポインタ。
+#[test]
+fn bundled_adapters_do_not_return_to_a_user_type() {
+    let instance = metal_instance(
+        &descriptor(BackendSet::all()),
+        &discrete(1, BackendKind::Metal),
+    );
+    let adapter = first_adapter(&instance);
+    assert!(as_custom_adapter::<UserAdapter>(&*adapter).is_none());
+
+    let user: Box<dyn Adapter> = Box::new(UserAdapter(adapter));
+    let back = as_custom_adapter::<UserAdapter>(&*user).expect("user adapter");
+    assert_eq!(back.0.info().backend, BackendKind::Metal);
+    assert!(as_custom_adapter::<BundledAdapter>(&*user).is_none());
+}
+
+// TASK-2929 のポインタ。
+#[test]
+fn a_bundled_instance_returns_only_to_its_own_type() {
+    let part = discrete(1, BackendKind::Metal);
+    let bundled: Box<dyn Instance> =
+        Box::new(metal_instance(&descriptor(BackendSet::all()), &part));
+    assert!(as_custom_instance::<BundledInstance, _>(&*bundled).is_some());
+    assert!(as_custom_instance::<UserInstance, _>(&*bundled).is_none());
+
+    let user: Box<dyn Instance> = Box::new(UserInstance(metal_instance(
+        &descriptor(BackendSet::all()),
+        &part,
+    )));
+    assert!(as_custom_instance::<UserInstance, _>(&*user).is_some());
+    assert!(as_custom_instance::<BundledInstance, _>(&*user).is_none());
 }
