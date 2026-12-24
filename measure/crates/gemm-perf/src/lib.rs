@@ -1,29 +1,34 @@
-//! 行列積の性能の run の道具（spec TASK-1065）。流す順の計画（[`plan`]）と、
-//! 行ごとの CPU の参照の書き出し（[`reference`]）を持つ。device には触れない。
+//! 行列積の性能の run の道具（spec TASK-1065）。流す順の計画（[`plan`]）、行ごとの CPU の
+//! 参照の書き出し（[`reference`]）、計画の順に子を流す回の流れ（[`session`]）、空打ちからの
+//! 所要時間の見積もり（[`estimate`]）を持つ。
 //! 子の起動（[`launch`]）・門の run の結果の照らし（[`gatelog`]）・1 セルの結果の
-//! 読み（[`raw`]）は、ライブラリの部品で、bin の副命令は持たない。
+//! 読み（[`raw`]）は、回の流れが使う部品。
 //!
 //! bin `gemm-perf`（`src/main.rs`）が [`run`] を呼ぶ。副命令と引数は `docs/gemm-perf.md`。
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fandhe_silicon_core::parity::gemm_inputs::GemmGateRow;
 use fandhe_silicon_core::parity::gemm_perf::PerfCounts;
 
 mod args;
 pub mod error;
+pub mod estimate;
 pub mod gatelog;
 pub mod launch;
 pub mod plan;
 pub mod raw;
 pub mod reference;
+mod rowfile;
+pub mod session;
 
 use args::{Args, number};
 use error::ToolError;
 use plan::{PlanKind, PlanSpec, build_plan};
+use session::{SessionConfig, run_session};
 
 const OUTPUT: ToolError = ToolError::Io("cannot write to standard output");
 
@@ -69,7 +74,11 @@ pub fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), ToolError> {
     match args.split_first() {
         Some((&"plan", rest)) => run_plan(rest, out),
         Some((&"reference", rest)) => run_reference(rest, out),
-        _ => Err(ToolError::Usage("expected plan or reference")),
+        Some((&"run", rest)) => run_run(rest, out),
+        Some((&"estimate", rest)) => run_estimate(rest, out),
+        _ => Err(ToolError::Usage(
+            "expected plan, reference, run or estimate",
+        )),
     }
 }
 
@@ -169,4 +178,57 @@ fn run_reference(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
             .map_err(|_| OUTPUT)?;
     }
     Ok(())
+}
+
+fn run_run(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
+    const KNOWN: [&str; 17] = [
+        "--session-dir",
+        "--plan",
+        "--plan-sha256",
+        "--reference-dir",
+        "--gate-log",
+        "--wgpu-program",
+        "--wgpu-program-sha256",
+        "--metal-program",
+        "--metal-program-sha256",
+        "--wgsl-source",
+        "--wgsl-sha256",
+        "--msl-source",
+        "--msl-sha256",
+        "--msl-entry",
+        "--probe-script",
+        "--probe-limit-secs",
+        "--run-prefix",
+    ];
+    let args = Args::parse(args, &KNOWN, &[])?;
+    let path = |name: &str| args.required(name).map(PathBuf::from);
+    let digest =
+        |name: &str| parse_digest(args.required(name)?).ok_or(ToolError::Usage("invalid sha256"));
+    let config = SessionConfig {
+        session_dir: path("--session-dir")?,
+        plan: path("--plan")?,
+        plan_sha256: digest("--plan-sha256")?,
+        reference_dir: path("--reference-dir")?,
+        gate_log: path("--gate-log")?,
+        wgpu_program: path("--wgpu-program")?,
+        wgpu_program_sha256: digest("--wgpu-program-sha256")?,
+        metal_program: path("--metal-program")?,
+        metal_program_sha256: digest("--metal-program-sha256")?,
+        wgsl_source: path("--wgsl-source")?,
+        wgsl_sha256: digest("--wgsl-sha256")?,
+        msl_source: path("--msl-source")?,
+        msl_sha256: digest("--msl-sha256")?,
+        msl_entry: args.required("--msl-entry")?.to_owned(),
+        probe_script: path("--probe-script")?,
+        probe_limit_secs: number(args.required("--probe-limit-secs")?)?,
+        run_prefix: args.required("--run-prefix")?.to_owned(),
+    };
+    run_session(&config, |name| std::env::var_os(name), out).map(|_| ())
+}
+
+fn run_estimate(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
+    let args = Args::parse(args, &["--session-dir", "--plan"], &[])?;
+    let session_dir = Path::new(args.required("--session-dir")?);
+    let plan = Path::new(args.required("--plan")?);
+    estimate::run_estimate(session_dir, plan, out)
 }

@@ -68,7 +68,10 @@ pub struct RawCell {
 }
 
 /// `value` が `keys` とちょうど同じ順のキーを持つ object なら、値を順に返す。
-fn fields<'a, const N: usize>(value: &'a Value, keys: &[&str; N]) -> Option<[&'a Value; N]> {
+pub(crate) fn fields<'a, const N: usize>(
+    value: &'a Value,
+    keys: &[&str; N],
+) -> Option<[&'a Value; N]> {
     let Value::Object(entries) = value else {
         return None;
     };
@@ -139,6 +142,11 @@ fn read_cell(root: &Value) -> Option<RawCell> {
     }
     let cell = GemmGateCell::from_id(cell.as_str()?).filter(|c| c.is_supplementary())?;
     let counts = counts(count_object)?;
+    // 比べた件数は出力の全要素（行数と列数の積）。
+    let elements = u64::try_from(cell.row().m().checked_mul(cell.row().n())?).ok()?;
+    if compared.as_u64()? != elements {
+        return None;
+    }
     let submissions = submissions
         .as_array()?
         .iter()
@@ -168,8 +176,8 @@ fn read_cell(root: &Value) -> Option<RawCell> {
 
 /// 1 行の JSON を読む。
 ///
-/// キーの集まりと順、書式の名前、`release` のビルド、流すセル、投入の数が回数の合計と
-/// 同じこと、`gpu_ns` が全部 `null` か全部整数であることを確かめる。
+/// キーの集まりと順、書式の名前、`release` のビルド、流すセル、`compared` が行数と列数の積と
+/// 同じこと、投入の数が回数の合計と同じこと、`gpu_ns` が全部 `null` か全部整数であることを確かめる。
 pub fn parse(bytes: &[u8]) -> Result<RawCell, ToolError> {
     let root = jsonread::parse(bytes).map_err(|_| INVALID)?;
     read_cell(&root).ok_or(INVALID)
