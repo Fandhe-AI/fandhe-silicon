@@ -1,0 +1,210 @@
+# Vulkan の形式の鍵の問合せ: 16 ビット系・32 ビット系・詰め形式
+
+16 ビット系・32 ビット系・詰め形式の行・値の試験・問合せと作成の試験・完了の条件の確かめを置く。
+所在と 8 ビット系は [vulkan-texture-format-query](vulkan-texture-format-query.md) にある。
+
+## 16 ビット系 15 形式の行（TASK-1323 の 1/4）
+
+表の `vk::Format` は鍵の名前と同じ対応で、値の規則は[値](vulkan-texture-format-query.md)の捕捉の状態の表と同じ。`Unorm`・`Snorm` の 6 形式も、捕捉した形式特性に従う。
+捕捉の門（実効の版 1.1 以上・形式ごとに 1 回）は[捕捉](vulkan-texture-format-query.md)と同じ。
+
+注意: 作成の表 `FORMATS` に行の無い 16 ビット正規化の 6 形式（`R16Unorm`・`R16Snorm`・`Rg16Unorm`・`Rg16Snorm`・`Rgba16Unorm`・`Rgba16Snorm`）は、問合せが `SAMPLED_IMAGE` を持つ device で `S2` を返しても、`create_texture` は `Unsupported` を返す。この 6 形式では「`S2` なら作れる」とは読めない。
+
+| 鍵 | `vk::Format` |
+| -- | ------------ |
+| `texformat:R16Uint`・`R16Sint`・`R16Unorm`・`R16Snorm`・`R16Float` | `R16_UINT`・`R16_SINT`・`R16_UNORM`・`R16_SNORM`・`R16_SFLOAT` |
+| `texformat:Rg16Uint`・`Rg16Sint`・`Rg16Unorm`・`Rg16Snorm`・`Rg16Float` | `R16G16_UINT`・`R16G16_SINT`・`R16G16_UNORM`・`R16G16_SNORM`・`R16G16_SFLOAT` |
+| `texformat:Rgba16Uint`・`Rgba16Sint`・`Rgba16Unorm`・`Rgba16Snorm`・`Rgba16Float` | `R16G16B16A16_UINT`・`R16G16B16A16_SINT`・`R16G16B16A16_UNORM`・`R16G16B16A16_SNORM`・`R16G16B16A16_SFLOAT` |
+
+### device に触らない試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `table_keys_are_the_listed_formats` | 16 ビット系 15 鍵が集合として 15 個で、表に 1 回ずつ現れる |
+| `table_formats_match_the_creation_table` | 作成の表に行のある 9 形式は `vk::Format` が等しく、行の無い 6 形式は試験の中の対応と等しい |
+| `keys_without_a_row_return_none` | 表に行の無い形式の鍵は値を返さない |
+| `capability_of_routes_format_keys` | 表に行の無い形式の鍵は、捕捉の有無によらず同じ値を返す |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```
+
+表の行数は `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` で数え、8 ビット系 15 と 16 ビット系 15 で `30` になる（TASK-1323 の 1/4 の時点の値。今の行数は「32 ビット系・詰め形式 13 形式の行」の節。[完了の条件の確かめ（6/6）](vulkan-texture-format-query.md)は TASK-1322 の時点の記録で、表の行は `15`）。
+
+## 16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）
+
+### device に触らない試験
+
+`crates/contract/src/backend_vulkan/format_query.rs` の単体試験。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `sixteen_bit_keys_are_the_fifteen_constants` | 15 鍵が `TEXFORMAT_R16_UINT` から `TEXFORMAT_RGBA16_FLOAT` までの 15 定数と一致し、鍵の一覧と表に 1 回ずつあり、表の `vk::Format` が同名の対応と等しい |
+| `sixteen_bit_values_follow_the_capture_state` | 捕捉なしで `S0`、`SAMPLED_IMAGE` ありで `S2`、空の捕捉・`SAMPLED_IMAGE` 以外の bit だけ・`BLIT_SRC` だけで `Unsupported`。`S0` と `Unsupported` は level・理由・根拠のどれでも異なる |
+| `sixteen_bit_values_are_s0_below_1_1` | 実効の版が 1.1 未満の組では形式特性を読まず、15 鍵とも `S0` |
+| `each_sixteen_bit_format_follows_its_own_capture` | 1 形式だけが `SAMPLED_IMAGE` を返す捕捉で、その鍵だけが `S2`、ほかの 14 鍵は `Unsupported`（正規化の 6 形式も同じ） |
+| `created_sixteen_bit_formats_are_the_nine_with_a_creation_row` | 作成の表に行のある 16 ビット系は 9 形式で、残りの 6 形式に行は無い |
+| `sixteen_bit_keys_pass_the_common_table_checks` | 15 鍵の行が `check_table_keys` を通り、4 つの捕捉の状態で `check_table_queries` を通る（feature `test-support`） |
+
+### device の要る試験
+
+`crates/contract/tests/backend_vulkan_texture_format_query.rs`。どれも `#[ignore = "requires a Vulkan device"]`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `sixteen_bit_format_keys_pass_the_common_frame` | `query_ex`・`query`・枠の関数 | 15 鍵が枠の関数を通り、値が `S0`・`S2`・`Unsupported` のどれかで理由と根拠が値ごとに決まった形、`query` の level が `query_ex` と等しい |
+| `sixteen_bit_created_formats_match_2d_texture_creation` | `query_ex`・`create_texture`・`destroy_texture` | 作成の表に行のある 9 形式で、`S2` なら 2D テクスチャが作れて `Unsupported` なら `Unsupported` が返る。`Unsupported` が返った形式は値と形式を出して落とす |
+| `sixteen_bit_normalized_values_follow_the_rule` | `query_ex`・`query` | 正規化の 6 形式の値を 1 形式 1 行で出し、値ごとの理由と根拠を照らす。`create_texture` は呼ばない |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 5 ignored` と数えられる（この節の時点の値。今の本数は「32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験」の節）。`--ignored` は付けない。
+
+## 32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）
+
+表に 13 行を足した。値の規則と捕捉の門は[値](vulkan-texture-format-query.md)・[捕捉](vulkan-texture-format-query.md)の節と同じで、13 形式とも作成の表 `FORMATS` に行がある。
+
+| 鍵の形式 | `vk::Format` |
+| -------- | ------------ |
+| `R32Uint`・`R32Sint`・`R32Float` | `R32_UINT`・`R32_SINT`・`R32_SFLOAT` |
+| `Rg32Uint`・`Rg32Sint`・`Rg32Float`・`Rgba32Uint`・`Rgba32Sint`・`Rgba32Float` | `R32G32_UINT`・`R32G32_SINT`・`R32G32_SFLOAT`・`R32G32B32A32_UINT`・`R32G32B32A32_SINT`・`R32G32B32A32_SFLOAT` |
+| `Rgb9e5Ufloat`・`Rgb10a2Uint`・`Rgb10a2Unorm`・`Rg11b10Ufloat` | `E5B9G9R9_UFLOAT_PACK32`・`A2B10G10R10_UINT_PACK32`・`A2B10G10R10_UNORM_PACK32`・`B10G11R11_UFLOAT_PACK32` |
+
+device に触らない試験:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `table_keys_are_the_listed_formats` | 表の長さが 43 で、13 鍵が集合として 13 個、表に 1 回ずつ現れる |
+| `table_formats_match_the_creation_table` | 13 形式の `vk::Format` が `FORMATS` の行と等しい |
+| `only_the_read_format_is_s2_when_a_single_format_has_the_bit`・`bits_other_than_sampled_image_are_unsupported_for_every_key`・`narrowing_does_not_change_the_answers`・`capture_gate_covers_versions_and_reads_each_format_once_in_table_order`・`common_table_checks_pass_for_every_capture_state`・`capability_of_returns_the_value_table_for_every_format_key` | 表の全行を回すので 13 鍵も含めて通る |
+
+確かめ方:
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_`
+- `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
+- `grep -cE '^    row!\(' crates/contract/src/backend_vulkan/format_query.rs` が `43`
+
+## 32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）
+
+`crates/contract/src/backend_vulkan/format_query.rs` の単体試験。
+
+捕捉の状態ごとの値:
+
+| 捕捉の状態 | level | 理由 | 根拠 |
+| ---------- | ----- | ---- | ---- |
+| なし・実効の版が 1.1 未満 | `S0` | なし | なし |
+| `SAMPLED_IMAGE` あり | `S2` | なし | `RuntimeApi` |
+| 空・`SAMPLED_IMAGE` 以外の bit だけ・`BLIT_SRC` だけ | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `thirty_two_bit_and_packed_keys_are_the_thirteen_constants` | 13 鍵が `TEXFORMAT_R32_UINT` から `TEXFORMAT_RG11B10_UFLOAT` までの 13 定数と一致し、鍵の一覧と表に 1 回ずつあり、表の `vk::Format` が同名の対応と等しい |
+| `thirty_two_bit_and_packed_values_follow_the_capture_state` | 上の表の値を 13 鍵で返す。`S0` と `Unsupported` は level・理由・根拠のどれでも異なる |
+| `thirty_two_bit_and_packed_values_are_s0_below_1_1` | 実効の版が 1.1 未満の組では形式特性を読まず、13 鍵とも `S0` |
+| `each_thirty_two_bit_and_packed_format_follows_its_own_capture` | 1 形式だけが `SAMPLED_IMAGE` を返す捕捉で、その鍵だけが `S2`、ほかの 12 鍵は `Unsupported` |
+| `thirty_two_bit_and_packed_formats_match_the_creation_table` | 13 形式すべてに `FORMATS` の行があり、表の `vk::Format` が等しい（13 件） |
+| `thirty_two_bit_and_packed_keys_pass_the_common_table_checks` | 13 鍵の行が `check_table_keys` を通り、4 つの捕捉の状態で `check_table_queries` を通る（feature `test-support`） |
+
+確かめ方:
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_`
+- `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
+
+## 32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1324 の 4/6）
+
+`crates/contract/tests/backend_vulkan_texture_format_query.rs`。どれも `#[ignore = "requires a Vulkan device"]`。流すプロファイルは `ComputeOnly` と、feature `graphics` を足したときの `Graphics`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `thirty_two_bit_and_packed_format_keys_pass_the_common_frame` | `query`・`query_ex`・共通の枠 `check_texture_format_queries`・`check_texture_format_features`・`check_rowless_texture_format_keys`・`texture_format_keys_without_rows` | 13 鍵が共通の枠を通る。値が `S0`（理由・根拠なし）・`S2`（根拠 `RuntimeApi`）・`Unsupported`（理由 `NotSupported`・根拠 `RuntimeApi`）のどれかで、`query` の level が `query_ex` と等しい |
+| `thirty_two_bit_and_packed_queries_match_2d_texture_creation` | `query_ex`・`create_texture`・`destroy_texture` | 4x4・mip 1・層 1・サンプル 1・用途 `TEXTURE_BINDING` と `COPY_DST` の 2D テクスチャが、`S2` なら作れて形式と次元が記述子と等しく、`Unsupported` なら `Unsupported` で拒まれる。`S0` は失敗にする。13 形式とも `Unsupported` でないことを照らし、返ったときは値と形式を出して落とす |
+
+実効の版が 1.3 未満の device では、`Profile::ComputeOnly` の device の `textures()` が `None` になり、2 本目は落ちる。feature `graphics` を足したときは、`Profile::Graphics` の `request` が `DeviceUnavailable` になり、1 本目も落ちる。各鍵の値は標準出力に 1 行ずつ出る。
+
+### `Rgba32Float` の描画先
+
+次の既存の試験が、描画先の `Rgba32Float` を `R32G32B32A32_SFLOAT` で作ることを照らす。
+
+| 試験 | 所在 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image` | `crates/contract/src/backend_vulkan/graphics.rs` の `device_tests`（feature `graphics`） | 描画先の image が `R32G32B32A32_SFLOAT` で作られる |
+| `graphics_device_creates_bgra8unorm_and_rgba32float_targets` | `crates/contract/tests/backend_vulkan_offscreen_target.rs` | `Rgba32Float` の描画先が公開の口で作れる（[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md)） |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+どちらも `0 passed; 0 failed; 7 ignored` で数えられる。`--ignored` は付けない。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1323。ポインタのみ）。
+
+時点のコミット: `f2bbdc29`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の 16 ビット系 15 鍵の行 | `grep -cE 'row!\(TEXFORMAT_(R\|RG\|RGBA)16_' crates/contract/src/backend_vulkan/format_query.rs`（表の全体は `grep -c 'row!(TEXFORMAT_' …`） | `15`（表の全体は `30`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `22 passed; 0 failed; 0 ignored` |
+| 3 | 16 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 5 ignored` |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 5 | 依存の差と `deps-approved.toml` | `git diff --stat a97c5a38^ f2bbdc29 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 6 | 16 ビット系の試験を含む main の push の CI | `gh run view 48624463317 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 553c599d <headSha>` | `success`・headSha `553c599dad81ae784a70b106c534d83830fed426`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE 'row!\(TEXFORMAT_(R|RG|RGBA)16_' crates/contract/src/backend_vulkan/format_query.rs
+15
+$ grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs
+30
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+5
+$ gh run view 48624463317 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"553c599dad81ae784a70b106c534d83830fed426"}
+```
+
+## 完了の条件の確かめ（TASK-1324 の 6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1324。ポインタのみ）。
+
+時点のコミット: `1c7a4751`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の 32 ビット系・詰め形式 13 鍵の行 | 下の `grep -cE`（表の全体は `grep -cE '^    row!\(' …`。2 行は rustfmt で複数行に折れている） | `13`（表の全体は `43`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `28 passed; 0 failed; 0 ignored` |
+| 3 | 13 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 7 ignored` |
+| 4 | `Rgba32Float` の描画先の既存の試験 | `--features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image` | `ignored` と数えられた本数は `4`・`1` |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の差と `deps-approved.toml` | `git diff --stat c74a9cab^ 1c7a4751 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 7 | 4/6 の試験を含む main の push の CI | `gh run view 48650703976 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 87f00645 <headSha>` | `success`・headSha `87f00645878ad23bf9f79fddc2b62207a7363940`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE '^ +(row!\()?TEXFORMAT_(R32|RG32|RGBA32|RGB9E5|RGB10A2|RG11B10)_[A-Z]+,( vk::.*)?$' crates/contract/src/backend_vulkan/format_query.rs
+13
+$ grep -cE '^    row!\(' crates/contract/src/backend_vulkan/format_query.rs
+43
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+7
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+4
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --lib a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+1
+$ gh run view 48650703976 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"87f00645878ad23bf9f79fddc2b62207a7363940"}
+```
