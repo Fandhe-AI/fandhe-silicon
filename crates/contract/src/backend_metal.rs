@@ -30097,7 +30097,9 @@ mod imp {
         /// 結果は CPU で計算した参照とバイトで比べる。待ちは `poll` の繰り返しで、feature に依らない。
         mod dispatch {
             use super::*;
-            use fandhe_silicon_core::execution::{Binding, ConstantBinding, ThreadgroupMemory};
+            use fandhe_silicon_core::execution::{
+                Binding, CheckedBindings, ConstantBinding, ThreadgroupMemory,
+            };
 
             const DISPATCH_KERNELS: &str = "#include <metal_stdlib>\n\
                         using namespace metal;\n\
@@ -32044,6 +32046,395 @@ mod imp {
                 );
                 assert_eq!(r, Ok(()));
                 assert_eq!(record_count(&device, id), Some(1));
+            }
+
+            /// 組で `[4, 1, 1]` を記録する。
+            fn use_set(
+                device: &MetalDevice,
+                enc: &mut CommandEncoder,
+                checked: &CheckedBindings<'_>,
+            ) -> Result<(), ContractError> {
+                device.dispatch_prechecked(enc, checked, [4, 1, 1], [1, 1, 1], &[])
+            }
+
+            /// `check_bindings` は、容量不足・`alignment`・定数の長さ・slot の誤り・長さ 0・あふれ・上限の超過を、
+            /// `dispatch_checked` と値まで同じ `Err` で拒む（BIND-16）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn check_bindings_rejects_c4_to_c8_with_the_error_of_dispatch_checked() {
+                let device = new_device();
+                let p = pipeline(&device, "add_const", vec![0, 1, 2]);
+                let (a, b) = (zeroed(&device, 4), zeroed(&device, 4));
+                let (four, eight) = ([0u8; 4], [0u8; 8]);
+                let limit = device.limits().max_buffer_bytes;
+                let over = [limit.checked_add(1).expect("limit")];
+                let k = ConstantBinding::new(2, &four);
+                let good = [Binding::new(0, &a, 0), Binding::new(1, &b, 0)];
+                let spec = |shape, alignment| {
+                    [
+                        decl(0, DType::U32, &[4], 0),
+                        decl(1, DType::U32, shape, alignment),
+                        decl(2, DType::U32, &[1], 0),
+                    ]
+                };
+                let ok = spec(&[4], 0);
+                let bool_over = [decl(0, DType::Bool, &over, 0), ok[1], ok[2]];
+                type Input<'a> = (
+                    &'a str,
+                    &'a [Binding<'a>],
+                    &'a [ConstantBinding<'a>],
+                    &'a [OperandSpec<'a>],
+                );
+                let inputs: [Input<'_>; 11] = [
+                    ("C4:", &good, &[k], &spec(&[100], 0)),
+                    ("C4:", &[good[0], Binding::new(1, &b, 4)], &[k], &ok),
+                    (
+                        "C5:",
+                        &[good[0], Binding::new(1, &b, 4)],
+                        &[k],
+                        &spec(&[1], 16),
+                    ),
+                    ("C6:", &good, &[ConstantBinding::new(2, &eight)], &ok),
+                    (
+                        "C7:",
+                        &[good[0], good[1], Binding::new(5, &b, 0)],
+                        &[k],
+                        &ok,
+                    ),
+                    ("C7:", &[good[0], good[1], good[1]], &[k], &ok),
+                    ("C7:", &good, &[k, ConstantBinding::new(9, &four)], &ok),
+                    ("C7:", &good, &[k, ConstantBinding::new(0, &four)], &ok),
+                    ("C8:", &good, &[k], &spec(&[0, 4], 0)),
+                    ("C8:", &good, &[k], &spec(&[u64::MAX], 0)),
+                    ("C8:", &good, &[k], &bool_over),
+                ];
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                for (prefix, bindings, consts, declared) in inputs {
+                    let made = device
+                        .check_bindings(&p, bindings, consts, declared)
+                        .map(drop);
+                    assert!(rejected_with(&made, prefix), "{prefix} {made:?}");
+                    let r = checked_run(&device, &mut enc, &p, bindings, consts, declared);
+                    assert_eq!(made, r);
+                }
+                assert_eq!(record_count(&device, id), Some(0));
+                assert_eq!(
+                    device.check_bindings(&p, &good, &[k], &ok).map(drop),
+                    Ok(())
+                );
+            }
+
+            /// 組は、束縛のバッファの実際の長さと `limits()` の上限、パイプラインの device の識別子を持つ（BIND-16）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn check_bindings_keeps_the_buffer_lengths_and_the_limit() {
+                let device = new_device();
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let (a, b) = (zeroed(&device, 4), zeroed(&device, 1025));
+                let bindings = [Binding::new(1, &b, 4), Binding::new(0, &a, 0)];
+                let declared = [decl(0, DType::U32, &[1], 0), decl(1, DType::U32, &[1], 0)];
+                let Ok(checked) = device.check_bindings(&p, &bindings, &[], &declared) else {
+                    panic!("the set passes the checks");
+                };
+                let capacities = [0, 1, 2].map(|i| checked.__backend_capacity(i));
+                assert_eq!(capacities, [Some(4100), Some(16), None]);
+                assert_eq!(checked.__backend_max_buffer_bytes(), 1 << 20);
+                assert_eq!(checked.__backend_device_id(), device.id);
+                assert!(std::ptr::eq(checked.bindings(), &bindings[..]));
+            }
+
+            /// 表の項目と合わないハンドルは `check_bindings` が `dispatch_checked` と同じ `Err` で拒み、
+            /// 照らしを通さない容量を渡して作った組に入れても `dispatch_prechecked` が拒む。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_set_with_a_handle_that_does_not_match_the_table_is_rejected() {
+                let device = new_device();
+                let other = new_device();
+                let p = pipeline(&device, "group_mark", vec![0]);
+                let h = zeroed(&device, 4);
+                let foreign = zeroed(&other, 4);
+                let released = zeroed(&device, 4);
+                let copy = |of: &BufferHandle, id: u64, generation: u64, size: u64| {
+                    BufferHandle::__backend_new(
+                        generation,
+                        id,
+                        of.__backend_device_id(),
+                        size,
+                        of.usage(),
+                    )
+                };
+                let (id, generation) = (h.__backend_id(), h.__backend_generation());
+                let freed = copy(&released, released.__backend_id(), generation, 16);
+                device.free(released);
+                // 同じ長さなので解放したバッファを再利用しうる。識別子は新しい。
+                let reused = zeroed(&device, 4);
+                assert_ne!(reused.__backend_id(), freed.__backend_id());
+                let bad = [
+                    copy(&h, id, generation, 400),
+                    copy(&h, id, generation, 4),
+                    copy(&h, id, generation.checked_add(1).expect("generation"), 16),
+                    copy(&h, u64::MAX, generation, 16),
+                    freed,
+                    foreign,
+                ];
+                let declared = [decl(0, DType::U32, &[1], 0)];
+                let mut enc = device.create_encoder();
+                let record = enc.__backend_id();
+                for handle in &bad {
+                    let bindings = [Binding::new(0, handle, 0)];
+                    let made = device
+                        .check_bindings(&p, &bindings, &[], &declared)
+                        .map(drop);
+                    let r = checked_run(&device, &mut enc, &p, &bindings, &[], &declared);
+                    assert_eq!(made, r);
+                    let forged = CheckedBindings::__backend_check(
+                        &p,
+                        &bindings,
+                        &[],
+                        &declared,
+                        |_| Ok(16),
+                        device.limits.max_buffer_bytes,
+                    );
+                    let Ok(forged) = forged else {
+                        panic!("the forged set is made");
+                    };
+                    assert_eq!(use_set(&device, &mut enc, &forged), r);
+                    if handle.__backend_device_id() == device.id {
+                        assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                    } else {
+                        assert_eq!(r, Err(ContractError::DeviceMismatch));
+                    }
+                }
+                assert_eq!(record_count(&device, record), Some(0));
+            }
+
+            /// 実際と違う容量・上限で作った組は、使うたびに `InvalidArgument` で拒み、記録を増やさない。
+            /// 同じ束縛から `check_bindings` で作った組は通る（BIND-17）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_set_made_with_a_wrong_capacity_or_limit_is_rejected_on_every_use() {
+                let device = new_device();
+                let p = pipeline(&device, "group_mark", vec![0]);
+                let h = zeroed(&device, 4);
+                let bindings = [Binding::new(0, &h, 0)];
+                let declared = [decl(0, DType::U32, &[1], 0)];
+                let limit = device.limits().max_buffer_bytes;
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                for (capacity, max) in [
+                    (1 << 30, limit),
+                    (17, limit),
+                    (15, limit),
+                    (16, limit + 1),
+                    (16, limit - 1),
+                    (16, u64::MAX),
+                ] {
+                    let forged = CheckedBindings::__backend_check(
+                        &p,
+                        &bindings,
+                        &[],
+                        &declared,
+                        |_| Ok(capacity),
+                        max,
+                    );
+                    let Ok(forged) = forged else {
+                        panic!("the forged set is made");
+                    };
+                    for _ in 0..2 {
+                        let r = use_set(&device, &mut enc, &forged);
+                        assert!(
+                            rejected_with(
+                                &r,
+                                if max == limit {
+                                    "slot 0: checked bindings"
+                                } else {
+                                    "checked bindings"
+                                }
+                            ),
+                            "{capacity} {max} {r:?}"
+                        );
+                        assert_eq!(record_count(&device, id), Some(0));
+                    }
+                }
+                let Ok(checked) = device.check_bindings(&p, &bindings, &[], &declared) else {
+                    panic!("the set passes the checks");
+                };
+                assert_eq!(use_set(&device, &mut enc, &checked), Ok(()));
+                assert_eq!(record_count(&device, id), Some(1));
+            }
+
+            /// 別の device のパイプラインで作った組は、作るときは通り、使うときに `DeviceMismatch` で拒む。
+            /// 作った device のほかで使うときも同じ（BIND-17）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_set_of_another_devices_pipeline_is_rejected_when_it_is_used() {
+                let device = new_device();
+                let other = new_device();
+                let p = pipeline(&device, "group_mark", vec![0]);
+                let other_p = pipeline(&other, "group_mark", vec![0]);
+                assert_eq!(p.__backend_id(), other_p.__backend_id());
+                let h = zeroed(&device, 4);
+                let bindings = [Binding::new(0, &h, 0)];
+                let declared = [decl(0, DType::U32, &[4], 0)];
+                let mut enc = device.create_encoder();
+                let mut other_enc = other.create_encoder();
+                let Ok(foreign) = device.check_bindings(&other_p, &bindings, &[], &declared) else {
+                    panic!("the pipeline is not checked when the set is made");
+                };
+                let Ok(own) = device.check_bindings(&p, &bindings, &[], &declared) else {
+                    panic!("the set passes the checks");
+                };
+                for _ in 0..2 {
+                    assert_eq!(
+                        use_set(&device, &mut enc, &foreign),
+                        Err(ContractError::DeviceMismatch)
+                    );
+                    assert_eq!(
+                        use_set(&other, &mut other_enc, &own),
+                        Err(ContractError::DeviceMismatch)
+                    );
+                }
+                assert_eq!(record_count(&device, enc.__backend_id()), Some(0));
+                assert_eq!(record_count(&other, other_enc.__backend_id()), Some(0));
+                assert_eq!(use_set(&device, &mut enc, &own), Ok(()));
+            }
+
+            /// 1 つの組を大きさを変えて 2 つの記録先で使った出力が、同じ引数の `dispatch_ex` の出力と一致する。
+            /// `dispatch_ex` の拒否はそのまま返る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn one_set_runs_repeatedly_with_the_output_of_dispatch_ex() {
+                let device = new_device();
+                let p = pipeline(&device, "add_const", vec![0, 1, 2]);
+                let src = buffer_of(&device, &(100..116).collect::<Vec<u32>>());
+                let k = 7u32.to_le_bytes();
+                let consts = [ConstantBinding::new(2, &k)];
+                let declared = [
+                    decl(0, DType::U32, &[16], 0),
+                    decl(1, DType::U32, &[16], 0),
+                    decl(2, DType::U32, &[1], 0),
+                ];
+                let (by_set, by_ex) = (zeroed(&device, 16), zeroed(&device, 16));
+                let bindings = [Binding::new(0, &src, 0), Binding::new(1, &by_set, 0)];
+                let ex_bindings = [Binding::new(0, &src, 0), Binding::new(1, &by_ex, 0)];
+                let Ok(checked) = device.check_bindings(&p, &bindings, &consts, &declared) else {
+                    panic!("the set passes the checks");
+                };
+                for (words, tpt) in [(5u32, [1, 1, 1]), (4, [4, 1, 1])] {
+                    // 2 回目の dispatch は、4 つのスレッドの組を 4 つ流す。
+                    let dims = [words, 1, 1];
+                    let mut enc = device.create_encoder();
+                    let id = enc.__backend_id();
+                    let zero = device.dispatch_prechecked(&mut enc, &checked, [0, 1, 1], tpt, &[]);
+                    let zero_ex =
+                        device.dispatch_ex(&mut enc, &p, &bindings, &consts, [0, 1, 1], tpt, &[]);
+                    assert!(zero.is_err());
+                    assert_eq!(zero, zero_ex);
+                    assert_eq!(record_count(&device, id), Some(0));
+                    assert_eq!(
+                        device.dispatch_prechecked(&mut enc, &checked, dims, tpt, &[]),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        device.dispatch_ex(&mut enc, &p, &ex_bindings, &consts, dims, tpt, &[]),
+                        Ok(())
+                    );
+                    assert_eq!(record_count(&device, id), Some(2));
+                    submit_and_wait(&device, enc);
+                    let got = read_u32s(&device, &by_set, 16);
+                    assert_eq!(got, read_u32s(&device, &by_ex, 16));
+                    let written = if words == 5 { 5 } else { 16 };
+                    let expected: Vec<u32> = (0..16)
+                        .map(|i| if i < written { 107 + i } else { 0 })
+                        .collect();
+                    assert_eq!(got, expected);
+                }
+            }
+
+            /// 生成した入力で、`check_bindings` と `dispatch_checked` の拒否が `validate_dispatch_operands` と値まで同じ。
+            /// 通る入力では、`dispatch_checked` と `dispatch_prechecked` の結果と記録の件数が同じ（BIND-16・BIND-17）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn generated_operands_get_the_same_result_from_every_entry() {
+                use crate::backend_metal::operand_cases::{
+                    LENGTHS, LIMIT, generate, kind, validated,
+                };
+
+                let device = new_device();
+                assert_eq!(device.limits().max_buffer_bytes, LIMIT);
+                let p = pipeline(&device, "skip_unused", vec![0, 1]);
+                let buffers = LENGTHS.map(|len| zeroed(&device, len / 4));
+                let mut recorded = 0;
+                for case in generate(2_000) {
+                    let bindings: Vec<Binding<'_>> = case
+                        .bindings
+                        .iter()
+                        .map(|&(slot, buffer, offset)| Binding::new(slot, &buffers[buffer], offset))
+                        .collect();
+                    let consts: Vec<ConstantBinding<'_>> = case
+                        .constants
+                        .iter()
+                        .map(|&(slot, bytes)| ConstantBinding::new(slot, bytes))
+                        .collect();
+                    let expected = validated(&case);
+                    let mut enc = device.create_encoder();
+                    let id = enc.__backend_id();
+                    let r = checked_run(&device, &mut enc, &p, &bindings, &consts, &case.declared);
+                    let by_checked = record_count(&device, id);
+                    match device.check_bindings(&p, &bindings, &consts, &case.declared) {
+                        Err(e) => {
+                            assert_eq!(Err(e), expected, "{case:?}");
+                            assert_eq!(r, expected, "{case:?}");
+                            assert_eq!(by_checked, Some(0));
+                        }
+                        Ok(checked) => {
+                            assert_eq!(expected, Ok(()), "{case:?}");
+                            // 宣言は通る。残るのは `dispatch_ex` の結果だけ。
+                            assert!(["ok", "other"].contains(&kind(&r)), "{case:?} {r:?}");
+                            let mut enc = device.create_encoder();
+                            let id = enc.__backend_id();
+                            assert_eq!(use_set(&device, &mut enc, &checked), r, "{case:?}");
+                            assert_eq!(record_count(&device, id), by_checked);
+                            recorded += usize::from(r.is_ok());
+                        }
+                    }
+                }
+                assert!(recorded > 0);
+            }
+
+            /// 束縛の件数に依らず、バッファの表の錠を取る回数は `check_bindings` が 1、`dispatch_prechecked` が 2。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_checked_set_takes_the_buffer_table_lock_a_fixed_number_of_times() {
+                let device = new_device();
+                let locks = || device.buffers_lock_calls.load(Ordering::SeqCst);
+                for count in [1u32, 3] {
+                    let p = checked_pipeline(&device, "noop", (0..count).collect());
+                    let buffers: Vec<BufferHandle> =
+                        (0..count).map(|_| zeroed(&device, 4)).collect();
+                    let bindings: Vec<Binding<'_>> = (0..count)
+                        .zip(&buffers)
+                        .map(|(slot, h)| Binding::new(slot, h, 0))
+                        .collect();
+                    let declared: Vec<OperandSpec<'_>> = (0..count)
+                        .map(|slot| decl(slot, DType::U32, &[4], 0))
+                        .collect();
+                    let mut enc = device.create_encoder();
+
+                    let before = locks();
+                    let made = device.check_bindings(&p, &bindings, &[], &declared);
+                    assert_eq!(locks() - before, 1, "{count}");
+                    let Ok(checked) = made else {
+                        panic!("the set passes the checks");
+                    };
+                    for _ in 0..2 {
+                        let before = locks();
+                        let r = use_set(&device, &mut enc, &checked);
+                        assert_eq!(locks() - before, 2, "{count}");
+                        assert_eq!(r, Ok(()));
+                    }
+                }
             }
 
             /// TASK-492 のポインタ。事前にコンパイルした metallib と binary archive から作る経路の device の試験。
@@ -41985,6 +42376,47 @@ mod imp {
             assert_eq!(device.lock_submissions().next_sequence, sequence_before);
             device.free(a);
             assert_eq!(device.lock_buffers().map.len(), buffers_before.0 - 1);
+        }
+
+        /// 組を作る操作と使う操作は、ロストの後に `DeviceLost` を返す。組はロストの前に作った物を使う。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_checked_set_is_refused_after_the_loss() {
+            let device = new_device();
+            let a = device.allocate(LEN, rw()).expect("allocate a");
+            let b = device.allocate(LEN, rw()).expect("allocate b");
+            let pipeline = scale_pipeline(&device);
+            let bindings = [Binding::new(0, &a, 0), Binding::new(1, &b, 0)];
+            let declared = [0, 1].map(|slot| OperandSpec {
+                slot,
+                dtype: DType::U32,
+                shape: &[16],
+                stride: &[],
+                alignment: 4,
+            });
+            let Ok(checked) = device.check_bindings(&pipeline, &bindings, &[], &declared) else {
+                panic!("the set passes the checks");
+            };
+            let mut enc = device.create_encoder();
+            device
+                .dispatch_prechecked(&mut enc, &checked, [4, 1, 1], [1, 1, 1], &[])
+                .expect("dispatch_prechecked");
+            lose(&device);
+            let generation = device.generation();
+            let lost = || Err(ContractError::DeviceLost { generation });
+            for _ in 0..2 {
+                assert_eq!(
+                    device
+                        .check_bindings(&pipeline, &bindings, &[], &declared)
+                        .map(drop),
+                    lost()
+                );
+                assert_eq!(
+                    device.dispatch_prechecked(&mut enc, &checked, [4, 1, 1], [1, 1, 1], &[]),
+                    lost()
+                );
+            }
+            assert_eq!(device.generation(), generation);
         }
 
         /// DEV-147 のポインタ。ロストの後に `request` で得た新しい device は、確保・upload・投入・読み戻しが通る。
