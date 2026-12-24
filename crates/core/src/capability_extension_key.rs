@@ -317,6 +317,9 @@ pub const FLOAT_DENORM_CONTROL: FeatureId = FeatureId("cap:FLOAT_DENORM_CONTROL"
 /// デバッグ用のマーカーが届くかを問う鍵。
 pub const DEBUG_MARKER_DELIVERY: FeatureId = FeatureId("cap:DEBUG_MARKER_DELIVERY");
 
+/// ほかの API とのメモリ・同期の受け渡しを使えるかを問う鍵。
+pub const EXTERNAL_INTEROP: FeatureId = FeatureId("cap:EXTERNAL_INTEROP");
+
 /// subgroup 演算の集合の鍵の一覧（長さ 7・宣言の順）。
 pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_BASIC,
@@ -328,7 +331,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE,
 ];
 
-/// `cap:` の拡張の能力の鍵の一覧（長さ 93・宣言の順）。
+/// `cap:` の拡張の能力の鍵の一覧（長さ 94・宣言の順）。
 ///
 /// ```
 /// use fandhe_silicon_core::capability_extension_key::{
@@ -337,7 +340,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
 ///
 /// assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
 /// assert_eq!(SUBGROUP_SET_KEYS[0].0, "feature:SUBGROUP.BASIC");
-/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 93);
+/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 94);
 /// assert_eq!(CAPABILITY_EXTENSION_KEYS[0].0, "cap:SUBGROUP_QUAD_BALLOT");
 /// assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
 /// assert_eq!(CAPABILITY_ENTRY_KEYS[0].0, "cap:SUBGROUP_EXTENDED_TYPES");
@@ -436,6 +439,7 @@ pub const CAPABILITY_EXTENSION_KEYS: &[FeatureId] = &[
     OUT_OF_BOUNDS_ACCESS_PER_PIPELINE,
     FLOAT_DENORM_CONTROL,
     DEBUG_MARKER_DELIVERY,
+    EXTERNAL_INTEROP,
 ];
 
 /// 要素の列を伴いうる鍵の一覧（長さ 14）。`CAPABILITY_EXTENSION_KEYS` の部分列で、順も同じ。
@@ -520,7 +524,7 @@ mod tests {
     #[test]
     fn list_lengths_match_the_documented_counts() {
         assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
-        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 93);
+        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 94);
         assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
     }
 

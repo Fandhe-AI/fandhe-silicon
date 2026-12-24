@@ -37,7 +37,7 @@ const EXPECTED_SUBGROUP_SET: [&str; 7] = [
     "feature:SUBGROUP.QUAD_FRAGMENT_COMPUTE",
 ];
 
-const EXPECTED_EXTENSION: [&str; 93] = [
+const EXPECTED_EXTENSION: [&str; 94] = [
     "cap:SUBGROUP_QUAD_BALLOT",
     "cap:SUBGROUP_QUAD_REDUCTION",
     "cap:SUBGROUP_QUAD_VOTE",
@@ -131,6 +131,7 @@ const EXPECTED_EXTENSION: [&str; 93] = [
     "cap:OUT_OF_BOUNDS_ACCESS_PER_PIPELINE",
     "cap:FLOAT_DENORM_CONTROL",
     "cap:DEBUG_MARKER_DELIVERY",
+    "cap:EXTERNAL_INTEROP",
 ];
 
 const EXPECTED_ENTRY: [&str; 14] = [
@@ -203,7 +204,7 @@ fn subgroup_set_keys_match_literals() {
 
 #[test]
 fn extension_keys_match_literals() {
-    assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 93);
+    assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 94);
     assert_eq!(
         names(CAPABILITY_EXTENSION_KEYS),
         EXPECTED_EXTENSION.to_vec()
@@ -257,7 +258,7 @@ fn reused_constants_are_the_existing_ones() {
 #[test]
 fn rowless_keys_are_unknown_not_no_api() {
     let keys = rowless_keys();
-    assert_eq!(keys.len(), 100);
+    assert_eq!(keys.len(), 101);
     assert_eq!(
         check_rowless_capability_keys(&rowless_table(), &keys),
         Ok(())
@@ -287,7 +288,7 @@ fn rowless_check_reports_every_mismatch() {
 
     let all_no_api = CapabilityTable::new().with_default(NO_API_QUERY);
     let err = check_rowless_capability_keys(&all_no_api, &keys).unwrap_err();
-    assert_eq!(err.len(), 100);
+    assert_eq!(err.len(), 101);
     assert_eq!(err.iter().map(|r| r.key).collect::<Vec<_>>(), keys);
     for r in &err {
         assert_eq!(r.level, CapabilityLevel::Unsupported);

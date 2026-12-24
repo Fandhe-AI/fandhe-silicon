@@ -17,7 +17,7 @@ TASK-2496 の作業の所在と、本リポの現状の事実を置く。spec �
 | 名前 | 長さ | 中身 |
 | ---- | ---- | ---- |
 | `SUBGROUP_SET_KEYS` | 7 | subgroup 演算の集合の鍵（`feature:SUBGROUP.` で始まる） |
-| `CAPABILITY_EXTENSION_KEYS` | 93 | `cap:` で始まる鍵。`texture_extension_key`・`out_of_bounds_access` の既存の定数も同じ値のまま並ぶ |
+| `CAPABILITY_EXTENSION_KEYS` | 94 | `cap:` で始まる鍵。`texture_extension_key`・`out_of_bounds_access` の既存の定数も同じ値のまま並ぶ |
 | `CAPABILITY_ENTRY_KEYS` | 14 | `CAPABILITY_EXTENSION_KEYS` の部分列（順は同じ） |
 
 既存の `FEATURE_QUERY_KEYS` とは重ならない。
@@ -56,7 +56,7 @@ cargo test -p fandhe-silicon-core --features test-support --doc -- capability:: 
 ## 鍵の一覧と行の無い鍵の公開テスト
 
 - ファイル: `crates/core/tests/capability_extension_keys.rs`（feature `test-support` が要る）
-- 3 つの一覧（7・93・14）の文字列が、リテラルと順も含めて一致する。表の鍵の一覧は拡張の鍵の一覧の部分列
+- 3 つの一覧（7・94・14）の文字列が、リテラルと順も含めて一致する。表の鍵の一覧は拡張の鍵の一覧の部分列
 - 既存の module の定数 15 が、拡張の鍵の一覧に 1 回ずつ並ぶ
 - 行の無い表と試験用の device（15 組）で、2 つの一覧の全鍵が行の無い鍵の検査を通る。理由の違う値は、渡された順にすべて返り、1 鍵だけ外れた表ではその 1 鍵だけが返る
 

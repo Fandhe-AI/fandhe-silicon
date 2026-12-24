@@ -44,9 +44,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.create_pipeline",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.create_pipeline(input, layout),
-                None => Err(self.unsupported("create_pipeline")),
+            |d| {
+                self.gate_input("create_pipeline", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline(input, layout),
+                    None => Err(self.unsupported("create_pipeline")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -96,9 +99,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.create_pipeline_checked",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.create_pipeline_checked(input, layout, declared),
-                None => Err(self.unsupported("create_pipeline_checked")),
+            |d| {
+                self.gate_input("create_pipeline_checked", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_checked(input, layout, declared),
+                    None => Err(self.unsupported("create_pipeline_checked")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -119,9 +125,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.create_pipeline_with_requirements",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.create_pipeline_with_requirements(input, layout, requirements),
-                None => Err(self.unsupported("create_pipeline_with_requirements")),
+            |d| {
+                self.gate_input("create_pipeline_with_requirements", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_with_requirements(input, layout, requirements),
+                    None => Err(self.unsupported("create_pipeline_with_requirements")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -144,14 +153,17 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.create_pipeline_checked_with_requirements",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.create_pipeline_checked_with_requirements(
-                    input,
-                    layout,
-                    declared,
-                    requirements,
-                ),
-                None => Err(self.unsupported("create_pipeline_checked_with_requirements")),
+            |d| {
+                self.gate_input("create_pipeline_checked_with_requirements", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_checked_with_requirements(
+                        input,
+                        layout,
+                        declared,
+                        requirements,
+                    ),
+                    None => Err(self.unsupported("create_pipeline_checked_with_requirements")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -162,6 +174,7 @@ impl ComputeOps for ScopedDevice {
         input: &PipelineInput<'_>,
         bounds_checked: bool,
     ) -> Option<CacheKey> {
+        self.gate_input("pipeline_cache_key", input).ok()?;
         self.inner
             .compute()
             .and_then(|ops| ops.pipeline_cache_key(input, bounds_checked))
@@ -176,9 +189,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.compile_diagnostics",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.compile_diagnostics(input, layout),
-                None => Err(self.unsupported("compile_diagnostics")),
+            |d| {
+                self.gate_input("compile_diagnostics", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.compile_diagnostics(input, layout),
+                    None => Err(self.unsupported("compile_diagnostics")),
+                }
             },
             |v| vec![("count", v.len() as u64)],
         )
@@ -193,9 +209,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.begin_create_pipeline",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.begin_create_pipeline(input, layout),
-                None => Err(self.unsupported("begin_create_pipeline")),
+            |d| {
+                self.gate_input("begin_create_pipeline", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.begin_create_pipeline(input, layout),
+                    None => Err(self.unsupported("begin_create_pipeline")),
+                }
             },
             |_| Vec::new(),
         )
