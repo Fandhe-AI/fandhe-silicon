@@ -154,7 +154,7 @@ fn a_declaration_must_match_exactly() {
 #[test]
 fn indirect_groups_run_only_within_the_limit() {
     use IndirectDispatchDecision::{Run, Skip};
-    let max = [u32::MAX, 5, 3];
+    let max = [u32::MAX - 1, 5, 3];
     let mut counts = [0; 3];
     for x in [0, 1, u32::MAX - 1, u32::MAX] {
         for y in [0, 1, 4, 5, 6, u32::MAX] {
@@ -162,10 +162,10 @@ fn indirect_groups_run_only_within_the_limit() {
                 let expected = if x == 0 || y == 0 || z == 0 {
                     counts[0] += 1;
                     Skip(IndirectDispatchSkip::ZeroGroups)
-                } else if y >= 6 || z >= 4 {
+                } else if x == u32::MAX || y >= 6 || z >= 4 {
                     counts[1] += 1;
                     Skip(IndirectDispatchSkip::ExceedsLimit {
-                        axes: [false, y >= 6, z >= 4],
+                        axes: [x == u32::MAX, y >= 6, z >= 4],
                     })
                 } else {
                     counts[2] += 1;
@@ -175,5 +175,5 @@ fn indirect_groups_run_only_within_the_limit() {
             }
         }
     }
-    assert_eq!(counts, [69, 48, 27]);
+    assert_eq!(counts, [69, 57, 18]);
 }
