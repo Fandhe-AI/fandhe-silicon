@@ -79,6 +79,16 @@ Metal の背後実装が上書きする `check_bindings`（引数の宣言を 1 
 | `a_checked_set_takes_the_buffer_table_lock_a_fixed_number_of_times` | 上の「バッファの表の錠」の回数。束縛 1 件と 3 件 |
 | `a_checked_set_is_refused_after_the_loss` | ロストの後は、2 つの操作とも `DeviceLost` |
 
+## device の要る試験（公開の口）
+
+`crates/contract/tests/backend_metal_device.rs`。`MetalDeviceProvider::request` の返す `Device` の `queue()` から呼ぶ。`#[ignore]` は上と同じ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `making_a_set_through_the_public_device_uses_the_buffer_length` | 容量不足と、大きさを変えたハンドルの写しを拒む。通った組の容量と上限。同じ組を 2 回使える |
+| `a_forged_set_through_the_public_device_is_rejected_on_every_use` | 実際と違う容量か上限で作った組 3 通りを、2 回とも拒む。上書きが `queue()` から届かないと落ちる |
+| `a_foreign_set_through_the_public_device_is_rejected_when_it_is_used` | 別の device のパイプラインの組は作れて、使うと `DeviceMismatch` |
+
 ## 確かめ方
 
 ```sh
@@ -89,4 +99,5 @@ device のある環境では、次を流す。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib -- --ignored --test-threads=1 check_bindings_ dispatch::a_set_ a_checked_set_ one_set_ generated_operands_
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_device -- --ignored --test-threads=1 set_through_the_public_device
 ```
