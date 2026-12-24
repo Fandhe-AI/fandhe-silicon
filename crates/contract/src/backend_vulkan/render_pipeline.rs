@@ -1,9 +1,12 @@
-//! Vulkan の描画パイプラインの生成の照らしと計画（TASK-871 のポインタ）。
+//! Vulkan の描画パイプラインの生成（TASK-871 のポインタ。説明は `docs/vulkan-render-pipeline.md`）。
 //!
-//! 入力の照らし・作成に使う値・下位の失敗の写しを、device にも下位の API にも触らない関数で持つ。
-//! `VulkanDevice` のメソッドだけが、ロストの確認で fence の状態を取得する。
+//! 入力の照らし・作成に使う値・下位の失敗の写しは、device にも下位の API にも触らない関数で持つ。
+//! 照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名の組だけを下位の作成へ進める。
+//! ほかの入力とほかのビルドには `Unsupported` を返す。
+//! 作った物は、compute と識別子の源を共有する device の表（`PipelineTable`）が持ち、device の `Drop` が破棄する。
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::sync::PoisonError;
 
 use ash::vk;
 use fandhe_silicon_core::error::ContractError;
@@ -11,8 +14,9 @@ use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInpu
 use fandhe_silicon_core::graphics::DepthFormat;
 
 use super::compute::{
-    BindingLimits, PIPELINE_CREATION_ENABLED, binding_numbers, check_binding_numbers,
-    checked_binding_count, classify_pipeline_input, entry_point_name,
+    BindingLimits, PIPELINE_CREATION_ENABLED, PipelineCalls, PipelineOrigin, PipelineTable,
+    VulkanPipelineCalls, binding_numbers, check_binding_numbers, checked_binding_count,
+    classify_pipeline_input, entry_point_name,
 };
 use super::{BACKEND, VulkanDevice};
 
@@ -21,6 +25,129 @@ const RENDER_PUSH_CONSTANT_CAPACITY: u32 = 64;
 
 /// 1 つの描画パイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
 const RENDER_DESC_SET_CAPACITY: u32 = 32;
+
+/// 門が通す頂点の語の列。束縛 0 の `vec4` の列を頂点の番号で読んで、定数の 4×4 の行列を掛けて位置に書く。
+/// storage buffer は番号 0 の 1 個（読むだけ）、定数は 64 バイト。
+const ADMITTED_VERTEX_WORDS: [u32; 312] = [
+    0x07230203, 0x00010600, 0x0008000b, 0x00000024, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0009000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000013, 0x0000001a,
+    0x0000001c, 0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004, 0x6e69616d, 0x00000000,
+    0x00060005, 0x0000000b, 0x505f6c67, 0x65567265, 0x78657472, 0x00000000, 0x00060006, 0x0000000b,
+    0x00000000, 0x505f6c67, 0x7469736f, 0x006e6f69, 0x00070006, 0x0000000b, 0x00000001, 0x505f6c67,
+    0x746e696f, 0x657a6953, 0x00000000, 0x00070006, 0x0000000b, 0x00000002, 0x435f6c67, 0x4470696c,
+    0x61747369, 0x0065636e, 0x00070006, 0x0000000b, 0x00000003, 0x435f6c67, 0x446c6c75, 0x61747369,
+    0x0065636e, 0x00030005, 0x0000000d, 0x00000000, 0x00050005, 0x00000011, 0x6e617254, 0x726f6673,
+    0x0000006d, 0x00050006, 0x00000011, 0x00000000, 0x7274616d, 0x00007869, 0x00030005, 0x00000013,
+    0x00000000, 0x00050005, 0x00000018, 0x74726556, 0x73656369, 0x00000000, 0x00060006, 0x00000018,
+    0x00000000, 0x69736f70, 0x6e6f6974, 0x00000073, 0x00030005, 0x0000001a, 0x00000000, 0x00060005,
+    0x0000001c, 0x565f6c67, 0x65747265, 0x646e4978, 0x00007865, 0x00030047, 0x0000000b, 0x00000002,
+    0x00050048, 0x0000000b, 0x00000000, 0x0000000b, 0x00000000, 0x00050048, 0x0000000b, 0x00000001,
+    0x0000000b, 0x00000001, 0x00050048, 0x0000000b, 0x00000002, 0x0000000b, 0x00000003, 0x00050048,
+    0x0000000b, 0x00000003, 0x0000000b, 0x00000004, 0x00030047, 0x00000011, 0x00000002, 0x00040048,
+    0x00000011, 0x00000000, 0x00000005, 0x00050048, 0x00000011, 0x00000000, 0x00000007, 0x00000010,
+    0x00050048, 0x00000011, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000017, 0x00000006,
+    0x00000010, 0x00030047, 0x00000018, 0x00000002, 0x00040048, 0x00000018, 0x00000000, 0x00000018,
+    0x00050048, 0x00000018, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x0000001a, 0x00000018,
+    0x00040047, 0x0000001a, 0x00000021, 0x00000000, 0x00040047, 0x0000001a, 0x00000022, 0x00000000,
+    0x00040047, 0x0000001c, 0x0000000b, 0x0000002a, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040015, 0x00000008, 0x00000020, 0x00000000, 0x0004002b, 0x00000008, 0x00000009, 0x00000001,
+    0x0004001c, 0x0000000a, 0x00000006, 0x00000009, 0x0006001e, 0x0000000b, 0x00000007, 0x00000006,
+    0x0000000a, 0x0000000a, 0x00040020, 0x0000000c, 0x00000003, 0x0000000b, 0x0004003b, 0x0000000c,
+    0x0000000d, 0x00000003, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b, 0x0000000e,
+    0x0000000f, 0x00000000, 0x00040018, 0x00000010, 0x00000007, 0x00000004, 0x0003001e, 0x00000011,
+    0x00000010, 0x00040020, 0x00000012, 0x00000009, 0x00000011, 0x0004003b, 0x00000012, 0x00000013,
+    0x00000009, 0x00040020, 0x00000014, 0x00000009, 0x00000010, 0x0003001d, 0x00000017, 0x00000007,
+    0x0003001e, 0x00000018, 0x00000017, 0x00040020, 0x00000019, 0x0000000c, 0x00000018, 0x0004003b,
+    0x00000019, 0x0000001a, 0x0000000c, 0x00040020, 0x0000001b, 0x00000001, 0x0000000e, 0x0004003b,
+    0x0000001b, 0x0000001c, 0x00000001, 0x00040020, 0x0000001e, 0x0000000c, 0x00000007, 0x00040020,
+    0x00000022, 0x00000003, 0x00000007, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200f8, 0x00000005, 0x00050041, 0x00000014, 0x00000015, 0x00000013, 0x0000000f, 0x0004003d,
+    0x00000010, 0x00000016, 0x00000015, 0x0004003d, 0x0000000e, 0x0000001d, 0x0000001c, 0x00060041,
+    0x0000001e, 0x0000001f, 0x0000001a, 0x0000000f, 0x0000001d, 0x0004003d, 0x00000007, 0x00000020,
+    0x0000001f, 0x00050091, 0x00000007, 0x00000021, 0x00000016, 0x00000020, 0x00050041, 0x00000022,
+    0x00000023, 0x0000000d, 0x0000000f, 0x0003003e, 0x00000023, 0x00000021, 0x000100fd, 0x00010038,
+];
+
+/// 門が通すフラグメントの語の列。location 0 に固定の色を書く。storage buffer も定数も使わない。
+const ADMITTED_FRAGMENT_WORDS: [u32; 91] = [
+    0x07230203, 0x00010600, 0x0008000b, 0x0000000e, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0006000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000009, 0x00030010, 0x00000004,
+    0x00000007, 0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004, 0x6e69616d, 0x00000000,
+    0x00040005, 0x00000009, 0x6f6c6f63, 0x00000072, 0x00040047, 0x00000009, 0x0000001e, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003b, 0x00000008, 0x00000009, 0x00000003, 0x0004002b, 0x00000006, 0x0000000a, 0x3f800000,
+    0x0004002b, 0x00000006, 0x0000000b, 0x3f000000, 0x0004002b, 0x00000006, 0x0000000c, 0x3e800000,
+    0x0007002c, 0x00000007, 0x0000000d, 0x0000000a, 0x0000000b, 0x0000000c, 0x0000000a, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0003003e, 0x00000009,
+    0x0000000d, 0x000100fd, 0x00010038,
+];
+
+/// 2 つの語の列の入口名。
+const ADMITTED_ENTRY_POINT: &CStr = c"main";
+
+/// 門が通す組の、頂点の段が使う資源。フラグメントの段は何も使わない。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RenderFacts {
+    /// 頂点の段が読む storage buffer の番号。
+    storage_slots: &'static [u32],
+    /// 頂点の段の push constant のバイト数。offset 0 から。
+    constant_bytes: u32,
+}
+
+/// 門が通す組 1 件の、2 つの段の語の列と入口名、使う資源。
+struct AdmittedRenderPipeline {
+    vertex_words: &'static [u32],
+    vertex_entry_point: &'static CStr,
+    fragment_words: &'static [u32],
+    fragment_entry_point: &'static CStr,
+    facts: RenderFacts,
+}
+
+/// 門が通す組の表。
+static ADMITTED_RENDER_PIPELINES: [AdmittedRenderPipeline; 1] = [AdmittedRenderPipeline {
+    vertex_words: &ADMITTED_VERTEX_WORDS,
+    vertex_entry_point: ADMITTED_ENTRY_POINT,
+    fragment_words: &ADMITTED_FRAGMENT_WORDS,
+    fragment_entry_point: ADMITTED_ENTRY_POINT,
+    facts: RenderFacts {
+        storage_slots: &[0],
+        constant_bytes: 64,
+    },
+}];
+
+/// 2 つの段の語の列と入口名が全部一致する表の行。
+fn admitted_render_pipeline(
+    plan: &RenderPipelinePlan<'_>,
+) -> Option<&'static AdmittedRenderPipeline> {
+    ADMITTED_RENDER_PIPELINES.iter().find(|row| {
+        row.vertex_words == plan.vertex_words
+            && row.vertex_entry_point == plan.vertex_entry_point.as_c_str()
+            && row.fragment_words == plan.fragment_words
+            && row.fragment_entry_point == plan.fragment_entry_point.as_c_str()
+    })
+}
+
+/// 下位の作成へ進めてよい表の行。門が開いていて、計画が 1 行と完全に一致し、その行の番号が全部 `slots` にあるときだけ返す。
+///
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列がドライバーへ届く。
+fn gate_admits(
+    enabled: bool,
+    plan: &RenderPipelinePlan<'_>,
+) -> Option<&'static AdmittedRenderPipeline> {
+    if !enabled {
+        return None;
+    }
+    admitted_render_pipeline(plan).filter(|row| {
+        row.facts
+            .storage_slots
+            .iter()
+            .all(|slot| plan.bindings.contains(slot))
+    })
+}
 
 /// 入力を渡す段。エラーの文に段の名前を載せるために使う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,23 +273,27 @@ fn plan_render_pipeline<'a>(
 }
 
 /// 照らしに使う、device が捕捉した値と門の値。
-struct CreationContext {
+struct CreationContext<'a> {
     limits: BindingLimits,
     /// 実効の版が 1.3 以上か。
     version_supported: bool,
+    /// `Profile::Graphics` で作った device か。`dynamicRendering` を有効にした device だけが真。
+    graphics_profile: bool,
+    /// 形式を深度の描画先に使えるか。
+    supports_depth: &'a dyn Fn(vk::Format) -> bool,
     enabled: bool,
 }
 
-/// ロスト、`plan_render_pipeline` の照らし、実効の版の順に照らし、通ったときだけ計画を返す。
+/// ロスト、`plan_render_pipeline` の照らし、実効の版、device の profile、深度の形式の順に照らし、通ったときだけ計画を返す。
 ///
-/// 版が足りないときは `Unsupported`。`not_lost` は入力を見る前に 1 回だけ呼ぶ。
+/// 版・profile・深度の形式が足りないときは `Unsupported`。`not_lost` は入力を見る前に 1 回だけ呼ぶ。
 fn checked_plan<'a>(
     op: &'static str,
     vertex: &PipelineInput<'a>,
     fragment: &PipelineInput<'a>,
     layout: &BindingLayout,
     depth: Option<DepthFormat>,
-    context: &CreationContext,
+    context: &CreationContext<'_>,
     not_lost: impl FnOnce() -> Result<(), ContractError>,
 ) -> Result<RenderPipelinePlan<'a>, ContractError> {
     not_lost()?;
@@ -175,7 +306,9 @@ fn checked_plan<'a>(
         context.limits,
         context.enabled,
     )?;
-    if !context.version_supported {
+    let depth_supported =
+        plan.depth_format == vk::Format::UNDEFINED || (context.supports_depth)(plan.depth_format);
+    if !context.version_supported || !context.graphics_profile || !depth_supported {
         return Err(super::unsupported(op));
     }
     Ok(plan)
@@ -184,7 +317,8 @@ fn checked_plan<'a>(
 impl VulkanDevice {
     /// 描画パイプラインの作成の 2 つの口の本体。`op` は呼ばれた操作の名前。
     ///
-    /// 照らしを通った入力は `Unsupported`。下位の作成の API は呼ばない。
+    /// `checked_plan` の後に生成の門を照らし、通ればパイプラインを作って表に入れる。門が拒む入力は `Unsupported` で、
+    /// パイプラインの作成の下位の API を呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
     pub(super) fn make_render_pipeline(
         &self,
         op: &'static str,
@@ -199,12 +333,46 @@ impl VulkanDevice {
                 descriptors_per_set: self.max_per_set_descriptors,
             },
             version_supported: self.graphics.version_supported,
+            graphics_profile: self.graphics.enabled,
+            supports_depth: &|format| {
+                self.capabilities
+                    .and_then(|captured| captured.formats)
+                    .is_some_and(|formats| formats.supports_depth_stencil_attachment(format))
+            },
             enabled: PIPELINE_CREATION_ENABLED,
         };
-        checked_plan(op, vertex, fragment, layout, depth, &context, || {
+        let plan = checked_plan(op, vertex, fragment, layout, depth, &context, || {
             self.check_not_lost()
         })?;
-        Err(super::unsupported(op))
+        let Some(admitted) = gate_admits(PIPELINE_CREATION_ENABLED, &plan) else {
+            return Err(super::unsupported(op));
+        };
+        let origin = PipelineOrigin::Caller;
+        let Some(device) = self.native.device.as_ref() else {
+            return Err(ContractError::DeviceUnavailable(format!(
+                "{op}: device is not open"
+            )));
+        };
+        let calls = VulkanPipelineCalls { device };
+        let result = {
+            let mut table = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let generation = self.current_generation();
+            let facts = &admitted.facts;
+            let result =
+                create_and_register(&calls, &mut table, op, &plan, facts, origin, generation);
+            if matches!(result, Err(ContractError::DeviceLost { .. })) {
+                self.note_loss(vk::Result::ERROR_DEVICE_LOST);
+            }
+            result
+        };
+        // 成功のときは呼ばない。表に残る登録を持ったまま失敗を返さないため。
+        if matches!(result, Err(ContractError::DeviceLost { .. })) {
+            self.settle_observed_loss()?;
+        }
+        Ok(PipelineHandle::__backend_new(result?, self.id))
     }
 }
 
@@ -268,14 +436,282 @@ fn render_pipeline_failure(
     }
 }
 
+/// set 0 の layout と pipeline layout を持つ、描画パイプライン 1 つの作成の入力。
+struct GraphicsPipelineSpec<'a> {
+    vertex: vk::ShaderModule,
+    vertex_entry_point: &'a CStr,
+    fragment: vk::ShaderModule,
+    fragment_entry_point: &'a CStr,
+    layout: vk::PipelineLayout,
+    depth_format: vk::Format,
+}
+
+/// 色の描画先の形式。
+static COLOR_FORMATS: [vk::Format; 1] = [vk::Format::R8G8B8A8_UNORM];
+
+/// 描画の記録で決める状態。ほかは作成の時点で固定する。
+static DYNAMIC_STATES: [vk::DynamicState; 5] = [
+    vk::DynamicState::VIEWPORT,
+    vk::DynamicState::SCISSOR,
+    vk::DynamicState::DEPTH_TEST_ENABLE,
+    vk::DynamicState::DEPTH_WRITE_ENABLE,
+    vk::DynamicState::DEPTH_COMPARE_OP,
+];
+
+/// 描画先の形式の宣言。色は 1 つ。深度なしは `UNDEFINED`、ステンシルは宣言しない。
+fn rendering_info(depth_format: vk::Format) -> vk::PipelineRenderingCreateInfo<'static> {
+    vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&COLOR_FORMATS)
+        .depth_attachment_format(depth_format)
+}
+
+/// 三角形のリスト。
+fn input_assembly_state() -> vk::PipelineInputAssemblyStateCreateInfo<'static> {
+    vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_LIST)
+}
+
+/// viewport と scissor が 1 個ずつ。値は描画の記録で決める。
+fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
+    vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1)
+}
+
+/// 塗りつぶし、カリングなし、前面は反時計回り、線の幅 1.0。
+fn rasterization_state() -> vk::PipelineRasterizationStateCreateInfo<'static> {
+    vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0)
+}
+
+/// 1 サンプル。
+fn multisample_state() -> vk::PipelineMultisampleStateCreateInfo<'static> {
+    vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+}
+
+/// ブレンドなしで、RGBA の 4 成分を書く。
+fn color_blend_attachment() -> vk::PipelineColorBlendAttachmentState {
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(false)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)
+}
+
+/// 描画パイプラインの作成だけが使う下位の呼び出し。
+trait RenderPipelineCalls: PipelineCalls {
+    fn create_graphics_pipeline(
+        &self,
+        spec: &GraphicsPipelineSpec<'_>,
+    ) -> Result<vk::Pipeline, vk::Result>;
+}
+
+impl RenderPipelineCalls for VulkanPipelineCalls<'_> {
+    fn create_graphics_pipeline(
+        &self,
+        spec: &GraphicsPipelineSpec<'_>,
+    ) -> Result<vk::Pipeline, vk::Result> {
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(spec.vertex)
+                .name(spec.vertex_entry_point),
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(spec.fragment)
+                .name(spec.fragment_entry_point),
+        ];
+        // 頂点の入力は無い。頂点は storage buffer から読む。
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+        let input_assembly = input_assembly_state();
+        let viewport = viewport_state();
+        let rasterization = rasterization_state();
+        let multisample = multisample_state();
+        // 深度の 3 つの値は dynamic。深度の範囲の検査とステンシルは使わない。
+        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
+        let blend_attachments = [color_blend_attachment()];
+        let color_blend =
+            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
+        let mut rendering = rendering_info(spec.depth_format);
+        let infos = [vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&rasterization)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth_stencil)
+            .color_blend_state(&color_blend)
+            .dynamic_state(&dynamic)
+            .layout(spec.layout)
+            .push_next(&mut rendering)];
+        // SAFETY:
+        // - `device` は開いている device で、2 つの module と `layout` は同じ device が作った生きている値。
+        // - `infos` とそれが指す状態・段・入口名・`rendering` は、呼び出しの間生きている値。`pNext` は `rendering` の
+        //   1 つだけで、render pass は null。
+        // - render pass が null の作成と深度の 3 つの dynamic state は、実効の版が 1.3 以上で `dynamicRendering` を有効にして
+        //   作った device だけに渡す（`checked_plan` が版と `Profile::Graphics` を照らし、`open_device` は `Profile::Graphics` の
+        //   device を、版が足りて機能を有効にできるときだけ作る）。
+        // - 2 つの module の語の列と入口名は `ADMITTED_RENDER_PIPELINES` の同じ 1 行と一致する（`gate_admits`）。使う資源は、
+        //   頂点の段の set 0・番号 0 の storage buffer 1 個（`NonWritable`）と、offset 0 からの push constant 64 バイトだけで、
+        //   どちらも layout が頂点の段に持つ（`gate_admits` が `slots` を照らす。範囲は `push_constant_range`）。
+        // - 色の形式 `R8G8B8A8_UNORM` は全 device が色の描画先に使える。深度の形式は `UNDEFINED` か、この device の形式特性で
+        //   深度の描画先に使えると照らしたもの（`checked_plan`）。
+        // - 線の幅は 1.0、サンプルは 1 で、ほかに device の機能を要る状態は無い。
+        let created = unsafe {
+            self.device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &infos, None)
+        };
+        match created {
+            Ok(pipelines) => pipelines
+                .into_iter()
+                .next()
+                .ok_or(vk::Result::ERROR_UNKNOWN),
+            // 失敗のときの列は読まない。1 件だけ渡したので、有効なパイプラインは無い。
+            Err((_, result)) => Err(result),
+        }
+    }
+}
+
+/// 1 つの描画パイプラインが持ち続ける物。shader module は持たない。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct RenderPipelineObjects {
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    set_layout: vk::DescriptorSetLayout,
+    pool: vk::DescriptorPool,
+    /// 宣言した深度の形式。深度なしは `UNDEFINED`。
+    depth_format: vk::Format,
+    /// binding の番号。作成に渡した `slots` の順のまま。
+    slots: Vec<u32>,
+    facts: &'static RenderFacts,
+    /// 中身の出どころ。
+    origin: PipelineOrigin,
+}
+
+impl RenderPipelineObjects {
+    /// 作ったのと逆の順に破棄する。使う投入が残っていないときに、表から外した値で呼ぶ。
+    pub(super) fn release(self, calls: &impl PipelineCalls) {
+        calls.destroy_descriptor_pool(self.pool);
+        calls.destroy_pipeline(self.pipeline);
+        calls.destroy_pipeline_layout(self.layout);
+        calls.destroy_descriptor_set_layout(self.set_layout);
+    }
+}
+
+/// 失敗した呼び出しと結果コード。
+type CreationFailure = (RenderPipelineCall, vk::Result);
+
+/// 2 つの shader module から set layout・pipeline layout・パイプラインを順に作る。失敗したら、ここで作った物を逆の順に
+/// 破棄してから返す。module は破棄しない。
+fn create_from_modules(
+    calls: &impl RenderPipelineCalls,
+    plan: &RenderPipelinePlan<'_>,
+    vertex: vk::ShaderModule,
+    fragment: vk::ShaderModule,
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), CreationFailure> {
+    let set_layout = calls
+        .create_descriptor_set_layout(&plan.bindings, vk::ShaderStageFlags::VERTEX)
+        .map_err(|result| (RenderPipelineCall::DescriptorSetLayout, result))?;
+    let layout = match calls.create_pipeline_layout(set_layout, push_constant_range()) {
+        Ok(layout) => layout,
+        Err(result) => {
+            calls.destroy_descriptor_set_layout(set_layout);
+            return Err((RenderPipelineCall::PipelineLayout, result));
+        }
+    };
+    let spec = GraphicsPipelineSpec {
+        vertex,
+        vertex_entry_point: &plan.vertex_entry_point,
+        fragment,
+        fragment_entry_point: &plan.fragment_entry_point,
+        layout,
+        depth_format: plan.depth_format,
+    };
+    match calls.create_graphics_pipeline(&spec) {
+        Ok(pipeline) => Ok((set_layout, layout, pipeline)),
+        Err(result) => {
+            calls.destroy_pipeline_layout(layout);
+            calls.destroy_descriptor_set_layout(set_layout);
+            Err((RenderPipelineCall::GraphicsPipelines, result))
+        }
+    }
+}
+
+/// 計画の内容から物を作る。2 つの shader module は成否によらず pool の前に破棄する。失敗の後に作った物は残らない。
+fn create_objects(
+    calls: &impl RenderPipelineCalls,
+    plan: &RenderPipelinePlan<'_>,
+    facts: &'static RenderFacts,
+    origin: PipelineOrigin,
+) -> Result<RenderPipelineObjects, CreationFailure> {
+    let module_failure =
+        |stage| move |result: vk::Result| (RenderPipelineCall::ShaderModule(stage), result);
+    let vertex = calls
+        .create_shader_module(plan.vertex_words)
+        .map_err(module_failure(RenderStage::Vertex))?;
+    let fragment = calls
+        .create_shader_module(plan.fragment_words)
+        .map_err(|result| {
+            calls.destroy_shader_module(vertex);
+            module_failure(RenderStage::Fragment)(result)
+        })?;
+    let created = create_from_modules(calls, plan, vertex, fragment);
+    calls.destroy_shader_module(fragment);
+    calls.destroy_shader_module(vertex);
+    let (set_layout, layout, pipeline) = created?;
+    match calls.create_descriptor_pool(plan.pool_size, RENDER_DESC_SET_CAPACITY) {
+        Ok(pool) => Ok(RenderPipelineObjects {
+            pipeline,
+            layout,
+            set_layout,
+            pool,
+            depth_format: plan.depth_format,
+            slots: plan.bindings.clone(),
+            facts,
+            origin,
+        }),
+        Err(result) => {
+            calls.destroy_pipeline(pipeline);
+            calls.destroy_pipeline_layout(layout);
+            calls.destroy_descriptor_set_layout(set_layout);
+            Err((RenderPipelineCall::DescriptorPool, result))
+        }
+    }
+}
+
+/// パイプラインを作り、描画の表に入れて識別子を返す。識別子が尽きていたら下位を呼ばない。失敗の後は表も次の識別子も変えない。
+fn create_and_register(
+    calls: &impl RenderPipelineCalls,
+    table: &mut PipelineTable,
+    op: &'static str,
+    plan: &RenderPipelinePlan<'_>,
+    facts: &'static RenderFacts,
+    origin: PipelineOrigin,
+    generation: u64,
+) -> Result<u64, ContractError> {
+    let id = table.next_id(op)?;
+    let objects = create_objects(calls, plan, facts, origin)
+        .map_err(|(call, result)| render_pipeline_failure(call, result, generation))?;
+    table.insert_render(id, objects);
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use ash::vk::Handle;
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::execution::{
         CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
     };
     use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
+    use super::super::compute::{release_all, tests as compute_tests};
     use super::*;
 
     const MARK: &str = "secret_marker_source";
@@ -623,10 +1059,12 @@ mod tests {
         );
     }
 
-    fn context(version_supported: bool) -> CreationContext {
+    fn context(version_supported: bool) -> CreationContext<'static> {
         CreationContext {
             limits: wide(),
             version_supported,
+            graphics_profile: true,
+            supports_depth: &|_| true,
             enabled: false,
         }
     }
@@ -795,5 +1233,480 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn devices_without_graphics_or_the_depth_format_are_unsupported() {
+        let only_other = |format| format != vk::Format::D32_SFLOAT;
+        let layout = BindingLayout::new(vec![0]);
+        for (graphics_profile, supports_depth, depth, accepted) in [
+            (true, true, None, true),
+            (true, true, Some(DepthFormat::Depth32Float), true),
+            (true, false, None, true),
+            (true, false, Some(DepthFormat::Depth32Float), false),
+            (false, true, None, false),
+            (false, true, Some(DepthFormat::Depth32Float), false),
+        ] {
+            let context = CreationContext {
+                graphics_profile,
+                supports_depth: if supports_depth {
+                    &|_| true
+                } else {
+                    &only_other
+                },
+                ..context(true)
+            };
+            let error = checked_plan(OP, &vertex(), &fragment(), &layout, depth, &context, || {
+                Ok(())
+            })
+            .err();
+            let expected = (!accepted).then_some(ContractError::Unsupported {
+                op: OP,
+                backend: BackendKind::Vulkan,
+            });
+            assert_eq!(
+                error, expected,
+                "{graphics_profile} {supports_depth} {depth:?}"
+            );
+        }
+    }
+
+    /// 固定の組の計画。
+    fn admitted_plan(slots: &[u32], depth: Option<DepthFormat>) -> RenderPipelinePlan<'static> {
+        let layout = BindingLayout::new(slots.to_vec());
+        let vs = spirv(&ADMITTED_VERTEX_WORDS, "main");
+        let fs = spirv(&ADMITTED_FRAGMENT_WORDS, "main");
+        match plan_render_pipeline(OP, &vs, &fs, &layout, depth, wide(), true) {
+            Ok(plan) => plan,
+            Err(error) => panic!("{slots:?}: {error}"),
+        }
+    }
+
+    #[test]
+    fn gate_returns_the_fixed_row_only_when_open_and_slot_zero_is_present() {
+        for slots in [&[0][..], &[0, 1], &[4, 0, 1]] {
+            let plan = admitted_plan(slots, None);
+            assert!(
+                gate_admits(true, &plan)
+                    .is_some_and(|row| std::ptr::eq(row, &ADMITTED_RENDER_PIPELINES[0])),
+                "{slots:?}"
+            );
+            assert!(gate_admits(false, &plan).is_none(), "{slots:?}");
+        }
+        let mut plan = admitted_plan(&[0], None);
+        plan.bindings = vec![1];
+        assert!(gate_admits(true, &plan).is_none());
+    }
+
+    #[test]
+    fn gate_rejects_any_difference_from_the_fixed_words_and_names() {
+        let rejects = |change: &dyn Fn(&mut RenderPipelinePlan<'static>)| {
+            let mut plan = admitted_plan(&[0], None);
+            change(&mut plan);
+            gate_admits(true, &plan).is_none()
+        };
+        /// `words` と 1 語だけ違う列の全部と、1 語短い列・長い列。
+        fn variants(words: &[u32]) -> Vec<Vec<u32>> {
+            let mut all: Vec<Vec<u32>> = (0..words.len())
+                .map(|index| {
+                    let mut changed = words.to_vec();
+                    changed[index] ^= 1;
+                    changed
+                })
+                .collect();
+            all.push(words[..words.len() - 1].to_vec());
+            all.push([words, &[0]].concat());
+            all
+        }
+        for words in variants(&ADMITTED_VERTEX_WORDS) {
+            let mut plan = admitted_plan(&[0], None);
+            plan.vertex_words = &words;
+            assert!(gate_admits(true, &plan).is_none());
+        }
+        for words in variants(&ADMITTED_FRAGMENT_WORDS) {
+            let mut plan = admitted_plan(&[0], None);
+            plan.fragment_words = &words;
+            assert!(gate_admits(true, &plan).is_none());
+        }
+        assert!(rejects(&|plan| std::mem::swap(
+            &mut plan.vertex_words,
+            &mut plan.fragment_words
+        )));
+        assert!(rejects(&|plan| plan.fragment_words = &ADMITTED_VERTEX_WORDS));
+        assert!(rejects(&|plan| plan.vertex_words = &ADMITTED_FRAGMENT_WORDS));
+        for name in [c"", c"Main", c"main2"] {
+            assert!(rejects(&|plan| plan.vertex_entry_point = name.into()));
+            assert!(rejects(&|plan| plan.fragment_entry_point = name.into()));
+        }
+    }
+
+    #[test]
+    fn admitted_resources_fit_the_layout() {
+        for row in &ADMITTED_RENDER_PIPELINES {
+            assert_eq!(row.facts.storage_slots, [0]);
+            assert_eq!(row.facts.constant_bytes, RENDER_PUSH_CONSTANT_CAPACITY);
+        }
+    }
+
+    // REND-4, REND-5
+    #[test]
+    fn rendering_formats_and_dynamic_states_are_fixed() {
+        for (depth, format) in [
+            (None, vk::Format::UNDEFINED),
+            (Some(DepthFormat::Depth32Float), vk::Format::D32_SFLOAT),
+        ] {
+            let info = rendering_info(admitted_plan(&[0], depth).depth_format);
+            assert_eq!(info.color_attachment_count, 1);
+            assert_eq!(info.p_color_attachment_formats, COLOR_FORMATS.as_ptr());
+            assert!(info.depth_attachment_format == format);
+            assert!(info.stencil_attachment_format == vk::Format::UNDEFINED);
+            assert_eq!(info.view_mask, 0);
+        }
+        assert!(COLOR_FORMATS == [vk::Format::R8G8B8A8_UNORM]);
+        assert!(
+            DYNAMIC_STATES
+                == [
+                    vk::DynamicState::VIEWPORT,
+                    vk::DynamicState::SCISSOR,
+                    vk::DynamicState::DEPTH_TEST_ENABLE,
+                    vk::DynamicState::DEPTH_WRITE_ENABLE,
+                    vk::DynamicState::DEPTH_COMPARE_OP,
+                ]
+        );
+    }
+
+    #[test]
+    fn fixed_states_hold_the_listed_values() {
+        let assembly = input_assembly_state();
+        assert!(assembly.topology == vk::PrimitiveTopology::TRIANGLE_LIST);
+        assert_eq!(assembly.primitive_restart_enable, vk::FALSE);
+        let viewport = viewport_state();
+        assert_eq!((viewport.viewport_count, viewport.scissor_count), (1, 1));
+        let raster = rasterization_state();
+        assert!(raster.polygon_mode == vk::PolygonMode::FILL);
+        assert!(raster.cull_mode == vk::CullModeFlags::NONE);
+        assert!(raster.front_face == vk::FrontFace::COUNTER_CLOCKWISE);
+        assert_eq!(raster.line_width, 1.0);
+        for disabled in [
+            raster.depth_clamp_enable,
+            raster.rasterizer_discard_enable,
+            raster.depth_bias_enable,
+        ] {
+            assert_eq!(disabled, vk::FALSE);
+        }
+        assert!(multisample_state().rasterization_samples == vk::SampleCountFlags::TYPE_1);
+        let blend = color_blend_attachment();
+        assert_eq!(blend.blend_enable, vk::FALSE);
+        assert!(blend.color_write_mask == vk::ColorComponentFlags::RGBA);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        ShaderModule,
+        SetLayout,
+        PipelineLayout,
+        Pipeline,
+        Pool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Event {
+        Create(Kind),
+        Destroy(Kind, u64),
+    }
+    use Event::{Create, Destroy};
+
+    /// 呼ばれた順に記録し、`fail` 番目（0 から）の作成に結果コードを差し込む。作った値は 1 からの連番。
+    #[derive(Default)]
+    struct Recorder {
+        events: RefCell<Vec<Event>>,
+        made: Cell<u64>,
+        fail: Cell<Option<(usize, vk::Result)>>,
+        /// 段、push constant の範囲（段・offset・大きさ）、深度の形式、セットの数。渡された順。
+        passed: RefCell<Vec<i64>>,
+        /// module を作る順に渡された語の列の長さ、パイプラインに渡された 2 つの module と layout。
+        inputs: RefCell<Vec<u64>>,
+    }
+
+    impl Recorder {
+        fn create<T: Handle>(&self, kind: Kind) -> Result<T, vk::Result> {
+            let index = self
+                .events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, Create(_)))
+                .count();
+            self.events.borrow_mut().push(Create(kind));
+            match self.fail.get() {
+                Some((failing, result)) if failing == index => Err(result),
+                _ => {
+                    self.made.set(self.made.get() + 1);
+                    Ok(T::from_raw(self.made.get()))
+                }
+            }
+        }
+
+        fn destroy(&self, kind: Kind, handle: impl Handle) {
+            self.events
+                .borrow_mut()
+                .push(Destroy(kind, handle.as_raw()));
+        }
+    }
+
+    impl PipelineCalls for Recorder {
+        fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
+            self.inputs.borrow_mut().push(words.len() as u64);
+            self.create(Kind::ShaderModule)
+        }
+        fn destroy_shader_module(&self, module: vk::ShaderModule) {
+            self.destroy(Kind::ShaderModule, module);
+        }
+        fn create_descriptor_set_layout(
+            &self,
+            _bindings: &[u32],
+            stage: vk::ShaderStageFlags,
+        ) -> Result<vk::DescriptorSetLayout, vk::Result> {
+            self.passed.borrow_mut().push(stage.as_raw().into());
+            self.create(Kind::SetLayout)
+        }
+        fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
+            self.destroy(Kind::SetLayout, set_layout);
+        }
+        fn create_pipeline_layout(
+            &self,
+            _set_layout: vk::DescriptorSetLayout,
+            range: vk::PushConstantRange,
+        ) -> Result<vk::PipelineLayout, vk::Result> {
+            self.passed.borrow_mut().extend([
+                i64::from(range.stage_flags.as_raw()),
+                range.offset.into(),
+                range.size.into(),
+            ]);
+            self.create(Kind::PipelineLayout)
+        }
+        fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
+            self.destroy(Kind::PipelineLayout, layout);
+        }
+        fn create_compute_pipeline(
+            &self,
+            _module: vk::ShaderModule,
+            _entry_point: &CStr,
+            _layout: vk::PipelineLayout,
+        ) -> Result<vk::Pipeline, vk::Result> {
+            panic!("a render pipeline must not call create_compute_pipeline");
+        }
+        fn destroy_pipeline(&self, pipeline: vk::Pipeline) {
+            self.destroy(Kind::Pipeline, pipeline);
+        }
+        fn create_descriptor_pool(
+            &self,
+            _size: vk::DescriptorPoolSize,
+            max_sets: u32,
+        ) -> Result<vk::DescriptorPool, vk::Result> {
+            self.passed.borrow_mut().push(max_sets.into());
+            self.create(Kind::Pool)
+        }
+        fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
+            self.destroy(Kind::Pool, pool);
+        }
+    }
+
+    impl RenderPipelineCalls for Recorder {
+        fn create_graphics_pipeline(
+            &self,
+            spec: &GraphicsPipelineSpec<'_>,
+        ) -> Result<vk::Pipeline, vk::Result> {
+            assert_eq!(spec.vertex_entry_point, c"main");
+            assert_eq!(spec.fragment_entry_point, c"main");
+            self.passed
+                .borrow_mut()
+                .push(spec.depth_format.as_raw().into());
+            self.inputs.borrow_mut().extend([
+                spec.vertex.as_raw(),
+                spec.fragment.as_raw(),
+                spec.layout.as_raw(),
+            ]);
+            self.create(Kind::Pipeline)
+        }
+    }
+
+    fn register(
+        calls: &Recorder,
+        table: &mut PipelineTable,
+        depth: Option<DepthFormat>,
+        generation: u64,
+    ) -> Result<u64, ContractError> {
+        create_and_register(
+            calls,
+            table,
+            OP,
+            &admitted_plan(&[0, 1], depth),
+            &ADMITTED_RENDER_PIPELINES[0].facts,
+            PipelineOrigin::Caller,
+            generation,
+        )
+    }
+
+    /// 成功の呼び出しの列。作った値は頂点・フラグメントの module、set layout、pipeline layout、pipeline、pool の順に 1〜6。
+    const SUCCESS_EVENTS: [Event; 8] = [
+        Create(Kind::ShaderModule),
+        Create(Kind::ShaderModule),
+        Create(Kind::SetLayout),
+        Create(Kind::PipelineLayout),
+        Create(Kind::Pipeline),
+        Destroy(Kind::ShaderModule, 2),
+        Destroy(Kind::ShaderModule, 1),
+        Create(Kind::Pool),
+    ];
+
+    // REND-4, REND-5
+    #[test]
+    fn creation_runs_in_order_with_the_render_values() {
+        let vertex = i64::from(vk::ShaderStageFlags::VERTEX.as_raw());
+        for (depth, format) in [
+            (None, vk::Format::UNDEFINED),
+            (Some(DepthFormat::Depth32Float), vk::Format::D32_SFLOAT),
+        ] {
+            let calls = Recorder::default();
+            let mut table = PipelineTable::default();
+            assert_eq!(register(&calls, &mut table, depth, 1), Ok(1));
+            assert_eq!(calls.events.take(), SUCCESS_EVENTS);
+            assert_eq!(
+                calls.passed.take(),
+                [vertex, vertex, 0, 64, format.as_raw().into(), 32]
+            );
+            assert_eq!(calls.inputs.take(), [312, 91, 1, 2, 4]);
+            let entry = table.render.get(&1).expect("the registered pipeline");
+            assert!(entry.depth_format == format);
+            assert_eq!(entry.slots, [0, 1]);
+            assert!(std::ptr::eq(
+                entry.facts,
+                &ADMITTED_RENDER_PIPELINES[0].facts
+            ));
+            assert_eq!(entry.origin, PipelineOrigin::Caller);
+        }
+    }
+
+    #[test]
+    fn each_failed_creation_destroys_what_was_made() {
+        use RenderPipelineCall as Call;
+        let modules = [
+            Destroy(Kind::ShaderModule, 2),
+            Destroy(Kind::ShaderModule, 1),
+        ];
+        let cases: [(Call, Vec<Event>); 6] = [
+            (Call::ShaderModule(RenderStage::Vertex), vec![]),
+            (
+                Call::ShaderModule(RenderStage::Fragment),
+                vec![Destroy(Kind::ShaderModule, 1)],
+            ),
+            (Call::DescriptorSetLayout, modules.to_vec()),
+            (
+                Call::PipelineLayout,
+                [&[Destroy(Kind::SetLayout, 3)], &modules[..]].concat(),
+            ),
+            (
+                Call::GraphicsPipelines,
+                [
+                    &[
+                        Destroy(Kind::PipelineLayout, 4),
+                        Destroy(Kind::SetLayout, 3),
+                    ],
+                    &modules[..],
+                ]
+                .concat(),
+            ),
+            (
+                Call::DescriptorPool,
+                vec![
+                    Destroy(Kind::Pipeline, 5),
+                    Destroy(Kind::PipelineLayout, 4),
+                    Destroy(Kind::SetLayout, 3),
+                ],
+            ),
+        ];
+        for (index, (call, destroyed)) in cases.into_iter().enumerate() {
+            for result in [vk::Result::ERROR_UNKNOWN, vk::Result::ERROR_DEVICE_LOST] {
+                let calls = Recorder::default();
+                calls.fail.set(Some((index, result)));
+                let mut table = PipelineTable::default();
+                assert_eq!(
+                    register(&calls, &mut table, None, 7),
+                    Err(render_pipeline_failure(call, result, 7)),
+                    "{call:?}"
+                );
+                let made = SUCCESS_EVENTS
+                    .into_iter()
+                    .take(if index == 5 { 8 } else { index + 1 });
+                let expected: Vec<Event> = made.chain(destroyed.iter().copied()).collect();
+                assert_eq!(calls.events.take(), expected, "{call:?}");
+                assert!(table.render.is_empty());
+                assert_eq!(table.next_id(OP), Ok(1));
+                calls.fail.set(None);
+                assert_eq!(register(&calls, &mut table, None, 7), Ok(1), "{call:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exhausted_ids_call_nothing() {
+        let calls = Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&calls, &mut table, None, 1), Ok(1));
+        let objects = table.render.remove(&1).expect("the registered pipeline");
+        table.insert_render(u64::MAX, objects);
+        calls.events.take();
+        assert_eq!(
+            register(&calls, &mut table, None, 1),
+            Err(ContractError::BackendFailure {
+                op: OP,
+                backend: BackendKind::Vulkan,
+                detail: "pipeline id space is exhausted".to_string(),
+            })
+        );
+        assert_eq!(calls.events.take(), []);
+        assert_eq!(table.render.len(), 1);
+    }
+
+    #[test]
+    fn compute_and_render_pipelines_share_one_id_sequence() {
+        let render = Recorder::default();
+        let compute = compute_tests::Recorder::default();
+        let mut table = PipelineTable::default();
+        assert_eq!(compute_tests::register(&compute, &mut table, 1), Ok(1));
+        assert_eq!(register(&render, &mut table, None, 1), Ok(2));
+        assert_eq!(compute_tests::register(&compute, &mut table, 1), Ok(3));
+        assert_eq!(register(&render, &mut table, None, 1), Ok(4));
+        assert!(table.render.keys().eq(&[2, 4]));
+        for (id, is_compute) in [(1, true), (2, false), (3, true), (4, false)] {
+            assert_eq!(table.dispatch_info(id).is_some(), is_compute, "{id}");
+            assert_eq!(table.origin_of(id).is_some(), is_compute, "{id}");
+        }
+    }
+
+    #[test]
+    fn release_destroys_each_render_object_once_unless_leaking() {
+        let mut table = PipelineTable::default();
+        let calls = Recorder::default();
+        assert_eq!(register(&calls, &mut table, None, 1), Ok(1));
+        calls.events.take();
+        release_all(&calls, &mut table, false);
+        assert_eq!(
+            calls.events.take(),
+            [
+                Destroy(Kind::Pool, 6),
+                Destroy(Kind::Pipeline, 5),
+                Destroy(Kind::PipelineLayout, 4),
+                Destroy(Kind::SetLayout, 3),
+            ]
+        );
+        release_all(&calls, &mut table, false);
+        assert_eq!(calls.events.take(), []);
+
+        assert_eq!(register(&calls, &mut table, None, 1), Ok(2));
+        calls.events.take();
+        release_all(&calls, &mut table, true);
+        assert_eq!(calls.events.take(), []);
+        assert!(table.render.is_empty());
     }
 }

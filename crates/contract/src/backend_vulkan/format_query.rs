@@ -545,6 +545,13 @@ impl FormatSnapshot {
         self.depth_stencil
     }
 
+    /// 捕捉した `format` の形式特性が `DEPTH_STENCIL_ATTACHMENT` を含むか。捕捉に無い形式は偽。
+    #[cfg(feature = "graphics")]
+    pub(super) fn supports_depth_stencil_attachment(&self, format: vk::Format) -> bool {
+        self.features_of(format)
+            .is_some_and(|features| features.contains(DEPTH_STENCIL_BITS))
+    }
+
     fn features_of(&self, format: vk::Format) -> Option<vk::FormatFeatureFlags> {
         self.entries[..self.len]
             .iter()
@@ -2789,6 +2796,20 @@ mod tests {
         let snapshot = capture_format_features(V1_1, V1_1, doubled, read).expect("captured");
         assert_eq!(calls.get(), formats.len());
         assert_eq!(snapshot.len, formats.len());
+    }
+
+    /// 捕捉した bit の有無がそのまま答えになり、捕捉に無い形式は偽。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn depth_attachment_support_follows_the_captured_bit() {
+        use vk::{Format as F, FormatFeatureFlags as Bits};
+        let capture = |bits| {
+            capture_format_features(V1_1, V1_1, [F::D32_SFLOAT], |_| bits).expect("captured")
+        };
+        let with = capture(Bits::DEPTH_STENCIL_ATTACHMENT | Bits::SAMPLED_IMAGE);
+        assert!(with.supports_depth_stencil_attachment(F::D32_SFLOAT));
+        assert!(!with.supports_depth_stencil_attachment(F::D16_UNORM));
+        assert!(!capture(Bits::SAMPLED_IMAGE).supports_depth_stencil_attachment(F::D32_SFLOAT));
     }
 
     #[test]

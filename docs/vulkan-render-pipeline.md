@@ -1,16 +1,18 @@
 # Vulkan の描画パイプラインの生成の照らし（TASK-871）
 
-Vulkan の背後実装の `create_render_pipeline`・`create_render_pipeline_with_depth` の照らしを置く頁。
+Vulkan の背後実装の `create_render_pipeline`・`create_render_pipeline_with_depth` の照らしと、作る物を置く頁。
 private spec 側の記録に従う（ポインタのみ）。
 
 ## 所在
 
-- `crates/contract/src/backend_vulkan/render_pipeline.rs`。照らしと計画の関数、`VulkanDevice` の `make_render_pipeline`
+- `crates/contract/src/backend_vulkan/render_pipeline.rs`。照らしと計画の関数、生成の門 `gate_admits` と門の表 `ADMITTED_RENDER_PIPELINES`、作成と破棄、`VulkanDevice` の `make_render_pipeline`
+- `crates/contract/src/backend_vulkan/compute.rs`。compute のパイプラインと共有する下位の呼び出し・`PipelineTable`・門の値 `PIPELINE_CREATION_ENABLED`（`cfg!(test)`。真になるのは契約の crate の単体試験のビルドだけ）
+- `crates/contract/src/backend_vulkan/format_query.rs`。`supports_depth_stencil_attachment`。device の作成で捕捉した形式特性を読む
 - `crates/contract/src/backend_vulkan/graphics.rs`。`GraphicsOps` の 2 つの口は `make_render_pipeline` を呼ぶ
 
 ## 照らす順と返す値
 
-上の行から順に照らし、当たった行の値を返す。`op` は呼んだ操作の名前。パイプラインの作成の下位の API は呼ばない。
+上の行から順に照らし、当たった行の値を返す。`op` は呼んだ操作の名前。12 行目まではパイプラインの作成の下位の API を呼ばない。
 1 行目のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
 
 | 順 | 照らすもの | 返す値 |
@@ -25,12 +27,78 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | 頂点の入口名が NUL を含む | `InvalidArgument` |
 | 9 | フラグメントの入口名が NUL を含む | `InvalidArgument` |
 | 10 | 実効の Vulkan の版が 1.3 より古い | `Unsupported { op, backend: Vulkan }` |
-| 11 | 上の全部を通った入力 | `Unsupported { op, backend: Vulkan }` |
+| 11 | `Profile::Graphics` でない device（crate の中から直接呼んだとき。公開の口では `graphics()` が `None` を返す） | `Unsupported { op, backend: Vulkan }` |
+| 12 | 深度つきの口で、device が `D32_SFLOAT` を深度の描画先に使えない | `Unsupported { op, backend: Vulkan }` |
+| 13 | 上の全部を通り、門の表の行と 2 つの段の語の列・入口名が完全に一致し、`slots` に番号 0 がある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は「下位の失敗」の節の値 |
+| 13 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op, backend: Vulkan }` |
 
 2・3・8・9 の行の `ArtifactRejected` の理由と `InvalidArgument` の文は、頭に `vertex stage: `・`fragment stage: ` が付く。
 `slots` の誤り（4〜7）には段の名前が付かない。両方の段の入力が悪いときは頂点の段の値を返す。
 
 `_with_requirements` の 2 つの口は契約の既定の本体で、宣言が空なら上の 2 つの口と同じ値を返す。
+
+## 門の表の語の列
+
+門の表は 1 行で、次の 2 つの GLSL から作った SPIR-V の語の列と入口名 `main` の組。
+
+```glsl
+#version 450
+layout(std430, set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+layout(push_constant) uniform Transform { mat4 matrix; };
+void main() { gl_Position = matrix * positions[gl_VertexIndex]; }
+```
+
+```glsl
+#version 450
+layout(location = 0) out vec4 color;
+void main() { color = vec4(1.0, 0.5, 0.25, 1.0); }
+```
+
+作るコマンドは `glslangValidator -V --target-env vulkan1.3 -o <出力> <入力>`。
+
+| 定数 | 段 | 語の数 | リトルエンディアンのバイト列の SHA-256 |
+| ---- | -- | ------ | -------------------------------------- |
+| `ADMITTED_VERTEX_WORDS` | 頂点 | 312 | `d5d82ae70199079c63b51f692255a95d2443b6bedd28ec0bb21c2733f567805f` |
+| `ADMITTED_FRAGMENT_WORDS` | フラグメント | 91 | `9a082890a515859ad427ae6c53b99051932ff070b6ee24a0b97b517d8e0e2688` |
+
+頂点の段が使う資源は、set 0・番号 0 の読むだけの storage buffer 1 個と push constant 64 バイト。フラグメントの段は使わない。
+
+SHA-256 の計算（リポジトリの直下で流す）:
+
+```sh
+python3 - <<'PY'
+import hashlib, re, struct
+source = open("crates/contract/src/backend_vulkan/render_pipeline.rs", encoding="utf-8").read()
+for name in ("ADMITTED_VERTEX_WORDS", "ADMITTED_FRAGMENT_WORDS"):
+    body = re.search(rf"const {name}: \[u32; \d+\] = \[(.*?)\];", source, re.S).group(1)
+    words = [int(word, 16) for word in re.findall(r"0x[0-9a-f_]+", body)]
+    print(name, len(words), hashlib.sha256(struct.pack(f"<{len(words)}I", *words)).hexdigest())
+PY
+```
+
+## 作る物と状態
+
+頂点・フラグメントの shader module → descriptor set layout → pipeline layout → パイプライン → 2 つの shader module の破棄 → descriptor pool の順に作る。途中で失敗したら、作り終えた物を 1 回ずつ破棄してから返す。表も次の識別子も変えない。
+識別子は compute のパイプラインと 1 つの源から払い出し、表は別。尽きていたら下位の API を呼ばずに `BackendFailure { detail: "pipeline id space is exhausted" }` を返す。device を落とすと、残っている物を破棄する。
+
+| 項目 | 値 |
+| ---- | -- |
+| 描画先の形式 | 色は `R8G8B8A8_UNORM` の 1 つ。深度は、深度なしの口が `UNDEFINED`、深度つきの口が `D32_SFLOAT` |
+| 記録で決める状態 | viewport・scissor（1 個ずつ）・深度テストの有効・深度の書き込みの有効・深度の比較関数 |
+| 固定の状態 | 三角形のリスト・頂点の入力なし・塗りつぶし・カリングなし・前面は反時計回り・線の幅 1.0・1 サンプル・ブレンドなし・RGBA の 4 成分を書く |
+| descriptor set layout | `slots` の番号ごとに storage buffer を 1 個、頂点の段に置く |
+| push constant | 頂点の段の offset 0 から 64 バイト |
+| descriptor pool | 32 セット。storage buffer は 32 × `slots` の数 |
+
+## 下位の失敗
+
+| 結果コード | 返す値 |
+| ---------- | ------ |
+| `ERROR_DEVICE_LOST`（どの呼び出しでも） | `DeviceLost { generation }`。device はロストへ移る |
+| メモリ不足の 2 つ（どの呼び出しでも） | `BackendFailure` |
+| ほか。shader module の作成 | `ArtifactRejected { kind: "spir-v" }`。理由の頭に段の名前が付く |
+| ほか。パイプラインの作成 | `ArtifactRejected { kind: "render-pipeline" }` |
+| ほか。残りの呼び出し | `BackendFailure` |
 
 ## 試験
 
@@ -42,7 +110,20 @@ device に触らない試験は `render_pipeline.rs` の `mod tests`。版の照
 | `the_version_is_checked_after_the_plan` | 古い版でも入力の誤りはその値を返し、受ける形だけが `Unsupported` |
 | `a_passing_request_returns_the_plan_after_one_loss_check` | 全部を通ると計画が返り、ロストの確認は 1 回 |
 
-同じ `mod tests` のほかの試験は、入力の種類・`slots`・入口名の拒否の値と順を確かめる。
+次の試験は、門・作成・破棄を確かめる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `devices_without_graphics_or_the_depth_format_are_unsupported` | 11・12 行目 |
+| `gate_returns_the_fixed_row_only_when_open_and_slot_zero_is_present`・`gate_rejects_any_difference_from_the_fixed_words_and_names` | 門は開いたビルドで固定の組だけに表の行を返し、1 語の違い・段の入れ替え・入口名の違い・番号 0 の無い計画を断る |
+| `admitted_resources_fit_the_layout` | 門の表の行が使う資源が、作る layout に収まる |
+| `rendering_formats_and_dynamic_states_are_fixed`・`fixed_states_hold_the_listed_values` | 「作る物と状態」の表の値 |
+| `creation_runs_in_order_with_the_render_values` | 作る順と、下位へ渡す段・範囲・深度の形式・セットの数 |
+| `each_failed_creation_destroys_what_was_made` | 6 つの作成のそれぞれの失敗の値・破棄の順・表が変わらないこと |
+| `exhausted_ids_call_nothing`・`compute_and_render_pipelines_share_one_id_sequence` | 識別子の払い出しと、compute の表に描画の識別子が無いこと |
+| `release_destroys_each_render_object_once_unless_leaking` | device を落とすときの破棄 |
+
+同じ `mod tests` のほかの試験は、入力の種類・`slots`・入口名の拒否の値と順、下位の失敗の写しを確かめる。
 
 device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.rs`（どれも `--ignored` のときだけ走る）。
 

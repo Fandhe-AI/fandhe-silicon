@@ -1,7 +1,7 @@
 //! Vulkan の背後実装の描画の口（`GraphicsOps`）。feature `graphics` で有効になる。
 //!
-//! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄だけを行う。パイプラインの作成・記録・
-//! 描画・投入・写しの操作は、引数を見ずに `Unsupported` を返す。シェーダーの入力はどの経路でも下位の API に渡さない。
+//! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄と、描画パイプラインの作成（本体は
+//! `render_pipeline`）を行う。記録・描画・投入・写しの操作は、引数を見ずに `Unsupported` を返す。
 //!
 //! 描画先は 2 次元・1 mip・1 層・1 サンプルの image と、それだけに結び付けた `DEVICE_LOCAL` のメモリと、全体を指す view の組。
 //! 表はバッファの表と同じ錠（`Buffers` の `targets`）の中に置き、`maxMemoryAllocationCount` の照らしはバッファの確保と同じ判定を使う。
@@ -691,7 +691,7 @@ impl VulkanDevice {
     }
 }
 
-/// 描画先の作成と破棄を行う。描画パイプラインの作成の 2 つは入力を照らしてから返し、通った入力は `Unsupported`。
+/// 描画先の作成と破棄を行う。描画パイプラインの作成の 2 つは `make_render_pipeline` が入力と生成の門を照らしてから作る。
 /// ほかの操作は引数を見ずに `Unsupported` を返す（記録先を作る操作は、拒否の値を載せた記録先）。
 impl GraphicsOps for VulkanDevice {
     fn create_render_pipeline(
