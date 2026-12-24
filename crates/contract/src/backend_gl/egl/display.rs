@@ -4,7 +4,6 @@
 //! `eglGetPlatformDisplay` の有無、instance の旗から、呼び出しを 1 つ選ぶ。呼び出しは `DisplayCalls` を通す。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::fmt::Debug;
 

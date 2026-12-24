@@ -5,7 +5,7 @@
 # `crates/` の写し）で実物の cargo による全行の検査と、子の `cfg` を 1 行外す陽性対照 2 つを通す。
 # 呼び出し元: `make test-gl-target-check`（直接実行も可）、CI の `verify` ジョブ。
 # 要るもの: bash・cargo と x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc の target（未導入は失敗にし、
-#   skip しない。target は導入しない）。ネットワーク不要・リポジトリのファイルは変更しない。
+#   skip しない。target は導入しない）。依存が取得済みならネットワーク不要・リポジトリのファイルは変更しない。
 #
 # 判定は「終了コード + 標準出力 + 標準エラーの部分一致」（先頭が `!` の語は含まれないこと）。
 # 途中で止めず、最後に件数を出す。失敗が 1 件でもあれば終了コード 1。bash 3.2 互換。
@@ -34,6 +34,15 @@ mkdir "${work}/bin" "${work}/nocargo" "${work}/tmp"
 # 偽の cargo。--target・Cargo.toml の feature・src/lib.rs の経路から出力を決め、FAKE_MODE で 1 行だけ変える。
 cat >"${work}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = fetch ]; then
+  echo "FETCH: $*" >>"${FAKE_LOG}"
+  if [ "${FAKE_MODE:-good}" = fetch-fails ]; then
+    echo "error: failed to download \`fake v0.0.0\`" >&2
+    echo "error: failed to read \`${FAKE_ROOT}/Cargo.toml\`" >&2
+    exit 101
+  fi
+  exit 0
+fi
 echo "ARGS: $*" >>"${FAKE_LOG}"
 for v in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS \
@@ -215,6 +224,13 @@ expect_count "args-linux" "${LOG_F}" 5 -e '^ARGS: .* --target x86_64-unknown-lin
 expect_count "args-windows" "${LOG_F}" 5 -e '^ARGS: .* --target x86_64-pc-windows-msvc '
 expect_count "args-target-dir" "${LOG_F}" 10 -e '^ARGS: .* --target-dir .*/target/gl-target-check$'
 expect_count "manifest-no-default" "${LOG_F}" 10 -e '^MANIFEST: .*default-features = false'
+expect_count "args-fetch-calls" "${LOG_F}" 1 '^FETCH: '
+expect_count "args-fetch" "${LOG_F}" 1 \
+  -e '^FETCH: fetch .*--locked .* --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc$'
+first="$(head -n 1 "${LOG_F}")"
+ok=0
+case "${first}" in 'FETCH: '*) ok=1 ;; esac
+record "fetch-before-check" "${ok}"
 
 # 2. 偽の cargo: 1 行だけ期待から外れる場面。
 # one_ng <mode> <ng になる record 行> <追加の語>...
@@ -251,6 +267,10 @@ expect "path-leak-slash" 1 "${R_WINDOWS_MODULE} result=ng" "1 probe(s) failed" \
   "!failed to parse manifest" "!failed to read" "${NO_ROOT}"
 
 # 3. 偽の cargo: 前提の不足・誤用。
+run_fake fetch-fails
+expect "fetch-fails" 2 "cargo fetch --locked failed" "failed to download" "!failed to read" "!record:" \
+  "!all probes passed" "${NO_ROOT}"
+expect_count "fetch-fails-no-check" "${LOG_F}" 0 '^ARGS: '
 run_fake no-target
 expect "no-target" 2 "target is not installed" "!record:" "!all probes passed" "${NO_ROOT}"
 run_fake no-windows-target

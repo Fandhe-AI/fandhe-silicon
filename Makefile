@@ -184,10 +184,10 @@ test-profile-dep-graph-positive-control: ## profile-dep-graph-positive-control �
 darwin-clippy: ## macOS 向け（aarch64-apple-darwin）の clippy（-D warnings）を Linux でも流す型検査（cargo + rustup の target。ソースは変更しない。target 未導入は失敗。CI の verify ジョブも実行する）。直接: scripts/darwin-clippy.sh
 	@scripts/darwin-clippy.sh
 
-gl-target-check: ## GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに record: で出す（bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。型検査だけ・ネットワーク不要・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-target-check.sh
+gl-target-check: ## GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに record: で出す（bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。型検査だけ・依存が取得済みならネットワーク不要・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-target-check.sh
 	@scripts/gl-target-check.sh
 
-test-gl-target-check: ## gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・cfg を外す陽性対照。bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。target 未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない。CI の verify ジョブも実行する）。直接: scripts/test-gl-target-check.sh
+test-gl-target-check: ## gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・cfg を外す陽性対照。bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。target 未導入は失敗・依存が取得済みならネットワーク不要・リポジトリのファイルは変更しない。CI の verify ジョブも実行する）。直接: scripts/test-gl-target-check.sh
 	@scripts/test-gl-target-check.sh
 
 gl-windows-clippy: ## Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を、契約の crate の backend-gl だけの組で Linux でも流す型検査（cargo + rustup の target。リンクしない・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-windows-clippy.sh
