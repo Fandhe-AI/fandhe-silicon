@@ -31,13 +31,13 @@ fn finished_session(tag: &str) -> (Fixture, RecordConfig) {
         gpu: "fake gpu".to_owned(),
         cpu: "fake cpu".to_owned(),
         os_version: "1.2.3".to_owned(),
-        rustc_version: "1.2.3".to_owned(),
+        rustc_version: "4.5.6".to_owned(),
         repo_commit: "a".repeat(40),
-        xcode_version: "1.2".to_owned(),
-        metal_toolchain: "1.2".to_owned(),
+        xcode_version: "7.8".to_owned(),
+        metal_toolchain: "9.10".to_owned(),
         wgpu_lockfile: wgpu,
         metal_lockfile: metal,
-        wgpu_version: "1.2.3".to_owned(),
+        wgpu_version: "3.2.1".to_owned(),
         wgpu_basis: "basis-a".to_owned(),
     };
     (f, config)
@@ -60,6 +60,28 @@ fn record(f: &Fixture, arm: &str) -> Value {
     jsonread::parse(&fs::read(path).unwrap()).unwrap()
 }
 
+/// 行の記録の時刻を互いに別の値へ書き換え、読み戻した値を返す。流したままの値は同じ秒に
+/// なりうるので、開始と終了、前と後の取り違えを見分けられない。
+fn stamp_row_times(f: &Fixture) -> Value {
+    let path = f.perf(&format!("rows/{ROW}.json"));
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (second, key) in [
+        r#""before":{"utc":""#,
+        r#""started_utc":""#,
+        r#""ended_utc":""#,
+        r#""after":{"utc":""#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = text.find(key).unwrap() + key.len();
+        let end = start + text[start..].find('"').unwrap();
+        text.replace_range(start..end, &format!("2001-01-01T00:00:0{second}Z"));
+    }
+    fs::write(&path, &text).unwrap();
+    jsonread::parse(text.as_bytes()).unwrap()
+}
+
 fn has_hole(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -78,6 +100,8 @@ fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
 fn records_have_no_unavailable_fields() {
     let _guard = serial();
     let (f, config) = finished_session("record-fields");
+    let row = stamp_row_times(&f);
+    let children = at(&row, &["children"]).as_array().unwrap();
     assert_eq!(write_run_records(&config), Ok(24));
     let paths = runs(&f);
     assert_eq!(paths.len(), 24);
@@ -86,6 +110,40 @@ fn records_have_no_unavailable_fields() {
         assert!(!has_hole(at(&record, &["evidence"])));
         assert!(!has_hole(at(&record, &["environment"])));
         assert_eq!(at(&record, &["session_ref"]).as_str(), Some("session-a"));
+        let child = children
+            .iter()
+            .find(|c| c.get("run_id") == record.get("run_id"))
+            .unwrap();
+        for key in ["started_utc", "ended_utc"] {
+            assert_eq!(record.get(key), child.get(key), "{key}");
+        }
+        for key in ["before", "after"] {
+            assert_eq!(
+                at(&record, &["environment", key]),
+                at(&row, &[key]),
+                "{key}"
+            );
+        }
+        for (key, wanted) in [
+            ("gpu", &config.gpu),
+            ("cpu", &config.cpu),
+            ("os_version", &config.os_version),
+            ("rustc_version", &config.rustc_version),
+            ("repo_commit", &config.repo_commit),
+            ("xcode_version", &config.xcode_version),
+            ("metal_toolchain", &config.metal_toolchain),
+        ] {
+            let value = at(&record, &["environment", key]).as_str();
+            assert_eq!(value, Some(wanted.as_str()), "{key}");
+        }
+        for key in ["target_features", "shader_compile_options"] {
+            let list = at(&record, &["environment", key]).as_array().unwrap();
+            assert!(list.is_empty(), "{key}");
+        }
+        assert_eq!(
+            at(&record, &["environment", "library_versions"]),
+            &Value::Object(Vec::new())
+        );
         for (path, wanted) in [
             (&["label"][..], "pending"),
             (&["machine_combination"], "metal-mac-mini"),
@@ -152,9 +210,13 @@ fn wgpu_baseline_is_only_on_the_wgpu_arms() {
         assert_eq!(record.get("wgpu_baseline").is_some(), wgpu, "{arm}");
         let features = at(&record, &["environment", "feature_set"])
             .as_array()
-            .unwrap()
-            .len();
-        assert_eq!(features, usize::from(!wgpu), "{arm}");
+            .unwrap();
+        let expected = if wgpu {
+            Vec::new()
+        } else {
+            vec![Value::Str("gemm-gate".to_owned())]
+        };
+        assert_eq!(features, expected, "{arm}");
         let lock: &[u8] = if wgpu {
             b"first lock\n"
         } else {
@@ -166,6 +228,14 @@ fn wgpu_baseline_is_only_on_the_wgpu_arms() {
             "{arm}"
         );
         if wgpu {
+            for (key, wanted) in [
+                ("source", "crates-io"),
+                ("version", config.wgpu_version.as_str()),
+                ("basis", config.wgpu_basis.as_str()),
+            ] {
+                let value = at(&record, &["wgpu_baseline", key]).as_str();
+                assert_eq!(value, Some(wanted), "{arm} {key}");
+            }
             assert_eq!(
                 at(&record, &["wgpu_baseline", "lockfile_sha256"]),
                 at(&record, &["environment", "cargo_lock_sha256"])
