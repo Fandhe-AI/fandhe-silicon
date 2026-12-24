@@ -101,6 +101,7 @@ path で依存するのは core（`test-support`）と `measure-perf` だけ。
 | 同じ指定なら同じバイト列。読み直しは組み直しとのバイト一致を求める | `plan_json_is_deterministic_and_round_trips`・`edited_plan_is_rejected` |
 | 必須の引数が欠けたら終了コード 2 で、何も書かない | `counts_have_no_default` |
 | 在るファイルは上書きしない | `existing_plan_is_not_overwritten`・`existing_reference_is_not_overwritten` |
+| `--out-dir` が無いかディレクトリでなければ、何も書かずに断る | `missing_or_non_directory_out_dir_is_rejected` |
 | 参照は 1 セルの枠の `read_reference` で読める | `reference_round_trips_through_the_cell_reader` |
 | 一覧は参照の後に書く。途中で失敗したら一覧は無い | `manifest_is_written_last`・`a_failure_on_the_second_row_leaves_no_manifest` |
 | 書き換えた一覧・大きすぎる一覧は断る | `edited_manifest_is_rejected` |

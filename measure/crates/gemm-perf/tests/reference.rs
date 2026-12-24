@@ -88,3 +88,27 @@ fn edited_manifest_is_rejected() {
         );
     }
 }
+
+#[test]
+fn missing_or_non_directory_out_dir_is_rejected() {
+    let dir = work_dir("bad-out-dir");
+    let missing = dir.join("missing");
+    assert_eq!(
+        write_references(&missing, &[ROW]),
+        Err(ToolError::Io("the output directory does not exist"))
+    );
+    assert!(!missing.exists());
+
+    let file = dir.join("file");
+    std::fs::write(&file, "kept").unwrap();
+    assert_eq!(
+        write_references(&file, &[ROW]),
+        Err(ToolError::Io("the output path is not a directory"))
+    );
+    // 親がファイルのパスは、不在とは別の失敗にする。
+    assert_eq!(
+        write_references(&file.join("below"), &[ROW]),
+        Err(ToolError::Io("cannot inspect the output directory"))
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+}

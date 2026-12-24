@@ -67,7 +67,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// `rows` の参照を `out_dir`（在るディレクトリ）に書き、最後に一覧を書く。
 ///
-/// 順は `GemmGateRow::ALL`。行が空か重複、または書くファイルの名前が 1 つでも在れば、何も書かない。
+/// 順は `GemmGateRow::ALL`。行が空か重複、`out_dir` がディレクトリでない、または書くファイルの名前が
+/// 1 つでも在れば、参照を計算せず何も書かない。
 pub fn write_references(
     out_dir: &Path,
     rows: &[GemmGateRow],
@@ -88,6 +89,14 @@ fn write_with(
     if rows.is_empty() || ordered.len() != rows.len() {
         return Err(ToolError::Reference("rows must be non-empty and unique"));
     }
+    match fs::metadata(out_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(ToolError::Io("the output path is not a directory")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(ToolError::Io("the output directory does not exist"));
+        }
+        Err(_) => return Err(ToolError::Io("cannot inspect the output directory")),
+    }
     let manifest = out_dir.join(MANIFEST_NAME);
     let names = ordered
         .iter()
@@ -97,7 +106,8 @@ fn write_with(
         // 切れたシンボリックリンクも「在る」に数える。
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            _ => return Err(ToolError::Io("an output file already exists")),
+            Ok(_) => return Err(ToolError::Io("an output file already exists")),
+            Err(_) => return Err(ToolError::Io("cannot inspect an output file")),
         }
     }
     let mut files = Vec::new();
