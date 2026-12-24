@@ -66,6 +66,7 @@
 ├── docs/allocator-report-types.md  # `allocator_report` の型の所在（TASK-1455）
 ├── docs/multisample-state-types.md  # マルチサンプルの状態の型と検査の関数の所在（TASK-2231）
 ├── docs/vertex-format-types.md  # 頂点形式の型と表の所在（TASK-2210）
+├── docs/vertex-layout-types.md  # 頂点バッファの配置の型と検査の関数の所在（TASK-2211）
 ├── docs/blend-state-types.md  # ブレンドの状態の型と検査の関数の所在（TASK-2236）
 ├── docs/render-pass-descriptor.md  # 描画パスの記述子の型の所在（TASK-2251）
 ├── docs/draw-ops-types.md   # mesh shader の描画の操作と試験用の device の返しの所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d）（TASK-839）
