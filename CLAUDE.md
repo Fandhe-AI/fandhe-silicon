@@ -15,6 +15,8 @@ wgpu を依存関係から外せる状態を目指す。
 
 <!-- update-docs:tree-details docs/repo-structure-details.md measure wasm baseline-wgpu crates scripts -->
 <!-- update-docs:tree-details docs/repo-structure/docs-contract-types.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-wgsl-graphics-types.md docs -->
+<!-- update-docs:tree-details docs/repo-structure/docs-texture-capability.md docs -->
 <!-- update-docs:tree-details docs/repo-structure/docs-checks-and-wasm.md docs -->
 <!-- update-docs:tree-details docs/repo-structure/docs-cpu-ops-measurement-metal.md docs -->
 <!-- update-docs:tree-details docs/repo-structure/docs-metal-cuda.md docs -->
