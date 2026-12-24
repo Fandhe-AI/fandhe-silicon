@@ -80,6 +80,6 @@
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）
 ├── docs/metal-native-kernels.md  # Metal の N・G のカーネル 8 入口と投入の所在・束縛・動き・確かめ方（TASK-933）・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口）
-├── docs/device-custom-ports.md  # 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・instance と adapter を具体型へ戻す口（追加の 1/3）
+├── docs/device-custom-ports.md  # 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・instance と adapter を具体型へ戻す口（追加の 1/3）・instance と adapter の 4 つの鍵と Metal の返し（追加の 2/3）
 ├── docs/parity-numeric-inputs.md  # 数値の入力の表と CPU の参照の所在・表の並びと行の数・バイト列・参照と旗・試験（TASK-2150）
 ```

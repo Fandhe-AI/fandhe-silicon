@@ -385,6 +385,29 @@ pub const API_RENDER_PIPELINE_AS_CUSTOM: FeatureId =
 pub const API_RENDER_PASS_AS_CUSTOM: FeatureId =
     FeatureId("api:wgpu/src/api/render_pass.rs:as_custom:410");
 
+/// adapter を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// この鍵に `CUSTOM_PORT_AVAILABLE` を求める規則を、`check_instance_custom_ports` が確かめる。鍵の一覧には入れない。
+pub const API_ADAPTER_AS_CUSTOM: FeatureId = FeatureId("api:wgpu/src/api/adapter.rs:as_custom:141");
+
+/// 利用者の adapter を包む口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// 扱いは `API_ADAPTER_AS_CUSTOM` と同じ。
+pub const API_ADAPTER_FROM_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/adapter.rs:from_custom:147");
+
+/// instance を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// 扱いは `API_ADAPTER_AS_CUSTOM` と同じ。
+pub const API_INSTANCE_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/instance.rs:as_custom:440");
+
+/// 利用者の instance を包む口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// 扱いは `API_ADAPTER_AS_CUSTOM` と同じ。
+pub const API_INSTANCE_FROM_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/instance.rs:from_custom:432");
+
 /// core の値から instance を作る口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
 ///
 /// この鍵に `CORE_PORT_UNSUPPORTED` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。
