@@ -161,6 +161,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/contract-binding-types.md` | 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-type-check.md` | 束縛の種類の型（TASK-1999）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/contract-compute-types.md` | compute の dispatch に渡す公開の型と簡易版 dispatch の既定の本体（TASK-769）の所在と、本リポの現状の事実・対応するテスト・確かめ方・今の値の補い（base dd1a116）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base c9eef53） |
+| `docs/checked-bindings.md` | 引数の宣言の照らしを通ったパイプライン・束縛・定数の組の型 `CheckedBindings`（TASK-428）の所在・動き・試験・確かめ方 |
 | `docs/compile-diagnostics.md` | コンパイルの診断の型と診断の一覧を返す操作の口（TASK-504）の所在・型・操作の口と既定の本体・確かめ方・Metal の説明文からの診断と上書き（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・CUDA の NVRTC のログの解析（TASK-541 の 1/4）・CUDA の `compile_diagnostics` の上書き（TASK-541 の 2/4）・CUDA の device の要る試験（TASK-541 の 3/4）・完了の条件の確かめ（TASK-541 の 4/4） |
 | `docs/pipeline-compile-info.md` | パイプラインのコンパイル結果の情報の型・鍵と、取得の操作の口の所在・既定の本体・確かめ方（TASK-1688） |
 | `docs/wgsl-syntax.md` | WGSL のソースの解析（TASK-1617）の所在と、本リポの現状の事実・feature と位置の型（2/12）・字句解析（3/12）・宣言・属性・指示（4/12）・型と式（5/12）・文・診断・入口（6/12）・字句解析の入力ごとの試験（7/12）・宣言・属性・指示の受理の試験（8/12）・型・式・文の受理の試験（9/12）・構文の誤りの試験（10/12）・契約の crate の feature 越しの試験（11/12）・完了の条件の確かめ（12/12）・段の表 |
