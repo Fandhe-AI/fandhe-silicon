@@ -219,6 +219,13 @@ fn five_taken_runs_are_judged() {
     let row = one_row(&gate, &runs, &[]);
     assert_eq!(row.arms[0].taken, [400; 5]);
     assert_eq!(ratios(&row), [HALF, HALF]);
+    // 5 run でも同じ係数で当たる。
+    edit(&mut runs, "a-g1-r6", |raw| {
+        raw.submissions
+            .iter_mut()
+            .for_each(|s| s.submit_complete_ns = 130);
+    });
+    assert_eq!(one_row(&gate, &runs, &[]).state, RowState::NeedsRemeasure);
 }
 
 #[test]
@@ -241,7 +248,9 @@ fn tolerance_miss_drops_only_that_run() {
     let gate = gate();
     let mut runs = attempt(&gate, "a", FLAT);
     edit(&mut runs, "a-g2-r4", |raw| raw.non_finite = 3);
+    edit(&mut runs, "a-g2-r5", |raw| raw.output_sha256 = [0x55; 32]);
     let row = one_row(&gate, &runs, &[]);
+    assert_eq!(row.arms[1].output_matches_gate, Some(false));
     assert!(row.arms[1].gate_passed);
     assert_eq!(row.arms[1].taken.len(), 5);
     assert_eq!(
@@ -449,6 +458,20 @@ mod sessions {
         fs::write(path, edited).unwrap();
     }
 
+    /// 回の計画の写しと、同じ字句を持つ結果を書き換える。
+    fn replace(f: &Fixture, from: &str, to: &str) {
+        let mut paths = vec![f.perf("plan.json")];
+        paths.extend(
+            fs::read_dir(f.perf("raw"))
+                .unwrap()
+                .map(|e| e.unwrap().path()),
+        );
+        for path in paths {
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace(from, to)).unwrap();
+        }
+    }
+
     fn judge_command(
         first: &Fixture,
         second: &[&Fixture],
@@ -516,6 +539,13 @@ mod sessions {
         rejected(&first, &[&second], "4");
         let other_kind = session("judge-kind", PlanKind::Perf);
         rejected(&first, &[&other_kind], "5");
+        // 最初の回は `perf` の計画に限る。
+        rejected(&second, &[], "5");
+        // 下限と投入の回数は回の間で同じ。
+        replace(&second, "\"min_taken_runs\":5", "\"min_taken_runs\":4");
+        rejected(&first, &[&second], "5");
+        replace(&again, "\"cold\":1,\"warmup\":2", "\"cold\":2,\"warmup\":1");
+        rejected(&first, &[&again], "5");
     }
 
     #[test]

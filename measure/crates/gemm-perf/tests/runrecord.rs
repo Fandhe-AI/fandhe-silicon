@@ -12,7 +12,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
-use fixture::{Fixture, ROW, cell_id, serial};
+use fandhe_silicon_core::hash::sha256_bytes;
+use fixture::{Fixture, ROW, cell_id, hex, serial};
 use measure_gemm_perf::error::ToolError;
 use measure_gemm_perf::plan::PlanKind;
 use measure_gemm_perf::runrecord::{RecordConfig, write_run_records};
@@ -85,7 +86,27 @@ fn records_have_no_unavailable_fields() {
         assert!(!has_hole(at(&record, &["evidence"])));
         assert!(!has_hole(at(&record, &["environment"])));
         assert_eq!(at(&record, &["session_ref"]).as_str(), Some("session-a"));
-        assert_eq!(at(&record, &["label"]).as_str(), Some("pending"));
+        for (path, wanted) in [
+            (&["label"][..], "pending"),
+            (&["machine_combination"], "metal-mac-mini"),
+            (&["environment", "os_name"], "macos"),
+            (&["environment", "build_profile"], "release"),
+            (&["environment", "validation_layers"], "disabled"),
+        ] {
+            assert_eq!(at(&record, path).as_str(), Some(wanted), "{path:?}");
+        }
+        let tasks = at(&record, &["task_ids"]).as_array().unwrap();
+        assert_eq!(tasks, [Value::Str("TASK-1065".to_owned())]);
+        assert!(
+            at(&record, &["behavior_ids"])
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // 投入は cold 1・warmup 2・計測 3。
+        for key in ["submission_count", "dispatch_count"] {
+            assert_eq!(at(&record, &["body", key]).as_u64(), Some(6), "{key}");
+        }
     }
     let table = |arm: &str, key: &str| match at(&record(&f, arm), &["evidence", key]) {
         Value::Object(entries) => entries.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
@@ -134,6 +155,16 @@ fn wgpu_baseline_is_only_on_the_wgpu_arms() {
             .unwrap()
             .len();
         assert_eq!(features, usize::from(!wgpu), "{arm}");
+        let lock: &[u8] = if wgpu {
+            b"first lock\n"
+        } else {
+            b"second lock\n"
+        };
+        assert_eq!(
+            at(&record, &["environment", "cargo_lock_sha256"]).as_str(),
+            Some(hex(&sha256_bytes(lock)).as_str()),
+            "{arm}"
+        );
         if wgpu {
             assert_eq!(
                 at(&record, &["wgpu_baseline", "lockfile_sha256"]),
@@ -225,6 +256,14 @@ fn record_command_checks_its_arguments_before_writing() {
     let (result, out) = run(&args[..args.len() - 2]);
     assert_eq!(result.unwrap_err().exit_code(), 2);
     assert!(out.is_empty());
+    let relative = RecordConfig {
+        metal_lockfile: "metal.lock".into(),
+        ..config.clone()
+    };
+    assert!(matches!(
+        write_run_records(&relative),
+        Err(ToolError::Usage(_))
+    ));
     let bad = RecordConfig {
         repo_commit: "short".to_owned(),
         ..config

@@ -103,7 +103,7 @@ fn cell_line(arm: &str, kernel: &[u8; 32]) -> String {
 }
 
 /// 門の run の 1 セル分の 2 行。
-pub fn gate_block(arm: &str, kernel: &[u8; 32]) -> String {
+fn gate_block(arm: &str, kernel: &[u8; 32]) -> String {
     let cell = GemmGateCell::from_id(&cell_id("g1")).unwrap();
     let inputs = generate_f32(cell.row()).unwrap();
     let reference = reference_for(cell.row(), cell.dtype(), &inputs)
