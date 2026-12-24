@@ -35718,6 +35718,37 @@ mod imp {
             assert_eq!(device.test_pending_target_release_count(), 0);
         }
 
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_depth_target_destroyed_during_a_held_submission_is_kept_until_completion() {
+            let device = new_graphics_device();
+            let pipeline = depth_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let (color, depth) = depth_targets(&device);
+            let mut encoder = depth_encoder(&device, &color, &depth);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let held = HeldCommits::new(&device);
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let group = group_of(&device, token);
+            let id = depth.__backend_id();
+            let texture = {
+                let targets = device.lock_targets();
+                let entry = targets.map.get(&id).expect("target entry");
+                objc2::rc::Weak::from_retained(&entry.texture)
+            };
+            device.destroy_offscreen_target(depth);
+            let listed = device.lock_targets().map.contains_key(&id);
+            assert!(!listed);
+            assert_eq!(device.test_pending_target_release_count(), 1);
+            assert!(texture.load().is_some());
+            drop(held);
+            wait(&device, token);
+            assert_finished(&group);
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_target_release_count(), 0);
+        }
+
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn recordings_sharing_a_target_and_a_buffer_complete_in_reverse_order() {
