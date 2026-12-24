@@ -147,7 +147,7 @@ mod tests {
         desc
     }
 
-    /// `missing` だけを持たない device。
+    /// 引数の機能だけを持たない device。
     struct Without(FeatureId);
     impl Capabilities for Without {
         fn query(&self, key: FeatureId) -> CapabilityLevel {
