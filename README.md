@@ -381,6 +381,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-render-draw.md` | Metal の背後実装の描画の記録（TASK-844）の所在と、本リポの現状の事実・照らす順と値の検査の部品（1/6）・`draw_ex` の記録（2/6）・`draw` の記録（3/6）・device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6） |
 | `docs/metal-render-draw-slots.md` | Metal の背後実装の描画の slots の照らし（TASK-432）の部品（1/4）・描画の記録への接続（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/metal-render-submit.md` | Metal の背後実装の描画の投入（TASK-845）の所在と、本リポの現状の事実・照らす順と拒む値・試験の一覧と件数・確かめ（4/4） |
+| `docs/metal-target-copy.md` | Metal の背後実装の描画先からバッファへの写し（TASK-597）の所在と、本リポの現状の事実・照らす順・投入の時の動き・確かめ方 |
 | `docs/metal-foreign-target.md` | Metal の別の device の描画先の拒否（TASK-384）の所在と、本リポの現状の事実・記録先の作成の拒否（1/3） |
 | `docs/metal-render-timestamp.md` | Metal の背後実装の描画パスのタイムスタンプの書き込み（TASK-865）の所在と、本リポの現状の事実・照らす順・確かめ方 |
 | `docs/metal-render-fixed-state.md` | Metal の背後実装の描画パスの固定機能の状態（TASK-858）の所在と、本リポの現状の事実・ビューポートとシザー矩形の値の検査（1/4）・4 つの設定の操作の照らす順と Metal への設定（2/4）・device の要る試験（3/4） |

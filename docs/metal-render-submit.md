@@ -70,11 +70,13 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `render_submit_check_tests` | 8（`ignore` 0） | `graphics` | 触らない |
 | `offscreen_target_tests` のうち `destroy_returns_an_unused_resource_at_once`・`destroy_holds_a_resource_in_use_until_its_submissions_finish`・`destroy_of_a_missing_id_does_nothing_and_ids_are_not_reused` | 3 | `graphics` | 触らない |
 | `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
-| `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る） | macOS・`graphics`・`native-blocking-wait` | 要る |
+| `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 11 本は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
 | `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
 | `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`（製品のビルドの動き） | 1（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
 
-### `render_submit_device_tests` の 15 本
+### `render_submit_device_tests` の 15 本（`target_copies` を除く）
+
+同じ module の `target_copies` の 11 本は [metal-target-copy](metal-target-copy.md) にある。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -112,6 +114,8 @@ Metal の device のある環境での流し方。下の確かめでは流して
 ```bash
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics,native-blocking-wait,fault-injection --lib render_submit_device_tests -- --ignored --nocapture --test-threads=1
 ```
+
+このコマンドは、`target_copies` の 11 本も一緒に流す（合わせて 26 本）。
 
 ## 確かめ（4/4）
 
