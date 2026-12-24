@@ -19,7 +19,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 試験
 
-数える包み `CountingQueue` は、内側の `&dyn CommandQueue` へ口を渡し、`dispatch_ex` だけ呼び出しを数えてから渡す。`dispatch_checked` は上書きしないので、既定の本体が検査を通したときに呼ぶ `dispatch_ex` だけが数になる。
+数える包み `CountingQueue` は、内側の `&dyn CommandQueue` へ口を渡し、`dispatch_ex` だけ呼び出しを数えてから渡す。`dispatch_checked`・`check_bindings`・`dispatch_prechecked` は上書きしないので、数は、検査を通った `dispatch_checked` と、`dispatch_prechecked` の呼び出しの数になる。
 
 | 試験 | 呼ぶ口 | 入力 | 照らす値 |
 | ---- | ------ | ---- | -------- |

@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の上で、`dispatch_checked` の既定の本体が `dispatch_ex` を呼ぶ回数を数える包みと、その試験（TASK-449 のポインタ）。
+//! Vulkan の背後実装の上で、`dispatch_checked`・`check_bindings`・`dispatch_prechecked` の既定の本体を通る `dispatch_ex` の呼び出しを数える包みと、その試験（TASK-449 のポインタ）。
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。device の部分は `device` module にあり、ignore 属性付き。
 //! エラーは固定の英語の文言で、値を含めない。
