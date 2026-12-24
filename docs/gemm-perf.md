@@ -379,7 +379,7 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 | -------- | ------------ |
 | 腕の値と当たり | `median_of_twenty_is_exact_in_quarters`・`six_runs_agree_with_the_shared_rule`・`boundary_of_the_spread_rule_hits` |
 | 採らない run | `five_taken_runs_are_judged`・`four_taken_runs_are_indeterminate`・`tolerance_miss_drops_only_that_run`・`gate_failure_drops_the_whole_pair`・`arm_without_any_output_is_not_measured` |
-| 測り直し | `exceeded_ratio_arm_needs_a_remeasure`・`exceeded_g7_does_not_need_a_remeasure`・`second_attempt_replaces_the_first`・`second_attempt_still_exceeded_is_indeterminate`・`second_attempt_on_a_clean_row_is_rejected`・`malformed_attempts_are_rejected` |
+| 測り直し | `exceeded_ratio_arm_needs_a_remeasure`・`exceeded_g7_does_not_need_a_remeasure`・`second_attempt_replaces_the_first`・`second_attempt_still_exceeded_is_indeterminate`・`second_attempt_on_a_clean_row_is_rejected`・`malformed_attempts_are_rejected`・`run_id_without_output_must_have_the_id_shape` |
 | 出力 | `only_two_ratios_are_rendered`・`ratio_is_rounded_with_integers`・`rendered_line_has_no_class_words` |
 | 回の読み | `unfinished_session_is_rejected`・`two_sessions_are_judged_together`・`files_that_differ_from_the_plan_are_rejected`・`judge_command_needs_its_arguments` |
 

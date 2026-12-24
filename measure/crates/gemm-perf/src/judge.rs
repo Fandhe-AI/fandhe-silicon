@@ -395,13 +395,16 @@ fn needs_remeasure(arms: &[ArmOutcome]) -> bool {
     })
 }
 
-/// セルが集計の腕のもので、run の ID が重ならず、結果のセルが同じことを見る。
+/// セルが集計の腕のもので、run の ID が ID の形で重ならず、結果のセルが同じことを見る。
+///
+/// 出力の無い run の ID も [`render`] が埋め込むので、全部の run をここで確かめる。
 fn check_runs(runs: &[RunValues]) -> Result<(), ToolError> {
     let mut ids = BTreeSet::new();
     for run in runs {
         let known = run.cell.is_supplementary() && ARMS.contains(&run.cell.arm());
         let same = run.raw.as_ref().is_none_or(|raw| raw.cell == run.cell);
-        if !known || !same || !ids.insert(run.run_id.as_str()) {
+        let formed = Id::parse(&run.run_id).is_ok();
+        if !known || !same || !formed || !ids.insert(run.run_id.as_str()) {
             return Err(BAD_RUN);
         }
     }

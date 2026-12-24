@@ -391,6 +391,22 @@ fn malformed_attempts_are_rejected() {
 }
 
 #[test]
+fn run_id_without_output_must_have_the_id_shape() {
+    let gate = gate();
+    let judged = |id: &str| {
+        let mut runs = attempt(&gate, "a", FLAT);
+        runs[0].raw = None;
+        runs[0].run_id = id.to_owned();
+        judge(&runs, &[], &gate, 5).map(|rows| rows.len())
+    };
+    assert_eq!(judged("a-renamed"), Ok(1));
+    assert_eq!(
+        judged(r#"a-"-renamed"#),
+        Err(ToolError::Judge("a run is invalid"))
+    );
+}
+
+#[test]
 fn only_two_ratios_are_rendered() {
     let gate = gate();
     assert_eq!(
