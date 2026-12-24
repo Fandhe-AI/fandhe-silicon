@@ -162,6 +162,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/contract-memory-types.md` | バッファ・メモリ操作の公開の型（TASK-308）の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680） |
 | `docs/contract-binding-types.md` | 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-type-check.md` | 束縛の種類の型（TASK-1999）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
+| `docs/bind-group-buffer-check.md` | 束縛の組の項目を配置・バッファの長さ・上限に照らす関数（TASK-2001）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/contract-compute-types.md` | compute の dispatch に渡す公開の型と簡易版 dispatch の既定の本体（TASK-769）の所在と、本リポの現状の事実・対応するテスト・確かめ方・今の値の補い（base dd1a116）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base c9eef53） |
 | `docs/checked-bindings.md` | 引数の宣言の照らしを通ったパイプライン・束縛・定数の組の型 `CheckedBindings`（TASK-428）の所在・動き・試験・確かめ方 |
 | `docs/dispatch-prechecked-default.md` | 引数の宣言を 1 回照らして組を返す `check_bindings` と、その組で記録する `dispatch_prechecked` の既定の本体・包む型の転送・試験・確かめ方（TASK-569） |
