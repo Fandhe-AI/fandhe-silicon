@@ -1,0 +1,117 @@
+# compute の起動の前の照らしと dry run（TASK-2040）の所在と本リポの現状
+
+起動の前の照らしの関数と、dry run の入口の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+対応づけは TASK-2040 のポインタだけにする。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2040。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 起動の前の照らし
+
+すべて `crates/core/src/execution/launch_check.rs`（`fandhe_silicon_core::execution`。feature の条件なし）。
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `validate_constant_alignment` | 定数の `bytes` の長さが 1 件ずつ 4 の倍数か。違えば `InvalidArgument` |
+| `ThreadgroupLimits` | 次元ごとのスレッド数・積・共有メモリの上限の 3 欄 |
+| `validate_threadgroup` | スレッドグループの大きさと共有メモリを上限に照らす。違えば `InvalidArgument` |
+| `validate_threadgroup_declaration` | スレッドグループの大きさと共有メモリを、シェーダーの宣言の値と照らす。違えば `InvalidArgument` |
+| `indirect_dispatch_decision` | 間接の dispatch のグループ数を上限と比べ、実行するか何も実行しないかを返す |
+| `IndirectDispatchDecision`・`IndirectDispatchSkip` | 上の判定と、実行しない理由 |
+
+- 照らす順は、各関数の rustdoc の `# Errors` 節にある。
+- 上限と宣言の値は呼び手が渡す。能力は問い合わせず、成果物から値を読むこともしない。
+- 背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
+
+## dry run の入口
+
+`crates/core/src/execution/dry_run.rs`（`fandhe_silicon_core::execution`。feature の条件なし）。
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `dry_run_dispatch` | `create_pipeline_checked`・`create_encoder`・`dispatch_checked` の順に呼び、記録先を投入せずに破棄する |
+| `DryRunReport` | 作ったパイプラインを `pipeline` に持つ |
+
+- 失敗は、呼んだ操作の値のまま返る。compute の口が無い device では `Unsupported`（`op` は `dry_run_dispatch`）。
+- 背後実装の操作は足していない。
+
+## 外の crate からの試験
+
+どちらも公開のパスだけを使う。
+
+`crates/core/tests/launch_check.rs`:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `every_constant_length_is_a_multiple_of_four` | 長さ 0〜64 の全部。合計でなく 1 件ずつ見る |
+| `threads_stay_within_every_limit` | 0・次元ごとの上限・積の上限・積のあふれ |
+| `threadgroup_memory_counts_the_static_part` | 共有メモリの和に、パイプラインの持つ分を足して比べる |
+| `launch_rules_are_checked_in_order` | 複数の外れがあるときに返す 1 件 |
+| `a_declaration_must_match_exactly` | 宣言より小さい値も大きい値も拒む |
+| `indirect_groups_run_only_within_the_limit` | 0・1・上限の前後の全部の組 |
+
+`crates/core/tests/dry_run_dispatch.rs`（feature `test-support`）:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_dry_run_records_once_and_never_submits` | 呼ぶ操作の順と、投入の操作を呼ばないこと |
+| `a_failed_pipeline_stops_before_the_encoder` | パイプラインの作成の失敗がそのまま返り、記録先を作らない |
+| `a_device_without_compute_is_unsupported` | compute の口が無い device の返し |
+| `refusals_come_back_as_the_usual_path_returns_them` | 宣言の照らしと記録の拒否がそのまま返る |
+
+## 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test launch_check
+cargo test -p fandhe-silicon-core --features test-support --test dry_run_dispatch
+cargo test -p fandhe-silicon-core --doc execution::launch_check
+cargo test -p fandhe-silicon-core --doc execution::dry_run
+```
+
+## 確かめ（3/3）
+
+2 つの段の squash は次のとおり。
+
+| 段 | squash |
+| -- | ------ |
+| 1/3 | `3855509d7a60f2eff8b1f690bf58b968c6d8bd21` |
+| 2/3 | `728fe373750ff807f384b543f56e5ca7cba5db8f` |
+
+### 試験の件数
+
+「確かめ方」の 4 つのコマンドの終了コードは、どれも 0。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test launch_check` | 6 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support --test dry_run_dispatch` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc execution::launch_check` | 3 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc execution::dry_run` | 1 | 0 | 0 |
+
+「外の crate からの試験」の 2 つの表の 10 の名前は、1 つ目と 2 つ目のコマンドの出力にすべてあり、どれも ok。
+
+### feature なしの実行
+
+`cargo test -p fandhe-silicon-core`（feature なし）の終了コードは 0。出力で `Running tests/dry_run_dispatch.rs` を検索した件数は 0 で、この試験のファイルは流れない（`[[test]]` に `required-features = ["test-support"]` がある）。同じ出力の `Running tests/launch_check.rs` は 1 件。
+
+### `make public-api-check`
+
+終了コードは 0。最後の行は `ok: 10 public API document(s) checked` で始まる。
+
+### 依存と unsafe の差
+
+各段の squash そのものの差（`c^..c`）で測った。2/3 の `crates/core/Cargo.toml` の差は `[[test]]` の 1 項目（`name = "dry_run_dispatch"`・`required-features = ["test-support"]`）だけで、依存の行ではない。
+
+| 段 | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 1/3 | 0 行 | 0 | 0 |
+| 2/3 | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 2/3 の squash を祖先に持つ main の push の run | `51614189836` |
+| run の head | `728fe373750ff807f384b543f56e5ca7cba5db8f` |
+| 結論 | success |
