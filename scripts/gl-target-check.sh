@@ -8,13 +8,14 @@
 #
 # 呼び出し元: `make gl-target-check`、CI の `verify` ジョブ。
 # 要るもの: bash・cargo・env・cp・cat・grep・mkdir・mktemp と、2 つの target
-#   （x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）。ネットワーク不要。target は導入しない。
+#   （x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）。target は導入しない。
+#   依存の取得（`cargo fetch --locked`）のため、取得済みでない環境ではネットワークが要る。
 #
 # 使い方: scripts/gl-target-check.sh（引数なし）
 # 終了コード:
 #   0: 全行 ok
 #   1: どれかの行が ng（途中で止めず全行を流す）
-#   2: 誤用・前提の不足（cargo が無い・target が未導入・埋め込めないリポジトリのパス）
+#   2: 誤用・前提の不足（cargo が無い・target が未導入・埋め込めないリポジトリのパス・`cargo fetch --locked` の失敗）
 # 出力: 行ごとに標準出力へ
 #   `record: probe=<名前> target=<target> features=<feature> path=<経路> expect=<pass|fail> code=<コード|-> result=<ok|ng>`、
 #   全行 ok なら最後に `gl-target-check: all probes passed`。ng の理由は標準エラー（cargo の `error` の行）。
@@ -64,6 +65,14 @@ trap 'rm -rf "${work:?}"' EXIT
 # toolchain を rust-toolchain.toml にそろえる。
 cd "${ROOT_DIR}"
 probe_table >"${work}/table"
+
+# 片方の target でだけ要る依存は、ほかの検査では取得されないことがある。2 つの target の依存を先に取得し、下の check は --offline で流す。
+if ! cargo fetch --color never --locked --manifest-path "${ROOT_DIR}/Cargo.toml" \
+  --target "${LINUX}" --target "${WINDOWS}" >"${work}/fetch.out" 2>&1; then
+  echo "error: cargo fetch --locked failed" >&2
+  grep '^error' "${work}/fetch.out" | grep -v -F -e "${work}" -e "${ROOT_DIR}" >&2 || :
+  exit 2
+fi
 
 failures=0
 while IFS='|' read -r name target feature path expect code ident; do

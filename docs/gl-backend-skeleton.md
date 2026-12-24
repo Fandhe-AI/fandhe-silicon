@@ -112,7 +112,7 @@
 | `make gl-target-check` | `scripts/gl-target-check.sh` | `x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で、在る子は private のエラー（`E0603`）、無い子は解決できないエラー（`E0432`）になることを行ごとに照らす | `make gl-target-check` | 手元と CI（`verify` ジョブ） |
 | `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元と CI（`verify` ジョブ） |
 
-- `make gl-target-check` は型検査だけでリンクしない。target が未導入のときは終了コード 2 で止まる
+- `make gl-target-check` は型検査だけでリンクしない。2 つの target の依存を先に取得する。target が未導入のときと、依存を取得できないときは終了コード 2 で止まる
 - `make gl-target-check` の回帰テストは `make test-gl-target-check`（`scripts/test-gl-target-check.sh`）
 - `make gl-windows-clippy` の回帰テストは `make test-gl-windows-clippy`（`scripts/test-gl-windows-clippy.sh`）
 
