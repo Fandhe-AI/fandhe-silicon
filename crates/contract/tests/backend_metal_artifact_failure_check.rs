@@ -2,7 +2,8 @@
 //!
 //! `compute()` の 4 つの作成の入口に同じ入力を渡し、返る `kind` と `reason` を照らす。
 //! device に触る試験は ignore を付け、専用の device の回でだけ流す。本体は別のスレッドで流し、上限の時間を過ぎたら失敗とする。
-//! 結果の名前の部品と、その device の要らない試験を持つ。macOS 以外ではこのファイルは 0 件になる。
+//! パイプライン状態の作成だけが失敗する入力 3 つは、`kind` が `compute-pipeline` の拒否だけを通す。
+//! 結果の名前と判定の部品と、その device の要らない試験を持つ。macOS 以外ではこのファイルは 0 件になる。
 
 #![cfg(target_os = "macos")]
 
@@ -127,6 +128,30 @@ fn outcome_name_maps_each_result_shape() {
     );
 }
 
+/// `result` が、パイプライン状態の作成の失敗（`compute-pipeline` の拒否）か。
+fn is_pipeline_state_rejection(result: &Result<PipelineHandle, ContractError>) -> bool {
+    outcome_name(result) == "compute-pipeline"
+}
+
+#[test]
+fn only_the_compute_pipeline_kind_is_a_pipeline_state_rejection() {
+    let rejected = |kind: &'static str| {
+        Err(ContractError::ArtifactRejected {
+            kind,
+            reason: "x".into(),
+        })
+    };
+    assert!(is_pipeline_state_rejection(&rejected("compute-pipeline")));
+    assert!(!is_pipeline_state_rejection(&Ok(
+        PipelineHandle::__backend_new(1, 1)
+    )));
+    assert!(!is_pipeline_state_rejection(&rejected("msl")));
+    assert!(!is_pipeline_state_rejection(&rejected("render-pipeline")));
+    assert!(!is_pipeline_state_rejection(&Err(
+        ContractError::InvalidArgument("x".into())
+    )));
+}
+
 // ART-73
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -217,7 +242,7 @@ const VERTEX_ONLY: &str = "#include <metal_stdlib>\n\
     using namespace metal;\n\
     vertex float4 v(uint id [[vertex_id]]) { return float4(0); }\n";
 
-/// 候補 1 つを `create_pipeline` に渡し、結果の名前を 1 行で出す。名前が既知の 3 つのどれかであることだけを照らす。
+/// 候補 1 つを `create_pipeline` に渡し、結果の名前を 1 行で出す。パイプライン状態の作成の失敗でなければ panic する。
 fn report_candidate(
     candidate: &'static str,
     source: &'static str,
@@ -236,7 +261,7 @@ fn report_candidate(
     let name = outcome_name(&result);
     println!("candidate={candidate} outcome={name}");
     assert!(
-        matches!(name, "ok" | "msl" | "compute-pipeline"),
+        is_pipeline_state_rejection(&result),
         "{candidate}: unexpected outcome {name}"
     );
 }
