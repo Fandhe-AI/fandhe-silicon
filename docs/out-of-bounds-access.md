@@ -4,7 +4,7 @@ TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りの所在�
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1586・TASK-1587。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1586。ポインタのみ）。内容・理由・経緯は本書に置かない。
 
 ## 鍵と階の型（2/6）
 
