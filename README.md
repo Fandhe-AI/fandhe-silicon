@@ -5,7 +5,7 @@ fandhe-ai・vector-db・fandhe-3d で共用する、独立した低レイヤー�
 Metal・Vulkan・CUDA を背後実装とし、wgpu を依存関係から外せる状態を目指します。
 
 開発基盤は [Fandhe-AI/template-dev](https://github.com/Fandhe-AI/template-dev) から作成しています。
-実装言語は Rust（edition 2024・stable）で、workspace と crate の骨格の上に、共通の型と Metal と CUDA と Vulkan の背後実装の一部を置いています（外部依存は `crates/contract` の macOS 向けの Metal の依存と、wasm32 以外の CUDA の依存 `cudarc` と Vulkan の依存 `ash` だけ）。
+実装言語は Rust（edition 2024・stable）で、workspace と crate の骨格の上に、共通の型と Metal と CUDA と Vulkan の背後実装の一部を置いています（外部依存は `crates/contract` の macOS 向けの Metal の依存と、wasm32 以外の `cudarc`（CUDA）・`ash`（Vulkan）・`libloading`（GL）だけ）。
 
 ## 仕様（`docs/spec`）
 

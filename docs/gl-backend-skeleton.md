@@ -7,10 +7,10 @@
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| feature | `backend-gl = ["contract-core"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
+| feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
 | 子 | `egl`（中に `display`）・`wgl`・`adapter`・`gl`・`texture`・`version` の 6 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/display.rs` |
-| 外部の依存 | `backend-gl` が有効にする外部の依存は無い | `grep -n '^backend-gl' crates/contract/Cargo.toml` |
+| 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
 
@@ -48,6 +48,19 @@
 - 失敗は `OpenFailure` で、どれも `ContractError::DeviceUnavailable` になる（`every_failure_is_device_unavailable_with_its_reason_and_cause`）
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::egl::display`。
+
+### EGL の呼び出し
+
+`crates/contract/src/backend_gl/egl.rs` にある。
+
+| 型・関数 | 事実 | 試験（`backend_gl::egl::tests`） |
+| -------- | ---- | ---- |
+| `Functions` | EGL の関数ポインタの表。`eglGetError`・`eglQueryString`・`eglGetDisplay` が無ければ失敗、`eglGetPlatformDisplay` は無くてもよい。開いたライブラリは、プロセスが終わるまで閉じない | `a_library_that_does_not_exist_is_not_opened`・`a_library_without_the_functions_is_a_failure` |
+| `NativeDisplay` | ウィンドウシステムへの接続。`unsafe fn` の `new` で作る。得た `Display` は、もとの接続より長く生きない | `each_route_passes_its_pointer_and_terminated_attributes` |
+| `open` | ライブラリを開き、経路を選んで display を得る。初期化はしない | — |
+
+- 試験は模擬の関数ポインタを使い、EGL のライブラリを開かない
+- 経路と接続の種類が合わないとき、`eglGetPlatformDisplay` が無いときは、呼ばずに失敗を返す（`a_missing_platform_function_or_another_window_system_is_not_called`）
 
 ## GL の関数の表と印
 

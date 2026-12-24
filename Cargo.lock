@@ -49,6 +49,7 @@ dependencies = [
  "ash",
  "cudarc",
  "fandhe-silicon-core",
+ "libloading 0.9.0",
  "objc2",
  "objc2-core-graphics",
  "objc2-foundation",
