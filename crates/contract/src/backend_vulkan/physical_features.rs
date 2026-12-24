@@ -306,3 +306,50 @@ mod tests {
         assert!(!has_extension(&[unterminated], name));
     }
 }
+
+/// `open_device` が `dynamicRendering` を有効にするかの、device の要る試験。
+#[cfg(test)]
+mod dynamic_rendering_device_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+
+    fn open(profile: Profile) -> super::super::VulkanDevice {
+        super::super::open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    // REND-32
+    #[cfg(feature = "graphics")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn graphics_device_enables_dynamic_rendering() {
+        let device = open(Profile::Graphics);
+        let version = device.capabilities.expect("capture").api_version;
+        assert_eq!(ash::vk::api_version_variant(version), 0);
+        assert!(
+            (
+                ash::vk::api_version_major(version),
+                ash::vk::api_version_minor(version),
+            ) >= (1, 3)
+        );
+        let read = super::read_features2(
+            &device.native.instance,
+            device.physical,
+            version,
+            super::Features2Plan::dynamic_rendering_only(),
+        );
+        assert!(read.dynamic_rendering);
+        assert!(device.dynamic_rendering);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn compute_only_device_leaves_dynamic_rendering_off() {
+        let device = open(Profile::ComputeOnly);
+        assert!(!device.dynamic_rendering);
+    }
+}

@@ -1,7 +1,7 @@
 # GL の背後実装の骨格の所在
 
 契約の crate（`crates/contract`）にある GL（GLES）の背後実装の feature・モジュール・target ごとの子・試験用の模擬と照らす道具と、それを確かめる型検査・試験の所在を置く。
-対応は TASK-2583・TASK-2587・TASK-2643（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2583・TASK-2587・TASK-2597・TASK-2643（private spec 側の記録に従う。ポインタのみ）。
 
 ## feature とモジュール
 
@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`・`wgl`・`gl` の 3 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs` |
+| 子 | `egl`（中に `display`）・`wgl`・`gl` の 3 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/display.rs` |
 | 外部の依存 | `backend-gl` が有効にする外部の依存は無い | `grep -n '^backend-gl' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -22,6 +22,29 @@
 | `wgl` | `target_os = "windows"` | 在る | 無い | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
 | `checks`・`simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
+
+## EGL の display を得る経路
+
+`crates/contract/src/backend_gl/egl/display.rs` にある（TASK-2597 のポインタ）。`#![forbid(unsafe_code)]` で、EGL の関数もネイティブのポインタも持たない。
+`select` が上の行から順に見て、最初に当てはまる経路を選ぶ。
+
+| 経路 | 選ぶとき | 呼び出し |
+| ---- | -------- | -------- |
+| `Wayland` | Wayland で、`EGL_EXT_platform_wayland` がある | `eglGetPlatformDisplay`（`0x31D8`） |
+| `X11` | Xlib で、`EGL_EXT_platform_x11` がある | `eglGetPlatformDisplay`（`0x31D5`） |
+| `AngleX11` | Xlib で、`EGL_ANGLE_platform_angle` がある | `eglGetPlatformDisplay`（`0x3202`）。debug layers の属性は `InstanceFlags::VALIDATION` に従う |
+| `Xcb` | XCB で、`EGL_EXT_platform_xcb` がある | `eglGetPlatformDisplay`（`0x31DC`）。属性で screen の番号を渡す |
+| `Surfaceless` | `EGL_MESA_platform_surfaceless` がある | `eglGetPlatformDisplay`（`0x31DD`） |
+| `Default` | 上のどれでもない | `eglGetDisplay` |
+
+- 上の 4 行は、`eglGetPlatformDisplay` があるときだけ選ぶ。`Surfaceless` の行に当てはまって `eglGetPlatformDisplay` が無いときは失敗になる（`without_the_platform_function_only_the_default_display_is_left`）
+- 拡張の名前は、空白で区切った 1 つずつの全体で比べる（`extension_names_are_compared_whole`）
+- `open_display` は、拡張の文字列を読み、経路を選び、取得を 1 回だけ呼ぶ。失敗しても、ほかの経路は試さない（`a_failed_platform_call_is_returned_without_trying_another_route`）
+- 拡張の文字列が読めないときは、空と同じに扱う（`unreadable_extensions_leave_the_default_display`）
+- 開くライブラリの名前は `library_names` が持つ。Apple の target は `libEGL.dylib`、ほかは `libEGL.so.1`・`libEGL.so` の順（`library_names_are_tried_in_order`）
+- 失敗は `OpenFailure` で、どれも `ContractError::DeviceUnavailable` になる（`every_failure_is_device_unavailable_with_its_reason_and_cause`）
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::egl::display`。
 
 ## GL の関数の表と印
 
