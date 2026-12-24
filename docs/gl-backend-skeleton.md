@@ -245,3 +245,21 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | 3 つの feature の組の単体試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,test-support,api-validation --lib backend_gl` | 終了コード 0。33 passed、0 failed |
 | 4 | 「模擬の使い方」の表の試験（手元） | 3 の出力にある試験の名前との照らし | 表の 10 個がすべて出力にあり、ok |
 | 5 | main の push の CI | `gh run view 51351848888` と `git merge-base --is-ancestor 006039d0 006039d0f7ebbb366ea9f47a3cba92e445b986ff` | run `51351848888`（headSha `006039d0f7ebbb366ea9f47a3cba92e445b986ff`）は completed / success。祖先の確かめは終了コード 0 |
+
+## 完了の条件の確かめ（TASK-2597 の 8/8）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `8d96a517875e73ad10286656790e46a8d9cb6c8d`。手元の確かめは、このコミットの写しの上で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 2/8〜4/8 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `4b18e4f6`（#22964）・`c055f020`（#22971）・`0ef2c419`（#23002）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 117 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | 経路ごとの display の取得 | 2 の出力の `each_route_makes_one_platform_call` | ok |
+| 4 | 版が 1.4 のとき | 2 の出力の `version_1_4_gets_the_default_display_or_fails_for_surfaceless` | ok |
+| 5 | display の取得の失敗 | 2 の出力の `a_failed_platform_call_is_returned_without_trying_another_route`・`a_missing_default_display_is_a_failure` | どちらも ok |
+| 6 | ライブラリの名前の順と、ライブラリが無いとき | 2 の出力の `library_names_are_tried_in_order`・`a_missing_library_keeps_every_cause` | どちらも ok |
+| 7 | 失敗の種類 | 2 の出力の `every_failure_is_device_unavailable_with_its_reason_and_cause` | ok |
+| 8 | main の push の CI | `gh run view 51581749202 --json status,conclusion,headSha` と `git merge-base --is-ancestor 0ef2c419 ec571fccf40a7af8f43ba0094b2faf337f98ef67` | run `51581749202`（headSha `ec571fccf40a7af8f43ba0094b2faf337f98ef67`）は completed / success。祖先の確かめは終了コード 0 |
+
+試験は EGL のライブラリを開かない。本物のライブラリでの結果は、この頁に無い。
