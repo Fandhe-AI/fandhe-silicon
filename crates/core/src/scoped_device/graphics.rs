@@ -12,6 +12,7 @@ use crate::execution::{
     BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
     PipelineInput, SubmitToken,
 };
+use crate::feature_key::FEATURE_TIMESTAMP_QUERY_INSIDE_PASSES;
 use crate::graphics::{
     DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
     Viewport,
@@ -655,9 +656,12 @@ impl GraphicsOps for ScopedDevice {
         self.run(
             "graphics.write_timestamp",
             fields,
-            |d| match d.graphics() {
-                Some(ops) => ops.write_timestamp(encoder, query_set, index),
-                None => Err(self.unsupported("write_timestamp")),
+            |d| {
+                self.gate("write_timestamp", FEATURE_TIMESTAMP_QUERY_INSIDE_PASSES)?;
+                match d.graphics() {
+                    Some(ops) => ops.write_timestamp(encoder, query_set, index),
+                    None => Err(self.unsupported("write_timestamp")),
+                }
             },
             |_| Vec::new(),
         )

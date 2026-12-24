@@ -17,6 +17,7 @@ use crate::execution::{
 };
 #[cfg(feature = "ext-interop")]
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
+use crate::feature_key::FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS;
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
@@ -28,7 +29,9 @@ use crate::memory::BufferUsage;
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest};
 use crate::pipeline_build::PipelineBuild;
-use crate::pipeline_compile_info::PipelineCompileInfo;
+use crate::pipeline_compile_info::{
+    PIPELINE_COMPILE_INFO, PIPELINE_OCCUPANCY, PipelineCompileInfo,
+};
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
@@ -228,9 +231,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.pipeline_compile_info",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.pipeline_compile_info(pipeline),
-                None => Err(self.unsupported("pipeline_compile_info")),
+            |d| {
+                self.gate("pipeline_compile_info", PIPELINE_COMPILE_INFO)?;
+                match d.compute() {
+                    Some(ops) => ops.pipeline_compile_info(pipeline),
+                    None => Err(self.unsupported("pipeline_compile_info")),
+                }
             },
             |_| Vec::new(),
         )
@@ -252,11 +258,16 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.pipeline_occupancy",
             fields,
-            |d| match d.compute() {
-                Some(ops) => {
-                    ops.pipeline_occupancy(pipeline, threads_per_group, dynamic_group_memory_bytes)
+            |d| {
+                self.gate("pipeline_occupancy", PIPELINE_OCCUPANCY)?;
+                match d.compute() {
+                    Some(ops) => ops.pipeline_occupancy(
+                        pipeline,
+                        threads_per_group,
+                        dynamic_group_memory_bytes,
+                    ),
+                    None => Err(self.unsupported("pipeline_occupancy")),
                 }
-                None => Err(self.unsupported("pipeline_occupancy")),
             },
             |_| Vec::new(),
         )
@@ -355,9 +366,12 @@ impl QuerySetOps for ScopedDevice {
         self.run(
             "query_sets.write_timestamp",
             fields,
-            |d| match d.query_sets() {
-                Some(ops) => ops.write_timestamp(encoder, query_set, query_index),
-                None => Err(self.unsupported("write_timestamp")),
+            |d| {
+                self.gate("write_timestamp", FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS)?;
+                match d.query_sets() {
+                    Some(ops) => ops.write_timestamp(encoder, query_set, query_index),
+                    None => Err(self.unsupported("write_timestamp")),
+                }
             },
             |_| Vec::new(),
         )
