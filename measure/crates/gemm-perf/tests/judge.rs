@@ -284,6 +284,15 @@ fn gate_failure_drops_the_whole_pair() {
     );
     let missing = not_judged(RatioReason::GateNotPassed);
     assert_eq!(ratios(&row), [missing, missing]);
+    // 出力のある run が無い腕も、門を通らなければ理由は門が先。
+    let mut runs = attempt(&gate, "a", FLAT);
+    for run in runs.iter_mut().filter(|r| r.cell.arm() == GemmGateArm::G5) {
+        run.raw = None;
+    }
+    let row = one_row(&other, &runs, &[]);
+    assert!(!row.arms[2].gate_passed);
+    assert_eq!(row.arms[2].measured_runs, 0);
+    assert_eq!(ratios(&row), [missing, missing]);
 }
 
 fn other_row() -> GemmGateRow {
