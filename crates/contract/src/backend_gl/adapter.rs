@@ -1,6 +1,6 @@
 //! GL の adapter の列挙（TASK-2596 のポインタ）。
 //!
-//! GL の部品は、GL を呼べる印を作る口を 1 つ、共有所有で持つ。列挙はその口から印を作って `GL_VERSION` を読み、
+//! GL の部品は、GL を呼べる印を作る口を 1 つ、共有所有で持つ。列挙はその口から印を作って context の版を読み、
 //! 版の下限を満たすときだけ adapter を 1 つ返す。adapter は部品を共有所有で持つので、adapter が在る間は口も在る。
 //! context と、それを current にする排他は口の側が持ち、列挙では作らない。
 
@@ -16,8 +16,8 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
-use super::gl::{Current, StringName};
-use super::version::meets_minimum;
+use super::gl::Current;
+use super::version::{Rejection, Supported, examine};
 use crate::instance::part::{AdapterPart, BackendPart, PartContext};
 
 /// GL の adapter の上限の表。どの欄も 0。
@@ -49,14 +49,15 @@ impl GlPart {
         Self { source }
     }
 
-    /// 版の下限を満たせば adapter を 1 つ返し、満たさないか版を読めなければ `None`。
+    /// 出せる context なら adapter を 1 つ返し、出せなければ内側の `Err` で理由を返す。
     ///
-    /// 印は版を読む間だけ持つ。印を作れないときは、口の理由を返す。
-    fn adapter(self: Arc<Self>) -> Result<Option<Arc<GlAdapter>>, String> {
-        let version = self.source.mark()?.string(StringName::Version);
-        Ok(meets_minimum(version.as_deref()).then(|| {
+    /// 印は版を読む間だけ持つ。印を作れないときは、外側の `Err` で口の理由を返す。
+    fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
+        let examined = examine(&self.source.mark()?);
+        Ok(examined.map(|context| {
             Arc::new(GlAdapter {
                 info: AdapterInfo::new(BackendKind::Gl, DeviceType::Other),
+                context,
                 part: self,
             })
         }))
@@ -76,6 +77,8 @@ impl BackendPart for GlPart {
 /// GL の adapter。機能はどれも対応しないと答え、device は作れない。
 struct GlAdapter {
     info: AdapterInfo,
+    /// context とシェーダー言語の版。
+    context: Supported,
     /// 部品と、その口を生かす。
     part: Arc<GlPart>,
 }
@@ -133,16 +136,24 @@ mod tests {
     use super::super::checks::{Row, assert_calls};
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::{GlValues, SAMPLE};
+    use super::super::version::{ContextProfile, ContextVersion};
     use super::*;
 
     const MAKE_CURRENT: Call = Call::Egl(EglCall::MakeCurrent);
     const GET_STRING: Call = Call::Gl(GlCall::GetString);
+    const VERSION: Row<'_> = Row::passes(GET_STRING, "Version");
+    const PROFILE: Row<'_> = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x9126");
+    const SHADING: Row<'_> = Row::passes(GET_STRING, "ShadingLanguageVersion");
 
+    /// `version` の版を返す口。シェーダー言語の版は、版の種類に合うものを返す。
     fn marks(simulation: Simulation, version: Option<&'static str>) -> Arc<SimulatedMarks> {
+        let es = version.is_some_and(|text| text.starts_with("OpenGL ES"));
+        let shading = if es { "OpenGL ES GLSL ES 3.00" } else { "4.60" };
         Arc::new(SimulatedMarks {
             simulation,
             values: GlValues {
                 version,
+                shading_language_version: Some(shading),
                 ..SAMPLE.gl
             },
         })
@@ -160,24 +171,74 @@ mod tests {
     // GL-4
     #[test]
     fn an_adapter_is_listed_only_at_or_above_the_minimum_version() {
-        for (version, listed) in [
-            (Some("3.2.0"), 0),
-            (Some("3.3.0"), 1),
-            (Some("OpenGL ES 2.0"), 0),
-            (Some("OpenGL ES 3.0"), 1),
-            (Some("unknown"), 0),
-            (None, 0),
-        ] {
+        const MARK: Row<'_> = Row::passes(MAKE_CURRENT, "");
+        let table: &[(Option<&str>, usize, &[Row<'_>])] = &[
+            (Some("3.1.0"), 0, &[MARK, VERSION]),
+            (Some("3.2.0"), 0, &[MARK, VERSION, PROFILE]),
+            (Some("3.3.0"), 1, &[MARK, VERSION, PROFILE, SHADING]),
+            (Some("OpenGL ES 2.0"), 0, &[MARK, VERSION]),
+            (Some("OpenGL ES 3.0"), 1, &[MARK, VERSION, SHADING]),
+            (Some("unknown"), 0, &[MARK, VERSION]),
+            (None, 0, &[MARK, VERSION]),
+        ];
+        for &(version, listed, calls) in table {
             let source = marks(Simulation::new(), version);
             assert_eq!(count(&source), Ok(listed), "{version:?}");
-            assert_calls(
-                &source.simulation.log(),
-                &[
-                    Row::passes(MAKE_CURRENT, ""),
-                    Row::passes(GET_STRING, "Version"),
-                ],
+            assert_calls(&source.simulation.log(), calls);
+        }
+    }
+
+    // GL-43・GL-44・GL-45
+    #[test]
+    fn an_unlisted_context_leaves_its_reason() {
+        let reason = |version| {
+            let source = marks(Simulation::new(), version);
+            part(&source).adapter().unwrap().err()
+        };
+        assert_eq!(reason(None), Some(Rejection::Version(None)));
+        assert_eq!(
+            reason(Some("3.2.0")),
+            Some(Rejection::TooOld(ContextVersion::Desktop(
+                (3, 2),
+                ContextProfile::Core
+            )))
+        );
+        assert_eq!(
+            reason(Some("OpenGL ES 2.0")),
+            Some(Rejection::TooOld(ContextVersion::Es((2, 0))))
+        );
+    }
+
+    // GL-46・GL-47・GL-48
+    #[test]
+    fn the_adapter_keeps_the_versions_it_was_listed_with() {
+        for (version, context, shading_language) in [
+            (
+                "4.6.0 Simulated",
+                ContextVersion::Desktop((4, 6), ContextProfile::Core),
+                450,
+            ),
+            ("OpenGL ES 3.2", ContextVersion::Es((3, 2)), 300),
+        ] {
+            let source = marks(Simulation::new(), Some(version));
+            let adapter = part(&source).adapter().unwrap().unwrap();
+            assert_eq!(
+                adapter.context,
+                Supported {
+                    context,
+                    shading_language,
+                }
             );
         }
+    }
+
+    // GL-47・GL-48
+    #[test]
+    fn an_unreadable_shading_language_version_lists_nothing() {
+        let simulation = Simulation::new().failing(GET_STRING, When::Nth(2), 0x0502);
+        let source = marks(simulation, SAMPLE.gl.version);
+        assert_eq!(count(&source), Ok(0));
+        assert_eq!(source.simulation.unused_failures(), []);
     }
 
     #[test]
