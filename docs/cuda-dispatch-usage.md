@@ -33,7 +33,7 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 | 4 | 全部の束縛のバッファの表での照らし（別の device・世代違い・表に無い・大きさ） | `DeviceMismatch`・`InvalidArgument` |
 | 5 | 束縛の用途（並びの順。`STORAGE`） | `InvalidArgument` |
 | 6 | `dispatch_dims`（`check_dispatch_dims`） | `InvalidArgument` |
-| 7 | `offset` と定数の合計（`check_dispatch_extents`） | `InvalidArgument` |
+| 7 | 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`） | `InvalidArgument` |
 | 8 | slot・空の定数・共有メモリ（`check_dispatch_record`） | `InvalidArgument` |
 | 9 | 能力の要求 | `CapabilityInsufficient` |
 

@@ -22,7 +22,7 @@
 
 - 照らす順は、各関数の rustdoc の `# Errors` 節にある。
 - 上限と宣言の値は呼び手が渡す。能力は問い合わせず、成果物から値を読むこともしない。
-- 背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
+- `validate_constant_alignment` は、CUDA の背後実装の `dispatch_ex` が呼ぶ。ほかの関数は、背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
 
 ## dry run の入口
 
