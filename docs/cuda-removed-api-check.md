@@ -28,3 +28,19 @@ compute capability・グリッドの寸法・スレッドの上限などの devi
 ```sh
 cargo test -p fandhe-silicon-contract --test cuda_removed_api_names
 ```
+
+## 古い compute capability の問合せの値（3/4）
+
+試験は `crates/contract/src/backend_cuda.rs` の `tests` の中にある。compute capability の値を差し替えて問合せの純粋な関数を呼び、device には触らない。値は 5.0・5.2・5.3・6.0・6.1・6.2・7.0・7.2・7.4 の 9 つ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `old_compute_capabilities_are_not_supported_in_every_row_with_an_api` | 表の行のうち、API のある行は全部 `Unsupported`・`NotSupported`・`RuntimeApi`。API の無い行と Vulkan の背後実装が受け持つ行の値は、7.5 の device と同じ。ホストメモリのマップの可否と、probe の結果にはよらない |
+| `keys_without_a_row_do_not_depend_on_the_compute_capability` | 鍵の一覧のうち表に行の無い鍵の値は、7.5 の device と同じ |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib old_compute_capabilities
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib keys_without_a_row_do_not_depend
+```
