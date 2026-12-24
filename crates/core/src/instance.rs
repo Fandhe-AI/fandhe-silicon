@@ -185,6 +185,44 @@ pub trait Adapter: Capabilities + Any + Send + Sync {
     fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback);
 }
 
+/// `adapter` の具体型が `T` なら `Some(&T)`、違えば `None` を返す。
+///
+/// 判定は `core::any::Any` の型の照合だけで行い、`unsafe` を使わない。
+/// `Box<dyn Adapter>` は `&*boxed` で渡す。`&dyn SyncAdapter` もそのまま渡せる（TASK-2929 のポインタ）。
+///
+/// ```
+/// use fandhe_silicon_core::adapter::AdapterInfo;
+/// use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::device::DeviceRequest;
+/// use fandhe_silicon_core::instance::{as_custom_adapter, Adapter, RequestDeviceCallback};
+///
+/// macro_rules! uncalled {
+///     ($name:ident) => {
+///         struct $name;
+///         impl Capabilities for $name {
+///             fn query(&self, _: FeatureId) -> CapabilityLevel { unreachable!() }
+///             fn limits(&self) -> &LimitsTable { unreachable!() }
+///         }
+///         impl Adapter for $name {
+///             fn info(&self) -> &AdapterInfo { unreachable!() }
+///             fn request_device_then(&self, _: DeviceRequest, _: RequestDeviceCallback) {
+///                 unreachable!()
+///             }
+///         }
+///     };
+/// }
+/// uncalled!(Mine);
+/// uncalled!(Other);
+///
+/// let adapter: Box<dyn Adapter> = Box::new(Mine);
+/// assert!(as_custom_adapter::<Mine>(&*adapter).is_some());
+/// assert!(as_custom_adapter::<Other>(&*adapter).is_none());
+/// ```
+pub fn as_custom_adapter<T: Adapter>(adapter: &dyn Adapter) -> Option<&T> {
+    let any: &dyn Any = adapter;
+    any.downcast_ref::<T>()
+}
+
 /// instance。背後実装の集合を持ち、adapter を選ぶ。型の引数 `S` は表示先の型。
 ///
 /// `dyn Instance` は `&dyn Any` へ変換でき、`downcast_ref` で実装の型を参照できる。
@@ -199,6 +237,42 @@ pub trait Instance<S = NoSurface>: Any + Send + Sync {
     ///
     /// 要求を見るだけで拒めるときは、この method が戻る前に実行する。渡す `Result` は `SyncInstance::request_adapter` の戻り値と揃える。
     fn request_adapter_then(&self, options: &AdapterOptions<S>, callback: RequestAdapterCallback);
+}
+
+/// `instance` の具体型が `T` なら `Some(&T)`、違えば `None` を返す。型の引数 `S` は表示先の型で、`instance` から決まる。
+///
+/// 判定は `as_custom_adapter` と同じで、`unsafe` を使わない。`Box<dyn Instance>` は `&*boxed` で渡す（TASK-2929 のポインタ）。
+///
+/// ```
+/// use fandhe_silicon_core::adapter::AdapterOptions;
+/// use fandhe_silicon_core::backend_set::BackendSet;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::instance::{
+///     as_custom_instance, BackendError, Instance, RequestAdapterCallback,
+/// };
+///
+/// macro_rules! empty {
+///     ($name:ident) => {
+///         struct $name;
+///         impl Instance for $name {
+///             fn backends(&self) -> BackendSet { BackendSet::empty() }
+///             fn backend_errors(&self) -> &[BackendError] { &[] }
+///             fn request_adapter_then(&self, _: &AdapterOptions, callback: RequestAdapterCallback) {
+///                 callback(Err(ContractError::DeviceUnavailable("no adapter".into())))
+///             }
+///         }
+///     };
+/// }
+/// empty!(Mine);
+/// empty!(Other);
+///
+/// let instance: Box<dyn Instance> = Box::new(Mine);
+/// assert!(as_custom_instance::<Mine, _>(&*instance).is_some());
+/// assert!(as_custom_instance::<Other, _>(&*instance).is_none());
+/// ```
+pub fn as_custom_instance<T: Instance<S>, S: 'static>(instance: &dyn Instance<S>) -> Option<&T> {
+    let any: &dyn Any = instance;
+    any.downcast_ref::<T>()
 }
 
 /// device をその場で返す口を持つ adapter。
