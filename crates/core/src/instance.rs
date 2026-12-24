@@ -196,30 +196,27 @@ pub trait Adapter: Capabilities + Any + Send + Sync {
 /// use fandhe_silicon_core::device::DeviceRequest;
 /// use fandhe_silicon_core::instance::{as_custom_adapter, Adapter, RequestDeviceCallback};
 ///
-/// macro_rules! wrapper {
+/// macro_rules! uncalled {
 ///     ($name:ident) => {
-///         struct $name(Box<dyn Adapter>);
+///         struct $name;
 ///         impl Capabilities for $name {
-///             fn query(&self, f: FeatureId) -> CapabilityLevel { self.0.query(f) }
-///             fn limits(&self) -> &LimitsTable { self.0.limits() }
+///             fn query(&self, _: FeatureId) -> CapabilityLevel { unreachable!() }
+///             fn limits(&self) -> &LimitsTable { unreachable!() }
 ///         }
 ///         impl Adapter for $name {
-///             fn info(&self) -> &AdapterInfo { self.0.info() }
-///             fn request_device_then(&self, req: DeviceRequest, callback: RequestDeviceCallback) {
-///                 self.0.request_device_then(req, callback)
+///             fn info(&self) -> &AdapterInfo { unreachable!() }
+///             fn request_device_then(&self, _: DeviceRequest, _: RequestDeviceCallback) {
+///                 unreachable!()
 ///             }
 ///         }
 ///     };
 /// }
-/// wrapper!(Mine);
-/// wrapper!(Other);
+/// uncalled!(Mine);
+/// uncalled!(Other);
 ///
-/// fn check(inner: Box<dyn Adapter>) {
-///     let mine = Mine(inner);
-///     let adapter: &dyn Adapter = &mine;
-///     assert!(as_custom_adapter::<Mine>(adapter).is_some());
-///     assert!(as_custom_adapter::<Other>(adapter).is_none());
-/// }
+/// let adapter: Box<dyn Adapter> = Box::new(Mine);
+/// assert!(as_custom_adapter::<Mine>(&*adapter).is_some());
+/// assert!(as_custom_adapter::<Other>(&*adapter).is_none());
 /// ```
 pub fn as_custom_adapter<T: Adapter>(adapter: &dyn Adapter) -> Option<&T> {
     let any: &dyn Any = adapter;
