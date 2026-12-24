@@ -42,11 +42,12 @@ Metal の説明文（`NSError` の `localizedDescription`）は `reason` の文�
 | それ以外 | `other` |
 
 - device の要らない試験 `outcome_name_maps_each_result_shape` が、4 通りと `render-pipeline`・`InvalidArgument` を照らす。
+- device の要らない試験 `only_the_compute_pipeline_kind_is_a_pipeline_state_rejection` は、判定の部品 `is_pipeline_state_rejection` が `compute-pipeline` の拒否だけを通し、`Ok`・`msl`・`render-pipeline`・`InvalidArgument` を通さないことを照らす。
 - device の要る試験 `a_broken_msl_and_a_missing_entry_are_rejected_with_the_msl_kind_by_every_compute_entry` は、4 つの入口 × 2 つの入力で上の表の値を照らす。壊れた MSL は `reason` の頭と空でない説明文を、無い入口名は `reason` の全文を照らす。最後に同じ device で正しい kernel が受け付けられ、その番号が拒否を起こさなかった別の device の最初の番号と等しい（拒否が番号を消費しない）ことを照らす。
 
 ## パイプライン状態の作成が失敗しうる入力の候補（2/3）
 
-MSL のコンパイルは通り、パイプライン状態の作成だけが失敗しうる入力を、1 候補 1 本の device の要る試験で `create_pipeline` に渡す。
+MSL のコンパイルは通り、パイプライン状態の作成だけが失敗する入力を、1 候補 1 本の device の要る試験で `create_pipeline` に渡す。
 
 | 候補名 | 試験名 | 入力の MSL の要点 | 入口名 |
 | ------ | ------ | ----------------- | ------ |
@@ -62,7 +63,7 @@ MSL のコンパイルは通り、パイプライン状態の作成だけが失�
 candidate=<候補名> outcome=<名前>
 ```
 
-`<名前>` は `ok`・`msl`・`compute-pipeline`・`other` のどれか。試験は名前が `ok`・`msl`・`compute-pipeline` のどれかであることだけを照らし、`other` なら失敗する。
+`<名前>` は `ok`・`msl`・`compute-pipeline`・`other` のどれか。試験は名前が `compute-pipeline` のときだけ通り、`ok`・`msl`・`other` なら失敗する。
 
 ### 1 候補ずつ流す
 
