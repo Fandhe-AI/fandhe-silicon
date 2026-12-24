@@ -26,6 +26,11 @@ const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
 
 /// 引数に依らず拒む操作と、`Unsupported` に載る名前。
 const GATED_OPS: &[(&str, &str)] = &[
+    ("pipeline_compile_info", "pipeline_compile_info"),
+    ("pipeline_occupancy", "pipeline_occupancy"),
+    ("QuerySetOps::write_timestamp", "write_timestamp"),
+    #[cfg(feature = "graphics")]
+    ("GraphicsOps::write_timestamp", "write_timestamp"),
     // 表の行は `exportable` を立てて呼ぶ。
     #[cfg(feature = "ext-interop")]
     ("submit_exportable", "submit_exportable"),

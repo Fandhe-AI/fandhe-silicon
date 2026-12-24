@@ -19,6 +19,7 @@ use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
+    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
@@ -125,6 +126,47 @@ fn assert_queries(handle: &TextureHandle, d: &TextureDescriptor<'_>) {
     assert_eq!(handle.dimension(), d.dimension, "{d:?}");
     assert_eq!(handle.format(), d.format, "{d:?}");
     assert_eq!(handle.usage(), d.usage, "{d:?}");
+}
+
+/// 描画先の用途・一時的な描画先の用途・マルチサンプルの 3 つの鍵の答えと、その形のテクスチャを作れるかが、どちらのプロファイルでも揃う。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn texture_kind_keys_agree_with_what_create_texture_makes() {
+    let rt = TextureUsage::RENDER_ATTACHMENT;
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (key, usage, samples, expected) in [
+            (TEXTURE_RENDER_ATTACHMENT, rt, 1, CapabilityLevel::S2),
+            (
+                TEXTURE_TRANSIENT_ATTACHMENT,
+                rt | TextureUsage::TRANSIENT_ATTACHMENT,
+                1,
+                CapabilityLevel::Unsupported,
+            ),
+            (TEXTURE_MULTISAMPLE, rt, 4, CapabilityLevel::S2),
+        ] {
+            assert_eq!(device.query(key), expected, "{profile:?} {key:?}");
+            let d = desc(
+                TextureDimension::D2,
+                (8, 8, 1),
+                1,
+                samples,
+                TextureFormat::Rgba8Unorm,
+                usage,
+            );
+            let made = ops.create_texture(&d);
+            assert_eq!(
+                made.is_ok(),
+                expected == CapabilityLevel::S2,
+                "{profile:?} {key:?}"
+            );
+            if let Ok(handle) = made {
+                assert_queries(&handle, &d);
+                ops.destroy_texture(handle);
+            }
+        }
+    }
 }
 
 /// 2 つのプロファイルで `textures()` が `Some` で、作成の鍵が S2 になる。

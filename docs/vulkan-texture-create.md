@@ -89,10 +89,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `formats_in_the_table_create_a_2d_texture_and_others_are_unsupported` | 形式の表の 39 形式は作れるか `Unsupported`、表に無い形式は `Unsupported`、`Rgba8Unorm` は作れる。`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` は形式の鍵の問合せが `S2` なら作れて問い合わせが一致し、`Unsupported` なら `Unsupported` |
 | `queries_return_the_creation_values_for_every_kind` | 次元・層・mip・サンプル数の 6 種類で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい |
 | `rejected_descriptors_do_not_use_an_identifier` | 作らない形は `Unsupported`（選びの記録に形式が無い深度・ステンシルの 3 形式を含む）、不正な記述子は `InvalidArgument`、拒んだ作成で識別子が飛ばない |
+| `texture_kind_keys_agree_with_what_create_texture_makes` | 2 つのプロファイルで、描画先の用途・マルチサンプル・一時的な描画先の 3 つの鍵の答えと、その形のテクスチャを作れるかが合う |
 
 前提: 実効の版が 1.3 以上の device（1.3 未満では、`Profile::ComputeOnly` の `textures()` が `None`、`Profile::Graphics` の request が `DeviceUnavailable` で、試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。
 
-件数だけを確かめるコマンド（`5 ignored` で通る）:
+件数だけを確かめるコマンド（`6 ignored` で通る）:
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_texture
@@ -122,7 +123,7 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 
 通るときの出力で見るところ:
 
-- 先の 2 本は `test result: ok.` の行で `failed` が 0、`passed` が 19（`backend_vulkan::texture::tests` の `#[test]` の数）。フィルタは部分一致なので、試験の名前がすべて `backend_vulkan::texture::tests::` で始まることも見る
+- 先の 2 本は `test result: ok.` の行で `failed` が 0、`passed` が 0 でない。フィルタは部分一致なので、試験の名前がすべて `backend_vulkan::texture::` で始まることも見る。同じ module にある device の要る試験は `ignored` に数えられる
 - 後の 1 本は `test result: ok. 1 passed; 0 failed`（この試験は `required-features` を持たない）
 
 ### device の要る試験の件数
@@ -131,19 +132,19 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_texture
 ```
 
-通るときの出力は `0 passed; 0 failed; 5 ignored`。
+通るときの出力は `0 passed; 0 failed; 6 ignored`。
 
-### device の要る 5 本
+### device の要る 6 本
 
-どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では、`Profile::ComputeOnly` の device の `textures()` が `None`、`Profile::Graphics` の `request` が `DeviceUnavailable` になる（描画の device の要件は [vulkan-graphics-device](vulkan-graphics-device.md)）。試験は `textures()` の `None` で落ちる（先頭の 1 本も `Profile::ComputeOnly` を先に照らす）。
+どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。`both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` と `texture_kind_keys_agree_with_what_create_texture_makes` は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では、`Profile::ComputeOnly` の device の `textures()` が `None`、`Profile::Graphics` の `request` が `DeviceUnavailable` になる（描画の device の要件は [vulkan-graphics-device](vulkan-graphics-device.md)）。試験は `textures()` の `None` で落ちる（上の 2 本も `Profile::ComputeOnly` を先に照らす）。
 
-5 本をまとめて流す。
+6 本をまとめて流す。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored
 ```
 
-通るときの出力は `5 passed; 0 failed`。
+通るときの出力は `6 passed; 0 failed`。
 
 1 本ずつ流す。通るときの出力は `1 passed`。
 
@@ -153,4 +154,19 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact formats_in_the_table_create_a_2d_texture_and_others_are_unsupported
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact queries_return_the_creation_values_for_every_kind
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact rejected_descriptors_do_not_use_an_identifier
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact texture_kind_keys_agree_with_what_create_texture_makes
 ```
+
+## 描画先の用途とマルチサンプルの 3 つの鍵（TASK-1965）
+
+`query` が次の 3 つの鍵に返す値。値は、捕捉の有無と、捕捉した実効の版（1.3 以上か）で決まる。
+
+| 鍵 | 版が 1.3 以上 | 版が 1.3 未満 | 捕捉が無い |
+| -- | ------------- | ------------- | ---------- |
+| `TEXTURE_RENDER_ATTACHMENT` | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_MULTISAMPLE` | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_TRANSIENT_ATTACHMENT` | `Unsupported`・`NotSupported`（根拠なし） | `Unsupported`・`NotSupported`（根拠なし） | `S0` |
+
+- `Profile::ComputeOnly` と `Profile::Graphics` で値を分けない
+- `create_texture` は `TRANSIENT_ATTACHMENT` を含む用途を `Unsupported` で断り、一時的な描画先を作らない
+- device の要る試験は `texture_kind_keys_agree_with_what_create_texture_makes`（`crates/contract/tests/backend_vulkan_texture.rs`。`#[ignore = "requires a Vulkan device"]`）。2 つのプロファイルで、鍵の答えと、その形のテクスチャを作れるかを照らす
