@@ -71,3 +71,27 @@ cargo test -p fandhe-silicon-core --test checked_bindings
 cargo test -p fandhe-silicon-core --doc checked_bindings
 make doctest-error-code-check
 ```
+
+## 完了の条件の確かめ（TASK-428 の 2/2）
+
+| 項目 | 値 |
+| ---- | -- |
+| 1/2 の squash | `65f4749118c1781f2720d428e5c5d49cd859f53a`（PR #22963） |
+| 時点のコミット | `4b18e4f6ef1679132eb3b40bc3cbc9260b7aa315` |
+
+時点のコミットの上で流したコマンドの結果。
+
+| コマンド | 終了コード | 件数 |
+| -------- | ---------- | ---- |
+| `cargo test -p fandhe-silicon-core --test checked_bindings` | 0 | 9 本が通過 |
+| `cargo test -p fandhe-silicon-core --doc checked_bindings` | 0 | 通る例 1 本と `compile fail` 6 本が通過 |
+| `make doctest-error-code-check` | 0 | - |
+
+main の push の CI（`ci.yml`）の run。
+
+| 項目 | 値 |
+| ---- | -- |
+| run | `51488463387` |
+| headSha | `4b18e4f6ef1679132eb3b40bc3cbc9260b7aa315` |
+| 結論 | `success` |
+| 1/2 の squash が headSha の祖先か（`git merge-base --is-ancestor`） | 祖先（終了コード 0） |
