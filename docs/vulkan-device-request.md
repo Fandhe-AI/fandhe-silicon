@@ -50,7 +50,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - queue family は `queue_count > 0` の最初の家族で、`ComputeOnly` は `COMPUTE`、`Graphics` は `COMPUTE | GRAPHICS` を含むもの。無ければ失敗
 - 作成で有効にする機能は、物理 device が対応するものだけ。`enabled_features` の `robustBufferAccess`・`drawIndirectFirstInstance`・`textureCompressionBC`・`textureCompressionETC2`・`textureCompressionASTC_LDR` と、`pNext` につなぐ ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換・`dynamicRendering`（描画の device）・画像の範囲外のアクセスの守りの構造体（feature `fault-injection` では timeline semaphore、`vulkan-shader-arith` では shader の演算の構造体も）
-- 呼ぶ Vulkan の関数は 1.0 core のものだけ。queue のハンドルは取らない
+- 表の 8 の行の「拡張なし」は作成時の値。いまは `device_extension_names` が選ぶ拡張だけを渡し、1 つも無ければ渡さない（feature `vulkan-shader-arith` の float の atomic・ASTC の HDR・64 ビット整数の image atomic・画像の範囲外のアクセスの守り）
+- 表の行で呼ぶ Vulkan の関数は 1.0 core のものだけ。ほかに、版の問合せと、実効の版が 1.1 以上のときの性質・機能・形式の問合せ（`get_physical_device_*2`）を呼ぶ。queue のハンドルは command pool の後に取る
 
 device の値:
 
