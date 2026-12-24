@@ -44,8 +44,10 @@
 //! ロストの後と同じ値を返す。ロストの状態は feature `fault-injection` の外にあり、通知先の登録と模擬のロストは feature の下
 //! （TASK-193 のポインタ。説明は `docs/vulkan-device-loss-detection.md`）。
 //!
-//! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
-//! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
+//! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄
+//! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）と、描画パイプラインの作成
+//! （子モジュール `render_pipeline`。TASK-871 のポインタ。説明は `docs/vulkan-render-pipeline.md`）を行う。描画パイプラインの作成は
+//! `create_pipeline` と同じ門で閉じ、この crate の単体試験のビルドのほかでは `Unsupported` を返す。
 //! `Profile::Graphics` の device の要件は `docs/vulkan-graphics-device.md`（TASK-870 のポインタ）。
 //!
 //! テクスチャの形式の鍵（`texformat:<形式>`）は子モジュール `format_query` の別の表で答える。値は `request` の中で 1 回だけ捕捉した
@@ -72,7 +74,6 @@ mod graphics;
 mod physical_features;
 mod query;
 #[cfg(feature = "graphics")]
-#[cfg_attr(not(test), allow(dead_code))]
 mod render_pipeline;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
@@ -3226,7 +3227,7 @@ struct VulkanDevice {
     min_storage_buffer_offset_alignment: u64,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
     samplers: Mutex<sampler::SamplerTable>,
-    /// compute パイプラインの表。専用の錠。錠の順はバッファの表、投入済みの表、この表、開いている記録先。
+    /// compute と描画のパイプラインの表。専用の錠。錠の順はバッファの表、投入済みの表、この表、開いている記録先。
     /// この錠を持ったまま、前の 2 つを取らない。
     pipelines: Mutex<compute::PipelineTable>,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
@@ -3258,7 +3259,7 @@ struct VulkanDevice {
 
 impl Drop for VulkanDevice {
     /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）・
-    /// 描画先（feature `graphics` のビルド）・問合せの組・サンプラー・compute パイプラインの物・再利用の一覧のバッファを、
+    /// 描画先（feature `graphics` のビルド）・問合せの組・サンプラー・compute と描画のパイプラインの物・再利用の一覧のバッファを、
     /// `Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
         // 待つ前に門を全部開け、門の semaphore と device を錠から外す。開けられなければ待たずに手放す。
