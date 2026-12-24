@@ -44,7 +44,12 @@ fn kernel(arm: GemmGateArm) -> [u8; 32] {
 
 /// 4 腕の門の結果。出力は参照と同じ。
 fn gate() -> GateTable {
-    let base = cell(GemmGateArm::G1, ROW);
+    gate_for(ROW)
+}
+
+/// [`gate`] の行を選べる形。
+fn gate_for(row: &str) -> GateTable {
+    let base = cell(GemmGateArm::G1, row);
     let inputs = generate_f32(base.row()).unwrap();
     let reference = reference_for(base.row(), base.dtype(), &inputs)
         .unwrap()
@@ -60,7 +65,7 @@ fn gate() -> GateTable {
     let log: String = ARMS
         .into_iter()
         .map(|arm| {
-            let line = line.replace(&base.id(), &cell(arm, ROW).id());
+            let line = line.replace(&base.id(), &cell(arm, row).id());
             let prefix = if arm == GemmGateArm::G7 {
                 "metallib"
             } else {
@@ -269,6 +274,23 @@ fn gate_failure_drops_the_whole_pair() {
     assert!(row.arms[0].taken.is_empty());
     assert!(row.arms[1].gate_passed);
     assert_eq!(ratios(&row), [not_judged(RatioReason::GateNotPassed), HALF]);
+    // 門の表に無い行は、どの腕も通らない。
+    let other = gate_for(other_row().name());
+    let row = one_row(&other, &attempt(&gate, "a", FLAT), &[]);
+    assert!(
+        row.arms
+            .iter()
+            .all(|a| !a.gate_passed && a.taken.is_empty())
+    );
+    let missing = not_judged(RatioReason::GateNotPassed);
+    assert_eq!(ratios(&row), [missing, missing]);
+}
+
+fn other_row() -> GemmGateRow {
+    GemmGateRow::ALL
+        .into_iter()
+        .find(|r| r.name() != ROW)
+        .unwrap()
 }
 
 #[test]
@@ -354,12 +376,8 @@ fn malformed_attempts_are_rejected() {
     let mut short = attempt(&gate, "b", FLAT);
     short.pop();
     rejected(&short);
-    let other = GemmGateRow::ALL
-        .into_iter()
-        .find(|r| r.name() != ROW)
-        .unwrap();
     rejected(&[RunValues {
-        cell: cell(GemmGateArm::G1, other.name()),
+        cell: cell(GemmGateArm::G1, other_row().name()),
         arm_run: 1,
         run_id: "b-other".to_owned(),
         raw: None,
@@ -439,7 +457,7 @@ mod sessions {
     use measure_gemm_perf::error::ToolError;
     use measure_gemm_perf::plan::PlanKind;
 
-    use crate::fixture::{Fixture, cell_id, hex, serial};
+    use crate::fixture::{Fixture, ROW, cell_id, hex, serial};
 
     fn session(tag: &str, kind: PlanKind) -> Fixture {
         let f = Fixture::new(tag, kind);
@@ -546,6 +564,63 @@ mod sessions {
         rejected(&first, &[&second], "5");
         replace(&again, "\"cold\":1,\"warmup\":2", "\"cold\":2,\"warmup\":1");
         rejected(&first, &[&again], "5");
+    }
+
+    /// 1 つのファイルを書き換えた回が `message` で断られることを見て、元に戻す。
+    fn rejected_after(
+        f: &Fixture,
+        name: &str,
+        change: impl FnOnce(&str) -> String,
+        message: &'static str,
+    ) {
+        let path = f.perf(name);
+        let original = fs::read_to_string(&path).unwrap();
+        let edited = change(&original);
+        assert_ne!(edited, original, "the edit did not apply: {name}");
+        fs::write(&path, edited).unwrap();
+        let (result, out) = judge_command(f, &[], "5");
+        assert_eq!(result, Err(ToolError::Judge(message)), "{name}");
+        assert!(out.is_empty());
+        fs::write(&path, original).unwrap();
+    }
+
+    const COUNTS: &str = "the finished counts do not match the plan";
+    const ROW_FILE: &str = "a row file does not match its plan";
+    const RESULT: &str = "a result does not match its plan";
+
+    #[test]
+    fn files_that_differ_from_the_plan_are_rejected() {
+        let _guard = serial();
+        let f = session("judge-mismatch", PlanKind::Perf);
+        judge_command(&f, &[], "5").0.unwrap();
+        let swap = |from: &'static str, to: &'static str| move |t: &str| t.replacen(from, to, 1);
+
+        let finished = "finished.json";
+        rejected_after(
+            &f,
+            finished,
+            swap("\"children\":24", "\"children\":23"),
+            COUNTS,
+        );
+        rejected_after(&f, finished, swap("\"rows\":1", "\"rows\":2"), COUNTS);
+
+        let row = format!("rows/{ROW}.json");
+        rejected_after(&f, &row, swap("\"index\":", "\"index\":10"), ROW_FILE);
+        rejected_after(&f, &row, swap("-r1\"", "-r9\""), ROW_FILE);
+        let drop_last = |t: &str| format!("{}]}}", &t[..t.rfind(",{\"index\":").unwrap()]);
+        rejected_after(&f, &row, drop_last, ROW_FILE);
+
+        let g1 = format!("raw/t-{}-r1.json", cell_id("g1"));
+        let g5 = format!("raw/t-{}-r1.json", cell_id("g5"));
+        let other =
+            fs::read_to_string(f.perf(&format!("raw/t-{}-r1.json", cell_id("g2")))).unwrap();
+        rejected_after(&f, &g1, |_| other.clone(), RESULT);
+        let counts = swap("\"cold\":1,\"warmup\":2", "\"cold\":2,\"warmup\":1");
+        rejected_after(&f, &g1, counts, RESULT);
+        rejected_after(&f, &g1, |t| t.replace(",null]", ",5]"), RESULT);
+        rejected_after(&f, &g5, |t| t.replace(",5]", ",null]"), RESULT);
+
+        judge_command(&f, &[], "5").0.unwrap();
     }
 
     #[test]
