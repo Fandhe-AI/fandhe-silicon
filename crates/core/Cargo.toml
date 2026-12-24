@@ -513,6 +513,10 @@ name = "graphics_vertex_format"
 required-features = ["graphics"]
 
 [[test]]
+name = "graphics_vertex_layout"
+required-features = ["graphics"]
+
+[[test]]
 name = "graphics_blend"
 required-features = ["graphics"]
 
