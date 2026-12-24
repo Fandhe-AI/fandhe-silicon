@@ -8,6 +8,8 @@
 | ---- | ---- |
 | 1 セルの枠 | `crates/core/src/parity/gemm_perf.rs`（feature `test-support` の裏） |
 | 試験 | `crates/core/tests/parity_gemm_perf.rs` |
+| 計画と参照の書き出し | `measure/crates/gemm-perf/`（package `measure-gemm-perf`、bin `gemm-perf`） |
+| 同じく試験 | `measure/crates/gemm-perf/tests/`・`src/reference.rs` の単体試験 |
 
 ## 1 セルの枠
 
@@ -63,8 +65,73 @@
 書き出しに失敗したファイルは残りうる。`Ok` が返ったときだけ結果として扱う。
 検査と書き出しの間に親のディレクトリを差し替えられることは、枠は防がない。
 
+## 計画と参照
+
+`gemm-perf` は、流すプロセスの順を固定する計画のファイルと、行ごとの CPU の参照のファイルを書き出す。device には触れない。
+path で依存するのは core（`test-support`）と `measure-perf` だけ。
+
+### 副命令と引数
+
+引数は全部必須で、回数・上限・待ち・下限の run の数に既定値は無い。`--limit-secs` だけは行の数だけ繰り返す。
+
+| 副命令 | 引数 | 値 |
+| ------ | ---- | -- |
+| `plan` | `--kind` | `rehearsal`・`perf`・`remeasure` |
+| `plan` | `--cold`・`--warmup`・`--measured` | 投入の回数（`--measured` は 1 以上） |
+| `plan` | `--min-taken-runs` | 1 以上、`VariationRule::Poc9` の run の数以下 |
+| `plan` | `--thermal-wait-secs` | 温度の待ちの秒 |
+| `plan` | `--limit-secs <行>=<秒>` | 行の時間の上限（1 秒以上） |
+| `plan` | `--rows <行,行…>` | 流す行 |
+| `plan` | `--out` | 新しい計画のファイル |
+| `reference` | `--rows <行,行…>` | 参照を作る行 |
+| `reference` | `--out-dir` | 在るディレクトリ |
+
+数は ASCII の数字だけで、符号・空白・先頭の 0（`0` だけは可）は断る。終了コードは引数の誤りが 2（下限の run の数の範囲の外・上限と行の不一致・行の重複のような値の誤りを含む）、ほかの失敗が 1。
+エラーは標準エラーに英語 1 行で、値とパスを出さない。
+`plan` は標準出力に `plan_sha256=<値> processes=<数>`、`reference` は行ごとに `row=<名> sha256=<値>` を出す。
+
+### 振る舞い
+
+| 振る舞い | 対応する試験 |
+| -------- | ------------ |
+| `perf`・`remeasure` は行ごとに `g1`・`g2`・`g5`・`g7` とその逆順を、`Poc9` の run の数の半分の周回だけ並べる | `perf_order_is_the_arms_then_reversed_for_every_lap`・`perf_plan_has_one_hundred_twenty_processes`・`every_arm_has_six_runs_per_row` |
+| `rehearsal` は各セルを 1 回 | `rehearsal_runs_every_cell_once` |
+| 行は渡した順に依らず `GemmGateRow::ALL` の順。重複と空は断る | `rows_follow_the_population_order_regardless_of_input_order`・`duplicate_rows_are_rejected` |
+| 上限は流す行とちょうど同じ行の集まり。下限の run の数が 0 か run の数より大きければ断る | `missing_or_extra_limit_is_rejected` |
+| 同じ指定なら同じバイト列。読み直しは組み直しとのバイト一致を求める | `plan_json_is_deterministic_and_round_trips`・`edited_plan_is_rejected` |
+| 必須の引数が欠けたら終了コード 2 で、何も書かない | `counts_have_no_default` |
+| 失敗は標準エラーに固定の英語 1 行で、渡した値とパスを含まない。引数の拒否は、下限の run の数・上限・行の重複の誤りを含めて終了コード 2 | `bin_failure_prints_one_fixed_line_without_values_or_paths` |
+| 在るファイルは上書きしない | `existing_plan_is_not_overwritten`・`existing_reference_is_not_overwritten` |
+| `--out-dir` が無いかディレクトリでなければ、何も書かずに断る | `missing_or_non_directory_out_dir_is_rejected` |
+| `reference` は行ごとの行を標準出力に出す。引数の欠け・未知の行・行の重複は終了コード 2 で、何も書かない | `bin_reference_prints_a_line_for_each_row`・`bin_reference_argument_errors_exit_with_two` |
+| 参照は 1 セルの枠の `read_reference` で読める | `reference_round_trips_through_the_cell_reader` |
+| 一覧は参照の後に書く。途中で失敗したら一覧は無い | `manifest_is_written_last`・`a_failure_on_the_second_row_leaves_no_manifest` |
+| 書き換えた一覧・大きすぎる一覧は断る | `edited_manifest_is_rejected` |
+| 一覧の読み込みは参照のファイル自体を照らさない | `manifest_loads_without_checking_reference_files` |
+
+### 書式
+
+計画（`gemm-perf-plan/1`）は改行と空白のない 1 行の JSON で、末尾に改行を付けない。ファイルの sha256 は `plan_sha256` と同じになる。
+キーは `schema`・`kind`・`counts`（`cold`・`warmup`・`measured`）・`min_taken_runs`・`thermal_wait_secs`・`limits`（`row`・`secs`）・
+`rows`・`processes`（`index`・`row`・`lap`・`arm_run`・`cell`）の順。`index` は 0 から、`lap` と `arm_run` は 1 から数える。
+
+参照は `<行の名前>.f32le`（リトルエンディアンの f32、行優先の M×N。入力は binary16、累積は f32）。
+一覧 `reference-manifest.json`（`gemm-perf-reference/1`）は `schema` と `rows`（`row`・`elements`・`sha256`）を持つ。
+一覧を読むときは参照のパスを行の名前から作り、参照のファイル自体は照らさない（1 セルの枠が照らす）。
+
+### 途中で失敗したとき
+
+書いた参照は残り、一覧は作らない。自動では消さないので、流し直すときは別のディレクトリを使う。
+一覧の書き込み中に失敗すると、不完全な一覧が残りうる。読み込みは書式に合わない一覧を断る。
+大きい行の参照の計算は時間がかかるので、release のビルドで作る。
+
+```bash
+cargo run --release --manifest-path measure/Cargo.toml -p measure-gemm-perf --locked -- reference --rows <行,行…> --out-dir <ディレクトリ>
+```
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-core --features test-support --test parity_gemm_perf
+cargo test --manifest-path measure/Cargo.toml -p measure-gemm-perf --locked
 ```

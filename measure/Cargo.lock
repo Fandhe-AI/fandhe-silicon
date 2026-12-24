@@ -101,6 +101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "measure-gemm-perf"
+version = "0.0.0"
+dependencies = [
+ "fandhe-silicon-core",
+ "measure-perf",
+]
+
+[[package]]
 name = "measure-kernel-accept"
 version = "0.0.0"
 dependencies = [
