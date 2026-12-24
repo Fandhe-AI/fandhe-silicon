@@ -848,6 +848,12 @@ fn vulkan_capability_of(
             snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),
         );
     }
+    if let Some(q) = texture::texture_kind_query(
+        snapshot.map(|s| api_version_at_least_1_3(s.api_version)),
+        feature,
+    ) {
+        return q;
+    }
     if let Some(q) = format_query::format_query_of(
         snapshot.and_then(|s| s.formats.as_ref()),
         snapshot.and_then(|s| s.compression),

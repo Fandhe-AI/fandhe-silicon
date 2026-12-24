@@ -761,6 +761,47 @@ pub(super) fn create_texture_query(
     }
 }
 
+/// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
+///
+/// `version_1_3` は、捕捉した実効の版が 1.3 以上か（`create_texture` の門と同じ）。捕捉が無ければ `S0`。
+/// 描画先の用途と 4 サンプルは 1.0 core のどの device も持つので、版だけで決める。一時的な描画先は `create_texture` が
+/// 作らないので、常に `Unsupported`。device のプロファイルは見ない。
+pub(super) fn texture_kind_query(
+    version_1_3: Option<bool>,
+    feature: fandhe_silicon_core::capability::FeatureId,
+) -> Option<fandhe_silicon_core::capability::CapabilityQuery> {
+    use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityLevel, CapabilityQuery};
+    use fandhe_silicon_core::error::UnsupportedReason;
+    use fandhe_silicon_core::texture::{
+        TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    };
+    let created = if feature == TEXTURE_RENDER_ATTACHMENT || feature == TEXTURE_MULTISAMPLE {
+        true
+    } else if feature == TEXTURE_TRANSIENT_ATTACHMENT {
+        false
+    } else {
+        return None;
+    };
+    let evidence = Some(CapabilityEvidence::RuntimeApi);
+    Some(match version_1_3 {
+        None => CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        },
+        Some(true) if created => CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence,
+        },
+        Some(_) => CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: evidence.filter(|_| created),
+        },
+    })
+}
+
 /// コピーの指定から写した、Vulkan のコピーの指定の値。
 #[derive(Clone, Copy, PartialEq, Eq)]
 // 記録の操作から呼ばれる値。非試験のビルドには呼ぶ側が無いので dead_code を許す。
@@ -1853,6 +1894,54 @@ mod tests {
             ]
         );
         assert_eq!(buffers.textures.len(), 0);
+    }
+
+    /// 3 つの鍵の値が、捕捉の有無と実効の版に従い、一時的な描画先はどの版でも使えると答えない。
+    #[test]
+    fn texture_kind_keys_follow_the_captured_version() {
+        use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityQuery};
+        use fandhe_silicon_core::error::UnsupportedReason;
+        use fandhe_silicon_core::texture::{
+            TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+        };
+        let q = |level, unsupported_reason, evidence| CapabilityQuery {
+            level,
+            unsupported_reason,
+            evidence,
+        };
+        let runtime = Some(CapabilityEvidence::RuntimeApi);
+        let refused = Some(UnsupportedReason::NotSupported);
+        for (version, created, transient) in [
+            (
+                Some(vk::API_VERSION_1_3),
+                q(CapabilityLevel::S2, None, runtime),
+                q(CapabilityLevel::Unsupported, refused, None),
+            ),
+            (
+                Some(vk::API_VERSION_1_2),
+                q(CapabilityLevel::Unsupported, refused, runtime),
+                q(CapabilityLevel::Unsupported, refused, None),
+            ),
+            (
+                None,
+                q(CapabilityLevel::S0, None, None),
+                q(CapabilityLevel::S0, None, None),
+            ),
+        ] {
+            let snapshot = version.map(|api_version| CapabilitySnapshot {
+                api_version,
+                subgroup: None,
+                formats: None,
+                compression: None,
+            });
+            for (key, expected) in [
+                (TEXTURE_RENDER_ATTACHMENT, created),
+                (TEXTURE_MULTISAMPLE, created),
+                (TEXTURE_TRANSIENT_ATTACHMENT, transient),
+            ] {
+                assert_eq!(vulkan_capability_of(snapshot.as_ref(), key), expected);
+            }
+        }
     }
 
     #[test]
