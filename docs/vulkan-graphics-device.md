@@ -11,6 +11,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 差し込みの provider | 同じファイルの `VulkanNoDynamicRenderingProvider`（公開。feature `fault-injection`） |
 | 機能の取得 | `crates/contract/src/backend_vulkan/physical_features.rs` の `read_features2`（範囲は `Features2Plan::dynamic_rendering_only()`） |
 | 単体試験 | 上の 2 つのファイルの `mod tests` |
+| device の要る試験 | `crates/contract/src/backend_vulkan/physical_features.rs` の `mod dynamic_rendering_device_tests` |
 | 差し込みの試験 | `crates/contract/tests/backend_vulkan_fault.rs`・`backend_vulkan_request_combinations.rs`・`backend_request_call_count.rs` |
 
 ## `required_dynamic_rendering` の入力と返す値
@@ -49,7 +50,9 @@ native の資源には触れない。
 
 ## 試験
 
-どれも device に触らない。`mod tests` の試験は次の名前で、入力と値は上の表と試験のコードが示す。
+### device に触らない試験
+
+`mod tests` の試験は次の名前で、入力と値は上の表と試験のコードが示す。
 `dynamic_rendering_only_sets_just_its_own_item` は `physical_features.rs`、ほかは `backend_vulkan.rs` にある。
 
 - `required_dynamic_rendering_accepts_a_supporting_device`
@@ -65,4 +68,23 @@ native の資源には触れない。
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --test backend_vulkan_fault --test backend_vulkan_request_combinations
 cargo test -p fandhe-silicon-contract --all-features --test backend_request_call_count
+```
+
+### device の要る試験
+
+`physical_features.rs` の `mod dynamic_rendering_device_tests` にある。`open_device` が返す device を確かめる。
+
+| 名前 | 要る feature | 確かめること |
+| ---- | ------------ | ------------ |
+| `graphics_device_enables_dynamic_rendering` | `backend-vulkan`・`graphics` | `Profile::Graphics` の device の版が 1.3 以上（variant は 0）で、同じ物理 device の `dynamicRendering` が真、device の構造体をつないだ記録も真 |
+| `compute_only_device_leaves_dynamic_rendering_off` | `backend-vulkan` | `Profile::ComputeOnly` の device の構造体をつないだ記録が偽 |
+
+- どちらも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る
+- 要件を欠く device では `graphics_device_enables_dynamic_rendering` が落ちる
+
+確かめ方（1 行目は device に触らず、試験は ignored になる。2 行目は Vulkan の device が要る）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib dynamic_rendering_device_tests
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib dynamic_rendering_device_tests -- --ignored
 ```

@@ -3193,6 +3193,9 @@ struct VulkanDevice {
     /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
+    /// `create_device` に `dynamicRendering` の構造体をつないだか。device の要る試験が読む。
+    #[cfg(test)]
+    dynamic_rendering: bool,
     /// 作成で有効にした組。device の要る試験が読む。
     #[cfg(all(test, feature = "vulkan-shader-arith"))]
     shader_arith: shader_arith::ShaderArithSelection,
@@ -3805,6 +3808,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         app_api_version: app_info.api_version,
         #[cfg(test)]
         physical,
+        #[cfg(test)]
+        dynamic_rendering,
         #[cfg(all(test, feature = "vulkan-shader-arith"))]
         shader_arith,
         #[cfg(test)]
