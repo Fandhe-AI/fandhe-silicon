@@ -4,7 +4,8 @@
 
 ## docs/ の一覧
 
-- [docs-contract-types.md](./repo-structure/docs-contract-types.md): 契約・型・上の層・比較基準・確かめ（device・メモリ・描画・問合せ）
+- [docs-contract-types.md](./repo-structure/docs-contract-types.md): 契約・型・上の層・比較基準・確かめ（device・メモリ・問合せ）
+- [docs-wgsl-graphics-types.md](./repo-structure/docs-wgsl-graphics-types.md): WGSL・描画と表示先の型と検査
 - [docs-texture-capability.md](./repo-structure/docs-texture-capability.md): テクスチャ・サンプラー・能力問合せ
 - [docs-checks-and-wasm.md](./repo-structure/docs-checks-and-wasm.md): 能力問合せ・検査・exec・wasm32
 - [docs-cpu-ops-measurement-metal.md](./repo-structure/docs-cpu-ops-measurement-metal.md): cpu-ops・試験の枠・測定・Metal（前半）
