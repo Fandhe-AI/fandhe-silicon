@@ -209,6 +209,10 @@ name = "parity_gemm_gate"
 required-features = ["test-support"]
 
 [[test]]
+name = "parity_gemm_perf"
+required-features = ["test-support"]
+
+[[test]]
 name = "parity_gemm_population"
 required-features = ["test-support"]
 
