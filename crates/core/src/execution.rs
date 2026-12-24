@@ -11,6 +11,7 @@ mod declared_check;
 mod device_wide;
 mod dispatch_check;
 mod indirect_args;
+mod launch_check;
 mod operand_check;
 mod query_check;
 mod submit;
@@ -29,6 +30,10 @@ pub use dispatch_check::{
 pub use indirect_args::{
     DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, FirstInstanceDecision,
     first_instance_decision, validate_indirect_args_range,
+};
+pub use launch_check::{
+    IndirectDispatchDecision, IndirectDispatchSkip, ThreadgroupLimits, indirect_dispatch_decision,
+    validate_constant_alignment, validate_threadgroup, validate_threadgroup_declaration,
 };
 pub use operand_check::validate_operands;
 pub use query_check::{
