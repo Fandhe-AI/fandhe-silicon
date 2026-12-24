@@ -11,7 +11,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 試験のファイル | `crates/contract/tests/cuda_removed_api_names.rs`（feature の条件は無い。ソースの文字列だけを読む） |
 | 読むファイル | `crates/contract` の `src/` と `tests/` の下で、相対パスに `cuda` を含む `.rs` と `.cu`。カーネルの文字列とコメントも含む。この試験のファイルは除く |
 | device の情報の名前 | `cudaDeviceProp`・`cudaGetDeviceProperties`・`cuDeviceGetProperties`・`CUdevprop`・`CUdevprop_st` と、`clockRate`・`computeMode` などの欄の名前 8 つ |
-| ベクトル型の名前 | `double4`・`long4`・`ulong4`・`longlong4`・`ulonglong4` と、`make_` を付けた形、`_16a`・`_32a` を付けた形 |
+| ベクトル型の名前 | `double4`・`long4`・`ulong4`・`longlong4`・`ulonglong4` と、`make_` を付けた形、`_16a`・`_32a` を付けた形（整列の語尾の形は無くなる名前ではないが、基盤のカーネルでは使わない） |
 
 compute capability・グリッドの寸法・スレッドの上限などの device の情報は、`backend_cuda.rs` の `open_device_with` が device の属性の問合せで読む。下位の束縛の crate の feature は `crates/contract/tests/loader_features.rs` が固定する。
 
