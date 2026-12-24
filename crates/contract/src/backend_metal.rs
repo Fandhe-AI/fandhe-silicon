@@ -35120,6 +35120,721 @@ mod imp {
         }
     }
 
+    /// 描画の投入の完了・拒否・手放しの遅延・順序を確かめる、device に触る試験専用の module（TASK-845 のポインタ）。
+    #[cfg(all(test, feature = "graphics", feature = "native-blocking-wait"))]
+    mod render_submit_device_tests {
+        use super::*;
+        use fandhe_silicon_core::execution::Binding;
+        use fandhe_silicon_core::graphics::{
+            CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
+        };
+        use std::time::{Duration, Instant};
+
+        /// 頂点関数は `points[id]` だけを読む。フラグメント関数は定数の色、compute の関数は 1 語を書く。
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                return points[id];\n\
+            }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n\
+            kernel void compute_entry(device uint* out [[buffer(0)]]) { out[0] = 1; }\n";
+
+        /// 頂点バッファの頂点数。1 頂点 16 バイト。
+        const MAX_VERTICES: u64 = 8;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+        const FREED_BUFFER: &str = "submit_render: a recorded buffer was freed before submit";
+        const DESTROYED_TARGET: &str =
+            "submit_render: a recorded render target was destroyed before submit";
+        const NOT_IN_TABLE: &str = "submit_render: RenderEncoder is not in this device's table";
+        const IN_USE: &str = "buffer is in use by an unfinished submission";
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn msl(entry_point: &str) -> PipelineInput<'_> {
+            PipelineInput::Msl {
+                source: SHADERS,
+                entry_point,
+            }
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// 先頭の 3 頂点が三角形の頂点バッファ。
+        fn vertex_buffer(device: &MetalDevice) -> BufferHandle {
+            let handle = device
+                .allocate(16 * MAX_VERTICES, usage())
+                .expect("vertex buffer");
+            let points: [[f32; 4]; 3] = [
+                [-1.0, -1.0, 0.0, 1.0],
+                [1.0, -1.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+            ];
+            let bytes: Vec<u8> = points
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_ne_bytes())
+                .collect();
+            device.upload(&handle, 0, &bytes).expect("upload");
+            handle
+        }
+
+        fn color_target(device: &MetalDevice) -> RenderTargetHandle {
+            device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("color target")
+        }
+
+        fn depth_targets(device: &MetalDevice) -> (RenderTargetHandle, RenderTargetHandle) {
+            device
+                .create_offscreen_target_with_depth(
+                    64,
+                    64,
+                    PixelFormat::Rgba8Unorm,
+                    DepthConfig {
+                        format: DepthFormat::Depth32Float,
+                        clear_value: 1.0,
+                        compare: CompareFunction::Less,
+                        write_enabled: true,
+                    },
+                )
+                .expect("color and depth targets")
+        }
+
+        fn pipeline(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline(
+                    msl("bare_vertex"),
+                    msl("flat_fragment"),
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("render pipeline")
+        }
+
+        fn depth_pipeline(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline_with_depth(
+                    msl("bare_vertex"),
+                    msl("flat_fragment"),
+                    &BindingLayout::new(vec![0]),
+                    DepthFormat::Depth32Float,
+                )
+                .expect("render pipeline with depth")
+        }
+
+        fn compute_pipeline(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_pipeline(msl("compute_entry"), &BindingLayout::new(vec![0]))
+                .expect("compute pipeline")
+        }
+
+        fn color_encoder(device: &MetalDevice, target: &RenderTargetHandle) -> RenderEncoder {
+            let encoder = device.create_render_encoder(target);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        fn depth_encoder(
+            device: &MetalDevice,
+            color: &RenderTargetHandle,
+            depth: &RenderTargetHandle,
+        ) -> RenderEncoder {
+            let encoder = device.create_render_encoder_with_depth(color, depth, [0.0; 4]);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        fn draw(
+            device: &MetalDevice,
+            encoder: &mut RenderEncoder,
+            pipeline: &PipelineHandle,
+            buffer: &BufferHandle,
+        ) {
+            assert_eq!(device.draw(encoder, pipeline, buffer, 3), Ok(()));
+        }
+
+        fn submit_compute(
+            device: &MetalDevice,
+            pipeline: &PipelineHandle,
+            buffer: &BufferHandle,
+        ) -> SubmitToken {
+            let mut encoder = device.create_encoder();
+            device
+                .dispatch(
+                    &mut encoder,
+                    pipeline,
+                    &[Binding::new(0, buffer, 0)],
+                    [1, 1, 1],
+                )
+                .expect("dispatch");
+            device.submit(encoder, &[]).expect("submit")
+        }
+
+        /// 試験専用。確定を遅らせる間の guard。落とすと必ず確定し、巻き戻りでも完了待ちで止まらない。
+        struct HeldCommits<'a>(&'a MetalDevice);
+
+        impl<'a> HeldCommits<'a> {
+            fn new(device: &'a MetalDevice) -> Self {
+                device.hold_commits();
+                Self(device)
+            }
+        }
+
+        impl Drop for HeldCommits<'_> {
+            fn drop(&mut self) {
+                self.0.release_held_commits();
+            }
+        }
+
+        fn held_len(device: &MetalDevice) -> usize {
+            device
+                .commit_hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map_or(0, Vec::len)
+        }
+
+        /// 投入の command buffer の列の写し。回収の前（投入の直後）に呼ぶ。
+        fn group_of(device: &MetalDevice, token: SubmitToken) -> Vec<CommandBuffer> {
+            let group = device
+                .lock_submissions()
+                .pending
+                .get(&token.sequence)
+                .cloned()
+                .expect("pending group");
+            assert!(!group.is_empty());
+            group
+        }
+
+        fn assert_finished(group: &[CommandBuffer]) {
+            for buffer in group {
+                assert_eq!(buffer.status(), MTLCommandBufferStatus::Completed);
+                assert!(buffer.error().is_none(), "{:?}", buffer.error());
+            }
+        }
+
+        fn wait(device: &MetalDevice, token: SubmitToken) {
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        }
+
+        /// `done` が真になるまで 1 ms ごとに確かめる。`WAIT_LIMIT` を過ぎたら落とす。
+        fn until(mut done: impl FnMut() -> bool) {
+            let started = Instant::now();
+            while !done() {
+                assert!(started.elapsed() < WAIT_LIMIT, "timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// 投入が `expected` で拒まれ、通し番号と溜まりの件数が変わらず、記録先が表に残らないことを照らす。
+        fn assert_refused(
+            device: &MetalDevice,
+            encoder: RenderEncoder,
+            wait: &[ImportedSemaphoreHandle],
+            expected: ContractError,
+        ) {
+            let id = encoder.__backend_id();
+            let submitted = device.test_submitted_count();
+            let held = held_len(device);
+            assert_eq!(device.submit_render(encoder, wait), Err(expected));
+            assert_eq!(device.test_submitted_count(), submitted);
+            assert_eq!(held_len(device), held);
+            let listed = device.lock_render_encoders().map.contains_key(&id);
+            assert!(!listed);
+        }
+
+        fn invalid(message: &str) -> ContractError {
+            ContractError::InvalidArgument(message.into())
+        }
+
+        /// 新しい描画先とバッファで 1 回描いて投入し、完了まで待つ。
+        fn assert_next_submission_completes(device: &MetalDevice) {
+            let pipeline = pipeline(device);
+            let buffer = vertex_buffer(device);
+            let target = color_target(device);
+            let mut encoder = color_encoder(device, &target);
+            draw(device, &mut encoder, &pipeline, &buffer);
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let group = group_of(device, token);
+            wait(device, token);
+            assert_finished(&group);
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Recording {
+            NoDraw,
+            OneDraw,
+            Depth,
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Waiting {
+            Poll,
+            OnComplete,
+            WaitBlocking,
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn each_recording_completes_through_poll_on_complete_and_wait_blocking() {
+            let device = new_graphics_device();
+            let flat = pipeline(&device);
+            let deep = depth_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            for recording in [Recording::NoDraw, Recording::OneDraw, Recording::Depth] {
+                for waiting in [Waiting::Poll, Waiting::OnComplete, Waiting::WaitBlocking] {
+                    println!("{recording:?} {waiting:?}");
+                    let encoder = match recording {
+                        Recording::NoDraw => color_encoder(&device, &color_target(&device)),
+                        Recording::OneDraw => {
+                            let mut encoder = color_encoder(&device, &color_target(&device));
+                            draw(&device, &mut encoder, &flat, &buffer);
+                            encoder
+                        }
+                        Recording::Depth => {
+                            let (color, depth) = depth_targets(&device);
+                            let mut encoder = depth_encoder(&device, &color, &depth);
+                            draw(&device, &mut encoder, &deep, &buffer);
+                            encoder
+                        }
+                    };
+                    let held =
+                        matches!(waiting, Waiting::OnComplete).then(|| HeldCommits::new(&device));
+                    let token = device.submit_render(encoder, &[]).expect("submit render");
+                    let group = group_of(&device, token);
+                    match waiting {
+                        Waiting::Poll => {
+                            until(|| device.poll(token) == CompletionState::Complete);
+                        }
+                        Waiting::OnComplete => {
+                            let states = Arc::new(Mutex::new(Vec::new()));
+                            let sink = Arc::clone(&states);
+                            device.on_complete(
+                                token,
+                                Box::new(move |state| sink.lock().expect("sink").push(state)),
+                            );
+                            assert!(states.lock().expect("states").is_empty());
+                            drop(held);
+                            until(|| {
+                                device.poll(token);
+                                !states.lock().expect("states").is_empty()
+                            });
+                            assert_eq!(device.poll(token), CompletionState::Complete);
+                            assert_eq!(
+                                *states.lock().expect("states"),
+                                vec![CompletionState::Complete]
+                            );
+                        }
+                        Waiting::WaitBlocking => wait(&device, token),
+                    }
+                    assert_finished(&group);
+                }
+            }
+        }
+
+        // REND-25
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_freed_after_recording_is_refused() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            for freed in [0, 1] {
+                let held = HeldCommits::new(&device);
+                let first = vertex_buffer(&device);
+                let second = vertex_buffer(&device);
+                let target = color_target(&device);
+                let mut encoder = color_encoder(&device, &target);
+                draw(&device, &mut encoder, &pipeline, &first);
+                draw(&device, &mut encoder, &pipeline, &second);
+                device.free(if freed == 0 { first } else { second });
+                assert_refused(&device, encoder, &[], invalid(FREED_BUFFER));
+                drop(held);
+                assert_next_submission_completes(&device);
+            }
+        }
+
+        // REND-25
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_freed_buffer_is_refused_even_after_its_allocation_is_reused() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let held = HeldCommits::new(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let slot = device.test_slot_of(&buffer).expect("slot");
+            device.free(buffer);
+            let reused = device
+                .allocate(16 * MAX_VERTICES, usage())
+                .expect("allocate");
+            assert_eq!(device.test_slot_of(&reused), Some(slot));
+            assert_refused(&device, encoder, &[], invalid(FREED_BUFFER));
+            drop(held);
+            assert_next_submission_completes(&device);
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_target_destroyed_after_recording_is_refused() {
+            let device = new_graphics_device();
+            let flat = pipeline(&device);
+            let deep = depth_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+
+            let held = HeldCommits::new(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &flat, &buffer);
+            device.destroy_offscreen_target(target);
+            assert_refused(&device, encoder, &[], invalid(DESTROYED_TARGET));
+            drop(held);
+            assert_next_submission_completes(&device);
+
+            for destroy_depth in [false, true] {
+                let held = HeldCommits::new(&device);
+                let (color, depth) = depth_targets(&device);
+                let mut encoder = depth_encoder(&device, &color, &depth);
+                draw(&device, &mut encoder, &deep, &buffer);
+                device.destroy_offscreen_target(if destroy_depth { depth } else { color });
+                assert_refused(&device, encoder, &[], invalid(DESTROYED_TARGET));
+                drop(held);
+                assert_next_submission_completes(&device);
+            }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_non_empty_wait_is_refused_and_drops_the_recording() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let held = HeldCommits::new(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            assert_refused(
+                &device,
+                encoder,
+                &[ImportedSemaphoreHandle::__backend_new(1)],
+                ContractError::Unsupported {
+                    op: "submit_render",
+                    backend: BACKEND,
+                },
+            );
+            drop(held);
+            assert_next_submission_completes(&device);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_rejected_and_unknown_recordings_are_refused() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let held = HeldCommits::new(&device);
+
+            let foreign = color_encoder(&other, &color_target(&other));
+            let before = (
+                device.test_submitted_count(),
+                other.test_submitted_count(),
+                held_len(&device),
+            );
+            assert_eq!(
+                device.submit_render(foreign, &[]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                (
+                    device.test_submitted_count(),
+                    other.test_submitted_count(),
+                    held_len(&device),
+                ),
+                before
+            );
+
+            // 深度の描画先を色の位置に渡して作る、拒否の値を持つ記録先。
+            let (_color, depth) = depth_targets(&device);
+            let rejected = device.create_render_encoder(&depth);
+            let value = rejected
+                .__backend_rejected()
+                .cloned()
+                .expect("rejected value");
+            assert!(
+                matches!(value, ContractError::InvalidArgument(_)),
+                "{value:?}"
+            );
+            assert_refused(&device, rejected, &[], value);
+
+            let unknown =
+                RenderEncoder::__backend_new(device.current_generation(), u64::MAX, device.id);
+            assert_refused(&device, unknown, &[], invalid(NOT_IN_TABLE));
+            drop(held);
+            assert_next_submission_completes(&device);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_with_a_waiting_read_is_refused() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut first = color_encoder(&device, &target);
+            draw(&device, &mut first, &pipeline, &buffer);
+            let mut second = color_encoder(&device, &target);
+            draw(&device, &mut second, &pipeline, &buffer);
+
+            let held = HeldCommits::new(&device);
+            let token = device.submit_render(first, &[]).expect("submit render");
+            let reads = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&reads);
+            device.download_async(
+                &buffer,
+                0,
+                16,
+                Box::new(move |read| sink.lock().expect("sink").push(read)),
+            );
+            assert!(reads.lock().expect("reads").is_empty());
+            assert_refused(&device, second, &[], invalid(PENDING_READ));
+            drop(held);
+            wait(&device, token);
+            until(|| {
+                device.poll(token);
+                !reads.lock().expect("reads").is_empty()
+            });
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            {
+                let reads = reads.lock().expect("reads");
+                assert_eq!(reads.len(), 1);
+                assert!(reads[0].is_ok(), "{:?}", reads[0]);
+            }
+
+            let mut next = color_encoder(&device, &target);
+            draw(&device, &mut next, &pipeline, &buffer);
+            let token = device.submit_render(next, &[]).expect("submit render");
+            wait(&device, token);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_of_a_held_submission_rejects_uploads_until_completion() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let held = HeldCommits::new(&device);
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let group = group_of(&device, token);
+            assert_eq!(device.upload(&buffer, 0, &[0; 16]), Err(invalid(IN_USE)));
+            drop(held);
+            wait(&device, token);
+            assert_finished(&group);
+            assert_eq!(device.upload(&buffer, 0, &[0; 16]), Ok(()));
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_freed_during_a_held_submission_is_not_reused_until_completion() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let slot = device.test_slot_of(&buffer).expect("slot");
+            let held = HeldCommits::new(&device);
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let group = group_of(&device, token);
+            device.free(buffer);
+            assert_eq!(device.test_pending_release_count(), 1);
+            let other = device
+                .allocate(16 * MAX_VERTICES, usage())
+                .expect("allocate");
+            assert_ne!(device.test_slot_of(&other), Some(slot));
+            drop(held);
+            wait(&device, token);
+            assert_finished(&group);
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_release_count(), 0);
+            let reused = device
+                .allocate(16 * MAX_VERTICES, usage())
+                .expect("allocate");
+            assert_eq!(device.test_slot_of(&reused), Some(slot));
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_target_destroyed_during_a_held_submission_is_kept_until_completion() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let held = HeldCommits::new(&device);
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let group = group_of(&device, token);
+            let id = target.__backend_id();
+            let texture = {
+                let targets = device.lock_targets();
+                let entry = targets.map.get(&id).expect("target entry");
+                objc2::rc::Weak::from_retained(&entry.texture)
+            };
+            device.destroy_offscreen_target(target);
+            let listed = device.lock_targets().map.contains_key(&id);
+            assert!(!listed);
+            assert_eq!(device.test_pending_target_release_count(), 1);
+            assert!(texture.load().is_some());
+            let width = device.lock_targets().pending.items[0].1.texture.width();
+            assert_eq!(width, 64);
+            drop(held);
+            wait(&device, token);
+            assert_finished(&group);
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_target_release_count(), 0);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn recordings_sharing_a_target_and_a_buffer_complete_in_reverse_order() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let compute = compute_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let output = device.allocate(16, usage()).expect("output");
+            let target = color_target(&device);
+            let mut first = color_encoder(&device, &target);
+            draw(&device, &mut first, &pipeline, &buffer);
+            let mut second = color_encoder(&device, &target);
+            draw(&device, &mut second, &pipeline, &buffer);
+
+            let tokens = [
+                device.submit_render(second, &[]).expect("submit render"),
+                submit_compute(&device, &compute, &output),
+                device.submit_render(first, &[]).expect("submit render"),
+                submit_compute(&device, &compute, &output),
+            ];
+            for pair in tokens.windows(2) {
+                assert_eq!(pair[1].sequence, pair[0].sequence + 1);
+            }
+            for token in tokens {
+                wait(&device, token);
+                assert_eq!(device.poll(token), CompletionState::Complete);
+            }
+        }
+
+        /// 故障の差し込みを使う試験。
+        #[cfg(feature = "fault-injection")]
+        mod faults {
+            use super::super::super::GATE_EXPIRY;
+            use super::*;
+            use fandhe_silicon_core::fault::{HookFault, inject};
+
+            fn put(device: &MetalDevice, fault: HookFault) {
+                assert_eq!(inject(device.fault_hooks(), fault), Ok(()));
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_simulated_loss_refuses_the_submission() {
+                let device = new_graphics_device();
+                let pipeline = pipeline(&device);
+                let buffer = vertex_buffer(&device);
+                let target = color_target(&device);
+                let mut encoder = color_encoder(&device, &target);
+                draw(&device, &mut encoder, &pipeline, &buffer);
+                let id = encoder.__backend_id();
+                let submitted = device.test_submitted_count();
+                put(&device, HookFault::DeviceLost(DeviceLostReason::Unknown));
+                let lost = ContractError::DeviceLost {
+                    generation: device.current_generation(),
+                };
+                assert_eq!(device.submit_render(encoder, &[]), Err(lost));
+                assert_eq!(device.test_submitted_count(), submitted);
+                // 記録先を取り出す前に拒むので、記録は表に残る。
+                let listed = device.lock_render_encoders().map.contains_key(&id);
+                assert!(listed);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_injected_failure_reaches_the_completion() {
+                let device = new_graphics_device();
+                let pipeline = pipeline(&device);
+                let buffer = vertex_buffer(&device);
+                let target = color_target(&device);
+                let mut encoder = color_encoder(&device, &target);
+                draw(&device, &mut encoder, &pipeline, &buffer);
+                put(&device, HookFault::RuntimeError("injected".into()));
+                let token = device.submit_render(encoder, &[]).expect("submit render");
+                assert_eq!(
+                    device.wait_blocking(token, Some(WAIT_LIMIT)),
+                    Err(ContractError::BackendFailure {
+                        op: "wait_blocking",
+                        backend: BACKEND,
+                        detail: "injected".into(),
+                    })
+                );
+                assert_eq!(device.poll(token), CompletionState::Lost);
+                assert_eq!(device.poll_ex(token), CompletionStateEx::RuntimeError);
+                assert_next_submission_completes(&device);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_armed_gate_refuses_the_submission_and_stays_armed() {
+                let device = new_graphics_device();
+                let pipeline = pipeline(&device);
+                let compute = compute_pipeline(&device);
+                let buffer = vertex_buffer(&device);
+                let output = device.allocate(16, usage()).expect("output");
+                let target = color_target(&device);
+                let mut encoder = color_encoder(&device, &target);
+                draw(&device, &mut encoder, &pipeline, &buffer);
+                put(&device, HookFault::ArmGate);
+                assert_refused(
+                    &device,
+                    encoder,
+                    &[],
+                    ContractError::Unsupported {
+                        op: "submit_render",
+                        backend: BACKEND,
+                    },
+                );
+                let started = Instant::now();
+                let token = submit_compute(&device, &compute, &output);
+                assert_eq!(device.poll(token), CompletionState::Pending);
+                assert!(started.elapsed() < GATE_EXPIRY / 2);
+                put(&device, HookFault::OpenGate);
+                wait(&device, token);
+            }
+        }
+    }
+
     /// 描画パスの固定機能の状態の 4 つの設定の操作が Metal の device の上で記録する値と拒否を確かめる、
     /// device に触る試験専用の module（TASK-858 のポインタ）。
     #[cfg(all(test, feature = "graphics"))]
