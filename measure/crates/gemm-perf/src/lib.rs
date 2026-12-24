@@ -1,5 +1,7 @@
 //! 行列積の性能の run の道具（spec TASK-1065）。流す順の計画（[`plan`]）と、
 //! 行ごとの CPU の参照の書き出し（[`reference`]）を持つ。device には触れない。
+//! 子の起動（[`launch`]）・門の run の結果の照らし（[`gatelog`]）・1 セルの結果の
+//! 読み（[`raw`]）は、ライブラリの部品で、bin の副命令は持たない。
 //!
 //! bin `gemm-perf`（`src/main.rs`）が [`run`] を呼ぶ。副命令と引数は `docs/gemm-perf.md`。
 
@@ -13,7 +15,10 @@ use fandhe_silicon_core::parity::gemm_perf::PerfCounts;
 
 mod args;
 pub mod error;
+pub mod gatelog;
+pub mod launch;
 pub mod plan;
+pub mod raw;
 pub mod reference;
 
 use args::{Args, number};

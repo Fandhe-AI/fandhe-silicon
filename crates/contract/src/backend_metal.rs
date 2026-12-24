@@ -13,6 +13,8 @@
 //! 2 つとも、ロストの後は、幅・高さを照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、描画先の表を変えない（TASK-382 のポインタ）。
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
 //! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。`draw`・`draw_ex` は開いたままの記録先に描画を記録する（TASK-844 のポインタ）。投入の `submit_render` は、この crate の単体試験のビルドだけが投入する（`RENDER_EXECUTION_ENABLED`）。製品のビルドは `Unsupported` を返すので、作ったパイプラインは走らない。
+//! `copy_target_to_buffer` は、色の描画先からバッファへの写しを、コピー・クリアと同じ記録先の列に積む（TASK-597 のポインタ）。これも単体試験のビルドだけが記録し、
+//! 製品のビルドは、ロストと描画先の device を照らした後に `Unsupported` を返す（`TARGET_COPY_ENABLED`）。投入は、書いた投入の無い描画先を、写しと同じコマンドバッファの先頭で 0 で埋める。
 //! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
 //! `create_render_encoder_with_depth` は、色と深度の描画先を引いて照らし、深度の添え物と depth-stencil 状態を設定した記録先を同じ表に置く。
 //!
@@ -800,6 +802,12 @@ const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const RENDER_EXECUTION_ENABLED: bool = cfg!(test);
 
+/// 描画先からバッファへの写し（`copy_target_to_buffer`）の記録を許すか。製品のビルドでは false にして、記録先・表・バッファに
+/// 触れる前に `Unsupported` で拒む。この crate の単体試験のビルドだけが true にする。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TARGET_COPY_ENABLED: bool = cfg!(test);
+
 /// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
 ///
 /// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
@@ -931,6 +939,15 @@ enum EncoderRecord {
     Dispatch(DispatchRecord),
     Transfer(TransferRecord),
     Timestamp(TimestampRecord),
+    #[cfg(feature = "graphics")]
+    TargetCopy(TargetCopyRecord),
+}
+
+#[cfg(feature = "graphics")]
+impl From<TargetCopyRecord> for EncoderRecord {
+    fn from(record: TargetCopyRecord) -> Self {
+        EncoderRecord::TargetCopy(record)
+    }
 }
 
 impl From<TimestampRecord> for EncoderRecord {
@@ -966,6 +983,9 @@ enum RecordSegment {
     Transfer(Vec<TransferRecord>),
     /// 標本の取り先を持つ空の blit encoder 1 つ分。隣の記録とまとめない。
     Timestamp(TimestampRecord),
+    /// 描画先からバッファへの写し 1 件。隣の記録とまとめない。
+    #[cfg(feature = "graphics")]
+    TargetCopy(TargetCopyRecord),
 }
 
 /// 記録先 1 つ分の列を、記録の順のまま、続く同じ種類ごとの並びに分ける。空の列は空を返す。
@@ -979,6 +999,8 @@ fn split_record_segments(records: Vec<EncoderRecord>) -> Vec<RecordSegment> {
             (EncoderRecord::Dispatch(d), _) => segments.push(RecordSegment::Compute(vec![d])),
             (EncoderRecord::Transfer(t), _) => segments.push(RecordSegment::Transfer(vec![t])),
             (EncoderRecord::Timestamp(t), _) => segments.push(RecordSegment::Timestamp(t)),
+            #[cfg(feature = "graphics")]
+            (EncoderRecord::TargetCopy(t), _) => segments.push(RecordSegment::TargetCopy(t)),
         }
     }
     segments
@@ -986,7 +1008,7 @@ fn split_record_segments(records: Vec<EncoderRecord>) -> Vec<RecordSegment> {
 
 /// 全部の記録がバッファのコピーかクリアなら真。記録が無い投入も真。製品のビルドの投入の門が、通す投入を決めるのに使う。
 ///
-/// dispatch と、タイムスタンプの書き込み（標本を取るために最小のカーネルを走らせる）・解決が 1 件でもあれば偽。
+/// dispatch と、タイムスタンプの書き込み（標本を取るために最小のカーネルを走らせる）・解決・描画先からの写しが 1 件でもあれば偽。
 /// 種類を足したときに通す側へ落ちないよう、どの variant も名指しで分ける。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn only_buffer_copies_and_clears(groups: &[Vec<RecordSegment>]) -> bool {
@@ -996,10 +1018,12 @@ fn only_buffer_copies_and_clears(groups: &[Vec<RecordSegment>]) -> bool {
             TransferRecord::Resolve { .. } => false,
         }),
         RecordSegment::Compute(_) | RecordSegment::Timestamp(_) => false,
+        #[cfg(feature = "graphics")]
+        RecordSegment::TargetCopy(_) => false,
     })
 }
 
-/// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛、コピーの元と先、クリアの対象。
+/// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛、コピーの元と先、クリアの対象、描画先からの写しの先。
 ///
 /// `commit_records` が、使っている投入の組に通し番号を足す相手を決めるのに使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1022,6 +1046,26 @@ fn touched_buffer_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
                 .flat_map(TransferRecord::buffers)
                 .for_each(|buffer| touch(buffer.buffer_id)),
             RecordSegment::Timestamp(_) => {}
+            #[cfg(feature = "graphics")]
+            RecordSegment::TargetCopy(record) => touch(record.dst.buffer_id),
+        }
+    }
+    ids
+}
+
+/// 投入する記録が写しの元にする描画先の識別子を、並びの順に 1 回ずつ返す。
+///
+/// `commit_records` が、0 で埋める描画先と、使っている投入の組に通し番号を足す描画先を決めるのに使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn copied_target_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for segment in groups.iter().flatten() {
+        if let RecordSegment::TargetCopy(record) = segment
+            && seen.insert(record.target_id)
+        {
+            ids.push(record.target_id);
         }
     }
     ids
@@ -1047,6 +1091,8 @@ fn touched_query_set_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
                 .filter_map(TransferRecord::query_set)
                 .for_each(|set| touch(set.query_set_id)),
             RecordSegment::Compute(_) => {}
+            #[cfg(feature = "graphics")]
+            RecordSegment::TargetCopy(_) => {}
         }
     }
     ids
@@ -1181,12 +1227,12 @@ fn check_copy_record(
 /// 画素のバイト数（4・16）と、Metal Feature Set Tables の「Buffer alignment for copying an existing texture to a buffer」
 /// （64 B か 16 B）の、どちらの倍数でもある。この単位に合わない写しは、中間のバッファを経る。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const TARGET_COPY_ALIGN: u64 = 256;
 
 /// 描画先からバッファへの写しの記録の時点で、表から引いた描画先の事実。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 struct TargetCopySource {
     width: u32,
@@ -1199,7 +1245,7 @@ struct TargetCopySource {
 ///
 /// 描画先は識別子だけで指す（識別子は使い回されない）。Objective-C の型を持たない。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TargetCopyRecord {
     target_id: u64,
@@ -1216,7 +1262,7 @@ struct TargetCopyRecord {
 /// `dst` の用途（`UPLOAD`）・範囲・積み方の計画。先に当たった拒否の後の閉包は呼ばない。`dst_offset` の整列は照らさない
 /// （`target_copy_plan` が積み方を分ける）。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_target_copy_record(
     own_device_id: u64,
     target: (u64, u64),
@@ -1271,7 +1317,7 @@ fn check_target_copy_record(
 
 /// 投入の時の、写しの描画先と書き込み先の確かめ。描画先が表に無い、`dst` が表に無い・世代が違うなら `InvalidArgument`。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_recorded_target_copy(
     record: &TargetCopyRecord,
     target_is_live: impl FnOnce(u64) -> bool,
@@ -1299,7 +1345,7 @@ fn check_recorded_target_copy(
 ///
 /// 記録の時点では変えない。投入が確定と同じ錠の中で `written` を呼ぶので、記録した順ではなく投入した順で決まる。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct TargetContents {
     /// この描画先の面だけを登録した台帳。
     ledger: AttachmentContents,
@@ -1309,7 +1355,7 @@ struct TargetContents {
 }
 
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl TargetContents {
     /// 中身の無い描画先を作る。`format` は色か深度の描画先の形式。
     fn new(format: TextureFormat, width: u32, height: u32) -> Result<Self, ContractError> {
@@ -1377,7 +1423,7 @@ impl TargetContents {
 
 /// 写し 1 件の積み方。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetCopyPlan {
     /// 描画先から `dst` へ直接写す。
@@ -1402,7 +1448,7 @@ enum TargetCopyPlan {
 ///
 /// どちらの積み方も、`dst` に書くのは `dst_offset` から幅 × 高さ × 1 画素のバイト数だけ。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn target_copy_plan(record: &TargetCopyRecord) -> Result<TargetCopyPlan, ContractError> {
     let row = u64::from(record.width) * u64::from(record.bytes_per_pixel);
     if record.dst_offset.is_multiple_of(TARGET_COPY_ALIGN) && row.is_multiple_of(TARGET_COPY_ALIGN)
@@ -14565,7 +14611,7 @@ impl QuerySetSupport {
 /// 周波数（刻み / 秒）から刻み 1 つのナノ秒を求める。0 は `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn period_from_frequency(frequency: u64) -> Option<f64> {
-    (frequency > 0).then(|| 1e9 / frequency as f64)
+    (frequency > 0).then_some(1e9 / frequency as f64)
 }
 
 /// 下位に問い、捕捉の値と timestamp の counter set を返す。周波数は、口がある OS でだけ読む。
@@ -15394,6 +15440,10 @@ fn check_submission_resolves(
                 }
             }
             RecordSegment::Timestamp(_) => {}
+            #[cfg(feature = "graphics")]
+            RecordSegment::TargetCopy(record) => {
+                slots.push(Slot::Buffers(vec![record.dst.buffer_id]))
+            }
         }
     }
     let uses: Vec<RecordedUse<'_>> = slots
@@ -15457,6 +15507,8 @@ fn check_no_write_after_resolve(groups: &[Vec<RecordSegment>]) -> Result<(), Con
                 }
             }
             RecordSegment::Compute(_) => {}
+            #[cfg(feature = "graphics")]
+            RecordSegment::TargetCopy(_) => {}
         }
     }
     Ok(())
@@ -21816,6 +21868,9 @@ mod imp {
         /// 標本を取る pass が積む最小のカーネルのパイプライン。初めて標本を取るときに作り、device ごとに 1 回だけ作って使い回す。
         /// この錠は葉で、持つ間にほかの錠を取らない。
         sample_anchor: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
+        /// 描画先からの写しで、直接写せないときに 1 バイトずつ写すカーネルのパイプライン。作り方と錠は `sample_anchor` と同じ。
+        #[cfg(feature = "graphics")]
+        byte_copy: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
         /// 名前が timestamp の counter set。標本の入れ物を作るときに使う。
         timestamp_counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
         /// 問合せの組の表。錠の順は、バッファの表の錠、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない
@@ -21850,6 +21905,9 @@ mod imp {
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         native_allocation_calls: AtomicU64,
+        /// 試験専用。写しの前に描画先を 0 で埋めるパスを積んだ回数の通算。
+        #[cfg(all(test, feature = "graphics"))]
+        target_fill_calls: AtomicU64,
         /// 作るときに流した probe の結果。`None` は probe を流していない。
         probe: Option<MetalProbeSnapshot>,
         /// 試験専用。probe のコンパイルを試みた回数の通算。試みる直前に 1 つ増やす。
@@ -22164,6 +22222,22 @@ mod imp {
     /// `SAMPLE_ANCHOR_MSL` の入口名。
     const SAMPLE_ANCHOR_ENTRY: &str = "sample_anchor";
 
+    /// 中間のバッファ（index 0。行の後ろに空きがある）の画素を、書き込み先（index 1）へ 1 バイトずつ詰めて写すカーネル。1 スレッドが 1 画素を写す。
+    ///
+    /// index 2 は `TargetCopyPlan::Staged` の `shape`。書くのは、束縛の offset に `shape[2]` を足した所から、写すバイト数だけ。
+    #[cfg(feature = "graphics")]
+    const BYTE_COPY_MSL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        kernel void byte_copy(device const uchar* src [[buffer(0)]], device uchar* dst [[buffer(1)]],\n\
+            constant uint* shape [[buffer(2)]], uint3 pixel [[thread_position_in_grid]]) {\n\
+            const ulong from = ulong(pixel.y) * shape[3] + ulong(pixel.x) * shape[1];\n\
+            const ulong to = shape[2] + (ulong(pixel.y) * shape[0] + pixel.x) * shape[1];\n\
+            for (uint i = 0; i < shape[1]; ++i) { dst[to + i] = src[from + i]; }\n\
+        }\n";
+    /// `BYTE_COPY_MSL` の入口名。
+    #[cfg(feature = "graphics")]
+    const BYTE_COPY_ENTRY: &str = "byte_copy";
+
     /// 標本を取る compute pass を、command buffer に開いて閉じる実物。
     ///
     /// 標本は pass の開始の添字で取り、終わりの添字は取らない。この device の標本の境界は stage で、blit pass の標本は
@@ -22277,6 +22351,146 @@ mod imp {
         Blit(Vec<PreparedTransfer>),
         /// 標本の入れ物と標本の添字。
         Sample(MetalSampleBuffer, usize),
+        /// 描画先からバッファへの写し 1 件。blit encoder 1 つ分。
+        #[cfg(feature = "graphics")]
+        TargetCopy(PreparedTargetCopy),
+    }
+
+    /// 投入の時に blit encoder へ積む、描画先からバッファへの写し 1 件。`prepare_target_copy` が作る。
+    #[cfg(feature = "graphics")]
+    struct PreparedTargetCopy {
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        size: MTLSize,
+        dst: MetalBuffer,
+        dst_offset: usize,
+        bytes_per_row: usize,
+    }
+
+    /// 記録した写し 1 件を、積む 1 つか 2 つの区切りにして返す。`texture`・`dst` は投入の時に表から写したもの。
+    ///
+    /// 直接写せないときは、計画の長さの中間のバッファ（Private）を作り、`byte_copy` で `dst` へ写す
+    /// 区切りを後ろに足す。中間のバッファはコマンドバッファが完了まで保つ。
+    #[cfg(feature = "graphics")]
+    fn prepare_target_copy(
+        device: &ProtocolObject<dyn MTLDevice>,
+        record: &super::TargetCopyRecord,
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        dst: MetalBuffer,
+        byte_copy: Option<&Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+    ) -> Result<Vec<Step>, ContractError> {
+        let size = MTLSize {
+            width: to_usize(record.width)?,
+            height: to_usize(record.height)?,
+            depth: 1,
+        };
+        let copy = |dst, dst_offset, bytes_per_row| {
+            Step::TargetCopy(PreparedTargetCopy {
+                texture,
+                size,
+                dst,
+                dst_offset,
+                bytes_per_row,
+            })
+        };
+        match super::target_copy_plan(record)? {
+            super::TargetCopyPlan::Direct { bytes_per_row } => Ok(vec![copy(
+                dst,
+                to_usize(record.dst_offset)?,
+                to_usize(bytes_per_row)?,
+            )]),
+            super::TargetCopyPlan::Staged {
+                bytes_per_row,
+                byte_len,
+                binding_offset,
+                shape,
+            } => {
+                let state = byte_copy.ok_or_else(|| ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "byte copy kernel is missing".into(),
+                })?;
+                let staging = device
+                    .newBufferWithLength_options(
+                        to_usize(byte_len)?,
+                        MTLResourceOptions::StorageModePrivate,
+                    )
+                    .ok_or(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    })?;
+                // 1 画素 1 スレッドで、スレッドグループは 1 スレッド。
+                let one = MTLSize {
+                    width: 1,
+                    height: 1,
+                    depth: 1,
+                };
+                let dispatch = PreparedDispatch {
+                    pipeline_id: 0,
+                    state: state.clone(),
+                    bindings: vec![(staging.clone(), 0, 0), (dst, to_usize(binding_offset)?, 1)],
+                    constants: vec![(shape.iter().flat_map(|v| v.to_ne_bytes()).collect(), 2)],
+                    threadgroup_memory: Vec::new(),
+                    threadgroup_indices: Vec::new(),
+                    grid: size,
+                    threads: one,
+                };
+                Ok(vec![
+                    copy(staging, 0, to_usize(bytes_per_row)?),
+                    Step::Compute(vec![vec![(dispatch, true)]]),
+                ])
+            }
+        }
+    }
+
+    /// 描画先の全体を 0 で埋める、描画の無い描画パスを 1 つ積む。写しより前に、同じコマンドバッファへ積む。
+    #[cfg(feature = "graphics")]
+    fn encode_target_fill(
+        buffer: &CommandBuffer,
+        texture: &ProtocolObject<dyn MTLTexture>,
+    ) -> Result<(), ContractError> {
+        let pass = MTLRenderPassDescriptor::new();
+        let attachment = color_attachment_zero(&pass);
+        attachment.setTexture(Some(texture));
+        attachment.setLoadAction(MTLLoadAction::Clear);
+        attachment.setStoreAction(MTLStoreAction::Store);
+        attachment.setClearColor(MTLClearColor {
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 0.0,
+        });
+        let encoder = buffer
+            .renderCommandEncoderWithDescriptor(&pass)
+            .ok_or_else(|| ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: format!("{RENDER_ENCODER_CALL} returned None"),
+            })?;
+        encoder.endEncoding();
+        Ok(())
+    }
+
+    /// 開いた blit encoder 1 つに、描画先からバッファへの写しを 1 件積んで閉じる。失敗しうる処理を持たない。
+    #[cfg(feature = "graphics")]
+    fn encode_target_copy(
+        encoder: &ProtocolObject<dyn MTLBlitCommandEncoder>,
+        copy: &PreparedTargetCopy,
+    ) {
+        let origin = objc2_metal::MTLOrigin { x: 0, y: 0, z: 0 };
+        // SAFETY: `copyFromTexture_sourceSlice` で始まる写しに渡す描画先と書き込み先は、投入の時に表から写した（か、この投入で
+        // 作った中間のバッファの）`Retained` で、積み込みの間は生きており、command buffer が完了まで参照を保つ。
+        // 描画先は 2 次元・mip 1・サンプル 1 の色の描画先で、写す大きさは作成の時の幅と高さと同じ。面・段・原点は 0。
+        // 書く範囲は、記録の時点に `validate_copy_target_to_buffer` で `dst` の長さに収まることを確かめた範囲（中間のバッファでは、
+        // offset 0 から、行のバイト数と高さの積で確保した長さちょうど）。offset と行のバイト数はどちらも `TARGET_COPY_ALIGN` の倍数なので、
+        // 画素のバイト数の倍数でもあり、行のバイト数は 1 行の画素を収める。奥行き 1 なので、画像のバイト数は 0。
+        // 投入の時点に識別子と世代で記録したものと同じことを確かめ、この投入の通し番号を確定の前に描画先と `dst` の `in_flight` へ足す。
+        // `dst` を CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない。どれも、使った投入がすべて完了していることを
+        // 確かめてから行う（`check_not_in_use`・`free`・`release_finished`）。
+        unsafe {
+            encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                &copy.texture, 0, 0, origin, copy.size, &copy.dst, copy.dst_offset, copy.bytes_per_row, 0,
+            )
+        };
+        encoder.endEncoding();
     }
 
     /// `NSUInteger` に収まらない値は、切り詰めずに `InvalidArgument` にする。
@@ -22510,6 +22724,7 @@ mod imp {
             // SAFETY: `setBuffer_offset_atIndex` に渡す `buffer` は `Retained` で持った生きたバッファで、
             // 参照を保持する command buffer に積むので GPU が使う間も生きている。`offset` は記録の時点で
             // 確保の長さ以下かつ 4 の倍数（`BUFFER_OFFSET_ALIGN`）であることを確かめた。`index` は記録の時点で 0〜30 であることを確かめた。
+            // 描画先からの写しでは、`offset` は 0 か、記録の時点で確かめた `dst_offset` を 4 の倍数へ切り下げた値、`index` は 0 と 1。
             // このバッファを使う投入が終わるまで CPU は読み書きしない（読み書きと解放は、そのバッファを使った投入がすべて
             // 完了していることを表の錠と投入の錠の中で確かめてから行う）。
             unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), *offset, *index) };
@@ -22526,6 +22741,7 @@ mod imp {
             // SAFETY: `setBytes_length_atIndex` に渡す `pointer` は、長さ 1〜4096 の `Vec<u8>` の先頭で、
             // 呼び出しの間は `constants` が借用しているので生きている。長さは `bytes.len()` と同じで、
             // 記録の時点で 1〜4096 であることを確かめた。`index` は記録の時点で 0〜30 であることを確かめた。
+            // 描画先からの写しでは、長さは定数の 16、`index` は定数の 2。
             // 値は呼び出しの中でコピーされるので、戻った後にポインタは使われない。
             unsafe { encoder.setBytes_length_atIndex(pointer, bytes.len(), *index) };
         }
@@ -22792,21 +23008,37 @@ mod imp {
         fn sample_anchor_state(
             &self,
         ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
-            let mut slot = self.sample_anchor.lock().unwrap_or_else(|e| e.into_inner());
+            self.builtin_state(
+                &self.sample_anchor,
+                SAMPLE_ANCHOR_MSL,
+                SAMPLE_ANCHOR_ENTRY,
+                "sample anchor",
+            )
+        }
+
+        /// 投入が自分で積む固定のカーネルのパイプライン。`slot` に無ければ作って持つ。作れなければ `BackendFailure`。
+        fn builtin_state(
+            &self,
+            slot: &Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
+            source: &str,
+            entry: &str,
+            name: &str,
+        ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(state) = slot.as_ref() {
                 return Ok(state.clone());
             }
             let failure = |call: &str| ContractError::BackendFailure {
                 op: "submit",
                 backend: BACKEND,
-                detail: format!("{call} failed for the sample anchor kernel"),
+                detail: format!("{call} failed for the {name} kernel"),
             };
             let library = self
                 .device
-                .newLibraryWithSource_options_error(&NSString::from_str(SAMPLE_ANCHOR_MSL), None)
+                .newLibraryWithSource_options_error(&NSString::from_str(source), None)
                 .map_err(|_| failure("newLibraryWithSource"))?;
             let function = library
-                .newFunctionWithName(&NSString::from_str(SAMPLE_ANCHOR_ENTRY))
+                .newFunctionWithName(&NSString::from_str(entry))
                 .ok_or_else(|| failure("newFunctionWithName"))?;
             let state = self
                 .device
@@ -23054,9 +23286,11 @@ mod imp {
         /// 記録を、確かめ・積み・登録・確定の順で投入し、通し番号の印を返す。`submit`・`submit_many` が共有する。
         ///
         /// - 前提: `records` は記録先ごとの記録の列（渡した順）。写さず、区切りへ分けて `commit_records_inner` へ貸す。
-        /// - エラー: 記録したバッファや問合せの組が無効なら、command buffer も通し番号も作らずに拒む。
-        /// - 順序: command buffer 1 つに記録の順で積む。使う各バッファと組への通し番号の登録は、確定の前に行う。
-        /// - 錠の順: バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
+        /// - エラー: 記録したバッファや問合せの組が無効か、写しの元の描画先が破棄されていれば、command buffer も通し番号も作らずに拒む。
+        /// - 順序: command buffer 1 つに記録の順で積む。使う各バッファと組と写しの元の描画先への通し番号の登録、
+        ///   0 で埋めた描画先の中身の印は、確定の前に行う。
+        /// - 錠の順: バッファの表 -> 問合せの組の表 -> 描画先の表（描画先からの写しがあるときだけ）-> パイプラインの表 -> 投入済みの表
+        ///   -> 門（`fault-injection`）-> `commit_hold`。
         ///   `sample_anchor` の錠は葉で、ほかの錠より前に取る。製品の経路では、確定していない command buffer を溜めない
         ///   （錠の中の `commandBuffer()` が戻らなくなる）。
         fn commit_records(
@@ -23105,6 +23339,21 @@ mod imp {
             } else {
                 None
             };
+            // 直接写せない写しがあるときだけ、同じ理由で、ほかの錠を取る前に用意する。
+            #[cfg(feature = "graphics")]
+            let byte_copy = if records.iter().flatten().any(|segment| {
+                matches!(segment, RecordSegment::TargetCopy(record)
+                    if !matches!(super::target_copy_plan(record), Ok(super::TargetCopyPlan::Direct { .. })))
+            }) {
+                Some(self.builtin_state(
+                    &self.byte_copy,
+                    BYTE_COPY_MSL,
+                    BYTE_COPY_ENTRY,
+                    "byte copy",
+                )?)
+            } else {
+                None
+            };
             // 試験専用の書き込みのカーネルも、同じくほかの錠を取る前に読む（`sample_writer` の錠は葉）。
             #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
             let sample_writer = self
@@ -23117,6 +23366,17 @@ mod imp {
             let current = self.current_generation();
             let lookup = |id: u64| buffers.map.get(&id).map(|entry| entry.generation);
             let set_lookup = |id: u64| sets.map.get(&id).map(|entry| entry.generation);
+            // 写しの元の描画先が生きていることの照らしから確定まで、描画先の表の錠を放さない（間に破棄を入れない）。
+            #[cfg(feature = "graphics")]
+            let copied_targets = super::copied_target_ids(records);
+            #[cfg(feature = "graphics")]
+            let mut targets = (!copied_targets.is_empty()).then(|| self.lock_targets());
+            #[cfg(feature = "graphics")]
+            let target_is_live = |id: u64| {
+                targets
+                    .as_ref()
+                    .is_some_and(|table| table.map.contains_key(&id))
+            };
             for segment in records.iter().flatten() {
                 match segment {
                     RecordSegment::Compute(dispatches) => {
@@ -23131,6 +23391,10 @@ mod imp {
                         set_lookup,
                         current,
                     )?,
+                    #[cfg(feature = "graphics")]
+                    RecordSegment::TargetCopy(record) => {
+                        super::check_recorded_target_copy(record, target_is_live, lookup, current)?
+                    }
                 }
             }
             // 確かめていない解決先を使う記録を、通し番号も command buffer も作る前に拒む。
@@ -23143,6 +23407,8 @@ mod imp {
                 let used = records.iter().flatten().flat_map(|segment| match segment {
                     RecordSegment::Compute(dispatches) => dispatches.as_slice(),
                     RecordSegment::Transfer(_) | RecordSegment::Timestamp(_) => &[],
+                    #[cfg(feature = "graphics")]
+                    RecordSegment::TargetCopy(_) => &[],
                 });
                 check_pipeline_origins(
                     used.map(|dispatch| dispatch.pipeline),
@@ -23222,6 +23488,26 @@ mod imp {
                             written_in_submission
                                 .insert((record.query_set.query_set_id, record.index));
                         }
+                        #[cfg(feature = "graphics")]
+                        RecordSegment::TargetCopy(record) => {
+                            let target = targets
+                                .as_ref()
+                                .and_then(|table| table.map.get(&record.target_id));
+                            let (Some(target), Some(dst)) =
+                                (target, buffers.map.get(&record.dst.buffer_id))
+                            else {
+                                return Err(ContractError::InvalidArgument(
+                                    "a resource of a render target copy is not live".into(),
+                                ));
+                            };
+                            steps.extend(prepare_target_copy(
+                                &self.device,
+                                &record,
+                                target.texture.clone(),
+                                dst.buffer.clone(),
+                                byte_copy.as_ref(),
+                            )?);
+                        }
                     }
                 }
             }
@@ -23234,6 +23520,8 @@ mod imp {
                 drop(buffers);
                 // 通知先が問合せの組の操作や poll を呼んでも錠を取り直せるよう、ここで放す。
                 drop(sets);
+                #[cfg(feature = "graphics")]
+                drop(targets);
                 self.check_not_lost()?;
                 return Err(ContractError::BackendFailure {
                     op: "submit",
@@ -23262,6 +23550,26 @@ mod imp {
             let mut gate = self.lock_gate();
             #[cfg(feature = "fault-injection")]
             let gate_wait = encode_gate_wait(&gate, &buffer)?;
+            // 中身の決まっていない描画先は、どの写しよりも前に 0 で埋める。積めなければ何も確定せずに返る。
+            #[cfg(feature = "graphics")]
+            let mut filled_targets: Vec<u64> = Vec::new();
+            #[cfg(feature = "graphics")]
+            for id in &copied_targets {
+                let Some(entry) = targets.as_mut().and_then(|table| table.map.get_mut(id)) else {
+                    return Err(ContractError::InvalidArgument(
+                        "a copied render target is not live".into(),
+                    ));
+                };
+                let needs_fill = entry.contents.needs_fill(|used| {
+                    subs.state_ex_of(used, |group| self.group_state_settled(group))
+                })?;
+                if needs_fill {
+                    encode_target_fill(&buffer, &entry.texture)?;
+                    #[cfg(test)]
+                    self.target_fill_calls.fetch_add(1, Ordering::SeqCst);
+                    filled_targets.push(*id);
+                }
+            }
             for step in steps {
                 match step {
                     Step::Compute(runs) => {
@@ -23305,6 +23613,18 @@ mod imp {
                         ))]
                         let pass = pass.with_writer(sample_writer.clone());
                         encode_timestamp_sample(&pass, &sample_buffer, index)?;
+                    }
+                    #[cfg(feature = "graphics")]
+                    Step::TargetCopy(copy) => {
+                        let Some(encoder) = buffer.blitCommandEncoder() else {
+                            // 確定せずに落とす。通し番号も登録も進めない。
+                            return Err(ContractError::BackendFailure {
+                                op: "submit",
+                                backend: BACKEND,
+                                detail: "blitCommandEncoder returned None".into(),
+                            });
+                        };
+                        encode_target_copy(&encoder, &copy);
                     }
                 }
             }
@@ -23367,6 +23687,21 @@ mod imp {
                     });
                 }
             }
+            #[cfg(feature = "graphics")]
+            if let Some(table) = targets.as_mut() {
+                for id in &copied_targets {
+                    if let Some(entry) = table.map.get_mut(id) {
+                        entry.in_flight.add(sequence, |used| {
+                            subs.is_finished(used, |group| self.group_state_settled(group))
+                        });
+                    }
+                }
+                for id in &filled_targets {
+                    if let Some(entry) = table.map.get_mut(id) {
+                        entry.contents.written(sequence);
+                    }
+                }
+            }
             for id in touched_set_ids {
                 sets.add_use(id, sequence, |used| {
                     subs.is_finished(used, |group| self.group_state_settled(group))
@@ -23427,6 +23762,8 @@ mod imp {
                     resolves: ResolveLedger::new(),
                 }),
                 sample_anchor: Mutex::new(None),
+                #[cfg(feature = "graphics")]
+                byte_copy: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
                     map: IdMap::default(),
@@ -23467,6 +23804,8 @@ mod imp {
                 buffers_lock_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
+                #[cfg(all(test, feature = "graphics"))]
+                target_fill_calls: AtomicU64::new(0),
                 #[cfg(feature = "fault-injection")]
                 gate: Arc::new(Mutex::new(GateInner::default())),
                 #[cfg(test)]
@@ -25861,8 +26200,19 @@ mod imp {
             generation: u64,
             target: &MetalTarget,
             depth: Option<DepthConfig>,
+            color_format: Option<PixelFormat>,
         ) -> Result<RenderTargetHandle, ContractError> {
             let (width, height) = (target.width(), target.height());
+            let format = match (color_format, depth) {
+                (Some(color), _) => TextureFormat::from(color),
+                (None, Some(depth)) => TextureFormat::from(depth.format),
+                (None, None) => {
+                    return Err(ContractError::InvalidArgument(
+                        "a render target needs a color or a depth format".into(),
+                    ));
+                }
+            };
+            let contents = super::TargetContents::new(format, width, height)?;
             let id = create_target(
                 target.requested_bytes(),
                 || self.new_target_texture(target),
@@ -25872,6 +26222,8 @@ mod imp {
                         width,
                         height,
                         depth,
+                        color_format,
+                        contents,
                         in_flight: InFlightUses::default(),
                     })
                 },
@@ -26510,6 +26862,8 @@ mod imp {
                     entry.in_flight.add(sequence, |used| {
                         subs.is_finished(used, |group| self.group_state_settled(group))
                     });
+                    // 記録先のパスは、どの添え物も消去で始めて保存で終えるので、描画先の全体を書く。
+                    entry.contents.written(sequence);
                 }
             }
             #[cfg(not(test))]
@@ -26642,6 +26996,10 @@ mod imp {
         width: u32,
         height: u32,
         depth: Option<DepthConfig>,
+        /// 色の描画先の形式。深度の描画先では `None`。
+        color_format: Option<PixelFormat>,
+        /// 中身があるか。投入の確定と同じ錠の中で読み書きする。
+        contents: super::TargetContents,
         /// この描画先を使っている投入の通し番号の組。破棄のときに手放しを遅らせるかを決める。
         in_flight: InFlightUses,
     }
@@ -27571,7 +27929,7 @@ mod imp {
                     })
                 },
             )?;
-            self.new_target(generation, &color, None)
+            self.new_target(generation, &color, None, Some(format))
         }
 
         /// 色と深度（Private・RenderTarget）の描画先の組を作る。色は `create_offscreen_target` と同じ形で、2 つの handle の世代は同じ。
@@ -27602,8 +27960,8 @@ mod imp {
                 },
             )?;
             create_pair_or_release(
-                || self.new_target(generation, &color, None),
-                |_color| self.new_target(generation, &depth, Some(depth_config)),
+                || self.new_target(generation, &color, None, Some(color_format)),
+                |_color| self.new_target(generation, &depth, Some(depth_config), None),
                 |color| {
                     let removed = self.lock_targets().remove(color.__backend_id());
                     drop(removed);
@@ -27943,19 +28301,51 @@ mod imp {
             self.commit_render(generation, recording)
         }
 
+        /// 記録先に、色の描画先からバッファへの写しを積む。製品のビルドは、ロストと描画先の device を照らした後に
+        /// `Unsupported` を返す（`TARGET_COPY_ENABLED`）。
+        ///
+        /// 単体試験のビルドの照らしの順は、ロストの後、`check_target_copy_record` のとおり。その後、`dst` が `download_async` の
+        /// 読み戻しの待ちの間なら `InvalidArgument`。拒否は記録先・表・バッファを変えない。画素は `dst_offset` から、行の間を空けずに並ぶ。
+        /// 描画先に中身があるかは、記録した順ではなく投入した順で決まる。書いた投入の無い描画先は、写しの前に 0 で埋まる。
         fn copy_target_to_buffer(
             &self,
-            _encoder: &mut CommandEncoder,
+            encoder: &mut CommandEncoder,
             target: &RenderTargetHandle,
-            _dst: &BufferHandle,
-            _dst_offset: u64,
+            dst: &BufferHandle,
+            dst_offset: u64,
         ) -> Result<(), ContractError> {
             // 描画先の device は、記録先・表・バッファに触れる前に照らす。
             self.check_not_lost()?;
-            if target.__backend_device_id() != self.id {
-                return Err(ContractError::DeviceMismatch);
+            if !super::TARGET_COPY_ENABLED {
+                if target.__backend_device_id() != self.id {
+                    return Err(ContractError::DeviceMismatch);
+                }
+                return graphics_unsupported("copy_target_to_buffer");
             }
-            graphics_unsupported("copy_target_to_buffer")
+            let operand = self.transfer_operand(&self.lock_buffers(), dst);
+            let record = super::check_target_copy_record(
+                self.id,
+                (target.__backend_device_id(), target.__backend_id()),
+                operand,
+                dst_offset,
+                || self.ensure_encoder_open(encoder),
+                |id| {
+                    self.lock_targets()
+                        .map
+                        .get(&id)
+                        .map(|entry| super::TargetCopySource {
+                            width: entry.width,
+                            height: entry.height,
+                            color_format: entry.color_format,
+                        })
+                },
+            )?;
+            if self.lock_reads().is_waiting(dst.__backend_id()) {
+                return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            }
+            self.open.record(encoder.__backend_id(), record)?;
+            encoder.__backend_record();
+            Ok(())
         }
     }
 
@@ -52346,6 +52736,59 @@ mod target_copy_tests {
         assert_invalid(check(true, None, GEN), "was freed before submit");
         assert_invalid(check(true, Some(GEN + 1), GEN), "was freed before submit");
         assert_invalid(check(true, Some(GEN), GEN + 1), "was freed before submit");
+    }
+
+    /// 写しは隣とまとめず 1 件ずつの区切りになり、触るバッファと写しの元の描画先が並びの順に 1 回ずつ出る。門は通さない。
+    #[test]
+    fn a_copy_is_its_own_segment_and_is_never_let_through_the_product_gate() {
+        let record = run(passing()).0.expect("record");
+        let other = TargetCopyRecord {
+            target_id: TARGET + 1,
+            ..record
+        };
+        let clear = |id| TransferRecord::Clear {
+            buffer: RecordedBuffer {
+                buffer_id: id,
+                generation: GEN,
+            },
+            offset: 0,
+            size: 4,
+        };
+        let groups = vec![split_record_segments(vec![
+            clear(1).into(),
+            record.into(),
+            other.into(),
+            record.into(),
+            clear(2).into(),
+        ])];
+        assert_eq!(
+            groups[0],
+            [
+                RecordSegment::Transfer(vec![clear(1)]),
+                RecordSegment::TargetCopy(record),
+                RecordSegment::TargetCopy(other),
+                RecordSegment::TargetCopy(record),
+                RecordSegment::Transfer(vec![clear(2)]),
+            ]
+        );
+        assert_eq!(touched_buffer_ids(&groups), [1, DST, 2]);
+        assert_eq!(copied_target_ids(&groups), [TARGET, TARGET + 1]);
+        assert!(touched_query_set_ids(&groups).is_empty());
+        assert!(!only_buffer_copies_and_clears(&groups));
+        assert!(!only_buffer_copies_and_clears(&[vec![
+            RecordSegment::TargetCopy(record)
+        ]]));
+    }
+
+    /// 解決の完了を確かめていないバッファを `dst` にした写しは、投入の時に拒む。
+    #[test]
+    fn a_copy_into_an_unconfirmed_resolve_destination_is_rejected() {
+        let record = run(passing()).0.expect("record");
+        let groups = [vec![RecordSegment::TargetCopy(record)]];
+        let mut ledger = ResolveLedger::new();
+        assert!(check_submission_resolves(&groups, &ledger).is_ok());
+        ledger.register_resolve(DST, 1);
+        assert!(check_submission_resolves(&groups, &ledger).is_err());
     }
 
     /// 埋めないのは、最後に書いた投入が完了か、走っている途中のときだけ。照らすだけでは状態は変わらない。
