@@ -331,3 +331,9 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 | `create_pipeline_checked` の C2 に渡す宣言 | 全部の宣言 → `Wgsl` のときはバッファの番号の宣言だけ | `declarations_are_narrowed_to_the_buffer_slots` |
 
 上の「確かめ方」の `plan_` のフィルタは、`plan_rejects_a_freed_unused_buffer_with_its_slot` が加わるので、通る件数が 1 件から 2 件になる。
+
+## 今の値の補い（base 336ad85b）
+
+記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
+
+「確かめ方」の `record_` のフィルタは、`record_names_the_first_empty_constant_when_several_are_empty` が加わっているので、通る件数は 5 件ではなく 6 件になる。

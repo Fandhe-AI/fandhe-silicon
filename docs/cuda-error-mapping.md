@@ -280,3 +280,9 @@ $ git diff 3dd568dec28b556be7b014adcf235cea8e90de29^ 298023cab4e686ba9487b1ad926
 
 この頁が挙げる device の要る試験（`pipeline_error_device_tests`）のうち、`unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver` と `artifact_failures_name_the_failed_call_and_add_no_pipeline` は、どちらも `CudaC` の入力を `create_pipeline` に渡す（前者は受け付けない入力の後の 1 回）。`create_pipeline` は `CudaC` の入力だけを `module_input` 経由で `CudaDevice::compile_with_nvrtc` に渡し、そこから `compile_cuda_c` が NVRTC（実行時に CUDA C をコンパイルするライブラリ）を呼ぶ。そのため、この 2 件は device のほかに NVRTC のライブラリが読めることを前提にする（ライブラリが無いと `compile_cuda_c` は `Unsupported` を返す）。
 `Ptx` の入力は `compile_with_nvrtc` を通らず、テキストをそのまま PTX として読み込む。
+
+## 今の値の補い（base 336ad85b）
+
+記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
+
+「受け付けない入力の表の補い」（base f3990c4c）の `PipelineInput::Wgsl` の経路は、今のコードと違う。`create_pipeline` は `Wgsl` を `classify_pipeline_input` に渡さず、先に分けて `translate_wgsl` に渡す。WGSL を CUDA C に変える口が無いビルド（単体試験のほかのビルド）では、`translate_wgsl` が同じ `Unsupported { op: "create_pipeline", backend: Cuda }` を返す。`compile_diagnostics` も `Wgsl` を先に分け、WGSL の検証の結果を返す。`classify_pipeline_input` に `Wgsl` を渡したときの値は変わらない。

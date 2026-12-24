@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の上で、`dispatch_checked` の既定の本体が `dispatch_ex` を呼ぶ回数を数える包みと、その試験（TASK-449 のポインタ）。
+//! Vulkan の背後実装の上で、`dispatch_checked`・`check_bindings`・`dispatch_prechecked` の既定の本体を通る `dispatch_ex` の呼び出しを数える包みと、その試験（TASK-449 のポインタ）。
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。device の部分は `device` module にあり、ignore 属性付き。
 //! エラーは固定の英語の文言で、値を含めない。
@@ -7,14 +7,15 @@ use std::cell::Cell;
 
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CommandEncoder, CommandQueue, ConstantBinding, DType, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use fandhe_silicon_core::memory::BufferHandle;
 
 /// 内側の `CommandQueue` へ渡しつつ、`dispatch_ex` の呼び出しを数える包み。
 ///
-/// `dispatch_checked` は上書きしない。既定の本体が検査を通したときだけ自分の `dispatch_ex` を呼ぶので、
-/// 数は検査を通った呼び出しの数になる。
+/// `dispatch_checked`・`check_bindings`・`dispatch_prechecked` は上書きしない。既定の本体は自分の `dispatch_ex` を呼ぶので、
+/// 数は、検査を通った `dispatch_checked` と、`dispatch_prechecked` の呼び出しの数になる。
 struct CountingQueue<'a> {
     inner: &'a dyn CommandQueue,
     calls: Cell<usize>,
@@ -137,10 +138,183 @@ impl CommandQueue for CountingQueue<'_> {
     }
 }
 
+/// 16 バイトの `real` と存在しない `missing` を順に束縛し、違反の宣言を `check_bindings` と `dispatch_checked` の両方へ渡す。
+///
+/// 包み越しでも包まない queue でも、2 つの口が同じ全文の `InvalidArgument` を返し、`dispatch_ex` の数が増えないことを照らす。
+fn assert_same_rejections(
+    counting: &CountingQueue<'_>,
+    pipeline: &PipelineHandle,
+    real: &BufferHandle,
+    missing: &BufferHandle,
+) {
+    let max = counting.max_buffer_bytes();
+    let over = max
+        .checked_add(1)
+        .expect("max_buffer_bytes + 1 fits in u64");
+    let (over_shape, max_shape) = ([over], [max]);
+    let (whole, short) = ([0_u8; 8], [0_u8; 4]);
+    let spec = |dtype, shape, alignment| OperandSpec {
+        slot: 0,
+        dtype,
+        shape,
+        stride: &[1],
+        alignment,
+    };
+    // 束縛のハンドル・offset・slot 0 の宣言・定数の slot と中身・戻りの全文。
+    let cases: [(_, _, _, _, &[u8], String); 9] = [
+        (
+            real,
+            0,
+            spec(DType::F32, &[100], 4),
+            1,
+            &whole,
+            "C4: slot 0: required bytes (400) exceed remaining buffer capacity (16)".into(),
+        ),
+        (
+            real,
+            8,
+            spec(DType::F32, &[4], 4),
+            1,
+            &whole,
+            "C4: slot 0: required bytes (16) exceed remaining buffer capacity (8)".into(),
+        ),
+        (
+            real,
+            0,
+            spec(DType::Bool, &max_shape, 0),
+            1,
+            &whole,
+            format!("C4: slot 0: required bytes ({max}) exceed remaining buffer capacity (16)"),
+        ),
+        (
+            real,
+            0,
+            spec(DType::Bool, &over_shape, 0),
+            1,
+            &whole,
+            format!("C8: slot 0: required bytes ({over}) exceed max_buffer_bytes ({max})"),
+        ),
+        (
+            missing,
+            0,
+            spec(DType::F32, &[0], 4),
+            1,
+            &whole,
+            "C8: slot 0: shape contains a zero-length dimension".into(),
+        ),
+        (
+            missing,
+            0,
+            spec(DType::F32, &[u64::MAX], 4),
+            1,
+            &whole,
+            "C8: slot 0: required byte size overflows u64".into(),
+        ),
+        (
+            missing,
+            4,
+            spec(DType::F32, &[1], 16),
+            1,
+            &whole,
+            "C5: slot 0: offset (4) is not a multiple of alignment (16)".into(),
+        ),
+        (
+            missing,
+            0,
+            spec(DType::F32, &[4], 4),
+            1,
+            &short,
+            "C6: slot 1: constant byte length (4) differs from expected bytes (8)".into(),
+        ),
+        (
+            missing,
+            0,
+            spec(DType::F32, &[4], 4),
+            5,
+            &whole,
+            "C7: slot 5: constant slot is not declared".into(),
+        ),
+    ];
+    for (buffer, offset, operand, slot, bytes, expected) in cases {
+        let bindings = [Binding::new(0, buffer, offset)];
+        let constants = [ConstantBinding::new(slot, bytes)];
+        let declared = [operand, CONSTANT_SPEC];
+        let expected = ContractError::InvalidArgument(expected);
+        for queue in [counting as &dyn CommandQueue, counting.inner] {
+            let checked = queue.check_bindings(pipeline, &bindings, &constants, &declared);
+            assert_eq!(checked.err().as_ref(), Some(&expected));
+            let mut encoder = queue.create_encoder();
+            let dispatched = queue.dispatch_checked(
+                &mut encoder,
+                pipeline,
+                &bindings,
+                &constants,
+                &declared,
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            );
+            assert_eq!(dispatched, Err(expected.clone()));
+        }
+        assert_eq!(counting.calls(), 0);
+    }
+}
+
+/// slot 1 に渡す 8 バイトの定数の宣言。
+const CONSTANT_SPEC: OperandSpec<'static> = OperandSpec {
+    slot: 1,
+    dtype: DType::U32,
+    shape: &[2],
+    stride: &[1],
+    alignment: 0,
+};
+
+/// `sizes` バイトの 2 つのバッファを、後ろの slot を先に束縛して `check_bindings` に渡し、組が持つ値を照らす。
+///
+/// 容量は束縛の並びの順にバッファの大きさ、上限は queue の `max_buffer_bytes`、device の識別子はパイプラインのもの。
+/// `dispatch_ex` は呼ばれない。
+fn assert_checked_values(
+    counting: &CountingQueue<'_>,
+    pipeline: &PipelineHandle,
+    buffers: [&BufferHandle; 2],
+    sizes: [u64; 2],
+) {
+    let bindings = [
+        Binding::new(2, buffers[1], 0),
+        Binding::new(0, buffers[0], 8),
+    ];
+    let bytes = [0_u8; 8];
+    let constants = [ConstantBinding::new(1, &bytes)];
+    let operand = |slot| OperandSpec {
+        slot,
+        dtype: DType::F32,
+        shape: &[2],
+        stride: &[1],
+        alignment: 4,
+    };
+    let declared = [operand(0), CONSTANT_SPEC, operand(2)];
+    for queue in [counting as &dyn CommandQueue, counting.inner] {
+        let checked = queue
+            .check_bindings(pipeline, &bindings, &constants, &declared)
+            .unwrap_or_else(|_| panic!("check_bindings failed"));
+        assert_eq!(checked.__backend_capacity(0), Some(sizes[1]));
+        assert_eq!(checked.__backend_capacity(1), Some(sizes[0]));
+        assert_eq!(checked.__backend_capacity(2), None);
+        assert_eq!(
+            checked.__backend_max_buffer_bytes(),
+            queue.max_buffer_bytes()
+        );
+        assert_eq!(
+            checked.__backend_device_id(),
+            pipeline.__backend_device_id()
+        );
+    }
+    assert_eq!(counting.calls(), 0);
+}
+
 #[cfg(test)]
 mod pure_tests {
-    use fandhe_silicon_core::execution::{DType, OperandSpec};
-    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::memory::BufferUsage;
 
     use super::*;
 
@@ -258,6 +432,57 @@ mod pure_tests {
             "the Vulkan backend now overrides dispatch_checked; revisit the premise of this module (CountingQueue counts the dispatch_ex reached by the default body)"
         );
     }
+
+    #[test]
+    fn counting_queue_counts_dispatch_ex_reached_through_a_checked_set() {
+        let fake = Fake {
+            calls: Cell::new(0),
+        };
+        let counting = CountingQueue::new(&fake);
+        let pipeline = PipelineHandle::__backend_new(1, 7);
+        let buffer = |id, size| BufferHandle::__backend_new(1, id, 7, size, BufferUsage::STORAGE);
+        let (small, large, missing) = (buffer(1, 16), buffer(2, 64), buffer(u64::MAX, 64));
+        assert_checked_values(&counting, &pipeline, [&small, &large], [16, 64]);
+        assert_same_rejections(&counting, &pipeline, &small, &missing);
+        assert_eq!(fake.calls.get(), 0);
+
+        let bindings = [Binding::new(0, &small, 0)];
+        let bytes = [0_u8; 8];
+        let constants = [ConstantBinding::new(1, &bytes)];
+        let declared = [
+            OperandSpec {
+                slot: 0,
+                dtype: DType::F32,
+                shape: &[4],
+                stride: &[1],
+                alignment: 4,
+            },
+            CONSTANT_SPEC,
+        ];
+        let checked = counting
+            .check_bindings(&pipeline, &bindings, &constants, &declared)
+            .expect("check_bindings");
+        let mut encoder = counting.create_encoder();
+        for calls in 1..=3 {
+            assert_eq!(
+                counting.dispatch_prechecked(&mut encoder, &checked, [1, 1, 1], [1, 1, 1], &[]),
+                Ok(())
+            );
+            assert_eq!((counting.calls(), fake.calls.get()), (calls, calls));
+        }
+    }
+
+    #[test]
+    fn the_vulkan_backend_does_not_override_the_checked_set_operations() {
+        let source = include_str!("backend_vulkan.rs");
+        for name in ["fn check_bindings", "fn dispatch_prechecked"] {
+            assert_eq!(
+                source.matches(name).count(),
+                0,
+                "the Vulkan backend now overrides {name}; revisit the premise of this module (CountingQueue counts the dispatch_ex reached by the default body)"
+            );
+        }
+    }
 }
 
 /// device に触る部分と、それを使う ignore 属性付きの試験。
@@ -269,12 +494,11 @@ mod device {
     use fandhe_silicon_core::device::{
         Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
     };
-    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
     use fandhe_silicon_core::memory::BufferUsage;
 
     use super::*;
     use crate::backend_vulkan::VulkanDeviceProvider;
-    use fandhe_silicon_core::memory::BufferHandle;
 
     /// device の部分（device の作成から最後の解放まで）の上限。
     const LIMIT: Duration = Duration::from_secs(60);
@@ -857,6 +1081,278 @@ mod device {
                 );
                 println!("dispatch-checked op=c8-overflow code=C8 dispatch_ex_calls=0");
                 reach_inner_once(counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    /// 何もしない compute の入口 `k`（`LocalSize` は `[1, 1, 1]`）だけを持つ SPIR-V の語の列。バッファも定数も読み書きしない。
+    const EMPTY_KERNEL: [u32; 34] = [
+        0x0723_0203, // magic
+        0x0001_0000, // version 1.0
+        0,           // generator
+        5,           // id bound
+        0,           // schema
+        0x0002_0011, // OpCapability
+        1,           // Shader
+        0x0003_000E, // OpMemoryModel
+        0,           // Logical
+        1,           // GLSL450
+        0x0004_000F, // OpEntryPoint
+        5,           // GLCompute
+        3,           // %3
+        0x0000_006B, // "k"
+        0x0006_0010, // OpExecutionMode
+        3,           // %3
+        17,          // LocalSize
+        1,
+        1,
+        1,
+        0x0002_0013, // OpTypeVoid
+        1,           // %1
+        0x0003_0021, // OpTypeFunction
+        2,           // %2
+        1,           // returns %1
+        0x0005_0036, // OpFunction
+        1,           // result type %1
+        3,           // result %3
+        0,           // control none
+        2,           // function type %2
+        0x0002_00F8, // OpLabel
+        4,           // %4
+        0x0001_00FD, // OpReturn
+        0x0001_0038, // OpFunctionEnd
+    ];
+
+    /// 失敗の値は出さず、固定の文言で panic する。
+    fn ok<T>(step: &str, r: Result<T, ContractError>) -> T {
+        r.unwrap_or_else(|_| panic!("{step} failed"))
+    }
+
+    /// slot 0〜2 を持つ何もしないパイプラインと、16・64 バイトのバッファを用意して `body` を呼び、最後にバッファを解放する。
+    fn with_empty_kernel(body: impl FnOnce(&dyn Device, &PipelineHandle, &[BufferHandle; 2])) {
+        let device = open_device();
+        let compute = device.compute().expect("compute");
+        let pipeline = ok(
+            "create_pipeline",
+            compute.create_pipeline(
+                PipelineInput::SpirV {
+                    words: &EMPTY_KERNEL,
+                    entry_point: "k",
+                },
+                &BindingLayout::new(vec![0, 1, 2]),
+            ),
+        );
+        let memory = device.memory();
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffers = [
+            ok("allocate", memory.allocate(16, usage)),
+            ok("allocate", memory.allocate(64, usage)),
+        ];
+        body(&*device, &pipeline, &buffers);
+        for buffer in buffers {
+            memory.free(buffer);
+        }
+    }
+
+    /// `check_bindings` が返す組は、`allocate` した大きさ・device の上限・device の識別子を持つ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn prechecked_set_keeps_the_allocated_sizes_and_the_device_limit() {
+        within(|| {
+            with_empty_kernel(|device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                assert_eq!(
+                    pipeline.__backend_device_id(),
+                    buffers[0].__backend_device_id()
+                );
+                assert_checked_values(&counting, pipeline, [&buffers[0], &buffers[1]], [16, 64]);
+            });
+        });
+    }
+
+    /// 違反の宣言は、`check_bindings` と `dispatch_checked` が同じ全文の `InvalidArgument` で拒む。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn prechecked_rejections_equal_dispatch_checked_without_calling_dispatch_ex() {
+        within(|| {
+            with_empty_kernel(|device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let missing = missing_handle(&buffers[1]);
+                assert_same_rejections(&counting, pipeline, &buffers[0], &missing);
+                println!("dispatch-checked op=checked-set code=all dispatch_ex_calls=0");
+            });
+        });
+    }
+
+    /// 1 回照らした組を 2 回記録し、`dispatch_ex` が 1 回ずつ呼ばれて完了する。`dispatch_ex` の拒否は値のまま返る。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn prechecked_set_records_twice_and_completes() {
+        within(|| {
+            with_empty_kernel(|device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(2, &buffers[1], 0),
+                ];
+                let bytes = [0_u8; 8];
+                let constants = [ConstantBinding::new(1, &bytes)];
+                let operand = |slot| OperandSpec {
+                    slot,
+                    dtype: DType::F32,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                };
+                let declared = [operand(0), CONSTANT_SPEC, operand(2)];
+                let checked = ok(
+                    "check_bindings",
+                    counting.check_bindings(pipeline, &bindings, &constants, &declared),
+                );
+                let mut encoder = counting.create_encoder();
+                for calls in 1..=2 {
+                    ok(
+                        "dispatch_prechecked",
+                        counting.dispatch_prechecked(
+                            &mut encoder,
+                            &checked,
+                            [1, 1, 1],
+                            [1, 1, 1],
+                            &[],
+                        ),
+                    );
+                    assert_eq!(counting.calls(), calls);
+                }
+                let refused =
+                    counting.dispatch_prechecked(&mut encoder, &checked, [0, 1, 1], [1, 1, 1], &[]);
+                assert_eq!(
+                    refused,
+                    Err(ContractError::InvalidArgument(
+                        "dispatch_dims contains zero".into()
+                    ))
+                );
+                assert_eq!(counting.calls(), 3);
+                let token = ok("submit", counting.submit(encoder, &[]));
+                ok(
+                    "wait_blocking",
+                    counting.wait_blocking(token, Some(Duration::from_secs(10))),
+                );
+            });
+        });
+    }
+
+    /// 確保と違う大きさのハンドルの組は、使うときに拒まれる。同じ記録先には、正しい組を続けて記録できる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn prechecked_use_rejects_a_handle_size_that_differs_from_the_allocation() {
+        within(|| {
+            with_empty_kernel(|device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(2, &buffers[1], 0),
+                ];
+                let bytes = [0_u8; 8];
+                let constants = [ConstantBinding::new(1, &bytes)];
+                let operand = |slot| OperandSpec {
+                    slot,
+                    dtype: DType::F32,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                };
+                let declared = [operand(0), CONSTANT_SPEC, operand(2)];
+                let mut encoder = counting.create_encoder();
+                for (index, size) in [8, 64, u64::MAX].into_iter().enumerate() {
+                    let resized = BufferHandle::__backend_new(
+                        buffers[0].__backend_generation(),
+                        buffers[0].__backend_id(),
+                        buffers[0].__backend_device_id(),
+                        size,
+                        buffers[0].usage(),
+                    );
+                    let mut bindings = bindings;
+                    bindings[0] = Binding::new(0, &resized, 0);
+                    let checked = ok(
+                        "check_bindings",
+                        counting.check_bindings(pipeline, &bindings, &constants, &declared),
+                    );
+                    assert_eq!(checked.__backend_capacity(0), Some(size));
+                    let used = counting.dispatch_prechecked(
+                        &mut encoder,
+                        &checked,
+                        [1, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    );
+                    assert_eq!(
+                        used,
+                        Err(ContractError::InvalidArgument(
+                            "buffer handle size does not match the buffer length".into()
+                        ))
+                    );
+                    assert_eq!(counting.calls(), index + 1);
+                }
+                let checked = ok(
+                    "check_bindings",
+                    counting.check_bindings(pipeline, &bindings, &constants, &declared),
+                );
+                ok(
+                    "dispatch_prechecked",
+                    counting.dispatch_prechecked(&mut encoder, &checked, [1, 1, 1], [1, 1, 1], &[]),
+                );
+                let token = ok("submit", counting.submit(encoder, &[]));
+                ok(
+                    "wait_blocking",
+                    counting.wait_blocking(token, Some(Duration::from_secs(10))),
+                );
+            });
+        });
+    }
+
+    /// 別の device のパイプラインかバッファを持つ組は、使うときに `DeviceMismatch` で拒まれる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn prechecked_use_rejects_a_pipeline_and_a_buffer_of_another_device() {
+        within(|| {
+            with_empty_kernel(|device, pipeline, buffers| {
+                with_empty_kernel(|_, other_pipeline, other_buffers| {
+                    let counting = CountingQueue::new(device.queue());
+                    let bindings = [
+                        Binding::new(0, &buffers[0], 0),
+                        Binding::new(2, &buffers[1], 0),
+                    ];
+                    let bytes = [0_u8; 8];
+                    let constants = [ConstantBinding::new(1, &bytes)];
+                    let operand = |slot| OperandSpec {
+                        slot,
+                        dtype: DType::F32,
+                        shape: &[1],
+                        stride: &[1],
+                        alignment: 4,
+                    };
+                    let declared = [operand(0), CONSTANT_SPEC, operand(2)];
+                    let mut encoder = counting.create_encoder();
+                    let mut mixed = bindings;
+                    mixed[0] = Binding::new(0, &other_buffers[0], 0);
+                    for (pipeline, bindings) in [(other_pipeline, &bindings), (pipeline, &mixed)] {
+                        let checked = ok(
+                            "check_bindings",
+                            counting.check_bindings(pipeline, bindings, &constants, &declared),
+                        );
+                        assert_eq!(
+                            counting.dispatch_prechecked(
+                                &mut encoder,
+                                &checked,
+                                [1, 1, 1],
+                                [1, 1, 1],
+                                &[],
+                            ),
+                            Err(ContractError::DeviceMismatch)
+                        );
+                    }
+                    assert_eq!(counting.calls(), 2);
+                });
             });
         });
     }
