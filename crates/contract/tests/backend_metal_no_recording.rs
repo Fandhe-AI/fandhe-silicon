@@ -8,14 +8,16 @@
 //! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語と `setDepthStencilState` を持つ決まった行（字句・持ち主の関数・個数を固定）と、
 //! `graphics` の転送の中の 3 つの header の feature を許す。
 //! 描画の記録（`record_draw`）の 4 つの呼び出し（パイプラインの設定・頂点バッファと定数の束縛・三角形の描画）は、決まった行にだけ許す。
+//! 描画先からバッファへの写し（TASK-597 のポインタ）は、写しの 1 行（`encode_target_copy`）と、読む前に 0 で埋めるパスの render encoder を
+//! 作る 1 行（`encode_target_fill`）にだけ許し、製品のビルドでは記録しないこと（`TARGET_COPY_ENABLED`）も照らす。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
 //! （`MTLCounters`・`MTLComputePass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
 //! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
-//! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
-//! バッファを渡す 2 つ（束縛の設定とコピー）は、CPU の読み書きと重ならない根拠の語句も保つ。関数の定数の設定の SAFETY
+//! バッファ間のコピーと描画先からの写しを積む 1 つずつの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
+//! バッファを渡す 3 つ（束縛の設定・コピー・写し）は、CPU の読み書きと重ならない根拠の語句も保つ。関数の定数の設定の SAFETY
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
 //! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
@@ -72,6 +74,11 @@ const FORBIDDEN_WORDS: &[&str] = &[
 const FRAGMENT_FUNCTION_LINE: &str = "descriptor.setFragmentFunction(Some(&fragment));";
 const FRAGMENT_FUNCTION_FN: &str = "fn new_render_pipeline(";
 
+/// `copyFromTexture` の語を持ってよい、描画先からバッファへの写しの行の頭（前後の空白を除いた字句）と、その持ち主。
+const TARGET_COPY_LINE: &str =
+    "encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_";
+const TARGET_COPY_FN: &str = "fn encode_target_copy(";
+
 /// render encoder の語（`renderCommandEncoder`・`RenderCommandEncoder`）を持ってよい行。
 /// （前後の空白を除いた字句、持ち主、個数）。持ち主は行を囲む最も近い関数の宣言の頭か、行そのもの（`use`・`type`・`const`）。
 const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
@@ -83,6 +90,12 @@ const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
     (
         ".renderCommandEncoderWithDescriptor(&descriptor)",
         "fn new_render_recording(",
+        1,
+    ),
+    // 写しの前に描画先を 0 で埋める、描画の無いパス。
+    (
+        ".renderCommandEncoderWithDescriptor(&pass)",
+        "fn encode_target_fill(",
         1,
     ),
     (
@@ -148,6 +161,8 @@ const DEPTH_STENCIL_LINE: (&str, &str, usize) = (
 const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn encode_transfers(", 1),
     ("fn encode_run(", 1),
+    ("fn encode_target_copy(", 1),
+    ("fn encode_target_fill(", 1),
     // 標本を取る compute pass を閉じる（`MetalSamplePass::close`）。
     ("fn close(", 1),
     ("fn new_render_recording(", 1),
@@ -239,6 +254,9 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
                 continue;
             }
             if *word == "setFragment" && line.trim() == FRAGMENT_FUNCTION_LINE {
+                continue;
+            }
+            if *word == "copyFromTexture" && line.trim().starts_with(TARGET_COPY_LINE) {
                 continue;
             }
             if render_line && (*word == "renderCommandEncoder" || *word == "RenderCommandEncoder") {
@@ -352,6 +370,97 @@ fn the_fragment_function_line_is_only_in_the_render_pipeline_creation() {
         "fragment function lines: {hits:?}\n{FIX_HINT}"
     );
     assert_eq!(owner_of(&code, hits[0]), FRAGMENT_FUNCTION_FN, "{FIX_HINT}");
+}
+
+/// `copyFromTexture` の行はコード本体にちょうど 1 つで、`encode_target_copy` の中にある。
+#[test]
+fn the_target_copy_line_is_only_in_the_target_copy_encoding() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let hits: Vec<usize> = (0..code.len())
+        .filter(|i| code[*i].1.contains("copyFromTexture"))
+        .collect();
+    assert_eq!(hits.len(), 1, "target copy lines: {hits:?}\n{FIX_HINT}");
+    assert!(
+        code[hits[0]].1.trim().starts_with(TARGET_COPY_LINE),
+        "{FIX_HINT}"
+    );
+    assert_eq!(owner_of(&code, hits[0]), TARGET_COPY_FN, "{FIX_HINT}");
+}
+
+/// 製品のビルドの `copy_target_to_buffer` が、表と記録先に触れる前に拒むことを、ソースの文字列で守る。
+#[test]
+fn backend_metal_target_copy_gate_stays_closed_outside_unit_tests() {
+    assert!(
+        SOURCE.contains("const TARGET_COPY_ENABLED: bool = cfg!(test);"),
+        "render target copies must stay disabled in non-test builds"
+    );
+    let code: Vec<&str> = code_lines().map(|(_, line)| line.trim()).collect();
+    let start = code
+        .iter()
+        .position(|line| line.starts_with("fn copy_target_to_buffer("))
+        .expect("copy_target_to_buffer");
+    let find = |what: &str| {
+        start
+            + code[start..]
+                .iter()
+                .position(|line| line.contains(what))
+                .unwrap_or_else(|| {
+                    panic!("`{what}` is not found in or after copy_target_to_buffer")
+                })
+    };
+    let gate = find("if !super::TARGET_COPY_ENABLED {");
+    let refusal = find("return graphics_unsupported(\"copy_target_to_buffer\");");
+    let table = find("self.lock_buffers()");
+    assert!(
+        find("self.check_not_lost()?;") < gate && gate < refusal && refusal < table,
+        "the product refusal must come after the loss check and before any table"
+    );
+}
+
+/// 写しの投入が描画先を 0 で埋めるパスを、どの写しよりも前に積み、描画の投入と埋めが中身の印を入れることを、ソースの文字列で守る。
+#[test]
+fn backend_metal_target_copy_fills_come_before_every_step() {
+    let code: Vec<&str> = code_lines().map(|(_, line)| line.trim()).collect();
+    let body = |head: &str| {
+        let start = code
+            .iter()
+            .position(|line| line.starts_with(head))
+            .unwrap_or_else(|| panic!("`{head}` is not found"));
+        let len = code[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("fn "))
+            .expect("next fn");
+        code[start..start + 1 + len].concat()
+    };
+    let in_order = |text: &str, steps: &[&str]| {
+        let mut from = 0;
+        for step in steps {
+            let at = text[from..]
+                .find(step)
+                .unwrap_or_else(|| panic!("`{step}` is missing or out of order\n{FIX_HINT}"));
+            from += at + step.len();
+        }
+    };
+    in_order(
+        &body("fn commit_records_inner("),
+        &[
+            "entry.contents.needs_fill(",
+            "encode_target_fill(&buffer, &entry.texture)?;",
+            "for step in steps {",
+            "encode_target_copy(&encoder, &copy);",
+            "subs.pending.insert(sequence,",
+            "entry.contents.written(sequence);",
+            "buffer.commit();",
+        ],
+    );
+    in_order(
+        &body("fn commit_render_inner("),
+        &[
+            "subs.pending.insert(sequence,",
+            "entry.contents.written(sequence);",
+            "recording.command_buffer.commit();",
+        ],
+    );
 }
 
 /// render encoder の語の行・`endEncoding`・`setDepthStencilState` の、字句・持ち主・個数が表のとおりである。
@@ -569,6 +678,22 @@ const ENCODER_SAFETY: &[(&str, &[&str])] = &[
             "validate_buffer_range",
             "別のバッファ",
             "4 の倍数",
+            "CPU は読み書きせず",
+            "in_flight",
+            "check_not_in_use",
+            "使った投入がすべて完了していること",
+        ],
+    ),
+    (
+        "copyFromTexture_sourceSlice",
+        &[
+            "Retained",
+            "幅と高さと同じ",
+            "validate_copy_target_to_buffer",
+            "確保した長さちょうど",
+            "TARGET_COPY_ALIGN",
+            "画素のバイト数の倍数",
+            "識別子と世代",
             "CPU は読み書きせず",
             "in_flight",
             "check_not_in_use",
