@@ -59,7 +59,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | -- |
 | `Device::accepted_pipeline_inputs(&self) -> PipelineInputKinds` の既定 | `compute()` が `None` なら空。`Some` なら `accepted_pipeline_inputs(backend())`（表の値） |
 | `StubDevice` | 種類を照らさないので、`compute()` があれば 11 種の全部、なければ空 |
-| `__backend_scoped` の包み | 中の device の値をそのまま返す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みは、そのうち `Wgsl`・`WgslWithOptions` だけを返す |
+| `__backend_scoped` の包み | 中の device の値をそのまま返す |
 | `VulkanDevice` | 上書きし、契約の crate の単体試験のビルドでは `SpirV` だけ、ほかのビルドでは空を返す（`docs/vulkan-create-pipeline.md`） |
 
 中身の検査の成否は含まない。呼び出しの前後で値は変わらない。
