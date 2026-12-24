@@ -7,8 +7,8 @@
 use super::ValidationLayer;
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
@@ -270,6 +270,42 @@ impl CommandQueue for ValidationLayer {
                 threadgroup_memory,
             )
         })
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.checked("check_bindings", storage_items(bindings), |d| {
+            d.queue()
+                .check_bindings(pipeline, bindings, consts, declared)
+        })
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.checked(
+            "dispatch_prechecked",
+            storage_items(checked.bindings()),
+            |d| {
+                d.queue().dispatch_prechecked(
+                    encoder,
+                    checked,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+        )
     }
 }
 

@@ -88,3 +88,37 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_request_call
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib dynamic_rendering_device_tests
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib dynamic_rendering_device_tests -- --ignored
 ```
+
+## 完了の条件の確かめ（4/4）
+
+### 段と squash
+
+| 段 | squash | 足したもの |
+| -- | ------ | ---------- |
+| 1/4 | `843ffa0d`（#22786） | `required_dynamic_rendering`・差し込みの provider・単体試験 |
+| 2/4 | `50d7b12e`（#22940） | `request` での照らしと、`Profile::Graphics` の device の `dynamicRendering` の有効化 |
+| 3/4 | `9388b784`（#22969） | device の要る試験 2 本 |
+
+### 試験の名前と本数
+
+`-- --list` の出力から数えた値。`--lib` で当たる名前は「試験」の節のもの。
+
+| コマンド（`cargo test -p fandhe-silicon-contract` に続ける引数） | 当たる試験 |
+| -------------------------------------------------------------- | ---------- |
+| `--features backend-vulkan,graphics,fault-injection --lib dynamic_rendering -- --list` | 7 本（`required_dynamic_rendering_*` が 4 本、`dynamic_rendering_only_sets_just_its_own_item`、device の要る 2 本） |
+| `--features backend-vulkan,graphics,fault-injection --lib dynamic_rendering -- --list --ignored` | 2 本（device の要る 2 本） |
+| `--features backend-vulkan,graphics,fault-injection --lib select_queue_family_graphics_without_a_graphics_family_is_device_unavailable -- --list` | 1 本 |
+| `--features backend-vulkan,graphics,fault-injection --test backend_vulkan_fault --test backend_vulkan_request_combinations -- --list` | 3 本と 3 本 |
+| `--all-features --test backend_request_call_count -- --list` | 1 本 |
+
+### 依存の増減
+
+依存の増減は 0。3 つの squash のどれも、次のコマンドの出力が空。
+
+```bash
+git diff --name-only <squash>^ <squash> -- '*.lock' '*Cargo.toml' deps-approved.toml deny.toml
+```
+
+### CI
+
+`9388b784` を head にした main の push の `ci.yml` の run `51492980107` の結論は `success`。

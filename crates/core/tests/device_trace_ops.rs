@@ -13,9 +13,10 @@ use fandhe_silicon_core::device_trace::__backend_begin_trace;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::UncapturedErrorNotify;
 use fandhe_silicon_core::execution::{
-    Binding, BindingLayout, ConstantBinding, ImportedSemaphoreHandle, PipelineInput,
+    Binding, BindingLayout, CommandEncoder, ConstantBinding, DType, ImportedSemaphoreHandle,
+    OperandSpec, PipelineHandle, PipelineInput, ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
 };
@@ -202,6 +203,50 @@ fn the_numbers_of_a_line_come_from_the_arguments_and_the_result() {
             format!("memory.download_async ok src={id} offset=1 bytes=2"),
             format!("memory.free ok buffer={id}"),
             "device.destroy ok".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_checked_set_is_written_when_it_is_made_and_when_it_is_used() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let pipeline = PipelineHandle::__backend_new(51, 1);
+    let buffers =
+        [21, 22].map(|id| BufferHandle::__backend_new(1, id, 1, 64, BufferUsage::STORAGE));
+    let bindings = [
+        Binding::new(4, &buffers[0], 16),
+        Binding::new(2, &buffers[1], 0),
+    ];
+    let consts = [ConstantBinding::new(9, b"key.")];
+    let declared = [4, 2, 9].map(|slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[1],
+        stride: &[1],
+        alignment: 0,
+    });
+    let queue = device.queue();
+    let Ok(checked) = queue.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+        panic!("the set passes the checks");
+    };
+    queue
+        .dispatch_prechecked(
+            &mut CommandEncoder::__backend_new(42, None),
+            &checked,
+            [2, 3, 5],
+            [8, 1, 1],
+            &[ThreadgroupMemory::new(0, 16)],
+        )
+        .unwrap();
+    assert_eq!(
+        recording.take(),
+        [
+            "queue.check_bindings ok pipeline=51 slot=4 buffer=21 offset=16 \
+            slot=2 buffer=22 offset=0 constants=1 declared=3",
+            "queue.dispatch_prechecked ok encoder=42 pipeline=51 x=2 y=3 z=5 \
+            slot=4 buffer=21 offset=16 slot=2 buffer=22 offset=0 \
+            constants=1 threads_x=8 threads_y=1 threads_z=1 threadgroup_memory=1",
         ]
     );
 }

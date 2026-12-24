@@ -159,7 +159,7 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 
 成功すると adapter の値は消費済みになる。消費の印は値ごとで、`request_adapter` を呼び直して得た別の値からは作れる。
 
-部品には、要求の `DeviceRequest` と、記述子の `flags`・`memory_budget_thresholds` を渡す。返す device は部品を共有所有で持ち、instance と adapter の値を破棄した後も使える。
+部品には、要求の `DeviceRequest` と、記述子の `flags`・`memory_budget_thresholds` を渡す。`flags` は、部品の作成にも device の作成にも `InstanceFlags::effective` を当てた値（`GPU_BASED_VALIDATION` があれば `VALIDATION` も立つ）を渡す。返す device は部品を共有所有で持ち、instance と adapter の値を破棄した後も使える。
 
 adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGate`（`fandhe_silicon_core::strict_gate`）で当てる。
 
@@ -176,6 +176,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `second_creation_is_rejected_without_calling_the_part` | 2 回目は拒み、別の adapter の値からは作れる |
 | `part_failure_is_returned_as_is_and_allows_retry` | 部品の失敗の値がそのまま返り、呼び直せる |
 | `concurrent_creations_make_only_one_device` | 作成の最中の別のスレッドの呼び出しは拒み、部品の作成は 1 回 |
+| `gpu_based_validation_reaches_the_part_with_validation` | `GPU_BASED_VALIDATION` を含む記述子では、部品の作成と device の作成の両方に `VALIDATION` も届く。含まなければ旗は変わらない |
 | `flags_and_thresholds_reach_the_part` | 選択した adapter から、旗と閾値が部品に届く |
 | `flags_and_thresholds_reach_the_part_from_an_enumerated_adapter`（`sync-request`） | 列挙した adapter からも同じ値が届く |
 | `strict_compliance_flag_narrows_the_adapter_queries` | 旗の有無で、許可の集合の外の機能 ID の答えだけが変わる |

@@ -4,7 +4,7 @@
 //!
 //! 既定の本体（宣言の照らし、空の宣言の素通し、空でない宣言の拒否）と、試験用の device の上書き（宣言の照らし・
 //! 能力の問合せへの当て・印への要求の列・拒否で通し番号が進まないこと）と、試験用の device の queue の
-//! `dispatch_ex`・`dispatch`・`dispatch_checked` が印の要求の列を当て直すことを固定する。
+//! `dispatch_ex`・`dispatch`・`dispatch_checked`・`dispatch_prechecked` が印の要求の列を当て直すことを固定する。
 
 use std::cell::Cell;
 
@@ -287,13 +287,16 @@ fn stub_checked_version_checks_operands_then_requirements() {
     );
 }
 
-/// 印の要求の列を当て直す 3 つの口の結果を、同じ記録先で順に返す。
-fn record_all(q: &dyn CommandQueue, p: &PipelineHandle) -> [Result<(), ContractError>; 3] {
+/// 印の要求の列を当て直す 4 つの口の結果を、同じ記録先で順に返す。
+fn record_all(q: &dyn CommandQueue, p: &PipelineHandle) -> [Result<(), ContractError>; 4] {
     let mut encoder = q.create_encoder();
     let a = q.dispatch_ex(&mut encoder, p, &[], &[], [1, 1, 1], [1, 1, 1], &[]);
     let b = q.dispatch(&mut encoder, p, &[], [1, 1, 1]);
     let c = q.dispatch_checked(&mut encoder, p, &[], &[], &[], [1, 1, 1], [1, 1, 1], &[]);
-    [a, b, c]
+    let e = q.check_bindings(p, &[], &[], &[]).and_then(|checked| {
+        q.dispatch_prechecked(&mut encoder, &checked, [1, 1, 1], [1, 1, 1], &[])
+    });
+    [a, b, c, e]
 }
 
 #[test]

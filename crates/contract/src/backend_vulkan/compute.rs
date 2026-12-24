@@ -2230,7 +2230,7 @@ pub(super) mod tests {
 ///
 /// 下位の作成へ進める入力は、門が通す固定の語の列と入口名だけにする。
 #[cfg(test)]
-mod pipeline_device_tests {
+pub(super) mod pipeline_device_tests {
     use std::time::{Duration, Instant};
 
     use fandhe_silicon_core::capability::BackendKind;
@@ -2268,12 +2268,15 @@ mod pipeline_device_tests {
         }
     }
 
-    fn create(d: &VulkanDevice, slots: &[u32]) -> Result<PipelineHandle, ContractError> {
+    pub(in super::super) fn create(
+        d: &VulkanDevice,
+        slots: &[u32],
+    ) -> Result<PipelineHandle, ContractError> {
         d.create_pipeline(admitted(), &BindingLayout::new(slots.to_vec()))
     }
 
     /// パイプラインの表の件数と、最後に払い出した識別子。
-    fn table_state(d: &VulkanDevice) -> (usize, u64) {
+    pub(in super::super) fn table_state(d: &VulkanDevice) -> (usize, u64) {
         let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
         (table.map.len(), table.last_id)
     }
