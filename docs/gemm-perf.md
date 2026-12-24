@@ -297,12 +297,13 @@ cargo run --release --manifest-path measure/Cargo.toml -p measure-gemm-perf --lo
 | -------- | ------------ |
 | 計画の順に起動し、記録を残す | `children_run_in_the_planned_order` |
 | 腕ごとの実行ファイル・引数・環境 | `each_arm_gets_its_own_program_and_kernel_settings` |
-| 流す前の確かめで落ちたら、何も起動しない | `nothing_starts_when_a_gate_cell_is_missing`・`nothing_starts_when_an_artifact_digest_differs`・`nothing_starts_when_a_reference_digest_differs`・`nothing_starts_when_the_perf_directory_exists`・`nothing_starts_when_a_path_or_run_id_is_invalid` |
+| 流す前の確かめで落ちたら、何も起動しない | `nothing_starts_when_a_gate_cell_is_missing`・`nothing_starts_when_an_artifact_digest_differs`・`nothing_starts_when_a_reference_digest_differs`・`nothing_starts_when_the_runs_directory_is_missing`・`nothing_starts_when_the_perf_directory_exists`・`nothing_starts_when_a_path_or_run_id_is_invalid` |
 | 前の断面の読み直しは 1 回だけ | `probe_failure_waits_once_then_stops`・`probe_recovery_continues` |
-| 条件の外れと後の断面の失敗は、待たずに止める | `battery_power_stops_without_waiting`・`a_bad_snapshot_after_the_row_stops_without_retrying` |
-| 子の異常で止め、後の子を起動しない | `failed_child_stops_the_session`・`timed_out_child_stops_the_session`・`missing_output_stops_the_session`・`mismatched_output_stops_the_session`・`kernel_digest_mismatch_stops_the_session`・`gpu_time_on_a_wgpu_arm_is_rejected` |
+| 条件の外れと後の断面の失敗は、待たずに止める | `battery_power_stops_without_waiting`・`a_bad_snapshot_after_the_row_stops_without_retrying`・`a_bad_condition_after_the_row_stops_the_session` |
+| 子の異常で止め、後の子を起動しない | `failed_child_stops_the_session`・`timed_out_child_stops_the_session`・`missing_output_stops_the_session`・`mismatched_output_stops_the_session`・`kernel_digest_mismatch_stops_the_session`・`gpu_time_on_a_wgpu_arm_is_rejected`・`oversized_or_non_file_output_stops_the_session` |
+| 出力のファイル・行の記録・標準出力の書き込みの失敗は `io` で止める | `an_existing_output_or_row_file_stops_with_io`・`a_failing_standard_output_stops_with_io` |
 | 許容差の外れでは止めない | `tolerance_miss_does_not_stop_the_session` |
-| 回の終わりの照らし直し | `changed_program_is_found_at_the_end` |
+| 回の終わりの照らし直し | `changed_program_is_found_at_the_end`・`changed_plan_is_found_at_the_end` |
 | 標準出力はパスと sha256 と計測の標本を出さない | `stdout_has_no_paths_or_values` |
 | 引数の欠けは終了コード 2 で、何も書かない | `bin_run_argument_errors_exit_with_two` |
 

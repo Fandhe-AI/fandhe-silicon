@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use fixture::{ARM_NAMES, Fixture, ROW, cell_id, hex, probe_output, serial};
 use measure_gemm_perf::error::ToolError;
 use measure_gemm_perf::plan::{Plan, PlanKind};
-use measure_gemm_perf::session::SessionSummary;
+use measure_gemm_perf::session::{SessionSummary, run_session};
+use measure_perf::jsonread;
 
 /// 止まった回: 固定の語と番号の `stopped.json` があり、`finished.json` が無く、子は `started` 個。
 fn assert_stopped(f: &Fixture, reason: &str, index: u32, started: usize) {
@@ -195,16 +196,30 @@ fn nothing_starts_when_the_perf_directory_exists() {
 }
 
 #[test]
+fn nothing_starts_when_the_runs_directory_is_missing() {
+    let _guard = serial();
+    let f = Fixture::new("no-runs", PlanKind::Rehearsal);
+    fs::remove_dir(f.config.session_dir.join("runs")).unwrap();
+    assert!(matches!(assert_nothing_started(&f), ToolError::Session(_)));
+    assert!(!f.perf("").exists());
+}
+
+#[test]
 fn nothing_starts_when_a_path_or_run_id_is_invalid() {
     let _guard = serial();
     let mut f = Fixture::new("invalid", PlanKind::Rehearsal);
     let plan = f.config.plan.clone();
     f.config.plan = "plan.json".into();
     assert!(matches!(assert_nothing_started(&f), ToolError::Usage(_)));
+    assert!(!f.perf("").exists());
     f.config.plan = plan;
     f.config.run_prefix = "a/b".to_owned();
     assert!(matches!(assert_nothing_started(&f), ToolError::Session(_)));
+    assert!(f.perf("plan.json").is_file());
     assert!(!f.perf("stopped.json").exists());
+    // `perf/` が残るので、前置きを直しても同じ回のディレクトリは使えない。
+    f.config.run_prefix = "t".to_owned();
+    assert!(matches!(assert_nothing_started(&f), ToolError::Session(_)));
 }
 
 #[test]
@@ -261,6 +276,27 @@ fn a_bad_snapshot_after_the_row_stops_without_retrying() {
     assert!(!f.perf(&format!("rows/{ROW}.json")).exists());
 }
 
+#[test]
+fn a_bad_condition_after_the_row_stops_the_session() {
+    let _guard = serial();
+    let cases = [
+        ("battery", false, false, "power"),
+        ("ac", true, false, "low-power-mode"),
+        ("ac", false, true, "thermal"),
+    ];
+    let good = probe_output("ac", false, false);
+    for (power, low_power, thermal, reason) in cases {
+        let mut f = Fixture::new("after-condition", PlanKind::Rehearsal);
+        let bad = probe_output(power, low_power, thermal);
+        f.set_probe(&format!(
+            "if [ -e \"$d/second\" ]; then {bad}; exit 0; fi\n: > \"$d/second\"\n{good}"
+        ));
+        assert_stopped(&f, reason, 3, 4);
+        assert_eq!(f.probes(), 2, "{reason}");
+        assert!(!f.perf(&format!("rows/{ROW}.json")).exists(), "{reason}");
+    }
+}
+
 /// `g2` のときだけ `action` を流す子。
 fn on_second_arm(f: &mut Fixture, action: &str) {
     f.set_programs(&format!("case \"$cell\" in g2-*) {action} ;; esac"));
@@ -311,6 +347,59 @@ fn mismatched_output_stops_the_session() {
 }
 
 #[test]
+fn oversized_or_non_file_output_stops_the_session() {
+    let _guard = serial();
+    let mut f = Fixture::new("output-kind", PlanKind::Rehearsal);
+    on_second_arm(
+        &mut f,
+        "/bin/mkdir \"$FANDHE_SILICON_GEMM_PERF_OUTPUT\"; exit 0",
+    );
+    assert_stopped(&f, "output-invalid", 1, 2);
+
+    let f = Fixture::new("output-size", PlanKind::Rehearsal);
+    let padded = format!("{{{}", " ".repeat(jsonread::MAX_BYTES));
+    let head = "{\"schema\":";
+    f.edit_line("g1", head, &format!("{padded}{}", &head[1..]));
+    assert_stopped(&f, "output-invalid", 0, 1);
+    // 作業ディレクトリは残るので、大きいファイルだけ消す。
+    fs::remove_file(f.dir.join(format!("lines/{}.json", cell_id("g1")))).unwrap();
+    fs::remove_file(f.perf(&format!("raw/t-{}-r1.json", cell_id("g1")))).unwrap();
+}
+
+#[test]
+fn an_existing_output_or_row_file_stops_with_io() {
+    let _guard = serial();
+    let mut f = Fixture::new("io-stdout", PlanKind::Rehearsal);
+    let next = format!("perf/stdout/t-{}-r1.txt", cell_id("g2"));
+    f.set_programs(&format!(
+        "case \"$cell\" in g1-*) : > \"$d/session/{next}\" ;; esac"
+    ));
+    assert_stopped(&f, "io", 1, 1);
+
+    let mut f = Fixture::new("io-row", PlanKind::Rehearsal);
+    f.set_programs(&format!(
+        "case \"$cell\" in g7-*) : > \"$d/session/perf/rows/{ROW}.json\" ;; esac"
+    ));
+    assert_stopped(&f, "io", 3, 4);
+}
+
+#[test]
+fn a_failing_standard_output_stops_with_io() {
+    let _guard = serial();
+    let f = Fixture::new("io-out", PlanKind::Rehearsal);
+    // 長さ 0 の書き先は、最初の 1 行で失敗する。
+    let mut empty: [u8; 0] = [];
+    let result = run_session(&f.config, |_| None, &mut empty.as_mut_slice());
+    assert!(matches!(result, Err(ToolError::Session(_))));
+    assert_eq!(
+        fs::read_to_string(f.perf("stopped.json")).unwrap(),
+        r#"{"schema":"gemm-perf-stopped/1","reason":"io","index":0}"#
+    );
+    assert!(!f.perf("finished.json").exists());
+    assert_eq!(f.calls().len(), 1);
+}
+
+#[test]
 fn kernel_digest_mismatch_stops_the_session() {
     let _guard = serial();
     let f = Fixture::new("kernel", PlanKind::Rehearsal);
@@ -345,6 +434,14 @@ fn changed_program_is_found_at_the_end() {
     let mut f = Fixture::new("changed", PlanKind::Rehearsal);
     // 実行中のスクリプト自身ではなく、もう一方の実行ファイルを書き換える。
     f.set_programs("case \"$cell\" in g7-*) echo '# changed' >> \"$d/wgpu.sh\" ;; esac");
+    assert_stopped(&f, "artifact-changed", 3, 4);
+}
+
+#[test]
+fn changed_plan_is_found_at_the_end() {
+    let _guard = serial();
+    let mut f = Fixture::new("changed-plan", PlanKind::Rehearsal);
+    f.set_programs("case \"$cell\" in g7-*) echo >> \"$d/plan.json\" ;; esac");
     assert_stopped(&f, "artifact-changed", 3, 4);
 }
 
