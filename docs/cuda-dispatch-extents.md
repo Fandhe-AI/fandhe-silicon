@@ -13,12 +13,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 上限の値の関数 | `crates/contract/src/backend_cuda.rs` の `max_immediate_size`。device が保持する compute capability と driver の版から作る。device に触らない | `git grep -n -F "fn max_immediate_size(" -- crates/contract/src/backend_cuda.rs` |
 | 照らしの関数 | 同じファイルの `check_dispatch_extents`。device に触らない | `git grep -n -F "fn check_dispatch_extents(" -- crates/contract/src/backend_cuda.rs` |
-| 呼び出し | `dispatch_ex` の中の、`check_dispatch_dims` の直後・`check_dispatch_record` の前の 1 か所。束縛の確保の長さは `buffer_len: entry.allocation_len` で渡す | `git grep -n -F -e "check_dispatch_extents(" -e "buffer_len: entry.allocation_len" -- crates/contract/src/backend_cuda.rs` |
+| 整列の照らし | 同じファイルの `check_constant_alignment`。共通の `validate_constant_alignment` を呼び、文に `dispatch_ex: ` を前置する。device に触らない | `git grep -n -F "fn check_constant_alignment(" -- crates/contract/src/backend_cuda.rs` |
+| 呼び出し | `dispatch_ex` の中の、`check_dispatch_dims`・`check_constant_alignment` の直後、`check_dispatch_record` の前の 1 か所。束縛の確保の長さは `buffer_len: entry.allocation_len` で渡す | `git grep -n -F -e "check_dispatch_extents(" -e "buffer_len: entry.allocation_len" -- crates/contract/src/backend_cuda.rs` |
 | 試験 | 同じファイルの `dispatch_extent_tests` module。device に触らない | 下の「確かめ方」 |
 
 ## `offset` と定数の合計の照らし（1/3）
 
-`dispatch_ex` の照らす順は、記録先、パイプライン、束縛の各バッファ、束縛の用途（`STORAGE`）、`dispatch_dims`、`offset` と定数の合計（`check_dispatch_extents`）、slot・空の定数・共有メモリ（`check_dispatch_record`）、能力の要求の当て直し。拒否は記録先を変えない。
+`dispatch_ex` の照らす順は、記録先、パイプライン、束縛の各バッファ、束縛の用途（`STORAGE`）、`dispatch_dims`、定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・空の定数・共有メモリ（`check_dispatch_record`）、能力の要求の当て直し。拒否は記録先を変えない。
 
 上限の値（1 回の `dispatch_ex` に渡す定数の `bytes` の長さの合計）:
 
@@ -31,6 +32,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 入力 | 返す値 | 試験 |
 | ---- | ------ | ---- |
+| 定数の長さが、1 件でも 4 の倍数でない | 最初の 1 件の `constant slot <slot> has <長さ> bytes, which is not a multiple of 4` | `a_constant_whose_length_is_not_a_multiple_of_four_is_rejected_with_its_slot` |
 | `offset` が確保の長さ以下 | 通る | `an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot` |
 | `offset` が確保の長さを超える最初の束縛 | `binding slot <slot> offset exceeds the buffer length` | 同上 |
 | 合計が上限以下 | 通る | `constants_pass_up_to_the_limit_in_total_and_one_more_byte_is_rejected` |
@@ -47,7 +49,7 @@ device に触る既存の試験 `dispatch_ex_adds_the_offset_to_the_pointer` は
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_extent_tests
 ```
 
-4 件が通る。
+5 件が通る。
 
 ## device の要る試験（2/3）
 
@@ -59,7 +61,8 @@ device に触る試験は `crates/contract/src/backend_cuda.rs` の `dispatch_ex
 | ---- | ------------ | -------- |
 | `slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected` | `scale`（引数は出力・入力・定数 3 件）。配置の `slots` は `[4, 1, 3, 0, 2]`。束縛と定数を slot の昇順でない順で渡して記録し、続けて同じ記録先に、配置に無い slot 9 の束縛を足した `dispatch_ex` と、slot 0 の束縛を 2 回渡した `dispatch_ex` | 2 つ目は `dispatch_ex: slot 9 is not in the binding layout`、3 つ目は `dispatch_ex: duplicate slot in dispatch: 0` の `InvalidArgument`。記録は 1 件のまま。投入した 1 つ目の出力が host の計算とビットで一致 |
 | `an_offset_past_the_buffer_is_rejected_before_recording` | `diff`。64 バイトのバッファに `offset` 65 と `u64::MAX`、続けて同じ記録先に `offset` 64 | 65 と `u64::MAX` は `dispatch_ex: binding slot 2 offset exceeds the buffer length` の `InvalidArgument` で、記録は 0 件のまま。64 は記録され、投入の後の差が 64 |
-| `constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected` | `take_constants`（`L` バイトの構造体を値で受ける）。`L` バイトの定数 1 件と、続けて同じ記録先に `L + 1` バイトの定数 1 件 | `L` は記録・投入・`wait_blocking` が `Ok`。`L + 1` は `dispatch_ex: constants total <L + 1> bytes exceeds the limit of <L> bytes` の `InvalidArgument` で、記録は 1 件のまま。`constant limit=<L>` の 1 行を出力する |
+| `a_constant_that_fits_a_two_byte_parameter_is_rejected_before_recording` | `add_short`（ポインタの出力と 2 バイト・4 バイトの引数）に 2 バイトの定数を渡し、続けて同じ記録先に 4 バイトの定数だけの `scale` | 1 つ目は `dispatch_ex: constant slot 1 has 2 bytes, which is not a multiple of 4` の `InvalidArgument` で、記録は 0 件のまま。2 つ目は記録・投入が通り、出力が host の計算とビットで一致 |
+| `constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected` | `take_constants`（`L` バイトの構造体を値で受ける）。`L` バイトの定数 1 件と、続けて同じ記録先に `L + 1` バイトと `L + 4` バイトの定数を 1 件ずつ | `L` は記録・投入・`wait_blocking` が `Ok`。`L + 1` は `dispatch_ex: constant slot 0 has <L + 1> bytes, which is not a multiple of 4`、`L + 4` は `dispatch_ex: constants total <L + 4> bytes exceeds the limit of <L> bytes` の `InvalidArgument` で、記録は 1 件のまま。`constant limit=<L>` の 1 行を出力する |
 | `constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole` | `copy_ends`（ポインタの出力と `L - 8` バイトの構造体）。8 バイトの出力と、先頭と末尾の語が互いに違う `L - 8` バイトの定数 1 件 | 書き出した 2 語が、渡した定数の先頭・末尾の語と同じ |
 
 | 項目 | 値 |
@@ -74,7 +77,7 @@ device に触る試験は `crates/contract/src/backend_cuda.rs` の `dispatch_ex
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::dispatch_extent_device_tests
 ```
 
-4 件が `ignored` と数えられる。
+5 件が `ignored` と数えられる。
 
 ## 完了の条件の確かめ（3/3）
 
