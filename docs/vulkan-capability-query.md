@@ -154,3 +154,35 @@ make verify + build-profiles (macos-latest)	pass
 | `keys_without_a_row_are_unlisted` | 鍵の数から差し引く行の数が 5 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests::keys_without_a_row` |
 | `no_key_returns_s3_or_above` | 2 つの鍵だけ `S2` も許し、`S3` 以上はどの鍵でも許さない | 同左の `no_key_returns` |
 | `backend_vulkan_capability.rs` の `#[ignore]` | 3 本 | `grep -c '^#\[ignore' crates/contract/tests/backend_vulkan_capability.rs` |
+
+## 今の値の補い（base 6e79e76f）
+
+`VulkanDevice` が答える値の鍵の追加分（TASK-1260）。`open_device` が物理 device の上限から写した値を `VulkanDevice` が持ち、問合せはその値を返す。
+
+| 値の鍵 | 前の `query_value` の答え | 今の答えの値（`VkPhysicalDeviceLimits` の欄） |
+| --- | --- | --- |
+| `limit:max_compute_invocations_per_workgroup` | `UNLISTED_LIMIT_VALUE_QUERY` | `maxComputeWorkGroupInvocations` |
+| `limit:max_compute_workgroup_size_x` | 同上 | `maxComputeWorkGroupSize[0]` |
+| `limit:max_compute_workgroup_size_y` | 同上 | `maxComputeWorkGroupSize[1]` |
+| `limit:max_compute_workgroup_size_z` | 同上 | `maxComputeWorkGroupSize[2]` |
+
+- 4 つの答えは段階 `S2`・根拠 `RuntimeApi`。ほかの値の鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
+- 4 つのどれかが 0 の上限には、`workgroup_limits` が該当の欄の名前を含む `DeviceUnavailable` を返し、`open_device` はそのエラーをそのまま返す。
+
+| 確かめること | 試験 |
+| --- | --- |
+| 4 つの鍵の値と根拠、残りの 53 件が `None` | `four_keys_answer_and_the_rest_do_not` |
+| 0 の値を含む上限が `DeviceUnavailable` になる | `a_zero_is_device_unavailable` |
+| 開いた device の 4 つの答えが独立に読んだ上限と一致し、`query_ex` とも等しい（device が要る） | `limits_of_an_opened_device_follow_an_independent_query` |
+
+device の要らない 2 本を流すコマンド。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan --lib workgroup_limit_tests
+```
+
+device の要る 1 本を流すコマンド。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan --lib limits_of_an_opened_device_follow_an_independent_query -- --ignored
+```
