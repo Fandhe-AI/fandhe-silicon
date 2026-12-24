@@ -1,10 +1,10 @@
-# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）の所在と本リポの現状
+# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）の所在と本リポの現状
 
-TASK-1586 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りの所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1586。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1586・TASK-1587。ポインタのみ）。内容・理由・経緯は本書に置かない。
 
 ## 鍵と階の型（2/6）
 
