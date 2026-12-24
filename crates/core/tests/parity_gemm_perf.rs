@@ -589,6 +589,76 @@ fn json_line_has_the_fixed_keys_in_order() {
 }
 
 #[test]
+fn unreadable_reference_is_rejected() {
+    in_children("unreadable_reference_is_rejected", 1, |_| {
+        let mut f = Fixture::new();
+        let absent = f.scratch.0.join("absent.bin");
+        f.set(PERF_REFERENCE_ENV, Some(absent.into_os_string()));
+        let (r, calls) = f.run(|_| {});
+        assert!(matches!(r.unwrap_err(), PerfCellError::ReferenceUnreadable));
+        assert_eq!(calls, 0);
+        assert!(!f.output().exists());
+    });
+}
+
+/// 2 つの検査に同時に落ちる指定で、`docs/gemm-perf.md` の順の先の検査が返ることを確かめる。
+#[test]
+fn earlier_check_wins() {
+    in_children("earlier_check_wins", 7, |case| {
+        let mut f = Fixture::new();
+        let mut build = PerfBuild::Release;
+        match case {
+            // 2 度目の拒否と、受けるセルか。
+            0 => {
+                f.run(|_| {}).0.unwrap();
+                fs::remove_file(f.output()).unwrap();
+                let other = gate_cells()
+                    .iter()
+                    .find(|c| !c.is_supplementary())
+                    .unwrap()
+                    .id();
+                f.set(PERF_CELL_ENV, Some(other.into()));
+            }
+            // ビルドの種類と、検証レイヤー。
+            1 => {
+                build = PerfBuild::Debug;
+                f.set(DEBUG_LAYER_ENV, Some("1".into()));
+            }
+            // 回数と、パス。
+            2..=4 => {
+                f.set(PERF_COUNTS_ENV, Some("bad".into()));
+                match case {
+                    2 => f.set(PERF_REFERENCE_ENV, Some("relative.bin".into())),
+                    3 => f.set(PERF_OUTPUT_ENV, Some("relative.json".into())),
+                    _ => fs::write(f.output(), "keep").unwrap(),
+                }
+            }
+            // 結果のパスと、参照の読み込み。
+            _ => {
+                let absent = f.scratch.0.join("absent.bin");
+                f.set(PERF_REFERENCE_ENV, Some(absent.into_os_string()));
+                if case == 5 {
+                    f.set(PERF_OUTPUT_ENV, Some("relative.json".into()));
+                } else {
+                    fs::write(f.output(), "keep").unwrap();
+                }
+            }
+        }
+        let (r, calls) = f.run_as(build, |_| {});
+        let e = r.unwrap_err();
+        let expected = match case {
+            0 => matches!(e, PerfCellError::AlreadyRanInProcess),
+            1 => matches!(e, PerfCellError::DebugBuild),
+            2..=4 => matches!(e, PerfCellError::InvalidCounts),
+            5 => matches!(e, PerfCellError::InvalidPath),
+            _ => matches!(e, PerfCellError::OutputExists),
+        };
+        assert!(expected, "case {case}: {e:?}");
+        assert_eq!(calls, 0);
+    });
+}
+
+#[test]
 fn second_run_in_process_is_rejected() {
     in_children("second_run_in_process_is_rejected", 1, |_| {
         let f = Fixture::new();

@@ -24,6 +24,8 @@
 | 回数は厳格に読み、合計は `MAX_PERF_SUBMISSIONS` まで | `counts_are_parsed_strictly` |
 | パスは絶対パスに限り、結果のパスに何か在れば断る | `relative_paths_are_rejected`・`existing_output_is_not_overwritten` |
 | 参照は長さ、sha256 の順に照らす | `reference_length_is_checked_before_digest`・`reference_digest_mismatch_is_rejected` |
+| 読めない参照は `ReferenceUnreadable` | `unreadable_reference_is_rejected` |
+| 2 つの検査に落ちる指定は、「検査の順」の先のエラーを返す | `earlier_check_wins` |
 | 腕のエラーと戻り値の形の違いは、ファイルを書かずに返す | `arm_error_is_propagated_and_no_file_is_written`・`submission_count_must_match`・`mixed_gpu_times_are_rejected`・`wrong_output_length_is_rejected` |
 | 腕の実行中に結果のパスに作られたファイルは上書きせず、`WriteFailed` を返す | `file_created_while_arm_runs_is_not_overwritten` |
 | `T1` の外れはエラーにせず、件数を書く | `perturbed_output_is_reported_not_rejected` |
