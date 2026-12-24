@@ -300,3 +300,201 @@ mod tests {
         );
     }
 }
+
+/// GL の模擬の部品と、ほかの背後実装の小さい部品を、束ねた instance に渡して確かめる。
+#[cfg(test)]
+mod bundled_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use fandhe_silicon_core::adapter::{AdapterOptions, no_adapters_found};
+    use fandhe_silicon_core::backend_set::BackendSet;
+    use fandhe_silicon_core::instance::{BackendError, Instance, InstanceDescriptor, SyncInstance};
+
+    use super::super::simulation::{Call, EglCall, SimulatedMarks, Simulation, When};
+    use super::super::values::{GlValues, SAMPLE};
+    use super::*;
+    use crate::instance::BundledInstance;
+    use crate::instance::part::PartCtor;
+
+    /// GL でない側の部品。自分と同じ中身の adapter を 1 つ返す。
+    struct Metal(AdapterInfo);
+
+    impl BackendPart for Metal {
+        fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
+            Ok(vec![Arc::new(Metal(self.0.clone()))])
+        }
+    }
+
+    impl Capabilities for Metal {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            unreachable!()
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+    }
+
+    impl AdapterPart for Metal {
+        fn info(&self) -> &AdapterInfo {
+            &self.0
+        }
+
+        fn fits(&self, _: PowerPreference) -> bool {
+            unreachable!()
+        }
+
+        fn create_device(
+            &self,
+            _: DeviceRequest,
+            _: PartContext,
+        ) -> Result<Box<dyn Device>, ContractError> {
+            unreachable!()
+        }
+    }
+
+    /// 束ねた instance と、GL の部品を作った回数。
+    struct Bundle {
+        instance: BundledInstance,
+        gl_parts: Arc<AtomicUsize>,
+    }
+
+    /// Metal と GL を持つビルドで `requested` の instance を作る。`gl` が `Err` なら GL の部品を作れない。
+    fn bundle(requested: BackendSet, gl: Result<&Arc<SimulatedMarks>, &'static str>) -> Bundle {
+        let gl_parts = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&gl_parts);
+        let source = gl.map(Arc::clone);
+        let gl_ctor: Box<PartCtor> = Box::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let source = Arc::clone(source.as_ref().map_err(|reason| (*reason).to_owned())?);
+            Ok(Arc::new(GlPart::new(source)))
+        });
+        let metal_ctor: Box<PartCtor> = Box::new(|_| {
+            let info = AdapterInfo::new(BackendKind::Metal, DeviceType::IntegratedGpu);
+            Ok(Arc::new(Metal(info)))
+        });
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = requested;
+        // 部品の順は列挙の順に効かないことを見るため、GL を先に渡す。
+        let instance = BundledInstance::from_parts(
+            &descriptor,
+            BackendSet::METAL.union(BackendSet::GL),
+            &[
+                (BackendKind::Gl, &*gl_ctor),
+                (BackendKind::Metal, &*metal_ctor),
+            ],
+        )
+        .unwrap();
+        Bundle { instance, gl_parts }
+    }
+
+    fn marks(simulation: Simulation, version: Option<&'static str>) -> Arc<SimulatedMarks> {
+        Arc::new(SimulatedMarks {
+            simulation,
+            values: GlValues {
+                version,
+                ..SAMPLE.gl
+            },
+        })
+    }
+
+    fn supported() -> Arc<SimulatedMarks> {
+        marks(Simulation::new(), SAMPLE.gl.version)
+    }
+
+    /// 列挙した adapter の背後実装の列と、列挙の失敗。
+    fn listed(instance: &BundledInstance) -> (Vec<BackendKind>, Vec<BackendError>) {
+        let list = instance.enumerate_adapters().unwrap();
+        let backends = list
+            .adapters
+            .iter()
+            .map(|adapter| adapter.info().backend)
+            .collect();
+        (backends, list.errors)
+    }
+
+    /// 条件を指定しないで選んだ adapter の背後実装。
+    fn selected(instance: &BundledInstance) -> Result<BackendKind, ContractError> {
+        instance
+            .request_adapter(&AdapterOptions::default())
+            .map(|adapter| adapter.info().backend)
+    }
+
+    fn unavailable(reason: &str) -> BackendError {
+        BackendError::new(
+            BackendKind::Gl,
+            ContractError::DeviceUnavailable(reason.to_owned()),
+        )
+    }
+
+    // GL-2
+    #[test]
+    fn a_set_without_gl_builds_lists_and_selects_no_gl() {
+        let source = supported();
+        let bundle = bundle(BackendSet::METAL, Ok(&source));
+        assert_eq!(bundle.instance.backends(), BackendSet::METAL);
+        assert_eq!(listed(&bundle.instance), (vec![BackendKind::Metal], vec![]));
+        assert_eq!(selected(&bundle.instance), Ok(BackendKind::Metal));
+        assert_eq!(bundle.gl_parts.load(Ordering::Relaxed), 0);
+        assert_eq!(source.simulation.log(), []);
+    }
+
+    // GL-2
+    #[test]
+    fn a_gl_only_set_lists_the_gl_adapter_alone() {
+        let source = supported();
+        let bundle = bundle(BackendSet::GL, Ok(&source));
+        assert_eq!(bundle.instance.backends(), BackendSet::GL);
+        assert_eq!(listed(&bundle.instance), (vec![BackendKind::Gl], vec![]));
+    }
+
+    #[test]
+    fn the_gl_adapter_is_listed_last() {
+        let source = supported();
+        let bundle = bundle(BackendSet::all(), Ok(&source));
+        assert_eq!(
+            listed(&bundle.instance),
+            (vec![BackendKind::Metal, BackendKind::Gl], vec![])
+        );
+        assert_eq!(selected(&bundle.instance), Ok(BackendKind::Metal));
+        assert_eq!(bundle.gl_parts.load(Ordering::Relaxed), 1);
+    }
+
+    // GL-4
+    #[test]
+    fn a_gl_part_that_cannot_be_built_leaves_the_others() {
+        let bundle = bundle(BackendSet::all(), Err("boom"));
+        assert_eq!(bundle.instance.backends(), BackendSet::METAL);
+        assert_eq!(bundle.instance.backend_errors(), [unavailable("boom")]);
+        assert_eq!(listed(&bundle.instance), (vec![BackendKind::Metal], vec![]));
+        assert_eq!(selected(&bundle.instance), Ok(BackendKind::Metal));
+    }
+
+    // GL-4
+    #[test]
+    fn a_version_below_the_minimum_lists_no_gl_adapter_and_is_not_a_failure() {
+        let source = marks(Simulation::new(), Some("3.2.0"));
+        let both = bundle(BackendSet::all(), Ok(&source)).instance;
+        assert_eq!(both.backends(), BackendSet::METAL.union(BackendSet::GL));
+        assert_eq!(both.backend_errors(), []);
+        assert_eq!(listed(&both), (vec![BackendKind::Metal], vec![]));
+        let alone = bundle(BackendSet::GL, Ok(&source)).instance;
+        assert_eq!(listed(&alone), (vec![], vec![]));
+        assert_eq!(selected(&alone), Err(no_adapters_found(BackendKind::Gl)));
+    }
+
+    #[test]
+    fn a_missing_mark_is_reported_with_the_other_adapters() {
+        let simulation =
+            Simulation::new().failing(Call::Egl(EglCall::MakeCurrent), When::Always, 0x3009);
+        let source = marks(simulation, SAMPLE.gl.version);
+        let bundle = bundle(BackendSet::all(), Ok(&source));
+        assert_eq!(
+            listed(&bundle.instance),
+            (
+                vec![BackendKind::Metal],
+                vec![unavailable("simulated eglMakeCurrent failed: 0x3009")]
+            )
+        );
+    }
+}
