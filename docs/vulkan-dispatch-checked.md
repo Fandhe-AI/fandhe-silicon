@@ -74,6 +74,22 @@ dispatch-checked op=<gemm-m0|c5|c6|c7|c8-overflow> code=<C5|C6|C7|C8> dispatch_e
 
 確かめ方は上の「確かめ方」と同じコマンドで、device に触らない 2 件が通り、ignored が 9 件になる（`--ignored` は付けない）。
 
+## 組を作る操作と使う操作（補い 1/1）
+
+背後実装は `check_bindings`・`dispatch_prechecked` を上書きせず、既定の本体（[dispatch-prechecked-default](dispatch-prechecked-default.md)）を使う。`dispatch_prechecked` は、組を作った時点の容量・上限を照らし直さず、`dispatch_ex` を 1 回呼ぶ。いずれも device の要る試験で、ignore 属性付き。パイプラインは、何もしない compute の入口（slot 0〜2・`LocalSize` `[1, 1, 1]`）から `create_pipeline` で作る。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `prechecked_set_keeps_the_allocated_sizes_and_the_device_limit` | 16・64 バイトのバッファを、後ろの slot を先に並べて束縛する | 組が持つ容量は束縛の並びの順にバッファの大きさ、上限は `max_buffer_bytes()`、device の識別子はパイプラインのもの。包みの数 0 |
+| `prechecked_rejections_equal_dispatch_checked_without_calling_dispatch_ex` | 違反の宣言 9 通り（容量の不足 3〔1 つは上限ちょうどの宣言〕・上限を 1 バイト超える・長さ 0・大きさのあふれ・offset の整列・定数の長さ・宣言に無い slot）。後ろの 5 通りは存在しないハンドルを束縛する | `check_bindings` と `dispatch_checked` の戻りが同じ全文の `InvalidArgument`。包まない queue も同じ。包みの数 0 |
+| `prechecked_set_records_twice_and_completes` | 16・64 バイトのバッファと 8 バイトの定数の組を 1 回作り、`dispatch_prechecked` に 2 回渡す。続けて大きさ `[0, 1, 1]` で渡す | 1 回ごとに包みの数が 1 増える。大きさ 0 は `dispatch_ex` の `InvalidArgument`（`dispatch_dims contains zero`）が値のまま返る。投入して完了する |
+| `prechecked_use_rejects_a_handle_size_that_differs_from_the_allocation` | 16 バイトの確保の識別子に、大きさ 8・64・`u64::MAX` を付けたハンドル | `check_bindings` は通り、`dispatch_prechecked` が `InvalidArgument`（`buffer handle size does not match the buffer length`）。同じ記録先に正しい組を続けて記録し、投入して完了する |
+| `prechecked_use_rejects_a_pipeline_and_a_buffer_of_another_device` | 2 つ目の device のパイプラインの組と、2 つ目の device のバッファの組 | `check_bindings` は通り、`dispatch_prechecked` が `DeviceMismatch` |
+
+device に触らない試験は 2 本を足す。`counting_queue_counts_dispatch_ex_reached_through_a_checked_set` は、偽の queue で上の表の 1・2 行目と同じ照らしを流し、組を 3 回渡すと `dispatch_ex` が 3 回呼ばれることを確かめる。`the_vulkan_backend_does_not_override_the_checked_set_operations` は、`backend_vulkan.rs` に 2 つの操作の上書きが無いことを確かめる。
+
+確かめ方は上の「確かめ方」と同じコマンドで、device に触らない 4 件が通り、ignored が 14 件になる（`--ignored` は付けない）。
+
 ## 段
 
 | 段 | Issue | 内容 |
@@ -82,6 +98,7 @@ dispatch-checked op=<gemm-m0|c5|c6|c7|c8-overflow> code=<C5|C6|C7|C8> dispatch_e
 | 2/4 | #4831 | 容量不足の束縛の C4・上限を 1 バイト超える宣言の C8・上限ちょうどの宣言 |
 | 3/4 | #4832 | 存在しないハンドルを束縛した M=0 の C8・C5・C6・C7・あふれの C8 と陽性対照 |
 | 4/4 | #4835 | 完了の条件の確かめ |
+| 補い 1/1 | #22975 | 組を作る操作と使う操作の試験 |
 
 ## 完了の条件の確かめ（4/4）
 
