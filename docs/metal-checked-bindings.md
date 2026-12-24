@@ -101,3 +101,42 @@ device のある環境では、次を流す。
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib -- --ignored --test-threads=1 check_bindings_ dispatch::a_set_ a_checked_set_ one_set_ generated_operands_
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --test backend_metal_device -- --ignored --test-threads=1 set_through_the_public_device
 ```
+
+## 完了の条件の確かめ（TASK-437 の 4/4）
+
+| 段 | squash | PR |
+| -- | ------ | -- |
+| 1/4 | `36f7396cfb1b3f22aad353b4caf4510dfb4e7b81` | #22991 |
+| 2/4 | `d753d960471d42341d5e0fb0ff83a315a1148fa2` | #22998 |
+| 3/4 | `5d31d8cca4c728dd37877d7de84dc1fc0166cd78` | #23003 |
+
+時点のコミットは `5d31d8cca4c728dd37877d7de84dc1fc0166cd78`。このコミットの上で流したコマンドの結果。
+
+| コマンド | 終了コード | passed / failed / ignored |
+| -------- | ---------- | ------------------------- |
+| 「確かめ方」の 1 つ目（`prechecked_record_tests`・`dispatch_checked_tests`） | 0 | 28 / 0 / 0 |
+| `make darwin-clippy` | 0 | - |
+
+行頭の `#[ignore` の件数。
+
+| ファイル | 件数 |
+| -------- | ---- |
+| `crates/contract/src/backend_metal.rs` | 376 |
+| `crates/contract/tests/backend_metal_device.rs` | 63 |
+
+数えたコマンドは次のとおり。
+
+```sh
+git grep -cE '^ *#\[ignore' 5d31d8cca4c728dd37877d7de84dc1fc0166cd78 -- crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_device.rs
+```
+
+main の push の CI（`ci.yml`）の run。
+
+| 項目 | 値 |
+| ---- | -- |
+| run | `51570441706` |
+| headSha | `5d31d8cca4c728dd37877d7de84dc1fc0166cd78` |
+| 結論 | `success` |
+| 3/4 の squash が headSha の祖先か（`git merge-base --is-ancestor`） | 祖先（終了コード 0） |
+
+device の要る試験は流していない。
