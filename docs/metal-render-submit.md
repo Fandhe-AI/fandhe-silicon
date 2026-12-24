@@ -1,0 +1,176 @@
+# Metal の背後実装の描画の投入（TASK-845）の所在と本リポの現状
+
+Metal の背後実装の `submit_render` について、本リポのコードと試験で観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+関連の頁は [metal-render-draw](./metal-render-draw.md)・[metal-render-encoder](./metal-render-encoder.md)・[metal-render-pipeline](./metal-render-pipeline.md)・[metal-offscreen-target](./metal-offscreen-target.md)。
+
+## 記録の所在
+
+private spec 側の記録に従う（TASK-845。ポインタのみ）。
+
+## 所在
+
+実装は `crates/contract/src/backend_metal.rs`。名前は `git grep -n '<名前>' -- crates/contract` で引く。
+
+| 項目 | 名前 |
+| ---- | ---- |
+| 口 | `MetalDevice` の `GraphicsOps::submit_render` |
+| 門 | `RENDER_EXECUTION_ENABLED` |
+| 受け付けの順の部品 | `render_submit_request`（中で `offscreen_target_request` を通す） |
+| 照らしの部品 | `check_render_buffers`・`check_render_targets`・`reject_wait` |
+| 本体 | `take_render_recording`・`commit_render`・`commit_render_inner` |
+| 記録が持つ使用の一覧 | `RenderRecording` の `used_buffers`（識別子と世代）・`used_targets`（色と、あれば深度の識別子） |
+| 描画先の手放しの遅延 | `TargetTable::destroy`・`TargetTable::take_finished`・`TargetEntry` の `in_flight`・`destroy_offscreen_target`・`release_finished` |
+
+## 製品のビルドの動き（門）
+
+`RENDER_EXECUTION_ENABLED` は `cfg!(test)`。製品のビルドの `submit_render` は先頭で `Unsupported { op: "submit_render", backend: Metal }` を返し、記録先も表も照らさない。
+先へ進むのは、この crate の単体試験のビルドだけ。頂点シェーダーが触る範囲は基盤が保証しない。単体試験が走らせるのは、試験の中の固定のシェーダー。
+
+## 照らす順と拒む値
+
+単体試験のビルドの順。当たった段で止まる。
+
+| 順 | 照らし | 値 |
+| -- | ------ | -- |
+| 1 | ロスト、駆動と `release_finished`、もう 1 度ロスト | `DeviceLost`（記録は表に残る） |
+| 2 | 記録先の device の識別子 | `DeviceMismatch` |
+| 3 | 記録先が持つ拒否の値 | その値の複製 |
+| 4 | 記録先を表から取り除いて `endEncoding`。表に無ければ拒む | `InvalidArgument`（`submit_render: RenderEncoder is not in this device's table`） |
+| 5 | `wait` が空でない | `Unsupported { op: "submit_render", .. }` |
+| 6 | 使ったバッファが生きている（表にある・表の世代・今の世代） | `InvalidArgument`（`submit_render: a recorded buffer was freed before submit`） |
+| 7 | 使う描画先が表にある | `InvalidArgument`（`submit_render: a recorded render target was destroyed before submit`） |
+| 8 | 使うバッファを台帳に照らす（`ResolveLedger::check_submission`） | `InvalidArgument` |
+| 9 | `download_async` の読み戻しの待ち | `InvalidArgument`（`buffer has a download_async read waiting for delivery`） |
+| 10 | 投入済みの表の回収で見つけたロスト | `check_not_lost` の `Err`（`Err` でなければ `BackendFailure`） |
+| 11 | 通し番号が尽きた | `BackendFailure` |
+| 12 | `fault-injection` の門が仕込まれている | `Unsupported { op: "submit_render", .. }`（仕込みは残る） |
+
+- 終わっていない CPU の解決が使うバッファに残るときは、錠の外で待って 6 からやり直す（照らす位置は 9 と 10 の間）
+- 4 で取り除いた記録は、後の段で拒んでも表へ戻さない
+- 拒んだときは command buffer を確定せず、通し番号も登録も進めない
+
+## 錠の順と確定
+
+- 錠の順は、バッファの表 → 描画先の表 → 投入済みの表 → 門（`fault-injection`）→ `commit_hold`。読み戻しの待ちの表の錠は、9 の照らしの間だけ取る
+- バッファの表の錠は 6 から、描画先の表の錠は 7 から、どちらも確定まで放さない
+- 通ったら、投入済みの表への登録、使った各バッファと各描画先の `in_flight` への登録、確定の順に行い、`SubmitToken` を返す
+
+## 描画先の手放し
+
+- 使う投入が終わっていない描画先を `destroy_offscreen_target` すると、表からは消え、テクスチャの手放しは終わった後の `release_finished` まで遅れる
+- 使う投入が終わっていれば、その場で手放す
+- 別の device の handle と、表に無い識別子は何もしない
+- `pending_release_count` はバッファの数で、手放しを遅らせた描画先を数えない
+
+## 試験の一覧と件数
+
+| 場所 | 件数 | `cfg` / feature | device |
+| ---- | ---- | --------------- | ------ |
+| `render_submit_check_tests` | 8（`ignore` 0） | `graphics` | 触らない |
+| `offscreen_target_tests` のうち `destroy_returns_an_unused_resource_at_once`・`destroy_holds_a_resource_in_use_until_its_submissions_finish`・`destroy_of_a_missing_id_does_nothing_and_ids_are_not_reused` | 3 | `graphics` | 触らない |
+| `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
+| `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る） | macOS・`graphics`・`native-blocking-wait` | 要る |
+| `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
+| `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`（製品のビルドの動き） | 1（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
+
+### `render_submit_device_tests` の 15 本
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `each_recording_completes_through_poll_on_complete_and_wait_blocking` | `Recording` の 3 値と `Waiting` の 3 値の 9 通りが完了し、command buffer はどれも `Completed` で `error` を持たない |
+| `a_buffer_freed_after_recording_is_refused` | `draw` を 2 回記録してどちらか一方の頂点バッファを `free` すると `a recorded buffer was freed before submit`。続く新しい記録先の投入は完了する |
+| `a_freed_buffer_is_refused_even_after_its_allocation_is_reused` | `free` の後の `allocate` が同じ枠を使っても、同じ `InvalidArgument` |
+| `a_target_destroyed_after_recording_is_refused` | 色だけの記録先の色、深度つきの記録先の色、同じく深度を `destroy_offscreen_target` すると `a recorded render target was destroyed before submit` |
+| `a_non_empty_wait_is_refused_and_drops_the_recording` | 空でない `wait` は `Unsupported` で、記録先は表に残らない |
+| `foreign_rejected_and_unknown_recordings_are_refused` | 別の device の記録先、拒否の値を持つ記録先、表に無い記録先の拒否 |
+| `a_buffer_with_a_waiting_read_is_refused` | `download_async` の結果が届く前のバッファを使う 2 つ目の記録先は `InvalidArgument`。届いた後の記録先は投入できる |
+| `a_buffer_of_a_held_submission_rejects_uploads_until_completion` | `hold_commits` で終わらせない間の `upload` は `buffer is in use by an unfinished submission`。待ちの後の `upload` は `Ok` |
+| `a_buffer_freed_during_a_held_submission_is_not_reused_until_completion` | `hold_commits` の間の `free` で `test_pending_release_count` が 1 になり、次の `allocate` は別の枠を使う。完了の後の `poll` で 0 になり、`allocate` が元の枠を使う |
+| `a_target_destroyed_during_a_held_submission_is_kept_until_completion` | 投入の間に破棄した色の描画先は、表から消え、テクスチャは完了の後まで手放されない |
+| `a_depth_target_destroyed_during_a_held_submission_is_kept_until_completion` | 同じことを深度の描画先で照らす |
+| `recordings_sharing_a_target_and_a_buffer_complete_in_reverse_order` | 描画先と頂点バッファが同じ 2 つの記録先を後に作った方から投入し、各 `submit_render` の後に compute の `submit` を 1 回行う。4 つの印の `sequence` は 1 ずつ増え、どれも `Complete` |
+| `faults::a_simulated_loss_refuses_the_submission` | 模擬のロストの後は `DeviceLost` で、記録は表に残る |
+| `faults::an_injected_failure_reaches_the_completion` | 差し込んだ失敗が完了の待ちに返り、次の投入は完了する |
+| `faults::an_armed_gate_refuses_the_submission_and_stays_armed` | 門の仕込みがあると `Unsupported` で、仕込みは残り、次の計算の投入が待たされる |
+
+## 確かめ方
+
+device に触らない確かめ。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_submit_check_tests
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib offscreen_target_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+make darwin-clippy
+```
+
+`offscreen_target_tests` は、上の表の 3 本のほかの試験も一緒に走る。
+
+Metal の device のある環境での流し方。下の確かめでは流していない。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics,native-blocking-wait,fault-injection --lib render_submit_device_tests -- --ignored --nocapture --test-threads=1
+```
+
+## 確かめ（4/4）
+
+時点のコミットは `48a00c65`。3 つの段の PR と squash は次のとおり。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #22936 | `ff501b20` |
+| 2/4 | #22951 | `689ef193` |
+| 3/4 | #22983 | `2c3d662c` |
+
+### 件数
+
+`#[test]` と `#[ignore` の属性の行を、3/4 の squash の module の範囲で数える（bash）。
+
+```text
+$ f=crates/contract/src/backend_metal.rs
+$ for m in render_submit_device_tests render_submit_check_tests; do git show "2c3d662c:$f" | awk -v m="$m" '$0 ~ "^ *mod " m " \\{" {match($0, /^ */); end = substr($0, 1, RLENGTH) "}"; on = 1} on {print} on && $0 == end {exit}' | awk -v m="$m" '/^ *#\[test\]/ {t++} /^ *#\[ignore/ {i++} END {print m, "test=" t+0, "ignore=" i+0}'; done
+render_submit_device_tests test=15 ignore=15
+render_submit_check_tests test=8 ignore=0
+```
+
+### device に触らない試験
+
+「確かめ方」の 3 つの `cargo test` の `test result:` の行（順に `render_submit_check_tests`・`offscreen_target_tests`・`backend_metal_no_recording`・`backend_metal_unsafe_count`）。
+
+```text
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 633 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 623 filtered out; finished in 0.01s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+```
+
+`make check`・`make verify`・`make darwin-clippy`・`make deny`・`make deps-check`・`make build-profiles`・`make profile-test-count-check`・`make public-api-check`・`make public-api-sdk-check`・`make wasm-verify` はどれも終了コード 0。
+Metal の device の要る試験は流していない。
+
+### unsafe と依存の差
+
+コメントの行を除く、`unsafe` を含む増減の行の数。続けて出る依存の差（`git diff --stat`）は、3 つとも空。
+
+```text
+$ for c in ff501b20 689ef193 2c3d662c; do echo "$c unsafe=$(git diff -U0 "$c^" "$c" -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -vE '^[-+] *//' | grep -c unsafe)"; git diff --stat "$c^" "$c" -- Cargo.lock deps-approved.toml crates/core crates/contract/Cargo.toml; done
+ff501b20 unsafe=0
+689ef193 unsafe=0
+2c3d662c unsafe=0
+```
+
+### main の push の CI
+
+run `51517320635`（headSha `e9013286`。`2c3d662c` を祖先に持つ）の結論は `success`。ジョブの結論は次のとおり。
+
+| ジョブ | 結論 |
+| ------ | ---- |
+| `make verify + build-profiles (macos-latest)` | `success` |
+| `make verify (fmt + clippy + test)` | `success` |
+| `make check (editorconfig-checker + shellcheck)` | `success` |
+| `make deny (cargo-deny)` | `success` |
+| `wasm32 build + size + node (ubuntu-24.04-arm)` | `success` |
+| `hook script tests (ubuntu-latest)` | `success` |
+| `hook script tests (macos-latest)` | `success` |
+| `ci-complete` | `success` |
+| `PR title (Conventional Commits)` | `skipped` |

@@ -76,7 +76,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `draw_ex` の記録（2/6）
 
-`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`submit_render` は、製品のビルドでは `Unsupported` を返し、契約の crate の単体試験のビルドだけが投入する。
+`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。投入（`submit_render`）は [metal-render-submit](./metal-render-submit.md)。
 
 照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants`・`check_draw_layout`（描画のパイプラインの `slots` と、頂点バッファの slot 0 と渡した定数の slot の照らし）・`check_draw_vertex_range`（頂点数 × 4 バイトが頂点バッファの確保時の長さ `allocation_len` に収まること。超過・桁あふれは `InvalidArgument`）と `check_attachment_formats` を順に当て、続けて描画のパイプラインが持つ能力要求を `check_requirements` で device の能力に照らす。
 
