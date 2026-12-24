@@ -160,3 +160,61 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_render_pipeline_gate
 ```
 
 device の要る試験を流すときは `-- --ignored` を足す。
+
+## 完了の条件の確かめ（5/6）
+
+### 段と squash
+
+| 段 | squash | 足したもの |
+| -- | ------ | ---------- |
+| 1/6 | `9f20d15c`（#22925） | 照らしと計画の関数・下位の失敗の写し・単体試験 |
+| 2/6 | `a066e0f9`（#22932） | 2 つの口からの呼び出し・ロストと版の照らし・device の要る試験 5 本・本頁 |
+| 3/6 | `e1ba0130`（#22950） | 門の表・パイプラインの作成と破棄・単体試験 |
+| 4/6 | `4d413d53`（#22978） | device の要る試験 4 本・ソースの行の試験 2 本 |
+
+### 試験の名前と本数
+
+`-- --list` の出力の `: test` の行から数えた値。
+
+| `cargo test -p fandhe-silicon-contract` に続ける引数 | 当たる試験 |
+| --------------------------------------------------- | ---------- |
+| `--features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_pipeline -- --list` | 30 本（`mod tests` 26 本・`mod render_pipeline_device_tests` 4 本） |
+| `--features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_pipeline -- --list --ignored` | 4 本（`mod render_pipeline_device_tests`） |
+| `--features backend-vulkan,graphics,fault-injection --lib creation_passes_the_compute_stage_range_and_set_count -- --list` | 1 本（`compute.rs`） |
+| `--features backend-vulkan,graphics,fault-injection --lib depth_attachment_support_follows_the_captured_bit -- --list` | 1 本（`format_query.rs`） |
+| `--features backend-vulkan,graphics,fault-injection --test backend_vulkan_render_pipeline -- --list` | 5 本（`--ignored` を足しても 5 本） |
+| `--test backend_vulkan_render_pipeline_gate -- --list` | 2 本 |
+
+表の 1 行目の 30 本は、feature `fault-injection` を外すと 29 本で、無くなるのは `creation_after_the_loss_leaves_the_tables_unchanged` の 1 本。
+device の要る 4 本と 5 本、ソースの行の 2 本の名前は「試験」の節にある。
+
+`mod tests` のうち「試験」の節に名前の無い 12 本は次のとおり。
+
+- `accepted_inputs_become_a_plan_in_the_given_order`
+- `binding_numbers_are_bounded`
+- `depth_formats_are_mapped_to_attachment_formats`
+- `descriptor_pool_size_holds_every_set_and_rejects_overflow`
+- `duplicate_slots_and_too_many_slots_are_rejected`
+- `entry_points_with_nul_are_rejected_with_the_stage_name`
+- `every_other_input_is_rejected_with_the_stage_name`
+- `layouts_without_slot_zero_are_rejected`
+- `lower_level_failures_are_mapped_for_every_call`
+- `push_constants_belong_to_the_vertex_stage`
+- `the_earlier_of_two_errors_is_returned`
+- `the_vertex_stage_error_wins_when_both_stages_are_bad`
+
+`compute.rs` の 1 本は `creation_passes_the_compute_stage_range_and_set_count`、`format_query.rs` の 1 本は `depth_attachment_support_follows_the_captured_bit`。
+
+### 依存の増減
+
+依存の増減は 0。4 つの squash のどれも、次のコマンドの出力が空。
+
+```bash
+git diff --name-only <squash>^ <squash> -- '*.lock' deps-approved.toml deny.toml
+```
+
+`Cargo.toml` の差は 2/6 の `crates/contract/Cargo.toml` だけで、`[[test]]` の `backend_vulkan_render_pipeline` の項目（`name`・`required-features`）を足したもの。依存と feature の追加は無い。
+
+### CI
+
+`4d413d53` を head にした main の push の `ci.yml` の run `51507817895` の結論は `success`。
