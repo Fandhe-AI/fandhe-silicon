@@ -115,7 +115,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（9 本）
+`crates/core/tests/device_trace_ops.rs`（10 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -123,6 +123,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `a_missing_port_is_written_as_unsupported` | 中の口が無くなった操作 |
 | `only_operations_that_make_or_release_a_resource_write_among_the_others` | `Result` を返さない操作のうち書くもの |
 | `the_numbers_of_a_line_come_from_the_arguments_and_the_result` | 9 つの操作の行の全文 |
+| `a_checked_set_is_written_when_it_is_made_and_when_it_is_used` | `queue.check_bindings`・`queue.dispatch_prechecked` の行の全文 |
 | `a_failed_download_is_written_with_the_value_the_callback_receives` | `download_async` の失敗 |
 | `a_line_is_written_before_the_functions_of_the_caller_run` | 報告を受ける関数と `download_async` の呼び手の関数が呼ばれた時点で、行が書かれていること |
 | `a_rejected_render_encoder_is_written_by_the_name_of_its_error` | 拒否つきの記録先 |

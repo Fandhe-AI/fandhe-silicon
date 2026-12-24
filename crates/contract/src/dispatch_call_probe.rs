@@ -6,7 +6,8 @@
 //! 出力の行は、定数の値とハンドルの識別子を含まない。
 //!
 //! `CallProbe` は受けた `Device` を包む。`memory()`・`queue()` は包み自身を返し、それ以外の口は既定の本体のあるものも含めて
-//! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`）と
+//! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`・
+//! `dispatch_prechecked`）と
 //! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
 //! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
 //!
@@ -25,7 +26,7 @@ use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::limit_value::LimitValueQuery;
@@ -636,6 +637,36 @@ impl CommandQueue for CallProbe {
         self.recorded(bindings, consts, result)
     }
 
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.inner
+            .queue()
+            .check_bindings(pipeline, bindings, consts, declared)
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_prechecked(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        );
+        self.recorded(checked.bindings(), checked.constants(), result)
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
@@ -854,6 +885,10 @@ mod pure_tests {
         });
         let tg = [ThreadgroupMemory::new(0, 16)];
         let one = [1, 1, 1];
+        // 組を作る口は控えない。
+        let Ok(checked) = queue.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+            panic!("the set passes the checks");
+        };
         // 内側（試験用の device）は dispatch を受けない。包みはその結果をそのまま返す。
         for result in [
             queue.dispatch_ex(&mut encoder, &pipeline, &bindings, &consts, one, one, &tg),
@@ -868,6 +903,7 @@ mod pure_tests {
                 one,
                 &tg,
             ),
+            queue.dispatch_prechecked(&mut encoder, &checked, one, one, &tg),
         ] {
             assert!(
                 matches!(
@@ -906,6 +942,7 @@ mod pure_tests {
         let mut want = vec![
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![]),
+            rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
         ];
         want.extend(vec![
@@ -983,9 +1020,12 @@ mod pure_tests {
         lines
     }
 
-    /// 関数の宣言の行の名前。
+    /// 関数の宣言の行の名前。型と寿命の引数は含まない。
     fn fn_name(line: &str) -> Option<&str> {
-        line.trim_start().strip_prefix("fn ")?.split('(').next()
+        line.trim_start()
+            .strip_prefix("fn ")?
+            .split(['(', '<'])
+            .next()
     }
 
     /// 共通の crate の trait に口が足されたら、既定の本体があっても包みに転送を足す。

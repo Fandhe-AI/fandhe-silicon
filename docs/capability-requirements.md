@@ -136,7 +136,7 @@ grep -n 'pub mod capability_requirement' crates/core/src/lib.rs
 | `create_pipeline_with_requirements` | 宣言をまとめて（`InvalidArgument`）、device の能力の問合せの値に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して、まとめた列を持つ印を返す。拒否では通し番号は進まない |
 | `create_pipeline_checked_with_requirements` | 既定の本体（引数の宣言の照らしの後に上の行） |
 | queue の `dispatch_ex` | 印の要求の列を同じ値に当て、満たさなければその `CapabilityInsufficient`。通れば今までどおり `Unsupported { op: "dispatch_ex", backend }` |
-| queue の `dispatch`・`dispatch_checked` | 既定の本体が `dispatch_ex` を呼ぶので同じ結果。`dispatch_checked` は C8・C7・C4・C5・C6 の検査の後に当てる |
+| queue の `dispatch`・`dispatch_checked`・`dispatch_prechecked` | 既定の本体が `dispatch_ex` を呼ぶので同じ結果。`dispatch_checked` は C8・C7・C4・C5・C6 の検査の後に当てる |
 
 device の能力の問合せの値は `StubDevice` の `Capabilities` と同じ（非公開の `StubCaps` を共に使う）。
 
@@ -154,7 +154,7 @@ device の能力の問合せの値は `StubDevice` の `Capabilities` と同じ�
 | `stub_rejections_do_not_advance_the_serial` | 拒否 3 通りで通し番号が進まない |
 | `stub_reports_only_the_first_shortage` | 不足が 2 件のとき前の 1 件 |
 | `stub_checked_version_checks_operands_then_requirements` | 引数の宣言、要求の順 |
-| `stub_queue_rechecks_the_pipeline_requirements` | `dispatch_ex`・`dispatch`・`dispatch_checked` の当て直し |
+| `stub_queue_rechecks_the_pipeline_requirements` | `dispatch_ex`・`dispatch`・`dispatch_checked`・`dispatch_prechecked` の当て直し |
 | `stub_queue_checks_operands_before_the_pipeline_requirements` | `dispatch_checked` の `C8` が当て直しより先 |
 
 doctest: `PipelineHandle`（要求の列の読み出しと `compile_fail,E0451`）・`ComputeOps::create_pipeline_with_requirements`。

@@ -15,8 +15,8 @@ use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::error_scope::{ErrorFilter, ErrorRouter};
 use crate::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
@@ -133,7 +133,7 @@ fn submit_fields(commands: &[CommandEncoder], wait: &[ImportedSemaphoreHandle]) 
     encoders.chain(waits).collect()
 }
 
-/// dispatch の欄。束縛は `slot`・`buffer`・`offset` を束縛の数だけ繰り返す。
+/// dispatch の欄。
 fn dispatch_fields(
     encoder: &CommandEncoder,
     pipeline: &PipelineHandle,
@@ -147,14 +147,19 @@ fn dispatch_fields(
         ("y", u64::from(dispatch_dims[1])),
         ("z", u64::from(dispatch_dims[2])),
     ];
-    for b in bindings {
-        fields.extend([
+    fields.extend(binding_fields(bindings));
+    fields
+}
+
+/// 束縛の欄。`slot`・`buffer`・`offset` を束縛の数だけ繰り返す。
+fn binding_fields(bindings: &[Binding<'_>]) -> impl Iterator<Item = (&'static str, u64)> {
+    bindings.iter().flat_map(|b| {
+        [
             ("slot", u64::from(b.slot)),
             ("buffer", b.buffer.__backend_id()),
             ("offset", b.offset),
-        ]);
-    }
-    fields
+        ]
+    })
 }
 
 /// 定数の束縛とスレッドグループの欄。定数の中身は書かず、数だけを書く。
@@ -584,6 +589,71 @@ impl CommandQueue for ScopedDevice {
                     bindings,
                     consts,
                     declared,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = vec![("pipeline", pipeline.__backend_id())];
+            fields.extend(binding_fields(bindings));
+            fields.extend([
+                ("constants", consts.len() as u64),
+                ("declared", declared.len() as u64),
+            ]);
+            fields
+        });
+        self.run(
+            "queue.check_bindings",
+            fields,
+            |d| {
+                d.queue()
+                    .check_bindings(pipeline, bindings, consts, declared)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(
+                encoder,
+                checked.pipeline(),
+                checked.bindings(),
+                dispatch_dims,
+            );
+            fields.extend(group_fields(
+                checked.constants(),
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields
+        });
+        self.run(
+            "queue.dispatch_prechecked",
+            fields,
+            |d| {
+                d.queue().dispatch_prechecked(
+                    encoder,
+                    checked,
                     dispatch_dims,
                     threads_per_threadgroup,
                     threadgroup_memory,

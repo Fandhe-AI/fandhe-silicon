@@ -8,6 +8,7 @@
 //! C7・C5・C6）でも `dispatch_ex` の前に拒否されること、上限が queue の `max_buffer_bytes()` から
 //! 来て C8 が C4 より先に照らされること、通った入力の引数と `dispatch_ex` の結果がそのまま渡り
 //! 返ること、`dyn CommandQueue` 越しに呼べることも固定する。機材には触れない。
+//! `check_bindings`・`dispatch_prechecked` の既定の本体も同じ queue で確かめる。
 
 use std::sync::Mutex;
 
@@ -19,7 +20,7 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
 /// `dispatch_ex` の呼び出し回数を数え、`max_buffer_bytes` に欄の値を返す最小の queue。
-/// `dispatch_checked` は上書きしない。
+/// 既定の本体を持つ method は上書きしない。
 struct Minimal {
     limit: u64,
     calls: Mutex<u32>,
@@ -237,7 +238,7 @@ struct Call {
     tg_mem: Vec<ThreadgroupMemory>,
 }
 
-/// `dispatch_ex` の引数を積み、欄で決めた結果を返す queue。`dispatch_checked` は上書きしない。
+/// `dispatch_ex` の引数を積み、欄で決めた結果を返す queue。既定の本体を持つ method は上書きしない。
 struct Recording {
     limit: u64,
     calls: Mutex<Vec<Call>>,
@@ -505,4 +506,144 @@ fn dispatch_checked_return_type_is_pinned() {
     );
     assert_eq!(result, Ok(()));
     assert_eq!(q.calls(), 1);
+}
+
+/// 束縛の容量はハンドルの `size()`、上限は queue の `max_buffer_bytes()` で照らされ、`dispatch_ex` は呼ばれない（BIND-53）。
+#[test]
+fn check_bindings_rejects_over_capacity_and_over_limit() {
+    let q = Minimal::new(4000);
+    let pipeline = PipelineHandle::__backend_new(1, 1);
+    let buf = buffer(1, 16);
+    let bindings = [Binding::new(0, &buf, 0)];
+    let check = |bindings: &[Binding<'_>], dtype, shape: &[u64]| {
+        q.check_bindings(&pipeline, bindings, &[], &[spec(0, dtype, shape)])
+            .map(drop)
+    };
+    assert_invalid_prefix(check(&bindings, DType::F32, &[100]), "C4:");
+    assert_eq!(check(&bindings, DType::F32, &[4]), Ok(()));
+    assert_invalid_prefix(check(&[], DType::Bool, &[4001]), "C8:");
+    assert_eq!(check(&[], DType::Bool, &[4000]), Ok(()));
+    assert_eq!(q.calls(), 0);
+}
+
+/// どの検査の違反でも、2 つ以上が重なる入力でも、`check_bindings` の結果は `dispatch_checked` の結果と値まで同じになる。
+#[test]
+fn check_bindings_returns_the_same_error_as_dispatch_checked() {
+    let q = Minimal::new(4000);
+    let pipeline = PipelineHandle::__backend_new(1, 1);
+    let (small, large) = (buffer(1, 16), buffer(2, 4096));
+    let bytes = [0u8; 8];
+    let aligned = |shape| OperandSpec {
+        alignment: 16,
+        ..spec(0, DType::F32, shape)
+    };
+    let mut seen = Vec::new();
+    for shape in [&[4][..], &[100], &[0], &[u64::MAX], &[1001]] {
+        for buf in [&small, &large] {
+            for (slot, offset) in [(0, 0), (0, 4), (0, 32), (9, 0)] {
+                for words in [&[2][..], &[3]] {
+                    let bindings = [Binding::new(slot, buf, offset)];
+                    let consts = [ConstantBinding::new(1, &bytes)];
+                    let declared = [aligned(shape), spec(1, DType::U32, words)];
+                    let before = q.calls();
+                    let checked = q
+                        .check_bindings(&pipeline, &bindings, &consts, &declared)
+                        .map(drop);
+                    assert_eq!(q.calls(), before);
+                    let expected = run_with_consts(&q, &bindings, &consts, &declared);
+                    assert_eq!(checked, expected, "{shape:?} {slot} {offset} {words:?}");
+                    seen.push(match checked {
+                        Ok(()) => "ok".to_string(),
+                        Err(ContractError::InvalidArgument(m)) => m[..3].to_string(),
+                        Err(other) => panic!("unexpected: {other:?}"),
+                    });
+                }
+            }
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, ["C4:", "C5:", "C6:", "C7:", "C8:", "ok"]);
+}
+
+/// 通った組は渡した借用と、パイプラインの device の識別子・ハンドルの大きさ・queue の上限を持つ。
+#[test]
+fn check_bindings_keeps_the_values_used_by_the_check() {
+    let q = Minimal::new(4000);
+    let dynq: &dyn CommandQueue = &q;
+    let pipeline = PipelineHandle::__backend_new(3, 9);
+    let (a, b) = (buffer(1, 16), buffer(2, 64));
+    let bindings = [Binding::new(4, &a, 0), Binding::new(2, &b, 0)];
+    let bytes = [0u8; 4];
+    let consts = [ConstantBinding::new(5, &bytes)];
+    let declared = [4, 2, 5].map(|slot| spec(slot, DType::U32, &[1]));
+    let Ok(checked) = dynq.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+        panic!("the set passes the checks");
+    };
+    assert!(std::ptr::eq(checked.pipeline(), &pipeline));
+    assert!(std::ptr::eq(checked.bindings(), &bindings[..]));
+    assert!(std::ptr::eq(checked.constants(), &consts[..]));
+    assert_eq!(checked.__backend_device_id(), 9);
+    assert_eq!(checked.__backend_max_buffer_bytes(), 4000);
+    let capacities = [0, 1, 2].map(|i| checked.__backend_capacity(i));
+    assert_eq!(capacities, [Some(16), Some(64), None]);
+}
+
+/// 同じ組を繰り返し渡せて、組の中身と呼び出しごとの引数は変えずに `dispatch_ex` へ 1 回ずつ渡る。
+#[test]
+fn dispatch_prechecked_passes_the_set_to_dispatch_ex_each_time() {
+    let q = Recording::new(4096, Ok(()));
+    let dynq: &dyn CommandQueue = &q;
+    let pipeline = PipelineHandle::__backend_new(9, 4);
+    let (b0, b3) = (buffer(10, 64), buffer(11, 64));
+    let bindings = [Binding::new(0, &b0, 0), Binding::new(3, &b3, 32)];
+    let bytes = [1u8, 2, 3, 4];
+    let consts = [ConstantBinding::new(5, &bytes)];
+    let declared = [0, 3, 5].map(|slot| spec(slot, DType::F32, &[1]));
+    let Ok(checked) = dynq.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+        panic!("the set passes the checks");
+    };
+    let steps = [([3, 2, 1], [8, 4, 1], 256), ([5, 7, 9], [1, 2, 3], 16)];
+    for (n, (dims, tpt, bytes)) in (77..).zip(steps) {
+        let mut encoder = CommandEncoder::__backend_new(n, None);
+        let tg_mem = [ThreadgroupMemory::new(0, bytes)];
+        assert_eq!(
+            dynq.dispatch_prechecked(&mut encoder, &checked, dims, tpt, &tg_mem),
+            Ok(())
+        );
+    }
+    let expected: Vec<Call> = (77..)
+        .zip(steps)
+        .map(|(encoder, (dims, tpt, bytes))| Call {
+            encoder,
+            pipeline: (9, 4),
+            bindings: vec![(0, 0, 10), (3, 32, 11)],
+            consts: vec![(5, 4)],
+            dims,
+            tpt,
+            tg_mem: vec![ThreadgroupMemory::new(0, bytes)],
+        })
+        .collect();
+    assert_eq!(*q.calls.lock().unwrap(), expected);
+}
+
+/// 既定の `dispatch_prechecked` は、上限が違う queue で作った組も照らさずに `dispatch_ex` へ渡し、その `Err` を値のまま返す。
+#[test]
+fn dispatch_prechecked_checks_nothing_and_returns_the_dispatch_ex_result() {
+    let pipeline = PipelineHandle::__backend_new(1, 1);
+    let buf = buffer(1, 16);
+    let bindings = [Binding::new(0, &buf, 0)];
+    let declared = [spec(0, DType::F32, &[4])];
+    let maker = Minimal::new(4096);
+    let Ok(checked) = maker.check_bindings(&pipeline, &bindings, &[], &declared) else {
+        panic!("the set passes the checks");
+    };
+    for expected in [Ok(()), Err(ContractError::DeviceMismatch)] {
+        let q = Recording::new(0, expected.clone());
+        assert_invalid_prefix(run_with_consts(&q, &bindings, &[], &declared), "C8:");
+        let mut encoder = q.create_encoder();
+        let result = q.dispatch_prechecked(&mut encoder, &checked, [1; 3], [1; 3], &[]);
+        assert_eq!(result, expected);
+        assert_eq!(q.calls.lock().unwrap().len(), 1);
+    }
 }
