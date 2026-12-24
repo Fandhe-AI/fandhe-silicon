@@ -14565,7 +14565,7 @@ impl QuerySetSupport {
 /// 周波数（刻み / 秒）から刻み 1 つのナノ秒を求める。0 は `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn period_from_frequency(frequency: u64) -> Option<f64> {
-    (frequency > 0).then(|| 1e9 / frequency as f64)
+    (frequency > 0).then_some(1e9 / frequency as f64)
 }
 
 /// 下位に問い、捕捉の値と timestamp の counter set を返す。周波数は、口がある OS でだけ読む。
