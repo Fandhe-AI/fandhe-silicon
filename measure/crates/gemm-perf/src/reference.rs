@@ -199,12 +199,26 @@ fn read_entry(dir: &Path, entry: &Value) -> Option<ReferenceFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    /// 一時ディレクトリの下に mode 0700 で新しく作る（名前が在れば通し番号を変える）。
+    /// 単体試験には `CARGO_TARGET_TMPDIR` が無いので、`tests/common` は使えない。
+    fn work_dir() -> PathBuf {
+        for n in 0..1000 {
+            let name = format!("gemm-perf-reference-unit-{}-{n}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("cannot create a work directory: {e}"),
+            }
+        }
+        panic!("no free work directory name");
+    }
 
     #[test]
     fn a_failure_on_the_second_row_leaves_no_manifest() {
-        let dir =
-            std::env::temp_dir().join(format!("gemm-perf-reference-unit-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let dir = work_dir();
         let rows = [GemmGateRow::Sq2048, GemmGateRow::Sq512];
         let result = write_with(&dir, &rows, |row| match row {
             GemmGateRow::Sq512 => Ok(vec![0; 4]),

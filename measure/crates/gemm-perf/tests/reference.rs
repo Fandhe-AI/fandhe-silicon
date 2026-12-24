@@ -3,6 +3,10 @@
 
 mod common;
 
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Output};
+
 use common::work_dir;
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_inputs::{
@@ -111,4 +115,54 @@ fn missing_or_non_directory_out_dir_is_rejected() {
         Err(ToolError::Io("cannot inspect the output directory"))
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+}
+
+fn run_reference(arguments: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gemm-perf"))
+        .arg("reference")
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn bin_reference_prints_a_line_for_each_row() {
+    let dir = work_dir("bin-reference");
+    let output = run_reference(&[
+        "--rows".as_ref(),
+        ROW.name().as_ref(),
+        "--out-dir".as_ref(),
+        dir.as_os_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let digest: String = sha256_bytes(&read(&dir.join("odd37x41x53.f32le")))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("row=odd37x41x53 sha256={digest}\n")
+    );
+    assert!(dir.join(MANIFEST).is_file());
+}
+
+#[test]
+fn bin_reference_argument_errors_exit_with_two() {
+    let dir = work_dir("bin-reference-usage");
+    let out = dir.as_os_str();
+    let cases: [&[&OsStr]; 3] = [
+        &["--rows".as_ref(), ROW.name().as_ref()],
+        &["--out-dir".as_ref(), out],
+        &["--rows".as_ref(), "odd".as_ref(), "--out-dir".as_ref(), out],
+    ];
+    for arguments in cases {
+        let output = run_reference(arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
