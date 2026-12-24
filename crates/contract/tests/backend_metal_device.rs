@@ -15,9 +15,9 @@ use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, UnsupportedReason,
 };
 use fandhe_silicon_core::execution::{
-    Binding, BindingLayout, ConstantBinding, DType, FunctionConstant, FunctionConstantValue,
-    GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandSpec,
-    PipelineHandle, PipelineInput, SubmitToken,
+    Binding, BindingLayout, CheckedBindings, ConstantBinding, DType, FunctionConstant,
+    FunctionConstantValue, GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode,
+    OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1714,6 +1714,103 @@ fn dispatch_checked_through_the_public_device_rejects_another_devices_buffer() {
     assert_eq!(r, Ok(()));
     first.memory().free(foreign);
     second.memory().free(own);
+}
+
+/// 公開の `Device` の `queue()` 越しに、組で `[4, 1, 1]` を記録する。
+fn use_set(device: &dyn Device, checked: &CheckedBindings<'_>) -> Result<(), ContractError> {
+    let queue = device.queue();
+    let mut encoder = queue.create_encoder();
+    queue.dispatch_prechecked(&mut encoder, checked, [4, 1, 1], [1, 1, 1], &[])
+}
+
+/// BIND-16 のポインタ。公開の `Device` の `queue()` 越しの `check_bindings` は、束縛のバッファの実際の長さと
+/// `limits()` の上限で照らし、ハンドルの大きさが長さと違えば拒む。通った組は使える。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn making_a_set_through_the_public_device_uses_the_buffer_length() {
+    let device = new_device();
+    let memory = device.memory();
+    let pipeline = checked_pipeline(device.as_ref(), "fill", vec![0]);
+    let h = memory.allocate(16, usage()).expect("allocate");
+    let resized = forged_copy_with_size(&h, 400);
+    let queue = device.queue();
+
+    let own = [Binding::new(0, &h, 0)];
+    let r = queue
+        .check_bindings(&pipeline, &own, &[], &[decl(0, DType::F32, &[100])])
+        .map(drop);
+    assert!(rejected_with(&r, "C4:"), "{r:?}");
+
+    let wrong_size = [Binding::new(0, &resized, 0)];
+    let r = queue
+        .check_bindings(&pipeline, &wrong_size, &[], &[decl(0, DType::F32, &[4])])
+        .map(drop);
+    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+
+    let made = queue.check_bindings(&pipeline, &own, &[], &[decl(0, DType::F32, &[4])]);
+    let Ok(checked) = made else {
+        panic!("the set passes the checks");
+    };
+    assert_eq!(checked.__backend_capacity(0), Some(16));
+    assert_eq!(
+        checked.__backend_max_buffer_bytes(),
+        device.limits().max_buffer_bytes
+    );
+    for _ in 0..2 {
+        assert_eq!(use_set(device.as_ref(), &checked), Ok(()));
+    }
+}
+
+/// BIND-17 のポインタ。実際と違う容量か上限で作った組は、公開の `Device` の `queue()` 越しでも、使うたびに拒まれる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_forged_set_through_the_public_device_is_rejected_on_every_use() {
+    let device = new_device();
+    let pipeline = checked_pipeline(device.as_ref(), "fill", vec![0]);
+    let h = device.memory().allocate(16, usage()).expect("allocate");
+    let bindings = [Binding::new(0, &h, 0)];
+    let declared = [decl(0, DType::F32, &[4])];
+    let limit = device.limits().max_buffer_bytes;
+    for (capacity, max) in [(1 << 30, limit), (17, limit), (16, limit - 1)] {
+        let forged = CheckedBindings::__backend_check(
+            &pipeline,
+            &bindings,
+            &[],
+            &declared,
+            |_| Ok(capacity),
+            max,
+        );
+        let Ok(forged) = forged else {
+            panic!("the forged set is made");
+        };
+        for _ in 0..2 {
+            let r = use_set(device.as_ref(), &forged);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+        }
+    }
+}
+
+/// BIND-17 のポインタ。別の device のパイプラインで作った組は、公開の `Device` の `queue()` 越しでも
+/// 作るときは通り、使うときに `DeviceMismatch` で拒まれる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_foreign_set_through_the_public_device_is_rejected_when_it_is_used() {
+    let device = new_device();
+    let other = new_device();
+    let foreign = checked_pipeline(other.as_ref(), "fill", vec![0]);
+    let h = device.memory().allocate(16, usage()).expect("allocate");
+    let bindings = [Binding::new(0, &h, 0)];
+    let queue = device.queue();
+    let made = queue.check_bindings(&foreign, &bindings, &[], &[decl(0, DType::F32, &[4])]);
+    let Ok(checked) = made else {
+        panic!("the pipeline is not checked when the set is made");
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            use_set(device.as_ref(), &checked),
+            Err(ContractError::DeviceMismatch)
+        );
+    }
 }
 
 /// DEV-16 のポインタ。2 回の request で得た 2 つの device で、1 つ目の device のバッファを
