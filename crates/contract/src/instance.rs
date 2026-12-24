@@ -28,6 +28,7 @@ use fandhe_silicon_core::instance::{
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};
 use fandhe_silicon_core::limit_value::LimitValueQuery;
+use fandhe_silicon_core::scoped_device::__backend_with_flags;
 use fandhe_silicon_core::strict_gate::StrictFeatureGate;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
@@ -393,7 +394,7 @@ impl BundledAdapter {
         self.gate.inner().0.as_ref()
     }
 
-    /// device を作る 2 つの method の本体。
+    /// device を作る 2 つの method の本体。作れた device には記述子の旗を持たせて返す。
     ///
     /// # Errors
     ///
@@ -411,7 +412,7 @@ impl BundledAdapter {
         let attempt = self.consumption.try_begin("request_device")?;
         let device = self.part().create_device(req, self.context)?;
         attempt.commit();
-        Ok(device)
+        Ok(__backend_with_flags(device, self.context.flags))
     }
 }
 

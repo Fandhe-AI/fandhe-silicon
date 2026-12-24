@@ -1933,6 +1933,7 @@ mod tests {
                 subgroup: None,
                 formats: None,
                 compression: None,
+                out_of_bounds: None,
             });
             for (key, expected) in [
                 (TEXTURE_RENDER_ATTACHMENT, created),
@@ -1952,6 +1953,7 @@ mod tests {
             subgroup: None,
             formats: None,
             compression: None,
+            out_of_bounds: None,
         };
         for (snapshot, level) in [
             (Some(&captured), CapabilityLevel::S2),

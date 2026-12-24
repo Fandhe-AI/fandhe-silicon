@@ -229,6 +229,8 @@ impl<'w> DisplayCalls for Driver<'_, 'w> {
         // SAFETY: null の display（`EGL_NO_DISPLAY`）と `EGL_EXTENSIONS` の組は、対応しない実装では null が返る。
         let text = unsafe { (self.functions.0.query_string)(ptr::null_mut(), EGL_EXTENSIONS) };
         if text.is_null() {
+            // 対応しない実装が立てた番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
+            self.functions.error();
             return None;
         }
         // SAFETY: null でない戻り値は、EGL が持つ、変わらない NUL 終端の文字列。
@@ -296,6 +298,10 @@ mod tests {
 
     use super::*;
 
+    const EGL_SUCCESS: i32 = 0x3000;
+    const EGL_BAD_DISPLAY: i32 = 0x3008;
+    const EGL_BAD_ALLOC: i32 = 0x3003;
+
     /// 受けた呼び出し。platform の番号・ポインタの番地・属性。
     type Received = (u32, usize, Vec<isize>);
 
@@ -306,21 +312,41 @@ mod tests {
         static EXTENSIONS: Cell<Option<&'static CStr>> = const { Cell::new(None) };
         static RECEIVED: RefCell<Vec<Received>> = const { RefCell::new(Vec::new()) };
         static RETURNED: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+        /// 直前の失敗の番号。
+        static ERROR: Cell<i32> = const { Cell::new(EGL_SUCCESS) };
+        /// display を返さないときに立てる番号。`None` は番号を立てない。
+        static DISPLAY_ERROR: Cell<Option<i32>> = const { Cell::new(None) };
     }
 
+    /// 番号を返して、成功に戻す。
     extern "system" fn error_of() -> i32 {
-        0x3008
+        ERROR.replace(EGL_SUCCESS)
+    }
+
+    /// `RETURNED` を返す。null なら `DISPLAY_ERROR` の番号を立てる。
+    fn returned() -> *mut c_void {
+        let display = RETURNED.get();
+        if let (true, Some(code)) = (display.is_null(), DISPLAY_ERROR.get()) {
+            ERROR.set(code);
+        }
+        display
     }
 
     extern "system" fn string_of(display: *mut c_void, name: i32) -> *const c_char {
         assert!(display.is_null() && name == EGL_EXTENSIONS);
-        EXTENSIONS.get().map_or(ptr::null(), CStr::as_ptr)
+        EXTENSIONS.get().map_or_else(
+            || {
+                ERROR.set(EGL_BAD_DISPLAY);
+                ptr::null()
+            },
+            CStr::as_ptr,
+        )
     }
 
     extern "system" fn display_of(native: NativeDisplayType) -> *mut c_void {
         assert_eq!(native, DEFAULT_DISPLAY);
         RECEIVED.with_borrow_mut(|received| received.push((0, 0, vec![])));
-        RETURNED.get()
+        returned()
     }
 
     /// `eglGetPlatformDisplay` の模擬。受けた値を控える。
@@ -343,7 +369,7 @@ mod tests {
             }
         }
         RECEIVED.with_borrow_mut(|received| received.push((platform, native.addr(), values)));
-        RETURNED.get()
+        returned()
     }
 
     fn functions(get_platform_display: Option<GetPlatformDisplay>) -> Functions {
@@ -369,6 +395,7 @@ mod tests {
         native: Option<NativeDisplay<'static>>,
         returned: *mut c_void,
     ) -> (Result<Route, OpenFailure>, Vec<Received>) {
+        ERROR.set(EGL_SUCCESS);
         EXTENSIONS.set(extensions);
         RETURNED.set(returned);
         let opened = open_with(
@@ -436,16 +463,27 @@ mod tests {
 
     #[test]
     fn a_null_display_is_a_failure_with_the_error_number() {
+        DISPLAY_ERROR.set(Some(EGL_BAD_ALLOC));
         for (extensions, route) in [
             (None, Route::Default),
             (Some(c"EGL_MESA_platform_surfaceless"), Route::Surfaceless),
         ] {
             let failure = OpenFailure::Display {
                 route,
-                code: 0x3008,
+                code: EGL_BAD_ALLOC,
             };
             assert_eq!(run(extensions, None, ptr::null_mut()).0, Err(failure));
         }
+    }
+
+    #[test]
+    fn the_error_of_an_unreadable_extension_list_is_not_reported_as_the_display_error() {
+        DISPLAY_ERROR.set(None);
+        let failure = OpenFailure::Display {
+            route: Route::Default,
+            code: EGL_SUCCESS,
+        };
+        assert_eq!(run(None, None, ptr::null_mut()).0, Err(failure));
     }
 
     #[test]

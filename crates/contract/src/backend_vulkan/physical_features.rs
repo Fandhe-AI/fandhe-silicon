@@ -1,13 +1,17 @@
 //! 物理 device の拡張の一覧と `vkGetPhysicalDeviceFeatures2` の鎖の読み。
 //!
 //! 下位の呼び出しは、拡張の一覧の取得 1 か所と、機能の構造体の鎖の読み 1 か所だけにまとめる。
-//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換の捕捉・描画の device の要件の照らし）は、読む範囲を渡して結果の値だけを受ける。
+//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換・画像の範囲外のアクセスの守りの捕捉・描画の device の要件の照らし）は、読む範囲を渡して結果の値だけを受ける。
 
 use std::ffi::CStr;
 
 use ash::vk;
 
-use super::{api_version_at_least_1_1, api_version_at_least_1_3};
+use fandhe_silicon_core::error::ContractError;
+
+use super::{
+    api_version_at_least_1_1, api_version_at_least_1_3, effective_api_version, vk_failure,
+};
 
 /// 版が 1.2 以上か。variant が 0 以外は偽。
 #[cfg(any(feature = "fault-injection", feature = "vulkan-shader-arith"))]
@@ -56,6 +60,8 @@ pub(super) struct Features2Plan {
     pub(super) sampler_ycbcr_conversion: bool,
     /// `VkPhysicalDeviceDynamicRenderingFeatures`（1.3 core。実効の版が 1.3 以上のときだけ読む）。
     pub(super) dynamic_rendering: bool,
+    /// `VkPhysicalDeviceImageRobustnessFeatures`。版が 1.3 以上、または拡張の一覧で確かめた後にだけ立てる。
+    pub(super) image_robustness: bool,
 }
 
 impl Features2Plan {
@@ -74,6 +80,7 @@ impl Features2Plan {
             image_int64_atomic: false,
             sampler_ycbcr_conversion: false,
             dynamic_rendering: false,
+            image_robustness: false,
         }
     }
 
@@ -100,6 +107,7 @@ impl Features2Plan {
             image_int64_atomic: false,
             sampler_ycbcr_conversion: false,
             dynamic_rendering: false,
+            image_robustness: false,
         }
     }
 
@@ -118,6 +126,54 @@ impl Features2Plan {
             ..Self::default()
         }
     }
+
+    /// 画像の範囲外のアクセスの守りの構造体だけを読む範囲。
+    pub(super) fn image_robustness_only() -> Self {
+        Self {
+            image_robustness: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// 画像の範囲外のアクセスの守りの捕捉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ImageRobustnessCapture {
+    /// 守りが使えるか。版が 1.1 未満で読まなかったときは `None`。
+    pub(super) supported: Option<bool>,
+    /// 有効にするとき、拡張 `VK_EXT_image_robustness` の名前も有効にする（版が 1.3 未満で機能が真）。
+    pub(super) needs_extension: bool,
+}
+
+/// `robustImageAccess` の捕捉。実効の版が 1.1 未満なら何も呼ばない。1.3 以上は core なので `read_feature` だけを
+/// 1 回呼ぶ。その間の版は `list_extension` を 1 回呼び、拡張があるときだけ `read_feature` を 1 回呼ぶ。
+/// 一覧の取得の失敗は `Err`。`open_device` から呼ばれ、下位の呼び出しは閉包が担う。
+pub(super) fn capture_image_robustness(
+    instance_version: u32,
+    physical_version: u32,
+    list_extension: impl FnOnce() -> Result<bool, vk::Result>,
+    read_feature: impl FnOnce() -> bool,
+) -> Result<ImageRobustnessCapture, ContractError> {
+    let version = effective_api_version(instance_version, physical_version);
+    if !api_version_at_least_1_1(version) {
+        return Ok(ImageRobustnessCapture {
+            supported: None,
+            needs_extension: false,
+        });
+    }
+    if api_version_at_least_1_3(version) {
+        return Ok(ImageRobustnessCapture {
+            supported: Some(read_feature()),
+            needs_extension: false,
+        });
+    }
+    let listed =
+        list_extension().map_err(|e| vk_failure("enumerate_device_extension_properties", e))?;
+    let supported = listed && read_feature();
+    Ok(ImageRobustnessCapture {
+        supported: Some(supported),
+        needs_extension: supported,
+    })
 }
 
 /// 読んだ値。読まなかった項目は偽。
@@ -135,11 +191,12 @@ pub(super) struct Features2Read {
     pub(super) shader_image_int64_atomics: bool,
     pub(super) sampler_ycbcr_conversion: bool,
     pub(super) dynamic_rendering: bool,
+    pub(super) robust_image_access: bool,
 }
 
 /// `plan` で立てた項目を 1 回の `vkGetPhysicalDeviceFeatures2` で読む。
 /// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら、1.3 core の `dynamic_rendering` は版が 1.3 未満なら落とす。
-/// 拡張に属する項目（`atomic_float`・`astc_hdr`・`image_int64_atomic`）は、呼び出し側が門を通したときだけ立てる。
+/// 拡張に属する項目（`atomic_float`・`astc_hdr`・`image_int64_atomic`・`image_robustness`）は、呼び出し側が門を通したときだけ立てる。
 /// 1.1 core の項目（`sampler_ycbcr_conversion`）は、実効の版が 1.1 以上の門の後に拡張なしで読む。
 /// 読む項目が無ければ呼ばない。
 pub(super) fn read_features2(
@@ -205,13 +262,18 @@ pub(super) fn read_features2(
         features2 = features2.push_next(&mut dynamic);
         any = true;
     }
+    let mut image_robustness = vk::PhysicalDeviceImageRobustnessFeatures::default();
+    if plan.image_robustness {
+        features2 = features2.push_next(&mut image_robustness);
+        any = true;
+    }
     if !any {
         return read;
     }
     // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
     // 実効の版が 1.1 以上であることを上で確かめたので、1.1 core の関数を拡張なしで使える。1.2 core の構造体は
     // 版が 1.2 以上のときだけ、1.3 core の `VkPhysicalDeviceDynamicRenderingFeatures` は版が 1.3 以上のときだけ
-    // `pNext` へつなぐ（どちらもこの関数で確かめる）。拡張の構造体と ASTC の HDR の構造体は呼び出し側が確かめた後にだけつなぐ。
+    // `pNext` へつなぐ（どちらもこの関数で確かめる）。拡張の構造体と ASTC の HDR・画像の範囲外のアクセスの守りの構造体は呼び出し側が確かめた後にだけつなぐ。
     // 1.1 core の構造体は上の版の門の後に拡張なしでつなぐ。
     // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、鎖は `features2` から始まる 1 本だけ
     // （つなげる型は ash の `push_next` が型で縛る）。書き込む先は `features2` とつないだ構造体だけ。
@@ -237,6 +299,8 @@ pub(super) fn read_features2(
         plan.sampler_ycbcr_conversion && ycbcr.sampler_ycbcr_conversion == vk::TRUE;
     read.dynamic_rendering =
         plan.dynamic_rendering && core13 && dynamic.dynamic_rendering == vk::TRUE;
+    read.robust_image_access =
+        plan.image_robustness && image_robustness.robust_image_access == vk::TRUE;
     read
 }
 
@@ -285,6 +349,71 @@ mod tests {
         #[cfg(feature = "fault-injection")]
         assert!(!Features2Plan::timeline_semaphore_only().dynamic_rendering);
         assert!(!Features2Read::default().dynamic_rendering);
+    }
+
+    #[test]
+    fn image_robustness_only_sets_just_its_own_item() {
+        let plan = Features2Plan::image_robustness_only();
+        assert!(plan.image_robustness);
+        assert!(!plan.astc_hdr && !plan.image_int64_atomic && !plan.sampler_ycbcr_conversion);
+        assert!(!Features2Plan::default().image_robustness);
+        assert!(!Features2Plan::astc_hdr_only().image_robustness);
+        assert!(!Features2Read::default().robust_image_access);
+    }
+
+    /// 版・拡張の一覧・機能の値の組ごとに、返す値と、下位の 2 つの読みを呼ぶ回数を確かめる。
+    #[test]
+    fn capture_image_robustness_follows_version_extension_and_feature() {
+        use std::cell::Cell;
+        let run = |instance, physical, listed: Result<bool, vk::Result>, feature| {
+            let (lists, reads) = (Cell::new(0), Cell::new(0));
+            let got = capture_image_robustness(
+                instance,
+                physical,
+                || {
+                    lists.set(lists.get() + 1);
+                    listed
+                },
+                || {
+                    reads.set(reads.get() + 1);
+                    feature
+                },
+            );
+            (got.ok(), lists.get(), reads.get())
+        };
+        let value = |supported, needs_extension| {
+            Some(ImageRobustnessCapture {
+                supported,
+                needs_extension,
+            })
+        };
+        let (v10, v11, v12, v13) = (
+            vk::API_VERSION_1_0,
+            vk::API_VERSION_1_1,
+            vk::API_VERSION_1_2,
+            vk::API_VERSION_1_3,
+        );
+        for (i, p) in [(v10, v13), (v13, v10)] {
+            assert_eq!(run(i, p, Ok(true), true), (value(None, false), 0, 0));
+        }
+        for feature in [false, true] {
+            assert_eq!(
+                run(v13, v13, Ok(true), feature),
+                (value(Some(feature), false), 0, 1)
+            );
+            for v in [v11, v12] {
+                assert_eq!(
+                    run(v13, v, Ok(true), feature),
+                    (value(Some(feature), feature), 1, 1)
+                );
+                assert_eq!(
+                    run(v13, v, Ok(false), feature),
+                    (value(Some(false), false), 1, 0)
+                );
+            }
+        }
+        let failed = run(v13, v12, Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), true);
+        assert_eq!(failed, (None, 1, 0));
     }
 
     #[test]

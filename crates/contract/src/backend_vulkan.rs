@@ -123,6 +123,9 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::out_of_bounds_access::{
+    OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED, OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
+};
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
@@ -564,6 +567,7 @@ fn required_dynamic_rendering(
 /// device の作成で有効にする機能。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EnabledFeatures {
+    robust_buffer_access: bool,
     draw_indirect_first_instance: bool,
     texture_compression_bc: bool,
     texture_compression_etc2: bool,
@@ -573,6 +577,7 @@ struct EnabledFeatures {
 /// 物理 device が対応する機能のうち、作成で有効にするものを選ぶ。
 fn enabled_features(supported: &vk::PhysicalDeviceFeatures) -> EnabledFeatures {
     EnabledFeatures {
+        robust_buffer_access: supported.robust_buffer_access == vk::TRUE,
         draw_indirect_first_instance: supported.draw_indirect_first_instance == vk::TRUE,
         texture_compression_bc: supported.texture_compression_bc == vk::TRUE,
         texture_compression_etc2: supported.texture_compression_etc2 == vk::TRUE,
@@ -583,6 +588,7 @@ fn enabled_features(supported: &vk::PhysicalDeviceFeatures) -> EnabledFeatures {
 /// `create_device` に渡す機能の組。有効にする機能の欄だけを立て、残りは既定の値のまま。
 fn to_vk_features(enabled: EnabledFeatures) -> vk::PhysicalDeviceFeatures {
     vk::PhysicalDeviceFeatures {
+        robust_buffer_access: vk::Bool32::from(enabled.robust_buffer_access),
         draw_indirect_first_instance: vk::Bool32::from(enabled.draw_indirect_first_instance),
         texture_compression_bc: vk::Bool32::from(enabled.texture_compression_bc),
         texture_compression_etc2: vk::Bool32::from(enabled.texture_compression_etc2),
@@ -694,6 +700,45 @@ struct CapabilitySnapshot {
     formats: Option<format_query::FormatSnapshot>,
     /// 物理 device の圧縮形式の機能。`request` で `vkGetPhysicalDeviceFeatures` の結果から入れる。
     compression: Option<format_query::CompressionFeatures>,
+    /// 範囲外のアクセスの守りのうち、作成で有効にしたもの。`request` で入れる。
+    out_of_bounds: Option<OutOfBoundsGuards>,
+}
+
+/// 範囲外のアクセスの守りのうち、device の作成で有効にしたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutOfBoundsGuards {
+    /// `robustBufferAccess`。
+    buffer: bool,
+    /// `robustImageAccess`。版が 1.1 未満で読まなかったときは `None`。
+    image: Option<bool>,
+}
+
+/// 範囲外のアクセスの 2 つの鍵の値。ほかの鍵は `None`。有効にした守りは `S2`、device が持たない守りは
+/// `Unsupported`・`NotSupported`、読んでいない守りは `S0`。
+fn out_of_bounds_query_of(
+    guards: Option<OutOfBoundsGuards>,
+    feature: FeatureId,
+) -> Option<CapabilityQuery> {
+    let enabled = if feature == OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED {
+        guards.map(|g| g.buffer)
+    } else if feature == OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO {
+        guards.and_then(|g| g.image)
+    } else {
+        return None;
+    };
+    Some(match enabled {
+        Some(true) => CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        },
+        Some(false) => runtime_decided(false),
+        None => CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        },
+    })
 }
 
 /// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果。
@@ -710,6 +755,7 @@ fn capture_capabilities(
         subgroup: api_version_at_least_1_1(api_version).then(read_subgroup),
         formats: None,
         compression: None,
+        out_of_bounds: None,
     }
 }
 
@@ -859,6 +905,9 @@ fn vulkan_capability_of(
         snapshot.and_then(|s| s.compression),
         feature,
     ) {
+        return q;
+    }
+    if let Some(q) = out_of_bounds_query_of(snapshot.and_then(|s| s.out_of_bounds), feature) {
         return q;
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
@@ -3493,6 +3542,7 @@ fn device_extension_names(
     atomic_float: bool,
     astc_hdr: bool,
     image_int64_atomic: bool,
+    image_robustness: bool,
 ) -> Vec<*const c_char> {
     let mut names = Vec::new();
     if atomic_float {
@@ -3503,6 +3553,9 @@ fn device_extension_names(
     }
     if image_int64_atomic {
         names.push(vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr());
+    }
+    if image_robustness {
+        names.push(vk::EXT_IMAGE_ROBUSTNESS_NAME.as_ptr());
     }
     names
 }
@@ -3712,6 +3765,25 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .shader_image_int64_atomics
         },
     )?;
+    // 画像の範囲外のアクセスの守り。版が 1.3 未満では拡張の一覧に拡張があるときだけ構造体を読む。
+    let image_guard = physical_features::capture_image_robustness(
+        instance_version,
+        properties.api_version,
+        || {
+            physical_features::device_extensions(&native.instance, physical).map(|props| {
+                physical_features::has_extension(&props, vk::EXT_IMAGE_ROBUSTNESS_NAME)
+            })
+        },
+        || {
+            physical_features::read_features2(
+                &native.instance,
+                physical,
+                effective_api_version(instance_version, properties.api_version),
+                physical_features::Features2Plan::image_robustness_only(),
+            )
+            .robust_image_access
+        },
+    )?;
     // ycbcr 変換の機能。1.1 core なので拡張の一覧は取らない。
     let ycbcr = format_query::capture_sampler_ycbcr_conversion(
         instance_version,
@@ -3733,6 +3805,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             int64,
             ycbcr,
         )),
+        out_of_bounds: Some(OutOfBoundsGuards {
+            buffer: features.robust_buffer_access == vk::TRUE,
+            image: image_guard.supported,
+        }),
         ..captured
     });
 
@@ -3793,10 +3869,14 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // ycbcr 変換の機能を有効にする構造体（1.1 core。機能が真と読めたときだけつなぐ。拡張は要らない）。
     let mut ycbcr_features =
         vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default().sampler_ycbcr_conversion(true);
+    // 画像の範囲外のアクセスの守りを有効にする構造体（対応するときだけつなぐ）。
+    let mut image_robustness_features =
+        vk::PhysicalDeviceImageRobustnessFeatures::default().robust_image_access(true);
     let extension_names = device_extension_names(
         atomic_float_extension,
         hdr.needs_extension,
         int64 == Some(true),
+        image_guard.needs_extension,
     );
     let device_info = if int64 == Some(true) {
         device_info.push_next(&mut int64_features)
@@ -3821,13 +3901,18 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     } else {
         device_info
     };
+    let device_info = if image_guard.supported == Some(true) {
+        device_info.push_next(&mut image_robustness_features)
+    } else {
+        device_info
+    };
     let device_info = if extension_names.is_empty() {
         device_info
     } else {
         device_info.enabled_extension_names(&extension_names)
     };
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
-    // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`・`textureCompressionETC2`・
+    // 生きる局所の値。`features` の立てる欄（`robustBufferAccess`・`drawIndirectFirstInstance`・`textureCompressionBC`・`textureCompressionETC2`・
     // `textureCompressionASTC_LDR`）は、
     // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。
     // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
@@ -3838,11 +3923,13 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // `pNext` に入る `VkPhysicalDeviceSamplerYcbcrConversionFeatures`（1.1 core）も同じで、同じ物理 device の
     // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値。実効の版が 1.1 以上のときだけ読むので拡張は要らず、
     // 鎖に `VkPhysicalDeviceVulkan11Features` は無く、型の重複は無い。
+    // `pNext` に入る `VkPhysicalDeviceImageRobustnessFeatures` も同じで、同じ物理 device の `vkGetPhysicalDeviceFeatures2` で
+    // 真と読めたときだけつなぐ局所の値。鎖に `VkPhysicalDeviceVulkan13Features` は無く、型の重複は無い。
     // `pNext` に入る `VkPhysicalDeviceDynamicRenderingFeatures`（1.3 core）は、`Profile::Graphics` で、実効の版が 1.3 以上、
     // 同じ物理 device の `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値で、拡張は要らない。
     // 鎖に `VkPhysicalDeviceVulkan13Features` は無く、型の重複は無い。
     // 拡張は、float の atomic の加算を有効にするとき（feature `vulkan-shader-arith` のビルド）と、版が 1.3 未満で
-    // HDR の機能を有効にするとき、64 ビット整数の image atomic を有効にするときだけで、いずれも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
+    // HDR の機能・画像の範囲外のアクセスの守りを有効にするとき、64 ビット整数の image atomic を有効にするときだけで、いずれも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
     // feature `vulkan-shader-arith` のビルドでは、有効にする個別の構造体だけが `pNext` に入り、どれも呼び出しの間だけ生きる局所の値。
@@ -5553,12 +5640,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_extension_names_covers_eight_combinations() {
+    fn device_extension_names_covers_sixteen_combinations() {
         let atomic = vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr();
         let hdr = vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr();
         let int64 = vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr();
-        for mask in 0..8u8 {
+        let robust = vk::EXT_IMAGE_ROBUSTNESS_NAME.as_ptr();
+        for mask in 0..16u8 {
             let (a, h, i) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            let r = mask & 8 != 0;
             let mut expected = Vec::new();
             if a {
                 expected.push(atomic);
@@ -5569,7 +5658,10 @@ mod tests {
             if i {
                 expected.push(int64);
             }
-            assert_eq!(device_extension_names(a, h, i), expected);
+            if r {
+                expected.push(robust);
+            }
+            assert_eq!(device_extension_names(a, h, i, r), expected);
         }
     }
 
@@ -5744,11 +5836,12 @@ mod tests {
 
         let written = to_vk_features(enabled_features(&on));
         assert_eq!(written.draw_indirect_first_instance, vk::TRUE);
-        assert_eq!(written.robust_buffer_access, vk::FALSE);
+        assert_eq!(written.robust_buffer_access, vk::TRUE);
         assert_eq!(written.geometry_shader, vk::FALSE);
         assert_eq!(written.shader_float64, vk::FALSE);
         let none = to_vk_features(enabled_features(&off));
         assert_eq!(none.draw_indirect_first_instance, vk::FALSE);
+        assert_eq!(none.robust_buffer_access, vk::FALSE);
         assert_eq!(none.texture_compression_bc, vk::FALSE);
     }
 
@@ -5854,6 +5947,95 @@ mod tests {
             subgroup,
             formats: None,
             compression: None,
+            out_of_bounds: None,
+        }
+    }
+
+    /// 範囲外のアクセスの 2 つの鍵が、有効にした守りに従い、残りの 3 つは表に行の無い鍵のままであることを確かめる。
+    #[test]
+    fn out_of_bounds_keys_follow_the_enabled_guards() {
+        use fandhe_silicon_core::out_of_bounds_access::{
+            OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO, OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+            OUT_OF_BOUNDS_ACCESS_PER_PIPELINE,
+        };
+        const ENABLED: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        const NOT_READ: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        let expected = |guard: Option<bool>| match guard {
+            Some(true) => ENABLED,
+            Some(false) => NOT_SUPPORTED,
+            None => NOT_READ,
+        };
+        let mut cases = vec![None];
+        for buffer in [false, true] {
+            for image in [None, Some(false), Some(true)] {
+                cases.push(Some(OutOfBoundsGuards { buffer, image }));
+            }
+        }
+        for out_of_bounds in cases {
+            let snap = CapabilitySnapshot {
+                out_of_bounds,
+                ..snapshot(vk::API_VERSION_1_3, None)
+            };
+            let query = |key| vulkan_capability_of(Some(&snap), key);
+            assert_eq!(
+                query(OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED),
+                expected(out_of_bounds.map(|g| g.buffer))
+            );
+            assert_eq!(
+                query(OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO),
+                expected(out_of_bounds.and_then(|g| g.image))
+            );
+            for key in [
+                OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO,
+                OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+                OUT_OF_BOUNDS_ACCESS_PER_PIPELINE,
+            ] {
+                assert_eq!(
+                    query(key),
+                    fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY
+                );
+            }
+        }
+        for key in [
+            OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+            OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
+        ] {
+            assert_eq!(vulkan_capability_of(None, key), NOT_READ);
+        }
+    }
+
+    /// 実機の device が、範囲外のアクセスの 2 つの鍵に「有効にした」か「持たない」のどちらかを答え、鍵の値の規則を守ることを確かめる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn out_of_bounds_keys_of_an_opened_device_are_read_and_follow_the_rules() {
+        use fandhe_silicon_core::out_of_bounds_access::check_out_of_bounds_access_rules;
+        for profile in [Profile::ComputeOnly, Profile::Graphics] {
+            let device = open_device(&DeviceRequest {
+                backend: BackendKind::Vulkan,
+                profile,
+                ownership: DeviceOwnership::ProductIndependent,
+            })
+            .expect("open_device");
+            assert_eq!(check_out_of_bounds_access_rules(&device), Ok(()));
+            for key in [
+                OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+                OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
+            ] {
+                let level = device.query(key);
+                eprintln!("{profile:?} {} {level:?}", key.0);
+                assert!(
+                    matches!(level, CapabilityLevel::S2 | CapabilityLevel::Unsupported),
+                    "{key:?}: {level:?}"
+                );
+            }
         }
     }
 
@@ -6292,8 +6474,9 @@ mod tests {
                 assert_eq!(got, expected, "1.{minor} variant {i_variant}");
             }
         }
-        for mask in 0..8u8 {
-            let names = device_extension_names(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+        for mask in 0..16u8 {
+            let names =
+                device_extension_names(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
             assert_eq!(names.len(), mask.count_ones() as usize);
         }
     }
@@ -6315,7 +6498,7 @@ mod tests {
                     .expect("capture");
                     let enabled = got == Some(true);
                     assert_eq!(enabled, minor >= 1 && listed && feature);
-                    let names = device_extension_names(false, false, enabled);
+                    let names = device_extension_names(false, false, enabled, false);
                     assert_eq!(names.contains(&int64), enabled);
                 }
             }
@@ -6341,9 +6524,9 @@ mod tests {
                     if minor == 0 || minor == 3 {
                         assert!(!cap.needs_extension);
                     }
-                    let names = device_extension_names(false, cap.needs_extension, false);
+                    let names = device_extension_names(false, cap.needs_extension, false, false);
                     assert_eq!(names.contains(&hdr), cap.needs_extension);
-                    let names = device_extension_names(true, cap.needs_extension, false);
+                    let names = device_extension_names(true, cap.needs_extension, false, false);
                     assert_eq!(names[0], atomic);
                     assert_eq!(names.contains(&hdr), cap.needs_extension);
                 }
@@ -6381,7 +6564,7 @@ mod tests {
                 written.texture_compression_astc_ldr,
                 vk::Bool32::from(on(8))
             );
-            assert_eq!(written.robust_buffer_access, vk::FALSE);
+            assert_eq!(written.robust_buffer_access, vk::TRUE);
             assert_eq!(written.geometry_shader, vk::FALSE);
             assert_eq!(written.shader_float64, vk::FALSE);
         }
@@ -6549,7 +6732,7 @@ mod tests {
                 assert_eq!(written.texture_compression_bc, vk::Bool32::from(bc));
                 assert_eq!(written.texture_compression_etc2, vk::TRUE);
                 assert_eq!(written.texture_compression_astc_ldr, vk::TRUE);
-                assert_eq!(written.robust_buffer_access, vk::FALSE);
+                assert_eq!(written.robust_buffer_access, vk::TRUE);
                 assert_eq!(written.geometry_shader, vk::FALSE);
             }
         }
@@ -8140,7 +8323,7 @@ mod tests {
                         });
                     let enable_int64 = int64 == Some(true);
                     let enable_ycbcr = ycbcr == Some(true);
-                    let names = device_extension_names(false, false, enable_int64);
+                    let names = device_extension_names(false, false, enable_int64, false);
                     assert_eq!(names.contains(&int64_name), enable_int64);
                     assert!(!names.contains(&ycbcr_name));
                     assert_eq!(names.len(), usize::from(enable_int64));

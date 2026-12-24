@@ -44,7 +44,7 @@
 | `image_int64_atomic_capture_gates_on_version_and_extension` | 版ごとの閉包の呼ばれ方・拡張が無いときに機能を読まないこと・一覧の失敗の `Err` |
 | `capability_of_returns_r64_uint_values_from_the_capture` | `vulkan_capability_of` 越しの `R64Uint` の値 |
 | `int64_image_atomic_extension_is_named_only_when_the_feature_is_read_true` | 拡張名が機能の真と読めたときだけ列に入ること |
-| `device_extension_names_covers_eight_combinations` | 拡張名の列の 8 通りの組 |
+| `device_extension_names_covers_sixteen_combinations` | 拡張名の列の 16 通りの組 |
 | `image_int64_atomic_only_sets_just_its_own_item` | 読む範囲が自分の欄だけを立てること |
 
 確かめ方:

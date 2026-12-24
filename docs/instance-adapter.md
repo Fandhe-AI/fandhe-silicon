@@ -168,6 +168,20 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `query`・`query_ex`・`query_list`・`query_entries` | 絞る対象の機能 ID は非対応になる |
 | `limits`・`texture_format_features`・`query_value`・`query_sync_combination` | 部品の値のまま |
 
+作った device には `flags` を持たせる（`fandhe_silicon_core::scoped_device`）。`STRICT_WEBGPU_COMPLIANCE` があると、次の操作と値を、部品の device を呼ばずに `Unsupported`（`op` は操作の名前、`backend` は device の背後実装）で拒む。旗が無ければ部品が返した device をそのまま返す。
+
+| 操作・値 | 機能 ID |
+| -------- | ------- |
+| `Device::external_interop`（口が `None` になる）・`submit_exportable` の `exportable` が真の呼び出し・`BufferUsage::EXPORTABLE` の確保 | `cap:EXTERNAL_INTEROP` |
+| `Wgsl`・`WgslWithOptions` のほかの `PipelineInput` を渡す生成・検査・鍵の操作（`pipeline_cache_key` は `None`、`accepted_pipeline_inputs` からは除く） | `feature:PASSTHROUGH_SHADERS` |
+| `BufferUsage::BLAS_INPUT`・`TLAS_INPUT` の確保 | `feature:EXPERIMENTAL_RAY_QUERY` |
+| `QuerySetOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_ENCODERS` |
+| `GraphicsOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_PASSES` |
+| `pipeline_compile_info` | `cap:PIPELINE_COMPILE_INFO` |
+| `pipeline_occupancy` | `cap:PIPELINE_OCCUPANCY` |
+
+拒むかは、能力の問合せの絞りと同じ判定で決まる。操作の試験は `crates/core/tests/scoped_device_strict.rs`。
+
 列挙と選択の結果は旗で変わらない。
 
 | 試験 | 確かめること |
@@ -180,6 +194,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `flags_and_thresholds_reach_the_part` | 選択した adapter から、旗と閾値が部品に届く |
 | `flags_and_thresholds_reach_the_part_from_an_enumerated_adapter`（`sync-request`） | 列挙した adapter からも同じ値が届く |
 | `strict_compliance_flag_narrows_the_adapter_queries` | 旗の有無で、許可の集合の外の機能 ID の答えだけが変わる |
+| `strict_compliance_flag_reaches_the_operations_of_the_device` | 旗つきなら WebGPU に無い用途の確保を部品の device を呼ばずに拒み、旗なしなら部品の device がそのまま返る |
 | `device_outlives_the_instance_and_the_adapter_and_drops_before_the_part` | instance と adapter を先に落としても device が使え、部品の破棄は device の破棄の後 |
 | `device_callback_is_called_once_before_returning` | 食い違い・部品の失敗・成功・消費済みのどれでも、コールバックは戻る前に 1 回 |
 | `sync_device_creation_returns_the_callback_values`（`sync-request`） | その場で返す形が、コールバックと同じ値の列を返す |
@@ -223,6 +238,8 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 
 ```text
 cargo test -p fandhe-silicon-core --test instance_descriptor
+cargo test -p fandhe-silicon-core --test scoped_device_strict
+cargo test -p fandhe-silicon-core --all-features --test scoped_device_strict
 cargo test -p fandhe-silicon-core --features test-support --test instance_traits
 cargo test -p fandhe-silicon-core --doc src/instance.rs
 cargo test -p fandhe-silicon-core --features sync-request --doc src/instance.rs

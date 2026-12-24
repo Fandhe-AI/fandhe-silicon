@@ -147,7 +147,15 @@ impl GateSelection {
     where
         F: Fn(&str) -> Option<OsString>,
     {
-        let Some(v) = lookup(GATE_CELL_ENV) else {
+        Self::from_lookup_named(lookup, GATE_CELL_ENV)
+    }
+
+    /// 変数の名前を指定して読む。ほかの枠（`gemm_perf`）と読みの規則を共有する。
+    pub(crate) fn from_lookup_named<F>(lookup: F, name: &str) -> Self
+    where
+        F: Fn(&str) -> Option<OsString>,
+    {
+        let Some(v) = lookup(name) else {
             return Self::Unset;
         };
         let Some(s) = v.to_str() else {
