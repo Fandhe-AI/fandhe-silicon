@@ -32145,7 +32145,7 @@ mod imp {
             }
 
             /// 表の項目と合わないハンドルは `check_bindings` が `dispatch_checked` と同じ `Err` で拒み、
-            /// 大きさ・上限を偽って作った組に入れても `dispatch_prechecked` が拒む。
+            /// 照らしを通さない容量を渡して作った組に入れても `dispatch_prechecked` が拒む。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn a_set_with_a_handle_that_does_not_match_the_table_is_rejected() {
@@ -42378,7 +42378,7 @@ mod imp {
             assert_eq!(device.lock_buffers().map.len(), buffers_before.0 - 1);
         }
 
-        /// 組を作る操作と使う操作は、ロストの後に `DeviceLost` を返し、記録を増やさない。組はロストの前に作った物を使う。
+        /// 組を作る操作と使う操作は、ロストの後に `DeviceLost` を返す。組はロストの前に作った物を使う。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_checked_set_is_refused_after_the_loss() {
