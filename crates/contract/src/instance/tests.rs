@@ -1138,6 +1138,41 @@ fn flags_and_thresholds_reach_the_part_from_an_enumerated_adapter() {
     assert_eq!(*part.creation.calls.lock().unwrap(), [expected]);
 }
 
+// DEV-225
+#[test]
+fn gpu_based_validation_reaches_the_part_with_validation() {
+    let gpu = InstanceFlags::GPU_BASED_VALIDATION;
+    let validation = InstanceFlags::VALIDATION;
+    let debug = InstanceFlags::DEBUG;
+    for (flags, expected) in [
+        (gpu, gpu.union(validation)),
+        (gpu.union(debug), gpu.union(debug).union(validation)),
+        (validation, validation),
+        (debug, debug),
+        (InstanceFlags::empty(), InstanceFlags::empty()),
+    ] {
+        let mut descriptor = descriptor(BackendSet::METAL);
+        descriptor.flags = flags;
+        let part = discrete(1, BackendKind::Metal);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (listed, sink) = (Arc::clone(&part), Rc::clone(&seen));
+        let ctor: Box<PartCtor> = Box::new(move |received| {
+            sink.borrow_mut().push(received.flags);
+            Ok(Arc::new(MockPart {
+                outcome: Ok(vec![Arc::clone(&listed)]),
+            }))
+        });
+        let instance =
+            BundledInstance::from_parts(&descriptor, three(), &[(BackendKind::Metal, &*ctor)])
+                .unwrap();
+        assert_eq!(created(&picked_adapter(&instance), request()), Ok(()));
+        assert_eq!(*seen.borrow(), [expected], "{flags:?}");
+        let calls = part.creation.calls.lock().unwrap();
+        let contexts: Vec<_> = calls.iter().map(|(_, _, context)| context.flags).collect();
+        assert_eq!(contexts, [expected], "{flags:?}");
+    }
+}
+
 // DEV-234
 #[test]
 fn strict_compliance_flag_narrows_the_adapter_queries() {
