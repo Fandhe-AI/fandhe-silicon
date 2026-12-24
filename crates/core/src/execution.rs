@@ -10,6 +10,7 @@ mod compute;
 mod declared_check;
 mod device_wide;
 mod dispatch_check;
+mod dry_run;
 mod indirect_args;
 mod launch_check;
 mod operand_check;
@@ -27,6 +28,7 @@ pub use device_wide::{fold_device_poll, fold_instance_poll};
 pub use dispatch_check::{
     OperandBinding, OperandConstant, required_bytes, validate_dispatch_operands,
 };
+pub use dry_run::{DryRunReport, dry_run_dispatch};
 pub use indirect_args::{
     DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, FirstInstanceDecision,
     first_instance_decision, validate_indirect_args_range,
