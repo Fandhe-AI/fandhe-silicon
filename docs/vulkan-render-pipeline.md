@@ -185,7 +185,7 @@ device の要る試験を流すときは `-- --ignored` を足す。
 | `--features backend-vulkan,graphics,fault-injection --test backend_vulkan_render_pipeline -- --list` | 5 本（`--ignored` を足しても 5 本） |
 | `--test backend_vulkan_render_pipeline_gate -- --list` | 2 本 |
 
-feature `fault-injection` のときだけある試験は `creation_after_the_loss_leaves_the_tables_unchanged` の 1 本。
+表の 1 行目の 30 本は、feature `fault-injection` を外すと 29 本で、無くなるのは `creation_after_the_loss_leaves_the_tables_unchanged` の 1 本。
 device の要る 4 本と 5 本、ソースの行の 2 本の名前は「試験」の節にある。
 
 `mod tests` のうち「試験」の節に名前の無い 12 本は次のとおり。
