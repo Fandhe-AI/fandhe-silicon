@@ -217,4 +217,20 @@ GPU の実機なしで、末尾の base で実行した値。件数は実測。
 | 腕と dtype | 9 つの腕がどれも f32 と f16acc を持つ | `runs_matches_dtypes`、`every_gate_cell_belongs_to_exactly_one_group` |
 | 母数の外のセル | `g1`・`g2`・`g5`・`g7` の f16acc の 20 件。`GemmGateCell::is_supplementary` が真で、`supplementary_cells` が返す。`in_population` は偽 | `supplementary_cells_are_the_twenty_f16acc_cells_of_four_arms` |
 | 件数 | 門の run のセルは 90（母数 60・母数の外の f16acc 20・`mps` 10）。どのセルも 3 つのうち 1 つだけに入る | `population_is_sixty`、`every_gate_cell_belongs_to_exactly_one_group` |
-| 腕の側 | `g5` の起動の形を返す関数と、`g7` の `coopmat_launch_for` は、f16acc のセルに `None` を返す | `only_f32_cells_of_the_external_arm_have_a_launch`、`only_f32_g7_cells_have_a_coopmat_launch` |
+| 腕の側 | `g1`・`g2`・`g5`・`g7` の腕が f16acc のセルを流す形を持つ。入力の種類がセルの dtype と違えば、device を作る前に `Err` を返す | `f32_inputs_are_refused_on_an_f16acc_cell`（`run_g1`・`check_g2_request`）、`inputs_must_match_the_cell_dtype_and_row`（`check_g5_request`）、`inputs_of_the_other_dtype_are_a_dtype_mismatch`（`run_g7`。macOS だけ） |
+
+### 完了の条件の確かめ（5/5）
+
+GPU の実機なしで確かめられる範囲。カーネルのコンパイルと device での実行は含まない（合格とは書かない）。
+
+| 確かめる項目 | 方法 | 結果 |
+| ------------ | ---- | ---- |
+| 表と門の枠 | `cargo test -p fandhe-silicon-core --features test-support --test parity_gemm_population --test parity_gemm_gate` | 失敗 0 |
+| `g1`・`g2` の受け取りと device の前の検査 | `cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm` | 失敗 0 |
+| `g5`・`g7` の起動の形と device の前の検査 | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-metal-gemm-arm` | 失敗 0 |
+| macOS 向けのコンパイル | `cargo clippy --manifest-path <measure か baseline-wgpu の Cargo.toml> -p <腕の crate> --all-targets --locked --target aarch64-apple-darwin -- -D warnings` | 終了コード 0 |
+| `unsafe` の個数 | 腕の 2 つの crate の `tests/unsafe_count.rs` | 失敗 0。表は変えていない |
+
+device の要る試験は、セルの識別名を環境変数で 1 つ選んで流す `gate_external`（`g1`・`g2`）・`gate_g5`・`gate_g7` の 3 本で、f16acc のセルも同じ試験で流す。所在は [baseline-source-gemm-arm](baseline-source-gemm-arm.md)・[metal-source-gemm-arm](metal-source-gemm-arm.md)・[metal-coopmat-gemm-arm](metal-coopmat-gemm-arm.md)。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1013）。
