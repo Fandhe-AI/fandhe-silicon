@@ -30,3 +30,26 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 cargo test -p fandhe-silicon-contract --features cpu-ops --test cpu_ops_length_mismatch
 cargo test --release -p fandhe-silicon-contract --features cpu-ops --test cpu_ops_length_mismatch
 ```
+
+## Node での行（5/6）
+
+`wasm/node/cases.json` の固定の行 `reject_*` が、glue の 4 つの export に長さの合わない入力を渡す。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 擬似 export | `reject_gemm_scalar`・`reject_gemm_simd`・`reject_elementwise_scalar`・`reject_elementwise_simd`（`wasm/node/run-glue.cjs` の許可表）。名前から `reject_` を除いた export を呼ぶ |
+| 入力の語 | gemm は `a`・`b`・`out` の長さと m・k・n の 6 語。elementwise は op_code と `a`・`out` の長さの 3 語 |
+| 出力の語 | export の戻りの語と、番兵 `0x7fc0dead` から変わった `out` の語の数の 2 語 |
+| 参照 | `["00000001", "00000000"]` だけ。語の数か参照が違う行は、`scripts/wasm-node-check.sh` が終了コード 2 で断る |
+| 行 | 76 行。gemm の 11 形と、elementwise の 4 形 × 2 演算を、scalar 版と simd 版の export・`scalar` と `simd128` のビルドの全部の組に当てる |
+
+gemm の 11 形は、(m, k, n) = (2, 3, 5) で `a`・`b`・`out` を 1 つずつ短く・長くした 6 形、`out` が空、`a` と `b` の入れ替え、32 ビットの `usize` で積があふれる 3 形。elementwise の 4 形は、`out` が 1 つ短い・1 つ長い・空と、`a` だけが空。
+
+glue の export は、断った呼び出しでエラーの種類を返さず 1 を返す。この行が見るのは、断ったことと `out` が変わらないこと。
+
+### 確かめ方
+
+```sh
+make test-wasm-node-check
+make wasm-node-check
+```
