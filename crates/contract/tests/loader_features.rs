@@ -1,8 +1,9 @@
-//! `crates/contract/Cargo.toml` の `ash`・`cudarc` の宣言を固定する試験（TASK-230）。
+//! `crates/contract/Cargo.toml` の `ash`・`cudarc`・`libloading` の宣言を固定する試験（TASK-230）。
 //!
 //! `ash` を静的リンクの feature（`linked`）にすると Vulkan のローダが無い環境でリンクに失敗するため、
 //! `loaded` で実行時に読み込む。`cudarc` は `fallback-dynamic-loading` で CUDA のドライバを実行時に読み込む。
-//! どちらも `default-features = false` で、feature の集合が期待と完全に一致することを確かめる。
+//! `libloading` は GL のライブラリを実行時に開く部品で、feature は `std` だけ。
+//! どれも `default-features = false` で、feature の集合が期待と完全に一致することを確かめる。
 //! manifest は手で字句解析せず、`cargo metadata --no-deps` の JSON（cargo が TOML を解釈した結果）を読む。
 //! 判定は純粋関数 `problems` に分け、実物の JSON の該当の項目だけを変えた入力を渡す陽性対照を常設する。
 //! JSON の読み取りは試験の中の小さな部品で行い、依存は足さない。device には触らない。
@@ -17,6 +18,9 @@ const CUDARC: (&str, &[&str]) = (
     "cudarc",
     &["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"],
 );
+const LIBLOADING: (&str, &[&str]) = ("libloading", &["std"]);
+/// 宣言を固定する依存と、期待する feature の集合。
+const EXPECTED: [(&str, &[&str]); 3] = [ASH, CUDARC, LIBLOADING];
 
 /// JSON の値。数は文字列のまま持つ（この試験は数を読まない）。
 #[derive(Clone, Debug, PartialEq)]
@@ -257,12 +261,12 @@ fn problems(meta: &Json) -> Vec<String> {
         .and_then(Json::as_arr)
         .unwrap_or(&[]);
     // 照合する名前は package 名と、`rename` で付けた別名（`vk = { package = "ash" }` など）。
-    let mut aliases: BTreeSet<&str> = [ASH.0, CUDARC.0].into_iter().collect();
+    let mut aliases: BTreeSet<&str> = EXPECTED.iter().map(|(n, _)| *n).collect();
     for d in deps {
         let is_target = d
             .get("name")
             .and_then(Json::as_str)
-            .is_some_and(|n| n == ASH.0 || n == CUDARC.0);
+            .is_some_and(|n| EXPECTED.iter().any(|(e, _)| *e == n));
         if let (true, Some(alias)) = (is_target, d.get("rename").and_then(Json::as_str)) {
             aliases.insert(alias);
         }
@@ -290,7 +294,7 @@ fn problems(meta: &Json) -> Vec<String> {
         }
         _ => out.push("no `features` table".into()),
     }
-    for (name, expected) in [ASH, CUDARC] {
+    for (name, expected) in EXPECTED {
         let found: Vec<&Json> = deps
             .iter()
             .filter(|d| d.get("name").and_then(Json::as_str) == Some(name))
@@ -427,8 +431,18 @@ fn a_changed_cudarc_feature_set_is_reported() {
 }
 
 #[test]
+fn a_changed_libloading_feature_set_is_reported() {
+    for features in [&[][..], &["std", "extra"][..]] {
+        let meta = with_dep_changed("libloading", |kv| {
+            set_key(kv, "features", strs(features));
+        });
+        assert!(!problems(&meta).is_empty(), "{features:?}");
+    }
+}
+
+#[test]
 fn default_features_left_on_is_reported() {
-    for name in ["ash", "cudarc"] {
+    for name in ["ash", "cudarc", "libloading"] {
         let meta = with_dep_changed(name, |kv| {
             set_key(kv, "uses_default_features", Json::Bool(true))
         });
@@ -466,6 +480,8 @@ fn a_feature_added_through_the_features_table_is_reported() {
         "ash?/linked",
         "cudarc/static-linking",
         "cudarc?/static-linking",
+        "libloading/extra",
+        "libloading?/extra",
     ] {
         assert!(!problems(&with_feature_item(item)).is_empty(), "{item}");
     }

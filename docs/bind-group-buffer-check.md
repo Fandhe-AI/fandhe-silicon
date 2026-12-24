@@ -1,0 +1,81 @@
+# 束縛の組のバッファの照らし（TASK-2001）の所在と本リポの現状
+
+束縛の組の項目を照らす関数の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+対応づけは TASK-2001 のポインタだけにする。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2001。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 公開に足した名前
+
+すべて `crates/core/src/binding/bind_group_check.rs`（`fandhe_silicon_core::binding`。feature の条件なし）。
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `validate_bind_group_buffers` | 束縛の組の項目を、配置・バッファの長さ・上限に照らし、項目の順に、解決した範囲を返す |
+| `BufferBindingLimits` | 照らす device の値の 4 欄（uniform・storage の `offset` の整列と、大きさの上限） |
+| `ResolvedBufferBinding` | 通った項目の束縛の番号・開始位置・大きさ |
+| `STORAGE_BINDING_SIZE_ALIGNMENT` | storage バッファの束縛の大きさの整列（4） |
+
+- 拒否の条件は、関数の rustdoc の `# Errors` 節にある。
+- バッファの長さは、呼び手の渡す関数が返す。`BufferHandle::size` は使わない。
+- バッファの用途・device の識別子・可視性・シェーダーが要る大きさは照らさない。上限の値は呼び手が渡し、能力は問い合わせない。
+- 背後実装・`Device` の操作からは呼ばれていない。
+
+## 外の crate からの試験
+
+`crates/core/tests/binding_group_check.rs` に置く。公開のパスだけを使う。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `entries_resolve_in_their_own_order` | 宣言と違う順の項目が、項目の順の範囲になる。長さの関数を項目ごとに 1 回呼ぶ |
+| `binding_numbers_must_match_one_to_one` | 番号の欠落・余分・重なり（項目と配置の両方） |
+| `a_buffer_fits_only_a_single_buffer_declaration` | バッファの宣言 3 種は通り、ほかの 5 種と配列は拒む |
+| `ranges_must_end_within_the_buffer` | 終わりがちょうどの範囲、超える範囲、始まりが長さを超える範囲 |
+| `a_range_of_zero_bytes_is_refused` | 大きさを省いて 0 になる範囲 |
+| `storage_sizes_are_multiples_of_four` | storage は 4 の倍数だけ通り、uniform には当てない |
+| `offsets_and_sizes_follow_the_limits_of_the_kind` | 種類ごとの整列と上限、整列が 0 のとき |
+| `small_values_match_an_independent_calculation` | 長さ 0〜24・`offset` 0〜26・大きさ 0〜26 の全部の組 |
+| `the_length_comes_from_the_caller` | ハンドルの `size` でなく渡した長さを使う。長さの関数の `Err` はそのまま返る |
+
+## 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --test binding_group_check
+cargo test -p fandhe-silicon-core --doc binding::bind_group_check
+make public-api-check
+```
+
+## 確かめ（2/2）
+
+対象は 1/2 の squash `7cfc9ba15dd8f26c08cb50372be6ea4f40ec263d`。
+
+### 試験の件数
+
+| コマンド | 終了コード | passed | failed | ignored |
+| -------- | ---------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --test binding_group_check` | 0 | 9 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc binding::bind_group_check` | 0 | 1 | 0 | 0 |
+
+「外の crate からの試験」の表の 9 つの名前は、すべて 1 行目の出力にあり、`ok`。
+
+### `make public-api-check`
+
+終了コードは 0。最後の行は `ok: 10 public API document(s) checked` で始まる。
+
+### 依存と unsafe の差
+
+1/2 の squash そのものの差（`c^..c`）で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 同じく `#[ignore` を含む行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 1/2 | `7cfc9ba1` | 0 行 | 0 | 0 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 1/2 の squash の main の push の run | `51594480512` |
+| run の head | `7cfc9ba15dd8f26c08cb50372be6ea4f40ec263d` |
+| 結論 | success |
