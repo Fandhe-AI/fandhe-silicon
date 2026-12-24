@@ -116,7 +116,7 @@
 //! `dispatch_ex` は束縛のバッファの後・slot の前に、`dispatch_dims` の 0 と `limits().max_dispatch_dims` を超える要素も
 //! 記録の時点に照らす（TASK-806）。
 //! 続けて `offset` が確保の長さを超えることと、定数の長さの合計が上限を超えることも記録の時点に照らす（TASK-454）。
-//! 定数の長さは、`dispatch_dims` の照らしの後・`offset` と合計の照らしの前に、1 件ずつ 4 の倍数かを記録の時点に照らす（TASK-2040）。
+//! 定数の長さは、`dispatch_dims` の照らしの後・`offset` と合計の照らしの前に、1 件ずつ 4 の倍数かを記録の時点に照らす。
 //!
 //! feature `fault-injection` のビルドで模擬のロストの後は、`allocate`・`upload`・`download_blocking`・`download_async`・
 //! `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex`・`submit`・`submit_many`・`wait_blocking` が、呼んだ時点の世代を
