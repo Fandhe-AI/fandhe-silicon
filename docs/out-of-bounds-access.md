@@ -271,3 +271,32 @@ crates/core/tests/out_of_bounds_access_check.rs:400:fn the_two_buffer_guarantees
 | `OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO` | 画像の範囲を超える読み出しが、RGB は 0、A は 0 か 1 になるかを問う鍵。 |
 | `OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING` | 資源を結び付けない束縛を device が許すかを問う鍵。 |
 | `OUT_OF_BOUNDS_ACCESS_PER_PIPELINE` | パイプライン単位の要求を受け付けるかを問う鍵。 |
+
+## Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）
+
+`crates/contract` の Vulkan の背後実装（`backend_vulkan.rs`）は、device を作るとき、物理 device が対応する次の 2 つの機能を、要求の指定によらず有効にする。切る口は無い。対応しない物理 device でも、そのことを理由に作成を失敗させない。
+
+| 機能 | 有効にする条件 | 鍵 |
+| ---- | -------------- | -- |
+| `robustBufferAccess` | 物理 device が対応する | `OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED` |
+| `robustImageAccess` | 実効の版が 1.3 以上なら機能が真。1.1 以上 1.3 未満なら拡張 `VK_EXT_image_robustness` が一覧にあり機能が真。1.1 未満は読まない | `OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO` |
+
+2 つの鍵の値:
+
+| 状態 | `level` | `unsupported_reason` | `evidence` |
+| ---- | ------- | -------------------- | ---------- |
+| 有効にした | `S2` | なし | `RuntimeApi` |
+| 物理 device が対応しない | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 読んでいない | `S0` | なし | なし |
+
+- `OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO`・`OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING`・`OUT_OF_BOUNDS_ACCESS_PER_PIPELINE` は、表に行の無い鍵の値（`UNLISTED_FEATURE_QUERY`）を返す
+- 2 つの守りは記述子を通すアクセスに対するもので、記述子を通さないアクセスには及ばない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --all-features out_of_bounds
+cargo test -p fandhe-silicon-contract --all-features image_robustness
+```
+
+Vulkan の device の要る試験は `out_of_bounds_keys_of_an_opened_device_are_read_and_follow_the_rules`（`#[ignore]`）。
