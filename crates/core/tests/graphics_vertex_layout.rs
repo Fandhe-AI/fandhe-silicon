@@ -249,4 +249,19 @@ fn rules_are_checked_in_order_over_every_slot() {
     assert_refused(check(&attributes, 8, 0), DUPLICATE);
     attributes[1].shader_location = 4;
     assert!(check(&attributes, 8, 0).is_ok());
+
+    // 規則 3 から 6 も、前のスロットが後の規則に、後のスロットが前の規則に外れるとき、前の規則で拒む。
+    let pair = |first: &[VertexAttribute], second: &[VertexAttribute]| {
+        validate_vertex_buffers(
+            &[layout(8, Vertex, first), layout(8, Vertex, second)],
+            &LIMITS,
+        )
+    };
+    let misaligned = [attr(F::Uint32, 2, 1)];
+    let too_long = [attr(F::Uint32, 8, 2)];
+    let out_of_range = [attr(F::Uint32, 0, 8)];
+    let duplicated = [attr(F::Uint32, 0, 0), attr(F::Uint32, 4, 0)];
+    assert_refused(pair(&too_long, &misaligned), OFFSET);
+    assert_refused(pair(&out_of_range, &too_long), FIT);
+    assert_refused(pair(&duplicated, &out_of_range), LOCATION);
 }
