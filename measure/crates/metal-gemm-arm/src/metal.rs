@@ -113,7 +113,7 @@ struct CoopmatDims {
     n: u32,
 }
 
-/// 門の `G5` の f32 のセルを、実行時に照らしたソースで 1 回だけ投入し、出力（M×N、行優先）と事実を返す。
+/// 門の `G5` のセルを、実行時に照らしたソースで 1 回だけ投入し、出力（M×N、行優先）と事実を返す。
 ///
 /// 手順は、腕・起動の形・dtype・入力の長さの検査、検証レイヤーの確認、環境変数で受けたソースの照合と
 /// 入口名の検査の順で、ここまでは device を作らない。続けて照合を通ったメモリ上の文字列をコンパイルし
@@ -124,8 +124,9 @@ struct CoopmatDims {
 /// # Safety
 ///
 /// 環境変数が指すソースの sha256 の照合は、内容がそのバイト列であることしか保証しない。呼び出し側は、
-/// そのソースの入口が、buffer 0〜2 を f32 の行優先の列（A・B は読み取りだけ、C だけ書き込み、
-/// 範囲は M・N・K から決まる）として、buffer 3 を `Dims` として宣言どおりにだけ使い、範囲外のアクセスや
+/// そのソースの入口が、buffer 0・1 をセルの入力の型（f32 のセルは `float`、f16acc のセルは `half`）の、
+/// buffer 2 を `float` の行優先の列（A・B は読み取りだけ、C だけ書き込み、範囲は M・N・K から決まる）として、
+/// buffer 3 を `Dims` として宣言どおりにだけ使い、範囲外のアクセスや
 /// 共有バッファへの競合する書き込み、無限ループを持たない監査済みのカーネルであることを保証しなければならない。
 #[cfg(feature = "gemm-gate")]
 pub unsafe fn run_g5(
@@ -134,12 +135,7 @@ pub unsafe fn run_g5(
 ) -> Result<(GateOutput, SourceFacts), ArmError> {
     check_g5_request(cell, inputs)?;
     let launch = external_launch_for(cell).ok_or(ArmError::UnsupportedCell)?;
-    let GateInputs::F32(i) = inputs else {
-        return Err(ArmError::DtypeMismatch);
-    };
     let (m, n, k) = (cell.row().m(), cell.row().n(), cell.row().k());
-    let a_elems = m.checked_mul(k).ok_or(ArmError::Overflow)?;
-    let b_elems = k.checked_mul(n).ok_or(ArmError::Overflow)?;
     let c_elems = m.checked_mul(n).ok_or(ArmError::Overflow)?;
     let kernel = ExternalKernel::from_env().map_err(|e| match e {
         ExternalError::Source(SourceError::DigestMismatch) => ArmError::SourceMismatch,
@@ -159,11 +155,18 @@ pub unsafe fn run_g5(
         return Err(ArmError::ThreadsExceeded);
     }
 
-    let a_buffer = new_shared_buffer(&device, a_elems, size_of::<f32>())?;
-    let b_buffer = new_shared_buffer(&device, b_elems, size_of::<f32>())?;
+    // 入力の種類がセルの dtype に合うことと、長さが M×K・K×N であることは `check_g5_request` が確かめた。
+    let (a_buffer, b_buffer) = match inputs {
+        GateInputs::F32(i) => (
+            new_filled_buffer(&device, i.a())?,
+            new_filled_buffer(&device, i.b())?,
+        ),
+        GateInputs::Binary16(i) => (
+            new_filled_buffer(&device, i.a())?,
+            new_filled_buffer(&device, i.b())?,
+        ),
+    };
     let c_buffer = new_shared_buffer(&device, c_elems, size_of::<f32>())?;
-    write_buffer(&a_buffer, i.a())?;
-    write_buffer(&b_buffer, i.b())?;
     zero_buffer(&c_buffer)?;
 
     let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
@@ -779,6 +782,17 @@ fn new_shared_buffer(
     device
         .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
         .ok_or(ArmError::AllocationFailed)
+}
+
+/// `data` と同じ長さの共有バッファを作り、`data` を書く。
+#[cfg(feature = "gemm-gate")]
+fn new_filled_buffer<T: Copy>(
+    device: &ProtocolObject<dyn MTLDevice>,
+    data: &[T],
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, ArmError> {
+    let buffer = new_shared_buffer(device, data.len(), size_of::<T>())?;
+    write_buffer(&buffer, data)?;
+    Ok(buffer)
 }
 
 /// バッファの先頭へ `data` を書く。バッファの長さを超える書き込みは拒否する。
