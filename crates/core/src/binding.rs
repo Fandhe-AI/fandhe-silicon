@@ -36,6 +36,12 @@ pub use type_check::{
     check_storage_texture_binding, check_texture_binding,
 };
 
+mod bind_group_check;
+pub use bind_group_check::{
+    BufferBindingLimits, ResolvedBufferBinding, STORAGE_BINDING_SIZE_ALIGNMENT,
+    validate_bind_group_buffers,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類・配列の要素の数を持つ。
