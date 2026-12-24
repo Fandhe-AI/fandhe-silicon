@@ -135,7 +135,11 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 #[cfg(feature = "graphics")]
-use fandhe_silicon_core::graphics::{ScissorRect, Viewport};
+use fandhe_silicon_core::graphics::{
+    AttachmentAspect, AttachmentContentUse, AttachmentContents, AttachmentResource,
+    AttachmentShape, AttachmentSubresource, PixelFormat, ScissorRect, Viewport, pixel_format_bytes,
+    validate_copy_target_to_buffer,
+};
 use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
@@ -145,7 +149,7 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse,
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureUsage, validate_texture_descriptor,
+    TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, validate_texture_descriptor,
 };
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use fandhe_silicon_core::texture::{TextureHandle, TextureOrigin};
@@ -1170,6 +1174,264 @@ fn check_copy_record(
         dst_offset,
         size,
     }))
+}
+
+/// 描画先からの写しで、下位の API へ渡す `dst` の offset と行のバイト数の単位。
+///
+/// 画素のバイト数（4・16）と、Metal Feature Set Tables の「Buffer alignment for copying an existing texture to a buffer」
+/// （64 B か 16 B）の、どちらの倍数でもある。この単位に合わない写しは、中間のバッファを経る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+const TARGET_COPY_ALIGN: u64 = 256;
+
+/// 描画先からバッファへの写しの記録の時点で、表から引いた描画先の事実。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct TargetCopySource {
+    width: u32,
+    height: u32,
+    /// 色の描画先の形式。深度の描画先では `None`。
+    color_format: Option<PixelFormat>,
+}
+
+/// 記録した、描画先からバッファへの写し 1 件。`copy_target_to_buffer` が検査の後に積む。
+///
+/// 描画先は識別子だけで指す（識別子は使い回されない）。Objective-C の型を持たない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TargetCopyRecord {
+    target_id: u64,
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u32,
+    dst: RecordedBuffer,
+    dst_offset: u64,
+}
+
+/// `copy_target_to_buffer` の記録の時点の照らし。device に触らない。
+///
+/// 照らす順は、device（描画先 → `dst`）・記録先・描画先の表・`dst` の表と世代と大きさ・色の描画先であること・
+/// `dst` の用途（`UPLOAD`）・範囲・積み方の計画。先に当たった拒否の後の閉包は呼ばない。`dst_offset` の整列は照らさない
+/// （`target_copy_plan` が積み方を分ける）。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_target_copy_record(
+    own_device_id: u64,
+    target: (u64, u64),
+    dst: TransferOperand,
+    dst_offset: u64,
+    encoder_open: impl FnOnce() -> Result<(), ContractError>,
+    find_target: impl FnOnce(u64) -> Option<TargetCopySource>,
+) -> Result<TargetCopyRecord, ContractError> {
+    const OP: &str = "copy_target_to_buffer";
+    let (target_device_id, target_id) = target;
+    if target_device_id != own_device_id || !dst.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    encoder_open()?;
+    let source = find_target(target_id).ok_or_else(|| {
+        ContractError::InvalidArgument(format!("{OP}: render target is not in this device's table"))
+    })?;
+    let entry = check_transfer_operand(dst)?;
+    let format = source.color_format.ok_or_else(|| {
+        ContractError::InvalidArgument(format!("{OP}: the render target is a depth target"))
+    })?;
+    validate_usage_for_role(entry.usage, UsageRole::CopyTargetToBufferDestination).map_err(
+        |error| match error {
+            ContractError::InvalidArgument(msg) => {
+                ContractError::InvalidArgument(format!("{OP}: {msg}"))
+            }
+            other => other,
+        },
+    )?;
+    validate_copy_target_to_buffer(
+        source.width,
+        source.height,
+        format,
+        dst_offset,
+        entry.allocation_len,
+    )?;
+    let record = TargetCopyRecord {
+        target_id,
+        width: source.width,
+        height: source.height,
+        bytes_per_pixel: pixel_format_bytes(format),
+        dst: RecordedBuffer {
+            buffer_id: entry.buffer_id,
+            generation: entry.generation,
+        },
+        dst_offset,
+    };
+    // 積み方を決められない写しは、記録の前に拒む。
+    target_copy_plan(&record)?;
+    Ok(record)
+}
+
+/// 投入の時の、写しの描画先と書き込み先の確かめ。描画先が表に無い、`dst` が表に無い・世代が違うなら `InvalidArgument`。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_recorded_target_copy(
+    record: &TargetCopyRecord,
+    target_is_live: impl FnOnce(u64) -> bool,
+    lookup: impl FnOnce(u64) -> Option<u64>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    if !target_is_live(record.target_id) {
+        return Err(ContractError::InvalidArgument(
+            "a copied render target was destroyed before submit".into(),
+        ));
+    }
+    let RecordedBuffer {
+        buffer_id,
+        generation,
+    } = record.dst;
+    if generation != current_generation || lookup(buffer_id) != Some(generation) {
+        return Err(ContractError::InvalidArgument(
+            "the destination buffer of a render target copy was freed before submit".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 描画先 1 つの面に中身があるかと、全体を最後に書いた投入。
+///
+/// 記録の時点では変えない。投入が確定と同じ錠の中で `written` を呼ぶので、記録した順ではなく投入した順で決まる。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+struct TargetContents {
+    /// この描画先の面だけを登録した台帳。
+    ledger: AttachmentContents,
+    face: AttachmentSubresource,
+    /// 描画先の全体を最後に書いた投入の通し番号。
+    written_by: Option<u64>,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+impl TargetContents {
+    /// 中身の無い描画先を作る。`format` は色か深度の描画先の形式。
+    fn new(format: TextureFormat, width: u32, height: u32) -> Result<Self, ContractError> {
+        // 台帳が持つ画像は 1 つだけなので、鍵の番号は描画先の識別子によらず 0。
+        let (resource, aspect) = if format.has_depth_aspect() {
+            (
+                AttachmentResource::RenderTargetDepth(0),
+                AttachmentAspect::Depth,
+            )
+        } else {
+            (
+                AttachmentResource::RenderTargetColor(0),
+                AttachmentAspect::Color,
+            )
+        };
+        let size = TextureExtent {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let mut ledger = AttachmentContents::new();
+        ledger.register(
+            resource,
+            AttachmentShape::new(format, TextureDimension::D2, size, 1),
+        )?;
+        Ok(Self {
+            ledger,
+            face: AttachmentSubresource::new(resource, aspect, 0, 0),
+            written_by: None,
+        })
+    }
+
+    /// 投入が描画先を読む前に、0 で埋めるか。状態は変えない。
+    ///
+    /// 書いた投入が無いか、最後に書いた投入が完了でも走っている途中でもないと分かっていれば埋める。
+    fn needs_fill(
+        &mut self,
+        state_of: impl FnOnce(u64) -> CompletionStateEx,
+    ) -> Result<bool, ContractError> {
+        let mut uses = Vec::with_capacity(2);
+        if let Some(sequence) = self.written_by
+            && !matches!(
+                state_of(sequence),
+                CompletionStateEx::Complete | CompletionStateEx::Pending
+            )
+        {
+            uses.push(AttachmentContentUse::Discard(self.face));
+        }
+        uses.push(AttachmentContentUse::Read(self.face));
+        Ok(!self.ledger.plan(&uses)?.fills().is_empty())
+    }
+
+    /// 描画先の全体を書く投入が確定するときに呼ぶ。
+    fn written(&mut self, sequence: u64) {
+        // 面は `new` が登録しているので、`plan` は失敗しない。
+        if let Ok(planned) = self
+            .ledger
+            .plan(&[AttachmentContentUse::WriteAll(self.face)])
+        {
+            planned.commit();
+            self.written_by = Some(sequence);
+        }
+    }
+}
+
+/// 写し 1 件の積み方。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetCopyPlan {
+    /// 描画先から `dst` へ直接写す。
+    Direct {
+        /// 行のバイト数。幅 × 1 画素のバイト数と同じ。
+        bytes_per_row: u64,
+    },
+    /// 描画先から中間のバッファの先頭へ写し、基盤のカーネルが `dst` へ 1 バイトずつ詰めて写す。
+    Staged {
+        /// 中間のバッファの行のバイト数。`TARGET_COPY_ALIGN` の倍数へ切り上げた値。
+        bytes_per_row: u64,
+        /// 中間のバッファの長さ。
+        byte_len: u64,
+        /// `dst` の束縛の offset。`dst_offset` 以下で最大の 4 の倍数。
+        binding_offset: u64,
+        /// カーネルへ渡す、幅・1 画素のバイト数・束縛の offset から `dst_offset` までのバイト数・中間のバッファの行のバイト数。
+        shape: [u32; 4],
+    },
+}
+
+/// 写し 1 件の積み方を決める。`dst_offset` と行のバイト数の両方が `TARGET_COPY_ALIGN` の倍数のときだけ直接写す。
+///
+/// どちらの積み方も、`dst` に書くのは `dst_offset` から幅 × 高さ × 1 画素のバイト数だけ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn target_copy_plan(record: &TargetCopyRecord) -> Result<TargetCopyPlan, ContractError> {
+    let row = u64::from(record.width) * u64::from(record.bytes_per_pixel);
+    if record.dst_offset.is_multiple_of(TARGET_COPY_ALIGN) && row.is_multiple_of(TARGET_COPY_ALIGN)
+    {
+        return Ok(TargetCopyPlan::Direct { bytes_per_row: row });
+    }
+    let too_large = || {
+        ContractError::InvalidArgument(
+            "copy_target_to_buffer: staging buffer size overflows".into(),
+        )
+    };
+    let bytes_per_row = row
+        .checked_next_multiple_of(TARGET_COPY_ALIGN)
+        .ok_or_else(too_large)?;
+    let byte_len = bytes_per_row
+        .checked_mul(u64::from(record.height))
+        .ok_or_else(too_large)?;
+    let lead = record.dst_offset % BUFFER_OFFSET_ALIGN;
+    Ok(TargetCopyPlan::Staged {
+        bytes_per_row,
+        byte_len,
+        binding_offset: record.dst_offset - lead,
+        shape: [
+            record.width,
+            record.bytes_per_pixel,
+            lead as u32,
+            u32::try_from(bytes_per_row).map_err(|_| too_large())?,
+        ],
+    })
 }
 
 /// `clear_buffer` の記録の時点の照らし。device に触らない。
@@ -51888,6 +52150,294 @@ mod pipeline_compile_info_capability_tests {
         for &key in FEATURE_QUERY_KEYS {
             assert_eq!(metal_pipeline_compile_info_query(key), None, "{key:?}");
         }
+    }
+}
+
+/// 描画先からバッファへの写しの記録・投入の照らし、0 で埋めるかの判定、積み方の計画の試験。device に触らない（TASK-597 のポインタ）。
+#[cfg(all(test, feature = "graphics"))]
+mod target_copy_tests {
+    use std::cell::RefCell;
+
+    use fandhe_silicon_core::graphics::DepthFormat;
+
+    use super::*;
+
+    const OWN: u64 = 7;
+    const OTHER: u64 = 8;
+    const TARGET: u64 = 3;
+    const DST: u64 = 5;
+    const GEN: u64 = 2;
+    /// 4 × 2・`Rgba8Unorm` の描画先のバイト数。
+    const NEED: u64 = 4 * 2 * 4;
+
+    /// 各段で拒むかどうかと、表の事実。`passing` は全部の段を通る。
+    #[derive(Clone, Copy)]
+    struct Case {
+        target_device: u64,
+        dst: TransferOperand,
+        dst_offset: u64,
+        encoder_open: bool,
+        source: Option<TargetCopySource>,
+    }
+
+    fn passing() -> Case {
+        Case {
+            target_device: OWN,
+            dst: TransferOperand {
+                same_device: true,
+                entry: Some(TransferEntry {
+                    buffer_id: DST,
+                    generation: GEN,
+                    generation_matches: true,
+                    size_matches: true,
+                    usage: BufferUsage::UPLOAD,
+                    allocation_len: 256 + NEED,
+                }),
+            },
+            dst_offset: 256,
+            encoder_open: true,
+            source: Some(TargetCopySource {
+                width: 4,
+                height: 2,
+                color_format: Some(PixelFormat::Rgba8Unorm),
+            }),
+        }
+    }
+
+    /// 照らしの結果と、呼んだ閉包の並び。
+    fn run(case: Case) -> (Result<TargetCopyRecord, ContractError>, Vec<&'static str>) {
+        let calls = RefCell::new(Vec::new());
+        let result = check_target_copy_record(
+            OWN,
+            (case.target_device, TARGET),
+            case.dst,
+            case.dst_offset,
+            || {
+                calls.borrow_mut().push("encoder");
+                if case.encoder_open {
+                    Ok(())
+                } else {
+                    Err(ContractError::InvalidArgument("closed encoder".into()))
+                }
+            },
+            |id| {
+                calls.borrow_mut().push("target");
+                assert_eq!(id, TARGET);
+                case.source
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    fn edit_entry(case: &mut Case, edit: impl FnOnce(&mut TransferEntry)) {
+        edit(case.dst.entry.as_mut().expect("entry"));
+    }
+
+    fn assert_invalid<T: std::fmt::Debug>(result: Result<T, ContractError>, needle: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => {
+                assert!(msg.contains(needle), "{msg:?} lacks {needle:?}");
+            }
+            other => panic!("expected InvalidArgument containing {needle:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_accepted_copy_records_the_facts_of_the_tables() {
+        let (result, calls) = run(passing());
+        assert_eq!(
+            result,
+            Ok(TargetCopyRecord {
+                target_id: TARGET,
+                width: 4,
+                height: 2,
+                bytes_per_pixel: 4,
+                dst: RecordedBuffer {
+                    buffer_id: DST,
+                    generation: GEN,
+                },
+                dst_offset: 256,
+            })
+        );
+        assert_eq!(calls, ["encoder", "target"]);
+    }
+
+    /// 段を後ろから 1 つずつ壊して重ねる。いつも、いちばん前の壊れた段の値が返る。
+    #[test]
+    fn the_first_failing_stage_wins() {
+        let mut case = passing();
+        case.dst_offset += 1;
+        assert_invalid(run(case).0, "copy_target_to_buffer: ");
+        edit_entry(&mut case, |entry| entry.usage = BufferUsage::DOWNLOAD);
+        assert_invalid(run(case).0, "UPLOAD");
+        case.source.as_mut().expect("source").color_format = None;
+        assert_invalid(run(case).0, "depth target");
+        edit_entry(&mut case, |entry| entry.size_matches = false);
+        assert_invalid(run(case).0, "size does not match");
+        edit_entry(&mut case, |entry| entry.generation_matches = false);
+        assert_invalid(run(case).0, "generation does not match");
+        case.dst.entry = None;
+        assert_invalid(run(case).0, "buffer handle is not in this device's table");
+        case.source = None;
+        let (result, calls) = run(case);
+        assert_invalid(result, "render target is not in this device's table");
+        assert_eq!(calls, ["encoder", "target"]);
+        case.encoder_open = false;
+        let (result, calls) = run(case);
+        assert_invalid(result, "closed encoder");
+        assert_eq!(calls, ["encoder"]);
+        case.dst.same_device = false;
+        let (result, calls) = run(case);
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        assert!(calls.is_empty());
+        case.dst.same_device = true;
+        case.target_device = OTHER;
+        let (result, calls) = run(case);
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        assert!(calls.is_empty());
+    }
+
+    // CMD-86
+    #[test]
+    fn the_range_is_counted_from_the_offset_for_each_format_and_any_alignment() {
+        for (format, pixel) in [
+            (PixelFormat::Rgba8Unorm, 4),
+            (PixelFormat::Bgra8Unorm, 4),
+            (PixelFormat::Rgba32Float, 16),
+        ] {
+            let need = 4 * 2 * pixel;
+            for offset in [0, 1, 3, 4, 16, 255, 256, 257] {
+                let mut case = passing();
+                case.source.as_mut().expect("source").color_format = Some(format);
+                case.dst_offset = offset;
+                edit_entry(&mut case, |entry| entry.allocation_len = offset + need);
+                let record = run(case).0.expect("exact length");
+                assert_eq!(u64::from(record.bytes_per_pixel), pixel);
+                assert_eq!(record.dst_offset, offset);
+                edit_entry(&mut case, |entry| entry.allocation_len -= 1);
+                assert_invalid(run(case).0, "exceeds");
+            }
+            let mut case = passing();
+            case.source.as_mut().expect("source").color_format = Some(format);
+            case.dst_offset = u64::MAX;
+            assert_invalid(run(case).0, "overflows u64");
+        }
+    }
+
+    #[test]
+    fn the_submit_check_rejects_a_destroyed_target_and_a_freed_destination() {
+        let record = run(passing()).0.expect("record");
+        let check = |live: bool, table: Option<u64>, now: u64| {
+            check_recorded_target_copy(
+                &record,
+                |id| {
+                    assert_eq!(id, TARGET);
+                    live
+                },
+                |id| {
+                    assert_eq!(id, DST);
+                    table
+                },
+                now,
+            )
+        };
+        assert_eq!(check(true, Some(GEN), GEN), Ok(()));
+        assert_invalid(check(false, Some(GEN), GEN), "render target was destroyed");
+        assert_invalid(check(true, None, GEN), "was freed before submit");
+        assert_invalid(check(true, Some(GEN + 1), GEN), "was freed before submit");
+        assert_invalid(check(true, Some(GEN), GEN + 1), "was freed before submit");
+    }
+
+    /// 埋めないのは、最後に書いた投入が完了か、走っている途中のときだけ。照らすだけでは状態は変わらない。
+    #[test]
+    fn a_target_is_filled_unless_its_last_writer_completed_or_is_running() {
+        for format in [
+            TextureFormat::from(PixelFormat::Rgba8Unorm),
+            TextureFormat::from(PixelFormat::Rgba32Float),
+            TextureFormat::from(DepthFormat::Depth32Float),
+        ] {
+            let mut contents = TargetContents::new(format, 4, 2).expect("contents");
+            for _ in 0..2 {
+                assert_eq!(contents.needs_fill(|_| panic!("no writer")), Ok(true));
+            }
+            for writer in [9, 12] {
+                contents.written(writer);
+                for (state, fills) in [
+                    (CompletionStateEx::RuntimeError, true),
+                    (CompletionStateEx::Unknown, true),
+                    (CompletionStateEx::Lost, true),
+                    (CompletionStateEx::Pending, false),
+                    (CompletionStateEx::Complete, false),
+                ] {
+                    let got = contents.needs_fill(|sequence| {
+                        assert_eq!(sequence, writer);
+                        state
+                    });
+                    assert_eq!(got, Ok(fills));
+                }
+            }
+        }
+    }
+
+    /// 直接写すのは、`dst_offset` と行のバイト数がどちらも 256 の倍数のときだけ。
+    ///
+    /// ほかは、中間のバッファの行が 256 の倍数で画素の行を収め、束縛の offset が 4 の倍数で、余りとの和が `dst_offset` になる。
+    #[test]
+    fn the_plan_copies_directly_only_when_the_offset_and_the_row_are_multiples_of_256() {
+        let mut record = run(passing()).0.expect("record");
+        record.height = 3;
+        for (width, pixel) in [
+            (4, 4),
+            (61, 4),
+            (64, 4),
+            (1280, 4),
+            (5, 16),
+            (16, 16),
+            (17, 16),
+        ] {
+            (record.width, record.bytes_per_pixel) = (width, pixel);
+            let row = u64::from(width * pixel);
+            for offset in (0..=1030).chain([u64::from(u32::MAX) + 2]) {
+                record.dst_offset = offset;
+                let aligned = offset % 256 == 0 && row % 256 == 0;
+                match target_copy_plan(&record).expect("plan") {
+                    TargetCopyPlan::Direct { bytes_per_row } => {
+                        assert!(aligned, "{offset} {row}");
+                        assert_eq!(bytes_per_row, row);
+                    }
+                    TargetCopyPlan::Staged {
+                        bytes_per_row,
+                        byte_len,
+                        binding_offset,
+                        shape,
+                    } => {
+                        assert!(!aligned, "{offset} {row}");
+                        assert_eq!(bytes_per_row % 256, 0);
+                        assert!((row..row + 256).contains(&bytes_per_row));
+                        assert_eq!(byte_len, bytes_per_row * 3);
+                        assert_eq!(binding_offset % 4, 0);
+                        let lead = offset - binding_offset;
+                        assert!(lead < 4);
+                        assert_eq!(
+                            shape.map(u64::from),
+                            [u64::from(width), u64::from(pixel), lead, bytes_per_row]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_staging_buffer_that_does_not_fit_is_rejected() {
+        let mut record = run(passing()).0.expect("record");
+        record.width = u32::MAX;
+        assert_invalid(target_copy_plan(&record), "staging buffer size overflows");
+        // 記録の時点の照らしも同じ値で拒む。範囲の検査は通る長さにする。
+        let mut case = passing();
+        case.source.as_mut().expect("source").width = u32::MAX;
+        edit_entry(&mut case, |entry| entry.allocation_len = u64::MAX);
+        assert_invalid(run(case).0, "staging buffer size overflows");
     }
 }
 
