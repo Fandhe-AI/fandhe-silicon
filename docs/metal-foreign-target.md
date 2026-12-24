@@ -41,7 +41,7 @@ device のある環境で流すときは `-- --ignored` を付ける。
 ## 描画先からバッファへの写しの拒否（2/3）
 
 `copy_target_to_buffer` に別の device の描画先の handle を渡すと `Err(ContractError::DeviceMismatch)` が返る。
-自 device の描画先を渡すと `Unsupported { op: "copy_target_to_buffer", .. }` が返る。
+自 device の描画先を渡すと、製品のビルドでは `Unsupported { op: "copy_target_to_buffer", .. }` が返る（単体試験のビルドの記録は [metal-target-copy](metal-target-copy.md)）。
 
 ### 所在
 

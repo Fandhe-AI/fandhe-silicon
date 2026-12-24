@@ -116,6 +116,7 @@
 //! `dispatch_ex` は束縛のバッファの後・slot の前に、`dispatch_dims` の 0 と `limits().max_dispatch_dims` を超える要素も
 //! 記録の時点に照らす（TASK-806）。
 //! 続けて `offset` が確保の長さを超えることと、定数の長さの合計が上限を超えることも記録の時点に照らす（TASK-454）。
+//! 定数の長さは、`dispatch_dims` の照らしの後・`offset` と合計の照らしの前に、1 件ずつ 4 の倍数かを記録の時点に照らす。
 //!
 //! feature `fault-injection` のビルドで模擬のロストの後は、`allocate`・`upload`・`download_blocking`・`download_async`・
 //! `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex`・`submit`・`submit_many`・`wait_blocking` が、呼んだ時点の世代を
@@ -194,7 +195,7 @@ use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, CudaDefine,
     FunctionConstantValue, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
     PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory, required_bytes,
-    validate_declared_operands,
+    validate_constant_alignment, validate_declared_operands,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -3428,6 +3429,18 @@ fn check_dispatch_dims(
         ));
     }
     Ok(())
+}
+
+/// `dispatch_ex` の定数の長さが、1 件ずつ 4 の倍数かを照らす。device に触らない。
+///
+/// 照らしは共通の `validate_constant_alignment` で、`InvalidArgument` の文に `dispatch_ex: ` を前置する。
+fn check_constant_alignment(consts: &[ConstantBinding<'_>]) -> Result<(), ContractError> {
+    validate_constant_alignment(consts).map_err(|e| match e {
+        ContractError::InvalidArgument(msg) => {
+            ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+        }
+        other => other,
+    })
 }
 
 /// `max_immediate_size` が 32764 を返す compute capability の下限。
@@ -8745,7 +8758,7 @@ impl CommandQueue for CudaDevice {
     /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
     /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// `offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
     fn dispatch_ex(
@@ -8806,6 +8819,7 @@ impl CommandQueue for CudaDevice {
             check_binding_usage(usage)?;
         }
         check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        check_constant_alignment(consts)?;
         let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
         check_dispatch_extents(
             &buffer_args,
@@ -9426,6 +9440,79 @@ mod tests {
                 runtime_decided(false)
             );
         }
+    }
+
+    /// Maxwell・Pascal・Volta の compute capability と、下限のすぐ下の値。
+    const OLD_COMPUTE_CAPABILITIES: [(i32, i32); 9] = [
+        (5, 0),
+        (5, 2),
+        (5, 3),
+        (6, 0),
+        (6, 1),
+        (6, 2),
+        (7, 0),
+        (7, 2),
+        (7, 4),
+    ];
+
+    /// 古い compute capability では、API のある行が全部 `Unsupported`（`NotSupported`・`RuntimeApi`）になる。
+    /// API の無い行と Vulkan が受け持つ行の値は変わらない。probe が通った結果を渡しても同じ（TASK-1498 のポインタ）。
+    #[test]
+    fn old_compute_capabilities_are_not_supported_in_every_row_with_an_api() {
+        let not_supported = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        let passed = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let mut with_api = 0;
+        for row in &CUDA_FEATURE_TABLE {
+            let supported = cuda_capability_of(&snapshot((7, 5), Some(true)), row.feature);
+            let expected = match row.rule {
+                CudaRule::NoApi | CudaRule::ProvidedByVulkan => supported,
+                CudaRule::MinComputeCapability { .. }
+                | CudaRule::CanMapHostMemory
+                | CudaRule::VendorTable(_) => {
+                    assert_ne!(supported.level, CapabilityLevel::Unsupported);
+                    with_api += 1;
+                    not_supported
+                }
+            };
+            for cc in OLD_COMPUTE_CAPABILITIES {
+                for map in [None, Some(false), Some(true)] {
+                    for probe in [None, Some(&passed)] {
+                        assert_eq!(
+                            cuda_capability_with_probe(&snapshot(cc, map), probe, row.feature),
+                            expected,
+                            "{:?} {cc:?} {map:?}",
+                            row.feature
+                        );
+                    }
+                }
+            }
+        }
+        assert!(with_api > 0 && with_api < CUDA_FEATURE_TABLE.len());
+    }
+
+    /// 表に行の無い鍵の値は、compute capability によらない（TASK-1498 のポインタ）。
+    #[test]
+    fn keys_without_a_row_do_not_depend_on_the_compute_capability() {
+        let mut keys = 0;
+        for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            if CUDA_FEATURE_TABLE.iter().any(|row| row.feature == key) {
+                continue;
+            }
+            keys += 1;
+            let current = cuda_capability_of(&snapshot((7, 5), Some(true)), key);
+            for cc in OLD_COMPUTE_CAPABILITIES {
+                assert_eq!(
+                    cuda_capability_of(&snapshot(cc, Some(true)), key),
+                    current,
+                    "{key:?} {cc:?}"
+                );
+            }
+        }
+        assert!(keys > 0);
     }
 
     /// 規則の下限を下回る compute capability では `Unsupported` になる。
@@ -22591,6 +22678,34 @@ mod dispatch_extent_tests {
         }
     }
 
+    // COMP-111
+    /// 定数の長さは 1 件ずつ見て、4 の倍数でない最初の 1 件の slot と長さを含む文で拒む。空の定数はここでは通る。
+    #[test]
+    fn a_constant_whose_length_is_not_a_multiple_of_four_is_rejected_with_its_slot() {
+        let bytes = [0_u8; 8];
+        for len in 0..=8 {
+            let result = check_constant_alignment(&[ConstantBinding::new(3, &bytes[..len])]);
+            if len % 4 == 0 {
+                assert_eq!(result, Ok(()), "{len}");
+            } else {
+                assert_invalid(
+                    result,
+                    &format!(
+                        "dispatch_ex: constant slot 3 has {len} bytes, which is not a multiple of 4"
+                    ),
+                );
+            }
+        }
+        // 合計は 8 でも、1 件ずつ見る。
+        assert_invalid(
+            check_constant_alignment(&[
+                ConstantBinding::new(5, &bytes[..6]),
+                ConstantBinding::new(1, &bytes[..2]),
+            ]),
+            "dispatch_ex: constant slot 5 has 6 bytes, which is not a multiple of 4",
+        );
+    }
+
     // BIND-28
     // COMP-88
     /// 長さちょうどまでの `offset` は通り、1 でも超えれば最初に超えた束縛の slot を含む文で拒む。
@@ -23498,9 +23613,62 @@ mod dispatch_extent_device_tests {
         });
     }
 
+    // COMP-111
+    /// 2 バイトの仮引数に 2 バイトの定数を渡す `dispatch_ex` は、slot と長さを含む `InvalidArgument` で、記録先に何も足さない。
+    /// 4 バイトの定数だけの `dispatch_ex` は、同じ記録先に記録して投入できる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_constant_that_fits_a_two_byte_parameter_is_rejected_before_recording() {
+        within(|| {
+            let d = device();
+            let source = "extern \"C\" __global__ void add_short(unsigned int* out, unsigned short a, unsigned int b) { out[0] = a + b; }";
+            let short = pipeline(&d, source, "add_short", vec![0, 1, 2]);
+            let scale = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+            let out = floats(&d, &[0.0]);
+            let inp = floats(&d, &[2.0]);
+            let one = 1_u32.to_ne_bytes();
+            let mut e = d.create_encoder();
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &short,
+                    &[Binding::new(0, &out, 0)],
+                    &[
+                        ConstantBinding::new(1, &one[..2]),
+                        ConstantBinding::new(2, &one),
+                    ],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "dispatch_ex: constant slot 1 has 2 bytes, which is not a multiple of 4",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            let (k, bias) = (3.0_f32.to_ne_bytes(), 0.5_f32.to_ne_bytes());
+            d.dispatch_ex(
+                &mut e,
+                &scale,
+                &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                &[
+                    ConstantBinding::new(2, &k),
+                    ConstantBinding::new(3, &bias),
+                    ConstantBinding::new(4, &one),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+            assert_eq!(read_words(&d, &out), vec![6.5_f32.to_bits()]);
+        });
+    }
+
     // BIND-150
-    /// 上限ちょうどの定数は記録・投入・待ちが通り、1 バイト多い定数は合計と上限を含む `InvalidArgument` で、
-    /// 記録先に何も足さない。
+    /// 上限ちょうどの定数は記録・投入・待ちが通る。1 バイト多い定数は長さの整列の、4 バイト多い定数は合計と上限を含む
+    /// `InvalidArgument` で、どちらも記録先に何も足さない。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected() {
@@ -23514,7 +23682,7 @@ mod dispatch_extent_device_tests {
             );
             let p = pipeline(&d, &source, "take_constants", vec![0]);
             let exact = vec![0xA5_u8; limit as usize];
-            let over = vec![0xA5_u8; limit as usize + 1];
+            let over = vec![0xA5_u8; limit as usize + 4];
             let mut e = d.create_encoder();
             d.dispatch_ex(
                 &mut e,
@@ -23527,21 +23695,35 @@ mod dispatch_extent_device_tests {
             )
             .expect("dispatch_ex");
             assert_eq!(records_of(&d, &e), 1);
-            assert_invalid(
-                d.dispatch_ex(
-                    &mut e,
-                    &p,
-                    &[],
-                    &[ConstantBinding::new(0, &over)],
-                    [1, 1, 1],
-                    [1, 1, 1],
-                    &[],
+            for (len, expected) in [
+                (
+                    limit + 1,
+                    format!(
+                        "dispatch_ex: constant slot 0 has {} bytes, which is not a multiple of 4",
+                        limit + 1
+                    ),
                 ),
-                &format!(
-                    "dispatch_ex: constants total {} bytes exceeds the limit of {limit} bytes",
-                    limit + 1
+                (
+                    limit + 4,
+                    format!(
+                        "dispatch_ex: constants total {} bytes exceeds the limit of {limit} bytes",
+                        limit + 4
+                    ),
                 ),
-            );
+            ] {
+                assert_invalid(
+                    d.dispatch_ex(
+                        &mut e,
+                        &p,
+                        &[],
+                        &[ConstantBinding::new(0, &over[..len as usize])],
+                        [1, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    &expected,
+                );
+            }
             assert_eq!(records_of(&d, &e), 1);
             let token = d.submit(e, &[]).expect("submit");
             d.wait_blocking(token, None).expect("wait_blocking");

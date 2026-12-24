@@ -723,6 +723,8 @@ python3 -I - "${CASES_REAL}" "${work}/glue" <<'PY'
 import json, sys
 t = {",".join(r["input"]): r["reference"] for r in json.load(open(sys.argv[1]))["rows"] if r["export"] == "operand_check_words"}
 js = "const T = %s;\nexports.operand_check_words = (w, out) => { const r = T[Array.from(w, (x) => x.toString(16).padStart(8, \"0\")).join(\",\")]; if (!(w instanceof Uint32Array) || !r) return 1; r.forEach((h, i) => { out[i] = parseInt(h, 16) >>> 0; }); return 0; };\n" % json.dumps(t)
+# 長さの合わない固定の行（reject_*。TASK-2460）は、どの入力も拒む偽の演算で受ける。
+js += "".join("exports.%s = () => 1;\n" % f for f in ("gemm_scalar", "gemm_simd", "elementwise_scalar", "elementwise_simd"))
 for n in ("id", "simd"):
     open("%s/%s.js" % (sys.argv[2], n), "a").write(js)
 PY
@@ -4132,6 +4134,82 @@ by={x["id"]:x for x in sc}
 for i,x in sd.items():
     b=by.get(i[:-len("-simd128")])
     ok=ok and b is not None and b["input"]==x["input"] and b["reference"]==x["reference"]
+sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
+res_ok
+
+# ---- 長さの合わない入力の固定の行（TASK-2460） ----
+
+python3 -I - "${fix}/rj-rows.json" <<'PY2'
+import json, sys
+row = lambda i, e, v: {"id": i, "export": e, "build": "scalar", "input": v, "reference_source": "fixed", "reference": ["00000001", "00000000"]}
+json.dump({"rows": [
+    row("rj-gemm", "reject_gemm_scalar", ["00000005", "0000000f", "0000000a", "00000002", "00000003", "00000005"]),
+    row("rj-gemm-simd", "reject_gemm_simd", ["00000000", "00000004", "00000000", "80000000", "00000002", "00000002"]),
+    row("rj-elementwise", "reject_elementwise_scalar", ["00000001", "00000009", "00000008"]),
+    row("rj-elementwise-simd", "reject_elementwise_simd", ["00000000", "00000009", "00000000"]),
+]}, open(sys.argv[1], "w"))
+PY2
+# 判定: 参照と一致・受け入れた（戻り 0）・拒んだが書いた・呼び出しの失敗
+rj_results() {
+  printf '{"id":"rj-gemm",%s}\n' "$1" >"${FAKE_RESULTS}"
+  printf '{"id":"%s","output":["00000001","00000000"]}\n' rj-gemm-simd rj-elementwise rj-elementwise-simd >>"${FAKE_RESULTS}"
+  w --wasm "${dummy_wasm}" --cases "${fix}/rj-rows.json"
+}
+rj_results '"output":["00000001","00000000"]'
+expect "reject rows match" 0 "row: rj-gemm match" "summary: rows=4 match=4"
+rj_results '"output":["00000000","00000000"]'
+expect "reject row fails when the call is accepted" 1 "row: rj-gemm mismatch (first difference at index 0)"
+rj_results '"output":["00000001","00000003"]'
+expect "reject row fails when out is written" 1 "row: rj-gemm mismatch (first difference at index 1)"
+rj_results '"error":"call failed"'
+expect "reject row fails on a call error" 1 "row: rj-gemm mismatch (call error)"
+# 入力の語の数と参照の形の拒否
+for rj_case in 'r["input"].pop()' 'r["input"].append("00000000")' 'r["reference"] = ["00000000", "00000000"]' 'r["reference"] = ["00000001"]'; do
+  python3 -I - "${fix}/rj-rows.json" "${fix}/rj-bad.json" "${rj_case}" <<'PY2'
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d["rows"][0]
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[2], "w"))
+PY2
+  w --wasm "${dummy_wasm}" --cases "${fix}/rj-bad.json"
+  expect "reject row with a wrong shape: ${rj_case}" 2 "reject row has a wrong input or reference: rj-gemm" "!summary:"
+done
+# 本物の node と偽の glue: 渡す引数・戻りの語・書いた語の数
+cat >"${work}/glue/rj-ok.js" <<'JS'
+const f32 = (v, n) => v instanceof Float32Array && v.length === n && v.every((x) => x === 1.5);
+const filled = (out, n) => out instanceof Float32Array && out.length === n && new Uint32Array(out.buffer).every((w) => w === 0x7fc0dead);
+exports.gemm_scalar = (a, b, m, k, n, out) => (f32(a, 5) && f32(b, 15) && m === 2 && k === 3 && n === 5 && filled(out, 10) ? 1 : 9);
+exports.gemm_simd = (a, b, m, k, n, out) => (f32(a, 0) && f32(b, 4) && m === 0x80000000 && k === 2 && n === 2 && filled(out, 0) ? 1 : 9);
+exports.elementwise_scalar = (op, c, a, out) => (op === 1 && c === 2 && f32(a, 9) && filled(out, 8) ? 1 : 9);
+exports.elementwise_simd = (op, c, a, out) => (op === 0 && f32(a, 9) && filled(out, 0) ? 1 : 9);
+JS
+cat >"${work}/glue/rj-ng.js" <<'JS'
+exports.gemm_scalar = (a, b, m, k, n, out) => { out[3] = 0; out[7] = 1; return 1; };
+exports.gemm_simd = () => 0;
+exports.elementwise_scalar = () => { throw new Error("boom"); };
+JS
+for g in ok ng; do
+  "${REAL_NODE}" "${NODE_SCRIPT}" "${work}/glue/rj-${g}.js" "${fix}/rj-rows.json" "${work}/glue/rj-${g}.jsonl" - - "${work}/glue/out" >"${OUT_F}" 2>"${ERR_F}" || true
+done
+check "reject rows pass the lengths, the dimensions and the fill word" "$([ "$(grep -cF '"output":["00000001","00000000"]' "${work}/glue/rj-ok.jsonl")" = 4 ] && echo 0 || echo 1)"
+check "reject rows report the return word and the number of changed words" "$(python3 -I -c 'import json,sys
+got = {r["id"]: r for r in map(json.loads, open(sys.argv[1]))}
+want = {"rj-gemm": {"output": ["00000001", "00000002"]}, "rj-gemm-simd": {"output": ["00000000", "00000000"]}, "rj-elementwise": {"error": "call failed"}, "rj-elementwise-simd": {"error": "call failed"}}
+sys.exit(0 if got == {k: {"id": k, **v} for k, v in want.items()} else 1)' "${work}/glue/rj-ng.jsonl" && echo 0 || echo 1)"
+# 実物の cases.json の行: 4 つの演算 × 2 つのビルドで同じ入力の集合を持ち、どの入力も長さか積が合わない
+check "real cases hold the same mismatched inputs for every reject export and build" "$(python3 -I -c 'import json,sys
+rows = [r for r in json.load(open(sys.argv[1]))["rows"] if r["export"].startswith("reject_")]
+sets = {}
+for r in rows:
+    sets.setdefault((r["export"], r["build"]), []).append(tuple(int(x, 16) for x in r["input"]))
+gemm = {tuple(sorted(v)) for (e, _), v in sets.items() if "gemm" in e}
+elementwise = {tuple(sorted(v)) for (e, _), v in sets.items() if "elementwise" in e}
+def bad_gemm(v):
+    a, b, o, m, k, n = v
+    return max(m * k, k * n, m * n) >> 32 or (a, b, o) != (m * k, k * n, m * n)
+ok = len(sets) == 8 and len(gemm) == len(elementwise) == 1 and len(rows) == 76
+ok = ok and all(map(bad_gemm, min(gemm))) and all(op in (0, 1) and a != o for op, a, o in min(elementwise))
 sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 res_ok
 

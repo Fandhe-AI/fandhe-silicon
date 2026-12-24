@@ -619,6 +619,10 @@ name = "cpu_ops_gemm_zero_dims"
 required-features = ["cpu-ops", "test-support"]
 
 [[test]]
+name = "cpu_ops_length_mismatch"
+required-features = ["cpu-ops"]
+
+[[test]]
 name = "cpu_ops_add_scalar_nonfinite"
 required-features = ["cpu-ops"]
 
