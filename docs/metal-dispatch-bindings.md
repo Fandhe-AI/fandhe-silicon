@@ -72,7 +72,7 @@ device に触らない試験:
 | 同上 | `finish_checks_the_calls_only_when_the_output_matched` | 出力の判定が一致でなければ控えに触れずにその判定を返し、一致なら控えを照らす |
 | 同上 | `the_probe_forwards_every_method_of_the_traits` | 共通の crate の `Capabilities`・`Device`・`MemoryOps`・`CommandQueue` のソースにあるどの関数も、包みが内側の同じ名前の関数へ渡す（`memory()`・`queue()` は包み自身を返す） |
 | 同上 | `enclosing_functions_see_every_kind_of_declaration` | 次の試験の走査が、`pub`・`pub(crate)`・`unsafe`・`const`・`async`・`extern` の付いた宣言も関数の始まりとして扱う |
-| 同上 | `the_backend_sets_constants_by_value_and_creates_buffers_only_in_allocate` | `crates/contract/src/backend_metal.rs` のコードの行で、`setBytes` を含むのは `set_constants` の 1 行、`newBuffer` を含むのは `allocate` の 1 行だけ |
+| 同上 | `the_backend_sets_constants_by_value_and_creates_buffers_only_in_allocate` | `crates/contract/src/backend_metal.rs` のコードの行で、`setBytes` を含むのは `set_constants` の 1 行、`newBuffer` を含むのは `allocate`・描画先からバッファへの写しの中間のバッファを作る `prepare_target_copy`・device の要る試験の部品 `native_buffer` の 1 行ずつだけ |
 | `metal_flow_device_tests::pure_tests` | `flow_dispatches_pass_four_or_one_constant_to_gemm_and_one_to_elementwise` | 上の表の GEMM→加算→Relu の行と、定数の 1 個のバイト数が 4〜16 であること |
 | 同上 | `reversing_the_constants_keeps_the_slot_of_each_value` | 定数の並びを逆にした起動の形で、slot ごとの値と残りの欄が変わらない |
 | `metal_batch_topk_device_tests::pure_tests` | `batch_dispatches_pass_three_buffers_and_one_constant_per_stage` | 上の表のバッチの積和→部分 Top-k の行と、定数のバイト列 |

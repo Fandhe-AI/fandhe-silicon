@@ -36923,6 +36923,406 @@ mod imp {
             }
         }
 
+        /// 描画先からバッファへの写しの中身・順序・拒否・手放しの遅延を確かめる試験（TASK-597 のポインタ）。
+        mod target_copies {
+            use super::*;
+
+            /// 写す範囲の外が変わらないことを見るために、写しの前に敷く値。
+            const GUARD: u8 = 0xA5;
+            /// 256 の倍数（0・256）と、そうでない offset。
+            const OFFSETS: [u64; 9] = [0, 256, 4, 16, 252, 1, 2, 3, 257];
+            /// 既定の消去の色（0.02, 0.02, 0.03, 1.0）の `Rgba8Unorm` の画素。
+            const CLEARED: [u8; 4] = [5, 5, 8, 255];
+
+            /// `GUARD` で埋めた、長さ `len` のバッファ。
+            fn guarded(device: &MetalDevice, len: u64) -> BufferHandle {
+                let handle = device.allocate(len, usage()).expect("destination");
+                let bytes = vec![GUARD; usize::try_from(len).expect("length")];
+                device.upload(&handle, 0, &bytes).expect("upload");
+                handle
+            }
+
+            fn contents(device: &MetalDevice, buffer: &BufferHandle) -> Vec<u8> {
+                let len = device.lock_buffers().map[&buffer.__backend_id()].allocation_len;
+                device.download_blocking(buffer, 0, len).expect("download")
+            }
+
+            /// 写しの前に描画先を 0 で埋めた回数の通算。
+            fn fill_calls(device: &MetalDevice) -> u64 {
+                device.target_fill_calls.load(Ordering::SeqCst)
+            }
+
+            fn record(
+                device: &MetalDevice,
+                target: &RenderTargetHandle,
+                dst: &BufferHandle,
+                dst_offset: u64,
+            ) -> CommandEncoder {
+                let mut encoder = device.create_encoder();
+                assert_eq!(
+                    device.copy_target_to_buffer(&mut encoder, target, dst, dst_offset),
+                    Ok(())
+                );
+                encoder
+            }
+
+            /// 描画先を `dst_offset` へ写して読み戻す。範囲の外が `GUARD` のままであることを照らし、写した範囲を返す。
+            fn copied(
+                device: &MetalDevice,
+                target: &RenderTargetHandle,
+                byte_len: u64,
+                dst_offset: u64,
+            ) -> Vec<u8> {
+                let dst = guarded(device, (dst_offset + byte_len + 8).next_multiple_of(4));
+                let encoder = record(device, target, &dst, dst_offset);
+                wait(device, device.submit(encoder, &[]).expect("submit"));
+                let bytes = contents(device, &dst);
+                let start = usize::try_from(dst_offset).expect("offset");
+                let end = start + usize::try_from(byte_len).expect("length");
+                assert!(
+                    bytes[..start].iter().all(|b| *b == GUARD),
+                    "before the range at {dst_offset}"
+                );
+                assert!(
+                    bytes[end..].iter().all(|b| *b == GUARD),
+                    "after the range at {dst_offset}"
+                );
+                device.free(dst);
+                bytes[start..end].to_vec()
+            }
+
+            fn target_of(
+                device: &MetalDevice,
+                width: u32,
+                height: u32,
+                format: PixelFormat,
+            ) -> RenderTargetHandle {
+                device
+                    .create_offscreen_target(width, height, format)
+                    .expect("color target")
+            }
+
+            /// 消去だけの描画を投入して待つ。
+            fn clear(device: &MetalDevice, target: &RenderTargetHandle) {
+                let encoder = color_encoder(device, target);
+                wait(device, device.submit_render(encoder, &[]).expect("clear"));
+            }
+
+            /// 三角形を描く記録先を作る。
+            fn drawing(device: &MetalDevice, target: &RenderTargetHandle) -> RenderEncoder {
+                let mut encoder = color_encoder(device, target);
+                draw(
+                    device,
+                    &mut encoder,
+                    &pipeline(device),
+                    &vertex_buffer(device),
+                );
+                encoder
+            }
+
+            fn pixel(bytes: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+                let at = (y * width + x) * 4;
+                bytes[at..at + 4].try_into().expect("pixel")
+            }
+
+            // CMD-63・REND-12
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_cleared_target_copies_its_clear_color_in_every_format() {
+                let device = new_graphics_device();
+                let [r, g, b, a] = CLEARED;
+                let floats: Vec<u8> = DEFAULT_CLEAR_COLOR
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                for (format, pixel) in [
+                    (PixelFormat::Rgba8Unorm, vec![r, g, b, a]),
+                    (PixelFormat::Bgra8Unorm, vec![b, g, r, a]),
+                    (PixelFormat::Rgba32Float, floats),
+                ] {
+                    // 幅 64 の行は、どの形式でも 256 の倍数。
+                    for width in [5, 64] {
+                        let target = target_of(&device, width, 3, format);
+                        clear(&device, &target);
+                        let want = pixel.repeat(width as usize * 3);
+                        for offset in OFFSETS {
+                            let bytes = copied(&device, &target, want.len() as u64, offset);
+                            assert!(bytes == want, "{format:?} {width} at {offset}");
+                        }
+                    }
+                }
+            }
+
+            // CMD-63・REND-14
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_given_clear_color_is_copied() {
+                let device = new_graphics_device();
+                let (color, depth) = depth_targets(&device);
+                let encoder =
+                    device.create_render_encoder_with_depth(&color, &depth, [1.0, 0.0, 0.2, 0.4]);
+                wait(&device, device.submit_render(encoder, &[]).expect("clear"));
+                for offset in [0, 3] {
+                    let bytes = copied(&device, &color, 64 * 64 * 4, offset);
+                    assert!(bytes == [255, 0, 51, 102].repeat(64 * 64));
+                }
+            }
+
+            // CMD-63・REND-102
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_drawn_target_is_copied_tightly_at_any_offset() {
+                let mut device = new_graphics_device();
+                device.limits.max_buffer_bytes = 1 << 23;
+                for (width, height) in [(61, 33), (64, 64), (1280, 720)] {
+                    let target = target_of(&device, width, height, PixelFormat::Rgba8Unorm);
+                    let encoder = drawing(&device, &target);
+                    wait(&device, device.submit_render(encoder, &[]).expect("draw"));
+                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    let first = copied(&device, &target, byte_len, 0);
+                    let (w, h) = (width as usize, height as usize);
+                    for x in [0, w - 1] {
+                        assert_eq!(pixel(&first, w, x, 0), CLEARED);
+                    }
+                    assert_eq!(pixel(&first, w, w / 2, h / 2), [255; 4]);
+                    assert_eq!(pixel(&first, w, w / 2, h - 1), [255; 4]);
+                    for offset in OFFSETS {
+                        assert!(
+                            copied(&device, &target, byte_len, offset) == first,
+                            "{width}x{height} at {offset}"
+                        );
+                    }
+                }
+            }
+
+            // CMD-63
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_unwritten_target_reads_zero_and_leaves_the_rest_of_the_buffer() {
+                let device = new_graphics_device();
+                for (format, size) in [
+                    (PixelFormat::Rgba8Unorm, 4),
+                    (PixelFormat::Bgra8Unorm, 4),
+                    (PixelFormat::Rgba32Float, 16),
+                ] {
+                    for offset in OFFSETS {
+                        let target = target_of(&device, 5, 3, format);
+                        let fills = fill_calls(&device);
+                        // 2 回目は、1 回目の埋めの後の中身を読む。
+                        for _ in 0..2 {
+                            let bytes = copied(&device, &target, 5 * 3 * size, offset);
+                            assert_eq!(fill_calls(&device), fills + 1);
+                            assert!(bytes.iter().all(|b| *b == 0), "{format:?} at {offset}");
+                        }
+                    }
+                }
+            }
+
+            /// 描画先に中身があるかは、記録した順ではなく投入した順で決まる。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn the_submission_order_decides_whether_the_target_is_written() {
+                let device = new_graphics_device();
+                for render_first in [true, false] {
+                    let fills = fill_calls(&device);
+                    let target = color_target(&device);
+                    let dst = guarded(&device, 64 * 64 * 4);
+                    let render = drawing(&device, &target);
+                    let copy = record(&device, &target, &dst, 0);
+                    let tokens = if render_first {
+                        let render = device.submit_render(render, &[]).expect("draw");
+                        [render, device.submit(copy, &[]).expect("copy")]
+                    } else {
+                        let copy = device.submit(copy, &[]).expect("copy");
+                        [copy, device.submit_render(render, &[]).expect("draw")]
+                    };
+                    for token in tokens {
+                        wait(&device, token);
+                    }
+                    let bytes = contents(&device, &dst);
+                    if render_first {
+                        assert_eq!(pixel(&bytes, 64, 32, 32), [255; 4]);
+                    } else {
+                        assert!(bytes.iter().all(|b| *b == 0));
+                    }
+                    // 埋めは後の描画を消さない。
+                    let after = copied(&device, &target, 64 * 64 * 4, 0);
+                    assert_eq!(pixel(&after, 64, 32, 32), [255; 4]);
+                    assert_eq!(fill_calls(&device), fills + u64::from(!render_first));
+                }
+            }
+
+            // CMD-63
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn recording_submits_nothing_and_the_submission_writes_the_buffer() {
+                let mut device = new_graphics_device();
+                device.limits.max_buffer_bytes = 1 << 23;
+                let byte_len = 1280 * 720 * 4;
+                let target = target_of(&device, 1280, 720, PixelFormat::Rgba8Unorm);
+                clear(&device, &target);
+                let dst = guarded(&device, byte_len);
+                let submitted = device.test_submitted_count();
+                drop(record(&device, &target, &dst, 0));
+                let encoder = record(&device, &target, &dst, 0);
+                assert_eq!(device.test_submitted_count(), submitted);
+                assert!(contents(&device, &dst).iter().all(|b| *b == GUARD));
+                let token = device.submit(encoder, &[]).expect("submit");
+                assert_eq!(device.test_submitted_count(), submitted + 1);
+                wait(&device, token);
+                assert!(contents(&device, &dst) == CLEARED.repeat(1280 * 720));
+            }
+
+            /// 同じ記録先のクリア・写し・バッファのコピーは、記録した順に効く。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_copy_keeps_its_place_among_other_transfers() {
+                let device = new_graphics_device();
+                let target = target_of(&device, 5, 3, PixelFormat::Rgba8Unorm);
+                clear(&device, &target);
+                for offset in [0, 3] {
+                    let dst = guarded(&device, 64);
+                    let out = guarded(&device, 64);
+                    let mut encoder = device.create_encoder();
+                    assert_eq!(device.clear_buffer(&mut encoder, &dst, 0, 64), Ok(()));
+                    assert_eq!(
+                        device.copy_target_to_buffer(&mut encoder, &target, &dst, offset),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        device.copy_buffer_to_buffer(&mut encoder, &dst, 0, &out, 0, 64),
+                        Ok(())
+                    );
+                    assert_eq!(device.clear_buffer(&mut encoder, &dst, 0, 64), Ok(()));
+                    wait(&device, device.submit(encoder, &[]).expect("submit"));
+                    let mut want = vec![0; 64];
+                    let start = usize::try_from(offset).expect("offset");
+                    want[start..start + 60].copy_from_slice(&CLEARED.repeat(15));
+                    assert_eq!(contents(&device, &out), want);
+                    assert_eq!(contents(&device, &dst), vec![0; 64]);
+                }
+            }
+
+            // CMD-86
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_rejected_copy_leaves_the_recording_unchanged() {
+                let device = new_graphics_device();
+                let other = new_graphics_device();
+                let need = 64 * 64 * 4;
+                let target = color_target(&device);
+                let (_color, depth) = depth_targets(&device);
+                let foreign_target = color_target(&other);
+                let foreign_dst = other.allocate(need, usage()).expect("foreign buffer");
+                let dst = guarded(&device, need);
+                let read_only = device
+                    .allocate(need, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                    .expect("buffer without upload");
+                let mut encoder = record(&device, &target, &dst, 0);
+                let recorded = || {
+                    let open = device.open.lock();
+                    open.values().map(Vec::len).collect::<Vec<_>>()
+                };
+                assert_eq!(recorded(), [1]);
+                for (target, dst, offset, mismatch) in [
+                    (&foreign_target, &dst, 0, true),
+                    (&target, &foreign_dst, 0, true),
+                    (&depth, &dst, 0, false),
+                    (&target, &read_only, 0, false),
+                    (&target, &dst, 1, false),
+                    (&target, &dst, 256, false),
+                    (&target, &dst, u64::MAX, false),
+                ] {
+                    let got = device.copy_target_to_buffer(&mut encoder, target, dst, offset);
+                    if mismatch {
+                        assert_eq!(got, Err(ContractError::DeviceMismatch));
+                    } else {
+                        assert!(
+                            matches!(got, Err(ContractError::InvalidArgument(_))),
+                            "{got:?}"
+                        );
+                    }
+                    assert_eq!(recorded(), [1]);
+                }
+                wait(&device, device.submit(encoder, &[]).expect("submit"));
+                assert!(contents(&device, &dst).iter().all(|b| *b == 0));
+            }
+
+            // TEX-13
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_resource_released_after_recording_is_refused_at_submit() {
+                let device = new_graphics_device();
+                for destroy_target in [true, false] {
+                    let target = color_target(&device);
+                    let dst = guarded(&device, 64 * 64 * 4);
+                    let encoder = record(&device, &target, &dst, 0);
+                    if destroy_target {
+                        device.destroy_offscreen_target(target);
+                    } else {
+                        device.free(dst);
+                    }
+                    let submitted = device.test_submitted_count();
+                    let got = device.submit(encoder, &[]);
+                    assert!(
+                        matches!(&got, Err(ContractError::InvalidArgument(msg)) if msg.contains("before submit")),
+                        "{got:?}"
+                    );
+                    assert_eq!(device.test_submitted_count(), submitted);
+                }
+                assert_next_submission_completes(&device);
+            }
+
+            // TEX-13
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_target_and_a_buffer_released_during_a_held_copy_are_kept_until_completion() {
+                let device = new_graphics_device();
+                for offset in [0, 3] {
+                    let target = color_target(&device);
+                    let dst = guarded(&device, 64 * 64 * 4 + 4);
+                    let encoder = record(&device, &target, &dst, offset);
+                    let held = HeldCommits::new(&device);
+                    let token = device.submit(encoder, &[]).expect("submit");
+                    let group = group_of(&device, token);
+                    assert_eq!(device.upload(&dst, 0, &[0; 4]), Err(invalid(IN_USE)));
+                    device.destroy_offscreen_target(target);
+                    device.free(dst);
+                    assert_eq!(device.test_pending_target_release_count(), 1);
+                    assert_eq!(device.test_pending_release_count(), 1);
+                    drop(held);
+                    wait(&device, token);
+                    assert_finished(&group);
+                    assert_eq!(device.poll(token), CompletionState::Complete);
+                    assert_eq!(device.test_pending_target_release_count(), 0);
+                    assert_eq!(device.test_pending_release_count(), 0);
+                }
+            }
+
+            /// 最後に書いた投入が失敗と分かっている描画先は、書いていないものとして 0 で埋めてから読む。
+            #[cfg(feature = "fault-injection")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_target_whose_last_writer_failed_reads_zero() {
+                use fandhe_silicon_core::fault::{HookFault, inject};
+                let device = new_graphics_device();
+                let target = color_target(&device);
+                clear(&device, &target);
+                let fault = HookFault::RuntimeError("injected".into());
+                assert_eq!(inject(device.fault_hooks(), fault), Ok(()));
+                let fills = fill_calls(&device);
+                let encoder = drawing(&device, &target);
+                let token = device.submit_render(encoder, &[]).expect("draw");
+                assert!(device.wait_blocking(token, Some(WAIT_LIMIT)).is_err());
+                let bytes = copied(&device, &target, 64 * 64 * 4, 0);
+                assert!(bytes.iter().all(|b| *b == 0));
+                assert_eq!(fill_calls(&device), fills + 1);
+                clear(&device, &target);
+                let bytes = copied(&device, &target, 64 * 64 * 4, 0);
+                assert!(bytes == CLEARED.repeat(64 * 64));
+            }
+        }
+
         /// 故障の差し込みを使う試験。
         #[cfg(feature = "fault-injection")]
         mod faults {
