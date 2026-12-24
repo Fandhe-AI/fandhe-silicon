@@ -492,14 +492,16 @@ mod tests {
             (Route::X11, "X11"),
             (Route::AngleX11 { debug_layers: true }, "Angle"),
             (Route::Xcb { screen: 3 }, "XCB"),
-            (Route::Surfaceless, "surfaceless"),
+            (Route::Surfaceless, "MESA surfaceless"),
             (Route::Default, "default"),
         ] {
             let text = text(OpenFailure::Display {
                 route,
                 code: 0x300C,
             });
-            assert!(text.contains(name) && text.contains("0x300C"), "{text}");
+            // 末尾の経路の Debug 表示に当たらないように、表示名は前後の語ごと照らす。
+            let head = format!("failed to get {name} display");
+            assert!(text.contains(&head) && text.contains("0x300C"), "{text}");
         }
     }
 
