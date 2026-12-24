@@ -73,8 +73,8 @@ const STRICT_PASSTHROUGH: [FeatureId; 4] = [
 ];
 
 /// 旗があり、`feature` が `feature:` か `cap:` で始まり、
-/// 許可の集合にも `STRICT_PASSTHROUGH` にも入らないときに true。
-fn is_gated(flags: InstanceFlags, feature: FeatureId) -> bool {
+/// 許可の集合にも `STRICT_PASSTHROUGH` にも入らないときに true。問合せの絞りと、包みの device の操作の拒否が同じ判定に使う。
+pub(crate) fn is_gated(flags: InstanceFlags, feature: FeatureId) -> bool {
     flags.contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
         && (feature.0.starts_with("feature:") || feature.0.starts_with("cap:"))
         && !is_strictly_allowed(feature)

@@ -46,6 +46,7 @@ use fandhe_silicon_core::pipeline_build::{__BackendBuildJob, PipelineBuild};
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
 };
+use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -1184,6 +1185,14 @@ impl Device for Counted {
     fn generation(&self) -> u64 {
         self.get("generation");
         self.generation_now.get()
+    }
+
+    fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
+        PipelineInputKinds::new()
+            .with(PipelineInputKind::Msl)
+            .with(PipelineInputKind::Ptx)
+            .with(PipelineInputKind::Wgsl)
+            .with(PipelineInputKind::WgslWithOptions)
     }
 
     fn memory(&self) -> &dyn MemoryOps {

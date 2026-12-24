@@ -1,0 +1,71 @@
+//! 旗を持たせた `ScopedDevice` が、WebGPU に無い操作と値を拒む所（TASK-2967 のポインタ）。
+//!
+//! 操作ごとに機能 ID を 1 つ引き、拒むかは問合せの絞りと同じ `strict_gate` の判定だけで決める。操作の側に別の表は持たない。
+//! 呼び出し元は包みの各操作で、中の device を呼ぶ前に照らす。旗が無ければ何も拒まない。
+
+use super::ScopedDevice;
+use crate::capability::FeatureId;
+use crate::capability_extension_key::EXTERNAL_INTEROP;
+use crate::error::ContractError;
+use crate::execution::PipelineInput;
+use crate::feature_key::{FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_PASSTHROUGH_SHADERS};
+use crate::memory::BufferUsage;
+use crate::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
+use crate::strict_gate::is_gated;
+
+/// WebGPU が受けるシェーダーの入力か。
+fn is_wgsl(kind: PipelineInputKind) -> bool {
+    matches!(
+        kind,
+        PipelineInputKind::Wgsl | PipelineInputKind::WgslWithOptions
+    )
+}
+
+impl ScopedDevice {
+    /// 旗が `feature` を絞るとき、`op` の `Unsupported` を返す。
+    pub(super) fn gate(&self, op: &'static str, feature: FeatureId) -> Result<(), ContractError> {
+        if is_gated(self.flags, feature) {
+            Err(self.unsupported(op))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// WGSL でない入力を `FEATURE_PASSTHROUGH_SHADERS` に照らす。
+    pub(super) fn gate_input(
+        &self,
+        op: &'static str,
+        input: &PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        if is_wgsl(input.kind()) {
+            return Ok(());
+        }
+        self.gate(op, FEATURE_PASSTHROUGH_SHADERS)
+    }
+
+    /// 受け付ける入力の種類から、`gate_input` が拒む種類を除く。
+    pub(super) fn gate_input_kinds(&self, kinds: PipelineInputKinds) -> PipelineInputKinds {
+        if !is_gated(self.flags, FEATURE_PASSTHROUGH_SHADERS) {
+            return kinds;
+        }
+        kinds
+            .iter()
+            .filter(|kind| is_wgsl(*kind))
+            .fold(PipelineInputKinds::new(), PipelineInputKinds::with)
+    }
+
+    /// WebGPU に無い用途を、用途ごとの機能 ID に照らす。
+    pub(super) fn gate_usage(
+        &self,
+        op: &'static str,
+        usage: BufferUsage,
+    ) -> Result<(), ContractError> {
+        if usage.contains(BufferUsage::EXPORTABLE) {
+            self.gate(op, EXTERNAL_INTEROP)?;
+        }
+        if usage.contains(BufferUsage::BLAS_INPUT) || usage.contains(BufferUsage::TLAS_INPUT) {
+            self.gate(op, FEATURE_EXPERIMENTAL_RAY_QUERY)?;
+        }
+        Ok(())
+    }
+}

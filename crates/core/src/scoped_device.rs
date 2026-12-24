@@ -2,13 +2,16 @@
 //!
 //! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
-//! 記録のファイルを渡して包んだときは、その操作 1 つを 1 行で書く（TASK-1422 のポインタ）。呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）・`__backend_scoped_with_trace`（記録を付けて包む）・`__backend_unscoped`（外側の 1 段を外す）だけ。
+//! 記録のファイルを渡して包んだときは、その操作 1 つを 1 行で書く（TASK-1422 のポインタ）。呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）・`__backend_scoped_with_trace`（記録を付けて包む）・`__backend_with_flags`（旗を持たせる）・`__backend_unscoped`（外側の 1 段を外す）だけ。
+//! 旗を持たせた包みは、WebGPU に無い操作と値を、中の device を呼ばずに `Unsupported` で拒む（`gate` module。TASK-2967 のポインタ）。
 
 use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use crate::capability_entries::CapabilityEntries;
+#[cfg(feature = "ext-interop")]
+use crate::capability_extension_key::EXTERNAL_INTEROP;
 use crate::compute_extension::SyncCombination;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
 use crate::device_trace::{Fields, TraceRecording};
@@ -18,12 +21,14 @@ use crate::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
 use crate::value_key::ValueKey;
+use std::any::Any;
 use std::sync::Arc;
 
 /// 中の device を持つ包み。`Drop` は実装しない（`destroy` で欄を取り出すため）。
@@ -31,6 +36,8 @@ struct ScopedDevice {
     inner: Box<dyn Device>,
     /// 呼び出しの記録。`None` なら書かない。
     trace: Option<Arc<TraceRecording>>,
+    /// instance の作成で受けた旗。`gate` module だけが読む。
+    flags: InstanceFlags,
 }
 
 /// `inner` を包んだ device を返す。包みは `inner` の操作が返した `Err` を `inner.errors()` の範囲へ写す。
@@ -52,6 +59,27 @@ pub fn __backend_scoped_with_trace(
     Box::new(ScopedDevice {
         inner,
         trace: trace.map(Arc::new),
+        flags: InstanceFlags::empty(),
+    })
+}
+
+/// `device` に instance の旗を持たせて返す。`STRICT_WEBGPU_COMPLIANCE` が無ければ `device` をそのまま返す。
+///
+/// `device` が既に包みなら、その包みの旗を置き換える。違えば 1 段だけ包む。どちらでも `__backend_unscoped` は中の device を返す。
+#[doc(hidden)]
+pub fn __backend_with_flags(mut device: Box<dyn Device>, flags: InstanceFlags) -> Box<dyn Device> {
+    if !flags.contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE) {
+        return device;
+    }
+    let any: &mut dyn Any = &mut *device;
+    if let Some(scoped) = any.downcast_mut::<ScopedDevice>() {
+        scoped.flags = flags;
+        return device;
+    }
+    Box::new(ScopedDevice {
+        inner: device,
+        trace: None,
+        flags,
     })
 }
 
@@ -64,6 +92,7 @@ pub fn __backend_unscoped(device: &dyn Device) -> &dyn Device {
     }
 }
 
+mod gate;
 mod ops;
 
 #[cfg(feature = "graphics")]
@@ -217,7 +246,10 @@ impl MemoryOps for ScopedDevice {
         self.run(
             "memory.allocate",
             fields,
-            |d| d.memory().allocate(byte_len, usage),
+            |d| {
+                self.gate_usage("allocate", usage)?;
+                d.memory().allocate(byte_len, usage)
+            },
             |v| vec![("id", v.__backend_id())],
         )
     }
@@ -489,7 +521,12 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.submit_exportable",
             fields,
-            |d| d.queue().submit_exportable(commands, wait, exportable),
+            |d| {
+                if exportable {
+                    self.gate("submit_exportable", EXTERNAL_INTEROP)?;
+                }
+                d.queue().submit_exportable(commands, wait, exportable)
+            },
             |v| vec![("sequence", v.sequence)],
         )
     }
@@ -682,7 +719,7 @@ impl Device for ScopedDevice {
     }
 
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
-        self.inner.accepted_pipeline_inputs()
+        self.gate_input_kinds(self.inner.accepted_pipeline_inputs())
     }
 
     fn memory(&self) -> &dyn MemoryOps {
@@ -734,6 +771,7 @@ impl Device for ScopedDevice {
 
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn crate::interop::ExternalInterop> {
+        self.gate("external_interop", EXTERNAL_INTEROP).ok()?;
         self.inner
             .external_interop()
             .map(|_| self as &dyn crate::interop::ExternalInterop)
@@ -774,7 +812,7 @@ impl Device for ScopedDevice {
     }
 
     fn destroy(self: Box<Self>) {
-        let Self { inner, trace } = *self;
+        let Self { inner, trace, .. } = *self;
         inner.destroy();
         if let Some(trace) = trace {
             trace.__backend_record("device.destroy", Ok(()), &[]);
@@ -797,6 +835,7 @@ mod tests {
                 ownership: DeviceOwnership::Shared,
             })),
             trace: None,
+            flags: InstanceFlags::empty(),
         };
         assert!(device.fields(|| panic!("fields were built")).is_none());
     }

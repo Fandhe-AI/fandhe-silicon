@@ -1,0 +1,402 @@
+//! 旗を持たせた包みの device が、WebGPU に無い操作と値だけを拒むことの公開テスト（TASK-2967 のポインタのみ）。
+//!
+//! 全 method を自分で持つ試験用の device を `__backend_with_flags` に通し、拒む操作が中へ届かないこと、
+//! 拒まない操作が中の同じ method へ 1 回届くこと、旗なしでは何も変わらないことを、操作の表の総当たりで確かめる。
+
+mod scoped_device;
+
+use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::device::{Device, as_custom};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
+use fandhe_silicon_core::execution::{
+    BindingLayout, CudaCOptions, MslFloatFunctions, MslMathMode, PipelineInput,
+};
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
+use fandhe_silicon_core::scoped_device::{
+    __backend_scoped, __backend_unscoped, __backend_with_flags,
+};
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
+
+use scoped_device::{Counted, Log, failable, others};
+
+const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+
+/// 引数に依らず拒む操作と、`Unsupported` に載る名前。
+const GATED_OPS: &[(&str, &str)] = &[
+    // 表の行は `exportable` を立てて呼ぶ。
+    #[cfg(feature = "ext-interop")]
+    ("submit_exportable", "submit_exportable"),
+];
+
+/// 口が出ないので呼べない操作。
+const INTEROP_OPS: &[&str] = &[
+    "export_memory",
+    "import_memory",
+    "export_semaphore",
+    "import_semaphore",
+    "export_image",
+    "import_image",
+    "export_semaphore_timeline",
+    "import_semaphore_timeline",
+];
+
+/// provider と同じ形に包んだ device へ旗を持たせる。
+fn flagged(flags: InstanceFlags) -> (Box<dyn Device>, Log) {
+    let (inner, ops, _) = Counted::new(None);
+    let device = __backend_with_flags(__backend_scoped(Box::new(inner)), flags);
+    (device, ops)
+}
+
+fn unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: BackendKind::Vulkan,
+    }
+}
+
+/// 11 種類の入力。
+fn inputs() -> Vec<PipelineInput<'static>> {
+    vec![
+        PipelineInput::Msl {
+            source: "s",
+            entry_point: "main",
+        },
+        PipelineInput::SpirV {
+            words: &[0x0723_0203],
+            entry_point: "main",
+        },
+        PipelineInput::CudaC {
+            source: "s",
+            entry_point: "main",
+        },
+        PipelineInput::Ptx {
+            source: "s",
+            entry_point: "main",
+        },
+        PipelineInput::Dxil {
+            bytes: b"DXBC",
+            entry_point: "main",
+        },
+        PipelineInput::Wgsl {
+            source: "s",
+            entry_point: "main",
+        },
+        PipelineInput::MslSpecialized {
+            source: "s",
+            entry_point: "main",
+            function_constants: &[],
+        },
+        PipelineInput::MslWithOptions {
+            source: "s",
+            entry_point: "main",
+            math_mode: MslMathMode::Safe,
+        },
+        PipelineInput::MslSpecializedWithOptions {
+            source: "s",
+            entry_point: "main",
+            function_constants: &[],
+            math_mode: MslMathMode::Safe,
+            float_functions: MslFloatFunctions::Precise,
+        },
+        PipelineInput::CudaCWithOptions {
+            source: "s",
+            entry_point: "main",
+            options: CudaCOptions::new(),
+        },
+        PipelineInput::WgslWithOptions {
+            source: "s",
+            entry_point: "main",
+            options: WgslOptions::new(),
+        },
+    ]
+}
+
+fn wgsl(input: &PipelineInput<'_>) -> bool {
+    matches!(
+        input,
+        PipelineInput::Wgsl { .. } | PipelineInput::WgslWithOptions { .. }
+    )
+}
+
+// DEV-234
+#[test]
+fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
+    let (device, ops) = flagged(STRICT);
+    let (mut gated, mut hidden) = (0, 0);
+    for (name, call) in failable() {
+        if INTEROP_OPS.contains(&name) {
+            hidden += 1;
+            continue;
+        }
+        ops.borrow_mut().clear();
+        let result = call(&*device);
+        match GATED_OPS.iter().find(|(row, _)| *row == name) {
+            Some((_, op)) => {
+                assert_eq!(result, Err(unsupported(op)), "{name}");
+                assert!(ops.borrow().is_empty(), "{name} reached the inner device");
+                gated += 1;
+            }
+            None => {
+                assert_eq!(result, Ok(()), "{name}");
+                assert_eq!(*ops.borrow(), vec![name]);
+            }
+        }
+    }
+    assert_eq!(gated, GATED_OPS.len());
+    let expected = if cfg!(feature = "ext-interop") { 8 } else { 0 };
+    assert_eq!(hidden, expected);
+    for (name, call) in others() {
+        ops.borrow_mut().clear();
+        call(&*device);
+        assert_eq!(*ops.borrow(), vec![name]);
+    }
+}
+
+// DEV-234
+#[test]
+fn without_the_strict_flag_nothing_changes() {
+    for flags in [
+        InstanceFlags::empty(),
+        InstanceFlags::all().difference(STRICT),
+    ] {
+        let (device, ops) = flagged(flags);
+        for (name, call) in failable() {
+            ops.borrow_mut().clear();
+            assert_eq!(call(&*device), Ok(()), "{flags:?} {name}");
+            assert_eq!(*ops.borrow(), vec![name], "{flags:?}");
+        }
+        for input in inputs() {
+            let made = device
+                .compute()
+                .unwrap()
+                .create_pipeline(input, &BindingLayout::new(vec![0]));
+            assert!(made.is_ok(), "{flags:?}");
+        }
+        let all = BufferUsage::EXPORTABLE | BufferUsage::BLAS_INPUT | BufferUsage::TLAS_INPUT;
+        assert!(device.memory().allocate(8, all).is_ok(), "{flags:?}");
+        assert!(
+            device
+                .accepted_pipeline_inputs()
+                .contains(PipelineInputKind::Msl),
+            "{flags:?}"
+        );
+        #[cfg(feature = "ext-interop")]
+        assert!(device.external_interop().is_some(), "{flags:?}");
+    }
+}
+
+// DEV-234
+#[test]
+fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
+    type Create = fn(&dyn Device, PipelineInput<'_>) -> Result<(), ContractError>;
+    let rows: [(&'static str, Create); 6] = [
+        ("create_pipeline", |d, i| {
+            let ops = d.compute().unwrap();
+            ops.create_pipeline(i, &BindingLayout::new(vec![0]))
+                .map(drop)
+        }),
+        ("create_pipeline_checked", |d, i| {
+            let ops = d.compute().unwrap();
+            ops.create_pipeline_checked(i, &BindingLayout::new(vec![0]), &[])
+                .map(drop)
+        }),
+        ("create_pipeline_with_requirements", |d, i| {
+            let ops = d.compute().unwrap();
+            ops.create_pipeline_with_requirements(i, &BindingLayout::new(vec![0]), &[])
+                .map(drop)
+        }),
+        ("create_pipeline_checked_with_requirements", |d, i| {
+            let ops = d.compute().unwrap();
+            let layout = BindingLayout::new(vec![0]);
+            ops.create_pipeline_checked_with_requirements(i, &layout, &[], &[])
+                .map(drop)
+        }),
+        ("compile_diagnostics", |d, i| {
+            let ops = d.compute().unwrap();
+            ops.compile_diagnostics(i, &BindingLayout::new(vec![0]))
+                .map(drop)
+        }),
+        ("begin_create_pipeline", |d, i| {
+            let ops = d.compute().unwrap();
+            ops.begin_create_pipeline(i, &BindingLayout::new(vec![0]))
+                .map(drop)
+        }),
+    ];
+    let (device, ops) = flagged(STRICT);
+    for (name, create) in rows {
+        let mut accepted = 0;
+        for input in inputs() {
+            let kind = input.kind();
+            let expected = wgsl(&input);
+            accepted += usize::from(expected);
+            ops.borrow_mut().clear();
+            let result = create(&*device, input);
+            if expected {
+                assert_eq!(result, Ok(()), "{name} {kind:?}");
+                assert_eq!(*ops.borrow(), vec![name], "{kind:?}");
+            } else {
+                assert_eq!(result, Err(unsupported(name)), "{name} {kind:?}");
+                assert!(ops.borrow().is_empty(), "{name} {kind:?}");
+            }
+        }
+        assert_eq!(accepted, 2, "{name}");
+    }
+    for input in inputs() {
+        ops.borrow_mut().clear();
+        let key = device.compute().unwrap().pipeline_cache_key(&input, true);
+        let expected = wgsl(&input);
+        assert!(expected || key.is_none(), "{:?}", input.kind());
+        assert_eq!(ops.borrow().len(), usize::from(expected));
+    }
+}
+
+// DEV-234
+#[cfg(feature = "graphics")]
+#[test]
+fn strict_checks_both_stages_of_a_render_pipeline() {
+    use fandhe_silicon_core::graphics::{DepthFormat, GraphicsOps};
+
+    type Create =
+        fn(&dyn GraphicsOps, PipelineInput<'_>, PipelineInput<'_>) -> Result<(), ContractError>;
+    let rows: [(&'static str, Create); 4] = [
+        ("create_render_pipeline", |g, vs, fs| {
+            g.create_render_pipeline(vs, fs, &BindingLayout::new(vec![0]))
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_depth", |g, vs, fs| {
+            let layout = BindingLayout::new(vec![0]);
+            g.create_render_pipeline_with_depth(vs, fs, &layout, DepthFormat::Depth32Float)
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_requirements", |g, vs, fs| {
+            g.create_render_pipeline_with_requirements(vs, fs, &BindingLayout::new(vec![0]), &[])
+                .map(drop)
+        }),
+        (
+            "create_render_pipeline_with_depth_and_requirements",
+            |g, vs, fs| {
+                g.create_render_pipeline_with_depth_and_requirements(
+                    vs,
+                    fs,
+                    &BindingLayout::new(vec![0]),
+                    DepthFormat::Depth32Float,
+                    &[],
+                )
+                .map(drop)
+            },
+        ),
+    ];
+    let (device, ops) = flagged(STRICT);
+    let msl = || PipelineInput::Msl {
+        source: "s",
+        entry_point: "main",
+    };
+    let wgsl = || PipelineInput::Wgsl {
+        source: "s",
+        entry_point: "main",
+    };
+    for (name, create) in rows {
+        let gfx = device.graphics().unwrap();
+        ops.borrow_mut().clear();
+        assert_eq!(create(gfx, msl(), wgsl()), Err(unsupported(name)));
+        assert_eq!(create(gfx, wgsl(), msl()), Err(unsupported(name)));
+        assert!(ops.borrow().is_empty(), "{name}");
+        assert_eq!(create(gfx, wgsl(), wgsl()), Ok(()), "{name}");
+        assert_eq!(*ops.borrow(), vec![name]);
+    }
+}
+
+// DEV-234
+#[test]
+fn strict_lists_only_the_wgsl_kinds_as_accepted() {
+    let (device, _) = flagged(STRICT);
+    assert_eq!(
+        device.accepted_pipeline_inputs(),
+        PipelineInputKinds::new()
+            .with(PipelineInputKind::Wgsl)
+            .with(PipelineInputKind::WgslWithOptions)
+    );
+}
+
+// DEV-234
+#[test]
+fn strict_rejects_the_three_usages_webgpu_does_not_have() {
+    let rows = [
+        (BufferUsage::STORAGE, true),
+        (BufferUsage::UPLOAD, true),
+        (BufferUsage::DOWNLOAD, true),
+        (BufferUsage::VERTEX, true),
+        (BufferUsage::INDEX, true),
+        (BufferUsage::UNIFORM, true),
+        (BufferUsage::EXPORTABLE, false),
+        (BufferUsage::MAP_READ, true),
+        (BufferUsage::MAP_WRITE, true),
+        (BufferUsage::INDIRECT, true),
+        (BufferUsage::QUERY_RESOLVE, true),
+        (BufferUsage::BLAS_INPUT, false),
+        (BufferUsage::TLAS_INPUT, false),
+    ];
+    let (device, ops) = flagged(STRICT);
+    for (usage, accepted) in rows {
+        for usage in [usage, usage | BufferUsage::STORAGE] {
+            ops.borrow_mut().clear();
+            let result = device.memory().allocate(8, usage).map(drop);
+            if accepted {
+                assert_eq!(result, Ok(()), "{usage:?}");
+                assert_eq!(*ops.borrow(), vec!["allocate"]);
+            } else {
+                assert_eq!(result, Err(unsupported("allocate")), "{usage:?}");
+                assert!(ops.borrow().is_empty(), "{usage:?}");
+            }
+        }
+    }
+}
+
+// DEV-234
+#[cfg(feature = "ext-interop")]
+#[test]
+fn strict_hides_the_external_interop_port() {
+    let (device, ops) = flagged(STRICT);
+    assert!(device.external_interop().is_none());
+    assert!(device.physical_gpu_id().is_some());
+    let encoder = device.queue().create_encoder();
+    ops.borrow_mut().clear();
+    assert!(
+        device
+            .queue()
+            .submit_exportable(encoder, &[], false)
+            .is_ok()
+    );
+    assert_eq!(*ops.borrow(), vec!["submit_exportable"]);
+}
+
+// DEV-174
+#[test]
+fn a_strict_rejection_is_copied_into_the_matching_scope() {
+    let (device, _) = flagged(STRICT);
+    let error = unsupported("allocate");
+    let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    let result = device.memory().allocate(8, BufferUsage::EXPORTABLE);
+    assert_eq!(result.err(), Some(error.clone()));
+    assert_eq!(scope.pop(), Ok(Some(error)));
+}
+
+// DEV-234
+#[test]
+fn the_flag_keeps_a_single_wrapper() {
+    let (inner, _, _) = Counted::new(None);
+    let scoped = __backend_with_flags(__backend_scoped(Box::new(inner)), STRICT);
+    assert!(as_custom::<Counted>(__backend_unscoped(&*scoped)).is_some());
+
+    let (inner, _, _) = Counted::new(None);
+    let plain = __backend_with_flags(Box::new(inner), STRICT);
+    assert!(as_custom::<Counted>(&*plain).is_none());
+    assert!(as_custom::<Counted>(__backend_unscoped(&*plain)).is_some());
+
+    let (inner, _, _) = Counted::new(None);
+    let open = __backend_with_flags(Box::new(inner), InstanceFlags::DEBUG);
+    assert!(as_custom::<Counted>(&*open).is_some());
+}

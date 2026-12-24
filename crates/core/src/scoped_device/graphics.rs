@@ -48,9 +48,13 @@ impl GraphicsOps for ScopedDevice {
         self.run(
             "graphics.create_render_pipeline",
             fields,
-            |d| match d.graphics() {
-                Some(ops) => ops.create_render_pipeline(vs, fs, layout),
-                None => Err(self.unsupported("create_render_pipeline")),
+            |d| {
+                self.gate_input("create_render_pipeline", &vs)?;
+                self.gate_input("create_render_pipeline", &fs)?;
+                match d.graphics() {
+                    Some(ops) => ops.create_render_pipeline(vs, fs, layout),
+                    None => Err(self.unsupported("create_render_pipeline")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -67,9 +71,15 @@ impl GraphicsOps for ScopedDevice {
         self.run(
             "graphics.create_render_pipeline_with_depth",
             fields,
-            |d| match d.graphics() {
-                Some(ops) => ops.create_render_pipeline_with_depth(vs, fs, layout, depth_format),
-                None => Err(self.unsupported("create_render_pipeline_with_depth")),
+            |d| {
+                self.gate_input("create_render_pipeline_with_depth", &vs)?;
+                self.gate_input("create_render_pipeline_with_depth", &fs)?;
+                match d.graphics() {
+                    Some(ops) => {
+                        ops.create_render_pipeline_with_depth(vs, fs, layout, depth_format)
+                    }
+                    None => Err(self.unsupported("create_render_pipeline_with_depth")),
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -91,11 +101,15 @@ impl GraphicsOps for ScopedDevice {
         self.run(
             "graphics.create_render_pipeline_with_requirements",
             fields,
-            |d| match d.graphics() {
-                Some(ops) => {
-                    ops.create_render_pipeline_with_requirements(vs, fs, layout, requirements)
+            |d| {
+                self.gate_input("create_render_pipeline_with_requirements", &vs)?;
+                self.gate_input("create_render_pipeline_with_requirements", &fs)?;
+                match d.graphics() {
+                    Some(ops) => {
+                        ops.create_render_pipeline_with_requirements(vs, fs, layout, requirements)
+                    }
+                    None => Err(self.unsupported("create_render_pipeline_with_requirements")),
                 }
-                None => Err(self.unsupported("create_render_pipeline_with_requirements")),
             },
             |v| vec![("id", v.__backend_id())],
         )
@@ -118,15 +132,21 @@ impl GraphicsOps for ScopedDevice {
         self.run(
             "graphics.create_render_pipeline_with_depth_and_requirements",
             fields,
-            |d| match d.graphics() {
-                Some(ops) => ops.create_render_pipeline_with_depth_and_requirements(
-                    vs,
-                    fs,
-                    layout,
-                    depth_format,
-                    requirements,
-                ),
-                None => Err(self.unsupported("create_render_pipeline_with_depth_and_requirements")),
+            |d| {
+                self.gate_input("create_render_pipeline_with_depth_and_requirements", &vs)?;
+                self.gate_input("create_render_pipeline_with_depth_and_requirements", &fs)?;
+                match d.graphics() {
+                    Some(ops) => ops.create_render_pipeline_with_depth_and_requirements(
+                        vs,
+                        fs,
+                        layout,
+                        depth_format,
+                        requirements,
+                    ),
+                    None => {
+                        Err(self.unsupported("create_render_pipeline_with_depth_and_requirements"))
+                    }
+                }
             },
             |v| vec![("id", v.__backend_id())],
         )
