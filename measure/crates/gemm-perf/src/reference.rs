@@ -199,15 +199,27 @@ fn read_entry(dir: &Path, entry: &Value) -> Option<ReferenceFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::DirBuilderExt;
 
-    /// 一時ディレクトリの下に mode 0700 で新しく作る（名前が在れば通し番号を変える）。
+    /// mode 0700 で 1 段のディレクトリを作る。
+    #[cfg(unix)]
+    fn create_private_dir(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+
+    /// mode の無い環境では指定せずに作る。
+    #[cfg(not(unix))]
+    fn create_private_dir(path: &Path) -> std::io::Result<()> {
+        fs::create_dir(path)
+    }
+
+    /// 一時ディレクトリの下に（Unix では mode 0700 で）新しく作る（名前が在れば通し番号を変える）。
     /// 単体試験には `CARGO_TARGET_TMPDIR` が無いので、`tests/common` は使えない。
     fn work_dir() -> PathBuf {
         for n in 0..1000 {
             let name = format!("gemm-perf-reference-unit-{}-{n}", std::process::id());
             let dir = std::env::temp_dir().join(name);
-            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            match create_private_dir(&dir) {
                 Ok(()) => return dir,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("cannot create a work directory: {e}"),

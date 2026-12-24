@@ -44,10 +44,13 @@ fn existing_reference_is_not_overwritten() {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
     // 切れたシンボリックリンクも「在る」に数える。
-    let dir = work_dir("dangling");
-    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("odd37x41x53.f32le")).unwrap();
-    assert!(write_references(&dir, &[ROW]).is_err());
-    assert!(!dir.join("nowhere").exists());
+    #[cfg(unix)]
+    {
+        let dir = work_dir("dangling");
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("odd37x41x53.f32le")).unwrap();
+        assert!(write_references(&dir, &[ROW]).is_err());
+        assert!(!dir.join("nowhere").exists());
+    }
 }
 
 #[test]
