@@ -1130,9 +1130,10 @@ mod pure_tests {
             vec!["set_constants("]
         );
         // `native_buffer(` は device の要る試験が取り込み用の物を作る部品（製品の経路ではない）。
+        // `prepare_target_copy(` は描画先からバッファへの写しが使う中間のバッファを作る（dispatch の記録の経路ではない）。
         assert_eq!(
             enclosing_functions(source, "newBuffer"),
-            vec!["native_buffer(", "allocate("]
+            vec!["native_buffer(", "prepare_target_copy(", "allocate("]
         );
     }
 }
