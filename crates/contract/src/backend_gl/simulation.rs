@@ -10,7 +10,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::gl::HoldsCurrent;
+use super::adapter::MarkSource;
+use super::gl::{Current, HoldsCurrent};
+use super::values::GlValues;
 
 /// 呼び出しの一覧の型を作る。値ごとに 1 つの関数の名前を持つ。
 macro_rules! calls {
@@ -114,6 +116,24 @@ pub(super) struct Failure {
 pub(super) struct NoContext;
 
 impl HoldsCurrent for NoContext {}
+
+/// 模擬の印を作る口。印は表の値を返す。`eglMakeCurrent` の失敗を差し込むと、印を作れない。
+pub(super) struct SimulatedMarks {
+    /// 受けた呼び出しを記録する模擬。
+    pub(super) simulation: Simulation,
+    /// 印が返す GL の値。
+    pub(super) values: GlValues,
+}
+
+impl MarkSource for SimulatedMarks {
+    fn mark(&self) -> Result<Current<'_>, String> {
+        self.simulation
+            .call_with(Call::Egl(EglCall::MakeCurrent), "", || {
+                Current::simulated(&self.simulation, &self.values, Box::new(NoContext))
+            })
+            .map_err(|failure| format!("simulated eglMakeCurrent failed: {:#06X}", failure.code))
+    }
+}
 
 /// 失敗させる回。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
