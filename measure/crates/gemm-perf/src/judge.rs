@@ -73,26 +73,26 @@ impl NotTaken {
     }
 }
 
-/// 比を出さない理由。並びは当てる順。
+/// 比を出さない理由。当てる順は `docs/gemm-perf.md`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RatioReason {
     /// 関わる腕が門を通っていない。
     GateNotPassed,
-    /// 関わる腕に出力のある run が無い。
-    NotMeasured,
     /// 関わる腕の採った run が下限に足りない。
     TooFewTakenRuns,
     /// 測り直した後も、関わる腕が変動の規則に当たる。
     RunSpreadExceeded,
+    /// 関わる腕に出力のある run が無い。
+    NotMeasured,
 }
 
 impl RatioReason {
     fn word(self) -> &'static str {
         match self {
             Self::GateNotPassed => "gate-not-passed",
-            Self::NotMeasured => "not-measured",
             Self::TooFewTakenRuns => "too-few-taken-runs",
             Self::RunSpreadExceeded => "run-spread-exceeded",
+            Self::NotMeasured => "not-measured",
         }
     }
 }
