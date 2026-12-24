@@ -187,6 +187,7 @@ cargo run --release --manifest-path measure/Cargo.toml -p measure-gemm-perf --lo
 | -------- | ------------ |
 | 1 行に `cell=` が 2 つ以上、キー・区切り・値の書式の違い、余り、知らない識別名 | `malformed_lines_are_rejected` |
 | カーネルの行が無い、種類が腕と違う、値の綴りが違う | `malformed_lines_are_rejected` |
+| `compared` がセルの行数と列数の積と違う | `compared_count_other_than_the_output_size_is_rejected` |
 | 同じセルが 2 回ある | `duplicate_cell_is_rejected` |
 | 要るセルが無い、行の指定が空 | `missing_cell_is_rejected` |
 | `exceeded` か `non_finite` が 0 でない、`validation=off` | `validation_off_is_not_a_match` |

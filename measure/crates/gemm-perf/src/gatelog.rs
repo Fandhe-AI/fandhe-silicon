@@ -77,7 +77,12 @@ fn result_line(text: &str) -> Result<Pending, ToolError> {
     };
     let count = |value: &str| number::<u64>(value).map_err(|_| BAD_LINE);
     let cell = GemmGateCell::from_id(field("cell")?).ok_or(BAD_LINE)?;
-    count(field("compared")?)?;
+    // 比べた件数は出力の全要素（行数と列数の積）。一部だけを比べた行は受けない。
+    let elements = cell.row().m().checked_mul(cell.row().n()).ok_or(BAD_LINE)?;
+    let compared = count(field("compared")?)?;
+    if usize::try_from(compared).ok() != Some(elements) {
+        return Err(BAD_LINE);
+    }
     let exceeded = count(field("exceeded")?)?;
     let non_finite = count(field("non_finite")?)?;
     count(field("bit_mismatches")?)?;

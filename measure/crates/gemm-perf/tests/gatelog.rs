@@ -59,9 +59,17 @@ fn kernel_line(arm: &str) -> String {
     }
 }
 
-/// 識別名を置き換えた 1 セル分の 2 行。
+/// 行の出力の要素数の `compared` の字句。
+fn compared(name: &str) -> String {
+    let r = row(name);
+    format!("compared={} ", r.m() * r.n())
+}
+
+/// 識別名と比べた件数を置き換えた 1 セル分の 2 行。
 fn block(arm: &str, row: &str) -> String {
-    let line = result_line(true).replace(BASE, &format!("{arm}-{row}-f16acc"));
+    let line = result_line(true)
+        .replace(BASE, &format!("{arm}-{row}-f16acc"))
+        .replace(&compared(ROW), &compared(row));
     format!("{line}\n{}\n", kernel_line(arm))
 }
 
@@ -150,6 +158,19 @@ fn malformed_lines_are_rejected() {
     assert_parse_rejected(&format!("{}\n{kernel}\n", line.replace("g1-", "g7-")));
     assert_parse_rejected(&format!("{line}\n{}\n", &kernel[..kernel.len() - 1]));
     assert_parse_rejected(&format!("{line}\n{kernel}\r\n"));
+}
+
+#[test]
+fn compared_count_other_than_the_output_size_is_rejected() {
+    let line = result_line(true);
+    let right = compared(ROW);
+    assert!(line.contains(&right), "{line}");
+    let elements = row(ROW).m() * row(ROW).n();
+    let kernel = kernel_line("g1");
+    for wrong in [0, elements - 1, elements + 1] {
+        let bad = line.replace(&right, &format!("compared={wrong} "));
+        assert_parse_rejected(&format!("{bad}\n{kernel}\n"));
+    }
 }
 
 #[test]
