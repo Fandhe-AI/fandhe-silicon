@@ -58,7 +58,7 @@ device の要る試験（`device`）。device の部分は別のスレッドで�
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_dispatch_checked_device_tests
 ```
 
-2 件が通り、5 件が `ignored` と数えられる。
+4 件が通り、19 件が `ignored` と数えられる。
 
 ## 段
 
