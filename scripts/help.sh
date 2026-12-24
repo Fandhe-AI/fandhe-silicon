@@ -55,7 +55,7 @@ cat <<'EOF'
   test-profile-dep-graph-positive-control scripts/test-profile-dep-graph-positive-control.sh  profile-dep-graph-positive-control 自体の回帰テスト（偽の内側の検査と実物のリポジトリ。bash + python3 + cargo + git）
   darwin-clippy   scripts/darwin-clippy.sh      macOS 向け（aarch64-apple-darwin）の clippy（-D warnings）を Linux でも流す型検査（cargo + rustup の target。CI の verify ジョブも実行する）
   gl-target-check scripts/gl-target-check.sh    GL の背後実装のモジュールの型検査を 2 つの target（x86_64-unknown-linux-gnu・x86_64-pc-windows-msvc）で流す（cargo + rustup の target。未導入は失敗。CI の verify ジョブも実行する）
-  test-gl-target-check scripts/test-gl-target-check.sh  gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI の verify ジョブも実行する）
+  test-gl-target-check scripts/test-gl-target-check.sh  gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・依存が取得済みならネットワーク不要・リポジトリのファイルは変更しない・CI の verify ジョブも実行する）
   gl-windows-clippy scripts/gl-windows-clippy.sh  Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を契約の crate の backend-gl だけの組で流す（cargo + rustup の target。リンクしない・未導入は失敗。CI の verify ジョブも実行する）
   test-gl-windows-clippy scripts/test-gl-windows-clippy.sh  gl-windows-clippy 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照。bash + cargo + rustup の target。未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない・CI の verify ジョブも実行する）
   profile-test-count-check scripts/profile-test-count-check.sh  stub_device_profiles を 3 つのプロファイルの組に test-support を足して流し、通った本数と graphics_ の試験の本数を期待と照らす検査（bash + cargo。CI の verify・verify-macos ジョブも実行する）
