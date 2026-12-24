@@ -2,6 +2,7 @@
 //!
 //! 全部の段の入口点の仮引数と戻り値について、`@location`・`@builtin` の束縛、
 //! 型、値の重なり、`@blend_src`・`@per_primitive` の置き場を照らす。
+//! 頂点の入口点の `@builtin(position)` の出力の有無と、`@early_depth_test` の付いた段も照らす。
 //! task・mesh では `@payload`・`@mesh` の出力の変数とその頂点・プリミティブの出力の構造体、
 //! レイの段では `@incoming_payload` の指す `var` も照らす。
 //! 構造体の宣言では `@blend_src` の組を照らす。
@@ -49,6 +50,8 @@ const BLEND_BOTH: &str = "@blend_src needs both index 0 and 1";
 const BLEND_TYPES: &str = "@blend_src members need the same type";
 const BLEND_BESIDE: &str = "@location is not allowed beside @blend_src members";
 const PER_PRIMITIVE: &str = "@per_primitive is not allowed here";
+const VERTEX_POSITION: &str = "vertex entry point needs a @builtin(position) output";
+const EARLY_DEPTH_STAGE: &str = "@early_depth_test is only allowed on fragment entry points";
 const TASK_RETURN: &str = "task entry point must return @builtin(mesh_task_size) vec3<u32>";
 const MESH_RETURN: &str = "mesh entry point cannot have a return value";
 const NEEDS_MESH_ENABLE: &str = "mesh shader stage needs enable wgpu_mesh_shader";
@@ -314,6 +317,11 @@ impl<'a, C: Capabilities + ?Sized> Cx<'_, 'a, C> {
         self.budget.tick(1, function.name.span)?;
         let name_span = function.name.span;
         self.declared(&function.attributes)?;
+        if stage != ShaderStageSet::FRAGMENT
+            && let Some(a) = find(&function.attributes, self.source, "early_depth_test")
+        {
+            return Err(fail(EARLY_DEPTH_STAGE, a.span));
+        }
         self.payload(entry, &function.attributes, name_span)?;
         let params = self
             .checker
@@ -370,8 +378,13 @@ impl<'a, C: Capabilities + ?Sized> Cx<'_, 'a, C> {
                 &ty,
                 return_type.span,
             )?;
+            if stage == ShaderStageSet::VERTEX && !outputs.builtins.contains("position") {
+                return Err(fail(VERTEX_POSITION, return_type.span));
+            }
         } else if stage == ShaderStageSet::TASK {
             return Err(fail(TASK_RETURN, name_span));
+        } else if stage == ShaderStageSet::VERTEX {
+            return Err(fail(VERTEX_POSITION, name_span));
         }
         if stage == ShaderStageSet::MESH {
             self.mesh_output(
@@ -1050,6 +1063,57 @@ mod tests {
             "enable wgpu_mesh_shader;\n\
             @fragment fn f() -> @location(0) @per_primitive vec4f { return vec4f(); }",
         );
+    }
+
+    // TASK-1735: 頂点の入口点は `@builtin(position)` の出力を要する。
+    #[test]
+    fn vertex_needs_position_output() {
+        for source in [
+            "@vertex fn secret_name() {}",
+            "@vertex fn secret_name() -> @location(0) vec4f { return vec4f(); }",
+            "struct O { @location(0) secret_name: vec4f }\n@vertex fn v() -> O { return O(); }",
+        ] {
+            let r = reject(source);
+            assert_eq!(r, "vertex entry point needs a @builtin(position) output");
+        }
+        for source in [
+            "@vertex fn v() -> @builtin(position) vec4f { return vec4f(); }",
+            "@vertex fn v() -> @builtin(position) @invariant vec4f { return vec4f(); }",
+            "struct O { @location(0) a: vec4f, @builtin(position) p: vec4f }\n@vertex fn v() -> O { return O(); }",
+            "fn v() {}\n@fragment fn f() {}",
+        ] {
+            accept(source);
+        }
+    }
+
+    // TASK-1735: `@early_depth_test` はフラグメントの入口点だけ。
+    #[test]
+    fn early_depth_test_stage() {
+        let mesh = mesh("", "{}").replace("@mesh(o)", "@early_depth_test(force) @mesh(o)");
+        let task = format!(
+            "enable wgpu_mesh_shader;\nvar<task_payload> p: vec4f;\n@early_depth_test(force) {}",
+            task()
+        );
+        for source in [
+            "@vertex @early_depth_test(force) fn v() -> @builtin(position) vec4f { return vec4f(); }",
+            // 位置の出力も無いときは、付け先の拒否が先。
+            "@vertex @early_depth_test(force) fn v() {}",
+            "@compute @workgroup_size(1) @early_depth_test(unchanged) fn c() {}",
+            mesh.as_str(),
+            task.as_str(),
+            "enable wgpu_ray_tracing_pipeline;\n@ray_generation @early_depth_test(force) fn r() {}",
+        ] {
+            let r = reject(source);
+            assert_eq!(
+                r, "@early_depth_test is only allowed on fragment entry points",
+                "{source}"
+            );
+        }
+        for value in ["force", "greater_equal", "less_equal", "unchanged"] {
+            accept(&format!("@fragment @early_depth_test({value}) fn f() {{}}"));
+        }
+        // 入口点でない関数の指定は照らさない。
+        accept("@early_depth_test(force) fn h() {}\n@fragment fn f() { h(); }");
     }
 
     // TASK-1619: 入口点でない関数・入口点の無いモジュールの束縛は見ない。順は既存の誤りが先。
