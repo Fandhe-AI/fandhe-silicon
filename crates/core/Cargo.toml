@@ -729,6 +729,10 @@ name = "wgsl_compile_diagnostics"
 required-features = ["wgsl"]
 
 [[test]]
+name = "wgsl_render_validation"
+required-features = ["wgsl"]
+
+[[test]]
 name = "collective_match"
 required-features = ["test-support"]
 
