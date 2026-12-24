@@ -174,3 +174,29 @@ b947d847:crates/upper/tests/custom_device_ports.rs:82:fn buffer_from_the_custom_
 b947d847:crates/upper/tests/custom_device_ports.rs:93:fn custom_device_is_returned_as_its_own_type_only() {
 b947d847:crates/upper/tests/custom_device_ports.rs:101:fn wait_blocking_passes_through_the_custom_device() {
 ```
+
+## instance と adapter を具体型へ戻す口（追加の 1/3）
+
+`crates/core/src/instance.rs` に、`&dyn Adapter`・`&dyn Instance<S>` から実装した型へ戻す関数を置く。判定は `core::any::Any` の `downcast_ref` だけで、`unsafe` は無い。feature の条件は無い。
+
+| 名前 | 動き |
+| ---- | ---- |
+| `as_custom_adapter::<T>(&dyn Adapter)` | 具体型が `T` なら `Some(&T)`、違えば `None`。`&dyn SyncAdapter` もそのまま渡せる |
+| `as_custom_instance::<T, S>(&dyn Instance<S>)` | 同じ規則。`S`（表示先の型）は引数から決まるので `_` と書ける |
+
+- `Adapter`・`Instance` は閉じていない。利用者の型に実装でき、その値を `Box<dyn Adapter>`・`Box<dyn Instance>` として扱える。
+- 束ねた instance が返す adapter の型は公開していないので、利用者の型を渡すと `None` になる。
+- `BundledInstance` は公開の型なので、`as_custom_instance::<BundledInstance, _>` は束ねた instance に `Some` を返す。利用者の型には `None` を返す。
+
+| 試験 | 置き場 | 確かめること |
+| ---- | ------ | ------------ |
+| `a_user_adapter_returns_only_to_its_own_type` | `crates/core/tests/instance_traits.rs` | 2 つの利用者の型が自分の型にだけ `Some`（値を保つ）。`Box<dyn SyncAdapter>` からも渡せる |
+| `a_user_instance_returns_only_to_its_own_type` | 同上 | instance の同じ点 |
+| `an_instance_with_a_user_surface_type_returns_to_its_own_type` | 同上 | 表示先の型が利用者の型の instance も戻せる |
+| `bundled_adapters_do_not_return_to_a_user_type` | `crates/contract/src/instance/tests.rs` | 束ねた adapter は利用者の型に `None`。束ねた adapter を包む利用者の型は自分の型にだけ `Some` |
+| `a_bundled_instance_returns_only_to_its_own_type` | 同上 | 束ねた instance と、それを包む利用者の型の返し分け |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,sync-request --test instance_traits
+cargo test -p fandhe-silicon-contract --features contract-core --lib instance::
+```
