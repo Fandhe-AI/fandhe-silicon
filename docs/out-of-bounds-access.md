@@ -290,7 +290,7 @@ crates/core/tests/out_of_bounds_access_check.rs:400:fn the_two_buffer_guarantees
 | 読んでいない | `S0` | なし | なし |
 
 - `OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO`・`OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING`・`OUT_OF_BOUNDS_ACCESS_PER_PIPELINE` は、表に行の無い鍵の値（`UNLISTED_FEATURE_QUERY`）を返す
-- 2 つの守りは記述子を通すアクセスに対するもので、記述子を通さないアクセスには及ばない
+- 2 つの守りは、束縛を通さず、アドレスを直接使うアクセスには及ばない
 
 ### 確かめ方
 
