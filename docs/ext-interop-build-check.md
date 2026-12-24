@@ -162,3 +162,11 @@
 | 「完了の条件の確かめと 3 構成の結果の記録（4/4）」の B2 の行 | 0 件 → 12 行（`backend_cuda.rs` の行だけが出る） | `grep -rn 'ext-interop\|ext_interop' crates/contract/src/backend_vulkan.rs crates/contract/src/backend_vulkan crates/contract/src/backend_cuda.rs 2>/dev/null \| wc -l` |
 
 `cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,ext-interop` の終了コードは 0。
+
+## 今の値の補い（base 336ad85b）
+
+記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「現状と前提の確認（1/4）」の表の「feature の宣言」の行 | `backend-vulkan`・`backend-cuda` は `contract-core` だけを含意する → `backend-vulkan` は `contract-core`・`sync-request`、`backend-cuda` は `contract-core`・`sync-request`・`wgsl` を含意する（ほかに、それぞれの依存の `dep:`）。どちらも `ext-interop` を含意しないことは変わらない | `grep -nE '^backend-(vulkan\|cuda) = ' crates/contract/Cargo.toml` |
