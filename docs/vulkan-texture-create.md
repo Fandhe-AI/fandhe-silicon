@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `queries_return_the_creation_values_for_every_kind` | 次元・層・mip・サンプル数の 6 種類で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい |
 | `rejected_descriptors_do_not_use_an_identifier` | 作らない形は `Unsupported`（選びの記録に形式が無い深度・ステンシルの 3 形式を含む）、不正な記述子は `InvalidArgument`、拒んだ作成で識別子が飛ばない |
 
-前提: 実効の版が 1.3 以上の device（1.3 未満では `textures()` が `None` で試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。
+前提: 実効の版が 1.3 以上の device（1.3 未満では、`Profile::ComputeOnly` の `textures()` が `None`、`Profile::Graphics` の request が `DeviceUnavailable` で、試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。
 
 件数だけを確かめるコマンド（`5 ignored` で通る）:
 
@@ -135,7 +135,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection 
 
 ### device の要る 5 本
 
-どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では `textures()` が `None` になり、試験は落ちる。
+どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では、`Profile::ComputeOnly` の device の `textures()` が `None`、`Profile::Graphics` の `request` が `DeviceUnavailable` になる（描画の device の要件は [vulkan-graphics-device](vulkan-graphics-device.md)）。試験は `textures()` の `None` で落ちる（先頭の 1 本も `Profile::ComputeOnly` を先に照らす）。
 
 5 本をまとめて流す。
 
