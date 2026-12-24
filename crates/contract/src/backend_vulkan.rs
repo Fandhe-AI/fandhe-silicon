@@ -118,6 +118,7 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
 };
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
@@ -125,6 +126,7 @@ use fandhe_silicon_core::memory::{
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
+use fandhe_silicon_core::value_key::ValueKey;
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Vulkan;
@@ -870,6 +872,64 @@ fn limits_table(max_buffer_bytes: u64, limits: &vk::PhysicalDeviceLimits) -> Lim
         max_dispatch_dims: limits.max_compute_work_group_count,
         max_texture_size: limits.max_image_dimension2_d,
     }
+}
+
+/// 1 組のスレッドの上限の 4 つ。device を作るときに 1 回だけ読む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WorkgroupLimits {
+    /// 総数。
+    invocations: u32,
+    /// x・y・z の大きさ。
+    size: [u32; 3],
+}
+
+/// 4 つの値の鍵に当たれば、読んだ値と根拠を返す。ほかの鍵は `None`。
+fn workgroup_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    };
+    let value = if key == LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP {
+        limits.invocations
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X {
+        limits.size[0]
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y {
+        limits.size[1]
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z {
+        limits.size[2]
+    } else {
+        return None;
+    };
+    Some(
+        LimitValueQuery::with_value(
+            CapabilityLevel::S2,
+            Some(CapabilityEvidence::RuntimeApi),
+            LimitValue::Integer(u64::from(value)),
+        )
+        .unwrap_or(LimitValueQuery::capture_failed()),
+    )
+}
+
+/// 物理 device の上限から 1 組のスレッドの上限の 4 つを写す。1 つでも 0 なら `DeviceUnavailable`。下位の API を呼ばない。
+fn workgroup_limits(limits: &vk::PhysicalDeviceLimits) -> Result<WorkgroupLimits, ContractError> {
+    let read = WorkgroupLimits {
+        invocations: limits.max_compute_work_group_invocations,
+        size: limits.max_compute_work_group_size,
+    };
+    let [x, y, z] = read.size;
+    for (name, value) in [
+        ("maxComputeWorkGroupInvocations", read.invocations),
+        ("maxComputeWorkGroupSize[0]", x),
+        ("maxComputeWorkGroupSize[1]", y),
+        ("maxComputeWorkGroupSize[2]", z),
+    ] {
+        if value == 0 {
+            return Err(ContractError::DeviceUnavailable(format!(
+                "get_physical_device_properties: {name} is 0"
+            )));
+        }
+    }
+    Ok(read)
 }
 
 /// 版が 1.3 以上か（`maxBufferSize` を core の性質として読める門）。variant が 0 以外は偽。
@@ -3187,6 +3247,8 @@ struct VulkanDevice {
     /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
     /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の行と表示先の鍵が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
+    /// 1 組のスレッドの上限の 4 つ。
+    workgroup_limits: WorkgroupLimits,
     /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
     #[cfg(test)]
     app_api_version: u32,
@@ -3569,6 +3631,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         },
     );
     let limits = limits_table(buffer_limits.max_buffer_bytes, &properties.limits);
+    let workgroup_limits = workgroup_limits(&properties.limits)?;
 
     // SAFETY: `physical` はこの instance の物理 device。戻り値は値で受け、ポインタを持ち越さない。
     let memory_properties = unsafe {
@@ -3798,6 +3861,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         .and_then(|captured| captured.formats)
         .map(|formats| formats.depth_stencil());
     Ok(VulkanDevice {
+        workgroup_limits,
         id,
         generation: AtomicU64::new(generation),
         ownership: DeviceOwnership::ProductIndependent,
@@ -3881,14 +3945,21 @@ impl ValidationIntake for VulkanDevice {
 
 impl Capabilities for VulkanDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
-        vulkan_capability_of(self.capabilities.as_ref(), feature).level
+        self.query_ex(feature).level
     }
 
     fn limits(&self) -> &LimitsTable {
         &self.limits
     }
 
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        workgroup_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+    }
+
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+            return q.query();
+        }
         vulkan_capability_of(self.capabilities.as_ref(), feature)
     }
 }
@@ -6688,6 +6759,29 @@ mod tests {
             limits.max_texture_size,
             properties.limits.max_image_dimension2_d
         );
+
+        use fandhe_silicon_core::value_key::{
+            LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+            LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+        };
+        let [x, y, z] = properties.limits.max_compute_work_group_size;
+        for (key, expected) in [
+            (
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP,
+                properties.limits.max_compute_work_group_invocations,
+            ),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X, x),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, y),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, z),
+        ] {
+            let answer = device.query_value(key);
+            assert_eq!(
+                answer.value(),
+                Some(LimitValue::Integer(u64::from(expected))),
+                "{key:?}"
+            );
+            assert_eq!(answer.query(), device.query_ex(FeatureId(key.0)), "{key:?}");
+        }
     }
 
     /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま `Err` で返る。
@@ -11929,5 +12023,75 @@ mod dispatch_plan_tests {
         assert_eq!(check(usize::MAX, 0), (full, 1));
         __BackendSharedEncoderCloser::close(&open, 2);
         assert_eq!(check(0, 0), (Ok(()), 0));
+    }
+}
+
+#[cfg(test)]
+mod workgroup_limit_tests {
+    //! 1 組のスレッドの上限の 4 つの写しと答え（TASK-1260）。device は要らない。
+
+    use super::*;
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, LIMIT_VALUE_KEYS,
+    };
+
+    #[test]
+    fn four_keys_answer_and_the_rest_do_not() {
+        let limits = WorkgroupLimits {
+            invocations: 1024,
+            size: [512, 256, 64],
+        };
+        let expected = [
+            (LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, 1024),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X, 512),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, 256),
+            (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, 64),
+        ];
+        for (key, value) in expected {
+            let answer = workgroup_limit_of(&limits, key).expect("answered key");
+            assert_eq!(answer.value(), Some(LimitValue::Integer(value)), "{key:?}");
+            let query = answer.query();
+            assert_eq!(query.level, CapabilityLevel::S2, "{key:?}");
+            assert_eq!(query.evidence, Some(CapabilityEvidence::RuntimeApi));
+            assert_eq!(query.unsupported_reason, None, "{key:?}");
+        }
+        let rest: Vec<_> = LIMIT_VALUE_KEYS
+            .iter()
+            .filter(|k| expected.iter().all(|(key, _)| key != *k))
+            .collect();
+        assert_eq!(rest.len(), 53);
+        for &key in rest {
+            assert!(workgroup_limit_of(&limits, key).is_none(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_zero_is_device_unavailable() {
+        let physical = |invocations, size| vk::PhysicalDeviceLimits {
+            max_compute_work_group_invocations: invocations,
+            max_compute_work_group_size: size,
+            ..Default::default()
+        };
+        assert_eq!(
+            workgroup_limits(&physical(1024, [512, 256, 64])),
+            Ok(WorkgroupLimits {
+                invocations: 1024,
+                size: [512, 256, 64],
+            })
+        );
+        for (invocations, size, name) in [
+            (0, [512, 256, 64], "maxComputeWorkGroupInvocations"),
+            (1024, [0, 256, 64], "maxComputeWorkGroupSize[0]"),
+            (1024, [512, 0, 64], "maxComputeWorkGroupSize[1]"),
+            (1024, [512, 256, 0], "maxComputeWorkGroupSize[2]"),
+        ] {
+            match workgroup_limits(&physical(invocations, size)) {
+                Err(ContractError::DeviceUnavailable(message)) => {
+                    assert!(message.contains(name), "{message}")
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
     }
 }
