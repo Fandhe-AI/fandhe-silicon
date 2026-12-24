@@ -88,12 +88,14 @@ impl BundledInstance {
 
     /// `new` の本体。ビルドの集合 `enabled` と部品を作る関数 `parts` を引数で受ける。
     ///
-    /// 一部だけ作れないときは `Ok` で、失敗は `errors` に作る順で残る。
+    /// 一部だけ作れないときは `Ok` で、失敗は `errors` に作る順で残る。部品には `InstanceFlags::effective` を当てた旗を渡す。
     pub(crate) fn from_parts(
         descriptor: &InstanceDescriptor,
         enabled: BackendSet,
         parts: &[(BackendKind, &PartCtor)],
     ) -> Result<Self, ContractError> {
+        let mut descriptor = descriptor.clone();
+        descriptor.flags = descriptor.flags.effective();
         let kinds: Vec<BackendKind> = descriptor
             .backends
             .intersection(enabled)
@@ -115,7 +117,7 @@ impl BundledInstance {
         let mut failures = Vec::new();
         for kind in kinds {
             let result = match parts.iter().find(|(k, _)| *k == kind) {
-                Some((_, ctor)) => ctor(descriptor),
+                Some((_, ctor)) => ctor(&descriptor),
                 None => Err(NOT_PROVIDED.to_owned()),
             };
             match result {
