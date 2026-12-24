@@ -1,7 +1,6 @@
 //! 完了した回の子ごとに run の記録を作り、`runs/<run_id>.json` に書く。spec TASK-1065 のポインタ。
 //!
-//! - 全部の記録を作れて、書く名前がどれも無いときだけ書く。途中で失敗したら、この呼び出しが
-//!   書いた記録だけを消す。
+//! - 全部の記録を作れて、書く名前がどれも無いときだけ書く。
 //! - 取得不能の欄を作らない。欠けがあれば [`ToolError::Record`]。
 //! - エンコードと読み戻しの時間は `perf/raw/` にだけ残る。欄の割り当ては `docs/gemm-perf.md`。
 
@@ -263,7 +262,6 @@ fn record(
 ///
 /// - エラー: 指定の値の誤りは [`ToolError::Usage`]。完了していない回、結果や断面の欠け、
 ///   既にある記録は [`ToolError::Record`]。書き出しの失敗は [`ToolError::Io`]。
-///   どの失敗でも、この呼び出しが書いた記録は残さない。
 pub fn write_run_records(config: &RecordConfig) -> Result<usize, ToolError> {
     let values = values(config)?;
     let session = read_session(&config.session_dir, ToolError::Record)?;
