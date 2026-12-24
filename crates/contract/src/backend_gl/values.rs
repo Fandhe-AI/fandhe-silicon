@@ -169,6 +169,7 @@ pub(super) const SAMPLE: Values = Values {
         extensions: &["GL_ARB_compute_shader", "GL_ARB_draw_indirect"],
         integers: &[
             (IntegerName::MAX_TEXTURE_SIZE, 16384),
+            (IntegerName::CONTEXT_PROFILE_MASK, 0x1),
             (IntegerName::MAX_SHADER_STORAGE_BLOCK_SIZE, 134_217_728),
         ],
     },
@@ -245,6 +246,7 @@ mod tests {
                 "gl-env: GL_SHADING_LANGUAGE_VERSION=4.60",
                 "gl-env: GL_EXTENSIONS=GL_ARB_compute_shader GL_ARB_draw_indirect",
                 "gl-env: 0x0D33=16384",
+                "gl-env: 0x9126=1",
                 "gl-env: 0x90DE=134217728",
             ]
         );

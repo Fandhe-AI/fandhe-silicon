@@ -44,6 +44,8 @@ impl IntegerName {
     pub(super) const MAX_TEXTURE_SIZE: Self = Self(0x0D33);
     /// `GL_NUM_EXTENSIONS`。
     pub(super) const NUM_EXTENSIONS: Self = Self(0x821D);
+    /// `GL_CONTEXT_PROFILE_MASK`。GL 3.2 以上のデスクトップの context にだけ在る。
+    pub(super) const CONTEXT_PROFILE_MASK: Self = Self(0x9126);
     /// `GL_MAX_SHADER_STORAGE_BLOCK_SIZE`。
     pub(super) const MAX_SHADER_STORAGE_BLOCK_SIZE: Self = Self(0x90DE);
 }
