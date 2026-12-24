@@ -40,6 +40,8 @@ make wasm-verify
 ```sh
 cargo test -p fandhe-silicon-core --test scoped_device_forward
 cargo test -p fandhe-silicon-core --test scoped_device_forward --all-features
+cargo test -p fandhe-silicon-core --test scoped_device_strict
+cargo test -p fandhe-silicon-core --test scoped_device_strict --all-features
 ```
 
 ## 計算・テクスチャ・計測・外部連携・ネイティブの操作の転送

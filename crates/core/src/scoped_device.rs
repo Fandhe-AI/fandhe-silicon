@@ -66,6 +66,7 @@ pub fn __backend_scoped_with_trace(
 /// `device` に instance の旗を持たせて返す。`STRICT_WEBGPU_COMPLIANCE` が無ければ `device` をそのまま返す。
 ///
 /// `device` が既に包みなら、その包みの旗を置き換える。違えば 1 段だけ包む。どちらでも `__backend_unscoped` は中の device を返す。
+/// 能力の問合せは旗で絞らず中の device へ渡す。問合せの絞りは、呼ぶ側が中の device に当てておくこと。
 #[doc(hidden)]
 pub fn __backend_with_flags(mut device: Box<dyn Device>, flags: InstanceFlags) -> Box<dyn Device> {
     if !flags.contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE) {
