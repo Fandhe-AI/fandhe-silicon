@@ -9,10 +9,11 @@ use fandhe_silicon_core::parity::gemm_inputs::GemmGateRow;
 use measure_perf::jsonread;
 
 use crate::error::ToolError;
+use crate::finished::finished_counts;
 use crate::plan::{Plan, PlanKind, PlannedProcess};
-use crate::raw::{self, fields};
+use crate::raw;
 use crate::rowfile::{self, RowChild};
-use crate::session::{FINISHED, FINISHED_SCHEMA, PERF_DIR, PLAN_COPY, read_bounded};
+use crate::session::{PERF_DIR, PLAN_COPY, read_bounded};
 
 const READ: ToolError = ToolError::Io("cannot read a session file");
 const NOT_FINISHED: ToolError = ToolError::Session("the rehearsal session is not finished");
@@ -29,17 +30,6 @@ const NS_PER_SEC: u128 = 1_000_000_000;
 
 fn read(path: &Path) -> Result<Vec<u8>, ToolError> {
     read_bounded(path, jsonread::MAX_BYTES).map_err(|_| READ)
-}
-
-fn check_finished(perf: &Path) -> Result<(), ToolError> {
-    let bytes = read(&perf.join(FINISHED)).map_err(|_| NOT_FINISHED)?;
-    let value = jsonread::parse(&bytes).map_err(|_| NOT_FINISHED)?;
-    let [schema, _, _] = fields(&value, &["schema", "children", "rows"]).ok_or(NOT_FINISHED)?;
-    if schema.as_str() == Some(FINISHED_SCHEMA) {
-        Ok(())
-    } else {
-        Err(NOT_FINISHED)
-    }
 }
 
 /// 空打ちの 1 つの子の、時間と投入の時間の最大。
@@ -87,7 +77,7 @@ fn row_estimate(
     extra: u128,
 ) -> Result<(u128, bool), ToolError> {
     let path = perf.join("rows").join(format!("{}.json", row.name()));
-    let children = rowfile::parse(&read(&path).map_err(|_| MISSING)?, row)?;
+    let children = rowfile::parse(&read(&path).map_err(|_| MISSING)?, row)?.children;
     let limit_ns = target
         .limits()
         .iter()
@@ -120,7 +110,7 @@ fn row_estimate(
 /// - エラー: 子 1 つの見積もりが計画の上限を超える行があれば、全部の行を書いた後に失敗。
 pub fn run_estimate(session_dir: &Path, plan: &Path, out: &mut dyn Write) -> Result<(), ToolError> {
     let perf = session_dir.join(PERF_DIR);
-    check_finished(&perf)?;
+    finished_counts(&perf, NOT_FINISHED)?;
     let rehearsal = Plan::parse(&read(&perf.join(PLAN_COPY))?)?;
     if rehearsal.kind() != PlanKind::Rehearsal {
         return Err(NOT_REHEARSAL);

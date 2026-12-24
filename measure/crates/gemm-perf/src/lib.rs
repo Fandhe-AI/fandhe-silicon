@@ -1,6 +1,7 @@
 //! 行列積の性能の run の道具（spec TASK-1065）。流す順の計画（[`plan`]）、行ごとの CPU の
 //! 参照の書き出し（[`reference`]）、計画の順に子を流す回の流れ（[`session`]）、空打ちからの
-//! 所要時間の見積もり（[`estimate`]）を持つ。
+//! 所要時間の見積もり（[`estimate`]）、完了した回の run の記録（[`runrecord`]）と
+//! 行ごとの集計（[`judge`]）を持つ。
 //! 子の起動（[`launch`]）・門の run の結果の照らし（[`gatelog`]）・1 セルの結果の
 //! 読み（[`raw`]）は、回の流れが使う部品。
 //!
@@ -17,17 +18,23 @@ use fandhe_silicon_core::parity::gemm_perf::PerfCounts;
 mod args;
 pub mod error;
 pub mod estimate;
+mod finished;
 pub mod gatelog;
+pub mod judge;
 pub mod launch;
 pub mod plan;
 pub mod raw;
 pub mod reference;
 mod rowfile;
+pub mod runrecord;
 pub mod session;
 
 use args::{Args, number};
 use error::ToolError;
+use gatelog::KernelDigests;
+use judge::{JudgeConfig, judge_sessions};
 use plan::{PlanKind, PlanSpec, build_plan};
+use runrecord::{RecordConfig, write_run_records};
 use session::{SessionConfig, run_session};
 
 const OUTPUT: ToolError = ToolError::Io("cannot write to standard output");
@@ -76,8 +83,10 @@ pub fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), ToolError> {
         Some((&"reference", rest)) => run_reference(rest, out),
         Some((&"run", rest)) => run_run(rest, out),
         Some((&"estimate", rest)) => run_estimate(rest, out),
+        Some((&"record", rest)) => run_record(rest, out),
+        Some((&"judge", rest)) => run_judge(rest, out),
         _ => Err(ToolError::Usage(
-            "expected plan, reference, run or estimate",
+            "expected plan, reference, run, estimate, record or judge",
         )),
     }
 }
@@ -231,4 +240,72 @@ fn run_estimate(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
     let session_dir = Path::new(args.required("--session-dir")?);
     let plan = Path::new(args.required("--plan")?);
     estimate::run_estimate(session_dir, plan, out)
+}
+
+fn run_record(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
+    const KNOWN: [&str; 13] = [
+        "--session-dir",
+        "--session-ref",
+        "--gpu",
+        "--cpu",
+        "--os-version",
+        "--rustc-version",
+        "--repo-commit",
+        "--xcode-version",
+        "--metal-toolchain",
+        "--wgpu-lockfile",
+        "--metal-lockfile",
+        "--wgpu-version",
+        "--wgpu-basis",
+    ];
+    let args = Args::parse(args, &KNOWN, &[])?;
+    let path = |name: &str| args.required(name).map(PathBuf::from);
+    let text = |name: &str| args.required(name).map(str::to_owned);
+    let config = RecordConfig {
+        session_dir: path("--session-dir")?,
+        session_ref: text("--session-ref")?,
+        gpu: text("--gpu")?,
+        cpu: text("--cpu")?,
+        os_version: text("--os-version")?,
+        rustc_version: text("--rustc-version")?,
+        repo_commit: text("--repo-commit")?,
+        xcode_version: text("--xcode-version")?,
+        metal_toolchain: text("--metal-toolchain")?,
+        wgpu_lockfile: path("--wgpu-lockfile")?,
+        metal_lockfile: path("--metal-lockfile")?,
+        wgpu_version: text("--wgpu-version")?,
+        wgpu_basis: text("--wgpu-basis")?,
+    };
+    let records = write_run_records(&config)?;
+    writeln!(out, "records={records}").map_err(|_| OUTPUT)
+}
+
+fn run_judge(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
+    const KNOWN: [&str; 6] = [
+        "--first",
+        "--second",
+        "--min-taken-runs",
+        "--gate-log",
+        "--wgsl-sha256",
+        "--msl-sha256",
+    ];
+    let args = Args::parse(args, &KNOWN, &["--second"])?;
+    let digest =
+        |name: &str| parse_digest(args.required(name)?).ok_or(ToolError::Usage("invalid sha256"));
+    let config = JudgeConfig {
+        first: PathBuf::from(args.required("--first")?),
+        second: args
+            .all("--second")
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        min_taken_runs: number(args.required("--min-taken-runs")?)?,
+        gate_log: PathBuf::from(args.required("--gate-log")?),
+        digests: KernelDigests {
+            wgsl: digest("--wgsl-sha256")?,
+            msl: digest("--msl-sha256")?,
+        },
+    };
+    let rows = judge_sessions(&config)?;
+    writeln!(out, "{}", judge::render(&rows)).map_err(|_| OUTPUT)
 }

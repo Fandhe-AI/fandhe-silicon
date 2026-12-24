@@ -15,6 +15,7 @@
 | 1 セルの結果の読み | `measure/crates/gemm-perf/src/raw.rs` |
 | 回の流れ | `measure/crates/gemm-perf/src/session.rs`・`src/rowfile.rs`（行の記録） |
 | 所要時間の見積もり | `measure/crates/gemm-perf/src/estimate.rs` |
+| 記録と集計 | `measure/crates/gemm-perf/src/runrecord.rs`・`src/judge.rs`・`src/finished.rs`（完了した回の読み） |
 
 ## 1 セルの枠
 
@@ -325,6 +326,63 @@ wall_ns + (計画の投入の合計 - 空打ちの投入の合計) * 計測の�
 | 計測の投入の最大を使い、cold と warmup は使わない | `estimate_uses_the_largest_measured_sample` |
 | 上限を超える行は失敗 | `estimate_over_the_limit_fails` |
 | 使えない入力は断る | `estimate_rejects_unusable_inputs`・`estimate_needs_a_rehearsal_session` |
+
+## 記録
+
+`record` は、`finished.json` のある回の子ごとに `runs/<run_id>.json` を書き、`records=<数>` を出す。
+引数は全部必須で、`--session-dir`・`--session-ref`・`--gpu`・`--cpu`・`--os-version`・`--rustc-version`・`--repo-commit`・`--xcode-version`・`--metal-toolchain`・`--wgpu-lockfile`・`--metal-lockfile`・`--wgpu-version`・`--wgpu-basis`。パスは絶対パス。値の形の誤りは `Usage`。
+
+| 欄 | 値 |
+| -- | -- |
+| 芯 | `task_ids` は `TASK-1065`、`behavior_ids` は空、組み合わせは `metal-mac-mini`、ラベルは `pending`、時刻は子の開始と終了 |
+| `evidence` | device の名前、入力 `a`・`b` と出力の sha256。カーネルの sha256 は `g1`・`g2`・`g5` が `kernel_sha256` の `source`、`g7` が `artifact_sha256` の `metallib` |
+| `environment` | 引数の値、行の前後の断面、`macos`・`release`・検証レイヤー無効。`Cargo.lock` の sha256 は腕の workspace のもの。`feature_set` は `g5`・`g7` だけ `gemm-gate`。ほかの列と表は空 |
+| `wgpu_baseline` | `g1`・`g2` だけ。`crates-io` |
+| 本体 | `cpu_ns` は投入から完了まで、`gpu_ns` は GPU の時間（`g1`・`g2` は `null`）。投入数と dispatch 数は投入の合計 |
+
+エンコードと読み戻しの時間は `perf/raw/` に残る。結果や断面の欠け、書く名前が 1 つでも在る場合は 1 件も書かない。
+書き出しの途中で失敗したら、その呼び出しが書いた記録だけを消す。
+
+| 振る舞い | 対応する試験 |
+| -------- | ------------ |
+| `evidence` と `environment` に欠けが無い | `records_have_no_unavailable_fields` |
+| 腕ごとの欄 | `wgpu_arms_have_no_gpu_statistics`・`wgpu_baseline_is_only_on_the_wgpu_arms` |
+| 書かない場合 | `records_are_not_written_for_an_unfinished_session`・`existing_records_are_not_overwritten`・`missing_results_and_incomplete_snapshots_are_rejected`・`record_command_checks_its_arguments_before_writing` |
+
+## 集計
+
+`judge --first <回> [--second <回>…] --min-taken-runs <数> --gate-log <ファイル> --wgsl-sha256 <値> --msl-sha256 <値>` は、行ごとの結果を 1 行の JSON（`gemm-perf-judge/1`）で出す。
+`--first` は `perf`、`--second`（測り直しの回）は `remeasure` の計画の回に限る。投入の回数と下限の数は全部の回で同じこと。
+
+run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕の値は採った run の値の中央値で、丸めないように 2 倍で持つ。
+採った run が下限に足りない腕は、中央値と当たりが `null`。変動の当たりは `VariationRule::Poc9` の係数（最大 ÷ 最小）で、採った run の数が 6 未満でも同じ係数を使う。
+腕の欄は、門を通ったか、出力のある run の数、採った run の値、採らなかった run、投入から完了・GPU・エンコード・読み戻しの run 間の中央値（GPU の時間が無い腕は `"gpu_ns":null`）、出力が門の出力と同じか。
+
+| 採らない理由 | 範囲 |
+| ------------ | ---- |
+| 門を通らない（門の表に無い、カーネルの sha256 が違う） | その腕 × 行の全 run（`gate_passed` が偽） |
+| `tolerance-miss`（`exceeded` か `non_finite` が 0 でない） | その run だけ |
+| `output-missing`（結果のファイルが無い） | その run だけ |
+
+最初の回で `g1`・`g2`・`g5` のどれかが当たった行は `needs-remeasure` で、比を持たない（終了コードは 0）。`g7` の当たりは欄に残すだけ。
+測り直しの回を渡した行は、その回の値だけで数える。要らない行、計画の 1 行分の run がそろわない行、2 つの回にある行は `Judge`。
+
+比は `g1`÷`g2` と `g2`÷`g5` の 2 つで、10,000 倍を整数で四捨五入した `ratio_e4`。出せないときは `null` で、理由は次の順で最初に当たるもの。
+
+| `reason` | 状況 |
+| -------- | ---- |
+| `gate-not-passed` | 関わる腕が門を通らない |
+| `not-measured` | 関わる腕に出力のある run が無い |
+| `too-few-taken-runs` | 採った run が下限に足りない |
+| `run-spread-exceeded` | 測り直しの回でも当たる |
+
+| 振る舞い | 対応する試験 |
+| -------- | ------------ |
+| 腕の値と当たり | `median_of_twenty_is_exact_in_quarters`・`six_runs_agree_with_the_shared_rule`・`boundary_of_the_spread_rule_hits` |
+| 採らない run | `five_taken_runs_are_judged`・`four_taken_runs_are_indeterminate`・`tolerance_miss_drops_only_that_run`・`gate_failure_drops_the_whole_pair`・`arm_without_any_output_is_not_measured` |
+| 測り直し | `exceeded_ratio_arm_needs_a_remeasure`・`exceeded_g7_does_not_need_a_remeasure`・`second_attempt_replaces_the_first`・`second_attempt_still_exceeded_is_indeterminate`・`second_attempt_on_a_clean_row_is_rejected`・`malformed_attempts_are_rejected` |
+| 出力 | `only_two_ratios_are_rendered`・`ratio_is_rounded_with_integers`・`rendered_line_has_no_class_words` |
+| 回の読み | `unfinished_session_is_rejected`・`two_sessions_are_judged_together`・`judge_command_needs_its_arguments` |
 
 ## 確かめ方
 

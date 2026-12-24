@@ -38,14 +38,18 @@ impl<'a> Args<'a> {
             .ok_or(ToolError::Usage("missing required argument"))
     }
 
-    /// 繰り返せる名の値。1 つも無ければ `Usage`。
-    pub(crate) fn required_all(&self, name: &str) -> Result<Vec<&'a str>, ToolError> {
-        let all: Vec<&'a str> = self
-            .values
+    /// 繰り返せる名の値。0 件も受ける。
+    pub(crate) fn all(&self, name: &str) -> Vec<&'a str> {
+        self.values
             .iter()
             .filter(|(n, _)| *n == name)
             .map(|(_, v)| *v)
-            .collect();
+            .collect()
+    }
+
+    /// 繰り返せる名の値。1 つも無ければ `Usage`。
+    pub(crate) fn required_all(&self, name: &str) -> Result<Vec<&'a str>, ToolError> {
+        let all = self.all(name);
         if all.is_empty() {
             return Err(ToolError::Usage("missing required argument"));
         }
