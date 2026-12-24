@@ -5,6 +5,7 @@
 //! ここには型の定義と、型に固有の定数を返す関数、引数の宣言の C4〜C8 を判定する純粋関数（`dispatch_check`）、引数の宣言の C1・C3 を判定する純粋関数（`declared_check`）、引数の宣言の C1・C3 と C4〜C8 を続けて判定する純粋関数（`operand_check`）、間接実行の引数の固定長の構造体とバイト列との変換・開始位置の整列と範囲の検査・`first_instance` の判定（`indirect_args`）、パイプライン統計のフラグの組と問合せの結果の大きさ・位置・問合せの組の個数と解決先の検査（`query_check`）を置き、コンパイル・チップ固有の型は持たない。
 //! 入力は借用で持つので、確保も所有権の移動も起きない。
 
+mod checked_bindings;
 mod compute;
 mod declared_check;
 mod device_wide;
@@ -14,6 +15,7 @@ mod operand_check;
 mod query_check;
 mod submit;
 
+pub use checked_bindings::CheckedBindings;
 pub use compute::{
     Binding, BindingLayout, ComputeOps, ConstantBinding, PipelineHandle, ThreadgroupMemory,
 };
