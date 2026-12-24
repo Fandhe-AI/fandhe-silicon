@@ -2,6 +2,9 @@
 //!
 //! 操作ごとに機能 ID を 1 つ引き、拒むかは問合せの絞りと同じ `strict_gate` の判定だけで決める。操作の側に別の表は持たない。
 //! 呼び出し元は包みの各操作で、中の device を呼ぶ前に照らす。旗が無ければ何も拒まない。
+//!
+//! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
+//! mesh の描画か統計の問合せを実行できる背後実装を足すときは、ここに照らしを足す。
 
 use super::ScopedDevice;
 use crate::capability::FeatureId;
