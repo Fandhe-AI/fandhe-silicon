@@ -1,7 +1,7 @@
 # GL の背後実装の骨格の所在
 
 契約の crate（`crates/contract`）にある GL（GLES）の背後実装の feature・モジュール・target ごとの子・試験用の模擬と照らす道具と、それを確かめる型検査・試験の所在を置く。
-対応は TASK-2583・TASK-2587・TASK-2597・TASK-2643（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2583・TASK-2587・TASK-2597・TASK-2598・TASK-2643（private spec 側の記録に従う。ポインタのみ）。
 
 ## feature とモジュール
 
@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`）・`wgl`・`adapter`・`gl`・`texture`・`version` の 6 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/display.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`gl`・`texture`・`version` の 6 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -140,6 +140,7 @@
 ## 関連
 
 - [unsafe-policy](unsafe-policy.md)
+- [gl-egl-setup](gl-egl-setup.md)
 - [gl-texture-create](gl-texture-create.md)
 - [contract-backend-set](contract-backend-set.md)
 - [wasm32-backend-check](wasm32-backend-check.md)
