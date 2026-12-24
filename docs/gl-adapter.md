@@ -1,0 +1,50 @@
+# GL の背後実装の adapter の列挙（TASK-2596）
+
+GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
+対応は TASK-2596（private spec 側の記録に従う。ポインタのみ）。
+
+## adapter の列挙
+
+`crates/contract/src/backend_gl/adapter.rs` にある（TASK-2596 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
+部品 `GlPart` は、GL を呼べる印を作る口（`MarkSource`）を 1 つ持つ。口を実装するのは試験の `SimulatedMarks`（`simulation.rs`）だけ。
+
+| 項目 | 事実 | 試験（`backend_gl::adapter` の下） |
+| ---- | ---- | ---- |
+| 件数 | 列挙ごとに口から印を作って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たせば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
+| 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing` |
+| 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
+| 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
+| 情報 | `backend` は `BackendKind::Gl`、種別は `DeviceType::Other`、ほかの欄は値なし | `tests::the_adapter_belongs_to_gl` |
+| 能力の問合せと上限 | 鍵の問合せは理由 `NotSupported` の `Unsupported`、同期の組と値の問合せは `Unsupported`、上限はどれも 0 | `tests::the_adapter_answers_that_nothing_is_supported` |
+| 電力の好みと device | 好みには合わないと答え、device の作成は `DeviceUnavailable` | `tests::the_adapter_fits_no_preference_and_creates_no_device` |
+
+`BundledInstance::from_parts` に GL の部品と Metal の模擬の部品を渡した試験（`backend_gl::adapter::bundled_tests`）が示すこと。
+
+| 条件 | 動き | 試験 |
+| ---- | ---- | ---- |
+| 集合に GL が無い | GL の部品を作らず、列挙にも選択にも GL が出ない | `a_set_without_gl_builds_lists_and_selects_no_gl` |
+| 集合が GL だけ | 列挙は GL の 1 件 | `a_gl_only_set_lists_the_gl_adapter_alone` |
+| GL とほかの背後実装 | 列挙の順は GL が後 | `the_gl_adapter_is_listed_last` |
+| GL の部品を作れない | GL を束ねた集合から外し、理由を `backend_errors` に残す | `a_gl_part_that_cannot_be_built_leaves_the_others` |
+| 版が下限に満たない | GL は束ねた集合に在って 0 件。失敗の一覧に出ない | `a_version_below_the_minimum_lists_no_gl_adapter_and_is_not_a_failure` |
+
+- `BundledInstance::new` は GL の部品を渡さず、`enabled_backends()` は GL を数えない（`crates/contract/src/instance.rs`・`build_backends.rs`）
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::adapter`。
+
+## 完了の条件の確かめ（TASK-2596 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `e9013286a6479f6380db1de3069242f869e0c613`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4〜3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `58252cf3`（#22948）・`64c76092`（#22977）・`e9013286`（#22984）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 103 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | 上の 2 つの表の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::adapter` | 終了コード 0。13 passed、0 failed。表の 13 個がすべて出力にあり、ok |
+| 4 | main の push の CI | `gh run view 51517320635 --json status,conclusion,headSha` と `git merge-base --is-ancestor e9013286 e9013286a6479f6380db1de3069242f869e0c613` | run `51517320635`（headSha `e9013286a6479f6380db1de3069242f869e0c613`）は completed / success。祖先の確かめは終了コード 0 |
+
+## 関連
+
+- [gl-backend-skeleton](gl-backend-skeleton.md)
+- [instance-adapter](instance-adapter.md)
