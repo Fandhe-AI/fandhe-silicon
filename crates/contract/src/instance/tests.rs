@@ -495,17 +495,27 @@ fn parts_are_built_in_declaration_order() {
     let metal = ctor(&log, BackendKind::Metal, None);
     let vulkan = ctor(&log, BackendKind::Vulkan, None);
     let cuda = ctor(&log, BackendKind::Cuda, None);
+    let dx12 = ctor(&log, BackendKind::Dx12Compute, None);
+    let gl = ctor(&log, BackendKind::Gl, None);
     let instance = BundledInstance::from_parts(
         &descriptor(BackendSet::all()),
-        three(),
+        BackendSet::all(),
         &[
+            (BackendKind::Gl, &*gl),
+            (BackendKind::Dx12Compute, &*dx12),
             (BackendKind::Cuda, &*cuda),
             (BackendKind::Vulkan, &*vulkan),
             (BackendKind::Metal, &*metal),
         ],
     )
     .unwrap();
-    let order = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
+    let order = [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Dx12Compute,
+        BackendKind::Gl,
+    ];
     assert_eq!(*log.borrow(), order);
     assert_eq!(kinds(&instance), order);
 }
@@ -520,19 +530,23 @@ fn enumeration_follows_the_declaration_order_and_keeps_each_part_order() {
     ];
     let vulkan = discrete(3, BackendKind::Vulkan);
     let cuda = discrete(4, BackendKind::Cuda);
+    let dx12 = discrete(5, BackendKind::Dx12Compute);
+    let gl = discrete(6, BackendKind::Gl);
     let instance = instance(vec![
+        (BackendKind::Gl, Ok(vec![Arc::clone(&gl)])),
+        (BackendKind::Dx12Compute, Ok(vec![Arc::clone(&dx12)])),
         (BackendKind::Cuda, Ok(vec![Arc::clone(&cuda)])),
         (BackendKind::Vulkan, Ok(vec![Arc::clone(&vulkan)])),
         (BackendKind::Metal, Ok(metal.to_vec())),
     ]);
     let (infos, errors) = enumerated(&instance);
-    let expected: Vec<AdapterInfo> = [&metal[0], &metal[1], &vulkan, &cuda]
+    let expected: Vec<AdapterInfo> = [&metal[0], &metal[1], &vulkan, &cuda, &dx12, &gl]
         .iter()
         .map(|adapter| adapter.info.clone())
         .collect();
     assert_eq!(infos, expected);
     assert!(errors.is_empty());
-    assert_eq!(instance.backends(), three());
+    assert_eq!(instance.backends(), BackendSet::all());
 }
 
 // DEV-5
