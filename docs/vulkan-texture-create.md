@@ -154,3 +154,17 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact queries_return_the_creation_values_for_every_kind
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact rejected_descriptors_do_not_use_an_identifier
 ```
+
+## 描画先の用途とマルチサンプルの 3 つの鍵（TASK-1965）
+
+`query` が次の 3 つの鍵に返す値。値は、捕捉の有無と、捕捉した実効の版（1.3 以上か）で決まる。
+
+| 鍵 | 版が 1.3 以上 | 版が 1.3 未満 | 捕捉が無い |
+| -- | ------------- | ------------- | ---------- |
+| `TEXTURE_RENDER_ATTACHMENT` | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_MULTISAMPLE` | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_TRANSIENT_ATTACHMENT` | `Unsupported`・`NotSupported`（根拠なし） | `Unsupported`・`NotSupported`（根拠なし） | `S0` |
+
+- `Profile::ComputeOnly` と `Profile::Graphics` で値を分けない
+- `create_texture` は `TRANSIENT_ATTACHMENT` を含む用途を `Unsupported` で断り、一時的な描画先を作らない
+- device の要る試験は `texture_kind_keys_agree_with_what_create_texture_makes`（`crates/contract/tests/backend_vulkan_texture.rs`。`#[ignore = "requires a Vulkan device"]`）。2 つのプロファイルで、鍵の答えと、その形のテクスチャを作れるかを照らす
