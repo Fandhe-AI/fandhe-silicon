@@ -125,6 +125,13 @@ device に触らない試験は `render_pipeline.rs` の `mod tests`。版の照
 
 同じ `mod tests` のほかの試験は、入力の種類・`slots`・入口名の拒否の値と順、下位の失敗の写しを確かめる。
 
+device に触らない試験 `crates/contract/tests/backend_vulkan_render_pipeline_gate.rs` は、ソースの行を照らす。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `render_pipeline_gate_stays_closed_outside_unit_tests` | 門の分岐が作成より前にあること、`gate_admits` と `admitted_render_pipeline` の本体の行、下位の呼び出しを作る所が 1 か所 |
+| `render_creation_loss_is_settled_after_the_table_lock` | 作成で観測したロストの印を表の錠の中で立て、錠を放した後でロストへ移すこと |
+
 device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.rs`（どれも `--ignored` のときだけ走る）。
 
 | 試験 | 確かめること |
@@ -135,11 +142,21 @@ device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.
 | `empty_requirements_reach_the_same_checks` | 宣言が空の `_with_requirements` の 2 つが同じ値を返す |
 | `creation_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
+パイプラインを作る device の要る試験は `render_pipeline.rs` の `mod render_pipeline_device_tests`（どれも `--ignored` のときだけ走る）。下位の作成へ渡すのは、門の表の語の列と入口名だけ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `both_entry_points_return_handles` | 2 つの口と `slots` の `[0]`・`[0, 1]` が `Ok` で、識別子と表の項目の値が合う |
+| `render_and_compute_pipelines_share_one_id_sequence` | compute と描画の識別子が 1 つの並びで、描画の識別子は compute の表に無い |
+| `render_pipelines_are_released_with_the_device` | 32 個作った device を落とし、開き直した device で作れる |
+| `creation_after_the_loss_leaves_the_tables_unchanged`（feature `fault-injection`） | 模擬のロストの後は 2 つの口が `DeviceLost` で、表の件数と次の識別子が変わらない |
+
 ## コマンド
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_pipeline
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --test backend_vulkan_render_pipeline
+cargo test -p fandhe-silicon-contract --test backend_vulkan_render_pipeline_gate
 ```
 
 device の要る試験を流すときは `-- --ignored` を足す。

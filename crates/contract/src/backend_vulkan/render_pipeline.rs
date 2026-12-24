@@ -1710,3 +1710,164 @@ mod tests {
         assert!(table.render.is_empty());
     }
 }
+
+/// 本物の device で描画パイプラインの生成を通す試験（TASK-871 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 下位の作成へ進める入力は、門が通す固定の語の列と入口名だけにする。
+#[cfg(test)]
+mod render_pipeline_device_tests {
+    use std::collections::BTreeSet;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::error::DeviceLostReason;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::graphics::GraphicsOps;
+
+    use super::super::compute::pipeline_device_tests::{create, table_state};
+    use super::super::open_device;
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::Graphics,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn stage(words: &'static [u32]) -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words,
+            entry_point: ADMITTED_ENTRY_POINT
+                .to_str()
+                .expect("the entry point is UTF-8"),
+        }
+    }
+
+    /// `depth` の有無で 2 つの口のどちらかを呼ぶ。
+    fn create_render(
+        d: &VulkanDevice,
+        slots: &[u32],
+        depth: Option<DepthFormat>,
+    ) -> Result<PipelineHandle, ContractError> {
+        let vs = stage(&ADMITTED_VERTEX_WORDS);
+        let fs = stage(&ADMITTED_FRAGMENT_WORDS);
+        let layout = BindingLayout::new(slots.to_vec());
+        match depth {
+            None => d.create_render_pipeline(vs, fs, &layout),
+            Some(format) => d.create_render_pipeline_with_depth(vs, fs, &layout, format),
+        }
+    }
+
+    /// 描画の表の件数と、次に払い出す識別子。
+    fn render_state(d: &VulkanDevice) -> (usize, u64) {
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = table.next_id("create_render_pipeline").expect("next_id");
+        (table.render.len(), next)
+    }
+
+    // REND-4, REND-5
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn both_entry_points_return_handles() {
+        let d = open();
+        let mut ids = BTreeSet::new();
+        let cases = [
+            (None, vk::Format::UNDEFINED),
+            (Some(DepthFormat::Depth32Float), vk::Format::D32_SFLOAT),
+        ];
+        for (depth, format) in cases {
+            for slots in [&[0][..], &[0, 1]] {
+                let handle = match create_render(&d, slots, depth) {
+                    Ok(handle) => handle,
+                    Err(error) => panic!("{depth:?} {slots:?}: {error}"),
+                };
+                assert!(ids.insert(handle.__backend_id()), "{depth:?} {slots:?}");
+                assert_eq!(handle.__backend_device_id(), d.id, "{depth:?} {slots:?}");
+                let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+                let objects = table
+                    .render
+                    .get(&handle.__backend_id())
+                    .expect("the pipeline is in the render table");
+                assert!(objects.depth_format == format, "{depth:?} {slots:?}");
+                assert_eq!(objects.slots, slots, "{depth:?}");
+                assert_eq!(objects.origin, PipelineOrigin::Caller, "{slots:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn render_and_compute_pipelines_share_one_id_sequence() {
+        let d = open();
+        let mut ids = Vec::new();
+        let mut render_ids = Vec::new();
+        for _ in 0..2 {
+            let compute = match create(&d, &[0]) {
+                Ok(handle) => handle,
+                Err(error) => panic!("compute: {error}"),
+            };
+            ids.push(compute.__backend_id());
+            let render = match create_render(&d, &[0], None) {
+                Ok(handle) => handle,
+                Err(error) => panic!("render: {error}"),
+            };
+            ids.push(render.__backend_id());
+            render_ids.push(render.__backend_id());
+        }
+        assert_eq!(ids, [1, 2, 3, 4]);
+        assert_eq!(table_state(&d), (2, 4));
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(table.render.len(), 2);
+        for id in render_ids {
+            assert_eq!(table.origin_of(id), None, "{id}");
+            assert!(table.dispatch_info(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn render_pipelines_are_released_with_the_device() {
+        let d = open();
+        for index in 0..32 {
+            assert!(create_render(&d, &[0], None).is_ok(), "{index}");
+        }
+        assert_eq!(render_state(&d).0, 32);
+        drop(d);
+
+        let d = open();
+        assert!(create_render(&d, &[0], None).is_ok());
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn creation_after_the_loss_leaves_the_tables_unchanged() {
+        let d = open();
+        assert!(create_render(&d, &[0], None).is_ok());
+        let before = render_state(&d);
+        assert_eq!(
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        for depth in [None, Some(DepthFormat::Depth32Float)] {
+            assert_eq!(
+                create_render(&d, &[0], depth).map(|_| ()),
+                Err(ContractError::DeviceLost {
+                    generation: d.generation()
+                })
+            );
+        }
+        assert_eq!(render_state(&d), before);
+        drop(d);
+    }
+}
