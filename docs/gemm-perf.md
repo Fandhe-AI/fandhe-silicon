@@ -86,7 +86,7 @@ path で依存するのは core（`test-support`）と `measure-perf` だけ。
 | `reference` | `--rows <行,行…>` | 参照を作る行 |
 | `reference` | `--out-dir` | 在るディレクトリ |
 
-数は ASCII の数字だけで、符号・空白・先頭の 0（`0` だけは可）は断る。終了コードは引数の誤りが 2、ほかの失敗が 1。
+数は ASCII の数字だけで、符号・空白・先頭の 0（`0` だけは可）は断る。終了コードは引数の誤りが 2（下限の run の数の範囲の外・上限と行の不一致・行の重複のような値の誤りを含む）、ほかの失敗が 1。
 エラーは標準エラーに英語 1 行で、値とパスを出さない。
 `plan` は標準出力に `plan_sha256=<値> processes=<数>`、`reference` は行ごとに `row=<名> sha256=<値>` を出す。
 
@@ -100,10 +100,10 @@ path で依存するのは core（`test-support`）と `measure-perf` だけ。
 | 上限は流す行とちょうど同じ行の集まり。下限の run の数が 0 か run の数より大きければ断る | `missing_or_extra_limit_is_rejected` |
 | 同じ指定なら同じバイト列。読み直しは組み直しとのバイト一致を求める | `plan_json_is_deterministic_and_round_trips`・`edited_plan_is_rejected` |
 | 必須の引数が欠けたら終了コード 2 で、何も書かない | `counts_have_no_default` |
-| 失敗は標準エラーに固定の英語 1 行で、渡した値とパスを含まない。引数の拒否は終了コード 2 | `bin_failure_prints_one_fixed_line_without_values_or_paths` |
+| 失敗は標準エラーに固定の英語 1 行で、渡した値とパスを含まない。引数の拒否は、下限の run の数・上限・行の重複の誤りを含めて終了コード 2 | `bin_failure_prints_one_fixed_line_without_values_or_paths` |
 | 在るファイルは上書きしない | `existing_plan_is_not_overwritten`・`existing_reference_is_not_overwritten` |
 | `--out-dir` が無いかディレクトリでなければ、何も書かずに断る | `missing_or_non_directory_out_dir_is_rejected` |
-| `reference` は行ごとの行を標準出力に出す。引数の欠けと未知の行は終了コード 2 で、何も書かない | `bin_reference_prints_a_line_for_each_row`・`bin_reference_argument_errors_exit_with_two` |
+| `reference` は行ごとの行を標準出力に出す。引数の欠け・未知の行・行の重複は終了コード 2 で、何も書かない | `bin_reference_prints_a_line_for_each_row`・`bin_reference_argument_errors_exit_with_two` |
 | 参照は 1 セルの枠の `read_reference` で読める | `reference_round_trips_through_the_cell_reader` |
 | 一覧は参照の後に書く。途中で失敗したら一覧は無い | `manifest_is_written_last`・`a_failure_on_the_second_row_leaves_no_manifest` |
 | 書き換えた一覧・大きすぎる一覧は断る | `edited_manifest_is_rejected` |

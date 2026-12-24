@@ -76,6 +76,24 @@ fn rows_argument(list: &str) -> Result<Vec<GemmGateRow>, ToolError> {
     list.split(',').map(row_argument).collect()
 }
 
+/// 引数の値が原因の失敗を、同じ文言の `Usage`（終了コード 2）にする。ほかはそのまま返す。
+fn argument_error(error: ToolError) -> ToolError {
+    match error {
+        ToolError::Plan(message) | ToolError::Reference(message)
+            if [
+                plan::BAD_ROWS,
+                plan::BAD_MIN_TAKEN_RUNS,
+                plan::BAD_LIMITS,
+                reference::BAD_ROWS,
+            ]
+            .contains(&error) =>
+        {
+            ToolError::Usage(message)
+        }
+        other => other,
+    }
+}
+
 fn run_plan(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
     const KNOWN: [&str; 9] = [
         "--kind",
@@ -116,7 +134,7 @@ fn run_plan(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
         rows: rows_argument(args.required("--rows")?)?,
     };
     let path = Path::new(args.required("--out")?);
-    let plan = build_plan(spec)?;
+    let plan = build_plan(spec).map_err(argument_error)?;
     // 末尾に改行を付けない。ファイルの sha256 が `sha256_hex` と同じになる。
     OpenOptions::new()
         .write(true)
@@ -140,7 +158,8 @@ fn run_reference(args: &[&str], out: &mut dyn Write) -> Result<(), ToolError> {
     let args = Args::parse(args, &["--rows", "--out-dir"], &[])?;
     let rows = rows_argument(args.required("--rows")?)?;
     let dir = Path::new(args.required("--out-dir")?);
-    for file in reference::write_references(dir, &rows)? {
+    let files = reference::write_references(dir, &rows).map_err(argument_error)?;
+    for file in files {
         writeln!(out, "row={} sha256={}", file.row.name(), hex(&file.sha256))
             .map_err(|_| OUTPUT)?;
     }

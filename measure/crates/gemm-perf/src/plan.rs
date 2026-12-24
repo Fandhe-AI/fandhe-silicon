@@ -27,6 +27,12 @@ pub const ARMS: [GemmGateArm; 4] = [
 const PLAN_SCHEMA: &str = "gemm-perf-plan/1";
 
 const INVALID: ToolError = ToolError::Plan("invalid plan");
+/// 行の指定の誤り。
+pub(crate) const BAD_ROWS: ToolError = ToolError::Plan("rows must be non-empty and unique");
+/// 下限の run の数の範囲の外。
+pub(crate) const BAD_MIN_TAKEN_RUNS: ToolError = ToolError::Plan("min taken runs is out of range");
+/// 上限と行の不一致。
+pub(crate) const BAD_LIMITS: ToolError = ToolError::Plan("limits do not match the rows");
 
 /// 計画の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +118,7 @@ fn ordered_rows(rows: &[GemmGateRow]) -> Result<Vec<GemmGateRow>, ToolError> {
         .filter(|r| rows.contains(r))
         .collect();
     if rows.is_empty() || ordered.len() != rows.len() {
-        return Err(ToolError::Plan("rows must be non-empty and unique"));
+        return Err(BAD_ROWS);
     }
     Ok(ordered)
 }
@@ -170,11 +176,10 @@ pub fn build_plan(spec: PlanSpec) -> Result<Plan, ToolError> {
     let runs = VariationRule::Poc9.setting().runs;
     let min = usize::try_from(spec.min_taken_runs).map_err(|_| INVALID)?;
     if min == 0 || min > runs {
-        return Err(ToolError::Plan("min taken runs is out of range"));
+        return Err(BAD_MIN_TAKEN_RUNS);
     }
-    const LIMITS: ToolError = ToolError::Plan("limits do not match the rows");
     if spec.limits.len() != rows.len() {
-        return Err(LIMITS);
+        return Err(BAD_LIMITS);
     }
     // 件数が同じで全部の行が見つかれば、重複も余りも無い。
     let limits = rows
@@ -184,7 +189,7 @@ pub fn build_plan(spec: PlanSpec) -> Result<Plan, ToolError> {
                 .iter()
                 .find(|(r, secs)| *r == row && *secs > 0)
                 .copied()
-                .ok_or(LIMITS)
+                .ok_or(BAD_LIMITS)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Plan {

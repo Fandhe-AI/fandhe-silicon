@@ -275,6 +275,25 @@ fn bin_failure_prints_one_fixed_line_without_values_or_paths() {
         "usage: a limit must be <row>=<secs>",
     );
 
+    // 引数の値の誤りも終了コード 2。
+    for min_taken_runs in ["0", "7"] {
+        check(
+            changed("--min-taken-runs", min_taken_runs),
+            2,
+            "usage: min taken runs is out of range",
+        );
+    }
+    let limits = "usage: limits do not match the rows";
+    check(changed("--limit-secs", "sq512=0"), 2, limits);
+    check(changed("--limit-secs", "sq2048=7"), 2, limits);
+    check(changed("--rows", "sq512,sq2048"), 2, limits);
+    check(added(["--limit-secs", "sq512=7"]), 2, limits);
+    check(
+        changed("--rows", "sq512,sq512"),
+        2,
+        "usage: rows must be non-empty and unique",
+    );
+
     let mut raw: Vec<&OsStr> = vec!["plan".as_ref()];
     raw.extend(ARGUMENTS.iter().flatten().map(OsStr::new));
     raw.push("--out".as_ref());

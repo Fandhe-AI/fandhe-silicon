@@ -25,6 +25,8 @@ const MANIFEST_SCHEMA: &str = "gemm-perf-reference/1";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 const INVALID: ToolError = ToolError::Reference("invalid manifest");
+/// 行の指定の誤り。
+pub(crate) const BAD_ROWS: ToolError = ToolError::Reference("rows must be non-empty and unique");
 const COMPUTE: ToolError = ToolError::Reference("cannot compute the reference");
 const WRITE: ToolError = ToolError::Io("cannot write a reference file");
 const READ: ToolError = ToolError::Io("cannot read the manifest");
@@ -87,7 +89,7 @@ fn write_with(
         .filter(|r| rows.contains(r))
         .collect();
     if rows.is_empty() || ordered.len() != rows.len() {
-        return Err(ToolError::Reference("rows must be non-empty and unique"));
+        return Err(BAD_ROWS);
     }
     match fs::metadata(out_dir) {
         Ok(metadata) if metadata.is_dir() => {}

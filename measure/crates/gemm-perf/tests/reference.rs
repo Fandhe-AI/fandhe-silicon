@@ -167,10 +167,12 @@ fn bin_reference_prints_a_line_for_each_row() {
 fn bin_reference_argument_errors_exit_with_two() {
     let dir = work_dir("bin-reference-usage");
     let out = dir.as_os_str();
-    let cases: [&[&OsStr]; 3] = [
+    let twice = format!("{0},{0}", ROW.name());
+    let cases: [&[&OsStr]; 4] = [
         &["--rows".as_ref(), ROW.name().as_ref()],
         &["--out-dir".as_ref(), out],
         &["--rows".as_ref(), "odd".as_ref(), "--out-dir".as_ref(), out],
+        &["--rows".as_ref(), twice.as_ref(), "--out-dir".as_ref(), out],
     ];
     for arguments in cases {
         let output = run_reference(arguments);
