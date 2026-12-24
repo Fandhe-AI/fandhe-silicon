@@ -274,7 +274,7 @@ crates/core/tests/out_of_bounds_access_check.rs:400:fn the_two_buffer_guarantees
 
 ## Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）
 
-`crates/contract` の Vulkan の背後実装（`backend_vulkan.rs`）は、device を作るとき、物理 device が対応する次の 2 つの機能を、要求の指定によらず有効にする。切る口は無い。対応しない物理 device でも、そのことを理由に作成を失敗させない。
+`crates/contract` の Vulkan の背後実装（`backend_vulkan.rs`）は、device を作るとき、物理 device が対応する次の 2 つの機能を有効にする。
 
 | 機能 | 有効にする条件 | 鍵 |
 | ---- | -------------- | -- |
