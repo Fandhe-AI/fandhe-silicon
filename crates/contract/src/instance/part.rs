@@ -30,7 +30,7 @@ pub(crate) trait BackendPart: Send + Sync {
 ///
 /// 実装する側の約束:
 /// - 作る device は部品を共有所有で持つ。
-/// - device は `context.flags` の絞りを自分の能力の問合せに当てる。
+/// - device は `context.flags` の絞りを自分の能力の問合せに当てる。WebGPU に無い操作と値の拒否は、束ねる側が包みで当てる。
 /// - device の作成の失敗の文字列に機材の識別子を載せない。
 pub(crate) trait AdapterPart: Capabilities + Send + Sync {
     /// adapter の情報を返す。

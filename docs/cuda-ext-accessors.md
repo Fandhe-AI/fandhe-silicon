@@ -34,6 +34,7 @@ feature `ext-interop` のビルドでは、`request`（device の作成）の中
 ## 相互運用と故障の差し込みの口（2/4）
 
 feature `ext-interop` のビルドでは、`Device::external_interop()` が実行時の判定なしに `Some` を返す。
+`STRICT_WEBGPU_COMPLIANCE` を持たせた包み（[instance-adapter](./instance-adapter.md)）を通した device では `None` になる。
 必須の 4 操作の返す値は次のとおり。
 
 | 操作 | 返す値 |

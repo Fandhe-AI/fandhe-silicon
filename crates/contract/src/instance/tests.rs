@@ -10,7 +10,7 @@ use std::sync::{Barrier, Mutex};
 use fandhe_silicon_core::adapter::{DeviceType, FeatureLevel, InfoValue, PowerPreference};
 use fandhe_silicon_core::capability::{CUSTOM_PORT_AVAILABLE, CapabilityEvidence};
 use fandhe_silicon_core::compute_extension::{MemoryOrder, MemoryScope, SyncOperation};
-use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership, Profile};
+use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership, Profile, as_custom};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::CommandQueue;
@@ -18,7 +18,7 @@ use fandhe_silicon_core::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT3
 use fandhe_silicon_core::instance::MemoryBudgetThresholds;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::{LimitValue, XLIMIT_SIMD_WIDTH};
-use fandhe_silicon_core::memory::MemoryOps;
+use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
 
 use super::select::{Miss, select};
 use super::*;
@@ -1212,6 +1212,42 @@ fn strict_compliance_flag_narrows_the_adapter_queries() {
     }
 }
 
+/// 旗つきの記述子から作った device が、部品の device を呼ばずに WebGPU に無い用途を拒むこと。
+/// `MockDevice` の `memory` は呼ぶと落ちるので、届いていれば試験が落ちる。
+fn assert_rejects_exportable(device: &dyn Device) {
+    assert_eq!(
+        device
+            .memory()
+            .allocate(4, BufferUsage::EXPORTABLE)
+            .map(|_| ()),
+        Err(ContractError::Unsupported {
+            op: "allocate",
+            backend: BackendKind::Metal,
+        })
+    );
+}
+
+// DEV-234
+#[test]
+fn strict_compliance_flag_reaches_the_operations_of_the_device() {
+    let strict = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+    for flags in [strict, strict.union(InstanceFlags::DEBUG)] {
+        let mut descriptor = descriptor(BackendSet::all());
+        descriptor.flags = flags;
+        let part = discrete(1, BackendKind::Metal);
+        let adapter = picked_adapter(&metal_instance(&descriptor, &part));
+        assert_rejects_exportable(&*adapter.create_device(request()).unwrap());
+    }
+    for flags in [InstanceFlags::empty(), InstanceFlags::DEBUG] {
+        let mut descriptor = descriptor(BackendSet::all());
+        descriptor.flags = flags;
+        let part = discrete(1, BackendKind::Metal);
+        let adapter = picked_adapter(&metal_instance(&descriptor, &part));
+        let device = adapter.create_device(request()).unwrap();
+        assert!(as_custom::<MockDevice>(&*device).is_some(), "{flags:?}");
+    }
+}
+
 /// 部品の破棄を記録する、adapter と device に共有所有される部品。
 struct OwningPart {
     drops: Drops,
@@ -1470,6 +1506,7 @@ fn request_uses_the_first_adapter_and_passes_flags_and_thresholds() {
     let parts: [(BackendKind, &PartCtor); 1] = [(BackendKind::Metal, &*metal)];
     let device = request_from_parts(&descriptor, three(), &parts, request()).unwrap();
     assert_eq!(device.backend(), BackendKind::Metal);
+    assert_rejects_exportable(&*device);
     assert_eq!(*first.creation.calls.lock().unwrap(), [expected]);
     assert_eq!(creations(&second), 0);
 

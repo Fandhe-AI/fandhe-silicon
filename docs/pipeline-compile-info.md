@@ -14,7 +14,7 @@ feature の条件なしで公開する。外部依存は無い。
 | 5 つの鍵と `PIPELINE_COMPILE_INFO_KEYS` | 定数 | 同上 |
 | `ComputeOps::pipeline_compile_info`・`ComputeOps::pipeline_occupancy` | 既定の本体を持つメソッド | `crates/core/src/execution/compute.rs`（`fandhe_silicon_core::execution::ComputeOps`） |
 
-`ScopedDevice` は 2 つの操作を中の device へそのまま渡す。
+`ScopedDevice` は 2 つの操作を中の device へそのまま渡す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みは、中へ渡さずに `Unsupported` を返す（[instance-adapter](./instance-adapter.md)）。
 
 ## 型と欄
 
