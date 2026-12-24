@@ -454,6 +454,17 @@ fn arm_error_is_propagated_and_no_file_is_written() {
     });
 }
 
+#[test]
+fn file_created_while_arm_runs_is_not_overwritten() {
+    in_children("file_created_while_arm_runs_is_not_overwritten", 1, |_| {
+        let f = Fixture::new();
+        let (r, calls) = f.run(|_| fs::write(f.output(), "keep").unwrap());
+        assert!(matches!(r.unwrap_err(), PerfCellError::WriteFailed));
+        assert_eq!(calls, 1);
+        assert_eq!(fs::read_to_string(f.output()).unwrap(), "keep");
+    });
+}
+
 /// 腕の戻り値を崩した場合の結果を返し、ファイルが無いことを確かめる。
 fn rejected(edit: impl FnOnce(&mut PerfSeries)) -> PerfCellError<String> {
     let f = Fixture::new();
