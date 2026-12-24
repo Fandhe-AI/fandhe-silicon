@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 描画先の表の項目 | `crates/contract/src/backend_metal.rs` の `imp` の中の `TargetEntry`（テクスチャ・幅・高さ・深度の設定 `Option<DepthConfig>`）。`MetalDevice::targets` の表の値 | 同ファイル |
+| 描画先の表の項目 | `crates/contract/src/backend_metal.rs` の `imp` の中の `TargetEntry`（テクスチャ・幅・高さ・深度の設定 `Option<DepthConfig>`・その描画先を使っている投入の組 `in_flight`）。`MetalDevice::targets` の表の値 | 同ファイル |
 | 事実の値 | 同ファイルの `TargetFacts`（識別子・幅・高さ・深度の設定。`imp` の外） | 同ファイル |
 | 役割 | 同ファイルの `TargetRole`（`Color`・`Depth`。エラーの文に載せる名前は `color`・`depth`） | 同ファイル |
 | 表の引き方 | 同ファイルの `resolve_render_target` | 同ファイル |
@@ -69,7 +69,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 - `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
 - `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度のテクスチャ（`create_render_encoder` では `None`）・depth-stencil 状態を持つ。
-- 成功した記録先に `commit` も `endEncoding` も呼ばない。device の `Drop` が、表に残る render encoder に `endEncoding` を呼んでから手放す。
+- 記録先の作成が成功したときは、`commit` も `endEncoding` も呼ばない。単体試験のビルドの `submit_render` は、記録先を表から取り除いて `endEncoding` を呼ぶ（製品のビルドでは `Unsupported` を返し、表を変えない）。device の `Drop` は、表に残る render encoder に `endEncoding` を呼んでから手放す。
 
 ### 描画パスの設定
 
@@ -139,4 +139,4 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `unknown_and_mismatched_targets_are_rejected_with_the_operation_name` | 破棄した描画先・表に無い識別子・組の拒否が `InvalidArgument` で操作の名前を含み、表は不変。その後の作成は通る |
 | `identifiers_count_up_and_rejections_do_not_skip` | 成功は 1・2・3 と進み、拒否の値は 0 で識別子を飛ばさない |
 | `dropping_the_device_with_open_recordings_is_safe` | 記録先を持ったまま device を落としても落ちない |
-| `submit_render_is_unsupported_on_a_created_recording` | `submit_render` が `Unsupported` |
+| `submit_render_completes_on_a_created_recording` | 単体試験のビルドでは `submit_render` が投入の印を返し、`poll` が完了になる |

@@ -76,7 +76,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `draw_ex` の記録（2/6）
 
-`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`submit_render` は `Unsupported` を返す。
+`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`submit_render` は、製品のビルドでは `Unsupported` を返し、契約の crate の単体試験のビルドだけが投入する。
 
 照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants`・`check_draw_layout`（描画のパイプラインの `slots` と、頂点バッファの slot 0 と渡した定数の slot の照らし）・`check_draw_vertex_range`（頂点数 × 4 バイトが頂点バッファの確保時の長さ `allocation_len` に収まること。超過・桁あふれは `InvalidArgument`）と `check_attachment_formats` を順に当て、続けて描画のパイプラインが持つ能力要求を `check_requirements` で device の能力に照らす。
 
@@ -87,7 +87,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 3. 定数ごとに、呼び出しの時点の値を slot の index へ束縛（定数が空なら何もしない）
 4. 三角形・開始頂点 0・頂点数 `vertex_count` の描画 1 回
 
-頂点数は `check_draw_vertex_range` で頂点バッファの確保時の長さ（`allocation_len`）に照らし済みで、そのまま渡す。拒否した呼び出しは何も記録せず、記録先は続けて使える。記録先は束縛したバッファとパイプライン状態を、同じ物を重ねずに保持する。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
+頂点数は `check_draw_vertex_range` で頂点バッファの確保時の長さ（`allocation_len`）に照らし済みで、そのまま渡す。拒否した呼び出しは何も記録せず、記録先は続けて使える。記録先は束縛したバッファとパイプライン状態を、同じ物を重ねずに保持する。記録の操作は command buffer を commit しない。`submit_render` は、製品のビルドでは `Unsupported` を返し、単体試験のビルドだけが記録した描画を投入する。
 
 確かめ方:
 
@@ -98,7 +98,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 
 ## `draw` の記録（3/6）
 
-`MetalDevice::draw` は、操作の名前 `draw` と空の定数で `record_draw` を呼ぶだけで、`draw_ex` と同じ本体を通る。照らす順・値の検査（`check_draw_constants`・`check_draw_layout`・`check_draw_vertex_range`・`check_attachment_formats`・`check_requirements`）は `draw_ex` と同じで、拒否の文は `draw: ` で始まる。`draw` は定数を渡さないので使う slot は 0 だけで、`slots` が `[0]` 以外のパイプラインは `check_draw_layout` で拒まれる。定数を束縛しない以外の記録も `draw_ex` と同じ。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
+`MetalDevice::draw` は、操作の名前 `draw` と空の定数で `record_draw` を呼ぶだけで、`draw_ex` と同じ本体を通る。照らす順・値の検査（`check_draw_constants`・`check_draw_layout`・`check_draw_vertex_range`・`check_attachment_formats`・`check_requirements`）は `draw_ex` と同じで、拒否の文は `draw: ` で始まる。`draw` は定数を渡さないので使う slot は 0 だけで、`slots` が `[0]` 以外のパイプラインは `check_draw_layout` で拒まれる。定数を束縛しない以外の記録も `draw_ex` と同じ。記録の操作は command buffer を commit しない。`submit_render` は、製品のビルドでは `Unsupported` を返し、単体試験のビルドだけが記録した描画を投入する。
 
 確かめ方:
 
@@ -131,7 +131,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 | `unknown_handles_are_rejected_with_the_operation_name_and_kind` | 解放したバッファ・表に無いパイプライン・compute のパイプライン・表に無い記録先が、操作の名前で始まり種類の名前を含む `InvalidArgument` |
 | `invalid_constants_are_rejected` | slot 0・31・重複・空・4097 バイト・合計 4097 バイトの拒否（`draw_ex: ` で始まる）と、その後の記録 |
 | `mismatched_formats_are_rejected` | 色の形式の違い・深度の有無の違い（2 通り）が、`draw`（`slots: [0]`）と `draw_ex`（`slots: [0, 1]`）の両方で、`format` を含む `InvalidArgument` になり、件数は増えない |
-| `submit_render_still_returns_unsupported_after_draws` | 描画を記録した記録先でも `submit_render` は `Unsupported` |
+| `submit_render_completes_after_draws` | 単体試験のビルドでは、描画を記録した記録先の `submit_render` が投入の印を返し、`poll` が完了になる。投入しない記録先を持ったまま device を落としても落ちない |
 
 拒否の試験は、拒否の後に正しい引数で続けて記録できることも照らす（ロストの行を除く）。
 

@@ -12,7 +12,7 @@
 //! （`create_offscreen_target`・`create_offscreen_target_with_depth`）を持つ（TASK-377 のポインタ）。`ComputeOnly` の device では `None`。
 //! 2 つとも、ロストの後は、幅・高さを照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、描画先の表を変えない（TASK-382 のポインタ）。
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
-//! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。`draw`・`draw_ex` は開いたままの記録先に描画を記録する（TASK-844 のポインタ）。投入の `submit_render` は `Unsupported` を返すので、作ったパイプラインは走らない。
+//! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。`draw`・`draw_ex` は開いたままの記録先に描画を記録する（TASK-844 のポインタ）。投入の `submit_render` は、この crate の単体試験のビルドだけが投入する（`RENDER_EXECUTION_ENABLED`）。製品のビルドは `Unsupported` を返すので、作ったパイプラインは走らない。
 //! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
 //! `create_render_encoder_with_depth` は、色と深度の描画先を引いて照らし、深度の添え物と depth-stencil 状態を設定した記録先を同じ表に置く。
 //!
@@ -789,6 +789,12 @@ struct RecordedBinding {
 /// 確かめるために true にする。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
+
+/// 描画の投入（`submit_render`）を許すか。頂点シェーダーが触る範囲は基盤が保証しないので、製品のビルドでは false にして
+/// 何も照らさず `Unsupported` で拒む。この crate の単体試験のビルドだけが true にする。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RENDER_EXECUTION_ENABLED: bool = cfg!(test);
 
 /// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
 ///
@@ -2657,7 +2663,7 @@ fn unissued_wait_error(requested: u64, last: u64) -> ContractError {
 
 /// 空でない `wait` を、何も投入せずに `Unsupported` で拒む。device に触らない。
 ///
-/// この段の Metal の背後実装は取り込み済みセマフォを待てない。`submit`・`submit_ex`・`submit_many` が共有する。
+/// この段の Metal の背後実装は取り込み済みセマフォを待てない。`submit`・`submit_ex`・`submit_many`・`submit_render` が共有する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn reject_wait(op: &'static str, wait: &[ImportedSemaphoreHandle]) -> Result<(), ContractError> {
     if wait.is_empty() {
@@ -4010,7 +4016,7 @@ fn draw_request<T>(
 /// 返すのは駆動の後の世代と `take` の値。`check_wait` の拒否ではその値をここで落とすので、
 /// `take` は落としてよい状態にしてから返すこと。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn render_submit_request<T>(
     own_device_id: u64,
     check_not_lost: impl Fn() -> Result<(), ContractError>,
@@ -4036,7 +4042,7 @@ fn render_submit_request<T>(
 /// 記録先が使う描画先の識別子が全部表にあることを照らす。無いものがあれば `InvalidArgument`。
 /// 識別子は使い回されないので、世代は見ない。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_render_targets(used: &[u64], is_live: impl Fn(u64) -> bool) -> Result<(), ContractError> {
     if used.iter().all(|&id| is_live(id)) {
         Ok(())
@@ -4050,7 +4056,7 @@ fn check_render_targets(used: &[u64], is_live: impl Fn(u64) -> bool) -> Result<(
 /// 記録先が使うバッファの (識別子, 世代) が全部生きていることを照らす。表に無い（`lookup` が `None`）・
 /// 表の世代が違う・今の世代が違う、のどれかがあれば `InvalidArgument`。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_render_buffers(
     used: &[(u64, u64)],
     lookup: impl Fn(u64) -> Option<u64>,
@@ -23184,7 +23190,7 @@ mod imp {
             })
         }
 
-        /// 試験専用。確定を遅らせる状態なら溜め、そうでなければ確定する。`commit_records` から投入の錠の中で呼ぶ。
+        /// 試験専用。確定を遅らせる状態なら溜め、そうでなければ確定する。投入の本体が投入の錠の中で呼ぶ。
         ///
         /// 錠の順は 投入の錠 -> `commit_hold` の錠。`release_held_commits` は `commit_hold` の錠だけを取る。
         #[cfg(test)]
@@ -23222,7 +23228,7 @@ mod imp {
         ///
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
-        /// `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
+        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
         /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
@@ -23505,7 +23511,7 @@ mod imp {
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
+        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
         /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
@@ -25660,7 +25666,7 @@ mod imp {
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
         ///
-        /// 投入も確定もせず、encoder は開いたまま表に置く（`Drop` が閉じる）。
+        /// 投入も確定もせず、encoder は開いたまま表に置く（表に残る間は `Drop` が閉じる。`submit_render` は `take_render_recording` で取り除いて閉じる）。
         /// 失敗した場合は、作った資源を落とす。開いた encoder は `endEncoding` を呼んでから落とす。
         fn new_render_recording(
             &self,
@@ -25968,8 +25974,10 @@ mod imp {
             // SAFETY: `setVertexBuffer_offset_atIndex` に渡すバッファは、この関数が表から複製した生きた `Retained` で、
             // 下で記録先が保持する欄にも入れる。index は定数 `DRAW_VERTEX_BUFFER_INDEX` の 0 で、頂点バッファの
             // 範囲 0〜30 に入り、offset は 0 である。encoder への設定は記録先の表の錠を持つ間にだけ行い、
-            // 別のスレッドが同じ encoder に同時に設定しない（表の錠）。記録した描画は commit されず、
-            // GPU がこのバッファを読む実行は無い。
+            // 別のスレッドが同じ encoder に同時に設定しない（表の錠）。GPU がこのバッファを読むのは投入の後で、
+            // 投入が通るのは単体試験のビルドだけ（`RENDER_EXECUTION_ENABLED`）。投入は、使うバッファが生きていることの
+            // 照らしと `in_flight` への登録を同じバッファの表の錠の中で行い、記録先と command buffer がバッファを保持する。
+            // シェーダーが頂点バッファの外を読まないことは基盤が確かめていない。満たすのは単体試験の固定のシェーダーだけ。
             unsafe { objc.setVertexBuffer_offset_atIndex(Some(&found.buffer), 0, index) };
             for (slot, bytes) in &binds {
                 let pointer = NonNull::from(*bytes).cast::<c_void>();
@@ -25982,7 +25990,9 @@ mod imp {
             }
             // SAFETY: `drawPrimitives_vertexStart_vertexCount` の先頭の頂点は 0 で、頂点数は記録の前に
             // `check_draw_vertex_range` で頂点バッファの長さに収まる範囲（検査済みの範囲）と確かめた。
-            // 記録は encode だけで、command buffer は commit されない。`submit_render` は `Unsupported` を返す。
+            // GPU が実行するのは投入の後で、投入が通るのは単体試験のビルドだけ（`RENDER_EXECUTION_ENABLED`）。使うバッファの
+            // 生存の照らしと `in_flight` への登録は同じバッファの表の錠の中で行い、記録先と command buffer が物を保持する。
+            // シェーダーが頂点バッファの外を読まないことは基盤が確かめていない（単体試験の固定のシェーダーだけが満たす）。
             // encoder への設定は記録先の表の錠を持つ間にだけ行う（表の錠）。
             unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };
             push_unique(&mut entry.bound_buffers, &found.buffer);
@@ -26005,6 +26015,146 @@ mod imp {
                     .collect(),
             });
             Ok(())
+        }
+
+        /// 記録先を表から取り除き、encoder を閉じて返す。`submit_render` が使う。
+        ///
+        /// - 契約: 返した記録は表へ戻さない。呼び出し側は投入するか落とす。
+        /// - エラー: 表に無ければ `InvalidArgument`。
+        fn take_render_recording(
+            &self,
+            encoder: &RenderEncoder,
+        ) -> Result<RenderRecording, ContractError> {
+            let removed = self.lock_render_encoders().remove(encoder.__backend_id());
+            let Some(recording) = removed else {
+                return Err(ContractError::InvalidArgument(
+                    "submit_render: RenderEncoder is not in this device's table".into(),
+                ));
+            };
+            recording.encoder.endEncoding();
+            Ok(recording)
+        }
+
+        /// 閉じた記録を確かめ・登録・確定の順で投入し、通し番号の印を返す。
+        ///
+        /// 前の投入の CPU の解決が使うバッファに残っていれば、錠の外で待ってやり直す。記録はどの結果でも、錠の外で落とす。
+        fn commit_render(
+            &self,
+            generation: u64,
+            recording: RenderRecording,
+        ) -> Result<SubmitToken, ContractError> {
+            let buffer_ids: Vec<u64> = recording.used_buffers.iter().map(|&(id, _)| id).collect();
+            let touch = ResolveTouch {
+                samples: Vec::new(),
+                buffers: self.buffer_resolve_keys(&buffer_ids),
+            };
+            loop {
+                self.settle_unsettled_resolves(Some(&touch));
+                let retry = Cell::new(false);
+                // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
+                let result = autoreleasepool(|_| {
+                    self.commit_render_inner(generation, &recording, &touch, &retry)
+                });
+                if !retry.get() {
+                    return result;
+                }
+            }
+        }
+
+        /// 描画の投入の本体。`commit_render` が呼ぶ。拒んだときは確定せず、通し番号も登録も進めない。
+        ///
+        /// - 錠の順: バッファの表 -> 描画先の表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
+        ///   照らしから確定まで、バッファと描画先の表の錠を放さない（間に `free`・破棄を入れない）。
+        /// - 門の仕込みがあれば、encoder より前に待ちを積めないので `Unsupported` で拒み、仕込みは残す。
+        fn commit_render_inner(
+            &self,
+            generation: u64,
+            recording: &RenderRecording,
+            touch: &ResolveTouch,
+            retry: &Cell<bool>,
+        ) -> Result<SubmitToken, ContractError> {
+            let mut buffers = self.lock_buffers();
+            super::check_render_buffers(
+                &recording.used_buffers,
+                |id| buffers.map.get(&id).map(|entry| entry.generation),
+                self.current_generation(),
+            )?;
+            let mut targets = self.lock_targets();
+            super::check_render_targets(&recording.used_targets, |id| {
+                targets.map.contains_key(&id)
+            })?;
+            let buffer_ids: Vec<u64> = recording.used_buffers.iter().map(|&(id, _)| id).collect();
+            buffers
+                .resolves
+                .check_submission(&[super::RecordedUse::Buffers(&buffer_ids)])?;
+            {
+                let reads = self.lock_reads();
+                if buffer_ids.iter().any(|id| reads.is_waiting(*id)) {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
+            if self.has_unsettled_resolves(touch) {
+                retry.set(true);
+                return Err(ContractError::BackendFailure {
+                    op: "submit_render",
+                    backend: BACKEND,
+                    detail: "an earlier resolve is not settled yet".into(),
+                });
+            }
+            let mut subs = self.lock_submissions();
+            subs.reclaim(|group| self.observe_group(group));
+            // 回収で見つけたロストも照らす。
+            if self.loss_seen.load(Ordering::Acquire) {
+                drop(subs);
+                drop(targets);
+                drop(buffers);
+                self.check_not_lost()?;
+                return Err(ContractError::BackendFailure {
+                    op: "submit_render",
+                    backend: BACKEND,
+                    detail: "device loss observed while reclaiming".into(),
+                });
+            }
+            let sequence = subs.next_sequence;
+            let next = sequence
+                .checked_add(1)
+                .ok_or_else(|| ContractError::BackendFailure {
+                    op: "submit_render",
+                    backend: BACKEND,
+                    detail: "submission sequence space is exhausted".into(),
+                })?;
+            #[cfg(feature = "fault-injection")]
+            let gate = self.lock_gate();
+            #[cfg(feature = "fault-injection")]
+            if !matches!(gate.values.next_wait(), Ok(None)) {
+                return graphics_unsupported("submit_render");
+            }
+            // 失敗しうる処理はここまで。確定の前に、投入済みの表と、使うバッファと描画先の使っている投入の組へ登録する。
+            subs.next_sequence = next;
+            subs.pending
+                .insert(sequence, vec![recording.command_buffer.clone()]);
+            subs.attach_armed_failure(sequence);
+            for id in &buffer_ids {
+                if let Some(entry) = buffers.map.get_mut(id) {
+                    entry.in_flight.add(sequence, |used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    });
+                }
+            }
+            for id in &recording.used_targets {
+                if let Some(entry) = targets.map.get_mut(id) {
+                    entry.in_flight.add(sequence, |used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    });
+                }
+            }
+            #[cfg(not(test))]
+            recording.command_buffer.commit();
+            #[cfg(test)]
+            self.commit_or_hold(&recording.command_buffer);
+            #[cfg(feature = "fault-injection")]
+            drop(gate);
+            Ok(SubmitToken::__backend_new(generation, sequence, self.id))
         }
     }
 
@@ -27401,12 +27551,32 @@ mod imp {
             graphics_unsupported("begin_pipeline_statistics_query")
         }
 
+        /// 描画の記録先を投入する。製品のビルドは何も照らさず `Unsupported` を返す（`RENDER_EXECUTION_ENABLED`）。
+        ///
+        /// 単体試験のビルドの照らしの順は `render_submit_request` のとおりで、続けて `commit_render` が、使うバッファと
+        /// 描画先が生きていることなどを照らして確定する。表から取り除いた記録は、どの拒否でも表へ戻さない。
         fn submit_render(
             &self,
-            _encoder: RenderEncoder,
-            _wait: &[ImportedSemaphoreHandle],
+            encoder: RenderEncoder,
+            wait: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
-            graphics_unsupported("submit_render")
+            if !super::RENDER_EXECUTION_ENABLED {
+                return graphics_unsupported("submit_render");
+            }
+            let (generation, recording) = super::render_submit_request(
+                self.id,
+                || self.check_not_lost(),
+                || {
+                    let generation = self.drive_and_generation();
+                    self.release_finished();
+                    generation
+                },
+                encoder.__backend_device_id(),
+                encoder.__backend_rejected(),
+                || self.take_render_recording(&encoder),
+                || super::reject_wait("submit_render", wait),
+            )?;
+            self.commit_render(generation, recording)
         }
 
         fn copy_target_to_buffer(
@@ -33766,19 +33936,21 @@ mod imp {
 
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
-        fn submit_render_is_unsupported_on_a_created_recording() {
+        fn submit_render_completes_on_a_created_recording() {
             let device = new_graphics_device();
             let target = device
                 .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
                 .expect("create color target");
             let encoder = device.create_render_encoder(&target);
-            assert_eq!(
-                device.submit_render(encoder, &[]).err(),
-                Some(ContractError::Unsupported {
-                    op: "submit_render",
-                    backend: BACKEND
-                })
-            );
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            let started = std::time::Instant::now();
+            while device.poll(token) != CompletionState::Complete {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "poll did not reach Complete"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 
@@ -34613,19 +34785,21 @@ mod imp {
         // REND-17
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
-        fn submit_render_still_returns_unsupported_after_draws() {
+        fn submit_render_completes_after_draws() {
             let device = new_graphics_device();
             let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut submitted = color_encoder(&device);
             assert_eq!(device.draw(&mut submitted, &pipeline, &buffer, 3), Ok(()));
-            assert_eq!(
-                device.submit_render(submitted, &[]).err(),
-                Some(ContractError::Unsupported {
-                    op: "submit_render",
-                    backend: BACKEND
-                })
-            );
+            let token = device.submit_render(submitted, &[]).expect("submit render");
+            let started = std::time::Instant::now();
+            while device.poll(token) != CompletionState::Complete {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "poll did not reach Complete"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let mut left_open = color_encoder(&device);
             assert_eq!(device.draw(&mut left_open, &pipeline, &buffer, 3), Ok(()));
             drop(device);

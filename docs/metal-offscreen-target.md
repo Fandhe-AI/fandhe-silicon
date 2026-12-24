@@ -37,7 +37,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     - 深度の作成に失敗したら、色のテクスチャを表から外して 1 回だけ落としてから、深度の形式のバイト数の `AllocationFailed` を返す。外した識別子は再び払い出さない。
     - `depth` の `compare`・`write_enabled`・`clear_value` は作成では使わず、描画先の表の項目に保持する（`docs/metal-render-encoder.md`）。
 - 残りのメソッドのうち `Result` を返すものは、引数を検査せずに `Unsupported { op: <メソッド名>, backend: Metal }` を返す。`RenderEncoder` を返す `create_render_encoder` は、描画先に紐づく記録先を作る（[metal-render-encoder.md](metal-render-encoder.md)）。`create_render_encoder_with_depth` も、色と深度の描画先に紐づく記録先を作る（同頁）。
-- `destroy_offscreen_target(target)` は、この device の識別子を持つ handle の描画先のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子（破棄済みを含む）は何もしない。破棄しない描画先は device を破棄するまで表に残る。
+- `destroy_offscreen_target(target)` は、この device の識別子を持つ handle の描画先のテクスチャを表から外して解放する。使う投入が終わっていないときは、手放しを終わった後へ遅らせる。別の device の handle と、表に無い識別子（破棄済みを含む）は何もしない。破棄しない描画先は device を破棄するまで表に残る。
 - feature `graphics` の無い組には、この節のコードは入らない。
 
 ### 確かめ方
