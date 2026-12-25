@@ -9930,6 +9930,8 @@ fn metal_texture_kind_query(
 /// `CUSTOM_PORT_AVAILABLE` を、表を引かずに返す。`check_render_custom_ports` がこの値を確かめる。
 /// adapter と instance の custom の 4 つの鍵（TASK-2929）も鍵の一覧の外にあり、同じく固定の `CUSTOM_PORT_AVAILABLE` を返す。
 /// `check_instance_custom_ports` がこの値を確かめる。
+/// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵（TASK-430）には、同じく固定の `NATIVE_PORT_NO_API` を返す。
+/// `check_binding_custom_ports` がこの値を確かめる。
 /// ネイティブの物を受け渡す 5 つの鍵（TASK-198）も鍵の一覧の外にあり、捕捉の値・probe によらない。
 /// instance の 2 つの鍵には `NATIVE_PORT_NO_API`、device の 3 つの鍵には feature `native-handles`
 /// （テクスチャを取り込む鍵は `graphics` も）が有効なら `NATIVE_PORT_AVAILABLE`、でなければ
@@ -9971,7 +9973,10 @@ fn metal_capability_of(
     if feature == API_INSTANCE_FROM_CORE {
         return CORE_PORT_UNSUPPORTED;
     }
-    if feature == fandhe_silicon_core::capability::API_INSTANCE_FROM_HAL
+    if feature == fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_INSTANCE_FROM_HAL
         || feature == fandhe_silicon_core::capability::API_INSTANCE_AS_HAL
     {
         return fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
@@ -11790,6 +11795,69 @@ mod custom_port_tests {
             #[cfg(not(feature = "graphics"))]
             let expected = UNLISTED_FEATURE_QUERY;
             assert_eq!(metal_capability_of(s, create), expected, "{s:?}");
+        }
+    }
+}
+
+/// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵の値の試験（TASK-430。どの OS でも流れる）。
+#[cfg(test)]
+mod binding_custom_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::{
+        API_BIND_GROUP_AS_CUSTOM, API_BIND_GROUP_LAYOUT_AS_CUSTOM, API_PIPELINE_LAYOUT_AS_CUSTOM,
+        NATIVE_PORT_NO_API,
+    };
+
+    const KEYS: [FeatureId; 3] = [
+        API_BIND_GROUP_AS_CUSTOM,
+        API_BIND_GROUP_LAYOUT_AS_CUSTOM,
+        API_PIPELINE_LAYOUT_AS_CUSTOM,
+    ];
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [None, Some(true), Some(false)].map(|passed| {
+            passed.map(|passed| MetalProbeSnapshot {
+                passed: [passed; METAL_PROBE_COUNT],
+            })
+        })
+    }
+
+    // TASK-430 のポインタ。
+    #[test]
+    fn binding_custom_ports_are_no_api_for_every_capture_and_probe() {
+        for s in captures() {
+            let s = s.as_ref();
+            for key in KEYS {
+                assert_eq!(metal_capability_of(s, key), NATIVE_PORT_NO_API, "{key:?}");
+                for p in probes() {
+                    let p = p.as_ref();
+                    let probed = metal_capability_with_probe(s, p, key);
+                    assert_eq!(probed, NATIVE_PORT_NO_API, "{key:?} {s:?} {p:?}");
+                    let ledgered = metal_capability_with_ledger(s, p, key);
+                    assert_eq!(ledgered, NATIVE_PORT_NO_API, "{key:?} {s:?} {p:?}");
+                }
+            }
+        }
+    }
+
+    // TASK-430 のポインタ。
+    #[test]
+    fn binding_custom_ports_are_outside_every_table_probe_and_ledger() {
+        for key in KEYS {
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(
+                find_row(&METAL_COMPUTE_EXTENSION_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(METAL_PROBE_TABLE.iter().all(|row| row.feature != key));
+            assert!(METAL_LEDGER_TABLE.iter().all(|row| row.feature != key));
         }
     }
 }
@@ -29061,6 +29129,16 @@ mod imp {
             _data: &[u8],
         ) -> Result<(), ContractError> {
             graphics_unsupported("set_immediates")
+        }
+
+        fn set_bind_group(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _index: u32,
+            _group: &fandhe_silicon_core::binding::BindGroup<'_>,
+            _dynamic_offsets: &[u32],
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("set_bind_group")
         }
 
         /// ビューポートを記録先へ設定する。照らす順は ロスト・別の device・保持した拒否・表の引き・値の検査。

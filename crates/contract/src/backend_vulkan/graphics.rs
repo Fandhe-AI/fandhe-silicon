@@ -905,6 +905,16 @@ impl GraphicsOps for VulkanDevice {
         Err(unsupported("set_immediates"))
     }
 
+    fn set_bind_group(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _index: u32,
+        _group: &fandhe_silicon_core::binding::BindGroup<'_>,
+        _dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        Err(unsupported("set_bind_group"))
+    }
+
     fn set_viewport(
         &self,
         _encoder: &mut RenderEncoder,

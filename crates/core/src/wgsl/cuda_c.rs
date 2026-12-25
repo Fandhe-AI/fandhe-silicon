@@ -1,25 +1,32 @@
 //! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。crate の中だけ。
 //!
+//! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
 //! 受ける文・式・型だけを通し、ほかは固定の英語の句で断る。
 //! 出力へ入る入力の綴りは、形と予約の名前を照らした入口の名前だけ。
 //! 手数と出力の大きさに上限があり、panic しない。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
+use super::WgslScalar;
 use super::acceptance::AddressSpace;
 use super::ast::{
-    Attribute, Declaration, Expression, FunctionDecl, Statement, StatementKind, TranslationUnit,
+    Attribute, Declaration, Expression, FunctionDecl, Statement, StatementKind, StructDecl,
+    TranslationUnit,
 };
 use super::check::CheckedModule;
-use super::const_eval::ConstEvaluator;
+use super::const_eval::{ConstEvaluator, size_len};
 use super::cuda_c_expr::{Buffer, Input, Kind};
+use super::reachable::reachable_declarations;
 use super::resolve::{Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::local_types;
-use super::types::Type;
-use super::validate::Budget;
+use super::types::{ArrayCount, Scalar, Type};
+use super::validate::{Budget, TOO_MANY_STEPS as VALIDATION_STEPS};
 use super::validate_compute::ValidatedCompute;
+use super::validate_layout::{
+    LayoutFailure, MemberContext, OverrideCounts, StructLayout, struct_layouts, struct_offsets,
+};
 use super::validate_usage::variable_binding;
 use super::workgroup_size::apply_override_values;
 
@@ -31,7 +38,6 @@ const MAX_SOURCE_BYTES: usize = 1_048_576;
 pub(super) const FAILED: &str = "translation failed";
 pub(super) const TOO_MANY_STEPS: &str = "translation step limit exceeded";
 pub(super) const TOO_LARGE: &str = "translation output limit exceeded";
-pub(super) const UNSUPPORTED_FUNCTION: &str = "user-defined function is not supported";
 pub(super) const UNSUPPORTED_VARIABLE: &str = "module variable is not supported";
 pub(super) const UNSUPPORTED_INPUT: &str = "entry point input is not supported";
 pub(super) const UNSUPPORTED_STATEMENT: &str = "statement is not supported";
@@ -96,42 +102,96 @@ pub(super) struct CudaCSource {
     pub(super) entry_point: String,
 }
 
-/// 出力を 1 行ずつ積む。上限を超える行は足さない。
+/// 型の宣言と本体を別々に 1 行ずつ積む。合計が上限を超える行は足さない。
 pub(super) struct Output {
+    types: String,
     text: String,
     limit: usize,
 }
 
 impl Output {
-    /// 行を足す。改行を含めた大きさが上限を超えるなら `Err`。
-    pub(super) fn line(&mut self, line: &str) -> Result<(), &'static str> {
+    /// 改行を含めた `length` バイトを足しても上限に収まるか。
+    pub(super) fn fits(&self, length: usize) -> Result<(), &'static str> {
         let fits = self
-            .text
+            .types
             .len()
-            .checked_add(line.len())
+            .checked_add(self.text.len())
+            .and_then(|n| n.checked_add(length))
             .and_then(|n| n.checked_add(1))
             .is_some_and(|n| n <= self.limit);
-        if !fits {
-            return Err(TOO_LARGE);
-        }
+        if fits { Ok(()) } else { Err(TOO_LARGE) }
+    }
+
+    /// 本体の行を足す。
+    pub(super) fn line(&mut self, line: &str) -> Result<(), &'static str> {
+        self.fits(line.len())?;
         self.text.push_str(line);
         self.text.push('\n');
         Ok(())
     }
+
+    /// 型の宣言の行を足す。
+    fn type_line(&mut self, line: &str) -> Result<(), &'static str> {
+        self.fits(line.len())?;
+        self.types.push_str(line);
+        self.types.push('\n');
+        Ok(())
+    }
 }
 
-/// 入口点の本体を書く間の状態。
+/// 届く構造体 1 つ。
+pub(super) struct StructEntry {
+    pub(super) members: Vec<Type>,
+    /// メンバーの名前から位置。引くだけで、たどらない。
+    pub(super) names: HashMap<String, u32>,
+    /// メンバーの offset。出せないときは `None`。
+    pub(super) offsets: Option<Vec<u32>>,
+    /// バッファに置ける型だけでできている（末尾の実行時の長さの配列を含んでよい）。
+    storable: bool,
+    /// 値にできるときの型の名前。
+    name: Option<String>,
+}
+
+/// 出力の型の名前の表。`HashMap` は引くだけで、出力の順は登録の順。
+#[derive(Default)]
+pub(super) struct Types {
+    pub(super) structs: HashMap<u32, StructEntry>,
+    vectors: HashMap<(&'static str, usize), String>,
+    matrices: HashMap<(usize, usize), String>,
+    arrays: HashMap<(String, u32), String>,
+    count: u32,
+}
+
+/// 関数が使うバッファの番号と `var<private>` の宣言の添字（どちらも昇順）。
+#[derive(Default)]
+struct Resources {
+    buffers: BTreeSet<u32>,
+    privates: BTreeSet<u32>,
+}
+
+/// 変換の間の状態。
 pub(super) struct Translator<'t, 'c> {
     pub(super) source: &'t str,
+    unit: &'t TranslationUnit,
     pub(super) resolution: &'t Resolution,
     pub(super) checker: &'t Checker<'c>,
     pub(super) evaluator: &'t ConstEvaluator<'t>,
-    /// 入口点の仮引数と局所の宣言の型。
+    pub(super) counts: OverrideCounts<'t>,
+    /// いま書いている関数の仮引数と局所の宣言の型。
     pub(super) locals: LocalTypes,
-    /// 仮引数の局所の番号から組み込み値。引くだけで、たどらない。
+    /// いま書いている利用者の関数の返り値の型。
+    pub(super) returns: Option<Type>,
+    /// 入口の仮引数の局所の番号から組み込み値。引くだけで、たどらない。
     pub(super) inputs: HashMap<u32, Input>,
     /// `var` の宣言の添字からバッファ。引くだけで、たどらない。
     pub(super) buffers: HashMap<u32, Buffer>,
+    /// `var<private>` の宣言の添字から型と型の名前。引くだけで、たどらない。
+    pub(super) privates: HashMap<u32, (Type, String)>,
+    /// 関数の宣言の添字から使う資源。引くだけで、たどらない。
+    resources: HashMap<u32, Resources>,
+    pub(super) types: Types,
+    /// 構造体のレイアウトの表（宣言の添字で引く）。
+    pub(super) layouts: Vec<Option<StructLayout>>,
     pub(super) budget: Budget,
     pub(super) out: Output,
     /// 次の一時の変数の番号。
@@ -143,12 +203,26 @@ pub(super) fn failed(_: SemanticError) -> &'static str {
     FAILED
 }
 
+pub(super) fn layout_failed(failure: LayoutFailure) -> &'static str {
+    match failure {
+        LayoutFailure::Semantic(e) if e.message() == VALIDATION_STEPS => TOO_MANY_STEPS,
+        _ => FAILED,
+    }
+}
+
+/// `prefix` の後が数字だけの綴り（型と関数の名前の形）。
+fn numbered(name: &str, prefix: char) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// 入口の名前として出す綴り。
 fn entry_name(name: &str) -> &str {
     let mut bytes = name.bytes();
     let shaped = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if shaped && !name.contains("__") && !RESERVED_NAMES.contains(&name) {
+    let taken = numbered(name, 'T') || numbered(name, 'f') || RESERVED_NAMES.contains(&name);
+    if shaped && !name.contains("__") && !taken {
         name
     } else {
         FALLBACK_NAME
@@ -168,89 +242,413 @@ pub(super) fn translate_with_limits(
 ) -> Result<CudaCSource, &'static str> {
     let program = validated.program();
     let (unit, source, resolution) = program.module.parts();
-    if program.functions != [program.entry] {
-        return Err(UNSUPPORTED_FUNCTION);
-    }
     let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
     apply_override_values(unit, &evaluator, program.evaluation.overrides()).map_err(|_| FAILED)?;
     let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
-    let function = declared_function(&program.module, program.entry)?;
+    let override_counts = |d: u32| program.evaluation.array_count(d);
     let mut translator = Translator {
         source,
+        unit,
         resolution,
         checker: &checker,
         evaluator: &evaluator,
-        locals: local_types(&checker, unit, resolution, program.entry).map_err(failed)?,
+        counts: &override_counts,
+        locals: LocalTypes::default(),
+        returns: None,
         inputs: HashMap::new(),
         buffers: HashMap::new(),
+        privates: HashMap::new(),
+        resources: HashMap::new(),
+        types: Types::default(),
+        layouts: Vec::new(),
         budget: Budget::with_limit(steps),
         out: Output {
+            types: String::new(),
             text: String::new(),
             limit: bytes,
         },
         temporaries: 0,
     };
-    translator.variables(unit, &program.variables)?;
-    translator.inputs(function)?;
-    let name = entry_name(validated.entry_point());
-    translator.signature(name, validated)?;
-    for statement in &function.body.statements {
-        translator.statement(statement)?;
+    translator.structs(&program.module, program.entry)?;
+    translator.variables(&program.variables)?;
+    let mut functions: Vec<u32> = resolution
+        .order()
+        .iter()
+        .copied()
+        .filter(|n| *n != program.entry && program.functions.binary_search(n).is_ok())
+        .collect();
+    for &number in functions.iter().chain([&program.entry]) {
+        translator.resources(number)?;
     }
-    translator.out.line("}")?;
+    for number in functions.drain(..) {
+        translator.function(number)?;
+    }
+    let name = entry_name(validated.entry_point());
+    translator.entry(program.entry, name, validated, &program.variables)?;
+    let mut source = translator.out.types;
+    source.push_str(&translator.out.text);
     Ok(CudaCSource {
-        source: translator.out.text,
+        source,
         entry_point: name.to_string(),
     })
 }
 
-fn declared_function(module: &CheckedModule, entry: u32) -> Result<&FunctionDecl, &'static str> {
-    let (unit, _, _) = module.parts();
-    match usize::try_from(entry)
-        .ok()
-        .and_then(|i| unit.declarations.get(i))
-    {
-        Some(Declaration::Function(function)) => Ok(function),
-        _ => Err(FAILED),
-    }
-}
-
-impl Translator<'_, '_> {
+impl<'t> Translator<'t, '_> {
     /// 1 手を数える。
     pub(super) fn tick(&self, span: Span) -> Result<(), &'static str> {
         self.budget.tick(1, span).map_err(|_| TOO_MANY_STEPS)
     }
 
-    /// 届く `var` が `@group(0)` のスカラーの storage だけであることを照らし、表を作る。
-    fn variables(
-        &mut self,
-        unit: &TranslationUnit,
-        declarations: &[u32],
-    ) -> Result<(), &'static str> {
+    /// 位置を持たない 1 手を数える。
+    pub(super) fn step(&self) -> Result<(), &'static str> {
+        self.tick(Span::new(0, 0))
+    }
+
+    pub(super) fn declaration(&self, number: u32) -> Option<&'t Declaration> {
+        usize::try_from(number)
+            .ok()
+            .and_then(|i| self.unit.declarations.get(i))
+    }
+
+    fn function_declaration(&self, number: u32) -> Result<&'t FunctionDecl, &'static str> {
+        match self.declaration(number) {
+            Some(Declaration::Function(function)) => Ok(function),
+            _ => Err(FAILED),
+        }
+    }
+
+    /// 届く構造体を参照先が先の順に表へ入れ、値にできるものは型の宣言を出す。
+    fn structs(&mut self, module: &CheckedModule, entry: u32) -> Result<(), &'static str> {
+        let reached = reachable_declarations(module, entry);
+        self.layouts = struct_layouts(
+            self.checker,
+            self.unit,
+            self.source,
+            self.resolution,
+            self.evaluator,
+            self.counts,
+            &self.budget,
+        )
+        .map_err(layout_failed)?;
+        for &number in self.resolution.order() {
+            if reached.binary_search(&number).is_err() {
+                continue;
+            }
+            if let Some(Declaration::Struct(decl)) = self.declaration(number) {
+                self.structure(number, decl)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn structure(&mut self, number: u32, decl: &StructDecl) -> Result<(), &'static str> {
+        self.tick(decl.span)?;
+        let checker = self.checker;
+        let members: Vec<&Type> = checker.struct_member_types(number).ok_or(FAILED)?.collect();
+        let context = MemberContext {
+            checker,
+            source: self.source,
+            evaluator: self.evaluator,
+            counts: self.counts,
+            budget: &self.budget,
+        };
+        let offsets =
+            struct_offsets(context, decl, &members, &self.layouts).map_err(layout_failed)?;
+        let mut names = HashMap::new();
+        let mut emittable = true;
+        let mut storable = true;
+        for ((position, member), ty) in (0u32..).zip(&decl.members).zip(&members) {
+            self.tick(member.span)?;
+            let name = member.name.text(self.source).ok_or(FAILED)?;
+            names.insert(name.to_string(), position);
+            emittable &= self.emittable(ty);
+            storable &= self.storable(ty);
+        }
+        let name = if emittable {
+            let mut fields = String::new();
+            for (position, ty) in (0u32..).zip(&members) {
+                let field = self.type_name(ty)?;
+                fields.push_str(&format!(" {field} m{position};"));
+                self.out.fits(fields.len())?;
+            }
+            Some(self.new_type(&fields)?)
+        } else {
+            None
+        };
+        let entry = StructEntry {
+            members: members.into_iter().cloned().collect(),
+            names,
+            offsets,
+            storable,
+            name,
+        };
+        self.types.structs.insert(number, entry);
+        Ok(())
+    }
+
+    /// 値にできる型か。
+    fn emittable(&self, ty: &Type) -> bool {
+        let mut current = ty;
+        while let Type::Array {
+            element,
+            count: ArrayCount::Fixed(_),
+        } = current
+        {
+            current = element;
+        }
+        match current {
+            Type::Scalar(_) | Type::Vector { .. } => leaf_kind(current).is_some(),
+            Type::Matrix { .. } => leaf_kind(current) == Some(Kind::F32),
+            Type::Struct(n) => self.types.structs.get(n).is_some_and(|s| s.name.is_some()),
+            _ => false,
+        }
+    }
+
+    /// バッファに置ける型か。`bool` は含めない。
+    fn storable(&self, ty: &Type) -> bool {
+        let mut current = ty;
+        while let Type::Array {
+            element,
+            count: ArrayCount::Fixed(_) | ArrayCount::Runtime,
+        } = current
+        {
+            current = element;
+        }
+        match current {
+            Type::Scalar(_) | Type::Vector { .. } => {
+                leaf_kind(current).is_some_and(|k| k != Kind::Bool)
+            }
+            Type::Matrix { .. } => leaf_kind(current) == Some(Kind::F32),
+            Type::Struct(n) => self.types.structs.get(n).is_some_and(|s| s.storable),
+            _ => false,
+        }
+    }
+
+    /// `struct T<n> {<fields> };` を出して名前を返す。
+    fn new_type(&mut self, fields: &str) -> Result<String, &'static str> {
+        let number = self.types.count;
+        self.types.count = number.checked_add(1).ok_or(FAILED)?;
+        let name = format!("T{number}");
+        self.out
+            .type_line(&format!("struct {name} {{{fields} }};"))?;
+        Ok(name)
+    }
+
+    /// 型の綴り。ベクトル・行列・配列の型は、最初に要ったときに宣言する。
+    pub(super) fn type_name(&mut self, ty: &Type) -> Result<String, &'static str> {
+        let mut counts = Vec::new();
+        let mut current = ty;
+        while let Type::Array {
+            element,
+            count: ArrayCount::Fixed(count),
+        } = current
+        {
+            self.step()?;
+            counts.push(*count);
+            current = element;
+        }
+        let mut name = match current {
+            Type::Scalar(_) => Kind::of(current)?.spelled().to_string(),
+            Type::Vector { size, scalar } => {
+                self.vector_name(Kind::of(&Type::Scalar(*scalar))?, size_len(*size))?
+            }
+            Type::Matrix {
+                columns,
+                rows,
+                scalar: Scalar::Concrete(WgslScalar::F32),
+            } => {
+                let key = (size_len(*columns), size_len(*rows));
+                if let Some(name) = self.types.matrices.get(&key) {
+                    name.clone()
+                } else {
+                    let column = self.vector_name(Kind::F32, key.1)?;
+                    let name = self.new_type(&fields(&column, key.0))?;
+                    self.types.matrices.insert(key, name.clone());
+                    name
+                }
+            }
+            Type::Struct(n) => self
+                .types
+                .structs
+                .get(n)
+                .and_then(|s| s.name.clone())
+                .ok_or(UNSUPPORTED_TYPE)?,
+            _ => return Err(UNSUPPORTED_TYPE),
+        };
+        for count in counts.into_iter().rev() {
+            self.step()?;
+            let key = (name, count);
+            name = match self.types.arrays.get(&key) {
+                Some(known) => known.clone(),
+                None => {
+                    let new = self.new_type(&format!(" {} e[{count}];", key.0))?;
+                    self.types.arrays.insert(key, new.clone());
+                    new
+                }
+            };
+        }
+        Ok(name)
+    }
+
+    fn vector_name(&mut self, kind: Kind, size: usize) -> Result<String, &'static str> {
+        let key = (kind.spelled(), size);
+        if let Some(name) = self.types.vectors.get(&key) {
+            return Ok(name.clone());
+        }
+        let name = self.new_type(&fields(kind.spelled(), size))?;
+        self.types.vectors.insert(key, name.clone());
+        Ok(name)
+    }
+
+    /// 届く `var` を `@group(0)` の storage と `var<private>` に分けて表を作る。
+    fn variables(&mut self, declarations: &[u32]) -> Result<(), &'static str> {
         for &number in declarations {
-            let Some(Declaration::Variable(variable)) = usize::try_from(number)
-                .ok()
-                .and_then(|i| unit.declarations.get(i))
-            else {
+            let Some(Declaration::Variable(variable)) = self.declaration(number) else {
                 return Err(FAILED);
             };
             self.tick(variable.span)?;
-            let kind = match self.checker.module_value(number).map(|t| &t.ty) {
-                Some(Type::Reference {
-                    space: AddressSpace::Storage(_),
-                    store,
-                }) => Kind::of(store).ok().filter(|k| *k != Kind::Bool),
-                _ => None,
-            };
-            let key = variable_binding(self.checker, self.evaluator, variable, self.source)
-                .map_err(failed)?;
-            let (Some(kind), Some((0, binding))) = (kind, key) else {
+            let checker = self.checker;
+            let Some(Type::Reference { space, store }) =
+                checker.module_value(number).map(|t| &t.ty)
+            else {
                 return Err(UNSUPPORTED_VARIABLE);
             };
-            self.buffers.insert(number, Buffer { binding, kind });
+            match space {
+                AddressSpace::Private => {
+                    let name = self.type_name(store)?;
+                    self.privates.insert(number, ((**store).clone(), name));
+                }
+                AddressSpace::Storage(_) if self.storable(store) => {
+                    let key = variable_binding(checker, self.evaluator, variable, self.source)
+                        .map_err(failed)?;
+                    let Some((0, binding)) = key else {
+                        return Err(UNSUPPORTED_VARIABLE);
+                    };
+                    let ty = (**store).clone();
+                    self.buffers.insert(number, Buffer { binding, ty });
+                }
+                _ => return Err(UNSUPPORTED_VARIABLE),
+            }
         }
         Ok(())
+    }
+
+    /// 関数 `number` が使う資源。呼ぶ関数の分は先に求めてある。
+    fn resources(&mut self, number: u32) -> Result<(), &'static str> {
+        let mut found = Resources::default();
+        for &reference in self.resolution.references(number) {
+            if let Some(buffer) = self.buffers.get(&reference) {
+                self.step()?;
+                found.buffers.insert(buffer.binding);
+            } else if self.privates.contains_key(&reference) {
+                self.step()?;
+                found.privates.insert(reference);
+            } else if let Some(callee) = self.resources.get(&reference) {
+                for &binding in &callee.buffers {
+                    self.step()?;
+                    found.buffers.insert(binding);
+                }
+                for &private in &callee.privates {
+                    self.step()?;
+                    found.privates.insert(private);
+                }
+            }
+        }
+        self.resources.insert(number, found);
+        Ok(())
+    }
+
+    /// 関数 `number` の資源を、宣言の仮引数と呼び出しの引数の組の並びで返す。
+    pub(super) fn resource_list(&self, number: u32) -> Result<Vec<(String, String)>, &'static str> {
+        let used = self.resources.get(&number).ok_or(FAILED)?;
+        let mut list = Vec::new();
+        for b in &used.buffers {
+            list.push((format!("unsigned char* b{b}"), format!("b{b}")));
+        }
+        for b in &used.buffers {
+            list.push((format!("unsigned long long n{b}"), format!("n{b}")));
+        }
+        for p in &used.privates {
+            let (_, ty) = self.privates.get(p).ok_or(FAILED)?;
+            list.push((format!("{ty}& p{p}"), format!("p{p}")));
+        }
+        Ok(list)
+    }
+
+    /// 利用者の関数 1 つ。
+    fn function(&mut self, number: u32) -> Result<(), &'static str> {
+        let function = self.function_declaration(number)?;
+        self.tick(function.span)?;
+        let checker = self.checker;
+        self.locals = local_types(checker, self.unit, self.resolution, number).map_err(failed)?;
+        self.returns = checker.function_return(number).ok_or(FAILED)?;
+        let result = match self.returns.clone() {
+            Some(ty) => self.type_name(&ty)?,
+            None => "void".to_string(),
+        };
+        let mut parameters: Vec<String> = self
+            .resource_list(number)?
+            .into_iter()
+            .map(|(declared, _)| declared)
+            .collect();
+        let types = checker.function_params(number).ok_or(FAILED)?;
+        for (parameter, ty) in function.parameters.iter().zip(types) {
+            self.tick(parameter.span)?;
+            let local = self
+                .resolution
+                .declared_local(&parameter.name)
+                .ok_or(FAILED)?;
+            let ty = self.type_name(ty)?;
+            parameters.push(format!("const {ty} v{local}"));
+        }
+        self.out.line(&format!(
+            "static __device__ {result} f{number}({}) {{",
+            parameters.join(", ")
+        ))?;
+        for statement in &function.body.statements {
+            self.statement(statement)?;
+        }
+        self.out.line("}")
+    }
+
+    /// 入口の関数。`var<private>` は宣言の順に先頭で初期値を入れる。
+    fn entry(
+        &mut self,
+        number: u32,
+        name: &str,
+        validated: &ValidatedCompute,
+        variables: &[u32],
+    ) -> Result<(), &'static str> {
+        let function = self.function_declaration(number)?;
+        self.locals =
+            local_types(self.checker, self.unit, self.resolution, number).map_err(failed)?;
+        self.inputs(function)?;
+        self.signature(name, validated)?;
+        for &variable in variables {
+            self.private(variable)?;
+        }
+        for statement in &function.body.statements {
+            if matches!(statement.kind, StatementKind::Return(_)) {
+                return Err(UNSUPPORTED_STATEMENT);
+            }
+            self.statement(statement)?;
+        }
+        self.out.line("}")
+    }
+
+    fn private(&mut self, number: u32) -> Result<(), &'static str> {
+        let Some((ty, spelled)) = self.privates.get(&number).cloned() else {
+            return Ok(());
+        };
+        let Some(Declaration::Variable(variable)) = self.declaration(number) else {
+            return Err(FAILED);
+        };
+        let text = match &variable.initializer {
+            Some(initializer) => self.value(initializer, &ty)?.text,
+            None => zero(&ty),
+        };
+        self.out.line(&format!("  {spelled} p{number} = {text};"))
     }
 
     /// 仮引数が、受ける組み込み値だけであることを照らし、表を作る。
@@ -299,22 +697,20 @@ impl Translator<'_, '_> {
         self.tick(statement.span)?;
         match &statement.kind {
             StatementKind::Let(d) => {
-                let (local, kind) = self.declared(&d.name)?;
-                let value = self.value(&d.initializer, kind)?;
-                self.out.line(&format!(
-                    "  const {} v{local} = {};",
-                    kind.spelled(),
-                    value.text
-                ))
+                let (local, ty) = self.declared(&d.name)?;
+                let spelled = self.type_name(&ty)?;
+                let value = self.value(&d.initializer, &ty)?;
+                self.out
+                    .line(&format!("  const {spelled} v{local} = {};", value.text))
             }
             StatementKind::Variable(d) => {
-                let (local, kind) = self.declared(&d.name)?;
+                let (local, ty) = self.declared(&d.name)?;
+                let spelled = self.type_name(&ty)?;
                 let text = match &d.initializer {
-                    Some(initializer) => self.value(initializer, kind)?.text,
-                    None => kind.zero(),
+                    Some(initializer) => self.value(initializer, &ty)?.text,
+                    None => zero(&ty),
                 };
-                self.out
-                    .line(&format!("  {} v{local} = {text};", kind.spelled()))
+                self.out.line(&format!("  {spelled} v{local} = {text};"))
             }
             // 出力は無い。後の参照が深くならないよう、宣言の順に評価して控える。
             StatementKind::Const(d) => {
@@ -326,7 +722,27 @@ impl Translator<'_, '_> {
             }
             StatementKind::ConstAssert(_) => Ok(()),
             StatementKind::Assignment(a) => self.assignment(a),
+            StatementKind::Call(call) => self.call_statement(call),
+            StatementKind::Return(Some(expression)) => self.return_value(expression),
             _ => Err(UNSUPPORTED_STATEMENT),
         }
+    }
+}
+
+/// スカラー・ベクトル・行列の葉の型。出せない型は `None`。
+fn leaf_kind(ty: &Type) -> Option<Kind> {
+    Kind::of(&Type::Scalar(ty.leaf_scalar()?)).ok()
+}
+
+/// `count` 個の同じ型のメンバー `m<位置>` の並び。
+fn fields(ty: &str, count: usize) -> String {
+    (0..count).map(|i| format!(" {ty} m{i};")).collect()
+}
+
+/// 初期値の無い `var` の字句。
+fn zero(ty: &Type) -> String {
+    match Kind::of(ty) {
+        Ok(kind) => kind.zero(),
+        Err(_) => "{}".to_string(),
     }
 }
