@@ -148,6 +148,7 @@ use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIM
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -9875,6 +9876,23 @@ fn metal_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQue
     }
 }
 
+/// 範囲外のアクセスの鍵に返す値。Metal に、範囲外のアクセスの結果を約束させる API は無い。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const METAL_OUT_OF_BOUNDS_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};
+
+/// 範囲外のアクセスの 5 つの鍵の値（TASK-1590）。ほかの鍵は `None`。
+/// 捕捉の値によらない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_out_of_bounds_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    OUT_OF_BOUNDS_ACCESS_KEYS
+        .contains(&feature)
+        .then_some(METAL_OUT_OF_BOUNDS_QUERY)
+}
+
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
 /// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
 #[cfg(feature = "graphics")]
@@ -9918,6 +9936,8 @@ fn metal_texture_kind_query(
 /// `NATIVE_PORT_NOT_BUILT` を、表を引かずに返す。
 /// パイプラインのコンパイル結果の情報の 5 つの鍵（TASK-1688）も鍵の一覧の外にあり、捕捉の値・probe によらず
 /// `metal_pipeline_compile_info_query` の値を、表を引かずに返す。
+/// 範囲外のアクセスの 5 つの鍵（TASK-1590）も鍵の一覧の外にあり、捕捉の値・probe によらず
+/// `metal_out_of_bounds_query` の値を、表を引かずに返す。
 /// 描画先の用途などのテクスチャの 3 つの鍵も鍵の一覧の外にあり、feature `graphics` のビルドでは
 /// `metal_texture_kind_query` の値を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
@@ -9943,6 +9963,9 @@ fn metal_capability_of(
         return CUSTOM_PORT_AVAILABLE;
     }
     if let Some(q) = metal_pipeline_compile_info_query(feature) {
+        return q;
+    }
+    if let Some(q) = metal_out_of_bounds_query(feature) {
         return q;
     }
     if feature == API_INSTANCE_FROM_CORE {
@@ -10234,6 +10257,147 @@ fn metal_capability_with_ledger(
         feature,
     )
 }
+
+#[cfg(test)]
+mod out_of_bounds_query_tests {
+    //! 範囲外のアクセスの 5 つの鍵の値の確かめ（TASK-1590。どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::capability_extension_key::CAPABILITY_EXTENSION_KEYS;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+    use fandhe_silicon_core::out_of_bounds_access::{
+        BufferOutOfBoundsTier, ImageOutOfBoundsTier, OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+        OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO, OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+        OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO, OUT_OF_BOUNDS_ACCESS_PER_PIPELINE, OutOfBoundsTierInputs,
+        OutOfBoundsTiers, check_out_of_bounds_access_rules,
+    };
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: true,
+                msl_version: None,
+            })
+        };
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    /// 捕捉の値を持ち、製品の問合せと同じ関数で答える能力の口。
+    struct Captured(Option<MetalCapabilitySnapshot>);
+
+    impl Capabilities for Captured {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.query_ex(feature).level
+        }
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            metal_capability_with_ledger(self.0.as_ref(), None, feature)
+        }
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: 0,
+                max_dispatch_dims: [0; 3],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+    }
+
+    /// 5 つの鍵は、捕捉の失敗を含むどの捕捉の値・probe の結果でも `Unsupported`・`NoApi`・根拠なし。
+    #[test]
+    fn out_of_bounds_keys_are_no_api_for_every_capture_and_probe() {
+        let probes = [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+        ];
+        for key in [
+            OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+            OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO,
+            OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
+            OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+            OUT_OF_BOUNDS_ACCESS_PER_PIPELINE,
+        ] {
+            for s in captures() {
+                for probe in &probes {
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), probe.as_ref(), key),
+                        CapabilityQuery {
+                            level: CapabilityLevel::Unsupported,
+                            unsupported_reason: Some(UnsupportedReason::NoApi),
+                            evidence: None,
+                        },
+                        "{key:?} {s:?} {probe:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 5 つの鍵のほかは、鍵の一覧のどの鍵にも値を返さない。
+    #[test]
+    fn out_of_bounds_query_answers_only_its_own_keys() {
+        for &key in FEATURE_QUERY_KEYS.iter().chain(CAPABILITY_EXTENSION_KEYS) {
+            assert_eq!(
+                metal_out_of_bounds_query(key).is_some(),
+                OUT_OF_BOUNDS_ACCESS_KEYS.contains(&key),
+                "{key:?}"
+            );
+        }
+        assert_eq!(metal_out_of_bounds_query(FeatureId("cap:any")), None);
+    }
+
+    /// 規定の階の要求は通り、それより強い階の要求は、その階の鍵の `CapabilityInsufficient`（`actual` は `Unsupported`）で断られる。
+    #[test]
+    fn out_of_bounds_tiers_above_the_baseline_are_refused() {
+        let floors = |pipeline_floor| OutOfBoundsTierInputs {
+            device_default: OutOfBoundsTiers::BASELINE,
+            declared: OutOfBoundsTiers::BASELINE,
+            pipeline_floor,
+            stage_floor: OutOfBoundsTiers::BASELINE,
+        };
+        let refused = |feature| {
+            Err(ContractError::CapabilityInsufficient {
+                feature,
+                required: CapabilityLevel::S2,
+                actual: CapabilityLevel::Unsupported,
+            })
+        };
+        for s in captures() {
+            let caps = Captured(s);
+            assert_eq!(check_out_of_bounds_access_rules(&caps), Ok(()));
+            assert_eq!(floors(OutOfBoundsTiers::BASELINE).check(&caps), Ok(()));
+            assert_eq!(
+                floors(OutOfBoundsTiers {
+                    buffer: BufferOutOfBoundsTier::ZeroOrDiscard,
+                    ..OutOfBoundsTiers::BASELINE
+                })
+                .check(&caps),
+                refused(OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO)
+            );
+            assert_eq!(
+                floors(OutOfBoundsTiers {
+                    image: ImageOutOfBoundsTier::ZeroRead,
+                    ..OutOfBoundsTiers::BASELINE
+                })
+                .check(&caps),
+                refused(OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO)
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod capability_tests {
     //! 能力の表と純粋な関数の確かめ（TASK-173。どの OS でも流れる）。
@@ -41002,6 +41166,39 @@ mod imp {
             let snapshot = capture_capabilities(&device);
             println!("apple_family={:?}", snapshot.apple_family);
             assert!(snapshot.apple_family.is_some());
+        }
+
+        /// 2 つの持ち方の device が、範囲外のアクセスの 5 つの鍵に `Unsupported`・`NoApi` を答え、鍵の値の規則を守る
+        /// （TASK-1590 のポインタ）。問合せだけで、投入はしない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn out_of_bounds_keys_of_an_opened_device_are_no_api() {
+            use fandhe_silicon_core::out_of_bounds_access::{
+                OUT_OF_BOUNDS_ACCESS_KEYS, check_out_of_bounds_access_rules,
+            };
+            assert_eq!(OUT_OF_BOUNDS_ACCESS_KEYS.len(), 5);
+            for ownership in [DeviceOwnership::ProductIndependent, DeviceOwnership::Shared] {
+                let label = format!("{ownership:?}");
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    ownership,
+                    ..compute_request()
+                })
+                .expect("request");
+                assert_eq!(check_out_of_bounds_access_rules(device.as_ref()), Ok(()));
+                for &key in OUT_OF_BOUNDS_ACCESS_KEYS {
+                    assert_eq!(
+                        device.query_ex(key),
+                        CapabilityQuery {
+                            level: CapabilityLevel::Unsupported,
+                            unsupported_reason: Some(UnsupportedReason::NoApi),
+                            evidence: None,
+                        },
+                        "{label} {key:?}"
+                    );
+                    assert_eq!(device.query(key), CapabilityLevel::Unsupported);
+                }
+                device.destroy();
+            }
         }
 
         /// 2 つの持ち方の device で、4 つの鍵の値が独立に読んだ上限に沿い、`query_ex` とも等しい。
