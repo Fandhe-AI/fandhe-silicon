@@ -17,7 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 流れる場所 | `make measure-verify` | `scripts/measure-verify.sh` |
 | 門の枠 | `crates/core` の `parity` の module（TASK-1005 のポインタ。所在は [gemm-test-inputs](gemm-test-inputs.md)） | `crates/core/src/parity/` |
 
-今の値の補い: `crates/core` の `test-support` は、この crate の feature `gemm-gate`（既定で有効）が有効にする。GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`、その試験）はこの feature の裏にあり、単要素の加算（`single_add`・`run_single_element_add_gpu_times`）と `source` は feature 無しで使える。`measure-clock-resolution` は `default-features = false` で依存し、その通常の依存に `test-support` が入らないことを `make measure-verify` が確かめる（feature を外した構成の clippy と試験も流す）。
+今の値の補い: `crates/core` の `test-support` は、この crate の feature `gemm-gate`（既定で有効）が有効にする。GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`、その試験）はこの feature の裏にあり、単要素の加算（`single_add`・`run_single_element_add_gpu_times`）と `source` は feature 無しで使える。`measure-clock-resolution` は `default-features = false` で依存し、その通常の依存に `test-support` が入らないことを `make measure-verify` が確かめる（feature を外した構成の clippy と試験も流す）。性能の run の入口 `run_g5_perf`・`run_g7_perf` も同じ feature の裏にある（[gemm-perf](gemm-perf.md) の「g5・g7 の入口」）。
 
 ## カーネルのソースの取得と照合（2/5）
 

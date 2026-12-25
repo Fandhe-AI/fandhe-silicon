@@ -18,6 +18,8 @@
 | 記録と集計 | `measure/crates/gemm-perf/src/runrecord.rs`・`src/judge.rs`・`src/finished.rs`（完了した回の読み） |
 | g1・g2 の入口 | `baseline-wgpu/crates/gemm-arm/src/device.rs`（`run_g1_perf`）・`src/bridge.rs`（`run_g2_perf`） |
 | 同じく試験 | `baseline-wgpu/crates/gemm-arm/tests/perf_request.rs`・`tests/perf_external.rs`（device が要る） |
+| g5・g7 の入口 | `measure/crates/metal-gemm-arm/src/metal.rs`（`run_g5_perf`・`run_g7_perf`） |
+| 同じく試験 | `measure/crates/metal-gemm-arm/tests/perf_request.rs`・`tests/perf_metal.rs`（device が要る） |
 
 ## 1 セルの枠
 
@@ -306,10 +308,38 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 | 門の入口は検証レイヤーを求める | `gate_entry_still_requires_the_validation_layer` |
 | カーネルの設定が無ければ、device を作る前に `Source` | `missing_kernel_settings_fail_before_the_device` |
 
+## g5・g7 の入口
+
+`run_g5_perf`（`unsafe fn`。実行時に受ける MSL をコンパイルする。呼び出し側の条件は rustdoc の `# Safety`）と `run_g7_perf`（safe。crate の中の MSL から作る metallib）は、枠に渡す `g5`・`g7` の腕。macOS 向けだけで、feature `gemm-gate` の裏。
+用意を 1 回だけして `PerfCounts::total()` 回、前の完了を待ってから次を投入し、`PerfSeries` を返す。
+
+門の入口（`run_g5`・`run_g7`）との違いは、投入が `total()` 回で、C の読み出しは全部の投入の後に 1 回（最後の投入の出力だけを読む）であること。
+`run_g5_perf` は検証レイヤーを求めない（`run_g5` は求める）。
+`run_g5_perf` の断る順は、腕（`UnsupportedCell`）、入力の種類（`DtypeMismatch`）、入力の長さ（`LengthMismatch`）、ソースの受け取り（`SourceMismatch`・`KernelSettingsInvalid`）、device の作成。`run_g7_perf` の用意は `run_g7` と同じ。
+
+| 欄 | 区間 |
+| -- | ---- |
+| `encode_ns` | command buffer の作成の直前から、`commit` の直前まで |
+| `submit_complete_ns` | `commit` の直前から、完了待ちの戻りの直後まで |
+| `gpu_ns` | command buffer の GPU の開始と終了の時刻の差 |
+| `readback_ns` | C のバッファの読み出し。`g7` の M×N への切り出しは含まない |
+
+パイプライン・バッファの作成と入力の書き込みは、どの区間にも入らない。`device_name` は device の名前、`kernel_sha256` は `g5` が流したソース、`g7` が metallib の sha256。
+
+`tests/perf_metal.rs` は ignore の属性付きの `perf_metal_cell` の 1 本で、`run_perf_selected_from_env` に選んだビルドの種類を渡し、選ばれたセルを `g5` か `g7` の入口で流す。
+枠が `Err` を返せば（セルが未選択の場合を含む）失敗する。`T1` の外れでは失敗しない。
+
+| 振る舞い | 対応する試験（`tests/perf_request.rs`） |
+| -------- | ------------------------------------- |
+| `g5` の形の検査（`check_g5_shape`）は検証レイヤーを求めない | `g5_shape_check_does_not_need_the_validation_layer` |
+| 門の検査（`check_g5_request`）は検証レイヤーを求める | `g5_gate_check_still_needs_it` |
+| 別の腕は `UnsupportedCell`、入力の種類の違いは `DtypeMismatch`、別の行の長さは `LengthMismatch` | `g5_shape_check_rejects_other_cells` |
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-core --features test-support --test parity_gemm_perf
 cargo test --manifest-path measure/Cargo.toml -p measure-gemm-perf --locked
 cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count --test perf_external --test perf_request
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-metal-gemm-arm --test unsafe_count --test perf_request
 ```
