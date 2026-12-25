@@ -1130,8 +1130,9 @@ mod device_tests {
         let foreign_buffer = vertices(&other, BufferUsage::STORAGE);
         let foreign_target = color(&other);
         let mut foreign_encoder = other.create_render_encoder(&foreign_target);
-        // この device が拒否の値を持たせた記録先。
-        let mut rejected = device.create_render_encoder(&foreign_target);
+        // この device が拒否の値を持たせた記録先。値は、device の識別子の照らしが返す値と違うものにする。
+        let (_, depth_target) = pair(&device, 32, 1.0);
+        let mut rejected = device.create_render_encoder(&depth_target);
         let mismatch = Err(ContractError::DeviceMismatch);
         assert_eq!(
             device.draw(&mut foreign_encoder, &plain, &buffer, 3),
@@ -1149,10 +1150,12 @@ mod device_tests {
             device.draw(&mut rejected, &foreign_pipeline, &buffer, 3),
             mismatch
         );
-        // 記録先が持つ拒否の値は、表の引きより先に返る。
+        // 記録先が持つ拒否の値は、表の引きより先に、そのまま返る。
         assert_eq!(
             device.draw(&mut rejected, &compute, &unknown_buffer, 3),
-            mismatch
+            Err(ContractError::InvalidArgument(
+                "create_render_encoder: the color render target is a depth target".into()
+            ))
         );
 
         assert_eq!(
@@ -1162,6 +1165,17 @@ mod device_tests {
         assert_eq!(
             device.draw(&mut encoder, &plain, &unknown_buffer, 3),
             invalid("BufferHandle is not in this device's table")
+        );
+        let stale_buffer = BufferHandle::__backend_new(
+            buffer.__backend_generation() + 1,
+            buffer.__backend_id(),
+            device.id,
+            48,
+            BufferUsage::STORAGE,
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &plain, &stale_buffer, 3),
+            invalid("BufferHandle generation does not match this device")
         );
         assert_eq!(
             device.draw(&mut encoder, &transform, &vertex_only, 3),
