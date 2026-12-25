@@ -1028,6 +1028,18 @@ impl QuerySetOps for StubQuerySets {
         Ok(1.0)
     }
 }
+/// 記録先の識別子から、その記録先が使う描画先の識別子の列への表。`RenderEncoder` の破棄時の hook を兼ねる。
+#[cfg(feature = "graphics")]
+#[derive(Default)]
+struct RecordedTargets(Mutex<HashMap<u64, Vec<u64>>>);
+
+#[cfg(feature = "graphics")]
+impl __BackendSharedEncoderCloser for RecordedTargets {
+    fn close(&self, id: u64) {
+        lock(&self.0).remove(&id);
+    }
+}
+
 /// 描画の操作を満たす `GraphicsOps`。`StubDevice` が feature `graphics` のビルドで持つ。
 ///
 /// 入力・配置・形式・大きさは、入力の `WgslWithOptions` の選択のほかは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
@@ -1046,7 +1058,7 @@ impl QuerySetOps for StubQuerySets {
 /// `submit_render` の印は `CommandQueue::poll` で `Complete` になる。
 /// 作っていない描画先・破棄した描画先を渡すと `InvalidArgument` を返す（記録先の生成ではその値を持つ記録先を返す）。
 /// 破棄した描画先を使う記録先を `draw`・`draw_ex`・`submit_render` に渡すと `InvalidArgument` を返す。別の device で作った記録先を `draw`・`draw_ex`・`submit_render` に渡すと `DeviceMismatch` を返す。
-/// `submit_render` に渡さずに捨てた記録先の分の記録は残る（試験用で、後始末の経路は持たない）。
+/// 記録先の分の記録は、`submit_render` に渡したときと、渡さずに捨てたときに消える。
 /// 別の device の描画先の破棄は何もしない。
 #[cfg(feature = "graphics")]
 struct StubGraphics {
@@ -1056,8 +1068,8 @@ struct StubGraphics {
     sequence: Arc<AtomicU64>,
     /// 生きている描画先の識別子。
     targets: Mutex<HashSet<u64>>,
-    /// 記録先の識別子から、その記録先が使う描画先の識別子の列。
-    recorded: Mutex<HashMap<u64, Vec<u64>>>,
+    /// 開いている記録先の表。記録先が hook として `Arc` の複製を持つ。
+    recorded: Arc<RecordedTargets>,
     /// 問合せの組の表。`with_query_sets` で device の表と共有する。
     query_sets: LiveQuerySets,
 }
@@ -1071,7 +1083,7 @@ impl StubGraphics {
             next_serial: AtomicU64::new(1),
             sequence,
             targets: Mutex::new(HashSet::new()),
-            recorded: Mutex::new(HashMap::new()),
+            recorded: Arc::new(RecordedTargets::default()),
             query_sets: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -1166,7 +1178,7 @@ impl StubGraphics {
         let encoder = self.encoder(op);
         if encoder.__backend_rejected().is_none() {
             let ids = targets.iter().map(|t| t.__backend_id()).collect();
-            lock(&self.recorded).insert(encoder.__backend_id(), ids);
+            lock(&self.recorded.0).insert(encoder.__backend_id(), ids);
         }
         encoder
     }
@@ -1202,7 +1214,7 @@ impl StubGraphics {
 
     /// 記録先が使う描画先がすべて生きていることを照らす（破棄済みは `InvalidArgument`）。
     fn check_recorded_live(&self, encoder: &RenderEncoder) -> Result<(), ContractError> {
-        if let Some(ids) = lock(&self.recorded).get(&encoder.__backend_id()) {
+        if let Some(ids) = lock(&self.recorded.0).get(&encoder.__backend_id()) {
             let targets = lock(&self.targets);
             if ids.iter().any(|id| !targets.contains(id)) {
                 return Err(Self::not_live());
@@ -1224,7 +1236,12 @@ impl StubGraphics {
 
     fn encoder(&self, op: &'static str) -> RenderEncoder {
         match self.next() {
-            Some(serial) => RenderEncoder::__backend_new(self.id, serial, self.id),
+            Some(serial) => RenderEncoder::__backend_new_shared(
+                self.id,
+                serial,
+                self.id,
+                self.recorded.clone() as Arc<dyn __BackendSharedEncoderCloser>,
+            ),
             None => RenderEncoder::__backend_new_rejected(self.id, 0, self.id, self.exhausted(op)),
         }
     }
@@ -1571,7 +1588,7 @@ impl GraphicsOps for StubGraphics {
         if encoder.__backend_device_id() != self.id || encoder.__backend_generation() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let recorded = lock(&self.recorded).remove(&encoder.__backend_id());
+        let recorded = lock(&self.recorded.0).remove(&encoder.__backend_id());
         if let Some(ids) = recorded {
             let targets = lock(&self.targets);
             if ids.iter().any(|id| !targets.contains(id)) {
@@ -2591,6 +2608,70 @@ mod tests {
             g.submit_render(encoder, &[]),
             Err(ContractError::InvalidArgument(_))
         ));
+    }
+
+    /// 記録先を捨てると、その記録先の分だけが表から消える。拒否の記録先は表に入らない。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn dropping_a_render_encoder_clears_only_its_own_record() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let t = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let open = || {
+            let mut ids: Vec<u64> = lock(&g.recorded.0).keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        let first = g.create_render_encoder(&t);
+        let second = g.create_render_encoder(&t);
+        let (a, b) = (first.__backend_id(), second.__backend_id());
+        assert_eq!(open(), [a, b]);
+        drop(g.create_render_encoder(&RenderTargetHandle::__backend_new(5, 99, 5)));
+        assert_eq!(open(), [a, b]);
+        drop(first);
+        assert_eq!(open(), [b]);
+        assert!(g.submit_render(second, &[]).is_ok());
+        assert_eq!(open(), []);
+        // device を先に破棄しても、残した記録先は捨てられる。
+        let left = g.create_render_encoder(&t);
+        let table = Arc::clone(&g.recorded);
+        drop(g);
+        assert_eq!(lock(&table.0).len(), 1);
+        drop(left);
+        assert!(lock(&table.0).is_empty());
+    }
+
+    /// 包む型を通して作った記録先も、捨てたときと `submit_render` に渡したときに、中の device の表から消える。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn wrapped_devices_pass_the_encoder_with_its_hook() {
+        type Wrap = fn(Box<dyn Device>) -> Box<dyn Device>;
+        let wraps: &[Wrap] = &[
+            crate::scoped_device::__backend_scoped,
+            #[cfg(feature = "api-validation")]
+            |inner| Box::new(crate::validation_layer::ValidationLayer::new(inner)),
+        ];
+        for wrap in wraps {
+            let stub = StubDevice::new(DeviceRequest {
+                backend: BackendKind::Vulkan,
+                profile: Profile::Graphics,
+                ownership: DeviceOwnership::ProductIndependent,
+            });
+            let table = Arc::clone(&stub.graphics.recorded);
+            let device = wrap(Box::new(stub));
+            let ops = device.graphics().expect("graphics");
+            let target = ops
+                .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+                .expect("target");
+            let dropped = ops.create_render_encoder(&target);
+            let submitted = ops.create_render_encoder(&target);
+            assert_eq!(lock(&table.0).len(), 2);
+            drop(dropped);
+            assert_eq!(lock(&table.0).len(), 1);
+            assert!(ops.submit_render(submitted, &[]).is_ok());
+            assert!(lock(&table.0).is_empty());
+        }
     }
 
     #[cfg(feature = "graphics")]

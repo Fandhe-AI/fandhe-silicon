@@ -175,3 +175,31 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_types
 | 「今の値の補い（base 2f36d3d）」の `graphics_ops_doctest_shape` の行（操作が 23 個） | 23 個 → 必須の操作が 23 個、既定の本体を持つ操作が 2 個（`create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements`）。`compile_fail,E0046` の例は 12 本のまま | `cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctest_shape` |
 | 「device の口と試験用の device（2/4）」の `draw`・`draw_ex` の行（何もせず `Unsupported`） | 要求の列が空の印では同じ。要求の列を持つ印では、照らしの後に列を当て、満たさなければ `CapabilityInsufficient` | `cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pipeline_requirements` |
 | 「今の値の補い（base 2f36d3d）」の `graphics_types` の本数（4 本） | 4 本 → 7 本 | `cargo test -p fandhe-silicon-core --features graphics --test graphics_types` |
+
+## 描画の記録先の破棄の hook（TASK-872）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-872。ポインタのみ）。
+
+`RenderEncoder` は、破棄されると `Drop` で背後実装の hook の `close` に自分の識別子を渡す。hook の trait と持ち方は `CommandEncoder` と同じ物を使う（`crates/core/src/execution/submit.rs` の `__BackendSharedEncoderCloser`・`EncoderCloser`）。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| `__backend_new_shared(generation, id, device_id, closer)` | hook を持つ記録先を作る。`closer` は `Arc<dyn __BackendSharedEncoderCloser>` |
+| `__backend_disarm_closer(&mut self)` | hook を外す。外した後の破棄では `close` を呼ばない |
+| `__backend_new`・`__backend_new_rejected` | hook を持たない記録先を作る。破棄では何も呼ばない |
+| `submit_render` に渡した記録先 | 値で渡るので、渡した先で破棄されるときに `close` が呼ばれる |
+| 識別子 | hook に渡るのは識別子だけ。`CommandEncoder` と同じ値の識別子が出る背後実装は、型ごとに別の hook を渡す |
+| `Debug` | 欄の名前と値を出し、hook は出さない（末尾が `..`） |
+| `StubDevice` | 記録先が使う描画先の表 `RecordedTargets` が hook を兼ね、記録先を捨てたときと `submit_render` に渡したときに、その記録先の分だけを消す |
+| `ScopedDevice`・`ValidationLayer` | 中の device が返した記録先をそのまま返す |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `crates/core/tests/graphics_encoder_closer.rs`（5 本） | 破棄ごとに `close` が 1 回、自分の識別子で呼ばれる。外した後は呼ばれない。`Debug` の形。hook を持つ記録先が `Send + Sync` で、別のスレッドで破棄しても呼ばれる |
+| `stub_device` の `dropping_a_render_encoder_clears_only_its_own_record` | 捨てた記録先と投入した記録先の分だけが表から消え、拒否の記録先は表を変えない。device を先に破棄した後の記録先の破棄も通る |
+| `stub_device` の `wrapped_devices_pass_the_encoder_with_its_hook` | 包む型を通した記録先でも同じ |
+
+```text
+cargo test -p fandhe-silicon-core --features graphics --test graphics_encoder_closer
+cargo test -p fandhe-silicon-core --features test-support,graphics,api-validation --lib stub_device
+```

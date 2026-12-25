@@ -15,7 +15,7 @@ TASK-588 の作業の所在と、本リポの現状の事実を置く。spec の
 | `CommandEncoder` | 同上 | 構造体（フィールド非公開。`Clone` なし。`Drop` で背後実装の hook の `close`。`Send + Sync`） |
 | `CommandQueue` | 同上 | trait |
 | `ImportedSemaphoreHandle` | `crates/core/src/execution.rs` | 構造体（非公開の `id` だけ） |
-| `__BackendEncoderCloser`・`__BackendSharedEncoderCloser` | `submit.rs`（`#[doc(hidden)]`） | 背後実装向けの hook の trait |
+| `__BackendEncoderCloser`・`__BackendSharedEncoderCloser` | `submit.rs`（`#[doc(hidden)]`） | 背後実装向けの hook の trait。共有する版は feature `graphics` の `RenderEncoder` も使う（[graphics-types-supplements.md](graphics-types-supplements.md)） |
 
 `ImportedSemaphoreHandle` の定義を `execution` の直下に置くのは、公開 API の検査（`scripts/public-api-webgpu-check.sh`）が定義のパスを `execution` の中に限るため。
 
