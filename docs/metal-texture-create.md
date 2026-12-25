@@ -308,3 +308,19 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 ## 今の値の補い（base d665536b）
 
 `backend_metal_texture.rs` の試験は 5 本から 7 本になり、macOS の `ignored` は 7 件になる（足した 2 本は `STORAGE_ATOMIC` の作成。TASK-1951。[metal-texture-atomic](metal-texture-atomic.md)）。
+
+## 描画先の用途とマルチサンプルの 3 つの鍵（TASK-1951）
+
+`query` が次の 3 つの鍵に返す値。値は、捕捉の有無と、捕捉した Apple の GPU family の世代で決まる（feature `graphics` のビルド）。
+
+| 鍵 | 世代の下限 | 下限以上 | 下限未満・family なし | 捕捉が無い |
+| -- | ---------- | -------- | --------------------- | ---------- |
+| `TEXTURE_RENDER_ATTACHMENT` | 1 | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_MULTISAMPLE` | 1 | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+| `TEXTURE_TRANSIENT_ATTACHMENT` | 2 | `S2`・`RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` | `S0` |
+
+- `S0` は理由も根拠も持たない
+- feature `graphics` の無いビルドでは、3 つの鍵は表に行の無い鍵の値になる
+- `Profile::ComputeOnly` と `Profile::Graphics` で値を分けない
+- lib の試験は `texture_kind_keys_follow_the_captured_family`
+- device の要る試験は `texture_kind_keys_agree_with_what_create_texture_makes`（`crates/contract/tests/backend_metal_texture.rs`）。2 つのプロファイルで、鍵の答えと、その形のテクスチャを作れるかを照らす
