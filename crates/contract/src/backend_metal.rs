@@ -144,6 +144,7 @@ use fandhe_silicon_core::graphics::{
     validate_copy_target_to_buffer,
 };
 use fandhe_silicon_core::hash::sha256_u64;
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
 };
@@ -195,6 +196,7 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
     TEXFORMAT_STENCIL8,
 };
+use fandhe_silicon_core::value_key::ValueKey;
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use objc2_metal::MTLOrigin;
 
@@ -7957,6 +7959,83 @@ fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bo
     (1..=9).rev().find(|&generation| {
         no_above.is_none_or(|ceiling| generation <= ceiling) && supports(generation)
     })
+}
+
+/// GPU family の世代から、1 組のスレッドの総数の上限を引く。表に無い世代と、family を持たないときは `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn workgroup_invocations_of(apple_family: Option<u8>) -> Option<u32> {
+    match apple_family {
+        Some(2 | 3) => Some(512),
+        Some(4..) => Some(1024),
+        Some(0 | 1) | None => None,
+    }
+}
+
+/// `maxThreadsPerThreadgroup` の x・y・z を `u32` に写す。写せない値と 0 は `DeviceUnavailable`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn workgroup_size_of(read: [usize; 3]) -> Result<[u32; 3], ContractError> {
+    let mut size = [0_u32; 3];
+    for ((slot, value), axis) in size.iter_mut().zip(read).zip(["width", "height", "depth"]) {
+        *slot = u32::try_from(value)
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(|| {
+                ContractError::DeviceUnavailable(format!(
+                    "maxThreadsPerThreadgroup.{axis}: invalid value {value}"
+                ))
+            })?;
+    }
+    Ok(size)
+}
+
+/// 1 組のスレッドの上限の 4 つの鍵に当たれば、値と根拠を返す。ほかの鍵は `None`。
+/// 捕捉が無いとき、`size` が無いときは、その鍵だけ `capture_failed`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_workgroup_limit_of(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    size: Option<[u32; 3]>,
+    key: ValueKey,
+) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    };
+    let answer = |level, evidence, value: u32| {
+        LimitValueQuery::with_value(level, Some(evidence), LimitValue::Integer(u64::from(value)))
+            .unwrap_or(LimitValueQuery::capture_failed())
+    };
+    let axis = if key == LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP {
+        let Some(snapshot) = snapshot else {
+            return Some(LimitValueQuery::capture_failed());
+        };
+        return Some(workgroup_invocations_of(snapshot.apple_family).map_or(
+            UNLISTED_LIMIT_VALUE_QUERY,
+            |v| {
+                answer(
+                    CapabilityLevel::S1,
+                    CapabilityEvidence::StaticVendorTable,
+                    v,
+                )
+            },
+        ));
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X {
+        0
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y {
+        1
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z {
+        2
+    } else {
+        return None;
+    };
+    Some(
+        size.map_or(LimitValueQuery::capture_failed(), |size: [u32; 3]| {
+            answer(
+                CapabilityLevel::S2,
+                CapabilityEvidence::RuntimeApi,
+                size[axis],
+            )
+        }),
+    )
 }
 
 /// family の行が `S2` にならない device で返す値。
@@ -20356,10 +20435,14 @@ mod imp {
             max_dispatch_dims: [u32::MAX; 3],
             max_texture_size: MAX_TEXTURE_SIZE,
         };
+        let threads = device.maxThreadsPerThreadgroup();
+        let workgroup_size =
+            super::workgroup_size_of([threads.width, threads.height, threads.depth])?;
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
         created.ownership = req.ownership;
+        created.workgroup_size = Some(workgroup_size);
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
         }
@@ -20648,6 +20731,10 @@ mod imp {
 
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             self.inner.query_ex(feature)
+        }
+
+        fn query_value(&self, key: super::ValueKey) -> super::LimitValueQuery {
+            self.inner.query_value(key)
         }
 
         fn query_list(
@@ -22097,6 +22184,8 @@ mod imp {
         limits: LimitsTable,
         /// 作るときに捕捉した能力の判定の材料。`None` は捕捉の失敗（差し込みでだけ作られる）。
         capabilities: Option<MetalCapabilitySnapshot>,
+        /// 1 組のスレッドの x・y・z の上限。`request` が作るときに読んで入れる。
+        workgroup_size: Option<[u32; 3]>,
         /// 既定の device。
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         /// コマンドキュー。`submit`・`submit_many` がコマンドバッファをここから 1 つ作る。
@@ -24003,6 +24092,7 @@ mod imp {
                 adapter_name,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
+                workgroup_size: None,
                 device,
                 queue,
                 buffers: Mutex::new(Buffers {
@@ -24841,7 +24931,20 @@ mod imp {
         /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            if let Some(q) = super::metal_workgroup_limit_of(
+                self.capabilities.as_ref(),
+                self.workgroup_size,
+                super::ValueKey(feature.0),
+            ) {
+                return q.query();
+            }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
+        }
+
+        /// 1 組のスレッドの上限の 4 つに値を返す。ほかの鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
+        fn query_value(&self, key: super::ValueKey) -> super::LimitValueQuery {
+            super::metal_workgroup_limit_of(self.capabilities.as_ref(), self.workgroup_size, key)
+                .unwrap_or(super::UNLISTED_LIMIT_VALUE_QUERY)
         }
 
         /// 捕捉した能力の判定の材料と同期の組の表から決める。下位の API を呼ばない。
@@ -39937,6 +40040,53 @@ mod imp {
             println!("apple_family={:?}", snapshot.apple_family);
             assert!(snapshot.apple_family.is_some());
         }
+
+        /// 2 つの持ち方の device で、4 つの鍵の値が独立に読んだ上限に沿い、`query_ex` とも等しい。
+        /// 値を 1 行で標準出力に出す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn workgroup_limits_follow_an_independent_query() {
+            use fandhe_silicon_core::limit_value::LimitValue;
+            use fandhe_silicon_core::value_key::{
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+            };
+            let native = MTLCreateSystemDefaultDevice().expect("default device");
+            let threads = native.maxThreadsPerThreadgroup();
+            let sizes = [
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X, threads.width),
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, threads.height),
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, threads.depth),
+            ];
+            for ownership in [DeviceOwnership::ProductIndependent, DeviceOwnership::Shared] {
+                let label = format!("{ownership:?}");
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    ownership,
+                    ..compute_request()
+                })
+                .expect("request");
+                let total = device.query_value(LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP);
+                println!("workgroup limits ({label}): {total:?} {sizes:?}");
+                assert!(
+                    matches!(total.value(), Some(LimitValue::Integer(512 | 1024))),
+                    "{total:?}"
+                );
+                assert_eq!(
+                    total.query(),
+                    device.query_ex(FeatureId(LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP.0))
+                );
+                for (key, value) in sizes {
+                    let got = device.query_value(key);
+                    assert_eq!(
+                        got.value(),
+                        Some(LimitValue::Integer(u64::try_from(value).expect("limit"))),
+                        "{key:?}"
+                    );
+                    assert_eq!(got.query(), device.query_ex(FeatureId(key.0)), "{key:?}");
+                }
+                device.destroy();
+            }
+        }
     }
 
     #[cfg(test)]
@@ -53754,6 +53904,125 @@ mod pipeline_origin_tests {
                 expected,
                 "{ids:?} {runnable:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod workgroup_limit_tests {
+    //! 1 組のスレッドの上限の 4 つの写しと答え（TASK-1259）。device は要らない。
+
+    use super::*;
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, LIMIT_VALUE_KEYS,
+    };
+
+    const SIZE_KEYS: [ValueKey; 3] = [
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    ];
+
+    fn assert_answer(
+        answer: LimitValueQuery,
+        level: CapabilityLevel,
+        evidence: CapabilityEvidence,
+        value: u64,
+    ) {
+        assert_eq!(answer.value(), Some(LimitValue::Integer(value)));
+        assert_eq!(
+            answer.query(),
+            CapabilityQuery {
+                level,
+                unsupported_reason: None,
+                evidence: Some(evidence),
+            }
+        );
+    }
+
+    #[test]
+    fn values_follow_the_generation_and_the_read_size() {
+        let size = [1024, 512, 256];
+        for (apple_family, invocations) in [
+            (None, None),
+            (Some(1), None),
+            (Some(2), Some(512)),
+            (Some(3), Some(512)),
+            (Some(4), Some(1024)),
+            (Some(9), Some(1024)),
+        ] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family,
+                bc_texture_compression: false,
+                msl_version: None,
+            };
+            let answer = metal_workgroup_limit_of(
+                Some(&snapshot),
+                Some(size),
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP,
+            )
+            .expect("answered key");
+            match invocations {
+                Some(value) => assert_answer(
+                    answer,
+                    CapabilityLevel::S1,
+                    CapabilityEvidence::StaticVendorTable,
+                    value,
+                ),
+                None => assert_eq!(answer, UNLISTED_LIMIT_VALUE_QUERY, "{apple_family:?}"),
+            }
+            for (key, value) in SIZE_KEYS.into_iter().zip(size) {
+                let answer = metal_workgroup_limit_of(Some(&snapshot), Some(size), key)
+                    .expect("answered key");
+                assert_answer(
+                    answer,
+                    CapabilityLevel::S2,
+                    CapabilityEvidence::RuntimeApi,
+                    u64::from(value),
+                );
+            }
+        }
+
+        let answered: Vec<ValueKey> = [LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP]
+            .into_iter()
+            .chain(SIZE_KEYS)
+            .collect();
+        for &key in &answered {
+            assert_eq!(
+                metal_workgroup_limit_of(None, None, key),
+                Some(LimitValueQuery::capture_failed()),
+                "{key:?}"
+            );
+        }
+        let rest: Vec<_> = LIMIT_VALUE_KEYS
+            .iter()
+            .filter(|key| !answered.contains(key))
+            .collect();
+        assert_eq!(rest.len(), 53);
+        for &key in rest {
+            assert_eq!(
+                metal_workgroup_limit_of(None, Some(size), key),
+                None,
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sizes_are_checked() {
+        assert_eq!(workgroup_size_of([1, 2, 3]), Ok([1, 2, 3]));
+        for (index, axis) in ["width", "height", "depth"].into_iter().enumerate() {
+            for bad in [0, usize::MAX] {
+                let mut read = [1, 2, 3];
+                read[index] = bad;
+                match workgroup_size_of(read) {
+                    Err(ContractError::DeviceUnavailable(message)) => {
+                        assert!(message.contains(axis), "{message}")
+                    }
+                    other => panic!("{axis} {bad}: {other:?}"),
+                }
+            }
         }
     }
 }
