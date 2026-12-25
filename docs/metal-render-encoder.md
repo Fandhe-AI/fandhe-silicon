@@ -58,10 +58,11 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | 2 | 描画先 handle の device の識別子が違う | `DeviceMismatch` を持つ記録先（自 device の表は引かない） |
 | 3 | 描画先が自 device の表に無い | `InvalidArgument`（文に操作の名前と `color`）を持つ記録先 |
 | 4 | 描画先が深度の設定を持つ | `InvalidArgument` を持つ記録先 |
-| 5 | `commandBuffer`・`renderCommandEncoderWithDescriptor` が `None`、識別子が尽きた | `BackendFailure`（`op` は失敗した呼び出しの名前）を持つ記録先 |
-| 6 | 成功 | 拒否の値を持たない記録先（世代は駆動の後の世代） |
+| 5 | 開いている記録先が 32 個ある（下の「開いておける数」） | `CapacityExceeded { op: "create_render_encoder", backend: Metal, capacity: 32 }` を持つ記録先 |
+| 6 | `commandBuffer`・`renderCommandEncoderWithDescriptor` が `None`、識別子が尽きた | `BackendFailure`（`op` は失敗した呼び出しの名前）を持つ記録先 |
+| 7 | 成功 | 拒否の値を持たない記録先（世代は駆動の後の世代） |
 
-- 1〜5 は記録先の識別子が 0 で、記録先の表に項目を足さず、描画先の表も変えない。識別子が尽きたときは、開いた encoder に `endEncoding` を呼んでから手放す。
+- 1〜6 は記録先の識別子が 0 で、記録先の表に項目を足さず、描画先の表も変えない。識別子が尽きたときは、開いた encoder に `endEncoding` を呼んでから手放す。
 - ロスト・駆動・ロストの順は `offscreen_target_request` を使い、`create_offscreen_target` と同じ。handle の欄は信じず、表から引いた値だけを使う。
 - 表の錠は、描画先の事実とテクスチャの複製を取り出す間だけ取る。Metal の呼び出しの間は、描画先の表も記録先の表も握らない。
 
@@ -86,6 +87,14 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 - `submit_render` が表から取り除いた記録先は、もう 1 度閉じない（識別子は表に無く、使い回さない）。
 
+### 開いておける数
+
+- 1 つの device で同時に開いておける記録先は 32 個（`MAX_OPEN_RENDER_ENCODERS`）。`create_render_encoder`・`create_render_encoder_with_depth` の合計で数える。
+- `check_render_encoder_room` が、捨てた記録先を閉じた後、Metal の物を作る前に、記録先の表の項目を数える。拒否の値を持つ記録先と、`submit_render` に渡した記録先は、表に無いので数えない。
+- 上限に達しているときの作成は、待たずに `CapacityExceeded`（`op` は呼んだ口の名前）を持つ記録先を返す。表・識別子・開いている記録先は変わらず、確保と計算の投入は続けて使える。
+- その記録先への `draw`・`draw_ex` は同じ `CapacityExceeded` を返す。`submit_render` は、単体試験のビルドでは同じ値を、製品のビルドでは `Unsupported` を返す。
+- 開いている記録先を捨てるか `submit_render` に渡すと、その数だけまた作れる。
+
 ### 描画パスの設定
 
 - 色の添え物 0 は、テクスチャ・読み込み `Clear`・保存 `Store`・消去の色 `DEFAULT_CLEAR_COLOR`（各成分 `f64::from`）。
@@ -109,6 +118,8 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `an_encoder_discarded_while_closing_waits_for_the_next_call` | 閉じる間に捨てた記録先は、次の呼び出しで閉じる |
 | `an_encoder_can_outlive_the_table` | 表を先に手放しても、記録先を捨てられる |
 | `backend_metal_discarded_recordings_are_closed_before_each_command_buffer` | `commandBuffer()` を呼ぶ 2 か所より前と、`release_finished` の先頭で閉じる（字句の検査） |
+| `open_encoders_are_limited_to_thirty_two` | 32 個まで入り、33 個目は `CapacityExceeded` で表も次の識別子も変わらない。取り除くか、捨てて閉じると、また入る |
+| `backend_metal_open_recordings_are_counted_before_anything_is_created` | 捨てた記録先を閉じる、数を照らす、Metal の物を作る、の順と、表に入れる所が 1 か所であること（字句の検査） |
 
 ## `create_render_encoder_with_depth`
 
@@ -123,17 +134,18 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | 3 | 色、深度の順に表を引いて、表に無い | `InvalidArgument`（文に操作の名前と `color` または `depth`）を持つ記録先 |
 | 4 | 組の照らし `check_color_and_depth_targets` に当たる | `InvalidArgument`（文に操作の名前と原因）を持つ記録先 |
 | 5 | 深度の設定を持たない、比較関数を写せない | `InvalidArgument` または `Unsupported` を持つ記録先 |
-| 6 | depth-stencil 状態・command buffer・render encoder の作成が `None`、識別子が尽きた | `BackendFailure` を持つ記録先 |
-| 7 | 成功 | 拒否の値を持たない記録先 |
+| 6 | 開いている記録先が 32 個ある（上の「開いておける数」） | `CapacityExceeded { op: "create_render_encoder_with_depth", backend: Metal, capacity: 32 }` を持つ記録先 |
+| 7 | depth-stencil 状態・command buffer・render encoder の作成が `None`、識別子が尽きた | `BackendFailure` を持つ記録先 |
+| 8 | 成功 | 拒否の値を持たない記録先 |
 
-- 1〜6 は記録先の識別子が 0 で、記録先の表にも描画先の表にも項目を足さない。
+- 1〜7 は記録先の識別子が 0 で、記録先の表にも描画先の表にも項目を足さない。
 
 ### 描画パスの設定
 
 - 色の添え物 0 の消去の色は引数 `clear_color` を `clear_color_f64` で広げた値。読み込み `Clear`・保存 `Store`。
 - 深度の添え物は読み込み `Clear`・保存 `Store`・消去の深度は `clear_value` を `f64::from` で広げた値。
 - depth-stencil 状態の比較関数は描画先の `DepthConfig` から写し、書き込みの許可も同じ。状態は encoder の作成の後に設定する。
-- 作る順は、描画パスの記述子、depth-stencil 状態、command buffer、render encoder、記録先の表への登録。
+- 作る順は、開いている数の照らしの後に、描画パスの記述子、depth-stencil 状態、command buffer、render encoder、記録先の表への登録。
 
 ### 確かめている範囲
 
@@ -161,4 +173,5 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `dropping_the_device_with_open_recordings_is_safe` | 開いている記録先と捨てた記録先を表に残して device を破棄し、その後に記録先を捨てても落ちない |
 | `discarded_recordings_leave_the_table_at_the_next_call` | 捨てた記録先は `allocate`・`submit`・`submit_many`・`poll`・`poll_ex`・`submit_render`・`create_render_encoder` のどれでも表から消え、開いている記録先は残る |
 | `creating_and_submitting_return_after_many_discards` | 記録先を 200 個作っては捨てても、次の作成と計算の投入が戻る（別のスレッドで流し、60 秒を上限にする） |
+| `the_thirty_third_open_recording_is_refused_until_one_is_closed` | 32 個まで作れ、33 個目は 2 つの口とも `CapacityExceeded` で、表は変わらない。確保と計算の投入は戻り、1 つ捨てるか投入するとまた作れる（別のスレッドで流し、60 秒を上限にする） |
 | `submit_render_completes_on_a_created_recording` | 単体試験のビルドでは `submit_render` が投入の印を返し、`poll` が完了になる |

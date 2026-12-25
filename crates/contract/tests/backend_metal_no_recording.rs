@@ -1208,6 +1208,24 @@ fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
     }
 }
 
+/// 開いている記録先の数は、捨てられた記録先を閉じた後、Metal の物を作る前に照らす。表に入れる所は 1 か所だけである。
+#[test]
+fn backend_metal_open_recordings_are_counted_before_anything_is_created() {
+    let body: String = code_lines()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let head = "->Result<RenderEncoder,ContractError>{self.close_discarded_render_encoders();\
+                check_render_encoder_room(op,&self.lock_render_encoders())?;\
+                letdescriptor=MTLRenderPassDescriptor::new();";
+    assert_eq!(body.matches(head).count(), 1);
+    assert_eq!(
+        body.matches("self.lock_render_encoders().try_insert(")
+            .count(),
+        1
+    );
+}
+
 /// 描画の投入も、生存の照らし、投入済みの表と使っている投入の組への登録、確定の順で行う。
 #[test]
 fn backend_metal_render_submission_is_registered_before_the_commit() {

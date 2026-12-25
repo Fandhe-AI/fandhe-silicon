@@ -73,7 +73,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
 | `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 11 本と `pixels` の 6 本は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
 | `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
-| `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`・`refused_and_discarded_recordings_leave_room_for_new_ones`（製品のビルドの動き） | 2（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
+| `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`・`refused_and_discarded_recordings_leave_room_for_new_ones`・`a_recording_over_the_open_limit_refuses_draws_and_leaves_the_device_usable`（製品のビルドの動き） | 3（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
 
 ### `render_submit_device_tests` の 15 本（`target_copies` と `pixels` を除く）
 

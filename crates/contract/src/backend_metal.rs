@@ -3933,6 +3933,29 @@ impl __BackendSharedEncoderCloser for DiscardedRenderEncoders {
     }
 }
 
+/// device ごとに、同時に開いておける描画の記録先の数。
+#[cfg(feature = "graphics")]
+const MAX_OPEN_RENDER_ENCODERS: u32 = 32;
+
+/// 記録先の表に、もう 1 つ入れてよいかを照らす。上限に達していれば `CapacityExceeded` で、表は変えない。
+///
+/// `MetalDevice::new_render_recording` が、捨てられた記録先を閉じた後、Metal の物を作る前に呼ぶ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_render_encoder_room<T>(
+    op: &'static str,
+    table: &TargetTable<T>,
+) -> Result<(), ContractError> {
+    if table.map.len() < MAX_OPEN_RENDER_ENCODERS as usize {
+        return Ok(());
+    }
+    Err(ContractError::CapacityExceeded {
+        op,
+        backend: BackendKind::Metal,
+        capacity: MAX_OPEN_RENDER_ENCODERS,
+    })
+}
+
 /// 描画先の作成の入力を、下位の呼び出しの前に照らし、色と深度のバイト数を返す。
 ///
 /// 大きさの検査 `validate_offscreen_target_size`（`docs/offscreen-target-check.md`。TASK-374）、色のバイト数、
@@ -6517,6 +6540,40 @@ mod offscreen_target_tests {
         assert_eq!(*weak.upgrade().unwrap().ids.lock().unwrap(), [1]);
         drop(second);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// 開いている記録先は 32 個まで。33 個目は `CapacityExceeded` で、表も次の識別子も変わらない。投入で取り除くか、
+    /// 捨てて閉じると、その数だけまた入る。捨てただけで閉じていない記録先は数える。
+    #[test]
+    fn open_encoders_are_limited_to_thirty_two() {
+        let op = "create_render_encoder";
+        let full = Err(ContractError::CapacityExceeded {
+            op,
+            backend: BackendKind::Metal,
+            capacity: 32,
+        });
+        let discarded = Arc::new(DiscardedRenderEncoders::default());
+        let table = Mutex::new(TargetTable::new());
+        let room = || check_render_encoder_room(op, &table.lock().unwrap());
+        for id in 1..=32 {
+            assert_eq!(room(), Ok(()), "{id}");
+            assert_eq!(table.lock().unwrap().insert('a'), Some(id));
+        }
+        let ids = listed(&table);
+        assert_eq!(room(), full);
+        assert_eq!(room(), full);
+        assert_eq!(listed(&table), ids);
+        assert_eq!(table.lock().unwrap().next_id, 33);
+        // 投入で取り除く。
+        assert_eq!(table.lock().unwrap().remove(1), Some('a'));
+        assert_eq!(room(), Ok(()));
+        assert_eq!(table.lock().unwrap().insert('b'), Some(33));
+        assert_eq!(room(), full);
+        // 捨てる。
+        drop(encoder(&discarded, 2));
+        assert_eq!(room(), full);
+        assert_eq!(closed(&discarded, &table), ['a']);
+        assert_eq!(room(), Ok(()));
     }
 
     /// 使っている投入の組と `Counted` を持つ、破棄の試験の資源。
@@ -20437,7 +20494,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{
         DEFAULT_CLEAR_COLOR, DiscardedRenderEncoders, TargetFacts, TargetRole, TargetTable,
-        check_color_and_depth_targets, check_color_target,
+        check_color_and_depth_targets, check_color_target, check_render_encoder_room,
         checked_target::{CheckedTarget, TargetFormat},
         clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,
         resolve_render_target,
@@ -27135,7 +27192,8 @@ mod imp {
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
         ///
-        /// 先に、捨てられた記録先を閉じて command buffer を手放す。投入も確定もせず、encoder は開いたまま表に置く
+        /// 先に、捨てられた記録先を閉じて command buffer を手放し、開いている数を照らす（`check_render_encoder_room`）。照らしてから
+        /// 登録するまでに表へ入れる所は無い（device はほかのスレッドから使えない）。投入も確定もせず、encoder は開いたまま表に置く
         /// （捨てられた記録先は `close_discarded_render_encoders` が、表に残る記録先は `Drop` が閉じる。`submit_render` は `take_render_recording` で取り除いて閉じる）。
         /// 失敗した場合は、作った資源を落とす。開いた encoder は `endEncoding` を呼んでから落とす。
         fn new_render_recording(
@@ -27148,6 +27206,7 @@ mod imp {
             depth: Option<DepthAttachmentInput>,
         ) -> Result<RenderEncoder, ContractError> {
             self.close_discarded_render_encoders();
+            check_render_encoder_room(op, &self.lock_render_encoders())?;
             let descriptor = MTLRenderPassDescriptor::new();
             let attachment = color_attachment_zero(&descriptor);
             attachment.setTexture(Some(&color));
@@ -35969,6 +36028,75 @@ mod imp {
                 .recv_timeout(std::time::Duration::from_secs(60))
                 .expect("creation and submission must return after many discards");
             assert_eq!(left, 0);
+        }
+
+        /// 32 個まで開けて、33 個目は 2 つの口とも `CapacityExceeded`。表・識別子・開いている記録先は変わらず、計算の投入と確保は
+        /// 戻る。1 つ捨てるか投入すると、また 1 つ作れる。別のスレッドで流し、時間の上限で失敗にする。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_thirty_third_open_recording_is_refused_until_one_is_closed() {
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let device = new_graphics_device();
+                let (color, depth) = depth_pair(&device, 64);
+                let mut open: Vec<RenderEncoder> = (0..16)
+                    .flat_map(|_| {
+                        [
+                            device.create_render_encoder(&color),
+                            device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]),
+                        ]
+                    })
+                    .collect();
+                let assert_full = || {
+                    let before = state(&device);
+                    for (op, refused) in [
+                        (
+                            "create_render_encoder",
+                            device.create_render_encoder(&color),
+                        ),
+                        (
+                            "create_render_encoder_with_depth",
+                            device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]),
+                        ),
+                    ] {
+                        let full = ContractError::CapacityExceeded {
+                            op,
+                            backend: BackendKind::Metal,
+                            capacity: 32,
+                        };
+                        assert_eq!(refused.__backend_rejected(), Some(&full));
+                        assert_eq!(refused.__backend_id(), 0);
+                        assert_eq!(device.submit_render(refused, &[]), Err(full));
+                    }
+                    assert_eq!(state(&device), before);
+                };
+                for (id, encoder) in (1..).zip(&open) {
+                    assert_eq!(encoder.__backend_rejected(), None);
+                    assert_eq!(encoder.__backend_id(), id);
+                }
+                assert_eq!((state(&device).0, state(&device).1), (32, 33));
+                assert_full();
+                for encoder in &open {
+                    assert!(device.recorded_encoder(encoder).is_some());
+                }
+                device.allocate(16, BufferUsage::STORAGE).expect("allocate");
+                let token = device.submit(device.create_encoder(), &[]).expect("submit");
+                while device.poll(token) != CompletionState::Complete {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                drop(open.pop());
+                let again = device.create_render_encoder(&color);
+                assert_eq!(again.__backend_id(), 33);
+                assert_full();
+                device.submit_render(again, &[]).expect("submit_render");
+                open.push(device.create_render_encoder(&color));
+                assert_eq!(open.last().map(RenderEncoder::__backend_id), Some(34));
+                assert_full();
+                done.send(()).expect("send");
+            });
+            finished
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("every call must return while the limit is reached");
         }
 
         #[test]
