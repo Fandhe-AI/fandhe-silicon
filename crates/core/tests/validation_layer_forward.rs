@@ -314,6 +314,30 @@ fn a_checked_set_passes_through_the_layer_unchanged() {
     );
 }
 
+/// 束縛の組の番号・組・動的なオフセットは、値も順も変わらずに中へ届く。
+#[cfg(feature = "graphics")]
+#[test]
+fn a_bind_group_and_its_offsets_pass_through_the_layer_unchanged() {
+    use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
+    use fandhe_silicon_core::graphics::RenderEncoder;
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let layout = BindGroupLayout::__backend_new(17, &BindGroupLayoutDescriptor::new(&[]));
+    let group = BindGroup::__backend_new(17, &layout, &[]);
+    let gfx = device.graphics().expect("graphics");
+    gfx.set_bind_group(
+        &mut RenderEncoder::__backend_new(1, 1, 1),
+        3,
+        &group,
+        &[512, 256],
+    )
+    .unwrap();
+    assert_eq!(*ops.borrow(), ["set_bind_group"]);
+    assert_eq!(*args.borrow(), [3, 17, 512, 256]);
+}
+
 // DEV-174
 #[test]
 fn an_inner_error_is_returned_unchanged() {
@@ -378,7 +402,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let device = ValidationLayer::new(Box::new(inner));
     let rows = interop_and_graphics_failable();
     let expected_rows = 8 * usize::from(cfg!(feature = "ext-interop"))
-        + 27 * usize::from(cfg!(feature = "graphics"));
+        + 28 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
         gets.borrow_mut().clear();

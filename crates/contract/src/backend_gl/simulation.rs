@@ -4,7 +4,7 @@
 //! WGL の呼び出しの名前と失敗の番号も Windows 以外で使える（`wgl` のコード自体は Windows だけでコンパイルされる）。
 //! 呼び出しは `Simulation::call_with` を通る。失敗を差し込んだ呼び出しは値を作らずに失敗の番号を返し、
 //! ほかの呼び出しは表の値をそのまま返す。どちらも記録に残る。
-//! 回ごとに変わる値（GL のエラー・sync object の状態・query の結果）は、`Simulation::answering` で渡した順に `Simulation::answer` が返す。
+//! 回ごとに変わる値（GL のエラー・作った物の名前・sync object の状態・query の結果）は、`Simulation::answering` で渡した順に `Simulation::answer` が返す。
 
 #![forbid(unsafe_code)]
 
@@ -44,6 +44,16 @@ calls! {
         GetStringi = "glGetStringi",
         GetIntegerv = "glGetIntegerv",
         GetError = "glGetError",
+        PixelStorei = "glPixelStorei",
+        GenVertexArrays = "glGenVertexArrays",
+        BindVertexArray = "glBindVertexArray",
+        DeleteVertexArrays = "glDeleteVertexArrays",
+        GenBuffers = "glGenBuffers",
+        BindBuffer = "glBindBuffer",
+        BufferData = "glBufferData",
+        DeleteBuffers = "glDeleteBuffers",
+        GenFramebuffers = "glGenFramebuffers",
+        DeleteFramebuffers = "glDeleteFramebuffers",
         GetSynciv = "glGetSynciv",
         ClientWaitSync = "glClientWaitSync",
         GetQueryObjectuiv = "glGetQueryObjectuiv",

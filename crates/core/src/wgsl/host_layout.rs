@@ -210,6 +210,14 @@ impl HostLayout {
     /// 実行時の長さのメンバーが最後でない・`@size` が付く・配列でない場合は拒む。
     /// uniform の規則に外れても組み立ては通り、[`check_host_layout`] が返す。
     pub fn structure(members: &[StructMember]) -> Result<Self, ContractError> {
+        Self::arrange(members, &mut |_| {})
+    }
+
+    /// [`Self::structure`] の本体。メンバーの offset を宣言の順に `placed` へ渡す。
+    fn arrange(
+        members: &[StructMember],
+        placed: &mut dyn FnMut(u32),
+    ) -> Result<Self, ContractError> {
         let layout_error = || reject(Kind::Struct, Rule::Layout);
         if members.is_empty() {
             return Err(layout_error());
@@ -243,6 +251,7 @@ impl HostLayout {
                 return Err(layout_error());
             }
             let offset = round_up(eff_align, end).ok_or_else(layout_error)?;
+            placed(offset);
             end = match eff_size {
                 Some(s) => offset
                     .checked_add(s)
@@ -300,6 +309,13 @@ impl HostLayout {
     pub(super) const fn min_size(&self) -> u64 {
         self.min_size
     }
+}
+
+/// 構造体のメンバーの offset（バイト、宣言の順）。拒否は [`HostLayout::structure`] と同じ。
+pub(super) fn member_offsets(members: &[StructMember]) -> Result<Vec<u32>, ContractError> {
+    let mut offsets = Vec::with_capacity(members.len());
+    HostLayout::arrange(members, &mut |offset| offsets.push(offset))?;
+    Ok(offsets)
 }
 
 /// 組み立てた値がアドレス空間の規則に合うかを照らす。

@@ -1,8 +1,12 @@
-//! feature `test-support` と `graphics` の試験用の device で、描画パスの状態を設定する 8 操作の返しを
+//! feature `test-support` と `graphics` の試験用の device で、描画パスの状態を設定する 8 操作と束縛の組を設定する操作の返しを
 //! 公開のパスだけで確かめる統合テスト（TASK-838）。
 //!
 //! `backend` は `BackendKind::Vulkan`、所有形態は `DeviceOwnership::ProductIndependent` に固定する。
 
+use fandhe_silicon_core::binding::{
+    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration, BindingType,
+    BufferBindingType, ShaderStageSet,
+};
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -187,5 +191,97 @@ fn pass_state_ops_reject_encoder_of_another_device() {
             matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name),
             "{name}"
         );
+    }
+}
+
+/// `device_id` の device の配置。番号 0 に、動的なオフセットを持つ uniform の宣言が 1 つある。
+fn bind_layout(device_id: u64) -> BindGroupLayout {
+    let ty = BindingType::buffer_with_dynamic_offset(BufferBindingType::Uniform);
+    let declarations = [BindingDeclaration::new(0, ShaderStageSet::VERTEX, ty)];
+    BindGroupLayout::__backend_new(device_id, &BindGroupLayoutDescriptor::new(&declarations))
+}
+
+fn is_bind_group_unsupported(r: &Result<(), ContractError>) -> bool {
+    matches!(
+        r,
+        Err(ContractError::Unsupported {
+            op: "set_bind_group",
+            backend: BackendKind::Vulkan,
+        })
+    )
+}
+
+// REND-51
+/// どの番号と動的なオフセットの並びでも受理せず `Unsupported` を返し、記録先はその後も投入へ渡せる。
+#[test]
+fn set_bind_group_is_unsupported_on_a_live_encoder() {
+    let d = device();
+    let g = d.graphics().expect("graphics");
+    let t = target(d.as_ref());
+    let mut enc = g.create_render_encoder(&t);
+    let layout = bind_layout(d.generation());
+    let group = BindGroup::__backend_new(d.generation(), &layout, &[]);
+    let offsets: [&[u32]; 4] = [&[], &[256], &[1], &[0, u32::MAX]];
+    for index in [0, 1, u32::MAX] {
+        for dynamic_offsets in offsets {
+            let r = g.set_bind_group(&mut enc, index, &group, dynamic_offsets);
+            assert!(
+                is_bind_group_unsupported(&r),
+                "{index} {dynamic_offsets:?}: {r:?}"
+            );
+        }
+    }
+    assert!(g.submit_render(enc, &[]).is_ok());
+}
+
+/// 組か、組の配置のどちらかが別の device のものなら `DeviceMismatch`。
+#[test]
+fn set_bind_group_rejects_a_group_or_a_layout_of_another_device() {
+    let a = device();
+    let b = device();
+    assert_ne!(a.generation(), b.generation());
+    let g = a.graphics().expect("graphics");
+    let t = target(a.as_ref());
+    let mut enc = g.create_render_encoder(&t);
+    let own = bind_layout(a.generation());
+    let foreign = bind_layout(b.generation());
+    for group in [
+        BindGroup::__backend_new(b.generation(), &own, &[]),
+        BindGroup::__backend_new(a.generation(), &foreign, &[]),
+        BindGroup::__backend_new(b.generation(), &foreign, &[]),
+    ] {
+        let r = g.set_bind_group(&mut enc, 0, &group, &[0]);
+        assert_eq!(r, Err(ContractError::DeviceMismatch));
+    }
+    let group = BindGroup::__backend_new(a.generation(), &own, &[]);
+    let r = g.set_bind_group(&mut enc, 0, &group, &[0]);
+    assert!(is_bind_group_unsupported(&r), "{r:?}");
+}
+
+/// 記録先の照らしが先で、使えない記録先では組を見ずにその記録先の答えを返す。
+#[test]
+fn set_bind_group_checks_the_encoder_before_the_group() {
+    let a = device();
+    let b = device();
+    let ga = a.graphics().expect("graphics");
+    let gb = b.graphics().expect("graphics");
+    let own = bind_layout(a.generation());
+    let foreign = bind_layout(b.generation());
+    let own_group = BindGroup::__backend_new(a.generation(), &own, &[]);
+    let foreign_group = BindGroup::__backend_new(b.generation(), &foreign, &[]);
+
+    let target_a = target(a.as_ref());
+    let mut destroyed = ga.create_render_encoder(&target_a);
+    ga.destroy_offscreen_target(target_a);
+    let target_b = target(b.as_ref());
+    let mut rejected = ga.create_render_encoder(&target_b);
+    let mut other = gb.create_render_encoder(&target_b);
+    for group in [&own_group, &foreign_group] {
+        let r = ga.set_bind_group(&mut destroyed, 0, group, &[0]);
+        assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+        let r = ga.set_bind_group(&mut rejected, 0, group, &[0]);
+        assert_eq!(r, Err(ContractError::DeviceMismatch));
+        let r = ga.set_bind_group(&mut other, 0, group, &[0]);
+        assert_eq!(r, Err(ContractError::DeviceMismatch));
     }
 }

@@ -191,3 +191,45 @@ make build-profiles
 | (5) | `compile_fail,E0382`（`graphics.rs:652`）が 1 passed。`graphics.rs` の `compile_fail,E0382` は 538・652 行目の 2 つ → `graphics.rs:1014` が 1 passed。2 つは 856・1014 行目 | `grep -n 'compile_fail,E0382' crates/core/src/graphics.rs`、`cargo test -p fandhe-silicon-core --features graphics --doc submit_render` |
 | (6) | `impl` は `stub_device.rs:781`。`stub_device.rs` の `fn set_` は 8 本（874・886・901・916・929・941・953・965 行目）→ `impl` は `:782`。8 本は 875・887・902・917・930・942・954・966 行目。`graphics_types.rs:21` と `graphics_types.rs` の `fn set_` の 8 本（99・107・118・129・138・146・154・162 行目）は変わらない | `grep -n 'impl GraphicsOps for' crates/core/src/stub_device.rs`、`awk '/impl GraphicsOps for StubGraphics/{f=1;next} f && /^}/{exit} f && /^    fn set_/{print NR}' crates/core/src/stub_device.rs`、`grep -n 'fn set_' crates/core/tests/graphics_types.rs` |
 | (7)・(10) | `graphics_pass_stub` は 6 passed → 6 passed。`graphics_pass_types` は 9 passed のまま | `cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pass_stub`、`... --test graphics_pass_types` |
+
+## 束縛の組と動的なオフセットを設定する操作
+
+### 所在
+
+| 内容 | 場所 |
+| ---- | ---- |
+| 必須の操作 `set_bind_group`（既定の本体は無い） | `crates/core/src/graphics.rs` の `GraphicsOps` |
+| 試験用の device の返し | `crates/core/src/stub_device.rs` の `StubGraphics` |
+| 包む層の転送 | `crates/core/src/scoped_device/graphics.rs`・`crates/core/src/validation_layer/graphics.rs` |
+| Metal・Vulkan の返し | `crates/contract/src/backend_metal.rs`・`crates/contract/src/backend_vulkan/graphics.rs` |
+
+署名は `(&self, &mut RenderEncoder, index: u32, &BindGroup<'_>, dynamic_offsets: &[u32]) -> Result<(), ContractError>`。
+`dynamic_offsets` は、配置の中で動的なオフセットを持つ宣言の、束縛の番号の昇順の並び。並びを配置とバッファの長さに照らす関数は [binding-layout-limits-check.md](binding-layout-limits-check.md) の `validate_dynamic_offsets`。
+
+### 返し
+
+| 口 | 返し |
+| -- | ---- |
+| 試験用の device | 記録先（拒否の値・別の device・破棄した描画先）、組と組の配置の device の識別子（違えば `DeviceMismatch`）の順に照らし、通れば `Unsupported`。番号・組の項目・`dynamic_offsets` の値は照らさない |
+| Metal・Vulkan | 引数を照らさず `Unsupported { op: "set_bind_group", .. }`。値は下位の API に渡らない |
+| CUDA | `Device::graphics()` が `None` なので口が無い |
+| 検証の層 | 中の device へ 1 回渡す。組の中のバッファの用途は照らさない |
+
+### 試験
+
+| 試験 | ファイル | 確かめること |
+| ---- | -------- | ------------ |
+| `bind_group_op_signature_has_listed_types` | `crates/core/tests/graphics_pass_types.rs` | 引数と戻り値の型 |
+| `set_bind_group_is_unsupported_on_a_live_encoder` | `crates/core/tests/graphics_pass_stub.rs` | どの番号と並びでも `Unsupported`。記録先は投入へ渡せる |
+| `set_bind_group_rejects_a_group_or_a_layout_of_another_device` | 同上 | 組・配置のどちらかが別の device なら `DeviceMismatch` |
+| `set_bind_group_checks_the_encoder_before_the_group` | 同上 | 使えない記録先の答えが、組の答えより先に返る |
+
+`crates/core/tests/scoped_device_forward.rs` の描画の操作の試験と、`validation_layer_forward.rs` の `a_bind_group_and_its_offsets_pass_through_the_layer_unchanged` が、番号・組・並びが中の device へ変わらずに届くことを確かめる。
+
+```sh
+cargo test -p fandhe-silicon-core --features graphics --test graphics_pass_types --test graphics_ops_doctest_shape --test graphics_types
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pass_stub
+cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test validation_layer_forward
+cargo test -p fandhe-silicon-core --features graphics --doc graphics
+make doctest-error-code-check
+```

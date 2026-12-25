@@ -9,6 +9,7 @@
 //! `check_custom_ports` は custom の 3 つの行の鍵の値の検査（TASK-2929 のポインタ）で、同じく背後実装の試験から呼べる。
 //! `check_render_custom_ports` は描画パイプラインと描画パスの 2 つの custom の鍵の値の検査（TASK-867 のポインタ）で、同じく背後実装の試験から呼べる。
 //! `check_instance_custom_ports` は adapter と instance の 4 つの custom の鍵の値の検査（TASK-2929 のポインタ）で、同じく背後実装の試験から呼べる。
+//! `check_binding_custom_ports` は束縛の組・束縛の組の配置・パイプラインの配置の 3 つの custom の鍵の値の検査（TASK-430 のポインタ）で、同じく背後実装の試験から呼べる。
 //! `check_native_ports` は鍵と値の組を渡して呼ぶ検査（TASK-198 のポインタ）で、背後実装の試験から行を渡して使う。
 //! 製品の経路からは使わない。ここに出てくる名前は仮で、列挙・device の本物の口が入る段
 //! （TASK-157 のポインタ）で形を合わせる。
@@ -19,11 +20,13 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::capability::{
-    API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
+    API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_BIND_GROUP_AS_CUSTOM,
+    API_BIND_GROUP_LAYOUT_AS_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
-    API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM, CORE_PORT_UNSUPPORTED,
-    CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
-    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_PIPELINE_LAYOUT_AS_CUSTOM, API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM,
+    CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery,
+    FeatureId, LimitsTable, NATIVE_PORT_NO_API, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT,
+    WEBGPU_PORT_UNSUPPORTED,
 };
 use crate::error::ContractError;
 
@@ -216,7 +219,7 @@ pub enum CapabilityRuleViolation {
         /// `query_ex` が返した値。
         query: CapabilityQuery,
     },
-    /// custom の口の行の値が決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）と違う。
+    /// custom の口の行の値が決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`・`NATIVE_PORT_NO_API`）と違う。
     CustomPortMismatch {
         /// 検査した機能。
         feature: FeatureId,
@@ -363,6 +366,36 @@ pub fn check_instance_custom_ports<D: Capabilities + ?Sized>(
         let level = device.query(feature);
         let query = device.query_ex(feature);
         if level != CUSTOM_PORT_AVAILABLE.level || query != CUSTOM_PORT_AVAILABLE {
+            violations.push(CapabilityRuleViolation::CustomPortMismatch {
+                feature,
+                level,
+                query,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// 束縛の組・束縛の組の配置・パイプラインの配置の 3 つの custom の鍵が、`query` でも `query_ex` でも
+/// `NATIVE_PORT_NO_API`（口が無い行の値）を返すことを確かめる。背後実装に依らない共通の検査。
+///
+/// 違反は鍵ごとに `CapabilityRuleViolation::CustomPortMismatch` として全部集めて返す。
+pub fn check_binding_custom_ports<D: Capabilities + ?Sized>(
+    device: &D,
+) -> Result<(), Vec<CapabilityRuleViolation>> {
+    let mut violations = Vec::new();
+    for feature in [
+        API_BIND_GROUP_AS_CUSTOM,
+        API_BIND_GROUP_LAYOUT_AS_CUSTOM,
+        API_PIPELINE_LAYOUT_AS_CUSTOM,
+    ] {
+        let level = device.query(feature);
+        let query = device.query_ex(feature);
+        if level != NATIVE_PORT_NO_API.level || query != NATIVE_PORT_NO_API {
             violations.push(CapabilityRuleViolation::CustomPortMismatch {
                 feature,
                 level,
