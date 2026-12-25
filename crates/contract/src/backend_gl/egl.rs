@@ -847,6 +847,19 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "attributes.last() == Some(&EGL_CONFIG_NONE)")]
+    fn attributes_that_do_not_end_in_egl_none_are_not_passed() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = Display {
+            raw: DISPLAY,
+            _connection: PhantomData,
+        };
+        let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
+        // 長さは奇数で、末尾だけが違う。渡す範囲の後の `EGL_NONE` は、検査が抜けても模擬の読み取りが止まる位置。
+        let _ = egl.choose_config(&[0x3033, 0x1, 0x3033, EGL_CONFIG_NONE][..3]);
+    }
+
+    #[test]
     fn a_library_that_does_not_exist_is_not_opened() {
         // SAFETY: この名前のライブラリは無いので、走るコードは無い。
         let opened = unsafe { Functions::open("libfandhe-silicon-does-not-exist.so") };

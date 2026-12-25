@@ -62,7 +62,7 @@
 | `open` | ライブラリを開き、経路を選んで display を得て、初期化して config を選ぶ | — |
 
 - 試験は模擬の関数ポインタを使い、EGL のライブラリを開かない
-- `eglChooseConfig` に渡す並びは、名前と値の組の後が `EGL_NONE` のものだけで、違えば panic する（`attributes_that_end_in_the_place_of_a_value_are_not_passed`）
+- `eglChooseConfig` に渡す並びは、名前と値の組の後が `EGL_NONE` のものだけで、違えば panic する（`attributes_that_end_in_the_place_of_a_value_are_not_passed`・`attributes_that_do_not_end_in_egl_none_are_not_passed`）
 - 経路と接続の種類が合わないとき、`eglGetPlatformDisplay` が無いときは、呼ばずに失敗を返す（`a_missing_platform_function_or_another_window_system_is_not_called`）
 
 ## GL の関数の表と印
