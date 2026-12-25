@@ -77,6 +77,8 @@ mod query;
 mod render_encoder;
 #[cfg(feature = "graphics")]
 mod render_pipeline;
+#[cfg(test)]
+mod resource_report_device_tests;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
 mod shader_arith;
@@ -95,6 +97,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ash::vk;
+#[cfg(test)]
+use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
@@ -132,6 +136,8 @@ use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
+
+use crate::resource_ledger::{BlockLedger, ResourceCounts};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Vulkan;
@@ -1310,14 +1316,13 @@ impl<B> ReusePool<B> {
         self.entries
     }
 
-    /// 全部を取り出す。device の破棄の前、または確保の数の上限に届いたときに呼ぶ。
-    fn drain(&mut self) -> Vec<B> {
+    /// 全部を番号つきで取り出す。device の破棄の前、または確保の数の上限に届いたときに呼ぶ。
+    fn drain(&mut self) -> Vec<(u64, B)> {
         self.entries = 0;
         self.bytes = 0;
         std::mem::take(&mut self.ready)
             .into_values()
             .flatten()
-            .map(|(_, buffer)| buffer)
             .collect()
     }
 }
@@ -1346,6 +1351,8 @@ struct RawBuffer {
     mapped: NonNull<u8>,
     /// マップした領域のうち、この背後実装が読み書きするバイト数（確保の長さ）。
     len: usize,
+    /// `memory` の確保で `vkAllocateMemory` に渡した大きさ。
+    memory_bytes: u64,
 }
 
 impl RawBuffer {
@@ -1477,6 +1484,8 @@ struct Buffers {
     queries: query::QuerySetTable,
     /// 解決先のバッファの、解決の投入の完了を確かめたかの台帳。
     resolves: ResolveLedger,
+    /// バッファのために確保して、まだ返していない `VkDeviceMemory` の台帳。鍵は `BufferEntry::slot`。
+    blocks: BlockLedger,
 }
 
 impl Buffers {
@@ -3324,6 +3333,8 @@ struct VulkanDevice {
     /// 試験のビルドだけにある、行き先が `Native` の項目を native の資源として手放した回数の計数。
     #[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
     native_destroy_calls: AtomicU64,
+    /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
+    counts: ResourceCounts,
     /// 1 回の `vkAllocateMemory` の上限。`open_device` が `limits` と一緒に捕捉する。
     max_memory_allocation_size: u64,
     /// 同時に生きる `VkDeviceMemory` の数の上限（`maxMemoryAllocationCount`）。`open_device` が捕捉する。
@@ -3515,7 +3526,7 @@ impl Drop for VulkanDevice {
                     .unwrap_or_else(PoisonError::into_inner),
                 leak,
             );
-            for raw in pooled {
+            for (_, raw) in pooled {
                 destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
             }
         }
@@ -3979,6 +3990,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         native_allocation_calls: AtomicU64::new(0),
         #[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
         native_destroy_calls: AtomicU64::new(0),
+        counts: ResourceCounts::default(),
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
@@ -4289,9 +4301,13 @@ impl MemoryOps for VulkanDevice {
                 self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                 let raw = self.create_raw_buffer(byte_len, usage)?;
                 buffers.next_slot = slot;
+                buffers
+                    .blocks
+                    .record_new(&self.counts, slot, raw.memory_bytes);
                 (slot, raw)
             }
         };
+        self.counts.record_allocated();
         buffers.map.insert(
             id,
             BufferEntry {
@@ -4395,6 +4411,7 @@ impl MemoryOps for VulkanDevice {
         let Some(entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
             return;
         };
+        self.counts.record_freed();
         match plan_release(entry.last_submission, |sequence| {
             self.submission_unfinished(sequence)
         }) {
@@ -4427,6 +4444,7 @@ impl VulkanDevice {
         let Some(mut entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
             return;
         };
+        self.counts.record_freed();
         entry.release_to = ReleaseTo::Native;
         match plan_release(entry.last_submission, |sequence| {
             self.submission_unfinished(sequence)
@@ -4452,9 +4470,26 @@ impl VulkanDevice {
                     ))]
                     self.native_destroy_calls.fetch_add(1, Ordering::SeqCst);
                     destroy_raw_buffer(device, entry.raw.buffer, Some(entry.raw.memory));
+                    buffers.blocks.record_returned(&self.counts, entry.slot);
                 }
             }
         }
+    }
+
+    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    #[cfg(test)]
+    fn read_internal_counters(&self) -> InternalCounters {
+        let buffers = self.lock();
+        let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
+        self.counts.snapshot(Some(pending))
+    }
+
+    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
+    #[cfg(test)]
+    fn read_allocator_report(&self) -> AllocatorReport {
+        let buffers = self.lock();
+        let live = buffers.map.values().map(|e| (e.slot, e.byte_len));
+        buffers.blocks.report(live)
     }
 
     /// 終端になった登録を投入済みの表から外し、錠を放してから呼ぶ。回収はしない。最初の panic の中身を返す。
@@ -4670,6 +4705,7 @@ impl VulkanDevice {
             && let Some(device) = &self.native.device
         {
             destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+            buffers.blocks.record_returned(&self.counts, entry.slot);
         }
     }
 
@@ -4717,8 +4753,9 @@ impl VulkanDevice {
             AllocationCountPlan::Proceed => true,
             AllocationCountPlan::ReleasePool => {
                 if let Some(device) = &self.native.device {
-                    for raw in buffers.pool.drain() {
+                    for (slot, raw) in buffers.pool.drain() {
                         destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+                        buffers.blocks.record_returned(&self.counts, slot);
                     }
                 }
                 true
@@ -4810,6 +4847,7 @@ impl VulkanDevice {
             memory,
             mapped,
             len,
+            memory_bytes: allocate_info.allocation_size,
         };
         raw.bytes_mut().fill(0);
         Ok(raw)
@@ -8046,7 +8084,8 @@ mod tests {
         assert_eq!(pool.entries, POOL_MAX_ENTRIES);
         let mut drained = pool.drain();
         drained.sort_unstable();
-        assert_eq!(drained, (0..POOL_MAX_ENTRIES as u64).collect::<Vec<_>>());
+        let expected: Vec<_> = (0..POOL_MAX_ENTRIES as u64).map(|i| (i, i)).collect();
+        assert_eq!(drained, expected);
         assert_eq!((pool.entries, pool.bytes), (0, 0));
 
         assert_eq!(pool.put((POOL_MAX_BYTES, 0), 1, 1), None);
@@ -8793,6 +8832,7 @@ mod copy_clear_tests {
                 memory: vk::DeviceMemory::null(),
                 mapped: NonNull::dangling(),
                 len: 0,
+                memory_bytes: 0,
             },
             slot,
             byte_len: 0,
