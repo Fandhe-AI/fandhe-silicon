@@ -147,6 +147,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/depth-stencil-state-types.md` | 深度・ステンシルの状態の型と検査の関数（TASK-2243）の所在 |
 | `docs/multiview-types.md` | multiview の view のマスクの型（TASK-2203）の所在 |
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
+| `docs/device-resource-report.md` | バッファの確保の数え上げと割り当ての報告（TASK-204）の所在・数え方・試験 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |
 | `docs/vertex-layout-types.md` | 頂点バッファの配置の型と検査の関数（TASK-2211）の所在 |
@@ -198,7 +199,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/error-scope.md` | 捕捉されなかったエラーの口とエラーの範囲（TASK-140）の所在と、本リポの現状の事実・捕捉されなかったエラーの口と保持（1/5）・範囲の開始と終了（2/5）・故障の差し込みの見本への配線と配送の順（3/5）・共通の crate と契約の crate の項目ごとの試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/error-scope-capture.md` | エラーの値から範囲の種類を引く関数と範囲が数えた件数の読み出し・種類ごとの捕捉の試験・入れ子と件数の試験・完了の条件の確かめ（TASK-1450）の所在と、本リポの現状の事実 |
 | `docs/error-scope-device.md` | `Device` から範囲と口の部品へ届く読み出し `errors` の所在と、device を包む型と、本リポの現状の事実と、完了の条件の確かめ（TASK-140） |
-| `docs/out-of-bounds-access.md` | 範囲外のアクセスの保証の鍵と階の型・有効な階・要求の照らし・公開のパスからの試験・要求の照らしと結果の保証の試験・完了の条件の確かめの出力（TASK-1586）・Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）・Metal の背後実装の鍵の値（TASK-1590）の所在と、本リポの現状の事実 |
+| `docs/out-of-bounds-access.md` | 範囲外のアクセスの保証の鍵と階の型・有効な階・要求の照らし・公開のパスからの試験・要求の照らしと結果の保証の試験・完了の条件の確かめの出力（TASK-1586）・Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）・Metal の背後実装の鍵の値と束縛の前のアクセスの試験（TASK-1590）の所在と、本リポの現状の事実 |
 | `docs/queue-assignment.md` | 列の割り当て方針と本数の上限の型・鍵を選ぶ関数・下位の数と余りを求める関数・公開のパスからの試験（TASK-1880）の所在と、本リポの現状の事実・完了の条件の確かめ（2/2） |
 | `docs/compute-extension-capability.md` | compute の拡張の能力の鍵・語彙の型・device の値の型・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力（TASK-2041）の所在と、本リポの現状の事実 |
 | `docs/texture-extension-capability.md` | テクスチャまわりの拡張の能力の鍵（TASK-1950）の所在と、本リポの現状の事実 |
