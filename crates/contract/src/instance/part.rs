@@ -23,7 +23,16 @@ pub(crate) struct PartContext {
 /// - 作成と列挙の失敗の文字列に機材の識別子を載せない。
 pub(crate) trait BackendPart: Send + Sync {
     /// adapter を背後実装の順で返す。失敗は理由の文字列。
-    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String>;
+    fn adapters(self: Arc<Self>) -> Result<PartList, String>;
+}
+
+/// 部品 1 つの 1 回の列挙の結果。
+#[derive(Default)]
+pub(crate) struct PartList {
+    /// 背後実装の順の adapter。
+    pub(crate) adapters: Vec<Arc<dyn AdapterPart>>,
+    /// 失敗でない警告。adapter を出さなかった理由など。
+    pub(crate) warnings: Vec<String>,
 }
 
 /// adapter 1 つ分の部品。

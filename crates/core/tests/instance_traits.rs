@@ -12,6 +12,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
 use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::instance::{
     Adapter, AdapterList, BackendError, Instance, RequestAdapterCallback, RequestDeviceCallback,
@@ -400,6 +401,12 @@ fn value_types_keep_the_given_fields() {
     assert_eq!(list.adapters.len(), 1);
     assert_eq!(list.adapters[0].info().backend, BackendKind::Vulkan);
     assert_eq!(list.errors, vec![error]);
+    assert_eq!(list.messages, []);
+    let message = DiagnosticMessage::from_log(BackendKind::Vulkan, LogKind::Warning, "skipped");
+    let list = list.with_messages(vec![message.clone()]);
+    assert_eq!(list.adapters.len(), 1);
+    assert_eq!(list.errors.len(), 1);
+    assert_eq!(list.messages, vec![message]);
 }
 
 /// 呼び出しは実行しない。`Rc` を捕まえる（`Send` でない）関数がコールバックの型に入ることの型検査だけを見る。

@@ -36,7 +36,7 @@
 | `Adapter` | `Capabilities + Any + Send + Sync`。`info`・`feature_level_support`（既定の実装あり）・`request_device_then` | 条件なし |
 | `Instance<S = NoSurface>` | `Any + Send + Sync`。`backends`・`backend_errors`・`request_adapter_then` | 条件なし |
 | `SyncAdapter` | `Adapter` を継ぐ。`request_device` | `sync-request` |
-| `AdapterList` | `adapters: Vec<Box<dyn SyncAdapter>>`・`errors: Vec<BackendError>`。`new` で作る | `sync-request` |
+| `AdapterList` | `adapters: Vec<Box<dyn SyncAdapter>>`・`errors: Vec<BackendError>`・`messages: Vec<DiagnosticMessage>`（失敗でない診断）。`new` と `with_messages` で作る | `sync-request` |
 | `SyncInstance<S = NoSurface>` | `Instance<S>` を継ぐ。`enumerate_adapters`・`request_adapter` | `sync-request` |
 
 `BackendError` と `AdapterList` は構造体の式では作れない。
@@ -63,7 +63,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 | `trait_objects_are_send_and_sync` | 4 つの trait object が `Send + Sync` |
 | `concrete_types_are_reachable_through_any` | `dyn Adapter`・`dyn Instance` から実装の型を参照できる |
 | `default_feature_level_support_answers_from_the_adapter_backend` | 背後実装の種類 5 と段階 2 の 10 組の答え |
-| `value_types_keep_the_given_fields` | `BackendError::new`・`AdapterList::new` の欄が渡した値のまま |
+| `value_types_keep_the_given_fields` | `BackendError::new`・`AdapterList::new`・`AdapterList::with_messages` の欄が渡した値のまま |
 | `wasm32` の module | wasm32 では `Send` でない関数がコールバックの 2 つの型に入る（型検査だけ） |
 
 ## 背後実装を束ねる instance の作成（4/8）
