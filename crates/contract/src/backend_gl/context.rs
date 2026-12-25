@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ pub(super) struct SharedContext {
     source: Arc<dyn MarkSource>,
     turn: Turn,
     limit: Duration,
+    out_of_memory: AtomicBool,
 }
 
 impl SharedContext {
@@ -39,6 +41,7 @@ impl SharedContext {
             source,
             turn: Turn::default(),
             limit: WAIT_LIMIT,
+            out_of_memory: AtomicBool::new(false),
         }
     }
 
@@ -61,6 +64,16 @@ impl SharedContext {
         })?;
         let gl = self.source.mark(&turn)?;
         Ok(Entered { gl, _turn: turn })
+    }
+
+    /// この context でメモリ不足を見たことを控える。取り消せない。
+    pub(super) fn set_out_of_memory(&self) {
+        self.out_of_memory.store(true, Ordering::Relaxed);
+    }
+
+    /// メモリ不足を控えたか。順番を取っている間に読めば、前に順番を取った側の控えが見える。
+    pub(super) fn is_out_of_memory(&self) -> bool {
+        self.out_of_memory.load(Ordering::Relaxed)
     }
 }
 
