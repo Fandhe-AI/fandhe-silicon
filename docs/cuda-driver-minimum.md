@@ -49,3 +49,17 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::tests
 ```
+
+## device の要る試験（4/6）
+
+`#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `backend_cuda.rs` の `driver_minimum_device_tests::the_real_driver_passes_the_minimum_version_check` | 実の driver が context を作る前の確かめを通り、版が 12060 以上。版を 12050 に差し替えた作成は失敗し、その後も device を作れる。device が保持する版は確かめの値と同じ。`driver_version=<値> nvrtc_version=<値> compute_capability=<値>` を 1 行で出す |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::driver_minimum_device_tests
+```
+
+`0 passed; 0 failed; 1 ignored` になる。`-- --ignored --nocapture` を付けると、CUDA の device のある環境で流せる。
