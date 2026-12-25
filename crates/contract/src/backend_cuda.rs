@@ -100,8 +100,9 @@
 //! バッファを回し、終端になった登録済みの callback を呼ぶ（TASK-606）。
 //!
 //! `pipeline_cache_key` は `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返す。`CudaCWithOptions` は置き場所（`include_paths`）が
-//! 1 件でもあるときはキーを返さない（置き場所の先のヘッダの内容がキーに入らないため）。device の作成で `cuDriverGetVersion` を問い合わせ（失敗は
-//! `DeviceUnavailable`）、NVRTC のライブラリが読めるときだけ `nvrtcVersion` を問い合わせて結果を保持する（device の作成は
+//! 1 件でもあるときはキーを返さない（置き場所の先のヘッダの内容がキーに入らないため）。device の作成は、context を作る前に `cuDriverGetVersion` を問い合わせ
+//! （失敗と、値が `MIN_DRIVER_VERSION` より小さいときは `DeviceUnavailable`。TASK-1497 のポインタ）、
+//! NVRTC のライブラリが読めるときだけ `nvrtcVersion` を問い合わせて結果を保持する（device の作成は
 //! 失敗させない）。NVRTC の版を保持していない device では `CudaC`・`CudaCWithOptions` のキーが
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
@@ -770,7 +771,7 @@ fn workgroup_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitVa
 /// driver の版の問合せの閉包を呼び、失敗を `DeviceUnavailable`（呼んだ関数の名前と結果コード）に写す。
 /// 閉包の panic（cudarc が driver の関数を見つけられないときなど）も `guard_driver_panic` で
 /// `DeviceUnavailable` に写す。閉包で受けるので、単体試験からは device に触らず呼べる。
-/// `open_device` が属性の読み出しの後に呼ぶ。
+/// `check_driver` が context を作る前に呼ぶ。
 fn read_driver_version<E: std::fmt::Debug>(
     query: impl FnOnce() -> Result<i32, E>,
 ) -> Result<i32, ContractError> {
@@ -780,7 +781,7 @@ fn read_driver_version<E: std::fmt::Debug>(
 }
 
 /// `cuDriverGetVersion` を呼び、driver が対応する CUDA の版の値を返す。
-/// `open_device` が、driver のライブラリが読めることを確かめて context を作った後にだけ呼ぶ。
+/// `checked_driver_version` が、driver のライブラリが読めることを確かめて `cuInit` を呼んだ後、context を作る前に渡す。
 fn query_driver_version() -> Result<i32, DriverError> {
     let mut version: std::ffi::c_int = 0;
     // SAFETY: `cuDriverGetVersion` は `int` の書き込み先のポインタを 1 つ受け、成功のときだけそこへ値を書く。
@@ -789,6 +790,45 @@ fn query_driver_version() -> Result<i32, DriverError> {
     // panic する（未定義動作にはならない）。
     let code = unsafe { cudarc::driver::sys::cuDriverGetVersion(&mut version) };
     code.result().map(|()| version)
+}
+
+/// device を作る driver の版の下限（`cuDriverGetVersion` の値）。
+/// `cudarc` の feature `cuda-12060` が宣言する CUDA の版と同じ値（`the_minimum_driver_version_is_the_declared_cuda_version` が照らす）。
+const MIN_DRIVER_VERSION: i32 = 12060;
+
+/// context を作る前の driver の確かめ。ライブラリの有無、`cuInit`、版の問合せ、版の下限の順に照らし、版の値を返す。
+/// どの失敗も `DeviceUnavailable` で、失敗した段より後の閉包は呼ばない。版が下限より小さいときの文字列は、今の版と下限の両方を持つ。
+/// どの段も閉包で受けるので、単体試験から driver に触らず呼べる。
+fn check_driver<I: std::fmt::Debug, Q: std::fmt::Debug>(
+    present: impl FnOnce() -> bool,
+    init: impl FnOnce() -> Result<(), I>,
+    query: impl FnOnce() -> Result<i32, Q>,
+) -> Result<i32, ContractError> {
+    if !present() {
+        return Err(ContractError::DeviceUnavailable(
+            "CudaContext::new(0): CUDA driver library is not loadable".into(),
+        ));
+    }
+    guard_driver_panic("cuInit", || {
+        init().map_err(|e| ContractError::DeviceUnavailable(format!("cuInit: {e:?}")))
+    })?;
+    let version = read_driver_version(query)?;
+    if version < MIN_DRIVER_VERSION {
+        return Err(ContractError::DeviceUnavailable(format!(
+            "cuDriverGetVersion: driver supports CUDA version {version}, but {MIN_DRIVER_VERSION} or later is required"
+        )));
+    }
+    Ok(version)
+}
+
+/// 実の driver を `check_driver` に通す。`cuInit` は 2 回目からは何もしないので、後の `CudaContext::new` の中の呼び出しと重なってよい。
+/// `open_device_with` に渡す。
+fn checked_driver_version() -> Result<i32, ContractError> {
+    check_driver(
+        driver_library_present,
+        cudarc::driver::result::init,
+        query_driver_version,
+    )
 }
 
 /// 16 個の `c_char` をビットを変えずに 16 バイトに写す（`c_char` の符号の有無に依らない）。
@@ -824,7 +864,7 @@ fn guard_driver_panic<T>(
     })
 }
 
-/// CUDA ドライバの共有ライブラリが読み込めるかを返す。`request_device` が context を作る前に呼ぶ。
+/// CUDA ドライバの共有ライブラリが読み込めるかを返す。`checked_driver_version` が、driver のほかの関数より前に渡す。
 fn driver_library_present() -> bool {
     // SAFETY: `is_culib_present` は CUDA の共有ライブラリの名前の候補を順に読み込み、1 つでも読めれば
     // その場で閉じて `true` を返す。ポインタを受けず、呼び出しの前に満たす不変条件は無い。
@@ -833,7 +873,7 @@ fn driver_library_present() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
-/// 要求を検査し、ドライバが読めれば device 0 の context と stream を作り、`CudaDevice` を包んで返す。
+/// 要求を検査し、ドライバが読めて版が `MIN_DRIVER_VERSION` 以上なら device 0 の context と stream を作り、`CudaDevice` を包んで返す。
 /// 基準の event の作成・記録・同期の失敗は `BackendFailure`（`op` は `record_event`）、それ以外は `DeviceUnavailable`。
 /// `CudaDeviceProvider::request` から呼ばれる。
 fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
@@ -842,25 +882,23 @@ fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> 
 
 /// `request_device` の本体。具体の型 `CudaDevice` を返し、device の要る試験がこれを呼ぶ。
 fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
-    open_device_with(req, || {
+    open_device_with(req, checked_driver_version, || {
         read_nvrtc_version(nvrtc_library_present(), query_nvrtc_version)
     })
 }
 
-/// `open_device` の本体。NVRTC の版の問合せの結果は `nvrtc` が返す値を保持する。
+/// `open_device` の本体。要求の検査の後、`driver` が返す driver の版を保持する。`driver` が失敗すれば、その値を返して context を作らない。
+/// NVRTC の版の問合せの結果は `nvrtc` が返す値を保持する。
 /// NVRTC の版の照らしが通れば、登録の表の probe を `capture_cuda_probe` で 1 回試して `probe` に保つ。
 /// probe の失敗は `request` を失敗させない。
 /// 差し込みの provider（feature `fault-injection`）は、`nvrtc` に差し込みの結果を返す閉包を渡す。
 fn open_device_with(
     req: DeviceRequest,
+    driver: impl FnOnce() -> Result<i32, ContractError>,
     nvrtc: impl FnOnce() -> NvrtcVersion,
 ) -> Result<CudaDevice, ContractError> {
     check_request(&req)?;
-    if !driver_library_present() {
-        return Err(ContractError::DeviceUnavailable(
-            "CudaContext::new(0): CUDA driver library is not loadable".into(),
-        ));
-    }
+    let driver_version = driver()?;
     guard_driver_panic("CudaContext::new(0)", || {
         let ctx = CudaContext::new(0)
             .map_err(|e| ContractError::DeviceUnavailable(format!("CudaContext::new(0): {e:?}")))?;
@@ -885,7 +923,6 @@ fn open_device_with(
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
             })
         })?;
-        let driver_version = read_driver_version(query_driver_version)?;
         let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
@@ -1457,7 +1494,7 @@ fn capture_cuda_probe(
 ///
 /// `request` は、背後実装が CUDA でない・`Graphics`・`CpuOnly` を `InvalidCombination` で、
 /// `Shared`・`Imported` を `Unsupported` で拒む。検査を通った後は device を作り、ドライバが
-/// 読めない・context や属性の取得に失敗したときは `DeviceUnavailable` を返す。
+/// 読めない・対応する CUDA の版が 12.6 より古い・context や属性の取得に失敗したときは `DeviceUnavailable` を返す。
 /// ホストメモリのマップの可否の属性の読み取りの失敗は `request` を失敗させず、その機能の `query` を `S0` にする。
 /// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
@@ -1553,7 +1590,7 @@ macro_rules! injected_nvrtc_provider {
         impl DeviceProvider for $name {
             fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
                 note_request_call();
-                open_device_with(req, || $version)
+                open_device_with(req, checked_driver_version, || $version)
                     .map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
             }
         }
@@ -11279,6 +11316,128 @@ mod tests {
         );
     }
 
+    /// 版の下限は、`cudarc` の宣言する CUDA の版と同じ（BUILD-70）。
+    #[test]
+    fn the_minimum_driver_version_is_the_declared_cuda_version() {
+        assert_eq!(MIN_DRIVER_VERSION, 12060);
+        assert_eq!(
+            i64::from(MIN_DRIVER_VERSION),
+            i64::from(cudarc::driver::sys::CUDA_VERSION)
+        );
+    }
+
+    /// 版が下限以上なら、その値を返す。小さければ、今の版と下限の両方を載せた `DeviceUnavailable`（BUILD-70）。
+    #[test]
+    fn a_driver_older_than_the_minimum_is_device_unavailable() {
+        let check =
+            |version: i32| check_driver(|| true, || Ok::<_, &str>(()), || Ok::<_, &str>(version));
+        for version in [12060, 12061, 12070, 13000, i32::MAX] {
+            assert_eq!(check(version), Ok(version));
+        }
+        for version in [12059, 12050, 12000, 11080, 1206, 0, -1, i32::MIN] {
+            let e = check(version).expect_err("an old driver");
+            assert_eq!(
+                e.failure_class(),
+                fandhe_silicon_core::error::FailureClass::Initialization
+            );
+            let ContractError::DeviceUnavailable(msg) = e else {
+                panic!("unexpected: {e:?}");
+            };
+            assert!(msg.starts_with("cuDriverGetVersion: "), "{msg}");
+            assert!(msg.contains(&format!(" {version}, ")), "{msg}");
+            assert!(msg.contains(" 12060 or later "), "{msg}");
+        }
+    }
+
+    /// 確かめは、ライブラリの有無、`cuInit`、版の問合せの順で、失敗した段より後は呼ばない（BUILD-70）。
+    #[test]
+    fn the_driver_check_stops_at_the_first_failing_step() {
+        let run =
+            |present: bool, init: Result<(), &'static str>, query: Result<i32, &'static str>| {
+                let calls = std::cell::RefCell::new(Vec::new());
+                let result = check_driver(
+                    || {
+                        calls.borrow_mut().push("library");
+                        present
+                    },
+                    || {
+                        calls.borrow_mut().push("init");
+                        init
+                    },
+                    || {
+                        calls.borrow_mut().push("version");
+                        query
+                    },
+                );
+                (result, calls.into_inner())
+            };
+        let unavailable = |msg: &str| Err(ContractError::DeviceUnavailable(msg.into()));
+        assert_eq!(
+            run(true, Ok(()), Ok(12060)),
+            (Ok(12060), vec!["library", "init", "version"])
+        );
+        assert_eq!(
+            run(false, Ok(()), Ok(12060)),
+            (
+                unavailable("CudaContext::new(0): CUDA driver library is not loadable"),
+                vec!["library"]
+            )
+        );
+        assert_eq!(
+            run(true, Err("E1"), Ok(12060)),
+            (unavailable("cuInit: \"E1\""), vec!["library", "init"])
+        );
+        assert_eq!(
+            run(true, Ok(()), Err("E2")),
+            (
+                unavailable("cuDriverGetVersion: \"E2\""),
+                vec!["library", "init", "version"]
+            )
+        );
+        assert_eq!(
+            check_driver(
+                || true,
+                || -> Result<(), &str> { panic!("injected") },
+                || Ok::<_, &str>(12060)
+            ),
+            unavailable("cuInit: driver call panicked")
+        );
+    }
+
+    /// 古い版を差し替えた `open_device_with` は、版の失敗をそのまま返し、context を作った後の段（NVRTC の版の問合せ）へ進まない。
+    /// 要求の検査は版の確かめより先（BUILD-70）。
+    #[test]
+    fn an_old_driver_fails_the_request_before_a_context_is_made() {
+        let request = |profile| DeviceRequest {
+            backend: BACKEND,
+            profile,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let old = || check_driver(|| true, || Ok::<_, &str>(()), || Ok::<_, &str>(12050));
+        let later = std::cell::Cell::new(false);
+        let error = open_device_with(request(Profile::ComputeOnly), old, || {
+            later.set(true);
+            NvrtcVersion::LibraryMissing
+        })
+        .err();
+        assert_eq!(error, old().err());
+        assert!(matches!(error, Some(ContractError::DeviceUnavailable(_))));
+        assert!(!later.get());
+
+        let checked = std::cell::Cell::new(false);
+        let error = open_device_with(
+            request(Profile::Graphics),
+            || {
+                checked.set(true);
+                old()
+            },
+            || NvrtcVersion::LibraryMissing,
+        )
+        .err();
+        assert!(matches!(error, Some(ContractError::InvalidCombination(_))));
+        assert!(!checked.get());
+    }
+
     /// NVRTC に渡すオプションは `--gpu-architecture` の 1 つだけ（COMP-22）。
     #[test]
     fn compile_options_are_only_the_gpu_architecture() {
@@ -12113,7 +12272,7 @@ mod probe_device_tests {
     }
 
     fn device_without_probe(version: NvrtcVersion) -> CudaDevice {
-        open_device_with(request(), || version).expect("CUDA device")
+        open_device_with(request(), checked_driver_version, || version).expect("CUDA device")
     }
 
     fn probe_keys() -> Vec<FeatureId> {

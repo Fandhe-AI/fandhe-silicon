@@ -55,11 +55,14 @@
 
 | 型・関数 | 事実 | 試験（`backend_gl::egl::tests`） |
 | -------- | ---- | ---- |
-| `Functions` | EGL の関数ポインタの表。`eglGetError`・`eglQueryString`・`eglGetDisplay` が無ければ失敗、`eglGetPlatformDisplay` は無くてもよい。開いたライブラリは、プロセスが終わるまで閉じない | `a_library_that_does_not_exist_is_not_opened`・`a_library_without_the_functions_is_a_failure` |
-| `NativeDisplay` | ウィンドウシステムへの接続。`unsafe fn` の `new` で作る。得た `Display` は、もとの接続より長く生きない | `each_route_passes_its_pointer_and_terminated_attributes` |
-| `open` | ライブラリを開き、経路を選んで display を得る。初期化はしない | — |
+| `Functions` | EGL の関数ポインタの表。`eglGetPlatformDisplay` は無くてもよく、ほかの 6 つ（`eglGetError`・`eglQueryString`・`eglGetDisplay`・`eglInitialize`・`eglTerminate`・`eglChooseConfig`）は、無ければ失敗。開いたライブラリは、プロセスが終わるまで閉じない | `a_library_that_does_not_exist_is_not_opened`・`a_library_without_the_functions_is_a_failure` |
+| `NativeDisplay` | ウィンドウシステムへの接続。`unsafe fn` の `new` で作る。得た `Display` は、もとの接続より長く生きない。接続は、`Initialized` を破棄するまで閉じない約束 | `each_route_passes_its_pointer_and_terminated_attributes` |
+| `Initialized` | 初期化した display。drop で、同じ display のほかの値が残っていなければ `eglTerminate` を呼ぶ | `a_display_is_initialized_for_each_value_and_terminated_with_the_last`・`a_failed_initialization_is_not_terminated` |
+| `EglDisplay` | 初期化した display と、版・拡張・config の答え。用意の途中で失敗したら、初期化を取り消す | `a_failure_after_the_initialization_terminates_the_display`・`only_a_counted_config_that_is_not_null_is_used` |
+| `open` | ライブラリを開き、経路を選んで display を得て、初期化して config を選ぶ | — |
 
 - 試験は模擬の関数ポインタを使い、EGL のライブラリを開かない
+- `eglChooseConfig` に渡す並びは、名前と値の組の後が `EGL_NONE` のものだけで、違えば panic する（`attributes_that_end_in_the_place_of_a_value_are_not_passed`・`attributes_that_do_not_end_in_egl_none_are_not_passed`）
 - 経路と接続の種類が合わないとき、`eglGetPlatformDisplay` が無いときは、呼ばずに失敗を返す（`a_missing_platform_function_or_another_window_system_is_not_called`）
 
 ## GL の関数の表と印
