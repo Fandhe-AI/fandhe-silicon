@@ -1,7 +1,7 @@
-# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603）
+# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604）
 
 GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
-対応は TASK-2596・TASK-2603（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2596・TASK-2603・TASK-2604（private spec 側の記録に従う。ポインタのみ）。
 
 ## adapter の列挙
 
@@ -16,7 +16,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 版の保持 | adapter は、context の種類と版・profile・シェーダー言語の版を持つ | `tests::the_adapter_keeps_the_versions_it_was_listed_with` |
 | 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
 | 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
-| 情報 | `backend` は `BackendKind::Gl`、種別は `DeviceType::Other`、ほかの欄は値なし | `tests::the_adapter_belongs_to_gl` |
+| 情報 | `backend` は `BackendKind::Gl`。ほかの欄は列挙のときに 1 回読み（下の「情報の読み方」）、返すときは GL を呼ばない | `tests::the_adapter_belongs_to_gl_and_keeps_its_information` |
 | 能力の問合せと上限 | 鍵の問合せは理由 `NotSupported` の `Unsupported`、同期の組と値の問合せは `Unsupported`、上限はどれも 0 | `tests::the_adapter_answers_that_nothing_is_supported` |
 | 電力の好みと device | 好みには合わないと答え、device の作成は `DeviceUnavailable` | `tests::the_adapter_fits_no_preference_and_creates_no_device` |
 
@@ -49,6 +49,22 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 出さない理由の文 | 理由ごとに違う英語の文。文言は約束にしない | `each_rejection_has_its_own_sentence` |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::version`。
+
+## 情報の読み方
+
+`crates/contract/src/backend_gl/info.rs` の `read` にある（TASK-2604 のポインタ）。`#![forbid(unsafe_code)]`。
+adapter を出すと決めた後に、`GL_RENDERER`・`GL_VENDOR`・`GL_VERSION` の順に問い合わせる。
+
+| 欄 | 事実 | 試験（`backend_gl::info::tests`） |
+| ---- | ---- | ---- |
+| `name`・`driver_info` | `GL_RENDERER` と `GL_VERSION` の文字列そのまま | `the_name_and_the_driver_info_are_the_strings_as_they_are` |
+| `vendor` | 小文字にした `GL_VENDOR` に含まれる語を表の順に探し、最初に当たった語の番号。どれも含まなければ 0 | `the_vendor_number_follows_the_first_word_in_the_table_order` |
+| `device_type` | 小文字にした `GL_RENDERER` か `GL_VENDOR` に統合 GPU の語があれば `IntegratedGpu`、無くて `GL_RENDERER` に CPU の実装の語があれば `Cpu`、どちらも無ければ `Other` | `the_device_type_follows_the_words_of_the_renderer`・`two_vendors_are_integrated_whatever_the_renderer_is` |
+| 読めない文字列 | null なら、その欄だけが `ReadFailed`。種別は残りの文字列で決める | `a_null_string_fails_only_its_own_field` |
+| UTF-8 でない文字列 | `name`・`driver_info` は、置き換えずに `ReadFailed`。語は、読める部分で探す | `bytes_that_are_not_utf8_are_not_replaced_in_a_value` |
+| ほかの欄 | `Unavailable(NoSource)` | `the_name_and_the_driver_info_are_the_strings_as_they_are` |
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::info`。
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
 
