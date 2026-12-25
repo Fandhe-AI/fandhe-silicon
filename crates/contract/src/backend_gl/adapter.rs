@@ -417,6 +417,15 @@ mod tests {
     }
 
     #[test]
+    fn a_device_of_an_unnamed_adapter_has_an_empty_name() {
+        let mut source = opening(&[0]);
+        Arc::get_mut(&mut source).unwrap().values.renderer = None;
+        let adapter = part(&source).adapter().unwrap().unwrap();
+        let device = create(&adapter).unwrap();
+        assert_eq!(device.diagnostics().adapter_name, "");
+    }
+
+    #[test]
     fn running_out_of_memory_ends_every_adapter_of_the_context() {
         let source = opening(&[0x0505, 0]);
         let part = part(&source);
