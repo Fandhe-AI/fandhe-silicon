@@ -15,13 +15,13 @@ use crate::feature_key::{
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::{TextureFormatFeature, format_key};
 
-/// 描画先の用途のテクスチャを作れるかを問う鍵。
+/// 描画先の用途のテクスチャを作れるかを問う鍵。描けるかは `Device::graphics` で見る。
 pub const TEXTURE_RENDER_ATTACHMENT: FeatureId = FeatureId("cap:TEXTURE_RENDER_ATTACHMENT");
 
-/// 一時的な描画先の用途のテクスチャを作れるかを問う鍵。
+/// 一時的な描画先の用途のテクスチャを作れるかを問う鍵。描けるかは `Device::graphics` で見る。
 pub const TEXTURE_TRANSIENT_ATTACHMENT: FeatureId = FeatureId("cap:TEXTURE_TRANSIENT_ATTACHMENT");
 
-/// サンプル数が 1 より大きいテクスチャを作れるかを問う鍵。
+/// サンプル数が 1 より大きいテクスチャを作れるかを問う鍵。描けるかは `Device::graphics` で見る。
 pub const TEXTURE_MULTISAMPLE: FeatureId = FeatureId("cap:TEXTURE_MULTISAMPLE");
 
 /// 用途のビットと形式ごとの用途の要素の対応（`TextureUsage` の宣言の順）。
