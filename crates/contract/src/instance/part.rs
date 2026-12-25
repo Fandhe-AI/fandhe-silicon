@@ -21,6 +21,7 @@ pub(crate) struct PartContext {
 /// 実装する側の約束:
 /// - 返す adapter と、その adapter が作る device は部品を共有所有で持つ。
 /// - 作成と列挙の失敗の文字列と、列挙の警告の文字列（`PartList` の `warnings`）に機材の識別子を載せない。
+/// - 機材の識別子は UUID・シリアル番号・`registryID` など 1 台を見分ける値で、版の文字列は当たらない。
 pub(crate) trait BackendPart: Send + Sync {
     /// adapter を背後実装の順で返す。失敗は理由の文字列。
     fn adapters(self: Arc<Self>) -> Result<PartList, String>;
