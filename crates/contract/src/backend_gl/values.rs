@@ -64,6 +64,10 @@ pub(super) struct GlValues {
     pub(super) version: Option<&'static str>,
     /// `GL_SHADING_LANGUAGE_VERSION`。
     pub(super) shading_language_version: Option<&'static str>,
+    /// `UNMASKED_VENDOR_WEBGL`。
+    pub(super) unmasked_vendor: Option<&'static str>,
+    /// `UNMASKED_RENDERER_WEBGL`。
+    pub(super) unmasked_renderer: Option<&'static str>,
     /// 拡張の名前。`GL_NUM_EXTENSIONS` はこの並びの長さになる。
     pub(super) extensions: &'static [&'static str],
     /// 整数の問い合わせの値。
@@ -78,6 +82,8 @@ impl GlValues {
             StringName::Renderer => self.renderer,
             StringName::Version => self.version,
             StringName::ShadingLanguageVersion => self.shading_language_version,
+            StringName::UnmaskedVendor => self.unmasked_vendor,
+            StringName::UnmaskedRenderer => self.unmasked_renderer,
         }
     }
 
@@ -166,6 +172,8 @@ pub(super) const SAMPLE: Values = Values {
         renderer: Some("Simulated Renderer"),
         version: Some("4.6.0 Simulated"),
         shading_language_version: Some("4.60"),
+        unmasked_vendor: None,
+        unmasked_renderer: None,
         extensions: &["GL_ARB_compute_shader", "GL_ARB_draw_indirect"],
         integers: &[
             (IntegerName::MAX_TEXTURE_SIZE, 16384),

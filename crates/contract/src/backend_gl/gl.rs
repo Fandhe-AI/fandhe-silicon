@@ -33,6 +33,10 @@ pub(super) enum StringName {
     Version = 0x1F02,
     /// `GL_SHADING_LANGUAGE_VERSION`。
     ShadingLanguageVersion = 0x8B8C,
+    /// `UNMASKED_VENDOR_WEBGL`。拡張 `WEBGL_debug_renderer_info` があるときだけ在る。
+    UnmaskedVendor = 0x9245,
+    /// `UNMASKED_RENDERER_WEBGL`。拡張 `WEBGL_debug_renderer_info` があるときだけ在る。
+    UnmaskedRenderer = 0x9246,
 }
 
 /// 整数の問い合わせの名前。値を 1 つだけ書く名前に限る（2 つ以上書く名前を足すと、`Current::integer` が範囲の外へ書かせる）。
@@ -142,7 +146,7 @@ impl<'c> Current<'c> {
     pub(super) fn raw_string(&self, name: StringName) -> Option<CString> {
         match &self.calls {
             Calls::Driver(functions) => {
-                // SAFETY: context は current（`Current::new` の条件）。`name` は GL 3.0 と GLES 3.0 の `glGetString` が受ける値。
+                // SAFETY: context は current（`Current::new` の条件）。`name` は番号だけで、`glGetString` は受けない番号に null を返す。
                 let text = unsafe { (functions.0.get_string)(name as u32) };
                 // SAFETY: `text` は `glGetString` が返した値で、null か、context が在る間は変わらない NUL 終端の文字列。
                 unsafe { copy_text(text) }
@@ -253,6 +257,8 @@ mod tests {
             // UTF-8 でない 1 バイトを含む。
             0x1F01 => c"r\xFFr".as_ptr().cast(),
             0x1F02 => c"3.3.0".as_ptr().cast(),
+            0x9245 => c"unmasked vendor".as_ptr().cast(),
+            0x9246 => c"unmasked renderer".as_ptr().cast(),
             _ => std::ptr::null(),
         }
     }
@@ -309,6 +315,14 @@ mod tests {
         assert_eq!(gl.raw_string(StringName::ShadingLanguageVersion), None);
         assert_eq!(gl.string(StringName::Version).as_deref(), Some("3.3.0"));
         assert_eq!(gl.string(StringName::ShadingLanguageVersion), None);
+        assert_eq!(
+            gl.string(StringName::UnmaskedVendor).as_deref(),
+            Some("unmasked vendor")
+        );
+        assert_eq!(
+            gl.string(StringName::UnmaskedRenderer).as_deref(),
+            Some("unmasked renderer")
+        );
     }
 
     #[test]

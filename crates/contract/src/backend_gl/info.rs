@@ -61,22 +61,36 @@ const INTEGRATED: [&str; 24] = [
 /// `GL_RENDERER` に含まれれば CPU の実装と答える語。
 const SOFTWARE: [&str; 3] = ["mesa offscreen", "swiftshader", "llvmpipe"];
 
+/// 隠されていない `GL_VENDOR` と `GL_RENDERER` を読める拡張。
+const UNMASKED: &str = "WEBGL_debug_renderer_info";
+
 /// adapter の情報を読む。読めない文字列は、その欄だけを `ReadFailed` にする。
 pub(super) fn read(gl: &Current<'_>) -> AdapterInfo {
-    let renderer = gl.raw_string(StringName::Renderer);
-    let vendor = gl.raw_string(StringName::Vendor);
+    let (renderer_name, vendor_name) = names(gl);
+    let renderer = gl.raw_string(renderer_name);
+    let vendor = gl.raw_string(vendor_name);
     let version = gl.raw_string(StringName::Version);
     let vendor_words = lowercase(vendor.as_deref());
 
     let device_type = device_type(&vendor_words, &lowercase(renderer.as_deref()));
     let mut info = AdapterInfo::new(BackendKind::Gl, device_type);
-    info.name = text(StringName::Renderer, renderer.as_deref());
+    info.name = text(renderer_name, renderer.as_deref());
     info.vendor = match vendor {
         Some(_) => InfoValue::Known(vendor_number(&vendor_words)),
-        None => null(StringName::Vendor),
+        None => null(vendor_name),
     };
     info.driver_info = text(StringName::Version, version.as_deref());
     info
+}
+
+/// 名前とベンダーを読む問い合わせ。拡張の一覧に `UNMASKED` があれば、隠されていない方を選ぶ。
+fn names(gl: &Current<'_>) -> (StringName, StringName) {
+    let extensions = gl.extensions().unwrap_or_default();
+    if extensions.iter().any(|name| name == UNMASKED) {
+        (StringName::UnmaskedRenderer, StringName::UnmaskedVendor)
+    } else {
+        (StringName::Renderer, StringName::Vendor)
+    }
 }
 
 /// 語を探すための小文字の写し。UTF-8 でない並びは置き換え、null は空にする。
@@ -135,6 +149,8 @@ mod tests {
     use super::*;
 
     const GET_STRING: Call = Call::Gl(GlCall::GetString);
+    const GET_INTEGER: Call = Call::Gl(GlCall::GetIntegerv);
+    const GET_EXTENSION: Call = Call::Gl(GlCall::GetStringi);
 
     fn read_with(simulation: &Simulation, values: GlValues) -> AdapterInfo {
         read(&Current::simulated(
@@ -168,6 +184,7 @@ mod tests {
             vendor: Some("NVIDIA Corporation"),
             renderer: Some("Simulated Renderer/PCIe/SSE2"),
             version: Some("4.6.0 Simulated 1.2"),
+            extensions: &["GL_WEBGL_debug_renderer_info"],
             ..SAMPLE.gl
         };
         let mut expected = AdapterInfo::new(BackendKind::Gl, DeviceType::Other);
@@ -178,11 +195,54 @@ mod tests {
         assert_calls(
             &simulation.log(),
             &[
+                Row::passes(GET_INTEGER, "0x821D"),
+                Row::passes(GET_EXTENSION, "0"),
                 Row::passes(GET_STRING, "Renderer"),
                 Row::passes(GET_STRING, "Vendor"),
                 Row::passes(GET_STRING, "Version"),
             ],
         );
+    }
+
+    // GL-49
+    #[test]
+    fn the_unmasked_strings_are_used_only_with_the_extension() {
+        let values = GlValues {
+            vendor: Some("Masked"),
+            renderer: Some("Masked Renderer"),
+            unmasked_vendor: Some("Intel"),
+            unmasked_renderer: Some("Intel(R) UHD Graphics"),
+            ..SAMPLE.gl
+        };
+        let listed = GlValues {
+            extensions: &["GL_ARB_compute_shader", "WEBGL_debug_renderer_info"],
+            ..values
+        };
+        let mut masked = AdapterInfo::new(BackendKind::Gl, DeviceType::Other);
+        masked.name = InfoValue::Known("Masked Renderer".to_owned());
+        masked.vendor = InfoValue::Known(0);
+        masked.driver_info = InfoValue::Known("4.6.0 Simulated".to_owned());
+        let mut unmasked = AdapterInfo::new(BackendKind::Gl, DeviceType::IntegratedGpu);
+        unmasked.name = InfoValue::Known("Intel(R) UHD Graphics".to_owned());
+        unmasked.vendor = InfoValue::Known(0x8086);
+        unmasked.driver_info = masked.driver_info.clone();
+        assert_eq!(read_with(&Simulation::new(), values), masked);
+        assert_eq!(read_with(&Simulation::new(), listed), unmasked);
+
+        // 拡張の一覧を読めなければ、隠されうる方を使う。
+        let unreadable = Simulation::new().failing(GET_EXTENSION, When::Nth(1), 0x0502);
+        assert_eq!(read_with(&unreadable, listed), masked);
+
+        // 隠されていない方を読めなくても、隠されうる方には戻らない。
+        let null = GlValues {
+            unmasked_vendor: None,
+            unmasked_renderer: None,
+            ..listed
+        };
+        let info = read_with(&Simulation::new(), null);
+        assert_eq!(info.name, read_failed("UnmaskedRenderer is null"));
+        assert_eq!(info.vendor, read_failed("UnmaskedVendor is null"));
+        assert_eq!(info.device_type, DeviceType::Other);
     }
 
     // GL-50

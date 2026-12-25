@@ -149,8 +149,15 @@ mod tests {
     const VERSION: Row<'_> = Row::passes(GET_STRING, "Version");
     const PROFILE: Row<'_> = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x9126");
     const SHADING: Row<'_> = Row::passes(GET_STRING, "ShadingLanguageVersion");
-    const RENDERER: Row<'_> = Row::passes(GET_STRING, "Renderer");
-    const VENDOR: Row<'_> = Row::passes(GET_STRING, "Vendor");
+    /// 情報を読む呼び出し。
+    const INFO: [Row<'_>; 6] = [
+        Row::passes(Call::Gl(GlCall::GetIntegerv), "0x821D"),
+        Row::passes(Call::Gl(GlCall::GetStringi), "0"),
+        Row::passes(Call::Gl(GlCall::GetStringi), "1"),
+        Row::passes(GET_STRING, "Renderer"),
+        Row::passes(GET_STRING, "Vendor"),
+        VERSION,
+    ];
 
     /// `version` の版を返す口。シェーダー言語の版は、版の種類に合うものを返す。
     fn marks(simulation: Simulation, version: Option<&'static str>) -> Arc<SimulatedMarks> {
@@ -182,24 +189,18 @@ mod tests {
         let table: &[(Option<&str>, usize, &[Row<'_>])] = &[
             (Some("3.1.0"), 0, &[MARK, VERSION]),
             (Some("3.2.0"), 0, &[MARK, VERSION, PROFILE]),
-            (
-                Some("3.3.0"),
-                1,
-                &[MARK, VERSION, PROFILE, SHADING, RENDERER, VENDOR, VERSION],
-            ),
+            (Some("3.3.0"), 1, &[MARK, VERSION, PROFILE, SHADING]),
             (Some("OpenGL ES 2.0"), 0, &[MARK, VERSION]),
-            (
-                Some("OpenGL ES 3.0"),
-                1,
-                &[MARK, VERSION, SHADING, RENDERER, VENDOR, VERSION],
-            ),
+            (Some("OpenGL ES 3.0"), 1, &[MARK, VERSION, SHADING]),
             (Some("unknown"), 0, &[MARK, VERSION]),
             (None, 0, &[MARK, VERSION]),
         ];
         for &(version, listed, calls) in table {
             let source = marks(Simulation::new(), version);
             assert_eq!(count(&source), Ok(listed), "{version:?}");
-            assert_calls(&source.simulation.log(), calls);
+            // 情報は、adapter を出すときだけ読む。
+            let info: &[Row<'_>] = if listed == 1 { &INFO } else { &[] };
+            assert_calls(&source.simulation.log(), &[calls, info].concat());
         }
     }
 
