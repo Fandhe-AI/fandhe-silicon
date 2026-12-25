@@ -14354,7 +14354,13 @@ mod create_key_tests {
         use fandhe_silicon_core::texture::{
             TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
         };
-        for s in captures() {
+        // 一時的な描画先の下限を固定する世代 2 は、このテストだけで足す。
+        let generation_2 = Some(MetalCapabilitySnapshot {
+            apple_family: Some(2),
+            bc_texture_compression: false,
+            msl_version: None,
+        });
+        for s in captures().into_iter().chain([generation_2]) {
             for (key, min) in [
                 (TEXTURE_RENDER_ATTACHMENT, 1),
                 (TEXTURE_TRANSIENT_ATTACHMENT, 2),
