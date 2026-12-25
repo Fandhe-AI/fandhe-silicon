@@ -10,8 +10,8 @@
 use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::error::ContractError;
 use crate::execution::{
-    BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
-    PipelineInput, SubmitToken,
+    __BackendSharedEncoderCloser, BindingLayout, CommandEncoder, ConstantBinding, EncoderCloser,
+    ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken,
 };
 use crate::memory::BufferHandle;
 use crate::query_set::QuerySetHandle;
@@ -175,6 +175,8 @@ pub struct DepthConfig {
 ///
 /// `__backend_*` は背後実装だけが使う口で、`__backend_new` は safe で誰でも値を作れる。
 /// 読み出しの口は組み立てで渡した値を返す。
+/// `__backend_new_shared` で作った記録先は、破棄されると `Drop` で背後実装の hook の `close` を 1 回呼ぶ。
+/// `submit_render` に渡した記録先も、渡した先で破棄されるときに同じく呼ぶ（背後実装が hook を外した場合を除く）。
 ///
 /// ```
 /// use fandhe_silicon_core::error::ContractError;
@@ -192,7 +194,7 @@ pub struct DepthConfig {
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::graphics::RenderEncoder;
-/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0, used_queries: Default::default() };
+/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0, used_queries: Default::default(), closer: loop {} };
 /// ```
 ///
 /// `clone` は呼べない。
@@ -202,7 +204,6 @@ pub struct DepthConfig {
 /// let e = RenderEncoder::__backend_new(5, 3, 1);
 /// let _ = e.clone();
 /// ```
-#[derive(Debug)]
 pub struct RenderEncoder {
     generation: u64,
     id: u64,
@@ -210,6 +211,7 @@ pub struct RenderEncoder {
     rejected: Option<ContractError>,
     open_groups: u64,
     used_queries: std::collections::BTreeSet<(u64, u32)>,
+    closer: EncoderCloser,
 }
 
 impl RenderEncoder {
@@ -223,7 +225,21 @@ impl RenderEncoder {
             rejected: None,
             open_groups: 0,
             used_queries: std::collections::BTreeSet::new(),
+            closer: EncoderCloser::None,
         }
+    }
+
+    /// 背後実装向けの組み立ての口。device が持つ共有の hook を `Arc` の複製で渡す。検査はしない。
+    #[doc(hidden)]
+    pub fn __backend_new_shared(
+        generation: u64,
+        id: u64,
+        device_id: u64,
+        closer: std::sync::Arc<dyn __BackendSharedEncoderCloser>,
+    ) -> Self {
+        let mut encoder = Self::__backend_new(generation, id, device_id);
+        encoder.closer = EncoderCloser::Shared(closer);
+        encoder
     }
 
     /// 背後実装向けの組み立ての口（エラーの値つき）。検査はしない。
@@ -241,7 +257,14 @@ impl RenderEncoder {
             rejected: Some(error),
             open_groups: 0,
             used_queries: std::collections::BTreeSet::new(),
+            closer: EncoderCloser::None,
         }
+    }
+
+    /// 背後実装向けの口。`Drop` で呼ぶ hook を外す。呼ぶ側が記録先を先に片付けていること。
+    #[doc(hidden)]
+    pub fn __backend_disarm_closer(&mut self) {
+        self.closer = EncoderCloser::None;
     }
 
     /// 背後実装向けの読み出しの口（世代）。
@@ -310,6 +333,25 @@ impl RenderEncoder {
         let mut ids: Vec<u64> = self.used_queries.iter().map(|&(id, _)| id).collect();
         ids.dedup();
         ids
+    }
+}
+
+impl std::fmt::Debug for RenderEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderEncoder")
+            .field("generation", &self.generation)
+            .field("id", &self.id)
+            .field("device_id", &self.device_id)
+            .field("rejected", &self.rejected)
+            .field("open_groups", &self.open_groups)
+            .field("used_queries", &self.used_queries)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for RenderEncoder {
+    fn drop(&mut self) {
+        self.closer.close(self.id);
     }
 }
 

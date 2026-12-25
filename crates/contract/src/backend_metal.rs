@@ -33874,6 +33874,41 @@ mod imp {
                     assert_eq!(device.lock_pipelines().map.len(), before);
                 }
 
+                const SHADER_VALIDATION_ENV: &str = "MTL_SHADER_VALIDATION";
+
+                /// 環境の `MTL_SHADER_VALIDATION`（無ければ `None`）を検査する。あれば固定の文言で失敗（値は含めない）。
+                fn require_no_shader_validation(
+                    value: Option<&std::ffi::OsStr>,
+                ) -> Result<(), &'static str> {
+                    match value {
+                        None => Ok(()),
+                        Some(_) => Err("MTL_SHADER_VALIDATION must not be set for this test"),
+                    }
+                }
+
+                /// `MTL_SHADER_VALIDATION` があれば試験を失敗にする。
+                /// 検証レイヤーの下では archive の照合の結果を証拠にしないので、照合の結果を見る試験が device に触る前に呼ぶ。
+                fn refuse_shader_validation() {
+                    if let Err(message) = require_no_shader_validation(
+                        std::env::var_os(SHADER_VALIDATION_ENV).as_deref(),
+                    ) {
+                        panic!("{message}");
+                    }
+                }
+
+                #[test]
+                fn a_set_shader_validation_variable_is_refused_with_a_fixed_message() {
+                    assert_eq!(require_no_shader_validation(None), Ok(()));
+                    for value in ["", "0", "secret-value"] {
+                        let result =
+                            require_no_shader_validation(Some(std::ffi::OsStr::new(value)));
+                        assert_eq!(
+                            result,
+                            Err("MTL_SHADER_VALIDATION must not be set for this test")
+                        );
+                    }
+                }
+
                 /// 書き出した binary archive のバイト列は、空でなく、ファイルの中身と同じ。
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -33889,6 +33924,7 @@ mod imp {
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
                 fn a_pipeline_builds_from_the_archive_with_fail_on_miss() {
+                    refuse_shader_validation();
                     let device = new_device();
                     let dir = ScratchDir::new("archive-hit");
                     let (path, _) = archive_of(&device, &dir, "archived_copy");
@@ -33910,6 +33946,7 @@ mod imp {
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
                 fn an_entry_missing_from_the_archive_fails_only_with_fail_on_miss() {
+                    refuse_shader_validation();
                     let device = new_device();
                     let dir = ScratchDir::new("archive-miss");
                     let (path, _) = archive_of(&device, &dir, "archived_copy");
@@ -33945,6 +33982,7 @@ mod imp {
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
                 fn an_archive_pipeline_rejects_a_binding_without_recording() {
+                    refuse_shader_validation();
                     let device = new_device();
                     let dir = ScratchDir::new("archive-dispatch");
                     let (path, _) = archive_of(&device, &dir, "archived_copy");
@@ -33987,6 +34025,7 @@ mod imp {
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
                 fn a_declared_archive_pipeline_accepts_two_bindings_and_copies() {
+                    refuse_shader_validation();
                     let device = new_device();
                     let dir = ScratchDir::new("declared-archive-copy");
                     let (path, _) = archive_of(&device, &dir, "archived_copy");
@@ -34105,6 +34144,7 @@ mod imp {
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
                 fn a_declared_archive_entry_missing_fails_only_with_fail_on_miss() {
+                    refuse_shader_validation();
                     let device = new_device();
                     let dir = ScratchDir::new("declared-archive-miss");
                     let (path, _) = archive_of(&device, &dir, "archived_copy");

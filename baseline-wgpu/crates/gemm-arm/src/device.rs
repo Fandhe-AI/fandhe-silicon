@@ -3,6 +3,7 @@
 //! 実行時に受ける WGSL の経路は `run_g1`（検査ありのシェーダーの作成。この module の safe な関数）と
 //! `run_g2`（検査を外したシェーダーの作成。橋の module の `unsafe fn`）で、違いはシェーダーの作成の口だけ。
 //! 共通の本体は `pub(crate)` の `run_tiled` で、device の前の検査は `check_g2_request` と共通の `check_request`。
+//! 同じ 2 つの WGSL を決めた回数だけ投入して時間を返す入口は `run_g1_perf` と橋の `run_g2_perf` で、本体は `run_tiled_series`。
 //!
 //! 門の run の枠 `fandhe_silicon_core::parity::gemm_gate` が渡す入力を詰めて GPU へ投入し、
 //! 読み戻した出力を M×N に切り出して返す。枠は結果の比べだけを持ち、device にはこの module が触れる。
@@ -14,9 +15,11 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput, ValidationLayerSetting};
 use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
+use fandhe_silicon_core::parity::gemm_perf::{PerfCounts, PerfSeries, PerfSubmission};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 
 use crate::capture::CaptureError;
@@ -458,10 +461,24 @@ fn read_back(
 
 /// 実行時に受ける WGSL の経路の、device の前の検査。device にもソースにも触れない。
 ///
-/// 順は、セルの腕が `expected` か（違えば `WrongArm`）、セルの dtype と入力の種類が合うか（f32 は f32、f16acc は
-/// binary16。違えば `InputMismatch`）、
-/// 入力の長さが M×K・K×N か（違えば `LengthMismatch`）、検証レイヤーが有効か（無効なら `ValidationLayerRequired`）。
+/// 順は `check_shape`、検証レイヤーが有効か（無効なら `ValidationLayerRequired`）。
 pub(crate) fn check_request(
+    expected: GemmGateArm,
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+) -> Result<(), ArmError> {
+    check_shape(expected, cell, inputs)?;
+    if !ValidationLayerSetting::from_env().is_enabled() {
+        return Err(ArmError::ValidationLayerRequired);
+    }
+    Ok(())
+}
+
+/// セルと入力の形の検査。環境変数にも device にも触れない。
+///
+/// 順は、セルの腕が `expected` か（違えば `WrongArm`）、セルの dtype と入力の種類が合うか（f32 は f32、f16acc は
+/// binary16。違えば `InputMismatch`）、入力の長さが M×K・K×N か（違えば `LengthMismatch`）。
+fn check_shape(
     expected: GemmGateArm,
     cell: GemmGateCell,
     inputs: &GateInputs,
@@ -485,9 +502,6 @@ pub(crate) fn check_request(
         .ok_or(ArmError::Layout(LayoutError::SizeOverflow))?;
     if lens != (a_len, b_len) {
         return Err(ArmError::LengthMismatch);
-    }
-    if !ValidationLayerSetting::from_env().is_enabled() {
-        return Err(ArmError::ValidationLayerRequired);
     }
     Ok(())
 }
@@ -525,6 +539,169 @@ pub(crate) fn run_tiled(
 ) -> Result<(GateOutput, [u8; 32]), ArmError> {
     check_request(expected, cell, inputs)?;
     let wgsl = ExternalWgsl::from_env(cell.dtype())?;
+    let (job, features, c_len) = tiled_job(cell, inputs)?;
+    let c_bytes = job.c_bytes;
+
+    let (device, queue, _) = open_plain_device(features)?;
+    let watch = ErrorWatch::start(&device);
+
+    let readback = build_and_submit_tiled(&device, &queue, create, wgsl.text(), &job);
+    let read = read_back(&device, &readback, c_bytes, c_len);
+    if watch.failed(&device) {
+        return Err(ArmError::Validation);
+    }
+    Ok((GateOutput::F32(read?), wgsl.sha256()))
+}
+
+/// 検査ありのシェーダーの作成で、実行時に受けた WGSL のセルを `counts.total()` 回投入し、時間と最後の出力を返す。
+///
+/// 検証レイヤーは求めない。断る順は、腕（`WrongArm`）、入力の種類（`InputMismatch`）、入力の長さ
+/// （`LengthMismatch`）、ソースの受け取り（`Source`）、device の要求（Metal のアダプタでなければ `NoAdapter`）。
+/// 出力は最後の投入のものだけを読み、比べは呼び出し側が持つ。
+pub fn run_g1_perf(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+    counts: PerfCounts,
+) -> Result<PerfSeries, ArmError> {
+    run_tiled_series(GemmGateArm::G1, cell, inputs, counts, create_checked_module)
+}
+
+/// 繰り返しの入口に共通の本体。用意は 1 回で、シェーダーの作成だけを `create` で受ける。
+pub(crate) fn run_tiled_series(
+    expected: GemmGateArm,
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+    counts: PerfCounts,
+    create: fn(&wgpu::Device, &str) -> wgpu::ShaderModule,
+) -> Result<PerfSeries, ArmError> {
+    check_shape(expected, cell, inputs)?;
+    let wgsl = ExternalWgsl::from_env(cell.dtype())?;
+    let (job, features, c_len) = tiled_job(cell, inputs)?;
+
+    let (device, queue, info) = open_plain_device(features)?;
+    if info.backend != wgpu::Backend::Metal {
+        return Err(ArmError::NoAdapter);
+    }
+    let watch = ErrorWatch::start(&device);
+
+    let prepared = prepare_tiled(&device, &queue, create, wgsl.text(), &job);
+    let measured = measure_series(&device, &queue, &prepared, counts, c_len);
+    // 繰り返しと読み戻しの `Err` より、検証・確保の失敗を優先して返す。
+    if watch.failed(&device) {
+        return Err(ArmError::Validation);
+    }
+    let (submissions, readback_ns, output) = measured?;
+    Ok(PerfSeries {
+        submissions,
+        readback_ns,
+        output,
+        kernel_sha256: wgsl.sha256(),
+        device_name: info.name,
+    })
+}
+
+/// 書き込みを完了させた後、`counts.total()` 回投入し、最後に C を 1 回だけ読み戻す。
+///
+/// 戻りは投入ごとの時間、読み戻しの時間（ns）、C。`encode_ns` はエンコーダの作成から投入の直前まで、
+/// `submit_complete_ns` は投入の直前から完了待ちの戻りまで。
+fn measure_series(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    prepared: &PreparedTiled,
+    counts: PerfCounts,
+    c_len: usize,
+) -> Result<(Vec<PerfSubmission>, u64, Vec<f32>), ArmError> {
+    // `write_buffer` の分を、時間の区間の外で完了させる。
+    queue.submit([]);
+    wait_idle(device)?;
+    let mut submissions = Vec::new();
+    submissions
+        .try_reserve_exact(counts.total())
+        .map_err(|_| ArmError::Layout(LayoutError::AllocationFailed))?;
+    for _ in 0..counts.total() {
+        let start = Instant::now();
+        let mut encoder = tiled_encoder(device);
+        encode_dispatch(&mut encoder, prepared);
+        let commands = encoder.finish();
+        let encoded = Instant::now();
+        queue.submit([commands]);
+        wait_idle(device)?;
+        let done = Instant::now();
+        submissions.push(PerfSubmission {
+            submit_complete_ns: nanos(done.duration_since(encoded))?,
+            encode_ns: nanos(encoded.duration_since(start))?,
+            gpu_ns: None,
+        });
+    }
+
+    let start = Instant::now();
+    let mut encoder = tiled_encoder(device);
+    encode_readback_copy(&mut encoder, prepared);
+    queue.submit([encoder.finish()]);
+    let output = read_back(device, &prepared.readback, prepared.c_bytes, c_len)?;
+    let readback_ns = nanos(start.elapsed())?;
+    Ok((submissions, readback_ns, output))
+}
+
+/// 投入した仕事の完了を待つ。失敗は `Readback`。
+fn wait_idle(device: &wgpu::Device) -> Result<(), ArmError> {
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .map_err(|_| ArmError::Readback)?;
+    Ok(())
+}
+
+/// 経過時間を ns の `u64` にする。入らなければ `Err`。
+fn nanos(elapsed: Duration) -> Result<u64, ArmError> {
+    u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Layout(LayoutError::SizeOverflow))
+}
+
+/// device の error scope 2 つと、未捕捉のエラーの受け口。
+struct ErrorWatch {
+    uncaptured: Arc<AtomicBool>,
+    // 欄は宣言の順に drop される。scope は開いた順の逆に閉じるので、後に開く `validation` を先に置く。
+    validation: wgpu::ErrorScopeGuard,
+    oom: wgpu::ErrorScopeGuard,
+}
+
+impl ErrorWatch {
+    /// 受け口を付けて、確保と検証の error scope を開く。
+    fn start(device: &wgpu::Device) -> Self {
+        let uncaptured = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&uncaptured);
+        device.on_uncaptured_error(Arc::new(move |_e: wgpu::Error| {
+            flag.store(true, Ordering::SeqCst);
+        }));
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        Self {
+            uncaptured,
+            oom,
+            validation,
+        }
+    }
+
+    /// 完了を待ってから scope を閉じ、どれかに失敗が届いていれば `true`。
+    fn failed(self, device: &wgpu::Device) -> bool {
+        // pop の future は poll が進める。poll の失敗はここでは見ない。
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        let validation = block_on(self.validation.pop());
+        let oom = block_on(self.oom.pop());
+        validation.is_some() || oom.is_some() || self.uncaptured.load(Ordering::SeqCst)
+    }
+}
+
+/// 実行時に受ける WGSL の入力の詰め物と起動の形を作る。戻りは順に、投入の形、要る機能、C の要素数。
+fn tiled_job(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+) -> Result<(TiledJob, wgpu::Features, usize), ArmError> {
     let row = cell.row();
     let (m, n, k) = (row.m(), row.n(), row.k());
     let groups = tiled_workgroup_count(m, n)?;
@@ -556,30 +733,7 @@ pub(crate) fn run_tiled(
         constants,
         groups,
     };
-
-    let (device, queue) = open_plain_device(features)?;
-    let uncaptured = Arc::new(AtomicBool::new(false));
-    {
-        let flag = Arc::clone(&uncaptured);
-        device.on_uncaptured_error(Arc::new(move |_e: wgpu::Error| {
-            flag.store(true, Ordering::SeqCst);
-        }));
-    }
-    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-    let readback = build_and_submit_tiled(&device, &queue, create, wgsl.text(), &job);
-    let read = read_back(&device, &readback, c_bytes, c_len);
-    let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: None,
-    });
-    let validation = block_on(validation_scope.pop());
-    let oom = block_on(oom_scope.pop());
-    if validation.is_some() || oom.is_some() || uncaptured.load(Ordering::SeqCst) {
-        return Err(ArmError::Validation);
-    }
-    Ok((GateOutput::F32(read?), wgsl.sha256()))
+    Ok((job, features, c_len))
 }
 
 /// 実行時に受ける WGSL の 1 回の投入に要る入力と起動の形。
@@ -593,7 +747,9 @@ struct TiledJob {
 
 /// 実験的な機能を要求せずに device を要求する。`features` はセルの入力の型に要る機能だけ（f32 は無し）。
 /// アダプタが持たなければ、device を要求する前に失敗する。
-fn open_plain_device(features: wgpu::Features) -> Result<(wgpu::Device, wgpu::Queue), ArmError> {
+fn open_plain_device(
+    features: wgpu::Features,
+) -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), ArmError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -603,7 +759,7 @@ fn open_plain_device(features: wgpu::Features) -> Result<(wgpu::Device, wgpu::Qu
     if !adapter.features().contains(features) {
         return Err(ArmError::MissingFeatures);
     }
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("gemm-arm-external"),
         required_features: features,
         required_limits: adapter.limits(),
@@ -611,17 +767,28 @@ fn open_plain_device(features: wgpu::Features) -> Result<(wgpu::Device, wgpu::Qu
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
     }))
-    .map_err(|_| ArmError::RequestDevice)
+    .map_err(|_| ArmError::RequestDevice)?;
+    Ok((device, queue, adapter.get_info()))
 }
 
-/// buffer・パイプライン・束縛を作って 1 回だけ投入し、読み戻し用の buffer を返す（入口名は指定しない）。
-fn build_and_submit_tiled(
+/// 実行時に受ける WGSL の投入に要る、作り終えた物。
+struct PreparedTiled {
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+    c: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    groups: [u32; 3],
+    c_bytes: u64,
+}
+
+/// buffer・パイプライン・束縛を作って入力を書き込む（入口名は指定しない）。投入はしない。
+fn prepare_tiled(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     create: fn(&wgpu::Device, &str) -> wgpu::ShaderModule,
     wgsl: &str,
     job: &TiledJob,
-) -> wgpu::Buffer {
+) -> PreparedTiled {
     let buffer = |label: &'static str, size: u64, usage: wgpu::BufferUsages| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -715,27 +882,70 @@ fn build_and_submit_tiled(
         ],
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("gemm-arm-external"),
-    });
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("gemm-arm-external"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        let [x, y, z] = job.groups;
-        pass.dispatch_workgroups(x, y, z);
+    PreparedTiled {
+        pipeline,
+        bind_group,
+        c,
+        readback,
+        groups: job.groups,
+        c_bytes: job.c_bytes,
     }
-    encoder.copy_buffer_to_buffer(&c, 0, &readback, 0, job.c_bytes);
+}
+
+/// 実行時に受ける WGSL の経路の command encoder を作る。
+fn tiled_encoder(device: &wgpu::Device) -> wgpu::CommandEncoder {
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("gemm-arm-external"),
+    })
+}
+
+/// 起動 1 回の compute pass を積む。
+fn encode_dispatch(encoder: &mut wgpu::CommandEncoder, prepared: &PreparedTiled) {
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("gemm-arm-external"),
+        timestamp_writes: None,
+    });
+    pass.set_pipeline(&prepared.pipeline);
+    pass.set_bind_group(0, &prepared.bind_group, &[]);
+    let [x, y, z] = prepared.groups;
+    pass.dispatch_workgroups(x, y, z);
+}
+
+/// C を読み戻し用の buffer へ写す命令を積む。
+fn encode_readback_copy(encoder: &mut wgpu::CommandEncoder, prepared: &PreparedTiled) {
+    encoder.copy_buffer_to_buffer(&prepared.c, 0, &prepared.readback, 0, prepared.c_bytes);
+}
+
+/// 用意して 1 回だけ投入し（起動と写しを 1 つの encoder に積む）、読み戻し用の buffer を返す。
+fn build_and_submit_tiled(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    create: fn(&wgpu::Device, &str) -> wgpu::ShaderModule,
+    wgsl: &str,
+    job: &TiledJob,
+) -> wgpu::Buffer {
+    let prepared = prepare_tiled(device, queue, create, wgsl, job);
+    let mut encoder = tiled_encoder(device);
+    encode_dispatch(&mut encoder, &prepared);
+    encode_readback_copy(&mut encoder, &prepared);
     queue.submit([encoder.finish()]);
-    readback
+    prepared.readback
 }
 
 #[cfg(test)]
 mod tests {
-    use super::binary16_storage_bytes;
+    use std::time::Duration;
+
+    use super::{ArmError, LayoutError, binary16_storage_bytes, nanos};
+
+    #[test]
+    fn nanos_rejects_a_duration_that_does_not_fit() {
+        assert_eq!(nanos(Duration::from_nanos(7)).expect("nanos"), 7);
+        assert!(matches!(
+            nanos(Duration::MAX),
+            Err(ArmError::Layout(LayoutError::SizeOverflow))
+        ));
+    }
 
     #[test]
     fn binary16_bytes_are_little_endian_and_padded_to_four() {

@@ -325,7 +325,7 @@ const EXPECTED: &[(&str, UnsafeCounts)] = &[(
     UnsafeCounts {
         block: 18,
         impl_: 0,
-        func: 4,
+        func: 5,
         extern_block: 0,
         other: 0,
     },
@@ -407,7 +407,7 @@ fn shifted_table_fails() {
         "bridge.rs",
         UnsafeCounts {
             block: 19,
-            func: 4,
+            func: 5,
             ..UnsafeCounts::ZERO
         },
     )];

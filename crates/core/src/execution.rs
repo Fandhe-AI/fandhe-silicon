@@ -42,6 +42,8 @@ pub use query_check::{
     PipelineStatisticsFlags, QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SET_MAX_QUERIES, QUERY_SIZE,
     validate_query_resolve, validate_query_set_count,
 };
+#[cfg(feature = "graphics")]
+pub(crate) use submit::EncoderCloser;
 #[doc(hidden)]
 pub use submit::{__BackendEncoderCloser, __BackendSharedEncoderCloser, __backend_next_encoder_id};
 pub use submit::{CommandEncoder, CommandQueue, GpuTiming, SubmitToken};
