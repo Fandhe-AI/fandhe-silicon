@@ -1,9 +1,10 @@
 //! feature `graphics` の描画の公開の型と `GraphicsOps` の形を、外の crate から公開のパスだけで確かめる統合テスト
 //! （TASK-837 の 4/4 のポインタ）。
 //!
-//! 局所の型に 23 操作を実装し、`dyn GraphicsOps` 越しに呼ぶ。本体は固定の値を返すだけ。
+//! 局所の型に必須の操作を全部実装し、`dyn GraphicsOps` 越しに呼ぶ。本体は固定の値を返すだけ。
 //! 局所の型は能力の要求を受ける 2 つの作る操作を上書きせず、既定の本体を通す（TASK-2961 のポインタ）。
 
+use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
 use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
 use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::error::ContractError;
@@ -135,6 +136,16 @@ impl GraphicsOps for FixedGraphics {
         _encoder: &mut RenderEncoder,
         _offset: u32,
         _data: &[u8],
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn set_bind_group(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _index: u32,
+        _group: &BindGroup<'_>,
+        _dynamic_offsets: &[u32],
     ) -> Result<(), ContractError> {
         Ok(())
     }
@@ -328,6 +339,10 @@ fn graphics_ops_is_implementable_and_object_safe() {
         ),
         Err(ContractError::DeviceMismatch)
     );
+
+    let bind_layout = BindGroupLayout::__backend_new(9, &BindGroupLayoutDescriptor::new(&[]));
+    let group = BindGroup::__backend_new(9, &bind_layout, &[]);
+    assert_eq!(g.set_bind_group(&mut e, 0, &group, &[]), Ok(()));
 
     let mut cmd = CommandEncoder::__backend_new(1, None);
     assert_eq!(g.copy_target_to_buffer(&mut cmd, &target, &buf, 0), Ok(()));

@@ -8,6 +8,8 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
@@ -1002,6 +1004,19 @@ impl GraphicsOps for Counted {
         self.on_encoder(encoder)
     }
 
+    fn set_bind_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        index: u32,
+        group: &BindGroup<'_>,
+        dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        self.op("set_bind_group");
+        self.push_args([u64::from(index), group.__backend_device_id()]);
+        self.push_args(dynamic_offsets.iter().map(|&offset| u64::from(offset)));
+        self.on_encoder(encoder)
+    }
+
     fn set_viewport(
         &self,
         encoder: &mut RenderEncoder,
@@ -1653,6 +1668,15 @@ fn graphics_failable() -> Vec<Failable> {
             d.graphics()
                 .unwrap()
                 .set_immediates(&mut render_encoder(), 0, &[0; 4])
+        }),
+        ("set_bind_group", |d| {
+            let layout = BindGroupLayout::__backend_new(1, &BindGroupLayoutDescriptor::new(&[]));
+            d.graphics().unwrap().set_bind_group(
+                &mut render_encoder(),
+                0,
+                &BindGroup::__backend_new(1, &layout, &[]),
+                &[],
+            )
         }),
         ("set_viewport", |d| {
             d.graphics().unwrap().set_viewport(

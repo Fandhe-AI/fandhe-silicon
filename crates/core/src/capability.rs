@@ -422,6 +422,24 @@ pub const API_RENDER_PIPELINE_AS_CUSTOM: FeatureId =
 pub const API_RENDER_PASS_AS_CUSTOM: FeatureId =
     FeatureId("api:wgpu/src/api/render_pass.rs:as_custom:410");
 
+/// 束縛の組を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-430。ポインタ）。
+///
+/// 口は無い。この鍵に `NATIVE_PORT_NO_API` を求める規則を、`check_binding_custom_ports` が確かめる。鍵の一覧には入れない。
+pub const API_BIND_GROUP_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/bind_group.rs:as_custom:23");
+
+/// 束縛の組の配置を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-430。ポインタ）。
+///
+/// 扱いは `API_BIND_GROUP_AS_CUSTOM` と同じ。
+pub const API_BIND_GROUP_LAYOUT_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/bind_group_layout.rs:as_custom:26");
+
+/// パイプラインの配置を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-430。ポインタ）。
+///
+/// 扱いは `API_BIND_GROUP_AS_CUSTOM` と同じ。
+pub const API_PIPELINE_LAYOUT_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/pipeline_layout.rs:as_custom:21");
+
 /// adapter を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
 ///
 /// この鍵に `CUSTOM_PORT_AVAILABLE` を求める規則を、`check_instance_custom_ports` が確かめる。鍵の一覧には入れない。
