@@ -28958,6 +28958,13 @@ mod imp {
             )
         }
 
+        fn render_pipeline_binding_layout(
+            &self,
+            _pipeline: &PipelineHandle,
+        ) -> Result<BindingLayout, ContractError> {
+            graphics_unsupported("render_pipeline_binding_layout")
+        }
+
         /// 色の描画先（2 次元・Private・mip 1・サンプル 1。用途は RenderTarget と ShaderRead）を 1 つ作る。
         ///
         /// ロストの後は、幅・高さを照らす前に、呼んだ時点の世代を載せた `DeviceLost`。

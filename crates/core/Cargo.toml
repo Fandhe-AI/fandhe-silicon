@@ -493,6 +493,10 @@ name = "graphics_query_ops_stub"
 required-features = ["test-support", "graphics"]
 
 [[test]]
+name = "graphics_binding_layout_stub"
+required-features = ["test-support", "graphics"]
+
+[[test]]
 name = "graphics_ops_doctest_shape"
 required-features = ["graphics"]
 

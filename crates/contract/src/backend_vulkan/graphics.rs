@@ -735,6 +735,13 @@ impl GraphicsOps for VulkanDevice {
         )
     }
 
+    fn render_pipeline_binding_layout(
+        &self,
+        _pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        Err(unsupported("render_pipeline_binding_layout"))
+    }
+
     /// 色の描画先（用途は `COLOR_ATTACHMENT | TRANSFER_SRC`）を 1 つ作る。
     ///
     /// ロストの後は `DeviceLost`。幅・高さが 0、`limits().max_texture_size`・形式ごとの上限・framebuffer の上限の超過は
