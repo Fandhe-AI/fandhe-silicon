@@ -160,7 +160,7 @@ impl Functions {
     ///
     /// # Safety
     ///
-    /// どのポインタも、欄の名前の GL の関数（GL 3.0 または GLES 3.0 以上）を指し、この値が在る間は読み込まれたままであること。
+    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上）を指し、この値が在る間は読み込まれたままであること。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         Self(pointers)
     }
@@ -419,7 +419,6 @@ impl<'c> Current<'c> {
                 let (_, delete) = functions.0.names(kind);
                 let name = name.get();
                 // SAFETY: context は current（`Current::new` の条件）。数は 1 で、`name` は呼び出しの間だけ読まれる 1 つの `u32`。
-                // GL は、使っている途中の物の破棄を、使い終わるまで遅らせる。
                 unsafe { delete(1, &raw const name) };
             }
             #[cfg(test)]
