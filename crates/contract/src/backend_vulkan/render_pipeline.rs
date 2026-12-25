@@ -86,7 +86,42 @@ const ADMITTED_FRAGMENT_WORDS: [u32; 91] = [
     0x0000000d, 0x000100fd, 0x00010038,
 ];
 
-/// 2 つの語の列の入口名。
+/// 門が通す、定数を使わない頂点の語の列。束縛 0 の `vec4` の列を頂点の番号で読んで、そのまま位置に書く。
+const ADMITTED_PLAIN_VERTEX_WORDS: [u32; 248] = [
+    0x07230203, 0x00010600, 0x0008000b, 0x0000001c, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0008000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000013, 0x00000015,
+    0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004, 0x6e69616d, 0x00000000, 0x00060005,
+    0x0000000b, 0x505f6c67, 0x65567265, 0x78657472, 0x00000000, 0x00060006, 0x0000000b, 0x00000000,
+    0x505f6c67, 0x7469736f, 0x006e6f69, 0x00070006, 0x0000000b, 0x00000001, 0x505f6c67, 0x746e696f,
+    0x657a6953, 0x00000000, 0x00070006, 0x0000000b, 0x00000002, 0x435f6c67, 0x4470696c, 0x61747369,
+    0x0065636e, 0x00070006, 0x0000000b, 0x00000003, 0x435f6c67, 0x446c6c75, 0x61747369, 0x0065636e,
+    0x00030005, 0x0000000d, 0x00000000, 0x00050005, 0x00000011, 0x74726556, 0x73656369, 0x00000000,
+    0x00060006, 0x00000011, 0x00000000, 0x69736f70, 0x6e6f6974, 0x00000073, 0x00030005, 0x00000013,
+    0x00000000, 0x00060005, 0x00000015, 0x565f6c67, 0x65747265, 0x646e4978, 0x00007865, 0x00030047,
+    0x0000000b, 0x00000002, 0x00050048, 0x0000000b, 0x00000000, 0x0000000b, 0x00000000, 0x00050048,
+    0x0000000b, 0x00000001, 0x0000000b, 0x00000001, 0x00050048, 0x0000000b, 0x00000002, 0x0000000b,
+    0x00000003, 0x00050048, 0x0000000b, 0x00000003, 0x0000000b, 0x00000004, 0x00040047, 0x00000010,
+    0x00000006, 0x00000010, 0x00030047, 0x00000011, 0x00000002, 0x00040048, 0x00000011, 0x00000000,
+    0x00000018, 0x00050048, 0x00000011, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000013,
+    0x00000018, 0x00040047, 0x00000013, 0x00000021, 0x00000000, 0x00040047, 0x00000013, 0x00000022,
+    0x00000000, 0x00040047, 0x00000015, 0x0000000b, 0x0000002a, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006,
+    0x00000004, 0x00040015, 0x00000008, 0x00000020, 0x00000000, 0x0004002b, 0x00000008, 0x00000009,
+    0x00000001, 0x0004001c, 0x0000000a, 0x00000006, 0x00000009, 0x0006001e, 0x0000000b, 0x00000007,
+    0x00000006, 0x0000000a, 0x0000000a, 0x00040020, 0x0000000c, 0x00000003, 0x0000000b, 0x0004003b,
+    0x0000000c, 0x0000000d, 0x00000003, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b,
+    0x0000000e, 0x0000000f, 0x00000000, 0x0003001d, 0x00000010, 0x00000007, 0x0003001e, 0x00000011,
+    0x00000010, 0x00040020, 0x00000012, 0x0000000c, 0x00000011, 0x0004003b, 0x00000012, 0x00000013,
+    0x0000000c, 0x00040020, 0x00000014, 0x00000001, 0x0000000e, 0x0004003b, 0x00000014, 0x00000015,
+    0x00000001, 0x00040020, 0x00000017, 0x0000000c, 0x00000007, 0x00040020, 0x0000001a, 0x00000003,
+    0x00000007, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005,
+    0x0004003d, 0x0000000e, 0x00000016, 0x00000015, 0x00060041, 0x00000017, 0x00000018, 0x00000013,
+    0x0000000f, 0x00000016, 0x0004003d, 0x00000007, 0x00000019, 0x00000018, 0x00050041, 0x0000001a,
+    0x0000001b, 0x0000000d, 0x0000000f, 0x0003003e, 0x0000001b, 0x00000019, 0x000100fd, 0x00010038,
+];
+
+/// 門の表の語の列の入口名。
 const ADMITTED_ENTRY_POINT: &CStr = c"main";
 
 /// 門が通す組の、頂点の段が使う資源。フラグメントの段は何も使わない。
@@ -94,8 +129,11 @@ const ADMITTED_ENTRY_POINT: &CStr = c"main";
 pub(super) struct RenderFacts {
     /// 頂点の段が読む storage buffer の番号。
     storage_slots: &'static [u32],
-    /// 頂点の段の push constant のバイト数。offset 0 から。
+    /// 頂点の段の push constant のバイト数。offset 0 から。0 なら使わない。
     constant_bytes: u32,
+    /// 頂点の段が、番号 0 の storage buffer から 1 頂点について読むバイト数。
+    /// シェーダーは頂点の番号の範囲を照らさないので、描画の記録はこの値で頂点の数を照らす。
+    vertex_stride: u64,
 }
 
 /// 門が通す組 1 件の、2 つの段の語の列と入口名、使う資源。
@@ -107,17 +145,31 @@ struct AdmittedRenderPipeline {
     facts: RenderFacts,
 }
 
-/// 門が通す組の表。
-static ADMITTED_RENDER_PIPELINES: [AdmittedRenderPipeline; 1] = [AdmittedRenderPipeline {
-    vertex_words: &ADMITTED_VERTEX_WORDS,
-    vertex_entry_point: ADMITTED_ENTRY_POINT,
-    fragment_words: &ADMITTED_FRAGMENT_WORDS,
-    fragment_entry_point: ADMITTED_ENTRY_POINT,
-    facts: RenderFacts {
-        storage_slots: &[0],
-        constant_bytes: 64,
+/// 門が通す組の表。1 行目は頂点の位置に push constant の行列を掛け、2 行目は位置をそのまま出す（定数を使わない）。
+static ADMITTED_RENDER_PIPELINES: [AdmittedRenderPipeline; 2] = [
+    AdmittedRenderPipeline {
+        vertex_words: &ADMITTED_VERTEX_WORDS,
+        vertex_entry_point: ADMITTED_ENTRY_POINT,
+        fragment_words: &ADMITTED_FRAGMENT_WORDS,
+        fragment_entry_point: ADMITTED_ENTRY_POINT,
+        facts: RenderFacts {
+            storage_slots: &[0],
+            constant_bytes: 64,
+            vertex_stride: 16,
+        },
     },
-}];
+    AdmittedRenderPipeline {
+        vertex_words: &ADMITTED_PLAIN_VERTEX_WORDS,
+        vertex_entry_point: ADMITTED_ENTRY_POINT,
+        fragment_words: &ADMITTED_FRAGMENT_WORDS,
+        fragment_entry_point: ADMITTED_ENTRY_POINT,
+        facts: RenderFacts {
+            storage_slots: &[0],
+            constant_bytes: 0,
+            vertex_stride: 16,
+        },
+    },
+];
 
 /// 2 つの段の語の列と入口名が全部一致する表の行。
 fn admitted_render_pipeline(
@@ -555,9 +607,10 @@ impl RenderPipelineCalls for VulkanPipelineCalls<'_> {
         // - render pass が null の作成と深度の 3 つの dynamic state は、実効の版が 1.3 以上で `dynamicRendering` を有効にして
         //   作った device だけに渡す（`checked_plan` が版と `Profile::Graphics` を照らし、`open_device` は `Profile::Graphics` の
         //   device を、版が足りて機能を有効にできるときだけ作る）。
-        // - 2 つの module の語の列と入口名は `ADMITTED_RENDER_PIPELINES` の同じ 1 行と一致する（`gate_admits`）。使う資源は、
-        //   頂点の段の set 0・番号 0 の storage buffer 1 個（`NonWritable`）と、offset 0 からの push constant 64 バイトだけで、
-        //   どちらも layout が頂点の段に持つ（`gate_admits` が `slots` を照らす。範囲は `push_constant_range`）。
+        // - 2 つの module の語の列と入口名は `ADMITTED_RENDER_PIPELINES` の同じ 1 行と一致する（`gate_admits`）。どの行も、
+        //   使う資源は頂点の段の set 0・番号 0 の storage buffer 1 個（`NonWritable`）と、行の `constant_bytes` が 0 でないときの
+        //   offset 0 からの push constant（64 バイト）だけで、どちらも layout が頂点の段に持つ（`gate_admits` が `slots` を
+        //   照らす。範囲は `push_constant_range`）。
         // - 色の形式 `R8G8B8A8_UNORM` は全 device が色の描画先に使える。深度の形式は `UNDEFINED` か、この device の形式特性で
         //   深度の描画先に使えると照らしたもの（`checked_plan`）。
         // - 線の幅は 1.0、サンプルは 1 で、ほかに device の機能を要る状態は無い。
@@ -1341,11 +1394,74 @@ mod tests {
     }
 
     #[test]
+    fn gate_returns_the_constant_free_row_for_its_words() {
+        let mut plan = admitted_plan(&[0], None);
+        plan.vertex_words = &ADMITTED_PLAIN_VERTEX_WORDS;
+        assert!(
+            gate_admits(true, &plan)
+                .is_some_and(|row| std::ptr::eq(row, &ADMITTED_RENDER_PIPELINES[1]))
+        );
+        assert!(gate_admits(false, &plan).is_none());
+        for index in 0..ADMITTED_PLAIN_VERTEX_WORDS.len() {
+            let mut changed = ADMITTED_PLAIN_VERTEX_WORDS.to_vec();
+            changed[index] ^= 1;
+            let mut plan = admitted_plan(&[0], None);
+            plan.vertex_words = &changed;
+            assert!(gate_admits(true, &plan).is_none(), "{index}");
+        }
+    }
+
+    /// 語の列の命令を（命令の番号, オペランド）の列にする。
+    fn instructions(words: &[u32]) -> Vec<(u32, &[u32])> {
+        let mut rest = &words[5..];
+        let mut all = Vec::new();
+        while let Some(&head) = rest.first() {
+            let count = usize::try_from(head >> 16).expect("word count");
+            assert!(count > 0 && count <= rest.len(), "malformed instruction");
+            all.push((head & 0xffff, &rest[1..count]));
+            rest = &rest[count..];
+        }
+        all
+    }
+
+    /// 表の事実が、頂点の段の語の列の配列の刻みと push constant の有無に合う。
+    #[test]
+    fn row_facts_match_the_vertex_words() {
+        const OP_DECORATE: u32 = 71;
+        const OP_VARIABLE: u32 = 59;
+        const ARRAY_STRIDE: u32 = 6;
+        const PUSH_CONSTANT: u32 = 9;
+        for (index, row) in ADMITTED_RENDER_PIPELINES.iter().enumerate() {
+            let all = instructions(row.vertex_words);
+            let strides: Vec<u64> = all
+                .iter()
+                .filter_map(|&(opcode, operands)| match (opcode, operands) {
+                    (OP_DECORATE, &[_, ARRAY_STRIDE, stride]) => Some(u64::from(stride)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(strides, [row.facts.vertex_stride], "row {index}");
+            let pushes = all.iter().any(|&(opcode, operands)| {
+                opcode == OP_VARIABLE && operands.get(2) == Some(&PUSH_CONSTANT)
+            });
+            assert_eq!(pushes, row.facts.constant_bytes != 0, "row {index}");
+        }
+    }
+
+    #[test]
     fn admitted_resources_fit_the_layout() {
         for row in &ADMITTED_RENDER_PIPELINES {
             assert_eq!(row.facts.storage_slots, [0]);
-            assert_eq!(row.facts.constant_bytes, RENDER_PUSH_CONSTANT_CAPACITY);
+            assert!(row.facts.constant_bytes <= RENDER_PUSH_CONSTANT_CAPACITY);
+            // 頂点の段は番号 0 を `vec4` の配列として読む。
+            assert_eq!(row.facts.vertex_stride, 16);
         }
+        assert_eq!(
+            ADMITTED_RENDER_PIPELINES
+                .each_ref()
+                .map(|row| row.facts.constant_bytes),
+            [RENDER_PUSH_CONSTANT_CAPACITY, 0]
+        );
     }
 
     // REND-4, REND-5
@@ -1800,6 +1916,28 @@ mod render_pipeline_device_tests {
                 assert_eq!(objects.origin, PipelineOrigin::Caller, "{slots:?}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_constant_free_pair_creates_a_pipeline() {
+        let d = open();
+        let handle = d
+            .create_render_pipeline(
+                stage(&ADMITTED_PLAIN_VERTEX_WORDS),
+                stage(&ADMITTED_FRAGMENT_WORDS),
+                &BindingLayout::new(vec![0]),
+            )
+            .expect("create_render_pipeline");
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        let objects = table
+            .render
+            .get(&handle.__backend_id())
+            .expect("the pipeline is in the render table");
+        assert!(std::ptr::eq(
+            objects.facts,
+            &ADMITTED_RENDER_PIPELINES[1].facts
+        ));
     }
 
     #[test]

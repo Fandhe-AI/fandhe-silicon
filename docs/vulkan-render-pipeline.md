@@ -39,7 +39,9 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 門の表の語の列
 
-門の表は 1 行で、次の 2 つの GLSL から作った SPIR-V の語の列と入口名 `main` の組。
+門の表は 2 行で、どちらも次の GLSL から作った SPIR-V の語の列と入口名 `main` の組。フラグメントの段は 2 行で同じ。
+
+1 行目の頂点の段とフラグメントの段:
 
 ```glsl
 #version 450
@@ -54,14 +56,28 @@ layout(location = 0) out vec4 color;
 void main() { color = vec4(1.0, 0.5, 0.25, 1.0); }
 ```
 
+2 行目の頂点の段（定数を使わない）:
+
+```glsl
+#version 450
+layout(std430, set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+void main() { gl_Position = positions[gl_VertexIndex]; }
+```
+
 作るコマンドは `glslangValidator -V --target-env vulkan1.3 -o <出力> <入力>`。
 
 | 定数 | 段 | 語の数 | リトルエンディアンのバイト列の SHA-256 |
 | ---- | -- | ------ | -------------------------------------- |
 | `ADMITTED_VERTEX_WORDS` | 頂点 | 312 | `d5d82ae70199079c63b51f692255a95d2443b6bedd28ec0bb21c2733f567805f` |
+| `ADMITTED_PLAIN_VERTEX_WORDS` | 頂点 | 248 | `7dc44accb09ff08cacaae2dfc8f5d40504490a7f834bae00611be015f60a5d3f` |
 | `ADMITTED_FRAGMENT_WORDS` | フラグメント | 91 | `9a082890a515859ad427ae6c53b99051932ff070b6ee24a0b97b517d8e0e2688` |
 
-頂点の段が使う資源は、set 0・番号 0 の読むだけの storage buffer 1 個と push constant 64 バイト。フラグメントの段は使わない。
+| 行 | 頂点の段が使う資源 | 1 頂点について読むバイト数 |
+| -- | ------------------ | -------------------------- |
+| 1 | set 0・番号 0 の読むだけの storage buffer 1 個と push constant 64 バイト | 16 |
+| 2 | set 0・番号 0 の読むだけの storage buffer 1 個 | 16 |
+
+フラグメントの段は資源を使わない。
 
 SHA-256 の計算（リポジトリの直下で流す）:
 
@@ -69,7 +85,7 @@ SHA-256 の計算（リポジトリの直下で流す）:
 python3 - <<'PY'
 import hashlib, re, struct
 source = open("crates/contract/src/backend_vulkan/render_pipeline.rs", encoding="utf-8").read()
-for name in ("ADMITTED_VERTEX_WORDS", "ADMITTED_FRAGMENT_WORDS"):
+for name in ("ADMITTED_VERTEX_WORDS", "ADMITTED_PLAIN_VERTEX_WORDS", "ADMITTED_FRAGMENT_WORDS"):
     body = re.search(rf"const {name}: \[u32; \d+\] = \[(.*?)\];", source, re.S).group(1)
     words = [int(word, 16) for word in re.findall(r"0x[0-9a-f_]+", body)]
     print(name, len(words), hashlib.sha256(struct.pack(f"<{len(words)}I", *words)).hexdigest())
@@ -116,6 +132,8 @@ device に触らない試験は `render_pipeline.rs` の `mod tests`。版の照
 | ---- | ------------ |
 | `devices_without_graphics_or_the_depth_format_are_unsupported` | 11・12 行目 |
 | `gate_returns_the_fixed_row_only_when_open_and_slot_zero_is_present`・`gate_rejects_any_difference_from_the_fixed_words_and_names` | 門は開いたビルドで固定の組だけに表の行を返し、1 語の違い・段の入れ替え・入口名の違い・番号 0 の無い計画を断る |
+| `gate_returns_the_constant_free_row_for_its_words` | 2 行目の語の列が 2 行目を返し、1 語の違いを断る |
+| `row_facts_match_the_vertex_words` | 門の表の行の 1 頂点のバイト数と定数の有無が、頂点の段の語の列の配列の刻みと push constant の変数に合う |
 | `admitted_resources_fit_the_layout` | 門の表の行が使う資源が、作る layout に収まる |
 | `rendering_formats_and_dynamic_states_are_fixed`・`fixed_states_hold_the_listed_values` | 「作る物と状態」の表の値 |
 | `creation_runs_in_order_with_the_render_values` | 作る順と、下位へ渡す段・範囲・深度の形式・セットの数 |
@@ -147,6 +165,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `both_entry_points_return_handles` | 2 つの口と `slots` の `[0]`・`[0, 1]` が `Ok` で、識別子と表の項目の値が合う |
+| `the_constant_free_pair_creates_a_pipeline` | 2 行目の組でパイプラインを作れて、表の項目が 2 行目を指す |
 | `render_and_compute_pipelines_share_one_id_sequence` | compute と描画の識別子が 1 つの並びで、描画の識別子は compute の表に無い |
 | `render_pipelines_are_released_with_the_device` | 32 個作った device を落とし、開き直した device で作れる |
 | `creation_after_the_loss_leaves_the_tables_unchanged`（feature `fault-injection`） | 模擬のロストの後は 2 つの口が `DeviceLost` で、表の件数と次の識別子が変わらない |
@@ -162,6 +181,8 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_render_pipeline_gate
 device の要る試験を流すときは `-- --ignored` を足す。
 
 ## 完了の条件の確かめ（5/6）
+
+この節の本数は、下の表の squash の時点の値で、後に足した試験を含まない。
 
 ### 段と squash
 

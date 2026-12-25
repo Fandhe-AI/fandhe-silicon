@@ -5,7 +5,7 @@
 
 use fandhe_silicon_contract::backend_cuda::CudaDeviceProvider;
 use fandhe_silicon_core::capability::{
-    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, WEBGPU_DEVICE_PORT,
+    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, KeyList, WEBGPU_DEVICE_PORT,
     WEBGPU_HANDLE_PORT,
 };
 use fandhe_silicon_core::capability_rule::{check_query_ex, check_webgpu_ports};
@@ -14,8 +14,9 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::feature_key::{
-    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_QUERY_KEYS,
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+    FEATURE_PIPELINE_CACHE, FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
 
 fn new_device() -> Box<dyn Device> {
@@ -165,6 +166,44 @@ fn every_key_passes_the_common_rules_without_s0() {
     }
 }
 
+// ART-163
+/// device の問合せは、CUDA Tile の 4 つの種類とも、入口が無い行を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn tile_entries_answer_no_entry_over_the_device() {
+    use fandhe_silicon_core::cuda_tile::TileEntryKind;
+
+    let device = new_device();
+    let (major, minor) = compute_capability(device.as_ref());
+    println!("compute_capability={major}.{minor}");
+    let rows = device.tile_entries();
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        TileEntryKind::ALL
+    );
+    for row in rows {
+        println!(
+            "tile_entry: kind={:?} level={:?} reason={:?} evidence={:?} architectures={:?}",
+            row.kind,
+            row.query.level,
+            row.query.unsupported_reason,
+            row.query.evidence,
+            row.architectures
+        );
+        assert_eq!(
+            row.query,
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NoApi),
+                evidence: None,
+            },
+            "{:?}",
+            row.kind
+        );
+        assert!(row.architectures.is_empty(), "{:?}", row.kind);
+    }
+}
+
 // TASK-155 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]
@@ -178,4 +217,29 @@ fn webgpu_ports_return_the_unsupported_value_over_the_device() {
         );
     }
     check_webgpu_ports(device.as_ref()).expect("webgpu ports");
+}
+
+// ART-77
+/// device の問合せは、パイプラインのキャッシュの鍵に `Unsupported` を返す。一覧の問合せの値も同じ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_pipeline_cache_is_unsupported_over_the_device() {
+    let device = new_device();
+    let q = check_query_ex(device.as_ref(), FEATURE_PIPELINE_CACHE).expect("common rules");
+    println!(
+        "query: feature={} level={:?} reason={:?} evidence={:?}",
+        FEATURE_PIPELINE_CACHE.0, q.level, q.unsupported_reason, q.evidence
+    );
+    assert_eq!(q.level, CapabilityLevel::Unsupported);
+    assert!(q.unsupported_reason.is_some());
+    assert_eq!(
+        device.query(FEATURE_PIPELINE_CACHE),
+        CapabilityLevel::Unsupported
+    );
+    let listed: Vec<_> = device
+        .query_list(KeyList::Features)
+        .into_iter()
+        .filter(|(key, _)| *key == FEATURE_PIPELINE_CACHE)
+        .collect();
+    assert_eq!(listed, [(FEATURE_PIPELINE_CACHE, q)]);
 }

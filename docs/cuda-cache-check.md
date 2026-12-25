@@ -171,6 +171,24 @@ $ gh run view 47191293928 --job 144557205241 --log | grep -oE 'test cuda_cache_c
       2 test cuda_cache_check_device_tests::pure_tests::the_kernel_source_has_no_explicit_fused_operation ... ok
 ```
 
+## driver の compute cache と能力の問合せ（TASK-540）
+
+CUDA の driver は、PTX を実行時にコンパイルした結果を compute cache に自動で保存する。compute cache は device driver の更新で自動で無効になる（[CUDA Programming Guide の The CUDA platform](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html) の Just-in-Time Compilation の節）。上の `CacheStore` とは別のもの。
+
+本リポの公開 API には、パイプラインのキャッシュのバイト列を取り出す操作が無い。CUDA の device の能力の問合せは、鍵 `FEATURE_PIPELINE_CACHE` に `Unsupported` を返す。
+
+| 試験 | 置き場 | 照らす値 |
+| ---- | ------ | -------- |
+| `the_pipeline_cache_is_unsupported_for_every_capture_and_probe` | `crates/contract/src/backend_cuda.rs` の `tests` | device に触らない。どの compute capability・ホストメモリのマップの可否・probe の結果でも、段階が `Unsupported` で、理由を持つ |
+| `the_pipeline_cache_is_unsupported_over_the_device` | `crates/contract/tests/backend_cuda_capability.rs` | device の要る試験（`#[ignore = "requires a CUDA device"]`）。`query_ex`・`query`・`query_list` の段階が `Unsupported` でそろう |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib the_pipeline_cache_is_unsupported
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability the_pipeline_cache_is_unsupported
+```
+
+1 行目は 1 件が通り、2 行目は 1 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |

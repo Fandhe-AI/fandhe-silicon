@@ -10,6 +10,7 @@ use std::sync::{Barrier, Mutex};
 use fandhe_silicon_core::adapter::{DeviceType, FeatureLevel, InfoValue, PowerPreference};
 use fandhe_silicon_core::capability::{CUSTOM_PORT_AVAILABLE, CapabilityEvidence};
 use fandhe_silicon_core::compute_extension::{MemoryOrder, MemoryScope, SyncOperation};
+use fandhe_silicon_core::cuda_tile::TileEntryKind;
 use fandhe_silicon_core::device::{DeviceDiagnostics, DeviceOwnership, Profile, as_custom};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error_scope::ErrorRouter;
@@ -195,6 +196,11 @@ impl Capabilities for MockAdapter {
         self.record("query_value");
         mock_value()
     }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.record("tile_entries");
+        vec![mock_tile_entry()]
+    }
 }
 
 impl AdapterPart for MockAdapter {
@@ -242,6 +248,14 @@ fn mock_value() -> LimitValueQuery {
         LimitValue::Integer(7),
     )
     .unwrap()
+}
+
+/// 既定の本体からは出ない行。
+fn mock_tile_entry() -> TileEntry {
+    let mut row = TileEntry::without_entry(TileEntryKind::TileIr);
+    row.query = MOCK_ROW;
+    row.architectures = vec![(12, 1)];
+    row
 }
 
 /// `id` をベンダーの番号に持つ adapter。
@@ -1004,6 +1018,7 @@ fn adapter_forwards_every_query_once() {
         CapabilityEntries::capture_failed()
     );
     assert_eq!(adapter.query_value(XLIMIT_SIMD_WIDTH), mock_value());
+    assert_eq!(adapter.tile_entries(), [mock_tile_entry()]);
     assert_eq!(
         *part.calls.lock().unwrap(),
         [
@@ -1015,6 +1030,7 @@ fn adapter_forwards_every_query_once() {
             "texture_format_features",
             "query_entries",
             "query_value",
+            "tile_entries",
         ]
     );
 }

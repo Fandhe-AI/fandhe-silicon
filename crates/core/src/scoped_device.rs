@@ -13,6 +13,7 @@ use crate::capability_entries::CapabilityEntries;
 #[cfg(feature = "ext-interop")]
 use crate::capability_extension_key::EXTERNAL_INTEROP;
 use crate::compute_extension::SyncCombination;
+use crate::cuda_tile::TileEntry;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
 use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
@@ -238,6 +239,10 @@ impl Capabilities for ScopedDevice {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.inner.query_value(key)
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.inner.tile_entries()
     }
 }
 
