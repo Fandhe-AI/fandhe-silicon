@@ -18014,6 +18014,159 @@ mod release_backlog_device_tests {
             assert_eq!(submitted(&d), 0);
         });
     }
+
+    /// 投入済みの表かゼロ化の完了を待つ列の event に、GPU で終わったかを聞いた答えの件数（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Answers {
+        unfinished: u64,
+        finished: u64,
+    }
+
+    impl Answers {
+        /// 答えを数える。問合せの失敗が 1 つでもあれば失敗とする。
+        fn count(states: Vec<GroupState>) -> Self {
+            let mut answers = Self::default();
+            for state in states {
+                match state {
+                    GroupState::Pending => answers.unfinished += 1,
+                    GroupState::Completed => answers.finished += 1,
+                    GroupState::Failed => panic!("an event query failed"),
+                }
+            }
+            answers
+        }
+    }
+
+    /// 投入済みの表の 1 件ずつに聞く。表は変えない。
+    fn submission_answers(d: &CudaDevice) -> Answers {
+        let states = d
+            .lock_submissions()
+            .pending
+            .values()
+            .map(event_state)
+            .collect();
+        Answers::count(states)
+    }
+
+    /// ゼロ化の完了を待つ列の 1 件ずつに聞く。列は変えない。
+    fn zeroing_answers(d: &CudaDevice) -> Answers {
+        let states = d
+            .lock()
+            .pool
+            .zeroing
+            .iter()
+            .map(|item| event_state(&item.done))
+            .collect();
+        Answers::count(states)
+    }
+
+    /// 回ごとの答えの件数と解放の保留の数から、最大値と回の数をためる（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct AnswerMaxima {
+        excess: Option<i128>,
+        excess_rounds: u64,
+        unfinished_submissions: u64,
+        submissions_over_held_rounds: u64,
+        unfinished_zeroing: u64,
+        unfinished_zeroing_rounds: u64,
+        finished_zeroing: u64,
+        rounds: u64,
+    }
+
+    impl AnswerMaxima {
+        /// 1 回分をためる。超えた数は、終わっていない投入とゼロ化の件数の和から `held` を引いた値で、負にもなる。
+        fn record(&mut self, held: u64, submissions: Answers, zeroing: Answers) {
+            let excess = i128::from(submissions.unfinished) + i128::from(zeroing.unfinished)
+                - i128::from(held);
+            self.excess = self.excess.max(Some(excess));
+            self.excess_rounds += u64::from(excess > 0);
+            self.unfinished_submissions = self.unfinished_submissions.max(submissions.unfinished);
+            self.submissions_over_held_rounds += u64::from(submissions.unfinished > held);
+            self.unfinished_zeroing = self.unfinished_zeroing.max(zeroing.unfinished);
+            self.unfinished_zeroing_rounds += u64::from(zeroing.unfinished > 0);
+            self.finished_zeroing = self.finished_zeroing.max(zeroing.finished);
+            self.rounds += 1;
+        }
+
+        /// ためた値を 1 行にする。1 回もためていなければ `max_excess` は 0。
+        fn line(&self) -> String {
+            format!(
+                "max_excess={} excess_rounds={} max_unfinished_submissions={} submissions_over_held_rounds={} max_unfinished_zeroing={} unfinished_zeroing_rounds={} max_finished_zeroing={} rounds={}",
+                self.excess.unwrap_or(0),
+                self.excess_rounds,
+                self.unfinished_submissions,
+                self.submissions_over_held_rounds,
+                self.unfinished_zeroing,
+                self.unfinished_zeroing_rounds,
+                self.finished_zeroing,
+                self.rounds
+            )
+        }
+    }
+
+    // MEM-13
+    /// 答えの件数と、超えた数の最大値・正だった回の数・各欄の位置。超えた数が負の回だけなら最大値も負。
+    #[test]
+    fn the_answer_line_shows_the_excess_over_the_held_count() {
+        use GroupState::{Completed, Pending};
+        let of = |unfinished, finished| Answers {
+            unfinished,
+            finished,
+        };
+        assert_eq!(Answers::count(vec![Pending, Completed, Pending]), of(2, 1));
+        let mut m = AnswerMaxima::default();
+        m.record(3, of(1, 0), of(1, 4));
+        assert_eq!(
+            m.line(),
+            "max_excess=-1 excess_rounds=0 max_unfinished_submissions=1 submissions_over_held_rounds=0 max_unfinished_zeroing=1 unfinished_zeroing_rounds=1 max_finished_zeroing=4 rounds=1"
+        );
+        m.record(1, of(0, 5), of(3, 0));
+        m.record(6, of(6, 0), of(0, 0));
+        m.record(1, of(2, 0), of(0, 1));
+        m.record(4, of(1, 0), of(0, 0));
+        assert_eq!(
+            m.line(),
+            "max_excess=2 excess_rounds=2 max_unfinished_submissions=6 submissions_over_held_rounds=1 max_unfinished_zeroing=3 unfinished_zeroing_rounds=2 max_finished_zeroing=4 rounds=5"
+        );
+    }
+
+    // MEM-13
+    /// 終わっていない投入を 8 件までに保ち、確保・0 埋めの投入・`free` を 10,000 回くり返す。各回の `free` の直後に、
+    /// 解放の保留の数を読み、続けて投入済みの表とゼロ化の完了を待つ列の event の 1 件ずつに、GPU で終わったかを聞く。
+    /// 読み始めてから聞き終えるまで stream に何も積まない。ためた値を 1 行に出し、値は照らさない（TASK-563）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn unfinished_work_is_asked_after_each_free_over_ten_thousand_rounds() {
+        within(WITHIN_LIMIT, || {
+            let start = Instant::now();
+            let d = device();
+            let mut window = VecDeque::with_capacity(WINDOW + 1);
+            let mut maxima = AnswerMaxima::default();
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.len() == WINDOW
+                    && let Some(oldest) = window.pop_front()
+                {
+                    poll_until_complete(&d, &oldest);
+                }
+                let buffer = d.allocate(LEN, usage()).expect("allocate");
+                let token = submit_clear(&d, &buffer);
+                d.free(buffer);
+                window.push_back(token);
+                // 保留の数を先に読んでから聞く。
+                let now_held = held(&d);
+                let submissions = submission_answers(&d);
+                maxima.record(now_held, submissions, zeroing_answers(&d));
+            }
+            println!("{}", maxima.line());
+            for token in window.drain(..) {
+                poll_until_complete(&d, &token);
+            }
+        });
+    }
 }
 
 /// 完了を確かめられなかった投入のバッファの保留の、CUDA の device に触る試験。device の無い環境では流さない（TASK-606 のポインタ）。
