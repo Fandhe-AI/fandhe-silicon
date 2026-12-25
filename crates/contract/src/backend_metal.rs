@@ -10399,6 +10399,404 @@ mod out_of_bounds_query_tests {
 }
 
 #[cfg(test)]
+mod out_of_bounds_observation {
+    //! 束縛の始まりより前を触るカーネルの試験（TASK-1590）が使う、語の並び・カーネルのソース・判定。
+    //! device に触らず、どの OS でも流れる。投入する側は macOS の `imp` の試験で、この module の値を使う。
+    use std::ffi::OsString;
+
+    /// 束縛の始まりだけに書くカーネルの入口。
+    pub(super) const MARK_ENTRY: &str = "mark_binding_start";
+    /// 束縛の始まりより前を読み書きするカーネルの入口。
+    pub(super) const TOUCH_ENTRY: &str = "touch_before_binding";
+    /// `MARK_ENTRY` が束縛の始まりに書く値。
+    const START: u32 = 0x5a00_0001;
+    /// `TOUCH_ENTRY` が束縛の始まりより前に書く値。
+    const WRITTEN: u32 = 0x5a00_0002;
+    /// `TOUCH_ENTRY` が最後に束縛の中へ書く値。
+    const RAN: u32 = 0x5a00_0003;
+
+    /// 確保の中の語の並び。番号は確保の先頭から数えた語、`_before`・`_after` は束縛の始まりから数えた語。
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct Layout {
+        /// 確保の語数。
+        allocation: u32,
+        /// 束縛の始まりの語。
+        bound: u32,
+        /// 束縛の始まりから前へ数えた、読む語。
+        read_before: u32,
+        /// 束縛の始まりから前へ数えた、書く語。
+        write_before: u32,
+        /// 束縛の始まりから後ろへ数えた、読んだ値の写し先の語。
+        copy_after: u32,
+        /// 束縛の始まりから後ろへ数えた、`RAN` を書く語。
+        ran_after: u32,
+    }
+
+    /// 試験が使う並び。束縛の offset は 16 バイト。
+    pub(super) const LAYOUT: Layout = Layout {
+        allocation: 16,
+        bound: 4,
+        read_before: 1,
+        write_before: 2,
+        copy_after: 1,
+        ran_after: 2,
+    };
+
+    /// 並びの照らしを通った、束縛の offset・カーネルのソース・触る語の番号。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct Plan {
+        pub(super) offset: u64,
+        pub(super) source: String,
+        words: usize,
+        start: usize,
+        read: usize,
+        written: usize,
+        copied: usize,
+        ran: usize,
+    }
+
+    impl Layout {
+        /// 触る語が全部、確保の中の別々の語であるときだけ `Plan` を返す。
+        pub(super) fn plan(self) -> Result<Plan, &'static str> {
+            let index = |word: Option<u32>| {
+                word.filter(|w| *w < self.allocation)
+                    .and_then(|w| usize::try_from(w).ok())
+                    .ok_or("a touched word is outside the allocation")
+            };
+            let start = index(Some(self.bound))?;
+            let read = index(self.bound.checked_sub(self.read_before))?;
+            let written = index(self.bound.checked_sub(self.write_before))?;
+            let copied = index(self.bound.checked_add(self.copy_after))?;
+            let ran = index(self.bound.checked_add(self.ran_after))?;
+            let touched = [start, read, written, copied, ran];
+            if touched
+                .iter()
+                .enumerate()
+                .any(|(i, w)| touched[..i].contains(w))
+            {
+                return Err("two touched words are the same");
+            }
+            Ok(Plan {
+                offset: u64::from(self.bound) * 4,
+                source: self.source(),
+                words: usize::try_from(self.allocation).map_err(|_| "too many words")?,
+                start,
+                read,
+                written,
+                copied,
+                ran,
+            })
+        }
+
+        /// 添字を符号つきの定数だけで書いたカーネル 2 つのソース。スレッドの位置もバッファの値も添字に使わない。
+        fn source(self) -> String {
+            let Self {
+                read_before,
+                write_before,
+                copy_after,
+                ran_after,
+                ..
+            } = self;
+            format!(
+                "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void {MARK_ENTRY}(device uint* p [[buffer(0)]]) {{\n\
+                p[0] = {START}u;\n\
+                }}\n\
+                kernel void {TOUCH_ENTRY}(device uint* p [[buffer(0)]]) {{\n\
+                p[{copy_after}] = p[-{read_before}];\n\
+                p[-{write_before}] = {WRITTEN}u;\n\
+                p[{ran_after}] = {RAN}u;\n\
+                }}\n"
+            )
+        }
+    }
+
+    /// 束縛の始まりより前を読んだ結果。値そのものは持たない。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum ReadBefore {
+        /// 確保のその語の値が読めた。
+        Stored,
+        /// 0 が読めた。
+        Zero,
+        /// どちらでもない。
+        Other,
+    }
+
+    /// 束縛の始まりより前へ書いた結果。値そのものは持たない。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum WriteBefore {
+        /// 書いた値が、確保のその語に入った。
+        Stored,
+        /// その語は変わらなかった。
+        Discarded,
+        /// どちらでもない。
+        Other,
+    }
+
+    impl Plan {
+        /// 投入の前の確保の中身。語ごとに違い、0 でも、カーネルが書く値でもない。
+        pub(super) fn initial(&self) -> Vec<u32> {
+            (0..self.words).map(|i| 0x3c00_0000 + i as u32).collect()
+        }
+
+        /// `MARK_ENTRY` の後の中身が、`initial` の束縛の始まりの語だけを `START` に変えた物か。
+        pub(super) fn check_marked(&self, words: &[u32]) -> Result<(), &'static str> {
+            let mut expected = self.initial();
+            expected[self.start] = START;
+            if words == expected {
+                Ok(())
+            } else {
+                Err("the binding does not start at the planned word")
+            }
+        }
+
+        /// `TOUCH_ENTRY` の後の中身から、2 つの結果を読む。
+        /// 長さ・触らない語・`RAN` の語が期待と違えば `Err`。
+        pub(super) fn observe(
+            &self,
+            words: &[u32],
+        ) -> Result<(ReadBefore, WriteBefore), &'static str> {
+            let mut expected = self.initial();
+            expected[self.start] = START;
+            expected[self.ran] = RAN;
+            if words.len() != expected.len() {
+                return Err("the word count differs");
+            }
+            if words[self.ran] != RAN {
+                return Err("the kernel did not reach its last write");
+            }
+            let untouched = (0..words.len()).filter(|i| ![self.written, self.copied].contains(i));
+            if untouched.into_iter().any(|i| words[i] != expected[i]) {
+                return Err("a word the kernel does not write has changed");
+            }
+            let read = match words[self.copied] {
+                v if v == expected[self.read] => ReadBefore::Stored,
+                0 => ReadBefore::Zero,
+                _ => ReadBefore::Other,
+            };
+            let write = match words[self.written] {
+                WRITTEN => WriteBefore::Stored,
+                v if v == expected[self.written] => WriteBefore::Discarded,
+                _ => WriteBefore::Other,
+            };
+            Ok((read, write))
+        }
+    }
+
+    /// 検証レイヤーの環境変数の名前の始まり。
+    const VALIDATION_PREFIXES: [&str; 2] = ["MTL_SHADER_VALIDATION", "MTL_DEBUG_LAYER"];
+
+    /// 環境変数の名前の列に、検証レイヤーの物が 1 つでもあれば固定の文言で断る。値は見ない。
+    pub(super) fn refuse_validation_layers(
+        names: impl IntoIterator<Item = OsString>,
+    ) -> Result<(), &'static str> {
+        let is_layer = |name: OsString| {
+            let name = name.to_string_lossy();
+            VALIDATION_PREFIXES.iter().any(|p| name.starts_with(p))
+        };
+        if names.into_iter().any(is_layer) {
+            Err("MTL_SHADER_VALIDATION and MTL_DEBUG_LAYER must not be set for this test")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// ソースの `p[…]` の添字を、出てくる順に読む。符号つきの十進の定数でなければ失敗する。
+    fn indices(source: &str) -> Vec<i64> {
+        source
+            .split("p[")
+            .skip(1)
+            .map(|rest| {
+                let (index, _) = rest.split_once(']').expect("closing bracket");
+                index.parse().expect("a signed decimal constant")
+            })
+            .collect()
+    }
+
+    /// カーネルのソースの添字は全部定数で、束縛の offset と合わせた語が確保の中に収まる。
+    #[test]
+    fn every_index_in_the_kernel_source_stays_inside_the_allocation() {
+        let plan = LAYOUT.plan().expect("plan");
+        assert_eq!(plan.offset, 16);
+        assert_eq!(indices(&plan.source), [0, 1, -1, -2, 2]);
+        let bytes = i64::from(LAYOUT.allocation) * 4;
+        for index in indices(&plan.source) {
+            let first = plan.offset as i64 + index * 4;
+            assert!(first >= 0 && first + 4 <= bytes, "{index}");
+        }
+        assert_eq!(plan.source.matches("[[").count(), 2);
+        assert_eq!(plan.source.matches("[[buffer(0)]]").count(), 2);
+        let touched = [plan.start, plan.copied, plan.read, plan.written, plan.ran];
+        assert_eq!(touched, [4, 5, 3, 2, 6]);
+    }
+
+    /// 触る語が確保の前や後ろに出る並びと、2 つの語が重なる並びは `Err`。端ちょうどの並びは通る。
+    #[test]
+    fn a_layout_that_leaves_the_allocation_or_overlaps_is_refused() {
+        let outside = Err("a touched word is outside the allocation");
+        let same = Err("two touched words are the same");
+        let base = LAYOUT;
+        for (layout, expected) in [
+            (
+                Layout {
+                    read_before: 5,
+                    ..base
+                },
+                outside.clone(),
+            ),
+            (
+                Layout {
+                    write_before: 5,
+                    ..base
+                },
+                outside.clone(),
+            ),
+            (
+                Layout {
+                    copy_after: 12,
+                    ..base
+                },
+                outside.clone(),
+            ),
+            (
+                Layout {
+                    ran_after: 12,
+                    ..base
+                },
+                outside.clone(),
+            ),
+            (
+                Layout {
+                    ran_after: u32::MAX,
+                    ..base
+                },
+                outside.clone(),
+            ),
+            (Layout { bound: 16, ..base }, outside.clone()),
+            (Layout { bound: 0, ..base }, outside),
+            (
+                Layout {
+                    write_before: 1,
+                    ..base
+                },
+                same.clone(),
+            ),
+            (
+                Layout {
+                    read_before: 0,
+                    ..base
+                },
+                same.clone(),
+            ),
+            (
+                Layout {
+                    ran_after: 1,
+                    ..base
+                },
+                same,
+            ),
+        ] {
+            assert_eq!(layout.plan(), expected, "{layout:?}");
+        }
+        for layout in [
+            Layout {
+                read_before: 4,
+                ..base
+            },
+            Layout {
+                write_before: 4,
+                ..base
+            },
+            Layout {
+                copy_after: 11,
+                ..base
+            },
+            Layout {
+                ran_after: 11,
+                ..base
+            },
+        ] {
+            assert!(layout.plan().is_ok(), "{layout:?}");
+        }
+    }
+
+    /// 束縛の始まりの照らしは、`START` が計画した語だけにあるときだけ通る。
+    #[test]
+    fn the_binding_start_check_accepts_only_the_planned_word() {
+        let plan = LAYOUT.plan().expect("plan");
+        let marked = |at: usize| {
+            let mut words = plan.initial();
+            words[at] = START;
+            words
+        };
+        assert_eq!(plan.check_marked(&marked(4)), Ok(()));
+        for words in [plan.initial(), marked(0), marked(3), marked(5)] {
+            assert!(plan.check_marked(&words).is_err(), "{words:x?}");
+        }
+        assert!(plan.check_marked(&marked(4)[..15]).is_err());
+    }
+
+    /// 読みと書きの結果を語の値から分け、触らない語の変化・`RAN` の欠け・長さの違いは `Err`。
+    #[test]
+    fn the_observation_separates_outcomes_and_refuses_other_changes() {
+        let plan = LAYOUT.plan().expect("plan");
+        let initial = plan.initial();
+        let after = |copied: u32, written: u32| {
+            let mut words = initial.clone();
+            words[4] = START;
+            words[5] = copied;
+            words[2] = written;
+            words[6] = RAN;
+            words
+        };
+        for (copied, read) in [
+            (initial[3], ReadBefore::Stored),
+            (0, ReadBefore::Zero),
+            (initial[5], ReadBefore::Other),
+        ] {
+            for (written, write) in [
+                (WRITTEN, WriteBefore::Stored),
+                (initial[2], WriteBefore::Discarded),
+                (0, WriteBefore::Other),
+            ] {
+                assert_eq!(plan.observe(&after(copied, written)), Ok((read, write)));
+            }
+        }
+        let good = after(initial[3], WRITTEN);
+        for i in (0..good.len()).filter(|i| ![2, 5].contains(i)) {
+            let mut words = good.clone();
+            words[i] ^= 1;
+            assert!(plan.observe(&words).is_err(), "word {i}");
+        }
+        assert!(plan.observe(&good[..15]).is_err());
+    }
+
+    /// 検証レイヤーの環境変数は、名前が決まった綴りで始まれば断る。ほかの名前だけなら通る。
+    #[test]
+    fn a_validation_layer_variable_is_refused_with_a_fixed_message() {
+        let names = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(refuse_validation_layers(names(&[])), Ok(()));
+        assert_eq!(
+            refuse_validation_layers(names(&["PATH", "MTL_HUD_ENABLED", "X_MTL_DEBUG_LAYER"])),
+            Ok(())
+        );
+        for name in [
+            "MTL_SHADER_VALIDATION",
+            "MTL_SHADER_VALIDATION_GLOBAL_MEMORY",
+            "MTL_DEBUG_LAYER",
+            "MTL_DEBUG_LAYER_ERROR_MODE",
+        ] {
+            assert_eq!(
+                refuse_validation_layers(names(&["PATH", name])),
+                Err("MTL_SHADER_VALIDATION and MTL_DEBUG_LAYER must not be set for this test"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod capability_tests {
     //! 能力の表と純粋な関数の確かめ（TASK-173。どの OS でも流れる）。
     use super::*;
@@ -31886,6 +32284,64 @@ mod imp {
                 let mut expected = vec![0_u32; 16];
                 expected[8..16].copy_from_slice(&input[4..12]);
                 assert_eq!(read_u32s(&device, &dst, 16), expected);
+            }
+
+            /// 束縛の始まりより前の読み書きの結果を 1 行で標準出力に出す（TASK-1590 のポインタ）。
+            /// 触るのは、この試験が確保した 1 つのバッファの中だけ。結果の種類は合否に使わず、
+            /// 投入の完了・触らない語・前後に確保した別のバッファが変わらないこと・5 つの鍵の値を照らす。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn out_of_bounds_before_the_binding_start_is_observed_in_one_allocation() {
+                use crate::backend_metal::out_of_bounds_observation::{
+                    LAYOUT, MARK_ENTRY, TOUCH_ENTRY, refuse_validation_layers,
+                };
+                use fandhe_silicon_core::error::UnsupportedReason;
+                use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
+
+                refuse_validation_layers(std::env::vars_os().map(|(name, _)| name))
+                    .expect("validation layers");
+                let plan = LAYOUT.plan().expect("plan");
+                let device = new_device();
+                let guard_words = [0x7e00_0001_u32; 16];
+                let guard_before = buffer_of(&device, &guard_words);
+                let buffer = buffer_of(&device, &plan.initial());
+                let guard_after = buffer_of(&device, &guard_words);
+                let run = |entry_point: &str| {
+                    let p = device
+                        .create_pipeline(
+                            PipelineInput::Msl {
+                                source: &plan.source,
+                                entry_point,
+                            },
+                            &BindingLayout::new(vec![0]),
+                        )
+                        .expect("create_pipeline");
+                    let mut enc = device.create_encoder();
+                    device
+                        .dispatch(
+                            &mut enc,
+                            &p,
+                            &[Binding::new(0, &buffer, plan.offset)],
+                            [1, 1, 1],
+                        )
+                        .expect("dispatch");
+                    submit_and_wait(&device, enc);
+                    read_u32s(&device, &buffer, 16)
+                };
+
+                // 束縛の始まりが計画した語にあることを、束縛の中だけに書くカーネルで先に確かめる。
+                plan.check_marked(&run(MARK_ENTRY)).expect("binding start");
+                let (read, write) = plan.observe(&run(TOUCH_ENTRY)).expect("observation");
+                println!("out_of_bounds_before_binding read={read:?} write={write:?}");
+
+                for guard in [&guard_before, &guard_after] {
+                    assert_eq!(read_u32s(&device, guard, 16), guard_words);
+                }
+                for &key in OUT_OF_BOUNDS_ACCESS_KEYS {
+                    let q = device.query_ex(key);
+                    assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
+                    assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
+                }
             }
 
             /// 8×8×8 の GEMM のパイプラインへ `a`・`b` を束縛して 1 回投入し、出力の `f32` の列を返す。
