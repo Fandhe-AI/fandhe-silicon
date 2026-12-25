@@ -116,7 +116,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-device-cpu-route.md` | 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260） |
 | `docs/exec-no-route-ops.md` | 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927） |
 | `docs/exec-three-entries.md` | 下-2 の共有・レイトレーシング・統合メモリの 3 つの入口・報告の欄・定数 `SEMANTICS_NOT_PRESERVABLE`・期待を変えた試験・完了の条件の確かめ（TASK-926） |
-| `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171） |
+| `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171）・試験用の口で Native を外す指定（TASK-2173） |
 | `docs/upper-exec-ops.md` | 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方・完了の条件の確かめ（TASK-2398） |
 | `docs/upper-completion-errors.md` | 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397） |
 | `docs/sha256-hash.md` | SHA-256 の関数（TASK-471）の所在・振る舞い・対応するテスト・確かめ方 |
@@ -392,8 +392,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-foreign-target.md` | Metal の別の device の描画先の拒否（TASK-384）の所在と、本リポの現状の事実・記録先の作成の拒否（1/3） |
 | `docs/metal-render-timestamp.md` | Metal の背後実装の描画パスのタイムスタンプの書き込み（TASK-865）の所在と、本リポの現状の事実・照らす順・確かめ方 |
 | `docs/metal-render-fixed-state.md` | Metal の背後実装の描画パスの固定機能の状態（TASK-858）の所在と、本リポの現状の事実・ビューポートとシザー矩形の値の検査（1/4）・4 つの設定の操作の照らす順と Metal への設定（2/4）・device の要る試験（3/4） |
-| `docs/metal-capability-query.md` | Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）・今の値の補い（base c11c5493）・今の値の補い（base 03ae1ba9）・今の値の補い（base e0c2a0a8） |
-| `docs/metal-family-answer.md` | Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base ebafd36d） |
+| `docs/metal-capability-query.md` | Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）・今の値の補い（base c11c5493）・今の値の補い（base 03ae1ba9）・今の値の補い（base e0c2a0a8）・今の値の補い（base ec8c26b2） |
+| `docs/metal-family-answer.md` | Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base ebafd36d）・今の値の補い（base ec8c26b2） |
 | `docs/metal-capability-probe.md` | Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/metal-capability-ledger.md` | Metal の背後実装の能力の問合せの実装台帳（TASK-147）の所在と、本リポの現状の事実・台帳の表と S4 を返す規則（1/3）・query・query_ex への接続と device の試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-compute-extension-capability.md` | Metal の背後実装の compute の拡張の鍵の問合せの値（TASK-2051）の所在と、本リポの現状の事実・鍵ごとの結果・対応するテスト・確かめ方・完了の条件の確かめ |
@@ -570,7 +570,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-graphics-device.md` | Vulkan の背後実装の描画の device の要件（TASK-870）の所在と、本リポの現状の事実・要件を照らす関数の入力と返す値・差し込みの入口・試験・完了の条件の確かめ（4/4） |
 | `docs/gl-adapter.md` | GL の背後実装の adapter の列挙（TASK-2596）・版の読み方（TASK-2603）・情報の読み方（TASK-2604）の所在と、模擬の部品で確かめた動き・完了の条件の確かめ（TASK-2596 の 4/4・TASK-2603 の 6/6・TASK-2604 の 6/6） |
 | `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
-| `docs/gl-device.md` | GL の背後実装の context の順番（TASK-2607）の所在と、模擬で確かめた動き |
+| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）の所在と、模擬で確かめた動き |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |

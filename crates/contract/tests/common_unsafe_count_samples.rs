@@ -390,7 +390,7 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 6] = [
+const CUDA_EXTRA: [ExpectedFile; 7] = [
     ExpectedFile {
         path: "src/backend_cuda/cudac_defines_device_tests.rs",
         source: include_str!("../src/backend_cuda/cudac_defines_device_tests.rs"),
@@ -420,6 +420,11 @@ const CUDA_EXTRA: [ExpectedFile; 6] = [
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_cuda/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/texture.rs",
         source: include_str!("../src/backend_cuda/texture.rs"),
         expected: UnsafeCounts {
@@ -430,7 +435,7 @@ const CUDA_EXTRA: [ExpectedFile; 6] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 13] = [
+const GL_EXTRA: [ExpectedFile; 14] = [
     ExpectedFile {
         path: "src/backend_gl/adapter.rs",
         source: include_str!("../src/backend_gl/adapter.rs"),
@@ -444,6 +449,11 @@ const GL_EXTRA: [ExpectedFile; 13] = [
     ExpectedFile {
         path: "src/backend_gl/context.rs",
         source: include_str!("../src/backend_gl/context.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device.rs",
+        source: include_str!("../src/backend_gl/device.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

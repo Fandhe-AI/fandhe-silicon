@@ -8523,7 +8523,7 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 15] = [
     FeatureRow {
         feature: FEATURE_SUBGROUP_BARRIER,
         rule: MetalRule::AppleFamily {
-            min: 4,
+            min: 7,
             below: NotMet::Unlisted,
             without_apple: NotMet::Unlisted,
         },
@@ -11708,7 +11708,7 @@ mod family_answer_tests {
         ),
         (
             FEATURE_SUBGROUP_BARRIER,
-            [UNL, UNL, UNL, UNL, YES, YES, YES, YES, YES, YES],
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
         ),
         (
             FEATURE_SHADER_FLOAT32_ATOMIC,

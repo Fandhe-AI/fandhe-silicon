@@ -199,7 +199,8 @@ impl<'d> Exec<'d> {
     /// 指定した操作では能力の段階を見ず、報告の `native_reason` が
     /// `UnavailableReason::ForcedUnsupported` になる。`query_ex` は今までどおり 1 回呼び、
     /// 報告の `observed_level` はその値のまま。`GpuEmulated`・`Cpu` は効く印が許すときだけ候補に入る。
-    /// 計算の経路を持たない 2 つの操作と、3 つの入口の識別子、小さな行列積の 2 つの識別子を渡しても報告は変わらない（理由は `ForcedUnsupported` にならない）。
+    /// 小さな行列積は `OpId::SmallMatmulF32` と `OpId::SmallMatmulF16` を別々に指定し、片方の指定はもう片方の報告を変えない。
+    /// 計算の経路を持たない 2 つの操作と、3 つの入口の識別子を渡しても報告は変わらない（理由は `ForcedUnsupported` にならない）。
     /// 指定していない操作・3 つの入口・既定の印は変わらない。何度呼んでも指定は足し合わさる。
     #[cfg(feature = "fault-injection")]
     #[must_use]

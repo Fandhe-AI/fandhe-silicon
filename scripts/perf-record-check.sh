@@ -16,6 +16,9 @@
 # 形の検査: 欄の集合（過不足）・型・値の形・配列の長さの一致・条件付きの欄の有無・時刻順・
 # 組み合わせと環境の背後実装の整合。欄の定義はこのファイルの定数表が唯一の正で、
 # 書く側は measure/crates/perf の record・evidence・json。食い違いは repeat.rs が検出する。
+# 本体の種類は `perf-samples` と `detection-summary`（検出の結果。1 つの経路につき 1 件。TASK-1088 のポインタ）の 2 つで、
+# 外枠は同じ。`detection-summary` の本体の欄は `route`（組み合わせの背後実装と同じ語。相互運用は受けない）と
+# `limitations`（`DETECTION_LIMITATIONS` の語を 1 回ずつ全部。欠け・重複・表に無い語は違反）。書き出す道具はまだ無い。
 # 判定に使えるかの検査（--session）: 回の記録の形（session-record-check.sh）を先に通し、
 # 回の側の除外条件と run ごとの除外条件（回への参照・回の run_ids への所属・時間帯・電源・熱・
 # 検証レイヤー・取得不能）を見る（spec TASK-2947 のポインタ）。
@@ -143,7 +146,11 @@ REASONS = {
         "environment-differs",
     ),
 }
-BODY_KINDS = ("perf-samples",)
+BODY_KINDS = ("perf-samples", "detection-summary")
+# 検出の結果の記録に必ず書く限界の語（順は問わない）。
+# same-model-family: 対象・試験・検出の道具を書いた担当が同じ系統のモデルで、共通する見落としは分けられない。
+# new-means-suites: 新しい手段（D8・D9）の試験群にも同じ限界が残る。
+DETECTION_LIMITATIONS = ("new-means-suites", "same-model-family")
 BACKENDS = ("metal", "vulkan", "cuda")
 OS_NAMES = ("macos", "linux", "windows")
 PROFILES = ("dev", "release", "test", "bench")
@@ -782,8 +789,30 @@ def check_run(data):
 
     body = data.get("body")
     if isinstance(body, dict):
-        check_body(body, viol)
+        if data.get("body_kind") == "detection-summary":
+            check_detection_body(body, backend, viol)
+        else:
+            check_body(body, viol)
     return viol
+
+
+def is_detection_limitations(v):
+    """限界の語を 1 回ずつ全部持つ配列なら真。要素の型を先に見てから並べて比べる。"""
+    return (
+        type(v) is list
+        and len(v) == len(DETECTION_LIMITATIONS)
+        and all(type(x) is str for x in v)
+        and sorted(v) == sorted(DETECTION_LIMITATIONS)
+    )
+
+
+def check_detection_body(body, backend, viol):
+    """`detection-summary` の本体を検査する。`backend` は外枠の組み合わせの背後実装（組み合わせが不正なら None）。"""
+    spec = {"route": s_in(BACKENDS), "limitations": is_detection_limitations}
+    if not check_obj(body, spec, "body", viol):
+        return
+    if backend is not None and body["route"] != backend:
+        viol.append("error: field body.route: differs from machine_combination")
 
 
 def check_body(body, viol):
