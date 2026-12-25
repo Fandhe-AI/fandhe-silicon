@@ -188,7 +188,7 @@ $ gh run view 44618302645 --job 135892813656 --log | grep -oE 'test ([a-z_]+::)*
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::release_backlog_device_tests
 ```
 
-`ignored` と数えられるのは `backend_cuda::release_backlog_device_tests` の中の 3 件（1/3 の 2 本とこの 1 本）。`--features backend-cuda` だけのビルドには、この module が無い。
+この 1 本も、1/3 の 2 本と同じく `backend_cuda::release_backlog_device_tests` の中で `ignored` と数えられる。`--features backend-cuda` だけのビルドには、この module が無い。
 
 ## 段
 
