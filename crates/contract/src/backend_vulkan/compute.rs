@@ -2410,6 +2410,91 @@ pub(super) mod pipeline_device_tests {
     }
 }
 
+/// 本物の device で `create_pipeline_checked` を通す試験（TASK-447 のポインタ）。`--ignored` を付けたときだけ走る。
+#[cfg(test)]
+mod checked_pipeline_device_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+
+    use super::super::open_device;
+    use super::pipeline_device_tests::table_state;
+    use super::*;
+
+    const SHAPE: [u64; 1] = [4];
+    const STRIDE: [i64; 1] = [1];
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn spec(slot: u32, stride: &[i64]) -> OperandSpec<'_> {
+        OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &SHAPE,
+            stride,
+            alignment: 4,
+        }
+    }
+
+    /// 門が通す、束縛 0・1 が 32 ビットの符号なし整数のカーネルを、slot 0・1 で作る。
+    fn create(
+        d: &VulkanDevice,
+        declared: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        let input = PipelineInput::SpirV {
+            words: &INCREMENT_WORDS,
+            entry_point: MAIN_ENTRY_POINT.to_str().expect("the entry point is UTF-8"),
+        };
+        d.create_pipeline_checked(input, &BindingLayout::new(vec![0, 1]), declared)
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_matching_declaration_creates_the_pipeline() {
+        let d = open();
+        let handle = match create(&d, &[spec(0, &STRIDE), spec(1, &STRIDE)]) {
+            Ok(handle) => handle,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(handle.__backend_device_id(), d.id);
+        assert_eq!(table_state(&d), (1, handle.__backend_id()));
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        let (slots, _) = table
+            .dispatch_info(handle.__backend_id())
+            .expect("the pipeline is in the table");
+        assert_eq!(slots, [0, 1]);
+    }
+
+    /// 門が通す入力でも、宣言の件数か次元数が違えば表に足さず、識別子も払い出さない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_mismatched_declaration_creates_no_pipeline() {
+        let d = open();
+        let one = [spec(0, &STRIDE)];
+        let without_stride = [spec(0, &STRIDE), spec(1, &[])];
+        let cases: [(&[OperandSpec<'_>], &str); 3] =
+            [(&one, "C1:"), (&[], "C1:"), (&without_stride, "C3:")];
+        for (declared, prefix) in cases {
+            match create(&d, declared) {
+                Err(ContractError::InvalidArgument(message)) => {
+                    assert!(message.starts_with(prefix), "{message}");
+                }
+                other => panic!("expected InvalidArgument, got {other:?}"),
+            }
+            assert_eq!(table_state(&d), (0, 0));
+        }
+        assert!(create(&d, &[spec(0, &STRIDE), spec(1, &STRIDE)]).is_ok());
+        assert_eq!(table_state(&d), (1, 1));
+    }
+}
+
 /// `dispatch_ex` から投入と読み戻しまでを device で照らす試験（TASK-791 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
 mod dispatch_device_tests {
