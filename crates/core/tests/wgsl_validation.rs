@@ -738,4 +738,100 @@ mod validate_compute_for_slots_public {
             [WgslBinding::new(0, 2), WgslBinding::new(1, 0)]
         );
     }
+
+    /// 1 つの storage のバッファの `(最小の大きさ, 整列)`。`None` は求められない型。
+    fn layout_of(declarations: &str, ty: &str) -> Option<(u64, u32)> {
+        let head =
+            format!("{declarations}\n@group(0) @binding(0) var<storage, read_write> a: {ty};");
+        let ok = run(&main_with(&head, "let p = &a;"), &[0]).unwrap();
+        assert_eq!(ok.storage_buffers().len(), 1, "{ty}");
+        assert_eq!(ok.storage_buffers()[0].binding, WgslBinding::new(0, 0));
+        ok.storage_buffers()[0]
+            .layout
+            .map(|l| (l.min_size, l.align))
+    }
+
+    // TASK-1629: 長さを書かない配列は 1 要素と数え、構造体は整列まで切り上げる。
+    #[test]
+    fn storage_buffers_have_minimum_sizes() {
+        for (declarations, ty, want) in [
+            ("", "u32", (4, 4)),
+            ("", "atomic<u32>", (4, 4)),
+            ("", "vec3f", (12, 16)),
+            ("", "mat3x3f", (48, 16)),
+            ("", "array<vec3f, 5>", (80, 16)),
+            ("", "array<u32>", (4, 4)),
+            ("", "array<vec3f>", (16, 16)),
+            ("", "array<array<u32, 3>>", (12, 4)),
+            ("struct S { a: vec3f, b: u32 }", "S", (16, 16)),
+            ("struct S { a: vec3f, b: u32 }", "array<S>", (16, 16)),
+            ("struct S { n: u32, items: array<u32> }", "S", (8, 4)),
+            ("struct S { n: u32, items: array<vec4f> }", "S", (32, 16)),
+            ("struct S { n: vec4f, items: array<u32> }", "S", (32, 16)),
+            (
+                "struct S { @size(64) n: u32, items: array<u32> }",
+                "S",
+                (68, 4),
+            ),
+            (
+                "struct S { n: u32, @align(32) items: array<u32> }",
+                "S",
+                (64, 32),
+            ),
+            (
+                "struct I { a: vec2f, b: u32 }\nstruct S { n: u32, items: array<I> }",
+                "S",
+                (24, 8),
+            ),
+        ] {
+            assert_eq!(
+                layout_of(declarations, ty),
+                Some(want),
+                "{declarations} {ty}"
+            );
+        }
+    }
+
+    // TASK-1629: レイアウトを決めない組み込みの構造体は、拒否せずに `None` を返す。
+    #[test]
+    fn storage_buffers_without_a_layout() {
+        let enable = "enable wgpu_ray_query;";
+        assert_eq!(layout_of(enable, "RayDesc"), None);
+        assert_eq!(layout_of(enable, "array<RayDesc>"), None);
+        let nested = format!("{enable}\nstruct S {{ n: u32, d: RayDesc }}");
+        assert_eq!(layout_of(&nested, "S"), None);
+    }
+
+    // TASK-1629: 並びと件数は組の一覧と同じで、`binding_array` の行の大きさは `None`。
+    #[test]
+    fn storage_buffers_follow_the_bindings() {
+        let source = "enable wgpu_binding_array;\n\
+            @group(1) @binding(0) var<storage, read> a: array<u32>;\n\
+            @group(0) @binding(2) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(1) var<storage, read> b: vec4f;\n\
+            @group(0) @binding(0) var<storage, read> unused: vec4f;\n\
+            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = textureLoad(t[0], vec2u(0), 0); _ = b; }";
+        let set = [
+            WgslBinding::new(1, 0),
+            WgslBinding::new(0, 2),
+            WgslBinding::new(0, 1),
+        ];
+        let caps = Caps { answers: true };
+        let ok = validate_compute(source, "main", &set, &[], &caps, BackendKind::Vulkan).unwrap();
+        let rows: Vec<_> = ok
+            .storage_buffers()
+            .iter()
+            .map(|b| (b.binding, b.layout.map(|l| (l.min_size, l.align))))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (WgslBinding::new(0, 1), Some((16, 16))),
+                (WgslBinding::new(0, 2), None),
+                (WgslBinding::new(1, 0), Some((4, 4))),
+            ]
+        );
+        let bindings: Vec<_> = ok.storage_buffers().iter().map(|b| b.binding).collect();
+        assert_eq!(ok.storage_buffer_bindings(), bindings);
+    }
 }
