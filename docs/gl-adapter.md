@@ -6,15 +6,16 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 ## adapter の列挙
 
 `crates/contract/src/backend_gl/adapter.rs` にある（TASK-2596 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
-部品 `GlPart` は、GL を呼べる印を作る口（`MarkSource`）を 1 つ持つ。口を実装するのは試験の `SimulatedMarks`（`simulation.rs`）だけ。
+部品 `GlPart` は、context 1 つとその順番（`SharedContext`。[gl-device](gl-device.md)）を持つ。context を current にする口（`MarkSource`）を実装するのは試験の `SimulatedMarks`（`simulation.rs`）だけ。
 
 | 項目 | 事実 | 試験（`backend_gl::adapter` の下） |
 | ---- | ---- | ---- |
-| 件数 | 列挙ごとに口から印を作って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たし、シェーダー言語の版も読めれば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
+| 件数 | 列挙ごとに順番を取って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たし、シェーダー言語の版も読めれば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
 | 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing`・`tests::an_unreadable_shading_language_version_lists_nothing` |
 | adapter を出さない理由 | 列挙の結果の `messages` に、出どころが GL の警告として 1 件載る | `tests::an_unlisted_context_leaves_its_reason`・`bundled_tests::the_reason_of_an_unlisted_adapter_is_a_warning` |
 | 版の保持 | adapter は、context の種類と版・profile・シェーダー言語の版を持つ | `tests::the_adapter_keeps_the_versions_it_was_listed_with` |
 | 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
+| 順番が来ないとき | 上限まで待って列挙の失敗にし、呼び出しは 1 回もしない | `tests::a_turn_that_never_comes_is_a_failure_and_makes_no_call` |
 | 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
 | 情報 | `backend` は `BackendKind::Gl`。ほかの欄は列挙のときに 1 回読み（下の「情報の読み方」）、返すときは GL を呼ばない | `tests::the_adapter_belongs_to_gl_and_keeps_its_information` |
 | 能力の問合せと上限 | 鍵の問合せは理由 `NotSupported` の `Unsupported`、同期の組と値の問合せは `Unsupported`、上限はどれも 0 | `tests::the_adapter_answers_that_nothing_is_supported` |
@@ -107,4 +108,5 @@ private spec 側の記録に従う（ポインタのみ）。
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+- [gl-device](gl-device.md)
 - [instance-adapter](instance-adapter.md)
