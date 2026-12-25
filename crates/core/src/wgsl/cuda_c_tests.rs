@@ -1,7 +1,7 @@
 //! CUDA C への変換の試験（TASK-1629）。期待は手で書いた字句と照らす。
 
 use super::cuda_c::{CudaCSource, translate, translate_with_limits};
-use super::{ValidatedCompute, validate_compute_for_slots};
+use super::{ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -483,6 +483,30 @@ fn unsupported_module_variables_are_rejected() {
         ),
         VARIABLE,
     );
+}
+
+/// 番号の並びを渡す口は検証で止めるので、組の集合を渡す口で変換まで届かせる。
+#[test]
+fn other_groups_and_uniforms_are_rejected() {
+    for (declaration, group) in [
+        (
+            "@group(1) @binding(0) var<storage, read_write> secret: u32;",
+            1,
+        ),
+        ("@group(0) @binding(0) var<uniform> secret: u32;", 0),
+    ] {
+        let source = format!("{declaration}\n@compute @workgroup_size(1) fn e() {{ _ = secret; }}");
+        let v = validate_compute(
+            &source,
+            "e",
+            &[WgslBinding::new(group, 0)],
+            &[],
+            &Caps,
+            BackendKind::Cuda,
+        )
+        .unwrap();
+        assert_eq!(translate(&v).err(), Some(VARIABLE), "{source}");
+    }
 }
 
 #[test]

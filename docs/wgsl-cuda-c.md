@@ -53,14 +53,4 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 試験
 
-`cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::cuda_c` で流す。device は使わず、出力の字句と断りの句を照らす。出力をコンパイルする試験は無い。
-
-| 照らすこと | 試験 |
-| ---------- | ---- |
-| 仮引数の並びと型、入口の名前 | `parameters_follow_binding_numbers`・`entry_names_are_kept_or_replaced` |
-| 式と文の出力 | `declarations_and_default_values`・`constants_take_the_destination_type`・`module_constants_and_overrides_are_evaluated`・`operators_per_type`・`compound_assignment_reads_the_target_first`・`builtin_components` |
-| あふれの守り | `integer_arithmetic_of_i32_goes_through_unsigned` |
-| 評価の順 | `a_read_keeps_its_value_across_a_later_write`・`short_circuit_reads_the_right_side_inside_the_branch` |
-| 断り | `unsupported_inputs_are_rejected`・`unsupported_module_variables_are_rejected`・`unsupported_statements_are_rejected`・`unsupported_expressions_and_types_are_rejected`・`unsupported_targets_are_rejected`・`user_functions_are_rejected` |
-| 上限と深さ | `limits_stop_the_translation`・`deep_expressions_do_not_overflow` |
-| 同じ出力と `Debug` | `the_same_input_gives_the_same_bytes`・`debug_output_has_no_source_or_name` |
+試験は `crates/core/src/wgsl/cuda_c_tests.rs`。`cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::cuda_c` で流す。
