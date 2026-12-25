@@ -7,6 +7,8 @@
 //! `enable`・能力・戻り忘れ・`break` の置き場所は見ない。定数式の値の評価は `ConstEvaluator` を渡されたときに行い、
 //! 具体の型へ入る値は範囲を照らす。crate の中だけにあり、panic しない。
 
+use std::cell::RefCell;
+
 use super::ast::{
     AssignmentOperator, AssignmentStatement, BinaryOperator, Block, CallExpression, CaseSelector,
     Declaration, Expression, ForStatement, IfStatement, LoopStatement, OverrideDecl, Statement,
@@ -44,6 +46,7 @@ const NOT_CONST_INIT: &str = "initializer is not a constant expression";
 const TOO_MANY: &str = "too many declarations";
 const OUTSIDE_SOURCE: &str = "identifier is outside the source";
 const NO_SIGNATURE: &str = "function signature is not available";
+const NOT_COLLECTED: &str = "local types are not available";
 
 fn err<T>(message: &'static str, span: Span) -> Result<T, SemanticError> {
     Err(SemanticError::new(message, span))
@@ -78,6 +81,8 @@ struct Body<'c, 'a> {
     observer: Option<Observer<'c>>,
     /// 本体を持つ関数の宣言の添字（モジュールの `const_assert` は `u32::MAX`）。
     function: u32,
+    /// 宣言の型を集める先。無ければ集めない。
+    collected: Option<&'c RefCell<LocalTypes>>,
 }
 
 /// 全関数の本体とモジュールの `const_assert` を型づけする。
@@ -137,6 +142,35 @@ pub(super) fn observe_reached_bodies(
     )
 }
 
+/// 関数 `function`（宣言の添字）の仮引数と局所の宣言の型を、本体を型づけして集める。
+pub(super) fn local_types(
+    checker: &Checker<'_>,
+    unit: &TranslationUnit,
+    resolution: &Resolution,
+    function: u32,
+) -> Result<LocalTypes, SemanticError> {
+    let missing = || SemanticError::new(NO_SIGNATURE, Span::new(0, 0));
+    let declared = usize::try_from(function)
+        .ok()
+        .and_then(|i| unit.declarations.get(i));
+    let Some(Declaration::Function(declaration)) = declared else {
+        return Err(missing());
+    };
+    let mut locals = checker.parameter_locals(function)?;
+    let collected = RefCell::new(locals.clone());
+    let body = Body {
+        checker,
+        resolution,
+        ret: checker.function_return(function).ok_or_else(missing)?,
+        evaluator: None,
+        observer: None,
+        function,
+        collected: Some(&collected),
+    };
+    body.statements(&mut locals, &declaration.body)?;
+    Ok(collected.into_inner())
+}
+
 fn bodies(
     checker: &Checker<'_>,
     unit: &TranslationUnit,
@@ -164,6 +198,7 @@ fn bodies(
                     evaluator,
                     observer,
                     function: number,
+                    collected: None,
                 };
                 body.statements(&mut locals, &function.body)?;
             }
@@ -175,6 +210,7 @@ fn bodies(
                     evaluator,
                     observer,
                     function: u32::MAX,
+                    collected: None,
                 };
                 body.const_assert(&LocalTypes::default(), &assert.expression)?;
             }
@@ -502,6 +538,12 @@ impl Body<'_, '_> {
             .resolution
             .declared_local(name)
             .ok_or_else(|| SemanticError::new(OUTSIDE_SOURCE, name.span))?;
+        if let Some(collected) = self.collected {
+            collected
+                .try_borrow_mut()
+                .map_err(|_| SemanticError::new(NOT_COLLECTED, name.span))?
+                .declare(local, kind, ty.clone(), stage);
+        }
         locals.declare(local, kind, ty, stage);
         Ok(())
     }

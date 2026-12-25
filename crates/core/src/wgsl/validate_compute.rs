@@ -15,6 +15,7 @@ use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_e
 use super::extensions::check_language_extensions;
 use super::implicit_types::check_implicit_types;
 use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
+use super::program::ComputeProgram;
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
@@ -109,9 +110,15 @@ pub struct ValidatedCompute {
     workgroup_size: [u32; 3],
     storage_buffer_bindings: Vec<WgslBinding>,
     storage_buffers: Vec<WgslStorageBuffer>,
+    program: ComputeProgram,
 }
 
 impl ValidatedCompute {
+    /// CUDA C への変換の材料。
+    pub(super) fn program(&self) -> &ComputeProgram {
+        &self.program
+    }
+
     /// 入口点の名前。渡された名前そのまま。
     pub fn entry_point(&self) -> &str {
         &self.entry_point
@@ -476,11 +483,19 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
         &evaluator,
         &budget,
     )?;
+    let (functions, variables) = (reached.functions.clone(), reached.variables.clone());
     Ok(ValidatedCompute {
         entry_point: entry.name().to_string(),
         workgroup_size: evaluation.workgroup_size(),
         storage_buffer_bindings,
         storage_buffers,
+        program: ComputeProgram {
+            entry: entry.declaration(),
+            functions,
+            variables,
+            evaluation,
+            module,
+        },
     })
 }
 
