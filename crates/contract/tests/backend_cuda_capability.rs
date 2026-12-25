@@ -5,7 +5,7 @@
 
 use fandhe_silicon_contract::backend_cuda::CudaDeviceProvider;
 use fandhe_silicon_core::capability::{
-    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, WEBGPU_DEVICE_PORT,
+    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, KeyList, WEBGPU_DEVICE_PORT,
     WEBGPU_HANDLE_PORT,
 };
 use fandhe_silicon_core::capability_rule::{check_query_ex, check_webgpu_ports};
@@ -14,8 +14,9 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::feature_key::{
-    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_QUERY_KEYS,
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+    FEATURE_PIPELINE_CACHE, FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
 
 fn new_device() -> Box<dyn Device> {
@@ -216,4 +217,29 @@ fn webgpu_ports_return_the_unsupported_value_over_the_device() {
         );
     }
     check_webgpu_ports(device.as_ref()).expect("webgpu ports");
+}
+
+// ART-77
+/// device の問合せは、パイプラインのキャッシュの鍵に `Unsupported` を返す。一覧の問合せの値も同じ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_pipeline_cache_is_unsupported_over_the_device() {
+    let device = new_device();
+    let q = check_query_ex(device.as_ref(), FEATURE_PIPELINE_CACHE).expect("common rules");
+    println!(
+        "query: feature={} level={:?} reason={:?} evidence={:?}",
+        FEATURE_PIPELINE_CACHE.0, q.level, q.unsupported_reason, q.evidence
+    );
+    assert_eq!(q.level, CapabilityLevel::Unsupported);
+    assert!(q.unsupported_reason.is_some());
+    assert_eq!(
+        device.query(FEATURE_PIPELINE_CACHE),
+        CapabilityLevel::Unsupported
+    );
+    let listed: Vec<_> = device
+        .query_list(KeyList::Features)
+        .into_iter()
+        .filter(|(key, _)| *key == FEATURE_PIPELINE_CACHE)
+        .collect();
+    assert_eq!(listed, [(FEATURE_PIPELINE_CACHE, q)]);
 }

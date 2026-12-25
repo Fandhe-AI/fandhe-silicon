@@ -56,7 +56,7 @@
 ├── docs/cuda-texture-attachment-query.md  # CUDA の背後実装の描画先のテクスチャの 3 つの鍵の値（TASK-1979）の所在と本リポの現状・3 つの鍵の値と試験（1/2）・確かめ（2/2）
 ├── docs/metal-broken-artifact.md  # 壊した binary archive・metallib の読み込みの観察（TASK-500）の所在と、本リポの現状の事実・壊し方・行の書式・`Reading` の純粋な部品（1/4）・binary archive の device の要る試験（2/4）・metallib の device の要る試験（3/4）
 ├── docs/metal-cache-check.md  # Metal の成果物キャッシュの照らしの試験（TASK-503）の所在と、本リポの現状の事実・試験の枠と device に触らない部品（1/8）・archive の破損の拒否と作り直し（2/8）・archive のキーの 3 欄の書き換えの拒否と作り直し（3/8）・数学モードの変更の拒否と取り違えの無さ（4/8）・options_hash から数学モードを落とした組み立ての対照（5/8）・metallib の経路（6/8）・完了の条件の確かめ（7/8）
-├── docs/cuda-cache-check.md  # CUDA の背後実装の成果物キャッシュの照合（TASK-539）の所在と、本リポの現状の事実・成果物キャッシュの照合の device の要る試験（1/2）・完了の条件の確かめ（2/2）
+├── docs/cuda-cache-check.md  # CUDA の背後実装の成果物キャッシュの照合（TASK-539）の所在と、本リポの現状の事実・成果物キャッシュの照合の device の要る試験（1/2）・完了の条件の確かめ（2/2）・driver の compute cache と能力の問合せ（TASK-540）
 ├── docs/cuda-dispatch-extents.md  # CUDA の背後実装の dispatch の `offset` と定数の合計の照らし（TASK-454）の所在と、本リポの現状の事実・`offset` と定数の合計の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/cuda-empty-constant-offset.md  # CUDA の `dispatch_ex` の空の定数と `offset` の拒否の試験の対応（TASK-813）の所在と、本リポの現状の事実・試験と入力の対応（2/3）・完了の条件の確かめ（3/3）
 ├── docs/cuda-texture-create.md  # CUDA の背後実装のテクスチャの作成（TASK-409）の所在と、本リポの現状の事実・テクスチャの作成と破棄と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
