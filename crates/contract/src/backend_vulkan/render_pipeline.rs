@@ -1846,7 +1846,7 @@ mod tests {
 ///
 /// 下位の作成へ進める入力は、門が通す固定の語の列と入口名だけにする。
 #[cfg(test)]
-mod render_pipeline_device_tests {
+pub(super) mod render_pipeline_device_tests {
     use std::collections::BTreeSet;
 
     use fandhe_silicon_core::capability::BackendKind;
@@ -1894,6 +1894,26 @@ mod render_pipeline_device_tests {
             None => d.create_render_pipeline(vs, fs, &layout),
             Some(format) => d.create_render_pipeline_with_depth(vs, fs, &layout, format),
         }
+    }
+
+    /// 描画の記録の試験が使うパイプライン。`plain` は定数を使わない組。
+    pub(in super::super) fn admitted_render(
+        d: &VulkanDevice,
+        plain: bool,
+        depth: Option<DepthFormat>,
+    ) -> PipelineHandle {
+        let words: &'static [u32] = if plain {
+            &ADMITTED_PLAIN_VERTEX_WORDS
+        } else {
+            &ADMITTED_VERTEX_WORDS
+        };
+        let (vs, fs) = (stage(words), stage(&ADMITTED_FRAGMENT_WORDS));
+        let layout = BindingLayout::new(vec![0]);
+        match depth {
+            None => d.create_render_pipeline(vs, fs, &layout),
+            Some(format) => d.create_render_pipeline_with_depth(vs, fs, &layout, format),
+        }
+        .expect("create the render pipeline")
     }
 
     /// 描画の表の件数と、次に払い出す識別子。

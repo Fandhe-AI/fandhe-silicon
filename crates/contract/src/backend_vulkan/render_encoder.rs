@@ -843,14 +843,17 @@ mod tests {
     }
 }
 
-/// 公開の口から記録先を作る、device の要る試験。
+/// 公開の口から記録先を作って描画を覚える、device の要る試験。
 #[cfg(test)]
 mod device_tests {
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::graphics::{CompareFunction, DepthFormat, GraphicsOps, PixelFormat};
+    use fandhe_silicon_core::memory::MemoryOps;
 
+    use super::super::compute::pipeline_device_tests::create as create_compute;
     use super::super::open_device;
+    use super::super::render_pipeline::render_pipeline_device_tests::admitted_render;
     use super::*;
 
     const CLEAR: [f32; 4] = [1.0, 0.0, 0.5, 0.25];
@@ -1045,6 +1048,209 @@ mod device_tests {
         assert_eq!(left.__backend_rejected(), None);
         drop(device);
         drop(left);
+    }
+
+    /// 3 頂点分の頂点バッファ。
+    fn vertices(device: &VulkanDevice, usage: BufferUsage) -> BufferHandle {
+        device.allocate(48, usage).expect("allocate")
+    }
+
+    /// 表にある、記録先の描画。
+    fn draws(device: &VulkanDevice, encoder: &RenderEncoder) -> Vec<DrawRecord> {
+        device.renders.lock().map[&encoder.__backend_id()]
+            .draws
+            .clone()
+    }
+
+    fn recorded_draw(
+        pipeline: &PipelineHandle,
+        buffer: &BufferHandle,
+        vertex_count: u32,
+        constants: &[(u32, &[u8])],
+    ) -> DrawRecord {
+        DrawRecord {
+            pipeline: pipeline.__backend_id(),
+            vertex_buffer: RecordedBuffer {
+                buffer_id: buffer.__backend_id(),
+                generation: buffer.__backend_generation(),
+            },
+            vertex_count,
+            constants: join_constants("test", constants).expect("join"),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn draw_and_draw_ex_record_in_call_order() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let transform = admitted_render(&device, false, None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let matrix = [7_u8; 64];
+        let constants = [ConstantBinding::new(1, &matrix)];
+        assert_eq!(device.draw(&mut encoder, &plain, &buffer, 3), Ok(()));
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 2, &constants),
+            Ok(())
+        );
+        assert_eq!(
+            draws(&device, &encoder),
+            [
+                recorded_draw(&plain, &buffer, 3, &[]),
+                recorded_draw(&transform, &buffer, 2, &[(1, &matrix)]),
+            ]
+        );
+    }
+
+    /// 前の照らしに当たる値は、後の照らしに当たる値と一緒に渡しても、前の失敗を返す。拒んだ描画は覚えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn rejected_draws_record_nothing_and_leave_the_encoder_usable() {
+        let device = open();
+        let other = open();
+        let plain = admitted_render(&device, true, None);
+        let transform = admitted_render(&device, false, None);
+        let with_depth = admitted_render(&device, true, Some(DepthFormat::Depth32Float));
+        let compute = create_compute(&device, &[0]).expect("create_pipeline");
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let vertex_only = vertices(&device, BufferUsage::VERTEX);
+        // 表に無い識別子のハンドル。
+        let unknown_buffer = BufferHandle::__backend_new(
+            buffer.__backend_generation(),
+            u64::MAX,
+            device.id,
+            48,
+            BufferUsage::STORAGE,
+        );
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let invalid = |cause: &str| Err(ContractError::InvalidArgument(format!("draw: {cause}")));
+
+        let foreign_pipeline = admitted_render(&other, true, None);
+        let foreign_buffer = vertices(&other, BufferUsage::STORAGE);
+        let foreign_target = color(&other);
+        let mut foreign_encoder = other.create_render_encoder(&foreign_target);
+        // この device が拒否の値を持たせた記録先。
+        let mut rejected = device.create_render_encoder(&foreign_target);
+        let mismatch = Err(ContractError::DeviceMismatch);
+        assert_eq!(
+            device.draw(&mut foreign_encoder, &plain, &buffer, 3),
+            mismatch
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &foreign_pipeline, &buffer, 3),
+            mismatch
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &plain, &foreign_buffer, 3),
+            mismatch
+        );
+        assert_eq!(
+            device.draw(&mut rejected, &foreign_pipeline, &buffer, 3),
+            mismatch
+        );
+        // 記録先が持つ拒否の値は、表の引きより先に返る。
+        assert_eq!(
+            device.draw(&mut rejected, &compute, &unknown_buffer, 3),
+            mismatch
+        );
+
+        assert_eq!(
+            device.draw(&mut encoder, &compute, &unknown_buffer, 3),
+            invalid("PipelineHandle is not in this device's table")
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &plain, &unknown_buffer, 3),
+            invalid("BufferHandle is not in this device's table")
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &transform, &vertex_only, 3),
+            check_vertex_usage("draw", BufferUsage::VERTEX)
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &transform, &buffer, 4),
+            invalid("constants total 0 bytes is less than the 64 bytes the shader uses")
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &with_depth, &buffer, 4),
+            invalid("vertex count 4 exceeds the vertex buffer length 48")
+        );
+        assert_eq!(
+            device.draw(&mut encoder, &with_depth, &buffer, 3),
+            invalid("the depth render target does not match the pipeline")
+        );
+        let overlapping = [ConstantBinding::new(0, &[0; 4])];
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &buffer, 3, &overlapping),
+            Err(ContractError::InvalidArgument(
+                "draw_ex: constant slot 0 overlaps the vertex buffer slot".into()
+            ))
+        );
+        assert_eq!(draws(&device, &encoder), []);
+        assert_eq!(device.draw(&mut encoder, &plain, &buffer, 3), Ok(()));
+        assert_eq!(draws(&device, &encoder).len(), 1);
+
+        // 表に無い記録先は、パイプラインとバッファの引きより先に拒む。
+        device.renders.lock().map.remove(&encoder.__backend_id());
+        assert_eq!(
+            device.draw(&mut encoder, &compute, &unknown_buffer, 3),
+            invalid("RenderEncoder is not in this device's table")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn draw_stops_at_the_vertex_buffer_capacity_of_a_pipeline() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let buffers: Vec<_> = (0..=RENDER_DESC_SET_CAPACITY)
+            .map(|_| vertices(&device, BufferUsage::STORAGE))
+            .collect();
+        let (over, within) = buffers.split_last().expect("buffers");
+        for buffer in within {
+            assert_eq!(device.draw(&mut encoder, &plain, buffer, 3), Ok(()));
+        }
+        assert_eq!(
+            device.draw(&mut encoder, &plain, over, 3),
+            Err(ContractError::CapacityExceeded {
+                op: "draw",
+                backend: BACKEND,
+                capacity: RENDER_DESC_SET_CAPACITY,
+            })
+        );
+        assert_eq!(device.draw(&mut encoder, &plain, &within[0], 3), Ok(()));
+        assert_eq!(draws(&device, &encoder).len(), within.len() + 1);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn after_a_simulated_loss_draw_and_draw_ex_return_device_lost() {
+        use fandhe_silicon_core::device::Device;
+        use fandhe_silicon_core::error::DeviceLostReason;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+
+        let device = open();
+        let other = open();
+        let plain = admitted_render(&device, true, None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let foreign = vertices(&other, BufferUsage::STORAGE);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        let lost = Err(ContractError::DeviceLost {
+            generation: device.generation(),
+        });
+        // ロストは device の識別子の照らしより先に返る。
+        assert_eq!(device.draw(&mut encoder, &plain, &foreign, 3), lost);
+        assert_eq!(device.draw_ex(&mut encoder, &plain, &buffer, 3, &[]), lost);
+        assert_eq!(draws(&device, &encoder), []);
     }
 
     #[cfg(feature = "fault-injection")]
