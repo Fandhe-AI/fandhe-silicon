@@ -497,14 +497,12 @@ fn unsupported_expressions_and_types_are_rejected() {
     for (statements, phrase) in [
         ("f = f % f;", EXPRESSION),
         ("f %= 2.0;", EXPRESSION),
-        ("f = abs(f);", EXPRESSION),
-        ("f = f32(u);", EXPRESSION),
+        ("f = asin(f);", EXPRESSION),
         ("var p = 1u; let q = &p; u = *q;", TYPE),
         ("var p = 1u; u = *&p;", EXPRESSION),
     ] {
         rejected_body(statements, phrase);
     }
-    rejected_body("_ = vec3u(u);", EXPRESSION);
     rejected(
         "enable f16;\n@compute @workgroup_size(1) fn e() { var secret: f16; }",
         TYPE,
@@ -520,10 +518,10 @@ fn unsupported_targets_are_rejected() {
 #[test]
 fn a_refused_index_expression_keeps_its_phrase_on_both_sides() {
     for statements in [
-        "var a = array(1u, 2u); var k = 0i; _ = a[abs(k)];",
-        "var a = array(1u, 2u); var k = 0i; a[abs(k)] = 1u;",
-        "var a = array(1u, 2u); var k = 0i; a[abs(k)] += 1u;",
-        "var a = array(1u, 2u); var k = 0i; a[abs(k)]++;",
+        "var a = array(1u, 2u); var k = 0i; _ = a[countOneBits(k)];",
+        "var a = array(1u, 2u); var k = 0i; a[countOneBits(k)] = 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[countOneBits(k)] += 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[countOneBits(k)]++;",
     ] {
         rejected_body(statements, EXPRESSION);
     }
@@ -949,17 +947,6 @@ fn numbered_entry_names_are_replaced() {
 
 #[test]
 fn other_forms_are_rejected() {
-    let head = "var k: u32; var v: vec2u; var x: vec2f;";
-    for (statements, phrase) in [
-        ("_ = vec2u(k, k);", EXPRESSION),
-        ("_ = vec2i(x);", EXPRESSION),
-        ("_ = vec2f(v);", EXPRESSION),
-        ("_ = bitcast<i32>(f);", EXPRESSION),
-        ("_ = max(v, v);", EXPRESSION),
-        ("_ = array(k, k);", EXPRESSION),
-    ] {
-        rejected_body(&format!("{head} {statements}"), phrase);
-    }
     rejected(
         "enable f16;\nstruct S { secret: f16 }\n\
         @compute @workgroup_size(1) fn e() { var s: S; }",
@@ -2162,4 +2149,562 @@ fn limits_stop_loops_and_the_bytes_repeat() {
         translate_with_limits(&v, true, 1 << 20, full.len() - 1).err(),
         Some(LARGE)
     );
+}
+
+/// `ty` の `let` の `x`・`y`・`z`（`v1`・`v3`・`v5`）を使う式の、結果を受ける行の右辺。
+fn word(ty: &str, expression: &str) -> String {
+    let lines = body(&format!(
+        "var a: {ty}; let x = a; var b: {ty}; let y = b; var c: {ty}; let z = c; \
+        let r = {expression};"
+    ));
+    let line = &lines[lines.len() - 2];
+    let (_, right) = line.split_once(" = ").unwrap();
+    right.trim_end_matches(';').to_string()
+}
+
+#[test]
+fn float_words() {
+    for (expression, expected) in [
+        ("abs(x)", "fabsf(v1)"),
+        ("min(x, y)", "fminf(v1, v3)"),
+        ("max(x, y)", "fmaxf(v1, v3)"),
+        ("clamp(x, y, z)", "fminf(fmaxf(v1, v3), v5)"),
+        (
+            "sign(x)",
+            "v1 > __uint_as_float(0x00000000u) ? __uint_as_float(0x3f800000u) : \
+            v1 < __uint_as_float(0x00000000u) ? __uint_as_float(0xbf800000u) : \
+            __uint_as_float(0x00000000u)",
+        ),
+        (
+            "saturate(x)",
+            "fminf(fmaxf(v1, __uint_as_float(0x00000000u)), __uint_as_float(0x3f800000u))",
+        ),
+        (
+            "step(x, y)",
+            "v1 <= v3 ? __uint_as_float(0x3f800000u) : __uint_as_float(0x00000000u)",
+        ),
+        ("floor(x)", "floorf(v1)"),
+        ("ceil(x)", "ceilf(v1)"),
+        ("trunc(x)", "truncf(v1)"),
+        ("round(x)", "rintf(v1)"),
+        ("fract(x)", "v1 - floorf(v1)"),
+        ("sqrt(x)", "sqrtf(v1)"),
+        ("inverseSqrt(x)", "rsqrtf(v1)"),
+        ("exp(x)", "expf(v1)"),
+        ("exp2(x)", "exp2f(v1)"),
+        ("log(x)", "logf(v1)"),
+        ("log2(x)", "log2f(v1)"),
+        ("pow(x, y)", "powf(v1, v3)"),
+        ("sin(x)", "sinf(v1)"),
+        ("cos(x)", "cosf(v1)"),
+        ("tan(x)", "tanf(v1)"),
+        ("tanh(x)", "tanhf(v1)"),
+        ("fma(x, y, z)", "fmaf(v1, v3, v5)"),
+        (
+            "mix(x, y, z)",
+            "v1 * (__uint_as_float(0x3f800000u) - v5) + v3 * v5",
+        ),
+        ("select(x, y, true)", "true ? v3 : v1"),
+    ] {
+        assert_eq!(word("f32", expression), expected, "{expression}");
+    }
+}
+
+#[test]
+fn integer_and_bool_words() {
+    for (ty, expression, expected) in [
+        (
+            "i32",
+            "abs(x)",
+            "v1 < (int)0u ? (int)(0u - (unsigned int)v1) : v1",
+        ),
+        ("u32", "abs(x)", "v1"),
+        ("i32", "min(x, y)", "v1 < v3 ? v1 : v3"),
+        ("u32", "min(x, y)", "v1 < v3 ? v1 : v3"),
+        ("i32", "max(x, y)", "v1 > v3 ? v1 : v3"),
+        ("u32", "max(x, y)", "v1 > v3 ? v1 : v3"),
+        (
+            "i32",
+            "clamp(x, y, z)",
+            "v1 < v3 ? (v3 < v5 ? v3 : v5) : (v1 < v5 ? v1 : v5)",
+        ),
+        (
+            "u32",
+            "clamp(x, y, z)",
+            "v1 < v3 ? (v3 < v5 ? v3 : v5) : (v1 < v5 ? v1 : v5)",
+        ),
+        (
+            "i32",
+            "sign(x)",
+            "v1 > (int)0u ? (int)1u : v1 < (int)0u ? (int)4294967295u : (int)0u",
+        ),
+        ("i32", "select(x, y, true)", "true ? v3 : v1"),
+        ("u32", "select(x, y, true)", "true ? v3 : v1"),
+        ("bool", "select(x, y, z)", "v5 ? v3 : v1"),
+        ("bool", "all(x)", "v1"),
+        ("bool", "any(x)", "v1"),
+    ] {
+        assert_eq!(word(ty, expression), expected, "{ty} {expression}");
+    }
+}
+
+#[test]
+fn vector_words_work_on_each_component() {
+    for (ty, expression, expected) in [
+        ("vec2f", "sqrt(x)", "{sqrtf(v1.m0), sqrtf(v1.m1)}"),
+        (
+            "vec3i",
+            "min(x, y)",
+            "{v1.m0 < v3.m0 ? v1.m0 : v3.m0, v1.m1 < v3.m1 ? v1.m1 : v3.m1, \
+            v1.m2 < v3.m2 ? v1.m2 : v3.m2}",
+        ),
+        ("vec4u", "abs(x)", "{v1.m0, v1.m1, v1.m2, v1.m3}"),
+        (
+            "vec2f",
+            "mix(x, y, 0.5)",
+            "{v1.m0 * (__uint_as_float(0x3f800000u) - __uint_as_float(0x3f000000u)) + \
+            v3.m0 * __uint_as_float(0x3f000000u), \
+            v1.m1 * (__uint_as_float(0x3f800000u) - __uint_as_float(0x3f000000u)) + \
+            v3.m1 * __uint_as_float(0x3f000000u)}",
+        ),
+        (
+            "vec2u",
+            "select(x, y, true)",
+            "{true ? v3.m0 : v1.m0, true ? v3.m1 : v1.m1}",
+        ),
+        (
+            "vec3f",
+            "dot(x, y)",
+            "v1.m0 * v3.m0 + v1.m1 * v3.m1 + v1.m2 * v3.m2",
+        ),
+        ("vec2u", "dot(x, y)", "v1.m0 * v3.m0 + v1.m1 * v3.m1"),
+        (
+            "vec2i",
+            "dot(x, y)",
+            "(int)((unsigned int)v1.m0 * (unsigned int)v3.m0 + \
+            (unsigned int)v1.m1 * (unsigned int)v3.m1)",
+        ),
+        ("vec3<bool>", "all(x)", "v1.m0 && v1.m1 && v1.m2"),
+        ("vec4<bool>", "any(x)", "v1.m0 || v1.m1 || v1.m2 || v1.m3"),
+        (
+            "vec2<bool>",
+            "select(x, y, z)",
+            "{v5.m0 ? v3.m0 : v1.m0, v5.m1 ? v3.m1 : v1.m1}",
+        ),
+    ] {
+        assert_eq!(word(ty, expression), expected, "{ty} {expression}");
+    }
+}
+
+#[test]
+fn bit_reinterpretations() {
+    for (ty, expression, expected) in [
+        ("f32", "bitcast<u32>(x)", "__float_as_uint(v1)"),
+        ("f32", "bitcast<i32>(x)", "(int)__float_as_uint(v1)"),
+        ("f32", "bitcast<f32>(x)", "v1"),
+        ("u32", "bitcast<f32>(x)", "__uint_as_float(v1)"),
+        ("u32", "bitcast<i32>(x)", "(int)v1"),
+        ("u32", "bitcast<u32>(x)", "v1"),
+        (
+            "i32",
+            "bitcast<f32>(x)",
+            "__uint_as_float((unsigned int)v1)",
+        ),
+        ("i32", "bitcast<u32>(x)", "(unsigned int)v1"),
+        ("i32", "bitcast<i32>(x)", "v1"),
+        (
+            "vec2f",
+            "bitcast<vec2u>(x)",
+            "{__float_as_uint(v1.m0), __float_as_uint(v1.m1)}",
+        ),
+    ] {
+        assert_eq!(word(ty, expression), expected, "{ty} {expression}");
+    }
+}
+
+#[test]
+fn conversions_and_splats() {
+    for (ty, expression, expected) in [
+        ("i32", "f32(x)", "(float)v1"),
+        ("u32", "f32(x)", "(float)v1"),
+        ("f32", "f32(x)", "v1"),
+        ("u32", "i32(x)", "(int)v1"),
+        ("i32", "u32(x)", "(unsigned int)v1"),
+        ("i32", "i32(x)", "v1"),
+        (
+            "bool",
+            "f32(x)",
+            "v1 ? __uint_as_float(0x3f800000u) : __uint_as_float(0x00000000u)",
+        ),
+        ("bool", "i32(x)", "v1 ? (int)1u : (int)0u"),
+        ("bool", "u32(x)", "v1 ? 1u : 0u"),
+        ("bool", "bool(x)", "v1"),
+        ("f32", "bool(x)", "v1 != __uint_as_float(0x00000000u)"),
+        ("i32", "bool(x)", "v1 != (int)0u"),
+        ("u32", "bool(x)", "v1 != 0u"),
+        ("vec2i", "vec2f(x)", "{(float)v1.m0, (float)v1.m1}"),
+        (
+            "vec2f",
+            "vec2i(x)",
+            "{v1.m0 >= __uint_as_float(0x4effffffu) ? (int)2147483520u : v1.m0 > __uint_as_float(0xcf000000u) ? (int)v1.m0 : v1.m0 == v1.m0 ? (int)2147483648u : (int)0u, v1.m1 >= __uint_as_float(0x4effffffu) ? (int)2147483520u : v1.m1 > __uint_as_float(0xcf000000u) ? (int)v1.m1 : v1.m1 == v1.m1 ? (int)2147483648u : (int)0u}",
+        ),
+        ("vec3f", "vec3f(x)", "{v1.m0, v1.m1, v1.m2}"),
+        (
+            "vec4u",
+            "vec4<bool>(x)",
+            "{v1.m0 != 0u, v1.m1 != 0u, v1.m2 != 0u, v1.m3 != 0u}",
+        ),
+        ("u32", "vec3u(x)", "{v1, v1, v1}"),
+        ("u32", "vec2(x)", "{v1, v1}"),
+        ("u32", "vec2i(vec2(x))", "{(int)t1.m0, (int)t1.m1}"),
+    ] {
+        let lines = body(&format!("var a: {ty}; let x = a; let r = {expression};"));
+        let line = &lines[lines.len() - 2];
+        let (_, right) = line.split_once(" = ").unwrap();
+        assert_eq!(right.trim_end_matches(';'), expected, "{ty} {expression}");
+    }
+    // 同じ行列の型は、値をそのまま使う。
+    assert_eq!(
+        body("var a: mat2x2f; let x = a; let r = mat2x2f(x);")
+            .last()
+            .unwrap(),
+        "const T1 v2 = v1;"
+    );
+}
+
+#[test]
+fn constructors_from_a_list_of_arguments() {
+    let head = "struct S { a: u32, b: vec2u }\nalias V = vec3u;\n";
+    for (expression, expected) in [
+        ("vec2u(k, k)", "{v1, v1}"),
+        ("vec3u(k, w)", "{v1, v3.m0, v3.m1}"),
+        ("vec4(w, k, k)", "{v3.m0, v3.m1, v1, v1}"),
+        ("V(k, 1u, k)", "{v1, 1u, v1}"),
+        ("array(k, k)", "{{v1, v1}}"),
+        ("array<vec2u, 2>(w, w)", "{{v3, v3}}"),
+        ("S(k, w)", "{v1, v3}"),
+    ] {
+        let source = format!(
+            "{head}{}",
+            module(&format!(
+                "var a: u32; let k = a; var b: vec2u; let w = b; let r = {expression};"
+            ))
+        );
+        let lines = lines_of(&translated(&source, "e"));
+        let line = &lines[lines.len() - 2];
+        let (_, right) = line.split_once(" = ").unwrap();
+        assert_eq!(right.trim_end_matches(';'), expected, "{expression}");
+    }
+    for (expression, expected) in [
+        (
+            "mat2x2f(k, k, k, 1.0)",
+            "{{v1, v1}, {v1, __uint_as_float(0x3f800000u)}}",
+        ),
+        ("mat2x2(w, w)", "{{v3.m0, v3.m1}, {v3.m0, v3.m1}}"),
+        (
+            "mat3x2f(w, w, w)",
+            "{{v3.m0, v3.m1}, {v3.m0, v3.m1}, {v3.m0, v3.m1}}",
+        ),
+    ] {
+        let lines = body(&format!(
+            "var a: f32; let k = a; var b: vec2f; let w = b; let r = {expression};"
+        ));
+        let line = &lines[lines.len() - 2];
+        let (_, right) = line.split_once(" = ").unwrap();
+        assert_eq!(right.trim_end_matches(';'), expected, "{expression}");
+    }
+}
+
+#[test]
+fn unevaluated_constant_reinterpretations_are_written_as_calls() {
+    assert_eq!(
+        body("f = bitcast<f32>(0x3f800000u);"),
+        [
+            "const float t0 = __uint_as_float(1065353216u);",
+            "*(float*)(b0 + 0ull) = t0;",
+        ]
+    );
+    assert_eq!(
+        body("f = f32(bitcast<i32>(1u));"),
+        [
+            "const int t0 = (int)1u;",
+            "const float t1 = (float)t0;",
+            "*(float*)(b0 + 0ull) = t1;",
+        ]
+    );
+    let source = format!("override o: u32 = 7;\n{}", module("f = (bitcast<f32>(o));"));
+    assert_eq!(
+        lines_of(&translated(&source, "e"))[0],
+        "const float t0 = __uint_as_float(7u);"
+    );
+    rejected_body("f = -bitcast<f32>(1u);", EXPRESSION);
+    rejected_body("f = 1.0 + bitcast<f32>(1u) + f;", EXPRESSION);
+    assert_eq!(
+        body("f = bitcast<f32>(1u) + f;"),
+        [
+            "const float t0 = __uint_as_float(1u);",
+            "const float t1 = *(const float*)(b0 + 0ull);",
+            "const float t2 = t0 + t1;",
+            "*(float*)(b0 + 0ull) = t2;",
+        ]
+    );
+}
+
+/// 実行時に断る語も、定数の引数なら評価した値になる。
+#[test]
+fn a_refused_word_of_constants_becomes_its_value() {
+    assert_eq!(
+        body("f = asin(0.0);"),
+        ["*(float*)(b0 + 0ull) = __uint_as_float(0x00000000u);"]
+    );
+}
+
+#[test]
+fn deep_unevaluated_constants_do_not_overflow() {
+    let depth = MAX_NESTING_DEPTH - 8;
+    let pairs = depth / 2;
+    let nested = format!(
+        "f = {}1u{};",
+        "bitcast<f32>(bitcast<u32>(".repeat(pairs),
+        "))".repeat(pairs)
+    );
+    // 一番内側は `u32` を受ける `bitcast<u32>`。行は呼び出しごとに 1 行と、書き込み。
+    assert_eq!(body(&nested).len(), 2 * pairs + 1);
+    let wrapped = format!(
+        "f = {}bitcast<f32>(1u){};",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    assert_eq!(body(&wrapped).len(), 2);
+}
+
+#[test]
+fn i32_abs_and_dot_go_through_unsigned() {
+    let abs = |x: i32| {
+        if x < 0 {
+            0u32.wrapping_sub(x as u32) as i32
+        } else {
+            x
+        }
+    };
+    assert_eq!(abs(i32::MIN), i32::MIN);
+    assert_eq!(abs(-3), 3);
+    assert!(word("i32", "abs(x)").contains("(int)(0u - (unsigned int)v1)"));
+    assert!(word("vec2i", "dot(x, y)").starts_with("(int)((unsigned int)"));
+}
+
+#[test]
+fn edge_values_of_the_written_expressions() {
+    let clamp = |x: i32, low: i32, high: i32| {
+        if x < low {
+            if low < high { low } else { high }
+        } else if x < high {
+            x
+        } else {
+            high
+        }
+    };
+    for (x, low, high) in [(0, 5, 3), (4, 5, 3), (9, 5, 3), (1, 0, 2), (-1, 0, 2)] {
+        assert_eq!(
+            clamp(x, low, high),
+            x.max(low).min(high),
+            "{x} {low} {high}"
+        );
+    }
+    let clamp = |x: f32, low: f32, high: f32| x.max(low).min(high);
+    assert_eq!(clamp(4.0, 5.0, 3.0), 3.0);
+    let sign = |x: f32| {
+        if x > 0.0 {
+            1.0f32
+        } else if x < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    for (x, expected) in [(0.0, 0.0), (-0.0, 0.0), (f32::NAN, 0.0), (-2.0, -1.0)] {
+        assert_eq!(sign(x).to_bits(), f32::to_bits(expected), "{x}");
+    }
+    for (x, expected) in [(0.5f32, 0.0f32), (1.5, 2.0), (2.5, 2.0)] {
+        assert_eq!(x.round_ties_even(), expected);
+    }
+}
+
+#[test]
+fn a_user_function_hides_the_word() {
+    let source = "fn min(a: f32) -> f32 { return a; }\n\
+        @compute @workgroup_size(1) fn e() { let x = min(1.0); }";
+    let out = translated(source, "e").source;
+    assert!(out.contains(" = f0(t0);"), "{out}");
+    assert!(!out.contains("fminf"), "{out}");
+}
+
+#[test]
+fn entry_names_of_written_functions_are_replaced() {
+    for name in [
+        "fabsf", "fminf", "fmaxf", "floorf", "ceilf", "truncf", "rintf", "sqrtf", "rsqrtf", "expf",
+        "exp2f", "logf", "log2f", "powf", "sinf", "cosf", "tanf", "tanhf", "fmaf",
+    ] {
+        let source = format!("@compute @workgroup_size(1) fn {name}() {{}}");
+        assert_eq!(
+            translated(&source, name).entry_point,
+            "wgsl_entry",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn arguments_are_read_once_from_left_to_right() {
+    assert_eq!(
+        body("f = max(f, sqrt(f));"),
+        [
+            "const float t0 = *(const float*)(b0 + 0ull);",
+            "const float t1 = *(const float*)(b0 + 0ull);",
+            "const float t2 = sqrtf(t1);",
+            "const float t3 = fmaxf(t0, t2);",
+            "*(float*)(b0 + 0ull) = t3;",
+        ]
+    );
+}
+
+#[test]
+fn words_outside_the_list_are_rejected() {
+    for statements in [
+        "_ = asin(f);",
+        "_ = sinh(f);",
+        "_ = atan2(f, f);",
+        "_ = radians(f);",
+        "_ = ldexp(f, i);",
+        "_ = smoothstep(f, f, f);",
+        "_ = quantizeToF16(f);",
+        "var v: vec3f; _ = length(v);",
+        "var v: vec3f; _ = cross(v, v);",
+        "var v: vec3f; _ = normalize(v);",
+        "var m: mat2x2f; _ = transpose(m);",
+        "var m: mat2x2f; _ = determinant(m);",
+        "_ = countOneBits(u);",
+        "_ = extractBits(u, 0u, 1u);",
+        "var v: vec4f; _ = pack4x8unorm(v);",
+        "_ = unpack2x16float(u);",
+        "_ = dot4U8Packed(u, u);",
+        "_ = modf(f).fract;",
+        "_ = frexp(f).exp;",
+    ] {
+        rejected_body(statements, EXPRESSION);
+    }
+}
+
+#[test]
+fn deep_words_and_conversions_stay_within_limits() {
+    let depth = MAX_NESTING_DEPTH - 8;
+    for open in ["abs(", "f32("] {
+        let source = module(&format!(
+            "f = {}f{};",
+            open.repeat(depth),
+            ")".repeat(depth)
+        ));
+        let v = validated(&source, "e", &[]);
+        let full = translate(&v, true).unwrap().source;
+        assert_eq!(translate(&v, true).unwrap().source, full);
+        assert_eq!(
+            translate_with_limits(&v, true, 16, full.len()).err(),
+            Some(STEPS)
+        );
+        assert_eq!(
+            translate_with_limits(&v, true, 1 << 20, full.len() - 1).err(),
+            Some(LARGE)
+        );
+    }
+}
+
+const MATRIX_PRODUCT: &str = "
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> c: array<f32>;
+@group(0) @binding(3) var<storage, read> size: vec3<u32>;
+@compute @workgroup_size(4, 4, 1)
+fn matrix_product(@builtin(global_invocation_id) id: vec3<u32>) {
+    let row = id.y;
+    let column = id.x;
+    if (row >= size.x || column >= size.z) { return; }
+    var sum = 0.0;
+    for (var k = 0u; k < size.y; k++) {
+        sum = fma(a[row * size.y + k], b[k * size.z + column], sum);
+    }
+    c[row * size.z + column] = sum;
+}
+";
+
+const ELEMENTWISE: &str = "
+@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(1) var<storage, read> y: array<f32>;
+@group(0) @binding(2) var<storage, read_write> z: array<f32>;
+@group(0) @binding(3) var<storage, read> count: u32;
+@compute @workgroup_size(8)
+fn elementwise(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i >= count) { return; }
+    let p = x[i];
+    let q = y[i];
+    z[i] = select(fma(p, q, 1.0), tanh(p) + sqrt(abs(q)), p < q);
+}
+";
+
+/// 1 スレッドが 1 行を持つ。
+const TOP_K: &str = "
+const MAX_K = 8u;
+@group(0) @binding(0) var<storage, read> values: array<f32>;
+@group(0) @binding(1) var<storage, read_write> top_values: array<f32>;
+@group(0) @binding(2) var<storage, read_write> top_indices: array<u32>;
+@group(0) @binding(3) var<storage, read> size: vec3<u32>;
+@compute @workgroup_size(1)
+fn top_k(@builtin(global_invocation_id) id: vec3<u32>) {
+    let row = id.x;
+    if (row >= size.x) { return; }
+    let k = min(size.z, MAX_K);
+    var best: array<f32, MAX_K>;
+    var place: array<u32, MAX_K>;
+    var count = 0u;
+    for (var column = 0u; column < size.y; column++) {
+        let value = values[row * size.y + column];
+        var slot = count;
+        while (slot > 0u && best[slot - 1u] < value) {
+            if (slot < k) {
+                best[slot] = best[slot - 1u];
+                place[slot] = place[slot - 1u];
+            }
+            slot--;
+        }
+        if (slot < k) {
+            best[slot] = value;
+            place[slot] = column;
+            count = min(count + 1u, k);
+        }
+    }
+    for (var rank = 0u; rank < count; rank++) {
+        top_values[row * size.z + rank] = best[rank];
+        top_indices[row * size.z + rank] = place[rank];
+    }
+}
+";
+
+#[test]
+fn three_computations_are_translated_with_every_access_guarded() {
+    for (source, entry, accesses, loops) in [
+        (MATRIX_PRODUCT, "matrix_product", 3, 1),
+        (ELEMENTWISE, "elementwise", 3, 0),
+        (TOP_K, "top_k", 12, 3),
+    ] {
+        for bounds_checks in [true, false] {
+            let out = translated_with(source, entry, bounds_checks);
+            assert_eq!(out.entry_point, entry);
+            assert_eq!(
+                guarded_accesses(&out, bounds_checks),
+                accesses,
+                "{entry} {bounds_checks}"
+            );
+            assert_eq!(bounded_loops(&out), loops, "{entry} {bounds_checks}");
+        }
+    }
 }
