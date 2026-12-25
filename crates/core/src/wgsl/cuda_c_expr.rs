@@ -1,7 +1,8 @@
 //! CUDA C への変換のうち、値と場所・演算・定数・呼び出し・代入・バッファの読み書き（TASK-1629）。
 //!
 //! 演算の結果と、書き換わりうる場所の値は `t<番号>` の一時の変数に置く。panic しない。
-//! 添字は定数のものだけを受け、個数に照らしてから出す。
+//! 定数の添字は個数に照らしてから出す。実行時の添字と実行時の長さの配列の添字は、
+//! 出力の中で個数に照らす（`bounds_checks`）か、範囲の中へ寄せる。
 
 use super::WgslScalar;
 use super::ast::{
@@ -134,14 +135,20 @@ pub(super) struct Buffer {
 enum Root {
     /// 局所の `var` と `var<private>` の道（`v3.m0.e[1]` の形）。
     Named(String),
-    /// バッファの番号とバイトの位置。
-    Buffer { binding: u32, offset: u32 },
+    /// バッファの番号とバイトの位置。`dynamic` は実行時の添字の項（` + t0 * 4ull` の並び）。
+    Buffer {
+        binding: u32,
+        offset: u32,
+        dynamic: String,
+    },
 }
 
 /// 読み書きする場所。
 struct Place {
     root: Root,
     ty: Type,
+    /// 触ってよい条件（` && ` 区切り。空なら無条件）。書き換わらない値だけで組む。
+    guard: String,
 }
 
 /// 後置の式の基底。
@@ -162,6 +169,7 @@ struct Step {
 fn buffer_access(
     binding: u32,
     offset: u32,
+    dynamic: &str,
     kind: Kind,
     read_only: bool,
 ) -> Result<String, &'static str> {
@@ -170,7 +178,7 @@ fn buffer_access(
     }
     let qualifier = if read_only { "const " } else { "" };
     Ok(format!(
-        "*({qualifier}{}*)(b{binding} + {offset}ull)",
+        "*({qualifier}{}*)(b{binding} + {offset}ull{dynamic})",
         kind.spelled()
     ))
 }
@@ -248,6 +256,83 @@ fn vector_of(size: usize, scalar: Scalar) -> Result<Type, &'static str> {
     Ok(Type::Vector { size, scalar })
 }
 
+/// 短絡しない二項演算の、スカラー 1 組の字句。`a`・`b` は名前の道かリテラル。
+///
+/// 0 で割る、`i32` の最小値 ÷ -1、32 以上のずらし、符号つきのあふれを C++ に渡さない。
+fn scalar_operation(
+    operator: BinaryOperator,
+    kind: Kind,
+    a: &str,
+    b: &str,
+) -> Result<String, &'static str> {
+    use BinaryOperator as Op;
+    let signed = kind == Kind::I32;
+    let integer = signed || kind == Kind::U32;
+    // 割れない組の条件。
+    let undivided = || {
+        if signed {
+            format!("{b} == (int)0u || ({a} == (int)2147483648u && {b} == (int)4294967295u)")
+        } else {
+            format!("{b} == 0u")
+        }
+    };
+    let symbol = match operator {
+        Op::Add => "+",
+        Op::Subtract => "-",
+        Op::Multiply => "*",
+        Op::And => "&",
+        Op::Or => "|",
+        Op::Xor => "^",
+        Op::Divide if integer => return Ok(format!("{} ? {a} : {a} / {b}", undivided())),
+        Op::Divide if kind == Kind::F32 => "/",
+        Op::Modulo if integer => {
+            let zero = kind.zero();
+            return Ok(format!("{} ? {zero} : {a} % {b}", undivided()));
+        }
+        Op::ShiftLeft if signed => {
+            return Ok(format!("(int)((unsigned int){a} << ({b} & 31u))"));
+        }
+        Op::ShiftLeft if integer => return Ok(format!("{a} << ({b} & 31u)")),
+        Op::ShiftRight if integer => return Ok(format!("{a} >> ({b} & 31u)")),
+        other => compare_operator(other).ok_or(UNSUPPORTED_EXPRESSION)?,
+    };
+    Ok(
+        if signed && matches!(operator, Op::Add | Op::Subtract | Op::Multiply) {
+            format!("(int)((unsigned int){a} {symbol} (unsigned int){b})")
+        } else {
+            format!("{a} {symbol} {b}")
+        },
+    )
+}
+
+/// 右の辺の葉の型。ずらしの数は `u32`。
+fn right_leaf(operator: BinaryOperator, leaf: Scalar) -> Scalar {
+    match operator {
+        BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight => Scalar::Concrete(WgslScalar::U32),
+        _ => leaf,
+    }
+}
+
+/// `f32` の値 `x` を整数にする 3 項の字句。上下の定数と比べてから C++ の変換をする。
+fn float_to_int(x: &str, kind: Kind) -> Result<String, &'static str> {
+    Ok(match kind {
+        Kind::I32 => format!(
+            "{x} >= {} ? {} : {x} > {} ? (int){x} : {x} == {x} ? {} : {}",
+            float_literal(2_147_483_520.0),
+            int_literal(2_147_483_520),
+            float_literal(-2_147_483_648.0),
+            int_literal(i32::MIN),
+            int_literal(0),
+        ),
+        Kind::U32 => format!(
+            "{x} >= {} ? 4294967040u : {x} > {} ? (unsigned int){x} : 0u",
+            float_literal(4_294_967_040.0),
+            float_literal(0.0),
+        ),
+        _ => return Err(UNSUPPORTED_EXPRESSION),
+    })
+}
+
 /// 定数の値をたどるスタックの 1 項目。
 enum Piece<'v> {
     Value(&'v ConstValue),
@@ -312,7 +397,7 @@ impl Translator<'_, '_> {
             ExpressionKind::Unary(u) => self.unary(u),
             ExpressionKind::Postfix(p) => self.postfix(expression, p),
             ExpressionKind::Binary(b) => self.binary(expression, b),
-            ExpressionKind::Call(c) => self.call_value(c),
+            ExpressionKind::Call(c) => self.call_value(expression, c),
             _ => Err(UNSUPPORTED_EXPRESSION),
         }
     }
@@ -435,13 +520,16 @@ impl Translator<'_, '_> {
                         root: Root::Buffer {
                             binding: buffer.binding,
                             offset: 0,
+                            dynamic: String::new(),
                         },
                         ty: buffer.ty.clone(),
+                        guard: String::new(),
                     })
                 } else {
                     self.privates.get(&number).map(|(ty, _)| Place {
                         root: Root::Named(format!("p{number}")),
                         ty: ty.clone(),
+                        guard: String::new(),
                     })
                 }
             }
@@ -451,6 +539,7 @@ impl Translator<'_, '_> {
                 Some(Place {
                     root: Root::Named(format!("v{number}")),
                     ty: self.local_type(number)?,
+                    guard: String::new(),
                 })
             }
             _ => None,
@@ -519,7 +608,7 @@ impl Translator<'_, '_> {
         })
     }
 
-    /// `ty` の `index` 番目へ 1 段降りる。添字・メンバー・まとめての読み書きは全部これを通る。
+    /// `ty` の `index` 番目へ 1 段降りる。定数の添字・メンバー・まとめての読み書きは全部これを通る。
     ///
     /// `placed` のときは、バイトの位置も求める。
     fn descend(&self, ty: &Type, index: u32, placed: bool) -> Result<Step, &'static str> {
@@ -620,12 +709,21 @@ impl Translator<'_, '_> {
                 self.out.fits(path.len())?;
                 Root::Named(path)
             }
-            Root::Buffer { binding, offset } => Root::Buffer {
+            Root::Buffer {
+                binding,
+                offset,
+                dynamic,
+            } => Root::Buffer {
                 binding,
                 offset: offset.checked_add(step.offset).ok_or(FAILED)?,
+                dynamic,
             },
         };
-        Ok(Place { root, ty: step.ty })
+        Ok(Place {
+            root,
+            ty: step.ty,
+            guard: place.guard,
+        })
     }
 
     fn project(&self, operand: Operand, index: u32) -> Result<Operand, &'static str> {
@@ -659,6 +757,158 @@ impl Translator<'_, '_> {
             .ok_or(UNSUPPORTED_EXPRESSION)
     }
 
+    /// 64 ビットの一時の変数へ受ける。
+    fn wide(&mut self, text: &str) -> Result<String, &'static str> {
+        let name = self.temporary()?;
+        self.out
+            .line(&format!("  const unsigned long long {name} = {text};"))?;
+        Ok(name)
+    }
+
+    /// 添字の値を 64 ビットの字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
+    ///
+    /// `i32` は符号を保って広げるので、負の値は 2^63 以上になり、範囲の外になる。
+    fn wide_index(&mut self, index: &Expression) -> Result<String, &'static str> {
+        if self.stage(index)? != Stage::Runtime {
+            return Ok(format!("{}ull", self.constant_index(index)?));
+        }
+        let ty = self.value_type(index)?.concretize();
+        let value = self.value(index, &ty)?;
+        let text = match Kind::of(&value.ty)? {
+            Kind::I32 => format!("(unsigned long long)(long long){}", value.text),
+            Kind::U32 => format!("(unsigned long long){}", value.text),
+            _ => return Err(UNSUPPORTED_EXPRESSION),
+        };
+        self.wide(&text)
+    }
+
+    /// 出力の中で個数に照らす添字。実行時の添字の字句を場所へ足すのはここだけ。
+    ///
+    /// `index` は [`Self::wide_index`] が返した字句。
+    #[inline(never)]
+    fn indexed(&mut self, place: Place, index: String) -> Result<Place, &'static str> {
+        let Place {
+            mut root,
+            ty,
+            mut guard,
+        } = place;
+        // (定数の個数か `None`, 子の型)
+        let (fixed, child) = match &ty {
+            Type::Vector { size, scalar } => (
+                Some(u32::try_from(size_len(*size)).map_err(|_| FAILED)?),
+                Type::Scalar(*scalar),
+            ),
+            Type::Matrix {
+                columns,
+                rows,
+                scalar,
+            } => (
+                Some(u32::try_from(size_len(*columns)).map_err(|_| FAILED)?),
+                Type::Vector {
+                    size: *rows,
+                    scalar: *scalar,
+                },
+            ),
+            Type::Array { element, count } => match count {
+                ArrayCount::Fixed(count) => (Some(*count), (**element).clone()),
+                ArrayCount::Runtime => (None, (**element).clone()),
+                _ => return Err(UNSUPPORTED_EXPRESSION),
+            },
+            _ => return Err(UNSUPPORTED_EXPRESSION),
+        };
+        let stride = match &root {
+            Root::Buffer { .. } => self.element_offset(&child, 1, true)?,
+            Root::Named(_) => 0,
+        };
+        let count = match fixed {
+            Some(count) => format!("{count}ull"),
+            // `n<番号>` が配列の始まりより小さいときは `0ull` を選ぶ式を出す。
+            None => match &root {
+                Root::Buffer {
+                    binding,
+                    offset,
+                    dynamic,
+                } if dynamic.is_empty() && stride > 0 => {
+                    let text = format!(
+                        "n{binding} < {offset}ull ? 0ull : (n{binding} - {offset}ull) / {stride}ull"
+                    );
+                    self.wide(&text)?
+                }
+                _ => return Err(FAILED),
+            },
+        };
+        let mut conditions = Vec::new();
+        let used = if self.bounds_checks {
+            conditions.push(format!("{index} < {count}"));
+            index
+        } else {
+            // 個数が一時の変数のときは `!= 0ull` の条件も出し、`count - 1` を使わせない。
+            let last = match fixed {
+                Some(count) => format!("{}ull", count.checked_sub(1).ok_or(FAILED)?),
+                None => {
+                    conditions.push(format!("{count} != 0ull"));
+                    format!("{count} - 1ull")
+                }
+            };
+            self.wide(&format!("{index} < {count} ? {index} : {last}"))?
+        };
+        for condition in conditions {
+            if !guard.is_empty() {
+                guard.push_str(" && ");
+            }
+            guard.push_str(&condition);
+            self.out.fits(guard.len())?;
+        }
+        match &mut root {
+            Root::Buffer { dynamic, .. } => {
+                dynamic.push_str(&format!(" + {used} * {stride}ull"));
+                self.out.fits(dynamic.len())?;
+            }
+            Root::Named(path) => match (&ty, fixed) {
+                (Type::Array { .. }, _) => {
+                    path.push_str(&format!(".e[{used}]"));
+                    self.out.fits(path.len())?;
+                }
+                // ベクトルの成分と行列の列はメンバーなので、左辺値の 3 項の鎖にする。
+                (_, Some(count)) => {
+                    let last = count.checked_sub(1).ok_or(FAILED)?;
+                    let mut chain = String::from("(");
+                    for position in 0..last {
+                        self.step()?;
+                        chain.push_str(&format!("{used} == {position}ull ? {path}.m{position} : "));
+                        self.out.fits(chain.len())?;
+                    }
+                    chain.push_str(&format!("{path}.m{last})"));
+                    self.out.fits(chain.len())?;
+                    *path = chain;
+                }
+                _ => return Err(FAILED),
+            },
+        }
+        Ok(Place {
+            root,
+            ty: child,
+            guard,
+        })
+    }
+
+    /// 実行時の添字を当てる。値の基底は名前の道の場所にして、その場で読み出す。
+    #[inline(never)]
+    fn checked(&mut self, base: Operand, index: String) -> Result<Operand, &'static str> {
+        match base {
+            Operand::Place(place) => self.indexed(place, index).map(Operand::Place),
+            Operand::Value(value) => {
+                let place = Place {
+                    root: Root::Named(value.text),
+                    ty: value.ty,
+                    guard: String::new(),
+                };
+                let place = self.indexed(place, index)?;
+                self.load(&place).map(Operand::Value)
+            }
+        }
+    }
+
     /// 後置の式の基底。書き換わりうるものは、読み出さずに場所のまま返す。
     fn operand(&mut self, expression: &Expression) -> Result<Operand, &'static str> {
         self.tick(expression.span)?;
@@ -683,8 +933,13 @@ impl Translator<'_, '_> {
     #[inline(never)]
     fn accessed(&mut self, postfix: &PostfixExpression) -> Result<Operand, &'static str> {
         let mut accessors = postfix.accessors.as_slice();
+        // 実行時の添字は、ベクトル全体を組んでから照らす道を通す。
+        let direct = match accessors.first() {
+            Some(Accessor::Index { index, .. }) => self.stage(index)? != Stage::Runtime,
+            _ => true,
+        };
         let mut current = match (self.builtin(&postfix.base), accessors.split_first()) {
-            (Some(input), Some((first, rest))) => {
+            (Some(input), Some((first, rest))) if direct => {
                 let axes = match first {
                     Accessor::Member(member) => member.text(self.source).and_then(components),
                     Accessor::Index { index, .. } => Some(vec![self.constant_index(index)?]),
@@ -695,12 +950,21 @@ impl Translator<'_, '_> {
             _ => self.operand(&postfix.base)?,
         };
         for accessor in accessors {
-            current = self.access(current, accessor)?;
+            current = self.access(current, accessor, std::convert::identity)?;
         }
         Ok(current)
     }
 
-    fn access(&mut self, current: Operand, accessor: &Accessor) -> Result<Operand, &'static str> {
+    /// 後置の指定を 1 つ当てる。
+    ///
+    /// `refused` は、指定を当てられないときの句を呼び出し元の句に直す。添字の式そのものの
+    /// エラーは通さず、そのまま返す。
+    fn access(
+        &mut self,
+        current: Operand,
+        accessor: &Accessor,
+        refused: fn(&'static str) -> &'static str,
+    ) -> Result<Operand, &'static str> {
         let ty = match &current {
             Operand::Place(place) => &place.ty,
             Operand::Value(value) => &value.ty,
@@ -708,8 +972,19 @@ impl Translator<'_, '_> {
         match accessor {
             Accessor::Index { index, span } => {
                 self.tick(*span)?;
+                let unsized_array = matches!(
+                    ty,
+                    Type::Array {
+                        count: ArrayCount::Runtime,
+                        ..
+                    }
+                );
+                if unsized_array || self.stage(index)? == Stage::Runtime {
+                    let index = self.wide_index(index)?;
+                    return self.checked(current, index).map_err(refused);
+                }
                 let index = self.constant_index(index)?;
-                self.project(current, index)
+                self.project(current, index).map_err(refused)
             }
             Accessor::Member(member) => {
                 self.tick(member.span)?;
@@ -723,17 +998,19 @@ impl Translator<'_, '_> {
                             .and_then(|s| s.names.get(name))
                             .copied()
                             .ok_or(FAILED)?;
-                        self.project(current, index)
+                        self.project(current, index).map_err(refused)
                     }
                     Type::Vector { scalar, .. } => {
                         let scalar = *scalar;
-                        let picked = components(name).ok_or(UNSUPPORTED_EXPRESSION)?;
+                        let picked =
+                            components(name).ok_or_else(|| refused(UNSUPPORTED_EXPRESSION))?;
                         match picked.as_slice() {
                             [one] => self.project(current, *one),
                             _ => self.swizzle(current, scalar, &picked),
                         }
+                        .map_err(refused)
                     }
-                    _ => Err(UNSUPPORTED_EXPRESSION),
+                    _ => Err(refused(UNSUPPORTED_EXPRESSION)),
                 }
             }
         }
@@ -820,44 +1097,89 @@ impl Translator<'_, '_> {
         Ok(())
     }
 
+    /// 場所を読み出す。条件があるときは 0 で始めた変数に、条件の中でだけ入れる。
     fn load(&mut self, place: &Place) -> Result<Value, &'static str> {
-        let (binding, offset) = match &place.root {
-            Root::Named(path) => return self.bind(&place.ty, path),
-            Root::Buffer { binding, offset } => (*binding, *offset),
-        };
-        if let Ok(kind) = Kind::of(&place.ty) {
-            let access = buffer_access(binding, offset, kind, true)?;
-            return self.bind(&place.ty, &access);
+        let guarded = !place.guard.is_empty();
+        if !guarded {
+            match &place.root {
+                Root::Named(path) => return self.bind(&place.ty, path),
+                Root::Buffer {
+                    binding,
+                    offset,
+                    dynamic,
+                } => {
+                    if let Ok(kind) = Kind::of(&place.ty) {
+                        let access = buffer_access(*binding, *offset, dynamic, kind, true)?;
+                        return self.bind(&place.ty, &access);
+                    }
+                }
+            }
         }
         let spelled = self.type_name(&place.ty)?;
         let name = self.temporary()?;
-        self.out.line(&format!("  {spelled} {name};"))?;
-        self.leaves(&place.ty, offset, |t, path, kind, offset| {
-            let access = buffer_access(binding, offset, kind, true)?;
-            t.out.line(&format!("  {name}{path} = {access};"))
-        })?;
+        let initial = if guarded {
+            let zero = Kind::of(&place.ty).map_or_else(|_| "{}".to_string(), Kind::zero);
+            format!(" = {zero}")
+        } else {
+            String::new()
+        };
+        self.out.line(&format!("  {spelled} {name}{initial};"))?;
+        self.open_guard(place)?;
+        match &place.root {
+            Root::Named(path) => self.out.line(&format!("  {name} = {path};"))?,
+            Root::Buffer {
+                binding,
+                offset,
+                dynamic,
+            } => self.leaves(&place.ty, *offset, |t, path, kind, offset| {
+                let access = buffer_access(*binding, offset, dynamic, kind, true)?;
+                t.out.line(&format!("  {name}{path} = {access};"))
+            })?,
+        }
+        self.close_guard(place)?;
         Ok(Value {
             text: name,
             ty: place.ty.clone(),
         })
     }
 
-    /// `text` は後で書き換わらない値。バッファへは葉ごとに書き、詰め物には書かない。
+    /// `text` は後で書き換わらない値。条件があるときは、条件の中でだけ書く。
     fn store(&mut self, place: &Place, text: &str) -> Result<(), &'static str> {
+        self.open_guard(place)?;
         match &place.root {
-            Root::Named(path) => self.out.line(&format!("  {path} = {text};")),
-            Root::Buffer { binding, offset } => {
-                let binding = *binding;
+            Root::Named(path) => self.out.line(&format!("  {path} = {text};"))?,
+            // バッファへは葉ごとに書き、詰め物には書かない。
+            Root::Buffer {
+                binding,
+                offset,
+                dynamic,
+            } => {
                 if let Ok(kind) = Kind::of(&place.ty) {
-                    let access = buffer_access(binding, *offset, kind, false)?;
-                    return self.out.line(&format!("  {access} = {text};"));
+                    let access = buffer_access(*binding, *offset, dynamic, kind, false)?;
+                    self.out.line(&format!("  {access} = {text};"))?;
+                } else {
+                    self.leaves(&place.ty, *offset, |t, path, kind, offset| {
+                        let access = buffer_access(*binding, offset, dynamic, kind, false)?;
+                        t.out.line(&format!("  {access} = {text}{path};"))
+                    })?;
                 }
-                self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                    let access = buffer_access(binding, offset, kind, false)?;
-                    t.out.line(&format!("  {access} = {text}{path};"))
-                })
             }
         }
+        self.close_guard(place)
+    }
+
+    fn open_guard(&mut self, place: &Place) -> Result<(), &'static str> {
+        if place.guard.is_empty() {
+            return Ok(());
+        }
+        self.out.line(&format!("  if ({}) {{", place.guard))
+    }
+
+    fn close_guard(&mut self, place: &Place) -> Result<(), &'static str> {
+        if place.guard.is_empty() {
+            return Ok(());
+        }
+        self.out.line("  }")
     }
 
     /// 単項演算。内側の演算子から順に当てる。まとまりは成分ごと。
@@ -960,7 +1282,8 @@ impl Translator<'_, '_> {
                     self.short_circuit(operand.operator, &left, &operand.operand)?
                 }
                 operator => {
-                    let right = self.value(&operand.operand, &retyped(&right_type, leaf))?;
+                    let side = retyped(&right_type, right_leaf(operator, leaf));
+                    let right = self.value(&operand.operand, &side)?;
                     self.operation(operator, &left, &right, &result_type.concretize())?
                 }
             });
@@ -994,7 +1317,7 @@ impl Translator<'_, '_> {
         })
     }
 
-    /// 短絡しない二項演算 1 つ。`i32` の `+ - *` は符号つきのあふれの無い形にする。
+    /// 短絡しない二項演算 1 つ。整数は C++ の未定義の動きの無い形にする（[`scalar_operation`]）。
     #[inline(never)]
     fn operation(
         &mut self,
@@ -1003,18 +1326,6 @@ impl Translator<'_, '_> {
         right: &Value,
         result: &Type,
     ) -> Result<Value, &'static str> {
-        let (symbol, wraps) = match operator {
-            BinaryOperator::Add => ("+", true),
-            BinaryOperator::Subtract => ("-", true),
-            BinaryOperator::Multiply => ("*", true),
-            BinaryOperator::And => ("&", false),
-            BinaryOperator::Or => ("|", false),
-            BinaryOperator::Xor => ("^", false),
-            other => (
-                compare_operator(other).ok_or(UNSUPPORTED_EXPRESSION)?,
-                false,
-            ),
-        };
         let linear = operator == BinaryOperator::Multiply
             && matches!(
                 (&left.ty, &right.ty),
@@ -1028,15 +1339,8 @@ impl Translator<'_, '_> {
         }
         let leaf = result.leaf_scalar().ok_or(UNSUPPORTED_TYPE)?;
         let kind = Kind::of(&Type::Scalar(leaf))?;
-        let apply = |a: &str, b: &str| {
-            if wraps && kind == Kind::I32 {
-                format!("(int)((unsigned int){a} {symbol} (unsigned int){b})")
-            } else {
-                format!("{a} {symbol} {b}")
-            }
-        };
         if matches!(result, Type::Scalar(_)) {
-            let text = apply(&left.text, &right.text);
+            let text = scalar_operation(operator, kind, &left.text, &right.text)?;
             return self.bind(result, &text);
         }
         // 初期化の中の `bool` の `&`・`|` は `int` になるので、戻す。
@@ -1052,7 +1356,8 @@ impl Translator<'_, '_> {
         let mut columns = leaf_paths(result);
         for path in columns.iter_mut().flatten() {
             self.step()?;
-            let text = apply(&side(left, path), &side(right, path));
+            let (a, b) = (side(left, path), side(right, path));
+            let text = scalar_operation(operator, kind, &a, &b)?;
             *path = if narrows {
                 format!("(bool)({text})")
             } else {
@@ -1142,9 +1447,45 @@ impl Translator<'_, '_> {
         Ok((format!("f{number}({})", list.join(", ")), result))
     }
 
+    /// 型を呼ぶ形のうち、実行時の `f32` のスカラー 1 つから `i32`・`u32` を作るものだけを受ける。
     #[inline(never)]
-    fn call_value(&mut self, call: &CallExpression) -> Result<Value, &'static str> {
-        let number = self.user_function(call).ok_or(UNSUPPORTED_EXPRESSION)?;
+    fn conversion(
+        &mut self,
+        expression: &Expression,
+        call: &CallExpression,
+    ) -> Result<Value, &'static str> {
+        let typed = matches!(
+            self.resolution.binding(&call.callee.name),
+            Some(Binding::PredeclaredType | Binding::Module(_))
+        );
+        let [argument] = call.arguments.as_slice() else {
+            return Err(UNSUPPORTED_EXPRESSION);
+        };
+        if !typed {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        let result = self.value_type(expression)?.concretize();
+        let source = self.value_type(argument)?.concretize();
+        let kind = match (&result, &source) {
+            (Type::Scalar(_), Type::Scalar(Scalar::Concrete(WgslScalar::F32))) => {
+                Kind::of(&result)?
+            }
+            _ => return Err(UNSUPPORTED_EXPRESSION),
+        };
+        let value = self.value(argument, &source)?;
+        let text = float_to_int(&value.text, kind)?;
+        self.bind(&result, &text)
+    }
+
+    #[inline(never)]
+    fn call_value(
+        &mut self,
+        expression: &Expression,
+        call: &CallExpression,
+    ) -> Result<Value, &'static str> {
+        let Some(number) = self.user_function(call) else {
+            return self.conversion(expression, call);
+        };
         let (text, result) = self.call(number, call)?;
         self.bind(&result.ok_or(FAILED)?, &text)
     }
@@ -1169,7 +1510,7 @@ impl Translator<'_, '_> {
         self.out.line(&format!("  return {};", value.text))
     }
 
-    /// 代入の左辺。局所の `var`・`var<private>`・バッファと、その成分・メンバー・定数の添字を受ける。
+    /// 代入の左辺。局所の `var`・`var<private>`・バッファと、その成分・メンバー・添字を受ける。
     fn place(&mut self, target: &Expression) -> Result<Place, &'static str> {
         self.tick(target.span)?;
         match &target.kind {
@@ -1178,13 +1519,7 @@ impl Translator<'_, '_> {
             ExpressionKind::Postfix(p) => {
                 let mut current = Operand::Place(self.place(&p.base)?);
                 for accessor in &p.accessors {
-                    current = self.access(current, accessor).map_err(|e| {
-                        if e == UNSUPPORTED_EXPRESSION {
-                            UNSUPPORTED_TARGET
-                        } else {
-                            e
-                        }
-                    })?;
+                    current = self.access(current, accessor, as_target)?;
                 }
                 match current {
                     Operand::Place(place) => Ok(place),
@@ -1210,11 +1545,53 @@ impl Translator<'_, '_> {
             AssignmentOperator::Add => Some(BinaryOperator::Add),
             AssignmentOperator::Subtract => Some(BinaryOperator::Subtract),
             AssignmentOperator::Multiply => Some(BinaryOperator::Multiply),
+            AssignmentOperator::Divide => Some(BinaryOperator::Divide),
+            AssignmentOperator::Modulo => Some(BinaryOperator::Modulo),
+            AssignmentOperator::ShiftLeft => Some(BinaryOperator::ShiftLeft),
+            AssignmentOperator::ShiftRight => Some(BinaryOperator::ShiftRight),
             AssignmentOperator::And => Some(BinaryOperator::And),
             AssignmentOperator::Or => Some(BinaryOperator::Or),
             AssignmentOperator::Xor => Some(BinaryOperator::Xor),
+        };
+        let place = self.typed_place(target)?;
+        let value = match operator {
+            None => self.value(&assignment.value, &place.ty)?,
+            Some(operator) => {
+                let leaf = place.ty.leaf_scalar().ok_or(UNSUPPORTED_TYPE)?;
+                let leaf = right_leaf(operator, leaf);
+                let side = retyped(&self.value_type(&assignment.value)?, leaf);
+                let left = self.load(&place)?;
+                let right = self.value(&assignment.value, &side)?;
+                self.operation(operator, &left, &right, &place.ty)?
+            }
+        };
+        self.store(&place, &value.text)
+    }
+
+    /// `++`・`--`。左辺の場所は 1 回だけ求める。
+    #[inline(never)]
+    pub(super) fn step_by_one(
+        &mut self,
+        target: &Expression,
+        operator: BinaryOperator,
+    ) -> Result<(), &'static str> {
+        let place = self.typed_place(target)?;
+        let one = match Kind::of(&place.ty)? {
+            Kind::I32 => int_literal(1),
+            Kind::U32 => "1u".to_string(),
             _ => return Err(UNSUPPORTED_STATEMENT),
         };
+        let one = Value {
+            text: one,
+            ty: place.ty.clone(),
+        };
+        let left = self.load(&place)?;
+        let value = self.operation(operator, &left, &one, &place.ty)?;
+        self.store(&place, &value.text)
+    }
+
+    /// 左辺の場所を求め、型を検査の結果と照らす。
+    fn typed_place(&mut self, target: &Expression) -> Result<Place, &'static str> {
         let place = self.place(target)?;
         let declared = self
             .checker
@@ -1228,21 +1605,20 @@ impl Translator<'_, '_> {
         if place.ty != declared {
             return Err(FAILED);
         }
-        let value = match operator {
-            None => self.value(&assignment.value, &place.ty)?,
-            Some(operator) => {
-                let leaf = place.ty.leaf_scalar().ok_or(UNSUPPORTED_TYPE)?;
-                let side = retyped(&self.value_type(&assignment.value)?, leaf);
-                let left = self.load(&place)?;
-                let right = self.value(&assignment.value, &side)?;
-                self.operation(operator, &left, &right, &place.ty)?
-            }
-        };
-        self.store(&place, &value.text)
+        Ok(place)
     }
 
     fn declared_function(&self, number: u32) -> bool {
         matches!(self.declaration(number), Some(Declaration::Function(_)))
+    }
+}
+
+/// 左辺に指定を当てられないときの句。
+fn as_target(phrase: &'static str) -> &'static str {
+    if phrase == UNSUPPORTED_EXPRESSION {
+        UNSUPPORTED_TARGET
+    } else {
+        phrase
     }
 }
 

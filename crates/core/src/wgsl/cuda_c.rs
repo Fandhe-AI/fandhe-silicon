@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use super::WgslScalar;
 use super::acceptance::AddressSpace;
 use super::ast::{
-    Attribute, Declaration, Expression, FunctionDecl, Statement, StatementKind, StructDecl,
-    TranslationUnit,
+    Attribute, BinaryOperator, Declaration, Expression, FunctionDecl, Statement, StatementKind,
+    StructDecl, TranslationUnit,
 };
 use super::check::CheckedModule;
 use super::const_eval::{ConstEvaluator, size_len};
@@ -194,6 +194,8 @@ pub(super) struct Translator<'t, 'c> {
     pub(super) layouts: Vec<Option<StructLayout>>,
     pub(super) budget: Budget,
     pub(super) out: Output,
+    /// 真なら添字の比較を `if` の条件に出し、偽なら最後の位置で頭打ちにした添字を出す。
+    pub(super) bounds_checks: bool,
     /// 次の一時の変数の番号。
     pub(super) temporaries: u32,
 }
@@ -230,13 +232,17 @@ fn entry_name(name: &str) -> &str {
 }
 
 /// 検証を通した入口点を、既定の上限で CUDA C にする。
-pub(super) fn translate(validated: &ValidatedCompute) -> Result<CudaCSource, &'static str> {
-    translate_with_limits(validated, MAX_STEPS, MAX_SOURCE_BYTES)
+pub(super) fn translate(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<CudaCSource, &'static str> {
+    translate_with_limits(validated, bounds_checks, MAX_STEPS, MAX_SOURCE_BYTES)
 }
 
 /// 手数の上限 `steps` と出力の大きさの上限 `bytes` で CUDA C にする。
 pub(super) fn translate_with_limits(
     validated: &ValidatedCompute,
+    bounds_checks: bool,
     steps: u64,
     bytes: usize,
 ) -> Result<CudaCSource, &'static str> {
@@ -269,6 +275,7 @@ pub(super) fn translate_with_limits(
             limit: bytes,
         },
         temporaries: 0,
+        bounds_checks,
     };
     translator.structs(&program.module, program.entry)?;
     translator.variables(&program.variables)?;
@@ -722,6 +729,8 @@ impl<'t> Translator<'t, '_> {
             }
             StatementKind::ConstAssert(_) => Ok(()),
             StatementKind::Assignment(a) => self.assignment(a),
+            StatementKind::Increment(target) => self.step_by_one(target, BinaryOperator::Add),
+            StatementKind::Decrement(target) => self.step_by_one(target, BinaryOperator::Subtract),
             StatementKind::Call(call) => self.call_statement(call),
             StatementKind::Return(Some(expression)) => self.return_value(expression),
             _ => Err(UNSUPPORTED_STATEMENT),

@@ -338,6 +338,22 @@ fn a_bind_group_and_its_offsets_pass_through_the_layer_unchanged() {
     assert_eq!(*args.borrow(), [3, 17, 512, 256]);
 }
 
+/// 描画パイプラインの印は変わらずに中へ届き、中の配置がそのまま返る。
+#[cfg(feature = "graphics")]
+#[test]
+fn a_binding_layout_query_passes_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let gfx = device.graphics().expect("graphics");
+    let layout = gfx
+        .render_pipeline_binding_layout(&PipelineHandle::__backend_new(73, 1))
+        .unwrap();
+    assert_eq!(layout.slots, [7, 5]);
+    assert_eq!(*ops.borrow(), ["render_pipeline_binding_layout"]);
+    assert_eq!(*args.borrow(), [73]);
+}
+
 // DEV-174
 #[test]
 fn an_inner_error_is_returned_unchanged() {
@@ -402,7 +418,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let device = ValidationLayer::new(Box::new(inner));
     let rows = interop_and_graphics_failable();
     let expected_rows = 8 * usize::from(cfg!(feature = "ext-interop"))
-        + 28 * usize::from(cfg!(feature = "graphics"));
+        + 29 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
         gets.borrow_mut().clear();
