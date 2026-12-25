@@ -134,6 +134,32 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 macOS では 18 件が `ignored` と数えられ、macOS 以外では 0 件になる。
 
+## 宣言の無い機能を使うシェーダー
+
+試験 `a_shader_using_a_feature_the_device_lacks_is_rejected_at_creation`（`render_pipeline_device_tests`。cfg は `test` と `graphics`。device が要る）は、能力の要求を引数に取らない `create_render_pipeline` へ MSL を渡し、戻り値と描画の表を読む。
+
+`per_vertex_fragment` は、`vertex_value<float4>` の入力に `get(vertex_index::first)` と `get(vertex_index::second)` を呼ぶ。試験は最初に `supportsFamily(MTLGPUFamily::Apple10)` を読み、`true` を返す device では失敗する。
+
+| 順 | 渡すもの | 照らす値 |
+| -- | -------- | -------- |
+| 1 | 補間の組（`tinted_vertex` と、補間した値を受ける `interpolated_fragment`） | `Ok`。描画の表は 1 件、次の番号は 2 |
+| 2 | 頂点ごとの値の組（`tinted_vertex` と `per_vertex_fragment`） | `ContractError::ArtifactRejected`（`kind` は `msl` か `render-pipeline`）。表と次の番号は変わらない |
+| 3 | 1 と同じ組 | `Ok`。描画の表は 2 件、次の番号は 3 |
+
+2 のソースは 1 のソースの後ろに `per_vertex_fragment` をつないだ文字列で、Metal 4.0 より前の版では `#error` になる。成功した実行は、`--nocapture` を付けると次の形の行を表示する。`library` の欄は 2 のソースを `newLibraryWithSource_options_error` に直接渡したときの成否で、assert の対象ではない。
+
+```text
+lacking_feature: family10=<bool> library=<ok|err> kind=<kind> reason=<reason の 1 行目>
+```
+
+流し方:
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib a_shader_using_a_feature_the_device_lacks_is_rejected_at_creation
+```
+
+macOS では 1 件が `ignored` と数えられ、macOS 以外では 0 件になる。
+
 ## 公開の口からの実の不足（5/6）
 
 `Device::compute()` の `create_pipeline_with_requirements` と、`Profile::Graphics` の device の `graphics()` の宣言つきの 2 つの生成に、`feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る宣言を渡す。この機能は Metal では常に `Unsupported` を返す。
