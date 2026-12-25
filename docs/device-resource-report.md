@@ -10,6 +10,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 数え上げと台帳 | `crates/contract/src/resource_ledger.rs` の `ResourceCounts`・`BlockLedger`（crate の中だけ。`unsafe` なし） |
 | Vulkan の読み出し | `crates/contract/src/backend_vulkan.rs` の `read_internal_counters`・`read_allocator_report`（試験のビルドだけ） |
+| CUDA の読み出し | `crates/contract/src/backend_cuda.rs` の `read_internal_counters`・`read_allocator_report`（試験のビルドだけ） |
 | 報告の型 | [allocator-report-types](allocator-report-types.md) |
 
 ## 数え方
@@ -32,6 +33,9 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 背後実装 | ブロックの大きさ | 割り当ての大きさ |
 | -------- | ---------------- | ---------------- |
 | Vulkan | `vkAllocateMemory` に渡した大きさ | 確保の長さ |
+| CUDA | 確保の長さ | 確保の長さ |
+
+CUDA で、手放してよいことを確かめられずに GPU へ返さなかったバッファは、使用中 0 のブロックとして載り続け、下位の解放に数えない。
 
 ## 試験
 
@@ -40,8 +44,10 @@ device に触らない試験は `resource_ledger` の 5 本。device の要る�
 | 背後実装 | ファイル | 本数 |
 | -------- | -------- | ---- |
 | Vulkan | `crates/contract/src/backend_vulkan/resource_report_device_tests.rs` | 7 |
+| CUDA | `crates/contract/src/backend_cuda/resource_report_device_tests.rs` | 6 |
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_ledger
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 ```
