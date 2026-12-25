@@ -62,6 +62,19 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | 上の 2 つの表の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::adapter` | 終了コード 0。13 passed、0 failed。表の 13 個がすべて出力にあり、ok |
 | 4 | main の push の CI | `gh run view 51517320635 --json status,conclusion,headSha` と `git merge-base --is-ancestor e9013286 e9013286a6479f6380db1de3069242f869e0c613` | run `51517320635`（headSha `e9013286a6479f6380db1de3069242f869e0c613`）は completed / success。祖先の確かめは終了コード 0 |
 
+## 完了の条件の確かめ（TASK-2603 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `9c30a1de7375d1d16affbc5b8ffdd9aca173d444`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 2/6・3/6 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `64e0c9d9`（#23046）・`c7a1954c`（#23051）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count` | 終了コード 0。`--lib` は 146 passed、`backend_gl_unsafe_count` は 1 passed。どれも 0 failed |
+| 3 | 「版の読み方」の表と adapter の 2 つの表の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::version` と、同じ組の `--lib backend_gl::adapter` | どちらも終了コード 0。7 passed と 17 passed（`tests` 10・`bundled_tests` 7）、どれも 0 failed。表の試験がすべて出力にあり、ok |
+| 4 | main の push の CI | `gh run view 51708156471 --json status,conclusion,headSha` と `git merge-base --is-ancestor c7a1954c 6e294caa15521b603dedeee3dc139c579961a6d5` | run `51708156471`（headSha `6e294caa15521b603dedeee3dc139c579961a6d5`）は completed / success。祖先の確かめは終了コード 0 |
+| 5 | `unsafe` の個数の表と依存の記録が変わっていないこと | `git diff --name-only <squash>~1 <squash> -- crates/contract/tests/backend_gl_unsafe_count.rs Cargo.lock deps-approved.toml` を squash ごと | どちらも出力は空 |
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
