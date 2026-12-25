@@ -25159,7 +25159,8 @@ mod imp {
         /// 照らす順は、記録先（この device の開いている表にあるか。表から外さない）、パイプライン
         /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
         /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、全部の束縛の照らしの後に並びの順で
-        /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査。
+        /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査
+        /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`）。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
@@ -25236,6 +25237,7 @@ mod imp {
                 }),
             );
 
+            fandhe_silicon_core::execution::validate_constant_alignment(consts)?;
             let max_threads = self.device.maxThreadsPerThreadgroup();
             check_dispatch_args(&DispatchArgs {
                 dispatch_dims,
@@ -45084,8 +45086,83 @@ mod imp {
             assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
         }
 
+        // COMP-111
+        /// 長さが 4 の倍数でない定数を渡す `dispatch_ex` は、最初の 1 件の slot と長さを含む文で拒み、記録先の記録を変えない。
+        /// 宣言の照らしを通る 2 バイトの定数を渡す `dispatch_checked` も、同じ文で拒む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_constant_that_is_not_a_multiple_of_four_is_rejected_without_recording() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 16);
+            let bytes = [7_u8; 8];
+            let consts = |b: usize, c: usize| {
+                [
+                    ConstantBinding::new(1, &bytes[..4]),
+                    ConstantBinding::new(3, &bytes[..b]),
+                    ConstantBinding::new(5, &bytes[..c]),
+                ]
+            };
+            let mut e = d.create_encoder();
+            for (b, c, slot, len) in [(2, 4, 3, 2), (6, 2, 3, 6), (4, 5, 5, 5)] {
+                assert_invalid(
+                    d.dispatch_ex(
+                        &mut e,
+                        &p,
+                        &[Binding::new(0, &out, 0)],
+                        &consts(b, c),
+                        [1, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    &format!("constant slot {slot} has {len} bytes, which is not a multiple of 4"),
+                );
+                assert_eq!(records_of(&d, &e), 0);
+            }
+            let declared = [
+                (0, DType::U32, &[4_u64][..]),
+                (1, DType::U32, &[1]),
+                (3, DType::F16, &[1]),
+                (5, DType::U32, &[1]),
+            ]
+            .map(|(slot, dtype, shape)| OperandSpec {
+                slot,
+                dtype,
+                shape,
+                stride: &[],
+                alignment: 0,
+            });
+            assert_invalid(
+                d.dispatch_checked(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0)],
+                    &consts(2, 4),
+                    &declared,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "constant slot 3 has 2 bytes, which is not a multiple of 4",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &consts(4, 4),
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_words(&d, &out, 3), vec![0x0707_0707; 3]);
+        }
+
         // BIND-9
-        /// 1 件ずつは上限以下（2048・2048・1 バイト）で合計が上限を超える定数を渡す `dispatch_ex` は
+        /// 1 件ずつは上限以下（2048・2048・4 バイト）で合計が上限を超える定数を渡す `dispatch_ex` は
         /// 合計と上限の数を含む文（`constants total {合計} bytes exceeds the limit of {上限} bytes`）で拒み、
         /// 記録先の記録を変えない。直した入力は同じ記録先に記録できる。
         #[test]
@@ -45094,7 +45171,7 @@ mod imp {
             let d = device();
             let p = three_pipeline(&d);
             let out = zeroed(&d, 16);
-            let (big_a, big_b, one) = (vec![0_u8; 2048], vec![0_u8; 2048], [0_u8; 1]);
+            let (big_a, big_b, word) = (vec![0_u8; 2048], vec![0_u8; 2048], [0_u8; 4]);
             let mut e = d.create_encoder();
             assert_invalid(
                 d.dispatch_ex(
@@ -45104,7 +45181,7 @@ mod imp {
                     &[
                         ConstantBinding::new(1, &big_a),
                         ConstantBinding::new(3, &big_b),
-                        ConstantBinding::new(5, &one),
+                        ConstantBinding::new(5, &word),
                     ],
                     [1, 1, 1],
                     [1, 1, 1],
@@ -45112,7 +45189,7 @@ mod imp {
                 ),
                 &format!(
                     "constants total {} bytes exceeds the limit of {} bytes",
-                    2048 + 2048 + 1,
+                    2048 + 2048 + 4,
                     super::super::max_constant_total_bytes()
                 ),
             );

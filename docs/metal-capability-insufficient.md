@@ -65,7 +65,7 @@ device の要る試験は 1 本（`create_pipeline_with_requirements_keeps_the_m
 | 2 | 記録先 | `InvalidArgument` |
 | 3 | パイプラインの device と表 | `DeviceMismatch`・`InvalidArgument` |
 | 4 | 束縛のバッファ | `DeviceMismatch`・`InvalidArgument` |
-| 5 | 引数の値（`check_dispatch_args`） | `InvalidArgument` |
+| 5 | 引数の値（定数の長さの整列の `validate_constant_alignment`、続けて `check_dispatch_args`） | `InvalidArgument` |
 | 6 | handle の要求の当て直し | 最初の不足 1 件の `CapabilityInsufficient` |
 
 - 拒否は記録先を変えない
