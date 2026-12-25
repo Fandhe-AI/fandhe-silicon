@@ -1,0 +1,92 @@
+//! 計数器と割り当ての報告を Metal の device で照らす試験（TASK-204 のポインタ）。どの試験も ignore 属性付き。
+
+use super::*;
+use crate::resource_report_cases::{self as cases, Probe};
+
+/// 試験の device の確保の上限。
+const LIMIT: u64 = 1 << 20;
+
+impl Probe for MetalDevice {
+    fn memory(&self) -> &dyn MemoryOps {
+        self
+    }
+    fn counters(&self) -> InternalCounters {
+        self.read_internal_counters()
+    }
+    fn report(&self) -> AllocatorReport {
+        self.read_allocator_report()
+    }
+    fn pooled(&self) -> usize {
+        self.test_pool_len()
+    }
+    /// 使っていないバッファのゼロ化は `free` の中で終わるので、待つ物は無い。
+    fn settle(&self) {}
+}
+
+fn new_device() -> MetalDevice {
+    let device = MTLCreateSystemDefaultDevice().expect("default device");
+    let queue = device.newCommandQueue().expect("queue");
+    MetalDevice::new(
+        __backend_next_device_id().expect("id"),
+        take_next(&NEXT_GENERATION).expect("generation"),
+        String::new(),
+        LimitsTable {
+            max_buffer_bytes: LIMIT,
+            max_dispatch_dims: [u32::MAX; 3],
+            max_texture_size: MAX_TEXTURE_SIZE,
+        },
+        device,
+        queue,
+    )
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn allocate_free_reuse_and_destroy_are_counted() {
+    cases::allocate_free_reuse_and_destroy(&new_device());
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn rejected_calls_change_no_reading() {
+    cases::rejected_calls_change_nothing(&new_device(), LIMIT);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn overflowing_the_pool_returns_the_rest() {
+    cases::overflowing_the_pool_returns_the_rest(&new_device(), super::super::POOL_MAX_ENTRIES);
+}
+
+/// 門で止めた投入が使うバッファの解放と破棄は、受け付けた時点で割り当てから外れ、ブロックは完了の後の回収まで残る。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_deferred_release_keeps_its_block_until_reclaim() {
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    let device = new_device();
+    let freed = device.allocate(64, cases::usage()).expect("allocate");
+    let destroyed = device.allocate(64, cases::usage()).expect("allocate");
+    let mut encoder = device.create_encoder();
+    for buffer in [&freed, &destroyed] {
+        assert_eq!(device.clear_buffer(&mut encoder, buffer, 0, 64), Ok(()));
+    }
+    assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.free(freed);
+    MemoryOps::destroy(&device, destroyed);
+    let core = device.read_internal_counters().core(cases::KIND);
+    assert_eq!(core.pending_release(), Some(2));
+    assert_eq!(cases::totals(&device), (2, 2, 2, 0));
+    assert!(device.read_allocator_report().allocations().is_empty());
+    assert_eq!(device.read_allocator_report().blocks().len(), 2);
+    cases::assert_consistent(&device);
+    assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    let limit = std::time::Duration::from_secs(5);
+    assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
+    // 待ちが完了を見て戻った時点では回収が済んでいるとは限らないので、回収の点を 1 回通す。
+    assert_eq!(device.poll(token), CompletionState::Complete);
+    assert_eq!(cases::totals(&device), (2, 2, 2, 1));
+    assert_eq!(device.test_pool_len(), 1);
+    cases::assert_consistent(&device);
+}

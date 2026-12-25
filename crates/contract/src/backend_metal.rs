@@ -21148,6 +21148,9 @@ mod imp {
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
+    use crate::resource_ledger::{BlockLedger, ResourceCounts};
+    #[cfg(test)]
+    use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
     #[cfg(feature = "graphics")]
@@ -22922,13 +22925,24 @@ mod imp {
 
         // TASK-198 のポインタ。
         /// 取り込んだ物の `free` は、中身を 0 にせず、再利用の一覧にも確保 API の回数にも触れない。
+        /// 取り込みと `free` は、計数器と割り当ての報告を変えない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn freeing_an_imported_buffer_keeps_its_contents_and_the_pool() {
             let device = new_device();
+            let own = device.allocate(LEN, rw()).expect("allocate");
+            let readings = || {
+                (
+                    device.read_internal_counters(),
+                    device.read_allocator_report(),
+                )
+            };
+            let before = readings();
+            assert_eq!(before.1.allocations().len(), 1);
             let native =
                 native_buffer(&device, LEN as usize, MTLResourceOptions::StorageModeShared);
             let handle = import_buffer(&device, Some(&native), LEN).expect("import");
+            assert_eq!(readings(), before);
             let sample = vec![0xA5_u8; LEN as usize];
             device.upload(&handle, 0, &sample).expect("upload");
             let pool_before = device.test_pool_len();
@@ -22938,6 +22952,8 @@ mod imp {
             assert_eq!(device.test_pool_len(), pool_before);
             assert_eq!(device.test_native_allocation_calls(), calls_before);
             assert_eq!(native_bytes(&native, LEN as usize), sample);
+            assert_eq!(readings(), before);
+            device.free(own);
         }
 
         // TASK-198 のポインタ。
@@ -23156,6 +23172,9 @@ mod imp {
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
+        /// `allocate` が Metal に作らせて、まだ手放していないバッファの台帳。鍵は `BufferEntry::slot`。
+        /// 取り込んだバッファは入れない。
+        blocks: BlockLedger,
     }
 
     /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写し。
@@ -23291,6 +23310,8 @@ mod imp {
         /// `commit_records` が、どの錠よりも前に読む（錠は葉で、持つ間にほかの錠を取らない）。製品のビルドには存在しない。
         #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
         sample_writer: Mutex<Option<SampleWriter>>,
+        /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
+        counts: ResourceCounts,
         /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
@@ -25154,6 +25175,7 @@ mod imp {
                     pool: SizePool::new(),
                     pending: PendingReleases::new(),
                     resolves: ResolveLedger::new(),
+                    blocks: BlockLedger::default(),
                 }),
                 sample_anchor: Mutex::new(None),
                 #[cfg(feature = "graphics")]
@@ -25189,6 +25211,7 @@ mod imp {
                 commit_hold: Mutex::new(None),
                 #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
                 sample_writer: Mutex::new(None),
+                counts: ResourceCounts::default(),
                 #[cfg(test)]
                 native_allocation_calls: AtomicU64::new(0),
                 probe: None,
@@ -25534,8 +25557,42 @@ mod imp {
                         })
                 },
             );
-            // 錠を放してから落とす。Metal のバッファの解放を錠の中で行わない。
-            drop(rejected);
+            if let Some(entry) = rejected {
+                self.drop_native(entry);
+            }
+        }
+
+        /// 表と一覧から外したバッファのネイティブの資源を手放し、台帳から外す。
+        ///
+        /// 錠を持たずに呼ぶ。Metal のバッファの解放を錠の中で行わない。取り込んだバッファは台帳に無いので、参照を落とすだけになる。
+        fn drop_native(&self, entry: BufferEntry) {
+            let slot = entry.slot;
+            drop(entry);
+            self.lock_buffers()
+                .blocks
+                .record_returned(&self.counts, slot);
+        }
+
+        /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+        #[cfg(test)]
+        fn read_internal_counters(&self) -> InternalCounters {
+            let buffers = self.lock_buffers();
+            let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
+            self.counts.snapshot(Some(pending))
+        }
+
+        /// 表にあるバッファと、手放していないブロックの報告。1 回の錠の中で両方を読む。割り当てはハンドルの識別子の順。
+        #[cfg(test)]
+        fn read_allocator_report(&self) -> AllocatorReport {
+            let buffers = self.lock_buffers();
+            let mut live: Vec<(u64, u64, u64)> = buffers
+                .map
+                .iter()
+                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
+                .collect();
+            live.sort_unstable();
+            let live = live.into_iter().map(|(_, slot, len)| (slot, len));
+            buffers.blocks.report(live)
         }
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
@@ -25557,7 +25614,7 @@ mod imp {
             for (entry, to) in finished {
                 match to {
                     ReleaseTo::Pool => self.retire_entry(entry),
-                    ReleaseTo::Native => drop(entry),
+                    ReleaseTo::Native => self.drop_native(entry),
                 }
             }
             let released = {
@@ -29929,9 +29986,11 @@ mod imp {
                     buffers = self.lock_buffers();
                     let slot = buffers.next_slot;
                     buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
+                    buffers.blocks.record_new(&self.counts, slot, byte_len);
                     (slot, buffer)
                 }
             };
+            self.counts.record_allocated();
             buffers.map.insert(
                 id,
                 BufferEntry {
@@ -30153,6 +30212,10 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
+                // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
+                if !entry.imported {
+                    self.counts.record_freed();
+                }
                 buffers.resolves.release(buffer.__backend_id());
                 // 待っている読み戻しは取り消す。表の錠の下で外すので、取り消しの後に登録が入らない（錠の順は表 → 待ちの一覧）。
                 let cancelled = self.lock_reads().cancel_buffer(buffer.__backend_id());
@@ -30175,7 +30238,7 @@ mod imp {
                 match to {
                     ReleaseTo::Pool => self.retire_entry(entry),
                     // どの錠も持たずに、ネイティブの資源をここで手放す。
-                    ReleaseTo::Native => drop(entry),
+                    ReleaseTo::Native => self.drop_native(entry),
                 }
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
@@ -30183,6 +30246,9 @@ mod imp {
             }
         }
     }
+
+    #[cfg(test)]
+    mod resource_report_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]
