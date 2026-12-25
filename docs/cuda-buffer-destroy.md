@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 入口 | `crates/contract/src/backend_cuda.rs` の `CudaDevice::destroy_buffer`。`MemoryOps::destroy` の実装と、この module の試験が呼ぶ（下の「共通の口からの呼び出し（TASK-324）」） | `git grep -n "fn destroy_buffer" -- crates/contract/src/backend_cuda.rs` |
-| `free` との違い | `free` はゼロ化して再利用の一覧へ回す。`destroy_buffer` はゼロ化も一覧への回しもせず、`release_slice` に渡して手放す | `git grep -n "fn release_slice\|fn retire_entry" -- crates/contract/src/backend_cuda.rs` |
+| `free` との違い | `free` はゼロ化して再利用の一覧へ回す。`destroy_buffer` はゼロ化も一覧への回しもせず、`release_block` から `release_slice` に渡して手放す | `git grep -n "fn release_slice\|fn retire_entry" -- crates/contract/src/backend_cuda.rs` |
 | 共通の検査 | 別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。表から外すときに `resolves.release` も呼ぶ | `remove_issued_on_held_entries_ignores_forged_ids` |
 | 手放しの行き先 | 手放しを遅らせる列の項目 `Held` が `ReleaseTo`（`Pool`・`Native`）を持つ。`free` は `Pool` で積む | `git grep -n "enum ReleaseTo\|struct Held" -- crates/contract/src/backend_cuda.rs` |
 | 次の一歩 | 純粋関数 `release_step`。`Pool` は最後に使った投入の完了だけで決まる。`Native` は完了を確かめていない投入がある、または解決の転送が残る間は手放さない | `release_step_holds_native_items_while_a_transfer_remains` |

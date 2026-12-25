@@ -155,6 +155,8 @@ mod cudac_defines_device_tests;
 mod nvrtc_options;
 mod ptx_entries;
 mod query;
+#[cfg(test)]
+mod resource_report_device_tests;
 mod texture;
 
 use self::ptx_entries::{EntryLookup, lookup_entry};
@@ -173,6 +175,8 @@ use cudarc::driver::{
     DriverError, PinnedHostSlice,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
+#[cfg(test)]
+use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
@@ -232,6 +236,8 @@ use fandhe_silicon_core::wgsl::{
     validate_compute_for_slots,
 };
 use nvrtc_options::{nvrtc_options, specialization_tag};
+
+use crate::resource_ledger::{BlockLedger, ResourceCounts};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Cuda;
@@ -994,6 +1000,7 @@ fn open_device_with(
             nvrtc_ptx_hashes: Mutex::new(Vec::new()),
             #[cfg(test)]
             pipeline_driver_calls: AtomicU64::new(0),
+            counts: ResourceCounts::default(),
             #[cfg(test)]
             returned_buffers: AtomicU64::new(0),
             #[cfg(test)]
@@ -4404,8 +4411,8 @@ impl<B, E> ReusePool<B, E> {
     }
 
     /// 待つ側の完了を確かめる。`Ok(true)` は使える側へ移し、`Ok(false)` は待つ側に残す。
-    /// `Err` は一覧から外し、そのバッファを返す（呼び出し側がロックの外で解放する）。
-    fn settle<X>(&mut self, mut is_done: impl FnMut(&E) -> Result<bool, X>) -> Vec<B> {
+    /// `Err` は一覧から外し、その番号とバッファを返す（呼び出し側がロックの外で解放する）。
+    fn settle<X>(&mut self, mut is_done: impl FnMut(&E) -> Result<bool, X>) -> Vec<(u64, B)> {
         let mut dropped = Vec::new();
         for item in std::mem::take(&mut self.zeroing) {
             match is_done(&item.done) {
@@ -4418,7 +4425,7 @@ impl<B, E> ReusePool<B, E> {
                 Err(_) => {
                     self.entries = self.entries.saturating_sub(1);
                     self.bytes = self.bytes.saturating_sub(item.key.0);
-                    dropped.push(item.buffer);
+                    dropped.push((item.slot, item.buffer));
                 }
             }
         }
@@ -4582,6 +4589,8 @@ struct Buffers {
     pending: PendingReleases<Held<BufferEntry>>,
     /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
     resolves: ResolveLedger,
+    /// `alloc_zeros` で確保して、まだ GPU に返していないバッファの台帳。鍵は `BufferEntry::slot`。
+    blocks: BlockLedger,
     /// 投入の通し番号ごとの、ホストが解決先へ書く値の元。完了を最初に観測した呼び出しの中で書いて外す。
     resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<CudaEvent>>>,
     /// 投入の通し番号ごとの、積んだが終わりを確かめていない解決の転送。写しは終わるまで持つ。
@@ -4775,6 +4784,8 @@ struct CudaDevice {
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
+    /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
+    counts: ResourceCounts,
     /// `allocate` が再利用の一覧から取り出せず、新しいバッファの確保へ進んだ回数。試験のビルドだけで数える。
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
@@ -6385,8 +6396,9 @@ impl CudaDevice {
             match item.to {
                 ReleaseTo::Pool => self.retire_entry(item.entry),
                 ReleaseTo::Native => {
+                    let slot = item.entry.slot;
                     if let Some(slice) = owned_slice(item.entry.slice) {
-                        self.release_slice(slice);
+                        self.release_block(slot, slice);
                     }
                 }
             }
@@ -6431,7 +6443,7 @@ impl CudaDevice {
             )
         }));
         if let Ok(Some(slice)) = rejected {
-            self.release_slice(slice);
+            self.release_block(slot, slice);
         }
     }
 
@@ -6456,6 +6468,7 @@ impl CudaDevice {
             let Some(entry) = removed else {
                 return;
             };
+            self.counts.record_freed();
             buffers.resolves.release(buffer.__backend_id());
             let mut subs = self.lock_submissions();
             self.observe_completions(&mut buffers, &mut subs);
@@ -6485,7 +6498,33 @@ impl CudaDevice {
         if let Some(entry) = release
             && let Some(slice) = owned_slice(entry.slice)
         {
-            self.release_slice(slice);
+            self.release_block(entry.slot, slice);
+        }
+    }
+
+    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    #[cfg(test)]
+    fn read_internal_counters(&self) -> InternalCounters {
+        let _buffers = self.lock();
+        self.counts.snapshot(self.pending_release_count())
+    }
+
+    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
+    #[cfg(test)]
+    fn read_allocator_report(&self) -> AllocatorReport {
+        let buffers = self.lock();
+        let live = buffers.map.values();
+        buffers
+            .blocks
+            .report(live.map(|e| (e.slot, e.slice.len() as u64)))
+    }
+
+    /// 台帳にあるバッファを `release_slice` に渡し、GPU に返したときだけ台帳から外す。錠を持たずに呼ぶ。
+    ///
+    /// 返さずに手放したバッファは device のメモリを占めたままなので、台帳に残す。
+    fn release_block(&self, slot: u64, slice: CudaSlice<u8>) {
+        if self.release_slice(slice) {
+            self.lock().blocks.record_returned(&self.counts, slot);
         }
     }
 
@@ -6508,15 +6547,15 @@ impl CudaDevice {
         None
     }
 
-    /// 表と一覧から外したバッファを GPU に返す。錠を持たずに呼ぶ。`retire_entry`・`settle_pool`・`allocate` と、
-    /// 破棄の経路（`destroy_buffer`・`release_finished`）から呼ばれる。
+    /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool` と
+    /// 破棄の経路の `destroy_buffer`・`release_finished`）と `allocate` から呼ばれる。
     ///
     /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
     /// cudarc の `CudaSlice` の `Drop` が解放を同じ stream に積むので、同期せずに落とす。持たない device の `Drop` は、同期に
     /// 失敗しても解放へ進むので、先にここで同期の成功を確かめ、確かめられなければ落とさずに手放す。
     ///
     /// 取り出した記録と同期の失敗が sticky error なら device をロストへ移す。未通知のロストは呼ぶ側が配る。
-    fn release_slice(&self, slice: CudaSlice<u8>) {
+    fn release_slice(&self, slice: CudaSlice<u8>) -> bool {
         let stream_ordered = self.stream.context().has_async_alloc();
         #[cfg(test)]
         let stream_ordered =
@@ -6533,8 +6572,7 @@ impl CudaDevice {
         } else {
             self.leaked_buffers.fetch_add(1, Ordering::SeqCst);
         }
-        #[cfg(not(test))]
-        let _ = released;
+        released
     }
 
     /// 写し `staging` を `slice` の `from` からの範囲へ転送し、stream を同期する。`upload` から小分けごとに呼ばれる。
@@ -6873,7 +6911,7 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_slice` に渡す。`allocate` の入口から呼ばれる。
+    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。`allocate` の入口から呼ばれる。
     fn settle_pool(&self) {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock()
@@ -6886,8 +6924,8 @@ impl CudaDevice {
         }))
         .unwrap_or_default();
         // ドライバへの解放はロックの外で呼ぶ。
-        for slice in dropped {
-            self.release_slice(slice);
+        for (slot, slice) in dropped {
+            self.release_block(slot, slice);
         }
     }
 
@@ -7842,10 +7880,14 @@ impl MemoryOps for CudaDevice {
                             requested_bytes: byte_len,
                         },
                     )?;
-                    (slice, buffers.next_slot)
+                    let slot = buffers.next_slot;
+                    buffers.blocks.record_new(&self.counts, slot, byte_len);
+                    (slice, slot)
                 }
             };
-        self.lock().map.insert(
+        let mut buffers = self.lock();
+        self.counts.record_allocated();
+        buffers.map.insert(
             id,
             BufferEntry {
                 slice: Arc::new(slice),
@@ -7855,6 +7897,7 @@ impl MemoryOps for CudaDevice {
                 last_submission: None,
             },
         );
+        drop(buffers);
         Ok(BufferHandle::__backend_new(
             generation, id, self.id, byte_len, usage,
         ))
@@ -8005,6 +8048,7 @@ impl MemoryOps for CudaDevice {
             let Some(entry) = removed else {
                 return;
             };
+            self.counts.record_freed();
             buffers.resolves.release(buffer.__backend_id());
             // 転送をすぐ積んだ読み戻しは投入の番号が無くても転送中に残るので、番号の有無によらず取り消す。
             let mut flight = self.take_in_flight_callbacks(buffer.__backend_id());
@@ -9734,7 +9778,7 @@ mod tests {
             1 => Ok(false),
             _ => Ok(true),
         });
-        assert_eq!(dropped, vec![10]);
+        assert_eq!(dropped, vec![(1, 10)]);
         assert_eq!((pool.entries, pool.bytes), (2, 8));
         assert_eq!(pool.take((4, 1)).map(|(_, buffer)| buffer), Some(12));
         assert!(pool.take((4, 1)).is_none());
@@ -9868,7 +9912,7 @@ mod tests {
         assert_eq!(pool.retire((1, 0), 99, 7, 4), Some((7, 4)));
         assert_eq!(pool_state(&pool), before);
         let dropped = pool.settle(|done| if *done == 3 { Err(()) } else { Ok(false) });
-        assert_eq!(dropped, vec![5]);
+        assert_eq!(dropped, vec![(max - 1, 5)]);
         assert!(pool.retire((1, 0), 100, 0, 4).is_none());
         assert_eq!(pool.retire((1, 0), 101, 9, 4), Some((9, 4)));
     }
@@ -9942,7 +9986,7 @@ mod tests {
             calls.set(calls.get() + 1);
             if *done == 8 { Err(()) } else { Ok(false) }
         });
-        assert_eq!((dropped, calls.get()), (vec![8], 3));
+        assert_eq!((dropped, calls.get()), (vec![(2, 8)], 3));
         assert_eq!((pool.entries, pool.bytes, pool.zeroing.len()), (2, 20, 2));
         assert!(pool.ready.is_empty());
         assert!(pool.take((4, 0)).is_none());
