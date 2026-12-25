@@ -45,3 +45,13 @@
 | 箇所 | 前の値 → 今の値 |
 | ---- | --------------- |
 | 所在の表の「外部依存」の行 | Metal は macOS 向けに `objc2` 系の 4 件、CUDA は wasm32 以外に `cudarc` の 1 件 → 加えて Vulkan は wasm32 以外に `ash` の 1 件（`deps-approved.toml`）。ほかの crate は 0 件 |
+
+## 今の値の補い（base 341dd687）
+
+記録時点の表と既存の節は書き換えない。以下は base `341dd687` で観測した今の値（実行環境は GPU なしの Linux）。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 前の補い（base 2446902）の `measure/crates/metal-gemm-arm` の行 | block 15・fn 1・ほか 0 → block 15・fn 2・ほか 0（`unsafe fn` は `run_g5`・`run_g5_perf`。表は今も `src/metal.rs` の 1 行だけ）。`#[allow(unsafe_code)]` は 25 行目 → 37 行目（直後の 38 行目が `mod metal;`）。テストは今も 5 件 | `grep -n 'const EXPECTED' measure/crates/metal-gemm-arm/tests/unsafe_count.rs`、`grep -n 'allow(unsafe_code)' measure/crates/metal-gemm-arm/src/lib.rs`、`cargo test --manifest-path measure/Cargo.toml --locked -p measure-metal-gemm-arm --test unsafe_count`（5 passed） |
+| 前の補い（base 2446902）の `baseline-wgpu/crates/gemm-arm` の行 | block 10・fn 2・ほか 0 → block 18・fn 5・ほか 0（`unsafe fn` は `run_g2`・`run_g2_perf`・`run_g3prime`・`run_g4_pipeline`・`run_g8_pipeline`。表は今も `src/bridge.rs` の 1 行だけ）。`#[allow(unsafe_code)]` は 17 行目 → 19 行目（直後の 20 行目が `mod bridge;`）。テストは今も 7 件 | `sed -n '/^const EXPECTED/,/^)\];/p' baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs`、`grep -n 'allow(unsafe_code)' baseline-wgpu/crates/gemm-arm/src/lib.rs`、`cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count`（7 passed） |
+| 前の補い（base 2446902）の、先頭に `#![allow(unsafe_code)]` がある device の試験ファイルの行 | 3 つ → 6 つ。`measure/crates/metal-gemm-arm/tests/perf_metal.rs`・`baseline-wgpu/crates/gemm-arm/tests/perf_external.rs`（どちらも 8 行目）と `baseline-wgpu/crates/gemm-arm/tests/pipeline_passthrough.rs`（9 行目）が加わる | `grep -rn '^#!\[allow(unsafe_code)\]' measure/crates/metal-gemm-arm/tests baseline-wgpu/crates/gemm-arm/tests` |
