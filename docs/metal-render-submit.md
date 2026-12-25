@@ -71,11 +71,11 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `render_submit_check_tests` | 8（`ignore` 0） | `graphics` | 触らない |
 | `offscreen_target_tests` のうち `destroy_returns_an_unused_resource_at_once`・`destroy_holds_a_resource_in_use_until_its_submissions_finish`・`destroy_of_a_missing_id_does_nothing_and_ids_are_not_reused` | 3 | `graphics` | 触らない |
 | `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
-| `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 11 本は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
+| `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 11 本と `pixels` の 3 本は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
 | `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
 | `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`・`refused_and_discarded_recordings_leave_room_for_new_ones`（製品のビルドの動き） | 2（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
 
-### `render_submit_device_tests` の 15 本（`target_copies` を除く）
+### `render_submit_device_tests` の 15 本（`target_copies` と `pixels` を除く）
 
 同じ module の `target_copies` の 11 本は [metal-target-copy](metal-target-copy.md) にある。
 
@@ -97,12 +97,28 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `faults::an_injected_failure_reaches_the_completion` | 差し込んだ失敗が完了の待ちに返り、次の投入は完了する |
 | `faults::an_armed_gate_refuses_the_submission_and_stays_armed` | 門の仕込みがあると `Unsupported` で、仕込みは残り、次の計算の投入が待たされる |
 
+### 画素の試験（`render_submit_device_tests::pixels`）
+
+描いた投入の後の描画先を [描画先からバッファへの写し](metal-target-copy.md) で読み、画素の値を照らす（TASK-843）。どれも `ignore` で、Metal の device が要る。
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `draw_ex_leaves_unpainted_pixels_at_the_default_clear_color` | 512×512 の `create_render_encoder` の記録先へ `draw_ex`（定数なし）で三角形を描くと、内は白、外は `(5, 5, 8, 255)` |
+| `a_depth_recording_uses_the_clear_color_and_a_far_depth_clear` | `create_render_encoder_with_depth` の記録先の外の画素は、引数の色。深度の消去の値 1.0 と `Less` で、深度 0.999 の三角形は塗られ、後に描く 0.9995 の三角形は塗られない |
+| `unpainted_pixels_take_a_non_default_clear_color` | 既定と違う 3 つの `clear_color` で、外の画素が指定の色 |
+
+期待の画素は、device に触らない `render_pixel_expectation` が求める（単体試験 4 本。`ignore` なし）。
+
+- 画素の中心が三角形の辺から 1/16 画素より近い画素は照らさない
+- 色は 255 倍して丸めた値と一致させる。255 倍の端数が 1/2 に近い成分は使わない
+
 ## 確かめ方
 
 device に触らない確かめ。
 
 ```bash
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_submit_check_tests
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_pixel_expectation
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib offscreen_target_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 make darwin-clippy
@@ -116,7 +132,7 @@ Metal の device のある環境での流し方。下の確かめでは流して
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics,native-blocking-wait,fault-injection --lib render_submit_device_tests -- --ignored --nocapture --test-threads=1
 ```
 
-このコマンドは、`target_copies` の 11 本も一緒に流す（合わせて 26 本）。
+このコマンドは、`target_copies` の 11 本と `pixels` の 3 本も一緒に流す（合わせて 29 本）。
 
 ## 確かめ（4/4）
 
@@ -141,7 +157,7 @@ render_submit_check_tests test=8 ignore=0
 
 ### device に触らない試験
 
-「確かめ方」の 3 つの `cargo test` の `test result:` の行（順に `render_submit_check_tests`・`offscreen_target_tests`・`backend_metal_no_recording`・`backend_metal_unsafe_count`）。
+「確かめ方」の `cargo test` のうち、`render_submit_check_tests`・`offscreen_target_tests`・`--test backend_metal_no_recording --test backend_metal_unsafe_count` の 3 つの `test result:` の行（順に `render_submit_check_tests`・`offscreen_target_tests`・`backend_metal_no_recording`・`backend_metal_unsafe_count`）。
 
 ```text
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 633 filtered out; finished in 0.00s

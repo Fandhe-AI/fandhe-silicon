@@ -144,6 +144,7 @@ use fandhe_silicon_core::graphics::{
     validate_copy_target_to_buffer,
 };
 use fandhe_silicon_core::hash::sha256_u64;
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
 };
@@ -195,6 +196,7 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
     TEXFORMAT_STENCIL8,
 };
+use fandhe_silicon_core::value_key::ValueKey;
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use objc2_metal::MTLOrigin;
 
@@ -5425,6 +5427,158 @@ mod render_draw_tests {
     }
 }
 
+/// 描画の投入の後の画素を読む device の要る試験が使う、期待の画素を求める部品と、その単体試験（TASK-843 のポインタ）。
+/// device にも Metal の API にも触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod render_pixel_expectation {
+    use super::DEFAULT_CLEAR_COLOR;
+
+    /// クリップ座標の 3 頂点。
+    pub(super) type Triangle = [[f32; 4]; 3];
+
+    /// 左下・右下・上の中央を頂点にする三角形。
+    pub(super) const TRIANGLE: Triangle = [
+        [-1.0, -1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ];
+
+    /// 三角形の中の画素の色。
+    const PAINTED: [u8; 4] = [255; 4];
+
+    /// 中心が辺からこの画素数より近い画素は、内と外を決めない。
+    const EDGE_MARGIN: f64 = 1.0 / 16.0;
+
+    /// 0 から 1 の色を 8 bit の unorm の画素にする。255 倍の端数が 1/2 に近い成分は、丸めの向きで値が割れるので受けない。
+    pub(super) fn unorm8(color: [f32; 4]) -> [u8; 4] {
+        color.map(|value| {
+            let scaled = f64::from(value) * 255.0;
+            assert!(
+                (scaled.fract() - 0.5).abs() > 0.1,
+                "ambiguous rounding: {value}"
+            );
+            scaled.round() as u8
+        })
+    }
+
+    /// 画素 `(x, y)` の中心が三角形の内なら `Some(true)`、外なら `Some(false)`、辺に近ければ `None`。
+    /// 画素の原点は左上で、クリップ座標の y は上向き。
+    fn covers(
+        triangle: &Triangle,
+        width: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+    ) -> Option<bool> {
+        let [a, b, c] = triangle.map(|[px, py, _, pw]| {
+            [
+                (f64::from(px / pw) + 1.0) / 2.0 * width as f64,
+                (1.0 - f64::from(py / pw)) / 2.0 * height as f64,
+            ]
+        });
+        let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+            (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+        };
+        let orientation = cross(a, b, c).signum();
+        let center = [x as f64 + 0.5, y as f64 + 0.5];
+        // 各辺の内側を正にした、中心までの距離の最小。
+        let distance = [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .map(|(from, to)| {
+                let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+                cross(from, to, center) * orientation / length
+            })
+            .fold(f64::INFINITY, f64::min);
+        (distance.abs() >= EDGE_MARGIN).then_some(distance > 0.0)
+    }
+
+    /// 1 画素 4 バイトで行の間を空けない `bytes` を、内と外が決まる画素について照らす。どれかの三角形の内は白、
+    /// どれの外でもある画素は `clear`。違えば、最初の画素の位置と値を返す。
+    pub(super) fn mismatch(
+        bytes: &[u8],
+        width: usize,
+        height: usize,
+        clear: [u8; 4],
+        triangles: &[Triangle],
+    ) -> Option<(usize, usize, [u8; 4])> {
+        assert_eq!(bytes.len(), width * height * 4);
+        let (pixels, _) = bytes.as_chunks::<4>();
+        pixels.iter().enumerate().find_map(|(at, &pixel)| {
+            let (x, y) = (at % width, at / width);
+            let covered: Vec<_> = triangles
+                .iter()
+                .map(|triangle| covers(triangle, width, height, x, y))
+                .collect();
+            let want = if covered.contains(&Some(true)) {
+                PAINTED
+            } else if covered.contains(&None) {
+                return None;
+            } else {
+                clear
+            };
+            (pixel != want).then_some((x, y, pixel))
+        })
+    }
+
+    #[test]
+    fn covers_uses_a_top_left_pixel_origin() {
+        for (x, y, want) in [
+            (32, 32, true),
+            (32, 1, true),
+            (0, 63, true),
+            (63, 63, true),
+            (0, 0, false),
+            (63, 0, false),
+            (0, 32, false),
+        ] {
+            assert_eq!(covers(&TRIANGLE, 64, 64, x, y), Some(want), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn covers_leaves_pixels_near_an_edge_undecided() {
+        // 左の辺は x = 32.53125 画素。列 32 の中心（32.5）は辺から 1/32 画素。
+        let left = 17.0 / 1024.0;
+        let triangle = [
+            [left, -1.0, 0.0, 1.0],
+            [1.0, -1.0, 0.0, 1.0],
+            [left, 1.0, 0.0, 1.0],
+        ];
+        assert_eq!(covers(&triangle, 64, 64, 32, 32), None);
+        assert_eq!(covers(&triangle, 64, 64, 31, 32), Some(false));
+        assert_eq!(covers(&triangle, 64, 64, 33, 32), Some(true));
+    }
+
+    #[test]
+    fn unorm8_gives_the_default_clear_color_pixel() {
+        assert_eq!(unorm8(DEFAULT_CLEAR_COLOR), [5, 5, 8, 255]);
+        assert_eq!(unorm8([0.25, 0.6, 0.8, 1.0]), [64, 153, 204, 255]);
+        assert_eq!(unorm8([0.75, 0.35, 0.05, 0.6]), [191, 89, 13, 153]);
+    }
+
+    #[test]
+    fn mismatch_reports_the_first_wrong_pixel() {
+        let clear = [1, 2, 3, 4];
+        let mut bytes = clear.repeat(16);
+        assert_eq!(mismatch(&bytes, 4, 4, clear, &[]), None);
+        assert_eq!(
+            mismatch(&bytes, 4, 4, clear, &[TRIANGLE]),
+            Some((1, 1, clear))
+        );
+        for (x, y) in (0..4).flat_map(|y| (0..4).map(move |x| (x, y))) {
+            if covers(&TRIANGLE, 4, 4, x, y) == Some(true) {
+                bytes[(y * 4 + x) * 4..][..4].copy_from_slice(&PAINTED);
+            }
+        }
+        assert_eq!(mismatch(&bytes, 4, 4, clear, &[TRIANGLE]), None);
+        bytes[0] = 9;
+        assert_eq!(
+            mismatch(&bytes, 4, 4, clear, &[TRIANGLE]),
+            Some((0, 0, [9, 2, 3, 4]))
+        );
+    }
+}
+
 /// 描画の投入の照らしの部品（`render_submit_request`・`check_render_buffers`・`check_render_targets`）の単体試験。
 /// device に触らない。
 #[cfg(all(test, feature = "graphics"))]
@@ -8089,6 +8243,83 @@ fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bo
     (1..=9).rev().find(|&generation| {
         no_above.is_none_or(|ceiling| generation <= ceiling) && supports(generation)
     })
+}
+
+/// GPU family の世代から、1 組のスレッドの総数の上限を引く。表に無い世代と、family を持たないときは `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn workgroup_invocations_of(apple_family: Option<u8>) -> Option<u32> {
+    match apple_family {
+        Some(2 | 3) => Some(512),
+        Some(4..) => Some(1024),
+        Some(0 | 1) | None => None,
+    }
+}
+
+/// `maxThreadsPerThreadgroup` の x・y・z を `u32` に写す。写せない値と 0 は `DeviceUnavailable`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn workgroup_size_of(read: [usize; 3]) -> Result<[u32; 3], ContractError> {
+    let mut size = [0_u32; 3];
+    for ((slot, value), axis) in size.iter_mut().zip(read).zip(["width", "height", "depth"]) {
+        *slot = u32::try_from(value)
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(|| {
+                ContractError::DeviceUnavailable(format!(
+                    "maxThreadsPerThreadgroup.{axis}: invalid value {value}"
+                ))
+            })?;
+    }
+    Ok(size)
+}
+
+/// 1 組のスレッドの上限の 4 つの鍵に当たれば、値と根拠を返す。ほかの鍵は `None`。
+/// 捕捉が無いとき、`size` が無いときは、その鍵だけ `capture_failed`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_workgroup_limit_of(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    size: Option<[u32; 3]>,
+    key: ValueKey,
+) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    };
+    let answer = |level, evidence, value: u32| {
+        LimitValueQuery::with_value(level, Some(evidence), LimitValue::Integer(u64::from(value)))
+            .unwrap_or(LimitValueQuery::capture_failed())
+    };
+    let axis = if key == LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP {
+        let Some(snapshot) = snapshot else {
+            return Some(LimitValueQuery::capture_failed());
+        };
+        return Some(workgroup_invocations_of(snapshot.apple_family).map_or(
+            UNLISTED_LIMIT_VALUE_QUERY,
+            |v| {
+                answer(
+                    CapabilityLevel::S1,
+                    CapabilityEvidence::StaticVendorTable,
+                    v,
+                )
+            },
+        ));
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X {
+        0
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y {
+        1
+    } else if key == LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z {
+        2
+    } else {
+        return None;
+    };
+    Some(
+        size.map_or(LimitValueQuery::capture_failed(), |size: [u32; 3]| {
+            answer(
+                CapabilityLevel::S2,
+                CapabilityEvidence::RuntimeApi,
+                size[axis],
+            )
+        }),
+    )
 }
 
 /// family の行が `S2` にならない device で返す値。
@@ -20488,10 +20719,14 @@ mod imp {
             max_dispatch_dims: [u32::MAX; 3],
             max_texture_size: MAX_TEXTURE_SIZE,
         };
+        let threads = device.maxThreadsPerThreadgroup();
+        let workgroup_size =
+            super::workgroup_size_of([threads.width, threads.height, threads.depth])?;
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
         created.ownership = req.ownership;
+        created.workgroup_size = Some(workgroup_size);
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
         }
@@ -20780,6 +21015,10 @@ mod imp {
 
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             self.inner.query_ex(feature)
+        }
+
+        fn query_value(&self, key: super::ValueKey) -> super::LimitValueQuery {
+            self.inner.query_value(key)
         }
 
         fn query_list(
@@ -22229,6 +22468,8 @@ mod imp {
         limits: LimitsTable,
         /// 作るときに捕捉した能力の判定の材料。`None` は捕捉の失敗（差し込みでだけ作られる）。
         capabilities: Option<MetalCapabilitySnapshot>,
+        /// 1 組のスレッドの x・y・z の上限。`request` が作るときに読んで入れる。
+        workgroup_size: Option<[u32; 3]>,
         /// 既定の device。
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         /// コマンドキュー。`submit`・`submit_many` がコマンドバッファをここから 1 つ作る。
@@ -24142,6 +24383,7 @@ mod imp {
                 adapter_name,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
+                workgroup_size: None,
                 device,
                 queue,
                 buffers: Mutex::new(Buffers {
@@ -24983,8 +25225,22 @@ mod imp {
 
         /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
+        /// ただし 1 組のスレッドの上限の 4 つの鍵は、表に行が無くても `metal_workgroup_limit_of` の答え。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            if let Some(q) = super::metal_workgroup_limit_of(
+                self.capabilities.as_ref(),
+                self.workgroup_size,
+                super::ValueKey(feature.0),
+            ) {
+                return q.query();
+            }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
+        }
+
+        /// 1 組のスレッドの上限の 4 つに値を返す。ほかの鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
+        fn query_value(&self, key: super::ValueKey) -> super::LimitValueQuery {
+            super::metal_workgroup_limit_of(self.capabilities.as_ref(), self.workgroup_size, key)
+                .unwrap_or(super::UNLISTED_LIMIT_VALUE_QUERY)
         }
 
         /// 捕捉した能力の判定の材料と同期の組の表から決める。下位の API を呼ばない。
@@ -37530,7 +37786,7 @@ mod imp {
             }
 
             /// 描画先を `dst_offset` へ写して読み戻す。範囲の外が `GUARD` のままであることを照らし、写した範囲を返す。
-            fn copied(
+            pub(super) fn copied(
                 device: &MetalDevice,
                 target: &RenderTargetHandle,
                 byte_len: u64,
@@ -37928,6 +38184,146 @@ mod imp {
                 clear(&device, &target);
                 let bytes = copied(&device, &target, 64 * 64 * 4, 0);
                 assert!(bytes == CLEARED.repeat(64 * 64));
+            }
+        }
+
+        /// 描いた投入の後の描画先を写して読み、塗られない画素の値を照らす試験（TASK-843 のポインタ）。
+        mod pixels {
+            use super::super::super::render_pixel_expectation::{
+                TRIANGLE, Triangle, mismatch, unorm8,
+            };
+            use super::target_copies::copied;
+            use super::*;
+
+            /// 頂点関数は `points[id]` だけを読む。フラグメント関数は定数の色を返す。
+            const PIXEL_SHADERS: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                    return points[id];\n\
+                }\n\
+                fragment float4 white_fragment() { return float4(1.0); }\n\
+                fragment float4 red_fragment() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+
+            /// 既定の消去の色の `Rgba8Unorm` の画素。
+            const CLEARED: [u8; 4] = [5, 5, 8, 255];
+            const SIDE: u32 = 512;
+
+            fn graphics_device() -> MetalDevice {
+                let mut device = new_graphics_device();
+                // 512×512 の描画先の写し先は、既定の上限を超える。
+                device.limits.max_buffer_bytes = 1 << 23;
+                device
+            }
+
+            fn stage(entry_point: &str) -> PipelineInput<'_> {
+                PipelineInput::Msl {
+                    source: PIXEL_SHADERS,
+                    entry_point,
+                }
+            }
+
+            /// 深度の形式を持つ描画のパイプライン。
+            fn depth_tested(device: &MetalDevice, fragment: &str) -> PipelineHandle {
+                device
+                    .create_render_pipeline_with_depth(
+                        stage("bare_vertex"),
+                        stage(fragment),
+                        &BindingLayout::new(vec![0]),
+                        DepthFormat::Depth32Float,
+                    )
+                    .expect("render pipeline with depth")
+            }
+
+            /// `TRIANGLE` の x と y のまま、深度だけを `z` にした頂点バッファ。
+            fn points_at(device: &MetalDevice, z: f32) -> BufferHandle {
+                let handle = device.allocate(16 * 3, usage()).expect("vertex buffer");
+                let bytes: Vec<u8> = TRIANGLE
+                    .iter()
+                    .flat_map(|[x, y, _, w]| [*x, *y, z, *w])
+                    .flat_map(f32::to_ne_bytes)
+                    .collect();
+                device.upload(&handle, 0, &bytes).expect("upload");
+                handle
+            }
+
+            /// `encoder` を投入して待ち、描画先の全部の画素を読む。
+            fn submitted_pixels(
+                device: &MetalDevice,
+                encoder: RenderEncoder,
+                target: &RenderTargetHandle,
+                side: u32,
+            ) -> Vec<u8> {
+                wait(device, device.submit_render(encoder, &[]).expect("draw"));
+                copied(device, target, u64::from(side) * u64::from(side) * 4, 0)
+            }
+
+            fn check(bytes: &[u8], side: u32, clear: [u8; 4], triangles: &[Triangle]) {
+                let side = side as usize;
+                assert_eq!(mismatch(bytes, side, side, clear, triangles), None);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn draw_ex_leaves_unpainted_pixels_at_the_default_clear_color() {
+                let device = graphics_device();
+                let target = device
+                    .create_offscreen_target(SIDE, SIDE, PixelFormat::Rgba8Unorm)
+                    .expect("color target");
+                let mut encoder = color_encoder(&device, &target);
+                assert_eq!(
+                    device.draw_ex(
+                        &mut encoder,
+                        &pipeline(&device),
+                        &points_at(&device, 0.0),
+                        3,
+                        &[]
+                    ),
+                    Ok(())
+                );
+                let bytes = submitted_pixels(&device, encoder, &target, SIDE);
+                check(&bytes, SIDE, CLEARED, &[TRIANGLE]);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_depth_recording_uses_the_clear_color_and_a_far_depth_clear() {
+                let device = graphics_device();
+                // 深度の消去の値は 1.0、比較は `Less`、書き込みあり。
+                let (color, depth) = depth_targets(&device);
+                let mut encoder = device.create_render_encoder_with_depth(
+                    &color,
+                    &depth,
+                    [0.02, 0.02, 0.03, 1.0],
+                );
+                // 1 回目は、消去の値が 0.999 より大きいときだけ白を塗る。
+                // 2 回目の赤はその奥なので、深度を比べていれば塗られない。
+                for (fragment, z) in [("white_fragment", 0.999), ("red_fragment", 0.9995)] {
+                    let pipeline = depth_tested(&device, fragment);
+                    let points = points_at(&device, z);
+                    draw(&device, &mut encoder, &pipeline, &points);
+                }
+                let bytes = submitted_pixels(&device, encoder, &color, 64);
+                check(&bytes, 64, CLEARED, &[TRIANGLE]);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unpainted_pixels_take_a_non_default_clear_color() {
+                let device = graphics_device();
+                let pipeline = depth_tested(&device, "white_fragment");
+                let points = points_at(&device, 0.0);
+                for clear in [
+                    [0.25, 0.6, 0.8, 1.0],
+                    [0.75, 0.35, 0.05, 0.6],
+                    [0.0, 0.0, 0.0, 0.0],
+                ] {
+                    let (color, depth) = depth_targets(&device);
+                    let mut encoder =
+                        device.create_render_encoder_with_depth(&color, &depth, clear);
+                    draw(&device, &mut encoder, &pipeline, &points);
+                    let bytes = submitted_pixels(&device, encoder, &color, 64);
+                    check(&bytes, 64, unorm8(clear), &[TRIANGLE]);
+                }
             }
         }
 
@@ -40205,6 +40601,53 @@ mod imp {
             let snapshot = capture_capabilities(&device);
             println!("apple_family={:?}", snapshot.apple_family);
             assert!(snapshot.apple_family.is_some());
+        }
+
+        /// 2 つの持ち方の device で、4 つの鍵の値が独立に読んだ上限に沿い、`query_ex` とも等しい。
+        /// 値を 1 行で標準出力に出す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn workgroup_limits_follow_an_independent_query() {
+            use fandhe_silicon_core::limit_value::LimitValue;
+            use fandhe_silicon_core::value_key::{
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+                LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+            };
+            let native = MTLCreateSystemDefaultDevice().expect("default device");
+            let threads = native.maxThreadsPerThreadgroup();
+            let sizes = [
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X, threads.width),
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, threads.height),
+                (LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, threads.depth),
+            ];
+            for ownership in [DeviceOwnership::ProductIndependent, DeviceOwnership::Shared] {
+                let label = format!("{ownership:?}");
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    ownership,
+                    ..compute_request()
+                })
+                .expect("request");
+                let total = device.query_value(LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP);
+                println!("workgroup limits ({label}): {total:?} {sizes:?}");
+                assert!(
+                    matches!(total.value(), Some(LimitValue::Integer(512 | 1024))),
+                    "{total:?}"
+                );
+                assert_eq!(
+                    total.query(),
+                    device.query_ex(FeatureId(LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP.0))
+                );
+                for (key, value) in sizes {
+                    let got = device.query_value(key);
+                    assert_eq!(
+                        got.value(),
+                        Some(LimitValue::Integer(u64::try_from(value).expect("limit"))),
+                        "{key:?}"
+                    );
+                    assert_eq!(got.query(), device.query_ex(FeatureId(key.0)), "{key:?}");
+                }
+                device.destroy();
+            }
         }
     }
 
@@ -54023,6 +54466,125 @@ mod pipeline_origin_tests {
                 expected,
                 "{ids:?} {runnable:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod workgroup_limit_tests {
+    //! 1 組のスレッドの上限の 4 つの写しと答え（TASK-1259）。device は要らない。
+
+    use super::*;
+    use fandhe_silicon_core::value_key::{
+        LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z, LIMIT_VALUE_KEYS,
+    };
+
+    const SIZE_KEYS: [ValueKey; 3] = [
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y,
+        LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
+    ];
+
+    fn assert_answer(
+        answer: LimitValueQuery,
+        level: CapabilityLevel,
+        evidence: CapabilityEvidence,
+        value: u64,
+    ) {
+        assert_eq!(answer.value(), Some(LimitValue::Integer(value)));
+        assert_eq!(
+            answer.query(),
+            CapabilityQuery {
+                level,
+                unsupported_reason: None,
+                evidence: Some(evidence),
+            }
+        );
+    }
+
+    #[test]
+    fn values_follow_the_generation_and_the_read_size() {
+        let size = [1024, 512, 256];
+        for (apple_family, invocations) in [
+            (None, None),
+            (Some(1), None),
+            (Some(2), Some(512)),
+            (Some(3), Some(512)),
+            (Some(4), Some(1024)),
+            (Some(9), Some(1024)),
+        ] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family,
+                bc_texture_compression: false,
+                msl_version: None,
+            };
+            let answer = metal_workgroup_limit_of(
+                Some(&snapshot),
+                Some(size),
+                LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP,
+            )
+            .expect("answered key");
+            match invocations {
+                Some(value) => assert_answer(
+                    answer,
+                    CapabilityLevel::S1,
+                    CapabilityEvidence::StaticVendorTable,
+                    value,
+                ),
+                None => assert_eq!(answer, UNLISTED_LIMIT_VALUE_QUERY, "{apple_family:?}"),
+            }
+            for (key, value) in SIZE_KEYS.into_iter().zip(size) {
+                let answer = metal_workgroup_limit_of(Some(&snapshot), Some(size), key)
+                    .expect("answered key");
+                assert_answer(
+                    answer,
+                    CapabilityLevel::S2,
+                    CapabilityEvidence::RuntimeApi,
+                    u64::from(value),
+                );
+            }
+        }
+
+        let answered: Vec<ValueKey> = [LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP]
+            .into_iter()
+            .chain(SIZE_KEYS)
+            .collect();
+        for &key in &answered {
+            assert_eq!(
+                metal_workgroup_limit_of(None, None, key),
+                Some(LimitValueQuery::capture_failed()),
+                "{key:?}"
+            );
+        }
+        let rest: Vec<_> = LIMIT_VALUE_KEYS
+            .iter()
+            .filter(|key| !answered.contains(key))
+            .collect();
+        assert_eq!(rest.len(), 53);
+        for &key in rest {
+            assert_eq!(
+                metal_workgroup_limit_of(None, Some(size), key),
+                None,
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sizes_are_checked() {
+        assert_eq!(workgroup_size_of([1, 2, 3]), Ok([1, 2, 3]));
+        for (index, axis) in ["width", "height", "depth"].into_iter().enumerate() {
+            for bad in [0, usize::MAX] {
+                let mut read = [1, 2, 3];
+                read[index] = bad;
+                match workgroup_size_of(read) {
+                    Err(ContractError::DeviceUnavailable(message)) => {
+                        assert!(message.contains(axis), "{message}")
+                    }
+                    other => panic!("{axis} {bad}: {other:?}"),
+                }
+            }
         }
     }
 }

@@ -9,14 +9,15 @@
 
 use std::sync::Arc;
 
-use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType, PowerPreference};
+use fandhe_silicon_core::adapter::{AdapterInfo, PowerPreference};
 use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::gl::Current;
+use super::info;
 use super::version::{Rejection, Supported, examine};
 use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
 
@@ -51,12 +52,14 @@ impl GlPart {
 
     /// 出せる context なら adapter を 1 つ返し、出せなければ内側の `Err` で理由を返す。
     ///
-    /// 印は版を読む間だけ持つ。印を作れないときは、外側の `Err` で口の理由を返す。
+    /// 印は版と情報を読む間だけ持つ。情報は、出せる context のときだけ読む。印を作れないときは、外側の `Err` で口の理由を返す。
     fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
-        let examined = examine(&self.source.mark()?);
-        Ok(examined.map(|context| {
+        let gl = self.source.mark()?;
+        let read = examine(&gl).map(|context| (info::read(&gl), context));
+        drop(gl);
+        Ok(read.map(|(info, context)| {
             Arc::new(GlAdapter {
-                info: AdapterInfo::new(BackendKind::Gl, DeviceType::Other),
+                info,
                 context,
                 part: self,
             })
@@ -123,7 +126,8 @@ impl AdapterPart for GlAdapter {
 
 #[cfg(test)]
 mod tests {
-    use fandhe_silicon_core::capability::KeyList;
+    use fandhe_silicon_core::adapter::{DeviceType, InfoValue};
+    use fandhe_silicon_core::capability::{BackendKind, KeyList};
     use fandhe_silicon_core::compute_extension::{
         MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
     };
@@ -145,6 +149,8 @@ mod tests {
     const VERSION: Row<'_> = Row::passes(GET_STRING, "Version");
     const PROFILE: Row<'_> = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x9126");
     const SHADING: Row<'_> = Row::passes(GET_STRING, "ShadingLanguageVersion");
+    const RENDERER: Row<'_> = Row::passes(GET_STRING, "Renderer");
+    const VENDOR: Row<'_> = Row::passes(GET_STRING, "Vendor");
 
     /// `version` の版を返す口。シェーダー言語の版は、版の種類に合うものを返す。
     fn marks(simulation: Simulation, version: Option<&'static str>) -> Arc<SimulatedMarks> {
@@ -176,9 +182,17 @@ mod tests {
         let table: &[(Option<&str>, usize, &[Row<'_>])] = &[
             (Some("3.1.0"), 0, &[MARK, VERSION]),
             (Some("3.2.0"), 0, &[MARK, VERSION, PROFILE]),
-            (Some("3.3.0"), 1, &[MARK, VERSION, PROFILE, SHADING]),
+            (
+                Some("3.3.0"),
+                1,
+                &[MARK, VERSION, PROFILE, SHADING, RENDERER, VENDOR, VERSION],
+            ),
             (Some("OpenGL ES 2.0"), 0, &[MARK, VERSION]),
-            (Some("OpenGL ES 3.0"), 1, &[MARK, VERSION, SHADING]),
+            (
+                Some("OpenGL ES 3.0"),
+                1,
+                &[MARK, VERSION, SHADING, RENDERER, VENDOR, VERSION],
+            ),
             (Some("unknown"), 0, &[MARK, VERSION]),
             (None, 0, &[MARK, VERSION]),
         ];
@@ -280,15 +294,19 @@ mod tests {
         assert!(alive.upgrade().is_none());
     }
 
-    // GL-1
+    // GL-1・GL-49
     #[test]
-    fn the_adapter_belongs_to_gl() {
+    fn the_adapter_belongs_to_gl_and_keeps_its_information() {
         let source = marks(Simulation::new(), SAMPLE.gl.version);
         let adapter = part(&source).adapter().unwrap().unwrap();
-        assert_eq!(
-            *adapter.info(),
-            AdapterInfo::new(BackendKind::Gl, DeviceType::Other)
-        );
+        let mut expected = AdapterInfo::new(BackendKind::Gl, DeviceType::Other);
+        expected.name = InfoValue::Known("Simulated Renderer".to_owned());
+        expected.vendor = InfoValue::Known(0);
+        expected.driver_info = InfoValue::Known("4.6.0 Simulated".to_owned());
+        let calls = source.simulation.log().len();
+        assert_eq!(*adapter.info(), expected);
+        // 情報を返すときは GL を呼ばない。
+        assert_eq!(source.simulation.log().len(), calls);
     }
 
     #[test]
@@ -368,8 +386,9 @@ mod tests {
 mod bundled_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use fandhe_silicon_core::adapter::{AdapterOptions, no_adapters_found};
+    use fandhe_silicon_core::adapter::{AdapterOptions, DeviceType, no_adapters_found};
     use fandhe_silicon_core::backend_set::BackendSet;
+    use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
     use fandhe_silicon_core::instance::{BackendError, Instance, InstanceDescriptor, SyncInstance};
 

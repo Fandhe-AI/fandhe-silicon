@@ -5,7 +5,7 @@
 
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
@@ -135,6 +135,11 @@ impl<'c> Current<'c> {
 
     /// 文字列を読む。ドライバーが null を返したときは `None`。UTF-8 でない並びは置き換える。
     pub(super) fn string(&self, name: StringName) -> Option<String> {
+        self.raw_string(name).map(replaced)
+    }
+
+    /// 文字列を、ドライバーが返したバイトのまま読む。null は `None`。
+    pub(super) fn raw_string(&self, name: StringName) -> Option<CString> {
         match &self.calls {
             Calls::Driver(functions) => {
                 // SAFETY: context は current（`Current::new` の条件）。`name` は GL 3.0 と GLES 3.0 の `glGetString` が受ける値。
@@ -145,7 +150,8 @@ impl<'c> Current<'c> {
             #[cfg(test)]
             Calls::Simulated { simulation, values } => simulation
                 .call_with(Call::Gl(GlCall::GetString), format!("{name:?}"), || {
-                    values.string(name).map(String::from)
+                    let text = values.string(name)?;
+                    Some(CString::new(text).expect("simulated text has no NUL"))
                 })
                 .unwrap_or(None),
         }
@@ -184,7 +190,7 @@ impl<'c> Current<'c> {
                 // 範囲の外の `index` には null が返る。
                 let text = unsafe { (functions.0.get_stringi)(GL_EXTENSIONS, index) };
                 // SAFETY: `text` は `glGetStringi` が返した値で、null か、context が在る間は変わらない NUL 終端の文字列。
-                unsafe { copy_text(text) }
+                unsafe { copy_text(text) }.map(replaced)
             }
             #[cfg(test)]
             Calls::Simulated { simulation, values } => simulation
@@ -201,13 +207,18 @@ impl<'c> Current<'c> {
 /// # Safety
 ///
 /// `text` は null か、この呼び出しの間は変わらない NUL 終端の文字列を指すこと。
-unsafe fn copy_text(text: *const u8) -> Option<String> {
+unsafe fn copy_text(text: *const u8) -> Option<CString> {
     if text.is_null() {
         return None;
     }
     // SAFETY: null でなく、呼び出し側が NUL 終端と、呼び出しの間は変わらないことを保証している。
     let text = unsafe { CStr::from_ptr(text.cast::<c_char>()) };
-    Some(text.to_string_lossy().into_owned())
+    Some(text.to_owned())
+}
+
+/// UTF-8 でない並びを置き換えの文字にする。
+fn replaced(text: CString) -> String {
+    text.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -291,6 +302,11 @@ mod tests {
             gl.string(StringName::Renderer).as_deref(),
             Some("r\u{FFFD}r")
         );
+        assert_eq!(
+            gl.raw_string(StringName::Renderer).as_deref(),
+            Some(c"r\xFFr")
+        );
+        assert_eq!(gl.raw_string(StringName::ShadingLanguageVersion), None);
         assert_eq!(gl.string(StringName::Version).as_deref(), Some("3.3.0"));
         assert_eq!(gl.string(StringName::ShadingLanguageVersion), None);
     }
