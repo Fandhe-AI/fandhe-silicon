@@ -1,0 +1,144 @@
+//! 計数器と割り当ての報告を Vulkan の device で照らす試験（TASK-204 のポインタ）。どの試験も ignore 属性付き。
+
+use super::*;
+use crate::resource_report_cases::{self as cases, Probe};
+
+impl Probe for VulkanDevice {
+    fn memory(&self) -> &dyn MemoryOps {
+        self
+    }
+    fn counters(&self) -> InternalCounters {
+        self.read_internal_counters()
+    }
+    fn report(&self) -> AllocatorReport {
+        self.read_allocator_report()
+    }
+    fn pooled(&self) -> usize {
+        self.lock().pool.len()
+    }
+    /// 使っていないバッファのゼロ化は `free` の中で終わるので、待つ物は無い。
+    fn settle(&self) {}
+}
+
+fn open() -> VulkanDevice {
+    open_device(&DeviceRequest {
+        backend: BackendKind::Vulkan,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    })
+    .expect("open_device")
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn allocate_free_reuse_and_destroy_are_counted() {
+    cases::allocate_free_reuse_and_destroy(&open());
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn rejected_calls_change_no_reading() {
+    let d = open();
+    cases::rejected_calls_change_nothing(&d, d.limits.max_buffer_bytes);
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn overflowing_the_pool_returns_the_rest() {
+    cases::overflowing_the_pool_returns_the_rest(&open(), POOL_MAX_ENTRIES);
+}
+
+/// ブロックの大きさは確保のときに下位に求めた大きさ、割り当ての大きさは確保の長さ。
+///
+/// 2 つの大きさが同じになる device でも取り違えが分かるように、確保の後で表の側の値だけを変えてから読む。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_block_is_as_large_as_the_requested_memory() {
+    let d = open();
+    let handle = d.allocate(65, cases::usage()).expect("allocate");
+    let mut requested = Vec::new();
+    for entry in d.lock().map.values_mut() {
+        requested.push(entry.raw.memory_bytes);
+        entry.raw.memory_bytes = u64::MAX;
+    }
+    let report = d.read_allocator_report();
+    let blocks: Vec<_> = report
+        .blocks()
+        .iter()
+        .map(|b| (b.size(), b.used()))
+        .collect();
+    assert_eq!(blocks, [(requested[0], 65)]);
+    assert!(requested[0] >= 65);
+    d.free(handle);
+}
+
+/// 確保の数の上限に届いて一覧を全部返すときも、返したブロックが 1 つずつ数えられる。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn releasing_the_pool_for_the_count_limit_is_counted() {
+    let mut d = open();
+    d.max_memory_allocation_count = 3;
+    let kept = d.allocate(64, cases::usage()).expect("allocate");
+    let first = d.allocate(128, cases::usage()).expect("allocate");
+    let second = d.allocate(256, cases::usage()).expect("allocate");
+    d.free(first);
+    d.free(second);
+    assert_eq!(cases::totals(&d), (3, 2, 3, 0));
+    let next = d.allocate(512, cases::usage()).expect("allocate");
+    assert_eq!(cases::totals(&d), (4, 2, 4, 2));
+    assert_eq!(cases::sizes(&d), [64, 512]);
+    cases::assert_consistent(&d);
+    d.free(kept);
+    d.free(next);
+}
+
+/// 門で止めた投入が使うバッファの解放と破棄は、受け付けた時点で割り当てから外れ、ブロックは完了の後の回収まで残る。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_deferred_release_keeps_its_block_until_reclaim() {
+    let d = open();
+    let freed = d.allocate(64, cases::usage()).expect("allocate");
+    let destroyed = d.allocate(64, cases::usage()).expect("allocate");
+    let mut encoder = d.create_encoder();
+    for buffer in [&freed, &destroyed] {
+        assert_eq!(d.clear_buffer(&mut encoder, buffer, 0, 64), Ok(()));
+    }
+    assert_eq!(d.arm_gate(), Ok(()));
+    let token = d.submit(encoder, &[]).expect("submit");
+    d.free(freed);
+    d.destroy(destroyed);
+    let core = d.read_internal_counters().core(cases::KIND);
+    assert_eq!(core.pending_release(), Some(2));
+    assert_eq!(cases::totals(&d), (2, 2, 2, 0));
+    assert!(d.read_allocator_report().allocations().is_empty());
+    assert_eq!(d.read_allocator_report().blocks().len(), 2);
+    cases::assert_consistent(&d);
+    assert_eq!(d.open_gate(), Ok(()));
+    assert_eq!(
+        d.wait_blocking(token, Some(Duration::from_secs(10))),
+        Ok(())
+    );
+    assert_eq!(cases::totals(&d), (2, 2, 2, 1));
+    assert_eq!(d.lock().pool.len(), 1);
+    cases::assert_consistent(&d);
+}
+
+/// 模擬のロストの後も、ロストの前の値を読め、ロストの前のバッファの解放が数えられる。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn the_readings_go_on_after_a_simulated_loss() {
+    let d = open();
+    let handle = d.allocate(64, cases::usage()).expect("allocate");
+    let before = (d.read_internal_counters(), d.read_allocator_report());
+    assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+    assert!(d.allocate(64, cases::usage()).is_err());
+    assert_eq!(
+        (d.read_internal_counters(), d.read_allocator_report()),
+        before
+    );
+    d.free(handle);
+    assert_eq!(cases::totals(&d), (1, 1, 1, 0));
+    cases::assert_consistent(&d);
+}

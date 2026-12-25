@@ -1,0 +1,47 @@
+# バッファの確保の数え上げと割り当ての報告（TASK-204）
+
+## 記録の所在
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-204。
+
+## 所在
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 数え上げと台帳 | `crates/contract/src/resource_ledger.rs` の `ResourceCounts`・`BlockLedger`（crate の中だけ。`unsafe` なし） |
+| Vulkan の読み出し | `crates/contract/src/backend_vulkan.rs` の `read_internal_counters`・`read_allocator_report`（試験のビルドだけ） |
+| 報告の型 | [allocator-report-types](allocator-report-types.md) |
+
+## 数え方
+
+数えるのはバッファだけで、テクスチャ・描画先・問合せの組は数えない。
+
+| 出来事 | 変わる値 |
+| ------ | -------- |
+| `allocate` が `Ok`（再利用の一覧から取り出したとき） | 作成 +1 |
+| `allocate` が `Ok`（新しく確保したとき） | 作成 +1・下位の確保 +1・保持中の大きさがブロックの大きさだけ増える |
+| 発行済みのハンドルの `free`・`destroy` | 解放 +1。手放しを遅らせるときも、受け付けた時点で数える |
+| ブロックを下位へ返した | 下位の解放 +1・保持中の大きさがブロックの大きさだけ減る |
+| `allocate` の失敗 | 作成と下位の確保は数えない。確保の中で先に行う回収や再利用の一覧の空け直しで下位へ返した分は、下位の解放として数える |
+| 別の device のハンドルや表に無いハンドルの解放 | 変わらない |
+
+割り当ての報告は、発行済みのバッファを割り当てに、まだ返していない下位の確保をブロックに載せる。1 つのブロックに入る割り当ては 1 つまで。
+再利用の一覧にあるバッファと、手放しを待つバッファは、割り当てが無く使用中 0 のブロックとして載る。名前と利用者データは `None`。
+読み出しは回収も投入の駆動もしない。遅延解放の件数は `pending_release_count` と同じ値。
+
+| 背後実装 | ブロックの大きさ | 割り当ての大きさ |
+| -------- | ---------------- | ---------------- |
+| Vulkan | `vkAllocateMemory` に渡した大きさ | 確保の長さ |
+
+## 試験
+
+device に触らない試験は `resource_ledger` の 5 本。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。
+
+| 背後実装 | ファイル | 本数 |
+| -------- | -------- | ---- |
+| Vulkan | `crates/contract/src/backend_vulkan/resource_report_device_tests.rs` | 7 |
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_ledger
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+```
