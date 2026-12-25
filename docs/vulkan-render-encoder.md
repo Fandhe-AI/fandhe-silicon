@@ -91,3 +91,71 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | `rejected_encoders_hold_the_value_and_take_no_id` | 別の device・破棄した描画先・種類の違い・大きさの違い・0〜1 を外れた深度の消去の値で、記録先が識別子 0 と拒否の値を持ち、表が空のまま。その後に作る記録先の識別子は 1。識別子が尽きたら `BackendFailure` で、表に足さない |
 | `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。`submit_render` は `Unsupported` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
 | `after_a_simulated_loss_both_entry_points_hold_device_lost` | 模擬のロストの後は、2 つの口とも `DeviceLost` を持つ記録先を返し、表に足さない（feature `fault-injection`） |
+
+## 完了の条件の確かめ（6/6）
+
+時点のコミット: `861412c0`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 2/6 の squash と PR が、時点のコミットの祖先にある | `git merge-base --is-ancestor` と `gh pr view` | 終了コード 0。PR #23063 は `MERGED` で、squash は `f85ee11f`（出力 (1)） |
+| (2) | 記録先の device に触らない試験が通り、device の要る試験は `ignored` になる | `--lib backend_vulkan::render_encoder`（feature `fault-injection` の有無の 2 通り） | どちらも 8 passed・0 failed。ignored は、有りが 4、無しが 3。終了コード 0（出力 (2)） |
+| (3) | `unsafe` の個数の試験が通る | `--test backend_vulkan_unsafe_count --test common_unsafe_count_samples` | 1 passed と 16 passed。0 failed・終了コード 0（出力 (3)） |
+| (4) | 2/6 の差に、`.rs` の `unsafe` の行の増減と、依存・CI の変更が無い | `git show` | `unsafe` の行は 0。対象のファイルは 0 件（出力 (4)） |
+| (5) | 2/6 を含む main の push の CI が通り、ubuntu のログに 8 本の行がある | `gh run view` と `gh api` | run `51736565602`（headSha `f85ee11f`）は `success`。8 本はどれも `ok`（出力 (5)） |
+
+出力 (1):
+
+```text
+$ git merge-base --is-ancestor f85ee11f 861412c0; echo $?
+0
+$ gh pr view 23063 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"f85ee11f26a846b6b6bf40d263af6e54af3fcaee"},"state":"MERGED"}
+```
+
+出力 (2)。試験の実行は結果の行だけを引く。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder
+running 12 tests
+test result: ok. 8 passed; 0 failed; 4 ignored; 0 measured; 538 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::render_encoder
+running 11 tests
+test result: ok. 8 passed; 0 failed; 3 ignored; 0 measured; 501 filtered out
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count --test common_unsafe_count_samples
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (4)。`grep -c` は 0 件のとき終了コード 1 を返す。2 つ目のコマンドは何も出力しない。
+
+```text
+$ git show -U0 --format= f85ee11f -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= f85ee11f -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+```
+
+出力 (5)。ログは試験の行だけを引いて数える（件数の前の空白は詰めて載せる）。`159940218173` は `make verify (fmt + clippy + test)`。
+
+```text
+$ gh run view 51736565602 -R Fandhe-AI/fandhe-silicon --json headSha,conclusion,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"f85ee11f26a846b6b6bf40d263af6e54af3fcaee"}
+$ git merge-base --is-ancestor f85ee11f f85ee11f26a846b6b6bf40d263af6e54af3fcaee; echo $?
+0
+$ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/159940218173/logs | grep -oE 'test backend_vulkan::render_encoder::tests::.*' | sort | uniq -c
+5 test backend_vulkan::render_encoder::tests::a_depth_clear_value_outside_zero_to_one_is_rejected ... ok
+5 test backend_vulkan::render_encoder::tests::a_dropped_encoder_leaves_the_table ... ok
+5 test backend_vulkan::render_encoder::tests::a_plan_holds_the_targets_the_clear_color_and_the_depth_config ... ok
+5 test backend_vulkan::render_encoder::tests::a_target_of_another_device_is_rejected_before_any_lookup ... ok
+5 test backend_vulkan::render_encoder::tests::a_target_of_the_wrong_kind_is_rejected_on_either_side ... ok
+5 test backend_vulkan::render_encoder::tests::an_unknown_target_names_its_side_color_first ... ok
+5 test backend_vulkan::render_encoder::tests::targets_that_differ_in_width_or_height_are_rejected ... ok
+5 test backend_vulkan::render_encoder::tests::the_table_issues_ids_from_one_and_never_wraps ... ok
+```
