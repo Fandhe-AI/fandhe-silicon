@@ -31,3 +31,63 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::compute::checked_pipeline_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_create_pipeline_checked -- --ignored --test-threads=1
 ```
+
+## 完了の条件の確かめ（4/4）
+
+時点のコミット: `d2129315`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 2/4 の squash と PR | 祖先の判定と `gh pr view` | `7098ce09`（PR #23060）は時点のコミットの祖先（出力 (1)） |
+| (2) | 試験の一覧 | 「試験」の節の 2 つのコマンドの `--ignored --test-threads=1` を `--list --ignored` にする | 2 本ずつ（出力 (2)） |
+| (3) | unsafe と依存の差 | 2/4 の squash の差 | `unsafe` の行の増減は 0。`Cargo.lock`・`deps-approved.toml`・`.github` の変更は無い。`crates/contract/Cargo.toml` の差は `[[test]]` の 1 節だけ（出力 (3)） |
+| (4) | CI | `7098ce09` を含む main の push の run | run `51713003614`（headSha `9c30a1de`）は success（出力 (4)） |
+
+出力 (1):
+
+```text
+$ git merge-base --is-ancestor 7098ce09 d2129315; echo $?
+0
+$ gh pr view 23060 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"7098ce09d74cdd1446a57648a0c98beb9226a5af"},"state":"MERGED"}
+```
+
+出力 (2)。試験の行と件数の行だけを引く。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::compute::checked_pipeline_device_tests -- --list --ignored
+backend_vulkan::compute::checked_pipeline_device_tests::a_matching_declaration_creates_the_pipeline: test
+backend_vulkan::compute::checked_pipeline_device_tests::a_mismatched_declaration_creates_no_pipeline: test
+2 tests, 0 benchmarks
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_create_pipeline_checked -- --list --ignored
+after_the_declaration_check_the_values_are_those_of_create_pipeline: test
+mismatched_declarations_are_rejected_before_the_input_is_looked_at: test
+2 tests, 0 benchmarks
+```
+
+出力 (3)。`grep -c` は 0 件のとき終了コード 1 を返す。2 つ目のコマンドは何も出力しない。
+
+```text
+$ git show -U0 --format= 7098ce09 -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= 7098ce09 -- '*Cargo.lock' deps-approved.toml .github
+$ git show -U0 --format= 7098ce09 -- '*Cargo.toml'
+diff --git a/crates/contract/Cargo.toml b/crates/contract/Cargo.toml
+index a325d2c0..c0dc6497 100644
+--- a/crates/contract/Cargo.toml
++++ b/crates/contract/Cargo.toml
+@@ -484,0 +485,4 @@ required-features = ["backend-vulkan", "fault-injection"]
++[[test]]
++name = "backend_vulkan_create_pipeline_checked"
++required-features = ["backend-vulkan"]
++
+```
+
+出力 (4):
+
+```text
+$ gh run view 51713003614 -R Fandhe-AI/fandhe-silicon --json headSha,conclusion,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"9c30a1de7375d1d16affbc5b8ffdd9aca173d444"}
+$ git merge-base --is-ancestor 7098ce09 9c30a1de7375d1d16affbc5b8ffdd9aca173d444; echo $?
+0
+```

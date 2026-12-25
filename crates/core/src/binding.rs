@@ -42,6 +42,11 @@ pub use bind_group_check::{
     validate_bind_group_buffers,
 };
 
+mod layout_limits_check;
+pub use layout_limits_check::{
+    BindingLayoutLimits, validate_bind_group_layout_limits, validate_pipeline_layout_limits,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類・配列の要素の数を持つ。
@@ -178,6 +183,8 @@ pub enum BindingType {
     Buffer {
         /// バッファの束縛の種類。
         ty: BufferBindingType,
+        /// 束縛の組を設定するときに動的なオフセットを受けるなら `true`。
+        has_dynamic_offset: bool,
     },
     /// サンプラーの束縛。
     #[non_exhaustive]
@@ -217,9 +224,20 @@ pub enum BindingType {
 }
 
 impl BindingType {
-    /// バッファの束縛の種類を作る。外の crate が `Buffer` を組み立てる口。
+    /// 動的なオフセットを持たないバッファの束縛の種類を作る。外の crate が `Buffer` を組み立てる口。
     pub const fn buffer(ty: BufferBindingType) -> Self {
-        Self::Buffer { ty }
+        Self::Buffer {
+            ty,
+            has_dynamic_offset: false,
+        }
+    }
+
+    /// 動的なオフセットを持つバッファの束縛の種類を作る。検査はしない。
+    pub const fn buffer_with_dynamic_offset(ty: BufferBindingType) -> Self {
+        Self::Buffer {
+            ty,
+            has_dynamic_offset: true,
+        }
     }
 
     /// サンプラーの束縛の種類を作る。検査はしない。
