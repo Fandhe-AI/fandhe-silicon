@@ -470,7 +470,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-driver-minimum.md` | CUDA の背後実装が device を作る driver の版の下限の所在と、本リポの現状の事実・版の下限の確かめ（2/6）・device の要る試験（4/6）・完了の条件の確かめ（6/6）（TASK-1497） |
 | `docs/cuda-removed-api-check.md` | CUDA Toolkit で無くなる名前がソースに無いことと、古い compute capability の問合せの値の確かめの所在・無くなる名前が無いことの試験（2/4）・古い compute capability の問合せの値（3/4）・完了の条件の確かめ（4/4）（TASK-1498） |
 | `docs/cuda-buffer-destroy.md` | CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩・破棄したバッファの扱いの device の要る試験（2/4）・使用中のバッファの破棄と `free` との違いの device の要る試験（3/4）・完了の条件の確かめ（4/4）・共通の口を通す試験 |
-| `docs/cuda-zeroing-observation.md` | CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・確かめ方 |
+| `docs/cuda-zeroing-observation.md` | CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・event に終わったかを聞く試験・確かめ方 |
 | `docs/cuda-handle-check.md` | CUDA の背後実装のハンドルの検証と `free` の無視（TASK-343）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-create-pipeline-ptx.md` | CUDA の背後実装の PTX の入力のパイプラインの生成（TASK-804）の所在と、本リポの現状の事実・PTX の入力の受け付けと NVRTC の呼び出し口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 3dd568de） |
 | `docs/cuda-lost-release.md` | CUDA の背後実装の模擬のロストの後の解放の保留と回収（TASK-348）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・device の要る試験の強め（3/4）・完了の条件の確かめ（4/4）・3/4 の経過の照らしの点の補い |

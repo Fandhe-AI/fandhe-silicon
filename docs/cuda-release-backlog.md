@@ -37,7 +37,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests
 ```
 
-2 件が `ignored` と数えられる。
+5 件が `ignored` と数えられる（module 全体の数。上の 2 本を含む）。
 
 ## device の要る試験（2/3）
 
