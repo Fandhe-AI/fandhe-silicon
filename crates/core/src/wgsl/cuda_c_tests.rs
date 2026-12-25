@@ -65,12 +65,15 @@ fn module(body: &str) -> String {
     )
 }
 
-/// 宣言の行と閉じ括弧を除いた行（字下げなし）。
+/// 入口の本体の行（字下げなし）。型の宣言・利用者の関数・入口の宣言の行・閉じ括弧を除く。
 fn lines_of(out: &CudaCSource) -> Vec<String> {
     let mut lines: Vec<String> = out.source.lines().map(|l| l.trim().to_string()).collect();
     assert_eq!(lines.pop().as_deref(), Some("}"));
-    lines.remove(0);
-    lines
+    let entry = lines
+        .iter()
+        .position(|l| l.starts_with("extern \"C\" __global__ void "))
+        .unwrap();
+    lines.split_off(entry + 1)
 }
 
 fn body(statements: &str) -> Vec<String> {
@@ -93,7 +96,6 @@ const TARGET: &str = "assignment target is not supported";
 const TYPE: &str = "type is not supported";
 const VARIABLE: &str = "module variable is not supported";
 const INPUT: &str = "entry point input is not supported";
-const FUNCTION: &str = "user-defined function is not supported";
 const STEPS: &str = "translation step limit exceeded";
 const LARGE: &str = "translation output limit exceeded";
 
@@ -437,46 +439,18 @@ fn unsupported_inputs_are_rejected() {
         &format!("struct S {{ @builtin(workgroup_id) w: vec3u }}\n{head}(s: S) {{}}"),
         INPUT,
     );
-    for (statements, phrase) in [
-        ("let a = id;", TYPE),
-        ("let a = id.xy;", TYPE),
-        ("let a = id[0];", EXPRESSION),
-        ("_ = id.x + id[1];", EXPRESSION),
-        ("let k = id.x; _ = id[k];", EXPRESSION),
-    ] {
-        let source = format!("{head}(@builtin(global_invocation_id) id: vec3u) {{ {statements} }}");
-        rejected(&source, phrase);
-    }
+    let source =
+        format!("{head}(@builtin(global_invocation_id) id: vec3u) {{ let k = id.x; _ = id[k]; }}");
+    rejected(&source, EXPRESSION);
 }
 
 #[test]
 fn unsupported_module_variables_are_rejected() {
     let head = "@compute @workgroup_size(1) fn e()";
-    for (declaration, used) in [
-        (
-            "@group(0) @binding(0) var<storage, read_write> secret: array<u32>;",
-            "secret[0]",
-        ),
-        (
-            "@group(0) @binding(0) var<storage, read_write> secret: vec4f;",
-            "secret",
-        ),
-        (
-            "@group(0) @binding(0) var<storage, read_write> secret: mat2x2f;",
-            "secret",
-        ),
-        (
-            "struct S { a: u32 }\n@group(0) @binding(0) var<storage, read_write> secret: S;",
-            "secret",
-        ),
-        ("var<workgroup> secret: u32;", "secret"),
-        ("var<private> secret: u32;", "secret"),
-    ] {
-        rejected(
-            &format!("{declaration}\n{head} {{ _ = {used}; }}"),
-            VARIABLE,
-        );
-    }
+    rejected(
+        &format!("var<workgroup> secret: u32;\n{head} {{ _ = secret; }}"),
+        VARIABLE,
+    );
     rejected(
         &format!(
             "@group(0) @binding(0) var<storage, read_write> secret: atomic<u32>;\n\
@@ -548,18 +522,7 @@ fn unsupported_expressions_and_types_are_rejected() {
     ] {
         rejected_body(statements, phrase);
     }
-    for statements in [
-        "let secret = vec2f();",
-        "var secret: mat2x2f;",
-        "var secret: array<u32, 2>;",
-        "_ = vec3u(u);",
-    ] {
-        rejected_body(statements, TYPE);
-    }
-    rejected(
-        "struct S { a: u32 }\n@compute @workgroup_size(1) fn e() { var secret: S; }",
-        TYPE,
-    );
+    rejected_body("_ = vec3u(u);", EXPRESSION);
     rejected(
         "enable f16;\n@compute @workgroup_size(1) fn e() { var secret: f16; }",
         TYPE,
@@ -573,25 +536,17 @@ fn unsupported_targets_are_rejected() {
 }
 
 #[test]
-fn user_functions_are_rejected() {
-    rejected(
-        "fn secret() {}\n@compute @workgroup_size(1) fn e() { secret(); }",
-        FUNCTION,
-    );
-}
-
-#[test]
 fn limits_stop_the_translation() {
     let v = validated(&module("u = 1u;"), "e", &[]);
     let full = translate(&v).unwrap().source;
     let steps = (0..100)
         .find(|&s| translate_with_limits(&v, s, full.len()).is_ok())
         .unwrap();
-    // 届く `var`・文・式が 1 つずつ。
-    assert_eq!(steps, 3);
-    assert_eq!(translate_with_limits(&v, 2, full.len()).err(), Some(STEPS));
+    // 届く `var`・入口が使う資源・文・代入の左辺・式が 1 つずつ。
+    assert_eq!(steps, 5);
+    assert_eq!(translate_with_limits(&v, 4, full.len()).err(), Some(STEPS));
     assert_eq!(
-        translate_with_limits(&v, 3, full.len() - 1).err(),
+        translate_with_limits(&v, 5, full.len() - 1).err(),
         Some(LARGE)
     );
     let long = validated(&module(&"u = 1u;\n".repeat(40_000)), "e", &[]);
@@ -630,4 +585,470 @@ fn debug_output_has_no_source_or_name() {
         &[],
     );
     assert!(!format!("{v:?}").contains("secret"));
+}
+
+/// 番号 0 から順の `read_write` のバッファと、入口点 `e`。`head` は前に置く宣言。
+fn with_buffers(head: &str, types: &[&str], body: &str) -> String {
+    let buffers: String = types
+        .iter()
+        .enumerate()
+        .map(|(n, ty)| format!("@group(0) @binding({n}) var<storage, read_write> b{n}x: {ty};\n"))
+        .collect();
+    format!("{head}\n{buffers}@compute @workgroup_size(1) fn e() {{ {body} }}")
+}
+
+/// 入口の本体のうち、バッファへ書く行の位置。
+fn written(source: &str) -> Vec<String> {
+    lines_of(&translated(source, "e"))
+        .iter()
+        .filter(|l| l.starts_with("*("))
+        .map(|l| {
+            let at = l.split(" + ").nth(1).unwrap();
+            at.split("ull").next().unwrap().to_string()
+        })
+        .collect()
+}
+
+const LAYOUT: &str = "struct In { x: vec2f, y: i32 }\n\
+    struct S { a: vec3f, b: u32, @align(32) c: f32, @size(16) d: u32, m: mat3x3f, n: In, \
+    r: array<vec3f, 2> }";
+
+#[test]
+fn builtin_values_as_a_whole_or_in_part() {
+    let source = "@compute @workgroup_size(1) fn e(@builtin(global_invocation_id) id: vec3u) {\n\
+        let a = id; let b = id.xy; let c = id[0]; let d = id.x + id[1]; }";
+    let x = "blockIdx.x * blockDim.x + threadIdx.x";
+    let y = "blockIdx.y * blockDim.y + threadIdx.y";
+    let z = "blockIdx.z * blockDim.z + threadIdx.z";
+    assert_eq!(
+        lines_of(&translated(source, "e")),
+        [
+            format!("const T0 t0 = {{{x}, {y}, {z}}};"),
+            "const T0 v1 = t0;".to_string(),
+            format!("const T1 t1 = {{{x}, {y}}};"),
+            "const T1 v2 = t1;".to_string(),
+            format!("const unsigned int t2 = {x};"),
+            "const unsigned int v3 = t2;".to_string(),
+            format!("const unsigned int t3 = {x};"),
+            format!("const unsigned int t4 = {y};"),
+            "const unsigned int t5 = t3 + t4;".to_string(),
+            "const unsigned int v4 = t5;".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn member_offsets_follow_the_host_layout() {
+    let body = "b0x.a = vec3f(1.0); b0x.b = 2u; b0x.c = 3.0; b0x.d = 4u; b0x.m[0].x = 1.0; \
+        b0x.m[1].x = 1.0; b0x.m[2].x = 1.0; b0x.n.x.y = 6.0; b0x.n.y = 7; b0x.r[0].x = 1.0; \
+        b0x.r[1].x = 1.0;";
+    assert_eq!(
+        written(&with_buffers(LAYOUT, &["S"], body)),
+        [
+            "0", "4", "8", "12", "32", "36", "64", "80", "96", "116", "120", "128", "144"
+        ]
+    );
+}
+
+#[test]
+fn matrix_columns_use_the_column_stride() {
+    let source = with_buffers(
+        "",
+        &["mat2x3f", "mat4x2f"],
+        "b0x[1].z = 1.0; b1x[3].y = 2.0;",
+    );
+    assert_eq!(written(&source), ["24", "28"]);
+}
+
+#[test]
+fn whole_stores_skip_padding() {
+    let zero = "b0x = array<vec3f, 2>();";
+    assert_eq!(
+        written(&with_buffers("", &["array<vec3f, 2>"], zero)),
+        ["0", "4", "8", "16", "20", "24"]
+    );
+    let copy = "var s: S; b0x = s;";
+    assert_eq!(
+        written(&with_buffers(LAYOUT, &["S"], copy)),
+        [
+            "0", "4", "8", "12", "32", "36", "64", "68", "72", "80", "84", "88", "96", "100",
+            "104", "112", "116", "120", "128", "132", "136", "144", "148", "152"
+        ]
+    );
+}
+
+#[test]
+fn a_buffer_copy_reads_everything_before_writing() {
+    let source = with_buffers(
+        "struct P { a: f32, b: array<u32, 2> }",
+        &["P", "P"],
+        "b0x = b1x;",
+    );
+    assert_eq!(
+        translated(&source, "e").source,
+        "struct T0 { unsigned int e[2]; };\n\
+        struct T1 { float m0; T0 m1; };\n\
+        extern \"C\" __global__ void e(unsigned char* b0, unsigned char* b1, \
+        unsigned long long n0, unsigned long long n1) {\n\
+        \x20 T1 t0;\n\
+        \x20 t0.m0 = *(const float*)(b1 + 0ull);\n\
+        \x20 t0.m1.e[0] = *(const unsigned int*)(b1 + 4ull);\n\
+        \x20 t0.m1.e[1] = *(const unsigned int*)(b1 + 8ull);\n\
+        \x20 *(float*)(b0 + 0ull) = t0.m0;\n\
+        \x20 *(unsigned int*)(b0 + 4ull) = t0.m1.e[0];\n\
+        \x20 *(unsigned int*)(b0 + 8ull) = t0.m1.e[1];\n\
+        }\n"
+    );
+}
+
+#[test]
+fn local_composites_and_constants() {
+    assert_eq!(
+        body("var a: array<vec2u, 2>; var b = array(vec2u(1u), vec2u(2u)); a = b;"),
+        [
+            "T1 v0 = {};",
+            "const T1 t0 = {{{1u, 1u}, {2u, 2u}}};",
+            "T1 v1 = t0;",
+            "const T1 t1 = v1;",
+            "v0 = t1;",
+        ]
+    );
+    let source = "struct S { a: i32, m: mat2x2f, b: bool }\n\
+        @compute @workgroup_size(1) fn e() {\n\
+        const k = S(1, mat2x2f(1.0, 2.0, 3.0, 4.0), true); var s = k; let x = s.m[1]; }";
+    assert_eq!(
+        lines_of(&translated(source, "e")),
+        [
+            "const T2 t0 = {(int)1u, {{__uint_as_float(0x3f800000u), \
+            __uint_as_float(0x40000000u)}, {__uint_as_float(0x40400000u), \
+            __uint_as_float(0x40800000u)}}, true};",
+            "T2 v1 = t0;",
+            "const T0 t1 = v1.m1.m1;",
+            "const T0 v2 = t1;",
+        ]
+    );
+}
+
+#[test]
+fn vector_operators_work_on_each_component() {
+    let head = "var a = vec2f(); let x = a;";
+    for (expression, expected) in [
+        ("x + x", "{v1.m0 + v1.m0, v1.m1 + v1.m1}"),
+        ("x - x", "{v1.m0 - v1.m0, v1.m1 - v1.m1}"),
+        ("x * x", "{v1.m0 * v1.m0, v1.m1 * v1.m1}"),
+        (
+            "x * 2.0",
+            "{v1.m0 * __uint_as_float(0x40000000u), v1.m1 * __uint_as_float(0x40000000u)}",
+        ),
+        (
+            "2 - x",
+            "{__uint_as_float(0x40000000u) - v1.m0, __uint_as_float(0x40000000u) - v1.m1}",
+        ),
+        ("x < x", "{v1.m0 < v1.m0, v1.m1 < v1.m1}"),
+        ("x == x", "{v1.m0 == v1.m0, v1.m1 == v1.m1}"),
+        ("-x", "{-v1.m0, -v1.m1}"),
+    ] {
+        let lines = body(&format!("{head} let y = {expression};"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" = {expected};")), "{line}");
+    }
+    let head = "var a = vec2i(); let x = a;";
+    for (expression, expected) in [
+        (
+            "x + x",
+            "{(int)((unsigned int)v1.m0 + (unsigned int)v1.m0), \
+            (int)((unsigned int)v1.m1 + (unsigned int)v1.m1)}",
+        ),
+        (
+            "-x",
+            "{(int)(0u - (unsigned int)v1.m0), (int)(0u - (unsigned int)v1.m1)}",
+        ),
+        ("~x", "{~v1.m0, ~v1.m1}"),
+        ("x ^ x", "{v1.m0 ^ v1.m0, v1.m1 ^ v1.m1}"),
+    ] {
+        let lines = body(&format!("{head} let y = {expression};"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" = {expected};")), "{line}");
+    }
+    let head = "var a = vec2<bool>(); let x = a;";
+    for (expression, expected) in [
+        ("x & x", "{(bool)(v1.m0 & v1.m0), (bool)(v1.m1 & v1.m1)}"),
+        ("x | x", "{(bool)(v1.m0 | v1.m0), (bool)(v1.m1 | v1.m1)}"),
+        ("!x", "{!v1.m0, !v1.m1}"),
+    ] {
+        let lines = body(&format!("{head} let y = {expression};"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" = {expected};")), "{line}");
+    }
+}
+
+#[test]
+fn swizzles_and_component_assignment() {
+    assert_eq!(
+        body("var v = vec3f(); let a = v.xy; let b = v.bgr; let c = v.xx;"),
+        [
+            "const T0 t0 = {__uint_as_float(0x00000000u), __uint_as_float(0x00000000u), \
+            __uint_as_float(0x00000000u)};",
+            "T0 v0 = t0;",
+            "const T0 t1 = v0;",
+            "const T1 t2 = {t1.m0, t1.m1};",
+            "const T1 v1 = t2;",
+            "const T0 t3 = v0;",
+            "const T0 t4 = {t3.m2, t3.m1, t3.m0};",
+            "const T0 v2 = t4;",
+            "const T0 t5 = v0;",
+            "const T1 t6 = {t5.m0, t5.m0};",
+            "const T1 v3 = t6;",
+        ]
+    );
+    assert_eq!(
+        body("var v: vec2u; v.y = 1u; v.x += 2u;"),
+        [
+            "T0 v0 = {};",
+            "v0.m1 = 1u;",
+            "const unsigned int t0 = v0.m0;",
+            "const unsigned int t1 = t0 + 2u;",
+            "v0.m0 = t1;",
+        ]
+    );
+    let source = "struct I { y: u32 }\nstruct S { a: u32, n: I }\n\
+        @compute @workgroup_size(1) fn e() { var s: S; s.n.y = 3u; }";
+    assert_eq!(
+        lines_of(&translated(source, "e")),
+        ["T1 v0 = {};", "v0.m1.m0 = 3u;"]
+    );
+}
+
+#[test]
+fn matrix_products_are_column_major() {
+    let head = "var a: mat3x2f; var b: mat2x3f; var c = vec3f(); var d = vec2f(); \
+        let m = a; let n = b; let v = c; let w = d;";
+    for (expression, expected) in [
+        (
+            "m * v",
+            "{v4.m0.m0 * v6.m0 + v4.m1.m0 * v6.m1 + v4.m2.m0 * v6.m2, \
+            v4.m0.m1 * v6.m0 + v4.m1.m1 * v6.m1 + v4.m2.m1 * v6.m2}",
+        ),
+        (
+            "w * m",
+            "{v7.m0 * v4.m0.m0 + v7.m1 * v4.m0.m1, v7.m0 * v4.m1.m0 + v7.m1 * v4.m1.m1, \
+            v7.m0 * v4.m2.m0 + v7.m1 * v4.m2.m1}",
+        ),
+        (
+            "m * n",
+            "{{v4.m0.m0 * v5.m0.m0 + v4.m1.m0 * v5.m0.m1 + v4.m2.m0 * v5.m0.m2, \
+            v4.m0.m1 * v5.m0.m0 + v4.m1.m1 * v5.m0.m1 + v4.m2.m1 * v5.m0.m2}, \
+            {v4.m0.m0 * v5.m1.m0 + v4.m1.m0 * v5.m1.m1 + v4.m2.m0 * v5.m1.m2, \
+            v4.m0.m1 * v5.m1.m0 + v4.m1.m1 * v5.m1.m1 + v4.m2.m1 * v5.m1.m2}}",
+        ),
+    ] {
+        let lines = body(&format!("{head} let y = {expression};"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" = {expected};")), "{line}");
+    }
+    let lines = body("var a: mat2x2f; let x = a[1][0];");
+    assert_eq!(lines[1], "const float t0 = v0.m1.m0;");
+}
+
+#[test]
+fn functions_come_after_the_ones_they_call() {
+    let source = "struct P { a: u32, b: array<u32, 2> }\n\
+        @group(0) @binding(0) var<storage, read_write> u: u32;\n\
+        @compute @workgroup_size(1) fn e() {\n\
+        var p: P; let r = outer(p, u, u + 1u); note(); inner(3u); u = r.b[1]; }\n\
+        fn outer(p: P, x: u32, y: u32) -> P { var q = p; q.a = inner(x) + y; return q; }\n\
+        fn note() { u = 7u; }\n\
+        fn inner(x: u32) -> u32 { return x; }";
+    let out = translated(source, "e").source;
+    let heads: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("static") || l.starts_with("extern"))
+        .collect();
+    assert_eq!(heads.len(), 4);
+    let at = |needle: &str| out.find(needle).unwrap();
+    assert!(at("static __device__ unsigned int f5(") < at("static __device__ T1 f3("));
+    assert!(at("static __device__ T1 f3(") < at("extern \"C\""));
+    assert!(at("static __device__ void f4(") < at("extern \"C\""));
+    assert!(out.contains(
+        "static __device__ T1 f3(const T1 v2, \
+        const unsigned int v3, const unsigned int v4) {\n"
+    ));
+    assert!(out.contains("  return t"));
+    assert_eq!(
+        lines_of(&translated(source, "e")),
+        [
+            "T1 v0 = {};",
+            "const T1 t4 = v0;",
+            "const T1 t5 = t4;",
+            "const unsigned int t6 = *(const unsigned int*)(b0 + 0ull);",
+            "const unsigned int t7 = t6;",
+            "const unsigned int t8 = *(const unsigned int*)(b0 + 0ull);",
+            "const unsigned int t9 = t8 + 1u;",
+            "const unsigned int t10 = t9;",
+            "const T1 t11 = f3(t5, t7, t10);",
+            "const T1 v1 = t11;",
+            "f4(b0, n0);",
+            "const unsigned int t12 = 3u;",
+            "const unsigned int t13 = f5(t12);",
+            "*(unsigned int*)(b0 + 0ull) = v1.m1.e[1];",
+        ][..]
+    );
+}
+
+#[test]
+fn resources_pass_through_functions_in_between() {
+    let source = "var<private> g: u32;\n\
+        @group(0) @binding(1) var<storage, read> a: u32;\n\
+        @group(0) @binding(0) var<storage, read_write> z: u32;\n\
+        fn deep() -> u32 { g = g + a; return g; }\n\
+        fn middle() -> u32 { return deep(); }\n\
+        @compute @workgroup_size(1) fn e() { z = middle(); }";
+    let out = translated(source, "e").source;
+    assert!(out.contains(
+        "static __device__ unsigned int f4(unsigned char* b1, unsigned long long n1, \
+        unsigned int& p0) {\n\
+        \x20 const unsigned int t4 = f3(b1, n1, p0);\n"
+    ));
+    assert!(out.contains("const unsigned int t5 = f4(b1, n1, p0);\n"));
+}
+
+#[test]
+fn private_variables_start_with_their_value() {
+    let source = "override n: u32 = 2u;\n\
+        var<private> a: u32 = 3u;\n\
+        var<private> b: vec2u;\n\
+        var<private> c: u32 = n * 4u;\n\
+        @group(0) @binding(0) var<storage, read_write> u: u32;\n\
+        fn bump() -> u32 { a = a + 1u; return 0u; }\n\
+        @compute @workgroup_size(1) fn e() { u = a + bump() + b.x + c; }";
+    let lines = lines_of(&translated(source, "e"));
+    assert_eq!(
+        lines[..5],
+        [
+            "unsigned int p1 = 3u;",
+            "T0 p2 = {};",
+            "unsigned int p3 = 8u;",
+            "const unsigned int t2 = p1;",
+            "const unsigned int t3 = f5(p1);",
+        ]
+    );
+    assert_eq!(lines[5], "const unsigned int t4 = t2 + t3;");
+}
+
+#[test]
+fn numbered_entry_names_are_replaced() {
+    for (name, expected) in [
+        ("f0", "wgsl_entry"),
+        ("T12", "wgsl_entry"),
+        ("f", "f"),
+        ("T", "T"),
+        ("f1a", "f1a"),
+        ("p0", "p0"),
+    ] {
+        let source = format!("@compute @workgroup_size(1) fn {name}() {{}}");
+        assert_eq!(translated(&source, name).entry_point, expected, "{name}");
+    }
+}
+
+#[test]
+fn run_time_indices_and_other_forms_are_rejected() {
+    let head = "var k: u32; var a: array<u32, 2>; var v: vec2u; var m: mat2x2f;";
+    for (statements, phrase) in [
+        ("_ = a[k];", EXPRESSION),
+        ("a[k] = 1u;", TARGET),
+        ("_ = v[k];", EXPRESSION),
+        ("v[k] = 1u;", TARGET),
+        ("_ = m[k];", EXPRESSION),
+        ("m[k] = vec2f();", TARGET),
+        ("v /= 2u;", STATEMENT),
+        ("_ = v / v;", EXPRESSION),
+        ("_ = v % v;", EXPRESSION),
+        ("_ = v << vec2u(1u);", EXPRESSION),
+        ("_ = vec2u(k, k);", EXPRESSION),
+        ("_ = max(v, v);", EXPRESSION),
+        ("_ = array(k, k);", EXPRESSION),
+        ("return;", STATEMENT),
+    ] {
+        rejected_body(&format!("{head} {statements}"), phrase);
+    }
+    for (statements, phrase) in [
+        ("_ = b1x[b0x];", EXPRESSION),
+        ("b1x[b0x] = 1u;", TARGET),
+        ("_ = b2x[0];", EXPRESSION),
+        ("b2x[0] = 1u;", TARGET),
+    ] {
+        let types = ["u32", "array<u32, 2>", "array<u32>"];
+        rejected(&with_buffers("", &types, statements), phrase);
+    }
+    for (statements, phrase) in [("_ = g[g[0]];", EXPRESSION), ("g[g[0]] = 1u;", TARGET)] {
+        rejected(
+            &with_buffers("var<private> g: array<u32, 2>;", &[], statements),
+            phrase,
+        );
+    }
+    rejected(
+        "enable f16;\nstruct S { secret: f16 }\n\
+        @compute @workgroup_size(1) fn e() { var s: S; }",
+        TYPE,
+    );
+    rejected(
+        "fn g(p: ptr<function, u32>) {}\n\
+        @compute @workgroup_size(1) fn e() { var x: u32; g(&x); }",
+        TYPE,
+    );
+    rejected(
+        "fn g() { return; }\n@compute @workgroup_size(1) fn e() { g(); }",
+        STATEMENT,
+    );
+}
+
+#[test]
+fn a_huge_array_copy_stops_at_a_limit() {
+    let types = ["array<u32, 1000000>", "array<u32, 1000000>"];
+    rejected(&with_buffers("", &types, "b0x = b1x;"), LARGE);
+    let v = validated(&with_buffers("", &types, "b0x = b1x;"), "e", &[]);
+    assert_eq!(translate_with_limits(&v, 100, 1 << 20).err(), Some(STEPS));
+}
+
+#[test]
+fn deep_calls_and_types_do_not_overflow() {
+    let depth = MAX_NESTING_DEPTH - 8;
+    let calls = format!(
+        "fn g(x: u32) -> u32 {{ return x; }}\n\
+        @compute @workgroup_size(1) fn e() {{ let x = {}1u{}; }}",
+        "g(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let lines = lines_of(&translated(&calls, "e"));
+    assert_eq!(lines.iter().filter(|l| l.contains(" = f0(")).count(), depth);
+
+    let count = 100;
+    let mut structs = String::from("struct S0 { a: u32 }\n");
+    for n in 1..count {
+        structs.push_str(&format!("struct S{n} {{ a: S{} }}\n", n - 1));
+    }
+    let last = format!("S{}", count - 1);
+    let types = [last.as_str(), last.as_str()];
+    let source = with_buffers(&structs, &types, "b0x = b1x;");
+    assert_eq!(written(&source), ["0"]);
+
+    let mut array = String::from("u32");
+    for _ in 0..depth {
+        array = format!("array<{array}, 1>");
+    }
+    let types = [array.as_str(), array.as_str()];
+    assert_eq!(written(&with_buffers("", &types, "b0x = b1x;")), ["0"]);
+}
+
+#[test]
+fn composite_outputs_are_the_same_bytes() {
+    let source = "struct S { a: vec2f, m: mat2x2f }\n\
+        var<private> p: S; var<private> q: array<vec3u, 2>;\n\
+        fn g(s: S) -> S { p = s; return p; }\n\
+        fn h() -> u32 { return q[1].y; }\n\
+        @compute @workgroup_size(1) fn e() { var s: S; s = g(s); _ = h(); }";
+    let first = translated(source, "e").source;
+    for _ in 0..3 {
+        assert_eq!(translated(source, "e").source, first);
+    }
 }
