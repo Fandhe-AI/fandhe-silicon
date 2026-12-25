@@ -139,7 +139,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/device-textures.md` | device からテクスチャを作る操作へ届く口（TASK-150）の所在と、本リポの現状の事実・現状の形（1/4）・試験用の device の答え（2/4）・到達の試験（3/4）・完了の条件の確かめ（4/4）・段の表・サンプラーを作る操作・今の値の補い（base 6b35dd9）・作る操作の行の能力の問合せ（1/2）・作る操作の行の鍵の完了の条件の確かめ（2/2）（TASK-150）・今の値の補い（base 70ab958） |
 | `docs/render-target-handle.md` | 描画先の handle の型と照合の関数（TASK-375）の所在と、本リポの現状の事実・現状の形（1/4・2/4）・試験（3/4）・完了の条件の確かめ（4/4）・描画の操作越しの確かめ（5/5）・今の値の補い（base 6b35dd9） |
 | `docs/graphics-types.md` | 描画の公開の型と操作の trait（TASK-837）の所在・現状の形（1/4）・device の口と試験用の device（2/4）・CI への組み込み（3/4）・型の試験（4/4）・完了の条件の確かめ（4/4）・段の表・今の値の補いの索引 |
-| `docs/graphics-types-supplements.md` | 描画の公開の型の今の値の補い・描画パスの状態の操作の型の試験の補い・今の値の補い（base 2f36d3d）・今の値の補い（base 78c172a）（graphics-types.md から分けた） |
+| `docs/graphics-types-supplements.md` | 描画の公開の型の今の値の補い・描画パスの状態の操作の型の試験の補い・今の値の補い（base 2f36d3d）・今の値の補い（base 78c172a）・描画の記録先の破棄の hook（graphics-types.md から分けた） |
 | `docs/render-pass-types.md` | 描画パスの状態の値の型と範囲つきの描画の範囲の型と検査（TASK-838）の所在と、記録の所在・描画パスの状態の値の型と範囲の型と検査（1/4）・描画パスの状態を設定する操作と試験用の device の返し（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d） |
 | `docs/primitive-state-types.md` | ラスタライズの状態の型と検査の関数（TASK-2221）の所在 |
 | `docs/parity-raster-reference.md` | 点・線・三角形の塗る画素の CPU の参照の描画（TASK-2222）の所在・動き・受ける入力・確かめ方 |
@@ -325,7 +325,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/public-api-diff.md` | 公開 API の差分の道具の所在・2 つの JSON の作り方・流し方・振る舞いと対応するテスト・確かめ方・完了の条件の確かめ（5/5）（TASK-17）・シグネチャまで比べる（TASK-1519） |
 | `docs/measurement-record.md` | 測定の記録の形式と置き場の決定の記録の所在と、本リポの現状（コード・検査・既存の書式の文書）の事実・本リポでの反映の方針（TASK-28） |
 | `docs/measurement-tool.md` | 性能を測る共通の道具の所在・本リポの現状の事実・形の設計（決定の記録のポインタと守る規約）・現状の形（3/8〜7/8・9/11・10/11）・完了の条件の確かめ（8/8）（TASK-27）・本リポでの反映の方針 |
-| `docs/measurement-tool-current-values.md` | 性能を測る共通の道具の今の値と、足した部品（TASK-27。`docs/measurement-tool.md` から分けた頁）: 回の run_ids との突き合わせ（TASK-2947）・CPU の演算の時間を測る bin（TASK-2960）・依存の承認の件数の現状・今の値の補い（base 3e32680・d082bc1・55fd9c1・2847d3c・592f8f19）・probe の JSON から環境の断面を作る部品（TASK-2950） |
+| `docs/measurement-tool-current-values.md` | 性能を測る共通の道具の今の値と、足した部品（TASK-27。`docs/measurement-tool.md` から分けた頁）: 回の run_ids との突き合わせ（TASK-2947）・CPU の演算の時間を測る bin（TASK-2960）・依存の承認の件数の現状・今の値の補い（base 3e32680・d082bc1・55fd9c1・2847d3c・592f8f19・c7a1954c）・probe の JSON から環境の断面を作る部品（TASK-2950） |
 | `docs/perf-gate-rule.md` | 性能の値を採る前の門の規則の所在と、本リポの現状の事実・段の表・門の規則（2/4）・試験（3/4）・完了の条件の確かめ（4/4）・本リポでの反映の方針（TASK-1026） |
 | `docs/perf-variation-rule.md` | 性能の判定の変動の幅の規則の所在と、本リポの現状の事実・形の設計（決定の記録のポインタと守る規約）・変動の幅の規則（3/6）・測り直しと判定不能の扱い（4/6）・再現の試験（5/6）・段の表・完了の条件の確かめ（6/6）・本リポでの反映の方針（TASK-1027） |
 | `docs/detection-counting.md` | 変異体の検出の結果を数える道具の所在と、本リポの現状の事実・段の表・変異体ごとの分類（1/4）・下限・上限とセルのラベル（2/4）・コマンドと境界の入力の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 55fd9c1）（TASK-1082） |
