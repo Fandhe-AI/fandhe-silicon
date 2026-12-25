@@ -1,6 +1,6 @@
-# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）と Metal の鍵の値（TASK-1590）の所在と本リポの現状
+# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）と Metal の鍵の値と束縛の前のアクセスの試験（TASK-1590）の所在と本リポの現状
 
-TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りと、TASK-1590 の Metal の背後実装の鍵の値の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りと、TASK-1590 の Metal の背後実装の鍵の値と試験の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 
@@ -324,7 +324,36 @@ Vulkan の device の要る試験は `out_of_bounds_keys_of_an_opened_device_are
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib out_of_bounds
 ```
 
-macOS 以外では 3 件が通り、macOS では 3 件が通って 1 件が ignored になる。
+macOS 以外では 8 件が通り、macOS では 8 件が通って 2 件が ignored になる（下の節の試験を含む）。
+
+## 束縛の始まりより前のアクセスの試験（TASK-1590）
+
+`out_of_bounds_before_the_binding_start_is_observed_in_one_allocation`（`#[ignore]`。Metal の device が要る）は、束縛の始まりより前の語を読み書きするカーネルを流し、結果の種類を 1 行で標準出力に出す。
+
+| 項目 | 形 |
+| ---- | -- |
+| 触るメモリ | 試験が確保した 16 語のバッファ 1 つの中だけ。束縛の offset は 16 バイト。束縛の始まりは、先頭から 4 語を飛ばした位置（番号 4） |
+| カーネル | 1 スレッド。添字は符号つきの定数だけで、`p[-1]` を読んで `p[1]` へ写し、`p[-2]` へ書き、最後に `p[2]` へ印を書く |
+| 先に確かめること | 束縛の中だけに書くカーネルを同じ offset で流し、書いた語が、先頭から 4 語を飛ばした位置（番号 4）の語であること |
+| 出力の `read` | `Stored`（その語の値）・`Zero`（0）・`Other` |
+| 出力の `write` | `Stored`（書いた値が入った）・`Discarded`（その語は変わらない）・`Other` |
+| 合否 | 投入の完了・触らない語・前後に確保した別のバッファ 2 つが変わらないこと・5 つの鍵が上の表の値であること。`read` と `write` の種類は使わない |
+| 流す前の拒否 | 環境に `MTL_SHADER_VALIDATION` か `MTL_DEBUG_LAYER` で始まる名前があれば、値によらず device に触る前に失敗する |
+
+- 鍵の値は、この試験の出力によらない
+- バッファの外へのアクセスと、画像の範囲外のアクセスは、この試験では流さない
+
+| device の要らない試験（`mod out_of_bounds_observation`） | 確かめること |
+| ---- | ------------ |
+| `every_index_in_the_kernel_source_stays_inside_the_allocation` | ソースの添字が全部定数で、offset と合わせた語がバッファの中 |
+| `a_layout_that_leaves_the_allocation_or_overlaps_is_refused` | 触る語がバッファを出る並びと、重なる並びを断る |
+| `the_binding_start_check_accepts_only_the_planned_word` | 束縛の始まりの照らし |
+| `the_observation_separates_outcomes_and_refuses_other_changes` | 結果の種類の分け方と、触らない語の変化を断ること |
+| `a_validation_layer_variable_is_refused_with_a_fixed_message` | 環境変数の名前の照らしと固定の文言 |
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib out_of_bounds_before -- --ignored --nocapture
+```
 
 ## Metal の鍵の値の確かめ（TASK-1590 の 2/2）
 
