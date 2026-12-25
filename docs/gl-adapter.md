@@ -12,7 +12,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | ---- | ---- | ---- |
 | 件数 | 列挙ごとに口から印を作って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たし、シェーダー言語の版も読めれば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
 | 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing`・`tests::an_unreadable_shading_language_version_lists_nothing` |
-| adapter を出さない理由 | 部品の中の値（`Rejection`）で返る | `tests::an_unlisted_context_leaves_its_reason` |
+| adapter を出さない理由 | 列挙の結果の `messages` に、出どころが GL の警告として 1 件載る | `tests::an_unlisted_context_leaves_its_reason`・`bundled_tests::the_reason_of_an_unlisted_adapter_is_a_warning` |
 | 版の保持 | adapter は、context の種類と版・profile・シェーダー言語の版を持つ | `tests::the_adapter_keeps_the_versions_it_was_listed_with` |
 | 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
 | 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
@@ -28,7 +28,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 集合が GL だけ | 列挙は GL の 1 件 | `a_gl_only_set_lists_the_gl_adapter_alone` |
 | GL とほかの背後実装 | 列挙の順は GL が後 | `the_gl_adapter_is_listed_last` |
 | GL の部品を作れない | GL を束ねた集合から外し、理由を `backend_errors` に残す | `a_gl_part_that_cannot_be_built_leaves_the_others` |
-| 版が下限に満たない | GL は束ねた集合に在って 0 件。失敗の一覧に出ない | `a_version_below_the_minimum_lists_no_gl_adapter_and_is_not_a_failure` |
+| 版が下限に満たない | GL は束ねた集合に在って 0 件。失敗の一覧に出ず、選択の失敗の文にも理由は載らない | `a_version_below_the_minimum_lists_no_gl_adapter_and_is_not_a_failure` |
 
 - `BundledInstance::new` は GL の部品を渡さず、`enabled_backends()` は GL を数えない（`crates/contract/src/instance.rs`・`build_backends.rs`）
 

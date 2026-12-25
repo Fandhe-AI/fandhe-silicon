@@ -33,12 +33,15 @@ struct MockPart {
 }
 
 impl BackendPart for MockPart {
-    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
+    fn adapters(self: Arc<Self>) -> Result<PartList, String> {
         match &self.outcome {
-            Ok(adapters) => Ok(adapters
-                .iter()
-                .map(|adapter| Arc::clone(adapter) as Arc<dyn AdapterPart>)
-                .collect()),
+            Ok(adapters) => Ok(PartList {
+                adapters: adapters
+                    .iter()
+                    .map(|adapter| Arc::clone(adapter) as Arc<dyn AdapterPart>)
+                    .collect(),
+                ..PartList::default()
+            }),
             Err(reason) => Err((*reason).to_owned()),
         }
     }
@@ -1276,11 +1279,14 @@ impl Drop for OwningPart {
 }
 
 impl BackendPart for OwningPart {
-    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
-        Ok(vec![Arc::new(OwningAdapter {
-            info: AdapterInfo::new(BackendKind::Metal, DeviceType::DiscreteGpu),
-            part: self,
-        })])
+    fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+        Ok(PartList {
+            adapters: vec![Arc::new(OwningAdapter {
+                info: AdapterInfo::new(BackendKind::Metal, DeviceType::DiscreteGpu),
+                part: self,
+            })],
+            ..PartList::default()
+        })
     }
 }
 

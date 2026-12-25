@@ -20,6 +20,8 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
 use fandhe_silicon_core::device::{Device, DeviceRequest};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
     Adapter, BackendError, Instance, InstanceDescriptor, RequestAdapterCallback,
@@ -35,7 +37,7 @@ use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
 use fandhe_silicon_core::value_key::ValueKey;
 
 use crate::build_backends::enabled_backends;
-use part::{AdapterPart, BackendPart, PartContext, PartCtor};
+use part::{AdapterPart, BackendPart, PartContext, PartCtor, PartList};
 
 /// 部品の無い背後実装の失敗の理由。
 const NOT_PROVIDED: &str = "adapter enumeration is not provided";
@@ -148,14 +150,19 @@ impl BundledInstance {
     }
 
     /// 部品ごとに 1 回ずつ列挙し、束ねた順の 1 つの列にする。
-    fn list(&self) -> Listing {
+    ///
+    /// 列挙できた部品の警告は、束ねた順に `on_warnings` へ渡す。
+    fn list(&self, mut on_warnings: impl FnMut(BackendKind, Vec<String>)) -> Listing {
         let mut listing = Listing {
             adapters: Vec::new(),
             failures: Vec::new(),
         };
         for (kind, part) in &self.shared.parts {
             match Arc::clone(part).adapters() {
-                Ok(adapters) => listing.adapters.extend(adapters),
+                Ok(PartList { adapters, warnings }) => {
+                    listing.adapters.extend(adapters);
+                    on_warnings(*kind, warnings);
+                }
                 Err(reason) => listing.failures.push((*kind, reason)),
             }
         }
@@ -164,7 +171,7 @@ impl BundledInstance {
 
     /// 列挙して `options` に合う adapter を 1 つ選ぶ。
     fn pick(&self, options: &AdapterOptions) -> Result<BundledAdapter, ContractError> {
-        let Listing { adapters, failures } = self.list();
+        let Listing { adapters, failures } = self.list(|_, _| {});
         match select::select(&adapters, options, select::no_surface) {
             Ok(index) => Ok(BundledAdapter::new(
                 Arc::clone(&adapters[index]),
@@ -260,7 +267,7 @@ fn request_from_parts(
     }
     // ビルドの集合の位置に名指しだけを渡し、ほかの背後実装の部品を作らない。
     let instance = BundledInstance::from_parts(descriptor, named, parts)?;
-    let Listing { adapters, failures } = instance.list();
+    let Listing { adapters, failures } = instance.list(|_, _| {});
     let Some(part) = adapters.into_iter().next() else {
         return Err(instance.selection_error(select::Miss::NoAdapters, &failures));
     };
@@ -308,9 +315,16 @@ impl Instance for BundledInstance {
 
 #[cfg(feature = "sync-request")]
 impl SyncInstance for BundledInstance {
-    /// 一部の列挙の失敗は `errors` に添え、全部の部品が失敗したときだけ `Err` を返す。
+    /// 一部の列挙の失敗は `errors` に、部品の警告は `messages` に添え、全部の部品が失敗したときだけ `Err` を返す。
     fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
-        let Listing { adapters, failures } = self.list();
+        let mut messages = Vec::new();
+        let Listing { adapters, failures } = self.list(|kind, warnings| {
+            messages.extend(
+                warnings
+                    .iter()
+                    .map(|warning| DiagnosticMessage::from_log(kind, LogKind::Warning, warning)),
+            );
+        });
         if failures.len() == self.shared.parts.len() {
             return Err(ContractError::DeviceUnavailable(format!(
                 "no adapters could be enumerated ({})",
@@ -323,7 +337,7 @@ impl SyncInstance for BundledInstance {
                 Box::new(BundledAdapter::new(part, self.shared.context)) as Box<dyn SyncAdapter>
             })
             .collect();
-        Ok(AdapterList::new(adapters, backend_errors(failures)))
+        Ok(AdapterList::new(adapters, backend_errors(failures)).with_messages(messages))
     }
 
     fn request_adapter(

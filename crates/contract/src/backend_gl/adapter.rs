@@ -18,7 +18,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::gl::Current;
 use super::version::{Rejection, Supported, examine};
-use crate::instance::part::{AdapterPart, BackendPart, PartContext};
+use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
 
 /// GL の adapter の上限の表。どの欄も 0。
 const LIMITS: LimitsTable = LimitsTable {
@@ -65,12 +65,13 @@ impl GlPart {
 }
 
 impl BackendPart for GlPart {
-    fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
-        let adapter = self.adapter()?;
-        Ok(adapter
-            .into_iter()
-            .map(|adapter| adapter as Arc<dyn AdapterPart>)
-            .collect())
+    fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+        let mut list = PartList::default();
+        match self.adapter()? {
+            Ok(adapter) => list.adapters.push(adapter),
+            Err(reason) => list.warnings.push(reason.to_string()),
+        }
+        Ok(list)
     }
 }
 
@@ -165,7 +166,7 @@ mod tests {
 
     /// `source` の部品が 1 回の列挙で返す adapter の数。
     fn count(source: &Arc<SimulatedMarks>) -> Result<usize, String> {
-        part(source).adapters().map(|adapters| adapters.len())
+        part(source).adapters().map(|list| list.adapters.len())
     }
 
     // GL-4
@@ -369,6 +370,7 @@ mod bundled_tests {
 
     use fandhe_silicon_core::adapter::{AdapterOptions, no_adapters_found};
     use fandhe_silicon_core::backend_set::BackendSet;
+    use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
     use fandhe_silicon_core::instance::{BackendError, Instance, InstanceDescriptor, SyncInstance};
 
     use super::super::simulation::{Call, EglCall, SimulatedMarks, Simulation, When};
@@ -381,8 +383,11 @@ mod bundled_tests {
     struct Metal(AdapterInfo);
 
     impl BackendPart for Metal {
-        fn adapters(self: Arc<Self>) -> Result<Vec<Arc<dyn AdapterPart>>, String> {
-            Ok(vec![Arc::new(Metal(self.0.clone()))])
+        fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+            Ok(PartList {
+                adapters: vec![Arc::new(Metal(self.0.clone()))],
+                ..PartList::default()
+            })
         }
     }
 
@@ -542,6 +547,34 @@ mod bundled_tests {
         let alone = bundle(BackendSet::GL, Ok(&source)).instance;
         assert_eq!(listed(&alone), (vec![], vec![]));
         assert_eq!(selected(&alone), Err(no_adapters_found(BackendKind::Gl)));
+    }
+
+    // GL-43・GL-44・GL-45
+    #[test]
+    fn the_reason_of_an_unlisted_adapter_is_a_warning() {
+        let messages = |version| {
+            let source = marks(Simulation::new(), version);
+            let bundle = bundle(BackendSet::all(), Ok(&source));
+            let list = bundle.instance.enumerate_adapters().unwrap();
+            assert_eq!(list.errors, []);
+            list.messages
+        };
+        let warning =
+            |text: &str| DiagnosticMessage::from_log(BackendKind::Gl, LogKind::Warning, text);
+        for (version, text) in [
+            (
+                "unknown",
+                "Unable to parse OpenGL version: OpenGL version \"unknown\" does not contain 'ES'",
+            ),
+            ("3.2.0", "Returned GL context is 3.2, when 3.3+ is needed"),
+            (
+                "OpenGL ES 2.0",
+                "Returned GLES context is 2.0, when 3.0+ was requested",
+            ),
+        ] {
+            assert_eq!(messages(Some(version)), [warning(text)]);
+        }
+        assert_eq!(messages(SAMPLE.gl.version), []);
     }
 
     #[test]
