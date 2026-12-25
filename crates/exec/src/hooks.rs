@@ -15,7 +15,7 @@ pub(crate) struct Ports {
     injected: [[Option<DenormalInjection>; 3]; 4],
 }
 
-/// 操作ごとの添字。計算の経路を持たない操作は `None`。
+/// 操作ごとの添字。判定の差し込みを受けない操作は `None`。
 /// `OpId` に値が足されるとコンパイルで落ちるよう `_` の腕を置かない。
 const fn op_slot(op: OpId) -> Option<usize> {
     match op {
