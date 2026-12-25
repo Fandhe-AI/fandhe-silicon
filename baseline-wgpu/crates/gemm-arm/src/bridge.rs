@@ -1,16 +1,17 @@
 //! 下位の API（wgpu の実験的な機能の同意の印・検査を外したシェーダーの作成）の unsafe な口を呼ぶ橋（spec TASK-1010 のポインタ）。
 //!
 //! この crate で `unsafe` を持つのはこの module だけ。`device` の経路が device の要求に渡す値をここから受け取る。
-//! 外へ出すのは `unsafe fn` の [`run_g2`]・[`run_g3prime`]・[`run_g4_pipeline`]・[`run_g8_pipeline`] で、実行時に受けるシェーダーの条件は呼び出し側が保証する。
+//! 外へ出すのは `unsafe fn` の [`run_g2`]・[`run_g2_perf`]・[`run_g3prime`]・[`run_g4_pipeline`]・[`run_g8_pipeline`] で、実行時に受けるシェーダーの条件は呼び出し側が保証する。
 //! `run_g4_pipeline`・`run_g8_pipeline` は受けた MSL から pipeline を作って捨てるだけで、投入しない（TASK-1012 のポインタ）。
 //! `run_g3prime` の Metal を直接呼ぶ後半と、その部品（それぞれ `unsafe` を 1 つずつ持つ private の関数）もこの module にある。
 
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
+use fandhe_silicon_core::parity::gemm_perf::{PerfCounts, PerfSeries};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 
 use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
 
-use crate::device::{ArmError, check_g2_request, run_tiled};
+use crate::device::{ArmError, check_g2_request, run_tiled, run_tiled_series};
 use crate::passthrough::{
     FunctionConstants, PassthroughArm, PassthroughMsl, PipelineReport, check_passthrough_request,
 };
@@ -60,19 +61,22 @@ pub(crate) fn experimental_features() -> wgpu::ExperimentalFeatures {
     // SAFETY: この関数が返す値で要求する device（g3 の経路）が実験的な機能として使うのは
     // cooperative matrix の WGSL の作成と dispatch だけで、その device のシェーダーの作成は
     // 検査つきの口だけを使う（`run_g3prime` の pipeline の作成もこの device で、検査つきの口だけを使う）。
-    // `create_unchecked_module` は `run_g2` が別に要求する device
+    // `create_unchecked_module` は `run_g2`・`run_g2_perf` が別に要求する device
     // （実験的な機能を要求しない）のシェーダーの作成だけが使い、この値を受けない。
     unsafe { wgpu::ExperimentalFeatures::enabled() }
 }
 
-/// 検査を外してシェーダーを作る。呼び出し元は `run_g2` が渡す共通の本体だけ。
+/// 検査を外してシェーダーを作る。呼び出し元は `run_g2`・`run_g2_perf` が渡す共通の本体だけ。
 fn create_unchecked_module(device: &wgpu::Device, wgsl: &str) -> wgpu::ShaderModule {
     // SAFETY: 渡すテキストは、実行時に渡された sha256 と一致し、compute の入口の数・workgroup の大きさ・
     // 束縛の宣言の形の照らしを通ったものだけ（共通の本体が `ExternalWgsl` から取る）。束縛する buffer の長さは
     // M×K・K×N のセルの入力の型（f32 か f16。f16 の列は後ろを 0 で 4 バイトの倍数にそろえる）、M×N の f32、
     // 16 バイトの uniform で、uniform の値はその M・N・K。入力の型の宣言がセルと違うテキストは受け取りで断る。
-    // 呼ぶのは検証レイヤーが有効なことを確かめた後だけ。テキストの入口が束縛を宣言どおりにだけ使うことは、
+    // 門の入口は検証レイヤーが有効なことを確かめた後に呼び、
+    // `run_g2_perf` は同じ sha256 のソースが検証レイヤーつきの門の run を通ったことを `# Safety` で呼び出し側に求める。
+    // テキストの入口が束縛を宣言どおりにだけ使うことは、
     // `run_g2` の `# Safety` で呼び出し側が保証する。
+    // `run_g2_perf` の経路では、同じ条件を `run_g2_perf` の `# Safety` で呼び出し側が保証する。
     unsafe {
         device.create_shader_module_trusted(
             wgpu::ShaderModuleDescriptor {
@@ -105,6 +109,37 @@ pub unsafe fn run_g2(
     check_g2_request(cell, inputs)?;
     run_tiled(GemmGateArm::G2, cell, inputs, create_unchecked_module)
 }
+
+/// `run_g2` と同じシェーダーの作成で、用意を 1 回だけして `counts.total()` 回投入し、時間と最後の出力を返す。
+///
+/// 検証レイヤーは求めない。断る順は、腕・入力の種類・入力の長さ、ソースの受け取り、device の要求
+/// （Metal のアダプタでなければ `NoAdapter`）。出力は最後の投入のものだけを読み、比べは呼び出し側が持つ。
+///
+/// # Safety
+///
+/// 環境変数が指すソースの sha256 の照合と形の照らしは、内容がそのバイト列であることと、入口の数・
+/// workgroup の大きさ・束縛の宣言の形しか保証しない。この関数はそのソースのシェーダーを
+/// `wgpu::ShaderRuntimeChecks::unchecked()` で作るので、呼び出し側は、そのソースの入口が、`@group(0)` の
+/// binding 0・1 をセルの入力の型（f32 のセルは f32、f16acc は f16）の行優先の列 A・B（読み取りだけ）、binding 2 を f32 の行優先の列 C、binding 3 を
+/// M・N・K の定数として宣言どおりにだけ使い、範囲は M・N・K から決まり、範囲外のアクセスや競合する書き込み、
+/// 無限ループを持たない監査済みのカーネルであることを保証しなければならない。
+///
+/// この入口は検証レイヤーを求めない。呼び出し側は、同じ sha256 のソースが、同じセルの門の run を
+/// 検証レイヤーつきで通ったことを確かめてから呼ぶ。
+pub unsafe fn run_g2_perf(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+    counts: PerfCounts,
+) -> Result<PerfSeries, ArmError> {
+    run_tiled_series(
+        GemmGateArm::G2,
+        cell,
+        inputs,
+        counts,
+        create_unchecked_module,
+    )
+}
+
 /// 受け取ったシェーダーのテキストを Metal で直接コンパイルして 1 回流し、出力と受け取ったテキストの sha256 を返す。
 ///
 /// 手順は `check_g3prime_request`（腕・dtype と入力の種類・検証レイヤー）、G3 と同じ詰め物、

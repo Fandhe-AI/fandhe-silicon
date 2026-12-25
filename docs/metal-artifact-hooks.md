@@ -195,6 +195,19 @@ cargo test -p fandhe-silicon-core --features artifact-inspection --test device_a
 cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-metal,artifact-inspection,test-support,native-blocking-wait -- -D warnings
 ```
 
+## `MTL_SHADER_VALIDATION` があるときに落ちる試験
+
+次の 5 本は、環境に `MTL_SHADER_VALIDATION` があれば（値によらず）、device に触る前に固定の文言 `MTL_SHADER_VALIDATION must not be set for this test` で失敗する。検証レイヤーの下では、archive の照合の結果を証拠にしない。
+
+- `a_pipeline_builds_from_the_archive_with_fail_on_miss`
+- `an_entry_missing_from_the_archive_fails_only_with_fail_on_miss`
+- `an_archive_pipeline_rejects_a_binding_without_recording`
+- `a_declared_archive_pipeline_accepts_two_bindings_and_copies`
+- `a_declared_archive_entry_missing_fails_only_with_fail_on_miss`
+
+引数の誤りを見る 3 本（`a_declared_archive_pipeline_rejects_*`）と、書き出しだけを見る `the_written_binary_archive_matches_the_file` は、この変数を見ない。
+変数の有無の判定は、device に触らない `a_set_shader_validation_variable_is_refused_with_a_fixed_message` が確かめる（macOS のビルドにだけある）。
+
 ## 段
 
 | 段 | 内容 | Issue | PR |
