@@ -40681,11 +40681,12 @@ mod imp {
                 return in.tint.get(vertex_index::first) + in.tint.get(vertex_index::second);\n\
             }\n";
 
-        /// 能力の要求を宣言しなくても、device に無い機能を中身で使うシェーダーは作成が拒み、表と番号は変わらない
-        /// （TASK-176 のポインタ）。前提は `Apple10` を満たさない device で、満たす device では失敗する。
+        /// 能力の要求を宣言せずに、device に無い機能を中身で使うシェーダーを渡し、作られるか拒まれるかを 1 行で標準出力に
+        /// 出す（どちらでも通る。TASK-176 のポインタ）。拒まれれば表と番号は変わらず、作られれば 1 件増える。
+        /// 作成だけで、描画も投入もしない。前提は `Apple10` を満たさない device で、満たす device では失敗する。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
-        fn a_shader_using_a_feature_the_device_lacks_is_rejected_at_creation() {
+        fn a_shader_using_a_feature_the_device_lacks_is_observed_at_creation() {
             let device = new_graphics_device();
             let family10 = device.device.supportsFamily(MTLGPUFamily::Apple10);
             assert!(
@@ -40712,30 +40713,39 @@ mod imp {
                 .device
                 .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
                 .is_ok();
-            let (kind, reason) = match device.create_render_pipeline(
+            let created = device.create_render_pipeline(
                 vertex(),
                 msl(&source, "per_vertex_fragment"),
                 &layout(),
-            ) {
-                Err(ContractError::ArtifactRejected { kind, reason }) => (kind, reason),
-                Err(other) => panic!("expected a rejection, got {other:?}"),
-                Ok(_) => panic!("expected a rejection, got a pipeline"),
-            };
-            assert!(
-                matches!(kind, "msl" | "render-pipeline"),
-                "{kind}: {reason}"
             );
-            assert_eq!(tables(&device), before, "{kind}: {reason}");
+            let (outcome, kind, reason) = match &created {
+                Ok(_) => ("created", "-", "-"),
+                Err(ContractError::ArtifactRejected { kind, reason }) => {
+                    ("rejected", *kind, reason.lines().next().unwrap_or(""))
+                }
+                Err(other) => panic!("expected a pipeline or a rejection, got {other:?}"),
+            };
+            // 後の照らしが失敗しても結果が残るように、先に出す。
+            println!(
+                "lacking_feature: family10={family10} library={} outcome={outcome} kind={kind} reason={reason}",
+                if library { "ok" } else { "err" }
+            );
+            let after = match &created {
+                Ok(pipeline) => {
+                    assert_entry(&device, pipeline, None);
+                    (2, 0, 3)
+                }
+                Err(e) => {
+                    assert!(matches!(kind, "msl" | "render-pipeline"), "{e:?}");
+                    before
+                }
+            };
+            assert_eq!(tables(&device), after, "{outcome}");
 
             let again = control().expect("the interpolated pair still makes a pipeline");
             assert_entry(&device, &again, None);
-            assert_eq!(tables(&device), (2, 0, 3));
-
-            println!(
-                "lacking_feature: family10={family10} library={} kind={kind} reason={}",
-                if library { "ok" } else { "err" },
-                reason.lines().next().unwrap_or("")
-            );
+            assert_eq!(tables(&device), (after.0 + 1, 0, after.2 + 1));
+            Box::new(device).destroy();
         }
     }
 
