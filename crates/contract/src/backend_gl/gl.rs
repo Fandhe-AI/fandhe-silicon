@@ -820,5 +820,21 @@ mod tests {
         assert_eq!(run(GlCall::GetString, When::Always), (false, true, true));
         assert_eq!(run(GlCall::GetIntegerv, When::Nth(1)), (true, false, true));
         assert_eq!(run(GlCall::GetStringi, When::Nth(2)), (true, true, false));
+
+        // 物を作る呼び出しの失敗は、名前が 0 のときと同じ `None` になる。
+        let simulation = [
+            GlCall::GenVertexArrays,
+            GlCall::GenBuffers,
+            GlCall::GenFramebuffers,
+        ]
+        .into_iter()
+        .fold(Simulation::new(), |simulation, call| {
+            simulation.failing(Call::Gl(call), When::Always, 0x0505)
+        });
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        assert_eq!(gl.create_vertex_array(), None);
+        assert_eq!(gl.create_buffer(), None);
+        assert_eq!(gl.create_framebuffer(), None);
+        assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
     }
 }

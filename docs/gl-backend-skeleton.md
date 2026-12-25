@@ -95,7 +95,7 @@
 - 失敗は、呼び出しの名前と回（毎回か、何回目か）で差し込む。失敗した呼び出しは値を作らず、番号を返す
 - `Simulation::unused_failures` は、1 回も当たらなかった失敗を返す
 - 値の表に無い整数を読むと panic する
-- 物を作る呼び出しに失敗を差し込むと、名前が 0 のときと同じになる。`glGetError` に差し込むと、差し込んだ番号がエラーとして読まれる（`gl::tests::simulated_objects_are_logged_with_their_arguments`）
+- 物を作る呼び出しに失敗を差し込むと、名前が 0 のときと同じになる（`gl::tests::simulated_failures_look_like_the_driver_ones`）。`glGetError` に差し込むと、差し込んだ番号がエラーとして読まれる（`gl::tests::simulated_objects_are_logged_with_their_arguments`）
 - `Values::record_lines` は `gl-env: <欄>=<値>` の行を返す。`source` の行が `simulated` か `recorded:<名前>` になる
 - 呼び出しの名前を足すときは `calls!` に 1 行足す。`each_call_fails_alone` が一覧の全部を回る
 
