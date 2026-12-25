@@ -19,7 +19,8 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 共有 | 返す adapter はどれも同じ部品を共有所有し、adapter が在る間は口が落ちない | `tests::listed_adapters_share_one_part_and_keep_its_source_alive` |
 | 情報 | `backend` は `BackendKind::Gl`。ほかの欄は列挙のときに 1 回読み（下の「情報の読み方」）、返すときは GL を呼ばない | `tests::the_adapter_belongs_to_gl_and_keeps_its_information` |
 | 能力の問合せと上限 | 鍵の問合せは理由 `NotSupported` の `Unsupported`、同期の組と値の問合せは `Unsupported`、上限はどれも 0 | `tests::the_adapter_answers_that_nothing_is_supported` |
-| 電力の好みと device | 好みには合わないと答え、device の作成は `DeviceUnavailable` | `tests::the_adapter_fits_no_preference_and_creates_no_device` |
+| 電力の好み | どの好みにも合わないと答える | `tests::the_adapter_fits_no_preference` |
+| device の作成 | adapter の context に [gl-device](gl-device.md) の device を作る。device の診断の名前は adapter の名前で、読めなかったときは空の文字列 | `tests::a_device_keeps_the_name_of_its_adapter`・`tests::running_out_of_memory_ends_every_adapter_of_the_context` |
 
 `BundledInstance::from_parts` に GL の部品と Metal の模擬の部品を渡した試験（`backend_gl::adapter::bundled_tests`）が示すこと。
 

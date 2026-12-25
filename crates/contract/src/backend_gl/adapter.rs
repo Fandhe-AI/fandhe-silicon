@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use fandhe_silicon_core::adapter::{AdapterInfo, PowerPreference};
+use fandhe_silicon_core::adapter::{AdapterInfo, InfoValue, PowerPreference};
 use fandhe_silicon_core::capability::{
     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
@@ -16,23 +16,30 @@ use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::context::{MarkSource, SharedContext};
+use super::device::GlDevice;
 use super::info;
 use super::version::{Rejection, Supported, examine};
 use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
 
-/// GL の adapter の上限の表。どの欄も 0。
-const LIMITS: LimitsTable = LimitsTable {
+/// GL の adapter と device の上限の表。どの欄も 0。
+pub(super) const LIMITS: LimitsTable = LimitsTable {
     max_buffer_bytes: 0,
     max_dispatch_dims: [0, 0, 0],
     max_texture_size: 0,
 };
 
-/// device の作成の失敗の理由。
-const NO_DEVICE: &str = "GL device creation is not provided";
+/// どの鍵にも返す答え。
+///
+/// 理由を持たない `Unsupported` からは、形式と鍵ごとの表が「対応しない」を作れない。
+pub(super) const NOT_SUPPORTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NotSupported),
+    evidence: None,
+};
 
 /// GL の背後実装の部品。
 pub(super) struct GlPart {
-    context: SharedContext,
+    pub(super) context: SharedContext,
 }
 
 impl GlPart {
@@ -71,7 +78,7 @@ impl BackendPart for GlPart {
     }
 }
 
-/// GL の adapter。機能はどれも対応しないと答え、device は作れない。
+/// GL の adapter。機能はどれも対応しないと答える。
 struct GlAdapter {
     info: AdapterInfo,
     /// context とシェーダー言語の版。
@@ -81,21 +88,16 @@ struct GlAdapter {
 }
 
 impl Capabilities for GlAdapter {
-    fn query(&self, _: FeatureId) -> CapabilityLevel {
-        CapabilityLevel::Unsupported
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.query_ex(feature).level
     }
 
     fn limits(&self) -> &LimitsTable {
         &LIMITS
     }
 
-    // 理由を持たない `Unsupported` からは、形式と鍵ごとの表が「対応しない」を作れない。
-    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-        CapabilityQuery {
-            level: self.query(feature),
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
-            evidence: None,
-        }
+    fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+        NOT_SUPPORTED
     }
 }
 
@@ -110,10 +112,15 @@ impl AdapterPart for GlAdapter {
 
     fn create_device(
         &self,
-        _: DeviceRequest,
+        request: DeviceRequest,
         _: PartContext,
     ) -> Result<Box<dyn Device>, ContractError> {
-        Err(ContractError::DeviceUnavailable(NO_DEVICE.to_owned()))
+        let name = match &self.info.name {
+            InfoValue::Known(name) => name.clone(),
+            _ => String::new(),
+        };
+        let device = GlDevice::open(Arc::clone(&self.part), name, request)?;
+        Ok(Box::new(device))
     }
 }
 
@@ -121,7 +128,7 @@ impl AdapterPart for GlAdapter {
 mod tests {
     use std::time::Duration;
 
-    use fandhe_silicon_core::adapter::{DeviceType, InfoValue};
+    use fandhe_silicon_core::adapter::DeviceType;
     use fandhe_silicon_core::capability::{BackendKind, KeyList};
     use fandhe_silicon_core::compute_extension::{
         MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
@@ -329,11 +336,7 @@ mod tests {
     fn the_adapter_answers_that_nothing_is_supported() {
         let source = marks(Simulation::new(), SAMPLE.gl.version);
         let adapter = part(&source).adapter().unwrap().unwrap();
-        let unsupported = CapabilityQuery {
-            level: CapabilityLevel::Unsupported,
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
-            evidence: None,
-        };
+        let unsupported = NOT_SUPPORTED;
         let key = FEATURE_SHADER_F16;
         assert_eq!(adapter.query(key), CapabilityLevel::Unsupported);
         assert_eq!(adapter.query_ex(key), unsupported);
@@ -375,12 +378,25 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_fits_no_preference_and_creates_no_device() {
+    fn the_adapter_fits_no_preference() {
         let source = marks(Simulation::new(), SAMPLE.gl.version);
         let adapter = part(&source).adapter().unwrap().unwrap();
         for preference in [PowerPreference::LowPower, PowerPreference::HighPerformance] {
             assert!(!adapter.fits(preference), "{preference:?}");
         }
+    }
+
+    /// 開く処理の最後に `errors` を読む口。
+    fn opening(errors: &[u64]) -> Arc<SimulatedMarks> {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GenVertexArrays), &[1])
+            .answering(Call::Gl(GlCall::GenBuffers), &[2])
+            .answering(Call::Gl(GlCall::GenFramebuffers), &[3, 4])
+            .answering(Call::Gl(GlCall::GetError), errors);
+        marks(simulation, SAMPLE.gl.version)
+    }
+
+    fn create(adapter: &GlAdapter) -> Result<Box<dyn Device>, ContractError> {
         let request = DeviceRequest {
             backend: BackendKind::Gl,
             profile: Profile::ComputeOnly,
@@ -390,10 +406,35 @@ mod tests {
             flags: InstanceFlags::empty(),
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
         };
-        assert_eq!(
-            adapter.create_device(request, context).map(|_| ()),
-            Err(ContractError::DeviceUnavailable(NO_DEVICE.to_owned()))
-        );
+        adapter.create_device(request, context)
+    }
+
+    #[test]
+    fn a_device_keeps_the_name_of_its_adapter() {
+        let adapter = part(&opening(&[0])).adapter().unwrap().unwrap();
+        let device = create(&adapter).unwrap();
+        assert_eq!(device.diagnostics().adapter_name, "Simulated Renderer");
+    }
+
+    #[test]
+    fn running_out_of_memory_ends_every_adapter_of_the_context() {
+        let source = opening(&[0x0505, 0]);
+        let part = part(&source);
+        let first = Arc::clone(&part).adapter().unwrap().unwrap();
+        let second = Arc::clone(&part).adapter().unwrap().unwrap();
+        assert!(create(&first).is_err());
+        // 後から列挙した adapter でも同じ。
+        let third = part.adapter().unwrap().unwrap();
+        for adapter in [first, second, third] {
+            let (result, calls) = source.simulation.during(|| create(&adapter).map(|_| ()));
+            assert_eq!(
+                result,
+                Err(ContractError::DeviceUnavailable(
+                    "the GL context ran out of memory earlier".to_owned()
+                ))
+            );
+            assert_calls(&calls, &[Row::passes(MAKE_CURRENT, "")]);
+        }
     }
 }
 

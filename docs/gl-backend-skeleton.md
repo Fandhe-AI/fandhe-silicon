@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`context`・`gl`・`info`・`texture`・`version` の 8 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`context`・`device`・`gl`・`info`・`texture`・`version` の 9 つと、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -22,6 +22,7 @@
 | `wgl` | `target_os = "windows"` | 在る | 無い | 無い（同上） |
 | `adapter` | なし | 在る | 在る | 無い（同上） |
 | `context` | なし | 在る | 在る | 無い（同上） |
+| `device` | なし | 在る | 在る | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
 | `info` | なし | 在る | 在る | 無い（同上） |
 | `texture` | なし | 在る | 在る | 無い（同上） |
