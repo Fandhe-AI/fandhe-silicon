@@ -120,6 +120,7 @@ pub(crate) fn allocate_free_reuse_and_destroy(probe: &dyn Probe) {
 
 /// 拒まれた確保と、別の device・表に無い・解放済みのハンドルの解放と破棄は、どの値も変えない。
 ///
+/// 保留中の解放が無い状態で確かめる。
 /// `limit` は device の確保の上限。
 pub(crate) fn rejected_calls_change_nothing(probe: &dyn Probe, limit: u64) {
     let memory = probe.memory();
