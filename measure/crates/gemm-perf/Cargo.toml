@@ -1,9 +1,9 @@
-# gemm-perf: 行列積の性能の run の計画・参照の書き出し・回の流れ・見積もりを持つ測定の bin（TASK-1065 のポインタ）。
+# gemm-perf: 行列積の性能の run の計画・参照の書き出し・回の流れ・見積もり・記録・集計を持つ測定の bin（TASK-1065 のポインタ）。
 # 共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。
 [package]
 name = "measure-gemm-perf"
 version = "0.0.0"
-description = "行列積の性能の run の計画・参照の書き出し・回の流れ・見積もりを持つ測定の bin"
+description = "行列積の性能の run の計画・参照の書き出し・回の流れ・見積もり・記録・集計を持つ測定の bin"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -301,7 +301,7 @@ fn bin_failure_prints_one_fixed_line_without_values_or_paths() {
     check(
         run_raw(&["zzq9".as_ref()]),
         2,
-        "usage: expected plan, reference, run or estimate",
+        "usage: expected plan, reference, run, estimate, record or judge",
     );
     assert!(!out.exists());
 
