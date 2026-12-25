@@ -7,9 +7,9 @@
 //! 失敗は固定の英語の句と位置で、入力の断片を載せない。panic せず、新しい再帰を持たない。
 
 use super::acceptance::{AccessMode, AddressSpace, Rule, WgslScalar, rule_violation};
-use super::ast::{Attribute, Declaration, TranslationUnit};
+use super::ast::{Attribute, Declaration, StructDecl, TranslationUnit};
 use super::const_eval::ConstEvaluator;
-use super::host_layout::{HostLayout, StructMember, check_host_layout};
+use super::host_layout::{HostLayout, StructMember, check_host_layout, member_offsets};
 use super::overrides::constant_integer;
 use super::resolve::{Resolution, SemanticError};
 use super::span::Span;
@@ -263,16 +263,7 @@ pub(super) fn check_struct_members(
     // 組み立てのあるメンバーだけを積算する（組み立てのないメンバーは大きさを足さないので、溢れは本物）。
     let known: Vec<(StructMember, Span)> = members
         .iter()
-        .filter_map(|m| {
-            m.layout.map(|base| {
-                let member = StructMember::new(base);
-                let member = m.size.map_or(member, |(s, _)| member.with_size(s));
-                (
-                    m.align.map_or(member, |(a, _)| member.with_align(a)),
-                    m.span,
-                )
-            })
-        })
+        .filter_map(|m| struct_member(m).map(|member| (member, m.span)))
         .collect();
     if known.is_empty() && !members.is_empty() {
         return Ok(None);
@@ -298,6 +289,15 @@ pub(super) fn check_struct_members(
             Err(rule(error, span))
         }
     }
+}
+
+/// メンバーの材料から `@size`・`@align` を付けた [`StructMember`]。組み立てが無ければ `None`。
+fn struct_member(input: &MemberInput) -> Option<StructMember> {
+    input.layout.map(|base| {
+        let member = StructMember::new(base);
+        let member = input.size.map_or(member, |(s, _)| member.with_size(s));
+        input.align.map_or(member, |(a, _)| member.with_align(a))
+    })
 }
 
 fn find<'a>(attributes: &'a [Attribute], source: &str, name: &str) -> Option<&'a Attribute> {
@@ -348,24 +348,16 @@ pub(super) fn struct_layouts(
             continue;
         };
         let types: Vec<&Type> = types.collect();
-        let mut inputs = Vec::with_capacity(types.len());
-        let mut shares_bool = false;
-        let mut runtime = false;
-        for (member, ty) in decl.members.iter().zip(&types) {
-            budget.tick(1, member.span)?;
-            shares_bool |= has_bool(ty, &table);
-            let member_runtime = has_runtime(ty, &table);
-            runtime |= member_runtime;
-            inputs.push(MemberInput {
-                runtime: member_runtime,
-                layout: layout_of(ty, &table, counts, Mode::Any, budget, member.span)?,
-                struct_type: matches!(ty, Type::Struct(_)),
-                override_count: has_override_count(ty),
-                size: attribute_value(checker, evaluator, &member.attributes, source, "size")?,
-                align: attribute_value(checker, evaluator, &member.attributes, source, "align")?,
-                span: member.span,
-            });
-        }
+        let shares_bool = types.iter().any(|ty| has_bool(ty, &table));
+        let runtime = types.iter().any(|ty| has_runtime(ty, &table));
+        let context = MemberContext {
+            checker,
+            source,
+            evaluator,
+            counts,
+            budget,
+        };
+        let inputs = member_inputs(context, decl, &types, &table)?;
         let layout = check_struct_members(&inputs, budget)?;
         if let Some(entry) = table.get_mut(slot) {
             *entry = Some(StructLayout {
@@ -376,6 +368,63 @@ pub(super) fn struct_layouts(
         }
     }
     Ok(table)
+}
+
+/// 構造体のメンバーの材料を作るときの参照の組。
+#[derive(Clone, Copy)]
+pub(super) struct MemberContext<'a, 'c> {
+    pub(super) checker: &'a Checker<'c>,
+    pub(super) source: &'a str,
+    pub(super) evaluator: &'a ConstEvaluator<'a>,
+    pub(super) counts: OverrideCounts<'a>,
+    pub(super) budget: &'a Budget,
+}
+
+/// メンバーの材料。`table` は参照先の構造体を含む表。
+fn member_inputs(
+    context: MemberContext<'_, '_>,
+    decl: &StructDecl,
+    types: &[&Type],
+    table: &[Option<StructLayout>],
+) -> Result<Vec<MemberInput>, LayoutFailure> {
+    let MemberContext {
+        checker,
+        source,
+        evaluator,
+        counts,
+        budget,
+    } = context;
+    let mut inputs = Vec::with_capacity(types.len());
+    for (member, ty) in decl.members.iter().zip(types) {
+        budget.tick(1, member.span)?;
+        inputs.push(MemberInput {
+            runtime: has_runtime(ty, table),
+            layout: layout_of(ty, table, counts, Mode::Any, budget, member.span)?,
+            struct_type: matches!(ty, Type::Struct(_)),
+            override_count: has_override_count(ty),
+            size: attribute_value(checker, evaluator, &member.attributes, source, "size")?,
+            align: attribute_value(checker, evaluator, &member.attributes, source, "align")?,
+            span: member.span,
+        });
+    }
+    Ok(inputs)
+}
+
+/// 構造体（宣言 `decl`、型 `types`）のメンバーの offset。組み立てを持たない型のメンバーがあれば `None`。
+pub(super) fn struct_offsets(
+    context: MemberContext<'_, '_>,
+    decl: &StructDecl,
+    types: &[&Type],
+    table: &[Option<StructLayout>],
+) -> Result<Option<Vec<u32>>, LayoutFailure> {
+    let inputs = member_inputs(context, decl, types, table)?;
+    let members: Vec<StructMember> = inputs.iter().filter_map(struct_member).collect();
+    if members.len() != inputs.len() {
+        return Ok(None);
+    }
+    member_offsets(&members)
+        .map(Some)
+        .map_err(|e| rule(e, decl.span))
 }
 
 /// モジュールの `var` を空間のレイアウトの規則に照らす。宣言の順。
