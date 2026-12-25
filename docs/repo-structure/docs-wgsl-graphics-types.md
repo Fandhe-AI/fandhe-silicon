@@ -9,6 +9,7 @@
 ├── docs/wgsl-semantics.md  # WGSL の意味の検査と定数の値と鍵の型の所在（TASK-1618）
 ├── docs/wgsl-validation.md  # WGSL の検証の所在（TASK-1619）
 ├── docs/wgsl-entry-point.md  # WGSL の compute の入口点の解決の所在（TASK-1622）
+├── docs/wgsl-cuda-c.md  # WGSL の compute の入口点から CUDA C への変換の所在（TASK-1629）
 ├── docs/wgsl-render-entry-point.md  # WGSL の描画の入口点の解決の所在（TASK-1734）
 ├── docs/wgsl-compile-diagnostics.md  # WGSL の診断の一覧の所在（TASK-1621）
 ├── docs/render-target-handle.md  # 描画先の handle の型（`RenderTargetHandle`）と照合の関数（`check_render_target_device`）の所在と、本リポの現状の事実・現状の形（1/4・2/4）・試験（3/4）・完了の条件の確かめ（4/4）・描画の操作越しの確かめ（5/5）・今の値の補い（base 6b35dd9）（TASK-375）
