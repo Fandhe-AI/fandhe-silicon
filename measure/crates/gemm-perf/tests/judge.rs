@@ -556,6 +556,22 @@ mod sessions {
         rejected(&first, &[], "5");
     }
 
+    /// 門の表が 1 セル欠けると、集計を続けずに断り、何も出さない。
+    #[test]
+    fn incomplete_gate_log_is_rejected() {
+        let _guard = serial();
+        let first = session("judge-gate", PlanKind::Perf);
+        judge_command(&first, &[], "5").0.unwrap();
+        // 門の結果は 1 セルが 2 行。末尾の 1 セルを落とす。
+        let log = fs::read_to_string(&first.config.gate_log).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        let kept = format!("{}\n", lines[..lines.len() - 2].join("\n"));
+        fs::write(&first.config.gate_log, kept).unwrap();
+        let (result, out) = judge_command(&first, &[], "5");
+        assert!(matches!(result, Err(ToolError::Gate(_))));
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn two_sessions_are_judged_together() {
         let _guard = serial();
