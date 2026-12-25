@@ -483,6 +483,10 @@ name = "backend_vulkan_create_pipeline"
 required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_vulkan_create_pipeline_checked"
+required-features = ["backend-vulkan"]
+
+[[test]]
 name = "backend_vulkan_render_pipeline"
 required-features = ["backend-vulkan", "graphics", "fault-injection"]
 
