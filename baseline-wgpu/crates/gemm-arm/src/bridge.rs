@@ -76,6 +76,7 @@ fn create_unchecked_module(device: &wgpu::Device, wgsl: &str) -> wgpu::ShaderMod
     // `run_g2_perf` は同じ sha256 のソースが検証レイヤーつきの門の run を通ったことを `# Safety` で呼び出し側に求める。
     // テキストの入口が束縛を宣言どおりにだけ使うことは、
     // `run_g2` の `# Safety` で呼び出し側が保証する。
+    // `run_g2_perf` の経路では、同じ条件を `run_g2_perf` の `# Safety` で呼び出し側が保証する。
     unsafe {
         device.create_shader_module_trusted(
             wgpu::ShaderModuleDescriptor {
