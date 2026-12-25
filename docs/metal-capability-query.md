@@ -195,3 +195,37 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | 「所在」の表の「表」の行の行数 | `METAL_FEATURE_TABLE` は 14 行 → 15 行（`FEATURE_TEXTURE_ATOMIC` の 1 行を足した。規則は `MetalRule::AppleFamilyAndMsl`。TASK-1951。[metal-texture-atomic](metal-texture-atomic.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
 | 「所在」の表の「規則の型」の行 | `MetalCapabilitySnapshot` に欄 `msl_version` が加わった | `grep -n 'msl_version: Option' crates/contract/src/backend_metal.rs` |
 | `FEATURE_TEXTURE_ATOMIC` の値 | `Unsupported`・`UnknownFeature` → 捕捉した値で決まる値（値が変わった鍵はこの鍵だけ） | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::msl_version_tests` |
+
+## 今の値の補い（base e0c2a0a8）
+
+`MetalDevice`・`SharedMetalDevice` が答える値の鍵の追加分（TASK-1259）。x・y・z は `MetalDevice` の欄 `workgroup_size` の値で、`request` が device を作るときに入れる。
+
+| 値の鍵 | 前の `query_value` の答え | 今の答えの値 | 段階・根拠 |
+| --- | --- | --- | --- |
+| `limit:max_compute_invocations_per_workgroup` | `UNLISTED_LIMIT_VALUE_QUERY` | Apple の GPU family の世代が 2・3 なら 512、4 以上なら 1024 | `S1`・`StaticVendorTable` |
+| `limit:max_compute_workgroup_size_x` | 同上 | `maxThreadsPerThreadgroup.width` | `S2`・`RuntimeApi` |
+| `limit:max_compute_workgroup_size_y` | 同上 | `maxThreadsPerThreadgroup.height` | 同上 |
+| `limit:max_compute_workgroup_size_z` | 同上 | `maxThreadsPerThreadgroup.depth` | 同上 |
+
+- 4 つの鍵の綴りの `query_ex` と `query` も、`metal_workgroup_limit_of` の答えから返る。
+- 総数の鍵は、`workgroup_invocations_of` が `None` を返すとき `UNLISTED_LIMIT_VALUE_QUERY`、欄 `capabilities` が `None` のとき `capture_failed`。
+- `workgroup_size_of` は `u32` に写せない軸と 0 の軸に、軸の名前を含む `DeviceUnavailable` を返し、`request` はそのエラーをそのまま返す。
+- ほかの値の鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
+
+| 確かめること | 試験 |
+| --- | --- |
+| 世代ごとの総数、x・y・z の写し、捕捉と大きさの無いときの `capture_failed`、残りの 53 件が `None` | `values_follow_the_generation_and_the_read_size` |
+| 軸の 0 と `u32` に写せない値が `DeviceUnavailable` になる | `sizes_are_checked` |
+| 2 つの持ち方の device の 4 つの答えが独立に読んだ上限に沿い、`query_ex` とも等しい（device が要る） | `workgroup_limits_follow_an_independent_query` |
+
+device の要らない 2 本を流すコマンド。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib workgroup_limit_tests
+```
+
+device の要る 1 本を流すコマンド（macOS）。
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib workgroup_limits_follow_an_independent_query -- --ignored
+```
