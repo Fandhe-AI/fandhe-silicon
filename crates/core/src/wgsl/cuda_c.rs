@@ -10,8 +10,9 @@ use std::collections::{BTreeSet, HashMap};
 use super::WgslScalar;
 use super::acceptance::AddressSpace;
 use super::ast::{
-    Attribute, BinaryOperator, Declaration, Expression, FunctionDecl, Statement, StatementKind,
-    StructDecl, TranslationUnit,
+    Attribute, BinaryOperator, Block, CaseSelector, Declaration, Expression, ForStatement,
+    FunctionDecl, IfStatement, LoopStatement, Statement, StatementKind, StructDecl,
+    SwitchStatement, TranslationUnit, WhileStatement,
 };
 use super::check::CheckedModule;
 use super::const_eval::{ConstEvaluator, size_len};
@@ -169,6 +170,28 @@ struct Resources {
     privates: BTreeSet<u32>,
 }
 
+/// `break`・`continue` の出し方を決める文脈。
+#[derive(Default)]
+pub(super) struct Jump {
+    /// いまの繰り返しの印の変数（1 は抜ける、2 は `switch` の中の `continue`）。
+    mark: Option<String>,
+    /// 直近の飛び出し先が `switch`。
+    in_switch: bool,
+    /// この `switch` の中に `continue` があった。
+    continued: bool,
+}
+
+/// 繰り返し 1 つの部品。`loop`・`for`・`while` はこの形にして出す。
+struct Repeat<'a> {
+    condition: Option<&'a Expression>,
+    body: &'a Block,
+    /// `loop` の `continuing` の本体。
+    continuing: Option<&'a Block>,
+    /// `for` の更新。
+    update: Option<&'a Statement>,
+    break_if: Option<&'a Expression>,
+}
+
 /// 変換の間の状態。
 pub(super) struct Translator<'t, 'c> {
     pub(super) source: &'t str,
@@ -198,6 +221,9 @@ pub(super) struct Translator<'t, 'c> {
     pub(super) bounds_checks: bool,
     /// 次の一時の変数の番号。
     pub(super) temporaries: u32,
+    jump: Jump,
+    /// 繰り返しの `do` の前で宣言した局所の番号（関数ごと）。引くだけで、たどらない。
+    hoisted: BTreeSet<u32>,
 }
 
 /// 意味の検査の失敗は、位置も綴りも運ばない句にする。
@@ -276,6 +302,8 @@ pub(super) fn translate_with_limits(
         },
         temporaries: 0,
         bounds_checks,
+        jump: Jump::default(),
+        hoisted: BTreeSet::new(),
     };
     translator.structs(&program.module, program.entry)?;
     translator.variables(&program.variables)?;
@@ -590,6 +618,7 @@ impl<'t> Translator<'t, '_> {
         let checker = self.checker;
         self.locals = local_types(checker, self.unit, self.resolution, number).map_err(failed)?;
         self.returns = checker.function_return(number).ok_or(FAILED)?;
+        self.hoisted.clear();
         let result = match self.returns.clone() {
             Some(ty) => self.type_name(&ty)?,
             None => "void".to_string(),
@@ -613,8 +642,13 @@ impl<'t> Translator<'t, '_> {
             "static __device__ {result} f{number}({}) {{",
             parameters.join(", ")
         ))?;
-        for statement in &function.body.statements {
-            self.statement(statement)?;
+        self.statements(&function.body.statements)?;
+        // 本体の終わりに達しても値を返すように、最後が `return` でなければ 0 を返す。
+        let last = function.body.statements.last().map(|s| &s.kind);
+        if let Some(ty) = &self.returns
+            && !matches!(last, Some(StatementKind::Return(_)))
+        {
+            self.out.line(&format!("  return {};", zero(ty)))?;
         }
         self.out.line("}")
     }
@@ -630,17 +664,14 @@ impl<'t> Translator<'t, '_> {
         let function = self.function_declaration(number)?;
         self.locals =
             local_types(self.checker, self.unit, self.resolution, number).map_err(failed)?;
+        self.returns = None;
+        self.hoisted.clear();
         self.inputs(function)?;
         self.signature(name, validated)?;
         for &variable in variables {
             self.private(variable)?;
         }
-        for statement in &function.body.statements {
-            if matches!(statement.kind, StatementKind::Return(_)) {
-                return Err(UNSUPPORTED_STATEMENT);
-            }
-            self.statement(statement)?;
-        }
+        self.statements(&function.body.statements)?;
         self.out.line("}")
     }
 
@@ -699,25 +730,56 @@ impl<'t> Translator<'t, '_> {
         ))
     }
 
-    /// 本体の文 1 つ。入れ子を作る文は受けないので、再帰しない。
+    fn statements(&mut self, statements: &[Statement]) -> Result<(), &'static str> {
+        for statement in statements {
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    /// 本体の文 1 つ。入れ子の深さだけ再帰するので、ここには振り分けだけを置く。
     fn statement(&mut self, statement: &Statement) -> Result<(), &'static str> {
         self.tick(statement.span)?;
+        match &statement.kind {
+            StatementKind::If(s) => self.if_statement(s),
+            StatementKind::Switch(s) => self.switch_statement(s),
+            StatementKind::Loop(s) => self.loop_statement(s),
+            StatementKind::For(s) => self.for_statement(s),
+            StatementKind::While(s) => self.while_statement(s),
+            _ => self.simple_statement(statement),
+        }
+    }
+
+    /// 入れ子を作らない文。ここに無い文は断る。
+    #[inline(never)]
+    fn simple_statement(&mut self, statement: &Statement) -> Result<(), &'static str> {
         match &statement.kind {
             StatementKind::Let(d) => {
                 let (local, ty) = self.declared(&d.name)?;
                 let spelled = self.type_name(&ty)?;
-                let value = self.value(&d.initializer, &ty)?;
-                self.out
-                    .line(&format!("  const {spelled} v{local} = {};", value.text))
+                let value = self.value(&d.initializer, &ty)?.text;
+                if self.hoisted.contains(&local) {
+                    self.out.line(&format!("  v{local} = {value};"))
+                } else {
+                    self.out
+                        .line(&format!("  const {spelled} v{local} = {value};"))
+                }
             }
             StatementKind::Variable(d) => {
                 let (local, ty) = self.declared(&d.name)?;
                 let spelled = self.type_name(&ty)?;
+                let hoisted = self.hoisted.contains(&local);
                 let text = match &d.initializer {
                     Some(initializer) => self.value(initializer, &ty)?.text,
+                    // 代入では、まとまりの 0 に型の名前が要る。
+                    None if hoisted && Kind::of(&ty).is_err() => format!("{spelled}{{}}"),
                     None => zero(&ty),
                 };
-                self.out.line(&format!("  {spelled} v{local} = {text};"))
+                if hoisted {
+                    self.out.line(&format!("  v{local} = {text};"))
+                } else {
+                    self.out.line(&format!("  {spelled} v{local} = {text};"))
+                }
             }
             // 出力は無い。後の参照が深くならないよう、宣言の順に評価して控える。
             StatementKind::Const(d) => {
@@ -733,8 +795,244 @@ impl<'t> Translator<'t, '_> {
             StatementKind::Decrement(target) => self.step_by_one(target, BinaryOperator::Subtract),
             StatementKind::Call(call) => self.call_statement(call),
             StatementKind::Return(Some(expression)) => self.return_value(expression),
+            StatementKind::Return(None) => self.out.line("  return;"),
+            StatementKind::Break => self.break_statement(),
+            StatementKind::Continue => self.continue_statement(),
             _ => Err(UNSUPPORTED_STATEMENT),
         }
+    }
+
+    /// 条件の式を書き、値の字句を返す。
+    fn condition(&mut self, expression: &Expression) -> Result<String, &'static str> {
+        let ty = Type::Scalar(Scalar::Concrete(WgslScalar::Bool));
+        Ok(self.value(expression, &ty)?.text)
+    }
+
+    fn break_when(&mut self, condition: &str) -> Result<(), &'static str> {
+        self.out.line(&format!("  if ({condition}) {{"))?;
+        self.out.line("  break;")?;
+        self.out.line("  }")
+    }
+
+    /// `if (c) { ... }`。
+    fn guarded_block(&mut self, condition: &str, block: &Block) -> Result<(), &'static str> {
+        self.out.line(&format!("  if ({condition}) {{"))?;
+        self.statements(&block.statements)?;
+        self.out.line("  }")
+    }
+
+    /// `else if` は入れ子にせず、前の条件が全部偽かを持つ変数で並べる。
+    #[inline(never)]
+    fn if_statement(&mut self, s: &IfStatement) -> Result<(), &'static str> {
+        let first = self.condition(&s.condition)?;
+        if s.else_ifs.is_empty() {
+            self.out.line(&format!("  if ({first}) {{"))?;
+            self.statements(&s.body.statements)?;
+            if let Some(otherwise) = &s.otherwise {
+                self.out.line("  } else {")?;
+                self.statements(&otherwise.statements)?;
+            }
+            return self.out.line("  }");
+        }
+        let pending = self.temporary()?;
+        self.out.line(&format!("  bool {pending} = !{first};"))?;
+        self.guarded_block(&first, &s.body)?;
+        for clause in &s.else_ifs {
+            self.tick(clause.condition.span)?;
+            self.out.line(&format!("  if ({pending}) {{"))?;
+            let condition = self.condition(&clause.condition)?;
+            self.out.line(&format!("  {pending} = !{condition};"))?;
+            self.guarded_block(&condition, &clause.body)?;
+            self.out.line("  }")?;
+        }
+        match &s.otherwise {
+            Some(otherwise) => self.guarded_block(&pending, otherwise),
+            None => Ok(()),
+        }
+    }
+
+    /// 選択子と `case` の共通の型。`i32` か `u32` だけを受ける。
+    #[inline(never)]
+    fn selector_type(&mut self, s: &SwitchStatement) -> Result<Type, &'static str> {
+        let mut common = self.value_type(&s.selector)?;
+        for clause in &s.clauses {
+            for selector in &clause.selectors {
+                if let CaseSelector::Expression(e) = selector {
+                    self.tick(e.span)?;
+                    let ty = self.value_type(e)?;
+                    common = common.combine(&ty).ok_or(UNSUPPORTED_TYPE)?;
+                }
+            }
+        }
+        let common = common.concretize();
+        match Kind::of(&common)? {
+            Kind::I32 | Kind::U32 => Ok(common),
+            _ => Err(UNSUPPORTED_TYPE),
+        }
+    }
+
+    /// 節は波括弧で囲んで `break;` で閉じ、次の節へ落とさない。
+    #[inline(never)]
+    fn switch_statement(&mut self, s: &SwitchStatement) -> Result<(), &'static str> {
+        let ty = self.selector_type(s)?;
+        let selector = self.value(&s.selector, &ty)?.text;
+        self.out.line(&format!("  switch ({selector}) {{"))?;
+        let inner = Jump {
+            mark: self.jump.mark.clone(),
+            in_switch: true,
+            continued: false,
+        };
+        let outer = std::mem::replace(&mut self.jump, inner);
+        for clause in &s.clauses {
+            self.tick(clause.span)?;
+            for selector in &clause.selectors {
+                match selector {
+                    CaseSelector::Default(at) => {
+                        self.tick(*at)?;
+                        self.out.line("  default:")?;
+                    }
+                    CaseSelector::Expression(e) => {
+                        let value = self.value(e, &ty)?.text;
+                        self.out.line(&format!("  case {value}:"))?;
+                    }
+                }
+            }
+            self.out.line("  {")?;
+            self.statements(&clause.body.statements)?;
+            self.out.line("  break;")?;
+            self.out.line("  }")?;
+        }
+        self.out.line("  }")?;
+        let inner = std::mem::replace(&mut self.jump, outer);
+        if inner.continued {
+            let mark = inner.mark.ok_or(FAILED)?;
+            self.break_when(&format!("{mark} == 2u"))?;
+            // 外も `switch` なら、その直後でも同じ印を見る。
+            self.jump.continued = true;
+        }
+        Ok(())
+    }
+
+    fn break_statement(&mut self) -> Result<(), &'static str> {
+        if !self.jump.in_switch {
+            let mark = self.jump.mark.as_ref().ok_or(FAILED)?;
+            self.out.line(&format!("  {mark} = 1u;"))?;
+        }
+        self.out.line("  break;")
+    }
+
+    fn continue_statement(&mut self) -> Result<(), &'static str> {
+        let mark = self.jump.mark.as_ref().ok_or(FAILED)?;
+        if self.jump.in_switch {
+            self.out.line(&format!("  {mark} = 2u;"))?;
+            self.jump.continued = true;
+        }
+        self.out.line("  break;")
+    }
+
+    #[inline(never)]
+    fn loop_statement(&mut self, s: &LoopStatement) -> Result<(), &'static str> {
+        let continuing = s.continuing.as_deref();
+        self.repeat(&Repeat {
+            condition: None,
+            body: &s.body,
+            continuing: continuing.map(|c| &c.body),
+            update: None,
+            break_if: continuing.and_then(|c| c.break_if.as_ref()),
+        })
+    }
+
+    #[inline(never)]
+    fn for_statement(&mut self, s: &ForStatement) -> Result<(), &'static str> {
+        if let Some(initializer) = &s.initializer {
+            self.statement(initializer)?;
+        }
+        self.repeat(&Repeat {
+            condition: s.condition.as_ref(),
+            body: &s.body,
+            continuing: None,
+            update: s.update.as_deref(),
+            break_if: None,
+        })
+    }
+
+    #[inline(never)]
+    fn while_statement(&mut self, s: &WhileStatement) -> Result<(), &'static str> {
+        self.repeat(&Repeat {
+            condition: Some(&s.condition),
+            body: &s.body,
+            continuing: None,
+            update: None,
+            break_if: None,
+        })
+    }
+
+    /// 繰り返しを出すのはここだけ。指定によらず、残りの回数が 0 になれば抜ける。
+    ///
+    /// 本体は `do { } while (false)` に入れ、そこを抜けた後に `continuing`・更新を置く。
+    #[inline(never)]
+    fn repeat(&mut self, parts: &Repeat<'_>) -> Result<(), &'static str> {
+        let remaining = self.temporary()?;
+        self.out.line(&format!(
+            "  unsigned long long {remaining} = {}ull;",
+            u64::MAX
+        ))?;
+        self.out.line("  while (true) {")?;
+        self.break_when(&format!("{remaining} == 0ull"))?;
+        self.out
+            .line(&format!("  {remaining} = {remaining} - 1ull;"))?;
+        if let Some(condition) = parts.condition {
+            let condition = self.condition(condition)?;
+            self.break_when(&format!("!{condition}"))?;
+        }
+        let mark = self.temporary()?;
+        self.out.line(&format!("  unsigned int {mark} = 0u;"))?;
+        if parts.continuing.is_some() {
+            self.hoist(&parts.body.statements)?;
+        }
+        self.out.line("  do {")?;
+        let inner = Jump {
+            mark: Some(mark.clone()),
+            in_switch: false,
+            continued: false,
+        };
+        let outer = std::mem::replace(&mut self.jump, inner);
+        self.statements(&parts.body.statements)?;
+        self.jump = Jump::default();
+        self.out.line("  } while (false);")?;
+        self.break_when(&format!("{mark} == 1u"))?;
+        if let Some(continuing) = parts.continuing {
+            self.statements(&continuing.statements)?;
+        }
+        if let Some(update) = parts.update {
+            self.statement(update)?;
+        }
+        if let Some(condition) = parts.break_if {
+            let condition = self.condition(condition)?;
+            self.break_when(&condition)?;
+        }
+        self.jump = outer;
+        self.out.line("  }")
+    }
+
+    /// `continuing` は本体の直下の `let`・`var` を読めるので、`do` の外で 0 にして宣言する。
+    /// `continue` が宣言を飛び越えても、読み出す値が決まる。
+    #[inline(never)]
+    fn hoist(&mut self, statements: &[Statement]) -> Result<(), &'static str> {
+        for statement in statements {
+            let name = match &statement.kind {
+                StatementKind::Let(d) => &d.name,
+                StatementKind::Variable(d) => &d.name,
+                _ => continue,
+            };
+            self.tick(statement.span)?;
+            let (local, ty) = self.declared(name)?;
+            let spelled = self.type_name(&ty)?;
+            self.out
+                .line(&format!("  {spelled} v{local} = {};", zero(&ty)))?;
+            self.hoisted.insert(local);
+        }
+        Ok(())
     }
 }
 

@@ -409,7 +409,7 @@ impl Translator<'_, '_> {
             .map_err(failed)
     }
 
-    fn value_type(&self, expression: &Expression) -> Result<Type, &'static str> {
+    pub(super) fn value_type(&self, expression: &Expression) -> Result<Type, &'static str> {
         self.checker
             .value(&self.locals, expression)
             .map(|t| t.ty)
@@ -480,7 +480,7 @@ impl Translator<'_, '_> {
     }
 
     /// 新しい一時の変数の名前。
-    fn temporary(&mut self) -> Result<String, &'static str> {
+    pub(super) fn temporary(&mut self) -> Result<String, &'static str> {
         let number = self.temporaries;
         self.temporaries = number.checked_add(1).ok_or(FAILED)?;
         Ok(format!("t{number}"))

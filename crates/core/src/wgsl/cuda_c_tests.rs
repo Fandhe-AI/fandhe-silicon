@@ -487,17 +487,7 @@ fn other_groups_and_uniforms_are_rejected() {
 
 #[test]
 fn unsupported_statements_are_rejected() {
-    for statements in [
-        "{ }",
-        "return;",
-        "if true { }",
-        "switch 1 { default: { } }",
-        "loop { break; }",
-        "for (;false;) { }",
-        "while false { }",
-        "workgroupBarrier();",
-        "storageBarrier();",
-    ] {
+    for statements in ["{ }", "workgroupBarrier();", "storageBarrier();"] {
         rejected_body(statements, STATEMENT);
     }
 }
@@ -967,7 +957,6 @@ fn other_forms_are_rejected() {
         ("_ = bitcast<i32>(f);", EXPRESSION),
         ("_ = max(v, v);", EXPRESSION),
         ("_ = array(k, k);", EXPRESSION),
-        ("return;", STATEMENT),
     ] {
         rejected_body(&format!("{head} {statements}"), phrase);
     }
@@ -980,10 +969,6 @@ fn other_forms_are_rejected() {
         "fn g(p: ptr<function, u32>) {}\n\
         @compute @workgroup_size(1) fn e() { var x: u32; g(&x); }",
         TYPE,
-    );
-    rejected(
-        "fn g() { return; }\n@compute @workgroup_size(1) fn e() { g(); }",
-        STATEMENT,
     );
 }
 
@@ -1474,15 +1459,18 @@ fn guarded_accesses(out: &CudaCSource, bounds_checks: bool) -> usize {
     let mut clamped: Vec<(String, Option<String>)> = Vec::new();
     let mut accesses = 0;
     for line in out.source.lines().map(str::trim) {
-        if let Some(condition) = line
-            .strip_prefix("if (")
-            .and_then(|l| l.strip_suffix(") {"))
-        {
-            conditions.push(condition.to_string());
+        // `{` で終わる行は 1 段積み（`if` 以外は空の条件）、`}` で始まる行は 1 段降ろす。
+        if line.starts_with('}') {
+            assert!(conditions.pop().is_some(), "{}", out.source);
+        }
+        if line.ends_with('{') {
+            let condition = line
+                .strip_prefix("if (")
+                .and_then(|l| l.strip_suffix(") {"));
+            conditions.push(condition.unwrap_or("").to_string());
             continue;
         }
-        if line == "}" {
-            conditions.pop();
+        if line.starts_with('}') {
             continue;
         }
         if let Some((name, value)) = line
@@ -1528,6 +1516,7 @@ fn guarded_accesses(out: &CudaCSource, bounds_checks: bool) -> usize {
             }
         }
     }
+    assert!(conditions.is_empty(), "{}", out.source);
     accesses
 }
 
@@ -1672,4 +1661,504 @@ fn deep_run_time_indices_do_not_overflow() {
         Some(LARGE)
     );
     assert_eq!(translate(&v, true).unwrap().source, out.source);
+}
+
+/// 繰り返し 1 つの頭。残りの回数の宣言と、0 なら抜けて 1 減らす行。
+fn head(counter: &str) -> [String; 6] {
+    [
+        format!("unsigned long long {counter} = 18446744073709551615ull;"),
+        "while (true) {".to_string(),
+        format!("if ({counter} == 0ull) {{"),
+        "break;".to_string(),
+        "}".to_string(),
+        format!("{counter} = {counter} - 1ull;"),
+    ]
+}
+
+/// `lines` の中に `expected` が連続して現れる先頭の位置。
+fn position(lines: &[String], expected: &[&str]) -> usize {
+    lines
+        .windows(expected.len())
+        .position(|w| w.iter().zip(expected).all(|(a, b)| a == b))
+        .unwrap_or_else(|| panic!("{expected:?}\n{lines:#?}"))
+}
+
+/// 全部の繰り返しに残りの回数の上限があることを見て、繰り返しの数を返す。
+fn bounded_loops(out: &CudaCSource) -> usize {
+    let lines: Vec<&str> = out.source.lines().map(str::trim).collect();
+    let mut loops = 0;
+    for (at, line) in lines.iter().enumerate() {
+        assert!(
+            !line.starts_with("for ") && !line.contains("goto"),
+            "{line}"
+        );
+        assert!(!line.contains("continue"), "{line}");
+        if !line.contains("while (true)") {
+            continue;
+        }
+        loops += 1;
+        assert_eq!(*line, "while (true) {");
+        let counter = lines[at - 1]
+            .strip_prefix("unsigned long long ")
+            .and_then(|l| l.strip_suffix(" = 18446744073709551615ull;"))
+            .unwrap_or_else(|| panic!("{}", out.source));
+        assert_eq!(lines[at - 1..at + 5], head(counter), "{}", out.source);
+    }
+    loops
+}
+
+/// 行の波括弧の深さの最大。
+fn brace_depth(out: &CudaCSource) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for line in out.source.lines().map(str::trim) {
+        if line.starts_with('}') {
+            depth -= 1;
+        }
+        if line.ends_with('{') {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    assert_eq!(depth, 0, "{}", out.source);
+    deepest
+}
+
+#[test]
+fn if_and_else() {
+    assert_eq!(
+        body("if true { u = 1u; } else { u = 2u; }"),
+        [
+            "if (true) {",
+            "*(unsigned int*)(b2 + 0ull) = 1u;",
+            "} else {",
+            "*(unsigned int*)(b2 + 0ull) = 2u;",
+            "}",
+        ]
+    );
+    assert_eq!(
+        body("let c = false; if c { let x = 1u; u = x; }"),
+        [
+            "const bool v0 = false;",
+            "if (v0) {",
+            "const unsigned int v1 = 1u;",
+            "*(unsigned int*)(b2 + 0ull) = v1;",
+            "}",
+        ]
+    );
+}
+
+#[test]
+fn else_if_conditions_are_evaluated_only_after_the_earlier_ones() {
+    assert_eq!(
+        body(
+            "let c = false; if c { u = 1u; } else if u == 0u { u = 2u; } \
+            else if c { } else { u = 3u; }"
+        ),
+        [
+            "const bool v0 = false;",
+            "bool t0 = !v0;",
+            "if (v0) {",
+            "*(unsigned int*)(b2 + 0ull) = 1u;",
+            "}",
+            "if (t0) {",
+            "const unsigned int t1 = *(const unsigned int*)(b2 + 0ull);",
+            "const bool t2 = t1 == 0u;",
+            "t0 = !t2;",
+            "if (t2) {",
+            "*(unsigned int*)(b2 + 0ull) = 2u;",
+            "}",
+            "}",
+            "if (t0) {",
+            "t0 = !v0;",
+            "if (v0) {",
+            "}",
+            "}",
+            "if (t0) {",
+            "*(unsigned int*)(b2 + 0ull) = 3u;",
+            "}",
+        ]
+    );
+}
+
+#[test]
+fn a_long_else_if_chain_does_not_nest() {
+    let chain = |count: usize| {
+        let arms = " else if u == 1u { u = 2u; }".repeat(count);
+        translated(&module(&format!("if u == 0u {{ }}{arms}")), "e")
+    };
+    assert_eq!(brace_depth(&chain(300)), brace_depth(&chain(2)));
+}
+
+#[test]
+fn a_for_loop_runs_its_update_after_continue() {
+    let mut expected = vec!["unsigned int v0 = 0u;".to_string()];
+    expected.extend(head("t0"));
+    expected.extend(
+        [
+            "const unsigned int t1 = v0;",
+            "const bool t2 = t1 < 4u;",
+            "if (!t2) {",
+            "break;",
+            "}",
+            "unsigned int t3 = 0u;",
+            "do {",
+            "const unsigned int t4 = v0;",
+            "const bool t5 = t4 == 1u;",
+            "if (t5) {",
+            "break;",
+            "}",
+            "const unsigned int t6 = v0;",
+            "*(unsigned int*)(b2 + 0ull) = t6;",
+            "} while (false);",
+            "if (t3 == 1u) {",
+            "break;",
+            "}",
+            "const unsigned int t7 = v0;",
+            "const unsigned int t8 = t7 + 1u;",
+            "v0 = t8;",
+            "}",
+        ]
+        .map(str::to_string),
+    );
+    assert_eq!(
+        body("for (var i = 0u; i < 4u; i++) { if i == 1u { continue; } u = i; }"),
+        expected
+    );
+}
+
+#[test]
+fn a_while_condition_is_read_on_every_iteration() {
+    let mut expected: Vec<String> = head("t0").to_vec();
+    expected.extend(
+        [
+            "const unsigned int t1 = *(const unsigned int*)(b2 + 0ull);",
+            "const bool t2 = t1 < 4u;",
+            "if (!t2) {",
+            "break;",
+            "}",
+            "unsigned int t3 = 0u;",
+            "do {",
+            "t3 = 1u;",
+            "break;",
+            "} while (false);",
+            "if (t3 == 1u) {",
+            "break;",
+            "}",
+            "}",
+        ]
+        .map(str::to_string),
+    );
+    assert_eq!(body("while u < 4u { break; }"), expected);
+}
+
+#[test]
+fn continuing_reads_the_declarations_of_the_loop_body() {
+    let mut expected: Vec<String> = head("t0").to_vec();
+    expected.extend(
+        [
+            "unsigned int t1 = 0u;",
+            "unsigned int v0 = 0u;",
+            "unsigned int v1 = 0u;",
+            "do {",
+            "v0 = 1u;",
+            "v1 = 0u;",
+            "} while (false);",
+            "if (t1 == 1u) {",
+            "break;",
+            "}",
+            "const unsigned int t2 = v1;",
+            "const unsigned int t3 = v0 + t2;",
+            "*(unsigned int*)(b2 + 0ull) = t3;",
+            "const unsigned int t4 = v1;",
+            "const bool t5 = t4 == v0;",
+            "if (t5) {",
+            "break;",
+            "}",
+            "}",
+        ]
+        .map(str::to_string),
+    );
+    assert_eq!(
+        body("loop { let a = 1u; var b: u32; continuing { u = a + b; break if b == a; } }"),
+        expected
+    );
+}
+
+#[test]
+fn a_continue_over_a_declaration_leaves_zero_for_continuing() {
+    let lines = body(
+        "loop { if u == 0u { continue; } let a = 7u; const k = 2u; \
+        if true { let inner = k; u = inner; } continuing { u = a; break if true; } }",
+    );
+    let zero = position(&lines, &["unsigned int v0 = 0u;", "do {"]);
+    let assigned = position(&lines, &["v0 = 7u;"]);
+    assert!(zero < assigned);
+    // 入れ子のブロックの宣言は、元の位置で宣言する。
+    position(&lines, &["const unsigned int v2 = 2u;"]);
+    position(
+        &lines,
+        &["} while (false);", "if (t1 == 1u) {", "break;", "}"],
+    );
+}
+
+#[test]
+fn composite_declarations_of_a_continuing_loop_are_reset_each_iteration() {
+    let source = "struct S { a: u32 }\n\
+        @group(0) @binding(0) var<storage, read_write> u: u32;\n\
+        @compute @workgroup_size(1) fn e() {\n\
+        loop { var s: S; let t = s; continuing { u = s.a + t.a; break if true; } } }";
+    let lines = lines_of(&translated(source, "e"));
+    position(
+        &lines,
+        &["T0 v0 = {};", "T0 v1 = {};", "do {", "v0 = T0{};"],
+    );
+    position(&lines, &["v1 = t2;"]);
+}
+
+#[test]
+fn switch_clauses_do_not_fall_through() {
+    assert_eq!(
+        body(
+            "var s = 0i; switch s { case 1, 2: { u = 1u; } default: { } \
+            case -1: { u = 2u; } }"
+        ),
+        [
+            "int v0 = (int)0u;",
+            "const int t0 = v0;",
+            "switch (t0) {",
+            "case (int)1u:",
+            "case (int)2u:",
+            "{",
+            "*(unsigned int*)(b2 + 0ull) = 1u;",
+            "break;",
+            "}",
+            "default:",
+            "{",
+            "break;",
+            "}",
+            "case (int)4294967295u:",
+            "{",
+            "*(unsigned int*)(b2 + 0ull) = 2u;",
+            "break;",
+            "}",
+            "}",
+        ]
+    );
+    // `default` の位置は WGSL のまま。抽象の選択子は `case` の型に合わせる。
+    assert_eq!(
+        body("switch 1 { default: { break; } case 3u: { } }"),
+        [
+            "switch (1u) {",
+            "default:",
+            "{",
+            "break;",
+            "break;",
+            "}",
+            "case 3u:",
+            "{",
+            "break;",
+            "}",
+            "}",
+        ]
+    );
+    assert_eq!(
+        body("switch u { case 1, default: { } }"),
+        [
+            "const unsigned int t0 = *(const unsigned int*)(b2 + 0ull);",
+            "switch (t0) {",
+            "case 1u:",
+            "default:",
+            "{",
+            "break;",
+            "}",
+            "}",
+        ]
+    );
+}
+
+#[test]
+fn break_and_continue_inside_a_switch() {
+    let lines =
+        body("loop { switch u { case 0u: { continue; } default: { break; } } u = 1u; break; }");
+    position(
+        &lines,
+        &["case 0u:", "{", "t1 = 2u;", "break;", "break;", "}"],
+    );
+    position(&lines, &["default:", "{", "break;", "break;", "}"]);
+    position(
+        &lines,
+        &[
+            "}",
+            "if (t1 == 2u) {",
+            "break;",
+            "}",
+            "*(unsigned int*)(b2 + 0ull) = 1u;",
+            "t1 = 1u;",
+            "break;",
+            "} while (false);",
+        ],
+    );
+    let lines = body("loop { switch u { default: { break; } } }");
+    assert!(!lines.iter().any(|l| l.contains("== 2u")), "{lines:?}");
+}
+
+#[test]
+fn a_continue_in_nested_switches_leaves_every_switch() {
+    let lines = body("loop { switch u { default: { switch u { default: { continue; } } } } }");
+    let checks = ["}", "if (t1 == 2u) {", "break;", "}"];
+    position(
+        &lines,
+        &[
+            "}",
+            "if (t1 == 2u) {",
+            "break;",
+            "}",
+            "break;",
+            "}",
+            "}",
+            "if (t1 == 2u) {",
+            "break;",
+            "}",
+            "} while (false);",
+        ],
+    );
+    assert_eq!(lines.windows(4).filter(|w| *w == checks).count(), 2);
+}
+
+#[test]
+fn a_continue_stays_within_its_own_loop() {
+    // 内側の繰り返しの `continue` は、外側の `switch` の後に照らしを作らない。
+    let lines = body(
+        "loop { switch u { default: { loop { switch u { default: { continue; } } } } } break; }",
+    );
+    assert_eq!(lines.iter().filter(|l| l.ends_with("== 2u) {")).count(), 1);
+    // `switch` の中の繰り返しの `break` は、内側の印を使う。
+    let lines = body("loop { switch u { default: { loop { break; } } } break; }");
+    let marks: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("unsigned int t"))
+        .collect();
+    assert_eq!(marks.len(), 2);
+    let inner = marks[1]
+        .strip_prefix("unsigned int ")
+        .and_then(|l| l.strip_suffix(" = 0u;"))
+        .unwrap();
+    position(&lines, &["do {", &format!("{inner} = 1u;"), "break;"]);
+}
+
+#[test]
+fn loops_and_switches_inside_continuing() {
+    let lines = body(
+        "loop { continuing { loop { break; } switch u { default: { break; } } break if true; } }",
+    );
+    position(&lines, &["default:", "{", "break;", "break;", "}", "}"]);
+    position(&lines, &["if (true) {", "break;", "}", "}"]);
+    assert_eq!(
+        bounded_loops(&translated(
+            &module("loop { continuing { loop { break; } break if true; } }"),
+            "e"
+        )),
+        2
+    );
+}
+
+#[test]
+fn returns_end_the_function() {
+    let lines = body("loop { return; }");
+    position(&lines, &["do {", "return;", "} while (false);"]);
+    assert_eq!(body("return;"), ["return;"]);
+
+    let source = "struct S { a: u32 }\n\
+        fn f() -> u32 { loop { return 1u; } }\n\
+        fn g() -> S { switch 1 { default: { return S(1u); } } }\n\
+        fn h() -> vec2f { if true { return vec2f(); } else { return vec2f(); } }\n\
+        fn k() -> u32 { return 2u; }\n\
+        fn n() { return; }\n\
+        @compute @workgroup_size(1) fn e() { _ = f(); _ = g(); _ = h(); _ = k(); n(); }";
+    let out = translated(source, "e");
+    let lines: Vec<String> = out.source.lines().map(|l| l.trim().to_string()).collect();
+    position(&lines, &["}", "return 0u;", "}"]);
+    position(&lines, &["}", "return {};", "}"]);
+    assert_eq!(lines.iter().filter(|l| *l == "return {};").count(), 2);
+    position(&lines, &["return 2u;", "}"]);
+    assert_eq!(lines.iter().filter(|l| *l == "return 0u;").count(), 1);
+    position(&lines, &["return;", "}"]);
+    // 返り値の型は入口へ持ち越さない。
+    assert!(!lines_of(&out).iter().any(|l| l.starts_with("return")));
+}
+
+#[test]
+fn every_loop_is_bounded() {
+    let nested = "for (var i = 0u; i < 2u; i++) { while u < 2u { loop { break; } } }";
+    assert_eq!(bounded_loops(&translated(&module(nested), "e")), 3);
+    assert_eq!(
+        bounded_loops(&translated(&module("while true { }"), "e")),
+        1
+    );
+    assert_eq!(bounded_loops(&translated(&module("for (;;) { }"), "e")), 1);
+}
+
+#[test]
+fn run_time_accesses_in_control_flow_are_guarded() {
+    for (statements, accesses) in [
+        (
+            "if b0x[k] == 0u { } else if b0x[k] == 1u { b0x[k] = 1u; }",
+            3,
+        ),
+        ("if true { b0x[k] = 1u; } else { b0x[k] = 2u; }", 2),
+        (
+            "switch b0x[k] { case 1u: { b0x[k] = 1u; } default: { } }",
+            2,
+        ),
+        ("while b0x[k] < 4u { b0x[k] += 1u; }", 3),
+        ("for (var i = 0u; i < 4u; b0x[i]++) { }", 2),
+        (
+            "loop { continuing { b0x[k] = 1u; break if b0x[k] == 1u; } }",
+            2,
+        ),
+    ] {
+        let source = with_buffers("", &["array<u32>"], &format!("var k: u32; {statements}"));
+        for bounds_checks in [true, false] {
+            let out = translated_with(&source, "e", bounds_checks);
+            assert_eq!(
+                guarded_accesses(&out, bounds_checks),
+                accesses,
+                "{}",
+                out.source
+            );
+        }
+    }
+}
+
+#[test]
+fn deep_control_flow_does_not_overflow() {
+    let depth = MAX_NESTING_DEPTH - 8;
+    for (open, close, count) in [
+        ("if true { ", "}", depth),
+        ("loop { ", "break; }", depth),
+        ("for (;false;) { ", "}", depth),
+        ("while false { ", "}", depth),
+        ("switch 1 { default: { ", "} }", depth / 2),
+    ] {
+        let statements = format!("{}{}", open.repeat(count), close.repeat(count));
+        let out = translated(&module(&statements), "e");
+        assert!(brace_depth(&out) > count, "{open}");
+        bounded_loops(&out);
+    }
+}
+
+#[test]
+fn limits_stop_loops_and_the_bytes_repeat() {
+    let source = module("for (var i = 0u; i < 4u; i++) { switch u { default: { } } }");
+    let v = validated(&source, "e", &[]);
+    let full = translate(&v, true).unwrap().source;
+    assert_eq!(translate(&v, true).unwrap().source, full);
+    assert_eq!(
+        translate_with_limits(&v, true, 8, full.len()).err(),
+        Some(STEPS)
+    );
+    assert_eq!(
+        translate_with_limits(&v, true, 1 << 20, full.len() - 1).err(),
+        Some(LARGE)
+    );
 }
