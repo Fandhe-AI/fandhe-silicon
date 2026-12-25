@@ -1,7 +1,8 @@
 //! GL の背後実装の EGL の側の子モジュール（Windows 以外の target）。
 //!
 //! EGL のライブラリを実行時に開き、関数の表（`Functions`）を持つ。開いたライブラリは、プロセスが終わるまで手放さない。
-//! どの display を得るかは `display` が選び、このモジュールは選ばれた呼び出しを行う（TASK-2597 のポインタ）。
+//! どの display を得るかは `display` が、得た display の config の選択と使っている数は `setup` が受け持ち、
+//! このモジュールは呼び出しを行う（TASK-2597・TASK-2598 のポインタ）。
 
 #![expect(dead_code, reason = "the entry point has no caller")]
 
@@ -11,12 +12,14 @@ use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
 
+use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
 use self::display::{
     DisplayCalls, OpenFailure, Route, WindowSystem, library_names, open_display, open_first,
 };
+use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
 
 mod display;
 mod setup;
@@ -45,10 +48,25 @@ type GetPlatformDisplay = unsafe extern "system" fn(
     native: *mut c_void,
     attributes: *const isize,
 ) -> *mut c_void;
+/// `eglInitialize`。
+type Initialize =
+    unsafe extern "system" fn(display: *mut c_void, major: *mut i32, minor: *mut i32) -> u32;
+/// `eglTerminate`。
+type Terminate = unsafe extern "system" fn(display: *mut c_void) -> u32;
+/// `eglChooseConfig`。
+type ChooseConfig = unsafe extern "system" fn(
+    display: *mut c_void,
+    attributes: *const i32,
+    configs: *mut *mut c_void,
+    size: i32,
+    count: *mut i32,
+) -> u32;
 
 const EGL_BAD_PARAMETER: i32 = 0x300C;
 const EGL_EXTENSIONS: i32 = 0x3055;
 const EGL_NONE: isize = 0x3038;
+/// `eglChooseConfig` の属性の並びの `EGL_NONE`。
+const EGL_CONFIG_NONE: i32 = 0x3038;
 
 /// EGL の関数ポインタの組。名前は EGL の関数と同じ。
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +76,9 @@ struct FunctionPointers {
     get_display: GetDisplay,
     /// EGL 1.5 の関数。ライブラリに無ければ `None`。
     get_platform_display: Option<GetPlatformDisplay>,
+    initialize: Initialize,
+    terminate: Terminate,
+    choose_config: ChooseConfig,
 }
 
 /// 呼べることが保証された EGL の関数の表。
@@ -123,13 +144,24 @@ impl Functions {
         // `EGLDisplay eglGetPlatformDisplay(EGLenum, void *, const EGLAttrib *)` と同じ署名。
         let get_platform_display =
             unsafe { function::<Option<GetPlatformDisplay>>(&library, c"eglGetPlatformDisplay") };
+        // SAFETY: `Initialize` は、EGL の宣言 `EGLBoolean eglInitialize(EGLDisplay, EGLint *, EGLint *)` と同じ署名。
+        let initialize = unsafe { function::<Option<Initialize>>(&library, c"eglInitialize") }?;
+        // SAFETY: `Terminate` は、EGL の宣言 `EGLBoolean eglTerminate(EGLDisplay)` と同じ署名。
+        let terminate = unsafe { function::<Option<Terminate>>(&library, c"eglTerminate") }?;
+        // SAFETY: `ChooseConfig` は、EGL の宣言
+        // `EGLBoolean eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *)` と同じ署名。
+        let choose_config =
+            unsafe { function::<Option<ChooseConfig>>(&library, c"eglChooseConfig") }?;
         let pointers = FunctionPointers {
             get_error: get_error.ok_or(LoadError::NullFunction)?,
             query_string: query_string.ok_or(LoadError::NullFunction)?,
             get_display: get_display.ok_or(LoadError::NullFunction)?,
             get_platform_display: get_platform_display.ok().flatten(),
+            initialize: initialize.ok_or(LoadError::NullFunction)?,
+            terminate: terminate.ok_or(LoadError::NullFunction)?,
+            choose_config: choose_config.ok_or(LoadError::NullFunction)?,
         };
-        // SAFETY: 4 つとも、欄の名前で引いた番地で、ライブラリを閉じない。
+        // SAFETY: 7 つとも、欄の名前で引いた番地で、ライブラリを閉じない。
         Ok(unsafe { Self::new(pointers) })
     }
 
@@ -137,6 +169,23 @@ impl Functions {
     fn error(&self) -> i32 {
         // SAFETY: 引数は無く、display も context も要らない。このスレッドの番号を返す。
         unsafe { (self.0.get_error)() }
+    }
+
+    /// `display` の `name` の文字列を写す。`display` が `None` なら、display なしで読む。失敗は `eglGetError` の番号。
+    fn string(&self, display: Option<&Initialized<'_, '_>>, name: i32) -> Result<String, i32> {
+        let display = display.map_or(ptr::null_mut(), |initialized| {
+            initialized.display.raw.as_ptr()
+        });
+        // SAFETY: `display` は、初期化した display か null（`EGL_NO_DISPLAY`）で、受けない組には null が返る。
+        let text = unsafe { (self.0.query_string)(display, name) };
+        if text.is_null() {
+            // 番号は失敗のときに必ず読み、次の呼び出しの失敗の番号に混ぜない。
+            return Err(self.error());
+        }
+        // SAFETY: null でない戻り値は、EGL が持つ、変わらない NUL 終端の文字列。display の文字列は終了するまで在り、
+        // 借りている `Initialized` がある間は、この crate は終了させない。
+        let text = unsafe { CStr::from_ptr(text) };
+        Ok(text.to_string_lossy().into_owned())
     }
 }
 
@@ -174,7 +223,8 @@ impl NativeDisplay<'_> {
     /// # Safety
     ///
     /// - ポインタは、値の名前の種類の、開いている接続を指すこと。
-    /// - その接続は、返す値の寿命の間、閉じられず、置き換えられないこと。
+    /// - その接続は、返す値の寿命の間と、返す値から得た display を使う `Initialized` が破棄されるまでの間、閉じられず、
+    ///   置き換えられないこと（`Initialized` を破棄せずに手放したら、ずっと）。
     /// - 接続を複数のスレッドから使うときの、ウィンドウシステムの側の同期を守ること。
     pub(super) unsafe fn new(pointer: NativePointer) -> Self {
         Self {
@@ -227,16 +277,8 @@ impl<'w> DisplayCalls for Driver<'_, 'w> {
     type Display = Display<'w>;
 
     fn client_extensions(&self) -> Option<String> {
-        // SAFETY: null の display（`EGL_NO_DISPLAY`）と `EGL_EXTENSIONS` の組は、対応しない実装では null が返る。
-        let text = unsafe { (self.functions.0.query_string)(ptr::null_mut(), EGL_EXTENSIONS) };
-        if text.is_null() {
-            // 対応しない実装が立てた番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
-            self.functions.error();
-            return None;
-        }
-        // SAFETY: null でない戻り値は、EGL が持つ、変わらない NUL 終端の文字列。
-        let text = unsafe { CStr::from_ptr(text) };
-        Some(text.to_string_lossy().into_owned())
+        // 対応しない実装は null を返す。
+        self.functions.string(None, EGL_EXTENSIONS).ok()
     }
 
     fn has_platform_display(&self) -> bool {
@@ -275,12 +317,130 @@ impl<'w> DisplayCalls for Driver<'_, 'w> {
     }
 }
 
-/// EGL のライブラリを開き、display を得る。
+/// 初期化した display。drop で、同じ display のほかの値が残っていなければ終了する。
+#[derive(Debug)]
+struct Initialized<'f, 'w> {
+    functions: &'f Functions,
+    uses: &'f DisplayUses,
+    display: Display<'w>,
+}
+
+impl<'f, 'w> Initialized<'f, 'w> {
+    /// `display` を初期化し、EGL の版と一緒に返す。`uses` は、同じ display に使う値の全部で同じ表を渡す。
+    fn new(
+        functions: &'f Functions,
+        uses: &'f DisplayUses,
+        display: Display<'w>,
+    ) -> Result<(Self, (i32, i32)), SetupFailure> {
+        let version = uses.enter(display.raw.addr().get(), || {
+            let (mut major, mut minor) = (0, 0);
+            // SAFETY: `display` は得た display で、もとの接続は開いている（`NativeDisplay::new` の条件）。
+            // 2 つのポインタは、呼び出しの間だけ書かれる `i32` を指す。
+            let done = unsafe {
+                (functions.0.initialize)(display.raw.as_ptr(), &raw mut major, &raw mut minor)
+            };
+            if done == 0 {
+                Err(SetupFailure::Initialize(functions.error()))
+            } else {
+                Ok((major, minor))
+            }
+        })?;
+        let initialized = Self {
+            functions,
+            uses,
+            display,
+        };
+        Ok((initialized, version))
+    }
+}
+
+impl Drop for Initialized<'_, '_> {
+    fn drop(&mut self) {
+        self.uses.leave(self.display.raw.addr().get(), || {
+            // SAFETY: `display` は得た display で、もとの接続は開いている（`NativeDisplay::new` の条件）。
+            // この crate の中に、同じ display の初期化した値はもう無い。
+            let done = unsafe { (self.functions.0.terminate)(self.display.raw.as_ptr()) };
+            if done == 0 {
+                // 破棄は失敗を返さない。番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
+                self.functions.error();
+            }
+        });
+    }
+}
+
+/// framebuffer の config。もとの display が初期化されている間だけ使える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Config(NonNull<c_void>);
+
+impl SetupCalls for Initialized<'_, '_> {
+    type Config = Config;
+
+    fn string(&self, name: i32) -> Result<String, i32> {
+        self.functions.string(Some(self), name)
+    }
+
+    fn choose_config(&self, attributes: &[i32]) -> Result<Option<Config>, i32> {
+        // EGL は名前と値の組で読む。終わりの `EGL_NONE` が値の位置にあると、並びの先を読む。
+        assert!(attributes.len() % 2 == 1 && attributes.last() == Some(&EGL_CONFIG_NONE));
+        let (mut config, mut count) = (ptr::null_mut(), 0);
+        // SAFETY: `display` は初期化した display。`attributes` は名前と値の組の後に、名前の位置の `EGL_NONE` で終わり、
+        // 呼び出しの間は生きている。
+        // 書き込み先は config 1 つと `i32` 1 つで、渡した大きさ 1 を超えて書かれない。
+        let done = unsafe {
+            (self.functions.0.choose_config)(
+                self.display.raw.as_ptr(),
+                attributes.as_ptr(),
+                &raw mut config,
+                1,
+                &raw mut count,
+            )
+        };
+        if done == 0 {
+            return Err(self.functions.error());
+        }
+        // null は `EGL_NO_CONFIG_KHR` と同じ値なので、config として使わない。
+        Ok(NonNull::new(config).filter(|_| count > 0).map(Config))
+    }
+}
+
+/// 用意のできた display。破棄すると、使っている数から外れる。
+#[derive(Debug)]
+pub(super) struct EglDisplay<'f, 'w> {
+    initialized: Initialized<'f, 'w>,
+    /// display を得た経路。
+    pub(super) route: Route,
+    /// 版・拡張・config の答え。
+    pub(super) setup: Setup<Config>,
+}
+
+/// EGL のライブラリを開き、display を得て、config を選ぶ。
 pub(super) fn open(
     native: Option<NativeDisplay<'_>>,
     flags: InstanceFlags,
-) -> Result<(Route, Display<'_>), OpenFailure> {
-    open_with(Functions::loaded()?, native, flags)
+) -> Result<EglDisplay<'static, '_>, ContractError> {
+    /// プロセスで 1 つの表。
+    static USES: DisplayUses = DisplayUses::new();
+    let functions = Functions::loaded()?;
+    let (route, display) = open_with(functions, native, flags)?;
+    let rules = TierRules::new(cfg!(target_os = "android"), cfg!(target_env = "ohos"));
+    Ok(prepare(functions, &USES, route, display, rules)?)
+}
+
+/// `display` を初期化して config を選ぶ。失敗したら、初期化を取り消してから返す。
+fn prepare<'f, 'w>(
+    functions: &'f Functions,
+    uses: &'f DisplayUses,
+    route: Route,
+    display: Display<'w>,
+    rules: TierRules,
+) -> Result<EglDisplay<'f, 'w>, SetupFailure> {
+    let (initialized, version) = Initialized::new(functions, uses, display)?;
+    let setup = set_up(&initialized, version, rules)?;
+    Ok(EglDisplay {
+        initialized,
+        route,
+        setup,
+    })
 }
 
 /// `functions` で display を得る。
@@ -317,6 +477,81 @@ mod tests {
         static ERROR: Cell<i32> = const { Cell::new(EGL_SUCCESS) };
         /// display を返さないときに立てる番号。`None` は番号を立てない。
         static DISPLAY_ERROR: Cell<Option<i32>> = const { Cell::new(None) };
+        /// 初期化した display の拡張の文字列。
+        static DISPLAY_EXTENSIONS: Cell<Option<&'static CStr>> = const { Cell::new(Some(c"")) };
+        /// `initialize_of`・`terminate_of`・`choose_of` の戻り値。
+        static DONE: Cell<u32> = const { Cell::new(1) };
+        /// `choose_of` が書く config と個数。
+        static CHOSEN: Cell<(*mut c_void, i32)> = const { Cell::new((ptr::null_mut(), 0)) };
+        /// 初期化と終了の呼び出しと、受けた属性の並び。
+        static LIFE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static ATTRIBUTES: RefCell<Vec<Vec<i32>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `DONE` を返す。失敗なら `EGL_BAD_ALLOC` を立てる。
+    fn done() -> u32 {
+        if DONE.get() == 0 {
+            ERROR.set(EGL_BAD_ALLOC);
+        }
+        DONE.get()
+    }
+
+    /// `eglInitialize` の模擬。
+    ///
+    /// # Safety
+    ///
+    /// `major` と `minor` は、書き込める `i32` を指すこと。
+    unsafe extern "system" fn initialize_of(
+        display: *mut c_void,
+        major: *mut i32,
+        minor: *mut i32,
+    ) -> u32 {
+        assert_eq!(display, DISPLAY.as_ptr());
+        LIFE.with_borrow_mut(|life| life.push("initialize"));
+        if DONE.get() != 0 {
+            // SAFETY: 呼び出し側が、書き込めることを保証している。
+            unsafe {
+                major.write(1);
+                minor.write(4);
+            }
+        }
+        done()
+    }
+
+    extern "system" fn terminate_of(display: *mut c_void) -> u32 {
+        assert_eq!(display, DISPLAY.as_ptr());
+        LIFE.with_borrow_mut(|life| life.push("terminate"));
+        done()
+    }
+
+    /// `eglChooseConfig` の模擬。受けた属性を控え、`CHOSEN` を書く。
+    ///
+    /// # Safety
+    ///
+    /// `attributes` は `EGL_NONE` で終わる並びを、`configs` と `count` は書き込める値を指すこと。
+    unsafe extern "system" fn choose_of(
+        display: *mut c_void,
+        attributes: *const i32,
+        configs: *mut *mut c_void,
+        size: i32,
+        count: *mut i32,
+    ) -> u32 {
+        assert_eq!((display, size), (DISPLAY.as_ptr(), 1));
+        let mut values = vec![];
+        while values.last() != Some(&EGL_CONFIG_NONE) {
+            // SAFETY: `EGL_NONE` を読んだら止まるので、並びの中だけを読む。
+            values.push(unsafe { attributes.add(values.len()).read() });
+        }
+        ATTRIBUTES.with_borrow_mut(|received| received.push(values));
+        let (config, found) = CHOSEN.get();
+        if DONE.get() != 0 {
+            // SAFETY: 呼び出し側が、書き込めることを保証している。
+            unsafe {
+                configs.write(config);
+                count.write(found);
+            }
+        }
+        done()
     }
 
     /// 番号を返して、成功に戻す。
@@ -334,7 +569,15 @@ mod tests {
     }
 
     extern "system" fn string_of(display: *mut c_void, name: i32) -> *const c_char {
-        assert!(display.is_null() && name == EGL_EXTENSIONS);
+        if !display.is_null() {
+            assert_eq!(display, DISPLAY.as_ptr());
+            return match name {
+                0x3053 => c"vendor".as_ptr(),
+                EGL_EXTENSIONS => DISPLAY_EXTENSIONS.get().map_or(ptr::null(), CStr::as_ptr),
+                other => panic!("{other:#X}"),
+            };
+        }
+        assert_eq!(name, EGL_EXTENSIONS);
         EXTENSIONS.get().map_or_else(
             || {
                 ERROR.set(EGL_BAD_DISPLAY);
@@ -374,13 +617,16 @@ mod tests {
     }
 
     fn functions(get_platform_display: Option<GetPlatformDisplay>) -> Functions {
-        // SAFETY: 4 つとも同じ署名の、プロセスが終わるまで在る関数。
+        // SAFETY: どれも同じ署名の、プロセスが終わるまで在る関数。
         unsafe {
             Functions::new(FunctionPointers {
                 get_error: error_of,
                 query_string: string_of,
                 get_display: display_of,
                 get_platform_display,
+                initialize: initialize_of,
+                terminate: terminate_of,
+                choose_config: choose_of,
             })
         }
     }
@@ -506,6 +752,98 @@ mod tests {
             assert_eq!(result.unwrap_err(), failure);
         }
         assert_eq!(RECEIVED.take(), vec![]);
+    }
+
+    const DESKTOP: TierRules = TierRules::new(false, false);
+    const CONFIG: NonNull<c_void> = NonNull::<u32>::dangling().cast();
+
+    /// 既定の経路で得た display を用意する。
+    fn prepared<'f>(
+        functions: &'f Functions,
+        uses: &'f DisplayUses,
+    ) -> Result<EglDisplay<'f, 'static>, SetupFailure> {
+        let display = Display {
+            raw: DISPLAY,
+            _connection: PhantomData,
+        };
+        prepare(functions, uses, Route::Default, display, DESKTOP)
+    }
+
+    #[test]
+    fn a_display_is_initialized_for_each_value_and_terminated_with_the_last() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        CHOSEN.set((CONFIG.as_ptr(), 1));
+        let first = prepared(&functions, &uses).unwrap();
+        let second = prepared(&functions, &uses).unwrap();
+        assert_eq!(first.setup.version, (1, 4));
+        assert_eq!(first.setup.vendor, "vendor");
+        assert_eq!(first.setup.config, Config(CONFIG));
+        assert_eq!(LIFE.take(), ["initialize", "initialize"]);
+        drop(first);
+        assert_eq!(LIFE.take(), Vec::<&str>::new());
+        // 終了が失敗しても、番号は次の呼び出しへ残らない。
+        DONE.set(0);
+        drop(second);
+        assert_eq!(LIFE.take(), ["terminate"]);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    #[test]
+    fn a_failure_after_the_initialization_terminates_the_display() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        // 拡張を読めない。
+        DISPLAY_EXTENSIONS.set(None);
+        let failure = SetupFailure::Extensions(EGL_SUCCESS);
+        assert_eq!(prepared(&functions, &uses).unwrap_err(), failure);
+        assert_eq!(LIFE.take(), ["initialize", "terminate"]);
+        // config が無い。
+        DISPLAY_EXTENSIONS.set(Some(c""));
+        let failure = SetupFailure::NoConfig(vec![]);
+        assert_eq!(prepared(&functions, &uses).unwrap_err(), failure);
+        assert_eq!(LIFE.take(), ["initialize", "terminate"]);
+        let tried: Vec<usize> = ATTRIBUTES.take().iter().map(Vec::len).collect();
+        assert_eq!(tried, [9, 7, 5]);
+    }
+
+    #[test]
+    fn a_failed_initialization_is_not_terminated() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        DONE.set(0);
+        let failure = SetupFailure::Initialize(EGL_BAD_ALLOC);
+        assert_eq!(prepared(&functions, &uses).unwrap_err(), failure);
+        assert_eq!(LIFE.take(), ["initialize"]);
+    }
+
+    #[test]
+    fn only_a_counted_config_that_is_not_null_is_used() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = Display {
+            raw: DISPLAY,
+            _connection: PhantomData,
+        };
+        let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
+        for (chosen, expected) in [
+            ((CONFIG.as_ptr(), 1), Some(Config(CONFIG))),
+            ((CONFIG.as_ptr(), 0), None),
+            ((ptr::null_mut(), 1), None),
+        ] {
+            CHOSEN.set(chosen);
+            assert_eq!(egl.choose_config(&[EGL_CONFIG_NONE]), Ok(expected));
+        }
+        DONE.set(0);
+        assert_eq!(egl.choose_config(&[EGL_CONFIG_NONE]), Err(EGL_BAD_ALLOC));
+    }
+
+    #[test]
+    #[should_panic(expected = "attributes.len() % 2 == 1")]
+    fn attributes_that_end_in_the_place_of_a_value_are_not_passed() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = Display {
+            raw: DISPLAY,
+            _connection: PhantomData,
+        };
+        let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
+        let _ = egl.choose_config(&[0x3033, EGL_CONFIG_NONE]);
     }
 
     #[test]
