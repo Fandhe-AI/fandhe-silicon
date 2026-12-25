@@ -136,10 +136,11 @@ pub trait __BackendEncoderCloser: Send + Sync {
     fn close(&mut self);
 }
 
-/// 背後実装が `CommandEncoder` の破棄時に呼ぶ後始末の hook（device で 1 つを共有する版）。
+/// 背後実装が `CommandEncoder` と、feature `graphics` の `RenderEncoder` の破棄時に呼ぶ後始末の hook（device で 1 つを共有する版）。
 ///
 /// `Arc` の複製で各記録先に渡すので、記録先ごとの確保が起きない。共通の crate が呼ぶ回数と
 /// 実装側に求める条件は `__BackendEncoderCloser` と同じ。
+/// 渡るのは識別子だけなので、2 つの型の記録先に同じ値の識別子が出る背後実装は、型ごとに別の hook を渡す。
 ///
 /// `Mutex` を持つ型は実装できる。
 ///
@@ -169,11 +170,22 @@ pub trait __BackendSharedEncoderCloser: Send + Sync {
     fn close(&self, id: u64);
 }
 
-/// `CommandEncoder` が `Drop` で呼ぶ hook の持ち方。
-enum EncoderCloser {
+/// 記録先（`CommandEncoder` と、feature `graphics` の `RenderEncoder`）が `Drop` で呼ぶ hook の持ち方。
+pub(crate) enum EncoderCloser {
     None,
     Boxed(Box<dyn __BackendEncoderCloser>),
     Shared(std::sync::Arc<dyn __BackendSharedEncoderCloser>),
+}
+
+impl EncoderCloser {
+    /// hook を外してから、識別子 `id` で `close` を呼ぶ。2 回目以降と、hook が無いときは何もしない。
+    pub(crate) fn close(&mut self, id: u64) {
+        match std::mem::replace(self, Self::None) {
+            Self::None => {}
+            Self::Boxed(mut closer) => closer.close(),
+            Self::Shared(closer) => closer.close(id),
+        }
+    }
 }
 
 /// 処理の記録先。`CommandQueue::create_encoder` が返し、`submit` が値で消費する。
@@ -263,11 +275,7 @@ impl std::fmt::Debug for CommandEncoder {
 
 impl Drop for CommandEncoder {
     fn drop(&mut self) {
-        match std::mem::replace(&mut self.closer, EncoderCloser::None) {
-            EncoderCloser::None => {}
-            EncoderCloser::Boxed(mut closer) => closer.close(),
-            EncoderCloser::Shared(closer) => closer.close(self.id),
-        }
+        self.closer.close(self.id);
     }
 }
 
