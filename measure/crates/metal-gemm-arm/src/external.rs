@@ -158,11 +158,24 @@ pub fn external_launch_for(cell: GemmGateCell) -> Option<ExternalLaunch> {
 
 /// `run_g5` が device を作る前に行う検査（腕・起動の形・dtype と入力の種類・入力の長さ・検証レイヤーの順）。
 ///
+/// 検証レイヤーより前の検査は [`check_g5_shape`] が持ち、この関数はその後に検証レイヤーを見る。
+///
 /// f32 のセルは f32 の入力、f16acc のセルは binary16 の入力だけを受け、ほかの組は `DtypeMismatch`。
 ///
 /// `run_g5`（macOS 向けの橋の module `metal`）が本体の最初に呼ぶ。device もカーネルも使わない safe な関数で、
 /// device に届く前に返る `Err` の試験が `unsafe` なしで直に呼べるように、橋の外に置く。
 pub fn check_g5_request(cell: GemmGateCell, inputs: &GateInputs) -> Result<(), ArmError> {
+    check_g5_shape(cell, inputs)?;
+    if !ValidationLayerSetting::from_env().is_enabled() {
+        return Err(ArmError::ValidationLayerRequired);
+    }
+    Ok(())
+}
+
+/// G5 のセルと入力の形の検査（腕・起動の形・dtype と入力の種類・入力の長さの順）。検証レイヤーは見ない。
+///
+/// [`check_g5_request`] と `run_g5_perf`（macOS 向けの橋の module `metal`）が呼ぶ。
+pub fn check_g5_shape(cell: GemmGateCell, inputs: &GateInputs) -> Result<(), ArmError> {
     if cell.arm() != GemmGateArm::G5 {
         return Err(ArmError::UnsupportedCell);
     }
@@ -178,9 +191,6 @@ pub fn check_g5_request(cell: GemmGateCell, inputs: &GateInputs) -> Result<(), A
     m.checked_mul(n).ok_or(ArmError::Overflow)?;
     if lens != (a_elems, b_elems) {
         return Err(ArmError::LengthMismatch);
-    }
-    if !ValidationLayerSetting::from_env().is_enabled() {
-        return Err(ArmError::ValidationLayerRequired);
     }
     Ok(())
 }

@@ -11,8 +11,9 @@
 //! macOS 向けにだけ、橋の module `metal` が Metal を直接呼んで 1 セルを 1 回投入する `run_g5` と `run_g6` と `run_g7` を出す。
 //! `run_g5` は実行時に照らしたソースを library にコンパイルして 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `run_g7` は MSL を offline compiler で metallib にして読み、cooperative matrix の 1 セルを 1 回投入する（TASK-1009 のポインタ）。
+//! `run_g5_perf`・`run_g7_perf` は用意を 1 回だけして決めた回数だけ投入し、投入ごとの時間と最後の出力を返す性能の run の入口（TASK-1065 のポインタ）。
 //! `unsafe` を書くのは `src/metal.rs` だけで、個数は `tests/unsafe_count.rs` の表が固定する。
-//! GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`）は、核の試験専用の
+//! GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`・2 つの性能の入口）は、核の試験専用の
 //! feature `test-support` を要るので、この crate の feature `gemm-gate`（既定で有効）の裏に置く。単要素の加算と `source` は
 //! feature 無しで使える（`measure-clock-resolution` は既定の feature を外して依存する）。
 //! `run_single_element_add_gpu_times` は固定のソース（[`source::ELEMENTWISE_SOURCE_SHA256`]）の f32 の加算を要素数 1 で投入し、
@@ -41,7 +42,7 @@ mod metallib;
 #[cfg(target_os = "macos")]
 pub use metal::run_single_element_add_gpu_times;
 #[cfg(all(target_os = "macos", feature = "gemm-gate"))]
-pub use metal::{run_g5, run_g6, run_g7};
+pub use metal::{run_g5, run_g5_perf, run_g6, run_g7, run_g7_perf};
 
 /// 投入した metallib の pipeline について読み出した事実。
 #[cfg(feature = "gemm-gate")]

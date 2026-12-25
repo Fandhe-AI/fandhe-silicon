@@ -1,8 +1,10 @@
-//! Metal を直接呼んで GEMM の門の 1 セルを 1 回投入する橋の module（TASK-1008 のポインタ）。macOS 向けだけ。
+//! Metal を直接呼んで GEMM の 1 セルを投入する橋の module（TASK-1008・TASK-1065 のポインタ）。macOS 向けだけ。
+//!
+//! 門の入口は 1 回投入し、性能の run の入口（`run_g5_perf`・`run_g7_perf`）は用意を 1 回だけして決めた回数だけ投入する。
 //!
 //! この crate で `unsafe` を書くのはこのファイルだけ（`src/lib.rs` の `mod metal;` の宣言にだけ lint の許可を付ける）。
-//! 呼び出し元は腕の試験（門の枠の `run_cell` に渡す腕）で、
-//! 外へ出すのは `unsafe fn` の `run_g5`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7` と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
+//! 呼び出し元は腕の試験（門の枠の `run_cell` と性能の run の枠に渡す腕）で、
+//! 外へ出すのは `unsafe fn` の `run_g5`・`run_g5_perf`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・`run_g7_perf`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7`・2 つの性能の入口と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
 //! 完了を待ってからだけ出力を読む。`objc2-foundation` は使わず、`NSString` と 2 つの生成の呼び出しは
 //! `msg_send!` で扱う。エラーの中身は読まず、固定の [`ArmError`] にする。
 
@@ -10,12 +12,16 @@ use std::ffi::c_void;
 #[cfg(feature = "gemm-gate")]
 use std::path::Path;
 use std::ptr::{self, NonNull};
+#[cfg(feature = "gemm-gate")]
+use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 #[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
+#[cfg(feature = "gemm-gate")]
+use fandhe_silicon_core::parity::gemm_perf::{PerfCounts, PerfSeries, PerfSubmission};
 #[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 use objc2::rc::{Allocated, Retained, autoreleasepool};
@@ -39,12 +45,15 @@ use crate::ArmError;
 use crate::coopmat::{CoopmatLaunch, coopmat_launch_for};
 #[cfg(feature = "gemm-gate")]
 use crate::external::{
-    EXTERNAL_TILE, ExternalError, ExternalKernel, check_g5_request, external_launch_for,
+    EXTERNAL_TILE, ExternalError, ExternalKernel, check_g5_request, check_g5_shape,
+    external_launch_for,
 };
 #[cfg(feature = "gemm-gate")]
 use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
+#[cfg(feature = "gemm-gate")]
+use crate::single_add::gpu_ns_from_seconds;
 use crate::single_add::{
     ADDEND_VALUE, BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS,
     DISPATCH_THREADS, ELEMENTS, INITIAL_VALUE, LaunchTime, MAX_DEVICE_NAME_BYTES,
@@ -60,7 +69,7 @@ use crate::{MetallibFacts, PipelineFacts, SourceFacts};
 /// UTF-8 を表す `NSStringEncoding` の値。
 const UTF8_ENCODING: usize = 4;
 
-/// `Dims`（buffer 3）。値は、`run_g6` では詰めた後の M・N・K、`run_g5` では元の M・N・K。
+/// `Dims`（buffer 3）。値は、`run_g6` では詰めた後の M・N・K、`run_g5`・`run_g5_perf` では元の M・N・K。
 #[repr(C)]
 #[derive(Clone, Copy)]
 #[cfg(feature = "gemm-gate")]
@@ -134,6 +143,40 @@ pub unsafe fn run_g5(
     inputs: &GateInputs,
 ) -> Result<(GateOutput, SourceFacts), ArmError> {
     check_g5_request(cell, inputs)?;
+    let (prepared, source_sha256, c_elems) = prepare_g5(cell, inputs)?;
+    submit_once(&prepared)?;
+
+    let out = read_buffer::<f32>(&prepared.c, c_elems)?;
+    let facts = SourceFacts {
+        max_total_threads_per_threadgroup: prepared.pipeline.maxTotalThreadsPerThreadgroup(),
+        source_sha256,
+    };
+    Ok((GateOutput::F32(out), facts))
+}
+
+/// 1 回の投入に要る物の組。`V` は buffer 3 に渡す定数で、`Dims` か `CoopmatDims`。
+#[cfg(feature = "gemm-gate")]
+struct PreparedDispatch<V: Copy> {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    a: Retained<ProtocolObject<dyn MTLBuffer>>,
+    b: Retained<ProtocolObject<dyn MTLBuffer>>,
+    c: Retained<ProtocolObject<dyn MTLBuffer>>,
+    constants: V,
+    groups: MTLSize,
+    threads: MTLSize,
+}
+
+/// `G5` の用意（起動の形からキューの作成まで）。戻りは、用意した組・ソースの sha256・C の要素数。
+///
+/// 呼び出し側は腕と入力の形を検査してから呼ぶ。実行時に受けたソースをコンパイルするので、
+/// 返した組を投入してよいのは `unsafe fn` の入口からだけ。
+#[cfg(feature = "gemm-gate")]
+fn prepare_g5(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+) -> Result<(PreparedDispatch<Dims>, [u8; 32], usize), ArmError> {
     let launch = external_launch_for(cell).ok_or(ArmError::UnsupportedCell)?;
     let (m, n, k) = (cell.row().m(), cell.row().n(), cell.row().k());
     let c_elems = m.checked_mul(n).ok_or(ArmError::Overflow)?;
@@ -155,8 +198,8 @@ pub unsafe fn run_g5(
         return Err(ArmError::ThreadsExceeded);
     }
 
-    // 入力の種類がセルの dtype に合うことと、長さが M×K・K×N であることは `check_g5_request` が確かめた。
-    let (a_buffer, b_buffer) = match inputs {
+    // 入力の種類がセルの dtype に合うことと、長さが M×K・K×N であることは `check_g5_shape` が確かめた。
+    let (a, b) = match inputs {
         GateInputs::F32(i) => (
             new_filled_buffer(&device, i.a())?,
             new_filled_buffer(&device, i.b())?,
@@ -166,47 +209,133 @@ pub unsafe fn run_g5(
             new_filled_buffer(&device, i.b())?,
         ),
     };
-    let c_buffer = new_shared_buffer(&device, c_elems, size_of::<f32>())?;
-    zero_buffer(&c_buffer)?;
+    let c = new_shared_buffer(&device, c_elems, size_of::<f32>())?;
+    zero_buffer(&c)?;
 
     let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
-    let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
-    let encoder = command_buffer
-        .computeCommandEncoder()
-        .ok_or(ArmError::SubmitFailed)?;
-    encoder.setComputePipelineState(&pipeline);
-    bind_buffers(&encoder, &[&a_buffer, &b_buffer, &c_buffer]);
-    let dims = Dims {
+    let constants = Dims {
         m: to_u32(m)?,
         n: to_u32(n)?,
         k: to_u32(k)?,
     };
-    set_bytes(&encoder, &dims, 3);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
-        MTLSize {
+    let prepared = PreparedDispatch {
+        device,
+        pipeline,
+        queue,
+        a,
+        b,
+        c,
+        constants,
+        groups: MTLSize {
             width: launch.groups_width,
             height: launch.groups_height,
             depth: 1,
         },
-        MTLSize {
+        threads: MTLSize {
             width: EXTERNAL_TILE,
             height: EXTERNAL_TILE,
             depth: 1,
         },
-    );
+    };
+    Ok((prepared, kernel.sha256(), c_elems))
+}
+
+/// command buffer を 1 つ作り、用意した組の dispatch を 1 回だけ積んで返す（`commit` はしない）。
+#[cfg(feature = "gemm-gate")]
+fn encode_dispatch<V: Copy>(
+    prepared: &PreparedDispatch<V>,
+) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, ArmError> {
+    let command_buffer = prepared
+        .queue
+        .commandBuffer()
+        .ok_or(ArmError::SubmitFailed)?;
+    let encoder = command_buffer
+        .computeCommandEncoder()
+        .ok_or(ArmError::SubmitFailed)?;
+    encoder.setComputePipelineState(&prepared.pipeline);
+    bind_buffers(&encoder, &[&prepared.a, &prepared.b, &prepared.c]);
+    set_bytes(&encoder, &prepared.constants, 3);
+    encoder.dispatchThreadgroups_threadsPerThreadgroup(prepared.groups, prepared.threads);
     encoder.endEncoding();
+    Ok(command_buffer)
+}
+
+/// 用意した組を 1 回投入し、完了を待って状態を確かめる。
+#[cfg(feature = "gemm-gate")]
+fn submit_once<V: Copy>(prepared: &PreparedDispatch<V>) -> Result<(), ArmError> {
+    let command_buffer = encode_dispatch(prepared)?;
     command_buffer.commit();
     command_buffer.waitUntilCompleted();
     if command_buffer.status() != MTLCommandBufferStatus::Completed {
         return Err(ArmError::SubmitFailed);
     }
+    Ok(())
+}
 
-    let out = read_buffer::<f32>(&c_buffer, c_elems)?;
-    let facts = SourceFacts {
-        max_total_threads_per_threadgroup: max_threads,
-        source_sha256: kernel.sha256(),
-    };
-    Ok((GateOutput::F32(out), facts))
+/// 性能の run の `G5` の腕。用意を 1 回だけして `counts.total()` 回投入し、時間と最後の出力を返す。
+///
+/// 検証レイヤーは求めない。断る順は、腕・入力の種類・入力の長さ、ソースの受け取り、device の作成。
+/// ソースの受け取りと用意は [`run_g5`] と同じ。出力は最後の投入のものだけを読み、比べは呼び出し側が持つ。
+///
+/// # Safety
+///
+/// 環境変数が指すソースの sha256 の照合は、内容がそのバイト列であることしか保証しない。呼び出し側は、
+/// そのソースの入口が、buffer 0・1 をセルの入力の型（f32 のセルは `float`、f16acc のセルは `half`）の、
+/// buffer 2 を `float` の行優先の列（A・B は読み取りだけ、C だけ書き込み、範囲は M・N・K から決まる）として、
+/// buffer 3 を `Dims` として宣言どおりにだけ使い、範囲外のアクセスや
+/// 共有バッファへの競合する書き込み、無限ループを持たない監査済みのカーネルであることを保証しなければならない。
+///
+/// この入口は検証レイヤーを求めない。呼び出し側は、同じ sha256 のソースが、同じセルの門の run を
+/// 検証レイヤーつきで通ったことを確かめてから呼ぶ。
+#[cfg(feature = "gemm-gate")]
+pub unsafe fn run_g5_perf(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+    counts: PerfCounts,
+) -> Result<PerfSeries, ArmError> {
+    check_g5_shape(cell, inputs)?;
+    let (prepared, source_sha256, c_elems) = prepare_g5(cell, inputs)?;
+    let submissions = submit_series(&prepared, counts)?;
+
+    let started = Instant::now();
+    let output = read_buffer::<f32>(&prepared.c, c_elems)?;
+    let readback_ns = duration_ns(started.elapsed())?;
+    Ok(PerfSeries {
+        submissions,
+        readback_ns,
+        output,
+        kernel_sha256: source_sha256,
+        device_name: device_name_string(&prepared.device)?,
+    })
+}
+
+/// 性能の run の `G7` の腕。用意を 1 回だけして `counts.total()` 回投入し、時間と最後の出力を返す。
+///
+/// カーネルは [`run_g7`] と同じく crate の中の MSL から作る metallib で、`kernel_sha256` はその sha256。
+/// `readback_ns` は詰めた形の C の読み出しだけで、M×N への切り出しは含まない。
+#[cfg(feature = "gemm-gate")]
+pub fn run_g7_perf(
+    cell: GemmGateCell,
+    inputs: &GateInputs,
+    counts: PerfCounts,
+) -> Result<PerfSeries, ArmError> {
+    let (prepared, launch, c_elems, built) = prepare_g7(cell, inputs)?;
+    let submissions = submit_series(&prepared, counts)?;
+
+    let started = Instant::now();
+    let padded_out = read_buffer::<f32>(&prepared.c, c_elems)?;
+    let readback_ns = duration_ns(started.elapsed())?;
+    let (m, n) = (cell.row().m(), cell.row().n());
+    let output = crop_matrix(&padded_out, launch.eff_m, launch.eff_n, m, n)?;
+    let kernel_sha256 = built.sha256();
+    drop(built);
+    Ok(PerfSeries {
+        submissions,
+        readback_ns,
+        output,
+        kernel_sha256,
+        device_name: device_name_string(&prepared.device)?,
+    })
 }
 
 /// 門の `G6` のセルを 1 回だけ投入し、出力（M×N、行優先）と pipeline の事実を返す。
@@ -422,6 +551,34 @@ pub fn run_g7(
     cell: GemmGateCell,
     inputs: &GateInputs,
 ) -> Result<(GateOutput, MetallibFacts), ArmError> {
+    let (prepared, launch, c_elems, built) = prepare_g7(cell, inputs)?;
+    submit_once(&prepared)?;
+
+    let padded_out = read_buffer::<f32>(&prepared.c, c_elems)?;
+    let (m, n) = (cell.row().m(), cell.row().n());
+    let out = crop_matrix(&padded_out, launch.eff_m, launch.eff_n, m, n)?;
+    let facts = MetallibFacts {
+        max_total_threads_per_threadgroup: prepared.pipeline.maxTotalThreadsPerThreadgroup(),
+        metallib_sha256: built.sha256(),
+    };
+    drop(built);
+    Ok((GateOutput::F32(out), facts))
+}
+
+/// `G7` の用意の戻り。用意した組・起動の形・C の要素数（詰めた後）・metallib の作業のディレクトリ。
+///
+/// 最後の値は、呼び出し側が出力を読み終えるまで持つ。
+#[cfg(feature = "gemm-gate")]
+type CoopmatPrepared = (
+    PreparedDispatch<CoopmatDims>,
+    CoopmatLaunch,
+    usize,
+    crate::metallib::Built,
+);
+
+/// `G7` の用意。腕・起動の形・dtype と入力の種類を検査してから [`prepare_coopmat`] を呼ぶ。
+#[cfg(feature = "gemm-gate")]
+fn prepare_g7(cell: GemmGateCell, inputs: &GateInputs) -> Result<CoopmatPrepared, ArmError> {
     if cell.arm() != GemmGateArm::G7 {
         return Err(ArmError::UnsupportedCell);
     }
@@ -429,26 +586,26 @@ pub fn run_g7(
     let dims = (cell.row().m(), cell.row().n(), cell.row().k());
     match (cell.dtype(), inputs) {
         (GemmInputDtype::F32, GateInputs::F32(i)) => {
-            dispatch_coopmat(&launch, dims, i.a(), i.b(), 0.0_f32)
+            prepare_coopmat(launch, dims, i.a(), i.b(), 0.0_f32)
         }
         (GemmInputDtype::F16Acc, GateInputs::Binary16(i)) => {
-            dispatch_coopmat(&launch, dims, i.a(), i.b(), 0_u16)
+            prepare_coopmat(launch, dims, i.a(), i.b(), 0_u16)
         }
         _ => Err(ArmError::DtypeMismatch),
     }
 }
 
-/// `run_g7` の本体。入力の要素の型 `T`（f32 か binary16 のビット列）で A・B を詰め、カーネルを 1 回だけ投入する。
+/// 入力の要素の型 `T`（f32 か binary16 のビット列）で A・B を詰め、metallib からキューまでを用意する。
 ///
-/// `T` はカーネルが宣言する A・B の要素の型と同じ大きさで、組は `run_g7` の `match` が決める。C は常に f32。
+/// `T` はカーネルが宣言する A・B の要素の型と同じ大きさで、組は `prepare_g7` の `match` が決める。C は常に f32。
 #[cfg(feature = "gemm-gate")]
-fn dispatch_coopmat<T: Copy>(
-    launch: &CoopmatLaunch,
+fn prepare_coopmat<T: Copy>(
+    launch: CoopmatLaunch,
     (m, n, k): (usize, usize, usize),
     a: &[T],
     b: &[T],
     zero: T,
-) -> Result<(GateOutput, MetallibFacts), ArmError> {
+) -> Result<CoopmatPrepared, ArmError> {
     let a_padded = pad_matrix(a, m, k, launch.eff_m, launch.eff_k, zero)?;
     let b_padded = pad_matrix(b, k, n, launch.eff_k, launch.eff_n, zero)?;
     let c_elems = launch
@@ -480,45 +637,75 @@ fn dispatch_coopmat<T: Copy>(
     zero_buffer(&c_buffer)?;
 
     let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
-    let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
-    let encoder = command_buffer
-        .computeCommandEncoder()
-        .ok_or(ArmError::SubmitFailed)?;
-    encoder.setComputePipelineState(&pipeline);
-    bind_buffers(&encoder, &[&a_buffer, &b_buffer, &c_buffer]);
-    let dims = CoopmatDims {
+    let constants = CoopmatDims {
         m: to_u32(launch.eff_m)?,
         k: to_u32(launch.eff_k)?,
         n: to_u32(launch.eff_n)?,
     };
-    set_bytes(&encoder, &dims, 3);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
-        MTLSize {
+    let prepared = PreparedDispatch {
+        device,
+        pipeline,
+        queue,
+        a: a_buffer,
+        b: b_buffer,
+        c: c_buffer,
+        constants,
+        groups: MTLSize {
             width: launch.groups_width,
             height: launch.groups_height,
             depth: 1,
         },
-        MTLSize {
+        threads: MTLSize {
             width: launch.threads,
             height: 1,
             depth: 1,
         },
-    );
-    encoder.endEncoding();
-    command_buffer.commit();
-    command_buffer.waitUntilCompleted();
-    if command_buffer.status() != MTLCommandBufferStatus::Completed {
-        return Err(ArmError::SubmitFailed);
-    }
-
-    let padded_out = read_buffer::<f32>(&c_buffer, c_elems)?;
-    let out = crop_matrix(&padded_out, launch.eff_m, launch.eff_n, m, n)?;
-    let facts = MetallibFacts {
-        max_total_threads_per_threadgroup: max_threads,
-        metallib_sha256: built.sha256(),
     };
-    drop(built);
-    Ok((GateOutput::F32(out), facts))
+    Ok((prepared, launch, c_elems, built))
+}
+
+/// 用意した組を `counts.total()` 回、前の完了を待ってから次を投入し、投入ごとの時間を投入の順に返す。
+///
+/// `encode_ns` は command buffer の作成の直前から `commit` の直前まで、`submit_complete_ns` はそこから
+/// 完了の待ちの戻りの直後まで。完了の状態と GPU の時刻は、時間を取り終えてから読む。
+#[cfg(feature = "gemm-gate")]
+fn submit_series<V: Copy>(
+    prepared: &PreparedDispatch<V>,
+    counts: PerfCounts,
+) -> Result<Vec<PerfSubmission>, ArmError> {
+    let total = counts.total();
+    let mut submissions = Vec::new();
+    submissions
+        .try_reserve_exact(total)
+        .map_err(|_| ArmError::AllocationFailed)?;
+    for _ in 0..total {
+        // 1 回分の一時オブジェクトは、時間の区間の外で pool が排出する。
+        let submission = autoreleasepool(|_| -> Result<PerfSubmission, ArmError> {
+            let started = Instant::now();
+            let command_buffer = encode_dispatch(prepared)?;
+            let encoded = Instant::now();
+            command_buffer.commit();
+            command_buffer.waitUntilCompleted();
+            let completed = Instant::now();
+            if command_buffer.status() != MTLCommandBufferStatus::Completed {
+                return Err(ArmError::SubmitFailed);
+            }
+            let (start, end) = command_buffer_gpu_seconds(&command_buffer)?;
+            Ok(PerfSubmission {
+                submit_complete_ns: duration_ns(completed.duration_since(encoded))?,
+                encode_ns: duration_ns(encoded.duration_since(started))?,
+                gpu_ns: Some(gpu_ns_from_seconds(start, end)?),
+            })
+        })?;
+        submissions.push(submission);
+    }
+    Ok(submissions)
+}
+
+/// 経過時間を整数の ns にする。`u64` に収まらなければ `Overflow`。
+#[cfg(feature = "gemm-gate")]
+fn duration_ns(elapsed: Duration) -> Result<u64, ArmError> {
+    u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)
 }
 
 /// 詰め物 → コンパイル → pipeline → バッファ → 投入 → 完了待ち → 切り出し、を 1 回だけ行う。
@@ -856,8 +1043,8 @@ fn bind_buffers(
     // SAFETY: 3 つのバッファは呼び出し側が保持していて、完了待ちが終わるまで生きる（エンコーダは
     // 保持しないため、呼び出し側の保持が生存を保証する）。offset 0 はどのバッファの範囲にも収まり、
     // index 0〜2 は kernel が宣言する buffer の範囲内。固定のソースの腕ではソースの sha256 の照合が
-    // その前提を保つ。`run_g5` の腕では、ソースと入口が宣言どおりにだけ buffer を使うことを
-    // `run_g5` の `# Safety` の契約として呼び出し側が保証する（照合・入口名の形の検査・検証レイヤーは
+    // その前提を保つ。`run_g5`・`run_g5_perf` の腕では、ソースと入口が宣言どおりにだけ buffer を使うことを
+    // それぞれの `# Safety` の契約として呼び出し側が保証する（照合・入口名の形の検査・門の入口の検証レイヤーは
     // 補助で、データ競合や束縛の契約までは保証しない）。内容は kernel が読む型（f32 か binary16）の
     // 行優先の列で、C だけが書かれる。
     // 要素ごとの加算の腕（`run_single_element_add_gpu_times`）では、固定のソースの入口が slot 0・1 を読み、
