@@ -5386,6 +5386,158 @@ mod render_draw_tests {
     }
 }
 
+/// 描画の投入の後の画素を読む device の要る試験が使う、期待の画素を求める部品と、その単体試験（TASK-843 のポインタ）。
+/// device にも Metal の API にも触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod render_pixel_expectation {
+    use super::DEFAULT_CLEAR_COLOR;
+
+    /// クリップ座標の 3 頂点。
+    pub(super) type Triangle = [[f32; 4]; 3];
+
+    /// 左下・右下・上の中央を頂点にする三角形。
+    pub(super) const TRIANGLE: Triangle = [
+        [-1.0, -1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ];
+
+    /// 三角形の中の画素の色。
+    const PAINTED: [u8; 4] = [255; 4];
+
+    /// 中心が辺からこの画素数より近い画素は、内と外を決めない。
+    const EDGE_MARGIN: f64 = 1.0 / 16.0;
+
+    /// 0 から 1 の色を 8 bit の unorm の画素にする。255 倍の端数が 1/2 に近い成分は、丸めの向きで値が割れるので受けない。
+    pub(super) fn unorm8(color: [f32; 4]) -> [u8; 4] {
+        color.map(|value| {
+            let scaled = f64::from(value) * 255.0;
+            assert!(
+                (scaled.fract() - 0.5).abs() > 0.1,
+                "ambiguous rounding: {value}"
+            );
+            scaled.round() as u8
+        })
+    }
+
+    /// 画素 `(x, y)` の中心が三角形の内なら `Some(true)`、外なら `Some(false)`、辺に近ければ `None`。
+    /// 画素の原点は左上で、クリップ座標の y は上向き。
+    fn covers(
+        triangle: &Triangle,
+        width: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+    ) -> Option<bool> {
+        let [a, b, c] = triangle.map(|[px, py, _, pw]| {
+            [
+                (f64::from(px / pw) + 1.0) / 2.0 * width as f64,
+                (1.0 - f64::from(py / pw)) / 2.0 * height as f64,
+            ]
+        });
+        let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+            (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+        };
+        let orientation = cross(a, b, c).signum();
+        let center = [x as f64 + 0.5, y as f64 + 0.5];
+        // 各辺の内側を正にした、中心までの距離の最小。
+        let distance = [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .map(|(from, to)| {
+                let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+                cross(from, to, center) * orientation / length
+            })
+            .fold(f64::INFINITY, f64::min);
+        (distance.abs() >= EDGE_MARGIN).then_some(distance > 0.0)
+    }
+
+    /// 1 画素 4 バイトで行の間を空けない `bytes` を、内と外が決まる画素について照らす。どれかの三角形の内は白、
+    /// どれの外でもある画素は `clear`。違えば、最初の画素の位置と値を返す。
+    pub(super) fn mismatch(
+        bytes: &[u8],
+        width: usize,
+        height: usize,
+        clear: [u8; 4],
+        triangles: &[Triangle],
+    ) -> Option<(usize, usize, [u8; 4])> {
+        assert_eq!(bytes.len(), width * height * 4);
+        let (pixels, _) = bytes.as_chunks::<4>();
+        pixels.iter().enumerate().find_map(|(at, &pixel)| {
+            let (x, y) = (at % width, at / width);
+            let covered: Vec<_> = triangles
+                .iter()
+                .map(|triangle| covers(triangle, width, height, x, y))
+                .collect();
+            let want = if covered.contains(&Some(true)) {
+                PAINTED
+            } else if covered.contains(&None) {
+                return None;
+            } else {
+                clear
+            };
+            (pixel != want).then_some((x, y, pixel))
+        })
+    }
+
+    #[test]
+    fn covers_uses_a_top_left_pixel_origin() {
+        for (x, y, want) in [
+            (32, 32, true),
+            (32, 1, true),
+            (0, 63, true),
+            (63, 63, true),
+            (0, 0, false),
+            (63, 0, false),
+            (0, 32, false),
+        ] {
+            assert_eq!(covers(&TRIANGLE, 64, 64, x, y), Some(want), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn covers_leaves_pixels_near_an_edge_undecided() {
+        // 左の辺は x = 32.53125 画素。列 32 の中心（32.5）は辺から 1/32 画素。
+        let left = 17.0 / 1024.0;
+        let triangle = [
+            [left, -1.0, 0.0, 1.0],
+            [1.0, -1.0, 0.0, 1.0],
+            [left, 1.0, 0.0, 1.0],
+        ];
+        assert_eq!(covers(&triangle, 64, 64, 32, 32), None);
+        assert_eq!(covers(&triangle, 64, 64, 31, 32), Some(false));
+        assert_eq!(covers(&triangle, 64, 64, 33, 32), Some(true));
+    }
+
+    #[test]
+    fn unorm8_gives_the_default_clear_color_pixel() {
+        assert_eq!(unorm8(DEFAULT_CLEAR_COLOR), [5, 5, 8, 255]);
+        assert_eq!(unorm8([0.25, 0.6, 0.8, 1.0]), [64, 153, 204, 255]);
+        assert_eq!(unorm8([0.75, 0.35, 0.05, 0.6]), [191, 89, 13, 153]);
+    }
+
+    #[test]
+    fn mismatch_reports_the_first_wrong_pixel() {
+        let clear = [1, 2, 3, 4];
+        let mut bytes = clear.repeat(16);
+        assert_eq!(mismatch(&bytes, 4, 4, clear, &[]), None);
+        assert_eq!(
+            mismatch(&bytes, 4, 4, clear, &[TRIANGLE]),
+            Some((1, 1, clear))
+        );
+        for (x, y) in (0..4).flat_map(|y| (0..4).map(move |x| (x, y))) {
+            if covers(&TRIANGLE, 4, 4, x, y) == Some(true) {
+                bytes[(y * 4 + x) * 4..][..4].copy_from_slice(&PAINTED);
+            }
+        }
+        assert_eq!(mismatch(&bytes, 4, 4, clear, &[TRIANGLE]), None);
+        bytes[0] = 9;
+        assert_eq!(
+            mismatch(&bytes, 4, 4, clear, &[TRIANGLE]),
+            Some((0, 0, [9, 2, 3, 4]))
+        );
+    }
+}
+
 /// 描画の投入の照らしの部品（`render_submit_request`・`check_render_buffers`・`check_render_targets`）の単体試験。
 /// device に触らない。
 #[cfg(all(test, feature = "graphics"))]
@@ -37261,7 +37413,7 @@ mod imp {
             }
 
             /// 描画先を `dst_offset` へ写して読み戻す。範囲の外が `GUARD` のままであることを照らし、写した範囲を返す。
-            fn copied(
+            pub(super) fn copied(
                 device: &MetalDevice,
                 target: &RenderTargetHandle,
                 byte_len: u64,
@@ -37659,6 +37811,146 @@ mod imp {
                 clear(&device, &target);
                 let bytes = copied(&device, &target, 64 * 64 * 4, 0);
                 assert!(bytes == CLEARED.repeat(64 * 64));
+            }
+        }
+
+        /// 描いた投入の後の描画先を写して読み、塗られない画素の値を照らす試験（TASK-843 のポインタ）。
+        mod pixels {
+            use super::super::super::render_pixel_expectation::{
+                TRIANGLE, Triangle, mismatch, unorm8,
+            };
+            use super::target_copies::copied;
+            use super::*;
+
+            /// 頂点関数は `points[id]` だけを読む。フラグメント関数は定数の色を返す。
+            const PIXEL_SHADERS: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                    return points[id];\n\
+                }\n\
+                fragment float4 white_fragment() { return float4(1.0); }\n\
+                fragment float4 red_fragment() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+
+            /// 既定の消去の色の `Rgba8Unorm` の画素。
+            const CLEARED: [u8; 4] = [5, 5, 8, 255];
+            const SIDE: u32 = 512;
+
+            fn graphics_device() -> MetalDevice {
+                let mut device = new_graphics_device();
+                // 512×512 の描画先の写し先は、既定の上限を超える。
+                device.limits.max_buffer_bytes = 1 << 23;
+                device
+            }
+
+            fn stage(entry_point: &str) -> PipelineInput<'_> {
+                PipelineInput::Msl {
+                    source: PIXEL_SHADERS,
+                    entry_point,
+                }
+            }
+
+            /// 深度の形式を持つ描画のパイプライン。
+            fn depth_tested(device: &MetalDevice, fragment: &str) -> PipelineHandle {
+                device
+                    .create_render_pipeline_with_depth(
+                        stage("bare_vertex"),
+                        stage(fragment),
+                        &BindingLayout::new(vec![0]),
+                        DepthFormat::Depth32Float,
+                    )
+                    .expect("render pipeline with depth")
+            }
+
+            /// `TRIANGLE` の x と y のまま、深度だけを `z` にした頂点バッファ。
+            fn points_at(device: &MetalDevice, z: f32) -> BufferHandle {
+                let handle = device.allocate(16 * 3, usage()).expect("vertex buffer");
+                let bytes: Vec<u8> = TRIANGLE
+                    .iter()
+                    .flat_map(|[x, y, _, w]| [*x, *y, z, *w])
+                    .flat_map(f32::to_ne_bytes)
+                    .collect();
+                device.upload(&handle, 0, &bytes).expect("upload");
+                handle
+            }
+
+            /// `encoder` を投入して待ち、描画先の全部の画素を読む。
+            fn submitted_pixels(
+                device: &MetalDevice,
+                encoder: RenderEncoder,
+                target: &RenderTargetHandle,
+                side: u32,
+            ) -> Vec<u8> {
+                wait(device, device.submit_render(encoder, &[]).expect("draw"));
+                copied(device, target, u64::from(side) * u64::from(side) * 4, 0)
+            }
+
+            fn check(bytes: &[u8], side: u32, clear: [u8; 4], triangles: &[Triangle]) {
+                let side = side as usize;
+                assert_eq!(mismatch(bytes, side, side, clear, triangles), None);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn draw_ex_leaves_unpainted_pixels_at_the_default_clear_color() {
+                let device = graphics_device();
+                let target = device
+                    .create_offscreen_target(SIDE, SIDE, PixelFormat::Rgba8Unorm)
+                    .expect("color target");
+                let mut encoder = color_encoder(&device, &target);
+                assert_eq!(
+                    device.draw_ex(
+                        &mut encoder,
+                        &pipeline(&device),
+                        &points_at(&device, 0.0),
+                        3,
+                        &[]
+                    ),
+                    Ok(())
+                );
+                let bytes = submitted_pixels(&device, encoder, &target, SIDE);
+                check(&bytes, SIDE, CLEARED, &[TRIANGLE]);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_depth_recording_uses_the_clear_color_and_a_far_depth_clear() {
+                let device = graphics_device();
+                // 深度の消去の値は 1.0、比較は `Less`、書き込みあり。
+                let (color, depth) = depth_targets(&device);
+                let mut encoder = device.create_render_encoder_with_depth(
+                    &color,
+                    &depth,
+                    [0.02, 0.02, 0.03, 1.0],
+                );
+                // 1 回目は、消去の値が 0.999 より大きいときだけ白を塗る。
+                // 2 回目の赤はその奥なので、深度を比べていれば塗られない。
+                for (fragment, z) in [("white_fragment", 0.999), ("red_fragment", 0.9995)] {
+                    let pipeline = depth_tested(&device, fragment);
+                    let points = points_at(&device, z);
+                    draw(&device, &mut encoder, &pipeline, &points);
+                }
+                let bytes = submitted_pixels(&device, encoder, &color, 64);
+                check(&bytes, 64, CLEARED, &[TRIANGLE]);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unpainted_pixels_take_a_non_default_clear_color() {
+                let device = graphics_device();
+                let pipeline = depth_tested(&device, "white_fragment");
+                let points = points_at(&device, 0.0);
+                for clear in [
+                    [0.25, 0.6, 0.8, 1.0],
+                    [0.75, 0.35, 0.05, 0.6],
+                    [0.0, 0.0, 0.0, 0.0],
+                ] {
+                    let (color, depth) = depth_targets(&device);
+                    let mut encoder =
+                        device.create_render_encoder_with_depth(&color, &depth, clear);
+                    draw(&device, &mut encoder, &pipeline, &points);
+                    let bytes = submitted_pixels(&device, encoder, &color, 64);
+                    check(&bytes, 64, unorm8(clear), &[TRIANGLE]);
+                }
             }
         }
 
