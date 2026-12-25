@@ -269,3 +269,17 @@ feature を付けない構成の出力に `small_matmul_device` は 0 回。こ�
 | 3/4 を祖先に持つ main の push の run | `50493816186` |
 | run の head | `97a4136f3771a10cb9928379a3be48e004433c14` |
 | 結論 | success |
+
+## 試験用の口で Native を外す指定（TASK-2173）
+
+feature `fault-injection` の下の `Exec::force_unsupported` は、`OpId::SmallMatmulF32`・`OpId::SmallMatmulF16` も受ける。記録時点の表と既存の節は書き換えない。
+
+| 点 | 今の値 |
+| -- | ------ |
+| 効き方 | 指定した型の入口と `query_route_small_matmul` だけ。型の 2 値は別々に指定する |
+| 指定した型の報告 | `native_reason` は `ForcedUnsupported`。`observed_level` は `query_ex` の実際の値 |
+| 指定していない型・4 操作 | 変わらない。4 操作の指定も小さな行列積の報告を変えない |
+| 経路 | `Native` を候補から外すだけで、`GpuEmulated`・`Cpu` の選び方は指定の無いときと同じ |
+| 判定の差し込み | `Exec::inject_denormal` は小さな行列積の 2 値を今までどおり受けない |
+
+確かめ方は `cargo test -p fandhe-silicon-exec --features fault-injection --test fault_injection_ports small_matmul`。

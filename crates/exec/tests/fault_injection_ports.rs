@@ -17,7 +17,8 @@ use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_exec::{
     AtomicAddOperands, DenormalInjection, Exec, F16FmaOperands, F32DenormalBasis,
     F32DenormalBehavior, OpId, OptIn, Outcome, Route, RouteReport, SEMANTICS_NOT_PRESERVABLE,
-    SubgroupSumF32Operands, SubgroupSumU32Operands, UnavailableReason,
+    SmallMatmulF16Operands, SmallMatmulF32Operands, SubgroupSumF32Operands, SubgroupSumU32Operands,
+    UnavailableReason,
 };
 
 const fn opt(g: bool, c: bool) -> OptIn {
@@ -619,4 +620,151 @@ fn ports_on_three_entry_ops_leave_reports_and_query_ex_untouched() {
         }
     }
     assert_eq!(dev.query_ex_calls(), 0);
+}
+
+const MATMUL_OPS: [OpId; 2] = [OpId::SmallMatmulF32, OpId::SmallMatmulF16];
+
+/// 形 (1, 1, 1) の小さな行列積の事前の問い合わせ。
+fn matmul_route(exec: &Exec<'_>, op: OpId, over: OptIn) -> RouteReport {
+    exec.query_route_small_matmul(op, Some(over), 1, 1, 1)
+        .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+}
+
+/// host の形・(1, 1, 1) で型ごとの入口を呼び、結果と出力を返す。
+fn matmul_entry(exec: &Exec<'_>, op: OpId, over: OptIn) -> (Outcome, [f32; 1]) {
+    let mut c = [7.0f32; 1];
+    let out = if op == OpId::SmallMatmulF32 {
+        let (a, b) = ([2.0f32], [3.0f32]);
+        exec.small_matmul_f32(
+            Some(over),
+            1,
+            1,
+            1,
+            SmallMatmulF32Operands::Host {
+                a: &a,
+                b: &b,
+                c: &mut c,
+            },
+        )
+    } else {
+        // f16 の 2.0 と 3.0。
+        let (a, b) = ([0x4000u16], [0x4200u16]);
+        exec.small_matmul_f16(
+            Some(over),
+            1,
+            1,
+            1,
+            SmallMatmulF16Operands::Host {
+                a: &a,
+                b: &b,
+                c: &mut c,
+            },
+        )
+    };
+    (out.unwrap_or_else(|e| panic!("{op:?}: {e:?}")), c)
+}
+
+#[test]
+fn force_on_small_matmul_applies_to_the_target_type_only() {
+    let dev = Scripted::answering(q(CapabilityLevel::S2, None));
+    for target in MATMUL_OPS {
+        let exec = Exec::deny_by_default(&dev).force_unsupported(target);
+        for over in [NONE, C_ONLY] {
+            let ctx = format!("target={target:?} {over:?}");
+            let r = matmul_route(&exec, target, over);
+            assert_eq!(r.route, (over == C_ONLY).then_some(Route::Cpu), "{ctx}");
+            assert_eq!(
+                r.native_reason,
+                Some(UnavailableReason::ForcedUnsupported),
+                "{ctx}"
+            );
+            assert_eq!(r.observed_level, Some(CapabilityLevel::S2), "{ctx}");
+            let (outcome, c) = matmul_entry(&exec, target, over);
+            match outcome {
+                Outcome::Ran { report } => {
+                    assert_eq!((report, c), (r, [6.0]), "{ctx}");
+                    assert_eq!(over, C_ONLY, "{ctx}");
+                }
+                Outcome::Unavailable { report } => {
+                    assert_eq!((report, c), (r, [7.0]), "{ctx}");
+                    assert_eq!(over, NONE, "{ctx}");
+                }
+            }
+            for other in MATMUL_OPS.into_iter().filter(|op| *op != target) {
+                let r = matmul_route(&exec, other, over);
+                assert_eq!(
+                    r.native_reason,
+                    Some(UnavailableReason::NativeShapesUnknown),
+                    "{ctx} {other:?}"
+                );
+            }
+        }
+        for op in OPS {
+            let exec = Exec::deny_by_default(&dev).force_unsupported(target);
+            let exec = if needs_judgment(op) {
+                inject(exec, op, &[Route::Native], DenormalInjection::Preserve)
+            } else {
+                exec
+            };
+            let r = route_of(&exec, op, None, &format!("{target:?} {op:?}"));
+            assert_eq!(r.route, Some(Route::Native), "{target:?} {op:?}");
+            assert_eq!(r.native_reason, None, "{target:?} {op:?}");
+        }
+    }
+}
+
+#[test]
+fn force_on_other_ops_leaves_small_matmul_reports_unchanged() {
+    let dev = Scripted::answering(q(CapabilityLevel::S2, None));
+    let plain = Exec::deny_by_default(&dev);
+    let forced = OPS
+        .into_iter()
+        .fold(Exec::deny_by_default(&dev), |e, op| e.force_unsupported(op));
+    for op in MATMUL_OPS {
+        for over in [NONE, C_ONLY] {
+            assert_eq!(
+                matmul_route(&forced, op, over),
+                matmul_route(&plain, op, over),
+                "{op:?} {over:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn forced_small_matmul_is_told_apart_from_a_chip_without_the_feature() {
+    let answers = [
+        (
+            q(
+                CapabilityLevel::Unsupported,
+                Some(UnsupportedReason::NotSupported),
+            ),
+            UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::NotSupported)),
+        ),
+        (
+            q(CapabilityLevel::S0, None),
+            UnavailableReason::CapabilityUnknown,
+        ),
+        (
+            q(CapabilityLevel::S2, None),
+            UnavailableReason::NativeShapesUnknown,
+        ),
+    ];
+    for (answer, unforced_reason) in answers {
+        let dev = Scripted::answering(answer);
+        for op in MATMUL_OPS {
+            let ctx = format!("{answer:?} {op:?}");
+            let plain = matmul_route(&Exec::deny_by_default(&dev), op, C_ONLY);
+            assert_eq!(plain.native_reason, Some(unforced_reason), "{ctx}");
+            let exec = Exec::deny_by_default(&dev).force_unsupported(op);
+            let forced = matmul_route(&exec, op, C_ONLY);
+            assert_eq!(
+                forced.native_reason,
+                Some(UnavailableReason::ForcedUnsupported),
+                "{ctx}"
+            );
+            assert_eq!(forced.observed_level, Some(answer.level), "{ctx}");
+            assert_eq!(forced.route, plain.route, "{ctx}");
+        }
+    }
 }

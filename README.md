@@ -116,7 +116,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-device-cpu-route.md` | 下-2 の device の buffer の CPU の経路の所在・device の buffer の `f16_fma`（3/4）・device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）・完了の条件の確かめ（4/4）・段の表（TASK-260） |
 | `docs/exec-no-route-ops.md` | 下-2 の計算の経路を持たない 2 つの入口・理由の値・報告の欄・試験の所在・公開の引数の型の走査・完了の条件の確かめ（TASK-927） |
 | `docs/exec-three-entries.md` | 下-2 の共有・レイトレーシング・統合メモリの 3 つの入口・報告の欄・定数 `SEMANTICS_NOT_PRESERVABLE`・期待を変えた試験・完了の条件の確かめ（TASK-926） |
-| `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171） |
+| `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171）・試験用の口で Native を外す指定（TASK-2173） |
 | `docs/upper-exec-ops.md` | 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方・完了の条件の確かめ（TASK-2398） |
 | `docs/upper-completion-errors.md` | 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397） |
 | `docs/sha256-hash.md` | SHA-256 の関数（TASK-471）の所在・振る舞い・対応するテスト・確かめ方 |

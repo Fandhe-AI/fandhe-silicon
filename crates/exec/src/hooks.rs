@@ -11,7 +11,7 @@ use crate::select::DenormalJudgment;
 /// 操作ごとの印の組。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Ports {
-    forced: [bool; 4],
+    forced: [bool; 6],
     injected: [[Option<DenormalInjection>; 3]; 4],
 }
 
@@ -30,6 +30,24 @@ const fn op_slot(op: OpId) -> Option<usize> {
         | OpId::UnifiedMemorySharing
         | OpId::SmallMatmulF32
         | OpId::SmallMatmulF16 => None,
+    }
+}
+
+/// `Native` を外す指定の添字。[`op_slot`] の 4 操作に小さな行列積の 2 値を足し、型ごとに別の添字にする。
+/// 判定の差し込みは小さな行列積を受けないので、添字を分ける。
+const fn forced_slot(op: OpId) -> Option<usize> {
+    match op {
+        OpId::SmallMatmulF32 => Some(4),
+        OpId::SmallMatmulF16 => Some(5),
+        OpId::F16Fma
+        | OpId::SubgroupSumU32
+        | OpId::SubgroupSumF32
+        | OpId::AtomicAdd
+        | OpId::IntegerDotProduct
+        | OpId::AtomicOutsideAdd
+        | OpId::ExternalInteropSharedMemory
+        | OpId::HardwareRayTracing
+        | OpId::UnifiedMemorySharing => op_slot(op),
     }
 }
 
@@ -54,7 +72,7 @@ pub(crate) fn judgment_of(j: DenormalInjection) -> DenormalJudgment {
 impl Ports {
     /// `op` に `Native` を候補に入れない印を付けた組を返す。
     pub(crate) fn with_forced(self, op: OpId) -> Self {
-        let Some(slot) = op_slot(op) else {
+        let Some(slot) = forced_slot(op) else {
             return self;
         };
         let mut forced = self.forced;
@@ -93,6 +111,6 @@ impl Ports {
 
     /// `op` に `Native` を候補に入れない印が付いているか。
     pub(crate) fn is_forced(self, op: OpId) -> bool {
-        op_slot(op).is_some_and(|slot| self.forced[slot])
+        forced_slot(op).is_some_and(|slot| self.forced[slot])
     }
 }
