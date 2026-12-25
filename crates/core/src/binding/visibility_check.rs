@@ -122,7 +122,7 @@ pub struct StageUse<'a> {
 }
 
 /// 段の表。契約のビットの小さい順。
-const STAGES: [(ShaderStageSet, &str); 9] = [
+pub(super) const STAGES: [(ShaderStageSet, &str); 9] = [
     (ShaderStageSet::VERTEX, "VERTEX"),
     (ShaderStageSet::FRAGMENT, "FRAGMENT"),
     (ShaderStageSet::COMPUTE, "COMPUTE"),

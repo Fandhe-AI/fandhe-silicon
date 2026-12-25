@@ -141,7 +141,7 @@ fn single_buffer_kind(
     declaration: &BindingDeclaration,
 ) -> Result<&BufferBindingType, ContractError> {
     match &declaration.ty {
-        BindingType::Buffer { ty } if declaration.count.is_none() => Ok(ty),
+        BindingType::Buffer { ty, .. } if declaration.count.is_none() => Ok(ty),
         BindingType::Buffer { .. } => Err(refused(
             declaration.binding,
             "is declared as an array and cannot take a single buffer",
