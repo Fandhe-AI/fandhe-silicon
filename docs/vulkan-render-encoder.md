@@ -44,7 +44,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 描画先 | 色の世代と識別子 | 色と深度の世代と識別子 |
 
 - 識別子は device ごとに 1 から増え、再利用しない
-- Vulkan の command buffer は作らず、下位の API を呼ばない
+- Vulkan の command buffer は作らず、描画の下位の API を呼ばない（ロストの確認は fence の状態を取得することがある）
 - 記録先は描画先の寿命を延ばさない。`destroy_offscreen_target` は、記録先が指す描画先もその場で解放する
 
 ## 記録先の破棄
@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 使う操作
 
-`draw`・`submit_render` などの、記録先を受ける操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令は、どこからも呼ばれない。
+`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
 
 ## device に触らない試験
 
@@ -83,7 +83,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder::device_tests -- --ignored --test-threads=1
 ```
 
-`#[ignore]` の付いた 4 本。どれも公開の口から記録先を作り、画素は見ない。
+`#[ignore]` の付いた 8 本。どれも公開の口から記録先を作り、画素は見ない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -91,6 +91,10 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | `rejected_encoders_hold_the_value_and_take_no_id` | 別の device・破棄した描画先・種類の違い・大きさの違い・0〜1 を外れた深度の消去の値で、記録先が識別子 0 と拒否の値を持ち、表が空のまま。その後に作る記録先の識別子は 1。識別子が尽きたら `BackendFailure` で、表に足さない |
 | `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。`submit_render` は `Unsupported` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
 | `after_a_simulated_loss_both_entry_points_hold_device_lost` | 模擬のロストの後は、2 つの口とも `DeviceLost` を持つ記録先を返し、表に足さない（feature `fault-injection`） |
+| `draw_and_draw_ex_record_in_call_order` | `draw`・`draw_ex` が、呼んだ順に、パイプライン・頂点バッファ・頂点の数・定数を記録先に覚える |
+| `rejected_draws_record_nothing_and_leave_the_encoder_usable` | 別の device の値・拒否の値を持つ記録先・表に無い値・世代の違うバッファ・用途・定数・頂点の数・深度の有無の違いで失敗し、何も覚えず、記録先は使える。前の照らしの失敗が先に返る |
+| `draw_stops_at_the_vertex_buffer_capacity_of_a_pipeline` | 1 つのパイプラインが使う別々の頂点バッファが上限を超えると `CapacityExceeded`。使っている組は足せる |
+| `after_a_simulated_loss_draw_and_draw_ex_return_device_lost` | 模擬のロストの後は、`draw`・`draw_ex` が `DeviceLost` を返し、何も覚えない（feature `fault-injection`） |
 
 ## 完了の条件の確かめ（6/6）
 

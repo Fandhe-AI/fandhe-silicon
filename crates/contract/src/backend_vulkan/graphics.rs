@@ -1,7 +1,7 @@
 //! Vulkan の背後実装の描画の口（`GraphicsOps`）。feature `graphics` で有効になる。
 //!
 //! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄と、描画パイプラインの作成（本体は
-//! `render_pipeline`）と、記録先の作成（本体は `render_encoder`）を行う。描画・投入・写しの操作は、引数を見ずに `Unsupported` を返す。
+//! `render_pipeline`）と、記録先の作成と `draw`・`draw_ex` の記録（本体は `render_encoder`）を行う。ほかの描画の操作と投入・写しは、引数を見ずに `Unsupported` を返す。
 //!
 //! 描画先は 2 次元・1 mip・1 層・1 サンプルの image と、それだけに結び付けた `DEVICE_LOCAL` のメモリと、全体を指す view の組。
 //! 表はバッファの表と同じ錠（`Buffers` の `targets`）の中に置き、`maxMemoryAllocationCount` の照らしはバッファの確保と同じ判定を使う。
@@ -448,6 +448,7 @@ fn create_and_register(
         .zip(created.into_iter().zip(specs))
         .map(|(id, (raw, spec))| {
             let facts = TargetFacts {
+                format: spec.format.as_raw(),
                 width: spec.width,
                 height: spec.height,
                 depth: spec.depth,
@@ -706,7 +707,8 @@ impl VulkanDevice {
 }
 
 /// 描画先の作成と破棄を行う。描画パイプラインの作成の 2 つは `make_render_pipeline` が入力と生成の門を照らしてから作る。
-/// 記録先の作成の 2 つは `make_render_encoder` が描画先を照らして表に入れる。ほかの操作は引数を見ずに `Unsupported` を返す。
+/// 記録先の作成の 2 つは `make_render_encoder` が描画先を照らして表に入れる。`draw`・`draw_ex` は `record_draw` が照らして記録先の
+/// 表に覚える。ほかの操作は引数を見ずに `Unsupported` を返す。
 impl GraphicsOps for VulkanDevice {
     fn create_render_pipeline(
         &self,
@@ -796,7 +798,8 @@ impl GraphicsOps for VulkanDevice {
         }
     }
 
-    /// 色の描画先の記録先を作る。消去の色は `DEFAULT_CLEAR_COLOR`。下位の API は呼ばない。
+    /// 色の描画先の記録先を作る。消去の色は `DEFAULT_CLEAR_COLOR`。描画の下位の API は呼ばない（ロストの確認は fence の状態を
+    /// 取得することがある）。
     ///
     /// 失敗は返す記録先が値として持つ。ロストの後は `DeviceLost`、別の device の描画先は `DeviceMismatch`、表に無い描画先と
     /// 深度の描画先は `InvalidArgument`、識別子が尽きたときは `BackendFailure`。
@@ -827,25 +830,40 @@ impl GraphicsOps for VulkanDevice {
         })
     }
 
+    /// 定数なしの `draw_ex` と同じ記録。頂点の段が定数を読むパイプラインは `InvalidArgument`。
     fn draw(
         &self,
-        _encoder: &mut RenderEncoder,
-        _pipeline: &PipelineHandle,
-        _vertex_buffer: &BufferHandle,
-        _vertex_count: u32,
+        encoder: &mut RenderEncoder,
+        pipeline: &PipelineHandle,
+        vertex_buffer: &BufferHandle,
+        vertex_count: u32,
     ) -> Result<(), ContractError> {
-        Err(unsupported("draw"))
+        self.record_draw("draw", encoder, pipeline, vertex_buffer, vertex_count, &[])
     }
 
+    /// インデックスなしの描画を 1 回分、記録先に覚える。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得する
+    /// ことがある）。
+    ///
+    /// 定数は `slot` の昇順に並べて連結する。ロストの後は `DeviceLost`、記録を持たないビルドは `Unsupported`、別の device の
+    /// 値は `DeviceMismatch`、記録先が持つ拒否の値があればその値、表に無い値・用途に `STORAGE` の無いバッファ・定数の形・
+    /// 定数の不足と超過・頂点の数がバッファに収まらないこと・描画先とパイプラインの形式の違いは `InvalidArgument`、
+    /// 1 つのパイプラインが使う別々の頂点バッファが上限を超えると `CapacityExceeded`。失敗したときは何も覚えない。
     fn draw_ex(
         &self,
-        _encoder: &mut RenderEncoder,
-        _pipeline: &PipelineHandle,
-        _vertex_buffer: &BufferHandle,
-        _vertex_count: u32,
-        _vertex_constants: &[ConstantBinding<'_>],
+        encoder: &mut RenderEncoder,
+        pipeline: &PipelineHandle,
+        vertex_buffer: &BufferHandle,
+        vertex_count: u32,
+        vertex_constants: &[ConstantBinding<'_>],
     ) -> Result<(), ContractError> {
-        Err(unsupported("draw_ex"))
+        self.record_draw(
+            "draw_ex",
+            encoder,
+            pipeline,
+            vertex_buffer,
+            vertex_count,
+            vertex_constants,
+        )
     }
 
     fn set_pipeline(
@@ -1760,15 +1778,22 @@ mod tests {
             .map(|(id, entry)| (*id, entry.raw.image.as_raw(), entry.generation))
             .collect();
         assert_eq!(entries, [(5, 1, 9), (6, 2, 9)]);
-        let facts = |depth| TargetFacts {
+        let facts = |format: vk::Format, depth| TargetFacts {
+            format: format.as_raw(),
             width: 1280,
             height: 720,
             depth,
         };
         let table = &buffers.targets;
-        assert_eq!(table.facts(9, 5), Some(facts(None)));
+        assert_eq!(
+            table.facts(9, 5),
+            Some(facts(vk::Format::R8G8B8A8_UNORM, None))
+        );
         let depth = config(DepthFormat::Depth32Float);
-        assert_eq!(table.facts(9, 6), Some(facts(Some(depth))));
+        assert_eq!(
+            table.facts(9, 6),
+            Some(facts(vk::Format::D32_SFLOAT, Some(depth)))
+        );
         assert_eq!(table.facts(8, 5), None);
         assert_eq!(table.facts(9, 7), None);
     }
@@ -1862,6 +1887,7 @@ mod tests {
                     },
                     generation: 1,
                     facts: TargetFacts {
+                        format: vk::Format::R8G8B8A8_UNORM.as_raw(),
                         width: 1,
                         height: 1,
                         depth: None,
