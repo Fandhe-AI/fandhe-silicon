@@ -81,6 +81,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_vulkan/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/shader_arith.rs",
         source: include_str!("../src/backend_vulkan/shader_arith.rs"),
         expected: UnsafeCounts::ZERO,
