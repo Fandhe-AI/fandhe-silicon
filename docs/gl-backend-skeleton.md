@@ -69,12 +69,13 @@
 
 ## GL の関数の表と印
 
-`crates/contract/src/backend_gl/gl.rs` にある（TASK-2587 のポインタ）。
+`crates/contract/src/backend_gl/gl.rs` にある（TASK-2587・TASK-2607 のポインタ）。
 
 | 型 | 事実 | 試験（`backend_gl::gl::tests`） |
 | -- | ---- | ---- |
-| `Functions` | GL の関数ポインタ 3 つ（`glGetString`・`glGetStringi`・`glGetIntegerv`）の表。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
+| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つを持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
 | `Current` | このスレッドで context が current であることの印。`unsafe fn` の `new` で作り、`Send` でも `Sync` でもない。drop で、渡された `HoldsCurrent` の値を捨てる | `the_mark_stays_on_its_thread`・`dropping_the_mark_releases_the_holder` |
+| `VertexArray`・`Buffer`・`Framebuffer` | 作った物の名前。0 は持てない。複製できず、消す関数が値で受ける。落としても物は消えない | `driver_objects_pass_their_names_and_data`・`a_zero_name_is_no_object` |
 | `IntegerName` | 整数の問い合わせの名前。値を 1 つだけ書く名前の定数だけを持ち、ほかの番号からは作れない | `driver_integer_is_zero_when_nothing_is_written` |
 
 - 文字列は写して返す。null は `None`、UTF-8 でない並びは置き換える
@@ -94,6 +95,7 @@
 - 失敗は、呼び出しの名前と回（毎回か、何回目か）で差し込む。失敗した呼び出しは値を作らず、番号を返す
 - `Simulation::unused_failures` は、1 回も当たらなかった失敗を返す
 - 値の表に無い整数を読むと panic する
+- 物を作る呼び出しに失敗を差し込むと、名前が 0 のときと同じになる。`glGetError` に差し込むと、差し込んだ番号がエラーとして読まれる（`gl::tests::simulated_objects_are_logged_with_their_arguments`）
 - `Values::record_lines` は `gl-env: <欄>=<値>` の行を返す。`source` の行が `simulated` か `recorded:<名前>` になる
 - 呼び出しの名前を足すときは `calls!` に 1 行足す。`each_call_fails_alone` が一覧の全部を回る
 
@@ -106,7 +108,7 @@
 | すること | 使うもの | 試験（`backend_gl` の下） |
 | -------- | -------- | ---- |
 | 版・拡張・整数の値を決める | `Values`・`GlValues` の表。`..SAMPLE.gl` で一部の欄だけを替える | `values::tests::every_combination_of_version_and_extensions_is_returned` |
-| GL のエラー・sync object の状態・query の結果を決める | `Simulation::answering(呼び出し, 値の並び)`。`Simulation::answer` が渡した順に 1 つずつ返し、残りが無ければ panic する | `simulation::tests::answers_are_returned_in_order_for_each_call`・`a_missing_answer_is_not_zero` |
+| GL のエラー・作った物の名前・sync object の状態・query の結果を決める | `Simulation::answering(呼び出し, 値の並び)`。`Simulation::answer` が渡した順に 1 つずつ返し、残りが無ければ panic する | `simulation::tests::answers_are_returned_in_order_for_each_call`・`a_missing_answer_is_not_zero` |
 | 呼び出しを失敗させる | `Simulation::failing(呼び出し, 回, 番号)`。失敗した呼び出しは値を使わない | `simulation::tests::a_failed_call_keeps_its_answer` |
 | 模擬の印を作る | `Current::simulated(模擬, 値, Box::new(NoContext))` | `checks::tests::the_calls_of_the_gl_functions_match_the_table` |
 | 1 つの操作の間の呼び出しだけを取り出す | `Simulation::during(操作)` | `checks::tests::only_the_calls_of_the_operation_are_returned` |
