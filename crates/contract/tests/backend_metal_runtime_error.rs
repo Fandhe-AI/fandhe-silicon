@@ -1,5 +1,5 @@
-//! Metal の背後実装の device に実行時エラーの差し込みを仕込み、失敗にした投入の `wait_blocking`・`poll`・`poll_ex` を
-//! 公開の `Device` から照らす試験（TASK-280 のポインタ）。
+//! Metal の背後実装の device に実行時エラーの差し込みを仕込み、失敗にした投入の `wait_blocking`・`poll`・`poll_ex`・
+//! `gpu_timing` を公開の `Device` から照らす試験（TASK-280・TASK-596 のポインタ）。
 //!
 //! どの試験も device に触るので ignore の属性を付ける。macOS 以外では 0 件になる。
 //! どの試験も本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
@@ -11,7 +11,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, FailureClass};
-use fandhe_silicon_core::execution::SubmitToken;
+use fandhe_silicon_core::execution::{GpuTiming, SubmitToken};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::memory::BufferUsage;
 use std::sync::mpsc;
@@ -224,5 +224,47 @@ fn each_failed_submission_keeps_its_own_description_after_reclaim() {
             assert_eq!(queue.poll_ex(ok), CompletionStateEx::Complete);
             assert_eq!(queue.wait_blocking(ok, None), Ok(()));
         }
+    });
+}
+
+// TASK-596
+/// 仕込みで失敗にした投入の `gpu_timing` は、終わった後・`wait_blocking` が失敗を返した後・別の投入で回収を進めた後の
+/// どれでも `Unavailable`。次の投入の `gpu_timing` は `Available` で、終了が開始以上。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn gpu_timing_of_an_armed_failure_is_unavailable_and_the_next_submission_is_timed() {
+    within(|| {
+        let device = new_device();
+        let queue = device.queue();
+        arm(device.as_ref());
+        let failed = submit_empty(device.as_ref());
+
+        // `gpu_timing` は回収しないので、ここで見る値は回収の前のもの。終わらなければ `within` の上限で失敗する。
+        let settled = loop {
+            match queue.gpu_timing(failed) {
+                GpuTiming::Pending => std::thread::sleep(Duration::from_millis(1)),
+                other => break other,
+            }
+        };
+        assert_eq!(settled, GpuTiming::Unavailable);
+
+        assert_eq!(queue.wait_blocking(failed, None), Err(injected_failure()));
+        assert_eq!(queue.gpu_timing(failed), GpuTiming::Unavailable);
+
+        let next = submit_empty(device.as_ref());
+        assert_eq!(queue.wait_blocking(next, None), Ok(()));
+        let timing = queue.gpu_timing(next);
+        assert!(
+            matches!(
+                timing,
+                GpuTiming::Available { start_seconds, end_seconds } if end_seconds >= start_seconds
+            ),
+            "{timing:?}"
+        );
+
+        assert_eq!(queue.poll_ex(next), CompletionStateEx::Complete);
+        assert_eq!(queue.wait_blocking(failed, None), Err(injected_failure()));
+        assert_eq!(queue.gpu_timing(failed), GpuTiming::Unavailable);
+        assert_eq!(queue.gpu_timing(next), timing);
     });
 }
