@@ -60,7 +60,7 @@ adapter を出すと決めた後に、拡張の一覧、`GL_RENDERER`・`GL_VEND
 | `name`・`driver_info` | `GL_RENDERER` と `GL_VERSION` の文字列そのまま | `the_name_and_the_driver_info_are_the_strings_as_they_are` |
 | `vendor` | 小文字にした `GL_VENDOR` に含まれる語を表の順に探し、最初に当たった語の番号。どれも含まなければ 0 | `the_vendor_number_follows_the_first_word_in_the_table_order` |
 | `device_type` | 小文字にした `GL_RENDERER` か `GL_VENDOR` に統合 GPU の語があれば `IntegratedGpu`、無くて `GL_RENDERER` に CPU の実装の語があれば `Cpu`、どちらも無ければ `Other` | `the_device_type_follows_the_words_of_the_renderer`・`two_vendors_are_integrated_whatever_the_renderer_is` |
-| 隠されていない文字列 | 拡張の一覧に `WEBGL_debug_renderer_info` があれば、`GL_RENDERER`・`GL_VENDOR` の代わりに `UNMASKED_RENDERER_WEBGL`・`UNMASKED_VENDOR_WEBGL` を読む。一覧を読めなければ代えない | `the_unmasked_strings_are_used_only_with_the_extension` |
+| 隠されていない文字列 | ふつうは `GL_RENDERER`・`GL_VENDOR` を読む。拡張の一覧に `WEBGL_debug_renderer_info`（WebGL の拡張）が在るときだけ、代わりに `UNMASKED_RENDERER_WEBGL`・`UNMASKED_VENDOR_WEBGL` を読む。一覧を読めなければ代えない | `the_unmasked_strings_are_used_only_with_the_extension` |
 | 読めない文字列 | null なら、その欄だけが `ReadFailed`。種別は残りの文字列で決める | `a_null_string_fails_only_its_own_field` |
 | UTF-8 でない文字列 | `name`・`driver_info` は、置き換えずに `ReadFailed`。語は、読める部分で探す | `bytes_that_are_not_utf8_are_not_replaced_in_a_value` |
 | ほかの欄 | `Unavailable(NoSource)` | `the_name_and_the_driver_info_are_the_strings_as_they_are` |

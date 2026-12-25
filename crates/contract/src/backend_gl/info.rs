@@ -61,7 +61,8 @@ const INTEGRATED: [&str; 24] = [
 /// `GL_RENDERER` に含まれれば CPU の実装と答える語。
 const SOFTWARE: [&str; 3] = ["mesa offscreen", "swiftshader", "llvmpipe"];
 
-/// 隠されていない `GL_VENDOR` と `GL_RENDERER` を読める拡張。
+/// 隠されていない `GL_VENDOR` と `GL_RENDERER` を読める拡張。WebGL の拡張なので、WebGL でない GL の一覧には普通は載らず、
+/// そのときは `GL_VENDOR` と `GL_RENDERER` をそのまま読む。
 const UNMASKED: &str = "WEBGL_debug_renderer_info";
 
 /// adapter の情報を読む。読めない文字列は、その欄だけを `ReadFailed` にする。
@@ -83,7 +84,8 @@ pub(super) fn read(gl: &Current<'_>) -> AdapterInfo {
     info
 }
 
-/// 名前とベンダーを読む問い合わせ。拡張の一覧に `UNMASKED` があれば、隠されていない方を選ぶ。
+/// 名前とベンダーを読む問い合わせ。ふつうは `GL_RENDERER` と `GL_VENDOR`。拡張の一覧に `UNMASKED` の名前がそのまま
+/// 在るときだけ、隠されていない方を選ぶ。
 fn names(gl: &Current<'_>) -> (StringName, StringName) {
     let extensions = gl.extensions().unwrap_or_default();
     if extensions.iter().any(|name| name == UNMASKED) {
