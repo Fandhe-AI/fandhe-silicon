@@ -594,6 +594,16 @@ mod tests {
         assert_eq!(fixture.source.simulation.log(), []);
     }
 
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn a_graphics_request_opens_with_the_feature() {
+        let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
+        let device = fixture.open_with(Profile::Graphics, DeviceOwnership::ProductIndependent);
+        assert!(device.is_ok());
+        drop(device);
+        fixture.assert_all_used();
+    }
+
     #[test]
     fn the_device_describes_itself_and_keeps_the_context_alive() {
         let fixture = Fixture::new(named(2).answering(GET_ERROR, &[0, 0]));
