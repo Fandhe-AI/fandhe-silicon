@@ -228,3 +228,46 @@ cargo test -p fandhe-silicon-core --features test-support,sync-request --test ca
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib instance_custom_port_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --test backend_metal_instance_custom_ports -- --ignored
 ```
+
+## 完了の条件の確かめ（追加の 3/3）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+時点のコミット: `2c1aaa2f`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 4 つの鍵の値（core） | `cargo test -p fandhe-silicon-core --features test-support,sync-request --test capability_instance_custom_ports`。名前は `keys_and_values_are_decided`・`keys_are_distinct_and_outside_key_lists`・`values_pass_the_common_capability_rules`・`check_accepts_the_decided_table_through_dyn`・`check_accepts_the_stub_device_for_every_profile_and_ownership`・`existing_custom_port_checks_are_unchanged`・`check_rejects_each_missing_row_that_returns_s0`・`check_rejects_each_wrong_value`・`check_rejects_query_and_query_ex_disagreeing`・`check_rejects_query_only_implementations` | `test result: ok. 10 passed; 0 failed; 0 ignored` |
+| 2 | 4 つの鍵の値（Metal の分岐） | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib instance_custom_port_tests`、同じ形に `graphics` を足した組。名前は `instance_custom_ports_return_the_fixed_value_for_every_capture_and_probe`・`instance_custom_ports_are_outside_every_key_list_table_probe_and_ledger`・`instance_custom_ports_pass_the_common_check`・`neighbouring_ports_keep_their_values` | 2 組とも `test result: ok. 4 passed; 0 failed` |
+| 3 | adapter と instance を戻す関数 | `cargo test -p fandhe-silicon-core --features test-support,sync-request --test instance_traits -- a_user_adapter_returns_only_to_its_own_type a_user_instance_returns_only_to_its_own_type an_instance_with_a_user_surface_type_returns_to_its_own_type`、`cargo test -p fandhe-silicon-core --doc --features sync-request instance` | 試験は `3 passed; 0 failed`。doctest（名前に `instance` を含むもの）は `32 passed; 0 failed` と `compile fail` の `5 passed; 0 failed`。`instance::as_custom_adapter`・`instance::as_custom_instance` は `ok` |
+| 4 | 束ねた instance と adapter | `cargo test -p fandhe-silicon-contract --features contract-core --lib -- bundled_adapters_do_not_return_to_a_user_type a_bundled_instance_returns_only_to_its_own_type` | `test result: ok. 2 passed; 0 failed` |
+| 5 | `#[ignore]` 付きの試験の宣言 | `crates/contract/tests/backend_metal_instance_custom_ports.rs` で `grep -c '^#\[test\]'`、`grep -c '^#\[ignore'`。名前は `instance_custom_ports_return_the_fixed_value_over_the_public_api`・`instance_custom_ports_are_absent_from_every_query_list`・`a_user_instance_and_adapter_return_to_their_types_and_create_a_metal_device` | `#[test]` は 3、`#[ignore` は 3（`--ignored` は付けていない） |
+| 6 | unsafe と依存の差 0 | 2 つの squash（`0bd1bddd`・`91ecf71d`）それぞれで `git diff -U0 <c>^ <c> -- '*.rs'` からコメント行を除き `unsafe` を数える。`git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'`。`crates/contract/Cargo.toml` の足した行 | `unsafe` は 2 つとも 0。依存の側の差は `91ecf71d` の `crates/contract/Cargo.toml` の `[[test]]` の 1 節（`backend_metal_instance_custom_ports`、`required-features = ["backend-metal", "sync-request", "test-support"]`）だけ。`0bd1bddd` は出力なし |
+| 7 | main の push の CI | `gh run view 51690376002 --json conclusion,headSha,event,jobs`。headSha は `91ecf71d` そのもの | run 51690376002 の event `push`、conclusion `success`、headSha `91ecf71daddc099baea0d3608930f1e377ab5b8e`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`make check (editorconfig-checker + shellcheck)`・`wasm32 build + size + node (ubuntu-24.04-arm)`・`hook script tests`（ubuntu-latest・macos-latest）・`ci-complete` が `success`。`PR title (Conventional Commits)` は `skipped` |
+
+表の名前の出力（`git grep -n -e 'fn <名前>(' … 2c1aaa2f -- crates/core/tests/capability_instance_custom_ports.rs crates/core/tests/instance_traits.rs crates/contract/src/backend_metal.rs crates/contract/src/instance/tests.rs crates/contract/tests/backend_metal_instance_custom_ports.rs`）。
+
+```text
+2c1aaa2f:crates/contract/src/backend_metal.rs:11153:    fn instance_custom_ports_return_the_fixed_value_for_every_capture_and_probe() {
+2c1aaa2f:crates/contract/src/backend_metal.rs:11175:    fn instance_custom_ports_are_outside_every_key_list_table_probe_and_ledger() {
+2c1aaa2f:crates/contract/src/backend_metal.rs:11221:    fn instance_custom_ports_pass_the_common_check() {
+2c1aaa2f:crates/contract/src/backend_metal.rs:11260:    fn neighbouring_ports_keep_their_values() {
+2c1aaa2f:crates/contract/src/instance/tests.rs:1636:fn bundled_adapters_do_not_return_to_a_user_type() {
+2c1aaa2f:crates/contract/src/instance/tests.rs:1652:fn a_bundled_instance_returns_only_to_its_own_type() {
+2c1aaa2f:crates/contract/tests/backend_metal_instance_custom_ports.rs:117:fn instance_custom_ports_return_the_fixed_value_over_the_public_api() {
+2c1aaa2f:crates/contract/tests/backend_metal_instance_custom_ports.rs:131:fn instance_custom_ports_are_absent_from_every_query_list() {
+2c1aaa2f:crates/contract/tests/backend_metal_instance_custom_ports.rs:148:fn a_user_instance_and_adapter_return_to_their_types_and_create_a_metal_device() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:50:fn keys_and_values_are_decided() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:71:fn keys_are_distinct_and_outside_key_lists() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:91:fn values_pass_the_common_capability_rules() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:101:fn check_accepts_the_decided_table_through_dyn() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:108:fn check_accepts_the_stub_device_for_every_profile_and_ownership() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:132:fn existing_custom_port_checks_are_unchanged() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:144:fn check_rejects_each_missing_row_that_returns_s0() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:158:fn check_rejects_each_wrong_value() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:202:fn check_rejects_query_and_query_ex_disagreeing() {
+2c1aaa2f:crates/core/tests/capability_instance_custom_ports.rs:227:fn check_rejects_query_only_implementations() {
+2c1aaa2f:crates/core/tests/instance_traits.rs:325:fn a_user_adapter_returns_only_to_its_own_type() {
+2c1aaa2f:crates/core/tests/instance_traits.rs:341:fn a_user_instance_returns_only_to_its_own_type() {
+2c1aaa2f:crates/core/tests/instance_traits.rs:354:fn an_instance_with_a_user_surface_type_returns_to_its_own_type() {
+```
