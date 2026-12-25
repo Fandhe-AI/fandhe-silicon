@@ -29,7 +29,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `var`（モジュール） | `@group(0)` の `var<storage>`（`bool` を含まない型。実行時の長さの配列と、末尾にそれを持つ構造体を含む）と `var<private>` |
 | 関数 | 入口点と、そこから届く利用者の関数 |
 | 仮引数 | 入口は `@builtin` が `workgroup_id`・`local_invocation_id`・`num_workgroups`・`global_invocation_id`・`local_invocation_index`。利用者の関数は「型」の値 |
-| 文 | `let`・`var`・`const`・`const_assert`・`=`・`+=`・`-=`・`*=`・`/=`・`%=`・`<<=`・`>>=`・`&=`・`\|=`・`^=`・`++`・`--`・`_ =`・利用者の関数の呼び出し・利用者の関数の `return 式;` |
+| 文 | `let`・`var`・`const`・`const_assert`・`=`・`+=`・`-=`・`*=`・`/=`・`%=`・`<<=`・`>>=`・`&=`・`\|=`・`^=`・`++`・`--`・`_ =`・利用者の関数の呼び出し・`return`・`if`（`else if`・`else`）・`switch`・`loop`（`continuing`・`break if`）・`for`・`while`・`break`・`continue` |
 | 式 | 定数式と `override` の式、名前、括弧、利用者の関数の呼び出し、単項の `-`・`!`・`~`、二項の `+`・`-`・`*`・`/`・`%`（整数）・`<<`・`>>`・`&`・`\|`・`^`・`&&`・`\|\|` と比較、成分・メンバー・入れ替え、添字、実行時の `f32` のスカラー 1 つから `i32`・`u32` への変換 |
 
 `f32` の `%`、ほかの型の変換、`bitcast`、組み込みの関数は断る。
@@ -61,7 +61,36 @@ private spec 側の記録に従う（ポインタのみ）。
 - 呼び出しの引数は左から順に一時の変数に置いてから呼ぶ。返り値も一時の変数に置く
 - ベクトルの組み込み値は、丸ごと・入れ替え・添字も受ける。`global_invocation_id` は `blockIdx * blockDim + threadIdx`
 - 変換の手数は 1,048,576、出力は 1,048,576 バイトが上限。超えると固定の句で断る
-- 関数の中の行の順は WGSL の文の順。同じ `ValidatedCompute` を何度変換しても同じ文字列になる
+- 関数の中の行の順は WGSL の文の順。`for` の更新は本体の後に出し、`continuing` がある `loop` は本体の直下の `let`・`var` の宣言を本体の前に出す。同じ `ValidatedCompute` を何度変換しても同じ文字列になる
+
+## 条件と繰り返し
+
+| WGSL | 出力の形 |
+| ---- | -------- |
+| `if`・`else` | `if (c) {`・…・`} else {`・…・`}` |
+| `else if` がある `if` | `bool p = !c0;`・`if (c0) {…}`・節ごとに `if (p) {`・`<条件の行>`・`p = !c1;`・`if (c1) {…}`・`}`・最後の `else` は `if (p) {…}`。節は入れ子にならない |
+| `switch` | 選択子は 1 回だけ評価する。`switch (t) {` の中に、`case <値>:`・`default:` を WGSL の順に並べ、節ごとに `{`・本体・`break;`・`}` |
+| `loop`・`for`・`while` | 下の枠 |
+| 繰り返しの直下の `break` | `m = 1u;`・`break;` |
+| 繰り返しの直下の `continue` | `break;` |
+| `switch` の中の `break` | `break;` |
+| `switch` の中の `continue` | `m = 2u;`・`break;`。`switch` の直後に `if (m == 2u) {`・`break;`・`}`（入れ子の `switch` は、それぞれの直後） |
+| `return;`・`return 式;` | `return;`・`return <値>;` |
+
+- 繰り返しの枠は、次の順の行。`for` の初期化は枠の前に 1 回出る
+    1. `unsigned long long r = 18446744073709551615ull;`・`while (true) {`
+    2. `if (r == 0ull) {`・`break;`・`}`・`r = r - 1ull;`
+    3. `for`・`while` の条件の行と `if (!c) {`・`break;`・`}`
+    4. `unsigned int m = 0u;`・`do {`・本体・`} while (false);`
+    5. `if (m == 1u) {`・`break;`・`}`
+    6. `continuing` の本体か `for` の更新
+    7. `break if` の条件の行と `if (c) {`・`break;`・`}`
+    8. `}`
+- どの繰り返しも、`bounds_checks` によらず、残りの回数が 0 になると抜ける。条件の行は繰り返しの中にあり、毎回評価する
+- `switch` の選択子と `case` の型は、共通の型にそろえる（抽象なら具体化した型）
+- `continuing` がある `loop` は、本体の直下の `let`・`var` を `do {` の前に 0 で宣言し、元の位置には代入を出す（`continue` が宣言を飛び越えた回は 0 を読む）
+- 値を返す関数の本体の最後の文が `return` でないときは、末尾に `return <0>;`（まとまりは `return {};`）を出す
+- 裸の複文 `{ }` は断る
 
 ## 添字の照らし
 
