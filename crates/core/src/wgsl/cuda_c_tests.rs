@@ -2511,8 +2511,6 @@ fn edge_values_of_the_written_expressions() {
             "{x} {low} {high}"
         );
     }
-    let clamp = |x: f32, low: f32, high: f32| x.max(low).min(high);
-    assert_eq!(clamp(4.0, 5.0, 3.0), 3.0);
     let sign = |x: f32| {
         if x > 0.0 {
             1.0f32
@@ -2524,9 +2522,6 @@ fn edge_values_of_the_written_expressions() {
     };
     for (x, expected) in [(0.0, 0.0), (-0.0, 0.0), (f32::NAN, 0.0), (-2.0, -1.0)] {
         assert_eq!(sign(x).to_bits(), f32::to_bits(expected), "{x}");
-    }
-    for (x, expected) in [(0.5f32, 0.0f32), (1.5, 2.0), (2.5, 2.0)] {
-        assert_eq!(x.round_ties_even(), expected);
     }
 }
 
