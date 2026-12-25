@@ -2083,7 +2083,7 @@ fn returns_end_the_function() {
     position(&lines, &["return 2u;", "}"]);
     assert_eq!(lines.iter().filter(|l| *l == "return 0u;").count(), 1);
     position(&lines, &["return;", "}"]);
-    // 返り値の型は入口へ持ち越さない。
+    // 入口の本体には、末尾を含めて `return` の行が出ない。
     assert!(!lines_of(&out).iter().any(|l| l.starts_with("return")));
 }
 
