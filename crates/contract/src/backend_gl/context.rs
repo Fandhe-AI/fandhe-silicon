@@ -182,13 +182,20 @@ mod tests {
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| {
                 ready.wait();
-                context
+                let start = Instant::now();
+                let entered = context
                     .enter()
-                    .map(|gl| gl.string(StringName::Vendor).is_some())
+                    .map(|gl| gl.string(StringName::Vendor).is_some());
+                (entered, start.elapsed())
             });
             ready.wait();
+            // 相手が待ちに入ってから放すように、少し眠る。
+            std::thread::sleep(SHORT);
             drop(outer);
-            assert_eq!(waiting.join().unwrap(), Ok(true));
+            let (entered, waited) = waiting.join().unwrap();
+            assert_eq!(entered, Ok(true));
+            // 放したときに起こされなければ、上限まで寝てから順番を取る。
+            assert!(waited < LONG, "{waited:?}");
         });
     }
 
