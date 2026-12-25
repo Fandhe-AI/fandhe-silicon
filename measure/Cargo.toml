@@ -2,7 +2,7 @@
 # （spec TASK-27・TASK-6 のポインタ）。
 # 変異体の検出の結果を数える道具（crates/detect。spec TASK-1082 のポインタ）も本 workspace に置く。
 # Metal 直接の GEMM の腕（crates/metal-gemm-arm。spec TASK-1008 のポインタ）も本 workspace に置く。
-# 行列積の性能の run の計画と参照を書き出す道具（crates/gemm-perf。TASK-1065 のポインタ）も本 workspace に置く。
+# 行列積の性能の run の計画・参照・回の流れ・見積もり・記録・集計の道具（crates/gemm-perf。TASK-1065 のポインタ）も本 workspace に置く。
 # 製品の crate（crates/ 配下）は本 workspace に依存しない。向きは測定 → 製品の一方向だけにする。
 # 依存の追加はユーザー承認制・=x.y.z 完全固定（.claude/rules/dependency-policy.md）。
 # 検査の入口は `make measure-verify`（scripts/measure-verify.sh）。
