@@ -481,6 +481,10 @@ name = "graphics_debug_stub"
 required-features = ["test-support", "graphics"]
 
 [[test]]
+name = "graphics_encoder_closer"
+required-features = ["graphics"]
+
+[[test]]
 name = "graphics_query_ops_types"
 required-features = ["graphics"]
 
