@@ -74,7 +74,7 @@
 ## 計画と参照
 
 `gemm-perf` の `plan` と `reference` は、流すプロセスの順を固定する計画のファイルと、行ごとの CPU の参照のファイルを書き出す。device には触れない。
-`run` と `estimate` の引数は「回の流れ」と「所要時間の見積もり」。
+`run`・`estimate`・`record`・`judge` の引数は「回の流れ」「所要時間の見積もり」「記録」「集計」。
 path で依存するのは core（`test-support`）と `measure-perf` だけ。
 
 ### 副命令と引数
@@ -351,7 +351,8 @@ wall_ns + (計画の投入の合計 - 空打ちの投入の合計) * 計測の�
 ## 集計
 
 `judge --first <回> [--second <回>…] --min-taken-runs <数> --gate-log <ファイル> --wgsl-sha256 <値> --msl-sha256 <値>` は、行ごとの結果を 1 行の JSON（`gemm-perf-judge/1`）で出す。
-`--first` は `perf`、`--second`（測り直しの回）は `remeasure` の計画の回に限る。投入の回数と下限の数は全部の回で同じこと。
+`--first` は `perf`、`--second`（測り直しの回）は `remeasure` の計画の回に限る。投入の回数と下限の数は全部の回で同じこと。`--min-taken-runs` が計画の値と違えば `Judge`。
+`--gate-log` は計画の行の全部のセルを `require_all` で照らし、1 つでも外れれば何も出さずに `Gate`。
 
 run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕の値は採った run の値の中央値で、丸めないように 2 倍で持つ。
 採った run が下限に足りない腕は、中央値と当たりが `null`。変動の当たりは `VariationRule::Poc9` の係数（最大 ÷ 最小）で、採った run の数が 6 未満でも同じ係数を使う。
@@ -381,7 +382,7 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 | 採らない run | `five_taken_runs_are_judged`・`four_taken_runs_are_indeterminate`・`tolerance_miss_drops_only_that_run`・`gate_failure_drops_the_whole_pair`・`arm_without_any_output_is_not_measured` |
 | 測り直し | `exceeded_ratio_arm_needs_a_remeasure`・`exceeded_g7_does_not_need_a_remeasure`・`second_attempt_replaces_the_first`・`second_attempt_still_exceeded_is_indeterminate`・`second_attempt_on_a_clean_row_is_rejected`・`malformed_attempts_are_rejected`・`run_id_without_output_must_have_the_id_shape` |
 | 出力 | `only_two_ratios_are_rendered`・`ratio_is_rounded_with_integers`・`rendered_line_has_no_class_words` |
-| 回の読み | `unfinished_session_is_rejected`・`two_sessions_are_judged_together`・`files_that_differ_from_the_plan_are_rejected`・`judge_command_needs_its_arguments` |
+| 回の読み | `unfinished_session_is_rejected`・`incomplete_gate_log_is_rejected`・`two_sessions_are_judged_together`・`files_that_differ_from_the_plan_are_rejected`・`judge_command_needs_its_arguments` |
 
 ## 確かめ方
 
