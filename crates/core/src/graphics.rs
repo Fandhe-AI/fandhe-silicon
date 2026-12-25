@@ -371,6 +371,7 @@ impl Drop for RenderEncoder {
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks`・`draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect_count`）にも既定の本体は無い。
 /// 描画パスの問合せの 2 操作（`write_timestamp`・`begin_pipeline_statistics_query`）にも既定の本体は無い。
 /// 束縛の組を設定する操作（`set_bind_group`）にも既定の本体は無い。
+/// 描画パイプラインから配置を取り出す操作（`render_pipeline_binding_layout`）にも既定の本体は無い。
 /// 次の例は、1 操作だけを持たない実装がそれぞれ拒まれることを示す。
 ///
 /// `set_pipeline` だけを持たない実装は拒まれる。
@@ -387,6 +388,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -430,6 +432,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -473,6 +476,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -516,6 +520,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -559,6 +564,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -602,6 +608,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -645,6 +652,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -688,6 +696,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -731,6 +740,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -774,6 +784,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -818,6 +829,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -861,6 +873,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -905,6 +918,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -948,6 +962,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -992,6 +1007,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1035,6 +1051,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1079,6 +1096,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1122,6 +1140,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1165,6 +1184,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1208,6 +1228,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1251,6 +1272,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1293,6 +1315,7 @@ impl Drop for RenderEncoder {
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn render_pipeline_binding_layout(&self, _pipeline: &PipelineHandle) -> Result<BindingLayout, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
@@ -1304,6 +1327,50 @@ impl Drop for RenderEncoder {
 ///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `render_pipeline_binding_layout` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::binding::BindGroup;
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_bind_group(&self, _encoder: &mut RenderEncoder, _index: u32, _group: &BindGroup<'_>, _dynamic_offsets: &[u32]) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
@@ -1382,6 +1449,25 @@ pub trait GraphicsOps {
             op: "create_render_pipeline_with_depth_and_requirements",
         })
     }
+
+    /// 描画パイプラインの `BindingLayout` を値で返す（REND-36）。
+    ///
+    /// - 戻り値: 作る操作の引数 `layout` と `==` で等しい。状態を変えず、同じ印には何度呼んでも等しい値を返す。返した値を書き換えても、パイプラインと次の答えは変わらない。
+    /// - エラー: 別の device の印は `DeviceMismatch`。この device の描画パイプラインでない印（compute のパイプラインを含む）は `InvalidArgument`。
+    ///   取り出しを持たない背後実装は `Unsupported`。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle};
+    /// use fandhe_silicon_core::graphics::GraphicsOps;
+    /// fn f(g: &dyn GraphicsOps, p: &PipelineHandle) -> Result<BindingLayout, ContractError> {
+    ///     g.render_pipeline_binding_layout(p)
+    /// }
+    /// ```
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError>;
 
     /// オフスクリーンの描画先を作る。
     fn create_offscreen_target(

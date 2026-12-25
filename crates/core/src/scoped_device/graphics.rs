@@ -154,6 +154,22 @@ impl GraphicsOps for ScopedDevice {
         )
     }
 
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        let fields = self.fields(|| vec![("pipeline", pipeline.__backend_id())]);
+        self.run(
+            "graphics.render_pipeline_binding_layout",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.render_pipeline_binding_layout(pipeline),
+                None => Err(self.unsupported("render_pipeline_binding_layout")),
+            },
+            |v| vec![("slots", v.slots.len() as u64)],
+        )
+    }
+
     fn create_offscreen_target(
         &self,
         width: u32,

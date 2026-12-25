@@ -296,6 +296,12 @@ impl GraphicsOps for RecordingGraphics {
             requirements,
         )
     }
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.g().render_pipeline_binding_layout(pipeline)
+    }
     fn create_offscreen_target(
         &self,
         width: u32,

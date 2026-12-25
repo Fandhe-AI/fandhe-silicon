@@ -875,6 +875,15 @@ impl GraphicsOps for Counted {
         self.result(PipelineHandle::__backend_new(74, 11))
     }
 
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.op("render_pipeline_binding_layout");
+        self.push_args([pipeline.__backend_id()]);
+        self.result(BindingLayout::new(vec![7, 5]))
+    }
+
     fn create_offscreen_target(
         &self,
         width: u32,
@@ -1621,6 +1630,12 @@ fn graphics_failable() -> Vec<Failable> {
                     DepthFormat::Depth32Float,
                     &[],
                 )
+                .map(drop)
+        }),
+        ("render_pipeline_binding_layout", |d| {
+            d.graphics()
+                .unwrap()
+                .render_pipeline_binding_layout(&pipeline())
                 .map(drop)
         }),
         ("create_offscreen_target", |d| {

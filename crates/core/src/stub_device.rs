@@ -646,10 +646,12 @@ impl CommandQueue for StubQueue {
 ///
 /// 成果物と slot の並びは、`WgslWithOptions` の選択のほかは検査も解釈もしない。印の device の識別子は device の `generation()` と同じ値で、
 /// 通し番号は device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_pipeline", .. }` を返す（panic しない）。
+/// 番号の源は描画の口と分け合い、compute と描画のパイプラインの番号は重ならない。
 struct StubCompute {
     backend: BackendKind,
     id: u64,
-    next_pipeline: AtomicU64,
+    /// 通し番号の源。`StubGraphics::with_serials` で描画の口と共有する。
+    next_pipeline: Arc<AtomicU64>,
     extension_values: ComputeExtensionValues,
     pipeline_extension_values: Option<PipelineExtensionValues>,
 }
@@ -659,7 +661,7 @@ impl StubCompute {
         Self {
             backend,
             id,
-            next_pipeline: AtomicU64::new(1),
+            next_pipeline: Arc::new(AtomicU64::new(1)),
             extension_values: ComputeExtensionValues::new(),
             pipeline_extension_values: None,
         }
@@ -1045,7 +1047,8 @@ impl __BackendSharedEncoderCloser for RecordedTargets {
 /// 描画の操作を満たす `GraphicsOps`。`StubDevice` が feature `graphics` のビルドで持つ。
 ///
 /// 入力・配置・形式・大きさは、入力の `WgslWithOptions` の選択のほかは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
-/// パイプライン・描画先・記録先の通し番号は 1 つの源から 1 から増え、尽きたら `BackendFailure` を返す（panic しない）。
+/// パイプライン・描画先・記録先の通し番号は、compute のパイプラインと分け合う 1 つの源から 1 から増え、尽きたら `BackendFailure` を返す（panic しない）。
+/// 作ったパイプラインの配置の写しを番号の表に持つ。`render_pipeline_binding_layout` は、印の device の識別子（違えば `DeviceMismatch`）、表（無ければ `InvalidArgument`）の順に照らし、写しを返す。
 /// 描画先の handle（`create_render_encoder*` の描画先、`copy_target_to_buffer` の描画先）と `draw`・`draw_ex` のパイプラインは
 /// `check_render_target_device` などで device の識別子を照らし、違えば `DeviceMismatch` を返す。
 /// `create_render_encoder*` は通し番号を取らず、`DeviceMismatch` を持つ識別子 `0` の記録先を返し、
@@ -1067,7 +1070,8 @@ impl __BackendSharedEncoderCloser for RecordedTargets {
 struct StubGraphics {
     backend: BackendKind,
     id: u64,
-    next_serial: AtomicU64,
+    /// 通し番号の源。`with_serials` で compute の口と共有する。
+    next_serial: Arc<AtomicU64>,
     sequence: Arc<AtomicU64>,
     /// 生きている描画先の識別子。
     targets: Mutex<HashSet<u64>>,
@@ -1075,6 +1079,8 @@ struct StubGraphics {
     recorded: Arc<RecordedTargets>,
     /// 問合せの組の表。`with_query_sets` で device の表と共有する。
     query_sets: LiveQuerySets,
+    /// 描画パイプラインの番号から、作ったときの配置の写しへの表。
+    layouts: Mutex<HashMap<u64, BindingLayout>>,
 }
 
 #[cfg(feature = "graphics")]
@@ -1083,12 +1089,19 @@ impl StubGraphics {
         Self {
             backend,
             id,
-            next_serial: AtomicU64::new(1),
+            next_serial: Arc::new(AtomicU64::new(1)),
             sequence,
             targets: Mutex::new(HashSet::new()),
             recorded: Arc::new(RecordedTargets::default()),
             query_sets: Arc::new(Mutex::new(HashMap::new())),
+            layouts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 通し番号の源を、compute の口の源に差し替える。
+    fn with_serials(mut self, serials: Arc<AtomicU64>) -> Self {
+        self.next_serial = serials;
+        self
     }
 
     /// 問合せの組の表を device の表に差し替える。
@@ -1140,20 +1153,28 @@ impl StubGraphics {
         }
     }
 
-    fn pipeline(&self, op: &'static str) -> Result<PipelineHandle, ContractError> {
+    /// 通し番号を払い出し、配置の写しを表に置いて印を返す。尽きたら表は変わらない。
+    fn pipeline(
+        &self,
+        op: &'static str,
+        layout: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
         let serial = self.next().ok_or_else(|| self.exhausted(op))?;
+        lock(&self.layouts).insert(serial, layout.clone());
         Ok(PipelineHandle::__backend_new(serial, self.id))
     }
 
-    /// 宣言をまとめて `StubCaps` に当て、通れば通し番号を払い出して要求の列を持つ印を返す。
+    /// 宣言をまとめて `StubCaps` に当て、通れば `pipeline` と同じく払い出して、要求の列を持つ印を返す。
     /// 拒否では通し番号は進まない。
     fn pipeline_requiring(
         &self,
         op: &'static str,
+        layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
         let merged = checked_requirements(requirements)?;
         let serial = self.next().ok_or_else(|| self.exhausted(op))?;
+        lock(&self.layouts).insert(serial, layout.clone());
         Ok(PipelineHandle::__backend_new_with_requirements(
             serial, self.id, merged,
         ))
@@ -1256,42 +1277,46 @@ impl GraphicsOps for StubGraphics {
         &self,
         vs: PipelineInput<'_>,
         fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         check_wgsl_options(&vs)?;
         check_wgsl_options(&fs)?;
-        self.pipeline("create_render_pipeline")
+        self.pipeline("create_render_pipeline", layout)
     }
 
     fn create_render_pipeline_with_depth(
         &self,
         vs: PipelineInput<'_>,
         fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
         _depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
         check_wgsl_options(&vs)?;
         check_wgsl_options(&fs)?;
-        self.pipeline("create_render_pipeline_with_depth")
+        self.pipeline("create_render_pipeline_with_depth", layout)
     }
 
     fn create_render_pipeline_with_requirements(
         &self,
         vs: PipelineInput<'_>,
         fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
         check_wgsl_options(&vs)?;
         check_wgsl_options(&fs)?;
-        self.pipeline_requiring("create_render_pipeline_with_requirements", requirements)
+        self.pipeline_requiring(
+            "create_render_pipeline_with_requirements",
+            layout,
+            requirements,
+        )
     }
 
     fn create_render_pipeline_with_depth_and_requirements(
         &self,
         vs: PipelineInput<'_>,
         fs: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
         _depth_format: DepthFormat,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
@@ -1299,8 +1324,26 @@ impl GraphicsOps for StubGraphics {
         check_wgsl_options(&fs)?;
         self.pipeline_requiring(
             "create_render_pipeline_with_depth_and_requirements",
+            layout,
             requirements,
         )
+    }
+
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        lock(&self.layouts)
+            .get(&pipeline.__backend_id())
+            .cloned()
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "render_pipeline_binding_layout: unknown render pipeline handle".to_string(),
+                )
+            })
     }
 
     fn create_offscreen_target(
@@ -1723,6 +1766,7 @@ impl NativeKernelOps for StubNativeKernels {
 ///
 /// feature `graphics` のビルドでは `graphics()` も `profile` で変わり、`CpuOnly`・`ComputeOnly` は `None`、`Graphics` は `Some` を返す。
 /// `Some` の描画パイプライン・描画先の生成は、入力の `WgslWithOptions` の選択のほかは入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
+/// `render_pipeline_binding_layout` は作ったときの配置の写しを返し、描画パイプラインでない印（compute のパイプラインを含む）は `InvalidArgument` で拒む。
 /// 別 device の描画先やパイプラインを渡すと `DeviceMismatch` を返す（記録先の生成では、その値を持つ記録先を返す）。
 /// `submit_render` の印は `queue()` の `poll` で `Complete` になる。照合を通った `draw`・`draw_ex`・`copy_target_to_buffer` と、
 /// 待ちつきの `submit_render` は `Unsupported` を返す。通し番号が尽きたら `BackendFailure` を返す（記録先は拒否の値を持つ）。
@@ -1765,8 +1809,10 @@ impl StubDevice {
             Arc::clone(&memory.buffers),
             ledger,
         );
+        let compute = StubCompute::new(req.backend, id);
         #[cfg(feature = "graphics")]
         let graphics = StubGraphics::new(req.backend, id, Arc::clone(&queue.next_sequence))
+            .with_serials(Arc::clone(&compute.next_pipeline))
             .with_query_sets(Arc::clone(&query_sets.live));
         Self {
             backend: req.backend,
@@ -1775,7 +1821,7 @@ impl StubDevice {
             id,
             memory,
             queue,
-            compute: StubCompute::new(req.backend, id),
+            compute,
             textures: StubTextures::new(req.backend, id),
             query_sets,
             errors: crate::error_scope::ErrorRouter::new(),
