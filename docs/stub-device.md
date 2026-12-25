@@ -229,3 +229,4 @@ TASK-156 は次の 5 つの Issue に分けて進める。
 - 関連: mesh shader の描画の操作と、試験用の device のその返しは [draw-ops-types.md](draw-ops-types.md)（TASK-839）。
 - 関連: デバッグ用のマーカーとグループの操作と、試験用の device のその返しは [render-debug-types.md](render-debug-types.md)（TASK-840）。
 - 関連: 描画パスのタイムスタンプの書き込みとパイプライン統計の開始の操作と、試験用の device のその返しは [render-query-ops.md](render-query-ops.md)（TASK-840）。
+- 関連: 描画パイプラインからの配置の取り出しと、試験用の device のその返しは [render-pipeline-binding-layout.md](render-pipeline-binding-layout.md)（TASK-840）。

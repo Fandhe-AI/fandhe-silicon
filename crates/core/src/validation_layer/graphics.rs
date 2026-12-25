@@ -78,6 +78,16 @@ impl GraphicsOps for ValidationLayer {
         })
     }
 
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.call(|d| match d.graphics() {
+            Some(ops) => ops.render_pipeline_binding_layout(pipeline),
+            None => Err(self.missing("render_pipeline_binding_layout")),
+        })
+    }
+
     fn create_offscreen_target(
         &self,
         width: u32,

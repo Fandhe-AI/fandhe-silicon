@@ -156,6 +156,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/draw-ops-types.md` | mesh shader の描画の操作と試験用の device の返し（TASK-839）の所在と、記録の所在・mesh shader の描画の操作と試験用の device の返し（1/3）・外の crate からの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d） |
 | `docs/render-debug-types.md` | 描画パスのデバッグ用のマーカーとグループの操作（TASK-840）の所在・名前の検査・開いたグループの数え・試験用の device の返し・問合せの添字の照らしと遮蔽の offset の計算・確かめ方・外の crate からの試験 |
 | `docs/render-query-ops.md` | 描画パスの問合せの組の種類と添字の照らしと記録先の数え（TASK-840）の所在・種類と添字の照らし・記録先の数え・試験・確かめ方・タイムスタンプの書き込みとパイプライン統計の開始の操作・外の crate からの試験（7/8） |
+| `docs/render-pipeline-binding-layout.md` | 描画パイプラインからの配置の取り出し（TASK-840）の所在・返し・試験 |
 | `docs/graphics-signature-check.md` | 描画の操作の引数と戻りの型を固定する試験（TASK-908）の所在と、本リポの現状の事実・署名の型の試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 2f36d3d） |
 | `docs/offscreen-target-check.md` | 描画先の大きさとバイト数の純粋関数（TASK-374）の所在・振る舞い・対応するテスト・確かめ方・入力の検査（2/4）・境界の入力の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d） |
 | `docs/offscreen-limit-rejection.md` | 描画先の大きさの上限超過を拒む検査と試験の対応（TASK-1247）の所在・検査の順と比べる値・試験の対応・確かめ方・完了の条件の確かめ（2/2） |
