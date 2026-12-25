@@ -1,8 +1,7 @@
 //! GL の adapter の列挙（TASK-2596 のポインタ）。
 //!
-//! GL の部品は、GL を呼べる印を作る口を 1 つ、共有所有で持つ。列挙はその口から印を作って context の版を読み、
-//! 版の下限を満たすときだけ adapter を 1 つ返す。adapter は部品を共有所有で持つので、adapter が在る間は口も在る。
-//! context と、それを current にする排他は口の側が持ち、列挙では作らない。
+//! GL の部品は、context 1 つと、それを使う順番（`context`）を持つ。列挙は順番を取って context の版を読み、
+//! 版の下限を満たすときだけ adapter を 1 つ返す。adapter は部品を共有所有で持つので、adapter が在る間は context も在る。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
@@ -16,7 +15,7 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
-use super::gl::Current;
+use super::context::{MarkSource, SharedContext};
 use super::info;
 use super::version::{Rejection, Supported, examine};
 use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
@@ -31,30 +30,24 @@ const LIMITS: LimitsTable = LimitsTable {
 /// device の作成の失敗の理由。
 const NO_DEVICE: &str = "GL device creation is not provided";
 
-/// GL を呼べる印を作る口。context と、それを current にする排他を持つ側が実装する。
-pub(super) trait MarkSource: Send + Sync {
-    /// context をこのスレッドで current にして印を作る。
-    ///
-    /// 失敗は理由の文字列で、機材の識別子を載せない。
-    fn mark(&self) -> Result<Current<'_>, String>;
-}
-
 /// GL の背後実装の部品。
 pub(super) struct GlPart {
-    source: Arc<dyn MarkSource>,
+    context: SharedContext,
 }
 
 impl GlPart {
     /// 印を作る口から部品を作る。
     pub(super) fn new(source: Arc<dyn MarkSource>) -> Self {
-        Self { source }
+        Self {
+            context: SharedContext::new(source),
+        }
     }
 
     /// 出せる context なら adapter を 1 つ返し、出せなければ内側の `Err` で理由を返す。
     ///
-    /// 印は版と情報を読む間だけ持つ。情報は、出せる context のときだけ読む。印を作れないときは、外側の `Err` で口の理由を返す。
+    /// 順番は版と情報を読む間だけ取る。情報は、出せる context のときだけ読む。順番か印を得られないときは、外側の `Err` で理由を返す。
     fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
-        let gl = self.source.mark()?;
+        let gl = self.context.enter()?;
         let read = examine(&gl).map(|context| (info::read(&gl), context));
         drop(gl);
         Ok(read.map(|(info, context)| {
@@ -126,6 +119,8 @@ impl AdapterPart for GlAdapter {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use fandhe_silicon_core::adapter::{DeviceType, InfoValue};
     use fandhe_silicon_core::capability::{BackendKind, KeyList};
     use fandhe_silicon_core::compute_extension::{
@@ -273,6 +268,27 @@ mod tests {
             Err("simulated eglMakeCurrent failed: 0x3009".to_owned())
         );
         assert_calls(&source.simulation.log(), &[Row::fails(MAKE_CURRENT, "")]);
+    }
+
+    #[test]
+    fn a_turn_that_never_comes_is_a_failure_and_makes_no_call() {
+        let source = marks(Simulation::new(), SAMPLE.gl.version);
+        let limit = Duration::from_millis(20);
+        let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+        let part = Arc::new(GlPart {
+            context: context.with_limit(limit),
+        });
+        let entered = part.context.enter().unwrap();
+        let (listed, calls) = source
+            .simulation
+            .during(|| Arc::clone(&part).adapters().map(|list| list.adapters.len()));
+        assert_eq!(
+            listed,
+            Err("timed out after 20ms waiting for the GL context".to_owned())
+        );
+        assert_calls(&calls, &[]);
+        drop(entered);
+        assert!(part.adapters().is_ok());
     }
 
     // GL-4

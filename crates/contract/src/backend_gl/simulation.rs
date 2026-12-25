@@ -10,7 +10,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::adapter::MarkSource;
+use super::context::{Held, MarkSource};
 use super::gl::{Current, HoldsCurrent};
 use super::values::GlValues;
 
@@ -126,7 +126,7 @@ pub(super) struct SimulatedMarks {
 }
 
 impl MarkSource for SimulatedMarks {
-    fn mark(&self) -> Result<Current<'_>, String> {
+    fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
         self.simulation
             .call_with(Call::Egl(EglCall::MakeCurrent), "", || {
                 Current::simulated(&self.simulation, &self.values, Box::new(NoContext))
