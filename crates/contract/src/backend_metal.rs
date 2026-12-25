@@ -5443,11 +5443,34 @@ mod render_pixel_expectation {
         [0.0, 1.0, 0.0, 1.0],
     ];
 
+    /// 定数で渡す 4×4 の行列（列が先の 16 個）。x を 0.5 倍、y を 0.25 倍して、(0.25, -0.5) だけ動かす。
+    pub(super) const LOWER_RIGHT: [f32; 16] = [
+        0.5, 0.0, 0.0, 0.0, //
+        0.0, 0.25, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.25, -0.5, 0.0, 1.0,
+    ];
+
+    /// x と y を 0.25 倍して、(-0.5, 0.5) だけ動かす行列。
+    pub(super) const UPPER_LEFT: [f32; 16] = [
+        0.25, 0.0, 0.0, 0.0, //
+        0.0, 0.25, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        -0.5, 0.5, 0.0, 1.0,
+    ];
+
     /// 三角形の中の画素の色。
     const PAINTED: [u8; 4] = [255; 4];
 
     /// 中心が辺からこの画素数より近い画素は、内と外を決めない。
     const EDGE_MARGIN: f64 = 1.0 / 16.0;
+
+    /// 列が先の行列 `matrix` を 3 頂点に掛ける（`matrix * point`）。
+    pub(super) fn transform(matrix: &[f32; 16], triangle: &Triangle) -> Triangle {
+        triangle.map(|point| {
+            std::array::from_fn(|row| (0..4).map(|col| matrix[col * 4 + row] * point[col]).sum())
+        })
+    }
 
     /// 0 から 1 の色を 8 bit の unorm の画素にする。255 倍の端数が 1/2 に近い成分は、丸めの向きで値が割れるので受けない。
     pub(super) fn unorm8(color: [f32; 4]) -> [u8; 4] {
@@ -5554,6 +5577,56 @@ mod render_pixel_expectation {
         assert_eq!(unorm8(DEFAULT_CLEAR_COLOR), [5, 5, 8, 255]);
         assert_eq!(unorm8([0.25, 0.6, 0.8, 1.0]), [64, 153, 204, 255]);
         assert_eq!(unorm8([0.75, 0.35, 0.05, 0.6]), [191, 89, 13, 153]);
+    }
+
+    #[test]
+    fn transform_reads_the_matrix_column_first() {
+        assert_eq!(
+            transform(&LOWER_RIGHT, &TRIANGLE),
+            [
+                [-0.25, -0.75, 0.0, 1.0],
+                [0.75, -0.75, 0.0, 1.0],
+                [0.25, -0.25, 0.0, 1.0],
+            ]
+        );
+        assert_eq!(
+            transform(&UPPER_LEFT, &TRIANGLE),
+            [
+                [-0.75, 0.25, 0.0, 1.0],
+                [-0.25, 0.25, 0.0, 1.0],
+                [-0.5, 0.75, 0.0, 1.0],
+            ]
+        );
+    }
+
+    /// 2 つの行列の三角形は重ならず、行列を掛ける前とは内の画素が違う。
+    #[test]
+    fn the_transformed_triangles_are_distinguishable() {
+        let lower = transform(&LOWER_RIGHT, &TRIANGLE);
+        let upper = transform(&UPPER_LEFT, &TRIANGLE);
+        for side in [64, 512] {
+            let pixels = (0..side).flat_map(|y| (0..side).map(move |x| (x, y)));
+            let inside = |triangle: &Triangle, (x, y): (usize, usize)| {
+                covers(triangle, side, side, x, y) == Some(true)
+            };
+            assert!(pixels.clone().any(|at| inside(&lower, at)));
+            assert!(pixels.clone().any(|at| inside(&upper, at)));
+            assert!(
+                !pixels
+                    .clone()
+                    .any(|at| inside(&lower, at) && inside(&upper, at))
+            );
+            assert!(
+                pixels
+                    .clone()
+                    .any(|at| inside(&lower, at) != inside(&TRIANGLE, at))
+            );
+            assert!(
+                pixels
+                    .clone()
+                    .any(|at| inside(&upper, at) != inside(&TRIANGLE, at))
+            );
+        }
     }
 
     #[test]
@@ -38187,19 +38260,24 @@ mod imp {
             }
         }
 
-        /// 描いた投入の後の描画先を写して読み、塗られない画素の値を照らす試験（TASK-843 のポインタ）。
+        /// 描いた投入の後の描画先を写して読み、塗られない画素と描いた位置の画素を照らす試験（TASK-843・TASK-844 のポインタ）。
         mod pixels {
             use super::super::super::render_pixel_expectation::{
-                TRIANGLE, Triangle, mismatch, unorm8,
+                LOWER_RIGHT, TRIANGLE, Triangle, UPPER_LEFT, mismatch, transform, unorm8,
             };
             use super::target_copies::copied;
             use super::*;
 
-            /// 頂点関数は `points[id]` だけを読む。フラグメント関数は定数の色を返す。
+            /// 頂点関数は `points[id]` だけを読み、`matrix_vertex` は slot 1 の 4×4 の行列を掛ける。
+            /// フラグメント関数は定数の色を返す。
             const PIXEL_SHADERS: &str = "#include <metal_stdlib>\n\
                 using namespace metal;\n\
                 vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
                     return points[id];\n\
+                }\n\
+                vertex float4 matrix_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                    constant float4x4& mvp [[buffer(1)]]) {\n\
+                    return mvp * points[id];\n\
                 }\n\
                 fragment float4 white_fragment() { return float4(1.0); }\n\
                 fragment float4 red_fragment() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
@@ -38255,6 +38333,36 @@ mod imp {
             ) -> Vec<u8> {
                 wait(device, device.submit_render(encoder, &[]).expect("draw"));
                 copied(device, target, u64::from(side) * u64::from(side) * 4, 0)
+            }
+
+            /// slot 1 の行列を掛ける頂点関数の、深度の形式を持たないパイプライン。
+            fn matrix_pipeline(device: &MetalDevice) -> PipelineHandle {
+                device
+                    .create_render_pipeline(
+                        stage("matrix_vertex"),
+                        stage("white_fragment"),
+                        &BindingLayout::new(vec![0, 1]),
+                    )
+                    .expect("render pipeline")
+            }
+
+            fn matrix_bytes(matrix: &[f32; 16]) -> Vec<u8> {
+                matrix.iter().flat_map(|v| v.to_ne_bytes()).collect()
+            }
+
+            /// `bytes` を slot 1 の定数にして 3 頂点を描く。
+            fn draw_with_constant(
+                device: &MetalDevice,
+                encoder: &mut RenderEncoder,
+                pipeline: &PipelineHandle,
+                points: &BufferHandle,
+                bytes: &[u8],
+            ) {
+                let constants = [ConstantBinding::new(1, bytes)];
+                assert_eq!(
+                    device.draw_ex(encoder, pipeline, points, 3, &constants),
+                    Ok(())
+                );
             }
 
             fn check(bytes: &[u8], side: u32, clear: [u8; 4], triangles: &[Triangle]) {
@@ -38324,6 +38432,94 @@ mod imp {
                     let bytes = submitted_pixels(&device, encoder, &color, 64);
                     check(&bytes, 64, unorm8(clear), &[TRIANGLE]);
                 }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn draw_paints_the_same_pixels_as_draw_ex_without_constants() {
+                let device = graphics_device();
+                let pipeline = pipeline(&device);
+                let points = points_at(&device, 0.0);
+                let [drawn, drawn_ex] = [false, true].map(|ex| {
+                    let target = device
+                        .create_offscreen_target(SIDE, SIDE, PixelFormat::Rgba8Unorm)
+                        .expect("color target");
+                    let mut encoder = color_encoder(&device, &target);
+                    let got = if ex {
+                        device.draw_ex(&mut encoder, &pipeline, &points, 3, &[])
+                    } else {
+                        device.draw(&mut encoder, &pipeline, &points, 3)
+                    };
+                    assert_eq!(got, Ok(()));
+                    submitted_pixels(&device, encoder, &target, SIDE)
+                });
+                check(&drawn, SIDE, CLEARED, &[TRIANGLE]);
+                assert!(drawn == drawn_ex);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn draw_ex_places_the_triangle_with_the_matrix_constant() {
+                let device = graphics_device();
+                let points = points_at(&device, 0.0);
+                let constant = matrix_bytes(&LOWER_RIGHT);
+                let moved = [transform(&LOWER_RIGHT, &TRIANGLE)];
+
+                let target = device
+                    .create_offscreen_target(SIDE, SIDE, PixelFormat::Rgba8Unorm)
+                    .expect("color target");
+                let mut encoder = color_encoder(&device, &target);
+                let flat = matrix_pipeline(&device);
+                draw_with_constant(&device, &mut encoder, &flat, &points, &constant);
+                let bytes = submitted_pixels(&device, encoder, &target, SIDE);
+                check(&bytes, SIDE, CLEARED, &moved);
+
+                // 深度の描画先を持つ記録先でも同じ。
+                let (color, depth) = depth_targets(&device);
+                let mut encoder = device.create_render_encoder_with_depth(
+                    &color,
+                    &depth,
+                    [0.02, 0.02, 0.03, 1.0],
+                );
+                let deep = device
+                    .create_render_pipeline_with_depth(
+                        stage("matrix_vertex"),
+                        stage("white_fragment"),
+                        &BindingLayout::new(vec![0, 1]),
+                        DepthFormat::Depth32Float,
+                    )
+                    .expect("render pipeline with depth");
+                draw_with_constant(&device, &mut encoder, &deep, &points, &constant);
+                let bytes = submitted_pixels(&device, encoder, &color, 64);
+                check(&bytes, 64, CLEARED, &moved);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn each_draw_ex_uses_the_constant_given_at_its_call() {
+                let device = graphics_device();
+                let pipeline = matrix_pipeline(&device);
+                let points = points_at(&device, 0.0);
+                let target = device
+                    .create_offscreen_target(SIDE, SIDE, PixelFormat::Rgba8Unorm)
+                    .expect("color target");
+                let mut encoder = color_encoder(&device, &target);
+                // 同じ入れ物を書き換えて渡す。定数は呼んだ時点の値が使われる。
+                let mut constant = matrix_bytes(&LOWER_RIGHT);
+                draw_with_constant(&device, &mut encoder, &pipeline, &points, &constant);
+                constant.copy_from_slice(&matrix_bytes(&UPPER_LEFT));
+                draw_with_constant(&device, &mut encoder, &pipeline, &points, &constant);
+                constant.fill(0);
+                let bytes = submitted_pixels(&device, encoder, &target, SIDE);
+                check(
+                    &bytes,
+                    SIDE,
+                    CLEARED,
+                    &[
+                        transform(&LOWER_RIGHT, &TRIANGLE),
+                        transform(&UPPER_LEFT, &TRIANGLE),
+                    ],
+                );
             }
         }
 
