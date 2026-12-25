@@ -24930,6 +24930,7 @@ mod imp {
 
         /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
+        /// ただし 1 組のスレッドの上限の 4 つの鍵は、表に行が無くても `metal_workgroup_limit_of` の答え。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             if let Some(q) = super::metal_workgroup_limit_of(
                 self.capabilities.as_ref(),
