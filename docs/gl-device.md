@@ -20,6 +20,7 @@ GL の背後実装の context の順番の所在と、模擬で確かめた動�
 - 口は、取った順番の値を引数に受ける。その値は `context.rs` の外では作れない
 - 待つ部品は標準ライブラリの `Mutex` と `Condvar` だけで作る。錠の中で走るのは、使用中かどうかの読み書きだけ
 - 試験は模擬の口を使い、上限を縮めた値で流す
+- CI が `the_wait_limit_depends_on_the_target` を実行するのは Windows 以外の target だけ。Windows の 1 秒は CI では型検査までで、実行して確かめない
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::context`。
 
