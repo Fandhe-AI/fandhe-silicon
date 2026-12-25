@@ -20,6 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `Maxima` | 標本をためて各件数の最大値などを持つ型。`record` と `line` がある | `git grep -n "struct Maxima" -- crates/contract/src/backend_cuda.rs` |
 | device に触らない試験 5 本 | `maxima_keep_the_largest_value_of_each_count`・`the_line_shows_each_non_zero_field_in_its_place`・`total_is_the_sum_of_the_table_count_and_the_zeroing_count`・`zeroing_samples_count_only_non_zero_zeroing`・`the_line_has_the_fixed_shape` | `git grep -n "fn maxima_keep\|fn the_line_\|fn total_is\|fn zeroing_samples" -- crates/contract/src/backend_cuda.rs` |
 | device の要る試験 1 本 | `zeroing_is_read_at_two_points_over_ten_thousand_rounds` | `git grep -n "fn zeroing_is_read_at_two_points" -- crates/contract/src/backend_cuda.rs` |
+| event に聞く補助と試験 2 本 | 下の「event に終わったかを聞く試験」 | `git grep -n "fn submission_answers\|fn zeroing_answers\|struct AnswerMaxima\|fn the_answer_line\|fn unfinished_work_is_asked" -- crates/contract/src/backend_cuda.rs` |
 
 ## 数える量
 
@@ -81,16 +82,49 @@ final_zeroing=<数>
 
 各回は、窓に印が 8 つあればいちばん古い印を `poll` で `Complete` まで待ち、確保・0 埋めの投入の後に 1 つ目の点で標本を取り、`free` の後に 2 つ目の点で標本を取る。
 
+## event に終わったかを聞く試験
+
+`unfinished_work_is_asked_after_each_free_over_ten_thousand_rounds`（`#[ignore = "requires a CUDA device"]`）。くり返しの回数・窓・上限は上の試験と同じ。標本は各回の `free` の直後の 1 つで、10,000 回で 10,000 標本になる。
+
+| 順 | すること | 関数 |
+| -- | -------- | ---- |
+| 1 | 解放の保留の数を読む | `held` |
+| 2 | 投入済みの表の 1 件ずつに、終わったかを聞く | `submission_answers` |
+| 3 | ゼロ化の完了を待つ列の 1 件ずつに、終わったかを聞く | `zeroing_answers` |
+
+- 聞くのは `event_state`（event を待たずに問い合わせる関数）。表と列は変えず、stream に何も積まない。問合せが失敗したら試験は失敗する
+- 3 つは 1 つのスレッドで順に行う
+
+くり返しの後に、`AnswerMaxima::line` の 1 行を標準出力に出す。どの値も照らさない。
+
+```text
+max_excess=<整数> excess_rounds=<数> max_unfinished_submissions=<数> submissions_over_held_rounds=<数> max_unfinished_zeroing=<数> unfinished_zeroing_rounds=<数> max_finished_zeroing=<数> rounds=<数>
+```
+
+| 欄 | 値 |
+| -- | -- |
+| `max_excess` | 終わっていない投入とゼロ化の件数の和から、解放の保留の数を引いた値の最大。負にもなる |
+| `excess_rounds` | 上の値が正だった回の数 |
+| `max_unfinished_submissions` | 終わっていない投入の件数の最大 |
+| `submissions_over_held_rounds` | 終わっていない投入の件数だけで、解放の保留の数を超えた回の数 |
+| `max_unfinished_zeroing` | 終わっていないゼロ化の件数の最大 |
+| `unfinished_zeroing_rounds` | 終わっていないゼロ化が 1 件以上あった回の数 |
+| `max_finished_zeroing` | 終わったと答えたが列にあるゼロ化の件数の最大 |
+| `rounds` | 回の数 |
+
+device に触らない試験 `the_answer_line_shows_the_excess_over_the_held_count` は、答えの数え方と、5 回分の値をためた後の 1 行を照らす。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests
 ```
 
-5 本が通り、4 件が `ignored` と数えられる（module 全体の数。device の要る試験の 1 本を含む）。device の要る試験を流すコマンドは次のとおり。
+6 本が通り、5 件が `ignored` と数えられる（module 全体の数。device の要る試験の 2 本を含む）。device の要る試験を流すコマンドは次のとおり。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests::zeroing_is_read_at_two_points_over_ten_thousand_rounds -- --ignored --nocapture
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests::unfinished_work_is_asked_after_each_free_over_ten_thousand_rounds -- --ignored --nocapture
 ```
 
 ## 完了の条件の確かめ（4/4）
