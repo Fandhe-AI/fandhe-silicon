@@ -169,6 +169,8 @@ const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("impl Drop for MetalDevice::fn drop(", 1),
     // 投入する描画の記録先の encoder を、表から取り除いた直後に閉じる。
     ("fn take_render_recording(", 1),
+    // 捨てられた描画の記録先の encoder を、表から取り除いた後に閉じる。
+    ("fn close_discarded_render_encoders(", 1),
 ];
 
 /// 持ち主を求める。行を囲む最も近い `fn` の宣言の頭。`fn drop(` のときはその `impl` の行を前に付ける。
@@ -1132,7 +1134,7 @@ fn backend_metal_submission_is_registered_before_the_commit() {
     );
 }
 
-/// 描画の投入は、単体試験のビルドの外では先頭で `Unsupported` を返し、確定へ進む呼び出しは 1 か所だけである。
+/// 描画の投入は、単体試験のビルドの外では、記録先を捨てて閉じるだけで `Unsupported` を返し、確定へ進む呼び出しは 1 か所だけである。
 #[test]
 fn backend_metal_render_execution_gate_stays_closed_outside_unit_tests() {
     assert!(
@@ -1143,19 +1145,67 @@ fn backend_metal_render_execution_gate_stays_closed_outside_unit_tests() {
         .flat_map(|(_, line)| line.chars())
         .filter(|c| !c.is_whitespace())
         .collect();
-    let head = "fnsubmit_render(&self,encoder:RenderEncoder,wait:&[ImportedSemaphoreHandle],)\
+    let head = "fnsubmit_render(&self,mutencoder:RenderEncoder,wait:&[ImportedSemaphoreHandle],)\
                 ->Result<SubmitToken,ContractError>{if!super::RENDER_EXECUTION_ENABLED{\
+                drop(encoder);self.close_discarded_render_encoders();\
                 returngraphics_unsupported(\"submit_render\");}";
     assert_eq!(
         body.matches(head).count(),
         1,
-        "submit_render must return Unsupported before anything else while the gate is closed"
+        "submit_render must only discard the recording and return Unsupported while the gate is closed"
     );
     assert_eq!(
         body.matches("self.commit_render(").count(),
         1,
         "commit_render must be reached from submit_render only"
     );
+}
+
+/// 捨てられた描画の記録先は、command buffer を作る 2 か所より前と、解放の回収の先頭で閉じる。記録先は hook を持つ。
+#[test]
+fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
+    const CLOSE: &str = "self.close_discarded_render_encoders();";
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let owners = |word: &str| -> Vec<String> {
+        (0..code.len())
+            .filter(|i| code[*i].1.contains(word))
+            .map(|i| owner_of(&code, i))
+            .collect()
+    };
+    assert_eq!(
+        owners(".commandBuffer()"),
+        ["fn commit_records_inner(", "fn new_render_recording("],
+        "close the discarded recordings before every new command buffer"
+    );
+    assert_eq!(
+        owners(CLOSE),
+        [
+            "fn commit_records(",
+            "fn release_finished(",
+            "fn new_render_recording(",
+            "fn submit_render(",
+        ]
+    );
+    // 記録先は、捨てたことを知らせる hook を渡して作る（`fn encoder(` は単体試験の補助）。
+    assert_eq!(
+        owners("RenderEncoder::__backend_new_shared("),
+        ["fn encoder(", "fn new_render_recording("]
+    );
+    let body: String = code
+        .iter()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for (function, next) in [
+        ("fncommit_records(", "self.commit_records_inner("),
+        ("fnrelease_finished(", "self.lock_buffers()"),
+        ("fnnew_render_recording(", ".commandBuffer()"),
+    ] {
+        let start = body.find(function).expect(function);
+        let close = body[start..].find(CLOSE).expect(CLOSE);
+        let next_at = body[start..].find(next).expect(next);
+        assert!(close < next_at, "{function}: `{CLOSE}` must come first");
+    }
 }
 
 /// 描画の投入も、生存の照らし、投入済みの表と使っている投入の組への登録、確定の順で行う。

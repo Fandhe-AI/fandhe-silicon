@@ -69,7 +69,22 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 - `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
 - `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度のテクスチャ（`create_render_encoder` では `None`）・depth-stencil 状態を持つ。
-- 記録先の作成が成功したときは、`commit` も `endEncoding` も呼ばない。単体試験のビルドの `submit_render` は、記録先を表から取り除いて `endEncoding` を呼ぶ（製品のビルドでは `Unsupported` を返し、表を変えない）。device の `Drop` は、表に残る render encoder に `endEncoding` を呼んでから手放す。
+- 記録先の作成が成功したときは、`commit` も `endEncoding` も呼ばない。単体試験のビルドの `submit_render` は、記録先を表から取り除いて `endEncoding` を呼ぶ（製品のビルドは次の節）。device の `Drop` は、表に残る render encoder に `endEncoding` を呼んでから手放す。
+
+### 捨てた記録先
+
+- 投入せずに捨てた記録先は、その場では閉じない。`RenderEncoder` の `Drop` の hook（`DiscardedRenderEncoders`）は、識別子を一覧に控えるだけで、表にも Metal の物にも触らない。記録先は別のスレッドや device の破棄の後に捨ててもよい。
+- `close_discarded_render_encoders` が、控えた識別子の項目を表から外し、錠を全部放してから `endEncoding` を呼び、項目を落とす。
+- 呼ぶのは次の所。どれかが呼ばれるまで、捨てた記録先は表に残る。残ったまま device を破棄すると `Drop` が閉じる。
+
+| 所 | 口 |
+| -- | -- |
+| `new_render_recording` の先頭 | `create_render_encoder`・`create_render_encoder_with_depth`（描画先の照らしを通ったとき） |
+| `release_finished` の先頭 | `allocate`・`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking` と、単体試験のビルドの `submit_render` |
+| `commit_records` の、錠を取る前 | `submit`・`submit_many` |
+| 製品のビルドの `submit_render` | 渡された記録先を捨て、控えた分を閉じてから `Unsupported` を返す |
+
+- `submit_render` が表から取り除いた記録先は、もう 1 度閉じない（識別子は表に無く、使い回さない）。
 
 ### 描画パスの設定
 
@@ -89,6 +104,11 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `backend_metal_no_recording` | 描画の記録の語を禁じ、render encoder の語・`endEncoding` を決まった行と関数に固定し、header の feature の集合と `// SAFETY:` の数を固定する |
 | `backend_metal_unsafe_count` | `unsafe` のブロックの数 |
 | `try_insert_exhaustion_returns_the_resource_and_leaves_the_table_unchanged` | 識別子が尽きたとき、表を変えず資源を返す |
+| `discarded_encoders_are_closed_once_at_the_next_call` | 捨てた記録先は次の `close_in` まで表にあり、捨てた順に 1 回だけ、錠の外で閉じる。開いている記録先は表から外さず、識別子は使い回さない |
+| `encoders_taken_by_a_submission_are_not_closed_again` | 表から取り除いた後に捨てた記録先は、もう 1 度閉じない |
+| `an_encoder_discarded_while_closing_waits_for_the_next_call` | 閉じる間に捨てた記録先は、次の呼び出しで閉じる |
+| `an_encoder_can_outlive_the_table` | 表を先に手放しても、記録先を捨てられる |
+| `backend_metal_discarded_recordings_are_closed_before_each_command_buffer` | `commandBuffer()` を呼ぶ 2 か所より前と、`release_finished` の先頭で閉じる（字句の検査） |
 
 ## `create_render_encoder_with_depth`
 
@@ -138,5 +158,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `lost_and_foreign_device_are_rejected_without_touching_the_tables` | 別の device の描画先の `DeviceMismatch`、ロストの後の `DeviceLost`。識別子 0・表は不変 |
 | `unknown_and_mismatched_targets_are_rejected_with_the_operation_name` | 破棄した描画先・表に無い識別子・組の拒否が `InvalidArgument` で操作の名前を含み、表は不変。その後の作成は通る |
 | `identifiers_count_up_and_rejections_do_not_skip` | 成功は 1・2・3 と進み、拒否の値は 0 で識別子を飛ばさない |
-| `dropping_the_device_with_open_recordings_is_safe` | 記録先を持ったまま device を落としても落ちない |
+| `dropping_the_device_with_open_recordings_is_safe` | 開いている記録先と捨てた記録先を表に残して device を破棄し、その後に記録先を捨てても落ちない |
+| `discarded_recordings_leave_the_table_at_the_next_call` | 捨てた記録先は `allocate`・`submit`・`submit_many`・`poll`・`poll_ex`・`submit_render`・`create_render_encoder` のどれでも表から消え、開いている記録先は残る |
+| `creating_and_submitting_return_after_many_discards` | 記録先を 200 個作っては捨てても、次の作成と計算の投入が戻る（別のスレッドで流し、60 秒を上限にする） |
 | `submit_render_completes_on_a_created_recording` | 単体試験のビルドでは `submit_render` が投入の印を返し、`poll` が完了になる |

@@ -24,7 +24,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 
 ## 製品のビルドの動き（門）
 
-`RENDER_EXECUTION_ENABLED` は `cfg!(test)`。製品のビルドの `submit_render` は先頭で `Unsupported { op: "submit_render", backend: Metal }` を返し、記録先も表も照らさない。
+`RENDER_EXECUTION_ENABLED` は `cfg!(test)`。製品のビルドの `submit_render` は、記録先も表も照らさず、渡された記録先を捨てて閉じ（[metal-render-encoder](./metal-render-encoder.md) の「捨てた記録先」）、`Unsupported { op: "submit_render", backend: Metal }` を返す。
 先へ進むのは、この crate の単体試験のビルドだけ。頂点シェーダーが触る範囲は基盤が保証しない。単体試験が走らせるのは、試験の中の固定のシェーダー。
 
 ## 照らす順と拒む値
@@ -33,7 +33,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 
 | 順 | 照らし | 値 |
 | -- | ------ | -- |
-| 1 | ロスト、駆動と `release_finished`、もう 1 度ロスト | `DeviceLost`（記録は表に残る） |
+| 1 | ロスト、駆動と `release_finished`、もう 1 度ロスト | `DeviceLost`（記録は取り除かず、捨てた記録先になる） |
 | 2 | 記録先の device の識別子 | `DeviceMismatch` |
 | 3 | 記録先が持つ拒否の値 | その値の複製 |
 | 4 | 記録先を表から取り除いて `endEncoding`。表に無ければ拒む | `InvalidArgument`（`submit_render: RenderEncoder is not in this device's table`） |
@@ -48,6 +48,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 
 - 終わっていない CPU の解決が使うバッファに残るときは、錠の外で待って 6 からやり直す（照らす位置は 9 と 10 の間）
 - 4 で取り除いた記録は、後の段で拒んでも表へ戻さない
+- 1〜3 で拒んだ自 device の記録先は、表に残っていれば、捨てた記録先として次の口で閉じる
 - 拒んだときは command buffer を確定せず、通し番号も登録も進めない
 
 ## 錠の順と確定
@@ -72,7 +73,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
 | `render_submit_device_tests` | 15（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 11 本は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
 | `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
-| `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`（製品のビルドの動き） | 1（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
+| `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`・`refused_and_discarded_recordings_leave_room_for_new_ones`（製品のビルドの動き） | 2（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
 
 ### `render_submit_device_tests` の 15 本（`target_copies` を除く）
 
