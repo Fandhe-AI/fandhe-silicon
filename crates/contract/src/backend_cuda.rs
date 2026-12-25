@@ -7853,39 +7853,45 @@ impl MemoryOps for CudaDevice {
                     })?;
             (buffers.next_id, buffers.pool.take(key))
         };
-        let (slice, slot) =
-            match reused {
-                Some((slot, slice)) => (slice, slot),
-                None => {
-                    #[cfg(test)]
-                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
-                    let slice = guard_memory_panic("alloc_zeros", || {
-                        self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
-                            allocation_failure("alloc_zeros", byte_len, e)
-                        })
-                    })?;
-                    // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
-                    let synced = guard_memory_panic("alloc_zeros", || {
-                        self.driver_result("synchronize", self.stream.synchronize(), |e| {
-                            allocation_failure("synchronize", byte_len, e)
-                        })
-                    });
-                    if let Err(e) = synced {
-                        self.release_slice(slice);
-                        return Err(e);
-                    }
-                    let mut buffers = self.lock();
-                    buffers.next_slot = buffers.next_slot.checked_add(1).ok_or(
-                        ContractError::AllocationFailed {
-                            requested_bytes: byte_len,
-                        },
-                    )?;
-                    let slot = buffers.next_slot;
-                    buffers.blocks.record_new(&self.counts, slot, byte_len);
-                    (slice, slot)
+        // 台帳・累積・表は 1 回の錠の中で変える。
+        let mut buffers;
+        let (slice, slot) = match reused {
+            Some((slot, slice)) => {
+                buffers = self.lock();
+                (slice, slot)
+            }
+            None => {
+                #[cfg(test)]
+                self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+                let slice = guard_memory_panic("alloc_zeros", || {
+                    self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
+                        allocation_failure("alloc_zeros", byte_len, e)
+                    })
+                })?;
+                // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
+                let synced = guard_memory_panic("alloc_zeros", || {
+                    self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                        allocation_failure("synchronize", byte_len, e)
+                    })
+                });
+                if let Err(e) = synced {
+                    self.release_slice(slice);
+                    return Err(e);
                 }
-            };
-        let mut buffers = self.lock();
+                let mut table = self.lock();
+                let Some(slot) = table.next_slot.checked_add(1) else {
+                    // `slice` は錠を放してから落とす。
+                    drop(table);
+                    return Err(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    });
+                };
+                table.next_slot = slot;
+                table.blocks.record_new(&self.counts, slot, byte_len);
+                buffers = table;
+                (slice, slot)
+            }
+        };
         self.counts.record_allocated();
         buffers.map.insert(
             id,
