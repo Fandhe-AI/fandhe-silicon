@@ -35354,6 +35354,8 @@ mod imp {
         fn create_render_encoder_with_depth_passes_the_clear_color_and_depth_value() {
             let device = new_graphics_device();
             let clear_color = [0.25, 0.5, 0.75, 1.0];
+            // 捨てた記録先は次の作成で表から外れるので、件数を照らすまで生かしておく。
+            let mut kept = Vec::new();
             for clear_value in [0.5_f32, 0.25] {
                 for compare in [
                     CompareFunction::Less,
@@ -35389,6 +35391,7 @@ mod imp {
                                 }),
                             })
                         );
+                        kept.push(encoder);
                     }
                 }
             }
