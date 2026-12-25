@@ -469,8 +469,8 @@ const GL_EXTRA: [ExpectedFile; 13] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 10,
-            func: 7,
+            block: 20,
+            func: 17,
             ..UnsafeCounts::ZERO
         },
     },
@@ -507,7 +507,7 @@ const GL_EXTRA: [ExpectedFile; 13] = [
 ];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 12] = [
+const VULKAN_EXTRA: [ExpectedFile; 13] = [
     ExpectedFile {
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
@@ -570,6 +570,11 @@ const VULKAN_EXTRA: [ExpectedFile; 12] = [
             block: 2,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_vulkan/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_vulkan/shader_arith.rs",

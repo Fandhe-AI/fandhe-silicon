@@ -147,6 +147,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/depth-stencil-state-types.md` | 深度・ステンシルの状態の型と検査の関数（TASK-2243）の所在 |
 | `docs/multiview-types.md` | multiview の view のマスクの型（TASK-2203）の所在 |
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
+| `docs/device-resource-report.md` | バッファの確保の数え上げと割り当ての報告（TASK-204）の所在・数え方・試験 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |
 | `docs/vertex-layout-types.md` | 頂点バッファの配置の型と検査の関数（TASK-2211）の所在 |
@@ -197,7 +198,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/error-scope.md` | 捕捉されなかったエラーの口とエラーの範囲（TASK-140）の所在と、本リポの現状の事実・捕捉されなかったエラーの口と保持（1/5）・範囲の開始と終了（2/5）・故障の差し込みの見本への配線と配送の順（3/5）・共通の crate と契約の crate の項目ごとの試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/error-scope-capture.md` | エラーの値から範囲の種類を引く関数と範囲が数えた件数の読み出し・種類ごとの捕捉の試験・入れ子と件数の試験・完了の条件の確かめ（TASK-1450）の所在と、本リポの現状の事実 |
 | `docs/error-scope-device.md` | `Device` から範囲と口の部品へ届く読み出し `errors` の所在と、device を包む型と、本リポの現状の事実と、完了の条件の確かめ（TASK-140） |
-| `docs/out-of-bounds-access.md` | 範囲外のアクセスの保証の鍵と階の型・有効な階・要求の照らし・公開のパスからの試験・要求の照らしと結果の保証の試験・完了の条件の確かめの出力（TASK-1586）・Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）・Metal の背後実装の鍵の値（TASK-1590）の所在と、本リポの現状の事実 |
+| `docs/out-of-bounds-access.md` | 範囲外のアクセスの保証の鍵と階の型・有効な階・要求の照らし・公開のパスからの試験・要求の照らしと結果の保証の試験・完了の条件の確かめの出力（TASK-1586）・Vulkan の背後実装が有効にする守りと鍵の値（TASK-1587）・Metal の背後実装の鍵の値と束縛の前のアクセスの試験（TASK-1590）の所在と、本リポの現状の事実 |
 | `docs/queue-assignment.md` | 列の割り当て方針と本数の上限の型・鍵を選ぶ関数・下位の数と余りを求める関数・公開のパスからの試験（TASK-1880）の所在と、本リポの現状の事実・完了の条件の確かめ（2/2） |
 | `docs/compute-extension-capability.md` | compute の拡張の能力の鍵・語彙の型・device の値の型・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力（TASK-2041）の所在と、本リポの現状の事実 |
 | `docs/texture-extension-capability.md` | テクスチャまわりの拡張の能力の鍵（TASK-1950）の所在と、本リポの現状の事実 |
@@ -470,7 +471,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-driver-minimum.md` | CUDA の背後実装が device を作る driver の版の下限の所在と、本リポの現状の事実・版の下限の確かめ（2/6）・device の要る試験（4/6）・完了の条件の確かめ（6/6）（TASK-1497） |
 | `docs/cuda-removed-api-check.md` | CUDA Toolkit で無くなる名前がソースに無いことと、古い compute capability の問合せの値の確かめの所在・無くなる名前が無いことの試験（2/4）・古い compute capability の問合せの値（3/4）・完了の条件の確かめ（4/4）（TASK-1498） |
 | `docs/cuda-buffer-destroy.md` | CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩・破棄したバッファの扱いの device の要る試験（2/4）・使用中のバッファの破棄と `free` との違いの device の要る試験（3/4）・完了の条件の確かめ（4/4）・共通の口を通す試験 |
-| `docs/cuda-zeroing-observation.md` | CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・確かめ方 |
+| `docs/cuda-zeroing-observation.md` | CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・event に終わったかを聞く試験・確かめ方 |
 | `docs/cuda-handle-check.md` | CUDA の背後実装のハンドルの検証と `free` の無視（TASK-343）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-create-pipeline-ptx.md` | CUDA の背後実装の PTX の入力のパイプラインの生成（TASK-804）の所在と、本リポの現状の事実・PTX の入力の受け付けと NVRTC の呼び出し口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 3dd568de） |
 | `docs/cuda-lost-release.md` | CUDA の背後実装の模擬のロストの後の解放の保留と回収（TASK-348）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・device の要る試験の強め（3/4）・完了の条件の確かめ（4/4）・3/4 の経過の照らしの点の補い |

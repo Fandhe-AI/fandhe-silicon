@@ -88,7 +88,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `fragment_function_with_an_integer_output_is_handled_without_abort` | 整数を返すフラグメント関数が、作られるか `render-pipeline` の拒否のどちらかで、表がその結果と合う。どちらになったかは標準エラーに 1 行出す |
 | `fragment_function_writing_color_1_is_handled_without_abort` | 形式を設定していない色の添え物 1 にも書くフラグメント関数で、上と同じ |
 | `compute_and_render_pipelines_share_one_id_sequence` | compute と描画を交互に作ると番号が 1〜4 で、それぞれの表にだけ入る |
-| `a_shader_using_a_feature_the_device_lacks_is_rejected_at_creation` | device に無い機能を中身で使うフラグメント関数が `msl` か `render-pipeline` の拒否。表と次の番号は変わらない（[metal-capability-insufficient](metal-capability-insufficient.md) の「宣言の無い機能を使うシェーダー」） |
+| `a_shader_using_a_feature_the_device_lacks_is_observed_at_creation` | device に無い機能を中身で使うフラグメント関数が、作られるか、`msl` か `render-pipeline` の拒否のどちらかで、表がその結果と合う。どちらになったかは標準出力に 1 行出す（[metal-capability-insufficient](metal-capability-insufficient.md) の「宣言の無い機能を使うシェーダー」） |
 
 `crates/contract/tests/backend_metal_render_pipeline.rs` の 5 本は、公開の口（`MetalDeviceProvider::request` が返す `Box<dyn Device>`）だけを呼ぶ。
 

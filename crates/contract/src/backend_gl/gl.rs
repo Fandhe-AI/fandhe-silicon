@@ -5,7 +5,8 @@
 
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::num::NonZeroU32;
 
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
@@ -18,8 +19,25 @@ type GetString = unsafe extern "system" fn(name: u32) -> *const u8;
 type GetStringi = unsafe extern "system" fn(name: u32, index: u32) -> *const u8;
 /// `glGetIntegerv`。
 type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
+/// `glGetError`。
+type GetError = unsafe extern "system" fn() -> u32;
+/// `glPixelStorei`。
+type PixelStorei = unsafe extern "system" fn(name: u32, value: i32);
+/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`。
+type GenNames = unsafe extern "system" fn(count: i32, names: *mut u32);
+/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`。
+type DeleteNames = unsafe extern "system" fn(count: i32, names: *const u32);
+/// `glBindVertexArray`。
+type BindVertexArray = unsafe extern "system" fn(name: u32);
+/// `glBindBuffer`。
+type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
+/// `glBufferData`。
+type BufferData =
+    unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, usage: u32);
 
 const GL_EXTENSIONS: u32 = 0x1F03;
+const GL_COPY_READ_BUFFER: u32 = 0x8F36;
+const GL_STATIC_DRAW: u32 = 0x88E4;
 
 /// 文字列の問い合わせの名前。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +68,38 @@ impl IntegerName {
     pub(super) const MAX_SHADER_STORAGE_BLOCK_SIZE: Self = Self(0x90DE);
 }
 
+/// 画素の行をそろえるバイト数の名前。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum PixelAlignment {
+    /// `GL_UNPACK_ALIGNMENT`。
+    Unpack = 0x0CF5,
+    /// `GL_PACK_ALIGNMENT`。
+    Pack = 0x0D05,
+}
+
+/// 名前で指す GL の物の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectKind {
+    VertexArray,
+    Buffer,
+    Framebuffer,
+}
+
+/// 作った vertex array object の名前。複製できず、消す呼び出しが値で受けるので、2 回は消せない。
+///
+/// 作った context の印にだけ渡す。落としても物は消えない。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct VertexArray(NonZeroU32);
+
+/// 作ったバッファの名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Buffer(NonZeroU32);
+
+/// 作った framebuffer の名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Framebuffer(NonZeroU32);
+
 /// 番号を 16 進の 4 桁で書く。
 impl std::fmt::Display for IntegerName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -66,6 +116,39 @@ pub(super) struct FunctionPointers {
     pub(super) get_stringi: GetStringi,
     /// `glGetIntegerv`。
     pub(super) get_integerv: GetIntegerv,
+    /// `glGetError`。
+    pub(super) get_error: GetError,
+    /// `glPixelStorei`。
+    pub(super) pixel_storei: PixelStorei,
+    /// `glGenVertexArrays`。
+    pub(super) gen_vertex_arrays: GenNames,
+    /// `glBindVertexArray`。
+    pub(super) bind_vertex_array: BindVertexArray,
+    /// `glDeleteVertexArrays`。
+    pub(super) delete_vertex_arrays: DeleteNames,
+    /// `glGenBuffers`。
+    pub(super) gen_buffers: GenNames,
+    /// `glBindBuffer`。
+    pub(super) bind_buffer: BindBuffer,
+    /// `glBufferData`。
+    pub(super) buffer_data: BufferData,
+    /// `glDeleteBuffers`。
+    pub(super) delete_buffers: DeleteNames,
+    /// `glGenFramebuffers`。
+    pub(super) gen_framebuffers: GenNames,
+    /// `glDeleteFramebuffers`。
+    pub(super) delete_framebuffers: DeleteNames,
+}
+
+impl FunctionPointers {
+    /// `kind` の物の名前を作る関数と、消す関数。
+    fn names(&self, kind: ObjectKind) -> (GenNames, DeleteNames) {
+        match kind {
+            ObjectKind::VertexArray => (self.gen_vertex_arrays, self.delete_vertex_arrays),
+            ObjectKind::Buffer => (self.gen_buffers, self.delete_buffers),
+            ObjectKind::Framebuffer => (self.gen_framebuffers, self.delete_framebuffers),
+        }
+    }
 }
 
 /// 呼べることが保証された GL の関数の表。呼ぶには `Current` が要る。
@@ -77,7 +160,7 @@ impl Functions {
     ///
     /// # Safety
     ///
-    /// どのポインタも、欄の名前の GL の関数（GL 3.0 または GLES 3.0 以上）を指し、この値が在る間は読み込まれたままであること。
+    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上）を指し、この値が在る間は読み込まれたままであること。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         Self(pointers)
     }
@@ -200,6 +283,167 @@ impl<'c> Current<'c> {
                 .unwrap_or(None),
         }
     }
+
+    /// エラーの番号を 1 つ読む。無ければ 0（`GL_NO_ERROR`）。
+    pub(super) fn error(&self) -> u32 {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。引数は無い。
+            Calls::Driver(functions) => unsafe { (functions.0.get_error)() },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(Call::Gl(GlCall::GetError), "")
+                .map_or_else(|failure| failure.code, simulated_u32),
+        }
+    }
+
+    /// 画素の行を `bytes` バイトにそろえる。
+    pub(super) fn set_pixel_alignment(&self, name: PixelAlignment, bytes: i32) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.pixel_storei)(name as u32, bytes);
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(simulation, GlCall::PixelStorei, format!("{name:?}={bytes}"));
+            }
+        }
+    }
+
+    /// vertex array object を作る。作れなければ `None`。
+    pub(super) fn create_vertex_array(&self) -> Option<VertexArray> {
+        self.create(ObjectKind::VertexArray).map(VertexArray)
+    }
+
+    /// `object` を使う vertex array object にする。
+    pub(super) fn bind_vertex_array(&self, object: &VertexArray) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.bind_vertex_array)(object.0.get());
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(simulation, GlCall::BindVertexArray, object.0.to_string());
+            }
+        }
+    }
+
+    /// vertex array object を消す。
+    pub(super) fn delete_vertex_array(&self, object: VertexArray) {
+        self.delete(ObjectKind::VertexArray, object.0);
+    }
+
+    /// 中身の無いバッファを作る。作れなければ `None`。
+    pub(super) fn create_buffer(&self) -> Option<Buffer> {
+        self.create(ObjectKind::Buffer).map(Buffer)
+    }
+
+    /// `object` を `GL_COPY_READ_BUFFER` に束縛し、`data` の写しを中身にする。確保の失敗は `error` にだけ出る。
+    pub(super) fn fill_buffer(&self, object: &Buffer, data: &[u8]) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // スライスの長さは `isize::MAX` を超えない。
+                let size = isize::try_from(data.len()).expect("a slice fits in isize");
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さない。
+                unsafe { (functions.0.bind_buffer)(GL_COPY_READ_BUFFER, object.0.get()) };
+                // SAFETY: context は current（`Current::new` の条件）。`data` は `size` バイトを読めるスライスで、
+                // GL は呼び出しの中で写し終え、ポインタを残さない。
+                unsafe {
+                    (functions.0.buffer_data)(
+                        GL_COPY_READ_BUFFER,
+                        size,
+                        data.as_ptr().cast(),
+                        GL_STATIC_DRAW,
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let bind = format!("{GL_COPY_READ_BUFFER:#06X} {}", object.0);
+                simulated_call(simulation, GlCall::BindBuffer, bind);
+                let zeros = data.iter().all(|byte| *byte == 0);
+                let args = format!(
+                    "{GL_COPY_READ_BUFFER:#06X} size={} zeros={zeros} usage={GL_STATIC_DRAW:#06X}",
+                    data.len()
+                );
+                simulated_call(simulation, GlCall::BufferData, args);
+            }
+        }
+    }
+
+    /// バッファを消す。
+    pub(super) fn delete_buffer(&self, object: Buffer) {
+        self.delete(ObjectKind::Buffer, object.0);
+    }
+
+    /// framebuffer を作る。作れなければ `None`。
+    pub(super) fn create_framebuffer(&self) -> Option<Framebuffer> {
+        self.create(ObjectKind::Framebuffer).map(Framebuffer)
+    }
+
+    /// framebuffer を消す。
+    pub(super) fn delete_framebuffer(&self, object: Framebuffer) {
+        self.delete(ObjectKind::Framebuffer, object.0);
+    }
+
+    /// `kind` の物の名前を 1 つ作る。ドライバーが名前を書かないか 0 を書けば `None`。
+    fn create(&self, kind: ObjectKind) -> Option<NonZeroU32> {
+        let name = match &self.calls {
+            Calls::Driver(functions) => {
+                let (generate, _) = functions.0.names(kind);
+                let mut name = 0;
+                // SAFETY: context は current（`Current::new` の条件）。数は 1 で、`name` は呼び出しの間だけ書かれる 1 つの `u32`。
+                unsafe { generate(1, &raw mut name) };
+                name
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match kind {
+                    ObjectKind::VertexArray => GlCall::GenVertexArrays,
+                    ObjectKind::Buffer => GlCall::GenBuffers,
+                    ObjectKind::Framebuffer => GlCall::GenFramebuffers,
+                };
+                simulation
+                    .answer(Call::Gl(call), "")
+                    .map_or(0, simulated_u32)
+            }
+        };
+        NonZeroU32::new(name)
+    }
+
+    /// `kind` の物を 1 つ消す。
+    fn delete(&self, kind: ObjectKind, name: NonZeroU32) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let (_, delete) = functions.0.names(kind);
+                let name = name.get();
+                // SAFETY: context は current（`Current::new` の条件）。数は 1 で、`name` は呼び出しの間だけ読まれる 1 つの `u32`。
+                unsafe { delete(1, &raw const name) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match kind {
+                    ObjectKind::VertexArray => GlCall::DeleteVertexArrays,
+                    ObjectKind::Buffer => GlCall::DeleteBuffers,
+                    ObjectKind::Framebuffer => GlCall::DeleteFramebuffers,
+                };
+                simulated_call(simulation, call, name.to_string());
+            }
+        }
+    }
+}
+
+/// 模擬に、値を返さない呼び出しを 1 回渡す。差し込んだ失敗は記録にだけ残る。
+#[cfg(test)]
+fn simulated_call(simulation: &Simulation, call: GlCall, args: String) {
+    let _ = simulation.call_with(Call::Gl(call), args, || ());
+}
+
+/// 模擬が返した値を GL の番号にする。
+#[cfg(test)]
+fn simulated_u32(value: u64) -> u32 {
+    u32::try_from(value).expect("a simulated name or code fits in u32")
 }
 
 /// ドライバーの文字列を写す。null は `None`。
@@ -245,6 +489,71 @@ mod tests {
     thread_local! {
         /// `integer_of` が書く値。`None` は書かない。
         static INTEGER: Cell<Option<i32>> = const { Cell::new(None) };
+        /// `generate_of` が書く名前。
+        static NAME: Cell<u32> = const { Cell::new(0) };
+        /// 値を返さない関数が受けた引数。
+        static RECEIVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn receive(call: String) {
+        RECEIVED.with_borrow_mut(|received| received.push(call));
+    }
+
+    extern "system" fn error_of() -> u32 {
+        0x0505
+    }
+
+    extern "system" fn pixel_store_of(name: u32, value: i32) {
+        receive(format!("pixel {name:#06X} {value}"));
+    }
+
+    extern "system" fn bind_vertex_array_of(name: u32) {
+        receive(format!("bind vertex array {name}"));
+    }
+
+    extern "system" fn bind_buffer_of(target: u32, name: u32) {
+        receive(format!("bind buffer {target:#06X} {name}"));
+    }
+
+    /// `glGen*` の模擬。`NAME` に種類の番号 `K` を足した名前を書く。`NAME` が 0 なら 0 を書く。
+    ///
+    /// # Safety
+    ///
+    /// `names` は、書き込める `u32` を 1 つ指すこと。
+    unsafe extern "system" fn generate_of<const K: u32>(count: i32, names: *mut u32) {
+        assert_eq!(count, 1);
+        let name = NAME.get();
+        // SAFETY: `Current::create` だけが呼び、生きている `u32` 1 つを渡す。
+        unsafe { names.write(if name == 0 { 0 } else { name + K }) };
+    }
+
+    /// `glDelete*` の模擬。受けた名前を控える。
+    ///
+    /// # Safety
+    ///
+    /// `names` は、読める `u32` を 1 つ指すこと。
+    unsafe extern "system" fn delete_of<const K: u32>(count: i32, names: *const u32) {
+        assert_eq!(count, 1);
+        // SAFETY: `Current::delete` だけが呼び、生きている `u32` 1 つを渡す。
+        let name = unsafe { names.read() };
+        receive(format!("delete {K} {name}"));
+    }
+
+    /// `glBufferData` の模擬。受けた中身を控える。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、読める `size` バイトを指すこと。
+    unsafe extern "system" fn buffer_data_of(
+        target: u32,
+        size: isize,
+        data: *const c_void,
+        usage: u32,
+    ) {
+        let size = usize::try_from(size).unwrap();
+        // SAFETY: `Current::fill_buffer` だけが呼び、生きているスライスとその長さを渡す。
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+        receive(format!("data {target:#06X} {bytes:?} {usage:#06X}"));
     }
 
     extern "system" fn string_of(name: u32) -> *const u8 {
@@ -278,12 +587,23 @@ mod tests {
     }
 
     fn functions() -> Functions {
-        // SAFETY: 3 つとも同じ署名の、プロセスが終わるまで在る関数で、context を使わない。
+        // SAFETY: どれも同じ署名の、プロセスが終わるまで在る関数で、context を使わない。
         unsafe {
             Functions::new(FunctionPointers {
                 get_string: string_of,
                 get_stringi: stringi_of,
                 get_integerv: integer_of,
+                get_error: error_of,
+                pixel_storei: pixel_store_of,
+                gen_vertex_arrays: generate_of::<1>,
+                bind_vertex_array: bind_vertex_array_of,
+                delete_vertex_arrays: delete_of::<1>,
+                gen_buffers: generate_of::<2>,
+                bind_buffer: bind_buffer_of,
+                buffer_data: buffer_data_of,
+                delete_buffers: delete_of::<2>,
+                gen_framebuffers: generate_of::<3>,
+                delete_framebuffers: delete_of::<3>,
             })
         }
     }
@@ -339,6 +659,50 @@ mod tests {
     }
 
     #[test]
+    fn driver_objects_pass_their_names_and_data() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(10);
+        let array = gl.create_vertex_array().unwrap();
+        let buffer = gl.create_buffer().unwrap();
+        let framebuffer = gl.create_framebuffer().unwrap();
+        gl.bind_vertex_array(&array);
+        gl.fill_buffer(&buffer, &[1, 2, 3]);
+        gl.fill_buffer(&buffer, &[]);
+        gl.delete_vertex_array(array);
+        gl.delete_buffer(buffer);
+        gl.delete_framebuffer(framebuffer);
+        gl.set_pixel_alignment(PixelAlignment::Unpack, 1);
+        gl.set_pixel_alignment(PixelAlignment::Pack, 2);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "bind vertex array 11",
+                "bind buffer 0x8F36 12",
+                "data 0x8F36 [1, 2, 3] 0x88E4",
+                "bind buffer 0x8F36 12",
+                "data 0x8F36 [] 0x88E4",
+                "delete 1 11",
+                "delete 2 12",
+                "delete 3 13",
+                "pixel 0x0CF5 1",
+                "pixel 0x0D05 2",
+            ]
+        );
+        assert_eq!(gl.error(), 0x0505);
+    }
+
+    #[test]
+    fn a_zero_name_is_no_object() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(0);
+        assert_eq!(gl.create_vertex_array(), None);
+        assert_eq!(gl.create_buffer(), None);
+        assert_eq!(gl.create_framebuffer(), None);
+    }
+
+    #[test]
     fn dropping_the_mark_releases_the_holder() {
         let order = RefCell::new(Vec::new());
         let functions = functions();
@@ -389,6 +753,57 @@ mod tests {
     }
 
     #[test]
+    fn simulated_objects_are_logged_with_their_arguments() {
+        let error = Call::Gl(GlCall::GetError);
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GenVertexArrays), &[1])
+            .answering(Call::Gl(GlCall::GenBuffers), &[2])
+            .answering(Call::Gl(GlCall::GenFramebuffers), &[3, 0])
+            .answering(error, &[0x0505])
+            .failing(error, When::Nth(2), 0x0502);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        gl.set_pixel_alignment(PixelAlignment::Unpack, 1);
+        let array = gl.create_vertex_array().unwrap();
+        gl.bind_vertex_array(&array);
+        let buffer = gl.create_buffer().unwrap();
+        gl.fill_buffer(&buffer, &[0, 0]);
+        gl.fill_buffer(&buffer, &[0, 1]);
+        let framebuffer = gl.create_framebuffer().unwrap();
+        assert_eq!(gl.create_framebuffer(), None);
+        assert_eq!((gl.error(), gl.error()), (0x0505, 0x0502));
+        gl.delete_framebuffer(framebuffer);
+        gl.delete_buffer(buffer);
+        gl.delete_vertex_array(array);
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glPixelStorei(Unpack=1)",
+                "glGenVertexArrays()",
+                "glBindVertexArray(1)",
+                "glGenBuffers()",
+                "glBindBuffer(0x8F36 2)",
+                "glBufferData(0x8F36 size=2 zeros=true usage=0x88E4)",
+                "glBindBuffer(0x8F36 2)",
+                "glBufferData(0x8F36 size=2 zeros=false usage=0x88E4)",
+                "glGenFramebuffers()",
+                "glGenFramebuffers()",
+                "glGetError()",
+                "glGetError()",
+                "glDeleteFramebuffers(3)",
+                "glDeleteBuffers(2)",
+                "glDeleteVertexArrays(1)",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+        assert_eq!(simulation.unused_failures(), []);
+    }
+
+    #[test]
     fn simulated_failures_look_like_the_driver_ones() {
         let run = |call, when| {
             let simulation = Simulation::new().failing(Call::Gl(call), when, 0x0500);
@@ -404,5 +819,21 @@ mod tests {
         assert_eq!(run(GlCall::GetString, When::Always), (false, true, true));
         assert_eq!(run(GlCall::GetIntegerv, When::Nth(1)), (true, false, true));
         assert_eq!(run(GlCall::GetStringi, When::Nth(2)), (true, true, false));
+
+        // 物を作る呼び出しの失敗は、名前が 0 のときと同じ `None` になる。
+        let simulation = [
+            GlCall::GenVertexArrays,
+            GlCall::GenBuffers,
+            GlCall::GenFramebuffers,
+        ]
+        .into_iter()
+        .fold(Simulation::new(), |simulation, call| {
+            simulation.failing(Call::Gl(call), When::Always, 0x0505)
+        });
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        assert_eq!(gl.create_vertex_array(), None);
+        assert_eq!(gl.create_buffer(), None);
+        assert_eq!(gl.create_framebuffer(), None);
+        assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
     }
 }
