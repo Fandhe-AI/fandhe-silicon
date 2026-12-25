@@ -28,7 +28,7 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 | 3 | パイプラインがこの device のもので、表にある | `DeviceMismatch`・`InvalidArgument` |
 | 4 | 全部の束縛のバッファの表での照らし（別の device・表に無い・世代違い） | `DeviceMismatch`・`InvalidArgument` |
 | 5 | 束縛の用途（並びの順。`STORAGE` が無ければ拒む） | `InvalidArgument` |
-| 6 | 引数の値（`check_dispatch_args`） | `InvalidArgument` |
+| 6 | 引数の値（定数の長さの整列の `validate_constant_alignment`、続けて `check_dispatch_args`） | `InvalidArgument` |
 | 7 | パイプラインが持つ能力の要求 | `CapabilityInsufficient` |
 
 ## device に触らない試験
