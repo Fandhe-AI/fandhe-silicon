@@ -8,15 +8,22 @@ mod common;
 
 use common::{ExpectedFile, UnsafeCounts, check_backend};
 
-const EXPECTED: &[ExpectedFile] = &[ExpectedFile {
-    path: "src/backend_metal.rs",
-    source: include_str!("../src/backend_metal.rs"),
-    expected: UnsafeCounts {
-        block: 29,
-        func: 3,
-        ..UnsafeCounts::ZERO
+const EXPECTED: &[ExpectedFile] = &[
+    ExpectedFile {
+        path: "src/backend_metal.rs",
+        source: include_str!("../src/backend_metal.rs"),
+        expected: UnsafeCounts {
+            block: 29,
+            func: 3,
+            ..UnsafeCounts::ZERO
+        },
     },
-}];
+    ExpectedFile {
+        path: "src/backend_metal/imp/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+];
 
 #[test]
 fn backend_metal_unsafe_count_matches_expected() {

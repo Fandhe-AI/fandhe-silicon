@@ -434,6 +434,13 @@ const CUDA_EXTRA: [ExpectedFile; 7] = [
     },
 ];
 
+/// Metal の背後実装の持ち場にある、ずらさない行。
+const METAL_EXTRA: [ExpectedFile; 1] = [ExpectedFile {
+    path: "src/backend_metal/imp/resource_report_device_tests.rs",
+    source: include_str!("../src/backend_metal/imp/resource_report_device_tests.rs"),
+    expected: UnsafeCounts::ZERO,
+}];
+
 /// GL の背後実装の持ち場にある、ずらさない行。
 const GL_EXTRA: [ExpectedFile; 13] = [
     ExpectedFile {
@@ -602,7 +609,7 @@ const VULKAN_EXTRA: [ExpectedFile; 13] = [
 ];
 
 /// 実ファイルの実際の個数を期待値にした表。先頭の行の block だけ `delta` ずらせる。
-/// Vulkan は持ち場に子モジュールの行もあるので、表に足す（足さないと「表に無い」で失敗する）。
+/// 持ち場に子モジュールの行もあるので、表に足す（足さないと「表に無い」で失敗する）。
 fn table_for(path: &'static str, source: &'static str, delta: usize) -> Vec<ExpectedFile> {
     let mut expected = count_unsafe(source);
     expected.block += delta;
@@ -611,6 +618,9 @@ fn table_for(path: &'static str, source: &'static str, delta: usize) -> Vec<Expe
         source,
         expected,
     }];
+    if path == "src/backend_metal.rs" {
+        table.extend(METAL_EXTRA);
+    }
     if path == "src/backend_vulkan.rs" {
         table.extend(VULKAN_EXTRA);
     }

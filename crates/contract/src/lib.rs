@@ -52,7 +52,11 @@ pub mod backend_cuda;
 
 // バッファの確保と解放の数え上げと、下位の確保の台帳（TASK-204 のポインタ）。
 #[cfg(all(
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    any(
+        all(feature = "backend-metal", target_os = "macos"),
+        feature = "backend-vulkan",
+        feature = "backend-cuda"
+    ),
     not(target_arch = "wasm32")
 ))]
 mod resource_ledger;
@@ -60,7 +64,11 @@ mod resource_ledger;
 // 計数器と割り当ての報告の device の要る試験の、背後実装によらない本体（TASK-204 のポインタ）。
 #[cfg(all(
     test,
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    any(
+        all(feature = "backend-metal", target_os = "macos"),
+        feature = "backend-vulkan",
+        feature = "backend-cuda"
+    ),
     not(target_arch = "wasm32")
 ))]
 mod resource_report_cases;
