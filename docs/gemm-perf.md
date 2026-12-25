@@ -360,7 +360,7 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 
 | 採らない理由 | 範囲 |
 | ------------ | ---- |
-| 門を通らない（門の表に無い、カーネルの sha256 が違う） | その腕 × 行の全 run（`gate_passed` が偽） |
+| 門を通らない（run のカーネルの sha256 が門の表と違う。関数 `judge` では表に無いときも） | その腕 × 行の全 run（`gate_passed` が偽） |
 | `tolerance-miss`（`exceeded` か `non_finite` が 0 でない） | その run だけ |
 | `output-missing`（結果のファイルが無い） | その run だけ |
 
@@ -371,7 +371,7 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 
 | `reason` | 状況 |
 | -------- | ---- |
-| `gate-not-passed` | 関わる腕が門を通らない |
+| `gate-not-passed` | 関わる腕の `gate_passed` が偽 |
 | `not-measured` | 関わる腕に出力のある run が無い |
 | `too-few-taken-runs` | 採った run が下限に足りない |
 | `run-spread-exceeded` | 測り直しの回でも当たる |
