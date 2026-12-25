@@ -325,3 +325,70 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 ```
 
 macOS 以外では 3 件が通り、macOS では 3 件が通って 1 件が ignored になる。
+
+## Metal の鍵の値の確かめ（TASK-1590 の 2/2）
+
+TASK-1590 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `befde64cbf0e1e988c133c1bb0fbc6ec6e82c7d0` で、1/2 の squash と同じ。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (metal_out_of_bounds_query|out_of_bounds_keys_are_no_api_for_every_capture_and_probe|out_of_bounds_query_answers_only_its_own_keys|out_of_bounds_tiers_above_the_baseline_are_refused|out_of_bounds_keys_of_an_opened_device_are_no_api)\(' befde64c -- crates/contract/src/backend_metal.rs
+```
+
+```text
+befde64c:crates/contract/src/backend_metal.rs:9890:fn metal_out_of_bounds_query(feature: FeatureId) -> Option<CapabilityQuery> {
+befde64c:crates/contract/src/backend_metal.rs:10315:    fn out_of_bounds_keys_are_no_api_for_every_capture_and_probe() {
+befde64c:crates/contract/src/backend_metal.rs:10350:    fn out_of_bounds_query_answers_only_its_own_keys() {
+befde64c:crates/contract/src/backend_metal.rs:10363:    fn out_of_bounds_tiers_above_the_baseline_are_refused() {
+befde64c:crates/contract/src/backend_metal.rs:41175:        fn out_of_bounds_keys_of_an_opened_device_are_no_api() {
+```
+
+### 試験の結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib out_of_bounds
+```
+
+```text
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 519 filtered out; finished in 0.01s
+```
+
+### 1/2 の差の範囲
+
+次のコマンドの出力は空（件数の試験・`Cargo.lock`・`deps-approved.toml` の差は無い）。
+
+```sh
+git diff --stat befde64c^ befde64c -- ':(glob)crates/contract/tests/backend_metal_*_count.rs' Cargo.lock deps-approved.toml
+```
+
+変わったファイル。
+
+```sh
+git diff --name-only befde64c^ befde64c
+```
+
+```text
+README.md
+crates/contract/src/backend_metal.rs
+docs/out-of-bounds-access.md
+docs/repo-structure/docs-contract-types.md
+```
+
+### CI の run
+
+1/2 の squash を祖先に持つ main の push の CI の run `51767439626`。
+
+```sh
+gh run view 51767439626 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"c846740bf2403fbde15b8e4241799b369813b0a6"}
+```
+
+### 流していない試験
+
+`out_of_bounds_keys_of_an_opened_device_are_no_api`（`#[ignore]`）は、この節では流していない。
