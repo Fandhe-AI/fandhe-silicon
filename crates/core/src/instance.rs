@@ -15,6 +15,8 @@ use crate::adapter::{AdapterInfo, AdapterOptions, FeatureLevel, FeatureLevelSupp
 use crate::backend_set::BackendSet;
 use crate::capability::{BackendKind, Capabilities};
 use crate::device::{Device, DeviceRequest};
+#[cfg(feature = "sync-request")]
+use crate::diagnostic_message::DiagnosticMessage;
 use crate::error::ContractError;
 use crate::instance_flags::InstanceFlags;
 
@@ -286,7 +288,7 @@ pub trait SyncAdapter: Adapter {
     fn request_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError>;
 }
 
-/// 列挙の結果。得られた adapter の列と、背後実装ごとの失敗の列を持つ。
+/// 列挙の結果。得られた adapter の列と、背後実装ごとの失敗の列と、失敗でない診断の列を持つ。
 ///
 /// 外の crate は `new` で作る。構造体の式では作れない。
 ///
@@ -296,6 +298,7 @@ pub trait SyncAdapter: Adapter {
 /// let _list = AdapterList {
 ///     adapters: Vec::new(),
 ///     errors: Vec::new(),
+///     messages: Vec::new(),
 /// };
 /// ```
 #[cfg(feature = "sync-request")]
@@ -305,14 +308,27 @@ pub struct AdapterList {
     pub adapters: Vec<Box<dyn SyncAdapter>>,
     /// 背後実装ごとの失敗の列。
     pub errors: Vec<BackendError>,
+    /// 失敗でない診断の列。adapter を返さなかった理由などで、文言は約束にしない。
+    pub messages: Vec<DiagnosticMessage>,
 }
 
 #[cfg(feature = "sync-request")]
 impl AdapterList {
-    /// 2 欄を受けて値を作る。
+    /// adapter の列と失敗の列を受けて、診断が空の値を作る。
     #[must_use]
     pub fn new(adapters: Vec<Box<dyn SyncAdapter>>, errors: Vec<BackendError>) -> Self {
-        Self { adapters, errors }
+        Self {
+            adapters,
+            errors,
+            messages: Vec::new(),
+        }
+    }
+
+    /// 診断の列を `messages` に置き換えた値を返す。
+    #[must_use]
+    pub fn with_messages(mut self, messages: Vec<DiagnosticMessage>) -> Self {
+        self.messages = messages;
+        self
     }
 }
 
