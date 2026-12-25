@@ -110,11 +110,11 @@ make measure-verify
 | `Ran` | 基準で `FAILED` でない鍵が `FAILED`（基準に無い鍵を含む） | `Positive(TestFailed)` |
 | `Ran` | signal の報告がある、または `Signaled(_)` で終わった | `Positive(Signal)` |
 | `Ran` | `TimedOut` | `Positive(TimedOut)` |
-| `Ran` | 閉じない塊がある、塊の数が基準と違う、または基準で `ok` の鍵が無い | `Positive(Incomplete)` |
+| `Ran` | 閉じない塊がある、塊の数が基準と違う、または基準で `ok` の鍵が無い（終了コードを問わない） | `NotCompleted(Incomplete)` |
 | `Ran` | 上のどれでもなく `Exited(0)` | `Negative` |
 | `Ran` | 上のどれでもなく `Exited(0)` 以外 | `NotCompleted(ExitedWithoutFailure)` |
 
-基準で `ok` の鍵が `ignored` になっただけなら陽性にしない。
+基準で `ok` の鍵が `ignored` になっただけなら、鍵が無いとは数えない（ほかに当たらなければ `Negative`）。
 
 ### 組の結果への写し（`to_pair_result`）
 
@@ -224,7 +224,7 @@ detect-d1 --group <名前> --baseline <作業ツリー> --mutant <作業ツリ�
 | `means` | `"d1"` |
 | `group` | `--group` の値 |
 | `result` | `positive`・`negative`・`not-completed`・`type-rejected` |
-| `reason` | 陽性は `test-failed`・`signal`・`timed-out`・`incomplete`。完走しないときは `exited-without-failure`。ほかは `null` |
+| `reason` | 陽性は `test-failed`・`signal`・`timed-out`。完走しないときは `incomplete`・`exited-without-failure`。ほかは `null` |
 | `rebuild` | `is_rebuild_target` の値（型で拒否のときだけ `true`） |
 
 ### 終了コード
@@ -249,7 +249,7 @@ detect-d1 --group <名前> --baseline <作業ツリー> --mutant <作業ツリ�
 | 試験の本文を無限ループにして短い `timeout` で流す（`run_tree` と `judge`） | `Positive(TimedOut)`（経過は打ち切りに数秒を足した内） |
 | 型エラーの 1 行を足す | `TypeRejected`（`is_rebuild_target` が真、`to_pair_result` が `None`） |
 | `harness = false` の試験の対象が `exit(3)` で終わる | `NotCompleted(ExitedWithoutFailure)` |
-| 試験の本文を `std::process::exit(3)` だけにする | `Positive(Incomplete)` |
+| 試験の本文を `std::process::exit(3)` だけにする | `NotCompleted(Incomplete)` |
 | 失敗する試験を持つ作業ツリーを基準に渡す | `Err(BaselineNotCompleted)` |
 
 `detect_d1_cmd` は、差し替えなし・試験の失敗・`abort`・型エラーの 4 つの出力の 1 行を文字列の完全一致で照らし、誤用の入力が終了コード 2 になることを確かめる。
@@ -295,7 +295,7 @@ make measure-verify
 | 無限ループと短い打ち切り | `infinite_loop_is_positive_timed_out` | `Positive(TimedOut)` |
 | 型エラー | `type_error_is_rebuild_target` | `TypeRejected`（`is_rebuild_target` が真、`to_pair_result` が `None`） |
 | `harness = false` の対象が `exit(3)` | `plain_target_exit_is_not_completed` | `NotCompleted(ExitedWithoutFailure)` |
-| 試験の本文が `exit(3)` | `exit_inside_test_is_positive_incomplete` | `Positive(Incomplete)` |
+| 試験の本文が `exit(3)` | `exit_inside_test_is_not_completed_incomplete` | `NotCompleted(Incomplete)` |
 | 失敗する試験を持つ作業ツリーを基準に渡す | `failing_baseline_is_error` | `Err(BaselineNotCompleted)` |
 
 ### 1/5〜4/5 の対応
@@ -313,4 +313,5 @@ make measure-verify
 - `measure/Cargo.toml` または `measure/Cargo.lock` を変えたとき
 
 確かめた base は `8a2a7983`、`docs/spec` の gitlink は `48cbc93f`。
+見本ごとの判定の「試験の本文が `exit(3)`」の行は、結果がそろわない run を `NotCompleted(Incomplete)` とする判定で `make measure-verify` を流した結果（`d1_samples` は 8 passed）。
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1090）。

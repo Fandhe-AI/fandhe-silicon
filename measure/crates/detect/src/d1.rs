@@ -57,14 +57,14 @@ pub enum PositiveReason {
     Signal,
     /// 打ち切りの時間を過ぎた。
     TimedOut,
-    /// 塊が閉じない、塊の数が違う、または基準で通った試験が欠けた。
-    Incomplete,
 }
 
 /// 完走しない理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCompletedReason {
-    /// 失敗も signal も無いのに終了コードが 0 でない。
+    /// 塊が閉じない、塊の数が違う、または基準で通った試験が欠けた（終了コードを問わない）。
+    Incomplete,
+    /// 結果はそろい、失敗も signal も無いのに終了コードが 0 でない。
     ExitedWithoutFailure,
 }
 
@@ -92,7 +92,8 @@ fn baseline_completed(b: &RunReport) -> bool {
 /// 基準の run と変異体の run から判定を返す（MAINT-6）。
 ///
 /// 基準が完走していなければ、変異体を見ずに `D1Error::BaselineNotCompleted`。
-/// 理由は `TestFailed`・`Signal`・`TimedOut`・`Incomplete` の順で最初に当たるものを返す。
+/// 陽性の `TestFailed`・`Signal`・`TimedOut` を順に見て、最初に当たるものを返す。
+/// どれにも当たらず結果がそろわなければ、終了コードを問わず完走しない（`Incomplete`）。結果がそろえば終了コードで分ける。
 pub fn judge(baseline: &RunReport, mutant: &D1Run) -> Result<D1Verdict, D1Error> {
     if !baseline_completed(baseline) {
         return Err(D1Error::BaselineNotCompleted);
@@ -122,7 +123,7 @@ pub fn judge(baseline: &RunReport, mutant: &D1Run) -> Result<D1Verdict, D1Error>
         || r.tests.complete.len() != baseline.tests.complete.len()
         || missing
     {
-        return Ok(D1Verdict::Positive(PositiveReason::Incomplete));
+        return Ok(D1Verdict::NotCompleted(NotCompletedReason::Incomplete));
     }
     Ok(match r.ended {
         Ended::Exited(0) => D1Verdict::Negative,
@@ -340,24 +341,6 @@ mod tests {
             v(run(Ended::TimedOut, base().tests, vec![])),
             D1Verdict::Positive(PositiveReason::TimedOut)
         );
-        let open = tests_of(&[(false, &[("t1", TestStatus::Ok), ("t2", TestStatus::Ok)])]);
-        assert_eq!(
-            v(run(Ended::Exited(101), open, vec![])),
-            D1Verdict::Positive(PositiveReason::Incomplete)
-        );
-        let missing = tests_of(&[(true, &[("t1", TestStatus::Ok)])]);
-        assert_eq!(
-            v(run(Ended::Exited(0), missing, vec![])),
-            D1Verdict::Positive(PositiveReason::Incomplete)
-        );
-        let two = tests_of(&[
-            (true, &[("t1", TestStatus::Ok), ("t2", TestStatus::Ok)]),
-            (true, &[]),
-        ]);
-        assert_eq!(
-            v(run(Ended::Exited(0), two, vec![])),
-            D1Verdict::Positive(PositiveReason::Incomplete)
-        );
     }
 
     #[test]
@@ -427,6 +410,21 @@ mod tests {
             judge(&base(), &D1Run::TypeRejected).unwrap(),
             D1Verdict::TypeRejected
         );
+        // 結果がそろわない run は、終了コードが 0 でもそれ以外でも完走しない。
+        let open = tests_of(&[(false, &[("t1", TestStatus::Ok), ("t2", TestStatus::Ok)])]);
+        let missing = tests_of(&[(true, &[("t1", TestStatus::Ok)])]);
+        let two = tests_of(&[
+            (true, &[("t1", TestStatus::Ok), ("t2", TestStatus::Ok)]),
+            (true, &[]),
+        ]);
+        for tests in [open, missing, two] {
+            for code in [0, 101] {
+                assert_eq!(
+                    v(run(Ended::Exited(code), tests.clone(), vec![])),
+                    D1Verdict::NotCompleted(NotCompletedReason::Incomplete)
+                );
+            }
+        }
     }
 
     #[test]
@@ -470,6 +468,10 @@ mod tests {
             )),
             Some(PairResult::NotCompleted)
         );
+        assert_eq!(
+            to_pair_result(&D1Verdict::NotCompleted(NotCompletedReason::Incomplete)),
+            Some(PairResult::NotCompleted)
+        );
         assert_eq!(to_pair_result(&D1Verdict::TypeRejected), None);
         let c = classify(&MutantInput::TypeRejected).unwrap();
         assert_eq!(c, MutantClass::TypeRejected);
@@ -490,8 +492,8 @@ mod tests {
             D1Verdict::Positive(PositiveReason::TestFailed),
             D1Verdict::Positive(PositiveReason::Signal),
             D1Verdict::Positive(PositiveReason::TimedOut),
-            D1Verdict::Positive(PositiveReason::Incomplete),
             D1Verdict::Negative,
+            D1Verdict::NotCompleted(NotCompletedReason::Incomplete),
             D1Verdict::NotCompleted(NotCompletedReason::ExitedWithoutFailure),
             D1Verdict::TypeRejected,
         ];

@@ -147,9 +147,10 @@ fn plain_target_exit_is_not_completed() {
 }
 
 #[test]
-fn exit_inside_test_is_positive_incomplete() {
+fn exit_inside_test_is_not_completed_incomplete() {
     let v = verdict("test-exit", &lib('+', "std::process::exit(3);"), PLAIN_OK);
-    assert_eq!(v, D1Verdict::Positive(PositiveReason::Incomplete));
+    assert_eq!(v, D1Verdict::NotCompleted(NotCompletedReason::Incomplete));
+    assert_eq!(to_pair_result(&v), Some(PairResult::NotCompleted));
 }
 
 #[test]
