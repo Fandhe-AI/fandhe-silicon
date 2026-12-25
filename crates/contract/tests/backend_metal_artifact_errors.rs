@@ -49,6 +49,15 @@ const ATTRIBUTE_SHADER: &str = "#include <metal_stdlib>\n\
 /// 文法の誤った MSL。
 const BROKEN: &str = "kernel void k( {";
 
+/// 環境に `MTL_SHADER_VALIDATION` があれば（値によらず）固定の文言で試験を失敗にする。値は文言に含めない。
+/// 検証レイヤーの下では archive の照合の結果を証拠にしないので、それを見る試験が device に触る前に呼ぶ。
+fn refuse_shader_validation() {
+    assert!(
+        std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+        "MTL_SHADER_VALIDATION must not be set for this test"
+    );
+}
+
 /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
 fn within(body: impl FnOnce() + Send + 'static) {
     let (sender, receiver) = mpsc::channel();
@@ -316,6 +325,7 @@ fn a_metallib_that_cannot_be_loaded_is_rejected_with_the_metallib_kind() {
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn a_bad_archive_is_binary_archive_and_a_missing_entry_is_compute_pipeline_kind() {
+    refuse_shader_validation();
     within(|| {
         let scratch = Scratch::new("archive");
         let device = new_device();

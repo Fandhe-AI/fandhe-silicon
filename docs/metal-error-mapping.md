@@ -49,6 +49,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 作業用のファイルは一時フォルダーの下に試験ごとに作り、終わりに消す。
 
+archive を読む `a_bad_archive_is_binary_archive_and_a_missing_entry_is_compute_pipeline_kind` は、環境に `MTL_SHADER_VALIDATION` があれば（値によらず）、device に触る前に固定の文言 `MTL_SHADER_VALIDATION must not be set for this test` で失敗する。検証レイヤーの下では、archive の照合の結果を証拠にしない。ほかの 3 本はこの変数を見ない。
+
 | 項目 | 値 |
 | ---- | -- |
 | ファイル | `crates/contract/tests/backend_metal_artifact_errors.rs` |
