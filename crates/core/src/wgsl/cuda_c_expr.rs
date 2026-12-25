@@ -1164,7 +1164,7 @@ impl Translator<'_, '_> {
     /// `return 式;`。
     #[inline(never)]
     pub(super) fn return_value(&mut self, expression: &Expression) -> Result<(), &'static str> {
-        let ty = self.value_type(expression)?.concretize();
+        let ty = self.returns.clone().ok_or(FAILED)?;
         let value = self.value(expression, &ty)?;
         self.out.line(&format!("  return {};", value.text))
     }
@@ -1216,6 +1216,18 @@ impl Translator<'_, '_> {
             _ => return Err(UNSUPPORTED_STATEMENT),
         };
         let place = self.place(target)?;
+        let declared = self
+            .checker
+            .expression(&self.locals, target)
+            .map_err(failed)?
+            .ty;
+        let declared = match declared {
+            Type::Reference { store, .. } => *store,
+            ty => ty,
+        };
+        if place.ty != declared {
+            return Err(FAILED);
+        }
         let value = match operator {
             None => self.value(&assignment.value, &place.ty)?,
             Some(operator) => {

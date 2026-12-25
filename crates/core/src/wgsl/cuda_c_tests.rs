@@ -1052,3 +1052,34 @@ fn composite_outputs_are_the_same_bytes() {
         assert_eq!(translated(source, "e").source, first);
     }
 }
+
+/// 定数の返り値は、式の型ではなく関数の返り値の型で出す。
+#[test]
+fn constant_return_values_take_the_return_type() {
+    let source = "fn a() -> vec2f { return vec2(1, 2); }\n\
+        fn b() -> u32 { return 4000000000; }\n\
+        fn c() -> f32 { return 1; }\n\
+        @compute @workgroup_size(1) fn e() { let x = a(); let y = b(); let z = c(); }";
+    let out = translated(source, "e").source;
+    assert!(out.contains(
+        "static __device__ T0 f0() {\n\
+        \x20 const T0 t0 = {__uint_as_float(0x3f800000u), __uint_as_float(0x40000000u)};\n\
+        \x20 return t0;\n\
+        }\n"
+    ));
+    assert!(out.contains("static __device__ unsigned int f1() {\n  return 4000000000u;\n}\n"));
+    assert!(
+        out.contains("static __device__ float f2() {\n  return __uint_as_float(0x3f800000u);\n}\n")
+    );
+}
+
+#[test]
+fn a_struct_with_a_runtime_tail_gives_its_fixed_members() {
+    let head = "struct S { a: u32, r: array<u32> }";
+    let source = with_buffers(head, &["S"], "let x = b0x.a;");
+    assert_eq!(
+        lines_of(&translated(&source, "e"))[0],
+        "const unsigned int t0 = *(const unsigned int*)(b0 + 0ull);"
+    );
+    rejected(&with_buffers(head, &["S"], "_ = b0x.r[0];"), EXPRESSION);
+}

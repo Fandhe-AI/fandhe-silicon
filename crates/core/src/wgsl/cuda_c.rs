@@ -179,6 +179,8 @@ pub(super) struct Translator<'t, 'c> {
     pub(super) counts: OverrideCounts<'t>,
     /// いま書いている関数の仮引数と局所の宣言の型。
     pub(super) locals: LocalTypes,
+    /// いま書いている利用者の関数の返り値の型。
+    pub(super) returns: Option<Type>,
     /// 入口の仮引数の局所の番号から組み込み値。引くだけで、たどらない。
     pub(super) inputs: HashMap<u32, Input>,
     /// `var` の宣言の添字からバッファ。引くだけで、たどらない。
@@ -253,6 +255,7 @@ pub(super) fn translate_with_limits(
         evaluator: &evaluator,
         counts: &override_counts,
         locals: LocalTypes::default(),
+        returns: None,
         inputs: HashMap::new(),
         buffers: HashMap::new(),
         privates: HashMap::new(),
@@ -579,7 +582,8 @@ impl<'t> Translator<'t, '_> {
         self.tick(function.span)?;
         let checker = self.checker;
         self.locals = local_types(checker, self.unit, self.resolution, number).map_err(failed)?;
-        let result = match checker.function_return(number).ok_or(FAILED)? {
+        self.returns = checker.function_return(number).ok_or(FAILED)?;
+        let result = match self.returns.clone() {
             Some(ty) => self.type_name(&ty)?,
             None => "void".to_string(),
         };
