@@ -10566,8 +10566,9 @@ mod out_of_bounds_observation {
             if words[self.ran] != RAN {
                 return Err("the kernel did not reach its last write");
             }
-            let untouched = (0..words.len()).filter(|i| ![self.written, self.copied].contains(i));
-            if untouched.into_iter().any(|i| words[i] != expected[i]) {
+            let mut untouched =
+                (0..words.len()).filter(|i| ![self.written, self.copied].contains(i));
+            if untouched.any(|i| words[i] != expected[i]) {
                 return Err("a word the kernel does not write has changed");
             }
             let read = match words[self.copied] {
@@ -32338,9 +32339,15 @@ mod imp {
                     assert_eq!(read_u32s(&device, guard, 16), guard_words);
                 }
                 for &key in OUT_OF_BOUNDS_ACCESS_KEYS {
-                    let q = device.query_ex(key);
-                    assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
-                    assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
+                    assert_eq!(
+                        device.query_ex(key),
+                        CapabilityQuery {
+                            level: CapabilityLevel::Unsupported,
+                            unsupported_reason: Some(UnsupportedReason::NoApi),
+                            evidence: None,
+                        },
+                        "{key:?}"
+                    );
                 }
             }
 
