@@ -79,7 +79,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `STRICT_ALLOWED_FEATURES` | 18 の鍵の配列。`FEATURE_QUERY_KEYS` の並びの順 |
 | `is_strictly_allowed` | 鍵が配列に入っているかを返す |
 | `apply_strict` | 旗・鍵・元の答えから、絞った答えまたは元の答えを返す純粋関数 |
-| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`query_entries` は絞られる鍵で内側を呼ばず要素の空の表を返す。`limits`・`texture_format_features`・`query_value`・`query_sync_combination` は包んだ値のまま |
+| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`query_entries` は絞られる鍵で内側を呼ばず要素の空の表を返す。`limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination` は包んだ値のまま |
 | `new`・`flags`・`inner`・`into_inner` | 組み立てと取り出し |
 
 `query` の段階は `query_ex` の段階と一致する。`query_list` は機能の一覧だけを絞り、上限・downlevel・形式の一覧は包んだ値のまま返す。
