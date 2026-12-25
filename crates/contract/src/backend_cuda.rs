@@ -17229,6 +17229,48 @@ mod destroy_in_use_device_tests {
             d.free(sync);
         });
     }
+
+    // MEM-43
+    /// 公開の `Device::memory` の `destroy` は、使っていないバッファを呼び出しの中で手放し、
+    /// 門で止めたコピーの元を完了の後の回収の点で手放す。どちらも再利用の一覧に入れず、コピーの先の内容は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroy_through_the_memory_ops_hands_buffers_back_without_the_pool() {
+        within(|| {
+            let d = device();
+            let (src, dst, sync, bytes) = prepare(&d);
+            let unused = d.allocate(LEN, usage()).expect("allocate");
+            let (pool, (returned, leaked)) = (pool_len(&d), released(&d));
+            let memory = {
+                let public: &dyn Device = &d;
+                public.memory()
+            };
+
+            memory.destroy(unused);
+            assert_eq!(memory.pending_release_count(), Some(0));
+            assert_eq!(released(&d), (returned + 1, leaked));
+            assert_eq!(pool_len(&d), pool);
+
+            let t = submit_gated_copy(&d, &src, &dst);
+            memory.destroy(src);
+            assert_eq!(memory.pending_release_count(), Some(1));
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Pending);
+            assert_eq!(memory.pending_release_count(), Some(1));
+            assert_eq!(released(&d), (returned + 1, leaked));
+
+            assert_eq!(d.open_gate(), Ok(()));
+            // 4 バイトの書き込みは stream を同期するが、保留の回収はしない。
+            assert_eq!(memory.upload(&sync, 0, &[2u8; 4]), Ok(()));
+            assert_eq!(memory.pending_release_count(), Some(1));
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Complete);
+            assert_eq!(memory.pending_release_count(), Some(0));
+            assert_eq!(released(&d), (returned + 2, leaked));
+            assert_eq!(pool_len(&d), pool);
+            assert_eq!(memory.download_blocking(&dst, 0, LEN), Ok(bytes));
+            memory.free(dst);
+            memory.free(sync);
+        });
+    }
 }
 
 /// 解放の保留の数の数え方の、device に触らない試験（TASK-345 のポインタ）。

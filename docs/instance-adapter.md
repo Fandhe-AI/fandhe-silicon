@@ -168,7 +168,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | 問合せ | `STRICT_WEBGPU_COMPLIANCE` |
 | ------ | -------------------------- |
 | `query`・`query_ex`・`query_list`・`query_entries` | 絞る対象の機能 ID は非対応になる |
-| `limits`・`texture_format_features`・`query_value`・`query_sync_combination` | 部品の値のまま |
+| `limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination` | 部品の値のまま |
 
 作った device には `flags` を持たせる（`fandhe_silicon_core::scoped_device`）。`STRICT_WEBGPU_COMPLIANCE` があると、次の操作と値を、部品の device を呼ばずに `Unsupported`（`op` は操作の名前、`backend` は device の背後実装）で拒む。旗が無ければ部品が返した device をそのまま返す。
 
