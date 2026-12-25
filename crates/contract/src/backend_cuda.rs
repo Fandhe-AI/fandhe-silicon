@@ -9624,6 +9624,30 @@ mod tests {
         }
     }
 
+    // ART-77
+    /// パイプラインのキャッシュの鍵は、どの compute capability・属性・probe の結果でも `Unsupported` を返す。
+    #[test]
+    fn the_pipeline_cache_is_unsupported_for_every_capture_and_probe() {
+        use fandhe_silicon_core::feature_key::FEATURE_PIPELINE_CACHE;
+
+        for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (12, 1), (99, 9)] {
+            for map in [None, Some(false), Some(true)] {
+                let caps = snapshot(cc, map);
+                for passed in [None, Some(false), Some(true)] {
+                    let probe =
+                        passed.map(|p| CudaProbeSnapshot::from_passed([p; CUDA_PROBE_TABLE.len()]));
+                    let query =
+                        cuda_capability_with_probe(&caps, probe.as_ref(), FEATURE_PIPELINE_CACHE);
+                    let level = cuda_query_level(&caps, probe.as_ref(), FEATURE_PIPELINE_CACHE);
+                    let case = format!("{cc:?} {map:?} {passed:?}");
+                    assert_eq!(query.level, CapabilityLevel::Unsupported, "{case}");
+                    assert!(query.unsupported_reason.is_some(), "{case}");
+                    assert_eq!(level, query.level, "{case}");
+                }
+            }
+        }
+    }
+
     /// 鍵の一覧の外の ID は、どの能力の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
     #[test]
     fn ids_outside_the_key_list_are_unlisted() {
