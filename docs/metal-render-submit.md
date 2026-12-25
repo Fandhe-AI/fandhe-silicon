@@ -156,7 +156,7 @@ render_submit_check_tests test=8 ignore=0
 
 ### device に触らない試験
 
-「確かめ方」の 3 つの `cargo test` の `test result:` の行（順に `render_submit_check_tests`・`offscreen_target_tests`・`backend_metal_no_recording`・`backend_metal_unsafe_count`）。
+「確かめ方」の `cargo test` のうち、`render_submit_check_tests`・`offscreen_target_tests`・`--test backend_metal_no_recording --test backend_metal_unsafe_count` の 3 つの `test result:` の行（順に `render_submit_check_tests`・`offscreen_target_tests`・`backend_metal_no_recording`・`backend_metal_unsafe_count`）。
 
 ```text
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 633 filtered out; finished in 0.00s
