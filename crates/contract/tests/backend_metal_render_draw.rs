@@ -339,6 +339,48 @@ fn refused_and_discarded_recordings_leave_room_for_new_ones() {
         .recv_timeout(std::time::Duration::from_secs(60))
         .expect("creation must return after many refused or discarded recordings");
 }
+
+/// 32 個の記録先を開いたまま作った 33 個目は、`draw`・`draw_ex` が `CapacityExceeded` を返す。計算の投入は戻り、記録先を 1 つ
+/// `submit_render` に渡すと、また作れる。別のスレッドで流し、時間の上限で失敗にする。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_recording_over_the_open_limit_refuses_draws_and_leaves_the_device_usable() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let device = new_device();
+        let ops = graphics(device.as_ref());
+        let pipeline = bare_pipeline(device.as_ref());
+        let buffer = vertex_buffer(device.as_ref());
+        let target = ops
+            .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut open: Vec<RenderEncoder> = (0..32)
+            .map(|_| ops.create_render_encoder(&target))
+            .collect();
+        let mut refused = ops.create_render_encoder(&target);
+        let full = Err(ContractError::CapacityExceeded {
+            op: "create_render_encoder",
+            backend: BackendKind::Metal,
+            capacity: 32,
+        });
+        assert_eq!(ops.draw(&mut refused, &pipeline, &buffer, 3), full);
+        assert_eq!(ops.draw_ex(&mut refused, &pipeline, &buffer, 3, &[]), full);
+        for encoder in &mut open {
+            assert_eq!(ops.draw(encoder, &pipeline, &buffer, 3), Ok(()));
+        }
+        let queue = device.queue();
+        queue.submit(queue.create_encoder(), &[]).expect("submit");
+        let closed = open.pop().expect("an open recording");
+        assert!(ops.submit_render(closed, &[]).is_err());
+        let mut again = ops.create_render_encoder(&target);
+        assert_eq!(ops.draw(&mut again, &pipeline, &buffer, 3), Ok(()));
+        done.send(()).expect("send");
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("every call must return while the limit is reached");
+}
+
 /// 指定の `slots` の深度なしのパイプライン。
 fn pipeline_with_slots(device: &dyn Device, vertex: &str, slots: Vec<u32>) -> PipelineHandle {
     graphics(device)

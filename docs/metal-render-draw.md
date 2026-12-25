@@ -156,6 +156,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 | `draw_ex_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の `draw_ex` は、その時点の世代の `DeviceLost` |
 | `submit_render_returns_unsupported_after_draws` | 描画を記録した記録先でも `submit_render` は `Unsupported`。投入しない記録先を持ったまま device を落としても落ちない |
 | `refused_and_discarded_recordings_leave_room_for_new_ones` | 記録先を `submit_render` に渡すことと捨てることを 100 回ずつくり返しても、次の作成が戻る（別のスレッドで流し、60 秒を上限にする） |
+| `a_recording_over_the_open_limit_refuses_draws_and_leaves_the_device_usable` | 32 個を開いたまま作った 33 個目への `draw`・`draw_ex` は `CapacityExceeded`。計算の投入は戻り、1 つを `submit_render` に渡すとまた作れる（別のスレッドで流し、60 秒を上限にする） |
 
 確かめ方（`--ignored` は付けない）:
 
