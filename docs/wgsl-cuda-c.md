@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 入口の宣言
 
-- `extern "C" __global__ void` の関数 1 つ。仮引数は、バッファの番号の昇順の `unsigned char* b<番号>` 、続いて `unsigned long long n<番号>`（番号の昇順。使わないバッファの分もある）
+- `extern "C" __global__ void` の関数 1 つ。仮引数は、入口点から届く storage のバッファの分で、番号の昇順の `unsigned char* b<番号>`、続いて番号の昇順の `unsigned long long n<番号>`（`n<番号>` は本体で使わなくても全部出る）
 - 入口の名前は、`[A-Za-z][A-Za-z0-9_]*` の形で、`__` を含まず、予約の一覧に無ければそのまま。ほかは `wgsl_entry`
 - 入力の綴りのうち出力に入るのは、この入口の名前だけ。局所の値は `v<番号>`、一時の変数は `t<番号>`
 
