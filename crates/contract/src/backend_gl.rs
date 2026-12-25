@@ -1,6 +1,6 @@
 //! GL（GLES）の背後実装のモジュール（TASK-2583 のポインタ）。公開の項目を持たない。
 //!
-//! 子は OS の target で切り替わる。Windows では `wgl`、それ以外では `egl` をコンパイルし、`adapter`・`context`・`gl`・`info`・`texture`・`version` は両方で使う。
+//! 子は OS の target で切り替わる。Windows では `wgl`、それ以外では `egl` をコンパイルし、`adapter`・`context`・`device`・`gl`・`info`・`texture`・`version` は両方で使う。
 
 #[cfg(not(target_os = "windows"))]
 mod egl;
@@ -10,6 +10,7 @@ mod wgl;
 
 mod adapter;
 mod context;
+mod device;
 mod gl;
 mod info;
 mod texture;
