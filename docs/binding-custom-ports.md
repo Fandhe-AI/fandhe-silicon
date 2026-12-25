@@ -41,3 +41,75 @@ cargo test -p fandhe-silicon-core --features test-support --test capability_bind
 cargo test -p fandhe-silicon-contract --features backend-metal --lib binding_custom_port
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --test backend_metal_capability binding_custom_ports -- --ignored
 ```
+
+## Metal の返しの確かめ（TASK-430 の 2/2）
+
+TASK-430 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `ec8c26b2222427bac06e048fc3e732ca485199a8` で、1/2 の squash と同じ。
+private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (check_binding_custom_ports|binding_custom_ports_are_[a-z_]+)[<(]' ec8c26b2 -- crates
+```
+
+```text
+ec8c26b2:crates/contract/src/backend_metal.rs:11829:    fn binding_custom_ports_are_no_api_for_every_capture_and_probe() {
+ec8c26b2:crates/contract/src/backend_metal.rs:11847:    fn binding_custom_ports_are_outside_every_table_probe_and_ledger() {
+ec8c26b2:crates/contract/tests/backend_metal_capability.rs:196:fn binding_custom_ports_are_no_api_over_the_device() {
+ec8c26b2:crates/core/src/capability_rule.rs:387:pub fn check_binding_custom_ports<D: Capabilities + ?Sized>(
+```
+
+### 試験の結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test capability_binding_custom_ports
+```
+
+```text
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+```
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib binding_custom_port
+```
+
+```text
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 778 filtered out; finished in 0.00s
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only ec8c26b2^ ec8c26b2
+```
+
+```text
+README.md
+crates/contract/src/backend_metal.rs
+crates/contract/tests/backend_metal_capability.rs
+crates/core/src/capability.rs
+crates/core/src/capability_rule.rs
+crates/core/src/stub_device.rs
+crates/core/tests/capability_binding_custom_ports.rs
+docs/binding-custom-ports.md
+docs/repo-structure/docs-wgsl-graphics-types.md
+```
+
+### CI の run
+
+1/2 の squash そのものを対象にした main の push の CI の run `51805184399`。
+
+```sh
+gh run view 51805184399 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"ec8c26b2222427bac06e048fc3e732ca485199a8"}
+```
+
+### 流していない試験
+
+`binding_custom_ports_are_no_api_over_the_device`（`#[ignore]`）は、この節では流していない。
