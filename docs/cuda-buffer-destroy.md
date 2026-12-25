@@ -69,7 +69,7 @@ device の要る試験なので `#[ignore = "requires a CUDA device"]` を付け
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::destroy_in_use_device_tests
 ```
 
-device の無い環境では 4 件が `ignored` と数えられる。
+device の無い環境では 5 件が `ignored` と数えられる（下の「共通の口を通す device の要る試験」の 1 件を含む）。
 
 ## 完了の条件の確かめ（4/4）
 
@@ -220,3 +220,19 @@ git grep -n "fn destroy(&self" -- crates/contract/src/backend_cuda.rs
 ```
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-324。ポインタのみ）。Metal の所在は [metal-buffer-destroy.md](metal-buffer-destroy.md)。
+
+## 共通の口を通す device の要る試験（TASK-350）
+
+`crates/contract/src/backend_cuda.rs` の module `destroy_in_use_device_tests`（`#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]`）に置く。本体を別のスレッドで流して 30 秒で打ち切る。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `destroy_through_the_memory_ops_hands_buffers_back_without_the_pool` | `Device::memory` の `destroy`・`pending_release_count`・`upload`・`download_blocking`、`poll` | 使っていないバッファの破棄は、呼び出しの中で手放した数が 1 増え、解放の保留の数は 0。門で止めたコピーの元の破棄は、完了の前は保留が 1 のまま、完了の後の `poll` で 0 になって手放した数がもう 1 増える。再利用の一覧の件数はどちらでも変わらない。コピー先の読み戻しは元の内容と一致する |
+
+device の要る試験なので `#[ignore = "requires a CUDA device"]` を付けている。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib destroy_through_the_memory_ops
+```
+
+device の無い環境では 1 件が `ignored` と数えられる。
