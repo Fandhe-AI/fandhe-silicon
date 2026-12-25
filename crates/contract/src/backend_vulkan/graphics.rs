@@ -1,7 +1,7 @@
 //! Vulkan の背後実装の描画の口（`GraphicsOps`）。feature `graphics` で有効になる。
 //!
 //! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄と、描画パイプラインの作成（本体は
-//! `render_pipeline`）を行う。記録・描画・投入・写しの操作は、引数を見ずに `Unsupported` を返す。
+//! `render_pipeline`）と、記録先の作成（本体は `render_encoder`）を行う。描画・投入・写しの操作は、引数を見ずに `Unsupported` を返す。
 //!
 //! 描画先は 2 次元・1 mip・1 層・1 サンプルの image と、それだけに結び付けた `DEVICE_LOCAL` のメモリと、全体を指す view の組。
 //! 表はバッファの表と同じ錠（`Buffers` の `targets`）の中に置き、`maxMemoryAllocationCount` の照らしはバッファの確保と同じ判定を使う。
@@ -25,6 +25,7 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
+use super::render_encoder::{DEFAULT_CLEAR_COLOR, EncoderRequest, TargetFacts};
 use super::{BACKEND, Buffers, MemoryTable, VulkanDevice, remove_issued, unsupported};
 use checked::CheckedTargets;
 
@@ -55,6 +56,8 @@ struct TargetEntry {
     raw: RawTarget,
     /// 払い出したときの device の世代。
     generation: u64,
+    /// 記録先の作成が読む、大きさと深度の設定。
+    facts: TargetFacts,
 }
 
 /// device が持つ描画先の表。識別子は 1 から払い出し、再利用しない。
@@ -68,6 +71,14 @@ impl TargetTable {
     /// 表にある描画先の数。1 件に 1 つの `VkDeviceMemory` を持つ。
     pub(super) fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// 払い出しの世代と識別子の組の描画先の、大きさと深度の設定。組が表に無ければ `None`。
+    pub(super) fn facts(&self, generation: u64, id: u64) -> Option<TargetFacts> {
+        self.map
+            .get(&id)
+            .filter(|entry| entry.generation == generation)
+            .map(|entry| entry.facts)
     }
 
     /// 続いた `count` 個の識別子を払い出し、最初の値を返す。尽きたら `None` で、表を変えない。
@@ -86,7 +97,7 @@ struct TargetRequest {
     width: u32,
     height: u32,
     color: PixelFormat,
-    depth: Option<DepthFormat>,
+    depth: Option<DepthConfig>,
 }
 
 /// 作る描画先 1 つの内容。`plan_targets` が作る。
@@ -99,6 +110,8 @@ struct TargetSpec {
     format: vk::Format,
     usage: vk::ImageUsageFlags,
     aspect: vk::ImageAspectFlags,
+    /// 深度の描画先だけが持つ、渡された設定。作成では `format` だけを使い、ほかの欄は照らさない。
+    depth: Option<DepthConfig>,
     /// 1 画素のバイト数 × 幅 × 高さ。`AllocationFailed` に載せる。
     bytes: u64,
 }
@@ -162,9 +175,9 @@ fn plan_targets(
     validate_offscreen_target_size(width, height, max_texture_size)?;
     let color_bytes = offscreen_target_bytes(width, height, pixel_format_bytes(color))?;
     let depth = match depth {
-        Some(format) => Some((
-            format,
-            offscreen_target_bytes(width, height, depth_format_bytes(format))?,
+        Some(config) => Some((
+            config,
+            offscreen_target_bytes(width, height, depth_format_bytes(config.format))?,
         )),
         None => None,
     };
@@ -175,16 +188,18 @@ fn plan_targets(
         format: color_format(color).ok_or_else(|| unsupported(op))?,
         usage: vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
         aspect: vk::ImageAspectFlags::COLOR,
+        depth: None,
         bytes: color_bytes,
     }];
-    if let Some((format, bytes)) = depth {
+    if let Some((config, bytes)) = depth {
         specs.push(TargetSpec {
             op,
             width,
             height,
-            format: depth_format(format).ok_or_else(|| unsupported(op))?,
+            format: depth_format(config.format).ok_or_else(|| unsupported(op))?,
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             aspect: vk::ImageAspectFlags::DEPTH,
+            depth: Some(config),
             bytes,
         });
     }
@@ -430,12 +445,21 @@ fn create_and_register(
             })?;
     let created = create_raw_targets(calls, memory, targets, |made| admit(buffers, made))?;
     Ok((first_id..)
-        .zip(created)
-        .map(|(id, raw)| {
-            buffers
-                .targets
-                .map
-                .insert(id, TargetEntry { raw, generation });
+        .zip(created.into_iter().zip(specs))
+        .map(|(id, (raw, spec))| {
+            let facts = TargetFacts {
+                width: spec.width,
+                height: spec.height,
+                depth: spec.depth,
+            };
+            buffers.targets.map.insert(
+                id,
+                TargetEntry {
+                    raw,
+                    generation,
+                    facts,
+                },
+            );
             id
         })
         .collect())
@@ -679,20 +703,10 @@ impl VulkanDevice {
             .map(|id| RenderTargetHandle::__backend_new(generation, id, self.id))
             .collect())
     }
-
-    /// 記録先を作らない操作が返す、拒否の値を載せた記録先。
-    fn rejected_render_encoder(&self, op: &'static str) -> RenderEncoder {
-        RenderEncoder::__backend_new_rejected(
-            self.current_generation(),
-            0,
-            self.id,
-            unsupported(op),
-        )
-    }
 }
 
 /// 描画先の作成と破棄を行う。描画パイプラインの作成の 2 つは `make_render_pipeline` が入力と生成の門を照らしてから作る。
-/// ほかの操作は引数を見ずに `Unsupported` を返す（記録先を作る操作は、拒否の値を載せた記録先）。
+/// 記録先の作成の 2 つは `make_render_encoder` が描画先を照らして表に入れる。ほかの操作は引数を見ずに `Unsupported` を返す。
 impl GraphicsOps for VulkanDevice {
     fn create_render_pipeline(
         &self,
@@ -745,7 +759,7 @@ impl GraphicsOps for VulkanDevice {
     /// 色の描画先と、同じ幅・高さの深度の描画先（用途は `DEPTH_STENCIL_ATTACHMENT`）の組を作る。
     ///
     /// 失敗の値は `create_offscreen_target` と同じ。どちらの image よりも前に両方の入力と上限を照らす。深度の作成に失敗したら、
-    /// 色の資源を解放してから、深度のバイト数を載せた値を返す。`depth` の `format` だけを読み、ほかの欄は読まない。
+    /// 色の資源を解放してから、深度のバイト数を載せた値を返す。`depth` は `format` だけを使い、全体を描画先の表に残す。
     fn create_offscreen_target_with_depth(
         &self,
         width: u32,
@@ -760,7 +774,7 @@ impl GraphicsOps for VulkanDevice {
                 width,
                 height,
                 color: color_format,
-                depth: Some(depth.format),
+                depth: Some(depth),
             })?
             .into_iter();
         match (handles.next(), handles.next()) {
@@ -782,17 +796,35 @@ impl GraphicsOps for VulkanDevice {
         }
     }
 
-    fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder {
-        self.rejected_render_encoder("create_render_encoder")
+    /// 色の描画先の記録先を作る。消去の色は `DEFAULT_CLEAR_COLOR`。下位の API は呼ばない。
+    ///
+    /// 失敗は返す記録先が値として持つ。ロストの後は `DeviceLost`、別の device の描画先は `DeviceMismatch`、表に無い描画先と
+    /// 深度の描画先は `InvalidArgument`、識別子が尽きたときは `BackendFailure`。
+    fn create_render_encoder(&self, target: &RenderTargetHandle) -> RenderEncoder {
+        self.make_render_encoder(&EncoderRequest {
+            op: "create_render_encoder",
+            color: target,
+            depth: None,
+            clear_color: DEFAULT_CLEAR_COLOR,
+        })
     }
 
+    /// 色と深度の描画先の記録先を作る。消去の値は、色が `clear_color`（照らさない）、深度が描画先を作ったときの `DepthConfig`。
+    ///
+    /// 失敗の届け方は `create_render_encoder` と同じ。深度の側が深度の描画先でない、2 つの大きさが違う、深度の消去の値が
+    /// 0 以上 1 以下でないときも `InvalidArgument`。
     fn create_render_encoder_with_depth(
         &self,
-        _target: &RenderTargetHandle,
-        _depth_target: &RenderTargetHandle,
-        _clear_color: [f32; 4],
+        target: &RenderTargetHandle,
+        depth_target: &RenderTargetHandle,
+        clear_color: [f32; 4],
     ) -> RenderEncoder {
-        self.rejected_render_encoder("create_render_encoder_with_depth")
+        self.make_render_encoder(&EncoderRequest {
+            op: "create_render_encoder_with_depth",
+            color: target,
+            depth: Some(depth_target),
+            clear_color,
+        })
     }
 
     fn draw(
@@ -964,6 +996,7 @@ impl GraphicsOps for VulkanDevice {
         Err(unsupported("begin_pipeline_statistics_query"))
     }
 
+    /// 何も投入せず `Unsupported` を返す。値で受けた記録先はここで破棄し、記録先の表の項目も外れる。
     fn submit_render(
         &self,
         _encoder: RenderEncoder,
@@ -1168,6 +1201,7 @@ mod tests {
     use std::cell::RefCell;
 
     use ash::vk::Handle;
+    use fandhe_silicon_core::graphics::CompareFunction;
 
     use super::*;
 
@@ -1177,6 +1211,15 @@ mod tests {
 
     fn specs(depth: bool) -> Vec<TargetSpec> {
         plan(1280, 720, depth.then_some(DepthFormat::Depth32Float)).unwrap()
+    }
+
+    fn config(format: DepthFormat) -> DepthConfig {
+        DepthConfig {
+            format,
+            clear_value: 0.25,
+            compare: CompareFunction::Less,
+            write_enabled: true,
+        }
     }
 
     fn plan(
@@ -1198,7 +1241,7 @@ mod tests {
             width,
             height,
             color,
-            depth,
+            depth: depth.map(config),
         }
     }
 
@@ -1717,6 +1760,17 @@ mod tests {
             .map(|(id, entry)| (*id, entry.raw.image.as_raw(), entry.generation))
             .collect();
         assert_eq!(entries, [(5, 1, 9), (6, 2, 9)]);
+        let facts = |depth| TargetFacts {
+            width: 1280,
+            height: 720,
+            depth,
+        };
+        let table = &buffers.targets;
+        assert_eq!(table.facts(9, 5), Some(facts(None)));
+        let depth = config(DepthFormat::Depth32Float);
+        assert_eq!(table.facts(9, 6), Some(facts(Some(depth))));
+        assert_eq!(table.facts(8, 5), None);
+        assert_eq!(table.facts(9, 7), None);
     }
 
     #[test]
@@ -1807,6 +1861,11 @@ mod tests {
                         view: vk::ImageView::null(),
                     },
                     generation: 1,
+                    facts: TargetFacts {
+                        width: 1,
+                        height: 1,
+                        depth: None,
+                    },
                 },
             );
         }
