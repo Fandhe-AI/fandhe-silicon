@@ -6,7 +6,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・代入・バッファ・組み込み値）。試験は `cuda_c_tests.rs` |
+| ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・バッファ・組み込み値）。試験は `cuda_c_tests.rs` |
 | 公開 | 無い。crate の中だけで、feature `wgsl` の裏 |
 | 呼び出し元 | 試験だけ |
 | 入力と出力 | `ValidatedCompute` を受け、CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
@@ -30,13 +30,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | 関数 | 入口点と、そこから届く利用者の関数 |
 | 仮引数 | 入口は `@builtin` が `workgroup_id`・`local_invocation_id`・`num_workgroups`・`global_invocation_id`・`local_invocation_index`。利用者の関数は「型」の値 |
 | 文 | `let`・`var`・`const`・`const_assert`・`=`・`+=`・`-=`・`*=`・`/=`・`%=`・`<<=`・`>>=`・`&=`・`\|=`・`^=`・`++`・`--`・`_ =`・利用者の関数の呼び出し・`return`・`if`（`else if`・`else`）・`switch`・`loop`（`continuing`・`break if`）・`for`・`while`・`break`・`continue` |
-| 式 | 定数式と `override` の式、名前、括弧、利用者の関数の呼び出し、単項の `-`・`!`・`~`、二項の `+`・`-`・`*`・`/`・`%`（整数）・`<<`・`>>`・`&`・`\|`・`^`・`&&`・`\|\|` と比較、成分・メンバー・入れ替え、添字、実行時の `f32` のスカラー 1 つから `i32`・`u32` への変換 |
+| 式 | 定数式と `override` の式、名前、括弧、利用者の関数の呼び出し、単項の `-`・`!`・`~`、二項の `+`・`-`・`*`・`/`・`%`（整数）・`<<`・`>>`・`&`・`\|`・`^`・`&&`・`\|\|` と比較、成分・メンバー・入れ替え、添字、下の表の組み込み関数、型の構築と変換、32 ビットの型の間の `bitcast` |
 
-`f32` の `%`、ほかの型の変換、`bitcast`、組み込みの関数は断る。
+`f32` の `%` は断る。組み込みの関数は「組み込み関数」の表の語と型の組だけを受け、ほかは全部断る。
 
 ## 動き
 
-- 定数式と `override` の式は、行き先の型で評価した値のリテラルになる。二項の鎖の頭から続く実行時でない項は、まとめて 1 つの値になる
+- 定数式と `override` の式は、行き先の型で評価した値のリテラルになる。二項の鎖の頭から続く実行時でない項は、まとめて 1 つの値になる。実行時に断る語も、定数の引数で評価した値があれば値になる
+- `bitcast` を含む定数式は評価した値が無いので、呼び出しと括弧に限り実行時の形で書く。`-bitcast<f32>(1u)` や `1.0 + bitcast<f32>(1u) + f` の頭の 2 項のように、演算子の相手が全部実行時でない式は断る。相手に実行時の値がある式（`bitcast<f32>(1u) + f`）は受ける
 
 | WGSL | 出力の形 |
 | ---- | -------- |
@@ -62,6 +63,51 @@ private spec 側の記録に従う（ポインタのみ）。
 - ベクトルの組み込み値は、丸ごと・入れ替え・添字も受ける。`global_invocation_id` は `blockIdx * blockDim + threadIdx`
 - 変換の手数は 1,048,576、出力は 1,048,576 バイトが上限。超えると固定の句で断る
 - 関数の中の行の順は WGSL の文の順。`for` の更新は本体の後に出し、`continuing` がある `loop` は本体の直下の `let`・`var` の宣言を本体の前に出す。同じ `ValidatedCompute` を何度変換しても同じ文字列になる
+
+## 組み込み関数
+
+引数は左から順に受ける。結果は一時の変数に置く。ベクトルは成分ごとで、スカラーの引数は全成分で使う。`x`・`y`・`z` は引数の字句、`F0`・`F1` は `f32` の 0.0・1.0、`I0` は `(int)0u`。利用者が同じ名前の関数を宣言したときは、その関数の呼び出しになる。
+
+| WGSL | 型 | 出力の形 |
+| ---- | -- | -------- |
+| `abs(x)` | `f32` | `fabsf(x)` |
+| `abs(x)` | `i32` | `x < I0 ? (int)(0u - (unsigned int)x) : x` |
+| `abs(x)` | `u32` | `x` |
+| `min(x, y)`・`max(x, y)` | `f32` | `fminf(x, y)`・`fmaxf(x, y)` |
+| `min(x, y)`・`max(x, y)` | `i32`・`u32` | `x < y ? x : y`・`x > y ? x : y` |
+| `clamp(x, y, z)` | `f32` | `fminf(fmaxf(x, y), z)` |
+| `clamp(x, y, z)` | `i32`・`u32` | `x < y ? (y < z ? y : z) : (x < z ? x : z)` |
+| `sign(x)` | `f32` | `x > F0 ? F1 : x < F0 ? <-1.0> : F0` |
+| `sign(x)` | `i32` | `x > I0 ? (int)1u : x < I0 ? (int)4294967295u : I0` |
+| `saturate(x)` | `f32` | `fminf(fmaxf(x, F0), F1)` |
+| `step(x, y)` | `f32` | `x <= y ? F1 : F0` |
+| `floor`・`ceil`・`trunc`・`round` | `f32` | `floorf`・`ceilf`・`truncf`・`rintf` |
+| `fract(x)` | `f32` | `x - floorf(x)` |
+| `sqrt`・`inverseSqrt` | `f32` | `sqrtf`・`rsqrtf` |
+| `exp`・`exp2`・`log`・`log2`・`pow` | `f32` | `expf`・`exp2f`・`logf`・`log2f`・`powf` |
+| `sin`・`cos`・`tan`・`tanh` | `f32` | `sinf`・`cosf`・`tanf`・`tanhf` |
+| `fma(x, y, z)` | `f32` | `fmaf(x, y, z)` |
+| `mix(x, y, z)` | `f32` | `x * (F1 - z) + y * z` |
+| `select(x, y, z)` | 全部 | `z ? y : x` |
+| `dot(x, y)` | `f32`・`u32` | `x.m0 * y.m0 + x.m1 * y.m1` |
+| `dot(x, y)` | `i32` | `(int)((unsigned int)x.m0 * (unsigned int)y.m0 + …)` |
+| `all(x)`・`any(x)` | `bool` | 成分を `&&`・`\|\|` でつなぐ |
+| `bitcast<u32>(x)`・`bitcast<i32>(x)` | `f32` | `__float_as_uint(x)`・`(int)__float_as_uint(x)` |
+| `bitcast<f32>(x)` | `u32`・`i32` | `__uint_as_float(x)`・`__uint_as_float((unsigned int)x)` |
+| `bitcast` | 整数どうし・同じ型 | `(int)x`・`(unsigned int)x`・`x` |
+
+## 型の構築と変換
+
+| WGSL | 出力の形 |
+| ---- | -------- |
+| `f32` から `i32`・`u32` | 「整数の演算と変換」の 3 項の式 |
+| `i32`・`u32` から `f32` | `(float)x` |
+| `i32` と `u32` の間 | `(int)x`・`(unsigned int)x` |
+| `bool` から数値 | `x ? 1 : 0` を行き先の型のリテラルで |
+| 数値から `bool` | `x != 0`（0 は元の型のリテラル） |
+| ベクトルの変換・複製 | 成分ごとに上の形を `{…}` に並べる。同じ行列の型はその値をそのまま使う |
+| 引数の並びのベクトル・行列 | ベクトルの引数を成分に開いて並べ、行列は行の数ごとに列へ区切る |
+| 固定長の配列・構造体 | `{{a, b}}`・`{a, b}` |
 
 ## 条件と繰り返し
 

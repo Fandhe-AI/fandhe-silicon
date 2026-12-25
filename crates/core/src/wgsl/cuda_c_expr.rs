@@ -1,4 +1,5 @@
-//! CUDA C への変換のうち、値と場所・演算・定数・呼び出し・代入・バッファの読み書き（TASK-1629）。
+//! CUDA C への変換のうち、値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・
+//! バッファの読み書き（TASK-1629）。
 //!
 //! 演算の結果と、書き換わりうる場所の値は `t<番号>` の一時の変数に置く。panic しない。
 //! 定数の添字は個数に照らしてから出す。実行時の添字と実行時の長さの配列の添字は、
@@ -221,8 +222,11 @@ fn leaf_paths(ty: &Type) -> Vec<Vec<String>> {
     }
 }
 
-/// 列ごとの葉の字句から、ベクトルか行列の初期化の字句を作る。
+/// 列ごとの葉の字句から、ベクトルか行列の初期化の字句を作る。スカラーはその字句のまま。
 fn assembled(ty: &Type, columns: &[Vec<String>]) -> String {
+    if matches!(ty, Type::Scalar(_)) {
+        return columns.iter().flatten().map(String::as_str).collect();
+    }
     let braced: Vec<String> = columns
         .iter()
         .map(|c| format!("{{{}}}", c.join(", ")))
@@ -333,6 +337,115 @@ fn float_to_int(x: &str, kind: Kind) -> Result<String, &'static str> {
     })
 }
 
+/// スカラーの型の変換の字句。`x` は名前の道かリテラル。
+fn converted(from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
+    use Kind::{Bool, F32, I32, U32};
+    Ok(match (from, to) {
+        _ if from == to => x.to_string(),
+        (F32, I32 | U32) => return float_to_int(x, to),
+        (I32 | U32, F32) => format!("(float){x}"),
+        (U32, I32) => format!("(int){x}"),
+        (I32, U32) => format!("(unsigned int){x}"),
+        (Bool, F32) => format!("{x} ? {} : {}", float_literal(1.0), to.zero()),
+        (Bool, I32) => format!("{x} ? {} : {}", int_literal(1), to.zero()),
+        (Bool, U32) => format!("{x} ? 1u : {}", to.zero()),
+        (F32 | I32 | U32, Bool) => format!("{x} != {}", from.zero()),
+        _ => return Err(UNSUPPORTED_EXPRESSION),
+    })
+}
+
+/// 32 ビットの型の間で、ビットの並びを保ったまま別の型にする字句。
+fn reinterpreted(from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
+    use Kind::{Bool, F32, I32, U32};
+    Ok(match (from, to) {
+        (Bool, _) | (_, Bool) => return Err(UNSUPPORTED_EXPRESSION),
+        _ if from == to => x.to_string(),
+        (F32, U32) => format!("__float_as_uint({x})"),
+        (F32, I32) => format!("(int)__float_as_uint({x})"),
+        (U32, F32) => format!("__uint_as_float({x})"),
+        (I32, F32) => format!("__uint_as_float((unsigned int){x})"),
+        (U32, I32) => format!("(int){x}"),
+        (I32, U32) => format!("(unsigned int){x}"),
+        _ => return Err(UNSUPPORTED_EXPRESSION),
+    })
+}
+
+/// 成分ごとの組み込み関数の、スカラー 1 組の字句。`args` は名前の道かリテラル。
+///
+/// 出せる語と型の組だけを並べる。CUDA の関数の名前は、ここのリテラルからだけ出る。
+fn builtin_leaf(name: &str, kind: Kind, args: &[String]) -> Result<String, &'static str> {
+    use Kind::{F32, I32, U32};
+    let (zero, one) = (float_literal(0.0), float_literal(1.0));
+    Ok(match (name, kind, args) {
+        ("abs", F32, [x]) => format!("fabsf({x})"),
+        ("abs", I32, [x]) => format!(
+            "{x} < {} ? (int)(0u - (unsigned int){x}) : {x}",
+            int_literal(0)
+        ),
+        ("abs", U32, [x]) => x.clone(),
+        ("min", F32, [x, y]) => format!("fminf({x}, {y})"),
+        ("min", I32 | U32, [x, y]) => format!("{x} < {y} ? {x} : {y}"),
+        ("max", F32, [x, y]) => format!("fmaxf({x}, {y})"),
+        ("max", I32 | U32, [x, y]) => format!("{x} > {y} ? {x} : {y}"),
+        ("clamp", F32, [x, low, high]) => format!("fminf(fmaxf({x}, {low}), {high})"),
+        // `min(max(x, low), high)` と同じ値。上下が逆でも変わらない。
+        ("clamp", I32 | U32, [x, low, high]) => format!(
+            "{x} < {low} ? ({low} < {high} ? {low} : {high}) : ({x} < {high} ? {x} : {high})"
+        ),
+        ("sign", F32, [x]) => format!(
+            "{x} > {zero} ? {one} : {x} < {zero} ? {} : {zero}",
+            float_literal(-1.0)
+        ),
+        ("sign", I32, [x]) => {
+            let zero = int_literal(0);
+            format!(
+                "{x} > {zero} ? {} : {x} < {zero} ? {} : {zero}",
+                int_literal(1),
+                int_literal(-1)
+            )
+        }
+        ("saturate", F32, [x]) => format!("fminf(fmaxf({x}, {zero}), {one})"),
+        ("step", F32, [edge, x]) => format!("{edge} <= {x} ? {one} : {zero}"),
+        ("floor", F32, [x]) => format!("floorf({x})"),
+        ("ceil", F32, [x]) => format!("ceilf({x})"),
+        ("trunc", F32, [x]) => format!("truncf({x})"),
+        ("round", F32, [x]) => format!("rintf({x})"),
+        ("fract", F32, [x]) => format!("{x} - floorf({x})"),
+        ("sqrt", F32, [x]) => format!("sqrtf({x})"),
+        ("inverseSqrt", F32, [x]) => format!("rsqrtf({x})"),
+        ("exp", F32, [x]) => format!("expf({x})"),
+        ("exp2", F32, [x]) => format!("exp2f({x})"),
+        ("log", F32, [x]) => format!("logf({x})"),
+        ("log2", F32, [x]) => format!("log2f({x})"),
+        ("pow", F32, [x, y]) => format!("powf({x}, {y})"),
+        ("sin", F32, [x]) => format!("sinf({x})"),
+        ("cos", F32, [x]) => format!("cosf({x})"),
+        ("tan", F32, [x]) => format!("tanf({x})"),
+        ("tanh", F32, [x]) => format!("tanhf({x})"),
+        ("fma", F32, [x, y, z]) => format!("fmaf({x}, {y}, {z})"),
+        ("mix", F32, [x, y, t]) => format!("{x} * ({one} - {t}) + {y} * {t}"),
+        ("select", _, [otherwise, then, condition]) => {
+            format!("{condition} ? {then} : {otherwise}")
+        }
+        _ => return Err(UNSUPPORTED_EXPRESSION),
+    })
+}
+
+/// 成分ごとの演算で使う `value` の字句。スカラーは全成分で同じ字句を使う。
+fn side(value: &Value, path: &str) -> String {
+    if matches!(value.ty, Type::Scalar(_)) {
+        value.text.clone()
+    } else {
+        format!("{}{path}", value.text)
+    }
+}
+
+/// `ty` の葉の型。
+fn leaf_of(ty: &Type) -> Result<Kind, &'static str> {
+    let leaf = ty.leaf_scalar().ok_or(UNSUPPORTED_EXPRESSION)?;
+    Kind::of(&Type::Scalar(leaf))
+}
+
 /// 定数の値をたどるスタックの 1 項目。
 enum Piece<'v> {
     Value(&'v ConstValue),
@@ -389,7 +502,10 @@ impl Translator<'_, '_> {
     ) -> Result<Value, &'static str> {
         self.tick(expression.span)?;
         if self.stage(expression)? != Stage::Runtime {
-            return self.constant(expression, target);
+            return match self.constant(expression, target)? {
+                Some(value) => Ok(value),
+                None => self.unevaluated(expression, target),
+            };
         }
         match &expression.kind {
             ExpressionKind::Paren(inner) => self.value(inner, target),
@@ -397,7 +513,7 @@ impl Translator<'_, '_> {
             ExpressionKind::Unary(u) => self.unary(u),
             ExpressionKind::Postfix(p) => self.postfix(expression, p),
             ExpressionKind::Binary(b) => self.binary(expression, b),
-            ExpressionKind::Call(c) => self.call_value(expression, c),
+            ExpressionKind::Call(c) => self.call_value(c),
             _ => Err(UNSUPPORTED_EXPRESSION),
         }
     }
@@ -417,13 +533,20 @@ impl Translator<'_, '_> {
     }
 
     /// 定数式と `override` の式は、評価した値のリテラルにする。まとまりの値は一時の変数に受ける。
+    /// 評価が値を求めない式は `None`。
     #[inline(never)]
-    fn constant(&mut self, expression: &Expression, target: &Type) -> Result<Value, &'static str> {
-        let value = self
+    fn constant(
+        &mut self,
+        expression: &Expression,
+        target: &Type,
+    ) -> Result<Option<Value>, &'static str> {
+        let Some(value) = self
             .evaluator
             .evaluate(self.checker, &self.locals, expression)
             .map_err(failed)?
-            .ok_or(UNSUPPORTED_EXPRESSION)?;
+        else {
+            return Ok(None);
+        };
         let value = self
             .evaluator
             .convert(value, target, expression.span)
@@ -431,14 +554,32 @@ impl Translator<'_, '_> {
         let ty = target.clone();
         if let ConstValue::Scalar(value) = &value {
             let text = scalar_literal(value)?;
-            return Ok(Value { text, ty });
+            return Ok(Some(Value { text, ty }));
         }
         let spelled = self.type_name(&ty)?;
         let literal = self.composite_literal(&value, expression.span)?;
         let name = self.temporary()?;
         self.out
             .line(&format!("  const {spelled} {name} = {literal};"))?;
-        Ok(Value { text: name, ty })
+        Ok(Some(Value { text: name, ty }))
+    }
+
+    /// 評価が値を求めない定数式（`bitcast` を含む式）は、呼び出しと括弧だけを実行時の形で書く。
+    #[inline(never)]
+    fn unevaluated(
+        &mut self,
+        expression: &Expression,
+        target: &Type,
+    ) -> Result<Value, &'static str> {
+        let value = match &expression.kind {
+            ExpressionKind::Paren(inner) => self.value(inner, target)?,
+            ExpressionKind::Call(call) => self.call_value(call)?,
+            _ => return Err(UNSUPPORTED_EXPRESSION),
+        };
+        if value.ty != *target {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        Ok(value)
     }
 
     /// まとまりの定数の初期化の字句。明示のスタックでたどる。
@@ -1346,13 +1487,6 @@ impl Translator<'_, '_> {
         // 初期化の中の `bool` の `&`・`|` は `int` になるので、戻す。
         let narrows =
             kind == Kind::Bool && matches!(operator, BinaryOperator::And | BinaryOperator::Or);
-        let side = |value: &Value, path: &str| {
-            if matches!(value.ty, Type::Scalar(_)) {
-                value.text.clone()
-            } else {
-                format!("{}{path}", value.text)
-            }
-        };
         let mut columns = leaf_paths(result);
         for path in columns.iter_mut().flatten() {
             self.step()?;
@@ -1447,47 +1581,221 @@ impl Translator<'_, '_> {
         Ok((format!("f{number}({})", list.join(", ")), result))
     }
 
-    /// 型を呼ぶ形のうち、実行時の `f32` のスカラー 1 つから `i32`・`u32` を作るものだけを受ける。
+    /// 式の呼び出し。呼ぶ先は綴りではなく名前の解決の結果で分ける。
     #[inline(never)]
-    fn conversion(
-        &mut self,
-        expression: &Expression,
-        call: &CallExpression,
-    ) -> Result<Value, &'static str> {
-        let typed = matches!(
-            self.resolution.binding(&call.callee.name),
-            Some(Binding::PredeclaredType | Binding::Module(_))
-        );
-        let [argument] = call.arguments.as_slice() else {
-            return Err(UNSUPPORTED_EXPRESSION);
-        };
-        if !typed {
-            return Err(UNSUPPORTED_EXPRESSION);
-        }
-        let result = self.value_type(expression)?.concretize();
-        let source = self.value_type(argument)?.concretize();
-        let kind = match (&result, &source) {
-            (Type::Scalar(_), Type::Scalar(Scalar::Concrete(WgslScalar::F32))) => {
-                Kind::of(&result)?
+    fn call_value(&mut self, call: &CallExpression) -> Result<Value, &'static str> {
+        match self.resolution.binding(&call.callee.name) {
+            Some(Binding::Module(number)) if self.declared_function(number) => {
+                let (text, result) = self.call(number, call)?;
+                self.bind(&result.ok_or(FAILED)?, &text)
             }
-            _ => return Err(UNSUPPORTED_EXPRESSION),
+            Some(Binding::BuiltinFunction) => self.builtin_function(call),
+            Some(Binding::PredeclaredType | Binding::TypeGenerator | Binding::Module(_)) => {
+                self.construct(call)
+            }
+            _ => Err(UNSUPPORTED_EXPRESSION),
+        }
+    }
+
+    /// 組み込み関数か型の構築の引数 1 つを `parameter` の型の値として受ける。
+    fn argument(&mut self, argument: &Expression, parameter: &Type) -> Result<Value, &'static str> {
+        let value = self.value(argument, parameter)?;
+        if value.ty != *parameter {
+            return Err(FAILED);
+        }
+        Ok(value)
+    }
+
+    /// 引数を左から順に受ける。返る字句は、後で書き換わらないので何度でも使える。
+    fn arguments(
+        &mut self,
+        call: &CallExpression,
+        parameters: &[Type],
+    ) -> Result<Vec<Value>, &'static str> {
+        if parameters.len() != call.arguments.len() {
+            return Err(FAILED);
+        }
+        let mut values = Vec::with_capacity(parameters.len());
+        for (argument, parameter) in call.arguments.iter().zip(parameters) {
+            self.step()?;
+            values.push(self.argument(argument, &parameter.concretize())?);
+        }
+        Ok(values)
+    }
+
+    /// 組み込み関数。ここに並ぶ語と型の組の外は断る。
+    #[inline(never)]
+    fn builtin_function(&mut self, call: &CallExpression) -> Result<Value, &'static str> {
+        let typed = self
+            .checker
+            .call_typed(&self.locals, call)
+            .map_err(failed)?;
+        let (Some(parameters), Some(result)) = (typed.parameters, typed.result) else {
+            return Err(UNSUPPORTED_EXPRESSION);
         };
-        let value = self.value(argument, &source)?;
-        let text = float_to_int(&value.text, kind)?;
+        let result = result.ty.concretize();
+        let args = self.arguments(call, &parameters)?;
+        let name = call.callee.name.text(self.source).ok_or(FAILED)?;
+        let text = match name {
+            "dot" => self.dot(&args)?,
+            "all" => self.folded(&args, " && ")?,
+            "any" => self.folded(&args, " || ")?,
+            "bitcast" => self.bitcast(&args, &result)?,
+            _ => self.componentwise(name, &args, &result)?,
+        };
         self.bind(&result, &text)
     }
 
-    #[inline(never)]
-    fn call_value(
+    /// 成分ごとの語。型は最初の引数の葉で分ける。
+    fn componentwise(
         &mut self,
-        expression: &Expression,
-        call: &CallExpression,
-    ) -> Result<Value, &'static str> {
-        let Some(number) = self.user_function(call) else {
-            return self.conversion(expression, call);
+        name: &str,
+        args: &[Value],
+        result: &Type,
+    ) -> Result<String, &'static str> {
+        if !matches!(result, Type::Scalar(_) | Type::Vector { .. }) {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        let kind = leaf_of(&args.first().ok_or(FAILED)?.ty)?;
+        let mut columns = leaf_paths(result);
+        for path in columns.iter_mut().flatten() {
+            self.step()?;
+            let parts: Vec<String> = args.iter().map(|a| side(a, path)).collect();
+            *path = builtin_leaf(name, kind, &parts)?;
+            self.out.fits(path.len())?;
+        }
+        Ok(assembled(result, &columns))
+    }
+
+    /// 内積。`i32` は `unsigned int` で掛けて足してから戻す。
+    fn dot(&mut self, args: &[Value]) -> Result<String, &'static str> {
+        let [a, b] = args else {
+            return Err(FAILED);
         };
-        let (text, result) = self.call(number, call)?;
-        self.bind(&result.ok_or(FAILED)?, &text)
+        let kind = leaf_of(&a.ty)?;
+        let mut terms = Vec::new();
+        for path in leaf_paths(&a.ty).iter().flatten() {
+            self.step()?;
+            let (x, y) = (side(a, path), side(b, path));
+            terms.push(match kind {
+                Kind::F32 | Kind::U32 => format!("{x} * {y}"),
+                Kind::I32 => format!("(unsigned int){x} * (unsigned int){y}"),
+                Kind::Bool => return Err(UNSUPPORTED_EXPRESSION),
+            });
+        }
+        let sum = terms.join(" + ");
+        Ok(if kind == Kind::I32 {
+            format!("(int)({sum})")
+        } else {
+            sum
+        })
+    }
+
+    /// `all`・`any`。`bool` の成分を `joint` でつなぐ。
+    fn folded(&mut self, args: &[Value], joint: &str) -> Result<String, &'static str> {
+        let [value] = args else {
+            return Err(FAILED);
+        };
+        let mut parts = Vec::new();
+        for path in leaf_paths(&value.ty).iter().flatten() {
+            self.step()?;
+            parts.push(side(value, path));
+        }
+        Ok(parts.join(joint))
+    }
+
+    /// `bitcast`。引数と同じ形の 32 ビットの型の間だけを、成分ごとに別の型にする。
+    fn bitcast(&mut self, args: &[Value], result: &Type) -> Result<String, &'static str> {
+        let [value] = args else {
+            return Err(FAILED);
+        };
+        let (from, to) = (leaf_of(&value.ty)?, leaf_of(result)?);
+        if retyped(&value.ty, Scalar::Concrete(to.wgsl())) != *result {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        let mut columns = leaf_paths(result);
+        for path in columns.iter_mut().flatten() {
+            self.step()?;
+            *path = reinterpreted(from, to, &side(value, path))?;
+        }
+        Ok(assembled(result, &columns))
+    }
+
+    /// 型を呼ぶ形。引数が仮引数の型を持てば並べて作り、持たなければ 1 つの値を変換する。
+    #[inline(never)]
+    fn construct(&mut self, call: &CallExpression) -> Result<Value, &'static str> {
+        let typed = self
+            .checker
+            .call_typed(&self.locals, call)
+            .map_err(failed)?;
+        let result = typed.result.ok_or(FAILED)?.ty.concretize();
+        match typed.parameters {
+            Some(parameters) => self.compose(call, &result, &parameters),
+            None => self.convert(call, &result),
+        }
+    }
+
+    /// 引数 1 つの変換と複製。
+    #[inline(never)]
+    fn convert(&mut self, call: &CallExpression, result: &Type) -> Result<Value, &'static str> {
+        let [argument] = call.arguments.as_slice() else {
+            return Err(UNSUPPORTED_EXPRESSION);
+        };
+        let source = self.value_type(argument)?.concretize();
+        let value = self.argument(argument, &source)?;
+        if matches!(result, Type::Matrix { .. }) && value.ty == *result {
+            return Ok(value);
+        }
+        if !matches!(result, Type::Scalar(_) | Type::Vector { .. }) {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        let (from, to) = (leaf_of(&value.ty)?, leaf_of(result)?);
+        let mut columns = leaf_paths(result);
+        for path in columns.iter_mut().flatten() {
+            self.step()?;
+            *path = converted(from, to, &side(&value, path))?;
+        }
+        self.bind(result, &assembled(result, &columns))
+    }
+
+    /// 引数の並びから、ベクトル・行列・固定長の配列・構造体を作る。
+    #[inline(never)]
+    fn compose(
+        &mut self,
+        call: &CallExpression,
+        result: &Type,
+        parameters: &[Type],
+    ) -> Result<Value, &'static str> {
+        let args = self.arguments(call, parameters)?;
+        let text = match result {
+            Type::Vector { .. } | Type::Matrix { .. } => {
+                // ベクトルの引数は成分に開き、行列は行の数ごとに列へ区切る。
+                let mut leaves = Vec::new();
+                for value in &args {
+                    for path in leaf_paths(&value.ty).iter().flatten() {
+                        self.step()?;
+                        leaves.push(side(value, path));
+                    }
+                }
+                let height = match result {
+                    Type::Matrix { rows, .. } => size_len(*rows),
+                    _ => leaves.len().max(1),
+                };
+                let columns: Vec<Vec<String>> = leaves.chunks(height).map(<[_]>::to_vec).collect();
+                assembled(result, &columns)
+            }
+            Type::Array { .. } | Type::Struct(_) => {
+                let parts: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
+                let list = parts.join(", ");
+                if matches!(result, Type::Array { .. }) {
+                    format!("{{{{{list}}}}}")
+                } else {
+                    format!("{{{list}}}")
+                }
+            }
+            _ => return Err(UNSUPPORTED_EXPRESSION),
+        };
+        self.bind(result, &text)
     }
 
     /// 呼び出し文。返り値があれば一時の変数に受ける。
