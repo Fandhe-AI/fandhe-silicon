@@ -4,6 +4,7 @@
 //! ほかの操作は中の同じ名前の method を 1 回呼ぶ。呼び元は `Device::graphics` が返す層自身。
 
 use super::ValidationLayer;
+use crate::binding::BindGroup;
 use crate::capability_requirement::Requirement;
 use crate::error::ContractError;
 use crate::execution::{
@@ -224,6 +225,19 @@ impl GraphicsOps for ValidationLayer {
         self.call(|d| match d.graphics() {
             Some(ops) => ops.set_immediates(encoder, offset, data),
             None => Err(self.missing("set_immediates")),
+        })
+    }
+
+    fn set_bind_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        index: u32,
+        group: &BindGroup<'_>,
+        dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        self.call(|d| match d.graphics() {
+            Some(ops) => ops.set_bind_group(encoder, index, group, dynamic_offsets),
+            None => Err(self.missing("set_bind_group")),
         })
     }
 

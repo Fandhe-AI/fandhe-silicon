@@ -6,6 +6,7 @@
 // 引数と戻り値の型を `fn` ポインタの型として書き下すこと自体が試験の目的なので、複雑さの警告は許す。
 #![allow(clippy::type_complexity)]
 
+use fandhe_silicon_core::binding::BindGroup;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineHandle;
 use fandhe_silicon_core::graphics::{
@@ -73,6 +74,18 @@ fn op_signatures_have_listed_types() {
         |g, e, c| g.set_blend_constant(e, c);
     let _: fn(&dyn GraphicsOps, &mut RenderEncoder, u32) -> Result<(), ContractError> =
         |g, e, r| g.set_stencil_reference(e, r);
+}
+
+// REND-51
+#[test]
+fn bind_group_op_signature_has_listed_types() {
+    let _: fn(
+        &dyn GraphicsOps,
+        &mut RenderEncoder,
+        u32,
+        &BindGroup<'_>,
+        &[u32],
+    ) -> Result<(), ContractError> = |g, e, i, b, o| g.set_bind_group(e, i, b, o);
 }
 
 // REND-57

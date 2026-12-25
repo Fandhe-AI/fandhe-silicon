@@ -9,6 +9,7 @@ mod flow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use fandhe_silicon_core::binding::BindGroup;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -390,6 +391,16 @@ impl GraphicsOps for RecordingGraphics {
         data: &[u8],
     ) -> Result<(), ContractError> {
         self.g().set_immediates(encoder, offset, data)
+    }
+    fn set_bind_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        index: u32,
+        group: &BindGroup<'_>,
+        dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        self.g()
+            .set_bind_group(encoder, index, group, dynamic_offsets)
     }
     fn set_viewport(
         &self,
