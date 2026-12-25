@@ -105,8 +105,10 @@ mod unix {
             D1Verdict::Positive(PositiveReason::TestFailed) => ("positive", Some("test-failed")),
             D1Verdict::Positive(PositiveReason::Signal) => ("positive", Some("signal")),
             D1Verdict::Positive(PositiveReason::TimedOut) => ("positive", Some("timed-out")),
-            D1Verdict::Positive(PositiveReason::Incomplete) => ("positive", Some("incomplete")),
             D1Verdict::Negative => ("negative", None),
+            D1Verdict::NotCompleted(NotCompletedReason::Incomplete) => {
+                ("not-completed", Some("incomplete"))
+            }
             D1Verdict::NotCompleted(NotCompletedReason::ExitedWithoutFailure) => {
                 ("not-completed", Some("exited-without-failure"))
             }
@@ -186,12 +188,12 @@ mod unix {
                     "positive",
                     Some("timed-out"),
                 ),
+                (D1Verdict::Negative, "negative", None),
                 (
-                    D1Verdict::Positive(PositiveReason::Incomplete),
-                    "positive",
+                    D1Verdict::NotCompleted(NotCompletedReason::Incomplete),
+                    "not-completed",
                     Some("incomplete"),
                 ),
-                (D1Verdict::Negative, "negative", None),
                 (
                     D1Verdict::NotCompleted(NotCompletedReason::ExitedWithoutFailure),
                     "not-completed",
@@ -215,8 +217,11 @@ mod unix {
                 r#"{"means":"d1","group":"x","result":"type-rejected","reason":null,"rebuild":true}"#
             );
             assert_eq!(
-                render("x", &D1Verdict::Positive(PositiveReason::Incomplete)),
-                r#"{"means":"d1","group":"x","result":"positive","reason":"incomplete","rebuild":false}"#
+                render(
+                    "x",
+                    &D1Verdict::NotCompleted(NotCompletedReason::Incomplete)
+                ),
+                r#"{"means":"d1","group":"x","result":"not-completed","reason":"incomplete","rebuild":false}"#
             );
         }
 
