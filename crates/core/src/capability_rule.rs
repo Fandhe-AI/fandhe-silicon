@@ -216,7 +216,7 @@ pub enum CapabilityRuleViolation {
         /// `query_ex` が返した値。
         query: CapabilityQuery,
     },
-    /// custom の 3 つの行の値が決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）と違う。
+    /// custom の口の行の値が決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）と違う。
     CustomPortMismatch {
         /// 検査した機能。
         feature: FeatureId,
