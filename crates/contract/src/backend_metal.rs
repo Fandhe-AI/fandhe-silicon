@@ -5580,6 +5580,11 @@ mod render_pixel_expectation {
                     .clone()
                     .any(|at| inside(&lower, at) != inside(&TRIANGLE, at))
             );
+            assert!(
+                pixels
+                    .clone()
+                    .any(|at| inside(&upper, at) != inside(&TRIANGLE, at))
+            );
         }
     }
 
@@ -37882,7 +37887,7 @@ mod imp {
             }
         }
 
-        /// 描いた投入の後の描画先を写して読み、塗られない画素の値を照らす試験（TASK-843 のポインタ）。
+        /// 描いた投入の後の描画先を写して読み、塗られない画素と描いた位置の画素を照らす試験（TASK-843・TASK-844 のポインタ）。
         mod pixels {
             use super::super::super::render_pixel_expectation::{
                 LOWER_RIGHT, TRIANGLE, Triangle, UPPER_LEFT, mismatch, transform, unorm8,
