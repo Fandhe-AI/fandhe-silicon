@@ -528,6 +528,18 @@ fn unsupported_targets_are_rejected() {
 }
 
 #[test]
+fn a_refused_index_expression_keeps_its_phrase_on_both_sides() {
+    for statements in [
+        "var a = array(1u, 2u); var k = 0i; _ = a[abs(k)];",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)] = 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)] += 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)]++;",
+    ] {
+        rejected_body(statements, EXPRESSION);
+    }
+}
+
+#[test]
 fn limits_stop_the_translation() {
     let v = validated(&module("u = 1u;"), "e", &[]);
     let full = translate(&v, true).unwrap().source;

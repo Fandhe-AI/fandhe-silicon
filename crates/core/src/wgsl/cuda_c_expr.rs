@@ -783,9 +783,10 @@ impl Translator<'_, '_> {
     }
 
     /// 出力の中で個数に照らす添字。実行時の添字の字句を場所へ足すのはここだけ。
+    ///
+    /// `index` は [`Self::wide_index`] が返した字句。
     #[inline(never)]
-    fn indexed(&mut self, place: Place, index: &Expression) -> Result<Place, &'static str> {
-        let index = self.wide_index(index)?;
+    fn indexed(&mut self, place: Place, index: String) -> Result<Place, &'static str> {
         let Place {
             mut root,
             ty,
@@ -893,7 +894,7 @@ impl Translator<'_, '_> {
 
     /// 実行時の添字を当てる。値の基底は名前の道の場所にして、その場で読み出す。
     #[inline(never)]
-    fn checked(&mut self, base: Operand, index: &Expression) -> Result<Operand, &'static str> {
+    fn checked(&mut self, base: Operand, index: String) -> Result<Operand, &'static str> {
         match base {
             Operand::Place(place) => self.indexed(place, index).map(Operand::Place),
             Operand::Value(value) => {
@@ -949,12 +950,21 @@ impl Translator<'_, '_> {
             _ => self.operand(&postfix.base)?,
         };
         for accessor in accessors {
-            current = self.access(current, accessor)?;
+            current = self.access(current, accessor, std::convert::identity)?;
         }
         Ok(current)
     }
 
-    fn access(&mut self, current: Operand, accessor: &Accessor) -> Result<Operand, &'static str> {
+    /// 後置の指定を 1 つ当てる。
+    ///
+    /// `refused` は、指定を当てられないときの句を呼び出し元の句に直す。添字の式そのものの
+    /// エラーは通さず、そのまま返す。
+    fn access(
+        &mut self,
+        current: Operand,
+        accessor: &Accessor,
+        refused: fn(&'static str) -> &'static str,
+    ) -> Result<Operand, &'static str> {
         let ty = match &current {
             Operand::Place(place) => &place.ty,
             Operand::Value(value) => &value.ty,
@@ -970,10 +980,11 @@ impl Translator<'_, '_> {
                     }
                 );
                 if unsized_array || self.stage(index)? == Stage::Runtime {
-                    return self.checked(current, index);
+                    let index = self.wide_index(index)?;
+                    return self.checked(current, index).map_err(refused);
                 }
                 let index = self.constant_index(index)?;
-                self.project(current, index)
+                self.project(current, index).map_err(refused)
             }
             Accessor::Member(member) => {
                 self.tick(member.span)?;
@@ -987,17 +998,19 @@ impl Translator<'_, '_> {
                             .and_then(|s| s.names.get(name))
                             .copied()
                             .ok_or(FAILED)?;
-                        self.project(current, index)
+                        self.project(current, index).map_err(refused)
                     }
                     Type::Vector { scalar, .. } => {
                         let scalar = *scalar;
-                        let picked = components(name).ok_or(UNSUPPORTED_EXPRESSION)?;
+                        let picked =
+                            components(name).ok_or_else(|| refused(UNSUPPORTED_EXPRESSION))?;
                         match picked.as_slice() {
                             [one] => self.project(current, *one),
                             _ => self.swizzle(current, scalar, &picked),
                         }
+                        .map_err(refused)
                     }
-                    _ => Err(UNSUPPORTED_EXPRESSION),
+                    _ => Err(refused(UNSUPPORTED_EXPRESSION)),
                 }
             }
         }
@@ -1506,13 +1519,7 @@ impl Translator<'_, '_> {
             ExpressionKind::Postfix(p) => {
                 let mut current = Operand::Place(self.place(&p.base)?);
                 for accessor in &p.accessors {
-                    current = self.access(current, accessor).map_err(|e| {
-                        if e == UNSUPPORTED_EXPRESSION {
-                            UNSUPPORTED_TARGET
-                        } else {
-                            e
-                        }
-                    })?;
+                    current = self.access(current, accessor, as_target)?;
                 }
                 match current {
                     Operand::Place(place) => Ok(place),
@@ -1603,6 +1610,15 @@ impl Translator<'_, '_> {
 
     fn declared_function(&self, number: u32) -> bool {
         matches!(self.declaration(number), Some(Declaration::Function(_)))
+    }
+}
+
+/// 左辺に指定を当てられないときの句。
+fn as_target(phrase: &'static str) -> &'static str {
+    if phrase == UNSUPPORTED_EXPRESSION {
+        UNSUPPORTED_TARGET
+    } else {
+        phrase
     }
 }
 
