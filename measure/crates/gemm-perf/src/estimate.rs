@@ -1,6 +1,6 @@
 //! 空打ちの回の結果から、別の計画の所要時間を行ごとに見積もる。spec TASK-1065 のポインタ。
 //!
-//! 入力は `perf/finished.json` がある `rehearsal` の回だけ。式と出す行は `docs/gemm-perf.md`。
+//! 入力は `perf/finished.json` がある `rehearsal` の回だけ。式と出す行は `docs/gemm-perf-session.md`。
 
 use std::io::Write;
 use std::path::Path;
