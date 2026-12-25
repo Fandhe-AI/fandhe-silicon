@@ -29,7 +29,7 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 - 説明は回収のときに `failed` の側の記録（`FailedSet`）へ移り、回収の後も `wait_blocking` が読める。記憶は失敗の件数と同じ範囲に収まる。
 - ほかの投入の状態は変わらない。実際に `Error` で終わった投入の説明は `the submission ended with an error` のまま。
 
-`wait_blocking`・`poll`・`poll_ex` の戻りは、節「device の要る試験（2/3）」の 3 本が Metal の device の上で照らす。確定の前に拒んだ投入が仕込みを取らないこと・`on_complete`・`gpu_timing` への結線は、本書の約束にしない。
+`wait_blocking`・`poll`・`poll_ex` の戻りは、節「device の要る試験（2/3）」の 3 本が Metal の device の上で照らす。`gpu_timing` の戻りは、節「失敗にした投入の `gpu_timing`（TASK-596）」の試験が照らす。確定の前に拒んだ投入が仕込みを取らないこと・`on_complete` への結線は、本書の約束にしない。
 
 ## device の要る試験（2/3）
 
@@ -57,16 +57,31 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 
 各名前は `git grep -n "fn <名前>"` で引ける。差し込みで失敗にした投入は、群が完了しても `armed` の表で失敗に寄せるので、実際に `Error` で終わった投入の動きを照らすものではない。
 
+## 失敗にした投入の `gpu_timing`（TASK-596）
+
+device の要る試験 `gpu_timing_of_an_armed_failure_is_unavailable_and_the_next_submission_is_timed`（ファイル・`required-features`・cfg・ignore の理由・本体の上限は、節「device の要る試験（2/3）」と同じ）が照らす値。
+
+| 順 | 呼ぶ口 | 照らす値 |
+| -- | ------ | -------- |
+| 1 | 仕込みの後の空の投入に、`Pending` でなくなるまで `gpu_timing` を呼ぶ | `Unavailable` |
+| 2 | `wait_blocking(token, None)` の後の `gpu_timing` | `wait_blocking` は `BackendFailure`、`gpu_timing` は `Unavailable` |
+| 3 | 次の空の投入を `wait_blocking(token, None)` で待った後の `gpu_timing` | `Available` で終了が開始以上 |
+| 4 | 次の投入の `poll_ex` の後に、失敗の投入をもう一度待った後の 2 つの投入の `gpu_timing` | 失敗の投入は `Unavailable`、次の投入は 3 と同じ値 |
+
+- 時刻の大きさは固定しない。
+- device に触らない試験は `no_time_is_recorded_for_an_armed_failure`（`crates/contract/src/backend_metal.rs`）。
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib armed
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib two_armed_failures_keep_their_own_description_across_reclaims
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib no_time_is_recorded_for_an_armed_failure
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_runtime_error
 ```
 
-macOS で device の無い流しでは 4 件が ignored と数えられ、macOS 以外では 0 件になる。
+macOS で device の無い流しでは 5 件が ignored と数えられ、macOS 以外では 0 件になる。
 
 ## 段
 
