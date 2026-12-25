@@ -256,6 +256,18 @@ mod tests {
                 depth: Some((recorded(3), config(0.5))),
             })
         );
+        // 消去の色は照らさないので、0 以上 1 以下の外の有限値もそのまま入る。
+        let color = handle(1);
+        let request = EncoderRequest {
+            op: OP,
+            color: &color,
+            depth: None,
+            clear_color: [-1.0, 2.0, 0.5, 100.0],
+        };
+        assert_eq!(
+            plan_record(&request, DEVICE, find).map(|record| record.clear_color),
+            Ok(request.clear_color)
+        );
     }
 
     #[test]
