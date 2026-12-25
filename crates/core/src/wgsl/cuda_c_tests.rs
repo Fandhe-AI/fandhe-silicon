@@ -1419,15 +1419,24 @@ fn run_time_indices_of_named_places() {
 }
 
 #[test]
-fn an_i32_index_goes_through_unsigned() {
+fn an_i32_index_keeps_its_sign() {
     let lines = body("var a: array<u32, 2>; var k = -1; _ = a[k];");
     assert_eq!(
         lines[3..5],
         [
-            "const unsigned long long t1 = (unsigned long long)(unsigned int)t0;",
+            "const unsigned long long t1 = (unsigned long long)(long long)t0;",
             "unsigned int t2 = 0u;",
         ]
     );
+}
+
+#[test]
+fn a_negative_i32_index_stays_above_counts_beyond_u32() {
+    // 出力の `(unsigned long long)(long long)` と同じ式。
+    let widened = |index: i32| i64::from(index) as u64;
+    for index in [-1, i32::MIN] {
+        assert!(widened(index) > 1u64 << 32, "{index}");
+    }
 }
 
 /// 行の中の、実行時の位置に使う添字の字句。

@@ -767,7 +767,7 @@ impl Translator<'_, '_> {
 
     /// 添字の値を 64 ビットの字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
     ///
-    /// `i32` は `unsigned int` を通すので、負の値はどの個数よりも大きくなる。
+    /// `i32` は符号を保って広げるので、負の値は 2^63 以上になり、範囲の外になる。
     fn wide_index(&mut self, index: &Expression) -> Result<String, &'static str> {
         if self.stage(index)? != Stage::Runtime {
             return Ok(format!("{}ull", self.constant_index(index)?));
@@ -775,7 +775,7 @@ impl Translator<'_, '_> {
         let ty = self.value_type(index)?.concretize();
         let value = self.value(index, &ty)?;
         let text = match Kind::of(&value.ty)? {
-            Kind::I32 => format!("(unsigned long long)(unsigned int){}", value.text),
+            Kind::I32 => format!("(unsigned long long)(long long){}", value.text),
             Kind::U32 => format!("(unsigned long long){}", value.text),
             _ => return Err(UNSUPPORTED_EXPRESSION),
         };
