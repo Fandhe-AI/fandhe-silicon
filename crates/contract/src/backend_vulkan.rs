@@ -74,6 +74,8 @@ mod graphics;
 mod physical_features;
 mod query;
 #[cfg(feature = "graphics")]
+mod render_encoder;
+#[cfg(feature = "graphics")]
 mod render_pipeline;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
@@ -1469,6 +1471,9 @@ struct Buffers {
     /// 描画先の表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     #[cfg(feature = "graphics")]
     targets: graphics::TargetTable,
+    /// 描画の記録先の表。描画先の表を引く錠の中で項目を足す。
+    #[cfg(feature = "graphics")]
+    renders: render_encoder::RenderTable,
     /// テクスチャの表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     textures: texture::TextureTable,
     /// 問合せの組の表。
