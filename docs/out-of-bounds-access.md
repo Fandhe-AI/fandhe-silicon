@@ -1,6 +1,6 @@
-# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）の所在と本リポの現状
+# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）と Metal の鍵の値（TASK-1590）の所在と本リポの現状
 
-TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りの所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りと、TASK-1590 の Metal の背後実装の鍵の値の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 
@@ -300,3 +300,28 @@ cargo test -p fandhe-silicon-contract --all-features image_robustness
 ```
 
 Vulkan の device の要る試験は `out_of_bounds_keys_of_an_opened_device_are_read_and_follow_the_rules`（`#[ignore]`）。
+
+## Metal の背後実装の鍵の値（TASK-1590）
+
+`crates/contract` の Metal の背後実装（`backend_metal.rs`）は、5 つの鍵のどれにも、範囲外のアクセスの結果を約束しない値を返す。
+
+| 鍵 | `level` | `unsupported_reason` | `evidence` |
+| -- | ------- | -------------------- | ---------- |
+| `OUT_OF_BOUNDS_ACCESS_KEYS` の 5 件 | `Unsupported` | `NoApi` | なし |
+
+- 値は `metal_out_of_bounds_query` が決める。捕捉した能力の値・probe の結果・device の持ち方によらない
+- 規定の階の要求は通り、それより強い階の要求は `CapabilityInsufficient`（`actual` は `Unsupported`）で断られる
+- カーネルのアクセスがバッファや画像の範囲に収まることは、この値からは言えない
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `out_of_bounds_keys_are_no_api_for_every_capture_and_probe` | 捕捉の値 5 通りと probe の結果 3 通りのどれでも、5 つの鍵が上の表の値 |
+| `out_of_bounds_query_answers_only_its_own_keys` | 鍵の一覧のほかの鍵には値を返さない |
+| `out_of_bounds_tiers_above_the_baseline_are_refused` | 鍵の値の規則を守ること、強い階の要求が断られること |
+| `out_of_bounds_keys_of_an_opened_device_are_no_api`（`#[ignore]`。Metal の device が要る） | `ProductIndependent` と `Shared` の device が、上の表の値を答える。問合せだけで、投入はしない |
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib out_of_bounds
+```
+
+macOS 以外では 3 件が通り、macOS では 3 件が通って 1 件が ignored になる。

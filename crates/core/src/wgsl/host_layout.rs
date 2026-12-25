@@ -64,6 +64,9 @@ pub struct HostLayout {
     kind: Kind,
     align: u32,
     size: Option<u32>,
+    /// 実行時の長さの配列を 1 要素と数えた大きさ。大きさが決まっていれば `size` と同じ。
+    /// 上限（[`MAX_BYTES`]）を超えることがあるので `u64` で持つ。
+    min_size: u64,
     uniform_ok: bool,
 }
 
@@ -106,6 +109,7 @@ impl HostLayout {
             kind: Kind::Scalar,
             align: 1,
             size: Some(1),
+            min_size: 1,
             uniform_ok: false,
         }
     }
@@ -116,6 +120,7 @@ impl HostLayout {
             kind: Kind::Vector,
             align: 1,
             size: Some(size),
+            min_size: size as u64,
             uniform_ok: false,
         }
     }
@@ -127,6 +132,7 @@ impl HostLayout {
             kind: Kind::Scalar,
             align: w,
             size: Some(w),
+            min_size: u64::from(w),
             uniform_ok: true,
         })
     }
@@ -142,6 +148,7 @@ impl HostLayout {
             kind: Kind::Vector,
             align,
             size: Some(size * w),
+            min_size: u64::from(size * w),
             uniform_ok: true,
         })
     }
@@ -162,6 +169,7 @@ impl HostLayout {
             kind: Kind::Matrix,
             align,
             size: Some(columns * stride),
+            min_size: u64::from(columns * stride),
             uniform_ok: true,
         })
     }
@@ -191,6 +199,7 @@ impl HostLayout {
             kind: Kind::Array,
             align: element.align,
             size,
+            min_size: u64::from(size.unwrap_or(stride)),
             uniform_ok: element.uniform_ok && stride % uniform_unit == 0,
         })
     }
@@ -207,6 +216,8 @@ impl HostLayout {
         }
         let mut align = 1u32;
         let mut end = 0u32;
+        // 最後の実行時の長さのメンバーの 1 要素分。
+        let mut tail = 0u64;
         let mut runtime = false;
         let mut uniform_ok = true;
         // 直前のメンバーが構造体のときの (offset, 型の大きさ)。
@@ -239,6 +250,7 @@ impl HostLayout {
                     .ok_or_else(layout_error)?,
                 None => {
                     runtime = true;
+                    tail = base.min_size;
                     offset
                 }
             };
@@ -263,10 +275,13 @@ impl HostLayout {
         } else {
             Some(round_up(align, end).ok_or_else(layout_error)?)
         };
+        // どの項も `i32::MAX` 以下なので `u64` では溢れない。
+        let min_size = (u64::from(end) + tail).next_multiple_of(u64::from(align));
         Ok(Self {
             kind: Kind::Struct,
             align,
             size,
+            min_size,
             uniform_ok,
         })
     }
@@ -279,6 +294,11 @@ impl HostLayout {
     /// 大きさ（バイト）。実行時の長さなら `None`。
     pub const fn size(&self) -> Option<u32> {
         self.size
+    }
+
+    /// 実行時の長さの配列を 1 要素と数えた大きさ（バイト）。束縛に要る最小の大きさ。
+    pub(super) const fn min_size(&self) -> u64 {
+        self.min_size
     }
 }
 
@@ -519,6 +539,51 @@ mod tests {
         assert!(HostLayout::array(&s, Some(2)).is_err());
         assert!(HostLayout::array(&s, None).is_err());
         assert!(HostLayout::structure(&[m(s)]).is_err());
+    }
+
+    // TASK-1629: 実行時の長さの配列は 1 要素、構造体は最後に整列まで切り上げた大きさ。
+    #[test]
+    fn minimum_sizes() {
+        let rt = |l: HostLayout| HostLayout::array(&l, None).unwrap();
+        for (layout, want) in [
+            (sc(U32), 4),
+            (sc(F16), 2),
+            (vec_(3, F32), 12),
+            (HostLayout::matrix(3, 3, F32).unwrap(), 48),
+            (HostLayout::array(&vec_(3, F32), Some(5)).unwrap(), 80),
+            (st(&[m(vec_(3, F32)), m(sc(U32))]), 16),
+            (st(&[m(sc(U32)).with_size(20)]), 20),
+            (rt(sc(U32)), 4),
+            (rt(sc(F16)), 2),
+            (rt(vec_(3, F32)), 16),
+            (rt(HostLayout::array(&sc(U32), Some(3)).unwrap()), 12),
+            (st(&[m(sc(U32)), m(rt(sc(U32)))]), 8),
+            (st(&[m(sc(U32)), m(rt(vec_(4, F32)))]), 32),
+            // 末尾の切り上げ。12 + 4 = 16、16 + 4 = 20 を 16 の倍数へ。
+            (st(&[m(vec_(3, F32)), m(rt(sc(U32)))]), 16),
+            (st(&[m(vec_(4, F32)), m(rt(sc(U32)))]), 32),
+            (st(&[m(sc(U32)), m(rt(sc(U32))).with_align(16)]), 32),
+        ] {
+            assert_eq!(layout.min_size(), want, "{layout:?}");
+        }
+        // 最小の大きさだけが違う 2 つは等しくない。
+        let short = st(&[m(sc(U32)), m(rt(sc(U32)))]);
+        let long = st(&[m(sc(U32)), m(sc(U32)), m(rt(sc(U32)))]);
+        assert_eq!(dims(&short), dims(&long));
+        assert_ne!(short, long);
+    }
+
+    // TASK-1629: 1 要素分を足すと上限を超える構造体も、これまでどおり通り、大きさは溢れない。
+    #[test]
+    fn minimum_size_above_the_limit() {
+        let head = 2_147_483_616;
+        let tail = HostLayout::array(&sc(U32), Some(100)).unwrap();
+        let s = st(&[
+            m(sc(U32)).with_size(head),
+            m(HostLayout::array(&tail, None).unwrap()),
+        ]);
+        assert_eq!(dims(&s), (4, None));
+        assert_eq!(s.min_size(), 2_147_484_016);
     }
 
     // TASK-1625
