@@ -802,7 +802,7 @@ def is_detection_limitations(v):
         type(v) is list
         and len(v) == len(DETECTION_LIMITATIONS)
         and all(type(x) is str for x in v)
-        and sorted(v) == list(DETECTION_LIMITATIONS)
+        and sorted(v) == sorted(DETECTION_LIMITATIONS)
     )
 
 
