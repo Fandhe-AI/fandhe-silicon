@@ -27,7 +27,7 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 ## device を開く処理と片付け
 
 `crates/contract/src/backend_gl/device.rs` にある（TASK-2607 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
-GL の部品を作る口は試験のビルドにだけ在り、`BundledInstance::new` は GL の部品を渡さないので、この device は利用者のビルドでは作られない。
+context を current にする口（`MarkSource`）を実装する型は試験のビルドにだけ在り、`BundledInstance::new` は GL の部品を渡さないので、この device は利用者のビルドでは作られない。
 
 | 項目 | 事実 | 試験（`backend_gl::device::tests`） |
 | ---- | ---- | ---- |
@@ -39,7 +39,7 @@ GL の部品を作る口は試験のビルドにだけ在り、`BundledInstance:
 | エラーが無くならないとき | 16 回で読むのをやめ、エラーがあったものとして扱う | `a_driver_that_repeats_an_error_does_not_hang_the_opening` |
 | 順番が来ないとき | 開く処理は `DeviceUnavailable`。落とすときは物を残す。どちらも呼び出しは 1 回もしない | `without_the_turn_nothing_is_called_and_the_objects_are_left` |
 | 印を作れないとき | 順番が来ないときと同じで、GL の関数は呼ばない | `a_missing_mark_calls_no_gl_function` |
-| 要求 | `Shared`・`Imported` は `Unsupported`、`CpuOnly` は `InvalidCombination`、`Graphics` は feature `graphics` が無ければ `InvalidCombination`。順番を取る前に返す | `a_request_it_cannot_serve_is_rejected_before_any_call` |
+| 要求 | `Shared`・`Imported` は `Unsupported`、`CpuOnly` は `InvalidCombination`、`Graphics` は feature `graphics` が無ければ `InvalidCombination`。順番を取る前に返す。feature `graphics` があれば `Graphics` の要求で開ける | `a_request_it_cannot_serve_is_rejected_before_any_call`・`a_graphics_request_opens_with_the_feature` |
 | device の情報 | 世代は作るたびに増え、診断の背後実装の名前は `gl`。device が在る間は context が落ちない | `the_device_describes_itself_and_keeps_the_context_alive` |
 | 操作 | メモリと投入の操作は `Unsupported`、投入の印の問合せは `Lost`、上限はどれも 0。GL の関数は呼ばない | `every_operation_is_unsupported_and_calls_no_gl_function` |
 
