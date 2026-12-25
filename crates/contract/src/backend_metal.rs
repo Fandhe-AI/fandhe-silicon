@@ -39825,6 +39825,83 @@ mod imp {
             assert!([1, 3].iter().all(|id| pipelines.map.contains_key(id)));
             assert!([2, 4].iter().all(|id| pipelines.render.contains_key(id)));
         }
+
+        /// 頂点関数と、補間した値を受けるフラグメント関数。Metal 4.0 より前の版ではコンパイルを止める。
+        const INTERPOLATED_SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            #if __METAL_VERSION__ < 400\n\
+            #error \"this source needs Metal 4.0\"\n\
+            #endif\n\
+            struct Varyings { float4 position [[position]]; float4 tint [[user(loc0)]]; };\n\
+            vertex Varyings tinted_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                Varyings out; out.position = points[id] * scale; out.tint = points[id]; return out;\n\
+            }\n\
+            struct Interpolated { float4 tint [[user(loc0)]]; };\n\
+            fragment float4 interpolated_fragment(Interpolated in [[stage_in]]) { return in.tint; }\n";
+
+        /// `INTERPOLATED_SHADERS` に足す、頂点ごとの値を読むフラグメント関数（`MTLGPUFamily::Apple10` からの機能）。
+        const PER_VERTEX_FRAGMENT: &str = "struct PerVertex { vertex_value<float4> tint [[user(loc0)]]; };\n\
+            fragment float4 per_vertex_fragment(PerVertex in [[stage_in]]) {\n\
+                return in.tint.get(vertex_index::first) + in.tint.get(vertex_index::second);\n\
+            }\n";
+
+        /// 能力の要求を宣言しなくても、device に無い機能を中身で使うシェーダーは作成が拒み、表と番号は変わらない
+        /// （TASK-176 のポインタ）。前提は `Apple10` を満たさない device で、満たす device では失敗する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_shader_using_a_feature_the_device_lacks_is_rejected_at_creation() {
+            let device = new_graphics_device();
+            let family10 = device.device.supportsFamily(MTLGPUFamily::Apple10);
+            assert!(
+                !family10,
+                "this device supports the feature; the check needs a device without it"
+            );
+
+            let vertex = || msl(INTERPOLATED_SHADERS, "tinted_vertex");
+            let control = || {
+                device.create_render_pipeline(
+                    vertex(),
+                    msl(INTERPOLATED_SHADERS, "interpolated_fragment"),
+                    &layout(),
+                )
+            };
+            let first = control().expect("the interpolated pair makes a pipeline");
+            assert_entry(&device, &first, None);
+            let before = tables(&device);
+            assert_eq!(before, (1, 0, 2));
+
+            let source = format!("{INTERPOLATED_SHADERS}{PER_VERTEX_FRAGMENT}");
+            // 照らさず、出力にだけ出す値。
+            let library = device
+                .device
+                .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
+                .is_ok();
+            let (kind, reason) = match device.create_render_pipeline(
+                vertex(),
+                msl(&source, "per_vertex_fragment"),
+                &layout(),
+            ) {
+                Err(ContractError::ArtifactRejected { kind, reason }) => (kind, reason),
+                Err(other) => panic!("expected a rejection, got {other:?}"),
+                Ok(_) => panic!("expected a rejection, got a pipeline"),
+            };
+            assert!(
+                matches!(kind, "msl" | "render-pipeline"),
+                "{kind}: {reason}"
+            );
+            assert_eq!(tables(&device), before, "{kind}: {reason}");
+
+            let again = control().expect("the interpolated pair still makes a pipeline");
+            assert_entry(&device, &again, None);
+            assert_eq!(tables(&device), (2, 0, 3));
+
+            println!(
+                "lacking_feature: family10={family10} library={} kind={kind} reason={}",
+                if library { "ok" } else { "err" },
+                reason.lines().next().unwrap_or("")
+            );
+        }
     }
 
     /// PVRTC の 8 つの画素形式で 2D テクスチャの作成だけを試みる、device に触る試験専用の module。
