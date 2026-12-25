@@ -165,6 +165,44 @@ fn every_key_passes_the_common_rules_without_s0() {
     }
 }
 
+// ART-163
+/// device の問合せは、CUDA Tile の 4 つの種類とも、入口が無い行を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn tile_entries_answer_no_entry_over_the_device() {
+    use fandhe_silicon_core::cuda_tile::TileEntryKind;
+
+    let device = new_device();
+    let (major, minor) = compute_capability(device.as_ref());
+    println!("compute_capability={major}.{minor}");
+    let rows = device.tile_entries();
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        TileEntryKind::ALL
+    );
+    for row in rows {
+        println!(
+            "tile_entry: kind={:?} level={:?} reason={:?} evidence={:?} architectures={:?}",
+            row.kind,
+            row.query.level,
+            row.query.unsupported_reason,
+            row.query.evidence,
+            row.architectures
+        );
+        assert_eq!(
+            row.query,
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NoApi),
+                evidence: None,
+            },
+            "{:?}",
+            row.kind
+        );
+        assert!(row.architectures.is_empty(), "{:?}", row.kind);
+    }
+}
+
 // TASK-155 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]

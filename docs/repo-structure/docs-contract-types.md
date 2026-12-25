@@ -27,6 +27,7 @@
 ├── docs/shader-runtime-checks.md  # 実行時の検査の指定と選択つきの WGSL の入力の所在と、本リポの現状の事実・型と作成の答え（1/2）・完了の条件の確かめ（2/2）（TASK-1684）
 ├── docs/pipeline-cache-name.md  # device の識別の値の型とキャッシュの保存先の名前を作る関数の所在・動き・対応する試験・確かめ方（TASK-1683）
 ├── docs/spirv-words.md       # SPIR-V のバイト列から語の列を作る操作の所在と、本リポの現状の事実・現状の形（2/5）・現状の形（3/5）・試験（4/5）・完了の条件の確かめ（5/5）（TASK-1682）
+├── docs/cuda-tile-entries.md  # CUDA Tile の成果物の入口の有無の問合せの所在と、返す値・試験・確かめ方（TASK-1717）
 ├── docs/contract-error-types.md  # 契約のエラー・完了状態の型の所在と、本リポの現状の事実・現状の形（2/8〜7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・今の値の補い（base 1dcd7241）・今の値の補い（base 4e35941a）（TASK-269）
 ├── docs/completion-cancelled.md  # 完了状態のキャンセルの値の所在・動き・試験・完了の条件の確かめ（TASK-1558）
 ├── docs/contract-device-types.md  # 契約の公開の型の所在と、本リポの現状の事実・現状の形（2/6〜4/6）・確かめ（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・背後実装をまたぐ device の識別子の源・今の値の補い（base 3e32680）・`Device::artifact_hooks`・今の値の補い（base 31705608）（TASK-136）

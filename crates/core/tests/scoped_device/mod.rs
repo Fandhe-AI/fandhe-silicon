@@ -17,6 +17,7 @@ use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExt
 use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
 };
+use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
@@ -218,6 +219,11 @@ impl Capabilities for Counted {
     fn query_value(&self, _: ValueKey) -> LimitValueQuery {
         self.op("query_value");
         UNLISTED_LIMIT_VALUE_QUERY
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.op("tile_entries");
+        Vec::new()
     }
 }
 
@@ -1979,6 +1985,9 @@ fn base_others() -> Vec<Other> {
         }),
         ("query_value", |d| {
             let _ = d.query_value(ValueKey("k"));
+        }),
+        ("tile_entries", |d| {
+            let _ = d.tile_entries();
         }),
     ]
 }
