@@ -150,7 +150,7 @@
 
 | 表の行 | 前の値 → 今の値 | 確かめ |
 | ------ | --------------- | ------ |
-| [measurement-tool](measurement-tool.md) の「性能を測る道具」 | 時間を測る標準ライブラリの型の使用は `baseline-wgpu/` に無い → `baseline-wgpu/crates/gemm-arm/src/device.rs` にもある（繰り返しの入口の時間） | `grep -rln -e Instant -e 'std::time' baseline-wgpu/crates/*/src`（`device.rs` だけが返る） |
+| [measurement-tool](measurement-tool.md) の「性能を測る道具」と、完了の条件の確かめの C4 の行 | 時間を測る標準ライブラリの型の使用は `baseline-wgpu/` に無い（C4 は 0 件） → `baseline-wgpu/crates/gemm-arm/src/device.rs` にもある（繰り返しの入口の時間） | `grep -rln -e Instant -e 'std::time' baseline-wgpu/crates/*/src`（`device.rs` だけが返る） |
 
 ## probe の JSON から環境の断面を作る部品（TASK-2950・Issue #8488）
 
