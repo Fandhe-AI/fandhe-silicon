@@ -73,7 +73,7 @@
 //! `layout` の写しと一緒に置く。コンパイルのオプション付きの 2 つの入力も受け付ける（TASK-774 のポインタ）。function constant の設定の `unsafe` ブロックは 1 つで、記録とは関係しない。
 //! `create_pipeline` の MSL のコンパイルの手順は `compile_function` にあり、`reflect_function` は同じ手順で作った関数から reflection 付きでパイプライン状態を作って、引数の数とバッファの引数ごとの slot・バイト長・型を取り出す（TASK-493 のポインタ）。
 //! キャッシュキーの口（`pipeline_cache_key`。TASK-501 のポインタ）は MSL の 4 つの入力でキーを返し、パイプラインを作らない。
-//! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。
+//! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
 //! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
@@ -3894,6 +3894,45 @@ impl<T> TargetTable<T> {
     }
 }
 
+/// 捨てられた描画の記録先の識別子の一覧。`RenderEncoder` の破棄の hook を兼ねる。
+///
+/// 記録先はどのスレッドでも捨てられるが、表の項目が持つ Metal の物は device のスレッドの外へ出せない。hook は識別子を
+/// 控えるだけにし、項目は device の口が `close_in` で閉じる。device に触らない部品なので、Linux でも試験が流れる。
+/// 錠は葉で、持つ間にほかの錠を取らない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Default)]
+struct DiscardedRenderEncoders {
+    ids: Mutex<Vec<u64>>,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl DiscardedRenderEncoders {
+    /// 控えた識別子を全部取り出し、`table` に残る項目を外して、1 つずつ `close` へ渡す。
+    ///
+    /// 表に無い識別子（投入で取り除いた記録先）は何もしない。`close` は、一覧の錠も表の錠も放してから呼ぶ。
+    fn close_in<T>(&self, table: &Mutex<TargetTable<T>>, close: impl Fn(T)) {
+        let ids = std::mem::take(&mut *self.ids.lock().unwrap_or_else(|e| e.into_inner()));
+        if ids.is_empty() {
+            return;
+        }
+        let removed: Vec<T> = {
+            let mut table = table.lock().unwrap_or_else(|e| e.into_inner());
+            ids.into_iter().filter_map(|id| table.remove(id)).collect()
+        };
+        removed.into_iter().for_each(close);
+    }
+}
+
+#[cfg(feature = "graphics")]
+impl __BackendSharedEncoderCloser for DiscardedRenderEncoders {
+    /// 捨てられた記録先の識別子を控える。表にも Metal の物にも触らない。
+    fn close(&self, id: u64) {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+    }
+}
+
 /// 描画先の作成の入力を、下位の呼び出しの前に照らし、色と深度のバイト数を返す。
 ///
 /// 大きさの検査 `validate_offscreen_target_size`（`docs/offscreen-target-check.md`。TASK-374）、色のバイト数、
@@ -6215,9 +6254,10 @@ mod fixed_state_request_tests {
 mod offscreen_target_tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use super::*;
-    use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, PixelFormat};
+    use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, PixelFormat, RenderEncoder};
 
     const MAX: u32 = 16384;
 
@@ -6312,6 +6352,98 @@ mod offscreen_target_tests {
         assert_eq!(drops.get(), 1);
         assert!(table.map.is_empty());
         assert_eq!(table.next_id, u64::MAX);
+    }
+
+    /// 捨てた記録先の一覧と、`'a'`・`'b'`・`'c'` を識別子 1〜3 で入れた表。
+    fn discarded_and_table() -> (Arc<DiscardedRenderEncoders>, Mutex<TargetTable<char>>) {
+        let mut table = TargetTable::new();
+        for (id, name) in [(1, 'a'), (2, 'b'), (3, 'c')] {
+            assert_eq!(table.insert(name), Some(id));
+        }
+        (Arc::default(), Mutex::new(table))
+    }
+
+    fn encoder(discarded: &Arc<DiscardedRenderEncoders>, id: u64) -> RenderEncoder {
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = discarded.clone();
+        RenderEncoder::__backend_new_shared(1, id, 1, closer)
+    }
+
+    /// `close_in` が `close` へ渡した項目。`close` の間、一覧の錠も表の錠も取れる。
+    fn closed(discarded: &DiscardedRenderEncoders, table: &Mutex<TargetTable<char>>) -> Vec<char> {
+        let closed = RefCell::new(Vec::new());
+        discarded.close_in(table, |name| {
+            assert!(discarded.ids.try_lock().is_ok());
+            assert!(table.try_lock().is_ok());
+            closed.borrow_mut().push(name);
+        });
+        closed.into_inner()
+    }
+
+    fn listed(table: &Mutex<TargetTable<char>>) -> Vec<u64> {
+        let mut ids: Vec<u64> = table.lock().unwrap().map.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// 捨てた記録先の項目は、次に `close_in` を呼ぶまで表にあり、呼ぶと捨てた順に 1 回だけ渡る。識別子は使い回さない。
+    #[test]
+    fn discarded_encoders_are_closed_once_at_the_next_call() {
+        let (discarded, table) = discarded_and_table();
+        let kept = encoder(&discarded, 2);
+        // 別のスレッドで捨ててもよい。
+        let moved = encoder(&discarded, 3);
+        std::thread::spawn(move || drop(moved)).join().unwrap();
+        drop(encoder(&discarded, 1));
+        assert_eq!(listed(&table), [1, 2, 3]);
+        assert_eq!(closed(&discarded, &table), ['c', 'a']);
+        assert_eq!(listed(&table), [2]);
+        assert_eq!(closed(&discarded, &table), []);
+        assert_eq!(table.lock().unwrap().insert('d'), Some(4));
+        drop(kept);
+        assert_eq!(closed(&discarded, &table), ['b']);
+        assert_eq!(listed(&table), [4]);
+    }
+
+    /// 投入で表から取り除いた記録先を捨てても、何も渡らず、ほかの項目も変わらない。hook を外した記録先は控えない。
+    #[test]
+    fn encoders_taken_by_a_submission_are_not_closed_again() {
+        let (discarded, table) = discarded_and_table();
+        let submitted = encoder(&discarded, 1);
+        assert_eq!(table.lock().unwrap().remove(1), Some('a'));
+        drop(submitted);
+        assert_eq!(closed(&discarded, &table), []);
+        let mut disarmed = encoder(&discarded, 2);
+        disarmed.__backend_disarm_closer();
+        drop(disarmed);
+        assert!(discarded.ids.lock().unwrap().is_empty());
+        assert_eq!(listed(&table), [2, 3]);
+    }
+
+    /// `close` の中で捨てた記録先は、次の `close_in` で閉じる。
+    #[test]
+    fn an_encoder_discarded_while_closing_waits_for_the_next_call() {
+        let (discarded, table) = discarded_and_table();
+        let nested = RefCell::new(Some(encoder(&discarded, 2)));
+        drop(encoder(&discarded, 1));
+        discarded.close_in(&table, |name| {
+            assert_eq!(name, 'a');
+            drop(nested.borrow_mut().take());
+        });
+        assert_eq!(listed(&table), [2, 3]);
+        assert_eq!(closed(&discarded, &table), ['b']);
+    }
+
+    /// 表と一覧を持つ側を先に手放しても、記録先を捨てられる。最後の記録先と一緒に一覧も消える。
+    #[test]
+    fn an_encoder_can_outlive_the_table() {
+        let (discarded, table) = discarded_and_table();
+        let (first, second) = (encoder(&discarded, 1), encoder(&discarded, 2));
+        let weak = Arc::downgrade(&discarded);
+        drop((discarded, table));
+        drop(first);
+        assert_eq!(*weak.upgrade().unwrap().ids.lock().unwrap(), [1]);
+        drop(second);
+        assert!(weak.upgrade().is_none());
     }
 
     /// 使っている投入の組と `Counted` を持つ、破棄の試験の資源。
@@ -20231,8 +20363,8 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use super::{
-        DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_and_depth_targets,
-        check_color_target,
+        DEFAULT_CLEAR_COLOR, DiscardedRenderEncoders, TargetFacts, TargetRole, TargetTable,
+        check_color_and_depth_targets, check_color_target,
         checked_target::{CheckedTarget, TargetFormat},
         clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,
         resolve_render_target,
@@ -22378,10 +22510,14 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<TargetEntry>>,
-        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。記録先の作成では Metal の呼び出しの間は
-        /// 錠を握らない。描画の記録（`record_draw`）は、同じ encoder への設定が重ならないよう、錠を持つ間に行う。
+        /// 作った描画の記録先の表。投入せずに捨てた記録先は、次の `close_discarded_render_encoders` か device の破棄まで残る。
+        /// 記録先の作成では Metal の呼び出しの間は錠を握らない。描画の記録（`record_draw`）は、同じ encoder への設定が
+        /// 重ならないよう、錠を持つ間に行う。
         #[cfg(feature = "graphics")]
         render_encoders: Mutex<TargetTable<RenderRecording>>,
+        /// 捨てられた描画の記録先の識別子の一覧。描画の記録先の破棄の hook として記録先からも参照される。
+        #[cfg(feature = "graphics")]
+        discarded_renders: Arc<DiscardedRenderEncoders>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
@@ -23798,6 +23934,9 @@ mod imp {
             let touch = self.touched_resolve_keys(&records);
             loop {
                 self.settle_unsettled_resolves(Some(&touch));
+                // 錠の中の `commandBuffer()` より前に、捨てられた描画の記録先の command buffer を手放す。
+                #[cfg(feature = "graphics")]
+                self.close_discarded_render_encoders();
                 let retry = std::cell::Cell::new(false);
                 // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
                 let result = autoreleasepool(|_| {
@@ -24282,6 +24421,8 @@ mod imp {
                 #[cfg(feature = "graphics")]
                 render_encoders: Mutex::new(TargetTable::new()),
                 #[cfg(feature = "graphics")]
+                discarded_renders: Arc::default(),
+                #[cfg(feature = "graphics")]
                 textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
@@ -24636,13 +24777,15 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留も同じ点で回収する。
+        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
         /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
+            #[cfg(feature = "graphics")]
+            self.close_discarded_render_encoders();
             let finished = {
                 let mut buffers = self.lock_buffers();
                 let subs = self.lock_submissions();
@@ -26779,6 +26922,20 @@ mod imp {
                 .unwrap_or_else(|e| e.into_inner())
         }
 
+        /// 捨てられた描画の記録先を表から外し、encoder を閉じてから手放す。どの錠も持たずに呼ぶ。
+        ///
+        /// `release_finished`・`new_render_recording`・`commit_records` と、製品のビルドの `submit_render` が呼ぶ。
+        fn close_discarded_render_encoders(&self) {
+            self.discarded_renders
+                .close_in(&self.render_encoders, |recording| {
+                    // 閉じて落とす間の autorelease の物も、ここで放す。
+                    autoreleasepool(|_| {
+                        recording.encoder.endEncoding();
+                        drop(recording);
+                    });
+                });
+        }
+
         /// 記録先を作らない側のメソッドが返す、`error` を載せた記録先。識別子は 0。
         fn rejected_render_encoder(&self, error: ContractError) -> RenderEncoder {
             RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
@@ -26840,7 +26997,17 @@ mod imp {
                     Ok((facts.id, texture))
                 },
             )?;
-            self.new_render_recording(op, generation, texture, color_id, DEFAULT_CLEAR_COLOR, None)
+            // 作る間の autorelease の物が command buffer を保ち続けないよう、作り終えたら放す。
+            autoreleasepool(|_| {
+                self.new_render_recording(
+                    op,
+                    generation,
+                    texture,
+                    color_id,
+                    DEFAULT_CLEAR_COLOR,
+                    None,
+                )
+            })
         }
 
         /// 色と深度の描画先を引いて照らし、深度の添え物つきの記録先を作る。`create_render_encoder_with_depth` の本体。
@@ -26887,12 +27054,16 @@ mod imp {
                     ))
                 },
             )?;
-            self.new_render_recording(op, generation, color, color_id, clear_color, Some(depth))
+            // `try_create_render_encoder` と同じ理由。
+            autoreleasepool(|_| {
+                self.new_render_recording(op, generation, color, color_id, clear_color, Some(depth))
+            })
         }
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
         ///
-        /// 投入も確定もせず、encoder は開いたまま表に置く（表に残る間は `Drop` が閉じる。`submit_render` は `take_render_recording` で取り除いて閉じる）。
+        /// 先に、捨てられた記録先を閉じて command buffer を手放す。投入も確定もせず、encoder は開いたまま表に置く
+        /// （捨てられた記録先は `close_discarded_render_encoders` が、表に残る記録先は `Drop` が閉じる。`submit_render` は `take_render_recording` で取り除いて閉じる）。
         /// 失敗した場合は、作った資源を落とす。開いた encoder は `endEncoding` を呼んでから落とす。
         fn new_render_recording(
             &self,
@@ -26903,6 +27074,7 @@ mod imp {
             clear_color: [f32; 4],
             depth: Option<DepthAttachmentInput>,
         ) -> Result<RenderEncoder, ContractError> {
+            self.close_discarded_render_encoders();
             let descriptor = MTLRenderPassDescriptor::new();
             let attachment = color_attachment_zero(&descriptor);
             attachment.setTexture(Some(&color));
@@ -26981,7 +27153,13 @@ mod imp {
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
-                Ok(id) => Ok(RenderEncoder::__backend_new(generation, id, self.id)),
+                Ok(id) => {
+                    let closer: Arc<dyn __BackendSharedEncoderCloser> =
+                        self.discarded_renders.clone();
+                    Ok(RenderEncoder::__backend_new_shared(
+                        generation, id, self.id, closer,
+                    ))
+                }
                 Err(rejected) => {
                     rejected.encoder.endEncoding();
                     Err(ContractError::BackendFailure {
@@ -28783,16 +28961,18 @@ mod imp {
             graphics_unsupported("begin_pipeline_statistics_query")
         }
 
-        /// 描画の記録先を投入する。製品のビルドは何も照らさず `Unsupported` を返す（`RENDER_EXECUTION_ENABLED`）。
+        /// 描画の記録先を投入する。製品のビルドは何も照らさず、記録先を捨てて閉じ、`Unsupported` を返す（`RENDER_EXECUTION_ENABLED`）。
         ///
         /// 単体試験のビルドの照らしの順は `render_submit_request` のとおりで、続けて `commit_render` が、使うバッファと
         /// 描画先が生きていることなどを照らして確定する。表から取り除いた記録は、どの拒否でも表へ戻さない。
         fn submit_render(
             &self,
-            encoder: RenderEncoder,
+            mut encoder: RenderEncoder,
             wait: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
             if !super::RENDER_EXECUTION_ENABLED {
+                drop(encoder);
+                self.close_discarded_render_encoders();
                 return graphics_unsupported("submit_render");
             }
             let (generation, recording) = super::render_submit_request(
@@ -28808,6 +28988,7 @@ mod imp {
                 || self.take_render_recording(&encoder),
                 || super::reject_wait("submit_render", wait),
             )?;
+            encoder.__backend_disarm_closer();
             self.commit_render(generation, recording)
         }
 
@@ -35429,6 +35610,8 @@ mod imp {
         fn create_render_encoder_with_depth_passes_the_clear_color_and_depth_value() {
             let device = new_graphics_device();
             let clear_color = [0.25, 0.5, 0.75, 1.0];
+            // 捨てた記録先は次の作成で表から外れるので、件数を照らすまで生かしておく。
+            let mut kept = Vec::new();
             for clear_value in [0.5_f32, 0.25] {
                 for compare in [
                     CompareFunction::Less,
@@ -35464,6 +35647,7 @@ mod imp {
                                 }),
                             })
                         );
+                        kept.push(encoder);
                     }
                 }
             }
@@ -35622,11 +35806,96 @@ mod imp {
         fn dropping_the_device_with_open_recordings_is_safe() {
             let device = new_graphics_device();
             let (color, depth) = depth_pair(&device, 64);
-            let _ = device.create_render_encoder(&color);
-            let _ = device.create_render_encoder(&color);
-            let _ = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+            let discarded = device.create_render_encoder(&color);
+            let open = [
+                device.create_render_encoder(&color),
+                device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]),
+            ];
+            // 捨てた記録先は、次の口が呼ばれるまで表にあり、device の破棄が閉じる。
+            drop(discarded);
             assert_eq!(state(&device).0, 3);
             drop(device);
+            // device の後に捨てる記録先は、表にも Metal の物にも触らない。
+            drop(open);
+        }
+
+        /// 捨てた記録先は、閉じる口のどれを呼んでも表から消え、開いている記録先は残る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn discarded_recordings_leave_the_table_at_the_next_call() {
+            let device = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            let kept = device.create_render_encoder(&color);
+            let calls: [(&str, &dyn Fn()); 5] = [
+                ("allocate", &|| {
+                    device.allocate(16, BufferUsage::STORAGE).expect("allocate");
+                }),
+                ("submit", &|| {
+                    device.submit(device.create_encoder(), &[]).expect("submit");
+                }),
+                ("submit_many", &|| {
+                    device
+                        .submit_many(vec![device.create_encoder()], &[], &[])
+                        .expect("submit_many");
+                }),
+                ("poll", &|| {
+                    device.poll(token);
+                }),
+                ("poll_ex", &|| {
+                    device.poll_ex(token);
+                }),
+            ];
+            for (name, call) in calls {
+                let single = device.create_render_encoder(&color);
+                let pair = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+                assert_eq!(state(&device).0, 3, "{name}");
+                drop((single, pair));
+                assert_eq!(state(&device).0, 3, "{name}");
+                call();
+                assert_eq!(state(&device).0, 1, "{name}");
+            }
+            // 投入する記録先は投入が 1 回だけ閉じ、捨てた記録先も同じ呼び出しで消える。
+            let submitted = device.create_render_encoder(&color);
+            drop(device.create_render_encoder(&color));
+            assert_eq!(state(&device).0, 3);
+            let token = device.submit_render(submitted, &[]).expect("submit_render");
+            assert_eq!(state(&device).0, 1);
+            device.poll(token);
+            assert_eq!(state(&device).0, 1);
+            // 作成は、捨てた分を閉じてから自分の項目を足す。
+            drop(device.create_render_encoder(&color));
+            let next = device.create_render_encoder(&color);
+            assert_eq!(state(&device).0, 2);
+            assert!(device.recorded_encoder(&kept).is_some());
+            assert!(device.recorded_encoder(&next).is_some());
+        }
+
+        /// 記録先を 200 個作っては捨てても、次の作成と計算の投入が戻る。
+        ///
+        /// 戻らないときに止まったままにならないよう、別のスレッドで流し、時間の上限で失敗にする。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn creating_and_submitting_return_after_many_discards() {
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let device = new_graphics_device();
+                let (color, depth) = depth_pair(&device, 64);
+                for _ in 0..100 {
+                    for encoder in [
+                        device.create_render_encoder(&color),
+                        device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]),
+                    ] {
+                        assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+                    }
+                }
+                device.submit(device.create_encoder(), &[]).expect("submit");
+                done.send(state(&device).0).expect("send");
+            });
+            let left = finished
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("creation and submission must return after many discards");
+            assert_eq!(left, 0);
         }
 
         #[test]

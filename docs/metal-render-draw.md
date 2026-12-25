@@ -155,6 +155,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 | `rejected_inputs_leave_the_recording_usable` | 別の device の記録先・パイプライン・バッファは `DeviceMismatch`、解放したバッファと slot 0 の定数は `InvalidArgument`（`draw_ex: ` で始まる）。拒否の後の呼び出しは `Ok(())` |
 | `draw_ex_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の `draw_ex` は、その時点の世代の `DeviceLost` |
 | `submit_render_returns_unsupported_after_draws` | 描画を記録した記録先でも `submit_render` は `Unsupported`。投入しない記録先を持ったまま device を落としても落ちない |
+| `refused_and_discarded_recordings_leave_room_for_new_ones` | 記録先を `submit_render` に渡すことと捨てることを 100 回ずつくり返しても、次の作成が戻る（別のスレッドで流し、60 秒を上限にする） |
 
 確かめ方（`--ignored` は付けない）:
 

@@ -313,6 +313,32 @@ fn submit_render_returns_unsupported_after_draws() {
     drop(device);
     drop(held);
 }
+
+/// 記録先を `submit_render` に渡すことと捨てることを 100 回ずつくり返しても、次の作成が戻る。
+///
+/// 戻らないときに止まったままにならないよう、別のスレッドで流し、時間の上限で失敗にする。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn refused_and_discarded_recordings_leave_room_for_new_ones() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let device = new_device();
+        let ops = graphics(device.as_ref());
+        let target = ops
+            .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        for _ in 0..100 {
+            let refused = ops.submit_render(ops.create_render_encoder(&target), &[]);
+            assert!(matches!(refused, Err(ContractError::Unsupported { .. })));
+            let discarded = ops.create_render_encoder(&target);
+            assert!(discarded.__backend_rejected().is_none(), "{discarded:?}");
+        }
+        done.send(()).expect("send");
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("creation must return after many refused or discarded recordings");
+}
 /// 指定の `slots` の深度なしのパイプライン。
 fn pipeline_with_slots(device: &dyn Device, vertex: &str, slots: Vec<u32>) -> PipelineHandle {
     graphics(device)
