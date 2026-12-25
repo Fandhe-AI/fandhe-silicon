@@ -45,6 +45,7 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 
 - 残した物は、context が終わるまで消えない
 - 失敗の文字列は約束にしない
+- `a_graphics_request_opens_with_the_feature` は、feature `graphics` を足した組（`--features backend-gl,graphics`）にだけ在る
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
 
