@@ -9382,6 +9382,32 @@ fn metal_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQue
     }
 }
 
+/// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
+/// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_texture_kind_query(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    feature: FeatureId,
+) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::texture::{
+        TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+    };
+    let min = if feature == TEXTURE_TRANSIENT_ATTACHMENT {
+        2
+    } else if feature == TEXTURE_RENDER_ATTACHMENT || feature == TEXTURE_MULTISAMPLE {
+        1
+    } else {
+        return None;
+    };
+    let rule = MetalRule::AppleFamily {
+        min,
+        below: NotMet::NotSupported,
+        without_apple: NotMet::NotSupported,
+    };
+    Some(metal_evaluate(&rule, snapshot))
+}
+
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
@@ -9399,6 +9425,8 @@ fn metal_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQue
 /// `NATIVE_PORT_NOT_BUILT` を、表を引かずに返す。
 /// パイプラインのコンパイル結果の情報の 5 つの鍵（TASK-1688）も鍵の一覧の外にあり、捕捉の値・probe によらず
 /// `metal_pipeline_compile_info_query` の値を、表を引かずに返す。
+/// 描画先の用途などのテクスチャの 3 つの鍵も鍵の一覧の外にあり、feature `graphics` のビルドでは
+/// `metal_texture_kind_query` の値を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -9455,6 +9483,10 @@ fn metal_capability_of(
             Some(_) => metal_runtime_decided(false),
             None => CREATE_TEXTURE_UNCAPTURED_QUERY,
         };
+    }
+    #[cfg(feature = "graphics")]
+    if let Some(q) = metal_texture_kind_query(snapshot, feature) {
+        return q;
     }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
@@ -14313,6 +14345,46 @@ mod create_key_tests {
             snap(Some(6)),
             snap(Some(9)),
         ]
+    }
+
+    /// 3 つの鍵の値が、捕捉の失敗で `S0`、世代の下限（一時的な描画先だけ 2）から上で `S2`、ほかは `NotSupported` になる。
+    /// feature `graphics` の無いビルドは、テクスチャを作る口を持たないので、表に行の無い鍵の値になる。
+    #[test]
+    fn texture_kind_keys_follow_the_captured_family() {
+        use fandhe_silicon_core::texture::{
+            TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
+        };
+        // 一時的な描画先の下限を固定する世代 2 は、このテストだけで足す。
+        let generation_2 = Some(MetalCapabilitySnapshot {
+            apple_family: Some(2),
+            bc_texture_compression: false,
+            msl_version: None,
+        });
+        for s in captures().into_iter().chain([generation_2]) {
+            for (key, min) in [
+                (TEXTURE_RENDER_ATTACHMENT, 1),
+                (TEXTURE_TRANSIENT_ATTACHMENT, 2),
+                (TEXTURE_MULTISAMPLE, 1),
+            ] {
+                let expected = if !cfg!(feature = "graphics") {
+                    UNLISTED_FEATURE_QUERY
+                } else {
+                    match s {
+                        None => CapabilityQuery {
+                            level: CapabilityLevel::S0,
+                            unsupported_reason: None,
+                            evidence: None,
+                        },
+                        Some(c) => metal_runtime_decided(c.apple_family.is_some_and(|g| g >= min)),
+                    }
+                };
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    expected,
+                    "{key:?} {s:?}"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "graphics")]

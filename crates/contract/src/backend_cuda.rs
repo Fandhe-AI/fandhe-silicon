@@ -26905,7 +26905,7 @@ mod cache_key_device_tests {
     const LIMIT: Duration = Duration::from_secs(30);
 
     /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    pub(super) fn within(body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
@@ -26927,7 +26927,7 @@ mod cache_key_device_tests {
         }
     }
 
-    fn device() -> CudaDevice {
+    pub(super) fn device() -> CudaDevice {
         open_device(DeviceRequest {
             backend: BACKEND,
             profile: Profile::ComputeOnly,
@@ -27001,6 +27001,45 @@ mod cache_key_device_tests {
             );
             println!("cuda-c key: {key:?}");
             println!("ptx key: {ptx_key:?}");
+        });
+    }
+}
+
+/// CUDA の device に触る、driver の版の確かめの試験（TASK-1497）。device の無い環境では流さない。
+#[cfg(test)]
+mod driver_minimum_device_tests {
+    use super::cache_key_device_tests::{device, within};
+    use super::*;
+
+    // BUILD-70
+    /// 実の driver は context を作る前の確かめを通り、device が保持する版はその値になる。
+    /// 版を古い値に差し替えた作成が失敗した後も、device を作れる。使った CUDA の版を 1 行で出す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_real_driver_passes_the_minimum_version_check() {
+        within(|| {
+            let version = checked_driver_version().expect("driver check");
+            assert!(version >= MIN_DRIVER_VERSION, "{version}");
+            let error = open_device_with(
+                DeviceRequest {
+                    backend: BACKEND,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::ProductIndependent,
+                },
+                || check_driver(|| true, || Ok::<_, &str>(()), || Ok::<_, &str>(12050)),
+                || panic!("the NVRTC version was queried"),
+            )
+            .err();
+            assert!(
+                matches!(&error, Some(ContractError::DeviceUnavailable(m)) if m.contains(" 12050, ")),
+                "{error:?}"
+            );
+            let d = device();
+            assert_eq!(d.driver_version, version);
+            println!(
+                "driver_version={version} nvrtc_version={:?} compute_capability={:?}",
+                d.nvrtc_version, d.compute_capability
+            );
         });
     }
 }
