@@ -26,14 +26,14 @@ use scoped_device::{
 fn all_ops() -> usize {
     52 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
-        + 30 * usize::from(cfg!(feature = "graphics"))
+        + 31 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     27 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
-        + 27 * usize::from(cfg!(feature = "graphics"))
+        + 28 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -708,6 +708,7 @@ fn graphics_values(
     buffer: &fandhe_silicon_core::memory::BufferHandle,
     args: &std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
 ) {
+    use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
     use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle};
     use fandhe_silicon_core::graphics::{
         CompareFunction, DepthConfig, DepthFormat, IndexFormat, PixelFormat, ScissorRect, Viewport,
@@ -791,6 +792,11 @@ fn graphics_values(
     assert_eq!(take(), vec![1, 4, 12]);
     gfx.set_immediates(&mut encoder, 8, &[0; 4]).unwrap();
     assert_eq!(take(), vec![8, 4]);
+    let bind_layout = BindGroupLayout::__backend_new(17, &BindGroupLayoutDescriptor::new(&[]));
+    let group = BindGroup::__backend_new(17, &bind_layout, &[]);
+    gfx.set_bind_group(&mut encoder, 3, &group, &[256, 512])
+        .unwrap();
+    assert_eq!(take(), vec![3, 17, 256, 512]);
     let bits = |v: f32| u64::from(v.to_bits());
     gfx.set_viewport(
         &mut encoder,

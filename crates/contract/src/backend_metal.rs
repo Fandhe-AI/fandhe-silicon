@@ -29063,6 +29063,16 @@ mod imp {
             graphics_unsupported("set_immediates")
         }
 
+        fn set_bind_group(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _index: u32,
+            _group: &fandhe_silicon_core::binding::BindGroup<'_>,
+            _dynamic_offsets: &[u32],
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("set_bind_group")
+        }
+
         /// ビューポートを記録先へ設定する。照らす順は ロスト・別の device・保持した拒否・表の引き・値の検査。
         /// 拒否したときは Metal を呼ばず、記録先の状態を変えない。
         fn set_viewport(

@@ -59,7 +59,7 @@ make doctest-error-code-check
 
 ### 試験
 
-`crates/core/src/stub_device.rs` の `mod tests` が上の照らしの順・数え・拒否で印が進まないことを確かめる。`crates/core/tests/graphics_ops_doctest_shape.rs` が必須の操作の数（28）と `compile_fail,E0046` の例の数（17）を確かめ、`GraphicsOps` の rustdoc に 2 操作それぞれを欠く例がある。
+`crates/core/src/stub_device.rs` の `mod tests` が上の照らしの順・数え・拒否で印が進まないことを確かめる。`crates/core/tests/graphics_ops_doctest_shape.rs` が必須の操作の数（29）と `compile_fail,E0046` の例の数（18）を確かめ、`GraphicsOps` の rustdoc に 2 操作それぞれを欠く例がある。
 
 ```bash
 cargo test -p fandhe-silicon-core --features test-support,graphics --lib stub_device

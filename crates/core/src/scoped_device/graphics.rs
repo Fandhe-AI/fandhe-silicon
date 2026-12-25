@@ -5,6 +5,7 @@
 //! `destroy_offscreen_target` は口が無ければ何もしない。呼び出し元は `Device::graphics` が返す包み。
 
 use super::ScopedDevice;
+use crate::binding::BindGroup;
 use crate::capability_requirement::Requirement;
 use crate::device_trace::Fields;
 use crate::error::ContractError;
@@ -394,6 +395,32 @@ impl GraphicsOps for ScopedDevice {
             |d| match d.graphics() {
                 Some(ops) => ops.set_immediates(encoder, offset, data),
                 None => Err(self.unsupported("set_immediates")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn set_bind_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        index: u32,
+        group: &BindGroup<'_>,
+        dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("index", u64::from(index)),
+                ("entries", group.entries().len() as u64),
+                ("dynamic_offsets", dynamic_offsets.len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.set_bind_group",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.set_bind_group(encoder, index, group, dynamic_offsets),
+                None => Err(self.unsupported("set_bind_group")),
             },
             |_| Vec::new(),
         )
