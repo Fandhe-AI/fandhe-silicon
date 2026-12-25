@@ -59,7 +59,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | view | 2 次元・全体・面は `COLOR` | 2 次元・全体・面は `DEPTH` |
 
 - メモリは image ごとに 1 回の専用の確保。型は、image が許す型のうち `DEVICE_LOCAL` を持つ最初のもの。`PROTECTED`・`LAZILY_ALLOCATED`・`DEVICE_COHERENT_AMD`・`DEVICE_UNCACHED_AMD` を持つ型と、要る大きさがヒープの大きさを超える型は選ばない。選びは `MemoryTable::select` で、バッファの確保と共通（試験は `crates/contract/src/backend_vulkan.rs` の `select_memory_type_skips_excluded_types_and_heaps_that_are_too_small`）
-- `depth` は `format` だけを読む
+- `depth` は `format` だけを作成に使う。全体を描画先の表に残し、記録先の作成が読む（[vulkan-render-encoder.md](vulkan-render-encoder.md)）
 - image に初めの中身は書かない。この口には、描画先へ描く操作も、描画先の中身を読み出す操作も無い（どれも `Unsupported`）
 - 返す handle は、呼んだ時点の device の世代・1 から増える識別子・device の識別子を持つ。識別子は再利用しない。深度つきは、色・深度の順に続いた 2 つの識別子を払い出す
 
@@ -82,7 +82,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### ほかの操作
 
-描画パイプラインの作成の 2 つは、入力を照らしてから返す（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。`create_render_encoder`・`create_render_encoder_with_depth` は、同じ値を `__backend_new_rejected` で載せた記録先を返す。
+描画パイプラインの作成の 2 つは、入力を照らしてから返す（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。記録先の作成の 2 つは、描画先を照らして記録先を作る（[vulkan-render-encoder.md](vulkan-render-encoder.md)）。
 
 ### 確かめ方
 
