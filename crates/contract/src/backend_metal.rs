@@ -8523,7 +8523,7 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 15] = [
     FeatureRow {
         feature: FEATURE_SUBGROUP_BARRIER,
         rule: MetalRule::AppleFamily {
-            min: 4,
+            min: 7,
             below: NotMet::Unlisted,
             without_apple: NotMet::Unlisted,
         },
@@ -11708,7 +11708,7 @@ mod family_answer_tests {
         ),
         (
             FEATURE_SUBGROUP_BARRIER,
-            [UNL, UNL, UNL, UNL, YES, YES, YES, YES, YES, YES],
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
         ),
         (
             FEATURE_SHADER_FLOAT32_ATOMIC,
@@ -29355,6 +29355,13 @@ mod imp {
                 Some(depth_format),
                 requirements,
             )
+        }
+
+        fn render_pipeline_binding_layout(
+            &self,
+            _pipeline: &PipelineHandle,
+        ) -> Result<BindingLayout, ContractError> {
+            graphics_unsupported("render_pipeline_binding_layout")
         }
 
         /// 色の描画先（2 次元・Private・mip 1・サンプル 1。用途は RenderTarget と ShaderRead）を 1 つ作る。

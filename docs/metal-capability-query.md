@@ -229,3 +229,12 @@ device の要る 1 本を流すコマンド（macOS）。
 ```bash
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --lib workgroup_limits_follow_an_independent_query -- --ignored
 ```
+
+## 今の値の補い（base ec8c26b2）
+
+記録時点の表と既存の節は書き換えない。以下は base `ec8c26b2` に `FEATURE_SUBGROUP_BARRIER` の下限の直しを足した後の今の値（TASK-185）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/3）」の表の `FEATURE_SUBGROUP_BARRIER` の `min` | 4 → 7（`FEATURE_SUBGROUP` と同じ。`below`・`without_apple` は変わらない） | `grep -n -A 3 'feature: FEATURE_SUBGROUP_BARRIER,' crates/contract/src/backend_metal.rs` |
+| `FEATURE_SUBGROUP_BARRIER` の値（世代が 4〜6） | `S2`・`RuntimeApi` → `UNLISTED_FEATURE_QUERY` と同じ値 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests` |

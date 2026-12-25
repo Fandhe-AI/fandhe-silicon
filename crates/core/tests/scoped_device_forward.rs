@@ -26,14 +26,14 @@ use scoped_device::{
 fn all_ops() -> usize {
     52 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
-        + 31 * usize::from(cfg!(feature = "graphics"))
+        + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     27 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
-        + 28 * usize::from(cfg!(feature = "graphics"))
+        + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -748,6 +748,13 @@ fn graphics_values(
     .map(|p| p.__backend_id());
     assert_eq!(ids, [71, 72, 73, 74]);
     assert_eq!(take(), vec![2, 3, 2, 3, 2, 3, 2, 3]);
+
+    let made = PipelineHandle::__backend_new(73, 1);
+    assert_eq!(
+        gfx.render_pipeline_binding_layout(&made),
+        Ok(BindingLayout::new(vec![7, 5]))
+    );
+    assert_eq!(take(), vec![73]);
 
     let target = gfx
         .create_offscreen_target(5, 3, PixelFormat::Rgba8Unorm)

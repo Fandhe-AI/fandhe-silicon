@@ -26,7 +26,7 @@ use scoped_device::{Counted, Failable, Log, failable, others};
 fn failable_ops() -> usize {
     27 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
-        + 28 * usize::from(cfg!(feature = "graphics"))
+        + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -111,7 +111,7 @@ fn every_operation_copies_one_failure_once() {
         feature = "ext-interop",
         feature = "native-blocking-wait"
     ))]
-    assert_eq!(names.len(), 67);
+    assert_eq!(names.len(), 68);
 }
 
 // DEV-174

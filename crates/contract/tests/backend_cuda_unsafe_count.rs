@@ -47,6 +47,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_cuda/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/texture.rs",
         source: include_str!("../src/backend_cuda/texture.rs"),
         expected: UnsafeCounts {
