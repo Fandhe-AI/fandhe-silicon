@@ -662,8 +662,9 @@ fn nanos(elapsed: Duration) -> Result<u64, ArmError> {
 /// device の error scope 2 つと、未捕捉のエラーの受け口。
 struct ErrorWatch {
     uncaptured: Arc<AtomicBool>,
-    oom: wgpu::ErrorScopeGuard,
+    // 欄は宣言の順に drop される。scope は開いた順の逆に閉じるので、後に開く `validation` を先に置く。
     validation: wgpu::ErrorScopeGuard,
+    oom: wgpu::ErrorScopeGuard,
 }
 
 impl ErrorWatch {
