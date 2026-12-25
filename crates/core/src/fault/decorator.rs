@@ -25,6 +25,7 @@ use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
 use crate::capability_entries::CapabilityEntries;
+use crate::cuda_tile::{TileEntry, TileEntryKind};
 use crate::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, UnsupportedReason,
 };
@@ -319,6 +320,21 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
         match &self.script {
             FaultScript::CapabilityQueryFails => QUERY_FAILED,
             _ => self.inner.query_sync_combination(combination),
+        }
+    }
+
+    /// `CapabilityQueryFails` では、どの種類の行も `S0`（理由・根拠・対象なし）で返す。
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        match &self.script {
+            FaultScript::CapabilityQueryFails => TileEntryKind::ALL
+                .iter()
+                .map(|&kind| TileEntry {
+                    kind,
+                    query: QUERY_FAILED,
+                    architectures: Vec::new(),
+                })
+                .collect(),
+            _ => self.inner.tile_entries(),
         }
     }
 }

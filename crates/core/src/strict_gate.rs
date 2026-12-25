@@ -4,6 +4,7 @@ use crate::capability::{
     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use crate::capability_entries::CapabilityEntries;
+use crate::cuda_tile::TileEntry;
 use crate::error::UnsupportedReason;
 use crate::feature_key::{
     FEATURE_BGRA8UNORM_STORAGE, FEATURE_CLIP_DISTANCES, FEATURE_DEPTH_CLIP_CONTROL,
@@ -262,6 +263,10 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.inner.query_value(key)
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.inner.tile_entries()
     }
 
     fn query_sync_combination(

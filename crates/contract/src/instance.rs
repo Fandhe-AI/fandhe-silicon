@@ -19,6 +19,7 @@ use fandhe_silicon_core::capability::{
 };
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
+use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
@@ -384,6 +385,10 @@ impl Capabilities for PartQueries {
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.0.query_value(key)
     }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.0.tile_entries()
+    }
 }
 
 /// `BundledInstance` が返す adapter。情報は部品の値で、能力の問合せは記述子の旗で絞った値を返す。
@@ -461,6 +466,10 @@ impl Capabilities for BundledAdapter {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.gate.query_value(key)
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.gate.tile_entries()
     }
 }
 

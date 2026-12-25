@@ -13,6 +13,7 @@ use crate::capability::{
 };
 use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
+use crate::cuda_tile::TileEntry;
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use crate::error::CompletionStateEx;
 use crate::error::ContractError;
@@ -215,6 +216,10 @@ impl Capabilities for ValidationLayer {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.inner.query_value(key)
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.inner.tile_entries()
     }
 }
 

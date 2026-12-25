@@ -23,6 +23,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
+use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
@@ -321,6 +322,10 @@ impl Capabilities for CallProbe {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.inner.query_value(key)
+    }
+
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        self.inner.tile_entries()
     }
 
     fn query_sync_combination(

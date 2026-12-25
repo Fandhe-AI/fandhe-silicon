@@ -10,6 +10,7 @@
 
 use crate::capability_entries::CapabilityEntries;
 use crate::capability_table::UNLISTED_FEATURE_QUERY;
+use crate::cuda_tile::{TileEntry, TileEntryKind};
 use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
 use crate::error::UnsupportedReason;
 use crate::feature_key::FEATURE_QUERY_KEYS;
@@ -351,6 +352,42 @@ pub trait Capabilities {
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         let _ = key;
         UNLISTED_LIMIT_VALUE_QUERY
+    }
+
+    /// CUDA Tile の成果物を受け付ける入口の有無を、入口の種類ごとに 1 行で返す（TASK-1717）。
+    ///
+    /// 既定の実装は `TileEntryKind::ALL` の順に、どの種類も入口が無い行（`TileEntry::without_entry`）を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::cuda_tile::{TileEntry, TileEntryKind};
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// struct Dev;
+    /// impl Capabilities for Dev {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::Unsupported
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    /// }
+    ///
+    /// let rows = Dev.tile_entries();
+    /// assert_eq!(rows.len(), TileEntryKind::ALL.len());
+    /// assert_eq!(rows[0], TileEntry::without_entry(TileEntryKind::TileIr));
+    /// ```
+    fn tile_entries(&self) -> Vec<TileEntry> {
+        TileEntryKind::ALL
+            .iter()
+            .map(|&kind| TileEntry::without_entry(kind))
+            .collect()
     }
 }
 
