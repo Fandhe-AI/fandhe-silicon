@@ -24,7 +24,10 @@ use super::validate::{Budget, EntryPoint, ValidationFailure, validate};
 use super::validate_accept::{Acceptor, RuleFailure};
 use super::validate_entry::check_entry_io_with;
 use super::validate_index::check_indices_with_counts;
-use super::validate_layout::{LayoutFailure, check_reached_variable_layouts, struct_layouts};
+use super::validate_layout::{
+    LayoutFailure, Mode, OverrideCounts, StructLayout, check_reached_variable_layouts, layout_of,
+    struct_layouts,
+};
 use super::validate_usage::variable_binding;
 use super::workgroup_size::apply_override_values;
 use crate::binding::ShaderStageSet;
@@ -71,6 +74,26 @@ impl WgslBinding {
     }
 }
 
+/// storage のバッファに置く型の、最小の大きさと整列。[`WgslStorageBuffer::layout`] が持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WgslBufferLayout {
+    /// 束縛に要る最小の大きさ（バイト）。長さを書かない配列は 1 要素と数える。
+    pub min_size: u64,
+    /// 型の整列（バイト）。2 の冪。
+    pub align: u32,
+}
+
+/// 入口点から届く `var<storage>` 1 つ。[`ValidatedCompute::storage_buffers`] が返す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WgslStorageBuffer {
+    /// `@group` と `@binding` の組。
+    pub binding: WgslBinding,
+    /// 型の最小の大きさと整列。求められない型なら `None`。
+    pub layout: Option<WgslBufferLayout>,
+}
+
 /// 検証を通した compute の入口点。
 ///
 /// 外から構造体式では作れない。[`validate_compute`] と [`validate_compute_for_slots`] が返す。
@@ -85,6 +108,7 @@ pub struct ValidatedCompute {
     entry_point: String,
     workgroup_size: [u32; 3],
     storage_buffer_bindings: Vec<WgslBinding>,
+    storage_buffers: Vec<WgslStorageBuffer>,
 }
 
 impl ValidatedCompute {
@@ -139,6 +163,49 @@ impl ValidatedCompute {
     /// ```
     pub fn storage_buffer_bindings(&self) -> &[WgslBinding] {
         &self.storage_buffer_bindings
+    }
+
+    /// 入口点から届く `var<storage>` の組と、型の最小の大きさ・整列。
+    ///
+    /// 並びと件数は [`storage_buffer_bindings`](Self::storage_buffer_bindings) と同じ。
+    /// 長さを書かない配列は 1 要素と数え、構造体の大きさは整列まで切り上げる。
+    /// `binding_array` と、レイアウトを決めない組み込みの構造体（`RayDesc` など）を含む型は、`layout` が `None`。
+    ///
+    /// ```
+    /// # use fandhe_silicon_core::capability::{
+    /// #     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+    /// # };
+    /// # use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+    /// # use fandhe_silicon_core::value_key::ValueKey;
+    /// use fandhe_silicon_core::wgsl::validate_compute_for_slots;
+    /// # struct Caps;
+    /// # static LIMITS: LimitsTable = LimitsTable {
+    /// #     max_buffer_bytes: u64::MAX,
+    /// #     max_dispatch_dims: [u32::MAX; 3],
+    /// #     max_texture_size: u32::MAX,
+    /// # };
+    /// # impl Capabilities for Caps {
+    /// #     fn query(&self, _: FeatureId) -> CapabilityLevel { CapabilityLevel::S2 }
+    /// #     fn limits(&self) -> &LimitsTable { &LIMITS }
+    /// #     fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+    /// #         LimitValueQuery::with_value(
+    /// #             CapabilityLevel::S2,
+    /// #             Some(CapabilityEvidence::RuntimeApi),
+    /// #             LimitValue::Integer(1024),
+    /// #         )
+    /// #         .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+    /// #     }
+    /// # }
+    /// let source = "struct S { n: u32, items: array<vec4f> }\n\
+    ///     @group(0) @binding(0) var<storage, read_write> s: S;\n\
+    ///     @compute @workgroup_size(1) fn main() { s.n = 1u; }";
+    /// let ok = validate_compute_for_slots(source, "main", &[0], &[], &Caps, BackendKind::Metal)
+    ///     .unwrap();
+    /// let layout = ok.storage_buffers()[0].layout.unwrap();
+    /// assert_eq!((layout.min_size, layout.align), (32, 16));
+    /// ```
+    pub fn storage_buffers(&self) -> &[WgslStorageBuffer] {
+        &self.storage_buffers
     }
 }
 
@@ -388,9 +455,11 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
     let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
 
-    check_reached(&module, &checker, &evaluator, &evaluation, reached, &budget)?;
-    let storage_buffer_bindings =
-        check_bindings(&checker, &evaluator, unit, source, reached, rule, &budget)?;
+    let structs = check_reached(&module, &checker, &evaluator, &evaluation, reached, &budget)?;
+    let storage = check_bindings(&checker, &evaluator, unit, source, reached, rule, &budget)?;
+    let counts = |d: u32| evaluation.array_count(d);
+    let storage_buffers = storage_buffer_layouts(&checker, source, &storage, &structs, &counts)?;
+    let storage_buffer_bindings = storage_buffers.iter().map(|b| b.binding).collect();
     let size_span = function
         .attributes
         .iter()
@@ -411,6 +480,7 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
         entry_point: entry.name().to_string(),
         workgroup_size: evaluation.workgroup_size(),
         storage_buffer_bindings,
+        storage_buffers,
     })
 }
 
@@ -425,7 +495,16 @@ fn validated_stages(
         .collect()
 }
 
+/// レイアウトの検査の失敗を、位置つきの失敗にする。
+fn located(error: LayoutFailure, source: &str) -> ValidationFailure {
+    match error {
+        LayoutFailure::Semantic(e) => ValidationFailure::semantic(e, source),
+        LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
+    }
+}
+
 /// 代入した後の添字とレイアウトを、選んだ入口点から届く宣言だけで見直す。
+/// 返すのは代入した後の構造体のレイアウトの表。
 fn check_reached(
     module: &CheckedModule,
     checker: &Checker<'_>,
@@ -433,14 +512,11 @@ fn check_reached(
     evaluation: &OverrideEvaluation,
     reached: &EntryPoint,
     budget: &Budget,
-) -> Result<(), ValidationFailure> {
+) -> Result<Vec<Option<StructLayout>>, ValidationFailure> {
     let (unit, source, resolution) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
     let counts = |d: u32| evaluation.array_count(d);
-    let located = |e: LayoutFailure| match e {
-        LayoutFailure::Semantic(e) => failed(e),
-        LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
-    };
+    let located = |e: LayoutFailure| located(e, source);
     let structs = struct_layouts(
         checker, unit, source, resolution, evaluator, &counts, budget,
     )
@@ -454,10 +530,61 @@ fn check_reached(
         budget.tick(1, span)?;
         check_indices_with_counts(checker, locals, &seen, evaluator, &counts, budget)
     };
-    observe_reached_bodies(checker, unit, resolution, &observer, &reached.functions).map_err(failed)
+    observe_reached_bodies(checker, unit, resolution, &observer, &reached.functions)
+        .map_err(failed)?;
+    Ok(structs)
 }
 
-/// 届く `var` の束縛を `rule` に照らし、届く storage の組を昇順・重複なしで返す。
+/// 届く storage の `var` 1 つ。`check_bindings` が返す。
+struct StorageVariable {
+    binding: WgslBinding,
+    /// 宣言の添字。
+    declaration: u32,
+    span: Span,
+}
+
+/// 届く storage の `var` の最小の大きさと整列を求め、組の昇順・重複なしで返す。
+///
+/// 同じ `var` のレイアウトは `check_reached` が同じ上限の中で通しているので、ここで新しく拒むものは無い。
+/// 検証の手数には足さず、別に数える。
+fn storage_buffer_layouts(
+    checker: &Checker<'_>,
+    source: &str,
+    storage: &[StorageVariable],
+    structs: &[Option<StructLayout>],
+    counts: OverrideCounts<'_>,
+) -> Result<Vec<WgslStorageBuffer>, ValidationFailure> {
+    let budget = Budget::with_limit(MAX_STEPS);
+    let mut buffers = Vec::with_capacity(storage.len());
+    for variable in storage {
+        let layout = match checker.module_value(variable.declaration).map(|t| &t.ty) {
+            Some(Type::Reference { store, .. }) => {
+                layout_of(store, structs, counts, Mode::Host, &budget, variable.span)
+                    .map_err(|e| located(e, source))?
+            }
+            _ => None,
+        };
+        buffers.push(WgslStorageBuffer {
+            binding: variable.binding,
+            layout: layout.map(|l| WgslBufferLayout {
+                min_size: l.min_size(),
+                align: l.align(),
+            }),
+        });
+    }
+    buffers.sort_unstable_by_key(|b| (b.binding.group, b.binding.binding));
+    // 同じ組の 2 つ目は検証の段が先に拒む。残っていたら、大きさを不明にして 1 つにまとめる。
+    buffers.dedup_by(|later, first| {
+        let same = later.binding == first.binding;
+        if same {
+            first.layout = None;
+        }
+        same
+    });
+    Ok(buffers)
+}
+
+/// 届く `var` の束縛を `rule` に照らし、届く storage の `var` を宣言の順で返す。
 fn check_bindings(
     checker: &Checker<'_>,
     evaluator: &ConstEvaluator<'_>,
@@ -466,7 +593,7 @@ fn check_bindings(
     reached: &EntryPoint,
     rule: BindingRule<'_>,
     budget: &Budget,
-) -> Result<Vec<WgslBinding>, ValidationFailure> {
+) -> Result<Vec<StorageVariable>, ValidationFailure> {
     let (set, slots): (HashSet<(u32, u32)>, HashSet<u32>) = match rule {
         BindingRule::Set(bindings) => (
             bindings.iter().map(|b| (b.group, b.binding)).collect(),
@@ -492,7 +619,11 @@ fn check_bindings(
         if let (VariableKind::StorageBuffer | VariableKind::StorageArray, Some((group, binding))) =
             (&kind, key)
         {
-            storage.push(WgslBinding::new(group, binding));
+            storage.push(StorageVariable {
+                binding: WgslBinding::new(group, binding),
+                declaration,
+                span: variable.span,
+            });
         }
         match rule {
             BindingRule::Set(_) => {
@@ -518,8 +649,6 @@ fn check_bindings(
     if let Some(span) = first_missing {
         return Err(missing(span));
     }
-    storage.sort_unstable_by_key(|b| (b.group, b.binding));
-    storage.dedup();
     Ok(storage)
 }
 

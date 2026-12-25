@@ -18,6 +18,7 @@
 //! [`resolve_override_expressions`] は選んだ入口点から届く `override` を使う式を、値を代入して評価する。
 //! [`check_implicit_types`] は `frexp` の f16 の結果に暗に入る i16 を能力に照らす。
 //! [`validate_compute`] は compute の入口点 1 つ分を検証し、通ったときだけ [`ValidatedCompute`] を返す。
+//! [`ValidatedCompute::storage_buffers`] は届く storage のバッファごとの最小の大きさと整列（[`WgslBufferLayout`]）を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
@@ -103,6 +104,7 @@ pub use type_rules::{
 };
 pub use validate::ValidationFailure;
 pub use validate_compute::{
-    ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots,
+    ValidatedCompute, WgslBinding, WgslBufferLayout, WgslStorageBuffer, validate_compute,
+    validate_compute_for_slots,
 };
 pub use workgroup_size::resolve_workgroup_size;

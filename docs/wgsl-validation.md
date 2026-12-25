@@ -15,7 +15,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 公開の名前 | `validate_compute`・`validate_compute_for_slots`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`・`storage_buffer_bindings()`）・`WgslBinding`（`new`・フィールド `group`・`binding`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
+| 公開の名前 | `validate_compute`・`validate_compute_for_slots`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`・`storage_buffer_bindings()`・`storage_buffers()`）・`WgslBinding`（`new`・フィールド `group`・`binding`）・`WgslStorageBuffer`（フィールド `binding`・`layout`）・`WgslBufferLayout`（フィールド `min_size`・`align`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
 | 入力 | ソース・入口点の名前・`WgslBinding` の列（`validate_compute_for_slots` はバッファの番号の `u32` の列）・`PipelineConstant` の列・`Capabilities`・`BackendKind` |
 | 照らす順 | 名前、ソースの意味の検査、規則の検証、入口点の解決、`override` の代入と評価、代入した後の添字とレイアウト、束縛、`workgroup` の上限、能力に照らした受理の規則 |
 | 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。`validate_compute_for_slots` は受けない束縛も `Unsupported`。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
@@ -52,6 +52,9 @@ private spec 側の記録に従う（ポインタのみ）。
 - `validate_compute_for_slots` は、届く `var` を宣言の順に見る。受けるのは `var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）。ほかが 1 つでもあれば `Unsupported`（`op` は `create_pipeline`）
 - 全部受けるときに、`@binding(n)` の `n` が `slots` に無ければ、上の集合に無い場合と同じ句で拒否する。`slots` の並びと重複は結果に効かず、`slots` だけにある番号は拒否しない
 - `storage_buffer_bindings()` は、届く `var<storage>` の組を `(group, binding)` の昇順・重複なしで返す（`binding_array` の `var<storage>` を含む）
+- `storage_buffers()` は、同じ並びと件数で、型の最小の大きさ（バイト）と整列を返す。長さを書かない配列は 1 要素と数え、構造体の大きさは整列まで切り上げる
+- `binding_array` と、レイアウトを決めない組み込みの構造体（`RayDesc` など）を含む型は、拒否せずに `layout` を `None` で返す
+- 大きさは `u64` で、`i32::MAX` を超えることがある（1 要素分を足した値）。受け付ける型の範囲は変えない
 - 上限は次元ごとの 3 つと呼び出し数の 1 つの値の鍵から読む。読めないとき・超えるときは拒否し、上限なしは受理する
 - `override` を代入した後の `@workgroup_size`・添字・レイアウトを見直す。届かない宣言は見ない
 
@@ -60,7 +63,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 所在 | 内容 |
 | ---- | ---- |
 | module の中 | `validate_tests.rs` と各ファイルの `tests`（拒否 1 つ・受理 1 つ以上） |
-| `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 9 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
+| `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 12 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
 | `crates/core/tests/wgsl_render_validation.rs` | 3 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。compute の入口点を選んだ検証が、同じモジュールの描画の入口点の誤りを位置つきの診断 1 件で返すこと |
 | `crates/contract/tests/wgsl_validation_front.rs` | 4 件。`crates/contract/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device・背後実装には触れない |
 
@@ -105,6 +108,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | `unsupported_failure_accessors` | `Unsupported` の失敗の取り出し口と `Display` |
 | `storage_bindings_are_sorted_and_reached_only` | 組は昇順で、届かないものは入らない |
 | `storage_bindings_from_the_set_entry` | `validate_compute` の結果でも同じ欄が読める |
+| `storage_buffers_have_minimum_sizes` | 型ごとの最小の大きさと整列。長さを書かない配列は 1 要素、構造体は整列まで切り上げ |
+| `storage_buffers_without_a_layout` | レイアウトを決めない組み込みの構造体は通り、`layout` が `None` |
+| `storage_buffers_follow_the_bindings` | 並びと件数が組の一覧と同じで、`binding_array` は `None` |
 
 `crates/contract/tests/wgsl_validation_front.rs`:
 
