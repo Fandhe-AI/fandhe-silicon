@@ -28,6 +28,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(feature = "graphics")]
+use crate::binding::BindGroup;
 use crate::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
@@ -1051,6 +1053,7 @@ impl __BackendSharedEncoderCloser for RecordedTargets {
 /// 能力の要求を受ける 2 つの作る操作は、宣言を照らして能力の問合せの値に当ててから通し番号を取り、印に要求の列を持たせる。
 /// `draw`・`draw_ex` は上の照らしの後に印の要求の列を当て直し、満たさなければその `CapabilityInsufficient` を返す（TASK-2961 のポインタ）。
 /// 描画パスの状態を設定する 8 操作（`set_pipeline` ほか）は、記録先の照合（`set_pipeline` はパイプラインの device の識別子も）を通ると何もせず `Unsupported` を返す。引数の値は照らさない。
+/// `set_bind_group` は、記録先、組と組の配置の device の識別子の順に照らし、違えば `DeviceMismatch`、通れば何もせず `Unsupported` を返す。番号・組の項目・動的なオフセットの値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
 /// `write_timestamp` は記録先、組、種類と添字、同じ（組, 添字）の 2 回目の順に照らし、通れば何も記録せず `Ok` を返す。
 /// `begin_pipeline_statistics_query` は記録先を照らした後に `Unsupported` を返す。
@@ -1428,6 +1431,24 @@ impl GraphicsOps for StubGraphics {
         })
     }
 
+    fn set_bind_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        _index: u32,
+        group: &BindGroup<'_>,
+        _dynamic_offsets: &[u32],
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        if group.__backend_device_id() != self.id || group.layout().__backend_device_id() != self.id
+        {
+            return Err(ContractError::DeviceMismatch);
+        }
+        Err(ContractError::Unsupported {
+            op: "set_bind_group",
+            backend: self.backend,
+        })
+    }
+
     fn set_viewport(
         &self,
         encoder: &mut RenderEncoder,
@@ -1690,7 +1711,7 @@ impl NativeKernelOps for StubNativeKernels {
 ///
 /// 要求の `backend` と所有形態をそのまま持つ。
 /// 能力問合せは `query` が `query_ex` と同じ段階を返し、`query_ex` は鍵で返す値が変わる。
-/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵と描画パイプライン・描画パスの 2 鍵（`check_render_custom_ports` を通す）と adapter・instance の 4 鍵（`check_instance_custom_ports` を通す）には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、ネイティブの物を受け渡す instance の 2 鍵には `NATIVE_PORT_NO_API`、device の 3 鍵には `NATIVE_PORT_NOT_BUILT`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
+/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵と描画パイプライン・描画パスの 2 鍵（`check_render_custom_ports` を通す）と adapter・instance の 4 鍵（`check_instance_custom_ports` を通す）には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵（`check_binding_custom_ports` を通す）とネイティブの物を受け渡す instance の 2 鍵には `NATIVE_PORT_NO_API`、device の 3 鍵には `NATIVE_PORT_NOT_BUILT`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
 /// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
@@ -1707,6 +1728,7 @@ impl NativeKernelOps for StubNativeKernels {
 /// 待ちつきの `submit_render` は `Unsupported` を返す。通し番号が尽きたら `BackendFailure` を返す（記録先は拒否の値を持つ）。
 /// 作っていない描画先・破棄した描画先を渡すと `InvalidArgument` を返す。破棄した描画先を使う記録先を `draw`・`draw_ex`・`submit_render` に渡しても同じ。別 device で作った記録先を `draw`・`draw_ex`・`submit_render` に渡すと `DeviceMismatch` を返す。
 /// 描画パスの状態を設定する 8 操作（`set_pipeline` ほか）は、記録先の照合を通ると何もせず `Unsupported` を返し、引数の値は照らさない。
+/// `set_bind_group` は、記録先、組と組の配置の device の識別子の順に照らし、違えば `DeviceMismatch`、通れば何もせず `Unsupported` を返す。番号・組の項目・動的なオフセットの値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
 ///
 /// feature `native-blocking-wait` のビルドでは `native_kernels()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
@@ -1834,6 +1856,9 @@ impl Capabilities for StubCaps {
         }
         if feature == crate::capability::API_INSTANCE_FROM_HAL
             || feature == crate::capability::API_INSTANCE_AS_HAL
+            || feature == crate::capability::API_BIND_GROUP_AS_CUSTOM
+            || feature == crate::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
+            || feature == crate::capability::API_PIPELINE_LAYOUT_AS_CUSTOM
         {
             return crate::capability::NATIVE_PORT_NO_API;
         }
@@ -1862,7 +1887,7 @@ impl Capabilities for StubDevice {
     }
 
     /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
-    /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
+    /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵には `NATIVE_PORT_NO_API` を返し、`check_binding_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
     /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         StubCaps.query_ex(feature)
