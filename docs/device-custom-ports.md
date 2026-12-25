@@ -200,3 +200,31 @@ b947d847:crates/upper/tests/custom_device_ports.rs:101:fn wait_blocking_passes_t
 cargo test -p fandhe-silicon-core --features test-support,sync-request --test instance_traits
 cargo test -p fandhe-silicon-contract --features contract-core --lib instance::
 ```
+
+## instance と adapter の 4 つの鍵と Metal の返し（追加の 2/3）
+
+| 鍵 | 文字列 | 値 |
+| -- | ------ | -- |
+| `API_ADAPTER_AS_CUSTOM` | `api:wgpu/src/api/adapter.rs:as_custom:141` | `CUSTOM_PORT_AVAILABLE` |
+| `API_ADAPTER_FROM_CUSTOM` | `api:wgpu/src/api/adapter.rs:from_custom:147` | 同上 |
+| `API_INSTANCE_AS_CUSTOM` | `api:wgpu/src/api/instance.rs:as_custom:440` | 同上 |
+| `API_INSTANCE_FROM_CUSTOM` | `api:wgpu/src/api/instance.rs:from_custom:432` | 同上 |
+
+- 4 鍵は機能・downlevel・上限・形式の 4 つの鍵の一覧のどれにも入らない。
+- 共通の検査は `check_instance_custom_ports`（`capability_rule`・feature `test-support`）。各鍵の `query` と `query_ex` に `CUSTOM_PORT_AVAILABLE` を求め、違反は `CapabilityRuleViolation::CustomPortMismatch` として全部集めて返す。`check_custom_ports` と `check_render_custom_ports` が見る鍵は変わらない。
+- `StubDevice` は、プロファイルと所有形態によらず 4 鍵に上の値を返す。
+- Metal は `metal_capability_of` の custom の分岐の並びで、捕捉の値・probe・feature `graphics` の有無によらず 4 鍵に上の値を返す。
+
+| 試験 | 置き場 | device |
+| ---- | ------ | ------ |
+| `capability_instance_custom_ports.rs` の 10 本 | `crates/core/tests/` | 触らない |
+| `instance_custom_port_tests` の 4 本 | `crates/contract/src/backend_metal.rs` | 触らない。どの OS でも流れる |
+| `instance_custom_ports_return_the_fixed_value_over_the_public_api` | `crates/contract/tests/backend_metal_instance_custom_ports.rs` | 触る（`#[ignore]`・macOS だけ） |
+| `instance_custom_ports_are_absent_from_every_query_list` | 同上 | 同上 |
+| `a_user_instance_and_adapter_return_to_their_types_and_create_a_metal_device` | 同上 | 同上。利用者の instance と adapter が自分の型へ戻り、その adapter から Metal の device を作れる |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,sync-request --test capability_instance_custom_ports
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib instance_custom_port_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --test backend_metal_instance_custom_ports -- --ignored
+```

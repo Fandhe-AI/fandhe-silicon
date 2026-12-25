@@ -19,6 +19,7 @@ use self::display::{
 };
 
 mod display;
+mod setup;
 
 /// `EGLNativeDisplayType`。Apple の target では整数、ほかではポインタ。
 #[cfg(target_vendor = "apple")]
