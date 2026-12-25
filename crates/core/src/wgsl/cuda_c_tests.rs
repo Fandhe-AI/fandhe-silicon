@@ -1684,6 +1684,7 @@ fn position(lines: &[String], expected: &[&str]) -> usize {
 }
 
 /// 全部の繰り返しに残りの回数の上限があることを見て、繰り返しの数を返す。
+/// `while` を含む行は、上限つきの繰り返しの頭と、1 回で抜ける `do` の末尾だけを許す。
 fn bounded_loops(out: &CudaCSource) -> usize {
     let lines: Vec<&str> = out.source.lines().map(str::trim).collect();
     let mut loops = 0;
@@ -1693,11 +1694,11 @@ fn bounded_loops(out: &CudaCSource) -> usize {
             "{line}"
         );
         assert!(!line.contains("continue"), "{line}");
-        if !line.contains("while (true)") {
+        if !line.contains("while") || *line == "} while (false);" {
             continue;
         }
+        assert_eq!(*line, "while (true) {", "{}", out.source);
         loops += 1;
-        assert_eq!(*line, "while (true) {");
         let counter = lines[at - 1]
             .strip_prefix("unsigned long long ")
             .and_then(|l| l.strip_suffix(" = 18446744073709551615ull;"))
@@ -2090,12 +2091,12 @@ fn returns_end_the_function() {
 #[test]
 fn every_loop_is_bounded() {
     let nested = "for (var i = 0u; i < 2u; i++) { while u < 2u { loop { break; } } }";
-    assert_eq!(bounded_loops(&translated(&module(nested), "e")), 3);
-    assert_eq!(
-        bounded_loops(&translated(&module("while true { }"), "e")),
-        1
-    );
-    assert_eq!(bounded_loops(&translated(&module("for (;;) { }"), "e")), 1);
+    for bounds_checks in [true, false] {
+        for (statements, loops) in [(nested, 3), ("while true { }", 1), ("for (;;) { }", 1)] {
+            let out = translated_with(&module(statements), "e", bounds_checks);
+            assert_eq!(bounded_loops(&out), loops, "{bounds_checks}: {statements}");
+        }
+    }
 }
 
 #[test]
