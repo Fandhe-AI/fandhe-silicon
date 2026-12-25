@@ -699,6 +699,39 @@ fn force_on_small_matmul_applies_to_the_target_type_only() {
                 );
             }
         }
+        // `GpuEmulated` を許す印は、指定の有無で `native_reason` 以外を変えない。
+        for over in [G_ONLY, BOTH] {
+            let ctx = format!("target={target:?} {over:?}");
+            let plain = Exec::deny_by_default(&dev);
+            let plain = plain.query_route_small_matmul(target, Some(over), 1, 1, 1);
+            let forced = exec.query_route_small_matmul(target, Some(over), 1, 1, 1);
+            if target == OpId::SmallMatmulF16 {
+                let (plain, forced) = (plain.expect(&ctx), forced.expect(&ctx));
+                assert_eq!(forced.route, Some(Route::GpuEmulated), "{ctx}");
+                assert_eq!(
+                    plain.native_reason,
+                    Some(UnavailableReason::NativeShapesUnknown),
+                    "{ctx}"
+                );
+                let mut expected = plain;
+                expected.native_reason = Some(UnavailableReason::ForcedUnsupported);
+                assert_eq!(forced, expected, "{ctx}");
+            } else {
+                // f32 は `GpuEmulated` の判定の経路が無く、指定の有無によらず `Err`。
+                for r in [plain, forced] {
+                    assert!(
+                        matches!(
+                            r,
+                            Err(ContractError::Unsupported {
+                                op: "query_route_small_matmul",
+                                ..
+                            })
+                        ),
+                        "{ctx}: {r:?}"
+                    );
+                }
+            }
+        }
         for op in OPS {
             let exec = Exec::deny_by_default(&dev).force_unsupported(target);
             let exec = if needs_judgment(op) {
@@ -720,11 +753,19 @@ fn force_on_other_ops_leaves_small_matmul_reports_unchanged() {
     let forced = OPS
         .into_iter()
         .fold(Exec::deny_by_default(&dev), |e, op| e.force_unsupported(op));
+    // 判定の差し込みは小さな行列積の 2 値を受けないので、呼んでも報告は変わらない。
+    let injected = MATMUL_OPS
+        .into_iter()
+        .fold(Exec::deny_by_default(&dev), |e, op| {
+            inject(e, op, &ALL_ROUTES, DenormalInjection::FlushToZero)
+        });
     for op in MATMUL_OPS {
         for over in [NONE, C_ONLY] {
+            let expected = matmul_route(&plain, op, over);
+            assert_eq!(matmul_route(&forced, op, over), expected, "{op:?} {over:?}");
             assert_eq!(
-                matmul_route(&forced, op, over),
-                matmul_route(&plain, op, over),
+                matmul_route(&injected, op, over),
+                expected,
                 "{op:?} {over:?}"
             );
         }
