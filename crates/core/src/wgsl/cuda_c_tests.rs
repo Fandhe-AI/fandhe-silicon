@@ -52,7 +52,11 @@ fn validated(source: &str, entry: &str, constants: &[PipelineConstant<'_>]) -> V
 }
 
 fn translated(source: &str, entry: &str) -> CudaCSource {
-    translate(&validated(source, entry, &[])).unwrap()
+    translated_with(source, entry, true)
+}
+
+fn translated_with(source: &str, entry: &str, bounds_checks: bool) -> CudaCSource {
+    translate(&validated(source, entry, &[]), bounds_checks).unwrap()
 }
 
 /// 番号 0・1・2 の `f32`・`i32`・`u32` のバッファと、入口点 `e`。
@@ -82,7 +86,7 @@ fn body(statements: &str) -> Vec<String> {
 
 /// 検証は通り、変換が `phrase` で断ることを照らす。
 fn rejected(source: &str, phrase: &str) {
-    let result = translate(&validated(source, "e", &[]));
+    let result = translate(&validated(source, "e", &[]), true);
     assert_eq!(result.err(), Some(phrase), "{source}");
 }
 
@@ -263,7 +267,7 @@ fn module_constants_and_overrides_are_evaluated() {
         key: PipelineConstantKey::Name("n"),
         value: FunctionConstantValue::U32(9),
     }];
-    let out = translate(&validated(source, "e", &constants)).unwrap();
+    let out = translate(&validated(source, "e", &constants), true).unwrap();
     assert_eq!(
         lines_of(&out),
         [
@@ -439,9 +443,6 @@ fn unsupported_inputs_are_rejected() {
         &format!("struct S {{ @builtin(workgroup_id) w: vec3u }}\n{head}(s: S) {{}}"),
         INPUT,
     );
-    let source =
-        format!("{head}(@builtin(global_invocation_id) id: vec3u) {{ let k = id.x; _ = id[k]; }}");
-    rejected(&source, EXPRESSION);
 }
 
 #[test]
@@ -480,7 +481,7 @@ fn other_groups_and_uniforms_are_rejected() {
             BackendKind::Cuda,
         )
         .unwrap();
-        assert_eq!(translate(&v).err(), Some(VARIABLE), "{source}");
+        assert_eq!(translate(&v, true).err(), Some(VARIABLE), "{source}");
     }
 }
 
@@ -496,12 +497,6 @@ fn unsupported_statements_are_rejected() {
         "while false { }",
         "workgroupBarrier();",
         "storageBarrier();",
-        "var a = 1u; a++;",
-        "var a = 1u; a--;",
-        "u /= 2u;",
-        "u %= 2u;",
-        "u <<= 1u;",
-        "u >>= 1u;",
     ] {
         rejected_body(statements, STATEMENT);
     }
@@ -510,11 +505,8 @@ fn unsupported_statements_are_rejected() {
 #[test]
 fn unsupported_expressions_and_types_are_rejected() {
     for (statements, phrase) in [
-        ("u = u / 2u;", EXPRESSION),
-        ("u = u % 2u;", EXPRESSION),
-        ("u = u << 1u;", EXPRESSION),
-        ("var a: i32; _ = a << 1u;", EXPRESSION),
-        ("u = u >> 1u;", EXPRESSION),
+        ("f = f % f;", EXPRESSION),
+        ("f %= 2.0;", EXPRESSION),
         ("f = abs(f);", EXPRESSION),
         ("f = f32(u);", EXPRESSION),
         ("var p = 1u; let q = &p; u = *q;", TYPE),
@@ -536,21 +528,36 @@ fn unsupported_targets_are_rejected() {
 }
 
 #[test]
+fn a_refused_index_expression_keeps_its_phrase_on_both_sides() {
+    for statements in [
+        "var a = array(1u, 2u); var k = 0i; _ = a[abs(k)];",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)] = 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)] += 1u;",
+        "var a = array(1u, 2u); var k = 0i; a[abs(k)]++;",
+    ] {
+        rejected_body(statements, EXPRESSION);
+    }
+}
+
+#[test]
 fn limits_stop_the_translation() {
     let v = validated(&module("u = 1u;"), "e", &[]);
-    let full = translate(&v).unwrap().source;
+    let full = translate(&v, true).unwrap().source;
     let steps = (0..100)
-        .find(|&s| translate_with_limits(&v, s, full.len()).is_ok())
+        .find(|&s| translate_with_limits(&v, true, s, full.len()).is_ok())
         .unwrap();
     // 届く `var`・入口が使う資源・文・代入の左辺・式が 1 つずつ。
     assert_eq!(steps, 5);
-    assert_eq!(translate_with_limits(&v, 4, full.len()).err(), Some(STEPS));
     assert_eq!(
-        translate_with_limits(&v, 5, full.len() - 1).err(),
+        translate_with_limits(&v, true, 4, full.len()).err(),
+        Some(STEPS)
+    );
+    assert_eq!(
+        translate_with_limits(&v, true, 5, full.len() - 1).err(),
         Some(LARGE)
     );
     let long = validated(&module(&"u = 1u;\n".repeat(40_000)), "e", &[]);
-    assert_eq!(translate(&long).err(), Some(LARGE));
+    assert_eq!(translate(&long, true).err(), Some(LARGE));
 }
 
 #[test]
@@ -571,9 +578,9 @@ fn deep_expressions_do_not_overflow() {
 fn the_same_input_gives_the_same_bytes() {
     let source = module("u = u + 1u; f = -f;");
     let v = validated(&source, "e", &[]);
-    let first = translate(&v).unwrap().source;
-    assert_eq!(translate(&v).unwrap().source, first);
-    assert_eq!(translate(&v.clone()).unwrap().source, first);
+    let first = translate(&v, true).unwrap().source;
+    assert_eq!(translate(&v, true).unwrap().source, first);
+    assert_eq!(translate(&v.clone(), true).unwrap().source, first);
     assert_eq!(translated(&source, "e").source, first);
 }
 
@@ -951,40 +958,18 @@ fn numbered_entry_names_are_replaced() {
 }
 
 #[test]
-fn run_time_indices_and_other_forms_are_rejected() {
-    let head = "var k: u32; var a: array<u32, 2>; var v: vec2u; var m: mat2x2f;";
+fn other_forms_are_rejected() {
+    let head = "var k: u32; var v: vec2u; var x: vec2f;";
     for (statements, phrase) in [
-        ("_ = a[k];", EXPRESSION),
-        ("a[k] = 1u;", TARGET),
-        ("_ = v[k];", EXPRESSION),
-        ("v[k] = 1u;", TARGET),
-        ("_ = m[k];", EXPRESSION),
-        ("m[k] = vec2f();", TARGET),
-        ("v /= 2u;", STATEMENT),
-        ("_ = v / v;", EXPRESSION),
-        ("_ = v % v;", EXPRESSION),
-        ("_ = v << vec2u(1u);", EXPRESSION),
         ("_ = vec2u(k, k);", EXPRESSION),
+        ("_ = vec2i(x);", EXPRESSION),
+        ("_ = vec2f(v);", EXPRESSION),
+        ("_ = bitcast<i32>(f);", EXPRESSION),
         ("_ = max(v, v);", EXPRESSION),
         ("_ = array(k, k);", EXPRESSION),
         ("return;", STATEMENT),
     ] {
         rejected_body(&format!("{head} {statements}"), phrase);
-    }
-    for (statements, phrase) in [
-        ("_ = b1x[b0x];", EXPRESSION),
-        ("b1x[b0x] = 1u;", TARGET),
-        ("_ = b2x[0];", EXPRESSION),
-        ("b2x[0] = 1u;", TARGET),
-    ] {
-        let types = ["u32", "array<u32, 2>", "array<u32>"];
-        rejected(&with_buffers("", &types, statements), phrase);
-    }
-    for (statements, phrase) in [("_ = g[g[0]];", EXPRESSION), ("g[g[0]] = 1u;", TARGET)] {
-        rejected(
-            &with_buffers("var<private> g: array<u32, 2>;", &[], statements),
-            phrase,
-        );
     }
     rejected(
         "enable f16;\nstruct S { secret: f16 }\n\
@@ -1007,7 +992,10 @@ fn a_huge_array_copy_stops_at_a_limit() {
     let types = ["array<u32, 1000000>", "array<u32, 1000000>"];
     rejected(&with_buffers("", &types, "b0x = b1x;"), LARGE);
     let v = validated(&with_buffers("", &types, "b0x = b1x;"), "e", &[]);
-    assert_eq!(translate_with_limits(&v, 100, 1 << 20).err(), Some(STEPS));
+    assert_eq!(
+        translate_with_limits(&v, true, 100, 1 << 20).err(),
+        Some(STEPS)
+    );
 }
 
 #[test]
@@ -1081,5 +1069,607 @@ fn a_struct_with_a_runtime_tail_gives_its_fixed_members() {
         lines_of(&translated(&source, "e"))[0],
         "const unsigned int t0 = *(const unsigned int*)(b0 + 0ull);"
     );
-    rejected(&with_buffers(head, &["S"], "_ = b0x.r[0];"), EXPRESSION);
+}
+
+#[test]
+fn integer_division_and_shifts_have_no_undefined_form() {
+    let min = "(int)2147483648u";
+    let minus_one = "(int)4294967295u";
+    let undivided = format!("t1 == (int)0u || (t0 == {min} && t1 == {minus_one})");
+    for (ty, operator, expected) in [
+        ("u32", "/", "t1 == 0u ? t0 : t0 / t1".to_string()),
+        ("u32", "%", "t1 == 0u ? 0u : t0 % t1".to_string()),
+        ("i32", "/", format!("{undivided} ? t0 : t0 / t1")),
+        ("i32", "%", format!("{undivided} ? (int)0u : t0 % t1")),
+        ("f32", "/", "t0 / t1".to_string()),
+    ] {
+        let lines = body(&format!(
+            "var a: {ty}; var b: {ty}; let x = a {operator} b;"
+        ));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" t2 = {expected};")), "{line}");
+    }
+    for (ty, operator, expected) in [
+        ("u32", "<<", "t0 << (t1 & 31u)"),
+        ("u32", ">>", "t0 >> (t1 & 31u)"),
+        ("i32", "<<", "(int)((unsigned int)t0 << (t1 & 31u))"),
+        ("i32", ">>", "t0 >> (t1 & 31u)"),
+    ] {
+        let lines = body(&format!("var a: {ty}; var b: u32; let x = a {operator} b;"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" t2 = {expected};")), "{line}");
+    }
+    assert_eq!(
+        body("let x = 1 << u;")[1],
+        "const int t1 = (int)((unsigned int)(int)1u << (t0 & 31u));"
+    );
+}
+
+#[test]
+fn vector_division_and_shifts_work_on_each_component() {
+    let head = "var a = vec2u(); let x = a;";
+    for (expression, expected) in [
+        (
+            "x / x",
+            "{v1.m0 == 0u ? v1.m0 : v1.m0 / v1.m0, v1.m1 == 0u ? v1.m1 : v1.m1 / v1.m1}",
+        ),
+        (
+            "x % 2u",
+            "{2u == 0u ? 0u : v1.m0 % 2u, 2u == 0u ? 0u : v1.m1 % 2u}",
+        ),
+        (
+            "x % x",
+            "{v1.m0 == 0u ? 0u : v1.m0 % v1.m0, v1.m1 == 0u ? 0u : v1.m1 % v1.m1}",
+        ),
+        (
+            "x << vec2u(1u)",
+            "{v1.m0 << (t2.m0 & 31u), v1.m1 << (t2.m1 & 31u)}",
+        ),
+    ] {
+        let lines = body(&format!("{head} let y = {expression};"));
+        let line = &lines[lines.len() - 2];
+        assert!(line.ends_with(&format!(" = {expected};")), "{line}");
+    }
+    let lines = body("var a = vec2i(); let x = a >> vec2u(33u);");
+    let line = &lines[lines.len() - 2];
+    assert!(
+        line.ends_with(" = {t1.m0 >> (t2.m0 & 31u), t1.m1 >> (t2.m1 & 31u)};"),
+        "{line}"
+    );
+}
+
+#[test]
+fn compound_divisions_shifts_and_steps() {
+    for (statement, expected) in [
+        ("u /= 2u;", "2u == 0u ? t0 : t0 / 2u"),
+        ("u %= 2u;", "2u == 0u ? 0u : t0 % 2u"),
+        ("u <<= 33u;", "t0 << (33u & 31u)"),
+        ("u >>= 1u;", "t0 >> (1u & 31u)"),
+        ("u++;", "t0 + 1u"),
+        ("u--;", "t0 - 1u"),
+    ] {
+        assert_eq!(
+            body(statement),
+            [
+                "const unsigned int t0 = *(const unsigned int*)(b2 + 0ull);".to_string(),
+                format!("const unsigned int t1 = {expected};"),
+                "*(unsigned int*)(b2 + 0ull) = t1;".to_string(),
+            ]
+        );
+    }
+    for (statement, symbol) in [("i++;", "+"), ("i--;", "-")] {
+        assert_eq!(
+            body(statement)[1],
+            format!("const int t1 = (int)((unsigned int)t0 {symbol} (unsigned int)(int)1u);")
+        );
+    }
+    assert_eq!(
+        body("i <<= 1u;")[1],
+        "const int t1 = (int)((unsigned int)t0 << (1u & 31u));"
+    );
+}
+
+#[test]
+fn compound_division_of_a_vector() {
+    let lines = body("var v: vec2u; v /= 2u;");
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [
+            "const T0 t1 = {2u == 0u ? t0.m0 : t0.m0 / 2u, 2u == 0u ? t0.m1 : t0.m1 / 2u};",
+            "v0 = t1;",
+        ]
+    );
+}
+
+#[test]
+fn float_to_integer_conversions_clamp() {
+    let signed = "t0 >= __uint_as_float(0x4effffffu) ? (int)2147483520u : \
+        t0 > __uint_as_float(0xcf000000u) ? (int)t0 : \
+        t0 == t0 ? (int)2147483648u : (int)0u";
+    let unsigned = "t0 >= __uint_as_float(0x4f7fffffu) ? 4294967040u : \
+        t0 > __uint_as_float(0x00000000u) ? (unsigned int)t0 : 0u";
+    assert_eq!(body("i = i32(f);")[1], format!("const int t1 = {signed};"));
+    assert_eq!(
+        body("u = u32(f);")[1],
+        format!("const unsigned int t1 = {unsigned};")
+    );
+    let source = "alias U = u32;\n@group(0) @binding(0) var<storage, read_write> f: f32;\n\
+        @compute @workgroup_size(1) fn e() { _ = U(f); }";
+    assert_eq!(
+        lines_of(&translated(source, "e"))[1],
+        format!("const unsigned int t1 = {unsigned};")
+    );
+}
+
+/// 出力の字句と同じ式。定数は字句の中の値。
+fn to_i32(x: f32) -> i32 {
+    if x >= f32::from_bits(0x4eff_ffff) {
+        2_147_483_520
+    } else if x > f32::from_bits(0xcf00_0000) {
+        x as i32
+    } else if !x.is_nan() {
+        i32::MIN
+    } else {
+        0
+    }
+}
+
+fn to_u32(x: f32) -> u32 {
+    if x >= f32::from_bits(0x4f7f_ffff) {
+        4_294_967_040
+    } else if x > f32::from_bits(0) {
+        x as u32
+    } else {
+        0
+    }
+}
+
+#[test]
+fn conversion_edge_values() {
+    for (x, signed, unsigned) in [
+        (f32::NAN, 0, 0),
+        (f32::INFINITY, 2_147_483_520, 4_294_967_040),
+        (f32::NEG_INFINITY, i32::MIN, 0),
+        (2_147_483_648.0, 2_147_483_520, 2_147_483_648),
+        (2_147_483_520.0, 2_147_483_520, 2_147_483_520),
+        (-2_147_483_648.0, i32::MIN, 0),
+        (-2_147_483_904.0, i32::MIN, 0),
+        (4_294_967_296.0, 2_147_483_520, 4_294_967_040),
+        (4_294_967_040.0, 2_147_483_520, 4_294_967_040),
+        (-1.5, -1, 0),
+        (-0.5, 0, 0),
+        (0.5, 0, 0),
+        (2.9, 2, 2),
+    ] {
+        assert_eq!((to_i32(x), to_u32(x)), (signed, unsigned), "{x}");
+    }
+}
+
+/// 出力の割り算・余り・ずらしと同じ式。
+fn divided(a: i32, b: i32) -> (i32, i32) {
+    if b == 0 || (a == i32::MIN && b == -1) {
+        (a, 0)
+    } else {
+        (a / b, a % b)
+    }
+}
+
+fn shifted(a: i32, b: u32) -> (i32, i32) {
+    (((a as u32) << (b & 31)) as i32, a >> (b & 31))
+}
+
+#[test]
+fn division_and_shift_edge_values() {
+    assert_eq!(divided(7, 0), (7, 0));
+    assert_eq!(divided(i32::MIN, -1), (i32::MIN, 0));
+    assert_eq!(divided(i32::MIN, 1), (i32::MIN, 0));
+    assert_eq!(divided(-7, 2), (-3, -1));
+    assert_eq!(shifted(-3, 31), (i32::MIN, -1));
+    assert_eq!(shifted(-3, 32), (-3, -3));
+    assert_eq!(shifted(-3, 33), (-6, -2));
+}
+
+#[test]
+fn run_time_indices_of_a_fixed_buffer_array() {
+    let types = ["array<u32, 4>", "u32"];
+    let read = with_buffers("", &types, "let k = b1x; _ = b0x[k];");
+    let write = with_buffers("", &types, "let k = b1x; b0x[k] = 7u;");
+    let head = [
+        "const unsigned int t0 = *(const unsigned int*)(b1 + 0ull);",
+        "const unsigned int v0 = t0;",
+        "const unsigned long long t1 = (unsigned long long)v0;",
+    ];
+    let clamp = "const unsigned long long t2 = t1 < 4ull ? t1 : 3ull;";
+    for (source, bounds_checks, tail) in [
+        (
+            &read,
+            true,
+            &[
+                "unsigned int t2 = 0u;",
+                "if (t1 < 4ull) {",
+                "t2 = *(const unsigned int*)(b0 + 0ull + t1 * 4ull);",
+                "}",
+            ][..],
+        ),
+        (
+            &read,
+            false,
+            &[
+                clamp,
+                "const unsigned int t3 = *(const unsigned int*)(b0 + 0ull + t2 * 4ull);",
+            ][..],
+        ),
+        (
+            &write,
+            true,
+            &[
+                "if (t1 < 4ull) {",
+                "*(unsigned int*)(b0 + 0ull + t1 * 4ull) = 7u;",
+                "}",
+            ][..],
+        ),
+        (
+            &write,
+            false,
+            &[clamp, "*(unsigned int*)(b0 + 0ull + t2 * 4ull) = 7u;"][..],
+        ),
+    ] {
+        let lines = lines_of(&translated_with(source, "e", bounds_checks));
+        assert_eq!(lines, [&head[..], tail].concat(), "{bounds_checks}");
+    }
+}
+
+const TAIL: &str = "struct S { a: vec4u, r: array<vec2u> }";
+
+#[test]
+fn a_runtime_length_array_counts_elements_from_the_passed_length() {
+    let source = with_buffers(TAIL, &["S"], "b0x.r[1].y = 5u;");
+    let count = "const unsigned long long t0 = n0 < 16ull ? 0ull : (n0 - 16ull) / 8ull;";
+    assert_eq!(
+        lines_of(&translated(&source, "e")),
+        [
+            count,
+            "if (1ull < t0) {",
+            "*(unsigned int*)(b0 + 20ull + 1ull * 8ull) = 5u;",
+            "}",
+        ]
+    );
+    assert_eq!(
+        lines_of(&translated_with(&source, "e", false)),
+        [
+            count,
+            "const unsigned long long t1 = 1ull < t0 ? 1ull : t0 - 1ull;",
+            "if (t0 != 0ull) {",
+            "*(unsigned int*)(b0 + 20ull + t1 * 8ull) = 5u;",
+            "}",
+        ]
+    );
+}
+
+/// 出力の個数の式と同じ式。
+fn elements(length: u64, start: u64, stride: u64) -> u64 {
+    if length < start {
+        0
+    } else {
+        (length - start) / stride
+    }
+}
+
+/// 出力の添字の扱いと同じ式。触る要素の番号。
+fn element(index: u32, count: u64, bounds_checks: bool) -> Option<u64> {
+    let index = u64::from(index);
+    if bounds_checks {
+        (index < count).then_some(index)
+    } else {
+        (count != 0).then(|| if index < count { index } else { count - 1 })
+    }
+}
+
+#[test]
+fn runtime_length_accesses_stay_inside_the_length() {
+    let (start, stride) = (16u64, 8u64);
+    for length in [0, start - 1, start, start + stride - 1, start + stride] {
+        let count = elements(length, start, stride);
+        assert_eq!(count, u64::from(length == start + stride), "{length}");
+        for index in [0, 1, u32::MAX] {
+            for bounds_checks in [true, false] {
+                if let Some(at) = element(index, count, bounds_checks) {
+                    assert!(start + (at + 1) * stride <= length, "{length} {index}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn run_time_indices_of_named_places() {
+    let head = "var k: u32; var a: array<u32, 2>; var v: vec3u; var m: mat2x2f;";
+    for (statement, index, count, path) in [
+        ("a[k] = 1u;", "t1", 2, "v1.e[t1]"),
+        (
+            "v[k] = 1u;",
+            "t1",
+            3,
+            "(t1 == 0ull ? v2.m0 : t1 == 1ull ? v2.m1 : v2.m2)",
+        ),
+        ("m[k] = vec2f();", "t1", 2, "(t1 == 0ull ? v3.m0 : v3.m1)"),
+    ] {
+        let lines = body(&format!("{head} {statement}"));
+        let at = lines
+            .iter()
+            .position(|l| l == &format!("if ({index} < {count}ull) {{"))
+            .unwrap();
+        assert!(
+            lines[at + 1].starts_with(&format!("{path} = ")),
+            "{lines:?}"
+        );
+        assert_eq!(lines[at + 2], "}");
+    }
+    assert_eq!(
+        body(&format!("{head} let x = v[k];"))[5..],
+        [
+            "const unsigned long long t1 = (unsigned long long)t0;",
+            "unsigned int t2 = 0u;",
+            "if (t1 < 3ull) {",
+            "t2 = (t1 == 0ull ? v2.m0 : t1 == 1ull ? v2.m1 : v2.m2);",
+            "}",
+            "const unsigned int v4 = t2;",
+        ]
+    );
+}
+
+#[test]
+fn an_i32_index_keeps_its_sign() {
+    let lines = body("var a: array<u32, 2>; var k = -1; _ = a[k];");
+    assert_eq!(
+        lines[3..5],
+        [
+            "const unsigned long long t1 = (unsigned long long)(long long)t0;",
+            "unsigned int t2 = 0u;",
+        ]
+    );
+}
+
+#[test]
+fn a_negative_i32_index_stays_above_counts_beyond_u32() {
+    // 出力の `(unsigned long long)(long long)` と同じ式。
+    let widened = |index: i32| i64::from(index) as u64;
+    for index in [-1, i32::MIN] {
+        assert!(widened(index) > 1u64 << 32, "{index}");
+    }
+}
+
+/// 行の中の、実行時の位置に使う添字の字句。
+fn used_indices(line: &str) -> Vec<String> {
+    let mut used = Vec::new();
+    let is_index = |t: &str| {
+        let digits = t.strip_prefix('t').or_else(|| t.strip_suffix("ull"));
+        digits.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if line.contains("*)(b") {
+        for part in line.split(" + ").skip(1) {
+            if let Some((index, _)) = part.split_once(" * ") {
+                used.push(index.to_string());
+            }
+        }
+    }
+    for part in line.split(".e[").skip(1) {
+        used.push(part.split(']').next().unwrap().to_string());
+    }
+    let chain: Vec<&str> = line.split(" == 0ull ?").collect();
+    for part in &chain[..chain.len() - 1] {
+        used.push(part.rsplit(['(', ' ']).next().unwrap().to_string());
+    }
+    used.retain(|t| is_index(t));
+    used
+}
+
+/// 実行時の位置を使う行を見て、数を返す。
+///
+/// 照らすときはその添字の条件の中にあること、寄せるときは寄せた値だけを使い、個数が一時の
+/// 変数なら 0 個でない条件の中にあること。
+fn guarded_accesses(out: &CudaCSource, bounds_checks: bool) -> usize {
+    let mut conditions: Vec<String> = Vec::new();
+    // (寄せた値の名前, 0 個を照らす条件)
+    let mut clamped: Vec<(String, Option<String>)> = Vec::new();
+    let mut accesses = 0;
+    for line in out.source.lines().map(str::trim) {
+        if let Some(condition) = line
+            .strip_prefix("if (")
+            .and_then(|l| l.strip_suffix(") {"))
+        {
+            conditions.push(condition.to_string());
+            continue;
+        }
+        if line == "}" {
+            conditions.pop();
+            continue;
+        }
+        if let Some((name, value)) = line
+            .strip_prefix("const unsigned long long ")
+            .and_then(|l| l.split_once(" = "))
+            && let Some((index, rest)) = value.split_once(" < ")
+            && let Some((count, choice)) = rest.split_once(" ? ")
+            && choice.starts_with(&format!("{index} : "))
+        {
+            let last = choice.split_once(" : ").unwrap().1.trim_end_matches(';');
+            let below = count
+                .strip_suffix("ull")
+                .map(|n| format!("{}ull", n.parse::<u64>().unwrap() - 1));
+            let nonzero = below.is_none().then(|| format!("{count} != 0ull"));
+            assert_eq!(last, below.unwrap_or(format!("{count} - 1ull")), "{line}");
+            clamped.push((name.to_string(), nonzero));
+        }
+        for index in used_indices(line) {
+            accesses += 1;
+            if bounds_checks {
+                let needle = format!("{index} < ");
+                assert!(
+                    conditions
+                        .iter()
+                        .any(|c| c.split(" && ").any(|p| p.starts_with(&needle))),
+                    "{line}\n{}",
+                    out.source
+                );
+            } else {
+                let (_, nonzero) = clamped
+                    .iter()
+                    .find(|(name, _)| *name == index)
+                    .unwrap_or_else(|| panic!("{line}\n{}", out.source));
+                if let Some(nonzero) = nonzero {
+                    assert!(
+                        conditions
+                            .iter()
+                            .any(|c| c.split(" && ").any(|p| p == nonzero)),
+                        "{line}\n{}",
+                        out.source
+                    );
+                }
+            }
+        }
+    }
+    accesses
+}
+
+#[test]
+fn every_run_time_access_is_guarded() {
+    let shapes = [
+        ("array<u32, 4>", "b0x[k]", "1u"),
+        ("array<u32>", "b0x[k]", "1u"),
+        ("array<u32>", "b0x[2]", "1u"),
+        ("vec3u", "b0x[k]", "1u"),
+        ("mat2x3f", "b0x[k]", "vec3f()"),
+        ("array<vec3u>", "b0x[k][k]", "1u"),
+    ];
+    let mut inputs = Vec::new();
+    for (ty, place, value) in shapes {
+        for body in [
+            format!("var k: u32; _ = {place};"),
+            format!("var k: u32; {place} = {value};"),
+        ] {
+            inputs.push(with_buffers("", &[ty], &body));
+        }
+    }
+    for ty in ["array<u32, 4>", "vec3u", "mat2x2f"] {
+        for (head, name, inside) in [
+            (format!("var<private> g: {ty};"), "g", String::new()),
+            (String::new(), "a", format!("var a: {ty}; ")),
+        ] {
+            let value = if ty == "mat2x2f" { "vec2f()" } else { "1u" };
+            for body in [
+                format!("{inside}var k: u32; _ = {name}[k];"),
+                format!("{inside}var k: u32; {name}[k] = {value};"),
+            ] {
+                inputs.push(with_buffers(&head, &[], &body));
+            }
+        }
+    }
+    let nested = "struct I { m: array<mat2x2f, 2> }\nstruct S { items: array<I> }";
+    for body in [
+        "_ = b0x.items[i].m[j][k];",
+        "b0x.items[i].m[j][k] = vec2f(1.0);",
+        "b0x.items[i].m[j][k][i] += 1.0;",
+    ] {
+        let body = format!("var i: u32; var j: u32; var k: u32; {body}");
+        inputs.push(with_buffers(nested, &["S"], &body));
+    }
+    for source in &inputs {
+        for bounds_checks in [true, false] {
+            let out = translated_with(source, "e", bounds_checks);
+            assert!(guarded_accesses(&out, bounds_checks) > 0, "{source}");
+        }
+    }
+}
+
+#[test]
+fn successive_indices_share_one_condition() {
+    let head = "struct I { m: array<mat2x2f, 2> }\nstruct S { items: array<I> }";
+    let source = with_buffers(
+        head,
+        &["S"],
+        "var i: u32; var j: u32; var k: u32; _ = b0x.items[i].m[j][k];",
+    );
+    let lines = lines_of(&translated(&source, "e"));
+    let condition = lines.iter().find(|l| l.starts_with("if (")).unwrap();
+    assert_eq!(condition, "if (t1 < t2 && t4 < 2ull && t6 < 2ull) {");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("if (")).count(), 1);
+}
+
+#[test]
+fn indices_and_right_sides_are_evaluated_once_outside_the_condition() {
+    let source = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+        fn f() -> u32 { return 0u; }\nfn g() -> u32 { return 1u; }\n\
+        @compute @workgroup_size(1) fn e() { STATEMENT }";
+    for (statement, calls, conditions) in [
+        ("a[f()] = g();", vec![" = f1();", " = f2();"], 1),
+        ("a[f()] += g();", vec![" = f1();", " = f2();"], 2),
+        ("a[f()]++;", vec![" = f1();"], 2),
+    ] {
+        let lines = lines_of(&translated(&source.replace("STATEMENT", statement), "e"));
+        let first = lines.iter().position(|l| l.starts_with("if (")).unwrap();
+        for call in calls {
+            let at: Vec<usize> = (0..lines.len())
+                .filter(|&n| lines[n].ends_with(call))
+                .collect();
+            assert_eq!(at.len(), 1, "{statement} {call}");
+            // 複合の代入の右辺は、左辺の読み出しの後、書き込みの条件の前に出る。
+            let store = lines.iter().rposition(|l| l.starts_with("if (")).unwrap();
+            assert!(at[0] < store, "{statement}");
+            assert!(call == " = f2();" || at[0] < first, "{statement}");
+        }
+        assert_eq!(
+            lines.iter().filter(|l| l.starts_with("if (")).count(),
+            conditions
+        );
+    }
+}
+
+#[test]
+fn run_time_indices_of_values_and_built_ins() {
+    for (source, path) in [
+        (
+            "@compute @workgroup_size(1) fn e() { var k: u32; let a = array(1u, 2u); _ = a[k]; }",
+            "v1.e[t2]",
+        ),
+        (
+            "const table = array(1u, 2u);\n\
+            @compute @workgroup_size(1) fn e() { var k: u32; _ = table[k]; }",
+            "t0.e[t2]",
+        ),
+        (
+            "fn h() -> array<u32, 2> { return array(1u, 2u); }\n\
+            @compute @workgroup_size(1) fn e() { var k: u32; _ = h()[k]; }",
+            "t1.e[t3]",
+        ),
+    ] {
+        let lines = lines_of(&translated(source, "e"));
+        assert!(
+            lines.iter().any(|l| l.ends_with(&format!(" = {path};"))),
+            "{lines:?}"
+        );
+    }
+    let source = "@compute @workgroup_size(1) fn e(@builtin(global_invocation_id) id: vec3u) {\n\
+        var k: u32; _ = id[k]; }";
+    let out = translated(source, "e");
+    assert!(guarded_accesses(&out, true) > 0);
+    assert!(out.source.contains("t0.m0 : t2 == 1ull"), "{}", out.source);
+}
+
+#[test]
+fn deep_run_time_indices_do_not_overflow() {
+    let depth = MAX_NESTING_DEPTH - 8;
+    let body = format!("_ = {}0u{};", "b0x[".repeat(depth), "]".repeat(depth));
+    let source = with_buffers("", &["array<u32>"], &body);
+    let out = translated(&source, "e");
+    assert_eq!(guarded_accesses(&out, true), depth);
+    let v = validated(&source, "e", &[]);
+    assert_eq!(
+        translate_with_limits(&v, true, 100, 1 << 20).err(),
+        Some(STEPS)
+    );
+    assert_eq!(
+        translate_with_limits(&v, true, 1 << 20, 1000).err(),
+        Some(LARGE)
+    );
+    assert_eq!(translate(&v, true).unwrap().source, out.source);
 }

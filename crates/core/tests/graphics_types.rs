@@ -43,6 +43,13 @@ impl GraphicsOps for FixedGraphics {
         Ok(PipelineHandle::__backend_new(2, 9))
     }
 
+    fn render_pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        Ok(BindingLayout::new(vec![pipeline.__backend_id() as u32]))
+    }
+
     fn create_offscreen_target(
         &self,
         _width: u32,
@@ -311,6 +318,10 @@ fn graphics_ops_is_implementable_and_object_safe() {
         .create_render_pipeline_with_depth(msl("vs"), msl("fs"), &layout, DepthFormat::Depth32Float)
         .unwrap();
     assert_eq!((pd.__backend_id(), pd.__backend_device_id()), (2, 9));
+    assert_eq!(
+        g.render_pipeline_binding_layout(&pd),
+        Ok(BindingLayout::new(vec![2]))
+    );
 
     let target = g
         .create_offscreen_target(4, 4, PixelFormat::Rgba8Unorm)
