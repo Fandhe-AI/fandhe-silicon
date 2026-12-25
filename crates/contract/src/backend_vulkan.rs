@@ -1471,9 +1471,6 @@ struct Buffers {
     /// 描画先の表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     #[cfg(feature = "graphics")]
     targets: graphics::TargetTable,
-    /// 描画の記録先の表。描画先の表を引く錠の中で項目を足す。
-    #[cfg(feature = "graphics")]
-    renders: render_encoder::RenderTable,
     /// テクスチャの表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     textures: texture::TextureTable,
     /// 問合せの組の表。
@@ -3361,6 +3358,10 @@ struct VulkanDevice {
     submit: Mutex<QueueState>,
     /// 開いている記録先の集合。記録先の破棄の hook として記録先からも参照される。
     open: Arc<OpenEncoders>,
+    /// 開いている描画の記録先の表。描画の記録先の破棄の hook として記録先からも参照される。
+    /// 専用の錠で、ほかの表の錠と同時に持たない。
+    #[cfg(feature = "graphics")]
+    renders: Arc<render_encoder::OpenRenderEncoders>,
     /// ロストの状態。模擬のロストと実際のロストの検出が共に使う。
     lost: LostState,
     /// 検証の報告の受け口。登録を保持するだけで、この背後実装は報告を出さない。
@@ -4019,6 +4020,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             registrations: Registrations::default(),
         }),
         open: Arc::new(OpenEncoders::default()),
+        #[cfg(feature = "graphics")]
+        renders: Arc::default(),
         lost: LostState::default(),
         validation: ValidationReporter::new(),
         errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),

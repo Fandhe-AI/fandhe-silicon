@@ -3,8 +3,10 @@
 //! 描画先を照らし、描画先の識別子と消去の値を device の記録先の表に入れる。command buffer は作らず、下位の API を呼ばない。
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
 use fandhe_silicon_core::graphics::{DepthConfig, RenderEncoder};
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
@@ -56,9 +58,9 @@ struct RenderRecord {
     depth: Option<(RecordedTarget, DepthConfig)>,
 }
 
-/// device が持つ記録先の表。識別子は 1 から払い出し、再利用しない。
+/// 記録先の表の中身。識別子は 1 から払い出し、項目を外した後も再利用しない。
 #[derive(Default)]
-pub(super) struct RenderTable {
+struct RenderTable {
     last_id: u64,
     map: BTreeMap<u64, RenderRecord>,
 }
@@ -70,6 +72,43 @@ impl RenderTable {
         self.last_id = id;
         self.map.insert(id, record);
         Some(id)
+    }
+}
+
+/// device が持つ、開いている記録先の表。`RenderEncoder` の破棄の hook を兼ねる。
+///
+/// 錠は項目の挿入と削除の間だけ取り、持つ間はほかの錠を取らず、記録先を破棄しない。記録先をどの錠の中で破棄しても待ち合わない。
+/// 項目は Vulkan の handle を持たないので、device の破棄の後に記録先を破棄してもよい。
+#[derive(Default)]
+pub(super) struct OpenRenderEncoders {
+    table: Mutex<RenderTable>,
+}
+
+impl OpenRenderEncoders {
+    /// 表の錠を取る。poison されていても中身を使う。
+    fn lock(&self) -> MutexGuard<'_, RenderTable> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 内容を表に入れ、破棄で項目を外す記録先を返す。識別子が尽きたら `None` で、表を変えない。
+    fn open(
+        self: &Arc<Self>,
+        generation: u64,
+        device_id: u64,
+        record: RenderRecord,
+    ) -> Option<RenderEncoder> {
+        let id = self.lock().insert(record)?;
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = self.clone();
+        Some(RenderEncoder::__backend_new_shared(
+            generation, id, device_id, closer,
+        ))
+    }
+}
+
+impl __BackendSharedEncoderCloser for OpenRenderEncoders {
+    /// 破棄された記録先の項目を外す。無ければ何もしない。
+    fn close(&self, id: u64) {
+        self.lock().map.remove(&id);
     }
 }
 
@@ -130,33 +169,30 @@ fn plan_record(
 impl VulkanDevice {
     /// 記録先を作る。拒んだときは表を変えず、当たった値を載せた識別子 0 の記録先を返す。
     pub(super) fn make_render_encoder(&self, request: &EncoderRequest<'_>) -> RenderEncoder {
-        match self.open_render_encoder(request) {
-            Ok((generation, id)) => RenderEncoder::__backend_new(generation, id, self.id),
-            Err(error) => {
-                RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
-            }
-        }
+        self.open_render_encoder(request).unwrap_or_else(|error| {
+            RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
+        })
     }
 
-    /// ロスト、描画先の順に照らし、記録先を表に入れて（今の世代, 識別子）を返す。
+    /// ロスト、描画先の順に照らし、記録先を表に入れて返す。描画先の表の錠は、記録先の表の錠を取る前に放す。
     fn open_render_encoder(
         &self,
         request: &EncoderRequest<'_>,
-    ) -> Result<(u64, u64), ContractError> {
+    ) -> Result<RenderEncoder, ContractError> {
         self.check_not_lost()?;
-        let mut buffers = self.lock();
-        let record = plan_record(request, self.id, |generation, id| {
-            buffers.targets.facts(generation, id)
-        })?;
-        let id = buffers
-            .renders
-            .insert(record)
+        let record = {
+            let buffers = self.lock();
+            plan_record(request, self.id, |generation, id| {
+                buffers.targets.facts(generation, id)
+            })?
+        };
+        self.renders
+            .open(self.current_generation(), self.id, record)
             .ok_or_else(|| ContractError::BackendFailure {
                 op: request.op,
                 backend: BACKEND,
                 detail: "render encoder ids are exhausted".into(),
-            })?;
-        Ok((self.current_generation(), id))
+            })
     }
 }
 
@@ -353,6 +389,34 @@ mod tests {
         assert_eq!(table.last_id, u64::MAX);
         assert_eq!(table.map.keys().copied().collect::<Vec<_>>(), [1, 2]);
     }
+
+    /// 記録先を捨てると、その記録先の項目だけが表から外れ、識別子は使い回さない。hook を外した記録先は項目を残す。
+    #[test]
+    fn a_dropped_encoder_leaves_the_table() {
+        let record = plan(&handle(1), None).unwrap();
+        let open = Arc::new(OpenRenderEncoders::default());
+        let ids = |open: &OpenRenderEncoders| open.lock().map.keys().copied().collect::<Vec<_>>();
+        let make = || open.open(GENERATION, DEVICE, record).expect("open");
+        let first = make();
+        let second = make();
+        assert_eq!(first.__backend_generation(), GENERATION);
+        assert_eq!(first.__backend_device_id(), DEVICE);
+        assert_eq!(first.__backend_rejected(), None);
+        assert_eq!(ids(&open), [1, 2]);
+        drop(first);
+        assert_eq!(ids(&open), [2]);
+        let mut third = make();
+        assert_eq!(third.__backend_id(), 3);
+        third.__backend_disarm_closer();
+        drop(third);
+        assert_eq!(ids(&open), [2, 3]);
+        // device が持つ側を先に手放しても、記録先の破棄は表を引ける。
+        let weak = Arc::downgrade(&open);
+        drop(open);
+        assert_eq!(ids(&weak.upgrade().expect("kept by the encoder")), [2, 3]);
+        drop(second);
+        assert!(weak.upgrade().is_none());
+    }
 }
 
 /// 公開の口から記録先を作る、device の要る試験。
@@ -409,8 +473,8 @@ mod device_tests {
     /// 表にある、記録先の内容。
     fn record(device: &VulkanDevice, encoder: &RenderEncoder) -> Option<RenderRecord> {
         device
-            .lock()
             .renders
+            .lock()
             .map
             .get(&encoder.__backend_id())
             .copied()
@@ -453,6 +517,10 @@ mod device_tests {
                 depth: Some((RecordedTarget::of(&depth), config(0.25))),
             })
         );
+        drop(first);
+        assert_eq!(device.renders.lock().map.len(), 1);
+        drop(second);
+        assert!(device.renders.lock().map.is_empty());
     }
 
     #[test]
@@ -513,11 +581,12 @@ mod device_tests {
                 ContractError::InvalidArgument(format!("{op}: {cause}"))
             );
         }
-        assert!(device.lock().renders.map.is_empty());
+        assert!(device.renders.lock().map.is_empty());
         // 拒んだ後も続けて作れて、識別子は飛ばない。
-        assert_eq!(device.create_render_encoder(&single).__backend_id(), 1);
+        let kept = device.create_render_encoder(&single);
+        assert_eq!(kept.__backend_id(), 1);
 
-        device.lock().renders.last_id = u64::MAX;
+        device.renders.lock().last_id = u64::MAX;
         assert_eq!(
             rejection(&device, &device.create_render_encoder(&single)),
             ContractError::BackendFailure {
@@ -526,10 +595,10 @@ mod device_tests {
                 detail: "render encoder ids are exhausted".into(),
             }
         );
-        assert_eq!(device.lock().renders.map.len(), 1);
+        assert_eq!(device.renders.lock().map.len(), 1);
     }
 
-    /// 記録先は描画先の寿命を延ばさない。記録先を残したまま描画先と device を破棄できる。
+    /// 記録先は描画先の寿命を延ばさない。記録先を残したまま描画先と device を破棄でき、投入に渡した記録先は表に残らない。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn an_open_encoder_does_not_keep_its_target() {
@@ -545,6 +614,11 @@ mod device_tests {
             device.submit_render(encoder, &[]).err(),
             Some(super::super::unsupported("submit_render"))
         );
+        assert!(device.renders.lock().map.is_empty());
+        let left = device.create_render_encoder(&color(&device));
+        assert_eq!(left.__backend_rejected(), None);
+        drop(device);
+        drop(left);
     }
 
     #[cfg(feature = "fault-injection")]
@@ -574,6 +648,6 @@ mod device_tests {
             assert_eq!(rejection(&device, &encoder), lost);
             assert_eq!(encoder.__backend_generation(), device.generation());
         }
-        assert!(device.lock().renders.map.is_empty());
+        assert!(device.renders.lock().map.is_empty());
     }
 }

@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- |
 | 口 | `crates/contract/src/backend_vulkan/graphics.rs` の `impl GraphicsOps for VulkanDevice` |
 | 本体 | `crates/contract/src/backend_vulkan/render_encoder.rs` の `make_render_encoder`。照らしは `plan_record`。`unsafe` は無い |
-| 記録先の表 | 同じファイルの `RenderTable`。バッファの表 `Buffers` の欄 `renders` に置く |
+| 記録先の表 | 同じファイルの `OpenRenderEncoders`。`VulkanDevice` の欄 `renders` に `Arc` で置き、専用の錠を持つ。記録先も `Arc` の複製を、破棄の hook として持つ |
 | 描画先の大きさと深度の設定 | `graphics.rs` の `TargetTable::facts`。描画先を作ったときに表へ入れた値 |
 
 ## 照らす順と返す値
@@ -47,6 +47,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - Vulkan の command buffer は作らず、下位の API を呼ばない
 - 記録先は描画先の寿命を延ばさない。`destroy_offscreen_target` は、記録先が指す描画先もその場で解放する
 
+## 記録先の破棄
+
+- 記録先を捨てると、その記録先の項目が表から外れる（`RenderEncoder` の `Drop` が `OpenRenderEncoders::close` を呼ぶ）。`submit_render` に渡した記録先も、`Unsupported` を返すときに破棄され、項目が外れる
+- 項目を外した後の識別子は使い回さない
+- 記録先の表の錠は、項目の挿入と削除の間だけ取る。取る間は、ほかの錠を取らず、記録先を破棄しない。作成は、描画先の表の錠を放してから記録先の表の錠を取る
+- 項目は Vulkan の handle を持たない。device を先に破棄した後の記録先の破棄は、表の項目を外すだけ
+
 ## 使う操作
 
 `draw`・`submit_render` などの、記録先を受ける操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令は、どこからも呼ばれない。
@@ -66,6 +73,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `targets_that_differ_in_width_or_height_are_rejected` | 幅だけ・高さだけが違う組 |
 | `a_depth_clear_value_outside_zero_to_one_is_rejected` | 0・1・-0.0 は通り、範囲のすぐ外・無限大・NaN は `InvalidArgument` |
 | `the_table_issues_ids_from_one_and_never_wraps` | 識別子が 1 から続き、尽きたら表を変えずに `None` |
+| `a_dropped_encoder_leaves_the_table` | 捨てた記録先の項目だけが外れ、識別子を使い回さない。hook を外した記録先の項目は残る。表の持ち主を先に手放した後の記録先の破棄も通る |
 
 描画先の表が大きさと深度の設定を返すことは、`backend_vulkan::graphics` の `created_targets_enter_the_table_with_consecutive_ids` が見る。
 
@@ -79,7 +87,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `both_entry_points_record_their_targets_and_clear_values` | 2 つの口の記録先が識別子 1・2 と device の識別子・世代を持ち、表の内容が渡した描画先・消去の値・深度の設定と同じ |
+| `both_entry_points_record_their_targets_and_clear_values` | 2 つの口の記録先が識別子 1・2 と device の識別子・世代を持ち、表の内容が渡した描画先・消去の値・深度の設定と同じ。捨てるごとに表の項目が 1 つずつ減る |
 | `rejected_encoders_hold_the_value_and_take_no_id` | 別の device・破棄した描画先・種類の違い・大きさの違い・0〜1 を外れた深度の消去の値で、記録先が識別子 0 と拒否の値を持ち、表が空のまま。その後に作る記録先の識別子は 1。識別子が尽きたら `BackendFailure` で、表に足さない |
-| `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄でき、`submit_render` は `Unsupported` |
+| `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。`submit_render` は `Unsupported` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
 | `after_a_simulated_loss_both_entry_points_hold_device_lost` | 模擬のロストの後は、2 つの口とも `DeviceLost` を持つ記録先を返し、表に足さない（feature `fault-injection`） |

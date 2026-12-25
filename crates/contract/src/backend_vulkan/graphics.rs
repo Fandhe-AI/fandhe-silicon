@@ -996,6 +996,7 @@ impl GraphicsOps for VulkanDevice {
         Err(unsupported("begin_pipeline_statistics_query"))
     }
 
+    /// 何も投入せず `Unsupported` を返す。値で受けた記録先はここで破棄し、記録先の表の項目も外れる。
     fn submit_render(
         &self,
         _encoder: RenderEncoder,
