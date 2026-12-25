@@ -111,6 +111,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 | adapter が 0 件 | 空の列の `Ok` |
 
 `errors` に入るのは列挙の失敗だけで、作成の失敗は `backend_errors` が返す。
+部品の警告は失敗に数えず、その背後実装の種類を出どころとする `Warning` として `messages` に載る。
 
 選択（`request_adapter_then`・`SyncInstance::request_adapter`）は、次の順に候補を絞り、残った先頭を返す。
 
@@ -136,6 +137,7 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 | `partial_enumeration_failure_returns_the_rest_and_the_reason`（`sync-request`） | 残りの adapter と失敗の 1 件。作成の失敗は混ざらない |
 | `total_enumeration_failure_reports_every_reason`（`sync-request`） | 理由が並ぶ `DeviceUnavailable` |
 | `zero_adapters_is_an_empty_list`（`sync-request`） | 0 件は空の列 |
+| `bundled_tests::the_reason_of_an_unlisted_adapter_is_a_warning`（`backend-gl`・`sync-request`） | GL の部品の警告が `messages` に載り、`errors` は空 |
 | `each_stage_reports_its_own_miss_and_phrase` | 段ごとの句 |
 | `each_stage_has_its_own_single_backend_failure` | 背後実装が 1 つのときの段ごとの失敗の値 |
 | `fallback_and_surface_stages_keep_the_matching_candidates` | 種別 `Cpu` と表示先に合う候補だけが残り、その先頭が選ばれる |
