@@ -23,7 +23,7 @@ use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputK
 
 use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
 #[cfg(feature = "graphics")]
-use super::render_pipeline::RenderPipelineObjects;
+use super::render_pipeline::{RenderFacts, RenderPipelineObjects};
 use super::{BACKEND, VulkanDevice};
 
 /// 失敗の値に載せる操作の名前。
@@ -868,6 +868,12 @@ impl PipelineTable {
     pub(super) fn insert_render(&mut self, id: u64, objects: RenderPipelineObjects) {
         self.last_id = id;
         self.render.insert(id, objects);
+    }
+
+    /// 識別子の描画パイプラインの、描画の記録が照らす値。表に無ければ `None`。
+    #[cfg(feature = "graphics")]
+    pub(super) fn draw_info(&self, id: u64) -> Option<(vk::Format, &'static RenderFacts)> {
+        self.render.get(&id).map(RenderPipelineObjects::draw_facts)
     }
 
     /// 識別子のパイプラインの `slots` の写しと事実。表に無ければ `None`。

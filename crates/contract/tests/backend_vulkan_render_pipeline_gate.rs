@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映を守る（TASK-871 のポインタ）。
+//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映（TASK-871）と、描画の記録の門（TASK-873）を守る。
 //!
 //! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
 
@@ -122,5 +122,38 @@ fn render_creation_loss_is_settled_after_the_table_lock() {
     assert!(
         close < settle,
         "the loss must be settled after the lock block"
+    );
+}
+
+/// 描画の記録の門が、表の引きより前にあり、単体試験のほかのビルドで `Unsupported` を返すことを、ソースの行で守る。
+#[test]
+fn draw_recording_gate_precedes_every_lookup() {
+    const ENCODER: &str = include_str!("../src/backend_vulkan/render_encoder.rs");
+    let lines = trimmed_lines(ENCODER);
+    let gate = [
+        "if !compute::PIPELINE_CREATION_ENABLED {",
+        "return Err(unsupported(op));",
+        "}",
+    ];
+    let branches: Vec<usize> = lines
+        .windows(gate.len())
+        .enumerate()
+        .filter(|(_, window)| *window == gate)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(branches.len(), 1, "expected exactly one gate");
+    // 表の引きのうち最初の、記録先の表より前。
+    let lookup = lines
+        .iter()
+        .position(|line| line.contains(".renders"))
+        .expect("the first table lookup");
+    assert!(
+        branches[0] + gate.len() <= lookup,
+        "the gate must come first"
+    );
+    assert_eq!(
+        ENCODER.matches("cfg!(test)").count(),
+        0,
+        "the gate value must come from compute.rs"
     );
 }

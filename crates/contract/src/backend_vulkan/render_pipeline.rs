@@ -21,10 +21,10 @@ use super::compute::{
 use super::{BACKEND, VulkanDevice};
 
 /// pipeline layout に持たせる頂点の段の push constant の範囲のバイト数。
-const RENDER_PUSH_CONSTANT_CAPACITY: u32 = 64;
+pub(super) const RENDER_PUSH_CONSTANT_CAPACITY: u32 = 64;
 
 /// 1 つの描画パイプラインの記述子 pool が持つ記述子セットの数（`maxSets`）。
-const RENDER_DESC_SET_CAPACITY: u32 = 32;
+pub(super) const RENDER_DESC_SET_CAPACITY: u32 = 32;
 
 /// 門が通す頂点の語の列。束縛 0 の `vec4` の列を頂点の番号で読んで、定数の 4×4 の行列を掛けて位置に書く。
 /// storage buffer は番号 0 の 1 個（読むだけ）、定数は 64 バイト。
@@ -130,10 +130,20 @@ pub(super) struct RenderFacts {
     /// 頂点の段が読む storage buffer の番号。
     storage_slots: &'static [u32],
     /// 頂点の段の push constant のバイト数。offset 0 から。0 なら使わない。
-    constant_bytes: u32,
+    pub(super) constant_bytes: u32,
     /// 頂点の段が、番号 0 の storage buffer から 1 頂点について読むバイト数。
     /// シェーダーは頂点の番号の範囲を照らさないので、描画の記録はこの値で頂点の数を照らす。
-    vertex_stride: u64,
+    pub(super) vertex_stride: u64,
+}
+
+/// 試験が、番号 0 の storage buffer だけを持つ事実を組み立てる。
+#[cfg(test)]
+pub(super) fn test_facts(constant_bytes: u32, vertex_stride: u64) -> RenderFacts {
+    RenderFacts {
+        storage_slots: &[0],
+        constant_bytes,
+        vertex_stride,
+    }
 }
 
 /// 門が通す組 1 件の、2 つの段の語の列と入口名、使う資源。
@@ -499,7 +509,7 @@ struct GraphicsPipelineSpec<'a> {
 }
 
 /// 色の描画先の形式。
-static COLOR_FORMATS: [vk::Format; 1] = [vk::Format::R8G8B8A8_UNORM];
+pub(super) static COLOR_FORMATS: [vk::Format; 1] = [vk::Format::R8G8B8A8_UNORM];
 
 /// 描画の記録で決める状態。ほかは作成の時点で固定する。
 static DYNAMIC_STATES: [vk::DynamicState; 5] = [
@@ -646,6 +656,11 @@ pub(super) struct RenderPipelineObjects {
 }
 
 impl RenderPipelineObjects {
+    /// 描画の記録が照らす値。深度の形式（深度なしは `UNDEFINED`）と、頂点の段が使う資源。
+    pub(super) fn draw_facts(&self) -> (vk::Format, &'static RenderFacts) {
+        (self.depth_format, self.facts)
+    }
+
     /// 作ったのと逆の順に破棄する。使う投入が残っていないときに、表から外した値で呼ぶ。
     pub(super) fn release(self, calls: &impl PipelineCalls) {
         calls.destroy_descriptor_pool(self.pool);

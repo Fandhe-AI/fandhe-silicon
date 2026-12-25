@@ -1,23 +1,48 @@
-//! Vulkan の描画の記録先の作成（TASK-872 のポインタ。説明は `docs/vulkan-render-encoder.md`）。
+//! Vulkan の描画の記録先の作成と、描画の記録（TASK-872・TASK-873 のポインタ。説明は `docs/vulkan-render-encoder.md`）。
 //!
-//! 描画先を照らし、描画先の識別子と消去の値を device の記録先の表に入れる。command buffer は作らず、下位の API を呼ばない。
+//! 作成は、描画先を照らし、描画先の識別子と消去の値を device の記録先の表に入れる。描画は、引数を照らし、記録先の項目に
+//! 描画の内容を足す。どちらも command buffer を作らず、描画の下位の API を呼ばない（ロストの確認は fence の状態を取得することがある）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ash::vk;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
+use fandhe_silicon_core::execution::{
+    __BackendSharedEncoderCloser, ConstantBinding, PipelineHandle,
+};
 use fandhe_silicon_core::graphics::{DepthConfig, RenderEncoder};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, UsageRole};
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
-use super::{BACKEND, VulkanDevice};
+use super::render_pipeline::{
+    COLOR_FORMATS, RENDER_DESC_SET_CAPACITY, RENDER_PUSH_CONSTANT_CAPACITY, RenderFacts,
+};
+use super::{
+    BACKEND, RecordedBuffer, VulkanDevice, check_transfer_operand, check_transfer_usage, compute,
+    unsupported,
+};
 
 /// `create_render_encoder` の消去の色。
 pub(super) const DEFAULT_CLEAR_COLOR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 
+/// 頂点の定数の連結を置く大きさ。
+const CONSTANT_STORAGE: usize = RENDER_PUSH_CONSTANT_CAPACITY as usize;
+
+/// 定数の長さの整列。
+const CONSTANT_ALIGN: usize = 4;
+
+/// 定数の `slot` の上限。
+const MAX_CONSTANT_SLOT: u32 = 30;
+
+/// 頂点バッファの番号。定数の `slot` には使えない。
+const VERTEX_BUFFER_SLOT: u32 = 0;
+
 /// 描画先の表から引く、照らしに使う値。`depth` は深度の描画先だけが持つ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct TargetFacts {
+    /// `vk::Format` の値。`Format` は `Debug` を持たないので整数で持つ。
+    pub(super) format: i32,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) depth: Option<DepthConfig>,
@@ -54,15 +79,43 @@ impl RecordedTarget {
 #[cfg_attr(not(test), allow(dead_code))]
 struct RenderRecord {
     color: RecordedTarget,
+    /// 色の描画先の `vk::Format` の値。
+    color_format: i32,
     clear_color: [f32; 4],
     depth: Option<(RecordedTarget, DepthConfig)>,
+}
+
+/// 頂点の段の定数を連結したもの。先頭の `len` バイトだけが値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DrawConstants {
+    bytes: [u8; CONSTANT_STORAGE],
+    len: usize,
+}
+
+/// 記録した描画 1 回分。インデックスなし。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct DrawRecord {
+    pipeline: u64,
+    vertex_buffer: RecordedBuffer,
+    vertex_count: u32,
+    constants: DrawConstants,
+}
+
+/// 開いている記録先 1 つ。
+struct OpenEncoder {
+    record: RenderRecord,
+    /// 呼んだ順の描画。
+    draws: Vec<DrawRecord>,
+    /// `draws` が使う（パイプライン, 頂点バッファ）の組。上限の数え上げが、描画の回数に比例しないように持つ。
+    pairs: BTreeSet<(u64, u64)>,
 }
 
 /// 記録先の表の中身。識別子は 1 から払い出し、項目を外した後も再利用しない。
 #[derive(Default)]
 struct RenderTable {
     last_id: u64,
-    map: BTreeMap<u64, RenderRecord>,
+    map: BTreeMap<u64, OpenEncoder>,
 }
 
 impl RenderTable {
@@ -70,14 +123,152 @@ impl RenderTable {
     fn insert(&mut self, record: RenderRecord) -> Option<u64> {
         let id = self.last_id.checked_add(1)?;
         self.last_id = id;
-        self.map.insert(id, record);
+        let entry = OpenEncoder {
+            record,
+            draws: Vec::new(),
+            pairs: BTreeSet::new(),
+        };
+        self.map.insert(id, entry);
         Some(id)
     }
+
+    /// 記録先 `encoder` に描画を足す。`encoder` が無ければ `InvalidArgument`。
+    ///
+    /// 開いている全部の記録先で、`draw` のパイプラインが使う別々の頂点バッファが、この描画を足すと
+    /// `RENDER_DESC_SET_CAPACITY` を超えるときは `CapacityExceeded`。組は描画パイプラインの記述子セット 1 つに当たる。
+    /// 数は表から導くので、記録先が表から外れるとその分も消える。
+    fn push_draw(
+        &mut self,
+        op: &'static str,
+        encoder: u64,
+        draw: DrawRecord,
+    ) -> Result<(), ContractError> {
+        let buffer = draw.vertex_buffer.buffer_id;
+        let used: BTreeSet<u64> = self
+            .map
+            .values()
+            .flat_map(|entry| {
+                entry
+                    .pairs
+                    .range((draw.pipeline, 0)..=(draw.pipeline, u64::MAX))
+            })
+            .map(|&(_, buffer)| buffer)
+            .collect();
+        let full = u32::try_from(used.len()).map_or(true, |used| used >= RENDER_DESC_SET_CAPACITY);
+        let Some(entry) = self.map.get_mut(&encoder) else {
+            return Err(unknown(op, "RenderEncoder"));
+        };
+        if full && !used.contains(&buffer) {
+            return Err(ContractError::CapacityExceeded {
+                op,
+                backend: BACKEND,
+                capacity: RENDER_DESC_SET_CAPACITY,
+            });
+        }
+        entry.draws.push(draw);
+        entry.pairs.insert((draw.pipeline, buffer));
+        Ok(())
+    }
+}
+
+/// 表に無い値を表す値。`kind` はハンドルの型の名前。
+fn unknown(op: &str, kind: &str) -> ContractError {
+    ContractError::InvalidArgument(format!("{op}: {kind} is not in this device's table"))
+}
+
+/// 定数を `slot` の昇順に並べて連結する。渡した順に 1 件ずつ、`slot` が上限を超える、頂点バッファの番号、前の件と同じ、
+/// 長さ 0、長さが 4 の倍数でない、の順に照らし、次に長さの合計が push constant の大きさを超えないことを照らす。
+fn join_constants(op: &str, constants: &[(u32, &[u8])]) -> Result<DrawConstants, ContractError> {
+    let invalid = |cause: String| ContractError::InvalidArgument(format!("{op}: {cause}"));
+    let mut seen = BTreeSet::new();
+    for &(slot, bytes) in constants {
+        let cause = if slot > MAX_CONSTANT_SLOT {
+            format!("constant slot {slot} exceeds the maximum slot")
+        } else if slot == VERTEX_BUFFER_SLOT {
+            format!("constant slot {slot} overlaps the vertex buffer slot")
+        } else if !seen.insert(slot) {
+            format!("duplicate constant slot {slot}")
+        } else if bytes.is_empty() {
+            format!("constant slot {slot} is empty")
+        } else if !bytes.len().is_multiple_of(CONSTANT_ALIGN) {
+            format!("constant slot {slot} length is not a multiple of {CONSTANT_ALIGN}")
+        } else {
+            continue;
+        };
+        return Err(invalid(cause));
+    }
+    let total = constants
+        .iter()
+        .try_fold(0_usize, |total, (_, bytes)| total.checked_add(bytes.len()))
+        .filter(|&total| total <= CONSTANT_STORAGE)
+        .ok_or_else(|| {
+            invalid(format!(
+                "constants exceed the {CONSTANT_STORAGE} bytes of the push constant range"
+            ))
+        })?;
+    let mut ordered = constants.to_vec();
+    ordered.sort_by_key(|(slot, _)| *slot);
+    let mut joined = DrawConstants {
+        bytes: [0; CONSTANT_STORAGE],
+        len: total,
+    };
+    let parts = ordered.iter().flat_map(|(_, bytes)| bytes.iter());
+    for (dst, src) in joined.bytes.iter_mut().zip(parts) {
+        *dst = *src;
+    }
+    Ok(joined)
+}
+
+/// 定数の合計がシェーダーの使うバイト数以上で、頂点の数 × 1 頂点のバイト数が頂点バッファの長さ以下であることを照らす。
+///
+/// 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、後ろの照らしが、頂点バッファを超える読みを止める。
+fn check_draw_sizes(
+    op: &str,
+    facts: &RenderFacts,
+    constants: &DrawConstants,
+    vertex_count: u32,
+    buffer_len: u64,
+) -> Result<(), ContractError> {
+    let invalid = |cause: String| ContractError::InvalidArgument(format!("{op}: {cause}"));
+    let needed_constants = facts.constant_bytes;
+    if u32::try_from(constants.len).is_ok_and(|len| len < needed_constants) {
+        return Err(invalid(format!(
+            "constants total {} bytes is less than the {needed_constants} bytes the shader uses",
+            constants.len
+        )));
+    }
+    let needed = u64::from(vertex_count).checked_mul(facts.vertex_stride);
+    if needed.is_none_or(|needed| needed > buffer_len) {
+        return Err(invalid(format!(
+            "vertex count {vertex_count} exceeds the vertex buffer length {buffer_len}"
+        )));
+    }
+    Ok(())
+}
+
+/// パイプラインの色の形式と深度の有無が、記録先の描画先と合うことを照らす。
+fn check_draw_formats(
+    op: &str,
+    record: &RenderRecord,
+    depth_format: vk::Format,
+) -> Result<(), ContractError> {
+    let invalid = |cause: &str| ContractError::InvalidArgument(format!("{op}: {cause}"));
+    if record.color_format != COLOR_FORMATS[0].as_raw() {
+        return Err(invalid(
+            "the color render target format does not match the pipeline",
+        ));
+    }
+    if record.depth.is_some() != (depth_format != vk::Format::UNDEFINED) {
+        return Err(invalid(
+            "the depth render target does not match the pipeline",
+        ));
+    }
+    Ok(())
 }
 
 /// device が持つ、開いている記録先の表。`RenderEncoder` の破棄の hook を兼ねる。
 ///
-/// 錠は項目の挿入と削除の間だけ取り、持つ間はほかの錠を取らず、記録先を破棄しない。記録先をどの錠の中で破棄しても待ち合わない。
+/// 錠は項目の挿入・削除と、描画を足すときの数え上げの間だけ取り、持つ間はほかの錠を取らず、記録先を破棄しない。記録先をどの錠の中で破棄しても待ち合わない。
 /// 項目は Vulkan の handle を持たないので、device の破棄の後に記録先を破棄してもよい。
 #[derive(Default)]
 pub(super) struct OpenRenderEncoders {
@@ -161,9 +352,15 @@ fn plan_record(
     };
     Ok(RenderRecord {
         color: RecordedTarget::of(request.color),
+        color_format: color.format,
         clear_color: request.clear_color,
         depth,
     })
+}
+
+/// 頂点バッファの用途に `STORAGE` があることを照らす。
+fn check_vertex_usage(op: &str, usage: BufferUsage) -> Result<(), ContractError> {
+    check_transfer_usage(op, usage, UsageRole::StorageBinding)
 }
 
 impl VulkanDevice {
@@ -172,6 +369,82 @@ impl VulkanDevice {
         self.open_render_encoder(request).unwrap_or_else(|error| {
             RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
         })
+    }
+
+    /// `draw`・`draw_ex` の本体。引数を照らし、記録先の項目に描画を足す。描画の下位の API は呼ばない（最初のロストの確認は
+    /// fence の状態を取得することがある）。
+    ///
+    /// 照らす順は、ロスト、生成の門、3 つの値の device の識別子、記録先が持つ拒否の値、記録先・パイプライン・頂点バッファの
+    /// 表、頂点バッファの用途、定数、大きさ、描画先の形式、パイプラインが使う頂点バッファの数。表の錠は 1 つずつ取る。
+    /// 失敗したときは表を変えず、記録先は使える。
+    pub(super) fn record_draw(
+        &self,
+        op: &'static str,
+        encoder: &mut RenderEncoder,
+        pipeline: &PipelineHandle,
+        vertex_buffer: &BufferHandle,
+        vertex_count: u32,
+        constants: &[ConstantBinding<'_>],
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if !compute::PIPELINE_CREATION_ENABLED {
+            return Err(unsupported(op));
+        }
+        if [
+            encoder.__backend_device_id(),
+            pipeline.__backend_device_id(),
+            vertex_buffer.__backend_device_id(),
+        ]
+        .iter()
+        .any(|&id| id != self.id)
+        {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if let Some(rejected) = encoder.__backend_rejected() {
+            return Err(rejected.clone());
+        }
+        let record = self
+            .renders
+            .lock()
+            .map
+            .get(&encoder.__backend_id())
+            .map(|entry| entry.record)
+            .ok_or_else(|| unknown(op, "RenderEncoder"))?;
+        let (depth_format, facts) = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .draw_info(pipeline.__backend_id())
+            .ok_or_else(|| unknown(op, "PipelineHandle"))?;
+        let buffer = {
+            let buffers = self.lock();
+            let operand = self.transfer_operand(&buffers, vertex_buffer);
+            if !operand.generation_current {
+                return Err(ContractError::InvalidArgument(format!(
+                    "{op}: BufferHandle generation does not match this device"
+                )));
+            }
+            // device の識別子は上で照らしたので、ここで当たるのは表と大きさ。
+            check_transfer_operand(operand).map_err(|_| unknown(op, "BufferHandle"))?
+        };
+        // 頂点は storage buffer として読む。
+        check_vertex_usage(op, buffer.usage)?;
+        let constants: Vec<(u32, &[u8])> = constants.iter().map(|c| (c.slot, c.bytes)).collect();
+        let constants = join_constants(op, &constants)?;
+        check_draw_sizes(op, facts, &constants, vertex_count, buffer.allocation_len)?;
+        check_draw_formats(op, &record, depth_format)?;
+        let draw = DrawRecord {
+            pipeline: pipeline.__backend_id(),
+            vertex_buffer: RecordedBuffer {
+                buffer_id: buffer.buffer_id,
+                generation: buffer.generation,
+            },
+            vertex_count,
+            constants,
+        };
+        self.renders
+            .lock()
+            .push_draw(op, encoder.__backend_id(), draw)
     }
 
     /// ロスト、描画先の順に照らし、記録先を表に入れて返す。描画先の表の錠は、記録先の表の錠を取る前に放す。
@@ -203,6 +476,7 @@ mod tests {
     use super::*;
 
     const OP: &str = "op";
+    const FORMAT: i32 = vk::Format::R8G8B8A8_UNORM.as_raw();
     const DEVICE: u64 = 3;
     const GENERATION: u64 = 5;
     const CLEAR: [f32; 4] = [1.0, 0.5, 0.0, 0.25];
@@ -240,6 +514,7 @@ mod tests {
             }
         };
         (generation == GENERATION).then_some(TargetFacts {
+            format: FORMAT,
             width,
             height,
             depth,
@@ -280,6 +555,7 @@ mod tests {
             plan(&handle(2), None),
             Ok(RenderRecord {
                 color: recorded(2),
+                color_format: FORMAT,
                 clear_color: CLEAR,
                 depth: None,
             })
@@ -288,6 +564,7 @@ mod tests {
             plan(&handle(1), Some(&handle(3))),
             Ok(RenderRecord {
                 color: recorded(1),
+                color_format: FORMAT,
                 clear_color: CLEAR,
                 depth: Some((recorded(3), config(0.5))),
             })
@@ -390,6 +667,153 @@ mod tests {
         assert_eq!(table.map.keys().copied().collect::<Vec<_>>(), [1, 2]);
     }
 
+    fn draw(pipeline: u64, buffer: u64) -> DrawRecord {
+        DrawRecord {
+            pipeline,
+            vertex_buffer: RecordedBuffer {
+                buffer_id: buffer,
+                generation: GENERATION,
+            },
+            vertex_count: 3,
+            constants: join_constants(OP, &[]).expect("no constants"),
+        }
+    }
+
+    #[test]
+    fn constants_are_joined_in_slot_order() {
+        let joined = join_constants(OP, &[(2, &[9, 10, 11, 12]), (1, &[1, 2, 3, 4, 5, 6, 7, 8])])
+            .expect("join");
+        assert_eq!(joined.len, 12);
+        assert_eq!(joined.bytes[..12], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(joined.bytes[12..], [0; CONSTANT_STORAGE - 12]);
+        assert_eq!(join_constants(OP, &[]).map(|joined| joined.len), Ok(0));
+        assert_eq!(
+            join_constants(OP, &[(30, &[7; 64])]).map(|joined| (joined.len, joined.bytes)),
+            Ok((64, [7; 64]))
+        );
+    }
+
+    #[test]
+    fn malformed_constants_are_rejected_in_argument_order() {
+        let four: &[u8] = &[0; 4];
+        type Constants<'a> = &'a [(u32, &'a [u8])];
+        let cases: [(Constants<'_>, &str); 8] = [
+            (&[(31, four)], "constant slot 31 exceeds the maximum slot"),
+            (
+                &[(0, four)],
+                "constant slot 0 overlaps the vertex buffer slot",
+            ),
+            (&[(1, four), (1, four)], "duplicate constant slot 1"),
+            (&[(1, &[])], "constant slot 1 is empty"),
+            (
+                &[(1, &[0; 6])],
+                "constant slot 1 length is not a multiple of 4",
+            ),
+            (&[(1, &[]), (0, four)], "constant slot 1 is empty"),
+            (
+                &[(1, &[0; 68])],
+                "constants exceed the 64 bytes of the push constant range",
+            ),
+            (
+                &[(1, &[0; 32]), (2, &[0; 36])],
+                "constants exceed the 64 bytes of the push constant range",
+            ),
+        ];
+        for (constants, cause) in cases {
+            assert_eq!(join_constants(OP, constants), Err(rejected(cause)));
+        }
+    }
+
+    #[test]
+    fn vertex_count_and_constant_bytes_are_bounded_by_the_shader() {
+        let facts = |constant_bytes| super::super::render_pipeline::test_facts(constant_bytes, 16);
+        let joined = |len: usize| join_constants(OP, &[(1, &vec![0; len])]).expect("join");
+        let none = join_constants(OP, &[]).expect("join");
+        assert_eq!(check_draw_sizes(OP, &facts(0), &none, 3, 48), Ok(()));
+        assert_eq!(check_draw_sizes(OP, &facts(0), &none, 0, 0), Ok(()));
+        assert_eq!(check_draw_sizes(OP, &facts(64), &joined(64), 3, 48), Ok(()));
+        assert_eq!(
+            check_draw_sizes(OP, &facts(64), &joined(60), 3, 48),
+            Err(rejected(
+                "constants total 60 bytes is less than the 64 bytes the shader uses"
+            ))
+        );
+        assert_eq!(
+            check_draw_sizes(OP, &facts(0), &none, 3, 47),
+            Err(rejected(
+                "vertex count 3 exceeds the vertex buffer length 47"
+            ))
+        );
+        // `u32` の上端でも、頂点の数とバイト数の積は回り込まない。
+        assert!(check_draw_sizes(OP, &facts(0), &none, u32::MAX, u64::from(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn the_target_formats_must_match_the_pipeline() {
+        let color = plan(&handle(1), None).unwrap();
+        let paired = plan(&handle(1), Some(&handle(3))).unwrap();
+        let none = vk::Format::UNDEFINED;
+        let depth = vk::Format::D32_SFLOAT;
+        assert_eq!(check_draw_formats(OP, &color, none), Ok(()));
+        assert_eq!(check_draw_formats(OP, &paired, depth), Ok(()));
+        let wrong_depth = Err(rejected(
+            "the depth render target does not match the pipeline",
+        ));
+        assert_eq!(check_draw_formats(OP, &color, depth), wrong_depth);
+        assert_eq!(check_draw_formats(OP, &paired, none), wrong_depth);
+        for format in [vk::Format::B8G8R8A8_UNORM, vk::Format::R32G32B32A32_SFLOAT] {
+            let color_format = format.as_raw();
+            let record = RenderRecord {
+                color_format,
+                ..color
+            };
+            assert_eq!(
+                check_draw_formats(OP, &record, none),
+                Err(rejected(
+                    "the color render target format does not match the pipeline"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn the_vertex_buffer_needs_the_storage_usage() {
+        assert_eq!(check_vertex_usage(OP, BufferUsage::STORAGE), Ok(()));
+        assert!(check_vertex_usage(OP, BufferUsage::VERTEX).is_err());
+    }
+
+    /// 上限は、開いている全部の記録先で、パイプラインごとの別々の頂点バッファを数える。
+    #[test]
+    fn a_pipeline_holds_at_most_the_capacity_of_vertex_buffers() {
+        let record = plan(&handle(1), None).unwrap();
+        let mut table = RenderTable::default();
+        let first = table.insert(record).unwrap();
+        let second = table.insert(record).unwrap();
+        let capacity = u64::from(RENDER_DESC_SET_CAPACITY);
+        for buffer in 0..capacity {
+            let encoder = if buffer % 2 == 0 { first } else { second };
+            assert_eq!(table.push_draw(OP, encoder, draw(1, buffer)), Ok(()));
+        }
+        let full = Err(ContractError::CapacityExceeded {
+            op: OP,
+            backend: BACKEND,
+            capacity: RENDER_DESC_SET_CAPACITY,
+        });
+        assert_eq!(table.push_draw(OP, first, draw(1, capacity)), full);
+        assert_eq!(table.map[&first].draws.len(), 16);
+        // 使っている組は、どの記録先からも足せる。ほかのパイプラインは別に数える。
+        assert_eq!(table.push_draw(OP, first, draw(1, 1)), Ok(()));
+        assert_eq!(table.push_draw(OP, first, draw(2, capacity)), Ok(()));
+        assert_eq!(table.map[&first].draws.len(), 18);
+        // 記録先が表から外れると、その分の数も消える。
+        table.map.remove(&second);
+        assert_eq!(table.push_draw(OP, first, draw(1, capacity)), Ok(()));
+        assert_eq!(
+            table.push_draw(OP, second, draw(1, 0)),
+            Err(rejected("RenderEncoder is not in this device's table"))
+        );
+    }
+
     /// 記録先を捨てると、その記録先の項目だけが表から外れ、識別子は使い回さない。hook を外した記録先は項目を残す。
     #[test]
     fn a_dropped_encoder_leaves_the_table() {
@@ -477,7 +901,7 @@ mod device_tests {
             .lock()
             .map
             .get(&encoder.__backend_id())
-            .copied()
+            .map(|entry| entry.record)
     }
 
     /// 拒んだ記録先の形（識別子 0・自分の device）を照らし、持つ値を返す。
@@ -505,6 +929,7 @@ mod device_tests {
             record(&device, &first),
             Some(RenderRecord {
                 color: RecordedTarget::of(&single),
+                color_format: vk::Format::R8G8B8A8_UNORM.as_raw(),
                 clear_color: [0.02, 0.02, 0.03, 1.0],
                 depth: None,
             })
@@ -513,6 +938,7 @@ mod device_tests {
             record(&device, &second),
             Some(RenderRecord {
                 color: RecordedTarget::of(&paired),
+                color_format: vk::Format::R8G8B8A8_UNORM.as_raw(),
                 clear_color: CLEAR,
                 depth: Some((RecordedTarget::of(&depth), config(0.25))),
             })

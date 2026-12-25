@@ -82,7 +82,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### ほかの操作
 
-描画パイプラインの作成の 2 つは、入力を照らしてから返す（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。記録先の作成の 2 つは、描画先を照らして記録先を作る（[vulkan-render-encoder.md](vulkan-render-encoder.md)）。
+描画パイプラインの作成の 2 つは、入力を照らしてから返す（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。`draw`・`draw_ex` は引数を照らして記録先に描画を覚える（[vulkan-render-encoder.md](vulkan-render-encoder.md)）。`Result` を返すほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。記録先の作成の 2 つは、描画先を照らして記録先を作る（同）。
 
 ### 確かめ方
 

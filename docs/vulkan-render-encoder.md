@@ -44,7 +44,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 描画先 | 色の世代と識別子 | 色と深度の世代と識別子 |
 
 - 識別子は device ごとに 1 から増え、再利用しない
-- Vulkan の command buffer は作らず、下位の API を呼ばない
+- Vulkan の command buffer は作らず、描画の下位の API を呼ばない（ロストの確認は fence の状態を取得することがある）
 - 記録先は描画先の寿命を延ばさない。`destroy_offscreen_target` は、記録先が指す描画先もその場で解放する
 
 ## 記録先の破棄
@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 使う操作
 
-`draw`・`submit_render` などの、記録先を受ける操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令は、どこからも呼ばれない。
+`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
 
 ## device に触らない試験
 
