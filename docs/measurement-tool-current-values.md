@@ -144,6 +144,14 @@
 | ------ | --------------- | ------ |
 | B2 の `record.rs`（24 件） | t13b と子の入口の 2 件を外した（今の `record.rs` は 25 件が通過・ignore 0 件）。`write_new` の mode は作った直後の記述子で 0o022 を外す `strip_group_other_write` に移り、単体試験 `strip_group_other_write_clears_bits_without_loosening`（`src/record.rs`）が確かめる | `cargo test --manifest-path measure/Cargo.toml -p measure-perf` |
 
+## 今の値の補い（base c7a1954c）
+
+記録時点の表と既存の節は書き換えない。以下は今の形。
+
+| 表の行 | 前の値 → 今の値 | 確かめ |
+| ------ | --------------- | ------ |
+| [measurement-tool](measurement-tool.md) の「性能を測る道具」 | 時間を測る標準ライブラリの型の使用は `baseline-wgpu/` に無い → `baseline-wgpu/crates/gemm-arm/src/device.rs` にもある（繰り返しの入口の時間） | `grep -rln -e Instant -e 'std::time' baseline-wgpu/crates/*/src`（`device.rs` だけが返る） |
+
 ## probe の JSON から環境の断面を作る部品（TASK-2950・Issue #8488）
 
 `measure-perf` に、`scripts/metal-session.sh probe` の標準出力のバイト列から `EnvSnapshot` を作る `probe`（`measure/crates/perf/src/probe.rs`・外部依存は増えない）を足した。OS に依らず、probe を起動する処理は持たない。

@@ -16,6 +16,8 @@
 | 回の流れ | `measure/crates/gemm-perf/src/session.rs`・`src/rowfile.rs`（行の記録） |
 | 所要時間の見積もり | `measure/crates/gemm-perf/src/estimate.rs` |
 | 記録と集計 | `measure/crates/gemm-perf/src/runrecord.rs`・`src/judge.rs`・`src/finished.rs`（完了した回の読み） |
+| g1・g2 の入口 | `baseline-wgpu/crates/gemm-arm/src/device.rs`（`run_g1_perf`）・`src/bridge.rs`（`run_g2_perf`） |
+| 同じく試験 | `baseline-wgpu/crates/gemm-arm/tests/perf_request.rs`・`tests/perf_external.rs`（device が要る） |
 
 ## 1 セルの枠
 
@@ -272,9 +274,42 @@ run の値は、計測の投入の時間の中央値（1/4 ns の整数）。腕
 | 出力 | `only_two_ratios_are_rendered`・`ratio_is_rounded_with_integers`・`rendered_line_has_no_class_words` |
 | 回の読み | `unfinished_session_is_rejected`・`incomplete_gate_log_is_rejected`・`two_sessions_are_judged_together`・`files_that_differ_from_the_plan_are_rejected`・`judge_command_needs_its_arguments` |
 
+## g1・g2 の入口
+
+`run_g1_perf`（safe。検査ありのシェーダーの作成）と `run_g2_perf`（`unsafe fn`。検査を外したシェーダーの作成。呼び出し側の条件は rustdoc の `# Safety`）は、枠に渡す `g1`・`g2` の腕。
+実行時に受ける WGSL の用意を 1 回だけして `PerfCounts::total()` 回投入し、`PerfSeries` を返す。
+
+門の入口（`run_g1`・`run_g2`）との違いは次の 2 点。
+
+- 検証レイヤーを求めない
+- 投入が 1 回でなく `total()` 回で、C の読み戻しは全部の投入の後に 1 回（最後の投入の出力だけを読む）
+
+断る順は、腕（`WrongArm`）、入力の種類（`InputMismatch`）、入力の長さ（`LengthMismatch`）、ソースの受け取り（`Source`）、device の要求。アダプタの backend が Metal でなければ `NoAdapter`。
+検証・確保の失敗と未捕捉のエラーは `Validation`、完了待ちと読み戻しの失敗は `Readback`。
+
+| 欄 | 区間 |
+| -- | ---- |
+| `encode_ns` | command encoder の作成の直前から、`submit` の直前まで |
+| `submit_complete_ns` | `submit` の直前から、完了待ちの戻りの直後まで |
+| `gpu_ns` | `None` |
+| `readback_ns` | 写しの command encoder の作成の直前から、f32 の列を読み出すまで |
+
+パイプライン・バッファ・束縛の作成と入力の書き込みの完了は、どの区間にも入らない。`device_name` はアダプタの名前、`kernel_sha256` は流したソースの sha256。
+
+`tests/perf_external.rs` は ignore の属性付きの `perf_external_cell` の 1 本で、`run_perf_selected_from_env` に選んだビルドの種類を渡し、選ばれたセルを `g1` か `g2` の入口で流す。
+枠が `Err` を返せば（セルが未選択の場合を含む）失敗する。`T1` の外れでは失敗しない。
+
+| 振る舞い | 対応する試験（`tests/perf_request.rs`） |
+| -------- | ------------------------------------- |
+| 別の腕のセルは `WrongArm` | `perf_entry_rejects_other_arms` |
+| 入力の種類の違いは `InputMismatch`、別の行の長さは `LengthMismatch` | `perf_entry_rejects_mismatched_inputs` |
+| 門の入口は検証レイヤーを求める | `gate_entry_still_requires_the_validation_layer` |
+| カーネルの設定が無ければ、device を作る前に `Source` | `missing_kernel_settings_fail_before_the_device` |
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-core --features test-support --test parity_gemm_perf
 cargo test --manifest-path measure/Cargo.toml -p measure-gemm-perf --locked
+cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count --test perf_external --test perf_request
 ```
