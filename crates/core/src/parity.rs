@@ -7,6 +7,7 @@
 //! 数値の入力の表と CPU の参照（非正規化数を保つ・±0 に置き換える）は `numeric_inputs`（TASK-2150）。
 //! 小さな行列積の試験の入力と形の表は `small_matmul_inputs`、CPU の参照は `small_matmul_reference`（TASK-2172）。
 //! ブレンドの式の値の CPU の参照は `blend_reference`（feature `graphics` もあるときだけ。TASK-2236）。
+//! 点・線・三角形の塗る画素の CPU の参照の描画は `raster_reference`（feature `graphics` もあるときだけ。TASK-2222）。
 //! 門の行の形に特殊値の 13 ケースを置いた入力と、流して比べる枠は `gemm_special_inputs`（TASK-1014）。
 //! 行列積の性能の run の 1 セルの枠は `gemm_perf`（TASK-1065）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。
@@ -29,6 +30,8 @@ pub mod gemm_special_inputs;
 pub mod numeric_compare;
 pub mod numeric_inputs;
 pub mod pixel;
+#[cfg(feature = "graphics")]
+pub mod raster_reference;
 pub mod small_matmul_inputs;
 pub mod small_matmul_reference;
 pub mod special_values;
