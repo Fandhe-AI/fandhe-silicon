@@ -1,5 +1,5 @@
 //! 計画の順に子を 1 つずつ起動して、行の前後の環境の断面と子ごとの結果を残す回の流れ。
-//! spec TASK-1065 のポインタ。流す前の確かめ・止まる理由・出すファイルは `docs/gemm-perf.md`。
+//! spec TASK-1065 のポインタ。流す前の確かめ・止まる理由・出すファイルは `docs/gemm-perf-session.md`。
 //!
 //! - 流す前の確かめが全部通るまで、子も probe も起動しない。
 //! - 子を起動した後の異常は、その場で全体を止めて `perf/stopped.json` を残す。流し直さない。
@@ -204,7 +204,7 @@ fn run_id(prefix: &str, process: &PlannedProcess) -> String {
     format!("{prefix}-{}-r{}", process.cell.id(), process.arm_run)
 }
 
-/// 流す前の確かめ。順は `docs/gemm-perf.md` の「流す前の確かめ」。
+/// 流す前の確かめ。順は `docs/gemm-perf-session.md` の「流す前の確かめ」。
 fn prepare(config: &SessionConfig) -> Result<Checked, ToolError> {
     let paths = [
         &config.session_dir,
