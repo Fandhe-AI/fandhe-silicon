@@ -270,6 +270,35 @@ bad "form: machine" 'd["machine"] = "laptop"' "field machine: invalid value"
 bad "form: combination" 'd["machine_combination"] = "metal-node-a"' "field machine_combination: invalid value"
 bad "form: label" 'd["label"] = "maybe"' "field label: invalid value"
 bad "form: body_kind" 'd["body_kind"] = "other"' "field body_kind: invalid value"
+# ---- 検出の結果の記録（detection-summary） ----
+
+# 記入例（metal）の外枠のまま、本体だけを検出の結果の形にする。
+DET='d["body_kind"] = "detection-summary"; d["body"] = {"route": "metal", "limitations": ["same-model-family", "new-means-suites"]}'
+# 外枠を vulkan・cuda の組み合わせにする。
+DET_ENV='e = d["environment"]; del e["xcode_version"], e["metal_toolchain"]; e["driver_version"] = "_unavailable"; e["sdk_versions"] = None; d["machine"] = "node-b"'
+good "detection: metal" "${DET}"
+good "detection: word order is free" "${DET}; d['body']['limitations'].reverse()"
+for r in vulkan cuda; do
+  good "detection: ${r}" "${DET}; ${DET_ENV}; d['machine_combination'] = '${r}-node-b'; d['body']['route'] = '${r}'"
+done
+bad "detection: limitations missing" "${DET}; del d['body']['limitations']" "field body.limitations: missing"
+bad "detection: limitations null" "${DET}; d['body']['limitations'] = None" "field body.limitations: invalid value"
+bad "detection: limitations empty" "${DET}; d['body']['limitations'] = []" "field body.limitations: invalid value"
+bad "detection: limitations string" "${DET}; d['body']['limitations'] = 'same-model-family'" "field body.limitations: invalid value"
+bad "detection: without same-model-family" "${DET}; d['body']['limitations'] = ['new-means-suites']" "field body.limitations: invalid value"
+bad "detection: without new-means-suites" "${DET}; d['body']['limitations'] = ['same-model-family']" "field body.limitations: invalid value"
+bad "detection: duplicated word" "${DET}; d['body']['limitations'] = ['same-model-family', 'same-model-family']" "field body.limitations: invalid value"
+bad "detection: unknown word added" "${DET}; d['body']['limitations'].append('zzz-extra-word')" "field body.limitations: invalid value" "!zzz-extra-word"
+bad "detection: non-string element" "${DET}; d['body']['limitations'] = ['same-model-family', 1]" "field body.limitations: invalid value"
+bad "detection: route missing" "${DET}; del d['body']['route']" "field body.route: missing"
+bad "detection: interop route" "${DET}; d['body']['route'] = 'interop'" "field body.route: invalid value"
+bad "detection: route differs from combination" "${DET}; d['body']['route'] = 'cuda'" "field body.route: differs from machine_combination"
+bad "detection: extra body field" "${DET}; d['body']['zzz-extra-key'] = 1" "1 field(s) not in the table at body" "!zzz-extra-key"
+bad "detection: perf body" 'd["body_kind"] = "detection-summary"' "field body.route: missing" "field body.limitations: missing"
+bad "detection: detection body under perf-samples" "${DET}; d['body_kind'] = 'perf-samples'" "field body.sample_counts: missing"
+sess "detection: eligible in a session" 0 "session: eligible${NL}run 1: eligible" 'pass' "${DET}"
+sess "detection: excluded on battery" 1 "session: eligible${NL}run 1: excluded: power-not-ac" 'pass' "${DET}; d['environment']['before']['power_source'] = 'battery'"
+
 bad "form: time not a date" 'd["started_utc"] = "2000-02-30T00:00:00Z"' "field started_utc: invalid value"
 bad "form: time no Z" 'd["started_utc"] = "2000-01-01T00:00:00"' "field started_utc: invalid value"
 bad "form: sha upper" 'd["evidence"]["output_sha256"] = "A" * 64' "field evidence.output_sha256: invalid value"

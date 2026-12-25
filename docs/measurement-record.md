@@ -30,3 +30,20 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 - [baseline-wgpu](baseline-wgpu.md)
 - [parity-tool](parity-tool.md)
 - [spec-confidentiality](../.claude/rules/spec-confidentiality.md)
+
+## 本体の種類と検出の結果の記録（TASK-1088）
+
+`scripts/perf-record-check.sh` が受ける `body_kind` は `perf-samples` と `detection-summary` の 2 つ。外枠の欄は同じ。
+`detection-summary` は検出の結果の記録で、1 つの経路につき 1 件とする。書き出す道具は本リポにまだ無い。
+
+| `body` の欄 | 値 |
+| ----------- | -- |
+| `route` | `metal`・`vulkan`・`cuda` のどれかで、`machine_combination` の背後実装と同じ。相互運用の経路は受けない |
+| `limitations` | 次の 2 語を 1 回ずつ。順は問わない。欠け・重複・ほかの語は違反 |
+
+| 語 | 指す限界 |
+| -- | -------- |
+| `same-model-family` | 対象・試験・検出の道具を書いた担当が同じ系統のモデルで、共通する見落としは分けられない |
+| `new-means-suites` | 新しい手段（D8・D9）の試験群にも同じ限界が残る |
+
+確かめ方は `make test-perf-record-check`（名前が `detection:` で始まる行）。
