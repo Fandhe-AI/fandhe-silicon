@@ -1,6 +1,6 @@
 //! device を包む型の骨組み（TASK-140 のポインタ）。
 //!
-//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
+//! 包む型は非公開で、`Box<dyn Device>` を 1 つ持つ。`MemoryOps`・`CommandQueue`・`Capabilities` と、計算・テクスチャ・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作（`ops` module）と、feature `graphics` の描画の操作（`graphics` module）の method を
 //! 中の同じ method へ 1 回だけ渡し、`Result` を返す操作が `Err` を返したら、同じ値の複製を `ErrorRouter` の範囲へ写す。
 //! 記録のファイルを渡して包んだときは、その操作 1 つを 1 行で書く（TASK-1422 のポインタ）。呼び手へは値を変えずに返す。`run`・`poll`・`poll_ex` は返す前に、`ErrorRouter` の列に積まれた報告を配る。任意の口は中が `Some` のときだけ包みを返す。届く口は `__backend_scoped`（包む）・`__backend_scoped_with_trace`（記録を付けて包む）・`__backend_with_flags`（旗を持たせる）・`__backend_unscoped`（外側の 1 段を外す）だけ。
 //! 旗を持たせた包みは、WebGPU に無い操作と値を、中の device を呼ばずに `Unsupported` で拒む（`gate` module。TASK-2967 のポインタ）。
@@ -803,6 +803,12 @@ impl Device for ScopedDevice {
         self.inner
             .query_sets()
             .map(|_| self as &dyn crate::query_set::QuerySetOps)
+    }
+
+    fn pipeline_caches(&self) -> Option<&dyn crate::pipeline_cache::PipelineCacheOps> {
+        self.inner
+            .pipeline_caches()
+            .map(|_| self as &dyn crate::pipeline_cache::PipelineCacheOps)
     }
 
     #[cfg(feature = "native-blocking-wait")]

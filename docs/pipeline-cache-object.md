@@ -1,15 +1,31 @@
-# パイプラインのキャッシュのバイト列の封筒の所在（TASK-506）
+# パイプラインのキャッシュの入れ物とバイト列の封筒の所在（TASK-506）
 
-パイプラインのキャッシュのバイト列に付ける封筒と、合わないバイト列を断る理由の型の所在と動きを置く。成果物キャッシュの照合は [artifact-cache-check](artifact-cache-check.md)、保存先の名前は [pipeline-cache-name](pipeline-cache-name.md)、キャッシュキーは [pipeline-cache-key](pipeline-cache-key.md)。
+パイプラインのキャッシュの入れ物と操作、取り出したバイト列に付ける封筒、合わないバイト列を断る理由の型の所在と動きを置く。成果物キャッシュの照合は [artifact-cache-check](artifact-cache-check.md)、保存先の名前は [pipeline-cache-name](pipeline-cache-name.md)、キャッシュキーは [pipeline-cache-key](pipeline-cache-key.md)。
 
 ## 所在
 
 | 項目 | 内容 |
 | ---- | ---- |
 | 実装 | `crates/core/src/pipeline_cache.rs`（feature の条件なし・`unsafe` なし） |
+| 入れ物と記述子 | `fandhe_silicon_core::pipeline_cache::{PipelineCacheHandle, PipelineCacheDescriptor}` |
+| 操作の集まり | `fandhe_silicon_core::pipeline_cache::PipelineCacheOps`。`Device::pipeline_caches()` が返す（既定は `None`） |
+| 渡して作る操作 | `ComputeOps::create_pipeline_reported`。指定は `PipelineCreationOptions`、報告は `CreationReport` |
 | 断る理由の型 | `fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason`（6 値・`#[non_exhaustive]`） |
 | エラーの値 | `ContractError::PipelineCacheRejected { reason }`。`failure_class` は `Initialization`、`ErrorFilter::of` は `Some(Validation)` |
 | 背後実装の側の関数 | `__backend_seal`（付ける）・`__backend_open`（照らして中のデータを返す）。どちらも `#[doc(hidden)]` |
+
+## 入れ物と操作
+
+| 操作 | 動き |
+| ---- | ---- |
+| `PipelineCacheOps::create_cache` | 空の入れ物を作る。値は呼び出し側が持ち、落とすと背後実装の物も手放す |
+| `PipelineCacheOps::pipeline_cache_data` | 中身を封筒の付いたバイト列で返す。取り出す間は `&mut` で占有する |
+| `ComputeOps::create_pipeline_reported` | `PipelineCreationOptions` の `cache` に入れ物があれば使って作り、ハンドルと `CreationReport` を返す。報告の無い欄は `None` |
+
+- `PipelineCacheHandle` は複製できず、`Send`・`Sync` を持たない。`{:?}` は中身を出さない
+- 入れ物を渡さない作成は、入れ物を使わない。device は入れ物を持たない
+- 既定の `create_pipeline_reported` は、入れ物の無い指定なら `create_pipeline` を 1 回呼んで報告の無い値を添え、入れ物のある指定なら作らずに `UnsupportedExtensionDefault` を返す
+- `STRICT_WEBGPU_COMPLIANCE` の旗を持たせた device では、入れ物を作る・取り出す・渡して作る操作が、中の device を呼ぶ前に `Unsupported` になる
 
 ## 封筒の並び
 
@@ -35,10 +51,13 @@
 
 | ファイル | 内容 |
 | -------- | ---- |
+| `crates/core/tests/pipeline_cache_ops.rs` | 入れ物の値と、渡して作る操作の既定の本体 |
+| `crates/core/tests/scoped_device_forward.rs`・`scoped_device_strict.rs`・`device_trace_ops.rs` ほか | 包みの device が 3 つの操作を中へ 1 回ずつ渡すこと・旗での拒否・記録の 1 行 |
+| `crates/core/tests/query_set_device_default.rs` | `Device::pipeline_caches()` の既定が `None` |
 | `crates/core/tests/pipeline_cache_envelope.rs` | 並びと位置・欄ごとの 1 バイトの変化と理由・すべての切り方・合わない欄が 2 つ以上あるときの順・0 と大きすぎる長さ・番号の無い背後実装 |
-| `crates/core/src/pipeline_cache.rs`・`error.rs`（doctest） | `match` に `_` が要ること・エラーの文字列と失敗の種類 |
+| `crates/core/src/pipeline_cache.rs`・`error.rs`（doctest） | 入れ物の複製・スレッドの外への受け渡し・取り出しの間の借用が拒まれること・`match` に `_` が要ること・エラーの文字列と失敗の種類 |
 
 ```sh
-cargo test -p fandhe-silicon-core --test pipeline_cache_envelope
+cargo test -p fandhe-silicon-core --test pipeline_cache_envelope --test pipeline_cache_ops
 cargo test -p fandhe-silicon-core --doc pipeline_cache
 ```

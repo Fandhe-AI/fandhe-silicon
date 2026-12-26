@@ -188,6 +188,13 @@ impl Device for CountingDevice {
         self.inner.query_sets()
     }
 
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        self.bump();
+        self.inner.pipeline_caches()
+    }
+
     fn fault_hooks(&self) -> Option<&dyn fandhe_silicon_core::fault::FaultHooks> {
         self.bump();
         self.inner.fault_hooks()

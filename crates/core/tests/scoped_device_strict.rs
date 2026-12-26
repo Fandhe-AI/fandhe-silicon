@@ -14,6 +14,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::pipeline_cache::PipelineCreationOptions;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_unscoped, __backend_with_flags,
@@ -28,6 +29,8 @@ const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
 const GATED_OPS: &[(&str, &str)] = &[
     ("pipeline_compile_info", "pipeline_compile_info"),
     ("pipeline_occupancy", "pipeline_occupancy"),
+    ("create_cache", "create_cache"),
+    ("pipeline_cache_data", "pipeline_cache_data"),
     ("QuerySetOps::write_timestamp", "write_timestamp"),
     #[cfg(feature = "graphics")]
     ("GraphicsOps::write_timestamp", "write_timestamp"),
@@ -197,7 +200,7 @@ fn without_the_strict_flag_nothing_changes() {
 #[test]
 fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
     type Create = fn(&dyn Device, PipelineInput<'_>) -> Result<(), ContractError>;
-    let rows: [(&'static str, Create); 6] = [
+    let rows: [(&'static str, Create); 7] = [
         ("create_pipeline", |d, i| {
             let ops = d.compute().unwrap();
             ops.create_pipeline(i, &BindingLayout::new(vec![0]))
@@ -217,6 +220,12 @@ fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
             let ops = d.compute().unwrap();
             let layout = BindingLayout::new(vec![0]);
             ops.create_pipeline_checked_with_requirements(i, &layout, &[], &[])
+                .map(drop)
+        }),
+        ("create_pipeline_reported", |d, i| {
+            let ops = d.compute().unwrap();
+            let options = PipelineCreationOptions::new();
+            ops.create_pipeline_reported(i, &BindingLayout::new(vec![0]), &options)
                 .map(drop)
         }),
         ("compile_diagnostics", |d, i| {
@@ -255,6 +264,36 @@ fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
         let expected = wgsl(&input);
         assert!(expected || key.is_none(), "{:?}", input.kind());
         assert_eq!(ops.borrow().len(), usize::from(expected));
+    }
+}
+
+/// 入れ物を渡す作成は、WGSL でも中へ届かない。旗が無ければ届く。
+#[test]
+fn strict_rejects_a_pipeline_cache_even_for_wgsl() {
+    let cache = scoped_device::pipeline_cache(4);
+    let mut options = PipelineCreationOptions::new();
+    options.cache = Some(&cache);
+    for (flags, passes) in [(STRICT, false), (InstanceFlags::empty(), true)] {
+        let (device, ops) = flagged(flags);
+        let result = device
+            .compute()
+            .unwrap()
+            .create_pipeline_reported(
+                PipelineInput::Wgsl {
+                    source: "s",
+                    entry_point: "main",
+                },
+                &BindingLayout::new(vec![0]),
+                &options,
+            )
+            .map(drop);
+        if passes {
+            assert_eq!(result, Ok(()));
+            assert_eq!(*ops.borrow(), vec!["create_pipeline_reported"]);
+        } else {
+            assert_eq!(result, Err(unsupported("create_pipeline_reported")));
+            assert!(ops.borrow().is_empty());
+        }
     }
 }
 
