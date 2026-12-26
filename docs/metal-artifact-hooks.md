@@ -221,3 +221,11 @@ cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --fe
 | 7/8 | metallib から作った協調行列の GEMM を投入して CPU の参照と比べる試験を `#[ignore]` 付きで足す | #4935 | #8256 |
 | 8/8 | 完了の条件の確かめ | #4936 | 本頁 |
 | TASK-497 の 1/6 | 宣言つきで archive からパイプラインを作る口を足す | #4947 | 本節 |
+
+## 今の値の補い（TASK-506 の 3/6）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「所在」の表の feature と依存の行: `objc2-metal` の feature `MTLBinaryArchive` は、`artifact-inspection` の転送ではなく依存の行にある。crate と版は変わらない。確かめ方: `grep -n 'MTLBinaryArchive' crates/contract/Cargo.toml`
+- `ARTIFACT_READ_LIMIT`・`read_written_artifact` は feature の裏に無い。`artifact_path_str` は `artifact-inspection` の裏のまま
+- `Device::pipeline_caches()` の所在と動きは [pipeline-cache-object](pipeline-cache-object.md) に置く

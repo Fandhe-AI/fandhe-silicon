@@ -18,7 +18,7 @@ fandhe-silicon-core = { path = "../core" }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5", optional = true }
 objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
-objc2-metal = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLLibrary", "MTLResource", "MTLTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBinaryArchive", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLLibrary", "MTLResource", "MTLTypes", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = false }
 
 # CUDA・Vulkan・GL の背後実装の依存を置く共通のテーブル（どれも wasm32 の依存グラフには入らない）。
@@ -64,7 +64,7 @@ wgsl = ["fandhe-silicon-core/wgsl"]
 test-support = ["fandhe-silicon-core/test-support"]
 # fault-injection は core の同名 feature（故障の差し込み口）へ転送し、Metal の背後実装の試験用の門のために objc2-metal の 1 つの header の feature を有効にする（説明は docs/contract-fault-injection.md・docs/metal-fault-gate.md）。
 fault-injection = ["fandhe-silicon-core/fault-injection", "objc2-metal?/MTLEvent"]
-artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection", "objc2-metal?/MTLBinaryArchive"]
+artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection"]
 # pvrtc-probe も backend-metal を要求し、Metal の device で PVRTC の形式のテクスチャの作成を試みる単体試験のために objc2-metal の 2 つの header の feature を有効にする（説明は docs/metal-pvrtc-create-check.md）。
 pvrtc-probe = ["backend-metal", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLTexture"]
 # core の同名 feature（検証の層。説明は docs/validation-layer.md）へ転送する。
@@ -345,6 +345,10 @@ required-features = ["backend-metal", "graphics"]
 [[test]]
 name = "backend_metal_poll_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
+
+[[test]]
+name = "backend_metal_pipeline_cache"
+required-features = ["backend-metal"]
 
 [[test]]
 name = "backend_metal_query_set"
