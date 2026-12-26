@@ -28,3 +28,72 @@
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib unfinished_sequences
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib device_wide_device_tests -- --ignored
 ```
+
+## device 全体の完了の確かめと待ちの確かめ（TASK-1892 の 2/2）
+
+1/2 が足したものを引いた出力を置く。時点のコミットは `30b4b2c1173879c168275b652a340a32cfedbee3` で、1/2 の squash（`8ae3d646`）を祖先に持つ。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (poll_device|wait_device|unfinished_sequences|unfinished_tokens)\(' 30b4b2c1 -- crates/contract/src/backend_cuda.rs
+```
+
+```text
+30b4b2c1:crates/contract/src/backend_cuda.rs:3235:    fn unfinished_sequences(&self) -> Vec<u64> {
+30b4b2c1:crates/contract/src/backend_cuda.rs:5625:    fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+30b4b2c1:crates/contract/src/backend_cuda.rs:7877:    fn poll_device(&self) -> CompletionStateEx {
+30b4b2c1:crates/contract/src/backend_cuda.rs:7904:    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+```
+
+### 試験の結果
+
+Linux で流した。`test result` の行は `finished` の後の時間を省く。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,native-blocking-wait,fault-injection --lib unfinished_sequences
+```
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 836 filtered out; finished
+```
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,native-blocking-wait,fault-injection --lib device_wide_device_tests
+```
+
+```text
+test result: ok. 0 passed; 0 failed; 10 ignored; 0 measured; 827 filtered out; finished
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only 8ae3d646^ 8ae3d646
+```
+
+```text
+README.md
+crates/contract/src/backend_cuda.rs
+docs/cuda-buffer-destroy.md
+docs/cuda-device-wide-wait.md
+docs/cuda-download-async-completion.md
+docs/cuda-download-async.md
+docs/repo-structure/docs-cuda-vulkan.md
+```
+
+### CI の run
+
+main への push の run `51980968790`。head（`cb4ed49f`）は 1/2 の squash を祖先に持つ（`git merge-base --is-ancestor 8ae3d646 cb4ed49f` が終了コード 0）。
+
+```sh
+gh run view 51980968790 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"cb4ed49fbb012eecfb074709486299d4c3c4ba06"}
+```
+
+### 流していない試験
+
+`#[ignore]` の 10 本（`device_wide_device_tests`）は、この節では流していない。

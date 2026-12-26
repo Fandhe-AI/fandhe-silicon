@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ファイル | `crates/core/src/wgsl/` の `validate.rs`・`validate_flow.rs`・`validate_index.rs`・`validate_types.rs`・`validate_layout.rs`・`validate_accept.rs`・`validate_builtin.rs`・`validate_usage.rs`・`validate_entry.rs`・`validate_uniformity.rs`・`uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs`・`validate_compute.rs`。module の中の試験は `validate_tests.rs` と各ファイルの `tests` |
 | 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏 |
 | 公開しないもの | 上の module は crate の中だけ。公開するのは次節の名前だけ |
-| 呼び出し元 | CUDA の背後実装の `Wgsl` の入力が、作る操作で `validate_compute_for_slots`、`compile_diagnostics` で `compile_diagnostics_for_slots` を呼ぶ（[cuda-wgsl-input.md](./cuda-wgsl-input.md)）。Metal の背後実装の作る操作は、WGSL を MSL にする変換の口があるときだけ `validate_compute_for_slots` を呼ぶ。口を持つのは単体試験のビルドだけで、製品のビルドの `Wgsl` は `Unsupported`。Vulkan の背後実装と描画の操作からは呼ばれていない |
+| 呼び出し元 | CUDA の背後実装の `Wgsl` の入力が、作る操作で `validate_compute_for_slots`、`compile_diagnostics` で `compile_diagnostics_for_slots` を呼ぶ（[cuda-wgsl-input.md](./cuda-wgsl-input.md)）。Metal の背後実装の作る操作は、WGSL を MSL にする変換の口があるときだけ `validate_compute_for_slots` を呼ぶ。口を持つのは単体試験のビルドだけで、製品のビルドの作る操作の `Wgsl` は `Unsupported`。Metal の `compile_diagnostics` は、口に関わらず `compile_diagnostics_for_slots` を呼ぶ（[wgsl-compile-diagnostics.md](./wgsl-compile-diagnostics.md)）。Vulkan の背後実装と描画の操作からは呼ばれていない |
 
 ## 公開の入口
 

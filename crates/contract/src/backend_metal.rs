@@ -53,7 +53,7 @@
 //! バッファ・投入済みの表・callback には触らない。門は投入の完了を遅らせるだけで、`free` の保留・読み書きの照らし・回収は、
 //! そのバッファを使った投入の完了の状態で決まる。
 //!
-//! `compile_diagnostics`（TASK-504 のポインタ）は MSL のコンパイルの失敗の説明文から診断の一覧を作り、成功のときは空の一覧を返す。
+//! `compile_diagnostics`（TASK-504 のポインタ）は MSL のコンパイルの失敗の説明文か WGSL の検証から診断の一覧を作り、成功のときは空の一覧を返す。
 //!
 //! 製品のビルドでは、バッファのコピーとクリアだけの投入を通し、ほかの記録（dispatch、タイムスタンプの書き込みと解決）が
 //! 1 件でもある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`・`only_buffer_copies_and_clears`）。カーネルが触る
@@ -20312,13 +20312,14 @@ mod native_kernel_tests {
 /// コンパイルの診断の一覧を返す口（`compile_diagnostics`。TASK-504 のポインタ）の、device に触らない部品。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod compile_diagnostics_parts {
-    use super::classify_pipeline_input;
-    use fandhe_silicon_core::capability::BackendKind;
+    use super::{check_unique_slots, classify_pipeline_input};
+    use fandhe_silicon_core::capability::{BackendKind, Capabilities};
     use fandhe_silicon_core::compile_diagnostic::{
         CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity, offset_of_line_column,
     };
     use fandhe_silicon_core::error::ContractError;
-    use fandhe_silicon_core::execution::PipelineInput;
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+    use fandhe_silicon_core::wgsl::compile_diagnostics_for_slots;
 
     /// 説明文が空のときに位置なしの `Error` へ載せる固定の文。
     pub(super) const EMPTY_DESCRIPTION_MESSAGE: &str =
@@ -20326,7 +20327,7 @@ mod compile_diagnostics_parts {
 
     /// MSL の入力から `(source, entry_point)` を取り出す。
     ///
-    /// `Wgsl` と知らない variant は `Unsupported { op: "compile_diagnostics" }`、
+    /// `Wgsl`（呼び出し元が先に `wgsl_diagnostics` へ分ける）と知らない variant は `Unsupported { op: "compile_diagnostics" }`、
     /// ほかの言語は `create_pipeline` と同じ `ArtifactRejected` を返す。
     pub(super) fn classify_for_diagnostics<'a>(
         input: &PipelineInput<'a>,
@@ -20352,6 +20353,26 @@ mod compile_diagnostics_parts {
             ));
         }
         Ok(())
+    }
+
+    /// `Wgsl` の診断の本体。device にも Metal の API にも触らない。入口名の NUL、`slots` の重複、共通の検証の順に照らす。
+    /// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported { op: "compile_diagnostics" }`。
+    pub(super) fn wgsl_diagnostics<C: Capabilities + ?Sized>(
+        source: &str,
+        entry_point: &str,
+        layout: &BindingLayout,
+        caps: &C,
+    ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+        check_entry_point_without_nul(entry_point)?;
+        check_unique_slots(&layout.slots)?;
+        compile_diagnostics_for_slots(
+            source,
+            entry_point,
+            &layout.slots,
+            &[],
+            caps,
+            BackendKind::Metal,
+        )
     }
 
     /// コンパイルの失敗の説明文から診断の一覧を作る。
@@ -20727,6 +20748,55 @@ mod compile_diagnostics_parts_tests {
         for input in &inputs {
             assert_eq!(classify_for_diagnostics(input), Ok(("s", "e")));
         }
+    }
+
+    #[test]
+    fn wgsl_is_validated_in_order() {
+        use super::wgsl_input_tests::LimitCaps;
+
+        let run = |source: &str, entry_point: &str, slots: &[u32], limit: Option<u64>| {
+            let layout = BindingLayout::new(slots.to_vec());
+            wgsl_diagnostics(source, entry_point, &layout, &LimitCaps(limit))
+        };
+        let valid = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+            @compute @workgroup_size(4) fn k() { a[0] = 1u; }";
+        assert_eq!(run(valid, "k", &[0], Some(1024)), Ok(Vec::new()));
+        for (label, result) in [
+            ("empty", run("", "k", &[0], Some(1024))),
+            ("syntax", run("fn", "k", &[0], Some(1024))),
+            (
+                "binding not in the layout",
+                run(valid, "k", &[1], Some(1024)),
+            ),
+            // workgroup の大きさ 4 が上限を超える。
+            ("over the limit", run(valid, "k", &[0], Some(3))),
+            ("no limit", run(valid, "k", &[0], None)),
+        ] {
+            let list = result.expect(label);
+            assert_eq!(list.len(), 1, "{label}");
+            assert_eq!(list[0].severity, DiagnosticSeverity::Error, "{label}");
+        }
+        let uniform = "@group(0) @binding(0) var<uniform> a: vec4<u32>;\n\
+            @compute @workgroup_size(1) fn k() { _ = a; }";
+        assert_eq!(
+            run(uniform, "k", &[0], Some(1024)),
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal,
+            })
+        );
+        // 入口名の NUL、slot の重複、検証の順。
+        assert_eq!(
+            run("fn", "k\0", &[0, 0], Some(1024)),
+            Err(ContractError::InvalidArgument(
+                "entry point must not contain a NUL byte".to_string()
+            ))
+        );
+        assert_eq!(
+            run("fn", "k", &[0, 0], Some(1024)),
+            check_unique_slots(&[0, 0]).map(|()| Vec::new())
+        );
+        assert!(check_unique_slots(&[0, 0]).is_err());
     }
 
     #[test]
@@ -21115,23 +21185,46 @@ fn check_native_buffer(byte_len: u64, facts: &NativeBufferFacts) -> Result<(), C
     Ok(())
 }
 
+/// 表のバッファの出どころ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug)]
+enum BufferOrigin {
+    /// `allocate` が Metal に作らせた。
+    Allocated,
+    /// 呼び出し元から取り込んだ。
+    #[cfg_attr(not(feature = "native-handles"), allow(dead_code))]
+    Imported,
+}
+
+/// 表から外したバッファの手放し方。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseTo {
+    /// 0 埋めして再利用の一覧へ回す（`free`）。
+    Pool,
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+    Native,
+}
+
 /// バッファを表から外すときの扱い。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetireDisposition {
-    /// 表の参照を落とすだけ。ゼロ化も再利用の一覧への回しもしない（取り込んだバッファ）。
+    /// 表の参照を落とすだけ。ゼロ化も再利用の一覧への回しもしない。
     DropReference,
-    /// ゼロ化して再利用の一覧へ回す（基盤が確保したバッファ）。
+    /// ゼロ化して再利用の一覧へ回す。
     ZeroAndPool,
+    /// ゼロ化せず、ネイティブの資源を手放す。
+    DropNative,
 }
 
-/// 取り込んだバッファかどうかから、解放のときの扱いを決める。
+/// 出どころと手放し方から、表から外すときの扱いを決める。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn retire_disposition(imported: bool) -> RetireDisposition {
-    if imported {
-        RetireDisposition::DropReference
-    } else {
-        RetireDisposition::ZeroAndPool
+fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition {
+    match (origin, to) {
+        (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
+        (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
+        (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
     }
 }
 
@@ -21413,9 +21506,20 @@ mod native_buffer_tests {
 
     // TASK-198 のポインタ。
     #[test]
-    fn retire_disposition_follows_the_imported_flag() {
-        assert_eq!(retire_disposition(true), RetireDisposition::DropReference);
-        assert_eq!(retire_disposition(false), RetireDisposition::ZeroAndPool);
+    fn retire_disposition_follows_the_origin_and_the_request() {
+        use {BufferOrigin as O, ReleaseTo as To, RetireDisposition as D};
+        for (origin, to, expected) in [
+            (O::Imported, To::Pool, D::DropReference),
+            (O::Imported, To::Native, D::DropReference),
+            (O::Allocated, To::Pool, D::ZeroAndPool),
+            (O::Allocated, To::Native, D::DropNative),
+        ] {
+            assert_eq!(
+                retire_disposition(&origin, to),
+                expected,
+                "{origin:?} {to:?}"
+            );
+        }
     }
 
     // TASK-198 のポインタ。
@@ -21497,7 +21601,7 @@ mod imp {
     use super::check_requirements;
     use super::compile_diagnostics_parts::{
         check_entry_point_without_nul, classify_for_diagnostics, diagnostics_from_description,
-        rename_unsupported_op,
+        rename_unsupported_op, wgsl_diagnostics,
     };
     use super::discard_panic;
     use super::indirect_dispatch::{DispatchGrid, DispatchSize, check_indirect_front};
@@ -21519,15 +21623,15 @@ mod imp {
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
-        BufState, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord, GroupState,
-        OpenEncoders, PendingReleases, PipelineReflection, RecordSegment, RecordedBinding,
-        RecordedBuffer, ReflectedDataType, SizePool, Submissions, TransferEntry, TransferOperand,
-        TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
-        check_dispatch_args, check_handle_record, check_layout_matches_declared,
-        check_prechecked_record, check_recorded_buffers, check_recorded_transfers,
-        check_reflected_operands, check_required_function_constants, check_token_owner,
-        check_unique_slots, classify_pipeline_input, classify_reflected_buffer, compile_plan,
-        drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
+        BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
+        GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
+        RecordedBinding, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
+        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        check_declared_operands, check_dispatch_args, check_handle_record,
+        check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
+        check_recorded_transfers, check_reflected_operands, check_required_function_constants,
+        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
+        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
         needs_specialization, observe_buffer, precheck_submit, precheck_submit_many,
         prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
     };
@@ -22048,7 +22152,7 @@ mod imp {
                     in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
-                    imported: true,
+                    origin: BufferOrigin::Imported,
                 },
             );
             Ok(id)
@@ -23658,15 +23762,6 @@ mod imp {
         Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
-    /// 表から外したバッファの手放し方。
-    #[derive(Clone, Copy)]
-    enum ReleaseTo {
-        /// 0 埋めして再利用の一覧へ回す（`free`）。
-        Pool,
-        /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
-        Native,
-    }
-
     /// device が持つバッファの 1 本。
     struct BufferEntry {
         /// Metal のバッファ。`free` で表から外すまで device が保持する。
@@ -23684,8 +23779,8 @@ mod imp {
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
         allocation_len: u64,
-        /// 呼び出し元から取り込んだバッファか。真なら解放でゼロ化も再利用の一覧への回しもせず、表の参照だけを落とす。
-        imported: bool,
+        /// 出どころ。解放のときの扱いは、これと `ReleaseTo` から `retire_disposition` が決める。
+        origin: BufferOrigin,
     }
 
     /// device のバッファの表。識別子は device ごとに 1 から払い出す。
@@ -23866,6 +23961,9 @@ mod imp {
         /// 呼んだ回数の通算。呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         compile_function_calls: AtomicU64,
+        /// 試験専用。`compile_function` が最後にコンパイルに使った計画。製品のビルドには存在しない。
+        #[cfg(test)]
+        last_compile_plan: Mutex<Option<CompilePlan>>,
         /// 試験専用。WGSL を MSL にする変換の口。製品のビルドには存在しない。
         #[cfg(test)]
         wgsl_translator: Option<super::WgslToMsl>,
@@ -25801,6 +25899,8 @@ mod imp {
                 #[cfg(test)]
                 compile_function_calls: AtomicU64::new(0),
                 #[cfg(test)]
+                last_compile_plan: Mutex::new(None),
+                #[cfg(test)]
                 wgsl_translator: None,
                 #[cfg(test)]
                 buffers_lock_calls: AtomicU64::new(0),
@@ -26112,16 +26212,19 @@ mod imp {
             self.open.lock().len()
         }
 
+        /// 表から外したバッファを、出どころと手放し方のとおりに手放す。どの錠も持たない所から呼ぶ。
+        fn let_go(&self, entry: BufferEntry, to: ReleaseTo) {
+            match super::retire_disposition(&entry.origin, to) {
+                super::RetireDisposition::DropReference => drop(entry),
+                super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
+                super::RetireDisposition::DropNative => self.drop_native(entry),
+            }
+        }
+
         /// 表から外したバッファを全バイト 0 にしてから再利用の一覧へ回す。受け入れられなかったものは解放する。
         ///
-        /// 取り込んだバッファは参照を落とすだけで、ゼロ化も一覧への回しもしない。
         /// どの錠も持たない所から呼ぶ（一覧の検査と入れる処理が、表の錠を取り直す）。
         fn retire_entry(&self, entry: BufferEntry) {
-            if super::retire_disposition(entry.imported) == super::RetireDisposition::DropReference
-            {
-                drop(entry);
-                return;
-            }
             // 一覧の分類は、ハンドルの申告ではなく Metal のバッファの実際の長さで決める。
             let Ok(byte_len) = u64::try_from(entry.buffer.length()) else {
                 return;
@@ -26140,7 +26243,7 @@ mod imp {
                         in_flight,
                         usage,
                         allocation_len,
-                        imported,
+                        origin,
                     } = entry;
                     self.lock_buffers()
                         .pool
@@ -26152,7 +26255,7 @@ mod imp {
                             in_flight,
                             usage,
                             allocation_len,
-                            imported,
+                            origin,
                         })
                 },
             );
@@ -26163,7 +26266,7 @@ mod imp {
 
         /// 表と一覧から外したバッファのネイティブの資源を手放し、台帳から外す。
         ///
-        /// 錠を持たずに呼ぶ。Metal のバッファの解放を錠の中で行わない。取り込んだバッファは台帳に無いので、参照を落とすだけになる。
+        /// 錠を持たずに呼ぶ。Metal のバッファの解放を錠の中で行わない。
         fn drop_native(&self, entry: BufferEntry) {
             let slot = entry.slot;
             drop(entry);
@@ -26189,10 +26292,7 @@ mod imp {
                 })
             };
             for (entry, to) in finished {
-                match to {
-                    ReleaseTo::Pool => self.retire_entry(entry),
-                    ReleaseTo::Native => self.drop_native(entry),
-                }
+                self.let_go(entry, to);
             }
             let released = {
                 let mut sets = self.lock_query_sets();
@@ -27719,7 +27819,13 @@ mod imp {
                 }
             };
             #[cfg(test)]
-            self.compile_function_calls.fetch_add(1, Ordering::SeqCst);
+            {
+                self.compile_function_calls.fetch_add(1, Ordering::SeqCst);
+                *self
+                    .last_compile_plan
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(plan);
+            }
             let library = self
                 .device
                 .newLibraryWithSource_options_error(&NSString::from_str(source), options.as_deref())
@@ -28176,17 +28282,25 @@ mod imp {
             )
         }
 
-        /// MSL をコンパイルして診断の一覧を返す。パイプラインは作らない。
+        /// MSL はコンパイル、`Wgsl` は共通の検証で診断の一覧を返す。パイプラインは作らない。
         ///
-        /// - 順: ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル
-        /// - 戻り値: 失敗は `Error` を含む一覧、成功は空の一覧
-        /// - エラー: `Wgsl` は `Unsupported`、ほかの言語は `ArtifactRejected`
+        /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証（Metal の API も変換の口も呼ばない）。ほかは入力の分類、入口名の NUL、
+        ///   slot の重複、コンパイル
+        /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
+        /// - エラー: `Wgsl` の受けない束縛は `Unsupported`、ほかの言語は `ArtifactRejected`、NUL・slot の重複は `InvalidArgument`
         fn compile_diagnostics(
             &self,
             input: PipelineInput<'_>,
             layout: &BindingLayout,
         ) -> Result<Vec<CompileDiagnostic>, ContractError> {
             self.check_not_lost()?;
+            if let PipelineInput::Wgsl {
+                source,
+                entry_point,
+            } = input
+            {
+                return wgsl_diagnostics(source, entry_point, layout, self);
+            }
             let (source, entry_point) = classify_for_diagnostics(&input)?;
             check_entry_point_without_nul(entry_point)?;
             check_unique_slots(&layout.slots)?;
@@ -31013,7 +31127,7 @@ mod imp {
                     in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
-                    imported: false,
+                    origin: BufferOrigin::Allocated,
                 },
             );
             Ok(BufferHandle::__backend_new(
@@ -31302,7 +31416,7 @@ mod imp {
                     return;
                 };
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
-                if !entry.imported {
+                if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
                 }
                 buffers.resolves.release(buffer.__backend_id());
@@ -31323,12 +31437,9 @@ mod imp {
                     (Some(entry), cancelled)
                 }
             };
+            // どの錠も持たずに、ここで手放す。
             if let Some(entry) = entry {
-                match to {
-                    ReleaseTo::Pool => self.retire_entry(entry),
-                    // どの錠も持たずに、ネイティブの資源をここで手放す。
-                    ReleaseTo::Native => self.drop_native(entry),
-                }
+                self.let_go(entry, to);
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
                 std::panic::resume_unwind(payload);
@@ -31993,6 +32104,27 @@ mod imp {
 
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn wgsl_diagnostics_compile_nothing() {
+                let mut device = device_with(fail_to_translate);
+                device.wgsl_translator = None;
+                let before = state_of(&device);
+                let layout = BindingLayout::new(vec![0]);
+                let diagnose = |source| {
+                    let input = PipelineInput::Wgsl {
+                        source,
+                        entry_point: "k",
+                    };
+                    device
+                        .compile_diagnostics(input, &layout)
+                        .expect("diagnostics")
+                };
+                assert_eq!(diagnose(SOURCE), Vec::new());
+                assert_eq!(diagnose("").len(), 1);
+                assert_eq!(state_of(&device), before);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn wgsl_that_stops_before_compilation_changes_nothing() {
                 let mut device = device_with(fail_to_translate);
                 device.wgsl_translator = None;
@@ -32048,7 +32180,9 @@ mod imp {
             use super::wgsl_input::device_with;
             use super::*;
             use crate::backend_metal::TranslatedMsl;
-            use fandhe_silicon_core::execution::{Binding, ConstantBinding, ThreadgroupMemory};
+            use fandhe_silicon_core::execution::{
+                Binding, ConstantBinding, DType, OperandSpec, ThreadgroupMemory,
+            };
             use fandhe_silicon_core::wgsl::ValidatedCompute;
 
             /// 型の最小の大きさは 16、整列は 16。
@@ -32066,6 +32200,17 @@ mod imp {
                 })
             }
 
+            /// 1 回流すと、各スレッドが自分の番号の語に 5 と番号を足す。入口の名前は WGSL と違う。
+            fn translate_to_add(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+                Ok(TranslatedMsl {
+                    source: "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void renamed(device uint* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] += 5 + i; }\n"
+                        .to_string(),
+                    entry_point: "renamed".to_string(),
+                })
+            }
+
             /// 束縛・定数・スレッド数・共有メモリ。
             type Args<'a> = (
                 &'a [Binding<'a>],
@@ -32073,6 +32218,84 @@ mod imp {
                 [u32; 3],
                 &'a [ThreadgroupMemory],
             );
+
+            /// 4 つの作る操作のどれも、数学モードだけを設定してコンパイルし、作ったパイプラインの 1 回の投入は 1 回だけ流れる。
+            /// 定数の拒否の後の正しい投入も通る。`Msl` から作るときは何も設定しない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn every_creation_runs_the_translated_msl_with_safe_math() {
+                use super::dispatch::{buffer_of, read_u32s, submit_and_wait};
+
+                let device = device_with(translate_to_add);
+                let layout = BindingLayout::new(vec![0]);
+                let input = || PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::U32,
+                    shape: &[4],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                let creations: [&dyn Fn() -> Result<PipelineHandle, ContractError>; 4] = [
+                    &|| device.create_pipeline(input(), &layout),
+                    &|| {
+                        device
+                            .create_pipeline_reported(input(), &layout, &options)
+                            .map(|(pipeline, _)| pipeline)
+                    },
+                    &|| device.create_pipeline_checked(input(), &layout, &declared),
+                    &|| device.create_pipeline_with_requirements(input(), &layout, &[]),
+                ];
+                let take_plan = || device.last_compile_plan.lock().expect("lock").take();
+                for (index, create) in creations.into_iter().enumerate() {
+                    let pipeline = create().expect("WGSL pipeline");
+                    assert_eq!(
+                        take_plan(),
+                        Some(CompilePlan {
+                            safe_math: true,
+                            precise_functions: false,
+                        }),
+                        "{index}"
+                    );
+                    let buffer = buffer_of(&device, &[1, 2, 3, 4]);
+                    let mut encoder = device.create_encoder();
+                    let mut record =
+                        |bindings: &[Binding<'_>], constants: &[ConstantBinding<'_>]| {
+                            device.dispatch_ex(
+                                &mut encoder,
+                                &pipeline,
+                                bindings,
+                                constants,
+                                [1, 1, 1],
+                                [2, 1, 1],
+                                &[],
+                            )
+                        };
+                    assert_eq!(
+                        record(&[], &[ConstantBinding::new(0, &[0; 16])]),
+                        Err(ContractError::InvalidArgument(
+                            "slot 0 is a buffer in the WGSL source".to_string()
+                        ))
+                    );
+                    assert_eq!(record(&[Binding::new(0, &buffer, 0)], &[]), Ok(()));
+                    submit_and_wait(&device, encoder);
+                    assert_eq!(read_u32s(&device, &buffer, 4), [6, 8, 3, 4], "{index}");
+                }
+                let msl = PipelineInput::Msl {
+                    source: MSL,
+                    entry_point: "k",
+                };
+                device.create_pipeline(msl, &layout).expect("MSL pipeline");
+                assert_eq!(take_plan(), Some(CompilePlan::default()));
+            }
 
             /// 拒否では記録が増えず、直した引数は記録される。グループの数を直接渡しても、バッファから読ませても、入れ物を渡して
             /// 作っても同じ。`Msl` から作ったパイプラインは同じ引数を断らない。
@@ -33724,7 +33947,7 @@ mod imp {
                 values.iter().flat_map(|v| v.to_le_bytes()).collect()
             }
 
-            fn buffer_of(device: &MetalDevice, values: &[u32]) -> BufferHandle {
+            pub(super) fn buffer_of(device: &MetalDevice, values: &[u32]) -> BufferHandle {
                 let h = device
                     .allocate(
                         values.len() as u64 * 4,
@@ -33744,7 +33967,11 @@ mod imp {
                     .expect("allocate")
             }
 
-            fn read_u32s(device: &MetalDevice, h: &BufferHandle, words: u64) -> Vec<u32> {
+            pub(super) fn read_u32s(
+                device: &MetalDevice,
+                h: &BufferHandle,
+                words: u64,
+            ) -> Vec<u32> {
                 let bytes = device
                     .read_range("download_blocking", h, 0, words * 4)
                     .expect("read_range");
@@ -33779,7 +34006,7 @@ mod imp {
                 device.open.lock().get(&id).map(Vec::len)
             }
 
-            fn submit_and_wait(device: &MetalDevice, encoder: CommandEncoder) {
+            pub(super) fn submit_and_wait(device: &MetalDevice, encoder: CommandEncoder) {
                 let token = device.submit(encoder, &[]).expect("submit");
                 wait_done(device, token);
             }
@@ -57669,8 +57896,8 @@ mod wgsl_input_tests {
         Err("unsupported construct")
     }
 
-    /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。
-    struct LimitCaps(Option<u64>);
+    /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。診断の試験からも使う。
+    pub(super) struct LimitCaps(pub(super) Option<u64>);
 
     impl Capabilities for LimitCaps {
         fn query(&self, _: FeatureId) -> CapabilityLevel {
