@@ -1,18 +1,18 @@
 //! バッファの置き場の値・置き場つきの確保の記述子・組の検査（TASK-1814 のポインタ）。
 //!
-//! 検査は純粋関数で、背後実装の API は呼ばず、確保もしない。背後実装が扱う置き場は、背後実装ごとに違う。
+//! 検査は純粋関数で、背後実装の API は呼ばず、確保もしない。
 
 use super::BufferUsage;
 use crate::error::ContractError;
 
-/// バッファの置き場。値は 4 つで、増やさない。
+/// バッファの置き場。値は 4 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MemoryPlacement {
     /// CPU から読み書きできるメモリ。
     CpuVisible,
     /// GPU だけが読み書きするメモリ。
     GpuOnly,
-    /// タイルの上だけにあり、メモリの裏付けを持たない。描画の添付のための値で、バッファには使えない。
+    /// タイルの上だけにあり、メモリの裏付けを持たない。描画の添付のための値。
     TileOnly,
     /// CPU と GPU が、写しを挟まずに同じ確保を使うメモリ。
     Unified,
@@ -93,8 +93,6 @@ impl AllocationDescriptor {
 }
 
 /// 置き場と、write-combined の指定・用途の組を検査する。大きさと、背後実装が扱う置き場かは見ない。
-///
-/// 背後実装の `allocate_placed` が、下位の API を呼ぶ前に使う。
 ///
 /// # Errors
 ///

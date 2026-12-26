@@ -61,7 +61,7 @@ pub const MANAGED_MEMORY_HARDWARE_COHERENT: FeatureId =
 /// managed のメモリの共有に制限がある区分かを問う鍵。
 pub const MANAGED_MEMORY_LIMITED: FeatureId = FeatureId("cap:MANAGED_MEMORY_LIMITED");
 
-/// managed のメモリの 4 つの区分の鍵の一覧。1 つの device で対応を返すのは、多くても 1 つ。
+/// managed のメモリの 4 つの区分の鍵の一覧。
 pub const MANAGED_MEMORY_KEYS: &[FeatureId] = &[
     MANAGED_MEMORY_EXPLICIT_ONLY,
     MANAGED_MEMORY_SOFTWARE_COHERENT,
