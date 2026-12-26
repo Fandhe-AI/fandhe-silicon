@@ -4154,7 +4154,7 @@ impl Device for VulkanDevice {
     /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
     ///
     /// 投入済みの表の錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の通知先は `poll_ex` と同じ点で呼ぶ。
-    /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
+    /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。
     fn poll_device(&self) -> CompletionStateEx {
         if self.check_not_lost().is_err() {
             return CompletionStateEx::Lost;
@@ -5416,8 +5416,8 @@ impl CommandQueue for VulkanDevice {
     /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。
     ///
     /// 登録の時点で終端なら、この呼び出しの中で呼んで登録しない。終わっていなければ登録して戻り、後の `submit`・`submit_many`・
-    /// `poll`・`poll_ex`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・`on_complete`・device の破棄の
-    /// 中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
+    /// `poll`・`poll_ex`・`poll_device`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）・
+    /// `allocate`・`on_complete`・device の破棄の中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
     /// 払い出していない番号・ロストした device は、登録せずにその場で `Lost`。ロストへ移った時は、登録した世代の古い
     /// ものにも `Lost` を 1 回渡す。回収はしない。登録した通知先は device が持つので、通知先が同じ device を共有する強い参照
     /// （`Arc` など）を持つと循環して破棄が走らない。通知先は device を強く参照しない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
