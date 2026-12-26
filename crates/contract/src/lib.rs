@@ -95,6 +95,13 @@ pub mod cpu_ops;
 #[cfg(all(feature = "backend-metal", any(target_os = "macos", all(test, unix))))]
 mod metal_cache_scratch;
 
+// パイプラインのキャッシュの入れ物を作れない背後実装が返す口（TASK-506 のポインタ）。
+#[cfg(all(
+    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    not(target_arch = "wasm32")
+))]
+mod no_pipeline_cache;
+
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(
     test,

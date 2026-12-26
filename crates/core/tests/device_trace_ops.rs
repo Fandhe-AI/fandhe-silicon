@@ -281,6 +281,39 @@ fn a_checked_set_is_written_when_it_is_made_and_when_it_is_used() {
 }
 
 #[test]
+fn launch_attributes_are_written_only_when_they_are_given() {
+    use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let none = LaunchAttributes::new();
+    for attributes in [none, none.with_cluster_size([2, 1, 3]).with_cooperative()] {
+        device
+            .queue()
+            .dispatch_with_attributes(
+                &mut CommandEncoder::__backend_new(42, None),
+                &PipelineHandle::__backend_new(51, 1),
+                &[],
+                &[],
+                [2, 3, 6],
+                [8, 1, 1],
+                &[],
+                &attributes,
+            )
+            .unwrap();
+    }
+    let line = "queue.dispatch_with_attributes ok encoder=42 pipeline=51 x=2 y=3 z=6 \
+                constants=0 threads_x=8 threads_y=1 threads_z=1 threadgroup_memory=0";
+    assert_eq!(
+        recording.take(),
+        [
+            line.to_string(),
+            format!("{line} cluster_x=2 cluster_y=1 cluster_z=3 cooperative=1"),
+        ]
+    );
+}
+
+#[test]
 fn a_failed_download_is_written_with_the_value_the_callback_receives() {
     let error = ContractError::InvalidArgument("secret".to_string());
     let (inner, _, _) = Counted::new(Some(error.clone()));

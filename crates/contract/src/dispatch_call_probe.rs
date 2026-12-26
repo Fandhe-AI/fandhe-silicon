@@ -7,7 +7,7 @@
 //!
 //! `CallProbe` は受けた `Device` を包む。`memory()`・`queue()` は包み自身を返し、それ以外の口は既定の本体のあるものも含めて
 //! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`・
-//! `dispatch_prechecked`）と
+//! `dispatch_prechecked`・`dispatch_with_attributes`）と
 //! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
 //! `dispatch_indirect_ex` も dispatch を記録する口として控える（引数のバッファは控えに含まない）。
 //! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
@@ -31,6 +31,7 @@ use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
@@ -711,6 +712,30 @@ impl CommandQueue for CallProbe {
         self.recorded(checked.bindings(), checked.constants(), result)
     }
 
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_with_attributes(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            attributes,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
@@ -948,6 +973,16 @@ mod pure_tests {
                 &tg,
             ),
             queue.dispatch_prechecked(&mut encoder, &checked, one, one, &tg),
+            queue.dispatch_with_attributes(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts,
+                one,
+                one,
+                &tg,
+                &fandhe_silicon_core::launch_attributes::LaunchAttributes::new(),
+            ),
         ] {
             assert!(
                 matches!(
@@ -1003,6 +1038,7 @@ mod pure_tests {
         let mut want = vec![
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![]),
+            rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
         ];

@@ -24,14 +24,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    56 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    58 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    31 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    33 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -331,6 +331,62 @@ fn a_checked_set_passes_through_the_wrapper_unchanged() {
     );
 }
 
+/// 起動の属性・大きさ・共有メモリの宣言は、包みを通しても変わらずに中へ届く。
+#[test]
+fn launch_attributes_and_the_declared_group_memory_pass_through_the_wrapper_unchanged() {
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::capability_requirement::Requirement;
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+    use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = __backend_scoped(Box::new(inner));
+    device
+        .queue()
+        .dispatch_with_attributes(
+            &mut CommandEncoder::__backend_new(1, None),
+            &PipelineHandle::__backend_new(3, 9),
+            &[],
+            &[],
+            [2, 3, 5],
+            [7, 11, 13],
+            &[],
+            &LaunchAttributes::new()
+                .with_cluster_size([17, 19, 23])
+                .with_cooperative(),
+        )
+        .unwrap();
+    assert_eq!(*args.borrow(), [2, 3, 5, 7, 11, 13, 17, 19, 23, 1]);
+    args.borrow_mut().clear();
+    let requirement = Requirement {
+        feature: FeatureId("k"),
+        required: CapabilityLevel::S1,
+    };
+    let made = device
+        .compute()
+        .unwrap()
+        .create_pipeline_with_group_memory(
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "main",
+            },
+            &BindingLayout::new(vec![]),
+            &[requirement],
+            70_000,
+        )
+        .unwrap();
+    assert_eq!(made.__backend_id(), 57);
+    assert_eq!(*args.borrow(), [1, 70_000]);
+    assert_eq!(
+        *ops.borrow(),
+        [
+            "dispatch_with_attributes",
+            "create_pipeline_with_group_memory"
+        ]
+    );
+}
+
 // DEV-174
 #[test]
 fn a_failed_call_is_copied_into_the_matching_scope() {
@@ -535,7 +591,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    13 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    14 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 
