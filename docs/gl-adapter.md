@@ -71,7 +71,7 @@ adapter を出すと決めた後に、`GL_RENDERER`・`GL_VENDOR`・`GL_VERSION`
 ## sRGB のクリアの判定
 
 `crates/contract/src/backend_gl/clear.rs` の `dialect` にある（TASK-2608 のポインタ）。`#![forbid(unsafe_code)]`。
-sRGB のテクスチャを、GL の clear の代わりにシェーダーでクリアするかを列挙のときに決め、結果を adapter が持つ。
+sRGB のテクスチャを、GL の clear の代わりにシェーダーでクリアするかを列挙のときに決め、結果を adapter が持つ。device を開くときの使い方は [gl-device](gl-device.md) の「sRGB のクリアのプログラム」。
 
 | 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
 | ---- | ---- | ---- |
