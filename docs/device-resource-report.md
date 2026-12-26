@@ -12,7 +12,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 読み出し | `crates/core/src/device.rs` の `Device::internal_counters`・`Device::allocator_report`（既定の本体なし。feature の条件なし） |
 | 数える背後実装 | `crates/contract/src/backend_vulkan.rs`・`backend_cuda.rs`・`backend_metal.rs` の `impl Device for` の 2 つの method |
 | GL | `crates/contract/src/backend_gl/device.rs` の `GlDevice` は、`allocate` が `Ok` を返さないので、確保と解放の数は 0、報告は空、遅延解放の件数は `None`（[gl-device](gl-device.md)） |
-| 包む型 | `ScopedDevice`・`ValidationLayer`・`SharedMetalDevice` は中の device の値をそのまま返す |
+| 包む型 | `ScopedDevice`・`ValidationLayer` は中の device の値をそのまま返す |
 | 試験用の device | `StubDevice` は 1 つのバッファを 1 つのブロックとして数える。遅延解放の件数は `None` |
 | 報告の型 | [allocator-report-types](allocator-report-types.md) |
 
