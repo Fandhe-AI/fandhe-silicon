@@ -86,6 +86,9 @@ mod sampler;
 mod shader_arith;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(test), allow(dead_code))]
+mod target_copy;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};

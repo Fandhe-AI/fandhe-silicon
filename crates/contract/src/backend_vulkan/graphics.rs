@@ -28,6 +28,7 @@ use fandhe_silicon_core::render_target::RenderTargetHandle;
 
 use super::render_encoder::{DEFAULT_CLEAR_COLOR, EncoderRequest, TargetFacts};
 use super::render_submit::TargetView;
+use super::target_copy::TargetContents;
 use super::{
     BACKEND, Buffers, MemoryTable, PendingReleases, ReleaseStep, VulkanDevice, plan_release,
     remove_issued, unsupported,
@@ -65,6 +66,8 @@ struct TargetEntry {
     facts: TargetFacts,
     /// 最後に使った投入の通し番号。使っていなければ `None`。
     last_submission: Option<u64>,
+    /// 中身があるか。深度の描画先は `None`。
+    contents: Option<TargetContents>,
 }
 
 /// device が持つ描画先の表。識別子は 1 から払い出し、再利用しない。
@@ -112,10 +115,23 @@ impl TargetTable {
         self.map.get(&id)?.last_submission
     }
 
+    /// 描画先の全体を最後に書いた投入の通し番号。
+    #[cfg(test)]
+    pub(super) fn written_by(&self, id: u64) -> Option<u64> {
+        self.map.get(&id)?.contents.as_ref()?.written_by()
+    }
+
     /// 投入が通った後に、描画先へ最後に使った投入の通し番号を付ける。
     pub(super) fn mark_submitted(&mut self, id: u64, sequence: u64) {
         if let Some(entry) = self.map.get_mut(&id) {
             entry.last_submission = Some(sequence);
+        }
+    }
+
+    /// 描画先の全体を書いた投入が通った後に、書いた投入の通し番号を付ける。
+    pub(super) fn mark_written(&mut self, id: u64, sequence: u64) {
+        if let Some(contents) = self.map.get_mut(&id).and_then(|e| e.contents.as_mut()) {
+            contents.written(sequence);
         }
     }
 
@@ -178,7 +194,7 @@ impl TargetSpec {
 }
 
 /// 色の形式を Vulkan の形式に写す。写せない値は `None`。
-fn color_format(format: PixelFormat) -> Option<vk::Format> {
+pub(super) fn color_format(format: PixelFormat) -> Option<vk::Format> {
     match format {
         PixelFormat::Rgba8Unorm => Some(vk::Format::R8G8B8A8_UNORM),
         PixelFormat::Bgra8Unorm => Some(vk::Format::B8G8R8A8_UNORM),
@@ -481,10 +497,14 @@ fn create_and_register(
             .ok_or_else(|| ContractError::AllocationFailed {
                 requested_bytes: specs.first().map_or(0, |spec| spec.bytes),
             })?;
+    let contents = specs
+        .iter()
+        .map(|spec| TargetContents::new(spec.format.as_raw(), spec.width, spec.height))
+        .collect::<Result<Vec<_>, _>>()?;
     let created = create_raw_targets(calls, memory, targets, |made| admit(buffers, made))?;
     Ok((first_id..)
-        .zip(created.into_iter().zip(specs))
-        .map(|(id, (raw, spec))| {
+        .zip(created.into_iter().zip(specs).zip(contents))
+        .map(|(id, ((raw, spec), contents))| {
             let facts = TargetFacts {
                 format: spec.format.as_raw(),
                 width: spec.width,
@@ -498,6 +518,7 @@ fn create_and_register(
                     generation,
                     facts,
                     last_submission: None,
+                    contents,
                 },
             );
             id
@@ -1992,6 +2013,7 @@ mod tests {
                         depth: None,
                     },
                     last_submission: None,
+                    contents: None,
                 },
             );
         }
