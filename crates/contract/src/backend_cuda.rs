@@ -2605,7 +2605,7 @@ struct ReadbackWait {
 /// 転送の終わりを確かめられたときだけ中身を落とす入れ物。
 ///
 /// device を持つ経路（値の決定・ロスト・破棄・device の `Drop`・積む途中の失敗）は `into_inner` で中身を取り出し、device の
-/// `pinned_confirmed`（取り出した記録と同期の失敗が sticky error ならロストへ移す）で確かめてから落とすか手放す。
+/// `DeviceTransferEnd`（取り出した記録と同期の失敗が sticky error ならロストへ移す）で確かめてから落とすか手放す。
 /// device を持たずに落ちる経路（panic の巻き戻しなど）だけ、最後の守りとして `Drop` が `confirm` を 1 回呼び、`true` なら
 /// 中身を落とし、`false`（確かめられない・panic）なら落とさずに手放す。
 struct SettledOnDrop<T> {
@@ -2645,14 +2645,116 @@ impl<T> Drop for SettledOnDrop<T> {
     }
 }
 
-/// device を持たない最後の守りが使う、固定した host の領域の転送の終わりの確かめ。前の失敗の記録を取り出してから
-/// 領域の印を同期し、`Ok` なら `true`。未初期化のままかもしれないので、中身への参照を作らない `as_ptr` で同期だけを行う。
-/// device を持つ経路は `CudaDevice::pinned_confirmed` を使う。
-fn pinned_settled(pinned: &PinnedHostSlice<u8>) -> bool {
+/// 固定した host の領域へ積んだ転送の、終わりを待つ先。`transfer_ended` から呼ばれる。
+///
+/// 領域の印（`PinnedHostSlice` が持つ event）を待つ口は置かない。印は cudarc が `memcpy_dtoh` の中で記録し、記録の失敗は
+/// 戻り値に出ず context に残るだけになる。記録されていない印の同期は待たずに `Ok` を返すので、転送の終わりの根拠にならない。
+trait TransferEnd {
+    /// 記録の取り出しと同期の失敗。
+    type Error;
+
+    /// context に残っている前の失敗の記録を取り出す。
+    fn take_record(&self) -> Result<(), Self::Error>;
+
+    /// 転送の後の記録に成功した完了の印を同期する。その印が無ければ `None`。
+    fn wait_event(&self) -> Option<Result<(), Self::Error>>;
+
+    /// 転送を積んだ stream を同期する。
+    fn wait_stream(&self) -> Result<(), Self::Error>;
+}
+
+/// 積んだ転送の終わりを確かめる。前の失敗の記録を取り出してから、完了の印があれば印を、無ければ転送を積んだ stream を同期し、
+/// `Ok` なら `true`。失敗と panic は `false`。
+fn transfer_ended<W: TransferEnd>(end: &W) -> bool {
     confirmed_after_record(
-        || pinned.context().check_err(),
-        || pinned.as_ptr().map(|_| ()),
+        || end.take_record(),
+        || end.wait_event().unwrap_or_else(|| end.wait_stream()),
     )
+}
+
+/// 転送と完了の印の記録の結果 `step` で、固定した領域を返すか片づける。`CudaDevice::enqueue_transfer` から呼ばれる。
+///
+/// `Ok` なら領域と印を返す。`Err` なら `end` で転送の終わりを確かめ、確かめられたときだけ領域を落とし、確かめられなければ
+/// 落とさずに手放して、`step` の失敗を返す。`settled` には、呼ぶ側が領域の写しとバッファの印を落としてよいかを書く。
+fn finish_enqueue<R, V, E>(
+    step: Result<V, E>,
+    region: SettledOnDrop<R>,
+    end: &impl TransferEnd,
+    settled: &std::cell::Cell<bool>,
+) -> Result<(SettledOnDrop<R>, V), E> {
+    match step {
+        Ok(event) => {
+            settled.set(true);
+            Ok((region, event))
+        }
+        Err(e) => {
+            let region = region.into_inner();
+            let ended = transfer_ended(end);
+            release_if(ended, region);
+            settled.set(ended);
+            Err(e)
+        }
+    }
+}
+
+/// 読み戻しの転送の書き込み先と、その転送を積んだ stream。固定した領域が先に落ちる順に並べる。
+///
+/// `TransferEnd` の実装は、device を持たない最後の守り（`SettledOnDrop` の `Drop`）が使う。完了の印は持たないので stream を待つ。
+struct PinnedRead {
+    /// 転送の書き込み先。
+    pinned: PinnedHostSlice<u8>,
+    /// 転送を積んだ stream。転送の間は生かす。
+    stream: Arc<CudaStream>,
+}
+
+impl TransferEnd for PinnedRead {
+    type Error = DriverError;
+
+    fn take_record(&self) -> Result<(), DriverError> {
+        self.stream.context().check_err()
+    }
+
+    fn wait_event(&self) -> Option<Result<(), DriverError>> {
+        None
+    }
+
+    fn wait_stream(&self) -> Result<(), DriverError> {
+        self.stream.synchronize()
+    }
+}
+
+/// device を持つ経路の `TransferEnd`。取り出した記録と同期の失敗が sticky error なら device をロストへ移す。
+///
+/// ロストの通知は呼ばない。呼ぶ操作が戻る時（`lost_delivery`・`deliver_lost`）に配られる。
+struct DeviceTransferEnd<'a> {
+    device: &'a CudaDevice,
+    /// 転送の後の記録に成功した完了の印。積む途中の失敗では `None`。
+    event: Option<&'a CudaEvent>,
+    /// 転送を積んだ stream。
+    stream: &'a CudaStream,
+}
+
+impl TransferEnd for DeviceTransferEnd<'_> {
+    type Error = DriverError;
+
+    fn take_record(&self) -> Result<(), DriverError> {
+        self.device.take_record("transfer_synchronize")
+    }
+
+    fn wait_event(&self) -> Option<Result<(), DriverError>> {
+        self.event.map(|event| {
+            event.synchronize().inspect_err(|e| {
+                let _ = self
+                    .device
+                    .enter_lost_if_sticky("transfer_synchronize", e.0);
+            })
+        })
+    }
+
+    fn wait_stream(&self) -> Result<(), DriverError> {
+        self.device
+            .synchronize_stream_observed(self.stream, "transfer_synchronize")
+    }
 }
 
 /// `held` を落としてから `then` を呼ぶ。バッファの印は、その読み戻しが持つ領域と写しを落とした後に外す。
@@ -2663,7 +2765,7 @@ fn release_then<H, R>(held: H, then: impl FnOnce() -> R) -> R {
 
 /// 転送の終わりを確かめた結果で、読み戻し 1 件の残りの欄を落とすか手放す。
 ///
-/// 確かめられた（`settled`）ときは、固定した領域 → その他（完了の印・領域の写し・stream）の順に落としてから `unmark` で
+/// 確かめられた（`settled`）ときは、固定した領域と stream → その他（完了の印・領域の写し）の順に落としてから `unmark` で
 /// バッファの印を外す。確かめられないときは、固定した領域も、その他も、印も落とさずに手放す（`unmark` は呼ばない）。
 /// 写しが残るので、そのバッファの解放・再利用・書き込みは `Arc` の数の判定で止まったままになる。
 fn finish_parts<P, R>(settled: bool, pinned: P, rest: R, unmark: impl FnOnce()) {
@@ -2688,12 +2790,8 @@ fn get_or_create<T: Clone, E>(
     Ok(value)
 }
 
-/// `enqueue_transfer` が積み終えた転送。固定した領域・完了の印・転送に使った stream。
-type EnqueuedTransfer = (
-    SettledOnDrop<PinnedHostSlice<u8>>,
-    CudaEvent,
-    Arc<CudaStream>,
-);
+/// `enqueue_transfer` が積み終えた転送。固定した領域と転送に使った stream・完了の印。
+type EnqueuedTransfer = (SettledOnDrop<PinnedRead>, CudaEvent);
 
 /// 配達へ取り出した読み戻しの callback の共有の置き場。配達する側と `free` のどちらか早い方が取り出し、1 回だけ呼ぶ。
 struct DeliveringRead {
@@ -2710,11 +2808,11 @@ struct DeliveringRead {
 /// 別の stream に転送を積み終え、完了を待っている読み戻し 1 件。
 ///
 /// 完了は `event` の問合せで確かめ、待たない。バッファの印は完了の値を決めるまで残し、残りの欄を落とした後に外す
-/// （`deliver_parts`）。フィールドは、固定領域の `Drop`（転送の終わりを確かめてから解放する）が stream と領域の写しの解放より先になる順に並べる。
+/// （`deliver_parts`）。フィールドは、固定領域の `Drop`（転送の終わりを確かめてから解放する）が領域の写しの解放より先になる順に並べる。
 struct InFlightRead {
-    /// 転送の書き込み先。
-    pinned: SettledOnDrop<PinnedHostSlice<u8>>,
-    /// 転送の後に記録した完了の印。
+    /// 転送の書き込み先と、転送に使った stream。
+    pinned: SettledOnDrop<PinnedRead>,
+    /// 転送の後の記録に成功した完了の印。転送の終わりは、この印で確かめる。
     event: CudaEvent,
     /// 読み戻すバッファの識別子。印を外すときに使う。
     buffer_id: u64,
@@ -2724,8 +2822,6 @@ struct InFlightRead {
     out: Vec<u8>,
     /// 配達の値を受け取る callback。
     callback: ReadbackCallback,
-    /// 転送に使った stream。転送の間は生かす。
-    _stream: Arc<CudaStream>,
     /// 読む元の領域の写し。転送の間は生かす。
     _slice: Arc<CudaSlice<u8>>,
 }
@@ -2741,18 +2837,12 @@ impl InFlightRead {
             judged: _,
             out,
             callback,
-            _stream,
             _slice,
         } = self;
         drop(out);
-        finish_parts(
-            settled,
-            pinned.into_inner(),
-            (event, _stream, _slice),
-            || {
-                unmark(buffer_id);
-            },
-        );
+        finish_parts(settled, pinned.into_inner(), (event, _slice), || {
+            unmark(buffer_id);
+        });
         callback
     }
 }
@@ -7058,25 +7148,13 @@ impl CudaDevice {
         finish_transfer(copied, out)
     }
 
-    /// 固定した host の領域の転送の終わりを確かめる。`confirm_transfer` と同じ扱いで、取り出した前の失敗の記録と
-    /// 同期の失敗が sticky error なら device をロストへ移す。確かめられたら `true`。未初期化のままかもしれないので、中身への
-    /// 参照を作らない `as_ptr` で同期だけを行う。
-    ///
-    /// ロストの通知は呼ばない。呼ぶ操作が戻る時（`lost_delivery`・`deliver_lost`）に配られる。
-    fn pinned_confirmed(&self, pinned: &PinnedHostSlice<u8>) -> bool {
-        confirmed_after_record(
-            || self.take_record("transfer_synchronize"),
-            || {
-                pinned.as_ptr().map(|_| ()).inspect_err(|e| {
-                    let _ = self.enter_lost_if_sticky("transfer_synchronize", e.0);
-                })
-            },
-        )
-    }
-
-    /// 転送中の読み戻し 1 件の転送の終わりを確かめ、残りの欄を落とすか手放して callback を返す。
+    /// 転送中の読み戻し 1 件の転送の終わりを完了の印で確かめ、残りの欄を落とすか手放して callback を返す。
     fn finish_in_flight(&self, item: InFlightRead) -> ReadbackCallback {
-        let settled = self.pinned_confirmed(item.pinned.get());
+        let settled = transfer_ended(&DeviceTransferEnd {
+            device: self,
+            event: Some(&item.event),
+            stream: &item.pinned.get().stream,
+        });
         item.deliver_parts(settled, |id| drop(ReadbackMark::adopt(&self.readback, id)))
     }
 
@@ -7110,12 +7188,11 @@ impl CudaDevice {
         let result = guard_memory_panic("memcpy_dtoh", || {
             let stream = self.readback_stream()?;
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
-            // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、これは領域の印の同期の後に
-            // `[0, end - start)` を返し、呼ぶのは `classify_event` が転送の後に記録した完了の印の完了を返した後に限る。
-            // 終わりの確かめ（`pinned_confirmed`・`pinned_settled`）は `as_ptr` で印の同期だけを行い、中身への参照を作らない。
+            // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、呼ぶのは `classify_event` が、
+            // 転送の後の記録に成功した完了の印の完了を返した後に限る。終わりの確かめ（`transfer_ended`）は領域に触らない。
             // `memcpy_dtoh` は長さ `end - start` の全部を書く。`memcpy_dtoh` か印の記録が失敗したら領域は読まずに失敗を返す。
             // 領域は確保の直後に `SettledOnDrop` へ入れる。値の決定・ロスト・破棄・device の `Drop`・積む途中の失敗では、
-            // `pinned_confirmed` が前の失敗の記録を取り出してから領域の印を同期し（sticky error ならロストへ移す）、確かめられた
+            // `transfer_ended` が前の失敗の記録を取り出してから、完了の印か、印が無ければ転送を積んだ stream を同期し、確かめられた
             // ときだけホストの領域を解放し、確かめられないときは解放せずに手放す（cudarc の `Drop` は同期の失敗でも解放するので、
             // 直接は落とさない）。device を持たずに落ちる経路（panic）だけ、`SettledOnDrop` の `Drop` が同じ向きで守る。
             let pinned = unsafe {
@@ -7126,9 +7203,13 @@ impl CudaDevice {
             let pinned = self.driver_result("alloc_pinned", pinned, |e| {
                 backend_failure("alloc_pinned", e)
             })?;
-            let mut pinned = SettledOnDrop::new(pinned, pinned_settled);
+            let region = PinnedRead {
+                pinned,
+                stream: Arc::clone(&stream),
+            };
+            let mut region = SettledOnDrop::new(region, transfer_ended);
             settled.set(false);
-            let copied = stream.memcpy_dtoh(&slice.slice(start..end), pinned.get_mut());
+            let copied = stream.memcpy_dtoh(&slice.slice(start..end), &mut region.get_mut().pinned);
             let step = self
                 .driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
                 .and_then(|()| {
@@ -7136,20 +7217,13 @@ impl CudaDevice {
                         backend_failure("record_event", e)
                     })
                 });
-            match step {
-                Ok(event) => {
-                    settled.set(true);
-                    Ok((pinned, event, stream))
-                }
-                Err(e) => {
-                    // 積んだ転送の終わりを device の確かめで確かめてから、落とすか手放す。
-                    let pinned = pinned.into_inner();
-                    let confirmed = self.pinned_confirmed(&pinned);
-                    release_if(confirmed, pinned);
-                    settled.set(confirmed);
-                    Err(e)
-                }
-            }
+            // 失敗では、領域の印も記録されていないことがあるので、転送を積んだ stream の同期で終わりを確かめる。
+            let end = DeviceTransferEnd {
+                device: self,
+                event: None,
+                stream: &stream,
+            };
+            finish_enqueue(step, region, &end, &settled)
         });
         result.map_err(|e| (e, settled.get()))
     }
@@ -7157,10 +7231,10 @@ impl CudaDevice {
     /// 完了を確かめた固定の領域の中身を `out` へ写す。
     fn collect_transfer(
         &self,
-        pinned: &SettledOnDrop<PinnedHostSlice<u8>>,
+        region: &SettledOnDrop<PinnedRead>,
         mut out: Vec<u8>,
     ) -> Result<Vec<u8>, ContractError> {
-        let copied = pinned.get().as_slice();
+        let copied = region.get().pinned.as_slice();
         let bytes =
             self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))?;
         out.copy_from_slice(bytes);
@@ -7184,7 +7258,7 @@ impl CudaDevice {
     ) -> Result<(), (ContractError, ReadbackCallback)> {
         let buffer_id = mark.id;
         match self.enqueue_transfer(&slice, start, end) {
-            Ok((pinned, event, stream)) => {
+            Ok((pinned, event)) => {
                 std::mem::forget(mark);
                 self.in_flight
                     .lock()
@@ -7196,7 +7270,6 @@ impl CudaDevice {
                         judged,
                         out,
                         callback,
-                        _stream: stream,
                         _slice: slice,
                     });
                 Ok(())
@@ -10432,6 +10505,151 @@ mod tests {
             panic!("confirm panics")
         }));
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 固定した領域へ積んだ転送の代わり。cudarc と同じく、前の失敗の記録が残っていれば、同期は待たずに失敗を返す。
+    #[derive(Default)]
+    struct FakeTransfer {
+        /// 転送が領域へ書いている途中。
+        writing: std::cell::Cell<bool>,
+        /// context に前の失敗の記録が残っている。
+        record: std::cell::Cell<bool>,
+        /// 領域の印の記録に成功した。
+        region_event: bool,
+        /// 転送の後の完了の印の記録に成功した。
+        event: bool,
+        /// 完了の印と stream の同期が失敗する。
+        broken: bool,
+        /// 待った先と、領域を解放した時点の状態。
+        log: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl FakeTransfer {
+        /// 書いている途中の転送。領域の印の記録に失敗していれば、その失敗の記録が残る。
+        fn started(region_event: bool, event: bool, broken: bool) -> std::rc::Rc<Self> {
+            std::rc::Rc::new(Self {
+                writing: std::cell::Cell::new(true),
+                record: std::cell::Cell::new(!region_event),
+                region_event,
+                event,
+                broken,
+                ..Self::default()
+            })
+        }
+
+        fn wait(&self, name: &'static str) -> Result<(), ()> {
+            self.take_record()?;
+            self.log.borrow_mut().push(name);
+            if self.broken {
+                return Err(());
+            }
+            self.writing.set(false);
+            Ok(())
+        }
+
+        /// 領域の印の同期。記録されていない印では、待たずに `Ok` を返す。
+        fn wait_region_event(&self) -> Result<(), ()> {
+            if self.region_event {
+                self.wait("region event")
+            } else {
+                self.take_record()
+            }
+        }
+    }
+
+    impl TransferEnd for FakeTransfer {
+        type Error = ();
+
+        fn take_record(&self) -> Result<(), ()> {
+            if self.record.replace(false) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn wait_event(&self) -> Option<Result<(), ()>> {
+            self.event.then(|| self.wait("event"))
+        }
+
+        fn wait_stream(&self) -> Result<(), ()> {
+            self.wait("stream")
+        }
+    }
+
+    /// 固定した領域の代わり。落ちたときに、転送が書いている途中だったかを記録する。
+    struct FakeRegion(std::rc::Rc<FakeTransfer>);
+
+    impl Drop for FakeRegion {
+        fn drop(&mut self) {
+            self.0.log.borrow_mut().push(if self.0.writing.get() {
+                "freed while writing"
+            } else {
+                "freed"
+            });
+        }
+    }
+
+    /// 領域の印が記録されていないと、印の同期は書いている途中でも `Ok` を返す。積む途中の失敗では、転送を積んだ stream を
+    /// 待ってから領域を解放し、最初の失敗を返す。
+    #[test]
+    fn a_region_whose_event_was_not_recorded_is_freed_only_after_the_stream_wait() {
+        let blind = FakeTransfer::started(false, false, false);
+        assert_eq!(blind.take_record(), Err(()));
+        assert_eq!(blind.wait_region_event(), Ok(()));
+        assert!(blind.writing.get());
+
+        for region_event in [false, true] {
+            let transfer = FakeTransfer::started(region_event, false, false);
+            let region = SettledOnDrop::new(FakeRegion(std::rc::Rc::clone(&transfer)), |_| {
+                panic!("the last guard must not run")
+            });
+            let settled = std::cell::Cell::new(false);
+            let got = finish_enqueue(Err::<(), _>("first"), region, &*transfer, &settled);
+            assert_eq!(got.err(), Some("first"));
+            assert!(settled.get());
+            assert_eq!(*transfer.log.borrow(), ["stream", "freed"]);
+        }
+    }
+
+    /// stream の同期も失敗したら、領域を解放せずに手放し、確かめていないことを呼ぶ側へ返す。
+    #[test]
+    fn a_region_is_kept_when_the_stream_wait_fails() {
+        let transfer = FakeTransfer::started(false, false, true);
+        let region = SettledOnDrop::new(FakeRegion(std::rc::Rc::clone(&transfer)), |_| true);
+        let settled = std::cell::Cell::new(false);
+        let got = finish_enqueue(Err::<(), _>("first"), region, &*transfer, &settled);
+        assert_eq!(got.err(), Some("first"));
+        assert!(!settled.get());
+        assert_eq!(*transfer.log.borrow(), ["stream"]);
+    }
+
+    /// 積み終えた転送では何も待たず、領域と印をそのまま返す。
+    #[test]
+    fn an_enqueued_transfer_returns_the_region_without_waiting() {
+        let transfer = FakeTransfer::started(true, true, false);
+        let region = SettledOnDrop::new(FakeRegion(std::rc::Rc::clone(&transfer)), |_| true);
+        let settled = std::cell::Cell::new(false);
+        let (region, event) =
+            finish_enqueue(Ok::<_, ()>(7), region, &*transfer, &settled).expect("enqueued");
+        assert_eq!((event, settled.get()), (7, true));
+        assert!(transfer.log.borrow().is_empty());
+        std::mem::forget(region.into_inner());
+    }
+
+    /// 完了の印の記録に成功していれば印だけを待ち、stream は待たない。残っている失敗の記録は先に取り出す。
+    /// 印の同期の失敗では、確かめたことにしない。
+    #[test]
+    fn a_recorded_completion_event_is_the_only_thing_waited_for() {
+        for region_event in [false, true] {
+            let transfer = FakeTransfer::started(region_event, true, false);
+            assert!(transfer_ended(&*transfer));
+            assert!(!transfer.writing.get());
+            assert_eq!(*transfer.log.borrow(), ["event"]);
+        }
+        let broken = FakeTransfer::started(false, true, true);
+        assert!(!transfer_ended(&*broken));
+        assert_eq!(*broken.log.borrow(), ["event"]);
     }
 
     /// 残りの欄を落とした後に `then` を呼ぶ（バッファの印を外すのは領域を落とした後）。
