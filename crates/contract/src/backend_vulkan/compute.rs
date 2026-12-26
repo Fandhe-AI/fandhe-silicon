@@ -2196,6 +2196,8 @@ pub(super) mod tests {
         let after = target(&mut table, &calls, 1, &mut TakenSets::new(), &[]).expect("a free set");
         assert_eq!(after.set, used.set);
         assert_eq!(calls.made.get(), 2);
+        // 使い回すセットにも、取るたびに書く。
+        assert_eq!(calls.writes.take(), [(1, 1), (2, 1), (1, 1)]);
     }
 
     #[test]
@@ -2803,6 +2805,138 @@ mod dispatch_device_tests {
                 }
                 submit_and_wait(&d, encoder);
                 assert_eq!(&(read(&d, &a), read(&d, &b)), expected, "{forward}");
+            }
+        }
+    }
+
+    /// 2 つの記録先を開いたまま、同じパイプラインの dispatch を 2 件ずつ交互に積む。投入の順と、まとめて投入するかに
+    /// 依らず、どの記録先の結果も CPU で求めた値と一致する。2 巡目からは、前の投入が使ったセットを使い回す。
+    // BIND-21
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn open_encoders_sharing_one_pipeline_match_the_cpu_values() {
+        let d = open();
+        let (scale, one) = (scale_add(&d), increment(&d));
+        let scale_steps = [[[3, 1], [5, 2]], [[7, 4], [2, 9]]];
+        for (first, way) in [(10, "in order"), (2000, "reversed"), (90_000, "together")] {
+            // `Some` は記録先ごと・段ごとの乗数と加数。`None` のカーネルは 1 を足す。
+            for (p, constants) in [(&scale, Some(scale_steps)), (&one, None)] {
+                let inputs = [ramp(first, 8), ramp(first + 700, 8)];
+                let lanes = inputs.each_ref().map(|input| {
+                    [
+                        buffer_of(&d, input),
+                        buffer_of(&d, &[0; 8]),
+                        buffer_of(&d, &[0; 8]),
+                    ]
+                });
+                let mut encoders = [d.create_encoder(), d.create_encoder()];
+                for step in 0..2 {
+                    for (lane, encoder) in encoders.iter_mut().enumerate() {
+                        let buffers = [&lanes[lane][step], &lanes[lane][step + 1]];
+                        match constants {
+                            Some(steps) => {
+                                record_scale_add(&d, encoder, p, buffers, steps[lane][step], 2);
+                            }
+                            None => {
+                                assert_eq!(record_increment(&d, encoder, p, buffers, 8), Ok(()));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(d.open.dispatch_count(p.__backend_id()), 4, "{way}");
+
+                let [earlier, later] = encoders;
+                if way == "together" {
+                    let token = d.submit_many(vec![earlier, later], &[], &[]);
+                    wait(&d, token.expect("submit_many"));
+                } else {
+                    let ordered = if way == "reversed" {
+                        [later, earlier]
+                    } else {
+                        [earlier, later]
+                    };
+                    // 2 つとも投入してから待つ。
+                    let tokens = ordered.map(|encoder| d.submit(encoder, &[]).expect("submit"));
+                    for token in tokens {
+                        wait(&d, token);
+                    }
+                }
+
+                for (lane, input) in inputs.iter().enumerate() {
+                    let [[mul_a, add_a], [mul_b, add_b]] =
+                        constants.map_or([[1, 1]; 2], |steps| steps[lane]);
+                    let mid = scaled(input, mul_a, add_a);
+                    let out = scaled(&mid, mul_b, add_b);
+                    let read = lanes[lane].each_ref().map(|buffer| read(&d, buffer));
+                    assert_eq!(read, [input.clone(), mid, out], "{way} {lane}");
+                }
+            }
+        }
+    }
+
+    /// 4 つの記録先に 1 件ずつ積むと、5 つ目の記録先の記録は断られる。投入せずに 1 つ破棄すると、その分だけ記録が通り、
+    /// 破棄した記録先の dispatch は実行されず、残りの結果は CPU で求めた値と一致する。
+    // BIND-21
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dropping_an_open_encoder_frees_its_share_of_the_descriptor_sets() {
+        let d = open();
+        let p = scale_add(&d);
+        let id = p.__backend_id();
+        for first in [30_u32, 8000] {
+            let inputs: Vec<_> = (0..5).map(|i| ramp(first + i * 100, 8)).collect();
+            let sources: Vec<_> = inputs.iter().map(|input| buffer_of(&d, input)).collect();
+            let outputs: Vec<_> = (0..5).map(|_| buffer_of(&d, &[0; 8])).collect();
+            let constants = |i: usize| [3 + i as u32, 11 * i as u32];
+            let mut encoders: Vec<_> = (0..5).map(|_| d.create_encoder()).collect();
+            for (i, encoder) in encoders.iter_mut().take(4).enumerate() {
+                record_scale_add(&d, encoder, &p, [&sources[i], &outputs[i]], constants(i), 2);
+            }
+            let [mul, add] = constants(4);
+            assert_eq!(
+                record(
+                    &d,
+                    &mut encoders[4],
+                    &p,
+                    &[(0, &sources[4], 0), (1, &outputs[4], 0)],
+                    &[(2, mul), (3, add)],
+                    2,
+                    [4, 1, 1],
+                ),
+                Err(ContractError::CapacityExceeded {
+                    op: "dispatch_ex",
+                    backend: BACKEND,
+                    capacity: 4,
+                })
+            );
+            assert_eq!(d.open.dispatch_count(id), 4);
+
+            drop(encoders.remove(1));
+            assert_eq!(d.open.dispatch_count(id), 3);
+            record_scale_add(
+                &d,
+                &mut encoders[3],
+                &p,
+                [&sources[4], &outputs[4]],
+                constants(4),
+                2,
+            );
+            let tokens: Vec<_> = encoders
+                .into_iter()
+                .map(|encoder| d.submit(encoder, &[]).expect("submit"))
+                .collect();
+            for token in tokens {
+                wait(&d, token);
+            }
+            for (i, input) in inputs.iter().enumerate() {
+                let [mul, add] = constants(i);
+                let expected = if i == 1 {
+                    vec![0; 8]
+                } else {
+                    scaled(input, mul, add)
+                };
+                assert_eq!(read(&d, &outputs[i]), expected, "{i}");
+                assert_eq!(&read(&d, &sources[i]), input, "{i}");
             }
         }
     }

@@ -7,7 +7,7 @@
 ├── docs/vulkan-create-pipeline.md  # Vulkan の背後実装の compute の口と compute パイプラインの生成の門（TASK-790）の所在と、照らす順と返す値・問合せの値・試験
 ├── docs/vulkan-create-pipeline-checked.md  # Vulkan の `create_pipeline_checked` の引数の宣言の照らし（TASK-447）の所在と動き・試験・完了の条件の確かめ（4/4）
 ├── docs/vulkan-render-pipeline.md  # Vulkan の背後実装の描画パイプラインの生成の照らし（TASK-871）の所在と、照らす順と返す値・門の表の語の列・作る物と状態・下位の失敗・試験・完了の条件の確かめ（5/6）
-├── docs/vulkan-dispatch-record.md  # Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）
+├── docs/vulkan-dispatch-record.md  # Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444）
 ├── docs/vulkan-query-set.md  # Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/vulkan-render-encoder.md  # Vulkan の背後実装の描画の記録先の作成（TASK-872）の所在と、照らす順と返す値・作る記録先・記録先の破棄・使う操作・device に触らない試験・device の要る試験・完了の条件の確かめ（6/6）
 ├── docs/vulkan-texture-format-query.md  # Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6）
