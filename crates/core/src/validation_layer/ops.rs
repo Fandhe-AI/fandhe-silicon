@@ -15,6 +15,7 @@ use crate::interop::{
     ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
     ExternalSemaphoreHandle, ImportedImageHandle,
 };
+use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole};
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 
@@ -332,6 +333,31 @@ impl CommandQueue for ValidationLayer {
                 )
             },
         )
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_with_attributes", storage_items(bindings), |d| {
+            d.queue().dispatch_with_attributes(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+                attributes,
+            )
+        })
     }
 }
 

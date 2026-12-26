@@ -1140,6 +1140,19 @@ impl ComputeOps for VulkanDevice {
     ) -> Result<PipelineExtensionValues, ContractError> {
         Err(super::unsupported("compute_pipeline_extension_values"))
     }
+
+    /// 共有メモリの上限の宣言は使えない。ロストの照らしの後、引数を読まずに `CapabilityInsufficient` を返す。
+    fn create_pipeline_with_group_memory(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+        _max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.check_not_lost()?;
+        fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
+        Err(super::unsupported("create_pipeline_with_group_memory"))
+    }
 }
 
 #[cfg(test)]

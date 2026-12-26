@@ -175,6 +175,7 @@ pub mod out_of_bounds_access;
 
 pub mod compute_extension;
 pub mod entry_gate;
+pub mod launch_attributes;
 pub mod launch_failure_mark;
 pub mod shader_runtime_checks;
 pub mod shape_check;

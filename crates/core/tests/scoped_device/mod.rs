@@ -42,6 +42,7 @@ use fandhe_silicon_core::interop::{
     ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
     ImportedImageHandle,
 };
+use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 #[cfg(feature = "native-blocking-wait")]
@@ -526,6 +527,28 @@ impl CommandQueue for Counted {
         );
         self.result(())
     }
+
+    fn dispatch_with_attributes(
+        &self,
+        _: &mut CommandEncoder,
+        _: &PipelineHandle,
+        _: &[Binding<'_>],
+        _: &[ConstantBinding<'_>],
+        dims: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_with_attributes");
+        self.args.borrow_mut().extend(
+            dims.into_iter()
+                .chain(threads)
+                .chain(attributes.cluster_size().unwrap_or_default())
+                .chain([u32::from(attributes.is_cooperative())])
+                .map(u64::from),
+        );
+        self.result(())
+    }
 }
 
 impl ComputeOps for Counted {
@@ -597,6 +620,20 @@ impl ComputeOps for Counted {
             .map(|c| *c.__backend_contents::<u64>().unwrap());
         self.args.borrow_mut().extend(seen);
         self.result((PipelineHandle::__backend_new(56, 11), creation_report()))
+    }
+
+    fn create_pipeline_with_group_memory(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+        requirements: &[Requirement],
+        max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_group_memory");
+        self.args
+            .borrow_mut()
+            .extend([requirements.len() as u64, max_dynamic_bytes]);
+        self.result(PipelineHandle::__backend_new(57, 11))
     }
 
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
@@ -1571,6 +1608,12 @@ pub fn port_failable() -> Vec<Failable> {
                 .pipeline_cache_data(&mut pipeline_cache(1))
                 .map(drop)
         }),
+        ("create_pipeline_with_group_memory", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_group_memory(input(), &layout(), &[], 65_536)
+                .map(drop)
+        }),
         ("compile_diagnostics", |d| {
             d.compute()
                 .unwrap()
@@ -2090,6 +2133,18 @@ fn base_failable() -> Vec<Failable> {
             let checked = empty_checked(&pipeline);
             d.queue()
                 .dispatch_prechecked(&mut encoder(), &checked, [1, 1, 1], [1, 1, 1], &[])
+        }),
+        ("dispatch_with_attributes", |d| {
+            d.queue().dispatch_with_attributes(
+                &mut encoder(),
+                &pipeline(),
+                &[],
+                &[],
+                [2, 1, 1],
+                [1, 1, 1],
+                &[],
+                &LaunchAttributes::new().with_cluster_size([2, 1, 1]),
+            )
         }),
     ];
     #[cfg(feature = "native-blocking-wait")]
