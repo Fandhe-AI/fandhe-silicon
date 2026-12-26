@@ -58,7 +58,7 @@
 ├── docs/interop-rejection-counting.md  # 同一 GPU の拒否の後の共有の操作の計数の所在と、本リポの現状の事実・試験（1/3）・試験（2/3）・確かめ方・完了の条件の確かめ（3/3）（TASK-753）
 ├── docs/interop-flow-check.md  # 外部メモリと完了の合図を別の device へ渡して描く 4 段の試験の所在と、本リポの現状の事実・所在・4 段の試験（1/4）・例外 API の走査（2/4）・確かめ方・完了の条件の確かめ（4/4）（TASK-991）
 ├── docs/contract-buffer-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6）（TASK-310）
-├── docs/memory-pool-ranges.md  # 割り当ての方針の値と範囲の表の所在（TASK-1799）
+├── docs/memory-pool-ranges.md  # 割り当ての方針の値と範囲の表の所在（TASK-1799）・位置を指定して置く口と続いた空き（TASK-1817）
 ├── docs/memory-usage-report.md  # device のメモリの使用量・予算・上限の報告の型の所在（TASK-1827）
 ├── docs/collective-group.md  # 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在と、本リポの現状の事実・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-1801）
 ├── docs/collective-ops.md  # 集合通信の要求の型と検査・投入の突き合わせの所在と、本リポの現状の事実・拒否・試験・確かめ方・完了の条件の確かめ（5/5）（TASK-1802）

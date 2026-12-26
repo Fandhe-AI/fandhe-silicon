@@ -1,6 +1,6 @@
 # 割り当ての方針の値と範囲の表
 
-TASK-1799。private spec の本文は写さない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+TASK-1799・TASK-1817。private spec の本文は写さない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 所在
 
@@ -35,6 +35,40 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 | 入る位置が無い | `AllocationFailed` |
 
 誤りのとき表は変わらない。`release`・`reclaim`・`finish_zeroing` の誤りは、渡した範囲の値を一緒に返す。
+
+## 位置を指定して置く口と、続いた空き（TASK-1817）
+
+`LongLived` の表だけが受ける。ほかの方針の表は `InvalidArgument`。
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `PoolRangeTable::allocate_at` | 位置・大きさ・整列 | その位置の `PoolRange`。`[位置, 位置 + 大きさ)` の全部が空きのときだけ取れる |
+| `PoolRangeTable::largest_free` | 整列 | 整列の倍数に始まる、最も長い続いた空きの大きさ。無ければ 0 |
+
+生きている・解放待ち・ゼロ化中の範囲は、どれも空きではない。取った範囲の進み方は `allocate` で取った範囲と同じ。
+
+`allocate_at` は次の順に照らし、最初に当たったものを `InvalidArgument` で返す。`AllocationFailed` は返さない。
+
+| 誤り | 文言 |
+| ---- | ---- |
+| `LongLived` でない | `placing at an offset requires the long-lived strategy`（`largest_free` は `the largest free size requires …`） |
+| 大きさ 0・整列の誤り・計算のあふれ | `allocate` と同じ |
+| 位置が整列の倍数でない | `offset … is not a multiple of the alignment …` |
+| 終わりがあふれる・表の大きさを超える | `range at offset … does not fit in … bytes` |
+| 空きでない範囲と重なる | `range at offset … overlaps a range that is not free` |
+
+`crates/core/tests/memory_pool_range_place.rs` に、公開のパスだけを使う統合試験がある。
+
+| 試験 | 示す動き |
+| ---- | -------- |
+| `every_placement_matches_the_byte_model` | 大きさ 6 の表で、2 つの範囲の位置・大きさ・状態の全部の組に、全部の位置・大きさ・整列を当て、バイトごとの表と同じ結果になる |
+| `the_largest_free_size_is_exactly_what_can_be_taken` | 同じ組で、返した大きさは取れ、1 バイト多いと取れない |
+| `a_place_is_free_only_after_zeroing` | 解放待ち・ゼロ化中の間は同じ位置を断り、ゼロ化の後に取れる |
+| `refusals_name_the_reason_in_order` | 断る理由と、照らす順 |
+| `other_strategies_refuse_a_position` | ほかの 3 つの方針の表は断り、表は変わらない |
+| `sizes_near_the_end_of_u64_do_not_wrap` | `u64` の端の位置・大きさで、あふれが断られる |
+
+確かめは `cargo test -p fandhe-silicon-core --test memory_pool_range_place`。
 
 ## 件数の判定（3/8）
 

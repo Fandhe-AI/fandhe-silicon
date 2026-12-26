@@ -182,6 +182,67 @@ impl PoolRangeTable {
         })
     }
 
+    /// 位置を指定して範囲を 1 つ取る。`LongLived` の表だけが受ける。
+    ///
+    /// 取れるのは、`[offset, offset + byte_len)` の全部が空きのときだけ。生きている・解放待ち・ゼロ化中の範囲とは重ねられない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{PoolRangeTable, PoolStrategy};
+    ///
+    /// let mut table = PoolRangeTable::new(256, PoolStrategy::LongLived)?;
+    /// let range = table.allocate_at(64, 64, 16)?;
+    /// assert_eq!((range.offset(), range.size()), (64, 64));
+    /// // 1 バイトでも重なれば取れない。隣り合うのはよい。
+    /// assert!(table.allocate_at(127, 1, 1).is_err());
+    /// assert!(table.allocate_at(128, 128, 16).is_ok());
+    /// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 次のどれかのとき `InvalidArgument`。表は変わらない。
+    ///
+    /// - 表の方針が `LongLived` でない
+    /// - 大きさが 0、`alignment` が 0 または 2 の冪でない
+    /// - `offset` が `alignment` の倍数でない
+    /// - 終わりがあふれるか、表の大きさを超える
+    /// - 空きでない範囲と重なる
+    pub fn allocate_at(
+        &mut self,
+        offset: u64,
+        byte_len: u64,
+        alignment: u64,
+    ) -> Result<PoolRange, ContractError> {
+        let id = self.set.allocate_at(offset, byte_len, alignment)?;
+        Ok(PoolRange {
+            table: self.id,
+            id,
+            offset,
+            size: byte_len,
+        })
+    }
+
+    /// `alignment` の倍数に始まる、最も長い続いた空きの大きさ（バイト）。無ければ 0。`LongLived` の表だけが受ける。
+    ///
+    /// 解放待ち・ゼロ化中の範囲は空きに数えない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{PoolRangeTable, PoolStrategy};
+    ///
+    /// let mut table = PoolRangeTable::new(256, PoolStrategy::LongLived)?;
+    /// let _low = table.allocate_at(0, 100, 1)?;
+    /// assert_eq!(table.largest_free(1)?, 156);
+    /// assert_eq!(table.largest_free(64)?, 128);
+    /// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 表の方針が `LongLived` でないとき、`alignment` が 0 または 2 の冪でないとき `InvalidArgument`。
+    pub fn largest_free(&self, alignment: u64) -> Result<u64, ContractError> {
+        self.set.largest_free(alignment)
+    }
+
     /// 数える方針での解放待ちの範囲の数。`LongLived` は常に 0。
     ///
     /// ゼロ化中と、`finish_zeroing` を終えた範囲は数えない。
