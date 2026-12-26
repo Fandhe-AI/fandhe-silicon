@@ -9,7 +9,7 @@
 | 鍵 | `crates/core/src/diagnostic_message.rs` の `SHADER_LOG`（`cap:SHADER_LOG`）。公開のパスは `fandhe_silicon_core::diagnostic_message::SHADER_LOG`（feature の条件なし） |
 | CUDA の値 | `crates/contract/src/backend_cuda.rs` の `preset_query`。`cuda_capability_of` が能力の表を引く前に呼ぶ |
 
-- 鍵は `FEATURE_QUERY_KEYS` に入らない。値を持たない背後実装は、一覧の外の鍵と同じ `Unsupported`・`UnknownFeature` を返す
+- 鍵は `FEATURE_QUERY_KEYS` に入らない。値を持たず能力の表を引いて答える背後実装は、表に行の無い鍵と同じ `Unsupported`・`UnknownFeature` を返す
 - `STRICT_WEBGPU_COMPLIANCE` の旗を持たせた device では `Unsupported`・`NotSupported` になる
 
 ## CUDA の値
