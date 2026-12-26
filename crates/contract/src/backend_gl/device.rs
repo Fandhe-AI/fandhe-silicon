@@ -272,6 +272,10 @@ impl MemoryOps for GlDevice {
         Err(unsupported("allocate"))
     }
 
+    fn allocate_transient(&self, _: u64, _: BufferUsage) -> Result<BufferHandle, ContractError> {
+        Err(unsupported("allocate_transient"))
+    }
+
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
         Err(unsupported("upload"))
     }
@@ -720,6 +724,10 @@ mod tests {
 
         let results = [
             (memory.allocate(4, BufferUsage::UPLOAD).err(), "allocate"),
+            (
+                memory.allocate_transient(4, BufferUsage::UPLOAD).err(),
+                "allocate_transient",
+            ),
             (memory.upload(&buffer(), 0, &[0]).err(), "upload"),
             (
                 memory

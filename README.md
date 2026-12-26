@@ -147,6 +147,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/depth-stencil-state-types.md` | 深度・ステンシルの状態の型と検査の関数（TASK-2243）の所在 |
 | `docs/multiview-types.md` | multiview の view のマスクの型（TASK-2203）の所在 |
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
+| `docs/transient-buffer.md` | 一時資源の確保 `MemoryOps::allocate_transient`（TASK-326）の所在・振る舞い・背後実装の返し・試験 |
 | `docs/device-resource-report.md` | バッファの確保の数え上げと割り当ての報告（TASK-204）の所在・数え方・試験 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |

@@ -280,6 +280,23 @@ impl MemoryOps for ScopedDevice {
         )
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let fields = self.fields(|| vec![("bytes", byte_len), ("usage", u64::from(usage.bits()))]);
+        self.run(
+            "memory.allocate_transient",
+            fields,
+            |d| {
+                self.gate_usage("allocate_transient", usage)?;
+                d.memory().allocate_transient(byte_len, usage)
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,

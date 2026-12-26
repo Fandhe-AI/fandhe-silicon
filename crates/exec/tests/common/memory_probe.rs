@@ -126,6 +126,15 @@ impl MemoryOps for MemoryProbe {
         self.inner.memory().allocate(byte_len, usage)
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.enter(MemCall::Other("allocate_transient"))?;
+        self.inner.memory().allocate_transient(byte_len, usage)
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,

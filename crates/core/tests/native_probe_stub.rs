@@ -63,6 +63,14 @@ impl MemoryOps for CountingMemory {
         Ok(b)
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
+    }
+
     fn upload(&self, dst: &BufferHandle, off: u64, bytes: &[u8]) -> Result<(), ContractError> {
         self.inner.upload(dst, off, bytes)
     }

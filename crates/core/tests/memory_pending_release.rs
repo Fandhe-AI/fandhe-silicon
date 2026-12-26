@@ -127,6 +127,14 @@ impl MemoryOps for DefaultOps {
         Ok(BufferHandle::__backend_new(0, id, 1, byte_len, usage))
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
+    }
+
     stub_required_methods!();
 }
 
@@ -155,6 +163,14 @@ impl MemoryOps for OverrideOps {
 
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
         Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
+    }
+
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
     }
 
     fn pending_release_count(&self) -> Option<u64> {

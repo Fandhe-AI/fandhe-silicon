@@ -1,0 +1,38 @@
+# 一時資源の確保 `MemoryOps::allocate_transient`（TASK-326）
+
+## 記録の所在
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-326。
+
+## 所在
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 操作 | `crates/core/src/memory/ops.rs` の `MemoryOps::allocate_transient(byte_len, usage)`。既定の実装は無く、`Result<BufferHandle, ContractError>` を返す |
+| 包む型 | `ScopedDevice`（用途の門と記録の名前は `allocate_transient`）・`ValidationLayer`（用途を覚えて照らす）・`SharedMetalDevice` は、中の device の同じ操作を呼ぶ |
+| 試験用の device | `StubDevice` はふつうの確保と同じに扱う |
+
+## 背後実装の返し
+
+| 背後実装 | 返し |
+| -------- | ---- |
+| Metal・Vulkan・CUDA・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+
+## 振る舞い
+
+- 返るのはふつうのハンドルで、読み書き・記録・手放しの操作はふつうのバッファと同じ
+- 背後実装は、手放し終えた一時資源のメモリを、次の一時資源に使ってよい。呼び出し側は場所を選べず、同じメモリかを知る口も無い
+- 渡るメモリは全バイトが 0
+
+## 試験
+
+| 試験 | 所在 |
+| ---- | ---- |
+| `live_transients_do_not_share_contents`・`a_later_transient_reads_zero`・`rejections_match_allocate` | `crates/core/tests/stub_device_memory_transient.rs` |
+| `a_transient_is_checked_like_an_ordinary_buffer` | `crates/core/tests/validation_layer_checks.rs` |
+| `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
+| `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs`・`backend_cuda_destroy.rs` |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,api-validation --test stub_device_memory_transient --test validation_layer_checks --test scoped_device_strict
+```

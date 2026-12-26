@@ -68,6 +68,14 @@ impl MemoryOps for RecordingOps {
         Ok(BufferHandle::__backend_new(0, id, 1, byte_len, usage))
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
+    }
+
     fn upload(&self, _dst: &BufferHandle, _off: u64, _bytes: &[u8]) -> Result<(), ContractError> {
         Ok(())
     }
