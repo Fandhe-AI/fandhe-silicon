@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 共通の検査 | 別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。表から外すときに `resolves.release` も呼ぶ | `remove_issued_on_held_entries_ignores_forged_ids` |
 | 手放しの行き先 | 手放しを遅らせる列の項目 `Held` が `ReleaseTo`（`Pool`・`Native`）を持つ。`free` は `Pool` で積む | `git grep -n "enum ReleaseTo\|struct Held" -- crates/contract/src/backend_cuda.rs` |
 | 次の一歩 | 純粋関数 `release_step`。`Pool` は最後に使った投入の完了だけで決まる。`Native` は完了を確かめていない投入がある、または解決の転送が残る間は手放さない | `release_step_holds_native_items_while_a_transfer_remains` |
-| 使用中のとき | 待たず、拒まない。手放しを遅らせる列（`pending`）に行き先つきで積み、既存の回収の点（`release_finished` を呼ぶ 5 か所）で手放す。回収の点は足していない | `pending_releases_take_ready_keeps_order_and_destination`・`take_ready_with_release_step_holds_native_until_the_transfer_ends` |
+| 使用中のとき | 待たず、拒まない。手放しを遅らせる列（`pending`）に行き先つきで積み、既存の回収の点（`release_finished` の呼び出し元）で手放す。回収の点は足していない | `pending_releases_take_ready_keeps_order_and_destination`・`take_ready_with_release_step_holds_native_until_the_transfer_ends` |
 | 完了を確かめていない投入 | 判定は `Submissions::is_unfinished` だけで行う。投入済みの処理は打ち切らず、トークンの状態も変えない | `git grep -n "fn is_unfinished" -- crates/contract/src/backend_cuda.rs` |
 | 件数 | `pending_release_count` は `free` と破棄が手放しを遅らせたバッファの合計（手放しを遅らせる列の長さ）。ゼロ化の完了待ちは数えない | `git grep -n "fn pending_release_count" -- crates/contract/src/backend_cuda.rs` |
 | 破棄の後の参照 | 表から外れているので、`free` の後と同じ既存の拒否になる。新しい拒否は足していない | 同上の表の外し方 |
