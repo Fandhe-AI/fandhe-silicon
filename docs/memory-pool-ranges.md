@@ -61,7 +61,7 @@ device・背後実装には触れない純粋な値。範囲の値は進める�
 
 | 試験 | 示す動き |
 | ---- | -------- |
-| `every_placement_matches_the_byte_model` | 大きさ 6 の表で、2 つの範囲の位置・大きさ・状態の全部の組に、全部の位置・大きさ・整列を当て、バイトごとの表と同じ結果になる |
+| `every_placement_matches_the_byte_model` | 大きさ 6 の表で、1 つ目の範囲の位置・大きさ・4 つの状態と、生きたまま置く 2 つ目の範囲の位置・大きさの、置ける全部の組に、全部の位置・大きさ・整列を当て、バイトごとの表と同じ結果になる |
 | `the_largest_free_size_is_exactly_what_can_be_taken` | 同じ組で、返した大きさは取れ、1 バイト多いと取れない |
 | `a_place_is_free_only_after_zeroing` | 解放待ち・ゼロ化中の間は同じ位置を断り、ゼロ化の後に取れる |
 | `refusals_name_the_reason_in_order` | 断る理由と、照らす順 |
