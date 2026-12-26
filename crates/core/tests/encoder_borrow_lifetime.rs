@@ -4,6 +4,10 @@
 //! 束縛と定数を渡した呼び出しの後も同じ記録先を使い続けて `submit` へ値で渡せることを固定する。
 //! 機材には触れない。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Mutex;
 
 use fandhe_silicon_core::error::{CompletionState, ContractError};
@@ -62,6 +66,8 @@ impl CommandQueue for Recording {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete

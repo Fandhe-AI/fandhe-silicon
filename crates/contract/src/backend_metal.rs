@@ -79,7 +79,7 @@
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
 //! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
 //! device の `Drop` は、開いている記録先の記録を投入せずに捨て、投入済みの列を全部待ってから、残りの完了の callback を呼び、欄を解放する（TASK-189 のポインタ）。
-//! `Device::destroy` を上書きし、完了の callback を `Lost` で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
+//! `Device::destroy` を上書きし、完了の callback を `Cancelled`（先にロストしていれば `Lost`）で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
 //! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`）の行は、捕捉した値を読まずに
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
@@ -2497,11 +2497,19 @@ impl<G, C> Submissions<G, C> {
         }
     }
 
-    /// 登録を全部外して、状態をすべて `Lost` にして返す（世代はそのまま）。明示の破棄が使う。
-    fn take_all_lost(&mut self) -> Vec<(C, u64, CompletionState)> {
+    /// 登録を全部外して、明示の破棄で渡す状態を付けて返す（世代はそのまま）。
+    ///
+    /// `lost` は破棄の前にロストしていたか。ロストしていれば `Lost`、していなければ `Cancelled` で、
+    /// 列の状態は見ない（完了していてまだ呼んでいない登録も同じ値）。
+    fn take_all_for_destroy(&mut self, lost: bool) -> Vec<(C, u64, CompletionState)> {
+        let state = if lost {
+            CompletionState::Lost
+        } else {
+            CompletionState::Cancelled
+        };
         std::mem::take(&mut self.callbacks)
             .into_iter()
-            .map(|(_, generation, callback)| (callback, generation, CompletionState::Lost))
+            .map(|(_, generation, callback)| (callback, generation, state))
             .collect()
     }
 
@@ -2936,7 +2944,7 @@ fn finish_all<G, C>(
     finish_table(subs, current_generation, wait, classify, call);
 }
 
-/// 明示の破棄の順を固定する。`flush`（完了の callback を `Lost` で呼び切る）→ `wait`（投入済みの列を待つ）
+/// 明示の破棄の順を固定する。`flush`（完了の callback を呼び切る）→ `wait`（投入済みの列を待つ）
 /// → `notify`（ロストの通知）→ `release`（解放）を 1 回ずつ呼ぶ。
 ///
 /// `flush` の panic の中身があればそれを、無ければ `notify` の中身を返す（呼ぶ側が解放の後に再送出する）。
@@ -12729,6 +12737,51 @@ mod render_custom_port_tests {
         fn free(&self, _: BufferHandle) {}
 
         fn destroy(&self, _: BufferHandle) {}
+
+        fn create_residency_set(
+            &self,
+        ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_add(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_remove(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_commit(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+            unreachable!()
+        }
+
+        fn set_residency_priority(
+            &self,
+            _: &BufferHandle,
+            _: fandhe_silicon_core::memory::ResidencyPriority,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            unreachable!()
+        }
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -12770,6 +12823,22 @@ mod render_custom_port_tests {
             _: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
             Ok(SubmitToken::__backend_new(1, 1, 1))
+        }
+
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if residency_sets.is_empty() {
+                return self.submit_many(commands, after, wait);
+            }
+            Err(ContractError::Unsupported {
+                op: "submit_with_residency_sets",
+                backend: fandhe_silicon_core::capability::BackendKind::Metal,
+            })
         }
 
         fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -21376,7 +21445,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
+        BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+        validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -22227,6 +22297,52 @@ mod imp {
             fn free(&self, _: BufferHandle) {}
 
             fn destroy(&self, _: BufferHandle) {}
+
+            fn create_residency_set(
+                &self,
+            ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError>
+            {
+                unreachable!()
+            }
+
+            fn residency_set_add(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+                _: &BufferHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn residency_set_remove(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+                _: &BufferHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn residency_set_commit(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+                unreachable!()
+            }
+
+            fn set_residency_priority(
+                &self,
+                _: &BufferHandle,
+                _: fandhe_silicon_core::memory::ResidencyPriority,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+                unreachable!()
+            }
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -22268,6 +22384,22 @@ mod imp {
                 _: &[ImportedSemaphoreHandle],
             ) -> Result<SubmitToken, ContractError> {
                 Ok(SubmitToken::__backend_new(1, 1, 1))
+            }
+
+            fn submit_with_residency_sets(
+                &self,
+                commands: Vec<CommandEncoder>,
+                after: &[SubmitToken],
+                wait: &[ImportedSemaphoreHandle],
+                residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+            ) -> Result<SubmitToken, ContractError> {
+                if residency_sets.is_empty() {
+                    return self.submit_many(commands, after, wait);
+                }
+                Err(ContractError::Unsupported {
+                    op: "submit_with_residency_sets",
+                    backend: BACKEND,
+                })
             }
 
             fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -26516,7 +26648,8 @@ mod imp {
             })
         }
 
-        /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、投入済みの列を全部待つ。
+        /// 登録済みの完了の callback を待たずに `Cancelled` で呼び切り、投入済みの列を全部待つ。
+        /// 完了していてまだ呼んでいない登録も `Cancelled`。破棄の前にロストしていれば `Lost`。
         /// `download_async` で待っている読み戻しも、完了を待たずに `DeviceLost` で 1 回ずつ呼ぶ。
         /// `fault-injection` のビルドでは、待つ前に試験用の門を全部開ける。
         ///
@@ -26524,7 +26657,8 @@ mod imp {
         /// callback と通知先の最初の panic は、解放の後に再送出する。本体は `destroy_in_order`。
         fn destroy(self: Box<Self>) {
             let flush = |d: &Self| {
-                let ready = d.lock_submissions().take_all_lost();
+                let lost = d.lost.is_lost();
+                let ready = d.lock_submissions().take_all_for_destroy(lost);
                 let callbacks = run_callbacks(
                     ready,
                     || d.current_generation(),
@@ -26637,6 +26771,23 @@ mod imp {
                 command.__backend_disarm_closer();
             }
             self.commit_records(generation, records)
+        }
+
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if residency_sets.is_empty() {
+                return self.submit_many(commands, after, wait);
+            }
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "submit_with_residency_sets",
+                backend: BACKEND,
+            })
         }
 
         /// 列の全部が完了なら `Complete`、どれかが `Error` なら `Lost`、他は `Pending`。
@@ -30799,6 +30950,70 @@ mod imp {
         /// 数を読むだけでは一覧から外さない（TASK-320）。
         fn pending_release_count(&self) -> Option<u64> {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
+        }
+
+        /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
+        /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+        fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "create_residency_set",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_add(
+            &self,
+            _: &ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_add",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_remove(
+            &self,
+            _: &ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_remove",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_commit",
+                backend: BACKEND,
+            })
+        }
+
+        fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+        fn set_residency_priority(
+            &self,
+            _: &BufferHandle,
+            _: ResidencyPriority,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "set_residency_priority",
+                backend: BACKEND,
+            })
+        }
+
+        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "set_residency_limit",
+                backend: BACKEND,
+            })
         }
     }
 
@@ -42078,7 +42293,7 @@ mod imp {
             assert!(all_completed(&buffers));
         }
 
-        /// DEV-151。登録の直後に明示に破棄すると、callback は 1 回だけ `Lost` で呼ばれる（確定を遅らせているので未完了のまま破棄される）。
+        /// DEV-151。登録の直後に明示に破棄すると、callback は 1 回だけ `Cancelled` で呼ばれる（確定を遅らせているので未完了のまま破棄される）。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn destroying_right_after_on_complete_calls_it_once() {
@@ -42089,7 +42304,51 @@ mod imp {
             (Box::new(device) as Box<dyn Device>).destroy();
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0], CompletionState::Lost);
+            assert_eq!(seen[0], CompletionState::Cancelled);
+        }
+
+        /// TASK-189 のポインタ。完了していてまだ呼ばれていない callback も、明示の破棄で `Cancelled` を 1 回受ける。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_cancels_a_completed_but_undelivered_callback() {
+            let device = new_device();
+            let (token, buffers) = submit_one(&device);
+            let seen = on_complete_recorder(&device, token);
+            device.release_held_commits();
+            for buffer in &buffers {
+                buffer.waitUntilCompleted();
+            }
+            assert!(all_completed(&buffers));
+            assert!(seen.lock().unwrap().is_empty(), "called before the destroy");
+            (Box::new(device) as Box<dyn Device>).destroy();
+            assert_eq!(*seen.lock().unwrap(), [CompletionState::Cancelled]);
+        }
+
+        /// TASK-189 のポインタ。ロストした device の表に残った callback は、明示の破棄で `Lost` を 1 回受ける。
+        ///
+        /// ロストの掃き出しを通さずに今の世代で積むので、値を決めるのは破棄の側だけになる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_a_lost_device_gives_lost_to_a_callback_left_in_the_table() {
+            let device = new_device();
+            let (token, _buffers) = submit_one(&device);
+            assert_eq!(
+                device.lost.lose(
+                    DeviceLostReason::Unknown,
+                    &device.generation,
+                    &NEXT_GENERATION
+                ),
+                Ok(true)
+            );
+            let seen: Seen = Arc::default();
+            let sink = Arc::clone(&seen);
+            device.lock_submissions().callbacks.push((
+                token.sequence,
+                device.current_generation(),
+                Box::new(move |state| sink.lock().unwrap().push(state)),
+            ));
+            (Box::new(device) as Box<dyn Device>).destroy();
+            assert_eq!(*seen.lock().unwrap(), [CompletionState::Lost]);
         }
 
         type Reads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
@@ -42287,11 +42546,11 @@ mod imp {
             }
 
             /// 門で止めた未完了の投入に完了の callback とロストの通知先を登録したまま明示に破棄すると、
-            /// callback は `Lost` で 1 回、通知は `Destroyed` で 1 回呼ばれ、通知の時点で世代の源が進んでいて、
+            /// callback は `Cancelled` で 1 回、通知は `Destroyed` で 1 回呼ばれ、通知の時点で世代の源が進んでいて、
             /// 門の上限の半分より短い間に戻る（TASK-281 のポインタ）。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once() {
+            fn destroy_with_a_gated_submission_cancels_the_completion_and_notifies_once() {
                 use super::super::super::GATE_EXPIRY;
                 use std::sync::atomic::Ordering;
                 use std::time::Instant;
@@ -42327,7 +42586,7 @@ mod imp {
                 (Box::new(device) as Box<dyn Device>).destroy();
 
                 assert!(started.elapsed() < GATE_EXPIRY / 2);
-                assert_eq!(*completions.lock().unwrap(), [CompletionState::Lost]);
+                assert_eq!(*completions.lock().unwrap(), [CompletionState::Cancelled]);
                 let notices = notices.lock().unwrap();
                 assert_eq!(notices.len(), 1);
                 assert_eq!(notices[0].0, DeviceLostReason::Destroyed);
@@ -55070,15 +55329,37 @@ mod teardown_tests {
         assert!(open.lock().is_empty());
     }
 
-    #[test]
-    fn take_all_lost_returns_every_registration_as_lost_and_empties_the_table() {
-        let (mut subs, _groups) = fake_table(&[0, 1]);
-        subs.callbacks.push((1, 0, Box::new(|_| {})));
-        subs.callbacks.push((2, 1, Box::new(|_| {})));
-        let taken = subs.take_all_lost();
-        assert_eq!(taken.len(), 2);
-        assert!(taken.iter().all(|(_, _, s)| *s == CompletionState::Lost));
+    /// 未完了・完了・失敗の列に 1 つずつ登録し、`take_all_for_destroy` で外した登録の世代と、callback が受けた値を返す。
+    fn destroyed(lost: bool) -> (Vec<u64>, Vec<(u64, CompletionState)>) {
+        let (mut subs, _groups) = fake_table(&[0, 1, 2]);
+        let seen = Seen::default();
+        for (sequence, generation) in [(1, 4), (2, 5), (3, 5)] {
+            subs.callbacks
+                .push((sequence, generation, recorder(&seen, sequence)));
+        }
+        let taken = subs.take_all_for_destroy(lost);
         assert!(subs.callbacks.is_empty());
+        assert!(subs.take_all_for_destroy(lost).is_empty());
+        assert!(seen.lock().expect("lock").is_empty());
+        let generations = taken.iter().map(|(_, generation, _)| *generation).collect();
+        // 世代の読み直しで `Lost` に替わらない値を渡し、付けた値だけを見る。
+        assert!(run_callbacks(taken, || 0, |callback: Callback, state| callback(state)).is_none());
+        let seen = seen.lock().expect("lock").clone();
+        (generations, seen)
+    }
+
+    #[test]
+    fn destroying_cancels_every_registration_whatever_its_state() {
+        let (generations, seen) = destroyed(false);
+        assert_eq!(generations, [4, 5, 5]);
+        assert_eq!(seen, [1, 2, 3].map(|tag| (tag, CompletionState::Cancelled)));
+    }
+
+    #[test]
+    fn destroying_after_a_loss_gives_lost_to_every_registration() {
+        let (generations, seen) = destroyed(true);
+        assert_eq!(generations, [4, 5, 5]);
+        assert_eq!(seen, [1, 2, 3].map(|tag| (tag, CompletionState::Lost)));
     }
 
     type Payload = Option<Box<dyn std::any::Any + Send>>;

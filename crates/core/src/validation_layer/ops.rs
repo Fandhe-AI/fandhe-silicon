@@ -16,7 +16,9 @@ use crate::interop::{
     ExternalSemaphoreHandle, ImportedImageHandle,
 };
 use crate::launch_attributes::LaunchAttributes;
-use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole};
+use crate::memory::{
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+};
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 
 impl MemoryOps for ValidationLayer {
@@ -134,6 +136,46 @@ impl MemoryOps for ValidationLayer {
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
     }
+
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        self.call(|d| d.memory().create_residency_set())
+    }
+
+    fn residency_set_add(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().residency_set_add(set, buffer))
+    }
+
+    fn residency_set_remove(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().residency_set_remove(set, buffer))
+    }
+
+    fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError> {
+        self.call(|d| d.memory().residency_set_commit(set))
+    }
+
+    fn release_residency_set(&self, set: ResidencySetHandle) {
+        self.inner.memory().release_residency_set(set)
+    }
+
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().set_residency_priority(buffer, priority))
+    }
+
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
+        self.call(|d| d.memory().set_residency_limit(byte_len))
+    }
 }
 
 impl CommandQueue for ValidationLayer {
@@ -156,6 +198,19 @@ impl CommandQueue for ValidationLayer {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         self.call(|d| d.queue().submit_many(commands, after, wait))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.call(|d| {
+            d.queue()
+                .submit_with_residency_sets(commands, after, wait, residency_sets)
+        })
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {

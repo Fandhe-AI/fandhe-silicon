@@ -34,6 +34,23 @@ type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
 /// `glBufferData`。
 type BufferData =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, usage: u32);
+/// `glCreateShader`。
+type CreateShader = unsafe extern "system" fn(stage: u32) -> u32;
+/// `glCreateProgram`。
+type CreateProgram = unsafe extern "system" fn() -> u32;
+/// `glShaderSource`。
+type ShaderSource = unsafe extern "system" fn(
+    shader: u32,
+    count: i32,
+    texts: *const *const c_char,
+    lengths: *const i32,
+);
+/// `glAttachShader`。
+type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
+/// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`。
+type ByName = unsafe extern "system" fn(name: u32);
+/// `glGetShaderiv`・`glGetProgramiv`。
+type GetStatus = unsafe extern "system" fn(name: u32, status: u32, value: *mut i32);
 
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_COPY_READ_BUFFER: u32 = 0x8F36;
@@ -100,6 +117,43 @@ pub(super) struct Buffer(NonZeroU32);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Framebuffer(NonZeroU32);
 
+/// シェーダーの段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum ShaderStage {
+    /// `GL_VERTEX_SHADER`。
+    Vertex = 0x8B31,
+    /// `GL_FRAGMENT_SHADER`。
+    Fragment = 0x8B30,
+}
+
+/// 作ったシェーダーの名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Shader(NonZeroU32);
+
+/// 作ったプログラムの名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Program(NonZeroU32);
+
+/// 名前 1 つだけを渡す、シェーダーとプログラムの呼び出し。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedCall {
+    CompileShader,
+    LinkProgram,
+    DeleteShader,
+    DeleteProgram,
+}
+
+/// 成否の問い合わせ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum Status {
+    /// シェーダーの `GL_COMPILE_STATUS`。
+    Compile = 0x8B81,
+    /// プログラムの `GL_LINK_STATUS`。
+    Link = 0x8B82,
+}
+
 /// 番号を 16 進の 4 桁で書く。
 impl std::fmt::Display for IntegerName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,6 +192,26 @@ pub(super) struct FunctionPointers {
     pub(super) gen_framebuffers: GenNames,
     /// `glDeleteFramebuffers`。
     pub(super) delete_framebuffers: DeleteNames,
+    /// `glCreateShader`。
+    pub(super) create_shader: CreateShader,
+    /// `glShaderSource`。
+    pub(super) shader_source: ShaderSource,
+    /// `glCompileShader`。
+    pub(super) compile_shader: ByName,
+    /// `glGetShaderiv`。
+    pub(super) get_shaderiv: GetStatus,
+    /// `glDeleteShader`。
+    pub(super) delete_shader: ByName,
+    /// `glCreateProgram`。
+    pub(super) create_program: CreateProgram,
+    /// `glAttachShader`。
+    pub(super) attach_shader: AttachShader,
+    /// `glLinkProgram`。
+    pub(super) link_program: ByName,
+    /// `glGetProgramiv`。
+    pub(super) get_programiv: GetStatus,
+    /// `glDeleteProgram`。
+    pub(super) delete_program: ByName,
 }
 
 impl FunctionPointers {
@@ -147,6 +221,24 @@ impl FunctionPointers {
             ObjectKind::VertexArray => (self.gen_vertex_arrays, self.delete_vertex_arrays),
             ObjectKind::Buffer => (self.gen_buffers, self.delete_buffers),
             ObjectKind::Framebuffer => (self.gen_framebuffers, self.delete_framebuffers),
+        }
+    }
+
+    /// `call` の関数。
+    fn named(&self, call: NamedCall) -> ByName {
+        match call {
+            NamedCall::CompileShader => self.compile_shader,
+            NamedCall::LinkProgram => self.link_program,
+            NamedCall::DeleteShader => self.delete_shader,
+            NamedCall::DeleteProgram => self.delete_program,
+        }
+    }
+
+    /// `status` を答える関数。
+    fn status(&self, status: Status) -> GetStatus {
+        match status {
+            Status::Compile => self.get_shaderiv,
+            Status::Link => self.get_programiv,
         }
     }
 }
@@ -387,6 +479,138 @@ impl<'c> Current<'c> {
         self.delete(ObjectKind::Framebuffer, object.0);
     }
 
+    /// シェーダーを作る。作れなければ `None`。
+    pub(super) fn create_shader(&self, stage: ShaderStage) -> Option<Shader> {
+        let name = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない段はエラーになるだけ。
+            Calls::Driver(functions) => unsafe { (functions.0.create_shader)(stage as u32) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(Call::Gl(GlCall::CreateShader), format!("{stage:?}"))
+                .map_or(0, simulated_u32),
+        };
+        NonZeroU32::new(name).map(Shader)
+    }
+
+    /// `source` を `shader` に渡してコンパイルし、成功したかを返す。
+    ///
+    /// 失敗は `error` には出ない。成否が書かれなかったときも失敗とする。`source` の長さが `i32` に入らなければ、GL を呼ばずに失敗とする。
+    pub(super) fn compile_shader(&self, shader: &Shader, source: &str) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let text = source.as_ptr().cast::<c_char>();
+                let Ok(length) = i32::try_from(source.len()) else {
+                    return false;
+                };
+                // SAFETY: context は current（`Current::new` の条件）。数は 1 で、`text` は `length` バイトを読める文字列。
+                // 長さを渡すので NUL 終端は要らない。GL は呼び出しの中で写し終え、ポインタを残さない。
+                unsafe {
+                    (functions.0.shader_source)(
+                        shader.0.get(),
+                        1,
+                        &raw const text,
+                        &raw const length,
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{} {source}", shader.0);
+                simulated_call(simulation, GlCall::ShaderSource, args);
+            }
+        }
+        self.call_named(NamedCall::CompileShader, shader.0);
+        self.succeeded(Status::Compile, shader.0)
+    }
+
+    /// シェーダーを消す。プログラムに付いている間は、プログラムが消えるまで残る。
+    pub(super) fn delete_shader(&self, object: Shader) {
+        self.call_named(NamedCall::DeleteShader, object.0);
+    }
+
+    /// 空のプログラムを作る。作れなければ `None`。
+    pub(super) fn create_program(&self) -> Option<Program> {
+        let name = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。引数は無い。
+            Calls::Driver(functions) => unsafe { (functions.0.create_program)() },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(Call::Gl(GlCall::CreateProgram), "")
+                .map_or(0, simulated_u32),
+        };
+        NonZeroU32::new(name).map(Program)
+    }
+
+    /// `shaders` を順に付けてリンクし、成功したかを返す。失敗の扱いは `compile_shader` と同じ。
+    pub(super) fn link_program(&self, program: &Program, shaders: [&Shader; 2]) -> bool {
+        for shader in shaders {
+            match &self.calls {
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
+                Calls::Driver(functions) => unsafe {
+                    (functions.0.attach_shader)(program.0.get(), shader.0.get());
+                },
+                #[cfg(test)]
+                Calls::Simulated { simulation, .. } => {
+                    let args = format!("{} {}", program.0, shader.0);
+                    simulated_call(simulation, GlCall::AttachShader, args);
+                }
+            }
+        }
+        self.call_named(NamedCall::LinkProgram, program.0);
+        self.succeeded(Status::Link, program.0)
+    }
+
+    /// プログラムを消す。
+    pub(super) fn delete_program(&self, object: Program) {
+        self.call_named(NamedCall::DeleteProgram, object.0);
+    }
+
+    /// 名前 1 つだけを渡す `call` を呼ぶ。
+    fn call_named(&self, call: NamedCall, name: NonZeroU32) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
+            Calls::Driver(functions) => unsafe { functions.0.named(call)(name.get()) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match call {
+                    NamedCall::CompileShader => GlCall::CompileShader,
+                    NamedCall::LinkProgram => GlCall::LinkProgram,
+                    NamedCall::DeleteShader => GlCall::DeleteShader,
+                    NamedCall::DeleteProgram => GlCall::DeleteProgram,
+                };
+                simulated_call(simulation, call, name.to_string());
+            }
+        }
+    }
+
+    /// `name` の `status` が成功か。ドライバーが値を書かなければ失敗とする。
+    fn succeeded(&self, status: Status, name: NonZeroU32) -> bool {
+        let value = match &self.calls {
+            Calls::Driver(functions) => {
+                let mut value = 0;
+                // SAFETY: context は current（`Current::new` の条件）。`Status` は値を 1 つだけ書く名前に限られ、
+                // `value` は呼び出しの間だけ書かれる 1 つの `i32`。
+                unsafe {
+                    functions.0.status(status)(name.get(), status as u32, &raw mut value);
+                }
+                value
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match status {
+                    Status::Compile => GlCall::GetShaderiv,
+                    Status::Link => GlCall::GetProgramiv,
+                };
+                simulation
+                    .answer(Call::Gl(call), name.to_string())
+                    .map_or(0, |value| {
+                        i32::try_from(value).expect("a status fits in i32")
+                    })
+            }
+        };
+        value != 0
+    }
+
     /// `kind` の物の名前を 1 つ作る。ドライバーが名前を書かないか 0 を書けば `None`。
     fn create(&self, kind: ObjectKind) -> Option<NonZeroU32> {
         let name = match &self.calls {
@@ -556,6 +780,57 @@ mod tests {
         receive(format!("data {target:#06X} {bytes:?} {usage:#06X}"));
     }
 
+    extern "system" fn create_shader_of(stage: u32) -> u32 {
+        receive(format!("create shader {stage:#06X}"));
+        NAME.get()
+    }
+
+    extern "system" fn create_program_of() -> u32 {
+        NAME.get()
+    }
+
+    /// 名前 1 つだけを受ける関数の模擬。
+    extern "system" fn by_name_of<const K: u32>(name: u32) {
+        receive(format!("named {K} {name}"));
+    }
+
+    extern "system" fn attach_shader_of(program: u32, shader: u32) {
+        receive(format!("attach {program} {shader}"));
+    }
+
+    /// `glShaderSource` の模擬。受けた文字列を控える。
+    ///
+    /// # Safety
+    ///
+    /// `texts` と `lengths` は読める値を 1 つずつ指し、`texts` の先は `lengths` の値のバイト数を読めること。
+    unsafe extern "system" fn shader_source_of(
+        shader: u32,
+        count: i32,
+        texts: *const *const c_char,
+        lengths: *const i32,
+    ) {
+        assert_eq!(count, 1);
+        // SAFETY: `Current::compile_shader` だけが呼び、生きている文字列 1 つとその長さを渡す。
+        let text = unsafe {
+            let length = usize::try_from(lengths.read()).unwrap();
+            std::slice::from_raw_parts(texts.read().cast::<u8>(), length)
+        };
+        receive(format!("source {shader} {}", str::from_utf8(text).unwrap()));
+    }
+
+    /// `glGetShaderiv`・`glGetProgramiv` の模擬。`INTEGER` の値を `value` へ書く。
+    ///
+    /// # Safety
+    ///
+    /// `value` は、書き込める `i32` を 1 つ指すこと。
+    unsafe extern "system" fn status_of<const K: u32>(name: u32, status: u32, value: *mut i32) {
+        receive(format!("status {K} {name} {status:#06X}"));
+        if let Some(status) = INTEGER.get() {
+            // SAFETY: `Current::succeeded` だけが呼び、生きている `i32` 1 つを渡す。
+            unsafe { value.write(status) };
+        }
+    }
+
     extern "system" fn string_of(name: u32) -> *const u8 {
         match name {
             0x1F00 => c"vendor".as_ptr().cast(),
@@ -604,6 +879,16 @@ mod tests {
                 delete_buffers: delete_of::<2>,
                 gen_framebuffers: generate_of::<3>,
                 delete_framebuffers: delete_of::<3>,
+                create_shader: create_shader_of,
+                shader_source: shader_source_of,
+                compile_shader: by_name_of::<1>,
+                get_shaderiv: status_of::<1>,
+                delete_shader: by_name_of::<2>,
+                create_program: create_program_of,
+                attach_shader: attach_shader_of,
+                link_program: by_name_of::<3>,
+                get_programiv: status_of::<2>,
+                delete_program: by_name_of::<4>,
             })
         }
     }
@@ -700,6 +985,68 @@ mod tests {
         assert_eq!(gl.create_vertex_array(), None);
         assert_eq!(gl.create_buffer(), None);
         assert_eq!(gl.create_framebuffer(), None);
+        assert_eq!(gl.create_shader(ShaderStage::Vertex), None);
+        assert_eq!(gl.create_program(), None);
+    }
+
+    #[test]
+    fn driver_shaders_pass_their_names_and_sources() {
+        let functions = functions();
+        let gl = driver(&functions);
+        INTEGER.set(Some(1));
+        let mut made = [ShaderStage::Vertex, ShaderStage::Fragment]
+            .into_iter()
+            .zip([21, 22])
+            .map(|(stage, name)| {
+                NAME.set(name);
+                gl.create_shader(stage).unwrap()
+            });
+        let (vertex, fragment) = (made.next().unwrap(), made.next().unwrap());
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        // 後ろに続くバイトは渡らない。
+        assert!(gl.compile_shader(&vertex, &"void main() {}x"[..14]));
+        assert!(gl.compile_shader(&fragment, ""));
+        assert!(gl.link_program(&program, [&vertex, &fragment]));
+        gl.delete_shader(fragment);
+        gl.delete_shader(vertex);
+        gl.delete_program(program);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "create shader 0x8B31",
+                "create shader 0x8B30",
+                "source 21 void main() {}",
+                "named 1 21",
+                "status 1 21 0x8B81",
+                "source 22 ",
+                "named 1 22",
+                "status 1 22 0x8B81",
+                "attach 23 21",
+                "attach 23 22",
+                "named 3 23",
+                "status 2 23 0x8B82",
+                "named 2 22",
+                "named 2 21",
+                "named 4 23",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_status_that_is_zero_or_not_written_is_a_failure() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(21);
+        let shaders = [ShaderStage::Vertex, ShaderStage::Fragment]
+            .map(|stage| gl.create_shader(stage).unwrap());
+        let program = gl.create_program().unwrap();
+        for (status, succeeded) in [(Some(1), true), (Some(0), false), (None, false)] {
+            INTEGER.set(status);
+            assert_eq!(gl.compile_shader(&shaders[0], ""), succeeded, "{status:?}");
+            let linked = gl.link_program(&program, [&shaders[0], &shaders[1]]);
+            assert_eq!(linked, succeeded, "{status:?}");
+        }
     }
 
     #[test]
@@ -804,6 +1151,67 @@ mod tests {
     }
 
     #[test]
+    fn simulated_shaders_are_logged_with_their_arguments() {
+        let status = Call::Gl(GlCall::GetShaderiv);
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateShader), &[1, 2, 0])
+            .answering(status, &[1, 0])
+            .answering(Call::Gl(GlCall::CreateProgram), &[3, 0])
+            .answering(Call::Gl(GlCall::GetProgramiv), &[1, 0])
+            .failing(status, When::Nth(3), 0x0501);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let vertex = gl.create_shader(ShaderStage::Vertex).unwrap();
+        let fragment = gl.create_shader(ShaderStage::Fragment).unwrap();
+        assert_eq!(gl.create_shader(ShaderStage::Fragment), None);
+        assert!(gl.compile_shader(&vertex, "a"));
+        assert!(!gl.compile_shader(&fragment, "b"));
+        // 問い合わせの失敗は、成否が書かれなかったときと同じ。
+        assert!(!gl.compile_shader(&fragment, "c"));
+        let program = gl.create_program().unwrap();
+        assert_eq!(gl.create_program(), None);
+        assert!(gl.link_program(&program, [&vertex, &fragment]));
+        assert!(!gl.link_program(&program, [&fragment, &vertex]));
+        gl.delete_program(program);
+        gl.delete_shader(vertex);
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glCreateShader(Vertex)",
+                "glCreateShader(Fragment)",
+                "glCreateShader(Fragment)",
+                "glShaderSource(1 a)",
+                "glCompileShader(1)",
+                "glGetShaderiv(1)",
+                "glShaderSource(2 b)",
+                "glCompileShader(2)",
+                "glGetShaderiv(2)",
+                "glShaderSource(2 c)",
+                "glCompileShader(2)",
+                "glGetShaderiv(2)",
+                "glCreateProgram()",
+                "glCreateProgram()",
+                "glAttachShader(3 1)",
+                "glAttachShader(3 2)",
+                "glLinkProgram(3)",
+                "glGetProgramiv(3)",
+                "glAttachShader(3 2)",
+                "glAttachShader(3 1)",
+                "glLinkProgram(3)",
+                "glGetProgramiv(3)",
+                "glDeleteProgram(3)",
+                "glDeleteShader(1)",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+        assert_eq!(simulation.unused_failures(), []);
+    }
+
+    #[test]
     fn simulated_failures_look_like_the_driver_ones() {
         let run = |call, when| {
             let simulation = Simulation::new().failing(Call::Gl(call), when, 0x0500);
@@ -825,6 +1233,8 @@ mod tests {
             GlCall::GenVertexArrays,
             GlCall::GenBuffers,
             GlCall::GenFramebuffers,
+            GlCall::CreateShader,
+            GlCall::CreateProgram,
         ]
         .into_iter()
         .fold(Simulation::new(), |simulation, call| {
@@ -834,6 +1244,21 @@ mod tests {
         assert_eq!(gl.create_vertex_array(), None);
         assert_eq!(gl.create_buffer(), None);
         assert_eq!(gl.create_framebuffer(), None);
+        assert_eq!(gl.create_shader(ShaderStage::Vertex), None);
+        assert_eq!(gl.create_program(), None);
+        assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
+
+        // 成否の問い合わせの失敗は、コンパイルやリンクの失敗と同じになる。
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateShader), &[1])
+            .answering(Call::Gl(GlCall::CreateProgram), &[2])
+            .failing(Call::Gl(GlCall::GetShaderiv), When::Always, 0x0501)
+            .failing(Call::Gl(GlCall::GetProgramiv), When::Always, 0x0501);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let shader = gl.create_shader(ShaderStage::Vertex).unwrap();
+        let program = gl.create_program().unwrap();
+        assert!(!gl.compile_shader(&shader, ""));
+        assert!(!gl.link_program(&program, [&shader, &shader]));
         assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
     }
 }

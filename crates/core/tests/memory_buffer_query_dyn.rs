@@ -2,6 +2,10 @@
 //!
 //! 試験用の実装はこのファイルの中だけにあり、公開 API ではない。feature なしで公開のパスだけを使う。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 
@@ -74,6 +78,8 @@ impl MemoryOps for PassThroughOps {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 陽性対照用。わざと大きさと用途をずらして渡す。
@@ -151,6 +157,8 @@ impl MemoryOps for SkewedOps {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 const LENS: [u64; 5] = [0, 1, 16, 4096, u64::MAX];

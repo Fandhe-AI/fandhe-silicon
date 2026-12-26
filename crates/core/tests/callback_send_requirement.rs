@@ -9,6 +9,10 @@
 //!
 //! `set_lost_callback` の同種の確かめは `device_lost_notify.rs`（TASK-138）が持つ。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{CommandQueue, SubmitToken};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
@@ -82,6 +86,8 @@ impl MemoryOps for Stub {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
