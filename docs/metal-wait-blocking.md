@@ -140,3 +140,74 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib unfinished_
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib device_wide_device_tests -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --test backend_metal_shared device_wide -- --ignored
 ```
+
+## device 全体の完了の確かめと待ちの確かめ（TASK-1890 の 2/2）
+
+TASK-1890 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `eaa334f0cff0bcdf97b1288188d6bb98e60e3142` で、1/2 の squash（`9659df02`）を祖先に持つ。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (poll_device|wait_device|unfinished_sequences|unfinished_tokens)\(' eaa334f0 -- crates/contract/src/backend_metal.rs
+```
+
+```text
+eaa334f0:crates/contract/src/backend_metal.rs:2300:    fn unfinished_sequences(&self) -> Vec<u64> {
+eaa334f0:crates/contract/src/backend_metal.rs:21877:        fn poll_device(&self) -> CompletionStateEx {
+eaa334f0:crates/contract/src/backend_metal.rs:21882:        fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+eaa334f0:crates/contract/src/backend_metal.rs:25321:        fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+eaa334f0:crates/contract/src/backend_metal.rs:26245:        fn poll_device(&self) -> CompletionStateEx {
+eaa334f0:crates/contract/src/backend_metal.rs:26267:        fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+```
+
+`device_wide_device_tests` は macOS のビルドだけにある。
+
+```sh
+git grep -n 'mod device_wide_device_tests' eaa334f0 -- crates/contract/src/backend_metal.rs
+```
+
+```text
+eaa334f0:crates/contract/src/backend_metal.rs:44715:    mod device_wide_device_tests {
+```
+
+### 試験の結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,native-blocking-wait,fault-injection --lib unfinished_sequences
+```
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 567 filtered out; finished in 0.01s
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only 9659df02^ 9659df02
+```
+
+```text
+README.md
+crates/contract/src/backend_metal.rs
+crates/contract/tests/backend_metal_shared.rs
+docs/metal-wait-blocking.md
+docs/repo-structure/docs-metal-cuda.md
+```
+
+### CI の run
+
+main への push の run `51880916359`。head は 1/2 の squash そのもの。
+
+```sh
+gh run view 51880916359 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"9659df022c6d2fc65ae57c252f4d6d1bad81a84f"}
+```
+
+### 流していない試験
+
+`#[ignore]` の 8 本（`device_wide_device_tests` の 7 本と `device_wide_operations_on_one_shared_device_see_the_submissions_of_the_other`）は、この節では流していない。
