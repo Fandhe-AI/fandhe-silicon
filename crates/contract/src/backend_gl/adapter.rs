@@ -17,6 +17,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::clear::{self, Dialect};
 use super::context::{MarkSource, SharedContext};
+use super::debug::{self, DebugChoice, DebugFns};
 use super::device::GlDevice;
 use super::info;
 use super::version::{Rejection, Supported, examine};
@@ -55,14 +56,31 @@ impl GlPart {
     ///
     /// 順番は版と情報を読む間だけ取る。情報は、出せる context のときだけ読む。順番か印を得られないときは、外側の `Err` で理由を返す。
     fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
+        self.adapter_with(DebugFns::Auto)
+    }
+
+    /// debug の関数の使い方を指定して、`adapter` と同じことをする。
+    fn adapter_with(
+        self: Arc<Self>,
+        debug_fns: DebugFns,
+    ) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
         let gl = self.context.enter()?;
-        let read = examine(&gl).map(|context| (info::read(&gl), context));
+        let read = examine(&gl).map(|context| {
+            let (info, renderer) = info::read(&gl);
+            let name = match &info.name {
+                InfoValue::Known(name) => Some(name.as_str()),
+                _ => None,
+            };
+            let debug = debug_fns.choose(name, || debug::offered(&gl, context.context));
+            (info, renderer, debug, context)
+        });
         drop(gl);
-        Ok(read.map(|((info, renderer), context)| {
+        Ok(read.map(|(info, renderer, debug, context)| {
             let external = self.context.is_external();
             Arc::new(GlAdapter {
                 info,
                 srgb_clear: clear::dialect(external, &renderer, context.context),
+                debug,
                 context,
                 part: self,
             })
@@ -88,6 +106,8 @@ struct GlAdapter {
     context: Supported,
     /// sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。GL の clear でよければ `None`。
     srgb_clear: Option<Dialect>,
+    /// debug の関数を使うか。
+    debug: DebugChoice,
     /// 部品と、その口を生かす。
     part: Arc<GlPart>,
 }
@@ -120,6 +140,12 @@ impl AdapterPart for GlAdapter {
         request: DeviceRequest,
         _: PartContext,
     ) -> Result<Box<dyn Device>, ContractError> {
+        if self.debug == DebugChoice::Refuse {
+            return Err(ContractError::Unsupported {
+                op: "request(forced GL debug functions)",
+                backend: self.info.backend,
+            });
+        }
         let name = match &self.info.name {
             InfoValue::Known(name) => name.clone(),
             _ => String::new(),
@@ -145,7 +171,7 @@ mod tests {
     use fandhe_silicon_core::limit_value::XLIMIT_SIMD_WIDTH;
     use fandhe_silicon_core::texture_format::TextureFormat;
 
-    use super::super::checks::{Row, assert_calls};
+    use super::super::checks::{Row, assert_calls, rejected_before_gl};
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::{GlValues, SAMPLE};
     use super::super::version::{ContextProfile, ContextVersion};
@@ -158,6 +184,13 @@ mod tests {
     const SHADING: Row<'_> = Row::passes(GET_STRING, "ShadingLanguageVersion");
     const RENDERER: Row<'_> = Row::passes(GET_STRING, "Renderer");
     const VENDOR: Row<'_> = Row::passes(GET_STRING, "Vendor");
+    const GET_STRINGI: Call = Call::Gl(GlCall::GetStringi);
+    /// `SAMPLE` の 2 つの拡張の名前を読む呼び出し。
+    const EXTENSIONS: [Row<'_>; 3] = [
+        Row::passes(Call::Gl(GlCall::GetIntegerv), "0x821D"),
+        Row::passes(GET_STRINGI, "0"),
+        Row::passes(GET_STRINGI, "1"),
+    ];
 
     /// `version` の版を返す口。シェーダー言語の版は、版の種類に合うものを返す。
     fn marks(simulation: Simulation, version: Option<&'static str>) -> Arc<SimulatedMarks> {
@@ -186,19 +219,41 @@ mod tests {
     #[test]
     fn an_adapter_is_listed_only_at_or_above_the_minimum_version() {
         const MARK: Row<'_> = Row::passes(MAKE_CURRENT, "");
+        let [count_extensions, first, second] = EXTENSIONS;
         let table: &[(Option<&str>, usize, &[Row<'_>])] = &[
             (Some("3.1.0"), 0, &[MARK, VERSION]),
             (Some("3.2.0"), 0, &[MARK, VERSION, PROFILE]),
             (
                 Some("3.3.0"),
                 1,
-                &[MARK, VERSION, PROFILE, SHADING, RENDERER, VENDOR, VERSION],
+                &[
+                    MARK,
+                    VERSION,
+                    PROFILE,
+                    SHADING,
+                    RENDERER,
+                    VENDOR,
+                    VERSION,
+                    count_extensions,
+                    first,
+                    second,
+                ],
             ),
             (Some("OpenGL ES 2.0"), 0, &[MARK, VERSION]),
             (
                 Some("OpenGL ES 3.0"),
                 1,
-                &[MARK, VERSION, SHADING, RENDERER, VENDOR, VERSION],
+                &[
+                    MARK,
+                    VERSION,
+                    SHADING,
+                    RENDERER,
+                    VENDOR,
+                    VERSION,
+                    count_extensions,
+                    first,
+                    second,
+                ],
             ),
             (Some("unknown"), 0, &[MARK, VERSION]),
             (None, 0, &[MARK, VERSION]),
@@ -337,6 +392,128 @@ mod tests {
         let adapter = part(&source).adapter().unwrap().unwrap();
         assert_eq!(adapter.srgb_clear, None);
         assert_eq!(source.simulation.unused_failures(), []);
+    }
+
+    /// `values` を返す context を、使い方を指定して列挙する。
+    fn listed_with(
+        simulation: Simulation,
+        values: GlValues,
+        debug_fns: DebugFns,
+    ) -> (Arc<SimulatedMarks>, Arc<GlAdapter>) {
+        let source = Arc::new(SimulatedMarks { simulation, values });
+        let adapter = part(&source).adapter_with(debug_fns).unwrap().unwrap();
+        (source, adapter)
+    }
+
+    // GL-65・GL-66・GL-67
+    #[test]
+    fn debug_functions_follow_the_setting_the_renderer_and_the_context() {
+        use DebugChoice::{Refuse, Skip, Use};
+        // `4.6.0` の context は関数を持ち、`3.3.0` は持たない。順に `Auto`・`ForceEnabled`・`Disabled`。
+        for (renderer, version, expected) in [
+            ("Simulated Renderer", "4.6.0", [Use, Use, Skip]),
+            ("Simulated Renderer", "3.3.0", [Skip, Skip, Skip]),
+            ("Mali-G78", "4.6.0", [Skip, Refuse, Skip]),
+            ("ARM MALI T880", "4.6.0", [Skip, Refuse, Skip]),
+            ("Mali-G78", "3.3.0", [Skip, Refuse, Skip]),
+        ] {
+            let values = GlValues {
+                renderer: Some(renderer),
+                version: Some(version),
+                ..SAMPLE.gl
+            };
+            let settings = [DebugFns::Auto, DebugFns::ForceEnabled, DebugFns::Disabled];
+            for (setting, expected) in settings.into_iter().zip(expected) {
+                let (_, adapter) = listed_with(Simulation::new(), values, setting);
+                assert_eq!(adapter.debug, expected, "{renderer} {version} {setting:?}");
+            }
+        }
+    }
+
+    // GL-65
+    #[test]
+    fn listing_chooses_the_debug_functions_automatically() {
+        for (renderer, expected) in [
+            ("Simulated Renderer", DebugChoice::Use),
+            ("Mali-G78", DebugChoice::Skip),
+        ] {
+            let mut source = marks(Simulation::new(), SAMPLE.gl.version);
+            Arc::get_mut(&mut source).unwrap().values.renderer = Some(renderer);
+            let adapter = part(&source).adapter().unwrap().unwrap();
+            assert_eq!(adapter.debug, expected, "{renderer}");
+        }
+    }
+
+    // GL-65
+    #[test]
+    fn the_context_offers_debug_functions_by_version_or_extension() {
+        const DEBUG: &[&str] = &["GL_ARB_compute_shader", "GL_KHR_debug"];
+        const SIMILAR: &[&str] = &["GL_KHR_debug_output", "GL_ARB_debug_output", "gl_khr_debug"];
+        for (version, extensions, expected) in [
+            ("4.3.0", &[][..], DebugChoice::Use),
+            ("4.2.0", &[], DebugChoice::Skip),
+            ("4.2.0", DEBUG, DebugChoice::Use),
+            ("3.3.0", DEBUG, DebugChoice::Use),
+            ("3.3.0", SIMILAR, DebugChoice::Skip),
+            ("OpenGL ES 3.2", &[], DebugChoice::Use),
+            ("OpenGL ES 3.1", &[], DebugChoice::Skip),
+            ("OpenGL ES 3.1", DEBUG, DebugChoice::Use),
+            ("OpenGL ES 3.0", SIMILAR, DebugChoice::Skip),
+        ] {
+            let mut source = marks(Simulation::new(), Some(version));
+            Arc::get_mut(&mut source).unwrap().values.extensions = extensions;
+            let adapter = part(&source).adapter().unwrap().unwrap();
+            assert_eq!(adapter.debug, expected, "{version} {extensions:?}");
+        }
+    }
+
+    // GL-65・GL-66・GL-67
+    #[test]
+    fn extensions_are_read_only_when_they_change_the_choice() {
+        let read = |renderer, version, setting| {
+            let values = GlValues {
+                renderer: Some(renderer),
+                version: Some(version),
+                ..SAMPLE.gl
+            };
+            let (source, _) = listed_with(Simulation::new(), values, setting);
+            // 印・版・profile・シェーダー言語の版と、情報の 3 つの文字列の後ろ。
+            source.simulation.log().split_off(7)
+        };
+        for setting in [DebugFns::Auto, DebugFns::ForceEnabled] {
+            assert_calls(&read("Simulated Renderer", "3.3.0", setting), &EXTENSIONS);
+            assert_calls(&read("Simulated Renderer", "4.6.0", setting), &[]);
+            assert_calls(&read("Mali-G78", "3.3.0", setting), &[]);
+        }
+        assert_calls(
+            &read("Simulated Renderer", "3.3.0", DebugFns::Disabled),
+            &[],
+        );
+    }
+
+    // GL-65・GL-66
+    #[test]
+    fn an_unreadable_string_never_turns_the_debug_functions_on() {
+        let values = GlValues {
+            version: Some("3.3.0"),
+            extensions: &["GL_KHR_debug"],
+            ..SAMPLE.gl
+        };
+        for (call, nth, forced) in [
+            // 3 回目の文字列の問い合わせが `GL_RENDERER`。
+            (GET_STRING, 3, DebugChoice::Refuse),
+            (GET_STRINGI, 1, DebugChoice::Skip),
+        ] {
+            for (setting, expected) in [
+                (DebugFns::Auto, DebugChoice::Skip),
+                (DebugFns::ForceEnabled, forced),
+            ] {
+                let simulation = Simulation::new().failing(call, When::Nth(nth), 0x0502);
+                let (source, adapter) = listed_with(simulation, values, setting);
+                assert_eq!(adapter.debug, expected, "{call:?} {setting:?}");
+                assert_eq!(source.simulation.unused_failures(), []);
+            }
+        }
     }
 
     // GL-47・GL-48
@@ -504,6 +681,40 @@ mod tests {
         let adapter = part(&opening(&[0])).adapter().unwrap().unwrap();
         let device = create(&adapter).unwrap();
         assert_eq!(device.diagnostics().adapter_name, "Simulated Renderer");
+    }
+
+    // GL-66
+    #[test]
+    fn forcing_the_debug_functions_on_mali_opens_no_device() {
+        for (renderer, version, opens) in [
+            (Some("Mali-G78"), "4.6.0", false),
+            (Some("Mali-G78"), "3.3.0", false),
+            (None, "4.6.0", false),
+            (Some("Simulated Renderer"), "4.6.0", true),
+            (Some("Simulated Renderer"), "3.3.0", true),
+        ] {
+            let mut source = opening(&[0]);
+            let values = &mut Arc::get_mut(&mut source).unwrap().values;
+            (values.renderer, values.version) = (renderer, Some(version));
+            let forced = part(&source).adapter_with(DebugFns::ForceEnabled);
+            let forced = forced.unwrap().unwrap();
+            if opens {
+                assert!(create(&forced).is_ok(), "{renderer:?} {version}");
+                continue;
+            }
+            let error = rejected_before_gl(&source.simulation, || create(&forced));
+            assert_eq!(
+                error,
+                ContractError::Unsupported {
+                    op: "request(forced GL debug functions)",
+                    backend: BackendKind::Gl,
+                },
+                "{renderer:?} {version}"
+            );
+            // 同じ context でも、ほかの指定なら開ける。
+            let automatic = part(&source).adapter().unwrap().unwrap();
+            assert!(create(&automatic).is_ok(), "{renderer:?} {version}");
+        }
     }
 
     #[test]
