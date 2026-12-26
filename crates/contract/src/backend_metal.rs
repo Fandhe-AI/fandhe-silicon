@@ -202,6 +202,12 @@ use fandhe_silicon_core::value_key::ValueKey;
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use objc2_metal::MTLOrigin;
 
+// グループの数をバッファから読む dispatch の記録の値と照らし（TASK-777 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod indirect_dispatch;
+
+use self::indirect_dispatch::DispatchGrid;
+
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
 ///
 /// `upload` の宛先と `download_*` の元が共有する。終端の `u64` のあふれと確保長の超過は共通の
@@ -859,7 +865,8 @@ struct DispatchRecord {
     pipeline: u64,
     bindings: Vec<RecordedBinding>,
     constants: Vec<(u32, Vec<u8>)>,
-    dispatch_dims: [u32; 3],
+    /// グループの数か、それを読むバッファ。後者も、触るバッファに数える。
+    grid: DispatchGrid,
     threads_per_threadgroup: [u32; 3],
     threadgroup_memory: Vec<(u32, u32)>,
 }
@@ -1028,7 +1035,7 @@ fn only_buffer_copies_and_clears(groups: &[Vec<RecordSegment>]) -> bool {
     })
 }
 
-/// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛、コピーの元と先、クリアの対象、描画先からの写しの先。
+/// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛とグループの数のバッファ、コピーの元と先、クリアの対象、描画先からの写しの先。
 ///
 /// `commit_records` が、使っている投入の組に通し番号を足す相手を決めるのに使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1042,10 +1049,12 @@ fn touched_buffer_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
     };
     for segment in groups.iter().flatten() {
         match segment {
-            RecordSegment::Compute(dispatches) => dispatches
-                .iter()
-                .flat_map(|record| &record.bindings)
-                .for_each(|binding| touch(binding.buffer_id)),
+            RecordSegment::Compute(dispatches) => {
+                for record in dispatches {
+                    record.bindings.iter().for_each(|b| touch(b.buffer_id));
+                    record.grid.buffer().iter().for_each(|b| touch(b.buffer_id));
+                }
+            }
             RecordSegment::Transfer(transfers) => transfers
                 .iter()
                 .flat_map(TransferRecord::buffers)
@@ -1594,6 +1603,7 @@ fn check_recorded_transfers(
 ///
 /// 外れるのは、識別子が表に無い（`lookup` が `None`）・表の項目の世代が記録の世代と違う・記録の世代が
 /// 今の世代と違うとき（COMP-39）。メッセージに束縛の slot の番号を載せる。副作用は持たない。
+/// グループの数のバッファは、その記録の束縛の後に同じ規則で見て、別の文で返す。
 /// `submit`・`submit_many` が積む前に呼び、1 件でも外れれば何も積まない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_recorded_buffers(
@@ -1601,14 +1611,22 @@ fn check_recorded_buffers(
     lookup: impl Fn(u64) -> Option<u64>,
     current_generation: u64,
 ) -> Result<(), ContractError> {
-    for binding in records.iter().flatten().flat_map(|r| r.bindings.iter()) {
-        let alive = binding.generation == current_generation
-            && lookup(binding.buffer_id) == Some(binding.generation);
-        if !alive {
-            return Err(ContractError::InvalidArgument(format!(
-                "a bound buffer was freed before submit (binding slot {})",
-                binding.slot
-            )));
+    let alive = |id: u64, generation: u64| {
+        generation == current_generation && lookup(id) == Some(generation)
+    };
+    for record in records.iter().flatten() {
+        for binding in &record.bindings {
+            if !alive(binding.buffer_id, binding.generation) {
+                return Err(ContractError::InvalidArgument(format!(
+                    "a bound buffer was freed before submit (binding slot {})",
+                    binding.slot
+                )));
+            }
+        }
+        if let Some(buffer) = record.grid.buffer()
+            && !alive(buffer.buffer_id, buffer.generation)
+        {
+            return Err(indirect_dispatch::freed_before_submit());
         }
     }
     Ok(())
@@ -16818,9 +16836,9 @@ fn check_submission_resolves(
         match segment {
             RecordSegment::Compute(dispatches) => {
                 for record in dispatches {
-                    slots.push(Slot::Buffers(
-                        record.bindings.iter().map(|b| b.buffer_id).collect(),
-                    ));
+                    let bound = record.bindings.iter().map(|b| b.buffer_id);
+                    let groups = record.grid.buffer().map(|b| b.buffer_id);
+                    slots.push(Slot::Buffers(bound.chain(groups).collect()));
                 }
             }
             RecordSegment::Transfer(transfers) => {
@@ -17832,7 +17850,7 @@ mod resolve_record_tests {
                 offset: 0,
             }],
             constants: Vec::new(),
-            dispatch_dims: [1, 1, 1],
+            grid: DispatchGrid::Direct([1, 1, 1]),
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         }
@@ -18524,7 +18542,7 @@ mod timestamp_record_tests {
                 offset: 0,
             }],
             constants: Vec::new(),
-            dispatch_dims: [1, 1, 1],
+            grid: DispatchGrid::Direct([1, 1, 1]),
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         }
@@ -21157,6 +21175,7 @@ mod imp {
         rename_unsupported_op,
     };
     use super::discard_panic;
+    use super::indirect_dispatch::{DispatchGrid, DispatchSize, check_indirect_front};
     #[cfg(feature = "graphics")]
     use super::merge_requirements;
     #[cfg(feature = "native-blocking-wait")]
@@ -23604,8 +23623,14 @@ mod imp {
         threadgroup_memory: Vec<(usize, usize)>,
         /// `threadgroup_memory` の index（積み方の計画が見る）。
         threadgroup_indices: Vec<u32>,
-        grid: MTLSize,
+        grid: PreparedGrid,
         threads: MTLSize,
+    }
+
+    /// 積む dispatch のグループの数。バッファから読むときは、バッファを `Retained` で持つ。
+    enum PreparedGrid {
+        Direct(MTLSize),
+        Indirect { buffer: MetalBuffer, offset: usize },
     }
 
     /// 投入の時に blit encoder へ積む 1 件。記録を、Metal の呼び出しにそのまま渡せる値へ変換したもの。
@@ -23954,7 +23979,7 @@ mod imp {
                     constants: vec![(shape.iter().flat_map(|v| v.to_ne_bytes()).collect(), 2)],
                     threadgroup_memory: Vec::new(),
                     threadgroup_indices: Vec::new(),
-                    grid: size,
+                    grid: PreparedGrid::Direct(size),
                     threads: one,
                 };
                 Ok(vec![
@@ -24070,6 +24095,18 @@ mod imp {
                 for (index, bytes) in &record.threadgroup_memory {
                     threadgroup_memory.push((to_usize(*bytes)?, to_usize(*index)?));
                 }
+                let grid = match record.grid {
+                    DispatchGrid::Direct(dims) => PreparedGrid::Direct(size(dims)?),
+                    DispatchGrid::Indirect { buffer, offset } => {
+                        let Some(entry) = buffers.map.get(&buffer.buffer_id) else {
+                            return Err(super::indirect_dispatch::freed_before_submit());
+                        };
+                        PreparedGrid::Indirect {
+                            buffer: entry.buffer.clone(),
+                            offset: to_usize(offset)?,
+                        }
+                    }
+                };
                 prepared.push(PreparedDispatch {
                     pipeline_id: record.pipeline,
                     state: state.clone(),
@@ -24081,7 +24118,7 @@ mod imp {
                         .iter()
                         .map(|(index, _)| *index)
                         .collect(),
-                    grid: size(record.dispatch_dims)?,
+                    grid,
                     threads: size(record.threads_per_threadgroup)?,
                 });
             }
@@ -24234,7 +24271,29 @@ mod imp {
             set_bindings(encoder, &dispatch.bindings);
             set_constants(encoder, &dispatch.constants);
             set_threadgroup_memory(encoder, &dispatch.threadgroup_memory);
-            encoder.dispatchThreadgroups_threadsPerThreadgroup(dispatch.grid, dispatch.threads);
+            match &dispatch.grid {
+                PreparedGrid::Direct(grid) => {
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup(*grid, dispatch.threads)
+                }
+                PreparedGrid::Indirect { buffer, offset } => {
+                    // SAFETY: `dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup` に渡す `buffer` は、
+                    // 投入の時に表から写した `Retained` で、積み込みの間は生きており、参照を保持する command buffer が完了まで保つ。
+                    // `offset` は 4 の倍数で、`offset + 12` は確保の長さ以下。記録の時点に、ハンドルの大きさで範囲を照らし、その大きさが
+                    // 表の確保の長さと同じことを確かめ、投入の時点に識別子と世代で同じバッファであることを確かめた。
+                    // 読まれる 12 バイトは `u32` が 3 つで、どのビット列も値として正しい。値は CPU では照らさない。`limits()` の
+                    // `max_dispatch_dims` のどの次元も `u32::MAX` の device でだけ記録するので、上限を超える値は無い。
+                    // 先に積んだ dispatch の書き込みとの順は、直列の compute encoder と、バッファの既定のハザードの追跡が決める。
+                    // このバッファを使う投入が終わるまで CPU は読み書きせず、解放・再利用もしない（この投入の通し番号を確定の前に
+                    // `in_flight` へ足し、`upload`・`download_*`・`free`・`release_finished` が、表の錠と投入の錠の中で確かめる）。
+                    // カーネルが束縛の先のどこに触れるかは、直接の dispatch と同じく保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の
+                    // 門が単体の試験のビルドの外では閉じる。
+                    unsafe {
+                        encoder.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+                            buffer, *offset, dispatch.threads,
+                        )
+                    }
+                }
+            }
         }
         encoder.endEncoding();
     }
@@ -26609,18 +26668,7 @@ mod imp {
                 .timing_of(token.sequence, |group| self.group_state_settled(group))
         }
 
-        // dispatch の記録は TASK-775 のポインタ。
-        /// 引数を検査し、通ったら記録先に dispatch を 1 件積む。command buffer と encoder は投入の時に作る。
-        ///
-        /// 照らす順は、記録先（この device の開いている表にあるか。表から外さない）、パイプライン
-        /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
-        /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、全部の束縛の照らしの後に並びの順で
-        /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査
-        /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`）。
-        /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
-        /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
-        /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
-        /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
+        /// 引数を検査し、通ったら記録先に dispatch を 1 件積む。照らす順と拒否の値は `record_dispatch`。
         fn dispatch_ex(
             &self,
             encoder: &mut CommandEncoder,
@@ -26631,123 +26679,46 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            if !self.open.is_open(encoder.__backend_id()) {
-                return Err(ContractError::InvalidArgument(
-                    "encoder is not open on this device".into(),
-                ));
-            }
-
-            if pipeline.__backend_device_id() != self.id {
-                return Err(ContractError::DeviceMismatch);
-            }
-            let (layout, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
-                let pipelines = self.lock_pipelines();
-                let Some((state, layout)) = pipelines.map.get(&pipeline.__backend_id()) else {
-                    return Err(ContractError::InvalidArgument(
-                        "pipeline handle is not in this device's table".into(),
-                    ));
-                };
-                (
-                    Arc::clone(layout),
-                    to_u64(state.maxTotalThreadsPerThreadgroup())?,
-                    to_u64(state.staticThreadgroupMemoryLength())?,
-                )
-            };
-
-            let mut binding_args = ArgList::new(BindingArg {
-                slot: 0,
-                offset: 0,
-                buffer_len: 0,
-            });
-            {
-                // 表の錠は 1 回だけ取る。全部のハンドルの照らしを、用途の照らしより先に済ませる。
-                let buffers = self.lock_buffers();
-                for binding in bindings {
-                    let buffer_len = self
-                        .with_buffer(&buffers, binding.buffer, |entry| Ok(entry.allocation_len))?;
-                    binding_args.push(BindingArg {
-                        slot: binding.slot,
-                        offset: binding.offset,
-                        buffer_len,
-                    });
-                }
-                for binding in bindings {
-                    let usage =
-                        self.with_buffer(&buffers, binding.buffer, |entry| Ok(entry.usage))?;
-                    super::check_binding_usage(usage)?;
-                }
-            }
-            let constant_args = ArgList::from_items(
-                ConstantArg { slot: 0, len: 0 },
-                consts.iter().map(|c| ConstantArg {
-                    slot: c.slot,
-                    len: c.bytes.len(),
-                }),
-            );
-            let threadgroup_args = ArgList::from_items(
-                ThreadgroupArg { index: 0, bytes: 0 },
-                threadgroup_memory.iter().map(|t| ThreadgroupArg {
-                    index: t.index,
-                    bytes: t.bytes,
-                }),
-            );
-
-            fandhe_silicon_core::execution::validate_constant_alignment(consts)?;
-            let max_threads = self.device.maxThreadsPerThreadgroup();
-            check_dispatch_args(&DispatchArgs {
-                dispatch_dims,
+            self.record_dispatch(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                DispatchSize::Direct(dispatch_dims),
                 threads_per_threadgroup,
-                bindings: binding_args.as_slice(),
-                constants: constant_args.as_slice(),
-                threadgroup_memory: threadgroup_args.as_slice(),
-                layout_slots: &layout.slots,
-                pipeline_max_total_threads,
-                pipeline_static_threadgroup_memory,
-                device_max_threadgroup_memory: to_u64(self.device.maxThreadgroupMemoryLength())?,
-                device_max_threads_per_threadgroup: [
-                    to_u64(max_threads.width)?,
-                    to_u64(max_threads.height)?,
-                    to_u64(max_threads.depth)?,
-                ],
-                max_dispatch_dims: self.limits.max_dispatch_dims,
-            })?;
-            check_requirements(self, pipeline.__backend_requirements())?;
-            {
-                let reads = self.lock_reads();
-                if bindings
-                    .iter()
-                    .any(|binding| reads.is_waiting(binding.buffer.__backend_id()))
-                {
-                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
-                }
-            }
+                threadgroup_memory,
+            )
+        }
 
-            let record = DispatchRecord {
-                pipeline: pipeline.__backend_id(),
-                bindings: bindings
-                    .iter()
-                    .map(|binding| RecordedBinding {
-                        slot: binding.slot,
-                        buffer_id: binding.buffer.__backend_id(),
-                        generation: binding.buffer.__backend_generation(),
-                        offset: binding.offset,
-                    })
-                    .collect(),
-                constants: consts
-                    .iter()
-                    .map(|constant| (constant.slot, constant.bytes.to_vec()))
-                    .collect(),
-                dispatch_dims,
+        // TASK-777 のポインタ。
+        /// グループの数を、GPU が dispatch の開始の直前に `indirect` から読む dispatch を記録する。
+        ///
+        /// 照らす順と拒否の値は `record_dispatch`。グループの数は照らさない。読んだ数に 0 の次元があれば何も実行されず、
+        /// エラーも返らない。`limits().max_dispatch_dims` に `u32::MAX` でない次元がある device では、超過を CPU から
+        /// 確かめられないので記録せず `Unsupported` を返す。
+        fn dispatch_indirect_ex(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            indirect: &BufferHandle,
+            indirect_offset: u64,
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.record_dispatch(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                DispatchSize::Indirect {
+                    buffer: indirect,
+                    offset: indirect_offset,
+                },
                 threads_per_threadgroup,
-                threadgroup_memory: threadgroup_memory
-                    .iter()
-                    .map(|memory| (memory.index, memory.bytes))
-                    .collect(),
-            };
-            self.open.record(encoder.__backend_id(), record)?;
-            encoder.__backend_record();
-            Ok(())
+                threadgroup_memory,
+            )
         }
 
         /// `limits()` の `max_buffer_bytes` と同じ値を返す。
@@ -26881,6 +26852,170 @@ mod imp {
                 threads_per_threadgroup,
                 threadgroup_memory,
             )
+        }
+    }
+
+    impl MetalDevice {
+        // dispatch の記録は TASK-775 のポインタ。
+        /// 引数を検査し、通ったら記録先に dispatch を 1 件積む。command buffer と encoder は投入の時に作る。
+        ///
+        /// グループの数をバッファから読むときは、記録先の後に `check_indirect_front`、束縛のバッファの後に `indirect` の存在と
+        /// 大きさ、束縛の用途の後に `indirect` の用途（`INDIRECT`）、読み戻しの待ちに `indirect` を足して照らす。
+        ///
+        /// 照らす順は、記録先（この device の開いている表にあるか。表から外さない）、パイプライン
+        /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
+        /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、全部の束縛の照らしの後に並びの順で
+        /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査
+        /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`）。
+        /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
+        /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
+        /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
+        #[allow(clippy::too_many_arguments)]
+        fn record_dispatch(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            size: DispatchSize<'_>,
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if !self.open.is_open(encoder.__backend_id()) {
+                return Err(ContractError::InvalidArgument(
+                    "encoder is not open on this device".into(),
+                ));
+            }
+            check_indirect_front(
+                self.id,
+                self.limits.max_dispatch_dims,
+                pipeline,
+                bindings,
+                &size,
+            )?;
+
+            if pipeline.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            let (layout, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
+                let pipelines = self.lock_pipelines();
+                let Some((state, layout)) = pipelines.map.get(&pipeline.__backend_id()) else {
+                    return Err(ContractError::InvalidArgument(
+                        "pipeline handle is not in this device's table".into(),
+                    ));
+                };
+                (
+                    Arc::clone(layout),
+                    to_u64(state.maxTotalThreadsPerThreadgroup())?,
+                    to_u64(state.staticThreadgroupMemoryLength())?,
+                )
+            };
+
+            let mut binding_args = ArgList::new(BindingArg {
+                slot: 0,
+                offset: 0,
+                buffer_len: 0,
+            });
+            {
+                // 表の錠は 1 回だけ取る。全部のハンドルの照らしを、用途の照らしより先に済ませる。
+                let buffers = self.lock_buffers();
+                for binding in bindings {
+                    let buffer_len = self
+                        .with_buffer(&buffers, binding.buffer, |entry| Ok(entry.allocation_len))?;
+                    binding_args.push(BindingArg {
+                        slot: binding.slot,
+                        offset: binding.offset,
+                        buffer_len,
+                    });
+                }
+                if let Some(buffer) = size.buffer() {
+                    // 範囲の照らしはハンドルの大きさで済ませたので、その大きさが確保の長さと同じことまで照らす。
+                    self.bound_capacity(&buffers, buffer)?;
+                }
+                for binding in bindings {
+                    let usage =
+                        self.with_buffer(&buffers, binding.buffer, |entry| Ok(entry.usage))?;
+                    super::check_binding_usage(usage)?;
+                }
+                if let Some(buffer) = size.buffer() {
+                    let usage = self.with_buffer(&buffers, buffer, |entry| Ok(entry.usage))?;
+                    super::indirect_dispatch::check_indirect_usage(usage)?;
+                }
+            }
+            let constant_args = ArgList::from_items(
+                ConstantArg { slot: 0, len: 0 },
+                consts.iter().map(|c| ConstantArg {
+                    slot: c.slot,
+                    len: c.bytes.len(),
+                }),
+            );
+            let threadgroup_args = ArgList::from_items(
+                ThreadgroupArg { index: 0, bytes: 0 },
+                threadgroup_memory.iter().map(|t| ThreadgroupArg {
+                    index: t.index,
+                    bytes: t.bytes,
+                }),
+            );
+
+            fandhe_silicon_core::execution::validate_constant_alignment(consts)?;
+            let max_threads = self.device.maxThreadsPerThreadgroup();
+            check_dispatch_args(&DispatchArgs {
+                dispatch_dims: size.dims_to_check(),
+                threads_per_threadgroup,
+                bindings: binding_args.as_slice(),
+                constants: constant_args.as_slice(),
+                threadgroup_memory: threadgroup_args.as_slice(),
+                layout_slots: &layout.slots,
+                pipeline_max_total_threads,
+                pipeline_static_threadgroup_memory,
+                device_max_threadgroup_memory: to_u64(self.device.maxThreadgroupMemoryLength())?,
+                device_max_threads_per_threadgroup: [
+                    to_u64(max_threads.width)?,
+                    to_u64(max_threads.height)?,
+                    to_u64(max_threads.depth)?,
+                ],
+                max_dispatch_dims: self.limits.max_dispatch_dims,
+            })?;
+            check_requirements(self, pipeline.__backend_requirements())?;
+            {
+                let reads = self.lock_reads();
+                if bindings
+                    .iter()
+                    .map(|binding| binding.buffer)
+                    .chain(size.buffer())
+                    .any(|buffer| reads.is_waiting(buffer.__backend_id()))
+                {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
+
+            let record = DispatchRecord {
+                pipeline: pipeline.__backend_id(),
+                bindings: bindings
+                    .iter()
+                    .map(|binding| RecordedBinding {
+                        slot: binding.slot,
+                        buffer_id: binding.buffer.__backend_id(),
+                        generation: binding.buffer.__backend_generation(),
+                        offset: binding.offset,
+                    })
+                    .collect(),
+                constants: consts
+                    .iter()
+                    .map(|constant| (constant.slot, constant.bytes.to_vec()))
+                    .collect(),
+                grid: size.recorded(),
+                threads_per_threadgroup,
+                threadgroup_memory: threadgroup_memory
+                    .iter()
+                    .map(|memory| (memory.index, memory.bytes))
+                    .collect(),
+            };
+            self.open.record(encoder.__backend_id(), record)?;
+            encoder.__backend_record();
+            Ok(())
         }
     }
 
@@ -30417,6 +30552,9 @@ mod imp {
         }
     }
 
+    // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
+    #[cfg(test)]
+    mod indirect_dispatch_device_tests;
     #[cfg(test)]
     mod resource_report_device_tests;
 
@@ -50393,7 +50531,7 @@ mod precheck_tests {
             pipeline,
             bindings: Vec::new(),
             constants: Vec::new(),
-            dispatch_dims: [1, 1, 1],
+            grid: DispatchGrid::Direct([1, 1, 1]),
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         }
@@ -52337,7 +52475,7 @@ mod copy_clear_check_tests {
             pipeline,
             bindings: Vec::new(),
             constants: Vec::new(),
-            dispatch_dims: [1, 1, 1],
+            grid: DispatchGrid::Direct([1, 1, 1]),
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         }
@@ -52469,7 +52607,7 @@ mod copy_clear_check_tests {
                 })
                 .collect(),
             constants: Vec::new(),
-            dispatch_dims: [1, 1, 1],
+            grid: DispatchGrid::Direct([1, 1, 1]),
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         };
