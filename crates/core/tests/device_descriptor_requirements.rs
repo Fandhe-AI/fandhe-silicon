@@ -9,6 +9,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::limit_value::{
     LimitValue, LimitValueQuery, XLIMIT_MAX_POINT_SIZE, XLIMIT_SUBGROUP_MIN_SIZE, XLIMIT_VALUE_KEYS,
 };
+use fandhe_silicon_core::memory::PAGEABLE_DEVICE_MEMORY;
 use fandhe_silicon_core::value_key::{
     LIMIT_MAX_BIND_GROUPS, LIMIT_MAX_BUFFER_SIZE, LIMIT_VALUE_KEYS, ValueKey,
 };
@@ -314,4 +315,90 @@ fn a_device_behind_dyn_can_be_checked() {
     let caps: &dyn Capabilities = &adapter;
     let desc = limits(&[(LIMIT_MAX_BIND_GROUPS, RequiredLimitValue::Integer(4))]);
     assert_eq!(desc.check_requirements(caps), Ok(()));
+}
+
+fn pageable() -> DeviceDescriptor {
+    let mut desc = DeviceDescriptor::default();
+    desc.pageable_device_memory = true;
+    desc
+}
+
+#[test]
+fn pageable_memory_needs_a_queried_level_when_it_is_requested() {
+    for actual in LEVELS {
+        let adapter = Adapter {
+            levels: vec![(PAGEABLE_DEVICE_MEMORY, actual)],
+            ..Adapter::default()
+        };
+        let want = if matches!(actual, S0 | S1 | Unsupported) {
+            Err(ContractError::CapabilityInsufficient {
+                feature: PAGEABLE_DEVICE_MEMORY,
+                required: S2,
+                actual,
+            })
+        } else {
+            Ok(())
+        };
+        assert_eq!(pageable().check_requirements(&adapter), want, "{actual:?}");
+        assert_eq!(adapter.calls.take(), [PAGEABLE_DEVICE_MEMORY.0]);
+        assert_eq!(
+            DeviceDescriptor::default().check_requirements(&adapter),
+            Ok(())
+        );
+        assert!(adapter.calls.take().is_empty());
+    }
+}
+
+#[test]
+fn pageable_memory_is_checked_after_the_features_and_the_limits() {
+    let adapter = Adapter {
+        levels: vec![(A, S2)],
+        values: vec![(LIMIT_MAX_BIND_GROUPS, value_at(S2, LimitValue::Integer(4)))],
+        ..Adapter::default()
+    };
+    let mut desc = pageable();
+    desc.required_features = vec![Requirement {
+        feature: A,
+        required: S3,
+    }];
+    desc.required_limits = vec![(LIMIT_MAX_BIND_GROUPS, RequiredLimitValue::Integer(5))];
+    assert_eq!(
+        desc.check_requirements(&adapter),
+        Err(ContractError::CapabilityInsufficient {
+            feature: A,
+            required: S3,
+            actual: S2,
+        })
+    );
+    desc.required_features[0].required = S2;
+    assert_eq!(
+        desc.check_requirements(&adapter),
+        insufficient(LIMIT_MAX_BIND_GROUPS, 5, Some(4))
+    );
+    adapter.calls.take();
+    desc.required_limits[0].1 = RequiredLimitValue::Integer(4);
+    assert_eq!(
+        desc.check_requirements(&adapter),
+        Err(ContractError::CapabilityInsufficient {
+            feature: PAGEABLE_DEVICE_MEMORY,
+            required: S2,
+            actual: Unsupported,
+        })
+    );
+    assert_eq!(
+        adapter.calls.take(),
+        [A.0, LIMIT_MAX_BIND_GROUPS.0, PAGEABLE_DEVICE_MEMORY.0]
+    );
+}
+
+#[test]
+fn listing_the_pageable_key_does_not_request_pageable_memory() {
+    let desc = features(&[(PAGEABLE_DEVICE_MEMORY, S2)]);
+    assert!(!desc.pageable_device_memory);
+    let adapter = Adapter {
+        levels: vec![(PAGEABLE_DEVICE_MEMORY, S2)],
+        ..Adapter::default()
+    };
+    assert_eq!(desc.check_requirements(&adapter), Ok(()));
+    assert_eq!(adapter.calls.take(), [PAGEABLE_DEVICE_MEMORY.0]);
 }

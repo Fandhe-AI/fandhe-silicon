@@ -23,6 +23,7 @@ device の記述子の型・申告の検査・呼び出しの記録の所在と�
 | `experimental_features` | `ExperimentalFeatures`（`disabled`・`enabled` で作り、`is_enabled` で読む） | 承諾なし |
 | `memory_hints` | `MemoryHints`（`Performance`・`MemoryUsage`・`Manual { min_block_bytes, max_block_bytes }`） | `Performance` |
 | `trace` | `Trace`（`Off`・`Directory(PathBuf)`） | `Off` |
+| `pageable_device_memory` | `bool`（device のメモリを追い出してよいと頼むか。TASK-1826） | `false` |
 
 `check_values` は能力の問合せを見ず、次の順で最初の誤りを `InvalidArgument` で返す。
 
@@ -43,7 +44,7 @@ device の記述子の型・申告の検査・呼び出しの記録の所在と�
 
 | 名前 | 確かめること |
 | ---- | ------------ |
-| `the_default_declares_nothing_and_passes` | 既定の 5 つの欄と、検査を通ること |
+| `the_default_declares_nothing_and_passes` | 既定の 6 つの欄と、検査を通ること |
 | `declarations_keep_their_order_and_duplicates` | 申告の並びと重複を変えないこと |
 | `every_level_is_accepted_or_rejected_by_one_rule` | 8 つの段階のうち `S1`〜`S6` だけが通る |
 | `the_manual_range_needs_a_positive_minimum_not_above_the_maximum` | 境の値 25 組と、ほかの 2 値 |
@@ -55,12 +56,13 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 ## 申告を能力の問合せに当てる検査（2/5）
 
-`DeviceDescriptor::check_requirements` は、`Capabilities` を満たす値を受け、機能の申告を並びの順に `query` で照らし、全部が満たされた後に上限の申告を並びの順に `query_value` で照らす。最初の 1 件で止め、後ろは問い合わせない。
+`DeviceDescriptor::check_requirements` は、`Capabilities` を満たす値を受け、機能の申告を並びの順に `query` で照らし、全部が満たされた後に上限の申告を並びの順に `query_value` で照らす。最後に、`pageable_device_memory` が `true` のときだけ `cap:PAGEABLE_DEVICE_MEMORY` を `query` で照らす。最初の 1 件で止め、後ろは問い合わせない。
 
 | 場合 | 返す値 |
 | ---- | ------ |
 | 機能の段階が足りない（`S0`・`Unsupported` を含む） | `CapabilityInsufficient { feature, required, actual }` |
 | 上限の値が足りない | `LimitInsufficient { limit, required, actual: Some(値) }` |
+| `pageable_device_memory` が `true` で、`cap:PAGEABLE_DEVICE_MEMORY` が `S2` に届かない | `CapabilityInsufficient { feature, required: S2, actual }` |
 | 上限の値が得られない（段階が `S0`・`Unsupported`） | `LimitInsufficient { limit, required, actual: None }` |
 | 申告の値の形が違う・adapter の値が小数・`xlimit:subgroup_min_size` の申告 | `InvalidArgument` |
 
@@ -68,7 +70,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 - `LimitValue::Unlimited` は、どの申告も満たす。幅と高さの組は、幅・高さの順に照らし、`required`・`actual` に満たさない成分の値を載せる。同じ鍵が 2 度あれば、どちらも照らす
 - `ContractError::LimitInsufficient` の失敗の種類は `Capability`、エラーの範囲の種類は `Validation`
 
-`crates/core/tests/device_descriptor_requirements.rs`（9 本）
+`crates/core/tests/device_descriptor_requirements.rs`（12 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -81,6 +83,9 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `shapes_must_match_unless_the_limit_is_unlimited` | 値の形の 8 組 |
 | `features_come_before_limits_and_the_first_failure_stops` | 照らす順と、止まる位置 |
 | `a_device_behind_dyn_can_be_checked` | `&dyn Capabilities` |
+| `pageable_memory_needs_a_queried_level_when_it_is_requested` | 8 つの段階のうち `S2`〜`S6` だけが通ることと、頼まなければ問い合わせないこと |
+| `pageable_memory_is_checked_after_the_features_and_the_limits` | 機能・上限の申告の後に照らすこと |
+| `listing_the_pageable_key_does_not_request_pageable_memory` | 鍵を `required_features` に入れても欄は変わらないこと |
 
 ## 呼び出しの記録の書き出し（3/5）
 
