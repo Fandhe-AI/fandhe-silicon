@@ -5,8 +5,9 @@
 use fandhe_silicon_core::allocator_report::{
     AllocatorReport, InternalCounters, ResourceKind, check_allocator_report,
 };
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, HeldMemory, MemoryOps};
 
 /// 数える資源の種別。
 pub(crate) const KIND: ResourceKind = ResourceKind::Buffer;
@@ -177,4 +178,111 @@ pub(crate) fn overflowing_the_pool_returns_the_rest(probe: &dyn Probe, capacity:
     assert!(report.allocations().is_empty());
     assert_eq!(report.blocks().len(), capacity);
     assert!(report.blocks().iter().all(|block| block.used() == 0));
+}
+
+/// 使用中・再利用の空き・最大・上限の値の組。
+fn held(probe: &dyn Probe) -> (u64, u64, u64, Option<u64>) {
+    let held: HeldMemory = probe.memory().memory_report().held();
+    (
+        held.in_use_bytes(),
+        held.cached_bytes(),
+        held.peak_bytes(),
+        held.limit(),
+    )
+}
+
+/// 使用中・再利用の空き・最大が、確保・解放・再利用・破棄・戻しのそれぞれで決まった分だけ変わる。
+///
+/// 長さは、下位が丸めると別の値になる物を選ぶ。`limit` は device の確保の上限。
+pub(crate) fn held_memory_follows_every_step(probe: &dyn Probe, limit: u64) {
+    let memory = probe.memory();
+    assert_eq!(memory.memory_report().max_buffer_bytes(), limit);
+    assert_eq!(held(probe), (0, 0, 0, None));
+    let a = memory.allocate(65, usage()).expect("allocate");
+    let b = memory.allocate(4097, usage()).expect("allocate");
+    assert_eq!(held(probe), (4162, 0, 4162, None));
+
+    memory.free(a);
+    probe.settle();
+    // 解放したバッファは、次の確保が再利用の一覧へ移すまで使用中に数える背後実装がある。
+    let c = memory.allocate(33, usage()).expect("allocate");
+    assert_eq!(held(probe), (4130, 65, 4195, None));
+    let again = memory.allocate(65, usage()).expect("allocate");
+    assert_eq!(held(probe), (4195, 0, 4195, None));
+
+    memory.destroy(b);
+    assert_eq!(held(probe), (98, 0, 4195, None));
+    memory.reset_peak_memory();
+    assert_eq!(held(probe), (98, 0, 98, None));
+    memory.destroy(again);
+    memory.destroy(c);
+    assert_eq!(held(probe), (0, 0, 98, None));
+}
+
+/// 上限・手放し・出来事の操作が `Unsupported` を返し、報告を変えない。
+pub(crate) fn refuse_limit_release_and_events(probe: &dyn Probe, backend: BackendKind) {
+    let memory = probe.memory();
+    let kept = memory.allocate(64, usage()).expect("allocate");
+    let before = memory.memory_report().held();
+    let refused = |op| ContractError::Unsupported { op, backend };
+    assert_eq!(
+        memory.set_memory_limit(Some(1)),
+        Err(refused("set_memory_limit"))
+    );
+    assert_eq!(
+        memory.release_cached_memory(),
+        Err(refused("release_cached_memory"))
+    );
+    assert_eq!(
+        memory.take_memory_events(),
+        Err(refused("take_memory_events"))
+    );
+    assert_eq!(memory.memory_report().held(), before);
+    memory.free(kept);
+}
+
+/// メモリの報告を読んでも、解放の保留の件数 `pending`・計数器・割り当ての報告は変わらない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+pub(crate) fn reading_the_memory_report_reclaims_nothing(probe: &dyn Probe, pending: u64) {
+    let memory = probe.memory();
+    let before = (probe.counters(), probe.report());
+    memory.memory_report();
+    assert_eq!(memory.pending_release_count(), Some(pending));
+    assert_eq!((probe.counters(), probe.report()), before);
+}
+
+/// 失った後の報告は、下位の値だけが分からなくなり、数えた量・種類・確保の上限は残る。
+///
+/// `lose` は device を失わせる。
+#[cfg(feature = "fault-injection")]
+pub(crate) fn a_lost_device_keeps_only_its_own_amounts(probe: &dyn Probe, lose: impl FnOnce()) {
+    use fandhe_silicon_core::memory::MemoryValue;
+    let memory = probe.memory();
+    let kept = memory.allocate(64, usage()).expect("allocate");
+    let before = memory.memory_report();
+    lose();
+    let after = memory.memory_report();
+    assert_eq!(after.held(), before.held());
+    assert_eq!(after.max_buffer_bytes(), before.max_buffer_bytes());
+    assert_eq!(after.heaps().len(), before.heaps().len());
+    for (now, then) in after.heaps().iter().zip(before.heaps()) {
+        assert_eq!(now.kinds(), then.kinds());
+        for (value, old) in [
+            (now.size(), then.size()),
+            (now.budget(), then.budget()),
+            (now.usage(), then.usage()),
+        ] {
+            let known = old == MemoryValue::Unsupported;
+            assert_eq!(value, if known { old } else { MemoryValue::QueryFailed });
+        }
+    }
+    let lost = |result: Result<(), ContractError>| {
+        assert!(matches!(result, Err(ContractError::DeviceLost { .. })));
+    };
+    lost(memory.set_memory_limit(None));
+    lost(memory.release_cached_memory().map(|_| ()));
+    memory.destroy(kept);
+    assert_eq!(memory.memory_report().held().in_use_bytes(), 0);
+    memory.reset_peak_memory();
+    assert_eq!(memory.memory_report().held(), HeldMemory::default());
 }

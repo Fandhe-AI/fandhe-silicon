@@ -24,7 +24,8 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
+    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
+    ResidencyPriority, ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
@@ -408,6 +409,28 @@ impl MemoryOps for GlDevice {
 
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
         Err(unsupported("set_residency_limit"))
+    }
+
+    /// バッファを確保しないので、量はどれも 0。heap の一覧は空。
+    fn memory_report(&self) -> MemoryReport {
+        MemoryReport::new(Vec::new(), HeldMemory::default(), LIMITS.max_buffer_bytes)
+    }
+
+    fn reset_peak_memory(&self) {}
+
+    /// 上限を扱わない。
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        Err(unsupported("set_memory_limit"))
+    }
+
+    /// 手放しを扱わない。
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        Err(unsupported("release_cached_memory"))
+    }
+
+    /// 出来事を受けない。
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        Err(unsupported("take_memory_events"))
     }
 }
 
@@ -1087,6 +1110,12 @@ mod tests {
                     .err(),
                 "dispatch_ex",
             ),
+            (memory.set_memory_limit(Some(1)).err(), "set_memory_limit"),
+            (
+                memory.release_cached_memory().err(),
+                "release_cached_memory",
+            ),
+            (memory.take_memory_events().err(), "take_memory_events"),
             (queue.submit(encoder, &[]).err(), "submit"),
             (queue.submit_many(vec![], &[], &[]).err(), "submit_many"),
             (
@@ -1145,6 +1174,11 @@ mod tests {
         assert_eq!(counters.naming_failures(), 0);
         let report = device.allocator_report();
         assert!(report.allocations().is_empty() && report.blocks().is_empty());
+        memory.reset_peak_memory();
+        let report = memory.memory_report();
+        assert!(report.heaps().is_empty());
+        assert_eq!(report.held(), HeldMemory::default());
+        assert_eq!(report.max_buffer_bytes(), 0);
 
         let key = fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);

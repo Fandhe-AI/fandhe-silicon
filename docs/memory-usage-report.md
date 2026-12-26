@@ -48,3 +48,53 @@ cargo test -p fandhe-silicon-core --doc memory::usage_report
 ```text
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_ledger
 ```
+
+## 操作
+
+`crates/core/src/memory/ops.rs` の `MemoryOps` の必須の method（既定の本体なし。feature の条件なし）。
+
+| method | 失敗 |
+| ------ | ---- |
+| `memory_report` | しない。device を失った後も呼べる |
+| `reset_peak_memory` | しない |
+| `set_memory_limit` | 失った後は `DeviceLost`、扱わない背後実装は `Unsupported` |
+| `release_cached_memory` | 同上 |
+| `take_memory_events` | 出来事を受けない device は `Unsupported` |
+
+`memory_report` は読むだけで回収しない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。
+
+| 背後実装 | heap の一覧 | 予算・使用量 | 上限・手放し | 出来事 |
+| -------- | ----------- | ------------ | ------------ | ------ |
+| Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
+| CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | `Unsupported` | `Unsupported` |
+| Metal | 空（値を読む手段をつないでいない） | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
+| GL | 空。バッファを確保しないので、量はどれも 0 | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
+
+CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだけを数える。
+
+包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
+
+### `MemoryOps` を実装する側
+
+5 つの method は必須。バッファを持たない実装は、量が 0 で heap の一覧が空の報告と、`Unsupported` を返す。上限を扱う実装は、`check_memory_limit` の照らしを回収・再利用の一覧からの取り出し・下位の確保の前に行う。
+
+### 試験
+
+device に触らない試験は `crates/core/tests/device_resource_report.rs` の 2 本（`the_memory_report_follows_allocations_and_the_peak_resets`・`the_memory_limit_refuses_only_what_exceeds_it`）と、背後実装の単体の `heap_kinds_join_the_heap_flag_with_its_memory_types`（Vulkan）・`pool_ready_bytes_leave_out_the_zeroing_side`（CUDA）。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。
+
+device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を、背後実装ごとの `resource_report_device_tests.rs` から呼ぶ。
+
+| 試験 | Vulkan | CUDA | Metal |
+| ---- | ------ | ---- | ----- |
+| `held_memory_follows_every_step` | あり | あり | あり |
+| `unconnected_memory_operations_are_refused` | あり | あり | あり |
+| `a_lost_device_keeps_only_its_own_amounts`（feature `fault-injection`） | あり | あり | あり |
+| `a_deferred_release_keeps_its_block_until_reclaim`（feature `fault-injection`・`native-blocking-wait`。報告を読んでも回収しないことも照らす） | あり | あり | あり |
+| heap の一覧 | `heaps_are_listed_with_unknown_budgets` | `the_heap_is_listed_with_an_unknown_budget` | なし |
+
+```text
+cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+```

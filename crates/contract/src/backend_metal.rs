@@ -12967,6 +12967,8 @@ mod render_custom_port_tests {
         fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
             unreachable!()
         }
+
+        memory_report_ops_stub!();
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -21735,8 +21737,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
-        validate_allocation_size,
+        BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
+        ResidencySetHandle, UsageRole, validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -22641,6 +22643,8 @@ mod imp {
             fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
                 unreachable!()
             }
+
+            memory_report_ops_stub!();
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -31392,6 +31396,43 @@ mod imp {
             self.check_not_lost()?;
             Err(ContractError::Unsupported {
                 op: "set_residency_limit",
+                backend: BACKEND,
+            })
+        }
+
+        /// heap の値を読む手段はつないでいないので、heap の一覧は空。再利用の空きは再利用の一覧にあるバッファの和。
+        fn memory_report(&self) -> MemoryReport {
+            let buffers = self.lock_buffers();
+            let held = buffers.blocks.held_memory(buffers.pool.bytes);
+            MemoryReport::new(Vec::new(), held, self.limits.max_buffer_bytes)
+        }
+
+        fn reset_peak_memory(&self) {
+            self.lock_buffers().blocks.reset_peak();
+        }
+
+        /// 上限を扱わない。
+        fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "set_memory_limit",
+                backend: BACKEND,
+            })
+        }
+
+        /// 手放しを扱わない。
+        fn release_cached_memory(&self) -> Result<u64, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "release_cached_memory",
+                backend: BACKEND,
+            })
+        }
+
+        /// 出来事を受けない。
+        fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "take_memory_events",
                 backend: BACKEND,
             })
         }
