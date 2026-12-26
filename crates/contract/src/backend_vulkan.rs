@@ -4118,6 +4118,12 @@ impl Device for VulkanDevice {
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
+    /// 入れ物を扱う操作がどれも `Unsupported` を返す口（TASK-506）。
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        Some(&crate::no_pipeline_cache::NoPipelineCache(BACKEND))
+    }
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
         self.texture.version_supported.then_some(self)
@@ -5600,6 +5606,33 @@ impl CommandQueue for VulkanDevice {
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
+    }
+
+    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+        consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if !attributes.kinds().is_empty() {
+            return Err(unsupported("dispatch_with_attributes"));
+        }
+        self.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
     }
 }
 
@@ -7357,6 +7390,20 @@ mod tests {
             unlisted,
             fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS.len() - ROWS.len()
         );
+    }
+
+    /// パイプラインのキャッシュの鍵は、どの捕捉の値でも、表に行の無い鍵の値を返す（TASK-506）。
+    #[test]
+    fn the_pipeline_cache_answers_like_an_unlisted_key() {
+        for s in snapshots() {
+            assert_eq!(
+                vulkan_capability_of(
+                    s.as_ref(),
+                    fandhe_silicon_core::feature_key::FEATURE_PIPELINE_CACHE
+                ),
+                fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY
+            );
+        }
     }
 
     /// 鍵の一覧の外の ID は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。

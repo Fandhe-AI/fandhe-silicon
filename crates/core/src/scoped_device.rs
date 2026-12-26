@@ -23,6 +23,7 @@ use crate::execution::{
     ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use crate::instance_flags::InstanceFlags;
+use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
 use crate::pipeline_input_kind::PipelineInputKinds;
@@ -206,6 +207,22 @@ fn group_fields(
         ("threads_z", u64::from(threads[2])),
         ("threadgroup_memory", memory.len() as u64),
     ]
+}
+
+/// 起動の属性の欄。指定された属性だけを書く。
+fn attribute_fields(attributes: &LaunchAttributes) -> Fields {
+    let mut fields = Fields::new();
+    if let Some([x, y, z]) = attributes.cluster_size() {
+        fields.extend([
+            ("cluster_x", u64::from(x)),
+            ("cluster_y", u64::from(y)),
+            ("cluster_z", u64::from(z)),
+        ]);
+    }
+    if attributes.is_cooperative() {
+        fields.push(("cooperative", 1));
+    }
+    fields
 }
 
 impl Capabilities for ScopedDevice {
@@ -745,6 +762,51 @@ impl CommandQueue for ScopedDevice {
                     dispatch_dims,
                     threads_per_threadgroup,
                     threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields.extend(attribute_fields(attributes));
+            fields
+        });
+        self.run(
+            "queue.dispatch_with_attributes",
+            fields,
+            |d| {
+                for kind in attributes.kinds().iter() {
+                    if let Some(feature) = launch_attribute_feature(kind) {
+                        self.gate("dispatch_with_attributes", feature)?;
+                    }
+                }
+                d.queue().dispatch_with_attributes(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    attributes,
                 )
             },
             |_| Vec::new(),

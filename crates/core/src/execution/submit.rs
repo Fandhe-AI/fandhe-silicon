@@ -10,6 +10,7 @@ use super::{
     ThreadgroupMemory,
 };
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
+use crate::launch_attributes::LaunchAttributes;
 
 /// 記録先の識別子の源。背後実装をまたいで、プロセス全体で通し番号にする。0 は払い出さない。
 static NEXT_ENCODER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -748,6 +749,45 @@ pub trait CommandQueue {
             checked.pipeline(),
             checked.bindings(),
             checked.constants(),
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    /// 起動の属性の組を付けて dispatch を記録する。引数は `dispatch_ex` と同じ並びで、最後に組を取る。
+    ///
+    /// 何も指定しない組では `dispatch_ex` を 1 回呼び、結果をそのまま返す。既定の本体は、何かを指定した組では引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "dispatch_with_attributes" }` を返す。属性を受ける実装は、記録先を変える前に、
+    /// 使えない属性と値の誤りを断り、残りは `dispatch_ex` と同じ照らしに通す。
+    ///
+    /// # Errors
+    ///
+    /// 使えない属性は `CapabilityInsufficient` か `Unsupported`（`check_launch_attribute_kinds`）、値の誤りは `InvalidArgument`。
+    /// ほかは `dispatch_ex` と同じ。
+    // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        if !attributes.kinds().is_empty() {
+            return Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_with_attributes",
+            });
+        }
+        self.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,

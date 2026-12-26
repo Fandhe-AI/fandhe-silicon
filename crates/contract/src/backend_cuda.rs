@@ -7761,6 +7761,12 @@ impl Device for CudaDevice {
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
+    /// 入れ物を扱う操作がどれも `Unsupported` を返す口（TASK-506）。
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        Some(&crate::no_pipeline_cache::NoPipelineCache(BACKEND))
+    }
     /// 実行時の判定なしに、この device の相互運用の操作を返す。
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn ExternalInterop> {
@@ -8310,6 +8316,23 @@ impl MemoryOps for CudaDevice {
 }
 
 impl ComputeOps for CudaDevice {
+    /// 入れ物のある指定は、作らずに `Unsupported`。無ければ `create_pipeline` と同じ（TASK-506）。
+    fn create_pipeline_reported(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &fandhe_silicon_core::pipeline_cache::PipelineCreationOptions<'_>,
+    ) -> Result<
+        (
+            PipelineHandle,
+            fandhe_silicon_core::pipeline_cache::CreationReport,
+        ),
+        ContractError,
+    > {
+        crate::no_pipeline_cache::NoPipelineCache(BACKEND)
+            .create_pipeline(self, input, layout, options)
+    }
+
     fn compute_extension_values(
         &self,
     ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
@@ -8501,6 +8524,22 @@ impl ComputeOps for CudaDevice {
             Some((C2_OP_CHECKED_WITH_REQUIREMENTS, declared)),
             PipelineOrigin::Caller,
         )
+    }
+
+    /// 共有メモリの上限の宣言は使えない。ロストの照らしの後、引数を読まずに `CapabilityInsufficient` を返す。
+    fn create_pipeline_with_group_memory(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+        _max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.check_not_lost()?;
+        fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
+        Err(ContractError::Unsupported {
+            op: "create_pipeline_with_group_memory",
+            backend: BACKEND,
+        })
     }
 
     /// `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
@@ -9100,6 +9139,36 @@ impl CommandQueue for CudaDevice {
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
+    }
+
+    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+        consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if !attributes.kinds().is_empty() {
+            return Err(ContractError::Unsupported {
+                op: "dispatch_with_attributes",
+                backend: BACKEND,
+            });
+        }
+        self.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
     }
 }
 

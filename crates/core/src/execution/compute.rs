@@ -360,7 +360,7 @@ pub trait ComputeOps {
     /// パイプラインと起動の構成で決まる、compute の拡張の値を返す。
     ///
     /// 引数は `dispatch_ex` の同名の引数と同じ型。値を持たない実装は `Unsupported` を返す。
-    /// 保持した値を読むだけで、下位の API を呼ばない。
+    /// GPU に仕事を積まない。値がパイプラインに依る実装は、下位の API に問い合わせて失敗を返すことがある。
     fn compute_pipeline_extension_values(
         &self,
         pipeline: &PipelineHandle,
@@ -509,6 +509,29 @@ pub trait ComputeOps {
         }
         let pipeline = self.create_pipeline(input, layout)?;
         Ok((pipeline, CreationReport::new()))
+    }
+
+    /// 起動の時に渡す動的な共有メモリの上限を宣言して、パイプラインを作る。
+    ///
+    /// `max_dynamic_bytes` は、このパイプラインの 1 回の dispatch が渡す `threadgroup_memory` の合計の上限（バイト）。
+    /// 宣言しない作り方では、device の既定の上限までしか渡せない。ほかの引数は `create_pipeline_with_requirements` と同じ。
+    ///
+    /// 既定の本体は引数を読まずに `UnsupportedExtensionDefault { op: "create_pipeline_with_group_memory" }` を返す。
+    ///
+    /// # Errors
+    ///
+    /// 宣言を使えない device では `CapabilityInsufficient`（鍵は `DYNAMIC_SHARED_MEMORY_OPT_IN`）、宣言が上限を超えれば
+    /// `InvalidArgument`。ほかは `create_pipeline_with_requirements` と同じ。
+    fn create_pipeline_with_group_memory(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[Requirement],
+        _max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_pipeline_with_group_memory",
+        })
     }
 
     /// 成果物のキャッシュキーを返す。

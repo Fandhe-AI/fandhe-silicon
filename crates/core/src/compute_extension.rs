@@ -266,24 +266,32 @@ impl LaunchAttributeKinds {
     pub const fn is_empty(self) -> bool {
         self.bits == 0
     }
+
+    /// 含む種類を `LaunchAttributeKind` の宣言の順に返す。
+    pub fn iter(self) -> impl Iterator<Item = LaunchAttributeKind> {
+        ALL_LAUNCH_ATTRIBUTE_KINDS
+            .into_iter()
+            .filter(move |kind| self.contains(*kind))
+    }
 }
+
+/// 全部の種類。並びは `kind_bit` の順で、数は最後の種類から決まる。
+const ALL_LAUNCH_ATTRIBUTE_KINDS: [LaunchAttributeKind;
+    kind_bit(LaunchAttributeKind::CacheResidency) as usize + 1] = [
+    LaunchAttributeKind::CooperativeLaunch,
+    LaunchAttributeKind::ClusterSize,
+    LaunchAttributeKind::ClusterPlacementPreference,
+    LaunchAttributeKind::DependentLaunch,
+    LaunchAttributeKind::NoEffect,
+    LaunchAttributeKind::AccessRange,
+    LaunchAttributeKind::SyncPolicy,
+    LaunchAttributeKind::SyncPartition,
+    LaunchAttributeKind::CacheResidency,
+];
 
 impl core::fmt::Debug for LaunchAttributeKinds {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        const ALL: [LaunchAttributeKind; 9] = [
-            LaunchAttributeKind::CooperativeLaunch,
-            LaunchAttributeKind::ClusterSize,
-            LaunchAttributeKind::ClusterPlacementPreference,
-            LaunchAttributeKind::DependentLaunch,
-            LaunchAttributeKind::NoEffect,
-            LaunchAttributeKind::AccessRange,
-            LaunchAttributeKind::SyncPolicy,
-            LaunchAttributeKind::SyncPartition,
-            LaunchAttributeKind::CacheResidency,
-        ];
-        f.debug_set()
-            .entries(ALL.iter().filter(|k| self.contains(**k)))
-            .finish()
+        f.debug_set().entries(self.iter()).finish()
     }
 }
 
