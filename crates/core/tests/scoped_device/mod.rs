@@ -448,6 +448,24 @@ impl CommandQueue for Counted {
         self.result(())
     }
 
+    fn dispatch_indirect_ex(
+        &self,
+        _: &mut CommandEncoder,
+        _: &PipelineHandle,
+        _: &[Binding<'_>],
+        _: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_indirect_ex");
+        let mut args = self.args.borrow_mut();
+        args.extend([indirect.__backend_id(), indirect_offset]);
+        args.extend(threads.map(u64::from));
+        self.result(())
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.op("max_buffer_bytes");
         4096
@@ -2037,6 +2055,18 @@ fn base_failable() -> Vec<Failable> {
         ("dispatch", |d| {
             d.queue()
                 .dispatch(&mut encoder(), &pipeline(), &[], [1, 1, 1])
+        }),
+        ("dispatch_indirect_ex", |d| {
+            d.queue().dispatch_indirect_ex(
+                &mut encoder(),
+                &pipeline(),
+                &[],
+                &[],
+                &buffer(),
+                0,
+                [1, 1, 1],
+                &[],
+            )
         }),
         ("dispatch_checked", |d| {
             d.queue().dispatch_checked(

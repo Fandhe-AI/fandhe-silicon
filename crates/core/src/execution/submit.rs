@@ -283,6 +283,7 @@ impl Drop for CommandEncoder {
 ///
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
+/// `dispatch_indirect_ex` は `UnsupportedExtensionDefault` を返し、
 /// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
 /// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
 /// `submit_many`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
@@ -491,6 +492,35 @@ pub trait CommandQueue {
             [1, 1, 1],
             &[],
         )
+    }
+
+    /// グループの数をバッファから読む dispatch を記録先へ記録する。
+    ///
+    /// 引数は `dispatch_ex` と同じ並びで、`dispatch_dims` の代わりに、グループの数を置いたバッファ `indirect` と、
+    /// その中の開始位置 `indirect_offset`（バイト）を取る。置く値は `DispatchIndirectArgs::to_bytes` の 12 バイト。
+    /// `indirect` は `bindings` とは別の引数で渡し、`bindings` の並びには数えない。
+    ///
+    /// 既定の本体は引数を読まず、何も記録しない。提供する背後実装だけが上書きする。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体は常に `UnsupportedExtensionDefault { op: "dispatch_indirect_ex" }` を返す。
+    // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_indirect_ex(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _pipeline: &PipelineHandle,
+        _bindings: &[Binding<'_>],
+        _consts: &[ConstantBinding<'_>],
+        _indirect: &crate::memory::BufferHandle,
+        _indirect_offset: u64,
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "dispatch_indirect_ex",
+        })
     }
 
     /// 投入の前の検査が C8 の上限に使う値（バイト）を返す。既定の本体は無く、必ず実装する。

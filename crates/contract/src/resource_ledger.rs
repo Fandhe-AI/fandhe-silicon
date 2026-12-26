@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
+#[cfg(test)]
+use fandhe_silicon_core::memory::HeldMemory;
 
 /// バッファの出来事の累積。足し算は `u64::MAX` で、引き算は 0 で止まる。
 #[derive(Debug, Default)]
@@ -60,26 +62,66 @@ impl ResourceCounts {
 
 /// 下位の API で確保して、まだ返していないブロックの台帳。バッファの表の錠の中に置く。
 ///
-/// 鍵は背後実装が確保ごとに払い出す番号（slot）、値は下位に求めた大きさ（バイト）。
+/// 鍵は背後実装が確保ごとに払い出す番号（slot）。
+/// 台帳にあるブロックの確保の長さの和と、その最大も持つ。
 #[derive(Debug, Default)]
 pub(crate) struct BlockLedger {
-    blocks: BTreeMap<u64, u64>,
+    blocks: BTreeMap<u64, Block>,
+    requested_total: u64,
+    peak: u64,
+}
+
+/// ブロック 1 つの大きさ（バイト）。
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    /// 下位に求めた大きさ。
+    size: u64,
+    /// `allocate` が受けた長さ。`size` は下位の決まりで丸めた値になりうる。
+    requested: u64,
 }
 
 impl BlockLedger {
     /// 下位へ新しく確保したブロックを足し、下位の確保の数と保持中の大きさを数える。
-    pub(crate) fn record_new(&mut self, counts: &ResourceCounts, slot: u64, bytes: u64) {
-        self.blocks.insert(slot, bytes);
+    ///
+    /// `bytes` は下位に求めた大きさ、`requested` は `allocate` が受けた長さ。
+    pub(crate) fn record_new(
+        &mut self,
+        counts: &ResourceCounts,
+        slot: u64,
+        bytes: u64,
+        requested: u64,
+    ) {
+        let block = Block {
+            size: bytes,
+            requested,
+        };
+        self.blocks.insert(slot, block);
+        self.requested_total = self.requested_total.saturating_add(requested);
+        self.peak = self.peak.max(self.requested_total);
         apply(&counts.lower_allocations, |now| now.saturating_add(1));
         apply(&counts.held_bytes, |now| now.saturating_add(bytes));
     }
 
     /// 下位へ返したブロックを外し、下位の解放の数と保持中の大きさを数える。台帳に無い番号は何も変えない。
     pub(crate) fn record_returned(&mut self, counts: &ResourceCounts, slot: u64) {
-        if let Some(bytes) = self.blocks.remove(&slot) {
+        if let Some(block) = self.blocks.remove(&slot) {
+            self.requested_total = self.requested_total.saturating_sub(block.requested);
             apply(&counts.lower_releases, |now| now.saturating_add(1));
-            apply(&counts.held_bytes, |now| now.saturating_sub(bytes));
+            apply(&counts.held_bytes, |now| now.saturating_sub(block.size));
         }
+    }
+
+    /// 確保の長さの和で表した量。`cached` は、台帳にあるうち再利用の一覧からすぐに取り出せる分の和。
+    #[cfg(test)]
+    pub(crate) fn held_memory(&self, cached: u64) -> HeldMemory {
+        let in_use = self.requested_total.saturating_sub(cached);
+        HeldMemory::new(in_use, cached, self.peak, None)
+    }
+
+    /// 最大を、いまの和に戻す。
+    #[cfg(test)]
+    pub(crate) fn reset_peak(&mut self) {
+        self.peak = self.requested_total;
     }
 
     /// 生きているバッファの（slot、確保の長さ）の並びと台帳から報告を作る。
@@ -105,7 +147,7 @@ impl BlockLedger {
             .blocks
             .values()
             .zip(used)
-            .map(|(size, used)| MemoryBlockReport::new(*size, used))
+            .map(|(block, used)| MemoryBlockReport::new(block.size, used))
             .collect();
         AllocatorReport::new(allocations, blocks)
     }
@@ -136,7 +178,7 @@ mod tests {
         let counts = ResourceCounts::default();
         let mut ledger = BlockLedger::default();
         assert_eq!(totals(&counts), (0, 0, 0, 0, 0));
-        ledger.record_new(&counts, 1, 256);
+        ledger.record_new(&counts, 1, 256, 256);
         assert_eq!(totals(&counts), (0, 0, 1, 0, 256));
         counts.record_allocated();
         assert_eq!(totals(&counts), (1, 0, 1, 0, 256));
@@ -151,7 +193,7 @@ mod tests {
     fn returning_an_unknown_block_changes_nothing() {
         let counts = ResourceCounts::default();
         let mut ledger = BlockLedger::default();
-        ledger.record_new(&counts, 1, 64);
+        ledger.record_new(&counts, 1, 64, 64);
         ledger.record_returned(&counts, 2);
         assert_eq!(totals(&counts), (0, 0, 1, 0, 64));
         ledger.record_returned(&counts, 1);
@@ -170,7 +212,7 @@ mod tests {
         let mut ledger = BlockLedger::default();
         counts.record_allocated();
         counts.record_freed();
-        ledger.record_new(&counts, 1, 2);
+        ledger.record_new(&counts, 1, 2, 2);
         assert_eq!(
             totals(&counts),
             (u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX)
@@ -194,9 +236,9 @@ mod tests {
     fn the_report_lists_every_block_and_only_known_allocations() {
         let counts = ResourceCounts::default();
         let mut ledger = BlockLedger::default();
-        ledger.record_new(&counts, 7, 256);
-        ledger.record_new(&counts, 3, 64);
-        ledger.record_new(&counts, 5, 128);
+        ledger.record_new(&counts, 7, 256, 256);
+        ledger.record_new(&counts, 3, 64, 64);
+        ledger.record_new(&counts, 5, 128, 128);
         let report = ledger.report([(7, 200), (9, 1), (3, 64)]);
         assert_eq!(check_allocator_report(&report), Ok(()));
         let blocks: Vec<_> = report
@@ -216,5 +258,24 @@ mod tests {
             BlockLedger::default().report([]),
             AllocatorReport::default()
         );
+    }
+
+    /// 和と最大は確保の長さで数え、下位に求めた大きさでは数えない。最大は返しても下がらず、戻すといまの和になる。
+    #[test]
+    fn the_peak_follows_requested_lengths_until_reset() {
+        let counts = ResourceCounts::default();
+        let mut ledger = BlockLedger::default();
+        assert_eq!(ledger.held_memory(0), HeldMemory::default());
+        ledger.record_new(&counts, 1, 256, 100);
+        ledger.record_new(&counts, 2, 256, 30);
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(130, 0, 130, None));
+        assert_eq!(ledger.held_memory(30), HeldMemory::new(100, 30, 130, None));
+        ledger.record_returned(&counts, 1);
+        ledger.record_returned(&counts, 1);
+        assert_eq!(ledger.held_memory(30), HeldMemory::new(0, 30, 130, None));
+        ledger.reset_peak();
+        assert_eq!(ledger.held_memory(30), HeldMemory::new(0, 30, 30, None));
+        ledger.record_new(&counts, 3, 64, 1);
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(31, 0, 31, None));
     }
 }

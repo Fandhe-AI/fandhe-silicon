@@ -3,6 +3,7 @@
 //! 呼び出しを記録する queue で、`dispatch` が `dispatch_ex` をちょうど 1 回呼び、
 //! 束縛と起動の大きさをそのまま渡し、定数なし・`[1, 1, 1]`・共有メモリなしを補うこと、
 //! `dispatch_ex` の結果をそのまま返すことを固定する。機材には触れない。
+//! `dispatch_indirect_ex` の既定の本体が `dispatch_ex` を呼ばずに返す値も固定する（TASK-807 のポインタ）。
 
 use std::sync::Mutex;
 
@@ -197,4 +198,33 @@ fn binding_types_keep_the_given_values() {
         ThreadgroupMemory::new(1, 512),
         ThreadgroupMemory::new(1, 256)
     );
+}
+
+/// 間接の dispatch の既定の本体は、引数の良し悪しに依らず同じ `Err` を返し、`dispatch_ex` も記録も呼ばない。
+#[test]
+fn dispatch_indirect_ex_is_unsupported_by_default() {
+    let q = Recording::new(Ok(()));
+    let mut enc = CommandEncoder::__backend_new(77, None);
+    let pipeline = PipelineHandle::__backend_new(9, 4);
+    let storage = buffer(10);
+    let indirect = BufferHandle::__backend_new(0, 11, 1, 12, BufferUsage::INDIRECT);
+    for (arguments, offset) in [(&indirect, 0), (&storage, 3), (&indirect, u64::MAX)] {
+        let queue: &dyn CommandQueue = &q;
+        assert_eq!(
+            queue.dispatch_indirect_ex(
+                &mut enc,
+                &pipeline,
+                &[Binding::new(0, &storage, 0)],
+                &[],
+                arguments,
+                offset,
+                [8, 1, 1],
+                &[],
+            ),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_indirect_ex"
+            })
+        );
+    }
+    assert!(q.calls.lock().unwrap().is_empty());
 }

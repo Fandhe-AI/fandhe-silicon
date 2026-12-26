@@ -1,4 +1,4 @@
-//! メモリの常駐の能力の鍵の定数と一覧（TASK-1826 のポインタ）。
+//! メモリの常駐の能力の鍵の定数と一覧（TASK-1826 のポインタ）と、統合メモリの能力の鍵の定数と一覧（TASK-1814 のポインタ）。
 //!
 //! 鍵は静的な定数（`FeatureId`）で、能力問合せの口（`capability` モジュール）へ渡して使う。
 //! 鍵があることは、その機能を使えることを意味しない。値は問合せの結果で決まる。
@@ -42,4 +42,29 @@ pub const RESIDENCY_CAPABILITY_KEYS: &[FeatureId] = &[
     RESIDENCY_LIMIT,
     RESIDENCY_PRIORITY,
     PAGEABLE_DEVICE_MEMORY,
+];
+
+/// device が統合メモリか（CPU と GPU が同じメモリを写しなしに使えるか）を問う鍵。
+pub const UNIFIED_MEMORY: FeatureId = FeatureId("cap:UNIFIED_MEMORY");
+
+/// 明示に確保した managed のメモリだけを CPU と GPU が共有できる区分かを問う鍵。
+pub const MANAGED_MEMORY_EXPLICIT_ONLY: FeatureId = FeatureId("cap:MANAGED_MEMORY_EXPLICIT_ONLY");
+
+/// ホストのすべてのメモリを共有でき、整合をソフトウェアが取る区分かを問う鍵。
+pub const MANAGED_MEMORY_SOFTWARE_COHERENT: FeatureId =
+    FeatureId("cap:MANAGED_MEMORY_SOFTWARE_COHERENT");
+
+/// ホストのすべてのメモリを共有でき、整合をハードウェアが取る区分かを問う鍵。
+pub const MANAGED_MEMORY_HARDWARE_COHERENT: FeatureId =
+    FeatureId("cap:MANAGED_MEMORY_HARDWARE_COHERENT");
+
+/// managed のメモリの共有に制限がある区分かを問う鍵。
+pub const MANAGED_MEMORY_LIMITED: FeatureId = FeatureId("cap:MANAGED_MEMORY_LIMITED");
+
+/// managed のメモリの 4 つの区分の鍵の一覧。
+pub const MANAGED_MEMORY_KEYS: &[FeatureId] = &[
+    MANAGED_MEMORY_EXPLICIT_ONLY,
+    MANAGED_MEMORY_SOFTWARE_COHERENT,
+    MANAGED_MEMORY_HARDWARE_COHERENT,
+    MANAGED_MEMORY_LIMITED,
 ];

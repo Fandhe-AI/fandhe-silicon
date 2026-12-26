@@ -4323,7 +4323,7 @@ impl MemoryOps for VulkanDevice {
                 buffers.next_slot = slot;
                 buffers
                     .blocks
-                    .record_new(&self.counts, slot, raw.memory_bytes);
+                    .record_new(&self.counts, slot, raw.memory_bytes, byte_len);
                 (slot, raw)
             }
         };
