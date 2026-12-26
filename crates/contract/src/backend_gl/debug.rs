@@ -93,19 +93,26 @@ impl Labels {
         }
     }
 
-    /// GL へ送る NUL 終端の写しを返す。送らないときは `None`。
+    /// GL へ送る NUL 終端の写しを返す。送らないときは、写しを作らずに `None`。
     ///
     /// - 前提: 名前の付く物を作る GL の呼び出しより前に呼ぶ。
     /// - エラー: 途中に NUL を含む名前は、送るかどうかに依らず `InvalidArgument`。文に名前の中身を載せない。
     pub(super) fn prepare(self, label: &str) -> Result<Option<CString>, ContractError> {
-        let text = CString::new(label).map_err(|error| {
-            ContractError::InvalidArgument(format!(
-                "the label contains a NUL byte at byte {}",
-                error.nul_position()
-            ))
-        })?;
-        Ok(self.send.then_some(text))
+        if !self.send {
+            return match label.bytes().position(|byte| byte == 0) {
+                Some(position) => Err(nul_in_label(position)),
+                None => Ok(None),
+            };
+        }
+        CString::new(label)
+            .map(Some)
+            .map_err(|error| nul_in_label(error.nul_position()))
     }
+}
+
+/// NUL を含む名前を断るエラー。`position` は最初の NUL のバイト位置。
+fn nul_in_label(position: usize) -> ContractError {
+    ContractError::InvalidArgument(format!("the label contains a NUL byte at byte {position}"))
 }
 
 #[cfg(test)]
