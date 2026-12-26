@@ -295,6 +295,28 @@ check_files "directory is not a pass" 2 "" --files "${files_dir}"
 check_files "--files without a path" 2 "" --files
 check_files "unknown option" 2 "" --staged clean.txt
 
+# 読めないファイルは 2（root は権限を無視して読めるため、読める環境では流さない）
+printf '%s\n' "hello" > unreadable.txt
+chmod 000 unreadable.txt
+if [ -r unreadable.txt ]; then
+  echo "# skip: secret-scan --files: unreadable file (permissions are ignored for this user)"
+else
+  check_files "unreadable file is not a pass" 2 "" --files dirty.txt unreadable.txt
+  if [[ "$(cat "${work_dir}/err")" == *unreadable.txt* ]]; then
+    fail "secret-scan --files: path is not printed for an unreadable file" "stderr contains the path"
+  else
+    pass "secret-scan --files: path is not printed for an unreadable file"
+  fi
+fi
+
+# 開けるが読み取りで失敗する入力は 2（/proc がある環境だけ）
+if [ -f /proc/self/mem ] && ! cat /proc/self/mem > /dev/null 2>&1; then
+  check_files "(a) read error after other files is not a pass" 2 "" --files dirty.txt /proc/self/mem
+  check_files "(a) read error is not reported as a detection" 2 "" --files /proc/self/mem
+else
+  echo "# skip: secret-scan --files: read error (no /proc/self/mem)"
+fi
+
 # ---------------------------------------------------------------- secret-scan: 検査エラー（fail-closed）
 # (e) git の失敗を「対象なし」として合格させない
 new_repo; stage .env "A=1"

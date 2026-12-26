@@ -71,6 +71,7 @@ if ! looks_secret "+password = ${q}Hunter2Hunter2Hunter2${q}" \
 fi
 
 # --files: 渡したファイルの全部の行を走査する。読めないファイルがあれば、途中の結果を合格にせず 2 で止める。
+# read は EOF と読み取りの失敗を同じに扱い得るため、走査の前に全部のファイルを読み切れることを確かめる。
 if [ "$#" -gt 0 ]; then
   if [ "$1" != "--files" ] || [ "$#" -lt 2 ]; then
     echo "usage: secret-scan.sh [--files <path>...]" >&2
@@ -78,20 +79,42 @@ if [ "$#" -gt 0 ]; then
   fi
   shift
   file_no=0
+  read_paths=()
+  for path in "$@"; do
+    file_no=$((file_no + 1))
+    if ! [ -f "${path}" ] || ! [ -r "${path}" ]; then
+      echo "secret-scan: input ${file_no} is not a readable regular file; aborting" >&2
+      exit 2
+    fi
+    # cat が `-` という名のファイルを標準入力と解釈しないよう、相対パスには ./ を付ける。
+    case "${path}" in
+      /*) read_paths+=("${path}") ;;
+      *) read_paths+=("./${path}") ;;
+    esac
+  done
+  if ! cat -- "${read_paths[@]}" > /dev/null 2>&1; then
+    echo "secret-scan: failed to read the input files; aborting" >&2
+    exit 2
+  fi
+  file_no=0
   found=0
   for path in "$@"; do
     file_no=$((file_no + 1))
-    if ! [ -f "${path}" ] || ! exec 3< "${path}"; then
+    # bash 自身のエラー行はパスを含むため抑える（波括弧の外に書くと exec の転送が残り続ける）。
+    if ! { exec 3< "${path}"; } 2> /dev/null; then
       echo "secret-scan: input ${file_no} is not a readable regular file; aborting" >&2
       exit 2
     fi
     line_no=0
+    line=""
     while IFS= read -r line <&3 || [ -n "${line}" ]; do
       line_no=$((line_no + 1))
       if looks_secret "${line}"; then
         found=1
         printf '%s\t%s\n' "${file_no}" "${line_no}"
       fi
+      # 次の read が何も書かずに失敗しても、前の行でループが続かないようにする。
+      line=""
     done
     exec 3<&-
   done
