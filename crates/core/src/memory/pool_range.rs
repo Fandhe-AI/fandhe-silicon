@@ -204,6 +204,7 @@ impl PoolRangeTable {
     ///
     /// - 表の方針が `LongLived` でない
     /// - 大きさが 0、`alignment` が 0 または 2 の冪でない
+    /// - `byte_len + alignment - 1` があふれる
     /// - `offset` が `alignment` の倍数でない
     /// - 終わりがあふれるか、表の大きさを超える
     /// - 空きでない範囲と重なる

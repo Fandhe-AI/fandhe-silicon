@@ -215,6 +215,25 @@ fn other_strategies_refuse_a_position() {
                 "the largest free size requires the long-lived strategy".to_string()
             ))
         );
+        // 引数が誤っていても、方針の照らしが先。
+        for (size, alignment) in [(0, 1), (16, 0), (16, 3)] {
+            assert_eq!(
+                table
+                    .allocate_at(0, size, alignment)
+                    .expect_err("must fail"),
+                ContractError::InvalidArgument(
+                    "placing at an offset requires the long-lived strategy".to_string()
+                )
+            );
+        }
+        for alignment in [0, 3] {
+            assert_eq!(
+                table.largest_free(alignment),
+                Err(ContractError::InvalidArgument(
+                    "the largest free size requires the long-lived strategy".to_string()
+                ))
+            );
+        }
         assert_eq!(table.allocate(64, 1).expect("whole table").offset(), 0);
     }
 }
@@ -229,6 +248,12 @@ fn sizes_near_the_end_of_u64_do_not_wrap() {
             Err(ContractError::InvalidArgument(m)) if m.contains("does not fit")
         ));
     }
+    // 範囲は表に収まるが、大きさと整列の和があふれる。
+    assert!(matches!(
+        table.allocate_at(0, u64::MAX, 2),
+        Err(ContractError::InvalidArgument(m)) if m.contains("overflows")
+    ));
+    assert_eq!(table.largest_free(2), Ok(u64::MAX));
     let top = table.allocate_at(last, last - 1, 1).expect("top half");
     assert_eq!(table.largest_free(1), Ok(last));
     assert_eq!(table.largest_free(last), Ok(last));
