@@ -1862,3 +1862,18 @@ fn two_devices_reject_each_others_buffers_in_dispatch_and_keep_their_own_records
     first.memory().free(from_first);
     second.memory().free(from_second);
 }
+
+/// 一時資源の確保は `Unsupported` で、ふつうの確保に黙って替えない（TASK-326 のポインタ）。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_transient_allocation_is_unsupported() {
+    let device = new_device();
+    let result = device.memory().allocate_transient(64, BufferUsage::STORAGE);
+    assert_eq!(
+        result.err(),
+        Some(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BackendKind::Metal,
+        })
+    );
+}
