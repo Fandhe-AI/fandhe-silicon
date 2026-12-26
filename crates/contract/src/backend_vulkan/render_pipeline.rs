@@ -674,7 +674,6 @@ impl RenderPipelineObjects {
     /// 持っているセットがあれば書かずに返す（終わっていない投入が使っていてもよい）。無ければ、使っていないか使った投入が終わり、
     /// `keep`（同じ投入が使う頂点バッファ）のどれも持たないセットに書き、それも無ければ `RENDER_DESC_SET_CAPACITY` まで
     /// 確保して書く。どれもできなければ `NoFreeSet`。確保の失敗はセットを変えない。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn take_target(
         &mut self,
         calls: &impl DescriptorSetCalls,
@@ -720,7 +719,6 @@ impl RenderPipelineObjects {
     }
 
     /// 投入が通った後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を付ける。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn mark_submitted(&mut self, buffer: u64, sequence: u64) {
         for slot in &mut self.sets {
             if slot.buffer == Some(buffer) {
