@@ -202,7 +202,9 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::device_lost::DeviceLostNotify;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
-use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
+use fandhe_silicon_core::error::{
+    CompletionState, CompletionStateEx, ContractError, UnsupportedReason,
+};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, CudaDefine,
@@ -3219,6 +3221,19 @@ impl<G> Submissions<G> {
         Ok(sequence)
     }
 
+    /// 終わりを確かめていない通し番号を昇順で返す。表に残る番号と、`wait_blocking` の待ちが失敗した番号と、
+    /// 解決の書き込みが残る番号。失敗として回収した番号は含めない。
+    fn unfinished_sequences(&self) -> Vec<u64> {
+        let all: BTreeSet<u64> = self
+            .pending
+            .keys()
+            .chain(self.wait_failures.keys())
+            .chain(self.host_writes_due.iter())
+            .copied()
+            .collect();
+        all.into_iter().collect()
+    }
+
     /// 通し番号のバッファを、終わったものとして扱えないか。呼ぶ前に `reclaim` しておく。
     ///
     /// 投入済みの表に残る番号は真。回収が先頭で止まった後ろの番号は、完了していても真になる。
@@ -5597,6 +5612,16 @@ impl CudaDevice {
         .is_ok()
     }
 
+    /// 終わりを確かめていない投入の印を、番号の小さい順に写す。錠は写す間だけ持つ。`poll_device`・`wait_device` が使う。
+    fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+        let subs = self.lock_submissions();
+        let generation = self.current_generation();
+        subs.unfinished_sequences()
+            .into_iter()
+            .map(|sequence| SubmitToken::__backend_new(generation, sequence, self.id))
+            .collect()
+    }
+
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
     fn lock_submissions(&self) -> MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>> {
         self.submissions
@@ -7834,6 +7859,55 @@ impl Device for CudaDevice {
             adapter_name: self.adapter_name.clone(),
             backend_name: BACKEND_NAME,
         }
+    }
+    /// ロスト済みなら `Lost`。でなければ、呼んだ時点で終わりを確かめていない投入の印を写し、番号の小さい順に `poll_ex` を当てて
+    /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
+    ///
+    /// 錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の callback は `poll_ex` と同じ点で呼ぶ。
+    /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
+    fn poll_device(&self) -> CompletionStateEx {
+        let _deliver = self.lost_delivery();
+        // 印は回収より先に写す。後に写すと、この呼び出しの回収で失敗が分かった投入が抜けて `Complete` になる。
+        let tokens = self.unfinished_tokens();
+        self.release_finished();
+        if self.is_lost() {
+            return CompletionStateEx::Lost;
+        }
+        if tokens.is_empty() {
+            // ほかの操作が先に回収した投入の callback を呼ぶ。
+            self.drive_callbacks();
+            return if self.is_lost() {
+                CompletionStateEx::Lost
+            } else {
+                CompletionStateEx::Complete
+            };
+        }
+        fandhe_silicon_core::execution::fold_device_poll(
+            tokens.into_iter().map(|token| self.poll_ex(token)),
+        )
+    }
+    /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
+    /// 待つ間は錠を持たない。
+    ///
+    /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
+    /// 積んだ読み戻しの転送は、`wait_blocking` と同じく `None` のときだけ完了を待って配る。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
+        let tokens = self.unfinished_tokens();
+        self.release_finished();
+        self.check_not_lost()?;
+        if tokens.is_empty() {
+            if timeout.is_none() {
+                self.drive_callbacks_blocking();
+            } else {
+                self.drive_callbacks();
+            }
+            return self.check_not_lost();
+        }
+        fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
+            self.wait_blocking(*token, remaining)
+        })
     }
     /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-166 のポインタ）。
     fn compute(&self) -> Option<&dyn ComputeOps> {
@@ -18148,6 +18222,25 @@ mod wait_blocking_tests {
         t
     }
 
+    // TASK-1892 のポインタ。
+    /// 終わりを確かめていない番号は、表・待ちの失敗の印・解決の書き込みの残りの和で、昇順で重ならない。
+    #[test]
+    fn unfinished_sequences_lists_the_table_the_marks_and_the_due_writes_in_order() {
+        assert_eq!(
+            Submissions::<GroupState>::new().unfinished_sequences(),
+            Vec::<u64>::new()
+        );
+        let mut t = table();
+        assert_eq!(t.unfinished_sequences(), vec![3, 4]);
+        t.host_writes_due.extend([1, 4]);
+        assert_eq!(t.unfinished_sequences(), vec![1, 3, 4]);
+        t.mark_wait_failure(3, ContractError::Timeout);
+        t.pending.clear();
+        assert_eq!(t.unfinished_sequences(), vec![1, 3, 4]);
+        t.host_writes_due.clear();
+        assert_eq!(t.unfinished_sequences(), vec![3]);
+    }
+
     // CMD-78
     /// ロスト済みは別 device の印より先に今の世代の `DeviceLost`、次に別 device、次に世代違い。
     #[test]
@@ -26735,6 +26828,291 @@ mod requested_dispatch_device_tests {
                 expected
             );
             d.memory().free(out);
+        });
+    }
+}
+
+/// `poll_device`・`wait_device` を CUDA の device で通す試験。device の無い環境では流さない（TASK-1892 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod device_wide_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        if receiver.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            panic!("the test body did not end within {LIMIT:?}");
+        }
+        if let Err(payload) = handle.join() {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn open() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 空の記録先を投入して印を返す。
+    fn submit_empty(d: &CudaDevice) -> SubmitToken {
+        d.submit(d.create_encoder(), &[]).expect("submit")
+    }
+
+    fn unfinished(d: &CudaDevice) -> Vec<u64> {
+        d.lock_submissions().unfinished_sequences()
+    }
+
+    /// 番号の投入が GPU で終わるまで、回収も通知先の呼び出しもせずに待つ。
+    fn settle(d: &CudaDevice, sequence: u64) {
+        let finished = || {
+            let subs = d.lock_submissions();
+            let group = subs.pending.get(&sequence).expect("in the table");
+            d.classify_event(group) == GroupState::Completed
+        };
+        while !finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    type Seen = Arc<Mutex<Vec<CompletionState>>>;
+
+    /// 受けた状態を積む通知先を `token` に登録し、その記録を返す。
+    fn watch(d: &CudaDevice, token: SubmitToken) -> Seen {
+        let seen: Seen = Arc::default();
+        let sink = Arc::clone(&seen);
+        d.on_complete(
+            token,
+            Box::new(move |state| sink.lock().unwrap().push(state)),
+        );
+        seen
+    }
+
+    const TIMEOUTS: [Option<Duration>; 3] = [None, Some(Duration::ZERO), Some(LIMIT)];
+
+    /// 投入が無い device は `Complete` と `Ok`。完了を待った後も同じ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_idle_device_is_complete_and_waits_ok() {
+        within(|| {
+            let d = open();
+            for _ in 0..2 {
+                assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                for timeout in TIMEOUTS {
+                    assert_eq!(d.wait_device(timeout), Ok(()), "{timeout:?}");
+                }
+                let token = submit_empty(&d);
+                assert_eq!(d.wait_blocking(token, None), Ok(()));
+            }
+        });
+    }
+
+    /// 門で止めた投入がある間は `Pending` と `Timeout` で、門を開けると 2 つの投入の両方が終わってから `Ok` と `Complete`。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn gated_submissions_are_pending_time_out_and_complete_after_the_gate_opens() {
+        within(|| {
+            let d = open();
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let tokens = [submit_empty(&d), submit_empty(&d)];
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert_eq!(
+                d.wait_device(Some(Duration::ZERO)),
+                Err(ContractError::Timeout)
+            );
+            let limit = Duration::from_millis(100);
+            let waited = Instant::now();
+            assert_eq!(d.wait_device(Some(limit)), Err(ContractError::Timeout));
+            assert!(waited.elapsed() >= limit);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY);
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_device(None), Ok(()));
+            assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            for token in tokens {
+                assert_eq!(d.poll(token), CompletionState::Complete);
+            }
+        });
+    }
+
+    /// ロストの後は、投入の有無と期限によらず `Lost` と、呼んだ時点の世代の `DeviceLost`。門で止めた投入を待たない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_lost_device_is_lost_with_and_without_submissions() {
+        within(|| {
+            for gated in [false, true] {
+                let d = open();
+                if gated {
+                    assert_eq!(d.arm_gate(), Ok(()));
+                    submit_empty(&d);
+                }
+                let started = Instant::now();
+                assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+                assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+                let generation = d.generation();
+                for timeout in TIMEOUTS {
+                    assert_eq!(
+                        d.wait_device(timeout),
+                        Err(ContractError::DeviceLost { generation }),
+                        "{gated} {timeout:?}"
+                    );
+                }
+                assert!(started.elapsed() < GATE_EXPIRY);
+                assert_eq!(d.open_gate(), Ok(()));
+            }
+        });
+    }
+
+    /// 待ちの失敗の印の付いた投入が 2 つあると、残りを待った後に番号の小さい方の値を返し、`poll_device` は未完了があれば
+    /// `Pending`、無ければ `Lost`。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn marked_submissions_return_the_first_failure_after_waiting_for_the_rest() {
+        use cudarc::driver::sys::CUresult as R;
+
+        within(|| {
+            let d = open();
+            let mut failures = Vec::new();
+            for code in [R::CUDA_ERROR_INVALID_VALUE, R::CUDA_ERROR_INVALID_HANDLE] {
+                assert_eq!(d.arm_gate(), Ok(()));
+                let token = submit_empty(&d);
+                d.injection.arm("event_synchronize", code);
+                // 門は `GATE_EXPIRY` で開く。先に開けると、待つ前に回収されて同期を通らない。
+                failures.push((token.sequence, d.wait_blocking(token, None)));
+            }
+            assert!(matches!(
+                failures[0].1,
+                Err(ContractError::BackendFailure { .. })
+            ));
+            assert_ne!(failures[0].1, failures[1].1);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let last = submit_empty(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_device(None), failures[0].1);
+            assert_eq!(unfinished(&d), vec![failures[0].0, failures[1].0]);
+            assert_eq!(d.poll(last), CompletionState::Complete);
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+        });
+    }
+
+    /// 呼び出しの先頭の回収で失敗が分かった投入も、`Complete` に数えず `Lost` を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failure_found_by_the_first_reclaim_is_lost() {
+        within(|| {
+            let d = open();
+            let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            let buffer = d.allocate(64, usage).expect("allocate");
+            assert_eq!(d.arm_gate(), Ok(()));
+            let mut encoder = d.create_encoder();
+            assert_eq!(d.clear_buffer(&mut encoder, &buffer, 0, 64), Ok(()));
+            d.submit(encoder, &[]).expect("submit");
+            // 保留があると、`poll_device` の先頭の `release_finished` が回収する。
+            d.free(buffer);
+            d.injection.arm(
+                "cuEventQuery",
+                cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
+            );
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.open_gate(), Ok(()));
+        });
+    }
+
+    /// ほかの操作が先に回収した投入の通知先は、印が 1 つも残っていなくても、2 つの操作の中で 1 回だけ呼ばれる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_registration_of_a_reclaimed_submission_is_called_without_tokens() {
+        within(|| {
+            for wait in [false, true] {
+                let d = open();
+                assert_eq!(d.arm_gate(), Ok(()));
+                let token = submit_empty(&d);
+                let seen = watch(&d, token);
+                assert_eq!(d.open_gate(), Ok(()));
+                settle(&d, token.sequence);
+                drop(d.lock_observed());
+                assert_eq!(unfinished(&d), Vec::<u64>::new());
+                assert!(seen.lock().unwrap().is_empty());
+                for _ in 0..2 {
+                    if wait {
+                        assert_eq!(d.wait_device(Some(Duration::ZERO)), Ok(()));
+                    } else {
+                        assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                    }
+                    assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Complete]);
+                }
+            }
+        });
+    }
+
+    /// 呼び出しの中で通知先が積んだ投入は、その呼び出しの対象に入らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn submissions_made_during_the_call_are_not_counted() {
+        within(|| {
+            for wait in [false, true] {
+                let d = Arc::new(open());
+                assert_eq!(d.arm_gate(), Ok(()));
+                let first = submit_empty(&d);
+                let inner = Arc::downgrade(&d);
+                d.on_complete(
+                    first,
+                    Box::new(move |_| {
+                        let d = inner.upgrade().expect("device");
+                        assert_eq!(d.arm_gate(), Ok(()));
+                        submit_empty(&d);
+                    }),
+                );
+                assert_eq!(d.open_gate(), Ok(()));
+                if wait {
+                    assert_eq!(d.wait_device(None), Ok(()));
+                } else {
+                    settle(&d, first.sequence);
+                    assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                }
+                assert_eq!(unfinished(&d), vec![first.sequence + 1]);
+                assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(d.wait_device(None), Ok(()));
+            }
+        });
+    }
+
+    /// 待つ間は錠を持たないので、別のスレッドの投入と `poll_device` は、門が閉じたままでも戻る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn another_thread_submits_while_the_gate_is_closed_and_the_wait_ends_after_it_opens() {
+        within(|| {
+            let d = Arc::new(open());
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            submit_empty(&d);
+            let waiting = Arc::clone(&d);
+            let handle = std::thread::spawn(move || waiting.wait_device(None));
+            std::thread::sleep(Duration::from_millis(50));
+            let later = submit_empty(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(handle.join().expect("waiting thread"), Ok(()));
+            assert_eq!(d.wait_blocking(later, None), Ok(()));
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
         });
     }
 }
