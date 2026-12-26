@@ -702,6 +702,21 @@ const ENCODER_SAFETY: &[(&str, &[&str])] = &[
             "使った投入がすべて完了していること",
         ],
     ),
+    (
+        "dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup",
+        &[
+            "Retained",
+            "4 の倍数",
+            "`offset + 12` は確保の長さ以下",
+            "識別子と世代",
+            "どのビット列も",
+            "値は CPU では照らさない",
+            "`u32::MAX` の device でだけ",
+            "CPU は読み書きせず",
+            "in_flight",
+            "DISPATCH_EXECUTION_ENABLED",
+        ],
+    ),
 ];
 
 /// 描画の記録の 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。

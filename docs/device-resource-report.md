@@ -31,7 +31,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 割り当ての報告は、発行済みのバッファを割り当てに、まだ返していない下位の確保をブロックに載せる。1 つのブロックに入る割り当ては 1 つまで。
 再利用の一覧にあるバッファと、手放しを待つバッファは、割り当てが無く使用中 0 のブロックとして載る。名前と利用者データは `None`。
-読み出しは失敗せず、回収も投入の駆動もしない。遅延解放の件数は `pending_release_count` と同じ値。
+読み出しは失敗せず、回収も投入の駆動もしない。遅延解放の件数はバッファの分で、`pending_release_count` と同じ値。
+ただし Vulkan では `pending_release_count` だけが解放を遅らせた描画先も足すので、そのような描画先がある間は値が異なる。
 
 | 背後実装 | ブロックの大きさ | 割り当ての大きさ |
 | -------- | ---------------- | ---------------- |
@@ -49,7 +50,7 @@ Metal で、呼び出し元から取り込んだバッファは、確保も解�
 
 ## 試験
 
-device に触らない試験は、`resource_ledger` の 5 本と `crates/core/tests/device_resource_report.rs` の 3 本。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。
+device に触らない試験は、`resource_ledger` の 6 本と `crates/core/tests/device_resource_report.rs` の 3 本。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。
 
 | 背後実装 | ファイル | 本数 |
 | -------- | -------- | ---- |

@@ -33,8 +33,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 登録したものは、次の呼び出しの中で終端と分かった時に、その呼び出しを行ったスレッドで 1 回呼ぶ。
 
-- `submit`・`submit_many`・`poll`・`poll_ex`・`allocate`・`on_complete`
-- `wait_blocking`（feature `native-blocking-wait` の下）
+- `submit`・`submit_many`・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`
+- `wait_blocking`・`wait_device`（feature `native-blocking-wait` の下）
 - device の破棄
 
 呼ぶのは、投入済みの表の錠とバッファの表の錠を放した後で、呼び出しが戻る前。通知先が panic しても残りは 1 回ずつ呼ばれ、最初の panic を呼び出しの最後に伝える。ほかの panic で巻き戻している最中は、通知先の panic を捨てる。

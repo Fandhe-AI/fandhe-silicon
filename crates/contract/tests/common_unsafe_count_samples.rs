@@ -445,11 +445,23 @@ const CUDA_EXTRA: [ExpectedFile; 9] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 1] = [ExpectedFile {
-    path: "src/backend_metal/imp/resource_report_device_tests.rs",
-    source: include_str!("../src/backend_metal/imp/resource_report_device_tests.rs"),
-    expected: UnsafeCounts::ZERO,
-}];
+const METAL_EXTRA: [ExpectedFile; 3] = [
+    ExpectedFile {
+        path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/indirect_dispatch_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/resource_report_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/indirect_dispatch.rs",
+        source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
 const GL_EXTRA: [ExpectedFile; 17] = [
