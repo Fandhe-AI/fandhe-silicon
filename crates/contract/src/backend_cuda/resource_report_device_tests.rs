@@ -131,7 +131,7 @@ fn held_memory_follows_every_step() {
     cases::held_memory_follows_every_step(&d, d.limits.max_buffer_bytes);
 }
 
-/// heap は総量を持つ 1 つだけ。予算と使用量は、読む手段が無いので分からない。
+/// heap は総量を持つ 1 つだけ。予算と使用量は、値を読む手段をつないでいないので分からない。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn the_heap_is_listed_with_an_unknown_budget() {

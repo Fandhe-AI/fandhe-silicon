@@ -58,7 +58,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | `memory_report` | しない。device を失った後も呼べる |
 | `reset_peak_memory` | しない |
 | `set_memory_limit` | 失った後は `DeviceLost`、扱わない背後実装は `Unsupported` |
-| `release_cached_memory` | 同上。下位の解放の失敗は `BackendFailure` |
+| `release_cached_memory` | 同上 |
 | `take_memory_events` | 出来事を受けない device は `Unsupported` |
 
 `memory_report` は回収も投入の駆動もしない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。

@@ -8473,7 +8473,7 @@ impl MemoryOps for CudaDevice {
         refuse_residency(self.check_not_lost(), "set_residency_limit")
     }
 
-    /// heap は 1 つで、大きさは device のメモリの総量。予算と使用量は値を決める手段が無いので `QueryFailed`。
+    /// heap は 1 つで、大きさは device のメモリの総量。予算と使用量は値を読む手段をつないでいないので `QueryFailed`。
     /// 再利用の空きは、ゼロ化の完了を確かめたバッファの和。
     fn memory_report(&self) -> MemoryReport {
         let size = if self.is_lost() {

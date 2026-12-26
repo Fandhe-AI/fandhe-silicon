@@ -279,14 +279,12 @@ pub trait MemoryOps {
 
     /// 再利用の空きを下位へ返し、返したバッファの長さの和を返す。
     ///
-    /// 手放しを待つバッファと、0 で埋めている間のバッファは返さず、回収もしない。`pending_release_count` は変わらない。
-    ///
     /// # Errors
     ///
-    /// device を失った後は `DeviceLost`、手放しを扱わない背後実装は `Unsupported`、下位の解放の失敗は `BackendFailure`。
+    /// device を失った後は `DeviceLost`、手放しを扱わない背後実装は `Unsupported`。
     fn release_cached_memory(&self) -> Result<u64, ContractError>;
 
-    /// 溜めてあるメモリの出来事を取り出し、溜めを空にする。
+    /// 溜めてあるメモリの出来事を取り出す。
     ///
     /// # Errors
     ///

@@ -55,7 +55,7 @@ fn held_memory_follows_every_step() {
     cases::held_memory_follows_every_step(&d, d.limits.max_buffer_bytes);
 }
 
-/// heap の並びと大きさと device local の旗は下位の値のまま。予算と使用量は、読む手段が無いので分からない。
+/// heap の並びと大きさと device local の旗は下位の値のまま。予算と使用量は、値を読む手段をつないでいないので分からない。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn heaps_are_listed_with_unknown_budgets() {
