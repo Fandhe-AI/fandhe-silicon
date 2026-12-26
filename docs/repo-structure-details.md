@@ -10,8 +10,8 @@
 - [docs-checks-and-wasm.md](./repo-structure/docs-checks-and-wasm.md): 能力問合せ・検査・exec・wasm32
 - [docs-cpu-ops-measurement-metal.md](./repo-structure/docs-cpu-ops-measurement-metal.md): cpu-ops・試験の枠・測定・Metal（前半）
 - [docs-metal-cuda.md](./repo-structure/docs-metal-cuda.md): Metal（後半）・CUDA（前半）
-- [docs-cuda-vulkan.md](./repo-structure/docs-cuda-vulkan.md): CUDA（後半）・Vulkan
-- [docs-vulkan-metal-procedure.md](./repo-structure/docs-vulkan-metal-procedure.md): Vulkan（末尾）・Metal の実行手順・記録の例・docs/spec
+- [docs-cuda-vulkan.md](./repo-structure/docs-cuda-vulkan.md): CUDA（後半）・Vulkan（前半）
+- [docs-vulkan-metal-procedure.md](./repo-structure/docs-vulkan-metal-procedure.md): Vulkan（後半）・Metal の実行手順・記録の例・docs/spec
 
 ## ルートのファイル
 
