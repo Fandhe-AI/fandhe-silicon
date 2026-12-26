@@ -56,11 +56,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 使う操作
 
-`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える（次の節）。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
+`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える（次の節）。描画の下位の API は呼ばない（ロストの確認と、上限に当たったときの回収は、fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
 
 ## 描画の記録（TASK-873）
 
-`draw_ex` は、インデックスなしの描画 1 回分（パイプライン・頂点バッファ・頂点の数・頂点の段の定数）を記録先の項目に足して `Ok(())` を返す。描画の下位の API は呼ばない（1 行目のロストの確認は fence の状態を取得することがある）。`draw` は定数なしの `draw_ex` と同じ。1 つの記録先に何回でも足せる。記録先が表から外れると、描画の内容も消える。
+`draw_ex` は、インデックスなしの描画 1 回分（パイプライン・頂点バッファ・頂点の数・頂点の段の定数）を記録先の項目に足して `Ok(())` を返す。描画の下位の API は呼ばない（1 行目のロストの確認と、15 行目の上限に当たったときの回収は、fence の状態を取得することがある）。`draw` は定数なしの `draw_ex` と同じ。1 つの記録先に何回でも足せる。記録先が表から外れると、描画の内容も消える。
 
 照らす順と返す値。上の行から順に照らし、当たった行の値を返す。`op` は `draw` か `draw_ex`。失敗したときは何も覚えず、記録先は使える。
 
@@ -119,7 +119,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder::device_tests -- --ignored --test-threads=1
 ```
 
-`#[ignore]` の付いた 11 本。どれも公開の口から記録先を作り、画素は見ない。
+`#[ignore]` の付いた 12 本。どれも公開の口から記録先を作り、画素は見ない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -134,6 +134,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | `a_recorded_draw_survives_freeing_its_vertex_buffer` | 描画の後に頂点バッファを解放しても、覚えた内容は残る |
 | `draw_checks_the_constants_and_the_color_format_in_order` | 解放済みのバッファ、定数の形と長さの超過、色の描画先の形式の違い、深度を持たないパイプラインを深度つきの記録先に渡す形と、それらが当たる順。何も覚えない |
 | `a_pipeline_capacity_is_shared_by_open_encoders` | 上限を開いた記録先をまたいで数え、記録先を捨てると数が減る。深度の違いは上限より先に返る |
+| `a_loss_seen_by_the_capacity_reclaim_returns_device_lost` | 上限に当たったときの回収が fence の状態の取得でロストを観測したら、`draw` は `DeviceLost` を返し、何も足さない（ロストは、試験のビルドだけの結果コードの差し込みで作る） |
 
 公開の口の製品のビルドでの値は、`crates/contract/tests/backend_vulkan_render_pipeline.rs` の `draws_are_unsupported_outside_unit_tests`（`draw`・`draw_ex` が `Unsupported`）と `a_draw_after_the_loss_returns_device_lost`（模擬のロストの後は `DeviceLost`。feature `fault-injection`）が見る。門の分岐の位置は `tests/backend_vulkan_render_pipeline_gate.rs` の `draw_recording_gate_precedes_every_lookup` が見る。
 
