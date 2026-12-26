@@ -14,6 +14,8 @@
 //! device のメモリの使用量・予算・上限の報告の型（`MemoryReport`）も置く（TASK-1827 のポインタ）。
 //! device に依らない仮想 allocator（`VirtualBlock`）と、そこから取った範囲の値も置く（TASK-1799 のポインタ）。
 //! 常駐の能力の鍵の定数と一覧（`RESIDENCY_CAPABILITY_KEYS`）も置く（TASK-1826 のポインタ）。
+//! バッファの置き場の値（`MemoryPlacement`）・置き場つきの確保の記述子（`AllocationDescriptor`）・組の検査の純粋関数と、
+//! 統合メモリの能力の鍵も置く（TASK-1814 のポインタ）。
 
 mod alignment;
 mod buffer;
@@ -21,6 +23,7 @@ mod buffer_check;
 mod capability_key;
 mod mapped_range;
 mod ops;
+mod placement;
 mod pool_range;
 mod range_set;
 mod slice;
@@ -35,13 +38,15 @@ pub use alignment::{
 pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
 pub use capability_key::{
-    PAGEABLE_DEVICE_MEMORY, RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY,
-    RESIDENCY_SET,
+    MANAGED_MEMORY_EXPLICIT_ONLY, MANAGED_MEMORY_HARDWARE_COHERENT, MANAGED_MEMORY_KEYS,
+    MANAGED_MEMORY_LIMITED, MANAGED_MEMORY_SOFTWARE_COHERENT, PAGEABLE_DEVICE_MEMORY,
+    RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, UNIFIED_MEMORY,
 };
 pub use mapped_range::{
     __BackendMapLender, MappedByteMut, MappedRange, MappedRangeMut, MappedRangeMutIter,
 };
 pub use ops::MemoryOps;
+pub use placement::{AllocationDescriptor, MemoryPlacement, validate_placement};
 pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange};
 pub use slice::BufferSlice;
 pub use usage_check::{UsageRole, validate_usage_for_role};
