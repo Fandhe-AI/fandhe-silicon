@@ -208,6 +208,44 @@ pub trait Device: Capabilities + Any {
     /// ```
     fn errors(&self) -> &crate::error_scope::ErrorRouter;
 
+    /// バッファの確保と解放の計数器の写しを返す（TASK-204 のポインタ）。
+    ///
+    /// 失敗せず、読むだけで回収も投入の駆動もしない。数えるのはバッファだけで、テクスチャ・描画先・問合せの組は数えない。
+    /// 遅延解放の件数は `MemoryOps::pending_release_count` と同じ値で、返せない実装では `None`。
+    /// Metal で呼び出し元から取り込んだバッファ（feature `native-handles`）は、作成と解放に数えない（使用中に解放すれば、遅延解放の件数には含まれる）。
+    ///
+    /// 実装する側は、数えた値だけを返す。数えていない値を 0 で返さない。ほかの device を包む型は、中の device の値を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::allocator_report::ResourceKind;
+    /// use fandhe_silicon_core::device::Device;
+    ///
+    /// fn live_buffers(device: &dyn Device) -> u64 {
+    ///     device.internal_counters().core(ResourceKind::Buffer).live()
+    /// }
+    /// ```
+    fn internal_counters(&self) -> crate::allocator_report::InternalCounters;
+
+    /// 解放していないバッファと、下位に確保しているブロックの報告を返す（TASK-204 のポインタ）。
+    ///
+    /// 失敗せず、読むだけで回収も投入の駆動もしない。載せるのはバッファだけ。返す報告は `check_allocator_report` を通る。
+    /// Metal で呼び出し元から取り込んだバッファ（feature `native-handles`）は、解放していなくても載らない。
+    /// 解放したバッファの実体が残っていれば、割り当ての無いブロックとして載る。割り当てとブロックの並びの順は約束しない。
+    ///
+    /// 実装する側は、確かめられない値を空の一覧で返さない。ほかの device を包む型は、中の device の値を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::allocator_report::check_allocator_report;
+    /// use fandhe_silicon_core::device::Device;
+    ///
+    /// fn held_bytes(device: &dyn Device) -> u128 {
+    ///     let report = device.allocator_report();
+    ///     assert_eq!(check_allocator_report(&report), Ok(()));
+    ///     report.blocks().iter().map(|block| u128::from(block.size())).sum()
+    /// }
+    /// ```
+    fn allocator_report(&self) -> crate::allocator_report::AllocatorReport;
+
     /// compute パイプラインの生成の口。既定は `None`（持たない）。
     ///
     /// 持つ背後実装だけが上書きする。対応するタスクのポインタ: TASK-2956。
@@ -306,6 +344,8 @@ pub trait Device: Capabilities + Any {
     ///     fn queue(&self) -> &dyn CommandQueue { unreachable!() }
     ///     fn diagnostics(&self) -> DeviceDiagnostics { unreachable!() }
     ///     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter { unreachable!() }
+    ///     fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters { unreachable!() }
+    ///     fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport { unreachable!() }
     /// }
     /// assert_eq!(Bare.poll_device(), CompletionStateEx::Unknown);
     /// ```
@@ -366,6 +406,8 @@ pub trait Device: Capabilities + Any {
 ///             fn queue(&self) -> &dyn CommandQueue { self.0.queue() }
 ///             fn diagnostics(&self) -> DeviceDiagnostics { self.0.diagnostics() }
 ///             fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter { self.0.errors() }
+///             fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters { self.0.internal_counters() }
+///             fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport { self.0.allocator_report() }
 ///         }
 ///     };
 /// }

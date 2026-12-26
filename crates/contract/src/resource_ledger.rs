@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(test)]
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
@@ -40,7 +39,6 @@ impl ResourceCounts {
     /// 値の写し。`pending_release` は `MemoryOps::pending_release_count` が返す値を渡す。
     ///
     /// 失敗を返す命名の呼び出しをする背後実装は無いので、命名の失敗の数は 0 のまま。
-    #[cfg(test)]
     pub(crate) fn snapshot(&self, pending_release: Option<u64>) -> InternalCounters {
         let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
         let mut counters = InternalCounters::new();
@@ -87,7 +85,6 @@ impl BlockLedger {
     /// 生きているバッファの（slot、確保の長さ）の並びと台帳から報告を作る。
     ///
     /// ブロックは番号の小さい順で、割り当ては渡した順。台帳に無い番号のバッファ（呼び出し元から取り込んだ物）は載せない。
-    #[cfg(test)]
     pub(crate) fn report(&self, live: impl IntoIterator<Item = (u64, u64)>) -> AllocatorReport {
         let position: BTreeMap<u64, usize> = self
             .blocks

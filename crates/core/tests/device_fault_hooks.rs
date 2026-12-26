@@ -183,6 +183,14 @@ impl Device for DummyDevice {
         &self.errors
     }
 
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        unreachable!()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        unreachable!()
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }
@@ -234,6 +242,14 @@ impl Capabilities for DefaultDevice {
 impl Device for DefaultDevice {
     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
         &self.errors
+    }
+
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        unreachable!()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        unreachable!()
     }
 
     fn backend(&self) -> BackendKind {

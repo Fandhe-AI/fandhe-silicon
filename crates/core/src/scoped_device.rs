@@ -762,6 +762,14 @@ impl Device for ScopedDevice {
         self.inner.errors()
     }
 
+    fn internal_counters(&self) -> crate::allocator_report::InternalCounters {
+        self.inner.internal_counters()
+    }
+
+    fn allocator_report(&self) -> crate::allocator_report::AllocatorReport {
+        self.inner.allocator_report()
+    }
+
     fn compute(&self) -> Option<&dyn crate::execution::ComputeOps> {
         self.inner
             .compute()

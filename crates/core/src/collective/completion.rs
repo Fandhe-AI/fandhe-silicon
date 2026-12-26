@@ -531,6 +531,14 @@ mod tests {
         fn errors(&self) -> &ErrorRouter {
             unreachable!()
         }
+
+        fn internal_counters(&self) -> crate::allocator_report::InternalCounters {
+            unreachable!()
+        }
+
+        fn allocator_report(&self) -> crate::allocator_report::AllocatorReport {
+            unreachable!()
+        }
     }
 
     /// rank 0 が `Cuda`、ほかが `Metal` の group で集合通信を作る。

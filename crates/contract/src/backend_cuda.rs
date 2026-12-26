@@ -178,7 +178,6 @@ use cudarc::driver::{
     DriverError, PinnedHostSlice,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
-#[cfg(test)]
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
@@ -6599,23 +6598,6 @@ impl CudaDevice {
         }
     }
 
-    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
-    #[cfg(test)]
-    fn read_internal_counters(&self) -> InternalCounters {
-        let _buffers = self.lock();
-        self.counts.snapshot(self.pending_release_count())
-    }
-
-    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
-    #[cfg(test)]
-    fn read_allocator_report(&self) -> AllocatorReport {
-        let buffers = self.lock();
-        let live = buffers.map.values();
-        buffers
-            .blocks
-            .report(live.map(|e| (e.slot, e.slice.len() as u64)))
-    }
-
     /// 台帳にあるバッファを `release_slice` に渡し、GPU に返したときだけ台帳から外す。錠を持たずに呼ぶ。
     ///
     /// 返さずに手放したバッファは device のメモリを占めたままなので、台帳に残す。
@@ -7631,6 +7613,21 @@ impl Capabilities for CudaDevice {
 impl Device for CudaDevice {
     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
         &self.errors
+    }
+
+    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    fn internal_counters(&self) -> InternalCounters {
+        let _buffers = self.lock();
+        self.counts.snapshot(self.pending_release_count())
+    }
+
+    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
+    fn allocator_report(&self) -> AllocatorReport {
+        let buffers = self.lock();
+        let live = buffers.map.values();
+        buffers
+            .blocks
+            .report(live.map(|e| (e.slot, e.slice.len() as u64)))
     }
 
     fn backend(&self) -> BackendKind {

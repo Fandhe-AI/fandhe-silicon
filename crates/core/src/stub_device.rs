@@ -28,6 +28,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::allocator_report::{
+    AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
+};
 #[cfg(feature = "graphics")]
 use crate::binding::BindGroup;
 use crate::capability::{
@@ -169,6 +172,8 @@ struct Buffers {
     map: HashMap<u64, Vec<u8>>,
     /// 確保のときに記録した用途。
     usages: HashMap<u64, BufferUsage>,
+    /// 確保と解放の数。
+    counters: InternalCounters,
 }
 
 /// ホストのメモリで動く `MemoryOps`。`StubDevice` が持つ。
@@ -189,6 +194,7 @@ impl StubMemory {
                 next_id: 1,
                 map: HashMap::new(),
                 usages: HashMap::new(),
+                counters: InternalCounters::new(),
             })),
             ledger,
         }
@@ -198,7 +204,12 @@ impl StubMemory {
     fn release_buffer(&self, buffer: BufferHandle) {
         let mut guard = lock(&self.buffers);
         if self.check(&mut guard.map, &buffer).is_ok() {
-            guard.map.remove(&buffer.__backend_id());
+            if let Some(data) = guard.map.remove(&buffer.__backend_id()) {
+                guard.counters.record_free(ResourceKind::Buffer);
+                guard
+                    .counters
+                    .record_lower_release(ResourceKind::Buffer, data.len() as u64);
+            }
             guard.usages.remove(&buffer.__backend_id());
             lock(&self.ledger).release(buffer.__backend_id());
         }
@@ -304,6 +315,9 @@ impl MemoryOps for StubMemory {
         guard.next_id = id.checked_add(1).ok_or_else(failed)?;
         guard.map.insert(id, data);
         guard.usages.insert(id, usage);
+        guard
+            .counters
+            .record_allocate(ResourceKind::Buffer, Some(byte_len));
         Ok(BufferHandle::__backend_new(
             self.id, id, self.id, byte_len, usage,
         ))
@@ -1952,6 +1966,31 @@ const ALL_PIPELINE_INPUT_KINDS: PipelineInputKinds = PipelineInputKinds::all();
 impl Device for StubDevice {
     fn errors(&self) -> &crate::error_scope::ErrorRouter {
         &self.errors
+    }
+
+    /// 遅延解放の件数は `pending_release_count` と同じく `None`。
+    fn internal_counters(&self) -> InternalCounters {
+        lock(&self.memory.buffers).counters.clone()
+    }
+
+    /// 1 つのバッファを 1 つのブロックとして、識別子の順に載せる。
+    fn allocator_report(&self) -> AllocatorReport {
+        let guard = lock(&self.memory.buffers);
+        let mut live: Vec<(u64, u64)> = guard
+            .map
+            .iter()
+            .map(|(id, data)| (*id, data.len() as u64))
+            .collect();
+        live.sort_unstable();
+        let allocations = live.iter().enumerate();
+        AllocatorReport::new(
+            allocations
+                .map(|(block, (_, size))| AllocationReport::new(*size, block))
+                .collect(),
+            live.iter()
+                .map(|(_, size)| MemoryBlockReport::new(*size, *size))
+                .collect(),
+        )
     }
 
     fn backend(&self) -> BackendKind {

@@ -35,6 +35,14 @@ impl Device for DefaultBodyDevice {
         self.0.errors()
     }
 
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        self.0.internal_counters()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        self.0.allocator_report()
+    }
+
     fn backend(&self) -> BackendKind {
         self.0.backend()
     }

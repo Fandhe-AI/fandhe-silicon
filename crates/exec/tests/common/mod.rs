@@ -134,6 +134,14 @@ impl Device for Scripted {
         self.dev.inner().errors()
     }
 
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        self.dev.inner().internal_counters()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        self.dev.inner().allocator_report()
+    }
+
     fn backend(&self) -> BackendKind {
         self.dev.inner().backend()
     }

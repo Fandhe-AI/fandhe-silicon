@@ -601,6 +601,10 @@ name = "device_wide_device"
 required-features = ["test-support"]
 
 [[test]]
+name = "device_resource_report"
+required-features = ["api-validation", "test-support"]
+
+[[test]]
 name = "error_scope_rows"
 required-features = ["fault-injection"]
 

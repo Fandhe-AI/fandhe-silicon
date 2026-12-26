@@ -8,10 +8,10 @@ impl Probe for VulkanDevice {
         self
     }
     fn counters(&self) -> InternalCounters {
-        self.read_internal_counters()
+        self.internal_counters()
     }
     fn report(&self) -> AllocatorReport {
-        self.read_allocator_report()
+        self.allocator_report()
     }
     fn pooled(&self) -> usize {
         self.lock().pool.len()
@@ -61,7 +61,7 @@ fn a_block_is_as_large_as_the_requested_memory() {
         requested.push(entry.raw.memory_bytes);
         entry.raw.memory_bytes = u64::MAX;
     }
-    let report = d.read_allocator_report();
+    let report = d.allocator_report();
     let blocks: Vec<_> = report
         .blocks()
         .iter()
@@ -108,11 +108,11 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     let token = d.submit(encoder, &[]).expect("submit");
     d.free(freed);
     d.destroy(destroyed);
-    let core = d.read_internal_counters().core(cases::KIND);
+    let core = d.internal_counters().core(cases::KIND);
     assert_eq!(core.pending_release(), Some(2));
     assert_eq!(cases::totals(&d), (2, 2, 2, 0));
-    assert!(d.read_allocator_report().allocations().is_empty());
-    assert_eq!(d.read_allocator_report().blocks().len(), 2);
+    assert!(d.allocator_report().allocations().is_empty());
+    assert_eq!(d.allocator_report().blocks().len(), 2);
     cases::assert_consistent(&d);
     assert_eq!(d.open_gate(), Ok(()));
     assert_eq!(
@@ -131,13 +131,10 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
 fn the_readings_go_on_after_a_simulated_loss() {
     let d = open();
     let handle = d.allocate(64, cases::usage()).expect("allocate");
-    let before = (d.read_internal_counters(), d.read_allocator_report());
+    let before = (d.internal_counters(), d.allocator_report());
     assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
     assert!(d.allocate(64, cases::usage()).is_err());
-    assert_eq!(
-        (d.read_internal_counters(), d.read_allocator_report()),
-        before
-    );
+    assert_eq!((d.internal_counters(), d.allocator_report()), before);
     d.free(handle);
     assert_eq!(cases::totals(&d), (1, 1, 1, 0));
     cases::assert_consistent(&d);
