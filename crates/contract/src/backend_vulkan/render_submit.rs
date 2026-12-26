@@ -832,6 +832,18 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn a_missing_free_set_maps_to_the_capacity_of_submit_render() {
+        assert_eq!(
+            take_target_failure(TakeTargetError::NoFreeSet, 1),
+            ContractError::CapacityExceeded {
+                op: "submit_render",
+                backend: BACKEND,
+                capacity: 32,
+            }
+        );
+    }
 }
 
 /// 本物の device へ描画を投入する試験。画素は読まない。`--ignored` を付けたときだけ走る。
@@ -847,6 +859,7 @@ mod device_tests {
     use fandhe_silicon_core::execution::{CommandQueue, ConstantBinding, PipelineHandle};
     use fandhe_silicon_core::graphics::{DepthFormat, GraphicsOps, PixelFormat};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetOps, QueryType};
     use fandhe_silicon_core::render_target::RenderTargetHandle;
 
     use super::super::open_device;
@@ -1033,6 +1046,53 @@ mod device_tests {
         let encoder = device.create_render_encoder(&target);
         let token = device.submit_render(encoder, &[]).expect("submit_render");
         assert_eq!(token.sequence, 1);
+        wait(&device, token);
+    }
+
+    /// 終わったと確かめていない問合せの解決先を頂点バッファに使う投入は、何も積まずに拒む。番号は付かず飛ばない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_unconfirmed_resolve_destination_is_rejected() {
+        let device = open();
+        let desc = QuerySetDescriptor::new(QueryType::Timestamp, 1);
+        let set = match device.create_query_set(&desc) {
+            Ok(set) => set,
+            // タイムスタンプを使えない device では、解決先を作れないので確かめない。
+            Err(error) => {
+                assert_eq!(error, super::super::unsupported("create_query_set"));
+                return;
+            }
+        };
+        let pipeline = admitted_render(&device, true, None);
+        let target = color(&device);
+        let buffer = device
+            .allocate(48, BufferUsage::STORAGE | BufferUsage::QUERY_RESOLVE)
+            .expect("allocate");
+        let mut commands = device.create_encoder();
+        assert_eq!(
+            QuerySetOps::write_timestamp(&device, &mut commands, &set, 0),
+            Ok(())
+        );
+        assert_eq!(
+            device.resolve_query_set(&mut commands, &set, 0, 1, &buffer, 0),
+            Ok(())
+        );
+        // この印は、拒否を確かめ終わるまで `poll`・待ちに渡さない。
+        let resolve = device.submit(commands, &[]).expect("submit");
+        let unconfirmed = device
+            .lock()
+            .resolves
+            .check_submission(&[RecordedUse::Buffers(&[buffer.__backend_id()])])
+            .expect_err("the destination is not confirmed");
+        let before = last_uses(&device, &buffer, &target);
+        let encoder = triangle(&device, &target, &pipeline, &buffer);
+        assert_eq!(device.submit_render(encoder, &[]).err(), Some(unconfirmed));
+        assert_eq!(last_uses(&device, &buffer, &target), before);
+
+        wait(&device, resolve);
+        let encoder = triangle(&device, &target, &pipeline, &buffer);
+        let token = device.submit_render(encoder, &[]).expect("submit_render");
+        assert_eq!(token.sequence, resolve.sequence + 1);
         wait(&device, token);
     }
 

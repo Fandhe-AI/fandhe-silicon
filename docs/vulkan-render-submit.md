@@ -42,6 +42,7 @@ device に触らない試験:
 | 同じ所の `attachments_start_with_a_clear_and_only_the_color_is_stored` | 色も深度も消去で始め、色だけを残す |
 | 同じ所の `every_compare_function_maps_to_its_own_value` | 比較の 8 つの値の写し |
 | 同じ所の `barriers_order_the_pass_between_earlier_and_later_submissions` | 前後のバリアの段・access・layout |
+| `backend_vulkan::render_submit::tests` の `a_missing_free_set_maps_to_the_capacity_of_submit_render` | セットが取れないときの値の写し（上の表の 10 行目の値。値の写しだけを見る） |
 | `crates/contract/tests/backend_vulkan_render_pipeline_gate.rs` の `render_submission_gate_precedes_every_lookup` | 門が、記録先の照らし・表の引き・投入より前にあること。投入へ進む所が 1 か所だけであること |
 
 device の要る試験（`backend_vulkan::render_submit::device_tests`。画素は読まない）:
@@ -52,6 +53,7 @@ device の要る試験（`backend_vulkan::render_submit::device_tests`。画素�
 | `an_encoder_without_draws_is_submitted` | 描画の無い記録先の投入が完了する |
 | `resources_released_before_the_submission_are_rejected` | 投入の前に手放した頂点バッファ・色・深度の描画先の拒否。番号は飛ばず、後の投入は通る |
 | `foreign_and_rejected_encoders_and_semaphores_are_rejected_in_order` | 別の device の記録先、拒否の値を持つ記録先、空でない `wait` の順の拒否 |
+| `an_unconfirmed_resolve_destination_is_rejected` | 終わったと確かめていない問合せの解決先を頂点バッファに使う投入の拒否。番号は付かず飛ばず、確かめた後の投入は通る。タイムスタンプを使えない device では確かめない |
 | `resources_in_use_are_released_after_the_submission` | 門で止めた投入が使う頂点バッファと描画先の手放しを、投入が終わるまで遅らせる（feature `fault-injection`） |
 | `after_a_simulated_loss_submission_returns_device_lost` | 模擬のロストの後は `DeviceLost`（feature `fault-injection`） |
 
