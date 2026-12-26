@@ -7000,7 +7000,7 @@ impl CudaDevice {
         }
     }
 
-    /// `drive_callbacks` と同じ。転送を積んだ読み戻しは、完了を待ってから配達する。`wait_blocking` が使う。
+    /// `drive_callbacks` と同じ。転送を積んだ読み戻しは、完了を待ってから配達する。`wait_blocking` と `wait_device` が使う。
     #[cfg(feature = "native-blocking-wait")]
     fn drive_callbacks_blocking(&self) {
         if let Some(payload) = self.drive_callbacks_catching(true) {
