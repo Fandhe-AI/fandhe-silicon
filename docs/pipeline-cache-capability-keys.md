@@ -41,7 +41,7 @@ device を作る時点で捕捉した値と probe の結果を読まない。段
 | -------- | ---- |
 | `crates/core/tests/pipeline_cache_capability_keys.rs` | 鍵の文字列と並び・ほかの一覧と重ならないこと・旗を立てたときの値 |
 | `crates/contract/src/backend_cuda.rs` の `preset_query_tests` | compute capability・属性・probe の結果の 54 通りで値が上の表のとおり・共通の規則の検査（feature `test-support`）・表と重ならないこと・名前の近い ID に値が広がらないこと |
-| 同じファイルの `preset_query_device_tests` | 開いた device で値が上の表のとおり（1 本。`#[ignore = "requires a CUDA device"]`） |
+| 同じファイルの `preset_query_device_tests` | 開いた device で値が上の表のとおり（`the_four_keys_over_the_device`。`#[ignore = "requires a CUDA device"]`） |
 
 ## 確かめ方
 
