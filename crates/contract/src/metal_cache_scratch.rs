@@ -220,12 +220,17 @@ mod tests {
         );
         let parent = Parent::new("unusable");
         let not_utf8 = parent.0.join(std::ffi::OsStr::from_bytes(b"\xff"));
-        std::fs::create_dir(&not_utf8).unwrap();
+        // macOS のファイルシステムは UTF-8 でない名前を作らせない。作れなくても、期待の文字列が「作ろうとする前に断った」ことを示す。
+        let made = std::fs::create_dir(&not_utf8).is_ok();
+        assert!(made || cfg!(target_os = "macos"));
         assert_eq!(
             CacheScratch::create_in(&not_utf8).unwrap_err(),
             "temporary directory path is not valid UTF-8"
         );
-        assert_eq!(std::fs::read_dir(&not_utf8).unwrap().count(), 0);
+        if made {
+            assert_eq!(std::fs::read_dir(&not_utf8).unwrap().count(), 0);
+        }
+        assert_eq!(parent.entries(), usize::from(made));
         let err = CacheScratch::create_in(&parent.0.join("missing")).unwrap_err();
         assert!(err.starts_with("cannot create temporary directory: "));
         assert_hides(&err, &parent.0);
