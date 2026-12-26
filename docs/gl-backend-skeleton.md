@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`clear`・`context`・`debug`・`device`・`encoder`・`fence`・`gl`・`info`・`query`・`texture`・`version` の 15 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`clear`・`context`・`debug`・`device`・`encoder`・`fence`・`gl`・`info`・`query`・`sampler`・`texture`・`version` の 16 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -31,6 +31,7 @@
 | `gl` | なし | 在る | 在る | 無い（同上） |
 | `info` | なし | 在る | 在る | 無い（同上） |
 | `query` | なし | 在る | 在る | 無い（同上） |
+| `sampler` | なし | 在る | 在る | 無い（同上） |
 | `texture` | なし | 在る | 在る | 無い（同上） |
 | `version` | なし | 在る | 在る | 無い（同上） |
 | `checks`・`simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
@@ -55,8 +56,6 @@
 - 拡張の文字列が読めないときは、空と同じに扱う（`unreadable_extensions_leave_the_default_display`）
 - 開くライブラリの名前は `library_names` が持つ。Apple の target は `libEGL.dylib`、ほかは `libEGL.so.1`・`libEGL.so` の順（`library_names_are_tried_in_order`）
 - 失敗は `OpenFailure` で、どれも `ContractError::DeviceUnavailable` になる（`every_failure_is_device_unavailable_with_its_reason_and_cause`）
-
-コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::egl::display`。
 
 ### EGL の呼び出し
 
