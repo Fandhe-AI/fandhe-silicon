@@ -1054,6 +1054,23 @@ pub(super) fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable,
 }
 
 impl ComputeOps for VulkanDevice {
+    /// 入れ物のある指定は、作らずに `Unsupported`。無ければ `create_pipeline` と同じ（TASK-506）。
+    fn create_pipeline_reported(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &fandhe_silicon_core::pipeline_cache::PipelineCreationOptions<'_>,
+    ) -> Result<
+        (
+            PipelineHandle,
+            fandhe_silicon_core::pipeline_cache::CreationReport,
+        ),
+        ContractError,
+    > {
+        crate::no_pipeline_cache::NoPipelineCache(BACKEND)
+            .create_pipeline(self, input, layout, options)
+    }
+
     /// ロスト、入力の種類、`slots` の重複、`slots` の数、番号の大きさ、入口名の NUL、生成の門の順に照らし、
     /// 全部を通ればパイプラインを作る。
     ///

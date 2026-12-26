@@ -4105,6 +4105,12 @@ impl Device for VulkanDevice {
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
+    /// 入れ物を扱う操作がどれも `Unsupported` を返す口（TASK-506）。
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        Some(&crate::no_pipeline_cache::NoPipelineCache(BACKEND))
+    }
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
         self.texture.version_supported.then_some(self)
@@ -7287,6 +7293,20 @@ mod tests {
             unlisted,
             fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS.len() - ROWS.len()
         );
+    }
+
+    /// パイプラインのキャッシュの鍵は、どの捕捉の値でも、表に行の無い鍵の値を返す（TASK-506）。
+    #[test]
+    fn the_pipeline_cache_answers_like_an_unlisted_key() {
+        for s in snapshots() {
+            assert_eq!(
+                vulkan_capability_of(
+                    s.as_ref(),
+                    fandhe_silicon_core::feature_key::FEATURE_PIPELINE_CACHE
+                ),
+                fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY
+            );
+        }
     }
 
     /// 鍵の一覧の外の ID は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
