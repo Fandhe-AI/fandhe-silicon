@@ -85,7 +85,8 @@ cargo test -p fandhe-silicon-core --doc -- compute_extension::
 | 実装 | 返す値 |
 | ---- | ------ |
 | `StubDevice` の compute | 設定された値。既定は `ComputeExtensionValues::new()`。設定は `StubDevice::with_compute_extension_values`。パイプラインの通し番号の払い出しは変わらない |
-| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `ComputeExtensionValues::new()`（`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された値） |
+| CUDA | [launch-attributes](launch-attributes.md) の CUDA の節の値 |
+| Metal・`HostDevice`・試験の `impl ComputeOps` | `ComputeExtensionValues::new()`（`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された値） |
 
 ### 確かめ方
 

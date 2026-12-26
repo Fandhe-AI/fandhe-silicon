@@ -41,7 +41,21 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 
 | 背後実装 | `dispatch_with_attributes` | `create_pipeline_with_group_memory` |
 | -------- | -------------------------- | ----------------------------------- |
-| Metal・Vulkan・CUDA | ロストの照らしの後、属性があれば `Unsupported`、無ければ `dispatch_ex` | ロストの照らしの後、`CapabilityInsufficient` |
+| Metal・Vulkan | ロストの照らしの後、属性があれば `Unsupported`、無ければ `dispatch_ex` | ロストの照らしの後、`CapabilityInsufficient` |
+| CUDA | 同上 | 下の節 |
+
+## CUDA の共有メモリの上限
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 答えの材料 | device を作るときに 1 回だけ読む `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK` と `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`。読み取りの失敗は device の作成を失敗させない |
+| `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` | 後者が前者より大きければ `S2`（`RuntimeApi`）、同じなら `Unsupported`（`NotSupported`・`RuntimeApi`）、読めなければ `S0` |
+| device の値 | 鍵が `S2` のときだけ、`max_opt_in_dynamic_shared_memory_bytes` に後者の値 |
+| 宣言つきの作成 | 宣言が上限を超えれば、カーネルのコンパイルの前に `InvalidArgument`。関数の取得の後に、関数が静的に使う量を引いた上限に照らし直し、通れば `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES` を 1 回設定する（0 バイトの宣言では設定しない） |
+| dispatch | `ThreadgroupMemory` の合計がパイプラインの上限を超えれば、記録の前に `InvalidArgument`。宣言しないパイプラインの上限は、既定の上限から静的な量を引いた値。上限か静的な量を読めていなければ照らさない |
+
+- 部品は `crates/contract/src/backend_cuda/compute_extension.rs`、device の要る試験は同じ置き場の `compute_extension_device_tests.rs`
+- レジスタを共有メモリへ逃がす指定（`.pragma "enable_smem_spilling"`）はカーネルの本文に書く。本文はキャッシュキーの材料なので、有無でキーが変わる
 
 ## 確かめ方
 
@@ -51,7 +65,8 @@ cargo test -p fandhe-silicon-core --doc -- launch_attributes::
 cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward
 cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
-cargo test -p fandhe-silicon-contract --features backend-cuda --test launch_attributes_without_support -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
 ```
 
-`launch_attributes_without_support` の試験は device が要るので `#[ignore]` を付けてある。Metal の行は macOS で流す。
+`launch_attributes_without_support` と `compute_extension_device_tests` の試験は device が要るので `#[ignore]` を付けてある。
+Metal の行は macOS で流す。

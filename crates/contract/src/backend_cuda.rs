@@ -152,7 +152,11 @@
 //! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
+mod compute_extension;
 mod nvrtc_diagnostics;
+// 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod compute_extension_device_tests;
 // `CudaCWithOptions` の定義の違いが PTX とキャッシュキーに反映されることを確かめる device の要る試験（TASK-1679 のポインタ）。
 #[cfg(test)]
 mod cudac_defines_device_tests;
@@ -980,6 +984,11 @@ fn open_device_with(
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
             can_map_host_memory_of(|| ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
+        // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
+        let shared_memory = compute_extension::shared_memory_limits_of(
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
+        );
         #[cfg(feature = "ext-interop")]
         let physical_gpu_id = read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes))?;
         let stream = ctx.new_stream().map_err(|e| {
@@ -1020,6 +1029,10 @@ fn open_device_with(
             capabilities: CapabilitySnapshot {
                 compute_capability: attributes.compute_capability,
                 can_map_host_memory,
+            },
+            extensions: compute_extension::ExtensionSnapshot {
+                compute_capability: attributes.compute_capability,
+                shared_memory,
             },
             probe: None,
             #[cfg(test)]
@@ -4919,6 +4932,8 @@ struct PipelineEntry {
     origin: PipelineOrigin,
     /// `Wgsl` から作ったものだけ `Some`。カーネルに渡すバッファの番号（昇順）。
     wgsl_buffer_slots: Option<Box<[u32]>>,
+    /// 1 回の dispatch が渡せる動的な共有メモリの上限（バイト）。`None` なら照らさない。
+    dynamic_memory_limit: Option<u64>,
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -4949,6 +4964,8 @@ struct CudaDevice {
     nvrtc_version: NvrtcVersion,
     /// `query`・`query_ex` が読む能力の判定の材料。`open_device` で 1 回だけ捕捉する。
     capabilities: CapabilitySnapshot,
+    /// compute の拡張の答えの材料。`open_device` で 1 回だけ捕捉する。
+    extensions: compute_extension::ExtensionSnapshot,
     /// 1 組のスレッドの上限の 4 つ。
     workgroup_limits: WorkgroupLimits,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
@@ -7684,6 +7701,9 @@ impl Capabilities for CudaDevice {
         if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
             return q.level();
         }
+        if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
+            return q.level;
+        }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
@@ -7698,6 +7718,9 @@ impl Capabilities for CudaDevice {
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
             return q.query();
+        }
+        if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
+            return q;
         }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)
     }
@@ -8336,7 +8359,7 @@ impl ComputeOps for CudaDevice {
     fn compute_extension_values(
         &self,
     ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
-        fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+        compute_extension::extension_values(&self.extensions)
     }
 
     fn compute_pipeline_extension_values(
@@ -8442,7 +8465,7 @@ impl ComputeOps for CudaDevice {
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, &[], None, PipelineOrigin::Caller)
+        self.create_pipeline_requiring(input, layout, &[], None, PipelineOrigin::Caller, None)
     }
 
     /// CUDA C は NVRTC のコンパイル、`Wgsl` は共通の検証で診断の一覧を返す。パイプラインは作らない。
@@ -8482,7 +8505,14 @@ impl ComputeOps for CudaDevice {
         layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, requirements, None, PipelineOrigin::Caller)
+        self.create_pipeline_requiring(
+            input,
+            layout,
+            requirements,
+            None,
+            PipelineOrigin::Caller,
+            None,
+        )
     }
 
     /// 宣言を `validate_declared_operands`（C1・C3）で照らし、通れば `create_pipeline` と同じ照らしを行う。
@@ -8503,6 +8533,7 @@ impl ComputeOps for CudaDevice {
             &[],
             Some((C2_OP_CHECKED, declared)),
             PipelineOrigin::Caller,
+            None,
         )
     }
 
@@ -8523,23 +8554,38 @@ impl ComputeOps for CudaDevice {
             requirements,
             Some((C2_OP_CHECKED_WITH_REQUIREMENTS, declared)),
             PipelineOrigin::Caller,
+            None,
         )
     }
 
-    /// 共有メモリの上限の宣言は使えない。ロストの照らしの後、引数を読まずに `CapabilityInsufficient` を返す。
+    /// 照らす順は、ロスト、宣言を使えるか（`CapabilityInsufficient`）、宣言が device の上限を超えるか（`InvalidArgument`）、
+    /// その後は `create_pipeline_with_requirements` と同じ。関数の取得の後に、関数が静的に使う量を引いた上限に照らし直し、
+    /// 通れば関数の属性を 1 回だけ設定する。dispatch では設定しない。
     fn create_pipeline_with_group_memory(
         &self,
-        _input: PipelineInput<'_>,
-        _layout: &BindingLayout,
-        _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
-        _max_dynamic_bytes: u64,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        max_dynamic_bytes: u64,
     ) -> Result<PipelineHandle, ContractError> {
-        self.check_not_lost()?;
+        {
+            let _deliver = self.lost_delivery();
+            self.check_not_lost()?;
+        }
         fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
-        Err(ContractError::Unsupported {
-            op: "create_pipeline_with_group_memory",
-            backend: BACKEND,
-        })
+        compute_extension::dynamic_memory_limit(
+            Some(max_dynamic_bytes),
+            Ok(0),
+            self.extensions.shared_memory,
+        )?;
+        self.create_pipeline_requiring(
+            input,
+            layout,
+            requirements,
+            None,
+            PipelineOrigin::Caller,
+            Some(max_dynamic_bytes),
+        )
     }
 
     /// `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
@@ -8569,7 +8615,8 @@ impl CudaDevice {
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
     /// `Wgsl` は、要求のまとめの後に `translate_wgsl` で CUDA C にしてから `CudaC` と同じ照らしに通す。
-    /// このとき C2 は、バッファの番号の宣言だけを照らす。
+    /// このとき C2 は、バッファの番号の宣言だけを照らす。`group_memory` は動的な共有メモリの上限の宣言。
+    #[allow(clippy::too_many_arguments)]
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
@@ -8577,6 +8624,7 @@ impl CudaDevice {
         requirements: &[Requirement],
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
         origin: PipelineOrigin,
+        group_memory: Option<u64>,
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
@@ -8595,10 +8643,13 @@ impl CudaDevice {
                     c2,
                     origin,
                     Some(&translated.buffer_slots),
+                    group_memory,
                 )
                 .map_err(mark_translated_rejection)
             }
-            other => self.build_pipeline(other, layout, requirements, c2, origin, None),
+            other => {
+                self.build_pipeline(other, layout, requirements, c2, origin, None, group_memory)
+            }
         }
     }
 
@@ -8615,6 +8666,7 @@ impl CudaDevice {
     }
 
     /// `create_pipeline_requiring` のロストの照らしより後の本体。
+    #[allow(clippy::too_many_arguments)]
     fn build_pipeline(
         &self,
         input: PipelineInput<'_>,
@@ -8623,6 +8675,7 @@ impl CudaDevice {
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
         origin: PipelineOrigin,
         wgsl_buffer_slots: Option<&[u32]>,
+        group_memory: Option<u64>,
     ) -> Result<PipelineHandle, ContractError> {
         let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
         if let Some((op, _)) = c2 {
@@ -8684,6 +8737,7 @@ impl CudaDevice {
                 None => Ok(()),
             },
         )?;
+        let dynamic_memory_limit = self.settle_group_memory(&function, group_memory)?;
         let mut pipelines = self
             .pipelines
             .lock()
@@ -8706,11 +8760,43 @@ impl CudaDevice {
                 entry_point: entry_point.to_owned(),
                 origin,
                 wgsl_buffer_slots: wgsl_buffer_slots.map(Into::into),
+                dynamic_memory_limit,
             },
         );
         Ok(PipelineHandle::__backend_new_with_requirements(
             id, self.id, merged,
         ))
+    }
+
+    /// 関数が静的に使う量から動的な共有メモリの上限を決め、宣言があれば関数の属性に設定する。
+    ///
+    /// 0 バイトの宣言は、属性を設定せずに上限だけを 0 にする。context は `build_pipeline` がこのスレッドに結んでいる。
+    fn settle_group_memory(
+        &self,
+        function: &CudaFunction,
+        declared: Option<u64>,
+    ) -> Result<Option<u64>, ContractError> {
+        const OP: &str = "cuFuncSetAttribute";
+        let limit = compute_extension::dynamic_memory_limit(
+            declared,
+            self.function_attribute(|| function.shared_size_bytes()),
+            self.extensions.shared_memory,
+        )?;
+        if let Some(bytes) = declared.filter(|bytes| *bytes > 0) {
+            use cudarc::driver::sys::CUfunction_attribute_enum as Attr;
+            let bytes = i32::try_from(bytes).map_err(|e| backend_failure(OP, e))?;
+            guard_memory_panic(OP, || {
+                self.driver_result(
+                    OP,
+                    function.set_attribute(
+                        Attr::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                        bytes,
+                    ),
+                    |e| backend_failure(OP, e),
+                )
+            })?;
+        }
+        Ok(limit)
     }
 
     /// `function` の仮引数の位置と大きさを、番号の順に並べて返す。
@@ -9053,7 +9139,8 @@ impl CommandQueue for CudaDevice {
     /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
     /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計（`check_dispatch_record`）、
+    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
     fn dispatch_ex(
@@ -9071,7 +9158,7 @@ impl CommandQueue for CudaDevice {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let (layout_slots, wgsl_buffer_slots) = {
+        let (layout_slots, wgsl_buffer_slots, dynamic_memory_limit) = {
             let pipelines = self
                 .pipelines
                 .lock()
@@ -9079,7 +9166,13 @@ impl CommandQueue for CudaDevice {
             pipelines
                 .map
                 .get(&pipeline.__backend_id())
-                .map(|entry| (entry._layout.slots.clone(), entry.wgsl_buffer_slots.clone()))
+                .map(|entry| {
+                    (
+                        entry._layout.slots.clone(),
+                        entry.wgsl_buffer_slots.clone(),
+                        entry.dynamic_memory_limit,
+                    )
+                })
                 .ok_or_else(|| {
                     ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
                 })?
@@ -9133,6 +9226,7 @@ impl CommandQueue for CudaDevice {
             threads_per_threadgroup,
             &memory,
         )?;
+        compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
         check_requirements(self, pipeline.__backend_requirements())?;
         self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
     }
@@ -9380,6 +9474,7 @@ impl CudaDevice {
             &[],
             None,
             PipelineOrigin::Bundled,
+            None,
         )?);
         self.native_pipelines
             .lock()

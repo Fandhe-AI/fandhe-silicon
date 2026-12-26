@@ -19,6 +19,16 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/compute_extension.rs",
+        source: include_str!("../src/backend_cuda/compute_extension.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/compute_extension_device_tests.rs",
+        source: include_str!("../src/backend_cuda/compute_extension_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/cudac_defines_device_tests.rs",
         source: include_str!("../src/backend_cuda/cudac_defines_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
