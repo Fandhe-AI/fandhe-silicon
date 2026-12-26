@@ -1237,6 +1237,150 @@ mod device_tests {
         assert_eq!(draws(&device, &encoder).len(), within.len() + 1);
     }
 
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_recorded_draw_survives_freeing_its_vertex_buffer() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        assert_eq!(device.draw(&mut encoder, &plain, &buffer, 3), Ok(()));
+        let kept = [recorded_draw(&plain, &buffer, 3, &[])];
+        device.free(buffer);
+        assert_eq!(draws(&device, &encoder), kept);
+    }
+
+    /// 定数の形と描画先の照らしの順。解放済みのバッファと色の形式の違いも拒み、何も覚えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn draw_checks_the_constants_and_the_color_format_in_order() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let transform = admitted_render(&device, false, None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let vertex_only = vertices(&device, BufferUsage::VERTEX);
+        let released = vertices(&device, BufferUsage::STORAGE);
+        let released_copy = BufferHandle::__backend_new(
+            released.__backend_generation(),
+            released.__backend_id(),
+            released.__backend_device_id(),
+            released.size(),
+            BufferUsage::STORAGE,
+        );
+        device.free(released);
+        let bgra = device
+            .create_offscreen_target_with_depth(64, 32, PixelFormat::Bgra8Unorm, config(1.0))
+            .expect("create_offscreen_target_with_depth");
+        let mut bgra_with_depth = device.create_render_encoder_with_depth(&bgra.0, &bgra.1, CLEAR);
+        let plain_bgra = device
+            .create_offscreen_target(64, 32, PixelFormat::Bgra8Unorm)
+            .expect("create_offscreen_target");
+        let mut bgra_only = device.create_render_encoder(&plain_bgra);
+        let (paired, depth) = pair(&device, 32, 1.0);
+        let mut with_depth = device.create_render_encoder_with_depth(&paired, &depth, CLEAR);
+        let mut encoder = device.create_render_encoder(&color(&device));
+
+        let slot_zero: &[u8] = &[0; 4];
+        let long: &[u8] = &[0; 68];
+        let zero = [ConstantBinding::new(0, slot_zero)];
+        let invalid =
+            |cause: &str| Err(ContractError::InvalidArgument(format!("draw_ex: {cause}")));
+
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &released_copy, 3, &zero),
+            invalid("BufferHandle is not in this device's table")
+        );
+        let usage = device.draw_ex(&mut encoder, &plain, &vertex_only, 3, &zero);
+        assert_eq!(usage, check_vertex_usage("draw_ex", BufferUsage::VERTEX));
+        assert_eq!(
+            device.draw_ex(
+                &mut encoder,
+                &plain,
+                &buffer,
+                3,
+                &[
+                    ConstantBinding::new(1, long),
+                    ConstantBinding::new(0, slot_zero)
+                ]
+            ),
+            invalid("constant slot 0 overlaps the vertex buffer slot")
+        );
+        assert_eq!(
+            device.draw_ex(
+                &mut encoder,
+                &transform,
+                &buffer,
+                4,
+                &[ConstantBinding::new(1, long)]
+            ),
+            invalid("constants exceed the 64 bytes of the push constant range")
+        );
+        assert_eq!(
+            device.draw_ex(&mut bgra_only, &plain, &buffer, 4, &[]),
+            invalid("vertex count 4 exceeds the vertex buffer length 48")
+        );
+        assert_eq!(
+            device.draw_ex(&mut bgra_with_depth, &plain, &buffer, 3, &[]),
+            invalid("the color render target format does not match the pipeline")
+        );
+        // 深度を持たないパイプラインは、深度つきの記録先に描けない。
+        assert_eq!(
+            device.draw_ex(&mut with_depth, &plain, &buffer, 3, &[]),
+            invalid("the depth render target does not match the pipeline")
+        );
+        for encoder in [&encoder, &bgra_only, &bgra_with_depth, &with_depth] {
+            assert_eq!(draws(&device, encoder), []);
+            assert!(
+                device.renders.lock().map[&encoder.__backend_id()]
+                    .pairs
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_pipeline_capacity_is_shared_by_open_encoders() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let target = color(&device);
+        let mut first = device.create_render_encoder(&target);
+        let mut second = device.create_render_encoder(&target);
+        let buffers: Vec<_> = (0..=RENDER_DESC_SET_CAPACITY)
+            .map(|_| vertices(&device, BufferUsage::STORAGE))
+            .collect();
+        let (last, held) = buffers.split_last().expect("buffers");
+        for (index, buffer) in held.iter().enumerate() {
+            let encoder = if index % 2 == 0 {
+                &mut first
+            } else {
+                &mut second
+            };
+            assert_eq!(device.draw(encoder, &plain, buffer, 3), Ok(()), "{index}");
+        }
+        assert_eq!(
+            device.draw(&mut first, &plain, last, 3),
+            Err(ContractError::CapacityExceeded {
+                op: "draw",
+                backend: BACKEND,
+                capacity: RENDER_DESC_SET_CAPACITY,
+            })
+        );
+        // 別の記録先が使っている組は、上限に達した後でも足せる。
+        assert_eq!(device.draw(&mut first, &plain, &held[1], 3), Ok(()));
+        // 上限に達した後でも、深度の違いが先に当たる。
+        let (paired, depth) = pair(&device, 32, 1.0);
+        let mut with_depth = device.create_render_encoder_with_depth(&paired, &depth, CLEAR);
+        assert_eq!(
+            device.draw(&mut with_depth, &plain, last, 3),
+            Err(ContractError::InvalidArgument(
+                "draw: the depth render target does not match the pipeline".into()
+            ))
+        );
+        drop(second);
+        assert_eq!(device.draw(&mut first, &plain, last, 3), Ok(()));
+    }
+
     #[cfg(feature = "fault-injection")]
     #[test]
     #[ignore = "requires a Vulkan device"]

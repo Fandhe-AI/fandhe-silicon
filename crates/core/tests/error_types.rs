@@ -7,6 +7,7 @@ use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, IdentityMismatchReason,
     RetryPolicy, UnsupportedReason,
 };
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 #[test]
@@ -53,8 +54,11 @@ fn contract_error_variants_construct_and_clone() {
             required: 8,
             actual: Some(4),
         },
+        ContractError::PipelineCacheRejected {
+            reason: PipelineCacheRejectReason::OtherDevice,
+        },
     ];
-    assert_eq!(values.len(), 17);
+    assert_eq!(values.len(), 18);
     for v in &values {
         assert_eq!(&v.clone(), v);
     }

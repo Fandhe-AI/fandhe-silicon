@@ -159,6 +159,8 @@ device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.
 | `layouts_without_slot_zero_are_invalid` | `[]`・`[1]`・`[0, 0]` が `InvalidArgument` |
 | `empty_requirements_reach_the_same_checks` | 宣言が空の `_with_requirements` の 2 つが同じ値を返す |
 | `creation_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
+| `draws_are_unsupported_outside_unit_tests` | 単体試験のほかのビルドでは `draw`・`draw_ex` が `Unsupported`（TASK-873） |
+| `a_draw_after_the_loss_returns_device_lost` | 模擬のロストの後は `draw`・`draw_ex` が `DeviceLost`（TASK-873。feature `fault-injection`） |
 
 パイプラインを作る device の要る試験は `render_pipeline.rs` の `mod render_pipeline_device_tests`（どれも `--ignored` のときだけ走る）。下位の作成へ渡すのは、門の表の語の列と入口名だけ。
 

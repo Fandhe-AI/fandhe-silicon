@@ -9,6 +9,7 @@ use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
 use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorRouter, ErrorScopes, UncapturedErrorNotify,
 };
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 const KINDS: [ErrorFilter; 3] = [
@@ -29,7 +30,7 @@ fn record_vf(router: &ErrorRouter, details: &[&str]) {
     }
 }
 
-/// 試験の側に持つ、17 値と期待の種類の表。
+/// 試験の側に持つ、18 値と期待の種類の表。
 fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
     use ContractError as E;
     let v = Some(ErrorFilter::Validation);
@@ -94,6 +95,12 @@ fn cases() -> Vec<(ContractError, Option<ErrorFilter>)> {
             },
             v,
         ),
+        (
+            E::PipelineCacheRejected {
+                reason: PipelineCacheRejectReason::OtherDevice,
+            },
+            v,
+        ),
     ]
 }
 
@@ -112,9 +119,9 @@ fn empty_scopes_pop_none_with_zero_count() {
 #[test]
 fn nested_kinds_route_to_the_innermost_match() {
     let table = cases();
-    assert_eq!(table.len(), 17);
+    assert_eq!(table.len(), 18);
     let distinct: HashSet<_> = table.iter().map(|(e, _)| discriminant(e)).collect();
-    assert_eq!(distinct.len(), 17);
+    assert_eq!(distinct.len(), 18);
 
     // 内側が受けた・外側が受けた・どちらも受けない、の組の数。
     let (mut inner_hits, mut outer_hits, mut misses) = (0, 0, 0);
@@ -144,7 +151,7 @@ fn nested_kinds_route_to_the_innermost_match() {
             }
         }
     }
-    assert_eq!((inner_hits, outer_hits, misses), (42, 28, 83));
+    assert_eq!((inner_hits, outer_hits, misses), (45, 30, 87));
 }
 
 // DEV-306
