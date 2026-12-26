@@ -35,7 +35,8 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 | 6 | `dispatch_dims`（`check_dispatch_dims`） | `InvalidArgument` |
 | 7 | 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`） | `InvalidArgument` |
 | 8 | slot・空の定数・共有メモリ（`check_dispatch_record`） | `InvalidArgument` |
-| 9 | 能力の要求 | `CapabilityInsufficient` |
+| 9 | 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`） | `InvalidArgument` |
+| 10 | 能力の要求 | `CapabilityInsufficient` |
 
 ## device に触らない試験
 
