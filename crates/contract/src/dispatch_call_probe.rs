@@ -9,6 +9,7 @@
 //! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`・
 //! `dispatch_prechecked`）と
 //! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
+//! `dispatch_indirect_ex` も dispatch を記録する口として控える（引数のバッファは控えに含まない）。
 //! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
 //!
 //! 背後実装の中から呼ばれた `allocate` は包みを通らない。`open` と `finish` が前後に 1 件ずつ確保を挟み、
@@ -632,6 +633,30 @@ impl CommandQueue for CallProbe {
         self.recorded(bindings, &[], result)
     }
 
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_indirect_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            indirect,
+            indirect_offset,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
     fn dispatch_checked(
         &self,
         encoder: &mut CommandEncoder,
@@ -935,6 +960,23 @@ mod pure_tests {
                 "{result:?}"
             );
         }
+        // 内側は間接の dispatch を上書きしない。既定の本体の結果がそのまま返る。
+        let result = queue.dispatch_indirect_ex(
+            &mut encoder,
+            &pipeline,
+            &bindings,
+            &consts,
+            &buffer,
+            0,
+            one,
+            &tg,
+        );
+        assert_eq!(
+            result,
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_indirect_ex"
+            })
+        );
         let token = queue.submit(encoder, &[]).expect("submit");
         assert_eq!(queue.poll(token), CompletionState::Complete);
         // 最初の submit だけで投入の数が 1 になる。
@@ -964,6 +1006,8 @@ mod pure_tests {
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
         ];
+        // 間接の dispatch も同じ形で 1 件控える。引数のバッファは控えに含まない。
+        want.push(rejected(vec![(1, vec![7, 8, 9, 10])]));
         want.extend(vec![
             Call::Submit;
             if cfg!(feature = "ext-interop") { 4 } else { 3 }

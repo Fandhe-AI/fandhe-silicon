@@ -243,6 +243,32 @@ impl CommandQueue for ValidationLayer {
         })
     }
 
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let items = storage_items(bindings).chain([(indirect, UsageRole::IndirectArguments)]);
+        self.checked("dispatch_indirect_ex", items, |d| {
+            d.queue().dispatch_indirect_ex(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                indirect,
+                indirect_offset,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        })
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }

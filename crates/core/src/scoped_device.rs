@@ -597,6 +597,51 @@ impl CommandQueue for ScopedDevice {
         )
     }
 
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = vec![
+                ("encoder", encoder.__backend_id()),
+                ("pipeline", pipeline.__backend_id()),
+                ("indirect", indirect.__backend_id()),
+                ("indirect_offset", indirect_offset),
+            ];
+            fields.extend(binding_fields(bindings));
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields
+        });
+        self.run(
+            "queue.dispatch_indirect_ex",
+            fields,
+            |d| {
+                d.queue().dispatch_indirect_ex(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    indirect,
+                    indirect_offset,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
