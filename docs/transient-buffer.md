@@ -11,6 +11,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 操作 | `crates/core/src/memory/ops.rs` の `MemoryOps::allocate_transient(byte_len, usage)`。既定の実装は無く、`Result<BufferHandle, ContractError>` を返す |
 | 包む型 | `ScopedDevice`（用途の門と記録の名前は `allocate_transient`）・`ValidationLayer`（用途を覚えて照らす）・`SharedMetalDevice` は、中の device の同じ操作を呼ぶ |
 | 試験用の device | `StubDevice` はふつうの確保と同じに扱う |
+| 場所の一覧 | `crates/contract/src/transient_region.rs` の `TransientRegions`・`TransientRange`（crate の中だけ。`unsafe` なし）。範囲の表は `PoolRangeTable` |
+| 使用中の場所が渡らないことの検査 | `crates/contract/src/transient_cases.rs` の `check_handed`・`check_reuse_order`（試験のビルドだけ） |
 
 ## 背後実装の返し
 
@@ -33,8 +35,11 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `live_transients_do_not_share_contents`・`a_later_transient_reads_zero`・`rejections_match_allocate` | `crates/core/tests/stub_device_memory_transient.rs` |
 | `a_transient_is_checked_like_an_ordinary_buffer` | `crates/core/tests/validation_layer_checks.rs` |
 | `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
+| 場所の一覧の 8 本 | `crates/contract/src/transient_region.rs` |
+| わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
 | `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_metal_device.rs`・`backend_vulkan_device.rs`・`backend_cuda_destroy.rs` |
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,api-validation --test stub_device_memory_transient --test validation_layer_checks --test scoped_device_strict
+cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases
 ```

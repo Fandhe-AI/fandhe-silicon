@@ -93,3 +93,4 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - [gl-adapter](gl-adapter.md)
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+- [gl-command-encoder](gl-command-encoder.md)

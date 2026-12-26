@@ -1232,9 +1232,9 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 24] = [
         rule: CudaRule::VendorTable(VendorSource {
             document: "CUDA C++ Programming Guide",
             version: "12.6",
-            section: "14.5.10.3 Function Parameters",
+            section: "14.5.10, Function Parameters",
         }),
-        source: "CUDA C++ Programming Guide 12.6: 14.5.10.3 Function Parameters",
+        source: "CUDA C++ Programming Guide 12.6: 14.5.10, Function Parameters",
     },
     FeatureRow {
         feature: FEATURE_POLYGON_MODE_LINE,
@@ -29141,7 +29141,7 @@ mod vulkan_only_feature_tests {
                     CudaRule::VendorTable(VendorSource {
                         document: "CUDA C++ Programming Guide",
                         version: "12.6",
-                        section: "14.5.10.3 Function Parameters",
+                        section: "14.5.10, Function Parameters",
                     })
                 ),
                 (
