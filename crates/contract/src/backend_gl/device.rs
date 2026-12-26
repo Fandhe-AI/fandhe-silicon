@@ -20,8 +20,8 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
-    __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue, ConstantBinding,
-    ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
+    ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
@@ -30,6 +30,7 @@ use fandhe_silicon_core::memory::{
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
 use super::clear::{self, Dialect};
 use super::context::SharedContext;
+use super::encoder::OpenEncoders;
 use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, Program, VertexArray};
 
 const BACKEND: BackendKind = BackendKind::Gl;
@@ -192,6 +193,8 @@ fn read_errors(gl: &Current<'_>) -> Vec<u32> {
 pub(super) struct GlDevice {
     objects: Objects,
     generation: u64,
+    /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
+    encoders: Arc<OpenEncoders>,
     ownership: DeviceOwnership,
     adapter_name: String,
     errors: ErrorRouter,
@@ -225,6 +228,7 @@ impl GlDevice {
         Ok(Self {
             objects,
             generation,
+            encoders: Arc::default(),
             ownership: request.ownership,
             adapter_name,
             errors: ErrorRouter::new(),
@@ -399,8 +403,12 @@ impl MemoryOps for GlDevice {
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
 impl CommandQueue for GlDevice {
+    /// 記録先を作り、記録中の表に入れる。GL は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
-        CommandEncoder::__backend_new(__backend_next_encoder_id().unwrap_or(0), None)
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = self.encoders.clone();
+        // 識別子が尽きたときの 0 は表に入れないので、その記録先には何も記録できない。
+        let id = __backend_next_encoder_id().inspect(|id| self.encoders.begin(*id));
+        CommandEncoder::__backend_new_shared(id.unwrap_or(0), closer)
     }
 
     fn submit(
@@ -478,6 +486,7 @@ mod tests {
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
+    use super::super::encoder::Command;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::SAMPLE;
     use super::*;
@@ -951,6 +960,52 @@ mod tests {
         assert!(alive.upgrade().is_some());
         drop(first);
         assert!(alive.upgrade().is_none());
+    }
+
+    // GL-280
+    #[test]
+    fn encoders_are_counted_until_dropped_and_call_no_gl_function() {
+        let fixture = Fixture::new(named(2).answering(GET_ERROR, &[0, 0]));
+        let device = fixture.open().unwrap();
+        let other = fixture.open().unwrap();
+        let ((), calls) = fixture.source.simulation.during(|| {
+            let first = device.create_encoder();
+            let second = device.create_encoder();
+            assert_ne!(first.__backend_id(), second.__backend_id());
+            for encoder in [&first, &second] {
+                let command = Command::Numbered(0);
+                assert_eq!(
+                    device.encoders.record(encoder.__backend_id(), command),
+                    Ok(())
+                );
+            }
+            assert_eq!((device.encoders.count(), other.encoders.count()), (2, 0));
+
+            // ほかの device の記録先は、記録も取り出しもできない。
+            let id = first.__backend_id();
+            assert!(other.encoders.record(id, Command::Numbered(1)).is_err());
+            assert!(other.encoders.finish(&[id]).is_err());
+
+            drop(first);
+            assert_eq!(device.encoders.count(), 1);
+            // 投入を断られた記録先も、消費されて消える。
+            assert!(device.submit(second, &[]).is_err());
+            assert_eq!(device.encoders.count(), 0);
+        });
+        assert_calls(&calls, &[]);
+    }
+
+    // GL-280
+    #[test]
+    fn an_encoder_may_outlive_its_device() {
+        let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
+        let device = fixture.open().unwrap();
+        let encoder = device.create_encoder();
+        let encoders = Arc::clone(&device.encoders);
+        drop(device);
+        let ((), calls) = fixture.source.simulation.during(|| drop(encoder));
+        assert_calls(&calls, &[]);
+        assert_eq!(encoders.count(), 0);
     }
 
     #[test]
