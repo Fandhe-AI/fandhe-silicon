@@ -96,11 +96,19 @@ impl<H> TransientRegions<H> {
     }
 
     /// `size` バイトの空きを、足した順に領域から探して取る。どの領域にも空きが無ければ `None`。
+    ///
+    /// 大きさが 0、`alignment` が 2 の冪でない、計算があふれるときは、領域の数に依らず `InvalidArgument`。
     pub(crate) fn place(
         &mut self,
         size: u64,
         alignment: u64,
     ) -> Result<Option<(TransientRange, &H)>, ContractError> {
+        // 領域が 1 つも無いと表の検査を通らないので、先に確かめる。
+        if size == 0 || !alignment.is_power_of_two() || size.checked_add(alignment - 1).is_none() {
+            return Err(ContractError::InvalidArgument(format!(
+                "invalid transient request: size {size}, alignment {alignment}"
+            )));
+        }
         for region in &mut self.regions {
             match region.table.allocate(size, alignment) {
                 Ok(range) => {
@@ -268,13 +276,16 @@ mod tests {
 
     #[test]
     fn invalid_requests_are_errors() {
-        let mut regions = regions(1);
-        for (size, alignment) in [(0, 1), (8, 3)] {
-            assert!(matches!(
-                regions.place(size, alignment),
-                Err(ContractError::InvalidArgument(_))
-            ));
+        for count in [0, 1] {
+            let mut regions = regions(count);
+            for (size, alignment) in [(0, 1), (8, 0), (8, 3), (u64::MAX, 2)] {
+                assert!(matches!(
+                    regions.place(size, alignment),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+            }
         }
+        let mut regions = regions(1);
         assert_eq!(place(&mut regions, LEN).offset(), 0);
     }
 
