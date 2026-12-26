@@ -261,6 +261,15 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.queue().create_encoder().__backend_id(), 42);
     assert_eq!(device.queue().max_buffer_bytes(), 4096);
     assert_eq!(device.memory().pending_release_count(), Some(5));
+    let report = device.memory().memory_report();
+    assert_eq!(
+        report.held(),
+        fandhe_silicon_core::memory::HeldMemory::new(1, 2, 3, Some(4))
+    );
+    assert_eq!(report.max_buffer_bytes(), 6);
+    assert_eq!(device.memory().release_cached_memory(), Ok(7));
+    let events = device.memory().take_memory_events().unwrap();
+    assert_eq!(events.dropped(), 8);
 
     let sets = device.query_sets().unwrap();
     let unknown = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);

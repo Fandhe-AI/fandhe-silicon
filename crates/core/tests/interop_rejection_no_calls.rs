@@ -4,6 +4,10 @@
 //! 数えるもの: 照らし付きの 4 つの入口を呼んだ後の `ExternalInterop` の 8 操作の呼び出し回数。
 //! あわせて、拒否と一致の後の `MemoryOps` の呼び出し回数を数える。
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
@@ -280,6 +284,8 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
         bump(&self.memory_calls);
         Err(unsupported("set_residency_limit"))
     }
+
+    memory_report_ops_stub!();
 }
 
 fn gpu() -> PhysicalGpuId {

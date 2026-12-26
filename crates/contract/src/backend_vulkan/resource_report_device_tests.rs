@@ -48,6 +48,43 @@ fn overflowing_the_pool_returns_the_rest() {
     cases::overflowing_the_pool_returns_the_rest(&open(), POOL_MAX_ENTRIES);
 }
 
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn held_memory_follows_every_step() {
+    let d = open();
+    cases::held_memory_follows_every_step(&d, d.limits.max_buffer_bytes);
+}
+
+/// heap の並びと大きさと device local の旗は下位の値のまま。予算と使用量は、読む手段が無いので分からない。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn heaps_are_listed_with_unknown_budgets() {
+    let d = open();
+    let report = d.memory_report();
+    let sizes: Vec<_> = report.heaps().iter().map(|h| h.size().bytes()).collect();
+    let expected: Vec<_> = d.heap_sizes.iter().copied().map(Some).collect();
+    assert_eq!(sizes, expected);
+    assert!(!sizes.is_empty());
+    let kinds: Vec<_> = report.heaps().iter().map(HeapReport::kinds).collect();
+    assert!(kinds.iter().any(|k| k.contains(HeapKinds::DEVICE_LOCAL)));
+    assert!(kinds.iter().any(|k| k.contains(HeapKinds::HOST_VISIBLE)));
+    for heap in report.heaps() {
+        assert_eq!(
+            (heap.budget(), heap.usage()),
+            (MemoryValue::QueryFailed, MemoryValue::QueryFailed)
+        );
+    }
+    assert_eq!(report.total_budget(), MemoryValue::QueryFailed);
+    assert_eq!(report.total_usage(), MemoryValue::QueryFailed);
+}
+
+/// 扱わない操作は `Unsupported` で、報告を変えない。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn unconnected_memory_operations_are_refused() {
+    cases::refuse_limit_release_and_events(&open(), BACKEND);
+}
+
 /// ブロックの大きさは確保のときに下位に求めた大きさ、割り当ての大きさは確保の長さ。
 ///
 /// 2 つの大きさが同じになる device でも取り違えが分かるように、確保の後で表の側の値だけを変えてから読む。
@@ -138,4 +175,14 @@ fn the_readings_go_on_after_a_simulated_loss() {
     d.free(handle);
     assert_eq!(cases::totals(&d), (1, 1, 1, 0));
     cases::assert_consistent(&d);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_lost_device_keeps_only_its_own_amounts() {
+    let d = open();
+    cases::a_lost_device_keeps_only_its_own_amounts(&d, || {
+        assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+    });
 }

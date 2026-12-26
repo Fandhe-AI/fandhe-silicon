@@ -26,8 +26,8 @@ use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryOps, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
-    ResidencyPriority, ResidencySetHandle,
+    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, RESIDENCY_LIMIT,
+    RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority, ResidencySetHandle,
 };
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
@@ -561,6 +561,42 @@ impl MemoryOps for ScopedDevice {
                 d.memory().set_residency_limit(byte_len)
             },
             |_| Vec::new(),
+        )
+    }
+
+    fn memory_report(&self) -> MemoryReport {
+        self.inner.memory().memory_report()
+    }
+
+    fn reset_peak_memory(&self) {
+        self.inner.memory().reset_peak_memory();
+    }
+
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+        let fields = self.fields(|| limit.map(|bytes| ("bytes", bytes)).into_iter().collect());
+        self.run(
+            "memory.set_memory_limit",
+            fields,
+            |d| d.memory().set_memory_limit(limit),
+            |()| Vec::new(),
+        )
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.run(
+            "memory.release_cached_memory",
+            self.fields(Vec::new),
+            |d| d.memory().release_cached_memory(),
+            |bytes| vec![("bytes", *bytes)],
+        )
+    }
+
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        self.run(
+            "memory.take_memory_events",
+            self.fields(Vec::new),
+            |d| d.memory().take_memory_events(),
+            |events| vec![("events", events.events().len() as u64)],
         )
     }
 }

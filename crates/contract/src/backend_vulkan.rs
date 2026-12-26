@@ -127,8 +127,9 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
-    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, HeapKinds, HeapReport, MemoryEvents, MemoryOps, MemoryReport,
+    MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
+    validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::{
     OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED, OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
@@ -1333,6 +1334,40 @@ impl<B> ReusePool<B> {
             .flatten()
             .collect()
     }
+}
+
+/// ヒープごとの種類の旗。ヒープの旗と、そのヒープを指すメモリ型の性質の和。
+fn heap_kinds(properties: &vk::PhysicalDeviceMemoryProperties) -> Vec<HeapKinds> {
+    const HOST: [(vk::MemoryPropertyFlags, HeapKinds); 3] = [
+        (
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            HeapKinds::HOST_VISIBLE,
+        ),
+        (
+            vk::MemoryPropertyFlags::HOST_COHERENT,
+            HeapKinds::HOST_COHERENT,
+        ),
+        (vk::MemoryPropertyFlags::HOST_CACHED, HeapKinds::HOST_CACHED),
+    ];
+    let heaps = properties.memory_heaps_as_slice().iter();
+    heaps
+        .zip(0_u32..)
+        .map(|(heap, index)| {
+            let mut kinds = HeapKinds::empty();
+            if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                kinds = kinds | HeapKinds::DEVICE_LOCAL;
+            }
+            let types = properties.memory_types_as_slice().iter();
+            for memory_type in types.filter(|t| t.heap_index == index) {
+                for (flag, kind) in HOST {
+                    if memory_type.property_flags.contains(flag) {
+                        kinds = kinds | kind;
+                    }
+                }
+            }
+            kinds
+        })
+        .collect()
 }
 
 /// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
@@ -3372,6 +3407,8 @@ struct VulkanDevice {
     memory_types: Vec<vk::MemoryType>,
     /// メモリのヒープの大きさ。添字は `VkMemoryType::heapIndex`。`memory_types` と一緒に読む。
     heap_sizes: Vec<u64>,
+    /// ヒープの種類の旗。並びは `heap_sizes` と同じ。
+    heap_kinds: Vec<HeapKinds>,
     /// 描画先の作成が読む捕捉。
     #[cfg(feature = "graphics")]
     graphics: graphics::TargetContext,
@@ -3745,6 +3782,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .get_physical_device_memory_properties(physical)
     };
     let memory_types = memory_properties.memory_types_as_slice().to_vec();
+    let heap_kinds = heap_kinds(&memory_properties);
     let heap_sizes = memory_properties
         .memory_heaps_as_slice()
         .iter()
@@ -4030,6 +4068,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         pipelines: Mutex::new(compute::PipelineTable::default()),
         memory_types,
         heap_sizes,
+        heap_kinds,
         query,
         texture: texture::TextureContext {
             physical,
@@ -4575,6 +4614,59 @@ impl MemoryOps for VulkanDevice {
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
         self.check_not_lost()?;
         Err(unsupported("set_residency_limit"))
+    }
+
+    /// heap は device のメモリの性質の並びのまま。予算と使用量を読む手段はつないでいないので `QueryFailed`。
+    /// 再利用の空きは再利用の一覧にあるバッファの和。
+    fn memory_report(&self) -> MemoryReport {
+        let lost = self.check_not_lost().is_err();
+        let heaps = self.heap_sizes.iter().zip(&self.heap_kinds);
+        let heaps = heaps.map(|(size, kinds)| {
+            let size = if lost {
+                MemoryValue::QueryFailed
+            } else {
+                MemoryValue::Bytes(*size)
+            };
+            HeapReport::new(
+                *kinds,
+                size,
+                MemoryValue::QueryFailed,
+                MemoryValue::QueryFailed,
+            )
+        });
+        let buffers = self.lock();
+        let held = buffers.blocks.held_memory(buffers.pool.bytes);
+        MemoryReport::new(heaps.collect(), held, self.limits.max_buffer_bytes)
+    }
+
+    fn reset_peak_memory(&self) {
+        self.lock().blocks.reset_peak();
+    }
+
+    /// 上限を扱わない。
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "set_memory_limit",
+            backend: BACKEND,
+        })
+    }
+
+    /// 手放しを扱わない。
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "release_cached_memory",
+            backend: BACKEND,
+        })
+    }
+
+    /// 出来事を受けない。
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "take_memory_events",
+            backend: BACKEND,
+        })
     }
 }
 
@@ -7918,6 +8010,34 @@ mod tests {
             property_flags: flags,
             heap_index,
         }
+    }
+
+    /// ヒープの旗は、ヒープ自身の device local と、そのヒープを指すメモリ型の性質だけから立つ。
+    #[test]
+    fn heap_kinds_join_the_heap_flag_with_its_memory_types() {
+        use vk::MemoryPropertyFlags as P;
+        let mut properties = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            memory_heap_count: 3,
+            ..Default::default()
+        };
+        properties.memory_types[..4].copy_from_slice(&[
+            memory_type(P::DEVICE_LOCAL, 1),
+            memory_type(P::HOST_VISIBLE | P::HOST_COHERENT, 0),
+            memory_type(P::HOST_VISIBLE | P::HOST_CACHED, 0),
+            memory_type(P::DEVICE_LOCAL | P::HOST_VISIBLE, 2),
+        ]);
+        // 数に入らない型は見ない。
+        properties.memory_types[4] = memory_type(P::HOST_CACHED, 1);
+        properties.memory_heaps[1].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        assert_eq!(
+            heap_kinds(&properties),
+            [
+                HeapKinds::HOST_VISIBLE | HeapKinds::HOST_COHERENT | HeapKinds::HOST_CACHED,
+                HeapKinds::DEVICE_LOCAL,
+                HeapKinds::HOST_VISIBLE,
+            ]
+        );
     }
 
     /// メモリ型は `type_bits` が許すものの中から、`HOST_VISIBLE | HOST_COHERENT` を両方持つ最初のものを選ぶ。

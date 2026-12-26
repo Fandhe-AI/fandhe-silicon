@@ -90,3 +90,28 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     assert_eq!(device.test_pool_len(), 1);
     cases::assert_consistent(&device);
 }
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn held_memory_follows_every_step() {
+    cases::held_memory_follows_every_step(&new_device(), LIMIT);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn unconnected_memory_operations_are_refused() {
+    cases::refuse_limit_release_and_events(&new_device(), BACKEND);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_lost_device_keeps_only_its_own_amounts() {
+    let device = new_device();
+    cases::a_lost_device_keeps_only_its_own_amounts(&device, || {
+        assert_eq!(
+            device.simulate_device_lost(DeviceLostReason::Unknown),
+            Ok(())
+        );
+    });
+}

@@ -123,3 +123,49 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     assert_eq!(d.lock().pool.entries, 1);
     cases::assert_consistent(&d);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn held_memory_follows_every_step() {
+    let d = open();
+    cases::held_memory_follows_every_step(&d, d.limits.max_buffer_bytes);
+}
+
+/// heap は総量を持つ 1 つだけ。予算と使用量は、読む手段が無いので分からない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_heap_is_listed_with_an_unknown_budget() {
+    let d = open();
+    let unknown = MemoryValue::QueryFailed;
+    let size = MemoryValue::Bytes(d.stream.context().total_mem().expect("total_mem") as u64);
+    let report = d.memory_report();
+    assert_eq!(
+        report.heaps(),
+        [HeapReport::new(
+            HeapKinds::DEVICE_LOCAL,
+            size,
+            unknown,
+            unknown
+        )]
+    );
+    assert_eq!(
+        (report.total_budget(), report.total_usage()),
+        (unknown, unknown)
+    );
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn unconnected_memory_operations_are_refused() {
+    cases::refuse_limit_release_and_events(&open(), BACKEND);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_lost_device_keeps_only_its_own_amounts() {
+    let d = open();
+    cases::a_lost_device_keeps_only_its_own_amounts(&d, || {
+        assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+    });
+}

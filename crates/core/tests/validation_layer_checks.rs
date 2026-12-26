@@ -3,6 +3,10 @@
 //! 試験用の device を `ValidationLayer` で包み、確保の時の用途と食い違う操作が中を呼ばずに
 //! `ValidationFailed` で拒まれること、用途を知らない handle は中へ渡ることを確かめる。機材には触れない。
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 mod scoped_device;
 
 use std::sync::{Arc, Mutex};
@@ -1109,6 +1113,8 @@ impl MemoryOps for Switchable {
             None => self.inner.set_residency_limit(byte_len),
         }
     }
+
+    memory_report_ops_stub!();
 }
 
 // ERR-78

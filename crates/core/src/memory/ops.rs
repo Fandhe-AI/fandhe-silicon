@@ -3,7 +3,9 @@
 //! 背後実装（下-1）が実装し、下-2・上が `&dyn MemoryOps` 越しに呼ぶ（TASK-308 のポインタ）。
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
-use super::{BufferHandle, BufferUsage, ResidencyPriority, ResidencySetHandle};
+use super::{
+    BufferHandle, BufferUsage, MemoryEvents, MemoryReport, ResidencyPriority, ResidencySetHandle,
+};
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
 
@@ -253,4 +255,41 @@ pub trait MemoryOps {
     fn pending_release_count(&self) -> Option<u64> {
         None
     }
+
+    /// device のメモリの使用量・予算・上限の報告。
+    ///
+    /// 失敗しない。device を失った後も呼べる。回収も投入の駆動もしない。
+    /// 下位の API から取る値（heap の大きさ・予算・使用量）は、失った後と、値を読む手段をつないでいない
+    /// 背後実装では `MemoryValue::QueryFailed`。`held()` の量は、どの背後実装でも値を返す。
+    fn memory_report(&self) -> MemoryReport;
+
+    /// `memory_report` の `held().peak_bytes()` を、いまの使用中と再利用の空きの和にする。失敗しない。
+    fn reset_peak_memory(&self);
+
+    /// 使用量の上限を設ける。`None` は上限なしで、device を作ったときの値。
+    ///
+    /// 上限があるとき、使用中と再利用の空きの和に増える量を足して上限を超える `allocate` は、何も変えずに
+    /// `AllocationFailed` を返す（[`check_memory_limit`](super::check_memory_limit)）。いまの量より小さい上限も受け、
+    /// 持っているバッファは手放さない。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、上限を扱わない背後実装は `Unsupported`。どちらも上限を変えない。
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError>;
+
+    /// 再利用の空きを下位へ返し、返したバッファの長さの和を返す。
+    ///
+    /// 手放しを待つバッファと、0 で埋めている間のバッファは返さず、回収もしない。`pending_release_count` は変わらない。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、手放しを扱わない背後実装は `Unsupported`、下位の解放の失敗は `BackendFailure`。
+    fn release_cached_memory(&self) -> Result<u64, ContractError>;
+
+    /// 溜めてあるメモリの出来事を取り出し、溜めを空にする。
+    ///
+    /// # Errors
+    ///
+    /// 下位の API から出来事を受けない device は `Unsupported`。
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError>;
 }
