@@ -17,7 +17,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::clear::{self, Dialect};
 use super::context::{MarkSource, SharedContext};
-use super::debug::{self, DebugChoice, DebugFns};
+use super::debug::{self, DebugChoice, DebugFns, Labels};
 use super::device::GlDevice;
 use super::info;
 use super::version::{Rejection, Supported, examine};
@@ -138,7 +138,7 @@ impl AdapterPart for GlAdapter {
     fn create_device(
         &self,
         request: DeviceRequest,
-        _: PartContext,
+        context: PartContext,
     ) -> Result<Box<dyn Device>, ContractError> {
         if self.debug == DebugChoice::Refuse {
             return Err(ContractError::Unsupported {
@@ -150,7 +150,13 @@ impl AdapterPart for GlAdapter {
             InfoValue::Known(name) => name.clone(),
             _ => String::new(),
         };
-        let device = GlDevice::open(Arc::clone(&self.part), name, self.srgb_clear, request)?;
+        let device = GlDevice::open(
+            Arc::clone(&self.part),
+            name,
+            self.srgb_clear,
+            Labels::new(self.debug, context.flags),
+            request,
+        )?;
         Ok(Box::new(device))
     }
 }
@@ -164,7 +170,7 @@ mod tests {
     use fandhe_silicon_core::compute_extension::{
         MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
     };
-    use fandhe_silicon_core::device::{DeviceOwnership, Profile};
+    use fandhe_silicon_core::device::{DeviceOwnership, Profile, as_custom};
     use fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
     use fandhe_silicon_core::instance::MemoryBudgetThresholds;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -664,13 +670,21 @@ mod tests {
     }
 
     fn create(adapter: &GlAdapter) -> Result<Box<dyn Device>, ContractError> {
+        create_with(adapter, InstanceFlags::empty())
+    }
+
+    /// `flags` の instance の device を作る。
+    fn create_with(
+        adapter: &GlAdapter,
+        flags: InstanceFlags,
+    ) -> Result<Box<dyn Device>, ContractError> {
         let request = DeviceRequest {
             backend: BackendKind::Gl,
             profile: Profile::ComputeOnly,
             ownership: DeviceOwnership::ProductIndependent,
         };
         let context = PartContext {
-            flags: InstanceFlags::empty(),
+            flags,
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
         };
         adapter.create_device(request, context)
@@ -715,6 +729,31 @@ mod tests {
             let automatic = part(&source).adapter().unwrap().unwrap();
             assert!(create(&automatic).is_ok(), "{renderer:?} {version}");
         }
+    }
+
+    // GL-65・GL-67・GL-71
+    #[test]
+    fn a_device_sends_labels_by_the_choice_and_the_flags_with_the_same_calls() {
+        let discard = InstanceFlags::DISCARD_HAL_LABELS;
+        let mut seen: Vec<Vec<_>> = Vec::new();
+        for (setting, flags, sends) in [
+            (DebugFns::Auto, InstanceFlags::empty(), true),
+            (DebugFns::Auto, discard.complement(), true),
+            (DebugFns::Auto, discard, false),
+            (DebugFns::Disabled, InstanceFlags::empty(), false),
+        ] {
+            let source = opening(&[0]);
+            let adapter = part(&source).adapter_with(setting).unwrap().unwrap();
+            let (device, calls) = source
+                .simulation
+                .during(|| create_with(&adapter, flags).unwrap());
+            let device: &GlDevice = as_custom(&*device).unwrap();
+            let label = device.labels.prepare("name").unwrap();
+            assert_eq!(label.is_some(), sends, "{setting:?} {flags:?}");
+            seen.push(calls);
+        }
+        // 開くときの GL の呼び出しは、どの組でも同じ。
+        assert!(seen.iter().all(|calls| *calls == seen[0]));
     }
 
     #[test]

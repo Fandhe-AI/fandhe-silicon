@@ -1,7 +1,7 @@
-# GL の背後実装の device（TASK-2607・TASK-2608）
+# GL の背後実装の device（TASK-2607・TASK-2608・TASK-2610）
 
-GL の背後実装の context の順番と、device を開く処理・落とすときの片付け・sRGB のクリアのプログラムの所在と、模擬で確かめた動きを置く。
-対応は TASK-2607・TASK-2608（private spec 側の記録に従う。ポインタのみ）。
+GL の背後実装の context の順番と、device を開く処理・落とすときの片付け・sRGB のクリアのプログラム・名前を送るかの門の所在と、模擬で確かめた動きを置く。
+対応は TASK-2607・TASK-2608・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
 
 ## context の順番
 
@@ -72,6 +72,21 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 - `precision` の行は GLSL ES のためにある
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
+
+## 名前を送るかの門
+
+`crates/contract/src/backend_gl/debug.rs` の `Labels` にある（TASK-2610 のポインタ）。`#![forbid(unsafe_code)]`。device が開くときに 1 つ持つ。
+
+| 項目 | 事実 | 試験 |
+| ---- | ---- | ---- |
+| 送る条件 | adapter が debug の関数を使うと選び（[gl-adapter](gl-adapter.md) の「debug の関数の選び方」）、instance の旗に `DISCARD_HAL_LABELS` が無い。ほかの旗は見ない | `backend_gl::debug::tests::labels_are_sent_only_without_the_discard_flag`・`backend_gl::adapter::tests::a_device_sends_labels_by_the_choice_and_the_flags_with_the_same_calls` |
+| 開く処理 | 送るかどうかで GL の呼び出しは変わらない | 同上（後ろの試験） |
+| 途中に NUL を含む名前 | 送るかどうかに依らず `InvalidArgument`。文に載せるのは NUL の位置だけで、名前の中身は載せない | `backend_gl::debug::tests::a_nul_byte_is_rejected_whether_or_not_the_label_is_sent` |
+| 空の名前・ASCII でない名前 | 受ける | 同上 |
+
+- 門を通した名前を GL に渡すコードは無い
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::debug`。
 
 ## 完了の条件の確かめ（TASK-2607 の 4/4）
 

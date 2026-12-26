@@ -30,6 +30,7 @@ use fandhe_silicon_core::memory::{
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
 use super::clear::{self, Dialect};
 use super::context::SharedContext;
+use super::debug::Labels;
 use super::encoder::OpenEncoders;
 use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, Program, VertexArray};
 
@@ -197,6 +198,8 @@ pub(super) struct GlDevice {
     encoders: Arc<OpenEncoders>,
     ownership: DeviceOwnership,
     adapter_name: String,
+    /// 名前を GL へ送るか。
+    pub(super) labels: Labels,
     errors: ErrorRouter,
     /// 部品と、その context を生かす。
     part: Arc<GlPart>,
@@ -206,11 +209,13 @@ impl GlDevice {
     /// `part` の context に device の物を作る。失敗したときは、作った物を残さない。
     ///
     /// `srgb_clear` は、sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。そのプログラムを作れなければ失敗する。
+    /// `labels` は名前を GL へ送るかで、開く処理の GL の呼び出しは変わらない。
     /// 前に開いたときにメモリ不足を見た context では、何も作らずに `DeviceUnavailable` を返す。
     pub(super) fn open(
         part: Arc<GlPart>,
         adapter_name: String,
         srgb_clear: Option<Dialect>,
+        labels: Labels,
         request: DeviceRequest,
     ) -> Result<Self, ContractError> {
         check_request(&request)?;
@@ -231,6 +236,7 @@ impl GlDevice {
             encoders: Arc::default(),
             ownership: request.ownership,
             adapter_name,
+            labels,
             errors: ErrorRouter::new(),
             part,
         })
@@ -487,9 +493,11 @@ mod tests {
 
     use fandhe_silicon_core::allocator_report::ResourceKind;
     use fandhe_silicon_core::device::NativeDeviceHandle;
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
+    use super::super::debug::DebugChoice;
     use super::super::encoder::Command;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::SAMPLE;
@@ -623,6 +631,7 @@ mod tests {
                 Arc::clone(&self.part),
                 "name".to_owned(),
                 self.srgb_clear,
+                Labels::new(DebugChoice::Skip, InstanceFlags::empty()),
                 request,
             )
         }

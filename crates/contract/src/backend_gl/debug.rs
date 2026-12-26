@@ -1,10 +1,15 @@
-//! GL の debug の関数（物の名前とグループを GL に渡す関数）を使うかの選び方（TASK-2610 のポインタ）。
+//! GL の debug の関数（物の名前とグループを GL に渡す関数）を使うかの選び方と、渡す前の名前の扱い（TASK-2610 のポインタ）。
 //!
-//! adapter の列挙が選び、結果を adapter が持つ。このファイルは debug の関数を呼ばない。
+//! adapter の列挙が選び、結果を adapter が持つ。device を開くときに instance の旗と合わせ、名前を送るかを `Labels` に決める。このファイルは debug の関数を呼ばない。
 //! Mali の GPU を分けるのは、`glPushDebugGroup` で落ちる報告があるため（<https://docs.rs/wgpu-types/30.0.1/wgpu_types/enum.GlDebugFns.html>）。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+
+use std::ffi::CString;
+
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 use super::gl::Current;
 use super::version::ContextVersion;
@@ -71,4 +76,73 @@ pub(super) fn offered(gl: &Current<'_>, context: ContextVersion) -> bool {
         || gl
             .extensions()
             .is_some_and(|names| names.iter().any(|name| name == EXTENSION))
+}
+
+/// 名前を GL へ送るかの門。device が 1 つ持つ。物の名前・グループの名前・マーカーに共通。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Labels {
+    send: bool,
+}
+
+impl Labels {
+    /// debug の関数を使い、`DISCARD_HAL_LABELS` が立っていないときだけ送る。
+    pub(super) fn new(debug: DebugChoice, flags: InstanceFlags) -> Self {
+        let discard = flags.contains(InstanceFlags::DISCARD_HAL_LABELS);
+        Self {
+            send: debug == DebugChoice::Use && !discard,
+        }
+    }
+
+    /// GL へ送る NUL 終端の写しを返す。送らないときは `None`。
+    ///
+    /// - 前提: 名前の付く物を作る GL の呼び出しより前に呼ぶ。
+    /// - エラー: 途中に NUL を含む名前は、送るかどうかに依らず `InvalidArgument`。文に名前の中身を載せない。
+    pub(super) fn prepare(self, label: &str) -> Result<Option<CString>, ContractError> {
+        let text = CString::new(label).map_err(|error| {
+            ContractError::InvalidArgument(format!(
+                "the label contains a NUL byte at byte {}",
+                error.nul_position()
+            ))
+        })?;
+        Ok(self.send.then_some(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // GL-71
+    #[test]
+    fn labels_are_sent_only_without_the_discard_flag() {
+        for bits in 0..=InstanceFlags::all().bits() {
+            let flags = InstanceFlags::from_bits(bits).unwrap();
+            for debug in [DebugChoice::Use, DebugChoice::Skip, DebugChoice::Refuse] {
+                let discard = bits & (1 << 2) != 0;
+                let sent = debug == DebugChoice::Use && !discard;
+                let expected = sent.then(|| c"name".to_owned());
+                let label = Labels::new(debug, flags).prepare("name");
+                assert_eq!(label, Ok(expected), "{debug:?} {bits:#b}");
+            }
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn a_nul_byte_is_rejected_whether_or_not_the_label_is_sent() {
+        let sent = Labels { send: true };
+        let kept = Labels { send: false };
+        for (label, position) in [("\0abc", 0), ("secret\0abc", 6), ("名\0", 3), ("\0\0", 0)] {
+            let error = sent.prepare(label).unwrap_err();
+            assert_eq!(kept.prepare(label), Err(error.clone()), "{label:?}");
+            let expected = format!("the label contains a NUL byte at byte {position}");
+            assert_eq!(error, ContractError::InvalidArgument(expected), "{label:?}");
+        }
+        // 空の名前と ASCII でない名前は受ける。
+        for label in ["", "名前", "a b\n"] {
+            let text = CString::new(label).unwrap();
+            assert_eq!(sent.prepare(label), Ok(Some(text)), "{label:?}");
+            assert_eq!(kept.prepare(label), Ok(None), "{label:?}");
+        }
+    }
 }

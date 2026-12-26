@@ -85,7 +85,7 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 
 ## debug の関数の選び方
 
-`crates/contract/src/backend_gl/debug.rs` にある（TASK-2610 のポインタ）。`#![forbid(unsafe_code)]`。
+`crates/contract/src/backend_gl/debug.rs` の `DebugFns` にある（TASK-2610 のポインタ）。`#![forbid(unsafe_code)]`。
 物の名前とグループを GL に渡す関数を使うかを、列挙のときに決め、結果を adapter が持つ。指定は `Auto`・`ForceEnabled`・`Disabled` の 3 つで、`BackendPart::adapters` の列挙はいつも `Auto` を使う。
 
 | 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
@@ -97,6 +97,7 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 | 拡張の問い合わせ | 版だけで決まらず、答えで結果が変わるときだけ読む | `extensions_are_read_only_when_they_change_the_choice` |
 | 読めないとき | `GL_RENDERER` が読めなければ `mali` を含むときと同じ。拡張の名前が 1 つでも読めなければ、拡張は無いものとする | `an_unreadable_string_never_turns_the_debug_functions_on` |
 
+- 選んだ結果は、device を開くときに [gl-device](gl-device.md) の「名前を送るかの門」へ渡る
 - debug の関数を呼ぶコードは無い。見るのは版と拡張の名前だけで、関数ポインタは見ない
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
