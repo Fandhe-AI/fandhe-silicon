@@ -4,7 +4,8 @@
 //! 説明は `docs/launch-attributes.md`。
 #![cfg(any(
     all(feature = "backend-metal", target_os = "macos"),
-    all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+    all(feature = "backend-vulkan", not(target_arch = "wasm32")),
+    all(feature = "backend-cuda", not(target_arch = "wasm32"))
 ))]
 
 use fandhe_silicon_core::capability::BackendKind;
@@ -111,4 +112,13 @@ fn vulkan_refuses_attributes_and_the_declaration() {
     attributes_and_the_declaration_are_refused::<
         fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider,
     >(BackendKind::Vulkan);
+}
+
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn cuda_refuses_attributes_and_the_declaration() {
+    attributes_and_the_declaration_are_refused::<
+        fandhe_silicon_contract::backend_cuda::CudaDeviceProvider,
+    >(BackendKind::Cuda);
 }
