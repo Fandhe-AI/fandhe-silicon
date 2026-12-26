@@ -42,6 +42,8 @@ reflection の取り出しは [metal-pipeline-reflection.md](metal-pipeline-refl
 
 `check_reflected_operands` は、宣言と reflection のバッファ引数を slot の組で比べる。宣言の並びは結果に影響しない。違反はどれも先頭が `C2:` の `InvalidArgument` で、文言は固定しない。
 
+WGSL から作るとき（TASK-496 の追加 2/2）は、WGSL がバッファとして使う番号の宣言だけを `declared_for_kernel` で選んで比べる。使わない番号の宣言は、件数・次元数・配置との一致までを照らし、カーネルに引数が無くても断らない。WGSL を MSL にする変換の口を持つのは単体試験のビルドだけなので、製品のビルドの `create_pipeline_checked` の答えは変わらない。試験は `only_the_declarations_of_used_slots_are_compared_with_the_kernel`（device は不要）と `checked_creation_ignores_the_declarations_of_unused_slots`（device が要る。`#[ignore]`）。
+
 | 入力 | 返す値 |
 | ---- | ------ |
 | 宣言の件数と reflection のバッファ引数の数が違う | 拒否 |
