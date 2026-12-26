@@ -206,6 +206,13 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.generation(), 7);
     assert!(matches!(device.ownership(), DeviceOwnership::Shared));
     assert_eq!(device.diagnostics().adapter_name, "counted-adapter");
+    assert_eq!(device.internal_counters(), scoped_device::counters());
+    assert_eq!(device.allocator_report(), scoped_device::report());
+    let reads = |name| gets.borrow().iter().filter(|n| **n == name).count();
+    assert_eq!(
+        (reads("internal_counters"), reads("allocator_report")),
+        (1, 1)
+    );
     assert!(gets.borrow().contains(&"backend"));
 
     port_values(&*device, &buffer, &args);

@@ -8,6 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use fandhe_silicon_core::allocator_report::{
+    AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
+};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
 use fandhe_silicon_core::capability::{
@@ -86,6 +89,23 @@ pub enum Ports {
     Nothing,
     /// 同じ口の 1 回目だけ `Some`（`gets` の同名の数で数える）。
     FirstOnly,
+}
+
+/// `Counted` が返す計数器。
+pub fn counters() -> InternalCounters {
+    let mut counters = InternalCounters::new();
+    counters.set_core_totals(ResourceKind::Buffer, 5, 2);
+    counters.set_backend_totals(ResourceKind::Buffer, 4, 1, 96);
+    counters.set_pending_release(ResourceKind::Buffer, Some(1));
+    counters
+}
+
+/// `Counted` が返す報告。
+pub fn report() -> AllocatorReport {
+    AllocatorReport::new(
+        vec![AllocationReport::new(24, 0)],
+        vec![MemoryBlockReport::new(32, 24)],
+    )
 }
 
 /// 全 method を自分で持つ device。操作は `ops`、口や情報の取得は `gets` に記録する。
@@ -1245,6 +1265,16 @@ impl Device for Counted {
 
     fn errors(&self) -> &ErrorRouter {
         &self.errors
+    }
+
+    fn internal_counters(&self) -> InternalCounters {
+        self.get("internal_counters");
+        counters()
+    }
+
+    fn allocator_report(&self) -> AllocatorReport {
+        self.get("allocator_report");
+        report()
     }
 
     fn compute(&self) -> Option<&dyn fandhe_silicon_core::execution::ComputeOps> {

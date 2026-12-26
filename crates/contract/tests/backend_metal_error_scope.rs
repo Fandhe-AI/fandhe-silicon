@@ -163,6 +163,14 @@ impl Device for FailingAllocation {
     fn errors(&self) -> &ErrorRouter {
         self.target().errors()
     }
+
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        self.target().internal_counters()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        self.target().allocator_report()
+    }
 }
 
 /// 範囲 1 つが閉じたときの値と、数えた残りの件数。

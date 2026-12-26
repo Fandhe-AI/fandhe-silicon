@@ -12833,6 +12833,14 @@ mod render_custom_port_tests {
             &self.errors
         }
 
+        fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+            unreachable!()
+        }
+
+        fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+            unreachable!()
+        }
+
         fn backend(&self) -> BackendKind {
             BackendKind::Metal
         }
@@ -21154,7 +21162,6 @@ mod imp {
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
-    #[cfg(test)]
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
@@ -21817,6 +21824,14 @@ mod imp {
             self.inner.errors()
         }
 
+        fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+            self.inner.internal_counters()
+        }
+
+        fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+            self.inner.allocator_report()
+        }
+
         fn backend(&self) -> BackendKind {
             self.inner.backend()
         }
@@ -22145,6 +22160,14 @@ mod imp {
                 &self.errors
             }
 
+            fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+                unreachable!()
+            }
+
+            fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+                unreachable!()
+            }
+
             fn backend(&self) -> BackendKind {
                 BackendKind::Metal
             }
@@ -22399,6 +22422,14 @@ mod imp {
                 self.inner.errors()
             }
 
+            fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+                self.inner.internal_counters()
+            }
+
+            fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+                self.inner.allocator_report()
+            }
+
             fn backend(&self) -> BackendKind {
                 self.inner.backend()
             }
@@ -22580,6 +22611,14 @@ mod imp {
         impl Device for NotMetal {
             fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
                 self.0.errors()
+            }
+
+            fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+                self.0.internal_counters()
+            }
+
+            fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+                self.0.allocator_report()
             }
 
             fn backend(&self) -> BackendKind {
@@ -22945,12 +22984,7 @@ mod imp {
         fn freeing_an_imported_buffer_keeps_its_contents_and_the_pool() {
             let device = new_device();
             let own = device.allocate(LEN, rw()).expect("allocate");
-            let readings = || {
-                (
-                    device.read_internal_counters(),
-                    device.read_allocator_report(),
-                )
-            };
+            let readings = || (device.internal_counters(), device.allocator_report());
             let before = readings();
             assert_eq!(before.1.allocations().len(), 1);
             let native =
@@ -25603,28 +25637,6 @@ mod imp {
                 .record_returned(&self.counts, slot);
         }
 
-        /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
-        #[cfg(test)]
-        fn read_internal_counters(&self) -> InternalCounters {
-            let buffers = self.lock_buffers();
-            let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
-            self.counts.snapshot(Some(pending))
-        }
-
-        /// 表にあるバッファと、手放していないブロックの報告。1 回の錠の中で両方を読む。割り当てはハンドルの識別子の順。
-        #[cfg(test)]
-        fn read_allocator_report(&self) -> AllocatorReport {
-            let buffers = self.lock_buffers();
-            let mut live: Vec<(u64, u64, u64)> = buffers
-                .map
-                .iter()
-                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
-                .collect();
-            live.sort_unstable();
-            let live = live.into_iter().map(|(_, slot, len)| (slot, len));
-            buffers.blocks.report(live)
-        }
-
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         ///
@@ -26170,6 +26182,26 @@ mod imp {
     impl Device for MetalDevice {
         fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
             &self.errors
+        }
+
+        /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+        fn internal_counters(&self) -> InternalCounters {
+            let buffers = self.lock_buffers();
+            let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
+            self.counts.snapshot(Some(pending))
+        }
+
+        /// 表にあるバッファと、手放していないブロックの報告。1 回の錠の中で両方を読む。割り当てはハンドルの識別子の順。
+        fn allocator_report(&self) -> AllocatorReport {
+            let buffers = self.lock_buffers();
+            let mut live: Vec<(u64, u64, u64)> = buffers
+                .map
+                .iter()
+                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
+                .collect();
+            live.sort_unstable();
+            let live = live.into_iter().map(|(_, slot, len)| (slot, len));
+            buffers.blocks.report(live)
         }
 
         fn backend(&self) -> BackendKind {
