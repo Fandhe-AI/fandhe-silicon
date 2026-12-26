@@ -8,10 +8,10 @@ impl Probe for CudaDevice {
         self
     }
     fn counters(&self) -> InternalCounters {
-        self.read_internal_counters()
+        self.internal_counters()
     }
     fn report(&self) -> AllocatorReport {
-        self.read_allocator_report()
+        self.allocator_report()
     }
     fn pooled(&self) -> usize {
         self.lock().pool.entries
@@ -63,13 +63,10 @@ fn a_dropped_zeroing_is_counted_and_a_failed_allocation_is_not() {
     let next = d.allocate(64, cases::usage()).expect("allocate");
     assert_eq!(cases::totals(&d), (2, 1, 2, 1));
     cases::assert_consistent(&d);
-    let before = (d.read_internal_counters(), d.read_allocator_report());
+    let before = (d.internal_counters(), d.allocator_report());
     d.injection.arm("synchronize", CUDA_ERROR_INVALID_VALUE);
     assert!(d.allocate(32, cases::usage()).is_err());
-    assert_eq!(
-        (d.read_internal_counters(), d.read_allocator_report()),
-        before
-    );
+    assert_eq!((d.internal_counters(), d.allocator_report()), before);
     d.free(next);
 }
 
@@ -86,7 +83,7 @@ fn a_block_that_could_not_be_returned_stays_in_the_report() {
     d.destroy(buffer);
     assert_eq!(d.leaked_buffers.load(Ordering::SeqCst), 1);
     assert_eq!(cases::totals(&d), (1, 1, 1, 0));
-    let report = d.read_allocator_report();
+    let report = d.allocator_report();
     assert!(report.allocations().is_empty());
     let blocks: Vec<_> = report
         .blocks()
@@ -94,7 +91,7 @@ fn a_block_that_could_not_be_returned_stays_in_the_report() {
         .map(|b| (b.size(), b.used()))
         .collect();
     assert_eq!(blocks, [(64, 0)]);
-    let backend = d.read_internal_counters().backend(cases::KIND);
+    let backend = d.internal_counters().backend(cases::KIND);
     assert_eq!(backend.held_bytes(), 64);
 }
 
@@ -114,11 +111,11 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     let token = d.submit(encoder, &[]).expect("submit");
     d.free(freed);
     d.destroy(destroyed);
-    let core = d.read_internal_counters().core(cases::KIND);
+    let core = d.internal_counters().core(cases::KIND);
     assert_eq!(core.pending_release(), Some(2));
     assert_eq!(cases::totals(&d), (2, 2, 2, 0));
-    assert!(d.read_allocator_report().allocations().is_empty());
-    assert_eq!(d.read_allocator_report().blocks().len(), 2);
+    assert!(d.allocator_report().allocations().is_empty());
+    assert_eq!(d.allocator_report().blocks().len(), 2);
     cases::assert_consistent(&d);
     assert_eq!(d.open_gate(), Ok(()));
     assert_eq!(d.wait_blocking(token, None), Ok(()));

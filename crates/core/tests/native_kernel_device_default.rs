@@ -179,6 +179,14 @@ impl Device for DefaultDevice {
         &self.errors
     }
 
+    fn internal_counters(&self) -> fandhe_silicon_core::allocator_report::InternalCounters {
+        unreachable!()
+    }
+
+    fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
+        unreachable!()
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Metal
     }

@@ -97,7 +97,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ash::vk;
-#[cfg(test)]
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
@@ -4082,6 +4081,20 @@ impl Device for VulkanDevice {
         &self.errors
     }
 
+    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    fn internal_counters(&self) -> InternalCounters {
+        let buffers = self.lock();
+        let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
+        self.counts.snapshot(Some(pending))
+    }
+
+    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
+    fn allocator_report(&self) -> AllocatorReport {
+        let buffers = self.lock();
+        let live = buffers.map.values().map(|e| (e.slot, e.byte_len));
+        buffers.blocks.report(live)
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
@@ -4474,22 +4487,6 @@ impl VulkanDevice {
                 }
             }
         }
-    }
-
-    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
-    #[cfg(test)]
-    fn read_internal_counters(&self) -> InternalCounters {
-        let buffers = self.lock();
-        let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
-        self.counts.snapshot(Some(pending))
-    }
-
-    /// 表にあるバッファと、返していないブロックの報告。1 回の錠の中で両方を読む。
-    #[cfg(test)]
-    fn read_allocator_report(&self) -> AllocatorReport {
-        let buffers = self.lock();
-        let live = buffers.map.values().map(|e| (e.slot, e.byte_len));
-        buffers.blocks.report(live)
     }
 
     /// 終端になった登録を投入済みの表から外し、錠を放してから呼ぶ。回収はしない。最初の panic の中身を返す。

@@ -10,6 +10,7 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
@@ -249,6 +250,18 @@ impl Device for GlDevice {
     fn errors(&self) -> &ErrorRouter {
         &self.errors
     }
+
+    /// `allocate` が `Ok` を返さないので、作成と解放も下位の確保も 0。遅延解放の件数は `pending_release_count` と同じ `None`。
+    ///
+    /// 開くときに作る 0 で埋めたバッファは、呼び出し元のバッファではないので数えない。
+    fn internal_counters(&self) -> InternalCounters {
+        InternalCounters::new()
+    }
+
+    /// 呼び出し元のバッファが無いので、割り当てもブロックも空。
+    fn allocator_report(&self) -> AllocatorReport {
+        AllocatorReport::default()
+    }
 }
 
 /// バッファを確保できないので、この device の `BufferHandle` は無い。
@@ -371,6 +384,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use fandhe_silicon_core::allocator_report::ResourceKind;
     use fandhe_silicon_core::device::NativeDeviceHandle;
 
     use super::super::checks::{Row, assert_calls};
@@ -698,6 +712,21 @@ mod tests {
         assert_eq!(queue.max_buffer_bytes(), 0);
         memory.free(buffer());
         memory.destroy(buffer());
+
+        // 上の操作のどれも数えられていない。
+        let counters = device.internal_counters();
+        let core = counters.core(ResourceKind::Buffer);
+        assert_eq!((core.created(), core.released()), (0, 0));
+        assert_eq!(core.pending_release(), memory.pending_release_count());
+        let backend = counters.backend(ResourceKind::Buffer);
+        assert_eq!(
+            (backend.lower_allocations(), backend.lower_releases()),
+            (0, 0)
+        );
+        assert_eq!(backend.held_bytes(), 0);
+        assert_eq!(counters.naming_failures(), 0);
+        let report = device.allocator_report();
+        assert!(report.allocations().is_empty() && report.blocks().is_empty());
 
         let key = fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);

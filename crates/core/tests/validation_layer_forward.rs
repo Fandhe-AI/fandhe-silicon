@@ -178,6 +178,13 @@ fn identity_and_capability_values_are_unchanged() {
     assert_eq!(device.generation(), 7);
     assert!(matches!(device.ownership(), DeviceOwnership::Shared));
     assert_eq!(device.diagnostics().adapter_name, "counted-adapter");
+    assert_eq!(device.internal_counters(), scoped_device::counters());
+    assert_eq!(device.allocator_report(), scoped_device::report());
+    let reads = |name| gets.borrow().iter().filter(|n| **n == name).count();
+    assert_eq!(
+        (reads("internal_counters"), reads("allocator_report")),
+        (1, 1)
+    );
     assert_eq!(device.query(FeatureId("k")), CapabilityLevel::S1);
     assert_eq!(device.limits().max_buffer_bytes, 1 << 20);
     assert!(gets.borrow().contains(&"backend"));

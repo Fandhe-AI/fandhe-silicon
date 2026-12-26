@@ -42,6 +42,7 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 | 要求 | `Shared`・`Imported` は `Unsupported`、`CpuOnly` は `InvalidCombination`、`Graphics` は feature `graphics` が無ければ `InvalidCombination`。順番を取る前に返す。feature `graphics` があれば `Graphics` の要求で開ける | `a_request_it_cannot_serve_is_rejected_before_any_call`・`a_graphics_request_opens_with_the_feature` |
 | device の情報 | 世代は作るたびに増え、診断の背後実装の名前は `gl`。device が在る間は context が落ちない | `the_device_describes_itself_and_keeps_the_context_alive` |
 | 操作 | メモリと投入の操作は `Unsupported`、投入の印の問合せは `Lost`、上限はどれも 0。GL の関数は呼ばない | `every_operation_is_unsupported_and_calls_no_gl_function` |
+| バッファの計数器と割り当ての報告 | `allocate` が `Ok` を返さないので、作成と解放も下位の確保も 0、報告は空。遅延解放の件数は `None`。開くときに作る 0 で埋めたバッファは数えない（[device-resource-report](device-resource-report.md)） | 同上 |
 
 - 残した物は、context が終わるまで消えない
 - 失敗の文字列は約束にしない

@@ -11,10 +11,10 @@ impl Probe for MetalDevice {
         self
     }
     fn counters(&self) -> InternalCounters {
-        self.read_internal_counters()
+        self.internal_counters()
     }
     fn report(&self) -> AllocatorReport {
-        self.read_allocator_report()
+        self.allocator_report()
     }
     fn pooled(&self) -> usize {
         self.test_pool_len()
@@ -75,11 +75,11 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     let token = device.submit(encoder, &[]).expect("submit");
     device.free(freed);
     MemoryOps::destroy(&device, destroyed);
-    let core = device.read_internal_counters().core(cases::KIND);
+    let core = device.internal_counters().core(cases::KIND);
     assert_eq!(core.pending_release(), Some(2));
     assert_eq!(cases::totals(&device), (2, 2, 2, 0));
-    assert!(device.read_allocator_report().allocations().is_empty());
-    assert_eq!(device.read_allocator_report().blocks().len(), 2);
+    assert!(device.allocator_report().allocations().is_empty());
+    assert_eq!(device.allocator_report().blocks().len(), 2);
     cases::assert_consistent(&device);
     assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
     let limit = std::time::Duration::from_secs(5);
