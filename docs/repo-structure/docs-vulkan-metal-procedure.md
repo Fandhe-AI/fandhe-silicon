@@ -54,6 +54,7 @@
 ├── docs/gl-texture-create.md  # GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ
 ├── docs/gl-binding-slots.md  # GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ
 ├── docs/metal-run-procedure.md  # Metal の実機での試験の実行手順と、手順のスクリプト（metal-session.sh）の振る舞い・回帰テストとの対応（TASK-19）
+├── docs/publish-check.md     # crate を公開する前に流す照合（`scripts/publish-check.sh`）の所在・出す中身と公開する側の文書を照らす（`text`）・振る舞いとテストの対応・確かめ方（TASK-1519）
 ├── docs/session-record.example.json  # 回ごとの記録のダミーの記入例（session-record-check の回帰テストが合格を確かめる）
 ├── docs/run-record.example.json  # run ごとの記録のダミーの記入例（書き出しの実物とバイト一致。perf-record-check の回帰テストが合格を確かめる）
 ├── docs/repo-structure-details.md  # リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引

@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# publish-check.sh の回帰テスト（spec TASK-1519 のポインタ）。
+# 一時ディレクトリに、製品と同じ名前の依存の無い 4 crate を持つ git のリポジトリを作り、スクリプトの写しを流して、
+# 終了コード・標準出力・標準エラーの文言を確かめる。private spec は合成の文書で代える（`docs/spec` の取得は要らない）。
+# 呼び出し元: `make test-publish-check`（直接実行も可）。
+# 前提: python3・cargo・git（無ければ失敗にし、skip しない）。ネットワークを使わず、リポジトリのファイルを変更しない。
+#
+# 判定は「終了コード + 出力の部分一致」で行い、`!` を付けた文言は出ないことを見る。終了コードだけでは別の理由で
+# 落ちても気付けないため。終了コード 2 の行は `ok:` と `record:` が出ないことも必ず見る。
+# 検出させる例示値は実行時に組み立てる（このファイルのコミットが secret-scan に止められないように）。
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib.sh
+source "${DIR}/lib.sh"
+reject_args "$(basename "$0")" "$@"
+
+require_cmd python3
+require_cmd cargo
+require_cmd git
+
+work="$(private_test_dir test-publish-check)"
+trap 'rm -rf "${work:?}"' EXIT
+OUT_F="${work}/out.txt"
+passed=0
+failed=0
+
+# 開発者・CI の git の設定と、呼び出し側のリポジトリを指す環境変数から切り離す。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+export CARGO_TARGET_DIR="${work}/target"
+
+ws="${work}/ws"
+mkdir -p "${ws}/scripts/hooks" "${ws}/docs/contract"
+cp "${DIR}/lib.sh" "${DIR}/publish-check.sh" "${DIR}/metal-session.sh" "${ws}/scripts/"
+cp "${DIR}/hooks/secret-scan.sh" "${ws}/scripts/hooks/"
+# toolchain は製品と同じものを使う。
+cp "${ROOT_DIR}/rust-toolchain.toml" "${ws}/"
+printf 'target\n' >"${ws}/.gitignore"
+printf '# sample\n' >"${ws}/README.md"
+printf '# contract\n' >"${ws}/docs/contract/README.md"
+printf '# other\n' >"${ws}/docs/other.md"
+printf '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\n' >"${ws}/Cargo.toml"
+for c in core contract exec upper; do
+  mkdir -p "${ws}/crates/${c}/src" "${ws}/crates/${c}/tests"
+  printf '[package]\nname = "fandhe-silicon-%s"\nversion = "0.1.0"\nedition = "2024"\n' "${c}" >"${ws}/crates/${c}/Cargo.toml"
+  printf '//! sample\npub fn f() {}\n' >"${ws}/crates/${c}/src/lib.rs"
+  printf '#[test]\nfn t() {}\n' >"${ws}/crates/${c}/tests/t.rs"
+done
+(cd "${ws}" && cargo generate-lockfile --offline --quiet)
+git -C "${ws}" -c init.defaultBranch=main init -q
+git -C "${ws}" add -A
+git -C "${ws}" commit -q -m base
+base="$(git -C "${ws}" rev-parse HEAD)"
+
+words="${work}/words.txt"
+printf 'example-host\t<host>\n' >"${words}"
+
+# 合成の spec。長い行は 60 字と 59 字の、互いに違う漢字の並び（記号と英数字を間に挟む）。
+spec="${work}/spec"
+mkdir -p "${spec}/04-behavior"
+python3 -I - "${work}" <<'PY'
+import sys
+
+work = sys.argv[1]
+long60 = "".join(chr(0x4E00 + i) for i in range(60))
+short59 = "".join(chr(0x5E00 + i) for i in range(59))
+task = "".join(chr(0x6E00 + i) for i in range(80))
+
+
+def put(path, text):
+    with open(work + "/" + path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+put("spec/04-behavior/a.md", "# a\n| X-1 | " + long60[:20] + "、`code_name`" + long60[20:] + "。 |\n" + short59 + "\n")
+put("spec/05-tasks.md", "# t\n" + "fn dispatch(encoder: &mut CommandEncoder, pipeline: &PipelineHandle, bindings: &[Binding]) " * 3 + "\n")
+put("spec/05-tasks-a.md", "## b\n- **x**: " + task + "\n")
+# コメントの折り返しで 3 行に分けた写し・59 字だけの写し・型の名前だけの写し
+put("copied.rs", "//! sample\n// " + long60[:25] + "\n// " + long60[25:50] + "\n// " + long60[50:] + "\n")
+# 前に置く字の数を変えて、写しの始まりを索引の歩幅のどの位置にも置く
+put("aligned.rs", "".join("// " + chr(0x7E00 + i) + long60 + "\n" for i in range(31)))
+put("short.rs", "// " + long60[:59] + "\n// x\n// " + short59 + "\n")
+put("code.rs", "// " + "fn dispatch(encoder: &mut CommandEncoder, pipeline: &PipelineHandle, bindings: &[Binding]) " * 3 + "\n")
+put("task.md", "# contract\n\n- " + task + "\n")
+PY
+
+# expect <名前> <終了コード> <出力の文言。先頭が ! なら出ないこと>...
+expect() {
+  local name="$1" want="$2" ok=1 text out
+  shift 2
+  out="$(cat "${OUT_F}")"
+  [ "${rc}" -eq "${want}" ] || ok=0
+  if [ "${want}" -eq 2 ]; then
+    set -- "$@" '!ok: ' '!record: ' 'error: '
+  fi
+  for text in "$@"; do
+    case "${text}" in
+      '!'*) case "${out}" in *"${text#!}"*) ok=0 ;; esac ;;
+      *) case "${out}" in *"${text}"*) ;; *) ok=0 ;; esac ;;
+    esac
+  done
+  if [ "${ok}" -eq 1 ]; then
+    passed=$((passed + 1))
+    echo "ok: ${name}"
+  else
+    failed=$((failed + 1))
+    echo "NG: ${name} (exit ${rc}, expected ${want})"
+    sed 's/^/    /' "${OUT_F}"
+  fi
+}
+
+run_tool() {
+  rc=0
+  "${BASH}" "${ws}/scripts/publish-check.sh" "$@" >"${OUT_F}" 2>&1 || rc=$?
+}
+
+# text <--words などの引数>...: いまの作業ツリーをコミットして照らし、元のコミットへ戻す。
+text() {
+  git -C "${ws}" add -A
+  git -C "${ws}" commit -q --allow-empty -m case
+  run_tool text "$@"
+  restore
+}
+
+restore() {
+  git -C "${ws}" reset -q --hard "${base}"
+  git -C "${ws}" clean -fdq
+}
+
+std() { text --words "${words}" --spec "${spec}"; }
+
+# ---- text: 当たりなし ----
+std
+expect "text: clean" 0 "ok: nothing found in 16 file(s)" "record: commit=" "files=16 words=0 shapes=0 secrets=0 spec=0"
+
+# ---- text: 語 ----
+printf '//! runs on example-host\npub fn f() {}\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "words: in a source file" 1 "finding: kind=words file=crates/core/src/lib.rs count=1 lines=1" "words=1 shapes=0 secrets=0 spec=0" "FAILED: 1 finding(s)" '!example-host' '!ok: '
+printf '// example-host\n#[test]\nfn t() {}\n' >"${ws}/crates/upper/tests/t.rs"
+std
+expect "words: in a test file of a package" 1 "kind=words file=crates/upper/tests/t.rs"
+printf '\nexample-host\n' >>"${ws}/docs/contract/README.md"
+printf '\nexample-host\n' >>"${ws}/README.md"
+printf '# changes\nexample-host\n' >"${ws}/CHANGELOG.md"
+std
+expect "words: in the public documents" 1 "file=docs/contract/README.md count=1 lines=3" "file=README.md count=1 lines=3" "file=CHANGELOG.md count=1 lines=2" "files=17 words=3"
+mkdir -p "${ws}/docs/contract/sub"
+printf 'example-host\n' >"${ws}/docs/contract/sub/a.md"
+std
+expect "words: in a nested contract document" 1 "file=docs/contract/sub/a.md"
+printf '\n[workspace.package]\ndescription = "example-host"\n' >>"${ws}/Cargo.toml"
+printf 'description = "example-host"\n' >>"${ws}/crates/exec/Cargo.toml"
+std
+expect "words: in the manifests" 1 "file=Cargo.toml count=1" "file=crates/exec/Cargo.toml count=1"
+printf 'example-host\n' >>"${ws}/docs/other.md"
+std
+expect "words: documents outside the target are not read" 0 "ok: "
+printf '//! Example-Host\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "words: case sensitive" 0 "ok: "
+
+# ---- text: 形 ----
+printf '//! a 192.0.2.%s\n//! b\n//! /home/%s/x and /Users/%s\n' 7 someone someone >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: IPv4 and home paths" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" "kind=shapes file=crates/core/src/lib.rs count=2 lines=3" "shapes=3" '!192.0.2' '!someone'
+printf '//! 123e4567-e89b-12d3-a456-%s\n' 426614174000 >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: UUID" 1 "shapes=1" '!123e4567'
+i=0
+for addr in "2001:db8::1" "::1" "fe80::1:" "[fd00::12]:80" "dead:beef::cafe" "1:2:3:4:5:6:7:8" "::ffff:192.0.2.1"; do
+  i=$((i + 1))
+  printf '//! at %s now\n' "${addr}" >"${ws}/crates/core/src/lib.rs"
+  std
+  expect "shapes: IPv6 form ${i}" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" '!ok: '
+done
+cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
+//! a::b::c, Vec::<u8>::new(), add::<T>(1), "::", f32::MAX, abcd::ef, e::{x}, std::fmt
+//! 12:34:56, 1.2.3, a:b, key: 1, <usize as Add>::add, /home/<name>, 10:20:
+pub fn f() {}
+EOF
+std
+expect "shapes: Rust paths, times and versions are not addresses" 0 "ok: "
+
+# ---- text: 秘密情報の型 ----
+token="gh""p_$(printf 'A1b2C3d4E5f6G7h8I9j0K1l2')"
+printf '//! x\n//! %s\n' "${token}" >"${ws}/crates/contract/src/lib.rs"
+std
+expect "secrets: token" 1 "finding: kind=secrets file=crates/contract/src/lib.rs count=1 lines=2" "secrets=1" "!${token}"
+
+# ---- text: spec の行との一致 ----
+cp "${work}/copied.rs" "${ws}/crates/core/src/lib.rs"
+std
+expect "spec: a copy folded over comment lines" 1 "finding: kind=spec file=crates/core/src/lib.rs count=1 lines=2" "spec=1"
+cp "${work}/task.md" "${ws}/docs/contract/README.md"
+std
+expect "spec: a copy from a task record in a contract document" 1 "finding: kind=spec file=docs/contract/README.md count=1 lines=3"
+cp "${work}/aligned.rs" "${ws}/crates/core/src/lib.rs"
+std
+expect "spec: a copy is found wherever it starts" 1 "finding: kind=spec file=crates/core/src/lib.rs count=31 lines=1,2,3" "spec=31"
+cp "${work}/short.rs" "${ws}/crates/core/src/lib.rs"
+std
+expect "spec: one character short is not a match" 0 "spec=0" "ok: "
+cp "${work}/code.rs" "${ws}/crates/core/src/lib.rs"
+std
+expect "spec: shared code names are not a match" 0 "spec=0" "ok: "
+
+# ---- text: 4 種が同時に当たる ----
+{ cat "${work}/copied.rs"; printf '// example-host 192.0.2.%s %s\n' 7 "${token}"; } >"${ws}/crates/core/src/lib.rs"
+std
+expect "all kinds are counted separately" 1 "words=1 shapes=1 secrets=1 spec=1" "FAILED: 4 finding(s)"
+
+# ---- text: 読み切れない入力・前提の不足 ----
+text --words "${work}/missing.txt" --spec "${spec}"
+expect "words file missing" 2 "words file is missing"
+printf 'example-host\t<host>\n' >"${ws}/w.txt"
+text --words "${ws}/w.txt" --spec "${spec}"
+expect "words file inside a work tree" 2 "metal-session.sh scan"
+: >"${work}/empty-words.txt"
+text --words "${work}/empty-words.txt" --spec "${spec}"
+expect "words file without words" 2 "metal-session.sh scan"
+text --words "${words}"
+expect "default spec directory is not there" 2 "spec work tree is missing or incomplete"
+mkdir -p "${work}/spec-a/04-behavior" "${work}/spec-b" "${work}/spec-c/04-behavior"
+cp "${spec}/04-behavior/a.md" "${work}/spec-a/04-behavior/"
+cp "${spec}/05-tasks.md" "${work}/spec-b/"
+printf 'x\n' >"${work}/spec-c/04-behavior/a.md"
+printf 'x\n' >"${work}/spec-c/05-tasks.md"
+text --words "${words}" --spec "${work}/spec-a"
+expect "spec without the task list" 2 "spec work tree is missing or incomplete"
+text --words "${words}" --spec "${work}/spec-b"
+expect "spec without the behavior files" 2 "spec work tree is missing or incomplete"
+text --words "${words}" --spec "${work}/spec-c"
+expect "spec without a line to compare" 2 "no line long enough"
+# 語と形の判定（metal-session.sh scan）の出力が読めない形に変わったら、当たりなしとは読まない。
+for line in 'error: something else' 'FAILED: 2 residual occurrence(s)'; do
+  printf '#!/usr/bin/env bash\necho "%s" >&2\nexit 1\n' "${line}" >"${ws}/scripts/metal-session.sh"
+  std
+  expect "unknown output of the word scan (${line%%:*})" 2 "metal-session.sh scan"
+done
+printf '#!/usr/bin/env bash\nexit 1\n' >"${ws}/scripts/hooks/secret-scan.sh"
+std
+expect "the secret scan fails without a finding" 2 "secret-scan.sh --files result and exit code disagree"
+printf '\n' >>"${ws}/README.md"
+run_tool text --words "${words}" --spec "${spec}"
+restore
+expect "changed work tree" 2 "uncommitted or untracked"
+printf 'x\n' >"${ws}/crates/core/src/new.rs"
+run_tool text --words "${words}" --spec "${spec}"
+restore
+expect "untracked file" 2 "uncommitted or untracked"
+printf '//! caf\xe9\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "non-UTF-8 file" 2 "not UTF-8"
+git -C "${ws}" rm -rq docs/contract
+std
+expect "no contract document" 2 "docs/contract has no document"
+git -C "${ws}" rm -q README.md
+std
+expect "no root README" 2 "missing or not a regular file"
+git -C "${ws}" rm -rq crates/upper
+(cd "${ws}" && cargo generate-lockfile --offline --quiet)
+std
+expect "a package is not in the workspace" 2 "package not found in the workspace: fandhe-silicon-upper"
+mkdir -p "${work}/shim"
+# shellcheck disable=SC2016 # 置き換えのスクリプトの中で展開させる
+printf '#!/bin/sh\nif [ "$1" = package ]; then exit 101; fi\nexec "%s" "$@"\n' "$(command -v cargo)" >"${work}/shim/cargo"
+chmod +x "${work}/shim/cargo"
+rc=0
+PATH="${work}/shim:${PATH}" "${BASH}" "${ws}/scripts/publish-check.sh" text --words "${words}" --spec "${spec}" >"${OUT_F}" 2>&1 || rc=$?
+expect "cargo package --list fails" 2 "cargo package --list for fandhe-silicon-core failed"
+
+# ---- 誤用 ----
+# 誤用は usage を出して 2 で終わる（`error:` の行は無いことがある）。
+misuse() {
+  local name="$1"
+  shift
+  run_tool "$@"
+  echo "error: (test) appended" >>"${OUT_F}"
+  expect "${name}" 2 "usage:"
+}
+misuse "no subcommand"
+misuse "unknown subcommand" other
+misuse "text without --words" text
+misuse "text with an unknown option" text --words "${words}" --skip secrets
+misuse "text with an abbreviated option" text --word "${words}"
+
+echo "passed=${passed} failed=${failed}"
+[ "${failed}" -eq 0 ]
