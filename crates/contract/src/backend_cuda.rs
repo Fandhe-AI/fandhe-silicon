@@ -191,7 +191,7 @@ use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
 use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
-    DeviceRequest, Profile,
+    DeviceRequest, NativeDeviceHandle, Profile,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::device_lost::DeviceLostNotify;
@@ -610,11 +610,11 @@ impl DriverInjection {
     }
 }
 
-/// 要求の組み合わせを device を作る前に照らす。`DeviceProvider::request` から呼ばれる。
+/// 要求の組み合わせを device を作る前に照らし、`Imported` なら渡された context への参照を返す。`DeviceProvider::request` から呼ばれる。
 ///
-/// 照らす順は、背後実装、プロファイル、所有形態。最初に当たったものを返す。
+/// 照らす順は、背後実装、プロファイル、所有形態、`Imported` の中身。最初に当たったものを返す。driver は呼ばない。
 /// `Graphics` は `graphics` feature の有無によらず拒む。
-fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
+fn check_request(req: &DeviceRequest) -> Result<Option<Arc<CudaContext>>, ContractError> {
     if req.backend != BACKEND {
         return Err(ContractError::InvalidCombination(format!(
             "CUDA provider cannot serve backend {:?}",
@@ -637,20 +637,42 @@ fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
             ));
         }
     }
-    match req.ownership {
-        DeviceOwnership::ProductIndependent => Ok(()),
+    match &req.ownership {
+        DeviceOwnership::ProductIndependent => Ok(None),
         DeviceOwnership::Shared => Err(ContractError::Unsupported {
             op: "request(DeviceOwnership::Shared)",
             backend: BACKEND,
         }),
-        DeviceOwnership::Imported { .. } => Err(ContractError::Unsupported {
-            op: "request(DeviceOwnership::Imported)",
-            backend: BACKEND,
-        }),
+        DeviceOwnership::Imported { native } => {
+            adopt_payload(native, |ctx: &Arc<CudaContext>| ctx.is_event_tracking()).map(Some)
+        }
         _ => Err(ContractError::InvalidCombination(
             "unknown device ownership".into(),
         )),
     }
+}
+
+/// `Imported` の中身を型 `T` として読み、その複製を返す。`check_request` が `T` を `Arc<CudaContext>` にして呼ぶ。
+///
+/// 型が違うものと、`tracks_events` が偽のものは `InvalidCombination`。`tracks_events` は型が合ったときだけ呼ぶ。
+/// cudarc は、同じ領域に触る stream どうしの順を、領域ごとの event の記録で守る。記録を止めた context ではその順が
+/// 守られないので、受けない。
+/// 型を引数にしているので、context を作らずに試験できる。
+fn adopt_payload<T: std::any::Any + Clone>(
+    native: &NativeDeviceHandle,
+    tracks_events: impl FnOnce(&T) -> bool,
+) -> Result<T, ContractError> {
+    let given = native.__backend_downcast_ref::<T>().ok_or_else(|| {
+        ContractError::InvalidCombination(
+            "imported payload must hold Arc<cudarc::driver::CudaContext>".into(),
+        )
+    })?;
+    if !tracks_events(given) {
+        return Err(ContractError::InvalidCombination(
+            "imported payload must keep cudarc event tracking enabled".into(),
+        ));
+    }
+    Ok(given.clone())
 }
 
 /// GPU の名前と compute capability から診断用の `adapter_name` を組み立てる。
@@ -882,7 +904,8 @@ fn driver_library_present() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
-/// 要求を検査し、ドライバが読めて版が `MIN_DRIVER_VERSION` 以上なら device 0 の context と stream を作り、`CudaDevice` を包んで返す。
+/// 要求を検査し、ドライバが読めて版が `MIN_DRIVER_VERSION` 以上なら、device 0 の context（`Imported` なら渡された context）の上に
+/// stream を作り、`CudaDevice` を包んで返す。
 /// 基準の event の作成・記録・同期の失敗は `BackendFailure`（`op` は `record_event`）、それ以外は `DeviceUnavailable`。
 /// `CudaDeviceProvider::request` から呼ばれる。
 fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
@@ -906,11 +929,19 @@ fn open_device_with(
     driver: impl FnOnce() -> Result<i32, ContractError>,
     nvrtc: impl FnOnce() -> NvrtcVersion,
 ) -> Result<CudaDevice, ContractError> {
-    check_request(&req)?;
+    let imported = check_request(&req)?;
     let driver_version = driver()?;
-    guard_driver_panic("CudaContext::new(0)", || {
-        let ctx = CudaContext::new(0)
-            .map_err(|e| ContractError::DeviceUnavailable(format!("CudaContext::new(0): {e:?}")))?;
+    let call = match imported {
+        Some(_) => "request(DeviceOwnership::Imported)",
+        None => "CudaContext::new(0)",
+    };
+    guard_driver_panic(call, || {
+        let ctx = match imported {
+            Some(ctx) => ctx,
+            None => CudaContext::new(0).map_err(|e| {
+                ContractError::DeviceUnavailable(format!("CudaContext::new(0): {e:?}"))
+            })?,
+        };
         let attributes = read_attributes(
             || ctx.name(),
             || ctx.compute_capability(),
@@ -960,7 +991,7 @@ fn open_device_with(
             wgsl_translator: None,
             #[cfg(feature = "fault-injection")]
             gate: GateState::default(),
-            ownership: DeviceOwnership::ProductIndependent,
+            ownership: req.ownership,
             adapter_name: attributes.adapter_name,
             limits: LimitsTable {
                 max_buffer_bytes: attributes.total_mem,
@@ -1507,9 +1538,23 @@ fn capture_cuda_probe(
 /// CUDA の背後実装の `DeviceProvider`。
 ///
 /// `request` は、背後実装が CUDA でない・`Graphics`・`CpuOnly` を `InvalidCombination` で、
-/// `Shared`・`Imported` を `Unsupported` で拒む。検査を通った後は device を作り、ドライバが
+/// `Shared` を `Unsupported` で拒む。検査を通った後は device を作り、ドライバが
 /// 読めない・対応する CUDA の版が 12.6 より古い・context や属性の取得に失敗したときは `DeviceUnavailable` を返す。
 /// ホストメモリのマップの可否の属性の読み取りの失敗は `request` を失敗させず、その機能の `query` を `S0` にする。
+///
+/// # `Imported`
+///
+/// `NativeDeviceHandle::new` に `Arc<cudarc::driver::CudaContext>` を包んだものだけを受ける。型が違うもの（版の違う
+/// cudarc の型を含む）と、`CudaContext::is_event_tracking` が偽の context は、device を作る前に `InvalidCombination` で拒む。
+///
+/// context は作り直さず、渡されたものの上に stream を作る。返した device を落とすか `destroy` すると、積んだ仕事の
+/// 終わりを確かめてから device が作った物を片づけ、context への参照を手放す。渡した側の参照が残っていれば context は使い続けられる。
+/// 同じ context を渡しても、`request` のたびに別の device になる。
+///
+/// cudarc は、値を返せない所で起きた失敗を context ごとに 1 つ覚え、その context の次の呼び出しが取り出して返す。
+/// 覚えた失敗は、渡した側と device のどちらのものかを区別しない。渡した側の失敗が残っている `request` は `DeviceUnavailable` を
+/// 返し、device の操作も渡した側の失敗を自分の失敗として返すことがある。取り出された失敗は、もう渡した側には返らない。
+///
 /// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CudaDeviceProvider;
@@ -4963,7 +5008,12 @@ impl Drop for CudaDevice {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = buffers;
             drained
         };
-        let synced = sync_confirmed(|| self.stream.synchronize()) && drained;
+        // 前の失敗の記録が残っていると cudarc の同期は待たずに失敗を返すので、先に取り出す。記録は context ごとに 1 つで、
+        // `Imported` の context では渡した側の失敗のこともある。
+        let synced = confirmed_after_record(
+            || self.stream.context().check_err(),
+            || self.stream.synchronize(),
+        ) && drained;
         let generation = self.current_generation();
         // `get_mut` は錠を取らない。callback は表から外した後に呼ぶ。
         let ready = teardown_ready(
@@ -5072,7 +5122,7 @@ fn release_confirmed<B, E>(
 }
 
 /// `take_record` で前の失敗の記録を取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ `true`。
-/// `release_confirmed` と `CudaDevice::confirm_transfer` から呼ばれる。panic は外へ出さない。
+/// `release_confirmed`・`CudaDevice::confirm_transfer`・`CudaDevice` の `Drop` から呼ばれる。panic は外へ出さない。
 fn confirmed_after_record<E>(
     take_record: impl FnOnce() -> Result<(), E>,
     sync: impl FnOnce() -> Result<(), E>,
@@ -14476,6 +14526,76 @@ mod validation_intake_tests {
     fn the_cuda_device_takes_a_validation_callback() {
         fn takes<T: ValidationIntake + Send + Sync>() {}
         takes::<CudaDevice>();
+    }
+}
+/// `Imported` の中身の照らしの試験（device に触らない。TASK-172 のポインタ）。
+#[cfg(test)]
+mod imported_payload_tests {
+    use super::*;
+
+    fn message<T>(result: Result<T, ContractError>) -> String {
+        match result {
+            Err(ContractError::InvalidCombination(message)) => message,
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("the payload was accepted"),
+        }
+    }
+
+    /// 型が合えば、渡された値への参照をそのまま受け取る。包みの中の値は残る。
+    #[test]
+    fn a_payload_of_the_asked_type_is_adopted_as_given() {
+        let given = Arc::new(7_u8);
+        let native = NativeDeviceHandle::new(Arc::clone(&given));
+        let adopted = adopt_payload(&native, |value: &Arc<u8>| **value == 7).expect("adopted");
+        assert!(Arc::ptr_eq(&adopted, &given));
+        assert_eq!(Arc::strong_count(&given), 3);
+    }
+
+    /// 型が違えば、記録の有無を聞かずに拒み、受ける型を名指す。
+    #[test]
+    fn a_payload_of_another_type_is_refused_without_asking_it() {
+        let native = NativeDeviceHandle::new(7_u8);
+        let refused = adopt_payload(&native, |_: &Arc<u8>| panic!("asked"));
+        assert!(message(refused).contains("Arc<cudarc::driver::CudaContext>"));
+    }
+
+    /// 型が合っても、event の記録を止めたものは拒み、参照を残さない。
+    #[test]
+    fn a_payload_that_stopped_event_tracking_is_refused() {
+        let given = Arc::new(7_u8);
+        let native = NativeDeviceHandle::new(Arc::clone(&given));
+        let refused = adopt_payload(&native, |_: &Arc<u8>| false);
+        assert!(message(refused).contains("event tracking"));
+        assert_eq!(Arc::strong_count(&given), 2);
+    }
+
+    /// 型の違う中身は、driver の確かめより前に拒む。合わない `profile` は中身より先に拒む。
+    #[test]
+    fn a_refused_payload_does_not_reach_the_driver() {
+        for (profile, names_the_payload) in
+            [(Profile::ComputeOnly, true), (Profile::CpuOnly, false)]
+        {
+            let reached = std::cell::Cell::new(false);
+            let refused = open_device_with(
+                DeviceRequest {
+                    backend: BACKEND,
+                    profile,
+                    ownership: DeviceOwnership::Imported {
+                        native: NativeDeviceHandle::new(7_u8),
+                    },
+                },
+                || {
+                    reached.set(true);
+                    Err(ContractError::DeviceUnavailable("driver".into()))
+                },
+                || NvrtcVersion::LibraryMissing,
+            );
+            assert_eq!(
+                message(refused).contains("imported payload"),
+                names_the_payload
+            );
+            assert!(!reached.get());
+        }
     }
 }
 /// 破棄の部品の試験（device に触らない。TASK-191 のポインタ）。

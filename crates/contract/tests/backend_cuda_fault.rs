@@ -93,7 +93,7 @@ fn rejected_request(index: usize) -> (DeviceRequest, bool) {
             DeviceOwnership::Imported {
                 native: NativeDeviceHandle::new(Box::new(0_u8)),
             },
-            false,
+            true,
         ),
     }
 }

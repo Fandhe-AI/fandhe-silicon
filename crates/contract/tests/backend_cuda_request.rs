@@ -3,6 +3,9 @@
 //! 検査は device を作る前に済むので、ここの試験は device に触らない。
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::sync::{Arc, Weak};
+
+use cudarc::driver::CudaContext;
 use fandhe_silicon_contract::backend_cuda::CudaDeviceProvider;
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
@@ -57,7 +60,7 @@ fn graphics_and_cpu_only_are_invalid_combinations() {
 }
 
 #[test]
-fn shared_and_imported_are_unsupported() {
+fn shared_is_unsupported() {
     let e = expect_err(CudaDeviceProvider::request(request(
         BackendKind::Cuda,
         Profile::ComputeOnly,
@@ -73,23 +76,31 @@ fn shared_and_imported_are_unsupported() {
         ),
         "{e:?}"
     );
-    let e = expect_err(CudaDeviceProvider::request(request(
-        BackendKind::Cuda,
-        Profile::ComputeOnly,
-        DeviceOwnership::Imported {
-            native: NativeDeviceHandle::new(Box::new(0_u8)),
-        },
-    )));
-    assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Cuda,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+}
+
+// DEV-18
+/// `Arc<CudaContext>` を包んでいない `Imported` は、よく似た型でも `InvalidCombination` で、受ける型を名指す。
+#[test]
+fn an_imported_payload_of_another_type_is_an_invalid_combination() {
+    for native in [
+        NativeDeviceHandle::new(0_u8),
+        NativeDeviceHandle::new(Arc::new(0_u8)),
+        NativeDeviceHandle::new(None::<Arc<CudaContext>>),
+        NativeDeviceHandle::new(Weak::<CudaContext>::new()),
+    ] {
+        let e = expect_err(CudaDeviceProvider::request(request(
+            BackendKind::Cuda,
+            Profile::ComputeOnly,
+            DeviceOwnership::Imported { native },
+        )));
+        let ContractError::InvalidCombination(message) = &e else {
+            panic!("{e:?}");
+        };
+        assert!(
+            message.contains("Arc<cudarc::driver::CudaContext>"),
+            "{message}"
+        );
+    }
 }
 
 // backend と profile の拒否はどちらも `InvalidCombination` なので、値の種類で確かめられるのは
