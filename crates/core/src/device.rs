@@ -302,6 +302,14 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// パイプラインのキャッシュの操作の口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。`Some` でも、入れ物を作れない背後実装の操作は `Unsupported` を返す。
+    /// 対応するタスクのポインタ: TASK-506。
+    fn pipeline_caches(&self) -> Option<&dyn crate::pipeline_cache::PipelineCacheOps> {
+        None
+    }
+
     /// N・G のカーネルを走らせる口。既定は `None`（持たない）。
     ///
     /// 持つ背後実装だけが上書きする。feature `native-blocking-wait` のビルドにだけある。対応するタスクのポインタ: TASK-933。

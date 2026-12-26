@@ -1,4 +1,7 @@
-//! パイプラインのキャッシュのバイト列に付ける封筒と、合わないバイト列を断る理由の型（TASK-506）。
+//! パイプラインのキャッシュの入れ物と操作、取り出したバイト列に付ける封筒、合わないバイト列を断る理由の型（TASK-506）。
+//!
+//! 入れ物（[`PipelineCacheHandle`]）は呼び出し側が [`PipelineCacheOps::create_cache`] で作って持ち、
+//! `ComputeOps::create_pipeline_reported` に [`PipelineCreationOptions`] で渡す。渡さない作成は入れ物を使わない。
 //!
 //! 背後実装は、取り出したバイト列を [`__backend_seal`] で包んで利用側へ渡し、利用側から受けたバイト列を
 //! [`__backend_open`] で照らしてから下位の API へ渡す。feature の条件なしで公開される。
@@ -19,6 +22,8 @@
 use crate::capability::BackendKind;
 use crate::error::ContractError;
 use crate::hash::sha256_bytes;
+use std::any::Any;
+use std::fmt;
 
 /// 封筒の先頭に置く目印。
 const MAGIC: [u8; 8] = *b"FSPCACHE";
@@ -28,6 +33,166 @@ const VERSION: u32 = 1;
 
 /// 頭部のバイト数。
 const HEADER_LEN: usize = 88;
+
+/// パイプラインのキャッシュの入れ物の記述子。
+///
+/// ```
+/// use fandhe_silicon_core::pipeline_cache::PipelineCacheDescriptor;
+/// let mut desc = PipelineCacheDescriptor::new();
+/// assert_eq!(desc.label, None);
+/// desc.label = Some("shaders");
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PipelineCacheDescriptor<'a> {
+    /// 診断に使う名前。
+    pub label: Option<&'a str>,
+}
+
+impl PipelineCacheDescriptor<'_> {
+    /// 名前の無い記述子を作る。
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// パイプラインのキャッシュの入れ物。背後実装の物を持ち、呼び出し側が所有する。
+///
+/// `PipelineCacheOps::create_cache` が作る。値を落とすと、持っている背後実装の物も手放す。複製はできない。
+///
+/// ```compile_fail,E0599
+/// fn copy(cache: fandhe_silicon_core::pipeline_cache::PipelineCacheHandle) {
+///     let _second = cache.clone();
+/// }
+/// ```
+///
+/// 作ったスレッドの外へは渡せない。
+///
+/// ```compile_fail,E0277
+/// fn send<T: Send>() {}
+/// send::<fandhe_silicon_core::pipeline_cache::PipelineCacheHandle>();
+/// ```
+///
+/// 参照もスレッドの間で共有できない。
+///
+/// ```compile_fail,E0277
+/// fn sync<T: Sync>() {}
+/// sync::<fandhe_silicon_core::pipeline_cache::PipelineCacheHandle>();
+/// ```
+pub struct PipelineCacheHandle {
+    device_id: u64,
+    inner: Box<dyn Any>,
+}
+
+impl PipelineCacheHandle {
+    /// 背後実装が、作った device の識別子と自分の物から値を作る。
+    #[doc(hidden)]
+    pub fn __backend_new<T: Any>(device_id: u64, inner: T) -> Self {
+        Self {
+            device_id,
+            inner: Box::new(inner),
+        }
+    }
+
+    /// 作った device の識別子。
+    #[doc(hidden)]
+    pub fn __backend_device_id(&self) -> u64 {
+        self.device_id
+    }
+
+    /// 背後実装が中身を型を指定して借りる。型が違えば `None`。
+    #[doc(hidden)]
+    pub fn __backend_contents<T: Any>(&self) -> Option<&T> {
+        self.inner.downcast_ref::<T>()
+    }
+}
+
+impl fmt::Debug for PipelineCacheHandle {
+    /// 中身は出さない。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PipelineCacheHandle(..)")
+    }
+}
+
+/// `ComputeOps::create_pipeline_reported` に添える指定。
+///
+/// ```
+/// use fandhe_silicon_core::pipeline_cache::{PipelineCacheHandle, PipelineCreationOptions};
+///
+/// fn with_cache(cache: &PipelineCacheHandle) -> PipelineCreationOptions<'_> {
+///     let mut options = PipelineCreationOptions::new();
+///     options.cache = Some(cache);
+///     options
+/// }
+/// assert!(PipelineCreationOptions::new().cache.is_none());
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct PipelineCreationOptions<'a> {
+    /// 使う入れ物。`None` なら入れ物を使わずに作る。
+    pub cache: Option<&'a PipelineCacheHandle>,
+}
+
+impl PipelineCreationOptions<'_> {
+    /// 入れ物を使わない指定を作る。
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// パイプラインの作成の報告。`ComputeOps::create_pipeline_reported` がハンドルと一緒に返す。
+///
+/// ```
+/// let report = fandhe_silicon_core::pipeline_cache::CreationReport::new();
+/// assert_eq!((report.duration_ns, report.cache_hit), (None, None));
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CreationReport {
+    /// 作成にかかった時間（ナノ秒）。背後実装が報告しなければ `None`。
+    pub duration_ns: Option<u64>,
+    /// 入れ物の中の物を使って作れたか。背後実装が報告しなければ `None`。
+    pub cache_hit: Option<bool>,
+}
+
+impl CreationReport {
+    /// 報告の無い値を作る。
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// パイプラインのキャッシュの操作。`Device::pipeline_caches` が返す。
+pub trait PipelineCacheOps {
+    /// 空の入れ物を作る。
+    ///
+    /// 入れ物を作れない背後実装は `Unsupported` を返す。
+    fn create_cache(
+        &self,
+        desc: &PipelineCacheDescriptor<'_>,
+    ) -> Result<PipelineCacheHandle, ContractError>;
+
+    /// 入れ物の中身を、封筒の付いたバイト列にして返す。
+    ///
+    /// - 別の device の入れ物は、下位の API を呼ばずに `DeviceMismatch`。
+    /// - 取り出す間は入れ物を占有する。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::pipeline_cache::{
+    ///     PipelineCacheHandle, PipelineCacheOps, PipelineCreationOptions,
+    /// };
+    /// fn read(ops: &dyn PipelineCacheOps, cache: &mut PipelineCacheHandle) {
+    ///     let mut options = PipelineCreationOptions::new();
+    ///     options.cache = Some(cache);
+    ///     let _ = ops.pipeline_cache_data(cache);
+    ///     let _ = options.cache;
+    /// }
+    /// ```
+    fn pipeline_cache_data(
+        &self,
+        cache: &mut PipelineCacheHandle,
+    ) -> Result<Vec<u8>, ContractError>;
+}
 
 /// パイプラインのキャッシュのバイト列を断った理由。`ContractError::PipelineCacheRejected` が運ぶ。
 ///

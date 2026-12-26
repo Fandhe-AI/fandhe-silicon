@@ -1,4 +1,4 @@
-//! `ScopedDevice` の計算・テクスチャ・計測・外部連携・ネイティブの操作（TASK-140 のポインタ）。
+//! `ScopedDevice` の計算・テクスチャ・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作（TASK-140 のポインタ）。
 //!
 //! 各操作は中の device の同じ名前の method を 1 回だけ呼ぶ。`Result` を返す操作は `run` を通り、
 //! 中の口が無くなっていれば `Unsupported` を返す。`Result` を返さない操作は中へ渡すだけで、口が無ければ何も返さない・何もしない。
@@ -17,7 +17,7 @@ use crate::execution::{
 };
 #[cfg(feature = "ext-interop")]
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
-use crate::feature_key::FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS;
+use crate::feature_key::{FEATURE_PIPELINE_CACHE, FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS};
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
@@ -29,6 +29,10 @@ use crate::memory::BufferUsage;
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest};
 use crate::pipeline_build::PipelineBuild;
+use crate::pipeline_cache::{
+    CreationReport, PipelineCacheDescriptor, PipelineCacheHandle, PipelineCacheOps,
+    PipelineCreationOptions,
+};
 use crate::pipeline_compile_info::{
     PIPELINE_COMPILE_INFO, PIPELINE_OCCUPANCY, PipelineCompileInfo,
 };
@@ -169,6 +173,35 @@ impl ComputeOps for ScopedDevice {
                 }
             },
             |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_pipeline_reported(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &PipelineCreationOptions<'_>,
+    ) -> Result<(PipelineHandle, CreationReport), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("cache", u64::from(options.cache.is_some())),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_reported",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_reported", &input)?;
+                if options.cache.is_some() {
+                    self.gate("create_pipeline_reported", FEATURE_PIPELINE_CACHE)?;
+                }
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_reported(input, layout, options),
+                    None => Err(self.unsupported("create_pipeline_reported")),
+                }
+            },
+            |(v, _)| vec![("id", v.__backend_id())],
         )
     }
 
@@ -329,6 +362,44 @@ impl TextureOps for ScopedDevice {
                 None => Err(self.unsupported("create_sampler")),
             },
             |v| vec![("id", v.__backend_id())],
+        )
+    }
+}
+
+impl PipelineCacheOps for ScopedDevice {
+    fn create_cache(
+        &self,
+        desc: &PipelineCacheDescriptor<'_>,
+    ) -> Result<PipelineCacheHandle, ContractError> {
+        self.run(
+            "pipeline_caches.create_cache",
+            self.fields(Vec::new),
+            |d| {
+                self.gate("create_cache", FEATURE_PIPELINE_CACHE)?;
+                match d.pipeline_caches() {
+                    Some(ops) => ops.create_cache(desc),
+                    None => Err(self.unsupported("create_cache")),
+                }
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn pipeline_cache_data(
+        &self,
+        cache: &mut PipelineCacheHandle,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.run(
+            "pipeline_caches.pipeline_cache_data",
+            self.fields(Vec::new),
+            |d| {
+                self.gate("pipeline_cache_data", FEATURE_PIPELINE_CACHE)?;
+                match d.pipeline_caches() {
+                    Some(ops) => ops.pipeline_cache_data(cache),
+                    None => Err(self.unsupported("pipeline_cache_data")),
+                }
+            },
+            |v| vec![("bytes", v.len() as u64)],
         )
     }
 }

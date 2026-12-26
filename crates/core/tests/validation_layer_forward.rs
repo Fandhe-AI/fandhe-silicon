@@ -134,6 +134,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_some());
     assert!(device.textures().is_some());
     assert!(device.query_sets().is_some());
+    assert!(device.pipeline_caches().is_some());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_some());
     #[cfg(feature = "native-blocking-wait")]
@@ -146,6 +147,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_none());
     assert!(device.textures().is_none());
     assert!(device.query_sets().is_none());
+    assert!(device.pipeline_caches().is_none());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_none());
     #[cfg(feature = "native-blocking-wait")]
@@ -393,12 +395,15 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 16] = [
+    const OTHER_PORTS: [&str; 19] = [
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
         "create_pipeline_with_requirements",
         "create_pipeline_checked_with_requirements",
+        "create_pipeline_reported",
+        "create_cache",
+        "pipeline_cache_data",
         "compile_diagnostics",
         "begin_create_pipeline",
         "pipeline_compile_info",

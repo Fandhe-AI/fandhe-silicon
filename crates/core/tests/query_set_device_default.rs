@@ -1,4 +1,4 @@
-//! `Device::query_sets` の既定が `None` であることを別の crate から固定する公開テスト（TASK-609）。
+//! `Device::query_sets`（TASK-609）と `Device::pipeline_caches`（TASK-506）の既定が `None` であることを別の crate から固定する公開テスト。
 //!
 //! 試験用のダミーの device はこのファイルの中だけにあり、公開 API ではない。
 
@@ -221,4 +221,13 @@ fn query_sets_defaults_to_none() {
         ownership: DeviceOwnership::ProductIndependent,
     };
     assert!(d.query_sets().is_none());
+}
+
+#[test]
+fn pipeline_caches_defaults_to_none() {
+    let d = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    assert!(d.pipeline_caches().is_none());
 }
