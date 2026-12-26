@@ -213,9 +213,13 @@ fn unselected_does_not_call_arm() {
 #[test]
 fn invalid_selection_does_not_echo_value() {
     let long = "x".repeat(65);
-    let mut values: Vec<OsString> = vec!["".into(), "secret-cell".into(), long.into()];
+    let values: Vec<OsString> = vec!["".into(), "secret-cell".into(), long.into()];
     #[cfg(unix)]
-    values.push(std::os::unix::ffi::OsStringExt::from_vec(vec![0xff, b'z']));
+    let values = {
+        let mut values = values;
+        values.push(std::os::unix::ffi::OsStringExt::from_vec(vec![0xff, b'z']));
+        values
+    };
     for value in values {
         let e =
             run_perf_selected_from_lookup(only_cell(value), PerfBuild::Release, never).unwrap_err();
