@@ -163,6 +163,7 @@ mod resource_report_device_tests;
 mod texture;
 
 use self::ptx_entries::{EntryLookup, lookup_entry};
+use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -637,11 +638,7 @@ fn check_request(req: &DeviceRequest) -> Result<Option<Arc<CudaContext>>, Contra
         }
     }
     match &req.ownership {
-        DeviceOwnership::ProductIndependent => Ok(None),
-        DeviceOwnership::Shared => Err(ContractError::Unsupported {
-            op: "request(DeviceOwnership::Shared)",
-            backend: BACKEND,
-        }),
+        DeviceOwnership::ProductIndependent | DeviceOwnership::Shared => Ok(None),
         DeviceOwnership::Imported { native } => {
             adopt_payload(native, |ctx: &Arc<CudaContext>| ctx.is_event_tracking()).map(Some)
         }
@@ -906,9 +903,25 @@ fn driver_library_present() -> bool {
 /// 要求を検査し、ドライバが読めて版が `MIN_DRIVER_VERSION` 以上なら、device 0 の context（`Imported` なら渡された context）の上に
 /// stream を作り、`CudaDevice` を包んで返す。
 /// 基準の event の作成・記録・同期の失敗は `BackendFailure`（`op` は `record_event`）、それ以外は `DeviceUnavailable`。
+/// `Shared` なら、呼んだスレッドの表にある、生きていてロストしていない device を使い回し、無ければ作って表に置く。
 /// `CudaDeviceProvider::request` から呼ばれる。
 fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
-    open_device(req).map(|d| fandhe_silicon_core::scoped_device::__backend_scoped(Box::new(d)))
+    let device: Box<dyn Device> = if matches!(req.ownership, DeviceOwnership::Shared) {
+        // 合わない要求を、表の device で通さない。
+        check_request(&req)?;
+        let shared = SHARED_DEVICES.with(|table| {
+            table.get_or_create(req.profile, CudaDevice::is_lost, || open_device(req))
+        })?;
+        Box::new(SharedDevice::new(shared))
+    } else {
+        Box::new(open_device(req)?)
+    };
+    Ok(fandhe_silicon_core::scoped_device::__backend_scoped(device))
+}
+
+thread_local! {
+    /// `request` を呼んだスレッドごとの、`Shared` の device の表。差し込みの provider は使わない。
+    static SHARED_DEVICES: SharedTable<CudaDevice> = const { SharedTable::new() };
 }
 
 /// `request_device` の本体。具体の型 `CudaDevice` を返し、device の要る試験がこれを呼ぶ。
@@ -1536,10 +1549,16 @@ fn capture_cuda_probe(
 }
 /// CUDA の背後実装の `DeviceProvider`。
 ///
-/// `request` は、背後実装が CUDA でない・`Graphics`・`CpuOnly` を `InvalidCombination` で、
-/// `Shared` を `Unsupported` で拒む。検査を通った後は device を作り、ドライバが
-/// 読めない・対応する CUDA の版が 12.6 より古い・context や属性の取得に失敗したときは `DeviceUnavailable` を返す。
+/// `request` は、背後実装が CUDA でない・`Graphics`・`CpuOnly` を `InvalidCombination` で拒む。
+/// 検査を通った後は device を作り、ドライバが読めない・対応する CUDA の版が 12.6 より古い・context や属性の取得に
+/// 失敗したときは `DeviceUnavailable` を返す。
 /// ホストメモリのマップの可否の属性の読み取りの失敗は `request` を失敗させず、その機能の `query` を `S0` にする。
+///
+/// # `Shared`
+///
+/// 同じスレッドが同じ `profile` で得た `Shared` の device が残っていれば、それを分け合う値を返す。片方のバッファはもう片方でも使え、
+/// `errors()` も同じものになる。1 つを落とすか `destroy` しても残りは使え、最後の 1 つで device を片づける。全部を手放した後と、
+/// device がロストした後の要求は、新しい device を作る。別のスレッドの `Shared`・`ProductIndependent`・`Imported` とは分け合わない。
 ///
 /// # `Imported`
 ///

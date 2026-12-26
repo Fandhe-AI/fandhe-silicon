@@ -24,7 +24,6 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -- | ---- | ------ |
 | 1 | 背後実装が CUDA でない | `InvalidCombination` |
 | 2 | `Graphics`・`CpuOnly` | `InvalidCombination` |
-| 3 | `Shared` | `Unsupported { backend: Cuda, .. }` |
 | 3 | `Imported` の中身が受けるものでない（[cuda-device-ownership](cuda-device-ownership.md)） | `InvalidCombination` |
 
 - 背後実装と profile の拒否は、所有形態の拒否より先に見る
