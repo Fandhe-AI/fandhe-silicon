@@ -264,6 +264,59 @@ check_scan "removing a leaked secret is allowed" 0
 new_repo; stage leaked.txt "x = ${token}"; git commit -q -m "chore: leak"; git rm -q leaked.txt
 check_scan "deleting a file with a secret is allowed" 0
 
+# ---------------------------------------------------------------- secret-scan: --files（渡したファイルの全部の行）
+# check_files <説明> <期待する終了コード> <期待する標準出力（完全一致）> <ファイル>...
+check_files() {
+  local desc="$1" want="$2" want_out="$3" rc=0 out
+  shift 3
+  LC_ALL="${utf8_locale}" "${HOOK_BASH}" "${SECRET_SCAN}" "$@" > "${work_dir}/out" 2> "${work_dir}/err" || rc=$?
+  out="$(cat "${work_dir}/out")"
+  if [ "${rc}" -ne "${want}" ] || [ "${out}" != "${want_out}" ]; then
+    fail "secret-scan --files: ${desc}" "expected exit ${want}, got ${rc}" "output: ${out}"
+    return 0
+  fi
+  pass "secret-scan --files: ${desc}"
+}
+
+files_dir="${work_dir}/files"
+mkdir -p "${files_dir}"
+cd "${files_dir}"
+printf '%s\n' "hello" "see https://example.com/path" > clean.txt
+printf '%s\n' "keep" "x = ${token}" "keep" "${password_line}" > dirty.txt
+printf '%s\n%s' "keep" "${dsn_line}" > no-newline.txt
+printf 'caf\xe9 %s\n' "${token}" > latin1.txt
+: > empty.txt
+check_files "clean files" 0 "" --files clean.txt empty.txt
+check_files "reports the file number and every line" 1 $'2\t2\n2\t4' --files clean.txt dirty.txt
+check_files "last line without a newline" 1 $'1\t2' --files no-newline.txt
+check_files "(b) token on a non-UTF-8 line" 1 $'1\t1' --files latin1.txt
+check_files "missing file is not a pass" 2 "" --files clean.txt missing.txt
+check_files "directory is not a pass" 2 "" --files "${files_dir}"
+check_files "--files without a path" 2 "" --files
+check_files "unknown option" 2 "" --staged clean.txt
+
+# 読めないファイルは 2（root は権限を無視して読めるため、読める環境では流さない）
+printf '%s\n' "hello" > unreadable.txt
+chmod 000 unreadable.txt
+if [ -r unreadable.txt ]; then
+  echo "# skip: secret-scan --files: unreadable file (permissions are ignored for this user)"
+else
+  check_files "unreadable file is not a pass" 2 "" --files dirty.txt unreadable.txt
+  if [[ "$(cat "${work_dir}/err")" == *unreadable.txt* ]]; then
+    fail "secret-scan --files: path is not printed for an unreadable file" "stderr contains the path"
+  else
+    pass "secret-scan --files: path is not printed for an unreadable file"
+  fi
+fi
+
+# 開けるが読み取りで失敗する入力は 2（/proc がある環境だけ）
+if [ -f /proc/self/mem ] && ! cat /proc/self/mem > /dev/null 2>&1; then
+  check_files "(a) read error after other files is not a pass" 2 "" --files dirty.txt /proc/self/mem
+  check_files "(a) read error is not reported as a detection" 2 "" --files /proc/self/mem
+else
+  echo "# skip: secret-scan --files: read error (no /proc/self/mem)"
+fi
+
 # ---------------------------------------------------------------- secret-scan: 検査エラー（fail-closed）
 # (e) git の失敗を「対象なし」として合格させない
 new_repo; stage .env "A=1"

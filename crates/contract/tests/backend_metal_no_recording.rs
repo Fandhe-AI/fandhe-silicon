@@ -1141,6 +1141,15 @@ fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
+/// `Wgsl` の診断は、ロストの照らしの後に `wgsl_diagnostics` の値をそのまま返し、変換の口とコンパイルに進まない。
+#[test]
+fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
+    let expected = "self.check_not_lost()?;ifletPipelineInput::Wgsl{source,entry_point,}=input\
+                    {returnwgsl_diagnostics(source,entry_point,layout,self);}\
+                    let(source,entry_point)=classify_for_diagnostics(&input)?;";
+    assert_eq!(compact_code().matches(expected).count(), 1);
+}
+
 /// WGSL から作ったパイプラインの投入の照らしは、作る操作が表へ渡し、dispatch の記録の 1 つの本体が記録の前に呼ぶ。
 #[test]
 fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {
