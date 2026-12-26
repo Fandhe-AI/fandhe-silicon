@@ -56,7 +56,36 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 使う操作
 
-`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
+`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える（次の節）。描画の下位の API は呼ばない（ロストの確認は fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
+
+## 描画の記録（TASK-873）
+
+`draw_ex` は、インデックスなしの描画 1 回分（パイプライン・頂点バッファ・頂点の数・頂点の段の定数）を記録先の項目に足して `Ok(())` を返す。描画の下位の API は呼ばない（1 行目のロストの確認は fence の状態を取得することがある）。`draw` は定数なしの `draw_ex` と同じ。1 つの記録先に何回でも足せる。記録先が表から外れると、描画の内容も消える。
+
+照らす順と返す値。上の行から順に照らし、当たった行の値を返す。`op` は `draw` か `draw_ex`。失敗したときは何も覚えず、記録先は使える。
+
+| 順 | 照らすもの | 返す値 |
+| -- | ---------- | ------ |
+| 1 | device のロストの後 | `DeviceLost { generation }` |
+| 2 | 契約の crate の単体試験のほかのビルド | `Unsupported { op, backend: Vulkan }` |
+| 3 | 記録先・パイプライン・頂点バッファの device の識別子 | `DeviceMismatch` |
+| 4 | 記録先が持つ拒否の値 | その値 |
+| 5 | 記録先が表に無い | `InvalidArgument` |
+| 6 | パイプラインが描画の表に無い | `InvalidArgument` |
+| 7 | 頂点バッファの世代・表・大きさ（解放済みを含む） | `InvalidArgument` |
+| 8 | 頂点バッファの用途に `STORAGE` が無い | `InvalidArgument` |
+| 9 | 定数を渡した順に 1 件ずつ。`slot` が 30 を超える・0・前の件と同じ・長さ 0・長さが 4 の倍数でない | `InvalidArgument` |
+| 10 | 定数の長さの合計が 64 バイトを超える | `InvalidArgument` |
+| 11 | 定数の合計が、シェーダーの使うバイト数より少ない | `InvalidArgument` |
+| 12 | 頂点の数 × 1 頂点について読むバイト数が、頂点バッファの長さを超える | `InvalidArgument` |
+| 13 | 色の描画先の形式が `Rgba8Unorm` でない | `InvalidArgument` |
+| 14 | 深度の描画先の有無が、パイプラインの深度の有無と違う | `InvalidArgument` |
+| 15 | 開いている全部の記録先で、そのパイプラインが使う別々の頂点バッファが 32 を超える | `CapacityExceeded { op, backend: Vulkan, capacity: 32 }` |
+
+- 定数は `slot` の昇順に並べて連結し、push constant の offset 0 からの値として持つ。`BindingLayout` の `slots` とは照らさない。
+- 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、12 行目が、頂点バッファを超える読みを止める。1 頂点について読むバイト数は、門の表の行が持つ（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。
+- 15 行目は、使っている組をもう一度描くときは当たらない。
+- 描画の後に頂点バッファを解放しても、記録は残る。
 
 ## device に触らない試験
 
@@ -74,6 +103,12 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `a_depth_clear_value_outside_zero_to_one_is_rejected` | 0・1・-0.0 は通り、範囲のすぐ外・無限大・NaN は `InvalidArgument` |
 | `the_table_issues_ids_from_one_and_never_wraps` | 識別子が 1 から続き、尽きたら表を変えずに `None` |
 | `a_dropped_encoder_leaves_the_table` | 捨てた記録先の項目だけが外れ、識別子を使い回さない。hook を外した記録先の項目は残る。表の持ち主を先に手放した後の記録先の破棄も通る |
+| `constants_are_joined_in_slot_order` | 定数を `slot` の昇順に連結した値と長さ |
+| `malformed_constants_are_rejected_in_argument_order` | 定数の形の 8 通りの拒否の文と、当たる順 |
+| `vertex_count_and_constant_bytes_are_bounded_by_the_shader` | 定数の不足と、頂点の数の上端（長さちょうどは通り、1 バイト足りなければ断る） |
+| `the_target_formats_must_match_the_pipeline` | 色の形式と深度の有無の違いの拒否 |
+| `the_vertex_buffer_needs_the_storage_usage` | `STORAGE` の無い用途の拒否 |
+| `a_pipeline_holds_at_most_the_capacity_of_vertex_buffers` | 上限を記録先をまたいで数えること・使っている組は足せること・記録先が外れると数が消えること |
 
 描画先の表が大きさと深度の設定を返すことは、`backend_vulkan::graphics` の `created_targets_enter_the_table_with_consecutive_ids` が見る。
 
@@ -83,7 +118,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder::device_tests -- --ignored --test-threads=1
 ```
 
-`#[ignore]` の付いた 8 本。どれも公開の口から記録先を作り、画素は見ない。
+`#[ignore]` の付いた 11 本。どれも公開の口から記録先を作り、画素は見ない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -95,6 +130,11 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | `rejected_draws_record_nothing_and_leave_the_encoder_usable` | 別の device の値・拒否の値を持つ記録先・表に無い値・世代の違うバッファ・用途・定数・頂点の数・深度の有無の違いで失敗し、何も覚えず、記録先は使える。前の照らしの失敗が先に返る |
 | `draw_stops_at_the_vertex_buffer_capacity_of_a_pipeline` | 1 つのパイプラインが使う別々の頂点バッファが上限を超えると `CapacityExceeded`。使っている組は足せる |
 | `after_a_simulated_loss_draw_and_draw_ex_return_device_lost` | 模擬のロストの後は、`draw`・`draw_ex` が `DeviceLost` を返し、何も覚えない（feature `fault-injection`） |
+| `a_recorded_draw_survives_freeing_its_vertex_buffer` | 描画の後に頂点バッファを解放しても、覚えた内容は残る |
+| `draw_checks_the_constants_and_the_color_format_in_order` | 解放済みのバッファ、定数の形と長さの超過、色の描画先の形式の違い、深度を持たないパイプラインを深度つきの記録先に渡す形と、それらが当たる順。何も覚えない |
+| `a_pipeline_capacity_is_shared_by_open_encoders` | 上限を開いた記録先をまたいで数え、記録先を捨てると数が減る。深度の違いは上限より先に返る |
+
+公開の口の製品のビルドでの値は、`crates/contract/tests/backend_vulkan_render_pipeline.rs` の `draws_are_unsupported_outside_unit_tests`（`draw`・`draw_ex` が `Unsupported`）と `a_draw_after_the_loss_returns_device_lost`（模擬のロストの後は `DeviceLost`。feature `fault-injection`）が見る。門の分岐の位置は `tests/backend_vulkan_render_pipeline_gate.rs` の `draw_recording_gate_precedes_every_lookup` が見る。
 
 ## 完了の条件の確かめ（6/6）
 
