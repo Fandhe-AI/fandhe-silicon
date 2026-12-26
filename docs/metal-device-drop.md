@@ -185,3 +185,17 @@ ok: 2 public API document(s) checked, no blocking-wait names, pipeline input ok,
 | ------ | --------------- | -------------- |
 | 「`Drop` の待ちと記録先の破棄（1/4）」の順の表 | 1 から始まる → feature `fault-injection` のビルドでは、1 の前に積んだ試験用の門を全部開ける（所在は [metal-fault-gate](metal-fault-gate.md)） | `grep -n 'impl Drop for MetalDevice' -A12 crates/contract/src/backend_metal.rs` |
 | 「明示の破棄（2/4）」の順の表の 2 | 投入済みの列を全部待つ → feature `fault-injection` のビルドでは、積んだ試験用の門を全部開けてから、投入済みの列を全部待つ | `grep -n 'let wait = |d: &Self|' -A4 crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（TASK-189 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、明示の破棄で待っている完了の callback に渡す値の、この変更の後の値。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「明示の破棄（2/4）」の順の表の 1、`Drop` との表の callback の値 | `Lost` → `Cancelled`。破棄の前にロストしていれば `Lost`。どちらも登録の全部に 1 回ずつで、投入の状態を見ない（完了していてまだ呼ばれていない登録も同じ） | `destroying_cancels_every_registration_whatever_its_state`・`destroying_after_a_loss_gives_lost_to_every_registration`（`mod teardown_tests`。どの OS でも流れる） |
+| 同じ順の表の 1 の関数の名前 | `Submissions::take_all_lost` → `Submissions::take_all_for_destroy` | 同上 |
+| 「明示の破棄（2/4）」の試験の表の `take_all_lost_returns_every_registration_as_lost_and_empties_the_table` | 1 本 → 上の 2 本に分けた | 同上 |
+| 「device の要る試験（3/4）」の `destroying_right_after_on_complete_calls_it_once` | 値は `Lost` → `Cancelled` | 同じ試験 |
+| 「device の要る試験（3/4）」の直下の本数 | 足した 2 本: 完了していてまだ呼ばれていない callback が `Cancelled` を 1 回、ロストした device の表に残った callback が `Lost` を 1 回受ける | `destroying_cancels_a_completed_but_undelivered_callback`・`destroying_a_lost_device_gives_lost_to_a_callback_left_in_the_table` |
+
+- `Drop` の値、待っている読み戻しに渡す `DeviceLost`、ロストの通知の `Destroyed` は変わらない

@@ -216,6 +216,7 @@ pub trait MemoryOps {
     ///
     /// 数えるのは、`free` と `destroy` が手放しを遅らせたバッファの合計で、回収の点で外れるまで数える。
     /// 投入が終わった後も外れるまでは数え、数えを読んでも外れない。
+    /// Vulkan の背後実装は、`GraphicsOps::destroy_offscreen_target` が手放しを遅らせた描画先も足す。
     fn pending_release_count(&self) -> Option<u64> {
         None
     }

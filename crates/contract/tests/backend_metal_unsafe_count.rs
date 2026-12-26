@@ -13,14 +13,24 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_metal.rs",
         source: include_str!("../src/backend_metal.rs"),
         expected: UnsafeCounts {
-            block: 29,
+            block: 30,
             func: 3,
             ..UnsafeCounts::ZERO
         },
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/indirect_dispatch_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/resource_report_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/resource_report_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/indirect_dispatch.rs",
+        source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
         expected: UnsafeCounts::ZERO,
     },
 ];
