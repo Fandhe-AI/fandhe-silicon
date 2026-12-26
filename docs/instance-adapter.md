@@ -176,6 +176,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | -------- | ------- |
 | `Device::external_interop`（口が `None` になる）・`submit_exportable` の `exportable` が真の呼び出し・`BufferUsage::EXPORTABLE` の確保 | `cap:EXTERNAL_INTEROP` |
 | `Wgsl`・`WgslWithOptions` のほかの `PipelineInput` を渡す生成・検査・鍵の操作（`pipeline_cache_key` は `None`、`accepted_pipeline_inputs` からは除く） | `feature:PASSTHROUGH_SHADERS` |
+| `PipelineCacheOps::create_cache`・`pipeline_cache_data` と、入れ物を渡した `ComputeOps::create_pipeline_reported` | `feature:PIPELINE_CACHE` |
 | `BufferUsage::BLAS_INPUT`・`TLAS_INPUT` の確保 | `feature:EXPERIMENTAL_RAY_QUERY` |
 | `QuerySetOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_ENCODERS` |
 | `GraphicsOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_PASSES` |

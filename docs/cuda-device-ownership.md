@@ -7,9 +7,21 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 | 項目 | 事実 |
 | ---- | ---- |
-| 実装 | `crates/contract/src/backend_cuda.rs` の `check_request`・`adopt_payload`・`open_device_with` と `impl Drop for CudaDevice` |
+| 実装 | `crates/contract/src/backend_cuda.rs` の `check_request`・`adopt_payload`・`request_device`・`open_device_with` と `impl Drop for CudaDevice`。`Shared` の表と、分け合う device の値は `crates/contract/src/shared_device.rs` |
 | cfg | feature `backend-cuda` かつ `not(target_arch = "wasm32")` |
 | 契約の文 | `CudaDeviceProvider` の rustdoc |
+
+## `Shared`
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 表 | `request` を呼んだスレッドごとに `SHARED_DEVICES` を持つ。`profile` ごとの場所に device への弱い参照を 1 つ持ち、device を生かし続けない |
+| 使い回す device | 同じスレッド・同じ `profile` で、生きていてロストしていないもの |
+| 新しく作るとき | 場所が空、全部を手放した後、ロストの後。作成に失敗したら場所は変わらない |
+| 分け合わない相手 | 別のスレッドの `Shared`・`ProductIndependent`・`Imported`。これらは表に入らない |
+| 返す値 | `ownership()` は `Shared`。どの口も同じ device に委ねるので、バッファも `errors()` も同じものになる |
+| `destroy` と `Drop` | 最後の 1 つで device を片づける。それより前は参照を手放すだけ |
+| 差し込みの入口 | `CudaNvrtcMissingProvider`・`CudaNvrtcVersionFailsProvider` は表を使わず、毎回新しい device を作る |
 
 ## `Imported`
 
@@ -44,14 +56,26 @@ device に触らないもの:
 | `a_payload_of_another_type_is_refused_without_asking_it` | 型が違えば、event の記録の有無を聞かずに拒む |
 | `a_payload_that_stopped_event_tracking_is_refused` | 記録を止めたものは拒み、参照を残さない |
 | `a_refused_payload_does_not_reach_the_driver` | 拒む中身は driver の確かめに届かない。合わないプロファイルは中身より先に拒む |
+| `a_shared_request_passes_the_checks_and_reaches_the_injected_failure`（`backend_cuda_fault.rs`） | `Shared` は検査を通り、device の作成へ進む |
+| `the_same_value_is_given_until_every_holder_is_gone`（`shared_device.rs` の `tests`。下の 7 つも同じ） | 生きている間は同じ値を返し、全部落ちた後は作り直す |
+| `each_profile_has_its_own_value` | `profile` が違えば別の値 |
+| `a_profile_without_a_place_is_made_every_time` | 分け合わない `profile` は毎回作る |
+| `a_lost_value_is_replaced` | ロストした値は使い回さない |
+| `a_failed_creation_leaves_the_place_as_it_was` | 作成の失敗はそのまま返り、場所は変わらない |
+| `the_table_is_not_borrowed_while_a_value_is_made` | 作成の中から同じ表を使える |
+| `only_the_last_destroy_reaches_the_shared_device` | `destroy` は最後の 1 つだけが中の device に届く |
+| `the_shared_device_is_dropped_with_the_last_holder` | 最後の 1 つを落とせば中の device が 1 回だけ落ちる |
+| `every_declared_method_reaches_the_shared_device`（`crates/contract/tests/shared_device_forward.rs`） | `Capabilities` と `Device` の全部の口が中の device に委ねられている |
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_request
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_fault
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib imported_payload_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib shared_device
+cargo test -p fandhe-silicon-contract --test shared_device_forward
 ```
 
-device の要るものは `crates/contract/tests/backend_cuda_imported.rs`（feature `backend-cuda`）に置く。どれも `#[ignore = "requires a CUDA device"]` を付けていて、`--ignored` を付けたときだけ走る。
+device の要るものは `crates/contract/tests/backend_cuda_imported.rs` と `backend_cuda_shared.rs`（feature `backend-cuda`）に置く。どれも `#[ignore = "requires a CUDA device"]` を付けていて、`--ignored` を付けたときだけ走る。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -62,3 +86,9 @@ device の要るものは `crates/contract/tests/backend_cuda_imported.rs`（fea
 | `devices_on_one_given_context_do_not_share` | 同じ context の 2 つの `Imported` と `ProductIndependent` は世代が違い、互いのバッファが `DeviceMismatch` |
 | `a_failure_left_before_the_request_fails_it_once` | 残った失敗で `request` が 1 回だけ `DeviceUnavailable` になる |
 | `a_failure_of_the_given_side_is_returned_by_the_next_operation` | 残った失敗を次の `upload` が返し、その次は通る |
+| `two_shared_requests_share_one_device_and_its_buffers`（ここから `backend_cuda_shared.rs`） | 同じスレッドの 2 回の `Shared` は世代と `errors()` が同じで、互いのバッファを読める |
+| `the_rest_stay_usable_until_the_last_one_is_gone` | 片方を落としても `destroy` しても残りが使え、全部を手放した後は新しい device になる |
+| `a_live_shared_device_does_not_answer_a_mismatched_request` | 分け合う device が生きていても、背後実装の合わない要求は `InvalidCombination` |
+| `shared_devices_stay_apart_from_the_other_ownerships` | `ProductIndependent`・`Imported` とは世代が違い、互いのバッファが `DeviceMismatch` |
+| `another_thread_shares_its_own_device` | 別のスレッドの `Shared` は別の device |
+| `a_lost_shared_device_is_not_given_again`（feature `fault-injection`） | ロストはもう片方にも見え、次の要求は新しい device になる |

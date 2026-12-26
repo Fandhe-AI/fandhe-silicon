@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 署名: `fn errors(&self) -> &ErrorRouter`。既定の本体は無く、必須の method
 - 動き: 部品 `ErrorRouter`（[error-scope](error-scope.md)）への参照を返すだけ。範囲の開始・口の登録・取り出しは返った参照から行う
 - 操作が返したエラーを範囲へ写すのは実装する側。試験用の `StubDevice` は部品を欄に持つだけで、操作の失敗を範囲へ入れない（3 種類の範囲を開いたまま別の device の handle への `upload` を失敗させると、呼び手に `Err` が返り、3 つの範囲の `pop` は `Ok(None)`）
-- device どうしは部品を共有しない（Metal の `Shared` は「背後実装の provider が返す device」の節）。片方で開いた範囲へ、他方に渡したエラーは入らない
+- device どうしは部品を共有しない（Metal・CUDA の `Shared` は「背後実装の provider が返す device」の節）。片方で開いた範囲へ、他方に渡したエラーは入らない
 - 範囲を開いたままの `destroy()` は、借用が残るので E0505 で拒まれる（`compile_fail` の doctest）
 
 ## wasm32 での `StubDevice`
@@ -30,7 +30,7 @@ make wasm-verify
 ## device を包む型
 
 - 所在: `crates/core/src/scoped_device.rs`。module は `#[doc(hidden)] pub`、型は非公開。届く口は `__backend_scoped(Box<dyn Device>) -> Box<dyn Device>`（包む）、`__backend_scoped_with_trace(Box<dyn Device>, Option<TraceRecording>) -> Box<dyn Device>`（記録を付けて包む）、`__backend_with_flags(Box<dyn Device>, InstanceFlags) -> Box<dyn Device>`（旗を持たせる。`STRICT_WEBGPU_COMPLIANCE` が無ければそのまま返す）と `__backend_unscoped(&dyn Device) -> &dyn Device`（外側の 1 段を外す。包みでなければそのまま返す）だけ
-- 動き: `MemoryOps`・`CommandQueue`・`Capabilities` の method を、中の device の同じ method へ 1 回ずつ渡す。`fault_hooks`・`artifact_hooks` などの口は、中の口をそのまま返す（計算・テクスチャ・計測・外部連携・ネイティブ・描画の口は下の節のとおり包みを返す）。ただし `STRICT_WEBGPU_COMPLIANCE` を持たせた包みは、WebGPU に無い操作と値を中の device を呼ばずに拒む（`allocate`・`submit_exportable` の一部の呼び出しと、下の節の操作と口の一部）
+- 動き: `MemoryOps`・`CommandQueue`・`Capabilities` の method を、中の device の同じ method へ 1 回ずつ渡す。`fault_hooks`・`artifact_hooks` などの口は、中の口をそのまま返す（計算・テクスチャ・計測・パイプラインのキャッシュ・外部連携・ネイティブ・描画の口は下の節のとおり包みを返す）。ただし `STRICT_WEBGPU_COMPLIANCE` を持たせた包みは、WebGPU に無い操作と値を中の device を呼ばずに拒む（`allocate`・`submit_exportable` の一部の呼び出しと、下の節の操作と口の一部）
 - `Result` を返す操作が `Err` を返すと、呼び手へ値を変えずに返し、同じ値の複製を中の device の `errors()` の範囲へ入れる。種類は `ErrorFilter::of` で引く
 - 包んだ device の具体型は `as_custom` で取り出せない。`__backend_unscoped` を通すと取り出せる
 - 包んだ device の `destroy()` は中の device の `destroy()` を呼ぶ
@@ -44,10 +44,10 @@ cargo test -p fandhe-silicon-core --test scoped_device_strict
 cargo test -p fandhe-silicon-core --test scoped_device_strict --all-features
 ```
 
-## 計算・テクスチャ・計測・外部連携・ネイティブの操作の転送
+## 計算・テクスチャ・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作の転送
 
-- 所在: `crates/core/src/scoped_device/ops.rs`。`ComputeOps`・`TextureOps`・`QuerySetOps` と、feature `ext-interop` の `ExternalInterop`、feature `native-blocking-wait` の `NativeKernelOps` を、包む型が実装する（TASK-140）
-- 口: 上の 5 つの口（`compute`・`textures`・`query_sets`・`external_interop`・`native_kernels`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みの `external_interop` は、中の口によらず `None` を返す
+- 所在: `crates/core/src/scoped_device/ops.rs`。`ComputeOps`・`TextureOps`・`QuerySetOps`・`PipelineCacheOps` と、feature `ext-interop` の `ExternalInterop`、feature `native-blocking-wait` の `NativeKernelOps` を、包む型が実装する（TASK-140）
+- 口: 上の 6 つの口（`compute`・`textures`・`query_sets`・`pipeline_caches`・`external_interop`・`native_kernels`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みの `external_interop` は、中の口によらず `None` を返す
 - 転送: 各操作は、中の device の口から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ method も包みが転送する。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みが拒む呼び出しは、中の method を呼ばない
 - `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
 - 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`Result` を返さない操作は panic せず、`compute_extension_values` は `ComputeExtensionValues::new()`、`pipeline_cache_key` は `None` を返し、`destroy_texture`・`destroy_view`・`QuerySetOps::destroy` は何もしない
@@ -116,6 +116,7 @@ cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 - 包む所: `MetalDeviceProvider::request`・`VulkanDeviceProvider::request`（`crates/contract/src/backend_metal.rs`・`backend_vulkan.rs`）と、`crates/contract/src/backend_cuda.rs` の `request_device`（`CudaDeviceProvider::request` が呼ぶ）・`injected_nvrtc_provider!` の `request` が、作った device を `__backend_scoped` に渡して返す（TASK-140）
 - 包まない所: feature `fault-injection` の `MetalDefaultDeviceNoneProvider` に、合う中身の `Imported` を渡したとき。差し込みは当たらず、渡された device を使う device が包まれずに返る
 - Metal の `Shared`: 返す device は、同じ `MetalDevice` を持つどうしで `errors()` の部品も同じになる（`SharedMetalDevice::errors` が中の device の部品を返す）
+- CUDA の `Shared`: 同じ `CudaDevice` を持つどうしで `errors()` の部品も同じになる（`SharedDevice::errors` が中の device の部品を返す）
 - ネイティブの口: feature `native-handles` の `native_device_objects`・`buffer_from_native`・`texture_from_native` は、`__backend_unscoped` を通した device を `as_custom` で照らす
 - 具体型: provider の戻りを `as_custom` で具体型へ戻すときは、先に `__backend_unscoped` を通す
 - 試験: `crates/contract/tests/scoped_provider_wiring.rs` が、上の包む所と外す所をソースの字句で確かめる。device には触れない
