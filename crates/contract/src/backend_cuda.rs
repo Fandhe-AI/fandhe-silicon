@@ -22,8 +22,8 @@
 //! 一覧の上限は件数と大きさの合計で、入れられないバッファは解放する。新規の確保は全バイトを 0 にし終えてから返す。
 //! `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積み、投入（`submit`・`submit_many`）が
 //! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに最後に使った投入の番号を付け、
-//! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・
-//! `wait_blocking`（feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
+//! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・`poll_device`・
+//! `wait_blocking`・`wait_device`（この 2 つは feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
 //! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
 //! （TASK-624・TASK-606）。
 //!
@@ -79,10 +79,10 @@
 //! 解放しない（TASK-342）。
 //!
 //! `download_async` は、読むバッファを最後に使った投入が未完了なら、登録して待たずに戻る。登録した読み戻しは `submit`・
-//! `submit_many`・`poll`・`on_complete`・`allocate`・`wait_blocking` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
+//! `submit_many`・`poll`・`on_complete`・`allocate`・`wait_blocking`・`poll_device`・`wait_device` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
 //! 待つ投入が無ければ、登録せずに `download_blocking` と同じ流れで device の stream の転送と同期まで呼び出しの中で終え、callback を
 //! 1 回呼ぶ（範囲が空なら空の成功を 1 回）。この場合は待つ。同じ stream に積まれたほかの投入の完了も待つ。登録した読み戻しだけが、駆動の点で device ごとの別の stream へ積む転送で配達される。
-//! `wait_blocking` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
+//! `wait_blocking`・`wait_device` は期限なしのときだけ積んだ転送の完了を待ち、期限つきは完了したものだけを配る。
 //! ロストと明示の破棄は、登録した読み戻しと積んだ転送の callback を `DeviceLost` で 1 回ずつ配達し、バッファの印を外す。
 //! device の `Drop` は、同期を確かめたら登録した読み戻しを駆動の点と同じ判定で配る（完了は device の stream で読んで成功、待つ投入の失敗は
 //! `BackendFailure`、残りは `DeviceLost`）。確かめられないときと積んだ転送は `DeviceLost`。
@@ -8325,10 +8325,10 @@ impl MemoryOps for CudaDevice {
 
     /// 最後に使った投入が未完了なら、読み戻しを登録して待たずに戻る。
     ///
-    /// 登録した読み戻しは、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`allocate`・`wait_blocking`（feature
-    /// `native-blocking-wait` の下）の中で投入の終端が分かった時に、device ごとの別の stream へ転送を積んで戻る。積んだ転送の
+    /// 登録した読み戻しは、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`allocate`・`poll_device`・`wait_blocking`・
+    /// `wait_device`（`wait_blocking` と `wait_device` は feature `native-blocking-wait` の下）の中で投入の終端が分かった時に、device ごとの別の stream へ転送を積んで戻る。積んだ転送の
     /// 完了はこれらの呼び出しが問い合わせ、完了が分かった呼び出しを行ったスレッドで callback を 1 回呼ぶ。期限なしの
-    /// `wait_blocking` だけは積んだ転送の完了を待ち、期限つきは完了したものだけを配る。配達までの間、そのバッファを使う
+    /// `wait_blocking`・`wait_device` だけは積んだ転送の完了を待ち、期限つきは完了したものだけを配る。配達までの間、そのバッファを使う
     /// `upload`・`submit`・`submit_many` は `InvalidArgument` で拒まれ、ほかの読み戻しは拒まれない。
     ///
     /// 待つ投入が無い（最後に使った投入が無い・完了・失敗で終端）場合は、登録せずに `download_blocking` と同じ流れで device の
@@ -8370,8 +8370,8 @@ impl MemoryOps for CudaDevice {
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
     ///
     /// コピー・クリア・dispatch の束縛で最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
-    /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、
-    /// 完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
+    /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
+    /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
     ///
     /// そのバッファの `download_async` が配達を待っていれば、取り消して `free` の中で callback を `InvalidArgument` で 1 回呼ぶ
@@ -9202,7 +9202,7 @@ impl CommandQueue for CudaDevice {
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
     ///
     /// 終端ならこの呼び出しの中で呼ぶ。未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`allocate`・
-    /// `wait_blocking`（feature `native-blocking-wait` の下）のどれかの中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。
+    /// `poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは feature `native-blocking-wait` の下）のどれかの中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
         let _deliver = self.lost_delivery();
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
