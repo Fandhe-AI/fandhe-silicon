@@ -175,3 +175,12 @@ $ gh run view 44992911282 --job 137117677731 --log | grep -oE 'test [a-z_:]*(des
 | -- | ---- | ----- |
 | 1/2 | 明示の破棄と理由を指定した模擬のロストの通知の device の要る試験を足す | #4166 |
 | 2/2 | 完了の条件の確かめ | #4167 |
+
+## 今の値の補い（TASK-191 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、明示の破棄で待っている完了の callback に渡す値を替えた後の値（説明は [cuda-device-drop](cuda-device-drop.md)）。
+
+| 表の行 | 前の値 → 今の値 |
+| ------ | --------------- |
+| 「通知の理由の device の要る試験（1/2）」の `destroy_notifies_destroyed_once_after_the_gated_completion_callback` | 完了の callback の `Lost` → `Cancelled`。ロストの通知の `Destroyed` と、受けた列の順は同じ |
+| `lost_reason_device_tests` の本数 | 2 本 → 4 本 |
