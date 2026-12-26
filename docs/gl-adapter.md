@@ -1,7 +1,7 @@
-# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604）
+# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604・TASK-2608）
 
 GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
-対応は TASK-2596・TASK-2603・TASK-2604（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2596・TASK-2603・TASK-2604・TASK-2608（private spec 側の記録に従う。ポインタのみ）。
 
 ## adapter の列挙
 
@@ -67,6 +67,21 @@ adapter を出すと決めた後に、`GL_RENDERER`・`GL_VENDOR`・`GL_VERSION`
 | ほかの欄 | `Unavailable(NoSource)` | `the_name_and_the_driver_info_are_the_strings_as_they_are` |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::info`。
+
+## sRGB のクリアの判定
+
+`crates/contract/src/backend_gl/clear.rs` の `dialect` にある（TASK-2608 のポインタ）。`#![forbid(unsafe_code)]`。
+sRGB のテクスチャを、GL の clear の代わりにシェーダーでクリアするかを列挙のときに決め、結果を adapter が持つ。
+
+| 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
+| ---- | ---- | ---- |
+| 当たる `GL_RENDERER` | 小文字にした文字列に `mesa` と `intel` の両方を含み、空白・`(`・`)` で区切った語に、3 文字で最後が `l` の語（`skl` など）がある | `srgb_is_cleared_by_a_shader_for_the_affected_renderers` |
+| 当たったときの値 | クリアのシェーダーの言語の版。デスクトップの context は GLSL 3.30、GLES の context は GLSL ES 3.00 | 同上 |
+| 利用者が作った context | どの `GL_RENDERER` でも GL の clear を使う | 同上 |
+| `GL_RENDERER` が読めないとき | null なら GL の clear を使う | `an_unreadable_renderer_is_not_affected` |
+
+- `GL_RENDERER` は「情報の読み方」で読んだ値を使い、問い合わせを足さない
+- `SharedContext::new` が作る値は、いつも基盤が作った context として扱う。利用者が作った context の値を作るのは試験だけ
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
 

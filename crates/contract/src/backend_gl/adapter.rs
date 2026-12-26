@@ -15,6 +15,7 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
+use super::clear::{self, Dialect};
 use super::context::{MarkSource, SharedContext};
 use super::device::GlDevice;
 use super::info;
@@ -57,9 +58,11 @@ impl GlPart {
         let gl = self.context.enter()?;
         let read = examine(&gl).map(|context| (info::read(&gl), context));
         drop(gl);
-        Ok(read.map(|(info, context)| {
+        Ok(read.map(|((info, renderer), context)| {
+            let external = self.context.is_external();
             Arc::new(GlAdapter {
                 info,
+                srgb_clear: clear::dialect(external, &renderer, context.context),
                 context,
                 part: self,
             })
@@ -83,6 +86,8 @@ struct GlAdapter {
     info: AdapterInfo,
     /// context とシェーダー言語の版。
     context: Supported,
+    /// sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。GL の clear でよければ `None`。
+    srgb_clear: Option<Dialect>,
     /// 部品と、その口を生かす。
     part: Arc<GlPart>,
 }
@@ -247,6 +252,91 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// `renderer` を返す context を列挙して、sRGB のクリアの判定を読む。
+    fn srgb_clear(
+        renderer: &'static str,
+        version: &'static str,
+        make: fn(SharedContext) -> SharedContext,
+    ) -> Option<Dialect> {
+        let source = marks(Simulation::new(), Some(version));
+        let source = Arc::new(SimulatedMarks {
+            simulation: Simulation::new(),
+            values: GlValues {
+                renderer: Some(renderer),
+                ..source.values
+            },
+        });
+        let context = make(SharedContext::new(source));
+        let adapter = Arc::new(GlPart { context }).adapter();
+        adapter.unwrap().unwrap().srgb_clear
+    }
+
+    // GL-57
+    #[test]
+    fn srgb_is_cleared_by_a_shader_for_the_affected_renderers() {
+        for (renderer, affected) in [
+            ("Mesa Intel(R) HD Graphics 520 (SKL GT2)", true),
+            ("Mesa DRI Intel(R) UHD Graphics 620 (Kabylake KBL)", true),
+            ("MESA INTEL CFL", true),
+            ("skl intel mesa", true),
+            // 前後の区切りは、空白と 2 つの括弧。
+            ("mesa intel(skl", true),
+            ("mesa intel)skl", true),
+            ("mesa (skl)intel", true),
+            ("mesa intel/skl", false),
+            ("mesa intel-skl", false),
+            ("mesa intel skl,", false),
+            // 語が 1 つ足りない。
+            ("Intel(R) HD Graphics 520 (SKL GT2)", false),
+            ("Mesa HD Graphics 520 (SKL GT2)", false),
+            ("Mesa Intel(R) HD Graphics 520", false),
+            // 3 文字でないか、最後が `l` でない。
+            ("mesa intel kl", false),
+            ("mesa intel sskl", false),
+            ("mesa intel sklt", false),
+            ("mesa intel slk", false),
+            ("mesa intel lsk", false),
+            ("Mesa Intel(R) HD Graphics 5500 (BDW GT2)", false),
+            // 数えるのはバイトではなく文字。
+            ("mesa intel ééL", true),
+            ("mesa intel él", false),
+            ("", false),
+        ] {
+            for (version, dialect) in [
+                ("3.3.0", Dialect::Glsl330),
+                ("4.6.0", Dialect::Glsl330),
+                ("OpenGL ES 3.0", Dialect::GlslEs300),
+                ("OpenGL ES 3.2", Dialect::GlslEs300),
+            ] {
+                assert_eq!(
+                    srgb_clear(renderer, version, |context| context),
+                    affected.then_some(dialect),
+                    "{renderer:?} {version}"
+                );
+                // 利用者が作った context では、どの語でも GL の clear を使う。
+                let external = srgb_clear(renderer, version, SharedContext::made_by_user);
+                assert_eq!(external, None, "{renderer:?} {version}");
+            }
+        }
+    }
+
+    // GL-57
+    #[test]
+    fn an_unreadable_renderer_is_not_affected() {
+        // 3 回目の文字列の問い合わせが `GL_RENDERER`。
+        let simulation = Simulation::new().failing(GET_STRING, When::Nth(3), 0x0502);
+        let source = Arc::new(SimulatedMarks {
+            simulation,
+            values: GlValues {
+                renderer: Some("mesa intel skl"),
+                ..SAMPLE.gl
+            },
+        });
+        let adapter = part(&source).adapter().unwrap().unwrap();
+        assert_eq!(adapter.srgb_clear, None);
+        assert_eq!(source.simulation.unused_failures(), []);
     }
 
     // GL-47・GL-48
