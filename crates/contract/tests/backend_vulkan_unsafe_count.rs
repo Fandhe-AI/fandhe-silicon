@@ -65,6 +65,14 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/render_submit.rs",
+        source: include_str!("../src/backend_vulkan/render_submit.rs"),
+        expected: UnsafeCounts {
+            block: 12,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/sampler.rs",
         source: include_str!("../src/backend_vulkan/sampler.rs"),
         expected: UnsafeCounts {

@@ -1,7 +1,8 @@
 //! Vulkan の背後実装の描画の口（`GraphicsOps`）。feature `graphics` で有効になる。
 //!
 //! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄と、描画パイプラインの作成（本体は
-//! `render_pipeline`）と、記録先の作成と `draw`・`draw_ex` の記録（本体は `render_encoder`）を行う。ほかの描画の操作と投入・写しは、引数を見ずに `Unsupported` を返す。
+//! `render_pipeline`）と、記録先の作成と `draw`・`draw_ex` の記録（本体は `render_encoder`）と、記録の投入（本体は `render_submit`）を行う。
+//! ほかの描画の操作と写しは、引数を見ずに `Unsupported` を返す。
 //!
 //! 描画先は 2 次元・1 mip・1 層・1 サンプルの image と、それだけに結び付けた `DEVICE_LOCAL` のメモリと、全体を指す view の組。
 //! 表はバッファの表と同じ錠（`Buffers` の `targets`）の中に置き、`maxMemoryAllocationCount` の照らしはバッファの確保と同じ判定を使う。
@@ -26,6 +27,7 @@ use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
 use super::render_encoder::{DEFAULT_CLEAR_COLOR, EncoderRequest, TargetFacts};
+use super::render_submit::TargetView;
 use super::{
     BACKEND, Buffers, MemoryTable, PendingReleases, ReleaseStep, VulkanDevice, plan_release,
     remove_issued, unsupported,
@@ -91,6 +93,30 @@ impl TargetTable {
             .get(&id)
             .filter(|entry| entry.generation == generation)
             .map(|entry| entry.facts)
+    }
+
+    /// 払い出しの世代と識別子の組の描画先の、image・view・大きさ。組が表に無ければ `None`。
+    pub(super) fn view(&self, generation: u64, id: u64) -> Option<TargetView> {
+        let entry = self.map.get(&id).filter(|e| e.generation == generation)?;
+        Some(TargetView {
+            image: entry.raw.image,
+            view: entry.raw.view,
+            width: entry.facts.width,
+            height: entry.facts.height,
+        })
+    }
+
+    /// 最後に使った投入の通し番号。
+    #[cfg(test)]
+    pub(super) fn last_submission(&self, id: u64) -> Option<u64> {
+        self.map.get(&id)?.last_submission
+    }
+
+    /// 投入が通った後に、描画先へ最後に使った投入の通し番号を付ける。
+    pub(super) fn mark_submitted(&mut self, id: u64, sequence: u64) {
+        if let Some(entry) = self.map.get_mut(&id) {
+            entry.last_submission = Some(sequence);
+        }
     }
 
     /// 続いた `count` 個の識別子を払い出し、最初の値を返す。尽きたら `None` で、表を変えない。
@@ -1080,13 +1106,17 @@ impl GraphicsOps for VulkanDevice {
         Err(unsupported("begin_pipeline_statistics_query"))
     }
 
-    /// 何も投入せず `Unsupported` を返す。値で受けた記録先はここで破棄し、記録先の表の項目も外れる。
+    /// 記録した描画を投入し、完了を待たずに印を返す。描画が無ければ、描画先を消去するだけの投入になる。
+    ///
+    /// ロストの後は `DeviceLost`、契約の crate の単体試験のほかのビルドは `Unsupported`、別の device の記録先は
+    /// `DeviceMismatch`、拒否の値を持つ記録先はその値、空でない `wait` と、投入の前に解放した頂点バッファ・破棄した描画先は
+    /// `InvalidArgument`。失敗したときは何も投入しない。値で受けた記録先は、成否によらずここで破棄する。
     fn submit_render(
         &self,
-        _encoder: RenderEncoder,
-        _wait: &[ImportedSemaphoreHandle],
+        encoder: RenderEncoder,
+        wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(unsupported("submit_render"))
+        self.submit_render_encoder(&encoder, wait)
     }
 
     fn copy_target_to_buffer(

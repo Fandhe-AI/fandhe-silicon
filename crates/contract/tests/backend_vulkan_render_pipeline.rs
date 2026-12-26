@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の描画パイプラインの生成（TASK-871 のポインタ）と描画の呼び出し（TASK-873 のポインタ）の確認。
+//! Vulkan の背後実装の描画パイプラインの生成（TASK-871 のポインタ）と描画の呼び出し（TASK-873 のポインタ）と投入（TASK-874 のポインタ）の確認。
 //!
 //! 入力の種類・`BindingLayout` の拒否、照らしを通った入力の値、模擬のロストの後の値を、公開の口だけで確かめる。
 //! どの試験も device に触るので、`--ignored` のときだけ走る。
@@ -213,6 +213,43 @@ fn accepted_shapes_are_unsupported_through_both_entry_points() {
         Ok(target) => ops.destroy_offscreen_target(target),
         Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
     }
+}
+
+/// 単体試験のほかのビルドでは、`submit_render` は記録先を照らす前に `Unsupported`、模擬のロストの後は `DeviceLost` を返す。
+/// 渡した記録先が破棄されるので、描画先はその場で手放せる。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn submission_is_unsupported_outside_unit_tests() {
+    let device = new_device();
+    let other = new_device();
+    let ops = graphics(device.as_ref());
+    let target = match ops.create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm) {
+        Ok(target) => target,
+        Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
+    };
+    let encoder = ops.create_render_encoder(&target);
+    let foreign = graphics(other.as_ref()).create_render_encoder(&target);
+    for encoder in [encoder, foreign] {
+        assert_eq!(
+            ops.submit_render(encoder, &[]).err(),
+            Some(unsupported("submit_render"))
+        );
+    }
+    let encoder = ops.create_render_encoder(&target);
+    ops.destroy_offscreen_target(target);
+    assert_eq!(device.memory().pending_release_count(), Some(0));
+    if let Err(e) = inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    ) {
+        panic!("loss must be injected: {e:?}");
+    }
+    assert_eq!(
+        ops.submit_render(encoder, &[]).err(),
+        Some(ContractError::DeviceLost {
+            generation: device.generation()
+        })
+    );
 }
 
 /// 単体試験のほかのビルドでは、`draw`・`draw_ex` は引数を照らす前に `Unsupported` を返す。
