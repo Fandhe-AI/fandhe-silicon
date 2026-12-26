@@ -17,6 +17,7 @@ fn change(added: &[u64], removed: &[u64]) -> ResidencyChange {
 fn filled() -> (ResidencyLedger, u64) {
     let mut ledger = ResidencyLedger::new();
     let set = ledger.create_set().unwrap();
+    assert_eq!(set, 1);
     ledger.add(set, 1, 100).unwrap();
     ledger.add(set, 2, 50).unwrap();
     assert_eq!(ledger.commit(set), Ok(change(&[1, 2], &[])));
@@ -75,11 +76,16 @@ fn a_resource_in_two_sets_is_counted_once() {
 fn a_size_that_does_not_match_is_rejected() {
     let (mut ledger, set) = filled();
     assert!(is_invalid(ledger.add(set, 1, 101)));
-    // どの集合にも入っていない資源の大きさは残らない。
+    // 確定した中身に残る間は、外す変更を保留しても前の大きさを覚えている。
     ledger.remove(set, 1).unwrap();
     assert!(is_invalid(ledger.add(set, 1, 101)));
+    // どの集合にも入っていない資源の大きさは残らない。
     ledger.commit(set).unwrap();
     assert_eq!(ledger.add(set, 1, 101), Ok(()));
+    // 保留にだけ入れていた資源は、外した時点で大きさを忘れる。
+    ledger.add(set, 3, 7).unwrap();
+    ledger.remove(set, 3).unwrap();
+    assert_eq!(ledger.add(set, 3, 8), Ok(()));
 }
 
 #[test]

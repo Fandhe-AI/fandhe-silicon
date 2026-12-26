@@ -63,9 +63,11 @@ impl ResidencyLedger {
 
     /// 集合を帳簿から外す。無ければ `false`。
     pub fn release_set(&mut self, set: u64) -> bool {
-        let known = self.sets.remove(&set).is_some();
-        self.drop_unused_sizes();
-        known
+        let Some(entry) = self.sets.remove(&set) else {
+            return false;
+        };
+        self.drop_unused_sizes(entry.committed.union(&entry.next).copied());
+        true
     }
 
     /// `byte_len` バイトの資源を足す変更を保留する。既に入っている資源なら何も変えない。
@@ -86,7 +88,7 @@ impl ResidencyLedger {
     pub fn remove(&mut self, set: u64, resource: u64) -> Result<(), ContractError> {
         let entry = self.sets.get_mut(&set).ok_or_else(unknown_set)?;
         entry.next.remove(&resource);
-        self.drop_unused_sizes();
+        self.drop_unused_sizes([resource]);
         Ok(())
     }
 
@@ -106,7 +108,7 @@ impl ResidencyLedger {
         if let Some(entry) = self.sets.get_mut(&set) {
             entry.committed.clone_from(&entry.next);
         }
-        self.drop_unused_sizes();
+        self.drop_unused_sizes(change.removed.iter().copied());
         Ok(change)
     }
 
@@ -191,13 +193,17 @@ impl ResidencyLedger {
             .ok_or_else(|| invalid("residency set sizes overflow"))
     }
 
-    /// どの集合にも入っていない資源の大きさを捨てる。
-    fn drop_unused_sizes(&mut self) {
-        let sets = &self.sets;
-        self.sizes.retain(|resource, _| {
-            sets.values()
-                .any(|e| e.committed.contains(resource) || e.next.contains(resource))
-        });
+    /// 渡した資源のうち、どの集合にも入っていないものの大きさを捨てる。
+    fn drop_unused_sizes(&mut self, resources: impl IntoIterator<Item = u64>) {
+        for resource in resources {
+            let used = self
+                .sets
+                .values()
+                .any(|e| e.committed.contains(&resource) || e.next.contains(&resource));
+            if !used {
+                self.sizes.remove(&resource);
+            }
+        }
     }
 }
 
