@@ -239,12 +239,20 @@ impl MemoryReport {
     }
 
     /// 予算の、全部の heap の和。
+    ///
+    /// 1 つでも `QueryFailed` があれば `QueryFailed`、無くて `Unsupported` があれば `Unsupported`。
+    /// heap の並びが空のときは `QueryFailed`。読めた値の和が `u64` に入らないときも、
+    /// `Unsupported` の有無に依らず `QueryFailed`。
     #[must_use]
     pub fn total_budget(&self) -> MemoryValue {
         total(self.heaps.iter().map(HeapReport::budget))
     }
 
     /// 使用量の、全部の heap の和。
+    ///
+    /// 1 つでも `QueryFailed` があれば `QueryFailed`、無くて `Unsupported` があれば `Unsupported`。
+    /// heap の並びが空のときは `QueryFailed`。読めた値の和が `u64` に入らないときも、
+    /// `Unsupported` の有無に依らず `QueryFailed`。
     #[must_use]
     pub fn total_usage(&self) -> MemoryValue {
         total(self.heaps.iter().map(HeapReport::usage))
