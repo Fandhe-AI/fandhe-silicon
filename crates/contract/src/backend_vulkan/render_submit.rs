@@ -1209,7 +1209,12 @@ mod device_tests {
         assert_eq!(device.draw(&mut next, &pipeline, &within[0], 3), Ok(()));
         assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
         let start = Instant::now();
-        while device.draw(&mut next, &pipeline, over, 3) == full {
+        // 回収前の容量超過だけを再試行し、ほかの失敗はここで落とす。
+        loop {
+            match device.draw(&mut next, &pipeline, over, 3) {
+                Ok(()) => break,
+                failed => assert_eq!(failed, full),
+            }
             assert!(start.elapsed() < Duration::from_secs(30), "never reclaimed");
             std::thread::sleep(Duration::from_millis(1));
         }
