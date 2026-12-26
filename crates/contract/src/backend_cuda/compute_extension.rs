@@ -73,7 +73,7 @@ static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 3] = [
     FeatureRow {
         feature: WORKGROUP_CLUSTER,
         rule: ExtensionRule::MinComputeCapability { major: 9, minor: 0 },
-        source: "PTX ISA 9.5: 9.7.15.3 barrier.cluster",
+        source: "PTX ISA 9.5: 9.7.15, barrier.cluster",
     },
     FeatureRow {
         feature: CLUSTER_LAUNCH_CONTROL,
@@ -81,7 +81,7 @@ static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 3] = [
             major: 10,
             minor: 0,
         },
-        source: "PTX ISA 9.5: 9.7.15.18 clusterlaunchcontrol.try_cancel",
+        source: "PTX ISA 9.5: 9.7.15, clusterlaunchcontrol.try_cancel",
     },
 ];
 
