@@ -384,6 +384,22 @@ pub fn as_custom<T: Device>(device: &dyn Device) -> Option<&T> {
     any.downcast_ref::<T>()
 }
 
+/// 型を消した借用 `native` を型 `T` として `read` に 1 回だけ渡し、`read` の戻り値を返す。
+///
+/// 背後実装が中身を型を消した借用で見せる口で、利用者が型を指定して読むのに使う（TASK-542 のポインタ）。
+/// 中身の型が `T` でなければ、`read` を呼ばずに `None` を返す。
+///
+/// ```
+/// use fandhe_silicon_core::device::read_native;
+///
+/// let native: &dyn std::any::Any = &7_u32;
+/// assert_eq!(read_native(native, |n: &u32| n + 1), Some(8));
+/// assert_eq!(read_native(native, |n: &u64| n + 1), None);
+/// ```
+pub fn read_native<T: Any, R>(native: &dyn Any, read: impl FnOnce(&T) -> R) -> Option<R> {
+    native.downcast_ref::<T>().map(read)
+}
+
 /// `DeviceRequest` から device を作る入口。背後実装が実装する。
 ///
 /// 上・下-2 が背後実装の型を選んで `request` を呼ぶ。対応する項目のポインタ: DEV-67・DEV-68、TASK-265。

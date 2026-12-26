@@ -246,6 +246,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口） |
 | `docs/artifact-cache-check.md` | 成果物キャッシュの照合（TASK-483）の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・利用者が与える保存・読み込みの口・完了の条件の確かめ（TASK-1701 の 3/3） |
 | `docs/pipeline-cache-name.md` | device の識別の値の型とキャッシュの保存先の名前を作る関数（TASK-1683）の所在・動き・対応する試験・確かめ方 |
+| `docs/pipeline-cache-object.md` | パイプラインのキャッシュのバイト列の封筒と断る理由の型（TASK-506）の所在・封筒の並び・試験 |
 | `docs/pipeline-cache-key.md` | 成果物のキャッシュキーの口（TASK-501）の所在と、本リポの現状の事実・キャッシュキーの口の既定（1/4）・Metal のキャッシュキー（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/pipeline-input-kinds.md` | パイプライン生成の入力の種類の型・受け付ける種類の集合・背後実装ごとの表・関門・device の問合せ（TASK-1706）の所在と、表の値・関門の返し・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/shader-runtime-checks.md` | 実行時の検査の指定と選択つきの WGSL の入力（TASK-1684）の所在と、本リポの現状の事実・型と作成の答え（1/2）・完了の条件の確かめ（2/2） |
@@ -497,6 +498,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-submission-state.md` | CUDA の背後実装の投入状態と資源の寿命（TASK-347）の所在と、本リポの現状の事実・投入状態と資源の寿命の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-cudac-flow.md` | CUDA の背後実装の `CudaC` の入力のフローの投入（TASK-525）の所在と、本リポの現状の事実・`CudaC` の入力のフローの device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-native-kernels.md` | CUDA の N のカーネル 4 入口と投入（TASK-952）の所在・入口と束縛・動き・確かめ方・G のカーネル 4 入口（2/4）・出力の形の試験（3/4）・完了の条件の確かめ（4/4）・照らした結果（8 入口） |
+| `docs/native-function.md` | 作ったパイプラインの中身を利用者に見せる口（TASK-542）の所在と動き・背後実装によらない部品（2/4） |
 | `docs/cuda-native-ptx-search.md` | CUDA の N・G の 8 入口の PTX の検索の対応表と期待の判定（TASK-956）の所在・対応表・判定・結果の行・試験（2/4）・NVRTC が出した PTX を検索する device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/cuda-cudac-options.md` | CUDA の背後実装のオプション付きの CUDA C（TASK-526）の所在と、本リポの現状の事実・渡す列・キー・拒否の値・試験・確かめ方・段 |
 | `docs/cuda-cudac-defines.md` | CUDA C の入力の定数の定義（TASK-1679）の所在と、本リポの現状の事実・渡す列・値の字句・拒否の値・試験・確かめ方・段 |

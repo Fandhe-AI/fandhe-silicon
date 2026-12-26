@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の描画パイプラインの生成の確認（TASK-871 のポインタ）。
+//! Vulkan の背後実装の描画パイプラインの生成（TASK-871 のポインタ）と描画の呼び出し（TASK-873 のポインタ）の確認。
 //!
 //! 入力の種類・`BindingLayout` の拒否、照らしを通った入力の値、模擬のロストの後の値を、公開の口だけで確かめる。
 //! どの試験も device に触るので、`--ignored` のときだけ走る。
@@ -12,10 +12,11 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::execution::{
     BindingLayout, CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions,
-    MslMathMode, PipelineInput,
+    MslMathMode, PipelineHandle, PipelineInput,
 };
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::graphics::{DepthFormat, GraphicsOps, PixelFormat};
+use fandhe_silicon_core::memory::BufferUsage;
 
 /// 入口 `k` が何もしない compute の SPIR-V。
 const SPIRV_WORDS: [u32; 34] = [
@@ -212,6 +213,64 @@ fn accepted_shapes_are_unsupported_through_both_entry_points() {
         Ok(target) => ops.destroy_offscreen_target(target),
         Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
     }
+}
+
+/// 単体試験のほかのビルドでは、`draw`・`draw_ex` は引数を照らす前に `Unsupported` を返す。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn draws_are_unsupported_outside_unit_tests() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let target = match ops.create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm) {
+        Ok(target) => target,
+        Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
+    };
+    let vertices = match device.memory().allocate(48, BufferUsage::STORAGE) {
+        Ok(buffer) => buffer,
+        Err(e) => panic!("allocate must succeed: {e:?}"),
+    };
+    let pipeline = PipelineHandle::__backend_new(1, 0);
+    let mut encoder = ops.create_render_encoder(&target);
+    assert_eq!(
+        ops.draw(&mut encoder, &pipeline, &vertices, 3),
+        Err(unsupported("draw"))
+    );
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &vertices, 3, &[]),
+        Err(unsupported("draw_ex"))
+    );
+}
+
+/// 単体試験のほかのビルドでも、模擬のロストの後の `draw`・`draw_ex` は `DeviceLost`。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_draw_after_the_loss_returns_device_lost() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let target = match ops.create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm) {
+        Ok(target) => target,
+        Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
+    };
+    let vertices = match device.memory().allocate(48, BufferUsage::STORAGE) {
+        Ok(buffer) => buffer,
+        Err(e) => panic!("allocate must succeed: {e:?}"),
+    };
+    let pipeline = PipelineHandle::__backend_new(1, 0);
+    let mut encoder = ops.create_render_encoder(&target);
+    if let Err(e) = inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    ) {
+        panic!("loss must be injected: {e:?}");
+    }
+    let lost = Err(ContractError::DeviceLost {
+        generation: device.generation(),
+    });
+    assert_eq!(ops.draw(&mut encoder, &pipeline, &vertices, 3), lost);
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &vertices, 3, &[]),
+        lost
+    );
 }
 
 /// `SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種は段の名前を持つ拒否で、`Wgsl` は `Unsupported`。両方の段が悪いときは頂点。
