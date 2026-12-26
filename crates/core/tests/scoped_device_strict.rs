@@ -38,6 +38,14 @@ const GATED_OPS: &[(&str, &str)] = &[
     // 表の行は cluster の大きさを付けて呼ぶ。
     ("dispatch_with_attributes", "dispatch_with_attributes"),
     ("QuerySetOps::write_timestamp", "write_timestamp"),
+    ("create_residency_set", "create_residency_set"),
+    ("residency_set_add", "residency_set_add"),
+    ("residency_set_remove", "residency_set_remove"),
+    ("residency_set_commit", "residency_set_commit"),
+    ("set_residency_priority", "set_residency_priority"),
+    ("set_residency_limit", "set_residency_limit"),
+    // 表の行は、空でない集合の列を渡す。
+    ("submit_with_residency_sets", "submit_with_residency_sets"),
     #[cfg(feature = "graphics")]
     ("GraphicsOps::write_timestamp", "write_timestamp"),
     // 表の行は `exportable` を立てて呼ぶ。
@@ -483,4 +491,16 @@ fn the_flag_keeps_a_single_wrapper() {
     let (inner, _, _) = Counted::new(None);
     let open = __backend_with_flags(Box::new(inner), InstanceFlags::DEBUG);
     assert!(as_custom::<Counted>(&*open).is_some());
+}
+
+#[test]
+fn strict_accepts_a_submission_without_residency_sets() {
+    let (device, ops) = flagged(STRICT);
+    let commands = vec![device.queue().create_encoder()];
+    ops.borrow_mut().clear();
+    let result = device
+        .queue()
+        .submit_with_residency_sets(commands, &[], &[], &[]);
+    assert_eq!(result.map(|t| t.sequence), Ok(105));
+    assert_eq!(*ops.borrow(), vec!["submit_with_residency_sets"]);
 }

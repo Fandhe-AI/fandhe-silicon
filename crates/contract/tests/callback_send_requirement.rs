@@ -84,6 +84,61 @@ impl MemoryOps for Stub {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    fn create_residency_set(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_residency_set",
+        })
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "residency_set_add",
+        })
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "residency_set_remove",
+        })
+    }
+
+    fn residency_set_commit(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "residency_set_commit",
+        })
+    }
+
+    fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {}
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: fandhe_silicon_core::memory::ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "set_residency_priority",
+        })
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "set_residency_limit",
+        })
+    }
 }
 
 impl CommandQueue for Stub {
@@ -122,6 +177,22 @@ impl CommandQueue for Stub {
         _wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(0, 0, 0))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        if residency_sets.is_empty() {
+            return self.submit_many(commands, after, wait);
+        }
+        Err(ContractError::Unsupported {
+            op: "submit_with_residency_sets",
+            backend: fandhe_silicon_core::capability::BackendKind::Cuda,
+        })
     }
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {

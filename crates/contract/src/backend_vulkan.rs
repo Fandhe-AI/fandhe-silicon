@@ -127,8 +127,8 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::{
     OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED, OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
@@ -4506,6 +4506,52 @@ impl MemoryOps for VulkanDevice {
     fn pending_release_count(&self) -> Option<u64> {
         Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
     }
+
+    /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
+    /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("create_residency_set"))
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("residency_set_add"))
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("residency_set_remove"))
+    }
+
+    fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("residency_set_commit"))
+    }
+
+    fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("set_residency_priority"))
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(unsupported("set_residency_limit"))
+    }
 }
 
 impl VulkanDevice {
@@ -5402,6 +5448,20 @@ impl CommandQueue for VulkanDevice {
             command.__backend_disarm_closer();
         }
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        if residency_sets.is_empty() {
+            return self.submit_many(commands, after, wait);
+        }
+        self.check_not_lost()?;
+        Err(unsupported("submit_with_residency_sets"))
     }
 
     /// 待たずに印の完了の状態を答える。

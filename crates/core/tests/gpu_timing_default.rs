@@ -3,6 +3,10 @@
 //! `gpu_timing` を上書きしない queue は、どの印を渡しても常に `GpuTiming::Unavailable` を返すことを固定する。
 //! 機材には触れない。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, GpuTiming, ImportedSemaphoreHandle, SubmitToken,
@@ -52,6 +56,8 @@ impl CommandQueue for Plain {
         drop(commands);
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         self.0

@@ -9,6 +9,11 @@
 //! - 上の組に入らない値（`InvalidCombination` など）も、各組の代表と区別できる
 //! - 入口が 2 つの型の全部の値で種類を返し、両方の型で同じ組が同じ種類になる
 
+#[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::{Arc, Mutex};
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId, LimitsTable};
@@ -547,6 +552,8 @@ mod via_command_queue {
                 backend: BackendKind::Metal,
             })
         }
+
+        residency_submit_stub!();
 
         fn poll(&self, _token: SubmitToken) -> CompletionState {
             CompletionState::Pending

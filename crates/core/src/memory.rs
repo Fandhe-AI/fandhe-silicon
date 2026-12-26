@@ -16,6 +16,7 @@
 //! 常駐の能力の鍵の定数と一覧（`RESIDENCY_CAPABILITY_KEYS`）も置く（TASK-1826 のポインタ）。
 //! バッファの置き場の値（`MemoryPlacement`）・置き場つきの確保の記述子（`AllocationDescriptor`）・組の検査の純粋関数と、
 //! 統合メモリの能力の鍵も置く（TASK-1814 のポインタ）。
+//! 常駐の集合のハンドル（`ResidencySetHandle`）と常駐の優先度の値（`ResidencyPriority`）も置く（TASK-1826 のポインタ）。
 
 mod alignment;
 mod buffer;
@@ -26,6 +27,7 @@ mod ops;
 mod placement;
 mod pool_range;
 mod range_set;
+mod residency;
 mod slice;
 mod usage_check;
 mod usage_mapping;
@@ -48,6 +50,7 @@ pub use mapped_range::{
 pub use ops::MemoryOps;
 pub use placement::{AllocationDescriptor, MemoryPlacement, validate_placement};
 pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange};
+pub use residency::{ResidencyPriority, ResidencySetHandle};
 pub use slice::BufferSlice;
 pub use usage_check::{UsageRole, validate_usage_for_role};
 pub use usage_mapping::BufferUsageKind;

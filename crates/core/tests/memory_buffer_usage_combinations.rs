@@ -5,6 +5,10 @@
 //! `allocate` が用途をハンドルへ渡すことの確かめは、この試験の範囲の外。
 //! feature なしで、公開のパスだけを使う。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -123,6 +127,8 @@ impl MemoryOps for PassThroughOps {
     fn free(&self, _buffer: BufferHandle) {}
 
     fn destroy(&self, _buffer: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 128 通りで `allocate` → `usage()` を照合し、渡した値と食い違った mask を返す。

@@ -1,5 +1,9 @@
 //! バッファ・メモリ操作の公開の型を、別の crate から作って呼べることの最小の確認（TASK-308 の 2/6）。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -103,6 +107,8 @@ impl MemoryOps for Stub {
     fn destroy(&self, buffer: BufferHandle) {
         self.store.borrow_mut().remove(&buffer.__backend_id());
     }
+
+    residency_ops_stub!();
 }
 
 #[test]

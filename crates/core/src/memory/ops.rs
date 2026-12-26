@@ -3,7 +3,7 @@
 //! 背後実装（下-1）が実装し、下-2・上が `&dyn MemoryOps` 越しに呼ぶ（TASK-308 のポインタ）。
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
-use super::{BufferHandle, BufferUsage};
+use super::{BufferHandle, BufferUsage, ResidencyPriority, ResidencySetHandle};
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
 
@@ -164,6 +164,53 @@ pub trait MemoryOps {
         offset: u64,
         size: u64,
     ) -> Result<(), ContractError>;
+
+    /// 常駐の集合を作る。
+    ///
+    /// 提供しない背後実装は `Unsupported { op: "create_residency_set", backend }` を返す。
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError>;
+
+    /// `set` に `buffer` を足す。
+    ///
+    /// 提供しない背後実装は `Unsupported { op: "residency_set_add", backend }` を返す。
+    fn residency_set_add(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError>;
+
+    /// `set` から `buffer` を外す。
+    ///
+    /// 提供しない背後実装は `Unsupported { op: "residency_set_remove", backend }` を返す。
+    fn residency_set_remove(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError>;
+
+    /// `set` に足した・外した変更を確定する。
+    ///
+    /// 提供しない背後実装は `Unsupported { op: "residency_set_commit", backend }` を返す。
+    fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError>;
+
+    /// `set` を解放する。値で受けるので、解放した集合はもう渡せない。
+    ///
+    /// 提供しない背後実装は何もしない。
+    fn release_residency_set(&self, set: ResidencySetHandle);
+
+    /// `buffer` の常駐の優先度を設定する。
+    ///
+    /// 提供しない背後実装は `Unsupported { op: "set_residency_priority", backend }` を返す。
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: ResidencyPriority,
+    ) -> Result<(), ContractError>;
+
+    /// 常駐の集合の中身の合計の上限をバイト数で設定する。`None` は上限なし。
+    ///
+    /// 提供しない背後実装は `None` にも `Unsupported { op: "set_residency_limit", backend }` を返す。
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError>;
 
     /// 解放待ちの個数。観測できない背後実装は既定の `None` を返す（MEM-82 のポインタ）。
     ///
