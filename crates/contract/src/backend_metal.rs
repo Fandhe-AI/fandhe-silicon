@@ -2296,6 +2296,11 @@ impl<G, C> Submissions<G, C> {
         }
     }
 
+    /// 回収していない通し番号を昇順で返す。終わって回収を待つだけの番号も含む。
+    fn unfinished_sequences(&self) -> Vec<u64> {
+        self.pending.keys().copied().collect()
+    }
+
     /// `sequence` がこの表の `submit` の返していない番号（0 と、次に払い出す番号以上）なら、最後に返した番号を返す。
     /// 返した番号なら `None`。表は変えない。
     #[cfg(any(test, feature = "native-blocking-wait"))]
@@ -21869,6 +21874,15 @@ mod imp {
             self.inner.artifact_hooks()
         }
 
+        fn poll_device(&self) -> CompletionStateEx {
+            self.inner.poll_device()
+        }
+
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+            self.inner.wait_device(timeout)
+        }
+
         /// 最後の 1 つのときだけ中の device を破棄する。ほかは参照を手放すだけ。
         fn destroy(self: Box<Self>) {
             if let Ok(device) = Rc::try_unwrap(self.inner) {
@@ -25303,6 +25317,22 @@ mod imp {
             });
         }
 
+        /// 回収していない投入の印を、番号の小さい順に写す。錠は写す間だけ持つ。`poll_device`・`wait_device` が使う。
+        fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+            let subs = self.lock_submissions();
+            let generation = self.current_generation();
+            subs.unfinished_sequences()
+                .into_iter()
+                .map(|sequence| SubmitToken::__backend_new(generation, sequence, self.id))
+                .collect()
+        }
+
+        /// 印が 1 つも無いときの確かめ。ほかの操作が先に回収した投入の callback を呼び、ロストを照らす。
+        fn drive_without_tokens(&self) -> Result<(), ContractError> {
+            self.drive_callbacks(self.current_generation());
+            self.check_not_lost()
+        }
+
         /// 駆動してから、照合と払い出しに使う今の世代を返す（理由は `driven_generation`）。
         fn drive_and_generation(&self) -> u64 {
             driven_generation(
@@ -26205,6 +26235,45 @@ mod imp {
                 adapter_name: self.adapter_name.clone(),
                 backend_name: BACKEND_NAME,
             }
+        }
+
+        /// ロスト済みなら `Lost`。でなければ、呼んだ時点で回収していない投入の印を写し、番号の小さい順に `poll_ex` を当てて
+        /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
+        ///
+        /// 錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の callback は `poll_ex` と同じ点で呼ぶ。
+        /// 失敗で終わった投入は、回収していない間だけ `RuntimeError` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
+        fn poll_device(&self) -> CompletionStateEx {
+            let tokens = self.unfinished_tokens();
+            self.release_finished();
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
+            if tokens.is_empty() {
+                return match self.drive_without_tokens() {
+                    Ok(()) => CompletionStateEx::Complete,
+                    Err(_) => CompletionStateEx::Lost,
+                };
+            }
+            fandhe_silicon_core::execution::fold_device_poll(
+                tokens.into_iter().map(|token| self.poll_ex(token)),
+            )
+        }
+
+        /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
+        /// 待つ間は錠を持たない。
+        ///
+        /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+            let tokens = self.unfinished_tokens();
+            self.release_finished();
+            self.check_not_lost()?;
+            if tokens.is_empty() {
+                return self.drive_without_tokens();
+            }
+            fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
+                self.wait_blocking(*token, remaining)
+            })
         }
 
         /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、投入済みの列を全部待つ。
@@ -44641,6 +44710,243 @@ mod imp {
         }
     }
 
+    /// `poll_device`・`wait_device` の device の要る試験（TASK-1890 のポインタ）。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod device_wide_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::cell::RefCell;
+        use std::time::{Duration, Instant};
+
+        const LIMIT: Duration = Duration::from_secs(5);
+        const TIMEOUTS: [Option<Duration>; 3] = [None, Some(Duration::ZERO), Some(LIMIT)];
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn put(d: &MetalDevice, fault: HookFault) {
+            assert_eq!(inject(d.fault_hooks(), fault), Ok(()));
+        }
+
+        /// 空の記録先を投入して印を返す。
+        fn submit_empty(d: &MetalDevice) -> SubmitToken {
+            d.submit(d.create_encoder(), &[]).expect("submit")
+        }
+
+        fn unfinished(d: &MetalDevice) -> Vec<u64> {
+            d.lock_submissions().unfinished_sequences()
+        }
+
+        /// 番号の投入が GPU で終わるまで、回収も callback の呼び出しもせずに待つ。
+        fn settle(d: &MetalDevice, sequence: u64) {
+            let started = Instant::now();
+            loop {
+                {
+                    let subs = d.lock_submissions();
+                    let group = subs.pending.get(&sequence).expect("in the table");
+                    if d.group_state_settled(group) != GroupState::Pending {
+                        return;
+                    }
+                }
+                assert!(started.elapsed() < LIMIT, "the submission did not end");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// 投入が無い device は `Complete` と `Ok`。完了を待った後も同じ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_idle_device_is_complete_and_waits_ok() {
+            let d = new_device();
+            for _ in 0..2 {
+                assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                for timeout in TIMEOUTS {
+                    assert_eq!(d.wait_device(timeout), Ok(()), "{timeout:?}");
+                }
+                let token = submit_empty(&d);
+                assert_eq!(d.wait_blocking(token, Some(LIMIT)), Ok(()));
+            }
+        }
+
+        /// 門で止めた投入がある間は `Pending` と `Timeout` で、門を開けると 2 つの投入の両方が終わってから `Ok` と `Complete`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn gated_submissions_are_pending_time_out_and_complete_after_the_gate_opens() {
+            let d = new_device();
+            let started = Instant::now();
+            put(&d, HookFault::ArmGate);
+            let tokens = [submit_empty(&d), submit_empty(&d)];
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert_eq!(
+                d.wait_device(Some(Duration::ZERO)),
+                Err(ContractError::Timeout)
+            );
+            let limit = Duration::from_millis(100);
+            let waited = Instant::now();
+            assert_eq!(d.wait_device(Some(limit)), Err(ContractError::Timeout));
+            assert!(waited.elapsed() >= limit);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY);
+            put(&d, HookFault::OpenGate);
+            assert_eq!(d.wait_device(None), Ok(()));
+            assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            for token in tokens {
+                assert_eq!(d.poll(token), CompletionState::Complete);
+            }
+        }
+
+        /// ロストの後は、投入の有無と期限によらず `Lost` と、呼んだ時点の世代の `DeviceLost`。門で止めた投入を待たない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_lost_device_is_lost_with_and_without_submissions() {
+            for gated in [false, true] {
+                let d = new_device();
+                if gated {
+                    put(&d, HookFault::ArmGate);
+                    submit_empty(&d);
+                }
+                let started = Instant::now();
+                put(&d, HookFault::DeviceLost(DeviceLostReason::Unknown));
+                assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+                let generation = d.generation();
+                for timeout in TIMEOUTS {
+                    assert_eq!(
+                        d.wait_device(timeout),
+                        Err(ContractError::DeviceLost { generation }),
+                        "{gated} {timeout:?}"
+                    );
+                }
+                assert!(started.elapsed() < GATE_EXPIRY);
+                put(&d, HookFault::OpenGate);
+            }
+        }
+
+        /// 失敗で終わった投入は、残りを待った後に最初の失敗を返す。回収の後は 2 つの操作に現れず、`poll_ex` では読める。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_failed_submission_returns_the_first_failure_after_waiting_for_the_rest() {
+            let d = new_device();
+            put(&d, HookFault::ArmGate);
+            put(&d, HookFault::RuntimeError("first".into()));
+            let first = submit_empty(&d);
+            put(&d, HookFault::RuntimeError("second".into()));
+            let second = submit_empty(&d);
+            let last = submit_empty(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            put(&d, HookFault::OpenGate);
+            assert_eq!(
+                d.wait_device(None),
+                Err(ContractError::BackendFailure {
+                    op: "wait_blocking",
+                    backend: BACKEND,
+                    detail: "first".into(),
+                })
+            );
+            assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            assert_eq!(d.wait_device(None), Ok(()));
+            for token in [first, second] {
+                assert_eq!(d.poll_ex(token), CompletionStateEx::RuntimeError);
+            }
+            assert_eq!(d.poll_ex(last), CompletionStateEx::Complete);
+        }
+
+        /// 失敗で終わって回収されていない投入は、`poll_device` に 1 回 `RuntimeError` で現れる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_unreclaimed_failure_is_a_runtime_error_once() {
+            let d = new_device();
+            put(&d, HookFault::RuntimeError("injected".into()));
+            submit_empty(&d);
+            let last = submit_empty(&d);
+            settle(&d, last.sequence);
+            assert_eq!(d.poll_device(), CompletionStateEx::RuntimeError);
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+        }
+
+        /// ほかの操作が先に回収した投入の callback は、印が 1 つも残っていなくても、2 つの操作の中で 1 回だけ呼ばれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_registration_of_a_reclaimed_submission_is_called_without_tokens() {
+            for wait in [false, true] {
+                let d = new_device();
+                put(&d, HookFault::ArmGate);
+                let token = submit_empty(&d);
+                let seen: Arc<Mutex<Vec<CompletionState>>> = Arc::default();
+                let sink = Arc::clone(&seen);
+                d.on_complete(
+                    token,
+                    Box::new(move |state| sink.lock().unwrap().push(state)),
+                );
+                put(&d, HookFault::OpenGate);
+                settle(&d, token.sequence);
+                d.lock_submissions()
+                    .reclaim(|group| d.group_state_settled(group));
+                assert_eq!(unfinished(&d), Vec::<u64>::new());
+                assert!(seen.lock().unwrap().is_empty());
+                for _ in 0..2 {
+                    if wait {
+                        assert_eq!(d.wait_device(Some(Duration::ZERO)), Ok(()));
+                    } else {
+                        assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                    }
+                    assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Complete]);
+                }
+            }
+        }
+
+        /// 呼び出しの中で callback が積んだ投入は、その呼び出しの対象に入らない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn submissions_made_during_the_call_are_not_counted() {
+            // callback は `Send` を求めるので、`Send` でない device はスレッドローカルから読む。
+            thread_local! {
+                static DEVICE: RefCell<Option<Rc<MetalDevice>>> = const { RefCell::new(None) };
+            }
+            for wait in [false, true] {
+                let d = Rc::new(new_device());
+                DEVICE.set(Some(Rc::clone(&d)));
+                put(&d, HookFault::ArmGate);
+                let first = submit_empty(&d);
+                d.on_complete(
+                    first,
+                    Box::new(|_| {
+                        let d = DEVICE.take().expect("device");
+                        put(&d, HookFault::ArmGate);
+                        submit_empty(&d);
+                    }),
+                );
+                put(&d, HookFault::OpenGate);
+                if wait {
+                    assert_eq!(d.wait_device(None), Ok(()));
+                } else {
+                    settle(&d, first.sequence);
+                    assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                }
+                assert_eq!(unfinished(&d), vec![first.sequence + 1]);
+                assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+                put(&d, HookFault::OpenGate);
+                assert_eq!(d.wait_device(None), Ok(()));
+            }
+        }
+    }
+
     /// `allocate` の上限の device の要る試験（TASK-315 の 1/3）。上限を 1 バイト超える確保が Metal の確保 API を
     /// 呼ぶ前に `InvalidArgument` で拒まれ、上限ちょうどの確保が確保 API を 1 回呼んで通ることを、
     /// 具体型の device の確保 API の呼び出しの回数で照らす。
@@ -48904,6 +49210,18 @@ mod precheck_tests {
         assert_eq!(subs.pending.len(), 2);
         assert_eq!(subs.state_of(1, classify), CompletionState::Pending);
         assert_eq!(subs.state_of(2, classify), CompletionState::Complete);
+    }
+
+    // TASK-1890 のポインタ。
+    /// 回収していない番号だけを昇順で返す。先頭が走っていれば、後ろの終わった番号も残る。
+    #[test]
+    fn unfinished_sequences_lists_the_unreclaimed_numbers_in_order() {
+        let fresh: Submissions<Vec<BufState>> = Submissions::new();
+        assert_eq!(fresh.unfinished_sequences(), Vec::<u64>::new());
+        let mut subs = table(&[vec![Done], vec![Failed], vec![Running], vec![Done]]);
+        assert_eq!(subs.unfinished_sequences(), vec![1, 2, 3, 4]);
+        subs.reclaim(classify);
+        assert_eq!(subs.unfinished_sequences(), vec![3, 4]);
     }
 
     #[test]

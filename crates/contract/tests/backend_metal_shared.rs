@@ -266,6 +266,30 @@ fn a_loss_on_one_shared_device_reaches_the_other_and_the_next_request_is_new() {
     c.destroy();
 }
 
+// TASK-1890 のポインタ。
+/// `Shared` の device の `poll_device`・`wait_device` は、もう片方からの投入を数える。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn device_wide_operations_on_one_shared_device_see_the_submissions_of_the_other() {
+    use fandhe_silicon_core::error::CompletionStateEx;
+    let a = shared(Profile::ComputeOnly);
+    let b = shared(Profile::ComputeOnly);
+    assert_eq!(b.poll_device(), CompletionStateEx::Complete);
+    assert_eq!(b.wait_device(None), Ok(()));
+    assert_eq!(inject(a.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let encoder = a.queue().create_encoder();
+    a.queue().submit(encoder, &[]).expect("submit");
+    assert_eq!(b.poll_device(), CompletionStateEx::Pending);
+    assert_eq!(
+        b.wait_device(Some(Duration::ZERO)),
+        Err(ContractError::Timeout)
+    );
+    assert_eq!(inject(a.fault_hooks(), HookFault::OpenGate), Ok(()));
+    assert_eq!(b.wait_device(Some(LIMIT)), Ok(()));
+    assert_eq!(b.poll_device(), CompletionStateEx::Complete);
+}
+
 // DEV-17
 /// 別のスレッドの `Shared` は呼んだスレッドの device と別で、そのスレッドの中では共有される。
 #[test]
