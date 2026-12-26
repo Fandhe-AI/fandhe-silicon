@@ -201,8 +201,10 @@ def scan_shapes(texts):
             n = len(HOME_RE.findall(line))
             for m in IPV6_RE.finditer(line):
                 cand = m.group(0)
-                # 値の直後の句読点としての `:`（`::` の形の終わりではないもの）は外して読む。
+                # 値の直前・直後の区切りの単独の `:`（`::` の一部ではないもの）は外して読む。
                 trimmed = cand[:-1] if cand.endswith(":") and not cand.endswith("::") else cand
+                if trimmed.startswith(":") and not trimmed.startswith("::"):
+                    trimmed = trimmed[1:]
                 # 16 進の英字だけのラベルは候補に取り込まれるので、先頭の 1 組を外した形も読む。
                 label, _, rest = trimmed.partition(":")
                 unlabeled = bool(label) and (rest.startswith("::") or not rest.startswith(":")) and is_ipv6(rest)
