@@ -30154,7 +30154,9 @@ mod imp {
                     buffers = self.lock_buffers();
                     let slot = buffers.next_slot;
                     buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
-                    buffers.blocks.record_new(&self.counts, slot, byte_len);
+                    buffers
+                        .blocks
+                        .record_new(&self.counts, slot, byte_len, byte_len);
                     (slot, buffer)
                 }
             };
