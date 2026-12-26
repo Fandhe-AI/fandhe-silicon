@@ -26,6 +26,26 @@ private spec 側の記録に従う（ポインタのみ）。
 
 `compile_diagnostics_for_slots` は `validate_compute_for_slots` を同じ引数で 1 回だけ呼ぶ。通れば空の一覧、`ArtifactRejected` は `Ok` の 1 件、名前の NUL は `Err(InvalidArgument)`。受けない束縛と、`Cuda` で指した描画の段の名前は `Err(Unsupported)` で、`op` は `compile_diagnostics`。
 
+## Metal の背後実装（TASK-496 の 4/5）
+
+`crates/contract/src/backend_metal.rs` の `compile_diagnostics` は、`Wgsl` の入力をロスト、入口名の NUL、`slots` の重複、検証の順に照らす（`wgsl_diagnostics` が `compile_diagnostics_for_slots` を呼ぶ）。
+Metal の API と WGSL を MSL にする変換の口は呼ばず、パイプラインを作らない。製品のビルドでも同じ。
+
+| 条件 | 値 |
+| ---- | -- |
+| ロスト | `DeviceLost` |
+| 入口名の NUL・`slots` の重複 | `InvalidArgument` |
+| 検証の拒否 | `Ok` の一覧（`Error` の診断） |
+| 受けない束縛 | `Unsupported { op: "compile_diagnostics", backend: Metal }` |
+| 検証を通る | `Ok` の空の一覧 |
+
+| 試験 | 置き場 | device |
+| ---- | ------ | ------ |
+| `wgsl_is_validated_in_order` | `backend_metal.rs` の `mod compile_diagnostics_parts_tests` | 不要 |
+| `backend_metal_wgsl_diagnostics_return_before_the_compilation` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |
+| `wgsl_diagnostics_compile_nothing` | `backend_metal.rs` の `mod imp` の `device_tests::wgsl_input` | 要る（`#[ignore]`） |
+| `empty_wgsl_returns_one_error` と、`lost_device_returns_device_lost` の `wgsl` の行 | `crates/contract/tests/backend_metal_compile_diagnostics.rs` | 要る（`#[ignore]`） |
+
 ## 試験
 
 統合試験は 10 件。能力の値は試験の中のスタブ。
