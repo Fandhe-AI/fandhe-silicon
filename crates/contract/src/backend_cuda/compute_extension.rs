@@ -1,14 +1,14 @@
 //! compute の拡張の鍵の答え・device の値・共有メモリの上限と起動の属性の照らし（TASK-2066 のポインタ）。
 //!
 //! device を作るときに 1 回だけ捕まえた値から決める純粋な部品で、下位の API を呼ばない。
-//! 呼び出し元は、能力の問合せ、パイプラインの作成、dispatch の記録。
+//! 呼び出し元は、能力の問合せ、パイプラインの作成と値の問合せ、dispatch の記録と投入。
 
-use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
-use fandhe_silicon_core::capability_requirement::satisfies;
-use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use std::ffi::c_char;
 
 use cudarc::driver::sys::{CUlaunchAttribute, CUlaunchAttributeID, CUlaunchAttributeValue};
+use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability_requirement::satisfies;
+use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::compute_extension::{
     CLUSTER_LAUNCH_CONTROL, ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN,
     LaunchAttributeKind, LaunchAttributeKinds, PipelineExtensionValues, WORKGROUP_CLUSTER,

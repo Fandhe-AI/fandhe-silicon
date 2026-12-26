@@ -6594,7 +6594,8 @@ impl CudaDevice {
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // カーネルが束縛の先のどこに触れるかは照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
-        // 積む件は、記録の時点に `dispatch_ex` がパイプラインの印の要求の列をこの device の能力の問合せに当て直して通したものだけである。
+        // 積む件は、記録の時点に `record_dispatch`（`dispatch_ex` と `dispatch_with_attributes` の両方が通る）がパイプラインの印の要求の列を
+        // この device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
             cudarc::driver::result::launch_kernel(
                 launch.function.cu_function(),
