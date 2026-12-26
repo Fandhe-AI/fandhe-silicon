@@ -453,7 +453,7 @@ impl VulkanDevice {
     /// 錠の中の段。錠はバッファの表、投入済みの表、パイプラインの表の順に取り、関数を出るときに放す。
     ///
     /// 投入済みの表と解放の保留を回収し、記録した頂点バッファと描画先が全部生きていることを照らしてから積む。通れば、
-    /// 同じ錠の中で、使ったバッファ・描画先・記述子セットに最後に使った投入の番号を付ける。
+    /// 同じ錠の中で、使ったバッファ・描画先・記述子セットに最後に使った投入の番号を付け、色の描画先に書いた投入の番号を付ける。
     fn issue_render(
         &self,
         record: &RenderRecord,
@@ -517,6 +517,7 @@ impl VulkanDevice {
             }
         }
         buffers.targets.mark_submitted(record.color.id, sequence);
+        buffers.targets.mark_written(record.color.id, sequence);
         if let Some((target, _)) = record.depth {
             buffers.targets.mark_submitted(target.id, sequence);
         }
@@ -960,6 +961,9 @@ mod device_tests {
         assert_eq!(second.sequence, 2);
         assert_eq!(last_uses(&device, &buffer, &paired), (Some(2), Some(2)));
         assert_eq!(last_uses(&device, &buffer, &depth), (Some(2), Some(2)));
+        let written_by = [&single, &paired, &depth]
+            .map(|target| device.lock().targets.written_by(target.__backend_id()));
+        assert_eq!(written_by, [Some(1), Some(2), None]);
         wait(&device, second);
         assert_eq!(device.poll(first), CompletionState::Complete);
     }
@@ -1248,6 +1252,8 @@ mod device_tests {
             "{failed:?}"
         );
         assert_eq!(last_uses(&device, &buffer, &target), (None, None));
+        let written_by = device.lock().targets.written_by(target.__backend_id());
+        assert_eq!(written_by, None);
         fail(None);
         let encoder = triangle(&device, &target, &pipeline, &buffer);
         let token = device.submit_render(encoder, &[]).expect("submit_render");
