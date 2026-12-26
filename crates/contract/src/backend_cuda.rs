@@ -226,8 +226,8 @@ use fandhe_silicon_core::interop::{
 };
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -8345,6 +8345,70 @@ impl MemoryOps for CudaDevice {
     fn pending_release_count(&self) -> Option<u64> {
         Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
     }
+
+    /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
+    /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "create_residency_set",
+            backend: BACKEND,
+        })
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "residency_set_add",
+            backend: BACKEND,
+        })
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "residency_set_remove",
+            backend: BACKEND,
+        })
+    }
+
+    fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "residency_set_commit",
+            backend: BACKEND,
+        })
+    }
+
+    fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "set_residency_priority",
+            backend: BACKEND,
+        })
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "set_residency_limit",
+            backend: BACKEND,
+        })
+    }
 }
 
 impl ComputeOps for CudaDevice {
@@ -8928,6 +8992,23 @@ impl CommandQueue for CudaDevice {
         self.release_finished();
         self.drive_callbacks();
         self.check_not_lost().and(result)
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        if residency_sets.is_empty() {
+            return self.submit_many(commands, after, wait);
+        }
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "submit_with_residency_sets",
+            backend: BACKEND,
+        })
     }
     /// 完了の問合せ。待たない。
     ///

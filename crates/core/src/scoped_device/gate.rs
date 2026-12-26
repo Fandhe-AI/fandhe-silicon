@@ -3,6 +3,8 @@
 //! 操作ごとに機能 ID を 1 つ引き、拒むかは問合せの絞りと同じ `strict_gate` の判定だけで決める。操作の側に別の表は持たない。
 //! 呼び出し元は包みの各操作で、中の device を呼ぶ前に照らす。旗が無ければ何も拒まない。
 //!
+//! 常駐の操作は、集合・合計の上限・優先度の 3 つの機能 ID で照らす。集合を付ける投入は、集合の列が空でないときだけ照らす（TASK-1826 のポインタ）。
+//!
 //! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
 //! mesh の描画か統計の問合せを実行できる背後実装を足すときは、ここに照らしを足す。
 

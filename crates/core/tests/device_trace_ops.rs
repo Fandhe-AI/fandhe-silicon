@@ -16,7 +16,7 @@ use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CommandEncoder, ConstantBinding, DType, ImportedSemaphoreHandle,
     OperandSpec, PipelineHandle, PipelineInput, ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, ResidencyPriority};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
 };
@@ -24,10 +24,11 @@ use fandhe_silicon_core::scoped_device::{
 use scoped_device::{Counted, Ports, failable, others, port_failable};
 
 /// `Result` を返さない操作のうち、行を書くもの。
-const RECORDED_OTHERS: [&str; 10] = [
+const RECORDED_OTHERS: [&str; 11] = [
     "download_async",
     "free",
     "MemoryOps::destroy",
+    "release_residency_set",
     "create_encoder",
     "destroy_texture",
     "destroy_view",
@@ -232,6 +233,49 @@ fn the_numbers_of_a_line_come_from_the_arguments_and_the_result() {
             format!("memory.download_async ok src={id} offset=1 bytes=2"),
             format!("memory.free ok buffer={id}"),
             "device.destroy ok".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn residency_operations_are_written_with_their_numbers() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let memory = device.memory();
+    let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::STORAGE);
+    let set = memory.create_residency_set().unwrap();
+    memory.residency_set_add(&set, &buffer).unwrap();
+    memory.residency_set_remove(&set, &buffer).unwrap();
+    memory.residency_set_commit(&set).unwrap();
+    memory
+        .set_residency_priority(&buffer, ResidencyPriority::new(0.5).unwrap())
+        .unwrap();
+    memory.set_residency_limit(Some(4096)).unwrap();
+    memory.set_residency_limit(None).unwrap();
+    let queue = device.queue();
+    let after = [fandhe_silicon_core::execution::SubmitToken::__backend_new(
+        1, 7, 1,
+    )];
+    let commands = vec![queue.create_encoder()];
+    queue
+        .submit_with_residency_sets(commands, &after, &[], &[&set, &set])
+        .unwrap();
+    memory.release_residency_set(set);
+    let bits = 0.5_f32.to_bits();
+    assert_eq!(
+        recording.take(),
+        [
+            "memory.create_residency_set ok id=61".to_string(),
+            "memory.residency_set_add ok set=61 buffer=21".to_string(),
+            "memory.residency_set_remove ok set=61 buffer=21".to_string(),
+            "memory.residency_set_commit ok set=61".to_string(),
+            format!("memory.set_residency_priority ok buffer=21 priority_bits={bits}"),
+            "memory.set_residency_limit ok bytes=4096".to_string(),
+            "memory.set_residency_limit ok".to_string(),
+            "queue.create_encoder ok id=42".to_string(),
+            "queue.submit_with_residency_sets ok encoder=42 after=7 set=61 set=61 sequence=105"
+                .to_string(),
+            "memory.release_residency_set ok set=61".to_string(),
         ]
     );
 }

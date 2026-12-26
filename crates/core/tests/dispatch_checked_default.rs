@@ -10,6 +10,10 @@
 //! 返ること、`dyn CommandQueue` 越しに呼べることも固定する。機材には触れない。
 //! `check_bindings`・`dispatch_prechecked` の既定の本体も同じ queue で確かめる。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Mutex;
 
 use fandhe_silicon_core::error::{CompletionState, ContractError};
@@ -60,6 +64,8 @@ impl CommandQueue for Minimal {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete
@@ -276,6 +282,8 @@ impl CommandQueue for Recording {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete

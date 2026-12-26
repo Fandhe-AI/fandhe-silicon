@@ -260,6 +260,19 @@ impl CommandQueue for Recorder {
         self.inner.queue().submit_many(commands, after, wait)
     }
 
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.record(Call::SubmitMany);
+        self.inner
+            .queue()
+            .submit_with_residency_sets(commands, after, wait, residency_sets)
+    }
+
     fn poll(&self, token: SubmitToken) -> CompletionState {
         self.record(Call::Poll);
         self.fault.poll_with(|_| self.inner.queue().poll(token))

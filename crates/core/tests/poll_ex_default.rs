@@ -4,6 +4,10 @@
 //! `RuntimeError`・`Unknown` は既定の本体からは出ないことを固定する。機材には触れない。
 //! 必須のメソッドだけの実装がそのままコンパイルできること自体も、この型の定義が確かめる。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ImportedSemaphoreHandle, SubmitToken,
@@ -53,6 +57,8 @@ impl CommandQueue for FixedPoll {
         drop(commands);
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         self.0

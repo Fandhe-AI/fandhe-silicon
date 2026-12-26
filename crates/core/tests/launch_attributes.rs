@@ -2,6 +2,10 @@
 //!
 //! 外の crate から公開のパスだけで引く。device には触れない。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::cell::{Cell, RefCell};
 
 use fandhe_silicon_core::capability::{
@@ -303,6 +307,8 @@ impl CommandQueue for Plain {
     ) -> Result<SubmitToken, ContractError> {
         unreachable!()
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         unreachable!()

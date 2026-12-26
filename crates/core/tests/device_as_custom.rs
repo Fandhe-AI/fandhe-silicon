@@ -4,6 +4,13 @@
 //! 確かめるもの: 型が合えば `Some`・違えば `None`、`Box<dyn Device>` 越しでも同じ結果になること。
 //! feature ごとに、試験用の device の戻し・拡張の口を上書きしない型の既定の返し・`run_f32_probe` への受け渡しを確かめる。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -89,6 +96,8 @@ impl MemoryOps for DummyMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。
@@ -131,6 +140,8 @@ impl CommandQueue for DummyQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

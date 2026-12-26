@@ -404,6 +404,44 @@ mod layer_tests {
         ) -> Result<(), ContractError> {
             unreachable!()
         }
+        fn create_residency_set(
+            &self,
+        ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+            unreachable!()
+        }
+        fn residency_set_add(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+        fn residency_set_remove(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+        fn residency_set_commit(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+        fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+            unreachable!()
+        }
+        fn set_residency_priority(
+            &self,
+            _: &BufferHandle,
+            _: fandhe_silicon_core::memory::ResidencyPriority,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            unreachable!()
+        }
     }
 
     /// 模擬と、それにつながる device を包んだ検証の層を作る。

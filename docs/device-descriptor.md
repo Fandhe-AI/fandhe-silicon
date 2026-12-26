@@ -109,7 +109,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 | 項目 | 事実 |
 | ---- | ---- |
-| 書く操作 | `Result` を返す操作の全部と、資源を作る・手放す `Result` を返さない操作（`download_async`・`free`・`destroy`・`create_encoder`・`destroy_texture`・`destroy_view`・問合せの組の `destroy`・`destroy_offscreen_target`・`create_render_encoder`・`create_render_encoder_with_depth`）と、device の破棄 |
+| 書く操作 | `Result` を返す操作の全部と、資源を作る・手放す `Result` を返さない操作（`download_async`・`free`・`destroy`・`release_residency_set`・`create_encoder`・`destroy_texture`・`destroy_view`・問合せの組の `destroy`・`destroy_offscreen_target`・`create_render_encoder`・`create_render_encoder_with_depth`）と、device の破棄 |
 | 書かない操作 | 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作 |
 | 操作の名前 | `<口>.<method>`（`memory.allocate`・`queue.submit`・`compute.create_pipeline`・`textures.create_texture`・`query_sets.write_timestamp`・`external_interop.import_memory`・`native_kernels.run`・`graphics.draw`・`device.destroy` など） |
 | 欄 | 識別子・大きさ・オフセット・個数。同じ名前の欄は並べて繰り返す（束縛の `slot`・`buffer`・`offset`、投入の `encoder`・`wait`・`after`） |
@@ -120,7 +120,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（10 本）
+`crates/core/tests/device_trace_ops.rs`（13 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -134,6 +134,9 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `a_rejected_render_encoder_is_written_by_the_name_of_its_error` | 拒否つきの記録先 |
 | `waiting_for_the_device_is_written` | `wait_device` |
 | `a_recorded_wrapper_can_be_taken_off` | `__backend_unscoped` |
+| `an_indirect_dispatch_is_written_with_its_arguments_buffer` | `queue.dispatch_indirect_ex` の行の全文 |
+| `launch_attributes_are_written_only_when_they_are_given` | `queue.dispatch_with_attributes` の行の全文（起動の属性の欄は渡したときだけ） |
+| `residency_operations_are_written_with_their_numbers` | 常駐の操作と、集合を付ける投入の行の全文 |
 
 `scoped_device.rs` の `mod tests`（1 本）が、記録なしで欄を組み立てないことを確かめる。
 
