@@ -4,10 +4,6 @@
 //! 数えるもの: 照らし付きの 4 つの入口を呼んだ後の `ExternalInterop` の 8 操作の呼び出し回数。
 //! あわせて、拒否と一致の後の `MemoryOps` の呼び出し回数を数える。
 
-#[macro_use]
-#[path = "common/memory_report_ops_stub.rs"]
-mod memory_report_ops_stub;
-
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
@@ -285,7 +281,35 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
         Err(unsupported("set_residency_limit"))
     }
 
-    memory_report_ops_stub!();
+    fn memory_report(&self) -> fandhe_silicon_core::memory::MemoryReport {
+        bump(&self.memory_calls);
+        fandhe_silicon_core::memory::MemoryReport::new(
+            Vec::new(),
+            fandhe_silicon_core::memory::HeldMemory::default(),
+            0,
+        )
+    }
+
+    fn reset_peak_memory(&self) {
+        bump(&self.memory_calls);
+    }
+
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("set_memory_limit"))
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("release_cached_memory"))
+    }
+
+    fn take_memory_events(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("take_memory_events"))
+    }
 }
 
 fn gpu() -> PhysicalGpuId {
