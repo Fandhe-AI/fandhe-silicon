@@ -27,6 +27,21 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-core --features test-support --test capability_binding_custom_ports
 ```
 
+## CUDA の返し（TASK-453）
+
+`cuda_capability_of`（`crates/contract/src/backend_cuda.rs`）が、表と捕捉の値を読まずに 3 鍵へ `NATIVE_PORT_NO_API` を返す。probe の結果・プロファイル・feature によらない。
+
+| 試験 | 確かめる中身 | `#[ignore]` |
+| ---- | ------------ | ----------- |
+| `binding_custom_ports_are_no_api_for_every_capture_and_probe` | 捕捉の値のすべてと probe の 3 通りで `NATIVE_PORT_NO_API` を返す | なし |
+| `binding_custom_ports_are_outside_every_table` | 機能の表・probe の登録のどこにも無い | なし |
+| `binding_custom_ports_are_no_api_over_the_device`（`crates/contract/tests/backend_cuda_capability.rs`） | 開いた device で同じ値を返し、`check_binding_custom_ports` が `Ok` | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib binding_custom_ports
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability binding_custom_ports -- --ignored
+```
+
 ## Metal の返し
 
 `metal_capability_of`（`crates/contract/src/backend_metal.rs`）が、表と捕捉の値を読まずに 3 鍵へ `NATIVE_PORT_NO_API` を返す。`query`・`query_ex` はこの関数を通るので、捕捉の失敗・probe の結果・プロファイル・feature によらない。
@@ -128,3 +143,66 @@ gh run view 51805184399 --json conclusion,headSha
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib binding_custom_ports
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability binding_custom_ports -- --ignored
 ```
+
+## Vulkan の返しの確かめ（TASK-440 の 2/2）
+
+TASK-440 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `f69dfb60893a6a907293b40092ec7c536813938e` で、1/2 の squash と同じ。
+private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (check_binding_custom_ports|binding_custom_ports_are_[a-z_]+)[<(]' f69dfb60 -- crates
+```
+
+出力のうち `backend_vulkan` と core の行だけを置く。
+
+```text
+f69dfb60:crates/contract/src/backend_vulkan.rs:7434:    fn binding_custom_ports_are_no_api_for_every_capture() {
+f69dfb60:crates/contract/src/backend_vulkan.rs:7448:    fn binding_custom_ports_are_outside_every_table() {
+f69dfb60:crates/contract/tests/backend_vulkan_capability.rs:121:fn binding_custom_ports_are_no_api_over_the_device() {
+f69dfb60:crates/core/src/capability_rule.rs:387:pub fn check_binding_custom_ports<D: Capabilities + ?Sized>(
+```
+
+### 試験の結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan,test-support --lib binding_custom_port
+```
+
+```text
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only f69dfb60^ f69dfb60
+```
+
+```text
+crates/contract/src/backend_vulkan.rs
+crates/contract/tests/backend_vulkan_capability.rs
+docs/binding-custom-ports.md
+```
+
+### CI の run
+
+1/2 の squash を祖先に持つ main の push の CI の run `51912826964`。
+
+```sh
+git merge-base --is-ancestor f69dfb60 fba1f342d521166456213f0e6bd7d8a8624eeed7
+gh run view 51912826964 --json conclusion,headSha
+```
+
+`git merge-base` は終了コード 0。次は `gh run view` の出力。
+
+```text
+{"conclusion":"success","headSha":"fba1f342d521166456213f0e6bd7d8a8624eeed7"}
+```
+
+### 流していない試験
+
+`binding_custom_ports_are_no_api_over_the_device`（`#[ignore]`）は、この節では流していない。

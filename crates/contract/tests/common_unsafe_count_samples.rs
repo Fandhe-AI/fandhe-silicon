@@ -442,10 +442,15 @@ const METAL_EXTRA: [ExpectedFile; 1] = [ExpectedFile {
 }];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 16] = [
+const GL_EXTRA: [ExpectedFile; 17] = [
     ExpectedFile {
         path: "src/backend_gl/adapter.rs",
         source: include_str!("../src/backend_gl/adapter.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/binding.rs",
+        source: include_str!("../src/backend_gl/binding.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

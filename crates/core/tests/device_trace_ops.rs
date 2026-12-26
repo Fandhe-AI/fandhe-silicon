@@ -98,6 +98,35 @@ fn assert_line(lines: &[String], name: &str, outcome: &str) {
 }
 
 #[test]
+fn an_indirect_dispatch_is_written_with_its_arguments_buffer() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let [storage, indirect] = [(21, BufferUsage::STORAGE), (22, BufferUsage::INDIRECT)]
+        .map(|(id, usage)| BufferHandle::__backend_new(1, id, 1, 64, usage));
+    device
+        .queue()
+        .dispatch_indirect_ex(
+            &mut CommandEncoder::__backend_new(42, None),
+            &PipelineHandle::__backend_new(51, 1),
+            &[Binding::new(4, &storage, 16)],
+            &[ConstantBinding::new(9, b"key.")],
+            &indirect,
+            12,
+            [8, 1, 1],
+            &[ThreadgroupMemory::new(0, 16)],
+        )
+        .unwrap();
+    assert_eq!(
+        recording.take(),
+        [
+            "queue.dispatch_indirect_ex ok encoder=42 pipeline=51 indirect=22 indirect_offset=12 \
+            slot=4 buffer=21 offset=16 constants=1 threads_x=8 threads_y=1 threads_z=1 \
+            threadgroup_memory=1",
+        ]
+    );
+}
+
+#[test]
 fn every_operation_that_returns_a_result_writes_one_line() {
     let error = ContractError::AllocationFailed { requested_bytes: 8 };
     for (fail, outcome) in [(None, "ok"), (Some(error), "AllocationFailed")] {

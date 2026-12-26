@@ -277,6 +277,29 @@ fn values_are_returned_unchanged() {
     assert_eq!(sets.timestamp_period(), Ok(1.5));
 }
 
+/// 間接の dispatch の引数のバッファ・開始位置・大きさは、層を通しても変わらずに中へ届く。
+#[test]
+fn an_indirect_dispatch_passes_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    device
+        .queue()
+        .dispatch_indirect_ex(
+            &mut CommandEncoder::__backend_new(1, None),
+            &PipelineHandle::__backend_new(3, 9),
+            &[],
+            &[],
+            &BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::INDIRECT),
+            20,
+            [7, 11, 13],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(*ops.borrow(), ["dispatch_indirect_ex"]);
+    assert_eq!(*args.borrow(), [99, 20, 7, 11, 13]);
+}
+
 /// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
 #[test]
 fn a_checked_set_passes_through_the_layer_unchanged() {

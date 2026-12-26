@@ -170,7 +170,8 @@ fn copy_buffer_to_buffer_checks_the_source_then_the_destination() {
     assert_eq!(count(&ops, "copy_buffer_to_buffer"), 2);
 }
 
-/// 束縛を受ける 5 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作る。
+/// 束縛を受ける 6 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作り、
+/// `dispatch_indirect_ex` の引数のバッファは層が用途を知らないものを渡す。
 fn dispatch_all(
     layer: &ValidationLayer,
     bindings: &[Binding<'_>],
@@ -232,7 +233,55 @@ fn dispatch_all(
                 &[],
             ),
         ),
+        (
+            "dispatch_indirect_ex",
+            queue.dispatch_indirect_ex(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                &unknown(),
+                0,
+                [1, 1, 1],
+                &[],
+            ),
+        ),
     ]
+}
+
+/// 間接の dispatch は、束縛の用途を照らした後に、引数のバッファの `INDIRECT` を照らす。
+#[test]
+fn dispatch_indirect_ex_checks_the_bindings_then_the_arguments_buffer() {
+    let (layer, ops) = layer();
+    let run = |binding: &BufferHandle, indirect: &BufferHandle| {
+        layer.queue().dispatch_indirect_ex(
+            &mut encoder(),
+            &pipeline(),
+            &[Binding::new(0, binding, 0)],
+            &[],
+            indirect,
+            0,
+            [1, 1, 1],
+            &[],
+        )
+    };
+    // 試験用の device は毎回同じ識別子を返すので、1 本ずつ確保して使う。
+    let neither = alloc(&layer, BufferUsage::VERTEX);
+    let message = failed_message(run(&neither, &neither));
+    assert!(message.contains("STORAGE"), "{message}");
+    let storage = alloc(&layer, BufferUsage::STORAGE);
+    let message = failed_message(run(&storage, &storage));
+    assert!(
+        message.contains("dispatch_indirect_ex") && message.contains("INDIRECT"),
+        "{message}"
+    );
+    assert_eq!(count(&ops, "dispatch_indirect_ex"), 0);
+
+    let both = alloc(&layer, BufferUsage::STORAGE | BufferUsage::INDIRECT);
+    assert_eq!(run(&both, &both), Ok(()));
+    let indirect = alloc(&layer, BufferUsage::INDIRECT);
+    assert_eq!(run(&unknown(), &indirect), Ok(()));
+    assert_eq!(count(&ops, "dispatch_indirect_ex"), 2);
 }
 
 // ERR-78
@@ -719,6 +768,7 @@ fn every_checked_operation_is_listed_once() {
         "copy_buffer_to_buffer",
         "dispatch",
         "dispatch_ex",
+        "dispatch_indirect_ex",
         "dispatch_checked",
         "check_bindings",
         "dispatch_prechecked",
@@ -749,11 +799,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 19);
+        assert_eq!(actual.len(), 20);
     }
     assert_eq!(
         actual.len(),
-        9 + usize::from(cfg!(feature = "native-blocking-wait"))
+        10 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );
