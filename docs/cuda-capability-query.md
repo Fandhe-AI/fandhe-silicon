@@ -269,3 +269,11 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | -- | --------------- | -------------- |
 | `xlimit:max_residency_sets_per_queue`・`xlimit:max_residency_sets_per_command_buffer`（`query_value`・`query_ex`・`query`） | `UNLISTED_LIMIT_VALUE_QUERY`（`query`・`query_ex` は `UnknownFeature`） → `Unsupported`・`NoApi`・根拠なし・値なし | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib residency_tests` |
 | `cap:RESIDENCY_SET`・`cap:RESIDENCY_LIMIT`・`cap:RESIDENCY_PRIORITY`・`cap:PAGEABLE_DEVICE_MEMORY`（`query_ex`・`query`） | `UNLISTED_FEATURE_QUERY`（`UnknownFeature`） → `Unsupported`・`NoApi`・根拠なし | 同上 |
+
+## 今の値の補い（TASK-146）
+
+記録時点の表と既存の節は書き換えない。以下は、`FEATURE_IMMEDIATES` の行の出典の節の番号を 3 つ組までの書き方に直した後の今の値（[cuda-vendor-table-query](cuda-vendor-table-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `FEATURE_IMMEDIATES` の行の `source` | `CUDA C++ Programming Guide 12.6: 14.5.10.3 Function Parameters` → `CUDA C++ Programming Guide 12.6: 14.5.10, Function Parameters`。規則と、問合せが返す段階・根拠は変わらない | `grep -n '14.5.10, Function Parameters' crates/contract/src/backend_cuda.rs` |
