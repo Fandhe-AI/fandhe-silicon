@@ -32,17 +32,33 @@ pub(super) struct SharedContext {
     turn: Turn,
     limit: Duration,
     out_of_memory: AtomicBool,
+    external: bool,
 }
 
 impl SharedContext {
-    /// 待つ時間の上限が `WAIT_LIMIT` の値を作る。
+    /// 基盤が作った context の値を作る。待つ時間の上限は `WAIT_LIMIT`。
     pub(super) fn new(source: Arc<dyn MarkSource>) -> Self {
         Self {
             source,
             turn: Turn::default(),
             limit: WAIT_LIMIT,
             out_of_memory: AtomicBool::new(false),
+            external: false,
         }
+    }
+
+    /// 利用者が作った context の値にする。
+    #[cfg(test)]
+    pub(super) fn made_by_user(self) -> Self {
+        Self {
+            external: true,
+            ..self
+        }
+    }
+
+    /// 利用者が作った context か。
+    pub(super) fn is_external(&self) -> bool {
+        self.external
     }
 
     /// 待つ時間の上限を替える。

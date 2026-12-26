@@ -273,3 +273,29 @@ gh run view 51217846519 --json conclusion,headSha,jobs
 | `compute.rs` の `mod tests` | `a_registered_pipeline_keeps_its_origin`・`the_product_origin_list_is_empty_and_refuses_every_pipeline`・`one_pipeline_without_a_listed_origin_refuses_all` |
 | `compute.rs` の `mod pipeline_device_tests`（Vulkan の device が要る） | `pipelines_record_where_they_came_from` |
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | `no_pipeline_origin_runs_in_product_builds` |
+
+## 開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444）
+
+`compute.rs` の `mod dispatch_device_tests` に置く。1 つのスレッドから、2 つ以上の記録先を開いたまま、同じパイプラインの dispatch を積む。
+結果は、CPU で求めた `u32` の値と完全に一致することを照らす。どちらも `#[ignore = "requires a Vulkan device"]` が付く。
+上の「試験」の表と「試験の本数」の表は書き換えない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `open_encoders_sharing_one_pipeline_match_the_cpu_values` | 2 つの記録先に 2 件ずつ交互に積む。開いた順の投入・逆順の投入・`submit_many` のどれでも、記録先ごとの途中と最後のバッファが一致する。カーネルは `SCALE_ADD_WORDS` と `INCREMENT_WORDS` の 2 つ |
+| `dropping_an_open_encoder_frees_its_share_of_the_descriptor_sets` | 4 つの記録先に 1 件ずつ積むと 5 つ目の記録先の記録は `CapacityExceeded`。1 つを投入せずに破棄すると記録が通り、破棄した記録先の出力は変わらず、ほかの出力は一致する |
+
+device に触らない試験では、次の点が確かめられる。
+
+| 点 | 試験 |
+| -- | ---- |
+| 記録が記録先ごとに分かれ、投入に渡した順に返る | `backend_vulkan.rs` の `records_go_to_an_open_encoder_and_come_back_with_the_claim` |
+| 上限の件数が、開いている全部の記録先を数え、破棄で減る | 同じファイルの `set_limit_counts_every_open_encoder_and_reclaims_only_when_full` |
+| 同じ投入の中と、終わっていない投入の間で、同じセットを渡さない | `compute.rs` の `descriptor_sets_are_allocated_up_to_four_and_reused_after_completion`・`a_submitted_set_is_not_taken_until_its_submission_finishes` |
+| 使い回すセットにも、取るたびに束縛を書く | 同じファイルの `a_submitted_set_is_not_taken_until_its_submission_finishes` |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::compute::dispatch_device_tests -- --list --ignored
+```
+
+このコマンドは 12 本を出す。末尾の `--list` を外すと、Vulkan の device で走る。

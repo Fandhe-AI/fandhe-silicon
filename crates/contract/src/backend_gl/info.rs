@@ -61,14 +61,17 @@ const INTEGRATED: [&str; 24] = [
 /// `GL_RENDERER` に含まれれば CPU の実装と答える語。
 const SOFTWARE: [&str; 3] = ["mesa offscreen", "swiftshader", "llvmpipe"];
 
-/// adapter の情報を読む。読めない文字列は、その欄だけを `ReadFailed` にする。
-pub(super) fn read(gl: &Current<'_>) -> AdapterInfo {
+/// adapter の情報と、語を探すための小文字の `GL_RENDERER` を読む。
+///
+/// 読めない文字列は、その欄だけを `ReadFailed` にする。小文字の `GL_RENDERER` は、null なら空になる。
+pub(super) fn read(gl: &Current<'_>) -> (AdapterInfo, String) {
     let renderer = gl.raw_string(StringName::Renderer);
     let vendor = gl.raw_string(StringName::Vendor);
     let version = gl.raw_string(StringName::Version);
     let vendor_words = lowercase(vendor.as_deref());
+    let renderer_words = lowercase(renderer.as_deref());
 
-    let device_type = device_type(&vendor_words, &lowercase(renderer.as_deref()));
+    let device_type = device_type(&vendor_words, &renderer_words);
     let mut info = AdapterInfo::new(BackendKind::Gl, device_type);
     info.name = text(StringName::Renderer, renderer.as_deref());
     info.vendor = match vendor {
@@ -76,7 +79,7 @@ pub(super) fn read(gl: &Current<'_>) -> AdapterInfo {
         None => null(StringName::Vendor),
     };
     info.driver_info = text(StringName::Version, version.as_deref());
-    info
+    (info, renderer_words)
 }
 
 /// 語を探すための小文字の写し。UTF-8 でない並びは置き換え、null は空にする。
@@ -142,6 +145,7 @@ mod tests {
             &values,
             Box::new(NoContext),
         ))
+        .0
     }
 
     fn info_of(vendor: &'static str, renderer: &'static str) -> AdapterInfo {
