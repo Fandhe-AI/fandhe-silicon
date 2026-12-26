@@ -12,7 +12,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 読み出し | `crates/core/src/device.rs` の `Device::internal_counters`・`Device::allocator_report`（既定の本体なし。feature の条件なし） |
 | 数える背後実装 | `crates/contract/src/backend_vulkan.rs`・`backend_cuda.rs`・`backend_metal.rs` の `impl Device for` の 2 つの method |
 | GL | `crates/contract/src/backend_gl/device.rs` の `GlDevice` は、`allocate` が `Ok` を返さないので、確保と解放の数は 0、報告は空、遅延解放の件数は `None`（[gl-device](gl-device.md)） |
-| 包む型 | `ScopedDevice`・`ValidationLayer` は中の device の値をそのまま返す |
+| 包む型 | `ScopedDevice`・`ValidationLayer`・CUDA の `Shared` の `SharedDevice`（`crates/contract/src/shared_device.rs`）・Metal の `Shared` の `SharedMetalDevice`（`crates/contract/src/backend_metal.rs`）は中の device の値をそのまま返す |
 | 試験用の device | `StubDevice` は 1 つのバッファを 1 つのブロックとして数える。遅延解放の件数は `None` |
 | 報告の型 | [allocator-report-types](allocator-report-types.md) |
 
@@ -57,6 +57,8 @@ device に触らない試験は、`resource_ledger` の 5 本と `crates/core/te
 | CUDA | `crates/contract/src/backend_cuda/resource_report_device_tests.rs` | 6 |
 | Metal | `crates/contract/src/backend_metal/imp/resource_report_device_tests.rs` | 4 |
 
+`SharedDevice` の転送は `crates/contract/tests/shared_device_forward.rs` の `every_declared_method_reaches_the_shared_device` が、ソースの字句で照らす。
+
 取り込んだバッファの試験は `crates/contract/src/backend_metal.rs` の `freeing_an_imported_buffer_keeps_its_contents_and_the_pool`（feature `native-handles`）。
 
 ```text
@@ -67,3 +69,69 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 ```
+
+## 完了の条件の確かめ（5/5）
+
+件数の基準は main のコミット `9f1f99c5`（4/5 の squash）。device の要る試験は、この確かめでは流していない。
+
+### squash
+
+| 段 | PR | 短い SHA |
+| -- | -- | -------- |
+| 1/5 | #23126 | `e5e7b4fd` |
+| 2/5 | #23133 | `77820058` |
+| 3/5 | #23142 | `f1f10611` |
+| 4/5 | #23162 | `9f1f99c5` |
+
+### 名前の件数
+
+- 行: `git grep -n -w <名前> 9f1f99c5 -- crates | wc -l`
+- ファイル: `git grep -l -w <名前> 9f1f99c5 -- crates | wc -l`
+
+| 名前 | 行 | ファイル |
+| ---- | -- | -------- |
+| `internal_counters` | 100 | 48 |
+| `allocator_report` | 178 | 54 |
+| `ResourceCounts` | 19 | 4 |
+| `BlockLedger` | 14 | 4 |
+
+`allocator_report` の行には、module の名前として現れる行も入る。
+
+### 試験の件数
+
+device の要らない試験は、main のコミット `d44b15de` で流した。どれも失敗は 0。
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report` | 3 passed |
+| `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_ledger` | 5 passed |
+| `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device` | 10 passed |
+| `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics --lib backend_gl::device` | 11 passed |
+
+device の要る試験の数は、`#[ignore]` の属性の行数で示す（`git show 9f1f99c5:<ファイル> | grep -cE '^\s*#\[ignore'`）。
+
+- `crates/contract/src/backend_vulkan/resource_report_device_tests.rs`: 7
+- `crates/contract/src/backend_cuda/resource_report_device_tests.rs`: 6
+- `crates/contract/src/backend_metal/imp/resource_report_device_tests.rs`: 4
+
+### unsafe の差と依存の差
+
+| squash | unsafe の差（行） | 依存の指定のファイルの差 |
+| ------ | ----------------- | ------------------------ |
+| `e5e7b4fd` | 0 | なし |
+| `77820058` | 0 | なし |
+| `f1f10611` | 0 | なし |
+| `9f1f99c5` | 0 | `crates/core/Cargo.toml` の 4 行 |
+
+- unsafe（コメントの行を除く）: `git diff -U0 <c>^ <c> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -v '^[-+][[:space:]]*//' | grep -c -w unsafe`
+- 依存: `git diff --stat <c>^ <c> -- Cargo.toml Cargo.lock 'crates/*/Cargo.toml' deps-approved.toml deny.toml`
+- `9f1f99c5` の 4 行は、試験 `device_resource_report` の `[[test]]` の登録で、依存と feature の増減は無い。
+
+### CI の run
+
+- `9f1f99c5` の push の run `51898748579` は `cancelled`。
+- `9f1f99c5` を含む main のコミット `cc61f72b` の push の run `51901270967` は `success`。
+    - headSha: `cc61f72baebe81511f684215ba0c6782ebaf408d`
+    - 含むことの確かめ: `git merge-base --is-ancestor 9f1f99c5 cc61f72b` の終了コードが 0
+    - 確かめ: `gh run view 51901270967 -R Fandhe-AI/fandhe-silicon --json conclusion,event,headBranch,headSha,jobs`
+    - `ci-complete`・`make check`・`make verify`・`make deny`・wasm32 の job・hook script tests（ubuntu・macOS）・`make verify + build-profiles (macos-latest)` はどれも `success`。PR の題の job は `skipped`

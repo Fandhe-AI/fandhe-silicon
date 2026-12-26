@@ -50,6 +50,11 @@ pub mod backend_vulkan;
 #[allow(unsafe_code)]
 pub mod backend_cuda;
 
+// 下位の API へ渡す名前の照らし（TASK-1918 のポインタ）。macOS 以外のビルドでは単体試験だけが使う。
+#[cfg(feature = "backend-metal")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod object_label;
+
 // バッファの確保と解放の数え上げと、下位の確保の台帳（TASK-204 のポインタ）。
 #[cfg(all(
     any(

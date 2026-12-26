@@ -171,6 +171,26 @@ mod device {
 
     #[test]
     #[ignore = "requires a Metal device"]
+    fn labels_are_accepted_and_a_nul_is_rejected() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let mut desc = QuerySetDescriptor::new(QueryType::Timestamp, 2);
+            desc.label = Some("a\0b");
+            let r = ops.create_query_set(&desc);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            for label in [None, Some(""), Some("名前")] {
+                desc.label = label;
+                match ops.create_query_set(&desc) {
+                    Ok(set) => ops.destroy(set),
+                    Err(e) => assert!(is_unsupported(&e, "create_query_set"), "{e:?}"),
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
     fn two_timestamps_resolve_to_nonzero_ascending_ticks() {
         within(|| {
             let device = open(Profile::ComputeOnly);
