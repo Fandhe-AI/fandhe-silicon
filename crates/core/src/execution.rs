@@ -14,6 +14,7 @@ mod dry_run;
 mod indirect_args;
 mod launch_check;
 mod operand_check;
+mod pipeline_options;
 mod query_check;
 mod submit;
 
@@ -38,6 +39,7 @@ pub use launch_check::{
     validate_constant_alignment, validate_threadgroup, validate_threadgroup_declaration,
 };
 pub use operand_check::validate_operands;
+pub use pipeline_options::ComputePipelineOptions;
 pub use query_check::{
     PipelineStatisticsFlags, QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SET_MAX_QUERIES, QUERY_SIZE,
     validate_query_resolve, validate_query_set_count,
