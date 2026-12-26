@@ -211,7 +211,8 @@ pub trait Device: Capabilities + Any {
     /// バッファの確保と解放の計数器の写しを返す（TASK-204 のポインタ）。
     ///
     /// 失敗せず、読むだけで回収も投入の駆動もしない。数えるのはバッファだけで、テクスチャ・描画先・問合せの組は数えない。
-    /// 遅延解放の件数は `MemoryOps::pending_release_count` と同じ値で、返せない実装では `None`。
+    /// 遅延解放の件数はバッファの分で、返せない実装では `None`。`MemoryOps::pending_release_count` と同じ値だが、
+    /// Vulkan の背後実装では `pending_release_count` だけが解放を遅らせた描画先も足すので、そのような描画先がある間は値が異なる。
     /// Metal で呼び出し元から取り込んだバッファ（feature `native-handles`）は、作成と解放に数えない（使用中に解放すれば、遅延解放の件数には含まれる）。
     ///
     /// 実装する側は、数えた値だけを返す。数えていない値を 0 で返さない。ほかの device を包む型は、中の device の値を返す。

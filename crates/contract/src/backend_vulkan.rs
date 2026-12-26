@@ -17,7 +17,7 @@
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
 //! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
-//! `pending_release_count` は解放を保留しているバッファの数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
+//! `pending_release_count` は解放を保留しているバッファと描画先の数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
 //! `docs/vulkan-fault-gate.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
 //!
@@ -1422,14 +1422,14 @@ fn release_action(release_to: ReleaseTo) -> ReleaseAction {
     }
 }
 
-/// 表から外したバッファを、呼び出しの中で手放すか、最後に使った投入の後まで遅らせるか。
+/// 表から外したバッファや描画先を、呼び出しの中で手放すか、最後に使った投入の後まで遅らせるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseStep {
     Now,
     After(u64),
 }
 
-/// 最後に使った投入が無いか終わっていれば `Now`、終わっていなければ `After(その通し番号)`。
+/// バッファと描画先の手放しで使う。最後に使った投入が無いか終わっていれば `Now`、終わっていなければ `After(その通し番号)`。
 ///
 /// `unfinished` は、投入が無い場合は呼ばない。
 fn plan_release(last_submission: Option<u64>, unfinished: impl FnOnce(u64) -> bool) -> ReleaseStep {
@@ -1497,18 +1497,28 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先が 1 つずつ持つ。再利用の一覧は含まない。
+    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先（解放を保留したものを含む）が 1 つずつ持つ。
+    /// 再利用の一覧は含まない。
     fn in_use_allocations(&self) -> usize {
         let buffers = self.map.len().saturating_add(self.pending.len());
         #[cfg(feature = "graphics")]
-        let buffers = buffers.saturating_add(self.targets.len());
+        let buffers = buffers.saturating_add(self.targets.allocations());
         buffers.saturating_add(self.textures.len())
+    }
+
+    /// 解放を保留しているバッファと描画先の数。
+    fn pending_releases(&self) -> usize {
+        let pending = self.pending.len();
+        #[cfg(feature = "graphics")]
+        let pending = pending.saturating_add(self.targets.pending_len());
+        pending
     }
 }
 
-/// 表から外したが、最後に使った投入が終わっていないバッファの列。バッファの表の錠の中に置く。
+/// 表から外したが、最後に使った投入が終わっていない項目（バッファ・描画先・問合せの組）の列。バッファの表の錠の中に置く。
 ///
-/// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化と再利用の一覧への回しはこの部品は行わず、終わった項目を外して返す。
+/// 項目は通し番号と一緒に積んだ順に持つ。手放し（ゼロ化・再利用の一覧への回し・native の資源の破棄）はこの部品は行わず、
+/// 終わった項目を外して返す。
 struct PendingReleases<B> {
     items: Vec<(u64, B)>,
 }
@@ -4101,7 +4111,8 @@ impl Device for VulkanDevice {
         &self.errors
     }
 
-    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    /// バッファの計数器の写し。遅延解放の件数は保留したバッファだけで、読むだけで回収しない。
+    /// `pending_release_count` と違い、解放を遅らせた描画先は数えない。
     fn internal_counters(&self) -> InternalCounters {
         let buffers = self.lock();
         let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);
@@ -4499,12 +4510,13 @@ impl MemoryOps for VulkanDevice {
         self.destroy_buffer(buffer)
     }
 
-    /// 解放を保留しているバッファの数を返す。
+    /// 解放を保留しているバッファと描画先の数を返す。
     ///
     /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
     /// `destroy_buffer` が手放しを遅らせたバッファも、同じ列に積むので合わせて数える（TASK-337）。
+    /// `destroy_offscreen_target` が解放を遅らせた描画先も足す（TASK-874）。
     fn pending_release_count(&self) -> Option<u64> {
-        Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
+        Some(u64::try_from(self.lock().pending_releases()).unwrap_or(u64::MAX))
     }
 }
 
@@ -4767,7 +4779,8 @@ impl VulkanDevice {
         }
     }
 
-    /// 解放を保留したバッファのうち、最後に使った投入が終わったものを再利用の一覧へ回す。両方の錠を握って呼ぶ。
+    /// 解放を保留したもののうち、最後に使った投入が終わったものを手放す。バッファは再利用の一覧へ回し、描画先は解放する。
+    /// 両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         if buffers.queries.has_pending()
             && let Some(device) = self.native.device.as_ref()
@@ -4776,6 +4789,10 @@ impl VulkanDevice {
                 state.submissions.is_unfinished(sequence)
             });
         }
+        #[cfg(feature = "graphics")]
+        self.release_finished_targets(&mut buffers.targets, |sequence| {
+            state.submissions.is_unfinished(sequence)
+        });
         if buffers.pending.is_empty() {
             return;
         }
@@ -4790,7 +4807,7 @@ impl VulkanDevice {
     /// 回収の点の入口。保留が無ければ投入済みの表の錠を取らずに戻る。錠はバッファの表、次に投入済みの表の順に取る。
     fn release_finished(&self) {
         let mut buffers = self.lock();
-        if buffers.pending.is_empty() && !buffers.queries.has_pending() {
+        if buffers.pending_releases() == 0 && !buffers.queries.has_pending() {
             return;
         }
         let mut state = self.lock_submit();
