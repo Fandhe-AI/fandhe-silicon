@@ -152,6 +152,18 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     assert_eq!(d.allocator_report().blocks().len(), 2);
     cases::assert_consistent(&d);
     assert_eq!(d.open_gate(), Ok(()));
+    // 回収せずに GPU の完了を待ち、回収できる投入がある状態で報告を読む。
+    let finished = || {
+        let state = d.lock_submit();
+        let group = state.submissions.pending.get(&token.sequence);
+        d.classify(group.expect("in the table")) == GroupState::Completed
+    };
+    let started = std::time::Instant::now();
+    while !finished() {
+        assert!(started.elapsed() < Duration::from_secs(10), "not finished");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    cases::reading_the_memory_report_reclaims_nothing(&d, 2);
     assert_eq!(
         d.wait_blocking(token, Some(Duration::from_secs(10))),
         Ok(())

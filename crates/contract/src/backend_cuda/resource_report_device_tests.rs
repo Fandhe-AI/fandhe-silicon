@@ -118,6 +118,9 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     assert_eq!(d.allocator_report().blocks().len(), 2);
     cases::assert_consistent(&d);
     assert_eq!(d.open_gate(), Ok(()));
+    // 回収せずに GPU の完了を待ち、回収できる投入がある状態で報告を読む。
+    d.settle();
+    cases::reading_the_memory_report_reclaims_nothing(&d, 2);
     assert_eq!(d.wait_blocking(token, None), Ok(()));
     assert_eq!(cases::totals(&d), (2, 2, 2, 1));
     assert_eq!(d.lock().pool.entries, 1);

@@ -241,6 +241,16 @@ pub(crate) fn refuse_limit_release_and_events(probe: &dyn Probe, backend: Backen
     memory.free(kept);
 }
 
+/// メモリの報告を読んでも、解放の保留の件数 `pending`・計数器・割り当ての報告は変わらない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+pub(crate) fn reading_the_memory_report_reclaims_nothing(probe: &dyn Probe, pending: u64) {
+    let memory = probe.memory();
+    let before = (probe.counters(), probe.report());
+    memory.memory_report();
+    assert_eq!(memory.pending_release_count(), Some(pending));
+    assert_eq!((probe.counters(), probe.report()), before);
+}
+
 /// 失った後の報告は、下位の値だけが分からなくなり、数えた量・種類・確保の上限は残る。
 ///
 /// `lose` は device を失わせる。

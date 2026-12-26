@@ -61,7 +61,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | `release_cached_memory` | 同上 |
 | `take_memory_events` | 出来事を受けない device は `Unsupported` |
 
-`memory_report` は回収も投入の駆動もしない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。
+`memory_report` は読むだけで回収しない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。
 
 | 背後実装 | heap の一覧 | 予算・使用量 | 上限・手放し | 出来事 |
 | -------- | ----------- | ------------ | ------------ | ------ |
@@ -89,6 +89,7 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 | `held_memory_follows_every_step` | あり | あり | あり |
 | `unconnected_memory_operations_are_refused` | あり | あり | あり |
 | `a_lost_device_keeps_only_its_own_amounts`（feature `fault-injection`） | あり | あり | あり |
+| `a_deferred_release_keeps_its_block_until_reclaim`（feature `fault-injection`・`native-blocking-wait`。報告を読んでも回収しないことも照らす） | あり | あり | あり |
 | heap の一覧 | `heaps_are_listed_with_unknown_budgets` | `the_heap_is_listed_with_an_unknown_budget` | なし |
 
 ```text

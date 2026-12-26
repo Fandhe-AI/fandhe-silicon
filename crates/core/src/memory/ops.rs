@@ -258,7 +258,7 @@ pub trait MemoryOps {
 
     /// device のメモリの使用量・予算・上限の報告。
     ///
-    /// 失敗しない。device を失った後も呼べる。回収も投入の駆動もしない。
+    /// 失敗しない。device を失った後も呼べる。読むだけで回収しない。
     /// 下位の API から取る値（heap の大きさ・予算・使用量）は、失った後と、値を読む手段をつないでいない
     /// 背後実装では `MemoryValue::QueryFailed`。`held()` の量は、どの背後実装でも値を返す。
     fn memory_report(&self) -> MemoryReport;

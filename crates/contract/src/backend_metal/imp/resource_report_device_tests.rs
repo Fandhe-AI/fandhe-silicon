@@ -83,6 +83,18 @@ fn a_deferred_release_keeps_its_block_until_reclaim() {
     cases::assert_consistent(&device);
     assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
     let limit = std::time::Duration::from_secs(5);
+    // 回収せずに GPU の完了を待ち、回収できる投入がある状態で報告を読む。
+    let finished = || {
+        let subs = device.lock_submissions();
+        let group = subs.pending.get(&token.sequence).expect("in the table");
+        device.group_state_settled(group) != GroupState::Pending
+    };
+    let started = std::time::Instant::now();
+    while !finished() {
+        assert!(started.elapsed() < limit, "the submission did not end");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    cases::reading_the_memory_report_reclaims_nothing(&device, 2);
     assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
     // 待ちが完了を見て戻った時点では回収が済んでいるとは限らないので、回収の点を 1 回通す。
     assert_eq!(device.poll(token), CompletionState::Complete);
