@@ -20,7 +20,7 @@
 | `PIPELINE_FROM_IDENTIFIER` | `cap:PIPELINE_FROM_IDENTIFIER` | 成果物を渡さず、その短い識別子だけでパイプラインを作れるか |
 | `PIPELINE_COMPILED_BYTES` | `cap:PIPELINE_COMPILED_BYTES` | パイプライン 1 つ分のコンパイル済みのバイト列を取り出し、差し込めるか |
 
-- 鍵は `FEATURE_QUERY_KEYS` に入らない。値を持たない背後実装は、一覧の外の鍵と同じ `Unsupported`・`UnknownFeature` を返す
+- 鍵は `FEATURE_QUERY_KEYS` に入らない。値を持たず能力の表を引いて答える背後実装は、表に行の無い鍵と同じ `Unsupported`・`UnknownFeature` を返す
 - キャッシュの入れ物を作って中身を取り出せるかは、別の鍵 `feature:PIPELINE_CACHE` で問う
 - `STRICT_WEBGPU_COMPLIANCE` の旗を持たせた device では、4 つとも `Unsupported`・`NotSupported` になる
 
