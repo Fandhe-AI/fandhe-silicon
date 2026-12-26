@@ -91,7 +91,7 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 | 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
 | ---- | ---- | ---- |
 | `Auto` | context が関数を持つと示し、小文字の `GL_RENDERER` が `mali` を含まないときだけ使う | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`listing_chooses_the_debug_functions_automatically` |
-| `ForceEnabled` | `mali` を含む GPU では、device を開くと、GL を呼ばずに `Unsupported`。ほかの GPU では、context が関数を持つと示せば使い、示さなければ使わない | 同上・`forcing_the_debug_functions_on_mali_opens_no_device` |
+| `ForceEnabled` | `mali` を含む GPU では、device を開くと、GL を呼ばずに `Unsupported`。ほかの GPU では、context が関数を持つと示せば使い、示さなければ使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`forcing_the_debug_functions_on_mali_opens_no_device` |
 | `Disabled` | 使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context` |
 | 関数を持つと示す条件 | デスクトップの GL 4.3 以上、GLES 3.2 以上、拡張 `GL_KHR_debug` のどれか | `the_context_offers_debug_functions_by_version_or_extension` |
 | 拡張の問い合わせ | 版だけで決まらず、答えで結果が変わるときだけ読む | `extensions_are_read_only_when_they_change_the_choice` |

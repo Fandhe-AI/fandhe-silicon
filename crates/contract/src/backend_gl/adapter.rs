@@ -54,7 +54,7 @@ impl GlPart {
 
     /// 出せる context なら adapter を 1 つ返し、出せなければ内側の `Err` で理由を返す。
     ///
-    /// 順番は版と情報を読む間だけ取る。情報は、出せる context のときだけ読む。順番か印を得られないときは、外側の `Err` で理由を返す。
+    /// 順番は版・情報と、debug の関数の選び方に要る拡張の名前を読む間だけ取る。情報は、出せる context のときだけ読む。順番か印を得られないときは、外側の `Err` で理由を返す。
     fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
         self.adapter_with(DebugFns::Auto)
     }
