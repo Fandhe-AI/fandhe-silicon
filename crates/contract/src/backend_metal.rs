@@ -1825,7 +1825,7 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     entry_point: &str,
     layout: &BindingLayout,
     caps: &C,
-) -> Result<TranslatedMsl, ContractError> {
+) -> Result<(TranslatedMsl, WgslDispatch), ContractError> {
     check_unique_slots(&layout.slots)?;
     let validated = validate_compute_for_slots(
         source,
@@ -1836,10 +1836,45 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         BackendKind::Metal,
     )
     .map_err(|f| f.to_contract_error())?;
-    translate(&validated).map_err(|reason| ContractError::ArtifactRejected {
+    let msl = translate(&validated).map_err(|reason| ContractError::ArtifactRejected {
         kind: "wgsl-translate",
         reason: reason.to_string(),
-    })
+    })?;
+    let wgsl = WgslDispatch {
+        buffer_slots: validated
+            .storage_buffer_bindings()
+            .iter()
+            .map(|b| b.binding)
+            .collect(),
+    };
+    Ok((msl, wgsl))
+}
+
+/// WGSL から作ったパイプラインが、投入の記録の照らしのために持つもの。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+struct WgslDispatch {
+    /// 入口点から届くバッファの番号（昇順）。
+    buffer_slots: Box<[u32]>,
+}
+
+/// `check_dispatch_args` を通った引数を、WGSL から作ったパイプラインの `wgsl` に照らす。副作用は持たない。
+/// `MetalDevice::record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` の共通の本体）が記録の前に呼ぶ。
+///
+/// WGSL がバッファとして使う番号に定数を渡していれば `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_wgsl_dispatch(args: &DispatchArgs<'_>, wgsl: &WgslDispatch) -> Result<(), ContractError> {
+    if let Some(c) = args
+        .constants
+        .iter()
+        .find(|c| wgsl.buffer_slots.contains(&c.slot))
+    {
+        return Err(ContractError::InvalidArgument(format!(
+            "slot {} is a buffer in the WGSL source",
+            c.slot
+        )));
+    }
+    Ok(())
 }
 
 /// WGSL から作った MSL の拒否（`msl`・`binary-archive`・`compute-pipeline`）の理由に前置きを付ける。ほかは変えない。
@@ -1857,7 +1892,7 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
     }
 }
 
-/// 作る操作の本体 `create` に、`Wgsl` の入力なら変換した MSL を、ほかの入力ならそのままを渡す。
+/// 作る操作の本体 `create` に、`Wgsl` の入力なら変換した MSL と投入の照らしに使うものを、ほかの入力ならそのままと `None` を渡す。
 /// 変換の口が `None` なら `Wgsl` もそのまま渡し、WGSL のソースは読まない。
 /// `MetalDevice` の、入力から compute のパイプラインを作る 4 つの操作が、ロストの照らしの後に呼ぶ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1866,7 +1901,7 @@ fn with_msl_input<C: Capabilities + ?Sized, T>(
     input: &PipelineInput<'_>,
     layout: &BindingLayout,
     caps: &C,
-    create: impl FnOnce(&PipelineInput<'_>) -> Result<T, ContractError>,
+    create: impl FnOnce(&PipelineInput<'_>, Option<WgslDispatch>) -> Result<T, ContractError>,
 ) -> Result<T, ContractError> {
     let (
         Some(translate),
@@ -1876,10 +1911,10 @@ fn with_msl_input<C: Capabilities + ?Sized, T>(
         },
     ) = (translate, input)
     else {
-        return create(input);
+        return create(input, None);
     };
-    let translated = translate_wgsl(translate, source, entry_point, layout, caps)?;
-    create(&translated.as_input()).map_err(mark_translated_rejection)
+    let (msl, wgsl) = translate_wgsl(translate, source, entry_point, layout, caps)?;
+    create(&msl.as_input(), Some(wgsl)).map_err(mark_translated_rejection)
 }
 
 /// 関数が宣言する function constant の（番号, 必須か）の並びと、渡した番号から、足りない必須の番号を
@@ -21515,6 +21550,7 @@ mod imp {
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
+    use super::{WgslDispatch, check_wgsl_dispatch};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
@@ -23649,10 +23685,12 @@ mod imp {
         blocks: BlockLedger,
     }
 
-    /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写し。
+    /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写しと、
+    /// WGSL から作ったものだけが持つ、投入の記録の照らしに使うもの。
     type ComputeEntry = (
         Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         Arc<BindingLayout>,
+        Option<Arc<WgslDispatch>>,
     );
 
     /// device のパイプラインの表。識別子は device ごとに 1 から払い出す。
@@ -23660,8 +23698,8 @@ mod imp {
         /// 次に払い出すパイプラインの識別子の源。`take_next` で払い出す。
         /// compute と描画のパイプラインが 1 つの源を分け合うので、どちらの表でも番号は重ならない。
         next_id: AtomicU64,
-        /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。写しは `Arc` で持ち、
-        /// dispatch の記録は参照を増やして錠の外で読む。
+        /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し, WGSL から作ったものの照らしの値）への表。
+        /// 後の 2 つは `Arc` で持ち、dispatch の記録は参照を増やして錠の外で読む。
         /// パイプラインの破棄の口は無く、作った分だけ件数が増え続ける（上限も無い）。
         map: IdMap<ComputeEntry>,
         /// 識別子から、パイプラインを作った関数（入口）の名前への表。`map` と同じ錠の下で同時に入れる。
@@ -24413,7 +24451,7 @@ mod imp {
         for group in records {
             let mut prepared = Vec::with_capacity(group.len());
             for record in group {
-                let Some((state, _)) = pipelines.map.get(&record.pipeline) else {
+                let Some((state, _, _)) = pipelines.map.get(&record.pipeline) else {
                     return Err(ContractError::InvalidArgument(
                         "pipeline handle is not in this device's table".into(),
                     ));
@@ -27268,7 +27306,7 @@ mod imp {
         /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
         /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、全部の束縛の照らしの後に並びの順で
         /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査
-        /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`）。
+        /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`、WGSL から作ったパイプラインならさらに `check_wgsl_dispatch`）。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
@@ -27301,15 +27339,17 @@ mod imp {
             if pipeline.__backend_device_id() != self.id {
                 return Err(ContractError::DeviceMismatch);
             }
-            let (layout, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
+            let (layout, wgsl, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
                 let pipelines = self.lock_pipelines();
-                let Some((state, layout)) = pipelines.map.get(&pipeline.__backend_id()) else {
+                let Some((state, layout, wgsl)) = pipelines.map.get(&pipeline.__backend_id())
+                else {
                     return Err(ContractError::InvalidArgument(
                         "pipeline handle is not in this device's table".into(),
                     ));
                 };
                 (
                     Arc::clone(layout),
+                    wgsl.clone(),
                     to_u64(state.maxTotalThreadsPerThreadgroup())?,
                     to_u64(state.staticThreadgroupMemoryLength())?,
                 )
@@ -27363,7 +27403,7 @@ mod imp {
 
             fandhe_silicon_core::execution::validate_constant_alignment(consts)?;
             let max_threads = self.device.maxThreadsPerThreadgroup();
-            check_dispatch_args(&DispatchArgs {
+            let args = DispatchArgs {
                 dispatch_dims: size.dims_to_check(),
                 threads_per_threadgroup,
                 bindings: binding_args.as_slice(),
@@ -27379,7 +27419,11 @@ mod imp {
                     to_u64(max_threads.depth)?,
                 ],
                 max_dispatch_dims: self.limits.max_dispatch_dims,
-            })?;
+            };
+            check_dispatch_args(&args)?;
+            if let Some(wgsl) = wgsl.as_deref() {
+                check_wgsl_dispatch(&args, wgsl)?;
+            }
             check_requirements(self, pipeline.__backend_requirements())?;
             {
                 let reads = self.lock_reads();
@@ -27688,8 +27732,9 @@ mod imp {
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
             function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
+            wgsl: Option<WgslDispatch>,
         ) -> Result<PipelineHandle, ContractError> {
-            self.register_pipeline_requiring(state, function, layout, Vec::new())
+            self.register_pipeline_requiring(state, function, layout, Vec::new(), wgsl)
         }
 
         /// `register_pipeline` に、まとめた能力の要求の列を持たせた handle を返す（TASK-176 のポインタ）。
@@ -27699,9 +27744,15 @@ mod imp {
             function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
             requirements: Vec<Requirement>,
+            wgsl: Option<WgslDispatch>,
         ) -> Result<PipelineHandle, ContractError> {
-            let handle =
-                self.register_pipeline_entry(state, function, layout, PipelineOrigin::Caller)?;
+            let handle = self.register_pipeline_entry(
+                state,
+                function,
+                layout,
+                PipelineOrigin::Caller,
+                wgsl,
+            )?;
             Ok(PipelineHandle::__backend_new_with_requirements(
                 handle.__backend_id(),
                 self.id,
@@ -27718,11 +27769,17 @@ mod imp {
             cache: Option<&MetalPipelineCache>,
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
-            with_msl_input(self.wgsl_translator(), &input, layout, self, |input| {
-                let function = self.compile_function(input, layout)?;
-                let state = self.pipeline_state(&function, cache)?;
-                self.register_pipeline_entry(state, &function, layout, origin)
-            })
+            with_msl_input(
+                self.wgsl_translator(),
+                &input,
+                layout,
+                self,
+                |input, wgsl| {
+                    let function = self.compile_function(input, layout)?;
+                    let state = self.pipeline_state(&function, cache)?;
+                    self.register_pipeline_entry(state, &function, layout, origin, wgsl)
+                },
+            )
         }
 
         /// パイプライン状態を表に置き、要求の無い handle を返す。作った関数の名前と出どころも別の表へ同時に置く。
@@ -27732,6 +27789,7 @@ mod imp {
             function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
             origin: PipelineOrigin,
+            wgsl: Option<WgslDispatch>,
         ) -> Result<PipelineHandle, ContractError> {
             let entry_name = function.name().to_string();
             let mut pipelines = self.lock_pipelines();
@@ -27741,7 +27799,9 @@ mod imp {
                     backend: BACKEND,
                     detail: "pipeline id space is exhausted".into(),
                 })?;
-            pipelines.map.insert(id, (state, Arc::new(layout.clone())));
+            pipelines
+                .map
+                .insert(id, (state, Arc::new(layout.clone()), wgsl.map(Arc::new)));
             pipelines.entry_names.insert(id, entry_name);
             pipelines.origins.insert(id, origin);
             Ok(PipelineHandle::__backend_new(id, self.id))
@@ -28025,12 +28085,18 @@ mod imp {
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, layout)?;
             check_layout_matches_declared(declared, layout)?;
-            with_msl_input(self.wgsl_translator(), &input, layout, self, |input| {
-                let function = self.compile_function(input, layout)?;
-                let (state, reflection) = self.reflect_function(&function)?;
-                check_reflected_operands(declared, &reflection)?;
-                self.register_pipeline(state, &function, layout)
-            })
+            with_msl_input(
+                self.wgsl_translator(),
+                &input,
+                layout,
+                self,
+                |input, wgsl| {
+                    let function = self.compile_function(input, layout)?;
+                    let (state, reflection) = self.reflect_function(&function)?;
+                    check_reflected_operands(declared, &reflection)?;
+                    self.register_pipeline(state, &function, layout, wgsl)
+                },
+            )
         }
 
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
@@ -28045,18 +28111,24 @@ mod imp {
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             merge_requirements(&[], requirements)?;
-            with_msl_input(self.wgsl_translator(), &input, layout, self, |input| {
-                let (_, merged) = accept_compute_request(self, input, layout, requirements)?;
-                let function = self.compile_function(input, layout)?;
-                let state = self
-                    .device
-                    .newComputePipelineStateWithFunction_error(&function)
-                    .map_err(|e| ContractError::ArtifactRejected {
-                        kind: "compute-pipeline",
-                        reason: format!("pipeline state creation failed: {}", describe(&e)),
-                    })?;
-                self.register_pipeline_requiring(state, &function, layout, merged)
-            })
+            with_msl_input(
+                self.wgsl_translator(),
+                &input,
+                layout,
+                self,
+                |input, wgsl| {
+                    let (_, merged) = accept_compute_request(self, input, layout, requirements)?;
+                    let function = self.compile_function(input, layout)?;
+                    let state = self
+                        .device
+                        .newComputePipelineStateWithFunction_error(&function)
+                        .map_err(|e| ContractError::ArtifactRejected {
+                            kind: "compute-pipeline",
+                            reason: format!("pipeline state creation failed: {}", describe(&e)),
+                        })?;
+                    self.register_pipeline_requiring(state, &function, layout, merged, wgsl)
+                },
+            )
         }
 
         /// MSL の 4 つの入力のキャッシュキーを返す（TASK-501 のポインタ）。パイプラインは作らない。
@@ -28122,7 +28194,7 @@ mod imp {
             let (name, static_memory, execution_width) = {
                 let pipelines = self.lock_pipelines();
                 let id = pipeline.__backend_id();
-                let Some((state, _layout)) = pipelines.map.get(&id) else {
+                let Some((state, _, _)) = pipelines.map.get(&id) else {
                     return Err(ContractError::InvalidArgument(
                         "pipeline handle is not in this device's table".into(),
                     ));
@@ -28230,7 +28302,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, &function, layout)
+            self.register_pipeline(state, &function, layout, None)
         }
     }
 
@@ -28387,7 +28459,7 @@ mod imp {
             };
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, &function, &layout)
+            self.register_pipeline(state, &function, &layout, None)
         }
     }
 
@@ -32140,7 +32212,7 @@ mod imp {
                 );
                 assert_eq!(device.lock_pipelines().map.len(), before);
                 let handle = device
-                    .register_pipeline(state, &function, &layout)
+                    .register_pipeline(state, &function, &layout, None)
                     .expect("register");
                 assert_eq!(device.lock_pipelines().map.len(), before + 1);
                 assert_eq!(handle.__backend_device_id(), device.id);
@@ -33889,7 +33961,7 @@ mod imp {
                     .newComputePipelineStateWithFunction_error(&function)
                     .expect("pipeline state");
                 let p = device
-                    .register_pipeline(state, &function, &layout)
+                    .register_pipeline(state, &function, &layout, None)
                     .expect("register");
                 assert_eq!(run_two_words(&device, &p), [11, 22]);
             }
@@ -47941,7 +48013,7 @@ mod imp {
                 .device
                 .newComputePipelineStateWithFunction_error(&function)
                 .expect("pipeline state");
-            d.register_pipeline_requiring(state, &function, &layout, requirements)
+            d.register_pipeline_requiring(state, &function, &layout, requirements, None)
                 .expect("register")
         }
 
@@ -57486,6 +57558,18 @@ mod wgsl_input_tests {
         }
     }
 
+    /// 本体が受けた、投入の照らしに使うもの。
+    fn wgsl_dispatch(input: &PipelineInput<'_>, slots: &[u32]) -> Option<WgslDispatch> {
+        with_msl_input(
+            Some(translate),
+            input,
+            &BindingLayout::new(slots.to_vec()),
+            &LimitCaps(Some(1024)),
+            |_, wgsl| Ok(wgsl),
+        )
+        .expect("accepted input")
+    }
+
     /// 結果と、変換・本体を呼んだ回数。
     fn run(
         translator: Option<WgslToMsl>,
@@ -57500,7 +57584,7 @@ mod wgsl_input_tests {
             input,
             &BindingLayout::new(slots.to_vec()),
             &LimitCaps(limit),
-            |input| {
+            |input, _| {
                 created.set(created.get() + 1);
                 Ok(see(input))
             },
@@ -57528,6 +57612,66 @@ mod wgsl_input_tests {
                 1
             )
         );
+    }
+
+    /// 番号 0 と 2 のバッファと、並びの違う配置。
+    fn args<'a>(bindings: &'a [BindingArg], constants: &'a [ConstantArg]) -> DispatchArgs<'a> {
+        DispatchArgs {
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [4, 1, 1],
+            bindings,
+            constants,
+            threadgroup_memory: &[],
+            layout_slots: &[2, 0],
+            pipeline_max_total_threads: 1024,
+            pipeline_static_threadgroup_memory: 0,
+            device_max_threadgroup_memory: 32768,
+            device_max_threads_per_threadgroup: [1024; 3],
+            max_dispatch_dims: [65535; 3],
+        }
+    }
+
+    fn binding(slot: u32) -> BindingArg {
+        BindingArg {
+            slot,
+            offset: 0,
+            buffer_len: 16,
+        }
+    }
+
+    #[test]
+    fn only_wgsl_carries_the_buffer_slots_in_ascending_order() {
+        assert_eq!(
+            wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]),
+            Some(WgslDispatch {
+                buffer_slots: Box::new([0, 2]),
+            })
+        );
+        let msl = PipelineInput::Msl {
+            source: "s",
+            entry_point: "e",
+        };
+        assert_eq!(wgsl_dispatch(&msl, &[2, 0]), None);
+    }
+
+    #[test]
+    fn a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]).expect("wgsl");
+        let both = [binding(0), binding(2)];
+        assert_eq!(check_dispatch_args(&args(&both, &[])), Ok(()));
+        assert_eq!(check_wgsl_dispatch(&args(&both, &[]), &dispatch), Ok(()));
+        for (bound, slot) in [(0, 2), (2, 0)] {
+            let bindings = [binding(bound)];
+            let constants = [ConstantArg { slot, len: 4 }];
+            let args = args(&bindings, &constants);
+            assert_eq!(check_dispatch_args(&args), Ok(()));
+            assert_eq!(
+                check_wgsl_dispatch(&args, &dispatch),
+                Err(ContractError::InvalidArgument(format!(
+                    "slot {slot} is a buffer in the WGSL source"
+                )))
+            );
+        }
     }
 
     /// 変換の口が無ければ、壊れたソースも読まずにそのまま渡す。
@@ -57657,7 +57801,7 @@ mod wgsl_input_tests {
                 input,
                 &BindingLayout::new(vec![0, 2]),
                 &LimitCaps(Some(1024)),
-                |_| Err::<(), _>(err.clone()),
+                |_, _| Err::<(), _>(err.clone()),
             )
         };
         let msl = PipelineInput::Msl {

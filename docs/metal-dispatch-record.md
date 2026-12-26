@@ -286,3 +286,18 @@ compute パイプラインの中身の出どころを、作る口が device の�
 | `backend_metal_no_pipeline_origin_runs_in_product_builds` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |
 
 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`）は 350 → 352（`grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs`）。
+
+## WGSL から作ったパイプラインの照らし（TASK-496 の 3/5）
+
+dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` が使う）は、WGSL から作ったパイプラインなら、`check_dispatch_args` が通った後に `check_wgsl_dispatch`（device に触らない純粋関数）で照らす。拒否は記録の前に返る。WGSL を MSL にする変換の口を持つのは単体試験のビルドだけなので、製品のビルドにこの照らしが働くパイプラインは無い。
+
+| 項目 | 拒否の入力 | 値 |
+| ---- | ---------- | -- |
+| 定数 | WGSL の入口点から届くバッファの番号に、定数を渡している | `InvalidArgument`（`slot {N} is a buffer in the WGSL source`） |
+
+- 照らす番号は、パイプラインの表の項目が `WgslDispatch` として持つ。WGSL でない入力から作った項目は持たず、この照らしを通らない。
+
+| 足した試験 | 置き場 | device |
+| ---------- | ------ | ------ |
+| `only_wgsl_carries_the_buffer_slots_in_ascending_order`・`a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected` | `mod wgsl_input_tests` | 不要 |
+| `backend_metal_wgsl_dispatch_check_runs_before_the_recording` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |

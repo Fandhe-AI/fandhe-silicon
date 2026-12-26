@@ -1141,6 +1141,43 @@ fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
+/// WGSL から作ったパイプラインの投入の照らしは、作る操作が表へ渡し、dispatch の記録の 1 つの本体が記録の前に呼ぶ。
+#[test]
+fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {
+    let code = compact_code();
+    for line in [
+        "self.register_pipeline_entry(state,&function,layout,origin,wgsl)",
+        "self.register_pipeline(state,&function,layout,wgsl)",
+        "self.register_pipeline_requiring(state,&function,layout,merged,wgsl)",
+        "self.register_pipeline_requiring(state,function,layout,Vec::new(),wgsl)",
+        "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,)",
+        ".insert(id,(state,Arc::new(layout.clone()),wgsl.map(Arc::new)));",
+        "self.create_pipeline_of(input,layout,PipelineOrigin::Caller,None)",
+        "self.create_pipeline_of(input,layout,PipelineOrigin::Caller,cache)?;",
+        "self.record_dispatch(encoder,pipeline,bindings,consts,DispatchSize::Direct(dispatch_dims),",
+        "self.record_dispatch(encoder,pipeline,bindings,consts,DispatchSize::Indirect{",
+        "fnrecord_dispatch(",
+        "letrecord=DispatchRecord{",
+    ] {
+        assert_eq!(code.matches(line).count(), 1, "{line}");
+    }
+    let start = code.find("fnrecord_dispatch(").expect("record_dispatch");
+    let find = |what: &str| {
+        start
+            + code[start..]
+                .find(what)
+                .unwrap_or_else(|| panic!("`{what}` is not found after record_dispatch"))
+    };
+    let taken =
+        find("letSome((state,layout,wgsl))=pipelines.map.get(&pipeline.__backend_id())else{");
+    let checked = find(
+        "check_dispatch_args(&args)?;ifletSome(wgsl)=wgsl.as_deref(){check_wgsl_dispatch(&args,wgsl)?;}",
+    );
+    let built = find("letrecord=DispatchRecord{");
+    let recorded = find("self.open.record(encoder.__backend_id(),record)?;");
+    assert!(taken < checked && checked < built && built < recorded);
+}
+
 /// 投入は、投入済みの表と、使うバッファの使っている投入の組への登録を、コマンドバッファの確定より前に行う。
 #[test]
 fn backend_metal_submission_is_registered_before_the_commit() {
