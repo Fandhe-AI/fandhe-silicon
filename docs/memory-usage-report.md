@@ -24,7 +24,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 `MemoryValue` は、読めた値（`Bytes`）、読む手段が無いと確かめてある（`Unsupported`）、値が分からない（`QueryFailed`）を分ける。`QueryFailed` は、問合せの失敗のほか、device を失った後と、値を読む手段をつないでいない背後実装でも返る。
 
-和は、1 つでも `QueryFailed` があれば `QueryFailed`、無くて `Unsupported` があれば `Unsupported`。heap の並びが空のときも `QueryFailed`。
+和は、1 つでも `QueryFailed` があれば `QueryFailed`、無くて `Unsupported` があれば `Unsupported`。heap の並びが空のときも `QueryFailed`。読めた値の和が `u64` に入らないときも、`Unsupported` の有無に依らず `QueryFailed`。
 
 `check_memory_limit` は、持っている量と増える量の和が上限を超えるときと、和が `u64` に入らないときに `AllocationFailed` を返す。ちょうど等しい和は通る。
 
