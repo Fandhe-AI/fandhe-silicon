@@ -195,6 +195,10 @@ name = "backend_cuda_request_no_other_provider"
 required-features = ["backend-cuda", "backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_shared"
+required-features = ["backend-cuda"]
+
+[[test]]
 name = "backend_cuda_submission_state"
 required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 
