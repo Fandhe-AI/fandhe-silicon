@@ -242,7 +242,6 @@ fn draws_are_unsupported_outside_unit_tests() {
 }
 
 /// 単体試験のほかのビルドでも、模擬のロストの後の `draw`・`draw_ex` は `DeviceLost`。
-#[cfg(feature = "fault-injection")]
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn a_draw_after_the_loss_returns_device_lost() {
