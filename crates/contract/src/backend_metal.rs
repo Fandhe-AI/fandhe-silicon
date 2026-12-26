@@ -88,6 +88,9 @@
 //! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod residency;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10116,6 +10119,20 @@ fn metal_out_of_bounds_query(feature: FeatureId) -> Option<CapabilityQuery> {
         .then_some(METAL_OUT_OF_BOUNDS_QUERY)
 }
 
+/// 常駐の集合と合計の上限を使える device の規則。macOS 15 以降と Apple の GPU family の世代 6 以上。
+/// `(3, 2)` は、`msl_version_for_macos` が macOS 15 の下限に付ける版。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RESIDENCY_SET_RULE: MetalRule = MetalRule::AppleFamilyAndMsl {
+    min: 6,
+    min_msl: (3, 2),
+};
+
+/// 常駐の集合と合計の上限を使えるか。捕捉に失敗した device では使えない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn residency_sets_available(snapshot: Option<&MetalCapabilitySnapshot>) -> bool {
+    metal_evaluate(&RESIDENCY_SET_RULE, snapshot).level == CapabilityLevel::S2
+}
+
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
 /// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
 #[cfg(feature = "graphics")]
@@ -13662,6 +13679,37 @@ mod pipeline_cache_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod residency_rule_tests {
+    //! 常駐の集合を使える device の規則の確かめ（TASK-1824。どの OS でも流れる）。
+    use super::*;
+
+    /// macOS 15 と世代 6 の両方に届くときだけ使え、捕捉に失敗した device では使えない。
+    #[test]
+    fn sets_need_macos_15_and_apple_6() {
+        for (family, macos, expected) in [
+            (Some(6), 15, true),
+            (Some(9), 26, true),
+            (Some(5), 15, false),
+            (None, 15, false),
+            (Some(9), 14, false),
+            (Some(9), 11, false),
+        ] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family: family,
+                bc_texture_compression: false,
+                msl_version: msl_version_for_macos(macos, 9),
+            };
+            assert_eq!(
+                residency_sets_available(Some(&snapshot)),
+                expected,
+                "{family:?} {macos}"
+            );
+        }
+        assert!(!residency_sets_available(None));
     }
 }
 
@@ -21543,6 +21591,7 @@ mod imp {
     };
     #[cfg(feature = "native-blocking-wait")]
     use super::pending_deps_to_wait;
+    use super::residency::{NativeSet, ResidencyTable};
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -21687,7 +21736,8 @@ mod imp {
         MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
         MTLComputePipelineReflection, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
         MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
-        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
+        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResidencySet,
+        MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
@@ -21707,6 +21757,31 @@ mod imp {
     use objc2_metal::{
         MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
     };
+
+    /// Metal のバッファの参照。
+    type NativeBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+
+    /// device の常駐の集合の表。
+    type ResidencySets =
+        ResidencyTable<Retained<ProtocolObject<dyn MTLResidencySet>>, NativeBuffer>;
+
+    impl NativeSet<NativeBuffer> for Retained<ProtocolObject<dyn MTLResidencySet>> {
+        fn add(&self, buffer: &NativeBuffer) {
+            self.addAllocation(ProtocolObject::from_ref(&**buffer));
+        }
+
+        fn remove(&self, buffer: &NativeBuffer) {
+            self.removeAllocation(ProtocolObject::from_ref(&**buffer));
+        }
+
+        fn commit(&self) {
+            MTLResidencySet::commit(&**self);
+        }
+
+        fn address(buffer: &NativeBuffer) -> usize {
+            Retained::as_ptr(buffer).cast::<()>() as usize
+        }
+    }
 
     /// 計画をライブラリのコンパイルのオプションにする。`create_pipeline` から呼ばれる。
     ///
@@ -23835,6 +23910,8 @@ mod imp {
         /// 標本を取る pass が積む最小のカーネルのパイプライン。初めて標本を取るときに作り、device ごとに 1 回だけ作って使い回す。
         /// この錠は葉で、持つ間にほかの錠を取らない。
         sample_anchor: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
+        /// 常駐の集合の表。錠の順は、バッファの表の錠、この錠、投入済みの表の錠。投入が使う資源の判定には使わない。
+        residency: Mutex<ResidencySets>,
         /// 描画先からの写しで、直接写せないときに 1 バイトずつ写すカーネルのパイプライン。作り方と錠は `sample_anchor` と同じ。
         #[cfg(feature = "graphics")]
         byte_copy: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
@@ -25784,6 +25861,7 @@ mod imp {
                     blocks: BlockLedger::default(),
                 }),
                 sample_anchor: Mutex::new(None),
+                residency: Mutex::new(ResidencySets::new()),
                 #[cfg(feature = "graphics")]
                 byte_copy: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
@@ -26217,8 +26295,16 @@ mod imp {
                 })
             };
             for (entry, to) in finished {
-                self.let_go(entry, to);
+                self.finish_release(entry, to);
             }
+            let released = {
+                let mut residency = self.lock_residency();
+                let subs = self.lock_submissions();
+                residency.take_finished(|sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            drop(released);
             let released = {
                 let mut sets = self.lock_query_sets();
                 let subs = self.lock_submissions();
@@ -31243,50 +31329,81 @@ mod imp {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
 
-        /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
-        /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+        /// 空の常駐の集合を作る。
+        ///
+        /// 常駐の集合が使えない device は `Unsupported`、Metal が作れなければ `BackendFailure`。
         fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "create_residency_set",
-                backend: BACKEND,
-            })
+            self.check_residency("create_residency_set")?;
+            let id = self.lock_residency().create(|| {
+                self.device
+                    .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
+                    .map_err(|e| ContractError::BackendFailure {
+                        op: "create_residency_set",
+                        backend: BACKEND,
+                        detail: e.localizedDescription().to_string(),
+                    })
+            })?;
+            Ok(ResidencySetHandle::__backend_new(
+                self.current_generation(),
+                id,
+                self.id,
+            ))
         }
 
+        /// バッファを足す変更を保留する。照らす順は、ロスト・使えるか・集合・バッファ。
         fn residency_set_add(
             &self,
-            _: &ResidencySetHandle,
-            _: &BufferHandle,
+            set: &ResidencySetHandle,
+            buffer: &BufferHandle,
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_add",
-                backend: BACKEND,
+            self.check_residency("residency_set_add")?;
+            let id = self.residency_set_id(set)?;
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, buffer, |entry| {
+                self.lock_residency()
+                    .add(id, entry.slot, entry.allocation_len, &entry.buffer)
             })
         }
 
+        /// バッファを外す変更を保留する。照らす順は `residency_set_add` と同じ。
         fn residency_set_remove(
             &self,
-            _: &ResidencySetHandle,
-            _: &BufferHandle,
+            set: &ResidencySetHandle,
+            buffer: &BufferHandle,
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_remove",
-                backend: BACKEND,
+            self.check_residency("residency_set_remove")?;
+            let id = self.residency_set_id(set)?;
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, buffer, |entry| {
+                self.lock_residency().remove(id, entry.slot)
             })
         }
 
-        fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_commit",
-                backend: BACKEND,
-            })
+        /// 保留した変更を確定する。合計が上限を超えるなら `InvalidArgument` で、確定した中身も保留も変えない。
+        fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError> {
+            self.check_residency("residency_set_commit")?;
+            let id = self.residency_set_id(set)?;
+            self.lock_residency().commit(id)
         }
 
-        fn release_residency_set(&self, _: ResidencySetHandle) {}
+        /// 集合を解放する。付けた投入が終わっていなければ、背後の集合は回収の点まで持つ。
+        /// 別の device と、表に無い識別子のハンドルは何もしない。ロストの後も解放する。
+        fn release_residency_set(&self, set: ResidencySetHandle) {
+            if set.__backend_device_id() != self.id {
+                return;
+            }
+            let released = {
+                let mut residency = self.lock_residency();
+                let subs = self.lock_submissions();
+                residency.release(set.__backend_id(), |sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            // どの錠も持たずに落とす。
+            drop(released);
+        }
 
+        /// ロスト済みなら `DeviceLost`、それ以外は引数を読まずに `Unsupported`（TASK-1826）。
         fn set_residency_priority(
             &self,
             _: &BufferHandle,
@@ -31299,16 +31416,55 @@ mod imp {
             })
         }
 
-        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "set_residency_limit",
-                backend: BACKEND,
-            })
+        /// 確定した集合の中身の合計の上限を変える。今の合計より小さい上限は `InvalidArgument` で、前の上限のまま。
+        /// 投入が使うバッファには当てない。
+        fn set_residency_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+            self.check_residency("set_residency_limit")?;
+            self.lock_residency().set_limit(limit)
         }
     }
 
     impl MetalDevice {
+        /// 常駐の集合の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_residency(&self) -> MutexGuard<'_, ResidencySets> {
+            self.residency.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 常駐の集合と合計の上限の操作の先頭の照らし。ロスト、使えない device の順に断る。
+        ///
+        /// 使えない device では、常駐の集合の型も selector も呼ばない。
+        fn check_residency(&self, op: &'static str) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if super::residency_sets_available(self.capabilities.as_ref()) {
+                Ok(())
+            } else {
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BACKEND,
+                })
+            }
+        }
+
+        /// 集合のハンドルの device と世代を照らし、表の識別子を返す。表に在るかは表が照らす。
+        fn residency_set_id(&self, set: &ResidencySetHandle) -> Result<u64, ContractError> {
+            if set.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            if set.__backend_generation() != self.current_generation() {
+                return Err(ContractError::InvalidArgument(
+                    "residency set handle generation does not match this device".into(),
+                ));
+            }
+            Ok(set.__backend_id())
+        }
+
+        /// 使った投入が全部終わったバッファを手放す。先に常駐の集合から外し、再利用の先へ持ち越さない。
+        /// どの錠も持たずに呼ぶ。
+        fn finish_release(&self, entry: BufferEntry, to: ReleaseTo) {
+            self.lock_residency().retire(entry.slot);
+            self.let_go(entry, to);
+        }
+
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
         fn release_buffer(&self, buffer: BufferHandle, to: ReleaseTo) {
             if buffer.__backend_device_id() != self.id {
@@ -31350,7 +31506,7 @@ mod imp {
             };
             // どの錠も持たずに、ここで手放す。
             if let Some(entry) = entry {
-                self.let_go(entry, to);
+                self.finish_release(entry, to);
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
                 std::panic::resume_unwind(payload);
@@ -45225,6 +45381,253 @@ mod imp {
             assert_eq!(
                 device.download_blocking(&dst, 0, LEN).expect("download"),
                 ramp()
+            );
+        }
+    }
+
+    /// 常駐の集合と合計の上限の device の要る試験（TASK-1824）。Metal の集合の中身を読んで照らす。
+    ///
+    /// 読めるのは集合の中身までで、GPU のメモリに居るかは照らさない。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod residency_device_tests {
+        use super::super::residency_sets_available;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::Duration;
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let device = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            assert!(
+                residency_sets_available(device.capabilities.as_ref()),
+                "these tests need macOS 15 and Apple6"
+            );
+            device
+        }
+
+        fn buffer(device: &MetalDevice) -> BufferHandle {
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            device.allocate(LEN, usage).expect("allocate")
+        }
+
+        fn native_of(device: &MetalDevice, handle: &BufferHandle) -> NativeBuffer {
+            let buffers = device.lock_buffers();
+            let entry = buffers.map.get(&handle.__backend_id()).expect("live");
+            entry.buffer.clone()
+        }
+
+        /// 確定した集合を作る。
+        fn set_with(device: &MetalDevice, content: &[&BufferHandle]) -> ResidencySetHandle {
+            let set = device.create_residency_set().expect("set");
+            for buffer in content {
+                device.residency_set_add(&set, buffer).expect("add");
+            }
+            device.residency_set_commit(&set).expect("commit");
+            set
+        }
+
+        /// Metal の集合が持つ資源の数。
+        fn count(device: &MetalDevice, set: &ResidencySetHandle) -> usize {
+            let residency = device.lock_residency();
+            let native = residency.native(set.__backend_id()).expect("live set");
+            native.allocationCount()
+        }
+
+        fn holds(device: &MetalDevice, set: &ResidencySetHandle, buffer: &NativeBuffer) -> bool {
+            let residency = device.lock_residency();
+            let native = residency.native(set.__backend_id()).expect("live set");
+            native.containsAllocation(ProtocolObject::from_ref(&**buffer))
+        }
+
+        fn is_invalid<T>(result: &Result<T, ContractError>) -> bool {
+            matches!(result, Err(ContractError::InvalidArgument(_)))
+        }
+
+        /// 足し引きは確定で Metal の集合に届く。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_commit_applies_the_held_changes_to_the_metal_set() {
+            let device = new_device();
+            let (a, b) = (buffer(&device), buffer(&device));
+            let set = set_with(&device, &[&a]);
+            assert!(holds(&device, &set, &native_of(&device, &a)));
+            device.residency_set_add(&set, &b).expect("add");
+            device.residency_set_remove(&set, &a).expect("remove");
+            assert!(holds(&device, &set, &native_of(&device, &a)));
+            assert!(!holds(&device, &set, &native_of(&device, &b)));
+            device.residency_set_commit(&set).expect("commit");
+            assert!(!holds(&device, &set, &native_of(&device, &a)));
+            assert!(holds(&device, &set, &native_of(&device, &b)));
+            assert_eq!(count(&device, &set), 1);
+        }
+
+        /// 手放したバッファは集合から外れ、同じメモリを使う次の確保も集合に入っていない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_freed_buffer_leaves_the_set_before_its_memory_is_reused() {
+            let device = new_device();
+            let (a, b, c) = (buffer(&device), buffer(&device), buffer(&device));
+            let native = native_of(&device, &a);
+            let set = set_with(&device, &[&a, &b, &c]);
+            device.free(a);
+            assert_eq!(count(&device, &set), 2);
+            let reused = buffer(&device);
+            assert_eq!(
+                Retained::as_ptr(&native_of(&device, &reused)),
+                Retained::as_ptr(&native)
+            );
+            assert!(!holds(&device, &set, &native));
+            MemoryOps::destroy(&device, b);
+            assert_eq!(count(&device, &set), 1);
+            assert!(holds(&device, &set, &native_of(&device, &c)));
+        }
+
+        /// 投入が使っているバッファを手放しても、回収の点までは集合に残り、回収で外れる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_in_use_leaves_the_set_when_it_is_reclaimed() {
+            let device = new_device();
+            let (src, dst) = (buffer(&device), buffer(&device));
+            let native = native_of(&device, &src);
+            let set = set_with(&device, &[&src]);
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            device.free(src);
+            assert!(holds(&device, &set, &native));
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert!(!holds(&device, &set, &native));
+        }
+
+        /// 上限を超える確定と、合計より小さい上限は断られ、Metal の集合は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_limit_rejects_a_commit_without_touching_the_metal_set() {
+            let device = new_device();
+            let (a, b) = (buffer(&device), buffer(&device));
+            assert_eq!(device.set_residency_limit(Some(2 * LEN - 1)), Ok(()));
+            let set = set_with(&device, &[&a]);
+            device.residency_set_add(&set, &b).expect("add");
+            assert!(is_invalid(&device.residency_set_commit(&set)));
+            assert_eq!(count(&device, &set), 1);
+            assert!(is_invalid(&device.set_residency_limit(Some(LEN - 1))));
+            assert_eq!(device.set_residency_limit(Some(2 * LEN)), Ok(()));
+            assert_eq!(device.residency_set_commit(&set), Ok(()));
+            assert_eq!(count(&device, &set), 2);
+            assert_eq!(device.set_residency_limit(None), Ok(()));
+        }
+
+        /// 別の device の集合とバッファは `DeviceMismatch`、表に無い集合と世代違いは `InvalidArgument`。解放は何もしない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_and_unknown_handles_are_rejected() {
+            let (device, other) = (new_device(), new_device());
+            let own = buffer(&device);
+            let foreign = buffer(&other);
+            let set = set_with(&device, &[&own]);
+            let foreign_set = set_with(&other, &[&foreign]);
+            let mismatch = Err(ContractError::DeviceMismatch);
+            assert_eq!(device.residency_set_add(&foreign_set, &own), mismatch);
+            assert_eq!(device.residency_set_add(&set, &foreign), mismatch);
+            assert_eq!(device.residency_set_remove(&set, &foreign), mismatch);
+            assert_eq!(device.residency_set_commit(&foreign_set), mismatch);
+            let (generation, id) = (set.__backend_generation(), set.__backend_id());
+            for forged in [
+                ResidencySetHandle::__backend_new(generation, id + 1, device.id),
+                ResidencySetHandle::__backend_new(generation + 1, id, device.id),
+            ] {
+                assert!(is_invalid(&device.residency_set_add(&forged, &own)));
+                assert!(is_invalid(&device.residency_set_commit(&forged)));
+            }
+            device.release_residency_set(foreign_set);
+            assert_eq!(count(&device, &set), 1);
+        }
+
+        /// ロストの後は、`Result` を返す操作が `DeviceLost` になり、解放は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn every_residency_operation_is_lost_after_a_loss() {
+            let device = new_device();
+            let own = buffer(&device);
+            let set = set_with(&device, &[&own]);
+            assert_eq!(
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown)
+                ),
+                Ok(())
+            );
+            let lost = Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            });
+            assert_eq!(device.create_residency_set().map(drop), lost);
+            assert_eq!(device.residency_set_add(&set, &own), lost);
+            assert_eq!(device.residency_set_remove(&set, &own), lost);
+            assert_eq!(device.residency_set_commit(&set), lost);
+            assert_eq!(device.set_residency_limit(None), lost);
+            let id = set.__backend_id();
+            device.release_residency_set(set);
+            assert!(device.lock_residency().native(id).is_none());
+        }
+
+        /// 常駐の集合を使えない device は、集合と上限の操作を `Unsupported` で断る。優先度は使える device でも断る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_device_without_residency_sets_refuses_every_operation() {
+            let unsupported = |op| {
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BACKEND,
+                })
+            };
+            let mut device = new_device();
+            let own = buffer(&device);
+            let priority = ResidencyPriority::new(0.5).expect("priority");
+            assert_eq!(
+                device.set_residency_priority(&own, priority),
+                unsupported("set_residency_priority")
+            );
+            let set = set_with(&device, &[&own]);
+            device.capabilities = Some(capture_with_no_above(&device.device, Some(5)));
+            assert_eq!(
+                device.create_residency_set().map(drop),
+                unsupported("create_residency_set")
+            );
+            assert_eq!(
+                device.residency_set_add(&set, &own),
+                unsupported("residency_set_add")
+            );
+            assert_eq!(
+                device.residency_set_remove(&set, &own),
+                unsupported("residency_set_remove")
+            );
+            assert_eq!(
+                device.residency_set_commit(&set),
+                unsupported("residency_set_commit")
+            );
+            assert_eq!(
+                device.set_residency_limit(None),
+                unsupported("set_residency_limit")
             );
         }
     }
