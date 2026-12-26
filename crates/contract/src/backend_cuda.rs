@@ -1375,6 +1375,9 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     if feature == fandhe_silicon_core::feature_key::FEATURE_SURFACE {
         return PROVIDED_BY_VULKAN_QUERY;
     }
+    if let Some(q) = preset_query(feature) {
+        return q;
+    }
     use fandhe_silicon_core::texture::{
         TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
     };
@@ -1410,6 +1413,35 @@ fn cuda_pipeline_compile_info_query(feature: FeatureId) -> Option<CapabilityQuer
         Some(fandhe_silicon_core::capability::NATIVE_PORT_NO_API)
     } else {
         None
+    }
+}
+
+/// 段階が `Unsupported` で、根拠の無い値。
+const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
+    CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(reason),
+        evidence: None,
+    }
+}
+
+/// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
+///
+/// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
+fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::pipeline_cache::{
+        PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
+        PIPELINE_FROM_IDENTIFIER,
+    };
+
+    match feature {
+        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER => {
+            Some(preset_unsupported(UnsupportedReason::NoApi))
+        }
+        PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
+            Some(preset_unsupported(UnsupportedReason::NotSupported))
+        }
+        _ => None,
     }
 }
 
@@ -30720,6 +30752,141 @@ mod out_of_bounds_query_device_tests {
         compute
             .create_pipeline_with_requirements(input(), &layout, &[])
             .expect("a pipeline without requirements");
+    }
+}
+
+#[cfg(test)]
+mod preset_query_tests {
+    use fandhe_silicon_core::capability_table::{UNLISTED_FEATURE_QUERY, find_row};
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+    use fandhe_silicon_core::pipeline_cache::{
+        PIPELINE_CACHE_CAPABILITY_KEYS, PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES,
+        PIPELINE_CREATION_REPORT, PIPELINE_FROM_IDENTIFIER,
+    };
+
+    use super::*;
+
+    /// 鍵と理由。製品の `match` から作らない。
+    const EXPECTED: [(FeatureId, UnsupportedReason); 4] = [
+        (PIPELINE_CACHE_HIT_REQUIRED, UnsupportedReason::NoApi),
+        (PIPELINE_CREATION_REPORT, UnsupportedReason::NotSupported),
+        (PIPELINE_FROM_IDENTIFIER, UnsupportedReason::NoApi),
+        (PIPELINE_COMPILED_BYTES, UnsupportedReason::NotSupported),
+    ];
+
+    /// compute capability 6 値 × ホストメモリのマップの可否 3 値 × probe の結果 3 通りで `check` を呼ぶ。
+    fn for_every_capture_and_probe(
+        mut check: impl FnMut(&CapabilitySnapshot, Option<&CudaProbeSnapshot>),
+    ) {
+        for compute_capability in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for can_map_host_memory in [None, Some(false), Some(true)] {
+                for passed in [None, Some(false), Some(true)] {
+                    let probe =
+                        passed.map(|p| CudaProbeSnapshot::from_passed([p; CUDA_PROBE_TABLE.len()]));
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability,
+                        can_map_host_memory,
+                    };
+                    check(&snapshot, probe.as_ref());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_four_keys_answer_the_same_for_every_capture_and_probe() {
+        assert_eq!(EXPECTED.map(|(key, _)| key), PIPELINE_CACHE_CAPABILITY_KEYS);
+        for_every_capture_and_probe(|snapshot, probe| {
+            for (key, reason) in EXPECTED {
+                let q = cuda_capability_with_probe(snapshot, probe, key);
+                assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
+                assert_eq!(q.unsupported_reason, Some(reason), "{key:?}");
+                assert_eq!(q.evidence, None, "{key:?}");
+                assert_eq!(cuda_query_level(snapshot, probe, key), q.level, "{key:?}");
+            }
+        });
+    }
+
+    /// 値は core の共通の規則を守る。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_answers_pass_the_common_rules() {
+        use fandhe_silicon_core::capability_rule::check_query;
+
+        for (key, _) in EXPECTED {
+            let q = preset_query(key).expect("fixed answer");
+            assert_eq!(check_query(key, q), Ok(()), "{key:?}");
+        }
+    }
+
+    /// 固定の値を持つ鍵は能力の表と probe の表に無く、`FEATURE_QUERY_KEYS` の鍵は固定の値を持たない。
+    #[test]
+    fn the_fixed_keys_and_the_tables_do_not_overlap() {
+        for (key, _) in EXPECTED {
+            assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+        for key in FEATURE_QUERY_KEYS {
+            assert_eq!(preset_query(*key), None, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn ids_next_to_the_keys_stay_unlisted() {
+        for id in [
+            "cap:PIPELINE_CACHE",
+            "cap:pipeline_compiled_bytes",
+            "cap:PIPELINE_COMPILED_BYTES ",
+            "feature:PIPELINE_COMPILED_BYTES",
+        ] {
+            for_every_capture_and_probe(|snapshot, probe| {
+                assert_eq!(
+                    cuda_capability_with_probe(snapshot, probe, FeatureId(id)),
+                    UNLISTED_FEATURE_QUERY,
+                    "{id:?}"
+                );
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod preset_query_device_tests {
+    use fandhe_silicon_core::pipeline_cache::{
+        PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
+        PIPELINE_FROM_IDENTIFIER,
+    };
+
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_four_keys_over_the_device() {
+        let d = CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request");
+        for (key, reason) in [
+            (PIPELINE_CACHE_HIT_REQUIRED, UnsupportedReason::NoApi),
+            (PIPELINE_CREATION_REPORT, UnsupportedReason::NotSupported),
+            (PIPELINE_FROM_IDENTIFIER, UnsupportedReason::NoApi),
+            (PIPELINE_COMPILED_BYTES, UnsupportedReason::NotSupported),
+        ] {
+            let q = d.query_ex(key);
+            println!(
+                "{}: level={:?} reason={:?} evidence={:?}",
+                key.0, q.level, q.unsupported_reason, q.evidence
+            );
+            assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
+            assert_eq!(q.unsupported_reason, Some(reason), "{key:?}");
+            assert_eq!(q.evidence, None, "{key:?}");
+            assert_eq!(d.query(key), q.level, "{key:?}");
+        }
     }
 }
 
