@@ -46,6 +46,9 @@
 //! 描画先のテクスチャの 3 つの鍵（`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・
 //! `TEXTURE_MULTISAMPLE`）も、表示先の鍵と同じ値を返す（TASK-1979）。
 //!
+//! 範囲外のアクセスの 5 つの鍵（`out_of_bounds_access` の `OUT_OF_BOUNDS_ACCESS_KEYS`）は、捕捉した値を読まずに
+//! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1591。説明は `docs/out-of-bounds-access.md`）。
+//!
 //! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
 //! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
 //!
@@ -1307,6 +1310,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 表示先の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-203）。
 /// コンパイル結果の情報の 5 つの鍵も表を引かず、`cuda_pipeline_compile_info_query` の値を返す（TASK-1690）。
 /// 描画先のテクスチャの 3 つの鍵も表を引かず、捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-1979）。
+/// 範囲外のアクセスの 5 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1591）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
@@ -1328,6 +1332,9 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
         || feature == TEXTURE_MULTISAMPLE
     {
         return PROVIDED_BY_VULKAN_QUERY;
+    }
+    if fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS.contains(&feature) {
+        return NO_API_QUERY;
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
         evaluate(rule, snapshot)
@@ -29890,6 +29897,240 @@ mod surface_query_device_tests {
             unlisted.unsupported_reason,
             Some(UnsupportedReason::UnknownFeature)
         );
+    }
+}
+
+/// 範囲外のアクセスの 5 つの鍵の値の、device に触らない試験（TASK-1591）。
+#[cfg(test)]
+mod out_of_bounds_query_tests {
+    use super::*;
+    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    use fandhe_silicon_core::out_of_bounds_access::{
+        BufferOutOfBoundsTier, ImageOutOfBoundsTier, OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+        OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO, OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+        OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO, OUT_OF_BOUNDS_ACCESS_KEYS,
+        OUT_OF_BOUNDS_ACCESS_PER_PIPELINE, OutOfBoundsTierInputs, OutOfBoundsTiers,
+        check_out_of_bounds_access_rules,
+    };
+
+    const KEYS: [FeatureId; 5] = [
+        OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED,
+        OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO,
+        OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
+        OUT_OF_BOUNDS_ACCESS_EMPTY_BINDING,
+        OUT_OF_BOUNDS_ACCESS_PER_PIPELINE,
+    ];
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NoApi),
+        evidence: None,
+    };
+
+    /// `query`・`query_ex` を CUDA の値の関数から引く、試験の中だけの能力の問合せ。
+    struct Caps(CapabilitySnapshot, Option<CudaProbeSnapshot>);
+
+    impl Capabilities for Caps {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            cuda_query_level(&self.0, self.1.as_ref(), feature)
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: 1,
+                max_dispatch_dims: [1, 1, 1],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            cuda_capability_with_probe(&self.0, self.1.as_ref(), feature)
+        }
+    }
+
+    /// compute capability 6 値 × ホストメモリのマップの可否 3 値 × probe の結果 3 通り。
+    fn every_caps() -> Vec<Caps> {
+        let mut out = Vec::new();
+        for compute_capability in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for can_map_host_memory in [None, Some(false), Some(true)] {
+                for passed in [None, Some(false), Some(true)] {
+                    out.push(Caps(
+                        CapabilitySnapshot {
+                            compute_capability,
+                            can_map_host_memory,
+                        },
+                        passed.map(|p| CudaProbeSnapshot::from_passed([p; CUDA_PROBE_TABLE.len()])),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// `KEYS` は core の鍵の一覧の全部で、能力の表と probe の表には行が無い。
+    #[test]
+    fn the_five_keys_are_the_whole_list_and_outside_the_tables() {
+        assert_eq!(OUT_OF_BOUNDS_ACCESS_KEYS, KEYS);
+        for key in KEYS {
+            assert!(
+                fandhe_silicon_core::capability_table::find_row(&CUDA_FEATURE_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(
+                CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+    }
+
+    /// どの捕捉・probe の結果でも、5 つの鍵は `Unsupported`・`NoApi`・根拠なしで、鍵ごとの表は要素を持たない。
+    #[test]
+    fn the_five_keys_have_no_api_for_every_capture_and_probe() {
+        for caps in every_caps() {
+            for key in KEYS {
+                assert_eq!(caps.query_ex(key), EXPECTED, "{key:?} {:?}", caps.0);
+                assert_eq!(caps.query(key), EXPECTED.level, "{key:?} {:?}", caps.0);
+                let entries = caps.query_entries(key);
+                assert_eq!(entries.key_query(), EXPECTED, "{key:?} {:?}", caps.0);
+                assert!(entries.entries().is_empty(), "{key:?} {:?}", caps.0);
+            }
+        }
+    }
+
+    /// 5 つの鍵の値は共通の規則を守り、既定より強い階を求めると、その階の鍵の不足で断られる。
+    #[test]
+    fn a_tier_above_the_baseline_is_a_capability_shortage() {
+        let baseline = OutOfBoundsTierInputs {
+            device_default: OutOfBoundsTiers::BASELINE,
+            declared: OutOfBoundsTiers::BASELINE,
+            pipeline_floor: OutOfBoundsTiers::BASELINE,
+            stage_floor: OutOfBoundsTiers::BASELINE,
+        };
+        let buffer = OutOfBoundsTiers {
+            buffer: BufferOutOfBoundsTier::ZeroOrDiscard,
+            ..OutOfBoundsTiers::BASELINE
+        };
+        let image = OutOfBoundsTiers {
+            image: ImageOutOfBoundsTier::ZeroRead,
+            ..OutOfBoundsTiers::BASELINE
+        };
+        for caps in every_caps() {
+            assert_eq!(check_out_of_bounds_access_rules(&caps), Ok(()));
+            assert_eq!(baseline.check(&caps), Ok(()));
+            for (floor, feature) in [
+                (buffer, OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO),
+                (image, OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO),
+            ] {
+                let shortage = Err(ContractError::CapabilityInsufficient {
+                    feature,
+                    required: CapabilityLevel::S2,
+                    actual: CapabilityLevel::Unsupported,
+                });
+                let pipeline = OutOfBoundsTierInputs {
+                    pipeline_floor: floor,
+                    ..baseline
+                };
+                let stage = OutOfBoundsTierInputs {
+                    stage_floor: floor,
+                    ..baseline
+                };
+                assert_eq!(pipeline.check(&caps), shortage, "{:?}", caps.0);
+                assert_eq!(stage.check(&caps), shortage, "{:?}", caps.0);
+            }
+        }
+    }
+
+    /// 名前の近い ID には分岐が広がらず、行の無い鍵の値のまま。
+    #[test]
+    fn ids_next_to_the_five_keys_stay_unlisted() {
+        for id in [
+            "cap:OUT_OF_BOUNDS_ACCESS",
+            "cap:out_of_bounds_access_buffer_zero",
+            "cap:OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO ",
+            "feature:OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO",
+        ] {
+            for caps in every_caps() {
+                assert_eq!(
+                    caps.query_ex(FeatureId(id)),
+                    UNLISTED_FEATURE_QUERY,
+                    "{id:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 範囲外のアクセスの 5 つの鍵の値と、強い階の要求の拒否の、device の要る試験（TASK-1591）。
+/// カーネルは走らせない。
+#[cfg(test)]
+mod out_of_bounds_query_device_tests {
+    use super::*;
+    use fandhe_silicon_core::out_of_bounds_access::{
+        BufferOutOfBoundsTier, OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO, OUT_OF_BOUNDS_ACCESS_KEYS,
+        OutOfBoundsTierInputs, OutOfBoundsTiers, check_out_of_bounds_access_rules,
+    };
+
+    /// 開いた device で 5 つの鍵が `NoApi` を返し、強い階を求めるパイプラインの作成は能力の不足で断られる。
+    /// 要求が無ければ、同じ入力のパイプラインは作れる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_five_keys_and_a_stronger_tier_over_the_device() {
+        let d = CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request");
+        assert_eq!(OUT_OF_BOUNDS_ACCESS_KEYS.len(), 5);
+        for &key in OUT_OF_BOUNDS_ACCESS_KEYS {
+            let q = d.query_ex(key);
+            println!(
+                "{}: level={:?} reason={:?} evidence={:?}",
+                key.0, q.level, q.unsupported_reason, q.evidence
+            );
+            assert_eq!(
+                q,
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NoApi),
+                    evidence: None,
+                },
+                "{key:?}"
+            );
+            assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+        }
+        assert_eq!(check_out_of_bounds_access_rules(d.as_ref()), Ok(()));
+
+        let requirements = OutOfBoundsTierInputs {
+            device_default: OutOfBoundsTiers::BASELINE,
+            declared: OutOfBoundsTiers::BASELINE,
+            pipeline_floor: OutOfBoundsTiers {
+                buffer: BufferOutOfBoundsTier::ZeroOrDiscard,
+                ..OutOfBoundsTiers::BASELINE
+            },
+            stage_floor: OutOfBoundsTiers::BASELINE,
+        }
+        .requirements();
+        let input = || PipelineInput::CudaC {
+            source: "extern \"C\" __global__ void k(unsigned int* out) { out[0] = 1u; }",
+            entry_point: "k",
+        };
+        let layout = BindingLayout::new(vec![0]);
+        let compute = d.compute().expect("compute");
+        assert_eq!(
+            compute
+                .create_pipeline_with_requirements(input(), &layout, &requirements)
+                .map(|_| ()),
+            Err(ContractError::CapabilityInsufficient {
+                feature: OUT_OF_BOUNDS_ACCESS_BUFFER_ZERO,
+                required: CapabilityLevel::S2,
+                actual: CapabilityLevel::Unsupported,
+            })
+        );
+        compute
+            .create_pipeline_with_requirements(input(), &layout, &[])
+            .expect("a pipeline without requirements");
     }
 }
 
