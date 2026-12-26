@@ -639,6 +639,17 @@ mod pure_tests {
             Ok(buffer)
         }
 
+        fn allocate_transient(
+            &self,
+            byte_len: u64,
+            usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            self.step("allocate_transient")?;
+            let buffer = self.inner.memory().allocate_transient(byte_len, usage)?;
+            self.state.live.set(self.state.live.get() + 1);
+            Ok(buffer)
+        }
+
         fn upload(&self, dst: &BufferHandle, at: u64, bytes: &[u8]) -> Result<(), ContractError> {
             self.step("upload")?;
             self.inner.memory().upload(dst, at, bytes)

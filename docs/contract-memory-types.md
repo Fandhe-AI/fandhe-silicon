@@ -58,7 +58,7 @@ TASK-308 の作業を進めるにあたり、記録の所在と本リポの現�
 | -- | ------ | -------------- | ------------------ |
 | `BufferUsage` | `crates/core/src/memory/buffer.rs` | 非公開の `u32`。定数 7 つ（`STORAGE`・`UPLOAD`・`DOWNLOAD`・`VERTEX`・`INDEX`・`UNIFORM`・`EXPORTABLE`）、`empty`・`is_empty`・`bits`・`contains`、`BitOr`・`BitOrAssign`。`Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash` | なし |
 | `BufferHandle` | 同上 | 非公開の 3 フィールド（世代・識別子・device の識別子）。`Debug` のみ（`Clone`・`Copy` なし） | `__backend_new`・`__backend_generation`・`__backend_id`・`__backend_device_id` |
-| `MemoryOps`（トレイト） | `crates/core/src/memory/ops.rs` | `allocate`・`upload`・`download_blocking`・`download_async`・`free`・既定の実装つきの `pending_release_count`。オブジェクト安全 | なし |
+| `MemoryOps`（トレイト） | `crates/core/src/memory/ops.rs` | `allocate`・`allocate_transient`（[transient-buffer](transient-buffer.md)）・`upload`・`download_blocking`・`download_async`・`free`・既定の実装つきの `pending_release_count`。オブジェクト安全 | なし |
 
 - `BufferUsage` は値が増えた。今の形は [buffer-usage-check](buffer-usage-check.md) を見る
 

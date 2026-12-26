@@ -16,6 +16,39 @@ pub trait MemoryOps {
     /// `size()` は範囲の検査の正にしない。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError>;
 
+    /// 一時資源として `byte_len` バイトのバッファを `usage` の用途で確保する（TASK-326 のポインタ）。
+    ///
+    /// 返すのはふつうのハンドルで、[`allocate`](Self::allocate) の戻り値と同じ操作で使い、`free` か `destroy` で手放す。
+    /// 背後実装は、手放し終えた一時資源のメモリを、次の一時資源に使ってよい。呼び出し側は場所を選べず、同じメモリかを知る口も無い。
+    ///
+    /// - 生きている 2 つのハンドルが同じメモリを指すことは無い
+    /// - 渡るメモリは全バイトが 0 で、前の内容は読めない。`destroy` で手放した一時資源でも同じ
+    ///
+    /// 既定の実装は無い。対応しない背後実装は `Unsupported` を返す（ふつうの確保に黙って替えない）。
+    ///
+    /// # Errors
+    ///
+    /// - 一時資源の確保に対応しない背後実装は `Unsupported`
+    /// - 長さと用途の拒み方は `allocate` と同じ
+    ///
+    /// 手放した後のハンドルは使えない。
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps) -> Result<(), ContractError> {
+    ///     let first = ops.allocate_transient(64, BufferUsage::UPLOAD)?;
+    ///     ops.free(first);
+    ///     ops.upload(&first, 0, &[0])
+    /// }
+    /// ```
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError>;
+
     /// `bytes` を `dst` の `dst_offset` から書き込む。
     fn upload(
         &self,

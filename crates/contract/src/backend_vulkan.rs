@@ -4412,6 +4412,18 @@ impl MemoryOps for VulkanDevice {
         ))
     }
 
+    /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+    fn allocate_transient(
+        &self,
+        _byte_len: u64,
+        _usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BACKEND,
+        })
+    }
+
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
     /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、記録した用途の `UPLOAD`、
     /// コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした

@@ -349,6 +349,20 @@ fn a_freed_handle_and_a_handle_from_before_wrapping_pass_through() {
     assert_eq!(count(&ops, "upload"), 1);
 }
 
+/// 一時資源の用途も、ふつうの確保と同じに覚えて照らす（TASK-326 のポインタ）。
+#[test]
+fn a_transient_is_checked_like_an_ordinary_buffer() {
+    let (layer, ops) = layer();
+    let buffer = layer
+        .memory()
+        .allocate_transient(8, BufferUsage::VERTEX)
+        .unwrap();
+    assert_eq!(count(&ops, "allocate_transient"), 1);
+    assert_eq!(count(&ops, "allocate"), 0);
+    failed_message(layer.memory().upload(&buffer, 0, &[0; 4]));
+    assert_eq!(count(&ops, "upload"), 0);
+}
+
 // ERR-78
 #[test]
 fn destroy_forwards_and_drops_the_recorded_usage() {
@@ -933,6 +947,17 @@ impl MemoryOps for Switchable {
         match self.loss() {
             Some(e) => Err(e),
             None => self.inner.allocate(byte_len, usage),
+        }
+    }
+
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.allocate_transient(byte_len, usage),
         }
     }
 

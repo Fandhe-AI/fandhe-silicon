@@ -8184,6 +8184,18 @@ impl MemoryOps for CudaDevice {
         ))
     }
 
+    /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+    fn allocate_transient(
+        &self,
+        _byte_len: u64,
+        _usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BACKEND,
+        })
+    }
+
     /// `bytes` を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写し、転送を積んで stream を同期することをくり返してから戻る。
     ///
     /// 下位の API に渡すのは写しだけなので、失敗して戻った後に転送が続いていても、呼ぶ側の `bytes` は読まれない。

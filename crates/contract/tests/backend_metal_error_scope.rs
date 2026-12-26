@@ -54,6 +54,16 @@ impl MemoryOps for FailingAllocation {
         })
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.script.allocate_with(byte_len, |(), len| {
+            self.target().memory().allocate_transient(len, usage)
+        })
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,
