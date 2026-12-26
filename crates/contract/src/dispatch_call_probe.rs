@@ -422,6 +422,12 @@ impl Device for CallProbe {
         self.inner.query_sets()
     }
 
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        self.inner.pipeline_caches()
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         self.inner.native_kernels()

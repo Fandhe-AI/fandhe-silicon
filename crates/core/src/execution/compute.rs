@@ -16,6 +16,7 @@ use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
 use crate::pipeline_build::PipelineBuild;
+use crate::pipeline_cache::{CreationReport, PipelineCreationOptions};
 use crate::pipeline_compile_info::PipelineCompileInfo;
 use std::num::NonZeroU32;
 
@@ -486,6 +487,28 @@ pub trait ComputeOps {
     ) -> Result<PipelineHandle, ContractError> {
         validate_declared_operands(declared, layout)?;
         self.create_pipeline_with_requirements(input, layout, requirements)
+    }
+
+    /// 指定を添えて compute パイプラインを作り、ハンドルと作成の報告を返す。
+    ///
+    /// 既定の本体は、入れ物の無い指定なら `create_pipeline(input, layout)` を 1 回呼び、報告の無い値を添える。
+    /// 入れ物のある指定では、`create_pipeline` を呼ばずに
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_reported" }` を返す。
+    fn create_pipeline_reported(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &PipelineCreationOptions<'_>,
+    ) -> Result<(PipelineHandle, CreationReport), ContractError> {
+        // 欄を足したら、既定の本体がどう扱うかをここで決める。
+        let PipelineCreationOptions { cache } = *options;
+        if cache.is_some() {
+            return Err(ContractError::UnsupportedExtensionDefault {
+                op: "create_pipeline_reported",
+            });
+        }
+        let pipeline = self.create_pipeline(input, layout)?;
+        Ok((pipeline, CreationReport::new()))
     }
 
     /// 成果物のキャッシュキーを返す。

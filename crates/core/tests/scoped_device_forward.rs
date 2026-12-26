@@ -24,14 +24,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    52 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    55 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    27 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    30 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -89,6 +89,11 @@ fn every_declared_method_is_forwarded() {
         ),
         ("TextureOps", include_str!("../src/texture/ops.rs"), ops_src),
         ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
+        (
+            "PipelineCacheOps",
+            include_str!("../src/pipeline_cache.rs"),
+            ops_src,
+        ),
         #[cfg(feature = "ext-interop")]
         (
             "ExternalInterop",
@@ -394,6 +399,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_some());
     assert!(device.textures().is_some());
     assert!(device.query_sets().is_some());
+    assert!(device.pipeline_caches().is_some());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_some());
     #[cfg(feature = "native-blocking-wait")]
@@ -406,6 +412,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_none());
     assert!(device.textures().is_none());
     assert!(device.query_sets().is_none());
+    assert!(device.pipeline_caches().is_none());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_none());
     #[cfg(feature = "native-blocking-wait")]
@@ -518,6 +525,7 @@ fn port_values(
     use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
     use fandhe_silicon_core::compute_extension::PipelineExtensionValues;
     use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, PipelineHandle};
+    use fandhe_silicon_core::pipeline_cache::{PipelineCacheDescriptor, PipelineCreationOptions};
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
     use fandhe_silicon_core::sampler::SamplerDescriptor;
 
@@ -589,6 +597,28 @@ fn port_values(
         scoped_device::compile_info()
     );
     assert_eq!(compute.pipeline_occupancy(&pipeline, 64, 0).unwrap(), 7);
+
+    let caches = device.pipeline_caches().unwrap();
+    let mut desc = PipelineCacheDescriptor::new();
+    desc.label = Some("four");
+    let mut cache = caches.create_cache(&desc).unwrap();
+    assert_eq!(cache.__backend_device_id(), 11);
+    assert_eq!(cache.__backend_contents::<u64>(), Some(&4));
+    assert_eq!(
+        caches.pipeline_cache_data(&mut cache).unwrap(),
+        4u64.to_le_bytes()
+    );
+    args.borrow_mut().clear();
+    let mut options = PipelineCreationOptions::new();
+    for expected in [vec![], vec![4]] {
+        let (made, report) = compute
+            .create_pipeline_reported(input(), &layout, &options)
+            .unwrap();
+        assert_eq!(made.__backend_id(), 56);
+        assert_eq!(report, scoped_device::creation_report());
+        assert_eq!(*args.borrow(), expected);
+        options.cache = Some(&cache);
+    }
 
     let textures = device.textures().unwrap();
     assert_eq!(

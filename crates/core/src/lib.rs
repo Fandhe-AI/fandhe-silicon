@@ -18,7 +18,7 @@
 //! ただし `MemoryOps::download_blocking` は feature `native-blocking-wait` の裏にある。
 //! 束縛の宣言・束縛の組・束縛の組の配置・パイプラインの配置の型（`binding` モジュール）も feature の条件なしで公開される。束縛の組の項目を配置・バッファの長さ・上限に照らす純粋関数も同じモジュールにある。配置の宣言の数と番号を上限に照らす純粋関数と、動的なオフセットを照らす純粋関数も同じモジュールにある。
 //! 成果物キャッシュのエントリの型・読み込み時の照合・台帳・利用者が与える保存と読み込みの口・区画のキー（`artifact_cache` モジュール）も feature の条件なしで公開される。
-//! パイプラインのキャッシュのバイト列の封筒と断る理由の型（`pipeline_cache` モジュール）も feature の条件なしで公開される。
+//! パイプラインのキャッシュの入れ物・操作の集まりの trait・作成に添える指定と報告・バイト列の封筒と断る理由の型（`pipeline_cache` モジュール）も feature の条件なしで公開される。
 //! instance の記述子とメモリ予算の閾値の型、instance と adapter の trait（`instance` モジュール）も feature の条件なしで公開される。その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
 //! instance の旗の集合の型（`instance_flags` モジュール）も feature の条件なしで公開される。
 //! `STRICT_WEBGPU_COMPLIANCE` を立てたときの機能 ID の絞り（`strict_gate` モジュール）も feature の条件なしで公開される。

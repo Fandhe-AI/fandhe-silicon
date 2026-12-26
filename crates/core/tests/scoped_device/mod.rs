@@ -49,6 +49,10 @@ use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
 };
 use fandhe_silicon_core::pipeline_build::{__BackendBuildJob, PipelineBuild};
+use fandhe_silicon_core::pipeline_cache::{
+    CreationReport, PipelineCacheDescriptor, PipelineCacheHandle, PipelineCacheOps,
+    PipelineCreationOptions,
+};
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
 };
@@ -562,6 +566,21 @@ impl ComputeOps for Counted {
         self.result(PipelineHandle::__backend_new(54, 11))
     }
 
+    fn create_pipeline_reported(
+        &self,
+        _: PipelineInput<'_>,
+        _: &BindingLayout,
+        options: &PipelineCreationOptions<'_>,
+    ) -> Result<(PipelineHandle, CreationReport), ContractError> {
+        self.op("create_pipeline_reported");
+        // 入れ物を受けたときは、その中の値を引数として残す。
+        let seen = options
+            .cache
+            .map(|c| *c.__backend_contents::<u64>().unwrap());
+        self.args.borrow_mut().extend(seen);
+        self.result((PipelineHandle::__backend_new(56, 11), creation_report()))
+    }
+
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
         self.op("pipeline_cache_key");
         Some(cache_key(bounds_checked))
@@ -679,6 +698,40 @@ impl TextureOps for Counted {
     fn create_sampler(&self, _: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
         self.op("create_sampler");
         self.result(SamplerHandle::__backend_new(1, 62, 11))
+    }
+}
+
+/// `Counted::create_pipeline_reported` が返す報告。
+pub fn creation_report() -> CreationReport {
+    let mut report = CreationReport::new();
+    report.duration_ns = Some(9);
+    report.cache_hit = Some(true);
+    report
+}
+
+/// 中に 1 つの数を持つ入れ物。
+pub fn pipeline_cache(value: u64) -> PipelineCacheHandle {
+    PipelineCacheHandle::__backend_new(11, value)
+}
+
+impl PipelineCacheOps for Counted {
+    fn create_cache(
+        &self,
+        desc: &PipelineCacheDescriptor<'_>,
+    ) -> Result<PipelineCacheHandle, ContractError> {
+        self.op("create_cache");
+        self.result(pipeline_cache(
+            desc.label.map_or(0, |label| label.len() as u64),
+        ))
+    }
+
+    fn pipeline_cache_data(
+        &self,
+        cache: &mut PipelineCacheHandle,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.op("pipeline_cache_data");
+        let value = *cache.__backend_contents::<u64>().unwrap();
+        self.result(value.to_le_bytes().to_vec())
     }
 }
 
@@ -1314,6 +1367,12 @@ impl Device for Counted {
         self.port("query_sets").then_some(self)
     }
 
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        self.port("pipeline_caches").then_some(self)
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         self.port("native_kernels").then_some(self)
@@ -1474,6 +1533,24 @@ pub fn port_failable() -> Vec<Failable> {
             d.compute()
                 .unwrap()
                 .create_pipeline_checked_with_requirements(input(), &layout(), &[], &[])
+                .map(drop)
+        }),
+        ("create_pipeline_reported", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_reported(input(), &layout(), &PipelineCreationOptions::new())
+                .map(drop)
+        }),
+        ("create_cache", |d| {
+            d.pipeline_caches()
+                .unwrap()
+                .create_cache(&PipelineCacheDescriptor::new())
+                .map(drop)
+        }),
+        ("pipeline_cache_data", |d| {
+            d.pipeline_caches()
+                .unwrap()
+                .pipeline_cache_data(&mut pipeline_cache(1))
                 .map(drop)
         }),
         ("compile_diagnostics", |d| {

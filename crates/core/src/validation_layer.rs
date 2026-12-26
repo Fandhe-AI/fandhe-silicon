@@ -306,6 +306,10 @@ impl Device for ValidationLayer {
             .map(|_| self as &dyn crate::query_set::QuerySetOps)
     }
 
+    fn pipeline_caches(&self) -> Option<&dyn crate::pipeline_cache::PipelineCacheOps> {
+        self.inner.pipeline_caches()
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn crate::native_kernel::NativeKernelOps> {
         self.inner.native_kernels()
