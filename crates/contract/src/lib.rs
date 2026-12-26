@@ -78,6 +78,10 @@ mod resource_report_cases;
 #[allow(unsafe_code)]
 pub mod backend_gl;
 
+// `Shared` の要求に同じ device を返すための部品（TASK-172 のポインタ）。
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+mod shared_device;
+
 // CPU の演算（TASK-1351 のポインタ）。
 #[cfg(feature = "cpu-ops")]
 pub mod cpu_ops;

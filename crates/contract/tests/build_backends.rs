@@ -161,7 +161,7 @@ mod providers {
     use fandhe_silicon_core::backend_set::BackendSet;
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::device::{
-        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, NativeDeviceHandle, Profile,
     };
     use fandhe_silicon_core::error::ContractError;
 
@@ -170,9 +170,12 @@ mod providers {
     /// 自身の種類の要求を、device に触れずに返す入力の区分。
     #[derive(Clone, Copy)]
     enum Own {
-        /// `Shared` を `Unsupported` で拒む（Vulkan・CUDA の本物だけ）。
+        /// `Shared` を `Unsupported` で拒む（Vulkan の本物だけ）。
         #[allow(dead_code)]
         Unsupported(BackendKind),
+        /// 中身の合わない `Imported` を、中身を名指す `InvalidCombination` で拒む（CUDA の本物だけ）。
+        #[allow(dead_code)]
+        Payload,
         /// 差し込みの provider が `DeviceUnavailable` を返す（`fault-injection` の下だけ）。
         #[allow(dead_code)]
         Unavailable,
@@ -256,7 +259,7 @@ mod providers {
                 call: m::CudaDeviceProvider::request,
                 slot: 2,
                 own_kind: BackendKind::Cuda,
-                own: Own::Unsupported(BackendKind::Cuda),
+                own: Own::Payload,
             });
             #[cfg(feature = "fault-injection")]
             v.push(Entry {
@@ -320,6 +323,21 @@ mod providers {
                     match counted(&entry, req) {
                         ContractError::Unsupported { backend: b, .. } => {
                             assert_eq!(b, backend, "{}", entry.label);
+                        }
+                        other => panic!("{}: {other:?}", entry.label),
+                    }
+                }
+                Own::Payload => {
+                    let req = DeviceRequest {
+                        backend: entry.own_kind,
+                        profile: Profile::ComputeOnly,
+                        ownership: DeviceOwnership::Imported {
+                            native: NativeDeviceHandle::new(0_u8),
+                        },
+                    };
+                    match counted(&entry, req) {
+                        ContractError::InvalidCombination(msg) => {
+                            assert!(msg.contains("imported payload"), "{}: {msg}", entry.label);
                         }
                         other => panic!("{}: {other:?}", entry.label),
                     }

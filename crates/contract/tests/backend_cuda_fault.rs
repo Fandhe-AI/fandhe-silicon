@@ -49,51 +49,36 @@ fn each_injected_failure_is_an_initialization_failure() {
     expect_initialization_failure(CudaTotalMemFailsProvider::request(compute_only()));
 }
 
-/// 検査で弾かれる入力の `index` 番目と、その拒否が `InvalidCombination` かどうか。
-/// `Imported` が所有する値は複製できないので、呼び出しごとに作り直す。
-fn rejected_request(index: usize) -> (DeviceRequest, bool) {
-    let with = |backend, profile, ownership, invalid_combination| {
-        (
-            DeviceRequest {
-                backend,
-                profile,
-                ownership,
-            },
-            invalid_combination,
-        )
+/// 検査で弾かれる入力の `index` 番目。`Imported` が所有する値は複製できないので、呼び出しごとに作り直す。
+fn rejected_request(index: usize) -> DeviceRequest {
+    let with = |backend, profile, ownership| DeviceRequest {
+        backend,
+        profile,
+        ownership,
     };
     match index {
         0 => with(
             BackendKind::Metal,
             Profile::ComputeOnly,
             DeviceOwnership::ProductIndependent,
-            true,
         ),
         1 => with(
             BackendKind::Cuda,
             Profile::Graphics,
             DeviceOwnership::ProductIndependent,
-            true,
         ),
         2 => with(
             BackendKind::Cuda,
             Profile::CpuOnly,
             DeviceOwnership::ProductIndependent,
-            true,
         ),
-        3 => with(
-            BackendKind::Cuda,
-            Profile::ComputeOnly,
-            DeviceOwnership::Shared,
-            false,
-        ),
+        3 => with(BackendKind::Cuda, Profile::CpuOnly, DeviceOwnership::Shared),
         _ => with(
             BackendKind::Cuda,
             Profile::ComputeOnly,
             DeviceOwnership::Imported {
                 native: NativeDeviceHandle::new(Box::new(0_u8)),
             },
-            true,
         ),
     }
 }
@@ -101,38 +86,32 @@ fn rejected_request(index: usize) -> (DeviceRequest, bool) {
 #[test]
 fn the_request_checks_come_before_an_injected_failure() {
     for index in 0..5 {
-        let (req, invalid_combination) = rejected_request(index);
-        let real = expect_err(CudaDeviceProvider::request(req));
+        let real = expect_err(CudaDeviceProvider::request(rejected_request(index)));
+        assert!(matches!(real, ContractError::InvalidCombination(_)));
         for injected in [
-            expect_err(CudaDriverMissingProvider::request(
-                rejected_request(index).0,
-            )),
-            expect_err(CudaContextNewFailsProvider::request(
-                rejected_request(index).0,
-            )),
-            expect_err(CudaNameFailsProvider::request(rejected_request(index).0)),
+            expect_err(CudaDriverMissingProvider::request(rejected_request(index))),
+            expect_err(CudaContextNewFailsProvider::request(rejected_request(
+                index,
+            ))),
+            expect_err(CudaNameFailsProvider::request(rejected_request(index))),
             expect_err(CudaComputeCapabilityFailsProvider::request(
-                rejected_request(index).0,
+                rejected_request(index),
             )),
-            expect_err(CudaTotalMemFailsProvider::request(
-                rejected_request(index).0,
-            )),
+            expect_err(CudaTotalMemFailsProvider::request(rejected_request(index))),
         ] {
             assert_eq!(injected, real);
-            assert!(!matches!(injected, ContractError::DeviceUnavailable(_)));
-            if invalid_combination {
-                assert!(matches!(injected, ContractError::InvalidCombination(_)));
-            } else {
-                assert!(matches!(
-                    injected,
-                    ContractError::Unsupported {
-                        backend: BackendKind::Cuda,
-                        ..
-                    }
-                ));
-            }
         }
     }
+}
+
+// DEV-17
+/// `Shared` は検査で拒まれず、device の作成へ進む。
+#[test]
+fn a_shared_request_passes_the_checks_and_reaches_the_injected_failure() {
+    expect_initialization_failure(CudaDriverMissingProvider::request(DeviceRequest {
+        ownership: DeviceOwnership::Shared,
+        ..compute_only()
+    }));
 }
 
 // DEV-210
