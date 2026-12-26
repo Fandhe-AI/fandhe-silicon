@@ -250,6 +250,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/artifact-cache-check.md` | 成果物キャッシュの照合（TASK-483）の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）・利用者が与える保存・読み込みの口・完了の条件の確かめ（TASK-1701 の 3/3） |
 | `docs/pipeline-cache-name.md` | device の識別の値の型とキャッシュの保存先の名前を作る関数（TASK-1683）の所在・動き・対応する試験・確かめ方 |
 | `docs/pipeline-cache-object.md` | パイプラインのキャッシュの入れ物と操作・バイト列の封筒と断る理由の型（TASK-506）の所在・動き・封筒の並び・試験 |
+| `docs/pipeline-cache-capability-keys.md` | パイプラインの作成とキャッシュまわりの能力の 4 つの鍵と CUDA の値（TASK-1705）の所在・鍵・値・試験・確かめ方 |
 | `docs/pipeline-cache-key.md` | 成果物のキャッシュキーの口（TASK-501）の所在と、本リポの現状の事実・キャッシュキーの口の既定（1/4）・Metal のキャッシュキー（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/pipeline-input-kinds.md` | パイプライン生成の入力の種類の型・受け付ける種類の集合・背後実装ごとの表・関門・device の問合せ（TASK-1706）の所在と、表の値・関門の返し・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/shader-runtime-checks.md` | 実行時の検査の指定と選択つきの WGSL の入力（TASK-1684）の所在と、本リポの現状の事実・型と作成の答え（1/2）・完了の条件の確かめ（2/2） |
