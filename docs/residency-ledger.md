@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 帳簿 | `crates/core/src/memory/residency_ledger.rs` の `ResidencyLedger`・`ResidencyChange` | 同ファイル |
 | 試験 | `crates/core/tests/memory_residency_ledger.rs` と、識別子が尽きる経路は帳簿と同じファイルの単体試験（どちらも device は要らない） | `cargo test -p fandhe-silicon-core --lib residency_ledger`・`cargo test -p fandhe-silicon-core --test memory_residency_ledger` |
-| 呼ぶ背後実装 | 無い | `git grep -n ResidencyLedger -- crates/contract` が 0 件 |
+| 呼ぶ背後実装 | Metal（[metal-residency](metal-residency.md)） | `git grep -n ResidencyLedger -- crates/contract` |
 
 ## 操作の判定
 

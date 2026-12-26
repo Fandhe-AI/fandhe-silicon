@@ -66,8 +66,9 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
-    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
+    ResidencyPriority, ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
+    validate_buffer_range, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -174,6 +175,17 @@ struct Buffers {
     usages: HashMap<u64, BufferUsage>,
     /// 確保と解放の数。
     counters: InternalCounters,
+    /// 確保の長さの和の最大。
+    peak: u64,
+    /// 使用量の上限。
+    limit: Option<u64>,
+}
+
+impl Buffers {
+    /// 確保の長さの和。
+    fn held(&self) -> u64 {
+        self.map.values().map(|data| data.len() as u64).sum()
+    }
 }
 
 /// ホストのメモリで動く `MemoryOps`。`StubDevice` が持つ。
@@ -195,6 +207,8 @@ impl StubMemory {
                 map: HashMap::new(),
                 usages: HashMap::new(),
                 counters: InternalCounters::new(),
+                peak: 0,
+                limit: None,
             })),
             ledger,
         }
@@ -307,10 +321,11 @@ impl MemoryOps for StubMemory {
             requested_bytes: byte_len,
         };
         let len = usize::try_from(byte_len).map_err(|_| failed())?;
+        let mut guard = lock(&self.buffers);
+        check_memory_limit(guard.held(), byte_len, guard.limit, byte_len)?;
         let mut data = Vec::new();
         data.try_reserve_exact(len).map_err(|_| failed())?;
         data.resize(len, 0);
-        let mut guard = lock(&self.buffers);
         let id = guard.next_id;
         guard.next_id = id.checked_add(1).ok_or_else(failed)?;
         guard.map.insert(id, data);
@@ -318,6 +333,7 @@ impl MemoryOps for StubMemory {
         guard
             .counters
             .record_allocate(ResourceKind::Buffer, Some(byte_len));
+        guard.peak = guard.peak.max(guard.held());
         Ok(BufferHandle::__backend_new(
             self.id, id, self.id, byte_len, usage,
         ))
@@ -450,6 +466,34 @@ impl MemoryOps for StubMemory {
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
         Err(ContractError::Unsupported {
             op: "set_residency_limit",
+            backend: self.backend,
+        })
+    }
+
+    /// 再利用の空きは持たない。heap の一覧は空。
+    fn memory_report(&self) -> MemoryReport {
+        let guard = lock(&self.buffers);
+        let held = HeldMemory::new(guard.held(), 0, guard.peak, guard.limit);
+        MemoryReport::new(Vec::new(), held, LIMITS.max_buffer_bytes)
+    }
+
+    fn reset_peak_memory(&self) {
+        let mut guard = lock(&self.buffers);
+        guard.peak = guard.held();
+    }
+
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+        lock(&self.buffers).limit = limit;
+        Ok(())
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        Ok(0)
+    }
+
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "take_memory_events",
             backend: self.backend,
         })
     }

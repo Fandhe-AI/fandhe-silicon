@@ -450,6 +450,8 @@ mod layer_tests {
         fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
             unreachable!()
         }
+
+        memory_report_ops_stub!();
     }
 
     /// 模擬と、それにつながる device を包んだ検証の層を作る。

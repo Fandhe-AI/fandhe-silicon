@@ -6,6 +6,10 @@
 #[path = "common/residency_ops_stub.rs"]
 mod residency_ops_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 
@@ -88,6 +92,8 @@ impl MemoryOps for PassThroughOps {
     fn destroy(&self, _: BufferHandle) {}
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 /// 陽性対照用。わざと大きさと用途をずらして渡す。
@@ -175,6 +181,8 @@ impl MemoryOps for SkewedOps {
     fn destroy(&self, _: BufferHandle) {}
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 const LENS: [u64; 5] = [0, 1, 16, 4096, u64::MAX];

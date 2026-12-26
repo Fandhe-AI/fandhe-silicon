@@ -33,6 +33,11 @@ const EXPECTED: &[ExpectedFile] = &[
         source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
         expected: UnsafeCounts::ZERO,
     },
+    ExpectedFile {
+        path: "src/backend_metal/residency.rs",
+        source: include_str!("../src/backend_metal/residency.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
 ];
 
 #[test]

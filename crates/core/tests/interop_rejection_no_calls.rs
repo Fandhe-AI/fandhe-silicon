@@ -280,6 +280,36 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
         bump(&self.memory_calls);
         Err(unsupported("set_residency_limit"))
     }
+
+    fn memory_report(&self) -> fandhe_silicon_core::memory::MemoryReport {
+        bump(&self.memory_calls);
+        fandhe_silicon_core::memory::MemoryReport::new(
+            Vec::new(),
+            fandhe_silicon_core::memory::HeldMemory::default(),
+            0,
+        )
+    }
+
+    fn reset_peak_memory(&self) {
+        bump(&self.memory_calls);
+    }
+
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("set_memory_limit"))
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("release_cached_memory"))
+    }
+
+    fn take_memory_events(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("take_memory_events"))
+    }
 }
 
 fn gpu() -> PhysicalGpuId {
