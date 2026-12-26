@@ -1,4 +1,4 @@
-//! compute の拡張の鍵の答え・device の値・共有メモリの上限の照らし（TASK-2066 のポインタ）。
+//! compute の拡張の鍵の答え・device の値・共有メモリの上限と起動の属性の照らし（TASK-2066 のポインタ）。
 //!
 //! device を作るときに 1 回だけ捕まえた値から決める純粋な部品で、下位の API を呼ばない。
 //! 呼び出し元は、能力の問合せ、パイプラインの作成、dispatch の記録。
@@ -6,10 +6,17 @@
 use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
 use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
+use std::ffi::c_char;
+
+use cudarc::driver::sys::{CUlaunchAttribute, CUlaunchAttributeID, CUlaunchAttributeValue};
 use fandhe_silicon_core::compute_extension::{
-    ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN,
+    CLUSTER_LAUNCH_CONTROL, ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN,
+    LaunchAttributeKind, LaunchAttributeKinds, PipelineExtensionValues, WORKGROUP_CLUSTER,
 };
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::launch_attributes::{
+    LaunchAttributes, check_cluster_size, check_cooperative_groups,
+};
 
 use super::{MIN_COMPUTE_CAPABILITY, backend_failure, runtime_decided};
 
@@ -49,14 +56,34 @@ pub(super) fn shared_memory_limits_of<E>(
 enum ExtensionRule {
     /// 宣言した上限が既定の上限より大きければ使える。上限を読めていなければ `S0`。
     SharedMemoryOptIn,
+    /// compute capability がこの値以上なら使える。
+    MinComputeCapability { major: i32, minor: i32 },
 }
 
+/// どの GPU でも使える cluster の大きさの最大。これを超える大きさの指定は受け付けない。
+pub(super) const MAX_PORTABLE_CLUSTER_SIZE: u32 = 8;
+
 /// 拡張の鍵の表。行の無い鍵は、能力の表と同じく `UNLISTED_FEATURE_QUERY` になる。
-static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 1] = [FeatureRow {
-    feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
-    rule: ExtensionRule::SharedMemoryOptIn,
-    source: "CUDA Driver API: CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN",
-}];
+static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 3] = [
+    FeatureRow {
+        feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+        rule: ExtensionRule::SharedMemoryOptIn,
+        source: "CUDA Driver API: CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN",
+    },
+    FeatureRow {
+        feature: WORKGROUP_CLUSTER,
+        rule: ExtensionRule::MinComputeCapability { major: 9, minor: 0 },
+        source: "PTX ISA 9.5: 9.7.15.3 barrier.cluster",
+    },
+    FeatureRow {
+        feature: CLUSTER_LAUNCH_CONTROL,
+        rule: ExtensionRule::MinComputeCapability {
+            major: 10,
+            minor: 0,
+        },
+        source: "PTX ISA 9.5: 9.7.15.18 clusterlaunchcontrol.try_cancel",
+    },
+];
 
 /// 行のある拡張の鍵の答え。行の無い鍵は `None`。compute capability が下限より低い device では、どの行も使えない。
 pub(super) fn extension_query(
@@ -76,11 +103,14 @@ pub(super) fn extension_query(
                 evidence: None,
             },
         },
+        ExtensionRule::MinComputeCapability { major, minor } => {
+            runtime_decided(snapshot.compute_capability >= (major, minor))
+        }
     })
 }
 
 /// 行のある鍵が使えるか。
-fn is_usable(snapshot: &ExtensionSnapshot, feature: FeatureId) -> bool {
+pub(super) fn is_usable(snapshot: &ExtensionSnapshot, feature: FeatureId) -> bool {
     extension_query(snapshot, feature).is_some_and(|q| satisfies(q.level, CapabilityLevel::S1))
 }
 
@@ -92,7 +122,76 @@ pub(super) fn extension_values(snapshot: &ExtensionSnapshot) -> ComputeExtension
     {
         values = values.with_max_opt_in_dynamic_shared_memory_bytes(limits.opt_in_bytes);
     }
-    values
+    let mut kinds = LaunchAttributeKinds::empty();
+    if is_usable(snapshot, WORKGROUP_CLUSTER) {
+        values = values.with_max_cluster_size(MAX_PORTABLE_CLUSTER_SIZE);
+        kinds = kinds.with(LaunchAttributeKind::ClusterSize);
+    }
+    values.with_launch_attribute_kinds(kinds)
+}
+
+/// パイプラインに依る値を持つ鍵が、1 つでも使えるか。
+pub(super) fn has_pipeline_values(snapshot: &ExtensionSnapshot) -> bool {
+    is_usable(snapshot, WORKGROUP_CLUSTER)
+}
+
+/// 指定された属性の値を、パイプラインの値に照らす。上限の値が無い属性は、上限を 0 として断る。
+pub(super) fn check_attribute_values(
+    dispatch_dims: [u32; 3],
+    attributes: &LaunchAttributes,
+    values: &PipelineExtensionValues,
+) -> Result<(), ContractError> {
+    if let Some(size) = attributes.cluster_size() {
+        check_cluster_size(dispatch_dims, size, values.max_cluster_size().unwrap_or(0))?;
+    }
+    if attributes.is_cooperative() {
+        check_cooperative_groups(dispatch_dims, values.max_cooperative_groups().unwrap_or(0))?;
+    }
+    Ok(())
+}
+
+/// 属性の値の欄の大きさ（バイト）。
+const ATTRIBUTE_VALUE_BYTES: usize = std::mem::size_of::<CUlaunchAttributeValue>();
+
+/// 指定された属性の番号と、値の欄に置くバイト列。欄は先頭から詰め、残りは 0。
+fn attribute_payloads(
+    attributes: &LaunchAttributes,
+) -> Vec<(CUlaunchAttributeID, [u8; ATTRIBUTE_VALUE_BYTES])> {
+    let payload = |words: &[u32]| {
+        let mut bytes = [0; ATTRIBUTE_VALUE_BYTES];
+        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *slot = word.to_ne_bytes();
+        }
+        bytes
+    };
+    let mut out = Vec::new();
+    if attributes.is_cooperative() {
+        out.push((
+            CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_COOPERATIVE,
+            payload(&[1]),
+        ));
+    }
+    if let Some(size) = attributes.cluster_size() {
+        out.push((
+            CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION,
+            payload(&size),
+        ));
+    }
+    out
+}
+
+/// `cuLaunchKernelEx` に渡す属性の列。指定されていない属性は入れない。
+pub(super) fn driver_attributes(attributes: &LaunchAttributes) -> Vec<CUlaunchAttribute> {
+    attribute_payloads(attributes)
+        .into_iter()
+        .map(|(id, bytes)| CUlaunchAttribute {
+            id,
+            pad: [0; 4],
+            value: CUlaunchAttributeValue {
+                pad: bytes.map(|b| c_char::from_ne_bytes([b])),
+            },
+        })
+        .collect()
 }
 
 /// パイプラインが 1 回の dispatch で受ける、動的な共有メモリの上限（バイト）。
@@ -314,5 +413,122 @@ mod tests {
             ptx(".visible .entry k() { ret; }"),
             ptx(".visible .entry k() { .pragma \"enable_smem_spilling\"; ret; }")
         );
+    }
+
+    #[test]
+    fn the_cluster_rows_and_values_start_at_their_compute_capability() {
+        for (cc, cluster, control) in [
+            ((8, 9), false, false),
+            ((9, 0), true, false),
+            ((9, 9), true, false),
+            ((10, 0), true, true),
+            ((12, 1), true, true),
+        ] {
+            let snapshot = snapshot(cc, None);
+            let answer = |usable| Some(runtime_decided(usable));
+            assert_eq!(
+                extension_query(&snapshot, WORKGROUP_CLUSTER),
+                answer(cluster)
+            );
+            assert_eq!(
+                extension_query(&snapshot, CLUSTER_LAUNCH_CONTROL),
+                answer(control)
+            );
+            let values = extension_values(&snapshot);
+            assert_eq!(values.max_cluster_size(), cluster.then_some(8), "{cc:?}");
+            assert_eq!(
+                values
+                    .launch_attribute_kinds()
+                    .contains(LaunchAttributeKind::ClusterSize),
+                cluster
+            );
+            assert_eq!(has_pipeline_values(&snapshot), cluster);
+        }
+    }
+
+    /// 受ける種類の集合は、cluster の大きさのほかを含まない。
+    #[test]
+    fn no_other_kind_is_accepted() {
+        let kinds = extension_values(&snapshot((99, 9), Some(LIMITS))).launch_attribute_kinds();
+        assert_eq!(
+            kinds.iter().collect::<Vec<_>>(),
+            [LaunchAttributeKind::ClusterSize]
+        );
+    }
+
+    #[test]
+    fn attribute_values_are_checked_against_the_pipeline_values() {
+        let none = LaunchAttributes::new();
+        let empty = PipelineExtensionValues::new();
+        let four = empty.with_max_cluster_size(4);
+        let check = |attributes: LaunchAttributes, values: PipelineExtensionValues| {
+            check_attribute_values([8, 1, 1], &attributes, &values)
+        };
+        assert_eq!(check(none, empty), Ok(()));
+        assert_eq!(check(none.with_cluster_size([4, 1, 1]), four), Ok(()));
+        assert!(is_invalid(check(none.with_cluster_size([8, 1, 1]), four)));
+        assert!(is_invalid(check(none.with_cluster_size([3, 1, 1]), four)));
+        assert!(is_invalid(check(none.with_cluster_size([1, 1, 1]), empty)));
+        assert!(is_invalid(check(none.with_cooperative(), four)));
+        let eight = empty.with_max_cooperative_groups(8);
+        assert_eq!(check(none.with_cooperative(), eight), Ok(()));
+        let seven = empty.with_max_cooperative_groups(7);
+        assert!(is_invalid(check(none.with_cooperative(), seven)));
+        // 両方を指定した組は、両方の上限を満たすときだけ通る。
+        let both = none.with_cluster_size([4, 1, 1]).with_cooperative();
+        assert!(is_invalid(check(both, four)));
+        assert_eq!(check(both, four.with_max_cooperative_groups(8)), Ok(()));
+    }
+
+    #[test]
+    fn only_the_given_attributes_are_written_from_the_head_of_the_value() {
+        let words = |bytes: &[u8]| -> Vec<u32> {
+            let (words, rest) = bytes.as_chunks::<4>();
+            assert!(rest.is_empty());
+            words.iter().map(|c| u32::from_ne_bytes(*c)).collect()
+        };
+        let none = LaunchAttributes::new();
+        assert!(attribute_payloads(&none).is_empty());
+        assert!(driver_attributes(&none).is_empty());
+
+        let both = none.with_cluster_size([2, 3, 5]).with_cooperative();
+        let got = attribute_payloads(&both);
+        assert_eq!(
+            got.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [
+                CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_COOPERATIVE,
+                CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
+            ]
+        );
+        let mut cooperative = vec![0; ATTRIBUTE_VALUE_BYTES / 4];
+        cooperative[0] = 1;
+        let mut cluster = vec![0; ATTRIBUTE_VALUE_BYTES / 4];
+        cluster[..3].copy_from_slice(&[2, 3, 5]);
+        assert_eq!(words(&got[0].1), cooperative);
+        assert_eq!(words(&got[1].1), cluster);
+        let ids: Vec<_> = driver_attributes(&both).iter().map(|a| a.id).collect();
+        assert_eq!(ids, got.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    }
+
+    /// 属性を持つ記録も、閉じた門で断られる。
+    #[test]
+    fn a_dispatch_with_attributes_stays_behind_the_gate() {
+        use super::super::{DispatchRecord, TransferJob, check_dispatch_gate};
+        let job = TransferJob::Dispatch(DispatchRecord {
+            pipeline: 1,
+            args: Vec::new(),
+            unpassed: Vec::new(),
+            grid: [2, 1, 1],
+            block: [1, 1, 1],
+            shared_mem_bytes: 0,
+            attributes: LaunchAttributes::new()
+                .with_cluster_size([2, 1, 1])
+                .with_cooperative(),
+        });
+        assert!(matches!(
+            check_dispatch_gate(std::slice::from_ref(&job), false),
+            Err(ContractError::Unsupported { op: "submit", .. })
+        ));
+        assert_eq!(check_dispatch_gate(&[job], true), Ok(()));
     }
 }

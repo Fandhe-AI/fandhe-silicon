@@ -194,6 +194,9 @@ use fandhe_silicon_core::capability_requirement::{
 };
 use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
 use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
+use fandhe_silicon_core::compute_extension::{
+    PipelineExtensionValues, WORKGROUP_CLUSTER, checked_launch_totals,
+};
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, NativeDeviceHandle, Profile,
@@ -230,6 +233,7 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
 };
+use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
@@ -3625,6 +3629,8 @@ struct DispatchRecord {
     block: [u32; 3],
     /// `ThreadgroupMemory` の各 `bytes` の合計（動的な共有メモリのバイト数）。
     shared_mem_bytes: u32,
+    /// 起動の属性の写し。何も指定しない組なら、属性の無い起動で積む。
+    attributes: LaunchAttributes,
 }
 
 /// `check_dispatch_record` に渡す束縛 1 件の事実。表の照らしを通った後の値。
@@ -3724,6 +3730,7 @@ fn check_dispatch_record(
         grid: dispatch_dims,
         block: threads_per_threadgroup,
         shared_mem_bytes,
+        attributes: LaunchAttributes::new(),
     })
 }
 
@@ -4289,6 +4296,7 @@ struct PreparedLaunch<'a> {
     grid: [u32; 3],
     block: [u32; 3],
     shared_mem_bytes: u32,
+    attributes: LaunchAttributes,
 }
 
 /// `[offset, offset + size)` がバッファの長さ `len` に収まるかをあふれなく照らし、`usize` の範囲に直す。
@@ -6335,7 +6343,7 @@ impl CudaDevice {
     /// 記録の順に、コピー・クリアを stream へ積む。host は待たない。
     ///
     /// 範囲は件ごとに積む前に `try_slice`・`try_slice_mut` で切り、外れれば `InvalidArgument`。
-    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
+    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`・`cuLaunchKernelEx`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
     /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
     /// 書き込みの件は時刻つきの event を記録して `staged` に積む（`BackendFailure` の `op` は `record_event`）。
     /// 解決の件は stream に何も積まず、範囲の枠の event を `resolves` に捕まえる。
@@ -6547,6 +6555,7 @@ impl CudaDevice {
                 grid: dispatch.grid,
                 block: dispatch.block,
                 shared_mem_bytes: dispatch.shared_mem_bytes,
+                attributes: dispatch.attributes,
             });
         }
         self.driver_result("device_ptr", self.stream.context().check_err(), |e| {
@@ -6555,7 +6564,7 @@ impl CudaDevice {
         Ok(launches.into_iter())
     }
 
-    /// 組み立てた起動 1 件を stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`。sticky error は `DeviceLost`）。
+    /// 組み立てた起動 1 件を stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`、属性の組が空でなければ `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
     fn launch_kernel(&self, launch: &mut PreparedLaunch<'_>) -> Result<(), ContractError> {
         let mut params: Vec<*mut c_void> = launch
             .args
@@ -6565,6 +6574,9 @@ impl CudaDevice {
                 LaunchArg::Bytes(bytes) => bytes.as_ptr().cast_mut().cast::<c_void>(),
             })
             .collect();
+        if !launch.attributes.kinds().is_empty() {
+            return self.launch_kernel_with_attributes(launch, &mut params);
+        }
         let [gx, gy, gz] = launch.grid;
         let [bx, by, bz] = launch.block;
         // SAFETY: `function` は `PreparedLaunch` が持つ `CudaFunction` の clone で、そのモジュールの `Arc` を持つ。
@@ -6595,6 +6607,48 @@ impl CudaDevice {
         };
         self.driver_result("cuLaunchKernel", launched, |e| {
             backend_failure("cuLaunchKernel", e)
+        })
+    }
+
+    /// 起動の属性を付けて 1 件を stream に積む。host は待たない。`launch_kernel` だけが、自分で組み立てた `params` を渡して呼ぶ。
+    ///
+    /// driver の失敗と、driver に関数が無いときの panic は `BackendFailure`（`op` は `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
+    fn launch_kernel_with_attributes(
+        &self,
+        launch: &PreparedLaunch<'_>,
+        params: &mut [*mut c_void],
+    ) -> Result<(), ContractError> {
+        const OP: &str = "cuLaunchKernelEx";
+        let mut attributes = compute_extension::driver_attributes(&launch.attributes);
+        let config = cudarc::driver::sys::CUlaunchConfig {
+            gridDimX: launch.grid[0],
+            gridDimY: launch.grid[1],
+            gridDimZ: launch.grid[2],
+            blockDimX: launch.block[0],
+            blockDimY: launch.block[1],
+            blockDimZ: launch.block[2],
+            sharedMemBytes: launch.shared_mem_bytes,
+            hStream: self.stream.cu_stream(),
+            numAttrs: u32::try_from(attributes.len()).map_err(|e| backend_failure(OP, e))?,
+            attrs: attributes.as_mut_ptr(),
+        };
+        guard_memory_panic(OP, || {
+            // SAFETY: 関数・モジュール・context・stream・`params`・束縛のポインタの条件は、`launch_kernel` の `unsafe` のブロックに書いた
+            // ものがそのまま成り立つ。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
+            // `config` と `attributes` はこの関数の局所の値で、呼び出しが戻るまで生きて動かない。`attrs` は `attributes` の先頭を、
+            // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
+            // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
+            // driver は `config` と属性を呼び出しの中で読むだけで、戻った後は指さない。`extra` は使わないので null を渡す。
+            // 属性は、記録の時点に、この device の能力の問合せとパイプラインの上限に照らして通したものだけである。
+            let launched = unsafe {
+                cudarc::driver::sys::cuLaunchKernelEx(
+                    &config,
+                    launch.function.cu_function(),
+                    params.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            self.driver_result(OP, launched.result(), |e| backend_failure(OP, e))
         })
     }
 
@@ -8565,19 +8619,26 @@ impl ComputeOps for CudaDevice {
         compute_extension::extension_values(&self.extensions)
     }
 
+    /// 照らす順は、ロスト、値を持つ鍵があるか（無ければ `Unsupported`）、パイプラインの device と表、大きさの溢れと範囲。
+    /// 値は driver に問い合わせる。GPU に仕事は積まない。driver の失敗は `BackendFailure`（sticky error は `DeviceLost`）。
     fn compute_pipeline_extension_values(
         &self,
-        _pipeline: &fandhe_silicon_core::execution::PipelineHandle,
-        _threads_per_threadgroup: [u32; 3],
-        _threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
-    ) -> Result<
-        fandhe_silicon_core::compute_extension::PipelineExtensionValues,
-        fandhe_silicon_core::error::ContractError,
-    > {
-        Err(fandhe_silicon_core::error::ContractError::Unsupported {
-            op: "compute_pipeline_extension_values",
-            backend: BACKEND,
-        })
+        pipeline: &PipelineHandle,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        const OP: &str = "compute_pipeline_extension_values";
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        if !compute_extension::has_pipeline_values(&self.extensions) {
+            return Err(ContractError::Unsupported {
+                op: OP,
+                backend: BACKEND,
+            });
+        }
+        let (_module, function, _) = self.pipeline_parts(OP, pipeline)?;
+        let (_, bytes) = checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
+        self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)
     }
 
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
@@ -8971,6 +9032,42 @@ impl CudaDevice {
         ))
     }
 
+    /// パイプラインと起動の大きさで決まる拡張の値を driver に問い合わせる。使えない鍵に当たる欄は値を持たない。
+    ///
+    /// 値の問合せと、属性を付けた記録の照らしの両方が、`checked_launch_totals` を通した大きさで呼ぶ。0 の軸は `InvalidArgument`。
+    fn pipeline_extension_values(
+        &self,
+        function: &CudaFunction,
+        block: [u32; 3],
+        bytes: u32,
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        if block.contains(&0) {
+            return Err(ContractError::InvalidArgument(
+                "threads_per_threadgroup contains zero".into(),
+            ));
+        }
+        self.bind_for_function_query()?;
+        let mut values = PipelineExtensionValues::new();
+        if compute_extension::is_usable(&self.extensions, WORKGROUP_CLUSTER) {
+            const OP: &str = "cuOccupancyMaxPotentialClusterSize";
+            let config = cudarc::driver::LaunchConfig {
+                grid_dim: (1, 1, 1),
+                block_dim: (block[0], block[1], block[2]),
+                shared_mem_bytes: bytes,
+            };
+            let size = guard_memory_panic(OP, || {
+                self.driver_result(
+                    OP,
+                    function.occupancy_max_potential_cluster_size(config, &self.stream),
+                    |e| backend_failure(OP, e),
+                )
+            })?;
+            values = values
+                .with_max_cluster_size(size.min(compute_extension::MAX_PORTABLE_CLUSTER_SIZE));
+        }
+        Ok(values)
+    }
+
     /// 関数が静的に使う量から動的な共有メモリの上限を決め、宣言があれば関数の属性に設定する。
     ///
     /// 0 バイトの宣言は、属性を設定せずに上限だけを 0 にする。context は `build_pipeline` がこのスレッドに結んでいる。
@@ -9072,6 +9169,115 @@ impl CudaDevice {
                 backend_failure("cuFuncGetAttribute", e)
             })
         })
+    }
+
+    /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
+    ///
+    /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
+    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
+    /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
+    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
+    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計（`check_dispatch_record`）、
+    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
+    /// 属性の組が空でなければ、最後に属性の値をパイプラインの値に照らし、組の写しを記録に持たせる。
+    /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
+    #[allow(clippy::too_many_arguments)]
+    fn record_dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.ensure_encoder_open(encoder)?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let (layout_slots, wgsl_buffer_slots, dynamic_memory_limit) = {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pipelines
+                .map
+                .get(&pipeline.__backend_id())
+                .map(|entry| {
+                    (
+                        entry._layout.slots.clone(),
+                        entry.wgsl_buffer_slots.clone(),
+                        entry.dynamic_memory_limit,
+                    )
+                })
+                .ok_or_else(|| {
+                    ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
+                })?
+        };
+        let mut usages = Vec::with_capacity(bindings.len());
+        let buffer_args = {
+            let buffers = self.lock();
+            bindings
+                .iter()
+                .map(|binding| {
+                    check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
+                        .inspect(|entry| usages.push(entry.usage))
+                        .map(|entry| DispatchBufferArg {
+                            slot: binding.slot,
+                            buffer: RecordedBuffer {
+                                buffer_id: entry.buffer_id,
+                                generation: entry.generation,
+                            },
+                            offset: binding.offset,
+                            buffer_len: entry.allocation_len,
+                        })
+                        .map_err(|e| match e {
+                            ContractError::InvalidArgument(msg) => {
+                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+                            }
+                            other => other,
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for usage in usages {
+            check_binding_usage(usage)?;
+        }
+        check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        check_constant_alignment(consts)?;
+        let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
+        check_dispatch_extents(
+            &buffer_args,
+            &const_lens,
+            max_immediate_size(self.compute_capability, self.driver_version),
+        )?;
+        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
+        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
+        let mut record = check_dispatch_record(
+            pipeline.__backend_id(),
+            &layout_slots,
+            wgsl_buffer_slots.as_deref(),
+            &buffer_args,
+            &const_args,
+            dispatch_dims,
+            threads_per_threadgroup,
+            &memory,
+        )?;
+        compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
+        check_requirements(self, pipeline.__backend_requirements())?;
+        if !attributes.kinds().is_empty() {
+            let (_module, function, _) = self.pipeline_parts("dispatch_ex", pipeline)?;
+            let (_, bytes) = checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
+            let values =
+                self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)?;
+            compute_extension::check_attribute_values(dispatch_dims, attributes, &values)?;
+            record.attributes = *attributes;
+        }
+        self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
     }
 }
 
@@ -9349,16 +9555,7 @@ impl CommandQueue for CudaDevice {
             .observe_completion_result(token.sequence, &outcome);
         outcome
     }
-    /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
-    ///
-    /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
-    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
-    /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
-    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計（`check_dispatch_record`）、
-    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
-    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
-    /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
+    /// 照らしと記録は `record_dispatch` が行う。起動の属性は付けない。
     fn dispatch_ex(
         &self,
         encoder: &mut CommandEncoder,
@@ -9369,89 +9566,23 @@ impl CommandQueue for CudaDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        self.ensure_encoder_open(encoder)?;
-        if pipeline.__backend_device_id() != self.id {
-            return Err(ContractError::DeviceMismatch);
-        }
-        let (layout_slots, wgsl_buffer_slots, dynamic_memory_limit) = {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pipelines
-                .map
-                .get(&pipeline.__backend_id())
-                .map(|entry| {
-                    (
-                        entry._layout.slots.clone(),
-                        entry.wgsl_buffer_slots.clone(),
-                        entry.dynamic_memory_limit,
-                    )
-                })
-                .ok_or_else(|| {
-                    ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
-                })?
-        };
-        let mut usages = Vec::with_capacity(bindings.len());
-        let buffer_args = {
-            let buffers = self.lock();
-            bindings
-                .iter()
-                .map(|binding| {
-                    check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
-                        .inspect(|entry| usages.push(entry.usage))
-                        .map(|entry| DispatchBufferArg {
-                            slot: binding.slot,
-                            buffer: RecordedBuffer {
-                                buffer_id: entry.buffer_id,
-                                generation: entry.generation,
-                            },
-                            offset: binding.offset,
-                            buffer_len: entry.allocation_len,
-                        })
-                        .map_err(|e| match e {
-                            ContractError::InvalidArgument(msg) => {
-                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
-                            }
-                            other => other,
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for usage in usages {
-            check_binding_usage(usage)?;
-        }
-        check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
-        check_constant_alignment(consts)?;
-        let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
-        check_dispatch_extents(
-            &buffer_args,
-            &const_lens,
-            max_immediate_size(self.compute_capability, self.driver_version),
-        )?;
-        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
-        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        let record = check_dispatch_record(
-            pipeline.__backend_id(),
-            &layout_slots,
-            wgsl_buffer_slots.as_deref(),
-            &buffer_args,
-            &const_args,
+        self.record_dispatch(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
             dispatch_dims,
             threads_per_threadgroup,
-            &memory,
-        )?;
-        compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
-        check_requirements(self, pipeline.__backend_requirements())?;
-        self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
+            threadgroup_memory,
+            &LaunchAttributes::new(),
+        )
     }
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
     }
 
-    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    /// 照らす順は、ロスト、属性を使えるか、`dispatch_ex` と同じ照らし、属性の値。どの拒否も記録先を変えない。
     fn dispatch_with_attributes(
         &self,
         encoder: &mut CommandEncoder,
@@ -9463,14 +9594,16 @@ impl CommandQueue for CudaDevice {
         threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
     ) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        if !attributes.kinds().is_empty() {
-            return Err(ContractError::Unsupported {
-                op: "dispatch_with_attributes",
-                backend: BACKEND,
-            });
-        }
-        self.dispatch_ex(
+        check_launch_attribute_kinds(
+            self,
+            "dispatch_with_attributes",
+            BACKEND,
+            attributes.kinds(),
+            compute_extension::extension_values(&self.extensions).launch_attribute_kinds(),
+        )?;
+        self.record_dispatch(
             encoder,
             pipeline,
             bindings,
@@ -9478,6 +9611,7 @@ impl CommandQueue for CudaDevice {
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,
+            attributes,
         )
     }
 }
@@ -21527,6 +21661,7 @@ mod dispatch_record_tests {
                 grid: [4, 2, 1],
                 block: [32, 1, 1],
                 shared_mem_bytes: 192,
+                attributes: LaunchAttributes::new(),
             }
         );
         assert_eq!(
@@ -21824,6 +21959,7 @@ mod dispatch_record_tests {
             grid: [1, 1, 1],
             block: [1, 1, 1],
             shared_mem_bytes: 0,
+            attributes: LaunchAttributes::new(),
         };
         assert_invalid(
             plan_transfers(&[TransferRecord::Dispatch(stale)], table, GEN),
