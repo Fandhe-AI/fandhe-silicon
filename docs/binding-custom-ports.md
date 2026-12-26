@@ -27,6 +27,21 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-core --features test-support --test capability_binding_custom_ports
 ```
 
+## CUDA の返し（TASK-453）
+
+`cuda_capability_of`（`crates/contract/src/backend_cuda.rs`）が、表と捕捉の値を読まずに 3 鍵へ `NATIVE_PORT_NO_API` を返す。probe の結果・プロファイル・feature によらない。
+
+| 試験 | 確かめる中身 | `#[ignore]` |
+| ---- | ------------ | ----------- |
+| `binding_custom_ports_are_no_api_for_every_capture_and_probe` | 捕捉の値のすべてと probe の 3 通りで `NATIVE_PORT_NO_API` を返す | なし |
+| `binding_custom_ports_are_outside_every_table` | 機能の表・probe の登録のどこにも無い | なし |
+| `binding_custom_ports_are_no_api_over_the_device`（`crates/contract/tests/backend_cuda_capability.rs`） | 開いた device で同じ値を返し、`check_binding_custom_ports` が `Ok` | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib binding_custom_ports
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability binding_custom_ports -- --ignored
+```
+
 ## Metal の返し
 
 `metal_capability_of`（`crates/contract/src/backend_metal.rs`）が、表と捕捉の値を読まずに 3 鍵へ `NATIVE_PORT_NO_API` を返す。`query`・`query_ex` はこの関数を通るので、捕捉の失敗・probe の結果・プロファイル・feature によらない。

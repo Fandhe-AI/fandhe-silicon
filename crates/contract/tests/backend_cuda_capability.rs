@@ -8,7 +8,9 @@ use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, KeyList, WEBGPU_DEVICE_PORT,
     WEBGPU_HANDLE_PORT,
 };
-use fandhe_silicon_core::capability_rule::{check_query_ex, check_webgpu_ports};
+use fandhe_silicon_core::capability_rule::{
+    check_binding_custom_ports, check_query_ex, check_webgpu_ports,
+};
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -217,6 +219,25 @@ fn webgpu_ports_return_the_unsupported_value_over_the_device() {
         );
     }
     check_webgpu_ports(device.as_ref()).expect("webgpu ports");
+}
+
+// TASK-453 のポインタ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn binding_custom_ports_are_no_api_over_the_device() {
+    use fandhe_silicon_core::capability::{
+        API_BIND_GROUP_AS_CUSTOM, API_BIND_GROUP_LAYOUT_AS_CUSTOM, API_PIPELINE_LAYOUT_AS_CUSTOM,
+        NATIVE_PORT_NO_API,
+    };
+    let device = new_device();
+    for feature in [
+        API_BIND_GROUP_AS_CUSTOM,
+        API_BIND_GROUP_LAYOUT_AS_CUSTOM,
+        API_PIPELINE_LAYOUT_AS_CUSTOM,
+    ] {
+        assert_eq!(device.query_ex(feature), NATIVE_PORT_NO_API, "{feature:?}");
+    }
+    check_binding_custom_ports(device.as_ref()).expect("binding custom ports");
 }
 
 // ART-77

@@ -1350,6 +1350,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `cuda_capability_with_probe` と `capture_cuda_probe` から呼ばれる。
 /// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
+/// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-453）。
 /// 表示先の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-203）。
 /// コンパイル結果の情報の 5 つの鍵も表を引かず、`cuda_pipeline_compile_info_query` の値を返す（TASK-1690）。
 /// 描画先のテクスチャの 3 つの鍵も表を引かず、捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-1979）。
@@ -1360,6 +1361,12 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     }
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    if feature == fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM
+    {
+        return fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
         return texture::create_texture_query(true);
@@ -29126,6 +29133,48 @@ mod capability_list_tests {
                     );
                 }
             }
+        }
+    }
+
+    const BINDING_CUSTOM_PORTS: [FeatureId; 3] = [
+        fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM,
+        fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM,
+        fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM,
+    ];
+
+    // TASK-453 のポインタ。
+    /// 束縛の 3 つの custom の鍵は、どの捕捉・probe でも `NATIVE_PORT_NO_API`。
+    #[test]
+    fn binding_custom_ports_are_no_api_for_every_capture_and_probe() {
+        use fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
+
+        for snapshot in snapshots() {
+            for key in BINDING_CUSTOM_PORTS {
+                assert_eq!(
+                    cuda_capability_of(&snapshot, key),
+                    NATIVE_PORT_NO_API,
+                    "{key:?} {snapshot:?}"
+                );
+                for (name, probe) in probes() {
+                    assert_eq!(
+                        cuda_capability_with_probe(&snapshot, probe.as_ref(), key),
+                        NATIVE_PORT_NO_API,
+                        "{key:?} {snapshot:?} {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-453 のポインタ。
+    /// 束縛の 3 つの custom の鍵は、機能の表・probe の表に無い。
+    #[test]
+    fn binding_custom_ports_are_outside_every_table() {
+        use fandhe_silicon_core::capability_table::find_row;
+
+        for key in BINDING_CUSTOM_PORTS {
+            assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(CUDA_PROBE_TABLE.iter().all(|row| row.feature != key));
         }
     }
 
