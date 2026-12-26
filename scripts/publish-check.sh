@@ -18,7 +18,7 @@
 #              `scripts/metal-session.sh scan` と同じ（1 行に「語 TAB 印」。git の作業ツリーの中の一覧は拒否する）
 #     shapes   IPv4・UUID の形（`scripts/metal-session.sh scan` の判定）と、IPv6 の形、ホームのパスの形。
 #              IPv6 は `scan` の判定が Rust のパスの `::` に当たるので、ここで絞る: 前後が識別子の文字でなく
-#              （`ラベル:` の直後は読む）、IPv6 として読め、数字を 1 つ以上含むか、単独の `:` の区切りを持つもの
+#              （`.` の直後と `ラベル:` の直後は読む）、IPv6 として読め、数字を 1 つ以上含むか、単独の `:` の区切りを持つもの
 #     secrets  秘密情報の型（`scripts/hooks/secret-scan.sh --files` の判定。型の定義はそちらだけに置く）
 #     spec     private spec の `04-behavior/*.md` と `05-tasks*.md` の行との、長い一致。両方から漢字・仮名だけを
 #              取り出してつなぎ、SPEC_MATCH_LEN 字以上続けて同じなら 1 件（対象の側は行をまたいで続ける）。
@@ -73,8 +73,14 @@ SPEC_MATCH_LEN = 60
 PIECE = 30
 STEP = SPEC_MATCH_LEN - PIECE + 1
 
-# 始まりは識別子の文字の直後でない位置か、`ラベル:` の単独の `:` の直後。
-IPV6_RE = re.compile(r"(?:(?<![0-9A-Za-z_:.])|(?<=[0-9A-Za-z_.]:)(?!:(?!:)))[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:(?:\.[0-9]{1,3}){3})?(?![0-9A-Za-z_])")
+# 始まりは識別子の文字の直後でない位置か、`ラベル:` の単独の `:` の直後、または `.` の直後。
+# finditer の一致は重ならないので、`.` の直後は別の式で読む。1 つの式にすると、`a.b:1:…` の `b` から始まる
+# 読めない長い候補が、`ラベル:` の直後からの当たりを飲み込む。
+_IPV6_BODY = r"[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:(?:\.[0-9]{1,3}){3})?(?![0-9A-Za-z_])"
+IPV6_RES = (
+    re.compile(r"(?:(?<![0-9A-Za-z_:.])|(?<=[0-9A-Za-z_.]:)(?!:(?!:)))" + _IPV6_BODY),
+    re.compile(r"(?<=\.)" + _IPV6_BODY),
+)
 HOME_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
 JA_RE = re.compile("[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 SCAN_RE = re.compile(r"error: input ([0-9]+): ([0-9]+) (residual occurrence|ipv4-shaped value|ipv6-shaped value|uuid-shaped value)\(s\) on line\(s\) ([0-9, ]+)")
@@ -198,18 +204,20 @@ def scan_shapes(texts):
     for i, text in enumerate(texts):
         lines = []
         for no, line in enumerate(text.split("\n"), 1):
-            n = len(HOME_RE.findall(line))
-            for m in IPV6_RE.finditer(line):
+            # 2 つの式が同じ番地に当たるので、終わりの位置で 1 件にまとめる。
+            ends = set()
+            for m in itertools.chain.from_iterable(r.finditer(line) for r in IPV6_RES):
                 cand = m.group(0)
-                # 値の直前・直後の区切りの単独の `:`（`::` の一部ではないもの）は外して読む。
+                # 値の直前・直後の区切りの単独の `:`（`::` の一部ではないもの。先頭の `:::` は 1 つ目）は外して読む。
                 trimmed = cand[:-1] if cand.endswith(":") and not cand.endswith("::") else cand
-                if trimmed.startswith(":") and not trimmed.startswith("::"):
+                if trimmed.startswith(":") and (not trimmed.startswith("::") or trimmed.startswith(":::")):
                     trimmed = trimmed[1:]
                 # 16 進の英字だけのラベルは候補に取り込まれるので、先頭の 1 組を外した形も読む。
                 label, _, rest = trimmed.partition(":")
                 unlabeled = bool(label) and (rest.startswith("::") or not rest.startswith(":")) and is_ipv6(rest)
-                n += is_ipv6(cand) or is_ipv6(trimmed) or unlabeled
-            lines += [no] * n
+                if is_ipv6(cand) or is_ipv6(trimmed) or unlabeled:
+                    ends.add(m.end())
+            lines += [no] * (len(HOME_RE.findall(line)) + len(ends))
         if lines:
             hits.append(("shapes", i, len(lines), lines))
     return hits

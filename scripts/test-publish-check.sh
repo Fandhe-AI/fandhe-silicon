@@ -184,6 +184,19 @@ for addr in "addr:2001:db8::1" "ip:fe80::1" "src:2001:db8:0:0:0:0:0:1" "IPv6:200
   std
   expect "shapes: IPv6 after a label (${addr})" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" '!ok: '
 done
+# `.` の直後と、識別子でない字で終わるラベルの `:` に `::` 始まりが続く形。末尾の 2 つは、`.` の直後と
+# `ラベル:` の直後の両方から読み始められる行で、当たりを落とさず 1 件と数える。
+for addr in 'x.fe80::1' 'x.fe80:0:0:0:0:0:0:1' '...fe80::1' '..::1' 'アドレス:::1' '(host):::1' '**host**:::1' \
+  'a.b:2001:db8::1' 'a.b:c:1:2:3:4:5:6:7:8'; do
+  printf '//! %s now\n' "${addr}" >"${ws}/crates/core/src/lib.rs"
+  std
+  expect "shapes: IPv6 after a dot or a non-identifier label (${addr})" 1 \
+    "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" "shapes=1" '!ok: '
+done
+# IPv4 の形にも当たるので、件数は IPv6 の分と合わせて 2。
+printf '//! アドレス:::ffff:192.0.2.%s now\n' 1 >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: IPv4-mapped IPv6 after a non-identifier label" 1 "shapes=2" '!ok: '
 cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
 //! a::b::c, Vec::<u8>::new(), add::<T>(1), "::", f32::MAX, abcd::ef, e::{x}, std::fmt
 //! 12:34:56, 1.2.3, a:b, key: 1, <usize as Add>::add, /home/<name>, 10:20:
