@@ -80,11 +80,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 12 | 頂点の数 × 1 頂点について読むバイト数が、頂点バッファの長さを超える | `InvalidArgument` |
 | 13 | 色の描画先の形式が `Rgba8Unorm` でない | `InvalidArgument` |
 | 14 | 深度の描画先の有無が、パイプラインの深度の有無と違う | `InvalidArgument` |
-| 15 | 開いている全部の記録先で、そのパイプラインが使う別々の頂点バッファが 32 を超える | `CapacityExceeded { op, backend: Vulkan, capacity: 32 }` |
+| 15 | 開いている全部の記録先と終わっていない投入で、そのパイプラインが使う別々の頂点バッファが 32 を超える | `CapacityExceeded { op, backend: Vulkan, capacity: 32 }` |
 
 - 定数は `slot` の昇順に並べて連結し、push constant の offset 0 からの値として持つ。`BindingLayout` の `slots` とは照らさない。
 - 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、12 行目が、頂点バッファを超える読みを止める。1 頂点について読むバイト数は、門の表の行が持つ（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。
-- 15 行目は、使っている組をもう一度描くときは当たらない。
+- 15 行目は、使っている組をもう一度描くときは当たらない。当たるときは、終わった投入を回収して 1 回だけ数え直す（[vulkan-render-submit.md](vulkan-render-submit.md)）。
 - 描画の後に頂点バッファを解放しても、記録は残る。
 
 ## device に触らない試験
@@ -109,6 +109,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `the_target_formats_must_match_the_pipeline` | 色の形式と深度の有無の違いの拒否 |
 | `the_vertex_buffer_needs_the_storage_usage` | `STORAGE` の無い用途の拒否 |
 | `a_pipeline_holds_at_most_the_capacity_of_vertex_buffers` | 上限を記録先をまたいで数えること・使っている組は足せること・記録先が外れると数が消えること |
+| `the_capacity_counts_the_buffers_of_unfinished_submissions` | 終わっていない投入の頂点バッファも上限に数えること・記録先と投入の両方にある頂点バッファは 1 つと数えること |
 
 描画先の表が大きさと深度の設定を返すことは、`backend_vulkan::graphics` の `created_targets_enter_the_table_with_consecutive_ids` が見る。
 

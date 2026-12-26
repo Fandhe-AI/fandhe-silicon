@@ -134,14 +134,15 @@ impl RenderTable {
 
     /// 記録先 `encoder` に描画を足す。`encoder` が無ければ `InvalidArgument`。
     ///
-    /// 開いている全部の記録先で、`draw` のパイプラインが使う別々の頂点バッファが、この描画を足すと
-    /// `RENDER_DESC_SET_CAPACITY` を超えるときは `CapacityExceeded`。組は描画パイプラインの記述子セット 1 つに当たる。
-    /// 数は表から導くので、記録先が表から外れるとその分も消える。
+    /// 開いている全部の記録先と、終わっていない投入（`held` がその頂点バッファの識別子）で、`draw` のパイプラインが使う
+    /// 別々の頂点バッファが、この描画を足すと `RENDER_DESC_SET_CAPACITY` を超えるときは `CapacityExceeded`。
+    /// 組は描画パイプラインの記述子セット 1 つに当たる。数は表から導くので、記録先が表から外れるとその分も消える。
     fn push_draw(
         &mut self,
         op: &'static str,
         encoder: u64,
         draw: DrawRecord,
+        held: &BTreeSet<u64>,
     ) -> Result<(), ContractError> {
         let buffer = draw.vertex_buffer.buffer_id;
         let used: BTreeSet<u64> = self
@@ -153,6 +154,7 @@ impl RenderTable {
                     .range((draw.pipeline, 0)..=(draw.pipeline, u64::MAX))
             })
             .map(|&(_, buffer)| buffer)
+            .chain(held.iter().copied())
             .collect();
         let full = u32::try_from(used.len()).map_or(true, |used| used >= RENDER_DESC_SET_CAPACITY);
         let Some(entry) = self.map.get_mut(&encoder) else {
@@ -371,11 +373,12 @@ impl VulkanDevice {
         })
     }
 
-    /// `draw`・`draw_ex` の本体。引数を照らし、記録先の項目に描画を足す。描画の下位の API は呼ばない（最初のロストの確認は
-    /// fence の状態を取得することがある）。
+    /// `draw`・`draw_ex` の本体。引数を照らし、記録先の項目に描画を足す。描画の下位の API は呼ばない（最初のロストの確認と、
+    /// 上限に当たったときの投入済みの表の回収は、fence の状態を取得することがある）。
     ///
     /// 照らす順は、ロスト、生成の門、3 つの値の device の識別子、記録先が持つ拒否の値、記録先・パイプライン・頂点バッファの
-    /// 表、頂点バッファの用途、定数、大きさ、描画先の形式、パイプラインが使う頂点バッファの数。表の錠は 1 つずつ取る。
+    /// 表、頂点バッファの用途、定数、大きさ、描画先の形式、パイプラインが使う頂点バッファの数（終わっていない投入の分を含む）。
+    /// 記録先の表の錠は、ほかの錠と同時に持たない。
     /// 失敗したときは表を変えず、記録先は使える。
     pub(super) fn record_draw(
         &self,
@@ -442,9 +445,39 @@ impl VulkanDevice {
             vertex_count,
             constants,
         };
-        self.renders
+        let push = |held: &BTreeSet<u64>| {
+            self.renders
+                .lock()
+                .push_draw(op, encoder.__backend_id(), draw, held)
+        };
+        let recorded = push(&self.unfinished_draw_buffers(draw.pipeline, false));
+        if !matches!(recorded, Err(ContractError::CapacityExceeded { .. })) {
+            return recorded;
+        }
+        // 終わった投入を回収して数え直す。回収で観測したロストは、錠を放した後で移す。
+        let held = self.unfinished_draw_buffers(draw.pipeline, true);
+        self.settle_observed_loss()?;
+        push(&held)
+    }
+
+    /// パイプライン `pipeline` で、終わっていない投入が使う頂点バッファの識別子。`reclaim` が真なら、数える前に投入済みの表を
+    /// 回収する。錠は投入済みの表、パイプラインの表の順に取り、放してから戻る。
+    fn unfinished_draw_buffers(&self, pipeline: u64, reclaim: bool) -> BTreeSet<u64> {
+        let mut state = self.lock_submit();
+        if reclaim {
+            self.reclaim_submitted(&mut state);
+        }
+        let pipelines = self
+            .pipelines
             .lock()
-            .push_draw(op, encoder.__backend_id(), draw)
+            .unwrap_or_else(PoisonError::into_inner);
+        pipelines
+            .render
+            .get(&pipeline)
+            .map(|objects| {
+                objects.unfinished_buffers(|sequence| state.submissions.is_unfinished(sequence))
+            })
+            .unwrap_or_default()
     }
 
     /// ロスト、描画先の順に照らし、記録先を表に入れて返す。描画先の表の錠は、記録先の表の錠を取る前に放す。
@@ -790,27 +823,53 @@ mod tests {
         let first = table.insert(record).unwrap();
         let second = table.insert(record).unwrap();
         let capacity = u64::from(RENDER_DESC_SET_CAPACITY);
+        let none = BTreeSet::new();
         for buffer in 0..capacity {
             let encoder = if buffer % 2 == 0 { first } else { second };
-            assert_eq!(table.push_draw(OP, encoder, draw(1, buffer)), Ok(()));
+            assert_eq!(table.push_draw(OP, encoder, draw(1, buffer), &none), Ok(()));
         }
         let full = Err(ContractError::CapacityExceeded {
             op: OP,
             backend: BACKEND,
             capacity: RENDER_DESC_SET_CAPACITY,
         });
-        assert_eq!(table.push_draw(OP, first, draw(1, capacity)), full);
+        assert_eq!(table.push_draw(OP, first, draw(1, capacity), &none), full);
         assert_eq!(table.map[&first].draws.len(), 16);
         // 使っている組は、どの記録先からも足せる。ほかのパイプラインは別に数える。
-        assert_eq!(table.push_draw(OP, first, draw(1, 1)), Ok(()));
-        assert_eq!(table.push_draw(OP, first, draw(2, capacity)), Ok(()));
+        assert_eq!(table.push_draw(OP, first, draw(1, 1), &none), Ok(()));
+        assert_eq!(table.push_draw(OP, first, draw(2, capacity), &none), Ok(()));
         assert_eq!(table.map[&first].draws.len(), 18);
         // 記録先が表から外れると、その分の数も消える。
         table.map.remove(&second);
-        assert_eq!(table.push_draw(OP, first, draw(1, capacity)), Ok(()));
+        assert_eq!(table.push_draw(OP, first, draw(1, capacity), &none), Ok(()));
         assert_eq!(
-            table.push_draw(OP, second, draw(1, 0)),
+            table.push_draw(OP, second, draw(1, 0), &none),
             Err(rejected("RenderEncoder is not in this device's table"))
+        );
+    }
+
+    /// 終わっていない投入の頂点バッファも数える。記録先にも投入にもある識別子は 1 つと数え、足せる。
+    #[test]
+    fn the_capacity_counts_the_buffers_of_unfinished_submissions() {
+        let mut table = RenderTable::default();
+        let id = table.insert(plan(&handle(1), None).unwrap()).unwrap();
+        let capacity = u64::from(RENDER_DESC_SET_CAPACITY);
+        let held: BTreeSet<u64> = (1..capacity).collect();
+        for buffer in [capacity, 1, capacity] {
+            assert_eq!(table.push_draw(OP, id, draw(1, buffer), &held), Ok(()));
+        }
+        assert_eq!(
+            table.push_draw(OP, id, draw(1, capacity + 1), &held),
+            Err(ContractError::CapacityExceeded {
+                op: OP,
+                backend: BACKEND,
+                capacity: RENDER_DESC_SET_CAPACITY,
+            })
+        );
+        let less = (3..capacity).collect();
+        assert_eq!(
+            table.push_draw(OP, id, draw(1, capacity + 1), &less),
+            Ok(())
         );
     }
 

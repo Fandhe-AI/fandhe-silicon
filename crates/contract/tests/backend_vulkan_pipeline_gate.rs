@@ -151,7 +151,7 @@ fn no_pipeline_origin_runs_in_product_builds() {
     let planning = single_line(BACKEND, "let mut jobs = plan_transfers(");
     let submission = single_line(
         BACKEND,
-        ".issue(|| self.submit_recorded(queue, &commands, generation, call))",
+        ".issue(|| self.submit_recorded(queue, commands.len(), record, generation, call))",
     );
     assert!(
         branch + check.len() <= planning && planning < submission,

@@ -4966,19 +4966,19 @@ impl VulkanDevice {
         );
     }
 
-    /// 記録先ごとの命令の列を 1 つずつ command buffer に記録し、1 回の `vkQueueSubmit` に fence 付きで積む。
+    /// command buffer を `count` 個作り、`record` に添字と一緒に渡して命令を記録し、1 回の `vkQueueSubmit` に fence 付きで積む。
     ///
-    /// 命令の無い記録先の command buffer は空のまま終える。どの段で失敗しても、作り終えた fence と command buffer を
+    /// `record` が何も記録しない command buffer は空のまま終える。どの段で失敗しても、作り終えた fence と command buffer を
     /// その場で解放してから `call` の名前の失敗を返す。呼ぶのはバッファの表と投入済みの表の錠を握っている間
     /// （queue と command pool の外部同期、命令が指すバッファの生存）。
     fn submit_recorded(
         &self,
         queue: vk::Queue,
-        commands: &[Vec<TransferCommand<vk::Buffer>>],
+        count: usize,
+        record: impl Fn(&ash::Device, usize, vk::CommandBuffer),
         generation: u64,
         call: &'static str,
     ) -> Result<Submitted, ContractError> {
-        let count = commands.len();
         let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) else {
             return Err(ContractError::BackendFailure {
                 op: call,
@@ -5018,12 +5018,10 @@ impl VulkanDevice {
                 release_submitted(device, pool, submitted);
                 return Err(fail("begin_command_buffer", e));
             }
-            for command in &commands[index] {
-                record_transfer_command(device, command_buffer, *command);
-            }
-            // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは
-            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写し、
-            // パイプラインとセットの束縛・push constant・dispatch だけ（命令の無い記録先は空のまま）。
+            record(device, index, command_buffer);
+            // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは `record` の命令だけ。
+            // `record` は、`issue_recorded` が渡す `record_transfer_command` の列で、render pass の外のバリア・コピー・塗りつぶし・
+            // 問合せのリセットと時刻の書き込みと結果の写し、パイプラインとセットの束縛・push constant・dispatch だけ（命令の無い記録先は空のまま）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
@@ -5215,10 +5213,15 @@ impl VulkanDevice {
             &buffers.queries.first_use_resets(&used),
         );
         let queue = state.queue;
+        let record = |device: &ash::Device, index: usize, command_buffer| {
+            for command in &commands[index] {
+                record_transfer_command(device, command_buffer, *command);
+            }
+        };
         let sequence = query::issue_marking(&mut buffers.queries, &used, || {
             state
                 .submissions
-                .issue(|| self.submit_recorded(queue, &commands, generation, call))
+                .issue(|| self.submit_recorded(queue, commands.len(), record, generation, call))
         })?;
         for id in jobs.iter().flatten().flat_map(TransferJob::buffer_ids) {
             if let Some(entry) = buffers.map.get_mut(&id) {
