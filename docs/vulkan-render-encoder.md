@@ -84,7 +84,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 定数は `slot` の昇順に並べて連結し、push constant の offset 0 からの値として持つ。`BindingLayout` の `slots` とは照らさない。
 - 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、12 行目が、頂点バッファを超える読みを止める。1 頂点について読むバイト数は、門の表の行が持つ（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。
-- 15 行目は、使っている組をもう一度描くときは当たらない。当たるときは、終わった投入を回収して 1 回だけ数え直す（[vulkan-render-submit.md](vulkan-render-submit.md)）。
+- 15 行目は、使っている組をもう一度描くときは当たらない。当たるときは、終わった投入を回収して 1 回だけ数え直す（[vulkan-render-submit.md](vulkan-render-submit.md)）。この回収は fence の状態を取得し、ロストを観測したら、`CapacityExceeded` ではなく `DeviceLost { generation }` を返す。
 - 描画の後に頂点バッファを解放しても、記録は残る。
 
 ## device に触らない試験
