@@ -278,6 +278,7 @@ feature `fault-injection` の下の `Exec::force_unsupported` は、`OpId::Small
 | -- | ------ |
 | 効き方 | 指定した型の入口と `query_route_small_matmul` だけ。型の 2 値は別々に指定する |
 | 指定した型の報告 | `native_reason` は `ForcedUnsupported`。`observed_level` は `query_ex` の実際の値 |
+| 2 つの型の指定 | 両方を指定すると、どちらの型も `Native` を外す。各型の報告は片方だけの指定と同じで、指定の順に依らない |
 | 指定していない型・4 操作 | 変わらない。4 操作の指定も小さな行列積の報告を変えない |
 | 経路 | `Native` を候補から外すだけで、`GpuEmulated`・`Cpu` の選び方は指定の無いときと同じ |
 | 判定の差し込み | `Exec::inject_denormal` は小さな行列積の 2 値を今までどおり受けない |

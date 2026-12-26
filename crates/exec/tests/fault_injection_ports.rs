@@ -747,6 +747,67 @@ fn force_on_small_matmul_applies_to_the_target_type_only() {
 }
 
 #[test]
+fn force_on_both_small_matmul_types_removes_native_from_each_and_from_nothing_else() {
+    let [f32_op, f16_op] = MATMUL_OPS;
+    for level in [CapabilityLevel::S2, CapabilityLevel::Unsupported] {
+        let dev = Scripted::answering(q(level, None));
+        // 指定の順は結果を変えない。
+        for order in [[f32_op, f16_op], [f16_op, f32_op]] {
+            let force_both = || {
+                order
+                    .into_iter()
+                    .fold(Exec::deny_by_default(&dev), |e, op| e.force_unsupported(op))
+            };
+            let both = force_both();
+            for op in MATMUL_OPS {
+                let alone = Exec::deny_by_default(&dev).force_unsupported(op);
+                for over in [NONE, C_ONLY] {
+                    let ctx = format!("{level:?} {order:?} {op:?} {over:?}");
+                    let r = matmul_route(&both, op, over);
+                    assert_eq!(r.route, (over == C_ONLY).then_some(Route::Cpu), "{ctx}");
+                    assert_eq!(
+                        r.native_reason,
+                        Some(UnavailableReason::ForcedUnsupported),
+                        "{ctx}"
+                    );
+                    assert_eq!(r.observed_level, Some(level), "{ctx}");
+                    // もう片方の指定は、その型の報告を変えない。
+                    assert_eq!(r, matmul_route(&alone, op, over), "{ctx}");
+                    let (outcome, c) = matmul_entry(&both, op, over);
+                    match outcome {
+                        Outcome::Ran { report } => {
+                            assert_eq!((report, c), (r, [6.0]), "{ctx}");
+                            assert_eq!(over, C_ONLY, "{ctx}");
+                        }
+                        Outcome::Unavailable { report } => {
+                            assert_eq!((report, c), (r, [7.0]), "{ctx}");
+                            assert_eq!(over, NONE, "{ctx}");
+                        }
+                    }
+                }
+            }
+            // 4 操作の報告は、指定の無いときと等しい。
+            for op in OPS {
+                let [forced, plain] = [force_both(), Exec::deny_by_default(&dev)].map(|exec| {
+                    if needs_judgment(op) {
+                        inject(exec, op, &ALL_ROUTES, DenormalInjection::Preserve)
+                    } else {
+                        exec
+                    }
+                });
+                for over in OVERS {
+                    let ctx = format!("{level:?} {order:?} {op:?} {over:?}");
+                    let r = route_of(&forced, op, over, &ctx);
+                    assert_eq!(r, route_of(&plain, op, over, &ctx), "{ctx}");
+                    let native = level == CapabilityLevel::S2;
+                    assert_eq!(r.route == Some(Route::Native), native, "{ctx}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn force_on_other_ops_leaves_small_matmul_reports_unchanged() {
     let dev = Scripted::answering(q(CapabilityLevel::S2, None));
     let plain = Exec::deny_by_default(&dev);

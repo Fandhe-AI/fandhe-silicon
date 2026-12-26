@@ -56,6 +56,7 @@ impl ErrorFilter {
             | ContractError::DeviceMismatch
             | ContractError::InvalidCombination(_)
             | ContractError::ArtifactRejected { .. }
+            | ContractError::PipelineCacheRejected { .. }
             | ContractError::Unsupported { .. }
             | ContractError::CapabilityInsufficient { .. }
             | ContractError::LimitInsufficient { .. }
@@ -1107,21 +1108,27 @@ mod tests {
                 },
                 Some(Validation),
             ),
+            (
+                ContractError::PipelineCacheRejected {
+                    reason: crate::pipeline_cache::PipelineCacheRejectReason::OtherDevice,
+                },
+                Some(Validation),
+            ),
             (ContractError::DeviceLost { generation: 1 }, None),
             (ContractError::Timeout, None),
             (ContractError::DeviceUnavailable("a".into()), None),
         ];
-        assert_eq!(table.len(), 17);
+        assert_eq!(table.len(), 18);
         let kinds: std::collections::HashSet<_> = table
             .iter()
             .map(|(e, _)| std::mem::discriminant(e))
             .collect();
-        assert_eq!(kinds.len(), 17);
+        assert_eq!(kinds.len(), 18);
         for (e, want) in &table {
             assert_eq!(ErrorFilter::of(e), *want, "{e:?}");
         }
         let count = |k: Option<ErrorFilter>| table.iter().filter(|(_, w)| *w == k).count();
-        assert_eq!(count(Some(Validation)), 10);
+        assert_eq!(count(Some(Validation)), 11);
         assert_eq!(count(Some(OutOfMemory)), 1);
         assert_eq!(count(Some(Internal)), 3);
         assert_eq!(count(None), 3);

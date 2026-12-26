@@ -1,6 +1,6 @@
 //! `ContractError` の `Display` と `std::error::Error` を、別の crate から照合する公開テスト（TASK-269 の 7/8）。
 //!
-//! 仕組み: 全 17 値の `to_string()` が、値ごとの英語の決まった句で始まり、フィールドが
+//! 仕組み: 全 18 値の `to_string()` が、値ごとの英語の決まった句で始まり、フィールドが
 //! そのまま（エスケープなしで）載ることを部分文字列で見る（ERR-54。ポインタのみ）。
 //! 文言の全体は契約に固定しない。`source()` が `None` であること、`dyn Error` と
 //! `Box<dyn Error + Send + Sync>` への変換ができることも見る。`{:?}` の書式は 6/8
@@ -13,6 +13,7 @@ use std::error::Error;
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 const MULTILINE: &str = "line one\nline two: 失敗 \u{1F980}\n";
@@ -96,11 +97,15 @@ fn expected(v: &ContractError) -> (String, Vec<String>) {
                 },
             ],
         ),
+        ContractError::PipelineCacheRejected { reason } => (
+            "pipeline cache rejected".into(),
+            vec![format!("({reason:?})")],
+        ),
         other => panic!("value not covered by this test: {other:?}"),
     }
 }
 
-/// 全 17 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
+/// 全 18 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
 fn all_values() -> Vec<ContractError> {
     vec![
         ContractError::InvalidCombination(MULTILINE.to_string()),
@@ -148,12 +153,15 @@ fn all_values() -> Vec<ContractError> {
             required: u64::MAX,
             actual: Some(65_536),
         },
+        ContractError::PipelineCacheRejected {
+            reason: PipelineCacheRejectReason::OtherDevice,
+        },
     ]
 }
 
 #[test]
 fn all_values_count_is_fixed() {
-    assert_eq!(all_values().len(), 17);
+    assert_eq!(all_values().len(), 18);
 }
 
 #[test]

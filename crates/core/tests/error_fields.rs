@@ -9,6 +9,7 @@
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason, IdentityMismatchReason};
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 const BACKENDS: [BackendKind; 5] = [
@@ -208,6 +209,32 @@ fn limit_insufficient_fields_round_trip() {
 }
 
 #[test]
+fn pipeline_cache_rejected_reason_round_trips() {
+    use PipelineCacheRejectReason as R;
+    let all = [
+        R::NotAnEnvelope,
+        R::UnknownVersion,
+        R::OtherBackend,
+        R::OtherDevice,
+        R::LengthMismatch,
+        R::HashMismatch,
+    ];
+    for (i, r) in all.into_iter().enumerate() {
+        let v = ContractError::PipelineCacheRejected { reason: r };
+        for (j, other) in all.into_iter().enumerate() {
+            assert_eq!(
+                v == ContractError::PipelineCacheRejected { reason: other },
+                i == j
+            );
+        }
+        let ContractError::PipelineCacheRejected { reason } = v else {
+            panic!("expected PipelineCacheRejected");
+        };
+        assert_eq!(reason, r);
+    }
+}
+
+#[test]
 fn backend_failure_fields_round_trip() {
     for b in BACKENDS {
         let v = ContractError::BackendFailure {
@@ -350,7 +377,7 @@ fn changing_one_field_breaks_equality() {
     }
 }
 
-/// フィールドを持つ 15 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
+/// フィールドを持つ 16 値を 1 つの配列に並べ、件数と、各値が読み戻しのどれかに当たることを見る。
 #[test]
 fn all_field_carrying_values_are_covered() {
     let all = [
@@ -393,8 +420,11 @@ fn all_field_carrying_values_are_covered() {
             required: 8,
             actual: Some(4),
         },
+        ContractError::PipelineCacheRejected {
+            reason: PipelineCacheRejectReason::OtherDevice,
+        },
     ];
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
     for v in all {
         match v {
             ContractError::InvalidCombination(_)
@@ -411,7 +441,8 @@ fn all_field_carrying_values_are_covered() {
             | ContractError::BackendFailure { .. }
             | ContractError::CapacityExceeded { .. }
             | ContractError::PropagatedFailure { .. }
-            | ContractError::LimitInsufficient { .. } => {}
+            | ContractError::LimitInsufficient { .. }
+            | ContractError::PipelineCacheRejected { .. } => {}
             other => panic!("unexpected field-less value: {other:?}"),
         }
     }

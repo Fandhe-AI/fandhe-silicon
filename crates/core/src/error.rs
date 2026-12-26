@@ -14,6 +14,7 @@
 use std::fmt;
 
 use crate::capability::{BackendKind, CapabilityLevel, FeatureId};
+use crate::pipeline_cache::PipelineCacheRejectReason;
 use crate::value_key::ValueKey;
 
 /// 契約の操作が返すエラー。
@@ -130,6 +131,21 @@ pub enum ContractError {
         /// adapter の値。値が得られないときは `None`。
         actual: Option<u64>,
     },
+    /// 保存したパイプラインのキャッシュのバイト列を、背後実装へ渡す前に断った。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::{ContractError, FailureClass};
+    /// use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
+    /// let e = ContractError::PipelineCacheRejected {
+    ///     reason: PipelineCacheRejectReason::OtherDevice,
+    /// };
+    /// assert_eq!(e.to_string(), "pipeline cache rejected (OtherDevice)");
+    /// assert_eq!(e.failure_class(), FailureClass::Initialization);
+    /// ```
+    PipelineCacheRejected {
+        /// 断った理由。
+        reason: PipelineCacheRejectReason,
+    },
 }
 
 impl fmt::Display for ContractError {
@@ -196,6 +212,9 @@ impl fmt::Display for ContractError {
                 "limit insufficient for {}: requires {required}, no value available",
                 limit.0
             ),
+            Self::PipelineCacheRejected { reason } => {
+                write!(f, "pipeline cache rejected ({reason:?})")
+            }
         }
     }
 }
@@ -228,7 +247,8 @@ impl ContractError {
         match self {
             Self::InvalidCombination(_)
             | Self::DeviceUnavailable(_)
-            | Self::ArtifactRejected { .. } => FailureClass::Initialization,
+            | Self::ArtifactRejected { .. }
+            | Self::PipelineCacheRejected { .. } => FailureClass::Initialization,
             Self::InvalidArgument(_)
             | Self::DeviceMismatch
             | Self::AllocationFailed { .. }
