@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 遅らせた解放を行う点 | 同じファイルの `retire_finished` と `release_finished` |
 
 - `destroy_offscreen_target` は、描画先を表から外す。最後に使った投入が無いか終わっていれば、その場で view・image・メモリの順に解放する。終わっていなければ待たずに戻る
-- 遅らせた解放は、投入が終わった後の `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成の中で行う。待ちに失敗した投入が使った描画先は、device の破棄まで残す
+- 遅らせた解放は、投入が終わった後の `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成・`create_texture` の中で行う。待ちに失敗した投入が使った描画先は、device の破棄まで残す
 - 遅らせている間、その描画先は、使用中の `VkDeviceMemory` の数と `pending_release_count` に数える
 - device の破棄は、queue の仕事を待ってから、表に残る描画先と遅らせている描画先を解放する。待ちが成り立たず投入の資源を手放すときは、どちらも破棄せずに手放す
 

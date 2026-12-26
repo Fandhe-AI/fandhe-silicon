@@ -17,7 +17,7 @@
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
 //! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
-//! `pending_release_count` は解放を保留しているバッファの数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
+//! `pending_release_count` は解放を保留しているバッファと描画先の数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
 //! `docs/vulkan-fault-gate.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
 //!
@@ -4097,7 +4097,8 @@ impl Device for VulkanDevice {
         &self.errors
     }
 
-    /// バッファの計数器の写し。遅延解放の件数は `pending_release_count` と同じ値で、読むだけで回収しない。
+    /// バッファの計数器の写し。遅延解放の件数は保留したバッファだけで、読むだけで回収しない。
+    /// `pending_release_count` と違い、解放を遅らせた描画先は数えない。
     fn internal_counters(&self) -> InternalCounters {
         let buffers = self.lock();
         let pending = u64::try_from(buffers.pending.len()).unwrap_or(u64::MAX);

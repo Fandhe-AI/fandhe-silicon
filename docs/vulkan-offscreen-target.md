@@ -178,7 +178,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
 ```
 
-前者は `13 ignored`（`fault-injection` が無いと 10）、後者は `4 ignored` の形で通る。前者のうち 2 本は TASK-874 の試験で、[vulkan-render-submit.md](vulkan-render-submit.md) にある。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。前者のうち別の 2 本（`targets_of_other_sizes_are_created_with_the_bytes_of_their_image`・`a_target_at_the_size_limit_is_created_or_reports_its_exact_cause`）は TASK-396 の試験で、[vulkan-offscreen-sizes.md](vulkan-offscreen-sizes.md) にある。
+前者は `13 ignored`（`fault-injection` が無いと 10）、後者は `4 ignored` の形で通る。前者のうち 2 本は TASK-874 の試験で、[vulkan-render-submit.md](vulkan-render-submit.md) にある。前者のうち別の 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。前者のうち別の 2 本（`targets_of_other_sizes_are_created_with_the_bytes_of_their_image`・`a_target_at_the_size_limit_is_created_or_reports_its_exact_cause`）は TASK-396 の試験で、[vulkan-offscreen-sizes.md](vulkan-offscreen-sizes.md) にある。
 
 ## 完了の条件の確かめ（3/3）
 
