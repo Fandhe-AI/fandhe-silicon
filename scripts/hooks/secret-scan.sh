@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # staged 差分に対する簡易シークレット検知（lefthook pre-commit から呼ばれる）。
 #
+# 使い方:
+#   scripts/hooks/secret-scan.sh                    staged 差分の追加行を検査する（pre-commit の入口）
+#   scripts/hooks/secret-scan.sh --files <path>...  渡したファイルの全部の行に、2・3 と同じパターンを当てる
+#                                                   （spec TASK-1519 のポインタ。git を使わず、1 と除外のパスは見ない）
+#
 # 保守的なヒューリスティックであり網羅的なスキャナの代替ではない。
 # 検知対象:
 #   1. .env 系ファイルの追加・変更（.env.example / .sample / .template は雛形として除外）
@@ -11,6 +16,7 @@
 # 説明用の例示値（接続文字列のサンプル等）を多数含むため 2・3 の走査対象から除外する。
 #
 # 検出時は値を端末・ログへ出さないよう、該当ファイル名のみを報告する。
+# --files の検出は、標準出力に `<何番目のファイルか> TAB <行番号>` を 1 行ずつ出す（値もパスも出さない）。
 # 誤検知時はダミー値・環境変数参照へ書き換えるか、対象行をコミットから外す。
 # `--no-verify` によるバイパスは行わない。
 #
@@ -62,6 +68,34 @@ if ! looks_secret "+password = ${q}Hunter2Hunter2Hunter2${q}" \
   || looks_secret '+see https://example.com/path'; then
   echo "secret-scan: self-test failed (regex engine / locale mismatch?); aborting" >&2
   exit 2
+fi
+
+# --files: 渡したファイルの全部の行を走査する。読めないファイルがあれば、途中の結果を合格にせず 2 で止める。
+if [ "$#" -gt 0 ]; then
+  if [ "$1" != "--files" ] || [ "$#" -lt 2 ]; then
+    echo "usage: secret-scan.sh [--files <path>...]" >&2
+    exit 2
+  fi
+  shift
+  file_no=0
+  found=0
+  for path in "$@"; do
+    file_no=$((file_no + 1))
+    if ! [ -f "${path}" ] || ! exec 3< "${path}"; then
+      echo "secret-scan: input ${file_no} is not a readable regular file; aborting" >&2
+      exit 2
+    fi
+    line_no=0
+    while IFS= read -r line <&3 || [ -n "${line}" ]; do
+      line_no=$((line_no + 1))
+      if looks_secret "${line}"; then
+        found=1
+        printf '%s\t%s\n' "${file_no}" "${line_no}"
+      fi
+    done
+    exec 3<&-
+  done
+  exit "${found}"
 fi
 
 # サブディレクトリから直接実行しても走査範囲が狭まらないよう、リポジトリルートで実行する。
