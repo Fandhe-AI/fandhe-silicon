@@ -1,7 +1,7 @@
-# GL の背後実装の device（TASK-2607）
+# GL の背後実装の device（TASK-2607・TASK-2608）
 
-GL の背後実装の context の順番と、device を開く処理・落とすときの片付けの所在と、模擬で確かめた動きを置く。
-対応は TASK-2607（private spec 側の記録に従う。ポインタのみ）。
+GL の背後実装の context の順番と、device を開く処理・落とすときの片付け・sRGB のクリアのプログラムの所在と、模擬で確かめた動きを置く。
+対応は TASK-2607・TASK-2608（private spec 側の記録に従う。ポインタのみ）。
 
 ## context の順番
 
@@ -51,6 +51,27 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 - `a_graphics_request_opens_with_the_feature` は、feature `graphics` を足した組（`--features backend-gl,graphics`）にだけ在る
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
+
+## sRGB のクリアのプログラム
+
+`crates/contract/src/backend_gl/clear.rs` の `create_program` と、`crates/contract/src/backend_gl/shaders/` の `clear.vert`・`clear.frag` にある（TASK-2608 のポインタ）。
+adapter が「シェーダーでクリアする」と決めた context（[gl-adapter](gl-adapter.md) の「sRGB のクリアの判定」）の device だけが、開くときに作る。
+
+| 項目 | 事実 | 試験（`backend_gl` の下） |
+| ---- | ---- | ---- |
+| 作るとき | framebuffer の後に、頂点とフラグメントのシェーダーを順に作ってコンパイルし、プログラムを作って付け、リンクし、シェーダーを消す。`glGetError` を読み切るのはその後 | `device::tests::the_clear_program_is_made_last_and_deleted_first` |
+| 落とすとき | プログラムを最初に消す | 同上 |
+| 要らないとき | シェーダーもプログラムも作らない | `adapter::tests::a_device_has_a_clear_program_only_for_an_affected_renderer`・`device::tests::opening_makes_the_objects_and_dropping_deletes_each_once` |
+| コンパイルかリンクの失敗 | 作った物を 1 回ずつ消して `DeviceUnavailable`。文字列に、クリアのシェーダーと、失敗した処理を書く。`GL_OUT_OF_MEMORY` が無ければ、同じ context でもう 1 回開ける | `device::tests::a_clear_shader_that_does_not_build_fails_the_opening_and_leaves_nothing`・`device::tests::a_context_whose_clear_shader_failed_opens_again` |
+| シェーダーかプログラムの名前を作れないとき | ほかの物と同じ。作った物を 1 回ずつ消して `DeviceUnavailable` にし、その context では次からも開けない | 上の行の 1 つ目の試験・`device::tests::an_injected_failure_while_building_the_clear_program_leaves_nothing` |
+| 最後にエラーがあるとき | プログラムも消す | `device::tests::an_error_after_the_clear_program_deletes_it_too` |
+| ソースの先頭の版 | デスクトップの context は `#version 330 core`、GLES の context は `#version 300 es`。後ろのソースは同じ | `clear::tests::the_sources_start_with_the_version_of_the_context` |
+
+- ドライバーが返すコンパイルとリンクの記録の文は読まない
+- 模擬はシェーダーをコンパイルしない
+- `precision` の行は GLSL ES のためにある
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 
 ## 完了の条件の確かめ（TASK-2607 の 4/4）
 
