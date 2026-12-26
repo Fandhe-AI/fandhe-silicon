@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 使用中でないとき | 最後に使った投入が無いか `submission_unfinished` が偽なら、呼び出しの中で手放す | `git grep -n "fn plan_release" -- crates/contract/src/backend_vulkan.rs` |
 | 使用中のとき | 待たず拒まず、`free` と同じ列 `pending` に積む。既存の回収の点（`retire_finished`）で、最後に使った投入が終わった項目を `release_entry` が行き先どおりに手放す。回収の点は足していない | `git grep -n "release_entry" -- crates/contract/src/backend_vulkan.rs` |
 | 完了を観測していない投入 | 判定は `submission_unfinished`（`Submissions::is_unfinished`）だけ。真の間は手放さず列に残る | 同上 |
-| 件数 | `pending_release_count` は、`free` が遅らせた分と `destroy_buffer` が遅らせた分の合計（`pending.len()`） | `git grep -n "fn pending_release_count" -- crates/contract/src/backend_vulkan.rs` |
+| 件数 | `pending_release_count` は、`free` と `destroy_buffer` が遅らせたバッファ（`pending.len()`）に、解放を遅らせた描画先（feature `graphics`）を足した数（`pending_releases()`） | `git grep -n "fn pending_release_count" -- crates/contract/src/backend_vulkan.rs` |
 
 ## 試験（device に触らない）
 
