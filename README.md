@@ -50,7 +50,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない |
 | `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
-| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-cuda` はこの feature を有効にする |
+| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
 | `test-support`・`fault-injection`・`artifact-inspection`・`api-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
@@ -500,6 +500,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-error-scope.md` | CUDA の device でのエラーの範囲の試験（TASK-1453）の所在と、本リポの現状の事実・試験（2/4）・完了の条件の確かめ（4/4） |
 | `docs/cuda-recovery.md` | CUDA の背後実装の誤りの後・ロストの後・実行時エラーの後の継続（TASK-294）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-capability-insufficient.md` | CUDA の背後実装の能力不足の模擬（TASK-178）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/2）・完了の条件の確かめ（2/2）・パイプラインの生成の能力の要求の照らし（3/5）・dispatch の記録の当て直し（4/5）・完了の条件の確かめ（5/5）・段（3/5〜5/5）・今の値の補い（base 7cb3d6eb）・device が持たない機能を使う入力の生成（6/7）・完了の条件の確かめ（7/7）・段（6/7・7/7） |
+| `docs/cuda-capability-insufficient-checks.md` | CUDA の背後実装の能力不足の模擬（TASK-178）の完了の条件の確かめ（5/5）の記録 |
 | `docs/cuda-ptx-run.md` | CUDA の背後実装の `Ptx` の入力のパイプラインの投入（TASK-524）の所在と、本リポの現状の事実・`Ptx` の入力のパイプラインの投入の device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 82eda4fd） |
 | `docs/cuda-coopmat-gemm.md` | CUDA の協調行列の GEMM の試験（TASK-88）の所在と、本リポの現状の事実・入力と参照（1/5）・確かめ方 |
 | `docs/cuda-ptx-signed-zero-run.md` | CUDA の `Ptx` の経路の -0.0 の追加入力（TASK-981）の所在と本リポの現状・試験（1/2）・完了の条件の確かめ（2/2） |
@@ -582,7 +583,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-graphics-device.md` | Vulkan の背後実装の描画の device の要件（TASK-870）の所在と、本リポの現状の事実・要件を照らす関数の入力と返す値・差し込みの入口・試験・完了の条件の確かめ（4/4） |
 | `docs/gl-adapter.md` | GL の背後実装の adapter の列挙（TASK-2596）・版の読み方（TASK-2603）・情報の読み方（TASK-2604）・sRGB のクリアの判定（TASK-2608）・debug の関数の選び方（TASK-2610）の所在と、模擬の部品で確かめた動き・完了の条件の確かめ（TASK-2596 の 4/4・TASK-2603 の 6/6・TASK-2604 の 6/6） |
 | `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
-| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4） |
+| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4） |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
