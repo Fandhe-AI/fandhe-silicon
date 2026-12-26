@@ -12737,6 +12737,51 @@ mod render_custom_port_tests {
         fn free(&self, _: BufferHandle) {}
 
         fn destroy(&self, _: BufferHandle) {}
+
+        fn create_residency_set(
+            &self,
+        ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_add(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_remove(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn residency_set_commit(
+            &self,
+            _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+            unreachable!()
+        }
+
+        fn set_residency_priority(
+            &self,
+            _: &BufferHandle,
+            _: fandhe_silicon_core::memory::ResidencyPriority,
+        ) -> Result<(), ContractError> {
+            unreachable!()
+        }
+
+        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            unreachable!()
+        }
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -12778,6 +12823,22 @@ mod render_custom_port_tests {
             _: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
             Ok(SubmitToken::__backend_new(1, 1, 1))
+        }
+
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if residency_sets.is_empty() {
+                return self.submit_many(commands, after, wait);
+            }
+            Err(ContractError::Unsupported {
+                op: "submit_with_residency_sets",
+                backend: fandhe_silicon_core::capability::BackendKind::Metal,
+            })
         }
 
         fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -21384,7 +21445,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
+        BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+        validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -22235,6 +22297,52 @@ mod imp {
             fn free(&self, _: BufferHandle) {}
 
             fn destroy(&self, _: BufferHandle) {}
+
+            fn create_residency_set(
+                &self,
+            ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError>
+            {
+                unreachable!()
+            }
+
+            fn residency_set_add(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+                _: &BufferHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn residency_set_remove(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+                _: &BufferHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn residency_set_commit(
+                &self,
+                _: &fandhe_silicon_core::memory::ResidencySetHandle,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+                unreachable!()
+            }
+
+            fn set_residency_priority(
+                &self,
+                _: &BufferHandle,
+                _: fandhe_silicon_core::memory::ResidencyPriority,
+            ) -> Result<(), ContractError> {
+                unreachable!()
+            }
+
+            fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+                unreachable!()
+            }
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -22276,6 +22384,22 @@ mod imp {
                 _: &[ImportedSemaphoreHandle],
             ) -> Result<SubmitToken, ContractError> {
                 Ok(SubmitToken::__backend_new(1, 1, 1))
+            }
+
+            fn submit_with_residency_sets(
+                &self,
+                commands: Vec<CommandEncoder>,
+                after: &[SubmitToken],
+                wait: &[ImportedSemaphoreHandle],
+                residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+            ) -> Result<SubmitToken, ContractError> {
+                if residency_sets.is_empty() {
+                    return self.submit_many(commands, after, wait);
+                }
+                Err(ContractError::Unsupported {
+                    op: "submit_with_residency_sets",
+                    backend: BACKEND,
+                })
             }
 
             fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -26649,6 +26773,23 @@ mod imp {
             self.commit_records(generation, records)
         }
 
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if residency_sets.is_empty() {
+                return self.submit_many(commands, after, wait);
+            }
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "submit_with_residency_sets",
+                backend: BACKEND,
+            })
+        }
+
         /// 列の全部が完了なら `Complete`、どれかが `Error` なら `Lost`、他は `Pending`。
         ///
         /// 別 device の印・世代違いの印は `Lost`。回収済みの番号は watermark と失敗の集合で答える。
@@ -30809,6 +30950,70 @@ mod imp {
         /// 数を読むだけでは一覧から外さない（TASK-320）。
         fn pending_release_count(&self) -> Option<u64> {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
+        }
+
+        /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
+        /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+        fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "create_residency_set",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_add(
+            &self,
+            _: &ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_add",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_remove(
+            &self,
+            _: &ResidencySetHandle,
+            _: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_remove",
+                backend: BACKEND,
+            })
+        }
+
+        fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "residency_set_commit",
+                backend: BACKEND,
+            })
+        }
+
+        fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+        fn set_residency_priority(
+            &self,
+            _: &BufferHandle,
+            _: ResidencyPriority,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "set_residency_priority",
+                backend: BACKEND,
+            })
+        }
+
+        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "set_residency_limit",
+                backend: BACKEND,
+            })
         }
     }
 

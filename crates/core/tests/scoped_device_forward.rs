@@ -24,14 +24,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    58 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    66 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    33 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    40 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -186,6 +186,13 @@ fn each_call_reaches_the_same_method_once() {
         seen += 1;
     }
     assert_eq!(seen, all_ops());
+}
+
+#[test]
+fn residency_arguments_reach_the_inner_device() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    scoped_device::check_residency_arguments(&*__backend_scoped(Box::new(inner)), &args);
 }
 
 // DEV-173
@@ -591,7 +598,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    14 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    21 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

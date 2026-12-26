@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`clear`・`context`・`debug`・`device`・`gl`・`info`・`texture`・`version` の 12 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`clear`・`context`・`debug`・`device`・`fence`・`gl`・`info`・`texture`・`version` の 13 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/egl/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -26,6 +26,7 @@
 | `context` | なし | 在る | 在る | 無い（同上） |
 | `debug` | なし | 在る | 在る | 無い（同上） |
 | `device` | なし | 在る | 在る | 無い（同上） |
+| `fence` | なし | 在る | 在る | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
 | `info` | なし | 在る | 在る | 無い（同上） |
 | `texture` | なし | 在る | 在る | 無い（同上） |
@@ -73,13 +74,14 @@
 
 ## GL の関数の表と印
 
-`crates/contract/src/backend_gl/gl.rs` にある（TASK-2587・TASK-2607 のポインタ）。
+`crates/contract/src/backend_gl/gl.rs` にある（TASK-2587・TASK-2607・TASK-2608 のポインタ）。
 
 | 型 | 事実 | 試験（`backend_gl::gl::tests`） |
 | -- | ---- | ---- |
-| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つを持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
+| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つ、シェーダーとプログラムを作る・確かめる・消す関数 10 個を持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
 | `Current` | このスレッドで context が current であることの印。`unsafe fn` の `new` で作り、`Send` でも `Sync` でもない。drop で、渡された `HoldsCurrent` の値を捨てる | `the_mark_stays_on_its_thread`・`dropping_the_mark_releases_the_holder` |
 | `VertexArray`・`Buffer`・`Framebuffer` | 作った物の名前。0 は持てない。複製できず、消す関数が値で受ける。落としても物は消えない | `driver_objects_pass_their_names_and_data`・`a_zero_name_is_no_object` |
+| `Shader`・`Program` | 作ったシェーダーとプログラムの名前。扱いは上の行と同じ。コンパイルとリンクの成否は問い合わせて返し、値が書かれなければ失敗とする | `driver_shaders_pass_their_names_and_sources`・`a_status_that_is_zero_or_not_written_is_a_failure` |
 | `IntegerName` | 整数の問い合わせの名前。値を 1 つだけ書く名前の定数だけを持ち、ほかの番号からは作れない | `driver_integer_is_zero_when_nothing_is_written` |
 
 - 文字列は写して返す。null は `None`、UTF-8 でない並びは置き換える
@@ -99,7 +101,7 @@
 - 失敗は、呼び出しの名前と回（毎回か、何回目か）で差し込む。失敗した呼び出しは値を作らず、番号を返す
 - `Simulation::unused_failures` は、1 回も当たらなかった失敗を返す
 - 値の表に無い整数を読むと panic する
-- 物を作る呼び出しに失敗を差し込むと、名前が 0 のときと同じになる（`gl::tests::simulated_failures_look_like_the_driver_ones`）。`glGetError` に差し込むと、差し込んだ番号がエラーとして読まれる（`gl::tests::simulated_objects_are_logged_with_their_arguments`）
+- 物を作る呼び出しに失敗を差し込むと、名前が 0 のときと同じになる。コンパイルとリンクの成否の問い合わせに差し込むと、コンパイルやリンクの失敗と同じになる（どちらも `gl::tests::simulated_failures_look_like_the_driver_ones`）。`glGetError` に差し込むと、差し込んだ番号がエラーとして読まれる（`gl::tests::simulated_objects_are_logged_with_their_arguments`）
 - `Values::record_lines` は `gl-env: <欄>=<値>` の行を返す。`source` の行が `simulated` か `recorded:<名前>` になる
 - 呼び出しの名前を足すときは `calls!` に 1 行足す。`each_call_fails_alone` が一覧の全部を回る
 

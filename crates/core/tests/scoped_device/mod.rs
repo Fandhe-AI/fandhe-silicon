@@ -44,7 +44,9 @@ use fandhe_silicon_core::interop::{
 };
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
+};
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
@@ -339,6 +341,66 @@ impl MemoryOps for Counted {
         self.op("pending_release_count");
         Some(5)
     }
+
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        self.op("create_residency_set");
+        self.result(residency_set())
+    }
+
+    fn residency_set_add(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.op("residency_set_add");
+        self.args
+            .borrow_mut()
+            .extend([set.__backend_id(), buffer.__backend_id()]);
+        self.result(())
+    }
+
+    fn residency_set_remove(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.op("residency_set_remove");
+        self.args
+            .borrow_mut()
+            .extend([set.__backend_id(), buffer.__backend_id()]);
+        self.result(())
+    }
+
+    fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError> {
+        self.op("residency_set_commit");
+        self.args.borrow_mut().push(set.__backend_id());
+        self.result(())
+    }
+
+    fn release_residency_set(&self, set: ResidencySetHandle) {
+        self.op("release_residency_set");
+        self.args.borrow_mut().push(set.__backend_id());
+    }
+
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.op("set_residency_priority");
+        self.args
+            .borrow_mut()
+            .extend([buffer.__backend_id(), u64::from(priority.value().to_bits())]);
+        self.result(())
+    }
+
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
+        self.op("set_residency_limit");
+        self.args
+            .borrow_mut()
+            .extend([u64::from(byte_len.is_some()), byte_len.unwrap_or(0)]);
+        self.result(())
+    }
 }
 
 impl CommandQueue for Counted {
@@ -364,6 +426,24 @@ impl CommandQueue for Counted {
     ) -> Result<SubmitToken, ContractError> {
         self.op("submit_many");
         self.result(SubmitToken::__backend_new(1, 102, 1))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.op("submit_with_residency_sets");
+        self.args.borrow_mut().extend(
+            [commands.len(), wait.len()]
+                .map(|n| n as u64)
+                .into_iter()
+                .chain(after.iter().map(|t| t.sequence))
+                .chain(residency_sets.iter().map(|s| s.__backend_id())),
+        );
+        self.result(SubmitToken::__backend_new(1, 105, 1))
     }
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -2043,6 +2123,45 @@ pub fn failable() -> Vec<Failable> {
     all
 }
 
+/// 試験用の常駐の集合のハンドル。
+pub fn residency_set() -> ResidencySetHandle {
+    ResidencySetHandle::__backend_new(1, 61, 1)
+}
+
+/// 試験用の常駐の優先度。
+pub fn residency_priority() -> ResidencyPriority {
+    ResidencyPriority::new(0.5).expect("a value in the range")
+}
+
+/// 包みの常駐の操作に渡した値が、変わらずに中へ届くこと。`args` は中の `Counted` の欄。
+pub fn check_residency_arguments(device: &dyn Device, args: &RefCell<Vec<u64>>) {
+    let memory = device.memory();
+    let buffer = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);
+    let set = memory.create_residency_set().unwrap();
+    memory.residency_set_add(&set, &buffer).unwrap();
+    memory.residency_set_remove(&set, &buffer).unwrap();
+    memory.residency_set_commit(&set).unwrap();
+    memory
+        .set_residency_priority(&buffer, residency_priority())
+        .unwrap();
+    memory.set_residency_limit(Some(4096)).unwrap();
+    memory.set_residency_limit(None).unwrap();
+    let after = [SubmitToken::__backend_new(1, 7, 1)];
+    let token = device
+        .queue()
+        .submit_with_residency_sets(vec![encoder(), encoder()], &after, &[], &[&set, &set])
+        .unwrap();
+    assert_eq!(token.sequence, 105);
+    memory.release_residency_set(set);
+    let bits = u64::from(0.5_f32.to_bits());
+    assert_eq!(
+        *args.borrow(),
+        [
+            61, 99, 61, 99, 61, 99, bits, 1, 4096, 0, 0, 2, 0, 7, 61, 61, 61
+        ]
+    );
+}
+
 /// `Result` を返さない操作の表。
 pub fn others() -> Vec<Other> {
     let mut all = base_others();
@@ -2075,9 +2194,33 @@ fn base_failable() -> Vec<Failable> {
         ("clear_buffer", |d| {
             d.memory().clear_buffer(&mut encoder(), &buffer(), 0, 4)
         }),
+        ("create_residency_set", |d| {
+            d.memory().create_residency_set().map(drop)
+        }),
+        ("residency_set_add", |d| {
+            d.memory().residency_set_add(&residency_set(), &buffer())
+        }),
+        ("residency_set_remove", |d| {
+            d.memory().residency_set_remove(&residency_set(), &buffer())
+        }),
+        ("residency_set_commit", |d| {
+            d.memory().residency_set_commit(&residency_set())
+        }),
+        ("set_residency_priority", |d| {
+            d.memory()
+                .set_residency_priority(&buffer(), residency_priority())
+        }),
+        ("set_residency_limit", |d| {
+            d.memory().set_residency_limit(Some(64))
+        }),
         ("submit", |d| d.queue().submit(encoder(), &[]).map(drop)),
         ("submit_many", |d| {
             d.queue().submit_many(vec![encoder()], &[], &[]).map(drop)
+        }),
+        ("submit_with_residency_sets", |d| {
+            d.queue()
+                .submit_with_residency_sets(vec![encoder()], &[], &[], &[&residency_set()])
+                .map(drop)
         }),
         ("submit_ex", |d| {
             d.queue()
@@ -2168,6 +2311,9 @@ fn base_others() -> Vec<Other> {
         }),
         ("free", |d| d.memory().free(buffer())),
         ("MemoryOps::destroy", |d| d.memory().destroy(buffer())),
+        ("release_residency_set", |d| {
+            d.memory().release_residency_set(residency_set())
+        }),
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),

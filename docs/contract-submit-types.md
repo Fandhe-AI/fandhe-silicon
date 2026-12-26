@@ -23,12 +23,13 @@ TASK-588 の作業の所在と、本リポの現状の事実を置く。spec の
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| `create_encoder` | `Result` でなく `CommandEncoder` を返す。必須のメソッドは `create_encoder`・`submit`・`submit_many`・`poll`・`on_complete` | `crates/core/tests/submit_types.rs` |
+| `create_encoder` | `Result` でなく `CommandEncoder` を返す。必須のメソッドは `create_encoder`・`submit`・`submit_many`・`submit_with_residency_sets`・`poll`・`on_complete` | `crates/core/tests/submit_types.rs` |
 | `on_complete` | native では callback に `Send` を要求し、`target_arch = "wasm32"` では外す | 同上、wasm32 向けのビルド |
 | 既定の本体 | `poll_ex`（`poll` の 3 値を写す）・`submit_ex`・`submit_exportable`（`submit` に委ねる）・`gpu_timing`（`Unavailable`） | 同上（呼べることまで） |
 | feature | `wait_blocking` は `native-blocking-wait`、`submit_exportable` は `ext-interop` の裏。`ext-interop` は `core` にも置き、`contract` の同名 feature が転送する | `crates/core/Cargo.toml`、`crates/contract/Cargo.toml`、`make core-deps-check` |
 | 範囲の外 | `dispatch` 系・束縛の検査は本書の範囲に含まれない。`Device` は `queue(&self) -> &dyn CommandQueue` を持ち、投入の窓口を取り出せる | `crates/core/src/device.rs` |
 | 一括投入 | `submit_many(Vec<CommandEncoder>, &[SubmitToken], &[ImportedSemaphoreHandle])` を足した（TASK-592）。既定の本体を持たない必須のメソッドで、共通の crate は宣言だけを持つ | `crates/core/tests/submit_types.rs`（`dyn CommandQueue` 越しに呼べることまで） |
+| 常駐の集合を付ける投入 | `submit_with_residency_sets(Vec<CommandEncoder>, &[SubmitToken], &[ImportedSemaphoreHandle], &[&ResidencySetHandle])`（TASK-1826）。既定の本体を持たない必須のメソッド。詳しくは [memory-residency](memory-residency.md) | `crates/core/tests/memory_residency.rs` |
 | `Device::queue` | `Device` の必須のメソッドとして `queue(&self) -> &dyn CommandQueue` を足した（TASK-592）。既定の本体は無い | `crates/core/tests/device_trait_shape.rs`（`device_exposes_the_command_queue`） |
 | 記録先の識別子の源 | 背後実装向けの隠した口 `__backend_next_encoder_id() -> Option<u64>` を足した（1 から、背後実装・device をまたいで重ならず、0 を返さず、尽きたら `None`） | `crates/core/tests/submit_types.rs`（`backend_encoder_ids_are_unique_and_never_zero_across_threads`） |
 | 外部依存 | 足していない（`Cargo.lock`・`deps-approved.toml` は変更なし） | `make deps-check` |

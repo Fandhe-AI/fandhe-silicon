@@ -5,6 +5,10 @@
 //! `dispatch_ex` の結果をそのまま返すことを固定する。機材には触れない。
 //! `dispatch_indirect_ex` の既定の本体が `dispatch_ex` を呼ばずに返す値も固定する（TASK-807 のポインタ）。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Mutex;
 
 use fandhe_silicon_core::error::{CompletionState, ContractError};
@@ -64,6 +68,8 @@ impl CommandQueue for Recording {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete

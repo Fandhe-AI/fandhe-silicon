@@ -228,6 +228,58 @@ impl MemoryOps for MemoryProbe {
             .memory()
             .clear_buffer(encoder, buffer, offset, size)
     }
+
+    fn create_residency_set(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+        self.enter(MemCall::Other("create_residency_set"))?;
+        self.inner.memory().create_residency_set()
+    }
+
+    fn residency_set_add(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("residency_set_add"))?;
+        self.inner.memory().residency_set_add(set, buffer)
+    }
+
+    fn residency_set_remove(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("residency_set_remove"))?;
+        self.inner.memory().residency_set_remove(set, buffer)
+    }
+
+    fn residency_set_commit(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("residency_set_commit"))?;
+        self.inner.memory().residency_set_commit(set)
+    }
+
+    fn release_residency_set(&self, set: fandhe_silicon_core::memory::ResidencySetHandle) {
+        let _ = self.enter(MemCall::Other("release_residency_set"));
+        self.inner.memory().release_residency_set(set)
+    }
+
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: fandhe_silicon_core::memory::ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("set_residency_priority"))?;
+        self.inner.memory().set_residency_priority(buffer, priority)
+    }
+
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("set_residency_limit"))?;
+        self.inner.memory().set_residency_limit(byte_len)
+    }
 }
 
 impl Capabilities for MemoryProbe {

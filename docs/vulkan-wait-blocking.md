@@ -232,3 +232,71 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib unfinished_sequences
 cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait,fault-injection --lib device_wide_device_tests -- --ignored
 ```
+
+## device 全体の完了の確かめと待ちの確かめ（TASK-1891 の 2/2）
+
+TASK-1891 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `4c49ec609b0d4302fa5fe047ce608c5591ee412c` で、1/2 の squash（`81ec5b2f`）を祖先に持つ。
+記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (poll_device|wait_device|unfinished_sequences|unfinished_tokens)\(' 4c49ec60 -- crates/contract/src/backend_vulkan.rs
+```
+
+```text
+4c49ec60:crates/contract/src/backend_vulkan.rs:2740:    fn unfinished_sequences(&self) -> Vec<u64> {
+4c49ec60:crates/contract/src/backend_vulkan.rs:4164:    fn poll_device(&self) -> CompletionStateEx {
+4c49ec60:crates/contract/src/backend_vulkan.rs:4184:    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+4c49ec60:crates/contract/src/backend_vulkan.rs:5696:    fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+```
+
+### 試験の結果
+
+Linux で流した。`test result` の行は `finished` の後の時間を省く。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan,native-blocking-wait,fault-injection --lib unfinished_sequences
+```
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 530 filtered out; finished
+```
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan,native-blocking-wait,fault-injection --lib device_wide_device_tests
+```
+
+```text
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 524 filtered out; finished
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only 81ec5b2f^ 81ec5b2f
+```
+
+```text
+README.md
+crates/contract/src/backend_vulkan.rs
+docs/repo-structure/docs-cuda-vulkan.md
+docs/vulkan-on-complete.md
+docs/vulkan-wait-blocking.md
+```
+
+### CI の run
+
+main への push の run `51940493270`。head（`c6dd2942`）は 1/2 の squash を祖先に持つ（`git merge-base --is-ancestor 81ec5b2f c6dd2942` が終了コード 0）。
+
+```sh
+gh run view 51940493270 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"c6dd29429884f0b168138f36359a61a8f54cc6ec"}
+```
+
+### 流していない試験
+
+`#[ignore]` の 7 本（`device_wide_device_tests`）は、この節では流していない。

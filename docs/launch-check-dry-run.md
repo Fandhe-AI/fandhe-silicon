@@ -1,6 +1,6 @@
-# compute の起動の前の照らしと dry run（TASK-2040）の所在と本リポの現状
+# compute の起動の前の照らし・dry run・指定の型（TASK-2040）の所在と本リポの現状
 
-起動の前の照らしの関数と、dry run の入口の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+起動の前の照らしの関数・dry run の入口・compute の指定の型の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 対応づけは TASK-2040 のポインタだけにする。
 
 ## 記録の所在
@@ -36,9 +36,19 @@
 - 失敗は、呼んだ操作の値のまま返る。compute の口が無い device では `Unsupported`（`op` は `dry_run_dispatch`）。
 - 背後実装の操作は足していない。
 
+## compute の指定の型
+
+`fandhe_silicon_core::execution`。feature の条件なし。
+
+| 名前 | 場所 | 内容 |
+| ---- | ---- | ---- |
+| `ComputePipelineOptions` | `crates/core/src/execution/pipeline_options.rs` | 共有メモリを使う前に 0 で埋めるかの指定。`new` に真偽を渡して作る。`Default` は無い |
+
+- `ComputeOps` に、`ComputePipelineOptions` を受ける操作は無い。
+
 ## 外の crate からの試験
 
-どちらも公開のパスだけを使う。
+どれも公開のパスだけを使う。
 
 `crates/core/tests/launch_check.rs`:
 
@@ -60,13 +70,22 @@
 | `a_device_without_compute_is_unsupported` | compute の口が無い device の返し |
 | `refusals_come_back_as_the_usual_path_returns_them` | 宣言の照らしと記録の拒否がそのまま返る |
 
+`crates/core/tests/compute_options.rs`:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `pipeline_options_keep_the_explicit_value` | 渡した真偽がそのまま読める |
+| `pipeline_options_with_different_values_are_different_keys` | 真と偽の値が、集合の中で別の鍵になる |
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-core --test launch_check
 cargo test -p fandhe-silicon-core --features test-support --test dry_run_dispatch
+cargo test -p fandhe-silicon-core --test compute_options
 cargo test -p fandhe-silicon-core --doc execution::launch_check
 cargo test -p fandhe-silicon-core --doc execution::dry_run
+cargo test -p fandhe-silicon-core --doc execution::pipeline_options
 ```
 
 ## 確かめ（3/3）
@@ -80,7 +99,7 @@ cargo test -p fandhe-silicon-core --doc execution::dry_run
 
 ### 試験の件数
 
-「確かめ方」の 4 つのコマンドの終了コードは、どれも 0。
+次の表の 4 つのコマンドの終了コードは、どれも 0。
 
 | コマンド | passed | failed | ignored |
 | -------- | ------ | ------ | ------- |
@@ -89,7 +108,7 @@ cargo test -p fandhe-silicon-core --doc execution::dry_run
 | `cargo test -p fandhe-silicon-core --doc execution::launch_check` | 3 | 0 | 0 |
 | `cargo test -p fandhe-silicon-core --doc execution::dry_run` | 1 | 0 | 0 |
 
-「外の crate からの試験」の 2 つの表の 10 の名前は、1 つ目と 2 つ目のコマンドの出力にすべてあり、どれも ok。
+「外の crate からの試験」の `launch_check.rs` と `dry_run_dispatch.rs` の表の 10 の名前は、1 つ目と 2 つ目のコマンドの出力にすべてあり、どれも ok。
 
 ### feature なしの実行
 
