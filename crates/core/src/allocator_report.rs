@@ -372,8 +372,8 @@ impl MemoryBlockReport {
     }
 }
 
-/// 割り当てとブロックの報告。`new` は並びを照らさずに受けるので、
-/// 返す前に [`check_allocator_report`] を呼ぶ。
+/// 割り当てとブロックの報告。`new` は並びを照らさずに受ける。
+/// 作る側は、返す報告が [`check_allocator_report`] を通ることを試験で確かめる。
 ///
 /// ```
 /// use fandhe_silicon_core::allocator_report::{

@@ -11,6 +11,7 @@
 //! 書き込み用のビューの型（`MappedRangeMut`）も置く（TASK-312 のポインタ）。
 //! コピーと対応付けの整列の値・対応付けの向きの型（`MapMode`）・整列の検査の純粋関数も置く（TASK-1797 のポインタ）。
 //! 割り当ての方針の値（`PoolStrategy`）と範囲の表（`PoolRangeTable`）・表から取った範囲の値も置く（TASK-1799 のポインタ）。
+//! device のメモリの使用量・予算・上限の報告の型（`MemoryReport`）も置く（TASK-1827 のポインタ）。
 //! device に依らない仮想 allocator（`VirtualBlock`）と、そこから取った範囲の値も置く（TASK-1799 のポインタ）。
 //! 常駐の能力の鍵の定数と一覧（`RESIDENCY_CAPABILITY_KEYS`）も置く（TASK-1826 のポインタ）。
 
@@ -25,6 +26,7 @@ mod range_set;
 mod slice;
 mod usage_check;
 mod usage_mapping;
+mod usage_report;
 mod virtual_block;
 
 pub use alignment::{
@@ -44,4 +46,8 @@ pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, Zer
 pub use slice::BufferSlice;
 pub use usage_check::{UsageRole, validate_usage_for_role};
 pub use usage_mapping::BufferUsageKind;
+pub use usage_report::{
+    HeapKinds, HeapReport, HeldMemory, MemoryEvent, MemoryEventKind, MemoryEvents, MemoryReport,
+    MemoryValue, check_memory_limit,
+};
 pub use virtual_block::{VirtualAllocation, VirtualBlock, VirtualEnd, VirtualStrategy};

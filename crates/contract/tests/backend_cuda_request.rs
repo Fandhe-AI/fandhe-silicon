@@ -59,25 +59,6 @@ fn graphics_and_cpu_only_are_invalid_combinations() {
     }
 }
 
-#[test]
-fn shared_is_unsupported() {
-    let e = expect_err(CudaDeviceProvider::request(request(
-        BackendKind::Cuda,
-        Profile::ComputeOnly,
-        DeviceOwnership::Shared,
-    )));
-    assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Cuda,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
-}
-
 // DEV-18
 /// `Arc<CudaContext>` を包んでいない `Imported` は、よく似た型でも `InvalidCombination` で、受ける型を名指す。
 #[test]
@@ -103,20 +84,27 @@ fn an_imported_payload_of_another_type_is_an_invalid_combination() {
     }
 }
 
-// backend と profile の拒否はどちらも `InvalidCombination` なので、値の種類で確かめられるのは
-// 所有形態の拒否（`Unsupported`）より先に見ること。
+// 拒否はどれも `InvalidCombination` なので、文言で見分ける。`Shared` の要求も同じ検査を通る。
 #[test]
 fn the_backend_is_checked_before_the_profile_and_the_profile_before_the_ownership() {
-    for (backend, profile) in [
-        (BackendKind::Metal, Profile::CpuOnly),
-        (BackendKind::Cuda, Profile::CpuOnly),
-        (BackendKind::Metal, Profile::ComputeOnly),
+    for (backend, profile, names) in [
+        (BackendKind::Metal, Profile::CpuOnly, "backend Metal"),
+        (BackendKind::Cuda, Profile::CpuOnly, "profile CpuOnly"),
+        (BackendKind::Metal, Profile::ComputeOnly, "backend Metal"),
     ] {
-        let e = expect_err(CudaDeviceProvider::request(request(
-            backend,
-            profile,
+        for ownership in [
             DeviceOwnership::Shared,
-        )));
-        assert!(matches!(e, ContractError::InvalidCombination(_)), "{e:?}");
+            DeviceOwnership::Imported {
+                native: NativeDeviceHandle::new(0_u8),
+            },
+        ] {
+            let e = expect_err(CudaDeviceProvider::request(request(
+                backend, profile, ownership,
+            )));
+            let ContractError::InvalidCombination(message) = &e else {
+                panic!("{e:?}");
+            };
+            assert!(message.contains(names), "{message}");
+        }
     }
 }

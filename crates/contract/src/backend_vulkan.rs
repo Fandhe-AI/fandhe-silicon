@@ -887,12 +887,19 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// `VulkanDevice` の `query`・`query_ex` から呼ばれる。
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
+/// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
 fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    if feature == fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
+        || feature == fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM
+    {
+        return fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
         || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
@@ -7413,6 +7420,39 @@ mod tests {
                     "{key:?} #{i}"
                 );
             }
+        }
+    }
+
+    const BINDING_CUSTOM_PORTS: [FeatureId; 3] = [
+        fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM,
+        fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM,
+        fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM,
+    ];
+
+    // TASK-440 のポインタ。
+    #[test]
+    fn binding_custom_ports_are_no_api_for_every_capture() {
+        for (i, s) in webgpu_port_captures().iter().enumerate() {
+            for key in BINDING_CUSTOM_PORTS {
+                assert_eq!(
+                    vulkan_capability_of(s.as_ref(), key),
+                    fandhe_silicon_core::capability::NATIVE_PORT_NO_API,
+                    "{key:?} #{i}"
+                );
+            }
+        }
+    }
+
+    // TASK-440 のポインタ。
+    #[test]
+    fn binding_custom_ports_are_outside_every_table() {
+        for key in BINDING_CUSTOM_PORTS {
+            assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&format_query::TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
         }
     }
 

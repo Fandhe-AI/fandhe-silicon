@@ -1,7 +1,7 @@
-# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604・TASK-2608）
+# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2610）
 
 GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
-対応は TASK-2596・TASK-2603・TASK-2604・TASK-2608（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
 
 ## adapter の列挙
 
@@ -82,6 +82,22 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 
 - `GL_RENDERER` は「情報の読み方」で読んだ値を使い、問い合わせを足さない
 - `SharedContext::new` が作る値は、いつも基盤が作った context として扱う。利用者が作った context の値を作るのは試験だけ
+
+## debug の関数の選び方
+
+`crates/contract/src/backend_gl/debug.rs` にある（TASK-2610 のポインタ）。`#![forbid(unsafe_code)]`。
+物の名前とグループを GL に渡す関数を使うかを、列挙のときに決め、結果を adapter が持つ。指定は `Auto`・`ForceEnabled`・`Disabled` の 3 つで、`BackendPart::adapters` の列挙はいつも `Auto` を使う。
+
+| 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
+| ---- | ---- | ---- |
+| `Auto` | context が関数を持つと示し、小文字の `GL_RENDERER` が `mali` を含まないときだけ使う | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`listing_chooses_the_debug_functions_automatically` |
+| `ForceEnabled` | `mali` を含む GPU では、device を開くと、GL を呼ばずに `Unsupported`。ほかの GPU では、context が関数を持つと示せば使い、示さなければ使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`forcing_the_debug_functions_on_mali_opens_no_device` |
+| `Disabled` | 使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context` |
+| 関数を持つと示す条件 | デスクトップの GL 4.3 以上、GLES 3.2 以上、拡張 `GL_KHR_debug` のどれか | `the_context_offers_debug_functions_by_version_or_extension` |
+| 拡張の問い合わせ | 版だけで決まらず、答えで結果が変わるときだけ読む | `extensions_are_read_only_when_they_change_the_choice` |
+| 読めないとき | `GL_RENDERER` が読めなければ `mali` を含むときと同じ。拡張の名前が 1 つでも読めなければ、拡張は無いものとする | `an_unreadable_string_never_turns_the_debug_functions_on` |
+
+- debug の関数を呼ぶコードは無い。見るのは版と拡張の名前だけで、関数ポインタは見ない
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
 
