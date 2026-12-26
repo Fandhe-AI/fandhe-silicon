@@ -16,6 +16,8 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 | 順番が来たとき | 待っているスレッドが取る | `a_waiting_thread_takes_the_turn_when_it_is_released` |
 | 放す順 | 印を落としてから、順番を次へ渡す | `the_mark_is_dropped_before_the_turn_is_released` |
 | 印を作れない・持っている間の panic | 順番は放される | `a_failed_mark_and_a_panic_release_the_turn` |
+| 失敗の見分け | `try_enter` は、順番が来ないときと印を作れないときを別の値で返す。`enter` は同じ理由を文字列で返す | `a_turn_that_never_comes_and_a_missing_mark_are_told_apart` |
+| 取っておくエラー | `keep_errors` に渡した GL のエラーは、`take_kept_errors` が取り出すまで、読んだ順に残る。同じ番号は 1 つにする | `kept_errors_stay_in_order_until_they_are_taken_once` |
 
 - 口は、取った順番の値を引数に受ける。その値は `context.rs` の外では作れない
 - 待つ部品は標準ライブラリの `Mutex` と `Condvar` だけで作る。錠の中で走るのは、使用中かどうかの読み書きだけ
