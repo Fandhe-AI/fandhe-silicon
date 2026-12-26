@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映（TASK-871）と、描画の記録の門（TASK-873）を守る。
+//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映（TASK-871）と、描画の記録の門（TASK-873）と、投入の門（TASK-874）を守る。
 //!
 //! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
 
@@ -153,6 +153,49 @@ fn draw_recording_gate_precedes_every_lookup() {
     );
     assert_eq!(
         ENCODER.matches("cfg!(test)").count(),
+        0,
+        "the gate value must come from compute.rs"
+    );
+}
+
+/// 描画の投入の門が、記録先の照らしと表の引きと投入より前にあり、投入へ進む所が 1 か所だけであることを、ソースの行で守る。
+#[test]
+fn render_submission_gate_precedes_every_lookup() {
+    const SUBMIT: &str = include_str!("../src/backend_vulkan/render_submit.rs");
+    let lines = trimmed_lines(SUBMIT);
+    let gate = [
+        "self.check_not_lost()?;",
+        "if !compute::PIPELINE_CREATION_ENABLED {",
+        "return Err(unsupported(OP));",
+        "}",
+    ];
+    let branches: Vec<usize> = lines
+        .windows(gate.len())
+        .enumerate()
+        .filter(|(_, window)| *window == gate)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(branches.len(), 1, "expected exactly one gate");
+    let only = |text: &str| {
+        assert_eq!(SUBMIT.matches(text).count(), 1, "expected one: {text}");
+        lines
+            .iter()
+            .position(|line| line.contains(text))
+            .expect("counted above")
+    };
+    for later in [
+        "encoder.__backend_device_id()",
+        ".recorded(encoder.__backend_id())",
+        "self.issue_render(",
+        "self.submit_recorded(",
+    ] {
+        assert!(
+            branches[0] + gate.len() <= only(later),
+            "the gate must come before {later}"
+        );
+    }
+    assert_eq!(
+        SUBMIT.matches("cfg!(test)").count(),
         0,
         "the gate value must come from compute.rs"
     );

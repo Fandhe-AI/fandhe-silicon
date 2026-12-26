@@ -77,6 +77,8 @@ mod query;
 mod render_encoder;
 #[cfg(feature = "graphics")]
 mod render_pipeline;
+#[cfg(feature = "graphics")]
+mod render_submit;
 #[cfg(test)]
 mod resource_report_device_tests;
 mod sampler;
@@ -4410,6 +4412,18 @@ impl MemoryOps for VulkanDevice {
         ))
     }
 
+    /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+    fn allocate_transient(
+        &self,
+        _byte_len: u64,
+        _usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BACKEND,
+        })
+    }
+
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
     /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、記録した用途の `UPLOAD`、
     /// コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
@@ -5066,8 +5080,9 @@ impl VulkanDevice {
             }
             record(device, index, command_buffer);
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは `record` の命令だけ。
-            // `record` は、`issue_recorded` が渡す `record_transfer_command` の列で、render pass の外のバリア・コピー・塗りつぶし・
-            // 問合せのリセットと時刻の書き込みと結果の写し、パイプラインとセットの束縛・push constant・dispatch だけ（命令の無い記録先は空のまま）。
+            // `issue_recorded` は、render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写し、
+            // パイプラインとセットの束縛・push constant・dispatch だけを渡す（命令の無い記録先は空のまま）。`issue_render` は、始めた動的な
+            // 描画を終える命令の列を渡す（`render_submit::render_commands`）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);

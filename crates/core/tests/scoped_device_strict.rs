@@ -443,6 +443,15 @@ fn strict_rejects_the_three_usages_webgpu_does_not_have() {
                 assert_eq!(result, Err(unsupported("allocate")), "{usage:?}");
                 assert!(ops.borrow().is_empty(), "{usage:?}");
             }
+            ops.borrow_mut().clear();
+            let result = device.memory().allocate_transient(8, usage).map(drop);
+            if accepted {
+                assert_eq!(result, Ok(()), "{usage:?}");
+                assert_eq!(*ops.borrow(), vec!["allocate_transient"]);
+            } else {
+                assert_eq!(result, Err(unsupported("allocate_transient")), "{usage:?}");
+                assert!(ops.borrow().is_empty(), "{usage:?}");
+            }
         }
     }
 }

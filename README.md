@@ -50,7 +50,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない |
 | `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
-| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-cuda` はこの feature を有効にする |
+| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
 | `test-support`・`fault-injection`・`artifact-inspection`・`api-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
@@ -147,6 +147,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/depth-stencil-state-types.md` | 深度・ステンシルの状態の型と検査の関数（TASK-2243）の所在 |
 | `docs/multiview-types.md` | multiview の view のマスクの型（TASK-2203）の所在 |
 | `docs/allocator-report-types.md` | `allocator_report` の型（TASK-1455）の所在 |
+| `docs/transient-buffer.md` | 一時資源の確保 `MemoryOps::allocate_transient`（TASK-326）の所在・振る舞い・背後実装の返し・試験 |
 | `docs/device-resource-report.md` | バッファの確保の数え上げと割り当ての報告（TASK-204）の所在・数え方・試験 |
 | `docs/multisample-state-types.md` | マルチサンプルの状態の型と検査の関数（TASK-2231）の所在 |
 | `docs/vertex-format-types.md` | 頂点形式の型と表（TASK-2210）の所在 |
@@ -207,6 +208,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740）の所在と、本リポの現状の事実 |
 | `docs/launch-failure-mark.md` | 失敗した起動の印の表（TASK-1576）の所在と、本リポの現状の事実 |
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
+| `docs/shader-log-capability.md` | シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値（TASK-1569）の所在・値・失敗のログの観察・試験・確かめ方 |
 | `docs/contract-limits-table.md` | 能力の問合せの上限の表（TASK-157）の所在と、本リポの現状の事実・現状の形・対応するテスト・確かめ方・完了の条件の確かめ・今の値の補い（base 48025c6） |
 | `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1417dc5）・今の値の補い（base 1dcd7241） |
 | `docs/device-custom-ports.md` | 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・instance と adapter を具体型へ戻す口（追加の 1/3）・instance と adapter の 4 つの鍵と Metal の返し（追加の 2/3） |
@@ -362,7 +364,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-create-pipeline-checked.md` | Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）・`MslWithOptions` の入力での C2 の試験（TASK-570 の 2/4）・完了の条件の確かめ（TASK-570 の 3/4） |
 | `docs/metal-pipeline-reflection.md` | Metal のパイプラインの reflection の取り出し（TASK-493）の所在と、本リポの現状の事実・値の型と対応表（1/4）・reflection の取り出し（2/4）・device の要る試験（2/4・3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 3cd4a0c） |
 | `docs/metal-artifact-hooks.md` | Metal の成果物の検査の口（`artifact-inspection` の裏の `ArtifactHooks`、TASK-492）の所在と、本リポの現状の事実・共通の crate の口（1/8）・パスとファイルの部品（2/8）・Metal の上書き（3/8）・device の要る試験（3/8〜7/8）・完了の条件の確かめ（8/8）・段の表・宣言つきで archive から作る口（TASK-497 の 1/6） |
-| `docs/metal-dispatch-record.md` | Metal の dispatch の記録（TASK-775）の所在と、本リポの現状の事実・記録の前の検査（1/5）・最後に使った投入と解放の保留（2/5）・記録と積み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base f433877）・今の値の補い（base 2847d3c）・今の値の補い（base 075fb6da）・今の値の補い（base 36d319c8）・今の値の補い（base 420345fa）・今の値の補い（base e75dc932）・パイプラインの出どころの印（TASK-2968 の 1/10） |
+| `docs/metal-dispatch-record.md` | Metal の dispatch の記録（TASK-775）の所在と、本リポの現状の事実・記録の前の検査（1/5）・最後に使った投入と解放の保留（2/5）・記録と積み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base f433877）・今の値の補い（base 2847d3c）・今の値の補い（base 075fb6da）・今の値の補い（base 36d319c8）・今の値の補い（base 420345fa）・今の値の補い（base e75dc932）・パイプラインの出どころの印（TASK-2968 の 1/10）・WGSL から作ったパイプラインの照らし（TASK-496 の 3/5） |
 | `docs/metal-dispatch-record-path.md` | Metal の dispatch の記録と投入の経路（TASK-67）・バッファの表の錠を取る回数（1/5）・引数の照らしの使い捨ての列（2/5）・投入で記録を写さない（3/5）・番号で引く表のハッシュ（4/5）・完了の条件の確かめ（5/5） |
 | `docs/metal-dispatch-checked.md` | Metal の投入の前の検査の上書き（TASK-436）の所在と、本リポの現状の事実・上書きの振る舞い（1/5）・宣言の照らしの関数の試験（2/5）・device の要る試験（3/5・4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base 2847d3c） |
 | `docs/metal-checked-bindings.md` | Metal の照らしを 1 回にまとめる `check_bindings`・`dispatch_prechecked` の上書きの動き・試験・確かめ方（TASK-437） |
@@ -475,7 +477,9 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-gpu-timing.md` | CUDA の背後実装の `gpu_timing` の返しを device で照らす試験（TASK-608）の所在と、本リポの現状の事実・試験と対応の頁（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-completion-failures.md` | CUDA の背後実装の完了不明の模擬（TASK-292）の所在と、本リポの現状の事実・device の要る試験（2/8・3/8）・実装の側の rustdoc（5/8） |
 | `docs/cuda-wait-blocking.md` | CUDA の背後実装の `wait_blocking`（TASK-606）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・完了を確かめられなかった投入のバッファの保留（4/5）・完了の条件の確かめ（5/5） |
-| `docs/cuda-download-async.md` | CUDA の背後実装の `download_async`（TASK-344）の所在と、本リポの現状の事実・呼び出しの時点の値・駆動の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験・完了の条件の確かめ |
+| `docs/cuda-device-wide-wait.md` | CUDA の背後実装の device 全体の完了の確かめと待ち（TASK-1892）の所在・値・試験 |
+| `docs/cuda-download-async.md` | CUDA の背後実装の `download_async`（TASK-344）の所在と、本リポの現状の事実・呼び出しの時点の値・駆動の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験 |
+| `docs/cuda-download-async-completion.md` | CUDA の背後実装の `download_async`（TASK-344）の完了の条件の確かめ |
 | `docs/cuda-poll.md` | CUDA の背後実装の `poll`・`poll_ex`（TASK-605）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-release-backlog.md` | CUDA の背後実装の解放の保留の数・ゼロ化の完了待ち・回収の点（TASK-346）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・門で止めた投入の device の要る試験（4/4） |
 | `docs/cuda-driver-minimum.md` | CUDA の背後実装が device を作る driver の版の下限の所在と、本リポの現状の事実・版の下限の確かめ（2/6）・device の要る試験（4/6）・完了の条件の確かめ（6/6）（TASK-1497） |
@@ -500,6 +504,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-error-scope.md` | CUDA の device でのエラーの範囲の試験（TASK-1453）の所在と、本リポの現状の事実・試験（2/4）・完了の条件の確かめ（4/4） |
 | `docs/cuda-recovery.md` | CUDA の背後実装の誤りの後・ロストの後・実行時エラーの後の継続（TASK-294）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-capability-insufficient.md` | CUDA の背後実装の能力不足の模擬（TASK-178）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/2）・完了の条件の確かめ（2/2）・パイプラインの生成の能力の要求の照らし（3/5）・dispatch の記録の当て直し（4/5）・完了の条件の確かめ（5/5）・段（3/5〜5/5）・今の値の補い（base 7cb3d6eb）・device が持たない機能を使う入力の生成（6/7）・完了の条件の確かめ（7/7）・段（6/7・7/7） |
+| `docs/cuda-capability-insufficient-checks.md` | CUDA の背後実装の能力不足の模擬（TASK-178）の完了の条件の確かめ（5/5）の記録 |
 | `docs/cuda-ptx-run.md` | CUDA の背後実装の `Ptx` の入力のパイプラインの投入（TASK-524）の所在と、本リポの現状の事実・`Ptx` の入力のパイプラインの投入の device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 82eda4fd） |
 | `docs/cuda-coopmat-gemm.md` | CUDA の協調行列の GEMM の試験（TASK-88）の所在と、本リポの現状の事実・入力と参照（1/5）・確かめ方 |
 | `docs/cuda-ptx-signed-zero-run.md` | CUDA の `Ptx` の経路の -0.0 の追加入力（TASK-981）の所在と本リポの現状・試験（1/2）・完了の条件の確かめ（2/2） |
@@ -568,7 +573,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444） |
 | `docs/vulkan-query-set.md` | Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/vulkan-render-encoder.md` | Vulkan の背後実装の描画の記録先の作成（TASK-872）の所在と、照らす順と返す値・作る記録先・記録先の破棄・使う操作・device に触らない試験・device の要る試験・完了の条件の確かめ（6/6）・描画の記録と完了の条件の確かめ（TASK-873） |
-| `docs/vulkan-render-submit.md` | Vulkan の背後実装の描画の投入（TASK-874）の所在と、描画先の手放し・記述子セットの使い回し |
+| `docs/vulkan-render-submit.md` | Vulkan の背後実装の描画の投入（TASK-874）の所在と、`submit_render` の照らす順と返す値・描画先の手放し・記述子セットの使い回し |
 | `docs/vulkan-texture-format-query.md` | Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6） |
 | `docs/vulkan-texture-format-query-16-32-bit.md` | 16 ビット系 15 形式の行（TASK-1323 の 1/4）・16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）・完了の条件の確かめ（TASK-1323 の 4/4）・32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）・32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）・32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1324 の 4/6）・完了の条件の確かめ（TASK-1324 の 6/6） |
 | `docs/vulkan-texture-format-query-compressed.md` | BC 系 14 形式の行と機能の有効化（TASK-1326 の 1/4）・BC 系 14 鍵の値の試験（TASK-1326 の 2/4）・完了の条件の確かめ（BC 系）・ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）・ASTC の Hdr 14 鍵の行と機能の有効化（TASK-1327 の 3/6）・ETC2・EAC・ASTC の値の試験（TASK-1327 の 4/6）・完了の条件の確かめ（ETC2・EAC・ASTC） |
@@ -582,7 +587,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-graphics-device.md` | Vulkan の背後実装の描画の device の要件（TASK-870）の所在と、本リポの現状の事実・要件を照らす関数の入力と返す値・差し込みの入口・試験・完了の条件の確かめ（4/4） |
 | `docs/gl-adapter.md` | GL の背後実装の adapter の列挙（TASK-2596）・版の読み方（TASK-2603）・情報の読み方（TASK-2604）・sRGB のクリアの判定（TASK-2608）・debug の関数の選び方（TASK-2610）の所在と、模擬の部品で確かめた動き・完了の条件の確かめ（TASK-2596 の 4/4・TASK-2603 の 6/6・TASK-2604 の 6/6） |
 | `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
-| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4） |
+| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4） |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |

@@ -52,6 +52,7 @@
 ├── docs/compute-encoder-lifetime-check.md  # compute の記録先の借用の寿命と定数の渡し方の試験の所在と、本リポの現状の事実・記録先の型と借用の試験（1/3）・定数を dispatch ごとに渡す形の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 2f36d3d）（TASK-772）
 ├── docs/device-compute.md   # device から compute の口へ届く読み出しの所在と、本リポの現状の事実・現状の形（1/3）・Metal の上書き（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 6b35dd9）・今の値の補い（base d533488）・今の値の補い（base dd1a116）（TASK-2956）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base 36d319c8）
 ├── docs/allocator-report-types.md  # `allocator_report` の型の所在（TASK-1455）
+├── docs/transient-buffer.md  # 一時資源の確保 `MemoryOps::allocate_transient` の所在・振る舞い・背後実装の返し・試験（TASK-326）
 ├── docs/device-resource-report.md  # バッファの確保の数え上げと割り当ての報告の所在・数え方・試験（TASK-204）
 ├── docs/contract-submit-types.md  # 投入まわりの公開の型と `CommandQueue` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-588）
 ├── docs/contract-interop-types.md  # 相互運用の公開の型と `ExternalInterop` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-717）
@@ -86,6 +87,7 @@
 ├── docs/query-check.md       # 問合せの結果の配置と問合せの組・解決先の検査の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表（TASK-1877）
 ├── docs/pipeline-cache-object.md  # パイプラインのキャッシュの入れ物と操作・バイト列の封筒と断る理由の型の所在・動き・封筒の並び・試験（TASK-506）
 ├── docs/pipeline-cache-capability-keys.md  # パイプラインの作成とキャッシュまわりの能力の 4 つの鍵と CUDA の値の所在・鍵・値・試験・確かめ方（TASK-1705）
+├── docs/shader-log-capability.md  # シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値の所在・値・失敗のログの観察・試験・確かめ方（TASK-1569）
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）

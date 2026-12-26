@@ -323,6 +323,15 @@ impl MemoryOps for StubMemory {
         ))
     }
 
+    /// ふつうの確保と同じに扱う。解放した場所は使い回さない。
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,

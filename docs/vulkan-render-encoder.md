@@ -49,14 +49,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 記録先の破棄
 
-- 記録先を捨てると、その記録先の項目が表から外れる（`RenderEncoder` の `Drop` が `OpenRenderEncoders::close` を呼ぶ）。`submit_render` に渡した記録先も、`Unsupported` を返すときに破棄され、項目が外れる
+- 記録先を捨てると、その記録先の項目が表から外れる（`RenderEncoder` の `Drop` が `OpenRenderEncoders::close` を呼ぶ）。`submit_render` に渡した記録先も、成否によらず破棄され、項目が外れる
 - 項目を外した後の識別子は使い回さない
 - 記録先の表の錠は、項目の挿入と削除の間だけ取る。取る間は、ほかの錠を取らず、記録先を破棄しない。作成は、描画先の表の錠を放してから記録先の表の錠を取る
 - 項目は Vulkan の handle を持たない。device を先に破棄した後の記録先の破棄は、表の項目を外すだけ
 
 ## 使う操作
 
-`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える（次の節）。描画の下位の API は呼ばない（ロストの確認と、上限に当たったときの回収は、fence の状態を取得することがある）。`submit_render` などの、記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。描画パスを始める Vulkan の命令と描画の命令は、どこからも呼ばれない。
+`draw`・`draw_ex` は引数を照らして、記録先に描画を覚える（次の節）。描画の下位の API は呼ばない（ロストの確認と、上限に当たったときの回収は、fence の状態を取得することがある）。`submit_render` は記録を投入する（[vulkan-render-submit.md](vulkan-render-submit.md)）。記録先を受けるほかの操作は、引数を見ずに `Unsupported { op: <メソッド名>, backend: Vulkan }` を返す。
 
 ## 描画の記録（TASK-873）
 
@@ -125,7 +125,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | ---- | ------------ |
 | `both_entry_points_record_their_targets_and_clear_values` | 2 つの口の記録先が識別子 1・2 と device の識別子・世代を持ち、表の内容が渡した描画先・消去の値・深度の設定と同じ。捨てるごとに表の項目が 1 つずつ減る |
 | `rejected_encoders_hold_the_value_and_take_no_id` | 別の device・破棄した描画先・種類の違い・大きさの違い・0〜1 を外れた深度の消去の値で、記録先が識別子 0 と拒否の値を持ち、表が空のまま。その後に作る記録先の識別子は 1。識別子が尽きたら `BackendFailure` で、表に足さない |
-| `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。`submit_render` は `Unsupported` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
+| `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。破棄した描画先の記録先の `submit_render` は `InvalidArgument` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
 | `after_a_simulated_loss_both_entry_points_hold_device_lost` | 模擬のロストの後は、2 つの口とも `DeviceLost` を持つ記録先を返し、表に足さない（feature `fault-injection`） |
 | `draw_and_draw_ex_record_in_call_order` | `draw`・`draw_ex` が、呼んだ順に、パイプライン・頂点バッファ・頂点の数・定数を記録先に覚える |
 | `rejected_draws_record_nothing_and_leave_the_encoder_usable` | 別の device の値・拒否の値を持つ記録先・表に無い値・世代の違うバッファ・用途・定数・頂点の数・深度の有無の違いで失敗し、何も覚えず、記録先は使える。前の照らしの失敗が先に返る |

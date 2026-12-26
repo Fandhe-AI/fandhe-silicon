@@ -1,14 +1,24 @@
-# リポジトリ構造の詳細: docs/ の一覧（CUDA（後半）・Vulkan）
+# リポジトリ構造の詳細: docs/ の一覧（CUDA（後半）・Vulkan（前半））
 
 `CLAUDE.md` の Repository Structure から移したツリーの行（`docs/` 配下の文書。原文のまま）。ツリーを更新するときはここに書く。索引は [repo-structure-details.md](../repo-structure-details.md)。
 
 ```text
+├── docs/cuda-profile-returns.md  # CUDA の背後実装の `CpuOnly`・`Graphics` の要求と鍵の一覧の外の機能 ID の返し（TASK-169）の所在と、本リポの現状の事実・プロファイルと所有形態の組の拒否と一覧の外の機能 ID（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
+├── docs/cuda-device-drop.md  # CUDA の背後実装の device の破棄（TASK-191）の所在と、本リポの現状の事実・device の明示の破棄の口（1/5）・`Drop` の同期と解放（2/5）・明示の破棄（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 70ab958）・今の値の補い（TASK-191 の追加）
+├── docs/cuda-device-reach.md  # CUDA の背後実装の device の口の到達（TASK-166）の所在と、本リポの現状の事実・compute の口（1/3）・確保と記録先の作成の device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 70ab958）
+├── docs/cuda-create-pipeline-checked.md  # CUDA の背後実装の宣言を照らしてからのパイプラインの生成（TASK-457）の所在と、本リポの現状の事実・宣言を照らしてから作る口（1/4）・次元数の照らしと作成の失敗の受け渡し（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 85bc0dbc）・PTX の入力で宣言の照らしを通る device の要る試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 8da468ea）
+├── docs/cuda-declared-param-check.md  # CUDA の背後実装の宣言とカーネルの仮引数の照らし（TASK-458）の所在と、本リポの現状の事実・宣言と仮引数の数・大きさの照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・`Ptx` の入力の C1・C3 の拒否の device の要る試験（4/4）
+├── docs/cuda-upload-download.md  # CUDA の背後実装の upload・download_blocking の用途と範囲の検査（TASK-342）の所在と、本リポの現状の事実・用途の検査（1/4）・境界の入力の試験（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・読み戻しの待ちの間の拒否（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base e301ebdd）
+├── docs/cuda-on-complete.md  # CUDA の背後実装の完了の通知と検証の報告の受け口（TASK-607）の所在と、本リポの現状の事実・検証の報告の受け口の登録（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・門で止めた投入に登録した callback の device の要る試験（4/5）・完了の条件の確かめ（5/5）
+├── docs/cuda-fault-gate.md  # CUDA の背後実装の試験用の門（TASK-345）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・解放の保留の数（4/6）・解放の保留の数の device の要る試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 931ba492）
 ├── docs/cuda-copy-clear.md  # CUDA の背後実装のバッファのコピーとクリアの記録（TASK-624）の所在と、本リポの現状の事実・記録と投入と解放の保留（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 25769d1）・今の値の補い（base b1acf99）
 ├── docs/cuda-query-set.md  # CUDA の背後実装の問合せの組（TASK-623）の所在と、本リポの現状の事実・作成・破棄・種類・個数・周期と基準の event（1/6）・タイムスタンプの書き込みの記録と投入での積み込み（2/6）・問合せの結果の解決と確かめていない解決先の拒否（3/6）・`gpu_timing` の event の時刻（4/6）・device の要る試験（5/6）・完了の条件の確かめ（6/6）
 ├── docs/cuda-gpu-timing.md  # CUDA の背後実装の `gpu_timing` の返しを device で照らす試験（TASK-608）の所在と、本リポの現状の事実・試験と対応の頁（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-completion-failures.md  # CUDA の背後実装の完了不明の模擬（TASK-292）の所在と、本リポの現状の事実・device の要る試験（2/8・3/8）・実装の側の rustdoc（5/8）
 ├── docs/cuda-wait-blocking.md  # CUDA の背後実装の `wait_blocking`（TASK-606）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・完了を確かめられなかった投入のバッファの保留（4/5）・完了の条件の確かめ（5/5）
-├── docs/cuda-download-async.md  # CUDA の背後実装の `download_async`（TASK-344）の所在と、本リポの現状の事実・呼び出しの時点の値・駆動の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験・完了の条件の確かめ
+├── docs/cuda-device-wide-wait.md  # CUDA の背後実装の device 全体の完了の確かめと待ち（TASK-1892）の所在・値・試験
+├── docs/cuda-download-async.md  # CUDA の背後実装の `download_async`（TASK-344）の所在と、本リポの現状の事実・呼び出しの時点の値・駆動の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験
+├── docs/cuda-download-async-completion.md  # CUDA の背後実装の `download_async`（TASK-344）の完了の条件の確かめ
 ├── docs/cuda-poll.md  # CUDA の背後実装の `poll`・`poll_ex`（TASK-605）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-release-backlog.md  # CUDA の背後実装の解放の保留の数・ゼロ化の完了待ち・回収の点（TASK-346）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・門で止めた投入の device の要る試験（4/4）
 ├── docs/cuda-buffer-destroy.md  # CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩・破棄したバッファの扱いの device の要る試験（2/4）・使用中のバッファの破棄と `free` との違いの device の要る試験（3/4）・完了の条件の確かめ（4/4）・共通の口を通す試験
@@ -31,6 +41,7 @@
 ├── docs/cuda-driver-minimum.md  # CUDA の背後実装が device を作る driver の版の下限の所在と、本リポの現状の事実・版の下限の確かめ（2/6）・device の要る試験（4/6）・完了の条件の確かめ（6/6）（TASK-1497）
 ├── docs/cuda-removed-api-check.md  # CUDA Toolkit で無くなる名前がソースに無いことと、古い compute capability の問合せの値の確かめの所在・無くなる名前が無いことの試験（2/4）・古い compute capability の問合せの値（3/4）・完了の条件の確かめ（4/4）（TASK-1498）
 ├── docs/cuda-capability-insufficient.md  # CUDA の背後実装の能力不足の模擬（TASK-178）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/2）・完了の条件の確かめ（2/2）・パイプラインの生成の能力の要求の照らし（3/5）・dispatch の記録の当て直し（4/5）・完了の条件の確かめ（5/5）・段（3/5〜5/5）・今の値の補い（base 7cb3d6eb）・device が持たない機能を使う入力の生成（6/7）・完了の条件の確かめ（7/7）・段（6/7・7/7）
+├── docs/cuda-capability-insufficient-checks.md  # CUDA の背後実装の能力不足の模擬（TASK-178）の完了の条件の確かめ（5/5）の記録
 ├── docs/cuda-ptx-run.md  # CUDA の背後実装の `Ptx` の入力のパイプラインの投入（TASK-524）の所在と、本リポの現状の事実・`Ptx` の入力のパイプラインの投入の device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 82eda4fd）
 ├── docs/cuda-coopmat-gemm.md  # CUDA の協調行列の GEMM の試験（TASK-88）の所在と、本リポの現状の事実・入力と参照（1/5）・確かめ方
 ├── docs/cuda-ptx-signed-zero-run.md  # CUDA の `Ptx` の経路の -0.0 の追加入力（TASK-981）の所在と本リポの現状・試験（1/2）・完了の条件の確かめ（2/2）
@@ -70,27 +81,4 @@
 ├── docs/vulkan-command-submit.md  # Vulkan の背後実装の投入（TASK-598）の所在と、本リポの現状の事実・記録先の集合と submit（1/5）・投入の完了の問い合わせ（2/5）・複数の記録先の一括投入（3/5）・投入の device の要る試験（4/5）・完了の条件の確かめ（5/5）・段・今の値の補い（base 3fa3b4d）・今の値の補い（base 370c0e4）・今の値の補い（base fc164b7）・今の値の補い（base 8da468ea）・今の値の補い（base 5ac58233）
 ├── docs/vulkan-request-no-fallback.md  # Vulkan の背後実装の request の組み合わせの検査と、ほかの背後実装の provider を呼ばないことの試験（TASK-284）の所在と、本リポの現状の事実・組み合わせの検査の試験（1/3）・ほかの背後実装の provider を呼ばないことの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 420345fa）
 ├── docs/vulkan-profile-returns.md  # Vulkan の背後実装の `CpuOnly` の要求と鍵の一覧の外の機能 ID の返し（TASK-168）の所在と、本リポの現状の事実・`CpuOnly` の拒否と一覧の外の機能 ID（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
-├── docs/vulkan-capability-query.md  # Vulkan の背後実装の能力の問合せ（TASK-174）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base a39582f）・今の値の補い（base 23664f95）
-├── docs/vulkan-capability-list.md  # Vulkan の背後実装の能力の一覧・形式単位・表示先の鍵・上限（TASK-180）の所在と、本リポの現状の事実・表示先の鍵の行とテクスチャの大きさの上限（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
-├── docs/vulkan-address-mode-query.md  # Vulkan の背後実装のアドレスモードの 2 機能の問合せの値（TASK-1196）の所在と、本リポの現状の事実・2 機能の行（1/2）・device の要る試験（1/2）・サンプラーの作成との整合の試験（2/2）・完了の条件の確かめ（2/2）・段
-├── docs/vulkan-decision-policies.md  # Vulkan の能力の問合せの結果を決定表と 2 つの利用コードの模擬へ流す試験（TASK-1364）の所在と、本リポの現状の事実・能力の問合せの結果を利用コードの模擬へ流す試験（2/3）・段
-├── docs/vulkan-buffer-pool.md  # Vulkan の背後実装のバッファの確保・再利用の一覧・ゼロ化（TASK-327）の所在と、本リポの現状の事実・確保の上限・確保・ゼロ化・再利用の一覧（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base fc164b7）・今の値の補い（base 420345fa）・今の値の補い（メモリ型の選び）
-├── docs/vulkan-allocate-limit.md  # Vulkan の背後実装の確保の上限と模擬の OOM の後の継続の試験（TASK-328）の所在と、本リポの現状の事実・上限の確保の device の要る試験（1/3）・模擬の OOM の後の継続の device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
-├── docs/vulkan-upload-download.md  # Vulkan の背後実装の upload・download_blocking の範囲とあふれの検査（TASK-329）の所在と、本リポの現状の事実・境界の入力の試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base fc164b7）
-├── docs/vulkan-handle-check.md  # Vulkan の背後実装のハンドルの検証と free の無視（TASK-330）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base fc164b7）
-├── docs/vulkan-simulated-device-lost.md  # Vulkan の背後実装の模擬のロスト（TASK-2933）の所在と、本リポの現状の事実・世代の読み方（1/4）・模擬のロスト（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 3ae802a）・今の値の補い（base 8da468ea）
-├── docs/vulkan-device-lost.md  # Vulkan の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-187）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・今の値の補い（base 8da468ea）・今の値の補い（base 420345fa）・既存の試験との照合（TASK-335 の 1/4）・ロストの後の free の遅延解放の試験（TASK-335 の 2/4）
-├── docs/vulkan-fault-gate.md  # Vulkan の背後実装の試験用の門（TASK-332）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・解放の保留の数（4/6）・解放の保留の数の device の要る試験（5/6）・完了の条件の確かめ（6/6）
-├── docs/vulkan-poll.md  # Vulkan の背後実装の `poll`・`poll_ex`（TASK-599）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）
-├── docs/vulkan-on-complete.md  # Vulkan の背後実装の `on_complete`（TASK-601）の所在と、本リポの現状の事実・登録と駆動・ロストの後と `Drop`・検証の報告の受け口・試験（2/3）・完了の条件の確かめ（3/3）
-├── docs/vulkan-wait-blocking.md  # Vulkan の背後実装の `wait_blocking`（TASK-600）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・今の値の補い（base 8da468ea）・device 全体の確かめと待ち（TASK-1891）
-├── docs/vulkan-copy-clear.md  # Vulkan の背後実装のバッファのコピーとクリアの記録（TASK-618）の所在と、本リポの現状の事実・記録と投入と解放の保留（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
-├── docs/vulkan-device-loss-detection.md  # Vulkan の背後実装の実際のデバイスロストの検出（TASK-193）の所在と、本リポの現状の事実・検出の判定と移し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
-├── docs/vulkan-release-backlog.md  # Vulkan の背後実装の解放の保留の数・投入済みの表の件数・回収の点（TASK-333）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・門で止めた投入の device の要る試験（4/4）
-├── docs/vulkan-buffer-destroy.md  # Vulkan の背後実装のバッファの明示の破棄（TASK-337）の所在と、本リポの現状の事実・内部の入口と手放しの行き先（1/4）・破棄したバッファの扱いの device の要る試験（2/4）・使用中のバッファの破棄と `free` との違いの device の要る試験（3/4）・完了の条件の確かめ（4/4）
-├── docs/vulkan-submission-state.md  # Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と、本リポの現状の事実・投入状態の試験の枠と Timeout の後の保留（1/6）・門を開けた後の Complete と回収（2/6）・poll_ex の間の保全（3/6）・submit しない記録先の破棄（4/6）・完了の条件の確かめ（6/6）・段
-├── docs/vulkan-offscreen-target.md  # Vulkan の背後実装の描画先の作成（TASK-393）の所在と、本リポの現状の事実・描画先の作成と破棄（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
-├── docs/vulkan-offscreen-sizes.md  # Vulkan の背後実装の `Rgba8Unorm` の描画先の大きさの作成の試験（TASK-396）の所在と、本リポの現状の事実・試験（1/2）・確かめ方・完了の条件の確かめ（2/2）
-├── docs/vulkan-offscreen-checks.md  # Vulkan の背後実装の描画先の作成の入力の検査と失敗の値の試験（TASK-397）の所在と、本リポの現状の事実・試験（1/4）・試験（2/4）・試験（3/4）・確かめ方・完了の条件の確かめ（4/4）
-├── docs/vulkan-offscreen-lost.md  # Vulkan の背後実装の模擬のロストの後の描画先の作成（TASK-398）の所在と、本リポの現状の事実・所在・ロストの後の作成の返す値（1/2）・確かめ方・段・完了の条件の確かめ（2/2）
 ```

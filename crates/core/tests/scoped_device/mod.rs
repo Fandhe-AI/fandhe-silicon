@@ -262,6 +262,15 @@ impl MemoryOps for Counted {
         self.result(BufferHandle::__backend_new(1, 11, 1, byte_len, usage))
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.op("allocate_transient");
+        self.result(BufferHandle::__backend_new(1, 11, 1, byte_len, usage))
+    }
+
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
         self.op("upload");
         if let Some(e) = self.upload_fail.borrow().clone() {
@@ -2185,6 +2194,11 @@ fn base_failable() -> Vec<Failable> {
     let mut rows: Vec<Failable> = vec![
         ("allocate", |d| {
             d.memory().allocate(8, BufferUsage::STORAGE).map(drop)
+        }),
+        ("allocate_transient", |d| {
+            d.memory()
+                .allocate_transient(8, BufferUsage::STORAGE)
+                .map(drop)
         }),
         ("upload", |d| d.memory().upload(&buffer(), 0, &[0; 4])),
         ("copy_buffer_to_buffer", |d| {

@@ -28,6 +28,16 @@ impl MemoryOps for ValidationLayer {
         Ok(handle)
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| d.memory().allocate_transient(byte_len, usage))?;
+        self.usages.borrow_mut().insert(Self::key(&handle), usage);
+        Ok(handle)
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,

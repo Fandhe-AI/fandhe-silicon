@@ -138,3 +138,18 @@ fn dropping_a_device_does_not_panic() {
         drop(device);
     }
 }
+
+/// 一時資源の確保は `Unsupported` で、ふつうの確保に黙って替えない（TASK-326 のポインタ）。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_transient_allocation_is_unsupported() {
+    let device = new_device(Profile::ComputeOnly);
+    let result = device.memory().allocate_transient(64, BufferUsage::STORAGE);
+    assert_eq!(
+        result.err(),
+        Some(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BackendKind::Vulkan,
+        })
+    );
+}
