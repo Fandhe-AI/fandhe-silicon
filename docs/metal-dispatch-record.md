@@ -308,4 +308,5 @@ dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indi
 | `only_wgsl_carries_the_dispatch_facts_with_the_slots_in_ascending_order`・`a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected` | `mod wgsl_input_tests` | 不要 |
 | `a_buffer_type_without_a_layout_is_rejected_before_the_translation`・`threads_that_differ_from_the_workgroup_size_are_rejected`・`threadgroup_memory_is_rejected_even_when_empty`・`the_bound_range_is_compared_with_the_size_and_alignment_of_the_wgsl_type`・`the_earlier_dispatch_check_wins`・`a_missing_binding_an_offset_past_the_end_and_a_zero_alignment_are_rejected`（TASK-496 の追加） | 同上 | 不要 |
 | `wgsl_dispatch_arguments_are_rejected_before_they_are_recorded`（同上） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
+| `every_creation_runs_the_translated_msl_with_safe_math`（TASK-496 の 4/5） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
 | `backend_metal_wgsl_dispatch_check_runs_before_the_recording` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |

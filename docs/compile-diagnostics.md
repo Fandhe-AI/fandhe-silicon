@@ -68,13 +68,14 @@ cargo test -p fandhe-silicon-core --doc
 
 ### 照らす順と戻り
 
-順は、ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル。パイプラインは作らず、表にも触らない。
+順（`Wgsl` 以外）は、ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル。パイプラインは作らず、表にも触らない。
 
 device に触らない部品の試験で確かめている戻りは次の表のとおり。
 
 | 入力・状況 | 戻り |
 | ---------- | ---- |
-| `Wgsl`・知らない variant | `Unsupported { op: "compile_diagnostics", backend: Metal }` |
+| `Wgsl` | [Metal の節](wgsl-compile-diagnostics.md) |
+| 知らない variant | `Unsupported` |
 | `SpirV`・`CudaC`・`Ptx`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }`（`create_pipeline` と同じ値） |
 | 入口名が NUL を含む | `InvalidArgument` |
 
@@ -110,7 +111,7 @@ make darwin-clippy
 | `uncompilable_msl_returns_error_diagnostics` | 文法の誤り・未宣言の識別子の MSL は `Ok` で、一覧が空でなく `Error` を含み、メッセージが空でない |
 | `valid_msl_returns_an_empty_list` | 正しい MSL は `Ok` の空の一覧 |
 | `entry_point_with_nul_is_invalid_argument` | 入口名に NUL を含むと `InvalidArgument` |
-| `unsupported_inputs_are_rejected_without_a_list` | `SpirV` は `ArtifactRejected { kind: "unsupported-input" }`、`Wgsl` は `Unsupported` |
+| `unsupported_inputs_are_rejected_without_a_list` | `SpirV` は `ArtifactRejected { kind: "unsupported-input" }` |
 | `duplicate_slots_are_invalid_argument` | slot の重複した配置は `InvalidArgument` |
 | `lost_device_returns_device_lost` | ロストの後は正しい MSL でも壊れた MSL でも `DeviceLost`（`generation` は device と等しい） |
 | `diagnostics_leave_no_handle_behind` | 診断を呼んだ後に作るパイプラインの handle の番号が、診断を呼んでいない device と等しい |
