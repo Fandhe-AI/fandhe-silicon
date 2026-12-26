@@ -294,10 +294,18 @@ dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indi
 | 項目 | 拒否の入力 | 値 |
 | ---- | ---------- | -- |
 | 定数 | WGSL の入口点から届くバッファの番号に、定数を渡している | `InvalidArgument`（`slot {N} is a buffer in the WGSL source`） |
+| スレッド数（TASK-496 の追加） | `threads_per_threadgroup` が、1 つの軸でも `@workgroup_size` と違う | `InvalidArgument` |
+| 共有メモリ（同上） | `threadgroup_memory` を 1 件でも渡している（長さ 0 を含む） | `InvalidArgument` |
+| 束縛の offset（同上） | WGSL の型の整列の倍数でない | `InvalidArgument` |
+| 束縛の長さ（同上） | バッファの長さから offset を引いた残りが、WGSL の型の最小の大きさより小さい（長さを書かない配列は 1 要素） | `InvalidArgument` |
 
-- 照らす番号は、パイプラインの表の項目が `WgslDispatch` として持つ。WGSL でない入力から作った項目は持たず、この照らしを通らない。
+- 照らす順は、スレッド数、共有メモリ、定数、束縛（番号の昇順に offset、長さ）。
+- 型の大きさと整列が求められないバッファを使う WGSL は、作る操作が変換の前に `ArtifactRejected { kind: "wgsl-translate" }` で断る。
+- 照らす番号・大きさ・整列・スレッド数は、パイプラインの表の項目が `WgslDispatch` として持つ。WGSL でない入力から作った項目は持たず、この照らしを通らない。
 
 | 足した試験 | 置き場 | device |
 | ---------- | ------ | ------ |
-| `only_wgsl_carries_the_buffer_slots_in_ascending_order`・`a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected` | `mod wgsl_input_tests` | 不要 |
+| `only_wgsl_carries_the_dispatch_facts_with_the_slots_in_ascending_order`・`a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected` | `mod wgsl_input_tests` | 不要 |
+| `a_buffer_type_without_a_layout_is_rejected_before_the_translation`・`threads_that_differ_from_the_workgroup_size_are_rejected`・`threadgroup_memory_is_rejected_even_when_empty`・`the_bound_range_is_compared_with_the_size_and_alignment_of_the_wgsl_type`・`the_earlier_dispatch_check_wins`・`a_missing_binding_an_offset_past_the_end_and_a_zero_alignment_are_rejected`（TASK-496 の追加） | 同上 | 不要 |
+| `wgsl_dispatch_arguments_are_rejected_before_they_are_recorded`（同上） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
 | `backend_metal_wgsl_dispatch_check_runs_before_the_recording` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |
