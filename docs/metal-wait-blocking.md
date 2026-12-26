@@ -111,3 +111,32 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 「所在」の表の `wait_result` の行の「`Lost` と `Pending` は `BackendFailure`」は、`wait_result` の値としては今も同じ。今の `wait_blocking` は、先頭の `check_not_lost` で実際のロストを見つけたとき、待たずに、移した後の世代の `Err(DeviceLost { generation })` を返す。値の表と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
 - 確かめ方: `grep -n 'fn wait_blocking(' crates/contract/src/backend_metal.rs`
+
+## device 全体の完了の確かめと待ち（TASK-1890）
+
+`impl Device for MetalDevice`（`crates/contract/src/backend_metal.rs`）が `poll_device` と、feature `native-blocking-wait` のビルドで `wait_device` を上書きする。`Shared` で返す値は、中の device へ渡す。値の集め方と待つ順は共通の `fold_device_poll`・`wait_each`（`crates/core/src/execution/device_wide.rs`）。
+
+対象は、呼んだ時点で投入済みの表に残る番号（`Submissions::unfinished_sequences`）。錠を持つのは番号を写す間だけで、写した後の投入は入らない。
+
+| 状態 | `poll_device` | `wait_device` |
+| ---- | ------------- | ------------- |
+| ロスト済み | `Lost` | 呼んだ時点の世代の `DeviceLost`（待たない） |
+| 対象が無い | `Complete` | `Ok` |
+| 未完了がある | `Pending` | 完了まで待つ。期限を過ぎれば `Timeout`（`Duration::ZERO` でも 1 回は確かめる） |
+| 失敗で終わって回収されていない投入がある | 未完了が無ければ `RuntimeError` | 残りを待った後に、番号の最も小さい失敗の `BackendFailure` |
+| 失敗が先に回収されている | 値に出ない（`poll_ex(token)` では `RuntimeError`） | 値に出ない |
+
+- 対象が無いときも、登録済みの完了の callback を 1 回駆動する。ほかの操作が先に回収した投入の callback はここで呼ばれる
+- 印ごとの確かめと待ちは `poll_ex`・`wait_blocking` をそのまま呼ぶ。callback・時刻の記録・解決先を確かめた印は、その 2 つと同じ点で付く
+
+| 試験 | 置き場 | `#[ignore]` |
+| ---- | ------ | ----------- |
+| `unfinished_sequences_lists_the_unreclaimed_numbers_in_order` | `crates/contract/src/backend_metal.rs` | なし |
+| `device_wide_device_tests` の 7 本 | 同上 | あり |
+| `device_wide_operations_on_one_shared_device_see_the_submissions_of_the_other` | `crates/contract/tests/backend_metal_shared.rs` | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal --lib unfinished_sequences
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib device_wide_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --test backend_metal_shared device_wide -- --ignored
+```
