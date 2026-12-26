@@ -27063,14 +27063,16 @@ mod device_wide_device_tests {
         });
     }
 
-    /// 登録した読み戻しと解放の保留を、`poll_device` と期限の無い `wait_device` が処理する。回収の前（対象がある）と
-    /// 後（対象が無い）の両方を通す。`wait_device` は戻る前に読み戻しを 1 回配る。
+    /// 登録した読み戻しと解放の保留を、`poll_device` と `wait_device` が処理する。回収の前（対象がある）と後（対象が無い）の
+    /// 両方を通す。期限の無い `wait_device` は戻る前に読み戻しを 1 回配り、ほかは呼び直しの中で 1 回配る。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn read_backs_and_held_buffers_are_handled_by_the_device_wide_calls() {
         within(|| {
-            for (wait, reclaimed) in [(false, false), (false, true), (true, false), (true, true)] {
-                let case = format!("wait={wait} reclaimed={reclaimed}");
+            // `None` は `poll_device`、`Some` は `wait_device` の期限。
+            let calls = [None, Some(None), Some(Some(LIMIT))];
+            for (call, reclaimed) in calls.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+                let case = format!("call={call:?} reclaimed={reclaimed}");
                 let d = open();
                 let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
                 let read = d.allocate(64, usage).expect("allocate");
@@ -27099,17 +27101,18 @@ mod device_wide_device_tests {
                     drop(d.lock_observed());
                     assert_eq!(unfinished(&d), Vec::<u64>::new(), "{case}");
                 }
-                let got = if wait {
-                    assert_eq!(d.wait_device(None), Ok(()), "{case}");
-                    receiver.try_recv().expect("delivered before the return")
-                } else {
-                    loop {
-                        assert_eq!(d.poll_device(), CompletionStateEx::Complete, "{case}");
-                        if let Ok(got) = receiver.try_recv() {
-                            break got;
+                let got = loop {
+                    match call {
+                        None => {
+                            assert_eq!(d.poll_device(), CompletionStateEx::Complete, "{case}");
                         }
-                        std::thread::sleep(Duration::from_millis(1));
+                        Some(timeout) => assert_eq!(d.wait_device(timeout), Ok(()), "{case}"),
                     }
+                    if let Ok(got) = receiver.try_recv() {
+                        break got;
+                    }
+                    assert_ne!(call, Some(None), "{case}: not delivered before the return");
+                    std::thread::sleep(Duration::from_millis(1));
                 };
                 assert_eq!(got, Ok(vec![0u8; 64]), "{case}");
                 assert!(receiver.try_recv().is_err(), "{case}: called twice");
