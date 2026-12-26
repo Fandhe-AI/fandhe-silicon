@@ -57,7 +57,7 @@ record: commit=<コミット> files=981 words=0 shapes=1 secrets=0 spec=0
 ```
 
 - 当たりを外す指定・一覧・印は持たない。当たったら、対象の側の字句を直して流し直す
-- 拾わないもの: 一覧に無い語、60 字に満たない写し、言い換え、英語の文の写し。人のレビュー（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）の代わりにはならない
+- 拾わないもの: 一覧に無い語、60 字に満たない写し、言い換え、英語の文の写し、`::` だけの形、数字も単独の `:` も持たない IPv6 の形（`dead::beef` など）。人のレビュー（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）の代わりにはならない
 - リポジトリのほかの文書（`docs/` の直下など）は、package にも公開する側の文書にも入らないので見ない
 
 ## 振る舞いとテストの対応
