@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -15,6 +16,26 @@ use super::gl::Current;
 
 /// 順番を待つ時間の上限。WGL の context は 1 秒、EGL の context は 6 秒。
 const WAIT_LIMIT: Duration = Duration::from_secs(if cfg!(target_os = "windows") { 1 } else { 6 });
+
+/// 順番か印を得られなかった理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EnterError {
+    /// 上限まで待っても順番が来なかった。中は上限。印を作る口は呼んでいない。
+    TimedOut(Duration),
+    /// 順番は来たが、口が印を作れなかった。中は口が返した理由。
+    NoMark(String),
+}
+
+impl fmt::Display for EnterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TimedOut(limit) => {
+                write!(f, "timed out after {limit:?} waiting for the GL context")
+            }
+            Self::NoMark(reason) => f.write_str(reason),
+        }
+    }
+}
 
 /// GL を呼べる印を作る口。context を持つ側が実装する。
 ///
@@ -32,6 +53,7 @@ pub(super) struct SharedContext {
     turn: Turn,
     limit: Duration,
     out_of_memory: AtomicBool,
+    kept_errors: Mutex<Vec<u32>>,
     external: bool,
 }
 
@@ -43,6 +65,7 @@ impl SharedContext {
             turn: Turn::default(),
             limit: WAIT_LIMIT,
             out_of_memory: AtomicBool::new(false),
+            kept_errors: Mutex::default(),
             external: false,
         }
     }
@@ -67,18 +90,21 @@ impl SharedContext {
         Self { limit, ..self }
     }
 
+    /// `try_enter` と同じで、失敗の理由を文字列で返す。
+    pub(super) fn enter(&self) -> Result<Entered<'_>, String> {
+        self.try_enter().map_err(|error| error.to_string())
+    }
+
     /// 順番を取り、context を current にする。返す値が在る間だけ GL を呼べる。
     ///
     /// - 前提: 同じスレッドで重ねて呼ばない。重ねると、内側の呼び出しは上限まで待って失敗する。
-    /// - エラー: 上限まで待っても順番が来なければ、口を呼ばずに失敗する。口の失敗は理由のまま返す。
-    pub(super) fn enter(&self) -> Result<Entered<'_>, String> {
-        let turn = self.turn.take(self.limit).ok_or_else(|| {
-            format!(
-                "timed out after {:?} waiting for the GL context",
-                self.limit
-            )
-        })?;
-        let gl = self.source.mark(&turn)?;
+    /// - エラー: 上限まで待っても順番が来なければ、口を呼ばずに `TimedOut`。口の失敗は `NoMark` で、順番は放す。
+    pub(super) fn try_enter(&self) -> Result<Entered<'_>, EnterError> {
+        let turn = self
+            .turn
+            .take(self.limit)
+            .ok_or(EnterError::TimedOut(self.limit))?;
+        let gl = self.source.mark(&turn).map_err(EnterError::NoMark)?;
         Ok(Entered { gl, _turn: turn })
     }
 
@@ -90,6 +116,29 @@ impl SharedContext {
     /// メモリ不足を控えたか。順番を取っている間に読めば、前に順番を取った側の控えが見える。
     pub(super) fn is_out_of_memory(&self) -> bool {
         self.out_of_memory.load(Ordering::Relaxed)
+    }
+
+    /// 読んだ GL のエラーのうち、その操作の失敗にしなかったものを、`take_kept_errors` が取り出すまで取っておく。
+    ///
+    /// GL のエラーは context に溜まるので、device ではなくここに置く。読んだ順で、同じ番号は 1 つにする。
+    pub(super) fn keep_errors(&self, codes: &[u32]) {
+        let mut kept = self.lock_kept();
+        for code in codes {
+            if !kept.contains(code) {
+                kept.push(*code);
+            }
+        }
+    }
+
+    /// 取っておいたエラーを読んだ順に取り出し、空にする。
+    pub(super) fn take_kept_errors(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.lock_kept())
+    }
+
+    fn lock_kept(&self) -> MutexGuard<'_, Vec<u32>> {
+        self.kept_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -200,6 +249,40 @@ mod tests {
 
         drop(outer);
         assert!(context.enter().is_ok());
+    }
+
+    #[test]
+    fn a_turn_that_never_comes_and_a_missing_mark_are_told_apart() {
+        struct Broken;
+        impl MarkSource for Broken {
+            fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
+                Err("no mark".to_owned())
+            }
+        }
+        let broken = SharedContext::new(Arc::new(Broken)).with_limit(SHORT);
+        let missing = EnterError::NoMark("no mark".to_owned());
+        assert_eq!(broken.try_enter().err(), Some(missing));
+
+        let context = context(&simulated(), SHORT);
+        let _outer = context.try_enter().ok().unwrap();
+        let timed_out = EnterError::TimedOut(SHORT);
+        assert_eq!(context.try_enter().err(), Some(timed_out));
+    }
+
+    #[test]
+    fn kept_errors_stay_in_order_until_they_are_taken_once() {
+        let source = simulated();
+        let context = context(&source, SHORT);
+        let ((), calls) = source.simulation.during(|| {
+            context.keep_errors(&[0x0502, 0x0500]);
+            context.keep_errors(&[]);
+            context.keep_errors(&[0x0500, 0x0501, 0x0502]);
+            assert_eq!(context.take_kept_errors(), [0x0502, 0x0500, 0x0501]);
+            assert_eq!(context.take_kept_errors(), []);
+            context.keep_errors(&[0x0500]);
+            assert_eq!(context.take_kept_errors(), [0x0500]);
+        });
+        assert_eq!(calls, []);
     }
 
     #[test]
