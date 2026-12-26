@@ -153,6 +153,7 @@ mod tests {
                 buffer_id: bound,
                 generation: GENERATION,
                 offset: 0,
+                passed: true,
             }],
             constants: Vec::new(),
             grid: DispatchGrid::Indirect {

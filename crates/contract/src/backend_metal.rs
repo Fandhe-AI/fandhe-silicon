@@ -810,6 +810,8 @@ struct RecordedBinding {
     buffer_id: u64,
     generation: u64,
     offset: u64,
+    /// 投入で encoder に設定するか。`false` でも、解放の照らしと使用中の数えには入る。
+    passed: bool,
 }
 
 /// dispatch の実行を許すか。`check_dispatch_args` は引数の数値と宣言の配置だけを見て、カーネルが実際に触る範囲は
@@ -870,7 +872,7 @@ fn check_pipeline_origins(
 
 /// 記録した dispatch 1 件。`dispatch_ex` が検査の後に積み、投入の時に取り出して compute encoder に積む。
 ///
-/// 定数の bytes は写しを持つ。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
+/// 定数の bytes は写しを持ち、encoder に設定する物だけを入れる。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct DispatchRecord {
@@ -1928,6 +1930,73 @@ fn check_wgsl_dispatch(args: &DispatchArgs<'_>, wgsl: &WgslDispatch) -> Result<(
         }
     }
     Ok(())
+}
+
+/// `slot` に渡した物を、カーネルに渡すか。WGSL から作ったパイプライン（`wgsl` が `Some`）は、WGSL がバッファとして使う番号だけ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_passed(wgsl: Option<&WgslDispatch>, slot: u32) -> bool {
+    wgsl.is_none_or(|wgsl| wgsl.buffers.iter().any(|b| b.slot == slot))
+}
+
+/// `MetalDevice::record_dispatch` が、照らしを通った束縛と定数を記録の形にする。並びは変えない。
+/// カーネルに渡さない束縛は `passed` を `false` にして残し、渡さない定数は記録しない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn record_arguments(
+    bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+    consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+    wgsl: Option<&WgslDispatch>,
+) -> (Vec<RecordedBinding>, Vec<(u32, Vec<u8>)>) {
+    let bindings = bindings
+        .iter()
+        .map(|binding| RecordedBinding {
+            slot: binding.slot,
+            buffer_id: binding.buffer.__backend_id(),
+            generation: binding.buffer.__backend_generation(),
+            offset: binding.offset,
+            passed: is_passed(wgsl, binding.slot),
+        })
+        .collect();
+    let constants = consts
+        .iter()
+        .filter(|constant| is_passed(wgsl, constant.slot))
+        .map(|constant| (constant.slot, constant.bytes.to_vec()))
+        .collect();
+    (bindings, constants)
+}
+
+/// 記録した束縛を並びの順に全部 `find` で引き、encoder に設定する物だけを（バッファ、offset、slot）で返す。
+/// 引けない束縛は、設定しない物でも slot を載せた `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn passed_bindings<'a, B>(
+    bindings: &[RecordedBinding],
+    find: impl Fn(u64) -> Option<&'a B>,
+) -> Result<Vec<(&'a B, u64, u32)>, ContractError> {
+    let mut passed = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let Some(buffer) = find(binding.buffer_id) else {
+            return Err(ContractError::InvalidArgument(format!(
+                "a bound buffer was freed before submit (binding slot {})",
+                binding.slot
+            )));
+        };
+        if binding.passed {
+            passed.push((buffer, binding.offset, binding.slot));
+        }
+    }
+    Ok(passed)
+}
+
+/// reflection と比べる宣言。WGSL から作ったパイプラインなら、WGSL がバッファとして使う番号の宣言だけを、渡された順で返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn declared_for_kernel<'a>(
+    declared: &[OperandSpec<'a>],
+    wgsl: Option<&WgslDispatch>,
+) -> Vec<OperandSpec<'a>> {
+    declared
+        .iter()
+        .filter(|spec| is_passed(wgsl, spec.slot))
+        .copied()
+        .collect()
 }
 
 /// WGSL から作った MSL の拒否（`msl`・`binary-archive`・`compute-pipeline`）の理由に前置きを付ける。ほかは変えない。
@@ -18223,6 +18292,7 @@ mod resolve_record_tests {
                 buffer_id: id,
                 generation: GEN,
                 offset: 0,
+                passed: true,
             }],
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -18915,6 +18985,7 @@ mod timestamp_record_tests {
                 buffer_id,
                 generation: GEN,
                 offset: 0,
+                passed: true,
             }],
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -21676,15 +21747,16 @@ mod imp {
     use super::{
         BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
         GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
-        RecordedBinding, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
-        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions, TransferEntry,
+        TransferOperand, TransferRecord, check_clear_record, check_copy_record,
         check_declared_operands, check_dispatch_args, check_handle_record,
         check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
         check_recorded_transfers, check_reflected_operands, check_required_function_constants,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
-        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
-        needs_specialization, observe_buffer, precheck_submit, precheck_submit_many,
-        prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
+        compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
+        finish_all, group_state_of, needs_specialization, observe_buffer, passed_bindings,
+        precheck_submit, precheck_submit_many, prepare_constants, record_arguments, register_table,
+        remove_issued, retire, split_record_segments, take_next,
     };
     use super::{
         CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
@@ -24637,6 +24709,7 @@ mod imp {
     }
 
     /// 記録先ごとの記録を `PreparedDispatch` にする。バッファ・パイプラインは表から `Retained` を写す。
+    /// 束縛は全部を表から引き、`PreparedDispatch` には encoder に設定する物だけを入れる。
     ///
     /// 表に無いもの・`usize` に収まらない値は `InvalidArgument`（積み始める前に返る）。
     fn prepare_groups(
@@ -24660,19 +24733,12 @@ mod imp {
                         "pipeline handle is not in this device's table".into(),
                     ));
                 };
-                let mut bindings = Vec::with_capacity(record.bindings.len());
-                for binding in &record.bindings {
-                    let Some(entry) = buffers.map.get(&binding.buffer_id) else {
-                        return Err(ContractError::InvalidArgument(format!(
-                            "a bound buffer was freed before submit (binding slot {})",
-                            binding.slot
-                        )));
-                    };
-                    bindings.push((
-                        entry.buffer.clone(),
-                        to_usize(binding.offset)?,
-                        to_usize(binding.slot)?,
-                    ));
+                let passed = passed_bindings(&record.bindings, |id| {
+                    buffers.map.get(&id).map(|entry| &entry.buffer)
+                })?;
+                let mut bindings = Vec::with_capacity(passed.len());
+                for (buffer, offset, slot) in passed {
+                    bindings.push((buffer.clone(), to_usize(offset)?, to_usize(slot)?));
                 }
                 let mut constants = Vec::with_capacity(record.constants.len());
                 for (slot, bytes) in record.constants {
@@ -27526,6 +27592,8 @@ mod imp {
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
+        /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
+        /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。
         #[allow(clippy::too_many_arguments)]
         fn record_dispatch(
             &self,
@@ -27652,21 +27720,11 @@ mod imp {
                 }
             }
 
+            let (recorded, constants) = record_arguments(bindings, consts, wgsl.as_deref());
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
-                bindings: bindings
-                    .iter()
-                    .map(|binding| RecordedBinding {
-                        slot: binding.slot,
-                        buffer_id: binding.buffer.__backend_id(),
-                        generation: binding.buffer.__backend_generation(),
-                        offset: binding.offset,
-                    })
-                    .collect(),
-                constants: consts
-                    .iter()
-                    .map(|constant| (constant.slot, constant.bytes.to_vec()))
-                    .collect(),
+                bindings: recorded,
+                constants,
                 grid: size.recorded(),
                 threads_per_threadgroup,
                 threadgroup_memory: threadgroup_memory
@@ -28294,7 +28352,8 @@ mod imp {
         ///
         /// 順は、ロスト（`DeviceLost`）、slot の重複・宣言の件数と次元数（`InvalidArgument`。
         /// ここまで Metal の API は呼ばない）、（変換の口があれば）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
-        /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。
+        /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。WGSL から作るときに reflection と比べるのは、
+        /// WGSL がバッファとして使う番号の宣言だけ。
         /// 拒否では表を変えない。
         fn create_pipeline_checked(
             &self,
@@ -28314,7 +28373,10 @@ mod imp {
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let (state, reflection) = self.reflect_function(&function)?;
-                    check_reflected_operands(declared, &reflection)?;
+                    check_reflected_operands(
+                        &declared_for_kernel(declared, wgsl.as_ref()),
+                        &reflection,
+                    )?;
                     self.register_pipeline(state, &function, layout, wgsl)
                 },
             )
@@ -32494,6 +32556,126 @@ mod imp {
                 assert_eq!(take_plan(), Some(CompilePlan::default()));
             }
 
+            /// WGSL が使わない番号 3 のバッファと番号 4 の定数は encoder に設定されず、投入は正しく流れる。番号 3 のバッファの `free` は、
+            /// 投入の完了まで遅れる。直接の dispatch でも、グループの数をバッファから読ませても同じ。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unused_slots_are_not_encoded_and_their_buffers_are_kept_until_completion() {
+                use super::dispatch::{buffer_of, read_u32s, wait_done};
+
+                let device = device_with(translate_to_add);
+                let input = PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                let pipeline = device
+                    .create_pipeline(input, &BindingLayout::new(vec![3, 0, 4]))
+                    .expect("WGSL pipeline");
+                let groups = device
+                    .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
+                    .expect("allocate");
+                let one = [1_u32, 1, 1].map(u32::to_le_bytes);
+                device
+                    .upload(&groups, 0, one.as_flattened())
+                    .expect("upload");
+                for indirect in [false, true] {
+                    let used = buffer_of(&device, &[1, 2, 3, 4]);
+                    let unused = buffer_of(&device, &[9]);
+                    let record = || {
+                        let mut encoder = device.create_encoder();
+                        let bindings = [Binding::new(3, &unused, 0), Binding::new(0, &used, 0)];
+                        let constants = [ConstantBinding::new(4, &[0; 4])];
+                        let threads = [2, 1, 1];
+                        let result = if indirect {
+                            device.dispatch_indirect_ex(
+                                &mut encoder,
+                                &pipeline,
+                                &bindings,
+                                &constants,
+                                &groups,
+                                0,
+                                threads,
+                                &[],
+                            )
+                        } else {
+                            device.dispatch_ex(
+                                &mut encoder,
+                                &pipeline,
+                                &bindings,
+                                &constants,
+                                [1, 1, 1],
+                                threads,
+                                &[],
+                            )
+                        };
+                        result.expect("dispatch");
+                        encoder
+                    };
+                    let looked = record();
+                    let mut records = device.open.claim(&[looked.__backend_id()]).expect("claim");
+                    let Some(EncoderRecord::Dispatch(taken)) = records.remove(0).pop() else {
+                        panic!("one dispatch is recorded");
+                    };
+                    let prepared = prepare_groups(
+                        &device.lock_buffers(),
+                        &device.lock_pipelines(),
+                        vec![vec![taken]],
+                    )
+                    .expect("prepare");
+                    let slots = prepared[0][0].bindings.iter().map(|(_, _, slot)| *slot);
+                    assert_eq!(slots.collect::<Vec<_>>(), [0], "indirect: {indirect}");
+                    assert!(prepared[0][0].constants.is_empty(), "indirect: {indirect}");
+                    drop(prepared);
+
+                    let held = HeldCommits::new(&device);
+                    let token = device.submit(record(), &[]).expect("submit");
+                    device.free(unused);
+                    assert_eq!(device.test_pending_release_count(), 1);
+                    held.release();
+                    wait_done(&device, token);
+                    assert_eq!(device.test_pending_release_count(), 0);
+                    assert_eq!(read_u32s(&device, &used, 4), [6, 8, 3, 4]);
+                }
+            }
+
+            /// WGSL が使わない番号 3 の宣言は、カーネルに引数が無くても断らない。使う番号 0 の食い違いは断る。`Msl` から作るときは、
+            /// カーネルに無い番号の宣言を断る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn checked_creation_ignores_the_declarations_of_unused_slots() {
+                let device = device_with(translate_to_add);
+                let layout = BindingLayout::new(vec![0, 3]);
+                let create = |input: PipelineInput<'_>, dtype| {
+                    let declared = [(0, dtype), (3, DType::F16)].map(|(slot, dtype)| OperandSpec {
+                        slot,
+                        dtype,
+                        shape: &[4],
+                        stride: &[1],
+                        alignment: 4,
+                    });
+                    device
+                        .create_pipeline_checked(input, &layout, &declared)
+                        .map(drop)
+                };
+                let input = || PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                assert_eq!(create(input(), DType::U32), Ok(()));
+                let msl = PipelineInput::Msl {
+                    source: "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void k(device uint* a [[buffer(0)]]) { a[0] = 1; }\n",
+                    entry_point: "k",
+                };
+                for rejected in [create(input(), DType::F32), create(msl, DType::U32)] {
+                    assert!(
+                        matches!(&rejected, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                        "{rejected:?}"
+                    );
+                }
+            }
+
             /// 拒否では記録が増えず、直した引数は記録される。グループの数を直接渡しても、バッファから読ませても、入れ物を渡して
             /// 作っても同じ。`Msl` から作ったパイプラインは同じ引数を断らない。
             #[test]
@@ -34181,7 +34363,7 @@ mod imp {
             }
 
             /// 10 秒まで `poll` を繰り返し、`Complete` になることを確かめる。
-            fn wait_done(device: &MetalDevice, token: SubmitToken) {
+            pub(super) fn wait_done(device: &MetalDevice, token: SubmitToken) {
                 let started = std::time::Instant::now();
                 loop {
                     match device.poll(token) {
@@ -52709,6 +52891,7 @@ mod precheck_tests {
                 buffer_id,
                 generation,
                 offset: 0,
+                passed: true,
             }],
             ..record_of(1)
         }
@@ -54520,6 +54703,7 @@ mod copy_clear_check_tests {
                     buffer_id: *id,
                     generation: GEN,
                     offset: 0,
+                    passed: true,
                 })
                 .collect(),
             constants: Vec::new(),
@@ -58311,6 +58495,8 @@ mod workgroup_limit_tests {
 mod wgsl_input_tests {
     use super::*;
     use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::execution::{Binding, ConstantBinding};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -58556,6 +58742,105 @@ mod wgsl_input_tests {
                     &dispatch
                 ),
                 invalid(&format!("slot {slot} is a buffer in the WGSL source"))
+            );
+        }
+    }
+
+    /// 番号 0 と 2 だけがカーネルに渡る。番号 5 のバッファは渡らないが、使用中に数え、無ければ投入を断る。番号 7 の定数は記録しない。
+    /// WGSL から作ったのでなければ、全部渡る。
+    #[test]
+    fn unused_slots_are_not_passed_but_their_buffers_stay_in_use() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0, 5, 7]).expect("wgsl");
+        let handles =
+            [15, 10, 12].map(|id| BufferHandle::__backend_new(3, id, 1, 96, BufferUsage::STORAGE));
+        let bindings = [5, 0, 2]
+            .into_iter()
+            .zip(&handles)
+            .map(|(slot, buffer)| Binding::new(slot, buffer, u64::from(slot) * 16))
+            .collect::<Vec<_>>();
+        let constants = [ConstantBinding::new(7, &[1, 2, 3, 4])];
+        let record = |wgsl| {
+            let (bindings, constants) = record_arguments(&bindings, &constants, wgsl);
+            DispatchRecord {
+                pipeline: 1,
+                bindings,
+                constants,
+                grid: DispatchGrid::Direct([1, 1, 1]),
+                threads_per_threadgroup: [4, 1, 1],
+                threadgroup_memory: Vec::new(),
+            }
+        };
+        let find = |id: u64| [10_u64, 12, 15].iter().find(|known| **known == id);
+        let used = [(&10, 0, 0), (&12, 32, 2)];
+        let all = [(&15, 80, 5), used[0], used[1]];
+
+        let from_wgsl = record(Some(&dispatch));
+        assert_eq!(from_wgsl.constants, []);
+        assert_eq!(
+            passed_bindings(&from_wgsl.bindings, find),
+            Ok(used.to_vec())
+        );
+        let from_msl = record(None);
+        assert_eq!(from_msl.constants, [(7, vec![1, 2, 3, 4])]);
+        assert_eq!(passed_bindings(&from_msl.bindings, find), Ok(all.to_vec()));
+
+        let freed = |result: Result<(), ContractError>| {
+            assert_eq!(
+                result,
+                invalid("a bound buffer was freed before submit (binding slot 5)")
+            );
+        };
+        for record in [from_wgsl, from_msl] {
+            freed(
+                passed_bindings(&record.bindings, |id| find(id).filter(|id| **id != 15)).map(drop),
+            );
+            let records = vec![vec![record]];
+            freed(check_recorded_buffers(
+                &records,
+                |id| (id != 15).then_some(3),
+                3,
+            ));
+            let segments = records.into_iter().map(|r| vec![RecordSegment::Compute(r)]);
+            assert_eq!(
+                touched_buffer_ids(&segments.collect::<Vec<_>>()),
+                [15, 10, 12]
+            );
+        }
+    }
+
+    /// reflection と比べる宣言は、WGSL が使う番号だけ。使う番号の食い違いは断る。WGSL から作ったのでなければ、全部を比べる。
+    #[test]
+    fn only_the_declarations_of_used_slots_are_compared_with_the_kernel() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0, 5]).expect("wgsl");
+        let reflection = PipelineReflection {
+            argument_count: 2,
+            buffers: [0, 2]
+                .map(|slot| ReflectedBuffer {
+                    slot,
+                    size: ReflectedSize::Bytes(4),
+                    data_type: ReflectedDataType::UInt,
+                })
+                .to_vec(),
+        };
+        let spec = |slot, dtype| OperandSpec {
+            slot,
+            dtype,
+            shape: &[1],
+            stride: &[],
+            alignment: 4,
+        };
+        let compare = |dtype, wgsl| {
+            let declared = [spec(5, DType::F16), spec(2, dtype), spec(0, DType::U32)];
+            check_reflected_operands(&declared_for_kernel(&declared, wgsl), &reflection)
+        };
+        assert_eq!(compare(DType::U32, Some(&dispatch)), Ok(()));
+        for rejected in [
+            compare(DType::F32, Some(&dispatch)),
+            compare(DType::U32, None),
+        ] {
+            assert!(
+                matches!(&rejected, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                "{rejected:?}"
             );
         }
     }
