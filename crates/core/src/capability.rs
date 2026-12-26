@@ -469,6 +469,14 @@ pub const API_INSTANCE_FROM_CUSTOM: FeatureId =
 pub const API_INSTANCE_FROM_CORE: FeatureId =
     FeatureId("api:wgpu/src/api/instance.rs:from_core:419");
 
+/// 作ったパイプラインの中身を利用者に見せる口に当たる行の能力の問合せの鍵（TASK-542。ポインタ）。鍵の一覧には入れない。
+pub const API_SHADER_MODULE_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/shader_module.rs:as_custom:31");
+
+/// パイプラインのキャッシュの中身を利用者に見せる口に当たる行の能力の問合せの鍵（TASK-542。ポインタ）。鍵の一覧には入れない。
+pub const API_PIPELINE_CACHE_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/pipeline_cache.rs:as_custom:93");
+
 /// device の 2 つの custom の鍵に返す値。段階は `S2`、理由は無し、根拠は `RuntimeApi`。
 ///
 /// 2 つの鍵の `query_ex` にこの値を、`query` に同じ段階を求める規則を、`check_custom_ports` が確かめる。

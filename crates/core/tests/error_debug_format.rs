@@ -1,6 +1,6 @@
 //! `ContractError` の `{:?}` の書式と `ValidationFailed(String)` の定義を、別の crate から照合する公開テスト（TASK-269 の 6/8）。
 //!
-//! 仕組み: 全 17 値の `{:?}` の出力に、境界つきの値の名前の前置と、各フィールドの
+//! 仕組み: 全 18 値の `{:?}` の出力に、境界つきの値の名前の前置と、各フィールドの
 //! `名前: 値の {:?}` の部分文字列があることを見る（ERR-54。ポインタのみ）。派生の `Debug` の
 //! 出力全体の文字列は Rust が安定を約束しないので、全体の一致は照合しない。
 //! `ValidationFailed` は `fn(String) -> ContractError` への強制で形を固定し、同じ文字列の
@@ -12,6 +12,7 @@
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 const MULTILINE: &str = "line one\nline two: 失敗 \u{1F980}\n";
@@ -98,11 +99,14 @@ fn expected(v: &ContractError) -> (&'static str, Vec<String>) {
                 format!("actual: {actual:?}"),
             ],
         ),
+        ContractError::PipelineCacheRejected { reason } => {
+            ("PipelineCacheRejected", vec![format!("reason: {reason:?}")])
+        }
         other => panic!("value not covered by this test: {other:?}"),
     }
 }
 
-/// 全 17 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
+/// 全 18 値（文字列の欄には改行と非 ASCII を含む値も使う）。値を足したらここと `expected` を直す。
 fn all_values() -> Vec<ContractError> {
     vec![
         ContractError::InvalidCombination(MULTILINE.to_string()),
@@ -150,12 +154,15 @@ fn all_values() -> Vec<ContractError> {
             required: u64::MAX,
             actual: None,
         },
+        ContractError::PipelineCacheRejected {
+            reason: PipelineCacheRejectReason::OtherDevice,
+        },
     ]
 }
 
 #[test]
 fn all_values_count_is_fixed() {
-    assert_eq!(all_values().len(), 17);
+    assert_eq!(all_values().len(), 18);
 }
 
 #[test]

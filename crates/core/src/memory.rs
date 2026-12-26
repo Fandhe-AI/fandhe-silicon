@@ -12,10 +12,12 @@
 //! コピーと対応付けの整列の値・対応付けの向きの型（`MapMode`）・整列の検査の純粋関数も置く（TASK-1797 のポインタ）。
 //! 割り当ての方針の値（`PoolStrategy`）と範囲の表（`PoolRangeTable`）・表から取った範囲の値も置く（TASK-1799 のポインタ）。
 //! device に依らない仮想 allocator（`VirtualBlock`）と、そこから取った範囲の値も置く（TASK-1799 のポインタ）。
+//! 常駐の能力の鍵の定数と一覧（`RESIDENCY_CAPABILITY_KEYS`）も置く（TASK-1826 のポインタ）。
 
 mod alignment;
 mod buffer;
 mod buffer_check;
+mod capability_key;
 mod mapped_range;
 mod ops;
 mod pool_range;
@@ -30,6 +32,10 @@ pub use alignment::{
 };
 pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
+pub use capability_key::{
+    PAGEABLE_DEVICE_MEMORY, RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY,
+    RESIDENCY_SET,
+};
 pub use mapped_range::{
     __BackendMapLender, MappedByteMut, MappedRange, MappedRangeMut, MappedRangeMutIter,
 };

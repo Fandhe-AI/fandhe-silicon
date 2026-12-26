@@ -174,6 +174,7 @@ fn error_name(error: &ContractError) -> &'static str {
         ContractError::CapacityExceeded { .. } => "CapacityExceeded",
         ContractError::PropagatedFailure { .. } => "PropagatedFailure",
         ContractError::LimitInsufficient { .. } => "LimitInsufficient",
+        ContractError::PipelineCacheRejected { .. } => "PipelineCacheRejected",
     }
 }
 
