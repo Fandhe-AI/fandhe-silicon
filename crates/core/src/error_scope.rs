@@ -56,6 +56,7 @@ impl ErrorFilter {
             | ContractError::DeviceMismatch
             | ContractError::InvalidCombination(_)
             | ContractError::ArtifactRejected { .. }
+            | ContractError::PipelineCacheRejected { .. }
             | ContractError::Unsupported { .. }
             | ContractError::CapabilityInsufficient { .. }
             | ContractError::LimitInsufficient { .. }
