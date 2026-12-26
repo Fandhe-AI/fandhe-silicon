@@ -113,3 +113,18 @@ gh run view 51805184399 --json conclusion,headSha
 ### 流していない試験
 
 `binding_custom_ports_are_no_api_over_the_device`（`#[ignore]`）は、この節では流していない。
+
+## Vulkan の返し（TASK-440）
+
+`vulkan_capability_of`（`crates/contract/src/backend_vulkan.rs`）が、表と捕捉の値を読まずに 3 鍵へ `NATIVE_PORT_NO_API` を返す。捕捉の失敗・プロファイル・feature によらない。
+
+| 試験 | 確かめる中身 | `#[ignore]` |
+| ---- | ------------ | ----------- |
+| `binding_custom_ports_are_no_api_for_every_capture` | 捕捉の値のすべてで `NATIVE_PORT_NO_API` を返す | なし |
+| `binding_custom_ports_are_outside_every_table` | 機能・表示先・形式の 3 つの表のどこにも無い | なし |
+| `binding_custom_ports_are_no_api_over_the_device`（`crates/contract/tests/backend_vulkan_capability.rs`） | 開いた device で同じ値を返し、`check_binding_custom_ports` が `Ok` | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib binding_custom_ports
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability binding_custom_ports -- --ignored
+```
