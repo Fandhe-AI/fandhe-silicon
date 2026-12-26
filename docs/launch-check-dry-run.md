@@ -1,6 +1,6 @@
-# compute の起動の前の照らしと dry run（TASK-2040）の所在と本リポの現状
+# compute の起動の前の照らし・dry run・指定の型（TASK-2040）の所在と本リポの現状
 
-起動の前の照らしの関数と、dry run の入口の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+起動の前の照らしの関数・dry run の入口・compute の指定の型の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 対応づけは TASK-2040 のポインタだけにする。
 
 ## 記録の所在
@@ -36,9 +36,23 @@
 - 失敗は、呼んだ操作の値のまま返る。compute の口が無い device では `Unsupported`（`op` は `dry_run_dispatch`）。
 - 背後実装の操作は足していない。
 
+## compute の指定の型
+
+`fandhe_silicon_core::execution`。feature の条件なし。
+
+| 名前 | 場所 | 内容 |
+| ---- | ---- | ---- |
+| `ComputePipelineOptions` | `crates/core/src/execution/pipeline_options.rs` | 共有メモリを使う前に 0 で埋めるかの指定。`new` に真偽を渡して作る。`Default` は無い |
+| `DispatchOptions` | `crates/core/src/execution/dispatch_options.rs` | 1 回の dispatch に添える指定。既定は何も添えない |
+| `DispatchTimestampWrites` | 同上 | 時刻を書く問合せの組と、開始・終了の添字 |
+| `validate_dispatch_timestamp_writes` | 同上 | 時刻の書き込みの指定を、組の種類・添字の有無・重なり・範囲の順に照らす。違えば `InvalidArgument` |
+
+- `ComputeOps` に `ComputePipelineOptions` を受ける操作は無く、`CommandQueue` に `DispatchOptions` を受ける操作は無い。
+- `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。背後実装からは呼ばれていない。
+
 ## 外の crate からの試験
 
-どちらも公開のパスだけを使う。
+どれも公開のパスだけを使う。
 
 `crates/core/tests/launch_check.rs`:
 
@@ -60,13 +74,26 @@
 | `a_device_without_compute_is_unsupported` | compute の口が無い device の返し |
 | `refusals_come_back_as_the_usual_path_returns_them` | 宣言の照らしと記録の拒否がそのまま返る |
 
+`crates/core/tests/compute_options.rs`:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `pipeline_options_keep_the_explicit_value` | 渡した真偽がそのまま読める |
+| `pipeline_options_with_different_values_are_different_keys` | 真と偽の値が、集合の中で別の鍵になる |
+| `dispatch_options_add_nothing_by_default` | 既定の指定は何も添えず、`new` の時刻の指定は両方の添字が無い |
+| `timestamp_writes_are_checked_for_every_pair` | 3 つの種類・個数 0〜4・添字の有無と 0〜5 の全部の組の、通る・断ると断る理由 |
+| `timestamp_writes_are_checked_in_order` | 複数の外れがあるときに返す 1 件 |
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-core --test launch_check
 cargo test -p fandhe-silicon-core --features test-support --test dry_run_dispatch
+cargo test -p fandhe-silicon-core --test compute_options
 cargo test -p fandhe-silicon-core --doc execution::launch_check
 cargo test -p fandhe-silicon-core --doc execution::dry_run
+cargo test -p fandhe-silicon-core --doc execution::pipeline_options
+cargo test -p fandhe-silicon-core --doc execution::dispatch_options
 ```
 
 ## 確かめ（3/3）
@@ -80,7 +107,7 @@ cargo test -p fandhe-silicon-core --doc execution::dry_run
 
 ### 試験の件数
 
-「確かめ方」の 4 つのコマンドの終了コードは、どれも 0。
+次の表の 4 つのコマンドの終了コードは、どれも 0。
 
 | コマンド | passed | failed | ignored |
 | -------- | ------ | ------ | ------- |
@@ -89,7 +116,7 @@ cargo test -p fandhe-silicon-core --doc execution::dry_run
 | `cargo test -p fandhe-silicon-core --doc execution::launch_check` | 3 | 0 | 0 |
 | `cargo test -p fandhe-silicon-core --doc execution::dry_run` | 1 | 0 | 0 |
 
-「外の crate からの試験」の 2 つの表の 10 の名前は、1 つ目と 2 つ目のコマンドの出力にすべてあり、どれも ok。
+「外の crate からの試験」の `launch_check.rs` と `dry_run_dispatch.rs` の表の 10 の名前は、1 つ目と 2 つ目のコマンドの出力にすべてあり、どれも ok。
 
 ### feature なしの実行
 

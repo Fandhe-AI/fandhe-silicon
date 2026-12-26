@@ -10,10 +10,12 @@ mod compute;
 mod declared_check;
 mod device_wide;
 mod dispatch_check;
+mod dispatch_options;
 mod dry_run;
 mod indirect_args;
 mod launch_check;
 mod operand_check;
+mod pipeline_options;
 mod query_check;
 mod submit;
 
@@ -28,6 +30,9 @@ pub use device_wide::{fold_device_poll, fold_instance_poll};
 pub use dispatch_check::{
     OperandBinding, OperandConstant, required_bytes, validate_dispatch_operands,
 };
+pub use dispatch_options::{
+    DispatchOptions, DispatchTimestampWrites, validate_dispatch_timestamp_writes,
+};
 pub use dry_run::{DryRunReport, dry_run_dispatch};
 pub use indirect_args::{
     DispatchIndirectArgs, DrawIndexedIndirectArgs, DrawIndirectArgs, FirstInstanceDecision,
@@ -38,6 +43,7 @@ pub use launch_check::{
     validate_constant_alignment, validate_threadgroup, validate_threadgroup_declaration,
 };
 pub use operand_check::validate_operands;
+pub use pipeline_options::ComputePipelineOptions;
 pub use query_check::{
     PipelineStatisticsFlags, QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SET_MAX_QUERIES, QUERY_SIZE,
     validate_query_resolve, validate_query_set_count,

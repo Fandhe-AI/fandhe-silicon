@@ -5,6 +5,7 @@
 //! ほかの入力とほかのビルドには `Unsupported` を返す。
 //! 作った物は、compute と識別子の源を共有する device の表（`PipelineTable`）が持ち、device の `Drop` が破棄する。
 
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::sync::PoisonError;
 
@@ -14,10 +15,11 @@ use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInpu
 use fandhe_silicon_core::graphics::DepthFormat;
 
 use super::compute::{
-    BindingLimits, PIPELINE_CREATION_ENABLED, PipelineCalls, PipelineOrigin, PipelineTable,
-    VulkanPipelineCalls, binding_numbers, check_binding_numbers, checked_binding_count,
-    classify_pipeline_input, entry_point_name,
+    BindingLimits, DescriptorSetCalls, PIPELINE_CREATION_ENABLED, PipelineCalls, PipelineOrigin,
+    PipelineTable, TakeTargetError, VulkanPipelineCalls, binding_numbers, check_binding_numbers,
+    checked_binding_count, classify_pipeline_input, entry_point_name,
 };
+use super::dispatch::{BindingWrite, DispatchTarget};
 use super::{BACKEND, VulkanDevice};
 
 /// pipeline layout に持たせる頂点の段の push constant の範囲のバイト数。
@@ -653,9 +655,89 @@ pub(super) struct RenderPipelineObjects {
     facts: &'static RenderFacts,
     /// 中身の出どころ。
     origin: PipelineOrigin,
+    /// 記述子セットの管理。1 つのセットは、番号 0 に頂点バッファ 1 つの全体を持つ。
+    sets: Vec<DrawSlot>,
+}
+
+/// 描画の記述子セット 1 つ。
+struct DrawSlot {
+    set: vk::DescriptorSet,
+    /// 書いてある頂点バッファの識別子。書いていなければ `None`。識別子は device の中で使い回さない。
+    buffer: Option<u64>,
+    /// 最後に使った投入の通し番号。
+    last_submission: Option<u64>,
 }
 
 impl RenderPipelineObjects {
+    /// 頂点バッファ `buffer`（`write` はその全体）を番号 0 に持つセットを取り、描画の投入先を返す。
+    ///
+    /// 持っているセットがあれば書かずに返す（終わっていない投入が使っていてもよい）。無ければ、使っていないか使った投入が終わり、
+    /// `keep`（同じ投入が使う頂点バッファ）のどれも持たないセットに書き、それも無ければ `RENDER_DESC_SET_CAPACITY` まで
+    /// 確保して書く。どれもできなければ `NoFreeSet`。確保の失敗はセットを変えない。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn take_target(
+        &mut self,
+        calls: &impl DescriptorSetCalls,
+        buffer: u64,
+        write: BindingWrite<vk::Buffer>,
+        keep: &BTreeSet<u64>,
+        unfinished: impl Fn(u64) -> bool,
+    ) -> Result<DispatchTarget, TakeTargetError> {
+        let (pipeline, layout) = (self.pipeline, self.layout);
+        let target = |set| DispatchTarget {
+            pipeline,
+            layout,
+            set,
+        };
+        if let Some(slot) = self.sets.iter().find(|slot| slot.buffer == Some(buffer)) {
+            return Ok(target(slot.set));
+        }
+        let free = self.sets.iter().position(|slot| {
+            !slot.last_submission.is_some_and(&unfinished)
+                && !slot.buffer.is_some_and(|held| keep.contains(&held))
+        });
+        let index = match free {
+            Some(index) => index,
+            None => {
+                if u32::try_from(self.sets.len()).map_or(true, |n| n >= RENDER_DESC_SET_CAPACITY) {
+                    return Err(TakeTargetError::NoFreeSet);
+                }
+                let set = calls
+                    .allocate_set(self.pool, self.set_layout)
+                    .map_err(TakeTargetError::Allocation)?;
+                self.sets.push(DrawSlot {
+                    set,
+                    buffer: None,
+                    last_submission: None,
+                });
+                self.sets.len() - 1
+            }
+        };
+        let slot = &mut self.sets[index];
+        calls.write_set(slot.set, &[write]);
+        slot.buffer = Some(buffer);
+        Ok(target(slot.set))
+    }
+
+    /// 投入が通った後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を付ける。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn mark_submitted(&mut self, buffer: u64, sequence: u64) {
+        for slot in &mut self.sets {
+            if slot.buffer == Some(buffer) {
+                slot.last_submission = Some(sequence);
+            }
+        }
+    }
+
+    /// 終わっていない投入が使うセットの頂点バッファの識別子。
+    pub(super) fn unfinished_buffers(&self, unfinished: impl Fn(u64) -> bool) -> BTreeSet<u64> {
+        self.sets
+            .iter()
+            .filter(|slot| slot.last_submission.is_some_and(&unfinished))
+            .filter_map(|slot| slot.buffer)
+            .collect()
+    }
+
     /// 描画の記録が照らす値。深度の形式（深度なしは `UNDEFINED`）と、頂点の段が使う資源。
     pub(super) fn draw_facts(&self) -> (vk::Format, &'static RenderFacts) {
         (self.depth_format, self.facts)
@@ -741,6 +823,7 @@ fn create_objects(
             slots: plan.bindings.clone(),
             facts,
             origin,
+            sets: Vec::new(),
         }),
         Err(result) => {
             calls.destroy_pipeline(pipeline);
@@ -1839,6 +1922,116 @@ mod tests {
         release_all(&calls, &mut table, true);
         assert_eq!(calls.events.take(), []);
         assert!(table.render.is_empty());
+    }
+
+    /// セットの確保と書き込みを記録する。確保した値は 1 からの連番で、書いたバッファは生の値で控える。
+    #[derive(Default)]
+    struct SetRecorder {
+        made: Cell<u64>,
+        writes: RefCell<Vec<(u64, u64)>>,
+        fail: Cell<Option<vk::Result>>,
+    }
+
+    impl DescriptorSetCalls for SetRecorder {
+        fn allocate_set(
+            &self,
+            pool: vk::DescriptorPool,
+            set_layout: vk::DescriptorSetLayout,
+        ) -> Result<vk::DescriptorSet, vk::Result> {
+            assert_eq!((pool.as_raw(), set_layout.as_raw()), (6, 3));
+            if let Some(result) = self.fail.get() {
+                return Err(result);
+            }
+            self.made.set(self.made.get() + 1);
+            Ok(vk::DescriptorSet::from_raw(self.made.get()))
+        }
+
+        fn write_set(&self, set: vk::DescriptorSet, writes: &[BindingWrite<vk::Buffer>]) {
+            assert_eq!((writes.len(), writes[0].slot, writes[0].offset), (1, 0, 0));
+            let write = (set.as_raw(), writes[0].buffer.as_raw());
+            self.writes.borrow_mut().push(write);
+        }
+    }
+
+    /// `buffer` の投入先を取り、セットの値を返す。
+    fn take(
+        table: &mut PipelineTable,
+        calls: &SetRecorder,
+        buffer: u64,
+        keep: &[u64],
+        unfinished: &[u64],
+    ) -> Result<u64, TakeTargetError> {
+        let write = BindingWrite {
+            slot: 0,
+            buffer: vk::Buffer::from_raw(buffer),
+            offset: 0,
+            range: 48,
+        };
+        let keep = keep.iter().copied().collect();
+        let objects = table.render.get_mut(&1).expect("registered");
+        let target =
+            objects.take_target(calls, buffer, write, &keep, |s| unfinished.contains(&s))?;
+        assert_eq!((target.pipeline.as_raw(), target.layout.as_raw()), (5, 4));
+        Ok(target.set.as_raw())
+    }
+
+    fn registered() -> PipelineTable {
+        let mut table = PipelineTable::default();
+        assert_eq!(register(&Recorder::default(), &mut table, None, 1), Ok(1));
+        table
+    }
+
+    /// 投入が使っているセットは書き直さない。同じバッファの描画だけが、終わる前のセットを使い回す。
+    #[test]
+    fn a_set_in_use_is_reused_only_for_its_own_buffer() {
+        let mut table = registered();
+        let calls = SetRecorder::default();
+        assert_eq!(take(&mut table, &calls, 40, &[40], &[]), Ok(1));
+        let mark = |table: &mut PipelineTable, buffer, sequence| {
+            let objects = table.render.get_mut(&1).expect("registered");
+            objects.mark_submitted(buffer, sequence);
+        };
+        mark(&mut table, 40, 7);
+        assert_eq!(take(&mut table, &calls, 40, &[40], &[7]), Ok(1));
+        assert_eq!(calls.writes.take(), [(1, 40)]);
+        // 別のバッファは、使っているセットではなく新しいセットに書く。
+        assert_eq!(take(&mut table, &calls, 41, &[41], &[7]), Ok(2));
+        // 投入が終わったセットは書き直す。同じ投入が使うバッファのセットは残す。
+        assert_eq!(take(&mut table, &calls, 42, &[41, 42], &[]), Ok(1));
+        assert_eq!(calls.writes.take(), [(2, 41), (1, 42)]);
+        mark(&mut table, 42, 8);
+        let held = |unfinished: &[u64]| {
+            table.render[&1].unfinished_buffers(|sequence| unfinished.contains(&sequence))
+        };
+        assert_eq!(held(&[8]), BTreeSet::from([42]));
+        assert_eq!(held(&[]), BTreeSet::new());
+        assert_eq!(calls.made.get(), 2);
+    }
+
+    #[test]
+    fn draw_sets_are_allocated_up_to_the_capacity() {
+        let mut table = registered();
+        let calls = SetRecorder::default();
+        calls.fail.set(Some(vk::Result::ERROR_OUT_OF_POOL_MEMORY));
+        assert_eq!(
+            take(&mut table, &calls, 1, &[1], &[]),
+            Err(TakeTargetError::Allocation(
+                vk::Result::ERROR_OUT_OF_POOL_MEMORY
+            ))
+        );
+        assert!(calls.writes.take().is_empty());
+        calls.fail.set(None);
+        let capacity = u64::from(RENDER_DESC_SET_CAPACITY);
+        let keep: Vec<u64> = (1..=capacity + 1).collect();
+        for buffer in 1..=capacity {
+            assert_eq!(take(&mut table, &calls, buffer, &keep, &[]), Ok(buffer));
+        }
+        assert_eq!(
+            take(&mut table, &calls, capacity + 1, &keep, &[]),
+            Err(TakeTargetError::NoFreeSet)
+        );
+        // 持っているバッファは、上限に達した後でも取れる。
+        assert_eq!(take(&mut table, &calls, 2, &keep, &[]), Ok(2));
     }
 }
 
