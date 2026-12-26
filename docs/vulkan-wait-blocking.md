@@ -205,3 +205,31 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 - 同じ表の順 2 は、ビルドによらず、模擬のロストの後と実際のロストの検出（[vulkan-device-loss-detection](vulkan-device-loss-detection.md)）の後に当たる
 - 同じ節の待ちの結果の表の `VK_ERROR_DEVICE_LOST` の行は、今のコードと違う。device はロストへ移り（理由 `Unknown` の通知 1 回）、`wait_blocking` は移した後の世代の `DeviceLost` を返す
 - 確かめ方: `grep -n 'fn wait_blocking' -A12 crates/contract/src/backend_vulkan.rs`、`grep -n 'fn observe_wait' crates/contract/src/backend_vulkan.rs`
+
+## device 全体の完了の確かめと待ち（TASK-1891）
+
+`impl Device for VulkanDevice`（`crates/contract/src/backend_vulkan.rs`）が `poll_device` と、feature `native-blocking-wait` のビルドで `wait_device` を上書きする。値の集め方と待つ順は共通の `fold_device_poll`・`wait_each`（`crates/core/src/execution/device_wide.rs`）。
+
+対象は、呼んだ時点で投入済みの表に残る番号と、待ちの失敗の印の付いた番号（`Submissions::unfinished_sequences`）。写した後の投入は入らない。
+
+| 状態 | `poll_device` | `wait_device` |
+| ---- | ------------- | ------------- |
+| ロスト済み | `Lost` | 呼んだ時点の世代の `DeviceLost`（待たない） |
+| 対象が無い | `Complete` | `Ok` |
+| 未完了がある | `Pending` | 完了まで待つ。期限を過ぎれば `Timeout`（`Duration::ZERO` でも 1 回は確かめる） |
+| 待ちの失敗の印の付いた投入がある | 未完了が無ければ `Lost`。印の残る間は同じ | 残りを待った後に、番号の最も小さい失敗の値 |
+| 失敗が先に回収されている | 値に出ない | 値に出ない |
+
+- 対象が無いときも、保留の解放と登録済みの通知先の駆動を 1 回行う。ほかの操作が先に回収した投入の通知先はここで呼ばれる
+- 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` が握り、印と印の間では放す。試験用の門の見張りのスレッドは、この錠を取らない
+- 印ごとの確かめと待ちは `poll_ex`・`wait_blocking` をそのまま呼ぶ。通知先・時刻の記録・解決先を確かめた印は、その 2 つと同じ点で付く
+
+| 試験（`crates/contract/src/backend_vulkan.rs`） | `#[ignore]` |
+| ---- | ----------- |
+| `unfinished_sequences_lists_the_table_and_the_marked_numbers_in_order` | なし |
+| `device_wide_device_tests` の 7 本 | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib unfinished_sequences
+cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait,fault-injection --lib device_wide_device_tests -- --ignored
+```
