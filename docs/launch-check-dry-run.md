@@ -43,8 +43,12 @@
 | 名前 | 場所 | 内容 |
 | ---- | ---- | ---- |
 | `ComputePipelineOptions` | `crates/core/src/execution/pipeline_options.rs` | 共有メモリを使う前に 0 で埋めるかの指定。`new` に真偽を渡して作る。`Default` は無い |
+| `DispatchOptions` | `crates/core/src/execution/dispatch_options.rs` | 1 回の dispatch に添える指定。既定は何も添えない |
+| `DispatchTimestampWrites` | 同上 | 時刻を書く問合せの組と、開始・終了の添字 |
+| `validate_dispatch_timestamp_writes` | 同上 | 時刻の書き込みの指定を、組の種類・添字の有無・重なり・範囲の順に照らす。違えば `InvalidArgument` |
 
-- `ComputeOps` に、`ComputePipelineOptions` を受ける操作は無い。
+- `ComputeOps` に `ComputePipelineOptions` を受ける操作は無く、`CommandQueue` に `DispatchOptions` を受ける操作は無い。
+- `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。背後実装からは呼ばれていない。
 
 ## 外の crate からの試験
 
@@ -76,6 +80,9 @@
 | ---- | ------------ |
 | `pipeline_options_keep_the_explicit_value` | 渡した真偽がそのまま読める |
 | `pipeline_options_with_different_values_are_different_keys` | 真と偽の値が、集合の中で別の鍵になる |
+| `dispatch_options_add_nothing_by_default` | 既定の指定は何も添えず、`new` の時刻の指定は両方の添字が無い |
+| `timestamp_writes_are_checked_for_every_pair` | 3 つの種類・個数 0〜4・添字の有無と 0〜5 の全部の組の、通る・断ると断る理由 |
+| `timestamp_writes_are_checked_in_order` | 複数の外れがあるときに返す 1 件 |
 
 ## 確かめ方
 
@@ -86,6 +93,7 @@ cargo test -p fandhe-silicon-core --test compute_options
 cargo test -p fandhe-silicon-core --doc execution::launch_check
 cargo test -p fandhe-silicon-core --doc execution::dry_run
 cargo test -p fandhe-silicon-core --doc execution::pipeline_options
+cargo test -p fandhe-silicon-core --doc execution::dispatch_options
 ```
 
 ## 確かめ（3/3）
