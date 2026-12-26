@@ -25,6 +25,12 @@ use crate::hash::sha256_bytes;
 use std::any::Any;
 use std::fmt;
 
+mod capability_key;
+pub use capability_key::{
+    PIPELINE_CACHE_CAPABILITY_KEYS, PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES,
+    PIPELINE_CREATION_REPORT, PIPELINE_FROM_IDENTIFIER,
+};
+
 /// 封筒の先頭に置く目印。
 const MAGIC: [u8; 8] = *b"FSPCACHE";
 

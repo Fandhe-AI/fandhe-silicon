@@ -21,7 +21,7 @@
 //! [`ValidatedCompute::storage_buffers`] は届く storage のバッファごとの最小の大きさと整列（[`WgslBufferLayout`]）を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
-//! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（crate の中だけ。スカラーの式まで）。
+//! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（crate の中だけ。受けない文・式・型は断る）。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;

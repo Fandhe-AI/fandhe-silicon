@@ -50,7 +50,7 @@ Metal で、呼び出し元から取り込んだバッファは、確保も解�
 
 ## 試験
 
-device に触らない試験は、`resource_ledger` の 5 本と `crates/core/tests/device_resource_report.rs` の 3 本。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。
+device に触らない試験は、`resource_ledger` の 6 本と `crates/core/tests/device_resource_report.rs` の 3 本。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。
 
 | 背後実装 | ファイル | 本数 |
 | -------- | -------- | ---- |

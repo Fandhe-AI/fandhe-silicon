@@ -111,7 +111,9 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::device_lost::DeviceLostNotify;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
-use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
+use fandhe_silicon_core::error::{
+    CompletionState, CompletionStateEx, ContractError, UnsupportedReason,
+};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
     ComputeOps, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken,
@@ -2744,6 +2746,17 @@ impl<G> Submissions<G> {
             || self.wait_failures.contains_key(&sequence)
     }
 
+    /// 終わりを確かめていない通し番号を昇順で返す。表に残る番号と、`wait_blocking` の待ちが失敗した番号。
+    fn unfinished_sequences(&self) -> Vec<u64> {
+        let all: BTreeSet<u64> = self
+            .pending
+            .keys()
+            .chain(self.wait_failures.keys())
+            .copied()
+            .collect();
+        all.into_iter().collect()
+    }
+
     /// 印の付いた番号の資源を表に戻す。`Drop` が、表の資源と同じ待ちと解放に載せるために最初に呼ぶ。
     fn restore_held(&mut self) {
         let held = std::mem::take(&mut self.held);
@@ -4154,6 +4167,41 @@ impl Device for VulkanDevice {
             backend_name: BACKEND_NAME,
         }
     }
+    /// ロスト済みなら `Lost`。でなければ、呼んだ時点で終わりを確かめていない投入の印を写し、番号の小さい順に `poll_ex` を当てて
+    /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
+    ///
+    /// 投入済みの表の錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の通知先は `poll_ex` と同じ点で呼ぶ。
+    /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。
+    fn poll_device(&self) -> CompletionStateEx {
+        if self.check_not_lost().is_err() {
+            return CompletionStateEx::Lost;
+        }
+        let tokens = self.unfinished_tokens();
+        if tokens.is_empty() {
+            return match self.settle_without_tokens() {
+                Ok(()) => CompletionStateEx::Complete,
+                Err(_) => CompletionStateEx::Lost,
+            };
+        }
+        fandhe_silicon_core::execution::fold_device_poll(
+            tokens.into_iter().map(|token| self.poll_ex(token)),
+        )
+    }
+    /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
+    ///
+    /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
+    /// 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` が握り、印と印の間では放す。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        let tokens = self.unfinished_tokens();
+        if tokens.is_empty() {
+            return self.settle_without_tokens();
+        }
+        fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
+            self.wait_blocking(*token, remaining)
+        })
+    }
     /// feature `graphics` のビルドで、`Profile::Graphics` で作った device だけが、描画の口として自分自身を返す。
     #[cfg(feature = "graphics")]
     fn graphics(&self) -> Option<&dyn fandhe_silicon_core::graphics::GraphicsOps> {
@@ -5391,8 +5439,8 @@ impl CommandQueue for VulkanDevice {
     /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。
     ///
     /// 登録の時点で終端なら、この呼び出しの中で呼んで登録しない。終わっていなければ登録して戻り、後の `submit`・`submit_many`・
-    /// `poll`・`poll_ex`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・`on_complete`・device の破棄の
-    /// 中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
+    /// `poll`・`poll_ex`・`poll_device`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）・
+    /// `allocate`・`on_complete`・device の破棄の中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
     /// 払い出していない番号・ロストした device は、登録せずにその場で `Lost`。ロストへ移った時は、登録した世代の古い
     /// ものにも `Lost` を 1 回渡す。回収はしない。登録した通知先は device が持つので、通知先が同じ device を共有する強い参照
     /// （`Arc` など）を持つと循環して破棄が走らない。通知先は device を強く参照しない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
@@ -5656,6 +5704,28 @@ impl VulkanDevice {
             return CompletionState::Lost;
         }
         answer
+    }
+}
+
+/// `poll_device`・`wait_device` の部品。
+impl VulkanDevice {
+    /// 終わりを確かめていない投入の印を、番号の小さい順に写す。投入済みの表の錠は写す間だけ持つ。
+    fn unfinished_tokens(&self) -> Vec<SubmitToken> {
+        let state = self.lock_submit();
+        let generation = self.current_generation();
+        state
+            .submissions
+            .unfinished_sequences()
+            .into_iter()
+            .map(|sequence| SubmitToken::__backend_new(generation, sequence, self.id))
+            .collect()
+    }
+
+    /// 印が 1 つも無いときの確かめ。ほかの操作が先に回収した投入の保留の解放と通知先の呼び出しを済ませ、ロストを照らす。
+    fn settle_without_tokens(&self) -> Result<(), ContractError> {
+        self.release_finished();
+        self.drive_now();
+        self.settle_observed_loss()
     }
 }
 
@@ -9015,6 +9085,28 @@ mod copy_clear_tests {
     }
 
     #[test]
+    fn unfinished_sequences_lists_the_table_and_the_marked_numbers_in_order() {
+        let mut table = Submissions::<FakeGroup>::new();
+        assert_eq!(table.unfinished_sequences(), Vec::<u64>::new());
+        for state in [
+            GroupState::Completed,
+            GroupState::Failed,
+            GroupState::Pending,
+            GroupState::Pending,
+            GroupState::Completed,
+        ] {
+            let _ = table.issue(|| Ok(FakeGroup(state)));
+        }
+        assert_eq!(table.unfinished_sequences(), vec![1, 2, 3, 4, 5]);
+        table.reclaim(fake_state, |_| {});
+        assert_eq!(table.unfinished_sequences(), vec![3, 4, 5]);
+        table.mark_wait_failure(3, ContractError::Timeout);
+        assert_eq!(table.unfinished_sequences(), vec![3, 4, 5]);
+        table.pending.clear();
+        assert_eq!(table.unfinished_sequences(), vec![3]);
+    }
+
+    #[test]
     fn unfinished_covers_the_table_and_the_marked_numbers_only() {
         let mut table = Submissions::<FakeGroup>::new();
         let _ = table.issue(|| Ok(FakeGroup(GroupState::Completed)));
@@ -10791,6 +10883,268 @@ mod loss_detection_tests {
         assert!(poisoned.is_poisoned());
         assert!(observe_if_free(&poisoned, |value| observed.push(*value)));
         assert_eq!(observed, vec![7, 9]);
+    }
+}
+
+/// `poll_device`・`wait_device` を device で通す試験（TASK-1891 のポインタ）。`#[ignore]` を付け、通常の確認では走らない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod device_wide_device_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        if receiver.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            panic!("the test body did not end within {LIMIT:?}");
+        }
+        if let Err(payload) = handle.join() {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// 空の記録先を投入して印を返す。
+    fn submit_empty(d: &VulkanDevice) -> SubmitToken {
+        d.submit(d.create_encoder(), &[]).expect("submit")
+    }
+
+    fn unfinished(d: &VulkanDevice) -> Vec<u64> {
+        d.lock_submit().submissions.unfinished_sequences()
+    }
+
+    /// 番号の投入が GPU で終わるまで、回収も通知先の呼び出しもせずに待つ。
+    fn settle(d: &VulkanDevice, sequence: u64) {
+        let finished = || {
+            let state = d.lock_submit();
+            let group = state
+                .submissions
+                .pending
+                .get(&sequence)
+                .expect("in the table");
+            d.classify(group) == GroupState::Completed
+        };
+        while !finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    type Seen = Arc<Mutex<Vec<CompletionState>>>;
+
+    /// 受けた状態を積む通知先を `token` に登録し、その記録を返す。
+    fn watch(d: &VulkanDevice, token: SubmitToken) -> Seen {
+        let seen: Seen = Arc::default();
+        let sink = Arc::clone(&seen);
+        d.on_complete(
+            token,
+            Box::new(move |state| sink.lock().unwrap().push(state)),
+        );
+        seen
+    }
+
+    const TIMEOUTS: [Option<Duration>; 3] = [None, Some(Duration::ZERO), Some(LIMIT)];
+
+    /// 投入が無い device は `Complete` と `Ok`。完了を待った後も同じ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_idle_device_is_complete_and_waits_ok() {
+        within(|| {
+            let d = open();
+            for _ in 0..2 {
+                assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                for timeout in TIMEOUTS {
+                    assert_eq!(d.wait_device(timeout), Ok(()), "{timeout:?}");
+                }
+                let token = submit_empty(&d);
+                assert_eq!(d.wait_blocking(token, None), Ok(()));
+            }
+        });
+    }
+
+    /// 門で止めた投入がある間は `Pending` と `Timeout` で、門を開けると 2 つの投入の両方が終わってから `Ok` と `Complete`。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn gated_submissions_are_pending_time_out_and_complete_after_the_gate_opens() {
+        within(|| {
+            let d = open();
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let tokens = [submit_empty(&d), submit_empty(&d)];
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert_eq!(
+                d.wait_device(Some(Duration::ZERO)),
+                Err(ContractError::Timeout)
+            );
+            let limit = Duration::from_millis(100);
+            let waited = Instant::now();
+            assert_eq!(d.wait_device(Some(limit)), Err(ContractError::Timeout));
+            assert!(waited.elapsed() >= limit);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY);
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_device(None), Ok(()));
+            assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            for token in tokens {
+                assert_eq!(d.poll(token), CompletionState::Complete);
+            }
+        });
+    }
+
+    /// ロストの後は、投入の有無と期限によらず `Lost` と、呼んだ時点の世代の `DeviceLost`。門で止めた投入を待たない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_device_is_lost_with_and_without_submissions() {
+        within(|| {
+            for gated in [false, true] {
+                let d = open();
+                if gated {
+                    assert_eq!(d.arm_gate(), Ok(()));
+                    submit_empty(&d);
+                }
+                let started = Instant::now();
+                assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+                assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+                let generation = d.generation();
+                for timeout in TIMEOUTS {
+                    assert_eq!(
+                        d.wait_device(timeout),
+                        Err(ContractError::DeviceLost { generation }),
+                        "{gated} {timeout:?}"
+                    );
+                }
+                assert!(started.elapsed() < GATE_EXPIRY);
+                assert_eq!(d.open_gate(), Ok(()));
+            }
+        });
+    }
+
+    /// 待ちの失敗の印の付いた投入が 2 つあると、残りを待った後に番号の小さい方の値を返し、`poll_device` は未完了があれば
+    /// `Pending`、無ければ `Lost`。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn marked_submissions_return_the_first_failure_after_waiting_for_the_rest() {
+        within(|| {
+            let d = open();
+            let inject = |code| {
+                d.injected_results
+                    .lock()
+                    .unwrap()
+                    .insert("wait_for_fences", code)
+            };
+            assert_eq!(d.arm_gate(), Ok(()));
+            let first = submit_empty(&d);
+            inject(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+            let failure = d.wait_blocking(first, Some(Duration::ZERO));
+            assert!(matches!(failure, Err(ContractError::BackendFailure { .. })));
+            let second = submit_empty(&d);
+            inject(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+            assert_ne!(d.wait_blocking(second, Some(Duration::ZERO)), failure);
+            d.injected_results.lock().unwrap().clear();
+            let last = submit_empty(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_device(None), failure);
+            assert_eq!(unfinished(&d), vec![first.sequence, second.sequence]);
+            assert_eq!(d.poll(last), CompletionState::Complete);
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+        });
+    }
+
+    /// ほかの操作が先に回収した投入の通知先は、印が 1 つも残っていなくても、2 つの操作の中で 1 回だけ呼ばれる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_registration_of_a_reclaimed_submission_is_called_without_tokens() {
+        within(|| {
+            for wait in [false, true] {
+                let d = open();
+                assert_eq!(d.arm_gate(), Ok(()));
+                let token = submit_empty(&d);
+                let seen = watch(&d, token);
+                assert_eq!(d.open_gate(), Ok(()));
+                settle(&d, token.sequence);
+                d.reclaim_submitted(&mut d.lock_submit());
+                assert_eq!(unfinished(&d), Vec::<u64>::new());
+                assert!(seen.lock().unwrap().is_empty());
+                for _ in 0..2 {
+                    if wait {
+                        assert_eq!(d.wait_device(Some(Duration::ZERO)), Ok(()));
+                    } else {
+                        assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                    }
+                    assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Complete]);
+                }
+            }
+        });
+    }
+
+    /// 呼び出しの中で通知先が積んだ投入は、その呼び出しの対象に入らない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn submissions_made_during_the_call_are_not_counted() {
+        // 通知先は `Send` を求めるので、`Send` でない device はスレッドローカルから読む。
+        thread_local! {
+            static DEVICE: RefCell<Option<Rc<VulkanDevice>>> = const { RefCell::new(None) };
+        }
+        within(|| {
+            for wait in [false, true] {
+                let d = Rc::new(open());
+                DEVICE.set(Some(Rc::clone(&d)));
+                assert_eq!(d.arm_gate(), Ok(()));
+                let first = submit_empty(&d);
+                d.on_complete(
+                    first,
+                    Box::new(|_| {
+                        let d = DEVICE.take().expect("device");
+                        assert_eq!(d.arm_gate(), Ok(()));
+                        submit_empty(&d);
+                    }),
+                );
+                assert_eq!(d.open_gate(), Ok(()));
+                if wait {
+                    assert_eq!(d.wait_device(None), Ok(()));
+                } else {
+                    settle(&d, first.sequence);
+                    assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+                }
+                assert_eq!(unfinished(&d), vec![first.sequence + 1]);
+                assert_eq!(d.poll_device(), CompletionStateEx::Pending);
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(d.wait_device(None), Ok(()));
+            }
+        });
+    }
+
+    /// 期限の無い待ちは、門を開けなくても、門の見張りのスレッドが `GATE_EXPIRY` で開けると終わる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_wait_without_a_limit_ends_when_the_gate_expires() {
+        within(|| {
+            let d = open();
+            assert_eq!(d.arm_gate(), Ok(()));
+            submit_empty(&d);
+            submit_empty(&d);
+            assert_eq!(d.wait_device(None), Ok(()));
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+        });
     }
 }
 
