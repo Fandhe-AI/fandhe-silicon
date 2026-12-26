@@ -202,6 +202,7 @@ cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
 //! 12:34:56, 1.2.3, a:b, key: 1, <usize as Add>::add, /home/<name>, 10:20:
 //! x:b::c, key:12:34:56, host:8080, mac:00:11:22:33:44:55, crate::a::b, add:<T>::f
 //! (x):a::b, "k":12:34:56
+//! use std::f32::{consts};, 0..f32::MAX, ..::Default::default(), dead::beef, v0.1.0:
 pub fn f() {}
 EOF
 std
