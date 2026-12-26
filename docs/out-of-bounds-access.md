@@ -1,6 +1,6 @@
-# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）と Metal の鍵の値と束縛の前のアクセスの試験（TASK-1590）の所在と本リポの現状
+# 範囲外のアクセスの保証の鍵と階の型（TASK-1586）と Vulkan の守り（TASK-1587）と Metal の鍵の値と束縛の前のアクセスの試験（TASK-1590）と CUDA の鍵の値（TASK-1591）の所在と本リポの現状
 
-TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りと、TASK-1590 の Metal の背後実装の鍵の値と試験の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+TASK-1586 の作業と、TASK-1587 の Vulkan の背後実装の守りと、TASK-1590 の Metal の背後実装の鍵の値と試験と、TASK-1591 の CUDA の背後実装の鍵の値の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 
@@ -421,3 +421,37 @@ gh run view 51767439626 --json conclusion,headSha
 ### 流していない試験
 
 `out_of_bounds_keys_of_an_opened_device_are_no_api`（`#[ignore]`）は、この節では流していない。
+
+## CUDA の背後実装の鍵の値（TASK-1591）
+
+`crates/contract` の CUDA の背後実装（`backend_cuda.rs` の `cuda_capability_of`）は、5 つの鍵のどれにも次の値を返す。device を作る時点で捕捉した値と probe の結果は読まない。
+
+| `level` | `unsupported_reason` | `evidence` |
+| ------- | -------------------- | ---------- |
+| `Unsupported` | `NoApi` | なし |
+
+- 鍵ごとの表（`query_entries`）は、鍵の単位が同じ値で、要素を持たない
+- 既定より強い階を求める要求は、`OutOfBoundsTierInputs::check` と `create_pipeline_with_requirements` で `CapabilityInsufficient` になる。`actual` は `Unsupported`
+- この値は、束縛した範囲を超えるアクセスの結果を約束しない
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `out_of_bounds_query_tests::the_five_keys_are_the_whole_list_and_outside_the_tables` | 5 つの鍵が `OUT_OF_BOUNDS_ACCESS_KEYS` の全部で、CUDA の能力の表と probe の表に行が無い |
+| `out_of_bounds_query_tests::the_five_keys_have_no_api_for_every_capture_and_probe` | compute capability 6 値 × ホストメモリのマップの可否 3 値 × probe の結果 3 通りの 54 通りで、`query_ex`・`query`・`query_entries` が上の値 |
+| `out_of_bounds_query_tests::a_tier_above_the_baseline_is_a_capability_shortage` | 同じ 54 通りで、`check_out_of_bounds_access_rules` が `Ok`。パイプラインかステージの下限でバッファか画像の強い階を求めると、その階の鍵の `CapabilityInsufficient` |
+| `out_of_bounds_query_tests::ids_next_to_the_five_keys_stay_unlisted` | 名前の近い 4 つの ID は、表に行の無い鍵の値（`UNLISTED_FEATURE_QUERY`） |
+| `out_of_bounds_query_device_tests::the_five_keys_and_a_stronger_tier_over_the_device` | `#[ignore]`。開いた device で 5 つの鍵が上の値。強い階の要求を渡したパイプラインの作成は `CapabilityInsufficient` で、要求を渡さなければ作れる。カーネルは走らせない |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib out_of_bounds_query
+```
+
+`4 passed; 0 failed; 1 ignored`。CUDA の device のある環境では、device の要る試験を次で流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::out_of_bounds_query_device_tests -- --ignored --nocapture
+```
