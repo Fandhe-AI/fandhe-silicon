@@ -26,7 +26,10 @@ use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
 use super::render_encoder::{DEFAULT_CLEAR_COLOR, EncoderRequest, TargetFacts};
-use super::{BACKEND, Buffers, MemoryTable, VulkanDevice, remove_issued, unsupported};
+use super::{
+    BACKEND, Buffers, MemoryTable, PendingReleases, ReleaseStep, VulkanDevice, plan_release,
+    remove_issued, unsupported,
+};
 use checked::CheckedTargets;
 
 /// 描画先の作成が読む、`open_device` が 1 回だけ捕捉した値。
@@ -58,6 +61,8 @@ struct TargetEntry {
     generation: u64,
     /// 記録先の作成が読む、大きさと深度の設定。
     facts: TargetFacts,
+    /// 最後に使った投入の通し番号。使っていなければ `None`。
+    last_submission: Option<u64>,
 }
 
 /// device が持つ描画先の表。識別子は 1 から払い出し、再利用しない。
@@ -65,12 +70,19 @@ struct TargetEntry {
 pub(super) struct TargetTable {
     last_id: u64,
     map: BTreeMap<u64, TargetEntry>,
+    /// 表から外したが、最後に使った投入が終わっていない描画先。
+    pending: PendingReleases<RawTarget>,
 }
 
 impl TargetTable {
-    /// 表にある描画先の数。1 件に 1 つの `VkDeviceMemory` を持つ。
-    pub(super) fn len(&self) -> usize {
-        self.map.len()
+    /// 解放していない描画先の数。表の分と、解放を遅らせている分の合計。1 件に 1 つの `VkDeviceMemory` を持つ。
+    pub(super) fn allocations(&self) -> usize {
+        self.map.len().saturating_add(self.pending.len())
+    }
+
+    /// 解放を遅らせている描画先の数。
+    pub(super) fn pending_len(&self) -> usize {
+        self.pending.len()
     }
 
     /// 払い出しの世代と識別子の組の描画先の、大きさと深度の設定。組が表に無ければ `None`。
@@ -459,6 +471,7 @@ fn create_and_register(
                     raw,
                     generation,
                     facts,
+                    last_submission: None,
                 },
             );
             id
@@ -473,7 +486,7 @@ fn take_target(
     table: &mut TargetTable,
     device_id: u64,
     target: &RenderTargetHandle,
-) -> Option<RawTarget> {
+) -> Option<TargetEntry> {
     if target.__backend_device_id() != device_id {
         return None;
     }
@@ -483,7 +496,17 @@ fn take_target(
         target.__backend_generation(),
         |entry| entry.generation,
     )
-    .map(|entry| entry.raw)
+}
+
+/// 解放を遅らせている描画先のうち、`unfinished` が偽の投入のものを、積んだ順に解放する。
+fn release_finished_with(
+    calls: &impl TargetCalls,
+    table: &mut TargetTable,
+    unfinished: impl Fn(u64) -> bool,
+) {
+    for raw in table.pending.take_finished(unfinished) {
+        destroy_raw_target(calls, raw);
+    }
 }
 
 /// 描画先の image の種類。上限の問合せと `image_create_info` の両方が使う。
@@ -611,19 +634,21 @@ impl TargetCalls for VulkanTargetCalls<'_> {
 
     fn destroy_view(&self, view: vk::ImageView) {
         // SAFETY: `view` はこの device から作ったもので、`release_target_parts` の呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-        // この背後実装には描画先を使う投入が無いので、GPU の処理は view を使っていない。image より先に壊す。
+        // 渡されるのは、使う投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていない描画先
+        // （`destroy_offscreen_target` と `release_finished_targets` が照らす）、作成の途中で失敗した描画先、queue の仕事を待ち終えた後の
+        // 描画先だけなので、GPU の処理は view を使っていない。image より先に壊す。
         unsafe { self.device.destroy_image_view(view, None) }
     }
 
     fn destroy_image(&self, image: vk::Image) {
         // SAFETY: `image` はこの device から作ったもので、持ち主の値を消費して 1 回だけ渡される。指す view は先に壊していて、
-        // 描画先を使う投入は無い。結び付けたメモリより先に壊す。
+        // GPU の処理は image を使っていない（`destroy_view` と同じ根拠）。結び付けたメモリより先に壊す。
         unsafe { self.device.destroy_image(image, None) }
     }
 
     fn free_memory(&self, memory: vk::DeviceMemory) {
         // SAFETY: `memory` はこの device から確保したもので、持ち主の値を消費して 1 回だけ渡される。結び付けた image は
-        // 先に壊していて、マップはしていない。
+        // 先に壊していて（GPU の処理が使っていないことは `destroy_view` と同じ根拠）、マップはしていない。
         unsafe { self.device.free_memory(memory, None) }
     }
 }
@@ -647,7 +672,8 @@ fn device_calls<'a>(
     calls
 }
 
-/// device の破棄で、表に残る描画先を全部解放する。`Native` が device を破棄する前に呼ぶ。
+/// device の破棄で、表に残る描画先と解放を遅らせている描画先を全部解放する。queue の仕事を待ち終えた後、`Native` が
+/// device を破棄する前に呼ぶ。
 pub(super) fn destroy_all(
     instance: &ash::Instance,
     context: &TargetContext,
@@ -658,6 +684,9 @@ pub(super) fn destroy_all(
     for entry in std::mem::take(&mut targets.map).into_values() {
         destroy_raw_target(&calls, entry.raw);
     }
+    for raw in targets.pending.drain() {
+        destroy_raw_target(&calls, raw);
+    }
 }
 
 impl VulkanDevice {
@@ -667,6 +696,17 @@ impl VulkanDevice {
             .device
             .as_ref()
             .map(|device| device_calls(&self.native.instance, &self.graphics, device))
+    }
+
+    /// 解放を遅らせている描画先のうち、最後に使った投入が終わったものを解放する。バッファの表の錠の中で呼ぶ。
+    pub(super) fn release_finished_targets(
+        &self,
+        table: &mut TargetTable,
+        unfinished: impl Fn(u64) -> bool,
+    ) {
+        if let Some(calls) = self.target_calls() {
+            release_finished_with(&calls, table, unfinished);
+        }
     }
 
     /// 色の描画先と、`depth` があれば同じ大きさの深度の描画先を作り、表に入れて、色・深度の順に handle を返す。
@@ -792,16 +832,25 @@ impl GraphicsOps for VulkanDevice {
         }
     }
 
-    /// 描画先を表から外し、view・image・メモリの順に解放する。描画先を使う投入は無いので、その場で解放する。
+    /// 描画先を表から外し、view・image・メモリの順に解放する。
     ///
+    /// 最後に使った投入が終わっていなければ待たずに戻り、解放はその投入が終わった後の回収の点（`release_finished` など）で行う。
     /// 別の device の handle と、払い出しの世代と識別子の組が表に無い handle は何もしない。ロストの後も、ロストの前に
     /// 作った描画先を解放する。
     fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
         let mut buffers = self.lock();
-        if let Some(raw) = take_target(&mut buffers.targets, self.id, &target)
-            && let Some(calls) = self.target_calls()
-        {
-            destroy_raw_target(&calls, raw);
+        let Some(entry) = take_target(&mut buffers.targets, self.id, &target) else {
+            return;
+        };
+        match plan_release(entry.last_submission, |sequence| {
+            self.submission_unfinished(sequence)
+        }) {
+            ReleaseStep::After(sequence) => buffers.targets.pending.push(sequence, entry.raw),
+            ReleaseStep::Now => {
+                if let Some(calls) = self.target_calls() {
+                    destroy_raw_target(&calls, entry.raw);
+                }
+            }
         }
     }
 
@@ -1783,7 +1832,7 @@ mod tests {
         buffers.targets.last_id = 4;
         let ids = create_and_register(&calls, MEMORY, &checked, &mut buffers, 9, |buffers, _| {
             // 作り終えた分は、全部を作り終えるまで表に入らない。識別子は作成の前に払い出してある。
-            assert_eq!(buffers.targets.len(), 0);
+            assert_eq!(buffers.targets.allocations(), 0);
             assert_eq!(buffers.targets.last_id, 6);
             true
         });
@@ -1825,7 +1874,7 @@ mod tests {
             failed,
             Err(ContractError::AllocationFailed { .. })
         ));
-        assert_eq!(buffers.targets.len(), 0);
+        assert_eq!(buffers.targets.allocations(), 0);
 
         let calls = recorder();
         let next = create_and_register(&calls, MEMORY, &checked, &mut buffers, 1, |_, _| true);
@@ -1847,7 +1896,7 @@ mod tests {
             })
         );
         assert!(calls.log().is_empty());
-        assert_eq!(buffers.targets.len(), 0);
+        assert_eq!(buffers.targets.allocations(), 0);
     }
 
     #[test]
@@ -1868,11 +1917,11 @@ mod tests {
             handle(5, 2, DEVICE),
         ] {
             assert!(take_target(table, DEVICE, &ignored).is_none());
-            assert_eq!(table.len(), 1);
+            assert_eq!(table.allocations(), 1);
         }
         let taken = take_target(table, DEVICE, &handle(5, 1, DEVICE)).unwrap();
-        assert_eq!(taken.image.as_raw(), 1);
-        assert_eq!(table.len(), 0);
+        assert_eq!(taken.raw.image.as_raw(), 1);
+        assert_eq!(table.allocations(), 0);
         assert!(take_target(table, DEVICE, &handle(5, 1, DEVICE)).is_none());
     }
 
@@ -1909,10 +1958,37 @@ mod tests {
                         height: 1,
                         depth: None,
                     },
+                    last_submission: None,
                 },
             );
         }
         assert_eq!(buffers.in_use_allocations(), 2);
+    }
+
+    /// 解放を遅らせた描画先は、投入が終わるまで使用中の確保に数え、終わったものから view・image・メモリの順に解放する。
+    #[test]
+    fn a_delayed_target_is_counted_until_its_submission_finishes() {
+        let calls = recorder();
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(true)).unwrap();
+        let mut buffers = Buffers::default();
+        create_and_register(&calls, MEMORY, &checked, &mut buffers, 5, |_, _| true).unwrap();
+        for (id, sequence) in [(1, 7), (2, 6)] {
+            let entry = buffers.targets.map.remove(&id).unwrap();
+            buffers.targets.pending.push(sequence, entry.raw);
+        }
+        let made = calls.log().len();
+        assert_eq!(buffers.in_use_allocations(), 2);
+        assert_eq!(buffers.targets.pending_len(), 2);
+
+        release_finished_with(&calls, &mut buffers.targets, |_| true);
+        assert_eq!(calls.log().len(), made);
+        release_finished_with(&calls, &mut buffers.targets, |sequence| sequence == 7);
+        assert_eq!(calls.log().len(), made + 3);
+        assert_eq!(buffers.in_use_allocations(), 1);
+        release_finished_with(&calls, &mut buffers.targets, |_| false);
+        assert_eq!(calls.log().len(), made + 6);
+        assert_eq!(buffers.targets.pending_len(), 0);
+        assert_eq!(buffers.in_use_allocations(), 0);
     }
 
     #[test]
@@ -2078,7 +2154,7 @@ mod device_tests {
     }
 
     fn target_count(device: &VulkanDevice) -> usize {
-        device.lock().targets.len()
+        device.lock().targets.allocations()
     }
 
     /// `kinds` の呼び出しに番号 `number` を付けた並び。
@@ -2409,6 +2485,75 @@ mod device_tests {
         assert_eq!(probe.take_calls(), expected);
     }
 
+    /// 門で止めた投入を、`target` が最後に使った投入として書き込む。
+    #[cfg(feature = "fault-injection")]
+    fn hold(
+        device: &VulkanDevice,
+        target: &RenderTargetHandle,
+    ) -> fandhe_silicon_core::execution::SubmitToken {
+        use fandhe_silicon_core::device::Device;
+        use fandhe_silicon_core::execution::CommandQueue;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        let mut buffers = device.lock();
+        let entry = buffers.targets.map.get_mut(&target.__backend_id());
+        entry.expect("the target").last_submission = Some(token.sequence);
+        token
+    }
+
+    /// 終わっていない投入が使う描画先は、破棄で表から外れるが解放されず、投入が終わった後の `poll` の中で 1 回だけ解放される。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_target_in_use_is_released_after_its_submission_finishes() {
+        use fandhe_silicon_core::device::Device;
+        use fandhe_silicon_core::error::CompletionState;
+        use fandhe_silicon_core::execution::CommandQueue;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+
+        let device = open();
+        let probe = &device.graphics.probe;
+        let target = color(&device).expect("create");
+        let released = again(&target);
+        let token = hold(&device, &target);
+        probe.take_calls();
+        assert_eq!(device.pending_release_count(), Some(0));
+        device.destroy_offscreen_target(target);
+        device.destroy_offscreen_target(released);
+        assert!(device.lock().targets.map.is_empty());
+        assert_eq!(device.pending_release_count(), Some(1));
+        assert_eq!(target_count(&device), 1);
+        assert_eq!(device.poll(token), CompletionState::Pending);
+        assert!(probe.take_calls().is_empty());
+
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        let start = std::time::Instant::now();
+        while device.poll(token) != CompletionState::Complete {
+            assert!(start.elapsed().as_secs() < 30, "the submission is stuck");
+        }
+        assert_eq!(device.poll(token), CompletionState::Complete);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        assert_eq!(device.pending_release_count(), Some(0));
+        assert_eq!(target_count(&device), 0);
+    }
+
+    /// 解放を遅らせたまま device を破棄すると、投入を待った後に 1 回だけ解放する。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dropping_the_device_releases_a_delayed_target() {
+        let device = open();
+        let probe = device.graphics.probe.clone();
+        let target = color(&device).expect("create");
+        hold(&device, &target);
+        device.destroy_offscreen_target(target);
+        probe.take_calls();
+        drop(device);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+    }
+
     /// 模擬のロストの後の作成は、下位の API を呼ばずに今の世代の `DeviceLost` を返す。ロストの前に作った描画先は、破棄と
     /// device の破棄のどちらでも 1 回ずつ解放される。
     #[cfg(feature = "fault-injection")]
@@ -2618,7 +2763,7 @@ mod target_destroy_lost_device_tests {
     }
 
     fn table_len(device: &VulkanDevice) -> usize {
-        device.lock().targets.len()
+        device.lock().targets.allocations()
     }
 
     fn in_table(device: &VulkanDevice, id: u64) -> bool {

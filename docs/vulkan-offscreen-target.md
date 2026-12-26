@@ -75,7 +75,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 破棄
 
-- `destroy_offscreen_target(target)` は、表から外してその場で view・image・メモリの順に解放する。描画先を使う投入は無い
+- `destroy_offscreen_target(target)` は、表から外して view・image・メモリの順に解放する。最後に使った投入が終わっていない描画先の解放は、投入が終わった後の回収の点まで遅らせる（[vulkan-render-submit.md](vulkan-render-submit.md)）
 - 別の device の handle と、世代と識別子の組が表に無い handle は何もしない
 - ロストの後も、ロストの前に作った描画先を解放する
 - 破棄しなかった描画先は、device の破棄の中で、`vkDestroyDevice` の前に解放する。queue の仕事の完了を確かめられずに投入の資源を手放すときは、描画先も破棄せずに手放す
@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics
 ```
 
-`test result: ok. 22 passed; 0 failed; 8 ignored` の形で通る。流れる 22 本は device に触らず、次の表の 19 本と「device に触らない試験」の 3 本。8 本は「下位の呼び出しを読む試験」で、`--ignored` を付けたときだけ走る。
+`test result: ok. 23 passed; 0 failed; 10 ignored` の形で通る。流れる 23 本は device に触らず、次の表の 19 本と「device に触らない試験」の 3 本と、[vulkan-render-submit.md](vulkan-render-submit.md) の 1 本。10 本は device が要る試験で、`--ignored` を付けたときだけ走る。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -178,7 +178,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
 ```
 
-前者は `11 ignored`（`fault-injection` が無いと 10）、後者は `4 ignored` の形で通る。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。前者のうち別の 2 本（`targets_of_other_sizes_are_created_with_the_bytes_of_their_image`・`a_target_at_the_size_limit_is_created_or_reports_its_exact_cause`）は TASK-396 の試験で、[vulkan-offscreen-sizes.md](vulkan-offscreen-sizes.md) にある。
+前者は `13 ignored`（`fault-injection` が無いと 10）、後者は `4 ignored` の形で通る。前者のうち 2 本は TASK-874 の試験で、[vulkan-render-submit.md](vulkan-render-submit.md) にある。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。前者のうち別の 2 本（`targets_of_other_sizes_are_created_with_the_bytes_of_their_image`・`a_target_at_the_size_limit_is_created_or_reports_its_exact_cause`）は TASK-396 の試験で、[vulkan-offscreen-sizes.md](vulkan-offscreen-sizes.md) にある。
 
 ## 完了の条件の確かめ（3/3）
 

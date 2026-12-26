@@ -45,7 +45,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 識別子は device ごとに 1 から増え、再利用しない
 - Vulkan の command buffer は作らず、描画の下位の API を呼ばない（ロストの確認は fence の状態を取得することがある）
-- 記録先は描画先の寿命を延ばさない。`destroy_offscreen_target` は、記録先が指す描画先もその場で解放する
+- 記録先は描画先の寿命を延ばさない。`destroy_offscreen_target` は、記録先が指すだけの描画先は待たずに解放する（投入が使っている描画先の扱いは [vulkan-render-submit.md](vulkan-render-submit.md)）
 
 ## 記録先の破棄
 

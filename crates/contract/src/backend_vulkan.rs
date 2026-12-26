@@ -1495,12 +1495,21 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先が 1 つずつ持つ。再利用の一覧は含まない。
+    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先（解放を保留したものを含む）が 1 つずつ持つ。
+    /// 再利用の一覧は含まない。
     fn in_use_allocations(&self) -> usize {
         let buffers = self.map.len().saturating_add(self.pending.len());
         #[cfg(feature = "graphics")]
-        let buffers = buffers.saturating_add(self.targets.len());
+        let buffers = buffers.saturating_add(self.targets.allocations());
         buffers.saturating_add(self.textures.len())
+    }
+
+    /// 解放を保留しているバッファと描画先の数。
+    fn pending_releases(&self) -> usize {
+        let pending = self.pending.len();
+        #[cfg(feature = "graphics")]
+        let pending = pending.saturating_add(self.targets.pending_len());
+        pending
     }
 }
 
@@ -4451,12 +4460,13 @@ impl MemoryOps for VulkanDevice {
         self.destroy_buffer(buffer)
     }
 
-    /// 解放を保留しているバッファの数を返す。
+    /// 解放を保留しているバッファと描画先の数を返す。
     ///
     /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
     /// `destroy_buffer` が手放しを遅らせたバッファも、同じ列に積むので合わせて数える（TASK-337）。
+    /// `destroy_offscreen_target` が解放を遅らせた描画先も足す（TASK-874）。
     fn pending_release_count(&self) -> Option<u64> {
-        Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
+        Some(u64::try_from(self.lock().pending_releases()).unwrap_or(u64::MAX))
     }
 }
 
@@ -4719,7 +4729,8 @@ impl VulkanDevice {
         }
     }
 
-    /// 解放を保留したバッファのうち、最後に使った投入が終わったものを再利用の一覧へ回す。両方の錠を握って呼ぶ。
+    /// 解放を保留したもののうち、最後に使った投入が終わったものを手放す。バッファは再利用の一覧へ回し、描画先は解放する。
+    /// 両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         if buffers.queries.has_pending()
             && let Some(device) = self.native.device.as_ref()
@@ -4728,6 +4739,10 @@ impl VulkanDevice {
                 state.submissions.is_unfinished(sequence)
             });
         }
+        #[cfg(feature = "graphics")]
+        self.release_finished_targets(&mut buffers.targets, |sequence| {
+            state.submissions.is_unfinished(sequence)
+        });
         if buffers.pending.is_empty() {
             return;
         }
@@ -4742,7 +4757,7 @@ impl VulkanDevice {
     /// 回収の点の入口。保留が無ければ投入済みの表の錠を取らずに戻る。錠はバッファの表、次に投入済みの表の順に取る。
     fn release_finished(&self) {
         let mut buffers = self.lock();
-        if buffers.pending.is_empty() && !buffers.queries.has_pending() {
+        if buffers.pending_releases() == 0 && !buffers.queries.has_pending() {
             return;
         }
         let mut state = self.lock_submit();
