@@ -150,7 +150,7 @@ impl AdapterPart for GlAdapter {
             InfoValue::Known(name) => name.clone(),
             _ => String::new(),
         };
-        let device = GlDevice::open(Arc::clone(&self.part), name, request)?;
+        let device = GlDevice::open(Arc::clone(&self.part), name, self.srgb_clear, request)?;
         Ok(Box::new(device))
     }
 }
@@ -724,6 +724,32 @@ mod tests {
         let adapter = part(&source).adapter().unwrap().unwrap();
         let device = create(&adapter).unwrap();
         assert_eq!(device.diagnostics().adapter_name, "");
+    }
+
+    // GL-57
+    #[test]
+    fn a_device_has_a_clear_program_only_for_an_affected_renderer() {
+        for (renderer, programs) in [
+            ("Mesa Intel(R) HD Graphics 520 (SKL GT2)", 1),
+            ("Mesa Intel(R) HD Graphics 5500 (BDW GT2)", 0),
+        ] {
+            let mut source = opening(&[0]);
+            let values = Arc::get_mut(&mut source).unwrap();
+            values.values.renderer = Some(renderer);
+            let simulation = std::mem::take(&mut values.simulation);
+            values.simulation = simulation
+                .answering(Call::Gl(GlCall::CreateShader), &[5, 6])
+                .answering(Call::Gl(GlCall::GetShaderiv), &[1, 1])
+                .answering(Call::Gl(GlCall::CreateProgram), &[7])
+                .answering(Call::Gl(GlCall::GetProgramiv), &[1]);
+            let adapter = part(&source).adapter().unwrap().unwrap();
+            drop(create(&adapter).unwrap());
+            for call in [GlCall::CreateProgram, GlCall::DeleteProgram] {
+                let log = source.simulation.log();
+                let count = log.iter().filter(|l| l.call == Call::Gl(call)).count();
+                assert_eq!(count, programs, "{renderer} {}", call.function());
+            }
+        }
     }
 
     #[test]
