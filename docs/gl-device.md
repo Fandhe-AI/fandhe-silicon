@@ -86,7 +86,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 
 - 門を通した名前を GL に渡すコードは無い
 
-コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::debug`。
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 
 ## 完了の条件の確かめ（TASK-2607 の 4/4）
 
