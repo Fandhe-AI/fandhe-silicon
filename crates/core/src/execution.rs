@@ -10,6 +10,7 @@ mod compute;
 mod declared_check;
 mod device_wide;
 mod dispatch_check;
+mod dispatch_options;
 mod dry_run;
 mod indirect_args;
 mod launch_check;
@@ -28,6 +29,9 @@ pub use device_wide::wait_each;
 pub use device_wide::{fold_device_poll, fold_instance_poll};
 pub use dispatch_check::{
     OperandBinding, OperandConstant, required_bytes, validate_dispatch_operands,
+};
+pub use dispatch_options::{
+    DispatchOptions, DispatchTimestampWrites, validate_dispatch_timestamp_writes,
 };
 pub use dry_run::{DryRunReport, dry_run_dispatch};
 pub use indirect_args::{
