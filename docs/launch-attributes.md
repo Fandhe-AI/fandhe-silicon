@@ -49,7 +49,9 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 cargo test -p fandhe-silicon-core --test launch_attributes
 cargo test -p fandhe-silicon-core --doc -- launch_attributes::
 cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward
+cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-cuda --test launch_attributes_without_support -- --ignored
 ```
 
-最後の 1 つの試験は device が要るので `#[ignore]` を付けてある。
+`launch_attributes_without_support` の試験は device が要るので `#[ignore]` を付けてある。Metal の行は macOS で流す。
