@@ -384,6 +384,16 @@ mod cuda_cache_check_device_tests;
 ))]
 mod cuda_ptx_reproduce_device_tests;
 
+// カーネルの `printf` の文が driver の失敗のログのファイルに出るかを子のプロセスで見る device の要る試験とその純粋な部品（TASK-1569 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_shader_log_device_tests;
+
 // `dispatch_checked` の既定の本体が CUDA の device の上で違反の宣言を拒み `dispatch_ex` を呼ばないことを数える device の要る試験とその純粋な部品（TASK-533 のポインタ）。
 #[cfg(all(
     test,
