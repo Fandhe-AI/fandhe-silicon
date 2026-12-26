@@ -228,3 +228,15 @@ ok: 2 public API document(s) checked, no blocking-wait names, pipeline input ok,
 | 「完了の条件の確かめ（5/5）」の (2) の行と出力（`backend-cuda --lib backend_cuda`） | `running 72 tests`・`57 passed; 0 failed; 15 ignored` → `running 76 tests`・`57 passed; 0 failed; 19 ignored; 0 measured; 13 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda` |
 | (3) の行と出力（`backend-cuda,fault-injection --lib backend_cuda`） | `running 91 tests`・`69 passed; 0 failed; 22 ignored` → `running 95 tests`・`69 passed; 0 failed; 26 ignored; 0 measured; 13 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda` |
 | (4) の行と出力（`backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda`） | `running 97 tests`・`69 passed; 0 failed; 28 ignored` → `running 101 tests`・`69 passed; 0 failed; 32 ignored; 0 measured; 13 filtered out`。`backend_cuda_destroy` は同じ（`0 passed; 0 failed; 1 ignored`） | `cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda`、`cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_destroy` |
+
+## 今の値の補い（TASK-191 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、明示の破棄で待っている完了の callback に渡す値の、この変更の後の値。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「明示の破棄（3/5）」の順の表の 1、`Drop` との表の callback の値 | `Lost` → `Cancelled`。破棄の前にロストしていれば `Lost`。どちらも登録の全部に 1 回ずつで、投入の状態を見ない（完了していてまだ呼ばれていない登録も同じ） | `destroying_cancels_every_registration_whatever_its_state`・`destroying_after_a_loss_gives_lost_to_every_registration`（`mod teardown_tests`。device に触らない） |
+| 「device の要る試験（4/5）」の `destroying_right_after_on_complete_calls_it_once` | `Pending` でない値で 1 回 → `Complete`（登録の時に完了していたとき）か `Cancelled` で 1 回 | 同じ試験 |
+
+- `lost_reason_device_tests` に device の要る試験を 2 本足した: `destroying_cancels_a_completed_but_undelivered_callback`（完了していてまだ呼ばれていない callback が `Cancelled` を 1 回）、`destroying_a_lost_device_gives_lost_to_a_callback_left_in_the_table`（ロストした device の表に残った callback が `Lost` を 1 回）
+- `Drop` の値、待っている読み戻しに渡す `DeviceLost`、ロストの通知の `Destroyed` は変わらない
