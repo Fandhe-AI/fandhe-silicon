@@ -153,6 +153,7 @@
 - [unsafe-policy](unsafe-policy.md)
 - [gl-egl-setup](gl-egl-setup.md)
 - [gl-texture-create](gl-texture-create.md)
+- [gl-binding-slots](gl-binding-slots.md)
 - [contract-backend-set](contract-backend-set.md)
 - [wasm32-backend-check](wasm32-backend-check.md)
 - [contract-feature-check](contract-feature-check.md)

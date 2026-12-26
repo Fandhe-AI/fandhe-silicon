@@ -62,7 +62,8 @@
 //! feature `fault-injection` のビルドでは `FaultHooks::simulate_device_lost` が模擬のロストを起こし、`DeviceLostNotify` で
 //! 登録したコールバックを 1 回呼び、その後に登録の世代が古い完了の callback を `Lost` で 1 回ずつ呼ぶ（TASK-2934）。
 //!
-//! `CudaDevice` は `Device::destroy` を上書きし、登録済みの完了の callback を `Lost` で呼び切ってから stream を同期し、
+//! `CudaDevice` は `Device::destroy` を上書きし、登録済みの完了の callback を `Cancelled`（先にロストしていれば `Lost`）で
+//! 呼び切ってから stream を同期し、
 //! `fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-191）。
 //!
 //! `textures()` はテクスチャの作成と破棄の口を返し、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
@@ -3022,11 +3023,27 @@ impl<G> Submissions<G> {
         ready
     }
 
-    /// 登録済みの callback を全て外して返す。device の破棄で `Lost` を通知するのに使う。
+    /// 登録済みの callback を全て外して返す。device の `Drop`（`teardown_ready`）と明示の破棄（`take_all_for_destroy`）が使う。
     fn take_all_callbacks(&mut self) -> Vec<CompletionCallback> {
         std::mem::take(&mut self.callbacks)
             .into_iter()
             .map(|(_, _, callback)| callback)
+            .collect()
+    }
+
+    /// 登録済みの callback を全て外し、明示の破棄で渡す状態を付けて返す。呼ぶのは錠を放してから。
+    ///
+    /// `lost` は破棄の前にロストしていたか。ロストしていれば `Lost`、していなければ `Cancelled` で、
+    /// 投入の状態は見ない（完了していてまだ呼んでいない登録も同じ値）。
+    fn take_all_for_destroy(&mut self, lost: bool) -> Vec<(CompletionCallback, CompletionState)> {
+        let state = if lost {
+            CompletionState::Lost
+        } else {
+            CompletionState::Cancelled
+        };
+        self.take_all_callbacks()
+            .into_iter()
+            .map(|callback| (callback, state))
             .collect()
     }
 
@@ -7760,21 +7777,18 @@ impl Device for CudaDevice {
         Some(self)
     }
     /// 登録した読み戻しと積んだ転送も待たずに `DeviceLost` で 1 回ずつ呼ぶ。
-    /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、stream を同期し、`fault-injection` のビルドでは
+    /// 登録済みの完了の callback を待たずに `Cancelled` で呼び切り（完了していてまだ呼んでいない登録も同じ。
+    /// 破棄の前にロストしていれば `Lost`）、stream を同期し、`fault-injection` のビルドでは
     /// ロストの通知を `Destroyed` で 1 回呼んでから解放する。最初の panic は解放の後に再送出する。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn destroy(self: Box<Self>) {
         let flush = |d: &Self| {
+            let lost = d.is_lost();
             let (callbacks, readbacks) = {
                 let mut subs = d.lock_submissions();
-                (subs.take_all_callbacks(), subs.take_all_readbacks())
+                (subs.take_all_for_destroy(lost), subs.take_all_readbacks())
             };
-            let first = run_callbacks(
-                callbacks
-                    .into_iter()
-                    .map(|callback| (callback, CompletionState::Lost))
-                    .collect(),
-            );
+            let first = run_callbacks(callbacks);
             let second = first_panic_of(first, d.fail_readbacks(readbacks));
             let third = first_panic_of(second, d.fail_in_flight());
             // 転送の終わりの確かめで sticky error を見てロストへ移した場合の通知を配る。
@@ -15019,6 +15033,44 @@ mod teardown_tests {
         assert!(t.callbacks.is_empty());
     }
 
+    /// 完了・失敗・未完了・解決の書き込みが残る投入に 1 つずつ登録し、`take_all_for_destroy` で外して呼び、受けた値を返す。
+    fn destroyed(lost: bool) -> Vec<(u64, CompletionState)> {
+        let mut t = Submissions::<GroupState>::new();
+        let seen: Arc<Mutex<Vec<(u64, CompletionState)>>> = Arc::default();
+        for state in [
+            GroupState::Completed,
+            GroupState::Failed,
+            GroupState::Pending,
+            GroupState::Completed,
+        ] {
+            let sequence = t.issue(|| Ok(state)).expect("issue");
+            let sink = Arc::clone(&seen);
+            let callback = Box::new(move |s| sink.lock().unwrap().push((sequence, s)));
+            t.callbacks.push((sequence, 1, callback));
+        }
+        t.host_writes_due.insert(4);
+        let taken = t.take_all_for_destroy(lost);
+        assert!(t.callbacks.is_empty());
+        assert!(t.take_all_for_destroy(lost).is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(run_callbacks(taken).is_none());
+        seen.lock().unwrap().clone()
+    }
+
+    /// 明示の破棄は、投入の状態に関わらず、登録の全部に `Cancelled` を 1 回ずつ渡す。
+    #[test]
+    fn destroying_cancels_every_registration_whatever_its_state() {
+        let expected = [1, 2, 3, 4].map(|sequence| (sequence, CompletionState::Cancelled));
+        assert_eq!(destroyed(false), expected);
+    }
+
+    /// 破棄の前にロストしていれば、登録の全部に `Lost` を 1 回ずつ渡す。
+    #[test]
+    fn destroying_after_a_loss_gives_lost_to_every_registration() {
+        let expected = [1, 2, 3, 4].map(|sequence| (sequence, CompletionState::Lost));
+        assert_eq!(destroyed(true), expected);
+    }
+
     /// 明示の破棄の 4 つの段は、この順で 1 回ずつ呼ばれる。
     #[test]
     fn destroy_steps_run_in_order() {
@@ -15159,7 +15211,14 @@ mod teardown_device_tests {
         (Box::new(d) as Box<dyn Device>).destroy();
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
-        assert!(!matches!(seen[0], CompletionState::Pending));
+        // 登録の時に完了していれば `on_complete` の中で `Complete`、していなければ破棄の中で `Cancelled`。
+        assert!(
+            matches!(
+                seen[0],
+                CompletionState::Complete | CompletionState::Cancelled
+            ),
+            "{seen:?}"
+        );
         assert!(ctx.check_err().is_ok());
     }
 
@@ -26043,7 +26102,7 @@ mod lost_reason_device_tests {
     }
 
     // ERR-32
-    /// 門で止めた投入に完了の callback を登録した device を明示に破棄すると、完了の callback が `Lost` を 1 回受けた後に、
+    /// 門で止めた投入に完了の callback を登録した device を明示に破棄すると、完了の callback が `Cancelled` を 1 回受けた後に、
     /// ロストの通知が `Destroyed` を 1 回受ける。検証の報告の受け口に登録した関数は呼ばれない。
     #[test]
     #[ignore = "requires a CUDA device"]
@@ -26066,9 +26125,65 @@ mod lost_reason_device_tests {
             assert_eq!(
                 *log.lock().unwrap(),
                 vec![
-                    Event::Completion(CompletionState::Lost),
+                    Event::Completion(CompletionState::Cancelled),
                     Event::Lost(DeviceLostReason::Destroyed),
                 ]
+            );
+        });
+    }
+
+    /// TASK-191 のポインタ。完了していてまだ呼ばれていない完了の callback も、明示の破棄で `Cancelled` を 1 回受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_cancels_a_completed_but_undelivered_callback() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            let sink = Arc::clone(&log);
+            d.on_complete(
+                token,
+                Box::new(move |s| sink.lock().unwrap().push(Event::Completion(s))),
+            );
+            assert_eq!(d.open_gate(), Ok(()));
+            d.stream.synchronize().expect("synchronize");
+            assert_eq!(*log.lock().unwrap(), Vec::<Event>::new());
+
+            (Box::new(d) as Box<dyn Device>).destroy();
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![Event::Completion(CompletionState::Cancelled)]
+            );
+        });
+    }
+
+    /// TASK-191 のポインタ。ロストした device の表に残った完了の callback は、明示の破棄で `Lost` を 1 回受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_a_lost_device_gives_lost_to_a_callback_left_in_the_table() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            let sink = Arc::clone(&log);
+            d.on_complete(
+                token,
+                Box::new(move |s| sink.lock().unwrap().push(Event::Completion(s))),
+            );
+            // 掃き出しを通さずにロストへ移し、登録を表に残す。
+            d.lost
+                .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+                .expect("mark lost");
+            assert_eq!(*log.lock().unwrap(), Vec::<Event>::new());
+
+            (Box::new(d) as Box<dyn Device>).destroy();
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![Event::Completion(CompletionState::Lost)]
             );
         });
     }

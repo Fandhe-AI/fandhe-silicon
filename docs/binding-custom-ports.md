@@ -206,3 +206,71 @@ gh run view 51912826964 --json conclusion,headSha
 ### 流していない試験
 
 `binding_custom_ports_are_no_api_over_the_device`（`#[ignore]`）は、この節では流していない。
+
+## CUDA の返しの確かめ（TASK-453 の 2/2）
+
+TASK-453 の 1/2 が足したものを引いた出力を置く。時点のコミット（`git rev-parse origin/main`）は `4db32194310b636e86a2789188f911dedf76979e` で、1/2 の squash と同じ。
+private spec 側の記録に従う（ポインタのみ）。
+
+### 宣言の所在
+
+```sh
+git grep -n -E 'fn (check_binding_custom_ports|binding_custom_ports_are_[a-z_]+)[<(]' 4db32194 -- crates
+```
+
+出力のうち `backend_cuda` と core の行だけを置く。
+
+```text
+4db32194:crates/contract/src/backend_cuda.rs:29148:    fn binding_custom_ports_are_no_api_for_every_capture_and_probe() {
+4db32194:crates/contract/src/backend_cuda.rs:29172:    fn binding_custom_ports_are_outside_every_table() {
+4db32194:crates/contract/tests/backend_cuda_capability.rs:227:fn binding_custom_ports_are_no_api_over_the_device() {
+4db32194:crates/core/src/capability_rule.rs:387:pub fn check_binding_custom_ports<D: Capabilities + ?Sized>(
+```
+
+### 試験の結果
+
+Linux で流した。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,test-support --lib binding_custom_port
+```
+
+```text
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 719 filtered out; finished in 0.00s
+```
+
+### 1/2 の差の範囲
+
+```sh
+git diff --name-only 4db32194^ 4db32194
+```
+
+```text
+crates/contract/src/backend_cuda.rs
+crates/contract/tests/backend_cuda_capability.rs
+docs/binding-custom-ports.md
+```
+
+### CI の run
+
+1/2 の squash を祖先に持つ main の push の CI の run `51919333457`。
+
+```sh
+git merge-base --is-ancestor 4db32194 d92e817d9d274703bd11e9553322cdf2f1daebc5; echo $?
+```
+
+```text
+0
+```
+
+```sh
+gh run view 51919333457 --json conclusion,headSha
+```
+
+```text
+{"conclusion":"success","headSha":"d92e817d9d274703bd11e9553322cdf2f1daebc5"}
+```
+
+### 流していない試験
+
+`binding_custom_ports_are_no_api_over_the_device`（`#[ignore]`）は、この節では流していない。
