@@ -85,6 +85,7 @@
 ├── docs/query-check.md       # 問合せの結果の配置と問合せの組・解決先の検査の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表（TASK-1877）
 ├── docs/pipeline-cache-object.md  # パイプラインのキャッシュの入れ物と操作・バイト列の封筒と断る理由の型の所在・動き・封筒の並び・試験（TASK-506）
 ├── docs/pipeline-cache-capability-keys.md  # パイプラインの作成とキャッシュまわりの能力の 4 つの鍵と CUDA の値の所在・鍵・値・試験・確かめ方（TASK-1705）
+├── docs/shader-log-capability.md  # シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値の所在・値・試験・確かめ方（TASK-1569）
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）
