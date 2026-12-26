@@ -162,6 +162,7 @@
 - [wasm32-backend-check](wasm32-backend-check.md)
 - [contract-feature-check](contract-feature-check.md)
 - [gl-adapter](gl-adapter.md)
+- [gl-command-encoder](gl-command-encoder.md)
 
 ## 完了の条件の確かめ（6/6）
 
