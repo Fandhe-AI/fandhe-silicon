@@ -61,6 +61,14 @@ fn msl(source: &'static str) -> PipelineInput<'static> {
     }
 }
 
+/// 空の WGSL。
+fn wgsl(entry_point: &'static str) -> PipelineInput<'static> {
+    PipelineInput::Wgsl {
+        source: "",
+        entry_point,
+    }
+}
+
 fn diagnose(device: &dyn Device, input: PipelineInput<'_>, layout: &BindingLayout) -> Outcome {
     device
         .compute()
@@ -217,6 +225,18 @@ fn entry_point_with_nul_is_invalid_argument() {
     assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
 }
 
+/// 空の WGSL は、検証の拒否として `Error` 1 件の一覧になる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn empty_wgsl_returns_one_error() {
+    let device = new_device();
+    let result = diagnose(device.as_ref(), wgsl("k"), &BindingLayout::new(vec![0]));
+    println!("case=wgsl outcome={}", outcome_name(&result));
+    let list = result.expect("a validation failure is reported as a list");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].severity, DiagnosticSeverity::Error);
+}
+
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn unsupported_inputs_are_rejected_without_a_list() {
@@ -236,22 +256,6 @@ fn unsupported_inputs_are_rejected_without_a_list() {
         Err(ContractError::ArtifactRejected {
             kind: "unsupported-input",
             ..
-        })
-    ));
-    let wgsl = diagnose(
-        device.as_ref(),
-        PipelineInput::Wgsl {
-            source: "",
-            entry_point: "k",
-        },
-        &layout,
-    );
-    println!("case=wgsl outcome={}", outcome_name(&wgsl));
-    assert!(matches!(
-        wgsl,
-        Err(ContractError::Unsupported {
-            op: "compile_diagnostics",
-            backend: BackendKind::Metal,
         })
     ));
 }
@@ -275,8 +279,12 @@ fn lost_device_returns_device_lost() {
     let device = new_device();
     lose(device.as_ref());
     let layout = BindingLayout::new(vec![0]);
-    for (label, source) in [("valid", KERNEL), ("broken", SYNTAX_ERROR)] {
-        let result = diagnose(device.as_ref(), msl(source), &layout);
+    for (label, input) in [
+        ("valid", msl(KERNEL)),
+        ("broken", msl(SYNTAX_ERROR)),
+        ("wgsl", wgsl("k\0")),
+    ] {
+        let result = diagnose(device.as_ref(), input, &layout);
         println!("case=lost-{label} outcome={}", outcome_name(&result));
         match result {
             Err(ContractError::DeviceLost { generation }) => {

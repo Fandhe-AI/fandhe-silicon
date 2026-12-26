@@ -21,3 +21,4 @@
 | contribute-skill | スキル改修の upstream 貢献 |
 | manage-worktrees | git worktree の作成・一覧・削除・棚卸し |
 | dev-principles | 設計・実装・レビューで使う開発原則の索引 |
+| decide-before-ask | 質問・確認の前の判定 |
