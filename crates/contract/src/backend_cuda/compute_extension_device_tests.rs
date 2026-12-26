@@ -1,7 +1,8 @@
-//! 共有メモリの上限の宣言と dispatch の照らしの、device の要る試験（TASK-2066 のポインタ）。
+//! 共有メモリの上限の宣言・dispatch の照らし・起動の属性の断りの、device の要る試験（TASK-2066 のポインタ）。
 
 use super::*;
 use fandhe_silicon_core::compute_extension::DYNAMIC_SHARED_MEMORY_OPT_IN;
+use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 
 /// 渡された動的な共有メモリの末尾の 1 語に書き、読み戻して出力に置く。
 const LAST_WORD: &str = "extern \"C\" __global__ void last_word(unsigned int* out, unsigned int words) { extern __shared__ unsigned int scratch[]; if (threadIdx.x == 0) { scratch[words - 1] = 41u + blockIdx.x; out[blockIdx.x] = scratch[words - 1] + 1u; } }";
@@ -94,4 +95,52 @@ fn a_declaration_above_the_device_limit_is_rejected_before_compiling() {
     );
     assert!(matches!(made, Err(ContractError::InvalidArgument(_))));
     assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), before);
+}
+
+/// 属性を指定した記録は、ほかの引数を見る前に `Unsupported`。何も指定しない組は `dispatch_ex` と同じ返し。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn attributes_are_refused_and_the_empty_set_matches_dispatch_ex() {
+    let d = device();
+    // この device が作っていない印。
+    let pipeline = PipelineHandle::__backend_new(u64::MAX, 0);
+    let mut encoder = d.create_encoder();
+    let none = LaunchAttributes::new();
+    for attributes in [
+        none.with_cluster_size([1, 1, 1]),
+        none.with_cooperative(),
+        none.with_cluster_size([0, 0, 0]).with_cooperative(),
+    ] {
+        let got = d.dispatch_with_attributes(
+            &mut encoder,
+            &pipeline,
+            &[],
+            &[],
+            [1; 3],
+            [1; 3],
+            &[],
+            &attributes,
+        );
+        assert_eq!(
+            got,
+            Err(ContractError::Unsupported {
+                op: "dispatch_with_attributes",
+                backend: BACKEND,
+            }),
+            "{attributes:?}"
+        );
+    }
+    let plain = d.dispatch_ex(&mut encoder, &pipeline, &[], &[], [1; 3], [1; 3], &[]);
+    let empty = d.dispatch_with_attributes(
+        &mut encoder,
+        &pipeline,
+        &[],
+        &[],
+        [1; 3],
+        [1; 3],
+        &[],
+        &none,
+    );
+    assert!(plain.is_err());
+    assert_eq!(empty, plain);
 }
