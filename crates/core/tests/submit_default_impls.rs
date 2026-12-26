@@ -5,6 +5,10 @@
 //! 既定の本体が内側の `submit` をちょうど 1 回だけ呼び、`Ok`・`Err` をそのまま返す（再試行しない）ことを固定する。
 //! 再試行の decorator に固有の確認は範囲の外。機材には触れない。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Mutex;
 
 use fandhe_silicon_core::error::{CompletionState, ContractError, RetryPolicy};
@@ -82,6 +86,8 @@ impl CommandQueue for CountingQueue {
         drop(commands);
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete

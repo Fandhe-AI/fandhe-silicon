@@ -4,6 +4,13 @@
 //! 確かめるもの: 上書きしない device では `Box<dyn Device>` 越しに両方とも `None`（取得できない扱い）、
 //! 上書きした device では `Some` が届くこと。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -96,6 +103,8 @@ impl MemoryOps for NoMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 struct Interop;
@@ -166,6 +175,8 @@ impl CommandQueue for NoQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

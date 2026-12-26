@@ -3,6 +3,10 @@
 //! 試験用の最小の実装 `RecordingOps` はこのファイルの中だけにあり、公開 API ではない。
 //! feature なしで、公開のパスだけを使う。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use std::cell::RefCell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -103,6 +107,8 @@ impl MemoryOps for RecordingOps {
     fn free(&self, _buffer: BufferHandle) {}
 
     fn destroy(&self, _buffer: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// `mask` のビットが立つ定数を `|` で合わせる。

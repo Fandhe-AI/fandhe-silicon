@@ -23,7 +23,9 @@ use fandhe_silicon_core::execution::{
     __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue, ConstantBinding,
     ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
+};
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
 use super::context::SharedContext;
@@ -319,6 +321,44 @@ impl MemoryOps for GlDevice {
     ) -> Result<(), ContractError> {
         Err(unsupported("clear_buffer"))
     }
+
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        Err(unsupported("create_residency_set"))
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("residency_set_add"))
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("residency_set_remove"))
+    }
+
+    fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+        Err(unsupported("residency_set_commit"))
+    }
+
+    fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("set_residency_priority"))
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        Err(unsupported("set_residency_limit"))
+    }
 }
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
@@ -342,6 +382,19 @@ impl CommandQueue for GlDevice {
         _: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         Err(unsupported("submit_many"))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        if residency_sets.is_empty() {
+            return self.submit_many(commands, after, wait);
+        }
+        Err(unsupported("submit_with_residency_sets"))
     }
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -659,6 +712,8 @@ mod tests {
         let buffer = || BufferHandle::__backend_new(1, 1, 1, 4, BufferUsage::DOWNLOAD);
         let token = SubmitToken::__backend_new(1, 1, 1);
         let pipeline = PipelineHandle::__backend_new(1, 1);
+        let set = || ResidencySetHandle::__backend_new(1, 1, 1);
+        let priority = ResidencyPriority::new(0.5).unwrap();
         let (memory, queue) = (device.memory(), device.queue());
         let mut encoder = queue.create_encoder();
         assert_ne!(encoder.__backend_id(), 0);
@@ -676,6 +731,27 @@ mod tests {
                 memory.clear_buffer(&mut encoder, &buffer(), 0, 4).err(),
                 "clear_buffer",
             ),
+            (memory.create_residency_set().err(), "create_residency_set"),
+            (
+                memory.residency_set_add(&set(), &buffer()).err(),
+                "residency_set_add",
+            ),
+            (
+                memory.residency_set_remove(&set(), &buffer()).err(),
+                "residency_set_remove",
+            ),
+            (
+                memory.residency_set_commit(&set()).err(),
+                "residency_set_commit",
+            ),
+            (
+                memory.set_residency_priority(&buffer(), priority).err(),
+                "set_residency_priority",
+            ),
+            (
+                memory.set_residency_limit(None).err(),
+                "set_residency_limit",
+            ),
             (
                 queue
                     .dispatch(&mut encoder, &pipeline, &[], [1, 1, 1])
@@ -684,6 +760,18 @@ mod tests {
             ),
             (queue.submit(encoder, &[]).err(), "submit"),
             (queue.submit_many(vec![], &[], &[]).err(), "submit_many"),
+            (
+                queue
+                    .submit_with_residency_sets(vec![], &[], &[], &[])
+                    .err(),
+                "submit_many",
+            ),
+            (
+                queue
+                    .submit_with_residency_sets(vec![], &[], &[], &[&set()])
+                    .err(),
+                "submit_with_residency_sets",
+            ),
             #[cfg(feature = "native-blocking-wait")]
             (
                 memory.download_blocking(&buffer(), 0, 4).err(),
@@ -712,6 +800,7 @@ mod tests {
         assert_eq!(queue.max_buffer_bytes(), 0);
         memory.free(buffer());
         memory.destroy(buffer());
+        memory.release_residency_set(set());
 
         // 上の操作のどれも数えられていない。
         let counters = device.internal_counters();

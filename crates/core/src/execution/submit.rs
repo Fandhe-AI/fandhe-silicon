@@ -11,6 +11,7 @@ use super::{
 };
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::launch_attributes::LaunchAttributes;
+use crate::memory::ResidencySetHandle;
 
 /// 記録先の識別子の源。背後実装をまたいで、プロセス全体で通し番号にする。0 は払い出さない。
 static NEXT_ENCODER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -287,7 +288,7 @@ impl Drop for CommandEncoder {
 /// `dispatch_indirect_ex` は `UnsupportedExtensionDefault` を返し、
 /// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
 /// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
-/// `submit_many`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
+/// `submit_many`・`submit_with_residency_sets`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
 pub trait CommandQueue {
     /// 記録先を作る。何も投入しない。
     fn create_encoder(&self) -> CommandEncoder;
@@ -317,6 +318,18 @@ pub trait CommandQueue {
         commands: Vec<CommandEncoder>,
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError>;
+
+    /// `submit_many` と同じ投入に、常駐の集合を付ける。
+    ///
+    /// `residency_sets` が空なら、`submit_many` と同じ結果になる。集合を提供しない背後実装は、空でない列に
+    /// `Unsupported { op: "submit_with_residency_sets", backend }` を返し、何も投入しない。`commands` はどちらでも消費する。
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
     ) -> Result<SubmitToken, ContractError>;
 
     /// 投入の完了状態を返す。
@@ -405,6 +418,9 @@ pub trait CommandQueue {
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn submit_many(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken], _w: &[ImportedSemaphoreHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
+    ///     fn submit_with_residency_sets(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken],
+    ///         _w: &[ImportedSemaphoreHandle], _s: &[&fandhe_silicon_core::memory::ResidencySetHandle])
+    ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn poll(&self, _t: SubmitToken) -> CompletionState { CompletionState::Complete }
     ///     fn on_complete(&self, _t: SubmitToken, cb: Box<dyn FnOnce(CompletionState) + Send>) {
     ///         cb(CompletionState::Complete);
@@ -430,6 +446,9 @@ pub trait CommandQueue {
     ///     fn submit(&self, _c: CommandEncoder, _w: &[ImportedSemaphoreHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn submit_many(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken], _w: &[ImportedSemaphoreHandle])
+    ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
+    ///     fn submit_with_residency_sets(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken],
+    ///         _w: &[ImportedSemaphoreHandle], _s: &[&fandhe_silicon_core::memory::ResidencySetHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn poll(&self, _t: SubmitToken) -> CompletionState { CompletionState::Complete }
     ///     fn on_complete(&self, _t: SubmitToken, cb: Box<dyn FnOnce(CompletionState) + Send>) {
@@ -541,6 +560,9 @@ pub trait CommandQueue {
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn submit_many(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken], _w: &[ImportedSemaphoreHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
+    ///     fn submit_with_residency_sets(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken],
+    ///         _w: &[ImportedSemaphoreHandle], _s: &[&fandhe_silicon_core::memory::ResidencySetHandle])
+    ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn poll(&self, _t: SubmitToken) -> CompletionState { CompletionState::Complete }
     ///     fn on_complete(&self, _t: SubmitToken, cb: Box<dyn FnOnce(CompletionState) + Send>) {
     ///         cb(CompletionState::Complete);
@@ -588,6 +610,9 @@ pub trait CommandQueue {
     ///     fn submit(&self, _c: CommandEncoder, _w: &[ImportedSemaphoreHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn submit_many(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken], _w: &[ImportedSemaphoreHandle])
+    ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
+    ///     fn submit_with_residency_sets(&self, _c: Vec<CommandEncoder>, _a: &[SubmitToken],
+    ///         _w: &[ImportedSemaphoreHandle], _s: &[&fandhe_silicon_core::memory::ResidencySetHandle])
     ///         -> Result<SubmitToken, ContractError> { Ok(SubmitToken::__backend_new(0, 0, 0)) }
     ///     fn poll(&self, _t: SubmitToken) -> CompletionState { CompletionState::Complete }
     ///     fn on_complete(&self, _t: SubmitToken, cb: Box<dyn FnOnce(CompletionState) + Send>) {

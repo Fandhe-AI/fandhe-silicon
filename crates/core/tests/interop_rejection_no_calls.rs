@@ -221,6 +221,57 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
         bump(&self.memory_calls);
         None
     }
+
+    fn create_residency_set(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("create_residency_set"))
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("residency_set_add"))
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("residency_set_remove"))
+    }
+
+    fn residency_set_commit(
+        &self,
+        _: &fandhe_silicon_core::memory::ResidencySetHandle,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("residency_set_commit"))
+    }
+
+    fn release_residency_set(&self, _: fandhe_silicon_core::memory::ResidencySetHandle) {
+        bump(&self.memory_calls);
+    }
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: fandhe_silicon_core::memory::ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("set_residency_priority"))
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("set_residency_limit"))
+    }
 }
 
 fn gpu() -> PhysicalGpuId {

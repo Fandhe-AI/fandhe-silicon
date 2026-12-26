@@ -237,6 +237,13 @@ fn each_call_reaches_the_same_method_once() {
     }
 }
 
+#[test]
+fn residency_arguments_reach_the_inner_device() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    scoped_device::check_residency_arguments(&ValidationLayer::new(Box::new(inner)), &args);
+}
+
 // DEV-173
 #[test]
 fn values_are_returned_unchanged() {

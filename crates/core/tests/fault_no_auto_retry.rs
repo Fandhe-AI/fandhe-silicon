@@ -11,6 +11,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
@@ -62,6 +66,8 @@ impl CommandQueue for UnknownCompletionQueue {
             backend: BackendKind::Metal,
         })
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         self.gate.poll_with(|_| CompletionState::Pending)

@@ -3,6 +3,13 @@
 //! 試験用の device はこのファイルの中だけにあり、公開 API ではない。
 //! 門とロストの記録は `FaultStub` に委ね、完了通知の表と破棄の本体だけをここに持つ。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 #[cfg(feature = "sync-request")]
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -113,6 +120,8 @@ impl MemoryOps for NoMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 #[derive(Default)]
@@ -233,6 +242,8 @@ impl CommandQueue for TestQueue {
     ) -> Result<SubmitToken, ContractError> {
         self.submit(self.create_encoder(), wait)
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
         let current = self.judge(&self.lock(), token.sequence);

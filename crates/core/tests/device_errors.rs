@@ -4,6 +4,13 @@
 //! 確かめるもの: 呼び出しごとに同じ部品が返ること、`dyn Device` 越しに口を登録して配送できること、
 //! device どうしで範囲が共有されないこと、`StubDevice` が部品を持つだけで操作の失敗を範囲へ入れないこと。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -95,6 +102,8 @@ impl MemoryOps for DummyMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。
@@ -137,6 +146,8 @@ impl CommandQueue for DummyQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

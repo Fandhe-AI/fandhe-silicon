@@ -6,6 +6,10 @@
 //! `SubmitToken`・`GpuTiming` の derive と公開フィールド、feature ごとのメソッドの出し分け。
 //! 外から構造体式で作れないことは `SubmitToken` の doc にある `compile_fail` の例が確かめる。
 
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -59,6 +63,8 @@ impl CommandQueue for DummyQueue {
         drop(commands);
         Ok(SubmitToken::__backend_new(0, 0, 0))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Complete
