@@ -26,7 +26,7 @@
 //! `dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`（TASK-610 のポインタ）は検査に通った引数を、記録先ごとの表に
 //! plain な値として積む。投入（`submit`・`submit_many`）は、記録したバッファが投入の時にまだ有効なことを全件確かめ、
 //! コマンドバッファを 1 つ作り、記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder に
-//! 1 つずつ開いて積み、確定する。dispatch の束縛、コピーの元と先、クリアの対象の各バッファは、使っている投入の組
+//! 1 つずつ開いて積み、確定する。dispatch の束縛とグループの数のバッファ、コピーの元と先、クリアの対象の各バッファは、使っている投入の組
 //! （`InFlightUses`）に、払い出した通し番号を確定の前に足す（確かめと登録は同じ錠の中）。待ちセマフォは持たない。
 //! 読み書きの `unsafe` ブロックの同期の根拠は、そのバッファを使った投入がすべて完了していることを確かめてからコピーすることに置く。
 //! 投入が通し番号の順に終わることは前提にしない。
@@ -35,7 +35,7 @@
 //! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
 //! ほかの値と値の無い失敗は、ロストへ移さない（今までどおりの失敗）。
 //! 通知先の登録（`DeviceLostNotify`）は feature `fault-injection` の下だけにある。
-//! 模擬のロスト済みの device では、`allocate`・`upload`・`download_*`・`dispatch_ex`・`dispatch_checked`・コピー・クリア・
+//! 模擬のロスト済みの device では、`allocate`・`upload`・`download_*`・`dispatch_ex`・`dispatch_indirect_ex`・`dispatch_checked`・コピー・クリア・
 //! `submit`・`submit_many`・`wait_blocking` は、ほかの照らしより前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
 //! `poll`・`poll_ex` は `Lost` を返す（TASK-186）。検出でロストへ移った device も同じ値を返す。
 //!
