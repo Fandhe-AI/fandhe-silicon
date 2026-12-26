@@ -28,8 +28,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `create_query_set(desc)` は、次の順に照らしてから下位を呼ぶ:
     1. ロストの後は `DeviceLost`。
     2. 個数は `validate_query_set_count`。0 と 4096 超は `InvalidArgument`。
-    3. 種類が `Timestamp` でなければ `Unsupported { op: "create_query_set", backend: Metal }`。
-    4. 使えない device は同じ `Unsupported`。
+    3. 名前（`label`）の途中に NUL があれば `InvalidArgument`。文は欄の呼び名と NUL の位置だけで、名前の中身を載せない。空の名前は受け、長さの上限は無い。
+    4. 種類が `Timestamp` でなければ `Unsupported { op: "create_query_set", backend: Metal }`。
+    5. 使えない device は同じ `Unsupported`。
+- 名前を下位へ渡さない印（`MetalDevice` の `discard_labels`）が立つ device でも、名前は同じに照らし、標本の入れ物には付けない。`MetalDeviceProvider::request` が作る device では立たない。
 - 標本の入れ物は、timestamp の counter set・個数・shared の storage・記述子の label で作る。作れなかったときは `BackendFailure { op: "create_query_set", backend: Metal, detail }` を返し、`detail` は固定の英語の文と失敗の種類の名前だけを持つ。表に項目は残らない。
 - 識別子は 1 から払い出し、再利用しない。尽きたときは `AllocationFailed { requested_bytes }`（個数 × 8）を返し、作った入れ物は落とす。
 - handle の世代は呼び出しの時点の device の世代で、種類と個数は作ったときの値をそのまま持つ。
@@ -115,6 +117,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `query_sets_is_some_for_both_profiles` | 両プロファイルで `query_sets()` が `Some` |
 | `timestamp_period_is_positive_finite_and_stable` | 周期が正の有限値で 2 回とも同じ。口が無ければ 2 回とも `Unsupported` |
 | `create_reports_type_and_count_and_rejects_others` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
+| `labels_are_accepted_and_a_nul_is_rejected` | 名前なし・空・複数バイトの文字の名前で作れ、途中に NUL のある名前は `InvalidArgument` |
 | `counter_sampling_support_is_reported` | 標本の取り先の境界ごとの対応を 1 行で出す診断（device を取れることだけを照らす） |
 | `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字に書いて解決し、待った後の値が 0 でなく後が前以上。書かれていない添字を含む範囲でも完了する |
 | `unconfirmed_resolve_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、確かめた後は通る |

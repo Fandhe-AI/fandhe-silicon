@@ -92,6 +92,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::object_label::{check_label, label_for_native};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
@@ -16472,20 +16473,26 @@ impl<S> QuerySetTable<S> {
     }
 }
 
-/// `create_query_set` の照らす順。下位を呼ぶのは、ロスト・個数・種類・捕捉を通った後の `create` だけ。
+/// `create_query_set` の照らす順。下位を呼ぶのは、ロスト・個数・名前・種類・捕捉を通った後の `create` だけ。
 ///
-/// - エラー: ロスト `DeviceLost`・個数 `InvalidArgument`・`Timestamp` 以外と非対応 `Unsupported`・
+/// `discard_labels` が立つときも名前は照らし、`create` には名前を渡さない。
+///
+/// - エラー: ロスト `DeviceLost`・個数と名前の途中の NUL `InvalidArgument`・`Timestamp` 以外と非対応 `Unsupported`・
 ///   識別子の枯渇 `AllocationFailed`（作った入れ物は落とす）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn create_query_set_with<S>(
     desc: &QuerySetDescriptor<'_>,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
     support: &QuerySetSupport,
+    discard_labels: bool,
     create: impl FnOnce(Option<&str>, u32) -> Result<S, ContractError>,
     register: impl FnOnce(S) -> Result<u64, S>,
 ) -> Result<u64, ContractError> {
     ensure_not_lost()?;
     validate_query_set_count(desc.count)?;
+    if let Some(label) = desc.label {
+        check_label("query set label", label)?;
+    }
     let unsupported = || ContractError::Unsupported {
         op: "create_query_set",
         backend: BackendKind::Metal,
@@ -16493,7 +16500,7 @@ fn create_query_set_with<S>(
     if desc.ty != QueryType::Timestamp || !support.usable() {
         return Err(unsupported());
     }
-    let sample_buffer = create(desc.label, desc.count)?;
+    let sample_buffer = create(label_for_native(discard_labels, desc.label), desc.count)?;
     register(sample_buffer).map_err(|rejected| {
         drop(rejected);
         ContractError::AllocationFailed {
@@ -17002,6 +17009,7 @@ mod query_set_tests {
             d,
             || lost_result(lost, 3),
             support,
+            false,
             |_, _| {
                 created.set(created.get() + 1);
                 Ok(Rc::new(()))
@@ -17122,6 +17130,59 @@ mod query_set_tests {
         assert_eq!(created.get(), 2);
     }
 
+    /// 名前つきの作成を流し、下位が受けた名前を返す。下位を呼ばなければ `None`。
+    fn native_label(
+        d: &QuerySetDescriptor<'_>,
+        lost: bool,
+        discard: bool,
+    ) -> (Result<u64, ContractError>, Option<Option<String>>) {
+        let mut seen = None;
+        let result = create_query_set_with(
+            d,
+            || lost_result(lost, 3),
+            &usable(),
+            discard,
+            |label, _| {
+                seen = Some(label.map(str::to_owned));
+                Ok(())
+            },
+            |()| Ok(1),
+        );
+        (result, seen)
+    }
+
+    #[test]
+    fn labels_reach_the_lower_layer_unless_the_device_discards_them() {
+        let mut d = desc(QueryType::Timestamp, 2);
+        for label in [None, Some(""), Some("pass timing")] {
+            d.label = label;
+            let want = label.map(str::to_owned);
+            assert_eq!(native_label(&d, false, false), (Ok(1), Some(want)));
+            assert_eq!(native_label(&d, false, true), (Ok(1), Some(None)));
+        }
+    }
+
+    #[test]
+    fn a_nul_in_the_label_is_rejected_after_lost_and_count_and_before_the_type() {
+        let rejected = Err(ContractError::InvalidArgument(
+            "query set label contains a NUL byte at byte offset 1".into(),
+        ));
+        for ty in [QueryType::Timestamp, QueryType::Occlusion] {
+            let mut d = desc(ty, 2);
+            d.label = Some("a\0b");
+            for discard in [false, true] {
+                assert_eq!(native_label(&d, false, discard), (rejected.clone(), None));
+            }
+            let (lost, seen) = native_label(&d, true, false);
+            assert_eq!(lost, Err(ContractError::DeviceLost { generation: 3 }));
+            assert_eq!(seen, None);
+            d.count = 0;
+            let (count, seen) = native_label(&d, false, false);
+            assert_eq!(count, validate_query_set_count(0).map(|_| 0));
+            assert_eq!(seen, None);
+        }
+    }
+
     #[test]
     fn ids_start_at_one_and_are_not_reused() {
         let created = Cell::new(0);
@@ -17145,6 +17206,7 @@ mod query_set_tests {
             &desc(QueryType::Timestamp, 5),
             || Ok(()),
             &usable(),
+            false,
             |_, _| {
                 created.set(created.get() + 1);
                 Ok(w)
@@ -17180,6 +17242,7 @@ mod query_set_tests {
             &desc(QueryType::Timestamp, 2),
             || Ok(()),
             &usable(),
+            false,
             |_, _| -> Result<Rc<()>, ContractError> {
                 Err(SampleBufferFailure::from_code(1).into_error())
             },
@@ -23298,6 +23361,8 @@ mod imp {
         capabilities: Option<MetalCapabilitySnapshot>,
         /// 1 組のスレッドの x・y・z の上限。`request` が作るときに読んで入れる。
         workgroup_size: Option<[u32; 3]>,
+        /// 立つとき、受けた名前を Metal の物へ付けない。`request` で作る device は `false`。
+        discard_labels: bool,
         /// 既定の device。
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         /// コマンドキュー。`submit`・`submit_many` がコマンドバッファをここから 1 つ作る。
@@ -25214,6 +25279,7 @@ mod imp {
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
                 workgroup_size: None,
+                discard_labels: false,
                 device,
                 queue,
                 buffers: Mutex::new(Buffers {
@@ -29186,7 +29252,7 @@ mod imp {
     }
 
     impl QuerySetOps for MetalDevice {
-        /// ロスト・個数・種類・捕捉の順に照らしてから、`Timestamp` の組を 1 つ作る。
+        /// ロスト・個数・名前・種類・捕捉の順に照らしてから、`Timestamp` の組を 1 つ作る。
         ///
         /// 下位を呼ぶのは、照らしを全部通った後の 1 回だけ。作れなかったときと識別子が尽きたときは表を変えない。
         fn create_query_set(
@@ -29202,6 +29268,7 @@ mod imp {
                     Ok(())
                 },
                 &self.query_support,
+                self.discard_labels,
                 |label, count| self.new_counter_sample_buffer(label, count),
                 |sample_buffer| {
                     self.lock_query_sets()
