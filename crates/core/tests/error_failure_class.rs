@@ -1,6 +1,6 @@
 //! 失敗の種類を返す入口 `failure_class` の確認（ERR-21。TASK-554 のポインタ）。
 //!
-//! `ContractError` の全 17 値と `CompletionStateEx` の全 5 値が、期待の種類を返すこと。
+//! `ContractError` の全 18 値と `CompletionStateEx` の全 5 値が、期待の種類を返すこと。
 //! 2 つの型の `match` による判別も、入口と並んで使えること。
 
 #![deny(unreachable_patterns)]
@@ -9,6 +9,7 @@ use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{
     CompletionStateEx, ContractError, FailureClass, IdentityMismatchReason,
 };
+use fandhe_silicon_core::pipeline_cache::PipelineCacheRejectReason;
 use fandhe_silicon_core::value_key::ValueKey;
 
 fn all_contract_errors() -> Vec<(ContractError, FailureClass)> {
@@ -75,6 +76,12 @@ fn all_contract_errors() -> Vec<(ContractError, FailureClass)> {
             Capability,
         ),
         (
+            ContractError::PipelineCacheRejected {
+                reason: PipelineCacheRejectReason::HashMismatch,
+            },
+            Initialization,
+        ),
+        (
             ContractError::Unsupported {
                 op: "o",
                 backend: BackendKind::Metal,
@@ -91,7 +98,7 @@ fn all_contract_errors() -> Vec<(ContractError, FailureClass)> {
 #[test]
 fn every_contract_error_value_has_the_expected_class() {
     let all = all_contract_errors();
-    assert_eq!(all.len(), 17);
+    assert_eq!(all.len(), 18);
     for (err, class) in &all {
         assert_eq!(err.failure_class(), *class, "{err:?}");
     }
