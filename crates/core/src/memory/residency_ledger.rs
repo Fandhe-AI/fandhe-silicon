@@ -70,7 +70,8 @@ impl ResidencyLedger {
 
     /// `byte_len` バイトの資源を足す変更を保留する。既に入っている資源なら何も変えない。
     ///
-    /// 表に無い集合と、前に渡した大きさと違う資源は `InvalidArgument`。
+    /// 表に無い集合は `InvalidArgument`。資源がどれかの集合の確定した中身か保留にある間は、前に渡した
+    /// 大きさと違う大きさも `InvalidArgument`。どの集合からも外れた資源の大きさは覚えていない。
     pub fn add(&mut self, set: u64, resource: u64, byte_len: u64) -> Result<(), ContractError> {
         let entry = self.sets.get_mut(&set).ok_or_else(unknown_set)?;
         if self.sizes.get(&resource).is_some_and(|&b| b != byte_len) {
@@ -197,5 +198,23 @@ impl ResidencyLedger {
             sets.values()
                 .any(|e| e.committed.contains(resource) || e.next.contains(resource))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_identifiers_fail_and_change_nothing() {
+        let mut ledger = ResidencyLedger::new();
+        let set = ledger.create_set().unwrap();
+        ledger.last_set = u64::MAX;
+        assert_eq!(
+            ledger.create_set(),
+            Err(ContractError::AllocationFailed { requested_bytes: 0 })
+        );
+        assert_eq!(ledger.last_set, u64::MAX);
+        assert_eq!(ledger.sets.keys().copied().collect::<Vec<_>>(), [set]);
     }
 }

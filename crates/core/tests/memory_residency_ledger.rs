@@ -106,6 +106,14 @@ fn a_released_set_is_unknown_and_its_identifier_is_not_reused() {
 }
 
 #[test]
+fn releasing_a_set_forgets_the_sizes_of_its_resources() {
+    let (mut ledger, set) = filled();
+    assert!(ledger.release_set(set));
+    let other = ledger.create_set().unwrap();
+    assert_eq!(ledger.add(other, 1, 101), Ok(()));
+}
+
+#[test]
 fn a_submission_takes_exactly_the_capacity() {
     let mut ledger = ResidencyLedger::new();
     let sets: Vec<u64> = (0..=CAPACITY)

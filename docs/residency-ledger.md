@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 帳簿 | `crates/core/src/memory/residency_ledger.rs` の `ResidencyLedger`・`ResidencyChange` | 同ファイル |
-| 試験 | `crates/core/tests/memory_residency_ledger.rs`（device は要らない） | `cargo test -p fandhe-silicon-core --test memory_residency_ledger` |
+| 試験 | `crates/core/tests/memory_residency_ledger.rs` と、識別子が尽きる経路は帳簿と同じファイルの単体試験（どちらも device は要らない） | `cargo test -p fandhe-silicon-core --lib residency_ledger`・`cargo test -p fandhe-silicon-core --test memory_residency_ledger` |
 | 呼ぶ背後実装 | 無い | `git grep -n ResidencyLedger -- crates/contract` が 0 件 |
 
 ## 操作の判定
@@ -21,7 +21,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | -------- | -------- |
 | `create_set` | 空の集合を足して識別子を返す | 識別子が尽きたら `AllocationFailed` |
 | `release_set` | 集合を外して `true` | 表に無ければ `false` |
-| `add`・`remove` | 変更を保留する。重複の追加と、入っていない資源の削除は何も変えない | 表に無い集合、前と違う大きさは `InvalidArgument` |
+| `add`・`remove` | 変更を保留する。重複の追加と、入っていない資源の削除は何も変えない | 表に無い集合は `InvalidArgument`。`add` は、資源がどれかの集合の確定した中身か保留にある間、前と違う大きさも `InvalidArgument` |
 | `commit` | 保留を確定し、足す資源と外す資源を返す | 表に無い集合、確定の後の合計が上限を超える・あふれるなら `InvalidArgument` |
 | `set_limit` | 上限を変える。`None` は上限なし | 今の合計より小さければ `InvalidArgument` |
 | `attach` | 同じ集合を 1 つにまとめて返す | 表に無い集合は `InvalidArgument`、まとめた数が容量を超えれば `CapacityExceeded` |
