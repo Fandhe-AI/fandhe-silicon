@@ -7,6 +7,10 @@
 #[path = "common/residency_ops_stub.rs"]
 mod residency_ops_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::cell::RefCell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -117,6 +121,8 @@ impl MemoryOps for RecordingOps {
     fn destroy(&self, _buffer: BufferHandle) {}
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 /// `mask` のビットが立つ定数を `|` で合わせる。

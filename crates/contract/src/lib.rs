@@ -12,6 +12,18 @@
 // （方針: docs/unsafe-policy.md、spec TASK-9 のポインタ）。
 #![deny(unsafe_code)]
 
+// `MemoryOps` の試験用の実装に、メモリの報告と上限の操作を足すマクロ（TASK-1827 のポインタ）。
+#[cfg(all(
+    test,
+    any(
+        feature = "backend-metal",
+        all(feature = "backend-gl", feature = "api-validation")
+    )
+))]
+#[macro_use]
+#[path = "../../core/tests/common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 // feature ゲートのコンパイル失敗の試験（doctest のみ）。rustdoc は公開到達可能な項目の doctest しか集めないため
 // `pub` にするが、`doc(hidden)` で文書には出さない。
 #[doc(hidden)]

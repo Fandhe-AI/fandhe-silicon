@@ -11,6 +11,10 @@ mod residency_ops_stub;
 #[path = "common/residency_submit_stub.rs"]
 mod residency_submit_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use fandhe_silicon_core::artifact::ArtifactHooks;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
@@ -108,6 +112,8 @@ impl MemoryOps for NoMemory {
     fn destroy(&self, _: BufferHandle) {}
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。

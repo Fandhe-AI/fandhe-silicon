@@ -232,8 +232,9 @@ use fandhe_silicon_core::interop::{
 };
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
-    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, HeapKinds, HeapReport, MemoryEvents, MemoryOps, MemoryReport,
+    MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
+    validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -4721,6 +4722,12 @@ impl<B, E> ReusePool<B, E> {
         dropped
     }
 
+    /// 使える側にあるバッファの長さの和。`bytes` と違い、待つ側を含まない。
+    fn ready_bytes(&self) -> u64 {
+        let waiting: u64 = self.zeroing.iter().map(|item| item.key.0).sum();
+        self.bytes.saturating_sub(waiting)
+    }
+
     /// 使える側から鍵の一致するバッファを後に入れたものから 1 件取り出す。
     fn take(&mut self, key: PoolKey) -> Option<(u64, B)> {
         let list = self.ready.get_mut(&key)?;
@@ -8539,6 +8546,56 @@ impl MemoryOps for CudaDevice {
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
         refuse_residency(self.check_not_lost(), "set_residency_limit")
     }
+
+    /// heap は 1 つで、大きさは device のメモリの総量。予算と使用量は値を読む手段をつないでいないので `QueryFailed`。
+    /// 再利用の空きは、ゼロ化の完了を確かめたバッファの和。
+    fn memory_report(&self) -> MemoryReport {
+        let size = if self.is_lost() {
+            MemoryValue::QueryFailed
+        } else {
+            // `max_buffer_bytes` は、開くときに読んだ総量。
+            MemoryValue::Bytes(self.limits.max_buffer_bytes)
+        };
+        let heap = HeapReport::new(
+            HeapKinds::DEVICE_LOCAL,
+            size,
+            MemoryValue::QueryFailed,
+            MemoryValue::QueryFailed,
+        );
+        let buffers = self.lock();
+        let held = buffers.blocks.held_memory(buffers.pool.ready_bytes());
+        MemoryReport::new(vec![heap], held, self.limits.max_buffer_bytes)
+    }
+
+    fn reset_peak_memory(&self) {
+        self.lock().blocks.reset_peak();
+    }
+
+    /// 上限を扱わない。
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "set_memory_limit",
+            backend: BACKEND,
+        })
+    }
+
+    /// 手放しを扱わない。
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op: "release_cached_memory",
+            backend: BACKEND,
+        })
+    }
+
+    /// 出来事を受けない。
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "take_memory_events",
+            backend: BACKEND,
+        })
+    }
 }
 
 impl ComputeOps for CudaDevice {
@@ -10574,6 +10631,26 @@ mod tests {
                 .settle(|_| -> Result<bool, ()> { panic!("no item to ask") })
                 .is_empty()
         );
+    }
+
+    /// 使える側の和は、待つ側の分と、確かめられずに外した分を含まない。
+    #[test]
+    fn pool_ready_bytes_leave_out_the_zeroing_side() {
+        let mut pool = ReusePool::<u8, u8>::default();
+        assert_eq!(pool.ready_bytes(), 0);
+        for (slot, len) in [(1, 4), (2, 8), (3, 16)] {
+            assert!(pool.retire((len, 0), slot, 0, len as u8).is_none());
+        }
+        assert_eq!((pool.bytes, pool.ready_bytes()), (28, 0));
+        let dropped = pool.settle(|done| match done {
+            4 => Ok(true),
+            8 => Err(()),
+            _ => Ok(false),
+        });
+        assert_eq!(dropped.len(), 1);
+        assert_eq!((pool.bytes, pool.ready_bytes()), (20, 4));
+        assert!(pool.take((4, 0)).is_some());
+        assert_eq!((pool.bytes, pool.ready_bytes()), (16, 0));
     }
 
     /// slot の一致は、直前に入れた slot を取り出したときだけ数える。拒まれた入れ方は直前の slot を動かさない。
