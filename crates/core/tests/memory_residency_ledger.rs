@@ -89,6 +89,40 @@ fn a_size_that_does_not_match_is_rejected() {
 }
 
 #[test]
+fn a_size_is_kept_while_another_set_holds_the_resource() {
+    // 片方の集合から外す変更を確定しても、集合ごと解放しても、もう片方が持つ資源の大きさは残る。
+    for (release, total) in [(false, 150), (true, 100)] {
+        let (mut ledger, first) = filled();
+        let second = ledger.create_set().unwrap();
+        assert!(is_invalid(ledger.add(second, 1, 101)));
+        ledger.add(second, 1, 100).unwrap();
+        ledger.commit(second).unwrap();
+        if release {
+            assert!(ledger.release_set(first));
+        } else {
+            ledger.remove(first, 1).unwrap();
+            assert_eq!(ledger.commit(first), Ok(change(&[], &[1])));
+        }
+        assert_eq!(ledger.committed_bytes(), Ok(total));
+        let third = ledger.create_set().unwrap();
+        assert!(is_invalid(ledger.add(third, 1, 101)));
+        assert_eq!(ledger.add(third, 1, 100), Ok(()));
+    }
+}
+
+#[test]
+fn a_size_is_kept_while_another_set_only_holds_the_change() {
+    let (mut ledger, first) = filled();
+    let second = ledger.create_set().unwrap();
+    ledger.add(second, 1, 100).unwrap();
+    assert!(ledger.release_set(first));
+    assert_eq!(ledger.committed_bytes(), Ok(0));
+    assert!(is_invalid(ledger.add(second, 1, 101)));
+    assert_eq!(ledger.commit(second), Ok(change(&[1], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(100));
+}
+
+#[test]
 fn an_unknown_set_is_rejected_by_every_operation() {
     let (mut ledger, set) = filled();
     for unknown in [0, set + 1, u64::MAX] {
