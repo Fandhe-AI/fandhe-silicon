@@ -773,6 +773,26 @@ struct WorkgroupLimits {
     size: [u32; 3],
 }
 
+/// 常駐の集合の数の上限の 2 つの鍵に当たれば、`Unsupported`・`NoApi`・根拠なし・値なしを返す。ほかの鍵は `None`。
+///
+/// CUDA Driver API のメモリの操作に、常駐の集合に当たるものが無い（TASK-1826）。device に触らない。
+fn residency_limit_of(key: ValueKey) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::limit_value::{
+        XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER, XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+    };
+    [
+        XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+        XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
+    ]
+    .contains(&key)
+    .then_some(LimitValueQuery::unsupported(UnsupportedReason::NoApi, None))
+}
+
+/// 上限の値の鍵のうち、この背後実装が答えを持つものの答え。ほかの鍵は `None`。
+fn listed_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitValueQuery> {
+    workgroup_limit_of(limits, key).or_else(|| residency_limit_of(key))
+}
+
 /// 4 つの値の鍵に当たれば、読んだ値と根拠を返す。ほかの鍵は `None`。
 fn workgroup_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitValueQuery> {
     use fandhe_silicon_core::value_key::{
@@ -1369,6 +1389,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// コンパイル結果の情報の 5 つの鍵も表を引かず、`cuda_pipeline_compile_info_query` の値を返す（TASK-1690）。
 /// 描画先のテクスチャの 3 つの鍵も表を引かず、捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-1979）。
 /// 範囲外のアクセスの 5 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1591）。
+/// 常駐の 4 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1826）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
@@ -1401,6 +1422,9 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
         return PROVIDED_BY_VULKAN_QUERY;
     }
     if fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS.contains(&feature) {
+        return NO_API_QUERY;
+    }
+    if fandhe_silicon_core::memory::RESIDENCY_CAPABILITY_KEYS.contains(&feature) {
         return NO_API_QUERY;
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
@@ -4531,6 +4555,18 @@ fn lost_result(lost: bool, generation: u64) -> Result<(), ContractError> {
         return Err(ContractError::DeviceLost { generation });
     }
     Ok(())
+}
+
+/// 常駐の操作 `op` を断る値。`lost` がロストの結果なら先にそれを返し、そうでなければ `Unsupported`。device に触らない。
+fn refuse_residency<T>(
+    lost: Result<(), ContractError>,
+    op: &'static str,
+) -> Result<T, ContractError> {
+    lost?;
+    Err(ContractError::Unsupported {
+        op,
+        backend: BACKEND,
+    })
 }
 
 /// 空でない `wait` を、何も投入せずに `Unsupported` で拒む。
@@ -7730,7 +7766,7 @@ struct ReadStart {
 
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
-        if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+        if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
             return q.level();
         }
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
@@ -7744,11 +7780,11 @@ impl Capabilities for CudaDevice {
     }
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
-        workgroup_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+        listed_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-        if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+        if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
             return q.query();
         }
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
@@ -8384,11 +8420,7 @@ impl MemoryOps for CudaDevice {
     /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
     /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "create_residency_set",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "create_residency_set")
     }
 
     fn residency_set_add(
@@ -8396,11 +8428,7 @@ impl MemoryOps for CudaDevice {
         _: &ResidencySetHandle,
         _: &BufferHandle,
     ) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "residency_set_add",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "residency_set_add")
     }
 
     fn residency_set_remove(
@@ -8408,19 +8436,11 @@ impl MemoryOps for CudaDevice {
         _: &ResidencySetHandle,
         _: &BufferHandle,
     ) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "residency_set_remove",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "residency_set_remove")
     }
 
     fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "residency_set_commit",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "residency_set_commit")
     }
 
     fn release_residency_set(&self, _: ResidencySetHandle) {}
@@ -8430,19 +8450,11 @@ impl MemoryOps for CudaDevice {
         _: &BufferHandle,
         _: ResidencyPriority,
     ) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "set_residency_priority",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "set_residency_priority")
     }
 
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "set_residency_limit",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "set_residency_limit")
     }
 }
 
@@ -9102,11 +9114,7 @@ impl CommandQueue for CudaDevice {
         if residency_sets.is_empty() {
             return self.submit_many(commands, after, wait);
         }
-        self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "submit_with_residency_sets",
-            backend: BACKEND,
-        })
+        refuse_residency(self.check_not_lost(), "submit_with_residency_sets")
     }
     /// 完了の問合せ。待たない。
     ///
@@ -24935,6 +24943,135 @@ mod lost_check_tests {
                 Err(ContractError::DeviceLost { generation: g })
             );
         }
+    }
+}
+
+/// 常駐の操作の返す値と、常駐の鍵の問合せの試験（TASK-1826）。device に触らない。
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+    use fandhe_silicon_core::limit_value::{
+        XLIMIT_MAX_FENCES, XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
+        XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+    };
+
+    #[test]
+    fn refuse_residency_names_the_operation() {
+        for op in ["create_residency_set", "set_residency_limit"] {
+            assert_eq!(
+                refuse_residency::<()>(Ok(()), op),
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BackendKind::Cuda,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn refuse_residency_returns_the_loss_first() {
+        for g in [1_u64, u64::MAX] {
+            assert_eq!(
+                refuse_residency::<()>(lost_result(true, g), "residency_set_add"),
+                Err(ContractError::DeviceLost { generation: g })
+            );
+        }
+    }
+
+    /// 2 つの鍵の答えは「API が無い」で、取得の失敗とも、行の無い鍵の答えとも違う。
+    #[test]
+    fn the_set_counts_are_unsupported_because_there_is_no_api() {
+        let limits = WorkgroupLimits {
+            invocations: 1024,
+            size: [1024, 1024, 64],
+        };
+        for key in [
+            XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+            XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
+        ] {
+            let q = listed_limit_of(&limits, key).expect("an answered key");
+            assert_eq!(q.level(), CapabilityLevel::Unsupported, "{key:?}");
+            assert_eq!(q.unsupported_reason(), Some(UnsupportedReason::NoApi));
+            assert_eq!(q.evidence(), None);
+            assert_eq!(q.value(), None);
+            assert_ne!(q, LimitValueQuery::capture_failed());
+            assert_ne!(q, UNLISTED_LIMIT_VALUE_QUERY);
+        }
+        assert_eq!(listed_limit_of(&limits, XLIMIT_MAX_FENCES), None);
+    }
+
+    /// 捕捉した値だけから答える、device の代わり。
+    struct Captured(CapabilitySnapshot);
+
+    impl Capabilities for Captured {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            cuda_query_level(&self.0, None, feature)
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            unreachable!("only the features are queried")
+        }
+    }
+
+    fn captured(
+        compute_capability: (i32, i32),
+        can_map_host_memory: Option<bool>,
+    ) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            compute_capability,
+            can_map_host_memory,
+        }
+    }
+
+    /// 4 つの鍵の答えは、どの捕捉と probe の結果でも「API が無い」で、取得の失敗（`S0`）でも、行の無い鍵の答えでもない。
+    #[test]
+    fn the_four_keys_are_unsupported_because_there_is_no_api() {
+        use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+        use fandhe_silicon_core::memory::RESIDENCY_CAPABILITY_KEYS;
+
+        assert_eq!(RESIDENCY_CAPABILITY_KEYS.len(), 4);
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        assert_ne!(expected, UNLISTED_FEATURE_QUERY);
+        for &key in RESIDENCY_CAPABILITY_KEYS {
+            for cc in [(5, 0), (7, 5), (12, 1)] {
+                for map in [None, Some(false), Some(true)] {
+                    let caps = captured(cc, map);
+                    for passed in [None, Some(false), Some(true)] {
+                        let probe = passed
+                            .map(|p| CudaProbeSnapshot::from_passed([p; CUDA_PROBE_TABLE.len()]));
+                        assert_eq!(
+                            cuda_capability_with_probe(&caps, probe.as_ref(), key),
+                            expected,
+                            "{key:?} {cc:?} {map:?} {passed:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// CUDA の答えに当てると、メモリを追い出してよいと頼む記述子は能力の不足になり、頼まない記述子は通る。
+    #[test]
+    fn a_descriptor_that_requests_pageable_memory_is_insufficient() {
+        use fandhe_silicon_core::device_descriptor::DeviceDescriptor;
+        use fandhe_silicon_core::memory::PAGEABLE_DEVICE_MEMORY;
+
+        let caps = Captured(captured((9, 0), Some(true)));
+        let mut desc = DeviceDescriptor::default();
+        assert_eq!(desc.check_requirements(&caps), Ok(()));
+        desc.pageable_device_memory = true;
+        assert_eq!(
+            desc.check_requirements(&caps),
+            Err(ContractError::CapabilityInsufficient {
+                feature: PAGEABLE_DEVICE_MEMORY,
+                required: CapabilityLevel::S2,
+                actual: CapabilityLevel::Unsupported,
+            })
+        );
     }
 }
 
