@@ -260,3 +260,12 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | `limit:max_compute_workgroup_size_x`・`_y`・`_z` の同じ 3 つの口 | 同じ前の値 → `S2`・`RuntimeApi`・属性 `CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X`・`_Y`・`_Z` の値 | 同上 |
 | `request` が断る条件 | 4 つの属性のどれかが読めないか 0 以下のとき、属性の名前を入れた `DeviceUnavailable` | 同上 |
 | device の要る試験 | `workgroup_limits_follow_an_independent_query`（`#[ignore]`、`requires a CUDA device`）を足した | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda --lib workgroup_limits_follow_an_independent_query -- --ignored --nocapture` |
+
+## 今の値の補い（TASK-1826）
+
+記録時点の表と既存の節は書き換えない。以下は、常駐の 6 つの鍵の答えを足した後の今の値（[cuda-residency](cuda-residency.md)）。
+
+| 鍵 | 前の値 → 今の値 | 測ったコマンド |
+| -- | --------------- | -------------- |
+| `xlimit:max_residency_sets_per_queue`・`xlimit:max_residency_sets_per_command_buffer`（`query_value`・`query_ex`・`query`） | `UNLISTED_LIMIT_VALUE_QUERY`（`query`・`query_ex` は `UnknownFeature`） → `Unsupported`・`NoApi`・根拠なし・値なし | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib residency_tests` |
+| `cap:RESIDENCY_SET`・`cap:RESIDENCY_LIMIT`・`cap:RESIDENCY_PRIORITY`・`cap:PAGEABLE_DEVICE_MEMORY`（`query_ex`・`query`） | `UNLISTED_FEATURE_QUERY`（`UnknownFeature`） → `Unsupported`・`NoApi`・根拠なし | 同上 |
