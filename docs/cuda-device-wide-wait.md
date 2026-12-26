@@ -22,7 +22,7 @@
 
 ## 試験
 
-`crates/contract/src/backend_cuda.rs` の `unfinished_sequences_lists_the_table_the_marks_and_the_due_writes_in_order` と、`#[ignore]` の `device_wide_device_tests` の 8 本。
+`crates/contract/src/backend_cuda.rs` の `unfinished_sequences_lists_the_table_the_marks_and_the_due_writes_in_order` と、`#[ignore]` の `device_wide_device_tests` の 10 本。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib unfinished_sequences

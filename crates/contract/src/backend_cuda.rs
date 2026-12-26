@@ -27010,27 +27010,112 @@ mod device_wide_device_tests {
         });
     }
 
-    /// 呼び出しの先頭の回収で失敗が分かった投入も、`Complete` に数えず `Lost` を返す。
+    /// 解放を保留したバッファに書く投入を門で止め、回収で失敗させる準備をした device と、その印。
+    fn held_failing_submission() -> (CudaDevice, SubmitToken) {
+        let d = open();
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffer = d.allocate(64, usage).expect("allocate");
+        assert_eq!(d.arm_gate(), Ok(()));
+        let mut encoder = d.create_encoder();
+        assert_eq!(d.clear_buffer(&mut encoder, &buffer, 0, 64), Ok(()));
+        let token = d.submit(encoder, &[]).expect("submit");
+        // 保留があると、呼び出しの先頭の `release_finished` が回収する。
+        d.free(buffer);
+        d.injection.arm(
+            "cuEventQuery",
+            cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
+        );
+        (d, token)
+    }
+
+    /// 呼び出しの先頭の回収で失敗が分かった投入も、`Complete` に数えず `Lost` を返す。回収の済んだ後の呼び出しには出ない。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn a_failure_found_by_the_first_reclaim_is_lost() {
         within(|| {
-            let d = open();
-            let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
-            let buffer = d.allocate(64, usage).expect("allocate");
-            assert_eq!(d.arm_gate(), Ok(()));
-            let mut encoder = d.create_encoder();
-            assert_eq!(d.clear_buffer(&mut encoder, &buffer, 0, 64), Ok(()));
-            d.submit(encoder, &[]).expect("submit");
-            // 保留があると、`poll_device` の先頭の `release_finished` が回収する。
-            d.free(buffer);
-            d.injection.arm(
-                "cuEventQuery",
-                cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
-            );
+            let (d, _) = held_failing_submission();
             assert_eq!(d.poll_device(), CompletionStateEx::Lost);
             assert_eq!(unfinished(&d), Vec::<u64>::new());
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            for timeout in TIMEOUTS {
+                assert_eq!(d.wait_device(timeout), Ok(()), "{timeout:?}");
+            }
             assert_eq!(d.open_gate(), Ok(()));
+        });
+    }
+
+    /// `wait_device` は、呼び出しの先頭の回収で失敗が分かった投入の値を `wait_blocking` と同じ値で返す。次の呼び出しには出ない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_wait_returns_the_failure_found_by_its_first_reclaim() {
+        within(|| {
+            for timeout in TIMEOUTS {
+                let (d, token) = held_failing_submission();
+                let failed = d.wait_device(timeout);
+                assert!(
+                    matches!(failed, Err(ContractError::BackendFailure { .. })),
+                    "{timeout:?} {failed:?}"
+                );
+                assert_eq!(d.wait_blocking(token, None), failed, "{timeout:?}");
+                assert_eq!(d.wait_device(timeout), Ok(()), "{timeout:?}");
+                assert_eq!(d.open_gate(), Ok(()));
+            }
+        });
+    }
+
+    /// 登録した読み戻しと解放の保留を、`poll_device` と期限の無い `wait_device` が処理する。回収の前（対象がある）と
+    /// 後（対象が無い）の両方を通す。`wait_device` は戻る前に読み戻しを 1 回配る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn read_backs_and_held_buffers_are_handled_by_the_device_wide_calls() {
+        within(|| {
+            for (wait, reclaimed) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("wait={wait} reclaimed={reclaimed}");
+                let d = open();
+                let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+                let read = d.allocate(64, usage).expect("allocate");
+                let held = d.allocate(64, usage).expect("allocate");
+                d.upload(&read, 0, &[1u8; 64]).expect("upload");
+                assert_eq!(d.arm_gate(), Ok(()));
+                let mut encoder = d.create_encoder();
+                assert_eq!(d.clear_buffer(&mut encoder, &read, 0, 64), Ok(()));
+                assert_eq!(d.clear_buffer(&mut encoder, &held, 0, 64), Ok(()));
+                let token = d.submit(encoder, &[]).expect("submit");
+                let (sender, receiver) = mpsc::channel();
+                d.download_async(
+                    &read,
+                    0,
+                    64,
+                    Box::new(move |r| {
+                        let _ = sender.send(r);
+                    }),
+                );
+                d.free(held);
+                assert_eq!(d.pending_release_count(), Some(1), "{case}");
+                assert!(receiver.try_recv().is_err(), "{case}: called early");
+                assert_eq!(d.open_gate(), Ok(()));
+                settle(&d, token.sequence);
+                if reclaimed {
+                    drop(d.lock_observed());
+                    assert_eq!(unfinished(&d), Vec::<u64>::new(), "{case}");
+                }
+                let got = if wait {
+                    assert_eq!(d.wait_device(None), Ok(()), "{case}");
+                    receiver.try_recv().expect("delivered before the return")
+                } else {
+                    loop {
+                        assert_eq!(d.poll_device(), CompletionStateEx::Complete, "{case}");
+                        if let Ok(got) = receiver.try_recv() {
+                            break got;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                assert_eq!(got, Ok(vec![0u8; 64]), "{case}");
+                assert!(receiver.try_recv().is_err(), "{case}: called twice");
+                assert_eq!(d.pending_release_count(), Some(0), "{case}");
+                d.free(read);
+            }
         });
     }
 
