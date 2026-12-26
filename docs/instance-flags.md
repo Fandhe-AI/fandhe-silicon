@@ -139,11 +139,11 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `limits_downlevel_and_formats_do_not_depend_on_flags` | 3 通りの旗で、`limits`・上限と downlevel と形式の一覧と各鍵・`TextureFormat::all()` ごとの形式の能力が包んだ値と同じ |
 | `strict_rejects_requirements_outside_the_set` | 集合の外の 61 の鍵への要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`）。集合の内の要求は通る。内外が混ざる列では最初の外の鍵が返る |
 | `already_unsupported_keys_become_not_supported` | 元の答えが理由 `NoApi` の鍵で、`STRICT` ありのとき集合の外は理由 `NotSupported` になり、集合の内は `NoApi` のまま。旗なしではどちらも `NoApi` |
-| `strict_gates_every_extension_key` | 公開の 9 つの鍵の一覧を重なりを除いてつないだ 152 件（`cap:` が 145、`feature:SUBGROUP.` が 7）が、`STRICT` ありで `query`・`query_ex`・`query_entries` とも絞られる |
-| `extension_keys_follow_the_inner_without_strict` | 旗なしと、`STRICT` を除いた 7 つの旗で、152 件の `query`・`query_ex`・`query_entries` が包んだ値と同じ |
+| `strict_gates_every_extension_key` | 公開の 10 の鍵の一覧を重なりを除いてつないだ 156 件（`cap:` が 149、`feature:SUBGROUP.` が 7）が、`STRICT` ありで `query`・`query_ex`・`query_entries` とも絞られる |
+| `extension_keys_follow_the_inner_without_strict` | 旗なしと、`STRICT` を除いた 7 つの旗で、156 件の `query`・`query_ex`・`query_entries` が包んだ値と同じ |
 | `strict_keeps_surface_and_texture_usage_keys` | `STRICT` ありでも、`FEATURE_SURFACE` とテクスチャの 3 つの鍵が包んだ値と同じ |
 | `strict_does_not_change_texture_creation_checks` | 描画先・一時的な描画先・標本の数 4 の記述子で、`validate_texture_capabilities` の結果が旗の有無で等しい。テクスチャの 3 つの鍵を順に `NoApi` にした表でも等しい |
-| `strict_rejects_requirements_on_extension_keys` | 152 件の鍵への段階 `S1` の要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`） |
+| `strict_rejects_requirements_on_extension_keys` | 156 件の鍵への段階 `S1` の要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`） |
 
 ## 確かめ方
 
