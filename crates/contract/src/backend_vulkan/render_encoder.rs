@@ -907,13 +907,15 @@ mod tests {
 mod device_tests {
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::execution::CommandQueue;
     use fandhe_silicon_core::graphics::{CompareFunction, DepthFormat, GraphicsOps, PixelFormat};
     use fandhe_silicon_core::memory::MemoryOps;
 
     use super::super::compute::pipeline_device_tests::create as create_compute;
-    use super::super::open_device;
     use super::super::render_pipeline::render_pipeline_device_tests::admitted_render;
+    use super::super::{GroupState, open_device};
     use super::*;
+    use std::time::{Duration, Instant};
 
     const CLEAR: [f32; 4] = [1.0, 0.0, 0.5, 0.25];
 
@@ -1438,6 +1440,72 @@ mod device_tests {
         );
         drop(second);
         assert_eq!(device.draw(&mut first, &plain, last, 3), Ok(()));
+    }
+
+    /// 上限に当たったときの回収が `vkGetFenceStatus` の `VK_ERROR_DEVICE_LOST` を観測したら、`draw` は `DeviceLost` を返す。
+    ///
+    /// 最初のロストの照らしも fence の状態を取得するので、結果の差し込みは照らしを過ぎてから入れる。別のスレッドが記録先の表の錠を
+    /// 持つ間に `draw` を呼び、照らしの後のその錠で待たせてから差し込んで放す。照らしが差し込みを見た場合は投入が表に残るので、
+    /// 最後の照らしで失敗する。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_loss_seen_by_the_capacity_reclaim_returns_device_lost() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let buffers: Vec<_> = (0..=RENDER_DESC_SET_CAPACITY)
+            .map(|_| vertices(&device, BufferUsage::STORAGE))
+            .collect();
+        let (over, within) = buffers.split_last().expect("buffers");
+        for buffer in within {
+            assert_eq!(device.draw(&mut encoder, &plain, buffer, 3), Ok(()));
+        }
+        // 終わりを確かめていない投入を 1 件作り、fence が signaled になるまで回収せずに待つ。
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        let start = Instant::now();
+        loop {
+            let state = device.lock_submit();
+            let submitted = &state.submissions.pending[&token.sequence];
+            if device.classify(submitted) == GroupState::Completed {
+                break;
+            }
+            drop(state);
+            assert!(start.elapsed() < Duration::from_secs(30), "not completed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // `VulkanDevice` はスレッドをまたげないので、別のスレッドには記録先の表と差し込みの表だけを渡す。
+        let (renders, injected) = (&*device.renders, &device.injected_results);
+        let result = std::thread::scope(|scope| {
+            let (held, holding) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let guard = renders.lock();
+                held.send(()).expect("send");
+                std::thread::sleep(Duration::from_millis(200));
+                injected
+                    .lock()
+                    .unwrap()
+                    .insert("get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+                drop(guard);
+            });
+            holding.recv().expect("recv");
+            device.draw(&mut encoder, &plain, over, 3)
+        });
+        assert_eq!(
+            result,
+            Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            })
+        );
+        assert_eq!(draws(&device, &encoder).len(), within.len());
+        // 投入を表から外すのは回収だけ。
+        assert!(
+            !device
+                .lock_submit()
+                .submissions
+                .pending
+                .contains_key(&token.sequence)
+        );
     }
 
     #[cfg(feature = "fault-injection")]
