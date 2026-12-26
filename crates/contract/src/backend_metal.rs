@@ -12802,6 +12802,14 @@ mod render_custom_port_tests {
             Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
         }
 
+        fn allocate_transient(
+            &self,
+            byte_len: u64,
+            usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            self.allocate(byte_len, usage)
+        }
+
         fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
             Ok(())
         }
@@ -22362,6 +22370,14 @@ mod imp {
                 Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
             }
 
+            fn allocate_transient(
+                &self,
+                byte_len: u64,
+                usage: BufferUsage,
+            ) -> Result<BufferHandle, ContractError> {
+                self.allocate(byte_len, usage)
+            }
+
             fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
                 Ok(())
             }
@@ -30881,6 +30897,18 @@ mod imp {
             Ok(BufferHandle::__backend_new(
                 generation, id, self.id, byte_len, usage,
             ))
+        }
+
+        /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+        fn allocate_transient(
+            &self,
+            _byte_len: u64,
+            _usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "allocate_transient",
+                backend: BACKEND,
+            })
         }
 
         /// `bytes` を `dst` の `dst_offset` から書き込む。範囲の検査に当たると、バッファの内容を変えずに返す。

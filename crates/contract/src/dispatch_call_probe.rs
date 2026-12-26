@@ -454,6 +454,18 @@ impl MemoryOps for CallProbe {
         Ok(buffer)
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let buffer = self.inner.memory().allocate_transient(byte_len, usage)?;
+        self.push(Call::Allocate {
+            id: buffer.__backend_id(),
+        });
+        Ok(buffer)
+    }
+
     fn upload(
         &self,
         dst: &BufferHandle,

@@ -729,6 +729,10 @@ name = "stub_device_memory_destroy"
 required-features = ["test-support"]
 
 [[test]]
+name = "stub_device_memory_transient"
+required-features = ["test-support"]
+
+[[test]]
 name = "dry_run_dispatch"
 required-features = ["test-support"]
 
