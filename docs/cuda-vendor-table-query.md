@@ -37,7 +37,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 鍵 | 資料 | 版 | 節 | 資料が書くこと |
 | -- | ---- | -- | -- | -------------- |
-| `FEATURE_IMMEDIATES` | [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html) | 12.6 | 14.5.10.3 Function Parameters | カーネルの仮引数は定数メモリで device に渡る。大きさの上限は Volta 以降と、それより前の世代で違う |
+| `FEATURE_IMMEDIATES` | [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html) | 12.6 | 14.5.10, Function Parameters | カーネルの仮引数は定数メモリで device に渡る。大きさの上限は Volta 以降と、それより前の世代で違う |
 | `FEATURE_MEMORY_DECORATION_VOLATILE` | [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) | 9.5 | 8 Memory Consistency Model | volatile の操作は、整合性の要件を破るコンパイラの最適化を抑える |
 
 `FEATURE_IMMEDIATES` の操作は `dispatch_ex` の定数（`ConstantBinding`）で、カーネルの引数として渡る（[cuda-dispatch-record](cuda-dispatch-record.md)）。
