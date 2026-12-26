@@ -687,8 +687,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 }
 
-/// 記述子セットの確保と書き込みの呼び出し。
-trait DescriptorSetCalls {
+/// compute と描画の記述子セットの確保と書き込みの呼び出し。
+pub(super) trait DescriptorSetCalls {
     fn allocate_set(
         &self,
         pool: vk::DescriptorPool,
@@ -708,8 +708,9 @@ impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
             .descriptor_pool(pool)
             .set_layouts(&set_layouts);
         // SAFETY: `device` は開いている device で、`pool` と `set_layout` はパイプラインの表の同じ 1 件の生きている値。
-        // `pool` の外部同期は、呼ぶ側が握るパイプラインの表の錠が担う。1 つの pool から確保するのは
-        // `DESC_SET_POOL_CAPACITY` 個まで（`DescriptorSets::take` が照らす）。`info` と配列は呼び出しの間だけ生きる局所の値。
+        // `pool` の外部同期は、呼ぶ側が握るパイプラインの表の錠が担う。1 つの pool から確保するのは、作成に渡した `maxSets` 個まで
+        // （compute は `DescriptorSets::take` が `DESC_SET_POOL_CAPACITY`、描画は `RenderPipelineObjects::take_target` が
+        // `RENDER_DESC_SET_CAPACITY` に照らす）。`info` と配列は呼び出しの間だけ生きる局所の値。
         let sets = unsafe { self.device.allocate_descriptor_sets(&info) }?;
         sets.into_iter().next().ok_or(vk::Result::ERROR_UNKNOWN)
     }
@@ -736,9 +737,10 @@ impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
             })
             .collect();
         // SAFETY: `set` はこの device のパイプラインの表の pool から確保した値で、終わっていない投入にも、同じ投入の
-        // 前の dispatch にも使われていない（`DescriptorSets::take` が照らす）。外部同期は表の錠が担う。番号は set layout に
-        // ある（記録の時点の照らし）。バッファは呼ぶ側がバッファの表の錠を握る間の生きているバッファで `STORAGE` の用途を
-        // 持つ。offset は長さより小さく整列の倍数、range は 1 以上の残りの長さで、`maxStorageBufferRange` 以下
+        // 前の dispatch・描画にも使われていない（`DescriptorSets::take`・`RenderPipelineObjects::take_target` が照らす）。
+        // 外部同期は表の錠が担う。番号は set layout にある（compute は記録の時点の照らし、描画は番号 0 だけで、生成の門が照らす）。
+        // バッファは呼ぶ側がバッファの表の錠を握る間の生きているバッファで `STORAGE` の用途を持つ。
+        // offset は長さより小さく整列の倍数、range は offset から末尾までの長さ（1 以上）で、`maxStorageBufferRange` 以下
         // （`max_buffer_bytes` がその値以下）。配列は呼び出しの間だけ生きる局所の値。
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
     }

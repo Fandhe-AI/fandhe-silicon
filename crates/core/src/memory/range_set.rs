@@ -58,6 +58,16 @@ fn foreign() -> ContractError {
     ContractError::InvalidArgument("range belongs to another table".to_string())
 }
 
+/// 整列が 0 でない 2 の冪かを照らす。
+fn check_alignment(alignment: u64) -> Result<(), ContractError> {
+    if !alignment.is_power_of_two() {
+        return Err(ContractError::InvalidArgument(format!(
+            "alignment must be a nonzero power of two: {alignment:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// 大きさと整列の引数を照らす。
 fn check_request(size: u64, alignment: u64) -> Result<(), ContractError> {
     if size == 0 {
@@ -65,11 +75,7 @@ fn check_request(size: u64, alignment: u64) -> Result<(), ContractError> {
             "allocation size must not be zero".to_string(),
         ));
     }
-    if alignment == 0 || !alignment.is_power_of_two() {
-        return Err(ContractError::InvalidArgument(format!(
-            "alignment must be a nonzero power of two: {alignment:?}"
-        )));
-    }
+    check_alignment(alignment)?;
     if size.checked_add(alignment - 1).is_none() {
         return Err(ContractError::InvalidArgument(format!(
             "allocation range overflows: size {size:?}, alignment {alignment:?}"
@@ -101,6 +107,73 @@ impl RangeSet {
                 .ok_or(ContractError::AllocationFailed {
                     requested_bytes: size,
                 })?;
+        Ok((self.insert_live(index, offset, size), offset))
+    }
+
+    /// `[offset, offset + size)` を取る（`FirstFit` の並びだけ）。誤りのときは並びを変えない。
+    ///
+    /// 並びに載っている範囲は、どの状態でも重なりとして断る。
+    pub(crate) fn allocate_at(
+        &mut self,
+        offset: u64,
+        size: u64,
+        alignment: u64,
+    ) -> Result<u64, ContractError> {
+        self.require_first_fit("placing at an offset")?;
+        check_request(size, alignment)?;
+        if !offset.is_multiple_of(alignment) {
+            return Err(ContractError::InvalidArgument(format!(
+                "offset {offset} is not a multiple of the alignment {alignment}"
+            )));
+        }
+        let Some(end) = offset.checked_add(size).filter(|e| *e <= self.capacity) else {
+            return Err(ContractError::InvalidArgument(format!(
+                "range at offset {offset} of size {size} does not fit in {} bytes",
+                self.capacity
+            )));
+        };
+        let index = self.entries.partition_point(|e| e.offset < offset);
+        let (before, after) = self.entries.split_at(index);
+        let free = before
+            .last()
+            .is_none_or(|e| e.end().is_some_and(|e| e <= offset))
+            && after.first().is_none_or(|e| end <= e.offset);
+        if !free {
+            return Err(ContractError::InvalidArgument(format!(
+                "range at offset {offset} of size {size} overlaps a range that is not free"
+            )));
+        }
+        Ok(self.insert_live(index, offset, size))
+    }
+
+    /// `alignment` の倍数に始まる、最も長い空きの大きさ（`FirstFit` の並びだけ）。無ければ 0。
+    pub(crate) fn largest_free(&self, alignment: u64) -> Result<u64, ContractError> {
+        self.require_first_fit("the largest free size")?;
+        check_alignment(alignment)?;
+        let starts = core::iter::once(Some(0)).chain(self.entries.iter().map(Entry::end));
+        let ends = self
+            .entries
+            .iter()
+            .map(|e| e.offset)
+            .chain(core::iter::once(self.capacity));
+        Ok(starts
+            .zip(ends)
+            .filter_map(|(start, end)| end.checked_sub(align_up(start?, alignment)?))
+            .max()
+            .unwrap_or(0))
+    }
+
+    fn require_first_fit(&self, what: &str) -> Result<(), ContractError> {
+        if self.order == ReturnOrder::FirstFit {
+            return Ok(());
+        }
+        Err(ContractError::InvalidArgument(format!(
+            "{what} requires the long-lived strategy"
+        )))
+    }
+
+    /// 生きている範囲を並びの `index` に足し、番号を返す。
+    fn insert_live(&mut self, index: usize, offset: u64, size: u64) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let entry = Entry {
@@ -114,7 +187,7 @@ impl RangeSet {
         } else {
             self.entries.insert(index, entry);
         }
-        Ok((id, offset))
+        id
     }
 
     /// `from` の状態の範囲を `to` へ進める。合う範囲が無いときは並びを変えない。
