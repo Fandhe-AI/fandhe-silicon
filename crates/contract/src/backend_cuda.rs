@@ -8033,7 +8033,9 @@ impl MemoryOps for CudaDevice {
                     });
                 };
                 table.next_slot = slot;
-                table.blocks.record_new(&self.counts, slot, byte_len);
+                table
+                    .blocks
+                    .record_new(&self.counts, slot, byte_len, byte_len);
                 buffers = table;
                 (slice, slot)
             }
