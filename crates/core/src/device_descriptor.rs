@@ -1,8 +1,8 @@
 //! device の記述子の型と、記述子の値の検査（TASK-1422 のポインタ）。
 //!
-//! `DeviceDescriptor` は、device で使う機能・上限の申告、実験機能の承諾、確保の方針のヒント、呼び出しの記録の指定を
-//! 1 つにまとめる。`DeviceRequest`（背後実装・プロファイル・所有形態）とは別の型で、既定値は、申告なし・承諾なし・
-//! `MemoryHints::Performance`・`Trace::Off`。
+//! `DeviceDescriptor` は、device で使う機能・上限の申告、実験機能の承諾、確保の方針のヒント、呼び出しの記録の指定、
+//! device のメモリを追い出してよいという指定を 1 つにまとめる。`DeviceRequest`（背後実装・プロファイル・所有形態）とは別の型で、既定値は、申告なし・承諾なし・
+//! `MemoryHints::Performance`・`Trace::Off`・追い出してよいとは頼まない。
 //!
 //! 背後実装は、下位の資源を作る前に `check_values` を呼び、値の誤りを `ContractError::InvalidArgument` で返す。
 //! 通ったら、adapter の能力の問合せを渡して `check_requirements` を呼び、申告が満たされないときは device を返さない。
@@ -17,6 +17,7 @@ use crate::limit_value::{
     XLIMIT_MIN_INTERSECTION_FUNCTION_STRIDE_ALIGNMENT, XLIMIT_MIN_TEXTURE_TO_BUFFER_COPY_ALIGNMENT,
     XLIMIT_SUBGROUP_MIN_SIZE,
 };
+use crate::memory::PAGEABLE_DEVICE_MEMORY;
 use crate::value_key::{
     LIMIT_MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT, LIMIT_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT, ValueKey,
 };
@@ -50,6 +51,7 @@ const SMALLER_IS_BETTER: [ValueKey; 5] = [
 /// assert!(!desc.experimental_features.is_enabled());
 /// assert_eq!(desc.memory_hints, MemoryHints::Performance);
 /// assert_eq!(desc.trace, Trace::Off);
+/// assert!(!desc.pageable_device_memory);
 ///
 /// desc.required_features.push(Requirement {
 ///     feature: FEATURE_TIMESTAMP_QUERY,
@@ -80,6 +82,11 @@ pub struct DeviceDescriptor {
     pub memory_hints: MemoryHints,
     /// 呼び出しの記録。既定は `Off`。
     pub trace: Trace,
+    /// device のメモリを追い出してよいと頼むか。既定は `false`（頼まない）。
+    ///
+    /// `true` なら、`check_requirements` が `PAGEABLE_DEVICE_MEMORY` を能力の問合せに当てる。
+    /// この鍵を `required_features` に入れても、この欄は変わらない。
+    pub pageable_device_memory: bool,
 }
 
 impl DeviceDescriptor {
@@ -134,6 +141,7 @@ impl DeviceDescriptor {
     /// 申告を能力の問合せに当て、満たさない最初の 1 件を返す。`check_values` を通った記述子に使う。
     ///
     /// 機能の申告を並びの順に `query` で照らし、全部が満たされた後に、上限の申告を並びの順に `query_value` で照らす。
+    /// 最後に、`pageable_device_memory` が `true` なら `PAGEABLE_DEVICE_MEMORY` を `S2` として `query` で照らす。`false` なら問い合わせない。
     /// 申告は、問合せの値も `limits()` の値も変えない。
     ///
     /// 上限の照らし方:
@@ -192,6 +200,7 @@ impl DeviceDescriptor {
     /// # Errors
     ///
     /// - 満たさない機能があれば `ContractError::CapabilityInsufficient`
+    /// - `pageable_device_memory` が `true` で、`PAGEABLE_DEVICE_MEMORY` が `S2` に届かなければ `ContractError::CapabilityInsufficient`
     /// - 満たさない上限があれば `ContractError::LimitInsufficient`
     /// - 上限の申告の値の形が adapter の値の形と違うとき、adapter の値が小数のとき、
     ///   `xlimit:subgroup_min_size` を申告したときは `ContractError::InvalidArgument`
@@ -202,6 +211,15 @@ impl DeviceDescriptor {
         check_requirements(caps, &self.required_features)?;
         for (limit, required) in &self.required_limits {
             check_limit(caps, *limit, *required)?;
+        }
+        if self.pageable_device_memory {
+            check_requirements(
+                caps,
+                &[Requirement {
+                    feature: PAGEABLE_DEVICE_MEMORY,
+                    required: CapabilityLevel::S2,
+                }],
+            )?;
         }
         Ok(())
     }

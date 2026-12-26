@@ -20,6 +20,7 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::LIMIT_CAPABILITY_KEYS;
+use fandhe_silicon_core::memory::RESIDENCY_CAPABILITY_KEYS;
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::pipeline_compile_info::PIPELINE_COMPILE_INFO_KEYS;
 use fandhe_silicon_core::strict_gate::{
@@ -342,7 +343,7 @@ fn already_unsupported_keys_become_not_supported() {
     );
 }
 
-/// 公開の 9 つの鍵の一覧を、重なりを除いてつなぐ。
+/// 公開の 10 の鍵の一覧を、重なりを除いてつなぐ。
 fn extension_keys() -> Vec<FeatureId> {
     let lists = [
         CAPABILITY_EXTENSION_KEYS,
@@ -352,6 +353,7 @@ fn extension_keys() -> Vec<FeatureId> {
         LIMIT_CAPABILITY_KEYS,
         OUT_OF_BOUNDS_ACCESS_KEYS,
         PIPELINE_COMPILE_INFO_KEYS,
+        RESIDENCY_CAPABILITY_KEYS,
         SAMPLER_EXTENSION_KEYS,
         TEXTURE_EXTENSION_KEYS,
     ];
@@ -394,9 +396,9 @@ fn assert_entries_and_answers_as_inner<C: Capabilities>(
 #[test]
 fn strict_gates_every_extension_key() {
     let keys = extension_keys();
-    assert_eq!(keys.len(), 152);
+    assert_eq!(keys.len(), 156);
     let count = |prefix: &str| keys.iter().filter(|k| k.0.starts_with(prefix)).count();
-    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (145, 7));
+    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (149, 7));
     assert_all_gated(&StrictFeatureGate::new(open_table(), STRICT), &keys);
     assert_all_gated(&StrictFeatureGate::new(stub(), STRICT), &keys);
 }

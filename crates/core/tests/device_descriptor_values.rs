@@ -43,6 +43,7 @@ fn the_default_declares_nothing_and_passes() {
     assert_eq!(desc.experimental_features, ExperimentalFeatures::disabled());
     assert_eq!(desc.memory_hints, MemoryHints::Performance);
     assert_eq!(desc.trace, Trace::Off);
+    assert!(!desc.pageable_device_memory);
     assert_eq!(desc.check_values(), Ok(()));
 }
 
