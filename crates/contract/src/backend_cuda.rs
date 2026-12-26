@@ -8489,6 +8489,22 @@ impl ComputeOps for CudaDevice {
         )
     }
 
+    /// 共有メモリの上限の宣言は使えない。ロストの照らしの後、引数を読まずに `CapabilityInsufficient` を返す。
+    fn create_pipeline_with_group_memory(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+        _max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.check_not_lost()?;
+        fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
+        Err(ContractError::Unsupported {
+            op: "create_pipeline_with_group_memory",
+            backend: BACKEND,
+        })
+    }
+
     /// `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
     /// `cuda_cache_key` に渡す。パイプラインは作らない。
     /// NVRTC の版を保持していない device の `CudaC`・`CudaCWithOptions` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
@@ -9086,6 +9102,36 @@ impl CommandQueue for CudaDevice {
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
+    }
+
+    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+        consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if !attributes.kinds().is_empty() {
+            return Err(ContractError::Unsupported {
+                op: "dispatch_with_attributes",
+                backend: BACKEND,
+            });
+        }
+        self.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
     }
 }
 

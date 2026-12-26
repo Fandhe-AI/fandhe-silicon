@@ -1,0 +1,53 @@
+# 起動に付ける属性と共有メモリの上限の宣言（TASK-2066）の所在と本リポの現状
+
+TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+能力の鍵・device の値・パイプラインに依る値は [compute-extension-capability](compute-extension-capability.md) にある。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2066。ポインタのみ）。
+
+## 所在
+
+| 口 | ファイル | 内容 |
+| -- | -------- | ---- |
+| `LaunchAttributes` | `crates/core/src/launch_attributes.rs` | 1 回の起動に付ける属性の組。cluster の大きさと協調起動を持つ。値の検査はしない |
+| `launch_attribute_feature`・`check_launch_attribute_kinds`・`check_group_memory_opt_in` | 同上 | 属性の種類が要る能力の鍵と、使えるかの照らし |
+| `check_cluster_size`・`check_cooperative_groups` | 同上 | 値の照らし。device に触らない |
+| `CommandQueue::dispatch_with_attributes` | `crates/core/src/execution/submit.rs` | `dispatch_ex` の引数に属性の組を足した記録。既定の本体つき |
+| `ComputeOps::create_pipeline_with_group_memory` | `crates/core/src/execution/compute.rs` | 動的な共有メモリの上限を宣言する作成。既定の本体つき |
+
+## 断りの値
+
+| 条件 | 値 |
+| ---- | -- |
+| 能力の鍵がある属性・宣言で、鍵の段階が `S1` に届かない | `CapabilityInsufficient`（鍵・`S1`・実際の段階） |
+| 能力の鍵が無い属性 | `Unsupported` |
+| 属性の値の誤り | `InvalidArgument` |
+| 属性を付けて流す操作を持たない背後実装に、属性を指定した | `Unsupported` |
+
+- 何も指定しない組は `dispatch_ex` と同じ記録になる
+- 種類は `LaunchAttributeKind` の宣言の順に照らし、最初に当たった 1 件を返す
+- cluster の大きさは、0 の軸、グループ数がその軸の倍数か、3 軸の積が上限以下か、の順に照らす。積の溢れは上限の超過と同じに扱う
+
+## 包む型
+
+- 失敗の配達の層は、2 つの操作をそのまま中へ渡し、失敗を 1 回だけ写す。`STRICT_WEBGPU_COMPLIANCE` の device では、鍵のある種類と宣言を断る
+- 検査の層は、`dispatch_ex` と同じ照らしの後に中へ渡す
+
+## 背後実装の返し
+
+| 背後実装 | `dispatch_with_attributes` | `create_pipeline_with_group_memory` |
+| -------- | -------------------------- | ----------------------------------- |
+| Metal・Vulkan・CUDA | ロストの照らしの後、属性があれば `Unsupported`、無ければ `dispatch_ex` | ロストの照らしの後、`CapabilityInsufficient` |
+
+## 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --test launch_attributes
+cargo test -p fandhe-silicon-core --doc -- launch_attributes::
+cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support
+```
+
+最後の 1 つの試験は device が要るので `#[ignore]` を付けてある。

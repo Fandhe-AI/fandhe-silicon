@@ -5553,6 +5553,33 @@ impl CommandQueue for VulkanDevice {
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
     }
+
+    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+        consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if !attributes.kinds().is_empty() {
+            return Err(unsupported("dispatch_with_attributes"));
+        }
+        self.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
 }
 
 /// `poll` の本体。
