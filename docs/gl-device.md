@@ -49,6 +49,22 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
 
+## 完了の条件の確かめ（TASK-2607 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `ef252d2193d7c5de3c21322d85ce59dc33b6429b`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4・2/4・3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `72b7808b`（#23115）・`075eb674`（#23123）・`a88d74d0`（#23141）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験 2 つ（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 175 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | この頁の context の順番の表と device の表の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::context`、同じ組の `--lib backend_gl::device`、`--features backend-gl,graphics` の組の `--lib backend_gl::device` | どれも終了コード 0、0 failed。順に 6 passed・10 passed・11 passed。`a_graphics_request_opens_with_the_feature` は 3 つ目の出力にある。表の試験がすべて出力にあり、ok |
+| 4 | 口を実装する型が試験のビルドにだけ在ることと、GL を数えないことの試験 | `git grep -n 'MarkSource for' <時点のコミット> -- crates`、`git grep -n -A1 'cfg(test)' <時点のコミット> -- crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/context.rs`、`cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib build_backends::tests::gl_is_never_enabled` | 実装は 3 件。`context.rs` の 2 件は `#[cfg(test)]` の付いた `tests` の中、`simulation.rs` の 1 件は `#[cfg(test)]` で取り込む module の中。試験は終了コード 0、1 passed |
+| 5 | main の push の CI | `gh run view 51833550710 --json status,conclusion,headSha` と `git merge-base --is-ancestor a88d74d0 a88d74d0ff85bd59abaaba77ac7d452f0c89f61b` | run `51833550710`（headSha `a88d74d0ff85bd59abaaba77ac7d452f0c89f61b`）は completed / success。祖先の確かめは終了コード 0 |
+| 6 | 依存の記録が変わっていないこと | `git diff --name-only <squash>~1 <squash> -- Cargo.lock deps-approved.toml` を squash ごと | 3 つとも出力は空 |
+
+試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-adapter](gl-adapter.md)
