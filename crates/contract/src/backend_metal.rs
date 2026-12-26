@@ -21030,23 +21030,46 @@ fn check_native_buffer(byte_len: u64, facts: &NativeBufferFacts) -> Result<(), C
     Ok(())
 }
 
+/// 表のバッファの出どころ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug)]
+enum BufferOrigin {
+    /// `allocate` が Metal に作らせた。
+    Allocated,
+    /// 呼び出し元から取り込んだ。
+    #[cfg_attr(not(feature = "native-handles"), allow(dead_code))]
+    Imported,
+}
+
+/// 表から外したバッファの手放し方。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseTo {
+    /// 0 埋めして再利用の一覧へ回す（`free`）。
+    Pool,
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+    Native,
+}
+
 /// バッファを表から外すときの扱い。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetireDisposition {
-    /// 表の参照を落とすだけ。ゼロ化も再利用の一覧への回しもしない（取り込んだバッファ）。
+    /// 表の参照を落とすだけ。ゼロ化も再利用の一覧への回しもしない。
     DropReference,
-    /// ゼロ化して再利用の一覧へ回す（基盤が確保したバッファ）。
+    /// ゼロ化して再利用の一覧へ回す。
     ZeroAndPool,
+    /// ゼロ化せず、ネイティブの資源を手放す。
+    DropNative,
 }
 
-/// 取り込んだバッファかどうかから、解放のときの扱いを決める。
+/// 出どころと手放し方から、表から外すときの扱いを決める。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn retire_disposition(imported: bool) -> RetireDisposition {
-    if imported {
-        RetireDisposition::DropReference
-    } else {
-        RetireDisposition::ZeroAndPool
+fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition {
+    match (origin, to) {
+        (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
+        (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
+        (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
     }
 }
 
@@ -21328,9 +21351,20 @@ mod native_buffer_tests {
 
     // TASK-198 のポインタ。
     #[test]
-    fn retire_disposition_follows_the_imported_flag() {
-        assert_eq!(retire_disposition(true), RetireDisposition::DropReference);
-        assert_eq!(retire_disposition(false), RetireDisposition::ZeroAndPool);
+    fn retire_disposition_follows_the_origin_and_the_request() {
+        use {BufferOrigin as O, ReleaseTo as To, RetireDisposition as D};
+        for (origin, to, expected) in [
+            (O::Imported, To::Pool, D::DropReference),
+            (O::Imported, To::Native, D::DropReference),
+            (O::Allocated, To::Pool, D::ZeroAndPool),
+            (O::Allocated, To::Native, D::DropNative),
+        ] {
+            assert_eq!(
+                retire_disposition(&origin, to),
+                expected,
+                "{origin:?} {to:?}"
+            );
+        }
     }
 
     // TASK-198 のポインタ。
@@ -21434,15 +21468,15 @@ mod imp {
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
-        BufState, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord, GroupState,
-        OpenEncoders, PendingReleases, PipelineReflection, RecordSegment, RecordedBinding,
-        RecordedBuffer, ReflectedDataType, SizePool, Submissions, TransferEntry, TransferOperand,
-        TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
-        check_dispatch_args, check_handle_record, check_layout_matches_declared,
-        check_prechecked_record, check_recorded_buffers, check_recorded_transfers,
-        check_reflected_operands, check_required_function_constants, check_token_owner,
-        check_unique_slots, classify_pipeline_input, classify_reflected_buffer, compile_plan,
-        drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
+        BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
+        GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
+        RecordedBinding, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
+        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        check_declared_operands, check_dispatch_args, check_handle_record,
+        check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
+        check_recorded_transfers, check_reflected_operands, check_required_function_constants,
+        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
+        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
         needs_specialization, observe_buffer, precheck_submit, precheck_submit_many,
         prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
     };
@@ -21962,7 +21996,7 @@ mod imp {
                     in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
-                    imported: true,
+                    origin: BufferOrigin::Imported,
                 },
             );
             Ok(id)
@@ -23572,15 +23606,6 @@ mod imp {
         Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
-    /// 表から外したバッファの手放し方。
-    #[derive(Clone, Copy)]
-    enum ReleaseTo {
-        /// 0 埋めして再利用の一覧へ回す（`free`）。
-        Pool,
-        /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
-        Native,
-    }
-
     /// device が持つバッファの 1 本。
     struct BufferEntry {
         /// Metal のバッファ。`free` で表から外すまで device が保持する。
@@ -23598,8 +23623,8 @@ mod imp {
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
         allocation_len: u64,
-        /// 呼び出し元から取り込んだバッファか。真なら解放でゼロ化も再利用の一覧への回しもせず、表の参照だけを落とす。
-        imported: bool,
+        /// 出どころ。解放のときの扱いは、これと `ReleaseTo` から `retire_disposition` が決める。
+        origin: BufferOrigin,
     }
 
     /// device のバッファの表。識別子は device ごとに 1 から払い出す。
@@ -26024,16 +26049,19 @@ mod imp {
             self.open.lock().len()
         }
 
+        /// 表から外したバッファを、出どころと手放し方のとおりに手放す。どの錠も持たない所から呼ぶ。
+        fn let_go(&self, entry: BufferEntry, to: ReleaseTo) {
+            match super::retire_disposition(&entry.origin, to) {
+                super::RetireDisposition::DropReference => drop(entry),
+                super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
+                super::RetireDisposition::DropNative => self.drop_native(entry),
+            }
+        }
+
         /// 表から外したバッファを全バイト 0 にしてから再利用の一覧へ回す。受け入れられなかったものは解放する。
         ///
-        /// 取り込んだバッファは参照を落とすだけで、ゼロ化も一覧への回しもしない。
         /// どの錠も持たない所から呼ぶ（一覧の検査と入れる処理が、表の錠を取り直す）。
         fn retire_entry(&self, entry: BufferEntry) {
-            if super::retire_disposition(entry.imported) == super::RetireDisposition::DropReference
-            {
-                drop(entry);
-                return;
-            }
             // 一覧の分類は、ハンドルの申告ではなく Metal のバッファの実際の長さで決める。
             let Ok(byte_len) = u64::try_from(entry.buffer.length()) else {
                 return;
@@ -26052,7 +26080,7 @@ mod imp {
                         in_flight,
                         usage,
                         allocation_len,
-                        imported,
+                        origin,
                     } = entry;
                     self.lock_buffers()
                         .pool
@@ -26064,7 +26092,7 @@ mod imp {
                             in_flight,
                             usage,
                             allocation_len,
-                            imported,
+                            origin,
                         })
                 },
             );
@@ -26075,7 +26103,7 @@ mod imp {
 
         /// 表と一覧から外したバッファのネイティブの資源を手放し、台帳から外す。
         ///
-        /// 錠を持たずに呼ぶ。Metal のバッファの解放を錠の中で行わない。取り込んだバッファは台帳に無いので、参照を落とすだけになる。
+        /// 錠を持たずに呼ぶ。Metal のバッファの解放を錠の中で行わない。
         fn drop_native(&self, entry: BufferEntry) {
             let slot = entry.slot;
             drop(entry);
@@ -26101,10 +26129,7 @@ mod imp {
                 })
             };
             for (entry, to) in finished {
-                match to {
-                    ReleaseTo::Pool => self.retire_entry(entry),
-                    ReleaseTo::Native => self.drop_native(entry),
-                }
+                self.let_go(entry, to);
             }
             let released = {
                 let mut sets = self.lock_query_sets();
@@ -30891,7 +30916,7 @@ mod imp {
                     in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
-                    imported: false,
+                    origin: BufferOrigin::Allocated,
                 },
             );
             Ok(BufferHandle::__backend_new(
@@ -31180,7 +31205,7 @@ mod imp {
                     return;
                 };
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
-                if !entry.imported {
+                if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
                 }
                 buffers.resolves.release(buffer.__backend_id());
@@ -31201,12 +31226,9 @@ mod imp {
                     (Some(entry), cancelled)
                 }
             };
+            // どの錠も持たずに、ここで手放す。
             if let Some(entry) = entry {
-                match to {
-                    ReleaseTo::Pool => self.retire_entry(entry),
-                    // どの錠も持たずに、ネイティブの資源をここで手放す。
-                    ReleaseTo::Native => self.drop_native(entry),
-                }
+                self.let_go(entry, to);
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
                 std::panic::resume_unwind(payload);
