@@ -59,10 +59,9 @@ pub(super) struct EncoderRequest<'a> {
 
 /// 記録先が指す描画先。描画先は寿命を延ばさないので、使う側は表をもう一度引く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-struct RecordedTarget {
-    id: u64,
-    generation: u64,
+pub(super) struct RecordedTarget {
+    pub(super) id: u64,
+    pub(super) generation: u64,
 }
 
 impl RecordedTarget {
@@ -76,30 +75,35 @@ impl RecordedTarget {
 
 /// 記録先 1 つの内容。`depth` の設定は、作成で照らした時点の写し。
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
-struct RenderRecord {
-    color: RecordedTarget,
+pub(super) struct RenderRecord {
+    pub(super) color: RecordedTarget,
     /// 色の描画先の `vk::Format` の値。
     color_format: i32,
-    clear_color: [f32; 4],
-    depth: Option<(RecordedTarget, DepthConfig)>,
+    pub(super) clear_color: [f32; 4],
+    pub(super) depth: Option<(RecordedTarget, DepthConfig)>,
 }
 
 /// 頂点の段の定数を連結したもの。先頭の `len` バイトだけが値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DrawConstants {
+pub(super) struct DrawConstants {
     bytes: [u8; CONSTANT_STORAGE],
     len: usize,
 }
 
+impl DrawConstants {
+    /// 値の部分。`len` は配列以下なので、全体へは落ちない。
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&self.bytes)
+    }
+}
+
 /// 記録した描画 1 回分。インデックスなし。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-struct DrawRecord {
-    pipeline: u64,
-    vertex_buffer: RecordedBuffer,
-    vertex_count: u32,
-    constants: DrawConstants,
+pub(super) struct DrawRecord {
+    pub(super) pipeline: u64,
+    pub(super) vertex_buffer: RecordedBuffer,
+    pub(super) vertex_count: u32,
+    pub(super) constants: DrawConstants,
 }
 
 /// 開いている記録先 1 つ。
@@ -174,13 +178,16 @@ impl RenderTable {
 }
 
 /// 表に無い値を表す値。`kind` はハンドルの型の名前。
-fn unknown(op: &str, kind: &str) -> ContractError {
+pub(super) fn unknown(op: &str, kind: &str) -> ContractError {
     ContractError::InvalidArgument(format!("{op}: {kind} is not in this device's table"))
 }
 
 /// 定数を `slot` の昇順に並べて連結する。渡した順に 1 件ずつ、`slot` が上限を超える、頂点バッファの番号、前の件と同じ、
 /// 長さ 0、長さが 4 の倍数でない、の順に照らし、次に長さの合計が push constant の大きさを超えないことを照らす。
-fn join_constants(op: &str, constants: &[(u32, &[u8])]) -> Result<DrawConstants, ContractError> {
+pub(super) fn join_constants(
+    op: &str,
+    constants: &[(u32, &[u8])],
+) -> Result<DrawConstants, ContractError> {
     let invalid = |cause: String| ContractError::InvalidArgument(format!("{op}: {cause}"));
     let mut seen = BTreeSet::new();
     for &(slot, bytes) in constants {
@@ -281,6 +288,16 @@ impl OpenRenderEncoders {
     /// 表の錠を取る。poison されていても中身を使う。
     fn lock(&self) -> MutexGuard<'_, RenderTable> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 記録先 `id` の内容を返し、描画の列を取り出す。無ければ `None`。
+    ///
+    /// 項目と、上限に数える組は、記録先が破棄されるまで残す（投入の番号を付け終えるまで、ほかの記録先の描画がセットの上限を
+    /// 超えないようにする）。
+    pub(super) fn recorded(&self, id: u64) -> Option<(RenderRecord, Vec<DrawRecord>)> {
+        let mut table = self.lock();
+        let entry = table.map.get_mut(&id)?;
+        Some((entry.record, std::mem::take(&mut entry.draws)))
     }
 
     /// 内容を表に入れ、破棄で項目を外す記録先を返す。識別子が尽きたら `None` で、表を変えない。
@@ -1088,7 +1105,7 @@ mod device_tests {
         assert_eq!(device.renders.lock().map.len(), 1);
     }
 
-    /// 記録先は描画先の寿命を延ばさない。記録先を残したまま描画先と device を破棄でき、投入に渡した記録先は表に残らない。
+    /// 記録先は描画先の寿命を延ばさない。記録先を残したまま描画先と device を破棄でき、破棄した描画先の記録先は投入できない。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn an_open_encoder_does_not_keep_its_target() {
@@ -1102,7 +1119,9 @@ mod device_tests {
         assert_eq!(record(&device, &encoder).map(|r| r.color), Some(recorded));
         assert_eq!(
             device.submit_render(encoder, &[]).err(),
-            Some(super::super::unsupported("submit_render"))
+            Some(ContractError::InvalidArgument(
+                "submit_render: a recorded render target was destroyed before submit".into()
+            ))
         );
         assert!(device.renders.lock().map.is_empty());
         let left = device.create_render_encoder(&color(&device));
