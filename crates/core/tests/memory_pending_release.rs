@@ -4,6 +4,10 @@
 //! 試験用の実装はこのファイルの中だけにあり、公開 API ではない。
 //! feature なしで、公開のパスだけを使う。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -89,6 +93,8 @@ macro_rules! stub_required_methods {
         fn free(&self, _buffer: BufferHandle) {}
 
         fn destroy(&self, _buffer: BufferHandle) {}
+
+        residency_ops_stub!();
     };
 }
 

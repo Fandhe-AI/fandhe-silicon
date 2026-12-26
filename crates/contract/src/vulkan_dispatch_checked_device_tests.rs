@@ -57,6 +57,17 @@ impl CommandQueue for CountingQueue<'_> {
         self.inner.submit_many(commands, after, wait)
     }
 
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.inner
+            .submit_with_residency_sets(commands, after, wait, residency_sets)
+    }
+
     fn poll(&self, token: SubmitToken) -> CompletionState {
         self.inner.poll(token)
     }
@@ -341,6 +352,22 @@ mod pure_tests {
             _w: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
             Ok(SubmitToken::__backend_new(0, 0, 0))
+        }
+
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if residency_sets.is_empty() {
+                return self.submit_many(commands, after, wait);
+            }
+            Err(ContractError::Unsupported {
+                op: "submit_with_residency_sets",
+                backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+            })
         }
         fn poll(&self, _t: SubmitToken) -> CompletionState {
             CompletionState::Complete

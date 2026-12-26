@@ -6,6 +6,13 @@
 //! 既定の `textures()` が `None` であること（TASK-150 の 3/4。DEV-153 のポインタ）。
 //! 背後実装向けの `__backend_next_device_id` が、スレッドをまたいでも重ならず 0 を返さないこと（スレッドを作るので native だけで流す）。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
@@ -94,6 +101,8 @@ impl MemoryOps for DummyMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。
@@ -136,6 +145,8 @@ impl CommandQueue for DummyQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

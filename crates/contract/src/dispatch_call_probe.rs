@@ -526,6 +526,51 @@ impl MemoryOps for CallProbe {
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
     }
+
+    fn create_residency_set(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
+        self.inner.memory().create_residency_set()
+    }
+
+    fn residency_set_add(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.inner.memory().residency_set_add(set, buffer)
+    }
+
+    fn residency_set_remove(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.inner.memory().residency_set_remove(set, buffer)
+    }
+
+    fn residency_set_commit(
+        &self,
+        set: &fandhe_silicon_core::memory::ResidencySetHandle,
+    ) -> Result<(), ContractError> {
+        self.inner.memory().residency_set_commit(set)
+    }
+
+    fn release_residency_set(&self, set: fandhe_silicon_core::memory::ResidencySetHandle) {
+        self.inner.memory().release_residency_set(set)
+    }
+
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: fandhe_silicon_core::memory::ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        self.inner.memory().set_residency_priority(buffer, priority)
+    }
+
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
+        self.inner.memory().set_residency_limit(byte_len)
+    }
 }
 
 impl CommandQueue for CallProbe {
@@ -548,6 +593,21 @@ impl CommandQueue for CallProbe {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         self.submitted(self.inner.queue().submit_many(commands, after, wait))
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.submitted(self.inner.queue().submit_with_residency_sets(
+            commands,
+            after,
+            wait,
+            residency_sets,
+        ))
     }
 
     fn submit_ex(

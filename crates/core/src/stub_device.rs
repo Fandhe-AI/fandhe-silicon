@@ -66,8 +66,8 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+    validate_allocation_size, validate_buffer_range, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -388,6 +388,62 @@ impl MemoryOps for StubMemory {
     fn destroy(&self, buffer: BufferHandle) {
         self.release_buffer(buffer);
     }
+
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_residency_set",
+            backend: self.backend,
+        })
+    }
+
+    fn residency_set_add(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "residency_set_add",
+            backend: self.backend,
+        })
+    }
+
+    fn residency_set_remove(
+        &self,
+        _: &ResidencySetHandle,
+        _: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "residency_set_remove",
+            backend: self.backend,
+        })
+    }
+
+    fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "residency_set_commit",
+            backend: self.backend,
+        })
+    }
+
+    fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+    fn set_residency_priority(
+        &self,
+        _: &BufferHandle,
+        _: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "set_residency_priority",
+            backend: self.backend,
+        })
+    }
+
+    fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "set_residency_limit",
+            backend: self.backend,
+        })
+    }
 }
 
 /// 開いている記録先の集合。破棄時の hook を兼ねる。
@@ -590,6 +646,22 @@ impl CommandQueue for StubQueue {
             for c in &mut commands {
                 c.__backend_disarm_closer();
             }
+        })
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        if residency_sets.is_empty() {
+            return self.submit_many(commands, after, wait);
+        }
+        Err(ContractError::Unsupported {
+            op: "submit_with_residency_sets",
+            backend: self.backend,
         })
     }
 

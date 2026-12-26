@@ -3,6 +3,13 @@
 //! ダミーの device はこのファイルの中だけにあり、公開 API ではない。機材には触れない。
 //! 確かめるもの: 既定の本体が `Drop` を 1 回だけ走らせること、上書きした `destroy` が `Box<dyn Device>` 越しに届くこと。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -91,6 +98,8 @@ impl MemoryOps for DummyMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。
@@ -133,6 +142,8 @@ impl CommandQueue for DummyQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

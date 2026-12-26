@@ -25,7 +25,10 @@ use crate::execution::{
 use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
-use crate::memory::{BufferHandle, BufferUsage, MemoryOps};
+use crate::memory::{
+    BufferHandle, BufferUsage, MemoryOps, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+    ResidencyPriority, ResidencySetHandle,
+};
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
@@ -432,6 +435,117 @@ impl MemoryOps for ScopedDevice {
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
     }
+
+    fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
+        let fields = self.fields(Vec::new);
+        self.run(
+            "memory.create_residency_set",
+            fields,
+            |d| {
+                self.gate("create_residency_set", RESIDENCY_SET)?;
+                d.memory().create_residency_set()
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn residency_set_add(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("set", set.__backend_id()),
+                ("buffer", buffer.__backend_id()),
+            ]
+        });
+        self.run(
+            "memory.residency_set_add",
+            fields,
+            |d| {
+                self.gate("residency_set_add", RESIDENCY_SET)?;
+                d.memory().residency_set_add(set, buffer)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn residency_set_remove(
+        &self,
+        set: &ResidencySetHandle,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("set", set.__backend_id()),
+                ("buffer", buffer.__backend_id()),
+            ]
+        });
+        self.run(
+            "memory.residency_set_remove",
+            fields,
+            |d| {
+                self.gate("residency_set_remove", RESIDENCY_SET)?;
+                d.memory().residency_set_remove(set, buffer)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError> {
+        let fields = self.fields(|| vec![("set", set.__backend_id())]);
+        self.run(
+            "memory.residency_set_commit",
+            fields,
+            |d| {
+                self.gate("residency_set_commit", RESIDENCY_SET)?;
+                d.memory().residency_set_commit(set)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn release_residency_set(&self, set: ResidencySetHandle) {
+        let fields = self.fields(|| vec![("set", set.__backend_id())]);
+        self.inner.memory().release_residency_set(set);
+        self.record("memory.release_residency_set", Ok(()), fields);
+    }
+
+    fn set_residency_priority(
+        &self,
+        buffer: &BufferHandle,
+        priority: ResidencyPriority,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("buffer", buffer.__backend_id()),
+                ("priority_bits", u64::from(priority.value().to_bits())),
+            ]
+        });
+        self.run(
+            "memory.set_residency_priority",
+            fields,
+            |d| {
+                self.gate("set_residency_priority", RESIDENCY_PRIORITY)?;
+                d.memory().set_residency_priority(buffer, priority)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
+        let fields = self.fields(|| byte_len.map(|bytes| ("bytes", bytes)).into_iter().collect());
+        self.run(
+            "memory.set_residency_limit",
+            fields,
+            |d| {
+                self.gate("set_residency_limit", RESIDENCY_LIMIT)?;
+                d.memory().set_residency_limit(byte_len)
+            },
+            |_| Vec::new(),
+        )
+    }
 }
 
 impl CommandQueue for ScopedDevice {
@@ -471,6 +585,33 @@ impl CommandQueue for ScopedDevice {
             "queue.submit_many",
             fields,
             |d| d.queue().submit_many(commands, after, wait),
+            |v| vec![("sequence", v.sequence)],
+        )
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = submit_fields(&commands, wait);
+            fields.extend(after.iter().map(|t| ("after", t.sequence)));
+            fields.extend(residency_sets.iter().map(|s| ("set", s.__backend_id())));
+            fields
+        });
+        self.run(
+            "queue.submit_with_residency_sets",
+            fields,
+            |d| {
+                if !residency_sets.is_empty() {
+                    self.gate("submit_with_residency_sets", RESIDENCY_SET)?;
+                }
+                d.queue()
+                    .submit_with_residency_sets(commands, after, wait, residency_sets)
+            },
             |v| vec![("sequence", v.sequence)],
         )
     }

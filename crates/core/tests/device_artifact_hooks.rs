@@ -4,6 +4,13 @@
 //! 確かめるもの: 上書きしない device では `None` であること。
 //! ダミーの口を返すよう上書きした device で、4 つの操作（宣言つきの archive の口を含む）がダミーの返す値をそのまま返すこと。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+#[macro_use]
+#[path = "common/residency_submit_stub.rs"]
+mod residency_submit_stub;
+
 use fandhe_silicon_core::artifact::ArtifactHooks;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
@@ -91,6 +98,8 @@ impl MemoryOps for NoMemory {
     fn free(&self, _: BufferHandle) {}
 
     fn destroy(&self, _: BufferHandle) {}
+
+    residency_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。
@@ -133,6 +142,8 @@ impl CommandQueue for NoQueue {
     ) -> Result<SubmitToken, ContractError> {
         Ok(SubmitToken::__backend_new(1, 1, 1))
     }
+
+    residency_submit_stub!();
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
         CompletionState::Complete

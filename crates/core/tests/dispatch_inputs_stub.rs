@@ -3,6 +3,10 @@
 //!
 //! 公開のパスだけを使う。拒否の文言は接頭辞より後ろを固定しない。
 
+#[macro_use]
+#[path = "common/residency_ops_stub.rs"]
+mod residency_ops_stub;
+
 use std::cell::RefCell;
 
 use fandhe_silicon_core::capability::BackendKind;
@@ -271,6 +275,8 @@ impl MemoryOps for FailingOps {
     fn destroy(&self, h: BufferHandle) {
         self.freed.borrow_mut().push(h.size());
     }
+
+    residency_ops_stub!();
 }
 
 #[test]
