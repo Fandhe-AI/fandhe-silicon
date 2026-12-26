@@ -1,0 +1,155 @@
+//! 記録中の記録先と、そこに積んだ GL の命令の列を持つ子モジュール（TASK-2686 のポインタ）。
+//!
+//! GL は呼ばない。`Current` を受け取らないので、記録も破棄も GL に届かない。命令で GL を呼ぶのは、列を取り出した側の仕事。
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
+
+/// 記録した GL の命令 1 つ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Command {
+    /// 試験で列の順を見分ける命令。
+    #[cfg(test)]
+    Numbered(u32),
+}
+
+/// device の記録中の表。記録先の識別子ごとに、命令の列を持つ。
+///
+/// `CommandEncoder` が落ちると、共通の crate が `close` を呼んで、その記録を消す。
+#[derive(Default)]
+pub(super) struct OpenEncoders(Mutex<BTreeMap<u64, Vec<Command>>>);
+
+impl OpenEncoders {
+    /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<Command>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `id` の記録を空の列で始める。`id` は `__backend_next_encoder_id` が払い出した値。
+    pub(super) fn begin(&self, id: u64) {
+        self.lock().insert(id, Vec::new());
+    }
+
+    /// `id` の列の末尾に命令を足す。記録中でなければ `InvalidArgument`。
+    pub(super) fn record(&self, id: u64, command: Command) -> Result<(), ContractError> {
+        let mut open = self.lock();
+        open.get_mut(&id).ok_or_else(not_open)?.push(command);
+        Ok(())
+    }
+
+    /// 記録を終え、`ids` の順に命令の列を取り出す。
+    ///
+    /// 1 つでも記録中でないか、同じ識別子が 2 回あれば `InvalidArgument` で、どの記録も終えない。
+    pub(super) fn finish(&self, ids: &[u64]) -> Result<Vec<Vec<Command>>, ContractError> {
+        let mut open = self.lock();
+        let mut finished = BTreeMap::new();
+        for id in ids {
+            let Some(commands) = open.remove(id) else {
+                open.append(&mut finished);
+                return Err(not_open());
+            };
+            finished.insert(*id, commands);
+        }
+        // 上で全部の識別子が 1 回ずつ入っている。
+        Ok(ids.iter().filter_map(|id| finished.remove(id)).collect())
+    }
+
+    /// 記録中の記録先の数。
+    pub(super) fn count(&self) -> usize {
+        self.lock().len()
+    }
+}
+
+impl __BackendSharedEncoderCloser for OpenEncoders {
+    /// `id` の記録を消す。記録中でなければ何もしない。
+    fn close(&self, id: u64) {
+        self.lock().remove(&id);
+    }
+}
+
+/// 記録中でない記録先を渡されたときのエラー。
+fn not_open() -> ContractError {
+    ContractError::InvalidArgument("encoder is not open on this device".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Command::Numbered;
+    use super::*;
+
+    /// 識別子 1・2・3 の記録を始め、1 に 2 つ、2 に 1 つの命令を積んだ表。
+    fn recorded() -> OpenEncoders {
+        let open = OpenEncoders::default();
+        for id in 1..=3 {
+            open.begin(id);
+        }
+        for (id, number) in [(1, 10), (2, 20), (1, 11)] {
+            open.record(id, Numbered(number)).unwrap();
+        }
+        open
+    }
+
+    // GL-280
+    #[test]
+    fn a_finished_recording_returns_its_commands_in_order() {
+        let open = recorded();
+        assert_eq!(open.count(), 3);
+        // 渡した識別子の順で返す。
+        assert_eq!(
+            open.finish(&[2, 1]),
+            Ok(vec![vec![Numbered(20)], vec![Numbered(10), Numbered(11)]])
+        );
+        assert_eq!(open.count(), 1);
+        // 何も積まなければ、空の列。
+        assert_eq!(open.finish(&[3]), Ok(vec![vec![]]));
+        assert_eq!(open.finish(&[]), Ok(vec![]));
+        assert_eq!(open.count(), 0);
+    }
+
+    // GL-280
+    #[test]
+    fn a_closed_recording_is_gone_and_the_others_stay() {
+        let open = recorded();
+        open.close(1);
+        assert_eq!(open.count(), 2);
+        assert_eq!(open.record(1, Numbered(12)), Err(not_open()));
+        assert_eq!(open.finish(&[1]), Err(not_open()));
+        // 2 回目の `close` と、始めていない識別子では何も起きない。
+        open.close(1);
+        open.close(0);
+        assert_eq!(open.finish(&[2, 3]), Ok(vec![vec![Numbered(20)], vec![]]));
+    }
+
+    #[test]
+    fn a_rejected_finish_ends_no_recording() {
+        for ids in [&[1, 2, 4][..], &[4, 1], &[1, 2, 1], &[0]] {
+            let open = recorded();
+            assert_eq!(open.finish(ids), Err(not_open()), "{ids:?}");
+            assert_eq!(open.count(), 3, "{ids:?}");
+            // 中身も残り、続きを記録できる。
+            open.record(1, Numbered(12)).unwrap();
+            assert_eq!(
+                open.finish(&[1, 2]),
+                Ok(vec![
+                    vec![Numbered(10), Numbered(11), Numbered(12)],
+                    vec![Numbered(20)]
+                ]),
+                "{ids:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finished_recording_takes_no_more_commands() {
+        let open = recorded();
+        assert!(open.finish(&[1]).is_ok());
+        assert_eq!(open.record(1, Numbered(12)), Err(not_open()));
+        assert_eq!(open.finish(&[1]), Err(not_open()));
+    }
+}
