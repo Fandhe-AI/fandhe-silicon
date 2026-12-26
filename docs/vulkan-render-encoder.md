@@ -203,3 +203,100 @@ $ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/15
 5 test backend_vulkan::render_encoder::tests::targets_that_differ_in_width_or_height_are_rejected ... ok
 5 test backend_vulkan::render_encoder::tests::the_table_issues_ids_from_one_and_never_wraps ... ok
 ```
+
+## TASK-873 の完了の条件の確かめ（6/6）
+
+時点のコミット: `d44b15de`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 2/6・3/6・4/6 の squash と PR が、時点のコミットの祖先にある | `git merge-base --is-ancestor` と `gh pr view` | どれも終了コード 0。PR #23106・#23113・#23154 は `MERGED` で、squash は `a91c463c`・`80f9d0c3`・`8034cc49`（出力 (1)） |
+| (2) | 記録先の device に触らない試験が通り、device の要る試験は `ignored` になる | `--lib backend_vulkan::render_encoder`（feature `fault-injection` あり） | 14 passed・0 failed・11 ignored。終了コード 0（出力 (2)） |
+| (3) | 描画のパイプラインの試験と、門の位置の試験が通る | `--lib backend_vulkan::render_pipeline` と `--test backend_vulkan_render_pipeline_gate` | 28 passed・0 failed・5 ignored と、3 passed。終了コード 0（出力 (3)） |
+| (4) | `unsafe` の個数の試験が通る | `--test backend_vulkan_unsafe_count --test common_unsafe_count_samples` | 1 passed と 16 passed。0 failed・終了コード 0（出力 (4)） |
+| (5) | 3 つの squash の差に、`.rs` の `unsafe` の行の増減と、依存・CI の変更が無い | `git show` | `unsafe` の行はどれも 0。対象のファイルは 0 件（出力 (5)） |
+| (6) | 4/6 の squash を含む main の push の CI が通り、ubuntu のログに 14 本の行がある | `gh run view` と `gh api` | run `51893767141`（headSha `80eab7eb`）は `success`。14 本はどれも `ok`（出力 (6)） |
+
+出力 (1):
+
+```text
+$ git merge-base --is-ancestor a91c463c d44b15de; echo $?
+0
+$ git merge-base --is-ancestor 80f9d0c3 d44b15de; echo $?
+0
+$ git merge-base --is-ancestor 8034cc49 d44b15de; echo $?
+0
+$ gh pr view 23106 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"a91c463c86f6906f2d39766a6eaea080910a548a"},"state":"MERGED"}
+$ gh pr view 23113 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"80f9d0c3c487eca3c6d6fe87f1975d7861f61e8d"},"state":"MERGED"}
+$ gh pr view 23154 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"8034cc492ccd2675904ffd5b5ffee9e60788809c"},"state":"MERGED"}
+```
+
+出力 (2)。試験の実行は結果の行だけを引く。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder
+running 25 tests
+test result: ok. 14 passed; 0 failed; 11 ignored; 0 measured; 554 filtered out
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_pipeline
+running 33 tests
+test result: ok. 28 passed; 0 failed; 5 ignored; 0 measured; 546 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --test backend_vulkan_render_pipeline_gate
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count --test common_unsafe_count_samples
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (5)。`grep -c` は 0 件のとき終了コード 1 を返す。`git show --name-only` のコマンドは何も出力しない。
+
+```text
+$ git show -U0 --format= a91c463c -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= a91c463c -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+$ git show -U0 --format= 80f9d0c3 -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= 80f9d0c3 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+$ git show -U0 --format= 8034cc49 -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= 8034cc49 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+```
+
+出力 (6)。ログは試験の行だけを引いて数える（件数の前の空白は詰めて載せる）。`160444065305` は `make verify (fmt + clippy + test)`。
+
+```text
+$ gh run view 51893767141 -R Fandhe-AI/fandhe-silicon --json headSha,conclusion,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"80eab7ebadaccb8a3719b87812d4805bb4e6ce01"}
+$ git merge-base --is-ancestor 8034cc49 80eab7ebadaccb8a3719b87812d4805bb4e6ce01; echo $?
+0
+$ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/160444065305/logs | grep -oE 'test backend_vulkan::render_encoder::tests::.*' | sort | uniq -c
+5 test backend_vulkan::render_encoder::tests::a_depth_clear_value_outside_zero_to_one_is_rejected ... ok
+5 test backend_vulkan::render_encoder::tests::a_dropped_encoder_leaves_the_table ... ok
+5 test backend_vulkan::render_encoder::tests::a_pipeline_holds_at_most_the_capacity_of_vertex_buffers ... ok
+5 test backend_vulkan::render_encoder::tests::a_plan_holds_the_targets_the_clear_color_and_the_depth_config ... ok
+5 test backend_vulkan::render_encoder::tests::a_target_of_another_device_is_rejected_before_any_lookup ... ok
+5 test backend_vulkan::render_encoder::tests::a_target_of_the_wrong_kind_is_rejected_on_either_side ... ok
+5 test backend_vulkan::render_encoder::tests::an_unknown_target_names_its_side_color_first ... ok
+5 test backend_vulkan::render_encoder::tests::constants_are_joined_in_slot_order ... ok
+5 test backend_vulkan::render_encoder::tests::malformed_constants_are_rejected_in_argument_order ... ok
+5 test backend_vulkan::render_encoder::tests::targets_that_differ_in_width_or_height_are_rejected ... ok
+5 test backend_vulkan::render_encoder::tests::the_table_issues_ids_from_one_and_never_wraps ... ok
+5 test backend_vulkan::render_encoder::tests::the_target_formats_must_match_the_pipeline ... ok
+5 test backend_vulkan::render_encoder::tests::the_vertex_buffer_needs_the_storage_usage ... ok
+5 test backend_vulkan::render_encoder::tests::vertex_count_and_constant_bytes_are_bounded_by_the_shader ... ok
+```
