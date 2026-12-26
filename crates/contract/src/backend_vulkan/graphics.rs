@@ -929,7 +929,8 @@ impl GraphicsOps for VulkanDevice {
     /// 定数は `slot` の昇順に並べて連結する。ロストの後は `DeviceLost`、記録を持たないビルドは `Unsupported`、別の device の
     /// 値は `DeviceMismatch`、記録先が持つ拒否の値があればその値、表に無い値・用途に `STORAGE` の無いバッファ・定数の形・
     /// 定数の不足と超過・頂点の数がバッファに収まらないこと・描画先とパイプラインの形式の違いは `InvalidArgument`、
-    /// 1 つのパイプラインが使う別々の頂点バッファが上限を超えると `CapacityExceeded`。失敗したときは何も覚えない。
+    /// 1 つのパイプラインが使う別々の頂点バッファ（開いている全部の記録先と、終わっていない投入の分）が上限を超えると、
+    /// 終わった投入を回収して数え直し、それでも超えれば `CapacityExceeded`。失敗したときは何も覚えない。
     fn draw_ex(
         &self,
         encoder: &mut RenderEncoder,
