@@ -77,6 +77,8 @@ mod query;
 mod render_encoder;
 #[cfg(feature = "graphics")]
 mod render_pipeline;
+#[cfg(feature = "graphics")]
+mod render_submit;
 #[cfg(test)]
 mod resource_report_device_tests;
 mod sampler;
@@ -5170,8 +5172,9 @@ impl VulkanDevice {
             }
             record(device, index, command_buffer);
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは `record` の命令だけ。
-            // `record` は、`issue_recorded` が渡す `record_transfer_command` の列で、render pass の外のバリア・コピー・塗りつぶし・
-            // 問合せのリセットと時刻の書き込みと結果の写し、パイプラインとセットの束縛・push constant・dispatch だけ（命令の無い記録先は空のまま）。
+            // `issue_recorded` は、render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写し、
+            // パイプラインとセットの束縛・push constant・dispatch だけを渡す（命令の無い記録先は空のまま）。`issue_render` は、始めた動的な
+            // 描画を終える命令の列を渡す（`render_submit::render_commands`）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);

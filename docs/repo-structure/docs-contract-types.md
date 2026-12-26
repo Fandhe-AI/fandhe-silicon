@@ -57,6 +57,7 @@
 ├── docs/contract-submit-types.md  # 投入まわりの公開の型と `CommandQueue` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-588）
 ├── docs/contract-interop-types.md  # 相互運用の公開の型と `ExternalInterop` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-717）
 ├── docs/interop-rejection-counting.md  # 同一 GPU の拒否の後の共有の操作の計数の所在と、本リポの現状の事実・試験（1/3）・試験（2/3）・確かめ方・完了の条件の確かめ（3/3）（TASK-753）
+├── docs/residency-ledger.md  # 常駐の集合の帳簿（TASK-1824）の所在と、本リポの現状の事実・操作の判定
 ├── docs/interop-flow-check.md  # 外部メモリと完了の合図を別の device へ渡して描く 4 段の試験の所在と、本リポの現状の事実・所在・4 段の試験（1/4）・例外 API の走査（2/4）・確かめ方・完了の条件の確かめ（4/4）（TASK-991）
 ├── docs/contract-buffer-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6）（TASK-310）
 ├── docs/memory-pool-ranges.md  # 割り当ての方針の値と範囲の表の所在（TASK-1799）・位置を指定して置く口と続いた空き（TASK-1817）
