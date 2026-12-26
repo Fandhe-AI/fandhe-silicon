@@ -55,6 +55,11 @@ device の要る試験（`backend_vulkan::render_submit::device_tests`。画素�
 | `foreign_and_rejected_encoders_and_semaphores_are_rejected_in_order` | 別の device の記録先、拒否の値を持つ記録先、空でない `wait` の順の拒否 |
 | `an_unconfirmed_resolve_destination_is_rejected` | 終わったと確かめていない問合せの解決先を頂点バッファに使う投入の拒否。番号は付かず飛ばず、確かめた後の投入は通る。タイムスタンプを使えない device では確かめない |
 | `resources_in_use_are_released_after_the_submission` | 門で止めた投入が使う頂点バッファと描画先の手放しを、投入が終わるまで遅らせる（feature `fault-injection`） |
+| `a_render_token_works_with_on_complete_and_wait_blocking` | 印を `on_complete`・`wait_blocking` に渡して完了を待てる（feature `native-blocking-wait`） |
+| `submissions_to_one_target_complete_in_order` | 同じ描画先への続けての投入と、間に挟んだ頂点バッファの塗りつぶしが、全部完了する |
+| `finished_submissions_free_their_descriptor_sets` | 終わった投入のセットを使い回し、上限より多い頂点バッファを順に描ける |
+| `unfinished_submissions_count_toward_the_set_capacity` | 門で止めた投入の頂点バッファも上限に数え、終わった後の `draw` が回収して通る（feature `fault-injection`） |
+| `a_failed_queue_submit_marks_nothing` | 下位の投入の失敗は使用の番号を付けず、通し番号を飛ばさない。`VK_ERROR_DEVICE_LOST` は `DeviceLost` |
 | `after_a_simulated_loss_submission_returns_device_lost` | 模擬のロストの後は `DeviceLost`（feature `fault-injection`） |
 
 製品のビルドの値は、`crates/contract/tests/backend_vulkan_render_pipeline.rs` の `submission_is_unsupported_outside_unit_tests` が見る。

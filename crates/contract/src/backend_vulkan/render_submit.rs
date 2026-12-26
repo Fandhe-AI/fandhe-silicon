@@ -1118,6 +1118,146 @@ mod device_tests {
         assert_eq!(device.pending_release_count(), Some(0));
     }
 
+    /// 完了は、一般の投入と同じ `on_complete` と `wait_blocking` で待てる。
+    // REND-25
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_render_token_works_with_on_complete_and_wait_blocking() {
+        use std::sync::mpsc::channel;
+
+        let device = open();
+        let target = color(&device);
+        let (sender, receiver) = channel();
+        let encoder = device.create_render_encoder(&target);
+        let token = device.submit_render(encoder, &[]).expect("submit_render");
+        let notify = Box::new(move |state| sender.send(state).expect("send"));
+        device.on_complete(token, notify);
+        let limit = Duration::from_secs(30);
+        assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
+        assert_eq!(device.poll(token), CompletionState::Complete);
+        assert_eq!(receiver.recv_timeout(limit), Ok(CompletionState::Complete));
+    }
+
+    /// 同じ描画先へ続けて投入し、間に頂点バッファを塗りつぶす投入を挟んでも、番号の順に全部が完了する。
+    // REND-94
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn submissions_to_one_target_complete_in_order() {
+        let device = open();
+        let pipeline = admitted_render(&device, true, None);
+        let target = color(&device);
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD;
+        let buffer = device.allocate(48, usage).expect("allocate");
+        let mut tokens = Vec::new();
+        for _ in 0..4 {
+            let encoder = triangle(&device, &target, &pipeline, &buffer);
+            tokens.push(device.submit_render(encoder, &[]).expect("submit_render"));
+            let mut clear = device.create_encoder();
+            assert_eq!(device.clear_buffer(&mut clear, &buffer, 0, 48), Ok(()));
+            tokens.push(device.submit(clear, &[]).expect("submit"));
+        }
+        let sequences: Vec<u64> = tokens.iter().map(|token| token.sequence).collect();
+        assert_eq!(sequences, (1..=8).collect::<Vec<_>>());
+        wait(&device, tokens[7]);
+        for token in tokens {
+            assert_eq!(device.poll(token), CompletionState::Complete);
+        }
+    }
+
+    /// 終わった投入のセットは回収して使い回すので、上限より多い頂点バッファを順に描ける。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn finished_submissions_free_their_descriptor_sets() {
+        let device = open();
+        let pipeline = admitted_render(&device, true, None);
+        let target = color(&device);
+        for _ in 0..=RENDER_DESC_SET_CAPACITY {
+            let encoder = triangle(&device, &target, &pipeline, &vertices(&device));
+            let token = device.submit_render(encoder, &[]).expect("submit_render");
+            wait(&device, token);
+        }
+    }
+
+    /// 門で止めた投入の頂点バッファも上限に数える。投入が終わると、次の `draw` が回収して数え直す。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn unfinished_submissions_count_toward_the_set_capacity() {
+        use fandhe_silicon_core::fault::{HookFault, inject};
+
+        let device = open();
+        let pipeline = admitted_render(&device, true, None);
+        let target = color(&device);
+        let buffers: Vec<_> = (0..=RENDER_DESC_SET_CAPACITY)
+            .map(|_| vertices(&device))
+            .collect();
+        let (over, within) = buffers.split_last().expect("buffers");
+        let mut encoder = device.create_render_encoder(&target);
+        for buffer in within {
+            assert_eq!(device.draw(&mut encoder, &pipeline, buffer, 3), Ok(()));
+        }
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        device.submit_render(encoder, &[]).expect("submit_render");
+        let mut next = device.create_render_encoder(&target);
+        let full = Err(ContractError::CapacityExceeded {
+            op: "draw",
+            backend: BACKEND,
+            capacity: RENDER_DESC_SET_CAPACITY,
+        });
+        assert_eq!(device.draw(&mut next, &pipeline, over, 3), full);
+        assert_eq!(device.draw(&mut next, &pipeline, &within[0], 3), Ok(()));
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        let start = Instant::now();
+        while device.draw(&mut next, &pipeline, over, 3) == full {
+            assert!(start.elapsed() < Duration::from_secs(30), "never reclaimed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let token = device.submit_render(next, &[]).expect("submit_render");
+        wait(&device, token);
+    }
+
+    /// 下位の投入の失敗は、使用の番号を付けず、通し番号を飛ばさない。`VK_ERROR_DEVICE_LOST` は device をロストへ移す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_failed_queue_submit_marks_nothing() {
+        let device = open();
+        let pipeline = admitted_render(&device, true, None);
+        let (target, buffer) = (color(&device), vertices(&device));
+        let fail = |code: Option<vk::Result>| {
+            let mut table = device.injected_results.lock().expect("injected_results");
+            table.clear();
+            table.extend(code.map(|code| ("queue_submit", code)));
+        };
+        fail(Some(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        let encoder = triangle(&device, &target, &pipeline, &buffer);
+        let failed = device.submit_render(encoder, &[]).err();
+        assert!(
+            matches!(
+                failed,
+                Some(ContractError::BackendFailure {
+                    op: "queue_submit",
+                    ..
+                })
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(last_uses(&device, &buffer, &target), (None, None));
+        fail(None);
+        let encoder = triangle(&device, &target, &pipeline, &buffer);
+        let token = device.submit_render(encoder, &[]).expect("submit_render");
+        assert_eq!(token.sequence, 1);
+        wait(&device, token);
+
+        fail(Some(vk::Result::ERROR_DEVICE_LOST));
+        let before = device.current_generation();
+        let encoder = triangle(&device, &target, &pipeline, &buffer);
+        let lost = device.submit_render(encoder, &[]).err();
+        let generation = device.current_generation();
+        assert_ne!(generation, before);
+        assert_eq!(lost, Some(ContractError::DeviceLost { generation }));
+    }
+
     /// 模擬のロストの後は、記録先の内容を見ずに今の世代の `DeviceLost`。
     #[cfg(feature = "fault-injection")]
     #[test]
