@@ -1816,8 +1816,8 @@ impl TranslatedMsl {
 type WgslToMsl = fn(&ValidatedCompute) -> Result<TranslatedMsl, &'static str>;
 
 /// WGSL を検証して MSL にする。device にも Metal の API にも触らない。
-/// 順は、`slots` の重複、検証（定数は空）、変換で、失敗した段で止める。
-/// 検証の失敗は検証の値のまま、変換の失敗は `kind: "wgsl-translate"`。
+/// 順は、`slots` の重複、検証（定数は空）、バッファの型の大きさと整列の読み出し、変換で、失敗した段で止める。
+/// 検証の失敗は検証の値のまま、大きさと整列が無い型と変換の失敗は `kind: "wgsl-translate"`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_wgsl<C: Capabilities + ?Sized>(
     translate: WgslToMsl,
@@ -1836,16 +1836,26 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         BackendKind::Metal,
     )
     .map_err(|f| f.to_contract_error())?;
-    let msl = translate(&validated).map_err(|reason| ContractError::ArtifactRejected {
+    let rejected = |reason: &str| ContractError::ArtifactRejected {
         kind: "wgsl-translate",
         reason: reason.to_string(),
-    })?;
+    };
+    let buffers = validated
+        .storage_buffers()
+        .iter()
+        .map(|b| {
+            b.layout.map(|layout| WgslBuffer {
+                slot: b.binding.binding,
+                min_size: layout.min_size,
+                align: u64::from(layout.align),
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| rejected("a storage buffer type has no host-visible layout"))?;
+    let msl = translate(&validated).map_err(rejected)?;
     let wgsl = WgslDispatch {
-        buffer_slots: validated
-            .storage_buffer_bindings()
-            .iter()
-            .map(|b| b.binding)
-            .collect(),
+        workgroup_size: validated.workgroup_size(),
+        buffers,
     };
     Ok((msl, wgsl))
 }
@@ -1854,25 +1864,65 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct WgslDispatch {
-    /// 入口点から届くバッファの番号（昇順）。
-    buffer_slots: Box<[u32]>,
+    /// `@workgroup_size` の 3 つの数。
+    workgroup_size: [u32; 3],
+    /// 入口点から届くバッファ（番号の昇順）。
+    buffers: Box<[WgslBuffer]>,
+}
+
+/// WGSL の入口点から届くバッファ 1 つの番号と、型の最小の大きさ・整列（バイト）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WgslBuffer {
+    slot: u32,
+    min_size: u64,
+    align: u64,
 }
 
 /// `check_dispatch_args` を通った引数を、WGSL から作ったパイプラインの `wgsl` に照らす。副作用は持たない。
 /// `MetalDevice::record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` の共通の本体）が記録の前に呼ぶ。
 ///
-/// WGSL がバッファとして使う番号に定数を渡していれば `InvalidArgument`。
+/// 順は、`threads_per_threadgroup` と `@workgroup_size` の一致、共有メモリ（1 件でもあれば拒否）、
+/// WGSL のバッファの番号への定数、束縛の offset の整列、offset から後の長さと型の最小の大きさ。
+/// どれも `InvalidArgument`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_wgsl_dispatch(args: &DispatchArgs<'_>, wgsl: &WgslDispatch) -> Result<(), ContractError> {
+    let invalid = |msg: String| Err(ContractError::InvalidArgument(msg));
+    if args.threads_per_threadgroup != wgsl.workgroup_size {
+        return invalid(
+            "threads_per_threadgroup does not match the workgroup size of the WGSL source".into(),
+        );
+    }
+    if !args.threadgroup_memory.is_empty() {
+        return invalid("threadgroup memory is not accepted by a WGSL pipeline".into());
+    }
     if let Some(c) = args
         .constants
         .iter()
-        .find(|c| wgsl.buffer_slots.contains(&c.slot))
+        .find(|c| wgsl.buffers.iter().any(|b| b.slot == c.slot))
     {
-        return Err(ContractError::InvalidArgument(format!(
-            "slot {} is a buffer in the WGSL source",
-            c.slot
-        )));
+        return invalid(format!("slot {} is a buffer in the WGSL source", c.slot));
+    }
+    for buffer in &wgsl.buffers {
+        let slot = buffer.slot;
+        let Some(b) = args.bindings.iter().find(|b| b.slot == slot) else {
+            return invalid(format!(
+                "buffer slot {slot} of the WGSL source is not bound"
+            ));
+        };
+        if b.offset.checked_rem(buffer.align) != Some(0) {
+            return invalid(format!(
+                "binding slot {slot} offset is not a multiple of the alignment of its WGSL type"
+            ));
+        }
+        if b.buffer_len
+            .checked_sub(b.offset)
+            .is_none_or(|rest| rest < buffer.min_size)
+        {
+            return invalid(format!(
+                "binding slot {slot} is smaller than the minimum size of its WGSL type"
+            ));
+        }
     }
     Ok(())
 }
@@ -31885,7 +31935,7 @@ mod imp {
             }
 
             /// 変換の口を差し込んだ device。スレッドの上限は、`new_device` が持たないので device から読んで入れる。
-            fn device_with(translator: WgslToMsl) -> MetalDevice {
+            pub(super) fn device_with(translator: WgslToMsl) -> MetalDevice {
                 let mut device = new_device();
                 let max = device.device.maxThreadsPerThreadgroup();
                 let size = workgroup_size_of([max.width, max.height, max.depth]);
@@ -31990,6 +32040,152 @@ mod imp {
                         "{result:?}"
                     );
                 }
+            }
+        }
+
+        /// WGSL から作ったパイプラインの `dispatch_ex`・`dispatch_indirect_ex` の拒否の試験（TASK-496 のポインタ）。
+        mod wgsl_dispatch {
+            use super::wgsl_input::device_with;
+            use super::*;
+            use crate::backend_metal::TranslatedMsl;
+            use fandhe_silicon_core::execution::{Binding, ConstantBinding, ThreadgroupMemory};
+            use fandhe_silicon_core::wgsl::ValidatedCompute;
+
+            /// 型の最小の大きさは 16、整列は 16。
+            const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<vec4<u32>>;\n\
+                @compute @workgroup_size(2) fn k() { a[0].x = 7u; }";
+
+            const MSL: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void k(device uint4* a [[buffer(0)]]) { a[0].x = 7; }\n";
+
+            fn translate(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+                Ok(TranslatedMsl {
+                    source: MSL.to_string(),
+                    entry_point: "k".to_string(),
+                })
+            }
+
+            /// 束縛・定数・スレッド数・共有メモリ。
+            type Args<'a> = (
+                &'a [Binding<'a>],
+                &'a [ConstantBinding<'a>],
+                [u32; 3],
+                &'a [ThreadgroupMemory],
+            );
+
+            /// 拒否では記録が増えず、直した引数は記録される。グループの数を直接渡しても、バッファから読ませても、入れ物を渡して
+            /// 作っても同じ。`Msl` から作ったパイプラインは同じ引数を断らない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn wgsl_dispatch_arguments_are_rejected_before_they_are_recorded() {
+                let device = device_with(translate);
+                let layout = BindingLayout::new(vec![0]);
+                let input = || PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                let from_wgsl = device
+                    .create_pipeline(input(), &layout)
+                    .expect("WGSL pipeline");
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                let (from_cache, _) = device
+                    .create_pipeline_reported(input(), &layout, &options)
+                    .expect("WGSL pipeline through a cache");
+                let from_msl = device
+                    .create_pipeline(
+                        PipelineInput::Msl {
+                            source: MSL,
+                            entry_point: "k",
+                        },
+                        &layout,
+                    )
+                    .expect("MSL pipeline");
+                let buffer = device.allocate(32, BufferUsage::STORAGE).expect("allocate");
+                let groups = device
+                    .allocate(12, BufferUsage::INDIRECT)
+                    .expect("allocate");
+                let mut encoder = device.create_encoder();
+                let constant = [0_u8; 16];
+                let bound = |offset| [Binding::new(0, &buffer, offset)];
+                let on_constant = [ConstantBinding::new(0, &constant)];
+                let memory = [ThreadgroupMemory::new(0, 16)];
+                let mut record = |pipeline: &PipelineHandle, indirect: bool, args: Args<'_>| {
+                    let (bindings, constants, threads, memory) = args;
+                    let result = if indirect {
+                        device.dispatch_indirect_ex(
+                            &mut encoder,
+                            pipeline,
+                            bindings,
+                            constants,
+                            &groups,
+                            0,
+                            threads,
+                            memory,
+                        )
+                    } else {
+                        device.dispatch_ex(
+                            &mut encoder,
+                            pipeline,
+                            bindings,
+                            constants,
+                            [1, 1, 1],
+                            threads,
+                            memory,
+                        )
+                    };
+                    let open = device.open.lock();
+                    let recorded = open.get(&encoder.__backend_id()).map(Vec::len);
+                    (result, recorded)
+                };
+                let two = [2, 1, 1];
+                let rejected = |message: &str| {
+                    (
+                        Err(ContractError::InvalidArgument(message.to_string())),
+                        Some(0),
+                    )
+                };
+                for pipeline in [&from_wgsl, &from_cache] {
+                    for indirect in [false, true] {
+                        assert_eq!(
+                            [
+                                record(pipeline, indirect, (&bound(0), &[], [1, 1, 1], &[])),
+                                record(pipeline, indirect, (&bound(0), &[], two, &memory)),
+                                record(pipeline, indirect, (&[], &on_constant, two, &[])),
+                                record(pipeline, indirect, (&bound(4), &[], two, &[])),
+                                record(pipeline, indirect, (&bound(32), &[], two, &[])),
+                            ],
+                            [
+                                rejected(
+                                    "threads_per_threadgroup does not match the workgroup size of the WGSL source"
+                                ),
+                                rejected("threadgroup memory is not accepted by a WGSL pipeline"),
+                                rejected("slot 0 is a buffer in the WGSL source"),
+                                rejected(
+                                    "binding slot 0 offset is not a multiple of the alignment of its WGSL type"
+                                ),
+                                rejected(
+                                    "binding slot 0 is smaller than the minimum size of its WGSL type"
+                                ),
+                            ],
+                            "indirect: {indirect}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    [
+                        record(&from_wgsl, false, (&bound(16), &[], two, &[])),
+                        record(&from_cache, true, (&bound(16), &[], two, &[])),
+                        record(&from_msl, false, (&bound(0), &[], [1, 1, 1], &memory)),
+                        record(&from_msl, true, (&[], &on_constant, two, &[])),
+                        record(&from_msl, false, (&bound(32), &[], two, &[])),
+                    ],
+                    [1, 2, 3, 4, 5].map(|recorded| (Ok(()), Some(recorded)))
+                );
             }
         }
 
@@ -57592,7 +57788,7 @@ mod wgsl_input_tests {
         );
     }
 
-    /// 番号 0 と 2 のバッファと、並びの違う配置。
+    /// `SOURCE` を 1 回投入する引数。番号 0 と 2 のバッファと、並びの違う配置。
     fn args<'a>(bindings: &'a [BindingArg], constants: &'a [ConstantArg]) -> DispatchArgs<'a> {
         DispatchArgs {
             dispatch_dims: [1, 1, 1],
@@ -57609,20 +57805,46 @@ mod wgsl_input_tests {
         }
     }
 
-    fn binding(slot: u32) -> BindingArg {
+    fn binding(slot: u32, offset: u64, buffer_len: u64) -> BindingArg {
         BindingArg {
             slot,
-            offset: 0,
-            buffer_len: 16,
+            offset,
+            buffer_len,
         }
     }
 
+    /// `check_dispatch_args` は通る引数を、WGSL の照らしに渡した結果。
+    fn check(args: &DispatchArgs<'_>, dispatch: &WgslDispatch) -> Result<(), ContractError> {
+        assert_eq!(check_dispatch_args(args), Ok(()));
+        check_wgsl_dispatch(args, dispatch)
+    }
+
+    fn invalid(message: &str) -> Result<(), ContractError> {
+        Err(ContractError::InvalidArgument(message.to_string()))
+    }
+
     #[test]
-    fn only_wgsl_carries_the_buffer_slots_in_ascending_order() {
+    fn only_wgsl_carries_the_dispatch_facts_with_the_slots_in_ascending_order() {
+        let source = "struct S { n: u32, items: array<vec4<f32>> }\n\
+            @group(0) @binding(2) var<storage, read_write> s: S;\n\
+            @group(0) @binding(0) var<storage, read> b: array<u32>;\n\
+            @compute @workgroup_size(4, 2) fn k() { s.n = b[0]; }";
         assert_eq!(
-            wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]),
+            wgsl_dispatch(&wgsl(source, "k"), &[2, 0]),
             Some(WgslDispatch {
-                buffer_slots: Box::new([0, 2]),
+                workgroup_size: [4, 2, 1],
+                buffers: Box::new([
+                    WgslBuffer {
+                        slot: 0,
+                        min_size: 4,
+                        align: 4,
+                    },
+                    WgslBuffer {
+                        slot: 2,
+                        min_size: 32,
+                        align: 16,
+                    },
+                ]),
             })
         );
         let msl = PipelineInput::Msl {
@@ -57632,24 +57854,215 @@ mod wgsl_input_tests {
         assert_eq!(wgsl_dispatch(&msl, &[2, 0]), None);
     }
 
+    /// 大きさと整列が無い型のバッファは、変換も作成もせずに断る。
+    #[test]
+    fn a_buffer_type_without_a_layout_is_rejected_before_the_translation() {
+        let source = "enable wgpu_ray_query;\n\
+            @group(0) @binding(0) var<storage, read_write> r: RayDesc;\n\
+            @compute @workgroup_size(1) fn k() { let p = &r; }";
+        assert_eq!(
+            run(Some(translate), &wgsl(source, "k"), &[0], Some(1024)),
+            (
+                Err(ContractError::ArtifactRejected {
+                    kind: "wgsl-translate",
+                    reason: "a storage buffer type has no host-visible layout".to_string(),
+                }),
+                0,
+                0
+            )
+        );
+    }
+
     #[test]
     fn a_constant_on_a_buffer_slot_of_the_wgsl_source_is_rejected() {
         let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]).expect("wgsl");
-        let both = [binding(0), binding(2)];
-        assert_eq!(check_dispatch_args(&args(&both, &[])), Ok(()));
-        assert_eq!(check_wgsl_dispatch(&args(&both, &[]), &dispatch), Ok(()));
+        let both = [binding(0, 0, 16), binding(2, 0, 16)];
+        assert_eq!(check(&args(&both, &[]), &dispatch), Ok(()));
         for (bound, slot) in [(0, 2), (2, 0)] {
-            let bindings = [binding(bound)];
-            let constants = [ConstantArg { slot, len: 4 }];
-            let args = args(&bindings, &constants);
-            assert_eq!(check_dispatch_args(&args), Ok(()));
             assert_eq!(
-                check_wgsl_dispatch(&args, &dispatch),
-                Err(ContractError::InvalidArgument(format!(
-                    "slot {slot} is a buffer in the WGSL source"
-                )))
+                check(
+                    &args(&[binding(bound, 0, 16)], &[ConstantArg { slot, len: 4 }]),
+                    &dispatch
+                ),
+                invalid(&format!("slot {slot} is a buffer in the WGSL source"))
             );
         }
+    }
+
+    /// 1 つの軸でも `@workgroup_size` と違えば断る。
+    #[test]
+    fn threads_that_differ_from_the_workgroup_size_are_rejected() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]).expect("wgsl");
+        let both = [binding(0, 0, 16), binding(2, 0, 16)];
+        for (threads, accepted) in [
+            ([4, 1, 1], true),
+            ([1, 1, 1], false),
+            ([3, 1, 1], false),
+            ([5, 1, 1], false),
+            ([1, 4, 1], false),
+            ([4, 2, 1], false),
+            ([4, 1, 2], false),
+        ] {
+            let args = DispatchArgs {
+                threads_per_threadgroup: threads,
+                ..args(&both, &[])
+            };
+            let expected = if accepted {
+                Ok(())
+            } else {
+                invalid(
+                    "threads_per_threadgroup does not match the workgroup size of the WGSL source",
+                )
+            };
+            assert_eq!(check(&args, &dispatch), expected, "{threads:?}");
+        }
+    }
+
+    #[test]
+    fn threadgroup_memory_is_rejected_even_when_empty() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]).expect("wgsl");
+        let both = [binding(0, 0, 16), binding(2, 0, 16)];
+        for bytes in [0, 16] {
+            let args = DispatchArgs {
+                threadgroup_memory: &[ThreadgroupArg { index: 0, bytes }],
+                ..args(&both, &[])
+            };
+            assert_eq!(
+                check(&args, &dispatch),
+                invalid("threadgroup memory is not accepted by a WGSL pipeline"),
+                "{bytes}"
+            );
+        }
+    }
+
+    /// 番号 2 の型の最小の大きさは 32、整列は 16。
+    #[test]
+    fn the_bound_range_is_compared_with_the_size_and_alignment_of_the_wgsl_type() {
+        let dispatch = WgslDispatch {
+            workgroup_size: [4, 1, 1],
+            buffers: Box::new([
+                WgslBuffer {
+                    slot: 0,
+                    min_size: 4,
+                    align: 4,
+                },
+                WgslBuffer {
+                    slot: 2,
+                    min_size: 32,
+                    align: 16,
+                },
+            ]),
+        };
+        let small = "binding slot 2 is smaller than the minimum size of its WGSL type";
+        let unaligned = "binding slot 2 offset is not a multiple of the alignment of its WGSL type";
+        for (offset, buffer_len, expected) in [
+            (0, 32, Ok(())),
+            (0, 31, invalid(small)),
+            (0, 0, invalid(small)),
+            (16, 48, Ok(())),
+            (16, 47, invalid(small)),
+            (32, 32, invalid(small)),
+            (4, 64, invalid(unaligned)),
+            (8, 64, invalid(unaligned)),
+            (12, 64, invalid(unaligned)),
+            (24, 64, invalid(unaligned)),
+            (32, 64, Ok(())),
+        ] {
+            assert_eq!(
+                check(
+                    &args(&[binding(2, offset, buffer_len), binding(0, 0, 4)], &[]),
+                    &dispatch
+                ),
+                expected,
+                "{offset} {buffer_len}"
+            );
+        }
+        assert_eq!(
+            check(
+                &args(&[binding(2, 0, 32), binding(0, 4, 4)], &[]),
+                &dispatch
+            ),
+            invalid("binding slot 0 is smaller than the minimum size of its WGSL type")
+        );
+    }
+
+    /// 2 つに当たる引数は、スレッド数、共有メモリ、定数、番号の小さい束縛、同じ束縛の整列の順で先のものを返す。
+    #[test]
+    fn the_earlier_dispatch_check_wins() {
+        let buffer = |slot| WgslBuffer {
+            slot,
+            min_size: 32,
+            align: 16,
+        };
+        let dispatch = WgslDispatch {
+            workgroup_size: [4, 1, 1],
+            buffers: Box::new([buffer(0), buffer(2)]),
+        };
+        let bad = [binding(2, 4, 16)];
+        let constant = [ConstantArg { slot: 0, len: 4 }];
+        let all = DispatchArgs {
+            threads_per_threadgroup: [2, 1, 1],
+            threadgroup_memory: &[ThreadgroupArg {
+                index: 0,
+                bytes: 16,
+            }],
+            ..args(&bad, &constant)
+        };
+        assert_eq!(
+            check(&all, &dispatch),
+            invalid("threads_per_threadgroup does not match the workgroup size of the WGSL source")
+        );
+        let from_memory = DispatchArgs {
+            threads_per_threadgroup: [4, 1, 1],
+            ..all
+        };
+        assert_eq!(
+            check(&from_memory, &dispatch),
+            invalid("threadgroup memory is not accepted by a WGSL pipeline")
+        );
+        assert_eq!(
+            check(&args(&bad, &constant), &dispatch),
+            invalid("slot 0 is a buffer in the WGSL source")
+        );
+        assert_eq!(
+            check(
+                &args(&[binding(2, 4, 16), binding(0, 0, 16)], &[]),
+                &dispatch
+            ),
+            invalid("binding slot 0 is smaller than the minimum size of its WGSL type")
+        );
+        assert_eq!(
+            check(
+                &args(&[binding(2, 4, 16), binding(0, 0, 32)], &[]),
+                &dispatch
+            ),
+            invalid("binding slot 2 offset is not a multiple of the alignment of its WGSL type")
+        );
+    }
+
+    /// `check_dispatch_args` を通らない形と、成り立たない整列も通さない。
+    #[test]
+    fn a_missing_binding_an_offset_past_the_end_and_a_zero_alignment_are_rejected() {
+        let dispatch = |align| WgslDispatch {
+            workgroup_size: [4, 1, 1],
+            buffers: Box::new([WgslBuffer {
+                slot: 2,
+                min_size: 0,
+                align,
+            }]),
+        };
+        assert_eq!(
+            check_wgsl_dispatch(&args(&[binding(0, 0, 16)], &[]), &dispatch(4)),
+            invalid("buffer slot 2 of the WGSL source is not bound")
+        );
+        assert_eq!(
+            check_wgsl_dispatch(&args(&[binding(2, 16, 12)], &[]), &dispatch(4)),
+            invalid("binding slot 2 is smaller than the minimum size of its WGSL type")
+        );
+        assert_eq!(
+            check_wgsl_dispatch(&args(&[binding(2, 0, 16)], &[]), &dispatch(0)),
+            invalid("binding slot 2 offset is not a multiple of the alignment of its WGSL type")
+        );
     }
 
     /// 変換の口が無ければ、壊れたソースも読まずにそのまま渡す。
