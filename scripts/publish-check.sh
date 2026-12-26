@@ -17,8 +17,8 @@
 #     words    語の一覧の語（固定の文字列。大文字小文字を区別する）。一覧の書式と置き場の決まりは
 #              `scripts/metal-session.sh scan` と同じ（1 行に「語 TAB 印」。git の作業ツリーの中の一覧は拒否する）
 #     shapes   IPv4・UUID の形（`scripts/metal-session.sh scan` の判定）と、IPv6 の形、ホームのパスの形。
-#              IPv6 は `scan` の判定が Rust のパスの `::` に当たるので、ここで絞る: 前後が識別子の文字でなく、
-#              IPv6 として読め、数字を 1 つ以上含むか、単独の `:` の区切りを持つもの
+#              IPv6 は `scan` の判定が Rust のパスの `::` に当たるので、ここで絞る: 前後が識別子の文字でなく
+#              （`ラベル:` の直後は読む）、IPv6 として読め、数字を 1 つ以上含むか、単独の `:` の区切りを持つもの
 #     secrets  秘密情報の型（`scripts/hooks/secret-scan.sh --files` の判定。型の定義はそちらだけに置く）
 #     spec     private spec の `04-behavior/*.md` と `05-tasks*.md` の行との、長い一致。両方から漢字・仮名だけを
 #              取り出してつなぎ、SPEC_MATCH_LEN 字以上続けて同じなら 1 件（対象の側は行をまたいで続ける）。
@@ -73,7 +73,8 @@ SPEC_MATCH_LEN = 60
 PIECE = 30
 STEP = SPEC_MATCH_LEN - PIECE + 1
 
-IPV6_RE = re.compile(r"(?<![0-9A-Za-z_:.])[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:(?:\.[0-9]{1,3}){3})?(?![0-9A-Za-z_])")
+# 始まりは識別子の文字の直後でない位置か、`ラベル:` の単独の `:` の直後。
+IPV6_RE = re.compile(r"(?:(?<![0-9A-Za-z_:.])|(?<=[0-9A-Za-z_.]:)(?!:(?!:)))[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:(?:\.[0-9]{1,3}){3})?(?![0-9A-Za-z_])")
 HOME_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
 JA_RE = re.compile("[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 SCAN_RE = re.compile(r"error: input ([0-9]+): ([0-9]+) (residual occurrence|ipv4-shaped value|ipv6-shaped value|uuid-shaped value)\(s\) on line\(s\) ([0-9, ]+)")
@@ -105,7 +106,8 @@ def run(cmd, root, what, ok=(0,)):
 
 def collect(root, packages):
     """照らすファイルを、リポジトリの根からの相対パスの並び（重複なし）で返す。"""
-    _, dirty, _ = run(["git", "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=all"], root, "git status")
+    _, dirty, _ = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
+                      "--ignore-submodules=all"], root, "git status")
     need(dirty == "", "the work tree has uncommitted or untracked files")
     _, meta, _ = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"],
                       root, "cargo metadata")
@@ -201,7 +203,10 @@ def scan_shapes(texts):
                 cand = m.group(0)
                 # 値の直後の句読点としての `:`（`::` の形の終わりではないもの）は外して読む。
                 trimmed = cand[:-1] if cand.endswith(":") and not cand.endswith("::") else cand
-                n += is_ipv6(cand) or is_ipv6(trimmed)
+                # 16 進の英字だけのラベルは候補に取り込まれるので、先頭の 1 組を外した形も読む。
+                label, _, rest = trimmed.partition(":")
+                unlabeled = bool(label) and (rest.startswith("::") or not rest.startswith(":")) and is_ipv6(rest)
+                n += is_ipv6(cand) or is_ipv6(trimmed) or unlabeled
             lines += [no] * n
         if lines:
             hits.append(("shapes", i, len(lines), lines))

@@ -176,9 +176,17 @@ for addr in "2001:db8::1" "::1" "fe80::1:" "[fd00::12]:80" "dead:beef::cafe" "1:
   std
   expect "shapes: IPv6 form ${i}" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" '!ok: '
 done
+# `ラベル:` の直後。16 進の英字だけのラベルは、候補に取り込まれる形も含む。
+for addr in "addr:2001:db8::1" "ip:fe80::1" "src:2001:db8:0:0:0:0:0:1" "IPv6:2001:db8::5" "- host:fd00::12" \
+  "addr:fe80::1" "host:2001:db8::1" "IP:fd00::12" "addr:::1" "add:2001:db8:0:0:0:0:0:1" "abcde:2001:db8::1"; do
+  printf '//! %s now\n' "${addr}" >"${ws}/crates/core/src/lib.rs"
+  std
+  expect "shapes: IPv6 after a label (${addr})" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" '!ok: '
+done
 cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
 //! a::b::c, Vec::<u8>::new(), add::<T>(1), "::", f32::MAX, abcd::ef, e::{x}, std::fmt
 //! 12:34:56, 1.2.3, a:b, key: 1, <usize as Add>::add, /home/<name>, 10:20:
+//! x:b::c, key:12:34:56, host:8080, mac:00:11:22:33:44:55, crate::a::b, add:<T>::f
 pub fn f() {}
 EOF
 std
@@ -251,6 +259,13 @@ printf 'x\n' >"${ws}/crates/core/src/new.rs"
 run_tool text --words "${words}" --spec "${spec}"
 restore
 expect "untracked file" 2 "uncommitted or untracked"
+# 追跡外のファイルを隠す git の設定があっても止まる（restore は .git/config を戻さないので後で外す）。
+git -C "${ws}" config status.showUntrackedFiles no
+printf 'x\n' >"${ws}/crates/core/src/new.rs"
+run_tool text --words "${words}" --spec "${spec}"
+restore
+git -C "${ws}" config --unset status.showUntrackedFiles
+expect "untracked file hidden by git config" 2 "uncommitted or untracked"
 printf '//! caf\xe9\n' >"${ws}/crates/core/src/lib.rs"
 std
 expect "non-UTF-8 file" 2 "not UTF-8"
