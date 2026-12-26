@@ -7,7 +7,9 @@
 use super::ScopedDevice;
 use crate::capability_requirement::Requirement;
 use crate::compile_diagnostic::CompileDiagnostic;
-use crate::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
+use crate::compute_extension::{
+    ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN, PipelineExtensionValues,
+};
 #[cfg(feature = "ext-interop")]
 use crate::device_trace::Fields;
 use crate::error::ContractError;
@@ -202,6 +204,43 @@ impl ComputeOps for ScopedDevice {
                 }
             },
             |(v, _)| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_pipeline_with_group_memory(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        max_dynamic_bytes: u64,
+    ) -> Result<PipelineHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("requirements", requirements.len() as u64),
+                ("max_dynamic_bytes", max_dynamic_bytes),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_with_group_memory",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_with_group_memory", &input)?;
+                self.gate(
+                    "create_pipeline_with_group_memory",
+                    DYNAMIC_SHARED_MEMORY_OPT_IN,
+                )?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_with_group_memory(
+                        input,
+                        layout,
+                        requirements,
+                        max_dynamic_bytes,
+                    ),
+                    None => Err(self.unsupported("create_pipeline_with_group_memory")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
         )
     }
 

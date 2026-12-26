@@ -31,6 +31,12 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("pipeline_occupancy", "pipeline_occupancy"),
     ("create_cache", "create_cache"),
     ("pipeline_cache_data", "pipeline_cache_data"),
+    (
+        "create_pipeline_with_group_memory",
+        "create_pipeline_with_group_memory",
+    ),
+    // 表の行は cluster の大きさを付けて呼ぶ。
+    ("dispatch_with_attributes", "dispatch_with_attributes"),
     ("QuerySetOps::write_timestamp", "write_timestamp"),
     #[cfg(feature = "graphics")]
     ("GraphicsOps::write_timestamp", "write_timestamp"),
@@ -160,6 +166,40 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         ops.borrow_mut().clear();
         call(&*device);
         assert_eq!(*ops.borrow(), vec![name]);
+    }
+}
+
+/// 旗があっても、何も指定しない組は中へ届き、どれか 1 つでも指定した組は届かない。
+#[test]
+fn strict_rejects_every_launch_attribute_and_passes_an_empty_set() {
+    use fandhe_silicon_core::execution::{CommandEncoder, PipelineHandle};
+    use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+    let (device, ops) = flagged(STRICT);
+    let none = LaunchAttributes::new();
+    for attributes in [
+        none.with_cluster_size([1, 1, 1]),
+        none.with_cooperative(),
+        none,
+    ] {
+        ops.borrow_mut().clear();
+        let result = device.queue().dispatch_with_attributes(
+            &mut CommandEncoder::__backend_new(1, None),
+            &PipelineHandle::__backend_new(1, 1),
+            &[],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+            &attributes,
+        );
+        if attributes == none {
+            assert_eq!(result, Ok(()));
+            assert_eq!(*ops.borrow(), ["dispatch_with_attributes"]);
+        } else {
+            assert_eq!(result, Err(unsupported("dispatch_with_attributes")));
+            assert!(ops.borrow().is_empty(), "{attributes:?}");
+        }
     }
 }
 

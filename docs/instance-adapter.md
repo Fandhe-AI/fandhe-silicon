@@ -182,6 +182,9 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `GraphicsOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_PASSES` |
 | `pipeline_compile_info` | `cap:PIPELINE_COMPILE_INFO` |
 | `pipeline_occupancy` | `cap:PIPELINE_OCCUPANCY` |
+| `ComputeOps::create_pipeline_with_group_memory` | `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` |
+| cluster の大きさを指定した `CommandQueue::dispatch_with_attributes` | `cap:WORKGROUP_CLUSTER` |
+| 協調起動を指定した `CommandQueue::dispatch_with_attributes` | `cap:COOPERATIVE_LAUNCH` |
 
 拒むかは、能力の問合せの絞りと同じ判定で決まる。操作の試験は `crates/core/tests/scoped_device_strict.rs`。
 

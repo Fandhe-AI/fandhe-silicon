@@ -73,6 +73,7 @@
 //! `layout` の写しと一緒に置く。コンパイルのオプション付きの 2 つの入力も受け付ける（TASK-774 のポインタ）。function constant の設定の `unsafe` ブロックは 1 つで、記録とは関係しない。
 //! `create_pipeline` の MSL のコンパイルの手順は `compile_function` にあり、`reflect_function` は同じ手順で作った関数から reflection 付きでパイプライン状態を作って、引数の数とバッファの引数ごとの slot・バイト長・型を取り出す（TASK-493 のポインタ）。
 //! キャッシュキーの口（`pipeline_cache_key`。TASK-501 のポインタ）は MSL の 4 つの入力でキーを返し、パイプラインを作らない。
+//! パイプラインのキャッシュの口（`Device::pipeline_caches`。TASK-506 のポインタ）は、GPU の世代と macOS の版が線に届く device だけで動き、中身を一時の置き場のファイル越しに取り出して封筒を付ける。
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
@@ -144,7 +145,7 @@ use fandhe_silicon_core::graphics::{
     AttachmentShape, AttachmentSubresource, PixelFormat, ScissorRect, Viewport, pixel_format_bytes,
     validate_copy_target_to_buffer,
 };
-use fandhe_silicon_core::hash::sha256_u64;
+use fandhe_silicon_core::hash::{sha256_bytes, sha256_u64};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
@@ -380,6 +381,13 @@ fn compile_plan(input: &PipelineInput<'_>) -> Result<CompilePlan, ContractError>
         }),
         _ => Ok(CompilePlan::default()),
     }
+}
+
+/// OS の版の文字列と device 名を NUL（`\0`）でつないだ文字列の SHA-256。キャッシュの封筒に書く device の識別。
+/// 先頭の 8 バイトは `cache_key_version` の値と同じ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn cache_device_id(os_version: &str, device_name: &str) -> [u8; 32] {
+    sha256_bytes(format!("{os_version}\0{device_name}").as_bytes())
 }
 
 /// `pipeline_cache_key` の `compiler_version`・`driver_version` に入れる値。
@@ -3748,8 +3756,7 @@ fn check_reflected_operands(
 }
 
 /// 書き出したファイルを読むときの上限のバイト数。
-#[cfg(feature = "artifact-inspection")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const ARTIFACT_READ_LIMIT: u64 = 1 << 28;
 
 /// 絶対・UTF-8・空でないパスを `&str` にして返す。外れれば `InvalidArgument`。
@@ -3772,8 +3779,7 @@ fn artifact_path_str(path: &std::path::Path) -> Result<&str, ContractError> {
 
 /// 通常のファイル（シンボリックリンクでない）で、長さが 1 以上 `limit` 以下のときだけ中身を返す。
 /// 外れれば `ArtifactRejected { kind: "binary-archive" }`。
-#[cfg(feature = "artifact-inspection")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn read_written_artifact(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ContractError> {
     use std::io::Read as _;
 
@@ -8352,6 +8358,14 @@ mod offscreen_size_plan_tests {
         }
         assert_eq!(16384u64 * 16384 * 4, 1 << 30);
     }
+}
+
+/// パイプラインのキャッシュの口（作る・渡して作る・書き出す）を使えるか（TASK-506）。
+///
+/// Apple の GPU family の世代が 3 以上で、macOS の版（主、副）が 11.0 以上のときだけ真。世代が分からなければ偽。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn pipeline_cache_supported(apple_family: Option<u8>, macos: (isize, isize)) -> bool {
+    apple_family.is_some_and(|generation| generation >= 3) && macos >= (11, 0)
 }
 
 /// 能力の判定の材料。device を作るときに 1 回だけ GPU family などを問い合わせて捕捉し、
@@ -13334,6 +13348,63 @@ mod polygon_line_feature_tests {
                     metal_evaluate(&row.rule, s.as_ref()),
                     "{:?} {s:?}",
                     row.feature
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pipeline_cache_tests {
+    //! パイプラインのキャッシュの口を使える線・封筒の識別・能力の問合せの値の確かめ（TASK-506。どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_PIPELINE_CACHE;
+
+    #[test]
+    fn support_needs_both_the_family_and_the_macos_version() {
+        for (family, macos, want) in [
+            (Some(3), (11, 0), true),
+            (Some(9), (26, 1), true),
+            (Some(2), (11, 0), false),
+            (Some(1), (26, 0), false),
+            (None, (26, 0), false),
+            (Some(3), (10, 16), false),
+            (Some(9), (10, 15), false),
+            (None, (10, 15), false),
+        ] {
+            assert_eq!(
+                pipeline_cache_supported(family, macos),
+                want,
+                "{family:?} {macos:?}"
+            );
+        }
+    }
+
+    /// 封筒の識別は、OS の版と device 名を NUL でつないだ文字列の SHA-256 で、先頭の 8 バイトはキャッシュキーの版の値。
+    #[test]
+    fn device_id_joins_os_version_and_device_name_with_nul() {
+        let id = cache_device_id("os", "gpu");
+        assert_eq!(id, sha256_bytes(b"os\0gpu"));
+        assert_eq!(
+            id.first_chunk::<8>().map(|b| u64::from_be_bytes(*b)),
+            Some(cache_key_version("os", "gpu"))
+        );
+        assert_ne!(cache_device_id("a", "bc"), cache_device_id("ab", "c"));
+    }
+
+    /// 能力の問合せは、どの捕捉の値でも、表に行の無い鍵の値を返す。
+    #[test]
+    fn the_capability_query_answers_like_an_unlisted_key() {
+        for apple_family in [None, Some(2), Some(3), Some(9)] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family,
+                bc_texture_compression: true,
+                msl_version: Some((4, 0)),
+            };
+            for captured in [None, Some(&snapshot)] {
+                assert_eq!(
+                    metal_capability_with_ledger(captured, None, FEATURE_PIPELINE_CACHE),
+                    UNLISTED_FEATURE_QUERY
                 );
             }
         }
@@ -21258,6 +21329,10 @@ mod imp {
     use fandhe_silicon_core::native_kernel::{
         NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
     };
+    use fandhe_silicon_core::pipeline_cache::{
+        __backend_seal, CreationReport, PipelineCacheDescriptor, PipelineCacheHandle,
+        PipelineCacheOps, PipelineCreationOptions,
+    };
     use fandhe_silicon_core::pipeline_compile_info::{
         CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
     };
@@ -21274,7 +21349,9 @@ mod imp {
     use fandhe_silicon_core::texture_format::TextureFormat;
 
     #[cfg(feature = "artifact-inspection")]
-    use super::{ARTIFACT_READ_LIMIT, artifact_path_str, read_written_artifact};
+    use super::artifact_path_str;
+    use super::{ARTIFACT_READ_LIMIT, read_written_artifact};
+    use crate::metal_cache_scratch::CacheScratch;
     #[cfg(feature = "artifact-inspection")]
     use fandhe_silicon_core::artifact::ArtifactHooks;
     use fandhe_silicon_core::capability::{
@@ -21311,20 +21388,16 @@ mod imp {
     // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
     use objc2_core_graphics as _;
-    #[cfg(feature = "artifact-inspection")]
-    use objc2_foundation::{NSArray, NSURL};
-    use objc2_foundation::{NSProcessInfo, NSRange, NSString};
+    use objc2_foundation::{NSArray, NSProcessInfo, NSRange, NSString, NSURL};
     #[cfg(feature = "graphics")]
     use objc2_metal::MTLRenderCommandEncoder;
-    #[cfg(feature = "artifact-inspection")]
-    use objc2_metal::{MTLBinaryArchive, MTLBinaryArchiveDescriptor};
     use objc2_metal::{
-        MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus,
-        MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder,
-        MTLComputePipelineDescriptor, MTLComputePipelineReflection, MTLComputePipelineState,
-        MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunction,
-        MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions,
-        MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
+        MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlitCommandEncoder, MTLBuffer,
+        MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+        MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
+        MTLComputePipelineReflection, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
+        MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
+        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
@@ -21944,6 +22017,10 @@ mod imp {
 
         fn query_sets(&self) -> Option<&dyn QuerySetOps> {
             self.inner.query_sets()
+        }
+
+        fn pipeline_caches(&self) -> Option<&dyn PipelineCacheOps> {
+            self.inner.pipeline_caches()
         }
 
         #[cfg(feature = "graphics")]
@@ -26129,6 +26206,7 @@ mod imp {
                 },
                 &BindingLayout::new(slots),
                 PipelineOrigin::Bundled,
+                None,
             )?);
             self.native_pipelines
                 .lock()
@@ -26370,6 +26448,11 @@ mod imp {
 
         /// 問合せの組を作る操作の実装（この型自身）を返す。プロファイルによらない（TASK-609 のポインタ）。
         fn query_sets(&self) -> Option<&dyn QuerySetOps> {
+            Some(self)
+        }
+
+        /// パイプラインのキャッシュの操作の実装（この型自身）を返す。プロファイルによらない（TASK-506 のポインタ）。
+        fn pipeline_caches(&self) -> Option<&dyn PipelineCacheOps> {
             Some(self)
         }
 
@@ -26724,6 +26807,36 @@ mod imp {
         /// `limits()` の `max_buffer_bytes` と同じ値を返す。
         fn max_buffer_bytes(&self) -> u64 {
             self.limits.max_buffer_bytes
+        }
+
+        /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+        fn dispatch_with_attributes(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+            attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if !attributes.kinds().is_empty() {
+                return Err(ContractError::Unsupported {
+                    op: "dispatch_with_attributes",
+                    backend: BACKEND,
+                });
+            }
+            self.dispatch_ex(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
         }
 
         // TASK-437 のポインタ。
@@ -27295,22 +27408,17 @@ mod imp {
             ))
         }
 
-        /// 出どころを添えて compute パイプラインを作り、表に置く。`create_pipeline` と `native_pipeline` の共通の本体。
+        /// 出どころを添えて compute パイプラインを作り、表に置く。`create_pipeline`・`create_pipeline_reported`・`native_pipeline` の共通の本体。
         fn create_pipeline_of(
             &self,
             input: PipelineInput<'_>,
             layout: &BindingLayout,
             origin: PipelineOrigin,
+            cache: Option<&MetalPipelineCache>,
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             let function = self.compile_function(&input, layout)?;
-            let state = self
-                .device
-                .newComputePipelineStateWithFunction_error(&function)
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "compute-pipeline",
-                    reason: format!("pipeline state creation failed: {}", describe(&e)),
-                })?;
+            let state = self.pipeline_state(&function, cache)?;
             self.register_pipeline_entry(state, &function, layout, origin)
         }
 
@@ -27372,6 +27480,163 @@ mod imp {
         }
     }
 
+    /// `PipelineCacheHandle` が持つ Metal の側の物。
+    struct MetalPipelineCache {
+        archive: Retained<ProtocolObject<dyn MTLBinaryArchive>>,
+    }
+
+    impl MetalPipelineCache {
+        /// 関数を archive へ足し、その関数と archive を持つ記述子を返す。
+        /// 足せなければ `ArtifactRejected { kind: "binary-archive" }`。
+        fn descriptor_with(
+            &self,
+            function: &ProtocolObject<dyn MTLFunction>,
+        ) -> Result<Retained<MTLComputePipelineDescriptor>, ContractError> {
+            let descriptor = MTLComputePipelineDescriptor::new();
+            descriptor.setComputeFunction(Some(function));
+            self.archive
+                .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "binary-archive",
+                    reason: format!(
+                        "adding the pipeline to the binary archive failed: {}",
+                        describe(&e)
+                    ),
+                })?;
+            descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                std::slice::from_ref(&self.archive),
+            )));
+            Ok(descriptor)
+        }
+    }
+
+    /// ファイルを扱う Metal の失敗を、領域の名前と番号だけの文字列にする。説明文はパスを含み得るので載せない。
+    fn error_number(error: &objc2_foundation::NSError) -> String {
+        format!("{} {}", error.domain(), error.code())
+    }
+
+    impl MetalDevice {
+        /// この device の、キャッシュの封筒に書く識別。
+        fn cache_device_id(&self) -> [u8; 32] {
+            super::cache_device_id(
+                &NSProcessInfo::processInfo()
+                    .operatingSystemVersionString()
+                    .to_string(),
+                &self.device.name().to_string(),
+            )
+        }
+
+        /// 入れ物を扱う操作の最初の照らし。順は、ロスト（`DeviceLost`）、使える線（`pipeline_cache_supported`。外れは `Unsupported`）。
+        fn check_cache_operation(&self, op: &'static str) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            let os = NSProcessInfo::processInfo().operatingSystemVersion();
+            let family = self.capabilities.and_then(|c| c.apple_family);
+            if super::pipeline_cache_supported(family, (os.majorVersion, os.minorVersion)) {
+                Ok(())
+            } else {
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BACKEND,
+                })
+            }
+        }
+
+        /// 関数からパイプライン状態を作る。`cache` があれば、関数を先に入れ物へ足し、その入れ物を渡して作る。
+        fn pipeline_state(
+            &self,
+            function: &ProtocolObject<dyn MTLFunction>,
+            cache: Option<&MetalPipelineCache>,
+        ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
+            match cache {
+                None => self
+                    .device
+                    .newComputePipelineStateWithFunction_error(function),
+                Some(cache) => {
+                    let descriptor = cache.descriptor_with(function)?;
+                    self.device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::None,
+                            None,
+                        )
+                }
+            }
+            .map_err(|e| ContractError::ArtifactRejected {
+                kind: "compute-pipeline",
+                reason: format!("pipeline state creation failed: {}", describe(&e)),
+            })
+        }
+
+        /// 入れ物の中身を借りる。別の device の入れ物は `DeviceMismatch`。
+        fn own_cache<'a>(
+            &self,
+            cache: &'a PipelineCacheHandle,
+        ) -> Result<&'a MetalPipelineCache, ContractError> {
+            if cache.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            cache
+                .__backend_contents()
+                .ok_or(ContractError::DeviceMismatch)
+        }
+    }
+
+    impl PipelineCacheOps for MetalDevice {
+        /// 空の binary archive を作る。順は、`check_cache_operation`、Metal の呼び出し。Metal の失敗は `BackendFailure`。
+        fn create_cache(
+            &self,
+            desc: &PipelineCacheDescriptor<'_>,
+        ) -> Result<PipelineCacheHandle, ContractError> {
+            self.check_cache_operation("create_cache")?;
+            let archive = self
+                .device
+                .newBinaryArchiveWithDescriptor_error(&MTLBinaryArchiveDescriptor::new())
+                .map_err(|e| ContractError::BackendFailure {
+                    op: "create_cache",
+                    backend: BACKEND,
+                    detail: format!("binary archive creation failed: {}", describe(&e)),
+                })?;
+            if let Some(label) = desc.label {
+                archive.setLabel(Some(&NSString::from_str(label)));
+            }
+            Ok(PipelineCacheHandle::__backend_new(
+                self.id,
+                MetalPipelineCache { archive },
+            ))
+        }
+
+        /// archive を一時の置き場のファイルへ書き出し、読んだバイト列に封筒を付けて返す。
+        ///
+        /// 順は、`check_cache_operation`、別の device の入れ物（`DeviceMismatch`）、書き出し、読み取り、置き場の削除、封筒。
+        /// 書き出しから後の失敗はどれも `BackendFailure` で、置き場を消せなかったときも値を返さずに失敗にする。
+        fn pipeline_cache_data(
+            &self,
+            cache: &mut PipelineCacheHandle,
+        ) -> Result<Vec<u8>, ContractError> {
+            self.check_cache_operation("pipeline_cache_data")?;
+            let cache = self.own_cache(cache)?;
+            let failed = |detail: String| ContractError::BackendFailure {
+                op: "pipeline_cache_data",
+                backend: BACKEND,
+                detail,
+            };
+            let scratch = CacheScratch::create().map_err(failed)?;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(scratch.file()));
+            cache.archive.serializeToURL_error(&url).map_err(|e| {
+                failed(format!(
+                    "binary archive serialization failed: {}",
+                    error_number(&e)
+                ))
+            })?;
+            let data =
+                read_written_artifact(std::path::Path::new(scratch.file()), ARTIFACT_READ_LIMIT)
+                    .map_err(|e| failed(e.to_string()))?;
+            scratch.close().map_err(failed)?;
+            __backend_seal(BACKEND, &self.cache_device_id(), &data)
+                .ok_or_else(|| failed("binary archive cannot be enveloped".into()))
+        }
+    }
+
     /// 公開の `Device`（`MetalDeviceProvider::request` が返す `Box<dyn Device>`）からは
     /// `Device::compute()` でこの実装へ届く（TASK-2956 のポインタ。`create_pipeline` の実装は TASK-773 のポインタ）。
     impl ComputeOps for MetalDevice {
@@ -27416,7 +27681,29 @@ mod imp {
             input: PipelineInput<'_>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
-            self.create_pipeline_of(input, layout, PipelineOrigin::Caller)
+            self.create_pipeline_of(input, layout, PipelineOrigin::Caller, None)
+        }
+
+        /// 指定を添えて compute パイプラインを作り、表に置いて handle を返す。報告の欄は持たない。
+        ///
+        /// 入れ物が無ければ `create_pipeline` と同じ。あれば、順は `check_cache_operation`、別の device の入れ物
+        /// （`DeviceMismatch`）、`create_pipeline` と同じ照らしとコンパイル、入れ物へ足す（失敗は `ArtifactRejected { kind: "binary-archive" }`）、入れ物を渡した状態の作成、表への登録。
+        /// 拒否では表を変えない。
+        fn create_pipeline_reported(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            options: &PipelineCreationOptions<'_>,
+        ) -> Result<(PipelineHandle, CreationReport), ContractError> {
+            let cache = match options.cache {
+                Some(cache) => {
+                    self.check_cache_operation("create_pipeline_reported")?;
+                    Some(self.own_cache(cache)?)
+                }
+                None => None,
+            };
+            let pipeline = self.create_pipeline_of(input, layout, PipelineOrigin::Caller, cache)?;
+            Ok((pipeline, CreationReport::new()))
         }
 
         /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
@@ -27568,6 +27855,22 @@ mod imp {
             self.check_not_lost()?;
             Err(ContractError::Unsupported {
                 op: "pipeline_occupancy",
+                backend: BACKEND,
+            })
+        }
+
+        /// 共有メモリの上限の宣言は使えない。ロストの照らしの後、引数を読まずに `CapabilityInsufficient` を返す。
+        fn create_pipeline_with_group_memory(
+            &self,
+            _input: PipelineInput<'_>,
+            _layout: &BindingLayout,
+            _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+            _max_dynamic_bytes: u64,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
+            Err(ContractError::Unsupported {
+                op: "create_pipeline_with_group_memory",
                 backend: BACKEND,
             })
         }
@@ -47888,6 +48191,145 @@ mod imp {
                 "{r:?}"
             );
             assert_eq!(records_of(&d, &e), 0);
+        }
+    }
+
+    /// パイプラインのキャッシュの、使えない device での拒否と、archive の中身の Metal の device に触る試験（TASK-506）。
+    #[cfg(test)]
+    mod pipeline_cache_device_tests {
+        use super::*;
+
+        const SOURCE: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void one(device uint* out [[buffer(0)]]) { out[0] = 1u; }\n\
+            kernel void two(device uint* out [[buffer(0)]]) { out[0] = 2u; }\n";
+
+        fn input(entry_point: &str) -> PipelineInput<'_> {
+            PipelineInput::Msl {
+                source: SOURCE,
+                entry_point,
+            }
+        }
+
+        fn device(faults: Faults) -> Box<dyn Device> {
+            request_with(
+                DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::ProductIndependent,
+                },
+                faults,
+            )
+            .unwrap_or_else(|e| panic!("request failed: {e:?}"))
+        }
+
+        /// GPU の世代が線に届かない device と、世代を捕捉できない device は、入れ物を扱う 3 つの操作を `Unsupported` で断る。
+        /// ほかの device の入れ物を渡しても同じで、入れ物の無い作成は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn devices_below_the_line_refuse_every_cache_operation() {
+            let supported = device(Faults::default());
+            let mut cache = supported
+                .pipeline_caches()
+                .expect("pipeline_caches")
+                .create_cache(&PipelineCacheDescriptor::new())
+                .expect("create_cache");
+            for faults in [
+                Faults {
+                    apple_family_no_above: Some(2),
+                    ..Faults::default()
+                },
+                Faults {
+                    apple_family_no_above: Some(0),
+                    ..Faults::default()
+                },
+                Faults {
+                    capability_capture_fails: true,
+                    ..Faults::default()
+                },
+            ] {
+                let d = device(faults);
+                let caches = d.pipeline_caches().expect("pipeline_caches");
+                let compute = d.compute().expect("compute");
+                let layout = BindingLayout::new(vec![0]);
+                let refused = |op| ContractError::Unsupported {
+                    op,
+                    backend: BackendKind::Metal,
+                };
+                assert_eq!(
+                    caches
+                        .create_cache(&PipelineCacheDescriptor::new())
+                        .map(|_| ()),
+                    Err(refused("create_cache"))
+                );
+                assert_eq!(
+                    caches.pipeline_cache_data(&mut cache),
+                    Err(refused("pipeline_cache_data"))
+                );
+                let mut options = PipelineCreationOptions::new();
+                compute
+                    .create_pipeline_reported(input("one"), &layout, &options)
+                    .expect("a creation without a cache");
+                options.cache = Some(&cache);
+                assert_eq!(
+                    compute
+                        .create_pipeline_reported(input("one"), &layout, &options)
+                        .map(|_| ()),
+                    Err(refused("create_pipeline_reported"))
+                );
+            }
+        }
+
+        /// 渡して作った入口は、コンパイルに落ちない指定でも archive だけから作れ、渡していない入口は作れない。
+        #[test]
+        #[ignore = "touches the Metal device; reads an archive; run only in a dedicated device session without shader validation"]
+        fn only_the_functions_created_through_the_cache_are_in_the_archive() {
+            assert!(
+                std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                "MTL_SHADER_VALIDATION must not be set for this test"
+            );
+            let raw = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = raw.newCommandQueue().expect("queue");
+            let d = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                raw,
+                queue,
+            );
+            let cache = d
+                .create_cache(&PipelineCacheDescriptor::new())
+                .expect("create_cache");
+            let layout = BindingLayout::new(vec![0]);
+            let mut options = PipelineCreationOptions::new();
+            options.cache = Some(&cache);
+            d.create_pipeline_reported(input("one"), &layout, &options)
+                .expect("create_pipeline_reported");
+            let archive = &d.own_cache(&cache).expect("own_cache").archive;
+            let from_archive = |entry_point: &str| {
+                let function = d
+                    .compile_function(&input(entry_point), &layout)
+                    .expect("compile_function");
+                let descriptor = MTLComputePipelineDescriptor::new();
+                descriptor.setComputeFunction(Some(&function));
+                descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                    std::slice::from_ref(archive),
+                )));
+                d.device
+                    .newComputePipelineStateWithDescriptor_options_reflection_error(
+                        &descriptor,
+                        MTLPipelineOption::FailOnBinaryArchiveMiss,
+                        None,
+                    )
+                    .is_ok()
+            };
+            assert!(from_archive("one"));
+            assert!(!from_archive("two"));
         }
     }
 

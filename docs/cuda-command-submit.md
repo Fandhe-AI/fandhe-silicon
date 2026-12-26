@@ -323,3 +323,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | ---------- |
 | 「記録先の集合と submit（1/5）」の順 5（event の記録の失敗） | `BackendFailure { op: "record_event" }` → sticky error は移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは `BackendFailure { op: "record_event" }` | `every_sticky_code_is_reported_with_its_own_name`・`a_non_sticky_error_keeps_the_device`（device の要る試験） |
 | 「投入の完了の問い合わせ（2/5）」の event の問い合わせの失敗 | `Lost` → `Lost`。失敗が sticky error なら device をロストへ移す | `a_sticky_error_from_the_event_query_loses_the_device`（device の要る試験） |
+
+## 今の値の補い（TASK-191 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、明示の破棄で待っている完了の callback に渡す値を替えた後の値（説明は [cuda-device-drop](cuda-device-drop.md)）。
+
+| 表の行 | 前の値 → 今の値 |
+| ------ | --------------- |
+| 「今の値の補い（base 70ab958）」の `on_complete` の行の `destroy` | 登録している全部を待たずに `Lost` で呼ぶ → `Cancelled` で呼ぶ。破棄の前にロストしていれば `Lost` |
