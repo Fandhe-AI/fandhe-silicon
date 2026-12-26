@@ -55,7 +55,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| feature `wgsl` | core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。どちらも既定で無効で、`default` には入らない。`backend-*` では `backend-cuda` だけが含む | `grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml` |
+| feature `wgsl` | core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。どちらも既定で無効で、`default` には入らない。`backend-*` では `backend-metal` と `backend-cuda` が含む | `grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml` |
 | module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod ast;`・`pub mod error;`・`pub mod lexer;`・`pub mod parser;`・`pub mod span;` と、入口を `wgsl::` 直下に出す `entry.rs`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
 | 公開面 | `wgsl::span::Span`（`new`・`end`・`end_of_source`・`location`）と関数 `wgsl::span::line_column_of_offset`。`Span` は `#[non_exhaustive]`。字句解析の公開面（`wgsl::lexer` と `wgsl::error`）は下の「字句解析（3/12）」の節 | `grep -n "pub " crates/core/src/wgsl/span.rs` |
 | 位置の基準 | [compile-diagnostics](compile-diagnostics.md) と同じ（行・列 1 始まり、offset 0 始まり、列・offset・長さは UTF-8 のバイト、`\r` は行の一部）。有効な offset では `offset_of_line_column` の逆になる | 下の試験 |

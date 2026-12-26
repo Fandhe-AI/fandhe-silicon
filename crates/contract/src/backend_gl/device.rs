@@ -1,4 +1,4 @@
-//! GL の device を開くときに作る物と、落とすときの片付け（TASK-2607 のポインタ）。
+//! GL の device を開くときに作る物と、落とすときの片付け（TASK-2607・TASK-2608 のポインタ）。
 //!
 //! 開く処理も片付けも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! 操作の口（メモリ・投入）は、どの操作にも `Unsupported` と答える。
@@ -20,16 +20,18 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
-    __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue, ConstantBinding,
-    ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
+    ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
+use super::clear::{self, Dialect};
 use super::context::SharedContext;
-use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, VertexArray};
+use super::encoder::OpenEncoders;
+use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, Program, VertexArray};
 
 const BACKEND: BackendKind = BackendKind::Gl;
 
@@ -77,6 +79,15 @@ fn check_request(request: &DeviceRequest) -> Result<(), ContractError> {
     }
 }
 
+/// 開く処理が途中で止まった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// 名前が返らなかった。中は物の名前。
+    Missing(&'static str),
+    /// 基盤が持つクリアのシェーダーを用意できなかった。中は失敗した処理。
+    ClearShader(&'static str),
+}
+
 /// device が持つ GL の物。`None` は、作っていないか、もう消したことを表す。
 ///
 /// 消すのは `delete` だけ。落としただけでは消えず、context が終わるまで残る。
@@ -86,53 +97,77 @@ struct Objects {
     zero_buffer: Option<Buffer>,
     draw_framebuffer: Option<Framebuffer>,
     copy_framebuffer: Option<Framebuffer>,
+    /// sRGB のテクスチャをクリアするプログラム。GL の clear でよい context では作らない。
+    clear_program: Option<Program>,
 }
 
 impl Objects {
-    /// 全部を作る。失敗したら、作った物を消して理由を返す。
+    /// 全部を作る。クリアのプログラムは `srgb_clear` があるときだけ作る。失敗したら、作った物を消して理由を返す。
     ///
     /// 名前を作れないか、最後に読むエラーにメモリ不足があれば、`context` にも控える。
-    fn open(gl: &Current<'_>, context: &SharedContext) -> Result<Self, String> {
+    fn open(
+        gl: &Current<'_>,
+        context: &SharedContext,
+        srgb_clear: Option<Dialect>,
+    ) -> Result<Self, String> {
         let mut objects = Self::default();
-        let missing = objects.create(gl).err();
+        let fault = objects.create(gl, srgb_clear).err();
         // 確保の失敗は、ここで読むまで分からない。
         let errors = read_errors(gl);
-        if missing.is_none() && errors.is_empty() {
+        if fault.is_none() && errors.is_empty() {
             return Ok(objects);
         }
-        if missing.is_some() || errors.contains(&GL_OUT_OF_MEMORY) {
+        if matches!(fault, Some(Fault::Missing(_))) || errors.contains(&GL_OUT_OF_MEMORY) {
             context.set_out_of_memory();
         }
         objects.delete(gl);
         let errors: Vec<String> = errors.iter().map(|code| format!("{code:#06X}")).collect();
         let errors = errors.join(", ");
-        Err(match missing {
-            Some(object) => {
+        Err(match fault {
+            Some(Fault::Missing(object)) => {
                 format!("out of memory: the {object} was not created (GL errors: [{errors}])")
+            }
+            Some(Fault::ClearShader(step)) => {
+                format!("the built-in clear shader failed to {step} (GL errors: [{errors}])")
             }
             None => format!("GL errors while opening the device: [{errors}]"),
         })
     }
 
-    /// 順に作り、作った物を `self` に入れる。作れなければ、そこで止めて物の名前を返す。
-    fn create(&mut self, gl: &Current<'_>) -> Result<(), &'static str> {
+    /// 順に作り、作った物を `self` に入れる。作れなければ、そこで止めて理由を返す。
+    fn create(&mut self, gl: &Current<'_>, srgb_clear: Option<Dialect>) -> Result<(), Fault> {
         gl.set_pixel_alignment(PixelAlignment::Unpack, 1);
         gl.set_pixel_alignment(PixelAlignment::Pack, 1);
 
-        let vertex_array = gl.create_vertex_array().ok_or("vertex array object")?;
+        let vertex_array = gl
+            .create_vertex_array()
+            .ok_or(Fault::Missing("vertex array object"))?;
         gl.bind_vertex_array(self.vertex_array.insert(vertex_array));
 
-        let zero_buffer = gl.create_buffer().ok_or("zero buffer")?;
+        let zero_buffer = gl.create_buffer().ok_or(Fault::Missing("zero buffer"))?;
         let zeros = vec![0; ZERO_BUFFER_SIZE];
         gl.fill_buffer(self.zero_buffer.insert(zero_buffer), &zeros);
 
-        self.draw_framebuffer = Some(gl.create_framebuffer().ok_or("draw framebuffer")?);
-        self.copy_framebuffer = Some(gl.create_framebuffer().ok_or("copy framebuffer")?);
+        self.draw_framebuffer = Some(
+            gl.create_framebuffer()
+                .ok_or(Fault::Missing("draw framebuffer"))?,
+        );
+        self.copy_framebuffer = Some(
+            gl.create_framebuffer()
+                .ok_or(Fault::Missing("copy framebuffer"))?,
+        );
+
+        if let Some(dialect) = srgb_clear {
+            self.clear_program = Some(clear::create_program(gl, dialect)?);
+        }
         Ok(())
     }
 
     /// 持っている物を、作ったのと逆の順に消す。
     fn delete(self, gl: &Current<'_>) {
+        if let Some(program) = self.clear_program {
+            gl.delete_program(program);
+        }
         let framebuffers = [self.copy_framebuffer, self.draw_framebuffer];
         for framebuffer in framebuffers.into_iter().flatten() {
             gl.delete_framebuffer(framebuffer);
@@ -158,6 +193,8 @@ fn read_errors(gl: &Current<'_>) -> Vec<u32> {
 pub(super) struct GlDevice {
     objects: Objects,
     generation: u64,
+    /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
+    encoders: Arc<OpenEncoders>,
     ownership: DeviceOwnership,
     adapter_name: String,
     errors: ErrorRouter,
@@ -168,10 +205,12 @@ pub(super) struct GlDevice {
 impl GlDevice {
     /// `part` の context に device の物を作る。失敗したときは、作った物を残さない。
     ///
+    /// `srgb_clear` は、sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。そのプログラムを作れなければ失敗する。
     /// 前に開いたときにメモリ不足を見た context では、何も作らずに `DeviceUnavailable` を返す。
     pub(super) fn open(
         part: Arc<GlPart>,
         adapter_name: String,
+        srgb_clear: Option<Dialect>,
         request: DeviceRequest,
     ) -> Result<Self, ContractError> {
         check_request(&request)?;
@@ -184,11 +223,12 @@ impl GlDevice {
         if part.context.is_out_of_memory() {
             return Err(unavailable("the GL context ran out of memory earlier"));
         }
-        let objects = Objects::open(&gl, &part.context).map_err(unavailable)?;
+        let objects = Objects::open(&gl, &part.context, srgb_clear).map_err(unavailable)?;
         drop(gl);
         Ok(Self {
             objects,
             generation,
+            encoders: Arc::default(),
             ownership: request.ownership,
             adapter_name,
             errors: ErrorRouter::new(),
@@ -270,6 +310,10 @@ impl Device for GlDevice {
 impl MemoryOps for GlDevice {
     fn allocate(&self, _: u64, _: BufferUsage) -> Result<BufferHandle, ContractError> {
         Err(unsupported("allocate"))
+    }
+
+    fn allocate_transient(&self, _: u64, _: BufferUsage) -> Result<BufferHandle, ContractError> {
+        Err(unsupported("allocate_transient"))
     }
 
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
@@ -363,8 +407,12 @@ impl MemoryOps for GlDevice {
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
 impl CommandQueue for GlDevice {
+    /// 記録先を作り、記録中の表に入れる。GL は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
-        CommandEncoder::__backend_new(__backend_next_encoder_id().unwrap_or(0), None)
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = self.encoders.clone();
+        // 識別子が尽きたときの 0 は表に入れないので、その記録先には何も記録できない。
+        let id = __backend_next_encoder_id().inspect(|id| self.encoders.begin(*id));
+        CommandEncoder::__backend_new_shared(id.unwrap_or(0), closer)
     }
 
     fn submit(
@@ -442,6 +490,7 @@ mod tests {
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
+    use super::super::encoder::Command;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::SAMPLE;
     use super::*;
@@ -451,6 +500,12 @@ mod tests {
     const GEN_BUFFERS: Call = Call::Gl(GlCall::GenBuffers);
     const GEN_FRAMEBUFFERS: Call = Call::Gl(GlCall::GenFramebuffers);
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const CREATE_SHADER: Call = Call::Gl(GlCall::CreateShader);
+    const COMPILED: Call = Call::Gl(GlCall::GetShaderiv);
+    const CREATE_PROGRAM: Call = Call::Gl(GlCall::CreateProgram);
+    const LINKED: Call = Call::Gl(GlCall::GetProgramiv);
+    const DELETE_SHADER: Call = Call::Gl(GlCall::DeleteShader);
+    const DELETE_PROGRAM: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteProgram), "53");
 
     const MARK: Row<'_> = Row::passes(MAKE_CURRENT, "");
     const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
@@ -488,9 +543,45 @@ mod tests {
         })
     }
 
+    /// クリアのプログラムを作る呼び出しから、最後にシェーダーを消す 2 つを除いた列。名前は 51・52 と 53。
+    fn clear_rows(dialect: Dialect) -> Vec<Row<'static>> {
+        let [vertex, fragment] = dialect.sources();
+        let source = |name, text| &*format!("{name} {text}").leak();
+        vec![
+            Row::passes(CREATE_SHADER, "Vertex"),
+            Row::passes(Call::Gl(GlCall::ShaderSource), source(51, vertex)),
+            Row::passes(Call::Gl(GlCall::CompileShader), "51"),
+            Row::passes(COMPILED, "51"),
+            Row::passes(CREATE_SHADER, "Fragment"),
+            Row::passes(Call::Gl(GlCall::ShaderSource), source(52, fragment)),
+            Row::passes(Call::Gl(GlCall::CompileShader), "52"),
+            Row::passes(COMPILED, "52"),
+            Row::passes(CREATE_PROGRAM, ""),
+            Row::passes(Call::Gl(GlCall::AttachShader), "53 51"),
+            Row::passes(Call::Gl(GlCall::AttachShader), "53 52"),
+            Row::passes(Call::Gl(GlCall::LinkProgram), "53"),
+            Row::passes(LINKED, "53"),
+        ]
+    }
+    /// 2 つのシェーダーを消す呼び出し。
+    const SHADERS_DELETED: [Row<'_>; 2] = [
+        Row::passes(DELETE_SHADER, "52"),
+        Row::passes(DELETE_SHADER, "51"),
+    ];
+
+    /// クリアのプログラムを 1 回作れる値を足す。
+    fn with_clear(simulation: Simulation) -> Simulation {
+        simulation
+            .answering(CREATE_SHADER, &[51, 52])
+            .answering(COMPILED, &[1, 1])
+            .answering(CREATE_PROGRAM, &[53])
+            .answering(LINKED, &[1])
+    }
+
     struct Fixture {
         source: Arc<SimulatedMarks>,
         part: Arc<GlPart>,
+        srgb_clear: Option<Dialect>,
     }
 
     impl Fixture {
@@ -503,7 +594,19 @@ mod tests {
             let part = Arc::new(GlPart {
                 context: context.with_limit(Duration::from_millis(20)),
             });
-            Self { source, part }
+            Self {
+                source,
+                part,
+                srgb_clear: None,
+            }
+        }
+
+        /// sRGB のクリアをシェーダーで行う context にする。
+        fn clearing_with(self, dialect: Dialect) -> Self {
+            Self {
+                srgb_clear: Some(dialect),
+                ..self
+            }
         }
 
         fn open_with(
@@ -516,7 +619,12 @@ mod tests {
                 profile,
                 ownership,
             };
-            GlDevice::open(Arc::clone(&self.part), "name".to_owned(), request)
+            GlDevice::open(
+                Arc::clone(&self.part),
+                "name".to_owned(),
+                self.srgb_clear,
+                request,
+            )
         }
 
         fn open(&self) -> Result<GlDevice, ContractError> {
@@ -573,6 +681,168 @@ mod tests {
             // 同じ context では、もう何も作らない。
             fixture.assert_fails(&[MARK]);
         }
+    }
+
+    // GL-57
+    #[test]
+    fn the_clear_program_is_made_last_and_deleted_first() {
+        for dialect in [Dialect::Glsl330, Dialect::GlslEs300] {
+            let simulation = with_clear(named(1)).answering(GET_ERROR, &[0]);
+            let fixture = Fixture::new(simulation).clearing_with(dialect);
+            let simulation = &fixture.source.simulation;
+            let (device, calls) = simulation.during(|| fixture.open().unwrap());
+            let made = clear_rows(dialect);
+            assert_calls(
+                &calls,
+                &[&OPENED[..], &made, &SHADERS_DELETED, &[READ_ERROR]].concat(),
+            );
+            let ((), calls) = simulation.during(|| drop(device));
+            assert_calls(&calls, &[&[MARK, DELETE_PROGRAM][..], &DELETED].concat());
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-58
+    #[test]
+    fn a_clear_shader_that_does_not_build_fails_the_opening_and_leaves_nothing() {
+        /// 作る呼び出しが返す値（シェーダーの名前・コンパイルの成否・プログラムの名前・リンクの成否）。
+        type Answers = [&'static [u64]; 4];
+        let vertex_deleted = &SHADERS_DELETED[1..];
+        let program_deleted = [&[DELETE_PROGRAM][..], &SHADERS_DELETED].concat();
+        // 返す値、止まるまでの呼び出しの数、その後に消す呼び出し、理由に入る語、context を使えなくするか。
+        let table: [(Answers, usize, &[Row<'_>], &str, bool); 6] = [
+            ([&[0], &[], &[], &[]], 1, &[], "vertex shader", true),
+            (
+                [&[51], &[0], &[], &[]],
+                4,
+                vertex_deleted,
+                "compile the vertex",
+                false,
+            ),
+            (
+                [&[51, 0], &[1], &[], &[]],
+                5,
+                vertex_deleted,
+                "fragment shader",
+                true,
+            ),
+            (
+                [&[51, 52], &[1, 0], &[], &[]],
+                8,
+                &SHADERS_DELETED,
+                "compile the fragment",
+                false,
+            ),
+            (
+                [&[51, 52], &[1, 1], &[0], &[]],
+                9,
+                &SHADERS_DELETED,
+                "clear program",
+                true,
+            ),
+            (
+                [&[51, 52], &[1, 1], &[53], &[0]],
+                13,
+                &program_deleted,
+                "link",
+                false,
+            ),
+        ];
+        for (answers, made, deleted, reason, ends_the_context) in table {
+            // コンパイルとリンクの失敗は GL のエラーにならない。メモリ不足のエラーがあれば、どの失敗でも context を使えなくする。
+            for (errors, out_of_memory) in [(&[0][..], false), (&[0x0505, 0], true)] {
+                let calls = [CREATE_SHADER, COMPILED, CREATE_PROGRAM, LINKED];
+                let simulation = calls.into_iter().zip(answers).fold(
+                    named(1).answering(GET_ERROR, errors),
+                    |simulation, (call, values)| simulation.answering(call, values),
+                );
+                let dialect = Dialect::Glsl330;
+                let fixture = Fixture::new(simulation).clearing_with(dialect);
+                let (result, calls) = fixture.source.simulation.during(|| fixture.open().err());
+                let Some(ContractError::DeviceUnavailable(text)) = result else {
+                    panic!("{result:?}");
+                };
+                assert!(text.contains("clear") && text.contains(reason), "{text}");
+                let reads = vec![READ_ERROR; errors.len()];
+                let expected = [
+                    &OPENED[..],
+                    &clear_rows(dialect)[..made],
+                    deleted,
+                    &reads,
+                    &DELETED,
+                ];
+                assert_calls(&calls, &expected.concat());
+                fixture.assert_all_used();
+                assert_eq!(
+                    fixture.part.context.is_out_of_memory(),
+                    ends_the_context || out_of_memory,
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    // GL-58
+    #[test]
+    fn an_injected_failure_while_building_the_clear_program_leaves_nothing() {
+        let program_deleted = [&[DELETE_PROGRAM][..], &SHADERS_DELETED].concat();
+        // 失敗する呼び出し、何回目か、引数、その行の位置、その後に消す呼び出し。
+        let table: [(Call, u32, &str, usize, &[Row<'_>]); 6] = [
+            (CREATE_SHADER, 1, "Vertex", 0, &[]),
+            (COMPILED, 1, "51", 3, &SHADERS_DELETED[1..]),
+            (CREATE_SHADER, 2, "Fragment", 4, &SHADERS_DELETED[1..]),
+            (COMPILED, 2, "52", 7, &SHADERS_DELETED),
+            (CREATE_PROGRAM, 1, "", 8, &SHADERS_DELETED),
+            (LINKED, 1, "53", 12, &program_deleted),
+        ];
+        for (call, nth, args, row, deleted) in table {
+            let simulation = with_clear(named(1)).answering(GET_ERROR, &[0]);
+            let simulation = simulation.failing(call, When::Nth(nth), 0x0502);
+            let dialect = Dialect::GlslEs300;
+            let fixture = Fixture::new(simulation).clearing_with(dialect);
+            let before = &clear_rows(dialect)[..row];
+            let failed = [Row::fails(call, args)];
+            let expected = [
+                &OPENED[..],
+                before,
+                &failed,
+                deleted,
+                &[READ_ERROR],
+                &DELETED,
+            ];
+            fixture.assert_fails(&expected.concat());
+            assert_eq!(fixture.source.simulation.unused_failures(), []);
+        }
+    }
+
+    // GL-58
+    #[test]
+    fn a_context_whose_clear_shader_failed_opens_again() {
+        let simulation = named(2)
+            .answering(CREATE_SHADER, &[51])
+            .answering(COMPILED, &[0]);
+        let simulation = with_clear(simulation).answering(GET_ERROR, &[0, 0]);
+        let fixture = Fixture::new(simulation).clearing_with(Dialect::GlslEs300);
+        assert!(fixture.open().is_err());
+        assert!(fixture.open().is_ok());
+        fixture.assert_all_used();
+    }
+
+    // GL-57
+    #[test]
+    fn an_error_after_the_clear_program_deletes_it_too() {
+        let simulation = with_clear(named(1)).answering(GET_ERROR, &[0x0502, 0]);
+        let dialect = Dialect::Glsl330;
+        let fixture = Fixture::new(simulation).clearing_with(dialect);
+        let expected = [
+            &OPENED[..],
+            &clear_rows(dialect),
+            &SHADERS_DELETED,
+            &[READ_ERROR, READ_ERROR, DELETE_PROGRAM],
+            &DELETED,
+        ];
+        fixture.assert_fails(&expected.concat());
+        assert!(!fixture.part.context.is_out_of_memory());
     }
 
     #[test]
@@ -696,6 +966,52 @@ mod tests {
         assert!(alive.upgrade().is_none());
     }
 
+    // GL-280
+    #[test]
+    fn encoders_are_counted_until_dropped_and_call_no_gl_function() {
+        let fixture = Fixture::new(named(2).answering(GET_ERROR, &[0, 0]));
+        let device = fixture.open().unwrap();
+        let other = fixture.open().unwrap();
+        let ((), calls) = fixture.source.simulation.during(|| {
+            let first = device.create_encoder();
+            let second = device.create_encoder();
+            assert_ne!(first.__backend_id(), second.__backend_id());
+            for encoder in [&first, &second] {
+                let command = Command::Numbered(0);
+                assert_eq!(
+                    device.encoders.record(encoder.__backend_id(), command),
+                    Ok(())
+                );
+            }
+            assert_eq!((device.encoders.count(), other.encoders.count()), (2, 0));
+
+            // ほかの device の記録先は、記録も取り出しもできない。
+            let id = first.__backend_id();
+            assert!(other.encoders.record(id, Command::Numbered(1)).is_err());
+            assert!(other.encoders.finish(&[id]).is_err());
+
+            drop(first);
+            assert_eq!(device.encoders.count(), 1);
+            // 投入を断られた記録先も、消費されて消える。
+            assert!(device.submit(second, &[]).is_err());
+            assert_eq!(device.encoders.count(), 0);
+        });
+        assert_calls(&calls, &[]);
+    }
+
+    // GL-280
+    #[test]
+    fn an_encoder_may_outlive_its_device() {
+        let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
+        let device = fixture.open().unwrap();
+        let encoder = device.create_encoder();
+        let encoders = Arc::clone(&device.encoders);
+        drop(device);
+        let ((), calls) = fixture.source.simulation.during(|| drop(encoder));
+        assert_calls(&calls, &[]);
+        assert_eq!(encoders.count(), 0);
+    }
+
     #[test]
     fn every_operation_is_unsupported_and_calls_no_gl_function() {
         let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
@@ -720,6 +1036,10 @@ mod tests {
 
         let results = [
             (memory.allocate(4, BufferUsage::UPLOAD).err(), "allocate"),
+            (
+                memory.allocate_transient(4, BufferUsage::UPLOAD).err(),
+                "allocate_transient",
+            ),
             (memory.upload(&buffer(), 0, &[0]).err(), "upload"),
             (
                 memory

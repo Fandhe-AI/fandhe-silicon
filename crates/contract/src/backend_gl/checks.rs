@@ -356,6 +356,14 @@ mod layer_tests {
             self.read(StringName::Vendor);
             Ok(BufferHandle::__backend_new(1, 1, 1, len, usage))
         }
+
+        fn allocate_transient(
+            &self,
+            byte_len: u64,
+            usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            self.allocate(byte_len, usage)
+        }
         fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
             self.read(StringName::Version);
             Ok(())

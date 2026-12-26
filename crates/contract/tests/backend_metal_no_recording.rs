@@ -1125,6 +1125,22 @@ fn backend_metal_no_pipeline_origin_runs_in_product_builds() {
     );
 }
 
+/// 字句の空白を除いた、コード本体の 1 つの文字列。
+fn compact_code() -> String {
+    code_lines()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// WGSL を MSL にする変換の口は、単体試験のビルドの外では `None` である。
+#[test]
+fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
+    let expected = "fnwgsl_translator(&self)->Option<super::WgslToMsl>{\
+                    #[cfg(test)]{self.wgsl_translator}#[cfg(not(test))]{None}}";
+    assert_eq!(compact_code().matches(expected).count(), 1);
+}
+
 /// 投入は、投入済みの表と、使うバッファの使っている投入の組への登録を、コマンドバッファの確定より前に行う。
 #[test]
 fn backend_metal_submission_is_registered_before_the_commit() {

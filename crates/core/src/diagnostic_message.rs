@@ -13,7 +13,18 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
-use crate::capability::BackendKind;
+use crate::capability::{BackendKind, FeatureId};
+
+/// シェーダーの中から出したログを、診断の口で受け取れるかを問う能力の鍵（TASK-1569）。
+///
+/// 鍵があることは、受け取れることを意味しない。値は問合せの結果で決まる。
+///
+/// ```
+/// use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
+///
+/// assert_eq!(SHADER_LOG.0, "cap:SHADER_LOG");
+/// ```
+pub const SHADER_LOG: FeatureId = FeatureId("cap:SHADER_LOG");
 
 /// 診断メッセージの本文の長さの上限（UTF-8 のバイト数）。
 pub const MESSAGE_BODY_LIMIT: usize = 4096;

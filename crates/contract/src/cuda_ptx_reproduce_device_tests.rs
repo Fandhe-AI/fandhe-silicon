@@ -307,7 +307,7 @@ impl Drop for ChildGuard {
 
 /// 1 ラウンドの失敗。数字は子の番号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoundError {
+pub(super) enum RoundError {
     /// 同時に生きる子の上限 `WIDTH` を超える数を頼まれた（何も起こさない）。
     TooWide,
     Spawn(usize),
@@ -321,7 +321,10 @@ enum RoundError {
 /// `commands` の子をすべて起こし、すべてが終わるまで待って、子ごとの標準出力を返す。起こす数は `WIDTH` まで。
 /// 子ごとに起こした時点から `limit` までを上限とし、過ぎたら起こした子をすべて kill して wait してから失敗を返す。
 /// 途中で panic しても `ChildGuard` の `Drop` が子を止める。
-fn run_round(commands: Vec<Command>, limit: Duration) -> Result<Vec<String>, RoundError> {
+pub(super) fn run_round(
+    commands: Vec<Command>,
+    limit: Duration,
+) -> Result<Vec<String>, RoundError> {
     if commands.len() > WIDTH {
         return Err(RoundError::TooWide);
     }
@@ -364,7 +367,7 @@ fn run_round(commands: Vec<Command>, limit: Duration) -> Result<Vec<String>, Rou
 
 /// 試験のバイナリ自身を、名前が `test_name` の試験だけを流す子として組み立てる。`ignored` が真なら `--ignored` を付ける
 /// （`#[ignore]` 付きの試験を流すとき）。`env_value` は `env_name` にだけ渡し、環境は引き継ぐ（NVRTC のライブラリの探索に要る）。
-fn child_command(
+pub(super) fn child_command(
     exe: &Path,
     test_name: &str,
     ignored: bool,

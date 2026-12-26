@@ -1464,10 +1464,18 @@ const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
     }
 }
 
-/// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
+/// 段階が `S0` で、理由も根拠も無い値。
+const PRESET_UNKNOWN: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S0,
+    unsupported_reason: None,
+    evidence: None,
+};
+
+/// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705・TASK-1569 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
 ///
 /// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
 fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
     use fandhe_silicon_core::pipeline_cache::{
         PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
         PIPELINE_FROM_IDENTIFIER,
@@ -1480,6 +1488,7 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
+        SHADER_LOG => Some(PRESET_UNKNOWN),
         _ => None,
     }
 }
@@ -8247,6 +8256,18 @@ impl MemoryOps for CudaDevice {
         Ok(BufferHandle::__backend_new(
             generation, id, self.id, byte_len, usage,
         ))
+    }
+
+    /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+    fn allocate_transient(
+        &self,
+        _byte_len: u64,
+        _usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "allocate_transient",
+            backend: BACKEND,
+        })
     }
 
     /// `bytes` を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写し、転送を積んで stream を同期することをくり返してから戻る。
@@ -31537,6 +31558,7 @@ mod out_of_bounds_query_device_tests {
 #[cfg(test)]
 mod preset_query_tests {
     use fandhe_silicon_core::capability_table::{UNLISTED_FEATURE_QUERY, find_row};
+    use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
     use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
     use fandhe_silicon_core::pipeline_cache::{
         PIPELINE_CACHE_CAPABILITY_KEYS, PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES,
@@ -31586,13 +31608,26 @@ mod preset_query_tests {
         });
     }
 
+    /// シェーダーのログの鍵は、非対応とも、行の無い鍵とも違う値になる。
+    #[test]
+    fn the_shader_log_key_is_neither_supported_nor_refused() {
+        for_every_capture_and_probe(|snapshot, probe| {
+            let q = cuda_capability_with_probe(snapshot, probe, SHADER_LOG);
+            assert_eq!(q.level, CapabilityLevel::S0);
+            assert_eq!(q.unsupported_reason, None);
+            assert_eq!(q.evidence, None);
+            assert_eq!(cuda_query_level(snapshot, probe, SHADER_LOG), q.level);
+            assert_ne!(q, UNLISTED_FEATURE_QUERY);
+        });
+    }
+
     /// 値は core の共通の規則を守る。
     #[cfg(feature = "test-support")]
     #[test]
     fn the_answers_pass_the_common_rules() {
         use fandhe_silicon_core::capability_rule::check_query;
 
-        for (key, _) in EXPECTED {
+        for key in EXPECTED.map(|(key, _)| key).into_iter().chain([SHADER_LOG]) {
             let q = preset_query(key).expect("fixed answer");
             assert_eq!(check_query(key, q), Ok(()), "{key:?}");
         }
@@ -31601,7 +31636,7 @@ mod preset_query_tests {
     /// 固定の値を持つ鍵は能力の表と probe の表に無く、`FEATURE_QUERY_KEYS` の鍵は固定の値を持たない。
     #[test]
     fn the_fixed_keys_and_the_tables_do_not_overlap() {
-        for (key, _) in EXPECTED {
+        for key in EXPECTED.map(|(key, _)| key).into_iter().chain([SHADER_LOG]) {
             assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
             assert!(
                 CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),
@@ -31620,6 +31655,8 @@ mod preset_query_tests {
             "cap:pipeline_compiled_bytes",
             "cap:PIPELINE_COMPILED_BYTES ",
             "feature:PIPELINE_COMPILED_BYTES",
+            "cap:SHADER_LOG_LEVEL",
+            "shader-log",
         ] {
             for_every_capture_and_probe(|snapshot, probe| {
                 assert_eq!(
@@ -31634,6 +31671,7 @@ mod preset_query_tests {
 
 #[cfg(test)]
 mod preset_query_device_tests {
+    use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
     use fandhe_silicon_core::pipeline_cache::{
         PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
         PIPELINE_FROM_IDENTIFIER,
@@ -31666,6 +31704,26 @@ mod preset_query_device_tests {
             assert_eq!(q.evidence, None, "{key:?}");
             assert_eq!(d.query(key), q.level, "{key:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_shader_log_key_over_the_device() {
+        let d = CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request");
+        let q = d.query_ex(SHADER_LOG);
+        println!(
+            "{}: level={:?} reason={:?} evidence={:?}",
+            SHADER_LOG.0, q.level, q.unsupported_reason, q.evidence
+        );
+        assert_eq!(q.level, CapabilityLevel::S0);
+        assert_eq!(q.unsupported_reason, None);
+        assert_eq!(q.evidence, None);
+        assert_eq!(d.query(SHADER_LOG), q.level);
     }
 }
 

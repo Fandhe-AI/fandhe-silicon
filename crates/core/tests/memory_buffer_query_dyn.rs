@@ -39,6 +39,14 @@ impl MemoryOps for PassThroughOps {
         Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
     }
 
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
+    }
+
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
         Ok(())
     }
@@ -116,6 +124,14 @@ impl MemoryOps for SkewedOps {
             byte_len.wrapping_add(1),
             usage | BufferUsage::UNIFORM,
         ))
+    }
+
+    fn allocate_transient(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.allocate(byte_len, usage)
     }
 
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
