@@ -4,7 +4,8 @@
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
-    HeapKinds, HeapReport, HeldMemory, MemoryReport, MemoryValue, check_memory_limit,
+    HeapKinds, HeapReport, HeldMemory, MemoryEvent, MemoryEventKind, MemoryReport, MemoryValue,
+    check_memory_limit,
 };
 
 use MemoryValue::{Bytes, QueryFailed, Unsupported};
@@ -31,6 +32,10 @@ fn every_amount_is_read_from_its_own_field() {
     let heap = r.heaps()[0];
     assert_eq!(heap.size(), Bytes(1 << 30));
     assert_eq!((heap.budget(), heap.usage()), (Bytes(70), Bytes(11)));
+    assert_eq!(heap.kinds(), HeapKinds::DEVICE_LOCAL);
+    let event = MemoryEvent::new(MemoryEventKind::Released, 64, 7, 2);
+    assert_eq!(event.kind(), MemoryEventKind::Released);
+    assert_eq!((event.size(), event.object(), event.heap()), (64, 7, 2));
 }
 
 /// 分からない値は対応していない値に勝ち、どちらも読めた値に勝つ。並びの順には依らない。
@@ -46,6 +51,8 @@ fn totals_keep_the_three_answers_apart() {
         (vec![Unsupported], Unsupported),
         (vec![], QueryFailed),
         (vec![Bytes(u64::MAX), Bytes(1)], QueryFailed),
+        (vec![Unsupported, Bytes(u64::MAX), Bytes(1)], QueryFailed),
+        (vec![Bytes(u64::MAX), Bytes(1), Unsupported], QueryFailed),
         (vec![Bytes(u64::MAX), Bytes(0)], Bytes(u64::MAX)),
     ];
     for (values, expected) in cases {
