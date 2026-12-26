@@ -330,3 +330,13 @@ gh run view 48447760961 --log --job 148816277191 | grep destroy_with_a_gated_sub
 ```text
 test backend_metal::imp::teardown_device_tests::lost_notify::destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once ... ignored, touches the Metal device; run only in a dedicated device session
 ```
+
+## 今の値の補い（TASK-189 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、明示の破棄で待っている完了の callback に渡す値を替えた後の値（説明は [metal-device-drop](metal-device-drop.md)）。
+
+| 表の行 | 前の値 → 今の値 |
+| ------ | --------------- |
+| 「門で止めた投入と完了の callback を残した明示の破棄（TASK-281）」の試験の名前 | `destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once` → `destroy_with_a_gated_submission_cancels_the_completion_and_notifies_once` |
+| 同じ行の callback が受けた列 | `[CompletionState::Lost]` → `[CompletionState::Cancelled]`。ほかの照らす値は同じ |
+| 同じ節の対応の表の `destroying_right_after_on_complete_calls_it_once` | callback は `Lost` で 1 回 → `Cancelled` で 1 回 |

@@ -412,7 +412,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-capability-insufficient.md` | Metal の背後実装の能力不足の模擬と能力の要求の照らし（TASK-176）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/6）・compute のパイプラインの生成（2/6）・dispatch の当て直し（3/6）・描画のパイプラインの生成（4/6）・公開の口からの実の不足（5/6）・完了の条件の確かめ（6/6） |
 | `docs/metal-error-values.md` | Metal の背後実装の能力の取得の失敗と確認済みの非対応の区別・診断・能力不足の照らす順（TASK-556）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/foreign-submit-token.md` | 別 device の `SubmitToken` の試験（TASK-353）の所在と本リポの現状・Metal の試験（1/6）・Vulkan の試験（2/6）・CUDA の試験（4/6）・完了の条件の確かめ（5/6）・CMD-26 に当たる Metal の結果と戻り値の型（TASK-2937）・CMD-26 に当たる Vulkan の結果と戻り値の型（TASK-2938）・CMD-26 に当たる CUDA の結果と戻り値の型（TASK-2939） |
-| `docs/metal-device-drop.md` | Metal の背後実装の device の破棄（TASK-189）の所在と、本リポの現状の事実・`Drop` の待ちと記録先の破棄（1/4）・明示の破棄（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 075fb6da） |
+| `docs/metal-device-drop.md` | Metal の背後実装の device の破棄（TASK-189）の所在と、本リポの現状の事実・`Drop` の待ちと記録先の破棄（1/4）・明示の破棄（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 075fb6da）・今の値の補い（TASK-189 の追加） |
 | `docs/metal-allocate-sizes.md` | Metal の背後実装の確保と往復の大きさの試験（TASK-314）の所在と、本リポの現状の事実・確保と往復の大きさの試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-allocate-limit.md` | Metal の背後実装の確保の上限と模擬の OOM の後の継続の試験（TASK-315）の所在と、本リポの現状の事実・上限の確保の device の要る試験（1/3）・模擬の OOM の後の継続の device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-gpu-timing-lost.md` | Metal の背後実装の模擬のロストの後の `gpu_timing` の試験（TASK-596）の所在と、本リポの現状の事実・模擬のロストの後の `gpu_timing` の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
@@ -422,7 +422,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-buffer-destroy.md` | バッファの明示の破棄 `MemoryOps::destroy` と Metal の背後実装（TASK-324）の所在・試験の名前・完了の条件の確かめ |
 | `docs/metal-cache-key-fields.md` | Metal のキャッシュキーの function constant の値と版の欄の試験（TASK-502）の所在と、本リポの現状の事実・キャッシュキーの function constant の値と版の欄の試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-metallib-repro.md` | Metal の metallib の作成の再現の試験（TASK-498）の所在・部品と直列の試験（1/4）・並行の試験（2/4） |
-| `docs/metal-device-lost.md` | Metal の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-186）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c1cf679）・今の値の補い（base 3ae802a0）・今の値の補い（base 78b65718）・ロストの後の解放の保留の回収（TASK-322）・門で止めた投入と完了の callback を残した明示の破棄（TASK-281）・完了の条件の確かめ（TASK-281 の 3/4） |
+| `docs/metal-device-lost.md` | Metal の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-186）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c1cf679）・今の値の補い（base 3ae802a0）・今の値の補い（base 78b65718）・ロストの後の解放の保留の回収（TASK-322）・門で止めた投入と完了の callback を残した明示の破棄（TASK-281）・完了の条件の確かめ（TASK-281 の 3/4）・今の値の補い（TASK-189 の追加） |
 | `docs/metal-on-complete.md` | Metal の背後実装の完了の通知と検証の報告の受け口（TASK-595）の所在と、本リポの現状の事実・検証の報告の受け口の登録（1/3）・ロストの後の on_complete の device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-download-async.md` | Metal の背後実装の `download_async`（TASK-318）の所在と、本リポの現状の事実・登録して戻る値とその場で呼ぶ値・配達の点・待ちの間の拒否と取り消し・破棄と `Drop` の値・試験の対応・確かめ方・段・完了の条件の確かめ（7/7） |
 | `docs/metal-runtime-error.md` | Metal の背後実装の `simulate_runtime_error`（TASK-280）の所在と、本リポの現状の事実・device の要る試験（2/3）・完了の条件の確かめ（3/3）・回収の前後の値と失敗の記録（TASK-562）・失敗にした投入の `gpu_timing`（TASK-596）・完了の条件の確かめ（TASK-562 の 2/2） |
