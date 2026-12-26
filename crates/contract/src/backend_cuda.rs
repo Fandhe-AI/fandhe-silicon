@@ -7761,6 +7761,12 @@ impl Device for CudaDevice {
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
+    /// 入れ物を扱う操作がどれも `Unsupported` を返す口（TASK-506）。
+    fn pipeline_caches(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
+        Some(&crate::no_pipeline_cache::NoPipelineCache(BACKEND))
+    }
     /// 実行時の判定なしに、この device の相互運用の操作を返す。
     #[cfg(feature = "ext-interop")]
     fn external_interop(&self) -> Option<&dyn ExternalInterop> {
@@ -8310,6 +8316,23 @@ impl MemoryOps for CudaDevice {
 }
 
 impl ComputeOps for CudaDevice {
+    /// 入れ物のある指定は、作らずに `Unsupported`。無ければ `create_pipeline` と同じ（TASK-506）。
+    fn create_pipeline_reported(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &fandhe_silicon_core::pipeline_cache::PipelineCreationOptions<'_>,
+    ) -> Result<
+        (
+            PipelineHandle,
+            fandhe_silicon_core::pipeline_cache::CreationReport,
+        ),
+        ContractError,
+    > {
+        crate::no_pipeline_cache::NoPipelineCache(BACKEND)
+            .create_pipeline(self, input, layout, options)
+    }
+
     fn compute_extension_values(
         &self,
     ) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {

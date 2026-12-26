@@ -47,6 +47,15 @@
 - 使い終わりにディレクトリごと消す。消せなければ値を返さずに失敗にする。途中で失敗した道でも消す。プロセスが途中で止められたときは残る
 - 失敗の文字列にパスを載せない
 
+## Vulkan・CUDA・GL
+
+| 背後実装 | 動き |
+| -------- | ---- |
+| Vulkan・CUDA | `Device::pipeline_caches()` は `Some`。作る・取り出す操作と、入れ物のある `create_pipeline_reported` は、device の状態と引数を見ずに `Unsupported` を返す。入れ物の無い `create_pipeline_reported` は `create_pipeline` を 1 回呼ぶ（`crates/contract/src/no_pipeline_cache.rs`） |
+| GL | `Device::pipeline_caches()` は既定の `None` |
+
+`feature:PIPELINE_CACHE` の問合せは、Vulkan は表に行の無い鍵の値、CUDA は `Unsupported` を返す。
+
 ## 封筒の並び
 
 頭部は 88 バイトで、直後にデータが続く。整数は符号なしのリトルエンディアンで、詰め物は無い。
@@ -78,6 +87,7 @@
 | `crates/contract/src/metal_cache_scratch.rs` | 一時の置き場の権限・名前の衝突・後始末・失敗の文字列（unix） |
 | `crates/contract/src/backend_metal.rs` の `pipeline_cache_tests` | 使える線・封筒の識別・能力の問合せの値（どの OS でも流れる） |
 | `crates/contract/tests/backend_metal_pipeline_cache.rs`・`backend_metal.rs` の `pipeline_cache_device_tests` | Metal の device の要る試験（`#[ignore]`） |
+| `crates/contract/src/no_pipeline_cache.rs`・`crates/contract/tests/no_pipeline_cache_wiring.rs` | Vulkan・CUDA が返す口の動きと、2 つの背後実装がそれを返すこと（device に触らない） |
 | `crates/core/src/pipeline_cache.rs`・`error.rs`（doctest） | 入れ物の複製・スレッドの外への受け渡し・取り出しの間の借用が拒まれること・`match` に `_` が要ること・エラーの文字列と失敗の種類 |
 
 ```sh

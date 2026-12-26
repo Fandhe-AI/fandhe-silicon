@@ -175,7 +175,7 @@ $ gh run view 47191293928 --job 144557205241 --log | grep -oE 'test cuda_cache_c
 
 CUDA の driver は、PTX を実行時にコンパイルした結果を compute cache に自動で保存する。compute cache は device driver の更新で自動で無効になる（[CUDA Programming Guide の The CUDA platform](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html) の Just-in-Time Compilation の節）。上の `CacheStore` とは別のもの。
 
-本リポの公開 API には、パイプラインのキャッシュのバイト列を取り出す操作が無い。CUDA の device の能力の問合せは、鍵 `FEATURE_PIPELINE_CACHE` に `Unsupported` を返す。
+CUDA の device では、パイプラインのキャッシュの入れ物を作る・取り出す操作が `Unsupported` を返す（[pipeline-cache-object](pipeline-cache-object.md)）。CUDA の device の能力の問合せは、鍵 `FEATURE_PIPELINE_CACHE` に `Unsupported` を返す。
 
 | 試験 | 置き場 | 照らす値 |
 | ---- | ------ | -------- |
