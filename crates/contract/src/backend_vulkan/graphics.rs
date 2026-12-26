@@ -1109,8 +1109,10 @@ impl GraphicsOps for VulkanDevice {
     /// 記録した描画を投入し、完了を待たずに印を返す。描画が無ければ、描画先を消去するだけの投入になる。
     ///
     /// ロストの後は `DeviceLost`、契約の crate の単体試験のほかのビルドは `Unsupported`、別の device の記録先は
-    /// `DeviceMismatch`、拒否の値を持つ記録先はその値、空でない `wait` と、投入の前に解放した頂点バッファ・破棄した描画先は
-    /// `InvalidArgument`。失敗したときは何も投入しない。値で受けた記録先は、成否によらずここで破棄する。
+    /// `DeviceMismatch`、拒否の値を持つ記録先はその値。表に無い記録先、空でない `wait`、投入の前に解放した頂点バッファ・
+    /// 破棄した描画先、終わったと確かめていない問合せの解決先を頂点バッファに使う記録は `InvalidArgument`。記述子セットが
+    /// 取れなければ `CapacityExceeded`。記述子セットの確保と、下位の確保・記録・投入の失敗は、`VK_ERROR_DEVICE_LOST` が
+    /// `DeviceLost`、ほかは `BackendFailure`。失敗したときは何も投入しない。値で受けた記録先は、成否によらずここで破棄する。
     fn submit_render(
         &self,
         encoder: RenderEncoder,
