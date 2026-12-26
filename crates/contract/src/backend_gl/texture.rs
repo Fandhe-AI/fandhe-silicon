@@ -107,8 +107,8 @@ fn is_attachment_only(usage: TextureUsage) -> bool {
     !usage.is_empty() && attachment.contains(usage)
 }
 
-/// GL が持たない機能を記述子が求めたときのエラー。値は `validate_texture_capabilities` が返すものと同じ。
-fn insufficient(feature: FeatureId) -> ContractError {
+/// GL が持たない機能を記述子が求めたときのエラー。要る段階は `S2`、実際の段階は `Unsupported`。
+pub(super) fn insufficient(feature: FeatureId) -> ContractError {
     ContractError::CapabilityInsufficient {
         feature,
         required: CapabilityLevel::S2,
