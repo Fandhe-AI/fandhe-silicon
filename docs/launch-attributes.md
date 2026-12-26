@@ -66,6 +66,7 @@ cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --
 cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
 ```
 
 `launch_attributes_without_support` と `compute_extension_device_tests` の試験は device が要るので `#[ignore]` を付けてある。
