@@ -27,7 +27,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -- | ---------- |
 | `Device::memory()`・`Device::queue()` | 包み自身を返す |
 | `allocate` | 内側の device へ渡し、通った確保を識別子と一緒に控える |
-| `dispatch_ex`・`dispatch`・`dispatch_checked`・`dispatch_prechecked` | 内側の同じ口へ渡し、束縛・定数と内側が受けたかを 1 件控える |
+| `dispatch_ex`・`dispatch`・`dispatch_checked`・`dispatch_prechecked`・`dispatch_indirect_ex` | 内側の同じ口へ渡し、束縛・定数と内側が受けたかを 1 件控える（`dispatch_indirect_ex` の引数のバッファは控えない） |
 | `submit`・`submit_many`・`submit_ex`・`submit_exportable` | 内側の同じ口へ渡し、通った投入を 1 件控える |
 | `copy_buffer_to_buffer`・`clear_buffer` | 1 件控えて、内側へ渡す |
 | 残りの口（既定の本体のあるものを含む） | 控えずに内側の同じ口へ渡す |

@@ -20,7 +20,7 @@
 
 | 引数 | 型 | 意味 |
 | ---- | -- | ---- |
-| `indirect` | `&BufferHandle` | グループの数（x・y・z の `u32`。リトルエンディアンの 12 バイト）を置いたバッファ。`bindings` には含めない |
+| `indirect` | `&BufferHandle` | グループの数（x・y・z の `u32`。リトルエンディアンの 12 バイト）を置いたバッファ。`bindings` とは別の引数で渡し、`bindings` の並びには数えない |
 | `indirect_offset` | `u64` | `indirect` の中の開始位置（バイト） |
 
 ## 既定の本体

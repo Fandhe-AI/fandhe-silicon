@@ -498,7 +498,7 @@ pub trait CommandQueue {
     ///
     /// 引数は `dispatch_ex` と同じ並びで、`dispatch_dims` の代わりに、グループの数を置いたバッファ `indirect` と、
     /// その中の開始位置 `indirect_offset`（バイト）を取る。置く値は `DispatchIndirectArgs::to_bytes` の 12 バイト。
-    /// `indirect` は `bindings` に含めない。
+    /// `indirect` は `bindings` とは別の引数で渡し、`bindings` の並びには数えない。
     ///
     /// 既定の本体は引数を読まず、何も記録しない。提供する背後実装だけが上書きする。
     ///
