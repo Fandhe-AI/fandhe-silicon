@@ -72,7 +72,8 @@ mod object_label;
     any(
         all(feature = "backend-metal", target_os = "macos"),
         feature = "backend-vulkan",
-        feature = "backend-cuda"
+        feature = "backend-cuda",
+        feature = "backend-gl"
     ),
     not(target_arch = "wasm32")
 ))]

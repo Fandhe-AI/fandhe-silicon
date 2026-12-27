@@ -11,7 +11,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 数え上げと台帳 | `crates/contract/src/resource_ledger.rs` の `ResourceCounts`・`BlockLedger`（crate の中だけ。`unsafe` なし） |
 | 読み出し | `crates/core/src/device.rs` の `Device::internal_counters`・`Device::allocator_report`（既定の本体なし。feature の条件なし） |
 | 数える背後実装 | `crates/contract/src/backend_vulkan.rs`・`backend_cuda.rs`・`backend_metal.rs` の `impl Device for` の 2 つの method |
-| GL | `crates/contract/src/backend_gl/device.rs` の `GlDevice` は、`allocate` が `Ok` を返さないので、確保と解放の数は 0、報告は空、遅延解放の件数は `None`（[gl-device](gl-device.md)） |
+| GL | `crates/contract/src/backend_gl/device.rs` の `GlDevice` の 2 つの method。再利用の一覧は無い（[gl-buffer-create](gl-buffer-create.md)） |
 | 包む型 | `ScopedDevice`・`ValidationLayer`・CUDA の `Shared` の `SharedDevice`（`crates/contract/src/shared_device.rs`）・Metal の `Shared` の `SharedMetalDevice`（`crates/contract/src/backend_metal.rs`）は中の device の値をそのまま返す |
 | 試験用の device | `StubDevice` は 1 つのバッファを 1 つのブロックとして数える。遅延解放の件数は `None` |
 | 報告の型 | [allocator-report-types](allocator-report-types.md) |
@@ -39,8 +39,11 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | Vulkan | `vkAllocateMemory` に渡した大きさ | 確保の長さ |
 | CUDA | 確保の長さ（一時資源の領域は 16 MiB） | 確保の長さ |
 | Metal | 確保の長さ（一時資源の領域は 16 MiB） | 確保の長さ |
+| GL | 確保の長さ | 確保の長さ |
 
 CUDA で、手放してよいことを確かめられずに GPU へ返さなかったバッファは、使用中 0 のブロックとして載り続け、下位の解放に数えない。
+
+GL で、context の順番が来ずに消していないバッファは、使用中 0 のブロックとして載り、遅延解放の件数に入る。消したときに下位の解放に数える。
 
 Metal で、呼び出し元から取り込んだバッファは、確保も解放も数えず、報告にも載せない。
 
@@ -50,7 +53,7 @@ Metal で、呼び出し元から取り込んだバッファは、確保も解�
 
 ## 試験
 
-device に触らない試験は、`resource_ledger` の 7 本と `crates/core/tests/device_resource_report.rs` の 3 本（同じ 2 つのファイルにあるメモリの報告の試験は [memory-usage-report](memory-usage-report.md)）。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。同じファイルにはメモリの報告の試験もあり、下の本数に数えない。
+device に触らない試験は、`resource_ledger` の 7 本と `crates/core/tests/device_resource_report.rs` の 3 本（同じ 2 つのファイルにあるメモリの報告の試験は [memory-usage-report](memory-usage-report.md)）。後者は `StubDevice` と、それを包む 2 つの型の値を照らす。GL の値は、模擬の GL を使う `backend_gl::device` の `a_buffer_is_allocated_zeroed_counted_and_deleted_once` などが照らす。device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を背後実装ごとのファイルから呼ぶ。同じファイルにはメモリの報告の試験もあり、下の本数に数えない。
 
 | 背後実装 | ファイル | 本数 |
 | -------- | -------- | ---- |
