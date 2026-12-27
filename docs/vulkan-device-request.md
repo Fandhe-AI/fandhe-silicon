@@ -290,3 +290,11 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」「今の値の補い（base 652158d）」の同じ行の `dispatch_ex` | 契約の crate の単体試験のビルドでは、照らしを通った dispatch を記録先に積んで `Ok(())` を返し、`submit`・`submit_many` が command buffer に記録する。ほかのビルドは `Unsupported` | `grep -n 'fn dispatch_ex' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 07f7f2f9）
+
+上の節の値のうち、TASK-331 の 2/8 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-download-async](vulkan-download-async.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `memory()` の行と「今の値の補い（base 6c0ebb63）」の同じ行の `download_async` | `download_async` は待たずに戻り、結果を callback に 1 回だけ渡す。呼び出しの時点と配達の点は [vulkan-download-async](vulkan-download-async.md) のとおり | `grep -n 'fn download_async' crates/contract/src/backend_vulkan.rs` |

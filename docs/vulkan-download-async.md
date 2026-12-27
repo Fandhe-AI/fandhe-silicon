@@ -17,7 +17,7 @@
 
 ## 配達の点
 
-- `submit`・`submit_many`・`poll`・`poll_ex`・`allocate`・`on_complete`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、呼んだスレッドが呼ぶ。待ちのスレッドは持たない
+- `submit`・`submit_many`・`submit_render`（feature `graphics` の下）・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、呼んだスレッドが呼ぶ。待ちのスレッドは持たない
 - ロストへ移る呼び出しの中でも、登録した世代の古い読み戻しに `DeviceLost` を渡す
 - 待つ投入の完了を確かめられないとき（待ちの失敗の印が付いた番号）は、内容を読まず `BackendFailure` を渡す
 - callback は表の錠を放してから呼ぶ。1 つが panic しても残りを呼び、最初の panic を再送出する

@@ -4629,8 +4629,9 @@ impl MemoryOps for VulkanDevice {
     ///
     /// 呼んだ時点の拒否（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途 `DOWNLOAD`・範囲・結果の領域の
     /// 確保の失敗）と、長さ 0 と、バッファを使う投入の終わりを全部確かめられる読み戻しは、この呼び出しの中で呼ぶ。ほかは
-    /// 登録して戻り、後の `submit`・`submit_many`・`poll`・`poll_ex`・`allocate`・`on_complete`・`wait_blocking` の中で、
-    /// その呼び出しのスレッドが呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず
+    /// 登録して戻り、後の `submit`・`submit_many`・`submit_render`（feature `graphics` の下）・`poll`・`poll_ex`・
+    /// `poll_device`・`allocate`・`on_complete`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait`
+    /// の下）の中で、その呼び出しのスレッドが呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず
     /// `BackendFailure`、ロストなら `DeviceLost` を渡す。
     fn download_async(
         &self,
