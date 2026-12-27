@@ -39,6 +39,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `MANAGED_MEMORY_LIMITED` | `cap:MANAGED_MEMORY_LIMITED` | 共有に制限がある区分か |
 | `MANAGED_MEMORY_KEYS` | 区分の 4 つをこの順に並べた一覧 | - |
 
+背後実装の値:
+
+| 背後実装 | `UNIFIED_MEMORY` | 区分の 4 つ |
+| -------- | ---------------- | ----------- |
+| Metal | `hasUnifiedMemory` が真なら `S2`、偽なら `Unsupported`（`NotSupported`）。能力の捕捉に失敗していれば `S0` | `Unsupported`（`NoApi`） |
+| Vulkan | `S0`（値を読む手段をつないでいない） | `Unsupported`（`NoApi`） |
+| CUDA | `S0`（同上） | `S0`（同上） |
+| GL | `Unsupported`（`NotSupported`） | 同左 |
+
 `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、6 つとも非対応（理由 `NotSupported`）になる。旗を持つ包みは、下の操作の 6 つの method を、中の device を呼ばずに `Unsupported` で拒む。
 
 ## 操作
@@ -73,6 +82,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
 | `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | Metal・Vulkan・CUDA が使う返しのマクロの 6 つの操作が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
 | 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA・Metal の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
+| `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
+| 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方
@@ -80,5 +91,6 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ```sh
 cargo test -p fandhe-silicon-core --test memory_placement
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test placed_allocation_stub
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib placement_support
 cargo test -p fandhe-silicon-core --all-features --test strict_gate
 ```
