@@ -21,9 +21,10 @@ const OP: &str = "create_texture";
 /// テクスチャの識別子の源。
 static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_id() -> Result<u64, ContractError> {
+/// 識別子を 1 つ取る。尽きていれば、操作 `op` の失敗を返す。
+fn next_id(op: &'static str) -> Result<u64, ContractError> {
     take_next(&NEXT_TEXTURE_ID).ok_or_else(|| ContractError::BackendFailure {
-        op: OP,
+        op,
         backend: BACKEND,
         detail: "texture id space is exhausted".to_owned(),
     })
@@ -171,7 +172,7 @@ impl GlDevice {
     ) -> Result<TextureHandle, ContractError> {
         self.check_not_lost()?;
         let plan = plan(desc, self.texture_support)?;
-        let id = next_id()?;
+        let id = next_id(OP)?;
 
         let gl = self.enter()?;
         self.delete_doomed(&gl);
@@ -210,7 +211,7 @@ impl GlDevice {
         };
         let usage = TextureUsage::RENDER_ATTACHMENT;
         let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
-        let id = next_id()?;
+        let id = next_id("create_default_framebuffer")?;
         Ok(self.issue_texture(id, Name::DefaultFramebuffer, &desc))
     }
 
