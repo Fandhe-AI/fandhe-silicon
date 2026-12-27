@@ -35,6 +35,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ------ | ---- |
 | device を包む型（`crates/core/src/scoped_device.rs`） | 中の同じ操作を 1 回呼ぶ。`Err` の複製を範囲へ入れる。`STRICT_WEBGPU_COMPLIANCE` の旗があれば、中を呼ばずに `Unsupported` を返す（[instance-adapter](instance-adapter.md)） |
 | 検証の層（[validation-layer](validation-layer.md)）・試験用の呼び出しの控え（`crates/contract/src/dispatch_call_probe.rs`） | 中の同じ操作を 1 回呼ぶ |
+| CUDA・Vulkan の `Shared` の `SharedDevice`（`crates/contract/src/shared_device.rs`） | `start_capture` は中の同じ操作を 1 回呼ぶ。`begin_capture` は `queue()` が中の列を返すので中に届く |
 
 呼び出しの記録（[device-descriptor](device-descriptor.md)）の行の名前は `queue.begin_capture`・`device.start_capture` で、欄は無い。出力先は書かない。捕捉を終えたことは記録に書かず、範囲へも写さない。
 
