@@ -15,7 +15,8 @@
 //!
 //! 背後実装の中から呼ばれた `allocate` は包みを通らない。`open` と `finish` が前後に 1 件ずつ確保を挟み、
 //! 確保のたびに 1 つ進むハンドルの識別子が、その間で連番になることを照らして見分ける。
-//! 数えるのは `MemoryOps::allocate` のバッファだけで、`compute()`・`textures()`・`graphics()`・`external_interop()` が返す口で
+//! 置き場の 6 つの操作で控えるのは `allocate_placed` の確保だけで、`is_write_combined` と範囲の 4 操作は控えない。
+//! 確保として数えるのは `MemoryOps` の確保の操作のバッファだけで、`compute()`・`textures()`・`graphics()`・`external_interop()` が返す口で
 //! 作る資源と、それらの口での記録・投入は、控えの外にある。
 
 use std::cell::RefCell;
