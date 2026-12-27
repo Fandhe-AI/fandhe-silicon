@@ -4286,6 +4286,7 @@ impl Device for VulkanDevice {
     /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
     ///
     /// 投入済みの表の錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の通知先は `poll_ex` と同じ点で呼ぶ。
+    /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
     /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。
     fn poll_device(&self) -> CompletionStateEx {
         if self.check_not_lost().is_err() {
@@ -4299,13 +4300,14 @@ impl Device for VulkanDevice {
             };
         }
         fandhe_silicon_core::execution::fold_device_poll(
-            tokens.into_iter().map(|token| self.poll_ex(token)),
+            tokens.into_iter().map(|token| self.poll_state_ex(token)),
         )
     }
     /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
     ///
     /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
-    /// 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` が握り、印と印の間では放す。
+    /// 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` と同じく握り、印と印の間では放す。
+    /// `Ok` を返しても、解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
         self.check_not_lost()?;
@@ -4314,7 +4316,7 @@ impl Device for VulkanDevice {
             return self.settle_without_tokens();
         }
         fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
-            self.wait_blocking(*token, remaining)
+            self.wait_and_drive(*token, remaining, false)
         })
     }
     /// feature `graphics` のビルドで、`Profile::Graphics` で作った device だけが、描画の口として自分自身を返す。
@@ -5775,18 +5777,7 @@ impl CommandQueue for VulkanDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
-        let result = self
-            .check_not_lost()
-            .and_then(|()| self.wait_on_token(token, timeout));
-        // 呼び出し側が受ける値が `Ok` のときだけ、その投入の解決先を確かめた状態にする。
-        self.lock()
-            .resolves
-            .observe_completion_result(token.sequence, &result);
-        self.release_finished();
-        // 駆動の中でロストの印を確定する。待ちの結果は置き換えない。
-        self.drive_now();
-        result
+        self.wait_and_drive(token, timeout, true)
     }
 
     /// 引数を照らし、全部を通れば dispatch を記録先に積む。GPU への記録と投入は `submit`・`submit_many` が行う。
@@ -5921,6 +5912,15 @@ impl CommandQueue for VulkanDevice {
 
 /// `poll` の本体。
 impl VulkanDevice {
+    /// `poll_state` の値を `poll_ex` の値の型で返す。解決先の台帳へは渡さない。`poll_device` が使う。
+    fn poll_state_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        match self.poll_state(token) {
+            CompletionState::Pending => CompletionStateEx::Pending,
+            CompletionState::Complete => CompletionStateEx::Complete,
+            CompletionState::Lost | CompletionState::Cancelled => CompletionStateEx::Lost,
+        }
+    }
+
     /// 答えを決めるだけで、確かめた印は付けない（`poll` が `Complete` のときだけ付ける）。
     fn poll_state(&self, token: SubmitToken) -> CompletionState {
         // ロストの照らし（`check_not_lost`）。
@@ -5997,6 +5997,32 @@ impl VulkanDevice {
 
 /// `wait_blocking` の本体。
 impl VulkanDevice {
+    /// 1 つの印を待ち、解放の保留の回収と通知先の駆動をして結果を返す。`wait_blocking` と `wait_device` が使う。
+    ///
+    /// `for_caller` は、結果を呼び出し側がこの印の値として受けるとき真で、そのときだけ解決先の台帳へ渡す。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_and_drive(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+        for_caller: bool,
+    ) -> Result<(), ContractError> {
+        // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
+        let result = self
+            .check_not_lost()
+            .and_then(|()| self.wait_on_token(token, timeout));
+        // 台帳は `Ok` のときだけ確かめた状態にする。通知先の呼び出しより先に渡す。
+        if for_caller {
+            self.lock()
+                .resolves
+                .observe_completion_result(token.sequence, &result);
+        }
+        self.release_finished();
+        // 駆動の中でロストの印を確定する。待ちの結果は置き換えない。
+        self.drive_now();
+        result
+    }
+
     /// `vkWaitForFences` の結果を見て、`VK_ERROR_DEVICE_LOST` ならロストの印を立てる。結果はそのまま返す
     /// （試験のビルドは差し込みの値を先に当てる）。
     #[cfg(feature = "native-blocking-wait")]
