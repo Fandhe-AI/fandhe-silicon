@@ -12,7 +12,9 @@
 #     在れば根の `CHANGELOG.md`。cargo が作る 3 つのうち、`Cargo.toml` と `Cargo.lock` は元になる根の
 #     `Cargo.toml`・`Cargo.lock` を、`Cargo.toml.orig` は crate の `Cargo.toml` を見る。
 #     `.cargo_vcs_info.json`（コミットのハッシュとリポジトリの中のパスだけ）は見ない。
-#   作業ツリーに変更か追跡外のファイルがあれば 2（照らしたものと、コミットの中身が食い違うため。submodule の差は見ない）。
+#     隠しファイル・隠しディレクトリも見る。照らすファイルの名前（根からの相対パス）も照らす。
+#   2 にする入力: シンボリックリンクを通るファイル・NUL を含むファイル・UTF-8 でないファイル。
+#   作業ツリーに変更か追跡外のファイル、index の assume-unchanged・skip-worktree があれば 2（照らしたものと、コミットの中身が食い違うため。submodule の差は見ない）。
 #   種類:
 #     words    語の一覧の語（固定の文字列。大文字小文字を区別する）。一覧の書式と置き場の決まりは
 #              `scripts/metal-session.sh scan` と同じ（1 行に「語 TAB 印」。git の作業ツリーの中の一覧は拒否する）
@@ -58,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 if sys.version_info < (3, 8):
@@ -75,6 +78,8 @@ STEP = SPEC_MATCH_LEN - PIECE + 1
 # IPv6 を探す並び。この中の部分列を 1 つずつ `is_ipv6_at` で決める。
 ADDR_RUN_RE = re.compile(r"[0-9A-Fa-f:.]+")
 ADDR_MAX = 45
+# 直後にパスが続く形（`::` と、識別子・`<`・`{`・`*`・`(`）。
+PATH_NEXT_RE = re.compile(r"::[A-Za-z0-9_<{*(]")
 IDENT = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
 # 直前・直後に付くと識別子の一部に見える字句。長さを保って空白にした行も照らす（元の行も照らすので当たりは減らない）。
 MASK_RES = (
@@ -86,10 +91,14 @@ MASK_RES = (
 )
 # 強調などで語の端に付く下線。上の伏せ方と重ねて使う。
 EDGE_UNDERSCORE_RE = re.compile(r"(?<![0-9A-Za-z_])_+|_+(?![0-9A-Za-z_])")
-HOME_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
+HOME_RE = re.compile(r"(?:/(?:home|Users)/|\\+Users\\+)[\w.-]+")
 JA_RE = re.compile("[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 SCAN_RE = re.compile(r"error: input ([0-9]+): ([0-9]+) (residual occurrence|ipv4-shaped value|ipv6-shaped value|uuid-shaped value)\(s\) on line\(s\) ([0-9, ]+)")
 SCAN_TOTAL_RE = re.compile(r"FAILED: ([0-9]+) residual occurrence\(s\)")
+
+
+# 呼び出し側のリポジトリを指す git の変数。子には渡さない（照らす対象が別のリポジトリに替わらないように）。
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")
 
 
 class Misuse(Exception):
@@ -103,8 +112,9 @@ def need(cond, msg):
 
 def run(cmd, root, what, ok=(0,)):
     """子の標準エラーは値を含みうるので出さず、何が失敗したかだけを言う。"""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
     try:
-        done = subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        done = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, check=False)
     except OSError:
         raise Misuse("cannot run " + what)
@@ -115,11 +125,27 @@ def run(cmd, root, what, ok=(0,)):
         raise Misuse("%s printed non-UTF-8 output" % what)
 
 
+def walk_md(top, what):
+    """top の下の `.md` を、隠しファイル・隠しディレクトリも含めて返す。読めない所は飛ばさず 2 にする。"""
+    def fail(_):
+        raise Misuse(what + " is missing or unreadable")
+
+    found = []
+    for cur, dirs, names in os.walk(top, onerror=fail):
+        need(not any(os.path.islink(os.path.join(cur, d)) for d in dirs), what + " has a symbolic link to a directory")
+        found += [os.path.join(cur, n) for n in names if n.lower().endswith(".md")]
+    return sorted(found)
+
+
 def collect(root, packages):
     """照らすファイルを、リポジトリの根からの相対パスの並び（重複なし）で返す。"""
     _, dirty, _ = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
                       "--ignore-submodules=all"], root, "git status")
     need(dirty == "", "the work tree has uncommitted or untracked files")
+    # assume-unchanged・skip-worktree の付いたファイルは、コミットと違っても status に出ない。
+    _, flags, _ = run(["git", "ls-files", "-v", "-z"], root, "git ls-files")
+    need(all(x.startswith("H ") for x in flags.split("\0") if x),
+        "the index hides changes (assume-unchanged, skip-worktree or an unmerged entry)")
     _, meta, _ = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"],
                       root, "cargo metadata")
     dirs = {}
@@ -144,20 +170,30 @@ def collect(root, packages):
                 files.append(os.path.join(dirs[name], "Cargo.toml"))
             else:
                 files.append(os.path.join(dirs[name], entry))
-    contract = sorted(glob.glob(os.path.join(glob.escape(root), "docs", "contract", "**", "*.md"), recursive=True))
+    top = os.path.join(root, "docs", "contract")
+    contract = walk_md(top, "docs/contract") if os.path.isdir(top) else []
     need(contract, "docs/contract has no document")
     files += [os.path.relpath(p, root) for p in contract]
     files.append("README.md")
     if os.path.exists(os.path.join(root, "CHANGELOG.md")):
         files.append("CHANGELOG.md")
-    return list(dict.fromkeys(files))
+    files = list(dict.fromkeys(os.path.normpath(f) for f in files))
+    # リンクは、コミットに入る中身（行き先のパス）と読む中身が食い違う。
+    real = os.path.realpath(root)
+    for f in files:
+        need(os.path.realpath(os.path.join(root, f)) == os.path.join(real, f),
+            "a file to check is reached through a symbolic link")
+    return files
 
 
 def read_text(path, what):
     need(os.path.isfile(path), what + " is missing or not a regular file")
     try:
         with open(path, "rb") as f:
-            return f.read().decode("utf-8")
+            text = f.read().decode("utf-8")
+        # NUL は UTF-16 などの印で、字の並びの照合が素通りする。
+        need("\0" not in text, what + " has a NUL byte")
+        return text
     except OSError:
         raise Misuse(what + " is unreadable")
     except UnicodeDecodeError:
@@ -213,7 +249,7 @@ def is_ipv6_at(line, start, end):
     if re.search("(?<!:):(?!:)", cand) or re.search("(?:^|:)[0-9]", cand):
         return True
     return (re.search("[0-9]", cand) is not None and not line.endswith("::", 0, start)
-            and re.compile(r"::[A-Za-z0-9_<{*(]").match(line, end) is None)
+            and PATH_NEXT_RE.match(line, end) is None)
 
 
 def ipv6_spans(line):
@@ -271,7 +307,8 @@ def japanese(line):
 
 
 def scan_spec(spec, texts):
-    behaviors = sorted(glob.glob(os.path.join(glob.escape(spec), "04-behavior", "*.md")))
+    top = os.path.join(spec, "04-behavior")
+    behaviors = walk_md(top, "the spec behavior directory") if os.path.isdir(top) else []
     tasks = sorted(glob.glob(os.path.join(glob.escape(spec), "05-tasks*.md")))
     need(behaviors and os.path.join(spec, "05-tasks.md") in tasks, "the spec work tree is missing or incomplete")
     streams = []
@@ -309,26 +346,50 @@ def scan_spec(spec, texts):
     return hits
 
 
+class Once(argparse.Action):
+    """同じ指定の 2 回目は誤用にする（後勝ちで 1 つ目の語の一覧が黙って外れないように）。"""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("%s is given twice" % option_string)
+        setattr(namespace, self.dest, values)
+
+
 def main():
     root, packages, bash = sys.argv[1], sys.argv[2].split(), sys.argv[3]
     parser = argparse.ArgumentParser(prog="publish-check.sh text", add_help=False, allow_abbrev=False)
-    parser.add_argument("--words", required=True)
-    parser.add_argument("--spec", default=os.path.join(root, "docs", "spec"))
+    parser.add_argument("--words", required=True, action=Once)
+    parser.add_argument("--spec", action=Once)
     args = parser.parse_args(sys.argv[4:])
     need(os.path.isfile(args.words), "words file is missing or not a regular file")
     files = collect(root, packages)
     texts = [read_text(os.path.join(root, f), "a file to check") for f in files]
     paths = [os.path.join(root, f) for f in files]
-    hits = scan_words(root, bash, os.path.abspath(args.words), paths)
-    hits += scan_shapes(texts)
-    hits += scan_secrets(root, bash, paths)
-    hits += scan_spec(os.path.abspath(args.spec), texts)
+    spec = os.path.abspath(os.path.join(root, "docs", "spec") if args.spec is None else args.spec)
+    # ファイルの名前も公開されるので、1 行 1 件の一覧にして中身と同じ判定にかける。
+    names = "".join(f + "\n" for f in files)
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = os.path.join(tmp, "names")
+        with open(listing, "w", encoding="utf-8") as f:
+            f.write(names)
+        hits = scan_words(root, bash, os.path.abspath(args.words), paths + [listing])
+        hits += scan_shapes(texts + [names])
+        hits += scan_secrets(root, bash, paths + [listing])
+    hits += scan_spec(spec, texts)
     _, commit, _ = run(["git", "rev-parse", "HEAD"], root, "git rev-parse")
     counts = collections.Counter()
+    # 名前に当たりがあるファイルは、名前を出さず一覧の行番号で指す。
+    named = {line for _, i, _, lines in hits if i == len(files) for line in lines}
     for kind, i, n, lines in sorted(hits, key=lambda h: (KINDS.index(h[0]), h[1])):
         counts[kind] += n
         shown = ",".join(str(x) for x in sorted(set(lines))[:MAX_LINES_SHOWN])
-        print("finding: kind=%s file=%s count=%d lines=%s" % (kind, re.sub(r"[^A-Za-z0-9_./-]", "?", files[i]), n, shown))
+        if i == len(files):
+            label = "(names)"
+        elif i + 1 in named:
+            label = "(withheld-%d)" % (i + 1)
+        else:
+            label = re.sub(r"[^A-Za-z0-9_./-]", "?", files[i])
+        print("finding: kind=%s file=%s count=%d lines=%s" % (kind, label, n, shown))
     print("record: commit=%s files=%d %s" % (commit.strip(), len(files), " ".join("%s=%d" % (k, counts[k]) for k in KINDS)))
     if hits:
         print("FAILED: %d finding(s)" % sum(counts.values()), file=sys.stderr)

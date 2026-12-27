@@ -266,6 +266,16 @@ cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
 EOF
 std
 expect "shapes: paths next to escapes and underscores are not addresses" 0 "ok: "
+printf '//! /home/%s/x\n//! C:\\Users\\%s and "C:\\\\Users\\\\%s"\n' 山田 someone someone >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: non-ASCII and backslash home paths" 1 "shapes=3" '!someone' '!山田'
+# shellcheck disable=SC2016 # $USER は展開させない例示
+printf '//! /home/<name>, C:\\Users\\<name>, /Users/$USER\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: placeholders are not home paths" 0 "ok: "
+printf '//! a\0b\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "a file with NUL" 2 "has a NUL byte"
 
 # ---- text: 秘密情報の型 ----
 token="gh""p_$(printf 'A1b2C3d4E5f6G7h8I9j0K1l2')"
@@ -362,6 +372,49 @@ rc=0
 PATH="${work}/shim:${PATH}" "${BASH}" "${ws}/scripts/publish-check.sh" text --words "${words}" --spec "${spec}" >"${OUT_F}" 2>&1 || rc=$?
 expect "cargo package --list fails" 2 "cargo package --list for fandhe-silicon-core failed"
 
+# ---- text: 集め方の抜け ----
+mkdir -p "${ws}/docs/contract/.dir"
+printf 'example-host\n' >"${ws}/docs/contract/.hidden.md"
+printf 'example-host\n' >"${ws}/docs/contract/.dir/a.md"
+printf 'example-host\n' >"${ws}/docs/contract/b.MD"
+std
+expect "collect: hidden files and directories in docs/contract" 1 "file=docs/contract/.hidden.md" "file=docs/contract/.dir/a.md" "file=docs/contract/b.MD" "words=3"
+ln -s .. "${ws}/docs/contract/up"
+std
+expect "collect: a directory link in docs/contract" 2 "symbolic link"
+printf 'x\n' >"${ws}/docs/target.txt"
+ln -sf docs/target.txt "${ws}/README.md"
+std
+expect "collect: a file to check is a symbolic link" 2 "symbolic link"
+printf '//! x\n' >"${ws}/crates/core/src/example-host.rs"
+printf 'x\n' >"${ws}/crates/core/src/192.0.2.9.txt"
+std
+expect "collect: words and shapes in file names" 1 "finding: kind=words file=(names) count=1" "finding: kind=shapes file=(names) count=1" '!example-host' '!192.0.2'
+printf 'example-host\n' >"${ws}/crates/core/src/example-host.rs"
+std
+expect "collect: a name with a finding is not printed" 1 "finding: kind=words file=(withheld-" "words=2" '!example-host'
+for flag in assume-unchanged skip-worktree; do
+  git -C "${ws}" update-index "--${flag}" README.md
+  printf 'changed\n' >"${ws}/README.md"
+  run_tool text --words "${words}" --spec "${spec}"
+  git -C "${ws}" update-index "--no-${flag}" README.md
+  restore
+  expect "collect: a change hidden by ${flag}" 2 "hides changes"
+done
+git init -q "${work}/other"
+git -C "${work}/other" commit -q --allow-empty -m other
+printf 'x\n' >"${ws}/crates/core/src/new.rs"
+rc=0
+GIT_DIR="${work}/other/.git" GIT_WORK_TREE="${work}/other" "${BASH}" "${ws}/scripts/publish-check.sh" text --words "${words}" --spec "${spec}" >"${OUT_F}" 2>&1 || rc=$?
+restore
+expect "collect: git variables of the caller are ignored" 2 "uncommitted or untracked"
+mkdir -p "${work}/spec-h/04-behavior/.dir"
+cp "${spec}/05-tasks.md" "${work}/spec-h/"
+cp "${spec}/04-behavior/a.md" "${work}/spec-h/04-behavior/.dir/"
+cp "${work}/copied.rs" "${ws}/crates/core/src/lib.rs"
+text --words "${words}" --spec "${work}/spec-h"
+expect "collect: a hidden behavior file of the spec" 1 "kind=spec file=crates/core/src/lib.rs count=1"
+
 # ---- 誤用 ----
 # 誤用は usage を出して 2 で終わる（`error:` の行は無いことがある）。
 misuse() {
@@ -376,6 +429,8 @@ misuse "unknown subcommand" other
 misuse "text without --words" text
 misuse "text with an unknown option" text --words "${words}" --skip secrets
 misuse "text with an abbreviated option" text --word "${words}"
+misuse "text with --words twice" text --words "${words}" --words "${words}"
+misuse "text with --spec twice" text --words "${words}" --spec "${spec}" --spec "${spec}"
 
 echo "passed=${passed} failed=${failed}"
 [ "${failed}" -eq 0 ]
