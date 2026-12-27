@@ -17,7 +17,9 @@ use super::compute::{self, TakeTargetError, VulkanPipelineCalls};
 use super::dispatch::{BindingWrite, DispatchTarget};
 use super::render_encoder::{DrawConstants, DrawRecord, RenderRecord, unknown};
 use super::render_pipeline::RENDER_DESC_SET_CAPACITY;
-use super::{BACKEND, Buffers, QueueState, VulkanDevice, readback, submit_failure, unsupported};
+use super::{
+    BACKEND, Buffers, QueueState, VulkanDevice, mark_buffers, readback, submit_failure, unsupported,
+};
 
 const OP: &str = "submit_render";
 
@@ -363,7 +365,7 @@ fn record_draw(device: &ash::Device, command_buffer: vk::CommandBuffer, draw: &P
     }
     // SAFETY: `command_buffer` は上と同じで、動的な描画の中。パイプライン・セット・定数を束縛し、動的な状態の 5 つは描画の前に
     // 全部置いた（`render_commands` の順）。頂点の数 × 1 頂点のバイト数は頂点バッファの長さ以下（`draw` の時点の照らし。長さは
-    // 変わらず、投入の時に同じバッファが生きていることを照らし直した）。バッファは、最後に使った投入として番号を付け、この投入が終わるまで
+    // 変わらず、投入の時に同じバッファが生きていることを照らし直した）。バッファは、使った投入として番号を足し、この投入が終わるまで
     // 解放も使い回しもしない。
     unsafe { device.cmd_draw(command_buffer, draw.vertex_count, 1, 0, 0) };
 }
@@ -474,7 +476,7 @@ impl VulkanDevice {
     /// 錠の中の段。錠はバッファの表、投入済みの表、パイプラインの表の順に取り、関数を出るときに放す。
     ///
     /// 投入済みの表と解放の保留を回収し、記録した頂点バッファと描画先が全部生きていることを照らしてから積む。通れば、
-    /// 同じ錠の中で、使ったバッファ・描画先・記述子セットに最後に使った投入の番号を付け、色の描画先に書いた投入の番号を付ける。
+    /// 同じ錠の中で、使ったバッファ・描画先・記述子セットに使った投入の番号を足し、色の描画先に書いた投入の番号を付ける。
     fn issue_render(
         &self,
         record: &RenderRecord,
@@ -534,15 +536,16 @@ impl VulkanDevice {
             };
             self.submit_recorded(queue, 1, record, generation, OP)
         })?;
-        for id in &used {
-            if let Some(entry) = buffers.map.get_mut(id) {
-                entry.last_submission = Some(sequence);
-            }
-        }
-        buffers.targets.mark_submitted(record.color.id, sequence);
+        let unfinished = |used| state.submissions.is_unfinished(used);
+        mark_buffers(&mut buffers.map, used.iter().copied(), sequence, unfinished);
+        buffers
+            .targets
+            .mark_submitted(record.color.id, sequence, unfinished);
         buffers.targets.mark_written(record.color.id, sequence);
         if let Some((target, _)) = record.depth {
-            buffers.targets.mark_submitted(target.id, sequence);
+            buffers
+                .targets
+                .mark_submitted(target.id, sequence, unfinished);
         }
         for draw in draws {
             if let Some(objects) = pipelines.render.get_mut(&draw.pipeline) {
@@ -955,7 +958,7 @@ mod device_tests {
     ) -> (Option<u64>, Option<u64>) {
         let buffers = device.lock();
         (
-            buffers.map[&buffer.__backend_id()].last_submission,
+            buffers.map[&buffer.__backend_id()].uses.newest(),
             buffers.targets.last_submission(target.__backend_id()),
         )
     }

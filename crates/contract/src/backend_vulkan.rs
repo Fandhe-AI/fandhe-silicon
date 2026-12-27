@@ -15,7 +15,7 @@
 //!
 //! バッファの確保・`upload`・`download_blocking`・`free` は、`HOST_VISIBLE | HOST_COHERENT` のメモリ型に
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
-//! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
+//! コピー・クリアで使った投入が 1 つでも終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
 //! `download_async` は、バッファを使う投入が終わるのを待たずに戻り、終わったと確かめた後の呼び出しの中で内容を渡す。
 //! 待つ間のバッファへの `upload`・投入は拒む。描画の投入と、描画先からの写しの記録を同じく拒むのは、この crate の
@@ -1433,7 +1433,7 @@ struct RawBuffer {
 impl RawBuffer {
     /// マップした領域 `[0, len)` を書き込み用に借りる。
     ///
-    /// 呼ぶのは、コピー・クリアで最後に使った投入が終わったか、使っていないバッファだけ（`upload`・`download_blocking` は
+    /// 呼ぶのは、コピー・クリアで使った投入が全部終わったか、使っていないバッファだけ（`upload`・`download_blocking` は
     /// 使用中なら拒み、`download_async` の配達は待つ投入の完了を確かめた後だけ呼び、`free` は保留し、`allocate` は
     /// 作ったばかりか再利用の一覧のバッファに呼ぶ）。
     fn bytes_mut(&mut self) -> &mut [u8] {
@@ -1442,9 +1442,9 @@ impl RawBuffer {
         // 確保の長さ `len` 以上（Vulkan はバッファの大きさ以上の size を返す）。`memory` は `destroy_raw_buffer` が
         // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
-        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで最後に使った
-        // 投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていないバッファだけ。
-        // `download_async` の配達は、最後に使った投入までの全部の完了を確かめた後に、写し元として読むためだけに呼ぶ
+        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで使った投入が
+        // 全部投入済みの表から外れたか（失敗として外れた投入を含む。待ちの失敗の印の番号は残る）、どの投入も使っていない
+        // バッファだけ。`download_async` の配達は、バッファを使った投入の全部の完了を確かめた後に、写し元として読むためだけに呼ぶ
         // （投入を待たない長さ 0 では呼ばない）。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
@@ -1455,7 +1455,7 @@ impl RawBuffer {
 /// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-    // 呼び出し側は、コピー・クリアで最後に使った投入が投入済みの表から外れたバッファ（`free` の保留と回収。描画先からの写しの
+    // 呼び出し側は、コピー・クリアで使った投入が全部投入済みの表から外れたバッファ（`free` の保留と回収。描画先からの写しの
     // 中間のバッファの回収も同じ）、どの投入も使っていないバッファ（投入が通る前に落ちた写しの中間のバッファを含む）、または
     // `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理はこの資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
@@ -1492,20 +1492,79 @@ fn release_action(release_to: ReleaseTo) -> ReleaseAction {
     }
 }
 
-/// 表から外したバッファや描画先を、呼び出しの中で手放すか、最後に使った投入の後まで遅らせるか。
+/// 表から外したバッファや描画先を、呼び出しの中で手放すか、使った投入が終わった後まで遅らせるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseStep {
     Now,
-    After(u64),
+    After,
 }
 
-/// バッファと描画先の手放しで使う。最後に使った投入が無いか終わっていれば `Now`、終わっていなければ `After(その通し番号)`。
+/// バッファと描画先の手放しで使う。使った投入が無いか全部終わっていれば `Now`、1 つでも終わっていなければ `After`。
 ///
 /// `unfinished` は、投入が無い場合は呼ばない。
-fn plan_release(last_submission: Option<u64>, unfinished: impl FnOnce(u64) -> bool) -> ReleaseStep {
-    match last_submission {
-        Some(sequence) if unfinished(sequence) => ReleaseStep::After(sequence),
-        _ => ReleaseStep::Now,
+fn plan_release(uses: &InFlightUses, unfinished: impl Fn(u64) -> bool) -> ReleaseStep {
+    if uses.in_use(unfinished) {
+        ReleaseStep::After
+    } else {
+        ReleaseStep::Now
+    }
+}
+
+/// バッファ・描画先・問合せの組・描画の記述子セットの 1 つを使った投入の通し番号の組。使ったことが無ければ空。
+///
+/// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。終わったと分かっていない番号を
+/// 全部覚え、どれか 1 つでも残る間は使用中とする。終わった番号は次に使う投入を足すときに外すので、足した後に持つ数は、
+/// 投入済みの表に残る番号と待ちの失敗の印の番号の数を超えない。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InFlightUses {
+    sequences: Vec<u64>,
+}
+
+impl From<u64> for InFlightUses {
+    fn from(sequence: u64) -> Self {
+        Self {
+            sequences: vec![sequence],
+        }
+    }
+}
+
+impl InFlightUses {
+    /// 使う投入の番号を足す。先に、終わっている番号を外す。同じ番号は 1 つだけ持つ。
+    fn add(&mut self, sequence: u64, unfinished: impl Fn(u64) -> bool) {
+        self.forget_finished(unfinished);
+        if !self.sequences.contains(&sequence) {
+            self.sequences.push(sequence);
+        }
+    }
+
+    /// 終わった番号を外す。
+    fn forget_finished(&mut self, unfinished: impl Fn(u64) -> bool) {
+        self.sequences.retain(|&used| unfinished(used));
+    }
+
+    /// 使った投入が 1 つでも終わっていなければ真。
+    fn in_use(&self, unfinished: impl Fn(u64) -> bool) -> bool {
+        self.sequences.iter().any(|&used| unfinished(used))
+    }
+
+    /// 覚えている番号のうち最も新しいもの。
+    #[cfg(test)]
+    fn newest(&self) -> Option<u64> {
+        self.sequences.iter().copied().max()
+    }
+}
+
+/// 投入が通った後に、触ったバッファへ通し番号を足す。表に無い識別子は飛ばす。
+fn mark_buffers(
+    map: &mut BTreeMap<u64, BufferEntry>,
+    ids: impl IntoIterator<Item = u64>,
+    sequence: u64,
+    unfinished: impl Fn(u64) -> bool,
+) {
+    for id in ids {
+        if let Some(entry) = map.get_mut(&id) {
+            entry.uses.add(sequence, &unfinished);
+        }
     }
 }
 
@@ -1538,8 +1597,8 @@ struct BufferEntry {
     usage: BufferUsage,
     /// 払い出したときの device の世代。
     generation: u64,
-    /// コピー・クリアで最後に使った投入の通し番号。使っていなければ `None`。
-    last_submission: Option<u64>,
+    /// コピー・クリアで使った投入の通し番号の組。
+    uses: InFlightUses,
     /// 表から外した後の手放しの行き先。表にある間は `Pool`。
     release_to: ReleaseTo,
 }
@@ -1553,7 +1612,7 @@ struct Buffers {
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<RawBuffer>,
-    /// 表から外したが、最後に使った投入が終わっていないバッファ。
+    /// 表から外したが、使った投入が終わっていないバッファ。
     pending: PendingReleases<BufferEntry>,
     /// 描画先からの写しが使う中間のバッファ。使う投入が終わるまで持つ。ハンドルは無く、`pending_release_count` と確保の台帳には数えない。
     #[cfg(feature = "graphics")]
@@ -1592,12 +1651,12 @@ impl Buffers {
     }
 }
 
-/// 表から外したが、最後に使った投入が終わっていない項目（バッファ・描画先・問合せの組）の列。バッファの表の錠の中に置く。
+/// 表から外したが、使った投入が終わっていない項目（バッファ・描画先・問合せの組）の列。バッファの表の錠の中に置く。
 ///
-/// 項目は通し番号と一緒に積んだ順に持つ。手放し（ゼロ化・再利用の一覧への回し・native の資源の破棄）はこの部品は行わず、
+/// 項目は使った投入の通し番号の組と一緒に積んだ順に持つ。手放し（ゼロ化・再利用の一覧への回し・native の資源の破棄）はこの部品は行わず、
 /// 終わった項目を外して返す。
 struct PendingReleases<B> {
-    items: Vec<(u64, B)>,
+    items: Vec<(InFlightUses, B)>,
 }
 
 impl<B> Default for PendingReleases<B> {
@@ -1607,18 +1666,18 @@ impl<B> Default for PendingReleases<B> {
 }
 
 impl<B> PendingReleases<B> {
-    /// 通し番号つきで末尾へ積む。
-    fn push(&mut self, sequence: u64, item: B) {
-        self.items.push((sequence, item));
+    /// 使った投入の通し番号（1 つか組）つきで末尾へ積む。
+    fn push(&mut self, uses: impl Into<InFlightUses>, item: B) {
+        self.items.push((uses.into(), item));
     }
 
-    /// `unfinished` が偽の通し番号の項目を積んだ順に外して返す。真の項目は相対の順を保って残す。
+    /// どの通し番号も `unfinished` が偽の項目を積んだ順に外して返す。残りは相対の順を保って残す。
     fn take_finished(&mut self, unfinished: impl Fn(u64) -> bool) -> Vec<B> {
         let mut finished = Vec::new();
         let mut kept = Vec::new();
-        for (sequence, item) in self.items.drain(..) {
-            if unfinished(sequence) {
-                kept.push((sequence, item));
+        for (uses, item) in self.items.drain(..) {
+            if uses.in_use(&unfinished) {
+                kept.push((uses, item));
             } else {
                 finished.push(item);
             }
@@ -2317,7 +2376,7 @@ fn record_transfer_command(
             // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じで、パイプライン・セットは束縛した。グループの数は
             // 軸ごとに 1 以上で `maxComputeWorkGroupCount` 以下（記録の時点の照らし）。カーネルが使う番号の記述子と定数は
             // 全部書いてある（記録の時点の `check_kernel_facts`）。指すバッファは、この投入が終わるまで解放も使い回しも
-            // しない（投入の後に最後に使った投入として登録する）。
+            // しない（投入の後に使った投入として登録する）。
             unsafe { device.cmd_dispatch(command_buffer, x, y, z) };
         }
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
@@ -2430,7 +2489,7 @@ fn record_transfer_command(
             // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
             // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
             // command buffer で、render pass の外。`pool` はこの device の問合せの組の表の生きている組で、投入の時点に
-            // 表に照らし直し、同じ錠の中で最後に使った投入を入れるので、その投入の回収まで破棄されない。
+            // 表に照らし直し、同じ錠の中で使った投入を足すので、その投入の回収まで破棄されない。
             // `first + count` は組の個数以下（添字は記録の時点に個数で照らし、全範囲は個数そのもの）。
             unsafe { device.cmd_reset_query_pool(command_buffer, pool, first, count) };
         }
@@ -2480,7 +2539,7 @@ fn record_transfer_command(
             // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
             // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
             // command buffer で、render pass の外。`pool` は生きている `TIMESTAMP` の組で、投入の時点に表に照らし直し、
-            // 同じ錠の中で最後に使った投入を入れるので回収まで破棄されない。`first + count` は個数以下（記録の時点に
+            // 同じ錠の中で使った投入を足すので回収まで破棄されない。`first + count` は個数以下（記録の時点に
             // `validate_query_resolve` で照らし、個数は変わらない）で、範囲の問合せは初めて使う組の全範囲のリセットで
             // uninitialized でない。`dst` は表の生きているバッファで `TRANSFER_DST` で作り、`dst_offset` は 256 の倍数、
             // 範囲は投入の時点に表の長さで照らし直した。間隔は 8、旗は `TYPE_64` だけで待たない。投入が終わるまでと確かめるまで、
@@ -3674,7 +3733,7 @@ impl Drop for VulkanDevice {
         let pooled = buffers.pool.drain();
         if let Some(device) = &self.native.device {
             // 投入の資源を漏らすときは、投入が参照しうる表と保留の列のバッファと中間のバッファも破棄しない（漏らす）。
-            // 再利用の一覧のバッファは、最後に使った投入が終わってから入れたものなので破棄する。
+            // 再利用の一覧のバッファは、使った投入が全部終わってから入れたものなので破棄する。
             if !leak {
                 for raw in referenced {
                     destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
@@ -4520,7 +4579,7 @@ impl MemoryOps for VulkanDevice {
         self.record_transfer(encoder, check_clear_record(operand, offset, size))
     }
 
-    /// 最初に、解放を保留したバッファのうち最後に使った投入が終わったものを再利用の一覧へ回す。
+    /// 最初に、解放を保留したバッファのうち使った投入が全部終わったものを再利用の一覧へ回す。
     /// 照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
@@ -4569,7 +4628,7 @@ impl MemoryOps for VulkanDevice {
                 byte_len,
                 usage,
                 generation,
-                last_submission: None,
+                uses: InFlightUses::default(),
                 release_to: ReleaseTo::Pool,
             },
         );
@@ -4592,7 +4651,7 @@ impl MemoryOps for VulkanDevice {
 
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
     /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、`download_async` の配達を
-    /// 待っていること、記録した用途の `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
+    /// 待っていること、記録した用途の `UPLOAD`、コピー・クリアで使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
     /// 領域へ写す。拒むときは内容を変えない。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn upload(
@@ -4609,12 +4668,15 @@ impl MemoryOps for VulkanDevice {
         let entry = self.entry_mut(&mut buffers.map, dst)?;
         buffers.resolves.check_host_access(dst.__backend_id())?;
         readback::check_not_waiting(&buffers.reads, [dst.__backend_id()])?;
-        let last = entry.last_submission;
         let (start, end) = host_access_range(
             "upload",
             UsageRole::UploadDestination,
             entry.usage,
-            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
+            || {
+                entry
+                    .uses
+                    .in_use(|sequence| self.submission_unfinished(sequence))
+            },
             entry.byte_len,
             dst_offset,
             len,
@@ -4624,7 +4686,7 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 照らす順は `upload` と同じで（`download_async` の配達の待ちは拒まない）、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
-    /// コピー・クリアで最後に使った投入が終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
+    /// コピー・クリアで使った投入が 1 つでも終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
     /// host へのバリアにより、GPU の書き込みが見える。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     #[cfg(feature = "native-blocking-wait")]
@@ -4639,12 +4701,15 @@ impl MemoryOps for VulkanDevice {
         let buffers = &mut *guard;
         let entry = self.entry_mut(&mut buffers.map, src)?;
         buffers.resolves.check_host_access(src.__backend_id())?;
-        let last = entry.last_submission;
         let (start, end) = host_access_range(
             "download_blocking",
             UsageRole::ReadbackSource,
             entry.usage,
-            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
+            || {
+                entry
+                    .uses
+                    .in_use(|sequence| self.submission_unfinished(sequence))
+            },
             entry.byte_len,
             src_offset,
             byte_len,
@@ -4675,7 +4740,7 @@ impl MemoryOps for VulkanDevice {
     /// そのバッファの `download_async` の待ちは取り消し、この呼び出しの中で `InvalidArgument` で 1 回ずつ呼ぶ（内容は渡さない）。
     /// 項目の行き先（`release_to`）は `Pool`。`destroy_buffer` は `Native` にして同じ保留の列へ積み、
     /// 回収の点（`retire` ではなく `release_entry`）が行き先で振り分ける。
-    /// コピー・クリアで最後に使った投入が終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
+    /// コピー・クリアで使った投入が 1 つでも終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
     /// `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成（feature `graphics` の下）
     /// の中で、その投入が終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
     /// native の資源を解放する。
@@ -4687,10 +4752,8 @@ impl MemoryOps for VulkanDevice {
             };
             self.counts.record_freed();
             let cancelled = readback::take_cancelled(&mut buffers.reads, buffer.__backend_id());
-            match plan_release(entry.last_submission, |sequence| {
-                self.submission_unfinished(sequence)
-            }) {
-                ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+            match plan_release(&entry.uses, |sequence| self.submission_unfinished(sequence)) {
+                ReleaseStep::After => buffers.pending.push(entry.uses.clone(), entry),
                 ReleaseStep::Now => self.retire(&mut buffers, entry),
             }
             cancelled
@@ -4817,7 +4880,7 @@ impl MemoryOps for VulkanDevice {
 impl VulkanDevice {
     /// バッファを明示に破棄する内部の入口。`free` と違い、ゼロ化も再利用の一覧への回しもせず native の資源として手放す。
     ///
-    /// 別 device・表に無い識別子・世代違いのハンドルは何もしない。最後に使った投入が終わっていなければ待たず拒まず、
+    /// 別 device・表に無い識別子・世代違いのハンドルは何もしない。使った投入が 1 つでも終わっていなければ待たず拒まず、
     /// `free` と同じ保留の列に積み、既存の回収の点で手放す（TASK-337）。
     fn destroy_buffer(&self, buffer: BufferHandle) {
         let cancelled = {
@@ -4828,10 +4891,8 @@ impl VulkanDevice {
             self.counts.record_freed();
             let cancelled = readback::take_cancelled(&mut buffers.reads, buffer.__backend_id());
             entry.release_to = ReleaseTo::Native;
-            match plan_release(entry.last_submission, |sequence| {
-                self.submission_unfinished(sequence)
-            }) {
-                ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+            match plan_release(&entry.uses, |sequence| self.submission_unfinished(sequence)) {
+                ReleaseStep::After => buffers.pending.push(entry.uses.clone(), entry),
                 ReleaseStep::Now => self.release_entry(&mut buffers, entry),
             }
             cancelled
@@ -4841,7 +4902,7 @@ impl VulkanDevice {
         }
     }
 
-    /// 表から外したバッファを、項目の行き先に従って手放す。バッファの表の錠の中で、最後に使った投入が終わったか
+    /// 表から外したバッファを、項目の行き先に従って手放す。バッファの表の錠の中で、使った投入が全部終わったか
     /// 使っていないバッファにだけ呼ぶ。
     fn release_entry(&self, buffers: &mut Buffers, entry: BufferEntry) {
         match release_action(entry.release_to) {
@@ -5082,7 +5143,7 @@ impl VulkanDevice {
 
     /// 表から外したバッファの全バイトを 0 にして再利用の一覧へ回す。一覧の上限を超えるなら native の資源を解放する。
     ///
-    /// バッファの表の錠の中で、最後に使った投入が終わったか、使っていないバッファにだけ呼ぶ。
+    /// バッファの表の錠の中で、使った投入が全部終わったか、使っていないバッファにだけ呼ぶ。
     fn retire(&self, buffers: &mut Buffers, mut entry: BufferEntry) {
         entry.raw.bytes_mut().fill(0);
         let key = (entry.byte_len, entry.usage.bits());
@@ -5094,7 +5155,7 @@ impl VulkanDevice {
         }
     }
 
-    /// 解放を保留したもののうち、最後に使った投入が終わったものを手放す。バッファは再利用の一覧へ回し、描画先と中間のバッファは解放する。
+    /// 解放を保留したもののうち、使った投入が全部終わったものを手放す。バッファは再利用の一覧へ回し、描画先と中間のバッファは解放する。
     /// 両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         if buffers.queries.has_pending()
@@ -5458,7 +5519,7 @@ impl VulkanDevice {
     /// 照らし直しで外れれば何も積まずに `InvalidArgument`。dispatch の記録があれば、件ごとに記述子セットを取って書き、
     /// 取れなければ何も積まずに失敗を返す。描画先からの写しがあれば、破棄した描画先を拒み、中間のバッファを作り、中身の無い
     /// 描画先を最初の command buffer の先頭で 0 で埋める。どの失敗も番号を消費しない。投入が通れば、記録が触ったバッファと取った
-    /// セットと描画先の最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    /// セットと描画先を使う投入としてこの番号を覚える。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
     /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。
     fn issue_recorded(
         &self,
@@ -5562,18 +5623,22 @@ impl VulkanDevice {
                 record_transfer_command(device, command_buffer, *command);
             }
         };
+        buffers
+            .queries
+            .forget_finished(&used, |sequence| state.submissions.is_unfinished(sequence));
         let sequence = query::issue_marking(&mut buffers.queries, &used, || {
             state
                 .submissions
                 .issue(|| self.submit_recorded(queue, commands.len(), record, generation, call))
         })?;
-        for id in jobs.iter().flatten().flat_map(TransferJob::buffer_ids) {
-            if let Some(entry) = buffers.map.get_mut(&id) {
-                entry.last_submission = Some(sequence);
-            }
-        }
+        mark_buffers(
+            &mut buffers.map,
+            jobs.iter().flatten().flat_map(TransferJob::buffer_ids),
+            sequence,
+            |used| state.submissions.is_unfinished(used),
+        );
         #[cfg(feature = "graphics")]
-        copies.commit(buffers, sequence);
+        copies.commit(buffers, sequence, state);
         for id in resolve_dsts {
             buffers.resolves.register_resolve(id, sequence);
         }
@@ -9442,7 +9507,7 @@ mod copy_clear_tests {
             byte_len: 0,
             usage: BufferUsage::UPLOAD,
             generation,
-            last_submission: None,
+            uses: InFlightUses::default(),
             release_to,
         }
     }
@@ -9450,11 +9515,14 @@ mod copy_clear_tests {
     #[test]
     fn plan_release_decides_now_or_after_from_the_last_submission() {
         assert_eq!(
-            plan_release(None, |_| panic!("no submission to ask about")),
+            plan_release(&InFlightUses::default(), |_| panic!(
+                "no submission to ask about"
+            )),
             ReleaseStep::Now
         );
-        assert_eq!(plan_release(Some(4), |_| false), ReleaseStep::Now);
-        assert_eq!(plan_release(Some(4), |s| s == 4), ReleaseStep::After(4));
+        let uses = InFlightUses::from(4);
+        assert_eq!(plan_release(&uses, |_| false), ReleaseStep::Now);
+        assert_eq!(plan_release(&uses, |s| s == 4), ReleaseStep::After);
     }
 
     #[test]
@@ -11157,6 +11225,102 @@ mod pending_release_count_tests {
             vec!['a', 'b']
         );
         assert_eq!(pending.len(), 1);
+    }
+}
+
+/// 使った投入の通し番号の組の、device に触らない試験（TASK-326 のポインタ）。
+#[cfg(test)]
+mod in_flight_uses_tests {
+    use super::*;
+
+    /// 投入を足しながら覚える。`finished` の番号は終わったものとする。
+    fn uses(sequences: &[u64]) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        for &sequence in sequences {
+            uses.add(sequence, |_| true);
+        }
+        uses
+    }
+
+    fn entry(slot: u64, used: &[u64]) -> BufferEntry {
+        BufferEntry {
+            raw: RawBuffer {
+                buffer: vk::Buffer::null(),
+                memory: vk::DeviceMemory::null(),
+                mapped: NonNull::dangling(),
+                len: 0,
+                memory_bytes: 0,
+            },
+            slot,
+            byte_len: 0,
+            usage: BufferUsage::UPLOAD,
+            generation: 0,
+            uses: uses(used),
+            release_to: ReleaseTo::Pool,
+        }
+    }
+
+    #[test]
+    fn every_unfinished_submission_is_remembered() {
+        let uses = uses(&[1, 2, 2, 3]);
+        assert_eq!(uses.sequences, [1, 2, 3]);
+        assert_eq!(uses.newest(), Some(3));
+    }
+
+    /// 途中の番号だけ、または新しい番号だけが終わった間は使用中のままで、全部が終わると空く。
+    #[test]
+    fn it_stays_in_use_until_every_submission_is_finished() {
+        let uses = uses(&[1, 2, 3]);
+        for unfinished in [1, 2, 3] {
+            assert!(uses.in_use(|s| s == unfinished));
+            assert_eq!(plan_release(&uses, |s| s == unfinished), ReleaseStep::After);
+        }
+        assert!(!uses.in_use(|_| false));
+        assert_eq!(plan_release(&uses, |_| false), ReleaseStep::Now);
+    }
+
+    #[test]
+    fn finished_submissions_are_forgotten_when_one_is_added() {
+        let mut uses = InFlightUses::default();
+        for sequence in 1..=1_000u64 {
+            uses.add(sequence, |s| s + 2 >= sequence);
+            assert!(uses.sequences.len() <= 3);
+        }
+        assert_eq!(uses.sequences, [998, 999, 1_000]);
+    }
+
+    #[test]
+    fn a_marked_buffer_keeps_earlier_submissions() {
+        let mut map = BTreeMap::from([(1, entry(1, &[])), (2, entry(2, &[]))]);
+        mark_buffers(&mut map, [1, 9], 4, |_| true);
+        mark_buffers(&mut map, [1, 2], 5, |_| true);
+        assert_eq!(map[&1].uses.sequences, [4, 5]);
+        assert_eq!(map[&2].uses.sequences, [5]);
+        mark_buffers(&mut map, [1], 6, |s| s == 6);
+        assert_eq!(map[&1].uses.sequences, [6]);
+    }
+
+    #[test]
+    fn a_pending_release_waits_for_every_submission() {
+        let mut pending = PendingReleases::default();
+        pending.push(uses(&[1, 3]), 'a');
+        pending.push(uses(&[2]), 'b');
+        assert_eq!(pending.take_finished(|s| s == 1), vec!['b']);
+        assert!(pending.take_finished(|s| s == 3).is_empty());
+        assert_eq!(pending.take_finished(|_| false), vec!['a']);
+    }
+
+    /// 待ちの失敗の印の番号は、後の番号の投入が回収された後も使用中に数える。
+    #[test]
+    fn a_marked_wait_failure_keeps_the_use_after_later_ones_are_reclaimed() {
+        let mut subs = Submissions::<GroupState>::new();
+        subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        subs.issue(|| Ok(GroupState::Completed)).unwrap();
+        let used = uses(&[1, 2]);
+        subs.mark_wait_failure(1, unsupported("wait_blocking"));
+        subs.reclaim(|state| *state, |_| {});
+        assert!(!subs.is_unfinished(2));
+        assert!(used.in_use(|s| subs.is_unfinished(s)));
     }
 }
 

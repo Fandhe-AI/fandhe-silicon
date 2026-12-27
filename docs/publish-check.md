@@ -8,7 +8,7 @@ crate を公開する前に流す照合のスクリプト `scripts/publish-check
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 照合 | `scripts/publish-check.sh <サブコマンド>`（bash + `python3 -I`、Python 3.8 以上の標準ライブラリのみ）。引数が要るので make ターゲットは持たない | `scripts/publish-check.sh` |
-| 回帰テスト | `scripts/test-publish-check.sh`。入口は `make test-publish-check`。一時ディレクトリの git のリポジトリと合成の文書だけで動き、ネットワークと `docs/spec` の取得は要らない（bash + python3 + cargo + git） | `scripts/test-publish-check.sh` |
+| 回帰テスト | `scripts/test-publish-check.sh`。入口は `make test-publish-check`（CI の `test-hooks` ジョブも呼ぶ）。一時ディレクトリの git のリポジトリと合成の文書だけで動き、ネットワークと `docs/spec` の取得は要らない（bash + python3 + cargo + git） | `scripts/test-publish-check.sh` |
 | 秘密情報の型 | `scripts/hooks/secret-scan.sh --files <path>...` の判定を使う。型の定義は `secret-scan.sh` の 1 か所だけ | `make test-hooks` の `secret-scan --files:` の行 |
 | 語と IPv4・UUID の形 | `scripts/metal-session.sh scan` の判定を使う（[metal-run-procedure](metal-run-procedure.md)） | `make test-metal-session` |
 

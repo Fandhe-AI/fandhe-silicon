@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 3 | 全部の記録先の全部の記録のバッファが、表にあり、表の項目の世代が記録の世代と同じで、記録の世代が今の世代と同じか | `InvalidArgument("a copied or cleared buffer was freed before submit")` |
 | 4 | 各記録の範囲を表の長さで照らし直す | `InvalidArgument("recorded transfer range exceeds the buffer")` |
 | 5 | 記録先ごとに command buffer を 1 つ確保して命令を記録し、1 回の fence 付きの `vkQueueSubmit` に渡した順で積む | [vulkan-command-submit](vulkan-command-submit.md) の失敗の値 |
-| 6 | 記録が触ったバッファの「最後に使った投入」をこの通し番号にする | - |
+| 6 | 記録が触ったバッファの「使った投入」にこの通し番号を足す | - |
 
 順 2〜5 で外れた呼び出しは、GPU に何も積まず、通し番号を消費しない。記録の無い記録先の command buffer は空のまま終える。
 
@@ -70,15 +70,17 @@ command buffer の中の命令の並び（`command_plan`）:
 
 ### 解放の保留と使用中の拒否
 
-「最後に使った投入」が終わっていないバッファは、投入済みの表に残る通し番号（回収が先頭で止まった後ろの番号を含む）か、`wait_blocking` の待ちの失敗の印の付いた番号を最後に使ったバッファ。失敗として回収した番号と回収済みの番号は終わった扱い。
+使った投入の通し番号は、終わったと分かっていないものを全部覚える（`InFlightUses`。`TASK-326`）。そのうち 1 つでも、投入済みの表に残る通し番号（回収が先頭で止まった後ろの番号を含む）か、`wait_blocking` の待ちの失敗の印の付いた番号なら、バッファは使用中。失敗として回収した番号と回収済みの番号は終わった扱い。終わった番号は次に使う投入を足すときに外すので、持つ番号は終わっていない番号の数を超えない。待ちの失敗の印の付いた番号を使ったバッファは、後の番号の投入が回収された後も使用中のまま。
 
-| 操作 | 終わっていない投入を最後に使ったバッファ | ほかのバッファ |
+描画先・問合せの組・描画の記述子セットも同じ組で覚える。compute の記述子セットは、使った投入が終わったものだけを取り直すので、終わっていない投入を 1 つしか持たず、番号 1 つのまま。ほかの頁の「最後に使った投入」は、ここに挙げた資源では「使った投入の全部」と読む。
+
+| 操作 | 終わっていない投入が使ったバッファ | ほかのバッファ |
 | ---- | ---------------------------------------- | -------------- |
 | `free` | 表から外し、ゼロ化も再利用の一覧への回しもせずに保留の列に積む | 今までどおり全バイトを 0 にして再利用の一覧へ回す |
 | `upload` | 用途の後・範囲の前に `InvalidArgument("buffer is in use by an unfinished submission")`。内容を変えない | 今までどおり |
 | `download_blocking` | 同じ値で、待たない | 今までどおり |
 
-保留の列は、`submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait`。投入済みの表の錠を放した後）・`allocate` の中で回収し、最後に使った投入が終わったものを全バイト 0 にして再利用の一覧へ回す（一覧の上限を超えるなら解放する）。保留の列が空なら、回収は投入済みの表の錠を取らない。
+保留の列は、`submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait`。投入済みの表の錠を放した後）・`allocate` の中で回収し、使った投入が全部終わったものを全バイト 0 にして再利用の一覧へ回す（一覧の上限を超えるなら解放する）。保留の列が空なら、回収は投入済みの表の錠を取らない。
 
 `Drop` は queue の仕事を待ってから、表と保留の列のバッファを解放する。queue の仕事の完了を確かめられずに投入の資源を手放す経路では、表と保留の列のバッファも破棄せずに手放し、再利用の一覧のバッファだけを破棄する。
 
@@ -94,6 +96,7 @@ command buffer の中の命令の並び（`command_plan`）:
 | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | 2 つのバリアの段と access の値 |
 | `pending_releases_take_only_finished_items_in_order` | 終わった項目だけを積んだ順に外し、残りの順を保つ |
 | `unfinished_covers_the_table_and_the_marked_numbers_only` | 回収済み・失敗として回収した番号は偽、表に残る番号（完了していても回収が止まった後ろの番号）と印の付いた番号は真、払い出していない番号は偽 |
+| `in_flight_uses_tests`（`backend_vulkan.rs`） | 番号を全部覚え、途中や新しい番号だけが終わった間は使用中で、全部が終わると空く。終わった番号は足すときに外れる。待ちの失敗の印の番号は後の回収の後も使用中 |
 | `host_access_checks_the_usage_then_in_use_then_the_range` | 用途で拒むときは使用中の判定を呼ばない。使用中は範囲より先 |
 | `records_go_to_an_open_encoder_and_come_back_with_the_claim` | 開いていない記録先への記録は拒む。`claim` は渡した識別子の順に記録の列を返し、拒むときは表を変えない。破棄で閉じた記録先には記録できない |
 
