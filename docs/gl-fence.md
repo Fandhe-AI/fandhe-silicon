@@ -1,7 +1,7 @@
-# GL の背後実装の fence（TASK-2692）
+# GL の背後実装の fence（TASK-2692・TASK-2693）
 
 GL の背後実装の、完了した値と、待っている sync の一覧を持つ部品（fence）の所在と、模擬で確かめた動きを置く。
-対応は TASK-2692（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2692・TASK-2693（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
 
@@ -9,7 +9,7 @@ GL の背後実装の、完了した値と、待っている sync の一覧を�
 | ---- | ---- | -------- |
 | 値と一覧 | `crates/contract/src/backend_gl/fence.rs` の `Fence`。完了した値と、値の小さい順の待っている sync の一覧を持つ。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
 | sync の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_sync`・`sync_signaled`・`client_wait_sync`・`delete_sync`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
-| GL との関係 | `fence.rs` は、作成・状態・使用中か・削除を、呼ぶ側が渡す関数で受ける | 同ファイルの署名 |
+| GL との関係 | `Fence` は、作成・状態・使用中か・削除を、呼ぶ側が渡す関数で受ける。`wait` は、context の順番を取って sync の呼び出しを使う | 同ファイルの署名 |
 | 呼ぶ所 | `fence.rs` と `gl.rs` の外に、呼ぶ所は無い | `git grep -nE 'fence::\|Fence(::\|<)\|\.create_sync\(' -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/fence.rs' ':!crates/contract/src/backend_gl/gl.rs'` の出力が空 |
 | 試験 | `backend_gl::fence::tests` と `backend_gl::gl::tests` | 下のコマンド |
 
@@ -29,6 +29,28 @@ GL の背後実装の、完了した値と、待っている sync の一覧を�
 | 共有の参照の保守（`maintain_shared`） | ほかに参照がある sync は消さず、参照が無くなった後の保守で消す | `a_sync_that_a_waiter_holds_is_not_deleted` |
 | 破棄する（`destroy`） | 一覧の sync を全部、削除の関数へ渡す | `destroying_deletes_every_pending_sync` |
 | 共有の参照の破棄（`destroy_shared`） | ほかに参照がある sync は、削除の関数へ渡さない。ほかは渡す | `destroying_leaves_a_sync_that_a_waiter_holds` |
+
+## 待ち（`backend_gl::fence::tests` の `wait`）
+
+`wait` は、context・順番を取る関数・上限の時間・待つ相手を返す関数・完了を受ける関数を受ける。fence の持ち方は決めない。
+
+| 項目 | 動き | 試験 |
+| ---- | ---- | ---- |
+| 相手の要らない値 | 完了した値以下なら `Completed`、その値以上の signal が無ければ `NotSignaled` を返し、順番を取らない | `a_wait_that_needs_no_sync_takes_no_turn` |
+| 区切り | `glClientWaitSync` 1 回に 10 ミリ秒以下を渡し、そのつど順番を取り直して、呼んだ後に放す | `a_wait_is_cut_into_slices_that_add_up_to_the_timeout`・`the_turn_and_the_fence_are_free_between_slices` |
+| 渡す時間の合計 | 指定が無ければ `u32::MAX`、あっても `u32::MAX` に切り詰め、さらに `i32::MAX` ナノ秒以下。順番を待った時間は入れない。指定が 0 でも 1 回は呼ぶ | `a_wait_is_cut_into_slices_that_add_up_to_the_timeout`・`no_timeout_and_a_huge_one_wait_for_the_largest_signed_total` |
+| 次の区切りの前 | 順番を待っているスレッドがあれば、そのうちの 1 つが順番を取るまで、長くても 10 ミリ秒、取り直さない。無いときと、順番がもう取られているときは、すぐ取り直しに行く。この時間は、渡す時間の合計に入れない | `another_thread_gets_the_turn_between_slices` |
+| 完了 | 後の区切りで完了しても同じで、待った値を完了した値にする | `a_signal_in_a_later_slice_completes_the_value` |
+| 時間切れ | 途中の区切りの時間切れでは続け、合計を渡し終えたら `TimedOut` | `a_wait_is_cut_into_slices_that_add_up_to_the_timeout` |
+| 待てない・知らない値 | `Failed`・`Unexpected` をそこで返し、値を進めない | `a_failed_or_unknown_result_ends_the_wait_without_completing` |
+| 順番を取れない | 取り口の失敗をそのまま返し、GL の関数を呼ばない | `a_turn_that_does_not_come_ends_the_wait_with_no_call` |
+| 待つ間に context が使えなくなる | 取り口の失敗を返し、以後は GL の関数を呼ばない。壊した fence の sync は残る | `a_context_lost_while_waiting_ends_the_wait_and_calls_nothing_more` |
+| 待つ間に fence を壊す | 最後の参照になった待ちが、順番を取り直して sync を消す | `a_waiter_deletes_the_sync_of_a_fence_destroyed_during_the_wait` |
+| 消す順番を取れない | sync を残し、待った結果はそのまま返す | `a_waiter_leaves_the_sync_when_it_gets_no_turn_to_delete_it` |
+| 2 つの待ちが同時に終える | sync を消すのは 1 回 | `two_waiters_that_let_go_at_once_delete_the_sync_once` |
+| 違う context の sync | `OtherContext` を返し、待ちも削除も GL の関数を呼ばない | `a_sync_of_another_context_is_neither_waited_nor_deleted` |
+
+待った後に `glGetError` は読まない。コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::fence`。
 
 ## sync の呼び出し（`backend_gl::gl::tests`）
 

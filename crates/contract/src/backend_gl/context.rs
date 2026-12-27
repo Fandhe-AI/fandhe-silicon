@@ -37,6 +37,9 @@ impl fmt::Display for EnterError {
     }
 }
 
+/// 順番を待っているスレッドに先を譲る時間の上限。
+const GIVE_WAY_LIMIT: Duration = Duration::from_millis(10);
+
 /// GL を呼べる印を作る口。context を持つ側が実装する。
 ///
 /// 取った順番（`Held`）を作れるのはこのファイルだけなので、順番を取らずには呼べない。印は、順番を次へ渡す前に落ちる。
@@ -52,6 +55,10 @@ pub(super) struct SharedContext {
     source: Arc<dyn MarkSource>,
     turn: Turn,
     limit: Duration,
+    give_way: Duration,
+    /// `let_waiting_threads_go_first` を呼ばれた回数。
+    #[cfg(test)]
+    gave_way: std::sync::atomic::AtomicUsize,
     out_of_memory: AtomicBool,
     kept_errors: Mutex<Vec<u32>>,
     external: bool,
@@ -64,6 +71,9 @@ impl SharedContext {
             source,
             turn: Turn::default(),
             limit: WAIT_LIMIT,
+            give_way: GIVE_WAY_LIMIT,
+            #[cfg(test)]
+            gave_way: std::sync::atomic::AtomicUsize::new(0),
             out_of_memory: AtomicBool::new(false),
             kept_errors: Mutex::default(),
             external: false,
@@ -90,6 +100,18 @@ impl SharedContext {
         Self { limit, ..self }
     }
 
+    /// 先を譲る時間の上限を替える。
+    #[cfg(test)]
+    pub(super) fn with_give_way(self, give_way: Duration) -> Self {
+        Self { give_way, ..self }
+    }
+
+    /// 先を譲る口を呼ばれた回数。
+    #[cfg(test)]
+    pub(super) fn gave_way(&self) -> usize {
+        self.gave_way.load(Ordering::Relaxed)
+    }
+
     /// `try_enter` と同じで、失敗の理由を文字列で返す。
     pub(super) fn enter(&self) -> Result<Entered<'_>, String> {
         self.try_enter().map_err(|error| error.to_string())
@@ -106,6 +128,23 @@ impl SharedContext {
             .ok_or(EnterError::TimedOut(self.limit))?;
         let gl = self.source.mark(&turn).map_err(EnterError::NoMark)?;
         Ok(Entered { gl, _turn: turn })
+    }
+
+    /// 順番を待っているスレッドがあれば、そのうちの 1 つが順番を取るまで待つ。順番は取らない。
+    ///
+    /// 順番は先着順ではないので、放した直後に取り直す側は、取り直す前にこれを呼ぶ。呼ぶスレッドは順番を持たないこと。
+    /// 待っているスレッドが無いときと、順番がもう取られているときは、すぐ返る。待つのは長くても `GIVE_WAY_LIMIT` で、
+    /// 誰も取れなくても返る。
+    pub(super) fn let_waiting_threads_go_first(&self) {
+        #[cfg(test)]
+        self.gave_way.fetch_add(1, Ordering::Relaxed);
+        self.turn.let_one_go_first(self.give_way);
+    }
+
+    /// 順番を待っているスレッドの数。
+    #[cfg(test)]
+    pub(super) fn waiting_threads(&self) -> usize {
+        self.turn.lock().waiting
     }
 
     /// この context でメモリ不足を見たことを控える。取り消せない。
@@ -159,29 +198,64 @@ impl<'c> Deref for Entered<'c> {
 
 /// 時間を区切って待てる排他。
 ///
-/// 錠は、使用中かどうかの読み書きの間だけ取り、中で呼び手のコードを走らせない。毒は無視する。
+/// 錠は、状態の読み書きの間だけ取り、中で呼び手のコードを走らせない。毒は無視する。
 #[derive(Default)]
 struct Turn {
-    taken: Mutex<bool>,
+    state: Mutex<TurnState>,
     freed: Condvar,
+    /// 待っていたスレッドが `take` を抜けたことを知らせる。`freed` の `notify_one` を横取りしないよう、分ける。
+    left: Condvar,
+}
+
+/// 順番の状態。
+#[derive(Default)]
+struct TurnState {
+    /// 使用中か。
+    taken: bool,
+    /// `take` の中に居るスレッドの数。
+    waiting: usize,
+    /// 順番が取られた回数。一回りしてもよい。
+    taken_times: u64,
 }
 
 impl Turn {
     /// `limit` まで待って順番を取る。取れなければ `None`。
     fn take(&self, limit: Duration) -> Option<Held<'_>> {
-        let (mut taken, _) = self
+        let mut state = self.lock();
+        state.waiting += 1;
+        let (mut state, _) = self
             .freed
-            .wait_timeout_while(self.lock(), limit, |taken| *taken)
+            .wait_timeout_while(state, limit, |state| state.taken)
             .unwrap_or_else(PoisonError::into_inner);
-        if *taken {
+        // 時間切れでも減らす。ここまでの間に呼び手のコードは走らない。
+        state.waiting -= 1;
+        self.left.notify_all();
+        if state.taken {
             return None;
         }
-        *taken = true;
+        state.taken = true;
+        state.taken_times = state.taken_times.wrapping_add(1);
         Some(Held(self))
     }
 
-    fn lock(&self) -> MutexGuard<'_, bool> {
-        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    /// 順番が空いていて `take` の中にスレッドがあれば、どれかが順番を取るか、どれも居なくなるまで、`limit` まで待つ。
+    ///
+    /// 順番を放してから呼ぶまでの間に取られていることがあるので、`taken` も見る。呼ぶスレッドは順番を持たないので、
+    /// 取っているのは別のスレッド。
+    fn let_one_go_first(&self, limit: Duration) {
+        let state = self.lock();
+        let before = state.taken_times;
+        drop(
+            self.left
+                .wait_timeout_while(state, limit, |state| {
+                    !state.taken && state.waiting > 0 && state.taken_times == before
+                })
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TurnState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -190,7 +264,7 @@ pub(super) struct Held<'t>(&'t Turn);
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        *self.0.lock() = false;
+        self.0.lock().taken = false;
         self.0.freed.notify_one();
     }
 }
@@ -221,6 +295,131 @@ mod tests {
 
     fn context(source: &Arc<SimulatedMarks>, limit: Duration) -> SharedContext {
         SharedContext::new(Arc::clone(source) as Arc<dyn MarkSource>).with_limit(limit)
+    }
+
+    #[test]
+    fn a_released_turn_goes_to_the_waiting_thread_first() {
+        let source = simulated();
+        let context = context(&source, LONG).with_give_way(LONG);
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            let held = context.enter().unwrap();
+            scope.spawn(|| {
+                let _gl = context.enter().unwrap();
+                order.lock().unwrap().push("waiting");
+            });
+            while context.waiting_threads() == 0 {
+                std::thread::yield_now();
+            }
+            drop(held);
+            context.let_waiting_threads_go_first();
+            let _gl = context.enter().unwrap();
+            order.lock().unwrap().push("releaser");
+        });
+        assert_eq!(order.into_inner().unwrap(), ["waiting", "releaser"]);
+    }
+
+    #[test]
+    fn giving_way_returns_at_once_when_nobody_waits() {
+        assert_eq!(
+            SharedContext::new(simulated() as Arc<dyn MarkSource>).give_way,
+            Duration::from_millis(10)
+        );
+        let source = simulated();
+        let context = context(&source, LONG).with_give_way(LONG);
+        let start = Instant::now();
+        context.let_waiting_threads_go_first();
+        assert!(start.elapsed() < LONG);
+    }
+
+    /// 順番を持ったまま、`go` の合図を待つ待ち手を 2 つ作る。合図の送り手が落ちれば、合図が無くても抜ける。
+    fn two_waiting<'scope>(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        context: &'scope SharedContext,
+    ) -> std::sync::mpsc::Sender<()> {
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        for _ in 0..2 {
+            let gate = Arc::clone(&gate);
+            scope.spawn(move || {
+                let _gl = context.enter().unwrap();
+                let _ = gate.lock().unwrap().recv();
+            });
+        }
+        while context.waiting_threads() < 2 {
+            std::thread::yield_now();
+        }
+        go
+    }
+
+    #[test]
+    fn giving_way_ends_when_one_of_the_waiting_threads_has_the_turn() {
+        let source = simulated();
+        let context = context(&source, LONG).with_give_way(LONG);
+        std::thread::scope(|scope| {
+            let held = context.enter().unwrap();
+            let go = two_waiting(scope, &context);
+            drop(held);
+            let start = Instant::now();
+            context.let_waiting_threads_go_first();
+            // 1 つが順番を持ったまま、もう 1 つは待っている。
+            assert!(start.elapsed() < LONG);
+            assert_eq!(context.waiting_threads(), 1);
+            go.send(()).unwrap();
+            go.send(()).unwrap();
+        });
+        assert_eq!(context.waiting_threads(), 0);
+    }
+
+    #[test]
+    fn giving_way_returns_at_once_when_a_waiting_thread_already_has_the_turn() {
+        let source = simulated();
+        let context = context(&source, LONG).with_give_way(LONG);
+        std::thread::scope(|scope| {
+            let held = context.enter().unwrap();
+            let go = two_waiting(scope, &context);
+            drop(held);
+            // 譲る口を呼ぶ前に、1 つが順番を取り終えるまで待つ。
+            while context.waiting_threads() > 1 {
+                std::thread::yield_now();
+            }
+            let start = Instant::now();
+            context.let_waiting_threads_go_first();
+            assert!(start.elapsed() < LONG);
+            drop(go);
+        });
+    }
+
+    #[test]
+    fn giving_way_is_bounded_when_no_waiting_thread_takes_the_turn() {
+        let source = simulated();
+        let context = context(&source, LONG).with_give_way(SHORT);
+        // 順番は空いていて、待ち手は数にだけ在る。
+        context.turn.lock().waiting = 1;
+        let start = Instant::now();
+        context.let_waiting_threads_go_first();
+        assert!(start.elapsed() >= SHORT);
+    }
+
+    #[test]
+    fn a_thread_that_stops_waiting_is_no_longer_counted() {
+        let source = simulated();
+        let context = context(&source, SHORT);
+        let held = context.enter().unwrap();
+        // 時間切れ。
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(context.enter().is_err()));
+        });
+        assert_eq!(context.waiting_threads(), 0);
+        drop(held);
+        // 順番を持っている間の panic。
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _gl = context.enter().unwrap();
+            panic!("panic while holding the turn");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(context.waiting_threads(), 0);
+        assert!(context.enter().is_ok());
     }
 
     #[test]

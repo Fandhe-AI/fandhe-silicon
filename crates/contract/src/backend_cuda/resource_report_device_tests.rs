@@ -161,7 +161,6 @@ fn the_heap_is_listed_with_an_unknown_budget() {
 #[ignore = "requires a CUDA device"]
 fn unconnected_memory_operations_are_refused() {
     let d = open();
-    cases::refuse_the_limit(&d, BACKEND);
     cases::refuse_the_events(&d, BACKEND);
 }
 
@@ -207,6 +206,288 @@ fn releasing_the_cache_returns_only_pooled_buffers() {
     assert_eq!(cases::totals(&d), (4, 2, 4, 2));
     d.free(next);
     d.free(kept);
+}
+
+/// `length` の確保が使用量の上限で断られ、件数・下位の確保の回数・計数器・報告のどれも変わらない。
+fn refused_by_the_limit(
+    d: &CudaDevice,
+    length: u64,
+    allocate: impl Fn(u64) -> Result<BufferHandle, ContractError>,
+) {
+    let read = || {
+        let calls = d.native_allocation_calls.load(Ordering::SeqCst);
+        let report = (d.allocator_report(), d.memory_report().held());
+        (steps(d), calls, d.internal_counters(), report)
+    };
+    let before = read();
+    let expected = ContractError::AllocationFailed {
+        requested_bytes: length,
+    };
+    assert_eq!(allocate(length).err(), Some(expected));
+    assert_eq!(read(), before);
+}
+
+/// 上限を超える確保は何も変えずに断られ、ちょうどの確保と、空きの再利用は通る。上限を下げても何も手放さない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_memory_limit_refuses_only_what_exceeds_it() {
+    let d = open();
+    let plain = |length| d.allocate(length, cases::usage());
+    let kept = plain(60).expect("allocate");
+    free_and_settle(&d, &[40]);
+    assert_eq!(d.set_memory_limit(Some(104)), Ok(()));
+    assert_eq!(d.memory_report().held().limit(), Some(104));
+    refused_by_the_limit(&d, 5, plain);
+    // 0 で埋め終えたことを確かめていないので、同じ長さでも空きに数えない。
+    refused_by_the_limit(&d, 40, plain);
+    let exact = plain(4).expect("exactly the limit");
+    let other_usage = cases::usage() | BufferUsage::INDIRECT;
+    refused_by_the_limit(&d, 40, |length| d.allocate(length, other_usage));
+    let reused = plain(40).expect("reuse");
+    assert_eq!(steps(&d), (0, 1, Some(0)));
+    assert_eq!(cases::totals(&d), (4, 1, 3, 0));
+    d.free(reused);
+    d.settle();
+
+    assert_eq!(d.set_memory_limit(Some(1)), Ok(()));
+    assert_eq!(steps(&d), (1, 1, Some(0)));
+    refused_by_the_limit(&d, 40, plain);
+    // 確保の長さの検査は、使用量の上限より先。
+    for length in [0, u64::MAX] {
+        assert!(matches!(
+            plain(length),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+    // 手放せば、その分だけ確保できる。
+    assert_eq!(d.set_memory_limit(Some(104)), Ok(()));
+    refused_by_the_limit(&d, 16, plain);
+    assert_eq!(d.release_cached_memory(), Ok(40));
+    let after = plain(16).expect("after release");
+    assert_eq!(d.set_memory_limit(None), Ok(()));
+    let large = plain(256).expect("no limit");
+    for buffer in [kept, exact, after, large] {
+        d.free(buffer);
+    }
+}
+
+/// 一時資源は領域の全長で数える。領域を足すときは上限を全長で照らし、空きに置くときは増えない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_memory_limit_counts_a_transient_region_whole() {
+    use super::transient_memory::REGION_BYTES;
+    let d = open();
+    let in_use = || d.memory_report().held().in_use_bytes();
+    let transient = |length| d.allocate_transient(length, cases::usage());
+    let exportable =
+        |length| d.allocate_transient(length, cases::usage() | BufferUsage::EXPORTABLE);
+    assert_eq!(d.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    refused_by_the_limit(&d, 64, transient);
+    assert_eq!(in_use(), 0);
+    // ちょうどは通る。2 つ目は空きに置くので増えない。
+    assert_eq!(d.set_memory_limit(Some(REGION_BYTES)), Ok(()));
+    let first = transient(64).expect("exactly the limit");
+    let second = transient(64).expect("room in the region");
+    assert_eq!(in_use(), REGION_BYTES);
+    // ふつうの確保に回る一時資源は、長さの分だけ増える。
+    refused_by_the_limit(&d, 1, exportable);
+    assert_eq!(d.set_memory_limit(Some(REGION_BYTES + 8)), Ok(()));
+    let ordinary = exportable(8).expect("exactly the limit");
+    assert_eq!(in_use(), REGION_BYTES + 8);
+    // 2 つ目の領域は、全長の分の空きが上限に無ければ足さない。
+    refused_by_the_limit(&d, REGION_BYTES, transient);
+    // 上限をいまの量より下げた後は、空きに置ける確保も断る。
+    assert_eq!(d.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    refused_by_the_limit(&d, 64, transient);
+    assert_eq!(d.set_memory_limit(Some(2 * REGION_BYTES + 8)), Ok(()));
+    let whole = transient(REGION_BYTES).expect("a second region");
+    assert_eq!(in_use(), 2 * REGION_BYTES + 8);
+    for buffer in [first, second, ordinary, whole] {
+        d.free(buffer);
+    }
+}
+
+/// 使った投入が終わったバッファが保留に残っていても、断る確保は回収しない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_refused_allocation_does_not_reclaim() {
+    let d = open();
+    let freed = d.allocate(64, cases::usage()).expect("allocate");
+    let mut encoder = d.create_encoder();
+    assert_eq!(d.clear_buffer(&mut encoder, &freed, 0, 64), Ok(()));
+    assert_eq!(d.arm_gate(), Ok(()));
+    d.submit(encoder, &[]).expect("submit");
+    d.free(freed);
+    assert_eq!(d.open_gate(), Ok(()));
+    // 投入の完了だけを待ち、回収の点は通さない。
+    d.settle();
+    assert_eq!(steps(&d), (0, 0, Some(1)));
+    assert_eq!(d.set_memory_limit(Some(100)), Ok(()));
+    let plain = |length| d.allocate(length, cases::usage());
+    refused_by_the_limit(&d, 65, plain);
+    refused_by_the_limit(&d, 64, |length| {
+        d.allocate_transient(length, cases::usage())
+    });
+    assert_eq!(steps(&d), (0, 0, Some(1)));
+    // 照らしを通った確保は回収する。
+    let next = plain(32).expect("allocate");
+    assert_eq!(steps(&d), (1, 0, Some(0)));
+    d.free(next);
+}
+
+/// 確保の仕方と長さ。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+type Request = (
+    fn(&CudaDevice, u64) -> Result<BufferHandle, ContractError>,
+    u64,
+);
+
+/// 確保が入口で押さえる物の 1 とおり。16 バイトのバッファが 1 つある device で使う。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+struct Entrance {
+    /// 確保の前に再利用の空きを用意する。
+    prepare: fn(&CudaDevice),
+    /// 用意した後の再利用の空き。
+    cached: u64,
+    /// `outer` がちょうど通る上限。
+    limit: u64,
+    outer: Request,
+    /// `outer` が終わる前に割り込むと、上限を超える確保。
+    inner: Request,
+}
+
+/// 増える長さ・再利用の一覧の 1 件・空の領域の場所・足す領域の全長。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+fn entrances() -> [Entrance; 4] {
+    use super::transient_memory::REGION_BYTES;
+    let ordinary = |d: &CudaDevice, length| d.allocate(length, cases::usage());
+    let transient = |d: &CudaDevice, length| d.allocate_transient(length, cases::usage());
+    let entrance = |prepare, cached, limit, outer, inner| Entrance {
+        prepare,
+        cached,
+        limit,
+        outer,
+        inner,
+    };
+    [
+        entrance(|_| {}, 0, 16 + 64, (ordinary, 64), (ordinary, 1)),
+        entrance(
+            |d| {
+                free_and_settle(d, &[40]);
+                d.settle_pool();
+            },
+            40,
+            16 + 40,
+            (ordinary, 40),
+            (ordinary, 40),
+        ),
+        entrance(
+            |d| {
+                let place = d.allocate_transient(64, cases::usage()).expect("transient");
+                d.free(place);
+                d.settle();
+                d.settle_pool();
+            },
+            REGION_BYTES,
+            16 + REGION_BYTES,
+            (transient, REGION_BYTES),
+            (transient, 64),
+        ),
+        entrance(|_| {}, 0, 16 + REGION_BYTES, (transient, 64), (ordinary, 1)),
+    ]
+}
+
+/// `entrance` を用意し、次の確保の入口が呼ぶ callback を仕込んで、上限を置く。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+fn call_inside_the_next_allocation(
+    entrance: &Entrance,
+    call: impl FnOnce(&CudaDevice) + Send + 'static,
+) -> Arc<CudaDevice> {
+    let d = Arc::new(open());
+    let used = d.allocate(16, cases::usage()).expect("allocate");
+    (entrance.prepare)(&d);
+    let mut encoder = d.create_encoder();
+    assert_eq!(d.clear_buffer(&mut encoder, &used, 0, 16), Ok(()));
+    assert_eq!(d.arm_gate(), Ok(()));
+    let token = d.submit(encoder, &[]).expect("submit");
+    let called = Arc::new(AtomicU64::new(0));
+    let (device, count) = (Arc::clone(&d), Arc::clone(&called));
+    d.on_complete(
+        token,
+        Box::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            call(&device);
+        }),
+    );
+    // 門の期限が切れて登録の中で呼ばれていたら、割り込みは起きない。
+    assert_eq!(called.load(Ordering::SeqCst), 0);
+    assert_eq!(d.open_gate(), Ok(()));
+    d.settle();
+    let held = d.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (16, entrance.cached)
+    );
+    assert_eq!(d.set_memory_limit(Some(entrance.limit)), Ok(()));
+    d
+}
+
+/// 確保の入口が呼ぶ callback の中の確保は、外側が押さえた分を引いた残りで照らされて断られ、外側は通る。
+/// 押さえた空きは、callback の中の手放しでも返らない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_allocation_inside_a_callback_is_refused_at_its_own_entrance() {
+    for entrance in entrances() {
+        let interrupted = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&interrupted);
+        let (inner, length) = entrance.inner;
+        let d = call_inside_the_next_allocation(&entrance, move |d| {
+            refused_by_the_limit(d, length, |length| inner(d, length));
+            assert_eq!(d.release_cached_memory(), Ok(0));
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let (outer, length) = entrance.outer;
+        let buffer = outer(&d, length).expect("exactly the limit");
+        assert_eq!(interrupted.load(Ordering::SeqCst), 1);
+        let held = d.memory_report().held();
+        assert_eq!(
+            (held.in_use_bytes(), held.cached_bytes()),
+            (entrance.limit, 0)
+        );
+        d.free(buffer);
+    }
+}
+
+/// callback の panic で確保が抜けても、押さえた物は戻り、同じ確保がちょうど通る。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_panicking_callback_gives_the_hold_back() {
+    for entrance in entrances() {
+        let d = call_inside_the_next_allocation(&entrance, |_| panic!("callback"));
+        let (outer, length) = entrance.outer;
+        let unwound = catch_unwind(AssertUnwindSafe(|| outer(&d, length)));
+        assert!(unwound.is_err());
+        let buffer = outer(&d, length).expect("exactly the limit");
+        assert_eq!(d.memory_report().held().in_use_bytes(), entrance.limit);
+        d.free(buffer);
+    }
+}
+
+/// 下位の確保が失敗しても、押さえた長さは残らない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_failed_allocation_gives_its_length_back_to_the_limit() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY;
+    let d = open();
+    assert_eq!(d.set_memory_limit(Some(64)), Ok(()));
+    d.injection.arm("alloc_zeros", CUDA_ERROR_OUT_OF_MEMORY);
+    assert!(d.allocate(64, cases::usage()).is_err());
+    let next = d.allocate(64, cases::usage()).expect("exactly the limit");
+    assert_eq!(d.memory_report().held().in_use_bytes(), 64);
+    d.free(next);
 }
 
 /// 完了を確かめられないバッファは GPU に返すが、答えには入れない。
