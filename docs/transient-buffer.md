@@ -12,13 +12,33 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 包む型 | `ScopedDevice`（用途の門と記録の名前は `allocate_transient`）・`ValidationLayer`（用途を覚えて照らす）・`SharedMetalDevice` は、中の device の同じ操作を呼ぶ |
 | 試験用の device | `StubDevice` はふつうの確保と同じに扱う |
 | 場所の一覧 | `crates/contract/src/transient_region.rs` の `TransientRegions`・`TransientRange`（crate の中だけ。`unsafe` なし）。範囲の表は `PoolRangeTable` |
-| 使用中の場所が渡らないことの検査 | `crates/contract/src/transient_cases.rs` の `check_handed`・`check_reuse_order`（試験のビルドだけ） |
+| 使用中の場所が渡らないことの検査 | `crates/contract/src/transient_cases.rs` の `check_handed`・`check_reuse_order`（試験のビルドだけ）。CUDA の device の要る試験も `check_handed` を呼ぶ |
 
 ## 背後実装の返し
 
 | 背後実装 | 返し |
 | -------- | ---- |
-| Metal・Vulkan・CUDA・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+| CUDA | 下の「CUDA の置き方」 |
+| Metal・Vulkan・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+
+## CUDA の置き方
+
+`crates/contract/src/backend_cuda/transient_memory.rs` の `allocate_transient_buffer`（TASK-352）。バッファのメモリの型は `buffer_memory.rs` の `BufferMemory` で、どちらも `unsafe` を持たない。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 領域 | ふつうの確保と同じ `alloc_zeros` で取る 16 MiB（`REGION_BYTES`）の確保 1 つ。stream の順の確保を持つ device では `cuMemAllocAsync`、持たない device では `cuMemAlloc` になる |
+| 場所 | 領域の先頭から 256 バイトの倍数の位置。大きさは求めた長さ |
+| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE` を含むもの |
+| 領域を足せないとき | 求めた長さの `AllocationFailed` |
+| 手放した場所 | 使った投入の完了を確かめ、読み戻しと問合せの解決の転送が残っていないことを確かめてから、0 で埋める仕事を stream に積む。その完了を確かめた後の `allocate`・`allocate_transient` の入口で空きに戻る |
+| `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
+| 確かめられない場所 | 投入の完了を確かめられない、0 で埋める仕事を積めない、その完了を確かめられない場所は、空きに戻さず、二度と渡さない |
+| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは GPU に返す |
+| 件数 | `pending_release_count` は、完了を待つ一時資源を数え、0 で埋めている間の場所は数えない |
+| 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)） |
+| 再利用の一覧 | 一時資源は入らない。ふつうの `allocate` に領域の場所が渡ることも無い |
+| 待ち | 同じ領域の一時資源は cudarc の順序の印を共有する。`download_async` の別の stream の転送は、同じ領域のほかの一時資源へ先に積んだ書き込みを GPU の上で待つことがある。転送を積む呼び出しの間は、同じ領域へ書く命令を積む呼び出しが待つことがある |
 
 ## 振る舞い
 
@@ -28,7 +48,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 ## 試験
 
-`Unsupported` の返しを確かめる試験は、Metal・Vulkan・CUDA（device が要る）と GL（模擬の `every_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
+`Unsupported` の返しを確かめる試験は、Metal・Vulkan（device が要る）と GL（模擬の `every_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
 
 | 試験 | 所在 |
 | ---- | ---- |
@@ -37,9 +57,13 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
 | 場所の一覧の 8 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
-| `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_metal_device.rs`・`backend_vulkan_device.rs`・`backend_cuda_destroy.rs` |
+| CUDA の場所の列の 4 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
+| CUDA の device が要る 11 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
+| `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_metal_device.rs`・`backend_vulkan_device.rs` |
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,api-validation --test stub_device_memory_transient --test validation_layer_checks --test scoped_device_strict
-cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases
+cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases transient_memory buffer_memory
+# CUDA の device が要る
+cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --test-threads=1 --nocapture transient_memory_device_tests
 ```

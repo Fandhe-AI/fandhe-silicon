@@ -238,3 +238,12 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | ------ | --------------- | -------------- |
 | 「能力の表と問合せ（1/3）」の表の `FEATURE_SUBGROUP_BARRIER` の `min` | 4 → 7（`FEATURE_SUBGROUP` と同じ。`below`・`without_apple` は変わらない） | `grep -n -A 3 'feature: FEATURE_SUBGROUP_BARRIER,' crates/contract/src/backend_metal.rs` |
 | `FEATURE_SUBGROUP_BARRIER` の値（世代が 4〜6） | `S2`・`RuntimeApi` → `UNLISTED_FEATURE_QUERY` と同じ値 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests` |
+
+## 今の値の補い（TASK-1824）
+
+記録時点の表と既存の節は書き換えない。以下は、常駐の 5 つの鍵の答えを足した後の今の値（[metal-residency](metal-residency.md)）。
+
+| 鍵 | 前の値 → 今の値 | 測ったコマンド |
+| -- | --------------- | -------------- |
+| `cap:RESIDENCY_SET`・`cap:RESIDENCY_LIMIT`・`cap:RESIDENCY_PRIORITY`・`cap:PAGEABLE_DEVICE_MEMORY` | `UNLISTED_FEATURE_QUERY` → `metal_residency_query` の答え | `cargo test -p fandhe-silicon-contract --features backend-metal --lib residency_rule_tests` |
+| `xlimit:max_residency_sets_per_command_buffer` | `UNLISTED_LIMIT_VALUE_QUERY` → `metal_residency_limit_of` の答え | 同上 |
