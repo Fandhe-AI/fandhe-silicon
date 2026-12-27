@@ -263,9 +263,13 @@ expect "shapes: IPv6 forms in every context" 1 " missed=0 extra=0"
 cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
 //! "\tstd::f32::MAX", "\nuse std::f32::{consts};", "\x1b[32mf32::MAX", _f32::MAX_, __init__::add
 //! a::f32::consts::PI, de::f64::<T>, x::e1::*, "\n12:34:56", "\tkey: 1"
+//! use u32::{MAX}, IPfe80::1, IP_fe80::1
 EOF
 std
 expect "shapes: paths next to escapes and underscores are not addresses" 0 "ok: "
+printf 'use a32::{MAX};\n' >"${ws}/crates/core/src/lib.rs"
+std
+expect "shapes: a path segment of hex letters and digits is an address" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1"
 printf '//! /home/%s/x\n//! C:\\Users\\%s and "C:\\\\Users\\\\%s"\n' 山田 someone someone >"${ws}/crates/core/src/lib.rs"
 std
 expect "shapes: non-ASCII and backslash home paths" 1 "shapes=3" '!someone' '!山田'
