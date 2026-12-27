@@ -1144,6 +1144,21 @@ fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
+/// core の変換を呼ぶ口は単体試験のビルドだけにあり、範囲の検査つきを渡す。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
+#[test]
+fn backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests() {
+    let code = compact_code();
+    for line in [
+        "#[cfg(test)]fntranslate_to_msl(validated:&ValidatedCompute)->Result<TranslatedMsl,&'staticstr>{\
+            let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,true)?;",
+        "letentry_name=match&wgsl{Some(wgsl)=>wgsl.entry_point.clone(),None=>function.name().to_string(),};",
+        "pipelines.entry_names.insert(id,entry_name);",
+    ] {
+        assert_eq!(code.matches(line).count(), 1, "{line}");
+    }
+    assert_eq!(code.matches("__backend_translate_msl").count(), 1);
+}
+
 /// `Wgsl` の診断は、ロストの照らしの後に `wgsl_diagnostics` の値をそのまま返し、変換の口とコンパイルに進まない。
 #[test]
 fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {

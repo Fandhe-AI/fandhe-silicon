@@ -1880,11 +1880,24 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         workgroup_size: validated.workgroup_size(),
         buffers,
         lengths: msl.lengths,
+        entry_point: entry_point.to_string(),
     };
     Ok((msl, wgsl))
 }
 
-/// WGSL から作ったパイプラインが、投入の記録の照らしのために持つもの。
+/// 検証を通した入口点を、範囲の検査つきの MSL にする変換の口。単体試験のビルドだけにある（TASK-1627）。
+#[cfg(test)]
+fn translate_to_msl(validated: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+    let (source, entry_point, lengths) =
+        fandhe_silicon_core::wgsl::__backend_translate_msl(validated, true)?;
+    Ok(TranslatedMsl {
+        source,
+        entry_point,
+        lengths,
+    })
+}
+
+/// WGSL から作ったパイプラインが、投入の記録の照らしとコンパイルの情報のために持つもの。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct WgslDispatch {
@@ -1894,6 +1907,8 @@ struct WgslDispatch {
     buffers: Box<[WgslBuffer]>,
     /// バッファの長さの列を渡す引数の番号。0〜30 で、`buffers` の番号と重ならない。`Some` なら、`buffers` は空でなく、番号は全部 30 以下。
     lengths: Option<u32>,
+    /// 利用者が渡した WGSL の入口点の名前。`pipeline_compile_info` が返す。
+    entry_point: String,
 }
 
 /// WGSL の入口点から届くバッファ 1 つの番号と、型の最小の大きさ・整列（バイト）。
@@ -28555,7 +28570,7 @@ mod imp {
             )
         }
 
-        /// パイプライン状態を表に置き、要求の無い handle を返す。作った関数の名前と出どころも別の表へ同時に置く。
+        /// パイプライン状態を表に置き、要求の無い handle を返す。入口の名前（WGSL から作ったものは WGSL の名前、ほかは関数の名前）と出どころも別の表へ同時に置く。
         fn register_pipeline_entry(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -28564,7 +28579,10 @@ mod imp {
             origin: PipelineOrigin,
             wgsl: Option<WgslDispatch>,
         ) -> Result<PipelineHandle, ContractError> {
-            let entry_name = function.name().to_string();
+            let entry_name = match &wgsl {
+                Some(wgsl) => wgsl.entry_point.clone(),
+                None => function.name().to_string(),
+            };
             let mut pipelines = self.lock_pipelines();
             let id =
                 take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
@@ -28980,7 +28998,7 @@ mod imp {
         ///
         /// - 順: ロスト、別の device の handle（`DeviceMismatch`）、表に無い handle（描画のパイプラインの
         ///   handle を含む。`InvalidArgument`）
-        /// - 戻り値: 実行単位 1 つ。名前は作成に使った関数の名前、説明は空、`registers_per_thread` と
+        /// - 戻り値: 実行単位 1 つ。名前は作成に使った関数の名前（WGSL から作ったものは、渡された WGSL の入口点の名前）、説明は空、`registers_per_thread` と
         ///   `representations` は `None`。`statistics` は `static_threadgroup_memory_length`・
         ///   `thread_execution_width` の順の 2 件（値は `U64`、説明は空）
         fn pipeline_compile_info(
@@ -59500,6 +59518,7 @@ mod workgroup_limit_tests {
 #[cfg(test)]
 mod wgsl_input_tests {
     use super::*;
+    use crate::wgsl_compute_cases::{ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
     use fandhe_silicon_core::capability::LimitsTable;
     use fandhe_silicon_core::execution::{Binding, ConstantBinding};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -59665,6 +59684,108 @@ mod wgsl_input_tests {
         );
     }
 
+    /// core の変換を通した本体の MSL と入口の名前、投入の照らしに使うもの。
+    fn translate_with_core(
+        source: &str,
+        entry_point: &str,
+        slots: &[u32],
+    ) -> Result<(String, String, WgslDispatch), ContractError> {
+        with_msl_input(
+            Some(translate_to_msl),
+            &wgsl(source, entry_point),
+            &BindingLayout::new(slots.to_vec()),
+            &LimitCaps(Some(1024)),
+            &[],
+            |input, wgsl| match (see(input), wgsl) {
+                (Seen::SafeMsl(source, name), Some(wgsl)) => Ok((source, name, wgsl)),
+                other => panic!("unexpected input: {other:?}"),
+            },
+        )
+    }
+
+    /// 本体が受ける MSL は、WGSL の番号のバッファと、番号 30 の長さの列を引数に持つ。
+    #[test]
+    fn the_computations_reach_the_body_with_their_buffers_and_the_length_argument() {
+        for (computation, workgroup_size, last) in [
+            (&MATRIX_PRODUCT, [4, 4, 1], (12, 16)),
+            (&ELEMENTWISE, [8, 1, 1], (4, 4)),
+            (&TOP_K, [1, 1, 1], (12, 16)),
+        ] {
+            let entry_point = computation.entry_point;
+            let (msl, name, wgsl) =
+                translate_with_core(computation.source, entry_point, &[3, 2, 1, 0])
+                    .expect(entry_point);
+            assert_eq!(name, entry_point);
+            assert_eq!(msl.matches(&format!("kernel void {name}(")).count(), 1);
+            for argument in [
+                " a0 [[buffer(0)]], ",
+                " a1 [[buffer(1)]], ",
+                " a2 [[buffer(2)]], ",
+                " a3 [[buffer(3)]], ",
+                " lengths [[buffer(30)]], ",
+            ] {
+                assert_eq!(msl.matches(argument).count(), 1, "{argument}\n{msl}");
+            }
+            assert_eq!(msl.matches("[[buffer(").count(), 5, "{msl}");
+            let sizes = [(4, 4), (4, 4), (4, 4), last];
+            let buffers: Vec<_> = (0..4)
+                .zip(sizes)
+                .map(|(slot, (min_size, align))| WgslBuffer {
+                    slot,
+                    min_size,
+                    align,
+                })
+                .collect();
+            assert_eq!(
+                wgsl,
+                WgslDispatch {
+                    workgroup_size,
+                    buffers: buffers.into_boxed_slice(),
+                    lengths: Some(30),
+                    entry_point: entry_point.to_string(),
+                }
+            );
+        }
+    }
+
+    /// MSL に書けない入口の名前は置き換わり、WGSL の名前は別に残る。
+    #[test]
+    fn a_replaced_entry_name_is_kept_apart_from_the_wgsl_name() {
+        let source = SOURCE.replace("fn k(", "fn main(");
+        let (msl, name, wgsl) = translate_with_core(&source, "main", &[0, 2]).expect("translated");
+        assert_eq!(
+            (name.as_str(), wgsl.entry_point.as_str()),
+            ("wgsl_entry", "main")
+        );
+        assert_eq!(msl.matches("kernel void wgsl_entry(").count(), 1, "{msl}");
+    }
+
+    /// 長さの列の番号が残らないソースと、変換が受けない語は、固定の句で断る。
+    #[test]
+    fn a_source_that_the_translation_does_not_take_is_rejected() {
+        let slots: Vec<u32> = (0..=30).collect();
+        let declared: String = slots
+            .iter()
+            .map(|n| format!("@group(0) @binding({n}) var<storage, read> x{n}: u32;\n"))
+            .collect();
+        let read: String = slots.iter().map(|n| format!("_ = x{n}; ")).collect();
+        let full = format!("{declared}@compute @workgroup_size(1) fn k() {{ {read} }}");
+        let refused = "@group(0) @binding(0) var<storage, read_write> value: f32;\n\
+            @compute @workgroup_size(1) fn k() { value = atan(value); }";
+        for (source, reason) in [
+            (full.as_str(), "buffer binding numbers are not supported"),
+            (refused, "expression is not supported"),
+        ] {
+            assert_eq!(
+                translate_with_core(source, "k", &slots),
+                Err(ContractError::ArtifactRejected {
+                    kind: "wgsl-translate",
+                    reason: reason.to_string(),
+                })
+            );
+        }
+    }
+
     /// `SOURCE` を 1 回投入する引数。番号 0 と 2 のバッファと、並びの違う配置。
     fn args<'a>(bindings: &'a [BindingArg], constants: &'a [ConstantArg]) -> DispatchArgs<'a> {
         DispatchArgs {
@@ -59723,6 +59844,7 @@ mod wgsl_input_tests {
                     },
                 ]),
                 lengths: None,
+                entry_point: "k".to_string(),
             })
         );
         let msl = PipelineInput::Msl {
@@ -60075,6 +60197,7 @@ mod wgsl_input_tests {
                 },
             ]),
             lengths: None,
+            entry_point: "k".to_string(),
         };
         let small = "binding slot 2 is smaller than the minimum size of its WGSL type";
         let unaligned = "binding slot 2 offset is not a multiple of the alignment of its WGSL type";
@@ -60121,6 +60244,7 @@ mod wgsl_input_tests {
             workgroup_size: [4, 1, 1],
             buffers: Box::new([buffer(0), buffer(2)]),
             lengths: None,
+            entry_point: "k".to_string(),
         };
         let bad = [binding(2, 4, 16)];
         let constant = [ConstantArg { slot: 0, len: 4 }];
@@ -60175,6 +60299,7 @@ mod wgsl_input_tests {
                 align,
             }]),
             lengths: None,
+            entry_point: "k".to_string(),
         };
         assert_eq!(
             check_wgsl_dispatch(&args(&[binding(0, 0, 16)], &[]), &dispatch(4)),

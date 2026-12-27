@@ -44,7 +44,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - `create_pipeline_with_requirements` の本体は、8 でも同じ要求を照らす
 - `create_pipeline_checked` の reflection と宣言の比べは、8 の本体の中にあり、変換より後になる
 - 変換の口が受け取るのは、検証を通った型 `ValidatedCompute` だけで、ソースの文字列は受け取らない
-- 本体へ渡す入口点の名前は、変換の口が返した名前
+- 本体へ渡す入口点の名前は、変換の口が返した名前。`pipeline_compile_info` が返すのは、渡された WGSL の入口点の名前（`WgslDispatch` の `entry_point`）
 - 変換の口は、製品のビルドでは `None`（`wgsl_translator`）。差し込みは `MetalDevice` の `#[cfg(test)]` の欄だけで行う
 
 ## 失敗の値
@@ -104,9 +104,9 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 
 | 場所 | 件数 | `cfg` / feature | device |
 | ---- | ---- | --------------- | ------ |
-| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read`・`the_buffer_lengths_are_computed_from_the_bindings`・`a_length_index_that_is_taken_or_out_of_range_is_rejected`・`the_length_argument_is_not_compared_with_the_declarations` を足した | `cfg(test)` | 触らない |
+| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read`・`the_buffer_lengths_are_computed_from_the_bindings`・`a_length_index_that_is_taken_or_out_of_range_is_rejected`・`the_length_argument_is_not_compared_with_the_declarations` と、[wgsl-msl](./wgsl-msl.md) の「Metal の背後実装とのつなぎ」の表の `mod wgsl_input_tests` の 3 本を足した | `cfg(test)` | 触らない |
 | `compile_diagnostics_parts_tests::wgsl_is_validated_in_order` | 1 | `cfg(test)` | 触らない |
-| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation` を足した | `backend-metal` | 触らない |
+| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation`・`backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` を足した | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_dispatch` | 4（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `crates/contract/tests/backend_metal_compile_diagnostics.rs` の `empty_wgsl_returns_one_error` と、`lost_device_returns_device_lost` の `wgsl` の行 | 2 | `backend-metal,fault-injection` | 要る |
