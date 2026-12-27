@@ -489,7 +489,12 @@ impl MemoryOps for ScopedDevice {
     }
 
     fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
-        let fields = self.fields(|| vec![("bytes", desc.byte_len())]);
+        let fields = self.fields(|| {
+            vec![
+                ("bytes", desc.byte_len()),
+                ("usage", u64::from(desc.usage().bits())),
+            ]
+        });
         self.run(
             "memory.allocate_placed",
             fields,
@@ -497,7 +502,7 @@ impl MemoryOps for ScopedDevice {
                 self.gate("allocate_placed", MEMORY_PLACEMENT)?;
                 d.memory().allocate_placed(desc)
             },
-            |buffer| vec![("buffer", buffer.__backend_id())],
+            |v| vec![("id", v.__backend_id())],
         )
     }
 
