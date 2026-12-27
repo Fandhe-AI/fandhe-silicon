@@ -256,29 +256,55 @@ mod tests {
         }
     }
 
+    /// ASTC の同じブロックの `Unorm` と `Hdr` の組か。並びの順は問わない。
+    fn is_astc_unorm_hdr_pair(first: TextureFormat, second: TextureFormat) -> bool {
+        matches!(
+            (first, second),
+            (
+                TextureFormat::Astc { block: a, channel: AstcChannel::Unorm },
+                TextureFormat::Astc { block: b, channel: AstcChannel::Hdr },
+            ) | (
+                TextureFormat::Astc { block: a, channel: AstcChannel::Hdr },
+                TextureFormat::Astc { block: b, channel: AstcChannel::Unorm },
+            ) if a == b
+        )
+    }
+
     #[test]
     fn formats_share_an_internal_format_only_where_gl_has_no_other() {
         let all: Vec<_> = TextureFormat::all()
             .iter()
-            .filter_map(|format| Some((name(*format), describe(*format)?.internal)))
+            .filter_map(|format| Some((*format, describe(*format)?.internal)))
             .collect();
         for (index, (first, internal)) in all.iter().enumerate() {
             for (second, _) in all[index + 1..].iter().filter(|other| other.1 == *internal) {
+                let names = [name(*first), name(*second)];
                 let shared = [
                     ("Rgba8Unorm", "Bgra8Unorm"),
                     ("Rgba8UnormSrgb", "Bgra8UnormSrgb"),
                     ("R64Uint", "Rg32Uint"),
                 ]
                 .iter()
-                .any(|pair| {
-                    [pair.0, pair.1] == [&**first, &**second]
-                        || [pair.1, pair.0] == [&**first, &**second]
-                });
+                .any(|pair| names == [pair.0, pair.1] || names == [pair.1, pair.0]);
                 assert!(
-                    shared || (first.contains("Astc") && second.contains("Hdr")),
-                    "{first} {second}"
+                    shared || is_astc_unorm_hdr_pair(*first, *second),
+                    "{first:?} {second:?}"
                 );
             }
+        }
+        for block in AstcBlock::all() {
+            let internal = |channel| {
+                describe(TextureFormat::Astc {
+                    block: *block,
+                    channel,
+                })
+                .map(|described| described.internal)
+            };
+            assert_eq!(
+                internal(AstcChannel::Hdr),
+                internal(AstcChannel::Unorm),
+                "{block:?}"
+            );
         }
     }
 
