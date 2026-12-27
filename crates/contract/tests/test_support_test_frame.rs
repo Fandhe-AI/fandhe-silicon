@@ -487,7 +487,7 @@ fn an_injected_metal_request_failure_is_machine_unreachable() {
     );
 }
 
-/// Vulkan の背後実装の `download_async` は `Unsupported` を返すので、往復の本体は置かず、走らせない経路の部品だけを書く。
+/// Vulkan の宣言の試験は往復の本体を置かず、走らせない経路の部品だけを書く（往復は `backend_vulkan_download_async` が持つ）。
 #[cfg(feature = "backend-vulkan")]
 #[test]
 fn vulkan_test_declares_on_the_frame() {
@@ -601,7 +601,7 @@ fn the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreach
 }
 
 /// 写しは区切りの後（版）を見ず、前方一致・部分一致・空白の読み替え・別の区切りをしない（device には触らない）。
-/// Vulkan の背後実装は `download_async` が `Unsupported` を返し、Vulkan の宣言の試験は往復を持たないので、写しの表にも試験にも Vulkan の行を置かない。
+/// Vulkan の宣言の試験は往復を持たないので、写しの表にも試験にも Vulkan の行を置かない。
 #[cfg(feature = "backend-cuda")]
 #[test]
 fn the_cuda_machine_map_ignores_the_version_and_rejects_other_separators_and_rows() {

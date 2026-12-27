@@ -211,3 +211,10 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_lost_release
 ```
+
+## 今の値の補い（base 07f7f2f9）
+
+上の節の値のうち、TASK-331 の 2/8 で変わったもの。前の節は書き換えない。
+
+- 「所在」の「照らしを呼ぶ所」の行の `download_async` の `check_not_lost` は、`crates/contract/src/backend_vulkan/readback.rs` の `read_back` が呼ぶ（所在は [vulkan-download-async](vulkan-download-async.md)）
+- 確かめ方: `git grep -n -F "self.check_not_lost()" -- crates/contract/src/backend_vulkan/readback.rs`
