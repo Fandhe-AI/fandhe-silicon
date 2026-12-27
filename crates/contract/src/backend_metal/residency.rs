@@ -5,10 +5,14 @@
 
 use std::collections::BTreeMap;
 
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::ResidencyLedger;
 
 use super::{InFlightUses, PendingReleases};
+
+/// 1 つの投入に付けられる集合の数。
+pub(super) const MAX_SETS_PER_SUBMISSION: u32 = 32;
 
 /// 背後の集合 1 つへの操作。`B` は集合に入れる資源の参照。
 pub(super) trait NativeSet<B> {
@@ -154,9 +158,14 @@ impl<B: Clone, S: NativeSet<B>> ResidencyTable<S, B> {
         Ok(())
     }
 
-    /// 解放していない集合の、背後の集合。
+    /// 解放したが、付けた投入が終わっていない集合の数。
     #[cfg(test)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn released_len(&self) -> usize {
+        self.released.len()
+    }
+
+    /// 解放していない集合の、背後の集合。
     pub(super) fn native(&self, set: u64) -> Option<&S> {
         self.live.get(&set).map(|live| &live.backing.set)
     }
@@ -164,6 +173,25 @@ impl<B: Clone, S: NativeSet<B>> ResidencyTable<S, B> {
     /// 確定した中身の合計の上限を変える。
     pub(super) fn set_limit(&mut self, limit: Option<u64>) -> Result<(), ContractError> {
         self.ledger.set_limit(limit)
+    }
+
+    /// 投入に付ける集合を照らし、同じ集合を 1 つにまとめた識別子を返す。表は変えない。
+    ///
+    /// 表に無い集合は `InvalidArgument`、`MAX_SETS_PER_SUBMISSION` を超えるなら `CapacityExceeded`。
+    pub(super) fn attach(&self, sets: &[u64]) -> Result<Vec<u64>, ContractError> {
+        self.ledger.attach(
+            "submit_with_residency_sets",
+            BackendKind::Metal,
+            MAX_SETS_PER_SUBMISSION,
+            sets,
+        )
+    }
+
+    /// 集合を付けた投入の番号を足す。確定の前に呼ぶ。
+    pub(super) fn add_use(&mut self, set: u64, sequence: u64, is_finished: impl Fn(u64) -> bool) {
+        if let Some(live) = self.live.get_mut(&set) {
+            live.uses.add(sequence, is_finished);
+        }
     }
 
     /// 集合を外す。付けた投入が終わっていれば背後の集合を返す（錠の外で落とす）。終わっていなければ回収まで持つ。
@@ -352,6 +380,43 @@ mod tests {
         table.remove(set, 2).unwrap();
         table.commit(set).unwrap();
         assert!(content(&native).is_empty());
+    }
+
+    /// 投入に付いた集合は、解放しても終わるまで背後の集合が残り、手放す資源はそこからも外れる。
+    #[test]
+    fn a_released_set_is_kept_until_its_submission_ends() {
+        let mut table = Table::new();
+        let (set, native) = create(&mut table);
+        table.add(set, 1, 8, &101).unwrap();
+        table.add(set, 2, 8, &102).unwrap();
+        table.commit(set).unwrap();
+        table.add_use(set, 7, |_| false);
+        assert!(table.release(set, |_| false).is_none());
+        assert_eq!(table.released_len(), 1);
+        assert!(is_invalid(table.attach(&[set])));
+        table.retire(1);
+        assert_eq!(content(&native), [102]);
+        assert!(table.take_finished(|_| false).is_empty());
+        assert_eq!(table.take_finished(|sequence| sequence == 7).len(), 1);
+        assert_eq!(table.released_len(), 0);
+    }
+
+    /// 付ける数は 32 まで通り、33 で断る。同じ集合は 1 つに数える。
+    #[test]
+    fn a_submission_takes_32_sets_and_refuses_33() {
+        let mut table = Table::new();
+        let mut sets: Vec<u64> = (0..32).map(|_| create(&mut table).0).collect();
+        sets.push(sets[0]);
+        assert_eq!(table.attach(&sets), Ok(sets[..32].to_vec()));
+        sets.push(create(&mut table).0);
+        assert_eq!(
+            table.attach(&sets),
+            Err(ContractError::CapacityExceeded {
+                op: "submit_with_residency_sets",
+                backend: BackendKind::Metal,
+                capacity: 32,
+            })
+        );
     }
 
     /// 解放した集合の識別子は使えず、投入に付けていない集合はその場で返る。

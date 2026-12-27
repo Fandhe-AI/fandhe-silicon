@@ -97,7 +97,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 確かめていない解決先の拒否
 
 - 投入が通ると、解決先のバッファは確かめていない解決先になる。確かめた解決先になるのは、解決の投入の通し番号そのものについて、`poll`・`poll_ex` が `Complete` を返したとき、または `wait_blocking` が `Ok` を返したときだけ
-- 次では確かめた解決先にならない: 回収の点（`submit`・`allocate` など）で完了を見ただけのとき、後の投入の通し番号で確かめたとき、`Pending`・`Lost`・`RuntimeError`・`Unknown`、`Ok` 以外の `wait_blocking`
+- 次では確かめた解決先にならない: 回収の点（`submit`・`allocate` など）や `poll_device`・`wait_device` で完了を見ただけのとき、後の投入の通し番号で確かめたとき、`Pending`・`Lost`・`RuntimeError`・`Unknown`、`Ok` 以外の `wait_blocking`
 - 確かめていない解決先を使う記録（コピーの両側・クリア・別の解決の解決先。バッファ全体）を含む投入は、どの投入の口でも `InvalidArgument` で拒み、記録は捨てる。`submit_many` は何も投入せず渡した記録先を全部閉じる
 - 同じ投入の中で、解決より後の記録が同じ解決先を使うと拒む。解決より前の使用と、同じ投入の中の別の解決は拒まない。`submit_many` の複数の記録先は 1 つの投入として照らす
 - 確かめていない解決先への `upload`・`download_blocking` は、ハンドルの照らしの後、下位を呼ばずに `InvalidArgument` で拒み、内容も状態も変えない
@@ -121,6 +121,7 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 | `timestamp_period_is_positive_finite_and_stable` | 周期が呼ぶたびに同じで、正の有限値。使えない device では周期も組の作成も `Unsupported` |
 | `create_reports_type_and_count_and_rejects_other_kinds_and_counts` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・上限超えは `InvalidArgument` |
 | `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字を解決し、待った後の値が 0 でなく後が前以上。解決の範囲の外は変わらない |
+| `device_wide_calls_leave_the_destination_unconfirmed` | `poll_device`・`wait_device` が完了を返しても解決先は拒まれ、その投入の印の `poll`・`poll_ex`・`wait_blocking` の後は通る |
 | `an_unconfirmed_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`。後の投入を待っても同じで、解決の投入の `poll` が `Complete` の後は通る |
 | `simulated_loss_rejects_create_write_and_period` | 模擬のロストの後の作成・周期・書き込みが `DeviceLost` |
 | `destroying_a_set_used_by_a_pending_submission_still_completes` | 終わっていない投入が使う組を `destroy` しても、投入は終わり値が読める |

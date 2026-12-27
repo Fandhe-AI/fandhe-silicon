@@ -390,7 +390,7 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 11] = [
+const CUDA_EXTRA: [ExpectedFile; 13] = [
     ExpectedFile {
         path: "src/backend_cuda/buffer_memory.rs",
         source: include_str!("../src/backend_cuda/buffer_memory.rs"),
@@ -451,6 +451,16 @@ const CUDA_EXTRA: [ExpectedFile; 11] = [
             block: 2,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/transient_memory.rs",
+        source: include_str!("../src/backend_cuda/transient_memory.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/transient_memory_device_tests.rs",
+        source: include_str!("../src/backend_cuda/transient_memory_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
     },
 ];
 
