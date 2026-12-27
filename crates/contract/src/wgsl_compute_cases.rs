@@ -91,7 +91,7 @@ fn top_k(@builtin(global_invocation_id) id: vec3<u32>) {
 ",
 };
 
-/// 組み込み値の 5 つを、スレッドごとの 13 語に書く。番号 0 が出力。`groups` が `[2, 1, 2]` の投入だけが範囲に収まる。
+/// 組み込み値の 5 つを、スレッドごとの 13 語に書く。番号 0 が出力。添字の式は `groups` が `[2, 1, 2]` の投入を前提にする。
 pub(crate) const BUILTIN_VALUES: Computation = Computation {
     entry_point: "builtin_values",
     source: "
