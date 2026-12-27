@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
-use fandhe_silicon_core::memory::HeldMemory;
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::memory::{HeldMemory, check_memory_limit};
 
 /// バッファの出来事の累積。足し算は `u64::MAX` で、引き算は 0 で止まる。
 #[derive(Debug, Default)]
@@ -68,6 +69,25 @@ pub(crate) struct BlockLedger {
     blocks: BTreeMap<u64, Block>,
     requested_total: u64,
     peak: u64,
+    /// 使用量の上限。
+    limit: Option<u64>,
+}
+
+/// 使用量の上限。上限を扱う背後実装だけが呼ぶ。
+#[cfg_attr(
+    not(all(feature = "backend-metal", target_os = "macos")),
+    allow(dead_code)
+)]
+impl BlockLedger {
+    /// 上限を置き換える。いまの和より小さくてもよい。
+    pub(crate) fn set_limit(&mut self, limit: Option<u64>) {
+        self.limit = limit;
+    }
+
+    /// 長さ `requested` の確保で `growth` だけ増えても上限を超えないかを照らす。何も変えない。
+    pub(crate) fn check_limit(&self, growth: u64, requested: u64) -> Result<(), ContractError> {
+        check_memory_limit(self.requested_total, growth, self.limit, requested)
+    }
 }
 
 /// ブロック 1 つの大きさ（バイト）。
@@ -114,7 +134,7 @@ impl BlockLedger {
     /// 確保の長さの和で表した量。`cached` は、台帳にあるうち再利用の一覧からすぐに取り出せる分の和。
     pub(crate) fn held_memory(&self, cached: u64) -> HeldMemory {
         let in_use = self.requested_total.saturating_sub(cached);
-        HeldMemory::new(in_use, cached, self.peak, None)
+        HeldMemory::new(in_use, cached, self.peak, self.limit)
     }
 
     /// 最大を、いまの和に戻す。
@@ -300,5 +320,23 @@ mod tests {
         assert_eq!(ledger.held_memory(30), HeldMemory::new(0, 30, 30, None));
         ledger.record_new(&counts, 3, 64, 1);
         assert_eq!(ledger.held_memory(0), HeldMemory::new(31, 0, 31, None));
+    }
+
+    /// 上限は確保の長さの和で照らし、断っても、下げても、量は変わらない。
+    #[test]
+    fn the_limit_is_checked_against_requested_lengths() {
+        let refused = |requested_bytes| Err(ContractError::AllocationFailed { requested_bytes });
+        let counts = ResourceCounts::default();
+        let mut ledger = BlockLedger::default();
+        assert_eq!(ledger.check_limit(u64::MAX, u64::MAX), Ok(()));
+        ledger.set_limit(Some(100));
+        ledger.record_new(&counts, 1, 256, 60);
+        assert_eq!(ledger.check_limit(40, 40), Ok(()));
+        assert_eq!(ledger.check_limit(41, 41), refused(41));
+        ledger.set_limit(Some(59));
+        assert_eq!(ledger.check_limit(0, 60), refused(60));
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(60, 0, 60, Some(59)));
+        ledger.set_limit(None);
+        assert_eq!(ledger.check_limit(1, 1), Ok(()));
     }
 }

@@ -71,6 +71,9 @@ impl MetalDevice {
     ///
     /// 領域に入らない大きさと、export の用途を持つものは、ふつうの確保で作る。
     /// 空きのある領域が無ければ、錠を放してから領域を 1 つ足す。
+    ///
+    /// 使用量の上限（`set_memory_limit`）は、領域を足すときは領域の全長、空きに置くときは 0 の増え方で照らし、
+    /// 超えれば `AllocationFailed`（`requested_bytes` は `byte_len`）。長さの検査と同じく、保留の回収・領域の作成・Metal の確保の前に返す。
     pub(super) fn allocate_transient_buffer(
         &self,
         byte_len: u64,
@@ -83,18 +86,25 @@ impl MetalDevice {
         // 世代は駆動の後に読む（`allocate` と同じ）。
         let generation = self.drive_and_generation();
         self.check_not_lost()?;
-        self.release_finished();
         validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
         let failed = || ContractError::AllocationFailed {
             requested_bytes: byte_len,
         };
         let length = usize::try_from(byte_len).map_err(|_| failed())?;
         let (size, align) = placement(&self.device, length).ok_or_else(failed)?;
-        let mut buffers = self.lock_buffers();
-        if !buffers.regions.fits(size) {
-            drop(buffers);
-            return self.allocate(byte_len, usage);
+        {
+            let buffers = self.lock_buffers();
+            if !buffers.regions.fits(size) {
+                drop(buffers);
+                return self.allocate(byte_len, usage);
+            }
+            // この後の回収は、持っている量を増やさず、置ける空きも無くさない（空の領域を返すのは、別の空の領域が残るときだけ）。
+            // よって、照らすのは 1 回でよい。回収で空く場所は数えないので、回収すれば置ける確保も断ることがある。
+            let growth = buffers.regions.growth(size, align)?;
+            buffers.blocks.check_limit(growth, byte_len)?;
         }
+        self.release_finished();
+        let mut buffers = self.lock_buffers();
         let id = buffers.next_id;
         buffers.next_id = id.checked_add(1).ok_or_else(failed)?;
         let slot = buffers.next_slot;

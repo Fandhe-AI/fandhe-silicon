@@ -113,7 +113,7 @@ fn held_memory_follows_every_step() {
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn unconnected_memory_operations_are_refused() {
-    cases::refuse_limit_release_and_events(&new_device(), BACKEND);
+    cases::refuse_release_and_events(&new_device(), BACKEND);
 }
 
 #[cfg(feature = "fault-injection")]
@@ -154,4 +154,240 @@ fn the_heap_is_read_from_the_device() {
     assert_ne!(budget, LIMIT);
     assert_eq!(report.held().limit(), None);
     device.free(kept);
+}
+
+/// 一時資源の確保を何も変えずに断ることを照らすために読む値。
+fn transient_readings(
+    device: &MetalDevice,
+) -> (
+    (u64, u64, usize, usize),
+    InternalCounters,
+    AllocatorReport,
+    fandhe_silicon_core::memory::HeldMemory,
+) {
+    (
+        steps(device),
+        device.internal_counters(),
+        device.allocator_report(),
+        device.memory_report().held(),
+    )
+}
+
+/// `length` の一時資源の確保が使用量の上限で断られ、件数・計数器・報告のどれも変わらない。
+fn transient_refused_by_the_limit(device: &MetalDevice, length: u64, usage: BufferUsage) {
+    let before = transient_readings(device);
+    let expected = ContractError::AllocationFailed {
+        requested_bytes: length,
+    };
+    assert_eq!(
+        device.allocate_transient(length, usage).err(),
+        Some(expected)
+    );
+    assert_eq!(transient_readings(device), before);
+}
+
+/// 一時資源は領域の全長で数える。領域を足すときは上限を全長で照らし、空きに置くときは増えない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_memory_limit_counts_a_transient_region_whole() {
+    use super::transient_heap::REGION_BYTES;
+    let device = new_device();
+    let in_use = || device.memory_report().held().in_use_bytes();
+    let transient = |length| {
+        device
+            .allocate_transient(length, cases::usage())
+            .expect("transient")
+    };
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    transient_refused_by_the_limit(&device, 64, cases::usage());
+    assert_eq!(in_use(), 0);
+    // ちょうどは通る。2 つ目は空きに置くので増えない。
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES)), Ok(()));
+    let first = transient(64);
+    let second = transient(64);
+    assert_eq!(in_use(), REGION_BYTES);
+    // ふつうの確保と、ふつうの確保に回る一時資源は、長さの分だけ増える。
+    refused_by_the_limit(&device, 1);
+    let exportable = cases::usage() | BufferUsage::EXPORTABLE;
+    transient_refused_by_the_limit(&device, 1, exportable);
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES + 8)), Ok(()));
+    transient_refused_by_the_limit(&device, 9, exportable);
+    let ordinary = device
+        .allocate_transient(8, exportable)
+        .expect("exactly the limit");
+    assert_eq!(in_use(), REGION_BYTES + 8);
+    // 上限をいまの量より下げた後は、空きに置ける確保も断る。長さの検査は上限より先。
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    transient_refused_by_the_limit(&device, 64, cases::usage());
+    for length in [0, LIMIT + 1] {
+        assert!(matches!(
+            device.allocate_transient(length, cases::usage()),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+    // `free` は再利用の一覧に残して持っている量が減らないので、下位へ返す `destroy` で手放す。
+    MemoryOps::destroy(&device, ordinary);
+    // 1 つ目の領域に入らなくなるまで置く。2 つ目の領域は、全長の分の空きが上限に無ければ足さない。
+    assert_eq!(device.set_memory_limit(Some(2 * REGION_BYTES - 1)), Ok(()));
+    let mut held = vec![first, second];
+    let refused = loop {
+        assert!(held.len() < 64, "the region never filled up");
+        match device.allocate_transient(LIMIT, cases::usage()) {
+            Ok(handle) => held.push(handle),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(
+        refused,
+        ContractError::AllocationFailed {
+            requested_bytes: LIMIT
+        }
+    );
+    assert_eq!(device.allocator_report().blocks().len(), 1);
+    transient_refused_by_the_limit(&device, LIMIT, cases::usage());
+    assert_eq!(device.set_memory_limit(Some(2 * REGION_BYTES)), Ok(()));
+    held.push(transient(LIMIT));
+    assert_eq!(in_use(), 2 * REGION_BYTES);
+    for buffer in held {
+        device.free(buffer);
+    }
+}
+
+/// 使った投入が終わった一時資源が保留に残っていても、断る確保と長さの検査は回収しない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_refused_transient_allocation_does_not_reclaim() {
+    use super::transient_heap::REGION_BYTES;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    let device = new_device();
+    let freed = device
+        .allocate_transient(64, cases::usage())
+        .expect("transient");
+    let mut encoder = device.create_encoder();
+    assert_eq!(device.clear_buffer(&mut encoder, &freed, 0, 64), Ok(()));
+    assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.free(freed);
+    assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    // 投入の完了だけを待ち、回収の点は通さない。
+    let group = device
+        .lock_submissions()
+        .pending
+        .get(&token.sequence)
+        .cloned();
+    for command_buffer in group.expect("submitted group") {
+        command_buffer.waitUntilCompleted();
+    }
+    assert_eq!(device.test_pending_release_count(), 1);
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    transient_refused_by_the_limit(&device, 64, cases::usage());
+    assert!(
+        device
+            .allocate_transient(LIMIT + 1, cases::usage())
+            .is_err()
+    );
+    assert_eq!(device.test_pending_release_count(), 1);
+    // 照らしを通った確保は回収する。
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES)), Ok(()));
+    let next = device
+        .allocate_transient(64, cases::usage())
+        .expect("transient");
+    assert_eq!(device.test_pending_release_count(), 0);
+    device.free(next);
+}
+
+/// （確保の API の呼び出しの回数、再利用の回数、再利用の一覧の件数、解放の保留の件数）。
+fn steps(device: &MetalDevice) -> (u64, u64, usize, usize) {
+    (
+        device.test_native_allocation_calls(),
+        device.test_pool_reuse_count(),
+        device.test_pool_len(),
+        device.test_pending_release_count(),
+    )
+}
+
+/// `length` の確保が使用量の上限で断られ、件数・計数器・報告のどれも変わらない。
+fn refused_by_the_limit(device: &MetalDevice, length: u64) {
+    let read = || {
+        let counters = device.internal_counters();
+        (steps(device), counters, device.memory_report().held())
+    };
+    let before = read();
+    let expected = ContractError::AllocationFailed {
+        requested_bytes: length,
+    };
+    assert_eq!(
+        device.allocate(length, cases::usage()).err(),
+        Some(expected)
+    );
+    assert_eq!(read(), before);
+}
+
+/// 上限を超える確保は何も変えずに断られ、ちょうどの確保と、空きの再利用は通る。上限を下げても何も手放さない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_memory_limit_refuses_only_what_exceeds_it() {
+    let device = new_device();
+    let kept = device.allocate(60, cases::usage()).expect("allocate");
+    let pooled = device.allocate(40, cases::usage()).expect("allocate");
+    device.free(pooled);
+    assert_eq!(device.set_memory_limit(Some(104)), Ok(()));
+    assert_eq!(device.memory_report().held().limit(), Some(104));
+    refused_by_the_limit(&device, 5);
+    let exact = device.allocate(4, cases::usage()).expect("exact");
+    let reused = device.allocate(40, cases::usage()).expect("reuse");
+    assert_eq!(steps(&device), (3, 1, 0, 0));
+    device.free(reused);
+
+    assert_eq!(device.set_memory_limit(Some(1)), Ok(()));
+    let held = device.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (64, 40));
+    refused_by_the_limit(&device, 40);
+    // 確保の長さの検査は、使用量の上限より先。
+    for length in [0, LIMIT + 1] {
+        assert!(matches!(
+            device.allocate(length, cases::usage()),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+    assert_eq!(device.set_memory_limit(None), Ok(()));
+    let after = device.allocate(256, cases::usage()).expect("no limit");
+    for buffer in [kept, exact, after] {
+        device.free(buffer);
+    }
+}
+
+/// 使った投入が終わったバッファが保留に残っていても、断る確保と長さの検査は回収しない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_refused_allocation_does_not_reclaim() {
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    let device = new_device();
+    let freed = device.allocate(64, cases::usage()).expect("allocate");
+    let mut encoder = device.create_encoder();
+    assert_eq!(device.clear_buffer(&mut encoder, &freed, 0, 64), Ok(()));
+    assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.free(freed);
+    assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    // 投入の完了だけを待ち、回収の点は通さない。
+    let group = device
+        .lock_submissions()
+        .pending
+        .get(&token.sequence)
+        .cloned();
+    for command_buffer in group.expect("submitted group") {
+        command_buffer.waitUntilCompleted();
+    }
+    assert_eq!(steps(&device), (1, 0, 0, 1));
+    assert_eq!(device.set_memory_limit(Some(100)), Ok(()));
+    refused_by_the_limit(&device, 65);
+    assert!(device.allocate(LIMIT + 1, cases::usage()).is_err());
+    assert_eq!(steps(&device), (1, 0, 0, 1));
+    // 照らしを通った確保は回収する。
+    let next = device.allocate(32, cases::usage()).expect("allocate");
+    assert_eq!(steps(&device), (2, 0, 1, 0));
+    device.free(next);
 }
