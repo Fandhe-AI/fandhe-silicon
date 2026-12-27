@@ -397,6 +397,16 @@ expect "collect: words and shapes in file names" 1 "finding: kind=words file=(na
 printf 'example-host\n' >"${ws}/crates/core/src/example-host.rs"
 std
 expect "collect: a name with a finding is not printed" 1 "finding: kind=words file=(withheld-" "words=2" '!example-host'
+# 秘密情報の型・ホームのパス・IPv6 を含む名前。中身の語の当たりの行でも名前を出さない。
+printf 'example-host\n' >"${ws}/crates/core/src/${token}.rs"
+std
+expect "collect: a secret in a file name" 1 "finding: kind=secrets file=(names) count=1 " "finding: kind=words file=(withheld-" "secrets=1" "!${token}"
+for value in "home/someone" "fd00::$((12))"; do
+  mkdir -p "$(dirname "${ws}/docs/contract/${value}.md")"
+  printf 'example-host\n' >"${ws}/docs/contract/${value}.md"
+  std
+  expect "collect: a shape in a file name (${value%%/*})" 1 "finding: kind=shapes file=(names) count=1 " "finding: kind=words file=(withheld-" "shapes=1" "!${value##*/}"
+done
 # 名前の当たりが多くても、行番号の欄の上限に関わらず全部の名前を伏せる（語・IPv4・UUID の形）。
 for value in example-host "192.0.2.$((9))" "123e4567-e89b-12d3-a456-$((426614174000))"; do
   mkdir -p "${ws}/docs/contract/many" "${ws}/docs/contract/${value}-dir"
