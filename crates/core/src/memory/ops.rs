@@ -283,6 +283,7 @@ pub trait MemoryOps {
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、手放しを扱わない背後実装は `Unsupported`。
+    /// 返せたことを確かめられなければ `BackendFailure`。先に返した分は戻らず、残りは再利用の空きのまま。
     fn release_cached_memory(&self) -> Result<u64, ContractError>;
 
     /// 溜めてあるメモリの出来事を取り出す。
