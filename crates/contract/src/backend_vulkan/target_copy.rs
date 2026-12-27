@@ -1361,7 +1361,8 @@ mod device_tests {
             })
         );
         assert_eq!((staging(&d), d.lock().in_use_allocations()), (0, in_use));
-        assert_eq!((issued(&d), d.lock().targets.written_by(1)), (0, None));
+        let marks = d.lock().targets.written_by(target.__backend_id());
+        assert_eq!((issued(&d), marks), (0, None));
         wait(&d, submit_copy(&d, &target, &dst, 1));
     }
 
