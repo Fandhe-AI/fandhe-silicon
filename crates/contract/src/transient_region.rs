@@ -193,6 +193,29 @@ impl<H> TransientRegions<H> {
         Some((region.number, region.heap))
     }
 
+    /// 空の領域の全長の和。空きに戻っていない場所（二度と渡さない場所を含む）のある領域は数えない。
+    #[cfg_attr(
+        not(all(feature = "backend-metal", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(crate) fn empty_bytes(&self) -> u64 {
+        self.regions
+            .iter()
+            .filter(|r| r.held == 0)
+            .fold(0, |sum, _| sum.saturating_add(self.region_len))
+    }
+
+    /// 空の領域を 1 つ一覧から外し、番号と一緒に返す（呼び出し側が錠の外で手放す）。無ければ `None`。
+    #[cfg_attr(
+        not(all(feature = "backend-metal", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(crate) fn take_empty(&mut self) -> Option<(u64, H)> {
+        let index = self.regions.iter().position(|r| r.held == 0)?;
+        let region = self.regions.remove(index);
+        Some((region.number, region.heap))
+    }
+
     /// 一覧にある領域の数。
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -311,6 +334,26 @@ mod tests {
         }
         let mut regions = regions(1);
         assert_eq!(place(&mut regions, LEN).offset(), 0);
+    }
+
+    /// 数えて外すのは空の領域だけで、空きに戻っていない場所や、途中で落とした場所のある領域は残る。
+    #[test]
+    fn only_empty_regions_are_counted_and_taken() {
+        let mut regions = regions(2);
+        assert_eq!(regions.empty_bytes(), 2 * LEN);
+        let first = place(&mut regions, LEN);
+        assert_eq!(regions.empty_bytes(), LEN);
+        assert_eq!(regions.take_empty(), Some((1, 100)));
+        assert_eq!((regions.empty_bytes(), regions.take_empty()), (0, None));
+        let first = regions.release(first);
+        assert_eq!((regions.empty_bytes(), regions.take_empty()), (0, None));
+        let first = regions.begin_zeroing(first);
+        assert_eq!((regions.empty_bytes(), regions.take_empty()), (0, None));
+        assert_eq!(regions.finish(first), None);
+        assert_eq!(regions.empty_bytes(), LEN);
+        let _ = place(&mut regions, 1);
+        assert_eq!((regions.empty_bytes(), regions.take_empty()), (0, None));
+        assert_eq!(regions.len(), 1);
     }
 
     /// 空の領域は 1 つだけ残し、使っている領域は外さない。

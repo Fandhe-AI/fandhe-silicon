@@ -67,7 +67,8 @@ fn read(device: &MetalDevice, handle: &BufferHandle) -> Vec<u8> {
     bytes.expect("called")
 }
 
-/// 計数器と報告が、領域の数・一時資源の数と合うことを照らす。使用中の量は、空きのある領域も全長で数える。
+/// 計数器と報告が、領域の数・一時資源の数と合うことを照らす。生きている割り当ての無いブロックは再利用の空き、
+/// ほかは空きのある領域も全長で使用中に数える。手放しを待つ物と 0 で埋められなかった場所が無いときに呼ぶ。
 fn assert_report(device: &MetalDevice, live: &[u64], blocks: usize) {
     use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
     let report = device.allocator_report();
@@ -81,9 +82,13 @@ fn assert_report(device: &MetalDevice, live: &[u64], blocks: usize) {
         blocks as u64
     );
     let total: u64 = report.blocks().iter().map(|b| b.size()).sum();
-    let memory = device.memory_report();
-    assert_eq!(memory.held().in_use_bytes(), total);
-    assert_eq!(memory.held().cached_bytes(), 0);
+    let unused = report.blocks().iter().filter(|b| b.used() == 0);
+    let cached: u64 = unused.map(|b| b.size()).sum();
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (total - cached, cached)
+    );
 }
 
 /// 生きている一時資源は重ならず、1 つの領域に並び、中身も混ざらない。
@@ -164,6 +169,78 @@ fn surplus_regions_are_returned() {
     assert_report(&device, &[], 1);
     let _again = transient(&device, REGION_BYTES);
     assert_report(&device, &[REGION_BYTES], 1);
+}
+
+/// 使っている領域は手放さず、空になった領域は再利用の空きに入り、手放すと全長が返る。常駐の合計に領域は残らない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn an_empty_region_is_cached_and_released() {
+    let device = new_device();
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    let first = transient(&device, 4096);
+    device.upload(&first, 0, &[0xA5; 4096]).expect("upload");
+    let set = device.create_residency_set().expect("set");
+    device.residency_set_add(&set, &first).expect("add");
+    device.residency_set_commit(&set).expect("commit");
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    assert_report(&device, &[4096], 1);
+
+    device.free(first);
+    assert_report(&device, &[], 1);
+    assert_eq!(device.set_residency_limit(Some(0)), Ok(()));
+    // 上限を、残した領域より下げた後は、空きに置ける確保も断り、手放した後に通る。
+    assert_eq!(device.set_memory_limit(Some(REGION_BYTES - 1)), Ok(()));
+    assert_eq!(
+        device.allocate_transient(64, usage()).err(),
+        Some(ContractError::AllocationFailed {
+            requested_bytes: 64
+        })
+    );
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    assert_report(&device, &[], 0);
+    assert_eq!(device.memory_report().held().peak_bytes(), REGION_BYTES);
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    let plain = device.allocate(64, usage()).expect("after release");
+    assert_eq!(device.set_memory_limit(None), Ok(()));
+    let next = transient(&device, 4096);
+    assert_eq!(read(&device, &next), vec![0; 4096]);
+    assert_report(&device, &[64, 4096], 2);
+    device.free(next);
+    device.free(plain);
+    assert_report(&device, &[], 2);
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES + 64));
+    assert_report(&device, &[], 0);
+}
+
+/// 投入が使っている一時資源の領域は、`free` の後でも、回収して空になるまで手放さない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_region_used_by_a_submission_is_not_released() {
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    let device = new_device();
+    let freed = transient(&device, 4096);
+    let mut encoder = device.create_encoder();
+    assert_eq!(device.clear_buffer(&mut encoder, &freed, 0, 4096), Ok(()));
+    assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.free(freed);
+    let held = || {
+        let held = device.memory_report().held();
+        (held.in_use_bytes(), held.cached_bytes())
+    };
+    assert_eq!(held(), (REGION_BYTES, 0));
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    assert_eq!(device.pending_release_count(), Some(1));
+    assert_eq!(held(), (REGION_BYTES, 0));
+
+    assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    let limit = std::time::Duration::from_secs(5);
+    assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
+    assert_eq!(device.poll(token), CompletionState::Complete);
+    assert_eq!(held(), (0, REGION_BYTES));
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    assert_eq!(held(), (0, 0));
 }
 
 /// 常駐の集合に入れた一時資源は、場所が次へ渡る前に集合から外れる。同じ領域のほかの一時資源は残る。

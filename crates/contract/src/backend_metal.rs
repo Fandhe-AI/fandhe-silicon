@@ -64,6 +64,7 @@
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
+//! 一時資源の空の領域は 1 つだけ残し、これも `release_cached_memory` で手放す。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
 //! `MemoryOps::pending_release_count` は、解放の保留の一覧にあるバッファの数を `Some` で返す。1 つの投入が参照する
@@ -98,7 +99,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
-use crate::transient_region::TransientRange;
+use crate::transient_region::{TransientRange, TransientRegions};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
@@ -3522,6 +3523,53 @@ impl<G> SizePool<G> {
             self.slot_match_count = self.slot_match_count.saturating_add(1);
         }
         Some((slot, buffer))
+    }
+}
+
+/// `release_cached_memory` が Metal へ返す物。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct CachedMemory<G, H> {
+    /// 返す大きさの和（バイト）。領域は全長で数える。
+    bytes: u64,
+    /// 台帳から外す番号。再利用の一覧のバッファは slot、領域は領域の番号。
+    blocks: Vec<u64>,
+    /// 再利用の一覧のバッファ。
+    buffers: Vec<G>,
+    /// 空の領域の下位の物。
+    heaps: Vec<H>,
+}
+
+/// 再利用の空きの大きさ。再利用の一覧のバッファと、一時資源の空の領域の和。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn cached_bytes<G, H>(pool: &SizePool<G>, regions: &TransientRegions<H>) -> u64 {
+    pool.bytes.saturating_add(regions.empty_bytes())
+}
+
+/// 再利用の空きを全部取り出す。
+///
+/// 取り出すのは、使った投入が全部終わって 0 で埋め終えた物だけ。空の領域に置いた一時資源は、
+/// 手放しの中で先に常駐の集合から外れているので、集合に入ったままの領域は取り出さない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn take_cached<G, H>(
+    pool: &mut SizePool<G>,
+    regions: &mut TransientRegions<H>,
+) -> CachedMemory<G, H> {
+    let bytes = cached_bytes(pool, regions);
+    let (mut blocks, buffers): (Vec<u64>, Vec<G>) = pool
+        .drain()
+        .into_iter()
+        .map(|(_, slot, buffer)| (slot, buffer))
+        .unzip();
+    let mut heaps = Vec::new();
+    while let Some((number, heap)) = regions.take_empty() {
+        blocks.push(number);
+        heaps.push(heap);
+    }
+    CachedMemory {
+        bytes,
+        blocks,
+        buffers,
+        heaps,
     }
 }
 
@@ -31934,7 +31982,8 @@ mod imp {
         }
 
         /// heap は 1 つ。予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize`。
-        /// 使用量は device の全部の資源の分で、数えた量と合うとは限らない。再利用の空きは再利用の一覧にあるバッファの和。
+        /// 使用量は device の全部の資源の分で、数えた量と合うとは限らない。再利用の空きは、再利用の一覧にあるバッファと、
+        /// 一時資源の空の領域（全長）の和。
         fn memory_report(&self) -> MemoryReport {
             let heap = super::metal_heap(
                 self.device.hasUnifiedMemory(),
@@ -31949,7 +31998,8 @@ mod imp {
                 heap
             };
             let buffers = self.lock_buffers();
-            let held = buffers.blocks.held_memory(buffers.pool.bytes);
+            let cached = super::cached_bytes(&buffers.pool, &buffers.regions);
+            let held = buffers.blocks.held_memory(cached);
             MemoryReport::new(vec![heap], held, self.limits.max_buffer_bytes)
         }
 
@@ -31963,25 +32013,22 @@ mod imp {
             Ok(())
         }
 
-        /// 一覧にあるのは、使った投入が全部終わって 0 で埋め終えたバッファだけなので、待たずに手放せる。
+        /// 再利用の一覧のバッファと、一時資源の空の領域を手放す。
+        /// どちらも、使った投入が全部終わって 0 で埋め終えた物だけなので、待たずに手放せる。
         fn release_cached_memory(&self) -> Result<u64, ContractError> {
             self.check_not_lost()?;
-            let drained = self.lock_buffers().pool.drain();
-            let mut released = 0_u64;
-            // Metal のバッファの解放は錠の外で終え、台帳からは後で外す。
-            let slots: Vec<u64> = drained
-                .into_iter()
-                .map(|(byte_len, slot, buffer)| {
-                    drop(buffer);
-                    released = released.saturating_add(byte_len);
-                    slot
-                })
-                .collect();
+            let cached = {
+                let mut buffers = self.lock_buffers();
+                let Buffers { pool, regions, .. } = &mut *buffers;
+                super::take_cached(pool, regions)
+            };
+            // Metal のバッファと領域の解放は錠の外で終え、台帳からは後で外す。
+            drop((cached.buffers, cached.heaps));
             let mut buffers = self.lock_buffers();
-            for slot in slots {
-                buffers.blocks.record_returned(&self.counts, slot);
+            for block in cached.blocks {
+                buffers.blocks.record_returned(&self.counts, block);
             }
-            Ok(released)
+            Ok(cached.bytes)
         }
 
         /// 出来事を受けない。
@@ -53732,6 +53779,83 @@ mod precheck_tests {
         assert!(pool.drain().is_empty());
         assert!(pool.put(16, 4, "d").is_none());
         assert_eq!((pool.entries, pool.bytes), (1, 16));
+    }
+
+    /// 再利用の空きは一覧のバッファと空の領域の和で、取り出した分だけ台帳の和と空きが減り、使用中は変わらない。
+    /// 常駐の集合に入れた一時資源のある領域は、集合から外れて空になるまで取り出さない。
+    #[cfg(all(
+        any(
+            target_os = "macos",
+            feature = "backend-vulkan",
+            feature = "backend-cuda",
+            feature = "backend-gl"
+        ),
+        not(target_arch = "wasm32")
+    ))]
+    #[test]
+    fn cached_memory_is_the_pool_and_the_empty_regions() {
+        use crate::resource_ledger::{BlockLedger, ResourceCounts};
+        use fandhe_silicon_core::memory::{HeldMemory, ResidencyLedger};
+        type Pool = SizePool<&'static str>;
+        type Regions = TransientRegions<&'static str>;
+        const REGION: u64 = 100;
+        let refused = |requested_bytes| Err(ContractError::AllocationFailed { requested_bytes });
+        let counts = ResourceCounts::default();
+        let mut blocks = BlockLedger::default();
+        for (number, byte_len) in [(1, 40), (2, 16), (3, REGION), (4, REGION)] {
+            blocks.record_new(&counts, number, byte_len, byte_len);
+        }
+        // 1 は生きているバッファ、2 は一覧のバッファ、3 は使っている領域、4 は空の領域。
+        let mut pool = Pool::new();
+        assert!(pool.put(16, 2, "pooled").is_none());
+        let mut regions = Regions::new(REGION);
+        regions.add(3, "used").expect("add");
+        regions.add(4, "empty").expect("add");
+        let (range, _) = regions.place(30, 1).expect("valid").expect("free");
+        assert_eq!(range.region(), 3);
+        let mut residency = ResidencyLedger::new();
+        let set = residency.create_set().expect("set");
+        residency.add_in_block(set, 5, 3, REGION).expect("add");
+        residency.commit(set).expect("commit");
+
+        let held = blocks.held_memory(cached_bytes(&pool, &regions));
+        assert_eq!(held, HeldMemory::new(140, 116, 256, None));
+        blocks.set_limit(Some(200));
+        assert_eq!(blocks.check_limit(0, 9), refused(9));
+        let mut release = |pool: &mut Pool, regions: &mut Regions| {
+            let cached = take_cached(pool, regions);
+            for &block in &cached.blocks {
+                blocks.record_returned(&counts, block);
+            }
+            let held = blocks.held_memory(cached_bytes(pool, regions));
+            let mut names = cached.buffers;
+            names.extend(cached.heaps);
+            (cached.bytes, names, held)
+        };
+        let in_use = |bytes| HeldMemory::new(bytes, 0, 256, Some(200));
+        assert_eq!(
+            release(&mut pool, &mut regions),
+            (116, vec!["pooled", "empty"], in_use(140))
+        );
+        assert_eq!(residency.committed_bytes(), Ok(REGION));
+
+        // 手放しは、集合から外す、解放待ち、ゼロ化中、空きの順に進む。空きになるまで取り出さない。
+        assert_eq!(residency.retire(5), [set]);
+        assert_eq!(residency.committed_bytes(), Ok(0));
+        let range = regions.release(range);
+        assert_eq!(release(&mut pool, &mut regions), (0, vec![], in_use(140)));
+        let range = regions.begin_zeroing(range);
+        assert_eq!(release(&mut pool, &mut regions), (0, vec![], in_use(140)));
+        assert_eq!(regions.finish(range), None);
+        assert_eq!(cached_bytes(&pool, &regions), REGION);
+        assert_eq!(
+            release(&mut pool, &mut regions),
+            (REGION, vec!["used"], in_use(40))
+        );
+        // 手放した後は、領域を足す分が上限に入るかで決まる。
+        assert_eq!(regions.growth(1, 1), Ok(REGION));
+        assert_eq!(blocks.check_limit(REGION, 9), Ok(()));
+        assert_eq!(blocks.check_limit(161, 9), refused(9));
     }
 
     #[test]
