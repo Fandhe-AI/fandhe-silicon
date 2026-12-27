@@ -45,7 +45,7 @@ feature の条件なしで公開する。外部依存は無い。
 - `pipeline_compile_info(&self, &PipelineHandle) -> Result<PipelineCompileInfo, ContractError>`
 - `pipeline_occupancy(&self, &PipelineHandle, threads_per_group: u32, dynamic_group_memory_bytes: u64) -> Result<u32, ContractError>`
 
-どちらの既定の本体も、引数を読まずに `UnsupportedExtensionDefault { op: "pipeline_compile_info" }`・`{ op: "pipeline_occupancy" }` を返す。上書きしない実装は必須の 3 つのメソッドだけで trait を満たす。
+どちらの既定の本体も、引数を読まずに `UnsupportedExtensionDefault { op: "pipeline_compile_info" }`・`{ op: "pipeline_occupancy" }` を返す。上書きしない実装は必須の 4 つのメソッドだけで trait を満たす。
 
 ## 対応するテストと確かめ方
 

@@ -168,6 +168,32 @@ fn dispatch_passes_empty_bindings_through() {
     assert_eq!(calls[0].dims, [1, 1, 1]);
 }
 
+/// 既定の総スレッド数の口は、渡した値に依らず断り、`dispatch_ex` を呼ばない。
+#[test]
+fn dispatch_threads_ex_is_refused_without_calling_dispatch_ex() {
+    let q = Recording::new(Ok(()));
+    let mut enc = CommandEncoder::__backend_new(77, None);
+    let pipeline = PipelineHandle::__backend_new(9, 4);
+    let a = buffer(10);
+    for grid in [[8, 4, 2], [7, 1, 1], [0, 1, 1]] {
+        assert_eq!(
+            q.dispatch_threads_ex(
+                &mut enc,
+                &pipeline,
+                &[Binding::new(0, &a, 0)],
+                &[],
+                grid,
+                [4, 1, 1],
+                &[],
+            ),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_threads_ex"
+            })
+        );
+    }
+    assert!(q.calls.lock().unwrap().is_empty());
+}
+
 #[test]
 fn dispatch_returns_dispatch_ex_error_as_is() {
     let q = Recording::new(Err(ContractError::InvalidArgument("bad".into())));

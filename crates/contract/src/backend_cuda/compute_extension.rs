@@ -10,8 +10,9 @@ use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureI
 use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::compute_extension::{
-    CLUSTER_LAUNCH_CONTROL, ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN,
-    LaunchAttributeKind, LaunchAttributeKinds, PipelineExtensionValues, WORKGROUP_CLUSTER,
+    ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_CLUSTER_STORE, ASYNC_MEMORY_COPY, CLUSTER_LAUNCH_CONTROL,
+    ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind,
+    LaunchAttributeKinds, PipelineExtensionValues, WORKGROUP_CLUSTER,
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::launch_attributes::{
@@ -64,7 +65,7 @@ enum ExtensionRule {
 pub(super) const MAX_PORTABLE_CLUSTER_SIZE: u32 = 8;
 
 /// 拡張の鍵の表。行の無い鍵は、能力の表と同じく `UNLISTED_FEATURE_QUERY` になる。
-static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 3] = [
+static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 6] = [
     FeatureRow {
         feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
         rule: ExtensionRule::SharedMemoryOptIn,
@@ -83,9 +84,26 @@ static CUDA_COMPUTE_EXTENSION_TABLE: [FeatureRow<ExtensionRule>; 3] = [
         },
         source: "PTX ISA 9.5: 9.7.15, clusterlaunchcontrol.try_cancel",
     },
+    FeatureRow {
+        feature: ASYNC_MEMORY_BARRIER,
+        rule: ExtensionRule::MinComputeCapability { major: 8, minor: 0 },
+        source: "PTX ISA 9.5: 9.7.15, mbarrier.init and mbarrier.arrive",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_COPY,
+        rule: ExtensionRule::MinComputeCapability { major: 9, minor: 0 },
+        source: "PTX ISA 9.5: 9.7.10, cp.async.bulk",
+    },
+    FeatureRow {
+        feature: ASYNC_MEMORY_CLUSTER_STORE,
+        rule: ExtensionRule::MinComputeCapability { major: 9, minor: 0 },
+        source: "PTX ISA 9.5: 9.7.10, st.async",
+    },
 ];
 
 /// 行のある拡張の鍵の答え。行の無い鍵は `None`。compute capability が下限より低い device では、どの行も使えない。
+///
+/// 命令で使う鍵の答えは compute capability だけで決まる。命令はカーネルの中身に書き、操作の引数は持たない。
 pub(super) fn extension_query(
     snapshot: &ExtensionSnapshot,
     feature: FeatureId,
@@ -443,6 +461,37 @@ mod tests {
                 cluster
             );
             assert_eq!(has_pipeline_values(&snapshot), cluster);
+        }
+    }
+
+    /// 非同期の命令の鍵は、それぞれの下限から使える。表に置かない 2 つは、どの device でも能力の表の答えになる。
+    #[test]
+    fn the_async_rows_start_at_their_compute_capability() {
+        use fandhe_silicon_core::compute_extension::{
+            ASYNC_MEMORY_BULK_COPY, ASYNC_MEMORY_MULTICAST,
+        };
+        for (cc, barrier, copy_and_store) in [
+            ((7, 5), false, false),
+            ((8, 0), true, false),
+            ((8, 9), true, false),
+            ((9, 0), true, true),
+            ((12, 1), true, true),
+        ] {
+            let snapshot = snapshot(cc, None);
+            for (key, usable) in [
+                (ASYNC_MEMORY_BARRIER, barrier),
+                (ASYNC_MEMORY_COPY, copy_and_store),
+                (ASYNC_MEMORY_CLUSTER_STORE, copy_and_store),
+            ] {
+                assert_eq!(
+                    extension_query(&snapshot, key),
+                    Some(runtime_decided(usable)),
+                    "{key:?} {cc:?}"
+                );
+            }
+            for key in [ASYNC_MEMORY_BULK_COPY, ASYNC_MEMORY_MULTICAST] {
+                assert_eq!(extension_query(&snapshot, key), None, "{key:?} {cc:?}");
+            }
         }
     }
 

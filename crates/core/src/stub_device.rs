@@ -865,6 +865,14 @@ impl ComputeOps for StubCompute {
         Ok(values)
     }
 
+    /// 値を持たない。引数を読まずに `Unsupported` を返す。
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: self.backend,
+        })
+    }
+
     /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
     /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物と slot の並びは、`WgslWithOptions` の選択のほかは読まない。
     fn create_pipeline_with_requirements(
