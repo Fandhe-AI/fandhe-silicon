@@ -7,6 +7,10 @@
 #[path = "common/residency_ops_stub.rs"]
 mod residency_ops_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::cell::RefCell;
 
 use fandhe_silicon_core::capability::BackendKind;
@@ -285,6 +289,8 @@ impl MemoryOps for FailingOps {
     }
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 #[test]

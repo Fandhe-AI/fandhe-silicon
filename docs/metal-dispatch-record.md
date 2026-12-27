@@ -301,6 +301,7 @@ dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indi
 
 - 照らす順は、スレッド数、共有メモリ、定数、束縛（番号の昇順に offset、長さ）。
 - 型の大きさと整列が求められないバッファを使う WGSL は、作る操作が変換の前に `ArtifactRejected { kind: "wgsl-translate" }` で断る。
+- 照らしは、WGSL がバッファとして使わない番号に渡した物にも掛かる。照らしを通ったその番号のバッファと定数は encoder に設定しない（`record_arguments`・`passed_bindings`）。バッファは記録に残り（`RecordedBinding` の `passed` が `false`）、投入の前の解放の照らしと、投入の完了までの使用中の数えに入る。
 - 照らす番号・大きさ・整列・スレッド数は、パイプラインの表の項目が `WgslDispatch` として持つ。WGSL でない入力から作った項目は持たず、この照らしを通らない。
 
 | 足した試験 | 置き場 | device |
@@ -309,4 +310,7 @@ dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indi
 | `a_buffer_type_without_a_layout_is_rejected_before_the_translation`・`threads_that_differ_from_the_workgroup_size_are_rejected`・`threadgroup_memory_is_rejected_even_when_empty`・`the_bound_range_is_compared_with_the_size_and_alignment_of_the_wgsl_type`・`the_earlier_dispatch_check_wins`・`a_missing_binding_an_offset_past_the_end_and_a_zero_alignment_are_rejected`（TASK-496 の追加） | 同上 | 不要 |
 | `wgsl_dispatch_arguments_are_rejected_before_they_are_recorded`（同上） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
 | `every_creation_runs_the_translated_msl_with_safe_math`（TASK-496 の 4/5） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
+| `unused_slots_are_not_passed_but_their_buffers_stay_in_use`（TASK-496 の追加 2/2） | `mod wgsl_input_tests` | 不要 |
+| `unused_slots_are_not_encoded_and_their_buffers_are_kept_until_completion`（同上） | `mod imp` の試験の `device_tests::wgsl_dispatch` | 要る（`#[ignore]`） |
+| `backend_metal_wgsl_passes_only_the_used_slots`（同上） | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |
 | `backend_metal_wgsl_dispatch_check_runs_before_the_recording` | `crates/contract/tests/backend_metal_no_recording.rs` | 不要 |

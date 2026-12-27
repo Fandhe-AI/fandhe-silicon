@@ -7,7 +7,8 @@ use fandhe_silicon_core::allocator_report::{
 };
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, HeldMemory, MemoryValue};
 use fandhe_silicon_core::scoped_device::__backend_scoped;
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::validation_layer::ValidationLayer;
@@ -155,5 +156,64 @@ fn rejected_calls_and_reads_change_nothing() {
                 "{name}"
             );
         }
+    }
+}
+
+/// 数えた量は確保・解放に付いて変わり、最大は戻すまで下がらない。包む型は中の値を返す。
+#[test]
+fn the_memory_report_follows_allocations_and_the_peak_resets() {
+    for (name, device) in devices() {
+        let device = &*device;
+        let memory = device.memory();
+        let report = memory.memory_report();
+        assert_eq!(report.held(), HeldMemory::default(), "{name}");
+        assert_eq!(report.max_buffer_bytes(), device.limits().max_buffer_bytes);
+        assert_eq!(report.total_budget(), MemoryValue::QueryFailed, "{name}");
+        let first = allocate(device, 64);
+        let second = allocate(device, 16);
+        memory.free(first);
+        let held = || memory.memory_report().held();
+        assert_eq!(held(), HeldMemory::new(16, 0, 80, None), "{name}");
+        memory.reset_peak_memory();
+        assert_eq!(held(), HeldMemory::new(16, 0, 16, None), "{name}");
+        assert_eq!(memory.release_cached_memory(), Ok(0), "{name}");
+        assert!(matches!(
+            memory.take_memory_events(),
+            Err(ContractError::Unsupported { .. })
+        ));
+        memory.destroy(second);
+        assert_eq!(held(), HeldMemory::new(0, 0, 16, None), "{name}");
+    }
+}
+
+/// 上限を超える確保は何も変えずに断られ、ちょうどの確保は通る。いまの量より小さい上限も受ける。
+#[test]
+fn the_memory_limit_refuses_only_what_exceeds_it() {
+    for (name, device) in devices() {
+        let device = &*device;
+        let memory = device.memory();
+        let kept = allocate(device, 60);
+        assert_eq!(memory.set_memory_limit(Some(64)), Ok(()), "{name}");
+        let before = (device.internal_counters(), memory.memory_report());
+        assert_eq!(before.1.held().limit(), Some(64), "{name}");
+        let refused = |len| {
+            let error = memory.allocate(len, BufferUsage::UPLOAD).unwrap_err();
+            let requested_bytes = len;
+            assert_eq!(error, ContractError::AllocationFailed { requested_bytes });
+        };
+        refused(5);
+        assert_eq!(
+            (device.internal_counters(), memory.memory_report()),
+            before,
+            "{name}"
+        );
+        let exact = allocate(device, 4);
+        assert_eq!(memory.set_memory_limit(Some(1)), Ok(()), "{name}");
+        assert_eq!(memory.memory_report().held().in_use_bytes(), 64, "{name}");
+        refused(1);
+        assert_eq!(memory.set_memory_limit(None), Ok(()), "{name}");
+        memory.free(allocate(device, 128));
+        memory.free(kept);
+        memory.free(exact);
     }
 }

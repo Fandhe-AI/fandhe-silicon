@@ -410,6 +410,39 @@ impl MemoryOps for Counted {
             .extend([u64::from(byte_len.is_some()), byte_len.unwrap_or(0)]);
         self.result(())
     }
+
+    fn memory_report(&self) -> fandhe_silicon_core::memory::MemoryReport {
+        self.op("memory_report");
+        fandhe_silicon_core::memory::MemoryReport::new(
+            Vec::new(),
+            fandhe_silicon_core::memory::HeldMemory::new(1, 2, 3, Some(4)),
+            6,
+        )
+    }
+
+    fn reset_peak_memory(&self) {
+        self.op("reset_peak_memory");
+    }
+
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        self.op("set_memory_limit");
+        self.result(())
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.op("release_cached_memory");
+        self.result(7)
+    }
+
+    fn take_memory_events(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
+        self.op("take_memory_events");
+        self.result(fandhe_silicon_core::memory::MemoryEvents::new(
+            Vec::new(),
+            8,
+        ))
+    }
 }
 
 impl CommandQueue for Counted {
@@ -2227,6 +2260,13 @@ fn base_failable() -> Vec<Failable> {
         ("set_residency_limit", |d| {
             d.memory().set_residency_limit(Some(64))
         }),
+        ("set_memory_limit", |d| d.memory().set_memory_limit(Some(4))),
+        ("release_cached_memory", |d| {
+            d.memory().release_cached_memory().map(drop)
+        }),
+        ("take_memory_events", |d| {
+            d.memory().take_memory_events().map(drop)
+        }),
         ("submit", |d| d.queue().submit(encoder(), &[]).map(drop)),
         ("submit_many", |d| {
             d.queue().submit_many(vec![encoder()], &[], &[]).map(drop)
@@ -2331,6 +2371,10 @@ fn base_others() -> Vec<Other> {
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),
+        ("memory_report", |d| {
+            let _ = d.memory().memory_report();
+        }),
+        ("reset_peak_memory", |d| d.memory().reset_peak_memory()),
         ("create_encoder", |d| {
             let _ = d.queue().create_encoder();
         }),

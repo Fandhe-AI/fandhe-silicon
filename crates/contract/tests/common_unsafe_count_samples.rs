@@ -445,7 +445,7 @@ const CUDA_EXTRA: [ExpectedFile; 9] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 3] = [
+const METAL_EXTRA: [ExpectedFile; 4] = [
     ExpectedFile {
         path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/indirect_dispatch_device_tests.rs"),
@@ -459,6 +459,11 @@ const METAL_EXTRA: [ExpectedFile; 3] = [
     ExpectedFile {
         path: "src/backend_metal/indirect_dispatch.rs",
         source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/residency.rs",
+        source: include_str!("../src/backend_metal/residency.rs"),
         expected: UnsafeCounts::ZERO,
     },
 ];
@@ -581,7 +586,7 @@ const GL_EXTRA: [ExpectedFile; 21] = [
 ];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 14] = [
+const VULKAN_EXTRA: [ExpectedFile; 15] = [
     ExpectedFile {
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
@@ -636,6 +641,11 @@ const VULKAN_EXTRA: [ExpectedFile; 14] = [
             block: 12,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/target_copy.rs",
+        source: include_str!("../src/backend_vulkan/target_copy.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_vulkan/sampler.rs",

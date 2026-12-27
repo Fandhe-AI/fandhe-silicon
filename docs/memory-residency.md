@@ -37,7 +37,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - どれも既定の本体を持たない必須のメソッド
 - `ResidencySetHandle` は `Clone`・`Copy` を持たず、解放は値で受けて消費する。`ResidencyPriority` は 0.0 以上 1.0 以下の値だけを持つ
-- Metal・Vulkan・CUDA の device は、提供しない背後実装の値を返す。ロストした device では、その前に `DeviceLost` を返す
+- Metal は、集合と合計の上限の操作を提供する（[metal-residency](metal-residency.md)）。Metal の `set_residency_priority` と `submit_with_residency_sets`、Vulkan・CUDA の device は、提供しない背後実装の値を返す。ロストした device では、その前に `DeviceLost` を返す
 - `STRICT_WEBGPU_COMPLIANCE` の旗を持つ包みは、`Result` を返す 7 つを中の device を呼ばずに `Unsupported` で拒む。集合の列が空の投入は通す
 
 ## 試験

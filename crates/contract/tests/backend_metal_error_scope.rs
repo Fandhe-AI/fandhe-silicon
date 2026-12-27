@@ -180,6 +180,28 @@ impl MemoryOps for FailingAllocation {
     fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
         self.target().memory().set_residency_limit(byte_len)
     }
+
+    fn memory_report(&self) -> fandhe_silicon_core::memory::MemoryReport {
+        self.target().memory().memory_report()
+    }
+
+    fn reset_peak_memory(&self) {
+        self.target().memory().reset_peak_memory();
+    }
+
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+        self.target().memory().set_memory_limit(limit)
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.target().memory().release_cached_memory()
+    }
+
+    fn take_memory_events(
+        &self,
+    ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
+        self.target().memory().take_memory_events()
+    }
 }
 
 impl Capabilities for FailingAllocation {

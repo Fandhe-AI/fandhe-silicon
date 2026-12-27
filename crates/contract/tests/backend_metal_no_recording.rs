@@ -1150,6 +1150,22 @@ fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
+/// 記録の本体は束縛を全部残して渡す物に印を付け、投入の組み立ては印の付いた物だけを encoder の設定に回し、宣言の照らしは
+/// カーネルに渡す番号だけを比べる。
+#[test]
+fn backend_metal_wgsl_passes_only_the_used_slots() {
+    let code = compact_code();
+    for line in [
+        "let(recorded,constants)=record_arguments(bindings,consts,wgsl.as_deref());\
+            letrecord=DispatchRecord{pipeline:pipeline.__backend_id(),bindings:recorded,constants,",
+        "letpassed=passed_bindings(&record.bindings,|id|{buffers.map.get(&id).map(|entry|&entry.buffer)})?;",
+        "for(buffer,offset,slot)inpassed{bindings.push((buffer.clone(),to_usize(offset)?,to_usize(slot)?));}",
+        "check_reflected_operands(&declared_for_kernel(declared,wgsl.as_ref()),&reflection,)?;",
+    ] {
+        assert_eq!(code.matches(line).count(), 1, "{line}");
+    }
+}
+
 /// WGSL から作ったパイプラインの投入の照らしは、作る操作が表へ渡し、dispatch の記録の 1 つの本体が記録の前に呼ぶ。
 #[test]
 fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {

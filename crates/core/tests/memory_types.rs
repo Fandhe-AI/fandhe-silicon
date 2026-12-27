@@ -4,6 +4,10 @@
 #[path = "common/residency_ops_stub.rs"]
 mod residency_ops_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -117,6 +121,8 @@ impl MemoryOps for Stub {
     }
 
     residency_ops_stub!();
+
+    memory_report_ops_stub!();
 }
 
 #[test]

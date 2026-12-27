@@ -24,12 +24,14 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
+    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
+    ResidencyPriority, ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
 use super::clear::{self, Dialect};
 use super::context::SharedContext;
+use super::debug::Labels;
 use super::encoder::OpenEncoders;
 use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, Program, VertexArray};
 
@@ -197,6 +199,8 @@ pub(super) struct GlDevice {
     encoders: Arc<OpenEncoders>,
     ownership: DeviceOwnership,
     adapter_name: String,
+    /// 名前を GL へ送るか。
+    pub(super) labels: Labels,
     errors: ErrorRouter,
     /// 部品と、その context を生かす。
     part: Arc<GlPart>,
@@ -206,11 +210,13 @@ impl GlDevice {
     /// `part` の context に device の物を作る。失敗したときは、作った物を残さない。
     ///
     /// `srgb_clear` は、sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。そのプログラムを作れなければ失敗する。
+    /// `labels` は名前を GL へ送るかで、開く処理の GL の呼び出しは変わらない。
     /// 前に開いたときにメモリ不足を見た context では、何も作らずに `DeviceUnavailable` を返す。
     pub(super) fn open(
         part: Arc<GlPart>,
         adapter_name: String,
         srgb_clear: Option<Dialect>,
+        labels: Labels,
         request: DeviceRequest,
     ) -> Result<Self, ContractError> {
         check_request(&request)?;
@@ -231,6 +237,7 @@ impl GlDevice {
             encoders: Arc::default(),
             ownership: request.ownership,
             adapter_name,
+            labels,
             errors: ErrorRouter::new(),
             part,
         })
@@ -403,6 +410,28 @@ impl MemoryOps for GlDevice {
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
         Err(unsupported("set_residency_limit"))
     }
+
+    /// バッファを確保しないので、量はどれも 0。heap の一覧は空。
+    fn memory_report(&self) -> MemoryReport {
+        MemoryReport::new(Vec::new(), HeldMemory::default(), LIMITS.max_buffer_bytes)
+    }
+
+    fn reset_peak_memory(&self) {}
+
+    /// 上限を扱わない。
+    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        Err(unsupported("set_memory_limit"))
+    }
+
+    /// 手放しを扱わない。
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        Err(unsupported("release_cached_memory"))
+    }
+
+    /// 出来事を受けない。
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        Err(unsupported("take_memory_events"))
+    }
 }
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
@@ -487,9 +516,11 @@ mod tests {
 
     use fandhe_silicon_core::allocator_report::ResourceKind;
     use fandhe_silicon_core::device::NativeDeviceHandle;
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
+    use super::super::debug::DebugChoice;
     use super::super::encoder::Command;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::SAMPLE;
@@ -623,6 +654,7 @@ mod tests {
                 Arc::clone(&self.part),
                 "name".to_owned(),
                 self.srgb_clear,
+                Labels::new(DebugChoice::Skip, InstanceFlags::empty()),
                 request,
             )
         }
@@ -1078,6 +1110,12 @@ mod tests {
                     .err(),
                 "dispatch_ex",
             ),
+            (memory.set_memory_limit(Some(1)).err(), "set_memory_limit"),
+            (
+                memory.release_cached_memory().err(),
+                "release_cached_memory",
+            ),
+            (memory.take_memory_events().err(), "take_memory_events"),
             (queue.submit(encoder, &[]).err(), "submit"),
             (queue.submit_many(vec![], &[], &[]).err(), "submit_many"),
             (
@@ -1136,6 +1174,11 @@ mod tests {
         assert_eq!(counters.naming_failures(), 0);
         let report = device.allocator_report();
         assert!(report.allocations().is_empty() && report.blocks().is_empty());
+        memory.reset_peak_memory();
+        let report = memory.memory_report();
+        assert!(report.heaps().is_empty());
+        assert_eq!(report.held(), HeldMemory::default());
+        assert_eq!(report.max_buffer_bytes(), 0);
 
         let key = fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);

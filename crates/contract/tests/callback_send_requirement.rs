@@ -9,6 +9,10 @@
 //!   CI では `make wasm-verify` が `cargo check -p fandhe-silicon-contract --tests --target wasm32-unknown-unknown`
 //!   で本ファイルを型検査する。
 
+#[macro_use]
+#[path = "../../core/tests/common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ImportedSemaphoreHandle, SubmitToken,
@@ -147,6 +151,8 @@ impl MemoryOps for Stub {
             op: "set_residency_limit",
         })
     }
+
+    memory_report_ops_stub!();
 }
 
 impl CommandQueue for Stub {

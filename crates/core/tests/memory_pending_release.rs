@@ -8,6 +8,10 @@
 #[path = "common/residency_ops_stub.rs"]
 mod residency_ops_stub;
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -136,6 +140,8 @@ impl MemoryOps for DefaultOps {
     }
 
     stub_required_methods!();
+
+    memory_report_ops_stub!();
 }
 
 impl MemoryOps for OverrideOps {
@@ -178,6 +184,8 @@ impl MemoryOps for OverrideOps {
     }
 
     stub_required_methods!();
+
+    memory_report_ops_stub!();
 }
 
 /// 直接呼んでも既定の実装は `None`。

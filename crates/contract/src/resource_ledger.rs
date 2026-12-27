@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
-#[cfg(test)]
 use fandhe_silicon_core::memory::HeldMemory;
 
 /// バッファの出来事の累積。足し算は `u64::MAX` で、引き算は 0 で止まる。
@@ -112,14 +111,12 @@ impl BlockLedger {
     }
 
     /// 確保の長さの和で表した量。`cached` は、台帳にあるうち再利用の一覧からすぐに取り出せる分の和。
-    #[cfg(test)]
     pub(crate) fn held_memory(&self, cached: u64) -> HeldMemory {
         let in_use = self.requested_total.saturating_sub(cached);
         HeldMemory::new(in_use, cached, self.peak, None)
     }
 
     /// 最大を、いまの和に戻す。
-    #[cfg(test)]
     pub(crate) fn reset_peak(&mut self) {
         self.peak = self.requested_total;
     }

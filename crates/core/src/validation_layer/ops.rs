@@ -17,7 +17,8 @@ use crate::interop::{
 };
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
+    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
+    ResidencySetHandle, UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 
@@ -185,6 +186,26 @@ impl MemoryOps for ValidationLayer {
 
     fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
         self.call(|d| d.memory().set_residency_limit(byte_len))
+    }
+
+    fn memory_report(&self) -> MemoryReport {
+        self.inner.memory().memory_report()
+    }
+
+    fn reset_peak_memory(&self) {
+        self.inner.memory().reset_peak_memory();
+    }
+
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+        self.call(|d| d.memory().set_memory_limit(limit))
+    }
+
+    fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        self.call(|d| d.memory().release_cached_memory())
+    }
+
+    fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+        self.call(|d| d.memory().take_memory_events())
     }
 }
 

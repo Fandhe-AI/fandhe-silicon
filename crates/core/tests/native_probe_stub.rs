@@ -1,6 +1,10 @@
 //! device の `native_kernels()` と `memory()` だけで f32 の小さな確かめを流す関数 `run_f32_probe` の公開テスト（TASK-1347）。
 #![cfg(all(feature = "test-support", feature = "native-blocking-wait"))]
 
+#[macro_use]
+#[path = "common/memory_report_ops_stub.rs"]
+mod memory_report_ops_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -160,6 +164,8 @@ impl MemoryOps for CountingMemory {
     fn set_residency_limit(&self, byte_len: Option<u64>) -> Result<(), ContractError> {
         self.inner.set_residency_limit(byte_len)
     }
+
+    memory_report_ops_stub!();
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。

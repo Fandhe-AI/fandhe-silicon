@@ -88,6 +88,9 @@
 //! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod residency;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -807,6 +810,8 @@ struct RecordedBinding {
     buffer_id: u64,
     generation: u64,
     offset: u64,
+    /// 投入で encoder に設定するか。`false` でも、解放の照らしと使用中の数えには入る。
+    passed: bool,
 }
 
 /// dispatch の実行を許すか。`check_dispatch_args` は引数の数値と宣言の配置だけを見て、カーネルが実際に触る範囲は
@@ -867,7 +872,7 @@ fn check_pipeline_origins(
 
 /// 記録した dispatch 1 件。`dispatch_ex` が検査の後に積み、投入の時に取り出して compute encoder に積む。
 ///
-/// 定数の bytes は写しを持つ。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
+/// 定数の bytes は写しを持ち、encoder に設定する物だけを入れる。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct DispatchRecord {
@@ -1925,6 +1930,73 @@ fn check_wgsl_dispatch(args: &DispatchArgs<'_>, wgsl: &WgslDispatch) -> Result<(
         }
     }
     Ok(())
+}
+
+/// `slot` に渡した物を、カーネルに渡すか。WGSL から作ったパイプライン（`wgsl` が `Some`）は、WGSL がバッファとして使う番号だけ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_passed(wgsl: Option<&WgslDispatch>, slot: u32) -> bool {
+    wgsl.is_none_or(|wgsl| wgsl.buffers.iter().any(|b| b.slot == slot))
+}
+
+/// `MetalDevice::record_dispatch` が、照らしを通った束縛と定数を記録の形にする。並びは変えない。
+/// カーネルに渡さない束縛は `passed` を `false` にして残し、渡さない定数は記録しない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn record_arguments(
+    bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+    consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+    wgsl: Option<&WgslDispatch>,
+) -> (Vec<RecordedBinding>, Vec<(u32, Vec<u8>)>) {
+    let bindings = bindings
+        .iter()
+        .map(|binding| RecordedBinding {
+            slot: binding.slot,
+            buffer_id: binding.buffer.__backend_id(),
+            generation: binding.buffer.__backend_generation(),
+            offset: binding.offset,
+            passed: is_passed(wgsl, binding.slot),
+        })
+        .collect();
+    let constants = consts
+        .iter()
+        .filter(|constant| is_passed(wgsl, constant.slot))
+        .map(|constant| (constant.slot, constant.bytes.to_vec()))
+        .collect();
+    (bindings, constants)
+}
+
+/// 記録した束縛を並びの順に全部 `find` で引き、encoder に設定する物だけを（バッファ、offset、slot）で返す。
+/// 引けない束縛は、設定しない物でも slot を載せた `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn passed_bindings<'a, B>(
+    bindings: &[RecordedBinding],
+    find: impl Fn(u64) -> Option<&'a B>,
+) -> Result<Vec<(&'a B, u64, u32)>, ContractError> {
+    let mut passed = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let Some(buffer) = find(binding.buffer_id) else {
+            return Err(ContractError::InvalidArgument(format!(
+                "a bound buffer was freed before submit (binding slot {})",
+                binding.slot
+            )));
+        };
+        if binding.passed {
+            passed.push((buffer, binding.offset, binding.slot));
+        }
+    }
+    Ok(passed)
+}
+
+/// reflection と比べる宣言。WGSL から作ったパイプラインなら、WGSL がバッファとして使う番号の宣言だけを、渡された順で返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn declared_for_kernel<'a>(
+    declared: &[OperandSpec<'a>],
+    wgsl: Option<&WgslDispatch>,
+) -> Vec<OperandSpec<'a>> {
+    declared
+        .iter()
+        .filter(|spec| is_passed(wgsl, spec.slot))
+        .copied()
+        .collect()
 }
 
 /// WGSL から作った MSL の拒否（`msl`・`binary-archive`・`compute-pipeline`）の理由に前置きを付ける。ほかは変えない。
@@ -10116,6 +10188,20 @@ fn metal_out_of_bounds_query(feature: FeatureId) -> Option<CapabilityQuery> {
         .then_some(METAL_OUT_OF_BOUNDS_QUERY)
 }
 
+/// 常駐の集合と合計の上限を使える device の規則。macOS 15 以降と Apple の GPU family の世代 6 以上。
+/// `(3, 2)` は、`msl_version_for_macos` が macOS 15 の下限に付ける版。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RESIDENCY_SET_RULE: MetalRule = MetalRule::AppleFamilyAndMsl {
+    min: 6,
+    min_msl: (3, 2),
+};
+
+/// 常駐の集合と合計の上限を使えるか。捕捉に失敗した device では使えない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn residency_sets_available(snapshot: Option<&MetalCapabilitySnapshot>) -> bool {
+    metal_evaluate(&RESIDENCY_SET_RULE, snapshot).level == CapabilityLevel::S2
+}
+
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
 /// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
 #[cfg(feature = "graphics")]
@@ -12967,6 +13053,8 @@ mod render_custom_port_tests {
         fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
             unreachable!()
         }
+
+        memory_report_ops_stub!();
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -13662,6 +13750,37 @@ mod pipeline_cache_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod residency_rule_tests {
+    //! 常駐の集合を使える device の規則の確かめ（TASK-1824。どの OS でも流れる）。
+    use super::*;
+
+    /// macOS 15 と世代 6 の両方に届くときだけ使え、捕捉に失敗した device では使えない。
+    #[test]
+    fn sets_need_macos_15_and_apple_6() {
+        for (family, macos, expected) in [
+            (Some(6), 15, true),
+            (Some(9), 26, true),
+            (Some(5), 15, false),
+            (None, 15, false),
+            (Some(9), 14, false),
+            (Some(9), 11, false),
+        ] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family: family,
+                bc_texture_compression: false,
+                msl_version: msl_version_for_macos(macos, 9),
+            };
+            assert_eq!(
+                residency_sets_available(Some(&snapshot)),
+                expected,
+                "{family:?} {macos}"
+            );
+        }
+        assert!(!residency_sets_available(None));
     }
 }
 
@@ -18173,6 +18292,7 @@ mod resolve_record_tests {
                 buffer_id: id,
                 generation: GEN,
                 offset: 0,
+                passed: true,
             }],
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -18865,6 +18985,7 @@ mod timestamp_record_tests {
                 buffer_id,
                 generation: GEN,
                 offset: 0,
+                passed: true,
             }],
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -21613,6 +21734,7 @@ mod imp {
     };
     #[cfg(feature = "native-blocking-wait")]
     use super::pending_deps_to_wait;
+    use super::residency::{NativeSet, ResidencyTable};
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -21625,15 +21747,16 @@ mod imp {
     use super::{
         BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
         GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
-        RecordedBinding, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
-        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions, TransferEntry,
+        TransferOperand, TransferRecord, check_clear_record, check_copy_record,
         check_declared_operands, check_dispatch_args, check_handle_record,
         check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
         check_recorded_transfers, check_reflected_operands, check_required_function_constants,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
-        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
-        needs_specialization, observe_buffer, precheck_submit, precheck_submit_many,
-        prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
+        compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
+        finish_all, group_state_of, needs_specialization, observe_buffer, passed_bindings,
+        precheck_submit, precheck_submit_many, prepare_constants, record_arguments, register_table,
+        remove_issued, retire, split_record_segments, take_next,
     };
     use super::{
         CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
@@ -21735,8 +21858,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle, UsageRole,
-        validate_allocation_size,
+        BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
+        ResidencySetHandle, UsageRole, validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -21757,7 +21880,8 @@ mod imp {
         MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
         MTLComputePipelineReflection, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
         MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
-        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
+        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResidencySet,
+        MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
@@ -21777,6 +21901,31 @@ mod imp {
     use objc2_metal::{
         MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
     };
+
+    /// Metal のバッファの参照。
+    type NativeBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+
+    /// device の常駐の集合の表。
+    type ResidencySets =
+        ResidencyTable<Retained<ProtocolObject<dyn MTLResidencySet>>, NativeBuffer>;
+
+    impl NativeSet<NativeBuffer> for Retained<ProtocolObject<dyn MTLResidencySet>> {
+        fn add(&self, buffer: &NativeBuffer) {
+            self.addAllocation(ProtocolObject::from_ref(&**buffer));
+        }
+
+        fn remove(&self, buffer: &NativeBuffer) {
+            self.removeAllocation(ProtocolObject::from_ref(&**buffer));
+        }
+
+        fn commit(&self) {
+            MTLResidencySet::commit(&**self);
+        }
+
+        fn address(buffer: &NativeBuffer) -> usize {
+            Retained::as_ptr(buffer).cast::<()>() as usize
+        }
+    }
 
     /// 計画をライブラリのコンパイルのオプションにする。`create_pipeline` から呼ばれる。
     ///
@@ -22641,6 +22790,8 @@ mod imp {
             fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
                 unreachable!()
             }
+
+            memory_report_ops_stub!();
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -23905,6 +24056,8 @@ mod imp {
         /// 標本を取る pass が積む最小のカーネルのパイプライン。初めて標本を取るときに作り、device ごとに 1 回だけ作って使い回す。
         /// この錠は葉で、持つ間にほかの錠を取らない。
         sample_anchor: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
+        /// 常駐の集合の表。錠の順は、バッファの表の錠、この錠、投入済みの表の錠。投入が使う資源の判定には使わない。
+        residency: Mutex<ResidencySets>,
         /// 描画先からの写しで、直接写せないときに 1 バイトずつ写すカーネルのパイプライン。作り方と錠は `sample_anchor` と同じ。
         #[cfg(feature = "graphics")]
         byte_copy: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
@@ -24556,6 +24709,7 @@ mod imp {
     }
 
     /// 記録先ごとの記録を `PreparedDispatch` にする。バッファ・パイプラインは表から `Retained` を写す。
+    /// 束縛は全部を表から引き、`PreparedDispatch` には encoder に設定する物だけを入れる。
     ///
     /// 表に無いもの・`usize` に収まらない値は `InvalidArgument`（積み始める前に返る）。
     fn prepare_groups(
@@ -24579,19 +24733,12 @@ mod imp {
                         "pipeline handle is not in this device's table".into(),
                     ));
                 };
-                let mut bindings = Vec::with_capacity(record.bindings.len());
-                for binding in &record.bindings {
-                    let Some(entry) = buffers.map.get(&binding.buffer_id) else {
-                        return Err(ContractError::InvalidArgument(format!(
-                            "a bound buffer was freed before submit (binding slot {})",
-                            binding.slot
-                        )));
-                    };
-                    bindings.push((
-                        entry.buffer.clone(),
-                        to_usize(binding.offset)?,
-                        to_usize(binding.slot)?,
-                    ));
+                let passed = passed_bindings(&record.bindings, |id| {
+                    buffers.map.get(&id).map(|entry| &entry.buffer)
+                })?;
+                let mut bindings = Vec::with_capacity(passed.len());
+                for (buffer, offset, slot) in passed {
+                    bindings.push((buffer.clone(), to_usize(offset)?, to_usize(slot)?));
                 }
                 let mut constants = Vec::with_capacity(record.constants.len());
                 for (slot, bytes) in record.constants {
@@ -25857,6 +26004,7 @@ mod imp {
                     blocks: BlockLedger::default(),
                 }),
                 sample_anchor: Mutex::new(None),
+                residency: Mutex::new(ResidencySets::new()),
                 #[cfg(feature = "graphics")]
                 byte_copy: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
@@ -26292,8 +26440,16 @@ mod imp {
                 })
             };
             for (entry, to) in finished {
-                self.let_go(entry, to);
+                self.finish_release(entry, to);
             }
+            let released = {
+                let mut residency = self.lock_residency();
+                let subs = self.lock_submissions();
+                residency.take_finished(|sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            drop(released);
             let released = {
                 let mut sets = self.lock_query_sets();
                 let subs = self.lock_submissions();
@@ -27436,6 +27592,8 @@ mod imp {
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
+        /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
+        /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。
         #[allow(clippy::too_many_arguments)]
         fn record_dispatch(
             &self,
@@ -27562,21 +27720,11 @@ mod imp {
                 }
             }
 
+            let (recorded, constants) = record_arguments(bindings, consts, wgsl.as_deref());
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
-                bindings: bindings
-                    .iter()
-                    .map(|binding| RecordedBinding {
-                        slot: binding.slot,
-                        buffer_id: binding.buffer.__backend_id(),
-                        generation: binding.buffer.__backend_generation(),
-                        offset: binding.offset,
-                    })
-                    .collect(),
-                constants: consts
-                    .iter()
-                    .map(|constant| (constant.slot, constant.bytes.to_vec()))
-                    .collect(),
+                bindings: recorded,
+                constants,
                 grid: size.recorded(),
                 threads_per_threadgroup,
                 threadgroup_memory: threadgroup_memory
@@ -28204,7 +28352,8 @@ mod imp {
         ///
         /// 順は、ロスト（`DeviceLost`）、slot の重複・宣言の件数と次元数（`InvalidArgument`。
         /// ここまで Metal の API は呼ばない）、（変換の口があれば）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
-        /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。
+        /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。WGSL から作るときに reflection と比べるのは、
+        /// WGSL がバッファとして使う番号の宣言だけ。
         /// 拒否では表を変えない。
         fn create_pipeline_checked(
             &self,
@@ -28224,7 +28373,10 @@ mod imp {
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let (state, reflection) = self.reflect_function(&function)?;
-                    check_reflected_operands(declared, &reflection)?;
+                    check_reflected_operands(
+                        &declared_for_kernel(declared, wgsl.as_ref()),
+                        &reflection,
+                    )?;
                     self.register_pipeline(state, &function, layout, wgsl)
                 },
             )
@@ -31332,50 +31484,81 @@ mod imp {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
 
-        /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
-        /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
+        /// 空の常駐の集合を作る。
+        ///
+        /// 常駐の集合が使えない device は `Unsupported`、Metal が作れなければ `BackendFailure`。
         fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "create_residency_set",
-                backend: BACKEND,
-            })
+            self.check_residency("create_residency_set")?;
+            let id = self.lock_residency().create(|| {
+                self.device
+                    .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
+                    .map_err(|e| ContractError::BackendFailure {
+                        op: "create_residency_set",
+                        backend: BACKEND,
+                        detail: e.localizedDescription().to_string(),
+                    })
+            })?;
+            Ok(ResidencySetHandle::__backend_new(
+                self.current_generation(),
+                id,
+                self.id,
+            ))
         }
 
+        /// バッファを足す変更を保留する。照らす順は、ロスト・使えるか・集合・バッファ。
         fn residency_set_add(
             &self,
-            _: &ResidencySetHandle,
-            _: &BufferHandle,
+            set: &ResidencySetHandle,
+            buffer: &BufferHandle,
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_add",
-                backend: BACKEND,
+            self.check_residency("residency_set_add")?;
+            let id = self.residency_set_id(set)?;
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, buffer, |entry| {
+                self.lock_residency()
+                    .add(id, entry.slot, entry.allocation_len, &entry.buffer)
             })
         }
 
+        /// バッファを外す変更を保留する。照らす順は `residency_set_add` と同じ。
         fn residency_set_remove(
             &self,
-            _: &ResidencySetHandle,
-            _: &BufferHandle,
+            set: &ResidencySetHandle,
+            buffer: &BufferHandle,
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_remove",
-                backend: BACKEND,
+            self.check_residency("residency_set_remove")?;
+            let id = self.residency_set_id(set)?;
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, buffer, |entry| {
+                self.lock_residency().remove(id, entry.slot)
             })
         }
 
-        fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "residency_set_commit",
-                backend: BACKEND,
-            })
+        /// 保留した変更を確定する。合計が上限を超えるなら `InvalidArgument` で、確定した中身も保留も変えない。
+        fn residency_set_commit(&self, set: &ResidencySetHandle) -> Result<(), ContractError> {
+            self.check_residency("residency_set_commit")?;
+            let id = self.residency_set_id(set)?;
+            self.lock_residency().commit(id)
         }
 
-        fn release_residency_set(&self, _: ResidencySetHandle) {}
+        /// 集合を解放する。付けた投入が終わっていなければ、背後の集合は回収の点まで持つ。
+        /// 別の device と、表に無い識別子のハンドルは何もしない。ロストの後も解放する。
+        fn release_residency_set(&self, set: ResidencySetHandle) {
+            if set.__backend_device_id() != self.id {
+                return;
+            }
+            let released = {
+                let mut residency = self.lock_residency();
+                let subs = self.lock_submissions();
+                residency.release(set.__backend_id(), |sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            // どの錠も持たずに落とす。
+            drop(released);
+        }
 
+        /// ロスト済みなら `DeviceLost`、それ以外は引数を読まずに `Unsupported`（TASK-1826）。
         fn set_residency_priority(
             &self,
             _: &BufferHandle,
@@ -31388,16 +31571,92 @@ mod imp {
             })
         }
 
-        fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        /// 確定した集合の中身の合計の上限を変える。今の合計より小さい上限は `InvalidArgument` で、前の上限のまま。
+        /// 投入が使うバッファには当てない。
+        fn set_residency_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
+            self.check_residency("set_residency_limit")?;
+            self.lock_residency().set_limit(limit)
+        }
+
+        /// heap の値を読む手段はつないでいないので、heap の一覧は空。再利用の空きは再利用の一覧にあるバッファの和。
+        fn memory_report(&self) -> MemoryReport {
+            let buffers = self.lock_buffers();
+            let held = buffers.blocks.held_memory(buffers.pool.bytes);
+            MemoryReport::new(Vec::new(), held, self.limits.max_buffer_bytes)
+        }
+
+        fn reset_peak_memory(&self) {
+            self.lock_buffers().blocks.reset_peak();
+        }
+
+        /// 上限を扱わない。
+        fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
             self.check_not_lost()?;
             Err(ContractError::Unsupported {
-                op: "set_residency_limit",
+                op: "set_memory_limit",
+                backend: BACKEND,
+            })
+        }
+
+        /// 手放しを扱わない。
+        fn release_cached_memory(&self) -> Result<u64, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op: "release_cached_memory",
+                backend: BACKEND,
+            })
+        }
+
+        /// 出来事を受けない。
+        fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "take_memory_events",
                 backend: BACKEND,
             })
         }
     }
 
     impl MetalDevice {
+        /// 常駐の集合の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_residency(&self) -> MutexGuard<'_, ResidencySets> {
+            self.residency.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 常駐の集合と合計の上限の操作の先頭の照らし。ロスト、使えない device の順に断る。
+        ///
+        /// 使えない device では、常駐の集合の型も selector も呼ばない。
+        fn check_residency(&self, op: &'static str) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if super::residency_sets_available(self.capabilities.as_ref()) {
+                Ok(())
+            } else {
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BACKEND,
+                })
+            }
+        }
+
+        /// 集合のハンドルの device と世代を照らし、表の識別子を返す。表に在るかは表が照らす。
+        fn residency_set_id(&self, set: &ResidencySetHandle) -> Result<u64, ContractError> {
+            if set.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            if set.__backend_generation() != self.current_generation() {
+                return Err(ContractError::InvalidArgument(
+                    "residency set handle generation does not match this device".into(),
+                ));
+            }
+            Ok(set.__backend_id())
+        }
+
+        /// 使った投入が全部終わったバッファを手放す。先に常駐の集合から外し、再利用の先へ持ち越さない。
+        /// どの錠も持たずに呼ぶ。
+        fn finish_release(&self, entry: BufferEntry, to: ReleaseTo) {
+            self.lock_residency().retire(entry.slot);
+            self.let_go(entry, to);
+        }
+
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
         fn release_buffer(&self, buffer: BufferHandle, to: ReleaseTo) {
             if buffer.__backend_device_id() != self.id {
@@ -31439,7 +31698,7 @@ mod imp {
             };
             // どの錠も持たずに、ここで手放す。
             if let Some(entry) = entry {
-                self.let_go(entry, to);
+                self.finish_release(entry, to);
             }
             if let Some(payload) = self.cancel_reads(cancelled) {
                 std::panic::resume_unwind(payload);
@@ -32295,6 +32554,126 @@ mod imp {
                 };
                 device.create_pipeline(msl, &layout).expect("MSL pipeline");
                 assert_eq!(take_plan(), Some(CompilePlan::default()));
+            }
+
+            /// WGSL が使わない番号 3 のバッファと番号 4 の定数は encoder に設定されず、投入は正しく流れる。番号 3 のバッファの `free` は、
+            /// 投入の完了まで遅れる。直接の dispatch でも、グループの数をバッファから読ませても同じ。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unused_slots_are_not_encoded_and_their_buffers_are_kept_until_completion() {
+                use super::dispatch::{buffer_of, read_u32s, wait_done};
+
+                let device = device_with(translate_to_add);
+                let input = PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                let pipeline = device
+                    .create_pipeline(input, &BindingLayout::new(vec![3, 0, 4]))
+                    .expect("WGSL pipeline");
+                let groups = device
+                    .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
+                    .expect("allocate");
+                let one = [1_u32, 1, 1].map(u32::to_le_bytes);
+                device
+                    .upload(&groups, 0, one.as_flattened())
+                    .expect("upload");
+                for indirect in [false, true] {
+                    let used = buffer_of(&device, &[1, 2, 3, 4]);
+                    let unused = buffer_of(&device, &[9]);
+                    let record = || {
+                        let mut encoder = device.create_encoder();
+                        let bindings = [Binding::new(3, &unused, 0), Binding::new(0, &used, 0)];
+                        let constants = [ConstantBinding::new(4, &[0; 4])];
+                        let threads = [2, 1, 1];
+                        let result = if indirect {
+                            device.dispatch_indirect_ex(
+                                &mut encoder,
+                                &pipeline,
+                                &bindings,
+                                &constants,
+                                &groups,
+                                0,
+                                threads,
+                                &[],
+                            )
+                        } else {
+                            device.dispatch_ex(
+                                &mut encoder,
+                                &pipeline,
+                                &bindings,
+                                &constants,
+                                [1, 1, 1],
+                                threads,
+                                &[],
+                            )
+                        };
+                        result.expect("dispatch");
+                        encoder
+                    };
+                    let looked = record();
+                    let mut records = device.open.claim(&[looked.__backend_id()]).expect("claim");
+                    let Some(EncoderRecord::Dispatch(taken)) = records.remove(0).pop() else {
+                        panic!("one dispatch is recorded");
+                    };
+                    let prepared = prepare_groups(
+                        &device.lock_buffers(),
+                        &device.lock_pipelines(),
+                        vec![vec![taken]],
+                    )
+                    .expect("prepare");
+                    let slots = prepared[0][0].bindings.iter().map(|(_, _, slot)| *slot);
+                    assert_eq!(slots.collect::<Vec<_>>(), [0], "indirect: {indirect}");
+                    assert!(prepared[0][0].constants.is_empty(), "indirect: {indirect}");
+                    drop(prepared);
+
+                    let held = HeldCommits::new(&device);
+                    let token = device.submit(record(), &[]).expect("submit");
+                    device.free(unused);
+                    assert_eq!(device.test_pending_release_count(), 1);
+                    held.release();
+                    wait_done(&device, token);
+                    assert_eq!(device.test_pending_release_count(), 0);
+                    assert_eq!(read_u32s(&device, &used, 4), [6, 8, 3, 4]);
+                }
+            }
+
+            /// WGSL が使わない番号 3 の宣言は、カーネルに引数が無くても断らない。使う番号 0 の食い違いは断る。`Msl` から作るときは、
+            /// カーネルに無い番号の宣言を断る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn checked_creation_ignores_the_declarations_of_unused_slots() {
+                let device = device_with(translate_to_add);
+                let layout = BindingLayout::new(vec![0, 3]);
+                let create = |input: PipelineInput<'_>, dtype| {
+                    let declared = [(0, dtype), (3, DType::F16)].map(|(slot, dtype)| OperandSpec {
+                        slot,
+                        dtype,
+                        shape: &[4],
+                        stride: &[1],
+                        alignment: 4,
+                    });
+                    device
+                        .create_pipeline_checked(input, &layout, &declared)
+                        .map(drop)
+                };
+                let input = || PipelineInput::Wgsl {
+                    source: SOURCE,
+                    entry_point: "k",
+                };
+                assert_eq!(create(input(), DType::U32), Ok(()));
+                let msl = PipelineInput::Msl {
+                    source: "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void k(device uint* a [[buffer(0)]]) { a[0] = 1; }\n",
+                    entry_point: "k",
+                };
+                for rejected in [create(input(), DType::F32), create(msl, DType::U32)] {
+                    assert!(
+                        matches!(&rejected, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                        "{rejected:?}"
+                    );
+                }
             }
 
             /// 拒否では記録が増えず、直した引数は記録される。グループの数を直接渡しても、バッファから読ませても、入れ物を渡して
@@ -33984,7 +34363,7 @@ mod imp {
             }
 
             /// 10 秒まで `poll` を繰り返し、`Complete` になることを確かめる。
-            fn wait_done(device: &MetalDevice, token: SubmitToken) {
+            pub(super) fn wait_done(device: &MetalDevice, token: SubmitToken) {
                 let started = std::time::Instant::now();
                 loop {
                     match device.poll(token) {
@@ -45434,6 +45813,253 @@ mod imp {
         }
     }
 
+    /// 常駐の集合と合計の上限の device の要る試験（TASK-1824）。Metal の集合の中身を読んで照らす。
+    ///
+    /// 読めるのは集合の中身までで、GPU のメモリに居るかは照らさない。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod residency_device_tests {
+        use super::super::residency_sets_available;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::Duration;
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let device = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            assert!(
+                residency_sets_available(device.capabilities.as_ref()),
+                "these tests need macOS 15 and Apple6"
+            );
+            device
+        }
+
+        fn buffer(device: &MetalDevice) -> BufferHandle {
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            device.allocate(LEN, usage).expect("allocate")
+        }
+
+        fn native_of(device: &MetalDevice, handle: &BufferHandle) -> NativeBuffer {
+            let buffers = device.lock_buffers();
+            let entry = buffers.map.get(&handle.__backend_id()).expect("live");
+            entry.buffer.clone()
+        }
+
+        /// 確定した集合を作る。
+        fn set_with(device: &MetalDevice, content: &[&BufferHandle]) -> ResidencySetHandle {
+            let set = device.create_residency_set().expect("set");
+            for buffer in content {
+                device.residency_set_add(&set, buffer).expect("add");
+            }
+            device.residency_set_commit(&set).expect("commit");
+            set
+        }
+
+        /// Metal の集合が持つ資源の数。
+        fn count(device: &MetalDevice, set: &ResidencySetHandle) -> usize {
+            let residency = device.lock_residency();
+            let native = residency.native(set.__backend_id()).expect("live set");
+            native.allocationCount()
+        }
+
+        fn holds(device: &MetalDevice, set: &ResidencySetHandle, buffer: &NativeBuffer) -> bool {
+            let residency = device.lock_residency();
+            let native = residency.native(set.__backend_id()).expect("live set");
+            native.containsAllocation(ProtocolObject::from_ref(&**buffer))
+        }
+
+        fn is_invalid<T>(result: &Result<T, ContractError>) -> bool {
+            matches!(result, Err(ContractError::InvalidArgument(_)))
+        }
+
+        /// 足し引きは確定で Metal の集合に届く。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_commit_applies_the_held_changes_to_the_metal_set() {
+            let device = new_device();
+            let (a, b) = (buffer(&device), buffer(&device));
+            let set = set_with(&device, &[&a]);
+            assert!(holds(&device, &set, &native_of(&device, &a)));
+            device.residency_set_add(&set, &b).expect("add");
+            device.residency_set_remove(&set, &a).expect("remove");
+            assert!(holds(&device, &set, &native_of(&device, &a)));
+            assert!(!holds(&device, &set, &native_of(&device, &b)));
+            device.residency_set_commit(&set).expect("commit");
+            assert!(!holds(&device, &set, &native_of(&device, &a)));
+            assert!(holds(&device, &set, &native_of(&device, &b)));
+            assert_eq!(count(&device, &set), 1);
+        }
+
+        /// 手放したバッファは集合から外れ、同じメモリを使う次の確保も集合に入っていない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_freed_buffer_leaves_the_set_before_its_memory_is_reused() {
+            let device = new_device();
+            let (a, b, c) = (buffer(&device), buffer(&device), buffer(&device));
+            let native = native_of(&device, &a);
+            let set = set_with(&device, &[&a, &b, &c]);
+            device.free(a);
+            assert_eq!(count(&device, &set), 2);
+            let reused = buffer(&device);
+            assert_eq!(
+                Retained::as_ptr(&native_of(&device, &reused)),
+                Retained::as_ptr(&native)
+            );
+            assert!(!holds(&device, &set, &native));
+            MemoryOps::destroy(&device, b);
+            assert_eq!(count(&device, &set), 1);
+            assert!(holds(&device, &set, &native_of(&device, &c)));
+        }
+
+        /// 投入が使っているバッファを手放しても、回収の点までは集合に残り、回収で外れる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_in_use_leaves_the_set_when_it_is_reclaimed() {
+            let device = new_device();
+            let (src, dst) = (buffer(&device), buffer(&device));
+            let native = native_of(&device, &src);
+            let set = set_with(&device, &[&src]);
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            device.free(src);
+            assert!(holds(&device, &set, &native));
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert!(!holds(&device, &set, &native));
+        }
+
+        /// 上限を超える確定と、合計より小さい上限は断られ、Metal の集合は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_limit_rejects_a_commit_without_touching_the_metal_set() {
+            let device = new_device();
+            let (a, b) = (buffer(&device), buffer(&device));
+            assert_eq!(device.set_residency_limit(Some(2 * LEN - 1)), Ok(()));
+            let set = set_with(&device, &[&a]);
+            device.residency_set_add(&set, &b).expect("add");
+            assert!(is_invalid(&device.residency_set_commit(&set)));
+            assert_eq!(count(&device, &set), 1);
+            assert!(is_invalid(&device.set_residency_limit(Some(LEN - 1))));
+            assert_eq!(device.set_residency_limit(Some(2 * LEN)), Ok(()));
+            assert_eq!(device.residency_set_commit(&set), Ok(()));
+            assert_eq!(count(&device, &set), 2);
+            assert_eq!(device.set_residency_limit(None), Ok(()));
+        }
+
+        /// 別の device の集合とバッファは `DeviceMismatch`、表に無い集合と世代違いは `InvalidArgument`。解放は何もしない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_and_unknown_handles_are_rejected() {
+            let (device, other) = (new_device(), new_device());
+            let own = buffer(&device);
+            let foreign = buffer(&other);
+            let set = set_with(&device, &[&own]);
+            let foreign_set = set_with(&other, &[&foreign]);
+            let mismatch = Err(ContractError::DeviceMismatch);
+            assert_eq!(device.residency_set_add(&foreign_set, &own), mismatch);
+            assert_eq!(device.residency_set_add(&set, &foreign), mismatch);
+            assert_eq!(device.residency_set_remove(&set, &foreign), mismatch);
+            assert_eq!(device.residency_set_commit(&foreign_set), mismatch);
+            let (generation, id) = (set.__backend_generation(), set.__backend_id());
+            for forged in [
+                ResidencySetHandle::__backend_new(generation, id + 1, device.id),
+                ResidencySetHandle::__backend_new(generation + 1, id, device.id),
+            ] {
+                assert!(is_invalid(&device.residency_set_add(&forged, &own)));
+                assert!(is_invalid(&device.residency_set_commit(&forged)));
+            }
+            device.release_residency_set(foreign_set);
+            assert_eq!(count(&device, &set), 1);
+        }
+
+        /// ロストの後は、`Result` を返す操作が `DeviceLost` になり、解放は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn every_residency_operation_is_lost_after_a_loss() {
+            let device = new_device();
+            let own = buffer(&device);
+            let set = set_with(&device, &[&own]);
+            assert_eq!(
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown)
+                ),
+                Ok(())
+            );
+            let lost = Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            });
+            assert_eq!(device.create_residency_set().map(drop), lost);
+            assert_eq!(device.residency_set_add(&set, &own), lost);
+            assert_eq!(device.residency_set_remove(&set, &own), lost);
+            assert_eq!(device.residency_set_commit(&set), lost);
+            assert_eq!(device.set_residency_limit(None), lost);
+            let id = set.__backend_id();
+            device.release_residency_set(set);
+            assert!(device.lock_residency().native(id).is_none());
+        }
+
+        /// 常駐の集合を使えない device は、集合と上限の操作を `Unsupported` で断る。優先度は使える device でも断る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_device_without_residency_sets_refuses_every_operation() {
+            let unsupported = |op| {
+                Err(ContractError::Unsupported {
+                    op,
+                    backend: BACKEND,
+                })
+            };
+            let mut device = new_device();
+            let own = buffer(&device);
+            let priority = ResidencyPriority::new(0.5).expect("priority");
+            assert_eq!(
+                device.set_residency_priority(&own, priority),
+                unsupported("set_residency_priority")
+            );
+            let set = set_with(&device, &[&own]);
+            device.capabilities = Some(capture_with_no_above(&device.device, Some(5)));
+            assert_eq!(
+                device.create_residency_set().map(drop),
+                unsupported("create_residency_set")
+            );
+            assert_eq!(
+                device.residency_set_add(&set, &own),
+                unsupported("residency_set_add")
+            );
+            assert_eq!(
+                device.residency_set_remove(&set, &own),
+                unsupported("residency_set_remove")
+            );
+            assert_eq!(
+                device.residency_set_commit(&set),
+                unsupported("residency_set_commit")
+            );
+            assert_eq!(
+                device.set_residency_limit(None),
+                unsupported("set_residency_limit")
+            );
+        }
+    }
+
     /// バッファの明示の破棄の device の要る試験（TASK-324）。破棄したバッファが再利用の一覧へ回らないこと、
     /// 使用中のバッファの手放しが回収の点まで遅れること、拒む入力で何も変わらないことを照らす。
     /// 経過の照らしは、門の上限（`GATE_EXPIRY`）の半分。
@@ -52265,6 +52891,7 @@ mod precheck_tests {
                 buffer_id,
                 generation,
                 offset: 0,
+                passed: true,
             }],
             ..record_of(1)
         }
@@ -54076,6 +54703,7 @@ mod copy_clear_check_tests {
                     buffer_id: *id,
                     generation: GEN,
                     offset: 0,
+                    passed: true,
                 })
                 .collect(),
             constants: Vec::new(),
@@ -57867,6 +58495,8 @@ mod workgroup_limit_tests {
 mod wgsl_input_tests {
     use super::*;
     use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::execution::{Binding, ConstantBinding};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -58112,6 +58742,105 @@ mod wgsl_input_tests {
                     &dispatch
                 ),
                 invalid(&format!("slot {slot} is a buffer in the WGSL source"))
+            );
+        }
+    }
+
+    /// 番号 0 と 2 だけがカーネルに渡る。番号 5 のバッファは渡らないが、使用中に数え、無ければ投入を断る。番号 7 の定数は記録しない。
+    /// WGSL から作ったのでなければ、全部渡る。
+    #[test]
+    fn unused_slots_are_not_passed_but_their_buffers_stay_in_use() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0, 5, 7]).expect("wgsl");
+        let handles =
+            [15, 10, 12].map(|id| BufferHandle::__backend_new(3, id, 1, 96, BufferUsage::STORAGE));
+        let bindings = [5, 0, 2]
+            .into_iter()
+            .zip(&handles)
+            .map(|(slot, buffer)| Binding::new(slot, buffer, u64::from(slot) * 16))
+            .collect::<Vec<_>>();
+        let constants = [ConstantBinding::new(7, &[1, 2, 3, 4])];
+        let record = |wgsl| {
+            let (bindings, constants) = record_arguments(&bindings, &constants, wgsl);
+            DispatchRecord {
+                pipeline: 1,
+                bindings,
+                constants,
+                grid: DispatchGrid::Direct([1, 1, 1]),
+                threads_per_threadgroup: [4, 1, 1],
+                threadgroup_memory: Vec::new(),
+            }
+        };
+        let find = |id: u64| [10_u64, 12, 15].iter().find(|known| **known == id);
+        let used = [(&10, 0, 0), (&12, 32, 2)];
+        let all = [(&15, 80, 5), used[0], used[1]];
+
+        let from_wgsl = record(Some(&dispatch));
+        assert_eq!(from_wgsl.constants, []);
+        assert_eq!(
+            passed_bindings(&from_wgsl.bindings, find),
+            Ok(used.to_vec())
+        );
+        let from_msl = record(None);
+        assert_eq!(from_msl.constants, [(7, vec![1, 2, 3, 4])]);
+        assert_eq!(passed_bindings(&from_msl.bindings, find), Ok(all.to_vec()));
+
+        let freed = |result: Result<(), ContractError>| {
+            assert_eq!(
+                result,
+                invalid("a bound buffer was freed before submit (binding slot 5)")
+            );
+        };
+        for record in [from_wgsl, from_msl] {
+            freed(
+                passed_bindings(&record.bindings, |id| find(id).filter(|id| **id != 15)).map(drop),
+            );
+            let records = vec![vec![record]];
+            freed(check_recorded_buffers(
+                &records,
+                |id| (id != 15).then_some(3),
+                3,
+            ));
+            let segments = records.into_iter().map(|r| vec![RecordSegment::Compute(r)]);
+            assert_eq!(
+                touched_buffer_ids(&segments.collect::<Vec<_>>()),
+                [15, 10, 12]
+            );
+        }
+    }
+
+    /// reflection と比べる宣言は、WGSL が使う番号だけ。使う番号の食い違いは断る。WGSL から作ったのでなければ、全部を比べる。
+    #[test]
+    fn only_the_declarations_of_used_slots_are_compared_with_the_kernel() {
+        let dispatch = wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0, 5]).expect("wgsl");
+        let reflection = PipelineReflection {
+            argument_count: 2,
+            buffers: [0, 2]
+                .map(|slot| ReflectedBuffer {
+                    slot,
+                    size: ReflectedSize::Bytes(4),
+                    data_type: ReflectedDataType::UInt,
+                })
+                .to_vec(),
+        };
+        let spec = |slot, dtype| OperandSpec {
+            slot,
+            dtype,
+            shape: &[1],
+            stride: &[],
+            alignment: 4,
+        };
+        let compare = |dtype, wgsl| {
+            let declared = [spec(5, DType::F16), spec(2, dtype), spec(0, DType::U32)];
+            check_reflected_operands(&declared_for_kernel(&declared, wgsl), &reflection)
+        };
+        assert_eq!(compare(DType::U32, Some(&dispatch)), Ok(()));
+        for rejected in [
+            compare(DType::F32, Some(&dispatch)),
+            compare(DType::U32, None),
+        ] {
+            assert!(
+                matches!(&rejected, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                "{rejected:?}"
             );
         }
     }

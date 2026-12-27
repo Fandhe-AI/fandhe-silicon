@@ -15,7 +15,7 @@ use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedError
 use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, ConstantBinding, DType, OperandSpec, PipelineHandle, PipelineInput,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, HeldMemory};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
 use scoped_device::{
@@ -24,14 +24,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    67 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    72 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    41 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    44 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -212,6 +212,12 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.queue().create_encoder().__backend_id(), 42);
     assert_eq!(device.queue().max_buffer_bytes(), 4096);
     assert_eq!(device.memory().pending_release_count(), Some(5));
+    let report = device.memory().memory_report();
+    assert_eq!(report.held(), HeldMemory::new(1, 2, 3, Some(4)));
+    assert_eq!(report.max_buffer_bytes(), 6);
+    assert_eq!(device.memory().release_cached_memory(), Ok(7));
+    let events = device.memory().take_memory_events().unwrap();
+    assert_eq!(events.dropped(), 8);
     assert_eq!(device.query(FeatureId("k")), CapabilityLevel::S1);
     assert_eq!(device.limits().max_buffer_bytes, 1 << 20);
     assert_eq!(device.backend(), BackendKind::Vulkan);
@@ -598,7 +604,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    22 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    25 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 
