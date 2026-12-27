@@ -4,16 +4,101 @@
 //! 範囲が外れたら何も積まずに `None`。`unsafe` を持たない。
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use cudarc::driver::{
     CudaSlice, CudaStream, CudaView, CudaViewMut, DevicePtr, DriverError, sys::CUdeviceptr,
 };
 
-/// バッファ 1 本のメモリ。落とすと、持っている下位の確保を解放する。
+use crate::transient_region::TransientRange;
+
+/// 一時資源の領域 1 つの下位の確保。領域の一覧と、その中に置いた一時資源が持つ。
+///
+/// 錠は命令を積む間だけ取る。その中では device の表の錠を取らない（取りうるのはロストの状態の錠だけ）。
+/// 2 つ取るのは領域をまたぐコピーだけで、呼ぶ側がバッファの表の錠を持つので、逆の順に取る相手はいない。
+pub(super) type Region = Arc<RwLock<CudaSlice<u8>>>;
+
+/// バッファ 1 本のメモリ。
 pub(super) enum BufferMemory {
-    /// 下位の確保 1 つの全体。
+    /// 下位の確保 1 つの全体。落とすと解放する。
     Own(CudaSlice<u8>),
+    /// 一時資源。領域の中の場所 1 つ。落としても領域は残り、その場所は二度と渡らない。
+    Placed(PlacedMemory),
+}
+
+/// 領域の中の、一時資源 1 つの場所。
+pub(super) struct PlacedMemory {
+    region: Region,
+    range: TransientRange,
+    start: usize,
+    len: usize,
+}
+
+impl PlacedMemory {
+    /// `region` の中の `range` の先頭から `len` バイト。位置が `usize` に入らなければ `None`。
+    pub(super) fn new(region: Region, range: TransientRange, len: usize) -> Option<Self> {
+        let start = usize::try_from(range.offset()).ok()?;
+        start.checked_add(len)?;
+        Some(Self {
+            region,
+            range,
+            start,
+            len,
+        })
+    }
+
+    /// 領域への参照を落とし、場所の値だけを返す。
+    pub(super) fn into_range(self) -> TransientRange {
+        self.range
+    }
+
+    /// 場所の全体に書く view を `f` に渡す。
+    pub(super) fn write_all<R>(
+        &mut self,
+        f: impl FnOnce(&mut CudaViewMut<'_, u8>) -> R,
+    ) -> Option<R> {
+        let range = self.within(0..self.len)?;
+        let mut region = self.lock_for_write();
+        region.try_slice_mut(range).map(|mut view| f(&mut view))
+    }
+
+    /// 場所の中の範囲を、領域の先頭からの範囲に直す。
+    fn within(&self, range: Range<usize>) -> Option<Range<usize>> {
+        range_in_region(self.start, self.len, range)
+    }
+
+    fn lock_for_read(&self) -> RwLockReadGuard<'_, CudaSlice<u8>> {
+        self.region.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_for_write(&self) -> RwLockWriteGuard<'_, CudaSlice<u8>> {
+        self.region.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 場所の値。試験が読む。
+    #[cfg(test)]
+    pub(super) fn range(&self) -> &TransientRange {
+        &self.range
+    }
+}
+
+/// `start` から `len` バイトの場所の中の `range` を、領域の先頭からの範囲に直す。場所の外なら `None`。
+fn range_in_region(start: usize, len: usize, range: Range<usize>) -> Option<Range<usize>> {
+    if range.start > range.end || range.end > len {
+        return None;
+    }
+    Some(start.checked_add(range.start)?..start.checked_add(range.end)?)
+}
+
+/// 同じ領域の中のコピーで、読む範囲と書く範囲を分ける位置。重なるなら `None`。
+fn split_point(from: &Range<usize>, to: &Range<usize>) -> Option<usize> {
+    if from.end <= to.start {
+        Some(to.start)
+    } else if to.end <= from.start {
+        Some(from.start)
+    } else {
+        None
+    }
 }
 
 impl BufferMemory {
@@ -21,7 +106,13 @@ impl BufferMemory {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Own(slice) => slice.len(),
+            Self::Placed(place) => place.len,
         }
+    }
+
+    /// 領域の中の場所か。
+    pub(super) fn is_placed(&self) -> bool {
+        matches!(self, Self::Placed(_))
     }
 
     /// `range` を読む view を `f` に渡す。
@@ -32,6 +123,11 @@ impl BufferMemory {
     ) -> Option<R> {
         match self {
             Self::Own(slice) => slice.try_slice(range).map(|view| f(&view)),
+            Self::Placed(place) => {
+                let range = place.within(range)?;
+                let region = place.lock_for_read();
+                region.try_slice(range).map(|view| f(&view))
+            }
         }
     }
 
@@ -43,6 +139,11 @@ impl BufferMemory {
     ) -> Option<R> {
         match self {
             Self::Own(slice) => slice.try_slice_mut(range).map(|mut view| f(&mut view)),
+            Self::Placed(place) => {
+                let range = place.within(range)?;
+                let mut region = place.lock_for_write();
+                region.try_slice_mut(range).map(|mut view| f(&mut view))
+            }
         }
     }
 
@@ -54,6 +155,11 @@ impl BufferMemory {
         to: Range<usize>,
         stream: &Arc<CudaStream>,
     ) -> Option<Result<(), DriverError>> {
+        if let (Self::Placed(src), Self::Placed(dst)) = (self, &*dst)
+            && Arc::ptr_eq(&src.region, &dst.region)
+        {
+            return copy_in_region(src, from, dst, to, stream);
+        }
         self.read(from, |src| {
             dst.write(to, |target| stream.memcpy_dtod(src, target))
         })?
@@ -65,5 +171,55 @@ impl BufferMemory {
             let (base, _record) = view.device_ptr(stream);
             base
         })
+    }
+}
+
+/// 同じ領域の 2 つの場所の間で写す。領域の錠は 1 つなので、1 度だけ取って 2 つに分ける。
+fn copy_in_region(
+    src: &PlacedMemory,
+    from: Range<usize>,
+    dst: &PlacedMemory,
+    to: Range<usize>,
+    stream: &Arc<CudaStream>,
+) -> Option<Result<(), DriverError>> {
+    let (from, to) = (src.within(from)?, dst.within(to)?);
+    let mid = split_point(&from, &to)?;
+    let mut region = dst.lock_for_write();
+    let (mut low, mut high) = region.try_split_at_mut(mid)?;
+    let after = |range: Range<usize>| range.start - mid..range.end - mid;
+    if to.start == mid {
+        let view = low.try_slice(from)?;
+        let mut target = high.try_slice_mut(after(to))?;
+        Some(stream.memcpy_dtod(&view, &mut target))
+    } else {
+        let view = high.try_slice(after(from))?;
+        let mut target = low.try_slice_mut(to)?;
+        Some(stream.memcpy_dtod(&view, &mut target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{range_in_region, split_point};
+
+    #[test]
+    fn a_range_stays_inside_its_place() {
+        assert_eq!(range_in_region(256, 64, 0..64), Some(256..320));
+        assert_eq!(range_in_region(256, 64, 8..8), Some(264..264));
+        assert_eq!(range_in_region(256, 64, 0..65), None);
+        assert_eq!(range_in_region(256, 64, 65..65), None);
+        #[allow(clippy::reversed_empty_ranges)]
+        let reversed = 8..4;
+        assert_eq!(range_in_region(256, 64, reversed), None);
+        assert_eq!(range_in_region(usize::MAX, 2, 1..2), None);
+    }
+
+    #[test]
+    fn a_copy_in_one_region_is_split_between_the_two_ranges() {
+        assert_eq!(split_point(&(0..64), &(256..320)), Some(256));
+        assert_eq!(split_point(&(256..320), &(0..64)), Some(256));
+        assert_eq!(split_point(&(0..64), &(64..128)), Some(64));
+        assert_eq!(split_point(&(0..64), &(63..127)), None);
+        assert_eq!(split_point(&(0..64), &(0..64)), None);
     }
 }
