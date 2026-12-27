@@ -681,15 +681,22 @@ STUB
 git -C "${ws}" add -A
 git -C "${ws}" commit -q -m case
 mkdir "${rec}/partial-empty"
-for out in partial-new partial-empty; do
+for out in partial-new partial-empty partial-deep/a/b; do
   rc=0
   (ulimit -S -f 128 && exec "${BASH}" "${ws}/scripts/publish-check.sh" api-record "${rec}/${out}") >"${OUT_F}" 2>&1 || rc=$?
   expect "api-record: a write fails (${out})" 2 "cannot write the record"
 done
 restore
-if [ ! -e "${rec}/partial-new" ] && [ -d "${rec}/partial-empty" ] && [ -z "$(ls -A "${rec}/partial-empty")" ]; then rc=0; else rc=1; fi
+if [ ! -e "${rec}/partial-new" ] && [ ! -e "${rec}/partial-deep" ] && [ -d "${rec}/partial-empty" ] && [ -z "$(ls -A "${rec}/partial-empty")" ]; then rc=0; else rc=1; fi
 : >"${OUT_F}"
 expect "api-record: partial files are removed" 0
+# 抽出の間にコミットが変われば、記録を書かない。
+printf '#!/usr/bin/env bash\ngit commit -q --allow-empty -m moved\n' >"${ws}/scripts/public-api-check.sh"
+record_as moved
+expect "api-record: a commit made during the extraction" 2 "HEAD moved while the record was made"
+if [ -e "${rec}/moved" ]; then rc=1; else rc=0; fi
+: >"${OUT_F}"
+expect "api-record: no record of a moved commit" 0
 # 記録にも、text・tag と同じ前提を当てる（呼び出し側の git の変数・追跡外を隠す設定・index の印）。
 printf 'x\n' >"${ws}/crates/core/src/new.rs"
 rc=0

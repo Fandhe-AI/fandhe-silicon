@@ -180,7 +180,8 @@ total: features=all-features removed=<n> changed=<n> added=<n>
 | 記録は 8 ファイルと `record.json` で、sha256 が合う。失敗したときは何も残さない | `api-record: …` の行 |
 | 記録にホストの絶対パスが残らない | `api-record: no host path in the record` |
 | 抽出の子は cargo をオフラインで流す | `api-record: the extraction runs with cargo offline` |
-| 書き込みの途中で失敗したら、書いたファイルを消す | `api-record: a write fails (…)`・`api-record: partial files are removed` |
+| 書き込みの途中で失敗したら、書いたファイルと作ったディレクトリ（親を含む）を消す | `api-record: a write fails (…)`・`api-record: partial files are removed` |
+| 抽出の間にコミットが変わったときは 2 で、記録を書かない | `api-record: a commit made during the extraction`・`api-record: no record of a moved commit` |
 | 削除・変更・追加を数え、API の変わらないコミットの間は 0 | `api-diff: removed, changed and added are counted`・`api-diff: no difference between commits with the same API` |
 | 欠けた記録・書き換えた JSON・形の版か host の違い・比べられない JSON は 2 | `api-diff: edited-file`・`api-diff: other-format`・`api-diff: uncomparable-json` などの行 |
 | 変更のある作業ツリー・index の印では記録を作らず、呼び出し側の git の変数は使わない | `api-record: changed work tree`・`api-record: … hidden by …`・`api-record: git variables of the caller are ignored` |

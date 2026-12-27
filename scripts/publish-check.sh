@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # crate を公開する前に流す照合（spec TASK-1519 のポインタ）。
 # 呼び出し元: `docs/publish-check.md` の手順（人か Claude Code が直接流す）と、回帰テスト `scripts/test-publish-check.sh`。
-# make ターゲットは持たない（引数が要るため）。照らすだけで、公開・tag の作成・ネットワークの利用はしない。
+# make ターゲットは持たない（引数が要るため）。書くのは api-record の記録だけで、公開・tag の作成・ネットワークの利用はしない。
 #
 # 使い方:
 #   scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の作業ツリー>]
@@ -41,7 +41,7 @@
 #   で作り、記録のディレクトリに置く。ディレクトリは無いか空であること。最後に書く `record.json` に、コミット・
 #   package の版・rustc の版とコミットのハッシュと host・JSON の `format_version`・ファイルごとの sha256 を残す。
 #   JSON は `external_crates` の `path`（ホストの絶対パス）を除いて置く。子には `CARGO_NET_OFFLINE=true` を渡す。
-#   書き込みの途中で失敗したら、書いたファイルを消す。`record.json` の無いディレクトリは api-diff が受けない。
+#   書き込みの途中で失敗したら、書いたファイルと作ったディレクトリ（親を含む）を消す。`record.json` の無いディレクトリは api-diff が受けない。
 #   作業ツリーに変更があれば 2。
 #   JSON に出るのは、流した host の target の公開 API だけ。
 # api-diff: 2 つの記録の同じファイルどうしを `public-api-diff.sh --signatures` で比べ、差分の行と、ファイルごと・
@@ -701,8 +701,13 @@ def without_host_paths(path):
 
 
 def write_files(out, files):
-    """files（名前, バイト列）を out に新しく書く。失敗したら、ここで作ったものだけを消す。"""
-    made = not os.path.isdir(out)
+    """files（名前, バイト列）を out に新しく書く。失敗したら、ここで作ったものだけを消す（一緒に作った親のディレクトリを含む）。"""
+    out = os.path.realpath(out)
+    made = []
+    parent = out
+    while not os.path.lexists(parent):
+        made.append(parent)
+        parent = os.path.dirname(parent)
     written = []
     try:
         os.makedirs(out, exist_ok=True)
@@ -715,8 +720,9 @@ def write_files(out, files):
         try:
             for path in written:
                 os.remove(path)
-            if made and os.path.isdir(out):
-                os.rmdir(out)
+            for path in made:
+                if os.path.isdir(path):
+                    os.rmdir(path)
         except OSError:
             raise Misuse("cannot write the record, and cannot remove the partial files")
         if isinstance(e, OSError):
