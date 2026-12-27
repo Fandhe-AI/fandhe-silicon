@@ -139,6 +139,27 @@ fn render_commands(
     commands
 }
 
+/// 描画先の全体を 0 で消去するだけのパスの命令の列。終わりの layout は写しの元。
+fn zero_fill_commands(target: TargetView) -> Vec<RenderCommand> {
+    let clear = [0.0; 4];
+    render_commands(ColorPass { target, clear }, None, &[])
+}
+
+/// 描画先を 0 で消去するだけのパスを、渡した順に記録する。
+///
+/// 呼ぶのは、`record_render_command` と同じ錠を握った `submit_recorded` の中で、command buffer のほかの命令より前。
+pub(super) fn record_zero_fills(
+    device: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    targets: &[(u64, TargetView)],
+) {
+    for &(_, target) in targets {
+        for command in &zero_fill_commands(target) {
+            record_render_command(device, command_buffer, command);
+        }
+    }
+}
+
 /// image の layout を移すバリア。1 mip・1 層の描画先の全体に掛ける。
 fn image_barrier(
     image: vk::Image,
@@ -678,6 +699,21 @@ mod tests {
         let mut expected = head(format!("depth false false {always}"));
         expected.extend(["end", "finish"].map(String::from));
         assert_eq!(names(&render_commands(color(), None, &[])), expected);
+    }
+
+    /// 0 で埋めるパスは、全部の成分が 0 の消去で始め、描画をせずに写しの元の layout で終える。
+    #[test]
+    fn a_zero_fill_clears_to_zero_and_ends_ready_for_a_copy() {
+        let commands = zero_fill_commands(target(10));
+        let empty = names(&render_commands(color(), None, &[]));
+        assert_eq!(names(&commands), empty);
+        let expected = ColorPass {
+            target: target(10),
+            clear: [0.0; 4],
+        };
+        assert!(matches!(commands[0], RenderCommand::Prepare(pass, None) if pass == expected));
+        assert!(matches!(commands[1], RenderCommand::Begin(pass, None) if pass == expected));
+        assert!(matches!(commands.last(), Some(RenderCommand::Finish(pass)) if *pass == expected));
     }
 
     #[test]
