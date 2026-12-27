@@ -747,11 +747,11 @@ impl MemoryOps for GlDevice {
     }
 
     fn allocate_placed(&self, _: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
-        Err(unsupported("allocate_placed"))
+        Err(self.refuse("allocate_placed"))
     }
 
     fn is_write_combined(&self, _: &BufferHandle) -> Result<bool, ContractError> {
-        Err(unsupported("is_write_combined"))
+        Err(self.refuse("is_write_combined"))
     }
 
     fn prefetch_buffer(
@@ -761,7 +761,7 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: MemoryLocation,
     ) -> Result<(), ContractError> {
-        Err(unsupported("prefetch_buffer"))
+        Err(self.refuse("prefetch_buffer"))
     }
 
     fn advise_buffer(
@@ -771,11 +771,11 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: MemoryAdvice,
     ) -> Result<(), ContractError> {
-        Err(unsupported("advise_buffer"))
+        Err(self.refuse("advise_buffer"))
     }
 
     fn discard_buffer(&self, _: &BufferHandle, _: u64, _: u64) -> Result<(), ContractError> {
-        Err(unsupported("discard_buffer"))
+        Err(self.refuse("discard_buffer"))
     }
 
     fn discard_and_prefetch_buffer(
@@ -785,7 +785,7 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: MemoryLocation,
     ) -> Result<(), ContractError> {
-        Err(unsupported("discard_and_prefetch_buffer"))
+        Err(self.refuse("discard_and_prefetch_buffer"))
     }
 }
 
@@ -2083,6 +2083,8 @@ mod tests {
                 assert_eq!(cleared.err(), expected);
                 let set = || ResidencySetHandle::__backend_new(1, 1, 1);
                 let priority = ResidencyPriority::new(0.5).unwrap();
+                let placed =
+                    AllocationDescriptor::new(4, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
                 let refused = [
                     device.allocate_transient(4, PLAIN).err(),
                     device.create_residency_set().err(),
@@ -2093,6 +2095,18 @@ mod tests {
                     device.set_residency_limit(None).err(),
                     device.set_memory_limit(None).err(),
                     device.release_cached_memory().err(),
+                    device.allocate_placed(&placed).err(),
+                    device.is_write_combined(&second).err(),
+                    device
+                        .prefetch_buffer(&second, 0, 4, MemoryLocation::Device)
+                        .err(),
+                    device
+                        .advise_buffer(&second, 0, 4, MemoryAdvice::ReadMostly)
+                        .err(),
+                    device.discard_buffer(&second, 0, 4).err(),
+                    device
+                        .discard_and_prefetch_buffer(&second, 0, 4, MemoryLocation::Host)
+                        .err(),
                     device
                         .submit_with_residency_sets(vec![], &[], &[], &[&set()])
                         .err(),
