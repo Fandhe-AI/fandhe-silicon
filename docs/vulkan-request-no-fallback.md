@@ -133,3 +133,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「組み合わせの検査の試験（1/3）」の `other_backends_with_graphics_or_cpu_only_are_invalid_combinations` の行の入力の背後実装 | `Metal`・`Cuda`・`Dx12Compute`・`Gl` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_request_combinations` |
+
+## 今の値の補い（base 61531d3a）
+
+上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「完了の条件の確かめ（3/3）」の表の 3 の行の `shared_and_imported_are_unsupported` | `imported_is_unsupported`。`Shared` は検査を通る（[vulkan-device-ownership](vulkan-device-ownership.md)） | `grep -n '^fn imported_is_unsupported' crates/contract/tests/backend_vulkan_request.rs` |
+| 同じ表の 4 の行の、`backend_vulkan_fault.rs` の受け手 | `a_shared_request_passes_the_checks_and_reaches_the_injected_failure` が加わった | `grep -n '^fn ' crates/contract/tests/backend_vulkan_fault.rs` |

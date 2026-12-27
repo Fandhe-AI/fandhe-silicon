@@ -471,6 +471,10 @@ name = "backend_vulkan_device"
 required-features = ["backend-vulkan"]
 
 [[test]]
+name = "backend_vulkan_shared"
+required-features = ["backend-vulkan", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_shader_arith"
 required-features = ["backend-vulkan", "vulkan-shader-arith"]
 

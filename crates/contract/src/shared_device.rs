@@ -1,10 +1,12 @@
-//! `Shared` の要求に同じ device を返すための部品（TASK-172 のポインタ）。
+//! `Shared` の要求に同じ device を返すための部品（TASK-172・TASK-171 のポインタ）。
 //!
 //! 同じスレッドの要求が使い回す device の表 `SharedTable` と、1 つの device を分け合う値 `SharedDevice` を持つ。
 //! 下位の API は呼ばず、`unsafe` を持たない。どの背後実装の device かは型の引数で決まる。
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+#[cfg(any(test, feature = "backend-vulkan"))]
+use std::thread::LocalKey;
 
 use fandhe_silicon_core::adapter::{FeatureLevel, FeatureLevelSupport};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -14,6 +16,8 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
 use fandhe_silicon_core::cuda_tile::TileEntry;
+#[cfg(any(test, feature = "backend-vulkan"))]
+use fandhe_silicon_core::device::DeviceRequest;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, Profile};
 use fandhe_silicon_core::error::CompletionStateEx;
 #[cfg(feature = "native-blocking-wait")]
@@ -75,6 +79,23 @@ impl<T> SharedTable<T> {
         }
         Ok(created)
     }
+}
+
+/// `req` の所有形態が `Shared` なら、呼んだスレッドの `table` から得た device を分け合う値を返す。
+///
+/// ほかの所有形態は `table` を読まず書かず、`create` で作った device を返す。要求は、呼ぶ側が先に照らしておく。
+#[cfg(any(test, feature = "backend-vulkan"))]
+pub(crate) fn share_or_create<D: Device, E>(
+    table: &'static LocalKey<SharedTable<D>>,
+    req: &DeviceRequest,
+    is_lost: impl FnOnce(&D) -> bool,
+    create: impl FnOnce() -> Result<D, E>,
+) -> Result<Box<dyn Device>, E> {
+    if !matches!(req.ownership, DeviceOwnership::Shared) {
+        return Ok(Box::new(create()?));
+    }
+    let shared = table.with(|table| table.get_or_create(req.profile, is_lost, create))?;
+    Ok(Box::new(SharedDevice::new(shared)))
 }
 
 /// `Shared` で返す device。同じ `D` への参照を持ち、どの口も中の device に委ねる。
@@ -246,6 +267,7 @@ impl<D: Device> Device for SharedDevice<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fandhe_silicon_core::device::NativeDeviceHandle;
     use std::cell::Cell;
 
     fn made(value: u32) -> impl FnOnce() -> Result<u32, &'static str> {
@@ -352,6 +374,7 @@ mod tests {
 
     /// 落とされた回数と `destroy` の回数を数える device。
     struct Counted {
+        generation: u64,
         ownership: DeviceOwnership,
         errors: ErrorRouter,
         limits: LimitsTable,
@@ -382,7 +405,7 @@ mod tests {
             &self.ownership
         }
         fn generation(&self) -> u64 {
-            1
+            self.generation
         }
         fn memory(&self) -> &dyn MemoryOps {
             unreachable!()
@@ -407,10 +430,10 @@ mod tests {
         }
     }
 
-    /// 分け合う 3 つと、落とされた回数・`destroy` の回数。
-    fn three() -> ([Box<dyn Device>; 3], Count, Count) {
-        let (dropped, destroyed) = (Count::default(), Count::default());
-        let inner = Rc::new(Counted {
+    /// `generation` の `Counted`。
+    fn counted(generation: u64, dropped: &Count, destroyed: &Count) -> Counted {
+        Counted {
+            generation,
             ownership: DeviceOwnership::Shared,
             errors: ErrorRouter::new(),
             limits: LimitsTable {
@@ -418,9 +441,15 @@ mod tests {
                 max_dispatch_dims: [1; 3],
                 max_texture_size: 1,
             },
-            dropped: Rc::clone(&dropped),
-            destroyed: Rc::clone(&destroyed),
-        });
+            dropped: Rc::clone(dropped),
+            destroyed: Rc::clone(destroyed),
+        }
+    }
+
+    /// 分け合う 3 つと、落とされた回数・`destroy` の回数。
+    fn three() -> ([Box<dyn Device>; 3], Count, Count) {
+        let (dropped, destroyed) = (Count::default(), Count::default());
+        let inner = Rc::new(counted(1, &dropped, &destroyed));
         let devices = [(); 3].map(|()| {
             let shared: Box<dyn Device> = Box::new(SharedDevice::new(Rc::clone(&inner)));
             shared
@@ -449,5 +478,78 @@ mod tests {
         drop(b);
         drop(c);
         assert_eq!((dropped.get(), destroyed.get()), (1, 0));
+    }
+
+    thread_local! {
+        static TABLE: SharedTable<Counted> = const { SharedTable::new() };
+        /// このスレッドで作った device の数。
+        static MADE: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// `TABLE` で要求を 1 回流し、返った device の世代を付けて返す。世代は、`first` に、このスレッドで先に作った数を足した値。
+    fn requested(
+        ownership: DeviceOwnership,
+        profile: Profile,
+        first: u64,
+        lost: bool,
+    ) -> (Box<dyn Device>, u64) {
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile,
+            ownership,
+        };
+        let device = share_or_create(
+            &TABLE,
+            &req,
+            |_| lost,
+            || {
+                let made = MADE.replace(MADE.get() + 1);
+                let unused = Count::default();
+                Ok::<_, ()>(counted(first + made, &unused, &unused))
+            },
+        );
+        let device = device.expect("made");
+        let generation = device.generation();
+        (device, generation)
+    }
+
+    /// 表を使うのは `Shared` だけで、ほかの所有形態は毎回作り、`Shared` の共有を変えない。
+    #[test]
+    fn only_shared_requests_use_the_table() {
+        let compute = Profile::ComputeOnly;
+        let (_own, before) = requested(DeviceOwnership::ProductIndependent, compute, 1, false);
+        let (_a, a) = requested(DeviceOwnership::Shared, compute, 1, false);
+        let (_own, between) = requested(DeviceOwnership::ProductIndependent, compute, 1, false);
+        let native = NativeDeviceHandle::new(0_u8);
+        let (_own, given) = requested(DeviceOwnership::Imported { native }, compute, 1, false);
+        let (_b, b) = requested(DeviceOwnership::Shared, compute, 1, false);
+        assert_eq!((before, a, between, given, b), (1, 2, 3, 4, 2));
+    }
+
+    /// `profile` が違う要求・ロストの後の要求・全部を手放した後の要求は、作り直す。
+    #[test]
+    fn a_shared_request_makes_a_device_when_none_can_be_shared() {
+        let shared = |profile, lost| requested(DeviceOwnership::Shared, profile, 1, lost);
+        let (a, first) = shared(Profile::ComputeOnly, false);
+        let (_graphics, graphics) = shared(Profile::Graphics, false);
+        let (b, replaced) = shared(Profile::ComputeOnly, true);
+        let (c, again) = shared(Profile::ComputeOnly, false);
+        assert_eq!((first, graphics, replaced, again), (1, 2, 3, 3));
+        drop((a, b, c));
+        assert_eq!(shared(Profile::ComputeOnly, false).1, 4);
+    }
+
+    /// 別のスレッドは別の表を使い、そのスレッドの中では分け合う。
+    #[test]
+    fn another_thread_uses_its_own_table() {
+        let here = requested(DeviceOwnership::Shared, Profile::ComputeOnly, 1, false);
+        let there = std::thread::spawn(|| {
+            let a = requested(DeviceOwnership::Shared, Profile::ComputeOnly, 100, false);
+            let b = requested(DeviceOwnership::Shared, Profile::ComputeOnly, 100, false);
+            (a.1, b.1)
+        });
+        assert_eq!(there.join().expect("the other thread"), (100, 100));
+        let again = requested(DeviceOwnership::Shared, Profile::ComputeOnly, 1, false);
+        assert_eq!((here.1, again.1), (1, 1));
     }
 }
