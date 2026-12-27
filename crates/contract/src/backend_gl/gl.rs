@@ -178,6 +178,7 @@ const GL_SIGNALED: i32 = 0x9119;
 /// 作った sync object の名前。null は持てず、扱いは `VertexArray` と同じ。
 ///
 /// GL の sync の名前はポインタの形をしている。Rust の側では先を読み書きせず、値も変えない。
+/// ドライバーが先を読みうるので、作った context の印にだけ渡す。ほかの context の印に渡すことは、型では防がない。
 /// `AtomicPtr` で持つのは、fence を持つ device をほかのスレッドへ渡せるようにするため。番地を出力に出さないよう、`Debug` は持たない。
 pub(super) struct SyncObject(AtomicPtr<c_void>);
 
@@ -746,9 +747,9 @@ impl<'c> Current<'c> {
         let status = match &self.calls {
             Calls::Driver(functions) => {
                 let mut status = 0;
-                // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` が得た、消していない名前で、
-                // 在る物でない名前はエラーになるだけ。数は 1 で、`status` は呼び出しの間だけ書かれる 1 つの `i32`。
-                // 書いた数の行き先は null でよい。
+                // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` がこの context で得た名前で
+                // （`SyncObject` の条件）、消す呼び出しは値で受けるので、まだ消していない。数は 1 で、`status` は呼び出しの
+                // 間だけ書かれる 1 つの `i32`。書いた数の行き先は null でよい。
                 unsafe {
                     (functions.0.get_synciv)(
                         object.name(),
@@ -776,8 +777,8 @@ impl<'c> Current<'c> {
     /// sync を消す。GPU が完了を知らせていない物も渡せる。
     pub(super) fn delete_sync(&self, object: SyncObject) {
         match &self.calls {
-            // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` が得た、消していない名前で、
-            // 値で受けたのでこの後は使われない。在る物でない名前はエラーになるだけ。
+            // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` がこの context で得た名前で
+            // （`SyncObject` の条件）、消す呼び出しはここだけなので、まだ消していない。値で受けたのでこの後は使われない。
             Calls::Driver(functions) => unsafe { (functions.0.delete_sync)(object.name()) },
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
