@@ -316,8 +316,8 @@ impl Functions {
     ///
     /// # Safety
     ///
-    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、
-    /// この値が在る間は読み込まれたままであること。
+    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`fence_sync`・`get_synciv`・`delete_sync` は
+    /// GL 3.2 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、この値が在る間は読み込まれたままであること。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         Self(pointers)
     }
