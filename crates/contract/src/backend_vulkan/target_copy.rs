@@ -1139,7 +1139,7 @@ mod device_tests {
         let kernel = increment(&d);
         let [a, b, c] = [(); 3].map(|()| guarded(&d, 32));
         let mut encoder = d.create_encoder();
-        // a = 画素、b = a + 1、c = b の後に、a を画素より後のクリアで消し、b の後ろ半分に中間のバッファから写す。
+        // a = 画素、b = a + 1、c = b の後に、a を画素より後のクリアで消し、b 全体（オフセット 0）へ画素を写す。
         assert_eq!(d.clear_buffer(&mut encoder, &a, 0, 32), Ok(()));
         assert_eq!(
             d.copy_target_to_buffer(&mut encoder, &target.color, &a, 0),
