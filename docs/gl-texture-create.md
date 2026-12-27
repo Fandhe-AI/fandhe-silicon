@@ -1,6 +1,6 @@
-# GL の背後実装のテクスチャの target と確保の方式・形式の対応表（TASK-2649・TASK-2650）
+# GL の背後実装のテクスチャの target と確保の方式・確保の呼び方・形式の対応表（TASK-2649・TASK-2650）
 
-GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、GL の形式の対応表を置く。
+GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、確保の呼び方、GL の形式の対応表を置く。
 対応は TASK-2649・TASK-2650（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -9,7 +9,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | ---- | ---- | -------- |
 | 選ぶ関数 | `crates/contract/src/backend_gl/texture.rs` の `choose_storage`。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
 | GL の呼び出し | 無い。`Current`（[gl-backend-skeleton](gl-backend-skeleton.md)）を受け取らない | 同ファイルの `use` と署名 |
-| 呼ぶ所 | 試験だけ。`Device::textures()` を持つ GL の device は無い | `grep -rn 'choose_storage' crates` |
+| 呼ぶ所 | `choose_storage` は同じファイルの `plan` と試験から、`plan` は試験だけから呼ぶ。`Device::textures()` を持つ GL の device は無い | `grep -rn -e 'choose_storage(' -e 'plan(' crates/contract/src/backend_gl` |
 | 前提 | `validate_texture_descriptor` が `Ok` を返した記述子に使う（[texture-descriptor-check](texture-descriptor-check.md)） | 同ファイル |
 | 試験 | `backend_gl::texture::tests` | 下のコマンド |
 
