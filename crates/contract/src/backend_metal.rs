@@ -122,7 +122,7 @@ use fandhe_silicon_core::compute_extension::{
     SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
     WORKGROUP_CLUSTER,
 };
-use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
+use fandhe_silicon_core::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY};
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
@@ -10401,9 +10401,29 @@ fn metal_residency_limit_of(
 
 /// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
+/// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
-    (feature == LABEL_DELIVERY).then_some(CUSTOM_PORT_AVAILABLE)
+    if feature == LABEL_DELIVERY {
+        Some(CUSTOM_PORT_AVAILABLE)
+    } else if feature == CAPTURE_REGION || feature == CAPTURE_DEVICE {
+        Some(CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        })
+    } else {
+        None
+    }
+}
+
+/// 投入の捕捉の 2 つの操作が返す値（TASK-1918 のポインタ）。出力先もロストも見ず、Metal の捕捉の API を呼ばない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn capture_unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: BackendKind::Metal,
+    }
 }
 
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
@@ -22102,6 +22122,7 @@ mod imp {
     use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
+    use fandhe_silicon_core::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
@@ -22862,6 +22883,13 @@ mod imp {
         #[cfg(feature = "artifact-inspection")]
         fn artifact_hooks(&self) -> Option<&dyn ArtifactHooks> {
             self.inner.artifact_hooks()
+        }
+
+        fn start_capture(
+            &self,
+            destination: &CaptureDestination,
+        ) -> Result<DeviceCapture, ContractError> {
+            self.inner.start_capture(destination)
         }
 
         fn poll_device(&self) -> CompletionStateEx {
@@ -27424,6 +27452,14 @@ mod imp {
             }
         }
 
+        /// いつも `Unsupported`。
+        fn start_capture(
+            &self,
+            _destination: &CaptureDestination,
+        ) -> Result<DeviceCapture, ContractError> {
+            Err(super::capture_unsupported("start_capture"))
+        }
+
         /// ロスト済みなら `Lost`。でなければ、呼んだ時点で回収していない投入の印を写し、番号の小さい順に `poll_ex_state` を当てて
         /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
         ///
@@ -27707,6 +27743,14 @@ mod imp {
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
             self.open.set_label(encoder.__backend_id(), label)
+        }
+
+        /// いつも `Unsupported`。
+        fn begin_capture(
+            &self,
+            _destination: &CaptureDestination,
+        ) -> Result<CaptureRegion, ContractError> {
+            Err(super::capture_unsupported("begin_capture"))
         }
 
         /// 投入の GPU 側の開始・終了時刻（秒）。読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。
@@ -53355,6 +53399,36 @@ mod precheck_tests {
             metal_debug_query(FeatureId("cap:DEBUG_MARKER_DELIVERY")),
             None
         );
+    }
+
+    #[test]
+    fn captures_are_unsupported_with_a_reason_for_every_capture() {
+        let snapshot = MetalCapabilitySnapshot {
+            apple_family: None,
+            bc_texture_compression: false,
+            msl_version: None,
+        };
+        for captured in [None, Some(&snapshot)] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
+                assert_eq!(
+                    metal_capability_with_ledger(captured, None, feature),
+                    CapabilityQuery {
+                        level: CapabilityLevel::Unsupported,
+                        unsupported_reason: Some(UnsupportedReason::NotSupported),
+                        evidence: None,
+                    }
+                );
+            }
+        }
+        for op in ["begin_capture", "start_capture"] {
+            assert_eq!(
+                capture_unsupported(op),
+                ContractError::Unsupported {
+                    op,
+                    backend: BackendKind::Metal
+                }
+            );
+        }
     }
 
     #[test]
