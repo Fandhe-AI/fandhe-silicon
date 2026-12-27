@@ -92,7 +92,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | 試験 | device | 照らすこと |
 | ---- | ------ | ---------- |
 | `every_outside_access_is_compared_and_every_loop_is_bounded` | 触らない | 2 つの変換の出力で、実行時の添字を使う行が全部、その添字を個数に照らす `if` の中にあり、3 つの繰り返しが残りの回数の上限を持つ |
-| `the_marks_and_zero_differ_from_the_bound_words` | 触らない | 入力と参照に印の語が無く、入力に 0 が無い |
+| `the_marks_and_zero_differ_from_the_bound_words` | 触らない | どのバッファと参照にも印の語が無く、番号 0 の入力に 0 が無い |
 | `device_tests::wgsl_compute` の `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 要る | 出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
 
 - 投入は `outside` の並びの順で、合わなければ次を流さない。前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
