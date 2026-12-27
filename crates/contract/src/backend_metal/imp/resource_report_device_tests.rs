@@ -454,14 +454,6 @@ fn releasing_the_cache_leaves_deferred_releases() {
     assert_eq!(device.memory_report().held().in_use_bytes(), 0);
 }
 
-// TASK-1814 のポインタ。
-#[test]
-#[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn placed_allocations_are_refused() {
-    let device = new_device();
-    crate::placement_support::assert_placement_is_refused(&device, BACKEND);
-}
-
 /// 期待は、試験が別に読んだ `hasUnifiedMemory` から作る。捕捉の失敗では、統合メモリかだけが分からなくなる。
 // TASK-1814 のポインタ。
 #[test]

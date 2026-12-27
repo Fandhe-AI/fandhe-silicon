@@ -60,17 +60,32 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `is_write_combined` | `CpuVisible`・`Unified` で確保したバッファの、write-combined の指定を返す。ほかのバッファは `InvalidArgument` |
 | `prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲についての求め。扱う実装は無く、どれも `Unsupported` を返す |
 
-`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。
+`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。通った指定は、続けて `allocate` と同じ使用量の上限（`set_memory_limit`）に照らし、超えれば保留の回収・再利用・確保の前に `AllocationFailed` を返す。上限の照らしが見る増分は、同じ大きさ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。
 
-扱わない実装（下の表）は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。
+置き場つきの確保を扱わない実装は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。背後実装ごとの扱いは次の表。
 
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
-| Metal・Vulkan・CUDA・GL | `Unsupported` | `Unsupported` |
+| Metal | `CpuVisible` と、統合メモリの device の `Unified`。ほかは `Unsupported` | `Unsupported` |
+| Vulkan・CUDA・GL | `Unsupported` | `Unsupported` |
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
 
 `MemoryOps` を実装する側は 6 つの method を足す。扱わない実装は `Unsupported` を返す。
+
+## Metal の確保
+
+`crates/contract/src/backend_metal.rs` の `BufferClass`・`issue_buffer`。
+
+| 指定 | Metal の確保 |
+| ---- | ------------ |
+| `CpuVisible`・`Unified` | shared の storage |
+| write-combined | 上に加えて、CPU のキャッシュの指定を write-combined にする |
+
+- 統合メモリでない device の `Unified` は `Unsupported`。統合メモリかが分からない（能力の捕捉に失敗した）ときは `BackendFailure`
+- 解放したバッファは、大きさ・置き場・write-combined の指定がすべて同じ確保だけが使い回す。置き場を指定しない `allocate` の確保とも分ける
+- 拒否は、解放の保留の回収・再利用の一覧からの取り出し・Metal の確保より前に返す
+- device を失った後は、置き場つきの確保・`is_write_combined`・ほかの 4 つの操作とも `DeviceLost`
 
 ## 試験
 
@@ -80,10 +95,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
-| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | Metal・Vulkan・CUDA が使う返しのマクロの 6 つの操作が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
-| 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA・Metal の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
+| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal が使うのは、中身を移す・助言する・捨てる 4 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
+| 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |
+| `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
+| `backend_metal.rs` の `pool_growth_counts_another_class_as_new_memory` | 使用量の上限の照らしに渡す増分が、同じ鍵の空きがあるときだけ 0 になること（device に触らない） |
+| `backend_metal.rs` の `pool_reuses_only_the_same_class`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵と、置き場の照らし（device に触らない） |
+| `crates/contract/src/backend_metal/imp/placement_device_tests.rs` | Metal の確保（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方
@@ -92,5 +111,6 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-core --test memory_placement
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test placed_allocation_stub
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib placement_support
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored placement_device_tests
 cargo test -p fandhe-silicon-core --all-features --test strict_gate
 ```
