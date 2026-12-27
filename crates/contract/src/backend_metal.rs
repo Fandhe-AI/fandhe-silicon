@@ -62,6 +62,7 @@
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
+//! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
@@ -77,7 +78,7 @@
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
-//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
+//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で行い、待ちのスレッドは持たない。
 //! device の `Drop` は、開いている記録先の記録を投入せずに捨て、投入済みの列を全部待ってから、残りの完了の callback を呼び、欄を解放する（TASK-189 のポインタ）。
 //! `Device::destroy` を上書きし、完了の callback を `Cancelled`（先にロストしていれば `Lost`）で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
 //! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
@@ -97,6 +98,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
+use crate::transient_region::TransientRange;
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
@@ -10239,6 +10241,52 @@ fn residency_sets_available(snapshot: Option<&MetalCapabilitySnapshot>) -> bool 
     metal_evaluate(&RESIDENCY_SET_RULE, snapshot).level == CapabilityLevel::S2
 }
 
+/// 常駐の 4 つの鍵の値。ほかの鍵は `None`。
+///
+/// 集合と合計の上限は `RESIDENCY_SET_RULE`、優先度と、メモリを追い出してよいという指定は捕捉した値を読まずに `NoApi`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_residency_query(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    feature: FeatureId,
+) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::memory::{
+        PAGEABLE_DEVICE_MEMORY, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+    };
+    let rule = if feature == RESIDENCY_SET || feature == RESIDENCY_LIMIT {
+        &RESIDENCY_SET_RULE
+    } else if feature == RESIDENCY_PRIORITY || feature == PAGEABLE_DEVICE_MEMORY {
+        &MetalRule::NoApi
+    } else {
+        return None;
+    };
+    Some(metal_evaluate(rule, snapshot))
+}
+
+/// 1 つの投入に付けられる常駐の集合の数の鍵の値。ほかの鍵は `None`。
+///
+/// 使える device では固定の数、使えなければ `NotSupported`、捕捉に失敗した device では `capture_failed`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_residency_limit_of(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    key: ValueKey,
+) -> Option<LimitValueQuery> {
+    use fandhe_silicon_core::limit_value::XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER;
+    if key != XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER {
+        return None;
+    }
+    let query = metal_evaluate(&RESIDENCY_SET_RULE, snapshot);
+    Some(match (query.level, query.unsupported_reason) {
+        (_, Some(reason)) => LimitValueQuery::unsupported(reason, query.evidence),
+        (CapabilityLevel::S0, None) => LimitValueQuery::capture_failed(),
+        _ => LimitValueQuery::with_value(
+            CapabilityLevel::S1,
+            Some(CapabilityEvidence::StaticVendorTable),
+            LimitValue::Integer(u64::from(residency::MAX_SETS_PER_SUBMISSION)),
+        )
+        .unwrap_or(LimitValueQuery::capture_failed()),
+    })
+}
+
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
 /// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
 #[cfg(feature = "graphics")]
@@ -10286,6 +10334,7 @@ fn metal_texture_kind_query(
 /// `metal_pipeline_compile_info_query` の値を、表を引かずに返す。
 /// 範囲外のアクセスの 5 つの鍵（TASK-1590）も鍵の一覧の外にあり、捕捉の値・probe によらず
 /// `metal_out_of_bounds_query` の値を、表を引かずに返す。
+/// 常駐の 4 つの鍵（TASK-1824）も鍵の一覧の外にあり、`metal_residency_query` の値を、表を引かずに返す。
 /// 描画先の用途などのテクスチャの 3 つの鍵も鍵の一覧の外にあり、feature `graphics` のビルドでは
 /// `metal_texture_kind_query` の値を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
@@ -10314,6 +10363,9 @@ fn metal_capability_of(
         return q;
     }
     if let Some(q) = metal_out_of_bounds_query(feature) {
+        return q;
+    }
+    if let Some(q) = metal_residency_query(snapshot, feature) {
         return q;
     }
     if feature == API_INSTANCE_FROM_CORE {
@@ -13818,6 +13870,80 @@ mod residency_rule_tests {
             );
         }
         assert!(!residency_sets_available(None));
+    }
+
+    fn snapshot(apple_family: Option<u8>) -> MetalCapabilitySnapshot {
+        MetalCapabilitySnapshot {
+            apple_family,
+            bc_texture_compression: false,
+            msl_version: Some((3, 2)),
+        }
+    }
+
+    /// 4 つの鍵の答え。捕捉の失敗は集合と上限だけ `S0` になる。
+    #[test]
+    fn the_four_keys_follow_the_rule() {
+        use fandhe_silicon_core::memory::{
+            PAGEABLE_DEVICE_MEMORY, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+        };
+        let query = |level, unsupported_reason, evidence| CapabilityQuery {
+            level,
+            unsupported_reason,
+            evidence,
+        };
+        let runtime = Some(CapabilityEvidence::RuntimeApi);
+        let refused = CapabilityLevel::Unsupported;
+        for key in [RESIDENCY_SET, RESIDENCY_LIMIT] {
+            assert_eq!(
+                metal_capability_of(Some(&snapshot(Some(6))), key),
+                query(CapabilityLevel::S2, None, runtime)
+            );
+            assert_eq!(
+                metal_capability_of(Some(&snapshot(Some(5))), key),
+                query(refused, Some(UnsupportedReason::NotSupported), runtime)
+            );
+            assert_eq!(
+                metal_capability_of(None, key),
+                query(CapabilityLevel::S0, None, None)
+            );
+        }
+        for key in [RESIDENCY_PRIORITY, PAGEABLE_DEVICE_MEMORY] {
+            for captured in [None, Some(&snapshot(Some(9)))] {
+                assert_eq!(
+                    metal_capability_of(captured, key),
+                    query(refused, Some(UnsupportedReason::NoApi), None)
+                );
+            }
+        }
+    }
+
+    /// 投入に付けられる数の答え。queue の鍵には答えを持たない。
+    #[test]
+    fn the_set_count_per_submission_follows_the_rule() {
+        use fandhe_silicon_core::limit_value::{
+            XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER, XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
+        };
+        let key = XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER;
+        let available = metal_residency_limit_of(Some(&snapshot(Some(6))), key).unwrap();
+        assert_eq!(available.value(), Some(LimitValue::Integer(32)));
+        assert_eq!(available.level(), CapabilityLevel::S1);
+        let refused = metal_residency_limit_of(Some(&snapshot(Some(5))), key).unwrap();
+        assert_eq!(refused.value(), None);
+        assert_eq!(
+            refused.unsupported_reason(),
+            Some(UnsupportedReason::NotSupported)
+        );
+        assert_eq!(
+            metal_residency_limit_of(None, key),
+            Some(LimitValueQuery::capture_failed())
+        );
+        assert_eq!(
+            metal_residency_limit_of(
+                Some(&snapshot(Some(6))),
+                XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE
+            ),
+            None
+        );
     }
 }
 
@@ -21352,15 +21478,17 @@ enum BufferOrigin {
     /// 呼び出し元から取り込んだ。
     #[cfg_attr(not(feature = "native-handles"), allow(dead_code))]
     Imported,
+    /// `allocate_transient` が領域の中に置いた。場所は、解放を受け付けた時点で解放待ちに進める。
+    Transient(TransientRange),
 }
 
 /// 表から外したバッファの手放し方。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`）。
+    /// 0 埋めして再利用の一覧へ回す（`free`）。一時資源は、0 埋めして領域の空きへ戻す。
     Pool,
-    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源は、`Pool` と同じく領域の空きへ戻す。
     Native,
 }
 
@@ -21374,6 +21502,8 @@ enum RetireDisposition {
     ZeroAndPool,
     /// ゼロ化せず、ネイティブの資源を手放す。
     DropNative,
+    /// ゼロ化して、領域の中の場所を空きへ戻す。領域のメモリは残るので、`destroy` でもゼロ化する。
+    ZeroAndReturnPlace,
 }
 
 /// 出どころと手放し方から、表から外すときの扱いを決める。
@@ -21383,6 +21513,7 @@ fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition
         (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
         (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
         (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
+        (BufferOrigin::Transient(_), _) => RetireDisposition::ZeroAndReturnPlace,
     }
 }
 
@@ -21678,6 +21809,17 @@ mod native_buffer_tests {
                 "{origin:?} {to:?}"
             );
         }
+        // 一時資源は `destroy` でも 0 で埋めてから場所を戻す。
+        let mut regions = crate::transient_region::TransientRegions::new(128);
+        regions.add(1, ()).expect("add");
+        for to in [To::Pool, To::Native] {
+            let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
+            assert_eq!(
+                retire_disposition(&O::Transient(range), to),
+                D::ZeroAndReturnPlace,
+                "{to:?}"
+            );
+        }
     }
 
     // TASK-198 のポインタ。
@@ -21834,6 +21976,7 @@ mod imp {
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
+    use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
@@ -23962,7 +24105,8 @@ mod imp {
         in_flight: InFlightUses,
         /// 確保のときに受けた用途。読み書きの用途の検査はこの値で判定する。
         usage: BufferUsage,
-        /// 確保のときに `newBufferWithLength_options` へ渡した長さ（`allocate` が受けた `byte_len`）。
+        /// 確保のときに Metal の確保 API へ渡した長さ（`allocate`・`allocate_transient` が受けた `byte_len`）。
+        /// API は `newBufferWithLength_options` で、領域に置いた一時資源は `newBufferWithLength_options_offset`。
         /// 再利用の一覧は同じ長さの項目だけを返すので、再利用しても値は変わらない。
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
@@ -23983,14 +24127,16 @@ mod imp {
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し、`Native` ならゼロ化せずネイティブの資源を手放す。
-        /// device の Drop ではゼロ化せずに落とす。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
         /// `allocate` が Metal に作らせて、まだ手放していないバッファの台帳。鍵は `BufferEntry::slot`。
-        /// 取り込んだバッファは入れない。
+        /// 取り込んだバッファは入れない。一時資源の領域は、領域ごとに払い出した slot を鍵にして 1 つずつ入れる。
         blocks: BlockLedger,
+        /// 一時資源を置く領域の一覧。空きに戻るのは、使った投入が終わって 0 で埋め終えた場所だけ。
+        regions: TransientRegions<transient_heap::Heap>,
     }
 
     /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写しと、
@@ -25562,7 +25708,8 @@ mod imp {
         /// - エラー: 記録したバッファや問合せの組が無効か、写しの元の描画先が破棄されていれば、command buffer も通し番号も作らずに拒む。
         /// - 順序: command buffer 1 つに記録の順で積む。使う各バッファと組と写しの元の描画先への通し番号の登録、
         ///   0 で埋めた描画先の中身の印は、確定の前に行う。
-        /// - 錠の順: バッファの表 -> 問合せの組の表 -> 描画先の表（描画先からの写しがあるときだけ）-> パイプラインの表 -> 投入済みの表
+        /// - 常駐: `residency_sets` は付ける集合の表の識別子。表に無い集合と、付けられる数を超える列は、何も積む前に拒む。
+        /// - 錠の順: バッファの表 -> 問合せの組の表 -> 描画先の表（描画先からの写しがあるときだけ）-> 常駐の集合の表（付けるときだけ）-> パイプラインの表 -> 投入済みの表
         ///   -> 門（`fault-injection`）-> `commit_hold`。
         ///   `sample_anchor` の錠は葉で、ほかの錠より前に取る。製品の経路では、確定していない command buffer を溜めない
         ///   （錠の中の `commandBuffer()` が戻らなくなる）。
@@ -25570,6 +25717,7 @@ mod imp {
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
+            residency_sets: &[u64],
         ) -> Result<SubmitToken, ContractError> {
             // 前の投入の CPU の解決が残ったまま確定しない。待つのは、この投入と同じ標本の入れ物か解決先に触れる解決だけ。
             // 錠の前に待ち、後から挟まった分は `commit_records_inner` が錠の中で見つけて、ここから待ち直させる。
@@ -25584,7 +25732,13 @@ mod imp {
                 let retry = std::cell::Cell::new(false);
                 // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
                 let result = autoreleasepool(|_| {
-                    self.commit_records_inner(generation, &mut records, &touch, &retry)
+                    self.commit_records_inner(
+                        generation,
+                        &mut records,
+                        &touch,
+                        &retry,
+                        residency_sets,
+                    )
                 });
                 if !retry.get() {
                     return result;
@@ -25601,6 +25755,7 @@ mod imp {
             records: &mut Vec<Vec<RecordSegment>>,
             touch: &ResolveTouch,
             retry: &std::cell::Cell<bool>,
+            residency_sets: &[u64],
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
             // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
@@ -25652,6 +25807,12 @@ mod imp {
                 targets
                     .as_ref()
                     .is_some_and(|table| table.map.contains_key(&id))
+            };
+            // 付ける集合の照らしから確定まで、集合の表の錠を放さない（間に解放と集合の確定を入れない）。
+            let mut residency = (!residency_sets.is_empty()).then(|| self.lock_residency());
+            let attached = match &residency {
+                Some(table) => table.attach(residency_sets)?,
+                None => Vec::new(),
             };
             for segment in records.iter().flatten() {
                 match segment {
@@ -25796,6 +25957,7 @@ mod imp {
                 drop(buffers);
                 // 通知先が問合せの組の操作や poll を呼んでも錠を取り直せるよう、ここで放す。
                 drop(sets);
+                drop(residency);
                 #[cfg(feature = "graphics")]
                 drop(targets);
                 self.check_not_lost()?;
@@ -25821,6 +25983,12 @@ mod imp {
                         backend: BACKEND,
                         detail: "commandBuffer returned None".into(),
                     })?;
+            // 付けるのは常駐だけで、投入が使うバッファは上の照らしと符号器への束縛で決まる。
+            if let Some(table) = &residency {
+                for set in attached.iter().filter_map(|id| table.native(*id)) {
+                    buffer.useResidencySet(set);
+                }
+            }
             // 門が仕込まれていれば、どの encoder よりも前に門の待ちを積む。仕込みは確定の後に外す。
             #[cfg(feature = "fault-injection")]
             let mut gate = self.lock_gate();
@@ -25983,6 +26151,13 @@ mod imp {
                     subs.is_finished(used, |group| self.group_state_settled(group))
                 });
             }
+            if let Some(table) = residency.as_mut() {
+                for id in attached {
+                    table.add_use(id, sequence, |used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    });
+                }
+            }
             // 確定した投入で標本を取った添字を、組の表に残す。後の投入の解決が、この添字を解決する。
             for (id, index) in written_in_submission {
                 if let Some(entry) = sets.map.get_mut(&id) {
@@ -26039,6 +26214,7 @@ mod imp {
                     pending: PendingReleases::new(),
                     resolves: ResolveLedger::new(),
                     blocks: BlockLedger::default(),
+                    regions: TransientRegions::new(transient_heap::REGION_BYTES),
                 }),
                 sample_anchor: Mutex::new(None),
                 residency: Mutex::new(ResidencySets::new()),
@@ -26149,7 +26325,7 @@ mod imp {
         ///
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
-        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
+        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で呼ぶ駆動点。本体は `drive_table_with`。
         /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
@@ -26403,6 +26579,7 @@ mod imp {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
                 super::RetireDisposition::DropNative => self.drop_native(entry),
+                super::RetireDisposition::ZeroAndReturnPlace => self.retire_transient(entry),
             }
         }
 
@@ -26462,8 +26639,9 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
+        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`allocate_transient`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
         /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
@@ -26671,6 +26849,7 @@ mod imp {
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
                     // 返すので、`allocation_len` は `length()` を超えない。取り込んだバッファは、登録の前に
                     // `check_native_buffer` が shared であることと `length()` が `allocation_len` と等しいことを照らす。
+                    // 一時資源のバッファは、shared のヒープの中に `allocation_len` を渡して置いたもので、同じことが成り立つ。
                     // よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
@@ -26914,21 +27093,29 @@ mod imp {
 
         /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
-        /// ただし 1 組のスレッドの上限の 4 つの鍵は、表に行が無くても `metal_workgroup_limit_of` の答え。
+        /// ただし 1 組のスレッドの上限の 4 つの鍵は、表に行が無くても `metal_workgroup_limit_of` の答え、
+        /// 投入に付けられる常駐の集合の数の鍵は `metal_residency_limit_of` の答え。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             if let Some(q) = super::metal_workgroup_limit_of(
                 self.capabilities.as_ref(),
                 self.workgroup_size,
                 super::ValueKey(feature.0),
-            ) {
+            )
+            .or_else(|| {
+                super::metal_residency_limit_of(
+                    self.capabilities.as_ref(),
+                    super::ValueKey(feature.0),
+                )
+            }) {
                 return q.query();
             }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
         }
 
-        /// 1 組のスレッドの上限の 4 つに値を返す。ほかの鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
+        /// 1 組のスレッドの上限の 4 つと、投入に付けられる常駐の集合の数に値を返す。ほかの鍵は `UNLISTED_LIMIT_VALUE_QUERY`。
         fn query_value(&self, key: super::ValueKey) -> super::LimitValueQuery {
             super::metal_workgroup_limit_of(self.capabilities.as_ref(), self.workgroup_size, key)
+                .or_else(|| super::metal_residency_limit_of(self.capabilities.as_ref(), key))
                 .unwrap_or(super::UNLISTED_LIMIT_VALUE_QUERY)
         }
 
@@ -27026,7 +27213,7 @@ mod imp {
             let mut live: Vec<(u64, u64, u64)> = buffers
                 .map
                 .iter()
-                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
+                .map(|(id, entry)| (*id, entry.block(), entry.allocation_len))
                 .collect();
             live.sort_unstable();
             let live = live.into_iter().map(|(_, slot, len)| (slot, len));
@@ -27237,7 +27424,7 @@ mod imp {
             precheck_submit(wait)?;
             let records = self.open.claim(&[commands.__backend_id()])?;
             commands.__backend_disarm_closer();
-            self.commit_records(generation, records)
+            self.commit_records(generation, records, &[])
         }
 
         /// 複数の記録先を 1 回で投入し、1 つの印を返す。
@@ -27250,25 +27437,18 @@ mod imp {
         /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
             &self,
-            mut commands: Vec<CommandEncoder>,
+            commands: Vec<CommandEncoder>,
             after: &[SubmitToken],
             wait: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
-            self.check_not_lost()?;
-            // 駆動は利用者の callback を呼ぶので、再入のロストで世代が動き得る。
-            // `after` の照合と印の払い出しには、駆動の後に読んだ同じ値を使う。
-            let generation = self.drive_and_generation();
-            self.check_not_lost()?;
-            self.release_finished();
-            precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
-            let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
-            let records = self.open.claim(&ids)?;
-            for command in &mut commands {
-                command.__backend_disarm_closer();
-            }
-            self.commit_records(generation, records)
+            self.submit_records(commands, after, wait, &[])
         }
 
+        /// 集合を付けて投入する。集合の列が空なら `submit_many` と同じ。
+        ///
+        /// 使えない device は `Unsupported`。`submit_many` の `wait` までの照らしの次に、集合の device（`DeviceMismatch`）と
+        /// 世代（`InvalidArgument`）、記録先の所属、集合が表に在るか（`InvalidArgument`）、数（`CapacityExceeded`）の順に照らす。
+        /// 検査に当たると何も投入しない。付いた集合は、投入が終わるまで、解放しても背後に残る。
         fn submit_with_residency_sets(
             &self,
             commands: Vec<CommandEncoder>,
@@ -27279,11 +27459,8 @@ mod imp {
             if residency_sets.is_empty() {
                 return self.submit_many(commands, after, wait);
             }
-            self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "submit_with_residency_sets",
-                backend: BACKEND,
-            })
+            self.check_residency("submit_with_residency_sets")?;
+            self.submit_records(commands, after, wait, residency_sets)
         }
 
         /// 列の全部が完了なら `Complete`、どれかが `Error` なら `Lost`、他は `Pending`。
@@ -27322,7 +27499,7 @@ mod imp {
         /// 終端の状態（`Complete` か `Lost`）で `callback` をちょうど 1 回呼ぶ。`Pending` は渡さない。待たず、ブロックしない。
         ///
         /// 別 device の印・世代違いの印・表に無い番号・回収済みの番号は、登録の呼び出しの中でその場で呼ぶ。
-        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の
+        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の
         /// どれかの中で終端になったと分かった時に、その呼び出しを行ったスレッドで呼ぶ（待ちのスレッドも完了ハンドラも使わない）。
         /// 登録は回収せず、ほかの登録済みの callback も呼ばない。callback は錠の外で呼ぶ。
         ///
@@ -27332,7 +27509,7 @@ mod imp {
         /// 呼ばれるには駆動する呼び出しを続ける必要がある。駆動しなければ、`MetalDevice` を落とすまで残る
         /// （落とすときに、その列の完了を待ってから 1 回呼ぶ。待ちに上限は無い）。
         ///
-        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`poll`・`wait_blocking`）から伝わる。
+        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`allocate_transient`・`poll`・`wait_blocking`）から伝わる。
         /// そのとき `submit` 系に渡した `CommandEncoder` は閉じられて戻らず、`wait_blocking` は結果を返さずに巻き戻る。
         /// 登録の呼び出しの中でその場で呼んだ callback の panic は、`on_complete` 自身から伝わる。
         /// その場で呼ぶときも錠の外で呼ぶので、表の錠は毒化せず、そのあとも登録・駆動を続けられる。
@@ -27800,11 +27977,11 @@ mod imp {
         validate_allocation_size(byte_len, max_buffer_bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。`upload` とゼロ化が共有する。
+    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。呼び出し元は `upload` だけ。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。
-    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を、
-    /// ゼロ化は表から外して所有している項目を渡す。共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
+    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を渡す。
+    /// 共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
     fn write_range(
         entry: &mut BufferEntry,
         offset: u64,
@@ -27813,7 +27990,7 @@ mod imp {
         write_buffer_bytes(&entry.buffer, offset, bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range` と、投入の完了の後の CPU の解決が共有する。
+    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range`・`zero_buffer` と、投入の完了の後の CPU の解決が共有する。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。非公開。
     fn write_buffer_bytes(
@@ -27833,11 +28010,13 @@ mod imp {
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
             // 取り込んだバッファは、登録の前に `check_native_buffer` が shared であることと `length()` の一致を照らしている。
-            // 呼び出し元は 3 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
+            // 呼び出し元は 4 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
             // GPU の読み書きと重ならないことを、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
             // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
             // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
-            // 表から外して単独で所有した項目に対して行う。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
+            // 表から外して単独で所有した項目に対して行う。一時資源のバッファは、同じヒープのほかのバッファと場所が重ならない
+            // （空きの場所だけを `TransientRegions` が渡し、0 で埋め終えるまで空きに戻さない）。領域を作るときのゼロ化は、
+            // まだ誰にも渡していないヒープに置いたバッファに書く。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
             // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
             // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
             // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
@@ -27855,7 +28034,12 @@ mod imp {
 
     /// `entry` のバッファの全バイトを 0 にする。
     fn zero_fill(entry: &mut BufferEntry) -> Result<(), ContractError> {
-        let total = u64::try_from(entry.buffer.length())
+        zero_buffer(&entry.buffer)
+    }
+
+    /// `buffer` の全バイトを 0 にする。まだ誰にも渡していないか、表から外して使った投入が終わったバッファだけを渡す。
+    fn zero_buffer(buffer: &MetalBuffer) -> Result<(), ContractError> {
+        let total = u64::try_from(buffer.length())
             .map_err(|_| ContractError::InvalidArgument("buffer length does not fit u64".into()))?;
         let mut offset: u64 = 0;
         while offset < total {
@@ -27863,7 +28047,7 @@ mod imp {
             let step = remaining.min(ZEROS.len() as u64);
             // `step` は `ZEROS.len()` 以下なので usize に収まる。
             let chunk = &ZEROS[..usize::try_from(step).unwrap_or(ZEROS.len())];
-            write_range(entry, offset, chunk)?;
+            write_buffer_bytes(buffer, offset, chunk)?;
             offset += step;
         }
         Ok(())
@@ -31338,16 +31522,13 @@ mod imp {
             ))
         }
 
-        /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+        /// 一時資源を確保する。領域に置くか、ふつうの確保で作るかは `allocate_transient_buffer` が決める。
         fn allocate_transient(
             &self,
-            _byte_len: u64,
-            _usage: BufferUsage,
+            byte_len: u64,
+            usage: BufferUsage,
         ) -> Result<BufferHandle, ContractError> {
-            Err(ContractError::Unsupported {
-                op: "allocate_transient",
-                backend: BACKEND,
-            })
+            self.allocate_transient_buffer(byte_len, usage)
         }
 
         /// `bytes` を `dst` の `dst_offset` から書き込む。範囲の検査に当たると、バッファの内容を変えずに返す。
@@ -31403,7 +31584,7 @@ mod imp {
         /// 呼んだ時点の検査（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途・範囲）に当たるとき、
         /// 長さ 0 のとき、使った投入が全部終わっているときは、その場で `callback` を呼ぶ。
         /// 終わっていない投入があるバッファは登録して戻り、その投入が終わった後の駆動
-        /// （`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
+        /// （`submit`・`submit_many`・`allocate`・`allocate_transient`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
         /// 待った投入が失敗なら内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
         fn download_async(
             &self,
@@ -31510,6 +31691,7 @@ mod imp {
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは device の Drop まで保持される（合計の上限は 64 MiB）。
+        /// 一時資源は再利用の一覧へ回さず、0 で埋めて領域の空きへ戻す（埋められなかった場所は二度と渡さない）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
         /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で
@@ -31519,6 +31701,7 @@ mod imp {
         }
 
         /// 明示の破棄。表から外し、再利用の一覧へ回さず 0 埋めもせずにネイティブの資源を手放す。
+        /// 一時資源は領域のメモリが残るので、`free` と同じく 0 で埋めて領域の空きへ戻す。
         ///
         /// 使った投入が終わっていなければ待たず拒まず、回収の点で手放す。
         /// 別の device・表に無い識別子・世代違いのハンドルは何もしない。読み戻しの待ちの扱いは `free` と同じ。
@@ -31721,6 +31904,33 @@ mod imp {
             self.let_go(entry, to);
         }
 
+        /// `submit_many`・`submit_with_residency_sets` の共通の本体。
+        fn submit_records(
+            &self,
+            mut commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            self.check_not_lost()?;
+            // 駆動は利用者の callback を呼ぶので、再入のロストで世代が動き得る。
+            // `after` の照合と印の払い出しには、駆動の後に読んだ同じ値を使う。
+            let generation = self.drive_and_generation();
+            self.check_not_lost()?;
+            self.release_finished();
+            precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
+            let sets = residency_sets
+                .iter()
+                .map(|set| self.residency_set_id(set))
+                .collect::<Result<Vec<u64>, ContractError>>()?;
+            let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+            let records = self.open.claim(&ids)?;
+            for command in &mut commands {
+                command.__backend_disarm_closer();
+            }
+            self.commit_records(generation, records, &sets)
+        }
+
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
         fn release_buffer(&self, buffer: BufferHandle, to: ReleaseTo) {
             if buffer.__backend_device_id() != self.id {
@@ -31738,6 +31948,10 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
+                // 一時資源の場所は、ここから 0 で埋め終えるまで次へ渡らない。
+                if let BufferOrigin::Transient(range) = entry.origin {
+                    entry.origin = BufferOrigin::Transient(buffers.regions.release(range));
+                }
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
                 if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
@@ -31775,6 +31989,11 @@ mod imp {
     mod indirect_dispatch_device_tests;
     #[cfg(test)]
     mod resource_report_device_tests;
+
+    mod transient_heap;
+
+    #[cfg(test)]
+    mod transient_heap_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]
@@ -35950,7 +36169,7 @@ mod imp {
                 let sequence = next_sequence();
 
                 let retry = std::cell::Cell::new(false);
-                let r = device.commit_records_inner(generation, &mut records, &touch, &retry);
+                let r = device.commit_records_inner(generation, &mut records, &touch, &retry, &[]);
                 assert!(retry.get());
                 assert!(r.is_err(), "{r:?}");
                 assert_eq!(next_sequence(), sequence);
@@ -35958,7 +36177,7 @@ mod imp {
 
                 device.settle_unsettled_resolves(Some(&touch));
                 retry.set(false);
-                let r = device.commit_records_inner(generation, &mut records, &touch, &retry);
+                let r = device.commit_records_inner(generation, &mut records, &touch, &retry, &[]);
                 assert!(!retry.get());
                 let token = r.expect("commit");
                 assert!(records.is_empty());
@@ -46121,6 +46340,163 @@ mod imp {
                 device.set_residency_limit(None),
                 unsupported("set_residency_limit")
             );
+            assert_eq!(
+                device
+                    .submit_with_residency_sets(vec![device.create_encoder()], &[], &[], &[&set])
+                    .map(drop),
+                unsupported("submit_with_residency_sets")
+            );
+        }
+
+        /// `src` の全体を `dst` へ写す記録を 1 つ持つ列。
+        fn copy(
+            device: &MetalDevice,
+            src: &BufferHandle,
+            dst: &BufferHandle,
+        ) -> Vec<CommandEncoder> {
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            vec![enc]
+        }
+
+        /// 門で止めた投入の間に、付けた集合からバッファを外して確定し、集合も解放する。
+        /// 写しの結果は変わらず、背後の集合は投入が終わった後の回収で手放される。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn changing_and_releasing_an_attached_set_keeps_the_running_copy() {
+            let device = new_device();
+            let (src, dst) = (buffer(&device), buffer(&device));
+            let bytes: Vec<u8> = (0..LEN as u8).collect();
+            device.upload(&src, 0, &bytes).expect("upload");
+            let set = set_with(&device, &[&src, &dst]);
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let token = device
+                .submit_with_residency_sets(copy(&device, &src, &dst), &[], &[], &[&set])
+                .expect("submit");
+            device.residency_set_remove(&set, &src).expect("remove");
+            device.residency_set_remove(&set, &dst).expect("remove");
+            device.residency_set_commit(&set).expect("commit");
+            assert_eq!(count(&device, &set), 0);
+            device.release_residency_set(set);
+            assert_eq!(device.lock_residency().released_len(), 1);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert_eq!(device.lock_residency().released_len(), 1);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.lock_residency().released_len(), 0);
+            assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(bytes));
+        }
+
+        /// 合計の上限を今の合計に下げても、集合に入れていないバッファを使う投入は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_limit_does_not_apply_to_the_buffers_of_a_submission() {
+            let device = new_device();
+            let (src, dst) = (buffer(&device), buffer(&device));
+            device.upload(&src, 0, &[7; LEN as usize]).expect("upload");
+            let set = set_with(&device, &[]);
+            assert_eq!(device.set_residency_limit(Some(0)), Ok(()));
+            let token = device
+                .submit_with_residency_sets(copy(&device, &src, &dst), &[], &[], &[&set])
+                .expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN),
+                Ok(vec![7; LEN as usize])
+            );
+        }
+
+        /// 32 の集合は付き、同じ集合は 1 つに数え、33 は断られて投入の数が増えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_submission_takes_32_sets_and_refuses_33() {
+            let device = new_device();
+            let own = buffer(&device);
+            let sets: Vec<ResidencySetHandle> =
+                (0..33).map(|_| set_with(&device, &[&own])).collect();
+            let mut attached: Vec<&ResidencySetHandle> = sets[..32].iter().collect();
+            attached.push(&sets[0]);
+            let submit = |sets: &[&ResidencySetHandle]| {
+                device.submit_with_residency_sets(vec![device.create_encoder()], &[], &[], sets)
+            };
+            let token = submit(&attached).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            let before = device.test_submitted_count();
+            attached.push(&sets[32]);
+            assert_eq!(
+                submit(&attached),
+                Err(ContractError::CapacityExceeded {
+                    op: "submit_with_residency_sets",
+                    backend: BACKEND,
+                    capacity: 32,
+                })
+            );
+            assert_eq!(device.test_submitted_count(), before);
+        }
+
+        /// 別の device・表に無い・世代違いの集合と、ロストの後の投入は断られ、投入の数が増えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_submission_with_a_bad_set_enqueues_nothing() {
+            let (device, other) = (new_device(), new_device());
+            let set = set_with(&device, &[]);
+            let foreign = set_with(&other, &[]);
+            let (generation, id) = (set.__backend_generation(), set.__backend_id());
+            let unknown = ResidencySetHandle::__backend_new(generation, id + 1, device.id);
+            let stale = ResidencySetHandle::__backend_new(generation + 1, id, device.id);
+            let submit = |sets: &[&ResidencySetHandle]| {
+                device.submit_with_residency_sets(vec![device.create_encoder()], &[], &[], sets)
+            };
+            let before = device.test_submitted_count();
+            assert_eq!(
+                submit(&[&set, &foreign]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert!(is_invalid(&submit(&[&set, &unknown])));
+            assert!(is_invalid(&submit(&[&set, &stale])));
+            assert_eq!(
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown)
+                ),
+                Ok(())
+            );
+            let lost = Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            });
+            assert_eq!(submit(&[&set]), lost);
+            assert_eq!(submit(&[]), lost);
+            assert_eq!(device.test_submitted_count(), before);
+        }
+
+        /// 使える device の鍵の答えと、投入に付けられる数。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_queries_answer_the_keys() {
+            use fandhe_silicon_core::limit_value::XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER;
+            use fandhe_silicon_core::memory::{
+                PAGEABLE_DEVICE_MEMORY, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+            };
+            let device = new_device();
+            for (key, level) in [
+                (RESIDENCY_SET, CapabilityLevel::S2),
+                (RESIDENCY_LIMIT, CapabilityLevel::S2),
+                (RESIDENCY_PRIORITY, CapabilityLevel::Unsupported),
+                (PAGEABLE_DEVICE_MEMORY, CapabilityLevel::Unsupported),
+            ] {
+                assert_eq!(device.query(key), level, "{key:?}");
+                assert_eq!(device.query_ex(key).level, level, "{key:?}");
+            }
+            let key = XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER;
+            let limit = Capabilities::query_value(&device, key);
+            assert_eq!(
+                limit.value(),
+                Some(fandhe_silicon_core::limit_value::LimitValue::Integer(32))
+            );
+            assert_eq!(device.query_ex(FeatureId(key.0)), limit.query());
         }
     }
 
@@ -47134,9 +47510,12 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn an_unreclaimed_failure_is_a_runtime_error_once() {
             let d = new_device();
+            // 投入は、終わっている先頭を回収する。1 つ目が 2 つ目の投入より先に終わらないように、門で止めてから積む。
+            put(&d, HookFault::ArmGate);
             put(&d, HookFault::RuntimeError("injected".into()));
             submit_empty(&d);
             let last = submit_empty(&d);
+            put(&d, HookFault::OpenGate);
             settle(&d, last.sequence);
             assert_eq!(d.poll_device(), CompletionStateEx::RuntimeError);
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);

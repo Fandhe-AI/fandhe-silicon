@@ -6,8 +6,8 @@
 //! `dispatch` 系・束縛の検査などは本モジュールの範囲の外。
 
 use super::{
-    Binding, CheckedBindings, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
-    ThreadgroupMemory,
+    Binding, CheckedBindings, ConstantBinding, DispatchOptions, ImportedSemaphoreHandle,
+    PipelineHandle, ThreadgroupMemory,
 };
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::launch_attributes::LaunchAttributes;
@@ -287,6 +287,7 @@ impl Drop for CommandEncoder {
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
 /// `dispatch_indirect_ex` は `UnsupportedExtensionDefault` を返し、
 /// `set_encoder_label` は `UnsupportedExtensionDefault` を返し、
+/// `dispatch_with_options`・`dispatch_checked_with_options`・`dispatch_prechecked_with_options` は `UnsupportedExtensionDefault` を返し、
 /// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
 /// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
 /// `submit_many`・`submit_with_residency_sets`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
@@ -859,6 +860,91 @@ pub trait CommandQueue {
     ) -> Result<(), ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "dispatch_threads_ex",
+        })
+    }
+
+    /// 指定を添えて dispatch を記録する。引数は `dispatch_ex` と同じ並びで、最後に指定を取る。
+    ///
+    /// 既定の本体は、何も添えない指定でも、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "dispatch_with_options" }` を返す。`dispatch_ex` へは渡さず、記録先は変わらない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue, DispatchOptions, PipelineHandle};
+    /// fn record(queue: &dyn CommandQueue, encoder: &mut CommandEncoder, pipeline: &PipelineHandle)
+    ///     -> Result<(), ContractError> {
+    ///     let options = DispatchOptions::new();
+    ///     queue.dispatch_with_options(encoder, pipeline, &[], &[], [1, 1, 1], [1, 1, 1], &[], &options)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_with_options(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _pipeline: &PipelineHandle,
+        _bindings: &[Binding<'_>],
+        _consts: &[ConstantBinding<'_>],
+        _dispatch_dims: [u32; 3],
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+        _options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "dispatch_with_options",
+        })
+    }
+
+    /// 指定を添えた `dispatch_checked`。引数は `dispatch_checked` と同じ並びで、最後に指定を取る。
+    ///
+    /// 既定の本体は、何も添えない指定でも、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "dispatch_checked_with_options" }` を返す。`dispatch_checked` へは渡さず、記録先は変わらない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_checked_with_options(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _pipeline: &PipelineHandle,
+        _bindings: &[Binding<'_>],
+        _consts: &[ConstantBinding<'_>],
+        _declared: &[super::OperandSpec<'_>],
+        _dispatch_dims: [u32; 3],
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+        _options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "dispatch_checked_with_options",
+        })
+    }
+
+    /// 指定を添えた `dispatch_prechecked`。引数は `dispatch_prechecked` と同じ並びで、最後に指定を取る。
+    ///
+    /// 既定の本体は、何も添えない指定でも、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "dispatch_prechecked_with_options" }` を返す。`dispatch_prechecked` へは渡さず、記録先は変わらない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    fn dispatch_prechecked_with_options(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _checked: &CheckedBindings<'_>,
+        _dispatch_dims: [u32; 3],
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+        _options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "dispatch_prechecked_with_options",
         })
     }
 }
