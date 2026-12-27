@@ -74,4 +74,42 @@ device に触らない試験（`backend_vulkan::target_copy::tests`）:
 
 0 で埋めるパスの列は `backend_vulkan::render_submit::tests` の `a_zero_fill_clears_to_zero_and_ends_ready_for_a_copy`、埋めるパスと番号付けの位置は `crates/contract/tests/backend_vulkan_render_pipeline_gate.rs` の `target_copy_fills_come_first_and_marks_come_after_the_submission`、中間のバッファを破棄する 3 か所は同じファイルの `staging_buffers_are_destroyed_on_every_path` が見る。
 
-device の要る試験は、[vulkan-render-submit.md](vulkan-render-submit.md) の `recorded_draws_complete_and_mark_what_they_use` と `a_failed_queue_submit_marks_nothing` が、書いた投入の番号も見る。
+描画の投入が付ける番号は、device の要る試験の、[vulkan-render-submit.md](vulkan-render-submit.md) の `recorded_draws_complete_and_mark_what_they_use` と `a_failed_queue_submit_marks_nothing` が見る。
+
+## device の要る試験
+
+`backend_vulkan::target_copy::device_tests`。feature `native-blocking-wait` と `fault-injection` も要る。どの試験も、写したバッファを `download_blocking` で読み、全部のバイトを比べる。三角形を描いた画像と、深度なしの入口の既定の色だけは、期待との差を 1 まで許す（フラグメントシェーダーの緑の 0.5 は、8 bit では 127 と 128 の間になる）。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-blocking-wait,fault-injection --lib backend_vulkan::target_copy::device_tests -- --ignored --test-threads=1
+```
+
+写し:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_copy_takes_effect_only_after_its_submission_completes` | 1280×720。記録だけでは投入の数もバッファも変わらず、投入の完了の後に描いた画素が入る |
+| `every_offset_width_and_format_writes_exactly_the_pixels` | 色の 3 形式、幅 5・61・64、9 通りの `dst_offset`。範囲の前と後ろは変わらない。整列しない `dst_offset` だけが中間のバッファを作る |
+| `direct_and_staged_copies_agree_for_a_drawn_image` | 描いた画像を 2 つの写し方で読んで、同じ並びになる |
+| `an_unwritten_target_reads_zero_and_the_submission_order_decides` | 書いた投入の無い描画先は 0。記録した順ではなく投入した順。後の描画は先の写しを変えない |
+| `a_target_whose_writer_failed_reads_zero` | 書いた投入の待ちが失敗した描画先は 0 で、描き直せば描いた画素になる |
+| `copies_run_in_order_with_other_transfers_and_dispatches` | クリア・写し・dispatch・コピーが記録した順に効き、次の投入の dispatch も写しの結果を読む |
+| `a_copied_buffer_can_feed_the_next_draw` | 写したバッファを次の投入の描画が頂点として読み、その後の写しの上書きは描画に効かない |
+| `rejected_copies_leave_the_encoder_unchanged` | 拒否の値と順。拒否は記録先を変えず、通った写しだけが投入される |
+| `resources_released_before_the_submission_are_rejected` | 投入の前に手放した描画先と写し先の拒否。中間のバッファを残さず、番号を使わない |
+| `resources_in_use_are_released_after_the_submission` | 門で止めた写しの描画先・写し先・中間のバッファの解放を、投入が終わるまで遅らせる。数え方 |
+| `dropping_the_device_releases_a_staging_buffer_in_use` | 中間のバッファを持ったままの device の破棄 |
+| `staging_buffers_count_toward_the_allocation_limit` | 確保の数の上限に当たれば `AllocationFailed` で、何も投入せず、作り終えた分も残さない |
+| `a_failed_queue_submit_marks_nothing` | 下位の投入の失敗は、使った番号も書いた番号も付けず、中間のバッファを残さない |
+| `after_a_simulated_loss_a_copy_returns_device_lost` | 模擬のロストの後は、引数を照らす前に `DeviceLost` |
+
+描画の画素（[vulkan-render-submit.md](vulkan-render-submit.md) の投入の結果を、写しで読む）:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_plain_draw_paints_the_covered_pixels_over_the_default_clear` | 深度なしの入口の既定の消去の色と、`draw` が覆った画素。clip 空間の y の上向きが画像の上になる |
+| `the_depth_configuration_decides_which_draws_are_visible` | 深度つきの入口の消去の色と、深度の消去の値と比較の 6 組で描画が見えるか |
+| `the_vertex_constants_transform_the_positions` | `draw_ex` の 64 バイトの定数が、列優先の行列として頂点の位置に掛かる |
+
+- 固定のフラグメントシェーダーは 1 色だけを塗るので、深度の書き込みの有無が画素に出る形は無い。書き込みの有無の値は [vulkan-render-submit.md](vulkan-render-submit.md) の device に触らない試験が見る
+- layout・バリア・整列の値は、device に触らない試験が見る。検証レイヤーは使っていない
