@@ -1,0 +1,62 @@
+# GL の背後実装の fence（TASK-2692）
+
+GL の背後実装の、完了した値と、待っている sync の一覧を持つ部品（fence）の所在と、模擬で確かめた動きを置く。
+対応は TASK-2692（private spec 側の記録に従う。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 値と一覧 | `crates/contract/src/backend_gl/fence.rs` の `Fence`。完了した値と、値の小さい順の待っている sync の一覧を持つ。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
+| sync の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_sync`・`sync_signaled`・`delete_sync`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
+| GL との関係 | `fence.rs` は、作成・状態・使用中か・削除を、呼ぶ側が渡す関数で受ける | 同ファイルの署名 |
+| 呼ぶ所 | `fence.rs` と `gl.rs` の外に、呼ぶ所は無い | `git grep -nE 'fence::\|Fence(::\|<)\|\.create_sync\(' -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/fence.rs' ':!crates/contract/src/backend_gl/gl.rs'` の出力が空 |
+| 試験 | `backend_gl::fence::tests` と `backend_gl::gl::tests` | 下のコマンド |
+
+## 値と一覧の動き（`backend_gl::fence::tests`）
+
+| 操作 | 動き | 試験 |
+| ---- | ---- | ---- |
+| 作る（`new`） | 完了した値は 0、一覧は空 | `a_new_fence_is_at_zero_with_nothing_pending` |
+| signal する（`signal`） | 渡された関数で sync を作り、値とともに一覧へ足す。作る関数の失敗はそのまま返し、一覧は変えない | `a_signal_adds_one_pending_sync`・`a_failed_creation_is_returned_and_adds_nothing` |
+| 増えない値の signal | 前に signal した値と完了した値より大きくなければ、作る関数を呼ばずに `InvalidArgument` | `a_value_that_does_not_grow_is_rejected_before_creating_a_sync` |
+| 値を問い合わせる（`latest`） | 古い順に確かめ、最初の完了していない sync で止める。完了した値は保ち、小さくならない | `a_query_stops_at_the_first_sync_that_is_not_signaled`・`a_query_keeps_the_completed_value` |
+| 保守する（`maintain`） | 完了した値を進め、その値以下の sync を削除の関数へ渡す。使用中の sync は残す | `maintenance_deletes_only_completed_syncs`・`maintenance_keeps_a_sync_in_use_until_it_is_released` |
+| 共有の参照の保守（`maintain_shared`） | ほかに参照がある sync は消さず、参照が無くなった後の保守で消す | `a_sync_that_a_waiter_holds_is_not_deleted` |
+| 破棄する（`destroy`） | 一覧の sync を全部、削除の関数へ渡す | `destroying_deletes_every_pending_sync` |
+| 共有の参照の破棄（`destroy_shared`） | ほかに参照がある sync は、削除の関数へ渡さない。ほかは渡す | `destroying_leaves_a_sync_that_a_waiter_holds` |
+
+## sync の呼び出し（`backend_gl::gl::tests`）
+
+| 操作 | 動き | 試験 |
+| ---- | ---- | ---- |
+| 作る（`create_sync`） | `glFenceSync` に `GL_SYNC_GPU_COMMANDS_COMPLETE` と旗 0 を渡す | `driver_syncs_pass_their_names` |
+| 作れない | 返った名前が null なら `None` | `a_null_sync_is_no_object` |
+| 状態を読む（`sync_signaled`） | `glGetSynciv` の値が `GL_SIGNALED` のときだけ真。値が書かれなければ偽 | `a_sync_is_signaled_only_when_the_driver_says_so` |
+| 消す（`delete_sync`） | `glDeleteSync` に名前を渡す | `driver_syncs_pass_their_names` |
+| スレッドの間で渡す | `SyncObject` は `Send` かつ `Sync` | `a_sync_can_move_between_threads` |
+| 模擬: 作る呼び出しへの失敗の差し込み | null と同じに扱う（`None`） | `simulated_syncs_are_logged_with_their_names` |
+| 模擬: 状態の読みへの失敗の差し込み | 偽を返す | 同上 |
+| 模擬の記録 | 呼び出しを、名前とともに順に記録する | 同上 |
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::fence` と、同じ組の `--lib backend_gl::gl`。
+
+試験は模擬の関数だけを使う。本物の GL の context での結果は、この頁に無い。
+
+## 完了の条件の確かめ（TASK-2692 の 3/3）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `562a459a22dc2f56b786ba61326756e2c4fe919b`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/3 の squash と PR | `git merge-base --is-ancestor 5385fbac <時点のコミット>` | `5385fbac`（#23204）。終了コード 0 |
+| 2 | 2/3 の squash と PR | `git merge-base --is-ancestor 47e680d3 <時点のコミット>` | `47e680d3`（#23301）。終了コード 0 |
+| 3 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 305 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 4 | 動きの 2 つの表の試験（手元） | 表の試験の名前と、この頁のコマンド 2 本の出力にある試験の名前との照らし | 表の 16 個がすべてあり、ok。2 本はどちらも終了コード 0（`backend_gl::fence` は 11 passed、`backend_gl::gl` は 24 passed。0 failed） |
+| 5 | main の push の CI | `gh run view 52117198703` と `git merge-base --is-ancestor 47e680d3 fb67c5e93e89c03eae0f82223ba26ed26aab9778` | run `52117198703`（headSha `fb67c5e93e89c03eae0f82223ba26ed26aab9778`）は completed / success。祖先の確かめは終了コード 0 |
+
+## 関連
+
+- [gl-backend-skeleton](gl-backend-skeleton.md)
+- [gl-device](gl-device.md)
