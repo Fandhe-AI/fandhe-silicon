@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
-use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle};
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
+};
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 use super::super::gl::{MissingFunction, Renderbuffer, Texture};
 use super::super::texture::{Fill, Plan, Support, images, plan};
@@ -18,17 +21,29 @@ const OP: &str = "create_texture";
 /// テクスチャの識別子の源。
 static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
+fn next_id() -> Result<u64, ContractError> {
+    take_next(&NEXT_TEXTURE_ID).ok_or_else(|| ContractError::BackendFailure {
+        op: OP,
+        backend: BACKEND,
+        detail: "texture id space is exhausted".to_owned(),
+    })
+}
+
 /// テクスチャを表す GL の物。
 enum Name {
     Texture(Texture),
     Renderbuffer(Renderbuffer),
+    /// context の既定の framebuffer。GL の名前は 0 で、この device の物ではない。
+    DefaultFramebuffer,
 }
 
 impl Name {
+    /// 消す。既定の framebuffer では何もしない。
     fn delete(self, gl: &Current<'_>) {
         match self {
             Self::Texture(name) => gl.delete_texture(name),
             Self::Renderbuffer(name) => gl.delete_renderbuffer(name),
+            Self::DefaultFramebuffer => {}
         }
     }
 }
@@ -66,7 +81,7 @@ impl Textures {
     }
 }
 
-/// GL に在るテクスチャと renderbuffer の数。公開の計数器には載せない。
+/// テクスチャと renderbuffer と、既定の framebuffer を表す値の数。公開の計数器には載せない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TextureCounts {
     /// 発行済み。
@@ -156,11 +171,7 @@ impl GlDevice {
     ) -> Result<TextureHandle, ContractError> {
         self.check_not_lost()?;
         let plan = plan(desc, self.texture_support)?;
-        let id = take_next(&NEXT_TEXTURE_ID).ok_or_else(|| ContractError::BackendFailure {
-            op: OP,
-            backend: BACKEND,
-            detail: "texture id space is exhausted".to_owned(),
-        })?;
+        let id = next_id()?;
 
         let gl = self.enter()?;
         self.delete_doomed(&gl);
@@ -181,6 +192,26 @@ impl GlDevice {
             None => return Err(self.allocation_failure(OP, &errors)),
         };
         Ok(self.issue_texture(id, name, desc))
+    }
+
+    /// context の既定の framebuffer を表すテクスチャを作る。GL は呼ばない。
+    ///
+    /// - 戻り値: mip も層も 1 で、幅と高さが 0 の 2 次元のテクスチャ。用途は描画先だけ。本当の大きさは GL の側が決める。
+    /// - `format`: 既定の framebuffer の形式。合っているかは照らさない。
+    pub(super) fn create_default_framebuffer(
+        &self,
+        format: TextureFormat,
+    ) -> Result<TextureHandle, ContractError> {
+        self.check_not_lost()?;
+        let size = TextureExtent {
+            width: 0,
+            height: 0,
+            depth_or_array_layers: 1,
+        };
+        let usage = TextureUsage::RENDER_ATTACHMENT;
+        let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
+        let id = next_id()?;
+        Ok(self.issue_texture(id, Name::DefaultFramebuffer, &desc))
     }
 
     /// 表に入れて、ハンドルを作る。
@@ -212,7 +243,7 @@ impl GlDevice {
         self.flush_doomed();
     }
 
-    /// GL に在るテクスチャの数。
+    /// テクスチャの数。
     pub(super) fn texture_counts(&self) -> TextureCounts {
         let textures = self.lock_textures();
         TextureCounts {
@@ -227,10 +258,7 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
-    use fandhe_silicon_core::texture::{
-        TEXTURE_MULTISAMPLE, TextureDimension, TextureExtent, TextureUsage,
-    };
-    use fandhe_silicon_core::texture_format::TextureFormat;
+    use fandhe_silicon_core::texture::TEXTURE_MULTISAMPLE;
 
     use super::super::super::checks::{Row, assert_calls};
     use super::super::super::context::MarkSource;
@@ -699,6 +727,51 @@ mod tests {
         let (result, calls) = fixture.during(|| device.create_texture(&plain()));
         result.unwrap();
         assert!(!read(&calls));
+    }
+
+    // GL-212・GL-198
+    #[test]
+    fn the_default_framebuffer_is_an_empty_texture_that_gl_never_deletes() {
+        let fixture = Fixture::new(ES30, 1, Simulation::new(), &[]);
+        let device = fixture.open();
+        let format = TextureFormat::Bgra8Unorm;
+        let (handle, calls) = fixture.during(|| device.create_default_framebuffer(format).unwrap());
+        assert_calls(&calls, &[]);
+        assert_eq!((handle.width(), handle.height()), (0, 0));
+        assert_eq!(handle.depth_or_array_layers(), 1);
+        assert_eq!((handle.mip_level_count(), handle.sample_count()), (1, 1));
+        assert_eq!(
+            (handle.format(), handle.usage(), handle.dimension()),
+            (format, ATTACHMENT, TextureDimension::D2)
+        );
+        assert_eq!(counts(&device), [1, 0]);
+
+        let ((), calls) = fixture.during(|| device.destroy_texture(&handle));
+        assert_calls(&calls, &[MARK]);
+        assert_eq!(counts(&device), [0, 0]);
+
+        // 残したまま device を落としても、消すのは device の物だけ。
+        device.create_default_framebuffer(format).unwrap();
+        let ((), calls) = fixture.during(|| drop(device));
+        let deleted: Vec<&str> = calls.iter().map(|logged| logged.call.function()).collect();
+        assert_eq!(
+            deleted[1..],
+            [
+                "glDeleteFramebuffers",
+                "glDeleteFramebuffers",
+                "glDeleteBuffers",
+                "glDeleteVertexArrays"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lost_device_has_no_default_framebuffer() {
+        let fixture = Fixture::new(ES30, 1, Simulation::new(), &[]);
+        let device = fixture.open();
+        let error = device.lose();
+        let format = TextureFormat::Rgba8Unorm;
+        assert_eq!(device.create_default_framebuffer(format).err(), Some(error));
     }
 
     #[test]
