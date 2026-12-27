@@ -124,6 +124,10 @@ pub(super) struct VertexArray(NonZeroU32);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Buffer(NonZeroU32);
 
+/// context が持たない GL の関数を要した。GL は呼んでいない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MissingFunction;
+
 /// `glBufferData` で入れる中身。
 enum Contents<'a> {
     /// この写し。
@@ -488,18 +492,23 @@ impl<'c> Current<'c> {
 
     /// `target` に束縛したバッファに `size` バイトを確保する。中身は決まらない。確保の失敗は `error` にだけ出る。
     ///
-    /// `Allocation::Storage` は `has_buffer_storage` が真のときだけ渡す。偽なら panic する。
-    pub(super) fn allocate_buffer(&self, target: Target, size: i32, allocation: Allocation) {
+    /// `Allocation::Storage` を渡したのに `has_buffer_storage` が偽なら、GL を呼ばずに `Err` を返す。
+    pub(super) fn allocate_buffer(
+        &self,
+        target: Target,
+        size: i32,
+        allocation: Allocation,
+    ) -> Result<(), MissingFunction> {
         let flags = match allocation {
             Allocation::Storage { flags } => flags,
             Allocation::Data { usage } => {
-                return self.buffer_data(target, Contents::Undefined(size), usage as u32);
+                self.buffer_data(target, Contents::Undefined(size), usage as u32);
+                return Ok(());
             }
         };
         match &self.calls {
             Calls::Driver(functions) => {
-                let storage = functions.0.buffer_storage;
-                let storage = storage.expect("the caller checked has_buffer_storage");
+                let storage = functions.0.buffer_storage.ok_or(MissingFunction)?;
                 let size = isize::try_from(size).expect("a GL size fits in isize");
                 // SAFETY: context は current（`Current::new` の条件）。中身のポインタは null で、GL は読まない。
                 // 受けない大きさと旗はエラーになるだけ。
@@ -514,6 +523,7 @@ impl<'c> Current<'c> {
                 simulated_call(simulation, GlCall::BufferStorage, args);
             }
         }
+        Ok(())
     }
 
     /// `target` に束縛したバッファの中身を作り直す。
@@ -1122,9 +1132,10 @@ mod tests {
         assert!(gl.has_buffer_storage());
         gl.bind_buffer(Target::Array, Some(&buffer));
         let storage = Allocation::Storage { flags: 0x0141 };
-        gl.allocate_buffer(Target::Array, i32::MAX, storage);
+        assert_eq!(gl.allocate_buffer(Target::Array, i32::MAX, storage), Ok(()));
         let usage = DataUsage::StreamRead;
-        gl.allocate_buffer(Target::ElementArray, 7, Allocation::Data { usage });
+        let data = Allocation::Data { usage };
+        assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
         gl.copy_to_buffer(Target::ElementArray, 4, 3);
         gl.bind_buffer(Target::Array, None);
         assert_eq!(
@@ -1140,12 +1151,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the caller checked has_buffer_storage")]
-    fn a_missing_storage_function_is_not_called() {
+    fn a_missing_storage_function_is_an_error_and_calls_no_gl_function() {
         let functions = functions_with(None);
         let gl = driver(&functions);
         assert!(!gl.has_buffer_storage());
-        gl.allocate_buffer(Target::Array, 4, Allocation::Storage { flags: 0 });
+        let storage = Allocation::Storage { flags: 0 };
+        assert_eq!(
+            gl.allocate_buffer(Target::Array, 4, storage),
+            Err(MissingFunction)
+        );
+        assert!(RECEIVED.take().is_empty());
     }
 
     #[test]
