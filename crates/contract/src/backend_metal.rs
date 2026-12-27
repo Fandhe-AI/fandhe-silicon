@@ -27070,6 +27070,7 @@ mod imp {
         /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
         ///
         /// 錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の callback は `poll_ex` と同じ点で呼ぶ。
+        /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
         /// 失敗で終わった投入は、回収していない間だけ `RuntimeError` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
         fn poll_device(&self) -> CompletionStateEx {
             let tokens = self.unfinished_tokens();
@@ -27084,7 +27085,7 @@ mod imp {
                 };
             }
             fandhe_silicon_core::execution::fold_device_poll(
-                tokens.into_iter().map(|token| self.poll_ex(token)),
+                tokens.into_iter().map(|token| self.poll_ex_state(token)),
             )
         }
 
@@ -27092,6 +27093,7 @@ mod imp {
         /// 待つ間は錠を持たない。
         ///
         /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
+        /// `Ok` を返しても、解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
         #[cfg(feature = "native-blocking-wait")]
         fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
             let tokens = self.unfinished_tokens();
@@ -27101,7 +27103,7 @@ mod imp {
                 return self.drive_without_tokens();
             }
             fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
-                self.wait_blocking(*token, remaining)
+                self.wait_outcome(*token, remaining)
             })
         }
 
