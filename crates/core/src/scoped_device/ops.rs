@@ -345,6 +345,19 @@ impl ComputeOps for ScopedDevice {
         )
     }
 
+    fn pipeline_max_threads(&self, pipeline: &PipelineHandle) -> Result<u32, ContractError> {
+        let fields = self.fields(|| vec![("pipeline", pipeline.__backend_id())]);
+        self.run(
+            "compute.pipeline_max_threads",
+            fields,
+            |d| match d.compute() {
+                Some(ops) => ops.pipeline_max_threads(pipeline),
+                None => Err(self.unsupported("pipeline_max_threads")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
     fn build_parallelism(&self) -> NonZeroU32 {
         match self.inner.compute() {
             Some(ops) => ops.build_parallelism(),

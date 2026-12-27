@@ -129,7 +129,7 @@ fn statistic_values_compare_by_variant_and_value() {
     assert_ne!(Bool(true), U64(1));
 }
 
-/// 必須の 3 つだけを実装し、呼ばれた回数を数える。
+/// 必須の 4 つだけを実装し、呼ばれた回数を数える。
 struct RequiredOnly {
     calls: Cell<u32>,
 }
@@ -157,6 +157,13 @@ impl ComputeOps for RequiredOnly {
     ) -> Result<PipelineExtensionValues, ContractError> {
         self.calls.set(self.calls.get() + 1);
         Ok(PipelineExtensionValues::new())
+    }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
     }
 }
 

@@ -836,4 +836,29 @@ pub trait CommandQueue {
             threadgroup_memory,
         )
     }
+
+    /// スレッドの総数を渡して dispatch を記録する。引数は `dispatch_ex` と同じ並びで、`dispatch_dims` の所に
+    /// グループの数ではなくスレッドの総数を取る。
+    ///
+    /// 既定の本体は引数を読まずに `UnsupportedExtensionDefault { op: "dispatch_threads_ex" }` を返す。記録先は変わらない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_threads_ex(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _pipeline: &PipelineHandle,
+        _bindings: &[Binding<'_>],
+        _consts: &[ConstantBinding<'_>],
+        _threads_per_grid: [u32; 3],
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "dispatch_threads_ex",
+        })
+    }
 }

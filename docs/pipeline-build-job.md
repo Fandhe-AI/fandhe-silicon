@@ -102,7 +102,7 @@ cargo test -p fandhe-silicon-core --test pipeline_build_job
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `default_bodies_refuse_and_report_one` | 必須の 3 つだけの実装で、開始は `UnsupportedExtensionDefault`、並列の数は 1。作成は呼ばれない |
+| `default_bodies_refuse_and_report_one` | 必須の 4 つだけの実装で、開始は `UnsupportedExtensionDefault`、並列の数は 1。作成は呼ばれない |
 | `all_outcomes_are_reachable_through_dyn` | `dyn ComputeOps` から開始した仕事の `run` が、完了・`Failed`・`Cancelled(Requested)`・`Cancelled(DeviceLost)` を返す |
 | `sync_and_started_creation_report_the_same_error` | 同期の作成の `Err(e)` と、開始した仕事の `Failed(e)` が同じ値 |
 | `starting_on_a_lost_device_fails` | ロストした device の開始は `Err(DeviceLost)`。仕事は組まれない |

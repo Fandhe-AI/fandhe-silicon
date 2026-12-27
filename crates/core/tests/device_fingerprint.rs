@@ -107,6 +107,13 @@ impl ComputeOps for KeyOnly {
         })
     }
 
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: BackendKind::Vulkan,
+        })
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
