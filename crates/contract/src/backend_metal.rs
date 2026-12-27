@@ -3489,6 +3489,19 @@ impl<G> SizePool<G> {
         None
     }
 
+    /// 全部を（長さ、slot、バッファ）で取り出す。再利用の回数は変えない。
+    fn drain(&mut self) -> Vec<(u64, u64, G)> {
+        self.entries = 0;
+        self.bytes = 0;
+        std::mem::take(&mut self.by_len)
+            .into_iter()
+            .flat_map(|(byte_len, list)| {
+                list.into_iter()
+                    .map(move |PooledSlot { slot, buffer }| (byte_len, slot, buffer))
+            })
+            .collect()
+    }
+
     /// 同じ `byte_len` のバッファがあるか。取り出さず、数えも変えない。
     fn contains(&self, byte_len: u64) -> bool {
         self.by_len.contains_key(&byte_len)
@@ -31950,13 +31963,25 @@ mod imp {
             Ok(())
         }
 
-        /// 手放しを扱わない。
+        /// 一覧にあるのは、使った投入が全部終わって 0 で埋め終えたバッファだけなので、待たずに手放せる。
         fn release_cached_memory(&self) -> Result<u64, ContractError> {
             self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "release_cached_memory",
-                backend: BACKEND,
-            })
+            let drained = self.lock_buffers().pool.drain();
+            let mut released = 0_u64;
+            // Metal のバッファの解放は錠の外で終え、台帳からは後で外す。
+            let slots: Vec<u64> = drained
+                .into_iter()
+                .map(|(byte_len, slot, buffer)| {
+                    drop(buffer);
+                    released = released.saturating_add(byte_len);
+                    slot
+                })
+                .collect();
+            let mut buffers = self.lock_buffers();
+            for slot in slots {
+                buffers.blocks.record_returned(&self.counts, slot);
+            }
+            Ok(released)
         }
 
         /// 出来事を受けない。
@@ -53692,6 +53717,21 @@ mod precheck_tests {
             lost_heap(separate),
             new(local, Unsupported, QueryFailed, QueryFailed)
         );
+    }
+
+    #[test]
+    fn pool_drain_returns_every_entry_and_keeps_the_reuse_count() {
+        let mut pool: SizePool<&str> = SizePool::new();
+        for (len, slot, buffer) in [(16, 1, "a"), (32, 2, "b"), (16, 3, "c")] {
+            assert!(pool.put(len, slot, buffer).is_none());
+        }
+        assert!(pool.take(32).is_some());
+        assert_eq!(pool.drain(), [(16, 1, "a"), (16, 3, "c")]);
+        assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (0, 0, 1));
+        assert!(pool.take(16).is_none());
+        assert!(pool.drain().is_empty());
+        assert!(pool.put(16, 4, "d").is_none());
+        assert_eq!((pool.entries, pool.bytes), (1, 16));
     }
 
     #[test]

@@ -113,7 +113,7 @@ fn held_memory_follows_every_step() {
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn unconnected_memory_operations_are_refused() {
-    cases::refuse_release_and_events(&new_device(), BACKEND);
+    cases::refuse_the_events(&new_device(), BACKEND);
 }
 
 #[cfg(feature = "fault-injection")]
@@ -390,4 +390,55 @@ fn a_refused_allocation_does_not_reclaim() {
     let next = device.allocate(32, cases::usage()).expect("allocate");
     assert_eq!(steps(&device), (2, 0, 1, 0));
     device.free(next);
+}
+
+/// 手放しは一覧のバッファだけを返し、返した長さの和が答えになる。上限で断られた確保は、手放した後に通る。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn releasing_the_cache_returns_only_pooled_buffers() {
+    let device = new_device();
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    let kept = device.allocate(60, cases::usage()).expect("allocate");
+    for length in [16, 24] {
+        let buffer = device.allocate(length, cases::usage()).expect("allocate");
+        device.free(buffer);
+    }
+    assert_eq!(steps(&device), (3, 0, 2, 0));
+    assert_eq!(device.set_memory_limit(Some(100)), Ok(()));
+    refused_by_the_limit(&device, 40);
+    assert_eq!(device.release_cached_memory(), Ok(40));
+    assert_eq!(steps(&device), (3, 0, 0, 0));
+    assert_eq!(cases::totals(&device), (3, 2, 3, 2));
+    let held = device.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (60, 0));
+    assert_eq!(held.peak_bytes(), 100);
+    cases::assert_consistent(&device);
+    let next = device.allocate(40, cases::usage()).expect("after release");
+    assert_eq!(steps(&device), (4, 0, 0, 0));
+    device.free(next);
+    device.free(kept);
+}
+
+/// 手放しは、投入が使っているバッファを返さず、保留の件数も変えない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn releasing_the_cache_leaves_deferred_releases() {
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    let device = new_device();
+    let freed = device.allocate(64, cases::usage()).expect("allocate");
+    let mut encoder = device.create_encoder();
+    assert_eq!(device.clear_buffer(&mut encoder, &freed, 0, 64), Ok(()));
+    assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.free(freed);
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    assert_eq!(steps(&device), (1, 0, 0, 1));
+    assert_eq!(device.memory_report().held().in_use_bytes(), 64);
+    assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    let limit = std::time::Duration::from_secs(5);
+    assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
+    assert_eq!(device.poll(token), CompletionState::Complete);
+    assert_eq!(device.release_cached_memory(), Ok(64));
+    assert_eq!(device.memory_report().held().in_use_bytes(), 0);
 }
