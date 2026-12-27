@@ -1,6 +1,6 @@
-# GL の背後実装のテクスチャの target と確保の方式・確保の呼び方・形式の対応表・確保の関数（TASK-2649・TASK-2650）
+# GL の背後実装のテクスチャの target と確保の方式・確保の呼び方・形式の対応表・確保の関数・device での作成と破棄（TASK-2649・TASK-2650）
 
-GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、確保の呼び方、GL の形式の対応表、確保の関数と作った物の名前の型を置く。
+GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、確保の呼び方、GL の形式の対応表、確保の関数と作った物の名前の型、device での作成と破棄を置く。
 対応は TASK-2649・TASK-2650（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -9,7 +9,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | ---- | ---- | -------- |
 | 選ぶ関数 | `crates/contract/src/backend_gl/texture.rs` の `choose_storage`。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
 | GL の呼び出し | 無い。`Current`（[gl-backend-skeleton](gl-backend-skeleton.md)）を受け取らない | 同ファイルの `use` と署名 |
-| 呼ぶ所 | `choose_storage` は同じファイルの `plan` と試験から、`plan` は試験だけから呼ぶ。`Device::textures()` を持つ GL の device は無い | `grep -rn -e 'choose_storage(' -e 'plan(' crates/contract/src/backend_gl` |
+| 呼ぶ所 | `choose_storage` は同じファイルの `plan` と試験から呼ぶ。`plan` は device の作成（`device/textures.rs`）と試験から呼び、device の作成へ届くのは試験だけ。`Device::textures()` を持つ GL の device は無い | `grep -rn -e 'choose_storage(' -e 'plan(' crates/contract/src/backend_gl` |
 | 前提 | `validate_texture_descriptor` が `Ok` を返した記述子に使う（[texture-descriptor-check](texture-descriptor-check.md)） | 同ファイル |
 | 試験 | `backend_gl::texture::tests` | 下のコマンド |
 
@@ -89,6 +89,28 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | GL の失敗はエラーにだけ出る。確保の関数の `Err` は、関数が無いことだけを表す | - |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::gl`。
+
+## device での作成と破棄
+
+`crates/contract/src/backend_gl/device/textures.rs`（TASK-2650 のポインタ）にある。`Device::textures()` は `None` で、呼ぶのは試験だけ（`the_device_offers_no_texture_operations`）。
+試験は `backend_gl::device::textures::tests`。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| context が持つものは、device を開くときに 1 回だけ照らす。拡張の一覧を読むのは GLES 3.1 だけ | `the_extensions_are_read_while_opening_and_not_again`・`the_extensions_are_read_only_where_the_version_does_not_decide` |
+| `plan` が断る記述子では、GL を呼ばない | `a_texture_that_cannot_be_planned_calls_no_gl_function` |
+| 溜まっていたエラーを読み切り、名前を作り、確保し、束縛を外して、エラーを読み切る | `a_texture_is_allocated_counted_and_deleted_once`・`a_renderbuffer_is_allocated_and_deleted_once` |
+| 確保の後のエラーは、物を消して、GL の名前を載せた `BackendFailure`。device は使い続けられる | `a_later_error_deletes_the_texture_and_is_named` |
+| メモリ不足と、名前もエラーも得られないときは `DeviceLost`。同じ context の別の device も、次の確保で `DeviceLost` | `running_out_of_memory_loses_every_device_of_the_context` |
+| 確保の前から溜まっていたほかのエラーは、context に取っておき、確保は失敗しない | `an_earlier_error_is_kept_and_does_not_fail_the_creation` |
+| 破棄は GL の物を 1 回だけ消す。知らないハンドルでは何もしない | `a_texture_is_allocated_counted_and_deleted_once`・`a_handle_the_device_does_not_hold_destroys_nothing` |
+| 順番が取れない破棄は、次に順番を取ったときに消す | `without_the_turn_a_texture_waits_for_the_next_allocation` |
+| device を落とすと、残っている物を全部消す | `dropping_the_device_deletes_every_texture_that_is_left` |
+| 数は `texture_counts` が答える。公開の計数器（`internal_counters`）には載せない | `a_texture_is_allocated_counted_and_deleted_once` |
+
+- 確保した中身は決まっていない
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::textures`。
 
 ## 作った物の名前の型
 
