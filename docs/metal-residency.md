@@ -31,8 +31,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `set_residency_priority` | `Unsupported { op, backend }` |
 | `submit_with_residency_sets` | 集合を付けて投入する。集合の列が空なら `submit_many` と同じ |
 
-- 合計は、集合に入れたバッファの確保の長さの和。同じバッファは 1 回だけ数える
-- 領域に置いた一時資源（[transient-buffer](transient-buffer.md)）を集合に入れると、Metal の仕様ではヒープである領域全体（16 MiB）が常駐する。合計と上限はバッファの確保の長さだけを数えるので、常駐する量は合計や上限を超えうる
+- 合計は、集合に入れたバッファの確保の長さの和。同じバッファは、いくつの集合にあっても 1 回だけ数える
+- 領域に置いた一時資源（[transient-buffer](transient-buffer.md)）を集合に入れると、Metal の仕様ではヒープである領域全体（16 MiB）が常駐する。合計にも領域の全長を入れ、同じ領域は、いくつの一時資源・集合があっても 1 回だけ数える。その領域の一時資源が全部の集合から外れると、合計から引かれる
+- 領域に入らずふつうの確保になった一時資源と、取り込んだバッファは、確保の長さで数える
 - 手放したバッファは、再利用の一覧へ回すか資源を手放す前に、全部の集合から外れる。投入が使っていれば、外れるのは回収の点
 - 集合の中身と合計の上限は、投入が使うバッファを変えない
 
@@ -56,8 +57,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `backend_metal.rs` の `residency_rule_tests`、`backend_metal/residency.rs` の `tests`（device は要らない） | 使える device の規則と鍵の答え、確定・断り・手放したバッファの除去が集合に届く形、投入に付けられる数と解放した集合の扱い |
+| `backend_metal.rs` の `residency_rule_tests`、`backend_metal/residency.rs` の `tests`（device は要らない） | 使える device の規則と鍵の答え、確定・断り・手放したバッファの除去が集合に届く形、同じ領域を 1 回だけ数える合計、投入に付けられる数と解放した集合の扱い |
 | `backend_metal.rs` の `residency_device_tests`（device が要る。macOS） | Metal の集合の中身と、集合を付けた投入の結果を照らす |
+| `backend_metal/imp/transient_heap_device_tests.rs` の `a_region_counts_once_toward_the_residency_limit`（device が要る。macOS） | 領域に置いた一時資源と、ふつうの確保になった一時資源の、合計と上限への数え方 |
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal --lib residency

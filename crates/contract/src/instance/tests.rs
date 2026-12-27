@@ -92,6 +92,10 @@ impl Capabilities for MockDevice {
     fn limits(&self) -> &LimitsTable {
         unreachable!()
     }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        MOCK_FLAGS
+    }
 }
 
 impl Device for MockDevice {
@@ -209,6 +213,11 @@ impl Capabilities for MockAdapter {
         self.record("tile_entries");
         vec![mock_tile_entry()]
     }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.record("instance_flags_supported");
+        MOCK_FLAGS
+    }
 }
 
 impl AdapterPart for MockAdapter {
@@ -257,6 +266,9 @@ fn mock_value() -> LimitValueQuery {
     )
     .unwrap()
 }
+
+/// 既定の本体からは出ない旗の集合。
+const MOCK_FLAGS: InstanceFlags = InstanceFlags::DISCARD_HAL_LABELS;
 
 /// 既定の本体からは出ない行。
 fn mock_tile_entry() -> TileEntry {
@@ -1027,6 +1039,7 @@ fn adapter_forwards_every_query_once() {
     );
     assert_eq!(adapter.query_value(XLIMIT_SIMD_WIDTH), mock_value());
     assert_eq!(adapter.tile_entries(), [mock_tile_entry()]);
+    assert_eq!(adapter.instance_flags_supported(), MOCK_FLAGS);
     assert_eq!(
         *part.calls.lock().unwrap(),
         [
@@ -1039,6 +1052,7 @@ fn adapter_forwards_every_query_once() {
             "query_entries",
             "query_value",
             "tile_entries",
+            "instance_flags_supported",
         ]
     );
 }
@@ -1288,6 +1302,25 @@ fn strict_compliance_flag_reaches_the_operations_of_the_device() {
         let adapter = picked_adapter(&metal_instance(&descriptor, &part));
         let device = adapter.create_device(request()).unwrap();
         assert!(as_custom::<MockDevice>(&*device).is_some(), "{flags:?}");
+    }
+}
+
+/// 約束を満たせる旗の集合は、記述子に立てた旗に依らず、adapter でも device でも部品の値のまま。
+#[test]
+fn the_supported_flags_do_not_depend_on_the_descriptor_flags() {
+    for flags in [
+        InstanceFlags::empty(),
+        InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+        InstanceFlags::VALIDATION,
+        InstanceFlags::all(),
+    ] {
+        let mut descriptor = descriptor(BackendSet::all());
+        descriptor.flags = flags;
+        let part = discrete(1, BackendKind::Metal);
+        let adapter = picked_adapter(&metal_instance(&descriptor, &part));
+        assert_eq!(adapter.instance_flags_supported(), MOCK_FLAGS, "{flags:?}");
+        let device = adapter.create_device(request()).unwrap();
+        assert_eq!(device.instance_flags_supported(), MOCK_FLAGS, "{flags:?}");
     }
 }
 

@@ -269,6 +269,10 @@ impl<C: Capabilities> Capabilities for StrictFeatureGate<C> {
         self.inner.tile_entries()
     }
 
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.inner.instance_flags_supported()
+    }
+
     fn query_sync_combination(
         &self,
         combination: crate::compute_extension::SyncCombination,

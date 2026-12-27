@@ -37,7 +37,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す |
 | 件数 | `pending_release_count` は解放待ちの一時資源を数え、ゼロ化中は数えない |
 | 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域の全長を使用中に数える（[memory-usage-report](memory-usage-report.md)） |
-| 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限が数えるのはバッファの確保の長さだけ（[metal-residency](metal-residency.md)） |
+| 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限も領域の全長で数え、同じ領域は 1 回だけ数える（[metal-residency](metal-residency.md)） |
 
 ## CUDA の置き方
 
@@ -77,7 +77,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 場所の一覧の 8 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
 | `retire_disposition_follows_the_origin_and_the_request` | `crates/contract/src/backend_metal.rs` |
-| Metal の device が要る 6 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
+| Metal の device が要る 7 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
 | CUDA の場所の列の 4 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
 | CUDA の device が要る 11 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
 | `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs` |
