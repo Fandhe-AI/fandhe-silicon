@@ -27,7 +27,7 @@ fn apply(value: &AtomicU64, step: impl Fn(u64) -> u64) {
 }
 
 impl ResourceCounts {
-    /// `allocate` が `Ok` を返すと決まったときに 1 回呼ぶ。再利用の一覧から取り出した確保でも呼ぶ。
+    /// `allocate`・`allocate_transient` が `Ok` を返すと決まったときに 1 回呼ぶ。再利用の一覧から取り出した確保でも呼ぶ。
     pub(crate) fn record_allocated(&self) {
         apply(&self.created, |now| now.saturating_add(1));
     }
@@ -76,13 +76,14 @@ struct Block {
     /// 下位に求めた大きさ。
     size: u64,
     /// `allocate` が受けた長さ。`size` は下位の決まりで丸めた値になりうる。
+    /// 一時資源の領域のように割り当てが複数載るブロックでは、ブロックの全長。
     requested: u64,
 }
 
 impl BlockLedger {
     /// 下位へ新しく確保したブロックを足し、下位の確保の数と保持中の大きさを数える。
     ///
-    /// `bytes` は下位に求めた大きさ、`requested` は `allocate` が受けた長さ。
+    /// `bytes` は下位に求めた大きさ、`requested` は `allocate` が受けた長さ（複数の割り当てが載る領域では全長）。
     pub(crate) fn record_new(
         &mut self,
         counts: &ResourceCounts,
@@ -121,7 +122,7 @@ impl BlockLedger {
         self.peak = self.requested_total;
     }
 
-    /// 生きているバッファの（slot、確保の長さ）の並びと台帳から報告を作る。
+    /// 生きているバッファの（ブロックの番号、確保の長さ）の並びと台帳から報告を作る。番号は slot で、一時資源では領域の番号。
     ///
     /// ブロックは番号の小さい順で、割り当ては渡した順。台帳に無い番号のバッファ（呼び出し元から取り込んだ物）は載せない。
     pub(crate) fn report(&self, live: impl IntoIterator<Item = (u64, u64)>) -> AllocatorReport {
@@ -255,6 +256,31 @@ mod tests {
             BlockLedger::default().report([]),
             AllocatorReport::default()
         );
+    }
+
+    /// 1 つのブロックに載る複数の割り当ては、渡した順に全部載り、ブロックの使用中はその合計になる。
+    /// 持っている量は、割り当ての有無に依らずブロックの全長で数える。
+    #[test]
+    fn allocations_in_one_block_are_listed_and_summed() {
+        let counts = ResourceCounts::default();
+        let mut ledger = BlockLedger::default();
+        ledger.record_new(&counts, 4, 1024, 1024);
+        ledger.record_new(&counts, 6, 64, 64);
+        let report = ledger.report([(4, 100), (6, 64), (4, 1), (4, 300)]);
+        assert_eq!(check_allocator_report(&report), Ok(()));
+        let blocks: Vec<_> = report
+            .blocks()
+            .iter()
+            .map(|b| (b.size(), b.used()))
+            .collect();
+        assert_eq!(blocks, [(1024, 401), (64, 64)]);
+        let allocations: Vec<_> = report
+            .allocations()
+            .iter()
+            .map(|a| (a.size(), a.block()))
+            .collect();
+        assert_eq!(allocations, [(100, 0), (64, 1), (1, 0), (300, 0)]);
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(1088, 0, 1088, None));
     }
 
     /// 和と最大は確保の長さで数え、下位に求めた大きさでは数えない。最大は返しても下がらず、戻すといまの和になる。

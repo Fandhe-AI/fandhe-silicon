@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroU32;
 
+use super::buffer::{Allocation, Target};
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
 #[cfg(test)]
@@ -34,6 +35,17 @@ type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
 /// `glBufferData`。
 type BufferData =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, usage: u32);
+/// `glBufferStorage`・`glBufferStorageEXT`。
+type BufferStorage =
+    unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, flags: u32);
+/// `glCopyBufferSubData`。
+type CopyBufferSubData = unsafe extern "system" fn(
+    read_target: u32,
+    write_target: u32,
+    read_offset: isize,
+    write_offset: isize,
+    size: isize,
+);
 /// `glCreateShader`。
 type CreateShader = unsafe extern "system" fn(stage: u32) -> u32;
 /// `glCreateProgram`。
@@ -53,7 +65,6 @@ type ByName = unsafe extern "system" fn(name: u32);
 type GetStatus = unsafe extern "system" fn(name: u32, status: u32, value: *mut i32);
 
 const GL_EXTENSIONS: u32 = 0x1F03;
-const GL_COPY_READ_BUFFER: u32 = 0x8F36;
 const GL_STATIC_DRAW: u32 = 0x88E4;
 
 /// 文字列の問い合わせの名前。
@@ -112,6 +123,18 @@ pub(super) struct VertexArray(NonZeroU32);
 /// 作ったバッファの名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Buffer(NonZeroU32);
+
+/// context が持たない GL の関数を要した。GL は呼んでいない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MissingFunction;
+
+/// `glBufferData` で入れる中身。
+enum Contents<'a> {
+    /// この写し。
+    Copied(&'a [u8]),
+    /// 決めない。中は大きさ。
+    Undefined(i32),
+}
 
 /// 作った framebuffer の名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
@@ -186,6 +209,10 @@ pub(super) struct FunctionPointers {
     pub(super) bind_buffer: BindBuffer,
     /// `glBufferData`。
     pub(super) buffer_data: BufferData,
+    /// `glBufferStorage` か `glBufferStorageEXT`。拡張が無い context では `None`。
+    pub(super) buffer_storage: Option<BufferStorage>,
+    /// `glCopyBufferSubData`。
+    pub(super) copy_buffer_sub_data: CopyBufferSubData,
     /// `glDeleteBuffers`。
     pub(super) delete_buffers: DeleteNames,
     /// `glGenFramebuffers`。
@@ -252,7 +279,8 @@ impl Functions {
     ///
     /// # Safety
     ///
-    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上）を指し、この値が在る間は読み込まれたままであること。
+    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、
+    /// この値が在る間は読み込まれたままであること。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         Self(pointers)
     }
@@ -431,35 +459,129 @@ impl<'c> Current<'c> {
         self.create(ObjectKind::Buffer).map(Buffer)
     }
 
+    /// `object` を `target` に束縛する。`None` は束縛を解く。
+    pub(super) fn bind_buffer(&self, target: Target, object: Option<&Buffer>) {
+        let name = object.map_or(0, |object| object.0.get());
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.bind_buffer)(target as u32, name);
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{:#06X} {name}", target as u32);
+                simulated_call(simulation, GlCall::BindBuffer, args);
+            }
+        }
+    }
+
     /// `object` を `GL_COPY_READ_BUFFER` に束縛し、`data` の写しを中身にする。確保の失敗は `error` にだけ出る。
     pub(super) fn fill_buffer(&self, object: &Buffer, data: &[u8]) {
+        self.bind_buffer(Target::CopyRead, Some(object));
+        self.buffer_data(Target::CopyRead, Contents::Copied(data), GL_STATIC_DRAW);
+    }
+
+    /// `glBufferStorage` の関数を持つか。模擬は、いつも持つと答える。
+    pub(super) fn has_buffer_storage(&self) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => functions.0.buffer_storage.is_some(),
+            #[cfg(test)]
+            Calls::Simulated { .. } => true,
+        }
+    }
+
+    /// `target` に束縛したバッファに `size` バイトを確保する。中身は決まらない。確保の失敗は `error` にだけ出る。
+    ///
+    /// `Allocation::Storage` を渡したのに `has_buffer_storage` が偽なら、GL を呼ばずに `Err` を返す。
+    pub(super) fn allocate_buffer(
+        &self,
+        target: Target,
+        size: i32,
+        allocation: Allocation,
+    ) -> Result<(), MissingFunction> {
+        let flags = match allocation {
+            Allocation::Storage { flags } => flags,
+            Allocation::Data { usage } => {
+                self.buffer_data(target, Contents::Undefined(size), usage as u32);
+                return Ok(());
+            }
+        };
         match &self.calls {
             Calls::Driver(functions) => {
-                // スライスの長さは `isize::MAX` を超えない。
-                let size = isize::try_from(data.len()).expect("a slice fits in isize");
-                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さない。
-                unsafe { (functions.0.bind_buffer)(GL_COPY_READ_BUFFER, object.0.get()) };
-                // SAFETY: context は current（`Current::new` の条件）。`data` は `size` バイトを読めるスライスで、
-                // GL は呼び出しの中で写し終え、ポインタを残さない。
+                let storage = functions.0.buffer_storage.ok_or(MissingFunction)?;
+                let size = isize::try_from(size).expect("a GL size fits in isize");
+                // SAFETY: context は current（`Current::new` の条件）。中身のポインタは null で、GL は読まない。
+                // 受けない大きさと旗はエラーになるだけ。
+                unsafe { storage(target as u32, size, std::ptr::null(), flags) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!(
+                    "{:#06X} size={size} undefined flags={flags:#06X}",
+                    target as u32
+                );
+                simulated_call(simulation, GlCall::BufferStorage, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// `target` に束縛したバッファの中身を作り直す。
+    fn buffer_data(&self, target: Target, contents: Contents<'_>, usage: u32) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let (size, data) = match contents {
+                    // スライスの長さは `isize::MAX` を超えない。
+                    Contents::Copied(data) => (isize::try_from(data.len()), data.as_ptr()),
+                    Contents::Undefined(size) => (isize::try_from(size), std::ptr::null()),
+                };
+                let size = size.expect("a slice and a GL size fit in isize");
+                // SAFETY: context は current（`Current::new` の条件）。`data` は `size` バイトを読めるスライスか null で、
+                // GL は呼び出しの中で写し終え、ポインタを残さない。null のときは読まない。
+                unsafe { (functions.0.buffer_data)(target as u32, size, data.cast(), usage) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let contents = match contents {
+                    Contents::Copied(data) => {
+                        let zeros = data.iter().all(|byte| *byte == 0);
+                        format!("size={} zeros={zeros}", data.len())
+                    }
+                    Contents::Undefined(size) => format!("size={size} undefined"),
+                };
+                let args = format!("{:#06X} {contents} usage={usage:#06X}", target as u32);
+                simulated_call(simulation, GlCall::BufferData, args);
+            }
+        }
+    }
+
+    /// `GL_COPY_READ_BUFFER` に束縛したバッファの先頭から `size` バイトを、`target` に束縛したバッファの `offset` へ写す。
+    ///
+    /// どちらかの範囲の外なら、何も写さず `error` にだけ出る。
+    pub(super) fn copy_to_buffer(&self, target: Target, offset: i32, size: i32) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let [offset, size] = [offset, size]
+                    .map(|value| isize::try_from(value).expect("a GL size fits in isize"));
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、範囲の外はエラーになるだけ。
                 unsafe {
-                    (functions.0.buffer_data)(
-                        GL_COPY_READ_BUFFER,
+                    (functions.0.copy_buffer_sub_data)(
+                        Target::CopyRead as u32,
+                        target as u32,
+                        0,
+                        offset,
                         size,
-                        data.as_ptr().cast(),
-                        GL_STATIC_DRAW,
                     );
                 }
             }
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
-                let bind = format!("{GL_COPY_READ_BUFFER:#06X} {}", object.0);
-                simulated_call(simulation, GlCall::BindBuffer, bind);
-                let zeros = data.iter().all(|byte| *byte == 0);
                 let args = format!(
-                    "{GL_COPY_READ_BUFFER:#06X} size={} zeros={zeros} usage={GL_STATIC_DRAW:#06X}",
-                    data.len()
+                    "{:#06X} -> {:#06X} offset={offset} size={size}",
+                    Target::CopyRead as u32,
+                    target as u32
                 );
-                simulated_call(simulation, GlCall::BufferData, args);
+                simulated_call(simulation, GlCall::CopyBufferSubData, args);
             }
         }
     }
@@ -693,6 +815,7 @@ fn replaced(text: CString) -> String {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use super::super::buffer::DataUsage;
     use super::super::simulation::{Failure, When};
     use super::super::values::SAMPLE;
     use super::*;
@@ -763,21 +886,38 @@ mod tests {
         receive(format!("delete {K} {name}"));
     }
 
-    /// `glBufferData` の模擬。受けた中身を控える。
+    /// `glBufferData` の模擬。受けた中身を控える。null は中身なし。
     ///
     /// # Safety
     ///
-    /// `data` は、読める `size` バイトを指すこと。
+    /// `data` は null か、読める `size` バイトを指すこと。
     unsafe extern "system" fn buffer_data_of(
         target: u32,
         size: isize,
         data: *const c_void,
         usage: u32,
     ) {
+        if data.is_null() {
+            return receive(format!("data {target:#06X} null {size} {usage:#06X}"));
+        }
         let size = usize::try_from(size).unwrap();
-        // SAFETY: `Current::fill_buffer` だけが呼び、生きているスライスとその長さを渡す。
+        // SAFETY: `Current::buffer_data` だけが呼び、null でなければ、生きているスライスとその長さを渡す。
         let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
         receive(format!("data {target:#06X} {bytes:?} {usage:#06X}"));
+    }
+
+    extern "system" fn buffer_storage_of(
+        target: u32,
+        size: isize,
+        data: *const c_void,
+        flags: u32,
+    ) {
+        assert!(data.is_null());
+        receive(format!("storage {target:#06X} {size} {flags:#06X}"));
+    }
+
+    extern "system" fn copy_buffer_of(from: u32, to: u32, read: isize, write: isize, size: isize) {
+        receive(format!("copy {from:#06X} {to:#06X} {read} {write} {size}"));
     }
 
     extern "system" fn create_shader_of(stage: u32) -> u32 {
@@ -862,6 +1002,10 @@ mod tests {
     }
 
     fn functions() -> Functions {
+        functions_with(Some(buffer_storage_of))
+    }
+
+    fn functions_with(storage: Option<BufferStorage>) -> Functions {
         // SAFETY: どれも同じ署名の、プロセスが終わるまで在る関数で、context を使わない。
         unsafe {
             Functions::new(FunctionPointers {
@@ -876,6 +1020,8 @@ mod tests {
                 gen_buffers: generate_of::<2>,
                 bind_buffer: bind_buffer_of,
                 buffer_data: buffer_data_of,
+                buffer_storage: storage,
+                copy_buffer_sub_data: copy_buffer_of,
                 delete_buffers: delete_of::<2>,
                 gen_framebuffers: generate_of::<3>,
                 delete_framebuffers: delete_of::<3>,
@@ -975,6 +1121,46 @@ mod tests {
             ]
         );
         assert_eq!(gl.error(), 0x0505);
+    }
+
+    #[test]
+    fn driver_buffers_are_allocated_without_contents_and_copied() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(10);
+        let buffer = gl.create_buffer().unwrap();
+        assert!(gl.has_buffer_storage());
+        gl.bind_buffer(Target::Array, Some(&buffer));
+        let storage = Allocation::Storage { flags: 0x0141 };
+        assert_eq!(gl.allocate_buffer(Target::Array, i32::MAX, storage), Ok(()));
+        let usage = DataUsage::StreamRead;
+        let data = Allocation::Data { usage };
+        assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
+        gl.copy_to_buffer(Target::ElementArray, 4, 3);
+        gl.bind_buffer(Target::Array, None);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "bind buffer 0x8892 12",
+                "storage 0x8892 2147483647 0x0141",
+                "data 0x8893 null 7 0x88E1",
+                "copy 0x8F36 0x8893 0 4 3",
+                "bind buffer 0x8892 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_storage_function_is_an_error_and_calls_no_gl_function() {
+        let functions = functions_with(None);
+        let gl = driver(&functions);
+        assert!(!gl.has_buffer_storage());
+        let storage = Allocation::Storage { flags: 0 };
+        assert_eq!(
+            gl.allocate_buffer(Target::Array, 4, storage),
+            Err(MissingFunction)
+        );
+        assert!(RECEIVED.take().is_empty());
     }
 
     #[test]

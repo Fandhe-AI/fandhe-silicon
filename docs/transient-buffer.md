@@ -12,14 +12,32 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 包む型 | `ScopedDevice`（用途の門と記録の名前は `allocate_transient`）・`ValidationLayer`（用途を覚えて照らす）・`SharedMetalDevice` は、中の device の同じ操作を呼ぶ |
 | 試験用の device | `StubDevice` はふつうの確保と同じに扱う |
 | 場所の一覧 | `crates/contract/src/transient_region.rs` の `TransientRegions`・`TransientRange`（crate の中だけ。`unsafe` なし）。範囲の表は `PoolRangeTable` |
-| 使用中の場所が渡らないことの検査 | `crates/contract/src/transient_cases.rs` の `check_handed`・`check_reuse_order`（試験のビルドだけ）。CUDA の device の要る試験も `check_handed` を呼ぶ |
+| 使用中の場所が渡らないことの検査 | `crates/contract/src/transient_cases.rs` の `check_handed`・`check_reuse_order`（試験のビルドだけ） |
 
 ## 背後実装の返し
 
 | 背後実装 | 返し |
 | -------- | ---- |
+| Metal | 下の「Metal の置き方」 |
 | CUDA | 下の「CUDA の置き方」 |
-| Metal・Vulkan・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+| Vulkan・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+
+## Metal の置き方
+
+`crates/contract/src/backend_metal/imp/transient_heap.rs` の `allocate_transient_buffer`。下位の呼び出しはこのファイルに閉じ、場所の一覧は `crates/contract/src/transient_region.rs` の `TransientRegions`（`unsafe` なし）が持つ。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 領域 | 位置を指定して置く形の `MTLHeap`。16 MiB（`REGION_BYTES`）。storage は shared、資源の間の順序は Metal の自動の追跡（`MTLHazardTrackingMode::Tracked`） |
+| 作るとき | 領域の全長に 1 つのバッファを置いて 0 で埋めてから使う |
+| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE` を含むもの |
+| 場所の状態 | 生きている → 解放待ち → ゼロ化中 → 空き。`free`・`destroy` の受け付けで解放待ちに、使った投入が終わった後の手放しでゼロ化中に進み、0 で埋め終えて空きに戻る |
+| `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
+| 0 で埋められなかった場所 | 空きに戻さず、二度と渡さない |
+| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す |
+| 件数 | `pending_release_count` は解放待ちの一時資源を数え、ゼロ化中は数えない |
+| 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域の全長を使用中に数える（[memory-usage-report](memory-usage-report.md)） |
+| 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限が数えるのはバッファの確保の長さだけ（[metal-residency](metal-residency.md)） |
 
 ## CUDA の置き方
 
@@ -44,11 +62,12 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 - 返るのはふつうのハンドルで、読み書き・記録・手放しの操作はふつうのバッファと同じ
 - 背後実装は、手放し終えた一時資源のメモリを、次の一時資源に使ってよい。呼び出し側は場所を選べず、同じメモリかを知る口も無い
+- 使った投入が終わる前のメモリは、手放した後でも次へ渡らない
 - 渡るメモリは全バイトが 0
 
 ## 試験
 
-`Unsupported` の返しを確かめる試験は、Metal・Vulkan（device が要る）と GL（模擬の `every_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
+`Unsupported` の返しを確かめる試験は、Vulkan（device が要る）と GL（模擬の `every_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
 
 | 試験 | 所在 |
 | ---- | ---- |
@@ -57,13 +76,19 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
 | 場所の一覧の 8 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
+| `retire_disposition_follows_the_origin_and_the_request` | `crates/contract/src/backend_metal.rs` |
+| Metal の device が要る 6 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
 | CUDA の場所の列の 4 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
 | CUDA の device が要る 11 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
-| `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_metal_device.rs`・`backend_vulkan_device.rs` |
+| `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs` |
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,api-validation --test stub_device_memory_transient --test validation_layer_checks --test scoped_device_strict
-cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases transient_memory buffer_memory
+cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases retire_disposition transient_memory buffer_memory
+# Metal の device が要る（macOS）
+cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --test-threads=1 transient_heap_device_tests
 # CUDA の device が要る
 cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --test-threads=1 --nocapture transient_memory_device_tests
 ```
+
+使用中の場所が渡らないことの検査 `check_handed` は 1 つで、場所の一覧の試験・わざと誤った表の試験・Metal と CUDA の device の要る試験が同じ関数を呼ぶ。
