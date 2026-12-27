@@ -161,6 +161,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.
 | `creation_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 | `draws_are_unsupported_outside_unit_tests` | 単体試験のほかのビルドでは `draw`・`draw_ex` が `Unsupported`（TASK-873） |
 | `submission_is_unsupported_outside_unit_tests` | 単体試験のほかのビルドでは `submit_render` が `Unsupported`、模擬のロストの後は `DeviceLost`（TASK-874） |
+| `target_copies_are_unsupported_outside_unit_tests` | 単体試験のほかのビルドでは `copy_target_to_buffer` が `Unsupported`、別の device の描画先は `DeviceMismatch`、模擬のロストの後は `DeviceLost`（TASK-603） |
 | `a_draw_after_the_loss_returns_device_lost` | 模擬のロストの後は `draw`・`draw_ex` が `DeviceLost`（TASK-873。feature `fault-injection`） |
 
 パイプラインを作る device の要る試験は `render_pipeline.rs` の `mod render_pipeline_device_tests`（どれも `--ignored` のときだけ走る）。下位の作成へ渡すのは、門の表の語の列と入口名だけ。
