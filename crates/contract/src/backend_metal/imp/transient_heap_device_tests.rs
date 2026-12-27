@@ -241,3 +241,40 @@ fn a_place_used_by_an_unfinished_submission_is_not_handed_out() {
         assert_eq!(read(&device, &after), vec![0; LEN as usize]);
     }
 }
+
+/// 常駐の合計は領域を全長で 1 回だけ数え、ふつうの確保になった一時資源は確保の長さで数える。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_region_counts_once_toward_the_residency_limit() {
+    let invalid = |result| matches!(result, Err(ContractError::InvalidArgument(_)));
+    let device = new_device();
+    let (first, second) = (transient(&device, 4096), transient(&device, 4096));
+    assert_report(&device, &[4096, 4096], 1);
+    let sets = [(); 2].map(|()| device.create_residency_set().expect("set"));
+    let limit = |byte_len| device.set_residency_limit(Some(byte_len));
+    assert_eq!(limit(REGION_BYTES - 1), Ok(()));
+    device.residency_set_add(&sets[0], &first).expect("add");
+    assert!(invalid(device.residency_set_commit(&sets[0])));
+    assert_eq!(limit(REGION_BYTES), Ok(()));
+    for set in &sets {
+        device.residency_set_add(set, &second).expect("add");
+        assert_eq!(device.residency_set_commit(set), Ok(()));
+    }
+    let plain = device.allocate(64, usage()).expect("allocate");
+    device.residency_set_add(&sets[1], &plain).expect("add");
+    assert!(invalid(device.residency_set_commit(&sets[1])));
+    device
+        .residency_set_remove(&sets[1], &plain)
+        .expect("remove");
+    device.free(first);
+    assert!(invalid(limit(REGION_BYTES - 1)));
+    device.free(second);
+    assert_eq!(limit(0), Ok(()));
+    let large = transient(&device, REGION_BYTES + 1);
+    assert_eq!(place_of(&device, &large), None);
+    device.residency_set_add(&sets[0], &large).expect("add");
+    assert_eq!(limit(REGION_BYTES), Ok(()));
+    assert!(invalid(device.residency_set_commit(&sets[0])));
+    assert_eq!(limit(REGION_BYTES + 1), Ok(()));
+    assert_eq!(device.residency_set_commit(&sets[0]), Ok(()));
+}
