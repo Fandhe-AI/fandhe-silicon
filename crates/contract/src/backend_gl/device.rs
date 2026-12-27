@@ -1845,7 +1845,6 @@ mod tests {
         }
     }
 
-    // GL-178
     #[test]
     fn a_fatal_later_error_deletes_the_buffer_and_loses_the_device() {
         let repeated = [0x0502; 16];
