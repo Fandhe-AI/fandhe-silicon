@@ -4909,6 +4909,8 @@ struct Zeroing<B, E> {
 struct ReusePool<B, E> {
     zeroing: Vec<Zeroing<B, E>>,
     ready: BTreeMap<PoolKey, Vec<(u64, B)>>,
+    /// 終わっていない確保が押さえている、使える側の件数。
+    holds: BTreeMap<PoolKey, usize>,
     entries: usize,
     bytes: u64,
     last_put_slot: Option<u64>,
@@ -4921,6 +4923,7 @@ impl<B, E> Default for ReusePool<B, E> {
         Self {
             zeroing: Vec::new(),
             ready: BTreeMap::new(),
+            holds: BTreeMap::new(),
             entries: 0,
             bytes: 0,
             last_put_slot: None,
@@ -5000,21 +5003,112 @@ impl<B, E> ReusePool<B, E> {
         Some(removed)
     }
 
-    /// 使える側から 1 件外し、長さ・番号・バッファを返す。GPU へ返すために外すときに呼ぶ。待つ側は外さない。
+    /// 使える側に、鍵が一致し、押さえられていないバッファがあるか。取り出さず、数えも変えない。
+    fn contains(&self, key: PoolKey) -> bool {
+        let ready = self.ready.get(&key).map_or(0, Vec::len);
+        ready > self.holds.get(&key).copied().unwrap_or(0)
+    }
+
+    /// 使える側の鍵の一致するバッファを 1 件押さえ、ほかの `take` と `pop_ready` から除く。無ければ偽。
+    ///
+    /// 一覧からは外さず、どの 1 件かも決めない。真を返したら [`Self::unhold`] を 1 回呼ぶ。
+    fn hold(&mut self, key: PoolKey) -> bool {
+        let found = self.contains(key);
+        if found {
+            *self.holds.entry(key).or_default() += 1;
+        }
+        found
+    }
+
+    /// 押さえた 1 件を戻す。続けて `take` を呼べば、押さえた分を取り出せる。
+    fn unhold(&mut self, key: PoolKey) {
+        if let Some(count) = self.holds.get_mut(&key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.holds.remove(&key);
+            }
+        }
+    }
+
+    /// 使える側から 1 件外し、長さ・番号・バッファを返す。GPU へ返すために外すときに呼ぶ。待つ側と、押さえられた件数は残す。
     fn pop_ready(&mut self) -> Option<(u64, u64, B)> {
-        let key = *self.ready.keys().next()?;
+        let key = *self.ready.keys().find(|key| self.contains(**key))?;
         let (slot, buffer) = self.remove_ready(key)?;
         Some((key.0, slot, buffer))
     }
 
     /// 使える側から鍵の一致するバッファを 1 件取り出し、再利用に数える。
+    ///
+    /// ほかの確保が押さえている件数は残す。
     fn take(&mut self, key: PoolKey) -> Option<(u64, B)> {
+        if !self.contains(key) {
+            return None;
+        }
         let (slot, buffer) = self.remove_ready(key)?;
         self.reuse_count = self.reuse_count.saturating_add(1);
         if self.last_put_slot == Some(slot) {
             self.slot_match_count = self.slot_match_count.saturating_add(1);
         }
         Some((slot, buffer))
+    }
+}
+
+/// 確保の入口で、使用量の上限の照らしと同じ錠の中で押さえた物。
+///
+/// 確保が終わるか失敗するまで、別のスレッドと callback の中の確保・手放しから除く。よって、照らしを通った確保は後で上限を照らさない。
+#[derive(Debug)]
+enum Hold {
+    /// 再利用の一覧の使える側の、この鍵の 1 件。
+    Pooled(PoolKey),
+    /// 一時資源の領域の中の、渡されてから誰も書いていない場所。
+    Placed(crate::transient_region::TransientRange),
+    /// 下位の確保で増える長さ。
+    Length(u64),
+}
+
+/// `allocate` の入口で、使用量の上限を照らし、使う空きか増える長さを押さえる。断るときは何も変えない。
+///
+/// 0 で埋め終えたことを確かめていないバッファは、空きに数えない。
+fn hold_buffer<B, E>(
+    pool: &mut ReusePool<B, E>,
+    blocks: &mut BlockLedger,
+    key: PoolKey,
+) -> Result<Hold, ContractError> {
+    if pool.contains(key) {
+        blocks.check_limit(0, key.0)?;
+        pool.hold(key);
+        return Ok(Hold::Pooled(key));
+    }
+    blocks.reserve(key.0, key.0)?;
+    Ok(Hold::Length(key.0))
+}
+
+/// 一覧の 1 件を押さえていればそれを戻し、鍵の一致するバッファを取り出す。押さえた長さはそのまま残す。
+fn take_held<B, E>(
+    pool: &mut ReusePool<B, E>,
+    hold: &mut Option<Hold>,
+    key: PoolKey,
+) -> Option<(u64, B)> {
+    if let Some(Hold::Pooled(held)) = *hold {
+        pool.unhold(held);
+        *hold = None;
+    }
+    pool.take(key)
+}
+
+/// 確保が終わるまで [`Hold`] を持つ。渡し終える前に落ちたら（失敗・panic・ロスト）、`undo` が 1 回だけ戻す。
+///
+/// `undo` は表の錠を取る。錠より先に宣言し、錠を放した後に落とす。
+struct Admitted<F: FnMut(Hold)> {
+    hold: Option<Hold>,
+    undo: F,
+}
+
+impl<F: FnMut(Hold)> Drop for Admitted<F> {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            (self.undo)(hold);
+        }
     }
 }
 
@@ -7393,6 +7487,8 @@ impl CudaDevice {
     }
 
     /// 全バイトが 0 の下位の確保を 1 つ作って台帳に載せ、払い出した番号と、持ったままの表の錠を返す。錠を持たずに呼ぶ。
+    ///
+    /// 使用量の上限は照らさない。呼び出し側が、増える長さを入口で押さえておく（[`Hold::Length`]）。
     fn new_block(
         &self,
         byte_len: u64,
@@ -7428,6 +7524,20 @@ impl CudaDevice {
             .blocks
             .record_new(&self.counts, slot, byte_len, byte_len);
         Ok((table, slice, slot))
+    }
+
+    /// 入口で押さえた物を、確保が終わるまで持たせる。
+    fn admitted(&self, hold: Hold) -> Admitted<impl FnMut(Hold)> {
+        let undo = |hold| {
+            let surplus = self.lock().give_back(hold);
+            if let Some((number, region)) = surplus {
+                self.release_region(number, region);
+            }
+        };
+        Admitted {
+            hold: Some(hold),
+            undo,
+        }
     }
 
     /// 確保したメモリを表に載せて作成を数え、表の錠を放してからハンドルを返す。
@@ -8866,13 +8976,19 @@ impl MemoryOps for CudaDevice {
         let generation = self.current_generation();
         self.check_not_lost()?;
         let len = self.checked_allocation_len(byte_len)?;
+        let key = (byte_len, usage.bits());
+        // 上限で断るのはここだけ。押さえた物は、この後のどこで抜けても `admitted` が戻す。
+        let hold = {
+            let buffers = &mut *self.lock();
+            hold_buffer(&mut buffers.pool, &mut buffers.blocks, key)?
+        };
+        let mut admitted = self.admitted(hold);
         self.release_finished();
         self.drive_callbacks();
         self.settle_pool();
         self.check_not_lost()?;
         // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
         // 一覧からの取り出しは id の払い出しの後に行い、id が尽きたときに一覧のバッファを減らさない。
-        let key = (byte_len, usage.bits());
         let (id, reused) = {
             let mut buffers = self.lock();
             buffers.next_id =
@@ -8882,13 +8998,18 @@ impl MemoryOps for CudaDevice {
                     .ok_or(ContractError::AllocationFailed {
                         requested_bytes: byte_len,
                     })?;
-            (buffers.next_id, buffers.pool.take(key))
+            let reused = take_held(&mut buffers.pool, &mut admitted.hold, key);
+            (buffers.next_id, reused)
         };
         // 台帳・累積・表は 1 回の錠の中で変える。
-        let (buffers, slice, slot) = match reused {
+        let (mut buffers, slice, slot) = match reused {
             Some((slot, slice)) => (self.lock(), slice, slot),
             None => self.new_block(byte_len, len)?,
         };
+        // 新しいバッファは台帳に載っていて、再利用では増えないので、押さえた長さを戻す。
+        if let Some(hold) = admitted.hold.take() {
+            buffers.give_back(hold);
+        }
         let memory = BufferMemory::Own(slice);
         Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
     }
@@ -9201,13 +9322,11 @@ impl MemoryOps for CudaDevice {
         self.lock().blocks.reset_peak();
     }
 
-    /// 上限を扱わない。
-    fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+    /// 上限を置き換える。いまの量より小さくてもよく、何も手放さない。
+    fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
         self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "set_memory_limit",
-            backend: BACKEND,
-        })
+        self.lock().blocks.set_limit(limit);
+        Ok(())
     }
 
     /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
@@ -11417,6 +11536,167 @@ mod tests {
         assert!(pool.settle(|_| Ok::<bool, ()>(true)).is_empty());
         assert_eq!(pool.take((8, 0)), Some((4, 8)));
         assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (0, 0, 1));
+    }
+
+    /// 一覧にあるかを答えるのは使える側の同じ長さ・同じ用途だけで、一覧は変わらない。
+    #[test]
+    fn pool_contains_only_ready_buffers_of_the_same_key() {
+        let mut pool = ReusePool::<u8, bool>::default();
+        assert!(pool.retire((16, 1), 1, 0, false).is_none());
+        assert!(!pool.contains((16, 1)));
+        assert!(pool.settle(|_| Ok::<bool, ()>(true)).is_empty());
+        assert!(pool.contains((16, 1)));
+        assert!(!pool.contains((16, 2)) && !pool.contains((32, 1)));
+        assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (1, 16, 0));
+        assert_eq!(pool.take((16, 1)), Some((1, 0)));
+        assert!(!pool.contains((16, 1)));
+    }
+
+    /// `ready` の（番号, 長さ）を使える側に持つ一覧と、上限と、ほかに `used` バイトを数えた台帳。
+    fn limited(
+        ready: &[(u64, u64)],
+        used: u64,
+        limit: u64,
+    ) -> (ReusePool<u8, ()>, BlockLedger, ResourceCounts) {
+        let counts = ResourceCounts::default();
+        let (mut pool, mut blocks) = (ReusePool::default(), BlockLedger::default());
+        blocks.record_new(&counts, 0, used, used);
+        for &(slot, len) in ready {
+            blocks.record_new(&counts, slot, len, len);
+            assert!(pool.retire((len, 0), slot, 0, ()).is_none());
+        }
+        assert!(pool.settle(|_| Ok::<bool, ()>(true)).is_empty());
+        blocks.set_limit(Some(limit));
+        (pool, blocks, counts)
+    }
+
+    fn over_the_limit(requested_bytes: u64) -> Option<ContractError> {
+        Some(ContractError::AllocationFailed { requested_bytes })
+    }
+
+    /// 押さえた 1 件は、別の確保の取り出しにも手放しにも渡らず、一覧の数えは変わらない。戻せば取り出せる。
+    #[test]
+    fn a_held_buffer_is_left_for_its_allocation() {
+        let (mut pool, ..) = limited(&[(1, 16), (2, 16), (3, 32)], 0, 0);
+        assert!(!pool.hold((8, 0)));
+        assert!(pool.hold((16, 0)) && pool.contains((16, 0)));
+        assert_eq!((pool.entries, pool.bytes, pool.ready_bytes()), (3, 64, 64));
+        assert_eq!(pool.pop_ready(), Some((16, 2, 0)));
+        assert!(!pool.contains((16, 0)) && !pool.hold((16, 0)));
+        assert_eq!(pool.take((16, 0)), None);
+        assert_eq!(pool.pop_ready(), Some((32, 3, 0)));
+        assert_eq!(pool.pop_ready(), None);
+        assert_eq!((pool.entries, pool.reuse_count), (1, 0));
+        let mut hold = Some(Hold::Pooled((16, 0)));
+        assert_eq!(take_held(&mut pool, &mut hold, (16, 0)), Some((1, 0)));
+        assert!(hold.is_none() && pool.holds.is_empty());
+        assert_eq!((pool.entries, pool.reuse_count), (0, 1));
+    }
+
+    /// 終わっていない確保に割り込んだ確保は、押さえた分を引いた残りで照らされ、自分の入口で断られる。
+    #[test]
+    fn an_interleaved_allocation_is_refused_at_its_own_entrance() {
+        // 新しく増える確保: 16 を使用中に 64 を押さえると、残りは 20。
+        let (mut pool, mut blocks, counts) = limited(&[], 16, 100);
+        let outer = hold_buffer(&mut pool, &mut blocks, (64, 0));
+        assert!(matches!(outer, Ok(Hold::Length(64))));
+        let inner = hold_buffer(&mut pool, &mut blocks, (21, 0));
+        assert_eq!(inner.err(), over_the_limit(21));
+        let inner = hold_buffer(&mut pool, &mut blocks, (20, 0));
+        assert!(matches!(inner, Ok(Hold::Length(20))));
+        for (slot, len) in [(1, 20), (2, 64)] {
+            blocks.record_new(&counts, slot, len, len);
+            blocks.unreserve(len);
+        }
+        assert_eq!(blocks.held_memory(0).in_use_bytes(), 100);
+
+        // 空きの再利用: 押さえた 1 件は数えないので、同じ長さの割り込みは増える確保として断る。
+        let (mut pool, mut blocks, _) = limited(&[(1, 40)], 60, 100);
+        let outer = hold_buffer(&mut pool, &mut blocks, (40, 0));
+        assert!(matches!(outer, Ok(Hold::Pooled((40, 0)))));
+        let inner = hold_buffer(&mut pool, &mut blocks, (40, 0));
+        assert_eq!(inner.err(), over_the_limit(40));
+        assert_eq!(pool.pop_ready(), None);
+        let reused = take_held(&mut pool, &mut outer.ok(), (40, 0));
+        assert_eq!(reused, Some((1, 0)));
+        // 上限をいまの量より下げた後は、空きがあっても断り、押さえない。
+        let (mut pool, mut blocks, _) = limited(&[(1, 40)], 60, 99);
+        let refused = hold_buffer(&mut pool, &mut blocks, (40, 0));
+        assert_eq!(refused.err(), over_the_limit(40));
+        assert!(pool.holds.is_empty());
+    }
+
+    /// 入口を通る・終える・失敗する・手放すをどの順に並べても、台帳の和は上限を超えず、通った確保は断られない。
+    #[test]
+    fn no_order_of_steps_exceeds_the_limit() {
+        const LIMIT: u64 = 100;
+        const KEYS: [PoolKey; 2] = [(40, 0), (30, 0)];
+        const STEPS: u32 = 6;
+        for order in 0..STEPS.pow(6) {
+            let (mut pool, mut blocks, counts) = limited(&[(1, 40)], 30, LIMIT);
+            let mut open: Vec<(PoolKey, Option<Hold>)> = Vec::new();
+            let mut slots = 1;
+            for step in (0..6).map(|n| order / STEPS.pow(n) % STEPS) {
+                match step {
+                    0 | 1 => {
+                        let key = KEYS[step as usize];
+                        let hold = hold_buffer(&mut pool, &mut blocks, key);
+                        open.extend(hold.ok().map(|hold| (key, Some(hold))));
+                    }
+                    // 先に入った確保と、後から割り込んだ確保のどちらが先に終わってもよい。
+                    2 | 3 if !open.is_empty() => {
+                        let index = if step == 2 { 0 } else { open.len() - 1 };
+                        let (key, mut hold) = open.remove(index);
+                        let pooled = matches!(hold, Some(Hold::Pooled(_)));
+                        let reused = take_held(&mut pool, &mut hold, key).is_some();
+                        assert!(reused || !pooled, "{order}");
+                        if !reused {
+                            slots += 1;
+                            blocks.record_new(&counts, slots, key.0, key.0);
+                        }
+                        if let Some(Hold::Length(length)) = hold {
+                            blocks.unreserve(length);
+                        }
+                    }
+                    4 if !open.is_empty() => match open.remove(0).1 {
+                        Some(Hold::Pooled(key)) => pool.unhold(key),
+                        Some(Hold::Length(length)) => blocks.unreserve(length),
+                        other => panic!("{other:?}"),
+                    },
+                    2..=4 => {}
+                    _ => {
+                        while let Some((_, slot, _)) = pool.pop_ready() {
+                            blocks.record_returned(&counts, slot);
+                        }
+                    }
+                }
+                let held = blocks.held_memory(pool.ready_bytes());
+                assert!(held.peak_bytes() <= LIMIT, "{order}");
+            }
+        }
+    }
+
+    /// 押さえた物は、途中で抜けても panic しても 1 回だけ戻り、渡し終えた後は戻らない。
+    #[test]
+    fn a_hold_is_given_back_once_unless_it_was_handed_over() {
+        let returned = std::cell::RefCell::new(Vec::new());
+        let admitted = |length| Admitted {
+            hold: Some(Hold::Length(length)),
+            undo: |hold| match hold {
+                Hold::Length(length) => returned.borrow_mut().push(length),
+                other => panic!("{other:?}"),
+            },
+        };
+        drop(admitted(1));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _admitted = admitted(2);
+            panic!("callback");
+        }));
+        assert!(unwound.is_err());
+        let mut done = admitted(3);
+        assert!(done.hold.take().is_some());
+        drop(done);
+        assert_eq!(*returned.borrow(), [1, 2]);
     }
 
     /// slot の一致は、直前に入れた slot を取り出したときだけ数える。拒まれた入れ方は直前の slot を動かさない。
