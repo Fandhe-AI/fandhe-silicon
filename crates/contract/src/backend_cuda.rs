@@ -249,6 +249,7 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
@@ -8209,6 +8210,17 @@ struct ReadStart {
     slice: Option<Arc<BufferMemory>>,
 }
 
+/// CUDA の device が約束を満たせると答える instance の旗の集合（TASK-1393）。
+///
+/// ラベルを driver へ渡す呼び出しも、適合しない adapter を見分けて除く検査も無いので、その 2 つの旗は入る。
+/// 厳密な適合の旗の絞りは、device を包む側が当てる。間接 dispatch（`dispatch_indirect_ex`）は、旗に依らず、読んだグループの
+/// 数を起動の前にいつも上限と照らすので、間接の検査の旗も入る。debug・検査・時刻の正規化の旗に応じる動きは無いので、
+/// 残りの 4 つは入れない。
+const SUPPORTED_INSTANCE_FLAGS: InstanceFlags = InstanceFlags::DISCARD_HAL_LABELS
+    .union(InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
+    .union(InstanceFlags::VALIDATION_INDIRECT_CALL)
+    .union(InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
+
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
         if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
@@ -8226,6 +8238,10 @@ impl Capabilities for CudaDevice {
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         listed_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        SUPPORTED_INSTANCE_FLAGS
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
@@ -13250,6 +13266,40 @@ mod tests {
         assert_eq!(marks.lock().unwrap().first_marked(&[1, 2, 3]), Some(2));
         assert_eq!(marks.lock().unwrap().first_marked(&[1, 3]), None);
         assert_eq!(marks.lock().unwrap().first_marked(&[]), None);
+    }
+}
+/// 約束を満たせる instance の旗の集合の、device に触れない試験（TASK-1393）。
+#[cfg(test)]
+mod supported_instance_flags_tests {
+    use super::{InstanceFlags, SUPPORTED_INSTANCE_FLAGS};
+
+    /// 旗ごとに、集合に入るか。
+    const ROWS: [(InstanceFlags, bool); 8] = [
+        (InstanceFlags::DEBUG, false),
+        (InstanceFlags::VALIDATION, false),
+        (InstanceFlags::DISCARD_HAL_LABELS, true),
+        (InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER, true),
+        (InstanceFlags::GPU_BASED_VALIDATION, false),
+        (InstanceFlags::VALIDATION_INDIRECT_CALL, true),
+        (InstanceFlags::AUTOMATIC_TIMESTAMP_NORMALIZATION, false),
+        (InstanceFlags::STRICT_WEBGPU_COMPLIANCE, true),
+    ];
+
+    /// 表は既知の旗を全部持ち、集合は表のとおりで、既知の外の bit を持たない。
+    #[test]
+    fn the_supported_set_follows_the_table_of_every_flag() {
+        let known = ROWS
+            .iter()
+            .fold(InstanceFlags::empty(), |set, (flag, _)| set.union(*flag));
+        assert_eq!(known, InstanceFlags::all());
+        for (flag, supported) in ROWS {
+            assert_eq!(
+                SUPPORTED_INSTANCE_FLAGS.contains(flag),
+                supported,
+                "{flag:?}"
+            );
+        }
+        assert!(InstanceFlags::all().contains(SUPPORTED_INSTANCE_FLAGS));
     }
 }
 /// probe の登録の表と `S3` を返す規則の、device に触れない試験。

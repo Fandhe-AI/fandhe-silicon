@@ -131,7 +131,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/adapter-types.md` | adapter の選択・情報の型（TASK-1408） |
 | `docs/instance-adapter.md` | instance と adapter の型と trait（TASK-2967） |
 | `docs/contract-backend-set.md` | 背後実装の集合とビルドが持つ背後実装の問合せ（TASK-139）の所在と、本リポの現状の事実・完了の条件の確かめ（8/8） |
-| `docs/instance-flags.md` | 背後実装の指定の対応の試験（TASK-1390）の所在・背後実装の指定の対応の試験（1/6）・確かめ方・段の表・instance の旗の型（2/6）・STRICT を立てたときの機能 ID の絞り（3/6）・旗の型の全組の試験（4/6）・旗の有無で絞りが変わる試験（5/6）・完了の条件の確かめ（6/6）・約束を満たせる旗の集合の問合せ（TASK-1393） |
+| `docs/instance-flags.md` | 背後実装の指定の対応の試験（TASK-1390）の所在・背後実装の指定の対応の試験（1/6）・確かめ方・段の表・instance の旗の型（2/6）・STRICT を立てたときの機能 ID の絞り（3/6）・旗の型の全組の試験（4/6）・旗の有無で絞りが変わる試験（5/6）・完了の条件の確かめ（6/6）・約束を満たせる旗の集合の問合せ（TASK-1393）・CUDA の device の約束を満たせる旗の集合（TASK-1393） |
 | `docs/contract-device-stub-check.md` | スタブの実装の契約テストの所在と、本リポの現状の事実・形の設計（2/6）・実装（3/6）・テスト（4/6）・CI への組み込み（5/6）・確かめ（6/6）・契約テストの実装（7/8）・完了の条件の確かめ（8/8）・compute の口の契約テスト（9/9）・描画の口の契約テスト（10/10）・成果物の検査の口の契約テスト（11/11）・今の値の補い（base 6b35dd9）・今の値の補い（base 3e32680）・今の値の補い（base 371a82d）・今の値の補い（base eda0509）・今の値の補い（base 3cd4a0c）・今の値の補い（base dfe9a2c）（TASK-137） |
 | `docs/stub-device.md` | 試験用の device（TASK-156）の所在と、本リポの現状の事実・現状の形（2/5）・試験（3/5）・段の表と、分けた 2 つの頁の索引 |
 | `docs/stub-device-checks.md` | 試験用の device の公開 API の検査（4/5）・完了の条件の確かめ（5/5）（TASK-156） |

@@ -217,3 +217,25 @@ cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 cargo test -p fandhe-silicon-core --features fault-injection --test instance_flags_supported
 cargo test -p fandhe-silicon-contract --all-features --lib instance::tests::the_supported_flags
 ```
+
+## CUDA の device の約束を満たせる旗の集合（TASK-1393）
+
+`crates/contract/src/backend_cuda.rs` の `SUPPORTED_INSTANCE_FLAGS` を、CUDA の device の `instance_flags_supported` が返す。
+
+| 旗 | 集合 | 今のコードの事実 |
+| -- | ---- | ---------------- |
+| `DISCARD_HAL_LABELS` | 入る | ラベルを driver へ渡す呼び出しが無い |
+| `ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER` | 入る | 適合しない adapter を見分けて除く検査が無い |
+| `STRICT_WEBGPU_COMPLIANCE` | 入る | 絞りは device を包む側（`StrictFeatureGate`・`scoped_device`）が当てる |
+| `DEBUG`・`VALIDATION`・`GPU_BASED_VALIDATION`・`AUTOMATIC_TIMESTAMP_NORMALIZATION` | 入らない | 旗に応じる動きが無い |
+| `VALIDATION_INDIRECT_CALL` | 入る | `dispatch_indirect_ex` は、旗に依らず、読んだグループの数を起動の前に照らす（[dispatch-indirect](dispatch-indirect.md)） |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `the_supported_set_follows_the_table_of_every_flag` | 8 つの旗の入る・入らないが表のとおりで、既知の外の bit が無い |
+| `crates/contract/tests/backend_cuda_capability.rs` の `the_supported_instance_flags_reach_both_ownerships`（`#[ignore]`） | `ProductIndependent` と `Shared` の device が同じ集合を返し、`VALIDATION` と `GPU_BASED_VALIDATION` がどちらも無い |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib supported_instance_flags_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability the_supported_instance_flags -- --ignored --nocapture
+```
