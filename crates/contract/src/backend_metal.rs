@@ -78,7 +78,7 @@
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
-//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
+//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で行い、待ちのスレッドは持たない。
 //! device の `Drop` は、開いている記録先の記録を投入せずに捨て、投入済みの列を全部待ってから、残りの完了の callback を呼び、欄を解放する（TASK-189 のポインタ）。
 //! `Device::destroy` を上書きし、完了の callback を `Cancelled`（先にロストしていれば `Lost`）で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
 //! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
@@ -26135,7 +26135,7 @@ mod imp {
         ///
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
-        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
+        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で呼ぶ駆動点。本体は `drive_table_with`。
         /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
@@ -27309,7 +27309,7 @@ mod imp {
         /// 終端の状態（`Complete` か `Lost`）で `callback` をちょうど 1 回呼ぶ。`Pending` は渡さない。待たず、ブロックしない。
         ///
         /// 別 device の印・世代違いの印・表に無い番号・回収済みの番号は、登録の呼び出しの中でその場で呼ぶ。
-        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の
+        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の
         /// どれかの中で終端になったと分かった時に、その呼び出しを行ったスレッドで呼ぶ（待ちのスレッドも完了ハンドラも使わない）。
         /// 登録は回収せず、ほかの登録済みの callback も呼ばない。callback は錠の外で呼ぶ。
         ///
