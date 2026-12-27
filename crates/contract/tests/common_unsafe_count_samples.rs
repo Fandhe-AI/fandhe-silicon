@@ -465,10 +465,15 @@ const CUDA_EXTRA: [ExpectedFile; 13] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 6] = [
+const METAL_EXTRA: [ExpectedFile; 7] = [
     ExpectedFile {
         path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/indirect_dispatch_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/label_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/label_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -624,7 +629,7 @@ const GL_EXTRA: [ExpectedFile; 22] = [
 ];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 15] = [
+const VULKAN_EXTRA: [ExpectedFile; 16] = [
     ExpectedFile {
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
@@ -658,6 +663,11 @@ const VULKAN_EXTRA: [ExpectedFile; 15] = [
             block: 7,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/readback.rs",
+        source: include_str!("../src/backend_vulkan/readback.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_vulkan/render_encoder.rs",

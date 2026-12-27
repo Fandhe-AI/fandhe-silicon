@@ -115,7 +115,7 @@ scripts/record-summary.sh <同じディレクトリ>
 
 trim・大文字小文字の読み替え・前方一致・部分一致はしない。区切りの後（版）は見ない。どれにも当たらなければ `None` で、`on_acquired_device` は `DeviceMismatch` を返す。表の値の字句は本書に書かない。
 
-Vulkan の背後実装は `download_async` が `Unsupported` を返すので、Vulkan の宣言の試験（`vulkan_test_declares_on_the_frame`）は往復を持たず、走らせない経路の部品だけを書く。`a_run_path_writes_no_record_and_a_not_run_path_writes_one_per_declared_combination` の背後実装の列は Vulkan だけ、`the_device_path_does_not_acquire_when_the_frame_does_not_run` の列は Metal・Vulkan・CUDA の 3 つである。上の節の同じ話題の記述より、本節が今の値。
+Vulkan の宣言の試験（`vulkan_test_declares_on_the_frame`）は往復を持たず、走らせない経路の部品だけを書く（`download_async` の往復は試験 `backend_vulkan_download_async` が持つ）。`a_run_path_writes_no_record_and_a_not_run_path_writes_one_per_declared_combination` の背後実装の列は Vulkan だけ、`the_device_path_does_not_acquire_when_the_frame_does_not_run` の列は Metal・Vulkan・CUDA の 3 つである。上の節の同じ話題の記述より、本節が今の値。
 
 ### 試験
 

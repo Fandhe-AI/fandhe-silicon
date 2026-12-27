@@ -25,13 +25,22 @@ struct Entry {
     next: BTreeSet<u64>,
 }
 
+/// 合計に数える単位。同じ単位は 1 回だけ数える。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Unit {
+    /// 資源そのもの。
+    Resource(u64),
+    /// 資源を置いたブロック。
+    Block(u64),
+}
+
 /// 1 つの device の、常駐の集合の帳簿。
 #[derive(Debug, Default)]
 pub struct ResidencyLedger {
     last_set: u64,
     sets: BTreeMap<u64, Entry>,
-    /// 帳簿に入った資源の大きさ（バイト）。
-    sizes: BTreeMap<u64, u64>,
+    /// 帳簿に入った資源を数える単位と、単位の大きさ（バイト）。
+    sizes: BTreeMap<u64, (Unit, u64)>,
     limit: Option<u64>,
 }
 
@@ -73,13 +82,45 @@ impl ResidencyLedger {
     /// `byte_len` バイトの資源を足す変更を保留する。既に入っている資源なら何も変えない。
     ///
     /// 表に無い集合は `InvalidArgument`。資源がどれかの集合の確定した中身か保留にある間は、前に渡した
-    /// 大きさと違う大きさも `InvalidArgument`。どの集合からも外れた資源の大きさは覚えていない。
+    /// 大きさと違う大きさと、[`add_in_block`](Self::add_in_block) で足した資源も `InvalidArgument`。
+    /// どの集合からも外れた資源の大きさは覚えていない。
     pub fn add(&mut self, set: u64, resource: u64, byte_len: u64) -> Result<(), ContractError> {
+        self.stage(set, resource, (Unit::Resource(resource), byte_len))
+    }
+
+    /// `block_bytes` バイトのブロックに置いた資源を足す変更を保留する。既に入っている資源なら何も変えない。
+    ///
+    /// 合計には資源の大きさでなくブロックの大きさを入れ、同じブロックは、いくつの資源・集合があっても 1 回だけ数える。
+    /// ブロックの番号は、資源の識別子と同じ値でも別のものとして扱う。
+    ///
+    /// 表に無い集合は `InvalidArgument`。資源がどれかの集合の確定した中身か保留にある間は、前と違うブロックと、
+    /// [`add`](Self::add) で足した資源も `InvalidArgument`。同じブロックの資源がどれか 1 つでもある間は、
+    /// 前に渡したブロックの大きさと違う大きさも `InvalidArgument`。
+    pub fn add_in_block(
+        &mut self,
+        set: u64,
+        resource: u64,
+        block: u64,
+        block_bytes: u64,
+    ) -> Result<(), ContractError> {
+        let unit = Unit::Block(block);
+        if self
+            .sizes
+            .values()
+            .any(|&(held, bytes)| held == unit && bytes != block_bytes)
+        {
+            return Err(invalid("residency block size does not match"));
+        }
+        self.stage(set, resource, (unit, block_bytes))
+    }
+
+    /// 資源を足す変更を保留する。帳簿にある資源の単位か大きさが違えば断る。
+    fn stage(&mut self, set: u64, resource: u64, size: (Unit, u64)) -> Result<(), ContractError> {
         let entry = self.sets.get_mut(&set).ok_or_else(unknown_set)?;
-        if self.sizes.get(&resource).is_some_and(|&b| b != byte_len) {
+        if self.sizes.get(&resource).is_some_and(|&held| held != size) {
             return Err(invalid("residency resource size does not match"));
         }
-        self.sizes.insert(resource, byte_len);
+        self.sizes.insert(resource, size);
         entry.next.insert(resource);
         Ok(())
     }
@@ -127,7 +168,7 @@ impl ResidencyLedger {
         Ok(())
     }
 
-    /// 全集合の確定した中身の合計（バイト）。いくつの集合に入っていても、同じ資源は 1 回だけ数える。
+    /// 全集合の確定した中身の合計（バイト）。いくつの集合に入っていても、同じ資源と同じブロックは 1 回だけ数える。
     pub fn committed_bytes(&self) -> Result<u64, ContractError> {
         self.total_with(None)
     }
@@ -179,17 +220,17 @@ impl ResidencyLedger {
 
     /// 確定した中身の合計。`replaced` があれば、その集合の中身を渡した中身に置き換えて数える。
     fn total_with(&self, replaced: Option<(u64, &BTreeSet<u64>)>) -> Result<u64, ContractError> {
-        let mut resources = BTreeSet::new();
+        let mut units = BTreeSet::new();
         for (&set, entry) in &self.sets {
-            match replaced {
-                Some((id, content)) if id == set => resources.extend(content),
-                _ => resources.extend(&entry.committed),
-            }
+            let content = match replaced {
+                Some((id, content)) if id == set => content,
+                _ => &entry.committed,
+            };
+            units.extend(content.iter().filter_map(|r| self.sizes.get(r)));
         }
-        resources
+        units
             .iter()
-            .filter_map(|resource| self.sizes.get(resource))
-            .try_fold(0_u64, |sum, &bytes| sum.checked_add(bytes))
+            .try_fold(0_u64, |sum, (_, bytes)| sum.checked_add(*bytes))
             .ok_or_else(|| invalid("residency set sizes overflow"))
     }
 

@@ -121,6 +121,7 @@ use fandhe_silicon_core::compute_extension::{
     SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
     WORKGROUP_CLUSTER,
 };
+use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
@@ -2938,6 +2939,8 @@ impl<G, C> Submissions<G, C> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct OpenEncoders {
     ids: Mutex<IdMap<Vec<EncoderRecord>>>,
+    /// 名前を付けた開いている記録先の名前。錠は葉で、`ids` の錠を持つ間に取ってよい。
+    labels: Mutex<IdMap<String>>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2945,12 +2948,48 @@ impl OpenEncoders {
     fn new() -> Self {
         Self {
             ids: Mutex::new(IdMap::default()),
+            labels: Mutex::new(IdMap::default()),
         }
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
     fn lock(&self) -> MutexGuard<'_, IdMap<Vec<EncoderRecord>>> {
         self.ids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 名前の表の錠を取る。更新は置き換えと削除だけなので、汚れていても中身を使う。
+    fn lock_labels(&self) -> MutexGuard<'_, IdMap<String>> {
+        self.labels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 開いている記録先の名前を `label` に置き換える。記録の列は変えない。
+    ///
+    /// 識別子はプロセス全体で重ならないので、0 でなくこの表に無い記録先は別の device のもの（`DeviceMismatch`）。
+    /// 0 と、途中に NUL のある名前は `InvalidArgument`。拒否は前の名前を変えない。
+    fn set_label(&self, id: u64, label: &str) -> Result<(), ContractError> {
+        let open = self.lock();
+        if id == 0 {
+            return Err(ContractError::InvalidArgument(
+                "encoder is not open on this device".into(),
+            ));
+        }
+        if !open.contains_key(&id) {
+            return Err(ContractError::DeviceMismatch);
+        }
+        check_label("encoder label", label)?;
+        self.lock_labels().insert(id, label.to_owned());
+        Ok(())
+    }
+
+    /// 投入で消費した記録先の名前を全部外し、渡した順で最初に名前のあるものを返す。
+    fn take_label(&self, ids: &[u64]) -> Option<String> {
+        let mut labels = self.lock_labels();
+        let mut first = None;
+        for id in ids {
+            let label = labels.remove(id);
+            first = first.or(label);
+        }
+        first
     }
 
     /// 渡された識別子が開いている表にあるかを、表を変えずに返す（0 は表に入らないので偽）。
@@ -2964,6 +3003,8 @@ impl OpenEncoders {
     fn discard_all(&self) {
         let taken = std::mem::take(&mut *self.lock());
         drop(taken);
+        let labels = std::mem::take(&mut *self.lock_labels());
+        drop(labels);
     }
 
     /// 開いている記録先の記録の列の末尾に `record` を積む。
@@ -3006,6 +3047,8 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     fn close(&self, id: u64) {
         let removed = self.lock().remove(&id);
         drop(removed);
+        let label = self.lock_labels().remove(&id);
+        drop(label);
     }
 }
 
@@ -10287,6 +10330,13 @@ fn metal_residency_limit_of(
     })
 }
 
+/// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
+/// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    (feature == LABEL_DELIVERY).then_some(CUSTOM_PORT_AVAILABLE)
+}
+
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
 /// 捕捉した Apple の GPU family の世代だけで決め、device のプロファイルは見ない。
 #[cfg(feature = "graphics")]
@@ -10366,6 +10416,9 @@ fn metal_capability_of(
         return q;
     }
     if let Some(q) = metal_residency_query(snapshot, feature) {
+        return q;
+    }
+    if let Some(q) = metal_debug_query(feature) {
         return q;
     }
     if feature == API_INSTANCE_FROM_CORE {
@@ -21975,6 +22028,7 @@ mod imp {
     use super::{WgslDispatch, check_wgsl_dispatch};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
+    use crate::object_label::label_for_native;
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
     use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -25721,6 +25775,7 @@ mod imp {
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
+            label: Option<&str>,
             residency_sets: &[u64],
         ) -> Result<SubmitToken, ContractError> {
             // 前の投入の CPU の解決が残ったまま確定しない。待つのは、この投入と同じ標本の入れ物か解決先に触れる解決だけ。
@@ -25739,6 +25794,7 @@ mod imp {
                     self.commit_records_inner(
                         generation,
                         &mut records,
+                        label,
                         &touch,
                         &retry,
                         residency_sets,
@@ -25753,10 +25809,12 @@ mod imp {
         /// 投入の本体。`commit_records` が呼ぶ。
         ///
         /// `records` の中身を取り出すのは、待ち直しの判定を通った後だけ。`retry` を立てて返るときは手つかず。
+        /// `label` は command buffer に付ける名前。`discard_labels` の device では付けない。どの判定にも使わない。
         fn commit_records_inner(
             &self,
             generation: u64,
             records: &mut Vec<Vec<RecordSegment>>,
+            label: Option<&str>,
             touch: &ResolveTouch,
             retry: &std::cell::Cell<bool>,
             residency_sets: &[u64],
@@ -25987,6 +26045,9 @@ mod imp {
                         backend: BACKEND,
                         detail: "commandBuffer returned None".into(),
                     })?;
+            if let Some(label) = label_for_native(self.discard_labels, label) {
+                buffer.setLabel(Some(&NSString::from_str(label)));
+            }
             // 付けるのは常駐だけで、投入が使うバッファは上の照らしと符号器への束縛で決まる。
             if let Some(table) = &residency {
                 for set in attached.iter().filter_map(|id| table.native(*id)) {
@@ -27426,9 +27487,11 @@ mod imp {
             self.check_not_lost()?;
             self.release_finished();
             precheck_submit(wait)?;
-            let records = self.open.claim(&[commands.__backend_id()])?;
+            let ids = [commands.__backend_id()];
+            let records = self.open.claim(&ids)?;
             commands.__backend_disarm_closer();
-            self.commit_records(generation, records, &[])
+            let label = self.open.take_label(&ids);
+            self.commit_records(generation, records, label.as_deref(), &[])
         }
 
         /// 複数の記録先を 1 回で投入し、1 つの印を返す。
@@ -27438,6 +27501,7 @@ mod imp {
         /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async` の読み戻しの待ちの間のバッファを含む）。
         /// 検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
+        /// コマンドバッファの名前は、渡した順で最初に名前のある記録先の名前。
         /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
             &self,
@@ -27449,6 +27513,7 @@ mod imp {
         }
 
         /// 集合を付けて投入する。集合の列が空なら `submit_many` と同じ。
+        /// 集合を付けても、コマンドバッファの名前は `submit_many` と同じで、渡した順で最初に名前のある記録先の名前。
         ///
         /// 使えない device は `Unsupported`。`submit_many` の `wait` までの照らしの次に、集合の device（`DeviceMismatch`）と
         /// 世代（`InvalidArgument`）、記録先の所属、集合が表に在るか（`InvalidArgument`）、数（`CapacityExceeded`）の順に照らす。
@@ -27559,6 +27624,20 @@ mod imp {
                 .resolves
                 .observe_completion_result(token.sequence, &result);
             result
+        }
+
+        /// 記録先の名前を置き換える。投入のときに、その名前をコマンドバッファに付ける。
+        ///
+        /// 照らす順は、ロスト（`DeviceLost`）、記録先（別の device のものは `DeviceMismatch`、識別子が 0 なら
+        /// `InvalidArgument`）、名前の途中の NUL（`InvalidArgument`）。拒否は前の名前を変えない。空の名前は受ける。
+        /// 名前は投入の可否・記録・完了の判定に使わない。
+        fn set_encoder_label(
+            &self,
+            encoder: &mut CommandEncoder,
+            label: &str,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            self.open.set_label(encoder.__backend_id(), label)
         }
 
         /// 投入の GPU 側の開始・終了時刻（秒）。読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。
@@ -31744,6 +31823,7 @@ mod imp {
         }
 
         /// バッファを足す変更を保留する。照らす順は、ロスト・使えるか・集合・バッファ。
+        /// 領域に置いた一時資源は、合計に領域の全長で数える。
         fn residency_set_add(
             &self,
             set: &ResidencySetHandle,
@@ -31753,8 +31833,19 @@ mod imp {
             let id = self.residency_set_id(set)?;
             let buffers = self.lock_buffers();
             self.with_buffer(&buffers, buffer, |entry| {
-                self.lock_residency()
-                    .add(id, entry.slot, entry.allocation_len, &entry.buffer)
+                let mut residency = self.lock_residency();
+                match &entry.origin {
+                    BufferOrigin::Transient(range) => residency.add_in_region(
+                        id,
+                        entry.slot,
+                        range.region(),
+                        transient_heap::REGION_BYTES,
+                        &entry.buffer,
+                    ),
+                    BufferOrigin::Allocated | BufferOrigin::Imported => {
+                        residency.add(id, entry.slot, entry.allocation_len, &entry.buffer)
+                    }
+                }
             })
         }
 
@@ -31932,7 +32023,8 @@ mod imp {
             for command in &mut commands {
                 command.__backend_disarm_closer();
             }
-            self.commit_records(generation, records, &sets)
+            let label = self.open.take_label(&ids);
+            self.commit_records(generation, records, label.as_deref(), &sets)
         }
 
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
@@ -31998,6 +32090,9 @@ mod imp {
 
     #[cfg(test)]
     mod transient_heap_device_tests;
+
+    #[cfg(test)]
+    mod label_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]
@@ -36173,7 +36268,14 @@ mod imp {
                 let sequence = next_sequence();
 
                 let retry = std::cell::Cell::new(false);
-                let r = device.commit_records_inner(generation, &mut records, &touch, &retry, &[]);
+                let r = device.commit_records_inner(
+                    generation,
+                    &mut records,
+                    None,
+                    &touch,
+                    &retry,
+                    &[],
+                );
                 assert!(retry.get());
                 assert!(r.is_err(), "{r:?}");
                 assert_eq!(next_sequence(), sequence);
@@ -36181,7 +36283,14 @@ mod imp {
 
                 device.settle_unsettled_resolves(Some(&touch));
                 retry.set(false);
-                let r = device.commit_records_inner(generation, &mut records, &touch, &retry, &[]);
+                let r = device.commit_records_inner(
+                    generation,
+                    &mut records,
+                    None,
+                    &touch,
+                    &retry,
+                    &[],
+                );
                 assert!(!retry.get());
                 let token = r.expect("commit");
                 assert!(records.is_empty());
@@ -53080,6 +53189,83 @@ mod precheck_tests {
             threads_per_threadgroup: [1, 1, 1],
             threadgroup_memory: Vec::new(),
         }
+    }
+
+    fn labels_of(open: &OpenEncoders) -> Vec<(u64, String)> {
+        let mut labels: Vec<_> = open
+            .lock_labels()
+            .iter()
+            .map(|(id, label)| (*id, label.clone()))
+            .collect();
+        labels.sort();
+        labels
+    }
+
+    #[test]
+    fn the_last_label_stays_and_a_rejected_one_changes_nothing() {
+        let open = OpenEncoders::new();
+        open.lock().insert(5, vec![record_of(1).into()]);
+        for label in ["first", "", "second"] {
+            assert_eq!(open.set_label(5, label), Ok(()));
+            assert_eq!(labels_of(&open), [(5, label.to_owned())]);
+        }
+        assert_eq!(
+            open.set_label(5, "secret\0"),
+            Err(ContractError::InvalidArgument(
+                "encoder label contains a NUL byte at byte offset 6".into()
+            ))
+        );
+        assert_eq!(open.set_label(6, "x"), Err(ContractError::DeviceMismatch));
+        assert_eq!(open.set_label(6, "x\0"), Err(ContractError::DeviceMismatch));
+        assert!(matches!(
+            open.set_label(0, "x"),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(labels_of(&open), [(5, "second".to_owned())]);
+        // 名前は記録の列に入らない。
+        assert_eq!(open.claim(&[5]).expect("claim"), [[record_of(1)]]);
+    }
+
+    #[test]
+    fn a_submission_takes_the_first_label_in_the_given_order_and_removes_all() {
+        let open = OpenEncoders::new();
+        open.lock().extend([5, 6, 7, 8].map(|id| (id, Vec::new())));
+        for (id, label) in [(5, "a"), (6, "b"), (8, "other")] {
+            open.set_label(id, label).unwrap();
+        }
+        assert_eq!(open.take_label(&[7]), None);
+        assert_eq!(open.take_label(&[7, 6, 5]).as_deref(), Some("b"));
+        assert_eq!(labels_of(&open), [(8, "other".to_owned())]);
+        assert_eq!(open.take_label(&[7, 6, 5]), None);
+    }
+
+    #[test]
+    fn closing_and_discarding_encoders_drop_their_labels() {
+        let open = OpenEncoders::new();
+        open.lock().extend([5, 6].map(|id| (id, Vec::new())));
+        open.set_label(5, "a").unwrap();
+        open.set_label(6, "b").unwrap();
+        open.close(5);
+        assert_eq!(labels_of(&open), [(6, "b".to_owned())]);
+        open.discard_all();
+        assert!(labels_of(&open).is_empty());
+    }
+
+    #[test]
+    fn label_delivery_is_available_for_every_capture() {
+        let snapshot = MetalCapabilitySnapshot {
+            apple_family: None,
+            bc_texture_compression: false,
+            msl_version: None,
+        };
+        for captured in [None, Some(&snapshot)] {
+            let query = metal_capability_with_ledger(captured, None, LABEL_DELIVERY);
+            assert_eq!(query, CUSTOM_PORT_AVAILABLE);
+        }
+        assert_eq!(
+            metal_debug_query(FeatureId("cap:DEBUG_MARKER_DELIVERY")),
+            None
+        );
     }
 
     #[test]

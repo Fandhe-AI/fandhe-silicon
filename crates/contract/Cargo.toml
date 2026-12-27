@@ -515,6 +515,10 @@ name = "backend_vulkan_transfer"
 required-features = ["backend-vulkan", "native-blocking-wait"]
 
 [[test]]
+name = "backend_vulkan_download_async"
+required-features = ["backend-vulkan", "fault-injection"]
+
+[[test]]
 name = "backend_vulkan_handle_check"
 required-features = ["backend-vulkan", "native-blocking-wait"]
 

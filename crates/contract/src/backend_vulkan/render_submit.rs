@@ -17,7 +17,7 @@ use super::compute::{self, TakeTargetError, VulkanPipelineCalls};
 use super::dispatch::{BindingWrite, DispatchTarget};
 use super::render_encoder::{DrawConstants, DrawRecord, RenderRecord, unknown};
 use super::render_pipeline::RENDER_DESC_SET_CAPACITY;
-use super::{BACKEND, Buffers, QueueState, VulkanDevice, submit_failure, unsupported};
+use super::{BACKEND, Buffers, QueueState, VulkanDevice, readback, submit_failure, unsupported};
 
 const OP: &str = "submit_render";
 
@@ -514,6 +514,8 @@ impl VulkanDevice {
             None => None,
         };
         let ids: Vec<u64> = used.iter().copied().collect();
+        // 読み戻しを待つバッファを使う投入は、何も積まずに断る。
+        readback::check_not_waiting(&buffers.reads, ids.iter().copied())?;
         buffers
             .resolves
             .check_submission(&[RecordedUse::Buffers(&ids)])?;

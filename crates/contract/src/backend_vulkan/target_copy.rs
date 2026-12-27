@@ -24,7 +24,7 @@ use super::render_submit::TargetView;
 use super::{
     BACKEND, Buffers, GroupState, QueueState, RawBuffer, RecordedBuffer, TransferCommand,
     TransferJob, TransferOperand, TransferRecord, VulkanDevice, check_transfer_operand,
-    check_transfer_usage, destroy_raw_buffer, unsupported,
+    check_transfer_usage, destroy_raw_buffer, readback, unsupported,
 };
 
 /// 失敗の値に載せる操作の名前。
@@ -257,7 +257,12 @@ impl VulkanDevice {
                 dst_offset,
                 || self.ensure_encoder_open(encoder),
                 |target| buffers.targets.facts(target.generation, target.id),
-            )?
+            )
+            // 読み戻しを待つ写し先は、記録の時点で断る。
+            .and_then(|record| {
+                readback::check_not_waiting(&buffers.reads, [record.dst.buffer_id])?;
+                Ok(record)
+            })?
         };
         self.record_transfer(encoder, Ok(Some(TransferRecord::TargetCopy(record))))
     }
