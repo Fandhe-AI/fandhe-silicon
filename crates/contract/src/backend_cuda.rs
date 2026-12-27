@@ -7088,8 +7088,9 @@ impl CudaDevice {
         None
     }
 
-    /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool` と
-    /// 破棄の経路の `destroy_buffer`・`release_finished`）と `allocate` から呼ばれる。
+    /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool`・
+    /// `settle_transients` と、`destroy_buffer`・`release_finished` が通る `release_entry`）と、`new_block`（`allocate`・
+    /// `allocate_transient_buffer` が使う）から呼ばれる。
     ///
     /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
     /// cudarc の `CudaSlice` の `Drop` が解放を同じ stream に積むので、同期せずに落とす。持たない device の `Drop` は、同期に
