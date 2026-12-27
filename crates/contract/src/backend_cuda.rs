@@ -152,6 +152,7 @@
 //! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
+mod buffer_memory;
 mod compute_extension;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
@@ -167,6 +168,7 @@ mod query;
 mod resource_report_device_tests;
 mod texture;
 
+use self::buffer_memory::BufferMemory;
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -180,8 +182,8 @@ use std::sync::{Condvar, PoisonError};
 use std::time::Duration;
 
 use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtr,
-    DriverError, PinnedHostSlice,
+    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DriverError,
+    PinnedHostSlice,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -2979,7 +2981,7 @@ struct InFlightRead {
     /// 配達の値を受け取る callback。
     callback: ReadbackCallback,
     /// 読む元の領域の写し。転送の間は生かす。
-    _slice: Arc<CudaSlice<u8>>,
+    _slice: Arc<BufferMemory>,
 }
 
 impl InFlightRead {
@@ -4782,7 +4784,7 @@ fn retire_flow<B, E, X>(
 /// バッファの表の 1 件。`slot` は device の中で確保ごとに払い出す番号、`usage` は確保のときの用途。
 struct BufferEntry {
     /// 確保した領域。読み戻しは `Arc` の写しを持って表の錠の外で転送し、写しが生きている間は解放も書き換えもされない。
-    slice: Arc<CudaSlice<u8>>,
+    slice: Arc<BufferMemory>,
     slot: u64,
     usage: BufferUsage,
     /// 払い出したときの device の世代。
@@ -4811,16 +4813,18 @@ fn remove_issued<T>(
 ///
 /// 写しは表の錠の中でしか増えないので、錠を持つ呼び出しが一度通れば、その錠の間は借りられる。
 fn unshared_slice<'a>(
-    slice: &'a mut Arc<CudaSlice<u8>>,
+    slice: &'a mut Arc<BufferMemory>,
     op: &'static str,
-) -> Result<&'a mut CudaSlice<u8>, ContractError> {
+) -> Result<&'a mut BufferMemory, ContractError> {
     Arc::get_mut(slice)
         .ok_or_else(|| ContractError::InvalidArgument(format!("{op}: buffer is being read back")))
 }
 
 /// 表から外した項目の領域を値で取り出す。読み戻しが写しを持っていれば `None`（`Arc` を落とすだけで、最後の持ち主が解放する）。
-fn owned_slice(slice: Arc<CudaSlice<u8>>) -> Option<CudaSlice<u8>> {
-    Arc::try_unwrap(slice).ok()
+fn owned_slice(slice: Arc<BufferMemory>) -> Option<CudaSlice<u8>> {
+    match Arc::try_unwrap(slice).ok()? {
+        BufferMemory::Own(slice) => Some(slice),
+    }
 }
 
 /// コピーの書き込み先とクリアの対象のバッファを、読み戻しが写しを持っていないか積む前に全件確かめる。
@@ -4848,8 +4852,13 @@ fn check_writes_unshared(
     Ok(())
 }
 
+/// 範囲を照らした後の転送が、バッファのメモリの外を指していたときの失敗。
+fn out_of_buffer() -> ContractError {
+    ContractError::InvalidArgument("transfer range is outside the buffer".into())
+}
+
 /// 読み戻しが領域の写しを持っているか。
-fn held_by_reader(slice: &Arc<CudaSlice<u8>>) -> bool {
+fn held_by_reader(slice: &Arc<BufferMemory>) -> bool {
     Arc::strong_count(slice) > 1
 }
 
@@ -6349,7 +6358,7 @@ impl CudaDevice {
 
     /// 記録の順に、コピー・クリアを stream へ積む。host は待たない。
     ///
-    /// 範囲は件ごとに積む前に `try_slice`・`try_slice_mut` で切り、外れれば `InvalidArgument`。
+    /// 範囲は件ごとに積む前に `BufferMemory` が照らし、外れれば `InvalidArgument`。
     /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`・`cuLaunchKernelEx`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
     /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
     /// 書き込みの件は時刻つきの event を記録して `staged` に積む（`BackendFailure` の `op` は `record_event`）。
@@ -6372,32 +6381,32 @@ impl CudaDevice {
                     dst_range,
                 } => {
                     let (src_entry, dst_entry) = pair_mut(map, src, dst).ok_or_else(unknown)?;
-                    let view = src_entry
-                        .slice
-                        .try_slice(src_range.0..src_range.1)
-                        .ok_or_else(unknown)?;
-                    let mut target = unshared_slice(&mut dst_entry.slice, "submit")?
-                        .try_slice_mut(dst_range.0..dst_range.1)
-                        .ok_or_else(unknown)?;
+                    let target = unshared_slice(&mut dst_entry.slice, "submit")?;
                     guard_memory_panic("memcpy_dtod", || {
-                        self.driver_result(
-                            "memcpy_dtod",
-                            self.stream.memcpy_dtod(&view, &mut target),
-                            |e| backend_failure("memcpy_dtod", e),
-                        )
+                        let copied = src_entry
+                            .slice
+                            .copy_to(
+                                src_range.0..src_range.1,
+                                target,
+                                dst_range.0..dst_range.1,
+                                &self.stream,
+                            )
+                            .ok_or_else(unknown)?;
+                        self.driver_result("memcpy_dtod", copied, |e| {
+                            backend_failure("memcpy_dtod", e)
+                        })
                     })?;
                 }
                 TransferJob::Clear { buffer, range } => {
                     let entry = map.get_mut(&buffer).ok_or_else(unknown)?;
-                    let mut target = unshared_slice(&mut entry.slice, "submit")?
-                        .try_slice_mut(range.0..range.1)
-                        .ok_or_else(unknown)?;
+                    let target = unshared_slice(&mut entry.slice, "submit")?;
                     guard_memory_panic("memset_zeros", || {
-                        self.driver_result(
-                            "memset_zeros",
-                            self.stream.memset_zeros(&mut target),
-                            |e| backend_failure("memset_zeros", e),
-                        )
+                        let cleared = target
+                            .write(range.0..range.1, |view| self.stream.memset_zeros(view))
+                            .ok_or_else(unknown)?;
+                        self.driver_result("memset_zeros", cleared, |e| {
+                            backend_failure("memset_zeros", e)
+                        })
                     })?;
                 }
                 TransferJob::Dispatch(_) => {
@@ -6543,8 +6552,9 @@ impl CudaDevice {
                             ))
                         })?;
                         let base = guard_memory_panic("device_ptr", || {
-                            let (base, _record) = entry.slice.device_ptr(&self.stream);
-                            Ok(base)
+                            entry.slice.device_ptr(&self.stream).ok_or_else(|| {
+                                ContractError::InvalidArgument("unknown buffer handle".into())
+                            })
                         })?;
                         let pointer = base.checked_add(*offset).ok_or_else(|| {
                             ContractError::InvalidArgument(format!(
@@ -6932,7 +6942,7 @@ impl CudaDevice {
     /// 失敗または panic したら `confirm_transfer` で待ち直し、最初の失敗と、終わりを確かめられたかを返す。
     fn send_upload_chunk(
         &self,
-        slice: &mut CudaSlice<u8>,
+        slice: &mut BufferMemory,
         from: usize,
         staging: &UploadStaging,
     ) -> (Result<(), ContractError>, bool) {
@@ -6940,9 +6950,11 @@ impl CudaDevice {
         transfer_flow(
             "memcpy_htod",
             || {
-                let copied = self
-                    .stream
-                    .memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
+                let copied = slice
+                    .write(from..from + bytes.len(), |view| {
+                        self.stream.memcpy_htod(bytes, view)
+                    })
+                    .ok_or_else(out_of_buffer)?;
                 self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
             },
             || {
@@ -6961,14 +6973,17 @@ impl CudaDevice {
     fn enqueue_resolve_chunk(
         &self,
         transfer_stream: &Arc<CudaStream>,
-        slice: &mut CudaSlice<u8>,
+        slice: &mut BufferMemory,
         from: usize,
         staging: &UploadStaging,
     ) -> Result<(), ContractError> {
         let bytes = &staging.0;
         guard_memory_panic("memcpy_htod", || {
-            let copied =
-                transfer_stream.memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
+            let copied = slice
+                .write(from..from + bytes.len(), |view| {
+                    transfer_stream.memcpy_htod(bytes, view)
+                })
+                .ok_or_else(out_of_buffer)?;
             self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
         })
     }
@@ -7359,7 +7374,7 @@ impl CudaDevice {
     /// 待ち直しでも終わりを確かめられなければ、書き込み先を解放しない。
     fn transfer_into(
         &self,
-        slice: &CudaSlice<u8>,
+        slice: &BufferMemory,
         start: usize,
         end: usize,
         out: Vec<u8>,
@@ -7371,7 +7386,7 @@ impl CudaDevice {
     fn transfer_into_on(
         &self,
         stream: &Arc<CudaStream>,
-        slice: &CudaSlice<u8>,
+        slice: &BufferMemory,
         start: usize,
         end: usize,
         mut out: Vec<u8>,
@@ -7380,7 +7395,11 @@ impl CudaDevice {
         let copied = transfer_flow(
             "memcpy_dtoh",
             || {
-                let copied = stream.memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
+                let copied = slice
+                    .read(start..end, |view| {
+                        stream.memcpy_dtoh(view, out.as_mut_slice())
+                    })
+                    .ok_or_else(out_of_buffer)?;
                 self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
             },
             || {
@@ -7435,7 +7454,7 @@ impl CudaDevice {
     /// （`SettledOnDrop`）。
     fn enqueue_transfer(
         &self,
-        slice: &CudaSlice<u8>,
+        slice: &BufferMemory,
         start: usize,
         end: usize,
     ) -> Result<EnqueuedTransfer, (ContractError, bool)> {
@@ -7465,9 +7484,14 @@ impl CudaDevice {
             };
             let mut region = SettledOnDrop::new(region, transfer_ended);
             settled.set(false);
-            let copied = stream.memcpy_dtoh(&slice.slice(start..end), &mut region.get_mut().pinned);
-            let step = self
-                .driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
+            let step = slice
+                .read(start..end, |view| {
+                    stream.memcpy_dtoh(view, &mut region.get_mut().pinned)
+                })
+                .ok_or_else(out_of_buffer)
+                .and_then(|copied| {
+                    self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
+                })
                 .and_then(|()| {
                     self.driver_result("record_event", stream.record_event(None), |e| {
                         backend_failure("record_event", e)
@@ -7504,7 +7528,7 @@ impl CudaDevice {
     #[allow(clippy::too_many_arguments)]
     fn start_transfer(
         &self,
-        slice: Arc<CudaSlice<u8>>,
+        slice: Arc<BufferMemory>,
         start: usize,
         end: usize,
         out: Vec<u8>,
@@ -7817,7 +7841,7 @@ enum AsyncStart<'a> {
 }
 
 /// 配達で読む元。領域の写しと `[start, end)`。
-type ReadSource = (Arc<CudaSlice<u8>>, usize, usize);
+type ReadSource = (Arc<BufferMemory>, usize, usize);
 
 /// 配達の時点になった読み戻し 1 件。判定・読む元・印を持つ。
 struct DueReadback<'a> {
@@ -7857,7 +7881,7 @@ struct ReadStart {
     start: usize,
     end: usize,
     out: Vec<u8>,
-    slice: Option<Arc<CudaSlice<u8>>>,
+    slice: Option<Arc<BufferMemory>>,
 }
 
 impl Capabilities for CudaDevice {
@@ -8307,7 +8331,7 @@ impl MemoryOps for CudaDevice {
         buffers.map.insert(
             id,
             BufferEntry {
-                slice: Arc::new(slice),
+                slice: Arc::new(BufferMemory::Own(slice)),
                 slot,
                 usage,
                 generation,
