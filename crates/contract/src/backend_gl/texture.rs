@@ -36,6 +36,13 @@ pub(super) enum Target {
     D2Multisample = 0x9100,
 }
 
+impl Target {
+    /// 大きさを 3 つの値で渡す target か。
+    pub(super) fn is_layered(self) -> bool {
+        matches!(self, Self::D3 | Self::D2Array | Self::CubeMapArray)
+    }
+}
+
 /// テクスチャの確保の方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Storage {
