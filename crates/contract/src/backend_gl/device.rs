@@ -1847,6 +1847,32 @@ mod tests {
 
     // GL-178
     #[test]
+    fn a_fatal_later_error_deletes_the_buffer_and_loses_the_device() {
+        let repeated = [0x0502; 16];
+        let after_copy = [&[0][..], &repeated].concat();
+        for errors in [&[0x0507, 0][..], &[0, 0x0507, 0], &repeated, &after_copy] {
+            let simulation = named(1)
+                .answering(GEN_BUFFERS, &[61])
+                .answering(GET_ERROR, &[&[0, 0], errors].concat());
+            let fixture = Fixture::new(simulation);
+            let device = fixture.open().unwrap();
+            let before = device.generation();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(4, PLAIN));
+            assert_eq!(result.err(), Some(lost(&device)));
+            assert!(device.generation() > before);
+            let deletions = calls.iter().filter(|l| l.call == DELETE_BUFFERS).count();
+            assert_eq!(deletions, 1);
+            assert!(!fixture.part.context.is_out_of_memory());
+            assert_counts(&device, [0; 6], &[], &[]);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-178
+    #[test]
     fn a_missing_name_with_another_error_is_that_error() {
         let simulation = named(1)
             .answering(GEN_BUFFERS, &[0])
@@ -1982,8 +2008,8 @@ mod tests {
                 assert_eq!(device.allocate(0, PLAIN).err(), expected);
                 assert_eq!(device.upload(&second, 0, &[0]).err(), expected);
                 assert_eq!(device.submit(encoder(), &[]).err(), expected);
-                let copied = device.clear_buffer(&mut encoder(), &second, 0, 4);
-                assert_eq!(copied.err(), expected);
+                let cleared = device.clear_buffer(&mut encoder(), &second, 0, 4);
+                assert_eq!(cleared.err(), expected);
                 let set = || ResidencySetHandle::__backend_new(1, 1, 1);
                 let priority = ResidencyPriority::new(0.5).unwrap();
                 let refused = [
@@ -1999,8 +2025,37 @@ mod tests {
                     device
                         .submit_with_residency_sets(vec![], &[], &[], &[&set()])
                         .err(),
+                    device
+                        .copy_buffer_to_buffer(&mut encoder(), &second, 0, &second, 4, 4)
+                        .err(),
+                    device.submit_many(vec![encoder()], &[], &[]).err(),
+                    device
+                        .submit_with_residency_sets(vec![encoder()], &[], &[], &[])
+                        .err(),
+                    device
+                        .dispatch(
+                            &mut encoder(),
+                            &PipelineHandle::__backend_new(1, 1),
+                            &[],
+                            [1, 1, 1],
+                        )
+                        .err(),
+                    #[cfg(feature = "native-blocking-wait")]
+                    device.download_blocking(&second, 0, 4).err(),
+                    #[cfg(feature = "native-blocking-wait")]
+                    device
+                        .wait_blocking(SubmitToken::__backend_new(1, 1, 1), None)
+                        .err(),
                 ];
-                assert_eq!(refused, [(); 10].map(|()| expected.clone()));
+                for error in refused {
+                    assert_eq!(error, expected);
+                }
+                let read = Arc::new(Mutex::new(vec![]));
+                let sink = Arc::clone(&read);
+                let callback = move |result| sink.lock().unwrap().push(result);
+                device.download_async(&second, 0, 4, Box::new(callback));
+                let lost_read = Err(ContractError::DeviceLost { generation: now });
+                assert_eq!(*read.lock().unwrap(), [lost_read]);
                 // 出来事を受けない device なので、ロストの後も `Unsupported`。
                 let events = device.take_memory_events().err();
                 assert_eq!(events, Some(unsupported("take_memory_events")));

@@ -20,7 +20,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | -------- | ---- |
 | Metal | 下の「Metal の置き方」 |
 | CUDA | 下の「CUDA の置き方」 |
-| Vulkan・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない |
+| Vulkan・GL | `Unsupported { op: "allocate_transient", backend }`。引数は見ない。ロストした GL の device は `DeviceLost` |
 
 ## Metal の置き方
 
