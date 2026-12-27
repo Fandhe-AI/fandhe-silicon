@@ -769,6 +769,7 @@ Linux について実行し、macOS（標準の bash 3.2 を含む）は `main` 
   - required status checks（`strict` は無効。どれも GitHub Actions の発行に束縛）:
     `ci-complete`・`ai-review / ai-review-gate` と、
     `ci.yml` の個別ジョブ（`check` / `verify` / `deny` / `test-hooks`〔check 名 `hook script tests (ubuntu-latest)`〕/ `test-hooks-macos`〔check 名 `hook script tests (macos-latest)`〕/ `pr-title` / `wasm-arm64`〔check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`〕）の check 名。
+    分割で足した `build-profiles-1`・`build-profiles-2`・`deny-wasm`（check 名 `make build-profiles (shard 1/2)`・`make build-profiles (shard 2/2)`・`make wasm-verify + measure-verify`）も必須に足す（分割の PR のマージの直後に登録する。登録までは `ci-complete` が失敗を止める）。
     個別ジョブも登録するのは、implement-issue-tree の自動マージ前ゲートが PR 上の全 check を必須チェックに含めることを要求するため
     （`ci-complete` の集約は従来どおり維持する）。ai-review の必須は gate 1 本だけで、provider ごとのチェックは必須に入れない（理由と autoMerge の `coveredChecks` は `.claude/rules/github-actions.md`）。ai-review のレビュー基準は `AGENTS.md`
 - マージ設定は squash のみ（コミット件名 = PR タイトル、本文 = PR 本文）・マージ後のブランチ自動削除

@@ -102,7 +102,7 @@
 | `inventory-trace-check` | 入力が private 側にあり、本リポの CI には組み込まない（`ci.yml` の `deny` ジョブのコメント） |
 | `feature-key-check` | 入力が private 側にあり、本リポの CI には組み込まない（`scripts/feature-key-check.sh` の先頭コメント）。回帰テストの `test-feature-key-check` は `deny` ジョブが呼ぶ |
 
-`make wasm-verify`（上の表の `deny-wasm`・`wasm-arm64` の行）は `scripts/wasm-build-check.sh --cfg-only` を呼び、`cfg:` の行だけを出す（TASK-2954 のポインタ。[wasm32-build](./wasm32-build.md) を参照）。`make wasm-build-check`（全行）は CI から呼ばない。
+`make wasm-verify`（上の表の `deny-wasm`・`wasm-arm64` の行）は `scripts/wasm-build-check.sh --cfg-only` を呼び、`cfg:` の行だけを出す（TASK-2954 のポインタ。[wasm32-build](./wasm32-build.md) を参照）。`make wasm-build-check`（全行）は CI から呼ばない（記録時点の記述。今は `deny-wasm` ジョブが呼ぶ）。
 
 現状の `crates/` では `scripts/wasm-build-check.sh --cfg-only` の `cfg:` の行が `sites=5 label=match`（`record:` は `mode=cfg-only cfg_sites=5 not_run=0`、終了コード 0）になる。型の名前を渡す全行の経路で not-run になるのは `type:` の行だけで、上の表の `wasm-build-check` の行はこの点で記録時点の書き方のままになっている。上の表の `deny`・`wasm-arm64` の `make wasm-verify` の行が挙げる段のほかに、`make wasm-verify` は `crates/contract` の試験の wasm32 の simd128 の構成の clippy（`-D warnings`）と、`scripts/wasm-build-check.sh --cfg-only` の段（`crates/` の simd128 の cfg の検査）も流す（`scripts/wasm-verify.sh`。TASK-2954 のポインタ）。
 
