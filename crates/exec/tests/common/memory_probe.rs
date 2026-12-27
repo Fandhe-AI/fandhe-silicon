@@ -319,8 +319,8 @@ impl MemoryOps for MemoryProbe {
         self.inner.memory().take_memory_events()
     }
 
-    placement_ops_forward!(self, {
-        self.enter(MemCall::Other("placement"))?;
+    placement_ops_forward!(self, op => {
+        self.enter(MemCall::Other(op))?;
         self.inner.memory()
     });
 }

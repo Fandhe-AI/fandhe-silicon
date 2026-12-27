@@ -68,13 +68,18 @@ macro_rules! placement_ops_stub {
 }
 
 /// 6 つとも、式 `$memory` の同じ操作へ渡す。`$this` には `self` を渡す。
+/// `$op => $memory` の形では、式の中で `$op` が操作の名前になる。
 #[allow(unused_macros)]
 macro_rules! placement_ops_forward {
     ($this:ident, $memory:expr) => {
+        placement_ops_forward!($this, _op => $memory);
+    };
+    ($this:ident, $op:ident => $memory:expr) => {
         fn allocate_placed(
             &$this,
             desc: &fandhe_silicon_core::memory::AllocationDescriptor,
         ) -> Result<fandhe_silicon_core::memory::BufferHandle, fandhe_silicon_core::error::ContractError> {
+            let $op = "allocate_placed";
             $memory.allocate_placed(desc)
         }
 
@@ -82,6 +87,7 @@ macro_rules! placement_ops_forward {
             &$this,
             buffer: &fandhe_silicon_core::memory::BufferHandle,
         ) -> Result<bool, fandhe_silicon_core::error::ContractError> {
+            let $op = "is_write_combined";
             $memory.is_write_combined(buffer)
         }
 
@@ -92,6 +98,7 @@ macro_rules! placement_ops_forward {
             size: u64,
             to: fandhe_silicon_core::memory::MemoryLocation,
         ) -> Result<(), fandhe_silicon_core::error::ContractError> {
+            let $op = "prefetch_buffer";
             $memory.prefetch_buffer(buffer, offset, size, to)
         }
 
@@ -102,6 +109,7 @@ macro_rules! placement_ops_forward {
             size: u64,
             advice: fandhe_silicon_core::memory::MemoryAdvice,
         ) -> Result<(), fandhe_silicon_core::error::ContractError> {
+            let $op = "advise_buffer";
             $memory.advise_buffer(buffer, offset, size, advice)
         }
 
@@ -111,6 +119,7 @@ macro_rules! placement_ops_forward {
             offset: u64,
             size: u64,
         ) -> Result<(), fandhe_silicon_core::error::ContractError> {
+            let $op = "discard_buffer";
             $memory.discard_buffer(buffer, offset, size)
         }
 
@@ -121,6 +130,7 @@ macro_rules! placement_ops_forward {
             size: u64,
             to: fandhe_silicon_core::memory::MemoryLocation,
         ) -> Result<(), fandhe_silicon_core::error::ContractError> {
+            let $op = "discard_and_prefetch_buffer";
             $memory.discard_and_prefetch_buffer(buffer, offset, size, to)
         }
     };
