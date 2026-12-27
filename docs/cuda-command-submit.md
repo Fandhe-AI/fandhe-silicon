@@ -331,3 +331,26 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 表の行 | 前の値 → 今の値 |
 | ------ | --------------- |
 | 「今の値の補い（base 70ab958）」の `on_complete` の行の `destroy` | 登録している全部を待たずに `Lost` で呼ぶ → `Cancelled` で呼ぶ。破棄の前にロストしていれば `Lost` |
+
+## 記録先を後で別のスレッドから投入する試験（TASK-628）
+
+記録を終えた `CommandEncoder` を持ち続け、後で別のスレッドへ移して `submit` する。カーネルは CUDA C の 1 本で、先頭の 50 語に `x[i] = x[i] * k + (i + 1)` を当てる。
+
+| 試験 | GPU | 確かめること |
+| ---- | --- | ------------ |
+| `a_kept_encoder_runs_once_when_another_thread_submits_it` | 要る | 記録の後に別の投入が完了しても、投入の回数は 1、開いている記録先は 1、語は初期の値のまま。別のスレッドで投入して待つと、完了の callback に渡る値は `Complete` の 1 つだけで、投入の回数は 2、開いている記録先は 0、64 語が CPU の参照と一致する |
+| `kept_encoders_take_effect_in_submission_order` | 要る | 同じバッファに書く 2 つの記録先を、記録と逆の順に別々のスレッドから投入すると、64 語が投入した順の参照と一致する |
+| `the_types_of_a_deferred_submission_are_send_and_sync` | 要らない | `CudaDevice`・`PipelineHandle`・`BufferHandle`・`CommandEncoder`・`SubmitToken` が `Send + Sync` |
+| `the_two_orders_have_different_references` | 要らない | 2 つの順の参照が、書く 50 語の全部で違う |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `backend_cuda::encoder_handoff_device_tests`（`crates/contract/src/backend_cuda/encoder_handoff_device_tests.rs`） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait"))]` |
+| `#[ignore]` | GPU の要る 2 本に `requires a CUDA device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::encoder_handoff_device_tests
+```
+
+GPU の無い環境では 2 件が通り、2 件が `ignored` と数えられる。
