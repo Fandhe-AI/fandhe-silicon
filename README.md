@@ -220,7 +220,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/capability-query-list.md` | 能力の一覧の問合せと Metal の背後実装の一覧・形式単位・表示先の鍵・上限（TASK-179）の所在と、本リポの現状の事実・鍵の一覧の識別と一覧の問合せ（1/4）・Metal の表示先の鍵の行（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）・今の値の補い（base c11c5493） |
 | `docs/capability-requirements.md` | 能力の要求の宣言・パイプラインが持つ要求・要求を照らす共通の関数（TASK-2961）の所在と、本リポの現状の事実・要求の型と共通の関数（1/4）・パイプラインが持つ要求と compute の口（2/4）・描画のパイプラインの要求と描画の口（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base afd723c）・今の値の補い（base 8da468ea） |
 | `docs/device-descriptor.md` | device の記述子（TASK-1422）の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5） |
-| `docs/memory-placement.md` | バッファの置き場の口（TASK-1814）の所在と、本リポの現状の事実・値と記述子・能力の鍵・試験 |
+| `docs/memory-placement.md` | バッファの置き場の口（TASK-1814）の所在と、本リポの現状の事実・値と記述子・能力の鍵・操作・試験 |
 | `docs/memory-residency.md` | メモリの常駐の口（TASK-1826）の所在と、本リポの現状の事実・鍵・記述子の欄・操作・試験 |
 | `docs/debug-labels.md` | 記録先の名前（TASK-1918）の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方 |
 | `docs/capture-types.md` | 投入の捕捉の操作と値（TASK-1918）の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方 |
@@ -599,7 +599,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |
-| `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650） |
+| `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選び、device の内側で確保して破棄する関数（TASK-2649・2650）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650） |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
 | `docs/gl-buffer-create.md` | GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5） |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |

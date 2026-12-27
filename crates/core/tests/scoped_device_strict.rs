@@ -14,7 +14,7 @@ use fandhe_silicon_core::execution::{
     PipelineInput,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
-use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
 use fandhe_silicon_core::pipeline_cache::PipelineCreationOptions;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use fandhe_silicon_core::scoped_device::{
@@ -49,6 +49,12 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("submit_with_residency_sets", "submit_with_residency_sets"),
     ("begin_capture", "begin_capture"),
     ("start_capture", "start_capture"),
+    ("allocate_placed", "allocate_placed"),
+    ("is_write_combined", "is_write_combined"),
+    ("prefetch_buffer", "prefetch_buffer"),
+    ("advise_buffer", "advise_buffer"),
+    ("discard_buffer", "discard_buffer"),
+    ("discard_and_prefetch_buffer", "discard_and_prefetch_buffer"),
     #[cfg(feature = "graphics")]
     ("GraphicsOps::write_timestamp", "write_timestamp"),
     // 表の行は `exportable` を立てて呼ぶ。
@@ -212,6 +218,32 @@ fn strict_rejects_every_launch_attribute_and_passes_an_empty_set() {
             assert!(ops.borrow().is_empty(), "{attributes:?}");
         }
     }
+}
+
+// DEV-234
+/// 置き場を指定した確保は、置き場にも用途にも依らず中へ届かない。用途の組だけの照らしでは、この試験は通らない。
+#[test]
+fn strict_rejects_a_placed_allocation_of_any_placement_and_usage() {
+    let (device, ops) = flagged(STRICT);
+    for placement in [
+        MemoryPlacement::CpuVisible,
+        MemoryPlacement::GpuOnly,
+        MemoryPlacement::TileOnly,
+        MemoryPlacement::Unified,
+    ] {
+        for usage in [
+            BufferUsage::STORAGE,
+            BufferUsage::MAP_READ | BufferUsage::STORAGE,
+        ] {
+            let desc = AllocationDescriptor::new(4, usage, placement);
+            assert_eq!(
+                device.memory().allocate_placed(&desc).map(drop),
+                Err(unsupported("allocate_placed")),
+                "{placement:?} {usage:?}"
+            );
+        }
+    }
+    assert!(ops.borrow().is_empty());
 }
 
 // DEV-234

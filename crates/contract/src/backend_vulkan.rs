@@ -4317,6 +4317,9 @@ impl Capabilities for VulkanDevice {
         if let Some(q) = workgroup_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
             return q.query();
         }
+        if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q;
+        }
         vulkan_capability_of(self.capabilities.as_ref(), feature)
     }
 }
@@ -4875,6 +4878,10 @@ impl MemoryOps for VulkanDevice {
             backend: BACKEND,
         })
     }
+
+    refuse_placed_allocation!(BACKEND);
+
+    refuse_managed_memory_ops!(BACKEND);
 }
 
 impl VulkanDevice {

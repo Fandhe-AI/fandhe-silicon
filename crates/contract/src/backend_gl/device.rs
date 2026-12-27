@@ -30,8 +30,8 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
+    MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
@@ -773,6 +773,48 @@ impl MemoryOps for GlDevice {
     fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
         Err(unsupported("take_memory_events"))
     }
+
+    fn allocate_placed(&self, _: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        Err(self.refuse("allocate_placed"))
+    }
+
+    fn is_write_combined(&self, _: &BufferHandle) -> Result<bool, ContractError> {
+        Err(self.refuse("is_write_combined"))
+    }
+
+    fn prefetch_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.refuse("prefetch_buffer"))
+    }
+
+    fn advise_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        Err(self.refuse("advise_buffer"))
+    }
+
+    fn discard_buffer(&self, _: &BufferHandle, _: u64, _: u64) -> Result<(), ContractError> {
+        Err(self.refuse("discard_buffer"))
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.refuse("discard_and_prefetch_buffer"))
+    }
 }
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
@@ -859,6 +901,7 @@ mod tests {
     use fandhe_silicon_core::device::NativeDeviceHandle;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::memory::HeldMemory;
+    use fandhe_silicon_core::memory::MemoryPlacement;
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
@@ -1422,6 +1465,8 @@ mod tests {
         let set = || ResidencySetHandle::__backend_new(1, 1, 1);
         let priority = ResidencyPriority::new(0.5).unwrap();
         let (memory, queue) = (device.memory(), device.queue());
+        let placed =
+            AllocationDescriptor::new(4, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
         let mut encoder = queue.create_encoder();
         assert_ne!(encoder.__backend_id(), 0);
 
@@ -1474,6 +1519,33 @@ mod tests {
                 "release_cached_memory",
             ),
             (memory.take_memory_events().err(), "take_memory_events"),
+            (memory.allocate_placed(&placed).err(), "allocate_placed"),
+            (
+                memory.is_write_combined(&buffer()).err(),
+                "is_write_combined",
+            ),
+            (
+                memory
+                    .prefetch_buffer(&buffer(), 0, 4, MemoryLocation::Device)
+                    .err(),
+                "prefetch_buffer",
+            ),
+            (
+                memory
+                    .advise_buffer(&buffer(), 0, 4, MemoryAdvice::ReadMostly)
+                    .err(),
+                "advise_buffer",
+            ),
+            (
+                memory.discard_buffer(&buffer(), 0, 4).err(),
+                "discard_buffer",
+            ),
+            (
+                memory
+                    .discard_and_prefetch_buffer(&buffer(), 0, 4, MemoryLocation::Host)
+                    .err(),
+                "discard_and_prefetch_buffer",
+            ),
             (queue.submit(encoder, &[]).err(), "submit"),
             (queue.submit_many(vec![], &[], &[]).err(), "submit_many"),
             (
@@ -2040,6 +2112,8 @@ mod tests {
                 assert_eq!(cleared.err(), expected);
                 let set = || ResidencySetHandle::__backend_new(1, 1, 1);
                 let priority = ResidencyPriority::new(0.5).unwrap();
+                let placed =
+                    AllocationDescriptor::new(4, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
                 let refused = [
                     device.allocate_transient(4, PLAIN).err(),
                     device.create_residency_set().err(),
@@ -2050,6 +2124,18 @@ mod tests {
                     device.set_residency_limit(None).err(),
                     device.set_memory_limit(None).err(),
                     device.release_cached_memory().err(),
+                    device.allocate_placed(&placed).err(),
+                    device.is_write_combined(&second).err(),
+                    device
+                        .prefetch_buffer(&second, 0, 4, MemoryLocation::Device)
+                        .err(),
+                    device
+                        .advise_buffer(&second, 0, 4, MemoryAdvice::ReadMostly)
+                        .err(),
+                    device.discard_buffer(&second, 0, 4).err(),
+                    device
+                        .discard_and_prefetch_buffer(&second, 0, 4, MemoryLocation::Host)
+                        .err(),
                     device
                         .submit_with_residency_sets(vec![], &[], &[], &[&set()])
                         .err(),

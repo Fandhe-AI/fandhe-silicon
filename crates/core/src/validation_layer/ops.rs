@@ -18,8 +18,8 @@ use crate::interop::{
 };
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle, UsageRole,
+    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
+    MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 
@@ -147,6 +147,60 @@ impl MemoryOps for ValidationLayer {
 
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
+    }
+
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| d.memory().allocate_placed(desc))?;
+        self.usages
+            .borrow_mut()
+            .insert(Self::key(&handle), desc.usage());
+        Ok(handle)
+    }
+
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        self.call(|d| d.memory().is_write_combined(buffer))
+    }
+
+    fn prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().prefetch_buffer(buffer, offset, size, to))
+    }
+
+    fn advise_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().advise_buffer(buffer, offset, size, advice))
+    }
+
+    fn discard_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().discard_buffer(buffer, offset, size))
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.call(|d| {
+            d.memory()
+                .discard_and_prefetch_buffer(buffer, offset, size, to)
+        })
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {

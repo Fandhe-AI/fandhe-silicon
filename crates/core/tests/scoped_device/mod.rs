@@ -50,7 +50,8 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation, MemoryOps,
+    MemoryPlacement, ResidencyPriority, ResidencySetHandle,
 };
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -462,6 +463,60 @@ impl MemoryOps for Counted {
             Vec::new(),
             8,
         ))
+    }
+
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        self.op("allocate_placed");
+        self.result(BufferHandle::__backend_new(
+            1,
+            12,
+            1,
+            desc.byte_len(),
+            desc.usage(),
+        ))
+    }
+
+    fn is_write_combined(&self, _: &BufferHandle) -> Result<bool, ContractError> {
+        self.op("is_write_combined");
+        self.result(true)
+    }
+
+    fn prefetch_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.op("prefetch_buffer");
+        self.result(())
+    }
+
+    fn advise_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        self.op("advise_buffer");
+        self.result(())
+    }
+
+    fn discard_buffer(&self, _: &BufferHandle, _: u64, _: u64) -> Result<(), ContractError> {
+        self.op("discard_buffer");
+        self.result(())
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        _: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.op("discard_and_prefetch_buffer");
+        self.result(())
     }
 }
 
@@ -1792,6 +1847,11 @@ fn buffer() -> BufferHandle {
     BufferHandle::__backend_new(1, 1, 1, 64, BufferUsage::STORAGE)
 }
 
+/// 置き場つきの確保の記述子。
+fn placed() -> AllocationDescriptor {
+    AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly)
+}
+
 fn pipeline() -> PipelineHandle {
     PipelineHandle::__backend_new(1, 1)
 }
@@ -2468,6 +2528,27 @@ fn base_failable() -> Vec<Failable> {
         }),
         ("take_memory_events", |d| {
             d.memory().take_memory_events().map(drop)
+        }),
+        ("allocate_placed", |d| {
+            d.memory().allocate_placed(&placed()).map(drop)
+        }),
+        ("is_write_combined", |d| {
+            d.memory().is_write_combined(&buffer()).map(drop)
+        }),
+        ("prefetch_buffer", |d| {
+            d.memory()
+                .prefetch_buffer(&buffer(), 0, 4, MemoryLocation::Device)
+        }),
+        ("advise_buffer", |d| {
+            d.memory()
+                .advise_buffer(&buffer(), 0, 4, MemoryAdvice::ReadMostly)
+        }),
+        ("discard_buffer", |d| {
+            d.memory().discard_buffer(&buffer(), 0, 4)
+        }),
+        ("discard_and_prefetch_buffer", |d| {
+            d.memory()
+                .discard_and_prefetch_buffer(&buffer(), 0, 4, MemoryLocation::Host)
         }),
         ("submit", |d| d.queue().submit(encoder(), &[]).map(drop)),
         ("submit_many", |d| {
