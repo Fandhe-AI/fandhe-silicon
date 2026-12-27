@@ -290,3 +290,9 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」「今の値の補い（base 652158d）」の同じ行の `dispatch_ex` | 契約の crate の単体試験のビルドでは、照らしを通った dispatch を記録先に積んで `Ok(())` を返し、`submit`・`submit_many` が command buffer に記録する。ほかのビルドは `Unsupported` | `grep -n 'fn dispatch_ex' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 07f7f2f9）
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| `memory()` の `download_async`（2/5、base 6c0ebb63） | [vulkan-download-async](vulkan-download-async.md)（TASK-331） | `grep -n 'fn download_async' crates/contract/src/backend_vulkan.rs` |

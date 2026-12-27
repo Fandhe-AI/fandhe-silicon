@@ -79,7 +79,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `STRICT_ALLOWED_FEATURES` | 18 の鍵の配列。`FEATURE_QUERY_KEYS` の並びの順 |
 | `is_strictly_allowed` | 鍵が配列に入っているかを返す |
 | `apply_strict` | 旗・鍵・元の答えから、絞った答えまたは元の答えを返す純粋関数 |
-| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`query_entries` は絞られる鍵で内側を呼ばず要素の空の表を返す。`limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination` は包んだ値のまま |
+| `StrictFeatureGate` | `Capabilities` を包む型。`query`・`query_ex`・`query_list` に `apply_strict` を当てる。`query_entries` は絞られる鍵で内側を呼ばず要素の空の表を返す。`limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination`・`instance_flags_supported` は包んだ値のまま |
 | `new`・`flags`・`inner`・`into_inner` | 組み立てと取り出し |
 
 `query` の段階は `query_ex` の段階と一致する。`query_list` は機能の一覧だけを絞り、上限・downlevel・形式の一覧は包んだ値のまま返す。
@@ -194,3 +194,26 @@ cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 | 6/6 | #15460 | 完了の条件の確かめ |
 | 7/7 | #22742 | 残りの集合の操作 |
 | 8/8 | #22756 | STRICT の絞りを拡張の鍵にも効かせる |
+
+## 約束を満たせる旗の集合の問合せ（TASK-1393）
+
+`Capabilities::instance_flags_supported` は、立てたときの約束を満たせる旗の集合を `InstanceFlags` で返す。既定の本体は空の集合を返す。
+値は記述子に立てた旗に依らない。集合に無い旗は、約束を満たせると答えていない旗で、立てたときの動きはこの値から決まらない（`STRICT_WEBGPU_COMPLIANCE` の絞りは、この値を見ずに `StrictFeatureGate` が当てる）。
+
+| 包む型 | 返す値 |
+| ------ | ------ |
+| `StrictFeatureGate`・`ScopedDevice`・`ValidationLayer`、`contract` の中の adapter・`Shared` の device・試験用の包み | 内側の値のまま |
+| `FaultInjecting` | 筋書きが `CapabilityQueryFails` なら内側を呼ばずに空の集合。ほかは内側の値のまま |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `crates/core/tests/instance_flags_supported.rs` の `the_default_is_the_empty_set` | 既定の本体が空の集合を返す |
+| 同 `the_strict_gate_forwards_the_set_for_any_flags` | 旗の 256 通りで、`StrictFeatureGate` が内側を 1 回だけ呼び、その値を返す |
+| 同 `the_fault_decorator_empties_the_set_only_when_the_query_fails` | `FaultInjecting` の 2 つの返し（`fault-injection` の裏） |
+| `crates/contract/src/instance/tests.rs` の `the_supported_flags_do_not_depend_on_the_descriptor_flags` | 記述子の旗が 4 通りのどれでも、adapter と、そこから作った device が部品の値を返す |
+| `scoped_device_forward.rs`・`validation_layer_forward.rs`・`shared_device_forward.rs`・`the_probe_forwards_every_method_of_the_traits` | 包む型が内側の同じ操作を呼ぶ |
+
+```sh
+cargo test -p fandhe-silicon-core --features fault-injection --test instance_flags_supported
+cargo test -p fandhe-silicon-contract --all-features --lib instance::tests::the_supported_flags
+```

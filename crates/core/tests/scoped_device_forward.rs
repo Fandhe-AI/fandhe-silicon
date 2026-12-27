@@ -27,7 +27,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    80 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    81 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }

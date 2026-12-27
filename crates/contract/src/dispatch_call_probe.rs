@@ -33,6 +33,7 @@ use fandhe_silicon_core::execution::{
     DispatchOptions, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
     ThreadgroupMemory,
 };
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
@@ -330,6 +331,10 @@ impl Capabilities for CallProbe {
 
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.inner.tile_entries()
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.inner.instance_flags_supported()
     }
 
     fn query_sync_combination(
