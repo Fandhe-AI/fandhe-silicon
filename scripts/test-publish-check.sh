@@ -485,9 +485,8 @@ pack() {
 for c in core contract exec upper; do
   pack "${c}" "${c}.crate"
 done
-all="${crates_dir}/core.crate ${crates_dir}/contract.crate ${crates_dir}/exec.crate ${crates_dir}/upper.crate"
-# shellcheck disable=SC2086 # 空白を含まない一時のパスの並びを分ける
-run_tool tag ${all}
+all=("${crates_dir}/core.crate" "${crates_dir}/contract.crate" "${crates_dir}/exec.crate" "${crates_dir}/upper.crate")
+run_tool tag "${all[@]}"
 expect "tag: no tag" 1 "name=fandhe-silicon-core-v0.1.0 crate_commit=${base} tag_commit=- result=tag-missing" "record: crates=4 mismatched=4" "FAILED: 4 crate(s)" '!ok: '
 # 呼び出し側の git の変数が別のリポジトリ（tag を持つ写し）を指しても、このリポジトリの tag を見る。
 git clone -q "${ws}" "${work}/tagged"
@@ -499,12 +498,10 @@ git -C "${ws}" tag fandhe-silicon-core-v0.1.0
 git -C "${ws}" tag -a -m annotated fandhe-silicon-contract-v0.1.0
 git -C "${ws}" tag fandhe-silicon-exec-v0.1.0
 git -C "${ws}" branch fandhe-silicon-upper-v0.1.0
-# shellcheck disable=SC2086
-run_tool tag ${all}
+run_tool tag "${all[@]}"
 expect "tag: a branch of the same name is not a tag" 1 "fandhe-silicon-upper-v0.1.0 crate_commit=${base} tag_commit=- result=tag-missing" "record: crates=4 mismatched=1"
 git -C "${ws}" tag fandhe-silicon-upper-v0.1.0
-# shellcheck disable=SC2086
-run_tool tag ${all}
+run_tool tag "${all[@]}"
 expect "tag: all match, lightweight and annotated" 0 "fandhe-silicon-contract-v0.1.0 crate_commit=${base} tag_commit=${base} result=match" "record: crates=4 mismatched=0" "ok: 4 crate(s)"
 # index の印が付いていると、変更のある作業ツリーから作った `.crate` に dirty が立たないことがある。
 for flag in assume-unchanged skip-worktree; do
