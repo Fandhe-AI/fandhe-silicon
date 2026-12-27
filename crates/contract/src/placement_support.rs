@@ -109,14 +109,26 @@ pub(crate) fn assert_managed_memory_ops(
     }
 }
 
-/// 置き場つきの確保と、それに続く操作が、どれも `Unsupported` を返すことを照らす。
+/// 置き場つきの確保と、それに続く操作が、どれも `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
 #[cfg(test)]
-pub(crate) fn assert_placement_is_refused(
-    memory: &dyn fandhe_silicon_core::memory::MemoryOps,
+pub(crate) fn assert_placement_is_refused<D>(
+    memory: &D,
     backend: fandhe_silicon_core::capability::BackendKind,
-) {
-    use fandhe_silicon_core::error::ContractError;
-    use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
+) where
+    D: fandhe_silicon_core::memory::MemoryOps + fandhe_silicon_core::capability::Capabilities,
+{
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
+    use fandhe_silicon_core::memory::{
+        AllocationDescriptor, BufferUsage, MEMORY_PLACEMENT, MemoryPlacement,
+    };
+    assert_eq!(memory.query(MEMORY_PLACEMENT), CapabilityLevel::Unsupported);
+    let answer = memory.query_ex(MEMORY_PLACEMENT);
+    assert_eq!(answer.level, CapabilityLevel::Unsupported);
+    assert_eq!(
+        answer.unsupported_reason,
+        Some(UnsupportedReason::NotSupported)
+    );
     let unsupported = |op| ContractError::Unsupported { op, backend };
     for placement in [
         MemoryPlacement::CpuVisible,
