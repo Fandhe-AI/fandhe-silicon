@@ -15,7 +15,7 @@ use fandhe_silicon_core::execution::{
     PipelineHandle,
 };
 use fandhe_silicon_core::memory::BufferHandle;
-use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
@@ -271,6 +271,13 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.memory().release_cached_memory(), Ok(7));
     let events = device.memory().take_memory_events().unwrap();
     assert_eq!(events.dropped(), 8);
+    let desc = AllocationDescriptor::new(24, BufferUsage::VERTEX, MemoryPlacement::Unified);
+    let placed = device.memory().allocate_placed(&desc).unwrap();
+    assert_eq!(
+        (placed.__backend_id(), placed.size(), placed.usage()),
+        (12, 24, BufferUsage::VERTEX)
+    );
+    assert_eq!(device.memory().is_write_combined(&placed), Ok(true));
 
     let sets = device.query_sets().unwrap();
     let unknown = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::STORAGE);

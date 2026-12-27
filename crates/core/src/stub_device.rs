@@ -66,9 +66,10 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
-    ResidencyPriority, ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryPlacement, MemoryReport, ResidencyPriority,
+    ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
+    validate_buffer_range, validate_placement, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -173,6 +174,8 @@ struct Buffers {
     map: HashMap<u64, Vec<u8>>,
     /// 確保のときに記録した用途。
     usages: HashMap<u64, BufferUsage>,
+    /// 置き場を指定した確保の write-combined の指定。指定しない確保は載せない。
+    write_combined: HashMap<u64, bool>,
     /// 確保と解放の数。
     counters: InternalCounters,
     /// 確保の長さの和の最大。
@@ -206,11 +209,20 @@ impl StubMemory {
                 next_id: 1,
                 map: HashMap::new(),
                 usages: HashMap::new(),
+                write_combined: HashMap::new(),
                 counters: InternalCounters::new(),
                 peak: 0,
                 limit: None,
             })),
             ledger,
+        }
+    }
+
+    /// 扱わない操作の値。
+    fn unsupported(&self, op: &'static str) -> ContractError {
+        ContractError::Unsupported {
+            op,
+            backend: self.backend,
         }
     }
 
@@ -225,6 +237,7 @@ impl StubMemory {
                     .record_lower_release(ResourceKind::Buffer, data.len() as u64);
             }
             guard.usages.remove(&buffer.__backend_id());
+            guard.write_combined.remove(&buffer.__backend_id());
             lock(&self.ledger).release(buffer.__backend_id());
         }
     }
@@ -412,6 +425,73 @@ impl MemoryOps for StubMemory {
 
     fn destroy(&self, buffer: BufferHandle) {
         self.release_buffer(buffer);
+    }
+
+    /// 扱う置き場は `CpuVisible` だけ。write-combined の指定は、値を覚えるだけで動きは変わらない。
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        validate_allocation_size(desc.byte_len(), LIMITS.max_buffer_bytes)?;
+        validate_placement(desc)?;
+        if desc.placement() != MemoryPlacement::CpuVisible {
+            return Err(self.unsupported("allocate_placed"));
+        }
+        let buffer = self.allocate(desc.byte_len(), desc.usage())?;
+        lock(&self.buffers)
+            .write_combined
+            .insert(buffer.__backend_id(), desc.write_combined());
+        Ok(buffer)
+    }
+
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        let mut guard = lock(&self.buffers);
+        self.check(&mut guard.map, buffer)?;
+        guard
+            .write_combined
+            .get(&buffer.__backend_id())
+            .copied()
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "buffer was not allocated with a CPU-visible or unified placement".into(),
+                )
+            })
+    }
+
+    fn prefetch_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("prefetch_buffer"))
+    }
+
+    fn advise_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("advise_buffer"))
+    }
+
+    fn discard_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("discard_buffer"))
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("discard_and_prefetch_buffer"))
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {

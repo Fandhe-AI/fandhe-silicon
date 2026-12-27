@@ -5,6 +5,10 @@
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -166,6 +170,8 @@ impl MemoryOps for CountingMemory {
     }
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。

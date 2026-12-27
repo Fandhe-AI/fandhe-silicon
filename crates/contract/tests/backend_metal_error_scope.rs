@@ -4,6 +4,10 @@
 //! device に触る試験は本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
 #![cfg(not(target_arch = "wasm32"))]
 
+#[macro_use]
+#[path = "../../core/tests/common/placement_ops.rs"]
+mod placement_ops;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -202,6 +206,8 @@ impl MemoryOps for FailingAllocation {
     ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
         self.target().memory().take_memory_events()
     }
+
+    placement_ops_forward!(self, self.target().memory());
 }
 
 impl Capabilities for FailingAllocation {

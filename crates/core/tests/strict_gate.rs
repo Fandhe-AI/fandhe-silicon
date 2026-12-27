@@ -21,7 +21,9 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::LIMIT_CAPABILITY_KEYS;
-use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, RESIDENCY_CAPABILITY_KEYS, UNIFIED_MEMORY};
+use fandhe_silicon_core::memory::{
+    MANAGED_MEMORY_KEYS, MEMORY_PLACEMENT, RESIDENCY_CAPABILITY_KEYS, UNIFIED_MEMORY,
+};
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::pipeline_cache::PIPELINE_CACHE_CAPABILITY_KEYS;
 use fandhe_silicon_core::pipeline_compile_info::PIPELINE_COMPILE_INFO_KEYS;
@@ -345,7 +347,7 @@ fn already_unsupported_keys_become_not_supported() {
     );
 }
 
-/// 公開の 13 の鍵の一覧と `UNIFIED_MEMORY` を、重なりを除いてつなぐ。
+/// 公開の 13 の鍵の一覧と `UNIFIED_MEMORY`・`MEMORY_PLACEMENT` を、重なりを除いてつなぐ。
 fn extension_keys() -> Vec<FeatureId> {
     let lists = [
         CAPABILITY_EXTENSION_KEYS,
@@ -359,7 +361,7 @@ fn extension_keys() -> Vec<FeatureId> {
         PIPELINE_COMPILE_INFO_KEYS,
         RESIDENCY_CAPABILITY_KEYS,
         MANAGED_MEMORY_KEYS,
-        &[UNIFIED_MEMORY],
+        &[UNIFIED_MEMORY, MEMORY_PLACEMENT],
         SAMPLER_EXTENSION_KEYS,
         TEXTURE_EXTENSION_KEYS,
     ];
@@ -402,9 +404,9 @@ fn assert_entries_and_answers_as_inner<C: Capabilities>(
 #[test]
 fn strict_gates_every_extension_key() {
     let keys = extension_keys();
-    assert_eq!(keys.len(), 168);
+    assert_eq!(keys.len(), 169);
     let count = |prefix: &str| keys.iter().filter(|k| k.0.starts_with(prefix)).count();
-    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (161, 7));
+    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (162, 7));
     assert_all_gated(&StrictFeatureGate::new(open_table(), STRICT), &keys);
     assert_all_gated(&StrictFeatureGate::new(stub(), STRICT), &keys);
 }

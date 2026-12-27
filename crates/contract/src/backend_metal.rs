@@ -13220,6 +13220,8 @@ mod render_custom_port_tests {
 
         fn destroy(&self, _: BufferHandle) {}
 
+        placement_ops_stub!();
+
         fn create_residency_set(
             &self,
         ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
@@ -23052,6 +23054,8 @@ mod imp {
 
             fn destroy(&self, _: BufferHandle) {}
 
+            placement_ops_stub!();
+
             fn create_residency_set(
                 &self,
             ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError>
@@ -27242,6 +27246,9 @@ mod imp {
                 )
             }) {
                 return q.query();
+            }
+            if let Some(q) = crate::placement_support::placement_query(false, feature) {
+                return q;
             }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
         }
@@ -31881,6 +31888,10 @@ mod imp {
         fn pending_release_count(&self) -> Option<u64> {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
+
+        refuse_placed_allocation!(BACKEND);
+
+        refuse_managed_memory_ops!(BACKEND);
 
         /// 空の常駐の集合を作る。
         ///

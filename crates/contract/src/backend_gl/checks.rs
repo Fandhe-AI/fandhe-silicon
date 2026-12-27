@@ -412,6 +412,8 @@ mod layer_tests {
         ) -> Result<(), ContractError> {
             unreachable!()
         }
+
+        placement_ops_stub!();
         fn create_residency_set(
             &self,
         ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {

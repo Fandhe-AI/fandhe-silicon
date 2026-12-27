@@ -36,7 +36,9 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation, MemoryOps,
+};
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::test_frame::Verdict;
 use fandhe_silicon_core::texture::TextureOps;
@@ -551,6 +553,63 @@ impl MemoryOps for CallProbe {
 
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
+    }
+
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        let buffer = self.inner.memory().allocate_placed(desc)?;
+        self.push(Call::Allocate {
+            id: buffer.__backend_id(),
+        });
+        Ok(buffer)
+    }
+
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        self.inner.memory().is_write_combined(buffer)
+    }
+
+    fn prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.inner
+            .memory()
+            .prefetch_buffer(buffer, offset, size, to)
+    }
+
+    fn advise_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        self.inner
+            .memory()
+            .advise_buffer(buffer, offset, size, advice)
+    }
+
+    fn discard_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.inner.memory().discard_buffer(buffer, offset, size)
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        self.inner
+            .memory()
+            .discard_and_prefetch_buffer(buffer, offset, size, to)
     }
 
     fn create_residency_set(

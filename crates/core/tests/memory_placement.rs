@@ -4,8 +4,8 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferUsage, MANAGED_MEMORY_EXPLICIT_ONLY,
     MANAGED_MEMORY_HARDWARE_COHERENT, MANAGED_MEMORY_KEYS, MANAGED_MEMORY_LIMITED,
-    MANAGED_MEMORY_SOFTWARE_COHERENT, MemoryPlacement, RESIDENCY_CAPABILITY_KEYS, UNIFIED_MEMORY,
-    validate_placement,
+    MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_PLACEMENT, MemoryPlacement, RESIDENCY_CAPABILITY_KEYS,
+    UNIFIED_MEMORY, validate_placement,
 };
 
 const PLACEMENTS: [MemoryPlacement; 4] = [
@@ -100,6 +100,10 @@ fn the_unified_memory_keys_have_fixed_names_and_order() {
         ]
     );
     assert!(!MANAGED_MEMORY_KEYS.contains(&UNIFIED_MEMORY));
+    assert_eq!(MEMORY_PLACEMENT.0, "cap:MEMORY_PLACEMENT");
+    assert!(MEMORY_PLACEMENT != UNIFIED_MEMORY);
+    assert!(!MANAGED_MEMORY_KEYS.contains(&MEMORY_PLACEMENT));
+    assert!(!RESIDENCY_CAPABILITY_KEYS.contains(&MEMORY_PLACEMENT));
     for key in RESIDENCY_CAPABILITY_KEYS {
         assert!(!MANAGED_MEMORY_KEYS.contains(key) && *key != UNIFIED_MEMORY);
     }

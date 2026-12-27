@@ -12,6 +12,20 @@
 // （方針: docs/unsafe-policy.md、spec TASK-9 のポインタ）。
 #![deny(unsafe_code)]
 
+// 置き場つきの確保と、それに続く操作を扱わない背後実装の返しのマクロ（TASK-1814 のポインタ）。
+#[cfg(any(
+    feature = "backend-vulkan",
+    feature = "backend-cuda",
+    feature = "backend-metal"
+))]
+// Metal の device は macOS でだけビルドするので、ほかの OS で Metal だけを有効にすると使われない。
+#[cfg_attr(
+    all(feature = "backend-metal", not(target_os = "macos")),
+    allow(dead_code, unused_macros)
+)]
+#[macro_use]
+mod placement_support;
+
 // `MemoryOps` の試験用の実装に、メモリの報告と上限の操作を足すマクロ（TASK-1827 のポインタ）。
 #[cfg(all(
     test,
@@ -23,6 +37,19 @@
 #[macro_use]
 #[path = "../../core/tests/common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
+
+// 置き場の操作を `MemoryOps` の試験用の実装に足すマクロ（TASK-1814 のポインタ）。
+#[cfg(all(
+    test,
+    any(
+        feature = "backend-metal",
+        feature = "backend-cuda",
+        all(feature = "backend-gl", feature = "api-validation")
+    )
+))]
+#[macro_use]
+#[path = "../../core/tests/common/placement_ops.rs"]
+mod placement_ops;
 
 // feature ゲートのコンパイル失敗の試験（doctest のみ）。rustdoc は公開到達可能な項目の doctest しか集めないため
 // `pub` にするが、`doc(hidden)` で文書には出さない。

@@ -724,6 +724,8 @@ mod pure_tests {
             self.inner.memory().clear_buffer(encoder, buffer, at, len)
         }
 
+        placement_ops_forward!(self, self.inner.memory());
+
         fn create_residency_set(
             &self,
         ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {
