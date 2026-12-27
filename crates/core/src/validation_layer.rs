@@ -334,6 +334,13 @@ impl Device for ValidationLayer {
         self.inner.wait_device(timeout)
     }
 
+    fn start_capture(
+        &self,
+        destination: &crate::capture::CaptureDestination,
+    ) -> Result<crate::capture::DeviceCapture, ContractError> {
+        self.inner.start_capture(destination)
+    }
+
     fn destroy(self: Box<Self>) {
         let Self { inner, .. } = *self;
         inner.destroy();

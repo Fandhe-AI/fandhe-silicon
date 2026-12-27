@@ -12,8 +12,10 @@ use crate::capability::{
 use crate::capability_entries::CapabilityEntries;
 #[cfg(feature = "ext-interop")]
 use crate::capability_extension_key::EXTERNAL_INTEROP;
+use crate::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
+use crate::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION};
 use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
 use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
@@ -891,6 +893,23 @@ impl CommandQueue for ScopedDevice {
         )
     }
 
+    fn begin_capture(
+        &self,
+        destination: &CaptureDestination,
+    ) -> Result<CaptureRegion, ContractError> {
+        // 記録には出力先を書かない。
+        let fields = self.fields(Vec::new);
+        self.run(
+            "queue.begin_capture",
+            fields,
+            |d| {
+                self.gate("begin_capture", CAPTURE_REGION)?;
+                d.queue().begin_capture(destination)
+            },
+            |_| Vec::new(),
+        )
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
@@ -1250,6 +1269,23 @@ impl Device for ScopedDevice {
             "device.wait_device",
             fields,
             |d| d.wait_device(timeout),
+            |_| Vec::new(),
+        )
+    }
+
+    fn start_capture(
+        &self,
+        destination: &CaptureDestination,
+    ) -> Result<DeviceCapture, ContractError> {
+        // 記録には出力先を書かない。
+        let fields = self.fields(Vec::new);
+        self.run(
+            "device.start_capture",
+            fields,
+            |d| {
+                self.gate("start_capture", CAPTURE_DEVICE)?;
+                d.start_capture(destination)
+            },
             |_| Vec::new(),
         )
     }

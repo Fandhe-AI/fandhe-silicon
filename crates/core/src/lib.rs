@@ -190,6 +190,7 @@ pub mod queue_assignment;
 
 pub mod capability_entries;
 pub mod capability_extension_key;
+pub mod capture;
 pub mod cuda_tile;
 pub mod debug_capability_key;
 pub mod pipeline_input_kind;

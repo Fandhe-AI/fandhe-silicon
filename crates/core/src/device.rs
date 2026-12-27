@@ -31,9 +31,7 @@ use core::fmt;
 
 use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{BackendKind, Capabilities};
-use crate::error::CompletionStateEx;
-#[cfg(any(feature = "sync-request", feature = "native-blocking-wait"))]
-use crate::error::ContractError;
+use crate::error::{CompletionStateEx, ContractError};
 use crate::execution::CommandQueue;
 use crate::memory::MemoryOps;
 use crate::pipeline_input_kind::PipelineInputKinds;
@@ -370,6 +368,20 @@ pub trait Device: Capabilities + Any {
         let _ = timeout;
         Err(ContractError::Unsupported {
             op: "wait_device",
+            backend: self.backend(),
+        })
+    }
+
+    /// device 全体の投入の捕捉を始める。終えるのは `DeviceCapture::stop_capture` か、値を捨てたとき。
+    ///
+    /// 既定の本体は引数を読まず、`Unsupported` を返す。捕捉できる実装だけが上書きする。対応するタスクのポインタ: TASK-1918。
+    fn start_capture(
+        &self,
+        destination: &crate::capture::CaptureDestination,
+    ) -> Result<crate::capture::DeviceCapture, ContractError> {
+        let _ = destination;
+        Err(ContractError::Unsupported {
+            op: "start_capture",
             backend: self.backend(),
         })
     }
