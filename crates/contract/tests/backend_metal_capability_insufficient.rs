@@ -16,7 +16,7 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::{
     CompletionStateEx, ContractError, DeviceLostReason, FailureClass, UnsupportedReason,
 };
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+use fandhe_silicon_core::execution::{BindingLayout, DType, OperandSpec, PipelineInput};
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::feature_key::{
@@ -323,6 +323,54 @@ fn a_real_shortage_is_reported_through_the_compute_port() {
             .expect_err("the feature is unsupported on Metal");
         assert_eq!(shortage, fd_shortage_error());
         assert_eq!(shortage.failure_class(), FailureClass::Capability);
+    });
+}
+
+// DEV-215
+/// 公開の `compute()` の `create_pipeline_checked_with_requirements` は、件数と次元数の合う引数の宣言なら、
+/// 不足の宣言を同じ `CapabilityInsufficient` で返し、空の宣言の同じ入力は通る。2 回とも同じ。
+/// 件数の合わない引数の宣言は、不足の宣言があっても `C1:` の `InvalidArgument` で返す。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_real_shortage_is_reported_through_the_checked_compute_port() {
+    within(|| {
+        let device = new_device();
+        let compute = device
+            .compute()
+            .expect("a Metal device must expose compute()");
+        let layout = BindingLayout::new(vec![0, 1]);
+        let operands = [0, 1].map(|slot| OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &[4],
+            stride: &[1],
+            alignment: 4,
+        });
+        let create = |declared: &[OperandSpec<'_>], requirements: &[Requirement]| {
+            compute
+                .create_pipeline_checked_with_requirements(
+                    PipelineInput::Msl {
+                        source: COPY_KERNEL,
+                        entry_point: "copy_u32",
+                    },
+                    &layout,
+                    declared,
+                    requirements,
+                )
+                .map(|_| ())
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                create(&operands, &[fd_requirement()]),
+                Err(fd_shortage_error())
+            );
+            assert_eq!(create(&operands, &[]), Ok(()));
+            let count = create(&operands[..1], &[fd_requirement()]);
+            assert!(
+                matches!(&count, Err(ContractError::InvalidArgument(m)) if m.starts_with("C1:")),
+                "{count:?}"
+            );
+        }
     });
 }
 

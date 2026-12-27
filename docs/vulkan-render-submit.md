@@ -28,7 +28,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 9 | 頂点バッファが、終わったと確かめていない問合せの解決先 | `InvalidArgument` |
 | 10 | 記述子セットの不足 | `CapacityExceeded { op: "submit_render", backend: Vulkan, capacity: 32 }` |
 
-- 7 行目から、使ったバッファ・描画先・記述子セットに最後に使った投入の番号を付けるまでは、バッファの表と投入済みの表の錠を続けて握る
+- 7 行目から、使ったバッファ・描画先・記述子セットに使った投入の番号を足すまでは、バッファの表と投入済みの表の錠を続けて握る
 - 命令の順は、前のバリア、動的な描画の開始、viewport、scissor、深度の 3 つの状態、記録した順の描画、動的な描画の終了、後のバリア
 - 色は消去して残し、深度は消去して捨てる。viewport は高さを負にして、clip 空間の y の上向きを画像の上に合わせる
 - 前のバリアは、先の投入のコピーと compute の書き込みを頂点の段の読みに見せ、同じ描画先への先の投入の書き込みと写しを待つ。後のバリアは、色の描画先を写しの元の layout へ移し、後の投入のコピーと compute を頂点の段の読みの後に置く
@@ -68,12 +68,12 @@ device の要る試験（`backend_vulkan::render_submit::device_tests`。画素�
 
 | 項目 | 所在 |
 | ---- | ---- |
-| 最後に使った投入 | `crates/contract/src/backend_vulkan/graphics.rs` の `TargetEntry` の `last_submission` |
+| 使った投入 | `crates/contract/src/backend_vulkan/graphics.rs` の `TargetEntry` の `uses`（`InFlightUses`） |
 | 解放を遅らせている描画先 | 同じファイルの `TargetTable` の `pending`。手放しの判定は `crates/contract/src/backend_vulkan.rs` の `plan_release` |
 | 遅らせた解放を行う点 | 同じファイルの `retire_finished` と `release_finished` |
 
-- `destroy_offscreen_target` は、描画先を表から外す。最後に使った投入が無いか終わっていれば、その場で view・image・メモリの順に解放する。終わっていなければ待たずに戻る
-- 遅らせた解放は、投入が終わった後の `submit`・`submit_many`・`submit_render`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成・`create_texture` の中で行う。待ちに失敗した投入が使った描画先は、device の破棄まで残す。同じ描画先を後の投入が使ったときは、後の投入が終わった後に解放する
+- `destroy_offscreen_target` は、描画先を表から外す。使った投入が無いか全部終わっていれば、その場で view・image・メモリの順に解放する。終わっていなければ待たずに戻る
+- 遅らせた解放は、投入が終わった後の `submit`・`submit_many`・`submit_render`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成・`create_texture` の中で行う。待ちに失敗した投入が使った描画先は、device の破棄まで残す。同じ描画先を後の投入が使っても、device の破棄まで残す
 - 遅らせている間、その描画先は、使用中の `VkDeviceMemory` の数と `pending_release_count` に数える
 - device の破棄は、queue の仕事を待ってから、表に残る描画先と遅らせている描画先を解放する。待ちが成り立たず投入の資源を手放すときは、どちらも破棄せずに手放す
 
