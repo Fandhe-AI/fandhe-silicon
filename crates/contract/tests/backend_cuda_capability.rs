@@ -206,6 +206,36 @@ fn tile_entries_answer_no_entry_over_the_device() {
     }
 }
 
+/// device の問合せは、`ProductIndependent` でも `Shared` でも同じ旗の集合を返し、検査の旗を持たない（TASK-1393）。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_supported_instance_flags_reach_both_ownerships() {
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+    for ownership in [DeviceOwnership::ProductIndependent, DeviceOwnership::Shared] {
+        let device = CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership,
+        })
+        .expect("request");
+        let supported = device.instance_flags_supported();
+        println!(
+            "instance_flags_supported: ownership={:?} flags={supported:?}",
+            device.ownership()
+        );
+        assert_eq!(
+            supported,
+            InstanceFlags::DISCARD_HAL_LABELS
+                .union(InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
+                .union(InstanceFlags::VALIDATION_INDIRECT_CALL)
+                .union(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
+        );
+        assert!(!supported.contains(InstanceFlags::VALIDATION));
+        assert!(!supported.contains(InstanceFlags::GPU_BASED_VALIDATION));
+    }
+}
+
 // TASK-155 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]

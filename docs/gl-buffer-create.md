@@ -59,6 +59,20 @@
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
 
+## 完了の条件の確かめ（TASK-2646 の 5/5）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `efa07de5667e5abbe12eeafe91b754003ecb0370`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/5〜4/5 の squash と PR | squash ごとに `git merge-base --is-ancestor <squash> <時点のコミット>` | `5824171c`（#23174）・`f3026153`（#23255）・`61531d3a`（#23269）・`0e3fb690`（#23281）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 278 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | この頁の 3 つの表の試験（手元） | 2 の出力にある試験の名前との照らし | 名前は 26 個（`buffer` 8・`gl` 2・`device` 16）。すべて出力にあり、ok |
+| 4 | main の push の CI | `gh run view 52089751965 --json status,conclusion,headSha` と `git merge-base --is-ancestor 0e3fb690 0e3fb690a6d2680321c7627575776634d3274fac` | run `52089751965`（headSha `0e3fb690a6d2680321c7627575776634d3274fac`）は completed / success。祖先の確かめは終了コード 0 |
+
+試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
