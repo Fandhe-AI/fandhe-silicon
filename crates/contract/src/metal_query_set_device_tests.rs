@@ -14,7 +14,7 @@ mod device {
     use fandhe_silicon_core::device::{
         Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
     };
-    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
     use fandhe_silicon_core::execution::{GpuTiming, SubmitToken};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
     use fandhe_silicon_core::query_set::{
@@ -321,6 +321,69 @@ mod device {
             let t = ticks(&memory.download_blocking(&dst, 0, 16).expect("download"));
             assert!(t[0] != 0 && t[1] != 0, "{t:?}");
             memory.upload(&dst, 0, &[2; 8]).expect("upload");
+        });
+    }
+
+    /// `poll_device`・`wait_device` が完了を返しても、解決先は確かめた状態にならない。その投入の印の `poll`・`poll_ex`・
+    /// `wait_blocking` の後は、回収の済んだ投入でも通る。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn device_wide_calls_leave_the_destination_unconfirmed() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let memory = device.memory();
+            let queue = device.queue();
+            for call in 0..3 {
+                let dst = resolve_destination(device.as_ref());
+                let other = memory
+                    .allocate(DST_BYTES, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                    .expect("allocate other");
+                let token = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+                let is_refused = || {
+                    let mut encoder = queue.create_encoder();
+                    let submitted = memory
+                        .copy_buffer_to_buffer(&mut encoder, &dst, 0, &other, 0, 16)
+                        .and_then(|()| queue.submit(encoder, &[]));
+                    matches!(submitted, Err(ContractError::InvalidArgument(_)))
+                        && matches!(
+                            memory.upload(&dst, 0, &[1; 8]),
+                            Err(ContractError::InvalidArgument(_))
+                        )
+                        && matches!(
+                            memory.download_blocking(&dst, 0, 8),
+                            Err(ContractError::InvalidArgument(_))
+                        )
+                };
+                match call {
+                    // 上限は `within` が持つ。
+                    0 => {
+                        while device.poll_device() == CompletionStateEx::Pending {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    1 => assert_eq!(device.wait_device(None), Ok(())),
+                    _ => assert_eq!(device.wait_device(Some(LIMIT)), Ok(())),
+                }
+                assert!(is_refused(), "call {call}");
+                // 回収の済んだ後に呼び直しても同じ。
+                assert_eq!(device.poll_device(), CompletionStateEx::Complete);
+                assert_eq!(device.wait_device(None), Ok(()));
+                assert!(is_refused(), "call {call}, after the reclaim");
+
+                match call {
+                    0 => assert_eq!(queue.poll(token), CompletionState::Complete),
+                    1 => assert_eq!(queue.poll_ex(token), CompletionStateEx::Complete),
+                    _ => assert_eq!(queue.wait_blocking(token, None), Ok(())),
+                }
+                let read = memory.download_blocking(&dst, 0, 16);
+                assert!(read.is_ok(), "call {call}: {read:?}");
+                memory.free(dst);
+                memory.free(other);
+            }
         });
     }
 

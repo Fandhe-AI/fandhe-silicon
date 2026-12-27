@@ -2537,7 +2537,7 @@ mod checked_pipeline_device_tests {
 
 /// `dispatch_ex` から投入と読み戻しまでを device で照らす試験（TASK-791 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
-mod dispatch_device_tests {
+pub(super) mod dispatch_device_tests {
     use std::time::{Duration, Instant};
 
     use fandhe_silicon_core::capability::BackendKind;
@@ -2580,7 +2580,7 @@ mod dispatch_device_tests {
     }
 
     /// slot 0 が元、1 が先。`LocalSize` は `[1, 1, 1]`。
-    fn increment(d: &VulkanDevice) -> PipelineHandle {
+    pub(in super::super) fn increment(d: &VulkanDevice) -> PipelineHandle {
         pipeline(d, &INCREMENT_WORDS, &[0, 1])
     }
 
@@ -2676,7 +2676,7 @@ mod dispatch_device_tests {
         );
     }
 
-    fn record_increment(
+    pub(in super::super) fn record_increment(
         d: &VulkanDevice,
         encoder: &mut CommandEncoder,
         pipeline: &PipelineHandle,
