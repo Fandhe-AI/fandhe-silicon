@@ -157,6 +157,25 @@ total: features=all-features removed=<n> changed=<n> added=<n>
 - `production` の差分は、多くが `all-features` にも出る。2 つの組の合計を足さない
 - 作業ツリーに変更があるか、index に `assume-unchanged`・`skip-worktree` の付いたファイルがあれば、記録は作らない。呼び出し側の `GIT_DIR` などは使わない
 
+## 公開の前に流す順
+
+公開するコミットを checkout した、変更の無い作業ツリーで、上から順に流す。どの段も飛ばさない。
+
+| 順 | 流すもの | 進んでよい条件 |
+| -- | -------- | -------------- |
+| 1 | `make check`・`make verify`・`make deny` | すべて 0 |
+| 2 | `scripts/publish-check.sh api-record <新しい版の記録>` | 0 |
+| 3 | `scripts/publish-check.sh api-diff <直前の版の記録> <新しい版の記録>` | 0 か 1。1 のときは、`removed:`・`changed:`・`added:` の行を 1 行ずつ読み、版の番号の上げ方と変更履歴に合っていることを確かめる |
+| 4 | `scripts/publish-check.sh text --words <語の一覧> --spec <private spec の作業ツリー>` | 0 だけ |
+| 5 | `cargo package` で 4 crate の `.crate` を作る | 0。`--allow-dirty` は付けない |
+| 6 | `scripts/publish-check.sh tag <4 つの .crate>` | 0 だけ。`record:` の `crates=4` も見る |
+
+- 2 で終わる段（読み切れない・前提が無い）は、どの段でも進まない。原因を直して、その段から流し直す
+- 途中でコミットが変わったら、1 から流し直す。`api-record`・`text`・`tag` の出力のコミットが 3 つとも同じであることを見る
+- 最初の版には直前の版が無いので、3 は流さない。2 の記録のうち、残すのは `record.json` だけでよい
+- 次の版の 3 の前に、直前の版のコミットを checkout した作業ツリーで 2 を流し、直前の版の記録を丸ごと作り直す。残した `record.json` は、作り直すコミットと toolchain を知るために使い、作り直した JSON とは組み合わせない（JSON の sha256 が `record.json` と違えば `api-diff` は 2 で終わる）。そのコミットに `api-record` が無ければ作れない
+- 6 の tag を付けることと、公開そのもの（`cargo publish`）は、この手順に含めない
+
 ## 振る舞いとテストの対応
 
 テストは `make test-publish-check` の行の名前（`scripts/test-publish-check.sh`）。
