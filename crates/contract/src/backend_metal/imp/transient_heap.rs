@@ -146,6 +146,7 @@ impl MetalDevice {
                 usage,
                 allocation_len: byte_len,
                 origin: BufferOrigin::Transient(range),
+                class: BufferClass::default(),
             },
         );
         Ok(BufferHandle::__backend_new(

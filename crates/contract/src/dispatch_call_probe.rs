@@ -1555,6 +1555,7 @@ mod pure_tests {
 
     #[test]
     fn the_backend_sets_constants_by_value_and_creates_buffers_only_in_allocate() {
+        // `issue_buffer(` は `allocate` と `allocate_placed` の共通の本体。
         let source = include_str!("backend_metal.rs");
         assert_eq!(
             enclosing_functions(source, "setBytes"),
@@ -1564,7 +1565,7 @@ mod pure_tests {
         // `prepare_target_copy(` は描画先からバッファへの写しが使う中間のバッファを作る（dispatch の記録の経路ではない）。
         assert_eq!(
             enclosing_functions(source, "newBuffer"),
-            vec!["native_buffer(", "prepare_target_copy(", "allocate("]
+            vec!["native_buffer(", "prepare_target_copy(", "issue_buffer("]
         );
     }
 }

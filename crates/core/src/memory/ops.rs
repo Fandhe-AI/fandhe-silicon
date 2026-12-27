@@ -356,7 +356,7 @@ pub trait MemoryOps {
 
     /// 使用量の上限を設ける。`None` は上限なしで、device を作ったときの値。
     ///
-    /// 上限があるとき、使用中と再利用の空きの和に増える量を足して上限を超える `allocate` は、何も変えずに
+    /// 上限があるとき、使用中と再利用の空きの和に増える量を足して上限を超える `allocate`・`allocate_placed` は、何も変えずに
     /// `AllocationFailed` を返す（[`check_memory_limit`](super::check_memory_limit)）。いまの量より小さい上限も受け、
     /// 持っているバッファは手放さない。
     ///
