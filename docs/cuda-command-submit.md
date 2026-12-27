@@ -39,7 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 拒んだ・失敗した呼び出しは通し番号を消費しない
 - 通し番号は device ごとに 1 から払い出す。印の世代は device の世代
-- `submit` は完了を待たずに返す
+- `submit` は、投入した仕事の全部の完了を待たずに返す。ただし `dispatch_indirect_ex` の記録があるときは、その記録ごとに、手前までに stream に積んだ仕事の完了を待ってグループの数を読む（`submit_many` も同じ。[dispatch-indirect.md](dispatch-indirect.md) の「CUDA の動き」）
 
 ### 試験
 
