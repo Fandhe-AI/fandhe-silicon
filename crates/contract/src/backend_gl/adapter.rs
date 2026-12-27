@@ -155,6 +155,7 @@ impl AdapterPart for GlAdapter {
             name,
             self.srgb_clear,
             Labels::new(self.debug, context.flags),
+            self.context.context,
             request,
         )?;
         Ok(Box::new(device))

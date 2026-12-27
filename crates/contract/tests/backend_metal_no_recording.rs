@@ -1174,11 +1174,12 @@ fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
 fn backend_metal_wgsl_passes_only_the_used_slots() {
     let code = compact_code();
     for line in [
-        "let(recorded,constants)=record_arguments(bindings,consts,wgsl.as_deref());\
+        "let(recorded,constants)=record_arguments(bindings,args.bindings,consts,wgsl.as_deref())?;\
             letrecord=DispatchRecord{pipeline:pipeline.__backend_id(),bindings:recorded,constants,",
         "letpassed=passed_bindings(&record.bindings,|id|{buffers.map.get(&id).map(|entry|&entry.buffer)})?;",
         "for(buffer,offset,slot)inpassed{bindings.push((buffer.clone(),to_usize(offset)?,to_usize(slot)?));}",
-        "check_reflected_operands(&declared_for_kernel(declared,wgsl.as_ref()),&reflection,)?;",
+        "check_reflected_operands(&declared_for_kernel(declared,wgsl.as_ref()),\
+            &reflection_without_lengths(reflection,wgsl.as_ref()),)?;",
     ] {
         assert_eq!(code.matches(line).count(), 1, "{line}");
     }

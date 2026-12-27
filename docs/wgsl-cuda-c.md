@@ -8,8 +8,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・バッファ・組み込み値）・`dialect.rs`（出力の言語ごとに違う字句。64 ビットの整数・小数のリテラル・数学の関数・ポインタと参照の型・関数の宣言の頭・組み込み値の綴り）。試験は `cuda_c_tests.rs` |
 | 共用 | 文と式の組み立ては [MSL への変換](./wgsl-msl.md) と同じ |
-| 公開 | 無い。crate の中だけで、feature `wgsl` の裏 |
-| 呼び出し元 | 試験だけ |
+| 公開 | 背後実装だけが使う `__backend_translate_cuda_c`（`#[doc(hidden)]`）。feature `wgsl` の裏 |
+| 呼び出し元 | CUDA の背後実装の `translate_to_cuda_c`（単体試験のビルドだけ）と試験 |
 | 入力と出力 | `ValidatedCompute` を受け、CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
 ## 入口の宣言
@@ -19,6 +19,23 @@ private spec 側の記録に従う（ポインタのみ）。
 - 利用者の関数は `static __device__ <返り値の型> f<宣言の添字>(...)`。仮引数は、その関数と呼ぶ先が使うバッファのポインタ、長さ、`var<private>` の参照（`T& p<宣言の添字>`）、値の引数（`const T v<番号>`）の順
 - 入口の名前は、`[A-Za-z][A-Za-z0-9_]*` の形で、`__` を含まず、`T` か `f` の後が数字だけの綴りではなく、予約の一覧に無ければそのまま。ほかは `wgsl_entry`
 - 入力の綴りのうち出力に入るのは、この入口の名前だけ。型は `T<番号>`、ベクトルの成分・行列の列・構造体のメンバーは `m<位置>`、配列は `e`、局所の値は `v<番号>`、一時の変数は `t<番号>`
+
+## CUDA の背後実装とのつなぎ
+
+`crates/contract/src/backend_cuda.rs` の `translate_to_cuda_c` が、`bounds_checks` に `true` を渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+作る操作の順と失敗の値は [CUDA の WGSL の入力](./cuda-wgsl-input.md) と同じ。
+
+| 名前 | 使う所 |
+| ---- | ------ |
+| CUDA C のソースに書いた入口の名前（`TranslatedWgsl` の `function`） | 入口名の判定と、モジュールからの関数の取り出し |
+| 利用者が渡した WGSL の入口の名前（`TranslatedWgsl` の `entry_point`） | `pipeline_compile_info` が返す名前 |
+
+| 試験 | device | 照らすこと |
+| ---- | ------ | ---------- |
+| `the_translated_kernel_takes_the_pointers_and_then_the_lengths` | 触らない | 仮引数が番号の昇順のポインタと同じ順の長さだけで、`main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
+| `a_construct_the_translation_does_not_take_is_rejected` | 触らない | 受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
+| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`bounds_checks` に `true` を渡す |
+| `the_compile_info_names_the_wgsl_entry_point` | 要る | 入口が `main` のパイプラインの `pipeline_compile_info` が `main` を返す |
 
 ## 受けるもの
 

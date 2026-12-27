@@ -223,6 +223,154 @@ fn surplus_regions_are_returned() {
     assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 0);
 }
 
+/// 空の領域は再利用の空きに数え、手放しで GPU に返る。0 で埋め終えたことは手放しの中で確かめる。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_empty_region_is_cached_and_released() {
+    let device = new_device();
+    let amounts = || {
+        let held = device.memory_report().held();
+        (held.in_use_bytes(), held.cached_bytes())
+    };
+    let first = transient(&device, 4096);
+    assert_eq!(amounts(), (REGION_BYTES, 0));
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    device.free(first);
+    settle(&device);
+    // ふつうの確保の入口が、場所を空きへ戻す。
+    let ordinary = device.allocate(64, usage()).expect("allocate");
+    assert_eq!(amounts(), (64, REGION_BYTES));
+    device.free(ordinary);
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES + 64));
+    assert_eq!(amounts(), (0, 0));
+    assert_eq!(
+        device.memory_report().held().peak_bytes(),
+        REGION_BYTES + 64
+    );
+    assert_report(&device, &[], 0);
+    assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 0);
+    let again = transient(&device, 4096);
+    assert_eq!(read(&device, &again), vec![0; 4096]);
+    device.free(again);
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+}
+
+/// 空の領域を返せたことを確かめられなければ、手放しは失敗し、領域を答えに入れずに使用中に数え続ける。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unconfirmed_release_of_an_empty_region_fails_the_release() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let device = new_device();
+    device
+        .release_as_without_pools
+        .store(true, Ordering::SeqCst);
+    let first = transient(&device, 4096);
+    device.free(first);
+    settle(&device);
+    device
+        .injection
+        .arm("release_synchronize", CUDA_ERROR_INVALID_VALUE);
+    assert!(matches!(
+        device.release_cached_memory(),
+        Err(ContractError::BackendFailure {
+            op: "release_cached_memory",
+            ..
+        })
+    ));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, 0)
+    );
+    assert_report(&device, &[], 1);
+    assert_eq!(device.release_cached_memory(), Ok(0));
+}
+
+/// 手放しの中で余った領域は GPU に返るが、答えに入るのは残した空の領域の全長だけ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn surplus_regions_are_not_part_of_the_released_amount() {
+    let device = new_device();
+    let handles: Vec<_> = (0..3).map(|_| transient(&device, REGION_BYTES)).collect();
+    for handle in handles {
+        device.free(handle);
+    }
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    let held = device.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (0, 0));
+    assert_report(&device, &[], 0);
+    assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 0);
+}
+
+/// 余った領域を返せたことを確かめられなければ、手放しは失敗し、残した空の領域は返さずに再利用の空きに置く。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unconfirmed_release_of_a_surplus_region_fails_the_release() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let device = new_device();
+    device
+        .release_as_without_pools
+        .store(true, Ordering::SeqCst);
+    let handles: Vec<_> = (0..2).map(|_| transient(&device, REGION_BYTES)).collect();
+    for handle in handles {
+        device.free(handle);
+    }
+    settle(&device);
+    device
+        .injection
+        .arm("release_synchronize", CUDA_ERROR_INVALID_VALUE);
+    assert!(matches!(
+        device.release_cached_memory(),
+        Err(ContractError::BackendFailure {
+            op: "release_cached_memory",
+            ..
+        })
+    ));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, REGION_BYTES)
+    );
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, 0)
+    );
+    assert_report(&device, &[], 1);
+    assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 1);
+}
+
+/// 生きている場所や、二度と渡さない場所のある領域は、再利用の空きに数えず、手放しで返らない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_region_with_a_held_or_lost_place_is_not_released() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let device = new_device();
+    let kept = transient(&device, 4096);
+    let freed = transient(&device, 4096);
+    device.upload(&kept, 0, &[0xA5; 4096]).expect("upload");
+    device.free(freed);
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    assert_eq!(read(&device, &kept), vec![0xA5; 4096]);
+    device
+        .injection
+        .arm("memset_zeros", CUDA_ERROR_INVALID_VALUE);
+    device.free(kept);
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, 0)
+    );
+    assert_report(&device, &[], 1);
+}
+
 /// 読み戻しが写しを持つ間は、手放した場所が渡らず、写しが落ちた後の回収で空きへ戻る。
 #[test]
 #[ignore = "requires a CUDA device"]
