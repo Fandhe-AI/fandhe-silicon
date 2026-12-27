@@ -10,8 +10,10 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::buffer::{Allocation, Target};
+use super::format::Pixels;
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
+use super::texture::{self, Image, Multisample};
 #[cfg(test)]
 use super::values::GlValues;
 
@@ -25,13 +27,13 @@ type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
 type GetError = unsafe extern "system" fn() -> u32;
 /// `glPixelStorei`。
 type PixelStorei = unsafe extern "system" fn(name: u32, value: i32);
-/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`。
+/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`・`glGenTextures`・`glGenRenderbuffers`。
 type GenNames = unsafe extern "system" fn(count: i32, names: *mut u32);
-/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`。
+/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`・`glDeleteTextures`・`glDeleteRenderbuffers`。
 type DeleteNames = unsafe extern "system" fn(count: i32, names: *const u32);
 /// `glBindVertexArray`。
 type BindVertexArray = unsafe extern "system" fn(name: u32);
-/// `glBindBuffer`。
+/// `glBindBuffer`・`glBindTexture`・`glBindRenderbuffer`。
 type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
 /// `glBufferData`。
 type BufferData =
@@ -76,6 +78,57 @@ type GetSynciv = unsafe extern "system" fn(
 );
 /// `glDeleteSync`。
 type DeleteSync = unsafe extern "system" fn(sync: *mut c_void);
+/// `glTexParameteri`。
+type TexParameteri = unsafe extern "system" fn(target: u32, name: u32, value: i32);
+/// `glRenderbufferStorage`。
+type RenderbufferStorage =
+    unsafe extern "system" fn(target: u32, internal: u32, width: i32, height: i32);
+/// `glTexStorage2D`（数は段数）・`glRenderbufferStorageMultisample`（数は標本数）。
+type CountedStorage2d =
+    unsafe extern "system" fn(target: u32, count: i32, internal: u32, width: i32, height: i32);
+/// `glTexStorage3D`。
+type TexStorage3d = unsafe extern "system" fn(
+    target: u32,
+    levels: i32,
+    internal: u32,
+    width: i32,
+    height: i32,
+    depth: i32,
+);
+/// `glTexStorage2DMultisample`・`glTexImage2DMultisample`。
+type TexMultisample = unsafe extern "system" fn(
+    target: u32,
+    samples: i32,
+    internal: u32,
+    width: i32,
+    height: i32,
+    fixed_locations: u8,
+);
+/// `glTexImage2D`。
+type TexImage2d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    internal: i32,
+    width: i32,
+    height: i32,
+    border: i32,
+    external: u32,
+    data_type: u32,
+    pixels: *const c_void,
+);
+/// `glTexImage3D`。
+type TexImage3d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    internal: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    border: i32,
+    external: u32,
+    data_type: u32,
+    pixels: *const c_void,
+);
 
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_STATIC_DRAW: u32 = 0x88E4;
@@ -125,6 +178,8 @@ enum ObjectKind {
     VertexArray,
     Buffer,
     Framebuffer,
+    Texture,
+    Renderbuffer,
 }
 
 /// 作った vertex array object の名前。複製できず、消す呼び出しが値で受けるので、2 回は消せない。
@@ -170,6 +225,38 @@ pub(super) struct Shader(NonZeroU32);
 /// 作ったプログラムの名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Program(NonZeroU32);
+
+/// 作ったテクスチャの名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Texture(NonZeroU32);
+
+/// 作った renderbuffer の名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Renderbuffer(NonZeroU32);
+
+const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_NEAREST: i32 = 0x2600;
+/// 標本の位置を固定する（`GL_TRUE`）。
+const FIXED_SAMPLE_LOCATIONS: u8 = 1;
+
+/// 束縛の呼び出し。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindCall {
+    Buffer,
+    Texture,
+    Renderbuffer,
+}
+
+/// 数と 2 次元の大きさで確保する呼び出し。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedCall {
+    /// `glTexStorage2D`。数は段数。
+    TexStorage2d,
+    /// `glRenderbufferStorageMultisample`。数は標本数。
+    RenderbufferStorageMultisample,
+}
 
 const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const GL_SYNC_STATUS: u32 = 0x9114;
@@ -277,6 +364,36 @@ pub(super) struct FunctionPointers {
     pub(super) get_synciv: GetSynciv,
     /// `glDeleteSync`。在る版は `glFenceSync` と同じ。
     pub(super) delete_sync: DeleteSync,
+    /// `glGenTextures`。
+    pub(super) gen_textures: GenNames,
+    /// `glBindTexture`。
+    pub(super) bind_texture: BindBuffer,
+    /// `glDeleteTextures`。
+    pub(super) delete_textures: DeleteNames,
+    /// `glTexParameteri`。
+    pub(super) tex_parameteri: TexParameteri,
+    /// `glTexImage2D`。
+    pub(super) tex_image_2d: TexImage2d,
+    /// `glTexImage3D`。
+    pub(super) tex_image_3d: TexImage3d,
+    /// `glTexStorage2D`。無い版では `None`（下の 3 つも同じ）。
+    pub(super) tex_storage_2d: Option<CountedStorage2d>,
+    /// `glTexStorage3D`。
+    pub(super) tex_storage_3d: Option<TexStorage3d>,
+    /// `glTexStorage2DMultisample`。
+    pub(super) tex_storage_2d_multisample: Option<TexMultisample>,
+    /// `glTexImage2DMultisample`。
+    pub(super) tex_image_2d_multisample: Option<TexMultisample>,
+    /// `glGenRenderbuffers`。
+    pub(super) gen_renderbuffers: GenNames,
+    /// `glBindRenderbuffer`。
+    pub(super) bind_renderbuffer: BindBuffer,
+    /// `glDeleteRenderbuffers`。
+    pub(super) delete_renderbuffers: DeleteNames,
+    /// `glRenderbufferStorage`。
+    pub(super) renderbuffer_storage: RenderbufferStorage,
+    /// `glRenderbufferStorageMultisample`。
+    pub(super) renderbuffer_storage_multisample: CountedStorage2d,
 }
 
 impl FunctionPointers {
@@ -286,6 +403,25 @@ impl FunctionPointers {
             ObjectKind::VertexArray => (self.gen_vertex_arrays, self.delete_vertex_arrays),
             ObjectKind::Buffer => (self.gen_buffers, self.delete_buffers),
             ObjectKind::Framebuffer => (self.gen_framebuffers, self.delete_framebuffers),
+            ObjectKind::Texture => (self.gen_textures, self.delete_textures),
+            ObjectKind::Renderbuffer => (self.gen_renderbuffers, self.delete_renderbuffers),
+        }
+    }
+
+    /// `call` の関数。
+    fn binding(&self, call: BindCall) -> BindBuffer {
+        match call {
+            BindCall::Buffer => self.bind_buffer,
+            BindCall::Texture => self.bind_texture,
+            BindCall::Renderbuffer => self.bind_renderbuffer,
+        }
+    }
+
+    /// `call` の関数。無ければ `None`。
+    fn multisample(&self, call: Multisample) -> Option<TexMultisample> {
+        match call {
+            Multisample::Storage => self.tex_storage_2d_multisample,
+            Multisample::Image => self.tex_image_2d_multisample,
         }
     }
 
@@ -319,6 +455,7 @@ impl Functions {
     ///
     /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`fence_sync`・`get_synciv`・`delete_sync` は
     /// GL 3.2 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、この値が在る間は読み込まれたままであること。
+    /// `Option` の欄を `Some` にするのは、context がその関数を持つときだけ。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         Self(pointers)
     }
@@ -499,18 +636,8 @@ impl<'c> Current<'c> {
 
     /// `object` を `target` に束縛する。`None` は束縛を解く。
     pub(super) fn bind_buffer(&self, target: Target, object: Option<&Buffer>) {
-        let name = object.map_or(0, |object| object.0.get());
-        match &self.calls {
-            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
-            Calls::Driver(functions) => unsafe {
-                (functions.0.bind_buffer)(target as u32, name);
-            },
-            #[cfg(test)]
-            Calls::Simulated { simulation, .. } => {
-                let args = format!("{:#06X} {name}", target as u32);
-                simulated_call(simulation, GlCall::BindBuffer, args);
-            }
-        }
+        let name = object.map(|object| object.0);
+        self.bind(BindCall::Buffer, target as u32, name);
     }
 
     /// `object` を `GL_COPY_READ_BUFFER` に束縛し、`data` の写しを中身にする。確保の失敗は `error` にだけ出る。
@@ -725,6 +852,299 @@ impl<'c> Current<'c> {
         self.call_named(NamedCall::DeleteProgram, object.0);
     }
 
+    /// 中身の無いテクスチャを作る。作れなければ `None`。
+    pub(super) fn create_texture(&self) -> Option<Texture> {
+        self.create(ObjectKind::Texture).map(Texture)
+    }
+
+    /// `object` を `target` に束縛する。`None` は束縛を外す。
+    pub(super) fn bind_texture(&self, target: texture::Target, object: Option<&Texture>) {
+        let name = object.map(|object| object.0);
+        self.bind(BindCall::Texture, target as u32, name);
+    }
+
+    /// テクスチャを消す。
+    pub(super) fn delete_texture(&self, object: Texture) {
+        self.delete(ObjectKind::Texture, object.0);
+    }
+
+    /// 中身の無い renderbuffer を作る。作れなければ `None`。
+    pub(super) fn create_renderbuffer(&self) -> Option<Renderbuffer> {
+        self.create(ObjectKind::Renderbuffer).map(Renderbuffer)
+    }
+
+    /// `object` を束縛する。`None` は束縛を外す。
+    pub(super) fn bind_renderbuffer(&self, object: Option<&Renderbuffer>) {
+        let name = object.map(|object| object.0);
+        self.bind(BindCall::Renderbuffer, GL_RENDERBUFFER, name);
+    }
+
+    /// renderbuffer を消す。
+    pub(super) fn delete_renderbuffer(&self, object: Renderbuffer) {
+        self.delete(ObjectKind::Renderbuffer, object.0);
+    }
+
+    /// `target` に束縛したテクスチャの、min と mag の filter を `GL_NEAREST` にする。
+    pub(super) fn set_nearest_filters(&self, target: texture::Target) {
+        let target = target as u32;
+        for name in [GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER] {
+            match &self.calls {
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+                Calls::Driver(functions) => unsafe {
+                    (functions.0.tex_parameteri)(target, name, GL_NEAREST);
+                },
+                #[cfg(test)]
+                Calls::Simulated { simulation, .. } => {
+                    let args = format!("{target:#06X} {name:#06X}={GL_NEAREST:#06X}");
+                    simulated_call(simulation, GlCall::TexParameteri, args);
+                }
+            }
+        }
+    }
+
+    /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
+    ///
+    /// この関数と下の確保は、どれも失敗が `error` にだけ出て、中身を決めない。
+    pub(super) fn allocate_renderbuffer(
+        &self,
+        samples: Option<i32>,
+        internal: u32,
+        size: [i32; 2],
+    ) -> Result<(), MissingFunction> {
+        if let Some(samples) = samples {
+            let call = CountedCall::RenderbufferStorageMultisample;
+            return self.allocate_counted(call, GL_RENDERBUFFER, samples, internal, size);
+        }
+        let [width, height] = size;
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.renderbuffer_storage)(GL_RENDERBUFFER, internal, width, height);
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{GL_RENDERBUFFER:#06X} {internal:#06X} {width}x{height}");
+                simulated_call(simulation, GlCall::RenderbufferStorage, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// `glTexStorage2D` と `glTexStorage3D` が在るか。
+    pub(super) fn has_texture_storage(&self) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                functions.0.tex_storage_2d.is_some() && functions.0.tex_storage_3d.is_some()
+            }
+            #[cfg(test)]
+            Calls::Simulated { .. } => true,
+        }
+    }
+
+    /// `call` の関数が在るか。
+    pub(super) fn has_multisample(&self, call: Multisample) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => functions.0.multisample(call).is_some(),
+            #[cfg(test)]
+            Calls::Simulated { .. } => true,
+        }
+    }
+
+    /// `target` に束縛したテクスチャの全部の段を、1 回で確保する。
+    ///
+    /// 要る関数が無ければ、GL を呼ばずに `Err` を返す。
+    pub(super) fn allocate_texture_storage(
+        &self,
+        target: texture::Target,
+        levels: i32,
+        internal: u32,
+        [width, height, depth]: [i32; 3],
+    ) -> Result<(), MissingFunction> {
+        if !target.is_layered() {
+            let size = [width, height];
+            return self.allocate_counted(
+                CountedCall::TexStorage2d,
+                target as u32,
+                levels,
+                internal,
+                size,
+            );
+        }
+        let target = target as u32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let storage = functions.0.tex_storage_3d.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+                unsafe { storage(target, levels, internal, width, height, depth) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args =
+                    format!("{target:#06X} {levels} {internal:#06X} {width}x{height}x{depth}");
+                simulated_call(simulation, GlCall::TexStorage3D, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// `target` に束縛したテクスチャの画像を 1 枚、中身を渡さずに確保する。
+    ///
+    /// `image.target` は、cube では面の番号、ほかは `target` と同じ。
+    pub(super) fn allocate_texture_image(
+        &self,
+        target: texture::Target,
+        image: Image,
+        internal: u32,
+        pixels: Pixels,
+    ) {
+        let [width, height, depth] = image.size;
+        let Pixels {
+            external,
+            data_type,
+        } = pixels;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // GL の番号は `i32` に入る。この 2 つの関数だけが、内部の形式を符号つきで受ける。
+                let internal = internal.cast_signed();
+                if target.is_layered() {
+                    // SAFETY: context は current（`Current::new` の条件）。中身は null で、GL はホストのメモリを読まない。
+                    // `GL_PIXEL_UNPACK_BUFFER` に束縛があれば位置 0 と読まれるが、範囲は GL が確かめ、外れはエラーになるだけ。
+                    unsafe {
+                        (functions.0.tex_image_3d)(
+                            image.target,
+                            image.level,
+                            internal,
+                            width,
+                            height,
+                            depth,
+                            0,
+                            external,
+                            data_type,
+                            std::ptr::null(),
+                        );
+                    }
+                } else {
+                    // SAFETY: 上の `tex_image_3d` と同じ。
+                    unsafe {
+                        (functions.0.tex_image_2d)(
+                            image.target,
+                            image.level,
+                            internal,
+                            width,
+                            height,
+                            0,
+                            external,
+                            data_type,
+                            std::ptr::null(),
+                        );
+                    }
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let (call, depth) = if target.is_layered() {
+                    (GlCall::TexImage3D, format!("x{depth}"))
+                } else {
+                    (GlCall::TexImage2D, String::new())
+                };
+                let args = format!(
+                    "{:#06X} {} {internal:#06X} {width}x{height}{depth} {external:#06X} {data_type:#06X}",
+                    image.target, image.level
+                );
+                simulated_call(simulation, call, args);
+            }
+        }
+    }
+
+    /// `GL_TEXTURE_2D_MULTISAMPLE` に束縛したテクスチャを確保する。標本の位置は固定する。
+    ///
+    /// `call` の関数が無ければ、GL を呼ばずに `Err` を返す。
+    pub(super) fn allocate_multisampled(
+        &self,
+        call: Multisample,
+        samples: i32,
+        internal: u32,
+        [width, height]: [i32; 2],
+    ) -> Result<(), MissingFunction> {
+        let target = texture::Target::D2Multisample as u32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let allocate = functions.0.multisample(call).ok_or(MissingFunction)?;
+                let fixed = FIXED_SAMPLE_LOCATIONS;
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+                unsafe { allocate(target, samples, internal, width, height, fixed) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match call {
+                    Multisample::Storage => GlCall::TexStorage2DMultisample,
+                    Multisample::Image => GlCall::TexImage2DMultisample,
+                };
+                let args = format!(
+                    "{target:#06X} {samples} {internal:#06X} {width}x{height} fixed={FIXED_SAMPLE_LOCATIONS}"
+                );
+                simulated_call(simulation, call, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// 数と 2 次元の大きさで確保する `call` を呼ぶ。関数が無ければ、GL を呼ばずに `Err` を返す。
+    fn allocate_counted(
+        &self,
+        call: CountedCall,
+        target: u32,
+        count: i32,
+        internal: u32,
+        [width, height]: [i32; 2],
+    ) -> Result<(), MissingFunction> {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let allocate = match call {
+                    CountedCall::TexStorage2d => {
+                        functions.0.tex_storage_2d.ok_or(MissingFunction)?
+                    }
+                    CountedCall::RenderbufferStorageMultisample => {
+                        functions.0.renderbuffer_storage_multisample
+                    }
+                };
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+                unsafe { allocate(target, count, internal, width, height) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match call {
+                    CountedCall::TexStorage2d => GlCall::TexStorage2D,
+                    CountedCall::RenderbufferStorageMultisample => {
+                        GlCall::RenderbufferStorageMultisample
+                    }
+                };
+                let args = format!("{target:#06X} {count} {internal:#06X} {width}x{height}");
+                simulated_call(simulation, call, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// `call` で `name` を `target` に束縛する。`None` は束縛を外す。
+    fn bind(&self, call: BindCall, target: u32, name: Option<NonZeroU32>) {
+        let name = name.map_or(0, NonZeroU32::get);
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、ホストのメモリを指す値は無い。
+            // 名前は、作った context の印にだけ渡す（`Buffer`・`Texture`・`Renderbuffer` の条件。型では防がない）。
+            Calls::Driver(functions) => unsafe { functions.0.binding(call)(target, name) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match call {
+                    BindCall::Buffer => GlCall::BindBuffer,
+                    BindCall::Texture => GlCall::BindTexture,
+                    BindCall::Renderbuffer => GlCall::BindRenderbuffer,
+                };
+                simulated_call(simulation, call, format!("{target:#06X} {name}"));
+            }
+        }
+    }
+
     /// ここまでの命令の完了を知らせる sync を作る。作れなければ `None` で、理由は `error` にだけ出る。
     pub(super) fn create_sync(&self) -> Option<SyncObject> {
         let name = match &self.calls {
@@ -850,6 +1270,8 @@ impl<'c> Current<'c> {
                     ObjectKind::VertexArray => GlCall::GenVertexArrays,
                     ObjectKind::Buffer => GlCall::GenBuffers,
                     ObjectKind::Framebuffer => GlCall::GenFramebuffers,
+                    ObjectKind::Texture => GlCall::GenTextures,
+                    ObjectKind::Renderbuffer => GlCall::GenRenderbuffers,
                 };
                 simulation
                     .answer(Call::Gl(call), "")
@@ -874,6 +1296,8 @@ impl<'c> Current<'c> {
                     ObjectKind::VertexArray => GlCall::DeleteVertexArrays,
                     ObjectKind::Buffer => GlCall::DeleteBuffers,
                     ObjectKind::Framebuffer => GlCall::DeleteFramebuffers,
+                    ObjectKind::Texture => GlCall::DeleteTextures,
+                    ObjectKind::Renderbuffer => GlCall::DeleteRenderbuffers,
                 };
                 simulated_call(simulation, call, name.to_string());
             }
@@ -1109,6 +1533,98 @@ mod tests {
         receive(format!("delete sync {}", sync.addr()));
     }
 
+    extern "system" fn bind_texture_of(target: u32, name: u32) {
+        receive(format!("bind texture {target:#06X} {name}"));
+    }
+
+    extern "system" fn bind_renderbuffer_of(target: u32, name: u32) {
+        receive(format!("bind renderbuffer {target:#06X} {name}"));
+    }
+
+    extern "system" fn tex_parameter_of(target: u32, name: u32, value: i32) {
+        receive(format!("parameter {target:#06X} {name:#06X} {value:#06X}"));
+    }
+
+    extern "system" fn renderbuffer_of(target: u32, internal: u32, width: i32, height: i32) {
+        receive(format!(
+            "renderbuffer {target:#06X} {internal:#06X} {width} {height}"
+        ));
+    }
+
+    /// 数と 2 次元の大きさで確保する関数の模擬。
+    extern "system" fn counted_of<const K: u32>(
+        target: u32,
+        count: i32,
+        internal: u32,
+        width: i32,
+        height: i32,
+    ) {
+        receive(format!(
+            "counted {K} {target:#06X} {count} {internal:#06X} {width} {height}"
+        ));
+    }
+
+    extern "system" fn storage_3d_of(
+        target: u32,
+        levels: i32,
+        internal: u32,
+        width: i32,
+        height: i32,
+        depth: i32,
+    ) {
+        receive(format!(
+            "storage 3d {target:#06X} {levels} {internal:#06X} {width} {height} {depth}"
+        ));
+    }
+
+    extern "system" fn multisample_of<const K: u32>(
+        target: u32,
+        samples: i32,
+        internal: u32,
+        width: i32,
+        height: i32,
+        fixed_locations: u8,
+    ) {
+        receive(format!(
+            "multisample {K} {target:#06X} {samples} {internal:#06X} {width} {height} {fixed_locations}"
+        ));
+    }
+
+    extern "system" fn image_2d_of(
+        target: u32,
+        level: i32,
+        internal: i32,
+        width: i32,
+        height: i32,
+        border: i32,
+        external: u32,
+        data_type: u32,
+        pixels: *const c_void,
+    ) {
+        assert!(pixels.is_null());
+        receive(format!(
+            "image 2d {target:#06X} {level} {internal:#06X} {width} {height} {border} {external:#06X} {data_type:#06X}"
+        ));
+    }
+
+    extern "system" fn image_3d_of(
+        target: u32,
+        level: i32,
+        internal: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        border: i32,
+        external: u32,
+        data_type: u32,
+        pixels: *const c_void,
+    ) {
+        assert!(pixels.is_null());
+        receive(format!(
+            "image 3d {target:#06X} {level} {internal:#06X} {width} {height} {depth} {border} {external:#06X} {data_type:#06X}"
+        ));
+    }
+
     extern "system" fn string_of(name: u32) -> *const u8 {
         match name {
             0x1F00 => c"vendor".as_ptr().cast(),
@@ -1176,6 +1692,21 @@ mod tests {
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
                 delete_sync: delete_sync_of,
+                gen_textures: generate_of::<4>,
+                bind_texture: bind_texture_of,
+                delete_textures: delete_of::<4>,
+                tex_parameteri: tex_parameter_of,
+                tex_image_2d: image_2d_of,
+                tex_image_3d: image_3d_of,
+                tex_storage_2d: Some(counted_of::<1>),
+                tex_storage_3d: Some(storage_3d_of),
+                tex_storage_2d_multisample: Some(multisample_of::<1>),
+                tex_image_2d_multisample: Some(multisample_of::<2>),
+                gen_renderbuffers: generate_of::<5>,
+                bind_renderbuffer: bind_renderbuffer_of,
+                delete_renderbuffers: delete_of::<5>,
+                renderbuffer_storage: renderbuffer_of,
+                renderbuffer_storage_multisample: counted_of::<2>,
             })
         }
     }
@@ -1374,6 +1905,158 @@ mod tests {
             let linked = gl.link_program(&program, [&shaders[0], &shaders[1]]);
             assert_eq!(linked, succeeded, "{status:?}");
         }
+    }
+
+    /// 確保の関数を 1 回ずつ呼ぶ。どれも違う値を渡す。
+    fn allocate_every_way(gl: &Current<'_>) {
+        use texture::Target::{CubeMap, D2, D2Array, D3};
+        let image = |target, level, size| Image {
+            target,
+            level,
+            size,
+        };
+        let pixels = Pixels {
+            external: 0x1908,
+            data_type: 0x1401,
+        };
+        let texture = gl.create_texture().unwrap();
+        gl.bind_texture(D2, Some(&texture));
+        gl.set_nearest_filters(D2);
+        gl.allocate_texture_storage(D2, 3, 0x8058, [8, 4, 1])
+            .unwrap();
+        gl.allocate_texture_storage(D2Array, 2, 0x8C43, [8, 4, 5])
+            .unwrap();
+        gl.allocate_texture_image(CubeMap, image(0x8516, 1, [7, 6, 6]), 0x8058, pixels);
+        gl.allocate_texture_image(D3, image(0x806F, 2, [7, 6, 3]), 0x8058, pixels);
+        gl.allocate_multisampled(Multisample::Storage, 4, 0x8058, [9, 5])
+            .unwrap();
+        gl.allocate_multisampled(Multisample::Image, 2, 0x8058, [9, 5])
+            .unwrap();
+        gl.bind_texture(D2, None);
+        gl.delete_texture(texture);
+        let renderbuffer = gl.create_renderbuffer().unwrap();
+        gl.bind_renderbuffer(Some(&renderbuffer));
+        gl.allocate_renderbuffer(None, 0x8CAC, [3, 2]).unwrap();
+        gl.allocate_renderbuffer(Some(4), 0x8CAC, [3, 2]).unwrap();
+        gl.bind_renderbuffer(None);
+        gl.delete_renderbuffer(renderbuffer);
+    }
+
+    // GL-194〜GL-198
+    #[test]
+    fn driver_textures_pass_their_sizes_and_no_pixels() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(10);
+        allocate_every_way(&gl);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "bind texture 0x0DE1 14",
+                "parameter 0x0DE1 0x2801 0x2600",
+                "parameter 0x0DE1 0x2800 0x2600",
+                "counted 1 0x0DE1 3 0x8058 8 4",
+                "storage 3d 0x8C1A 2 0x8C43 8 4 5",
+                "image 2d 0x8516 1 0x8058 7 6 0 0x1908 0x1401",
+                "image 3d 0x806F 2 0x8058 7 6 3 0 0x1908 0x1401",
+                "multisample 1 0x9100 4 0x8058 9 5 1",
+                "multisample 2 0x9100 2 0x8058 9 5 1",
+                "bind texture 0x0DE1 0",
+                "delete 4 14",
+                "bind renderbuffer 0x8D41 15",
+                "renderbuffer 0x8D41 0x8CAC 3 2",
+                "counted 2 0x8D41 4 0x8CAC 3 2",
+                "bind renderbuffer 0x8D41 0",
+                "delete 5 15",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_texture_functions_are_told() {
+        let mut functions = functions();
+        let storage = |functions: &Functions| driver(functions).has_texture_storage();
+        let multisample = |functions: &Functions| {
+            [Multisample::Storage, Multisample::Image]
+                .map(|call| driver(functions).has_multisample(call))
+        };
+        assert!(storage(&functions));
+        assert_eq!(multisample(&functions), [true, true]);
+        functions.0.tex_storage_2d_multisample = None;
+        assert_eq!(multisample(&functions), [false, true]);
+        functions.0.tex_image_2d_multisample = None;
+        assert_eq!(multisample(&functions), [false, false]);
+        let two = functions.0.tex_storage_2d.take();
+        assert!(!storage(&functions));
+        functions.0.tex_storage_2d = two;
+        functions.0.tex_storage_3d = None;
+        assert!(!storage(&functions));
+    }
+
+    #[test]
+    fn a_missing_texture_function_is_not_called() {
+        let mut functions = functions();
+        functions.0.tex_storage_2d = None;
+        functions.0.tex_storage_3d = None;
+        functions.0.tex_storage_2d_multisample = None;
+        functions.0.tex_image_2d_multisample = None;
+        let gl = driver(&functions);
+        for target in [texture::Target::D2, texture::Target::D2Array] {
+            assert_eq!(
+                gl.allocate_texture_storage(target, 1, 0x8058, [1, 1, 1]),
+                Err(MissingFunction)
+            );
+        }
+        for call in [Multisample::Storage, Multisample::Image] {
+            assert_eq!(
+                gl.allocate_multisampled(call, 4, 0x8058, [1, 1]),
+                Err(MissingFunction)
+            );
+        }
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    #[test]
+    fn simulated_textures_are_logged_with_their_arguments() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GenTextures), &[1, 0])
+            .answering(Call::Gl(GlCall::GenRenderbuffers), &[2, 0]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        allocate_every_way(&gl);
+        assert_eq!(gl.create_texture(), None);
+        assert_eq!(gl.create_renderbuffer(), None);
+        assert!(gl.has_texture_storage() && gl.has_multisample(Multisample::Image));
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glGenTextures()",
+                "glBindTexture(0x0DE1 1)",
+                "glTexParameteri(0x0DE1 0x2801=0x2600)",
+                "glTexParameteri(0x0DE1 0x2800=0x2600)",
+                "glTexStorage2D(0x0DE1 3 0x8058 8x4)",
+                "glTexStorage3D(0x8C1A 2 0x8C43 8x4x5)",
+                "glTexImage2D(0x8516 1 0x8058 7x6 0x1908 0x1401)",
+                "glTexImage3D(0x806F 2 0x8058 7x6x3 0x1908 0x1401)",
+                "glTexStorage2DMultisample(0x9100 4 0x8058 9x5 fixed=1)",
+                "glTexImage2DMultisample(0x9100 2 0x8058 9x5 fixed=1)",
+                "glBindTexture(0x0DE1 0)",
+                "glDeleteTextures(1)",
+                "glGenRenderbuffers()",
+                "glBindRenderbuffer(0x8D41 2)",
+                "glRenderbufferStorage(0x8D41 0x8CAC 3x2)",
+                "glRenderbufferStorageMultisample(0x8D41 4 0x8CAC 3x2)",
+                "glBindRenderbuffer(0x8D41 0)",
+                "glDeleteRenderbuffers(2)",
+                "glGenTextures()",
+                "glGenRenderbuffers()",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
     }
 
     // GL-300・GL-301

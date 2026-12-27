@@ -1,6 +1,6 @@
-# GL の背後実装のテクスチャの target と確保の方式・確保の呼び方・形式の対応表（TASK-2649・TASK-2650）
+# GL の背後実装のテクスチャの target と確保の方式・確保の呼び方・形式の対応表・確保の関数（TASK-2649・TASK-2650）
 
-GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、確保の呼び方、GL の形式の対応表を置く。
+GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、確保の呼び方、GL の形式の対応表、確保の関数と作った物の名前の型を置く。
 対応は TASK-2649・TASK-2650（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -76,6 +76,29 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | 標本数が 2 以上のテクスチャを context が持たない | `TEXTURE_MULTISAMPLE` を載せた `CapabilityInsufficient` | `a_multisampled_texture_needs_a_function_of_the_context` |
 | `needs_nearest` が真の形式 | 確保の前に filter を `GL_NEAREST` にする。標本数が 2 以上の target は filter を受けないので、しない | `a_format_that_is_not_linear_is_planned_with_the_nearest_filter`・`a_multisampled_texture_needs_a_function_of_the_context` |
 | 大きさ・層数が `i32` に入らない | `InvalidArgument` | `a_size_that_gl_cannot_hold_is_an_invalid_argument` |
+
+## 確保の関数
+
+`crates/contract/src/backend_gl/gl.rs` の `Current`（TASK-2650 のポインタ）にある。試験は `backend_gl::gl::tests`。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| テクスチャと renderbuffer を作る・束縛する・消す・確保する。渡した値がそのまま GL の関数に届き、中身は null を渡す | `driver_textures_pass_their_sizes_and_no_pixels` |
+| `glTexStorage2D`・`glTexStorage3D`・`glTexStorage2DMultisample`・`glTexImage2DMultisample` は、無い context では持たない。有無は `has_texture_storage`・`has_multisample` が答える | `missing_texture_functions_are_told` |
+| 無い関数の確保は、GL を呼ばずに `MissingFunction` の `Err` を返す | `a_missing_texture_function_is_not_called` |
+| GL の失敗はエラーにだけ出る。確保の関数の `Err` は、関数が無いことだけを表す | - |
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::gl`。
+
+## 作った物の名前の型
+
+`crates/contract/src/backend_gl/gl.rs` にある。[gl-backend-skeleton](gl-backend-skeleton.md) の「GL の関数の表と印」の表の行。
+
+| 型 | 事実 | 試験（`backend_gl::gl::tests`） |
+| -- | ---- | ---- |
+| `VertexArray`・`Buffer`・`Framebuffer` | 作った物の名前。0 は持てない。複製できず、消す関数が値で受ける。落としても物は消えない | `driver_objects_pass_their_names_and_data`・`a_zero_name_is_no_object` |
+| `Shader`・`Program` | 作ったシェーダーとプログラムの名前。扱いは上の行と同じ。コンパイルとリンクの成否は問い合わせて返し、値が書かれなければ失敗とする | `driver_shaders_pass_their_names_and_sources`・`a_status_that_is_zero_or_not_written_is_a_failure` |
+| `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object` |
 
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
 
