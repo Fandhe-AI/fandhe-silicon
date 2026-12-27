@@ -305,9 +305,16 @@ fn other_calls_deliver_a_finished_read() {
             let _ = queue.poll_ex(token);
         });
         delivered_inside(d, |token| queue.on_complete(token, Box::new(|_| {})));
+        delivered_inside(d, |_| {
+            let _ = d.poll_device();
+        });
         #[cfg(feature = "native-blocking-wait")]
         delivered_inside(d, |token| {
             assert_eq!(queue.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        });
+        #[cfg(feature = "native-blocking-wait")]
+        delivered_inside(d, |_| {
+            assert_eq!(d.wait_device(Some(WAIT_LIMIT)), Ok(()));
         });
     });
 }
