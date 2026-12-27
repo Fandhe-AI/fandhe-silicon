@@ -79,6 +79,16 @@ const EXPECTED: &[ExpectedFile] = &[
             ..UnsafeCounts::ZERO
         },
     },
+    ExpectedFile {
+        path: "src/backend_cuda/transient_memory.rs",
+        source: include_str!("../src/backend_cuda/transient_memory.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/transient_memory_device_tests.rs",
+        source: include_str!("../src/backend_cuda/transient_memory_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
 ];
 
 #[test]
