@@ -24,14 +24,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    72 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    73 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    44 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    45 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -296,6 +296,27 @@ fn an_indirect_dispatch_passes_through_the_wrapper_unchanged() {
         .unwrap();
     assert_eq!(*ops.borrow(), ["dispatch_indirect_ex"]);
     assert_eq!(*args.borrow(), [99, 20, 7, 11, 13]);
+}
+
+/// 記録先と名前は、包みを通しても変わらずに中へ届く。空の名前と途中に NUL のある名前も包みは拒まない。
+#[test]
+fn an_encoder_label_passes_through_the_wrapper_unchanged() {
+    for label in ["", "copy", "a\0b"] {
+        let (inner, ops, _) = Counted::new(None);
+        let args = std::rc::Rc::clone(&inner.args);
+        let device = __backend_scoped(Box::new(inner));
+        let mut encoder = CommandEncoder::__backend_new(77, None);
+        assert_eq!(
+            device.queue().set_encoder_label(&mut encoder, label),
+            Ok(())
+        );
+        assert_eq!(*ops.borrow(), ["set_encoder_label"]);
+        let want: Vec<u64> = [77]
+            .into_iter()
+            .chain(label.bytes().map(u64::from))
+            .collect();
+        assert_eq!(*args.borrow(), want);
+    }
 }
 
 /// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
@@ -604,7 +625,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    25 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    26 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

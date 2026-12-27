@@ -4,6 +4,7 @@
 //! 束縛と起動の大きさをそのまま渡し、定数なし・`[1, 1, 1]`・共有メモリなしを補うこと、
 //! `dispatch_ex` の結果をそのまま返すことを固定する。機材には触れない。
 //! `dispatch_indirect_ex` の既定の本体が `dispatch_ex` を呼ばずに返す値も固定する（TASK-807 のポインタ）。
+//! `set_encoder_label` の既定の本体が返す値も固定する（TASK-1918 のポインタ）。
 
 #[macro_use]
 #[path = "common/residency_submit_stub.rs"]
@@ -229,6 +230,23 @@ fn dispatch_indirect_ex_is_unsupported_by_default() {
             ),
             Err(ContractError::UnsupportedExtensionDefault {
                 op: "dispatch_indirect_ex"
+            })
+        );
+    }
+    assert!(q.calls.lock().unwrap().is_empty());
+}
+
+/// 名前を付ける操作の既定の本体は、名前の良し悪しに依らず同じ `Err` を返し、何も記録しない。
+#[test]
+fn set_encoder_label_is_unsupported_by_default() {
+    let q = Recording::new(Ok(()));
+    let mut enc = CommandEncoder::__backend_new(77, None);
+    for label in ["", "copy", "a\0b"] {
+        let queue: &dyn CommandQueue = &q;
+        assert_eq!(
+            queue.set_encoder_label(&mut enc, label),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "set_encoder_label"
             })
         );
     }
