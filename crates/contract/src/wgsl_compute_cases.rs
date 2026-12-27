@@ -483,6 +483,24 @@ pub(crate) mod cases {
         ]
     }
 
+    /// `outside` の添字を、同じ順で 1 回の投入に 1 スレッド分ずつ持たせた投入。繰り返しの投入は `outside` と同じ。
+    ///
+    /// 範囲の検査なしの投入に使う。寄せた添字は別のスレッドと同じ要素に当たり得るので、同じ投入に 2 つ以上のスレッドを置かない。
+    pub(crate) fn outside_one_thread_at_a_time() -> Vec<Case> {
+        let fixed = fixed_indices().into_iter().map(|at| fixed_case(&[at]));
+        let elements = |beyond| {
+            element_pairs(beyond)
+                .into_iter()
+                .map(|pair| elements_case(&[pair]))
+        };
+        fixed
+            .chain(elements(0))
+            .chain([outside_loops(0)])
+            .chain(elements(64))
+            .chain([outside_loops(64)])
+            .collect()
+    }
+
     /// 0 でなく `MARK` でもない語を `len` 個。
     fn words(len: usize) -> Vec<u32> {
         let mut rng = SplitMix64::new(SEED);
@@ -506,15 +524,25 @@ pub(crate) mod cases {
     ///
     /// 構造体の配列の最後の要素は、2 語だけが範囲に入る。`beyond` が 0 なら、この要素には触らない。
     fn outside_elements(beyond: u16) -> Case {
+        elements_case(&element_pairs(beyond))
+    }
+
+    /// `outside_elements` の番号 2 の組。
+    fn element_pairs(beyond: u16) -> Vec<[i32; 2]> {
+        let mut pairs: Vec<[i32; 2]> = (-8..0).map(|at| [at, at]).collect();
+        pairs.extend([[0, 0], [1, 1], [31, 3], [63, 5]]);
+        pairs.extend((0..i32::from(beyond)).map(|k| [64 + k, 6 + k / 4]));
+        pairs
+    }
+
+    /// `pairs` を 1 組ずつ持つスレッドで流す `outside_elements` の投入。
+    fn elements_case(pairs: &[[i32; 2]]) -> Case {
         const ROWS: usize = 6;
         let values = words(64);
         let mut written = words(64);
         let mut list = words(4 + 4 * ROWS + 2);
-        let mut pairs: Vec<[i32; 2]> = (-8..0).map(|at| [at, at]).collect();
-        pairs.extend([[0, 0], [1, 1], [31, 3], [63, 5]]);
-        pairs.extend((0..i32::from(beyond)).map(|k| [64 + k, 6 + k / 4]));
         let mut loaded = Vec::new();
-        for (thread, [element, row]) in (1..).zip(&pairs) {
+        for (thread, [element, row]) in (1..).zip(pairs) {
             let element = inside(*element, values.len());
             let row = inside(*row, ROWS).map(|row| 4 + 4 * row);
             loaded.push(element.map_or(0, |at| values[at]));
@@ -548,6 +576,16 @@ pub(crate) mod cases {
 
     /// 個数の決まった配列とベクトル。どの添字も、束縛の前の `REACH` 語か、型より後ろの語までに収まる。
     fn outside_fixed() -> Case {
+        fixed_case(&fixed_indices())
+    }
+
+    /// `outside_fixed` の番号 2 の添字。
+    fn fixed_indices() -> Vec<i32> {
+        (-8..24).collect()
+    }
+
+    /// `indices` を 1 つずつ持つスレッドで流す `outside_fixed` の投入。
+    fn fixed_case(indices: &[i32]) -> Case {
         const LEN: usize = 12 + 64;
         // `items`・`grid`・`pair` の始まりの語。
         const ITEMS: usize = 1;
@@ -555,9 +593,8 @@ pub(crate) mod cases {
         const PAIR: usize = 10;
         let block = words(LEN);
         let mut written = words(LEN);
-        let indices: Vec<i32> = (-8..24).collect();
         let mut loaded = Vec::new();
-        for (thread, at) in (1..).zip(&indices) {
+        for (thread, at) in (1..).zip(indices) {
             let (two, three, four) = (inside(*at, 2), inside(*at, 3), inside(*at, 4));
             let mut local = [21, 22, 23, 24];
             let mut parts = [31, 32, 33];
@@ -710,6 +747,21 @@ pub(crate) mod cases {
         }
     }
 
+    /// 検査なしの投入は、どれも 1 スレッドで、合わせた番号 2 の中身は `outside` と同じ。
+    #[test]
+    fn the_unchecked_dispatches_run_one_thread_each() {
+        let split = outside_one_thread_at_a_time();
+        for case in &split {
+            assert_eq!((case.groups, case.threads), ([1; 3], [1; 3]));
+        }
+        let taken: Vec<u32> = split.iter().flat_map(|c| c.buffers[2].clone()).collect();
+        let whole: Vec<u32> = outside()
+            .iter()
+            .flat_map(|c| c.buffers[2].clone())
+            .collect();
+        assert_eq!(taken, whole);
+    }
+
     /// 参照の値の並びを、手で求めた値と照らす。
     #[test]
     fn the_references_have_the_expected_shape() {
@@ -823,11 +875,9 @@ mod translation_tests {
                     let safe = if bounds_checks {
                         open.iter().any(|head: &&str| head.starts_with(&compared))
                     } else {
-                        lines[..at]
-                            .iter()
-                            .rev()
-                            .find(|l| l.contains(&clamped))
-                            .is_some_and(|l| is_clamp(l))
+                        // 別のスコープの同名の行を取らないように、手前の代入が 1 つだけであることも見る。
+                        let mut found = lines[..at].iter().filter(|l| l.contains(&clamped));
+                        matches!((found.next(), found.next()), (Some(l), None) if is_clamp(l))
                     };
                     assert!(safe, "{index}: {line}\n{output}");
                 }

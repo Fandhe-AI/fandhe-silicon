@@ -96,9 +96,10 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `device_tests::wgsl_compute` の `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 要る | 出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
 | `without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded` | 触らない | 範囲の検査なし（`bounds_checks` が `false`）の出力で、実行時の添字が全部範囲の中へ寄せたもので、繰り返しの上限が残る |
 | `a_mark_or_a_changed_input_is_not_contained` | 触らない | 検査なしの照らしが、印の語と、入力の変化を断る |
-| `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない |
+| `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
+| `the_unchecked_dispatches_run_one_thread_each` | 触らない | 検査なしの投入がどれも 1 スレッドで、添字の並びが `outside` と同じ |
 
-- 投入は `outside` の並びの順で、合わなければ次を流さない。前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
+- 投入は `outside` の並びの順（検査なしの試験は、同じ順で添字を 1 つずつに分けた投入）で、合わなければ次を流さない。`outside` の前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
 - 検査なしの出力は、試験が変換を直に呼んで作る。`WgslWithOptions` を受ける口は無い
 - 束縛しないバッファが、束縛したバッファと隣り合う番地になるとは限らない
 - 確保の終わりから 256 バイトより遠い添字は、device の試験では使わない

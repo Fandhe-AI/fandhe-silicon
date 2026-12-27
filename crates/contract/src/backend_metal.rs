@@ -33212,7 +33212,8 @@ mod imp {
             use super::*;
             use crate::backend_metal::{TranslatedMsl, WgslToMsl, translate_to_msl};
             use crate::wgsl_compute_cases::cases::{
-                Case, builtin_values, elementwise, matrix_product, outside, top_k,
+                Case, builtin_values, elementwise, matrix_product, outside,
+                outside_one_thread_at_a_time, top_k,
             };
             use crate::wgsl_compute_cases::{
                 BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, REACH,
@@ -33395,26 +33396,31 @@ mod imp {
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
-                run_outside(translate_to_msl, |case, after| case.check(after));
+                run_outside(translate_to_msl, outside(), |case, after| case.check(after));
             }
 
             /// 範囲の検査なしでも、束縛した範囲の外の読み書きは、束縛の前と、束縛しないバッファに届かない。範囲の中の値は問わない。
+            ///
+            /// 寄せた添字の書きがスレッドの間で重ならないように、1 回の投入は 1 スレッドで、完了を待ってから次を流す。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn accesses_without_checks_stay_inside_the_bound_ranges() {
-                run_outside(translate_without_checks, |case, after| {
-                    case.check_contained(after)
-                });
+                run_outside(
+                    translate_without_checks,
+                    outside_one_thread_at_a_time(),
+                    |case, after| case.check_contained(after),
+                );
             }
 
-            /// `outside` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
+            /// `cases` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
             fn run_outside(
                 translator: WgslToMsl,
+                cases: impl IntoIterator<Item = Case>,
                 compare: impl Fn(&Case, &[Vec<u32>]) -> Result<(), String>,
             ) {
                 let device = device_with(translator);
                 let beside = || buffer_of(&device, &[MARK; REACH]);
-                for case in outside() {
+                for case in cases {
                     let mut others = vec![beside()];
                     let mut buffers = Vec::new();
                     for words in &case.buffers {
