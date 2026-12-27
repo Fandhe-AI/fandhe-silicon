@@ -34,9 +34,9 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 場所の状態 | 生きている → 解放待ち → ゼロ化中 → 空き。`free`・`destroy` の受け付けで解放待ちに、使った投入が終わった後の手放しでゼロ化中に進み、0 で埋め終えて空きに戻る |
 | `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
 | 0 で埋められなかった場所 | 空きに戻さず、二度と渡さない |
-| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す |
+| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す。残した空の領域は `release_cached_memory` で手放す |
 | 件数 | `pending_release_count` は解放待ちの一時資源を数え、ゼロ化中は数えない |
-| 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域の全長を使用中に数える（[memory-usage-report](memory-usage-report.md)） |
+| 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域を全長で数え、空の領域は再利用の空き、ほかは使用中に入れる（[memory-usage-report](memory-usage-report.md)） |
 | 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限も領域の全長で数え、同じ領域は 1 回だけ数える（[metal-residency](metal-residency.md)） |
 
 ## CUDA の置き方
@@ -74,17 +74,17 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `live_transients_do_not_share_contents`・`a_later_transient_reads_zero`・`rejections_match_allocate` | `crates/core/tests/stub_device_memory_transient.rs` |
 | `a_transient_is_checked_like_an_ordinary_buffer` | `crates/core/tests/validation_layer_checks.rs` |
 | `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
-| 場所の一覧の 8 本 | `crates/contract/src/transient_region.rs` |
+| 場所の一覧の 9 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
-| `retire_disposition_follows_the_origin_and_the_request` | `crates/contract/src/backend_metal.rs` |
-| Metal の device が要る 7 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
+| `retire_disposition_follows_the_origin_and_the_request`・`cached_memory_is_the_pool_and_the_empty_regions` | `crates/contract/src/backend_metal.rs` |
+| Metal の device が要る 9 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
 | CUDA の場所の列の 4 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
 | CUDA の device が要る 11 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
 | `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs` |
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,api-validation --test stub_device_memory_transient --test validation_layer_checks --test scoped_device_strict
-cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases retire_disposition transient_memory buffer_memory
+cargo test -p fandhe-silicon-contract --all-features --lib -- transient_region transient_cases retire_disposition cached_memory transient_memory buffer_memory
 # Metal の device が要る（macOS）
 cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --test-threads=1 transient_heap_device_tests
 # CUDA の device が要る

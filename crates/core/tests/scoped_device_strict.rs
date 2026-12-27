@@ -47,6 +47,8 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("set_residency_limit", "set_residency_limit"),
     // 表の行は、空でない集合の列を渡す。
     ("submit_with_residency_sets", "submit_with_residency_sets"),
+    ("begin_capture", "begin_capture"),
+    ("start_capture", "start_capture"),
     #[cfg(feature = "graphics")]
     ("GraphicsOps::write_timestamp", "write_timestamp"),
     // 表の行は `exportable` を立てて呼ぶ。
