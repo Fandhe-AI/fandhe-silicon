@@ -2025,30 +2025,34 @@ struct TranslatedWgsl {
 }
 
 impl TranslatedWgsl {
-    /// `CudaC` の入力として借りる。
-    fn as_input(&self) -> PipelineInput<'_> {
-        PipelineInput::CudaC {
+    /// 受け付けた `CudaC` の入力として借りる。
+    fn as_accepted(&self) -> AcceptedInput<'_> {
+        AcceptedInput::CudaC {
             source: &self.cuda_c,
             entry_point: &self.entry_point,
         }
     }
 }
 
-/// WGSL を検証して CUDA C にする。device にも下位の API にも触らない。
-/// 順は、変換の口の有無、`slots` の重複、検証（定数は空）、変換で、失敗した段で止める。
+/// 能力の要求を照らし、WGSL を検証して CUDA C にする。まとめた要求の列も返す。device にも下位の API にも触らない。
+/// 順は、要求のまとめ、変換の口の有無、`slots` の重複、能力、検証（定数は空）、変換で、失敗した段で止める。
+/// 前の 4 つは `accept_pipeline_request` と同じ順で、ソースを読まない。要求が空なら能力を問い合わせない。
 /// 口が無ければ `Unsupported`、検証の失敗は検証の値のまま、変換の失敗は `kind: "wgsl-translate"`。
 fn translate_wgsl<C: Capabilities + ?Sized>(
     translate: Option<WgslToCudaC>,
     source: &str,
     entry_point: &str,
     layout: &BindingLayout,
+    requirements: &[Requirement],
     caps: &C,
-) -> Result<TranslatedWgsl, ContractError> {
+) -> Result<(TranslatedWgsl, Vec<Requirement>), ContractError> {
+    let merged = merge_requirements(&[], requirements)?;
     let translate = translate.ok_or(ContractError::Unsupported {
         op: "create_pipeline",
         backend: BACKEND,
     })?;
     check_unique_slots(&layout.slots)?;
+    check_requirements(caps, &merged)?;
     let validated =
         validate_compute_for_slots(source, entry_point, &layout.slots, &[], caps, BACKEND)
             .map_err(|f| f.to_contract_error())?;
@@ -2056,7 +2060,7 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         kind: "wgsl-translate",
         reason: reason.to_string(),
     })?;
-    Ok(TranslatedWgsl {
+    let translated = TranslatedWgsl {
         cuda_c,
         entry_point: validated.entry_point().to_string(),
         buffer_slots: validated
@@ -2064,7 +2068,8 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
             .iter()
             .map(|b| b.binding)
             .collect(),
-    })
+    };
+    Ok((translated, merged))
 }
 
 /// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
@@ -2082,7 +2087,7 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
 }
 
 /// 能力の要求つきの生成の受け付け。宣言の誤り、入力の分類、`slots` の重複、能力の順に照らす。
-/// 下位の API は呼ばない。`CudaDevice::build_pipeline` が NVRTC と下位の呼び出しの前に呼ぶ。
+/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が、`Wgsl` 以外の入力で `build_pipeline` の前に呼ぶ。
 /// 通れば受け付けた入力と、宣言をまとめた要求の列を返す（TASK-178）。
 fn accept_pipeline_request<'a, C: Capabilities + ?Sized>(
     caps: &C,
@@ -9145,7 +9150,7 @@ impl ComputeOps for CudaDevice {
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
     /// 通れば、宣言をまとめた要求の列を印に持たせる。不足は最初の 1 件の `CapabilityInsufficient` で、
-    /// 下位の API を呼ばずに返す（TASK-178）。
+    /// 下位の API を呼ばずに返す（TASK-178）。変換の口があるビルドの `Wgsl` は、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
     fn create_pipeline_with_requirements(
         &self,
         input: PipelineInput<'_>,
@@ -9261,8 +9266,8 @@ impl CudaDevice {
     /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
-    /// `Wgsl` は、要求のまとめの後に `translate_wgsl` で CUDA C にしてから `CudaC` と同じ照らしに通す。
-    /// このとき C2 は、バッファの番号の宣言だけを照らす。`group_memory` は動的な共有メモリの上限の宣言。
+    /// `Wgsl` は `translate_wgsl`、ほかの入力は `accept_pipeline_request` で、要求・`slots`・能力を 1 回だけ照らしてから `build_pipeline` へ渡す。
+    /// `Wgsl` の C2 は、バッファの番号の宣言だけを照らす。`group_memory` は動的な共有メモリの上限の宣言。
     #[allow(clippy::too_many_arguments)]
     fn create_pipeline_requiring(
         &self,
@@ -9280,13 +9285,18 @@ impl CudaDevice {
                 source,
                 entry_point,
             } => {
-                merge_requirements(&[], requirements)?;
-                let translated =
-                    translate_wgsl(self.wgsl_translator(), source, entry_point, layout, self)?;
-                self.build_pipeline(
-                    translated.as_input(),
+                let (translated, merged) = translate_wgsl(
+                    self.wgsl_translator(),
+                    source,
+                    entry_point,
                     layout,
                     requirements,
+                    self,
+                )?;
+                self.build_pipeline(
+                    translated.as_accepted(),
+                    layout,
+                    merged,
                     c2,
                     origin,
                     Some(&translated.buffer_slots),
@@ -9295,7 +9305,9 @@ impl CudaDevice {
                 .map_err(mark_translated_rejection)
             }
             other => {
-                self.build_pipeline(other, layout, requirements, c2, origin, None, group_memory)
+                let (accepted, merged) =
+                    accept_pipeline_request(self, &other, layout, requirements)?;
+                self.build_pipeline(accepted, layout, merged, c2, origin, None, group_memory)
             }
         }
     }
@@ -9312,19 +9324,18 @@ impl CudaDevice {
         }
     }
 
-    /// `create_pipeline_requiring` のロストの照らしより後の本体。
+    /// `create_pipeline_requiring` の、能力の照らしより後の本体。`merged` は照らし終えた要求の列で、できた印に持たせる。
     #[allow(clippy::too_many_arguments)]
     fn build_pipeline(
         &self,
-        input: PipelineInput<'_>,
+        accepted: AcceptedInput<'_>,
         layout: &BindingLayout,
-        requirements: &[Requirement],
+        merged: Vec<Requirement>,
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
         origin: PipelineOrigin,
         wgsl_buffer_slots: Option<&[u32]>,
         group_memory: Option<u64>,
     ) -> Result<PipelineHandle, ContractError> {
-        let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
         if let Some((op, _)) = c2 {
             c2_gate(op, self.driver_version)?;
         }
@@ -34485,7 +34496,11 @@ mod wgsl_input_tests {
         limit: Option<u64>,
     ) -> Result<TranslatedWgsl, ContractError> {
         let layout = BindingLayout::new(slots.to_vec());
-        translate_wgsl(translator, source, entry_point, &layout, &LimitCaps(limit))
+        let caps = LimitCaps(limit);
+        translate_wgsl(translator, source, entry_point, &layout, &[], &caps).map(|(t, merged)| {
+            assert_eq!(merged, []);
+            t
+        })
     }
 
     fn unsupported() -> ContractError {
@@ -34507,10 +34522,7 @@ mod wgsl_input_tests {
                 buffer_slots: Box::new([0, 2]),
             }
         );
-        let layout = BindingLayout::new(vec![2, 1, 0]);
-        let (accepted, _) =
-            accept_pipeline_request(&LimitCaps(None), &translated.as_input(), &layout, &[])
-                .unwrap();
+        let accepted = translated.as_accepted();
         assert_eq!(
             accepted,
             AcceptedInput::CudaC {
@@ -34726,6 +34738,98 @@ mod wgsl_input_tests {
             Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
         ));
         assert_eq!(calls(), 0);
+    }
+
+    /// 能力の不足は、宣言の誤り・変換の口の有無・`slots` の重複より後、検証より先に返る。空の要求では能力を問い合わせない。
+    #[test]
+    fn a_declared_shortage_is_returned_before_the_source_is_read() {
+        /// 能力の問合せの回数を数え、`S2` を答える能力。
+        struct CountedCaps {
+            queries: Cell<u32>,
+            inner: LimitCaps,
+        }
+
+        impl Capabilities for CountedCaps {
+            fn query(&self, _: FeatureId) -> CapabilityLevel {
+                self.queries.set(self.queries.get() + 1);
+                CapabilityLevel::S2
+            }
+
+            fn limits(&self) -> &LimitsTable {
+                self.inner.limits()
+            }
+
+            fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+                self.inner.query_value(key)
+            }
+        }
+
+        let need = |required| Requirement {
+            feature: FEATURE_SHADER_F16,
+            required,
+        };
+        let short = need(CapabilityLevel::S3);
+        let caps = CountedCaps {
+            queries: Cell::new(0),
+            inner: LimitCaps(Some(1024)),
+        };
+        // 結果と、その呼び出しの能力の問合せの回数・変換の回数。
+        let requiring = |translator, source, slots: &[u32], requirements: &[Requirement]| {
+            reset_calls();
+            caps.queries.set(0);
+            let layout = BindingLayout::new(slots.to_vec());
+            let result = translate_wgsl(translator, source, "k", &layout, requirements, &caps)
+                .map(|(_, merged)| merged);
+            (result, caps.queries.get(), calls())
+        };
+        assert_eq!(
+            requiring(Some(translate), "fn", &[0], &[short]),
+            (
+                Err(ContractError::CapabilityInsufficient {
+                    feature: FEATURE_SHADER_F16,
+                    required: CapabilityLevel::S3,
+                    actual: CapabilityLevel::S2,
+                }),
+                1,
+                0
+            )
+        );
+        let duplicate =
+            ContractError::InvalidArgument("duplicate slot in binding layout: 0".into());
+        assert_eq!(
+            requiring(Some(translate), "fn", &[0, 0], &[short]),
+            (Err(duplicate), 0, 0)
+        );
+        assert_eq!(
+            requiring(None, "fn", &[0, 0], &[short]),
+            (Err(unsupported()), 0, 0)
+        );
+        let bad = [need(CapabilityLevel::S0), short];
+        let (result, queries, translated) = requiring(None, "fn", &[0, 0], &bad);
+        assert!(
+            matches!(result, Err(ContractError::InvalidArgument(_))),
+            "{result:?}"
+        );
+        assert_eq!((queries, translated), (0, 0));
+        let met = [need(CapabilityLevel::S1), need(CapabilityLevel::S2)];
+        let (result, queries, translated) = requiring(Some(translate), "fn", &[0], &met);
+        assert!(
+            matches!(
+                result,
+                Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+            ),
+            "{result:?}"
+        );
+        assert_eq!((queries, translated), (1, 0));
+        // 通れば、まとめた要求を返す。
+        assert_eq!(
+            requiring(Some(translate), SOURCE, &[0, 2], &met),
+            (Ok(vec![need(CapabilityLevel::S2)]), 1, 1)
+        );
+        assert_eq!(
+            requiring(Some(translate), SOURCE, &[0, 2], &[]),
+            (Ok(vec![]), 0, 1)
+        );
     }
 
     #[test]
@@ -34959,6 +35063,50 @@ mod wgsl_input_device_tests {
         };
         let result =
             d.create_pipeline_with_requirements(input, &BindingLayout::new(vec![0]), &[bad]);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(state_of(&d), before);
+    }
+
+    /// `create_pipeline_with_requirements` と `create_pipeline_checked_with_requirements` は、能力の不足を `Wgsl` の検証より先に返す。
+    /// `slots` の重複が能力より先に返ることは `create_pipeline_with_requirements` だけで照らす。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_shortage_comes_before_validation_on_both_paths() {
+        let d = device();
+        let before = state_of(&d);
+        let short = [Requirement {
+            feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+            required: CapabilityLevel::S1,
+        }];
+        let shape = [1_u64];
+        let stride = [1_i64];
+        let declared = [OperandSpec {
+            slot: 0,
+            dtype: DType::U32,
+            shape: &shape,
+            stride: &stride,
+            alignment: 4,
+        }];
+        let input = || PipelineInput::Wgsl {
+            source: "fn",
+            entry_point: "k",
+        };
+        let layout = BindingLayout::new(vec![0]);
+        for result in [
+            d.create_pipeline_with_requirements(input(), &layout, &short),
+            d.create_pipeline_checked_with_requirements(input(), &layout, &declared, &short),
+        ] {
+            assert_eq!(
+                result.map(|_| ()),
+                Err(ContractError::CapabilityInsufficient {
+                    feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                })
+            );
+        }
+        let twice = BindingLayout::new(vec![0, 0]);
+        let result = d.create_pipeline_with_requirements(input(), &twice, &short);
         assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
         assert_eq!(state_of(&d), before);
     }
