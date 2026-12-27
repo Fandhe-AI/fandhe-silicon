@@ -21325,9 +21325,9 @@ enum BufferOrigin {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`）。
+    /// 0 埋めして再利用の一覧へ回す（`free`）。一時資源は、0 埋めして領域の空きへ戻す。
     Pool,
-    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源は、`Pool` と同じく領域の空きへ戻す。
     Native,
 }
 
@@ -26451,7 +26451,7 @@ mod imp {
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
+        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`allocate_transient`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
         /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
@@ -27319,7 +27319,7 @@ mod imp {
         /// 呼ばれるには駆動する呼び出しを続ける必要がある。駆動しなければ、`MetalDevice` を落とすまで残る
         /// （落とすときに、その列の完了を待ってから 1 回呼ぶ。待ちに上限は無い）。
         ///
-        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`poll`・`wait_blocking`）から伝わる。
+        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`allocate_transient`・`poll`・`wait_blocking`）から伝わる。
         /// そのとき `submit` 系に渡した `CommandEncoder` は閉じられて戻らず、`wait_blocking` は結果を返さずに巻き戻る。
         /// 登録の呼び出しの中でその場で呼んだ callback の panic は、`on_complete` 自身から伝わる。
         /// その場で呼ぶときも錠の外で呼ぶので、表の錠は毒化せず、そのあとも登録・駆動を続けられる。
@@ -31382,7 +31382,7 @@ mod imp {
         /// 呼んだ時点の検査（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途・範囲）に当たるとき、
         /// 長さ 0 のとき、使った投入が全部終わっているときは、その場で `callback` を呼ぶ。
         /// 終わっていない投入があるバッファは登録して戻り、その投入が終わった後の駆動
-        /// （`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
+        /// （`submit`・`submit_many`・`allocate`・`allocate_transient`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
         /// 待った投入が失敗なら内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
         fn download_async(
             &self,
@@ -31489,6 +31489,7 @@ mod imp {
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは device の Drop まで保持される（合計の上限は 64 MiB）。
+        /// 一時資源は再利用の一覧へ回さず、0 で埋めて領域の空きへ戻す（埋められなかった場所は二度と渡さない）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
         /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で

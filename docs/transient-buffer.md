@@ -36,7 +36,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す |
 | 件数 | `pending_release_count` は解放待ちの一時資源を数え、ゼロ化中は数えない |
 | 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域の全長を使用中に数える（[memory-usage-report](memory-usage-report.md)） |
-| 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる（[metal-residency](metal-residency.md)） |
+| 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限が数えるのはバッファの確保の長さだけ（[metal-residency](metal-residency.md)） |
 
 ## 振る舞い
 

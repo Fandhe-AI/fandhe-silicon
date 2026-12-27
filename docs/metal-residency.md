@@ -30,6 +30,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `set_residency_priority` | `Unsupported { op, backend }` |
 
 - 合計は、集合に入れたバッファの確保の長さの和。同じバッファは 1 回だけ数える
+- 領域に置いた一時資源（[transient-buffer](transient-buffer.md)）を集合に入れると、Metal の仕様ではヒープである領域全体（16 MiB）が常駐する。合計と上限はバッファの確保の長さだけを数えるので、常駐する量は合計や上限を超えうる
 - 手放したバッファは、再利用の一覧へ回すか資源を手放す前に、全部の集合から外れる。投入が使っていれば、外れるのは回収の点
 - 集合の中身と合計の上限は、投入が使うバッファを変えない
 
