@@ -7,6 +7,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 項目 | 内容 |
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・バッファ・組み込み値）・`dialect.rs`（出力の言語ごとに違う字句。64 ビットの整数・小数のリテラル・数学の関数・ポインタと参照の型・関数の宣言の頭・組み込み値の綴り）。試験は `cuda_c_tests.rs` |
+| 共用 | 文と式の組み立ては [MSL への変換](./wgsl-msl.md) と同じ |
 | 公開 | 無い。crate の中だけで、feature `wgsl` の裏 |
 | 呼び出し元 | 試験だけ |
 | 入力と出力 | `ValidatedCompute` を受け、CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
@@ -163,6 +164,22 @@ private spec 側の記録に従う（ポインタのみ）。
 | `i32` の `a / b` | `b == (int)0u \|\| (a == (int)2147483648u && b == (int)4294967295u) ? a : a / b`（`%` は同じ条件で `(int)0u`） |
 | `a << b`・`a >> b` | `a << (b & 31u)`・`a >> (b & 31u)`（`i32` の `<<` は `unsigned int` を通す） |
 | `i32(x)`・`u32(x)`（`x` は `f32`） | 定数と比べる 3 項の式。結果は `i32` が -2147483648 から 2147483520、`u32` が 0 から 4294967040 で、NaN は 0 |
+
+## 大きさ・整列・スレッド数の照らし
+
+CUDA の背後実装は、`Wgsl` から作ったパイプラインの投入の記録で、渡された物をソースと照らす。`crates/contract/src/backend_cuda.rs` の `check_wgsl_dispatch` は、次の順に照らし、最初に当たったものを `InvalidArgument` で返す。拒否は記録先を変えない。
+
+| 順 | 条件 | 値の文 |
+| -- | ---- | ------ |
+| 1 | `threads_per_threadgroup` が `@workgroup_size` と 1 つの軸でも違う | `dispatch_ex: threads_per_threadgroup does not match the kernel local size` |
+| 2 | `threadgroup_memory` に要素がある（0 バイトの要素も含む） | `dispatch_ex: threadgroup memory is not used by the WGSL source` |
+| 3 | 束縛の `offset` が型の整列の倍数でない | `dispatch_ex: binding slot <slot> offset is not a multiple of <align>` |
+| 4 | 確保の長さ − `offset` が型の最小の大きさより小さい | `dispatch_ex: binding slot <slot> has <n> bytes after the offset, but the WGSL source needs <m>` |
+
+- 3 と 4 は、渡す束縛 1 つずつに、番号の昇順で当てる。渡さない束縛（`unpassed`）には当てない
+- 最小の大きさと整列は core の `ValidatedCompute::storage_buffers` の値で、長さを書かない配列は 1 要素と数える
+- 簡易版の `dispatch` は `threads_per_threadgroup` に `[1, 1, 1]` を渡すので、`@workgroup_size(1)` の WGSL から作ったパイプラインだけを通す
+- この照らしは、slot・定数・共有メモリの照らしの後（`check_dispatch_record` の最後）、能力の要求の当て直しの前
 
 ## 試験
 
