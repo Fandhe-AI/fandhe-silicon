@@ -69,7 +69,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | -------- | ----------- | ------------ | ------------ | ------ |
 | Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
 | CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | `Unsupported` | `Unsupported` |
-| Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | 上限は扱う。手放しは `Unsupported` | `Unsupported` |
+| Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | どちらも扱う | `Unsupported` |
 | GL | 空（値を読む手段をつないでいない）。数えた量は、GL から消していないバッファの確保の長さの和で、再利用の空きは無い（[gl-buffer-create](gl-buffer-create.md)） | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
 
 Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。使用量は device の全部の資源の分なので、基盤が数えた量と合うとは限らない。
@@ -78,11 +78,13 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
 
-### Metal の上限
+### Metal の上限と手放し
 
 `allocate` は、長さの検査、使用量の上限の照らし、保留の回収、再利用の一覧、Metal の確保の順に進む。上限で断るときは、解放の保留・再利用の一覧・確保の API の呼び出しの回数・数えた量のどれも変えない。
 
 増える量は、同じ長さのバッファが再利用の一覧にあれば 0、無ければ確保の長さ。一覧にあっても、上限をいまの量より下げた後は断る。
+
+`release_cached_memory` は、再利用の一覧のバッファを全部 Metal へ返し、その長さの和を返す。投入が使っていて保留にあるバッファは返さず、回収もしない。再利用の回数・保留の件数・最大は変わらない。
 
 ### `MemoryOps` を実装する側
 
@@ -107,6 +109,8 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 | `a_lost_device_keeps_only_its_own_amounts`（feature `fault-injection`） | あり | あり | あり |
 | `a_deferred_release_keeps_its_block_until_reclaim`（feature `fault-injection`・`native-blocking-wait`。報告を読んでも回収しないことも照らす） | あり | あり | あり |
 | heap の一覧 | `heaps_are_listed_with_unknown_budgets` | `the_heap_is_listed_with_an_unknown_budget` | `the_heap_is_read_from_the_device` |
+
+Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
 

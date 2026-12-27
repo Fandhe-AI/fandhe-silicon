@@ -84,7 +84,8 @@ fn heaps_are_listed_with_unknown_budgets() {
 fn unconnected_memory_operations_are_refused() {
     let d = open();
     cases::refuse_the_limit(&d, BACKEND);
-    cases::refuse_release_and_events(&d, BACKEND);
+    cases::refuse_the_release(&d, BACKEND);
+    cases::refuse_the_events(&d, BACKEND);
 }
 
 /// ブロックの大きさは確保のときに下位に求めた大きさ、割り当ての大きさは確保の長さ。

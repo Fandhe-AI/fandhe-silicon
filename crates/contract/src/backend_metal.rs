@@ -63,7 +63,7 @@
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
-//! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
+//! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
 //! `MemoryOps::pending_release_count` は、解放の保留の一覧にあるバッファの数を `Some` で返す。1 つの投入が参照する
@@ -3487,6 +3487,19 @@ impl<G> SizePool<G> {
             .or_default()
             .push(PooledSlot { slot, buffer });
         None
+    }
+
+    /// 全部を（長さ、slot、バッファ）で取り出す。再利用の回数は変えない。
+    fn drain(&mut self) -> Vec<(u64, u64, G)> {
+        self.entries = 0;
+        self.bytes = 0;
+        std::mem::take(&mut self.by_len)
+            .into_iter()
+            .flat_map(|(byte_len, list)| {
+                list.into_iter()
+                    .map(move |PooledSlot { slot, buffer }| (byte_len, slot, buffer))
+            })
+            .collect()
     }
 
     /// 同じ `byte_len` のバッファがあるか。取り出さず、数えも変えない。
@@ -31786,7 +31799,7 @@ mod imp {
         /// 保留のバッファは、投入が終わった後の回収で、同じ流れ（ゼロ化してから一覧へ回す）に乗る。
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
-        /// 一覧に入ったバッファは device の Drop まで保持される（合計の上限は 64 MiB）。
+        /// 一覧に入ったバッファは `release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
         /// 一時資源は再利用の一覧へ回さず、0 で埋めて領域の空きへ戻す（埋められなかった場所は二度と渡さない）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
@@ -31950,13 +31963,25 @@ mod imp {
             Ok(())
         }
 
-        /// 手放しを扱わない。
+        /// 一覧にあるのは、使った投入が全部終わって 0 で埋め終えたバッファだけなので、待たずに手放せる。
         fn release_cached_memory(&self) -> Result<u64, ContractError> {
             self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "release_cached_memory",
-                backend: BACKEND,
-            })
+            let drained = self.lock_buffers().pool.drain();
+            let mut released = 0_u64;
+            // Metal のバッファの解放は錠の外で終え、台帳からは後で外す。
+            let slots: Vec<u64> = drained
+                .into_iter()
+                .map(|(byte_len, slot, buffer)| {
+                    drop(buffer);
+                    released = released.saturating_add(byte_len);
+                    slot
+                })
+                .collect();
+            let mut buffers = self.lock_buffers();
+            for slot in slots {
+                buffers.blocks.record_returned(&self.counts, slot);
+            }
+            Ok(released)
         }
 
         /// 出来事を受けない。
@@ -53692,6 +53717,21 @@ mod precheck_tests {
             lost_heap(separate),
             new(local, Unsupported, QueryFailed, QueryFailed)
         );
+    }
+
+    #[test]
+    fn pool_drain_returns_every_entry_and_keeps_the_reuse_count() {
+        let mut pool: SizePool<&str> = SizePool::new();
+        for (len, slot, buffer) in [(16, 1, "a"), (32, 2, "b"), (16, 3, "c")] {
+            assert!(pool.put(len, slot, buffer).is_none());
+        }
+        assert!(pool.take(32).is_some());
+        assert_eq!(pool.drain(), [(16, 1, "a"), (16, 3, "c")]);
+        assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (0, 0, 1));
+        assert!(pool.take(16).is_none());
+        assert!(pool.drain().is_empty());
+        assert!(pool.put(16, 4, "d").is_none());
+        assert_eq!((pool.entries, pool.bytes), (1, 16));
     }
 
     #[test]

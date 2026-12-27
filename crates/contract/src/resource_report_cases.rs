@@ -240,12 +240,17 @@ pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
     });
 }
 
-/// 手放しと出来事の操作が `Unsupported` を返し、報告を変えない。
-pub(crate) fn refuse_release_and_events(probe: &dyn Probe, backend: BackendKind) {
-    let kept = probe.memory().allocate(64, usage()).expect("allocate");
+/// 手放しの操作が `Unsupported` を返し、報告を変えない。
+#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+pub(crate) fn refuse_the_release(probe: &dyn Probe, backend: BackendKind) {
     refused(probe, backend, "release_cached_memory", |m| {
         m.release_cached_memory()
     });
+}
+
+/// 出来事の操作が `Unsupported` を返し、報告を変えない。
+pub(crate) fn refuse_the_events(probe: &dyn Probe, backend: BackendKind) {
+    let kept = probe.memory().allocate(64, usage()).expect("allocate");
     refused(probe, backend, "take_memory_events", |m| {
         m.take_memory_events()
     });
