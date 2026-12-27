@@ -17,7 +17,7 @@
 
 ## 配達の点
 
-- `submit`・`submit_many`・`submit_render`（feature `graphics` の下）・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、呼んだスレッドが呼ぶ。待ちのスレッドは持たない
+- `submit`・`submit_many`・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、呼んだスレッドが呼ぶ。待ちのスレッドは持たない
 - ロストへ移る呼び出しの中でも、登録した世代の古い読み戻しに `DeviceLost` を渡す
 - 待つ投入の完了を確かめられないとき（待ちの失敗の印が付いた番号）は、内容を読まず `BackendFailure` を渡す
 - callback は表の錠を放してから呼ぶ。1 つが panic しても残りを呼び、最初の panic を再送出する
@@ -27,8 +27,9 @@
 | 操作 | 結果 |
 | ---- | ---- |
 | `upload` | `InvalidArgument` |
-| そのバッファを使う記録を含む `submit`・`submit_many`・`submit_render` | `InvalidArgument`（何も積まない） |
-| 写し先にする `copy_target_to_buffer` | 記録の時点で `InvalidArgument` |
+| そのバッファを使う記録を含む `submit`・`submit_many` | `InvalidArgument`（何も積まない） |
+| そのバッファを使う記録を含む `submit_render`（契約の crate の単体試験のビルドに限る。ほかは `Unsupported`） | `InvalidArgument`（何も積まない） |
+| 写し先にする `copy_target_to_buffer`（契約の crate の単体試験のビルドに限る。ほかは `Unsupported`） | 記録の時点で `InvalidArgument` |
 | ほかの `download_async`・`download_blocking` | この待ちを理由には拒まない |
 | `free`・`destroy`（バッファ） | 読み戻しを取り消し、呼び出しの中で `InvalidArgument` を 1 回渡す |
 

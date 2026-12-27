@@ -18,8 +18,8 @@
 //! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
 //! `download_async` は、バッファを使う投入が終わるのを待たずに戻り、終わったと確かめた後の呼び出しの中で内容を渡す。
-//! 待つ間のバッファへの `upload`・投入・描画先からの写しの記録は拒む（TASK-331 のポインタ。説明は
-//! `docs/vulkan-download-async.md`）。
+//! 待つ間のバッファへの `upload`・投入は拒む。描画の投入と、描画先からの写しの記録を同じく拒むのは、この crate の
+//! 単体試験のビルドに限る（ほかのビルドは `Unsupported`。TASK-331 のポインタ。説明は `docs/vulkan-download-async.md`）。
 //! `pending_release_count` は解放を保留しているバッファと描画先の数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
 //! `docs/vulkan-fault-gate.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
@@ -4629,10 +4629,9 @@ impl MemoryOps for VulkanDevice {
     ///
     /// 呼んだ時点の拒否（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途 `DOWNLOAD`・範囲・結果の領域の
     /// 確保の失敗）と、長さ 0 と、バッファを使う投入の終わりを全部確かめられる読み戻しは、この呼び出しの中で呼ぶ。ほかは
-    /// 登録して戻り、後の `submit`・`submit_many`・`submit_render`（feature `graphics` の下）・`poll`・`poll_ex`・
-    /// `poll_device`・`allocate`・`on_complete`・`wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait`
-    /// の下）の中で、その呼び出しのスレッドが呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず
-    /// `BackendFailure`、ロストなら `DeviceLost` を渡す。
+    /// 登録して戻り、後の `submit`・`submit_many`・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・
+    /// `wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、その呼び出しのスレッドが
+    /// 呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
     fn download_async(
         &self,
         src: &BufferHandle,
