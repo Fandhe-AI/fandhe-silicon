@@ -32927,7 +32927,7 @@ mod imp {
             }
 
             /// コンパイルの呼び出しの回数と、パイプラインの表の件数と次の識別子。
-            fn state_of(device: &MetalDevice) -> (u64, usize, u64) {
+            pub(super) fn state_of(device: &MetalDevice) -> (u64, usize, u64) {
                 let pipelines = device.lock_pipelines();
                 (
                     device.compile_function_calls.load(Ordering::SeqCst),
@@ -33043,6 +33043,232 @@ mod imp {
                         "{result:?}"
                     );
                 }
+            }
+        }
+
+        /// core の変換で作ったパイプラインの試験（TASK-1627 のポインタ）。
+        #[cfg(feature = "test-support")]
+        mod wgsl_compute {
+            use super::dispatch::{buffer_of, read_u32s, submit_and_wait};
+            use super::wgsl_input::{device_with, state_of};
+            use super::*;
+            use crate::backend_metal::translate_to_msl;
+            use crate::wgsl_compute_cases::cases::{
+                Case, builtin_values, elementwise, matrix_product, top_k,
+            };
+            use crate::wgsl_compute_cases::{
+                BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES,
+                SPELLINGS, STAGES, TOP_K,
+            };
+            use fandhe_silicon_core::execution::{Binding, DType, OperandSpec};
+
+            /// 番号 0 から `count` 個の配置で作る。
+            fn create(
+                device: &MetalDevice,
+                computation: &Computation,
+                count: u32,
+            ) -> Result<PipelineHandle, ContractError> {
+                let input = PipelineInput::Wgsl {
+                    source: computation.source,
+                    entry_point: computation.entry_point,
+                };
+                device.create_pipeline(input, &BindingLayout::new((0..count).collect()))
+            }
+
+            /// `case` のバッファを、前後に `padding` 語ずつの印を付けて作る。
+            fn padded(device: &MetalDevice, case: &Case, padding: usize) -> Vec<BufferHandle> {
+                let mark = vec![MARK; padding];
+                case.buffers
+                    .iter()
+                    .map(|words| buffer_of(device, &[&mark, &words[..], &mark].concat()))
+                    .collect()
+            }
+
+            /// 前後に置く語。
+            const MARK: u32 = 0x4b4b_4b4b;
+
+            /// `case` の 1 回の投入を記録する。束縛は `padding` 語の後から始まる。
+            fn record(
+                device: &MetalDevice,
+                encoder: &mut CommandEncoder,
+                case: &Case,
+                buffers: &[BufferHandle],
+                padding: usize,
+            ) {
+                let count = u32::try_from(buffers.len()).expect("count");
+                let pipeline = create(device, case.computation, count).expect("pipeline");
+                let offset = u64::try_from(padding).expect("padding") * 4;
+                let bindings: Vec<_> = (0..count)
+                    .zip(buffers)
+                    .map(|(slot, buffer)| Binding::new(slot, buffer, offset))
+                    .collect();
+                device
+                    .dispatch_ex(
+                        encoder,
+                        &pipeline,
+                        &bindings,
+                        &[],
+                        case.groups,
+                        case.threads,
+                        &[],
+                    )
+                    .expect("dispatch");
+            }
+
+            /// バッファを読み、前後の印が変わっていないことを確かめて外し、中身を `case` と照らす。
+            fn check(device: &MetalDevice, case: &Case, buffers: &[BufferHandle], padding: usize) {
+                let after: Vec<_> = buffers
+                    .iter()
+                    .zip(&case.buffers)
+                    .map(|(buffer, before)| {
+                        let len = before.len() + 2 * padding;
+                        let words = read_u32s(device, buffer, len as u64);
+                        let (front, rest) = words.split_at(padding);
+                        let (inner, back) = rest.split_at(before.len());
+                        assert!(front.iter().chain(back).all(|word| *word == MARK));
+                        inner.to_vec()
+                    })
+                    .collect();
+                assert_eq!(case.check(&after), Ok(()));
+            }
+
+            fn run(case: &Case, padding: usize) {
+                let device = device_with(translate_to_msl);
+                let buffers = padded(&device, case, padding);
+                let mut encoder = device.create_encoder();
+                record(&device, &mut encoder, case, &buffers, padding);
+                submit_and_wait(&device, encoder);
+                check(&device, case, &buffers, padding);
+            }
+
+            /// どのソースも Metal のコンパイラが受け、コンパイルの情報は WGSL の入口点の名前を返す。`SPELLINGS` の `main` は、MSL では
+            /// 別の名前になる。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn every_source_compiles_and_keeps_its_wgsl_name() {
+                let device = device_with(translate_to_msl);
+                for (computation, count) in [
+                    (&MATRIX_PRODUCT, 4),
+                    (&ELEMENTWISE, 4),
+                    (&TOP_K, 4),
+                    (&BUILTIN_VALUES, 1),
+                    (&SPELLINGS, 5),
+                ] {
+                    let pipeline = create(&device, computation, count)
+                        .unwrap_or_else(|e| panic!("{}: {e:?}", computation.entry_point));
+                    let info = device.pipeline_compile_info(&pipeline).expect("info");
+                    assert_eq!(info.executables[0].name, computation.entry_point);
+                }
+            }
+
+            /// 3 つの計算の出力は CPU の参照と許容の中で合い、入力は変わらない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn the_outputs_match_the_cpu_reference() {
+                for case in [matrix_product(5, 7, 9), elementwise(37), top_k(3, 40, 5)] {
+                    run(&case, 0);
+                }
+            }
+
+            /// 0 でない offset から束縛しても出力は合い、束縛の前と、使う範囲の後ろの語は変わらない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_nonzero_offset_leaves_the_surrounding_words() {
+                for case in [matrix_product(5, 7, 9), elementwise(37), top_k(3, 40, 5)] {
+                    run(&case, 64);
+                }
+            }
+
+            /// 1 つの記録先に、長さの違うバッファで 2 回記録しても、後の長い方の出力が最後まで合う。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn each_dispatch_uses_the_lengths_of_its_own_buffers() {
+                let device = device_with(translate_to_msl);
+                let cases = [elementwise(8), elementwise(40)];
+                let buffers = cases.each_ref().map(|case| padded(&device, case, 0));
+                let mut encoder = device.create_encoder();
+                for (case, buffers) in cases.iter().zip(&buffers) {
+                    record(&device, &mut encoder, case, buffers, 0);
+                }
+                submit_and_wait(&device, encoder);
+                for (case, buffers) in cases.iter().zip(&buffers) {
+                    check(&device, case, buffers, 0);
+                }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn the_builtin_values_describe_the_dispatch() {
+                run(&builtin_values(), 0);
+            }
+
+            /// 無い入口点と描画の段の入口点は断り、コンパイルの回数と表が変わらない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn entry_points_that_do_not_fit_change_nothing() {
+                let device = device_with(translate_to_msl);
+                let before = state_of(&device);
+                let create = |entry_point| {
+                    let input = PipelineInput::Wgsl {
+                        source: STAGES.source,
+                        entry_point,
+                    };
+                    device
+                        .create_pipeline(input, &BindingLayout::new(vec![]))
+                        .map(drop)
+                };
+                for (entry_point, phrase) in REJECTED_STAGES {
+                    let rejected = create(entry_point);
+                    assert!(
+                        matches!(
+                            &rejected,
+                            Err(ContractError::ArtifactRejected { kind: "wgsl", reason })
+                                if reason.ends_with(phrase)
+                        ),
+                        "{entry_point}: {rejected:?}"
+                    );
+                }
+                assert_eq!(state_of(&device), before);
+                assert_eq!(create(STAGES.entry_point), Ok(()));
+            }
+
+            /// 宣言つきの作成は、長さの列の引数があっても WGSL のバッファの宣言だけで通り、型の食い違いは断る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn checked_creation_compares_only_the_declared_buffers() {
+                let device = device_with(translate_to_msl);
+                let create = |first| {
+                    let declared = [
+                        (0, first),
+                        (1, DType::F32),
+                        (2, DType::F32),
+                        (3, DType::U32),
+                    ]
+                    .map(|(slot, dtype)| OperandSpec {
+                        slot,
+                        dtype,
+                        shape: &[1],
+                        stride: &[1],
+                        alignment: 4,
+                    });
+                    let input = PipelineInput::Wgsl {
+                        source: ELEMENTWISE.source,
+                        entry_point: ELEMENTWISE.entry_point,
+                    };
+                    device
+                        .create_pipeline_checked(
+                            input,
+                            &BindingLayout::new(vec![0, 1, 2, 3]),
+                            &declared,
+                        )
+                        .map(drop)
+                };
+                assert_eq!(create(DType::F32), Ok(()));
+                let rejected = create(DType::U32);
+                assert!(
+                    matches!(&rejected, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                    "{rejected:?}"
+                );
             }
         }
 
@@ -59518,7 +59744,9 @@ mod workgroup_limit_tests {
 #[cfg(test)]
 mod wgsl_input_tests {
     use super::*;
-    use crate::wgsl_compute_cases::{ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
+    use crate::wgsl_compute_cases::{
+        BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
+    };
     use fandhe_silicon_core::capability::LimitsTable;
     use fandhe_silicon_core::execution::{Binding, ConstantBinding};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -59746,6 +59974,89 @@ mod wgsl_input_tests {
                 }
             );
         }
+    }
+
+    /// device で使う 2 つのソースも変換を通り、`SPELLINGS` の MSL は言語で違う綴りを全部含む。
+    #[test]
+    fn the_sources_for_the_device_use_every_spelling() {
+        let (_, name, wgsl) =
+            translate_with_core(BUILTIN_VALUES.source, BUILTIN_VALUES.entry_point, &[0])
+                .expect("builtin values");
+        assert_eq!(name, BUILTIN_VALUES.entry_point);
+        assert_eq!(wgsl.workgroup_size, [2, 3, 1]);
+        let (msl, ..) =
+            translate_with_core(SPELLINGS.source, SPELLINGS.entry_point, &[0, 1, 2, 3, 4])
+                .expect("spellings");
+        let calls = [
+            "fabs",
+            "floor",
+            "ceil",
+            "trunc",
+            "rint",
+            "fma",
+            "precise::min",
+            "precise::max",
+            "precise::sqrt",
+            "precise::rsqrt",
+            "precise::exp",
+            "precise::exp2",
+            "precise::log",
+            "precise::log2",
+            "precise::pow",
+            "precise::sin",
+            "precise::cos",
+            "precise::tan",
+            "precise::tanh",
+        ]
+        .map(|name| format!("metal::{name}("));
+        let words = [
+            "as_type<float>(",
+            "as_type<unsigned int>(",
+            "(int)as_type<unsigned int>(",
+            "as_type<float>((unsigned int)",
+            "(const device float*)",
+            "(device float*)",
+            "4ul)",
+            "(device int*)",
+            "(device unsigned int*)",
+            "(unsigned long)(long)",
+            "thread ",
+            "static ",
+            "metal::uint3 group [[threadgroup_position_in_grid]]",
+            "metal::uint3 local [[thread_position_in_threadgroup]]",
+            "metal::uint3 groups [[threadgroups_per_grid]]",
+            "metal::uint3 global [[thread_position_in_grid]]",
+            "unsigned int index [[thread_index_in_threadgroup]]",
+        ]
+        .map(String::from);
+        for word in calls.iter().chain(&words) {
+            assert!(msl.contains(word), "{word}\n{msl}");
+        }
+    }
+
+    /// 無い入口点と、描画の段の入口点は、変換の前に断る。compute の入口点は通る。
+    #[test]
+    fn entry_points_that_do_not_fit_are_rejected_before_the_translation() {
+        for (entry_point, phrase) in REJECTED_STAGES {
+            let (result, translated, created) = run(
+                Some(translate),
+                &wgsl(STAGES.source, entry_point),
+                &[],
+                Some(1024),
+            );
+            assert!(
+                matches!(
+                    &result,
+                    Err(ContractError::ArtifactRejected { kind: "wgsl", reason })
+                        if reason.ends_with(phrase)
+                ),
+                "{entry_point}: {result:?}"
+            );
+            assert_eq!((translated, created), (0, 0));
+        }
+        let (_, name, wgsl) =
+            translate_with_core(STAGES.source, STAGES.entry_point, &[]).expect("compute");
+        assert_eq!((name.as_str(), wgsl.lengths), ("k", None));
     }
 
     /// MSL に書けない入口の名前は置き換わり、WGSL の名前は別に残る。
