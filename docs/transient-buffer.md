@@ -52,7 +52,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 手放した場所 | 使った投入の完了を確かめ、読み戻しと問合せの解決の転送が残っていないことを確かめてから、0 で埋める仕事を stream に積む。その完了を確かめた後の `allocate`・`allocate_transient` の入口と `release_cached_memory` で空きに戻る |
 | `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
 | 確かめられない場所 | 投入の完了を確かめられない、0 で埋める仕事を積めない、その完了を確かめられない場所は、空きに戻さず、二度と渡さない |
-| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは GPU に返す |
+| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは GPU に返す。残した空の領域は `release_cached_memory` で返る（[memory-usage-report](memory-usage-report.md)） |
 | 件数 | `pending_release_count` は、完了を待つ一時資源を数え、0 で埋めている間の場所は数えない |
 | 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)） |
 | 再利用の一覧 | 一時資源は入らない。ふつうの `allocate` に領域の場所が渡ることも無い |
@@ -78,8 +78,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
 | `retire_disposition_follows_the_origin_and_the_request`・`cached_memory_is_the_pool_and_the_empty_regions` | `crates/contract/src/backend_metal.rs` |
 | Metal の device が要る 9 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
-| CUDA の場所の列の 4 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
-| CUDA の device が要る 11 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
+| CUDA の場所の列の 5 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
+| CUDA の device が要る 16 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
 | `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs` |
 
 ```sh
