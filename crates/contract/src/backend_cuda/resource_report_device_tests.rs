@@ -650,3 +650,16 @@ fn placed_allocations_are_refused() {
     let device = open();
     crate::placement_support::assert_placement_is_refused(&device, BACKEND);
 }
+
+// TASK-1814 のポインタ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_unified_memory_keys_answer_what_is_known() {
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, UNIFIED_MEMORY};
+    let device = open();
+    assert_eq!(device.query(UNIFIED_MEMORY), CapabilityLevel::S0);
+    for &key in MANAGED_MEMORY_KEYS {
+        assert_eq!(device.query(key), CapabilityLevel::S0);
+    }
+}

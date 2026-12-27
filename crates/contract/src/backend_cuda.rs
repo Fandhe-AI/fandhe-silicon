@@ -194,6 +194,7 @@ use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
+use crate::placement_support::{ManagedMemory, unified_memory_query};
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -8602,6 +8603,9 @@ impl Capabilities for CudaDevice {
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
             return q.level;
         }
+        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
+            return q.level;
+        }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
@@ -8625,6 +8629,10 @@ impl Capabilities for CudaDevice {
             return q;
         }
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q;
+        }
+        // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
+        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
             return q;
         }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)

@@ -1,7 +1,68 @@
-//! 置き場つきの確保と、それに続く操作を扱わない背後実装の、`Unsupported` の返し（TASK-1814 のポインタ）。
+//! 置き場つきの確保と、それに続く操作を扱わない背後実装の `Unsupported` の返しと、統合メモリの 5 つの鍵の値（TASK-1814 のポインタ）。
 //!
 //! `impl MemoryOps for ...` の中で呼ぶマクロを置く。下位の API を呼ばず、状態を変えない。
 //! device を失った後は、呼び出し側の `check_not_lost` の `DeviceLost` が先に返る。
+
+use fandhe_silicon_core::capability::{
+    CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
+use fandhe_silicon_core::error::UnsupportedReason;
+use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, UNIFIED_MEMORY};
+
+/// managed のメモリの 4 つの区分について、背後実装が分かっていること。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedMemory {
+    /// managed のメモリの口が無い。4 つの鍵とも、確かめた非対応。
+    #[cfg_attr(
+        not(any(feature = "backend-vulkan", feature = "backend-metal")),
+        allow(dead_code)
+    )]
+    NoApi,
+    /// 区分を読む手段をつないでいない。4 つの鍵とも、値が分からない（`S0`）。
+    #[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+    Unread,
+}
+
+/// 統合メモリの 5 つの鍵の値。ほかの鍵は `None`。
+///
+/// `unified` は、下位の API から読んだ「device が統合メモリか」。読めなかったときと、読む手段をつないでいないときは
+/// `None` で、`UNIFIED_MEMORY` は `S0` になる（非対応とは答えない）。
+pub(crate) fn unified_memory_query(
+    unified: Option<bool>,
+    managed: ManagedMemory,
+    feature: FeatureId,
+) -> Option<CapabilityQuery> {
+    const UNREAD: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S0,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    if feature == UNIFIED_MEMORY {
+        return Some(match unified {
+            Some(true) => CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: None,
+                evidence: Some(CapabilityEvidence::RuntimeApi),
+            },
+            Some(false) => CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: Some(CapabilityEvidence::RuntimeApi),
+            },
+            None => UNREAD,
+        });
+    }
+    MANAGED_MEMORY_KEYS
+        .contains(&feature)
+        .then_some(match managed {
+            ManagedMemory::NoApi => CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NoApi),
+                evidence: None,
+            },
+            ManagedMemory::Unread => UNREAD,
+        })
+}
 
 /// `allocate_placed`・`is_write_combined` を `Unsupported` で返す。`$backend` は背後実装の種類。
 macro_rules! refuse_placed_allocation {
@@ -149,6 +210,50 @@ pub(crate) fn assert_placement_is_refused<D>(
     );
     assert_managed_memory_ops(memory, &buffer, unsupported);
     memory.free(buffer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fandhe_silicon_core::memory::RESIDENCY_SET;
+
+    #[test]
+    fn the_unified_key_keeps_a_failed_read_apart_from_not_supported() {
+        let of = |unified| {
+            unified_memory_query(unified, ManagedMemory::NoApi, UNIFIED_MEMORY)
+                .expect("a listed key")
+        };
+        assert_eq!(of(Some(true)).level, CapabilityLevel::S2);
+        assert_eq!(of(Some(false)).level, CapabilityLevel::Unsupported);
+        assert_eq!(
+            of(Some(false)).unsupported_reason,
+            Some(UnsupportedReason::NotSupported)
+        );
+        assert_eq!(of(None).level, CapabilityLevel::S0);
+        assert_eq!(of(None).unsupported_reason, None);
+        let evidence = [Some(true), Some(false), None].map(|unified| of(unified).evidence);
+        let read = Some(CapabilityEvidence::RuntimeApi);
+        assert_eq!(evidence, [read, read, None]);
+        for unified in [None, Some(false), Some(true)] {
+            assert_eq!(
+                unified_memory_query(unified, ManagedMemory::NoApi, RESIDENCY_SET),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn the_managed_keys_do_not_follow_the_unified_value() {
+        for unified in [None, Some(false), Some(true)] {
+            for &key in MANAGED_MEMORY_KEYS {
+                let of = |managed| unified_memory_query(unified, managed, key).expect("listed");
+                let no_api = of(ManagedMemory::NoApi);
+                assert_eq!(no_api.level, CapabilityLevel::Unsupported);
+                assert_eq!(no_api.unsupported_reason, Some(UnsupportedReason::NoApi));
+                assert_eq!(of(ManagedMemory::Unread).level, CapabilityLevel::S0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
