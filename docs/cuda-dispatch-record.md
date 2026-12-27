@@ -337,3 +337,7 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
 
 「確かめ方」の `record_` のフィルタは、`record_names_the_first_empty_constant_when_several_are_empty` が加わっているので、通る件数は 5 件ではなく 6 件になる。
+
+## 今の値の補い（TASK-1629。base 5bb65330）
+
+`Wgsl` から作ったパイプラインの記録と仮引数の照らしの今の値は、[cuda-wgsl-input](./cuda-wgsl-input.md) の「仮引数の約束」と「投入の照らしと、渡さない束縛」。ほかの入力から作ったパイプラインでは変わらない。

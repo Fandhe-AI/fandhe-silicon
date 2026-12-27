@@ -11,7 +11,7 @@ use crate::value_key::ValueKey;
 use crate::wgsl::parser::MAX_NESTING_DEPTH;
 
 /// 全部の機能を持ち、上限の鍵に 1024 を返す能力。
-struct Caps;
+pub(super) struct Caps;
 
 static LIMITS: LimitsTable = LimitsTable {
     max_buffer_bytes: u64::MAX,
@@ -2613,7 +2613,7 @@ fn deep_words_and_conversions_stay_within_limits() {
     }
 }
 
-const MATRIX_PRODUCT: &str = "
+pub(super) const MATRIX_PRODUCT: &str = "
 @group(0) @binding(0) var<storage, read> a: array<f32>;
 @group(0) @binding(1) var<storage, read> b: array<f32>;
 @group(0) @binding(2) var<storage, read_write> c: array<f32>;
@@ -2631,7 +2631,7 @@ fn matrix_product(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-const ELEMENTWISE: &str = "
+pub(super) const ELEMENTWISE: &str = "
 @group(0) @binding(0) var<storage, read> x: array<f32>;
 @group(0) @binding(1) var<storage, read> y: array<f32>;
 @group(0) @binding(2) var<storage, read_write> z: array<f32>;
@@ -2647,7 +2647,7 @@ fn elementwise(@builtin(global_invocation_id) id: vec3<u32>) {
 ";
 
 /// 1 スレッドが 1 行を持つ。
-const TOP_K: &str = "
+pub(super) const TOP_K: &str = "
 const MAX_K = 8u;
 @group(0) @binding(0) var<storage, read> values: array<f32>;
 @group(0) @binding(1) var<storage, read_write> top_values: array<f32>;

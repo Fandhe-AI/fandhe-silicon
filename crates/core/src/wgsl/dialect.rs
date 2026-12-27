@@ -3,18 +3,29 @@
 //! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所だけをここから引く。
 
 use super::cuda_c_expr::Input;
+use super::msl::input_name;
 
 /// 出力の言語。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialect {
     CudaC,
+    Msl,
 }
 
 impl Dialect {
+    /// ソースの先頭の行。
+    pub(super) fn header(self) -> Option<&'static str> {
+        match self {
+            Self::CudaC => None,
+            Self::Msl => Some("#include <metal_stdlib>"),
+        }
+    }
+
     /// 64 ビットの符号なし整数の型。
     pub(super) fn wide(self) -> &'static str {
         match self {
             Self::CudaC => "unsigned long long",
+            Self::Msl => "unsigned long",
         }
     }
 
@@ -22,6 +33,7 @@ impl Dialect {
     pub(super) fn signed_wide(self) -> &'static str {
         match self {
             Self::CudaC => "long long",
+            Self::Msl => "long",
         }
     }
 
@@ -29,20 +41,24 @@ impl Dialect {
     pub(super) fn suffix(self) -> &'static str {
         match self {
             Self::CudaC => "ull",
+            Self::Msl => "ul",
         }
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
+    /// MSL の `as_type` は言語の演算子なので、`metal::` を付けない。
     pub(super) fn float_from_bits(self, x: &str) -> String {
         match self {
             Self::CudaC => format!("__uint_as_float({x})"),
+            Self::Msl => format!("as_type<float>({x})"),
         }
     }
 
-    /// `float` の字句 `x` のビットの並びを `unsigned int` にする字句。
+    /// `float` の字句 `x` のビットの並びを `unsigned int` にする字句。`as_type` は `float_from_bits` と同じ。
     pub(super) fn float_to_bits(self, x: &str) -> String {
         match self {
             Self::CudaC => format!("__float_as_uint({x})"),
+            Self::Msl => format!("as_type<unsigned int>({x})"),
         }
     }
 
@@ -52,9 +68,20 @@ impl Dialect {
     }
 
     /// 単精度の数学の関数 `name`（接尾辞の無い C の名前）の呼び出し。
+    ///
+    /// MSL は、速さを優先する版と値の違う関数を `metal::precise` の版で呼び、コンパイルの指定に依らせない。
+    /// `min`・`max` にも `metal::precise` の名前がある。
     pub(super) fn math(self, name: &str, arguments: &str) -> String {
         match self {
             Self::CudaC => format!("{name}f({arguments})"),
+            Self::Msl => match name {
+                "fmin" => format!("metal::precise::min({arguments})"),
+                "fmax" => format!("metal::precise::max({arguments})"),
+                "fabs" | "floor" | "ceil" | "trunc" | "rint" | "fma" => {
+                    format!("metal::{name}({arguments})")
+                }
+                _ => format!("metal::precise::{name}({arguments})"),
+            },
         }
     }
 
@@ -62,6 +89,7 @@ impl Dialect {
     pub(super) fn bytes(self) -> &'static str {
         match self {
             Self::CudaC => "unsigned char*",
+            Self::Msl => "device unsigned char*",
         }
     }
 
@@ -70,6 +98,7 @@ impl Dialect {
         let qualifier = if read_only { "const " } else { "" };
         match self {
             Self::CudaC => format!("{qualifier}{ty}*"),
+            Self::Msl => format!("{qualifier}device {ty}*"),
         }
     }
 
@@ -77,6 +106,7 @@ impl Dialect {
     pub(super) fn reference(self, ty: &str) -> String {
         match self {
             Self::CudaC => format!("{ty}&"),
+            Self::Msl => format!("thread {ty}&"),
         }
     }
 
@@ -84,6 +114,7 @@ impl Dialect {
     pub(super) fn function(self) -> &'static str {
         match self {
             Self::CudaC => "static __device__",
+            Self::Msl => "static",
         }
     }
 
@@ -99,6 +130,8 @@ impl Dialect {
                 }
                 Input::LocalInvocationIndex => return None,
             }),
+            Self::Msl if input == Input::LocalInvocationIndex => None,
+            Self::Msl => Some(format!("{}.{axis}", input_name(input))),
         }
     }
 
@@ -106,6 +139,7 @@ impl Dialect {
     pub(super) fn local_index(self) -> &'static str {
         match self {
             Self::CudaC => "threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)",
+            Self::Msl => input_name(Input::LocalInvocationIndex),
         }
     }
 }

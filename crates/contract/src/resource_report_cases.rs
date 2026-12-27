@@ -241,7 +241,7 @@ pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
 }
 
 /// 手放しの操作が `Unsupported` を返し、報告を変えない。
-#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+#[cfg(feature = "backend-vulkan")]
 pub(crate) fn refuse_the_release(probe: &dyn Probe, backend: BackendKind) {
     refused(probe, backend, "release_cached_memory", |m| {
         m.release_cached_memory()
