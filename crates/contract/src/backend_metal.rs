@@ -60005,7 +60005,7 @@ mod wgsl_input_tests {
             "as_type<float>((unsigned int)",
             "(const device float*)",
             "(device float*)",
-            "0ul",
+            "4ul)",
             "(device int*)",
             "(device unsigned int*)",
             "(unsigned long)(long)",
