@@ -224,8 +224,45 @@ fn a_cluster_size_reaches_the_kernel_and_bad_values_are_rejected() {
     );
 }
 
+/// 非同期の barrier の初期化と、到着・待ち。NVRTC がヘッダーの探索先なしでコンパイルできるように PTX を直に書く。
+macro_rules! mbarrier_ptx {
+    () => {
+        r#"
+__device__ unsigned int mbar_address(unsigned long long* bar) {
+    unsigned int address;
+    asm volatile("{ .reg .u64 a; cvta.to.shared.u64 a, %1; cvt.u32.u64 %0, a; }" : "=r"(address) : "l"(bar));
+    return address;
+}
+__device__ void mbar_init(unsigned int bar) {
+    asm volatile("mbarrier.init.shared.b64 [%0], 1;" :: "r"(bar) : "memory");
+}
+__device__ void mbar_arrive_and_wait(unsigned int bar) {
+    unsigned long long state;
+    unsigned int done = 0;
+    asm volatile("mbarrier.arrive.shared.b64 %0, [%1];" : "=l"(state) : "r"(bar) : "memory");
+    while (!done) {
+        asm volatile("{ .reg .pred p; mbarrier.test_wait.shared.b64 p, [%1], %2; selp.b32 %0, 1, 0, p; }" : "=r"(done) : "r"(bar), "l"(state) : "memory");
+    }
+}
+"#
+    };
+}
+
 /// 共有メモリに置いた非同期の barrier を 1 スレッドで初期化し、到着と待ちを 1 回ずつ通してから書く。
-const ASYNC_BARRIER: &str = "extern \"C\" __global__ void async_barrier(unsigned int* out) { __shared__ __mbarrier_t bar; if (threadIdx.x == 0) { __mbarrier_init(&bar, 1); __mbarrier_token_t token = __mbarrier_arrive(&bar); while (!__mbarrier_test_wait(&bar, token)) { } out[0] = 77u; } }";
+const ASYNC_BARRIER: &str = concat!(
+    mbarrier_ptx!(),
+    r#"
+extern "C" __global__ void async_barrier(unsigned int* out) {
+    __shared__ __align__(8) unsigned long long bar;
+    if (threadIdx.x == 0) {
+        unsigned int mbar = mbar_address(&bar);
+        mbar_init(mbar);
+        mbar_arrive_and_wait(mbar);
+        out[0] = 77u;
+    }
+}
+"#
+);
 
 /// 非同期の barrier の鍵が使える device では、命令を使うカーネルが終わって値を書く。使えない device ではその答えを返す。
 #[test]
@@ -268,43 +305,49 @@ fn the_async_barrier_key_matches_a_kernel_that_uses_it() {
 }
 
 /// 入力の 16 語を非同期のまとめ写しで共有メモリへ移し、終わりを barrier で待ってから、各語に 1 を足して書く。
-const BULK_COPY: &str = r#"
+const BULK_COPY: &str = concat!(
+    mbarrier_ptx!(),
+    r#"
 extern "C" __global__ void bulk_copy(unsigned int* out, const unsigned int* in) {
     __shared__ __align__(16) unsigned int buf[16];
-    __shared__ __mbarrier_t bar;
+    __shared__ __align__(8) unsigned long long bar;
     unsigned int dst, mbar;
-    __mbarrier_init(&bar, 1);
     asm volatile("{ .reg .u64 a; cvta.to.shared.u64 a, %1; cvt.u32.u64 %0, a; }" : "=r"(dst) : "l"(buf));
-    asm volatile("{ .reg .u64 a; cvta.to.shared.u64 a, %1; cvt.u32.u64 %0, a; }" : "=r"(mbar) : "l"(&bar));
+    mbar = mbar_address(&bar);
+    mbar_init(mbar);
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     asm volatile("mbarrier.expect_tx.relaxed.cta.shared.b64 [%0], 64;" :: "r"(mbar) : "memory");
     asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], 64, [%2];" :: "r"(dst), "l"(in), "r"(mbar) : "memory");
-    __mbarrier_token_t token = __mbarrier_arrive(&bar);
-    while (!__mbarrier_test_wait(&bar, token)) { }
+    mbar_arrive_and_wait(mbar);
     for (int i = 0; i < 16; ++i) { out[i] = buf[i] + 1u; }
 }
-"#;
+"#
+);
 
 /// 2 つのグループの cluster で、相手の共有メモリへ非同期に 1 語を書き、自分に届いた語を barrier で待ってから書く。
-const PEER_STORE: &str = r#"
+const PEER_STORE: &str = concat!(
+    mbarrier_ptx!(),
+    r#"
 extern "C" __global__ void peer_store(unsigned int* out) {
     __shared__ unsigned int slot;
-    __shared__ __mbarrier_t bar;
+    __shared__ __align__(8) unsigned long long bar;
     unsigned int rank, dst, mbar, peer_dst, peer_bar;
     asm volatile("mov.u32 %0, %%cluster_ctarank;" : "=r"(rank));
-    __mbarrier_init(&bar, 1);
     asm volatile("{ .reg .u64 a; cvta.to.shared.u64 a, %1; cvt.u32.u64 %0, a; }" : "=r"(dst) : "l"(&slot));
-    asm volatile("{ .reg .u64 a; cvta.to.shared.u64 a, %1; cvt.u32.u64 %0, a; }" : "=r"(mbar) : "l"(&bar));
+    mbar = mbar_address(&bar);
+    mbar_init(mbar);
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     asm volatile("mbarrier.expect_tx.relaxed.cta.shared.b64 [%0], 4;" :: "r"(mbar) : "memory");
     asm volatile("barrier.cluster.arrive.aligned; barrier.cluster.wait.aligned;" ::: "memory");
     asm volatile("mapa.shared::cluster.u32 %0, %1, %2;" : "=r"(peer_dst) : "r"(dst), "r"(rank ^ 1u));
     asm volatile("mapa.shared::cluster.u32 %0, %1, %2;" : "=r"(peer_bar) : "r"(mbar), "r"(rank ^ 1u));
     asm volatile("st.async.shared::cluster.mbarrier::complete_tx::bytes.u32 [%0], %1, [%2];" :: "r"(peer_dst), "r"(500u + rank), "r"(peer_bar) : "memory");
-    __mbarrier_token_t token = __mbarrier_arrive(&bar);
-    while (!__mbarrier_test_wait(&bar, token)) { }
+    mbar_arrive_and_wait(mbar);
     out[blockIdx.x] = *(volatile unsigned int*)&slot;
     asm volatile("barrier.cluster.arrive.aligned; barrier.cluster.wait.aligned;" ::: "memory");
 }
-"#;
+"#
+);
 
 /// 非同期のまとめ写しと相手のグループへの非同期の書き込みを使うカーネルの結果が、Rust の側で組んだ期待と一致する。
 /// 使えない device では、2 つの鍵がその答えを返す。
