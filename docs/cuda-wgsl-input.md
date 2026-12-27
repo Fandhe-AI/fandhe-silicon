@@ -111,6 +111,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `declared_param_tests::declarations_are_narrowed_to_the_buffer_slots` | 1 | `cfg(test)` | 触らない |
 | `compile_diagnostics_tests::wgsl_is_validated_in_order` | 1 | `cfg(test)` | 触らない |
 | `crates/contract/tests/backend_cuda_compile_diagnostics.rs` の `empty_wgsl_returns_one_error` と `lost_device_returns_device_lost` の `Wgsl` のケース | 2 | `backend-cuda,fault-injection` | 要る |
+| `crates/contract/tests/backend_cuda_dispatch_gate.rs` の `backend_cuda_wgsl_requirements_are_passed_to_the_translation`（base の後に足した） | 1 | 無し | 触らない |
 
 device の要る試験が照らすこと。
 
@@ -121,7 +122,7 @@ device の要る試験が照らすこと。
 | `the_translated_source_is_compiled_once` | NVRTC の呼び出しは 1 回で、渡すソースは変換の返した文字列 |
 | `wgsl_diagnostics_compile_nothing` | 変換の口が無くても診断が返り、NVRTC と driver を呼ばず、表を変えない |
 | `requirement_errors_come_before_validation` | 要求の誤りが `Wgsl` の検証より先に返る |
-| `a_shortage_comes_before_validation_on_both_paths` | 要求を受ける 2 つの作る操作で、能力の不足が検証より先、`slots` の重複が能力より先に返り、NVRTC と driver の呼び出しの回数と表が変わらない |
+| `a_shortage_comes_before_validation_on_both_paths` | 要求を受ける 2 つの作る操作で、能力の不足が検証より先に返る。`slots` の重複が能力より先に返ることは `create_pipeline_with_requirements` だけで照らす。どちらでも NVRTC と driver の呼び出しの回数と表が変わらない |
 | `every_creation_path_dispatches_the_translated_kernel` | 4 つの作る操作のパイプラインの投入が期待の値を書く |
 | `a_slot_missing_from_the_source_is_not_passed_to_the_kernel` | ソースに無い番号への定数と別のバッファを渡しても出力が正しく、そのバッファは変わらない |
 | `a_constant_for_a_buffer_of_the_source_is_rejected` | バッファの番号への定数を断り、同じ記録先への正しい投入は通る |

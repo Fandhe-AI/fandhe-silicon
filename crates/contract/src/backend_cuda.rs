@@ -35067,7 +35067,8 @@ mod wgsl_input_device_tests {
         assert_eq!(state_of(&d), before);
     }
 
-    /// 要求を受ける 2 つの作る操作は、能力の不足を `Wgsl` の検証より先に返し、`slots` の重複はその前に返す。
+    /// 要求を受ける 2 つの作る操作は、能力の不足を `Wgsl` の検証より先に返す。
+    /// `slots` の重複が能力より先に返ることは `create_pipeline_with_requirements` だけで照らす。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn a_shortage_comes_before_validation_on_both_paths() {
