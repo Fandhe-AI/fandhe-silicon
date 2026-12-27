@@ -448,6 +448,30 @@ fn options_are_written_only_when_they_are_given() {
     drop(compute.create_pipeline_with_options(input(), &layout, &options));
     let options = ComputePipelineOptions::new(false);
     drop(compute.create_pipeline_checked_with_options(input(), &layout, &[], &options));
+    let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::STORAGE);
+    let bindings = [Binding::new(4, &buffer, 16)];
+    let consts = [ConstantBinding::new(9, b"key.")];
+    let declared = [4, 9].map(|slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[1],
+        stride: &[1],
+        alignment: 0,
+    });
+    let queue = device.queue();
+    let Ok(checked) = queue.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+        panic!("the set passes the checks");
+    };
+    queue
+        .dispatch_prechecked_with_options(
+            &mut encoder,
+            &checked,
+            [2, 3, 5],
+            [8, 2, 1],
+            &[ThreadgroupMemory::new(0, 16)],
+            &timed(&set),
+        )
+        .unwrap();
     let head = "ok encoder=42 pipeline=51 x=2 y=3 z=5 \
                 constants=0 threads_x=8 threads_y=2 threads_z=1 threadgroup_memory=0";
     let both = "query_set=71 beginning_index=2 end_index=3";
@@ -462,6 +486,13 @@ fn options_are_written_only_when_they_are_given() {
             "compute.create_pipeline_checked_with_options ok slots=1 declared=0 \
                 zero_initialize_workgroup_memory=0 id=59"
                 .to_string(),
+            "queue.check_bindings ok pipeline=51 slot=4 buffer=21 offset=16 constants=1 declared=2"
+                .to_string(),
+            format!(
+                "queue.dispatch_prechecked_with_options ok encoder=42 pipeline=51 x=2 y=3 z=5 \
+                slot=4 buffer=21 offset=16 constants=1 threads_x=8 threads_y=2 threads_z=1 \
+                threadgroup_memory=1 {both}"
+            ),
         ]
     );
 }
