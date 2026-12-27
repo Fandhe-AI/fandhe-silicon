@@ -69,6 +69,18 @@ fn injected_initialization_failures_are_device_unavailable() {
     }
 }
 
+// DEV-17
+/// `Shared` は検査で拒まれず、8 個とも差し込みの失敗へ進む。
+#[test]
+fn a_shared_request_passes_the_checks_and_reaches_the_injected_failure() {
+    for request in injected_providers() {
+        expect_initialization_failure(request(DeviceRequest {
+            ownership: DeviceOwnership::Shared,
+            ..compute_only()
+        }));
+    }
+}
+
 // DEV-210
 #[test]
 fn an_injected_failure_is_distinct_from_the_other_kinds() {

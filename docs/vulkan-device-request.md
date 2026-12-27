@@ -24,10 +24,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -- | ---- | ------ |
 | 1 | 背後実装が Vulkan でない | `InvalidCombination` |
 | 2 | `CpuOnly`、feature `graphics` の無いビルドの `Graphics` | `InvalidCombination` |
-| 3 | `Shared`・`Imported` | `Unsupported { backend: Vulkan, .. }` |
+| 3 | `Imported` | `Unsupported { backend: Vulkan, .. }` |
 
 - 背後実装の拒否は、プロファイル・所有形態の拒否より先に見る
-- feature `graphics` の無いビルドでは `Graphics` を拒む
+- 所有形態は [vulkan-device-ownership](vulkan-device-ownership.md)
 
 ## device の取得と診断（2/5）
 
@@ -58,7 +58,7 @@ device の値:
 | 口 | 返す値 |
 | -- | ------ |
 | `backend()` | `BackendKind::Vulkan` |
-| `ownership()` | `ProductIndependent` |
+| `ownership()` | 要求と同じ |
 | `generation()` | 背後実装の中で 1 から単調に増える値 |
 | `diagnostics()` | `backend_name` は `"vulkan"`、`adapter_name` は `<名前> (vulkan api=<major>.<minor>.<patch> driver_version=0x<8 桁の 16 進>)` |
 | `query` / `query_ex` | 全部 `Unsupported` / `UNLISTED_FEATURE_QUERY` |

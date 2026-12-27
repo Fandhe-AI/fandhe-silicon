@@ -148,6 +148,7 @@ use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, Vali
 use fandhe_silicon_core::value_key::ValueKey;
 
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use crate::shared_device::{SharedTable, share_or_create};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Vulkan;
@@ -313,6 +314,11 @@ fn enter_marked_loss(
     )
 }
 
+/// ロスト済みか、ロストの印が立っていれば真。状態を変えず、通知先も呼ばない。`VulkanDevice::loss_observed` から呼ばれる。
+fn loss_known(seen: &AtomicBool, state: &LostState) -> bool {
+    seen.load(Ordering::Acquire) || state.is_lost()
+}
+
 /// `lock` が空いていれば（poison されていても）中身を `observe` に渡して真を返す。ほかの呼び出しに取られていれば、
 /// `observe` を呼ばずに偽を返す。`VulkanDevice::observe_pending` が投入済みの表の錠に使う。
 fn observe_if_free<T>(lock: &Mutex<T>, observe: impl FnOnce(&T)) -> bool {
@@ -379,11 +385,7 @@ fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
         }
     }
     match req.ownership {
-        DeviceOwnership::ProductIndependent => Ok(()),
-        DeviceOwnership::Shared => Err(ContractError::Unsupported {
-            op: "request(DeviceOwnership::Shared)",
-            backend: BACKEND,
-        }),
+        DeviceOwnership::ProductIndependent | DeviceOwnership::Shared => Ok(()),
         DeviceOwnership::Imported { .. } => Err(ContractError::Unsupported {
             op: "request(DeviceOwnership::Imported)",
             backend: BACKEND,
@@ -394,12 +396,34 @@ fn check_request(req: &DeviceRequest) -> Result<(), ContractError> {
     }
 }
 
+/// `check_request` を通った要求の `ownership` から、作る device が返す所有形態を決める。`open_device` から呼ばれる。
+fn created_ownership(requested: &DeviceOwnership) -> DeviceOwnership {
+    match requested {
+        DeviceOwnership::Shared => DeviceOwnership::Shared,
+        _ => DeviceOwnership::ProductIndependent,
+    }
+}
+
+thread_local! {
+    /// `request` を呼んだスレッドごとの、`Shared` の device の表。差し込みの provider は使わない。
+    static SHARED_DEVICES: SharedTable<VulkanDevice> = const { SharedTable::new() };
+}
+
 /// Vulkan の `DeviceProvider` の入口。
 ///
 /// Vulkan でない背後実装・`CpuOnly`・feature `graphics` の無いビルドの `Graphics` は
-/// `InvalidCombination`、`Shared`・`Imported` は `Unsupported` で拒む。検査を通った要求には
+/// `InvalidCombination`、`Imported` は `Unsupported` で拒む。検査を通った要求には
 /// device を作って返し、作る途中の失敗は `DeviceUnavailable("<呼び出し>: <エラー>")` で返す。
 /// `Graphics` の要件（queue family・実効の版 1.3 以上・`dynamicRendering`）を欠く GPU も `DeviceUnavailable`。
+///
+/// # `Shared`
+///
+/// 同じスレッドが同じ `profile` で得た `Shared` の device が残っていれば、GPU を選び直さずに、それを分け合う値を返す。
+/// 片方のバッファはもう片方でも使え、投入も `errors()` も同じものになる。1 つを落とすか `destroy` しても残りは使え、
+/// 積んだ投入もそのまま続く。最後の 1 つが、投入の終わりを待ってから device を片づける。全部を手放した後と、device が
+/// ロストした後の要求は、新しい device を作る。ロストは要求の中でも投入の状態から照らすが、通知先は呼ばない。
+/// 別のスレッドの `Shared` と `ProductIndependent` とは分け合わない。
+///
 /// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VulkanDeviceProvider;
@@ -408,10 +432,10 @@ impl DeviceProvider for VulkanDeviceProvider {
     fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
         note_request_call();
         check_request(&req)?;
-        let device = open_device(&req)?;
-        Ok(fandhe_silicon_core::scoped_device::__backend_scoped(
-            Box::new(device),
-        ))
+        let device = share_or_create(&SHARED_DEVICES, &req, VulkanDevice::loss_observed, || {
+            open_device(&req)
+        })?;
+        Ok(fandhe_silicon_core::scoped_device::__backend_scoped(device))
     }
 }
 
@@ -4134,7 +4158,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         workgroup_limits,
         id,
         generation: AtomicU64::new(generation),
-        ownership: DeviceOwnership::ProductIndependent,
+        ownership: created_ownership(&req.ownership),
         adapter_name,
         limits,
         capabilities,
@@ -4923,6 +4947,13 @@ impl VulkanDevice {
     fn check_not_lost(&self) -> Result<(), ContractError> {
         self.observe_pending();
         self.settle_observed_loss()
+    }
+
+    /// 投入の状態を取得し直し、ロスト済みか、ロストの印があれば真。ロストへ移さず、通知先も呼ばない（次の操作が行う）。
+    /// `request` が、`Shared` の device を使い回す前に呼ぶ。
+    fn loss_observed(&self) -> bool {
+        self.observe_pending();
+        loss_known(&self.loss_seen, &self.lost)
     }
 
     /// 印があればロストへ移し（`enter_observed_loss` の `Err` はそのまま返す）、ロスト済みなら呼んだ時点の世代を載せた
@@ -6168,6 +6199,20 @@ impl VulkanDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // DEV-17
+    /// 作る device の所有形態は、`Shared` の要求なら `Shared`、`ProductIndependent` ならそのまま。
+    #[test]
+    fn a_created_device_reports_the_requested_ownership() {
+        assert!(matches!(
+            created_ownership(&DeviceOwnership::Shared),
+            DeviceOwnership::Shared
+        ));
+        assert!(matches!(
+            created_ownership(&DeviceOwnership::ProductIndependent),
+            DeviceOwnership::ProductIndependent
+        ));
+    }
 
     #[test]
     fn device_extension_names_covers_sixteen_combinations() {
@@ -11231,6 +11276,25 @@ mod loss_detection_tests {
         assert_eq!(seen_of(&seen), vec![DeviceLostReason::Destroyed]);
     }
 
+    // DEV-17
+    /// 印だけでも、ロスト済みだけでも真。読むだけでは、ロストへ移らず通知先も呼ばれない。
+    #[test]
+    fn a_mark_or_a_recorded_loss_is_known_without_a_notification() {
+        let (clear, marked) = (AtomicBool::new(false), AtomicBool::new(true));
+        let state = LostState::default();
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert!(!loss_known(&clear, &state));
+        assert!(loss_known(&marked, &state));
+        assert!(!state.is_lost());
+        assert!(seen_of(&seen).is_empty());
+        let (generation, source) = (AtomicU64::new(1), AtomicU64::new(5));
+        let moved = state.lose(DeviceLostReason::Destroyed, &generation, &source);
+        assert_eq!(moved, Ok(true));
+        assert!(loss_known(&clear, &state));
+        assert_eq!(seen_of(&seen), vec![DeviceLostReason::Destroyed]);
+    }
+
     #[test]
     fn an_exhausted_generation_source_keeps_the_state() {
         let seen_mark = AtomicBool::new(true);
@@ -11805,6 +11869,38 @@ mod loss_detection_device_tests {
             let token = device.submit(device.create_encoder(), &[]).expect("submit");
             assert_eq!(device.wait_blocking(token, None), Ok(()));
         }
+    }
+
+    // DEV-17
+    /// 操作が見つける前のロストも、次の `Shared` の要求の中で見つかり、その device は使い回されない。通知は次の操作まで来ない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_shared_request_does_not_reuse_a_device_whose_loss_was_not_seen() {
+        let request = || DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::Shared,
+        };
+        let held = SHARED_DEVICES.with(|table| {
+            table.get_or_create(Profile::ComputeOnly, |_| false, || open_device(&request()))
+        });
+        let held = held.expect("open_device");
+        let before = held.generation();
+        let same = VulkanDeviceProvider::request(request()).expect("shared");
+        assert_eq!(same.generation(), before);
+
+        let log = log_losses(&held);
+        let _token = prepared(&held);
+        inject_result(&held, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+        assert!(entries(&log).is_empty());
+        let next = VulkanDeviceProvider::request(request()).expect("a new device");
+        assert!(entries(&log).is_empty());
+        assert_ne!(next.generation(), held.generation());
+        assert!(next.memory().allocate(64, usage()).is_ok());
+        let refused = same.memory().allocate(64, usage()).err();
+        let generation = held.generation();
+        assert_eq!(refused, Some(ContractError::DeviceLost { generation }));
+        assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
     }
 
     /// 検出の後の `Device::destroy` と `Drop` は、通知を重ねて呼ばない。
