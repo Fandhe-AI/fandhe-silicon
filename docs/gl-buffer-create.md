@@ -13,7 +13,7 @@
 | `glBufferStorage` の旗 | `MAP_READ` は read、`MAP_WRITE` は write。どちらかがあれば persistent、さらに coherent を求められれば coherent。`QUERY_RESOLVE` は dynamic-storage | `storage_flags_follow_the_usage`・`storage_flags_are_always_accepted_by_the_function` |
 | `glBufferData` の使い方の値 | `MAP_READ` があれば `GL_STREAM_READ`、無ければ `GL_DYNAMIC_DRAW` | `without_the_extension_the_usage_value_depends_on_map_read` |
 | `glBufferStorage` なしの coherent | 選ばずに `None` を返す | `coherent_is_refused_without_the_extension` |
-| 対応付けの旗 | 上の read・write・persistent・coherent と同じ。`MAP_WRITE` があって coherent でなければ flush-explicit を足す。flush-explicit は `glBufferStorage` が受けない旗なので、確保には渡さない | `map_flags_follow_the_usage` |
+| 対応付けの旗 | `MAP_READ` は read、`MAP_WRITE` は write。persistent と coherent は `glBufferStorage` を使うときだけ、上の行と同じ条件で足す。`MAP_WRITE` があって coherent でなければ flush-explicit を足す。flush-explicit は `glBufferStorage` が受けない旗なので、確保には渡さない | `map_flags_follow_the_usage` |
 | 大きさ | `i32` に収まらなければ `None` | `a_size_must_fit_in_i32` |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::buffer`。
