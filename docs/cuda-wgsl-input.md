@@ -14,7 +14,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 入口 | `create_pipeline_requiring` が `Wgsl` を `translate_wgsl` で CUDA C にしてから `build_pipeline` へ渡す。変換の口は `wgsl_translator`、拒否の理由の前置きは `mark_translated_rejection` | `git grep -n -e 'fn create_pipeline_requiring' -e 'fn build_pipeline' -e 'fn translate_wgsl' -e 'fn wgsl_translator' -e 'fn mark_translated_rejection' crates/contract/src/backend_cuda.rs` |
-| 引数と記録 | `declared_in_slots`・`check_translated_params`・`check_dispatch_record`・`RecordedArg` の `BufferLength`・`DispatchRecord` の `unpassed`・`PipelineEntry` の `wgsl_buffer_slots`・`plan_transfers` | `git grep -n -e 'declared_in_slots' -e 'fn check_translated_params' -e 'BufferLength {' -e 'fn check_dispatch_record' -e 'unpassed:' -e 'wgsl_buffer_slots:' -e 'fn plan_transfers' crates/contract/src/backend_cuda.rs` |
+| 引数と記録 | `declared_in_slots`・`check_translated_params`・`check_dispatch_record`・`RecordedArg` の `BufferLength`・`DispatchRecord` の `unpassed`・`PipelineEntry` の `wgsl`（`WgslKernelFacts`）・`check_wgsl_dispatch`・`plan_transfers` | `git grep -n -e 'declared_in_slots' -e 'fn check_translated_params' -e 'BufferLength {' -e 'fn check_dispatch_record' -e 'unpassed:' -e 'struct WgslKernelFacts' -e 'fn check_wgsl_dispatch' -e 'fn plan_transfers' crates/contract/src/backend_cuda.rs` |
 | 診断 | `wgsl_diagnostics`（`compile_diagnostics` の `Wgsl` の分岐が呼ぶ） | `git grep -n 'wgsl_diagnostics' crates/contract/src/backend_cuda.rs` |
 | core の口 | `validate_compute_for_slots`・`compile_diagnostics_for_slots`・`check_entry_point_name` | `git grep -n -e 'fn validate_compute_for_slots' -e 'fn compile_diagnostics_for_slots' -e 'fn check_entry_point_name' crates/core/src/wgsl` |
 | feature | 契約の crate の `backend-cuda` は `wgsl` を含む | `git grep -n '^backend-cuda' crates/contract/Cargo.toml` |
@@ -35,7 +35,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | 変換の口の有無 | `translate_wgsl` |
 | 4 | 配置の `slots` の重複。続けて、まとめた能力の要求（空なら問い合わせない） | `translate_wgsl` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列。入口名の NUL はこの中で照らす） | `translate_wgsl` の `validate_compute_for_slots` |
-| 6 | 変換 | `translate_wgsl` |
+| 6 | バッファの型の最小の大きさと整列（`WgslKernelFacts::new`）、変換の順 | `translate_wgsl` |
 | 7 | `CudaC` の入力と同じ本体（C2 の版の下限、NVRTC、モジュールの読み込み、入口名の判定、関数の取り出し、C2、表への登録） | `build_pipeline` |
 
 - 要求・`slots`・能力の照らしは 1 回だけで、7 では照らし直さない。ほかの入力は、7 の前に `accept_pipeline_request` で同じ順に照らす
@@ -54,6 +54,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 5 | 入口名に NUL がある | `InvalidArgument` |
 | 5 | 検証の拒否（構文・型・入口名・束縛の番号・上限など） | `ArtifactRejected { kind: "wgsl" }` |
 | 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Cuda }` |
+| 6 | 最小の大きさと整列が求められない型のバッファがある（変換の口は呼ばない） | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `the memory layout of a storage buffer type is not defined` |
 | 6 | 変換の失敗 | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は変換が返した固定の英語の句だけ |
 | 7 | 変換の後の `cuda-c`・`module`・`function` の拒否 | `kind` は変えず、`reason` の頭に `translated from WGSL: ` が付く |
 | 7 | ほかの失敗 | `CudaC` の入力と同じ値（前置きは付かない） |
@@ -71,10 +72,10 @@ private spec 側の記録に従う（ポインタのみ）。
 
 変換の口が返す CUDA C の入口の仮引数は、次の 2 つの並びで、ほかは無い（型 `WgslToCudaC` のコメント）。
 
-1. `buffer_slots`（入口点から届くバッファの番号の昇順）の順の、バッファのポインタ
+1. `WgslKernelFacts` の `buffers`（入口点から届くバッファの番号の昇順）の順の、バッファのポインタ
 2. 同じ順・同じ数の `unsigned long long`。値は、そのポインタから確保の終わりまでのバイト数（確保の長さ − `offset`）
 
-`Wgsl` から作るパイプラインは、表の `wgsl_buffer_slots` にこの番号を持つ。
+`Wgsl` から作るパイプラインは、表の `wgsl` に、この番号と、番号ごとの最小の大きさ・整列、`@workgroup_size` を持つ。
 `create_pipeline_checked` の 2 つの C2（`check_translated_params`）は、仮引数の数がバッファの数の 2 倍であること、前の半分が `declared_in_slots` で絞ったバッファの番号の宣言に合うこと（`check_declared_params`）、後の半分がどれも 8 バイトであることを、この順に照らす。
 
 | 食い違い | 値（`InvalidArgument`） |
@@ -86,7 +87,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 投入の照らしと、渡さない束縛
 
-`dispatch_ex` は、パイプラインの `wgsl_buffer_slots` を `check_dispatch_record` に渡す。
+`dispatch_ex`・`dispatch_with_attributes`・`dispatch_indirect_ex` が通る `record_dispatch` は、パイプラインの `wgsl` を `check_dispatch_record` に渡す。
+`check_dispatch_record` は、`wgsl` の番号（下の `wgsl_buffer_slots`）で記録を組み立て、最後に `check_wgsl_dispatch` で照らす（[大きさ・整列・スレッド数の照らし](./wgsl-cuda-c.md)）。
 
 - 束縛と定数の slot の照らしは、配置の `slots` の全部に対して行う
 - `wgsl_buffer_slots` の番号へ定数を渡すと `InvalidArgument`（`dispatch_ex: slot <n> is a buffer in the WGSL source`）。順は slot の照らしの後、空の定数の照らしの前
@@ -94,7 +96,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 長さは、表の長さ（一時資源では領域の中の場所の長さ）から `offset` を引いた値。渡さない束縛の長さは入らない。`offset` が長さを超える束縛は、`check_dispatch_extents` が先に断る
 - ほかの束縛は `DispatchRecord` の `unpassed` に slot の昇順で入る。`TransferRecord::buffers`・`TransferJob::buffer_ids` に数え、`plan_transfers` の解放済みの照らしにも入る（`args` が先）
 - ほかの定数は記録しない
-- `Wgsl` 以外から作ったパイプラインは `wgsl_buffer_slots` が `None` で、全部の束縛と定数が `args` に入り、長さは入らない
+- `Wgsl` 以外から作ったパイプラインは `wgsl` が `None` で、全部の束縛と定数が `args` に入り、長さは入らない。`check_wgsl_dispatch` も通らない
 - 利用者のカーネルを走らせる門 `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`
 
 ## 診断
@@ -336,7 +338,8 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 
 | 表の行 | 前の値 → 今の値 |
 | ------ | --------------- |
-| `wgsl_dispatch_device_tests` | 3 → 5（全部 `ignore`） |
+| `wgsl_dispatch_device_tests` | 3 → 7（全部 `ignore`） |
+| `wgsl_input_tests` | 8 → 14 |
 | `dispatch_record_tests` の行 | 6 本の並び → `wgsl_record_appends_the_lengths_in_the_order_of_the_pointers`・`a_record_of_another_input_has_no_lengths`・`wgsl_record_rejects_an_offset_beyond_the_buffer` を足した 9 本 |
 | `declared_param_tests` の行 | 1 本 → `translated_params_are_pointers_followed_by_lengths` を足した 2 本 |
 
@@ -346,3 +349,5 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 | ---- | ---------- |
 | `the_kernel_receives_the_lengths_after_the_pointers` | カーネルが受け取った 2 つの長さをバッファに書き、`offset` が 0 のときと 0 でないときで「確保の長さ − `offset`」と一致する |
 | `a_kernel_without_the_lengths_is_not_launched` | 長さの仮引数を持たないカーネルを、宣言つきの作成は C2 で、宣言の無い作成の後は `submit` で断り、バッファは変わらない |
+| `a_dispatch_that_does_not_fit_the_source_is_rejected` | 大きさ・整列・スレッド数・共有メモリの合わない投入と、`@workgroup_size(4)` への簡易版の `dispatch` を記録の時点で断り、記録先を変えず、続く正しい投入は通る |
+| `the_simple_dispatch_runs_a_workgroup_size_of_one` | `@workgroup_size(1)` の WGSL から作ったパイプラインが、簡易版の `dispatch` で期待の値を書く |
