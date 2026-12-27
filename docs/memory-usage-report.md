@@ -42,7 +42,7 @@ Metal の一時資源の領域も、バッファごとではなく領域ごと�
 | 値 | 求め方 |
 | -- | ------ |
 | 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和 |
-| 使用中 | 全部の和から再利用の空きを引いた残り。手放しを待つ分と、0 で埋めている間の分を含む |
+| 使用中 | 全部の和から再利用の空きを引いた残り。手放しを待つ分と、0 で埋めている間の分を含む（GL は確保の呼び出しの中で埋め終える） |
 | 最大 | 全部の和の最大。再利用の一覧への出し入れでは変わらない。戻すと、いまの和になる |
 
 試験は同じファイルの `the_peak_follows_requested_lengths_until_reset` と、ブロックの全長で数えることを照らす `allocations_in_one_block_are_listed_and_summed`。
@@ -70,7 +70,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
 | CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | `Unsupported` | `Unsupported` |
 | Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | 上限は扱う。手放しは `Unsupported` | `Unsupported` |
-| GL | 空。バッファを確保しないので、量はどれも 0 | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
+| GL | 空（値を読む手段をつないでいない）。数えた量は、GL から消していないバッファの確保の長さの和で、再利用の空きは無い（[gl-buffer-create](gl-buffer-create.md)） | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
 
 Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。使用量は device の全部の資源の分なので、基盤が数えた量と合うとは限らない。
 
@@ -96,7 +96,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 
 ### 試験
 
-device に触らない試験は `crates/core/tests/device_resource_report.rs` の 2 本（`the_memory_report_follows_allocations_and_the_peak_resets`・`the_memory_limit_refuses_only_what_exceeds_it`）と、背後実装の単体の `heap_kinds_join_the_heap_flag_with_its_memory_types`（Vulkan）・`pool_ready_bytes_leave_out_the_zeroing_side`（CUDA）・`metal_heap_keeps_unknown_values_apart_from_zero`（Metal）。GL の値は `backend_gl::device` の `every_operation_is_unsupported_and_calls_no_gl_function` が照らす。
+device に触らない試験は `crates/core/tests/device_resource_report.rs` の 2 本（`the_memory_report_follows_allocations_and_the_peak_resets`・`the_memory_limit_refuses_only_what_exceeds_it`）と、背後実装の単体の `heap_kinds_join_the_heap_flag_with_its_memory_types`（Vulkan）・`pool_ready_bytes_leave_out_the_zeroing_side`（CUDA）・`metal_heap_keeps_unknown_values_apart_from_zero`（Metal）。GL の値は、模擬の GL を使う `backend_gl::device` の `a_buffer_is_allocated_zeroed_counted_and_deleted_once`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` が照らす。
 
 device の要る試験は、共通の本体 `crates/contract/src/resource_report_cases.rs` を、背後実装ごとの `resource_report_device_tests.rs` から呼ぶ。
 

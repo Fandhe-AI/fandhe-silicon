@@ -1,21 +1,24 @@
-//! GL の device を開くときに作る物と、落とすときの片付け（TASK-2607・TASK-2608 のポインタ）。
+//! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //!
-//! 開く処理も片付けも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
-//! 操作の口（メモリ・投入）は、どの操作にも `Unsupported` と答える。
+//! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
+//! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
+//!
+//! 錠の順は「context の順番 → バッファの表」。表の錠を持ったまま順番を待たない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+use std::collections::BTreeMap;
 use std::mem;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
 use fandhe_silicon_core::device::{
-    Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
+    __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::ErrorRouter;
@@ -24,16 +27,20 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
-    ResidencyPriority, ResidencySetHandle,
+    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
+    ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
+use super::buffer::{self, Plan, Target};
 use super::clear::{self, Dialect};
-use super::context::SharedContext;
+use super::context::{EnterError, Entered, SharedContext};
 use super::debug::Labels;
 use super::encoder::OpenEncoders;
-use super::gl::{Buffer, Current, Framebuffer, PixelAlignment, Program, VertexArray};
+use super::gl::{
+    Buffer, Current, Framebuffer, MissingFunction, PixelAlignment, Program, VertexArray,
+};
+use crate::resource_ledger::{BlockLedger, ResourceCounts};
 
 const BACKEND: BackendKind = BackendKind::Gl;
 
@@ -41,13 +48,27 @@ const BACKEND: BackendKind = BackendKind::Gl;
 const ZERO_BUFFER_SIZE: usize = 256 * 1024;
 
 const GL_NO_ERROR: u32 = 0;
+const GL_INVALID_OPERATION: u32 = 0x0502;
 const GL_OUT_OF_MEMORY: u32 = 0x0505;
+const GL_CONTEXT_LOST: u32 = 0x0507;
 
 /// 溜まったエラーを読む回数の上限。同じエラーを返し続けるドライバーでも止まる。
-const ERROR_READ_LIMIT: u32 = 16;
+const ERROR_READ_LIMIT: usize = 16;
 
 /// device の世代の源。
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// バッファの識別子の源。
+static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// `source` から値を 1 つ払い出す。尽きたら `None` で、源は動かさない。
+fn take_next(source: &AtomicU64) -> Option<u64> {
+    source
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+}
 
 fn unavailable(reason: impl Into<String>) -> ContractError {
     ContractError::DeviceUnavailable(reason.into())
@@ -58,6 +79,30 @@ fn unsupported(op: &'static str) -> ContractError {
         op,
         backend: BACKEND,
     }
+}
+
+/// GL のエラーの名前。知らない番号は 16 進の 4 桁。
+fn error_name(code: u32) -> String {
+    let name = match code {
+        0x0500 => "GL_INVALID_ENUM",
+        0x0501 => "GL_INVALID_VALUE",
+        0x0502 => "GL_INVALID_OPERATION",
+        0x0503 => "GL_STACK_OVERFLOW",
+        0x0504 => "GL_STACK_UNDERFLOW",
+        GL_OUT_OF_MEMORY => "GL_OUT_OF_MEMORY",
+        0x0506 => "GL_INVALID_FRAMEBUFFER_OPERATION",
+        GL_CONTEXT_LOST => "GL_CONTEXT_LOST",
+        _ => return format!("{code:#06X}"),
+    };
+    name.to_owned()
+}
+
+/// `read_errors` が読んだエラーが、device を使い続けられないことを示すか。上限まで読んでも無くならなかったときも含む。
+fn is_fatal(errors: &[u32]) -> bool {
+    errors.len() >= ERROR_READ_LIMIT
+        || errors
+            .iter()
+            .any(|code| matches!(*code, GL_OUT_OF_MEMORY | GL_CONTEXT_LOST))
 }
 
 /// GL を呼ぶ前に要求を照らす。プロファイル → 所有形態の順で、最初に当たったものを返す。
@@ -191,10 +236,36 @@ fn read_errors(gl: &Current<'_>) -> Vec<u32> {
         .collect()
 }
 
+/// 発行済みのバッファ 1 つ。
+struct LiveBuffer {
+    /// ハンドルに載せた世代。ロストで device の世代が変わっても、解放できるように控える。
+    generation: u64,
+    byte_len: u64,
+    name: Buffer,
+}
+
+/// バッファの表。
+#[derive(Default)]
+struct Buffers {
+    /// 発行済みのバッファ。鍵はハンドルの識別子で、台帳の番号と同じ。
+    live: BTreeMap<u64, LiveBuffer>,
+    /// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ。
+    doomed: Vec<(u64, Buffer)>,
+    blocks: BlockLedger,
+}
+
 /// GL の device。
 pub(super) struct GlDevice {
     objects: Objects,
-    generation: u64,
+    /// プロセスの中で重ならない device の識別子。
+    id: u64,
+    generation: AtomicU64,
+    /// ロストしたら値が入る。
+    lost: OnceLock<()>,
+    /// `glBufferStorage` を使うか。最初の確保で 1 回だけ拡張を読む。
+    buffer_storage: OnceLock<bool>,
+    buffers: Mutex<Buffers>,
+    counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
     ownership: DeviceOwnership,
@@ -220,11 +291,10 @@ impl GlDevice {
         request: DeviceRequest,
     ) -> Result<Self, ContractError> {
         check_request(&request)?;
-        let generation = NEXT_GENERATION
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                next.checked_add(1)
-            })
-            .map_err(|_| unavailable("device generation space is exhausted"))?;
+        let generation = take_next(&NEXT_GENERATION)
+            .ok_or_else(|| unavailable("device generation space is exhausted"))?;
+        let id = __backend_next_device_id()
+            .ok_or_else(|| unavailable("device id space is exhausted"))?;
         let gl = part.context.enter().map_err(unavailable)?;
         if part.context.is_out_of_memory() {
             return Err(unavailable("the GL context ran out of memory earlier"));
@@ -233,7 +303,12 @@ impl GlDevice {
         drop(gl);
         Ok(Self {
             objects,
-            generation,
+            id,
+            generation: AtomicU64::new(generation),
+            lost: OnceLock::new(),
+            buffer_storage: OnceLock::new(),
+            buffers: Mutex::default(),
+            counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
             adapter_name,
@@ -242,13 +317,175 @@ impl GlDevice {
             part,
         })
     }
+
+    /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
+    fn lock_buffers(&self) -> MutexGuard<'_, Buffers> {
+        self.buffers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// ロストへ移し、いまの世代を載せた `DeviceLost` を返す。世代を取り直すのは最初の 1 回だけ。
+    ///
+    /// ロストへ移すのはここだけ。世代の源が尽きていれば、世代は変えずに移す。
+    fn lose(&self) -> ContractError {
+        self.lost.get_or_init(|| {
+            if let Some(next) = take_next(&NEXT_GENERATION) {
+                self.generation.store(next, Ordering::Release);
+            }
+        });
+        ContractError::DeviceLost {
+            generation: self.generation(),
+        }
+    }
+
+    /// ロストの後なら `DeviceLost`。
+    fn check_not_lost(&self) -> Result<(), ContractError> {
+        if self.lost.get().is_some() {
+            return Err(self.lose());
+        }
+        Ok(())
+    }
+
+    /// 対応していない `Result` の操作の返し。ロストの後は `DeviceLost`。
+    fn refuse(&self, op: &'static str) -> ContractError {
+        self.check_not_lost()
+            .err()
+            .unwrap_or_else(|| unsupported(op))
+    }
+
+    /// `Result` の操作のために順番を取る。
+    ///
+    /// - 順番が来ないとき: `Timeout`。ロストにしない。
+    /// - 印を作れないとき・この context でメモリ不足を見ていたとき: ロストへ移して `DeviceLost`。
+    fn enter(&self) -> Result<Entered<'_>, ContractError> {
+        let context = &self.part.context;
+        let gl = context.try_enter().map_err(|error| match error {
+            EnterError::TimedOut(_) => ContractError::Timeout,
+            EnterError::NoMark(_) => self.lose(),
+        })?;
+        // 待っている間に、ほかのスレッドがロストにしたかもしれない。
+        self.check_not_lost()?;
+        if context.is_out_of_memory() {
+            return Err(self.lose());
+        }
+        Ok(gl)
+    }
+
+    /// `errors` を読んだ確保の失敗を、返す値にする。空は、名前を作れなかったのにエラーが無かったことを表す。
+    ///
+    /// メモリ不足（空のときを含む）は context にも控える。続けられないエラーならロストへ移す。
+    fn allocation_failure(&self, errors: &[u32]) -> ContractError {
+        if errors.is_empty() || errors.contains(&GL_OUT_OF_MEMORY) {
+            self.part.context.set_out_of_memory();
+        }
+        if errors.is_empty() || is_fatal(errors) {
+            return self.lose();
+        }
+        let names: Vec<String> = errors.iter().map(|code| error_name(*code)).collect();
+        ContractError::BackendFailure {
+            op: "allocate",
+            backend: BACKEND,
+            detail: names.join(", "),
+        }
+    }
+
+    /// `name` に `size` バイトを確保し、全部を 0 で埋める。エラーがあれば、読んだ値を返す。
+    ///
+    /// 確保しただけの中身は決まっていないので、開くときに作った 0 で埋めたバッファから分けて写す。
+    /// どちらの束縛も、同じ context の別の device が替えているかもしれないので、毎回やり直す。
+    fn fill_with_zeros(
+        &self,
+        gl: &Current<'_>,
+        plan: Plan,
+        name: &Buffer,
+        size: i32,
+    ) -> Result<(), Vec<u32>> {
+        const OPENED: &str = "an open device has its objects";
+        let vertex_array = self.objects.vertex_array.as_ref().expect(OPENED);
+        let zero_buffer = self.objects.zero_buffer.as_ref().expect(OPENED);
+
+        // `GL_ELEMENT_ARRAY_BUFFER` の束縛は、束縛中の vertex array object に入る。
+        gl.bind_vertex_array(vertex_array);
+        gl.bind_buffer(plan.target, Some(name));
+        // 方式は関数の有無を見て選んであるので、関数が無いとは答えない。答えたら、受けない呼び出しと同じ失敗にする。
+        gl.allocate_buffer(plan.target, size, plan.allocation)
+            .map_err(|MissingFunction| vec![GL_INVALID_OPERATION])?;
+        // メモリ不足の後の GL の状態は決まっていないので、写す前に読む。
+        check_errors(gl)?;
+
+        gl.bind_buffer(Target::CopyRead, Some(zero_buffer));
+        let chunk = i32::try_from(ZERO_BUFFER_SIZE).expect("the zero buffer size fits in i32");
+        let mut offset = 0;
+        while offset < size {
+            let len = chunk.min(size - offset);
+            gl.copy_to_buffer(plan.target, offset, len);
+            offset += len;
+        }
+        gl.bind_buffer(plan.target, None);
+        check_errors(gl)
+    }
+
+    /// 解放を受け付けたバッファを、GL から消す。順番を取っている間に呼ぶ。
+    fn delete_doomed(&self, gl: &Current<'_>) {
+        let mut buffers = self.lock_buffers();
+        let Buffers { doomed, blocks, .. } = &mut *buffers;
+        for (id, name) in doomed.drain(..) {
+            gl.delete_buffer(name);
+            blocks.record_returned(&self.counts, id);
+        }
+    }
+
+    /// `free` と `destroy` の本体。この device の表に無いハンドルでは何もしない。
+    ///
+    /// 投入も命令の記録もバッファを使わないので、GPU の完了は待たない。順番が取れなければ、次に順番を取った確保か解放か
+    /// device の片付けで消す。
+    fn release(&self, handle: &BufferHandle) {
+        {
+            let mut buffers = self.lock_buffers();
+            let id = handle.__backend_id();
+            let known = buffers.live.get(&id).is_some_and(|buffer| {
+                handle.__backend_device_id() == self.id
+                    && handle.__backend_generation() == buffer.generation
+            });
+            if !known {
+                return;
+            }
+            if let Some(buffer) = buffers.live.remove(&id) {
+                buffers.doomed.push((id, buffer.name));
+                self.counts.record_freed();
+            }
+        }
+        match self.part.context.try_enter() {
+            Ok(gl) => self.delete_doomed(&gl),
+            Err(EnterError::TimedOut(_)) => {}
+            Err(EnterError::NoMark(_)) => {
+                self.lose();
+            }
+        }
+    }
+}
+
+/// 溜まったエラーを読み切り、あれば返す。
+fn check_errors(gl: &Current<'_>) -> Result<(), Vec<u32>> {
+    let errors = read_errors(gl);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 impl Drop for GlDevice {
     fn drop(&mut self) {
         let objects = mem::take(&mut self.objects);
+        let buffers = mem::take(&mut *self.lock_buffers());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
+            for (_, name) in buffers.doomed {
+                gl.delete_buffer(name);
+            }
+            for buffer in buffers.live.into_values() {
+                gl.delete_buffer(buffer.name);
+            }
             objects.delete(&gl);
         }
     }
@@ -278,7 +515,7 @@ impl Device for GlDevice {
     }
 
     fn generation(&self) -> u64 {
-        self.generation
+        self.generation.load(Ordering::Acquire)
     }
 
     fn memory(&self) -> &dyn MemoryOps {
@@ -300,31 +537,94 @@ impl Device for GlDevice {
         &self.errors
     }
 
-    /// `allocate` が `Ok` を返さないので、作成と解放も下位の確保も 0。遅延解放の件数は `pending_release_count` と同じ `None`。
+    /// バッファの数え上げの写し。遅延解放の件数は `pending_release_count` と同じ。
     ///
     /// 開くときに作る 0 で埋めたバッファは、呼び出し元のバッファではないので数えない。
     fn internal_counters(&self) -> InternalCounters {
-        InternalCounters::new()
+        self.counts.snapshot(self.pending_release_count())
     }
 
-    /// 呼び出し元のバッファが無いので、割り当てもブロックも空。
+    /// 発行済みのバッファを割り当てに、GL から消していないバッファをブロックに載せる。
     fn allocator_report(&self) -> AllocatorReport {
-        AllocatorReport::default()
+        let buffers = self.lock_buffers();
+        let live = buffers.live.iter();
+        buffers
+            .blocks
+            .report(live.map(|(id, buffer)| (*id, buffer.byte_len)))
     }
 }
 
-/// バッファを確保できないので、この device の `BufferHandle` は無い。
 impl MemoryOps for GlDevice {
-    fn allocate(&self, _: u64, _: BufferUsage) -> Result<BufferHandle, ContractError> {
-        Err(unsupported("allocate"))
+    /// 全部のバイトが 0 のバッファを確保する。用途の値では断らない。
+    ///
+    /// - 長さ 0 と `i32` に収まらない長さは `InvalidArgument`、順番が来なければ `Timeout`。どちらも GL を呼ばない。
+    /// - 名前を作れてエラーも無いときだけ `Ok`。確保の前から溜まっていたエラーは、context に取っておく。
+    /// - GL のメモリ不足・context のロスト・読み切れないエラー・名前もエラーも無いときは `DeviceLost` で、以後は使えない。
+    /// - 確保を始めた後のほかのエラーは、作った物を消して `BackendFailure`。device は使い続けられる。
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        self.check_not_lost()?;
+        if byte_len == 0 {
+            return Err(ContractError::InvalidArgument(
+                "allocation length must not be zero".to_owned(),
+            ));
+        }
+        let size = buffer::gl_size(byte_len).ok_or_else(|| {
+            ContractError::InvalidArgument(format!(
+                "allocation size ({byte_len}) exceeds the GL buffer size limit ({})",
+                i32::MAX
+            ))
+        })?;
+        let id = take_next(&NEXT_BUFFER_ID).ok_or_else(|| ContractError::BackendFailure {
+            op: "allocate",
+            backend: BACKEND,
+            detail: "buffer id space is exhausted".to_owned(),
+        })?;
+
+        let gl = self.enter()?;
+        self.delete_doomed(&gl);
+        let storage = *self.buffer_storage.get_or_init(|| {
+            gl.has_buffer_storage() && buffer::storage_offered(gl.extensions().as_deref())
+        });
+        // 用途は coherent を求めないので、断られない。
+        let plan = buffer::choose(usage, storage, false).ok_or_else(|| unsupported("allocate"))?;
+
+        let earlier = read_errors(&gl);
+        if is_fatal(&earlier) {
+            return Err(self.allocation_failure(&earlier));
+        }
+        self.part.context.keep_errors(&earlier);
+
+        let Some(name) = gl.create_buffer() else {
+            return Err(self.allocation_failure(&read_errors(&gl)));
+        };
+        if let Err(errors) = self.fill_with_zeros(&gl, plan, &name, size) {
+            gl.delete_buffer(name);
+            return Err(self.allocation_failure(&errors));
+        }
+
+        let generation = self.generation();
+        let mut buffers = self.lock_buffers();
+        buffers
+            .blocks
+            .record_new(&self.counts, id, byte_len, byte_len);
+        let live = LiveBuffer {
+            generation,
+            byte_len,
+            name,
+        };
+        buffers.live.insert(id, live);
+        self.counts.record_allocated();
+        Ok(BufferHandle::__backend_new(
+            generation, id, self.id, byte_len, usage,
+        ))
     }
 
     fn allocate_transient(&self, _: u64, _: BufferUsage) -> Result<BufferHandle, ContractError> {
-        Err(unsupported("allocate_transient"))
+        Err(self.refuse("allocate_transient"))
     }
 
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
-        Err(unsupported("upload"))
+        Err(self.refuse("upload"))
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -334,7 +634,7 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: u64,
     ) -> Result<Vec<u8>, ContractError> {
-        Err(unsupported("download_blocking"))
+        Err(self.refuse("download_blocking"))
     }
 
     fn download_async(
@@ -344,12 +644,21 @@ impl MemoryOps for GlDevice {
         _: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
-        callback(Err(unsupported("download_async")));
+        callback(Err(self.refuse("download_async")));
     }
 
-    fn free(&self, _: BufferHandle) {}
+    fn free(&self, buffer: BufferHandle) {
+        self.release(&buffer);
+    }
 
-    fn destroy(&self, _: BufferHandle) {}
+    fn destroy(&self, buffer: BufferHandle) {
+        self.release(&buffer);
+    }
+
+    /// 解放を受け付けて、順番が来ずに GL から消していないバッファの数。
+    fn pending_release_count(&self) -> Option<u64> {
+        u64::try_from(self.lock_buffers().doomed.len()).ok()
+    }
 
     fn copy_buffer_to_buffer(
         &self,
@@ -360,7 +669,7 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("copy_buffer_to_buffer"))
+        Err(self.refuse("copy_buffer_to_buffer"))
     }
 
     fn clear_buffer(
@@ -370,11 +679,11 @@ impl MemoryOps for GlDevice {
         _: u64,
         _: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("clear_buffer"))
+        Err(self.refuse("clear_buffer"))
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
-        Err(unsupported("create_residency_set"))
+        Err(self.refuse("create_residency_set"))
     }
 
     fn residency_set_add(
@@ -382,7 +691,7 @@ impl MemoryOps for GlDevice {
         _: &ResidencySetHandle,
         _: &BufferHandle,
     ) -> Result<(), ContractError> {
-        Err(unsupported("residency_set_add"))
+        Err(self.refuse("residency_set_add"))
     }
 
     fn residency_set_remove(
@@ -390,11 +699,11 @@ impl MemoryOps for GlDevice {
         _: &ResidencySetHandle,
         _: &BufferHandle,
     ) -> Result<(), ContractError> {
-        Err(unsupported("residency_set_remove"))
+        Err(self.refuse("residency_set_remove"))
     }
 
     fn residency_set_commit(&self, _: &ResidencySetHandle) -> Result<(), ContractError> {
-        Err(unsupported("residency_set_commit"))
+        Err(self.refuse("residency_set_commit"))
     }
 
     fn release_residency_set(&self, _: ResidencySetHandle) {}
@@ -404,28 +713,32 @@ impl MemoryOps for GlDevice {
         _: &BufferHandle,
         _: ResidencyPriority,
     ) -> Result<(), ContractError> {
-        Err(unsupported("set_residency_priority"))
+        Err(self.refuse("set_residency_priority"))
     }
 
     fn set_residency_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
-        Err(unsupported("set_residency_limit"))
+        Err(self.refuse("set_residency_limit"))
     }
 
-    /// バッファを確保しないので、量はどれも 0。heap の一覧は空。
+    /// heap の一覧は空。数えた量は、GL から消していないバッファの確保の長さの和で、再利用の空きは無い。
+    /// ロストの後も同じ値を返す。
     fn memory_report(&self) -> MemoryReport {
-        MemoryReport::new(Vec::new(), HeldMemory::default(), LIMITS.max_buffer_bytes)
+        let held = self.lock_buffers().blocks.held_memory(0);
+        MemoryReport::new(Vec::new(), held, LIMITS.max_buffer_bytes)
     }
 
-    fn reset_peak_memory(&self) {}
+    fn reset_peak_memory(&self) {
+        self.lock_buffers().blocks.reset_peak();
+    }
 
     /// 上限を扱わない。
     fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
-        Err(unsupported("set_memory_limit"))
+        Err(self.refuse("set_memory_limit"))
     }
 
     /// 手放しを扱わない。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
-        Err(unsupported("release_cached_memory"))
+        Err(self.refuse("release_cached_memory"))
     }
 
     /// 出来事を受けない。
@@ -449,7 +762,7 @@ impl CommandQueue for GlDevice {
         _: CommandEncoder,
         _: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(unsupported("submit"))
+        Err(self.refuse("submit"))
     }
 
     fn submit_many(
@@ -458,7 +771,7 @@ impl CommandQueue for GlDevice {
         _: &[SubmitToken],
         _: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(unsupported("submit_many"))
+        Err(self.refuse("submit_many"))
     }
 
     fn submit_with_residency_sets(
@@ -471,7 +784,7 @@ impl CommandQueue for GlDevice {
         if residency_sets.is_empty() {
             return self.submit_many(commands, after, wait);
         }
-        Err(unsupported("submit_with_residency_sets"))
+        Err(self.refuse("submit_with_residency_sets"))
     }
 
     fn poll(&self, _: SubmitToken) -> CompletionState {
@@ -488,7 +801,7 @@ impl CommandQueue for GlDevice {
         _: SubmitToken,
         _: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        Err(unsupported("wait_blocking"))
+        Err(self.refuse("wait_blocking"))
     }
 
     fn dispatch_ex(
@@ -501,7 +814,7 @@ impl CommandQueue for GlDevice {
         _: [u32; 3],
         _: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        Err(unsupported("dispatch_ex"))
+        Err(self.refuse("dispatch_ex"))
     }
 
     fn max_buffer_bytes(&self) -> u64 {
@@ -514,16 +827,17 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use fandhe_silicon_core::allocator_report::ResourceKind;
+    use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
     use fandhe_silicon_core::device::NativeDeviceHandle;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::memory::HeldMemory;
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
     use super::super::debug::DebugChoice;
     use super::super::encoder::Command;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
-    use super::super::values::SAMPLE;
+    use super::super::values::{GlValues, SAMPLE};
     use super::*;
 
     const MAKE_CURRENT: Call = Call::Egl(EglCall::MakeCurrent);
@@ -617,10 +931,21 @@ mod tests {
 
     impl Fixture {
         fn new(simulation: Simulation) -> Self {
-            let source = Arc::new(SimulatedMarks {
-                simulation,
-                values: SAMPLE.gl,
-            });
+            Self::with_values(simulation, SAMPLE.gl)
+        }
+
+        /// `glBufferStorage` の拡張を持つ context にする。
+        fn storing(simulation: Simulation) -> Self {
+            let extensions = &["GL_A", "GL_EXT_buffer_storage"];
+            let values = GlValues {
+                extensions,
+                ..SAMPLE.gl
+            };
+            Self::with_values(simulation, values)
+        }
+
+        fn with_values(simulation: Simulation, values: GlValues) -> Self {
+            let source = Arc::new(SimulatedMarks { simulation, values });
             let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
                 context: context.with_limit(Duration::from_millis(20)),
@@ -661,6 +986,11 @@ mod tests {
 
         fn open(&self) -> Result<GlDevice, ContractError> {
             self.open_with(Profile::ComputeOnly, DeviceOwnership::ProductIndependent)
+        }
+
+        /// 同じ context に device を 2 つ開く。
+        fn open_twice(&self) -> [GlDevice; 2] {
+            [self.open().unwrap(), self.open().unwrap()]
         }
 
         /// 開くのに失敗することを照らし、その間の呼び出しが `expected` と同じことを見る。
@@ -1045,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn every_operation_is_unsupported_and_calls_no_gl_function() {
+    fn every_other_operation_is_unsupported_and_calls_no_gl_function() {
         let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
         let device = fixture.open().unwrap();
         let ((), calls) = fixture
@@ -1055,7 +1385,7 @@ mod tests {
         assert_calls(&calls, &[]);
     }
 
-    /// どの操作も `Unsupported` を返し、callback はその場で 1 回だけ呼ばれることを見る。
+    /// 確保の後のどの操作も `Unsupported` を返し、callback はその場で 1 回だけ呼ばれることを見る。
     fn check_operations(device: &GlDevice) {
         let buffer = || BufferHandle::__backend_new(1, 1, 1, 4, BufferUsage::DOWNLOAD);
         let token = SubmitToken::__backend_new(1, 1, 1);
@@ -1067,7 +1397,6 @@ mod tests {
         assert_ne!(encoder.__backend_id(), 0);
 
         let results = [
-            (memory.allocate(4, BufferUsage::UPLOAD).err(), "allocate"),
             (
                 memory.allocate_transient(4, BufferUsage::UPLOAD).err(),
                 "allocate_transient",
@@ -1161,19 +1490,7 @@ mod tests {
         memory.release_residency_set(set());
 
         // 上の操作のどれも数えられていない。
-        let counters = device.internal_counters();
-        let core = counters.core(ResourceKind::Buffer);
-        assert_eq!((core.created(), core.released()), (0, 0));
-        assert_eq!(core.pending_release(), memory.pending_release_count());
-        let backend = counters.backend(ResourceKind::Buffer);
-        assert_eq!(
-            (backend.lower_allocations(), backend.lower_releases()),
-            (0, 0)
-        );
-        assert_eq!(backend.held_bytes(), 0);
-        assert_eq!(counters.naming_failures(), 0);
-        let report = device.allocator_report();
-        assert!(report.allocations().is_empty() && report.blocks().is_empty());
+        assert_counts(device, [0; 6], &[], &[]);
         memory.reset_peak_memory();
         let report = memory.memory_report();
         assert!(report.heaps().is_empty());
@@ -1187,5 +1504,611 @@ mod tests {
         assert!(device.compute().is_none());
         assert!(device.textures().is_none());
         assert!(device.query_sets().is_none());
+    }
+
+    const BIND_BUFFER: Call = Call::Gl(GlCall::BindBuffer);
+    const BUFFER_DATA: Call = Call::Gl(GlCall::BufferData);
+    const BUFFER_STORAGE: Call = Call::Gl(GlCall::BufferStorage);
+    const COPY_BUFFER: Call = Call::Gl(GlCall::CopyBufferSubData);
+    const DELETE_BUFFERS: Call = Call::Gl(GlCall::DeleteBuffers);
+    const BIND_ARRAY: Row<'_> = Row::passes(Call::Gl(GlCall::BindVertexArray), "11");
+    const BIND_ZEROS: Row<'_> = Row::passes(BIND_BUFFER, "0x8F36 22");
+    /// 最初の確保だけが、拡張を読む。`SAMPLE` は 2 つ持つ。
+    const READ_EXTENSIONS: [Row<'_>; 3] = [
+        Row::passes(Call::Gl(GlCall::GetIntegerv), "0x821D"),
+        Row::passes(Call::Gl(GlCall::GetStringi), "0"),
+        Row::passes(Call::Gl(GlCall::GetStringi), "1"),
+    ];
+    /// 名前 61 で 4 バイトを確保し、写す前のエラーを読むまでの呼び出し。
+    const MADE: [Row<'_>; 6] = [
+        READ_ERROR,
+        Row::passes(GEN_BUFFERS, ""),
+        BIND_ARRAY,
+        Row::passes(BIND_BUFFER, "0x8892 61"),
+        Row::passes(BUFFER_DATA, "0x8892 size=4 undefined usage=0x88E8"),
+        READ_ERROR,
+    ];
+    /// `MADE` の後の、0 を写して束縛を解き、エラーを読むまでの呼び出し。
+    const ZEROED: [Row<'_>; 4] = [
+        BIND_ZEROS,
+        Row::passes(COPY_BUFFER, "0x8F36 -> 0x8892 offset=0 size=4"),
+        Row::passes(BIND_BUFFER, "0x8892 0"),
+        READ_ERROR,
+    ];
+    const DELETE_61: Row<'_> = Row::passes(DELETE_BUFFERS, "61");
+    const PLAIN: BufferUsage = BufferUsage::STORAGE;
+
+    /// 計数器を（作成, 解放, 遅延解放, 下位の確保, 下位の解放, 保持中の大きさ）の順で、報告を（割り当ての大きさ, ブロックの番号）と
+    /// （ブロックの大きさ, 使用中）で照らす。
+    #[track_caller]
+    fn assert_counts(
+        device: &GlDevice,
+        totals: [u64; 6],
+        allocations: &[(u64, usize)],
+        blocks: &[(u64, u64)],
+    ) {
+        let counters = device.internal_counters();
+        let core = counters.core(ResourceKind::Buffer);
+        let backend = counters.backend(ResourceKind::Buffer);
+        let pending = core.pending_release();
+        assert_eq!(pending, device.pending_release_count());
+        let read = [
+            core.created(),
+            core.released(),
+            pending.unwrap(),
+            backend.lower_allocations(),
+            backend.lower_releases(),
+            backend.held_bytes(),
+        ];
+        assert_eq!(read, totals);
+        assert_eq!(counters.naming_failures(), 0);
+        let report = device.allocator_report();
+        assert_eq!(check_allocator_report(&report), Ok(()));
+        let listed = report.allocations().iter();
+        let listed: Vec<_> = listed.map(|a| (a.size(), a.block())).collect();
+        assert_eq!(listed, allocations);
+        let listed: Vec<_> = report
+            .blocks()
+            .iter()
+            .map(|b| (b.size(), b.used()))
+            .collect();
+        assert_eq!(listed, blocks);
+    }
+
+    /// メモリの報告の、数えた量を照らす。
+    fn assert_held(device: &GlDevice, in_use: u64, peak: u64) {
+        let report = device.memory_report();
+        assert!(report.heaps().is_empty());
+        let held = report.held();
+        assert_eq!((held.in_use_bytes(), held.peak_bytes()), (in_use, peak));
+        assert_eq!((held.cached_bytes(), held.limit()), (0, None));
+    }
+
+    fn lost(device: &GlDevice) -> ContractError {
+        ContractError::DeviceLost {
+            generation: device.generation(),
+        }
+    }
+
+    /// 名前 61・62… と、エラーの無い `count` 回の確保の値を足す。開くときの 1 回も含む。
+    fn allocating(count: u64) -> Simulation {
+        let names: Vec<u64> = (61..61 + count).collect();
+        named(1)
+            .answering(GEN_BUFFERS, &names)
+            .answering(GET_ERROR, &vec![0; usize::try_from(1 + 3 * count).unwrap()])
+    }
+
+    // GL-174・GL-176・GL-181、MEM-2
+    #[test]
+    fn a_buffer_is_allocated_zeroed_counted_and_deleted_once() {
+        for destroy in [false, true] {
+            let fixture = Fixture::new(allocating(2));
+            let simulation = &fixture.source.simulation;
+            let device = fixture.open().unwrap();
+            assert_counts(&device, [0; 6], &[], &[]);
+
+            let (first, calls) = simulation.during(|| device.allocate(4, PLAIN).unwrap());
+            let expected = [&[MARK][..], &READ_EXTENSIONS, &MADE, &ZEROED].concat();
+            assert_calls(&calls, &expected);
+            assert_eq!((first.size(), first.usage()), (4, PLAIN));
+            assert_counts(&device, [1, 0, 0, 1, 0, 4], &[(4, 0)], &[(4, 4)]);
+
+            // 2 回目は拡張を読まない。INDEX の用途は、束縛・確保・写しの全部が別の target になる。
+            let usage = BufferUsage::INDEX | BufferUsage::MAP_READ;
+            let (second, calls) = simulation.during(|| device.allocate(7, usage).unwrap());
+            let expected = [
+                MARK,
+                READ_ERROR,
+                Row::passes(GEN_BUFFERS, ""),
+                BIND_ARRAY,
+                Row::passes(BIND_BUFFER, "0x8893 62"),
+                Row::passes(BUFFER_DATA, "0x8893 size=7 undefined usage=0x88E1"),
+                READ_ERROR,
+                BIND_ZEROS,
+                Row::passes(COPY_BUFFER, "0x8F36 -> 0x8893 offset=0 size=7"),
+                Row::passes(BIND_BUFFER, "0x8893 0"),
+                READ_ERROR,
+            ];
+            assert_calls(&calls, &expected);
+            let live = &[(4, 0), (7, 1)];
+            assert_counts(&device, [2, 0, 0, 2, 0, 11], live, &[(4, 4), (7, 7)]);
+            assert_held(&device, 11, 11);
+
+            let release = |buffer| {
+                if destroy {
+                    device.destroy(buffer);
+                } else {
+                    device.free(buffer);
+                }
+            };
+            let ((), calls) = simulation.during(|| release(first));
+            assert_calls(&calls, &[MARK, DELETE_61]);
+            assert_counts(&device, [2, 1, 0, 2, 1, 7], &[(7, 0)], &[(7, 7)]);
+            assert_held(&device, 7, 11);
+            device.reset_peak_memory();
+            assert_held(&device, 7, 7);
+            release(second);
+            assert_counts(&device, [2, 2, 0, 2, 2, 0], &[], &[]);
+            assert_held(&device, 0, 7);
+
+            let ((), calls) = simulation.during(|| drop(device));
+            assert_calls(&calls, &[&[MARK][..], &DELETED].concat());
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-175・GL-188
+    #[test]
+    fn the_storage_function_is_used_with_the_extension() {
+        let fixture = Fixture::storing(allocating(1));
+        let device = fixture.open().unwrap();
+        let usage = BufferUsage::MAP_WRITE | BufferUsage::QUERY_RESOLVE;
+        let (buffer, calls) = fixture
+            .source
+            .simulation
+            .during(|| device.allocate(4, usage));
+        assert!(buffer.is_ok());
+        let stored = "0x8892 size=4 undefined flags=0x0142";
+        let mut made = MADE;
+        made[4] = Row::passes(BUFFER_STORAGE, stored);
+        let expected = [&[MARK][..], &READ_EXTENSIONS, &made, &ZEROED].concat();
+        assert_calls(&calls, &expected);
+        fixture.assert_all_used();
+    }
+
+    // MEM-2
+    #[test]
+    fn every_byte_is_copied_from_the_zero_buffer_in_pieces() {
+        const CHUNK: i64 = 262_144;
+        for size in [1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 5, 0x7FFF_FFFF] {
+            let fixture = Fixture::new(allocating(1));
+            let device = fixture.open().unwrap();
+            let len = u64::try_from(size).unwrap();
+            let (buffer, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(len, PLAIN));
+            assert!(buffer.is_ok());
+            let copies: Vec<&str> = calls
+                .iter()
+                .filter(|logged| logged.call == COPY_BUFFER)
+                .map(|logged| logged.args.as_str())
+                .collect();
+            let mut expected = vec![];
+            let mut offset = 0;
+            while offset < size {
+                let piece = CHUNK.min(size - offset);
+                expected.push(format!("0x8F36 -> 0x8892 offset={offset} size={piece}"));
+                offset += piece;
+            }
+            assert_eq!(copies, expected, "{size}");
+        }
+    }
+
+    // GL-177
+    #[test]
+    fn a_length_gl_cannot_hold_is_rejected_before_any_call() {
+        let fixture = Fixture::new(allocating(1));
+        let device = fixture.open().unwrap();
+        let ((), calls) = fixture.source.simulation.during(|| {
+            for len in [0, 0x8000_0000, 0x1_0000_0001, u64::MAX] {
+                let error = device.allocate(len, PLAIN).unwrap_err();
+                assert!(matches!(error, ContractError::InvalidArgument(_)), "{len}");
+            }
+        });
+        assert_calls(&calls, &[]);
+        assert_counts(&device, [0; 6], &[], &[]);
+        assert!(device.allocate(4, PLAIN).is_ok());
+    }
+
+    #[test]
+    fn earlier_errors_are_kept_and_do_not_fail_the_allocation() {
+        let simulation = named(1)
+            .answering(GEN_BUFFERS, &[61])
+            .answering(GET_ERROR, &[0, 0x0502, 0x0500, 0, 0, 0]);
+        let fixture = Fixture::new(simulation);
+        let device = fixture.open().unwrap();
+        assert!(device.allocate(4, PLAIN).is_ok());
+        fixture.assert_all_used();
+        // 投入は `Unsupported` を返すだけで、取り出さない。
+        let encoder = device.create_encoder();
+        assert_eq!(
+            device.submit(encoder, &[]).err(),
+            Some(unsupported("submit"))
+        );
+        let kept = fixture.part.context.take_kept_errors();
+        assert_eq!(kept, [0x0502, 0x0500]);
+    }
+
+    #[test]
+    fn a_fatal_earlier_error_makes_no_buffer_and_loses_the_device() {
+        let repeated = [0x0502; 16];
+        for (errors, out_of_memory) in [
+            (&[0x0502, 0x0505, 0][..], true),
+            (&[0x0507, 0], false),
+            (&repeated, false),
+        ] {
+            let fixture = Fixture::new(named(1).answering(GET_ERROR, &[&[0], errors].concat()));
+            let device = fixture.open().unwrap();
+            let before = device.generation();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(4, PLAIN));
+            assert_eq!(result.err(), Some(lost(&device)));
+            assert!(device.generation() > before);
+            let reads = vec![READ_ERROR; errors.len()];
+            assert_calls(&calls, &[&[MARK][..], &READ_EXTENSIONS, &reads].concat());
+            assert_eq!(fixture.part.context.is_out_of_memory(), out_of_memory);
+            assert_counts(&device, [0; 6], &[], &[]);
+            fixture.assert_all_used();
+        }
+    }
+
+    #[test]
+    fn a_later_error_deletes_the_buffer_and_is_named() {
+        for (errors, zeroed, detail) in [
+            (&[0x0501, 0][..], false, "GL_INVALID_VALUE"),
+            (&[0x0502, 0x1234, 0], false, "GL_INVALID_OPERATION, 0x1234"),
+            (&[0, 0x0500, 0], true, "GL_INVALID_ENUM"),
+        ] {
+            let answers = [&[0, 0], errors, &[0, 0, 0]].concat();
+            let simulation = named(1)
+                .answering(GEN_BUFFERS, &[61, 62])
+                .answering(GET_ERROR, &answers);
+            let fixture = Fixture::new(simulation);
+            let device = fixture.open().unwrap();
+            let before = device.generation();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(4, PLAIN));
+            let expected = ContractError::BackendFailure {
+                op: "allocate",
+                backend: BACKEND,
+                detail: detail.to_owned(),
+            };
+            assert_eq!(result.err(), Some(expected));
+            let mut rows = [&[MARK][..], &READ_EXTENSIONS, &MADE].concat();
+            if zeroed {
+                rows.extend(ZEROED);
+            }
+            // 1 つ目の読みは `MADE` か `ZEROED` の末尾の行。
+            let first = usize::from(zeroed);
+            rows.extend(vec![READ_ERROR; errors.len() - first - 1]);
+            rows.push(DELETE_61);
+            assert_calls(&calls, &rows);
+            assert_counts(&device, [0; 6], &[], &[]);
+            assert_eq!(fixture.part.context.take_kept_errors(), []);
+            // device は使い続けられる。
+            assert!(device.allocate(4, PLAIN).is_ok());
+            assert_eq!(device.generation(), before);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-178
+    #[test]
+    fn running_out_of_memory_deletes_the_buffer_and_loses_the_device() {
+        for (name, errors, kept) in [
+            // 名前を作れない。エラーが読めなくても、メモリ不足とみなす。
+            (0, &[0][..], false),
+            (0, &[0x0505, 0], false),
+            // 確保の後と、写した後。
+            (61, &[0x0505, 0], true),
+            (61, &[0x0501, 0x0505, 0], true),
+            (61, &[0, 0x0505, 0], true),
+        ] {
+            let simulation = named(2)
+                .answering(GEN_BUFFERS, &[name])
+                .answering(GET_ERROR, &[&[0, 0, 0], errors].concat());
+            let fixture = Fixture::new(simulation);
+            let [device, other] = fixture.open_twice();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(4, PLAIN));
+            assert_eq!(result.err(), Some(lost(&device)));
+            let deletions = calls.iter().filter(|l| l.call == DELETE_BUFFERS).count();
+            assert_eq!(deletions, usize::from(kept));
+            assert_counts(&device, [0; 6], &[], &[]);
+
+            // 同じ context では、別の device も確保せず、新しい device も開けない。
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| other.allocate(4, PLAIN));
+            assert_eq!(result.err(), Some(lost(&other)));
+            assert_calls(&calls, &[MARK]);
+            fixture.assert_fails(&[MARK]);
+            fixture.assert_all_used();
+        }
+    }
+
+    #[test]
+    fn a_fatal_later_error_deletes_the_buffer_and_loses_the_device() {
+        let repeated = [0x0502; 16];
+        let after_copy = [&[0][..], &repeated].concat();
+        for errors in [&[0x0507, 0][..], &[0, 0x0507, 0], &repeated, &after_copy] {
+            let simulation = named(1)
+                .answering(GEN_BUFFERS, &[61])
+                .answering(GET_ERROR, &[&[0, 0], errors].concat());
+            let fixture = Fixture::new(simulation);
+            let device = fixture.open().unwrap();
+            let before = device.generation();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.allocate(4, PLAIN));
+            assert_eq!(result.err(), Some(lost(&device)));
+            assert!(device.generation() > before);
+            let deletions = calls.iter().filter(|l| l.call == DELETE_BUFFERS).count();
+            assert_eq!(deletions, 1);
+            assert!(!fixture.part.context.is_out_of_memory());
+            assert_counts(&device, [0; 6], &[], &[]);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-178
+    #[test]
+    fn a_missing_name_with_another_error_is_that_error() {
+        let simulation = named(1)
+            .answering(GEN_BUFFERS, &[0])
+            .answering(GET_ERROR, &[0, 0, 0x0502, 0]);
+        let fixture = Fixture::new(simulation);
+        let device = fixture.open().unwrap();
+        let error = device.allocate(4, PLAIN).unwrap_err();
+        assert!(matches!(error, ContractError::BackendFailure { .. }));
+        assert!(!fixture.part.context.is_out_of_memory());
+        assert_counts(&device, [0; 6], &[], &[]);
+        fixture.assert_all_used();
+    }
+
+    // MEM-79・MEM-80
+    #[test]
+    fn releasing_a_handle_the_device_does_not_hold_changes_nothing() {
+        let simulation = named(2)
+            .answering(GEN_BUFFERS, &[61, 62])
+            .answering(GET_ERROR, &[0; 8]);
+        let fixture = Fixture::new(simulation);
+        let [device, other] = fixture.open_twice();
+        let buffer = device.allocate(4, PLAIN).unwrap();
+        let foreign = other.allocate(4, PLAIN).unwrap();
+        let (generation, id) = (buffer.__backend_generation(), buffer.__backend_id());
+        let forged =
+            |generation, id, owner| BufferHandle::__backend_new(generation, id, owner, 4, PLAIN);
+        let ((), calls) = fixture.source.simulation.during(|| {
+            device.free(foreign);
+            for release in [MemoryOps::free, MemoryOps::destroy] {
+                release(&device, forged(generation + 1, id, device.id));
+                release(&device, forged(generation, id, other.id));
+                release(&device, forged(generation, u64::MAX, device.id));
+            }
+        });
+        assert_calls(&calls, &[]);
+        assert_counts(&device, [1, 0, 0, 1, 0, 4], &[(4, 0)], &[(4, 4)]);
+
+        device.free(buffer);
+        let after = [1, 1, 0, 1, 1, 0];
+        assert_counts(&device, after, &[], &[]);
+        let again = forged(generation, id, device.id);
+        let ((), calls) = fixture.source.simulation.during(|| device.free(again));
+        assert_calls(&calls, &[]);
+        assert_counts(&device, after, &[], &[]);
+    }
+
+    #[test]
+    fn without_the_turn_an_allocation_times_out_and_a_release_waits_for_the_next_one() {
+        let fixture = Fixture::new(allocating(3));
+        let simulation = &fixture.source.simulation;
+        let device = fixture.open().unwrap();
+        let first = device.allocate(4, PLAIN).unwrap();
+        let second = device.allocate(8, PLAIN).unwrap();
+
+        let entered = fixture.part.context.enter().unwrap();
+        let ((), calls) = simulation.during(|| {
+            let error = device.allocate(4, PLAIN).unwrap_err();
+            assert_eq!(error, ContractError::Timeout);
+            device.free(first);
+        });
+        assert_calls(&calls, &[]);
+        let waiting = [(4, 0), (8, 8)];
+        assert_counts(&device, [2, 1, 1, 2, 0, 12], &[(8, 1)], &waiting);
+        drop(entered);
+
+        // 次に順番を取った確保が、先に消す。device はロストしていない。
+        let (third, calls) = simulation.during(|| device.allocate(4, PLAIN).unwrap());
+        assert_calls(&calls[..2], &[MARK, DELETE_61]);
+        let live = [(8, 0), (4, 1)];
+        assert_counts(&device, [3, 1, 0, 3, 1, 12], &live, &[(8, 8), (4, 4)]);
+
+        // 残した物は、次の解放でも、device を落とすときにも消える。
+        let entered = fixture.part.context.enter().unwrap();
+        device.destroy(second);
+        drop(entered);
+        let ((), calls) = simulation.during(|| device.free(third));
+        let deleted = |name| Row::passes(DELETE_BUFFERS, name);
+        assert_calls(&calls, &[MARK, deleted("62"), deleted("63")]);
+        assert_counts(&device, [3, 3, 0, 3, 3, 0], &[], &[]);
+    }
+
+    #[test]
+    fn dropping_the_device_deletes_every_buffer_that_is_left() {
+        let fixture = Fixture::new(allocating(2));
+        let simulation = &fixture.source.simulation;
+        let device = fixture.open().unwrap();
+        let first = device.allocate(4, PLAIN).unwrap();
+        let _second = device.allocate(4, PLAIN).unwrap();
+        let entered = fixture.part.context.enter().unwrap();
+        device.free(first);
+        drop(entered);
+        let ((), calls) = simulation.during(|| drop(device));
+        let buffers = [MARK, DELETE_61, Row::passes(DELETE_BUFFERS, "62")];
+        assert_calls(&calls, &[&buffers[..], &DELETED].concat());
+
+        // 順番が来なければ、呼ばずに残す。
+        let fixture = Fixture::new(allocating(1));
+        let device = fixture.open().unwrap();
+        let _buffer = device.allocate(4, PLAIN).unwrap();
+        let entered = fixture.part.context.enter().unwrap();
+        let ((), calls) = fixture.source.simulation.during(|| drop(device));
+        assert_calls(&calls, &[]);
+        drop(entered);
+    }
+
+    #[test]
+    fn a_missing_mark_loses_the_device_and_a_release_still_deletes_later() {
+        // 開く 1 回と確保 2 回の次の印だけが失敗する。
+        for by_release in [false, true] {
+            let simulation = allocating(2).failing(MAKE_CURRENT, When::Nth(4), 0x3009);
+            let fixture = Fixture::new(simulation);
+            let device = fixture.open().unwrap();
+            let first = device.allocate(4, PLAIN).unwrap();
+            let second = device.allocate(8, PLAIN).unwrap();
+            let before = device.generation();
+            let ((), calls) = fixture.source.simulation.during(|| {
+                if by_release {
+                    device.free(first);
+                } else {
+                    let error = device.allocate(4, PLAIN).unwrap_err();
+                    assert_eq!(error, lost(&device));
+                }
+            });
+            assert_calls(&calls, &[Row::fails(MAKE_CURRENT, "")]);
+            let now = device.generation();
+            assert!(now > before);
+
+            // ロストの後は、GL を呼ばずに `DeviceLost`。世代はもう変わらない。
+            let ((), calls) = fixture.source.simulation.during(|| {
+                let encoder = || device.create_encoder();
+                let expected = Some(ContractError::DeviceLost { generation: now });
+                assert_eq!(device.allocate(4, PLAIN).err(), expected);
+                assert_eq!(device.allocate(0, PLAIN).err(), expected);
+                assert_eq!(device.upload(&second, 0, &[0]).err(), expected);
+                assert_eq!(device.submit(encoder(), &[]).err(), expected);
+                let cleared = device.clear_buffer(&mut encoder(), &second, 0, 4);
+                assert_eq!(cleared.err(), expected);
+                let set = || ResidencySetHandle::__backend_new(1, 1, 1);
+                let priority = ResidencyPriority::new(0.5).unwrap();
+                let refused = [
+                    device.allocate_transient(4, PLAIN).err(),
+                    device.create_residency_set().err(),
+                    device.residency_set_add(&set(), &second).err(),
+                    device.residency_set_remove(&set(), &second).err(),
+                    device.residency_set_commit(&set()).err(),
+                    device.set_residency_priority(&second, priority).err(),
+                    device.set_residency_limit(None).err(),
+                    device.set_memory_limit(None).err(),
+                    device.release_cached_memory().err(),
+                    device
+                        .submit_with_residency_sets(vec![], &[], &[], &[&set()])
+                        .err(),
+                    device
+                        .copy_buffer_to_buffer(&mut encoder(), &second, 0, &second, 4, 4)
+                        .err(),
+                    device.submit_many(vec![encoder()], &[], &[]).err(),
+                    device
+                        .submit_with_residency_sets(vec![encoder()], &[], &[], &[])
+                        .err(),
+                    device
+                        .dispatch(
+                            &mut encoder(),
+                            &PipelineHandle::__backend_new(1, 1),
+                            &[],
+                            [1, 1, 1],
+                        )
+                        .err(),
+                    #[cfg(feature = "native-blocking-wait")]
+                    device.download_blocking(&second, 0, 4).err(),
+                    #[cfg(feature = "native-blocking-wait")]
+                    device
+                        .wait_blocking(SubmitToken::__backend_new(1, 1, 1), None)
+                        .err(),
+                ];
+                for error in refused {
+                    assert_eq!(error, expected);
+                }
+                let read = Arc::new(Mutex::new(vec![]));
+                let sink = Arc::clone(&read);
+                let callback = move |result| sink.lock().unwrap().push(result);
+                device.download_async(&second, 0, 4, Box::new(callback));
+                let lost_read = Err(ContractError::DeviceLost { generation: now });
+                assert_eq!(*read.lock().unwrap(), [lost_read]);
+                // 出来事を受けない device なので、ロストの後も `Unsupported`。
+                let events = device.take_memory_events().err();
+                assert_eq!(events, Some(unsupported("take_memory_events")));
+                // 解放を受け付けて消せていないバッファも、数えた量に残る。
+                assert_held(&device, 12, 12);
+                let token = SubmitToken::__backend_new(1, 1, 1);
+                assert_eq!(device.poll(token), CompletionState::Lost);
+            });
+            assert_calls(&calls, &[]);
+
+            // ロストの前の世代のハンドルも解放できる。
+            let ((), calls) = fixture.source.simulation.during(|| device.free(second));
+            let mut expected = vec![MARK];
+            if by_release {
+                expected.push(DELETE_61);
+            }
+            expected.push(Row::passes(DELETE_BUFFERS, "62"));
+            assert_calls(&calls, &expected);
+            assert_eq!(device.generation(), now);
+        }
+    }
+
+    /// 命令はバッファを使わないので、記録中の記録先があっても、解放はすぐに消してよい。
+    #[test]
+    fn no_command_can_hold_a_buffer() {
+        let fixture = Fixture::new(allocating(2));
+        let device = fixture.open().unwrap();
+        let first = device.allocate(4, PLAIN).unwrap();
+        let second = device.allocate(4, PLAIN).unwrap();
+        let mut encoder = device.create_encoder();
+        let copied = device.copy_buffer_to_buffer(&mut encoder, &first, 0, &second, 0, 4);
+        assert_eq!(copied.err(), Some(unsupported("copy_buffer_to_buffer")));
+        let cleared = device.clear_buffer(&mut encoder, &first, 0, 4);
+        assert_eq!(cleared.err(), Some(unsupported("clear_buffer")));
+        let recorded = device.encoders.finish(&[encoder.__backend_id()]);
+        assert_eq!(recorded, Ok(vec![vec![]]));
+        let ((), calls) = fixture.source.simulation.during(|| device.free(first));
+        assert_calls(&calls, &[MARK, DELETE_61]);
+    }
+
+    #[test]
+    fn known_errors_have_their_gl_names() {
+        for (code, name) in [
+            (0x0500, "GL_INVALID_ENUM"),
+            (0x0501, "GL_INVALID_VALUE"),
+            (0x0502, "GL_INVALID_OPERATION"),
+            (0x0503, "GL_STACK_OVERFLOW"),
+            (0x0504, "GL_STACK_UNDERFLOW"),
+            (0x0505, "GL_OUT_OF_MEMORY"),
+            (0x0506, "GL_INVALID_FRAMEBUFFER_OPERATION"),
+            (0x0507, "GL_CONTEXT_LOST"),
+            (0x0508, "0x0508"),
+        ] {
+            assert_eq!(error_name(code), name);
+        }
     }
 }
