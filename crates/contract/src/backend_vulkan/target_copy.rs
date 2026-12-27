@@ -219,9 +219,11 @@ impl TargetCopies<'_> {
     }
 
     /// 投入が通った後に、描画先へ番号を付け、中間のバッファを投入が終わるまで持つ列へ移す。投入と同じ錠の中で呼ぶ。
-    pub(super) fn commit(mut self, buffers: &mut Buffers, sequence: u64) {
+    pub(super) fn commit(mut self, buffers: &mut Buffers, sequence: u64, state: &QueueState) {
         for id in &self.copied {
-            buffers.targets.mark_submitted(*id, sequence);
+            buffers
+                .targets
+                .mark_submitted(*id, sequence, |used| state.submissions.is_unfinished(used));
         }
         for (id, _) in &self.fills {
             buffers.targets.mark_written(*id, sequence);
