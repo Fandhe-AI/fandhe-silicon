@@ -188,7 +188,7 @@ pub(crate) const REJECTED_STAGES: [(&str, &str); 3] = [
     ("shade", "entry point is a fragment stage, not compute"),
 ];
 
-/// 束縛した範囲の外の添字で読み書きする。番号 2 の 1 組が、番号 0 と番号 1 の配列の添字。
+/// 束縛した範囲の外の添字で読み書きする。番号 2 の 1 組の `.x` が番号 0 と番号 1 の配列の添字で、`.y` が番号 3 の `list.rows` の添字。
 /// 番号 0 は読みだけ、1 は書きだけ、3 は配列の前に欄がある構造体の読み書きで、4 が読めた値。
 pub(crate) const OUTSIDE_ELEMENTS: Computation = Computation {
     entry_point: "outside_elements",
@@ -277,7 +277,7 @@ fn outside_loops() {
 ",
 };
 
-/// 束縛の前と、束縛しないバッファに置く語。計算の入力と参照には現れない。
+/// 束縛の前後と、束縛しないバッファに置く語。計算の入力と参照には現れない。
 #[cfg(feature = "test-support")]
 pub(crate) const MARK: u32 = 0x4b4b_4b4b;
 
@@ -303,7 +303,7 @@ pub(crate) mod cases {
     /// 投入 1 回分。
     pub(crate) struct Case {
         pub(crate) computation: &'static Computation,
-        /// 番号 0 から順の、投入の前のバッファの中身。出力は 0。
+        /// 番号 0 から順の、投入の前のバッファの中身。出力の初めの値は投入ごとに決め、0 とは限らない。
         pub(crate) buffers: Vec<Vec<u32>>,
         pub(crate) groups: [u32; 3],
         pub(crate) threads: [u32; 3],
