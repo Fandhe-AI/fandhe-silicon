@@ -87,7 +87,6 @@ mod shader_arith;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 #[cfg(feature = "graphics")]
-#[cfg_attr(not(test), allow(dead_code))]
 mod target_copy;
 mod texture;
 
@@ -1425,9 +1424,9 @@ impl RawBuffer {
 /// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-    // 呼び出し側は、コピー・クリアで最後に使った投入が投入済みの表から外れたバッファ（`free` の保留と回収）、どの投入も
-    // 使っていないバッファ、または `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理は
-    // この資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
+    // 呼び出し側は、コピー・クリアで最後に使った投入が投入済みの表から外れたバッファ（`free` の保留と回収。描画先からの写しの
+    // 中間のバッファの回収も同じ）、どの投入も使っていないバッファ（投入が通る前に落ちた写しの中間のバッファを含む）、または
+    // `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理はこの資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
         device.destroy_buffer(buffer, None);
         if let Some(memory) = memory {
@@ -1523,6 +1522,9 @@ struct Buffers {
     pool: ReusePool<RawBuffer>,
     /// 表から外したが、最後に使った投入が終わっていないバッファ。
     pending: PendingReleases<BufferEntry>,
+    /// 描画先からの写しが使う中間のバッファ。使う投入が終わるまで持つ。ハンドルは無く、`pending_release_count` と確保の台帳には数えない。
+    #[cfg(feature = "graphics")]
+    staging: PendingReleases<RawBuffer>,
     /// 描画先の表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     #[cfg(feature = "graphics")]
     targets: graphics::TargetTable,
@@ -1537,12 +1539,14 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先（解放を保留したものを含む）が 1 つずつ持つ。
+    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先（解放を保留したものを含む）・中間のバッファが 1 つずつ持つ。
     /// 再利用の一覧は含まない。
     fn in_use_allocations(&self) -> usize {
         let buffers = self.map.len().saturating_add(self.pending.len());
         #[cfg(feature = "graphics")]
-        let buffers = buffers.saturating_add(self.targets.allocations());
+        let buffers = buffers
+            .saturating_add(self.targets.allocations())
+            .saturating_add(self.staging.len());
         buffers.saturating_add(self.textures.len())
     }
 
@@ -1639,6 +1643,9 @@ enum TransferRecord {
     Resolve(query::ResolveRecord),
     /// compute の dispatch 1 件。`dispatch_ex` が照らしの後に積む。
     Dispatch(dispatch::DispatchRecord),
+    /// 描画先からバッファへの写し。`copy_target_to_buffer` が照らしの後に積む。
+    #[cfg(feature = "graphics")]
+    TargetCopy(target_copy::TargetCopyRecord),
 }
 
 impl TransferRecord {
@@ -1654,6 +1661,8 @@ impl TransferRecord {
                 .iter()
                 .map(|&(_, buffer, _)| buffer)
                 .collect(),
+            #[cfg(feature = "graphics")]
+            TransferRecord::TargetCopy(record) => vec![record.dst],
         }
     }
 
@@ -1860,6 +1869,12 @@ enum TransferJob<'a> {
         record: &'a dispatch::DispatchRecord,
         target: Option<dispatch::DispatchTarget>,
     },
+    /// 描画先からバッファへの写し。`source` が無い件は命令の列にできない。
+    #[cfg(feature = "graphics")]
+    TargetCopy {
+        record: target_copy::TargetCopyRecord,
+        source: Option<target_copy::TargetCopySource>,
+    },
 }
 
 impl TransferJob<'_> {
@@ -1875,6 +1890,8 @@ impl TransferJob<'_> {
                 .iter()
                 .map(|(_, buffer, _)| buffer.buffer_id)
                 .collect(),
+            #[cfg(feature = "graphics")]
+            TransferJob::TargetCopy { record, .. } => vec![record.dst.buffer_id],
         }
     }
 }
@@ -1895,7 +1912,7 @@ fn check_recorded_range(offset: u64, size: u64, len: u64) -> Result<(), Contract
 /// `lookup` は識別子から（払い出しの世代, 長さ）を引く。先に全記録先の全記録の全バッファを並びの順に見て、表に無い・
 /// 表の世代が記録の世代と違う・記録の世代が今の世代と違うものがあれば、範囲を見ずに、最初に当たった記録の
 /// `InvalidArgument`（dispatch の束縛は slot を含む文）。通れば各記録の範囲と dispatch の `offset` を表の長さで照らし直す。
-/// 記録先の分け方と並びはそのまま保つ。dispatch の件の `target` は `None`。
+/// 記録先の分け方と並びはそのまま保つ。dispatch の件の `target` と、描画先からの写しの件の `source` は `None`。
 fn plan_transfers(
     groups: &[Vec<TransferRecord>],
     lookup: impl Fn(u64) -> Option<(u64, u64)>,
@@ -1996,6 +2013,15 @@ fn plan_transfers(
                             dst_offset: record.dst_offset,
                         })
                     }
+                    #[cfg(feature = "graphics")]
+                    TransferRecord::TargetCopy(record) => {
+                        let len = length_of(record.dst.buffer_id)?;
+                        check_recorded_range(record.dst_offset, record.byte_len, len)?;
+                        Ok(TransferJob::TargetCopy {
+                            record,
+                            source: None,
+                        })
+                    }
                 })
                 .collect()
         })
@@ -2045,6 +2071,13 @@ enum TransferCommand<B> {
         constants: dispatch::DispatchConstants,
         dims: [u32; 3],
     },
+    /// `vkCmdCopyImageToBuffer` の 1 領域。描画先の全体を、`dst_offset` から行の間を空けずに並べる。
+    #[cfg(feature = "graphics")]
+    CopyTarget {
+        target: render_submit::TargetView,
+        dst: B,
+        dst_offset: u64,
+    },
 }
 
 /// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
@@ -2052,6 +2085,7 @@ enum TransferCommand<B> {
 /// 各件の前に転送どうしのバリア（タイムスタンプの件は全段のバリア、解決の件は写しの段へのバリア）を 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
 /// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令、解決の件は区切りのバリアと写しの 2 命令、dispatch の
 /// 件は転送どうしのバリアと dispatch の 2 命令になる。`target` の無い dispatch の件は `BackendFailure`。
+/// 描画先からの写しの件は、`target_copy::target_copy_commands` の列になる。
 /// `buffer_of` は識別子から native のバッファを、`pool_of` は組の native の pool を引き、引けなければ `InvalidArgument`。
 fn command_plan<B: Copy>(
     jobs: &[TransferJob],
@@ -2112,6 +2146,11 @@ fn command_plan<B: Copy>(
             });
             continue;
         }
+        #[cfg(feature = "graphics")]
+        if let TransferJob::TargetCopy { record, source } = *job {
+            commands.extend(target_copy::target_copy_commands(&record, source, resolve)?);
+            continue;
+        }
         commands.push(TransferCommand::TransferBarrier);
         commands.push(match *job {
             TransferJob::Copy {
@@ -2139,6 +2178,8 @@ fn command_plan<B: Copy>(
             TransferJob::Timestamp { .. }
             | TransferJob::Resolve { .. }
             | TransferJob::Dispatch { .. } => continue,
+            #[cfg(feature = "graphics")]
+            TransferJob::TargetCopy { .. } => continue,
         });
     }
     if !commands.is_empty() {
@@ -2178,7 +2219,7 @@ fn barrier_masks(
     }
 }
 
-/// 命令 1 つ（バリア・コピー・塗りつぶし・問合せの命令・dispatch）を、`begin` した recording 状態の command buffer に記録する。
+/// 命令 1 つ（バリア・コピー・塗りつぶし・問合せの命令・dispatch・描画先からの写し）を、`begin` した recording 状態の command buffer に記録する。
 ///
 /// 呼ぶのは、バッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけ。呼び出しの前提（command pool と
 /// command buffer の外部同期、命令が指すバッファの生存）は、呼ぶ側が握る錠が守る。dispatch の命令があるときは、
@@ -2284,11 +2325,39 @@ fn record_transfer_command(
             // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
             // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
             // command buffer。`src` と `dst` はこの device のバッファの表の生きている別々のバッファで（記録の時点で同じ
-            // バッファを拒み、投入の時点で表に照らし直した）、どちらも `TRANSFER_SRC | TRANSFER_DST` で作りメモリを結び付けた。
+            // バッファを拒み、投入の時点で表に照らし直した）、描画先からの写しの `src` だけは、この投入のために写しのバイト数
+            // ちょうどで作り、投入が終わるまで破棄しない、表に無い中間のバッファ（`target_copy::StagingBuffers`）。
+            // どちらも `TRANSFER_SRC | TRANSFER_DST` で作りメモリを結び付けた。
             // バッファごとに別の `VkDeviceMemory` を確保して offset 0 で結び付けるので、元と先の領域は重ならない。領域は 1 つで、長さは 1 以上、範囲は
             // 投入の時点に表の長さで照らし直した。投入が終わるまで、`free` は解放もゼロ化も保留し、`upload`・`download_blocking`
             // は拒むので、GPU の読み書きの間に host が同じ領域に触らず、資源も破棄されない。配列は呼び出しの間だけ生きる局所の値。
             unsafe { device.cmd_copy_buffer(command_buffer, src, dst, &regions) };
+        }
+        #[cfg(feature = "graphics")]
+        TransferCommand::CopyTarget {
+            target,
+            dst,
+            dst_offset,
+        } => {
+            let regions = [target_copy::copy_region(target, dst_offset)];
+            // SAFETY: `command_buffer` の状態と外部同期は上の `cmd_copy_buffer` と同じで、render pass の外。queue family は
+            // `COMPUTE` と `GRAPHICS` を持つ（描画先を作れるのは `Profile::Graphics` の device だけ）。`target.image` は、投入の
+            // 時点に照らし直した描画先の表の生きている色の image で、1 mip・1 層・1 サンプル、`TRANSFER_SRC` の用途で作った。
+            // layout は `TRANSFER_SRC_OPTIMAL`: 描画先を書く投入は最後のバリアでこの layout へ移し、書いた投入が無いか失敗した
+            // 描画先は、この投入の先頭の `record_zero_fills` が同じ layout で終える（`TargetContents::needs_fill`）。`dst` は、
+            // `TRANSFER_DST` で作りメモリを結び付けた、表の生きているバッファか中間のバッファ。領域は 1 つで image の全体、
+            // `dst_offset` は 1 画素のバイト数の倍数（`TargetCopyRecord::staged` が分ける。中間のバッファでは 0）、書く範囲は
+            // `dst` の長さに収まる（投入の時点の照らし。中間のバッファは写しのバイト数ちょうど）。先の書き込みとは直前の転送どうしの
+            // バリアで同期する。image と `dst` は、この投入が終わるまで解放しない。配列は呼び出しの間だけ生きる局所の値。
+            unsafe {
+                device.cmd_copy_image_to_buffer(
+                    command_buffer,
+                    target.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst,
+                    &regions,
+                )
+            };
         }
         TransferCommand::Fill {
             buffer,
@@ -3559,9 +3628,11 @@ impl Drop for VulkanDevice {
             .map(|entry| entry.raw)
             .collect();
         referenced.extend(buffers.pending.drain().into_iter().map(|entry| entry.raw));
+        #[cfg(feature = "graphics")]
+        referenced.extend(buffers.staging.drain());
         let pooled = buffers.pool.drain();
         if let Some(device) = &self.native.device {
-            // 投入の資源を漏らすときは、投入が参照しうる表と保留の列のバッファも破棄しない（漏らす）。
+            // 投入の資源を漏らすときは、投入が参照しうる表と保留の列のバッファと中間のバッファも破棄しない（漏らす）。
             // 再利用の一覧のバッファは、最後に使った投入が終わってから入れたものなので破棄する。
             if !leak {
                 for raw in referenced {
@@ -4934,7 +5005,7 @@ impl VulkanDevice {
         }
     }
 
-    /// 解放を保留したもののうち、最後に使った投入が終わったものを手放す。バッファは再利用の一覧へ回し、描画先は解放する。
+    /// 解放を保留したもののうち、最後に使った投入が終わったものを手放す。バッファは再利用の一覧へ回し、描画先と中間のバッファは解放する。
     /// 両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         if buffers.queries.has_pending()
@@ -4948,6 +5019,15 @@ impl VulkanDevice {
         self.release_finished_targets(&mut buffers.targets, |sequence| {
             state.submissions.is_unfinished(sequence)
         });
+        #[cfg(feature = "graphics")]
+        if let Some(device) = self.native.device.as_ref() {
+            let finished = buffers
+                .staging
+                .take_finished(|sequence| state.submissions.is_unfinished(sequence));
+            for raw in finished {
+                destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+            }
+        }
         if buffers.pending.is_empty() {
             return;
         }
@@ -4962,7 +5042,10 @@ impl VulkanDevice {
     /// 回収の点の入口。保留が無ければ投入済みの表の錠を取らずに戻る。錠はバッファの表、次に投入済みの表の順に取る。
     fn release_finished(&self) {
         let mut buffers = self.lock();
-        if buffers.pending_releases() == 0 && !buffers.queries.has_pending() {
+        let idle = buffers.pending_releases() == 0 && !buffers.queries.has_pending();
+        #[cfg(feature = "graphics")]
+        let idle = idle && buffers.staging.is_empty();
+        if idle {
             return;
         }
         let mut state = self.lock_submit();
@@ -5176,7 +5259,8 @@ impl VulkanDevice {
             record(device, index, command_buffer);
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは `record` の命令だけ。
             // `issue_recorded` は、render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写し、
-            // パイプラインとセットの束縛・push constant・dispatch だけを渡す（命令の無い記録先は空のまま）。`issue_render` は、始めた動的な
+            // パイプラインとセットの束縛・push constant・dispatch・描画先からの写しと、その前に置く、描画先を 0 で消去するだけの始めて終える
+            // 動的な描画（`render_submit::record_zero_fills`）だけを渡す（命令の無い記録先は空のまま）。`issue_render` は、始めた動的な
             // 描画を終える命令の列を渡す（`render_submit::render_commands`）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
@@ -5283,8 +5367,9 @@ impl VulkanDevice {
     /// 記録先ごとの記録の列をバッファの表に照らし直し、command buffer に積んで投入し、通し番号を返す。
     ///
     /// 照らし直しで外れれば何も積まずに `InvalidArgument`。dispatch の記録があれば、件ごとに記述子セットを取って書き、
-    /// 取れなければ何も積まずに失敗を返す。どの失敗も番号を消費しない。投入が通れば、記録が触ったバッファと取った
-    /// セットの最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    /// 取れなければ何も積まずに失敗を返す。描画先からの写しがあれば、破棄した描画先を拒み、中間のバッファを作り、中身の無い
+    /// 描画先を最初の command buffer の先頭で 0 で埋める。どの失敗も番号を消費しない。投入が通れば、記録が触ったバッファと取った
+    /// セットと描画先の最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
     /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。
     fn issue_recorded(
         &self,
@@ -5336,6 +5421,8 @@ impl VulkanDevice {
             generation,
         )?;
         let resolve_dsts = query::check_submission_resolves(groups, &buffers.resolves)?;
+        #[cfg(feature = "graphics")]
+        let copies = self.prepare_target_copies(buffers, state, &mut jobs)?;
         // コピーだけの投入は、`create_pipeline` が握る錠を待たない。
         let mut pipelines = jobs
             .iter()
@@ -5352,15 +5439,15 @@ impl VulkanDevice {
                 buffers, state, table, &mut jobs, &mut taken, generation, call,
             )?;
         }
+        let buffer_of = |id: u64| {
+            let buffer = buffers.map.get(&id).map(|entry| entry.raw.buffer);
+            #[cfg(feature = "graphics")]
+            let buffer = buffer.or_else(|| copies.staging_buffer(id));
+            buffer
+        };
         let commands = jobs
             .iter()
-            .map(|group| {
-                command_plan(
-                    group,
-                    |id| buffers.map.get(&id).map(|entry| entry.raw.buffer),
-                    |id| buffers.queries.pool_of(id),
-                )
-            })
+            .map(|group| command_plan(group, buffer_of, |id| buffers.queries.pool_of(id)))
             .collect::<Result<Vec<_>, _>>()?;
         let used: BTreeSet<u64> = query::used_query_sets(&jobs);
         let commands = query::prepend_query_heads(
@@ -5370,6 +5457,10 @@ impl VulkanDevice {
         );
         let queue = state.queue;
         let record = |device: &ash::Device, index: usize, command_buffer| {
+            #[cfg(feature = "graphics")]
+            if index == 0 {
+                render_submit::record_zero_fills(device, command_buffer, copies.fills());
+            }
             for command in &commands[index] {
                 record_transfer_command(device, command_buffer, *command);
             }
@@ -5384,6 +5475,8 @@ impl VulkanDevice {
                 entry.last_submission = Some(sequence);
             }
         }
+        #[cfg(feature = "graphics")]
+        copies.commit(buffers, sequence);
         for id in resolve_dsts {
             buffers.resolves.register_resolve(id, sequence);
         }

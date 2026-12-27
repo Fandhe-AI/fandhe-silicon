@@ -102,7 +102,7 @@ device に触らない試験:
 
 Metal の試験は、`metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分が `MetalDeviceProvider` とカーネルの供給を渡して、この本体で流す。CUDA の試験は、`cuda_cudac_flow_device_tests`（[cuda-cudac-flow](cuda-cudac-flow.md)）の device の部分が `CudaDeviceProvider` と CUDA C のカーネルを渡して、同じ本体で流す。
 
-待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は最後に使った投入の通し番号（`last_submission`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
+待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は使った投入の通し番号の組（`uses`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
 
 device に触らない試験（`dispatch_flow::pure_tests`）は、`StubDevice` に host で計算する dispatch を足した試験用の device で流す。
 
