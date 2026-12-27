@@ -270,6 +270,7 @@ pub trait MemoryOps {
     /// `Unsupported` で、ほかの置き場に替えて確保しない。どの拒否も、何も変えない。
     ///
     /// 置き場を指定した確保を扱わない背後実装は、どの指定にも `Unsupported` を返す。
+    /// device を失った後は `DeviceLost` で、何も変えない。
     fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError>;
 
     /// `allocate_placed` で確保したバッファへの CPU からの書き込みが write-combined か。
@@ -277,16 +278,17 @@ pub trait MemoryOps {
     /// # Errors
     ///
     /// 置き場が `CpuVisible`・`Unified` でないバッファと、置き場を指定せずに確保したバッファは `InvalidArgument`。
-    /// `allocate_placed` を扱わない背後実装は `Unsupported`。
+    /// `allocate_placed` を扱わない背後実装は `Unsupported`。device を失った後は `DeviceLost`。
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError>;
 
     /// `Unified` の置き場のバッファの範囲を、`to` の側へ先に移すよう求める口。
     ///
     /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
-    /// 扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
     fn prefetch_buffer(
         &self,
         buffer: &BufferHandle,
@@ -298,10 +300,11 @@ pub trait MemoryOps {
     /// `Unified` の置き場のバッファの範囲の、使われ方を助言する口。
     ///
     /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
-    /// 扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
     fn advise_buffer(
         &self,
         buffer: &BufferHandle,
@@ -313,10 +316,11 @@ pub trait MemoryOps {
     /// `Unified` の置き場のバッファの範囲の内容が要らないことを知らせる口。
     ///
     /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
-    /// 扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
     fn discard_buffer(
         &self,
         buffer: &BufferHandle,
@@ -327,10 +331,11 @@ pub trait MemoryOps {
     /// `discard_buffer` と `prefetch_buffer` を 1 つにまとめて求める口。
     ///
     /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
-    /// 扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
     fn discard_and_prefetch_buffer(
         &self,
         buffer: &BufferHandle,
