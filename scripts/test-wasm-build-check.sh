@@ -3,7 +3,7 @@
 # 合成の wasm・合成の rustdoc JSON・合成のソース・PATH の先頭に置く偽の cargo で各行の判定を確かめ、
 # 最後に一時 workspace（本体と lib.sh を写したもの）で実物の cargo による 2 版のビルドと rustdoc を通す（依存のダミー crate の型も照らす）。
 # 型の名前はダミーだけを使い、リポジトリのファイルは変更しない・ネットワーク不要。
-# 呼び出し元: `make test-wasm-build-check`（直接実行も可。CI の `deny` ジョブも呼ぶ）。
+# 呼び出し元: `make test-wasm-build-check`（直接実行も可。CI の `deny-wasm` ジョブも呼ぶ）。
 # 前提: python3・cargo・wasm32-unknown-unknown の target（無ければ失敗にし、skip しない）。
 #
 # 判定は「終了コード + 標準出力 + 標準エラーの部分一致」で行う（先頭が `!` の語は含まれないことの確認）。

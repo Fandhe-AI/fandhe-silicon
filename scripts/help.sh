@@ -19,10 +19,14 @@ cat <<'EOF'
   check           scripts/check.sh               editorconfig-checker + shellcheck（ソースは変更しない）
   verify          scripts/verify.sh              cargo fmt --check + clippy + test（ソースは変更しない。試験の枠の記録から集計の表を標準出力に出す）
   build-profiles  scripts/build-profiles.sh      feature の組ごとの build / clippy / test（exec・upper を含む。exec は fault-injection 付きも）と wasm32 の check（exec は fault-injection 付きも）・契約の crate の wasm32 の lint（scalar・simd128）・wasm-abi の 2 版の release ビルド（ソースは変更しない）
+  build-profiles-shard-1 scripts/build-profiles.sh --shard 1  build-profiles の分担 1（NATIVE_SETS の偶数番目と core。CI の build-profiles-1 ジョブ）
+  build-profiles-shard-2 scripts/build-profiles.sh --shard 2  build-profiles の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32。CI の build-profiles-2 ジョブ）
+  build-profiles-shard-check scripts/build-profiles-shard-check.sh  build-profiles の分担に漏れ・重複・空が無く ci.yml が全部を呼ぶことの検査（偽の cargo。何もビルドしない。CI の verify ジョブも実行する）
+  test-build-profiles-shard-check scripts/test-build-profiles-shard-check.sh  build-profiles-shard-check 自体の回帰テスト（合成の木と偽の cargo。CI の verify ジョブも実行する）
   deny            scripts/deny.sh                cargo deny check + path が crates/ の外を指さない検査 + 依存グラフの wgpu 系の検査（python3・git も要る）+ 契約の crate のプロファイルごとの依存グラフの検査と陽性対照 + 別 workspace（measure/・baseline-wgpu/・wasm/）の cargo deny と baseline-wgpu/・wasm/ の deps-check（jq が要る）
-  measure-verify  scripts/measure-verify.sh      測定専用の別 workspace（measure/）の fmt --check / clippy（-D warnings）/ test / 依存の検査（cargo + jq + perl〔POSIX の module 付き〕。ソースは変更しない・ネットワーク不要・CI の deny ジョブも実行する）
+  measure-verify  scripts/measure-verify.sh      測定専用の別 workspace（measure/）の fmt --check / clippy（-D warnings）/ test / 依存の検査（cargo + jq + perl〔POSIX の module 付き〕。ソースは変更しない・ネットワーク不要・CI の deny-wasm ジョブも実行する）
   baseline-verify scripts/baseline-verify.sh     比較基準の別 workspace（baseline-wgpu/）の fmt --check / clippy（-D warnings）/ test（cargo。ソースは変更しない・ネットワーク不要・CI の deny ジョブも実行する）
-  wasm-verify     scripts/wasm-verify.sh         wasm32 向けの別 workspace（wasm/）の fmt --check / clippy（ホストと wasm32、-D warnings）/ test / wasm32 の build / `crates/core` と `crates/exec`・`crates/upper` の試験の wasm32 型検査（exec は fault-injection 付きも） / `crates/contract` の試験の wasm32 型検査 / `crates/contract` の試験の wasm32 の simd128 の構成と simd128 なしの構成の clippy（`-D warnings`） / wasm32 のコンパイル試験の検査 / `crates/` の simd128 の cfg の検査 / 依存の検査（cargo + jq。ソースは変更しない・初回は依存の取得が要る・CI の deny・wasm-arm64 ジョブも実行する）
+  wasm-verify     scripts/wasm-verify.sh         wasm32 向けの別 workspace（wasm/）の fmt --check / clippy（ホストと wasm32、-D warnings）/ test / wasm32 の build / `crates/core` と `crates/exec`・`crates/upper` の試験の wasm32 型検査（exec は fault-injection 付きも） / `crates/contract` の試験の wasm32 型検査 / `crates/contract` の試験の wasm32 の simd128 の構成と simd128 なしの構成の clippy（`-D warnings`） / wasm32 のコンパイル試験の検査 / `crates/` の simd128 の cfg の検査 / 依存の検査（cargo + jq。ソースは変更しない・初回は依存の取得が要る・CI の deny-wasm・wasm-arm64 ジョブも実行する）
   wasm-size       scripts/wasm-size.sh           wasm-bindgen の glue を含めた成果物の量（gzip 後）を 8 組で測って閾値と比べる（bash + python3 + cargo + wasm-bindgen の CLI 0.2.128。欠けた組は not-run で終了コード 1・前提の不足は 2。CI は wasm-arm64 ジョブが呼び、deny ジョブは呼ばない）。make wasm-size は --require-exports を付けて呼び、期待の export（7 名）が足りない組は not-run（missing-export）、数えない余分の項目がある組は not-run（unexpected-output）で終了コード 1。--from-dir <dir> なら生成済みの出力だけを測る
   deps-check      scripts/deps-check.sh          依存の版指定が =x.y.z の完全固定で承認の記録と一致するかを検査する（cargo metadata + jq）
   test-deps-check scripts/test-deps-check.sh     deps-check 自体の回帰テスト（一時 workspace の fixture。cargo + jq + python3）
@@ -71,12 +75,12 @@ cat <<'EOF'
   test-public-api-webgpu-check scripts/test-public-api-webgpu-check.sh  public-api-webgpu-check 自体の回帰テスト（ダミーの語の一覧の合成 JSON と、一時 workspace の実物の rustdoc の JSON。内容の (1)〜(5) を通す。TASK-241・TASK-155・TASK-313。bash + python3 + cargo + git。CI の deny ジョブも実行する）
   test-public-name-check scripts/test-public-name-check.sh  public-name-check 自体の回帰テスト（ダミーの語の一覧の合成 JSON・合成ソースと、一時 workspace の実物の rustdoc の JSON。bash + python3 + cargo + git。CI の deny ジョブも実行する）
   test-wasm-size  scripts/test-wasm-size.sh      wasm-size 自体の回帰テスト（合成の入力と偽の cargo / wasm-bindgen だけ。bash + python3・CLI もネットワークも不要）
-  wasm-backend-check scripts/wasm-backend-check.sh  背後実装の feature を付けた wasm32 の cargo check・Vulkan・CUDA・GL のモジュールの除外と Metal のモジュールが空であること・wasm32 の依存グラフのチップの SDK の件数を行ごとに出す（bash + python3 + cargo + wasm32 の target。CI の deny ジョブも実行する）
-  test-wasm-backend-check scripts/test-wasm-backend-check.sh  wasm-backend-check 自体の回帰テスト（合成の入力と偽の cargo、一時 workspace の実物の検査と陽性対照。CI の deny ジョブも実行する）
-  wasm-build-check scripts/wasm-build-check.sh   wasm32 の cdylib の 2 版の成果物の判別・公開の型の存在・simd128 がビルド時の cfg で決まることを行ごとに match / mismatch / not-run で出す（bash + python3 + cargo + wasm32 の target。終了コード 0 全行 match・1 mismatch か not-run・2 誤用か前提の不足。CI の deny ジョブも実行する）
-  test-wasm-build-check scripts/test-wasm-build-check.sh  wasm-build-check 自体の回帰テスト（合成の入力と偽の cargo、一時 workspace の実物のビルド。CI の deny ジョブも実行する）
-  wasm-compile-probe-check scripts/wasm-compile-probe-check.sh  wasm32 の組で一時の crate を cargo check し、呼べない呼び出しが期待のエラーコードで落ち、呼べる呼び出しと feature を足した陽性対照が通ることを行ごとに出す（bash + cargo + wasm32 の target。make wasm-verify の中でも流れる〔CI の deny・wasm-arm64 ジョブ〕）
-  test-wasm-compile-probe-check scripts/test-wasm-compile-probe-check.sh  wasm-compile-probe-check 自体の回帰テスト（合成の build-profiles.sh と偽の cargo。CI の deny ジョブも実行する）
+  wasm-backend-check scripts/wasm-backend-check.sh  背後実装の feature を付けた wasm32 の cargo check・Vulkan・CUDA・GL のモジュールの除外と Metal のモジュールが空であること・wasm32 の依存グラフのチップの SDK の件数を行ごとに出す（bash + python3 + cargo + wasm32 の target。CI の deny-wasm ジョブも実行する）
+  test-wasm-backend-check scripts/test-wasm-backend-check.sh  wasm-backend-check 自体の回帰テスト（合成の入力と偽の cargo、一時 workspace の実物の検査と陽性対照。CI の deny-wasm ジョブも実行する）
+  wasm-build-check scripts/wasm-build-check.sh   wasm32 の cdylib の 2 版の成果物の判別・公開の型の存在・simd128 がビルド時の cfg で決まることを行ごとに match / mismatch / not-run で出す（bash + python3 + cargo + wasm32 の target。終了コード 0 全行 match・1 mismatch か not-run・2 誤用か前提の不足。CI の deny-wasm ジョブも実行する）
+  test-wasm-build-check scripts/test-wasm-build-check.sh  wasm-build-check 自体の回帰テスト（合成の入力と偽の cargo、一時 workspace の実物のビルド。CI の deny-wasm ジョブも実行する）
+  wasm-compile-probe-check scripts/wasm-compile-probe-check.sh  wasm32 の組で一時の crate を cargo check し、呼べない呼び出しが期待のエラーコードで落ち、呼べる呼び出しと feature を足した陽性対照が通ることを行ごとに出す（bash + cargo + wasm32 の target。make wasm-verify の中でも流れる〔CI の deny-wasm・wasm-arm64 ジョブ〕）
+  test-wasm-compile-probe-check scripts/test-wasm-compile-probe-check.sh  wasm-compile-probe-check 自体の回帰テスト（合成の build-profiles.sh と偽の cargo。CI の deny-wasm ジョブも実行する）
   test-public-api-diff scripts/test-public-api-diff.sh  public-api-diff 自体の回帰テスト（合成 JSON だけ。bash + python3）。本体は引数が要るため make ターゲットなし: scripts/public-api-diff.sh <基準の JSON> <新しい版の JSON>（終了コード 0 差分なし・1 差分あり・2 誤用または前提の不足）
   test-publish-check scripts/test-publish-check.sh  publish-check 自体の回帰テスト（一時ディレクトリの合成の workspace と文書。bash + python3 + cargo + git）。本体は引数が要るため make ターゲットなし: scripts/publish-check.sh text --words <語の一覧> [--spec <dir>] / tag <.crate>... / api-record <dir> / api-diff <古い dir> <新しい dir>（終了コード 0 当たりなし・1 当たりあり・2 誤用・前提の不足・読み切れない入力）
   test-rerun-compare scripts/test-rerun-compare.sh  rerun-compare 自体の回帰テスト（合成の記録の部品だけ。bash + python3）。本体は引数が要るため make ターゲットなし: scripts/rerun-compare.sh <前の記録のディレクトリ> <新しい記録のディレクトリ>（終了コード 0 差分なし・1 差分あり・2 誤用・前提の不足・読めない記録）
@@ -85,9 +89,9 @@ cat <<'EOF'
   wasm-node-check scripts/wasm-node-check.sh     wasm32 の .wasm を glue 越しに Node で呼び参照と照合して行ごとに match / mismatch / not-run を出す土台（Node v24.13.0 と wasm-bindgen の CLI が要る実物の実行。CI の wasm-arm64 ジョブが呼ぶ。--wasm-simd128 <path> で simd128 の .wasm も渡せる。--output-dir <dir> で native-scalar の生成の行の保存の形を書き出し、--recount <dir> で保存の形だけから件数を数え直す（python3 だけ。--expect-cases <cases.json> を足すと保存の形の行・ケースを期待の入力と突き合わせる）。--record-dir と --record-combination を組で渡したときだけ行の結果を記録の部品へ書く。終了コード 0 全行一致・1 不一致か未実施・2 前提の不足か不正）
   test-wasm-node-check scripts/test-wasm-node-check.sh  wasm-node-check 自体の回帰テスト（偽の node・wasm-bindgen・cargo と合成の結果。bash + python3 + node。CI の test-hooks ジョブも実行する）
   wasm-web-load-check scripts/wasm-web-load-check.sh  wasm-bindgen の --target web の出力を Node で読み込み 4 組 × 11 項目の行を出す検査（Node v24.13.0 と wasm-bindgen の CLI が要る実物の実行。CI の wasm-arm64 ジョブが呼ぶ）
-  test-wasm-web-load-check scripts/test-wasm-web-load-check.sh  wasm-web-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny ジョブも実行する）
+  test-wasm-web-load-check scripts/test-wasm-web-load-check.sh  wasm-web-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny-wasm ジョブも実行する）
   wasm-bundler-load-check scripts/wasm-bundler-load-check.sh  wasm-bindgen の --target bundler の出力を Rspack で束ねて Node で読み込み 4 組 × 11 項目の行を出す検査（Node v24.13.0 と wasm-bindgen の CLI と wasm/node/bundler の npm ci が要る実物の実行。CI の wasm-arm64 ジョブが呼ぶ）
-  test-wasm-bundler-load-check scripts/test-wasm-bundler-load-check.sh  wasm-bundler-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny ジョブも実行する）
+  test-wasm-bundler-load-check scripts/test-wasm-bundler-load-check.sh  wasm-bundler-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny-wasm ジョブも実行する）
   test-hooks      scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git のみ）
 
 Git hooks（lefthook.yml から呼ばれる。直接実行も可）:

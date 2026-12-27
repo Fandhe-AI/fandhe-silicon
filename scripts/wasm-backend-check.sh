@@ -2,7 +2,7 @@
 # 背後実装の feature を付けたまま wasm32 向けに契約の crate が `cargo check` を通ること、Vulkan・CUDA・GL のモジュールが外れ
 # Metal のモジュールが公開のアイテムを持たないこと、wasm32 の依存グラフにチップの SDK が載らないことを行ごとに出す
 # （spec TASK-238・BUILD-22・BUILD-23 のポインタ。親 Issue #1155 の 1/2）。
-# 呼び出し元: `make wasm-backend-check` と CI の `deny` ジョブ。回帰テストは `make test-wasm-backend-check`
+# 呼び出し元: `make wasm-backend-check` と CI の `deny-wasm` ジョブ。回帰テストは `make test-wasm-backend-check`
 # （`scripts/test-wasm-backend-check.sh`）。`scripts/build-profiles.sh` の wasm32 の組は check の成否だけを見る。
 # この検査はそれに加えてモジュールの有無と依存グラフの件数を出す（重複ではなく、判別できる事実を足す役）。
 #

@@ -11,7 +11,7 @@
 # 検査の関数とハッシュの関数の行は spec TASK-479 のポインタ（親 Issue #1210 の 1/2）。
 #
 # 呼び出し元: `make wasm-compile-probe-check`（回帰テストは `make test-wasm-compile-probe-check`）。
-# `scripts/wasm-verify.sh`（`make wasm-verify`。CI の `deny`・`wasm-arm64` ジョブ）からも引数なしで呼ばれる。
+# `scripts/wasm-verify.sh`（`make wasm-verify`。CI の `deny-wasm`・`wasm-arm64` ジョブ）からも引数なしで呼ばれる。
 # 要るもの: bash・cargo・cp・grep・sed・wc・tr・cat・mktemp・wasm32-unknown-unknown の target。
 #   依存の取得（`cargo fetch --locked`）のため、取得済みでない環境ではネットワークが要る。
 #

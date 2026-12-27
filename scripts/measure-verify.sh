@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 測定専用の別 workspace（measure/）の品質ゲート（非破壊）: fmt --check・clippy（-D warnings）・test・依存の検査。
-# 呼び出し元: `make measure-verify`。CI の deny ジョブも同じ make ターゲットを呼ぶ。
+# 呼び出し元: `make measure-verify`。CI の deny-wasm ジョブも同じ make ターゲットを呼ぶ。
 # ソースは変更しない。ネットワーク不要（--locked で Cargo.lock の不一致を失敗させる）。
 # 回帰テストは持たない（verify.sh と同じく、検査本体を持たず既存の道具を順に呼ぶ入口のため）。
 set -euo pipefail

@@ -150,7 +150,7 @@ misuse() {
 # ---- 合格 ----
 
 run_check
-judge "pass: real ci.yml (no arguments)" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)"
+judge "pass: real ci.yml (no arguments)" 0 "ok: ci workflow frame (12 jobs, rules F1-F6)"
 
 pass "pass: synthetic base" "${BASE}"
 
@@ -234,16 +234,16 @@ pass "pass: gha-light-public in single quotes on ci-complete"
 
 sub "${REAL}" "${IN_F}" '/^  check:$/,/^  test-hooks:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
 run_check --workflow "${IN_F}"
-judge "pass: gha-light-public on real check job" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)" "!violation"
+judge "pass: gha-light-public on real check job" 0 "ok: ci workflow frame (12 jobs, rules F1-F6)" "!violation"
 
 sub "${REAL}" "${IN_F}" '/^  pr-title:$/,/^  ci-complete:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
 run_check --workflow "${IN_F}"
-judge "pass: gha-light-public on real pr-title job" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)" "!violation"
+judge "pass: gha-light-public on real pr-title job" 0 "ok: ci workflow frame (12 jobs, rules F1-F6)" "!violation"
 
 sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
 bad "F3: gha-light-public on a job outside the lightweight set" 1 "F3" "job a" "runs-on is not an allowed label"
 
-sub "${REAL}" "${IN_F}" '/^  verify:$/,/^  deny:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+sub "${REAL}" "${IN_F}" '/^  verify:$/,/^  build-profiles-1:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
 bad "F3: gha-light-public on real verify job" 1 "F3" "job verify" "runs-on is not an allowed label"
 
 sub "${REAL}" "${IN_F}" '/^  wasm-arm64:$/,/^  verify-macos:$/s/runs-on: ubuntu-24.04-arm/runs-on: gha-light-public/'

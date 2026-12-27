@@ -2,7 +2,7 @@
 # wasm-bindgen の `--target web` の出力を Node の ESM で読み込み、7 名の export を固定の入力で 1 回ずつ呼んだ戻りを
 # 4 組 × 11 項目の行で出す検査の本体（spec TASK-248 のポインタ。項目 BUILD-43）。
 # 呼び出し元: `make wasm-web-load-check`（手元と、CI の `wasm-arm64` ジョブ。直接実行も可）。回帰テストは
-# `make test-wasm-web-load-check`＝scripts/test-wasm-web-load-check.sh（CI の `deny` ジョブが呼ぶ）。
+# `make test-wasm-web-load-check`＝scripts/test-wasm-web-load-check.sh（CI の `deny-wasm` ジョブが呼ぶ）。
 #
 # 使い方:
 #   scripts/wasm-web-load-check.sh                  wasm/ の glue を 4 組でビルドし、wasm-bindgen の CLI で web の出力を作って判定する
