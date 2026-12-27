@@ -21,6 +21,10 @@ GL の背後実装の、完了した値と、待っている sync の一覧を�
 | signal する（`signal`） | 渡された関数で sync を作り、値とともに一覧へ足す。作る関数の失敗はそのまま返し、一覧は変えない | `a_signal_adds_one_pending_sync`・`a_failed_creation_is_returned_and_adds_nothing` |
 | 増えない値の signal | 前に signal した値と完了した値より大きくなければ、作る関数を呼ばずに `InvalidArgument` | `a_value_that_does_not_grow_is_rejected_before_creating_a_sync` |
 | 値を問い合わせる（`latest`） | 古い順に確かめ、最初の完了していない sync で止める。完了した値は保ち、小さくならない | `a_query_stops_at_the_first_sync_that_is_not_signaled`・`a_query_keeps_the_completed_value` |
+| 待つ相手を探す（`waiting`） | 完了した値以下なら相手なし。そうでなければ、値が待つ値以上の最初の sync の参照と、待つ値を返す。その値以上の signal が無ければ、そう返す | `a_wait_is_for_the_first_sync_at_or_above_the_value` |
+| 待った値を保つ（`complete`） | `waiting` が返した相手を受け、その待つ値を完了した値にする。値は小さくならない | `a_waited_value_is_kept_as_completed` |
+| 待つ側の参照 | `waiting` の参照がある間、共有の参照の保守は相手を消さない | `a_waiter_keeps_its_partner_out_of_maintenance` |
+| 模擬の GL の状態で問い合わせる | 最初の完了していない sync より後ろは、状態を読まない | `a_query_reads_no_gl_sync_after_the_first_unsignaled_one` |
 | 保守する（`maintain`） | 完了した値を進め、その値以下の sync を削除の関数へ渡す。使用中の sync は残す | `maintenance_deletes_only_completed_syncs`・`maintenance_keeps_a_sync_in_use_until_it_is_released` |
 | 共有の参照の保守（`maintain_shared`） | ほかに参照がある sync は消さず、参照が無くなった後の保守で消す | `a_sync_that_a_waiter_holds_is_not_deleted` |
 | 破棄する（`destroy`） | 一覧の sync を全部、削除の関数へ渡す | `destroying_deletes_every_pending_sync` |
