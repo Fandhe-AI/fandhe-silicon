@@ -160,7 +160,9 @@ fn the_heap_is_listed_with_an_unknown_budget() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn unconnected_memory_operations_are_refused() {
-    cases::refuse_limit_release_and_events(&open(), BACKEND);
+    let d = open();
+    cases::refuse_the_limit(&d, BACKEND);
+    cases::refuse_release_and_events(&d, BACKEND);
 }
 
 #[cfg(feature = "fault-injection")]

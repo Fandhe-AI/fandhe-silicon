@@ -219,26 +219,37 @@ pub(crate) fn held_memory_follows_every_step(probe: &dyn Probe, limit: u64) {
     assert_eq!(held(probe), (0, 0, 98, None));
 }
 
-/// 上限・手放し・出来事の操作が `Unsupported` を返し、報告を変えない。
-pub(crate) fn refuse_limit_release_and_events(probe: &dyn Probe, backend: BackendKind) {
-    let memory = probe.memory();
-    let kept = memory.allocate(64, usage()).expect("allocate");
-    let before = memory.memory_report().held();
-    let refused = |op| ContractError::Unsupported { op, backend };
-    assert_eq!(
-        memory.set_memory_limit(Some(1)),
-        Err(refused("set_memory_limit"))
-    );
-    assert_eq!(
-        memory.release_cached_memory(),
-        Err(refused("release_cached_memory"))
-    );
-    assert_eq!(
-        memory.take_memory_events(),
-        Err(refused("take_memory_events"))
-    );
-    assert_eq!(memory.memory_report().held(), before);
-    memory.free(kept);
+/// `op` の答えが `Unsupported` で、報告を変えない。
+fn refused<T: std::fmt::Debug + PartialEq>(
+    probe: &dyn Probe,
+    backend: BackendKind,
+    op: &'static str,
+    call: impl FnOnce(&dyn MemoryOps) -> Result<T, ContractError>,
+) {
+    let before = probe.memory().memory_report().held();
+    let result = call(probe.memory());
+    assert_eq!(result, Err(ContractError::Unsupported { op, backend }));
+    assert_eq!(probe.memory().memory_report().held(), before);
+}
+
+/// 上限の操作が `Unsupported` を返し、報告を変えない。
+#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
+    refused(probe, backend, "set_memory_limit", |m| {
+        m.set_memory_limit(Some(1))
+    });
+}
+
+/// 手放しと出来事の操作が `Unsupported` を返し、報告を変えない。
+pub(crate) fn refuse_release_and_events(probe: &dyn Probe, backend: BackendKind) {
+    let kept = probe.memory().allocate(64, usage()).expect("allocate");
+    refused(probe, backend, "release_cached_memory", |m| {
+        m.release_cached_memory()
+    });
+    refused(probe, backend, "take_memory_events", |m| {
+        m.take_memory_events()
+    });
+    probe.memory().free(kept);
 }
 
 /// メモリの報告を読んでも、解放の保留の件数 `pending`・計数器・割り当ての報告は変わらない。
