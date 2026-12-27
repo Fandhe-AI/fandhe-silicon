@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn a_released_turn_goes_to_the_waiting_thread_first() {
         let source = simulated();
-        let context = context(&source, LONG);
+        let context = context(&source, LONG).with_give_way(LONG);
         let order = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             let held = context.enter().unwrap();
