@@ -6,6 +6,8 @@
 # 使い方:
 #   scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の作業ツリー>]
 #   scripts/publish-check.sh tag <.crate のファイル>...
+#   scripts/publish-check.sh api-record <記録のディレクトリ>
+#   scripts/publish-check.sh api-diff <直前の版の記録> <新しい版の記録>
 # 終了コード: 0 当たりなし / 1 当たりあり / 2 誤用・前提の不足・読み切れない入力（成功扱いにしない）
 #
 # text: 製品の 4 crate の package に入るファイルと、公開する側の文書を、4 種で照らす。
@@ -35,6 +37,15 @@
 #   見るのは手元のリポジトリの tag だけ。`.cargo_vcs_info.json` が無い（git の外で作った）`.crate` は 2。
 #   標準出力: `.crate` ごとの `tag:`、締めの `record:`、全部そろえば `ok:`。
 #
+# api-record: 4 crate × 2 組の feature（production・all-features）の rustdoc の JSON を `public-api-check.sh --emit-json`
+#   で作り、記録のディレクトリに置く。ディレクトリは無いか空であること。最後に書く `record.json` に、コミット・
+#   package の版・rustc の版とコミットのハッシュと host・JSON の `format_version`・ファイルごとの sha256 を残す。
+#   `record.json` の無いディレクトリは、途中で止まった記録として api-diff が受けない。作業ツリーに変更があれば 2。
+#   JSON に出るのは、流した host の target の公開 API だけ。
+# api-diff: 2 つの記録の同じファイルどうしを `public-api-diff.sh --signatures` で比べ、差分の行と、ファイルごと・
+#   組ごとの件数を出す。0 差分なし / 1 差分あり（版の番号の上げ方と照らす材料で、それだけでは公開を止めない）/
+#   2 誤用（2 つに同じディレクトリを渡すことを含む）・壊れた記録・sha256 の食い違い・`format_version` か host の違い（形や target の違う JSON は比べない）。
+#
 # 入力の値はシェルで扱わず Python の中で扱う。Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +60,8 @@ usage() {
 usage:
   publish-check.sh text --words <words-file> [--spec <dir>]
   publish-check.sh tag <crate-file>...
+  publish-check.sh api-record <new-dir>
+  publish-check.sh api-diff <old-dir> <new-dir>
 EOF
   exit 2
 }
@@ -593,11 +606,215 @@ except Exception as e:  # 想定外の失敗を 1（食い違いあり）と取�
 PY
 }
 
+# api <record|diff> <ディレクトリ>...
+cmd_api() {
+  require_cmd python3 || exit 2
+  if [ "$1" = record ]; then
+    [ "$#" -eq 2 ] || usage
+    require_cmd cargo || exit 2
+    require_cmd rustc || exit 2
+    require_cmd git || exit 2
+  else
+    [ "$#" -eq 3 ] || usage
+  fi
+  python3 -I - "${ROOT_DIR}" "${PACKAGES}" "${BASH}" "$@" <<'PY'
+import collections
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if sys.version_info < (3, 8):
+    print("error: python 3.8 or later is required", file=sys.stderr)
+    sys.exit(2)
+
+FEATURES = ("production", "all-features")
+SCHEMA = 1
+SUMMARY_RE = re.compile("summary: added=([0-9]+) removed=([0-9]+) changed=([0-9]+) unchanged=([0-9]+) format_version=[0-9]+ mode=signatures")
+VERSION_RE = re.compile("[0-9A-Za-z.+-]+")
+# 呼び出し側のリポジトリを指す git の変数。子には渡さない（別のリポジトリの状態とコミットを記録しないように）。
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")
+
+
+class Misuse(Exception):
+    """誤用・前提の不足・読み切れない入力（終了コード 2）。"""
+
+
+def need(cond, msg):
+    if not cond:
+        raise Misuse(msg)
+
+
+def run(cmd, root, what, ok=(0,), show_stderr=False):
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
+    try:
+        done = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=(None if show_stderr else subprocess.DEVNULL), check=False)
+    except OSError:
+        raise Misuse("cannot run " + what)
+    need(done.returncode in ok, what + " failed")
+    try:
+        return done.returncode, done.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Misuse(what + " printed non-UTF-8 output")
+
+
+def file_names(packages):
+    return ["%s.%s.json" % (p.replace("-", "_"), f) for f in FEATURES for p in packages]
+
+
+def digest(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+    except OSError:
+        raise Misuse("a file of the record is missing or unreadable")
+    return h.hexdigest()
+
+
+def clean_commit(root):
+    _, dirty = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
+                    "--ignore-submodules=all"], root, "git status")
+    need(dirty == "", "the work tree has uncommitted or untracked files")
+    # assume-unchanged・skip-worktree の付いたファイルは、コミットと違っても status に出ない。
+    _, flags = run(["git", "ls-files", "-v", "-z"], root, "git ls-files")
+    need(all(x.startswith("H ") for x in flags.split("\0") if x),
+        "the index hides changes (assume-unchanged, skip-worktree or an unmerged entry)")
+    return run(["git", "rev-parse", "HEAD"], root, "git rev-parse")[1].strip()
+
+
+def record(root, packages, bash, out):
+    need(not os.path.lexists(out) or (os.path.isdir(out) and not os.listdir(out)), "the record directory is not empty")
+    commit = clean_commit(root)
+    rustc = dict(line.split(": ", 1) for line in run(["rustc", "-vV"], root, "rustc -vV")[1].splitlines() if ": " in line)
+    need(all(rustc.get(k) for k in ("release", "commit-hash", "host")), "rustc -vV has no release, commit-hash or host")
+    _, meta = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"], root, "cargo metadata")
+    versions = {p["name"]: p["version"] for p in json.loads(meta)["packages"] if p["name"] in packages}
+    need(len(versions) == len(packages), "a package is not in the workspace")
+    names = file_names(packages)
+    with tempfile.TemporaryDirectory(prefix="publish-check.") as tmp:
+        run([bash, os.path.join(root, "scripts", "public-api-check.sh"), "--emit-json", tmp], root,
+            "public-api-check.sh --emit-json", show_stderr=True)
+        need(clean_commit(root) == commit, "HEAD moved while the record was made")
+        formats = set()
+        for name in names:
+            need(os.path.isfile(os.path.join(tmp, name)), "public-api-check.sh did not write " + name)
+            with open(os.path.join(tmp, name), encoding="utf-8") as f:
+                formats.add(json.load(f).get("format_version"))
+        need(len(formats) == 1 and type(next(iter(formats))) is int, "format_version is missing or not the same in every file")
+        os.makedirs(out, exist_ok=True)
+        for name in names:
+            shutil.copyfile(os.path.join(tmp, name), os.path.join(out, name))
+    body = {
+        "schema": SCHEMA,
+        "commit": commit,
+        "versions": versions,
+        "rustc": {"release": rustc["release"], "commit_hash": rustc["commit-hash"], "host": rustc["host"]},
+        "format_version": formats.pop(),
+        "files": {name: digest(os.path.join(out, name)) for name in names},
+    }
+    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f:
+        json.dump(body, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print("record: commit=%s files=%d rustc=%s host=%s format_version=%d" % (
+        commit, len(names), rustc["release"], rustc["host"], body["format_version"]))
+    print("ok: wrote record.json")
+    return 0
+
+
+def load(path, packages):
+    """記録を読み、ファイルの一覧と sha256 まで確かめて返す。"""
+    try:
+        with open(os.path.join(path, "record.json"), encoding="utf-8") as f:
+            body = json.load(f)
+    except (OSError, ValueError):
+        raise Misuse("record.json is missing or unreadable")
+    names = file_names(packages)
+    try:
+        good = (body["schema"] == SCHEMA and type(body["format_version"]) is int
+                and re.fullmatch("[0-9a-f]{40}", body["commit"])
+                and set(body["files"]) == set(names) and set(body["versions"]) == set(packages)
+                and all(VERSION_RE.fullmatch(v) for v in body["versions"].values())
+                and all(re.fullmatch("[0-9A-Za-z_.-]+", body["rustc"][k]) for k in ("release", "commit_hash", "host")))
+    except (KeyError, TypeError, AttributeError):
+        good = False
+    need(good, "record.json is malformed")
+    for name in names:
+        need(digest(os.path.join(path, name)) == body["files"][name], "sha256 differs from record.json: " + name)
+    return body
+
+
+def diff(root, packages, bash, old_dir, new_dir):
+    need(os.path.realpath(old_dir) != os.path.realpath(new_dir), "the old and new records are the same directory")
+    old, new = load(old_dir, packages), load(new_dir, packages)
+    need(old["rustc"]["host"] == new["rustc"]["host"], "the records were made on different hosts")
+    need(old["format_version"] == new["format_version"],
+          "format_version differs between the records; make the old record again with the current toolchain")
+    found = 0
+    totals = []
+    for features in FEATURES:
+        total = collections.Counter()
+        for package in packages:
+            name = "%s.%s.json" % (package.replace("-", "_"), features)
+            rc, out = run([bash, os.path.join(root, "scripts", "public-api-diff.sh"), "--signatures",
+                            os.path.join(old_dir, name), os.path.join(new_dir, name)],
+                          root, "public-api-diff.sh for " + name, ok=(0, 1), show_stderr=True)
+            lines = [x for x in out.splitlines() if not x.startswith("ok: ")]
+            m = SUMMARY_RE.fullmatch(lines[-1]) if lines else None
+            need(m, "public-api-diff.sh printed no summary for " + name)
+            added, removed, changed, unchanged = (int(x) for x in m.groups())
+            need(len(lines) - 1 == added + removed + changed and (rc == 1) == (len(lines) > 1),
+                  "public-api-diff.sh counts do not add up for " + name)
+            print("crate: name=%s features=%s removed=%d changed=%d added=%d unchanged=%d" % (
+                package, features, removed, changed, added, unchanged))
+            for line in lines[:-1]:
+                print("  " + line)
+            total.update(removed=removed, changed=changed, added=added)
+        found += sum(total.values())
+        totals.append("total: features=%s removed=%d changed=%d added=%d" % (
+            features, total["removed"], total["changed"], total["added"]))
+    print("\n".join(totals))
+    for label, body in (("old", old), ("new", new)):
+        print("record: %s commit=%s rustc=%s format_version=%d versions=%s" % (
+            label, body["commit"], body["rustc"]["release"], body["format_version"],
+            ",".join("%s@%s" % (p, body["versions"][p]) for p in packages)))
+    if found:
+        print("DIFFERENT: the public API differs", file=sys.stderr)
+        return 1
+    print("ok: no public API differences")
+    return 0
+
+
+def main():
+    root, packages, bash, sub = sys.argv[1], sys.argv[2].split(), sys.argv[3], sys.argv[4]
+    dirs = [os.path.abspath(d) for d in sys.argv[5:]]
+    return record(root, packages, bash, dirs[0]) if sub == "record" else diff(root, packages, bash, dirs[0], dirs[1])
+
+
+try:
+    sys.exit(main())
+except Misuse as e:
+    print("error: " + str(e), file=sys.stderr)
+    sys.exit(2)
+except Exception as e:  # 想定外の失敗を 1（差分あり）と取り違えさせない
+    print("error: unexpected failure: " + type(e).__name__, file=sys.stderr)
+    sys.exit(2)
+PY
+}
+
 [ "$#" -ge 1 ] || usage
 sub="$1"
 shift
 case "${sub}" in
   text) cmd_text "$@" ;;
   tag) cmd_tag "$@" ;;
+  api-record) cmd_api record "$@" ;;
+  api-diff) cmd_api diff "$@" ;;
   *) usage ;;
 esac

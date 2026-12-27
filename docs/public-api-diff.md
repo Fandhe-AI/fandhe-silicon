@@ -10,7 +10,7 @@
 | ---- | ---- | -------- |
 | 道具 | `scripts/public-api-diff.sh`（bash + `python3 -I`、Python 3.8 以上の標準ライブラリのみ）。比べる JSON のパスの引数が要るので make ターゲットは持たない | `scripts/public-api-diff.sh` |
 | 回帰テスト | `scripts/test-public-api-diff.sh`。入口は `make test-public-api-diff`。合成 JSON（ダミーの名前）だけで動き、cargo・ネットワーク・`docs/spec` の取得は要らない | `scripts/test-public-api-diff.sh` |
-| CI | `ci.yml` の `deny` ジョブが回帰テストを呼ぶ。道具の本体は呼ばない | `.github/workflows/ci.yml` |
+| CI | `ci.yml` の `test-hooks` ジョブが回帰テストを呼ぶ。道具の本体は呼ばない | `.github/workflows/ci.yml` |
 | 入力の扱い | 読むだけ。ファイルを作らず、ネットワークを使わない | ケース `creates_no_files` |
 | 依存 | 外部依存を足していない | `Cargo.lock` |
 
@@ -185,7 +185,7 @@ worktree のルートで実行する。
 | 確かめること | コマンド |
 | ------------ | -------- |
 | 回帰テストが通る | `make test-public-api-diff` |
-| CI で回帰テストが通る | `deny` ジョブのログで `make test-public-api-diff` の step を見る |
+| CI で回帰テストが通る | `test-hooks` ジョブのログで `make test-public-api-diff` の step を見る |
 | 2 本の JSON での実行 | 前節の手順で作った 2 本を `scripts/public-api-diff.sh` に渡し、終了コードと行を見る |
 | 文書と編集ファイルの書式 | `make check` |
 
@@ -208,7 +208,7 @@ worktree のルートで実行する。
 ### 再実行の契機
 
 - `scripts/public-api-diff.sh`・`scripts/test-public-api-diff.sh`・`scripts/inventory-trace-check.sh`・`scripts/test-inventory-trace-check.sh` を変えたとき
-- CI の `deny` ジョブの手順を変えたとき
+- CI の `test-hooks` ジョブの手順を変えたとき
 - `docs/spec` の gitlink を進めたとき
 
 確かめた base は `35f4b1e`、`docs/spec` の gitlink は `ebb315c`。
