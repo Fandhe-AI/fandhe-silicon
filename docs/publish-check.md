@@ -171,7 +171,7 @@ total: features=all-features removed=<n> changed=<n> added=<n>
 | 6 | `scripts/publish-check.sh tag <4 つの .crate>` | 0 だけ。`record:` の `crates=4` も見る |
 
 - 2 で終わる段（読み切れない・前提が無い）は、どの段でも進まない。原因を直して、その段から流し直す
-- 途中でコミットが変わったら、1 から流し直す。`api-record`・`text`・`tag` の出力のコミットが 3 つとも同じであることを見る
+- 途中でコミットが変わったら、1 から流し直す。`api-record` と `text` の `record:` の `commit` と、4 crate それぞれの `tag:` の `crate_commit`・`tag_commit` が、すべて同じであることを見る
 - 最初の版には直前の版が無いので、3 は流さない。2 の記録のうち、残すのは `record.json` だけでよい
 - 次の版の 3 の前に、直前の版のコミットを checkout した作業ツリーで 2 を流し、直前の版の記録を丸ごと作り直す。残した `record.json` は、作り直すコミットと toolchain を知るために使い、作り直した JSON とは組み合わせない（JSON の sha256 が `record.json` と違えば `api-diff` は 2 で終わる）。そのコミットに `api-record` が無ければ作れない
 - 6 の tag を付けることと、公開そのもの（`cargo publish`）は、この手順に含めない
