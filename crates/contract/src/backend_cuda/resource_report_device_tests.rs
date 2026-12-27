@@ -162,7 +162,8 @@ fn the_heap_is_listed_with_an_unknown_budget() {
 fn unconnected_memory_operations_are_refused() {
     let d = open();
     cases::refuse_the_limit(&d, BACKEND);
-    cases::refuse_release_and_events(&d, BACKEND);
+    cases::refuse_the_release(&d, BACKEND);
+    cases::refuse_the_events(&d, BACKEND);
 }
 
 #[cfg(feature = "fault-injection")]
