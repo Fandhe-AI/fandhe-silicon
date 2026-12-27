@@ -165,7 +165,7 @@ expect "words: case sensitive" 0 "ok: "
 # ---- text: 形 ----
 printf '//! a 192.0.2.%s\n//! b\n//! /home/%s/x and /Users/%s\n' 7 someone someone >"${ws}/crates/core/src/lib.rs"
 std
-expect "shapes: IPv4 and home paths" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" "kind=shapes file=crates/core/src/lib.rs count=2 lines=3" "shapes=3" '!192.0.2' '!someone'
+expect "shapes: IPv4 and home paths" 1 "kind=shapes file=crates/core/src/lib.rs count=3 lines=1,3" "shapes=3" '!count=1 lines=1' '!192.0.2' '!someone'
 printf '//! 123e4567-e89b-12d3-a456-%s\n' 426614174000 >"${ws}/crates/core/src/lib.rs"
 std
 expect "shapes: UUID" 1 "shapes=1" '!123e4567'
@@ -174,7 +174,10 @@ for addr in "2001:db8::1" "::1" "fe80::1:" "[fd00::12]:80" "dead:beef::cafe" "1:
   i=$((i + 1))
   printf '//! at %s now\n' "${addr}" >"${ws}/crates/core/src/lib.rs"
   std
-  expect "shapes: IPv6 form ${i}" 1 "kind=shapes file=crates/core/src/lib.rs count=1 lines=1" '!ok: '
+  # IPv4 を含む形は、IPv4 の分と合わせて 2。
+  want=1
+  case "${addr}" in *192.0.2.*) want=2 ;; esac
+  expect "shapes: IPv6 form ${i}" 1 "kind=shapes file=crates/core/src/lib.rs count=${want} lines=1" '!ok: '
 done
 # `ラベル:` の直後。16 進の英字だけのラベルは、候補に取り込まれる形も含む。
 for addr in "addr:2001:db8::1" "ip:fe80::1" "src:2001:db8:0:0:0:0:0:1" "IPv6:2001:db8::5" "- host:fd00::12" \

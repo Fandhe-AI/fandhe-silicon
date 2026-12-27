@@ -406,7 +406,14 @@ def main():
     counts = collections.Counter()
     # 名前に当たりがあるファイルは、名前を出さず一覧の行番号で指す。
     named = {line for _, i, _, lines in hits if i == len(files) for line in lines}
-    for kind, i, n, lines in sorted(hits, key=lambda h: (KINDS.index(h[0]), h[1])):
+    # 判定の出どころが分かれる種類（shapes）も、(種類, ファイル) で 1 行にする。
+    merged = {}
+    for kind, i, n, lines in hits:
+        entry = merged.setdefault((KINDS.index(kind), i), [0, []])
+        entry[0] += n
+        entry[1] += lines
+    for (rank, i), (n, lines) in sorted(merged.items()):
+        kind = KINDS[rank]
         counts[kind] += n
         shown = ",".join(str(x) for x in sorted(set(lines))[:MAX_LINES_SHOWN])
         if i == len(files):
