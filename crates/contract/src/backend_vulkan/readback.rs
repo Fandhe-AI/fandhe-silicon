@@ -11,7 +11,8 @@ use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::memory::{BufferHandle, UsageRole};
 
 use super::{
-    Buffers, PanicPayload, QueueState, Submissions, VulkanDevice, access_range, keep_first_panic,
+    Buffers, InFlightUses, PanicPayload, QueueState, Submissions, VulkanDevice, access_range,
+    keep_first_panic,
 };
 
 /// 読み戻しの結果を受ける callback。
@@ -31,7 +32,7 @@ pub(super) struct PendingRead {
     /// 読む範囲 `[start, end)`。登録の時点で確保の長さに照らしてある。
     start: usize,
     end: usize,
-    /// 呼び出しの時点で終わりを確かめていなかった投入の番号。
+    /// そのバッファを使った投入のうち、呼び出しの時点で終わりを確かめていなかった番号。
     waits: Vec<u64>,
     /// 呼び出しの時点で確保した結果の領域。配達では確保しない。
     out: Vec<u8>,
@@ -119,17 +120,15 @@ fn judge(
     }
 }
 
-/// バッファを最後に使った投入が `last` のときに待つ番号。
+/// バッファを使った投入 `uses` のうち、呼び出しの時点で終わりを確かめていない番号（待ちの失敗の印の付いた番号を含む）。
 ///
-/// 表が覚えるのは最後に使った番号だけなので、それ以下の、終わりを確かめていない番号を全部待つ（待ちの失敗の印の付いた
-/// 番号を含む）。多めに待つことはあるが、そのバッファを使った投入を取りこぼさない。
-fn waits_of<G>(submissions: &Submissions<G>, last: Option<u64>) -> Vec<u64> {
-    let Some(last) = last else {
-        return Vec::new();
-    };
-    let mut waits = submissions.unfinished_sequences();
-    waits.retain(|&sequence| sequence <= last);
-    waits
+/// そのバッファを使っていない投入は、終わっていなくても失敗していても含めない。
+fn waits_of<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> Vec<u64> {
+    uses.sequences
+        .iter()
+        .copied()
+        .filter(|&sequence| submissions.is_unfinished(sequence))
+        .collect()
 }
 
 /// `ids` のどれかに読み戻しの待ちがあれば `InvalidArgument`。
@@ -257,7 +256,7 @@ impl VulkanDevice {
             src_offset,
             byte_len,
         )?;
-        let last = entry.last_submission;
+        let uses = entry.uses.clone();
         let mut out = Vec::new();
         out.try_reserve_exact(end - start)
             .map_err(|_| ContractError::AllocationFailed {
@@ -268,7 +267,7 @@ impl VulkanDevice {
         let waits = if start == end {
             Vec::new()
         } else {
-            waits_of(&state.submissions, last)
+            waits_of(&state.submissions, &uses)
         };
         let Some(callback) = callback.take() else {
             return Ok(None);
@@ -473,18 +472,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_unconfirmed_submission_up_to_the_last_use_is_waited_for() {
+    use super::super::GroupState;
+
+    /// 通し番号 1〜`count` の投入を積んだ表。表の値は通し番号と同じ数。
+    fn submissions(count: u8) -> Submissions<u8> {
         let mut submissions = Submissions::<u8>::new();
-        for _ in 0..3 {
-            submissions.issue(|| Ok(0)).expect("issue");
+        for number in 1..=count {
+            submissions.issue(|| Ok(number)).expect("issue");
         }
-        assert_eq!(waits_of(&submissions, None), Vec::<u64>::new());
-        assert_eq!(waits_of(&submissions, Some(2)), [1, 2]);
-        // 先の投入の待ちが失敗した後は、最後に使った投入が終わっても、その番号を待つ。
+        submissions
+    }
+
+    fn uses(sequences: &[u64]) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        for &sequence in sequences {
+            uses.add(sequence, |_| true);
+        }
+        uses
+    }
+
+    #[test]
+    fn a_submission_that_did_not_use_the_buffer_is_not_waited_for() {
+        let mut submissions = submissions(3);
+        assert_eq!(waits_of(&submissions, &uses(&[])), Vec::<u64>::new());
+        assert_eq!(waits_of(&submissions, &uses(&[2])), [2]);
+        // 使っていない投入の待ちが失敗しても、待つ番号にも判定にも入らない。
         submissions.mark_wait_failure(1, ContractError::Timeout);
-        submissions.reclaim(|_| super::super::GroupState::Completed, drop);
-        assert_eq!(waits_of(&submissions, Some(3)), [1]);
+        let waits = waits_of(&submissions, &uses(&[2]));
+        assert_eq!(waits, [2]);
+        let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
+        assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Read);
+    }
+
+    #[test]
+    fn an_earlier_unconfirmed_use_is_waited_for_after_a_later_one_finishes() {
+        let mut submissions = submissions(3);
+        let used = uses(&[1, 3]);
+        let waits = waits_of(&submissions, &used);
+        assert_eq!(waits, [1, 3]);
+        // 先頭だけが終わっていない。
+        let only_first_runs = |&number: &u8| match number {
+            1 => GroupState::Pending,
+            _ => GroupState::Completed,
+        };
+        let state_of = |sequence| submissions.state_of(sequence, only_first_runs);
+        assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Wait);
+        // 先の投入の待ちが失敗した後は、後の投入が終わって回収しても、その番号が残り、内容を読まない。
+        submissions.mark_wait_failure(1, ContractError::Timeout);
+        submissions.reclaim(|_| GroupState::Completed, drop);
+        let waits = waits_of(&submissions, &used);
+        assert_eq!(waits, [1]);
+        let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
+        assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Failed);
     }
 
     /// バッファを書くか使う経路が、待ちの一覧を照らすことを、ソースの呼び出しの数で守る（`upload`・投入・描画の投入・

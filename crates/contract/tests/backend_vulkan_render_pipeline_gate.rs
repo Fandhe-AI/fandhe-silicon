@@ -259,7 +259,7 @@ fn target_copy_fills_come_first_and_marks_come_after_the_submission() {
     ]);
     let issued =
         position(&["let sequence = query::issue_marking(&mut buffers.queries, &used, || {"]);
-    let committed = position(&["copies.commit(buffers, sequence);"]);
+    let committed = position(&["copies.commit(buffers, sequence, state);"]);
     assert!(prepared < filled && filled < issued && issued < committed);
 }
 

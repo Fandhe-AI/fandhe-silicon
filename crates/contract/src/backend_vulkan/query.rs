@@ -20,9 +20,9 @@ use fandhe_silicon_core::query_set::{
 };
 
 use super::{
-    BACKEND, PendingReleases, RecordedBuffer, TransferCommand, TransferJob, TransferOperand,
-    TransferRecord, VulkanDevice, check_transfer_operand, check_transfer_usage, remove_issued,
-    unsupported,
+    BACKEND, InFlightUses, PendingReleases, RecordedBuffer, TransferCommand, TransferJob,
+    TransferOperand, TransferRecord, VulkanDevice, check_transfer_operand, check_transfer_usage,
+    remove_issued, unsupported,
 };
 
 /// 失敗の値に載せる、作成の操作の名前。
@@ -61,8 +61,8 @@ struct QuerySetEntry {
     pool: vk::QueryPool,
     /// 払い出したときの device の世代。
     generation: u64,
-    /// 組を使った最後の投入の通し番号。使っていなければ `None`。
-    last_submission: Option<u64>,
+    /// 組を使った投入の通し番号の組。
+    uses: InFlightUses,
     /// 払い出したときの種類。
     ty: QueryType,
     /// 払い出したときの個数。
@@ -146,6 +146,19 @@ impl QuerySetTable {
     /// 識別子の組の native の pool。表に無ければ `None`。
     pub(super) fn pool_of(&self, id: u64) -> Option<vk::QueryPool> {
         self.map.get(&id).map(|entry| entry.pool)
+    }
+
+    /// 使う組から、終わった投入の番号を外す。投入の前に呼ぶ。
+    pub(super) fn forget_finished(
+        &mut self,
+        used: &BTreeSet<u64>,
+        unfinished: impl Fn(u64) -> bool,
+    ) {
+        for id in used {
+            if let Some(entry) = self.map.get_mut(id) {
+                entry.uses.forget_finished(&unfinished);
+            }
+        }
     }
 
     /// 使う組のうち、まだ全範囲のリセットを済ませていないものの（pool, 個数）を識別子の昇順で返す。
@@ -249,7 +262,7 @@ fn create_and_register(
         QuerySetEntry {
             pool,
             generation,
-            last_submission: None,
+            uses: InFlightUses::default(),
             ty: QueryType::Timestamp,
             count,
             initialized: false,
@@ -265,7 +278,7 @@ fn take_for_destroy(
     table: &mut QuerySetTable,
     device_id: u64,
     handle: &QuerySetHandle,
-    unfinished: impl FnOnce(u64) -> bool,
+    unfinished: impl Fn(u64) -> bool,
 ) -> Option<vk::QueryPool> {
     if handle.__backend_device_id() != device_id {
         return None;
@@ -276,12 +289,11 @@ fn take_for_destroy(
         handle.__backend_generation(),
         |entry| entry.generation,
     )?;
-    match entry.last_submission {
-        Some(sequence) if unfinished(sequence) => {
-            table.pending.push(sequence, entry.pool);
-            None
-        }
-        _ => Some(entry.pool),
+    if entry.uses.in_use(unfinished) {
+        table.pending.push(entry.uses, entry.pool);
+        None
+    } else {
+        Some(entry.pool)
     }
 }
 
@@ -596,7 +608,7 @@ pub(super) fn prepend_query_heads<B>(
         .collect()
 }
 
-/// 投入 `submit` を呼び、成功したときだけ、使った組を初期化済みにして最後に使った投入をその番号にする。
+/// 投入 `submit` を呼び、成功したときだけ、使った組を初期化済みにしてその番号を覚える。
 ///
 /// 失敗したときは表を変えない。
 pub(super) fn issue_marking(
@@ -608,7 +620,8 @@ pub(super) fn issue_marking(
     for id in used {
         if let Some(entry) = table.map.get_mut(id) {
             entry.initialized = true;
-            entry.last_submission = Some(sequence);
+            // 終わった番号は、呼ぶ側が先に `forget_finished` で外す。
+            entry.uses.add(sequence, |_| true);
         }
     }
     Ok(sequence)
@@ -966,7 +979,7 @@ mod tests {
         let recorder = Recorder::new();
         let mut table = QuerySetTable::default();
         let id = registered(&recorder, &mut table);
-        table.map.get_mut(&id).unwrap().last_submission = Some(5);
+        table.map.get_mut(&id).unwrap().uses = InFlightUses::from(5);
         let taken = take_for_destroy(&mut table, 9, &handle(id, 9, 7), |s| s == 5);
         assert!(taken.is_none());
         assert!(table.map.is_empty());
@@ -984,12 +997,33 @@ mod tests {
         assert_eq!(recorder.destroyed.borrow().len(), 1);
     }
 
+    /// 先の投入が終わらない間は、後の投入が終わっていても組の破棄を遅らせる。終わった番号は投入の前に外れる。
+    #[test]
+    fn destroy_is_delayed_until_every_submission_that_used_the_set_finishes() {
+        let recorder = Recorder::new();
+        let mut table = QuerySetTable::default();
+        let id = registered(&recorder, &mut table);
+        let used: BTreeSet<u64> = [id].into_iter().collect();
+        issue_marking(&mut table, &used, || Ok(1)).unwrap();
+        issue_marking(&mut table, &used, || Ok(2)).unwrap();
+        table.forget_finished(&used, |s| s == 2);
+        issue_marking(&mut table, &used, || Ok(3)).unwrap();
+        assert!(table.map[&id].uses.in_use(|s| s == 2));
+        assert!(!table.map[&id].uses.in_use(|s| s == 1));
+        let taken = take_for_destroy(&mut table, 9, &handle(id, 9, 7), |s| s == 2);
+        assert!(taken.is_none());
+        release_with(&recorder, &mut table, |s| s == 2);
+        assert!(recorder.destroyed.borrow().is_empty());
+        release_with(&recorder, &mut table, |_| false);
+        assert_eq!(recorder.destroyed.borrow().len(), 1);
+    }
+
     #[test]
     fn a_finished_submission_is_released_at_once() {
         let recorder = Recorder::new();
         let mut table = QuerySetTable::default();
         let id = registered(&recorder, &mut table);
-        table.map.get_mut(&id).unwrap().last_submission = Some(5);
+        table.map.get_mut(&id).unwrap().uses = InFlightUses::from(5);
         let taken = take_for_destroy(&mut table, 9, &handle(id, 9, 7), |_| false);
         assert!(taken.is_some());
         assert!(!table.has_pending());
@@ -1002,7 +1036,7 @@ mod tests {
         let table = &mut buffers.queries;
         let a = registered(&recorder, table);
         registered(&recorder, table);
-        table.map.get_mut(&a).unwrap().last_submission = Some(1);
+        table.map.get_mut(&a).unwrap().uses = InFlightUses::from(1);
         take_for_destroy(table, 9, &handle(a, 9, 7), |_| true);
         destroy_every(&recorder, table);
         let mut destroyed = recorder.destroyed.borrow().clone();
@@ -1294,11 +1328,11 @@ mod tests {
         assert!(failed.is_err());
         let entry = table.map.get(&id).unwrap();
         assert!(!entry.initialized);
-        assert!(entry.last_submission.is_none());
+        assert_eq!(entry.uses, InFlightUses::default());
         assert_eq!(issue_marking(&mut table, &used, || Ok(11)).unwrap(), 11);
         let entry = table.map.get(&id).unwrap();
         assert!(entry.initialized);
-        assert!(entry.last_submission == Some(11));
+        assert_eq!(entry.uses, InFlightUses::from(11));
         // 印を入れた組の破棄は、投入が終わるまで遅らせる。
         let taken = take_for_destroy(&mut table, 9, &handle(id, 9, 7), |s| s == 11);
         assert!(taken.is_none());
