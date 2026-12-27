@@ -35,13 +35,13 @@ cargo test -p fandhe-silicon-core --doc memory::usage_report
 
 ## 基盤が数える量
 
-`crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。CUDA の一時資源の領域は例外で、16 MiB の全部を使用中に数える。
+`crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。CUDA の一時資源は、領域ごとに全長（16 MiB）で数える。使っている場所・0 で埋めている場所・渡せなくなった場所のある領域は使用中に、どれも無い空の領域は再利用の空きに入る。
 
 Metal の一時資源の領域も、バッファごとではなく領域ごとに全長（16 MiB）で数える。使っている場所・手放しを待つ場所・0 で埋めている場所・渡せなくなった場所のある領域は、空きの場所も含めて使用中に、どれも無い空の領域は再利用の空きに入る（[transient-buffer](transient-buffer.md)）。
 
 | 値 | 求め方 |
 | -- | ------ |
-| 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和。Metal では、一時資源の空の領域の全長も足す |
+| 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和。Metal と CUDA では、一時資源の空の領域の全長も足す |
 | 使用中 | 全部の和から再利用の空きを引いた残り。手放しを待つ分と、0 で埋めている間の分を含む（GL は確保の呼び出しの中で埋め終える） |
 | 最大 | 全部の和の最大。再利用の一覧への出し入れでは変わらない。戻すと、いまの和になる |
 
@@ -74,21 +74,23 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 
 Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。使用量は device の全部の資源の分なので、基盤が数えた量と合うとは限らない。
 
-CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだけを数える。
+CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと、一時資源の空の領域（[transient-buffer](transient-buffer.md)）を数える。
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
 
 ### CUDA の手放し
 
-`release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファを 1 つずつ GPU へ返し、その長さの和を返す。stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
+`release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファと一時資源の空の領域を 1 つずつ GPU へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
 
 | 物 | 扱い |
 | -- | ---- |
 | 投入が使っていて保留にあるバッファ | 返さず、回収もしない |
 | 0 で埋めている間のバッファ | 一覧に残す |
-| 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファを返さずに `BackendFailure` |
+| 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファも空の領域も返さずに `BackendFailure` |
+| 0 で埋め終えて余った一時資源の領域 | GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファも空の領域も返さずに `BackendFailure` |
+| 空でない一時資源の領域 | 返さない |
 | 問合せの解決先で、転送の終わりを確かめていないバッファ | 保留にあるので返さない。ほかの空きは返す |
-| GPU へ返せたことを確かめられないバッファ | そこで止めて `BackendFailure`。そのバッファは使用中に数え続け、残りは一覧に置く |
+| GPU へ返せたことを確かめられないバッファと空の領域 | そこで止めて `BackendFailure`。それは使用中に数え続け、残りは再利用の空きに置く |
 
 再利用の回数・保留の件数・最大は変わらない。
 
@@ -128,7 +130,7 @@ Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
 
-CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`an_unconfirmed_release_of_a_dropped_zeroing_fails_the_release`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`・`release_all_passes_every_item_and_reports_an_unconfirmed_one`。
+CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`an_unconfirmed_release_of_a_dropped_zeroing_fails_the_release`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`・`release_all_passes_every_item_and_reports_an_unconfirmed_one`。一時資源の領域は `an_empty_region_is_cached_and_released`・`an_unconfirmed_release_of_an_empty_region_fails_the_release`・`a_region_with_a_held_or_lost_place_is_not_released` が照らす。
 
 ```text
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report

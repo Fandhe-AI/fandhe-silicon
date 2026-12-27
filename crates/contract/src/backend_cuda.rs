@@ -7457,11 +7457,16 @@ impl CudaDevice {
         released
     }
 
-    /// 再利用の空きを 1 つ外し、長さ・番号・バッファを返す。`release_cached_memory` が呼ぶ。
+    /// 再利用の空きを 1 つ外し、長さ・番号・メモリを返す。`release_cached_memory` が呼ぶ。
     ///
-    /// 問合せの解決の転送が触りうるバッファは保留にあり、空きには入らないので、転送が残るかは照らさない。
-    fn take_cached(&self) -> Option<(u64, u64, CudaSlice<u8>)> {
-        self.lock().pool.pop_ready()
+    /// 再利用の一覧のバッファ、一時資源の空の領域の順に外す。取り出せなかった領域のメモリは `None`。
+    /// 問合せの解決の転送が触りうるメモリは保留にあり、空きには入らないので、転送が残るかは照らさない。
+    fn take_cached(&self) -> Option<(u64, u64, Option<CudaSlice<u8>>)> {
+        let mut buffers = self.lock();
+        match buffers.pool.pop_ready() {
+            Some((byte_len, slot, slice)) => Some((byte_len, slot, Some(slice))),
+            None => buffers.take_empty_region(),
+        }
     }
 
     /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
@@ -9176,7 +9181,9 @@ impl MemoryOps for CudaDevice {
             MemoryValue::QueryFailed,
         );
         let buffers = self.lock();
-        let held = buffers.blocks.held_memory(buffers.pool.ready_bytes());
+        let pooled = buffers.pool.ready_bytes();
+        let cached = pooled.saturating_add(buffers.empty_region_bytes());
+        let held = buffers.blocks.held_memory(cached);
         MemoryReport::new(vec![heap], held, self.limits.max_buffer_bytes)
     }
 
@@ -9193,11 +9200,11 @@ impl MemoryOps for CudaDevice {
         })
     }
 
-    /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファを 1 つずつ GPU に返す。
+    /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
     ///
     /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
     /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
-    /// 返せたことを確かめられないときは、一覧のバッファを 1 つも返さずに失敗を返す。
+    /// 返せたことを確かめられないときは、一覧のバッファも空の領域も返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
@@ -9206,14 +9213,14 @@ impl MemoryOps for CudaDevice {
         let unconfirmed = || ContractError::BackendFailure {
             op: "release_cached_memory",
             backend: BACKEND,
-            detail: "the release of a cached buffer could not be confirmed".into(),
+            detail: "the release of cached memory could not be confirmed".into(),
         };
         if !settled {
             return Err(unconfirmed());
         }
         let mut released = 0_u64;
         while let Some((byte_len, slot, slice)) = self.take_cached() {
-            if !self.release_block(slot, slice) {
+            if !slice.is_some_and(|slice| self.release_block(slot, slice)) {
                 self.check_not_lost()?;
                 return Err(unconfirmed());
             }
