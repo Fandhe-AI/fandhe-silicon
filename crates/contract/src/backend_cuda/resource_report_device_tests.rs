@@ -273,9 +273,10 @@ fn the_cache_is_released_while_a_resolve_transfer_remains() {
     assert_eq!(d.write_timestamp(&mut encoder, &set, 0), Ok(()));
     let resolved = d.resolve_query_set(&mut encoder, &set, 0, 1, &dst, 0);
     assert_eq!(resolved, Ok(()));
+    // 投入の中で完了を観測すると解決の転送がそこで走るので、失敗は投入の前に仕込む。
+    d.injection.arm("memcpy_htod", CUDA_ERROR_INVALID_VALUE);
     let token = d.submit(encoder, &[]).expect("submit");
     d.settle();
-    d.injection.arm("memcpy_htod", CUDA_ERROR_INVALID_VALUE);
     assert_eq!(d.poll(token), CompletionState::Lost);
     d.lock().unconfirmed_resolve_transfer = true;
     d.free(dst);
