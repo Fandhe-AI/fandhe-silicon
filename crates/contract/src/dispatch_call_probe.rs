@@ -7,7 +7,8 @@
 //!
 //! `CallProbe` は受けた `Device` を包む。`memory()`・`queue()` は包み自身を返し、それ以外の口は既定の本体のあるものも含めて
 //! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`・
-//! `dispatch_prechecked`・`dispatch_with_attributes`・`dispatch_threads_ex`）と
+//! `dispatch_prechecked`・`dispatch_with_attributes`・`dispatch_threads_ex`・`dispatch_with_options`・`dispatch_checked_with_options`・
+//! `dispatch_prechecked_with_options`）と
 //! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
 //! `dispatch_indirect_ex` も dispatch を記録する口として控える（引数のバッファは控えに含まない）。
 //! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
@@ -28,8 +29,9 @@ use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
-    Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
-    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding,
+    DispatchOptions, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
+    ThreadgroupMemory,
 };
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
@@ -852,6 +854,76 @@ impl CommandQueue for CallProbe {
         self.recorded(bindings, consts, result)
     }
 
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_checked_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_prechecked_with_options(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        );
+        self.recorded(checked.bindings(), checked.constants(), result)
+    }
+
     fn set_encoder_label(
         &self,
         encoder: &mut CommandEncoder,
@@ -871,8 +943,8 @@ mod pure_tests {
     use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::error::{CompletionState, ContractError, RetryPolicy};
     use fandhe_silicon_core::execution::{
-        Binding, BindingLayout, ConstantBinding, DType, OperandSpec, PipelineInput,
-        ThreadgroupMemory,
+        Binding, BindingLayout, ConstantBinding, DType, DispatchOptions, OperandSpec,
+        PipelineInput, ThreadgroupMemory,
     };
     use fandhe_silicon_core::memory::BufferUsage;
     use fandhe_silicon_core::stub_device::StubDevice;
@@ -1143,6 +1215,53 @@ mod pure_tests {
                 op: "dispatch_threads_ex"
             })
         );
+        // 指定を受ける口も同じ。
+        let options = DispatchOptions::new();
+        for (op, result) in [
+            (
+                "dispatch_with_options",
+                queue.dispatch_with_options(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    one,
+                    one,
+                    &tg,
+                    &options,
+                ),
+            ),
+            (
+                "dispatch_checked_with_options",
+                queue.dispatch_checked_with_options(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    &declared,
+                    one,
+                    one,
+                    &tg,
+                    &options,
+                ),
+            ),
+            (
+                "dispatch_prechecked_with_options",
+                queue.dispatch_prechecked_with_options(
+                    &mut encoder,
+                    &checked,
+                    one,
+                    one,
+                    &tg,
+                    &options,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                result,
+                Err(ContractError::UnsupportedExtensionDefault { op })
+            );
+        }
         let token = queue.submit(encoder, &[]).expect("submit");
         assert_eq!(queue.poll(token), CompletionState::Complete);
         // 最初の submit だけで投入の数が 1 になる。
@@ -1174,6 +1293,8 @@ mod pure_tests {
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
         ];
+        // 指定を受ける 3 つの口も同じ形で 1 件ずつ控える。
+        want.extend((0..3).map(|_| rejected(vec![(1, vec![7, 8, 9, 10])])));
         // 間接の dispatch も同じ形で 1 件控える。引数のバッファは控えに含まない。
         want.push(rejected(vec![(1, vec![7, 8, 9, 10])]));
         want.extend(vec![

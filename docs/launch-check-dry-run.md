@@ -47,8 +47,34 @@
 | `DispatchTimestampWrites` | 同上 | 時刻を書く問合せの組と、開始・終了の添字 |
 | `validate_dispatch_timestamp_writes` | 同上 | 時刻の書き込みの指定を、組の種類・添字の有無・重なり・範囲の順に照らす。違えば `InvalidArgument` |
 
-- `ComputeOps` に `ComputePipelineOptions` を受ける操作は無く、`CommandQueue` に `DispatchOptions` を受ける操作は無い。
+- 指定を受ける操作は「指定を受ける操作」の節にある。
 - `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。背後実装からは呼ばれていない。
+
+## 指定を受ける操作
+
+| 操作 | 場所 | 引数 |
+| ---- | ---- | ---- |
+| `ComputeOps::create_pipeline_with_options` | `crates/core/src/execution/compute.rs` | `create_pipeline` の引数と `&ComputePipelineOptions` |
+| `ComputeOps::create_pipeline_checked_with_options` | 同上 | `create_pipeline_checked` の引数と `&ComputePipelineOptions` |
+| `CommandQueue::dispatch_with_options` | `crates/core/src/execution/submit.rs` | `dispatch_ex` の引数と `&DispatchOptions` |
+| `CommandQueue::dispatch_checked_with_options` | 同上 | `dispatch_checked` の引数と `&DispatchOptions` |
+| `CommandQueue::dispatch_prechecked_with_options` | 同上 | `dispatch_prechecked` の引数と `&DispatchOptions` |
+
+- 既定の本体は、指定の値に依らず、引数を読まずに `UnsupportedExtensionDefault`（`op` は操作の名前）を返す。何も添えない `DispatchOptions` でも、`new(false)` の `ComputePipelineOptions` でも同じで、指定を受けない操作へは渡さない。
+- `StubDevice` は 5 つとも上書きしない。
+
+| 包む型 | 作成の 2 つ | dispatch の 3 つ |
+| ------ | ----------- | ---------------- |
+| `ScopedDevice` | 中へそのまま渡し、失敗を範囲へ 1 回写す。旗 `STRICT_WEBGPU_COMPLIANCE` は、WGSL でない入力を拒む | 中へそのまま渡し、失敗を範囲へ 1 回写す |
+| `ValidationLayer` | 中の `ComputeOps` をそのまま返す | 束縛の各バッファの用途（`STORAGE`）を照らしてから中へ渡す |
+| `CallProbe`（`crates/contract` の試験用） | 中の `ComputeOps` をそのまま返す | 中へ渡し、1 件控える |
+
+記録の行の欄は、指定を受けない操作の欄に次を足したもの。旗 `STRICT_WEBGPU_COMPLIANCE` は、指定の値では拒まない。
+
+| 操作 | 足す欄 |
+| ---- | ------ |
+| 作成の 2 つ | `zero_initialize_workgroup_memory`（0 か 1） |
+| dispatch の 3 つ | 時刻の指定があれば `query_set`、添字があれば `beginning_index`・`end_index` |
 
 ## スレッドの総数を渡す dispatch と、最大のスレッド数の問合せ
 
@@ -112,6 +138,17 @@
 | `a_thread_grid_passes_through_the_layer_unchanged` | `crates/core/tests/validation_layer_forward.rs` | 同じ（検証の層） |
 | `a_thread_grid_and_the_maximum_are_written_under_their_own_names` | `crates/core/tests/device_trace_ops.rs` | 記録の行の全文 |
 | `metal_refuses_both_operations`・`vulkan_refuses_both_operations`・`cuda_refuses_both_operations` | `crates/contract/tests/compute_threads_without_support.rs` | 背後実装の返し。device が要るので `#[ignore]` |
+
+指定を受ける操作の試験:
+
+| 試験 | 場所 | 確かめること |
+| ---- | ---- | ------------ |
+| `dispatch_options_are_refused_without_calling_dispatch_ex` | `crates/core/tests/dispatch_default_impl.rs` | 既定の本体は指定の値に依らず断り、`dispatch_ex` を呼ばない |
+| `creation_options_are_refused_without_creating_a_pipeline` | `crates/core/tests/compute_extension_ops_shape.rs` | 同じ（作成の 2 つ） |
+| `operations_with_options_are_refused` | `crates/core/tests/stub_device_dispatch_checked.rs` | `StubDevice` は 5 つとも既定の本体の誤りを返す |
+| `options_pass_through_the_wrapper_unchanged` | `crates/core/tests/scoped_device_forward.rs` | 5 つの操作の指定が変わらずに中へ届く |
+| `dispatch_options_pass_through_the_layer_unchanged` | `crates/core/tests/validation_layer_forward.rs` | 同じ（検証の層。dispatch の 3 つ） |
+| `options_are_written_only_when_they_are_given` | `crates/core/tests/device_trace_ops.rs` | 記録の行の全文。時刻の欄は指定したときだけ |
 
 ## 確かめ方
 

@@ -14,10 +14,12 @@ use std::sync::Mutex;
 
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, ImportedSemaphoreHandle,
-    PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, DispatchOptions,
+    DispatchTimestampWrites, ImportedSemaphoreHandle, PipelineHandle, SubmitToken,
+    ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 
 /// `dispatch_ex` が受け取った引数の写し。
 #[derive(Debug, PartialEq)]
@@ -275,6 +277,72 @@ fn set_encoder_label_is_unsupported_by_default() {
                 op: "set_encoder_label"
             })
         );
+    }
+    assert!(q.calls.lock().unwrap().is_empty());
+}
+
+/// 指定を受ける 3 つの口の既定の本体は、何も添えない指定でも断り、`dispatch_ex` を呼ばない。
+#[test]
+fn dispatch_options_are_refused_without_calling_dispatch_ex() {
+    let q = Recording::new(Ok(()));
+    let queue: &dyn CommandQueue = &q;
+    let mut enc = CommandEncoder::__backend_new(77, None);
+    let pipeline = PipelineHandle::__backend_new(9, 4);
+    let Ok(checked) = CheckedBindings::__backend_check(&pipeline, &[], &[], &[], |_| Ok(8), 8)
+    else {
+        panic!("the set passes the checks");
+    };
+    let set = QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 2);
+    let mut timed = DispatchOptions::new();
+    let mut writes = DispatchTimestampWrites::new(&set);
+    writes.end_index = Some(1);
+    timed.timestamp_writes = Some(writes);
+    for options in [DispatchOptions::new(), timed] {
+        for (op, result) in [
+            (
+                "dispatch_with_options",
+                queue.dispatch_with_options(
+                    &mut enc,
+                    &pipeline,
+                    &[],
+                    &[],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                    &options,
+                ),
+            ),
+            (
+                "dispatch_checked_with_options",
+                queue.dispatch_checked_with_options(
+                    &mut enc,
+                    &pipeline,
+                    &[],
+                    &[],
+                    &[],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                    &options,
+                ),
+            ),
+            (
+                "dispatch_prechecked_with_options",
+                queue.dispatch_prechecked_with_options(
+                    &mut enc,
+                    &checked,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                    &options,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                result,
+                Err(ContractError::UnsupportedExtensionDefault { op })
+            );
+        }
     }
     assert!(q.calls.lock().unwrap().is_empty());
 }

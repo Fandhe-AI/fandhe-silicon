@@ -14,8 +14,8 @@ use crate::compute_extension::{
 use crate::device_trace::Fields;
 use crate::error::ContractError;
 use crate::execution::{
-    BindingLayout, CacheKey, CommandEncoder, ComputeOps, OperandSpec, PipelineHandle,
-    PipelineInput, ThreadgroupMemory,
+    BindingLayout, CacheKey, CommandEncoder, ComputeOps, ComputePipelineOptions, OperandSpec,
+    PipelineHandle, PipelineInput, ThreadgroupMemory,
 };
 #[cfg(feature = "ext-interop")]
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
@@ -238,6 +238,68 @@ impl ComputeOps for ScopedDevice {
                         max_dynamic_bytes,
                     ),
                     None => Err(self.unsupported("create_pipeline_with_group_memory")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_pipeline_with_options(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                (
+                    "zero_initialize_workgroup_memory",
+                    u64::from(options.zero_initialize_workgroup_memory()),
+                ),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_with_options",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_with_options", &input)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_with_options(input, layout, options),
+                    None => Err(self.unsupported("create_pipeline_with_options")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_pipeline_checked_with_options(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("declared", declared.len() as u64),
+                (
+                    "zero_initialize_workgroup_memory",
+                    u64::from(options.zero_initialize_workgroup_memory()),
+                ),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_checked_with_options",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_checked_with_options", &input)?;
+                match d.compute() {
+                    Some(ops) => {
+                        ops.create_pipeline_checked_with_options(input, layout, declared, options)
+                    }
+                    None => Err(self.unsupported("create_pipeline_checked_with_options")),
                 }
             },
             |v| vec![("id", v.__backend_id())],

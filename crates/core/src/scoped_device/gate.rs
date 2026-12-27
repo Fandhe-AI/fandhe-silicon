@@ -5,8 +5,8 @@
 //!
 //! 常駐の操作は、集合・合計の上限・優先度の 3 つの機能 ID で照らす。集合を付ける投入は、集合の列が空でないときだけ照らす（TASK-1826 のポインタ）。
 //!
-//! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。`dispatch_threads_ex`・`pipeline_max_threads` も中の device へそのまま渡す（`crates/contract` の背後実装はどちらも断る）。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
-//! mesh の描画・統計の問合せ・この 2 つの操作のどれかを実行できる背後実装を足すときは、ここに照らしを足す。
+//! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。`dispatch_threads_ex`・`pipeline_max_threads` も中の device へそのまま渡す（`crates/contract` の背後実装はどちらも断る）。作成の指定・dispatch の指定の値も中の device へそのまま渡す（どの操作も既定の本体は断る）。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
+//! mesh の描画・統計の問合せ・この 2 つの操作・指定を受ける操作のどれかを実行できる背後実装を足すときは、ここに照らしを足す。
 
 use super::ScopedDevice;
 use crate::capability::FeatureId;
