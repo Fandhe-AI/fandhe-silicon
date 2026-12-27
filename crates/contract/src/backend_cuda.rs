@@ -9258,7 +9258,7 @@ impl ComputeOps for CudaDevice {
     /// NVRTC を呼ぶ前に、保持した driver の版が仮引数の情報の問合せの下限より前なら `Unsupported`
     /// （`op` は `create_pipeline_checked(C2)`）。関数の取得の後に、仮引数の数と大きさを宣言と照らし（C2。
     /// `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。
-    /// `Wgsl` から作るときは、バッファの番号の宣言だけを照らす。
+    /// `Wgsl` から作るときは、バッファの番号の宣言と、後に続く長さの仮引数を照らす（`check_translated_params`）。
     fn create_pipeline_checked(
         &self,
         input: PipelineInput<'_>,
@@ -35635,7 +35635,7 @@ mod wgsl_dispatch_device_tests {
     }
 
     /// バッファの番号への定数は記録の時点で断り、同じ記録先への正しい投入は通る。
-    /// 宣言は配置の番号の全部で、C2 はバッファの番号の宣言だけを照らす。
+    /// 宣言は配置の番号の全部で、C2 はバッファの番号の宣言と、後に続く長さの仮引数を照らす。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn a_constant_for_a_buffer_of_the_source_is_rejected() {
