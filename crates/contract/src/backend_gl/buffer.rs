@@ -23,8 +23,10 @@ const GL_DYNAMIC_STORAGE_BIT: u32 = 0x0100;
 pub(super) enum Target {
     /// `GL_ARRAY_BUFFER`。
     Array = 0x8892,
-    /// `GL_ELEMENT_ARRAY_BUFFER`。
+    /// `GL_ELEMENT_ARRAY_BUFFER`。束縛は、いま束縛している vertex array object に入る。
     ElementArray = 0x8893,
+    /// `GL_COPY_READ_BUFFER`。用途からは選ばない。0 で埋めたバッファの中身を入れるときと、写しの元にするときに使う。
+    CopyRead = 0x8F36,
 }
 
 /// `glBufferData` に渡す使い方の値。
