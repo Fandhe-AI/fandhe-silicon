@@ -61,7 +61,7 @@
 //!
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
-//! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
+//! 同じ大きさ・同じ確保の種類の pool へ回す（上限を超える分は解放する）。再利用された確保の利用者に以前の内容は見えない。
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 一時資源の空の領域は 1 つだけ残し、これも `release_cached_memory` で手放す。
@@ -155,8 +155,8 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::hash::{sha256_bytes, sha256_u64};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferUsage, HeapKinds, HeapReport, MemoryValue, UsageRole, validate_buffer_range,
-    validate_usage_for_role,
+    AllocationDescriptor, BufferUsage, HeapKinds, HeapReport, MemoryPlacement, MemoryValue,
+    UsageRole, validate_buffer_range, validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
@@ -3514,14 +3514,83 @@ fn lost_heap(heap: HeapReport) -> HeapReport {
     )
 }
 
-/// 同じ `byte_len` ごとの再利用の一覧。`device` の表の錠の中に置く。
+/// バッファの確保の種類。再利用は同じ種類の中だけで行う。`Default` は、置き場を指定しない `allocate` の確保。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct BufferClass {
+    /// `allocate_placed` が受けた置き場。`allocate` の確保では `None`。
+    placement: Option<MemoryPlacement>,
+    /// CPU からの書き込みを write-combined にする指定。
+    write_combined: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl BufferClass {
+    /// 記述子の置き場をこの背後実装が扱うかを照らし、種類を返す。大きさは見ない。
+    ///
+    /// `unified` は device が統合メモリか（読めていなければ `None`）。`Err` は、組の誤りの `InvalidArgument`、
+    /// 扱わない置き場の `Unsupported`、統合メモリかが分からないときの `BackendFailure`。
+    fn of(desc: &AllocationDescriptor, unified: Option<bool>) -> Result<Self, ContractError> {
+        validate_placement(desc)?;
+        let supported = match desc.placement() {
+            MemoryPlacement::CpuVisible => true,
+            MemoryPlacement::GpuOnly | MemoryPlacement::TileOnly => false,
+            MemoryPlacement::Unified => unified.ok_or_else(|| ContractError::BackendFailure {
+                op: "allocate_placed",
+                backend: BackendKind::Metal,
+                detail: "whether the device has unified memory is not known".into(),
+            })?,
+        };
+        if !supported {
+            return Err(ContractError::Unsupported {
+                op: "allocate_placed",
+                backend: BackendKind::Metal,
+            });
+        }
+        Ok(Self {
+            placement: Some(desc.placement()),
+            write_combined: desc.write_combined(),
+        })
+    }
+
+    /// CPU から読み書きできる置き場を指定した確保なら、write-combined の指定を返す。ほかは `InvalidArgument`。
+    fn write_combined(self) -> Result<bool, ContractError> {
+        match self.placement {
+            Some(placement) if placement.is_cpu_visible() => Ok(self.write_combined),
+            _ => Err(ContractError::InvalidArgument(
+                "buffer was not allocated with a CPU-visible or unified placement".into(),
+            )),
+        }
+    }
+}
+
+/// 再利用の一覧の鍵。大きさと確保の種類の両方が同じバッファだけを使い回す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PoolKey {
+    byte_len: u64,
+    class: BufferClass,
+}
+
+/// 単体試験は、種類を問わない所で大きさだけを渡す。
+#[cfg(test)]
+impl From<u64> for PoolKey {
+    fn from(byte_len: u64) -> Self {
+        Self {
+            byte_len,
+            class: BufferClass::default(),
+        }
+    }
+}
+
+/// 同じ大きさ・同じ確保の種類ごとの再利用の一覧。`device` の表の錠の中に置く。
 ///
 /// 入れるバッファは呼び出し側が先に全バイトを 0 にしたものに限る（この部品は中身を見ない）。
 /// 件数と大きさの合計に上限があり、超える分は入れずに呼び出し側へ返す（呼び出し側が解放する）。
 /// 再利用の回数と、取り出した `slot` が直前に入れた `slot` と一致した回数を数える（試験が読む）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct SizePool<G> {
-    by_len: BTreeMap<u64, Vec<PooledSlot<G>>>,
+    by_key: BTreeMap<PoolKey, Vec<PooledSlot<G>>>,
     entries: usize,
     bytes: u64,
     last_put_slot: Option<u64>,
@@ -3533,7 +3602,7 @@ struct SizePool<G> {
 impl<G> SizePool<G> {
     fn new() -> Self {
         Self {
-            by_len: BTreeMap::new(),
+            by_key: BTreeMap::new(),
             entries: 0,
             bytes: 0,
             last_put_slot: None,
@@ -3556,15 +3625,16 @@ impl<G> SizePool<G> {
     }
 
     /// 入れる。上限に当たる（件数・大きさの合計・計算のあふれ）と、一覧を変えずに渡された値を返す。
-    fn put(&mut self, byte_len: u64, slot: u64, buffer: G) -> Option<G> {
-        let Some((next_entries, next_bytes)) = self.next_totals(byte_len) else {
+    fn put(&mut self, key: impl Into<PoolKey>, slot: u64, buffer: G) -> Option<G> {
+        let key = key.into();
+        let Some((next_entries, next_bytes)) = self.next_totals(key.byte_len) else {
             return Some(buffer);
         };
         self.entries = next_entries;
         self.bytes = next_bytes;
         self.last_put_slot = Some(slot);
-        self.by_len
-            .entry(byte_len)
+        self.by_key
+            .entry(key)
             .or_default()
             .push(PooledSlot { slot, buffer });
         None
@@ -3574,30 +3644,37 @@ impl<G> SizePool<G> {
     fn drain(&mut self) -> Vec<(u64, u64, G)> {
         self.entries = 0;
         self.bytes = 0;
-        std::mem::take(&mut self.by_len)
+        std::mem::take(&mut self.by_key)
             .into_iter()
-            .flat_map(|(byte_len, list)| {
+            .flat_map(|(key, list)| {
                 list.into_iter()
-                    .map(move |PooledSlot { slot, buffer }| (byte_len, slot, buffer))
+                    .map(move |PooledSlot { slot, buffer }| (key.byte_len, slot, buffer))
             })
             .collect()
     }
 
-    /// 同じ `byte_len` のバッファがあるか。取り出さず、数えも変えない。
-    fn contains(&self, byte_len: u64) -> bool {
-        self.by_len.contains_key(&byte_len)
+    /// 同じ鍵（大きさと確保の種類）のバッファがあるか。取り出さず、数えも変えない。
+    fn contains(&self, key: impl Into<PoolKey>) -> bool {
+        self.by_key.contains_key(&key.into())
     }
 
-    /// 同じ `byte_len` の一覧から 1 本取り出す。別の大きさは見ない。取り出せたら再利用の回数を数える。
-    fn take(&mut self, byte_len: u64) -> Option<(u64, G)> {
-        let list = self.by_len.get_mut(&byte_len)?;
+    /// この鍵の確保で、device が持つ量が増える大きさ。使用量の上限の照らしが使う。
+    /// 同じ鍵の再利用の一覧にバッファがあれば 0。
+    fn growth(&self, key: PoolKey) -> u64 {
+        if self.contains(key) { 0 } else { key.byte_len }
+    }
+
+    /// 同じ鍵の一覧から 1 本取り出す。別の大きさと別の種類は見ない。取り出せたら再利用の回数を数える。
+    fn take(&mut self, key: impl Into<PoolKey>) -> Option<(u64, G)> {
+        let key = key.into();
+        let list = self.by_key.get_mut(&key)?;
         let PooledSlot { slot, buffer } = list.pop()?;
         if list.is_empty() {
-            self.by_len.remove(&byte_len);
+            self.by_key.remove(&key);
         }
         // 入れた分だけ引くので、あふれ・負にはならない。
         self.entries = self.entries.saturating_sub(1);
-        self.bytes = self.bytes.saturating_sub(byte_len);
+        self.bytes = self.bytes.saturating_sub(key.byte_len);
         self.reuse_count = self.reuse_count.saturating_add(1);
         if self.last_put_slot == Some(slot) {
             self.slot_match_count = self.slot_match_count.saturating_add(1);
@@ -22159,6 +22236,7 @@ mod imp {
         reflection_without_lengths, register_table, remove_issued, retire, split_record_segments,
         take_next,
     };
+    use super::{BufferClass, PoolKey};
     use super::{
         CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
         QuerySetSupport, QuerySetTable, ResolveRange, ResolveSlot, ResolveSpan, ResolveState,
@@ -22262,8 +22340,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority,
-        ResidencySetHandle, UsageRole, validate_allocation_size,
+        AllocationDescriptor, BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport,
+        ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -22706,6 +22784,7 @@ mod imp {
                     usage,
                     allocation_len: byte_len,
                     origin: BufferOrigin::Imported,
+                    class: BufferClass::default(),
                 },
             );
             Ok(id)
@@ -24330,6 +24409,15 @@ mod imp {
         Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
+    /// 確保の種類に当たる、Metal の確保の指定。どの種類も shared の storage にする。
+    fn resource_options(class: BufferClass) -> MTLResourceOptions {
+        if class.write_combined {
+            MTLResourceOptions::StorageModeShared | MTLResourceOptions::CPUCacheModeWriteCombined
+        } else {
+            MTLResourceOptions::StorageModeShared
+        }
+    }
+
     /// device が持つバッファの 1 本。
     struct BufferEntry {
         /// Metal のバッファ。`free` で表から外すまで device が保持する。
@@ -24350,6 +24438,8 @@ mod imp {
         allocation_len: u64,
         /// 出どころ。解放のときの扱いは、これと `ReleaseTo` から `retire_disposition` が決める。
         origin: BufferOrigin,
+        /// 確保の種類。再利用の一覧へ回すときの鍵の一部。取り込んだバッファは `Default`。
+        class: BufferClass,
     }
 
     /// device のバッファの表。識別子は device ごとに 1 から払い出す。
@@ -24519,7 +24609,7 @@ mod imp {
         sample_writer: Mutex<Option<SampleWriter>>,
         /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
         counts: ResourceCounts,
-        /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
+        /// 試験専用。`allocate`・`allocate_placed` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         native_allocation_calls: AtomicU64,
@@ -26801,7 +26891,7 @@ mod imp {
             self.lock_targets().pending.len()
         }
 
-        /// 試験専用。`allocate` が Metal の確保 API を呼んだ回数の通算。
+        /// 試験専用。`allocate`・`allocate_placed` が Metal の確保 API を呼んだ回数の通算。
         #[cfg(test)]
         fn test_native_allocation_calls(&self) -> u64 {
             self.native_allocation_calls.load(Ordering::SeqCst)
@@ -26855,10 +26945,11 @@ mod imp {
                         usage,
                         allocation_len,
                         origin,
+                        class,
                     } = entry;
                     self.lock_buffers()
                         .pool
-                        .put(byte_len, slot, buffer)
+                        .put(PoolKey { byte_len, class }, slot, buffer)
                         .map(|buffer| BufferEntry {
                             buffer,
                             slot,
@@ -26867,6 +26958,7 @@ mod imp {
                             usage,
                             allocation_len,
                             origin,
+                            class,
                         })
                 },
             );
@@ -27364,7 +27456,7 @@ mod imp {
             }) {
                 return q.query();
             }
-            if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            if let Some(q) = crate::placement_support::placement_query(true, feature) {
                 return q;
             }
             if let Some(q) = crate::placement_support::unified_memory_query(
@@ -31781,61 +31873,9 @@ mod imp {
             let generation = self.drive_and_generation();
             self.check_not_lost()?;
             validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
-            // この後の回収は、持っている量も、この長さで増える量も増やさないので、照らすのは 1 回でよい。
-            {
-                let buffers = self.lock_buffers();
-                let reusable = buffers.pool.contains(byte_len);
-                let growth = if reusable { 0 } else { byte_len };
-                buffers.blocks.check_limit(growth, byte_len)?;
-            }
+            self.check_allocation_limit(byte_len, BufferClass::default())?;
             self.release_finished();
-            let failed = || ContractError::AllocationFailed {
-                requested_bytes: byte_len,
-            };
-            let length = usize::try_from(byte_len).map_err(|_| failed())?;
-            let mut buffers = self.lock_buffers();
-            // ハンドルの識別子は再利用しない。解放済みのハンドルが新しい利用者のバッファに当たらないようにする。
-            // 一覧から取る前に払い出すので、あふれて失敗しても一覧のバッファは減らない。
-            let id = buffers.next_id;
-            buffers.next_id = id.checked_add(1).ok_or_else(failed)?;
-            // 同じ `byte_len` の再利用の一覧にあれば、それを使う（中身は一覧に入れる前に 0 にしてある）。
-            // 無ければ Metal のバッファを新しく作る（確保 API が全バイトを 0 にする）。
-            let (slot, buffer) = match buffers.pool.take(byte_len) {
-                Some(pooled) => pooled,
-                None => {
-                    // 錠を放してから確保し、取り直す。
-                    drop(buffers);
-                    #[cfg(test)]
-                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
-                    let buffer = self
-                        .device
-                        .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
-                        .ok_or_else(failed)?;
-                    buffers = self.lock_buffers();
-                    let slot = buffers.next_slot;
-                    buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
-                    buffers
-                        .blocks
-                        .record_new(&self.counts, slot, byte_len, byte_len);
-                    (slot, buffer)
-                }
-            };
-            self.counts.record_allocated();
-            buffers.map.insert(
-                id,
-                BufferEntry {
-                    buffer,
-                    slot,
-                    generation,
-                    in_flight: InFlightUses::default(),
-                    usage,
-                    allocation_len: byte_len,
-                    origin: BufferOrigin::Allocated,
-                },
-            );
-            Ok(BufferHandle::__backend_new(
-                generation, id, self.id, byte_len, usage,
-            ))
+            self.issue_buffer(byte_len, usage, BufferClass::default(), generation)
         }
 
         /// 一時資源を確保する。領域に置くか、ふつうの確保で作るかは `allocate_transient_buffer` が決める。
@@ -32034,7 +32074,32 @@ mod imp {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
 
-        refuse_placed_allocation!(BACKEND);
+        /// 置き場を指定して確保する。扱う置き場は `CpuVisible` と、統合メモリの device の `Unified` で、どちらも shared の storage。
+        ///
+        /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）。
+        /// 拒否は、解放の保留の回収・再利用の一覧・Metal の確保より前に返す。
+        fn allocate_placed(
+            &self,
+            desc: &AllocationDescriptor,
+        ) -> Result<BufferHandle, ContractError> {
+            self.check_not_lost()?;
+            // `allocate` と同じく、払い出しの世代は駆動の後に読む。
+            let generation = self.drive_and_generation();
+            self.check_not_lost()?;
+            validate_allocation_request(desc.byte_len(), self.limits.max_buffer_bytes)?;
+            let class = BufferClass::of(desc, self.unified_memory())?;
+            self.check_allocation_limit(desc.byte_len(), class)?;
+            self.release_finished();
+            self.issue_buffer(desc.byte_len(), desc.usage(), class, generation)
+        }
+
+        /// 確保のときの指定を返す。照らす順は、ロスト・device・表・世代・置き場。
+        fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+            self.check_not_lost()?;
+            self.with_buffer(&self.lock_buffers(), buffer, |entry| {
+                entry.class.write_combined()
+            })
+        }
 
         refuse_managed_memory_ops!(BACKEND);
 
@@ -32272,6 +32337,81 @@ mod imp {
             self.commit_records(generation, records, label.as_deref(), &sets)
         }
 
+        /// 置き場の有無によらない、使用量の上限（`set_memory_limit`）の照らし。`allocate` と `allocate_placed` が、
+        /// 保留の回収・再利用の一覧・Metal の確保の前に呼ぶ。超えるときは `AllocationFailed`。
+        ///
+        /// この後の回収は、持っている量も、この大きさと種類で増える量も増やさないので、照らすのは 1 回でよい。
+        fn check_allocation_limit(
+            &self,
+            byte_len: u64,
+            class: BufferClass,
+        ) -> Result<(), ContractError> {
+            let buffers = self.lock_buffers();
+            let growth = buffers.pool.growth(PoolKey { byte_len, class });
+            buffers.blocks.check_limit(growth, byte_len)
+        }
+
+        /// 大きさと種類の照らしを通った確保の共通の本体。`allocate` と `allocate_placed` が呼ぶ。
+        ///
+        /// 同じ鍵の再利用の一覧から取り出すか、Metal のバッファを新しく作り、`generation` のハンドルを払い出す。
+        /// 中身は全バイト 0。
+        fn issue_buffer(
+            &self,
+            byte_len: u64,
+            usage: BufferUsage,
+            class: BufferClass,
+            generation: u64,
+        ) -> Result<BufferHandle, ContractError> {
+            let failed = || ContractError::AllocationFailed {
+                requested_bytes: byte_len,
+            };
+            let length = usize::try_from(byte_len).map_err(|_| failed())?;
+            let mut buffers = self.lock_buffers();
+            // ハンドルの識別子は再利用しない。解放済みのハンドルが新しい利用者のバッファに当たらないようにする。
+            // 一覧から取る前に払い出すので、あふれて失敗しても一覧のバッファは減らない。
+            let id = buffers.next_id;
+            buffers.next_id = id.checked_add(1).ok_or_else(failed)?;
+            // 同じ大きさ・同じ種類の再利用の一覧にあれば、それを使う（中身は一覧に入れる前に 0 にしてある）。
+            // 無ければ Metal のバッファを新しく作る（確保 API が全バイトを 0 にする）。
+            let (slot, buffer) = match buffers.pool.take(PoolKey { byte_len, class }) {
+                Some(pooled) => pooled,
+                None => {
+                    // 錠を放してから確保し、取り直す。
+                    drop(buffers);
+                    #[cfg(test)]
+                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+                    let buffer = self
+                        .device
+                        .newBufferWithLength_options(length, resource_options(class))
+                        .ok_or_else(failed)?;
+                    buffers = self.lock_buffers();
+                    let slot = buffers.next_slot;
+                    buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
+                    buffers
+                        .blocks
+                        .record_new(&self.counts, slot, byte_len, byte_len);
+                    (slot, buffer)
+                }
+            };
+            self.counts.record_allocated();
+            buffers.map.insert(
+                id,
+                BufferEntry {
+                    buffer,
+                    slot,
+                    generation,
+                    in_flight: InFlightUses::default(),
+                    usage,
+                    allocation_len: byte_len,
+                    class,
+                    origin: BufferOrigin::Allocated,
+                },
+            );
+            Ok(BufferHandle::__backend_new(
+                generation, id, self.id, byte_len, usage,
+            ))
+        }
+
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
         fn release_buffer(&self, buffer: BufferHandle, to: ReleaseTo) {
             if buffer.__backend_device_id() != self.id {
@@ -32328,6 +32468,8 @@ mod imp {
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
+    #[cfg(test)]
+    mod placement_device_tests;
     #[cfg(test)]
     mod resource_report_device_tests;
 
@@ -54221,6 +54363,108 @@ mod precheck_tests {
         assert_eq!(flat, vec![1, 2, 2, 3]);
     }
 
+    // TASK-1814 のポインタ。
+    /// 大きさが同じでも、置き場か write-combined の指定が違うバッファは使い回さない。
+    #[test]
+    fn pool_reuses_only_the_same_class() {
+        let class = |placement, write_combined| BufferClass {
+            placement,
+            write_combined,
+        };
+        let classes = [
+            BufferClass::default(),
+            class(Some(MemoryPlacement::CpuVisible), false),
+            class(Some(MemoryPlacement::CpuVisible), true),
+            class(Some(MemoryPlacement::Unified), false),
+            class(Some(MemoryPlacement::Unified), true),
+        ];
+        let key = |class| PoolKey {
+            byte_len: 16,
+            class,
+        };
+        for (i, stored) in classes.into_iter().enumerate() {
+            let mut pool: SizePool<usize> = SizePool::new();
+            assert!(pool.put(key(stored), 1, i).is_none());
+            for other in classes.into_iter().filter(|c| *c != stored) {
+                assert!(pool.take(key(other)).is_none(), "{stored:?} {other:?}");
+            }
+            assert_eq!(pool.take(key(stored)), Some((1, i)));
+            assert_eq!((pool.entries, pool.bytes), (0, 0));
+        }
+    }
+
+    // TASK-1814 のポインタ。
+    #[test]
+    fn a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart() {
+        let desc = |placement| AllocationDescriptor::new(16, BufferUsage::STORAGE, placement);
+        let kind = |desc: AllocationDescriptor, unified| match BufferClass::of(&desc, unified) {
+            Ok(class) => {
+                assert_eq!(class.write_combined(), Ok(desc.write_combined()));
+                "ok"
+            }
+            Err(ContractError::InvalidArgument(_)) => "argument",
+            Err(ContractError::Unsupported { .. }) => "unsupported",
+            Err(ContractError::BackendFailure { .. }) => "unknown",
+            Err(other) => panic!("{other:?}"),
+        };
+        for unified in [Some(true), Some(false), None] {
+            for combined in [false, true] {
+                let of = |p| kind(desc(p).with_write_combined(combined), unified);
+                assert_eq!(of(MemoryPlacement::CpuVisible), "ok");
+                let refused = if combined { "argument" } else { "unsupported" };
+                assert_eq!(of(MemoryPlacement::GpuOnly), refused);
+                assert_eq!(of(MemoryPlacement::TileOnly), refused);
+                let expected = match unified {
+                    Some(true) => "ok",
+                    Some(false) => "unsupported",
+                    None => "unknown",
+                };
+                assert_eq!(of(MemoryPlacement::Unified), expected);
+            }
+        }
+        assert!(BufferClass::default().write_combined().is_err());
+    }
+
+    // TASK-1814 のポインタ。
+    /// 使用量の上限の照らしに渡す増分は、同じ鍵の一覧にバッファがあるときだけ 0。
+    #[test]
+    fn pool_growth_counts_another_class_as_new_memory() {
+        let placed = PoolKey {
+            byte_len: 16,
+            class: BufferClass {
+                placement: Some(MemoryPlacement::CpuVisible),
+                write_combined: false,
+            },
+        };
+        let mut pool: SizePool<u8> = SizePool::new();
+        assert!(pool.put(16, 1, 0).is_none());
+        assert_eq!(pool.growth(placed), 16);
+        assert_eq!(pool.growth(16.into()), 0);
+        assert!(pool.put(placed, 2, 1).is_none());
+        assert_eq!(pool.growth(placed), 0);
+    }
+
+    // TASK-1814 のポインタ。
+    /// 再利用の空きを手放すときは、確保の種類に依らず全部を取り出す。
+    #[test]
+    fn taking_the_cache_takes_every_buffer_class() {
+        let placed = PoolKey {
+            byte_len: 16,
+            class: BufferClass {
+                placement: Some(MemoryPlacement::CpuVisible),
+                write_combined: true,
+            },
+        };
+        let mut pool: SizePool<u8> = SizePool::new();
+        let mut regions: TransientRegions<u8> = TransientRegions::new(64);
+        assert!(pool.put(16, 1, 10).is_none());
+        assert!(pool.put(placed, 2, 20).is_none());
+        let mut cached = take_cached(&mut pool, &mut regions);
+        cached.blocks.sort_unstable();
+        assert_eq!((cached.bytes, cached.blocks), (32, vec![1, 2]));
+        assert!(!pool.contains(16) && !pool.contains(placed));
+    }
+
     #[test]
     fn pool_returns_the_same_slot_only_for_the_same_length() {
         let mut pool: SizePool<&str> = SizePool::new();
@@ -54407,7 +54651,7 @@ mod precheck_tests {
         assert_eq!(empty.put(POOL_MAX_BYTES + 1, 1, 0), Some(0));
         assert_eq!(empty.put(u64::MAX, 1, 0), Some(0));
         assert_eq!(empty.entries, 0);
-        assert!(empty.by_len.is_empty());
+        assert!(empty.by_key.is_empty());
     }
 
     #[test]
