@@ -93,7 +93,18 @@ mod resource_report_cases;
 // 一時資源を置く領域の一覧と、使用中の場所が渡らないことの検査（TASK-326 のポインタ）。
 #[cfg(test)]
 mod transient_cases;
-#[cfg(any(test, all(feature = "backend-cuda", not(target_arch = "wasm32"))))]
+#[cfg(any(
+    test,
+    feature = "backend-metal",
+    all(feature = "backend-cuda", not(target_arch = "wasm32"))
+))]
+#[cfg_attr(
+    not(any(
+        all(feature = "backend-metal", target_os = "macos"),
+        all(feature = "backend-cuda", not(target_arch = "wasm32"))
+    )),
+    allow(dead_code)
+)]
 mod transient_region;
 
 // GL は wasm32 ではモジュールを持たない（TASK-2583 のポインタ）。
