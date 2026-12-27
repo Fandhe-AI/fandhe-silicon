@@ -255,6 +255,36 @@ fn an_unconfirmed_release_stops_and_keeps_the_rest() {
     assert_eq!(d.memory_report().held().in_use_bytes(), 16);
 }
 
+/// 0 で埋め終えたことを確かめられないバッファを返せたことも確かめられなければ、一覧のバッファを返さずに失敗する。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unconfirmed_release_of_a_dropped_zeroing_fails_the_release() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let d = open();
+    d.release_as_without_pools.store(true, Ordering::SeqCst);
+    let freed = [16, 24].map(|length| d.allocate(length, cases::usage()).expect("allocate"));
+    for buffer in freed {
+        d.free(buffer);
+    }
+    d.settle();
+    d.injection.arm("cuEventQuery", CUDA_ERROR_INVALID_VALUE);
+    d.injection
+        .arm_next("release_synchronize", CUDA_ERROR_INVALID_VALUE);
+    assert!(matches!(
+        d.release_cached_memory(),
+        Err(ContractError::BackendFailure {
+            op: "release_cached_memory",
+            ..
+        })
+    ));
+    assert_eq!(steps(&d), (1, 0, Some(0)));
+    assert_eq!(cases::totals(&d), (2, 2, 2, 0));
+    let held = d.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (16, 24));
+    assert_eq!(d.release_cached_memory(), Ok(24));
+    assert_eq!(d.memory_report().held().in_use_bytes(), 16);
+}
+
 /// 問合せの解決の転送が残っていても、再利用の空きは返る。転送の終わりを確かめていない解決先は保留に残り、返らない。
 #[test]
 #[ignore = "requires a CUDA device"]

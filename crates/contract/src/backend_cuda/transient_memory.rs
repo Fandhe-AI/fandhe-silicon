@@ -170,18 +170,17 @@ impl CudaDevice {
     }
 
     /// 0 で埋め終えた場所を空きへ戻し、余った領域を GPU に返す。錠を持たずに `settle_pool` から呼ばれる。
-    pub(super) fn settle_transients(&self) {
+    /// 余った領域を全部返せたことを確かめられれば `true`。
+    pub(super) fn settle_transients(&self) -> bool {
         let surplus = catch_unwind(AssertUnwindSafe(|| {
             self.lock()
                 .transients
                 .settle(|event| self.zeroing_done(event))
         }))
         .unwrap_or_default();
-        for (number, region) in surplus {
-            if let Some(slice) = sole_owner(region) {
-                self.release_block(number, slice);
-            }
-        }
+        release_all(surplus, |(number, region)| {
+            sole_owner(region).is_none_or(|slice| self.release_block(number, slice))
+        })
     }
 }
 

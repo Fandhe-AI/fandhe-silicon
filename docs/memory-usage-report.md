@@ -86,7 +86,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 | -- | ---- |
 | 投入が使っていて保留にあるバッファ | 返さず、回収もしない |
 | 0 で埋めている間のバッファ | 一覧に残す |
-| 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない |
+| 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファを返さずに `BackendFailure` |
 | 問合せの解決先で、転送の終わりを確かめていないバッファ | 保留にあるので返さない。ほかの空きは返す |
 | GPU へ返せたことを確かめられないバッファ | そこで止めて `BackendFailure`。そのバッファは使用中に数え続け、残りは一覧に置く |
 
@@ -128,7 +128,7 @@ Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
 
-CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`。
+CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`an_unconfirmed_release_of_a_dropped_zeroing_fails_the_release`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`・`release_all_passes_every_item_and_reports_an_unconfirmed_one`。
 
 ```text
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report

@@ -603,6 +603,9 @@ fn sticky_lost_reason(code: cudarc::driver::sys::CUresult) -> Option<DeviceLostR
 #[derive(Default)]
 struct DriverInjection {
     armed: Mutex<Option<(&'static str, cudarc::driver::sys::CUresult)>>,
+    /// `armed` を使った後に仕込みになる値。
+    #[cfg(test)]
+    next: Mutex<Option<(&'static str, cudarc::driver::sys::CUresult)>>,
 }
 
 #[cfg(test)]
@@ -615,6 +618,14 @@ impl DriverInjection {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code));
     }
 
+    /// `arm` の仕込みが使われた後の仕込みを決める。1 回の呼び出しの中で 2 つ失敗させる試験が使う。
+    fn arm_next(&self, op: &'static str, code: cudarc::driver::sys::CUresult) {
+        *self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code));
+    }
+
     /// 仕込みの名前が `op` と合えば、仕込みを外して仕込んだ値を返す。合わなければ `None`。
     fn take(&self, op: &'static str) -> Option<cudarc::driver::sys::CUresult> {
         let mut armed = self
@@ -623,7 +634,11 @@ impl DriverInjection {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match *armed {
             Some((target, code)) if target == op => {
-                *armed = None;
+                *armed = self
+                    .next
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 Some(code)
             }
             _ => None,
@@ -5410,6 +5425,17 @@ fn release_confirmed<B, E>(
     confirmed
 }
 
+/// `items` を全部 `release` に渡し、全部が `true` を返したときだけ `true`。`CudaDevice` の `settle_pool`・`settle_transients` から呼ばれる。
+///
+/// 失敗しても残りを渡す。渡さずに落とすと、同期を確かめないまま解放される。
+fn release_all<T>(items: impl IntoIterator<Item = T>, mut release: impl FnMut(T) -> bool) -> bool {
+    let mut all = true;
+    for item in items {
+        all &= release(item);
+    }
+    all
+}
+
 /// `take_record` で前の失敗の記録を取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ `true`。
 /// `release_confirmed`・`CudaDevice::confirm_transfer`・`CudaDevice` の `Drop` から呼ばれる。panic は外へ出さない。
 fn confirmed_after_record<E>(
@@ -7639,16 +7665,17 @@ impl CudaDevice {
 
     /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻す。
     /// `allocate`・`allocate_transient` の入口と `release_cached_memory` から呼ばれる。
-    fn settle_pool(&self) {
+    ///
+    /// ここで GPU に返すバッファと領域を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
+    fn settle_pool(&self) -> bool {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock().pool.settle(|event| self.zeroing_done(event))
         }))
         .unwrap_or_default();
         // ドライバへの解放はロックの外で呼ぶ。
-        for (slot, slice) in dropped {
-            self.release_block(slot, slice);
-        }
-        self.settle_transients();
+        let released = release_all(dropped, |(slot, slice)| self.release_block(slot, slice));
+        let transients_released = self.settle_transients();
+        released && transients_released
     }
 
     /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
@@ -8980,21 +9007,26 @@ impl MemoryOps for CudaDevice {
     /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファを 1 つずつ GPU に返す。
     ///
     /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
-    /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。
+    /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
+    /// 返せたことを確かめられないときは、一覧のバッファを 1 つも返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        self.settle_pool();
+        let settled = self.settle_pool();
         self.check_not_lost()?;
+        let unconfirmed = || ContractError::BackendFailure {
+            op: "release_cached_memory",
+            backend: BACKEND,
+            detail: "the release of a cached buffer could not be confirmed".into(),
+        };
+        if !settled {
+            return Err(unconfirmed());
+        }
         let mut released = 0_u64;
         while let Some((byte_len, slot, slice)) = self.take_cached() {
             if !self.release_block(slot, slice) {
                 self.check_not_lost()?;
-                return Err(ContractError::BackendFailure {
-                    op: "release_cached_memory",
-                    backend: BACKEND,
-                    detail: "the release of a cached buffer could not be confirmed".into(),
-                });
+                return Err(unconfirmed());
             }
             released = released.saturating_add(byte_len);
         }
@@ -15720,6 +15752,19 @@ mod teardown_tests {
             self.waits.set(self.waits.get() + 1);
             Ok(())
         }
+    }
+
+    /// 途中の解放を確かめられなくても残りを全部渡し、結果は `false` のまま。
+    #[test]
+    fn release_all_passes_every_item_and_reports_an_unconfirmed_one() {
+        let mut passed = Vec::new();
+        let all = release_all([1, 2, 3], |item| {
+            passed.push(item);
+            item != 2
+        });
+        assert_eq!((all, passed), (false, vec![1, 2, 3]));
+        assert!(release_all([1, 2], |_| true));
+        assert!(release_all(std::iter::empty::<u8>(), |_| false));
     }
 
     /// 解放が stream の順に積まれない device では、同期の成功を確かめたときだけバッファを落とす。
