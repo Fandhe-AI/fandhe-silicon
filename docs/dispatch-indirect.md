@@ -1,6 +1,6 @@
 # グループの数をバッファから読む dispatch の操作
 
-`CommandQueue::dispatch_indirect_ex` の引数・既定の本体・包む型の転送・Metal の動き・試験・確かめ方。
+`CommandQueue::dispatch_indirect_ex` の引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方。
 対応は TASK-807・TASK-777（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -62,6 +62,46 @@
 - 1 つのバッファを束縛と `indirect` の両方に渡せる
 - 記録した計算の dispatch を製品のビルドの投入が通さないことは `dispatch_ex` と同じ（[metal-dispatch-record](metal-dispatch-record.md)）
 
+## CUDA の動き
+
+記録は `crates/contract/src/backend_cuda.rs`、グループの数の照らしと読み戻しは `crates/contract/src/backend_cuda/indirect_dispatch.rs`。
+
+### 記録の時点の照らし
+
+照らす順は次のとおり。どの拒否も記録先を変えない。グループの数は照らさない。
+
+| 順 | 照らすこと | 拒否の値 |
+| -- | ---------- | -------- |
+| 1 | device のロスト | `DeviceLost` |
+| 2 | 記録先がこの device で開いていること | `InvalidArgument` |
+| 3 | パイプライン・束縛・`indirect` がこの device のものであること | `DeviceMismatch` |
+| 4 | `indirect_offset` が 4 の倍数であること | `InvalidArgument`（`is not a multiple of 4`） |
+| 5 | 12 バイトが `indirect.size()` に収まること | `InvalidArgument`（`buffer range end`） |
+| 6 | パイプライン・束縛・`indirect` が表にあること | `InvalidArgument` |
+| 7 | 束縛の用途 `STORAGE`、`indirect` の用途 `INDIRECT` | `InvalidArgument` |
+| 8 | 残りは `dispatch_ex` と同じ（`dispatch_dims` の照らしを除く） | `dispatch_ex` と同じ |
+
+`dispatch_ex` と共通の照らしの文は `dispatch_ex: ` で始まる。
+
+### 投入
+
+- 記録の順に積み、`dispatch_indirect_ex` の記録ごとに、積む直前に stream を同期して 12 バイトを読み、その数で起動する
+- 読む値は、その dispatch より前に積んだ書き込みを反映した中身。同じ dispatch が `indirect` に書いても、その dispatch の数は変わらない
+- どれかの次元が 0 か `limits().max_dispatch_dims` を超えれば、その dispatch は何も実行せず、エラーも返さない。後ろの記録はそのまま走る
+- `indirect` には `allocate_transient` で確保したバッファ（[transient-buffer](transient-buffer.md)）も渡せる。`indirect_offset` と範囲は、そのバッファの先頭と長さで数える
+- 読み戻しの失敗は `BackendFailure`（`op` は `memcpy_dtoh`・`synchronize`。ロストに当たるものは `DeviceLost`）で返す。先に積んだ記録は戻さない
+- 投入の前に `indirect` を `free` すると、投入は何も積まずに `InvalidArgument` を返す。投入した後に `free` したバッファは、束縛と同じく、投入が終わってから解放する
+
+### 同期点
+
+`dispatch_indirect_ex` の記録を含む `submit`・`submit_many` は、その記録の手前までに stream に積んだ仕事（前の投入を含む）の完了を待つ。自分の投入の完了は待たない。
+待つ間は device の表の錠を持つので、ほかのスレッドの `poll`・`free`・`allocate`・`submit` と、期限つきの `wait_blocking` も、その間は進まない。
+
+故障の差し込みの門（`arm_gate`）は、この記録を含む投入では、記録の列を積んだ後・終了の event の前に積む。投入は門が開くまで `Pending` のまま戻る。
+先の投入の門が閉じたままなら、門の待ちの上限（500 ms）か `open_gate` まで待つ。
+
+カーネルを走らせる門は `dispatch_ex` と同じで、単体の試験のビルドの外では、この記録を含む投入を `Unsupported`（`op` は `submit`）で拒む。
+
 ## 試験
 
 | 試験 | 確かめること |
@@ -73,6 +113,8 @@
 | `device_trace_ops` の `an_indirect_dispatch_is_written_with_its_arguments_buffer` | 記録の行の全文 |
 | `backend_metal/indirect_dispatch.rs` の単体の試験 8 本 | Metal の照らしの順と文・使用中の数え方・解放済みの拒否・製品の投入の門（device に触らない） |
 | `backend_metal/imp/indirect_dispatch_device_tests.rs` の 8 本 | 直接の dispatch との一致・前の dispatch が書いた数・自分の数の書き換え・65,535 を超える数・0・拒否・使用中の扱い（Metal の device が要る。`#[ignore]` 付き。1 本は feature `fault-injection` が要る） |
+| `backend_cuda` の `indirect_dispatch::tests`（device に触らない） | 触るバッファに数えること・解放済みの拒否・カーネルの門・解決先の照らし・門の位置・0 と上限の扱い・記録の時点の順 |
+| `backend_cuda` の `indirect_dispatch_device_tests`（`#[ignore]`） | 直接の dispatch との出力の一致・前の dispatch が書いた数・自分の数を書き換える dispatch・0 と上限の超過・拒否・門・読み戻しの失敗・一時資源を `indirect` に使うときの位置と範囲と解放の保留 |
 
 包む型がどの method も転送することは、`scoped_device_forward`・`validation_layer_forward` の `every_declared_method_is_forwarded` と、`dispatch_call_probe` の `the_probe_forwards_every_method_of_the_traits` が確かめる。
 
@@ -81,4 +123,7 @@
 ```sh
 cargo test -p fandhe-silicon-core --all-features --test dispatch_default_impl --test scoped_device_forward --test device_trace_ops --test validation_layer_forward --test validation_layer_checks
 cargo test -p fandhe-silicon-contract --all-features --lib -- dispatch_call_probe backend_metal::indirect_dispatch
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib -- backend_cuda::indirect_dispatch
 ```
+
+CUDA の device の要る試験は、最後の行に `--ignored` を足して流す。
