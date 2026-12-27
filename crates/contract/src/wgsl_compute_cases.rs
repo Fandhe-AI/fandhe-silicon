@@ -188,10 +188,110 @@ pub(crate) const REJECTED_STAGES: [(&str, &str); 3] = [
     ("shade", "entry point is a fragment stage, not compute"),
 ];
 
+/// 束縛した範囲の外の添字で読み書きする。番号 2 の 1 組が、番号 0 と番号 1 の配列の添字。
+/// 番号 0 は読みだけ、1 は書きだけ、3 は配列の前に欄がある構造体の読み書きで、4 が読めた値。
+pub(crate) const OUTSIDE_ELEMENTS: Computation = Computation {
+    entry_point: "outside_elements",
+    source: "
+struct List { head: vec2<u32>, rows: array<vec4<u32>> }
+@group(0) @binding(0) var<storage, read> values: array<u32>;
+@group(0) @binding(1) var<storage, read_write> written: array<u32>;
+@group(0) @binding(2) var<storage, read> indices: array<vec2<i32>>;
+@group(0) @binding(3) var<storage, read_write> list: List;
+@group(0) @binding(4) var<storage, read_write> loaded: array<vec2<u32>>;
+@compute @workgroup_size(1)
+fn outside_elements(@builtin(global_invocation_id) id: vec3<u32>) {
+    let element = indices[id.x].x;
+    let row = indices[id.x].y;
+    loaded[id.x] = vec2<u32>(values[element], list.rows[row].w);
+    written[element] = id.x + 1u;
+    list.rows[row] = vec4<u32>(id.x + 1u);
+}
+",
+};
+
+/// 個数の決まった配列・ベクトルと、関数の中の変数を、番号 2 の添字で読み書きする。
+/// 番号 0 は読みだけ、1 は書きだけ、3 が 1 スレッドあたり 8 語の読めた値。
+pub(crate) const OUTSIDE_FIXED: Computation = Computation {
+    entry_point: "outside_fixed",
+    source: "
+struct Block { first: u32, items: array<u32, 4>, last: u32, grid: array<vec2<u32>, 2>, pair: vec2<u32> }
+@group(0) @binding(0) var<storage, read> block: Block;
+@group(0) @binding(1) var<storage, read_write> written: Block;
+@group(0) @binding(2) var<storage, read> indices: array<i32>;
+@group(0) @binding(3) var<storage, read_write> loaded: array<array<u32, 8>>;
+var<private> kept: array<u32, 3> = array<u32, 3>(11u, 12u, 13u);
+@compute @workgroup_size(1)
+fn outside_fixed(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = indices[id.x];
+    var local = array<u32, 4>(21u, 22u, 23u, 24u);
+    var parts = vec3<u32>(31u, 32u, 33u);
+    local[at] = 5u;
+    parts[at] = 6u;
+    kept[at] = 7u;
+    loaded[id.x][0] = block.items[at];
+    loaded[id.x][1] = block.grid[at].y;
+    loaded[id.x][2] = block.pair[at];
+    loaded[id.x][3] = local[at] + parts[at] * 256u + kept[at] * 65536u;
+    loaded[id.x][4] = local[0] + local[1] + local[2] + local[3];
+    loaded[id.x][5] = parts.x + parts.y + parts.z;
+    loaded[id.x][6] = kept[0] + kept[1] + kept[2];
+    written.items[at] = id.x + 1u;
+    written.grid[at].y = id.x + 1u;
+    written.pair[at] = id.x + 1u;
+}
+",
+};
+
+/// 番号 2 の始まりから終わりの手前までを、`for`・`while`・`loop` が 1 回ずつ通る。範囲の外の添字は、終わる繰り返しの中にある。
+/// 番号 0 は読みだけ、1 は読み書き、3 が 3 つの繰り返しの（和、0 が読めた回数）。
+pub(crate) const OUTSIDE_LOOPS: Computation = Computation {
+    entry_point: "outside_loops",
+    source: "
+@group(0) @binding(0) var<storage, read> values: array<u32>;
+@group(0) @binding(1) var<storage, read_write> written: array<u32>;
+@group(0) @binding(2) var<storage, read> limits: vec2<i32>;
+@group(0) @binding(3) var<storage, read_write> totals: array<vec2<u32>, 3>;
+@compute @workgroup_size(1)
+fn outside_loops() {
+    for (var i = limits.x; i < limits.y; i++) {
+        let value = values[i];
+        totals[0] += vec2<u32>(value, select(0u, 1u, value == 0u));
+        written[i] = value + 1u;
+    }
+    var j = limits.y;
+    while (j > limits.x) {
+        j--;
+        let value = written[j];
+        totals[1] += vec2<u32>(value, select(0u, 1u, value == 0u));
+        written[j] += 3u;
+    }
+    loop {
+        if (j >= limits.y) { break; }
+        let value = written[j];
+        totals[2] += vec2<u32>(value, select(0u, 1u, value == 0u));
+        written[j] = value * 2u + 1u;
+        continuing { j++; }
+    }
+}
+",
+};
+
+/// 束縛の前と、束縛しないバッファに置く語。計算の入力と参照には現れない。
+#[cfg(feature = "test-support")]
+pub(crate) const MARK: u32 = 0x4b4b_4b4b;
+
+/// 範囲の外の添字が束縛の前へ出る距離の上限（語）。これ以上の印を束縛の前に置けば、検査の無いカーネルでも確保の中に収まる。
+#[cfg(feature = "test-support")]
+pub(crate) const REACH: usize = 64;
+
 /// 投入 1 回分の入力・起動の形と、投入の後の中身の照らし。
 #[cfg(feature = "test-support")]
 pub(crate) mod cases {
-    use super::{BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
+    use super::{
+        BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, OUTSIDE_ELEMENTS,
+        OUTSIDE_FIXED, OUTSIDE_LOOPS, REACH, TOP_K,
+    };
     use fandhe_silicon_core::parity::cpu_reference::reference_gemm_f32;
     use fandhe_silicon_core::parity::gemm_inputs::SplitMix64;
     use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
@@ -347,6 +447,170 @@ pub(crate) mod cases {
         }
     }
 
+    /// 束縛した範囲の外の添字を持つ投入。この順に流し、合わなければ次を流さない。
+    ///
+    /// 前の 3 つは、バッファの添字の検査が無くても、束縛の前の `REACH` 語と確保の終わりの間に収まる。後の 2 つは確保の終わりを 256 バイトまで超える。
+    pub(crate) fn outside() -> [Case; 5] {
+        [
+            outside_fixed(),
+            outside_elements(0),
+            outside_loops(0),
+            outside_elements(64),
+            outside_loops(64),
+        ]
+    }
+
+    /// 0 でなく `MARK` でもない語を `len` 個。
+    fn words(len: usize) -> Vec<u32> {
+        let mut rng = SplitMix64::new(SEED);
+        inputs(&mut rng, u32::try_from(len).expect("len"))
+            .iter()
+            .map(|v| v.to_bits() & 0x00ff_ffff | 1)
+            .collect()
+    }
+
+    /// 符号つきの添字 `at` が `len` の中なら、その位置。
+    fn inside(at: i32, len: usize) -> Option<usize> {
+        usize::try_from(at).ok().filter(|at| *at < len)
+    }
+
+    /// 1 スレッドが 1 つずつ持つ計算の起動の形。
+    fn one_thread_per(indices: usize) -> [u32; 3] {
+        [u32::try_from(indices).expect("indices"), 1, 1]
+    }
+
+    /// 長さを書かない配列。添字は、束縛の前の `REACH` 語の中と範囲の中と、終わりから `beyond` 語の中。
+    ///
+    /// 構造体の配列の最後の要素は、2 語だけが範囲に入る。`beyond` が 0 なら、この要素には触らない。
+    fn outside_elements(beyond: u16) -> Case {
+        const ROWS: usize = 6;
+        let values = words(64);
+        let mut written = words(64);
+        let mut list = words(4 + 4 * ROWS + 2);
+        let mut pairs: Vec<[i32; 2]> = (-8..0).map(|at| [at, at]).collect();
+        pairs.extend([[0, 0], [1, 1], [31, 3], [63, 5]]);
+        pairs.extend((0..i32::from(beyond)).map(|k| [64 + k, 6 + k / 4]));
+        let mut loaded = Vec::new();
+        for (thread, [element, row]) in (1..).zip(&pairs) {
+            let element = inside(*element, values.len());
+            let row = inside(*row, ROWS).map(|row| 4 + 4 * row);
+            loaded.push(element.map_or(0, |at| values[at]));
+            loaded.push(row.map_or(0, |at| list[at + 3]));
+            if let Some(at) = element {
+                written[at] = thread;
+            }
+            if let Some(at) = row {
+                list[at..at + 4].fill(thread);
+            }
+        }
+        let indices = pairs.iter().flatten().map(|at| at.cast_unsigned());
+        Case {
+            computation: &OUTSIDE_ELEMENTS,
+            buffers: vec![
+                values.clone(),
+                words(64),
+                indices.collect(),
+                words(list.len()),
+                vec![0x5a5a_5a5a; loaded.len()],
+            ],
+            groups: one_thread_per(pairs.len()),
+            threads: [1, 1, 1],
+            expected: vec![
+                (1, Expected::Same(written)),
+                (3, Expected::Same(list)),
+                (4, Expected::Same(loaded)),
+            ],
+        }
+    }
+
+    /// 個数の決まった配列とベクトル。どの添字も、束縛の前の `REACH` 語か、型より後ろの語までに収まる。
+    fn outside_fixed() -> Case {
+        const LEN: usize = 12 + 64;
+        // `items`・`grid`・`pair` の始まりの語。
+        const ITEMS: usize = 1;
+        const GRID: usize = 6;
+        const PAIR: usize = 10;
+        let block = words(LEN);
+        let mut written = words(LEN);
+        let indices: Vec<i32> = (-8..24).collect();
+        let mut loaded = Vec::new();
+        for (thread, at) in (1..).zip(&indices) {
+            let (two, three, four) = (inside(*at, 2), inside(*at, 3), inside(*at, 4));
+            let mut local = [21, 22, 23, 24];
+            let mut parts = [31, 32, 33];
+            let mut kept = [11, 12, 13];
+            let mut taken = 0;
+            if let Some(at) = four {
+                local[at] = 5;
+                taken += 5;
+                written[ITEMS + at] = thread;
+            }
+            if let Some(at) = three {
+                parts[at] = 6;
+                kept[at] = 7;
+                taken += 6 * 256 + 7 * 65536;
+            }
+            if let Some(at) = two {
+                written[GRID + 2 * at + 1] = thread;
+                written[PAIR + at] = thread;
+            }
+            loaded.extend([
+                four.map_or(0, |at| block[ITEMS + at]),
+                two.map_or(0, |at| block[GRID + 2 * at + 1]),
+                two.map_or(0, |at| block[PAIR + at]),
+                taken,
+                local.iter().sum(),
+                parts.iter().sum(),
+                kept.iter().sum(),
+                0x5a5a_5a5a,
+            ]);
+        }
+        Case {
+            computation: &OUTSIDE_FIXED,
+            buffers: vec![
+                block,
+                words(LEN),
+                indices.iter().map(|at| at.cast_unsigned()).collect(),
+                vec![0x5a5a_5a5a; loaded.len()],
+            ],
+            groups: one_thread_per(indices.len()),
+            threads: [1, 1, 1],
+            expected: vec![(1, Expected::Same(written)), (3, Expected::Same(loaded))],
+        }
+    }
+
+    /// 終わる 3 つの繰り返し。添字は、束縛の前の `REACH` 語から、終わりから `beyond` 語まで。
+    fn outside_loops(beyond: u16) -> Case {
+        let values = words(64);
+        let (reach, beyond) = (i32::try_from(REACH).expect("REACH"), i32::from(beyond));
+        let limits = [-reach, 64 + beyond].map(i32::cast_unsigned);
+        let outside = (reach + beyond).cast_unsigned();
+        let sum = |words: &[u32]| {
+            words
+                .iter()
+                .fold(0_u32, |sum, word| sum.wrapping_add(*word))
+        };
+        let first: Vec<u32> = values.iter().map(|value| value + 1).collect();
+        let second: Vec<u32> = first.iter().map(|value| value + 3).collect();
+        let written = second.iter().map(|value| value * 2 + 1).collect();
+        let totals = [&values, &first, &second].map(|words| [sum(words), outside]);
+        Case {
+            computation: &OUTSIDE_LOOPS,
+            buffers: vec![
+                values.clone(),
+                vec![0; values.len()],
+                limits.to_vec(),
+                vec![0; 6],
+            ],
+            groups: [1, 1, 1],
+            threads: [1, 1, 1],
+            expected: vec![
+                (1, Expected::Same(written)),
+                (3, Expected::Same(totals.concat())),
+            ],
+        }
+    }
+
     /// 参照と同じ中身は通り、出力か入力の 1 語が変わるか、長さか数が違えば断る。
     #[test]
     fn only_the_reference_is_accepted() {
@@ -355,7 +619,10 @@ pub(crate) mod cases {
             elementwise(37),
             top_k(3, 40, 5),
             builtin_values(),
-        ] {
+        ]
+        .into_iter()
+        .chain(outside())
+        {
             let mut done = case.buffers.clone();
             assert!(case.check(&done).is_err());
             for (slot, expected) in &case.expected {
@@ -375,6 +642,29 @@ pub(crate) mod cases {
             }
             assert!(case.check(&done[1..]).is_err());
         }
+    }
+
+    /// 範囲の外の投入の中身と参照に `MARK` は無く、読めなかった値の 0 は入力の中身と区別できる。
+    #[test]
+    fn the_marks_and_zero_differ_from_the_bound_words() {
+        for case in outside() {
+            for words in &case.buffers {
+                assert!(!words.contains(&MARK));
+            }
+            assert!(!case.buffers[0].contains(&0));
+            for (_, expected) in &case.expected {
+                assert!(matches!(expected, Expected::Same(words) if !words.contains(&MARK)));
+            }
+        }
+        let Expected::Same(totals) = &outside_loops(64).expected[1].1 else {
+            panic!("totals are words");
+        };
+        assert_eq!([totals[1], totals[3], totals[5]], [128; 3]);
+        let Expected::Same(loaded) = &outside_elements(0).expected[2].1 else {
+            panic!("loaded values are words");
+        };
+        assert_eq!(loaded[..16], [0; 16]);
+        assert!(!loaded[16..].contains(&0));
     }
 
     /// 参照の値の並びを、手で求めた値と照らす。
@@ -401,6 +691,142 @@ pub(crate) mod cases {
                 [37, 1]
             };
             assert!((0..2).all(|axis| covered[axis] >= needed[axis]));
+        }
+    }
+}
+
+/// 範囲の外の添字を持つソースを 2 つの変換に通し、出力の検査と、繰り返しの上限を見る。
+#[cfg(test)]
+mod translation_tests {
+    use super::{Computation, OUTSIDE_ELEMENTS, OUTSIDE_FIXED, OUTSIDE_LOOPS};
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::limit_value::{
+        LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
+    };
+    use fandhe_silicon_core::value_key::ValueKey;
+    use fandhe_silicon_core::wgsl::{
+        __backend_translate_cuda_c, __backend_translate_msl, validate_compute_for_slots,
+    };
+
+    /// 上限の値に 1024 を返す能力。
+    struct Caps;
+
+    impl Capabilities for Caps {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: u64::MAX,
+                max_dispatch_dims: [u32::MAX; 3],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+
+        fn query_value(&self, _: ValueKey) -> LimitValueQuery {
+            LimitValueQuery::with_value(
+                CapabilityLevel::S2,
+                Some(CapabilityEvidence::RuntimeApi),
+                LimitValue::Integer(1024),
+            )
+            .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+        }
+    }
+
+    /// MSL と CUDA C の出力。
+    fn outputs(computation: &Computation, slots: u32) -> [String; 2] {
+        let slots: Vec<u32> = (0..slots).collect();
+        let of = |backend| {
+            validate_compute_for_slots(
+                computation.source,
+                computation.entry_point,
+                &slots,
+                &[],
+                &Caps,
+                backend,
+            )
+            .expect(computation.entry_point)
+        };
+        let (msl, ..) = __backend_translate_msl(&of(BackendKind::Metal), true).expect("MSL");
+        let (cuda_c, _) = __backend_translate_cuda_c(&of(BackendKind::Cuda), true).expect("CUDA C");
+        [msl, cuda_c]
+    }
+
+    /// 実行時の添字を使う行が、その添字を個数に照らす `if` の中にあり、繰り返しの頭が残りの回数を確かめることを見る。
+    /// 添字を使う行の数と、繰り返しの数を返す。
+    fn guarded_accesses_and_bounded_loops(output: &str) -> (usize, usize) {
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        let (mut open, mut accesses, mut loops) = (Vec::new(), 0, 0);
+        for (at, line) in lines.iter().enumerate() {
+            let indices: Vec<&str> = line
+                .split([' ', '[', ']', '('])
+                .collect::<Vec<_>>()
+                .windows(3)
+                .filter(|w| w[0] == "+" && w[2] == "*" || w[0].ends_with(".e") || w[1] == "==")
+                .map(|w| if w[1] == "==" { w[0] } else { w[1] })
+                .filter(|index| index.starts_with('t'))
+                .collect();
+            if !line.starts_with("if ") && !indices.is_empty() {
+                accesses += 1;
+                for index in indices {
+                    let compared = format!("if ({index} < ");
+                    assert!(
+                        open.iter().any(|head: &&str| head.starts_with(&compared)),
+                        "{index}: {line}\n{output}"
+                    );
+                }
+            }
+            if *line == "while (true) {" {
+                loops += 1;
+                let counter = lines[at - 1].split(' ').nth_back(2).expect("counter");
+                assert!(
+                    lines[at - 1].contains(" = 18446744073709551615u"),
+                    "{output}"
+                );
+                assert!(
+                    lines[at + 1].starts_with(&format!("if ({counter} == 0u")),
+                    "{output}"
+                );
+                assert_eq!(lines[at + 2..at + 4], ["break;", "}"], "{output}");
+                let less = format!("{counter} = {counter} - 1u");
+                assert!(lines[at + 4].starts_with(&less), "{output}");
+            } else {
+                assert!(
+                    !line.contains("while (") || *line == "} while (false);",
+                    "{line}"
+                );
+                assert!(!line.starts_with("for "), "{line}");
+            }
+            if line.starts_with('}') {
+                open.pop();
+            }
+            if line.ends_with('{') {
+                open.push(line);
+            }
+        }
+        (accesses, loops)
+    }
+
+    /// 2 つの変換の出力は、実行時の添字を全部個数に照らし、終わる繰り返しにも残りの回数の上限を持つ。
+    #[test]
+    fn every_outside_access_is_compared_and_every_loop_is_bounded() {
+        for (computation, slots, expected) in [
+            (&OUTSIDE_ELEMENTS, 5, (11, 0)),
+            (&OUTSIDE_FIXED, 4, (20, 0)),
+            (&OUTSIDE_LOOPS, 4, (7, 3)),
+        ] {
+            for output in outputs(computation, slots) {
+                assert_eq!(
+                    guarded_accesses_and_bounded_loops(&output),
+                    expected,
+                    "{}",
+                    computation.entry_point
+                );
+            }
         }
     }
 }
