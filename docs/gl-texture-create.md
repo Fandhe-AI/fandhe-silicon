@@ -123,6 +123,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | `Shader`・`Program` | 作ったシェーダーとプログラムの名前。扱いは上の行と同じ。コンパイルとリンクの成否は問い合わせて返し、値が書かれなければ失敗とする | `driver_shaders_pass_their_names_and_sources`・`a_status_that_is_zero_or_not_written_is_a_failure` |
 | `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ。作った印と違う `Functions` の印では、GL を呼ばない | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object`・`a_sync_of_another_function_table_reaches_no_gl_function` |
 | `Texture`・`Renderbuffer` | 作ったテクスチャと renderbuffer の名前。扱いは `VertexArray` と同じ | `driver_textures_pass_their_sizes_and_no_pixels`・`simulated_textures_are_logged_with_their_arguments` |
+| `Sampler` | 作った sampler の名前。扱いは `VertexArray` と同じ。項目を 1 つずつ設定し、渡した番号と値がそのまま GL の関数に届く（小数は 4 つの並び） | `driver_samplers_pass_their_names_and_all_values`・`simulated_samplers_are_logged_with_their_arguments` |
 
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
 
