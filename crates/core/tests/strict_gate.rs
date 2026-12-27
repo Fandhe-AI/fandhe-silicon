@@ -13,6 +13,7 @@ use fandhe_silicon_core::capability_extension_key::{CAPABILITY_EXTENSION_KEYS, S
 use fandhe_silicon_core::capability_requirement::{Requirement, check_requirements};
 use fandhe_silicon_core::capability_rule::CapabilityTable;
 use fandhe_silicon_core::compute_extension::COMPUTE_EXTENSION_KEYS;
+use fandhe_silicon_core::debug_capability_key::DEBUG_CAPABILITY_KEYS;
 use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::{
@@ -344,13 +345,14 @@ fn already_unsupported_keys_become_not_supported() {
     );
 }
 
-/// 公開の 12 の鍵の一覧と `UNIFIED_MEMORY` を、重なりを除いてつなぐ。
+/// 公開の 13 の鍵の一覧と `UNIFIED_MEMORY` を、重なりを除いてつなぐ。
 fn extension_keys() -> Vec<FeatureId> {
     let lists = [
         CAPABILITY_EXTENSION_KEYS,
         SUBGROUP_SET_KEYS,
         COMPUTE_EXTENSION_KEYS,
         BINDING_CAPABILITY_KEYS,
+        DEBUG_CAPABILITY_KEYS,
         LIMIT_CAPABILITY_KEYS,
         OUT_OF_BOUNDS_ACCESS_KEYS,
         PIPELINE_CACHE_CAPABILITY_KEYS,
@@ -400,9 +402,9 @@ fn assert_entries_and_answers_as_inner<C: Capabilities>(
 #[test]
 fn strict_gates_every_extension_key() {
     let keys = extension_keys();
-    assert_eq!(keys.len(), 165);
+    assert_eq!(keys.len(), 166);
     let count = |prefix: &str| keys.iter().filter(|k| k.0.starts_with(prefix)).count();
-    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (158, 7));
+    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (159, 7));
     assert_all_gated(&StrictFeatureGate::new(open_table(), STRICT), &keys);
     assert_all_gated(&StrictFeatureGate::new(stub(), STRICT), &keys);
 }

@@ -830,6 +830,14 @@ impl CommandQueue for CallProbe {
         self.recorded(bindings, consts, result)
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.inner.queue().set_encoder_label(encoder, label)
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }

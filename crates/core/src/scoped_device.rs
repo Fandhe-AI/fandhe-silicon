@@ -853,6 +853,21 @@ impl CommandQueue for ScopedDevice {
         )
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        // 記録には名前の中身を書かない。
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "queue.set_encoder_label",
+            fields,
+            |d| d.queue().set_encoder_label(encoder, label),
+            |_| Vec::new(),
+        )
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }

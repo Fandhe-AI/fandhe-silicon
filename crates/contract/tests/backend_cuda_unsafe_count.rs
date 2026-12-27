@@ -19,6 +19,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/buffer_memory.rs",
+        source: include_str!("../src/backend_cuda/buffer_memory.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/compute_extension.rs",
         source: include_str!("../src/backend_cuda/compute_extension.rs"),
         expected: UnsafeCounts::ZERO,
@@ -31,6 +36,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_cuda/cudac_defines_device_tests.rs",
         source: include_str!("../src/backend_cuda/cudac_defines_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/encoder_handoff_device_tests.rs",
+        source: include_str!("../src/backend_cuda/encoder_handoff_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

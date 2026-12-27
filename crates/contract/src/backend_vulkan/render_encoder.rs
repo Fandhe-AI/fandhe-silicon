@@ -65,7 +65,7 @@ pub(super) struct RecordedTarget {
 }
 
 impl RecordedTarget {
-    fn of(handle: &RenderTargetHandle) -> Self {
+    pub(super) fn of(handle: &RenderTargetHandle) -> Self {
         Self {
             id: handle.__backend_id(),
             generation: handle.__backend_generation(),
