@@ -12,8 +12,10 @@ paths:
   - "scripts/test-public-name-check.sh"
   - "scripts/test-public-api-diff.sh"
   - "scripts/public-api-diff.sh"
+  - "scripts/publish-check.sh"
+  - "scripts/test-publish-check.sh"
 description: >
-  Makefile のターゲットの契約のうち、公開 API・公開名の検査（public-api-check・public-name-check・public-api-webgpu-check・public-api-sdk-check・doctest-error-code-check・public-api-diff の回帰テスト）。
+  Makefile のターゲットの契約のうち、公開 API・公開名の検査（public-api-check・public-name-check・public-api-webgpu-check・public-api-sdk-check・doctest-error-code-check・public-api-diff の回帰テスト）と、公開の前に流す照合の回帰テスト（publish-check）。
   makefile.md の「既存ターゲットの契約」から分けた。
 ---
 
@@ -34,3 +36,4 @@ description: >
 | `test-public-api-webgpu-check` | `scripts/public-api-webgpu-check.sh`（TASK-241 のポインタ。内容の (4) は TASK-155、(5) は TASK-313）の回帰テスト。ダミーの語・名前の一覧と合成 JSON を一時ディレクトリに作って渡し、package 名が `fandhe-silicon-core`・`fandhe-silicon-contract` の依存なしの一時 workspace の実物の rustdoc の JSON でも既定の経路を流す。リポジトリのファイルを変更しない・ネットワーク不要。判定は終了コード + 出力の部分一致（終了コード 2 は `ok:`・`record:` が無いことも見る）。python3・cargo・git 未導入は失敗（skip しない）。CI の deny ジョブも実行する |
 | `test-public-name-check` | `scripts/public-name-check.sh` の回帰テスト。ダミーの語の一覧と合成 JSON・合成ソースを一時ディレクトリに作って渡し、一時 workspace の実物の rustdoc の JSON でも既定の経路を流す。リポジトリのファイルを変更しない・ネットワーク不要。判定は終了コード + 出力の部分一致。python3・cargo・git 未導入は失敗（skip しない）。CI の deny ジョブも実行する |
 | `test-public-api-diff` | `scripts/public-api-diff.sh`（同じ crate の 2 つの版の rustdoc の JSON から公開 API の差分を出す。TASK-17 のポインタ）の回帰テスト。合成 JSON だけを一時ディレクトリに作って渡し、リポジトリのファイルを変更しない・cargo もネットワークも不要。判定は終了コード + 出力の部分一致。python3 未導入は失敗（skip しない）。CI の `test-hooks` ジョブが呼ぶ。本体は比べる JSON のパスが要るため make ターゲットを持たない（漏れではない。直接実行する。終了コード 0 差分なし・1 差分あり・2 誤用または前提の不足または読み切れない JSON） |
+| `test-publish-check` | `scripts/publish-check.sh`（crate を公開する前に流す照合。TASK-1519 のポインタ）の回帰テスト。一時ディレクトリに作る 4 crate の合成の workspace・git のリポジトリ・合成の spec の文書だけを使い、リポジトリのファイルを変更しない・ネットワーク不要・`docs/spec` の取得は不要。判定は終了コード + 出力の部分一致（終了コード 2 は `ok:`・`record:` が無いことも見る）。python3・cargo・git 未導入は失敗（skip しない）。CI は呼ばない。本体はサブコマンドと引数が要るため make ターゲットを持たない（漏れではない。直接実行する。終了コード 0 当たりなし・1 当たりあり・2 誤用・前提の不足・読み切れない入力） |
