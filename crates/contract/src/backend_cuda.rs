@@ -27,6 +27,9 @@
 //! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
 //! （TASK-624・TASK-606）。
 //!
+//! `allocate_transient` は、16 MiB の領域の中の場所を渡す（`transient_memory`）。手放した場所は、使った投入の完了と 0 で埋める仕事の
+//! 完了を確かめた後にだけ次の一時資源へ渡り、確かめられなければ二度と渡らない（TASK-352）。
+//!
 //! 表と一覧から外したバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別）。memory pool を持つ device では
 //! 同じ stream に解放を積む。持たない device では stream の同期の成功を確かめてから解放し、確かめられなければ解放せずに手放す
 //! （TASK-340・TASK-346）。
@@ -170,9 +173,13 @@ mod query;
 #[cfg(test)]
 mod resource_report_device_tests;
 mod texture;
+mod transient_memory;
+#[cfg(test)]
+mod transient_memory_device_tests;
 
-use self::buffer_memory::BufferMemory;
+use self::buffer_memory::{BufferMemory, Region};
 use self::ptx_entries::{EntryLookup, lookup_entry};
+use self::transient_memory::TransientPlaces;
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -185,8 +192,8 @@ use std::sync::{Condvar, PoisonError};
 use std::time::Duration;
 
 use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DriverError,
-    PinnedHostSlice,
+    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtrMut,
+    DriverError, PinnedHostSlice,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -4784,7 +4791,7 @@ fn retire_flow<B, E, X>(
     Some(buffer)
 }
 
-/// バッファの表の 1 件。`slot` は device の中で確保ごとに払い出す番号、`usage` は確保のときの用途。
+/// バッファの表の 1 件。`slot` は device の中で下位の確保ごとに払い出す番号（一時資源は領域の番号）、`usage` は確保のときの用途。
 struct BufferEntry {
     /// 確保した領域。読み戻しは `Arc` の写しを持って表の錠の外で転送し、写しが生きている間は解放も書き換えもされない。
     slice: Arc<BufferMemory>,
@@ -4824,10 +4831,8 @@ fn unshared_slice<'a>(
 }
 
 /// 表から外した項目の領域を値で取り出す。読み戻しが写しを持っていれば `None`（`Arc` を落とすだけで、最後の持ち主が解放する）。
-fn owned_slice(slice: Arc<BufferMemory>) -> Option<CudaSlice<u8>> {
-    match Arc::try_unwrap(slice).ok()? {
-        BufferMemory::Own(slice) => Some(slice),
-    }
+fn owned_slice(slice: Arc<BufferMemory>) -> Option<BufferMemory> {
+    Arc::try_unwrap(slice).ok()
 }
 
 /// コピーの書き込み先とクリアの対象のバッファを、読み戻しが写しを持っていないか積む前に全件確かめる。
@@ -4914,6 +4919,8 @@ struct Buffers {
     /// 終わりを確かめられないまま手放した解決の転送がある。立てたら下ろさない。
     /// 転送先のバッファを `Drop` で解放してよいかの判定に使う。
     unconfirmed_resolve_transfer: bool,
+    /// 一時資源の領域と、0 で埋めている場所（TASK-352 のポインタ）。
+    transients: TransientPlaces<Region, CudaEvent>,
 }
 
 /// 手放しの行き先。
@@ -6682,6 +6689,8 @@ impl CudaDevice {
         // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // カーネルが束縛の先のどこに触れるかは照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
+        // 一時資源の束縛は領域の中の場所を指す。場所は使った投入の完了を確かめ、0 で埋める仕事の完了も確かめた後にだけ次へ渡り、
+        // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
         // 積む件は、記録の時点に `record_dispatch`（`dispatch_ex` と `dispatch_with_attributes` の両方が通る）がパイプラインの印の要求の列を
         // この device の能力の問合せに当て直して通したものだけである。
@@ -6847,12 +6856,7 @@ impl CudaDevice {
         for item in finished {
             match item.to {
                 ReleaseTo::Pool => self.retire_entry(item.entry),
-                ReleaseTo::Native => {
-                    let slot = item.entry.slot;
-                    if let Some(slice) = owned_slice(item.entry.slice) {
-                        self.release_block(slot, slice);
-                    }
-                }
+                ReleaseTo::Native => self.release_entry(item.entry),
             }
         }
     }
@@ -6860,13 +6864,19 @@ impl CudaDevice {
     /// 表から外したバッファを、ゼロ化を積んで再利用の一覧へ回す。一覧に入れられなければ解放する。錠を持たずに呼ぶ。
     ///
     /// ゼロ化は stream に積むだけで host は待たない。解放は `release_slice` が行い、panic も外へ出さない。
+    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。
     fn retire_entry(&self, entry: BufferEntry) {
+        let Some(entry) = self.hold_for_transfers(entry) else {
+            return;
+        };
         // 鍵は表の項目から決める。
         let BufferEntry {
             slice, slot, usage, ..
         } = entry;
-        let Some(slice) = owned_slice(slice) else {
-            return;
+        let slice = match owned_slice(slice) {
+            Some(BufferMemory::Own(slice)) => slice,
+            Some(BufferMemory::Placed(place)) => return self.retire_transient(place),
+            None => return,
         };
         let byte_len = slice.len() as u64;
         let key = (byte_len, usage.bits());
@@ -6875,22 +6885,7 @@ impl CudaDevice {
                 byte_len,
                 slice,
                 |len| self.lock().pool.would_accept(len),
-                |slice| {
-                    // 失敗は一覧へ回さず解放するだけだが、sticky error なら device をロストへ移す。
-                    let observe = |op: &'static str| {
-                        move |e: &DriverError| {
-                            let _ = self.enter_lost_if_sticky(op, e.0);
-                        }
-                    };
-                    let zeroed = self.stream.memset_zeros(slice);
-                    #[cfg(test)]
-                    let zeroed = self.injection.apply("memset_zeros", zeroed);
-                    zeroed.inspect_err(observe("memset_zeros"))?;
-                    let recorded = self.stream.record_event(None);
-                    #[cfg(test)]
-                    let recorded = self.injection.apply("record_event", recorded);
-                    recorded.inspect_err(observe("record_event"))
-                },
+                |slice| self.enqueue_zeroing(slice),
                 |slice, done| self.lock().pool.retire(key, slot, slice, done),
             )
         }));
@@ -6899,7 +6894,39 @@ impl CudaDevice {
         }
     }
 
+    /// `target` の全体を 0 で埋める仕事と完了の印を stream に積む。待たない。
+    ///
+    /// 失敗したバッファは再利用されないだけだが、sticky error なら device をロストへ移す。
+    fn enqueue_zeroing(
+        &self,
+        target: &mut impl DevicePtrMut<u8>,
+    ) -> Result<CudaEvent, DriverError> {
+        let observe = |op: &'static str| {
+            move |e: &DriverError| {
+                let _ = self.enter_lost_if_sticky(op, e.0);
+            }
+        };
+        let zeroed = self.stream.memset_zeros(target);
+        #[cfg(test)]
+        let zeroed = self.injection.apply("memset_zeros", zeroed);
+        zeroed.inspect_err(observe("memset_zeros"))?;
+        let recorded = self.stream.record_event(None);
+        #[cfg(test)]
+        let recorded = self.injection.apply("record_event", recorded);
+        recorded.inspect_err(observe("record_event"))
+    }
+
+    /// 0 で埋める仕事の完了の印を、待たずに照らす。未完了は `Ok(false)`、確かめられなければ `Err`。
+    fn zeroing_done(&self, event: &CudaEvent) -> Result<bool, ()> {
+        match self.classify_event(event) {
+            GroupState::Completed => Ok(true),
+            GroupState::Pending => Ok(false),
+            GroupState::Failed => Err(()),
+        }
+    }
+
     /// バッファを明示に破棄する内部の入口。ゼロ化も再利用の一覧への回しもせず、ネイティブの資源として手放す。
+    /// 一時資源だけは、`free` と同じく 0 で埋めて場所を戻す。
     ///
     /// 検査は `free` と同じで、別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。
     /// 使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
@@ -6944,11 +6971,94 @@ impl CudaDevice {
                 }
             }
         };
-        if let Some(entry) = release
-            && let Some(slice) = owned_slice(entry.slice)
-        {
-            self.release_block(entry.slot, slice);
+        if let Some(entry) = release {
+            self.release_entry(entry);
         }
+    }
+
+    /// 手放してよい項目をネイティブの資源として手放す。一時資源は領域が残るので、場所を戻す。錠を持たずに呼ぶ。
+    fn release_entry(&self, entry: BufferEntry) {
+        match owned_slice(entry.slice) {
+            Some(BufferMemory::Own(slice)) => self.release_block(entry.slot, slice),
+            Some(BufferMemory::Placed(place)) => self.retire_transient(place),
+            None => {}
+        }
+    }
+
+    /// 確保の長さを照らし、`usize` に直す。0 と device の上限を超える長さは `InvalidArgument`。
+    fn checked_allocation_len(&self, byte_len: u64) -> Result<usize, ContractError> {
+        if byte_len == 0 {
+            return Err(ContractError::InvalidArgument(
+                "allocation length must not be zero".into(),
+            ));
+        }
+        validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;
+        usize::try_from(byte_len)
+            .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))
+    }
+
+    /// 全バイトが 0 の下位の確保を 1 つ作って台帳に載せ、払い出した番号と、持ったままの表の錠を返す。錠を持たずに呼ぶ。
+    fn new_block(
+        &self,
+        byte_len: u64,
+        len: usize,
+    ) -> Result<(MutexGuard<'_, Buffers>, CudaSlice<u8>, u64), ContractError> {
+        #[cfg(test)]
+        self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+        let slice = guard_memory_panic("alloc_zeros", || {
+            self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
+                allocation_failure("alloc_zeros", byte_len, e)
+            })
+        })?;
+        // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
+        let synced = guard_memory_panic("alloc_zeros", || {
+            self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                allocation_failure("synchronize", byte_len, e)
+            })
+        });
+        if let Err(e) = synced {
+            self.release_slice(slice);
+            return Err(e);
+        }
+        let mut table = self.lock();
+        let Some(slot) = table.next_slot.checked_add(1) else {
+            // `slice` は錠を放してから落とす。
+            drop(table);
+            return Err(ContractError::AllocationFailed {
+                requested_bytes: byte_len,
+            });
+        };
+        table.next_slot = slot;
+        table
+            .blocks
+            .record_new(&self.counts, slot, byte_len, byte_len);
+        Ok((table, slice, slot))
+    }
+
+    /// 確保したメモリを表に載せて作成を数え、表の錠を放してからハンドルを返す。
+    fn insert_buffer(
+        &self,
+        mut buffers: MutexGuard<'_, Buffers>,
+        id: u64,
+        memory: BufferMemory,
+        slot: u64,
+        usage: BufferUsage,
+        generation: u64,
+    ) -> BufferHandle {
+        let byte_len = memory.len() as u64;
+        self.counts.record_allocated();
+        buffers.map.insert(
+            id,
+            BufferEntry {
+                slice: Arc::new(memory),
+                slot,
+                usage,
+                generation,
+                uses: InFlightUses::default(),
+            },
+        );
+        drop(buffers);
+        BufferHandle::__backend_new(generation, id, self.id, byte_len, usage)
     }
 
     /// 台帳にあるバッファを `release_slice` に渡し、GPU に返したときだけ台帳から外す。錠を持たずに呼ぶ。
@@ -6978,8 +7088,9 @@ impl CudaDevice {
         None
     }
 
-    /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool` と
-    /// 破棄の経路の `destroy_buffer`・`release_finished`）と `allocate` から呼ばれる。
+    /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool`・
+    /// `settle_transients` と、`destroy_buffer`・`release_finished` が通る `release_entry`）と、`new_block`（`allocate`・
+    /// `allocate_transient_buffer` が使う）から呼ばれる。
     ///
     /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
     /// cudarc の `CudaSlice` の `Drop` が解放を同じ stream に積むので、同期せずに落とす。持たない device の `Drop` は、同期に
@@ -7347,22 +7458,18 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。`allocate` の入口から呼ばれる。
+    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻す。
+    /// `allocate`・`allocate_transient` の入口から呼ばれる。
     fn settle_pool(&self) {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
-            self.lock()
-                .pool
-                .settle(|event| match self.classify_event(event) {
-                    GroupState::Completed => Ok(true),
-                    GroupState::Pending => Ok(false),
-                    GroupState::Failed => Err(()),
-                })
+            self.lock().pool.settle(|event| self.zeroing_done(event))
         }))
         .unwrap_or_default();
         // ドライバへの解放はロックの外で呼ぶ。
         for (slot, slice) in dropped {
             self.release_block(slot, slice);
         }
+        self.settle_transients();
     }
 
     /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
@@ -7517,9 +7624,10 @@ impl CudaDevice {
     /// 領域の `[start, end)` を、device の stream とは別の stream の上で固定した host の領域へ積み、完了の印を記録する。待たない。
     ///
     /// 登録した読み戻しを駆動の点で配達するときだけ使う。待つ投入の完了は確かめ済みで、そのバッファを触る後続の投入は印で
-    /// 拒まれているので、device の stream に積まれた別のバッファの未完了の仕事を待たずに読める。stream・領域・転送・印の
-    /// どれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した領域は転送の終わりを確かめられたときだけ解放される
-    /// （`SettledOnDrop`）。
+    /// 拒まれているので、device の stream に積まれた別のバッファの未完了の仕事を待たずに読める。ただし一時資源
+    /// （`BufferMemory::Placed`）は同じ領域の一時資源と順序の印を共有するので、同じ領域の別の一時資源へ先に積んだ書き込みを
+    /// GPU の上で待つことがある。stream・領域・転送・印のどれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した
+    /// 領域は転送の終わりを確かめられたときだけ解放される（`SettledOnDrop`）。
     fn enqueue_transfer(
         &self,
         slice: &BufferMemory,
@@ -8328,14 +8436,7 @@ impl MemoryOps for CudaDevice {
         // 世代はロストの照らしの前に読み、照らしが通ればハンドルと表の項目にその値を使う。
         let generation = self.current_generation();
         self.check_not_lost()?;
-        if byte_len == 0 {
-            return Err(ContractError::InvalidArgument(
-                "allocation length must not be zero".into(),
-            ));
-        }
-        validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;
-        let len = usize::try_from(byte_len)
-            .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
+        let len = self.checked_allocation_len(byte_len)?;
         self.release_finished();
         self.drive_callbacks();
         self.settle_pool();
@@ -8355,73 +8456,23 @@ impl MemoryOps for CudaDevice {
             (buffers.next_id, buffers.pool.take(key))
         };
         // 台帳・累積・表は 1 回の錠の中で変える。
-        let mut buffers;
-        let (slice, slot) = match reused {
-            Some((slot, slice)) => {
-                buffers = self.lock();
-                (slice, slot)
-            }
-            None => {
-                #[cfg(test)]
-                self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
-                let slice = guard_memory_panic("alloc_zeros", || {
-                    self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
-                        allocation_failure("alloc_zeros", byte_len, e)
-                    })
-                })?;
-                // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
-                let synced = guard_memory_panic("alloc_zeros", || {
-                    self.driver_result("synchronize", self.stream.synchronize(), |e| {
-                        allocation_failure("synchronize", byte_len, e)
-                    })
-                });
-                if let Err(e) = synced {
-                    self.release_slice(slice);
-                    return Err(e);
-                }
-                let mut table = self.lock();
-                let Some(slot) = table.next_slot.checked_add(1) else {
-                    // `slice` は錠を放してから落とす。
-                    drop(table);
-                    return Err(ContractError::AllocationFailed {
-                        requested_bytes: byte_len,
-                    });
-                };
-                table.next_slot = slot;
-                table
-                    .blocks
-                    .record_new(&self.counts, slot, byte_len, byte_len);
-                buffers = table;
-                (slice, slot)
-            }
+        let (buffers, slice, slot) = match reused {
+            Some((slot, slice)) => (self.lock(), slice, slot),
+            None => self.new_block(byte_len, len)?,
         };
-        self.counts.record_allocated();
-        buffers.map.insert(
-            id,
-            BufferEntry {
-                slice: Arc::new(BufferMemory::Own(slice)),
-                slot,
-                usage,
-                generation,
-                uses: InFlightUses::default(),
-            },
-        );
-        drop(buffers);
-        Ok(BufferHandle::__backend_new(
-            generation, id, self.id, byte_len, usage,
-        ))
+        let memory = BufferMemory::Own(slice);
+        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
     }
 
-    /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+    /// 領域の中の空きの場所を渡す（TASK-352 のポインタ）。
+    ///
+    /// 領域に入らない大きさと、用途に `EXPORTABLE` を含むものは `allocate` と同じ。
     fn allocate_transient(
         &self,
-        _byte_len: u64,
-        _usage: BufferUsage,
+        byte_len: u64,
+        usage: BufferUsage,
     ) -> Result<BufferHandle, ContractError> {
-        Err(ContractError::Unsupported {
-            op: "allocate_transient",
-            backend: BACKEND,
-        })
+        self.allocate_transient_buffer(byte_len, usage)
     }
 
     /// `bytes` を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写し、転送を積んで stream を同期することをくり返してから戻る。

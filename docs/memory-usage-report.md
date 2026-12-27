@@ -35,9 +35,9 @@ cargo test -p fandhe-silicon-core --doc memory::usage_report
 
 ## 基盤が数える量
 
-`crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。
+`crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。CUDA の一時資源の領域は例外で、16 MiB の全部を使用中に数える。
 
-Metal の一時資源の領域だけは、バッファごとではなく領域ごとに全長（16 MiB）で数える。空きの場所も空の領域も使用中に入り、再利用の空きには入らない（[transient-buffer](transient-buffer.md)）。
+Metal の一時資源の領域も、バッファごとではなく領域ごとに全長（16 MiB）で数える。空きの場所も空の領域も使用中に入り、再利用の空きには入らない（[transient-buffer](transient-buffer.md)）。
 
 | 値 | 求め方 |
 | -- | ------ |
