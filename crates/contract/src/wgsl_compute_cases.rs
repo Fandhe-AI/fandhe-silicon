@@ -319,6 +319,29 @@ pub(crate) mod cases {
         Same(Vec<u32>),
     }
 
+    impl Case {
+        /// 範囲の検査なしの投入の後の中身を照らす。範囲の中の値は決まらないので、出力は印の語が無いことだけを、
+        /// ほかは投入の前と同じことを見る。
+        pub(crate) fn check_contained(&self, after: &[Vec<u32>]) -> Result<(), String> {
+            let entry_point = self.computation.entry_point;
+            if after.len() != self.buffers.len() {
+                return Err(format!("{entry_point}: the number of buffers differs"));
+            }
+            for (slot, (before, after)) in self.buffers.iter().zip(after).enumerate() {
+                let output = self.expected.iter().any(|(n, _)| *n == slot);
+                let kept = if output {
+                    before.len() == after.len() && !after.contains(&MARK)
+                } else {
+                    before == after
+                };
+                if !kept {
+                    return Err(format!("{entry_point}: buffer {slot} was reached"));
+                }
+            }
+            Ok(())
+        }
+    }
+
     fn bits(values: &[f32]) -> Vec<u32> {
         values.iter().map(|v| v.to_bits()).collect()
     }
@@ -460,6 +483,24 @@ pub(crate) mod cases {
         ]
     }
 
+    /// `outside` の添字を、同じ順で 1 回の投入に 1 スレッド分ずつ持たせた投入。繰り返しの投入は `outside` と同じ。
+    ///
+    /// 範囲の検査なしの投入に使う。寄せた添字は別のスレッドと同じ要素に当たり得るので、同じ投入に 2 つ以上のスレッドを置かない。
+    pub(crate) fn outside_one_thread_at_a_time() -> Vec<Case> {
+        let fixed = fixed_indices().into_iter().map(|at| fixed_case(&[at]));
+        let elements = |beyond| {
+            element_pairs(beyond)
+                .into_iter()
+                .map(|pair| elements_case(&[pair]))
+        };
+        fixed
+            .chain(elements(0))
+            .chain([outside_loops(0)])
+            .chain(elements(64))
+            .chain([outside_loops(64)])
+            .collect()
+    }
+
     /// 0 でなく `MARK` でもない語を `len` 個。
     fn words(len: usize) -> Vec<u32> {
         let mut rng = SplitMix64::new(SEED);
@@ -483,15 +524,25 @@ pub(crate) mod cases {
     ///
     /// 構造体の配列の最後の要素は、2 語だけが範囲に入る。`beyond` が 0 なら、この要素には触らない。
     fn outside_elements(beyond: u16) -> Case {
+        elements_case(&element_pairs(beyond))
+    }
+
+    /// `outside_elements` の番号 2 の組。
+    fn element_pairs(beyond: u16) -> Vec<[i32; 2]> {
+        let mut pairs: Vec<[i32; 2]> = (-8..0).map(|at| [at, at]).collect();
+        pairs.extend([[0, 0], [1, 1], [31, 3], [63, 5]]);
+        pairs.extend((0..i32::from(beyond)).map(|k| [64 + k, 6 + k / 4]));
+        pairs
+    }
+
+    /// `pairs` を 1 組ずつ持つスレッドで流す `outside_elements` の投入。
+    fn elements_case(pairs: &[[i32; 2]]) -> Case {
         const ROWS: usize = 6;
         let values = words(64);
         let mut written = words(64);
         let mut list = words(4 + 4 * ROWS + 2);
-        let mut pairs: Vec<[i32; 2]> = (-8..0).map(|at| [at, at]).collect();
-        pairs.extend([[0, 0], [1, 1], [31, 3], [63, 5]]);
-        pairs.extend((0..i32::from(beyond)).map(|k| [64 + k, 6 + k / 4]));
         let mut loaded = Vec::new();
-        for (thread, [element, row]) in (1..).zip(&pairs) {
+        for (thread, [element, row]) in (1..).zip(pairs) {
             let element = inside(*element, values.len());
             let row = inside(*row, ROWS).map(|row| 4 + 4 * row);
             loaded.push(element.map_or(0, |at| values[at]));
@@ -525,6 +576,16 @@ pub(crate) mod cases {
 
     /// 個数の決まった配列とベクトル。どの添字も、束縛の前の `REACH` 語か、型より後ろの語までに収まる。
     fn outside_fixed() -> Case {
+        fixed_case(&fixed_indices())
+    }
+
+    /// `outside_fixed` の番号 2 の添字。
+    fn fixed_indices() -> Vec<i32> {
+        (-8..24).collect()
+    }
+
+    /// `indices` を 1 つずつ持つスレッドで流す `outside_fixed` の投入。
+    fn fixed_case(indices: &[i32]) -> Case {
         const LEN: usize = 12 + 64;
         // `items`・`grid`・`pair` の始まりの語。
         const ITEMS: usize = 1;
@@ -532,9 +593,8 @@ pub(crate) mod cases {
         const PAIR: usize = 10;
         let block = words(LEN);
         let mut written = words(LEN);
-        let indices: Vec<i32> = (-8..24).collect();
         let mut loaded = Vec::new();
-        for (thread, at) in (1..).zip(&indices) {
+        for (thread, at) in (1..).zip(indices) {
             let (two, three, four) = (inside(*at, 2), inside(*at, 3), inside(*at, 4));
             let mut local = [21, 22, 23, 24];
             let mut parts = [31, 32, 33];
@@ -667,6 +727,41 @@ pub(crate) mod cases {
         assert!(!loaded[16..].contains(&0));
     }
 
+    /// 検査なしの照らしは、出力の値を問わず、印の語と、入力か長さの違いを断る。
+    #[test]
+    fn a_mark_or_a_changed_input_is_not_contained() {
+        for case in outside() {
+            let written = case.expected[0].0;
+            let mut after = case.buffers.clone();
+            after[written].fill(7);
+            assert_eq!(case.check_contained(&after), Ok(()));
+            after[written][0] = MARK;
+            assert!(case.check_contained(&after).is_err());
+            after[written].pop();
+            after[written].fill(7);
+            assert!(case.check_contained(&after).is_err());
+            let mut after = case.buffers.clone();
+            after[0][0] ^= 1;
+            assert!(case.check_contained(&after).is_err());
+            assert!(case.check_contained(&case.buffers[1..]).is_err());
+        }
+    }
+
+    /// 検査なしの投入は、どれも 1 スレッドで、合わせた番号 2 の中身は `outside` と同じ。
+    #[test]
+    fn the_unchecked_dispatches_run_one_thread_each() {
+        let split = outside_one_thread_at_a_time();
+        for case in &split {
+            assert_eq!((case.groups, case.threads), ([1; 3], [1; 3]));
+        }
+        let taken: Vec<u32> = split.iter().flat_map(|c| c.buffers[2].clone()).collect();
+        let whole: Vec<u32> = outside()
+            .iter()
+            .flat_map(|c| c.buffers[2].clone())
+            .collect();
+        assert_eq!(taken, whole);
+    }
+
     /// 参照の値の並びを、手で求めた値と照らす。
     #[test]
     fn the_references_have_the_expected_shape() {
@@ -738,7 +833,7 @@ mod translation_tests {
     }
 
     /// MSL と CUDA C の出力。
-    fn outputs(computation: &Computation, slots: u32) -> [String; 2] {
+    fn outputs(computation: &Computation, slots: u32, bounds_checks: bool) -> [String; 2] {
         let slots: Vec<u32> = (0..slots).collect();
         let of = |backend| {
             validate_compute_for_slots(
@@ -751,14 +846,16 @@ mod translation_tests {
             )
             .expect(computation.entry_point)
         };
-        let (msl, ..) = __backend_translate_msl(&of(BackendKind::Metal), true).expect("MSL");
-        let (cuda_c, _) = __backend_translate_cuda_c(&of(BackendKind::Cuda), true).expect("CUDA C");
+        let (msl, ..) =
+            __backend_translate_msl(&of(BackendKind::Metal), bounds_checks).expect("MSL");
+        let (cuda_c, _) =
+            __backend_translate_cuda_c(&of(BackendKind::Cuda), bounds_checks).expect("CUDA C");
         [msl, cuda_c]
     }
 
-    /// 実行時の添字を使う行が、その添字を個数に照らす `if` の中にあり、繰り返しの頭が残りの回数を確かめることを見る。
-    /// 添字を使う行の数と、繰り返しの数を返す。
-    fn guarded_accesses_and_bounded_loops(output: &str) -> (usize, usize) {
+    /// 実行時の添字を使う行が、`bounds_checks` が `true` ならその添字を個数に照らす `if` の中にあり、`false` なら個数より小さい方へ
+    /// 寄せた添字を使うことと、繰り返しの頭が残りの回数を確かめることを見る。添字を使う行の数と、繰り返しの数を返す。
+    fn guarded_accesses_and_bounded_loops(output: &str, bounds_checks: bool) -> (usize, usize) {
         let lines: Vec<&str> = output.lines().map(str::trim).collect();
         let (mut open, mut accesses, mut loops) = (Vec::new(), 0, 0);
         for (at, line) in lines.iter().enumerate() {
@@ -774,10 +871,15 @@ mod translation_tests {
                 accesses += 1;
                 for index in indices {
                     let compared = format!("if ({index} < ");
-                    assert!(
-                        open.iter().any(|head: &&str| head.starts_with(&compared)),
-                        "{index}: {line}\n{output}"
-                    );
+                    let clamped = format!(" {index} = ");
+                    let safe = if bounds_checks {
+                        open.iter().any(|head: &&str| head.starts_with(&compared))
+                    } else {
+                        // 別のスコープの同名の行を取らないように、手前の代入が 1 つだけであることも見る。
+                        let mut found = lines[..at].iter().filter(|l| l.contains(&clamped));
+                        matches!((found.next(), found.next()), (Some(l), None) if is_clamp(l))
+                    };
+                    assert!(safe, "{index}: {line}\n{output}");
                 }
             }
             if *line == "while (true) {" {
@@ -811,17 +913,47 @@ mod translation_tests {
         (accesses, loops)
     }
 
+    /// `<型> t3 = t1 < t2 ? t1 : t2 - 1ul;` か、個数が定数の `<型> t3 = t1 < 4ul ? t1 : 3ul;` の行か。
+    fn is_clamp(line: &str) -> bool {
+        let Some((_, value)) = line.trim_end_matches(';').split_once(" = ") else {
+            return false;
+        };
+        let words: Vec<&str> = value.split(' ').collect();
+        let number = |word: &str| word.trim_end_matches(['u', 'l']).parse::<u64>().ok();
+        match words[..] {
+            [index, "<", count, "?", taken, ":", last, "-", one] => {
+                index == taken && count == last && number(one) == Some(1)
+            }
+            [index, "<", count, "?", taken, ":", last] => {
+                index == taken
+                    && number(count)
+                        .is_some_and(|count| count > 0 && number(last) == Some(count - 1))
+            }
+            _ => false,
+        }
+    }
+
     /// 2 つの変換の出力は、実行時の添字を全部個数に照らし、終わる繰り返しにも残りの回数の上限を持つ。
     #[test]
     fn every_outside_access_is_compared_and_every_loop_is_bounded() {
+        assert_accesses_and_loops(true);
+    }
+
+    /// 範囲の検査なしの出力も、実行時の添字を全部範囲の中へ寄せ、繰り返しの上限を残す。
+    #[test]
+    fn without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded() {
+        assert_accesses_and_loops(false);
+    }
+
+    fn assert_accesses_and_loops(bounds_checks: bool) {
         for (computation, slots, expected) in [
             (&OUTSIDE_ELEMENTS, 5, (11, 0)),
             (&OUTSIDE_FIXED, 4, (20, 0)),
             (&OUTSIDE_LOOPS, 4, (7, 3)),
         ] {
-            for output in outputs(computation, slots) {
+            for output in outputs(computation, slots, bounds_checks) {
                 assert_eq!(
-                    guarded_accesses_and_bounded_loops(&output),
+                    guarded_accesses_and_bounded_loops(&output, bounds_checks),
                     expected,
                     "{}",
                     computation.entry_point

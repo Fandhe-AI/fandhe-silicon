@@ -109,7 +109,7 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 | `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation`・`backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` を足した | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_dispatch` | 4（全部 `ignore`） | `cfg(test)` と macOS | 要る |
-| `device_tests::wgsl_compute`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 8（全部 `ignore`） | `cfg(test)` と macOS と `test-support` | 要る |
+| `device_tests::wgsl_compute`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 9（全部 `ignore`） | `cfg(test)` と macOS と `test-support` | 要る |
 | `crates/contract/tests/backend_metal_compile_diagnostics.rs` の `empty_wgsl_returns_one_error` と、`lost_device_returns_device_lost` の `wgsl` の行 | 2 | `backend-metal,fault-injection` | 要る |
 
 device の要る試験が照らすこと。

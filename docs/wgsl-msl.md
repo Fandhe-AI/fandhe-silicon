@@ -54,14 +54,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | `the_computations_reach_the_body_with_their_buffers_and_the_length_argument` | 行列積・要素ごと・上位 k 個の WGSL が、番号の昇順のバッファと番号 30 の長さの列を引数に持つ MSL になる |
 | `a_replaced_entry_name_is_kept_apart_from_the_wgsl_name` | `main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_source_that_the_translation_does_not_take_is_rejected` | 長さの列の番号が残らないソースと受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す |
+| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけ |
 | `the_sources_for_the_device_use_every_spelling` | device の要る試験が使う残りの 2 つのソースが変換を通り、`SPELLINGS` の MSL が下の「CUDA C と違う綴り」の MSL の綴りを含む |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 無い入口点と `@vertex`・`@fragment` の入口点は `ArtifactRejected { kind: "wgsl" }` で、変換を呼ばない。同じソースの compute の入口点は通る |
 | `wgsl_compute_cases::cases` の `only_the_reference_is_accepted`・`the_references_have_the_expected_shape`（feature `test-support`） | 出力の照らしが参照だけを通すことと、参照の並び |
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にある。小数の許容は `parity` の `T1`、上位 k 個の値と番号・組み込み値はビットの一致。
 
-device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 8 本（全部 `ignore`。macOS と feature `test-support`）。下の表の 7 本は、どの WGSL も、添字が束縛した範囲の中。残りの 1 本は次の節。
+device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 9 本（全部 `ignore`。macOS と feature `test-support`）。下の表の 7 本は、どの WGSL も、添字が束縛した範囲の中。残りの 2 本は次の節。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -94,8 +94,13 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `every_outside_access_is_compared_and_every_loop_is_bounded` | 触らない | 2 つの変換の出力で、実行時の添字を使う行が全部、その添字を個数に照らす `if` の中にあり、3 つの繰り返しが残りの回数の上限を持つ |
 | `the_marks_and_zero_differ_from_the_bound_words` | 触らない | どのバッファと参照にも印の語が無く、番号 0 の入力に 0 が無い |
 | `device_tests::wgsl_compute` の `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 要る | 出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
+| `without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded` | 触らない | 範囲の検査なし（`bounds_checks` が `false`）の出力で、実行時の添字が全部範囲の中へ寄せたもので、繰り返しの上限が残る |
+| `a_mark_or_a_changed_input_is_not_contained` | 触らない | 検査なしの照らしが、印の語と、入力の変化を断る |
+| `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
+| `the_unchecked_dispatches_run_one_thread_each` | 触らない | 検査なしの投入がどれも 1 スレッドで、添字の並びが `outside` と同じ |
 
-- 投入は `outside` の並びの順で、合わなければ次を流さない。前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
+- 投入は `outside` の並びの順（検査なしの試験は、同じ順で添字を 1 つずつに分けた投入）で、合わなければ次を流さない。`outside` の前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
+- 検査なしの出力は、試験が変換を直に呼んで作る。`WgslWithOptions` を受ける口は無い
 - 束縛しないバッファが、束縛したバッファと隣り合う番地になるとは限らない
 - 確保の終わりから 256 バイトより遠い添字は、device の試験では使わない
 

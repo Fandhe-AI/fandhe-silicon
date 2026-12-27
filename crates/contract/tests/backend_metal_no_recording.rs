@@ -1144,7 +1144,7 @@ fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
-/// core の変換を呼ぶ口は単体試験のビルドだけにあり、範囲の検査つきを渡す。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
+/// core の変換を呼ぶ口は単体試験のビルドだけにあり、製品の口になる `translate_to_msl` は範囲の検査つきを渡す。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
 #[test]
 fn backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests() {
     let code = compact_code();
@@ -1153,10 +1153,19 @@ fn backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests() {
             let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,true)?;",
         "letentry_name=match&wgsl{Some(wgsl)=>wgsl.entry_point.clone(),None=>function.name().to_string(),};",
         "pipelines.entry_names.insert(id,entry_name);",
+        // 範囲の検査なしを渡す口は、`#[cfg(test)]` の付いた device の試験の関数だけ。
+        "#[cfg(test)]fntranslate_without_checks(validated:&ValidatedCompute,)->Result<TranslatedMsl,&'staticstr>{\
+            let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,false)?;",
     ] {
         assert_eq!(code.matches(line).count(), 1, "{line}");
     }
-    assert_eq!(code.matches("__backend_translate_msl").count(), 1);
+    // 呼び出しは上の 2 つだけ。
+    assert_eq!(code.matches("__backend_translate_msl").count(), 2);
+    assert_eq!(
+        code.matches("__backend_translate_msl(validated,false)")
+            .count(),
+        1
+    );
 }
 
 /// `Wgsl` の診断は、ロストの照らしの後に `wgsl_diagnostics` の値をそのまま返し、変換の口とコンパイルに進まない。
