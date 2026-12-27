@@ -3446,6 +3446,11 @@ impl<G> SizePool<G> {
         None
     }
 
+    /// 同じ `byte_len` のバッファがあるか。取り出さず、数えも変えない。
+    fn contains(&self, byte_len: u64) -> bool {
+        self.by_len.contains_key(&byte_len)
+    }
+
     /// 同じ `byte_len` の一覧から 1 本取り出す。別の大きさは見ない。取り出せたら再利用の回数を数える。
     fn take(&mut self, byte_len: u64) -> Option<(u64, G)> {
         let list = self.by_len.get_mut(&byte_len)?;
@@ -31460,7 +31465,8 @@ mod imp {
 
         /// shared の storage でバッファを確保する。
         ///
-        /// 長さ 0 と上限（`limits().max_buffer_bytes`）超えは `InvalidArgument`。
+        /// 長さ 0 と上限（`limits().max_buffer_bytes`）超えは `InvalidArgument`、使用量の上限（`set_memory_limit`）超えは
+        /// `AllocationFailed`。どちらも、保留の回収・再利用の一覧・Metal の確保の前に返す。
         /// 返すハンドルの `size`・`usage` は、受けた `byte_len`・`usage`。
         fn allocate(
             &self,
@@ -31471,8 +31477,15 @@ mod imp {
             // 駆動は利用者の callback を呼ぶので、再入のロストで世代が動き得る。払い出しの世代は駆動の後に読む。
             let generation = self.drive_and_generation();
             self.check_not_lost()?;
-            self.release_finished();
             validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
+            // この後の回収は、持っている量も、この長さで増える量も増やさないので、照らすのは 1 回でよい。
+            {
+                let buffers = self.lock_buffers();
+                let reusable = buffers.pool.contains(byte_len);
+                let growth = if reusable { 0 } else { byte_len };
+                buffers.blocks.check_limit(growth, byte_len)?;
+            }
+            self.release_finished();
             let failed = || ContractError::AllocationFailed {
                 requested_bytes: byte_len,
             };
@@ -31836,13 +31849,10 @@ mod imp {
             self.lock_buffers().blocks.reset_peak();
         }
 
-        /// 上限を扱わない。
-        fn set_memory_limit(&self, _: Option<u64>) -> Result<(), ContractError> {
+        fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError> {
             self.check_not_lost()?;
-            Err(ContractError::Unsupported {
-                op: "set_memory_limit",
-                backend: BACKEND,
-            })
+            self.lock_buffers().blocks.set_limit(limit);
+            Ok(())
         }
 
         /// 手放しを扱わない。
@@ -53492,6 +53502,17 @@ mod precheck_tests {
             lost_heap(separate),
             new(local, Unsupported, QueryFailed, QueryFailed)
         );
+    }
+
+    #[test]
+    fn pool_contains_only_listed_lengths_and_changes_nothing() {
+        let mut pool: SizePool<&str> = SizePool::new();
+        assert!(!pool.contains(16));
+        assert!(pool.put(16, 7, "a").is_none());
+        assert!(pool.contains(16) && !pool.contains(32));
+        assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (1, 16, 0));
+        assert!(pool.take(16).is_some());
+        assert!(!pool.contains(16));
     }
 
     #[test]

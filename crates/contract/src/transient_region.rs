@@ -126,6 +126,23 @@ impl<H> TransientRegions<H> {
         Ok(None)
     }
 
+    /// `size` バイトを置くと、領域の全長の和がいくつ増えるか。いまの空きに置ければ 0、置けなければ領域 1 つ分。何も変えない。
+    ///
+    /// 0 を返すのは [`Self::place`] が `Some` を返すときに限る。`size` は 1 以上で、領域に入る（[`Self::fits`]）もの。
+    /// 使用量の上限の照らし（Metal の背後実装）が、場所を取る前に呼ぶ。
+    #[cfg_attr(
+        not(all(feature = "backend-metal", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(crate) fn growth(&self, size: u64, alignment: u64) -> Result<u64, ContractError> {
+        for region in &self.regions {
+            if region.table.largest_free(alignment)? >= size {
+                return Ok(0);
+            }
+        }
+        Ok(self.region_len)
+    }
+
     fn table(&mut self, number: u64) -> Option<&mut PoolRangeTable> {
         let region = self.regions.iter_mut().find(|r| r.number == number)?;
         Some(&mut region.table)
@@ -253,8 +270,15 @@ mod tests {
     #[test]
     fn places_come_from_the_first_region_with_room() {
         let mut regions = regions(2);
+        assert_eq!(regions.growth(LEN, 1), Ok(0));
         let a = place(&mut regions, 200);
         let b = place(&mut regions, 100);
+        // 空きは領域ごとに見る。分かれた空きの和（56 + 156）では置けない。
+        assert_eq!(regions.growth(156, 1), Ok(0));
+        assert_eq!(regions.growth(157, 1), Ok(LEN));
+        // 整列で先頭が後ろへずれる分は、空きに数えない（2 つ目の領域の空きは 100 から、64 の倍数では 128 から）。
+        assert_eq!(regions.growth(128, 64), Ok(0));
+        assert_eq!(regions.growth(129, 64), Ok(LEN));
         let c = place(&mut regions, 56);
         assert_eq!((a.region(), a.offset()), (0, 0));
         assert_eq!((b.region(), b.offset()), (1, 0));
@@ -300,6 +324,8 @@ mod tests {
         }
         assert_eq!(returned, [(1, 100), (2, 200)]);
         assert_eq!(regions.len(), 1);
+        // 領域を返しても、残した空の領域に置ける。
+        assert_eq!(regions.growth(LEN, 1), Ok(0));
         assert_eq!(place(&mut regions, LEN).region(), 0);
     }
 
@@ -327,6 +353,7 @@ mod tests {
         // 返った場所をここで落とす。
         assert_eq!(regions.release(still_live).place().1, Held::Released);
         assert!(matches!(regions.place(1, 1), Ok(None)));
+        assert_eq!(regions.growth(1, 1), Ok(LEN));
         assert_eq!(regions.len(), 2);
     }
 

@@ -69,7 +69,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | -------- | ----------- | ------------ | ------------ | ------ |
 | Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
 | CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | `Unsupported` | `Unsupported` |
-| Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | `Unsupported` | `Unsupported` |
+| Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | 上限は扱う。手放しは `Unsupported` | `Unsupported` |
 | GL | 空。バッファを確保しないので、量はどれも 0 | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
 
 Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。使用量は device の全部の資源の分なので、基盤が数えた量と合うとは限らない。
@@ -78,9 +78,21 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
 
+### Metal の上限
+
+`allocate` は、長さの検査、使用量の上限の照らし、保留の回収、再利用の一覧、Metal の確保の順に進む。上限で断るときは、解放の保留・再利用の一覧・確保の API の呼び出しの回数・数えた量のどれも変えない。
+
+増える量は、同じ長さのバッファが再利用の一覧にあれば 0、無ければ確保の長さ。一覧にあっても、上限をいまの量より下げた後は断る。
+
 ### `MemoryOps` を実装する側
 
 5 つの method は必須。バッファを持たない実装は、量が 0 で heap の一覧が空の報告と、`Unsupported` を返す。上限を扱う実装は、`check_memory_limit` の照らしを回収・再利用の一覧からの取り出し・下位の確保の前に行う。
+
+### Metal の一時資源と上限
+
+`allocate_transient` も同じ上限を照らす。順は、長さの検査、上限の照らし、保留の回収、領域の作成と Metal の確保。増える量は、領域の空きに置ければ 0、領域を足すなら全長の 16 MiB で、ふつうの確保に回るもの（[transient-buffer](transient-buffer.md)）は `allocate` と同じ。断るときの `requested_bytes` は呼び出し側の長さ。このため、長さが小さくても、領域を足す余地が上限に無ければ断る。使った投入が終わっていても回収していない場所は空きに数えないので、回収すれば置ける確保も断ることがある。
+
+試験は、device の要る `the_memory_limit_counts_a_transient_region_whole`・`a_refused_transient_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。領域の一覧の増える量は、device に触らない `transient_region` の試験が照らす。
 
 ### 試験
 
@@ -95,6 +107,8 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 | `a_lost_device_keeps_only_its_own_amounts`（feature `fault-injection`） | あり | あり | あり |
 | `a_deferred_release_keeps_its_block_until_reclaim`（feature `fault-injection`・`native-blocking-wait`。報告を読んでも回収しないことも照らす） | あり | あり | あり |
 | heap の一覧 | `heaps_are_listed_with_unknown_budgets` | `the_heap_is_listed_with_an_unknown_budget` | `the_heap_is_read_from_the_device` |
+
+Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
 
 ```text
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report
