@@ -5725,6 +5725,98 @@ impl CudaDevice {
             .collect()
     }
 
+    /// `poll` の本体。`poll` と `poll_device` が使う。
+    ///
+    /// `for_caller` は、値を呼び出し側がこの印の値として受けるとき真で、そのときだけ解決先の台帳へ渡す。
+    fn poll_submission(&self, token: SubmitToken, for_caller: bool) -> CompletionState {
+        let _deliver = self.lost_delivery();
+        self.release_finished();
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
+        if check_token_owner(&token, self.id, self.current_generation()).is_err() {
+            return CompletionState::Lost;
+        }
+        let state = self.observed_state_of(token.sequence);
+        self.drive_callbacks();
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
+        if for_caller {
+            self.lock().resolves.observe_poll(token.sequence, state);
+        }
+        state
+    }
+
+    /// `poll_submission` の値を `poll_ex` の値の型で返す。解決先の台帳へは渡さない。`poll_device` が使う。
+    fn poll_submission_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        match self.poll_submission(token, false) {
+            CompletionState::Pending => CompletionStateEx::Pending,
+            CompletionState::Complete => CompletionStateEx::Complete,
+            CompletionState::Lost | CompletionState::Cancelled => CompletionStateEx::Lost,
+        }
+    }
+
+    /// `wait_blocking` の本体。`wait_blocking` と `wait_device` が使う。`for_caller` は `poll_submission` と同じ。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_submission(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+        for_caller: bool,
+    ) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
+        // 冒頭の回収で表から外れる前に、時刻を読む組を控える（自分の device の token だけ）。
+        let span = if timeout.is_none() && token.__backend_device_id() == self.id {
+            self.lock_submissions()
+                .pending
+                .get(&token.sequence)
+                .cloned()
+        } else {
+            None
+        };
+        self.release_finished();
+        check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
+        let (step, event) = {
+            let (_buffers, subs) = self.lock_observed();
+            let step = subs.wait_step(token.sequence);
+            let event = match step {
+                WaitStep::Wait => subs
+                    .pending
+                    .get(&token.sequence)
+                    .map(|s| Arc::clone(&s.end)),
+                _ => None,
+            };
+            (step, event)
+        };
+        self.check_not_lost()?;
+        let result = match step {
+            WaitStep::Unissued { last } => {
+                return Err(unissued_wait_error(token.sequence, last));
+            }
+            WaitStep::Failed(error) => Err(error),
+            WaitStep::Done => Ok(()),
+            WaitStep::Wait => self.wait_issued(token.sequence, event, timeout),
+        };
+        if let (true, Some(span)) = (records_timing(timeout, &result), &span) {
+            self.record_wait_timing(token.sequence, span);
+        }
+        self.release_finished();
+        // 期限なしのときだけ読み戻しの転送の完了を待つ。期限付きは転送を待たず、完了したものだけを配る。
+        if timeout.is_none() {
+            self.drive_callbacks_blocking();
+        } else {
+            self.drive_callbacks();
+        }
+        let outcome = self.check_not_lost().and(result);
+        if for_caller {
+            self.lock()
+                .resolves
+                .observe_completion_result(token.sequence, &outcome);
+        }
+        outcome
+    }
+
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
     fn lock_submissions(&self) -> MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>> {
         self.submissions
@@ -8027,6 +8119,7 @@ impl Device for CudaDevice {
     /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
     ///
     /// 錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の callback は `poll_ex` と同じ点で呼ぶ。
+    /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
     /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
     fn poll_device(&self) -> CompletionStateEx {
         let _deliver = self.lost_delivery();
@@ -8046,7 +8139,9 @@ impl Device for CudaDevice {
             };
         }
         fandhe_silicon_core::execution::fold_device_poll(
-            tokens.into_iter().map(|token| self.poll_ex(token)),
+            tokens
+                .into_iter()
+                .map(|token| self.poll_submission_ex(token)),
         )
     }
     /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
@@ -8054,6 +8149,7 @@ impl Device for CudaDevice {
     ///
     /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
     /// 積んだ読み戻しの転送は、`wait_blocking` と同じく `None` のときだけ完了を待って配る。
+    /// `Ok` を返しても、解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
@@ -8069,7 +8165,7 @@ impl Device for CudaDevice {
             return self.check_not_lost();
         }
         fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
-            self.wait_blocking(*token, remaining)
+            self.wait_submission(*token, remaining, false)
         })
     }
     /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-166 のポインタ）。
@@ -9573,21 +9669,7 @@ impl CommandQueue for CudaDevice {
     /// 別 device・世代違いの印、払い出していない番号、失敗した列は `Lost`。
     /// 回収のあとで、終端になった登録済みの callback を錠の外で呼ぶ。
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        let _deliver = self.lost_delivery();
-        self.release_finished();
-        if self.is_lost() {
-            return CompletionState::Lost;
-        }
-        if check_token_owner(&token, self.id, self.current_generation()).is_err() {
-            return CompletionState::Lost;
-        }
-        let state = self.observed_state_of(token.sequence);
-        self.drive_callbacks();
-        if self.is_lost() {
-            return CompletionState::Lost;
-        }
-        self.lock().resolves.observe_poll(token.sequence, state);
-        state
+        self.poll_submission(token, true)
     }
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
     ///
@@ -9669,54 +9751,7 @@ impl CommandQueue for CudaDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        let _deliver = self.lost_delivery();
-        // 冒頭の回収で表から外れる前に、時刻を読む組を控える（自分の device の token だけ）。
-        let span = if timeout.is_none() && token.__backend_device_id() == self.id {
-            self.lock_submissions()
-                .pending
-                .get(&token.sequence)
-                .cloned()
-        } else {
-            None
-        };
-        self.release_finished();
-        check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
-        let (step, event) = {
-            let (_buffers, subs) = self.lock_observed();
-            let step = subs.wait_step(token.sequence);
-            let event = match step {
-                WaitStep::Wait => subs
-                    .pending
-                    .get(&token.sequence)
-                    .map(|s| Arc::clone(&s.end)),
-                _ => None,
-            };
-            (step, event)
-        };
-        self.check_not_lost()?;
-        let result = match step {
-            WaitStep::Unissued { last } => {
-                return Err(unissued_wait_error(token.sequence, last));
-            }
-            WaitStep::Failed(error) => Err(error),
-            WaitStep::Done => Ok(()),
-            WaitStep::Wait => self.wait_issued(token.sequence, event, timeout),
-        };
-        if let (true, Some(span)) = (records_timing(timeout, &result), &span) {
-            self.record_wait_timing(token.sequence, span);
-        }
-        self.release_finished();
-        // 期限なしのときだけ読み戻しの転送の完了を待つ。期限付きは転送を待たず、完了したものだけを配る。
-        if timeout.is_none() {
-            self.drive_callbacks_blocking();
-        } else {
-            self.drive_callbacks();
-        }
-        let outcome = self.check_not_lost().and(result);
-        self.lock()
-            .resolves
-            .observe_completion_result(token.sequence, &outcome);
-        outcome
+        self.wait_submission(token, timeout, true)
     }
     /// 照らしと記録は `record_dispatch` が行う。起動の属性は付けない。
     fn dispatch_ex(
