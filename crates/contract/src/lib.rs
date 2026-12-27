@@ -14,9 +14,11 @@
 
 // 置き場つきの確保と、それに続く操作を扱わない背後実装の返しのマクロ（TASK-1814 のポインタ）。
 #[cfg(any(
-    feature = "backend-vulkan",
-    feature = "backend-cuda",
-    feature = "backend-metal"
+    feature = "backend-metal",
+    all(
+        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        not(target_arch = "wasm32")
+    )
 ))]
 // Metal の device は macOS でだけビルドするので、ほかの OS で Metal だけを有効にすると使われない。
 #[cfg_attr(
