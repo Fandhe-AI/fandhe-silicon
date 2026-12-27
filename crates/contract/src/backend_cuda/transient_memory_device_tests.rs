@@ -288,6 +288,62 @@ fn an_unconfirmed_release_of_an_empty_region_fails_the_release() {
     assert_eq!(device.release_cached_memory(), Ok(0));
 }
 
+/// 手放しの中で余った領域は GPU に返るが、答えに入るのは残した空の領域の全長だけ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn surplus_regions_are_not_part_of_the_released_amount() {
+    let device = new_device();
+    let handles: Vec<_> = (0..3).map(|_| transient(&device, REGION_BYTES)).collect();
+    for handle in handles {
+        device.free(handle);
+    }
+    settle(&device);
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    let held = device.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (0, 0));
+    assert_report(&device, &[], 0);
+    assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 0);
+}
+
+/// 余った領域を返せたことを確かめられなければ、手放しは失敗し、残した空の領域は返さずに再利用の空きに置く。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unconfirmed_release_of_a_surplus_region_fails_the_release() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let device = new_device();
+    device
+        .release_as_without_pools
+        .store(true, Ordering::SeqCst);
+    let handles: Vec<_> = (0..2).map(|_| transient(&device, REGION_BYTES)).collect();
+    for handle in handles {
+        device.free(handle);
+    }
+    settle(&device);
+    device
+        .injection
+        .arm("release_synchronize", CUDA_ERROR_INVALID_VALUE);
+    assert!(matches!(
+        device.release_cached_memory(),
+        Err(ContractError::BackendFailure {
+            op: "release_cached_memory",
+            ..
+        })
+    ));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, REGION_BYTES)
+    );
+    assert_eq!(device.release_cached_memory(), Ok(REGION_BYTES));
+    let held = device.memory_report().held();
+    assert_eq!(
+        (held.in_use_bytes(), held.cached_bytes()),
+        (REGION_BYTES, 0)
+    );
+    assert_report(&device, &[], 1);
+    assert_eq!(device.leaked_buffers.load(Ordering::SeqCst), 1);
+}
+
 /// 生きている場所や、二度と渡さない場所のある領域は、再利用の空きに数えず、手放しで返らない。
 #[test]
 #[ignore = "requires a CUDA device"]

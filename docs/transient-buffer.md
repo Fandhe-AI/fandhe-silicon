@@ -79,7 +79,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `retire_disposition_follows_the_origin_and_the_request`・`cached_memory_is_the_pool_and_the_empty_regions` | `crates/contract/src/backend_metal.rs` |
 | Metal の device が要る 9 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
 | CUDA の場所の列の 5 本・範囲の計算の 2 本 | `crates/contract/src/backend_cuda/transient_memory.rs`・`buffer_memory.rs` |
-| CUDA の device が要る 14 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
+| CUDA の device が要る 16 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` |
 | `a_transient_allocation_is_unsupported`（device が要る） | `crates/contract/tests/backend_vulkan_device.rs` |
 
 ```sh
