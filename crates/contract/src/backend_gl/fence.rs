@@ -460,7 +460,8 @@ mod tests {
         for value in [10, 20, 30] {
             drop(signal_with(&gl, &mut fence, value));
         }
-        assert_eq!(fence.latest(|sync| gl.sync_signaled(sync)), 10);
+        let value = fence.latest(|sync| gl.sync_signaled(sync) == Some(true));
+        assert_eq!(value, 10);
         assert_eq!(
             calls(&simulation)[3..],
             ["glGetSynciv(1)", "glGetSynciv(2)"]
@@ -482,7 +483,10 @@ mod tests {
         let waiter = signal_with(&gl, &mut fence, 10);
         drop(signal_with(&gl, &mut fence, 20));
         let mut maintain = || {
-            fence.maintain_shared(|sync| gl.sync_signaled(sync), |sync| gl.delete_sync(sync));
+            fence.maintain_shared(
+                |sync| gl.sync_signaled(sync) == Some(true),
+                |sync| assert!(gl.delete_sync(sync).is_none()),
+            );
             fence.pending_count()
         };
         assert_eq!(maintain(), 1);
@@ -510,7 +514,7 @@ mod tests {
         let mut fence = Fence::new();
         let waiter = signal_with(&gl, &mut fence, 10);
         drop(signal_with(&gl, &mut fence, 20));
-        fence.destroy_shared(|sync| gl.delete_sync(sync));
+        fence.destroy_shared(|sync| assert!(gl.delete_sync(sync).is_none()));
         assert_eq!(Arc::strong_count(&waiter), 1);
         assert_eq!(
             calls(&simulation),

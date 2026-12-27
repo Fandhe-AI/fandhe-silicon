@@ -7,7 +7,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use super::buffer::{Allocation, Target};
 use super::format::Pixels;
@@ -76,6 +76,8 @@ type GetSynciv = unsafe extern "system" fn(
     length: *mut i32,
     values: *mut i32,
 );
+/// `glClientWaitSync`。
+type ClientWaitSync = unsafe extern "system" fn(sync: *mut c_void, flags: u32, timeout: u64) -> u32;
 /// `glDeleteSync`。
 type DeleteSync = unsafe extern "system" fn(sync: *mut c_void);
 /// `glTexParameteri`。
@@ -261,19 +263,44 @@ enum CountedCall {
 const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const GL_SYNC_STATUS: u32 = 0x9114;
 const GL_SIGNALED: i32 = 0x9119;
+const GL_SYNC_FLUSH_COMMANDS_BIT: u32 = 0x0000_0001;
+const GL_ALREADY_SIGNALED: u32 = 0x911A;
+const GL_TIMEOUT_EXPIRED: u32 = 0x911B;
+const GL_CONDITION_SATISFIED: u32 = 0x911C;
+const GL_WAIT_FAILED: u32 = 0x911D;
+
+/// sync を 1 回待った結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitStatus {
+    /// 完了した。
+    Signaled,
+    /// 時間内に完了しなかった。
+    TimedOut,
+    /// 待てなかった。
+    Failed,
+    /// 上のどれでもない値。
+    Unexpected(u32),
+    /// 違う context の sync なので、GL を呼ばなかった。
+    OtherContext,
+}
 
 /// 作った sync object の名前。null は持てず、扱いは `VertexArray` と同じ。
 ///
 /// GL の sync の名前はポインタの形をしている。Rust の側では先を読み書きせず、値も変えない。
-/// ドライバーが先を読みうるので、作った context の印にだけ渡す。ほかの context の印に渡すことは、型では防がない。
+/// ドライバーが先を読みうるので、作った context の印にだけ渡す。作った印の context を `owner` に控え、状態を読む・待つ・消す
+/// の前に照らす。違う context の印には、GL を呼ばせない。
 /// `AtomicPtr` で持つのは、fence を持つ device をほかのスレッドへ渡せるようにするため。番地を出力に出さないよう、`Debug` は持たない。
-pub(super) struct SyncObject(AtomicPtr<c_void>);
+pub(super) struct SyncObject {
+    name: AtomicPtr<c_void>,
+    /// 作った印の context の識別子（`Current::context_id`）。
+    owner: u64,
+}
 
 impl SyncObject {
     /// GL に渡す名前。
     fn name(&self) -> *mut c_void {
         // 作った後は変わらないので、順序は要らない。
-        self.0.load(Ordering::Relaxed)
+        self.name.load(Ordering::Relaxed)
     }
 }
 
@@ -362,6 +389,8 @@ pub(super) struct FunctionPointers {
     pub(super) fence_sync: FenceSync,
     /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
     pub(super) get_synciv: GetSynciv,
+    /// `glClientWaitSync`。在る版は `glFenceSync` と同じ。
+    pub(super) client_wait_sync: ClientWaitSync,
     /// `glDeleteSync`。在る版は `glFenceSync` と同じ。
     pub(super) delete_sync: DeleteSync,
     /// `glGenTextures`。
@@ -446,18 +475,22 @@ impl FunctionPointers {
 
 /// 呼べることが保証された GL の関数の表。呼ぶには `Current` が要る。
 #[derive(Debug)]
-pub(super) struct Functions(FunctionPointers);
+pub(super) struct Functions(FunctionPointers, u64);
+
+/// 次に作る関数の表の識別子。表ごとに重ならない。
+static NEXT_TABLE_ID: AtomicU64 = AtomicU64::new(0);
 
 impl Functions {
     /// 関数ポインタの組から表を作る。
     ///
     /// # Safety
     ///
-    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`fence_sync`・`get_synciv`・`delete_sync` は
+    /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`fence_sync`・`get_synciv`・`client_wait_sync`・`delete_sync` は
     /// GL 3.2 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、この値が在る間は読み込まれたままであること。
     /// `Option` の欄を `Some` にするのは、context がその関数を持つときだけ。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
-        Self(pointers)
+        // 値が重ならないことだけが要るので、順序は要らない。
+        Self(pointers, NEXT_TABLE_ID.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -491,6 +524,7 @@ impl<'c> Current<'c> {
     ///
     /// - `functions` の関数を返した context が、このスレッドで current であること。
     /// - `held` が在る間、その context はこのスレッドで current のままで、ほかのスレッドでは current にならないこと。
+    /// - 同じ `functions` で作る印は、どれも同じ context の印であること（sync を渡してよい印を、表で見分ける）。
     pub(super) unsafe fn new(functions: &'c Functions, held: Box<dyn HoldsCurrent + 'c>) -> Self {
         Self {
             calls: Calls::Driver(functions),
@@ -1157,18 +1191,34 @@ impl<'c> Current<'c> {
                 .answer(Call::Gl(GlCall::FenceSync), "")
                 .map_or(std::ptr::null_mut(), simulated_sync),
         };
-        (!name.is_null()).then(|| SyncObject(AtomicPtr::new(name)))
+        (!name.is_null()).then(|| SyncObject {
+            name: AtomicPtr::new(name),
+            owner: self.context_id(),
+        })
+    }
+
+    /// 印の context の識別子。同じ関数の表で作った印は同じ値。模擬の印は、模擬 1 つにつき 1 つ。
+    fn context_id(&self) -> u64 {
+        match &self.calls {
+            Calls::Driver(functions) => functions.1,
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => std::ptr::from_ref(*simulation).addr() as u64,
+        }
     }
 
     /// `object` より前の命令が完了したか。待たない。ドライバーが値を書かなければ、完了していないとする。
     ///
+    /// 違う context の sync は、GL を呼ばずに `None`。
     /// context が失われた後は、完了していなくても真になりうる。そのことは `error` に出る。
-    pub(super) fn sync_signaled(&self, object: &SyncObject) -> bool {
+    pub(super) fn sync_signaled(&self, object: &SyncObject) -> Option<bool> {
+        if object.owner != self.context_id() {
+            return None;
+        }
         let status = match &self.calls {
             Calls::Driver(functions) => {
                 let mut status = 0;
                 // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` がこの context で得た名前で
-                // （`SyncObject` の条件）、消す呼び出しは値で受けるので、まだ消していない。数は 1 で、`status` は呼び出しの
+                // （上で `owner` を照らした）、消す呼び出しは値で受けるので、消されていない。数は 1 で、`status` は呼び出しの
                 // 間だけ書かれる 1 つの `i32`。書いた数の行き先は null でよい。
                 unsafe {
                     (functions.0.get_synciv)(
@@ -1191,14 +1241,52 @@ impl<'c> Current<'c> {
                     i32::try_from(status).expect("a status fits in i32")
                 }),
         };
-        status == GL_SIGNALED
+        Some(status == GL_SIGNALED)
     }
 
-    /// sync を消す。GPU が完了を知らせていない物も渡せる。
-    pub(super) fn delete_sync(&self, object: SyncObject) {
+    /// `object` より前の命令の完了を、`timeout_ns` ナノ秒まで待つ。送っていない命令は、送らせてから待つ。
+    ///
+    /// - `timeout_ns` は `i32::MAX` を上限にして渡す。
+    /// - 違う context の sync は、GL を呼ばずに `OtherContext`。
+    /// - context が失われた後の戻り値は決まっていない。そのことは `error` に出る。
+    pub(super) fn client_wait_sync(&self, object: &SyncObject, timeout_ns: u32) -> WaitStatus {
+        if object.owner != self.context_id() {
+            return WaitStatus::OtherContext;
+        }
+        let timeout = u64::from(timeout_ns.min(i32::MAX.unsigned_abs()));
+        let status = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` がこの context で得た名前で
+            // （上で `owner` を照らした）、消す呼び出しは値で受けるので、呼び出しの間は消されない。旗は
+            // `glClientWaitSync` が受ける唯一の値で、ポインタはほかに渡さない。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.client_wait_sync)(object.name(), GL_SYNC_FLUSH_COMMANDS_BIT, timeout)
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(
+                    Call::Gl(GlCall::ClientWaitSync),
+                    format!("{} {timeout}", object.name().addr()),
+                )
+                .map_or(GL_WAIT_FAILED, simulated_u32),
+        };
+        match status {
+            GL_ALREADY_SIGNALED | GL_CONDITION_SATISFIED => WaitStatus::Signaled,
+            GL_TIMEOUT_EXPIRED => WaitStatus::TimedOut,
+            GL_WAIT_FAILED => WaitStatus::Failed,
+            other => WaitStatus::Unexpected(other),
+        }
+    }
+
+    /// sync を消す。GPU が完了を知らせていない物も渡せる。消せば `None`。
+    /// 違う context の sync は、GL を呼ばずに `Some` で返す。作った context の印で消せる。
+    #[must_use = "a sync of another context is handed back, not deleted"]
+    pub(super) fn delete_sync(&self, object: SyncObject) -> Option<SyncObject> {
+        if object.owner != self.context_id() {
+            return Some(object);
+        }
         match &self.calls {
             // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` がこの context で得た名前で
-            // （`SyncObject` の条件）、消す呼び出しはここだけなので、まだ消していない。値で受けたのでこの後は使われない。
+            // （上で `owner` を照らした）、消す呼び出しはここだけなので、消されていない。値で受けたのでこの後は使われない。
             Calls::Driver(functions) => unsafe { (functions.0.delete_sync)(object.name()) },
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
@@ -1206,6 +1294,7 @@ impl<'c> Current<'c> {
                 simulated_call(simulation, GlCall::DeleteSync, name);
             }
         }
+        None
     }
 
     /// 名前 1 つだけを渡す `call` を呼ぶ。
@@ -1529,6 +1618,11 @@ mod tests {
         }
     }
 
+    extern "system" fn client_wait_sync_of(sync: *mut c_void, flags: u32, timeout: u64) -> u32 {
+        receive(format!("client wait {} {flags} {timeout}", sync.addr()));
+        INTEGER.get().map_or(0, i32::cast_unsigned)
+    }
+
     extern "system" fn delete_sync_of(sync: *mut c_void) {
         receive(format!("delete sync {}", sync.addr()));
     }
@@ -1691,6 +1785,7 @@ mod tests {
                 delete_program: by_name_of::<4>,
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
+                client_wait_sync: client_wait_sync_of,
                 delete_sync: delete_sync_of,
                 gen_textures: generate_of::<4>,
                 bind_texture: bind_texture_of,
@@ -1712,7 +1807,7 @@ mod tests {
     }
 
     fn driver(functions: &Functions) -> Current<'_> {
-        // SAFETY: `functions` の関数は context を使わないので、current の条件は要らない。
+        // SAFETY: `functions` の関数は context を使わないので、current の条件も、表と context の対応の条件も要らない。
         unsafe { Current::new(functions, Box::new(Nothing)) }
     }
 
@@ -2069,9 +2164,9 @@ mod tests {
         let first = gl.create_sync().unwrap();
         NAME.set(32);
         let second = gl.create_sync().unwrap();
-        assert!(gl.sync_signaled(&first));
-        gl.delete_sync(second);
-        gl.delete_sync(first);
+        assert_eq!(gl.sync_signaled(&first), Some(true));
+        assert!(gl.delete_sync(second).is_none());
+        assert!(gl.delete_sync(first).is_none());
         assert_eq!(
             RECEIVED.take(),
             [
@@ -2108,8 +2203,128 @@ mod tests {
             (None, false),
         ] {
             INTEGER.set(status);
-            assert_eq!(gl.sync_signaled(&sync), signaled, "{status:?}");
+            assert_eq!(gl.sync_signaled(&sync), Some(signaled), "{status:?}");
         }
+    }
+
+    // GL-305
+    #[test]
+    fn a_wait_flushes_and_passes_at_most_the_largest_signed_timeout() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(31);
+        let sync = gl.create_sync().unwrap();
+        RECEIVED.take();
+        INTEGER.set(Some(0x911A));
+        for timeout in [0, 5, 0x7FFF_FFFF, 0x8000_0000, u32::MAX] {
+            assert_eq!(gl.client_wait_sync(&sync, timeout), WaitStatus::Signaled);
+        }
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "client wait 31 1 0",
+                "client wait 31 1 5",
+                "client wait 31 1 2147483647",
+                "client wait 31 1 2147483647",
+                "client wait 31 1 2147483647",
+            ]
+        );
+    }
+
+    // GL-305
+    #[test]
+    fn a_wait_tells_the_four_results_and_any_other_apart() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(31);
+        let sync = gl.create_sync().unwrap();
+        for (result, status) in [
+            (Some(0x911A), WaitStatus::Signaled),
+            (Some(0x911B), WaitStatus::TimedOut),
+            (Some(0x911C), WaitStatus::Signaled),
+            (Some(0x911D), WaitStatus::Failed),
+            (Some(0x9119), WaitStatus::Unexpected(0x9119)),
+            (None, WaitStatus::Unexpected(0)),
+        ] {
+            INTEGER.set(result);
+            assert_eq!(gl.client_wait_sync(&sync, 1), status, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn a_sync_of_another_function_table_reaches_no_gl_function() {
+        let (own, other) = (functions(), functions());
+        let (gl, stranger) = (driver(&own), driver(&other));
+        NAME.set(31);
+        INTEGER.set(Some(GL_SIGNALED));
+        let sync = gl.create_sync().unwrap();
+        RECEIVED.take();
+        assert_eq!(stranger.sync_signaled(&sync), None);
+        assert_eq!(
+            stranger.client_wait_sync(&sync, 1),
+            WaitStatus::OtherContext
+        );
+        let returned = stranger.delete_sync(sync).unwrap_or_else(|| unreachable!());
+        assert_eq!(RECEIVED.take(), [""; 0]);
+        // 返ってきた物は、作った印で消せる。
+        assert!(gl.delete_sync(returned).is_none());
+        assert_eq!(RECEIVED.take(), ["delete sync 31"]);
+    }
+
+    #[test]
+    fn a_sync_of_another_simulation_reaches_no_gl_function() {
+        let simulation = Simulation::new().answering(Call::Gl(GlCall::FenceSync), &[7]);
+        let other = Simulation::new();
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let again = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let stranger = Current::simulated(&other, &SAMPLE.gl, Box::new(Nothing));
+        let sync = gl.create_sync().unwrap();
+        assert_eq!(stranger.sync_signaled(&sync), None);
+        assert_eq!(
+            stranger.client_wait_sync(&sync, 1),
+            WaitStatus::OtherContext
+        );
+        assert_eq!(other.log().len(), 0);
+        // 同じ模擬の別の印には渡せる。
+        assert!(again.delete_sync(sync).is_none());
+        assert_eq!(simulation.log().len(), 2);
+    }
+
+    // GL-305
+    #[test]
+    fn simulated_waits_are_logged_with_their_names_and_timeouts() {
+        let wait = Call::Gl(GlCall::ClientWaitSync);
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::FenceSync), &[7])
+            .answering(wait, &[0x911B, 0x911C])
+            .failing(wait, When::Nth(3), 0x0501);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let sync = gl.create_sync().unwrap();
+        let results = [5, u32::MAX, 0].map(|timeout| gl.client_wait_sync(&sync, timeout));
+        assert_eq!(
+            results,
+            [
+                WaitStatus::TimedOut,
+                WaitStatus::Signaled,
+                WaitStatus::Failed
+            ]
+        );
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glFenceSync()",
+                "glClientWaitSync(7 5)",
+                "glClientWaitSync(7 2147483647)",
+                "glClientWaitSync(7 0)",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+        assert_eq!(simulation.unused_failures(), []);
     }
 
     #[test]
@@ -2131,8 +2346,8 @@ mod tests {
         let sync = gl.create_sync().unwrap();
         assert!(gl.create_sync().is_none());
         let signaled = [(); 3].map(|()| gl.sync_signaled(&sync));
-        assert_eq!(signaled, [false, true, false]);
-        gl.delete_sync(sync);
+        assert_eq!(signaled, [Some(false), Some(true), Some(false)]);
+        assert!(gl.delete_sync(sync).is_none());
         let calls: Vec<String> = simulation
             .log()
             .iter()
@@ -2157,7 +2372,7 @@ mod tests {
     fn dropping_the_mark_releases_the_holder() {
         let order = RefCell::new(Vec::new());
         let functions = functions();
-        // SAFETY: `functions` の関数は context を使わないので、current の条件は要らない。
+        // SAFETY: `functions` の関数は context を使わないので、current の条件も、表と context の対応の条件も要らない。
         let gl = unsafe { Current::new(&functions, Box::new(Release(&order))) };
         let _ = gl.string(StringName::Version);
         order.borrow_mut().push("used");
