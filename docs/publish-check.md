@@ -12,14 +12,14 @@ crate を公開する前に流す照合のスクリプト `scripts/publish-check
 | 秘密情報の型 | `scripts/hooks/secret-scan.sh --files <path>...` の判定を使う。型の定義は `secret-scan.sh` の 1 か所だけ | `make test-hooks` の `secret-scan --files:` の行 |
 | 語と IPv4・UUID の形 | `scripts/metal-session.sh scan` の判定を使う（[metal-run-procedure](metal-run-procedure.md)） | `make test-metal-session` |
 
-どのサブコマンドも照らすだけで、公開・tag の作成・ネットワークの利用・ファイルの変更はしない。
+どのサブコマンドも照らすだけで、公開・tag の作成・ネットワークの利用はしない。残すファイルは、cargo のビルドの出力のほかは `api-record` の記録のディレクトリだけ。
 
 終了コードは共通:
 
 | コード | 意味 |
 | ------ | ---- |
 | 0 | 当たりなし |
-| 1 | 当たりあり（`tag` は食い違いあり） |
+| 1 | 当たりあり（`tag` は食い違いあり、`api-diff` は差分あり） |
 | 2 | 誤用・前提の不足・読み切れない入力・想定外の失敗（成功扱いにしない。`ok:` と `record:` は出さない） |
 
 ## 出す中身と公開する側の文書を照らす（`text`）
@@ -116,6 +116,47 @@ record: crates=4 mismatched=0
 ok: 4 crate(s) match their tag
 ```
 
+## 公開 API の抽出を残し、版の間で比べる（`api-record`・`api-diff`）
+
+```bash
+scripts/publish-check.sh api-record <記録のディレクトリ>
+scripts/publish-check.sh api-diff <直前の版の記録> <新しい版の記録>
+```
+
+`api-record` は、製品の 4 crate の rustdoc の JSON を 2 組の feature（`production`・`all-features`。`scripts/public-api-check.sh --emit-json` と同じ組）で作り、記録のディレクトリ（無いか空のもの）に置く。
+
+- JSON は `external_crates` の `path`（ホストの絶対パス）を除いて置く。sha256 は置いたファイルのもの
+- 抽出の子には `CARGO_NET_OFFLINE=true` を渡す。依存が手元に無ければ、取得せずに失敗する
+- 書き込みの途中で失敗したら、書いたファイルを消す
+
+`record.json` に残すもの:
+
+| 欄 | 中身 |
+| -- | ---- |
+| `commit`・`versions` | 抽出したコミットと、4 crate の版 |
+| `rustc` | `rustc -vV` の `release`・`commit-hash`・`host` |
+| `format_version` | rustdoc の JSON の形の版 |
+| `files` | JSON の 8 ファイルの sha256 |
+
+`api-diff` は、2 つの記録の同じ名前の JSON どうしを `scripts/public-api-diff.sh --signatures` で比べる（何を差分に数えるかは [public-api-diff](public-api-diff.md)）。差分の行の後に、組ごとの合計を出す:
+
+```text
+total: features=production removed=<n> changed=<n> added=<n>
+total: features=all-features removed=<n> changed=<n> added=<n>
+```
+
+| コード | `api-diff` での意味 |
+| ------ | ------------------- |
+| 0 | 差分なし |
+| 1 | 差分あり。版の番号の上げ方と照らす材料で、それだけでは誤りではない |
+| 2 | 記録が壊れている・`format_version` か host が違う・比べられない JSON |
+
+- 2 つの記録に同じディレクトリを渡すと 2（書き方やリンクが違っても同じ場所なら同じ。別の場所に写した記録は、中身が同じでも比べる）
+- `format_version` が違うときは、直前の版のコミットを今の toolchain で抽出し直してから比べる
+- JSON に出るのは、流した host の target の公開 API だけ。macOS でだけ出る公開 API は、macOS で作った記録どうしで比べる
+- `production` の差分は、多くが `all-features` にも出る。2 つの組の合計を足さない
+- 作業ツリーに変更があるか、index に `assume-unchanged`・`skip-worktree` の付いたファイルがあれば、記録は作らない。呼び出し側の `GIT_DIR` などは使わない
+
 ## 振る舞いとテストの対応
 
 テストは `make test-publish-check` の行の名前（`scripts/test-publish-check.sh`）。
@@ -136,6 +177,14 @@ ok: 4 crate(s) match their tag
 | tag が無い・別のコミットを指す・変更のある作業ツリーから作った `.crate` は 1、そろえば 0 | `tag: no tag`・`tag: all match, lightweight and annotated`・`tag: packaged from …` などの行 |
 | 読めない `.crate`・vcs の情報の無い `.crate`・コミットを指さない tag は 2 | `tag: unusable .crate …`・`tag: the tag points to a tree` などの行 |
 | index の印があれば 2・呼び出し側の git の変数は使わない | `tag: the index hides changes …`・`tag: git variables of the caller are ignored` |
+| 記録は 8 ファイルと `record.json` で、sha256 が合う。失敗したときは何も残さない | `api-record: …` の行 |
+| 記録にホストの絶対パスが残らない | `api-record: no host path in the record` |
+| 抽出の子は cargo をオフラインで流す | `api-record: the extraction runs with cargo offline` |
+| 書き込みの途中で失敗したら、書いたファイルと作ったディレクトリ（親を含む）を消す | `api-record: a write fails (…)`・`api-record: partial files are removed` |
+| 抽出の間にコミットが変わったときは 2 で、記録を書かない | `api-record: a commit made during the extraction`・`api-record: no record of a moved commit` |
+| 削除・変更・追加を数え、API の変わらないコミットの間は 0 | `api-diff: removed, changed and added are counted`・`api-diff: no difference between commits with the same API` |
+| 欠けた記録・書き換えた JSON・形の版か host の違い・比べられない JSON は 2 | `api-diff: edited-file`・`api-diff: other-format`・`api-diff: uncomparable-json` などの行 |
+| 変更のある作業ツリー・index の印では記録を作らず、呼び出し側の git の変数は使わない | `api-record: changed work tree`・`api-record: … hidden by …`・`api-record: git variables of the caller are ignored` |
 | 誤用は 2 | `no subcommand`・`text with an unknown option` などの行 |
 
 ## 確かめ方

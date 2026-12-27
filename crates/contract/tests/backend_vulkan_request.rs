@@ -66,22 +66,7 @@ fn graphics_without_feature_is_invalid_combination() {
 }
 
 #[test]
-fn shared_and_imported_are_unsupported() {
-    let e = expect_err(VulkanDeviceProvider::request(request(
-        BackendKind::Vulkan,
-        Profile::ComputeOnly,
-        DeviceOwnership::Shared,
-    )));
-    assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Vulkan,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+fn imported_is_unsupported() {
     let e = expect_err(VulkanDeviceProvider::request(request(
         BackendKind::Vulkan,
         Profile::ComputeOnly,
@@ -101,14 +86,16 @@ fn shared_and_imported_are_unsupported() {
     );
 }
 
-// 背後実装の拒否は `InvalidCombination`、所有形態の拒否は `Unsupported` なので、
+// 背後実装の拒否は `InvalidCombination`、`Imported` の拒否は `Unsupported` なので、
 // 値の種類で背後実装が先に見られることを確かめられる。
 #[test]
 fn backend_is_checked_before_profile_and_ownership() {
     let e = expect_err(VulkanDeviceProvider::request(request(
         BackendKind::Metal,
         Profile::CpuOnly,
-        DeviceOwnership::Shared,
+        DeviceOwnership::Imported {
+            native: NativeDeviceHandle::new(0_u8),
+        },
     )));
     assert!(matches!(e, ContractError::InvalidCombination(_)), "{e:?}");
 }
