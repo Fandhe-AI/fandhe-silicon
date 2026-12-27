@@ -747,6 +747,8 @@ impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
 }
 
 /// 確保した記述子セット 1 つと、最後に使った投入の通し番号。
+///
+/// 使った投入が終わったセットだけを取り直すので、終わっていない投入は多くても 1 つで、番号 1 つで足りる。
 struct DescriptorSlot {
     set: vk::DescriptorSet,
     last_submission: Option<u64>,

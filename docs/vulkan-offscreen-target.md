@@ -75,7 +75,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 破棄
 
-- `destroy_offscreen_target(target)` は、表から外して view・image・メモリの順に解放する。最後に使った投入が終わっていない描画先の解放は、投入が終わった後の回収の点まで遅らせる（[vulkan-render-submit.md](vulkan-render-submit.md)）
+- `destroy_offscreen_target(target)` は、表から外して view・image・メモリの順に解放する。使った投入が 1 つでも終わっていない描画先の解放は、使った投入が全部終わった後の回収の点まで遅らせる（[vulkan-render-submit.md](vulkan-render-submit.md)）
 - 別の device の handle と、世代と識別子の組が表に無い handle は何もしない
 - ロストの後も、ロストの前に作った描画先を解放する
 - 破棄しなかった描画先は、device の破棄の中で、`vkDestroyDevice` の前に解放する。queue の仕事の完了を確かめられずに投入の資源を手放すときは、描画先も破棄せずに手放す
