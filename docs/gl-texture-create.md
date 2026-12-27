@@ -137,6 +137,20 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | 「返す値」の節の試験（手元） | 2 と 3 の出力にある試験の名前との照らし | 節の 7 個（`targets_have_the_gl_numbers` を含む）がすべてどちらの出力にもあり、ok |
 | 5 | main の push の CI | `gh run view 51540090548` と `git merge-base --is-ancestor c062521f c062521f426245a965ef3ea489cb21f4e6351c9a` | run `51540090548`（headSha `c062521f426245a965ef3ea489cb21f4e6351c9a`）は completed / success。祖先の確かめは終了コード 0 |
 
+## 完了の条件の確かめ（TASK-2650 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `273606fa7c007459481da2ed513678ff93d09885`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/6〜5/6 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `b7d688e8`（#23299）・`8a41b661`（#23304）・`562a459a`（#23309）・`c1d3c6fd`（#23314）・`66b1aa18`（#23317）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 353 passed、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | この頁の表と箇条書きの試験（手元） | 2 の出力にある module 付きの試験の名前との照らし | 45 個（`texture` 15・`format` 6・`gl` 11・`device::textures` 13）がすべて出力にあり、ok |
+| 4 | main の push の CI | `gh run view 52143241727` と `git merge-base --is-ancestor 66b1aa18 66b1aa188dc8c4f52f156542008cc772e3822640` | run `52143241727`（headSha `66b1aa188dc8c4f52f156542008cc772e3822640`）は completed / success。祖先の確かめは終了コード 0 |
+
+試験は模擬の関数だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
