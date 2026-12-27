@@ -283,6 +283,10 @@ impl Capabilities for ScopedDevice {
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.inner.tile_entries()
     }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.inner.instance_flags_supported()
+    }
 }
 
 impl MemoryOps for ScopedDevice {

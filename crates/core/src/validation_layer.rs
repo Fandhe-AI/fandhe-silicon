@@ -18,6 +18,7 @@ use crate::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use crate::error::CompletionStateEx;
 use crate::error::ContractError;
 use crate::error_scope::{ErrorFilter, ErrorRouter};
+use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_usage_for_role};
 use crate::pipeline_input_kind::PipelineInputKinds;
@@ -220,6 +221,10 @@ impl Capabilities for ValidationLayer {
 
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.inner.tile_entries()
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.inner.instance_flags_supported()
     }
 }
 

@@ -147,7 +147,7 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 | `failure_text_names_the_bundled_backends_and_enumeration_reasons` | 失敗の文字列の全文 |
 | `callback_and_sync_forms_return_the_same_value`（`sync-request`） | コールバックは 1 回で、その場で返す形と同じ値 |
 | `strict_compliance_flag_does_not_change_the_selection` | 旗 `STRICT_WEBGPU_COMPLIANCE` の有無で選択が同じ |
-| `adapter_forwards_every_query_once` | 旗が空なら 8 つの問合せが部品の答えのままで、部品へ 1 回ずつ届く |
+| `adapter_forwards_every_query_once` | 旗が空なら 10 の問合せが部品の答えのままで、部品へ 1 回ずつ届く |
 
 ## adapter からの device の作成（6/8）
 
@@ -168,7 +168,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | 問合せ | `STRICT_WEBGPU_COMPLIANCE` |
 | ------ | -------------------------- |
 | `query`・`query_ex`・`query_list`・`query_entries` | 絞る対象の機能 ID は非対応になる |
-| `limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination` | 部品の値のまま |
+| `limits`・`texture_format_features`・`query_value`・`tile_entries`・`query_sync_combination`・`instance_flags_supported` | 部品の値のまま |
 
 作った device には `flags` を持たせる（`fandhe_silicon_core::scoped_device`）。`STRICT_WEBGPU_COMPLIANCE` があると、次の操作と値を、部品の device を呼ばずに `Unsupported`（`op` は操作の名前、`backend` は device の背後実装）で拒む。旗が無ければ部品が返した device をそのまま返す。
 

@@ -30,6 +30,7 @@ use fandhe_silicon_core::instance::{
 };
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::scoped_device::__backend_with_flags;
 use fandhe_silicon_core::strict_gate::StrictFeatureGate;
@@ -389,6 +390,10 @@ impl Capabilities for PartQueries {
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.0.tile_entries()
     }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.0.instance_flags_supported()
+    }
 }
 
 /// `BundledInstance` が返す adapter。情報は部品の値で、能力の問合せは記述子の旗で絞った値を返す。
@@ -470,6 +475,10 @@ impl Capabilities for BundledAdapter {
 
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.gate.tile_entries()
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.gate.instance_flags_supported()
     }
 }
 
