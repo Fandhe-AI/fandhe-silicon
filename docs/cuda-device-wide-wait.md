@@ -18,6 +18,7 @@
 | 失敗が先に回収されている | 値に出ない | 値に出ない |
 
 - 対象が無いときも、登録済みの完了の callback を 1 回駆動する
+- 解決を含む投入でも、`poll_device`・`wait_device` は解決先を確かめた状態にしない。`wait_device` が `Ok` を返した後も、その投入の印で `poll`・`poll_ex` の `Complete` か `wait_blocking` の `Ok` を受けるまで、解決先は拒まれる。回収の済んだ投入でも、後から呼べば確かめた状態になる（試験は `tests/backend_cuda_query_set.rs` の `device_wide_calls_leave_the_destination_unconfirmed`。`#[ignore]`）
 - 積んだ読み戻しの転送は、`wait_blocking` と同じく期限が `None` のときだけ完了を待って配る
 
 ## 試験
