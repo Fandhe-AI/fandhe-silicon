@@ -267,7 +267,10 @@ pub trait MemoryOps {
     ///
     /// 大きさの拒否は `allocate` と同じ値。置き場と、write-combined の指定・用途の組の誤りは `InvalidArgument`
     /// （[`validate_placement`](super::validate_placement)）。`TileOnly` と、背後実装か device が扱わない指定は
-    /// `Unsupported` で、ほかの置き場に替えて確保しない。どの拒否も、何も変えない。
+    /// `Unsupported` で、ほかの置き場に替えて確保しない。指定を扱えるかを背後実装が判断できないとき（Metal の `Unified` で
+    /// 統合メモリかを読めないとき）は `BackendFailure`。どの拒否も、何も変えない。
+    ///
+    /// 使用量の上限（`set_memory_limit`）を超えるときと、バッファを確保できないときは `AllocationFailed`。
     ///
     /// 置き場を指定した確保を扱わない背後実装は、どの指定にも `Unsupported` を返す。
     /// device を失った後は `DeviceLost` で、何も変えない。

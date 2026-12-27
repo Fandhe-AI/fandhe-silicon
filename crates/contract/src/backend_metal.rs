@@ -24609,7 +24609,7 @@ mod imp {
         sample_writer: Mutex<Option<SampleWriter>>,
         /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
         counts: ResourceCounts,
-        /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
+        /// 試験専用。`allocate`・`allocate_placed` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         native_allocation_calls: AtomicU64,
@@ -26891,7 +26891,7 @@ mod imp {
             self.lock_targets().pending.len()
         }
 
-        /// 試験専用。`allocate` が Metal の確保 API を呼んだ回数の通算。
+        /// 試験専用。`allocate`・`allocate_placed` が Metal の確保 API を呼んだ回数の通算。
         #[cfg(test)]
         fn test_native_allocation_calls(&self) -> u64 {
             self.native_allocation_calls.load(Ordering::SeqCst)
