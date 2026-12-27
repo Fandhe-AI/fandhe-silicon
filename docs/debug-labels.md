@@ -40,6 +40,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 鍵があることは、使えることを意味しない。行の無い表の答えは `UNLISTED_FEATURE_QUERY`
 - `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、非対応（理由 `NotSupported`）になる
 
+## Metal の動き
+
+`crates/contract/src/backend_metal.rs` の `MetalDevice` が上書きする。
+
+- 照らす順と返す値:
+    1. ロストの後は `DeviceLost`
+    2. 別の device の記録先は `DeviceMismatch`。識別子が 0 の記録先（通し番号が尽きたとき）は `InvalidArgument`
+    3. 途中に NUL のある名前は `InvalidArgument`。文は欄の呼び名と NUL の位置だけで、名前の中身を載せない
+- 空の名前は受ける。長さの上限は無い
+- 何度呼んでもよく、最後に付けた名前が残る。拒否は前の名前を変えない
+- 名前は投入のときに、投入 1 回につき 1 つのコマンドバッファへ `setLabel` で付ける。`submit_many` は、渡した順で最初に名前のある記録先の名前を使う（空の名前も名前のあるものとして数える）。常駐の集合を付ける投入（`submit_with_residency_sets`）でも同じ名前が付く
+- 名前は記録の列に入らず、投入の可否・使用中の判定・完了の判定を変えない。記録先を投入せずに捨てると名前も捨てる
+- 名前を渡さない印（`discard_labels`）が立つ device でも照らしと返す値は同じで、`setLabel` だけを呼ばない。`MetalDeviceProvider::request` が作る device では立たない
+- `LABEL_DELIVERY` の答えは `CUSTOM_PORT_AVAILABLE` と同じ値で、捕捉した値にも `discard_labels` にもよらない
+
+描画の記録先（`RenderEncoder`）には名前を付ける操作が無い。問合せの組の名前は [metal-query-set](metal-query-set.md) にある。
+
+## ほかの背後実装
+
+Vulkan・CUDA・GL は上書きせず、既定の本体のまま。
+
 ## 試験
 
 | 試験 | 確かめること |
@@ -50,10 +71,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `device_trace_ops` の `an_encoder_label_is_written_without_its_text` | 記録の行の全文 |
 | `debug_capability_keys` の 2 本 | 鍵の文字列・並びと、ほかの一覧と重ならないこと |
 | `strict_gate` の `strict_gates_every_extension_key` | 旗があるときの答え |
+| `backend_metal` の `the_last_label_stays_and_a_rejected_one_changes_nothing`・`a_submission_takes_the_first_label_in_the_given_order_and_removes_all`・`closing_and_discarding_encoders_drop_their_labels` | Metal の名前の表の動き（device に触らない） |
+| `backend_metal` の `label_delivery_is_available_for_every_capture` | Metal の鍵の答え（device に触らない） |
+| `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本 | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --all-features --test dispatch_default_impl --test scoped_device_forward --test validation_layer_forward --test device_trace_ops --test debug_capability_keys --test strict_gate
 cargo test -p fandhe-silicon-contract --all-features --lib -- dispatch_call_probe
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- label
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib -- --ignored label_device_tests
 ```
