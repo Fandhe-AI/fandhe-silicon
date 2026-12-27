@@ -34,14 +34,15 @@ private spec 側の記録に従う（ポインタのみ）。
 | 1 | ロストの照らし | 各操作の `check_not_lost` |
 | 2 | 操作ごとの前の照らし。`create_pipeline_checked` は `slots` の重複・宣言の件数と次元数・配置との一致、`create_pipeline_with_requirements` は要求のまとめ | `check_unique_slots`・`validate_declared_operands`・`check_layout_matches_declared`・`merge_requirements` |
 | 3 | 変換の口の有無。無ければソースを読まずに、元の入力のまま本体へ渡す | `with_msl_input` |
-| 4 | 配置の `slots` の重複 | `translate_wgsl` の `check_unique_slots` |
+| 4 | 配置の `slots` の重複。続けて `create_pipeline_with_requirements` に渡した能力の要求（ほかの 3 つは空で、問い合わせない） | `with_msl_input` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列） | `translate_wgsl` の `validate_compute_for_slots` |
 | 6 | バッファの型の大きさと整列の読み出し | `translate_wgsl` の `storage_buffers` |
 | 7 | 変換 | `translate_wgsl` |
 | 8 | 変換した MSL を、数学モードが `Safe` の `MslWithOptions` の入力として、MSL の入力と同じ本体へ渡す | `TranslatedMsl::as_input` |
 
 - `create_pipeline_reported` に入れ物を渡したときは、1 より前に `check_cache_operation`（ロストもこの中で照らす）と `own_cache` で入れ物を照らす
-- `create_pipeline_with_requirements` の能力の照らしと、`create_pipeline_checked` の reflection と宣言の比べは、8 の本体の中にあり、変換より後になる
+- `create_pipeline_with_requirements` の本体は、8 でも同じ要求を照らす
+- `create_pipeline_checked` の reflection と宣言の比べは、8 の本体の中にあり、変換より後になる
 - 変換の口が受け取るのは、検証を通った型 `ValidatedCompute` だけで、ソースの文字列は受け取らない
 - 本体へ渡す入口点の名前は、変換の口が返した名前
 - 変換の口は、製品のビルドでは `None`（`wgsl_translator`）。差し込みは `MetalDevice` の `#[cfg(test)]` の欄だけで行う
@@ -52,6 +53,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | -- | ---- | -- |
 | 3 | 変換の口が無い（本体の入力の分類が返す） | `Unsupported { op: "create_pipeline", backend: Metal }` |
 | 4 | `slots` の重複 | `InvalidArgument` |
+| 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口点の名前に NUL がある | `InvalidArgument` |
 | 5 | 検証の拒否（構文・型・入口点の名前・束縛の番号・上限など。上限の値が能力問合せで読めないときを含む） | `ArtifactRejected { kind: "wgsl" }` |
 | 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Metal }` |
@@ -100,9 +102,9 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 
 | 場所 | 件数 | `cfg` / feature | device |
 | ---- | ---- | --------------- | ------ |
-| `mod wgsl_input_tests` | 18（`ignore` 0） | `cfg(test)` | 触らない |
+| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read` を足した | `cfg(test)` | 触らない |
 | `compile_diagnostics_parts_tests::wgsl_is_validated_in_order` | 1 | `cfg(test)` | 触らない |
-| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4 | `backend-metal` | 触らない |
+| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation` を足した | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_dispatch` | 4（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `crates/contract/tests/backend_metal_compile_diagnostics.rs` の `empty_wgsl_returns_one_error` と、`lost_device_returns_device_lost` の `wgsl` の行 | 2 | `backend-metal,fault-injection` | 要る |
