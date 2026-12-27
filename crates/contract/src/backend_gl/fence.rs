@@ -1,13 +1,21 @@
 //! fence の完了した値と、待っている sync の一覧を持つ子モジュール（TASK-2692 のポインタ）。
 //!
-//! GL は呼ばない。sync の作成・状態・使用中か・削除は、呼ぶ側が渡す関数で受ける。
+//! fence の型は GL を呼ばず、sync の作成・状態・使用中か・削除を、呼ぶ側が渡す関数で受ける。
+//! 完了を待つ `wait` だけは、context の順番を取って GL を呼ぶ。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use fandhe_silicon_core::error::ContractError;
+
+use super::context::{Entered, SharedContext};
+use super::gl::{SyncObject, WaitStatus};
+
+/// 1 回の `client_wait_sync` に渡す時間の上限（10 ミリ秒）。
+const SLICE_NS: u32 = 10_000_000;
 
 /// signal した値と、その完了を知らせる sync。
 #[derive(Debug)]
@@ -41,6 +49,84 @@ impl<S> Waiter<S> {
     pub(super) fn sync(&self) -> &S {
         &self.sync
     }
+
+    /// 参照を手放す。最後の参照なら中身を返す。同時に手放しても、中身を受けるのは 1 つだけ。
+    pub(super) fn release(self) -> Option<S> {
+        Arc::into_inner(self.sync)
+    }
+}
+
+/// fence を待った結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitOutcome {
+    /// 値は完了した。
+    Completed,
+    /// その値以上の signal が無い。
+    NotSignaled,
+    /// 時間内に完了しなかった。
+    TimedOut,
+    /// GL が待てなかったと答えた。
+    Failed,
+    /// GL が上のどれでもない値を返した。
+    Unexpected(u32),
+    /// 違う context の sync なので、GL を呼ばなかった。
+    OtherContext,
+}
+
+/// `waiting` が返す相手の完了を、`timeout` まで待つ。
+///
+/// - 指定が無ければ `u32::MAX` ナノ秒、あっても `u32::MAX` に切り詰め、さらに `i32::MAX` 以下にした時間を、合計の上限にする。
+/// - 1 回の `client_wait_sync` には `SLICE_NS` 以下を渡し、そのつど `enter` で順番を取り直して、呼んだ後に放す。
+///   渡した時間の合計は上限を超えない。指定が 0 でも 1 回は呼ぶ。順番を待った時間は、合計に入らない。
+/// - `enter` は `context` の順番を取る。失敗したら、その値を返して、以後の GL を呼ばない。
+/// - `waiting` と `completed` は、順番を持たずに呼ぶ。呼ぶ側が fence の錠を取るのはこの 2 つの中だけにし、返る前に放す
+///   （錠の順は、順番の次に fence の錠）。呼ぶスレッドは順番を持たないこと。
+/// - 完了を確かめたら `completed` を呼ぶ。
+/// - 終わりに相手の参照を手放す。最後の参照（fence が壊された後）なら、順番を取り直して sync を消す。
+///   順番が取れないか、違う context の sync なら、消さずに残す。`enter` の失敗で返るときも残す。
+pub(super) fn wait<'c, E>(
+    context: &SharedContext,
+    mut enter: impl FnMut() -> Result<Entered<'c>, E>,
+    timeout: Option<Duration>,
+    waiting: impl FnOnce() -> Waiting<SyncObject>,
+    completed: impl FnOnce(&Waiter<SyncObject>),
+) -> Result<WaitOutcome, E> {
+    let waiter = match waiting() {
+        Waiting::Completed => return Ok(WaitOutcome::Completed),
+        Waiting::NotSignaled => return Ok(WaitOutcome::NotSignaled),
+        Waiting::For(waiter) => waiter,
+    };
+    let total = timeout.map_or(u32::MAX, |timeout| {
+        u32::try_from(timeout.as_nanos()).unwrap_or(u32::MAX)
+    });
+    let mut left = total.min(i32::MAX.unsigned_abs());
+    let outcome = loop {
+        let slice = left.min(SLICE_NS);
+        // 順番は、この文の終わりで放す。
+        let status = enter()?.client_wait_sync(waiter.sync(), slice);
+        left -= slice;
+        break match status {
+            WaitStatus::Signaled => WaitOutcome::Completed,
+            WaitStatus::TimedOut if left > 0 => {
+                context.let_waiting_threads_go_first();
+                continue;
+            }
+            WaitStatus::TimedOut => WaitOutcome::TimedOut,
+            WaitStatus::Failed => WaitOutcome::Failed,
+            WaitStatus::Unexpected(value) => WaitOutcome::Unexpected(value),
+            WaitStatus::OtherContext => WaitOutcome::OtherContext,
+        };
+    };
+    if outcome == WaitOutcome::Completed {
+        completed(&waiter);
+    }
+    if let Some(sync) = waiter.release()
+        && let Ok(gl) = enter()
+    {
+        // 違う context の sync は返ってくる。GL を呼ばずに落とす。
+        drop(gl.delete_sync(sync));
+    }
+    Ok(outcome)
 }
 
 /// 投入の完了を値で知らせる fence。`S` は sync 1 つの持ち主。
@@ -186,10 +272,15 @@ fn only_when_unshared<S>(mut delete: impl FnMut(S)) -> impl FnMut(Arc<S>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Barrier, Mutex};
+
     use fandhe_silicon_core::capability::BackendKind;
 
-    use super::super::gl::{Current, SyncObject};
-    use super::super::simulation::{Call, GlCall, NoContext, Simulation};
+    use super::super::context::{EnterError, MarkSource};
+    use super::super::gl::Current;
+    use super::super::simulation::{
+        Call, EglCall, GlCall, NoContext, SimulatedMarks, Simulation, When,
+    };
     use super::super::values::SAMPLE;
     use super::*;
 
@@ -520,5 +611,348 @@ mod tests {
             calls(&simulation),
             ["glFenceSync()", "glFenceSync()", "glDeleteSync(2)"]
         );
+    }
+
+    const SIGNALED: u64 = 0x911A;
+    const TIMEOUT: u64 = 0x911B;
+    const WAIT_FAILED: u64 = 0x911D;
+    /// 順番が来ることを見る試験の上限。混んだ端末でも届かない長さ。
+    const LONG: Duration = Duration::from_secs(60);
+    /// 順番が来ないことを見る試験の上限。
+    const SHORT: Duration = Duration::from_millis(20);
+
+    /// 値 10 を sync 7 で signal した fence と、その context。`None` の fence は壊した後。
+    struct Waited {
+        source: Arc<SimulatedMarks>,
+        context: SharedContext,
+        fence: Mutex<Option<Fence<Arc<SyncObject>>>>,
+    }
+
+    impl Waited {
+        /// `results` は、待ちが順に返す値。
+        fn new(results: &[u64]) -> Self {
+            Self::on(Simulation::new(), results, LONG)
+        }
+
+        fn on(simulation: Simulation, results: &[u64], limit: Duration) -> Self {
+            let simulation = simulation
+                .answering(Call::Gl(GlCall::FenceSync), &[7])
+                .answering(Call::Gl(GlCall::ClientWaitSync), results);
+            let source = Arc::new(SimulatedMarks {
+                simulation,
+                values: SAMPLE.gl,
+            });
+            let mut fence = Fence::new();
+            let gl = Current::simulated(&source.simulation, &SAMPLE.gl, Box::new(NoContext));
+            drop(signal_with(&gl, &mut fence, 10));
+            drop(gl);
+            let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+            Self {
+                context: context.with_limit(limit).with_give_way(LONG),
+                source,
+                fence: Mutex::new(Some(fence)),
+            }
+        }
+
+        fn waiting(&self, value: u64) -> Waiting<SyncObject> {
+            let fence = self.fence.lock().unwrap();
+            fence.as_ref().unwrap().waiting(value)
+        }
+
+        fn completed(&self, waiter: &Waiter<SyncObject>) {
+            if let Some(fence) = self.fence.lock().unwrap().as_mut() {
+                fence.complete(waiter);
+            }
+        }
+
+        /// `enter` を順番の取り口にして、`value` を待つ。
+        fn wait_through<'c>(
+            &'c self,
+            value: u64,
+            timeout: Option<Duration>,
+            enter: impl FnMut() -> Result<Entered<'c>, EnterError>,
+        ) -> Result<WaitOutcome, EnterError> {
+            wait(
+                &self.context,
+                enter,
+                timeout,
+                || self.waiting(value),
+                |waiter| self.completed(waiter),
+            )
+        }
+
+        fn wait(&self, value: u64, timeout: Option<Duration>) -> Result<WaitOutcome, EnterError> {
+            self.wait_through(value, timeout, || self.context.try_enter())
+        }
+
+        /// fence を壊す。待つ側が持つ sync は残る。
+        fn destroy(&self) {
+            let fence = self.fence.lock().unwrap().take().unwrap();
+            fence.destroy_shared(|_| unreachable!("a waiter holds the sync"));
+        }
+
+        /// 完了した値。
+        fn completed_value(&self) -> u64 {
+            let mut fence = self.fence.lock().unwrap();
+            fence.as_mut().unwrap().latest(|_| false)
+        }
+
+        /// signal より後の呼び出し。
+        fn calls(&self) -> Vec<String> {
+            calls(&self.source.simulation).split_off(1)
+        }
+    }
+
+    /// 待ちの 1 回分の呼び出し。
+    fn slice(ns: u32) -> [String; 2] {
+        [
+            "eglMakeCurrent()".to_owned(),
+            format!("glClientWaitSync(7 {ns})"),
+        ]
+    }
+
+    // GL-303・GL-304
+    #[test]
+    fn a_wait_that_needs_no_sync_takes_no_turn() {
+        let waited = Waited::new(&[SIGNALED]);
+        for (value, outcome) in [(0, WaitOutcome::Completed), (11, WaitOutcome::NotSignaled)] {
+            let result = waited.wait_through(value, None, || unreachable!("no turn is needed"));
+            assert_eq!(result, Ok(outcome), "{value}");
+        }
+        assert_eq!(waited.calls(), [""; 0]);
+        assert_eq!(waited.wait(10, None), Ok(WaitOutcome::Completed));
+        let before = waited.calls().len();
+        // 待った値は完了しているので、次は呼ばない。
+        assert_eq!(waited.wait(10, None), Ok(WaitOutcome::Completed));
+        assert_eq!(waited.calls().len(), before);
+    }
+
+    // GL-305
+    #[test]
+    fn a_wait_is_cut_into_slices_that_add_up_to_the_timeout() {
+        for (timeout, slices) in [
+            (0, vec![0]),
+            (1, vec![1]),
+            (10_000_000, vec![10_000_000]),
+            (10_000_001, vec![10_000_000, 1]),
+            (25_000_000, vec![10_000_000, 10_000_000, 5_000_000]),
+        ] {
+            let waited = Waited::new(&vec![TIMEOUT; slices.len()]);
+            let outcome = waited.wait(10, Some(Duration::from_nanos(timeout)));
+            assert_eq!(outcome, Ok(WaitOutcome::TimedOut), "{timeout}");
+            let expected: Vec<String> = slices.iter().flat_map(|ns| slice(*ns)).collect();
+            assert_eq!(waited.calls(), expected, "{timeout}");
+            assert_eq!(waited.completed_value(), 0);
+            // 区切りの間にだけ、先を譲る口を呼ぶ。
+            assert_eq!(waited.context.gave_way(), slices.len() - 1, "{timeout}");
+        }
+    }
+
+    // GL-305
+    #[test]
+    fn no_timeout_and_a_huge_one_wait_for_the_largest_signed_total() {
+        // `i32::MAX` ナノ秒は、10 ミリ秒が 214 回と、残り。
+        for timeout in [None, Some(Duration::MAX), Some(Duration::from_secs(5))] {
+            let waited = Waited::new(&[TIMEOUT; 215]);
+            assert_eq!(waited.wait(10, timeout), Ok(WaitOutcome::TimedOut));
+            let mut expected: Vec<String> = (0..214).flat_map(|_| slice(10_000_000)).collect();
+            expected.extend(slice(7_483_647));
+            assert_eq!(waited.calls(), expected, "{timeout:?}");
+        }
+    }
+
+    // GL-305
+    #[test]
+    fn a_signal_in_a_later_slice_completes_the_value() {
+        let waited = Waited::new(&[TIMEOUT, SIGNALED]);
+        assert_eq!(waited.wait(3, None), Ok(WaitOutcome::Completed));
+        assert_eq!(
+            waited.calls(),
+            [slice(10_000_000), slice(10_000_000)].concat()
+        );
+        assert_eq!(waited.completed_value(), 3);
+    }
+
+    // GL-305
+    #[test]
+    fn a_failed_or_unknown_result_ends_the_wait_without_completing() {
+        for (result, outcome) in [
+            (WAIT_FAILED, WaitOutcome::Failed),
+            (0x9119, WaitOutcome::Unexpected(0x9119)),
+        ] {
+            let waited = Waited::new(&[result]);
+            assert_eq!(waited.wait(10, None), Ok(outcome));
+            assert_eq!(waited.calls(), slice(10_000_000));
+            assert_eq!(waited.completed_value(), 0);
+        }
+    }
+
+    #[test]
+    fn the_turn_and_the_fence_are_free_between_slices() {
+        let waited = Waited::new(&[TIMEOUT, TIMEOUT, SIGNALED]);
+        let mut entries = 0;
+        let outcome = waited.wait_through(10, None, || {
+            entries += 1;
+            assert!(waited.fence.try_lock().is_ok());
+            waited.context.try_enter()
+        });
+        assert_eq!(outcome, Ok(WaitOutcome::Completed));
+        assert_eq!(entries, 3);
+    }
+
+    #[test]
+    fn another_thread_gets_the_turn_between_slices() {
+        let waited = Waited::on(
+            Simulation::new().answering(Call::Gl(GlCall::FenceSync), &[9]),
+            &[TIMEOUT, SIGNALED],
+            LONG,
+        );
+        // 先に足した答えが signal に使われるので、待つ相手の sync は 9。
+        let context = &waited.context;
+        std::thread::scope(|scope| {
+            let mut other = None;
+            let outcome = waited.wait_through(10, None, || {
+                let entered = waited.context.try_enter()?;
+                if other.is_none() {
+                    other = Some(scope.spawn(move || {
+                        let gl = context.enter().unwrap();
+                        gl.create_sync().is_some()
+                    }));
+                    while waited.context.waiting_threads() == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+                Ok(entered)
+            });
+            assert_eq!(outcome, Ok(WaitOutcome::Completed));
+            assert!(other.take().unwrap().join().unwrap());
+        });
+        assert_eq!(
+            waited.calls(),
+            [
+                "eglMakeCurrent()",
+                "glClientWaitSync(9 10000000)",
+                "eglMakeCurrent()",
+                "glFenceSync()",
+                "eglMakeCurrent()",
+                "glClientWaitSync(9 10000000)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_does_not_come_ends_the_wait_with_no_call() {
+        let waited = Waited::on(Simulation::new(), &[], SHORT);
+        let held = waited.context.enter().unwrap();
+        let before = waited.calls();
+        assert_eq!(waited.wait(10, None), Err(EnterError::TimedOut(SHORT)));
+        assert_eq!(waited.calls(), before);
+        drop(held);
+    }
+
+    #[test]
+    fn a_context_lost_while_waiting_ends_the_wait_and_calls_nothing_more() {
+        let simulation =
+            Simulation::new().failing(Call::Egl(EglCall::MakeCurrent), When::Nth(2), 0x300E);
+        let waited = Waited::on(simulation, &[TIMEOUT], LONG);
+        // fence を壊した後でも、順番を取り直さず、sync を残す。
+        let mut entries = 0;
+        let outcome = waited.wait_through(10, None, || {
+            entries += 1;
+            if entries == 2 {
+                waited.destroy();
+            }
+            waited.context.try_enter()
+        });
+        assert!(matches!(outcome, Err(EnterError::NoMark(_))), "{outcome:?}");
+        assert_eq!(entries, 2);
+        let mut expected = slice(10_000_000).to_vec();
+        expected.push("eglMakeCurrent()".to_owned());
+        assert_eq!(waited.calls(), expected);
+    }
+
+    #[test]
+    fn a_waiter_deletes_the_sync_of_a_fence_destroyed_during_the_wait() {
+        for result in [SIGNALED, TIMEOUT, WAIT_FAILED] {
+            let waited = Waited::new(&[result]);
+            let mut entries = 0;
+            let outcome = waited.wait_through(10, Some(Duration::ZERO), || {
+                entries += 1;
+                if entries == 1 {
+                    waited.destroy();
+                }
+                waited.context.try_enter()
+            });
+            assert!(outcome.is_ok());
+            let mut expected = slice(0).to_vec();
+            expected.extend(["eglMakeCurrent()".to_owned(), "glDeleteSync(7)".to_owned()]);
+            assert_eq!(waited.calls(), expected, "{result:#x}");
+        }
+    }
+
+    #[test]
+    fn a_waiter_leaves_the_sync_when_it_gets_no_turn_to_delete_it() {
+        let waited = Waited::new(&[SIGNALED]);
+        let mut entries = 0;
+        let outcome = waited.wait_through(10, None, || {
+            entries += 1;
+            if entries == 1 {
+                waited.destroy();
+                return waited.context.try_enter();
+            }
+            Err(EnterError::TimedOut(SHORT))
+        });
+        assert_eq!(outcome, Ok(WaitOutcome::Completed));
+        assert_eq!(entries, 2);
+        assert_eq!(waited.calls(), slice(10_000_000));
+    }
+
+    #[test]
+    fn a_sync_of_another_context_is_neither_waited_nor_deleted() {
+        let (waited, other) = (Waited::new(&[]), Waited::new(&[]));
+        let outcome = wait(
+            &other.context,
+            || other.context.try_enter(),
+            None,
+            || {
+                let waiting = waited.waiting(10);
+                waited.destroy();
+                waiting
+            },
+            |_| unreachable!("the value did not complete"),
+        );
+        assert_eq!(outcome, Ok(WaitOutcome::OtherContext));
+        assert_eq!(other.calls(), ["eglMakeCurrent()", "eglMakeCurrent()"]);
+        assert_eq!(waited.calls(), [""; 0]);
+    }
+
+    #[test]
+    fn two_waiters_that_let_go_at_once_delete_the_sync_once() {
+        for _ in 0..32 {
+            let waited = Waited::new(&[SIGNALED, SIGNALED]);
+            // 2 つが相手を持ってから壊し、そろって待ち始める。
+            let waitings = [waited.waiting(10), waited.waiting(10)];
+            waited.destroy();
+            let start = Barrier::new(2);
+            std::thread::scope(|scope| {
+                for waiting in waitings {
+                    let (waited, start) = (&waited, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let outcome = wait(
+                            &waited.context,
+                            || waited.context.try_enter(),
+                            None,
+                            || waiting,
+                            |waiter| waited.completed(waiter),
+                        );
+                        assert_eq!(outcome, Ok(WaitOutcome::Completed));
+                    });
+                }
+            });
+            let deleted = waited.calls();
+            let deleted = deleted.iter().filter(|call| *call == "glDeleteSync(7)");
+            assert_eq!(deleted.count(), 1);
+        }
     }
 }

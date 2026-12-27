@@ -14,13 +14,16 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 | 待つ時間の上限 | EGL の context は 6 秒、WGL の context は 1 秒 | `the_wait_limit_depends_on_the_target` |
 | 順番が来ないとき | 上限まで待って失敗する。current にする呼び出しも GL の呼び出しもしない。順番を持っているスレッドが重ねて呼んだときも同じ | `a_turn_that_never_comes_makes_no_call` |
 | 順番が来たとき | 待っているスレッドが取る | `a_waiting_thread_takes_the_turn_when_it_is_released` |
+| 先を譲る（`let_waiting_threads_go_first`） | 順番を待っているスレッドがあれば、そのうちの 1 つが順番を取るまで戻らない。順番は取らない | `a_released_turn_goes_to_the_waiting_thread_first`・`giving_way_ends_when_one_of_the_waiting_threads_has_the_turn` |
+| 先を譲る時間 | 待っているスレッドが無いときと、順番がもう取られているときは、すぐ返る。誰も順番を取らなくても、10 ミリ秒で返る | `giving_way_returns_at_once_when_nobody_waits`・`giving_way_returns_at_once_when_a_waiting_thread_already_has_the_turn`・`giving_way_is_bounded_when_no_waiting_thread_takes_the_turn` |
+| 待っているスレッドの数 | 順番を取れずに時間切れになったスレッドと、順番を持ったまま panic したスレッドは、数に残らない | `a_thread_that_stops_waiting_is_no_longer_counted` |
 | 放す順 | 印を落としてから、順番を次へ渡す | `the_mark_is_dropped_before_the_turn_is_released` |
 | 印を作れない・持っている間の panic | 順番は放される | `a_failed_mark_and_a_panic_release_the_turn` |
 | 失敗の見分け | `try_enter` は、順番が来ないときと印を作れないときを別の値で返す。`enter` は同じ理由を文字列で返す | `a_turn_that_never_comes_and_a_missing_mark_are_told_apart` |
 | 取っておくエラー | `keep_errors` に渡した GL のエラーは、`take_kept_errors` が取り出すまで、読んだ順に残る。同じ番号は 1 つにする | `kept_errors_stay_in_order_until_they_are_taken_once` |
 
 - 口は、取った順番の値を引数に受ける。その値は `context.rs` の外では作れない
-- 待つ部品は標準ライブラリの `Mutex` と `Condvar` だけで作る。錠の中で走るのは、使用中かどうかの読み書きだけ
+- 待つ部品は標準ライブラリの `Mutex` と `Condvar` だけで作る。錠の中で走るのは、使用中かどうか・待っている数・順番が取られた回数の読み書きだけ
 - 試験は模擬の口を使い、上限を縮めた値で流す
 - CI が `the_wait_limit_depends_on_the_target` を実行するのは Windows 以外の target だけ。Windows の 1 秒は CI では型検査までで、実行して確かめない
 
