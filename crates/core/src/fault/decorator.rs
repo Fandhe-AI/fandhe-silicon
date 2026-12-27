@@ -29,6 +29,7 @@ use crate::cuda_tile::{TileEntry, TileEntryKind};
 use crate::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, UnsupportedReason,
 };
+use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
 use crate::value_key::ValueKey;
 
@@ -335,6 +336,14 @@ impl<D: Capabilities> Capabilities for FaultInjecting<D> {
                 })
                 .collect(),
             _ => self.inner.tile_entries(),
+        }
+    }
+
+    /// `CapabilityQueryFails` では空の集合を返す。
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        match &self.script {
+            FaultScript::CapabilityQueryFails => InstanceFlags::empty(),
+            _ => self.inner.instance_flags_supported(),
         }
     }
 }

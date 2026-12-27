@@ -14,6 +14,7 @@ use crate::cuda_tile::{TileEntry, TileEntryKind};
 use crate::downlevel_key::DOWNLEVEL_QUERY_KEYS;
 use crate::error::UnsupportedReason;
 use crate::feature_key::FEATURE_QUERY_KEYS;
+use crate::instance_flags::InstanceFlags;
 use crate::limit_key::LIMIT_QUERY_KEYS;
 use crate::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use crate::texture_format::TextureFormat;
@@ -388,6 +389,39 @@ pub trait Capabilities {
             .iter()
             .map(|&kind| TileEntry::without_entry(kind))
             .collect()
+    }
+
+    /// instance の旗のうち、立てたときの約束を満たせるものの集合を返す（TASK-1393）。
+    ///
+    /// 値は、記述子に立てた旗に依らない。
+    /// 集合に無い旗は、約束を満たせると答えていない旗で、立てたときの動きはこの値から決まらない。
+    ///
+    /// 既定の実装は空の集合を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{
+    ///     Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    /// };
+    /// use fandhe_silicon_core::instance_flags::InstanceFlags;
+    ///
+    /// static LIMITS: LimitsTable = LimitsTable {
+    ///     max_buffer_bytes: 0,
+    ///     max_dispatch_dims: [0, 0, 0],
+    ///     max_texture_size: 0,
+    /// };
+    /// struct Plain;
+    /// impl Capabilities for Plain {
+    ///     fn query(&self, _: FeatureId) -> CapabilityLevel {
+    ///         CapabilityLevel::Unsupported
+    ///     }
+    ///     fn limits(&self) -> &LimitsTable {
+    ///         &LIMITS
+    ///     }
+    /// }
+    /// assert!(Plain.instance_flags_supported().is_empty());
+    /// ```
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        InstanceFlags::empty()
     }
 }
 
