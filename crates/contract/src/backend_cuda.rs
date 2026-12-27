@@ -9876,7 +9876,7 @@ impl CommandQueue for CudaDevice {
     /// 照らす順は、ロスト、記録先、別の device（パイプライン・束縛・`indirect`。`DeviceMismatch`）、`indirect_offset` が 4 の倍数か、
     /// 12 バイトが `indirect` に収まるか（どちらも `InvalidArgument`）、残りは `dispatch_ex` と同じ照らしに、`indirect` の存在と
     /// 用途（`INDIRECT`）を足したもの（`record_dispatch`）。拒否は記録先を変えない。グループの数は照らさない。
-    /// 読んだ数に 0 か `limits().max_dispatch_dims` を超える次元があれば、投入は何も実行せず、エラーも返さない。
+    /// 読んだ数に 0 か `limits().max_dispatch_dims` を超える次元があれば、その dispatch は何も実行せず、エラーも返さない。後ろの記録はそのまま走る。
     fn dispatch_indirect_ex(
         &self,
         encoder: &mut CommandEncoder,
