@@ -62,7 +62,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 `allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。通った指定は、続けて `allocate` と同じ使用量の上限（`set_memory_limit`）に照らし、超えれば保留の回収・再利用・確保の前に `AllocationFailed` を返す。上限の照らしが見る増分は、同じ大きさ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。
 
-扱わない実装（下の表）は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。
+置き場つきの確保を扱わない実装は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。背後実装ごとの扱いは次の表。
 
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
