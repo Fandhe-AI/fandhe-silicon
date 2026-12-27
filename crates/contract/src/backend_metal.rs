@@ -53396,15 +53396,22 @@ mod precheck_tests {
 
     #[test]
     fn captures_are_unsupported_with_a_reason_for_every_capture() {
-        for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
-            assert_eq!(
-                metal_capability_with_ledger(None, None, feature),
-                CapabilityQuery {
-                    level: CapabilityLevel::Unsupported,
-                    unsupported_reason: Some(UnsupportedReason::NotSupported),
-                    evidence: None,
-                }
-            );
+        let snapshot = MetalCapabilitySnapshot {
+            apple_family: None,
+            bc_texture_compression: false,
+            msl_version: None,
+        };
+        for captured in [None, Some(&snapshot)] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
+                assert_eq!(
+                    metal_capability_with_ledger(captured, None, feature),
+                    CapabilityQuery {
+                        level: CapabilityLevel::Unsupported,
+                        unsupported_reason: Some(UnsupportedReason::NotSupported),
+                        evidence: None,
+                    }
+                );
+            }
         }
         for op in ["begin_capture", "start_capture"] {
             assert_eq!(
