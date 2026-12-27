@@ -164,6 +164,22 @@ private spec 側の記録に従う（ポインタのみ）。
 | `a << b`・`a >> b` | `a << (b & 31u)`・`a >> (b & 31u)`（`i32` の `<<` は `unsigned int` を通す） |
 | `i32(x)`・`u32(x)`（`x` は `f32`） | 定数と比べる 3 項の式。結果は `i32` が -2147483648 から 2147483520、`u32` が 0 から 4294967040 で、NaN は 0 |
 
+## 大きさ・整列・スレッド数の照らし
+
+CUDA の背後実装は、`Wgsl` から作ったパイプラインの投入の記録で、渡された物をソースと照らす。`crates/contract/src/backend_cuda.rs` の `check_wgsl_dispatch` は、次の順に照らし、最初に当たったものを `InvalidArgument` で返す。拒否は記録先を変えない。
+
+| 順 | 条件 | 値の文 |
+| -- | ---- | ------ |
+| 1 | `threads_per_threadgroup` が `@workgroup_size` と 1 つの軸でも違う | `dispatch_ex: threads_per_threadgroup does not match the kernel local size` |
+| 2 | `threadgroup_memory` に要素がある（0 バイトの要素も含む） | `dispatch_ex: threadgroup memory is not used by the WGSL source` |
+| 3 | 束縛の `offset` が型の整列の倍数でない | `dispatch_ex: binding slot <slot> offset is not a multiple of <align>` |
+| 4 | 確保の長さ − `offset` が型の最小の大きさより小さい | `dispatch_ex: binding slot <slot> has <n> bytes after the offset, but the WGSL source needs <m>` |
+
+- 3 と 4 は、渡す束縛 1 つずつに、番号の昇順で当てる。渡さない束縛（`unpassed`）には当てない
+- 最小の大きさと整列は core の `ValidatedCompute::storage_buffers` の値で、長さを書かない配列は 1 要素と数える
+- 簡易版の `dispatch` は `threads_per_threadgroup` に `[1, 1, 1]` を渡すので、`@workgroup_size(1)` の WGSL から作ったパイプラインだけを通す
+- この照らしは、slot・定数・共有メモリの照らしの後（`check_dispatch_record` の最後）、能力の要求の当て直しの前
+
 ## 試験
 
 試験は `crates/core/src/wgsl/cuda_c_tests.rs`。`cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::cuda_c` で流す。
