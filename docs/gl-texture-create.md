@@ -43,7 +43,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | 関数 | 事実 | 試験 |
 | ---- | ---- | ---- |
 | `describe` | 契約の形式から、内部の形式と、画素の並び（成分の並びと型）を返す。`NV12`・`P010` は `None` | `only_the_multi_planar_formats_are_absent`・`some_formats_have_these_numbers` |
-| `describe` | 圧縮した形式は、画素の並びを持たない。ほかの形式の画素の大きさは、契約の形式の `block_copy_size` と同じ | `only_compressed_formats_have_no_pixels`・`a_pixel_has_the_size_of_the_contract_format` |
+| `describe` | 圧縮した形式は、画素の並びを持たない。ほかの形式の画素の大きさは、契約の形式の `block_copy_size` が値を返す形式では同じ | `only_compressed_formats_have_no_pixels`・`a_pixel_has_the_size_of_the_contract_format` |
 | `describe` | 内部の形式が同じになるのは、`Bgra8*` と `Rgba8*`、`R64Uint` と `Rg32Uint`、ASTC の `Hdr` と `Unorm` だけ | `formats_share_an_internal_format_only_where_gl_has_no_other` |
 | `needs_nearest` | 整数・`Stencil8`・32 ビットの float の色の形式で真 | `integers_stencil_and_wide_floats_need_the_nearest_filter` |
 

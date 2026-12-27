@@ -172,7 +172,7 @@ fn astc(block: AstcBlock, channel: AstcChannel) -> Option<u32> {
     Some(first + u32::try_from(offset).ok()?)
 }
 
-/// 線形に読めない形式か。整数・ステンシルだけ・32 ビットの float が当たる。
+/// 線形に読めない形式か。整数・ステンシルだけ・32 ビットの float の色の形式が当たる。
 ///
 /// GL の既定の filter は線形なので、このままではテクスチャが不完全になる。
 pub(super) fn needs_nearest(format: TextureFormat) -> bool {
