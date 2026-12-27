@@ -1438,25 +1438,24 @@ mod device_tests {
         }
     }
 
-    /// `draw_ex` で `vertices` を `matrix`（列優先）と描いた、深度つきの描画先の画素。
+    /// `draw_ex` で `buffer` の 3 頂点を `matrix`（列優先）と描いた、深度つきの描画先の画素。
     fn draw_with_depth(
         d: &VulkanDevice,
         pipeline: &PipelineHandle,
         config: DepthConfig,
-        draws: &[(&BufferHandle, [f32; 16])],
+        buffer: &BufferHandle,
+        matrix: [f32; 16],
     ) -> Vec<u8> {
         let (target, depth) = d
             .create_offscreen_target_with_depth(64, 32, RGBA8, config)
             .expect("create_offscreen_target_with_depth");
         let mut encoder = d.create_render_encoder_with_depth(&target, &depth, CLEAR.0);
-        for (buffer, matrix) in draws {
-            let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_ne_bytes()).collect();
-            let constants = [ConstantBinding::new(1, &bytes)];
-            assert_eq!(
-                d.draw_ex(&mut encoder, pipeline, buffer, 3, &constants),
-                Ok(())
-            );
-        }
+        let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let constants = [ConstantBinding::new(1, &bytes)];
+        assert_eq!(
+            d.draw_ex(&mut encoder, pipeline, buffer, 3, &constants),
+            Ok(())
+        );
         submit_render(d, encoder);
         pixels(d, &target, 64 * 32 * 4)
     }
@@ -1504,7 +1503,7 @@ mod device_tests {
             (1.0, CompareFunction::Never, &hidden),
         ] {
             let config = depth_config(clear, compare);
-            let drawn = draw_with_depth(&d, &pipeline, config, &[(&buffer, IDENTITY)]);
+            let drawn = draw_with_depth(&d, &pipeline, config, &buffer, IDENTITY);
             assert_image(&drawn, expected, &format!("{clear} {compare:?}"));
         }
     }
@@ -1522,7 +1521,7 @@ mod device_tests {
         mirrored[0] = -1.0;
         let mut shifted = IDENTITY;
         shifted[12] = 1.0;
-        let draw = |matrix| draw_with_depth(&d, &pipeline, config, &[(&buffer, matrix)]);
+        let draw = |matrix| draw_with_depth(&d, &pipeline, config, &buffer, matrix);
         // clip 空間の x を 1 だけ右へずらすと、画像では幅の半分だけ右へ動く。
         let right = |x, y| x >= 32 && top_left(x - 32, y, 64, 32);
         for (name, matrix, expected) in [
