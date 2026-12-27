@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # crate を公開する前に流す照合（spec TASK-1519 のポインタ）。
 # 呼び出し元: `docs/publish-check.md` の手順（人か Claude Code が直接流す）と、回帰テスト `scripts/test-publish-check.sh`。
-# make ターゲットは持たない（引数が要るため）。書くのは api-record の記録だけで、公開・tag の作成・ネットワークの利用はしない。
+# make ターゲットは持たない（引数が要るため）。残すファイルは cargo のビルドの出力のほかは api-record の記録だけで、公開・tag の作成・ネットワークの利用はしない。
 #
 # 使い方:
 #   scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の作業ツリー>]
@@ -731,7 +731,9 @@ def write_files(out, files):
 
 
 def record(root, packages, bash, out):
-    need(not os.path.lexists(out) or (os.path.isdir(out) and not os.listdir(out)), "the record directory is not empty")
+    # 指定の形と、実際に書く先（realpath。`無い名前/..` は指定の形では無いと見える）の両方を見る。
+    for target in (out, os.path.realpath(out)):
+        need(not os.path.lexists(target) or (os.path.isdir(target) and not os.listdir(target)), "the record directory is not empty")
     commit = clean_commit(root)
     rustc = dict(line.split(": ", 1) for line in run(["rustc", "-vV"], root, "rustc -vV")[1].splitlines() if ": " in line)
     need(all(rustc.get(k) for k in ("release", "commit-hash", "host")), "rustc -vV has no release, commit-hash or host")
@@ -843,7 +845,8 @@ def diff(root, packages, bash, old_dir, new_dir):
 
 def main():
     root, packages, bash, sub = sys.argv[1], sys.argv[2].split(), sys.argv[3], sys.argv[4]
-    dirs = [os.path.abspath(d) for d in sys.argv[5:]]
+    # abspath は使わない（`..` を文字列で畳むと、symlink の後では指定と別の場所になる）。
+    dirs = [os.path.join(os.getcwd(), d) for d in sys.argv[5:]]
     return record(root, packages, bash, dirs[0]) if sub == "record" else diff(root, packages, bash, dirs[0], dirs[1])
 
 

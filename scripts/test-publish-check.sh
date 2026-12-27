@@ -729,6 +729,17 @@ expect "api-diff: a case variant of the directory" 2 '!total: '
 cp -R "${rec}/old" "${rec}/copy"
 run_tool api-diff "${rec}/old" "${rec}/copy"
 expect "api-diff: a copy of the record" 0 "ok: no public API differences"
+# symlink の後の `..` は、文字列で畳まずにリンク先の親を指す（dd/link/.. は dd/real）。
+mkdir -p "${rec}/dd/real/sub" "${rec}/dd/real/used"
+cp -R "${rec}/old" "${rec}/dd/real/old"
+ln -s real/sub "${rec}/dd/link"
+run_tool api-diff "${rec}/dd/link/../old" "${rec}/copy"
+expect "api-diff: .. after a symlink" 0 "ok: no public API differences"
+printf 'x\n' >"${rec}/dd/real/used/f"
+for out in dd/link/../used dd/missing/../real/used; do
+  run_tool api-record "${rec}/${out}"
+  expect "api-record: a used directory (${out})" 2 "record directory is not empty"
+done
 
 # broken_record <名前> <Python の文（r は record.json の中身、d はディレクトリ）> <標準エラーの文言>
 broken_record() {
