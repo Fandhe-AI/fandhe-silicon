@@ -58,6 +58,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 5 | 検証の拒否（構文・型・入口点の名前・束縛の番号・上限など。上限の値が能力問合せで読めないときを含む） | `ArtifactRejected { kind: "wgsl" }` |
 | 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Metal }` |
 | 6 | 大きさと整列の無い型のバッファ | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `a storage buffer type has no host-visible layout` |
+| 7 | 変換が長さの列の番号を返したのに、バッファが無いか、バッファか列の番号が 30 を超えるか、列の番号がバッファの番号と重なる | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `the index of the buffer length argument is not valid` |
 | 7 | 変換の失敗 | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は変換が返した固定の英語の句だけ |
 | 8 | 変換の後の `msl`・`binary-archive`・`compute-pipeline` の拒否 | `kind` は変えず、`reason` の頭に `translated from WGSL: ` が付く |
 | 8 | ほかの失敗 | MSL の入力と同じ値（前置きは付かない） |
@@ -73,7 +74,7 @@ WGSL でない入力には前置きは付かない。
 
 ## 投入の照らしと、渡さない引数
 
-WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@workgroup_size` と、入口点から届くバッファの番号・型の最小の大きさ・整列）を持つ。
+WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@workgroup_size` と、入口点から届くバッファの番号・型の最小の大きさ・整列、長さの列を渡す番号）を持つ。
 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` の共通の本体）は、`check_dispatch_args` が通った後、記録の前に `check_wgsl_dispatch` で照らす。
 順は次のとおりで、どれも `InvalidArgument`。
 
@@ -86,7 +87,8 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 
 - WGSL がバッファとして使わない番号に渡した物にも、ほかの照らしは掛かる
 - その番号の束縛と定数は encoder に設定しない。束縛は記録に `passed` が `false` で残り、投入の前の解放の照らしと、投入の完了までの使用中の数えに入る。定数は記録しない
-- `create_pipeline_checked` が reflection と比べるのは、WGSL がバッファとして使う番号の宣言だけ（`declared_for_kernel`）
+- 変換した MSL がバッファの長さの列を受けるとき（`TranslatedMsl` の `lengths`）、`record_arguments` が、入口点から届くバッファの「長さ − offset」のバイト数を、番号の昇順に 8 バイト（リトルエンディアンの符号なし整数）ずつ並べ、その番号の定数として記録に足す。投入ごとに束縛から計算し、利用者の値は使わない。その番号に利用者が渡した束縛と定数は、上の行のとおり設定しない
+- `create_pipeline_checked` が reflection と比べるのは、WGSL がバッファとして使う番号の宣言だけ（`declared_for_kernel`）。reflection からは長さの列の引数を除く（`reflection_without_lengths`）
 - WGSL でない入力から作ったパイプラインは `WgslDispatch` を持たず、全部の束縛と定数を渡す
 - 利用者のカーネルを走らせる門 `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`、`PRODUCT_RUNNABLE_ORIGINS` は空
 
@@ -102,7 +104,7 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 
 | 場所 | 件数 | `cfg` / feature | device |
 | ---- | ---- | --------------- | ------ |
-| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read` を足した | `cfg(test)` | 触らない |
+| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read`・`the_buffer_lengths_are_computed_from_the_bindings`・`a_length_index_that_is_taken_or_out_of_range_is_rejected`・`the_length_argument_is_not_compared_with_the_declarations` を足した | `cfg(test)` | 触らない |
 | `compile_diagnostics_parts_tests::wgsl_is_validated_in_order` | 1 | `cfg(test)` | 触らない |
 | `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation` を足した | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
