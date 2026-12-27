@@ -78,7 +78,7 @@ device に触らない試験（`backend_vulkan::target_copy::tests`）:
 
 ## device の要る試験
 
-`backend_vulkan::target_copy::device_tests`。feature `native-blocking-wait` と `fault-injection` も要る。どの試験も、写したバッファを `download_blocking` で読み、全部のバイトを比べる。三角形を描いた画像と、深度なしの入口の既定の色だけは、期待との差を 1 まで許す（フラグメントシェーダーの緑の 0.5 は、8 bit では 127 と 128 の間になる）。
+`backend_vulkan::target_copy::device_tests`。feature `native-blocking-wait` と `fault-injection` も要る。画素を読む試験は、写したバッファを `download_blocking` で読んで比べる（範囲を区切って比べる試験もある）。三角形を描いた画像と、深度なしの入口の既定の色だけは、期待との差を 1 まで許す（フラグメントシェーダーの緑の 0.5 は、8 bit では 127 と 128 の間になる）。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-blocking-wait,fault-injection --lib backend_vulkan::target_copy::device_tests -- --ignored --test-threads=1
