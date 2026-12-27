@@ -278,7 +278,7 @@ pub trait MemoryOps {
     /// device を失った後は `DeviceLost`、上限を扱わない背後実装は `Unsupported`。どちらも上限を変えない。
     fn set_memory_limit(&self, limit: Option<u64>) -> Result<(), ContractError>;
 
-    /// 再利用の空きを下位へ返し、返したバッファの長さの和を返す。
+    /// 再利用の空きを下位へ返し、返した大きさの和を返す。`memory_report` の `held().cached_bytes()` と同じ数え方。
     ///
     /// # Errors
     ///
