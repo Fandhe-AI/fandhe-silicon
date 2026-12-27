@@ -4991,6 +4991,21 @@ impl InFlightUses {
     }
 }
 
+/// 表の `ids` の項目が使った投入の組に `sequence` を足す。表に無い識別子は何もしない。
+fn record_uses<T>(
+    map: &mut BTreeMap<u64, T>,
+    ids: impl IntoIterator<Item = u64>,
+    uses_of: impl Fn(&mut T) -> &mut InFlightUses,
+    sequence: u64,
+    unfinished: impl Fn(u64) -> bool,
+) {
+    for id in ids {
+        if let Some(entry) = map.get_mut(&id) {
+            uses_of(entry).add(sequence, &unfinished);
+        }
+    }
+}
+
 /// 表から外したが、使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
 ///
 /// 項目は通し番号の組と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
@@ -6375,11 +6390,13 @@ impl CudaDevice {
                 || self.record_timed_event("record_event"),
             )
         })?;
-        for id in jobs.iter().flat_map(TransferJob::buffer_ids) {
-            if let Some(entry) = map.get_mut(&id) {
-                entry.uses.add(sequence, |used| subs.is_unfinished(used));
-            }
-        }
+        record_uses(
+            map,
+            jobs.iter().flat_map(TransferJob::buffer_ids),
+            |entry| &mut entry.uses,
+            sequence,
+            |used| subs.is_unfinished(used),
+        );
         self.commit_timestamps(staged);
         if !resolves.is_empty() {
             for write in &resolves {
@@ -18381,6 +18398,16 @@ mod in_flight_uses_tests {
             assert_eq!(pending.take_finished(|_| false), vec!['a']);
         }
         assert!(!uses.in_use(|_| false));
+    }
+
+    /// 投入の記録は前の番号を置き換えず足す。表に無い識別子は何も足さない。
+    #[test]
+    fn recording_a_submission_keeps_the_earlier_ones() {
+        let mut map = BTreeMap::from([(10, uses(&[1])), (11, InFlightUses::default())]);
+        record_uses(&mut map, [10, 11, 10, 99], |uses| uses, 2, |_| true);
+        assert_eq!(map[&10].sequences, [1, 2]);
+        assert_eq!(map[&11].sequences, [2]);
+        assert_eq!(map.len(), 2);
     }
 
     #[test]
