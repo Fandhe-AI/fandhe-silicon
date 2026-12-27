@@ -4282,8 +4282,8 @@ impl Device for VulkanDevice {
             backend_name: BACKEND_NAME,
         }
     }
-    /// ロスト済みなら `Lost`。でなければ、呼んだ時点で終わりを確かめていない投入の印を写し、番号の小さい順に `poll_ex` を当てて
-    /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
+    /// ロスト済みなら `Lost`。でなければ、呼んだ時点で終わりを確かめていない投入の印を写し、番号の小さい順に
+    /// `poll_ex` と同じ値の確かめを当てて `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
     ///
     /// 投入済みの表の錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の通知先は `poll_ex` と同じ点で呼ぶ。
     /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
@@ -4303,7 +4303,7 @@ impl Device for VulkanDevice {
             tokens.into_iter().map(|token| self.poll_state_ex(token)),
         )
     }
-    /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
+    /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` と同じ待ちで待つ。
     ///
     /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
     /// 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` と同じく握り、印と印の間では放す。
