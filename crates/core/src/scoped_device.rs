@@ -939,6 +939,43 @@ impl CommandQueue for ScopedDevice {
         )
     }
 
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, threads_per_grid);
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields
+        });
+        self.run(
+            "queue.dispatch_threads_ex",
+            fields,
+            |d| {
+                d.queue().dispatch_threads_ex(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    threads_per_grid,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
     fn dispatch_prechecked(
         &self,
         encoder: &mut CommandEncoder,

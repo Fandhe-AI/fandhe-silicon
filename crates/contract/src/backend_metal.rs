@@ -28305,6 +28305,18 @@ mod imp {
             })
         }
 
+        /// 最大のスレッド数を返す口は無い。ロストの照らしの後、引数を読まずに `Unsupported` を返す。
+        fn pipeline_max_threads(
+            &self,
+            _: &fandhe_silicon_core::execution::PipelineHandle,
+        ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+            self.check_not_lost()?;
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: "pipeline_max_threads",
+                backend: fandhe_silicon_core::capability::BackendKind::Metal,
+            })
+        }
+
         /// MSL のソースから compute パイプラインを作り、表に登録して返す。
         ///
         /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`。

@@ -370,6 +370,35 @@ fn launch_attributes_are_written_only_when_they_are_given() {
 }
 
 #[test]
+fn a_thread_grid_and_the_maximum_are_written_under_their_own_names() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let pipeline = PipelineHandle::__backend_new(51, 1);
+    device
+        .queue()
+        .dispatch_threads_ex(
+            &mut CommandEncoder::__backend_new(42, None),
+            &pipeline,
+            &[],
+            &[],
+            [1001, 3, 5],
+            [8, 2, 1],
+            &[],
+        )
+        .unwrap();
+    let max = device.compute().unwrap().pipeline_max_threads(&pipeline);
+    assert_eq!(max, Ok(896));
+    assert_eq!(
+        recording.take(),
+        [
+            "queue.dispatch_threads_ex ok encoder=42 pipeline=51 x=1001 y=3 z=5 \
+            constants=0 threads_x=8 threads_y=2 threads_z=1 threadgroup_memory=0",
+            "compute.pipeline_max_threads ok pipeline=51",
+        ]
+    );
+}
+
+#[test]
 fn a_failed_download_is_written_with_the_value_the_callback_receives() {
     let error = ContractError::InvalidArgument("secret".to_string());
     let (inner, _, _) = Counted::new(Some(error.clone()));

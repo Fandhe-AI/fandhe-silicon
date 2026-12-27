@@ -237,7 +237,7 @@ impl BindingLayout {
 /// compute パイプラインの生成の口。
 ///
 /// 上（`fandhe-silicon-upper`）・下-2（`fandhe-silicon-exec`）が成果物と `BindingLayout` を渡して呼び、
-/// 下-1 の背後実装が実装する。`create_pipeline`・`compute_extension_values`・`compute_pipeline_extension_values` は必ず実装する。既定の本体を持つメソッドは
+/// 下-1 の背後実装が実装する。`create_pipeline`・`compute_extension_values`・`compute_pipeline_extension_values`・`pipeline_max_threads` は必ず実装する。既定の本体を持つメソッドは
 /// `create_pipeline_checked`（TASK-457）と `pipeline_cache_key`（既定は `None`。TASK-501）、
 /// 能力の要求を受ける `create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements`（TASK-2961）。
 ///
@@ -274,6 +274,9 @@ impl BindingLayout {
 ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
 ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
 ///     }
+///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 ///
@@ -296,6 +299,9 @@ impl BindingLayout {
 ///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
 ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
 ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
+///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
 ///     }
 /// }
 /// ```
@@ -322,6 +328,9 @@ impl BindingLayout {
 ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
 ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
 ///     }
+///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 ///
@@ -342,6 +351,37 @@ impl BindingLayout {
 ///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
 ///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
 ///     }
+///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
+/// }
+/// ```
+///
+/// `pipeline_max_threads` を欠く例。
+///
+/// ```compile_fail,E0046
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+/// struct C;
+/// impl ComputeOps for C {
+///     fn create_pipeline(
+///         &self,
+///         _input: PipelineInput<'_>,
+///         _layout: &BindingLayout,
+///     ) -> Result<PipelineHandle, ContractError> {
+///         Ok(PipelineHandle::__backend_new(1, 1))
+///     }
+///     fn compute_extension_values(&self) -> fandhe_silicon_core::compute_extension::ComputeExtensionValues {
+///         fandhe_silicon_core::compute_extension::ComputeExtensionValues::new()
+///     }
+///     fn compute_pipeline_extension_values(
+///         &self,
+///         _p: &PipelineHandle,
+///         _t: [u32; 3],
+///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
+///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+///     }
 /// }
 /// ```
 pub trait ComputeOps {
@@ -356,6 +396,11 @@ pub trait ComputeOps {
     ///
     /// 保持した値を読むだけで、下位の API を呼ばず、失敗しない。値を持たない欄は `None`。
     fn compute_extension_values(&self) -> ComputeExtensionValues;
+
+    /// パイプラインで実行できる、1 グループの最大のスレッド数を返す。
+    ///
+    /// 既定の本体は無く、必ず実装する。値を持たない実装は `Unsupported` を返す。
+    fn pipeline_max_threads(&self, pipeline: &PipelineHandle) -> Result<u32, ContractError>;
 
     /// パイプラインと起動の構成で決まる、compute の拡張の値を返す。
     ///
@@ -398,6 +443,9 @@ pub trait ComputeOps {
     ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
     ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
+    ///         fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
@@ -448,6 +496,9 @@ pub trait ComputeOps {
     ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
     ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
+    ///         fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     /// }
     /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
@@ -563,6 +614,9 @@ pub trait ComputeOps {
     ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
+    ///         fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// assert!(C.pipeline_cache_key(&input, true).is_none());
@@ -606,6 +660,9 @@ pub trait ComputeOps {
     ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
+    ///         fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// let layout = BindingLayout::new(vec![]);
@@ -633,6 +690,9 @@ pub trait ComputeOps {
     ///             _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
     ///         ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///             Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///         }
+    ///         fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///             Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///         }
     ///     fn compile_diagnostics(
     ///         &self,
@@ -684,6 +744,9 @@ pub trait ComputeOps {
     ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///     }
+    ///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
     /// }
     /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
     /// let layout = BindingLayout::new(vec![]);
@@ -730,6 +793,9 @@ pub trait ComputeOps {
     ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///     }
+    ///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
     /// }
     /// let p = PipelineHandle::__backend_new(1, 1);
     /// assert!(matches!(
@@ -773,6 +839,9 @@ pub trait ComputeOps {
     ///         _m: &[fandhe_silicon_core::execution::ThreadgroupMemory],
     ///     ) -> Result<fandhe_silicon_core::compute_extension::PipelineExtensionValues, ContractError> {
     ///         Err(ContractError::Unsupported { op: "compute_pipeline_extension_values", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
+    ///     }
+    ///     fn pipeline_max_threads(&self, _p: &PipelineHandle) -> Result<u32, ContractError> {
+    ///         Err(ContractError::Unsupported { op: "pipeline_max_threads", backend: fandhe_silicon_core::capability::BackendKind::Vulkan })
     ///     }
     /// }
     /// let p = PipelineHandle::__backend_new(1, 1);

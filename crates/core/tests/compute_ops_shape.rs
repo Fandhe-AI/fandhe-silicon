@@ -50,6 +50,16 @@ impl ComputeOps for Recording {
         })
     }
 
+    fn pipeline_max_threads(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
+    }
+
     fn create_pipeline(
         &self,
         input: PipelineInput<'_>,
