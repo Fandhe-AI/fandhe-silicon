@@ -223,7 +223,7 @@ mod tests {
         );
     }
 
-    /// 閉じた門と、出どころの一覧は、グループの数をバッファから読む dispatch にも当たる。
+    /// 閉じた門は、グループの数をバッファから読む dispatch にも当たる。
     #[test]
     fn a_closed_gate_rejects_an_indirect_dispatch() {
         let jobs = plan(&[record(1, 2)]).unwrap();
