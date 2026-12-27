@@ -118,3 +118,17 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | `verify-macos` の「呼ぶ make」 | 上の補いの列に `make public-api-webgpu-check` が無い → `make profile-test-count-check` の次のステップに `make public-api-webgpu-check` がある（`deny` ジョブの同じステップも残っている。check 名・`ci-complete` の `needs` は変えていない） | `grep -n 'run: make public-api-webgpu-check' .github/workflows/ci.yml`（`deny` ジョブと `verify-macos` ジョブの 2 件が返る） |
+
+## 今の値の補い（`build-profiles` と wasm32・`measure/` の検査の分割）
+
+記録時点の表と既存の節は書き換えない。以下は本 PR の変更を当てた今の値。ほかの文書の記録で、下の make ターゲットを `verify`・`deny` ジョブが呼ぶと書いた箇所は記録時点の値である。
+
+| ジョブ ID | 表示名（check 名） | runner | 呼んでいるもの |
+| --------- | ------------------ | ------ | -------------- |
+| `build-profiles-1` | `make build-profiles (shard 1/2)` | `ubuntu-latest` | `make build-profiles-shard-1`（`verify` から移した分担 1） |
+| `build-profiles-2` | `make build-profiles (shard 2/2)` | `ubuntu-latest` | `make build-profiles-shard-2`（`verify` から移した分担 2） |
+| `deny-wasm` | `make wasm-verify + measure-verify` | `ubuntu-latest` | `deny` から移した `make measure-verify`・`make wasm-verify`・`make wasm-build-check`・`make test-wasm-web-load-check`・`make test-wasm-bundler-load-check`・`make test-wasm-size`・`make test-wasm-build-check`・`make wasm-backend-check`・`make test-wasm-backend-check`・`make test-wasm-compile-probe-check` |
+
+- `verify` は `make build-profiles` の代わりに `make build-profiles-shard-check` と `make test-build-profiles-shard-check` を呼ぶ
+- `ci-complete` の `needs` は 11 件になった。`verify-macos` は引き続き `make build-profiles`（全部）を流す
+

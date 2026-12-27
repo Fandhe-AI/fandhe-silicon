@@ -2,14 +2,16 @@
 #
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
-# 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make darwin-clippy` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-spirv-repro-check` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-wasm-bundler-load-check` / `make test-hooks` を呼ぶ。
+# 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make build-profiles-shard-1` / `make build-profiles-shard-2` / `make build-profiles-shard-check` / `make test-build-profiles-shard-check` / `make darwin-clippy` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-spirv-repro-check` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-wasm-bundler-load-check` / `make test-hooks` を呼ぶ。
 # 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` / `make wasm-bundler-load-check` は Linux arm64 の `wasm-arm64` ジョブでも流す（TASK-22 のポインタ）。
 # macOS 向けの clippy の型検査（`make darwin-clippy`。target を入れて Linux でも流す）は `verify` ジョブでも流す。
 # GL の背後実装の Linux と Windows の 2 つの target の型検査（`make gl-target-check`）と、Windows 向けの clippy（`make gl-windows-clippy`）も、
 # target を入れて `verify` ジョブで流す（回帰テストの `make test-gl-target-check`・`make test-gl-windows-clippy` も同じ）。
 # macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify` と、比較基準の別 workspace の `make baseline-verify`、公開面の WebGPU の名前の検査 `make public-api-webgpu-check` も流す。TASK-158・TASK-18 の記録のポインタ）。
 # ジョブを追加したら必ず ci-complete の needs にも追加すること。
-# main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-arm64 の
+# PR の所要を縮めるため、`make build-profiles` は verify ジョブから `build-profiles-1`・`build-profiles-2`（分担の 2 ジョブ）へ、
+# wasm32 と measure/ の検査は deny ジョブから `deny-wasm` ジョブへ分けた（分担の漏れ・重複・空は verify の `make build-profiles-shard-check` が失敗にする）。
+# main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・build-profiles-1・build-profiles-2・deny・deny-wasm・wasm-arm64 の
 # 重い step を changed-paths の判定で省く（ジョブは success で終わり check 名は変わらない。main への push は常に全体実行。
 # 省かない step の区分は .claude/rules/github-actions.md の「発火条件」）。macOS の 2 ジョブ（test-hooks-macos・verify-macos）は、
 # PR では起動せず main への push でだけ起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。skipped は ci-complete が PR のときだけ許容する）。
@@ -325,10 +327,13 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make verify
 
-      # verify ジョブ名（必須チェック名）は維持したまま、feature の組ごとの検査をここで追加実行する
-      - name: make build-profiles (feature 組ごとの build / clippy / test + wasm32 check + wasm-abi の 2 版の release ビルド)
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make build-profiles
+      # feature の組ごとの検査（`make build-profiles`）は `build-profiles-1`・`build-profiles-2` の 2 ジョブが分担して流す。
+      # ここでは分担の漏れ・重複・空と呼び忘れの検査を流す（CI の枠の検査なので、変更のパスによる skip でも省かない）
+      - name: make build-profiles-shard-check
+        run: make build-profiles-shard-check
+
+      - name: make test-build-profiles-shard-check
+        run: make test-build-profiles-shard-check
 
       # macOS でだけビルドされる Metal の背後実装の lint を PR でも拾う（macOS の 2 ジョブは main への push でだけ起動するため）。
       # target を入れて型検査だけ流す（リンク・実行はしない）。
@@ -341,7 +346,7 @@ jobs:
         run: make darwin-clippy
 
       # GL の背後実装は、Windows でだけコンパイルされる子と Windows 以外でだけコンパイルされる子を持つ（TASK-2584 のポインタ）。
-      # target を入れて型検査と lint だけ流す（リンク・実行はしない）。Linux の build / clippy / test は上の `make build-profiles` の
+      # target を入れて型検査と lint だけ流す（リンク・実行はしない）。Linux の build / clippy / test は上の `build-profiles-*` ジョブの
       # `backend-gl` の組で流れる。回帰テストは本体と同じジョブで流す
       - name: Install Rust target (x86_64-pc-windows-msvc)
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
@@ -373,6 +378,66 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-profile-test-count-check
 
+  # `make build-profiles` の分担 1（NATIVE_SETS の偶数番目と core）。分担の決め方は scripts/build-profiles.sh の冒頭。
+  build-profiles-1:
+    name: "make build-profiles (shard 1/2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # test-hooks ジョブと同じ判定（make の step を省くかどうか）
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: make build-profiles-shard-1
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make build-profiles-shard-1
+
+  # `make build-profiles` の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32）。分担の決め方は scripts/build-profiles.sh の冒頭。
+  build-profiles-2:
+    name: "make build-profiles (shard 2/2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # test-hooks ジョブと同じ判定（make の step を省くかどうか）
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: make build-profiles-shard-2
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make build-profiles-shard-2
+
   # 依存の監査。ローカルの `make deny`（scripts/deny.sh）をそのまま実行する。
   # 必須チェック名（ジョブ名）を維持したまま、依存の完全固定・承認の記録の検査（`make deps-check`）と
   # その回帰テスト（`make test-deps-check`）もここで追加実行する（ジョブを増やさないため ci-complete の needs は不変）。
@@ -394,11 +459,7 @@ jobs:
   # 比較基準の別 workspace への陽性対照（`make baseline-positive-control`。検出の件数が `record:` の行としてジョブのログに残る）は `make deny` の後のステップで流し、その回帰テスト（`make test-baseline-positive-control`。偽の検査と一時 workspace の実物の出力）も同様に追加実行する。
   # 上の層の検査（`make upper-layer-check`。数えた件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-upper-layer-check`。合成の入力と一時 workspace の実物の cargo metadata）も同様に追加実行する。
   # 上の層のソースの走査（`make upper-source-check`。数えた件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-upper-source-check`。実物の `crates/upper` を写した変異体・陰性の対照・誤用の入力）も同様に追加実行する。
-  # wasm32 の cdylib の 2 版の検査（`scripts/wasm-build-check.sh`）の回帰テスト（`make test-wasm-build-check`。偽の cargo と一時 workspace のダミーの crate。ネットワーク不要）も同様に追加実行する。本体の `make wasm-build-check` は `make wasm-verify` の後のステップで流す。
-  # 背後実装の feature を付けた wasm32 の検査（`make wasm-backend-check`。件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-wasm-backend-check`。合成の入力・偽の cargo と一時 workspace の実物の検査）も同様に追加実行する。
-  # wasm32 のコンパイル試験の検査（`scripts/wasm-compile-probe-check.sh`。本体は `make wasm-verify` の中で流れる）の回帰テスト（`make test-wasm-compile-probe-check`。合成の `build-profiles.sh` と偽の cargo）も同様に追加実行する。
-  # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-arm64` ジョブが流す。
-  # bundler の出力の Rspack での束ねと Node での読み込みの検査（`scripts/wasm-bundler-load-check.sh`）の回帰テスト（`make test-wasm-bundler-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-bundler-load-check` は `wasm-arm64` ジョブが流す。
+  # wasm32 向けと measure/ の検査（`make measure-verify`・`make wasm-verify`・`make wasm-build-check`・`make wasm-backend-check` と wasm の道具の回帰テスト）は `deny-wasm` ジョブが受け持つ。
   # RUSTC_BOOTSTRAP はスクリプト内の rustdoc 呼び出しだけに限られ、ジョブの env には足さない。
   # 実物の入力の検査（`make inventory-trace-check`）はここでは走らせない（入力が private 側にあるため、本リポの CI には組み込まない）。
   # jq・python3 は runner 同梱のものを使う（導入しない。Python 3.11 未満・欠落は deps-check.sh が失敗にする）。
@@ -414,10 +475,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`・measure/ の依存の検査を含む `make measure-verify`）・
+      # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`）・
       # 依存の向きと公開面の検査と `make doctest-error-code-check` の本体・CI の枠の検査と、依存の監査・依存グラフの検査と
       # CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・test-core-deps-check・test-exec-deps-check・
-      # test-ci-frame-check）は省かない。省くのは measure/ 以外の別 workspace のビルド・試験と、それ以外の回帰テストだけ
+      # test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
       - name: Detect changed paths
         id: paths
         uses: Fandhe-AI/actions/changed-paths@latest
@@ -475,22 +536,6 @@ jobs:
         # 上の層のソースを字句で走査する。ソースは変更せず、cargo もネットワークも使わない
         run: make upper-source-check
 
-      - name: make measure-verify
-        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査。ジョブを増やさず deny ジョブで流す。
-        # measure/ の deps-check と、test-support が通常の依存に入らないことの検査はこの中だけで流れる（`make deny` は
-        # measure/ の deps-check を流さない。scripts/deny.sh の冒頭）ため、変更のパスによる skip でも省かない
-        run: make measure-verify
-
-      - name: make wasm-verify
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # wasm32 向けの別 workspace（wasm/）の fmt / clippy / test / wasm32 の build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査 / 依存の検査。ジョブを増やさず deny ジョブで流す
-        run: make wasm-verify
-
-      - name: make wasm-build-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # wasm32 の cdylib の 2 版の判別・公開の型の存在（依存の crate の rustdoc JSON を含む）・simd128 の cfg の全行
-        run: make wasm-build-check
-
       - name: Show jq / python3 versions
         # 判定はしない（版を記録に残すだけ。要件未達は deps-check.sh が終了コード 2 で失敗させる）
         run: |
@@ -513,16 +558,6 @@ jobs:
 
       - name: make test-ci-frame-check
         run: make test-ci-frame-check
-
-      - name: make test-wasm-web-load-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # web の出力の読み込みの検査（scripts/wasm-web-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
-        run: make test-wasm-web-load-check
-
-      - name: make test-wasm-bundler-load-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # bundler の出力の読み込みの検査（scripts/wasm-bundler-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
-        run: make test-wasm-bundler-load-check
 
       - name: make public-api-check
         run: make public-api-check
@@ -594,6 +629,73 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-webgpu-check
 
+  # deny ジョブから分けた、wasm32 向けの別 workspace（wasm/）・測定専用の別 workspace（measure/）と wasm32 の道具の検査（deny ジョブの所要を縮めるため）。
+  # `make measure-verify`（measure/ の deps-check と、test-support が通常の依存に入らないことの検査はこの中だけ）と `make wasm-backend-check` は
+  # 変更のパスによる skip でも省かない。
+  # wasm32 の cdylib の 2 版の検査（`scripts/wasm-build-check.sh`）の回帰テスト（`make test-wasm-build-check`。偽の cargo と一時 workspace のダミーの crate。ネットワーク不要）も同様に追加実行する。本体の `make wasm-build-check` は `make wasm-verify` の後のステップで流す。
+  # 背後実装の feature を付けた wasm32 の検査（`make wasm-backend-check`。件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-wasm-backend-check`。合成の入力・偽の cargo と一時 workspace の実物の検査）も同様に追加実行する。
+  # wasm32 のコンパイル試験の検査（`scripts/wasm-compile-probe-check.sh`。本体は `make wasm-verify` の中で流れる）の回帰テスト（`make test-wasm-compile-probe-check`。合成の `build-profiles.sh` と偽の cargo）も同様に追加実行する。
+  # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-arm64` ジョブが流す。
+  # bundler の出力の Rspack での束ねと Node での読み込みの検査（`scripts/wasm-bundler-load-check.sh`）の回帰テスト（`make test-wasm-bundler-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-bundler-load-check` は `wasm-arm64` ジョブが流す。
+  # jq・python3 は runner 同梱のものを使う（導入しない）。
+  deny-wasm:
+    name: "make wasm-verify + measure-verify"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # test-hooks ジョブと同じ判定
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Show jq / python3 versions
+        # 判定はしない（版を記録に残すだけ。要件未達は deps-check.sh が終了コード 2 で失敗させる）
+        run: |
+          set -euo pipefail
+          jq --version
+          python3 --version
+
+      - name: make measure-verify
+        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査。このジョブで流す。
+        # measure/ の deps-check と、test-support が通常の依存に入らないことの検査はこの中だけで流れる（`make deny` は
+        # measure/ の deps-check を流さない。scripts/deny.sh の冒頭）ため、変更のパスによる skip でも省かない
+        run: make measure-verify
+
+      - name: make wasm-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # wasm32 向けの別 workspace（wasm/）の fmt / clippy / test / wasm32 の build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査 / 依存の検査。このジョブで流す
+        run: make wasm-verify
+
+      - name: make wasm-build-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # wasm32 の cdylib の 2 版の判別・公開の型の存在（依存の crate の rustdoc JSON を含む）・simd128 の cfg の全行
+        run: make wasm-build-check
+
+      - name: make test-wasm-web-load-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # web の出力の読み込みの検査（scripts/wasm-web-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。このジョブで流す
+        run: make test-wasm-web-load-check
+
+      - name: make test-wasm-bundler-load-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # bundler の出力の読み込みの検査（scripts/wasm-bundler-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。このジョブで流す
+        run: make test-wasm-bundler-load-check
+
       - name: make test-wasm-size
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # glue 込みの量の測定の道具の回帰テスト（合成の入力と偽のコマンドだけ。wasm-bindgen の CLI は要らない）
@@ -601,11 +703,11 @@ jobs:
 
       - name: make test-wasm-build-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # wasm32 の cdylib の 2 版の検査（scripts/wasm-build-check.sh）の回帰テスト。合成の入力・偽の cargo と一時 workspace のダミーの crate（ネットワーク不要）。ジョブを増やさず deny ジョブで流す
+        # wasm32 の cdylib の 2 版の検査（scripts/wasm-build-check.sh）の回帰テスト。合成の入力・偽の cargo と一時 workspace のダミーの crate（ネットワーク不要）。このジョブで流す
         run: make test-wasm-build-check
 
       - name: make wasm-backend-check
-        # 背後実装の feature を付けた wasm32 の cargo check・モジュールの有無・wasm32 の依存グラフのチップの SDK の件数（record: の行がログに残る）。ジョブを増やさず deny ジョブで流す
+        # 背後実装の feature を付けた wasm32 の cargo check・モジュールの有無・wasm32 の依存グラフのチップの SDK の件数（record: の行がログに残る）。このジョブで流す
         run: make wasm-backend-check
 
       - name: make test-wasm-backend-check
@@ -776,7 +878,7 @@ jobs:
 
       - name: make measure-verify
         # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）。
-        # 変更のパスによる skip ではジョブごと省く（measure/ の依存の検査は deny ジョブの同じステップが省かずに流す）
+        # 変更のパスによる skip ではジョブごと省く（measure/ の依存の検査は deny-wasm ジョブの同じステップが省かずに流す）
         run: make measure-verify
 
       - name: make baseline-verify
@@ -824,7 +926,10 @@ jobs:
     needs:
       - check
       - verify
+      - build-profiles-1
+      - build-profiles-2
       - deny
+      - deny-wasm
       - test-hooks
       - test-hooks-macos
       - wasm-arm64

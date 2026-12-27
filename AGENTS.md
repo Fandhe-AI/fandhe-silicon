@@ -55,7 +55,7 @@ P0 と P1 はいずれも ai-review のレビュージョブを失敗させる�
   トリガー追加は P0。`permissions` の過剰付与、第三者 action の SHA 固定除去、
   CI で導入するツールのバージョン固定・SHA256 検証の省略は P1
 - **PR での重い step の省略の例外（上の「CI の権限・トリガー」の対象外）**: 2026-11-28・オーナー判断・組織の CI 方針
-  Fandhe-AI/actions#227。`ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-arm64` は、`main` 向けの PR の変更が
+  Fandhe-AI/actions#227。`ci.yml` の `test-hooks`・`verify`・`build-profiles-1`・`build-profiles-2`・`deny`・`deny-wasm`・`wasm-arm64` は、`main` 向けの PR の変更が
   すべて env の `CHANGED_PATHS_SKIP_GLOBS`（`.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・
   `docs/**/*.md`・`docs/spec`・`docs/spec/**`）に一致するときに限り、`Fandhe-AI/actions/changed-paths@latest` の
   `run=false` で重い step を省く（step の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'`）。
