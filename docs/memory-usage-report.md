@@ -60,7 +60,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | `memory_report` | しない。device を失った後も呼べる |
 | `reset_peak_memory` | しない |
 | `set_memory_limit` | 失った後は `DeviceLost`、扱わない背後実装は `Unsupported` |
-| `release_cached_memory` | 同上 |
+| `release_cached_memory` | 同上。返せたことを確かめられなければ `BackendFailure` |
 | `take_memory_events` | 出来事を受けない device は `Unsupported` |
 
 `memory_report` は読むだけで回収しない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。
@@ -68,7 +68,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | 背後実装 | heap の一覧 | 予算・使用量 | 上限・手放し | 出来事 |
 | -------- | ----------- | ------------ | ------------ | ------ |
 | Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
-| CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | `Unsupported` | `Unsupported` |
+| CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | 上限は `Unsupported`、手放しは扱う | `Unsupported` |
 | Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | どちらも扱う | `Unsupported` |
 | GL | 空（値を読む手段をつないでいない）。数えた量は、GL から消していないバッファの確保の長さの和で、再利用の空きは無い（[gl-buffer-create](gl-buffer-create.md)） | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
 
@@ -77,6 +77,20 @@ Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。
 CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだけを数える。
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
+
+### CUDA の手放し
+
+`release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファを 1 つずつ GPU へ返し、その長さの和を返す。stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
+
+| 物 | 扱い |
+| -- | ---- |
+| 投入が使っていて保留にあるバッファ | 返さず、回収もしない |
+| 0 で埋めている間のバッファ | 一覧に残す |
+| 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない |
+| 問合せの解決先で、転送の終わりを確かめていないバッファ | 保留にあるので返さない。ほかの空きは返す |
+| GPU へ返せたことを確かめられないバッファ | そこで止めて `BackendFailure`。そのバッファは使用中に数え続け、残りは一覧に置く |
+
+再利用の回数・保留の件数・最大は変わらない。
 
 ### Metal の上限と手放し
 
@@ -113,6 +127,8 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。一時資源の空の領域は、device の要る `an_empty_region_is_cached_and_released`・`a_region_used_by_a_submission_is_not_released` と、device に触らない `cached_memory_is_the_pool_and_the_empty_regions` が照らす。
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
+
+CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`。
 
 ```text
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test device_resource_report

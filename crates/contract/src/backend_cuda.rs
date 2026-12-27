@@ -4767,15 +4767,28 @@ impl<B, E> ReusePool<B, E> {
         self.bytes.saturating_sub(waiting)
     }
 
-    /// 使える側から鍵の一致するバッファを後に入れたものから 1 件取り出す。
-    fn take(&mut self, key: PoolKey) -> Option<(u64, B)> {
+    /// 使える側から鍵の一致するバッファを、後に入れたものから 1 件外す。再利用の回数は変えない。
+    fn remove_ready(&mut self, key: PoolKey) -> Option<(u64, B)> {
         let list = self.ready.get_mut(&key)?;
-        let (slot, buffer) = list.pop()?;
+        let removed = list.pop()?;
         if list.is_empty() {
             self.ready.remove(&key);
         }
         self.entries = self.entries.saturating_sub(1);
         self.bytes = self.bytes.saturating_sub(key.0);
+        Some(removed)
+    }
+
+    /// 使える側から 1 件外し、長さ・番号・バッファを返す。GPU へ返すために外すときに呼ぶ。待つ側は外さない。
+    fn pop_ready(&mut self) -> Option<(u64, u64, B)> {
+        let key = *self.ready.keys().next()?;
+        let (slot, buffer) = self.remove_ready(key)?;
+        Some((key.0, slot, buffer))
+    }
+
+    /// 使える側から鍵の一致するバッファを 1 件取り出し、再利用に数える。
+    fn take(&mut self, key: PoolKey) -> Option<(u64, B)> {
+        let (slot, buffer) = self.remove_ready(key)?;
         self.reuse_count = self.reuse_count.saturating_add(1);
         if self.last_put_slot == Some(slot) {
             self.slot_match_count = self.slot_match_count.saturating_add(1);
@@ -7129,7 +7142,9 @@ impl CudaDevice {
     /// 手放してよい項目をネイティブの資源として手放す。一時資源は領域が残るので、場所を戻す。錠を持たずに呼ぶ。
     fn release_entry(&self, entry: BufferEntry) {
         match owned_slice(entry.slice) {
-            Some(BufferMemory::Own(slice)) => self.release_block(entry.slot, slice),
+            Some(BufferMemory::Own(slice)) => {
+                self.release_block(entry.slot, slice);
+            }
             Some(BufferMemory::Placed(place)) => self.retire_transient(place),
             None => {}
         }
@@ -7211,13 +7226,22 @@ impl CudaDevice {
         BufferHandle::__backend_new(generation, id, self.id, byte_len, usage)
     }
 
-    /// 台帳にあるバッファを `release_slice` に渡し、GPU に返したときだけ台帳から外す。錠を持たずに呼ぶ。
+    /// 台帳にあるバッファを `release_slice` に渡し、GPU に返したときだけ台帳から外す。返したかを返す。錠を持たずに呼ぶ。
     ///
     /// 返さずに手放したバッファは device のメモリを占めたままなので、台帳に残す。
-    fn release_block(&self, slot: u64, slice: CudaSlice<u8>) {
-        if self.release_slice(slice) {
+    fn release_block(&self, slot: u64, slice: CudaSlice<u8>) -> bool {
+        let released = self.release_slice(slice);
+        if released {
             self.lock().blocks.record_returned(&self.counts, slot);
         }
+        released
+    }
+
+    /// 再利用の空きを 1 つ外し、長さ・番号・バッファを返す。`release_cached_memory` が呼ぶ。
+    ///
+    /// 問合せの解決の転送が触りうるバッファは保留にあり、空きには入らないので、転送が残るかは照らさない。
+    fn take_cached(&self) -> Option<(u64, u64, CudaSlice<u8>)> {
+        self.lock().pool.pop_ready()
     }
 
     /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
@@ -7239,7 +7263,7 @@ impl CudaDevice {
     }
 
     /// 表と一覧から外したバッファを GPU に返し、返したかを返す。錠を持たずに呼ぶ。`release_block`（`retire_entry`・`settle_pool`・
-    /// `settle_transients` と、`destroy_buffer`・`release_finished` が通る `release_entry`）と、`new_block`（`allocate`・
+    /// `settle_transients`・`release_cached_memory` と、`destroy_buffer`・`release_finished` が通る `release_entry`）と、`new_block`（`allocate`・
     /// `allocate_transient_buffer` が使う）から呼ばれる。
     ///
     /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
@@ -7609,7 +7633,7 @@ impl CudaDevice {
     }
 
     /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻す。
-    /// `allocate`・`allocate_transient` の入口から呼ばれる。
+    /// `allocate`・`allocate_transient` の入口と `release_cached_memory` から呼ばれる。
     fn settle_pool(&self) {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock().pool.settle(|event| self.zeroing_done(event))
@@ -8948,13 +8972,28 @@ impl MemoryOps for CudaDevice {
         })
     }
 
-    /// 手放しを扱わない。
+    /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファを 1 つずつ GPU に返す。
+    ///
+    /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
+    /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
+        let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        Err(ContractError::Unsupported {
-            op: "release_cached_memory",
-            backend: BACKEND,
-        })
+        self.settle_pool();
+        self.check_not_lost()?;
+        let mut released = 0_u64;
+        while let Some((byte_len, slot, slice)) = self.take_cached() {
+            if !self.release_block(slot, slice) {
+                self.check_not_lost()?;
+                return Err(ContractError::BackendFailure {
+                    op: "release_cached_memory",
+                    backend: BACKEND,
+                    detail: "the release of a cached buffer could not be confirmed".into(),
+                });
+            }
+            released = released.saturating_add(byte_len);
+        }
+        Ok(released)
     }
 
     /// 出来事を受けない。
@@ -11108,6 +11147,25 @@ mod tests {
         assert_eq!((pool.bytes, pool.ready_bytes()), (20, 4));
         assert!(pool.take((4, 0)).is_some());
         assert_eq!((pool.bytes, pool.ready_bytes()), (16, 0));
+    }
+
+    /// GPU へ返すために外すのは使える側だけで、待つ側は残り、再利用の回数は増えない。
+    #[test]
+    fn pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count() {
+        let mut pool = ReusePool::<u8, bool>::default();
+        assert!(pool.pop_ready().is_none());
+        for (slot, len, done) in [(1, 16, true), (2, 4, true), (3, 16, true), (4, 8, false)] {
+            assert!(pool.retire((len, 0), slot, len as u8, done).is_none());
+        }
+        assert!(pool.pop_ready().is_none());
+        assert!(pool.settle(|done| Ok::<bool, ()>(*done)).is_empty());
+        let popped: Vec<_> = std::iter::from_fn(|| pool.pop_ready()).collect();
+        assert_eq!(popped, [(4, 2, 4), (16, 3, 16), (16, 1, 16)]);
+        assert_eq!((pool.entries, pool.bytes, pool.ready_bytes()), (1, 8, 0));
+        assert_eq!((pool.zeroing.len(), pool.reuse_count), (1, 0));
+        assert!(pool.settle(|_| Ok::<bool, ()>(true)).is_empty());
+        assert_eq!(pool.take((8, 0)), Some((4, 8)));
+        assert_eq!((pool.entries, pool.bytes, pool.reuse_count), (0, 0, 1));
     }
 
     /// slot の一致は、直前に入れた slot を取り出したときだけ数える。拒まれた入れ方は直前の slot を動かさない。
@@ -32635,6 +32693,48 @@ mod resolve_settle_tests {
         assert_eq!(subs.state_of(1, |g| *g), CompletionState::Complete);
         settle(&mut subs, false, &writes, true);
         assert_eq!(writes.borrow().len(), 2);
+    }
+
+    /// 解決の転送が終わっていない・終わりを確かめられなかった解決先は保留に残り、再利用の一覧に入らない。
+    /// 一覧にあるほかのバッファは、転送が残っていても GPU へ返すために外せる。
+    #[test]
+    fn a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains() {
+        for (lost, step) in [
+            (false, WriteStep::Keep),
+            (false, WriteStep::Failed),
+            (true, WriteStep::Failed),
+        ] {
+            let mut pool = ReusePool::<char, bool>::default();
+            assert!(pool.retire((16, 0), 1, 'p', true).is_none());
+            assert!(pool.settle(|done| Ok::<bool, ()>(*done)).is_empty());
+            let mut subs = table(&[GroupState::Completed]);
+            let mut uses = InFlightUses::default();
+            uses.add(1, |used| subs.is_unfinished(used));
+            let observe = |subs: &mut Submissions<GroupState>, step| {
+                subs.reclaim(|g| *g);
+                settle_host_writes(subs, lost, |g| *g, |_, _| step);
+            };
+            observe(&mut subs, step);
+            let mut pending = PendingReleases::default();
+            let to = ReleaseTo::Pool;
+            let dst = Held { entry: 'd', to };
+            let unfinished = |used| subs.is_unfinished(used);
+            assert!(hold_or_release(dst, uses, unfinished, &mut pending).is_none());
+            // 回収の点を何度通っても、転送の終わりを確かめるまで一覧へ回さない。
+            let mut reclaim = |subs: &Submissions<GroupState>| {
+                let ready = |used, item: &Held<char>| {
+                    release_step(item.to, subs.is_unfinished(used), true) == ReleaseStep::Retire
+                };
+                pending.take_ready(ready).len()
+            };
+            observe(&mut subs, step);
+            assert_eq!(reclaim(&subs), 0);
+            assert_eq!(pool.pop_ready(), Some((16, 1, 'p')));
+            assert!(pool.pop_ready().is_none());
+            // 終わりを確かめた転送の解決先だけが、一覧へ回る。
+            observe(&mut subs, WriteStep::Done);
+            assert_eq!(reclaim(&subs), usize::from(step == WriteStep::Keep));
+        }
     }
 
     /// 未完了の番号と、回収が止まった先頭は書かない。後ろの完了は書く。

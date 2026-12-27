@@ -162,8 +162,163 @@ fn the_heap_is_listed_with_an_unknown_budget() {
 fn unconnected_memory_operations_are_refused() {
     let d = open();
     cases::refuse_the_limit(&d, BACKEND);
-    cases::refuse_the_release(&d, BACKEND);
     cases::refuse_the_events(&d, BACKEND);
+}
+
+/// `lengths` のバッファを確保して全部 `free` し、0 で埋め終わるまで待つ。
+fn free_and_settle(d: &CudaDevice, lengths: &[u64]) {
+    for &length in lengths {
+        let buffer = d.allocate(length, cases::usage()).expect("allocate");
+        d.free(buffer);
+    }
+    d.settle();
+}
+
+/// （再利用の一覧の件数、再利用の回数、解放の保留の件数）。
+fn steps(d: &CudaDevice) -> (usize, u64, Option<u64>) {
+    let pending = d.pending_release_count();
+    let buffers = d.lock();
+    (buffers.pool.entries, buffers.pool.reuse_count, pending)
+}
+
+/// 手放しは一覧のバッファだけを返し、返した長さの和が答えになる。0 で埋め終えたことは手放しの中で確かめる。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn releasing_the_cache_returns_only_pooled_buffers() {
+    let d = open();
+    assert_eq!(d.release_cached_memory(), Ok(0));
+    let kept = d.allocate(60, cases::usage()).expect("allocate");
+    let freed = [16, 24].map(|length| d.allocate(length, cases::usage()).expect("allocate"));
+    for buffer in freed {
+        d.free(buffer);
+    }
+    d.settle();
+    assert_eq!(steps(&d), (2, 0, Some(0)));
+    assert_eq!(d.memory_report().held().cached_bytes(), 0);
+    assert_eq!(d.release_cached_memory(), Ok(40));
+    assert_eq!(steps(&d), (0, 0, Some(0)));
+    assert_eq!(cases::totals(&d), (3, 2, 3, 2));
+    let held = d.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (60, 0));
+    assert_eq!(held.peak_bytes(), 100);
+    cases::assert_consistent(&d);
+    assert_eq!(d.release_cached_memory(), Ok(0));
+    let next = d.allocate(16, cases::usage()).expect("after release");
+    assert_eq!(cases::totals(&d), (4, 2, 4, 2));
+    d.free(next);
+    d.free(kept);
+}
+
+/// 完了を確かめられないバッファは GPU に返すが、答えには入れない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_dropped_zeroing_is_not_part_of_the_released_amount() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let d = open();
+    let freed = [16, 24].map(|length| d.allocate(length, cases::usage()).expect("allocate"));
+    for buffer in freed {
+        d.free(buffer);
+    }
+    d.settle();
+    d.injection.arm("cuEventQuery", CUDA_ERROR_INVALID_VALUE);
+    assert_eq!(d.release_cached_memory(), Ok(24));
+    assert_eq!(cases::totals(&d), (2, 2, 2, 2));
+    assert_eq!(d.memory_report().held().in_use_bytes(), 0);
+}
+
+/// 返せたことを確かめられなければ、そこで止める。残りは一覧に置かれ、次の手放しで返る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unconfirmed_release_stops_and_keeps_the_rest() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    let d = open();
+    d.release_as_without_pools.store(true, Ordering::SeqCst);
+    let freed = [16, 24].map(|length| d.allocate(length, cases::usage()).expect("allocate"));
+    for buffer in freed {
+        d.free(buffer);
+    }
+    d.settle();
+    d.injection
+        .arm("release_synchronize", CUDA_ERROR_INVALID_VALUE);
+    assert!(matches!(
+        d.release_cached_memory(),
+        Err(ContractError::BackendFailure {
+            op: "release_cached_memory",
+            ..
+        })
+    ));
+    assert_eq!(steps(&d), (1, 0, Some(0)));
+    assert_eq!(cases::totals(&d), (2, 2, 2, 0));
+    let held = d.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (16, 24));
+    assert_eq!(d.release_cached_memory(), Ok(24));
+    assert_eq!(d.memory_report().held().in_use_bytes(), 16);
+}
+
+/// 問合せの解決の転送が残っていても、再利用の空きは返る。転送の終わりを確かめていない解決先は保留に残り、返らない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_cache_is_released_while_a_resolve_transfer_remains() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetOps, QueryType};
+    let d = open();
+    free_and_settle(&d, &[16, 24]);
+    let set = d
+        .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 1))
+        .expect("query set");
+    let dst = d
+        .allocate(8, cases::usage() | BufferUsage::QUERY_RESOLVE)
+        .expect("destination");
+    let mut encoder = d.create_encoder();
+    assert_eq!(d.write_timestamp(&mut encoder, &set, 0), Ok(()));
+    let resolved = d.resolve_query_set(&mut encoder, &set, 0, 1, &dst, 0);
+    assert_eq!(resolved, Ok(()));
+    let token = d.submit(encoder, &[]).expect("submit");
+    d.settle();
+    d.injection.arm("memcpy_htod", CUDA_ERROR_INVALID_VALUE);
+    assert_eq!(d.poll(token), CompletionState::Lost);
+    d.lock().unconfirmed_resolve_transfer = true;
+    d.free(dst);
+    assert_eq!(steps(&d), (2, 0, Some(1)));
+    assert_eq!(d.release_cached_memory(), Ok(40));
+    assert_eq!(steps(&d), (0, 0, Some(1)));
+    assert_eq!(cases::totals(&d), (3, 3, 3, 2));
+    let held = d.memory_report().held();
+    assert_eq!((held.in_use_bytes(), held.cached_bytes()), (8, 0));
+    d.lock().unconfirmed_resolve_transfer = false;
+}
+
+/// 手放しは、投入が使っているバッファと 0 で埋めている間のバッファを返さず、保留の件数も変えない。
+#[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn releasing_the_cache_leaves_unfinished_buffers() {
+    let d = open();
+    let used = d.allocate(64, cases::usage()).expect("allocate");
+    let unused = d.allocate(32, cases::usage()).expect("allocate");
+    let mut encoder = d.create_encoder();
+    assert_eq!(d.clear_buffer(&mut encoder, &used, 0, 64), Ok(()));
+    assert_eq!(d.arm_gate(), Ok(()));
+    let token = d.submit(encoder, &[]).expect("submit");
+    d.free(used);
+    // 門の後ろに積まれるので、門を開けるまで 0 で埋め終わらない。
+    d.free(unused);
+    assert_eq!(steps(&d), (1, 0, Some(1)));
+    assert_eq!(d.release_cached_memory(), Ok(0));
+    // 途中で門の期限が切れていたら、上の照らしは終わっていないバッファを見ていない。
+    assert_eq!(d.poll(token), CompletionState::Pending);
+    assert_eq!(steps(&d), (1, 0, Some(1)));
+    assert_eq!(d.memory_report().held().in_use_bytes(), 96);
+    assert_eq!(d.open_gate(), Ok(()));
+    // 回収せずに GPU の完了を待つ。回収できるバッファがあっても、手放しは回収しない。
+    d.settle();
+    assert_eq!(d.release_cached_memory(), Ok(32));
+    assert_eq!(steps(&d), (0, 0, Some(1)));
+    assert_eq!(d.wait_blocking(token, None), Ok(()));
+    d.settle();
+    assert_eq!(d.release_cached_memory(), Ok(64));
+    assert_eq!(steps(&d), (0, 0, Some(0)));
+    assert_eq!(d.memory_report().held().in_use_bytes(), 0);
 }
 
 #[cfg(feature = "fault-injection")]
