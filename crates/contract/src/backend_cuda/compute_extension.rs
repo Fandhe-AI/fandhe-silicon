@@ -567,7 +567,7 @@ mod tests {
             pipeline: 1,
             args: Vec::new(),
             unpassed: Vec::new(),
-            grid: [2, 1, 1],
+            grid: [2, 1, 1].into(),
             block: [1, 1, 1],
             shared_mem_bytes: 0,
             attributes: LaunchAttributes::new()
