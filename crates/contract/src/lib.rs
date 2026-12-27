@@ -112,8 +112,11 @@ mod transient_region;
 #[allow(unsafe_code)]
 pub mod backend_gl;
 
-// `Shared` の要求に同じ device を返すための部品（TASK-172 のポインタ）。
-#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+// `Shared` の要求に同じ device を返すための部品（TASK-172・TASK-171 のポインタ）。
+#[cfg(all(
+    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    not(target_arch = "wasm32")
+))]
 mod shared_device;
 
 // CPU の演算（TASK-1351 のポインタ）。

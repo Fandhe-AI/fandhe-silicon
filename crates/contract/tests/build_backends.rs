@@ -170,7 +170,7 @@ mod providers {
     /// 自身の種類の要求を、device に触れずに返す入力の区分。
     #[derive(Clone, Copy)]
     enum Own {
-        /// `Shared` を `Unsupported` で拒む（Vulkan の本物だけ）。
+        /// `Imported` を `Unsupported` で拒む（Vulkan の本物だけ）。
         #[allow(dead_code)]
         Unsupported(BackendKind),
         /// 中身の合わない `Imported` を、中身を名指す `InvalidCombination` で拒む（CUDA の本物だけ）。
@@ -318,7 +318,9 @@ mod providers {
                     let req = DeviceRequest {
                         backend: entry.own_kind,
                         profile: Profile::ComputeOnly,
-                        ownership: DeviceOwnership::Shared,
+                        ownership: DeviceOwnership::Imported {
+                            native: NativeDeviceHandle::new(0_u8),
+                        },
                     };
                     match counted(&entry, req) {
                         ContractError::Unsupported { backend: b, .. } => {

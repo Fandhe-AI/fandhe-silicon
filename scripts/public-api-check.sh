@@ -8,7 +8,7 @@
 #   scripts/public-api-check.sh                         workspace の lib crate の JSON を作って検査する
 #   scripts/public-api-check.sh --json <path> [<path>…]  渡した JSON だけを検査する（cargo を呼ばない）
 #   scripts/public-api-check.sh --emit-json <dir>        JSON を作って <dir>/{lib}.{組}.json へ写すだけで検査しない（`emitted:` の行。
-#                                                        scripts/public-name-check.sh が抽出を共有するための口。--json とは併用できない）
+#                                                        scripts/public-name-check.sh と scripts/publish-check.sh の api-record が抽出を共有するための口。--json とは併用できない）
 #   scripts/public-api-check.sh --emit-json <dir> --without-feature <名前>
 #                                                        契約の crate の production の feature 列から <名前> だけを除いた組（ラベル
 #                                                        `without-<名前>`。{lib}.without-<名前>.json）を、lib crate ごとに 1 組だけ作る

@@ -33,7 +33,7 @@ export CARGO_TARGET_DIR="${work}/target"
 
 ws="${work}/ws"
 mkdir -p "${ws}/scripts/hooks" "${ws}/docs/contract"
-cp "${DIR}/lib.sh" "${DIR}/publish-check.sh" "${DIR}/metal-session.sh" "${ws}/scripts/"
+cp "${DIR}/lib.sh" "${DIR}/publish-check.sh" "${DIR}/metal-session.sh" "${DIR}/public-api-check.sh" "${DIR}/public-api-diff.sh" "${ws}/scripts/"
 cp "${DIR}/hooks/secret-scan.sh" "${ws}/scripts/hooks/"
 # toolchain は製品と同じものを使う。
 cp "${ROOT_DIR}/rust-toolchain.toml" "${ws}/"
@@ -48,6 +48,20 @@ for c in core contract exec upper; do
   printf '//! sample\npub fn f() {}\n' >"${ws}/crates/${c}/src/lib.rs"
   printf '#[test]\nfn t() {}\n' >"${ws}/crates/${c}/tests/t.rs"
 done
+# 抽出の道具が contract に渡す feature の列（public-api-check.sh の CONTRACT_PRODUCTION）を、空の feature として宣言する。
+python3 -I - "${DIR}/public-api-check.sh" >>"${ws}/crates/contract/Cargo.toml" <<'PY'
+import ast
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    m = re.search(r"^CONTRACT_PRODUCTION = (\(.*?\))$", f.read(), re.S | re.M)
+if not m:
+    sys.exit("error: CONTRACT_PRODUCTION not found")
+print("\n[features]")
+for name in ast.literal_eval(m.group(1)).split(","):
+    print(name + " = []")
+PY
 (cd "${ws}" && cargo generate-lockfile --offline --quiet)
 git -C "${ws}" -c init.defaultBranch=main init -q
 git -C "${ws}" add -A
@@ -563,6 +577,203 @@ git -C "${ws}" tag fandhe-silicon-core-v0.1.0 "$(git -C "${ws}" rev-parse "${bas
 run_tool tag "${crates_dir}/core.crate"
 expect "tag: the tag points to a tree" 2 "does not point to a commit"
 
+# ---- api-record・api-diff ----
+# 実物の rustdoc の JSON を、合成の 4 crate から作る。
+rec="${work}/rec"
+mkdir -p "${rec}"
+lib="${ws}/crates/core/src/lib.rs"
+# record_as <名前>: いまの作業ツリーをコミットして記録を作り、元のコミットへ戻す。
+record_as() {
+  git -C "${ws}" add -A
+  git -C "${ws}" commit -q --allow-empty -m case
+  run_tool api-record "${rec}/$1"
+  restore
+}
+printf '//! sample\npub fn f() {}\npub fn g(a: u8) -> u8 { a }\npub struct S;\n' >"${lib}"
+record_as old
+expect "api-record: writes the record" 0 "record: commit=" "files=8 rustc=" "format_version=" "ok: wrote record.json"
+if python3 -I - "${rec}/old" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+d = sys.argv[1]
+with open(d + "/record.json", encoding="utf-8") as f:
+    r = json.load(f)
+names = {"fandhe_silicon_%s.%s.json" % (c, k) for c in ("core", "contract", "exec", "upper") for k in ("production", "all-features")}
+assert set(os.listdir(d)) == names | {"record.json"}
+assert set(r["files"]) == names and set(r["versions"].values()) == {"0.1.0"} and len(r["versions"]) == 4
+for name, digest in r["files"].items():
+    with open(d + "/" + name, "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == digest
+assert len(r["rustc"]["commit_hash"]) == 40 and r["rustc"]["release"] and r["rustc"]["host"]
+PY
+then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: the record matches the files" 0
+if python3 -I - "${rec}/old" "${work}" "${HOME}" "$(rustc --print sysroot)" <<'PY'
+import json
+import os
+import sys
+
+d = sys.argv[1]
+needles = [s.encode() for s in sys.argv[2:]] + [b"/home/", b"/Users/"]
+for name in os.listdir(d):
+    with open(d + "/" + name, "rb") as f:
+        data = f.read()
+    assert not any(n in data for n in needles), name
+    if name != "record.json":
+        crates = json.loads(data)["external_crates"]
+        assert crates and all("path" not in c and c["name"] for c in crates.values()), name
+PY
+then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: no host path in the record" 0
+printf '//! sample\npub fn f() {}\npub fn g(a: u16) -> u16 { a }\npub struct N;\n' >"${lib}"
+record_as new
+expect "api-record: second record" 0 "ok: wrote record.json"
+run_tool api-diff "${rec}/old" "${rec}/new"
+expect "api-diff: removed, changed and added are counted" 1 \
+  "crate: name=fandhe-silicon-core features=production removed=" "  removed: kind=struct path=fandhe_silicon_core::S" \
+  "  changed: kind=function path=fandhe_silicon_core::g parts=sig" "  added: kind=struct path=fandhe_silicon_core::N" \
+  "crate: name=fandhe-silicon-upper features=all-features removed=0 changed=0 added=0" \
+  "total: features=production removed=" "total: features=all-features removed=" " changed=1 " \
+  "record: old commit=" "record: new commit=" "fandhe-silicon-core@0.1.0" "DIFFERENT: " '!ok: ' '!path=fandhe_silicon_core::f'
+printf '//! other words\npub fn f() { let _ = 1; }\npub fn g(b: u8) -> u8 { b }\npub struct S;\n' >"${lib}"
+record_as same
+run_tool api-diff "${rec}/old" "${rec}/same"
+expect "api-diff: no difference between commits with the same API" 0 "total: features=production removed=0 changed=0 added=0" "total: features=all-features removed=0 changed=0 added=0" "ok: no public API differences"
+run_tool api-record "${rec}/old"
+expect "api-record: a used directory" 2 "record directory is not empty"
+printf '\n' >>"${lib}"
+run_tool api-record "${rec}/dirty"
+restore
+expect "api-record: changed work tree" 2 "uncommitted or untracked"
+printf 'pub fn broken( {}\n' >"${lib}"
+record_as broken
+expect "api-record: the crate does not build" 2 "public-api-check.sh --emit-json failed"
+if [ -e "${rec}/broken" ] || [ -e "${rec}/dirty" ]; then rc=1; else rc=0; fi
+: >"${OUT_F}"
+expect "api-record: nothing is left after a failure" 0
+# 抽出の子は、呼び出し側の指定にかかわらず CARGO_NET_OFFLINE=true で流す。
+# shellcheck disable=SC2016 # 展開は写しの中で行う
+printf '#!/usr/bin/env bash\nprintf %%s "${CARGO_NET_OFFLINE-unset}" >"%s"\nexit 1\n' "${work}/offline" \
+  >"${ws}/scripts/public-api-check.sh"
+CARGO_NET_OFFLINE=false record_as offline
+if [ "$(cat "${work}/offline")" = true ]; then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: the extraction runs with cargo offline" 0
+# 書き込みの途中の失敗は、ファイルの大きさの上限（ulimit -f）で 3 本目を書けなくして起こす。
+cat >"${ws}/scripts/public-api-check.sh" <<'STUB'
+#!/usr/bin/env bash
+ulimit -S -f unlimited
+exec python3 -I - "$2" <<'PY'
+import json
+import sys
+
+names = [c + "." + k for k in ("production", "all-features") for c in ("core", "contract", "exec", "upper")]
+for i, name in enumerate(names):
+    with open("%s/fandhe_silicon_%s.json" % (sys.argv[1], name), "w") as f:
+        json.dump({"format_version": 1, "external_crates": {}, "pad": "x" * (300000 if i == 2 else 1)}, f)
+PY
+STUB
+git -C "${ws}" add -A
+git -C "${ws}" commit -q -m case
+mkdir "${rec}/partial-empty"
+for out in partial-new partial-empty partial-deep/a/b; do
+  rc=0
+  (ulimit -S -f 128 && exec "${BASH}" "${ws}/scripts/publish-check.sh" api-record "${rec}/${out}") >"${OUT_F}" 2>&1 || rc=$?
+  expect "api-record: a write fails (${out})" 2 "cannot write the record"
+done
+restore
+if [ ! -e "${rec}/partial-new" ] && [ ! -e "${rec}/partial-deep" ] && [ -d "${rec}/partial-empty" ] && [ -z "$(ls -A "${rec}/partial-empty")" ]; then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: partial files are removed" 0
+# 抽出の間にコミットが変われば、記録を書かない。
+printf '#!/usr/bin/env bash\ngit commit -q --allow-empty -m moved\n' >"${ws}/scripts/public-api-check.sh"
+record_as moved
+expect "api-record: a commit made during the extraction" 2 "HEAD moved while the record was made"
+if [ -e "${rec}/moved" ]; then rc=1; else rc=0; fi
+: >"${OUT_F}"
+expect "api-record: no record of a moved commit" 0
+# 記録にも、text・tag と同じ前提を当てる（呼び出し側の git の変数・追跡外を隠す設定・index の印）。
+printf 'x\n' >"${ws}/crates/core/src/new.rs"
+rc=0
+GIT_DIR="${work}/other/.git" GIT_WORK_TREE="${work}/other" "${BASH}" "${ws}/scripts/publish-check.sh" api-record "${rec}/env" >"${OUT_F}" 2>&1 || rc=$?
+restore
+expect "api-record: git variables of the caller are ignored" 2 "uncommitted or untracked"
+git -C "${ws}" config status.showUntrackedFiles no
+printf 'x\n' >"${ws}/crates/core/src/new.rs"
+run_tool api-record "${rec}/untracked"
+restore
+git -C "${ws}" config --unset status.showUntrackedFiles
+expect "api-record: untracked file hidden by git config" 2 "uncommitted or untracked"
+for flag in assume-unchanged skip-worktree; do
+  git -C "${ws}" update-index "--${flag}" crates/core/src/lib.rs
+  printf 'pub fn hidden() {}\n' >>"${lib}"
+  run_tool api-record "${rec}/${flag}"
+  git -C "${ws}" update-index "--no-${flag}" crates/core/src/lib.rs
+  restore
+  expect "api-record: a change hidden by ${flag}" 2 "hides changes"
+done
+# 同じディレクトリは、書き方が違っても 2（直前の版の記録と比べないまま 0 にしない）。中身が同じでも別の場所なら比べる。
+ln -s old "${rec}/old-link"
+for other in "${rec}/old" "${rec}/old/." "${rec}/old/" "${rec}/new/../old" "${rec}/old-link"; do
+  run_tool api-diff "${rec}/old" "${other}"
+  expect "api-diff: the same directory (${other#"${rec}/"})" 2 "the same directory" '!total: '
+done
+# 大文字小文字を区別しないファイルシステムでは同じ実体、区別するファイルシステムでは無いディレクトリになる。
+run_tool api-diff "${rec}/old" "${rec}/OLD"
+expect "api-diff: a case variant of the directory" 2 '!total: '
+cp -R "${rec}/old" "${rec}/copy"
+run_tool api-diff "${rec}/old" "${rec}/copy"
+expect "api-diff: a copy of the record" 0 "ok: no public API differences"
+# symlink の後の `..` は、文字列で畳まずにリンク先の親を指す（dd/link/.. は dd/real）。
+mkdir -p "${rec}/dd/real/sub" "${rec}/dd/real/used"
+cp -R "${rec}/old" "${rec}/dd/real/old"
+ln -s real/sub "${rec}/dd/link"
+run_tool api-diff "${rec}/dd/link/../old" "${rec}/copy"
+expect "api-diff: .. after a symlink" 0 "ok: no public API differences"
+printf 'x\n' >"${rec}/dd/real/used/f"
+for out in dd/link/../used dd/missing/../real/used; do
+  run_tool api-record "${rec}/${out}"
+  expect "api-record: a used directory (${out})" 2 "record directory is not empty"
+done
+
+# broken_record <名前> <Python の文（r は record.json の中身、d はディレクトリ）> <標準エラーの文言>
+broken_record() {
+  mkdir "${rec}/$1"
+  cp "${rec}/old/"* "${rec}/$1/"
+  python3 -I - "${rec}/$1" "$2" <<'PY'
+import json
+import os
+import sys
+
+d = sys.argv[1]
+with open(d + "/record.json", encoding="utf-8") as f:
+    r = json.load(f)
+exec(sys.argv[2])
+if os.path.exists(d + "/record.json"):
+    with open(d + "/record.json", "w", encoding="utf-8") as f:
+        json.dump(r, f)
+PY
+  run_tool api-diff "${rec}/$1" "${rec}/new"
+  expect "api-diff: $1" 2 "$3" '!total: '
+}
+broken_record no-record 'os.remove(d + "/record.json")' "record.json is missing or unreadable"
+broken_record no-file 'os.remove(d + "/fandhe_silicon_exec.production.json")' "missing or unreadable"
+broken_record edited-file 'open(d + "/fandhe_silicon_core.production.json", "a").write(" ")' "sha256 differs from record.json: fandhe_silicon_core.production.json"
+broken_record short-list 'del r["files"]["fandhe_silicon_core.production.json"]' "record.json is malformed"
+broken_record no-version 'del r["versions"]["fandhe-silicon-core"]' "record.json is malformed"
+broken_record other-schema 'r["schema"] = 2' "record.json is malformed"
+broken_record other-format 'r["format_version"] += 1' "format_version differs between the records"
+broken_record other-host 'r["rustc"]["host"] = "other"' "different hosts"
+# sha256 まで合う記録でも、public-api-diff.sh が比べられない JSON（終了コード 2）なら 2。
+broken_record uncomparable-json 'import hashlib, pathlib; n = "fandhe_silicon_core.production.json"; p = pathlib.Path(d, n); j = json.loads(p.read_bytes()); j["includes_private"] = True; p.write_bytes(json.dumps(j).encode()); r["files"][n] = hashlib.sha256(p.read_bytes()).hexdigest()' "public-api-diff.sh for fandhe_silicon_core.production.json failed"
+run_tool api-diff "${rec}/old" "${rec}/missing"
+expect "api-diff: directory missing" 2 "record.json is missing or unreadable"
+
 # ---- 誤用 ----
 # 誤用は usage を出して 2 で終わる（`error:` の行は無いことがある）。
 misuse() {
@@ -580,6 +791,9 @@ misuse "text with an abbreviated option" text --word "${words}"
 misuse "text with --words twice" text --words "${words}" --words "${words}"
 misuse "text with --spec twice" text --words "${words}" --spec "${spec}" --spec "${spec}"
 misuse "tag without a file" tag
+misuse "api-record without a directory" api-record
+misuse "api-record with two directories" api-record a b
+misuse "api-diff with one directory" api-diff "${rec}/old"
 
 echo "passed=${passed} failed=${failed}"
 [ "${failed}" -eq 0 ]
