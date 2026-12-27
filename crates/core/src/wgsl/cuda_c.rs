@@ -17,6 +17,7 @@ use super::ast::{
 use super::check::CheckedModule;
 use super::const_eval::{ConstEvaluator, size_len};
 use super::cuda_c_expr::{Buffer, Input, Kind};
+use super::dialect::Dialect;
 use super::reachable::reachable_declarations;
 use super::resolve::{Resolution, SemanticError};
 use super::span::Span;
@@ -194,6 +195,7 @@ struct Repeat<'a> {
 
 /// 変換の間の状態。
 pub(super) struct Translator<'t, 'c> {
+    pub(super) dialect: Dialect,
     pub(super) source: &'t str,
     unit: &'t TranslationUnit,
     pub(super) resolution: &'t Resolution,
@@ -280,6 +282,7 @@ pub(super) fn translate_with_limits(
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
     let override_counts = |d: u32| program.evaluation.array_count(d);
     let mut translator = Translator {
+        dialect: Dialect::CudaC,
         source,
         unit,
         resolution,
@@ -599,14 +602,17 @@ impl<'t> Translator<'t, '_> {
         let used = self.resources.get(&number).ok_or(FAILED)?;
         let mut list = Vec::new();
         for b in &used.buffers {
-            list.push((format!("unsigned char* b{b}"), format!("b{b}")));
+            list.push((format!("{} b{b}", self.dialect.bytes()), format!("b{b}")));
         }
         for b in &used.buffers {
-            list.push((format!("unsigned long long n{b}"), format!("n{b}")));
+            list.push((format!("{} n{b}", self.dialect.wide()), format!("n{b}")));
         }
         for p in &used.privates {
             let (_, ty) = self.privates.get(p).ok_or(FAILED)?;
-            list.push((format!("{ty}& p{p}"), format!("p{p}")));
+            list.push((
+                format!("{} p{p}", self.dialect.reference(ty)),
+                format!("p{p}"),
+            ));
         }
         Ok(list)
     }
@@ -639,7 +645,8 @@ impl<'t> Translator<'t, '_> {
             parameters.push(format!("const {ty} v{local}"));
         }
         self.out.line(&format!(
-            "static __device__ {result} f{number}({}) {{",
+            "{} {result} f{number}({}) {{",
+            self.dialect.function(),
             parameters.join(", ")
         ))?;
         self.statements(&function.body.statements)?;
@@ -648,7 +655,8 @@ impl<'t> Translator<'t, '_> {
         if let Some(ty) = &self.returns
             && !matches!(last, Some(StatementKind::Return(_)))
         {
-            self.out.line(&format!("  return {};", zero(ty)))?;
+            self.out
+                .line(&format!("  return {};", zero(self.dialect, ty)))?;
         }
         self.out.line("}")
     }
@@ -684,7 +692,7 @@ impl<'t> Translator<'t, '_> {
         };
         let text = match &variable.initializer {
             Some(initializer) => self.value(initializer, &ty)?.text,
-            None => zero(&ty),
+            None => zero(self.dialect, &ty),
         };
         self.out.line(&format!("  {spelled} p{number} = {text};"))
     }
@@ -719,10 +727,10 @@ impl<'t> Translator<'t, '_> {
         let buffers = validated.storage_buffers();
         let pointers = buffers
             .iter()
-            .map(|b| format!("unsigned char* b{}", b.binding.binding));
+            .map(|b| format!("{} b{}", self.dialect.bytes(), b.binding.binding));
         let lengths = buffers
             .iter()
-            .map(|b| format!("unsigned long long n{}", b.binding.binding));
+            .map(|b| format!("{} n{}", self.dialect.wide(), b.binding.binding));
         let parameters: Vec<String> = pointers.chain(lengths).collect();
         self.out.line(&format!(
             "extern \"C\" __global__ void {name}({}) {{",
@@ -773,7 +781,7 @@ impl<'t> Translator<'t, '_> {
                     Some(initializer) => self.value(initializer, &ty)?.text,
                     // 代入では、まとまりの 0 に型の名前が要る。
                     None if hoisted && Kind::of(&ty).is_err() => format!("{spelled}{{}}"),
-                    None => zero(&ty),
+                    None => zero(self.dialect, &ty),
                 };
                 if hoisted {
                     self.out.line(&format!("  v{local} = {text};"))
@@ -973,14 +981,13 @@ impl<'t> Translator<'t, '_> {
     #[inline(never)]
     fn repeat(&mut self, parts: &Repeat<'_>) -> Result<(), &'static str> {
         let remaining = self.temporary()?;
-        self.out.line(&format!(
-            "  unsigned long long {remaining} = {}ull;",
-            u64::MAX
-        ))?;
-        self.out.line("  while (true) {")?;
-        self.break_when(&format!("{remaining} == 0ull"))?;
+        let (wide, suffix) = (self.dialect.wide(), self.dialect.suffix());
         self.out
-            .line(&format!("  {remaining} = {remaining} - 1ull;"))?;
+            .line(&format!("  {wide} {remaining} = {}{suffix};", u64::MAX))?;
+        self.out.line("  while (true) {")?;
+        self.break_when(&format!("{remaining} == 0{suffix}"))?;
+        self.out
+            .line(&format!("  {remaining} = {remaining} - 1{suffix};"))?;
         if let Some(condition) = parts.condition {
             let condition = self.condition(condition)?;
             self.break_when(&format!("!{condition}"))?;
@@ -1028,8 +1035,10 @@ impl<'t> Translator<'t, '_> {
             self.tick(statement.span)?;
             let (local, ty) = self.declared(name)?;
             let spelled = self.type_name(&ty)?;
-            self.out
-                .line(&format!("  {spelled} v{local} = {};", zero(&ty)))?;
+            self.out.line(&format!(
+                "  {spelled} v{local} = {};",
+                zero(self.dialect, &ty)
+            ))?;
             self.hoisted.insert(local);
         }
         Ok(())
@@ -1047,9 +1056,9 @@ fn fields(ty: &str, count: usize) -> String {
 }
 
 /// 初期値の無い `var` の字句。
-fn zero(ty: &Type) -> String {
+fn zero(dialect: Dialect, ty: &Type) -> String {
     match Kind::of(ty) {
-        Ok(kind) => kind.zero(),
+        Ok(kind) => kind.zero(dialect),
         Err(_) => "{}".to_string(),
     }
 }

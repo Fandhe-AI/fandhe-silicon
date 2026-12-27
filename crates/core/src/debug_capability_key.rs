@@ -8,7 +8,13 @@ use crate::capability::FeatureId;
 /// 記録先や資源に付けた名前が、GPU の側の道具から見えるかを問う鍵。
 pub const LABEL_DELIVERY: FeatureId = FeatureId("cap:LABEL_DELIVERY");
 
-/// デバッグ向けの操作の能力の鍵の一覧。長さは 1 で、定数の宣言の順に並ぶ。
+/// queue の投入の区間を捕捉できるかを問う鍵。
+pub const CAPTURE_REGION: FeatureId = FeatureId("cap:CAPTURE_REGION");
+
+/// device 全体の投入を捕捉できるかを問う鍵。
+pub const CAPTURE_DEVICE: FeatureId = FeatureId("cap:CAPTURE_DEVICE");
+
+/// デバッグ向けの操作の能力の鍵の一覧。長さは 3 で、定数の宣言の順に並ぶ。
 ///
 /// 行の無い表を引くと、どの鍵も `UNLISTED_FEATURE_QUERY` を返す。
 ///
@@ -20,10 +26,10 @@ pub const LABEL_DELIVERY: FeatureId = FeatureId("cap:LABEL_DELIVERY");
 /// use fandhe_silicon_core::debug_capability_key::DEBUG_CAPABILITY_KEYS;
 ///
 /// static TABLE: [FeatureRow<CapabilityLevel>; 0] = [];
-/// assert_eq!(DEBUG_CAPABILITY_KEYS.len(), 1);
+/// assert_eq!(DEBUG_CAPABILITY_KEYS.len(), 3);
 /// for key in DEBUG_CAPABILITY_KEYS {
 ///     let q = query_from_table(&TABLE, *key, |_| panic!("not called"));
 ///     assert_eq!(q, UNLISTED_FEATURE_QUERY);
 /// }
 /// ```
-pub const DEBUG_CAPABILITY_KEYS: &[FeatureId] = &[LABEL_DELIVERY];
+pub const DEBUG_CAPABILITY_KEYS: &[FeatureId] = &[LABEL_DELIVERY, CAPTURE_REGION, CAPTURE_DEVICE];

@@ -7,6 +7,7 @@ mod scoped_device;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use fandhe_silicon_core::capture::CaptureDestination;
 use fandhe_silicon_core::device::{Device, as_custom};
 use fandhe_silicon_core::device_descriptor::Trace;
 use fandhe_silicon_core::device_trace::__backend_begin_trace;
@@ -158,6 +159,21 @@ fn an_encoder_label_is_written_without_its_text() {
         .set_encoder_label(&mut encoder, "secret pass")
         .unwrap();
     assert_eq!(recording.take(), ["queue.set_encoder_label ok encoder=42"]);
+}
+
+#[test]
+fn a_capture_is_written_without_its_destination() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let destination = CaptureDestination::TraceDocument("secret/path".into());
+    let region = device.queue().begin_capture(&destination).unwrap();
+    let capture = device.start_capture(&destination).unwrap();
+    assert_eq!(region.end_capture(), Ok(()));
+    assert_eq!(capture.stop_capture(), Ok(()));
+    assert_eq!(
+        recording.take(),
+        ["queue.begin_capture ok", "device.start_capture ok"]
+    );
 }
 
 #[test]

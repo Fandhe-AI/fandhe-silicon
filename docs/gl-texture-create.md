@@ -1,7 +1,7 @@
-# GL の背後実装のテクスチャの target と確保の方式（TASK-2649）
+# GL の背後実装のテクスチャの target と確保の方式・形式の対応表（TASK-2649・TASK-2650）
 
-GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と、返す値を置く。
-対応は TASK-2649（private spec 側の記録に従う。ポインタのみ）。
+GL の背後実装が、テクスチャの記述子から GL の target と確保の方式を選ぶ関数の所在と返す値、GL の形式の対応表を置く。
+対応は TASK-2649・TASK-2650（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
 
@@ -35,6 +35,21 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 - target の番号は `targets_have_the_gl_numbers` が照らす
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::texture`。
+
+## GL の形式
+
+`crates/contract/src/backend_gl/format.rs`（TASK-2650 のポインタ）にある。GL は呼ばない。試験は `backend_gl::format::tests`。
+
+| 関数 | 事実 | 試験 |
+| ---- | ---- | ---- |
+| `describe` | 契約の形式から、内部の形式と、画素の並び（成分の並びと型）を返す。`NV12`・`P010` は `None` | `only_the_multi_planar_formats_are_absent`・`some_formats_have_these_numbers` |
+| `describe` | 圧縮した形式は、画素の並びを持たない。ほかの形式の画素の大きさは、契約の形式の `block_copy_size` が値を返す形式では同じ | `only_compressed_formats_have_no_pixels`・`a_pixel_has_the_size_of_the_contract_format` |
+| `describe` | 内部の形式が同じになるのは、`Bgra8*` と `Rgba8*`、`R64Uint` と `Rg32Uint`、ASTC の同じブロックの `Hdr` と `Unorm` だけ | `formats_share_an_internal_format_only_where_gl_has_no_other` |
+| `needs_nearest` | 整数・`Stencil8`・32 ビットの float の色の形式で真 | `integers_stencil_and_wide_floats_need_the_nearest_filter` |
+
+- 表に在ることは、その形式を context が作れることを意味しない
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::format`。
 
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
 

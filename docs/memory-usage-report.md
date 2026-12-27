@@ -37,11 +37,11 @@ cargo test -p fandhe-silicon-core --doc memory::usage_report
 
 `crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。CUDA の一時資源の領域は例外で、16 MiB の全部を使用中に数える。
 
-Metal の一時資源の領域も、バッファごとではなく領域ごとに全長（16 MiB）で数える。空きの場所も空の領域も使用中に入り、再利用の空きには入らない（[transient-buffer](transient-buffer.md)）。
+Metal の一時資源の領域も、バッファごとではなく領域ごとに全長（16 MiB）で数える。使っている場所・手放しを待つ場所・0 で埋めている場所・渡せなくなった場所のある領域は、空きの場所も含めて使用中に、どれも無い空の領域は再利用の空きに入る（[transient-buffer](transient-buffer.md)）。
 
 | 値 | 求め方 |
 | -- | ------ |
-| 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和 |
+| 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和。Metal では、一時資源の空の領域の全長も足す |
 | 使用中 | 全部の和から再利用の空きを引いた残り。手放しを待つ分と、0 で埋めている間の分を含む（GL は確保の呼び出しの中で埋め終える） |
 | 最大 | 全部の和の最大。再利用の一覧への出し入れでは変わらない。戻すと、いまの和になる |
 
@@ -84,7 +84,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 
 増える量は、同じ長さのバッファが再利用の一覧にあれば 0、無ければ確保の長さ。一覧にあっても、上限をいまの量より下げた後は断る。
 
-`release_cached_memory` は、再利用の一覧のバッファを全部 Metal へ返し、その長さの和を返す。投入が使っていて保留にあるバッファは返さず、回収もしない。再利用の回数・保留の件数・最大は変わらない。
+`release_cached_memory` は、再利用の一覧のバッファと、一時資源の空の領域を全部 Metal へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。投入が使っていて保留にあるバッファと、空でない領域は返さず、回収もしない。再利用の回数・保留の件数・最大は変わらない。常駐の集合に入れた一時資源は、領域が空になる前に集合から外れているので、集合の中身と合計も変わらない。
 
 ### `MemoryOps` を実装する側
 
@@ -92,7 +92,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファだ
 
 ### Metal の一時資源と上限
 
-`allocate_transient` も同じ上限を照らす。順は、長さの検査、上限の照らし、保留の回収、領域の作成と Metal の確保。増える量は、領域の空きに置ければ 0、領域を足すなら全長の 16 MiB で、ふつうの確保に回るもの（[transient-buffer](transient-buffer.md)）は `allocate` と同じ。断るときの `requested_bytes` は呼び出し側の長さ。このため、長さが小さくても、領域を足す余地が上限に無ければ断る。使った投入が終わっていても回収していない場所は空きに数えないので、回収すれば置ける確保も断ることがある。
+`allocate_transient` も同じ上限を照らす。順は、長さの検査、上限の照らし、保留の回収、領域の作成と Metal の確保。増える量は、領域の空きに置ければ 0、領域を足すなら全長の 16 MiB で、ふつうの確保に回るもの（[transient-buffer](transient-buffer.md)）は `allocate` と同じ。断るときの `requested_bytes` は呼び出し側の長さ。このため、長さが小さくても、領域を足す余地が上限に無ければ断る。使った投入が終わっていても回収していない場所は空きに数えないので、回収すれば置ける確保も断ることがある。空の領域も使用量の和に入るので、上限を和より下げた後は空の領域に置ける確保も断る。`release_cached_memory` で領域を返すと、和はその分だけ減る。
 
 試験は、device の要る `the_memory_limit_counts_a_transient_region_whole`・`a_refused_transient_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。領域の一覧の増える量は、device に触らない `transient_region` の試験が照らす。
 
@@ -110,7 +110,7 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 | `a_deferred_release_keeps_its_block_until_reclaim`（feature `fault-injection`・`native-blocking-wait`。報告を読んでも回収しないことも照らす） | あり | あり | あり |
 | heap の一覧 | `heaps_are_listed_with_unknown_budgets` | `the_heap_is_listed_with_an_unknown_budget` | `the_heap_is_read_from_the_device` |
 
-Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。
+Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。一時資源の空の領域は、device の要る `an_empty_region_is_cached_and_released`・`a_region_used_by_a_submission_is_not_released` と、device に触らない `cached_memory_is_the_pool_and_the_empty_regions` が照らす。
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
 

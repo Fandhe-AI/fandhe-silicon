@@ -17,6 +17,9 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use fandhe_silicon_core::capability_requirement::Requirement;
+use fandhe_silicon_core::capture::{
+    __BackendCaptureCloser, CaptureDestination, CaptureRegion, DeviceCapture,
+};
 use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::compute_extension::{
@@ -260,6 +263,16 @@ impl Capabilities for Counted {
     fn instance_flags_supported(&self) -> InstanceFlags {
         self.op("instance_flags_supported");
         InstanceFlags::DISCARD_HAL_LABELS
+    }
+}
+
+/// 閉じられたことを `gets` に記録する捕捉の口。
+struct LoggedCapture(Log);
+
+impl __BackendCaptureCloser for LoggedCapture {
+    fn finish(self: Box<Self>) -> Result<(), ContractError> {
+        self.0.borrow_mut().push("capture finish");
+        Ok(())
     }
 }
 
@@ -551,6 +564,13 @@ impl CommandQueue for Counted {
     fn gpu_timing(&self, _: SubmitToken) -> GpuTiming {
         self.op("gpu_timing");
         GpuTiming::Reclaimed
+    }
+
+    fn begin_capture(&self, _: &CaptureDestination) -> Result<CaptureRegion, ContractError> {
+        self.op("begin_capture");
+        self.result(CaptureRegion::__backend_new(Box::new(LoggedCapture(
+            Rc::clone(&self.gets),
+        ))))
     }
 
     fn set_encoder_label(
@@ -1590,6 +1610,13 @@ impl GraphicsOps for Counted {
 }
 
 impl Device for Counted {
+    fn start_capture(&self, _: &CaptureDestination) -> Result<DeviceCapture, ContractError> {
+        self.op("start_capture");
+        self.result(DeviceCapture::__backend_new(Box::new(LoggedCapture(
+            Rc::clone(&self.gets),
+        ))))
+    }
+
     fn backend(&self) -> BackendKind {
         self.get("backend");
         BackendKind::Vulkan
@@ -2482,6 +2509,15 @@ fn base_failable() -> Vec<Failable> {
                 [1, 1, 1],
                 &[],
             )
+        }),
+        ("begin_capture", |d| {
+            d.queue()
+                .begin_capture(&CaptureDestination::DeveloperTools)
+                .map(drop)
+        }),
+        ("start_capture", |d| {
+            d.start_capture(&CaptureDestination::TraceDocument("secret/path".into()))
+                .map(drop)
         }),
         ("set_encoder_label", |d| {
             d.queue().set_encoder_label(&mut encoder(), "secret pass")
