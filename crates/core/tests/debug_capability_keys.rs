@@ -6,7 +6,9 @@ use fandhe_silicon_core::binding::BINDING_CAPABILITY_KEYS;
 use fandhe_silicon_core::capability::FeatureId;
 use fandhe_silicon_core::capability_extension_key::{CAPABILITY_EXTENSION_KEYS, SUBGROUP_SET_KEYS};
 use fandhe_silicon_core::compute_extension::COMPUTE_EXTENSION_KEYS;
-use fandhe_silicon_core::debug_capability_key::{DEBUG_CAPABILITY_KEYS, LABEL_DELIVERY};
+use fandhe_silicon_core::debug_capability_key::{
+    CAPTURE_DEVICE, CAPTURE_REGION, DEBUG_CAPABILITY_KEYS, LABEL_DELIVERY,
+};
 use fandhe_silicon_core::limit_value::LIMIT_CAPABILITY_KEYS;
 use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, RESIDENCY_CAPABILITY_KEYS};
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
@@ -16,9 +18,16 @@ use fandhe_silicon_core::texture_extension_key::{SAMPLER_EXTENSION_KEYS, TEXTURE
 
 #[test]
 fn the_keys_have_fixed_names_and_order() {
-    let named = [LABEL_DELIVERY];
+    let named = [LABEL_DELIVERY, CAPTURE_REGION, CAPTURE_DEVICE];
     assert_eq!(DEBUG_CAPABILITY_KEYS, named);
-    assert_eq!(named.map(|key| key.0), ["cap:LABEL_DELIVERY"]);
+    assert_eq!(
+        named.map(|key| key.0),
+        [
+            "cap:LABEL_DELIVERY",
+            "cap:CAPTURE_REGION",
+            "cap:CAPTURE_DEVICE",
+        ]
+    );
 }
 
 #[test]

@@ -286,7 +286,7 @@ impl Drop for CommandEncoder {
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
 /// `dispatch_indirect_ex` は `UnsupportedExtensionDefault` を返し、
-/// `set_encoder_label` は `UnsupportedExtensionDefault` を返し、
+/// `set_encoder_label`・`begin_capture` は `UnsupportedExtensionDefault` を返し、
 /// `dispatch_with_options`・`dispatch_checked_with_options`・`dispatch_prechecked_with_options` は `UnsupportedExtensionDefault` を返し、
 /// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
 /// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
@@ -559,6 +559,22 @@ pub trait CommandQueue {
     ) -> Result<(), ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "set_encoder_label",
+        })
+    }
+
+    /// 投入の捕捉の区間を開く。区間を終えるのは `CaptureRegion::end_capture` か、値を捨てたとき。
+    ///
+    /// 既定の本体は引数を読まない。提供する背後実装だけが上書きする。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体は常に `UnsupportedExtensionDefault { op: "begin_capture" }` を返す。
+    fn begin_capture(
+        &self,
+        _destination: &crate::capture::CaptureDestination,
+    ) -> Result<crate::capture::CaptureRegion, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "begin_capture",
         })
     }
 
