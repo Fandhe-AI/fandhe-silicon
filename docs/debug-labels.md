@@ -79,7 +79,7 @@ Vulkan・CUDA・GL は上書きせず、既定の本体のまま。
 | `strict_gate` の `strict_gates_every_extension_key` | 旗があるときの答え |
 | `backend_metal` の `the_last_label_stays_and_a_rejected_one_changes_nothing`・`a_submission_takes_the_first_label_in_the_given_order_and_removes_all`・`closing_and_discarding_encoders_drop_their_labels` | Metal の名前の表の動き（device に触らない） |
 | `backend_metal` の `label_delivery_is_available_for_every_capture` | Metal の鍵の答え（device に触らない） |
-| `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本 | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本（`both_captures_are_unsupported` のほか） | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
 
 ## 確かめ方
 

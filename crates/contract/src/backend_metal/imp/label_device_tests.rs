@@ -1,4 +1,4 @@
-//! 記録先の名前がコマンドバッファに付くことを Metal の device で照らす試験（TASK-1918 のポインタ）。どの試験も ignore 属性付き。
+//! 記録先の名前がコマンドバッファに付くことと、捕捉の操作の値を Metal の device で照らす試験（TASK-1918 のポインタ）。どの試験も ignore 属性付き。
 
 use super::super::{CUSTOM_PORT_AVAILABLE, LABEL_DELIVERY};
 use super::*;
@@ -137,4 +137,23 @@ fn labels_do_not_change_the_result() {
     });
     let want: Vec<u8> = (0..64).map(|i| if i < 16 { 0 } else { i }).collect();
     assert_eq!(outputs, [want.clone(), want.clone(), want]);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn both_captures_are_unsupported() {
+    let device = new_device(false);
+    for destination in [
+        CaptureDestination::DeveloperTools,
+        CaptureDestination::TraceDocument("".into()),
+    ] {
+        assert_eq!(
+            device.begin_capture(&destination).map(drop),
+            Err(super::super::capture_unsupported("begin_capture"))
+        );
+        assert_eq!(
+            device.start_capture(&destination).map(drop),
+            Err(super::super::capture_unsupported("start_capture"))
+        );
+    }
 }

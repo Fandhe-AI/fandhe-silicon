@@ -43,6 +43,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 `CAPTURE_REGION`・`CAPTURE_DEVICE`（[debug-labels](debug-labels.md)）。
 
+## Metal の動き
+
+`crates/contract/src/backend_metal.rs` の `MetalDevice` が 2 つの操作を上書きし、どちらもいつも `Unsupported { op, backend: Metal }` を返す。`op` は操作の名前。出力先もロストも見ない。
+2 つの鍵の答えは、段階が `Unsupported`、理由が `NotSupported`、根拠は無し。Metal の捕捉の API の語は、ソースに無い。
+
 ## 試験
 
 | 試験 | 確かめること |
@@ -52,9 +57,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `scoped_device_forward`・`validation_layer_forward` の `every_declared_method_is_forwarded` | 包む型が転送すること |
 | `scoped_device_strict` の `strict_rejects_only_the_listed_operations_before_the_inner_device` | 旗があるときに中を呼ばずに拒むこと |
 | `device_trace_ops` の `a_capture_is_written_without_its_destination` | 記録の行の全文 |
+| `backend_metal` の `captures_are_unsupported_with_a_reason_for_every_capture` | Metal の 2 つの鍵の答えと、操作が返す値（device に触らない） |
+| `crates/contract/tests/backend_metal_no_recording.rs` | Metal の捕捉の API の語がソースに無いこと |
+| `label_device_tests` の `both_captures_are_unsupported` | 2 つの操作の値（Metal の device が要る。`#[ignore]`） |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --all-features --test capture_values --test dispatch_default_impl --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward --test device_trace_ops
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- captures_are
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_no_recording
 ```
