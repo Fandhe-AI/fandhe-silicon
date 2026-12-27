@@ -128,14 +128,20 @@ impl CudaDevice {
         let mut buffers = self.lock();
         let id = buffers.next_id.checked_add(1).ok_or_else(failed)?;
         buffers.next_id = id;
-        let mut placed = match admitted.hold.take() {
+        let (mut placed, surplus) = match admitted.hold.take() {
             // 押さえた場所を戻し、同じ錠の中で取り直す。回収で前の方が空いていれば、そこに置く。
             Some(Hold::Placed(range)) => buffers.place_transient_again(range, byte_len)?,
             hold => {
                 admitted.hold = hold;
-                buffers.place_transient(byte_len)?
+                (buffers.place_transient(byte_len)?, None)
             }
         };
+        // 取り直しで余った領域は、後ろで抜けても台帳に残らないように、ここで錠を放して GPU に返す。
+        if let Some((number, region)) = surplus {
+            drop(buffers);
+            self.release_region(number, region);
+            buffers = self.lock();
+        }
         if placed.is_none() {
             drop(buffers);
             let region_len = self.checked_allocation_len(REGION_BYTES)?;
@@ -236,14 +242,18 @@ impl Buffers {
     }
 
     /// 押さえていた場所を戻し、`place_transient` と同じに取り直す。
+    ///
+    /// 2 つ目は、取り直しで余った領域（呼び出し側が錠の外で GPU に返す）。
+    #[allow(clippy::type_complexity)]
     fn place_transient_again(
         &mut self,
         range: TransientRange,
         byte_len: u64,
-    ) -> Result<Option<(TransientRange, Region)>, ContractError> {
+    ) -> Result<(Option<(TransientRange, Region)>, Option<(u64, Region)>), ContractError> {
         let regions = &mut self.transients.regions;
-        let placed = regions.place_again(range, byte_len, PLACE_ALIGNMENT)?;
-        Ok(placed.map(|(range, region)| (range, Arc::clone(region))))
+        let (placed, surplus) = regions.place_again(range, byte_len, PLACE_ALIGNMENT)?;
+        let placed = placed.map(|(range, region)| (range, Arc::clone(region)));
+        Ok((placed, surplus))
     }
 
     /// 押さえていた物を戻す。場所を戻して余った領域は、番号と一緒に返す（呼び出し側が錠の外で GPU に返す）。
