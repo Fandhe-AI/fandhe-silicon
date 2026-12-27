@@ -1,8 +1,7 @@
 //! 試験用の device と検証の層の、置き場つきの確保と、それに続く操作の値を確かめる統合テスト（TASK-1814 のポインタ）。
 #![cfg(feature = "test-support")]
 
-use fandhe_silicon_core::capability::BackendKind;
-use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+use fandhe_silicon_core::capability::{BackendKind, CUSTOM_PORT_AVAILABLE};
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -86,10 +85,12 @@ fn refusals_tell_a_wrong_argument_from_an_unsupported_placement() {
     }
 }
 
-/// 能力の鍵の答えは行の無い鍵と同じで、`CpuVisible` の確保の可否を表さない。
+/// `CpuVisible` の確保を実行するので、能力の鍵は使える値を返す。
 #[test]
-fn the_placement_key_has_no_row_on_the_stub_device() {
-    assert_eq!(device().query_ex(MEMORY_PLACEMENT), UNLISTED_FEATURE_QUERY);
+fn the_placement_key_is_available_on_the_stub_device() {
+    let device = device();
+    assert_eq!(device.query_ex(MEMORY_PLACEMENT), CUSTOM_PORT_AVAILABLE);
+    assert_eq!(device.query(MEMORY_PLACEMENT), CUSTOM_PORT_AVAILABLE.level);
 }
 
 #[test]
