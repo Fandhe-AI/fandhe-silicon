@@ -436,6 +436,17 @@ fn releasing_the_cache_leaves_deferred_releases() {
     assert_eq!(steps(&device), (1, 0, 0, 1));
     assert_eq!(device.memory_report().held().in_use_bytes(), 64);
     assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    // 投入の完了だけを待ち、回収できる投入がある状態で手放しても回収しないことを照らす。
+    let group = device
+        .lock_submissions()
+        .pending
+        .get(&token.sequence)
+        .cloned();
+    for command_buffer in group.expect("submitted group") {
+        command_buffer.waitUntilCompleted();
+    }
+    assert_eq!(device.release_cached_memory(), Ok(0));
+    assert_eq!(steps(&device), (1, 0, 0, 1));
     let limit = std::time::Duration::from_secs(5);
     assert_eq!(device.wait_blocking(token, Some(limit)), Ok(()));
     assert_eq!(device.poll(token), CompletionState::Complete);
