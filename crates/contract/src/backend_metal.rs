@@ -24449,6 +24449,8 @@ mod imp {
         limits: LimitsTable,
         /// 作るときに捕捉した能力の判定の材料。`None` は捕捉の失敗（差し込みでだけ作られる）。
         capabilities: Option<MetalCapabilitySnapshot>,
+        /// 作るときに読んだ `hasUnifiedMemory`。能力の捕捉に失敗した device では使わない（`unified_memory` を通して読む）。
+        has_unified_memory: bool,
         /// 1 組のスレッドの x・y・z の上限。`request` が作るときに読んで入れる。
         workgroup_size: Option<[u32; 3]>,
         /// 立つとき、受けた名前を Metal の物へ付けない。`request` で作る device は `false`。
@@ -26448,6 +26450,7 @@ mod imp {
                 adapter_name,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
+                has_unified_memory: device.hasUnifiedMemory(),
                 workgroup_size: None,
                 discard_labels: false,
                 device,
@@ -26933,6 +26936,11 @@ mod imp {
             }
         }
 
+        /// device が統合メモリか。能力の捕捉に失敗したときは `None`。
+        fn unified_memory(&self) -> Option<bool> {
+            self.capabilities.map(|_| self.has_unified_memory)
+        }
+
         /// 使った投入が 1 つでも終わっていないバッファの読み書きを `InvalidArgument` で拒む。
         ///
         /// 表の錠を持った所（`with_host_buffer` の `f` の中）から呼ぶ。投入済みの表の錠は判定の間だけ持つ。
@@ -27341,6 +27349,7 @@ mod imp {
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
         /// ただし 1 組のスレッドの上限の 4 つの鍵は、表に行が無くても `metal_workgroup_limit_of` の答え、
         /// 投入に付けられる常駐の集合の数の鍵は `metal_residency_limit_of` の答え。
+        /// 統合メモリの 5 つの鍵は `unified_memory_query` の答え。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
             if let Some(q) = super::metal_workgroup_limit_of(
                 self.capabilities.as_ref(),
@@ -27356,6 +27365,13 @@ mod imp {
                 return q.query();
             }
             if let Some(q) = crate::placement_support::placement_query(false, feature) {
+                return q;
+            }
+            if let Some(q) = crate::placement_support::unified_memory_query(
+                self.unified_memory(),
+                crate::placement_support::ManagedMemory::NoApi,
+                feature,
+            ) {
                 return q;
             }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
