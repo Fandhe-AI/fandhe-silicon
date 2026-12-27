@@ -2032,15 +2032,18 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// 検証を通った WGSL の入口点を CUDA C にする変換の口。失敗は固定の英語の句。
+/// 検証を通った WGSL の入口点を CUDA C にする変換の口。CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句。
 /// 返す CUDA C の入口の仮引数は、`WgslKernelFacts::buffers` の順のバッファのポインタが 1 つずつと、その後に同じ順・同じ数の
 /// `unsigned long long` で、ほかは無い。後の値は、そのポインタから確保の終わりまでのバイト数（TASK-1629）。
-type WgslToCudaC = fn(&ValidatedCompute) -> Result<String, &'static str>;
+type WgslToCudaC = fn(&ValidatedCompute) -> Result<(String, String), &'static str>;
 
 /// `translate_wgsl` が返す、WGSL から作った CUDA C。
 #[derive(Debug, PartialEq, Eq)]
 struct TranslatedWgsl {
     cuda_c: String,
+    /// `cuda_c` に書いた入口の名前。モジュールから関数を引くときに使う。
+    function: String,
+    /// 利用者が渡した WGSL の入口の名前。
     entry_point: String,
     facts: WgslKernelFacts,
 }
@@ -2093,7 +2096,7 @@ impl TranslatedWgsl {
     fn as_accepted(&self) -> AcceptedInput<'_> {
         AcceptedInput::CudaC {
             source: &self.cuda_c,
-            entry_point: &self.entry_point,
+            entry_point: &self.function,
         }
     }
 }
@@ -2126,13 +2129,20 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     };
     let facts = WgslKernelFacts::new(&validated)
         .ok_or_else(|| rejected("the memory layout of a storage buffer type is not defined"))?;
-    let cuda_c = translate(&validated).map_err(rejected)?;
+    let (cuda_c, function) = translate(&validated).map_err(rejected)?;
     let translated = TranslatedWgsl {
         cuda_c,
+        function,
         entry_point: validated.entry_point().to_string(),
         facts,
     };
     Ok((translated, merged))
+}
+
+/// 検証を通した入口点を、範囲の検査つきの CUDA C にする変換の口。単体試験のビルドだけにある（TASK-1629）。
+#[cfg(test)]
+fn translate_to_cuda_c(validated: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, true)
 }
 
 /// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
@@ -7457,11 +7467,16 @@ impl CudaDevice {
         released
     }
 
-    /// 再利用の空きを 1 つ外し、長さ・番号・バッファを返す。`release_cached_memory` が呼ぶ。
+    /// 再利用の空きを 1 つ外し、長さ・番号・メモリを返す。`release_cached_memory` が呼ぶ。
     ///
-    /// 問合せの解決の転送が触りうるバッファは保留にあり、空きには入らないので、転送が残るかは照らさない。
-    fn take_cached(&self) -> Option<(u64, u64, CudaSlice<u8>)> {
-        self.lock().pool.pop_ready()
+    /// 再利用の一覧のバッファ、一時資源の空の領域の順に外す。取り出せなかった領域のメモリは `None`。
+    /// 問合せの解決の転送が触りうるメモリは保留にあり、空きには入らないので、転送が残るかは照らさない。
+    fn take_cached(&self) -> Option<(u64, u64, Option<CudaSlice<u8>>)> {
+        let mut buffers = self.lock();
+        match buffers.pool.pop_ready() {
+            Some((byte_len, slot, slice)) => Some((byte_len, slot, Some(slice))),
+            None => buffers.take_empty_region(),
+        }
     }
 
     /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
@@ -9161,7 +9176,7 @@ impl MemoryOps for CudaDevice {
     }
 
     /// heap は 1 つで、大きさは device のメモリの総量。予算と使用量は値を読む手段をつないでいないので `QueryFailed`。
-    /// 再利用の空きは、ゼロ化の完了を確かめたバッファの和。
+    /// 再利用の空きは、ゼロ化の完了を確かめたバッファと、一時資源の空の領域の全長の和。
     fn memory_report(&self) -> MemoryReport {
         let size = if self.is_lost() {
             MemoryValue::QueryFailed
@@ -9176,7 +9191,9 @@ impl MemoryOps for CudaDevice {
             MemoryValue::QueryFailed,
         );
         let buffers = self.lock();
-        let held = buffers.blocks.held_memory(buffers.pool.ready_bytes());
+        let pooled = buffers.pool.ready_bytes();
+        let cached = pooled.saturating_add(buffers.empty_region_bytes());
+        let held = buffers.blocks.held_memory(cached);
         MemoryReport::new(vec![heap], held, self.limits.max_buffer_bytes)
     }
 
@@ -9193,11 +9210,11 @@ impl MemoryOps for CudaDevice {
         })
     }
 
-    /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファを 1 つずつ GPU に返す。
+    /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
     ///
     /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
     /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
-    /// 返せたことを確かめられないときは、一覧のバッファを 1 つも返さずに失敗を返す。
+    /// 返せたことを確かめられないときは、一覧のバッファも空の領域も返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
@@ -9206,14 +9223,14 @@ impl MemoryOps for CudaDevice {
         let unconfirmed = || ContractError::BackendFailure {
             op: "release_cached_memory",
             backend: BACKEND,
-            detail: "the release of a cached buffer could not be confirmed".into(),
+            detail: "the release of cached memory could not be confirmed".into(),
         };
         if !settled {
             return Err(unconfirmed());
         }
         let mut released = 0_u64;
         while let Some((byte_len, slot, slice)) = self.take_cached() {
-            if !self.release_block(slot, slice) {
+            if !slice.is_some_and(|slice| self.release_block(slot, slice)) {
                 self.check_not_lost()?;
                 return Err(unconfirmed());
             }
@@ -9559,7 +9576,7 @@ impl CudaDevice {
                     merged,
                     c2,
                     origin,
-                    Some(&translated.facts),
+                    Some(&translated),
                     group_memory,
                 )
                 .map_err(mark_translated_rejection)
@@ -9585,6 +9602,7 @@ impl CudaDevice {
     }
 
     /// `create_pipeline_requiring` の、能力の照らしより後の本体。`merged` は照らし終えた要求の列で、できた印に持たせる。
+    /// `wgsl` があれば、表に置く入口の名前は、CUDA C の関数の名前でなく、WGSL の名前。
     #[allow(clippy::too_many_arguments)]
     fn build_pipeline(
         &self,
@@ -9593,7 +9611,7 @@ impl CudaDevice {
         merged: Vec<Requirement>,
         c2: Option<(&'static str, &[OperandSpec<'_>])>,
         origin: PipelineOrigin,
-        wgsl: Option<&WgslKernelFacts>,
+        wgsl: Option<&TranslatedWgsl>,
         group_memory: Option<u64>,
     ) -> Result<PipelineHandle, ContractError> {
         if let Some((op, _)) = c2 {
@@ -9646,8 +9664,8 @@ impl CudaDevice {
                 Some((_, declared)) => {
                     let params = self.kernel_params(function)?;
                     match wgsl {
-                        Some(facts) => {
-                            check_translated_params(declared, &facts.buffer_slots(), &params)
+                        Some(wgsl) => {
+                            check_translated_params(declared, &wgsl.facts.buffer_slots(), &params)
                         }
                         None => check_declared_params(declared, &params),
                     }
@@ -9675,9 +9693,9 @@ impl CudaDevice {
                 _function: function,
                 _layout: layout.clone(),
                 _module: module,
-                entry_point: entry_point.to_owned(),
+                entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
                 origin,
-                wgsl: wgsl.cloned(),
+                wgsl: wgsl.map(|w| w.facts.clone()),
                 dynamic_memory_limit,
             },
         );
@@ -34921,12 +34939,12 @@ mod wgsl_input_tests {
         static CALLS: Cell<u32> = const { Cell::new(0) };
     }
 
-    fn translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+    fn translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
-        Ok(CUDA_C.to_string())
+        Ok((CUDA_C.to_string(), "wgsl_entry".to_string()))
     }
 
-    fn fail_to_translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+    fn fail_to_translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
         Err("unsupported construct")
     }
@@ -34963,8 +34981,8 @@ mod wgsl_input_tests {
     /// 固定の `DISPATCH_CUDA_C` を返す変換の口。
     pub(super) fn translate_to_dispatch_source(
         _: &ValidatedCompute,
-    ) -> Result<String, &'static str> {
-        Ok(DISPATCH_CUDA_C.to_string())
+    ) -> Result<(String, String), &'static str> {
+        Ok((DISPATCH_CUDA_C.to_string(), "k".to_string()))
     }
 
     /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。
@@ -35033,6 +35051,7 @@ mod wgsl_input_tests {
             translated,
             TranslatedWgsl {
                 cuda_c: "translated source".to_string(),
+                function: "wgsl_entry".to_string(),
                 entry_point: "k".to_string(),
                 facts: WgslKernelFacts {
                     buffers: Box::new([buffer(0, 4, 4), buffer(2, 4, 4)]),
@@ -35045,7 +35064,7 @@ mod wgsl_input_tests {
             accepted,
             AcceptedInput::CudaC {
                 source: "translated source",
-                entry_point: "k",
+                entry_point: "wgsl_entry",
             }
         );
         let mut compiled = Vec::new();
@@ -35054,9 +35073,50 @@ mod wgsl_input_tests {
             Ok(Ptx::from_src("ptx"))
         })
         .unwrap();
-        assert_eq!(entry_point, "k");
+        assert_eq!(entry_point, "wgsl_entry");
         assert_eq!(compiled, [("translated source".to_string(), None)]);
         assert_eq!(calls(), 1);
+    }
+
+    /// core の変換の出力は、番号の昇順のポインタと同じ順の長さだけを仮引数に取り、ソースに書いた入口の名前を返す。
+    #[test]
+    fn the_translated_kernel_takes_the_pointers_and_then_the_lengths() {
+        for (entry_point, function) in [("k", "k"), ("main", "wgsl_entry")] {
+            let source = DISPATCH_WGSL.replace("fn k(", &format!("fn {entry_point}("));
+            let translated = run(
+                Some(translate_to_cuda_c),
+                &source,
+                entry_point,
+                &DISPATCH_SLOTS,
+                Some(1024),
+            )
+            .unwrap();
+            assert_eq!(translated.entry_point, entry_point);
+            assert_eq!(translated.function, function);
+            assert_eq!(translated.facts.buffer_slots(), [2, 3]);
+            let signature = format!(
+                "extern \"C\" __global__ void {function}(unsigned char* b2, unsigned char* b3, unsigned long long n2, unsigned long long n3) {{"
+            );
+            assert_eq!(
+                translated.cuda_c.matches(&signature).count(),
+                1,
+                "{}",
+                translated.cuda_c
+            );
+            assert_eq!(translated.cuda_c.matches("__global__").count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_construct_the_translation_does_not_take_is_rejected() {
+        let source = "@group(0) @binding(0) var<storage, read_write> secret: atomic<u32>;\n\
+            @compute @workgroup_size(1) fn k() { atomicStore(&secret, 1u); }";
+        let result = run(Some(translate_to_cuda_c), source, "k", &[0], Some(1024));
+        let Err(ContractError::ArtifactRejected { kind, reason }) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(kind, "wgsl-translate");
+        assert!(!reason.contains("secret"), "{reason}");
     }
 
     /// device の要る投入の試験の入力は、検証を通り、番号 0 を仮引数にしない。
@@ -35584,12 +35644,12 @@ mod wgsl_input_device_tests {
     const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
         @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
 
-    fn fail_to_translate(_: &ValidatedCompute) -> Result<String, &'static str> {
+    fn fail_to_translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
         Err("unsupported construct")
     }
 
-    fn translate_to_broken_source(_: &ValidatedCompute) -> Result<String, &'static str> {
-        Ok("this is not CUDA C".to_string())
+    fn translate_to_broken_source(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+        Ok(("this is not CUDA C".to_string(), "k".to_string()))
     }
 
     fn device() -> CudaDevice {
@@ -35773,6 +35833,24 @@ mod wgsl_input_device_tests {
             d.create_pipeline_with_requirements(input, &BindingLayout::new(vec![0]), &[bad]);
         assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
         assert_eq!(state_of(&d), before);
+    }
+
+    /// CUDA C の関数の名前を置き換えた入口でも、コンパイルの情報は WGSL の名前を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_compile_info_names_the_wgsl_entry_point() {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_cuda_c);
+        let source = DISPATCH_WGSL.replace("fn k(", "fn main(");
+        let input = PipelineInput::Wgsl {
+            source: &source,
+            entry_point: "main",
+        };
+        let pipeline = d
+            .create_pipeline(input, &BindingLayout::new(vec![2, 3]))
+            .expect("pipeline");
+        let info = d.pipeline_compile_info(&pipeline).expect("info");
+        assert_eq!(info.executables[0].name, "main");
     }
 
     /// `create_pipeline_with_requirements` と `create_pipeline_checked_with_requirements` は、能力の不足を `Wgsl` の検証より先に返す。
@@ -36009,13 +36087,13 @@ mod wgsl_dispatch_device_tests {
     }
 
     /// 番号 2 の先頭の 16 バイトに、受け取った 2 つの長さを書くカーネル。長さが 16 より小さければ何も書かない。
-    fn translate_to_length_writer(_: &ValidatedCompute) -> Result<String, &'static str> {
-        Ok("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string())
+    fn translate_to_length_writer(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string(), "k".to_string()))
     }
 
     /// 長さの仮引数を持たないカーネル。
-    fn translate_without_lengths(_: &ValidatedCompute) -> Result<String, &'static str> {
-        Ok("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }".to_string())
+    fn translate_without_lengths(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }".to_string(), "k".to_string()))
     }
 
     // TASK-1629
