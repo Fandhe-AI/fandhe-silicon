@@ -257,6 +257,31 @@ mod tests {
         );
     }
 
+    /// 1 つのブロックに載る複数の割り当ては、渡した順に全部載り、ブロックの使用中はその合計になる。
+    /// 持っている量は、割り当ての有無に依らずブロックの全長で数える。
+    #[test]
+    fn allocations_in_one_block_are_listed_and_summed() {
+        let counts = ResourceCounts::default();
+        let mut ledger = BlockLedger::default();
+        ledger.record_new(&counts, 4, 1024, 1024);
+        ledger.record_new(&counts, 6, 64, 64);
+        let report = ledger.report([(4, 100), (6, 64), (4, 1), (4, 300)]);
+        assert_eq!(check_allocator_report(&report), Ok(()));
+        let blocks: Vec<_> = report
+            .blocks()
+            .iter()
+            .map(|b| (b.size(), b.used()))
+            .collect();
+        assert_eq!(blocks, [(1024, 401), (64, 64)]);
+        let allocations: Vec<_> = report
+            .allocations()
+            .iter()
+            .map(|a| (a.size(), a.block()))
+            .collect();
+        assert_eq!(allocations, [(100, 0), (64, 1), (1, 0), (300, 0)]);
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(1088, 0, 1088, None));
+    }
+
     /// 和と最大は確保の長さで数え、下位に求めた大きさでは数えない。最大は返しても下がらず、戻すといまの和になる。
     #[test]
     fn the_peak_follows_requested_lengths_until_reset() {

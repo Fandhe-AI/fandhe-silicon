@@ -97,6 +97,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
+use crate::transient_region::TransientRange;
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
@@ -21315,6 +21316,8 @@ enum BufferOrigin {
     /// 呼び出し元から取り込んだ。
     #[cfg_attr(not(feature = "native-handles"), allow(dead_code))]
     Imported,
+    /// `allocate_transient` が領域の中に置いた。場所は、解放を受け付けた時点で解放待ちに進める。
+    Transient(TransientRange),
 }
 
 /// 表から外したバッファの手放し方。
@@ -21337,6 +21340,8 @@ enum RetireDisposition {
     ZeroAndPool,
     /// ゼロ化せず、ネイティブの資源を手放す。
     DropNative,
+    /// ゼロ化して、領域の中の場所を空きへ戻す。領域のメモリは残るので、`destroy` でもゼロ化する。
+    ZeroAndReturnPlace,
 }
 
 /// 出どころと手放し方から、表から外すときの扱いを決める。
@@ -21346,6 +21351,7 @@ fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition
         (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
         (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
         (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
+        (BufferOrigin::Transient(_), _) => RetireDisposition::ZeroAndReturnPlace,
     }
 }
 
@@ -21641,6 +21647,17 @@ mod native_buffer_tests {
                 "{origin:?} {to:?}"
             );
         }
+        // 一時資源は `destroy` でも 0 で埋めてから場所を戻す。
+        let mut regions = crate::transient_region::TransientRegions::new(128);
+        regions.add(1, ()).expect("add");
+        for to in [To::Pool, To::Native] {
+            let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
+            assert_eq!(
+                retire_disposition(&O::Transient(range), to),
+                D::ZeroAndReturnPlace,
+                "{to:?}"
+            );
+        }
     }
 
     // TASK-198 のポインタ。
@@ -21797,6 +21814,7 @@ mod imp {
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
+    use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
@@ -23946,14 +23964,16 @@ mod imp {
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し、`Native` ならゼロ化せずネイティブの資源を手放す。
-        /// device の Drop ではゼロ化せずに落とす。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
         /// `allocate` が Metal に作らせて、まだ手放していないバッファの台帳。鍵は `BufferEntry::slot`。
-        /// 取り込んだバッファは入れない。
+        /// 取り込んだバッファは入れない。一時資源の領域は、領域ごとに払い出した slot を鍵にして 1 つずつ入れる。
         blocks: BlockLedger,
+        /// 一時資源を置く領域の一覧。空きに戻るのは、使った投入が終わって 0 で埋め終えた場所だけ。
+        regions: TransientRegions<transient_heap::Heap>,
     }
 
     /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写しと、
@@ -26002,6 +26022,7 @@ mod imp {
                     pending: PendingReleases::new(),
                     resolves: ResolveLedger::new(),
                     blocks: BlockLedger::default(),
+                    regions: TransientRegions::new(transient_heap::REGION_BYTES),
                 }),
                 sample_anchor: Mutex::new(None),
                 residency: Mutex::new(ResidencySets::new()),
@@ -26366,6 +26387,7 @@ mod imp {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
                 super::RetireDisposition::DropNative => self.drop_native(entry),
+                super::RetireDisposition::ZeroAndReturnPlace => self.retire_transient(entry),
             }
         }
 
@@ -26634,6 +26656,7 @@ mod imp {
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
                     // 返すので、`allocation_len` は `length()` を超えない。取り込んだバッファは、登録の前に
                     // `check_native_buffer` が shared であることと `length()` が `allocation_len` と等しいことを照らす。
+                    // 一時資源のバッファは、shared のヒープの中に `allocation_len` を渡して置いたもので、同じことが成り立つ。
                     // よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
@@ -26989,7 +27012,7 @@ mod imp {
             let mut live: Vec<(u64, u64, u64)> = buffers
                 .map
                 .iter()
-                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
+                .map(|(id, entry)| (*id, entry.block(), entry.allocation_len))
                 .collect();
             live.sort_unstable();
             let live = live.into_iter().map(|(_, slot, len)| (slot, len));
@@ -27794,11 +27817,13 @@ mod imp {
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
             // 取り込んだバッファは、登録の前に `check_native_buffer` が shared であることと `length()` の一致を照らしている。
-            // 呼び出し元は 3 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
+            // 呼び出し元は 4 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
             // GPU の読み書きと重ならないことを、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
             // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
             // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
-            // 表から外して単独で所有した項目に対して行う。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
+            // 表から外して単独で所有した項目に対して行う。一時資源のバッファは、同じヒープのほかのバッファと場所が重ならない
+            // （空きの場所だけを `TransientRegions` が渡し、0 で埋め終えるまで空きに戻さない）。領域を作るときのゼロ化は、
+            // まだ誰にも渡していないヒープに置いたバッファに書く。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
             // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
             // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
             // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
@@ -27816,7 +27841,12 @@ mod imp {
 
     /// `entry` のバッファの全バイトを 0 にする。
     fn zero_fill(entry: &mut BufferEntry) -> Result<(), ContractError> {
-        let total = u64::try_from(entry.buffer.length())
+        zero_buffer(&entry.buffer)
+    }
+
+    /// `buffer` の全バイトを 0 にする。まだ誰にも渡していないか、表から外して使った投入が終わったバッファだけを渡す。
+    fn zero_buffer(buffer: &MetalBuffer) -> Result<(), ContractError> {
+        let total = u64::try_from(buffer.length())
             .map_err(|_| ContractError::InvalidArgument("buffer length does not fit u64".into()))?;
         let mut offset: u64 = 0;
         while offset < total {
@@ -27824,7 +27854,7 @@ mod imp {
             let step = remaining.min(ZEROS.len() as u64);
             // `step` は `ZEROS.len()` 以下なので usize に収まる。
             let chunk = &ZEROS[..usize::try_from(step).unwrap_or(ZEROS.len())];
-            write_range(entry, offset, chunk)?;
+            write_buffer_bytes(buffer, offset, chunk)?;
             offset += step;
         }
         Ok(())
@@ -31287,16 +31317,13 @@ mod imp {
             ))
         }
 
-        /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+        /// 一時資源を確保する。領域に置くか、ふつうの確保で作るかは `allocate_transient_buffer` が決める。
         fn allocate_transient(
             &self,
-            _byte_len: u64,
-            _usage: BufferUsage,
+            byte_len: u64,
+            usage: BufferUsage,
         ) -> Result<BufferHandle, ContractError> {
-            Err(ContractError::Unsupported {
-                op: "allocate_transient",
-                backend: BACKEND,
-            })
+            self.allocate_transient_buffer(byte_len, usage)
         }
 
         /// `bytes` を `dst` の `dst_offset` から書き込む。範囲の検査に当たると、バッファの内容を変えずに返す。
@@ -31468,6 +31495,7 @@ mod imp {
         }
 
         /// 明示の破棄。表から外し、再利用の一覧へ回さず 0 埋めもせずにネイティブの資源を手放す。
+        /// 一時資源は領域のメモリが残るので、`free` と同じく 0 で埋めて領域の空きへ戻す。
         ///
         /// 使った投入が終わっていなければ待たず拒まず、回収の点で手放す。
         /// 別の device・表に無い識別子・世代違いのハンドルは何もしない。読み戻しの待ちの扱いは `free` と同じ。
@@ -31674,6 +31702,10 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
+                // 一時資源の場所は、ここから 0 で埋め終えるまで次へ渡らない。
+                if let BufferOrigin::Transient(range) = entry.origin {
+                    entry.origin = BufferOrigin::Transient(buffers.regions.release(range));
+                }
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
                 if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
@@ -31711,6 +31743,11 @@ mod imp {
     mod indirect_dispatch_device_tests;
     #[cfg(test)]
     mod resource_report_device_tests;
+
+    mod transient_heap;
+
+    #[cfg(test)]
+    mod transient_heap_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]

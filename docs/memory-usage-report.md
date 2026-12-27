@@ -37,13 +37,15 @@ cargo test -p fandhe-silicon-core --doc memory::usage_report
 
 `crates/contract/src/resource_ledger.rs` の `BlockLedger` が、下位へ確保してまだ返していないバッファごとに、`allocate` が受けた長さを持つ。和と最大はこの長さで数え、下位が丸めた大きさでは数えない。数えるのはバッファだけで、テクスチャ・描画先・呼び出し元から取り込んだバッファ・基盤が中で使う領域は数えない。
 
+Metal の一時資源の領域だけは、バッファごとではなく領域ごとに全長（16 MiB）で数える。空きの場所も空の領域も使用中に入り、再利用の空きには入らない（[transient-buffer](transient-buffer.md)）。
+
 | 値 | 求め方 |
 | -- | ------ |
 | 再利用の空き | 再利用の一覧からすぐに取り出せるバッファの長さの和 |
 | 使用中 | 全部の和から再利用の空きを引いた残り。手放しを待つ分と、0 で埋めている間の分を含む |
 | 最大 | 全部の和の最大。再利用の一覧への出し入れでは変わらない。戻すと、いまの和になる |
 
-試験は同じファイルの `the_peak_follows_requested_lengths_until_reset`。
+試験は同じファイルの `the_peak_follows_requested_lengths_until_reset` と、ブロックの全長で数えることを照らす `allocations_in_one_block_are_listed_and_summed`。
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_ledger
