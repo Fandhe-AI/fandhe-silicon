@@ -21,7 +21,7 @@
 //! 完了を確かめたものだけが、同じ長さ・同じ用途の確保に再利用される（TASK-340 のポインタ）。
 //! 一覧の上限は件数と大きさの合計で、入れられないバッファは解放する。新規の確保は全バイトを 0 にし終えてから返す。
 //! `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積み、投入（`submit`・`submit_many`）が
-//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに最後に使った投入の番号を付け、
+//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに、使った投入の番号を足し、
 //! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・`poll_device`・
 //! `wait_blocking`・`wait_device`（この 2 つは feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
 //! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
@@ -160,6 +160,9 @@ mod compute_extension_device_tests;
 // `CudaCWithOptions` の定義の違いが PTX とキャッシュキーに反映されることを確かめる device の要る試験（TASK-1679 のポインタ）。
 #[cfg(test)]
 mod cudac_defines_device_tests;
+// 記録を終えた記録先を後で別のスレッドから投入する試験（TASK-628 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod encoder_handoff_device_tests;
 mod nvrtc_options;
 mod ptx_entries;
 mod query;
@@ -194,6 +197,9 @@ use fandhe_silicon_core::capability_requirement::{
 };
 use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
 use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
+use fandhe_silicon_core::compute_extension::{
+    PipelineExtensionValues, WORKGROUP_CLUSTER, checked_launch_totals,
+};
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, NativeDeviceHandle, Profile,
@@ -230,6 +236,7 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
 };
+use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, HeapKinds, HeapReport, MemoryEvents, MemoryOps, MemoryReport,
@@ -3582,7 +3589,7 @@ struct RecordedQuerySet {
 }
 
 impl TransferRecord {
-    /// この記録が触るバッファを並びの順に返す。投入の時の確かめと、最後に使った投入の更新に使う。
+    /// この記録が触るバッファを並びの順に返す。投入の時の確かめと、使った投入の登録に使う。
     fn buffers(&self) -> Vec<RecordedBuffer> {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
@@ -3620,12 +3627,14 @@ enum RecordedArg {
 struct DispatchRecord {
     pipeline: u64,
     args: Vec<RecordedArg>,
-    /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと最後に使った投入の更新は `args` のバッファと同じに扱う。
+    /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと使った投入の登録は `args` のバッファと同じに扱う。
     unpassed: Vec<(u32, RecordedBuffer)>,
     grid: [u32; 3],
     block: [u32; 3],
     /// `ThreadgroupMemory` の各 `bytes` の合計（動的な共有メモリのバイト数）。
     shared_mem_bytes: u32,
+    /// 起動の属性の写し。何も指定しない組なら、属性の無い起動で積む。
+    attributes: LaunchAttributes,
 }
 
 /// `check_dispatch_record` に渡す束縛 1 件の事実。表の照らしを通った後の値。
@@ -3725,6 +3734,7 @@ fn check_dispatch_record(
         grid: dispatch_dims,
         block: threads_per_threadgroup,
         shared_mem_bytes,
+        attributes: LaunchAttributes::new(),
     })
 }
 
@@ -4290,6 +4300,7 @@ struct PreparedLaunch<'a> {
     grid: [u32; 3],
     block: [u32; 3],
     shared_mem_bytes: u32,
+    attributes: LaunchAttributes,
 }
 
 /// `[offset, offset + size)` がバッファの長さ `len` に収まるかをあふれなく照らし、`usize` の範囲に直す。
@@ -4779,9 +4790,9 @@ struct BufferEntry {
     usage: BufferUsage,
     /// 払い出したときの device の世代。
     generation: u64,
-    /// コピー・クリア・dispatch の束縛で最後に使った、番号を持つ投入の通し番号。無ければ `None`。
+    /// コピー・クリア・dispatch の束縛で使った、番号を持つ投入の通し番号の組。
     /// 一部を積んだ後に失敗した投入は番号を持たず、ここに残らない。
-    last_submission: Option<u64>,
+    uses: InFlightUses,
 }
 
 /// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
@@ -4881,7 +4892,7 @@ struct Buffers {
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<CudaSlice<u8>, CudaEvent>,
-    /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
+    /// 表から外したが、使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
     pending: PendingReleases<Held<BufferEntry>>,
     /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
     resolves: ResolveLedger,
@@ -4922,7 +4933,7 @@ enum ReleaseStep {
     Release,
 }
 
-/// 行き先・最後に使った投入の完了を確かめていないか・解決の転送が残るかから、次の一歩を決める純粋関数。
+/// 行き先・使った投入の完了を確かめていないか・解決の転送が残るかから、次の一歩を決める純粋関数。
 ///
 /// 一覧へ回す項目は投入の完了だけで決まる。ネイティブへ手放す項目は、解決の転送が残る間も列に残す。
 fn release_step(to: ReleaseTo, unfinished: bool, transfer_left: bool) -> ReleaseStep {
@@ -4946,12 +4957,72 @@ struct ResolveInflight {
     stagings: Vec<UploadStaging>,
 }
 
-/// 表から外したが、最後に使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
+/// バッファ 1 本を使った、番号を持つ投入の通し番号の組。使ったことが無ければ空。
 ///
-/// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
+/// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。完了を確かめられていない番号を
+/// 全部覚え、どれか 1 つでも残る間は使用中とする。確かめられた番号は次に使う投入を足すときに外すので、足した後に持つ数は、
+/// `Submissions::is_unfinished` が真の番号の数を超えない。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InFlightUses {
+    sequences: Vec<u64>,
+}
+
+impl From<u64> for InFlightUses {
+    fn from(sequence: u64) -> Self {
+        Self {
+            sequences: vec![sequence],
+        }
+    }
+}
+
+impl InFlightUses {
+    /// 使う投入の番号を足す。先に、完了を確かめられた番号を外す。同じ番号は 1 つだけ持つ。
+    fn add(&mut self, sequence: u64, unfinished: impl Fn(u64) -> bool) {
+        self.sequences.retain(|&used| unfinished(used));
+        if !self.sequences.contains(&sequence) {
+            self.sequences.push(sequence);
+        }
+    }
+
+    /// 使った投入が 1 つでも完了を確かめられていなければ真。
+    fn in_use(&self, unfinished: impl Fn(u64) -> bool) -> bool {
+        self.sequences.iter().any(|&used| unfinished(used))
+    }
+
+    /// 覚えている番号のうち最も新しいもの。
+    ///
+    /// stream は 1 本で投入は積んだ順に終わるので、読み戻しはこの番号を待てば、組の番号を全部待ったことになる。
+    fn newest(&self) -> Option<u64> {
+        self.sequences.iter().copied().max()
+    }
+
+    /// 番号を 1 つも覚えていないか。
+    fn is_empty(&self) -> bool {
+        self.sequences.is_empty()
+    }
+}
+
+/// 表の `ids` の項目が使った投入の組に `sequence` を足す。表に無い識別子は何もしない。
+fn record_uses<T>(
+    map: &mut BTreeMap<u64, T>,
+    ids: impl IntoIterator<Item = u64>,
+    uses_of: impl Fn(&mut T) -> &mut InFlightUses,
+    sequence: u64,
+    unfinished: impl Fn(u64) -> bool,
+) {
+    for id in ids {
+        if let Some(entry) = map.get_mut(&id) {
+            uses_of(entry).add(sequence, &unfinished);
+        }
+    }
+}
+
+/// 表から外したが、使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
+///
+/// 項目は通し番号の組と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
 /// 終わった項目を外して返す（続きは呼び出し側が錠の外で行う）。
 struct PendingReleases<B> {
-    items: Vec<(u64, B)>,
+    items: Vec<(InFlightUses, B)>,
 }
 
 impl<B> Default for PendingReleases<B> {
@@ -4961,26 +5032,34 @@ impl<B> Default for PendingReleases<B> {
 }
 
 impl<B> PendingReleases<B> {
-    /// 通し番号つきで末尾へ積む。
-    fn push(&mut self, sequence: u64, item: B) {
-        self.items.push((sequence, item));
+    /// 使った投入の通し番号（1 つか組）つきで末尾へ積む。
+    fn push(&mut self, uses: impl Into<InFlightUses>, item: B) {
+        self.items.push((uses.into(), item));
     }
 
-    /// `unfinished` が偽の通し番号の項目を積んだ順に外して返す。真の項目は相対の順を保って残す（先頭で止めない）。
+    /// どの通し番号も `unfinished` が偽の項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
     #[cfg(test)]
     fn take_finished(&mut self, unfinished: impl Fn(u64) -> bool) -> Vec<B> {
         self.take_ready(|sequence, _| !unfinished(sequence))
     }
 
-    /// `ready` が真の項目を積んだ順に外して返す。偽の項目は相対の順を保って残す（先頭で止めない）。
+    /// 組の全部の番号で `ready` が真の項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
+    /// 組が空の項目は、払い出さない番号 0 で 1 回だけ尋ねる。
     fn take_ready(&mut self, ready: impl Fn(u64, &B) -> bool) -> Vec<B> {
         let mut taken = Vec::new();
         let mut kept = Vec::new();
-        for (sequence, item) in self.items.drain(..) {
-            if ready(sequence, &item) {
+        for (uses, item) in self.items.drain(..) {
+            let all_ready = if uses.is_empty() {
+                ready(0, &item)
+            } else {
+                uses.sequences
+                    .iter()
+                    .all(|&sequence| ready(sequence, &item))
+            };
+            if all_ready {
                 taken.push(item);
             } else {
-                kept.push((sequence, item));
+                kept.push((uses, item));
             }
         }
         self.items = kept;
@@ -4995,19 +5074,18 @@ impl<B> PendingReleases<B> {
 
 /// 表から外したバッファを、保留に入れるか解放へ回すかを決める。解放へ回すものを返し、保留に入れたら `None`。
 ///
-/// 最後に使った投入が `Some(sequence)` で `unfinished(sequence)` が真のときだけ、保留に入れる。
+/// `uses` のどれかの番号で `unfinished` が真のときだけ、保留に入れる。
 fn hold_or_release<B>(
     item: B,
-    last_submission: Option<u64>,
+    uses: InFlightUses,
     unfinished: impl Fn(u64) -> bool,
     pending: &mut PendingReleases<B>,
 ) -> Option<B> {
-    match last_submission {
-        Some(sequence) if unfinished(sequence) => {
-            pending.push(sequence, item);
-            None
-        }
-        _ => Some(item),
+    if uses.in_use(unfinished) {
+        pending.push(uses, item);
+        None
+    } else {
+        Some(item)
     }
 }
 
@@ -6289,8 +6367,8 @@ impl CudaDevice {
 
     /// 記録先の列を stream に積んでから event を記録し、通し番号を払い出して印を返す。呼ぶ側がバッファの表と投入済みの表の錠を持つ。
     ///
-    /// `jobs` を記録の順に積み、通れば各バッファの最後に使った投入をこの番号にする。積む途中と event の記録の失敗は
-    /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず最後に使った投入を変えない。完了は待たない。
+    /// `jobs` を記録の順に積み、通れば各バッファが使った投入にこの番号を足す。積む途中と event の記録の失敗は
+    /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず使った投入を変えない。完了は待たない。
     /// `fault-injection` のビルドで門を仕込んであれば、event の前に門を積む。積めなければ `BackendFailure`
     /// （`op` は `launch_host_function`。sticky error は `DeviceLost`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
     fn issue_event(
@@ -6323,11 +6401,13 @@ impl CudaDevice {
                 || self.record_timed_event("record_event"),
             )
         })?;
-        for id in jobs.iter().flat_map(TransferJob::buffer_ids) {
-            if let Some(entry) = map.get_mut(&id) {
-                entry.last_submission = Some(sequence);
-            }
-        }
+        record_uses(
+            map,
+            jobs.iter().flat_map(TransferJob::buffer_ids),
+            |entry| &mut entry.uses,
+            sequence,
+            |used| subs.is_unfinished(used),
+        );
         self.commit_timestamps(staged);
         if !resolves.is_empty() {
             for write in &resolves {
@@ -6342,7 +6422,7 @@ impl CudaDevice {
     /// 記録の順に、コピー・クリアを stream へ積む。host は待たない。
     ///
     /// 範囲は件ごとに積む前に `try_slice`・`try_slice_mut` で切り、外れれば `InvalidArgument`。
-    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
+    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`・`cuLaunchKernelEx`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
     /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
     /// 書き込みの件は時刻つきの event を記録して `staged` に積む（`BackendFailure` の `op` は `record_event`）。
     /// 解決の件は stream に何も積まず、範囲の枠の event を `resolves` に捕まえる。
@@ -6554,6 +6634,7 @@ impl CudaDevice {
                 grid: dispatch.grid,
                 block: dispatch.block,
                 shared_mem_bytes: dispatch.shared_mem_bytes,
+                attributes: dispatch.attributes,
             });
         }
         self.driver_result("device_ptr", self.stream.context().check_err(), |e| {
@@ -6562,7 +6643,7 @@ impl CudaDevice {
         Ok(launches.into_iter())
     }
 
-    /// 組み立てた起動 1 件を stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`。sticky error は `DeviceLost`）。
+    /// 組み立てた起動 1 件を stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`、属性の組が空でなければ `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
     fn launch_kernel(&self, launch: &mut PreparedLaunch<'_>) -> Result<(), ContractError> {
         let mut params: Vec<*mut c_void> = launch
             .args
@@ -6572,6 +6653,9 @@ impl CudaDevice {
                 LaunchArg::Bytes(bytes) => bytes.as_ptr().cast_mut().cast::<c_void>(),
             })
             .collect();
+        if !launch.attributes.kinds().is_empty() {
+            return self.launch_kernel_with_attributes(launch, &mut params);
+        }
         let [gx, gy, gz] = launch.grid;
         let [bx, by, bz] = launch.block;
         // SAFETY: `function` は `PreparedLaunch` が持つ `CudaFunction` の clone で、そのモジュールの `Arc` を持つ。
@@ -6582,14 +6666,15 @@ impl CudaDevice {
         // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。`args`・件の bytes・`params` はこの呼び出しが戻るまで生き、
         // driver は呼び出しの中で値を写して書かない（定数の要素は共有の借用から作ったポインタ）。束縛のポインタは同じ
         // `submit` の錠の中で解放済みでないと確かめたバッファの先頭に `offset` を足した値で、そのバッファは `issue_event` が
-        // 最後に使った投入をこの投入にするので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
+        // 使った投入にこの投入を足すので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
         // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
         // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // カーネルが束縛の先のどこに触れるかは照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
-        // 積む件は、記録の時点に `dispatch_ex` がパイプラインの印の要求の列をこの device の能力の問合せに当て直して通したものだけである。
+        // 積む件は、記録の時点に `record_dispatch`（`dispatch_ex` と `dispatch_with_attributes` の両方が通る）がパイプラインの印の要求の列を
+        // この device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
             cudarc::driver::result::launch_kernel(
                 launch.function.cu_function(),
@@ -6602,6 +6687,48 @@ impl CudaDevice {
         };
         self.driver_result("cuLaunchKernel", launched, |e| {
             backend_failure("cuLaunchKernel", e)
+        })
+    }
+
+    /// 起動の属性を付けて 1 件を stream に積む。host は待たない。`launch_kernel` だけが、自分で組み立てた `params` を渡して呼ぶ。
+    ///
+    /// driver の失敗と、driver に関数が無いときの panic は `BackendFailure`（`op` は `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
+    fn launch_kernel_with_attributes(
+        &self,
+        launch: &PreparedLaunch<'_>,
+        params: &mut [*mut c_void],
+    ) -> Result<(), ContractError> {
+        const OP: &str = "cuLaunchKernelEx";
+        let mut attributes = compute_extension::driver_attributes(&launch.attributes);
+        let config = cudarc::driver::sys::CUlaunchConfig {
+            gridDimX: launch.grid[0],
+            gridDimY: launch.grid[1],
+            gridDimZ: launch.grid[2],
+            blockDimX: launch.block[0],
+            blockDimY: launch.block[1],
+            blockDimZ: launch.block[2],
+            sharedMemBytes: launch.shared_mem_bytes,
+            hStream: self.stream.cu_stream(),
+            numAttrs: u32::try_from(attributes.len()).map_err(|e| backend_failure(OP, e))?,
+            attrs: attributes.as_mut_ptr(),
+        };
+        guard_memory_panic(OP, || {
+            // SAFETY: 関数・モジュール・context・stream・`params`・束縛のポインタの条件は、`launch_kernel` の `unsafe` のブロックに書いた
+            // ものがそのまま成り立つ。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
+            // `config` と `attributes` はこの関数の局所の値で、呼び出しが戻るまで生きて動かない。`attrs` は `attributes` の先頭を、
+            // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
+            // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
+            // driver は `config` と属性を呼び出しの中で読むだけで、戻った後は指さない。`extra` は使わないので null を渡す。
+            // 属性は、記録の時点に、この device の能力の問合せとパイプラインの上限に照らして通したものだけである。
+            let launched = unsafe {
+                cudarc::driver::sys::cuLaunchKernelEx(
+                    &config,
+                    launch.function.cu_function(),
+                    params.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            self.driver_result(OP, launched.result(), |e| backend_failure(OP, e))
         })
     }
 
@@ -6688,7 +6815,7 @@ impl CudaDevice {
 
     /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
     ///
-    /// 行き先が一覧の項目は、最後に使った投入の完了を確かめられたとき一覧へ回す。行き先がネイティブの項目は、
+    /// 行き先が一覧の項目は、使った投入の完了を全部確かめられたとき一覧へ回す。行き先がネイティブの項目は、
     /// 解決の転送が残らないときだけ `release_slice` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
@@ -6765,7 +6892,7 @@ impl CudaDevice {
     /// バッファを明示に破棄する内部の入口。ゼロ化も再利用の一覧への回しもせず、ネイティブの資源として手放す。
     ///
     /// 検査は `free` と同じで、別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。
-    /// 最後に使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
+    /// 使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
     /// 既存の回収の点で手放す（TASK-350）。
     fn destroy_buffer(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
@@ -6787,16 +6914,13 @@ impl CudaDevice {
             buffers.resolves.release(buffer.__backend_id());
             let mut subs = self.lock_submissions();
             self.observe_completions(&mut buffers, &mut subs);
-            let unfinished = entry
-                .last_submission
-                .is_some_and(|sequence| subs.is_unfinished(sequence));
+            let unfinished = entry.uses.in_use(|sequence| subs.is_unfinished(sequence));
             let left = transfer_left(&buffers);
             match release_step(ReleaseTo::Native, unfinished, left) {
                 ReleaseStep::Hold => {
-                    // 番号 0 は払い出さないので、投入が無いときは解決の転送が無くなった次の回収の点で手放される。
-                    let sequence = entry.last_submission.unwrap_or(0);
+                    // 投入が無いとき（組が空）は、解決の転送が無くなった次の回収の点で手放される。
                     buffers.pending.push(
-                        sequence,
+                        entry.uses.clone(),
                         Held {
                             entry,
                             to: ReleaseTo::Native,
@@ -6828,7 +6952,7 @@ impl CudaDevice {
 
     /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
     ///
-    /// 保留の通し番号は最後に使った投入（無ければ 0。0 は払い出さないので完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
+    /// 保留の通し番号の組は使った投入（空は完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
     /// 呼ぶ側がバッファの表の錠を持つ。
     fn hold_while_read(
         &self,
@@ -6839,8 +6963,7 @@ impl CudaDevice {
         if !held_by_reader(&entry.slice) {
             return Some(entry);
         }
-        let sequence = entry.last_submission.unwrap_or(0);
-        buffers.pending.push(sequence, Held { entry, to });
+        buffers.pending.push(entry.uses.clone(), Held { entry, to });
         self.held.store(buffers.pending.len(), Ordering::Release);
         None
     }
@@ -7715,7 +7838,7 @@ impl CudaDevice {
         self.check_not_lost()?;
         let started = self.begin_read("download_async", &buffers, src, offset, len)?;
         let id = src.__backend_id();
-        let last = buffers.map.get(&id).and_then(|entry| entry.last_submission);
+        let last = buffers.map.get(&id).and_then(|entry| entry.uses.newest());
         let target = async_wait_target(len, last, |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
@@ -8256,7 +8379,7 @@ impl MemoryOps for CudaDevice {
                 slot,
                 usage,
                 generation,
-                last_submission: None,
+                uses: InFlightUses::default(),
             },
         );
         drop(buffers);
@@ -8397,7 +8520,7 @@ impl MemoryOps for CudaDevice {
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
     ///
-    /// コピー・クリア・dispatch の束縛で最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
+    /// コピー・クリア・dispatch の束縛で使った投入の完了を全部は確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
     /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
@@ -8434,10 +8557,11 @@ impl MemoryOps for CudaDevice {
                 ),
             );
             cancelled_flight = flight;
-            let released = match entry.last_submission {
-                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
-                None => Some(entry),
-                Some(sequence) => {
+            let uses = entry.uses.clone();
+            // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
+            let released = match uses.is_empty() {
+                true => Some(entry),
+                false => {
                     let mut subs = self.lock_submissions();
                     // 表から外したバッファの配達待ちの読み戻しは、同じ錠の中で取り消す。
                     cancelled_waits = subs
@@ -8448,7 +8572,7 @@ impl MemoryOps for CudaDevice {
                             entry,
                             to: ReleaseTo::Pool,
                         },
-                        Some(sequence),
+                        uses,
                         |sequence| subs.is_unfinished(sequence),
                         &mut buffers.pending,
                     );
@@ -8622,19 +8746,26 @@ impl ComputeOps for CudaDevice {
         compute_extension::extension_values(&self.extensions)
     }
 
+    /// 照らす順は、ロスト、値を持つ鍵があるか（無ければ `Unsupported`）、パイプラインの device と表、大きさの溢れと範囲。
+    /// 値は driver に問い合わせる。GPU に仕事は積まない。driver の失敗は `BackendFailure`（sticky error は `DeviceLost`）。
     fn compute_pipeline_extension_values(
         &self,
-        _pipeline: &fandhe_silicon_core::execution::PipelineHandle,
-        _threads_per_threadgroup: [u32; 3],
-        _threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
-    ) -> Result<
-        fandhe_silicon_core::compute_extension::PipelineExtensionValues,
-        fandhe_silicon_core::error::ContractError,
-    > {
-        Err(fandhe_silicon_core::error::ContractError::Unsupported {
-            op: "compute_pipeline_extension_values",
-            backend: BACKEND,
-        })
+        pipeline: &PipelineHandle,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        const OP: &str = "compute_pipeline_extension_values";
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        if !compute_extension::has_pipeline_values(&self.extensions) {
+            return Err(ContractError::Unsupported {
+                op: OP,
+                backend: BACKEND,
+            });
+        }
+        let (_module, function, _) = self.pipeline_parts(OP, pipeline)?;
+        let (_, bytes) = checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
+        self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)
     }
 
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
@@ -9028,6 +9159,42 @@ impl CudaDevice {
         ))
     }
 
+    /// パイプラインと起動の大きさで決まる拡張の値を driver に問い合わせる。使えない鍵に当たる欄は値を持たない。
+    ///
+    /// 値の問合せと、属性を付けた記録の照らしの両方が、`checked_launch_totals` を通した大きさで呼ぶ。0 の軸は `InvalidArgument`。
+    fn pipeline_extension_values(
+        &self,
+        function: &CudaFunction,
+        block: [u32; 3],
+        bytes: u32,
+    ) -> Result<PipelineExtensionValues, ContractError> {
+        if block.contains(&0) {
+            return Err(ContractError::InvalidArgument(
+                "threads_per_threadgroup contains zero".into(),
+            ));
+        }
+        self.bind_for_function_query()?;
+        let mut values = PipelineExtensionValues::new();
+        if compute_extension::is_usable(&self.extensions, WORKGROUP_CLUSTER) {
+            const OP: &str = "cuOccupancyMaxPotentialClusterSize";
+            let config = cudarc::driver::LaunchConfig {
+                grid_dim: (1, 1, 1),
+                block_dim: (block[0], block[1], block[2]),
+                shared_mem_bytes: bytes,
+            };
+            let size = guard_memory_panic(OP, || {
+                self.driver_result(
+                    OP,
+                    function.occupancy_max_potential_cluster_size(config, &self.stream),
+                    |e| backend_failure(OP, e),
+                )
+            })?;
+            values = values
+                .with_max_cluster_size(size.min(compute_extension::MAX_PORTABLE_CLUSTER_SIZE));
+        }
+        Ok(values)
+    }
+
     /// 関数が静的に使う量から動的な共有メモリの上限を決め、宣言があれば関数の属性に設定する。
     ///
     /// 0 バイトの宣言は、属性を設定せずに上限だけを 0 にする。context は `build_pipeline` がこのスレッドに結んでいる。
@@ -9129,6 +9296,115 @@ impl CudaDevice {
                 backend_failure("cuFuncGetAttribute", e)
             })
         })
+    }
+
+    /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
+    ///
+    /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
+    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
+    /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
+    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
+    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計（`check_dispatch_record`）、
+    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
+    /// 属性の組が空でなければ、最後に属性の値をパイプラインの値に照らし、組の写しを記録に持たせる。
+    /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
+    #[allow(clippy::too_many_arguments)]
+    fn record_dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.ensure_encoder_open(encoder)?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let (layout_slots, wgsl_buffer_slots, dynamic_memory_limit) = {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pipelines
+                .map
+                .get(&pipeline.__backend_id())
+                .map(|entry| {
+                    (
+                        entry._layout.slots.clone(),
+                        entry.wgsl_buffer_slots.clone(),
+                        entry.dynamic_memory_limit,
+                    )
+                })
+                .ok_or_else(|| {
+                    ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
+                })?
+        };
+        let mut usages = Vec::with_capacity(bindings.len());
+        let buffer_args = {
+            let buffers = self.lock();
+            bindings
+                .iter()
+                .map(|binding| {
+                    check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
+                        .inspect(|entry| usages.push(entry.usage))
+                        .map(|entry| DispatchBufferArg {
+                            slot: binding.slot,
+                            buffer: RecordedBuffer {
+                                buffer_id: entry.buffer_id,
+                                generation: entry.generation,
+                            },
+                            offset: binding.offset,
+                            buffer_len: entry.allocation_len,
+                        })
+                        .map_err(|e| match e {
+                            ContractError::InvalidArgument(msg) => {
+                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+                            }
+                            other => other,
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for usage in usages {
+            check_binding_usage(usage)?;
+        }
+        check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        check_constant_alignment(consts)?;
+        let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
+        check_dispatch_extents(
+            &buffer_args,
+            &const_lens,
+            max_immediate_size(self.compute_capability, self.driver_version),
+        )?;
+        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
+        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
+        let mut record = check_dispatch_record(
+            pipeline.__backend_id(),
+            &layout_slots,
+            wgsl_buffer_slots.as_deref(),
+            &buffer_args,
+            &const_args,
+            dispatch_dims,
+            threads_per_threadgroup,
+            &memory,
+        )?;
+        compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
+        check_requirements(self, pipeline.__backend_requirements())?;
+        if !attributes.kinds().is_empty() {
+            let (_module, function, _) = self.pipeline_parts("dispatch_ex", pipeline)?;
+            let (_, bytes) = checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
+            let values =
+                self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)?;
+            compute_extension::check_attribute_values(dispatch_dims, attributes, &values)?;
+            record.attributes = *attributes;
+        }
+        self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
     }
 }
 
@@ -9406,16 +9682,7 @@ impl CommandQueue for CudaDevice {
             .observe_completion_result(token.sequence, &outcome);
         outcome
     }
-    /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
-    ///
-    /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
-    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
-    /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
-    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計（`check_dispatch_record`）、
-    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
-    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
-    /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、ここまでの照らしは受ける。
+    /// 照らしと記録は `record_dispatch` が行う。起動の属性は付けない。
     fn dispatch_ex(
         &self,
         encoder: &mut CommandEncoder,
@@ -9426,89 +9693,23 @@ impl CommandQueue for CudaDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.check_not_lost()?;
-        self.ensure_encoder_open(encoder)?;
-        if pipeline.__backend_device_id() != self.id {
-            return Err(ContractError::DeviceMismatch);
-        }
-        let (layout_slots, wgsl_buffer_slots, dynamic_memory_limit) = {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pipelines
-                .map
-                .get(&pipeline.__backend_id())
-                .map(|entry| {
-                    (
-                        entry._layout.slots.clone(),
-                        entry.wgsl_buffer_slots.clone(),
-                        entry.dynamic_memory_limit,
-                    )
-                })
-                .ok_or_else(|| {
-                    ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
-                })?
-        };
-        let mut usages = Vec::with_capacity(bindings.len());
-        let buffer_args = {
-            let buffers = self.lock();
-            bindings
-                .iter()
-                .map(|binding| {
-                    check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
-                        .inspect(|entry| usages.push(entry.usage))
-                        .map(|entry| DispatchBufferArg {
-                            slot: binding.slot,
-                            buffer: RecordedBuffer {
-                                buffer_id: entry.buffer_id,
-                                generation: entry.generation,
-                            },
-                            offset: binding.offset,
-                            buffer_len: entry.allocation_len,
-                        })
-                        .map_err(|e| match e {
-                            ContractError::InvalidArgument(msg) => {
-                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
-                            }
-                            other => other,
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for usage in usages {
-            check_binding_usage(usage)?;
-        }
-        check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
-        check_constant_alignment(consts)?;
-        let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
-        check_dispatch_extents(
-            &buffer_args,
-            &const_lens,
-            max_immediate_size(self.compute_capability, self.driver_version),
-        )?;
-        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
-        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        let record = check_dispatch_record(
-            pipeline.__backend_id(),
-            &layout_slots,
-            wgsl_buffer_slots.as_deref(),
-            &buffer_args,
-            &const_args,
+        self.record_dispatch(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
             dispatch_dims,
             threads_per_threadgroup,
-            &memory,
-        )?;
-        compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
-        check_requirements(self, pipeline.__backend_requirements())?;
-        self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
+            threadgroup_memory,
+            &LaunchAttributes::new(),
+        )
     }
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
     }
 
-    /// 属性を付ける口は無い。何も指定しない組は `dispatch_ex` と同じで、何かを指定した組はロストの照らしの後に `Unsupported`。
+    /// 照らす順は、ロスト、属性を使えるか、`dispatch_ex` と同じ照らし、属性の値。どの拒否も記録先を変えない。
     fn dispatch_with_attributes(
         &self,
         encoder: &mut CommandEncoder,
@@ -9520,14 +9721,16 @@ impl CommandQueue for CudaDevice {
         threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
     ) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        if !attributes.kinds().is_empty() {
-            return Err(ContractError::Unsupported {
-                op: "dispatch_with_attributes",
-                backend: BACKEND,
-            });
-        }
-        self.dispatch_ex(
+        check_launch_attribute_kinds(
+            self,
+            "dispatch_with_attributes",
+            BACKEND,
+            attributes.kinds(),
+            compute_extension::extension_values(&self.extensions).launch_attribute_kinds(),
+        )?;
+        self.record_dispatch(
             encoder,
             pipeline,
             bindings,
@@ -9535,6 +9738,7 @@ impl CommandQueue for CudaDevice {
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,
+            attributes,
         )
     }
 }
@@ -17074,17 +17278,18 @@ mod copy_clear_tests {
     fn hold_or_release_holds_only_while_the_last_submission_is_unfinished() {
         let mut pending = PendingReleases::<u32>::default();
         let unfinished = |sequence: u64| sequence == 5;
-        assert_eq!(hold_or_release(1, None, unfinished, &mut pending), Some(1));
+        let never = InFlightUses::default();
+        assert_eq!(hold_or_release(1, never, unfinished, &mut pending), Some(1));
         assert_eq!(pending.len(), 0);
-        assert_eq!(hold_or_release(2, Some(5), unfinished, &mut pending), None);
+        assert_eq!(hold_or_release(2, 5.into(), unfinished, &mut pending), None);
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release(3, Some(6), unfinished, &mut pending),
+            hold_or_release(3, 6.into(), unfinished, &mut pending),
             Some(3)
         );
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release(4, Some(5), |_| false, &mut pending),
+            hold_or_release(4, 5.into(), |_| false, &mut pending),
             Some(4)
         );
         assert_eq!(pending.len(), 1);
@@ -18248,12 +18453,12 @@ mod unconfirmed_release_tests {
         }
         subs.reclaim(|state| *state);
         assert_eq!(
-            hold_or_release('a', Some(1), |s| subs.is_unfinished(s), &mut pending),
+            hold_or_release('a', 1.into(), |s| subs.is_unfinished(s), &mut pending),
             None
         );
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release('b', Some(2), |s| subs.is_unfinished(s), &mut pending),
+            hold_or_release('b', 2.into(), |s| subs.is_unfinished(s), &mut pending),
             Some('b')
         );
         subs.issue(|| Ok(GroupState::Completed)).expect("issue");
@@ -18277,7 +18482,7 @@ mod unconfirmed_release_tests {
             assert_eq!(
                 hold_or_release(
                     item,
-                    Some(sequence),
+                    InFlightUses::from(sequence),
                     |s| subs.is_unfinished(s),
                     &mut pending
                 ),
@@ -18291,6 +18496,96 @@ mod unconfirmed_release_tests {
         assert_eq!(pending.take_finished(|s| subs.is_unfinished(s)), vec!['b']);
         assert_eq!(pending.len(), 1);
         assert!(pending.take_finished(|s| subs.is_unfinished(s)).is_empty());
+    }
+}
+
+/// 使った投入の通し番号の組の、device に触らない試験（TASK-326 のポインタ）。
+#[cfg(test)]
+mod in_flight_uses_tests {
+    use super::*;
+
+    /// どの番号も終わっていないとして足して覚える。
+    fn uses(sequences: &[u64]) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        for &sequence in sequences {
+            uses.add(sequence, |_| true);
+        }
+        uses
+    }
+
+    #[test]
+    fn every_unfinished_submission_is_remembered() {
+        let uses = uses(&[1, 2, 2, 3]);
+        assert_eq!(uses.sequences, [1, 2, 3]);
+        assert_eq!(uses.newest(), Some(3));
+        assert_eq!(InFlightUses::default().newest(), None);
+    }
+
+    /// 途中の番号だけ、または新しい番号だけが終わった間は使用中のままで、全部が終わると空く。
+    #[test]
+    fn it_stays_in_use_until_every_submission_is_finished() {
+        let uses = uses(&[1, 2, 3]);
+        for unfinished in [1, 2, 3] {
+            assert!(uses.in_use(|s| s == unfinished));
+            let mut pending = PendingReleases::<char>::default();
+            assert_eq!(
+                hold_or_release('a', uses.clone(), |s| s == unfinished, &mut pending),
+                None
+            );
+            assert!(pending.take_finished(|s| s == unfinished).is_empty());
+            assert_eq!(pending.take_finished(|_| false), vec!['a']);
+        }
+        assert!(!uses.in_use(|_| false));
+    }
+
+    /// 投入の記録は前の番号を置き換えず足す。表に無い識別子は何も足さない。
+    #[test]
+    fn recording_a_submission_keeps_the_earlier_ones() {
+        let mut map = BTreeMap::from([(10, uses(&[1])), (11, InFlightUses::default())]);
+        record_uses(&mut map, [10, 11, 10, 99], |uses| uses, 2, |_| true);
+        assert_eq!(map[&10].sequences, [1, 2]);
+        assert_eq!(map[&11].sequences, [2]);
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn finished_submissions_are_forgotten_when_one_is_added() {
+        let mut uses = InFlightUses::default();
+        for sequence in 1..=1_000u64 {
+            uses.add(sequence, |s| s + 2 >= sequence);
+            assert!(uses.sequences.len() <= 3);
+        }
+        assert_eq!(uses.sequences, [998, 999, 1_000]);
+    }
+
+    #[test]
+    fn a_release_with_no_submission_is_asked_once() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut pending = PendingReleases::<char>::default();
+        pending.push(InFlightUses::default(), 'a');
+        assert!(
+            pending
+                .take_ready(|s, _| {
+                    asked.borrow_mut().push(s);
+                    false
+                })
+                .is_empty()
+        );
+        assert_eq!(*asked.borrow(), [0]);
+        assert_eq!(pending.take_ready(|_, _| true), vec!['a']);
+    }
+
+    /// 失敗した投入が使ったバッファは、後の投入が完了した後も使用中に数える。
+    #[test]
+    fn a_failed_submission_keeps_the_use_after_later_ones_finish() {
+        let mut subs = Submissions::<GroupState>::new();
+        for state in [GroupState::Failed, GroupState::Completed] {
+            subs.issue(|| Ok(state)).expect("issue");
+        }
+        let used = uses(&[1, 2]);
+        subs.reclaim(|state| *state);
+        assert!(!subs.is_unfinished(2));
+        assert!(used.in_use(|s| subs.is_unfinished(s)));
     }
 }
 
@@ -21604,6 +21899,7 @@ mod dispatch_record_tests {
                 grid: [4, 2, 1],
                 block: [32, 1, 1],
                 shared_mem_bytes: 192,
+                attributes: LaunchAttributes::new(),
             }
         );
         assert_eq!(
@@ -21901,6 +22197,7 @@ mod dispatch_record_tests {
             grid: [1, 1, 1],
             block: [1, 1, 1],
             shared_mem_bytes: 0,
+            attributes: LaunchAttributes::new(),
         };
         assert_invalid(
             plan_transfers(&[TransferRecord::Dispatch(stale)], table, GEN),

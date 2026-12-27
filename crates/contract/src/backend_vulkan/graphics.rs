@@ -1,8 +1,8 @@
 //! Vulkan の背後実装の描画の口（`GraphicsOps`）。feature `graphics` で有効になる。
 //!
 //! `Profile::Graphics` で作った device の `graphics()` が返す口で、描画先の作成と破棄と、描画パイプラインの作成（本体は
-//! `render_pipeline`）と、記録先の作成と `draw`・`draw_ex` の記録（本体は `render_encoder`）と、記録の投入（本体は `render_submit`）を行う。
-//! ほかの描画の操作と写しは、引数を見ずに `Unsupported` を返す。
+//! `render_pipeline`）と、記録先の作成と `draw`・`draw_ex` の記録（本体は `render_encoder`）と、記録の投入（本体は `render_submit`）と、描画先からバッファへの写しの記録（本体は `target_copy`）を行う。
+//! ほかの描画の操作は、引数を見ずに `Unsupported` を返す。
 //!
 //! 描画先は 2 次元・1 mip・1 層・1 サンプルの image と、それだけに結び付けた `DEVICE_LOCAL` のメモリと、全体を指す view の組。
 //! 表はバッファの表と同じ錠（`Buffers` の `targets`）の中に置き、`maxMemoryAllocationCount` の照らしはバッファの確保と同じ判定を使う。
@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use ash::vk;
-use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
     PipelineInput, SubmitToken,
@@ -125,6 +125,18 @@ impl TargetTable {
     pub(super) fn mark_submitted(&mut self, id: u64, sequence: u64) {
         if let Some(entry) = self.map.get_mut(&id) {
             entry.last_submission = Some(sequence);
+        }
+    }
+
+    /// 投入が描画先を読む前に、0 で埋めるか。表は変えない。色の描画先でなければ偽。
+    pub(super) fn needs_fill(
+        &mut self,
+        id: u64,
+        state_of: impl FnOnce(u64) -> CompletionState,
+    ) -> Result<bool, ContractError> {
+        match self.map.get_mut(&id).and_then(|e| e.contents.as_mut()) {
+            Some(contents) => contents.needs_fill(state_of),
+            None => Ok(false),
         }
     }
 
@@ -1143,14 +1155,18 @@ impl GraphicsOps for VulkanDevice {
         self.submit_render_encoder(&encoder, wait)
     }
 
+    /// 記録先に、色の描画先からバッファへの写しを積む。画素は `dst_offset` から、行の間を空けずに並ぶ。
+    ///
+    /// ロストの後は `DeviceLost`。契約の crate の単体試験のほかのビルドは、別の device の描画先なら `DeviceMismatch`、ほかは
+    /// `Unsupported`。単体試験のビルドの照らしの順は `target_copy::check_target_copy_record` のとおりで、拒否は記録先を変えない。
     fn copy_target_to_buffer(
         &self,
-        _encoder: &mut CommandEncoder,
-        _target: &RenderTargetHandle,
-        _dst: &BufferHandle,
-        _dst_offset: u64,
+        encoder: &mut CommandEncoder,
+        target: &RenderTargetHandle,
+        dst: &BufferHandle,
+        dst_offset: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("copy_target_to_buffer"))
+        self.record_target_copy(encoder, target, dst, dst_offset)
     }
 }
 

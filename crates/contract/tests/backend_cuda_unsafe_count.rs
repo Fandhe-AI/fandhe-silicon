@@ -13,7 +13,7 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_cuda.rs",
         source: include_str!("../src/backend_cuda.rs"),
         expected: UnsafeCounts {
-            block: 9,
+            block: 10,
             func: 1,
             ..UnsafeCounts::ZERO
         },
@@ -31,6 +31,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_cuda/cudac_defines_device_tests.rs",
         source: include_str!("../src/backend_cuda/cudac_defines_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/encoder_handoff_device_tests.rs",
+        source: include_str!("../src/backend_cuda/encoder_handoff_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
