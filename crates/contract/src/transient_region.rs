@@ -194,10 +194,6 @@ impl<H> TransientRegions<H> {
     }
 
     /// 空の領域の全長の和。空きに戻っていない場所（二度と渡さない場所を含む）のある領域は数えない。
-    #[cfg_attr(
-        not(all(feature = "backend-metal", target_os = "macos")),
-        allow(dead_code)
-    )]
     pub(crate) fn empty_bytes(&self) -> u64 {
         self.regions
             .iter()
@@ -206,10 +202,6 @@ impl<H> TransientRegions<H> {
     }
 
     /// 空の領域を 1 つ一覧から外し、番号と一緒に返す（呼び出し側が錠の外で手放す）。無ければ `None`。
-    #[cfg_attr(
-        not(all(feature = "backend-metal", target_os = "macos")),
-        allow(dead_code)
-    )]
     pub(crate) fn take_empty(&mut self) -> Option<(u64, H)> {
         let index = self.regions.iter().position(|r| r.held == 0)?;
         let region = self.regions.remove(index);
