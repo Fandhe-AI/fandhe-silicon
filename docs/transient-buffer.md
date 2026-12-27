@@ -67,7 +67,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 ## 試験
 
-`Unsupported` の返しを確かめる試験は、Vulkan（device が要る）と GL（模擬の `every_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
+`Unsupported` の返しを確かめる試験は、Vulkan（device が要る）と GL（模擬の `every_other_operation_is_unsupported_and_calls_no_gl_function`。`crates/contract/src/backend_gl/device.rs`）にある。
 
 | 試験 | 所在 |
 | ---- | ---- |
