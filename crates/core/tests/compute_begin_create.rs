@@ -69,7 +69,7 @@ impl __BackendBuildJob for Job {
     fn discard(&mut self, _: PipelineHandle) {}
 }
 
-/// 必須の 3 つだけを実装した device。2 つの method は既定の本体のまま。
+/// 必須の 4 つだけを実装した device。2 つの method は既定の本体のまま。
 struct Minimal(State);
 
 impl ComputeOps for Minimal {
@@ -92,6 +92,13 @@ impl ComputeOps for Minimal {
         _: &[ThreadgroupMemory],
     ) -> Result<PipelineExtensionValues, ContractError> {
         Ok(PipelineExtensionValues::new())
+    }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
     }
 }
 
@@ -121,6 +128,13 @@ impl ComputeOps for Overriding {
         _: &[ThreadgroupMemory],
     ) -> Result<PipelineExtensionValues, ContractError> {
         Ok(PipelineExtensionValues::new())
+    }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
     }
 
     fn begin_create_pipeline(

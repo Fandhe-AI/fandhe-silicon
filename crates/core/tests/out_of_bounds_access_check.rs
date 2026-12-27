@@ -82,6 +82,16 @@ impl ComputeOps for DevCompute {
         })
     }
 
+    fn pipeline_max_threads(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
+    }
+
     fn create_pipeline(
         &self,
         _input: PipelineInput<'_>,
@@ -127,6 +137,16 @@ impl ComputeOps for PlainCompute {
     > {
         Err(fandhe_silicon_core::error::ContractError::Unsupported {
             op: "compute_pipeline_extension_values",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
+    }
+
+    fn pipeline_max_threads(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "pipeline_max_threads",
             backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
         })
     }

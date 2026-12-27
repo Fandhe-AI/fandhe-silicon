@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resource_report_cases::{self as cases, Probe};
+use fandhe_silicon_core::memory::{HeapKinds, MemoryValue};
 
 /// 試験の device の確保の上限。
 const LIMIT: u64 = 1 << 20;
@@ -126,4 +127,31 @@ fn a_lost_device_keeps_only_its_own_amounts() {
             Ok(())
         );
     });
+}
+
+/// heap の値は下位の値のままで、使用量は確保した分を下回らない。確保の上限・予算・使用量の上限は別の欄。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_heap_is_read_from_the_device() {
+    let device = new_device();
+    let kept = device.allocate(LIMIT, cases::usage()).expect("allocate");
+    let report = device.memory_report();
+    let [heap] = report.heaps() else {
+        panic!("expected one heap: {report:?}");
+    };
+    println!("metal_heap={heap:?}");
+    let budget = device.device.recommendedMaxWorkingSetSize();
+    assert_eq!(heap.budget(), MemoryValue::Bytes(budget));
+    assert!(heap.usage().bytes().expect("usage") >= LIMIT);
+    assert!(heap.kinds().contains(HeapKinds::DEVICE_LOCAL));
+    let unified = device.device.hasUnifiedMemory();
+    assert_eq!(heap.kinds().contains(HeapKinds::HOST_VISIBLE), unified);
+    let physical = NSProcessInfo::processInfo().physicalMemory();
+    let size = unified.then_some(physical);
+    assert_eq!(heap.size().bytes(), size);
+    assert_eq!(report.total_budget(), heap.budget());
+    assert_eq!(report.max_buffer_bytes(), LIMIT);
+    assert_ne!(budget, LIMIT);
+    assert_eq!(report.held().limit(), None);
+    device.free(kept);
 }

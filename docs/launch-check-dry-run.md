@@ -50,6 +50,24 @@
 - `ComputeOps` に `ComputePipelineOptions` を受ける操作は無く、`CommandQueue` に `DispatchOptions` を受ける操作は無い。
 - `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。背後実装からは呼ばれていない。
 
+## スレッドの総数を渡す dispatch と、最大のスレッド数の問合せ
+
+| 操作 | 場所 | 本体 |
+| ---- | ---- | ---- |
+| `CommandQueue::dispatch_threads_ex` | `crates/core/src/execution/submit.rs` | `dispatch_ex` と同じ並びで、`dispatch_dims` の所にスレッドの総数を取る。既定の本体は引数を読まずに `UnsupportedExtensionDefault { op: "dispatch_threads_ex" }` |
+| `ComputeOps::pipeline_max_threads` | `crates/core/src/execution/compute.rs` | パイプラインを受け、1 グループの最大のスレッド数（`u32`）を返す。既定の本体は無い |
+
+| 実装 | `dispatch_threads_ex` | `pipeline_max_threads` |
+| ---- | --------------------- | ---------------------- |
+| Metal・Vulkan・CUDA | 上書きしない | ロストの後は `DeviceLost`、それ以外は引数を読まずに `Unsupported` |
+| GL | 上書きしない | `Device::compute()` が `None` |
+| `StubDevice` | 上書きしない | `Unsupported` |
+| `ScopedDevice` | 中へそのまま渡し、失敗を範囲へ 1 回写す | 同じ。中の口が無くなれば `Unsupported` |
+| `ValidationLayer` | 束縛の各バッファの用途（`STORAGE`）を照らしてから中へ渡す | 中の `ComputeOps` をそのまま返す |
+| `CallProbe`（`crates/contract` の試験用） | 中へ渡し、1 件控える | 中の `ComputeOps` をそのまま返す |
+
+記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` は、どちらも拒まない。
+
 ## 外の crate からの試験
 
 どれも公開のパスだけを使う。
@@ -83,6 +101,17 @@
 | `dispatch_options_add_nothing_by_default` | 既定の指定は何も添えず、`new` の時刻の指定は両方の添字が無い |
 | `timestamp_writes_are_checked_for_every_pair` | 3 つの種類・個数 0〜4・添字の有無と 0〜5 の全部の組の、通る・断ると断る理由 |
 | `timestamp_writes_are_checked_in_order` | 複数の外れがあるときに返す 1 件 |
+
+2 つの操作の試験:
+
+| 試験 | 場所 | 確かめること |
+| ---- | ---- | ------------ |
+| `dispatch_threads_ex_is_refused_without_calling_dispatch_ex` | `crates/core/tests/dispatch_default_impl.rs` | 既定の本体は総数に依らず断り、`dispatch_ex` を呼ばない |
+| `compute_threads_operations_are_refused` | `crates/core/tests/stub_device_dispatch_checked.rs` | 試験用の device の返し |
+| `a_thread_grid_passes_through_the_wrapper_unchanged` | `crates/core/tests/scoped_device_forward.rs` | 総数とグループの大きさが変わらずに中へ届く |
+| `a_thread_grid_passes_through_the_layer_unchanged` | `crates/core/tests/validation_layer_forward.rs` | 同じ（検証の層） |
+| `a_thread_grid_and_the_maximum_are_written_under_their_own_names` | `crates/core/tests/device_trace_ops.rs` | 記録の行の全文 |
+| `metal_refuses_both_operations`・`vulkan_refuses_both_operations`・`cuda_refuses_both_operations` | `crates/contract/tests/compute_threads_without_support.rs` | 背後実装の返し。device が要るので `#[ignore]` |
 
 ## 確かめ方
 

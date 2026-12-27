@@ -1,6 +1,6 @@
 //! `ComputeOps` の必須のメソッドの形を、公開のパスだけで確かめる（TASK-2041 のポインタ）。
 //!
-//! 必須の 3 つだけを実装した型が trait を満たすこと、2 つの問合せの署名、問合せの返す値が
+//! 必須の 4 つだけを実装した型が trait を満たすこと、3 つの問合せの署名、問合せの返す値が
 //! 既定の本体を持つメソッドの返しを変えないこと、rustdoc の `compile_fail,E0046` の例の形を固定する。
 
 use std::cell::Cell;
@@ -14,7 +14,7 @@ use fandhe_silicon_core::execution::{
     BindingLayout, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
 };
 
-/// 必須の 3 つだけを実装し、決めた値を返して呼ばれた回数を数える。
+/// 必須の 4 つだけを実装し、決めた値を返して呼ばれた回数を数える。
 struct RequiredOnly {
     device: ComputeExtensionValues,
     pipeline: Result<PipelineExtensionValues, ContractError>,
@@ -60,6 +60,11 @@ impl ComputeOps for RequiredOnly {
         self.queries.set(self.queries.get() + 1);
         self.pipeline.clone()
     }
+
+    fn pipeline_max_threads(&self, _pipeline: &PipelineHandle) -> Result<u32, ContractError> {
+        self.queries.set(self.queries.get() + 1);
+        Ok(640)
+    }
 }
 
 fn unsupported() -> ContractError {
@@ -104,7 +109,8 @@ fn required_methods_alone_satisfy_the_trait_and_are_callable_as_dyn() {
         .expect("values");
     assert_eq!(v.max_cluster_size(), Some(8));
     assert_eq!(v.max_cooperative_groups(), None);
-    assert_eq!((ops.creates.get(), ops.queries.get()), (1, 2));
+    assert_eq!(d.pipeline_max_threads(&p), Ok(640));
+    assert_eq!((ops.creates.get(), ops.queries.get()), (1, 3));
 
     let none = without_values();
     let d: &dyn ComputeOps = &none;
@@ -122,11 +128,13 @@ type PipelineQuery = fn(
     [u32; 3],
     &[ThreadgroupMemory],
 ) -> Result<PipelineExtensionValues, ContractError>;
+type MaxThreadsQuery = fn(&RequiredOnly, &PipelineHandle) -> Result<u32, ContractError>;
 
 #[test]
 fn query_signatures_are_pinned() {
     let _device: DeviceQuery = <RequiredOnly as ComputeOps>::compute_extension_values;
     let _pipeline: PipelineQuery = <RequiredOnly as ComputeOps>::compute_pipeline_extension_values;
+    let _max: MaxThreadsQuery = <RequiredOnly as ComputeOps>::pipeline_max_threads;
 }
 
 #[test]
@@ -247,6 +255,7 @@ fn each_e0046_example_lacks_exactly_one_required_method() {
             "create_pipeline",
             "compute_extension_values",
             "compute_pipeline_extension_values",
+            "pipeline_max_threads",
         ])
     );
 

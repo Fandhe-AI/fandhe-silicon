@@ -161,3 +161,36 @@ fn stub_queue_c4_uses_handle_size() {
     let declared = [spec(0, DType::F32, &[4])];
     assert_invalid_prefix(run(d.queue(), &bindings, &declared), "C4:");
 }
+
+/// 総スレッド数の dispatch は既定の本体の返し、最大のスレッド数の問合せは device の背後実装を載せた返し（TASK-2040）。
+#[test]
+fn compute_threads_operations_are_refused() {
+    for backend in BACKENDS {
+        let d = device_for(backend);
+        let pipeline = PipelineHandle::__backend_new(1, 1);
+        let q = d.queue();
+        assert_eq!(
+            q.dispatch_threads_ex(
+                &mut q.create_encoder(),
+                &pipeline,
+                &[],
+                &[],
+                [7, 1, 1],
+                [4, 1, 1],
+                &[],
+            ),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_threads_ex"
+            })
+        );
+        assert_eq!(
+            d.compute()
+                .expect("compute")
+                .pipeline_max_threads(&pipeline),
+            Err(ContractError::Unsupported {
+                op: "pipeline_max_threads",
+                backend,
+            })
+        );
+    }
+}

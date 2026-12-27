@@ -70,6 +70,18 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 
 命令の下限の出どころは PTX ISA の各命令の節（`barrier.cluster`・`clusterlaunchcontrol`）の対象のアーキテクチャの行。
 
+## CUDA の非同期の命令の鍵（TASK-2067）
+
+| 鍵 | 使える下限（compute capability） | 出どころ（PTX ISA の節） |
+| -- | -------------------------------- | ------------------------ |
+| `cap:ASYNC_MEMORY_BARRIER` | 8.0 | `mbarrier.init`・`mbarrier.arrive` |
+| `cap:ASYNC_MEMORY_COPY` | 9.0 | `cp.async.bulk` |
+| `cap:ASYNC_MEMORY_CLUSTER_STORE` | 9.0 | `st.async` |
+
+- 下限以上なら `S2`（`RuntimeApi`）、低ければ `Unsupported`（`NotSupported`・`RuntimeApi`）
+- 命令はカーネルの中身に書く。操作の引数は持たない
+- `cap:ASYNC_MEMORY_BULK_COPY` と `cap:ASYNC_MEMORY_MULTICAST` は行を持たず、`Unsupported`（`UnknownFeature`）
+
 ## 確かめ方
 
 ```sh

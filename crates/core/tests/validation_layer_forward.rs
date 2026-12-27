@@ -401,6 +401,28 @@ fn launch_attributes_pass_through_the_layer_unchanged() {
     assert_eq!(*args.borrow(), [2, 3, 5, 7, 11, 13, 17, 19, 23, 1]);
 }
 
+/// スレッドの総数とグループの大きさは、層を通しても変わらずに中へ届く。
+#[test]
+fn a_thread_grid_passes_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    device
+        .queue()
+        .dispatch_threads_ex(
+            &mut CommandEncoder::__backend_new(1, None),
+            &PipelineHandle::__backend_new(3, 9),
+            &[],
+            &[],
+            [1001, 3, 5],
+            [7, 11, 13],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(*ops.borrow(), ["dispatch_threads_ex"]);
+    assert_eq!(*args.borrow(), [1001, 3, 5, 7, 11, 13]);
+}
+
 /// 束縛の組の番号・組・動的なオフセットは、値も順も変わらずに中へ届く。
 #[cfg(feature = "graphics")]
 #[test]
@@ -473,7 +495,7 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 20] = [
+    const OTHER_PORTS: [&str; 21] = [
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
@@ -487,6 +509,7 @@ fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
         "begin_create_pipeline",
         "pipeline_compile_info",
         "pipeline_occupancy",
+        "pipeline_max_threads",
         "create_texture",
         "create_sampler",
         "create_query_set",

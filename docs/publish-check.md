@@ -1,0 +1,118 @@
+# crate を公開する前に流す照合（TASK-1519）の所在と使い方
+
+crate を公開する前に流す照合のスクリプト `scripts/publish-check.sh` の使い方と、回帰テストで確かめている振る舞いを書く。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1519。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 照合 | `scripts/publish-check.sh <サブコマンド>`（bash + `python3 -I`、Python 3.8 以上の標準ライブラリのみ）。引数が要るので make ターゲットは持たない | `scripts/publish-check.sh` |
+| 回帰テスト | `scripts/test-publish-check.sh`。入口は `make test-publish-check`。一時ディレクトリの git のリポジトリと合成の文書だけで動き、ネットワークと `docs/spec` の取得は要らない（bash + python3 + cargo + git） | `scripts/test-publish-check.sh` |
+| 秘密情報の型 | `scripts/hooks/secret-scan.sh --files <path>...` の判定を使う。型の定義は `secret-scan.sh` の 1 か所だけ | `make test-hooks` の `secret-scan --files:` の行 |
+| 語と IPv4・UUID の形 | `scripts/metal-session.sh scan` の判定を使う（[metal-run-procedure](metal-run-procedure.md)） | `make test-metal-session` |
+
+どのサブコマンドも照らすだけで、公開・tag の作成・ネットワークの利用・ファイルの変更はしない。
+
+終了コードは共通:
+
+| コード | 意味 |
+| ------ | ---- |
+| 0 | 当たりなし |
+| 1 | 当たりあり |
+| 2 | 誤用・前提の不足・読み切れない入力・想定外の失敗（成功扱いにしない。`ok:` と `record:` は出さない） |
+
+## 出す中身と公開する側の文書を照らす（`text`）
+
+```bash
+scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の作業ツリー>]
+```
+
+- `--words`: 出してはならない語の一覧。書式と置き場の決まりは `scripts/metal-session.sh scan` と同じで、1 行に「語 TAB 印」、git の作業ツリーの外に置く
+- `--spec`: 省くと `docs/spec`。取得していなければ 2
+
+照らすもの:
+
+| 対象 | 中身 |
+| ---- | ---- |
+| 製品の 4 crate の package | `cargo package --list` が挙げるファイル（ソース・試験・`Cargo.toml` など）。cargo が作る `Cargo.toml`・`Cargo.lock` は、元になるリポジトリの根の同じ名前のファイルを見る。`.cargo_vcs_info.json` は見ない |
+| 公開する側の文書 | `docs/contract/` の下の全部の `.md`（隠しファイル・隠しディレクトリを含み、拡張子の大文字小文字は問わない）、リポジトリの根の `README.md`、在れば根の `CHANGELOG.md` |
+| ファイルの名前 | 上の 2 つのファイルの、リポジトリの根からの相対パス。`words`・`shapes`・`secrets` で照らし、出力では `file=(names)` と出る |
+
+作業ツリーに変更か追跡外のファイルがあれば 2 で止まる（submodule の差は見ない）。照らしたのがどのコミットかは `record:` の行に出る。
+
+次も 2 で止まる（照らしたものとコミットの中身が食い違うか、読み切れないため）:
+
+- 照らし終えたときに、始めとコミットが違うか、作業ツリーに変更か追跡外のファイルがある
+- index に `assume-unchanged`・`skip-worktree` の付いたファイルがある
+- 照らすファイルがシンボリックリンクを通る、または `docs/contract/`・spec の `04-behavior/` にディレクトリへのリンクがある
+- 照らすファイルか spec の文書が UTF-8 でない、または NUL を含む
+- git の追跡するファイルか照らすファイルの名前に改行がある
+
+種類:
+
+| 種類 | 当たるもの |
+| ---- | ---------- |
+| `words` | 語の一覧の語。固定の文字列で、大文字小文字を区別する |
+| `shapes` | IPv4・IPv6 のアドレスと UUID の形、ホームのパスの形（`/home/<名前>`・`/Users/<名前>`・`\Users\<名前>`。名前は非 ASCII の字も含む）。0〜255 の数が 4 つドットでつながっていれば、節の番号や版の番号でも IPv4 として当たる。IPv6 の当て方は下の節 |
+| `secrets` | 秘密情報の型（pre-commit の検査と同じ） |
+| `spec` | private spec の `04-behavior/*.md`・`05-tasks*.md` の行との、漢字・仮名の 60 字以上の一致。間の記号・英数字・空白と、対象の側の行の折り返しは見ない |
+
+出力は、種類とファイルごとの件数と行番号（先頭の 20 行まで）で、当たった値は出さない。例:
+
+```text
+finding: kind=shapes file=crates/core/src/lib.rs count=1 lines=12
+record: commit=<コミット> files=981 words=0 shapes=1 secrets=0 spec=0
+```
+
+- 当たりを外す指定・一覧・印は持たない。当たったら、対象の側の字句を直して流し直す
+- 名前に当たりのあるファイルは、中身の当たりの行でも名前を出さず `file=(withheld-<番号>)` と出す（番号は `file=(names)` の行番号）
+- 拾わないもの: 一覧に無い語、行をまたぐ語、60 字に満たない写し、言い換え、英語の文の写し。符号化した形（`%3A` でつないだアドレス、`\u0041` のように字を番号で書いた語など）と全角の字で書いた値。IPv6 の拾わない形は下の節。人のレビュー（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）の代わりにはならない
+- リポジトリのほかの文書（`docs/` の直下など）は、package にも公開する側の文書にも入らないので見ない
+
+### IPv6 の当て方
+
+16 進数・`:`・`.` の並びのうち、両隣が英数字と下線でなく IPv6 として読める部分があれば当てる（1 つの並びは 1 件）。
+元の行に加え、次を空白にした行も照らすので、これらの直後・直前の形も当たる: `\` と 1 字のエスケープ、数値のエスケープ、
+ANSI の色指定、`%` と 2 桁の 16 進、語の端の下線。
+
+| 形 | 扱い |
+| -- | ---- |
+| 単独の `:` の区切りを持つ、または数字で始まる組を持つ（`2001:db8::1`・`fe80::1`） | 前後がほかの区切りでも当てる（`label:` の直後、`:::` が続く形など） |
+| どちらも持たない（`fe80::`・`fd00::`） | 数字を含み、直前が `::` でなく、直後に `::` とパス（識別子・`<`・`{`・`*`・`(`）が続かないときだけ当てる |
+
+拾わない形:
+
+- `::` だけの形と、数字を含まない形のうち単独の `:` を持たないもの（`dead::beef` など）
+- 英数字が直接付く形と、語の中の下線でつながる形（`IPfe80::1`・`IP_fe80::1` など。語の端の下線は空白にして照らすので当たる）
+
+Rust のパスでも、16 進の字と数字だけの区切りが上の表に当たれば当たる（`use a32::{…}` の `a32::` など。`u32::` は 16 進でない字を含むので当たらない）。
+
+## 振る舞いとテストの対応
+
+テストは `make test-publish-check` の行の名前（`scripts/test-publish-check.sh`）。
+
+| 振る舞い | テスト |
+| -------- | ------ |
+| 当たりが無ければ 0 | `text: clean` |
+| 語は、package のソース・試験・manifest と公開する側の文書で当たり、ほかの文書は見ない | `words: …` の行 |
+| アドレス・ホームのパス・UUID の形で当たり、Rust のパス・時刻・3 つ組の版では当たらない | `shapes: …` の行 |
+| IPv6 の形は、前後の文脈（ラベル・エスケープ・区切り）によらず当たる | `shapes: IPv6 forms in every context`（形 × 前 × 後ろの総当たり） |
+| 隠しファイル・ファイルの名前・spec の隠しディレクトリも照らし、当たりのある名前は出さない | `collect: …` の行 |
+| リンク・NUL・index の印のあるファイルは 2 | `collect: …`・`a file with NUL` の行 |
+| 秘密情報の型で当たる | `secrets: token` |
+| spec の行の写しは、コメントで折り返しても当たる。1 字短い写しと、型や関数の名前の並びでは当たらない | `spec: …` の行 |
+| 種類ごとに分けて数え、値を出さない | `all kinds are counted separately`・各行の値が出ないことの確かめ |
+| 語の一覧・spec・package・文書を読み切れないとき、作業ツリーに変更があるときは 2 | `words file …`・`spec without …`・`changed work tree` などの行 |
+| 照らす間にコミットか作業ツリーが変わったときは 2 | `a commit made during the check`・`a work tree changed during the check` |
+| 誤用は 2 | `no subcommand`・`text with an unknown option` などの行 |
+
+## 確かめ方
+
+```bash
+make test-publish-check
+make test-hooks
+make check
+```
+
+`make test-publish-check` の最後の行は `passed=<件数> failed=0` の形になる。

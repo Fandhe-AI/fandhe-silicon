@@ -45,7 +45,7 @@ device に触らない試験:
 | `backend_vulkan::render_submit::tests` の `a_missing_free_set_maps_to_the_capacity_of_submit_render` | セットが取れないときの値の写し（上の表の 10 行目の値。値の写しだけを見る） |
 | `crates/contract/tests/backend_vulkan_render_pipeline_gate.rs` の `render_submission_gate_precedes_every_lookup` | 門が、記録先の照らし・表の引き・投入より前にあること。投入へ進む所が 1 か所だけであること |
 
-device の要る試験（`backend_vulkan::render_submit::device_tests`。画素は読まない）:
+device の要る試験（`backend_vulkan::render_submit::device_tests`。画素は読まない。画素は [vulkan-target-copy.md](vulkan-target-copy.md) の試験が写しで読む）:
 
 | 試験 | 確かめること |
 | ---- | ------------ |

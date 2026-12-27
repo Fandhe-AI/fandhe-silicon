@@ -406,6 +406,29 @@ impl CommandQueue for ValidationLayer {
         })
     }
 
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_threads_ex", storage_items(bindings), |d| {
+            d.queue().dispatch_threads_ex(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                threads_per_grid,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        })
+    }
+
     fn dispatch_prechecked(
         &self,
         encoder: &mut CommandEncoder,

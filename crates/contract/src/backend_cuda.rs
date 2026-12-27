@@ -8843,6 +8843,18 @@ impl ComputeOps for CudaDevice {
         self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)
     }
 
+    /// 最大のスレッド数を返す口は無い。ロストの照らしの後、引数を読まずに `Unsupported` を返す。
+    fn pipeline_max_threads(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+        self.check_not_lost()?;
+        Err(fandhe_silicon_core::error::ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: BACKEND,
+        })
+    }
+
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
     ///
     /// - 照らす順: ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。

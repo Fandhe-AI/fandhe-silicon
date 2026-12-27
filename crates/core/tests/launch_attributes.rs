@@ -376,6 +376,13 @@ impl ComputeOps for Plain {
     ) -> Result<PipelineExtensionValues, ContractError> {
         Ok(PipelineExtensionValues::new())
     }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
+        })
+    }
 }
 
 /// 既定の本体は、空の組だけを `dispatch_ex` へ引数を変えずに渡し、結果をそのまま返す。
