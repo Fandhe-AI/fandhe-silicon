@@ -302,6 +302,7 @@ dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indi
 - 照らす順は、スレッド数、共有メモリ、定数、束縛（番号の昇順に offset、長さ）。
 - 型の大きさと整列が求められないバッファを使う WGSL は、作る操作が変換の前に `ArtifactRejected { kind: "wgsl-translate" }` で断る。
 - 照らしは、WGSL がバッファとして使わない番号に渡した物にも掛かる。照らしを通ったその番号のバッファと定数は encoder に設定しない（`record_arguments`・`passed_bindings`）。バッファは記録に残り（`RecordedBinding` の `passed` が `false`）、投入の前の解放の照らしと、投入の完了までの使用中の数えに入る。
+- 変換した MSL が長さの列を受けるなら、`record_arguments` が束縛から計算した列を定数の最後に足す（[metal-wgsl-input](./metal-wgsl-input.md)）。
 - 照らす番号・大きさ・整列・スレッド数は、パイプラインの表の項目が `WgslDispatch` として持つ。WGSL でない入力から作った項目は持たず、この照らしを通らない。
 
 | 足した試験 | 置き場 | device |

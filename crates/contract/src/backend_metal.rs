@@ -1807,6 +1807,8 @@ fn accept_compute_request<'a, C: Capabilities + ?Sized>(
 struct TranslatedMsl {
     source: String,
     entry_point: String,
+    /// バッファの長さの列を受ける引数の番号。受けない MSL は `None`。
+    lengths: Option<u32>,
 }
 
 impl TranslatedMsl {
@@ -1827,7 +1829,8 @@ type WgslToMsl = fn(&ValidatedCompute) -> Result<TranslatedMsl, &'static str>;
 
 /// WGSL を検証して MSL にする。device にも Metal の API にも触らない。
 /// 順は、検証（定数は空）、バッファの型の大きさと整列の読み出し、変換で、失敗した段で止める。`slots` の重複は呼び出し側が先に照らす。
-/// 検証の失敗は検証の値のまま、大きさと整列が無い型と変換の失敗は `kind: "wgsl-translate"`。
+/// 検証の失敗は検証の値のまま、大きさと整列が無い型、変換の失敗、バッファが無いか、バッファか列の番号が 30 を超えるか、列の番号がバッファの番号と重なる
+/// 長さの列は `kind: "wgsl-translate"`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_wgsl<C: Capabilities + ?Sized>(
     translate: WgslToMsl,
@@ -1859,12 +1862,24 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
                 align: u64::from(layout.align),
             })
         })
-        .collect::<Option<_>>()
+        .collect::<Option<Box<[WgslBuffer]>>>()
         .ok_or_else(|| rejected("a storage buffer type has no host-visible layout"))?;
     let msl = translate(&validated).map_err(rejected)?;
+    if msl.lengths.is_some_and(|index| {
+        buffers.is_empty()
+            || index > MAX_DISPATCH_SLOT
+            || buffers
+                .iter()
+                .any(|b| b.slot > MAX_DISPATCH_SLOT || b.slot == index)
+    }) {
+        return Err(rejected(
+            "the index of the buffer length argument is not valid",
+        ));
+    }
     let wgsl = WgslDispatch {
         workgroup_size: validated.workgroup_size(),
         buffers,
+        lengths: msl.lengths,
     };
     Ok((msl, wgsl))
 }
@@ -1877,6 +1892,8 @@ struct WgslDispatch {
     workgroup_size: [u32; 3],
     /// 入口点から届くバッファ（番号の昇順）。
     buffers: Box<[WgslBuffer]>,
+    /// バッファの長さの列を渡す引数の番号。0〜30 で、`buffers` の番号と重ならない。`Some` なら、`buffers` は空でなく、番号は全部 30 以下。
+    lengths: Option<u32>,
 }
 
 /// WGSL の入口点から届くバッファ 1 つの番号と、型の最小の大きさ・整列（バイト）。
@@ -1942,14 +1959,41 @@ fn is_passed(wgsl: Option<&WgslDispatch>, slot: u32) -> bool {
     wgsl.is_none_or(|wgsl| wgsl.buffers.iter().any(|b| b.slot == slot))
 }
 
+/// WGSL のバッファの、束縛した範囲のバイト数（バッファの長さ − offset）を、番号の昇順に 8 バイトずつ並べる。
+/// 利用者の値は使わない。束縛が無いか offset が長さを超えれば `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn wgsl_buffer_lengths(
+    args: &[BindingArg],
+    buffers: &[WgslBuffer],
+) -> Result<Vec<u8>, ContractError> {
+    let mut lengths = Vec::with_capacity(buffers.len().saturating_mul(8));
+    for buffer in buffers {
+        let length = args
+            .iter()
+            .find(|arg| arg.slot == buffer.slot)
+            .and_then(|arg| arg.buffer_len.checked_sub(arg.offset))
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(format!(
+                    "binding slot {} has no length to pass",
+                    buffer.slot
+                ))
+            })?;
+        lengths.extend_from_slice(&length.to_le_bytes());
+    }
+    Ok(lengths)
+}
+
 /// `MetalDevice::record_dispatch` が、照らしを通った束縛と定数を記録の形にする。並びは変えない。
 /// カーネルに渡さない束縛は `passed` を `false` にして残し、渡さない定数は記録しない。
+/// WGSL から作ったパイプラインが長さの列を受けるなら、`args`（`bindings` の番号・offset・バッファの長さ）から作った列を、
+/// 定数の最後に足す。その番号は WGSL のバッファの番号ではないので、利用者が渡した物は上の規則で残らない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn record_arguments(
     bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+    args: &[BindingArg],
     consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
     wgsl: Option<&WgslDispatch>,
-) -> (Vec<RecordedBinding>, Vec<(u32, Vec<u8>)>) {
+) -> Result<RecordedArguments, ContractError> {
     let bindings = bindings
         .iter()
         .map(|binding| RecordedBinding {
@@ -1960,13 +2004,19 @@ fn record_arguments(
             passed: is_passed(wgsl, binding.slot),
         })
         .collect();
-    let constants = consts
+    let mut constants: Vec<_> = consts
         .iter()
         .filter(|constant| is_passed(wgsl, constant.slot))
         .map(|constant| (constant.slot, constant.bytes.to_vec()))
         .collect();
-    (bindings, constants)
+    if let Some((wgsl, index)) = wgsl.and_then(|wgsl| Some((wgsl, wgsl.lengths?))) {
+        constants.push((index, wgsl_buffer_lengths(args, &wgsl.buffers)?));
+    }
+    Ok((bindings, constants))
 }
+
+/// 記録する束縛の並びと、encoder に値で渡す（番号、バイト列）の並び。
+type RecordedArguments = (Vec<RecordedBinding>, Vec<(u32, Vec<u8>)>);
 
 /// 記録した束縛を並びの順に全部 `find` で引き、encoder に設定する物だけを（バッファ、offset、slot）で返す。
 /// 引けない束縛は、設定しない物でも slot を載せた `InvalidArgument`。
@@ -2001,6 +2051,18 @@ fn declared_for_kernel<'a>(
         .filter(|spec| is_passed(wgsl, spec.slot))
         .copied()
         .collect()
+}
+
+/// 宣言と比べる reflection。WGSL から作ったパイプラインなら、基盤が渡す長さの列の引数を除く。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn reflection_without_lengths(
+    mut reflection: PipelineReflection,
+    wgsl: Option<&WgslDispatch>,
+) -> PipelineReflection {
+    if let Some(index) = wgsl.and_then(|wgsl| wgsl.lengths) {
+        reflection.buffers.retain(|buffer| buffer.slot != index);
+    }
+    reflection
 }
 
 /// WGSL から作った MSL の拒否（`msl`・`binary-archive`・`compute-pipeline`）の理由に前置きを付ける。ほかは変えない。
@@ -22076,8 +22138,9 @@ mod imp {
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
         compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
         finish_all, group_state_of, needs_specialization, observe_buffer, passed_bindings,
-        precheck_submit, precheck_submit_many, prepare_constants, record_arguments, register_table,
-        remove_issued, retire, split_record_segments, take_next,
+        precheck_submit, precheck_submit_many, prepare_constants, record_arguments,
+        reflection_without_lengths, register_table, remove_issued, retire, split_record_segments,
+        take_next,
     };
     use super::{
         CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
@@ -25315,6 +25378,8 @@ mod imp {
             // SAFETY: `setBytes_length_atIndex` に渡す `pointer` は、長さ 1〜4096 の `Vec<u8>` の先頭で、
             // 呼び出しの間は `constants` が借用しているので生きている。長さは `bytes.len()` と同じで、
             // 記録の時点で 1〜4096 であることを確かめた。`index` は記録の時点で 0〜30 であることを確かめた。
+            // WGSL から作ったパイプラインに基盤が足すバッファの長さの列では、長さは 1〜30 個のバッファの 8 バイトずつ、`index` は 0〜30。
+            // どちらも `translate_wgsl` が、バッファがあることと、バッファの番号と列の番号が全部 30 以下で互いに違うことを確かめた。
             // 描画先からの写しでは、長さは定数の 16、`index` は定数の 2。
             // 値は呼び出しの中でコピーされるので、戻った後にポインタは使われない。
             unsafe { encoder.setBytes_length_atIndex(pointer, bytes.len(), *index) };
@@ -28005,7 +28070,8 @@ mod imp {
         /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
         /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
-        /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。
+        /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。変換した MSL がバッファの長さの列を受けるなら、
+        /// 投入ごとに束縛から計算した列を定数の最後に足す。
         #[allow(clippy::too_many_arguments)]
         fn record_dispatch(
             &self,
@@ -28132,7 +28198,8 @@ mod imp {
                 }
             }
 
-            let (recorded, constants) = record_arguments(bindings, consts, wgsl.as_deref());
+            let (recorded, constants) =
+                record_arguments(bindings, args.bindings, consts, wgsl.as_deref())?;
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
                 bindings: recorded,
@@ -28808,7 +28875,7 @@ mod imp {
                     let (state, reflection) = self.reflect_function(&function)?;
                     check_reflected_operands(
                         &declared_for_kernel(declared, wgsl.as_ref()),
-                        &reflection,
+                        &reflection_without_lengths(reflection, wgsl.as_ref()),
                     )?;
                     self.register_pipeline(state, &function, layout, wgsl)
                 },
@@ -32816,6 +32883,7 @@ mod imp {
                 Ok(TranslatedMsl {
                     source: "kernel".to_string(),
                     entry_point: "k".to_string(),
+                    lengths: None,
                 })
             }
 
@@ -32971,6 +33039,7 @@ mod imp {
                 Ok(TranslatedMsl {
                     source: MSL.to_string(),
                     entry_point: "k".to_string(),
+                    lengths: None,
                 })
             }
 
@@ -32982,6 +33051,7 @@ mod imp {
                         kernel void renamed(device uint* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] += 5 + i; }\n"
                         .to_string(),
                     entry_point: "renamed".to_string(),
+                    lengths: None,
                 })
             }
 
@@ -59443,6 +59513,7 @@ mod wgsl_input_tests {
         Ok(TranslatedMsl {
             source: "translated source".to_string(),
             entry_point: "renamed".to_string(),
+            lengths: None,
         })
     }
 
@@ -59640,6 +59711,7 @@ mod wgsl_input_tests {
                         align: 16,
                     },
                 ]),
+                lengths: None,
             })
         );
         let msl = PipelineInput::Msl {
@@ -59697,8 +59769,13 @@ mod wgsl_input_tests {
             .map(|(slot, buffer)| Binding::new(slot, buffer, u64::from(slot) * 16))
             .collect::<Vec<_>>();
         let constants = [ConstantBinding::new(7, &[1, 2, 3, 4])];
+        let args = bindings
+            .iter()
+            .map(|b| binding(b.slot, b.offset, 96))
+            .collect::<Vec<_>>();
         let record = |wgsl| {
-            let (bindings, constants) = record_arguments(&bindings, &constants, wgsl);
+            let (bindings, constants) =
+                record_arguments(&bindings, &args, &constants, wgsl).expect("recorded");
             DispatchRecord {
                 pipeline: 1,
                 bindings,
@@ -59783,6 +59860,146 @@ mod wgsl_input_tests {
         }
     }
 
+    /// 長さの列は番号の昇順で、長さ − offset のバイト数を 8 バイトずつ持つ。列の番号に利用者が渡した束縛と定数は残らない。
+    /// offset と長さが変われば、列も変わる。
+    #[test]
+    fn the_buffer_lengths_are_computed_from_the_bindings() {
+        let dispatch = |lengths| WgslDispatch {
+            lengths,
+            ..wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0, 30]).expect("wgsl")
+        };
+        let handles =
+            [10, 11, 12].map(|id| BufferHandle::__backend_new(3, id, 1, 96, BufferUsage::STORAGE));
+        let user = [0xff_u8; 16];
+        let record = |ranges: [(u32, u64, u64); 3], constant, lengths| {
+            let bindings: Vec<_> = ranges
+                .iter()
+                .zip(&handles)
+                .map(|((slot, offset, _), buffer)| Binding::new(*slot, buffer, *offset))
+                .collect();
+            let args = ranges.map(|(slot, offset, len)| binding(slot, offset, len));
+            let constants = [ConstantBinding::new(constant, &user)];
+            record_arguments(&bindings, &args, &constants, Some(&dispatch(lengths)))
+        };
+        let bytes = |lengths: [u64; 2]| lengths.map(u64::to_le_bytes).concat();
+        for (ranges, constant, expected) in [
+            ([(2, 16, 96), (0, 0, 4), (30, 0, 64)], 7, [4, 80]),
+            (
+                [(2, 32, 96), (0, 4, 1 << 40), (5, 0, 64)],
+                30,
+                [(1 << 40) - 4, 64],
+            ),
+            ([(0, 96, 96), (30, 0, 64), (2, 0, 1)], 5, [0, 1]),
+        ] {
+            let (bindings, constants) = record(ranges, constant, Some(30)).expect("recorded");
+            assert_eq!(constants, [(30, bytes(expected))]);
+            for binding in bindings {
+                assert_eq!(binding.passed, [0, 2].contains(&binding.slot));
+            }
+        }
+        let (_, constants) =
+            record([(2, 0, 4), (0, 0, 4), (5, 0, 4)], 30, None).expect("no lengths");
+        assert_eq!(constants, []);
+        for (ranges, slot) in [
+            ([(2, 97, 96), (0, 0, 4), (5, 0, 4)], 2),
+            ([(2, 0, 96), (6, 0, 4), (5, 0, 4)], 0),
+        ] {
+            assert_eq!(
+                record(ranges, 7, Some(30)).map(drop),
+                invalid(&format!("binding slot {slot} has no length to pass"))
+            );
+        }
+    }
+
+    /// 列の番号は 0〜30 で、WGSL のバッファ（番号 0 と 2）と重ならないときだけ受ける。バッファの無い WGSL と、番号が 30 を超えるバッファのある WGSL では受けない。
+    #[test]
+    fn a_length_index_that_is_taken_or_out_of_range_is_rejected() {
+        fn at<const INDEX: u32>(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+            Ok(TranslatedMsl {
+                source: "s".to_string(),
+                entry_point: "k".to_string(),
+                lengths: Some(INDEX),
+            })
+        }
+        let accept = |translate: WgslToMsl, source: &str| {
+            with_msl_input(
+                Some(translate),
+                &wgsl(source, "k"),
+                &BindingLayout::new(vec![2, 0, 1, 31]),
+                &LimitCaps(Some(1024)),
+                &[],
+                |_, wgsl| Ok(wgsl.and_then(|wgsl| wgsl.lengths)),
+            )
+        };
+        assert_eq!(accept(at::<30>, SOURCE), Ok(Some(30)));
+        assert_eq!(accept(at::<1>, SOURCE), Ok(Some(1)));
+        let empty = "@compute @workgroup_size(1) fn k() {}";
+        let beyond = "@group(0) @binding(31) var<storage, read_write> a: u32;\n\
+            @compute @workgroup_size(1) fn k() { a = 1u; }";
+        for (translate, source) in [
+            (at::<0> as WgslToMsl, SOURCE),
+            (at::<2>, SOURCE),
+            (at::<31>, SOURCE),
+            (at::<{ u32::MAX }>, SOURCE),
+            (at::<30>, empty),
+            (at::<30>, beyond),
+        ] {
+            assert_eq!(
+                accept(translate, source),
+                Err(ContractError::ArtifactRejected {
+                    kind: "wgsl-translate",
+                    reason: "the index of the buffer length argument is not valid".to_string(),
+                })
+            );
+        }
+    }
+
+    /// 長さの列の引数は宣言との比べに入らない。ほかの宣言に無い引数は断る。
+    #[test]
+    fn the_length_argument_is_not_compared_with_the_declarations() {
+        let buffer = |slot, bytes, data_type| ReflectedBuffer {
+            slot,
+            size: ReflectedSize::Bytes(bytes),
+            data_type,
+        };
+        let reflection = PipelineReflection {
+            argument_count: 3,
+            buffers: vec![
+                buffer(0, 4, ReflectedDataType::UInt),
+                buffer(2, 4, ReflectedDataType::UInt),
+                buffer(30, 8, ReflectedDataType::Other(85)),
+            ],
+        };
+        let declared = [2, 0].map(|slot| OperandSpec {
+            slot,
+            dtype: DType::U32,
+            shape: &[1],
+            stride: &[],
+            alignment: 4,
+        });
+        let compare = |lengths| {
+            let dispatch = WgslDispatch {
+                lengths,
+                ..wgsl_dispatch(&wgsl(SOURCE, "k"), &[2, 0]).expect("wgsl")
+            };
+            check_reflected_operands(
+                &declared_for_kernel(&declared, Some(&dispatch)),
+                &reflection_without_lengths(reflection.clone(), Some(&dispatch)),
+            )
+        };
+        assert_eq!(compare(Some(30)), Ok(()));
+        for lengths in [None, Some(29)] {
+            assert_eq!(
+                compare(lengths),
+                invalid("C2: declared 2 operands but the kernel has 3 buffer arguments")
+            );
+        }
+        assert_eq!(
+            reflection_without_lengths(reflection.clone(), None),
+            reflection
+        );
+    }
+
     /// 1 つの軸でも `@workgroup_size` と違えば断る。
     #[test]
     fn threads_that_differ_from_the_workgroup_size_are_rejected() {
@@ -59846,6 +60063,7 @@ mod wgsl_input_tests {
                     align: 16,
                 },
             ]),
+            lengths: None,
         };
         let small = "binding slot 2 is smaller than the minimum size of its WGSL type";
         let unaligned = "binding slot 2 offset is not a multiple of the alignment of its WGSL type";
@@ -59891,6 +60109,7 @@ mod wgsl_input_tests {
         let dispatch = WgslDispatch {
             workgroup_size: [4, 1, 1],
             buffers: Box::new([buffer(0), buffer(2)]),
+            lengths: None,
         };
         let bad = [binding(2, 4, 16)];
         let constant = [ConstantArg { slot: 0, len: 4 }];
@@ -59944,6 +60163,7 @@ mod wgsl_input_tests {
                 min_size: 0,
                 align,
             }]),
+            lengths: None,
         };
         assert_eq!(
             check_wgsl_dispatch(&args(&[binding(0, 0, 16)], &[]), &dispatch(4)),
