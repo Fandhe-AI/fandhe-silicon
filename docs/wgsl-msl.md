@@ -7,8 +7,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | 項目 | 内容 |
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `msl.rs`（入口の宣言・長さの列の番号・入口の名前にしない綴り）・`dialect.rs`（CUDA C と違う字句）。文と式の組み立ては [CUDA C への変換](./wgsl-cuda-c.md) と同じ `cuda_c.rs`・`cuda_c_expr.rs`。試験は `msl_tests.rs` |
-| 公開 | 無い。crate の中だけで、feature `wgsl` の裏 |
-| 呼び出し元 | 試験だけ |
+| 公開 | 背後実装だけが使う `__backend_translate_msl`（`#[doc(hidden)]`）。feature `wgsl` の裏 |
+| 呼び出し元 | Metal の背後実装の `translate_to_msl`（単体試験のビルドだけ）と試験 |
 | 入力と出力 | `ValidatedCompute` を受け、MSL のソース、ソースに書いた入口の名前、長さの列を受ける引数の番号（storage のバッファが無ければ `None`）を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
 受けるもの・動き・添字の照らし・繰り返しの上限・整数の守り・断る句は、CUDA C への変換と同じ。下の表の綴りと入口の宣言だけが違う。
@@ -38,6 +38,25 @@ private spec 側の記録に従う（ポインタのみ）。
 | `local_invocation_index` | `unsigned int index [[thread_index_in_threadgroup]]` |
 
 入口の名前は、CUDA C への変換の条件に加えて、小文字を 1 つも含まない綴り、MSL の語、型の名前（後に数字か `x` が続くものを含む）でなければそのまま。ほかは `wgsl_entry`。
+
+## Metal の背後実装とのつなぎ
+
+`crates/contract/src/backend_metal.rs` の `translate_to_msl` が、`bounds_checks` に `true` を渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+作る操作の順と失敗の値は [Metal の WGSL の入力](./metal-wgsl-input.md) と同じ。
+
+| 名前 | 使う所 |
+| ---- | ------ |
+| MSL のソースに書いた入口の名前（`TranslatedMsl` の `entry_point`） | MSL のコンパイルと関数の取り出し |
+| 利用者が渡した WGSL の入口の名前（`WgslDispatch` の `entry_point`） | `pipeline_compile_info` が返す名前 |
+
+| 試験（device に触らない） | 照らすこと |
+| ------------------------- | ---------- |
+| `the_computations_reach_the_body_with_their_buffers_and_the_length_argument` | 行列積・要素ごと・上位 k 個の WGSL が、番号の昇順のバッファと番号 30 の長さの列を引数に持つ MSL になる |
+| `a_replaced_entry_name_is_kept_apart_from_the_wgsl_name` | `main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
+| `a_source_that_the_translation_does_not_take_is_rejected` | 長さの列の番号が残らないソースと受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
+| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す |
+
+3 つの計算の WGSL は `crates/contract/src/wgsl_compute_cases.rs` にある。
 
 ## CUDA C と違う綴り
 

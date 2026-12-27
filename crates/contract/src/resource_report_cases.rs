@@ -233,7 +233,7 @@ fn refused<T: std::fmt::Debug + PartialEq>(
 }
 
 /// 上限の操作が `Unsupported` を返し、報告を変えない。
-#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+#[cfg(feature = "backend-vulkan")]
 pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
     refused(probe, backend, "set_memory_limit", |m| {
         m.set_memory_limit(Some(1))

@@ -70,7 +70,7 @@ cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward
 
 | 欄 | 値 |
 | -- | -- |
-| `executables` | 1 件。`name` は作成に使った関数の名前、`description` は空 |
+| `executables` | 1 件。`name` は作成に使った関数の名前（WGSL から作ったものは、渡された WGSL の入口点の名前）、`description` は空 |
 | `registers_per_thread` | `None` |
 | `representations` | `None` |
 | `statistics` | `Some` の 2 件（下表） |
