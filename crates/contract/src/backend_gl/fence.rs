@@ -16,6 +16,33 @@ struct Pending<S> {
     sync: S,
 }
 
+/// 待ちを始めるときの、fence の答え。
+#[derive(Debug)]
+pub(super) enum Waiting<S> {
+    /// 値は完了している。GL を呼ばずに終える。
+    Completed,
+    /// その値以上の signal が無い。
+    NotSignaled,
+    /// 待つ相手がある。
+    For(Waiter<S>),
+}
+
+/// 待つ側が持つもの。作るのは `Fence::waiting` だけで、`value` は相手の sync の値を超えない。
+#[derive(Debug)]
+pub(super) struct Waiter<S> {
+    /// 待つ相手。参照を 1 つ持つ。
+    sync: Arc<S>,
+    /// 待つ値。
+    value: u64,
+}
+
+impl<S> Waiter<S> {
+    /// 待つ相手の sync。
+    pub(super) fn sync(&self) -> &S {
+        &self.sync
+    }
+}
+
 /// 投入の完了を値で知らせる fence。`S` は sync 1 つの持ち主。
 ///
 /// sync の削除は GL の呼び出しなので、落とすだけでは消えない。終わりに `destroy` を呼ぶ。
@@ -106,6 +133,29 @@ impl<S> Fence<S> {
 
 /// sync を共有の参照で持つ fence。完了を待つ側は、参照を 1 つ写して持つ。
 impl<S> Fence<Arc<S>> {
+    /// `value` の完了を待つ相手を返す。相手は、値が `value` 以上の最初の sync。
+    ///
+    /// GL は呼ばず、完了した値も進めない。待つ間、fence の排他を持ち続けなくてよいように、参照を写して返す。
+    pub(super) fn waiting(&self, value: u64) -> Waiting<S> {
+        if value <= self.completed {
+            return Waiting::Completed;
+        }
+        match self.pending.iter().find(|pending| pending.value >= value) {
+            Some(pending) => Waiting::For(Waiter {
+                sync: Arc::clone(&pending.sync),
+                value,
+            }),
+            None => Waiting::NotSignaled,
+        }
+    }
+
+    /// `waiter` の相手の完了を確かめた後に呼び、待った値を完了した値にする。値は小さくならない。
+    ///
+    /// 完了を確かめずに呼ばない。
+    pub(super) fn complete(&mut self, waiter: &Waiter<S>) {
+        self.completed = self.completed.max(waiter.value);
+    }
+
     /// `maintain` と同じ。ほかに参照がある sync を使用中とし、消さずに残す。
     pub(super) fn maintain_shared(
         &mut self,
@@ -325,6 +375,100 @@ mod tests {
             .iter()
             .map(|logged| format!("{}({})", logged.call.function(), logged.args))
             .collect()
+    }
+
+    /// `waiting` の相手。無ければ、理由の名前。
+    fn partner(fence: &Fence<Arc<char>>, value: u64) -> Result<char, &'static str> {
+        match fence.waiting(value) {
+            Waiting::Completed => Err("completed"),
+            Waiting::NotSignaled => Err("not signaled"),
+            Waiting::For(waiter) => Ok(*waiter.sync()),
+        }
+    }
+
+    /// 値 10・20 を、順に sync の `a`・`b` で signal した fence。
+    fn shared_signaled_twice() -> Fence<Arc<char>> {
+        let mut fence = Fence::new();
+        for (value, sync) in [(10, 'a'), (20, 'b')] {
+            fence.signal(value, || Ok(Arc::new(sync))).unwrap();
+        }
+        fence
+    }
+
+    // GL-303・GL-304
+    #[test]
+    fn a_wait_is_for_the_first_sync_at_or_above_the_value() {
+        let fence = shared_signaled_twice();
+        for (value, expected) in [
+            (0, Err("completed")),
+            (1, Ok('a')),
+            (10, Ok('a')),
+            (11, Ok('b')),
+            (20, Ok('b')),
+            (21, Err("not signaled")),
+        ] {
+            assert_eq!(partner(&fence, value), expected, "{value}");
+        }
+        assert_eq!(partner(&Fence::new(), 0), Err("completed"));
+        assert_eq!(partner(&Fence::new(), 1), Err("not signaled"));
+    }
+
+    /// `value` を待つ側。
+    fn waiter(fence: &Fence<Arc<char>>, value: u64) -> Waiter<char> {
+        match fence.waiting(value) {
+            Waiting::For(waiter) => waiter,
+            _ => panic!("{value} has no partner"),
+        }
+    }
+
+    // GL-303
+    #[test]
+    fn a_waited_value_is_kept_as_completed() {
+        let mut fence = shared_signaled_twice();
+        let (lower, higher) = (waiter(&fence, 3), waiter(&fence, 15));
+        fence.complete(&higher);
+        // 相手の値（20）ではなく、待った値まで進む。
+        assert_eq!(fence.latest(|_| false), 15);
+        assert_eq!(partner(&fence, 15), Err("completed"));
+        assert_eq!(partner(&fence, 16), Ok('b'));
+        // 値は小さくならない。
+        fence.complete(&lower);
+        assert_eq!(fence.latest(|_| false), 15);
+    }
+
+    #[test]
+    fn a_waiter_keeps_its_partner_out_of_maintenance() {
+        let mut fence = shared_signaled_twice();
+        let waiter = waiter(&fence, 10);
+        let mut deleted = Vec::new();
+        fence.maintain_shared(|_| true, |sync| deleted.push(sync));
+        assert_eq!(deleted, ['b']);
+        drop(waiter);
+        fence.maintain_shared(|_| true, |sync| deleted.push(sync));
+        assert_eq!(deleted, ['b', 'a']);
+    }
+
+    // GL-302
+    #[test]
+    fn a_query_reads_no_gl_sync_after_the_first_unsignaled_one() {
+        // `GL_SIGNALED`・`GL_UNSIGNALED`。3 つ目の答えは使われずに残る。
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::FenceSync), &[1, 2, 3])
+            .answering(Call::Gl(GlCall::GetSynciv), &[0x9119, 0x9118, 0x9119]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(NoContext));
+        let mut fence = Fence::new();
+        for value in [10, 20, 30] {
+            drop(signal_with(&gl, &mut fence, value));
+        }
+        assert_eq!(fence.latest(|sync| gl.sync_signaled(sync)), 10);
+        assert_eq!(
+            calls(&simulation)[3..],
+            ["glGetSynciv(1)", "glGetSynciv(2)"]
+        );
+        assert_eq!(
+            simulation.unused_answers(),
+            [(Call::Gl(GlCall::GetSynciv), 0x9119)]
+        );
     }
 
     // GL-306
