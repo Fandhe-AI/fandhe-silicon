@@ -59,6 +59,7 @@ P0 と P1 はいずれも ai-review のレビュージョブを失敗させる�
   すべて env の `CHANGED_PATHS_SKIP_GLOBS`（`.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・
   `docs/**/*.md`・`docs/spec`・`docs/spec/**`）に一致するときに限り、`Fandhe-AI/actions/changed-paths@latest` の
   `run=false` で重い step を省く（step の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'`）。
+  （`build-profiles-1`・`build-profiles-2`・`deny-wasm` は 2026-12-27 に `verify`・`deny` の step を移した分割のジョブで、分割はオーナー承認済み。移した step の省く・省かないは移す前と同じ）
   ジョブは success で終わり、check 名と `ci-complete` の判定は変わらない。`CHANGED_PATHS_ALWAYS_RUN_GLOBS`
   （`.claude/hooks/**`・`.claude/settings*.json`）は常に全体を検査する。skip-globs を広げる・常に全体を検査するパスを狭める・
   `if` を `== 'true'` 等の出力の欠落で省く側の条件にする・次の条件を外す変更は、この例外に当たらず **P1**。
