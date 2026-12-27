@@ -317,7 +317,7 @@ extern "C" __global__ void bulk_copy(unsigned int* out, const unsigned int* in) 
     mbar_init(mbar);
     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     asm volatile("mbarrier.expect_tx.relaxed.cta.shared.b64 [%0], 64;" :: "r"(mbar) : "memory");
-    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], 64, [%2];" :: "r"(dst), "l"(in), "r"(mbar) : "memory");
+    asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], 64, [%2];" :: "r"(dst), "l"(in), "r"(mbar) : "memory");
     mbar_arrive_and_wait(mbar);
     for (int i = 0; i < 16; ++i) { out[i] = buf[i] + 1u; }
 }
