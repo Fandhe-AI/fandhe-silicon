@@ -7,6 +7,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::buffer::{Allocation, Target};
 #[cfg(test)]
@@ -63,6 +64,18 @@ type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 type ByName = unsafe extern "system" fn(name: u32);
 /// `glGetShaderiv`・`glGetProgramiv`。
 type GetStatus = unsafe extern "system" fn(name: u32, status: u32, value: *mut i32);
+/// `glFenceSync`。
+type FenceSync = unsafe extern "system" fn(condition: u32, flags: u32) -> *mut c_void;
+/// `glGetSynciv`。
+type GetSynciv = unsafe extern "system" fn(
+    sync: *mut c_void,
+    name: u32,
+    capacity: i32,
+    length: *mut i32,
+    values: *mut i32,
+);
+/// `glDeleteSync`。
+type DeleteSync = unsafe extern "system" fn(sync: *mut c_void);
 
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_STATIC_DRAW: u32 = 0x88E4;
@@ -158,6 +171,24 @@ pub(super) struct Shader(NonZeroU32);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Program(NonZeroU32);
 
+const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
+const GL_SYNC_STATUS: u32 = 0x9114;
+const GL_SIGNALED: i32 = 0x9119;
+
+/// 作った sync object の名前。null は持てず、扱いは `VertexArray` と同じ。
+///
+/// GL の sync の名前はポインタの形をしている。Rust の側では先を読み書きせず、値も変えない。
+/// `AtomicPtr` で持つのは、fence を持つ device をほかのスレッドへ渡せるようにするため。番地を出力に出さないよう、`Debug` は持たない。
+pub(super) struct SyncObject(AtomicPtr<c_void>);
+
+impl SyncObject {
+    /// GL に渡す名前。
+    fn name(&self) -> *mut c_void {
+        // 作った後は変わらないので、順序は要らない。
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// 名前 1 つだけを渡す、シェーダーとプログラムの呼び出し。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NamedCall {
@@ -239,6 +270,12 @@ pub(super) struct FunctionPointers {
     pub(super) get_programiv: GetStatus,
     /// `glDeleteProgram`。
     pub(super) delete_program: ByName,
+    /// `glFenceSync`。GL 3.2 または GLES 3.0 以上に在る。
+    pub(super) fence_sync: FenceSync,
+    /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
+    pub(super) get_synciv: GetSynciv,
+    /// `glDeleteSync`。在る版は `glFenceSync` と同じ。
+    pub(super) delete_sync: DeleteSync,
 }
 
 impl FunctionPointers {
@@ -687,6 +724,69 @@ impl<'c> Current<'c> {
         self.call_named(NamedCall::DeleteProgram, object.0);
     }
 
+    /// ここまでの命令の完了を知らせる sync を作る。作れなければ `None` で、理由は `error` にだけ出る。
+    pub(super) fn create_sync(&self) -> Option<SyncObject> {
+        let name = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。条件と旗は、`glFenceSync` が受ける唯一の組。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.fence_sync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(Call::Gl(GlCall::FenceSync), "")
+                .map_or(std::ptr::null_mut(), simulated_sync),
+        };
+        (!name.is_null()).then(|| SyncObject(AtomicPtr::new(name)))
+    }
+
+    /// `object` より前の命令が完了したか。待たない。ドライバーが値を書かなければ、完了していないとする。
+    ///
+    /// context が失われた後は、完了していなくても真になりうる。そのことは `error` に出る。
+    pub(super) fn sync_signaled(&self, object: &SyncObject) -> bool {
+        let status = match &self.calls {
+            Calls::Driver(functions) => {
+                let mut status = 0;
+                // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` が得た、消していない名前で、
+                // 在る物でない名前はエラーになるだけ。数は 1 で、`status` は呼び出しの間だけ書かれる 1 つの `i32`。
+                // 書いた数の行き先は null でよい。
+                unsafe {
+                    (functions.0.get_synciv)(
+                        object.name(),
+                        GL_SYNC_STATUS,
+                        1,
+                        std::ptr::null_mut(),
+                        &raw mut status,
+                    );
+                }
+                status
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => simulation
+                .answer(
+                    Call::Gl(GlCall::GetSynciv),
+                    object.name().addr().to_string(),
+                )
+                .map_or(0, |status| {
+                    i32::try_from(status).expect("a status fits in i32")
+                }),
+        };
+        status == GL_SIGNALED
+    }
+
+    /// sync を消す。GPU が完了を知らせていない物も渡せる。
+    pub(super) fn delete_sync(&self, object: SyncObject) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。`object` は `create_sync` が得た、消していない名前で、
+            // 値で受けたのでこの後は使われない。在る物でない名前はエラーになるだけ。
+            Calls::Driver(functions) => unsafe { (functions.0.delete_sync)(object.name()) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let name = object.name().addr().to_string();
+                simulated_call(simulation, GlCall::DeleteSync, name);
+            }
+        }
+    }
+
     /// 名前 1 つだけを渡す `call` を呼ぶ。
     fn call_named(&self, call: NamedCall, name: NonZeroU32) {
         match &self.calls {
@@ -790,6 +890,13 @@ fn simulated_call(simulation: &Simulation, call: GlCall, args: String) {
 #[cfg(test)]
 fn simulated_u32(value: u64) -> u32 {
     u32::try_from(value).expect("a simulated name or code fits in u32")
+}
+
+/// 模擬が返した値を sync の名前にする。先を読み書きできるポインタではない。
+#[cfg(test)]
+fn simulated_sync(value: u64) -> *mut c_void {
+    let address = usize::try_from(value).expect("a simulated sync fits in usize");
+    std::ptr::without_provenance_mut(address)
 }
 
 /// ドライバーの文字列を写す。null は `None`。
@@ -971,6 +1078,36 @@ mod tests {
         }
     }
 
+    extern "system" fn fence_sync_of(condition: u32, flags: u32) -> *mut c_void {
+        receive(format!("fence sync {condition:#06X} {flags}"));
+        simulated_sync(NAME.get().into())
+    }
+
+    /// `glGetSynciv` の模擬。`INTEGER` の値を `values` へ書く。
+    ///
+    /// # Safety
+    ///
+    /// `values` は、書き込める `i32` を 1 つ指すこと。
+    unsafe extern "system" fn sync_status_of(
+        sync: *mut c_void,
+        name: u32,
+        capacity: i32,
+        length: *mut i32,
+        values: *mut i32,
+    ) {
+        assert_eq!(capacity, 1);
+        assert!(length.is_null());
+        receive(format!("sync status {} {name:#06X}", sync.addr()));
+        if let Some(status) = INTEGER.get() {
+            // SAFETY: `Current::sync_signaled` だけが呼び、生きている `i32` 1 つを渡す。
+            unsafe { values.write(status) };
+        }
+    }
+
+    extern "system" fn delete_sync_of(sync: *mut c_void) {
+        receive(format!("delete sync {}", sync.addr()));
+    }
+
     extern "system" fn string_of(name: u32) -> *const u8 {
         match name {
             0x1F00 => c"vendor".as_ptr().cast(),
@@ -1035,6 +1172,9 @@ mod tests {
                 link_program: by_name_of::<3>,
                 get_programiv: status_of::<2>,
                 delete_program: by_name_of::<4>,
+                fence_sync: fence_sync_of,
+                get_synciv: sync_status_of,
+                delete_sync: delete_sync_of,
             })
         }
     }
@@ -1233,6 +1373,100 @@ mod tests {
             let linked = gl.link_program(&program, [&shaders[0], &shaders[1]]);
             assert_eq!(linked, succeeded, "{status:?}");
         }
+    }
+
+    // GL-300・GL-301
+    #[test]
+    fn driver_syncs_pass_their_names() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(31);
+        INTEGER.set(Some(GL_SIGNALED));
+        let first = gl.create_sync().unwrap();
+        NAME.set(32);
+        let second = gl.create_sync().unwrap();
+        assert!(gl.sync_signaled(&first));
+        gl.delete_sync(second);
+        gl.delete_sync(first);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "fence sync 0x9117 0",
+                "fence sync 0x9117 0",
+                "sync status 31 0x9114",
+                "delete sync 32",
+                "delete sync 31",
+            ]
+        );
+    }
+
+    // GL-301
+    #[test]
+    fn a_null_sync_is_no_object() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(0);
+        assert!(gl.create_sync().is_none());
+    }
+
+    // GL-302
+    #[test]
+    fn a_sync_is_signaled_only_when_the_driver_says_so() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(31);
+        let sync = gl.create_sync().unwrap();
+        for (status, signaled) in [
+            (Some(0x9119), true),
+            // `GL_UNSIGNALED`。
+            (Some(0x9118), false),
+            (Some(1), false),
+            (None, false),
+        ] {
+            INTEGER.set(status);
+            assert_eq!(gl.sync_signaled(&sync), signaled, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_sync_can_move_between_threads() {
+        fn movable<T: Send + Sync>() {}
+        movable::<SyncObject>();
+    }
+
+    #[test]
+    fn simulated_syncs_are_logged_with_their_names() {
+        let status = Call::Gl(GlCall::GetSynciv);
+        let create = Call::Gl(GlCall::FenceSync);
+        let simulation = Simulation::new()
+            .answering(create, &[7])
+            .failing(create, When::Nth(2), 0x0505)
+            .answering(status, &[0x9118, 0x9119])
+            .failing(status, When::Nth(3), 0x0501);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let sync = gl.create_sync().unwrap();
+        assert!(gl.create_sync().is_none());
+        let signaled = [(); 3].map(|()| gl.sync_signaled(&sync));
+        assert_eq!(signaled, [false, true, false]);
+        gl.delete_sync(sync);
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glFenceSync()",
+                "glFenceSync()",
+                "glGetSynciv(7)",
+                "glGetSynciv(7)",
+                "glGetSynciv(7)",
+                "glDeleteSync(7)",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+        assert_eq!(simulation.unused_failures(), []);
     }
 
     #[test]
