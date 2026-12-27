@@ -332,6 +332,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- |
 | 「今の値の補い（base 70ab958）」の `on_complete` の行の `destroy` | 登録している全部を待たずに `Lost` で呼ぶ → `Cancelled` で呼ぶ。破棄の前にロストしていれば `Lost` |
 
+## 今の値の補い（TASK-807 の追加）
+
+記録時点の表と既存の節は書き換えない。以下は、グループの数をバッファから読む dispatch を足した後の値（説明は [dispatch-indirect](dispatch-indirect.md) の「CUDA の動き」）。
+
+| 記録時点の行 | 前の値 → 今の値 |
+| ------------ | --------------- |
+| 「記録先の集合と submit（1/5）」の節の、`submit` が戻る時 | 完了を待たずに返す → 投入した仕事の全部の完了は今も待たない。`dispatch_indirect_ex` の記録があるときは、その記録ごとに、手前までに stream に積んだ仕事の完了を待ってグループの数を読む。`submit_many` も同じ |
+
 ## 記録先を後で別のスレッドから投入する試験（TASK-628）
 
 記録を終えた `CommandEncoder` を持ち続け、後で別のスレッドへ移して `submit` する。カーネルは CUDA C の 1 本で、先頭の 50 語に `x[i] = x[i] * k + (i + 1)` を当てる。
