@@ -51,7 +51,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `is_write_combined` | `CpuVisible`・`Unified` で確保したバッファの、write-combined の指定を返す。ほかのバッファは `InvalidArgument` |
 | `prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲についての求め。扱う実装は無く、どれも `Unsupported` を返す |
 
-拒否は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない指定（`Unsupported`）の順に照らし、何も変えない。ほかの置き場に替えて確保することは無い。
+`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。
+
+扱わない実装（下の表）は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。
 
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
@@ -69,6 +71,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
+| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | Metal・Vulkan・CUDA が使う返しのマクロの 6 つの操作が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
 | 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA・Metal の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 

@@ -173,3 +173,69 @@ mod placement_query_tests {
         assert_eq!(placement_query(true, UNIFIED_MEMORY), None);
     }
 }
+
+#[cfg(test)]
+mod lost_device_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::memory::{
+        AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation,
+        MemoryPlacement,
+    };
+
+    /// `check_not_lost` が決まった値を返す型。返しのマクロを、device の無い所で展開する。
+    struct Probe {
+        lost: bool,
+    }
+
+    impl Probe {
+        fn check_not_lost(&self) -> Result<(), ContractError> {
+            if self.lost {
+                return Err(ContractError::DeviceLost { generation: 3 });
+            }
+            Ok(())
+        }
+
+        refuse_placed_allocation!(BackendKind::Vulkan);
+        refuse_managed_memory_ops!(BackendKind::Vulkan);
+    }
+
+    // TASK-1814 のポインタ。
+    #[test]
+    fn the_loss_is_returned_before_unsupported() {
+        let buffer = BufferHandle::__backend_new(1, 1, 1, 64, BufferUsage::STORAGE);
+        let placed =
+            AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
+        let answers = |probe: Probe| {
+            [
+                probe.allocate_placed(&placed).err(),
+                probe.is_write_combined(&buffer).err(),
+                probe
+                    .prefetch_buffer(&buffer, 0, 4, MemoryLocation::Device)
+                    .err(),
+                probe
+                    .advise_buffer(&buffer, 0, 4, MemoryAdvice::ReadMostly)
+                    .err(),
+                probe.discard_buffer(&buffer, 0, 4).err(),
+                probe
+                    .discard_and_prefetch_buffer(&buffer, 0, 4, MemoryLocation::Host)
+                    .err(),
+            ]
+        };
+        for answer in answers(Probe { lost: true }) {
+            assert_eq!(answer, Some(ContractError::DeviceLost { generation: 3 }));
+        }
+        let ops = [
+            "allocate_placed",
+            "is_write_combined",
+            "prefetch_buffer",
+            "advise_buffer",
+            "discard_buffer",
+            "discard_and_prefetch_buffer",
+        ];
+        for (answer, op) in answers(Probe { lost: false }).into_iter().zip(ops) {
+            let backend = BackendKind::Vulkan;
+            assert_eq!(answer, Some(ContractError::Unsupported { op, backend }));
+        }
+    }
+}
