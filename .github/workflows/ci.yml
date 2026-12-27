@@ -57,6 +57,11 @@ env:
   NODE_SHA256: "0f6d40b94c6a2eb6b4c240ffc8b9fd3ada7ab044c177dd413c06e1ef9a63f081"
   WASM_BINDGEN_CLI_VERSION: "0.2.128"
   WASM_BINDGEN_CLI_SHA256: "2f61267bbef279c2d6357b199649468b073223febde4ae108d30ac3d6b5540af"
+  # CI の cargo のビルド時間とディスクを減らす。runner は毎回使い捨てで incremental は再利用されない。
+  # dev（test を含む）の debuginfo は、panic の位置と backtrace の行番号が残る line-tables-only にする。
+  # release・測定のビルドと生成物の大きさの検査には影響しない。
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
   # 変更のパスによる skip（Fandhe-AI/actions の changed-paths）の glob の正（単一宣言点）。workflow 単位の paths は使わず、
   # 各ジョブの中で変更を検知して step だけを省く方式で、ジョブは success で終わるため ci-complete の needs と判定は変えない。
   # 省くのは、変更がすべてどの検査も読まないパスのときだけ。PR の変更がすべて
