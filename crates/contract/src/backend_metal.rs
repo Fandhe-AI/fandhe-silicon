@@ -47469,9 +47469,12 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn an_unreclaimed_failure_is_a_runtime_error_once() {
             let d = new_device();
+            // 投入は、終わっている先頭を回収する。1 つ目が 2 つ目の投入より先に終わらないように、門で止めてから積む。
+            put(&d, HookFault::ArmGate);
             put(&d, HookFault::RuntimeError("injected".into()));
             submit_empty(&d);
             let last = submit_empty(&d);
+            put(&d, HookFault::OpenGate);
             settle(&d, last.sequence);
             assert_eq!(d.poll_device(), CompletionStateEx::RuntimeError);
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);
