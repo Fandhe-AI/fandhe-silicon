@@ -1,4 +1,5 @@
 //! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。crate の中だけ。
+//! 組み立ては MSL の出力（`msl`）と共通で、言語で違う字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
 //! 受ける文・式・型だけを通し、ほかは固定の英語の句で断る。
@@ -18,6 +19,7 @@ use super::check::CheckedModule;
 use super::const_eval::{ConstEvaluator, size_len};
 use super::cuda_c_expr::{Buffer, Input, Kind};
 use super::dialect::Dialect;
+use super::msl::reserved;
 use super::reachable::reachable_declarations;
 use super::resolve::{Resolution, SemanticError};
 use super::span::Span;
@@ -152,6 +154,8 @@ pub(super) struct StructEntry {
     storable: bool,
     /// 値にできるときの型の名前。
     name: Option<String>,
+    /// 葉の型が 1 種類ならその型。
+    leaf: Option<Kind>,
 }
 
 /// 出力の型の名前の表。`HashMap` は引くだけで、出力の順は登録の順。
@@ -247,11 +251,14 @@ fn numbered(name: &str, prefix: char) -> bool {
 }
 
 /// 入口の名前として出す綴り。
-fn entry_name(name: &str) -> &str {
+fn entry_name(dialect: Dialect, name: &str) -> &str {
     let mut bytes = name.bytes();
     let shaped = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    let taken = numbered(name, 'T') || numbered(name, 'f') || RESERVED_NAMES.contains(&name);
+    let taken = numbered(name, 'T')
+        || numbered(name, 'f')
+        || RESERVED_NAMES.contains(&name)
+        || (dialect == Dialect::Msl && reserved(name));
     if shaped && !name.contains("__") && !taken {
         name
     } else {
@@ -274,6 +281,36 @@ pub(super) fn translate_with_limits(
     steps: u64,
     bytes: usize,
 ) -> Result<CudaCSource, &'static str> {
+    let (source, entry_point) =
+        translate_limited(Dialect::CudaC, validated, bounds_checks, steps, bytes)?;
+    Ok(CudaCSource {
+        source,
+        entry_point,
+    })
+}
+
+/// 検証を通した入口点を、既定の上限で `dialect` の言語にする。返すのはソースと、ソースに書いた入口の名前。
+pub(super) fn translate_as(
+    dialect: Dialect,
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<(String, String), &'static str> {
+    translate_limited(
+        dialect,
+        validated,
+        bounds_checks,
+        MAX_STEPS,
+        MAX_SOURCE_BYTES,
+    )
+}
+
+fn translate_limited(
+    dialect: Dialect,
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+    steps: u64,
+    bytes: usize,
+) -> Result<(String, String), &'static str> {
     let program = validated.program();
     let (unit, source, resolution) = program.module.parts();
     let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
@@ -282,7 +319,7 @@ pub(super) fn translate_with_limits(
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
     let override_counts = |d: u32| program.evaluation.array_count(d);
     let mut translator = Translator {
-        dialect: Dialect::CudaC,
+        dialect,
         source,
         unit,
         resolution,
@@ -308,6 +345,9 @@ pub(super) fn translate_with_limits(
         jump: Jump::default(),
         hoisted: BTreeSet::new(),
     };
+    if let Some(header) = dialect.header() {
+        translator.out.type_line(header)?;
+    }
     translator.structs(&program.module, program.entry)?;
     translator.variables(&program.variables)?;
     let mut functions: Vec<u32> = resolution
@@ -322,14 +362,11 @@ pub(super) fn translate_with_limits(
     for number in functions.drain(..) {
         translator.function(number)?;
     }
-    let name = entry_name(validated.entry_point());
+    let name = entry_name(dialect, validated.entry_point());
     translator.entry(program.entry, name, validated, &program.variables)?;
     let mut source = translator.out.types;
     source.push_str(&translator.out.text);
-    Ok(CudaCSource {
-        source,
-        entry_point: name.to_string(),
-    })
+    Ok((source, name.to_string()))
 }
 
 impl<'t> Translator<'t, '_> {
@@ -414,15 +451,31 @@ impl<'t> Translator<'t, '_> {
         } else {
             None
         };
+        let mut leaves = members.iter().map(|m| self.single_leaf(m));
+        let first = leaves.next().flatten();
+        let leaf = first.filter(|kind| leaves.all(|l| l == Some(*kind)));
         let entry = StructEntry {
             members: members.into_iter().cloned().collect(),
             names,
             offsets,
             storable,
             name,
+            leaf,
         };
         self.types.structs.insert(number, entry);
         Ok(())
+    }
+
+    /// `ty` の葉の型が 1 種類ならその型。
+    pub(super) fn single_leaf(&self, ty: &Type) -> Option<Kind> {
+        let mut current = ty;
+        while let Type::Array { element, .. } = current {
+            current = element;
+        }
+        match current {
+            Type::Struct(n) => self.types.structs.get(n)?.leaf,
+            _ => leaf_kind(current),
+        }
     }
 
     /// 値にできる型か。
@@ -722,8 +775,11 @@ impl<'t> Translator<'t, '_> {
         Input::named(name).ok_or(UNSUPPORTED_INPUT)
     }
 
-    /// 入口の宣言の行。仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。
+    /// 入口の宣言の行。CUDA C の仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。
     fn signature(&mut self, name: &str, validated: &ValidatedCompute) -> Result<(), &'static str> {
+        if self.dialect == Dialect::Msl {
+            return self.msl_signature(name, validated);
+        }
         let buffers = validated.storage_buffers();
         let pointers = buffers
             .iter()
