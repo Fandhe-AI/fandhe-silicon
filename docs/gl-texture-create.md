@@ -120,7 +120,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | -- | ---- | ---- |
 | `VertexArray`・`Buffer`・`Framebuffer` | 作った物の名前。0 は持てない。複製できず、消す関数が値で受ける。落としても物は消えない | `driver_objects_pass_their_names_and_data`・`a_zero_name_is_no_object` |
 | `Shader`・`Program` | 作ったシェーダーとプログラムの名前。扱いは上の行と同じ。コンパイルとリンクの成否は問い合わせて返し、値が書かれなければ失敗とする | `driver_shaders_pass_their_names_and_sources`・`a_status_that_is_zero_or_not_written_is_a_failure` |
-| `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object` |
+| `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ。作った印と違う `Functions` の印では、GL を呼ばない | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object`・`a_sync_of_another_function_table_reaches_no_gl_function` |
 | `Texture`・`Renderbuffer` | 作ったテクスチャと renderbuffer の名前。扱いは `VertexArray` と同じ | `driver_textures_pass_their_sizes_and_no_pixels`・`simulated_textures_are_logged_with_their_arguments` |
 
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
