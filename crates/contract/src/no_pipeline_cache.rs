@@ -92,6 +92,10 @@ mod tests {
         ) -> Result<PipelineExtensionValues, ContractError> {
             Err(ContractError::DeviceMismatch)
         }
+
+        fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+            Err(ContractError::DeviceMismatch)
+        }
     }
 
     const BACKENDS: [BackendKind; 2] = [BackendKind::Vulkan, BackendKind::Cuda];

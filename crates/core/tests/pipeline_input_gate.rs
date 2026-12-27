@@ -150,6 +150,13 @@ impl ComputeOps for Gate {
             backend: self.backend,
         })
     }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: self.backend,
+        })
+    }
 }
 
 /// `accepted_pipeline_inputs` を上書きしない試験用の device。

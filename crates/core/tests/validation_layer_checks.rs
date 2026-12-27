@@ -174,7 +174,7 @@ fn copy_buffer_to_buffer_checks_the_source_then_the_destination() {
     assert_eq!(count(&ops, "copy_buffer_to_buffer"), 2);
 }
 
-/// 束縛を受ける 7 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作り、
+/// 束縛を受ける 8 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作り、
 /// `dispatch_indirect_ex` の引数のバッファは層が用途を知らないものを渡す。
 fn dispatch_all(
     layer: &ValidationLayer,
@@ -223,6 +223,18 @@ fn dispatch_all(
                 [1, 1, 1],
                 &[],
                 &fandhe_silicon_core::launch_attributes::LaunchAttributes::new(),
+            ),
+        ),
+        (
+            "dispatch_threads_ex",
+            queue.dispatch_threads_ex(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
             ),
         ),
         (
@@ -800,6 +812,7 @@ fn every_checked_operation_is_listed_once() {
         "dispatch",
         "dispatch_ex",
         "dispatch_indirect_ex",
+        "dispatch_threads_ex",
         "dispatch_checked",
         "check_bindings",
         "dispatch_prechecked",
@@ -831,11 +844,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 21);
+        assert_eq!(actual.len(), 22);
     }
     assert_eq!(
         actual.len(),
-        11 + usize::from(cfg!(feature = "native-blocking-wait"))
+        12 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );

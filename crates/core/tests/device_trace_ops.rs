@@ -147,6 +147,18 @@ fn every_operation_that_returns_a_result_writes_one_line() {
 }
 
 #[test]
+fn an_encoder_label_is_written_without_its_text() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let mut encoder = CommandEncoder::__backend_new(42, None);
+    device
+        .queue()
+        .set_encoder_label(&mut encoder, "secret pass")
+        .unwrap();
+    assert_eq!(recording.take(), ["queue.set_encoder_label ok encoder=42"]);
+}
+
+#[test]
 fn a_missing_port_is_written_as_unsupported() {
     // 口を得た後に中の口が無くなる場合。
     for index in 0..port_failable().len() {
@@ -353,6 +365,35 @@ fn launch_attributes_are_written_only_when_they_are_given() {
         [
             line.to_string(),
             format!("{line} cluster_x=2 cluster_y=1 cluster_z=3 cooperative=1"),
+        ]
+    );
+}
+
+#[test]
+fn a_thread_grid_and_the_maximum_are_written_under_their_own_names() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let pipeline = PipelineHandle::__backend_new(51, 1);
+    device
+        .queue()
+        .dispatch_threads_ex(
+            &mut CommandEncoder::__backend_new(42, None),
+            &pipeline,
+            &[],
+            &[],
+            [1001, 3, 5],
+            [8, 2, 1],
+            &[],
+        )
+        .unwrap();
+    let max = device.compute().unwrap().pipeline_max_threads(&pipeline);
+    assert_eq!(max, Ok(896));
+    assert_eq!(
+        recording.take(),
+        [
+            "queue.dispatch_threads_ex ok encoder=42 pipeline=51 x=1001 y=3 z=5 \
+            constants=0 threads_x=8 threads_y=2 threads_z=1 threadgroup_memory=0",
+            "compute.pipeline_max_threads ok pipeline=51",
         ]
     );
 }

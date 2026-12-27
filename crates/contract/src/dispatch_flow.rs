@@ -620,6 +620,16 @@ mod pure_tests {
             })
         }
 
+        fn pipeline_max_threads(
+            &self,
+            _: &fandhe_silicon_core::execution::PipelineHandle,
+        ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: "pipeline_max_threads",
+                backend: self.inner.backend(),
+            })
+        }
+
         fn create_pipeline(
             &self,
             input: PipelineInput<'_>,

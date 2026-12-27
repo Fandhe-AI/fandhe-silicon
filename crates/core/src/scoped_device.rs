@@ -853,6 +853,21 @@ impl CommandQueue for ScopedDevice {
         )
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        // 記録には名前の中身を書かない。
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        self.run(
+            "queue.set_encoder_label",
+            fields,
+            |d| d.queue().set_encoder_label(encoder, label),
+            |_| Vec::new(),
+        )
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
@@ -919,6 +934,43 @@ impl CommandQueue for ScopedDevice {
             |d| {
                 d.queue()
                     .check_bindings(pipeline, bindings, consts, declared)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, threads_per_grid);
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields
+        });
+        self.run(
+            "queue.dispatch_threads_ex",
+            fields,
+            |d| {
+                d.queue().dispatch_threads_ex(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    threads_per_grid,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                )
             },
             |_| Vec::new(),
         )

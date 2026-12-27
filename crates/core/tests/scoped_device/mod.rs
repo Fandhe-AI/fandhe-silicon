@@ -546,6 +546,18 @@ impl CommandQueue for Counted {
         GpuTiming::Reclaimed
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.op("set_encoder_label");
+        let mut args = self.args.borrow_mut();
+        args.push(encoder.__backend_id());
+        args.extend(label.bytes().map(u64::from));
+        self.result(())
+    }
+
     fn dispatch_ex(
         &self,
         _: &mut CommandEncoder,
@@ -627,6 +639,23 @@ impl CommandQueue for Counted {
             |_| Ok(CHECKED_CAPACITY),
             CHECKED_LIMIT,
         )
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        _: &mut CommandEncoder,
+        _: &PipelineHandle,
+        _: &[Binding<'_>],
+        _: &[ConstantBinding<'_>],
+        grid: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_threads_ex");
+        self.args
+            .borrow_mut()
+            .extend(grid.into_iter().chain(threads).map(u64::from));
+        self.result(())
     }
 
     fn dispatch_prechecked(
@@ -783,6 +812,12 @@ impl ComputeOps for Counted {
     fn pipeline_occupancy(&self, _: &PipelineHandle, _: u32, _: u64) -> Result<u32, ContractError> {
         self.op("pipeline_occupancy");
         self.result(7)
+    }
+
+    fn pipeline_max_threads(&self, pipeline: &PipelineHandle) -> Result<u32, ContractError> {
+        self.op("pipeline_max_threads");
+        self.args.borrow_mut().push(pipeline.__backend_id());
+        self.result(896)
     }
 
     fn begin_create_pipeline(
@@ -1754,6 +1789,12 @@ pub fn port_failable() -> Vec<Failable> {
                 .pipeline_occupancy(&pipeline(), 64, 0)
                 .map(drop)
         }),
+        ("pipeline_max_threads", |d| {
+            d.compute()
+                .unwrap()
+                .pipeline_max_threads(&pipeline())
+                .map(drop)
+        }),
         ("begin_create_pipeline", |d| {
             d.compute()
                 .unwrap()
@@ -2304,6 +2345,20 @@ fn base_failable() -> Vec<Failable> {
                 &[],
                 &buffer(),
                 0,
+                [1, 1, 1],
+                &[],
+            )
+        }),
+        ("set_encoder_label", |d| {
+            d.queue().set_encoder_label(&mut encoder(), "secret pass")
+        }),
+        ("dispatch_threads_ex", |d| {
+            d.queue().dispatch_threads_ex(
+                &mut encoder(),
+                &pipeline(),
+                &[],
+                &[],
+                [1, 1, 1],
                 [1, 1, 1],
                 &[],
             )

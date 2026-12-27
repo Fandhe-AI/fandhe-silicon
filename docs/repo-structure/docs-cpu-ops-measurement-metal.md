@@ -66,6 +66,7 @@
 ├── docs/metal-dispatch-checked.md  # Metal の投入の前の検査の上書き（TASK-436）の所在と、本リポの現状の事実・上書きの振る舞い（1/5）・宣言の照らしの関数の試験（2/5）・device の要る試験（3/5・4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base 2847d3c）
 ├── docs/metal-checked-bindings.md  # Metal の `check_bindings`・`dispatch_prechecked` の上書きの動き・試験・確かめ方（TASK-437）
 ├── docs/metal-create-pipeline-checked.md  # Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・2 つの入口の順・比べ・device に触らない試験・device の要る試験・完了の条件の確かめ（5/5）・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）・`MslWithOptions` の入力での C2 の試験（TASK-570 の 2/4）・完了の条件の確かめ（TASK-570 の 3/4）
+├── docs/metal-wgsl-input.md  # Metal の背後実装の WGSL の入力（TASK-496）の所在と現状
 ├── docs/metal-constant-total.md  # Metal の定数の上限と合計の検査（TASK-431）の所在と、本リポの現状の事実・振る舞い・試験
 ├── docs/metal-function-constant-check.md  # Metal の必須の function constant の検査（TASK-490）の所在と、本リポの現状の事実・振る舞い・試験・実行時に受けた GEMM の入口の定数なしの入力の試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/metal-dispatch-check.md  # Metal の背後実装の dispatch の記録時の照らし（TASK-776）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）

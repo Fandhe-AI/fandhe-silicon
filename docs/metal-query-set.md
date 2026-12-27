@@ -63,7 +63,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 解決先は CPU から書ける storage（shared）でなければならない。`allocate` は shared だけで作り、取り込みも shared を照らすので、書けない storage の解決先は記録の時点に `InvalidArgument`（文は `resolve_query_set: ` で始まる）で拒む。
 - 投入の口のどれでも（`submit`・`submit_ex`・`submit_many` など）、投入の時に `check_submission_resolves` が記録の順に照らす。確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）と、同じ投入の中で解決より後にその解決先を使う記録は `InvalidArgument` で、command buffer も通し番号も作らず、台帳を変えない。`submit_many` は渡した記録先をつないだ 1 つの投入として照らす。解決より前の使用と、同じ投入の中の別の解決は拒まない。
 - 同じ投入（`submit_many` の記録先をまたぐものを含む）の中で、ある組のある添字の範囲の解決より後に、同じ組のその範囲の添字へタイムスタンプを書く記録があれば、投入の時に `check_no_write_after_resolve` が `InvalidArgument` で拒む。解決は完了の後に CPU が標本を読むので、後の書き込みの値が先の解決に入るのを防ぐ。拒むときは command buffer も通し番号も作らず、台帳・解決の予定・書いた添字の追跡を変えない。解決より前の書き込み・別の組・解決の範囲に入らない添字は拒まない。
-- 解決を含む投入は、通った後で解決先を確かめていない状態にする（commit の前）。確かめた状態になるのは、その投入のトークンそのものについて `poll`・`poll_ex` が `Complete` を、または `wait_blocking` が `Ok` を、呼び出し側へ返したときだけ。基盤の回収・別の投入のトークン・`RuntimeError`・`Unknown`・`Ok` 以外の待ちの結果では確かめた状態にならない。
+- 解決を含む投入は、通った後で解決先を確かめていない状態にする（commit の前）。確かめた状態になるのは、その投入のトークンそのものについて `poll`・`poll_ex` が `Complete` を、または `wait_blocking` が `Ok` を、呼び出し側へ返したときだけ。基盤の回収・`poll_device`・`wait_device`・別の投入のトークン・`RuntimeError`・`Unknown`・`Ok` 以外の待ちの結果では確かめた状態にならない。
 - 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、`with_host_buffer` が、device・表・世代の後、用途・使用中・範囲の照らしより前に `InvalidArgument` で返す。下位は呼ばず、状態は変えない。`free` は台帳の項目を消す。
 
 ## 作らない形
@@ -121,6 +121,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `counter_sampling_support_is_reported` | 標本の取り先の境界ごとの対応を 1 行で出す診断（device を取れることだけを照らす） |
 | `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字に書いて解決し、待った後の値が 0 でなく後が前以上。書かれていない添字を含む範囲でも完了する |
 | `unconfirmed_resolve_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、確かめた後は通る |
+| `device_wide_calls_leave_the_destination_unconfirmed` | `poll_device`・`wait_device` が完了を返しても解決先は拒まれ、その投入の印の `poll`・`poll_ex`・`wait_blocking` の後は通る |
 | `lost_device_rejects_create_and_write` | 模擬のロストの後の作成・書き込みが `DeviceLost`（`fault-injection`） |
 | `destroying_a_set_used_by_a_pending_submission_still_completes` | 未完了の投入が使う組を `destroy` しても投入が完了する（`fault-injection`） |
 | `resolved_ticks_and_gpu_timing_have_consistent_structure` | 解決した刻みと `gpu_timing` の構造だけ照らし、2 つの秒の値を標準出力に出す。許容の値は断言しない |

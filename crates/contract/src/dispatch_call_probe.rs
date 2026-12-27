@@ -7,7 +7,7 @@
 //!
 //! `CallProbe` は受けた `Device` を包む。`memory()`・`queue()` は包み自身を返し、それ以外の口は既定の本体のあるものも含めて
 //! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`・
-//! `dispatch_prechecked`・`dispatch_with_attributes`）と
+//! `dispatch_prechecked`・`dispatch_with_attributes`・`dispatch_threads_ex`）と
 //! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
 //! `dispatch_indirect_ex` も dispatch を記録する口として控える（引数のバッファは控えに含まない）。
 //! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
@@ -788,6 +788,28 @@ impl CommandQueue for CallProbe {
             .check_bindings(pipeline, bindings, consts, declared)
     }
 
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_threads_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            threads_per_grid,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
     fn dispatch_prechecked(
         &self,
         encoder: &mut CommandEncoder,
@@ -828,6 +850,14 @@ impl CommandQueue for CallProbe {
             attributes,
         );
         self.recorded(bindings, consts, result)
+    }
+
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.inner.queue().set_encoder_label(encoder, label)
     }
 
     fn max_buffer_bytes(&self) -> u64 {
@@ -1106,6 +1136,13 @@ mod pure_tests {
                 op: "dispatch_indirect_ex"
             })
         );
+        // 総スレッド数の口は `dispatch_ex` を通らず、内側の既定の本体の返しがそのまま戻る。
+        assert_eq!(
+            queue.dispatch_threads_ex(&mut encoder, &pipeline, &bindings, &consts, one, one, &tg),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "dispatch_threads_ex"
+            })
+        );
         let token = queue.submit(encoder, &[]).expect("submit");
         assert_eq!(queue.poll(token), CompletionState::Complete);
         // 最初の submit だけで投入の数が 1 になる。
@@ -1132,6 +1169,7 @@ mod pure_tests {
         let mut want = vec![
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![]),
+            rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),
             rejected(vec![(1, vec![7, 8, 9, 10])]),

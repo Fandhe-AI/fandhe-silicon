@@ -47,6 +47,13 @@ impl ComputeOps for Required {
             backend: BackendKind::Vulkan,
         })
     }
+
+    fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "pipeline_max_threads",
+            backend: BackendKind::Vulkan,
+        })
+    }
 }
 
 fn create(

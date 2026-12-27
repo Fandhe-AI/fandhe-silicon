@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の描画パイプラインの生成（TASK-871 のポインタ）と描画の呼び出し（TASK-873 のポインタ）と投入（TASK-874 のポインタ）の確認。
+//! Vulkan の背後実装の描画パイプラインの生成（TASK-871 のポインタ）と描画の呼び出し（TASK-873 のポインタ）と投入（TASK-874 のポインタ）と描画先からの写し（TASK-603 のポインタ）の確認。
 //!
 //! 入力の種類・`BindingLayout` の拒否、照らしを通った入力の値、模擬のロストの後の値を、公開の口だけで確かめる。
 //! どの試験も device に触るので、`--ignored` のときだけ走る。
@@ -247,6 +247,53 @@ fn submission_is_unsupported_outside_unit_tests() {
     assert_eq!(
         ops.submit_render(encoder, &[]).err(),
         Some(ContractError::DeviceLost {
+            generation: device.generation()
+        })
+    );
+}
+
+/// 単体試験のほかのビルドでは、`copy_target_to_buffer` は、別の device の描画先に `DeviceMismatch`、ほかは記録先とバッファを
+/// 照らす前に `Unsupported`、模擬のロストの後は `DeviceLost` を返す。記録先は変わらない。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn target_copies_are_unsupported_outside_unit_tests() {
+    let device = new_device();
+    let other = new_device();
+    let ops = graphics(device.as_ref());
+    let new_target =
+        |ops: &dyn GraphicsOps| match ops.create_offscreen_target(4, 4, PixelFormat::Rgba8Unorm) {
+            Ok(target) => target,
+            Err(e) => panic!("create_offscreen_target must succeed: {e:?}"),
+        };
+    let target = new_target(ops);
+    let foreign = new_target(graphics(other.as_ref()));
+    // `UPLOAD` が無く、長さも足りないバッファ。
+    let dst = match device.memory().allocate(4, BufferUsage::STORAGE) {
+        Ok(buffer) => buffer,
+        Err(e) => panic!("allocate must succeed: {e:?}"),
+    };
+    let mut encoder = device.queue().create_encoder();
+    assert_eq!(
+        ops.copy_target_to_buffer(&mut encoder, &target, &dst, 0),
+        Err(unsupported("copy_target_to_buffer"))
+    );
+    assert_eq!(
+        ops.copy_target_to_buffer(&mut encoder, &foreign, &dst, 0),
+        Err(ContractError::DeviceMismatch)
+    );
+    assert!(
+        format!("{encoder:?}").contains("recorded: 0"),
+        "{encoder:?}"
+    );
+    if let Err(e) = inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    ) {
+        panic!("loss must be injected: {e:?}");
+    }
+    assert_eq!(
+        ops.copy_target_to_buffer(&mut encoder, &foreign, &dst, 0),
+        Err(ContractError::DeviceLost {
             generation: device.generation()
         })
     );

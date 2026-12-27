@@ -356,6 +356,14 @@ impl CommandQueue for ValidationLayer {
         })
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.queue().set_encoder_label(encoder, label))
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
@@ -395,6 +403,29 @@ impl CommandQueue for ValidationLayer {
         self.checked("check_bindings", storage_items(bindings), |d| {
             d.queue()
                 .check_bindings(pipeline, bindings, consts, declared)
+        })
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_threads_ex", storage_items(bindings), |d| {
+            d.queue().dispatch_threads_ex(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                threads_per_grid,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
         })
     }
 

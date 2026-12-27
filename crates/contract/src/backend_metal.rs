@@ -151,7 +151,8 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::hash::{sha256_bytes, sha256_u64};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
+    BufferUsage, HeapKinds, HeapReport, MemoryValue, UsageRole, validate_buffer_range,
+    validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
@@ -3349,6 +3350,42 @@ const POOL_MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct PooledSlot<G> {
     slot: u64,
     buffer: G,
+}
+
+/// Metal の heap 1 つの報告を、下位から読んだ値で組み立てる。
+///
+/// 統合メモリの device の heap の大きさは、ホストの物理メモリの大きさ。別に持つ device では、大きさを読む値が無い。
+/// 物理メモリと予算の 0 は、読めなかった値として扱う。`usage` の 0 は値のまま返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_heap(unified: bool, physical_memory: u64, budget: u64, usage: u64) -> HeapReport {
+    let nonzero = |bytes| match bytes {
+        0 => MemoryValue::QueryFailed,
+        bytes => MemoryValue::Bytes(bytes),
+    };
+    let (kinds, size) = if unified {
+        (
+            HeapKinds::DEVICE_LOCAL | HeapKinds::HOST_VISIBLE | HeapKinds::HOST_COHERENT,
+            nonzero(physical_memory),
+        )
+    } else {
+        (HeapKinds::DEVICE_LOCAL, MemoryValue::Unsupported)
+    };
+    HeapReport::new(kinds, size, nonzero(budget), MemoryValue::Bytes(usage))
+}
+
+/// device を失った後の heap の報告。読めた値だけを、分からない値に替える。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn lost_heap(heap: HeapReport) -> HeapReport {
+    let forget = |value| match value {
+        MemoryValue::Bytes(_) => MemoryValue::QueryFailed,
+        other => other,
+    };
+    HeapReport::new(
+        heap.kinds(),
+        forget(heap.size()),
+        forget(heap.budget()),
+        forget(heap.usage()),
+    )
 }
 
 /// 同じ `byte_len` ごとの再利用の一覧。`device` の表の錠の中に置く。
@@ -27227,10 +27264,11 @@ mod imp {
             }
         }
 
-        /// ロスト済みなら `Lost`。でなければ、呼んだ時点で回収していない投入の印を写し、番号の小さい順に `poll_ex` を当てて
+        /// ロスト済みなら `Lost`。でなければ、呼んだ時点で回収していない投入の印を写し、番号の小さい順に `poll_ex_state` を当てて
         /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
         ///
         /// 錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の callback は `poll_ex` と同じ点で呼ぶ。
+        /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
         /// 失敗で終わった投入は、回収していない間だけ `RuntimeError` と数える。呼ぶ前に回収された投入の失敗は値に出ない。
         fn poll_device(&self) -> CompletionStateEx {
             let tokens = self.unfinished_tokens();
@@ -27245,14 +27283,15 @@ mod imp {
                 };
             }
             fandhe_silicon_core::execution::fold_device_poll(
-                tokens.into_iter().map(|token| self.poll_ex(token)),
+                tokens.into_iter().map(|token| self.poll_ex_state(token)),
             )
         }
 
-        /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_blocking` で待つ。
+        /// ロスト済みなら `DeviceLost`。でなければ、`poll_device` と同じ印の写しを番号の小さい順に `wait_outcome` で待つ。
         /// 待つ間は錠を持たない。
         ///
         /// 期限は呼び出し全体で 1 つ。`DeviceLost` と `Timeout` はその場で返し、ほかの失敗は最初の 1 つを残りを待った後に返す。
+        /// `Ok` を返しても、解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
         #[cfg(feature = "native-blocking-wait")]
         fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
             let tokens = self.unfinished_tokens();
@@ -27262,7 +27301,7 @@ mod imp {
                 return self.drive_without_tokens();
             }
             fandhe_silicon_core::execution::wait_each(&tokens, timeout, |token, remaining| {
-                self.wait_blocking(*token, remaining)
+                self.wait_outcome(*token, remaining)
             })
         }
 
@@ -28450,6 +28489,18 @@ mod imp {
         > {
             Err(fandhe_silicon_core::error::ContractError::Unsupported {
                 op: "compute_pipeline_extension_values",
+                backend: fandhe_silicon_core::capability::BackendKind::Metal,
+            })
+        }
+
+        /// 最大のスレッド数を返す口は無い。ロストの照らしの後、引数を読まずに `Unsupported` を返す。
+        fn pipeline_max_threads(
+            &self,
+            _: &fandhe_silicon_core::execution::PipelineHandle,
+        ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
+            self.check_not_lost()?;
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: "pipeline_max_threads",
                 backend: fandhe_silicon_core::capability::BackendKind::Metal,
             })
         }
@@ -31729,11 +31780,24 @@ mod imp {
             self.lock_residency().set_limit(limit)
         }
 
-        /// heap の値を読む手段はつないでいないので、heap の一覧は空。再利用の空きは再利用の一覧にあるバッファの和。
+        /// heap は 1 つ。予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize`。
+        /// 使用量は device の全部の資源の分で、数えた量と合うとは限らない。再利用の空きは再利用の一覧にあるバッファの和。
         fn memory_report(&self) -> MemoryReport {
+            let heap = super::metal_heap(
+                self.device.hasUnifiedMemory(),
+                NSProcessInfo::processInfo().physicalMemory(),
+                self.device.recommendedMaxWorkingSetSize(),
+                self.device.currentAllocatedSize() as u64,
+            );
+            // 値を読んでからロストを照らし、読む間に失った device の値を返さない。
+            let heap = if self.check_not_lost().is_err() {
+                super::lost_heap(heap)
+            } else {
+                heap
+            };
             let buffers = self.lock_buffers();
             let held = buffers.blocks.held_memory(buffers.pool.bytes);
-            MemoryReport::new(Vec::new(), held, self.limits.max_buffer_bytes)
+            MemoryReport::new(vec![heap], held, self.limits.max_buffer_bytes)
         }
 
         fn reset_peak_memory(&self) {
@@ -53358,6 +53422,32 @@ mod precheck_tests {
         assert_eq!(pool.entries, 0);
         assert_eq!(pool.bytes, 0);
         assert!(pool.take(16).is_none());
+    }
+
+    /// 0 を読めなかった値として扱うのは物理メモリと予算だけ。失った後は、読めた値だけが分からなくなる。
+    #[test]
+    fn metal_heap_keeps_unknown_values_apart_from_zero() {
+        use super::{lost_heap, metal_heap};
+        use MemoryValue::{Bytes, QueryFailed, Unsupported};
+        let shared = HeapKinds::DEVICE_LOCAL | HeapKinds::HOST_VISIBLE | HeapKinds::HOST_COHERENT;
+        let new = HeapReport::new;
+        let unified = metal_heap(true, 100, 70, 9);
+        assert_eq!(unified, new(shared, Bytes(100), Bytes(70), Bytes(9)));
+        assert_eq!(
+            metal_heap(true, 0, 0, 0),
+            new(shared, QueryFailed, QueryFailed, Bytes(0))
+        );
+        let separate = metal_heap(false, 100, 70, 9);
+        let local = HeapKinds::DEVICE_LOCAL;
+        assert_eq!(separate, new(local, Unsupported, Bytes(70), Bytes(9)));
+        assert_eq!(
+            lost_heap(unified),
+            new(shared, QueryFailed, QueryFailed, QueryFailed)
+        );
+        assert_eq!(
+            lost_heap(separate),
+            new(local, Unsupported, QueryFailed, QueryFailed)
+        );
     }
 
     #[test]

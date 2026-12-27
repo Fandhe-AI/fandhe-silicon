@@ -1,4 +1,4 @@
-//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映（TASK-871）と、描画の記録の門（TASK-873）と、投入の門（TASK-874）を守る。
+//! Vulkan の背後実装の、描画パイプラインの生成の門とロストの反映（TASK-871）と、描画の記録の門（TASK-873）と、投入の門（TASK-874）と、描画先からの写しの門と順（TASK-603）を守る。
 //!
 //! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
 
@@ -199,4 +199,94 @@ fn render_submission_gate_precedes_every_lookup() {
         0,
         "the gate value must come from compute.rs"
     );
+}
+
+/// 描画先からバッファへの写しの記録の門が、ロストの照らしの後、記録の照らしと記録より前にあることを、ソースの行で守る。
+#[test]
+fn target_copy_gate_precedes_every_lookup() {
+    const COPY: &str = include_str!("../src/backend_vulkan/target_copy.rs");
+    let lines = trimmed_lines(COPY);
+    let gate = [
+        "self.check_not_lost()?;",
+        "if !TARGET_COPY_ENABLED {",
+        "if target.__backend_device_id() != self.id {",
+        "return Err(ContractError::DeviceMismatch);",
+        "}",
+        "return Err(unsupported(OP));",
+        "}",
+        "let record = {",
+        "let buffers = self.lock();",
+        "check_target_copy_record(",
+    ];
+    let branches = lines
+        .windows(gate.len())
+        .filter(|window| *window == gate)
+        .count();
+    assert_eq!(branches, 1, "expected exactly one gate");
+    for only in [
+        "const TARGET_COPY_ENABLED: bool = cfg!(test);",
+        "TransferRecord::TargetCopy(record)",
+        "self.record_transfer(",
+    ] {
+        assert_eq!(COPY.matches(only).count(), 1, "expected one: {only}");
+    }
+    assert_eq!(COPY.matches("cfg!(test)").count(), 1);
+}
+
+/// 0 で埋めるパスを最初の command buffer のほかの命令より前に記録し、描画先と中間のバッファの引き渡しが投入の成功の後にあることを、
+/// ソースの行で守る。
+#[test]
+fn target_copy_fills_come_first_and_marks_come_after_the_submission() {
+    const DEVICE: &str = include_str!("../src/backend_vulkan.rs");
+    let lines = trimmed_lines(DEVICE);
+    let position = |block: &[&str]| {
+        let found: Vec<usize> = lines
+            .windows(block.len())
+            .enumerate()
+            .filter(|(_, window)| *window == block)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(found.len(), 1, "expected exactly one: {block:?}");
+        found[0]
+    };
+    let prepared =
+        position(&["let copies = self.prepare_target_copies(buffers, state, &mut jobs)?;"]);
+    let filled = position(&[
+        "if index == 0 {",
+        "render_submit::record_zero_fills(device, command_buffer, copies.fills());",
+        "}",
+        "for command in &commands[index] {",
+    ]);
+    let issued =
+        position(&["let sequence = query::issue_marking(&mut buffers.queries, &used, || {"]);
+    let committed = position(&["copies.commit(buffers, sequence);"]);
+    assert!(prepared < filled && filled < issued && issued < committed);
+}
+
+/// 中間のバッファを native の資源として手放す 3 か所（投入が通る前に落ちたとき、使った投入が終わった後、device の破棄）が残っている
+/// ことを、ソースの行で守る。手放し忘れは、値にも画素にも出ない。
+#[test]
+fn staging_buffers_are_destroyed_on_every_path() {
+    const DEVICE: &str = include_str!("../src/backend_vulkan.rs");
+    const COPY: &str = include_str!("../src/backend_vulkan/target_copy.rs");
+    let count = |source: &str, block: &[&str]| {
+        trimmed_lines(source)
+            .windows(block.len())
+            .filter(|window| *window == block)
+            .count()
+    };
+    let failed = [
+        "for (_, raw) in self.items.drain(..) {",
+        "destroy_raw_buffer(device, raw.buffer, Some(raw.memory));",
+    ];
+    assert_eq!(count(COPY, &failed), 1, "a failed submission");
+    let finished = [
+        ".staging",
+        ".take_finished(|sequence| state.submissions.is_unfinished(sequence));",
+        "for raw in finished {",
+        "destroy_raw_buffer(device, raw.buffer, Some(raw.memory));",
+    ];
+    assert_eq!(count(DEVICE, &finished), 1, "a finished submission");
+    let dropped = ["referenced.extend(buffers.staging.drain());"];
+    assert_eq!(count(DEVICE, &dropped), 1, "the drop of the device");
 }
