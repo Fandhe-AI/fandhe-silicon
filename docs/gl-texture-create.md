@@ -107,6 +107,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | 順番が取れない破棄は、次に順番を取ったときに消す | `without_the_turn_a_texture_waits_for_the_next_allocation` |
 | device を落とすと、残っている物を全部消す | `dropping_the_device_deletes_every_texture_that_is_left` |
 | 数は `texture_counts` が答える。公開の計数器（`internal_counters`）には載せない | `a_texture_is_allocated_counted_and_deleted_once` |
+| 既定の framebuffer を表すテクスチャは、mip と層が 1、幅と高さが 0。作るときも破棄するときも、その GL の物を作らず消さない | `the_default_framebuffer_is_an_empty_texture_that_gl_never_deletes` |
 
 - 確保した中身は決まっていない
 
@@ -120,7 +121,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | -- | ---- | ---- |
 | `VertexArray`・`Buffer`・`Framebuffer` | 作った物の名前。0 は持てない。複製できず、消す関数が値で受ける。落としても物は消えない | `driver_objects_pass_their_names_and_data`・`a_zero_name_is_no_object` |
 | `Shader`・`Program` | 作ったシェーダーとプログラムの名前。扱いは上の行と同じ。コンパイルとリンクの成否は問い合わせて返し、値が書かれなければ失敗とする | `driver_shaders_pass_their_names_and_sources`・`a_status_that_is_zero_or_not_written_is_a_failure` |
-| `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object` |
+| `SyncObject` | 作った sync の名前。null は持てず、扱いは `Buffer` と同じ。作った印と違う `Functions` の印では、GL を呼ばない | `driver_syncs_pass_their_names`・`a_null_sync_is_no_object`・`a_sync_of_another_function_table_reaches_no_gl_function` |
 | `Texture`・`Renderbuffer` | 作ったテクスチャと renderbuffer の名前。扱いは `VertexArray` と同じ | `driver_textures_pass_their_sizes_and_no_pixels`・`simulated_textures_are_logged_with_their_arguments` |
 
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
