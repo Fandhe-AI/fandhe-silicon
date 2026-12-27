@@ -61,7 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にある。小数の許容は `parity` の `T1`、上位 k 個の値と番号・組み込み値はビットの一致。
 
-device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 7 本（全部 `ignore`。macOS と feature `test-support`）。どの WGSL も、添字は束縛した範囲の中。
+device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 8 本（全部 `ignore`。macOS と feature `test-support`）。下の表の 7 本は、どの WGSL も、添字が束縛した範囲の中。残りの 1 本は次の節。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -77,6 +77,27 @@ device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tes
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib wgsl_compute_cases
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib device_tests::wgsl_ -- --ignored --test-threads=1
 ```
+
+## 束縛した範囲の外の添字
+
+`crates/contract/src/wgsl_compute_cases.rs` の 3 つのソースは、束縛した範囲の外の添字で読み書きする。MSL と CUDA C のどちらの変換にも通す。
+範囲の外の読みの参照は 0、書きの参照は「変わらない」。束縛した範囲は、`offset` から確保の終わりまで。
+
+| ソース | 範囲の外の添字 |
+| ------ | -------------- |
+| `OUTSIDE_FIXED` | 個数の決まった配列・ベクトル（構造体の中と、関数の中・`var<private>` の変数） |
+| `OUTSIDE_ELEMENTS` | 長さを書かない配列。負の `i32` と、2 語だけが範囲に入る最後の要素を含む |
+| `OUTSIDE_LOOPS` | 終わる `for`・`while`・`loop` の中の、長さを書かない配列 |
+
+| 試験 | device | 照らすこと |
+| ---- | ------ | ---------- |
+| `every_outside_access_is_compared_and_every_loop_is_bounded` | 触らない | 2 つの変換の出力で、実行時の添字を使う行が全部、その添字を個数に照らす `if` の中にあり、3 つの繰り返しが残りの回数の上限を持つ |
+| `the_marks_and_zero_differ_from_the_bound_words` | 触らない | どのバッファと参照にも印の語が無く、番号 0 の入力に 0 が無い |
+| `device_tests::wgsl_compute` の `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 要る | 出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
+
+- 投入は `outside` の並びの順で、合わなければ次を流さない。前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
+- 束縛しないバッファが、束縛したバッファと隣り合う番地になるとは限らない
+- 確保の終わりから 256 バイトより遠い添字は、device の試験では使わない
 
 ## CUDA C と違う綴り
 

@@ -33070,11 +33070,11 @@ mod imp {
             use super::*;
             use crate::backend_metal::translate_to_msl;
             use crate::wgsl_compute_cases::cases::{
-                Case, builtin_values, elementwise, matrix_product, top_k,
+                Case, builtin_values, elementwise, matrix_product, outside, top_k,
             };
             use crate::wgsl_compute_cases::{
-                BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES,
-                SPELLINGS, STAGES, TOP_K,
+                BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, REACH,
+                REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
             };
             use fandhe_silicon_core::execution::{Binding, DType, OperandSpec};
 
@@ -33099,9 +33099,6 @@ mod imp {
                     .map(|words| buffer_of(device, &[&mark, &words[..], &mark].concat()))
                     .collect()
             }
-
-            /// 前後に置く語。
-            const MARK: u32 = 0x4b4b_4b4b;
 
             /// `case` の 1 回の投入を記録する。束縛は `padding` 語の後から始まる。
             fn record(
@@ -33131,15 +33128,21 @@ mod imp {
                     .expect("dispatch");
             }
 
-            /// バッファを読み、前後の印が変わっていないことを確かめて外し、中身を `case` と照らす。
-            fn check(device: &MetalDevice, case: &Case, buffers: &[BufferHandle], padding: usize) {
+            /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外し、中身を `case` と照らす。
+            fn check(
+                device: &MetalDevice,
+                case: &Case,
+                buffers: &[BufferHandle],
+                front: usize,
+                back: usize,
+            ) {
                 let after: Vec<_> = buffers
                     .iter()
                     .zip(&case.buffers)
                     .map(|(buffer, before)| {
-                        let len = before.len() + 2 * padding;
+                        let len = front + before.len() + back;
                         let words = read_u32s(device, buffer, len as u64);
-                        let (front, rest) = words.split_at(padding);
+                        let (front, rest) = words.split_at(front);
                         let (inner, back) = rest.split_at(before.len());
                         assert!(front.iter().chain(back).all(|word| *word == MARK));
                         inner.to_vec()
@@ -33154,7 +33157,7 @@ mod imp {
                 let mut encoder = device.create_encoder();
                 record(&device, &mut encoder, case, &buffers, padding);
                 submit_and_wait(&device, encoder);
-                check(&device, case, &buffers, padding);
+                check(&device, case, &buffers, padding, padding);
             }
 
             /// どのソースも Metal のコンパイラが受け、コンパイルの情報は WGSL の入口点の名前を返す。`SPELLINGS` の `main` は、MSL では
@@ -33208,7 +33211,7 @@ mod imp {
                 }
                 submit_and_wait(&device, encoder);
                 for (case, buffers) in cases.iter().zip(&buffers) {
-                    check(&device, case, buffers, 0);
+                    check(&device, case, buffers, 0, 0);
                 }
             }
 
@@ -33216,6 +33219,31 @@ mod imp {
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn the_builtin_values_describe_the_dispatch() {
                 run(&builtin_values(), 0);
+            }
+
+            /// 束縛した範囲の外の読みは 0 で、書きは捨てられ、束縛の前と、束縛しないバッファは変わらない。
+            ///
+            /// 束縛しないバッファは、束縛するバッファの間に確保する。隣り合う番地になるとは限らない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
+                let device = device_with(translate_to_msl);
+                let beside = || buffer_of(&device, &[MARK; REACH]);
+                for case in outside() {
+                    let mut others = vec![beside()];
+                    let mut buffers = Vec::new();
+                    for words in &case.buffers {
+                        buffers.push(buffer_of(&device, &[&[MARK; REACH], &words[..]].concat()));
+                        others.push(beside());
+                    }
+                    let mut encoder = device.create_encoder();
+                    record(&device, &mut encoder, &case, &buffers, REACH);
+                    submit_and_wait(&device, encoder);
+                    for other in &others {
+                        assert_eq!(read_u32s(&device, other, REACH as u64), [MARK; REACH]);
+                    }
+                    check(&device, &case, &buffers, REACH, 0);
+                }
             }
 
             /// 無い入口点と描画の段の入口点は断り、コンパイルの回数と表が変わらない。
