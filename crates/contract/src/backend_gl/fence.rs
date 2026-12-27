@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+use std::sync::Arc;
+
 use fandhe_silicon_core::error::ContractError;
 
 /// signal した値と、その完了を知らせる sync。
@@ -102,10 +104,43 @@ impl<S> Fence<S> {
     }
 }
 
+/// sync を共有の参照で持つ fence。完了を待つ側は、参照を 1 つ写して持つ。
+impl<S> Fence<Arc<S>> {
+    /// `maintain` と同じ。ほかに参照がある sync を使用中とし、消さずに残す。
+    pub(super) fn maintain_shared(
+        &mut self,
+        mut signaled: impl FnMut(&S) -> bool,
+        delete: impl FnMut(S),
+    ) {
+        self.maintain(
+            |sync| signaled(sync),
+            |sync| Arc::strong_count(sync) > 1,
+            only_when_unshared(delete),
+        );
+    }
+
+    /// `destroy` と同じ。ただし、ほかに参照がある sync は `delete` へ渡さない。その物は GL の側に残る。
+    pub(super) fn destroy_shared(self, delete: impl FnMut(S)) {
+        self.destroy(only_when_unshared(delete));
+    }
+}
+
+/// 最後の参照のときだけ、中身を `delete` へ渡す。
+fn only_when_unshared<S>(mut delete: impl FnMut(S)) -> impl FnMut(Arc<S>) {
+    move |sync| {
+        if let Some(sync) = Arc::into_inner(sync) {
+            delete(sync);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fandhe_silicon_core::capability::BackendKind;
 
+    use super::super::gl::{Current, SyncObject};
+    use super::super::simulation::{Call, GlCall, NoContext, Simulation};
+    use super::super::values::SAMPLE;
     use super::*;
 
     /// 値 10・20・30・40 を、順に sync の `a`・`b`・`c`・`d` で signal した fence。
@@ -264,5 +299,78 @@ mod tests {
         assert_eq!(query(&mut fence, ""), (30, "d".to_owned()));
         assert_eq!(maintain(&mut fence, "", ""), "b");
         assert_eq!(destroy(fence), "d");
+    }
+
+    /// `gl` で作った sync を `value` で signal し、待つ側が持つ参照を返す。
+    fn signal_with(
+        gl: &Current<'_>,
+        fence: &mut Fence<Arc<SyncObject>>,
+        value: u64,
+    ) -> Arc<SyncObject> {
+        let mut shared = None;
+        fence
+            .signal(value, || {
+                let sync = Arc::new(gl.create_sync().unwrap());
+                shared = Some(Arc::clone(&sync));
+                Ok(sync)
+            })
+            .unwrap();
+        shared.unwrap()
+    }
+
+    /// 受けた呼び出し。
+    fn calls(simulation: &Simulation) -> Vec<String> {
+        simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect()
+    }
+
+    // GL-306
+    #[test]
+    fn a_sync_that_a_waiter_holds_is_not_deleted() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::FenceSync), &[1, 2])
+            .answering(Call::Gl(GlCall::GetSynciv), &[0x9119, 0x9119]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(NoContext));
+        let mut fence = Fence::new();
+        let waiter = signal_with(&gl, &mut fence, 10);
+        drop(signal_with(&gl, &mut fence, 20));
+        let mut maintain = || {
+            fence.maintain_shared(|sync| gl.sync_signaled(sync), |sync| gl.delete_sync(sync));
+            fence.pending_count()
+        };
+        assert_eq!(maintain(), 1);
+        drop(waiter);
+        assert_eq!(maintain(), 0);
+        assert_eq!(
+            calls(&simulation),
+            [
+                "glFenceSync()",
+                "glFenceSync()",
+                "glGetSynciv(1)",
+                "glGetSynciv(2)",
+                "glDeleteSync(2)",
+                "glDeleteSync(1)",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+    }
+
+    // GL-300
+    #[test]
+    fn destroying_leaves_a_sync_that_a_waiter_holds() {
+        let simulation = Simulation::new().answering(Call::Gl(GlCall::FenceSync), &[1, 2]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(NoContext));
+        let mut fence = Fence::new();
+        let waiter = signal_with(&gl, &mut fence, 10);
+        drop(signal_with(&gl, &mut fence, 20));
+        fence.destroy_shared(|sync| gl.delete_sync(sync));
+        assert_eq!(Arc::strong_count(&waiter), 1);
+        assert_eq!(
+            calls(&simulation),
+            ["glFenceSync()", "glFenceSync()", "glDeleteSync(2)"]
+        );
     }
 }

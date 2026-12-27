@@ -122,7 +122,7 @@ use fandhe_silicon_core::compute_extension::{
     SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
     WORKGROUP_CLUSTER,
 };
-use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
+use fandhe_silicon_core::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY};
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
@@ -1826,7 +1826,7 @@ impl TranslatedMsl {
 type WgslToMsl = fn(&ValidatedCompute) -> Result<TranslatedMsl, &'static str>;
 
 /// WGSL を検証して MSL にする。device にも Metal の API にも触らない。
-/// 順は、`slots` の重複、検証（定数は空）、バッファの型の大きさと整列の読み出し、変換で、失敗した段で止める。
+/// 順は、検証（定数は空）、バッファの型の大きさと整列の読み出し、変換で、失敗した段で止める。`slots` の重複は呼び出し側が先に照らす。
 /// 検証の失敗は検証の値のまま、大きさと整列が無い型と変換の失敗は `kind: "wgsl-translate"`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_wgsl<C: Capabilities + ?Sized>(
@@ -1836,7 +1836,6 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     layout: &BindingLayout,
     caps: &C,
 ) -> Result<(TranslatedMsl, WgslDispatch), ContractError> {
-    check_unique_slots(&layout.slots)?;
     let validated = validate_compute_for_slots(
         source,
         entry_point,
@@ -2021,6 +2020,7 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
 
 /// 作る操作の本体 `create` に、`Wgsl` の入力なら変換した MSL と投入の照らしに使うものを、ほかの入力ならそのままと `None` を渡す。
 /// 変換の口が `None` なら `Wgsl` もそのまま渡し、WGSL のソースは読まない。
+/// 変換するときは、`slots` の重複と、能力の要求 `requirements` を、ソースを読む前に照らす。空の要求では能力を問い合わせない。
 /// `MetalDevice` の、入力から compute のパイプラインを作る 4 つの操作が、ロストの照らしの後に呼ぶ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn with_msl_input<C: Capabilities + ?Sized, T>(
@@ -2028,6 +2028,7 @@ fn with_msl_input<C: Capabilities + ?Sized, T>(
     input: &PipelineInput<'_>,
     layout: &BindingLayout,
     caps: &C,
+    requirements: &[Requirement],
     create: impl FnOnce(&PipelineInput<'_>, Option<WgslDispatch>) -> Result<T, ContractError>,
 ) -> Result<T, ContractError> {
     let (
@@ -2040,6 +2041,8 @@ fn with_msl_input<C: Capabilities + ?Sized, T>(
     else {
         return create(input, None);
     };
+    check_unique_slots(&layout.slots)?;
+    check_requirements(caps, &merge_requirements(&[], requirements)?)?;
     let (msl, wgsl) = translate_wgsl(translate, source, entry_point, layout, caps)?;
     create(&msl.as_input(), Some(wgsl)).map_err(mark_translated_rejection)
 }
@@ -10398,9 +10401,29 @@ fn metal_residency_limit_of(
 
 /// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
+/// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
-    (feature == LABEL_DELIVERY).then_some(CUSTOM_PORT_AVAILABLE)
+    if feature == LABEL_DELIVERY {
+        Some(CUSTOM_PORT_AVAILABLE)
+    } else if feature == CAPTURE_REGION || feature == CAPTURE_DEVICE {
+        Some(CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        })
+    } else {
+        None
+    }
+}
+
+/// 投入の捕捉の 2 つの操作が返す値（TASK-1918 のポインタ）。出力先もロストも見ず、Metal の捕捉の API を呼ばない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn capture_unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: BackendKind::Metal,
+    }
 }
 
 /// 描画先の用途・一時的な描画先の用途・マルチサンプルのテクスチャの 3 つの鍵の値。ほかの鍵は `None`。
@@ -22099,6 +22122,7 @@ mod imp {
     use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
+    use fandhe_silicon_core::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
@@ -22859,6 +22883,13 @@ mod imp {
         #[cfg(feature = "artifact-inspection")]
         fn artifact_hooks(&self) -> Option<&dyn ArtifactHooks> {
             self.inner.artifact_hooks()
+        }
+
+        fn start_capture(
+            &self,
+            destination: &CaptureDestination,
+        ) -> Result<DeviceCapture, ContractError> {
+            self.inner.start_capture(destination)
         }
 
         fn poll_device(&self) -> CompletionStateEx {
@@ -27421,6 +27452,14 @@ mod imp {
             }
         }
 
+        /// いつも `Unsupported`。
+        fn start_capture(
+            &self,
+            _destination: &CaptureDestination,
+        ) -> Result<DeviceCapture, ContractError> {
+            Err(super::capture_unsupported("start_capture"))
+        }
+
         /// ロスト済みなら `Lost`。でなければ、呼んだ時点で回収していない投入の印を写し、番号の小さい順に `poll_ex_state` を当てて
         /// `fold_device_poll` で集める。1 つも無ければ `Complete`。待たない。
         ///
@@ -27704,6 +27743,14 @@ mod imp {
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
             self.open.set_label(encoder.__backend_id(), label)
+        }
+
+        /// いつも `Unsupported`。
+        fn begin_capture(
+            &self,
+            _destination: &CaptureDestination,
+        ) -> Result<CaptureRegion, ContractError> {
+            Err(super::capture_unsupported("begin_capture"))
         }
 
         /// 投入の GPU 側の開始・終了時刻（秒）。読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。
@@ -28425,6 +28472,7 @@ mod imp {
                 &input,
                 layout,
                 self,
+                &[],
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let state = self.pipeline_state(&function, cache)?;
@@ -28754,6 +28802,7 @@ mod imp {
                 &input,
                 layout,
                 self,
+                &[],
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let (state, reflection) = self.reflect_function(&function)?;
@@ -28768,8 +28817,9 @@ mod imp {
 
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
-        /// 順は、ロスト、宣言のまとめ、（変換の口があれば）WGSL の検証と変換、入力の分類、計画・slot・定数の検査、能力、Metal の API。
-        /// 不足は最初の 1 件の `CapabilityInsufficient` で、Metal の API を呼ばずに返す。
+        /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
+        /// 変換の口があるときの `Wgsl` は、宣言のまとめの後に slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
+        /// 不足は最初の 1 件の `CapabilityInsufficient` で、WGSL のソースを読まず、Metal の API も呼ばずに返す。
         fn create_pipeline_with_requirements(
             &self,
             input: PipelineInput<'_>,
@@ -28783,6 +28833,7 @@ mod imp {
                 &input,
                 layout,
                 self,
+                requirements,
                 |input, wgsl| {
                     let (_, merged) = accept_compute_request(self, input, layout, requirements)?;
                     let function = self.compile_function(input, layout)?;
@@ -53351,6 +53402,36 @@ mod precheck_tests {
     }
 
     #[test]
+    fn captures_are_unsupported_with_a_reason_for_every_capture() {
+        let snapshot = MetalCapabilitySnapshot {
+            apple_family: None,
+            bc_texture_compression: false,
+            msl_version: None,
+        };
+        for captured in [None, Some(&snapshot)] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
+                assert_eq!(
+                    metal_capability_with_ledger(captured, None, feature),
+                    CapabilityQuery {
+                        level: CapabilityLevel::Unsupported,
+                        unsupported_reason: Some(UnsupportedReason::NotSupported),
+                        evidence: None,
+                    }
+                );
+            }
+        }
+        for op in ["begin_capture", "start_capture"] {
+            assert_eq!(
+                capture_unsupported(op),
+                ContractError::Unsupported {
+                    op,
+                    backend: BackendKind::Metal
+                }
+            );
+        }
+    }
+
+    #[test]
     fn record_appends_to_an_open_encoder_in_order() {
         let open = OpenEncoders::new();
         open.lock().insert(5, Vec::new());
@@ -59440,6 +59521,7 @@ mod wgsl_input_tests {
             input,
             &BindingLayout::new(slots.to_vec()),
             &LimitCaps(Some(1024)),
+            &[],
             |_, wgsl| Ok(wgsl),
         )
         .expect("accepted input")
@@ -59452,6 +59534,17 @@ mod wgsl_input_tests {
         slots: &[u32],
         limit: Option<u64>,
     ) -> (Result<Seen, ContractError>, u32, u32) {
+        run_requiring(translator, input, slots, limit, &[])
+    }
+
+    /// `run` に能力の要求を渡したもの。
+    fn run_requiring(
+        translator: Option<WgslToMsl>,
+        input: &PipelineInput<'_>,
+        slots: &[u32],
+        limit: Option<u64>,
+        requirements: &[Requirement],
+    ) -> (Result<Seen, ContractError>, u32, u32) {
         CALLS.with(|c| c.set(0));
         let created = Cell::new(0);
         let result = with_msl_input(
@@ -59459,6 +59552,7 @@ mod wgsl_input_tests {
             input,
             &BindingLayout::new(slots.to_vec()),
             &LimitCaps(limit),
+            requirements,
             |input, _| {
                 created.set(created.get() + 1);
                 Ok(see(input))
@@ -59979,6 +60073,57 @@ mod wgsl_input_tests {
         assert_eq!(translated, 0);
     }
 
+    /// 能力の不足は、slot の重複より後、検証より先に返る。変換しない入力では、ここで能力を照らさない。
+    #[test]
+    fn a_declared_shortage_is_returned_before_the_source_is_read() {
+        let need = |required| Requirement {
+            feature: FEATURE_SHADER_F16,
+            required,
+        };
+        let short = [need(CapabilityLevel::S3)];
+        let requiring = |translator, input: &PipelineInput<'_>, slots: &[u32], requirements| {
+            run_requiring(translator, input, slots, Some(1024), requirements)
+        };
+        assert_eq!(
+            requiring(Some(translate), &wgsl("fn", "k"), &[0], &short),
+            (
+                Err(ContractError::CapabilityInsufficient {
+                    feature: FEATURE_SHADER_F16,
+                    required: CapabilityLevel::S3,
+                    actual: CapabilityLevel::S2,
+                }),
+                0,
+                0
+            )
+        );
+        let (result, ..) = requiring(Some(translate), &wgsl("fn", "k"), &[0, 0], &short);
+        assert!(
+            matches!(result, Err(ContractError::InvalidArgument(_))),
+            "{result:?}"
+        );
+        let met = [need(CapabilityLevel::S2)];
+        let (result, ..) = requiring(Some(translate), &wgsl("fn", "k"), &[0], &met);
+        assert!(
+            matches!(
+                result,
+                Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+            ),
+            "{result:?}"
+        );
+        let msl = PipelineInput::Msl {
+            source: "s",
+            entry_point: "e",
+        };
+        for (translator, input) in [
+            (None, &wgsl("fn", "k")),
+            (Some(translate as WgslToMsl), &msl),
+        ] {
+            let (result, translated, created) = requiring(translator, input, &[0], &short);
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!((translated, created), (0, 1));
+        }
+    }
+
     /// 前置きが付くのは、変換した MSL を渡した本体の `msl`・`binary-archive`・`compute-pipeline` の拒否だけ。
     #[test]
     fn only_rejections_of_the_translated_source_are_prefixed() {
@@ -59992,6 +60137,7 @@ mod wgsl_input_tests {
                 input,
                 &BindingLayout::new(vec![0, 2]),
                 &LimitCaps(Some(1024)),
+                &[],
                 |_, _| Err::<(), _>(err.clone()),
             )
         };

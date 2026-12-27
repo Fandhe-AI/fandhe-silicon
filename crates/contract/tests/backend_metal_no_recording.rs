@@ -5,6 +5,7 @@
 //! バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）。
 //! 描画の記録の呼び出し・イベント・完了ハンドラに当たる呼び出しと、blit encoder のほかの操作（テクスチャ・テンソル・
 //! 間接コマンド・カウンタ・fence など）がコード本体に現れたら落とす。
+//! 捕捉の API の語（`MTLCapture`・`CaptureManager`）も持たない（TASK-1918 のポインタ）。
 //! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語と `setDepthStencilState` を持つ決まった行（字句・持ち主の関数・個数を固定）と、
 //! `graphics` の転送の中の 3 つの header の feature を許す。
 //! 描画の記録（`record_draw`）の 4 つの呼び出し（パイプラインの設定・頂点バッファと定数の束縛・三角形の描画）は、決まった行にだけ許す。
@@ -68,6 +69,8 @@ const FORBIDDEN_WORDS: &[&str] = &[
     "setViewport",
     "setScissorRect",
     "setIndexBuffer",
+    "MTLCapture",
+    "CaptureManager",
 ];
 
 /// `setFragment` の語を持ってよい、描画のパイプラインの記述子の 1 行（前後の空白を除いた字句）。
@@ -1148,6 +1151,21 @@ fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
                     {returnwgsl_diagnostics(source,entry_point,layout,self);}\
                     let(source,entry_point)=classify_for_diagnostics(&input)?;";
     assert_eq!(compact_code().matches(expected).count(), 1);
+}
+
+/// 要求つきの生成は、変換の前の照らしと、変換した後の受け付けの両方へ同じ要求を渡す。
+#[test]
+fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
+    let code = compact_code();
+    for line in [
+        "with_msl_input(self.wgsl_translator(),&input,layout,self,requirements,|input,wgsl|{\
+            let(_,merged)=accept_compute_request(self,input,layout,requirements)?;",
+        "check_unique_slots(&layout.slots)?;\
+            check_requirements(caps,&merge_requirements(&[],requirements)?)?;\
+            let(msl,wgsl)=translate_wgsl(translate,source,entry_point,layout,caps)?;",
+    ] {
+        assert_eq!(code.matches(line).count(), 1, "{line}");
+    }
 }
 
 /// 記録の本体は束縛を全部残して渡す物に印を付け、投入の組み立ては印の付いた物だけを encoder の設定に回し、宣言の照らしは

@@ -1,4 +1,4 @@
-//! テクスチャの記述子から、GL の target と確保の方式を選ぶ子モジュール（TASK-2649 のポインタ）。
+//! テクスチャの記述子から、GL の target と確保の方式（TASK-2649 のポインタ）と、確保の呼び方（TASK-2650 のポインタ）を選ぶ子モジュール。
 //!
 //! GL は呼ばない。`Current` を受け取らないので、断った記述子は GL に届かない。
 
@@ -10,8 +10,13 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::{
     FEATURE_MULTISAMPLE_ARRAY, FEATURE_TEXTURE_FORMAT_NV12, FEATURE_TEXTURE_FORMAT_P010,
 };
-use fandhe_silicon_core::texture::{TextureDescriptor, TextureDimension, TextureUsage};
+use fandhe_silicon_core::texture::{
+    TEXTURE_MULTISAMPLE, TextureDescriptor, TextureDimension, TextureUsage,
+};
 use fandhe_silicon_core::texture_format::TextureFormat;
+
+use super::format::{self, Pixels};
+use super::version::ContextVersion;
 
 /// GL のテクスチャの target。値は GL の番号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +121,216 @@ pub(super) fn insufficient(feature: FeatureId) -> ContractError {
     }
 }
 
+/// GLES 3.1 で cube の配列を足す拡張。
+const CUBE_ARRAY_EXTENSION: &str = "GL_EXT_texture_cube_map_array";
+/// `GL_TEXTURE_CUBE_MAP_POSITIVE_X`。残りの 5 面は続きの番号。
+const GL_TEXTURE_CUBE_MAP_POSITIVE_X: u32 = 0x8515;
+
+/// 標本数が 2 以上のテクスチャを確保する関数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Multisample {
+    /// `glTexStorage2DMultisample`。
+    Storage,
+    /// `glTexImage2DMultisample`。
+    Image,
+}
+
+/// テクスチャの確保のために context が持つもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Support {
+    /// `GL_TEXTURE_CUBE_MAP_ARRAY`。
+    pub(super) cube_arrays: bool,
+    /// `glTexStorage2D`・`glTexStorage3D`。
+    pub(super) storage: bool,
+    /// 標本数が 2 以上のテクスチャ。無ければ `None`。
+    pub(super) multisample: Option<Multisample>,
+}
+
+impl Support {
+    /// 版と拡張から答える。拡張を読めなかったとき（`None`）は、無いとする。
+    pub(super) fn of(context: ContextVersion, extensions: Option<&[String]>) -> Self {
+        match context {
+            ContextVersion::Desktop(version, _) => Self {
+                cube_arrays: version >= (4, 0),
+                storage: version >= (4, 2),
+                multisample: if version >= (4, 3) {
+                    Some(Multisample::Storage)
+                } else {
+                    (version >= (3, 2)).then_some(Multisample::Image)
+                },
+            },
+            ContextVersion::Es(version) => {
+                let offered = || {
+                    extensions
+                        .is_some_and(|names| names.iter().any(|name| name == CUBE_ARRAY_EXTENSION))
+                };
+                Self {
+                    cube_arrays: version >= (3, 2) || (version >= (3, 1) && offered()),
+                    storage: version >= (3, 0),
+                    multisample: (version >= (3, 1)).then_some(Multisample::Storage),
+                }
+            }
+        }
+    }
+}
+
+/// GL のテクスチャの画像の確保の呼び方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fill {
+    /// 全部の段を 1 回で確保する。
+    Storage {
+        /// mip の段数。
+        levels: i32,
+    },
+    /// 段ごと（cube は面ごとにも）に確保する。呼ぶ順は `images`。
+    Images {
+        /// mip の段数。
+        levels: i32,
+        /// 渡す画素の並び。中身は渡さない。
+        pixels: Pixels,
+    },
+    /// 標本数が 2 以上の画像を 1 枚確保する。
+    Multisample {
+        /// 使う関数。
+        call: Multisample,
+        /// 標本数。
+        samples: i32,
+    },
+}
+
+/// 確保 1 回の呼び方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Plan {
+    /// renderbuffer。
+    Renderbuffer {
+        /// 2 以上のときの標本数。
+        samples: Option<i32>,
+        /// 内部の形式。
+        internal: u32,
+        /// 幅と高さ。
+        size: [i32; 2],
+    },
+    /// GL のテクスチャ。
+    Texture {
+        target: Target,
+        /// 確保の前に、min と mag の filter を `GL_NEAREST` にするか。
+        nearest: bool,
+        /// 内部の形式。
+        internal: u32,
+        /// 幅・高さ・奥行きか層数。
+        size: [i32; 3],
+        fill: Fill,
+    },
+}
+
+/// 記述子から確保の呼び方を選ぶ。
+///
+/// - 前提: `desc` は `validate_texture_descriptor` が `Ok` を返したもの。形式と標本数を GL が受けるかは照らさない。
+/// - エラー: `choose_storage` のもの。標本数が 2 以上のテクスチャを context が持たなければ `TEXTURE_MULTISAMPLE`、
+///   圧縮した形式を段ごとにしか確保できなければその形式の機能を載せた `CapabilityInsufficient`。`i32` に入らない大きさは `InvalidArgument`。
+pub(super) fn plan(desc: &TextureDescriptor<'_>, support: Support) -> Result<Plan, ContractError> {
+    let storage = choose_storage(desc, support.cube_arrays)?;
+    let format = format::describe(desc.format).ok_or(UNSUPPORTED)?;
+    let internal = format.internal;
+    let extent = desc.size;
+    let [width, height, depth] =
+        [extent.width, extent.height, extent.depth_or_array_layers].map(gl_count);
+    let size = [width?, height?, depth?];
+    let renderbuffer = |samples| Plan::Renderbuffer {
+        samples,
+        internal,
+        size: [size[0], size[1]],
+    };
+    let target = match storage {
+        Storage::Renderbuffer => return Ok(renderbuffer(None)),
+        Storage::MultisampledRenderbuffer { samples } => {
+            return Ok(renderbuffer(Some(gl_count(samples)?)));
+        }
+        Storage::Texture(target) => target,
+    };
+    let levels = gl_count(desc.mip_level_count)?;
+    let fill = if target == Target::D2Multisample {
+        Fill::Multisample {
+            call: support
+                .multisample
+                .ok_or_else(|| insufficient(TEXTURE_MULTISAMPLE))?,
+            samples: gl_count(desc.sample_count)?,
+        }
+    } else if support.storage {
+        Fill::Storage { levels }
+    } else {
+        // 圧縮した形式には、中身を渡さずに段を確保する画素の並びが無い。
+        let pixels = format.pixels.ok_or_else(|| {
+            desc.format
+                .required_feature()
+                .map_or(UNSUPPORTED, insufficient)
+        })?;
+        Fill::Images { levels, pixels }
+    };
+    Ok(Plan::Texture {
+        target,
+        // 標本数が 2 以上の target は、filter を受けない。
+        nearest: target != Target::D2Multisample && format::needs_nearest(desc.format),
+        internal,
+        size,
+        fill,
+    })
+}
+
+/// 作れないテクスチャのエラー。
+const UNSUPPORTED: ContractError = ContractError::Unsupported {
+    op: "create_texture",
+    backend: BackendKind::Gl,
+};
+
+/// 大きさと数を GL の型にする。入らなければ `InvalidArgument`。
+fn gl_count(value: u32) -> Result<i32, ContractError> {
+    i32::try_from(value).map_err(|_| {
+        ContractError::InvalidArgument(format!(
+            "texture size or count ({value}) exceeds the GL limit ({})",
+            i32::MAX
+        ))
+    })
+}
+
+/// `Fill::Images` で確保する画像 1 枚。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Image {
+    /// 渡す target。cube では面の番号。
+    pub(super) target: u32,
+    /// mip の段。
+    pub(super) level: i32,
+    /// 幅・高さ・奥行きか層数。
+    pub(super) size: [i32; 3],
+}
+
+/// `Fill::Images` で確保する画像を、呼ぶ順に返す。段が進むたびに半分（最小 1）になり、層数は変わらない。
+pub(super) fn images(target: Target, size: [i32; 3], levels: i32) -> impl Iterator<Item = Image> {
+    let targets = if target == Target::CubeMap {
+        GL_TEXTURE_CUBE_MAP_POSITIVE_X..GL_TEXTURE_CUBE_MAP_POSITIVE_X + 6
+    } else {
+        target as u32..target as u32 + 1
+    };
+    (0..levels).flat_map(move |level| {
+        let halved = |length: i32| length.checked_shr(level.unsigned_abs()).unwrap_or(0).max(1);
+        let [width, height, depth] = size;
+        let size = [
+            halved(width),
+            halved(height),
+            if target == Target::D3 {
+                halved(depth)
+            } else {
+                depth
+            },
+        ];
+        targets.clone().map(move |target| Image {
+            target,
+            level,
+            size,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use fandhe_silicon_core::capability::{Capabilities, LimitsTable};
@@ -123,6 +338,7 @@ mod tests {
         TextureExtent, validate_texture_capabilities, validate_texture_descriptor,
     };
 
+    use super::super::version::ContextProfile::Core;
     use super::*;
 
     const ATTACHMENT: TextureUsage = TextureUsage::RENDER_ATTACHMENT;
@@ -302,6 +518,238 @@ mod tests {
             (Target::D2Multisample, 0x9100),
         ] {
             assert_eq!(target as u32, number);
+        }
+    }
+    /// どの方式も持つ context。
+    const FULL: Support = Support {
+        cube_arrays: true,
+        storage: true,
+        multisample: Some(Multisample::Storage),
+    };
+
+    #[test]
+    fn the_version_decides_what_can_be_allocated() {
+        use Multisample::{Image, Storage};
+        let desktop = |major, minor| ContextVersion::Desktop((major, minor), Core);
+        let es = |major, minor| ContextVersion::Es((major, minor));
+        for (context, cube_arrays, storage, multisample) in [
+            (desktop(3, 3), false, false, Some(Image)),
+            (desktop(4, 0), true, false, Some(Image)),
+            (desktop(4, 1), true, false, Some(Image)),
+            (desktop(4, 2), true, true, Some(Image)),
+            (desktop(4, 3), true, true, Some(Storage)),
+            (desktop(4, 6), true, true, Some(Storage)),
+            (es(3, 0), false, true, None),
+            (es(3, 1), false, true, Some(Storage)),
+            (es(3, 2), true, true, Some(Storage)),
+        ] {
+            let expected = Support {
+                cube_arrays,
+                storage,
+                multisample,
+            };
+            for extensions in [None, Some(&["GL_EXT_other".to_owned()][..])] {
+                assert_eq!(Support::of(context, extensions), expected, "{context:?}");
+            }
+        }
+        let extension = [CUBE_ARRAY_EXTENSION.to_owned()];
+        for (context, cube_arrays) in [(es(3, 0), false), (es(3, 1), true)] {
+            let support = Support::of(context, Some(&extension));
+            assert_eq!(support.cube_arrays, cube_arrays, "{context:?}");
+        }
+    }
+
+    // GL-194
+    #[test]
+    fn a_renderbuffer_is_planned_with_its_samples() {
+        for (sample_count, samples) in [(1, None), (4, Some(4))] {
+            let mut desc = descriptor(
+                TextureDimension::D2,
+                [8, 4, 1],
+                ATTACHMENT,
+                (1, sample_count),
+            );
+            desc.format = TextureFormat::Depth32Float;
+            let expected = Plan::Renderbuffer {
+                samples,
+                internal: 0x8CAC,
+                size: [8, 4],
+            };
+            // renderbuffer は、どの context でも作れる。
+            for multisample in [None, Some(Multisample::Image)] {
+                let support = Support {
+                    cube_arrays: false,
+                    storage: false,
+                    multisample,
+                };
+                assert_eq!(plan(&desc, support), Ok(expected));
+            }
+        }
+    }
+
+    // GL-195
+    #[test]
+    fn a_texture_is_planned_in_one_call_when_the_context_can() {
+        let desc = descriptor(TextureDimension::D2, [8, 4, 2], SAMPLED, (3, 1));
+        let planned = |fill| {
+            Ok(Plan::Texture {
+                target: Target::D2Array,
+                nearest: false,
+                internal: 0x8058,
+                size: [8, 4, 2],
+                fill,
+            })
+        };
+        assert_eq!(plan(&desc, FULL), planned(Fill::Storage { levels: 3 }));
+        let without = Support {
+            storage: false,
+            ..FULL
+        };
+        let pixels = format::describe(TextureFormat::Rgba8Unorm).unwrap().pixels;
+        assert_eq!(
+            plan(&desc, without),
+            planned(Fill::Images {
+                levels: 3,
+                pixels: pixels.unwrap()
+            })
+        );
+    }
+
+    // GL-195
+    #[test]
+    fn a_compressed_format_is_refused_when_it_would_need_an_image_per_level() {
+        let mut desc = descriptor(TextureDimension::D2, [8, 8, 1], SAMPLED, (1, 1));
+        let without = Support {
+            storage: false,
+            ..FULL
+        };
+        for format in TextureFormat::all().iter().filter(|f| f.is_compressed()) {
+            desc.format = *format;
+            assert!(plan(&desc, FULL).is_ok(), "{format:?}");
+            let feature = format.required_feature().unwrap();
+            assert_eq!(
+                plan(&desc, without),
+                Err(insufficient(feature)),
+                "{format:?}"
+            );
+        }
+    }
+
+    // GL-195
+    #[test]
+    fn images_are_halved_for_each_level() {
+        let list = |target, size, levels| -> Vec<(u32, i32, [i32; 3])> {
+            images(target, size, levels)
+                .map(|image| (image.target, image.level, image.size))
+                .collect()
+        };
+        assert_eq!(
+            list(Target::D2, [5, 2, 1], 3),
+            [
+                (0x0DE1, 0, [5, 2, 1]),
+                (0x0DE1, 1, [2, 1, 1]),
+                (0x0DE1, 2, [1, 1, 1])
+            ]
+        );
+        assert_eq!(
+            list(Target::D3, [4, 4, 4], 2),
+            [(0x806F, 0, [4, 4, 4]), (0x806F, 1, [2, 2, 2])]
+        );
+        assert_eq!(
+            list(Target::D2Array, [4, 4, 5], 2),
+            [(0x8C1A, 0, [4, 4, 5]), (0x8C1A, 1, [2, 2, 5])]
+        );
+        let faces = list(Target::CubeMap, [2, 2, 6], 2);
+        assert_eq!(faces.len(), 12);
+        for (index, face) in (0..).zip(&faces) {
+            let level = index / 6;
+            let length = 2 >> level;
+            let target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + index % 6;
+            assert_eq!(
+                *face,
+                (target, level.cast_signed(), [length, length, 6]),
+                "{index}"
+            );
+        }
+        // 段数が記述子の上限を超えても panic しない。
+        assert_eq!(images(Target::D2, [1, 1, 1], 40).count(), 40);
+    }
+
+    // GL-196
+    #[test]
+    fn a_multisampled_texture_needs_a_function_of_the_context() {
+        let usage = ATTACHMENT | SAMPLED;
+        let mut desc = descriptor(TextureDimension::D2, [8, 8, 1], usage, (1, 4));
+        desc.format = TextureFormat::Rgba8Uint;
+        for call in [Multisample::Storage, Multisample::Image] {
+            let support = Support {
+                multisample: Some(call),
+                ..FULL
+            };
+            let expected = Plan::Texture {
+                target: Target::D2Multisample,
+                // 整数の形式でも filter は設定しない。
+                nearest: false,
+                internal: 0x8D7C,
+                size: [8, 8, 1],
+                fill: Fill::Multisample { call, samples: 4 },
+            };
+            assert_eq!(plan(&desc, support), Ok(expected));
+        }
+        let without = Support {
+            multisample: None,
+            ..FULL
+        };
+        let refused = plan(&desc, without);
+        assert_eq!(refused, Err(insufficient(TEXTURE_MULTISAMPLE)));
+        assert_eq!(
+            refused,
+            validate_texture_capabilities(&desc, &Without(TEXTURE_MULTISAMPLE)).map(|()| panic!())
+        );
+    }
+
+    // GL-197
+    #[test]
+    fn a_format_that_is_not_linear_is_planned_with_the_nearest_filter() {
+        let mut desc = descriptor(TextureDimension::D2, [8, 8, 1], SAMPLED, (1, 1));
+        for format in [TextureFormat::R32Float, TextureFormat::Rgba8Unorm] {
+            desc.format = format;
+            let Ok(Plan::Texture { nearest, .. }) = plan(&desc, FULL) else {
+                panic!("{format:?}");
+            };
+            assert_eq!(nearest, format == TextureFormat::R32Float);
+        }
+    }
+
+    #[test]
+    fn a_size_that_gl_cannot_hold_is_an_invalid_argument() {
+        let limit = u32::try_from(i32::MAX).unwrap();
+        for (index, usage) in [(0, SAMPLED), (1, ATTACHMENT), (2, SAMPLED)] {
+            let mut desc = descriptor(TextureDimension::D2, [8, 8, 1], usage, (1, 1));
+            for (length, accepted) in [(limit, true), (limit + 1, false)] {
+                match index {
+                    0 => desc.size.width = length,
+                    1 => desc.size.height = length,
+                    _ => desc.size.depth_or_array_layers = length,
+                }
+                let planned = plan(&desc, FULL);
+                assert_eq!(planned.is_ok(), accepted, "{index} {length}");
+                assert!(
+                    accepted || matches!(planned, Err(ContractError::InvalidArgument(_))),
+                    "{index} {length}"
+                );
+            }
+        }
+    }
+
+    // GL-328
+    #[test]
+    fn no_two_plane_format_is_planned() {
+        let mut desc = descriptor(TextureDimension::D2, [8, 8, 1], SAMPLED, (1, 1));
+        for format in [TextureFormat::NV12, TextureFormat::P010] {
+            desc.format = format;
+            let feature = format.required_feature().unwrap();
+            assert_eq!(plan(&desc, FULL), Err(insufficient(feature)));
         }
     }
 }

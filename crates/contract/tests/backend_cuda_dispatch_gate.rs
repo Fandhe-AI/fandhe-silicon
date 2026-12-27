@@ -1,4 +1,4 @@
-//! CUDA の背後実装の、利用者のカーネルを走らせる門を守る（spec TASK-805 のポインタ）。
+//! CUDA の背後実装の、利用者のカーネルを走らせる門（spec TASK-805 のポインタ）と、WGSL の入力の照らしへ要求を渡すことを守る。
 //!
 //! 対象はソースの文字列なので feature・target ではゲートしない（どの組でも同じ結果になる）。
 
@@ -38,4 +38,15 @@ fn backend_cuda_no_pipeline_origin_runs_in_product_builds() {
         1,
         "plan must look up the origin of every recorded pipeline"
     );
+}
+
+/// `Wgsl` の入力の照らしへ、作る操作が受けた能力の要求をそのまま渡し、照らし終えた列を本体へ渡すことを、空白を除いたソースで守る。
+#[test]
+fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
+    let code: String = SOURCE.split_whitespace().collect();
+    let expected = concat!(
+        "let(translated,merged)=translate_wgsl(self.wgsl_translator(),source,entry_point,layout,requirements,self,)?;",
+        "self.build_pipeline(translated.as_accepted(),layout,merged,",
+    );
+    assert_eq!(code.matches(expected).count(), 1);
 }
