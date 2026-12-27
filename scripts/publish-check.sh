@@ -17,8 +17,7 @@
 #     words    語の一覧の語（固定の文字列。大文字小文字を区別する）。一覧の書式と置き場の決まりは
 #              `scripts/metal-session.sh scan` と同じ（1 行に「語 TAB 印」。git の作業ツリーの中の一覧は拒否する）
 #     shapes   IPv4・UUID の形（`scripts/metal-session.sh scan` の判定）と、IPv6 の形、ホームのパスの形。
-#              IPv6 は `scan` の判定が Rust のパスの `::` に当たるので、ここで絞る: 前後が識別子の文字でなく
-#              （`.` の直後と `ラベル:` の直後は読む）、IPv6 として読め、数字を 1 つ以上含むか、単独の `:` の区切りを持つもの
+#              IPv6 は `scan` の判定が Rust のパスの `::` に当たるので、ここで別に決める（`is_ipv6_at`）
 #     secrets  秘密情報の型（`scripts/hooks/secret-scan.sh --files` の判定。型の定義はそちらだけに置く）
 #     spec     private spec の `04-behavior/*.md` と `05-tasks*.md` の行との、長い一致。両方から漢字・仮名だけを
 #              取り出してつなぎ、SPEC_MATCH_LEN 字以上続けて同じなら 1 件（対象の側は行をまたいで続ける）。
@@ -73,14 +72,20 @@ SPEC_MATCH_LEN = 60
 PIECE = 30
 STEP = SPEC_MATCH_LEN - PIECE + 1
 
-# 始まりは識別子の文字の直後でない位置か、`ラベル:` の単独の `:` の直後、または `.` の直後。
-# finditer の一致は重ならないので、`.` の直後は別の式で読む。1 つの式にすると、`a.b:1:…` の `b` から始まる
-# 読めない長い候補が、`ラベル:` の直後からの当たりを飲み込む。
-_IPV6_BODY = r"[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:(?:\.[0-9]{1,3}){3})?(?![0-9A-Za-z_])"
-IPV6_RES = (
-    re.compile(r"(?:(?<![0-9A-Za-z_:.])|(?<=[0-9A-Za-z_.]:)(?!:(?!:)))" + _IPV6_BODY),
-    re.compile(r"(?<=\.)" + _IPV6_BODY),
+# IPv6 を探す並び。この中の部分列を 1 つずつ `is_ipv6_at` で決める。
+ADDR_RUN_RE = re.compile(r"[0-9A-Fa-f:.]+")
+ADDR_MAX = 45
+IDENT = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
+# 直前・直後に付くと識別子の一部に見える字句。長さを保って空白にした行も照らす（元の行も照らすので当たりは減らない）。
+MASK_RES = (
+    # `\t` などの 1 字のエスケープ
+    re.compile(r"\\+."),
+    # ANSI の色指定・数値のエスケープ・URL の 1 バイト
+    re.compile(r"(?:\x1b|\\+(?:x1[Bb]|u001[Bb]|033|e))\[[0-9;]*m"
+              r"|\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3})|%[0-9A-Fa-f]{2}"),
 )
+# 強調などで語の端に付く下線。上の伏せ方と重ねて使う。
+EDGE_UNDERSCORE_RE = re.compile(r"(?<![0-9A-Za-z_])_+|_+(?![0-9A-Za-z_])")
 HOME_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
 JA_RE = re.compile("[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 SCAN_RE = re.compile(r"error: input ([0-9]+): ([0-9]+) (residual occurrence|ipv4-shaped value|ipv6-shaped value|uuid-shaped value)\(s\) on line\(s\) ([0-9, ]+)")
@@ -189,14 +194,53 @@ def scan_words(root, bash, words, paths):
     return hits
 
 
-def is_ipv6(cand):
-    if not (re.search("[0-9]", cand) or re.search("(?<!:):(?!:)", cand)):
+def is_ipv6_at(line, start, end):
+    """line[start:end] を IPv6 の表記として当てるか。IPv6 の規則はこの関数だけに置く。
+
+    - 両隣が識別子の文字でなく、部分列の全体が IPv6 として読める
+    - 単独の `:` の区切りか、数字で始まる組を持てば当てる（Rust のパスには無い形）
+    - どちらも無い形（`fe80::`・`f32::` など）は、数字を含み、直前が `::` でなく、直後にパスが続かないときだけ当てる
+    """
+    if (start > 0 and line[start - 1] in IDENT) or (end < len(line) and line[end] in IDENT):
+        return False
+    cand = line[start:end]
+    if cand.count(":") < 2:
         return False
     try:
         ipaddress.IPv6Address(cand)
     except ValueError:
         return False
-    return True
+    if re.search("(?<!:):(?!:)", cand) or re.search("(?:^|:)[0-9]", cand):
+        return True
+    return (re.search("[0-9]", cand) is not None and not line.endswith("::", 0, start)
+            and re.compile(r"::[A-Za-z0-9_<{*(]").match(line, end) is None)
+
+
+def ipv6_spans(line):
+    """IPv6 を含む並びの (始まり, 終わり) を返す。1 つの並びは 1 件と数える。"""
+    for m in ADDR_RUN_RE.finditer(line):
+        first, last = m.span()
+        if m.group().count(":") >= 2 and any(
+                is_ipv6_at(line, start, end)
+                for start in range(first, last)
+                for end in range(start + 2, min(last, start + ADDR_MAX) + 1)):
+            yield first, last
+
+
+def count_ipv6(line):
+    def blank(m):
+        return " " * len(m.group())
+
+    views = [line] + [r.sub(blank, line) for r in MASK_RES]
+    views += [EDGE_UNDERSCORE_RE.sub(blank, v) for v in views]
+    count = 0
+    covered = 0
+    # 元の行と伏せた行で重なる当たりは 1 件にまとめる。
+    for first, last in sorted({span for view in dict.fromkeys(views) for span in ipv6_spans(view)}):
+        if first >= covered:
+            count += 1
+        covered = max(covered, last)
+    return count
 
 
 def scan_shapes(texts):
@@ -204,20 +248,7 @@ def scan_shapes(texts):
     for i, text in enumerate(texts):
         lines = []
         for no, line in enumerate(text.split("\n"), 1):
-            # 2 つの式が同じ番地に当たるので、終わりの位置で 1 件にまとめる。
-            ends = set()
-            for m in itertools.chain.from_iterable(r.finditer(line) for r in IPV6_RES):
-                cand = m.group(0)
-                # 値の直前・直後の区切りの単独の `:`（`::` の一部ではないもの。先頭の `:::` は 1 つ目）は外して読む。
-                trimmed = cand[:-1] if cand.endswith(":") and not cand.endswith("::") else cand
-                if trimmed.startswith(":") and (not trimmed.startswith("::") or trimmed.startswith(":::")):
-                    trimmed = trimmed[1:]
-                # 16 進の英字だけのラベルは候補に取り込まれるので、先頭の 1 組を外した形も読む。
-                label, _, rest = trimmed.partition(":")
-                unlabeled = bool(label) and (rest.startswith("::") or not rest.startswith(":")) and is_ipv6(rest)
-                if is_ipv6(cand) or is_ipv6(trimmed) or unlabeled:
-                    ends.add(m.end())
-            lines += [no] * (len(HOME_RE.findall(line)) + len(ends))
+            lines += [no] * (len(HOME_RE.findall(line)) + count_ipv6(line))
         if lines:
             hits.append(("shapes", i, len(lines), lines))
     return hits

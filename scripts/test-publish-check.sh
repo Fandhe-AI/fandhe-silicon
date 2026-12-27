@@ -208,6 +208,65 @@ EOF
 std
 expect "shapes: Rust paths, times and versions are not addresses" 0 "ok: "
 
+# 形 × 前の文脈 × 後ろの文脈の総当たり。1 行に 1 例を置き、行番号の欄が 20 行で切れないよう 1 ファイル 20 行にする。
+# 文脈の `\t` などは、ファイル上も `\` と字の並び（生の文字列で書き出す）。
+cat >"${work}/matrix.py" <<'PY'
+import os
+import re
+import sys
+
+mode, path = sys.argv[1:3]
+forms = [
+  "2001:db8::1", "fe80::1", "::1", "fd00::12", "fe80::", "fd00::", "2001:db8::", "2001:db8:0:0:0:0:0:1",
+  "fe80::1c2b:3d4e:5f60:7182", "fd12:3456:789a:1::1", "2001:db8:dead:beef::cafe", "FE80::AB1",
+  "fd00:0:0:0:0:0:0:a",
+]
+before = [
+  "", "at ", '"', "`", "(", "[", "=", "x.", "...", "..", "addr:", "ip:", "add:", "a:b:", "cafe:beef:",
+  "a.b:", "アドレス:", "アドレス", "(host):", "**host**:", "_", r'"\t', r'"\n', r'"\r', r'"\\n', r"\0",
+  r"\b", r"\f", r"\x1b", r"\u001b", r"\x1b[32m", r"\033[0m", "%0A",
+]
+after = [
+  "", " now", ":", ": x", "::", ":: now", ":::", ":::80", ":80", ".", "]", '"', r'\n"', r"\t", "%eth0",
+  "/64", ", x", "です", "_",
+]
+# `addr::` の直後は、Rust のパスに無い形（単独の `:` か数字始まりの組を持つもの）だけを当てる。
+cases = [b + f + a for f in forms for b in before for a in after]
+cases += ["addr::" + f + a for f in ("2001:db8::1", "fe80::1", "fd00::12") for a in after]
+files = [cases[i:i + 20] for i in range(0, len(cases), 20)]
+if mode == "write":
+    for n, lines in enumerate(files):
+        with open(os.path.join(path, "m%04d.rs" % n), "w", encoding="utf-8") as f:
+            f.write("".join(x + "\n" for x in lines))
+else:
+    hit = {}
+    with open(path, encoding="utf-8") as f:
+        for m in re.finditer(r"kind=shapes file=crates/core/src/m([0-9]{4})\.rs count=([0-9]+) lines=([0-9,]+)", f.read()):
+            hit[int(m.group(1))] = (int(m.group(2)), {int(x) for x in m.group(3).split(",")})
+    missed = []
+    extra = 0
+    for n, lines in enumerate(files):
+        count, found = hit.get(n, (0, set()))
+        missed += [x for i, x in enumerate(lines, 1) if i not in found]
+        extra += count - len(found)
+    for x in missed[:10]:
+        print("    missed: " + x)
+    print("matrix: cases=%d missed=%d extra=%d" % (len(cases), len(missed), extra))
+PY
+python3 -I "${work}/matrix.py" write "${ws}/crates/core/src"
+std
+python3 -I "${work}/matrix.py" check "${OUT_F}" >"${work}/matrix.out"
+cp "${work}/matrix.out" "${OUT_F}"
+cat "${OUT_F}"
+expect "shapes: IPv6 forms in every context" 1 " missed=0 extra=0"
+# 当てない形は、エスケープと下線の隣に置いても当たらない。
+cat >"${ws}/crates/core/src/lib.rs" <<'EOF'
+//! "\tstd::f32::MAX", "\nuse std::f32::{consts};", "\x1b[32mf32::MAX", _f32::MAX_, __init__::add
+//! a::f32::consts::PI, de::f64::<T>, x::e1::*, "\n12:34:56", "\tkey: 1"
+EOF
+std
+expect "shapes: paths next to escapes and underscores are not addresses" 0 "ok: "
+
 # ---- text: 秘密情報の型 ----
 token="gh""p_$(printf 'A1b2C3d4E5f6G7h8I9j0K1l2')"
 printf '//! x\n//! %s\n' "${token}" >"${ws}/crates/contract/src/lib.rs"
