@@ -179,8 +179,13 @@ impl CudaDevice {
         }))
         .unwrap_or_default();
         release_all(surplus, |(number, region)| {
-            sole_owner(region).is_none_or(|slice| self.release_block(number, slice))
+            self.release_region(number, region)
         })
+    }
+
+    /// 一覧から外した領域を GPU に返し、返したかを返す。ほかに指す物が残っていて取り出せなければ `false`。錠を持たずに呼ぶ。
+    fn release_region(&self, number: u64, region: Region) -> bool {
+        sole_owner(region).is_some_and(|slice| self.release_block(number, slice))
     }
 }
 
@@ -192,6 +197,17 @@ impl Buffers {
     ) -> Result<Option<(TransientRange, Region)>, ContractError> {
         let placed = self.transients.regions.place(byte_len, PLACE_ALIGNMENT)?;
         Ok(placed.map(|(range, region)| (range, Arc::clone(region))))
+    }
+
+    /// 使っている場所も、0 で埋めている場所も、渡せなくなった場所も無い領域の全長の和。
+    pub(super) fn empty_region_bytes(&self) -> u64 {
+        self.transients.regions.empty_bytes()
+    }
+
+    /// 空の領域を 1 つ外し、長さ・番号・メモリを返す。ほかに指す物が残っていれば、メモリは `None`。
+    pub(super) fn take_empty_region(&mut self) -> Option<(u64, u64, Option<CudaSlice<u8>>)> {
+        let (number, region) = self.transients.regions.take_empty()?;
+        Some((REGION_BYTES, number, sole_owner(region)))
     }
 
     /// 0 で埋めている場所。試験が読む。
@@ -277,6 +293,21 @@ mod tests {
         assert!(places.settle(|done| *done).is_empty());
         assert_eq!(places.settle(|_| Ok(true)), [(7, "first")]);
         assert_eq!(places.regions.len(), 1);
+    }
+
+    /// 0 で埋めている場所のある領域は空に数えず、完了を確かめた後に数える。
+    #[test]
+    fn a_region_is_empty_only_after_its_zeroing_is_confirmed() {
+        let mut places = with_region();
+        let place = take(&mut places);
+        let zeroing = places.begin_zeroing(place);
+        places.wait_for_zeroing(zeroing, Ok(false));
+        assert!(places.settle(|done| *done).is_empty());
+        assert_eq!(places.regions.empty_bytes(), 0);
+        assert_eq!(places.regions.take_empty(), None);
+        assert!(places.settle(|_| Ok(true)).is_empty());
+        assert_eq!(places.regions.empty_bytes(), 128);
+        assert_eq!(places.regions.take_empty(), Some((7, "first")));
     }
 
     /// 領域を指す物が残っていれば、メモリを落とさない。
