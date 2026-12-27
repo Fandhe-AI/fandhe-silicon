@@ -46,6 +46,7 @@ impl Dialect {
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
+    /// MSL の `as_type` は言語の演算子なので、`metal::` を付けない。
     pub(super) fn float_from_bits(self, x: &str) -> String {
         match self {
             Self::CudaC => format!("__uint_as_float({x})"),
@@ -53,7 +54,7 @@ impl Dialect {
         }
     }
 
-    /// `float` の字句 `x` のビットの並びを `unsigned int` にする字句。
+    /// `float` の字句 `x` のビットの並びを `unsigned int` にする字句。`as_type` は `float_from_bits` と同じ。
     pub(super) fn float_to_bits(self, x: &str) -> String {
         match self {
             Self::CudaC => format!("__float_as_uint({x})"),
@@ -69,6 +70,7 @@ impl Dialect {
     /// 単精度の数学の関数 `name`（接尾辞の無い C の名前）の呼び出し。
     ///
     /// MSL は、速さを優先する版と値の違う関数を `metal::precise` の版で呼び、コンパイルの指定に依らせない。
+    /// `min`・`max` にも `metal::precise` の名前がある。
     pub(super) fn math(self, name: &str, arguments: &str) -> String {
         match self {
             Self::CudaC => format!("{name}f({arguments})"),
