@@ -8599,6 +8599,9 @@ impl Capabilities for CudaDevice {
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
             return q.level;
         }
+        if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q.level;
+        }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
@@ -8619,6 +8622,9 @@ impl Capabilities for CudaDevice {
             return q.query();
         }
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
+            return q;
+        }
+        if let Some(q) = crate::placement_support::placement_query(false, feature) {
             return q;
         }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)
@@ -9255,6 +9261,10 @@ impl MemoryOps for CudaDevice {
     fn pending_release_count(&self) -> Option<u64> {
         Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
     }
+
+    refuse_placed_allocation!(BACKEND);
+
+    refuse_managed_memory_ops!(BACKEND);
 
     /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
     /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。

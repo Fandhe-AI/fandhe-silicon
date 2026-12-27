@@ -13,6 +13,10 @@ mod residency_ops_stub;
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -143,6 +147,8 @@ impl MemoryOps for PassThroughOps {
     residency_ops_stub!();
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 /// 128 通りで `allocate` → `usage()` を照合し、渡した値と食い違った mask を返す。

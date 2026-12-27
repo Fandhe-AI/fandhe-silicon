@@ -453,3 +453,11 @@ fn releasing_the_cache_leaves_deferred_releases() {
     assert_eq!(device.release_cached_memory(), Ok(64));
     assert_eq!(device.memory_report().held().in_use_bytes(), 0);
 }
+
+// TASK-1814 のポインタ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn placed_allocations_are_refused() {
+    let device = new_device();
+    crate::placement_support::assert_placement_is_refused(&device, BACKEND);
+}

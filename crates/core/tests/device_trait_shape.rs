@@ -17,6 +17,10 @@ mod residency_submit_stub;
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
@@ -117,6 +121,8 @@ impl MemoryOps for DummyMemory {
     residency_ops_stub!();
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。

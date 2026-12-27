@@ -16,7 +16,9 @@ use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CheckedBindings, CommandEncoder, ComputePipelineOptions,
     ConstantBinding, DType, DispatchOptions, OperandSpec, PipelineHandle, PipelineInput,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, HeldMemory};
+use fandhe_silicon_core::memory::{
+    AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MemoryPlacement,
+};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
@@ -27,14 +29,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    83 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    89 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    54 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    60 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -221,6 +223,13 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.memory().release_cached_memory(), Ok(7));
     let events = device.memory().take_memory_events().unwrap();
     assert_eq!(events.dropped(), 8);
+    let desc = AllocationDescriptor::new(24, BufferUsage::VERTEX, MemoryPlacement::Unified);
+    let placed = device.memory().allocate_placed(&desc).unwrap();
+    assert_eq!(
+        (placed.__backend_id(), placed.size(), placed.usage()),
+        (12, 24, BufferUsage::VERTEX)
+    );
+    assert_eq!(device.memory().is_write_combined(&placed), Ok(true));
     assert_eq!(device.query(FeatureId("k")), CapabilityLevel::S1);
     assert_eq!(device.limits().max_buffer_bytes, 1 << 20);
     assert_eq!(device.backend(), BackendKind::Vulkan);
@@ -726,7 +735,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    32 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    38 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

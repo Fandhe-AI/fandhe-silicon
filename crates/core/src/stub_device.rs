@@ -66,9 +66,10 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    BufferHandle, BufferUsage, HeldMemory, MemoryEvents, MemoryOps, MemoryReport,
-    ResidencyPriority, ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MEMORY_PLACEMENT, MemoryAdvice,
+    MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement, MemoryReport, ResidencyPriority,
+    ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
+    validate_buffer_range, validate_placement, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -173,6 +174,8 @@ struct Buffers {
     map: HashMap<u64, Vec<u8>>,
     /// 確保のときに記録した用途。
     usages: HashMap<u64, BufferUsage>,
+    /// 置き場を指定した確保の write-combined の指定。指定しない確保は載せない。
+    write_combined: HashMap<u64, bool>,
     /// 確保と解放の数。
     counters: InternalCounters,
     /// 確保の長さの和の最大。
@@ -206,11 +209,20 @@ impl StubMemory {
                 next_id: 1,
                 map: HashMap::new(),
                 usages: HashMap::new(),
+                write_combined: HashMap::new(),
                 counters: InternalCounters::new(),
                 peak: 0,
                 limit: None,
             })),
             ledger,
+        }
+    }
+
+    /// 扱わない操作の値。
+    fn unsupported(&self, op: &'static str) -> ContractError {
+        ContractError::Unsupported {
+            op,
+            backend: self.backend,
         }
     }
 
@@ -225,6 +237,7 @@ impl StubMemory {
                     .record_lower_release(ResourceKind::Buffer, data.len() as u64);
             }
             guard.usages.remove(&buffer.__backend_id());
+            guard.write_combined.remove(&buffer.__backend_id());
             lock(&self.ledger).release(buffer.__backend_id());
         }
     }
@@ -412,6 +425,73 @@ impl MemoryOps for StubMemory {
 
     fn destroy(&self, buffer: BufferHandle) {
         self.release_buffer(buffer);
+    }
+
+    /// 扱う置き場は `CpuVisible` だけ。write-combined の指定は、値を覚えるだけで動きは変わらない。
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        validate_allocation_size(desc.byte_len(), LIMITS.max_buffer_bytes)?;
+        validate_placement(desc)?;
+        if desc.placement() != MemoryPlacement::CpuVisible {
+            return Err(self.unsupported("allocate_placed"));
+        }
+        let buffer = self.allocate(desc.byte_len(), desc.usage())?;
+        lock(&self.buffers)
+            .write_combined
+            .insert(buffer.__backend_id(), desc.write_combined());
+        Ok(buffer)
+    }
+
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        let mut guard = lock(&self.buffers);
+        self.check(&mut guard.map, buffer)?;
+        guard
+            .write_combined
+            .get(&buffer.__backend_id())
+            .copied()
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "buffer was not allocated with a CPU-visible or unified placement".into(),
+                )
+            })
+    }
+
+    fn prefetch_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("prefetch_buffer"))
+    }
+
+    fn advise_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("advise_buffer"))
+    }
+
+    fn discard_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("discard_buffer"))
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+        _to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        Err(self.unsupported("discard_and_prefetch_buffer"))
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
@@ -1901,7 +1981,7 @@ impl NativeKernelOps for StubNativeKernels {
 ///
 /// 要求の `backend` と所有形態をそのまま持つ。
 /// 能力問合せは `query` が `query_ex` と同じ段階を返し、`query_ex` は鍵で返す値が変わる。
-/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵と描画パイプライン・描画パスの 2 鍵（`check_render_custom_ports` を通す）と adapter・instance の 4 鍵（`check_instance_custom_ports` を通す）には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵（`check_binding_custom_ports` を通す）とネイティブの物を受け渡す instance の 2 鍵には `NATIVE_PORT_NO_API`、device の 3 鍵には `NATIVE_PORT_NOT_BUILT`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
+/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵と描画パイプライン・描画パスの 2 鍵（`check_render_custom_ports` を通す）と adapter・instance の 4 鍵（`check_instance_custom_ports` を通す）には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、置き場を指定した確保の鍵（`MEMORY_PLACEMENT`）には `CUSTOM_PORT_AVAILABLE`、束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵（`check_binding_custom_ports` を通す）とネイティブの物を受け渡す instance の 2 鍵には `NATIVE_PORT_NO_API`、device の 3 鍵には `NATIVE_PORT_NOT_BUILT`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
 /// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
@@ -2047,6 +2127,9 @@ impl Capabilities for StubCaps {
         if feature == API_INSTANCE_FROM_CORE {
             return CORE_PORT_UNSUPPORTED;
         }
+        if feature == MEMORY_PLACEMENT {
+            return CUSTOM_PORT_AVAILABLE;
+        }
         if feature == crate::capability::API_INSTANCE_FROM_HAL
             || feature == crate::capability::API_INSTANCE_AS_HAL
             || feature == crate::capability::API_BIND_GROUP_AS_CUSTOM
@@ -2080,7 +2163,7 @@ impl Capabilities for StubDevice {
     }
 
     /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
-    /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵には `NATIVE_PORT_NO_API` を返し、`check_binding_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
+    /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。置き場を指定した確保の鍵（`MEMORY_PLACEMENT`）には `CUSTOM_PORT_AVAILABLE` を返す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵には `NATIVE_PORT_NO_API` を返し、`check_binding_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
     /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         StubCaps.query_ex(feature)

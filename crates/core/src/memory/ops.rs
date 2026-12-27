@@ -4,7 +4,8 @@
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
 use super::{
-    BufferHandle, BufferUsage, MemoryEvents, MemoryReport, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
+    MemoryReport, ResidencyPriority, ResidencySetHandle,
 };
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
@@ -256,6 +257,92 @@ pub trait MemoryOps {
     fn pending_release_count(&self) -> Option<u64> {
         None
     }
+
+    /// 置き場を指定してバッファを確保する。
+    ///
+    /// 返すのは `allocate` と同じハンドルで、新しいバッファの全バイトは 0。置き場を指定しない `allocate` は変わらず、
+    /// どの置き場になるかは約束しない。
+    ///
+    /// # Errors
+    ///
+    /// 大きさの拒否は `allocate` と同じ値。置き場と、write-combined の指定・用途の組の誤りは `InvalidArgument`
+    /// （[`validate_placement`](super::validate_placement)）。`TileOnly` と、背後実装か device が扱わない指定は
+    /// `Unsupported` で、ほかの置き場に替えて確保しない。どの拒否も、何も変えない。
+    ///
+    /// 置き場を指定した確保を扱わない背後実装は、どの指定にも `Unsupported` を返す。
+    /// device を失った後は `DeviceLost` で、何も変えない。
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError>;
+
+    /// `allocate_placed` で確保したバッファへの CPU からの書き込みが write-combined か。
+    ///
+    /// # Errors
+    ///
+    /// 置き場が `CpuVisible`・`Unified` でないバッファと、置き場を指定せずに確保したバッファは `InvalidArgument`。
+    /// `allocate_placed` を扱わない背後実装は `Unsupported`。device を失った後は `DeviceLost`。
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError>;
+
+    /// `Unified` の置き場のバッファの範囲を、`to` の側へ先に移すよう求める口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError>;
+
+    /// `Unified` の置き場のバッファの範囲の、使われ方を助言する口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn advise_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        advice: MemoryAdvice,
+    ) -> Result<(), ContractError>;
+
+    /// `Unified` の置き場のバッファの範囲の内容が要らないことを知らせる口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn discard_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError>;
+
+    /// `discard_buffer` と `prefetch_buffer` を 1 つにまとめて求める口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn discard_and_prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError>;
 
     /// device のメモリの使用量・予算・上限の報告。
     ///

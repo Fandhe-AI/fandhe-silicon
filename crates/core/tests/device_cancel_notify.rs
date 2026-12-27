@@ -14,6 +14,10 @@ mod residency_submit_stub;
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 #[cfg(feature = "sync-request")]
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -136,6 +140,8 @@ impl MemoryOps for NoMemory {
     residency_ops_stub!();
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 #[derive(Default)]

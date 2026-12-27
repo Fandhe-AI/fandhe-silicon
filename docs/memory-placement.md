@@ -31,6 +31,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 定数 | 鍵 | 問うこと |
 | ---- | -- | -------- |
+| `MEMORY_PLACEMENT` | `cap:MEMORY_PLACEMENT` | 置き場を指定した確保（`allocate_placed`）を使えるか。使えない背後実装は非対応（理由 `NotSupported`） |
 | `UNIFIED_MEMORY` | `cap:UNIFIED_MEMORY` | device が統合メモリか |
 | `MANAGED_MEMORY_EXPLICIT_ONLY` | `cap:MANAGED_MEMORY_EXPLICIT_ONLY` | 明示に確保した managed のメモリだけを共有できる区分か |
 | `MANAGED_MEMORY_SOFTWARE_COHERENT` | `cap:MANAGED_MEMORY_SOFTWARE_COHERENT` | 整合をソフトウェアが取る区分か |
@@ -38,18 +39,46 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `MANAGED_MEMORY_LIMITED` | `cap:MANAGED_MEMORY_LIMITED` | 共有に制限がある区分か |
 | `MANAGED_MEMORY_KEYS` | 区分の 4 つをこの順に並べた一覧 | - |
 
-`STRICT_WEBGPU_COMPLIANCE` の旗があるとき、5 つとも非対応（理由 `NotSupported`）になる。
+`STRICT_WEBGPU_COMPLIANCE` の旗があるとき、6 つとも非対応（理由 `NotSupported`）になる。旗を持つ包みは、下の操作の 6 つの method を、中の device を呼ばずに `Unsupported` で拒む。
+
+## 操作
+
+`crates/core/src/memory/ops.rs` の `MemoryOps` の必須の method（既定の本体なし。feature の条件なし）。`allocate` は変わらず、どの置き場になるかを約束しない。
+
+| method | すること |
+| ------ | -------- |
+| `allocate_placed` | 記述子の置き場に確保する。新しいバッファの全バイトは 0 |
+| `is_write_combined` | `CpuVisible`・`Unified` で確保したバッファの、write-combined の指定を返す。ほかのバッファは `InvalidArgument` |
+| `prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲についての求め。扱う実装は無く、どれも `Unsupported` を返す |
+
+`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。
+
+扱わない実装（下の表）は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。
+
+| 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
+| -------- | --------------------------------------- | ----------- |
+| Metal・Vulkan・CUDA・GL | `Unsupported` | `Unsupported` |
+
+包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
+
+`MemoryOps` を実装する側は 6 つの method を足す。扱わない実装は `Unsupported` を返す。
 
 ## 試験
 
 | ファイル | 確かめること |
 | -------- | ------------ |
 | `crates/core/tests/memory_placement.rs` | 記述子の値・組の検査・鍵の文字列と並び |
+| `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
+| `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
+| `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
+| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | Metal・Vulkan・CUDA が使う返しのマクロの 6 つの操作が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
+| 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA・Metal の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --test memory_placement
+cargo test -p fandhe-silicon-core --features api-validation,test-support --test placed_allocation_stub
 cargo test -p fandhe-silicon-core --all-features --test strict_gate
 ```

@@ -1,6 +1,7 @@
 //! バッファの置き場の値・置き場つきの確保の記述子・組の検査（TASK-1814 のポインタ）。
 //!
-//! 検査は純粋関数で、背後実装の API は呼ばず、確保もしない。
+//! `MemoryOps` の `prefetch_buffer`・`advise_buffer` に渡す値も置く。
+//! 検査は純粋関数で、背後実装の API は呼ばず、確保もしない。背後実装が扱う置き場は、背後実装ごとに違う。
 
 use super::BufferUsage;
 use crate::error::ContractError;
@@ -30,6 +31,27 @@ impl MemoryPlacement {
     pub const fn is_cpu_visible(self) -> bool {
         matches!(self, Self::CpuVisible | Self::Unified)
     }
+}
+
+/// メモリの側。`prefetch_buffer`・`discard_and_prefetch_buffer`・`advise_buffer` に渡す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryLocation {
+    /// バッファを確保した device。
+    Device,
+    /// ホスト。
+    Host,
+}
+
+/// `Unified` の置き場のバッファの使われ方の助言。`advise_buffer` に渡す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MemoryAdvice {
+    /// ほとんど読むだけ。
+    ReadMostly,
+    /// 中身を置きたい側。
+    PreferredLocation(MemoryLocation),
+    /// バッファを確保した device が使う。
+    AccessedByDevice,
 }
 
 /// 置き場を指定する確保の記述子。

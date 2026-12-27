@@ -3,6 +3,10 @@
 //! core の `StubDevice` を包む。`StubDevice` が照らさない用途（`DOWNLOAD`・`UPLOAD`）も、core の
 //! `validate_usage_for_role` で照らす。feature `native-blocking-wait` のビルドにだけ在る。
 
+#[macro_use]
+#[path = "../../../core/tests/common/placement_ops.rs"]
+mod placement_ops;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
@@ -314,6 +318,11 @@ impl MemoryOps for MemoryProbe {
         self.enter(MemCall::Other("take_memory_events"))?;
         self.inner.memory().take_memory_events()
     }
+
+    placement_ops_forward!(self, op => {
+        self.enter(MemCall::Other(op))?;
+        self.inner.memory()
+    });
 }
 
 impl Capabilities for MemoryProbe {

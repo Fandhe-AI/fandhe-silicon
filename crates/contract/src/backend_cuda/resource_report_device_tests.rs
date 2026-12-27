@@ -642,3 +642,11 @@ fn a_lost_device_keeps_only_its_own_amounts() {
         assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
     });
 }
+
+// TASK-1814 のポインタ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn placed_allocations_are_refused() {
+    let device = open();
+    crate::placement_support::assert_placement_is_refused(&device, BACKEND);
+}

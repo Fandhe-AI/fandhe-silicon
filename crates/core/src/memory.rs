@@ -43,14 +43,17 @@ pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
 pub use capability_key::{
     MANAGED_MEMORY_EXPLICIT_ONLY, MANAGED_MEMORY_HARDWARE_COHERENT, MANAGED_MEMORY_KEYS,
-    MANAGED_MEMORY_LIMITED, MANAGED_MEMORY_SOFTWARE_COHERENT, PAGEABLE_DEVICE_MEMORY,
-    RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, UNIFIED_MEMORY,
+    MANAGED_MEMORY_LIMITED, MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_PLACEMENT,
+    PAGEABLE_DEVICE_MEMORY, RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY,
+    RESIDENCY_SET, UNIFIED_MEMORY,
 };
 pub use mapped_range::{
     __BackendMapLender, MappedByteMut, MappedRange, MappedRangeMut, MappedRangeMutIter,
 };
 pub use ops::MemoryOps;
-pub use placement::{AllocationDescriptor, MemoryPlacement, validate_placement};
+pub use placement::{
+    AllocationDescriptor, MemoryAdvice, MemoryLocation, MemoryPlacement, validate_placement,
+};
 pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange};
 pub use residency::{ResidencyPriority, ResidencySetHandle};
 pub use residency_ledger::{ResidencyChange, ResidencyLedger};

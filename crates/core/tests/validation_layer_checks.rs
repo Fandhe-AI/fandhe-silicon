@@ -7,6 +7,10 @@
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 mod scoped_device;
 
 use std::sync::{Arc, Mutex};
@@ -1170,6 +1174,8 @@ impl MemoryOps for Switchable {
     }
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 // ERR-78

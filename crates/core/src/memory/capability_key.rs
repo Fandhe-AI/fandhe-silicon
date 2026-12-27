@@ -44,6 +44,12 @@ pub const RESIDENCY_CAPABILITY_KEYS: &[FeatureId] = &[
     PAGEABLE_DEVICE_MEMORY,
 ];
 
+/// 置き場を指定した確保（`MemoryOps::allocate_placed`）を使えるかを問う鍵。
+///
+/// WebGPU に無い操作の鍵で、`STRICT_WEBGPU_COMPLIANCE` を立てた device は、置き場を指定した確保と、
+/// それに続く操作をこの鍵で拒む。
+pub const MEMORY_PLACEMENT: FeatureId = FeatureId("cap:MEMORY_PLACEMENT");
+
 /// device が統合メモリか（CPU と GPU が同じメモリを写しなしに使えるか）を問う鍵。
 pub const UNIFIED_MEMORY: FeatureId = FeatureId("cap:UNIFIED_MEMORY");
 

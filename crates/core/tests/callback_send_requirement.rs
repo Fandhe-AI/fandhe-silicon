@@ -17,6 +17,10 @@ mod residency_ops_stub;
 #[path = "common/memory_report_ops_stub.rs"]
 mod memory_report_ops_stub;
 
+#[macro_use]
+#[path = "common/placement_ops.rs"]
+mod placement_ops;
+
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{CommandQueue, SubmitToken};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
@@ -102,6 +106,8 @@ impl MemoryOps for Stub {
     residency_ops_stub!();
 
     memory_report_ops_stub!();
+
+    placement_ops_stub!();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

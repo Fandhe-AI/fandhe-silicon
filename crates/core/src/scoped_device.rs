@@ -29,8 +29,9 @@ use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport, RESIDENCY_LIMIT,
-    RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MEMORY_PLACEMENT, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryReport, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+    ResidencyPriority, ResidencySetHandle,
 };
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
@@ -161,6 +162,15 @@ fn download_fields(src: &BufferHandle, src_offset: u64, byte_len: u64) -> Fields
         ("src", src.__backend_id()),
         ("offset", src_offset),
         ("bytes", byte_len),
+    ]
+}
+
+/// バッファの範囲の欄。
+fn range_fields(buffer: &BufferHandle, offset: u64, size: u64) -> Fields {
+    vec![
+        ("buffer", buffer.__backend_id()),
+        ("offset", offset),
+        ("bytes", size),
     ]
 }
 
@@ -476,6 +486,113 @@ impl MemoryOps for ScopedDevice {
 
     fn pending_release_count(&self) -> Option<u64> {
         self.inner.memory().pending_release_count()
+    }
+
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("bytes", desc.byte_len()),
+                ("usage", u64::from(desc.usage().bits())),
+            ]
+        });
+        self.run(
+            "memory.allocate_placed",
+            fields,
+            |d| {
+                self.gate("allocate_placed", MEMORY_PLACEMENT)?;
+                d.memory().allocate_placed(desc)
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.run(
+            "memory.is_write_combined",
+            fields,
+            |d| {
+                self.gate("is_write_combined", MEMORY_PLACEMENT)?;
+                d.memory().is_write_combined(buffer)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| range_fields(buffer, offset, size));
+        self.run(
+            "memory.prefetch_buffer",
+            fields,
+            |d| {
+                self.gate("prefetch_buffer", MEMORY_PLACEMENT)?;
+                d.memory().prefetch_buffer(buffer, offset, size, to)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn advise_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| range_fields(buffer, offset, size));
+        self.run(
+            "memory.advise_buffer",
+            fields,
+            |d| {
+                self.gate("advise_buffer", MEMORY_PLACEMENT)?;
+                d.memory().advise_buffer(buffer, offset, size, advice)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn discard_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| range_fields(buffer, offset, size));
+        self.run(
+            "memory.discard_buffer",
+            fields,
+            |d| {
+                self.gate("discard_buffer", MEMORY_PLACEMENT)?;
+                d.memory().discard_buffer(buffer, offset, size)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn discard_and_prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| range_fields(buffer, offset, size));
+        self.run(
+            "memory.discard_and_prefetch_buffer",
+            fields,
+            |d| {
+                self.gate("discard_and_prefetch_buffer", MEMORY_PLACEMENT)?;
+                d.memory()
+                    .discard_and_prefetch_buffer(buffer, offset, size, to)
+            },
+            |_| Vec::new(),
+        )
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
