@@ -18,6 +18,19 @@
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::buffer`。
 
+## 確保と写しの GL の呼び出し
+
+`crates/contract/src/backend_gl/gl.rs` の `Current` にある。どれも safe な関数で、失敗は `glGetError` にだけ出る。
+
+| 関数 | 事実 | 試験（`backend_gl::gl::tests`） |
+| ---- | ---- | ---- |
+| `bind_buffer` | target へ束縛する。`None` は名前 0 で束縛を解く | `driver_buffers_are_allocated_without_contents_and_copied` |
+| `allocate_buffer` | 中身のポインタに null を渡し、大きさだけを確保する。確保の方式は上の節の値による | 同上 |
+| `copy_to_buffer` | `GL_COPY_READ_BUFFER` に束縛したバッファの先頭から、target に束縛したバッファへ写す | 同上 |
+| `has_buffer_storage` | `glBufferStorage` の関数を持つか。持たないのに `glBufferStorage` の方式で確保すると panic する | `a_missing_storage_function_is_not_called` |
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::gl`。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
