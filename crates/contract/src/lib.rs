@@ -91,6 +91,10 @@ mod resource_ledger;
 ))]
 mod resource_report_cases;
 
+// WGSL からパイプラインを作る試験が背後実装をまたいで使う計算（TASK-1627・TASK-1629 のポインタ）。
+#[cfg(all(test, feature = "backend-metal"))]
+mod wgsl_compute_cases;
+
 // 一時資源を置く領域の一覧と、使用中の場所が渡らないことの検査（TASK-326 のポインタ）。
 #[cfg(test)]
 mod transient_cases;
