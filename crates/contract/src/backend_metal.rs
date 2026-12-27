@@ -62,6 +62,7 @@
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
+//! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
@@ -77,7 +78,7 @@
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
 //! `dispatch_checked`（TASK-436 のポインタ）は、束縛のハンドルを表の項目と照らし、バッファの実際の長さと `limits()` の上限で引数の宣言を照らしてから `dispatch_ex` に委ねる。
-//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
+//! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で行い、待ちのスレッドは持たない。
 //! device の `Drop` は、開いている記録先の記録を投入せずに捨て、投入済みの列を全部待ってから、残りの完了の callback を呼び、欄を解放する（TASK-189 のポインタ）。
 //! `Device::destroy` を上書きし、完了の callback を `Cancelled`（先にロストしていれば `Lost`）で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
 //! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
@@ -97,6 +98,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
+use crate::transient_region::TransientRange;
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
@@ -21476,15 +21478,17 @@ enum BufferOrigin {
     /// 呼び出し元から取り込んだ。
     #[cfg_attr(not(feature = "native-handles"), allow(dead_code))]
     Imported,
+    /// `allocate_transient` が領域の中に置いた。場所は、解放を受け付けた時点で解放待ちに進める。
+    Transient(TransientRange),
 }
 
 /// 表から外したバッファの手放し方。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`）。
+    /// 0 埋めして再利用の一覧へ回す（`free`）。一時資源は、0 埋めして領域の空きへ戻す。
     Pool,
-    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源は、`Pool` と同じく領域の空きへ戻す。
     Native,
 }
 
@@ -21498,6 +21502,8 @@ enum RetireDisposition {
     ZeroAndPool,
     /// ゼロ化せず、ネイティブの資源を手放す。
     DropNative,
+    /// ゼロ化して、領域の中の場所を空きへ戻す。領域のメモリは残るので、`destroy` でもゼロ化する。
+    ZeroAndReturnPlace,
 }
 
 /// 出どころと手放し方から、表から外すときの扱いを決める。
@@ -21507,6 +21513,7 @@ fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition
         (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
         (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
         (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
+        (BufferOrigin::Transient(_), _) => RetireDisposition::ZeroAndReturnPlace,
     }
 }
 
@@ -21802,6 +21809,17 @@ mod native_buffer_tests {
                 "{origin:?} {to:?}"
             );
         }
+        // 一時資源は `destroy` でも 0 で埋めてから場所を戻す。
+        let mut regions = crate::transient_region::TransientRegions::new(128);
+        regions.add(1, ()).expect("add");
+        for to in [To::Pool, To::Native] {
+            let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
+            assert_eq!(
+                retire_disposition(&O::Transient(range), to),
+                D::ZeroAndReturnPlace,
+                "{to:?}"
+            );
+        }
     }
 
     // TASK-198 のポインタ。
@@ -21958,6 +21976,7 @@ mod imp {
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::resource_ledger::{BlockLedger, ResourceCounts};
+    use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
@@ -24086,7 +24105,8 @@ mod imp {
         in_flight: InFlightUses,
         /// 確保のときに受けた用途。読み書きの用途の検査はこの値で判定する。
         usage: BufferUsage,
-        /// 確保のときに `newBufferWithLength_options` へ渡した長さ（`allocate` が受けた `byte_len`）。
+        /// 確保のときに Metal の確保 API へ渡した長さ（`allocate`・`allocate_transient` が受けた `byte_len`）。
+        /// API は `newBufferWithLength_options` で、領域に置いた一時資源は `newBufferWithLength_options_offset`。
         /// 再利用の一覧は同じ長さの項目だけを返すので、再利用しても値は変わらない。
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
@@ -24107,14 +24127,16 @@ mod imp {
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し、`Native` ならゼロ化せずネイティブの資源を手放す。
-        /// device の Drop ではゼロ化せずに落とす。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
         /// `allocate` が Metal に作らせて、まだ手放していないバッファの台帳。鍵は `BufferEntry::slot`。
-        /// 取り込んだバッファは入れない。
+        /// 取り込んだバッファは入れない。一時資源の領域は、領域ごとに払い出した slot を鍵にして 1 つずつ入れる。
         blocks: BlockLedger,
+        /// 一時資源を置く領域の一覧。空きに戻るのは、使った投入が終わって 0 で埋め終えた場所だけ。
+        regions: TransientRegions<transient_heap::Heap>,
     }
 
     /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写しと、
@@ -26192,6 +26214,7 @@ mod imp {
                     pending: PendingReleases::new(),
                     resolves: ResolveLedger::new(),
                     blocks: BlockLedger::default(),
+                    regions: TransientRegions::new(transient_heap::REGION_BYTES),
                 }),
                 sample_anchor: Mutex::new(None),
                 residency: Mutex::new(ResidencySets::new()),
@@ -26302,7 +26325,7 @@ mod imp {
         ///
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
-        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
+        /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で呼ぶ駆動点。本体は `drive_table_with`。
         /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
@@ -26556,6 +26579,7 @@ mod imp {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
                 super::RetireDisposition::DropNative => self.drop_native(entry),
+                super::RetireDisposition::ZeroAndReturnPlace => self.retire_transient(entry),
             }
         }
 
@@ -26615,8 +26639,9 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
+        /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`allocate_transient`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
         /// その投入の分の回収が済んでいるとは限らず、次の駆動する呼び出しで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
@@ -26824,6 +26849,7 @@ mod imp {
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
                     // 返すので、`allocation_len` は `length()` を超えない。取り込んだバッファは、登録の前に
                     // `check_native_buffer` が shared であることと `length()` が `allocation_len` と等しいことを照らす。
+                    // 一時資源のバッファは、shared のヒープの中に `allocation_len` を渡して置いたもので、同じことが成り立つ。
                     // よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
@@ -27187,7 +27213,7 @@ mod imp {
             let mut live: Vec<(u64, u64, u64)> = buffers
                 .map
                 .iter()
-                .map(|(id, entry)| (*id, entry.slot, entry.allocation_len))
+                .map(|(id, entry)| (*id, entry.block(), entry.allocation_len))
                 .collect();
             live.sort_unstable();
             let live = live.into_iter().map(|(_, slot, len)| (slot, len));
@@ -27473,7 +27499,7 @@ mod imp {
         /// 終端の状態（`Complete` か `Lost`）で `callback` をちょうど 1 回呼ぶ。`Pending` は渡さない。待たず、ブロックしない。
         ///
         /// 別 device の印・世代違いの印・表に無い番号・回収済みの番号は、登録の呼び出しの中でその場で呼ぶ。
-        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の
+        /// 未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の
         /// どれかの中で終端になったと分かった時に、その呼び出しを行ったスレッドで呼ぶ（待ちのスレッドも完了ハンドラも使わない）。
         /// 登録は回収せず、ほかの登録済みの callback も呼ばない。callback は錠の外で呼ぶ。
         ///
@@ -27483,7 +27509,7 @@ mod imp {
         /// 呼ばれるには駆動する呼び出しを続ける必要がある。駆動しなければ、`MetalDevice` を落とすまで残る
         /// （落とすときに、その列の完了を待ってから 1 回呼ぶ。待ちに上限は無い）。
         ///
-        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`poll`・`wait_blocking`）から伝わる。
+        /// callback の panic は、駆動した呼び出し（`submit` 系・`allocate`・`allocate_transient`・`poll`・`wait_blocking`）から伝わる。
         /// そのとき `submit` 系に渡した `CommandEncoder` は閉じられて戻らず、`wait_blocking` は結果を返さずに巻き戻る。
         /// 登録の呼び出しの中でその場で呼んだ callback の panic は、`on_complete` 自身から伝わる。
         /// その場で呼ぶときも錠の外で呼ぶので、表の錠は毒化せず、そのあとも登録・駆動を続けられる。
@@ -27951,11 +27977,11 @@ mod imp {
         validate_allocation_size(byte_len, max_buffer_bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。`upload` とゼロ化が共有する。
+    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。呼び出し元は `upload` だけ。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。
-    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を、
-    /// ゼロ化は表から外して所有している項目を渡す。共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
+    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を渡す。
+    /// 共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
     fn write_range(
         entry: &mut BufferEntry,
         offset: u64,
@@ -27964,7 +27990,7 @@ mod imp {
         write_buffer_bytes(&entry.buffer, offset, bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range` と、投入の完了の後の CPU の解決が共有する。
+    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range`・`zero_buffer` と、投入の完了の後の CPU の解決が共有する。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。非公開。
     fn write_buffer_bytes(
@@ -27984,11 +28010,13 @@ mod imp {
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
             // 取り込んだバッファは、登録の前に `check_native_buffer` が shared であることと `length()` の一致を照らしている。
-            // 呼び出し元は 3 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
+            // 呼び出し元は 4 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
             // GPU の読み書きと重ならないことを、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
             // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
             // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
-            // 表から外して単独で所有した項目に対して行う。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
+            // 表から外して単独で所有した項目に対して行う。一時資源のバッファは、同じヒープのほかのバッファと場所が重ならない
+            // （空きの場所だけを `TransientRegions` が渡し、0 で埋め終えるまで空きに戻さない）。領域を作るときのゼロ化は、
+            // まだ誰にも渡していないヒープに置いたバッファに書く。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
             // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
             // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
             // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
@@ -28006,7 +28034,12 @@ mod imp {
 
     /// `entry` のバッファの全バイトを 0 にする。
     fn zero_fill(entry: &mut BufferEntry) -> Result<(), ContractError> {
-        let total = u64::try_from(entry.buffer.length())
+        zero_buffer(&entry.buffer)
+    }
+
+    /// `buffer` の全バイトを 0 にする。まだ誰にも渡していないか、表から外して使った投入が終わったバッファだけを渡す。
+    fn zero_buffer(buffer: &MetalBuffer) -> Result<(), ContractError> {
+        let total = u64::try_from(buffer.length())
             .map_err(|_| ContractError::InvalidArgument("buffer length does not fit u64".into()))?;
         let mut offset: u64 = 0;
         while offset < total {
@@ -28014,7 +28047,7 @@ mod imp {
             let step = remaining.min(ZEROS.len() as u64);
             // `step` は `ZEROS.len()` 以下なので usize に収まる。
             let chunk = &ZEROS[..usize::try_from(step).unwrap_or(ZEROS.len())];
-            write_range(entry, offset, chunk)?;
+            write_buffer_bytes(buffer, offset, chunk)?;
             offset += step;
         }
         Ok(())
@@ -31489,16 +31522,13 @@ mod imp {
             ))
         }
 
-        /// 一時資源の確保は対応していないので、引数を見ずに `Unsupported` を返す（TASK-326 のポインタ）。
+        /// 一時資源を確保する。領域に置くか、ふつうの確保で作るかは `allocate_transient_buffer` が決める。
         fn allocate_transient(
             &self,
-            _byte_len: u64,
-            _usage: BufferUsage,
+            byte_len: u64,
+            usage: BufferUsage,
         ) -> Result<BufferHandle, ContractError> {
-            Err(ContractError::Unsupported {
-                op: "allocate_transient",
-                backend: BACKEND,
-            })
+            self.allocate_transient_buffer(byte_len, usage)
         }
 
         /// `bytes` を `dst` の `dst_offset` から書き込む。範囲の検査に当たると、バッファの内容を変えずに返す。
@@ -31554,7 +31584,7 @@ mod imp {
         /// 呼んだ時点の検査（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途・範囲）に当たるとき、
         /// 長さ 0 のとき、使った投入が全部終わっているときは、その場で `callback` を呼ぶ。
         /// 終わっていない投入があるバッファは登録して戻り、その投入が終わった後の駆動
-        /// （`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
+        /// （`submit`・`submit_many`・`allocate`・`allocate_transient`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
         /// 待った投入が失敗なら内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
         fn download_async(
             &self,
@@ -31661,6 +31691,7 @@ mod imp {
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは device の Drop まで保持される（合計の上限は 64 MiB）。
+        /// 一時資源は再利用の一覧へ回さず、0 で埋めて領域の空きへ戻す（埋められなかった場所は二度と渡さない）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
         /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で
@@ -31670,6 +31701,7 @@ mod imp {
         }
 
         /// 明示の破棄。表から外し、再利用の一覧へ回さず 0 埋めもせずにネイティブの資源を手放す。
+        /// 一時資源は領域のメモリが残るので、`free` と同じく 0 で埋めて領域の空きへ戻す。
         ///
         /// 使った投入が終わっていなければ待たず拒まず、回収の点で手放す。
         /// 別の device・表に無い識別子・世代違いのハンドルは何もしない。読み戻しの待ちの扱いは `free` と同じ。
@@ -31916,6 +31948,10 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
+                // 一時資源の場所は、ここから 0 で埋め終えるまで次へ渡らない。
+                if let BufferOrigin::Transient(range) = entry.origin {
+                    entry.origin = BufferOrigin::Transient(buffers.regions.release(range));
+                }
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
                 if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
@@ -31953,6 +31989,11 @@ mod imp {
     mod indirect_dispatch_device_tests;
     #[cfg(test)]
     mod resource_report_device_tests;
+
+    mod transient_heap;
+
+    #[cfg(test)]
+    mod transient_heap_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]
@@ -47469,9 +47510,12 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn an_unreclaimed_failure_is_a_runtime_error_once() {
             let d = new_device();
+            // 投入は、終わっている先頭を回収する。1 つ目が 2 つ目の投入より先に終わらないように、門で止めてから積む。
+            put(&d, HookFault::ArmGate);
             put(&d, HookFault::RuntimeError("injected".into()));
             submit_empty(&d);
             let last = submit_empty(&d);
+            put(&d, HookFault::OpenGate);
             settle(&d, last.sequence);
             assert_eq!(d.poll_device(), CompletionStateEx::RuntimeError);
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);

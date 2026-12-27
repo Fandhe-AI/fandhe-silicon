@@ -5,6 +5,7 @@
 #
 # 使い方:
 #   scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の作業ツリー>]
+#   scripts/publish-check.sh tag <.crate のファイル>...
 # 終了コード: 0 当たりなし / 1 当たりあり / 2 誤用・前提の不足・読み切れない入力（成功扱いにしない）
 #
 # text: 製品の 4 crate の package に入るファイルと、公開する側の文書を、4 種で照らす。
@@ -28,6 +29,12 @@
 #   標準出力: 種類・ファイルごとの `finding:`（件数と行番号。当たった値は出さない）、締めの `record:`、0 件のとき `ok:`。
 #   当たりを外す指定・一覧・印は持たない。
 #
+# tag: `cargo package` が作った `.crate` ごとに、`<package の名前>-v<版>` の tag が在り、tag の指すコミットが
+#   `.crate` の `.cargo_vcs_info.json` の `git.sha1` と同じで、`git.dirty` が立っていないことを確かめる。
+#   `dirty` の欄は、変更の無い作業ツリーから作った `.crate` には無い（cargo の出力の形）。
+#   見るのは手元のリポジトリの tag だけ。`.cargo_vcs_info.json` が無い（git の外で作った）`.crate` は 2。
+#   標準出力: `.crate` ごとの `tag:`、締めの `record:`、全部そろえば `ok:`。
+#
 # 入力の値はシェルで扱わず Python の中で扱う。Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +48,7 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   publish-check.sh text --words <words-file> [--spec <dir>]
+  publish-check.sh tag <crate-file>...
 EOF
   exit 2
 }
@@ -459,10 +467,137 @@ except Exception as e:  # 想定外の失敗を 1（当たりあり）と取り�
 PY
 }
 
+cmd_tag() {
+  require_cmd python3 || exit 2
+  require_cmd git || exit 2
+  [ "$#" -ge 1 ] || usage
+  python3 -I - "${ROOT_DIR}" "${PACKAGES}" "$@" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+
+if sys.version_info < (3, 8):
+    print("error: python 3.8 or later is required", file=sys.stderr)
+    sys.exit(2)
+
+TOP_RE = re.compile("(" + "|".join(map(re.escape, sys.argv[2].split())) + r")-([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)")
+MAX_INFO_BYTES = 65536
+# 呼び出し側のリポジトリを指す git の変数。git には渡さない（別のリポジトリの tag と照らさないように）。
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")
+
+
+class Misuse(Exception):
+    """誤用・前提の不足・読み切れない入力（終了コード 2）。"""
+
+
+def need(cond, msg):
+    if not cond:
+        raise Misuse(msg)
+
+
+def read_crate(path, no):
+    """(package, 版, sha1, dirty) を返す。名前と版は、`.crate` の中の根のディレクトリの名前から取る。"""
+    what = "input %d: " % no
+    tops = set()
+    infos = []
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            for m in tar:
+                top, _, rest = m.name.partition("/")
+                tops.add(top)
+                if rest == ".cargo_vcs_info.json":
+                    need(m.isfile() and m.size <= MAX_INFO_BYTES, what + ".cargo_vcs_info.json is not a small regular file")
+                    infos.append(tar.extractfile(m).read())
+    except (OSError, EOFError, tarfile.TarError):
+        raise Misuse(what + "not a readable .crate file")
+    m = TOP_RE.fullmatch(next(iter(tops))) if len(tops) == 1 else None
+    need(m, what + "not a package of this repository")
+    need(len(infos) == 1, what + ".cargo_vcs_info.json is missing or duplicated")
+    try:
+        git = json.loads(infos[0].decode("utf-8"))["git"]
+        sha, dirty = git["sha1"], git.get("dirty", False)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Misuse(what + ".cargo_vcs_info.json is malformed")
+    need(isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha) and isinstance(dirty, bool),
+          what + ".cargo_vcs_info.json is malformed")
+    return m.group(1), m.group(2), sha, dirty
+
+
+def git_in(root, *args):
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
+    try:
+        return subprocess.run(["git"] + list(args), cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        raise Misuse("cannot run git")
+
+
+def check_index(root):
+    """assume-unchanged・skip-worktree のファイルがあれば 2（変更があっても `.crate` に dirty が立たないことがある）。"""
+    done = git_in(root, "ls-files", "-v", "-z")
+    need(done.returncode == 0, "git ls-files failed")
+    need(all(x.startswith(b"H ") for x in done.stdout.split(b"\0") if x),
+        "the index hides changes (assume-unchanged, skip-worktree or an unmerged entry)")
+
+
+def tag_commit(root, tag):
+    """tag の指すコミット。tag が無ければ None。git の失敗は、無いことと取り違えない。"""
+    def git(*args):
+        return git_in(root, *args)
+    seen = git("show-ref", "--verify", "--quiet", "refs/tags/" + tag)
+    if seen.returncode == 1:
+        need(git("rev-parse", "--git-dir").returncode == 0, "git rev-parse failed")
+        return None
+    need(seen.returncode == 0, "git show-ref failed")
+    done = git("rev-parse", "--verify", "--quiet", "refs/tags/%s^{commit}" % tag)
+    need(done.returncode == 0, "a tag does not point to a commit")
+    return done.stdout.decode("ascii").strip()
+
+
+def main():
+    crates = [read_crate(path, no) for no, path in enumerate(sys.argv[3:], 1)]
+    names = [c[0] for c in crates]
+    need(len(set(names)) == len(names), "the same package is given twice")
+    check_index(sys.argv[1])
+    bad = 0
+    for name, version, sha, dirty in crates:
+        tag = "%s-v%s" % (name, version)
+        commit = tag_commit(sys.argv[1], tag)
+        problems = []
+        if commit is None:
+            problems.append("tag-missing")
+        elif commit != sha:
+            problems.append("commit-differs")
+        if dirty:
+            problems.append("dirty")
+        bad += bool(problems)
+        print("tag: name=%s crate_commit=%s tag_commit=%s result=%s" % (tag, sha, commit or "-", ",".join(problems) or "match"))
+    print("record: crates=%d mismatched=%d" % (len(crates), bad))
+    if bad:
+        print("FAILED: %d crate(s) do not match their tag" % bad, file=sys.stderr)
+        sys.exit(1)
+    print("ok: %d crate(s) match their tag" % len(crates))
+
+
+try:
+    main()
+except Misuse as e:
+    print("error: " + str(e), file=sys.stderr)
+    sys.exit(2)
+except Exception as e:  # 想定外の失敗を 1（食い違いあり）と取り違えさせない
+    print("error: unexpected failure: " + type(e).__name__, file=sys.stderr)
+    sys.exit(2)
+PY
+}
+
 [ "$#" -ge 1 ] || usage
 sub="$1"
 shift
 case "${sub}" in
   text) cmd_text "$@" ;;
+  tag) cmd_tag "$@" ;;
   *) usage ;;
 esac

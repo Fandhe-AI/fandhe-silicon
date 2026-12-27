@@ -89,7 +89,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 確かめていない解決先:
 
 - 解決を含む投入の解決先は、投入に成功した時点で確かめていない解決先になる。確かめた状態になるのは、その投入の印について `poll`・`poll_ex` が `Complete` を返したときと、`wait_blocking` が `Ok` を返したときだけ
-- 回収だけで完了を見たとき、後の投入の印で確かめたとき、`on_complete` の配送だけのとき、`Complete` 以外・`Ok` 以外のときは、確かめた状態にならない。バッファを解放して別のバッファを使う
+- 回収だけで完了を見たとき（`poll_device`・`wait_device` を含む）、後の投入の印で確かめたとき、`on_complete` の配送だけのとき、`Complete` 以外・`Ok` 以外のときは、確かめた状態にならない。バッファを解放して別のバッファを使う
 - 確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）を含む投入は、`submit`・`submit_many` のどちらでも、何も積まず `InvalidArgument` を返す。通し番号は使わない
 - 同じ投入の中で解決より後に、同じ解決先を使う記録があっても拒む。解決より前の使用と、同じ投入の中の別の解決は拒まない。`submit_many` は渡した記録先の順につないだ 1 つの投入として照らす
 - 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、下位の API を呼ばずに `InvalidArgument` を返し、状態を変えない
@@ -145,6 +145,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 | `query_sets_is_some_and_the_period_is_one` | `query_sets()` が `Some`、周期が 1.0 |
 | `create_reports_type_and_count_and_rejects_other_kinds_and_counts` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
 | `two_timestamps_resolve_to_positive_ascending_values` | 2 つの添字を解決し、待った後の値が 0 より大きく後が前以上。書かれていない添字の領域は変わらない |
+| `device_wide_calls_leave_the_destination_unconfirmed` | `poll_device`・`wait_device` が完了を返しても解決先は拒まれ、その投入の印の `poll`・`poll_ex`・`wait_blocking` の後は通る |
 | `an_unconfirmed_destination_is_rejected_until_poll_completes` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、`poll` が `Complete` の後は通る |
 | `simulated_loss_rejects_create_write_and_timing` | 模擬のロストの後の作成・書き込み・周期が `DeviceLost`、前の印の `gpu_timing` が `Unavailable` |
 | `gpu_timing_follows_how_the_submission_was_waited` | 門で止めている間は `Pending`、`None` の待ちの後は `Available`、期限つきの待ちだけなら `Reclaimed` |

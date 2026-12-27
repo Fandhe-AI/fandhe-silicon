@@ -471,6 +471,98 @@ cp "${work}/copied.rs" "${ws}/crates/core/src/lib.rs"
 text --words "${words}" --spec "${work}/spec-h"
 expect "collect: a hidden behavior file of the spec" 1 "kind=spec file=crates/core/src/lib.rs count=1"
 
+# ---- tag ----
+# 実物の `.crate` を cargo package で作る。作るたびに変わるのは、コミットと作業ツリーの変更の有無だけ。
+crates_dir="${work}/crates-out"
+mkdir -p "${crates_dir}"
+# pack <package の短い名前> <写す先の名前> [cargo package の追加の引数]
+pack() {
+  local c="$1" to="$2"
+  shift 2
+  (cd "${ws}" && cargo package --quiet --offline --no-verify -p "fandhe-silicon-${c}" "$@" 2>/dev/null)
+  cp "${CARGO_TARGET_DIR}/package/fandhe-silicon-${c}-0.1.0.crate" "${crates_dir}/${to}"
+}
+for c in core contract exec upper; do
+  pack "${c}" "${c}.crate"
+done
+all=("${crates_dir}/core.crate" "${crates_dir}/contract.crate" "${crates_dir}/exec.crate" "${crates_dir}/upper.crate")
+run_tool tag "${all[@]}"
+expect "tag: no tag" 1 "name=fandhe-silicon-core-v0.1.0 crate_commit=${base} tag_commit=- result=tag-missing" "record: crates=4 mismatched=4" "FAILED: 4 crate(s)" '!ok: '
+# 呼び出し側の git の変数が別のリポジトリ（tag を持つ写し）を指しても、このリポジトリの tag を見る。
+git clone -q "${ws}" "${work}/tagged"
+git -C "${work}/tagged" tag fandhe-silicon-core-v0.1.0
+rc=0
+GIT_DIR="${work}/tagged/.git" GIT_WORK_TREE="${work}/tagged" "${BASH}" "${ws}/scripts/publish-check.sh" tag "${crates_dir}/core.crate" >"${OUT_F}" 2>&1 || rc=$?
+expect "tag: git variables of the caller are ignored" 1 "tag_commit=- result=tag-missing" '!ok: '
+git -C "${ws}" tag fandhe-silicon-core-v0.1.0
+git -C "${ws}" tag -a -m annotated fandhe-silicon-contract-v0.1.0
+git -C "${ws}" tag fandhe-silicon-exec-v0.1.0
+git -C "${ws}" branch fandhe-silicon-upper-v0.1.0
+run_tool tag "${all[@]}"
+expect "tag: a branch of the same name is not a tag" 1 "fandhe-silicon-upper-v0.1.0 crate_commit=${base} tag_commit=- result=tag-missing" "record: crates=4 mismatched=1"
+git -C "${ws}" tag fandhe-silicon-upper-v0.1.0
+run_tool tag "${all[@]}"
+expect "tag: all match, lightweight and annotated" 0 "fandhe-silicon-contract-v0.1.0 crate_commit=${base} tag_commit=${base} result=match" "record: crates=4 mismatched=0" "ok: 4 crate(s)"
+# index の印が付いていると、変更のある作業ツリーから作った `.crate` に dirty が立たないことがある。
+for flag in assume-unchanged skip-worktree; do
+  git -C "${ws}" update-index "--${flag}" README.md
+  run_tool tag "${crates_dir}/core.crate"
+  git -C "${ws}" update-index "--no-${flag}" README.md
+  expect "tag: the index hides changes (${flag})" 2 "hides changes"
+done
+printf '// changed\n' >>"${ws}/crates/core/src/lib.rs"
+pack core dirty.crate --allow-dirty
+run_tool tag "${crates_dir}/dirty.crate"
+expect "tag: packaged from a changed work tree" 1 "tag_commit=${base} result=dirty" '!ok: '
+git -C "${ws}" commit -qam later
+pack core later.crate
+run_tool tag "${crates_dir}/later.crate"
+expect "tag: packaged from another commit" 1 "tag_commit=${base} result=commit-differs" '!ok: '
+restore
+run_tool tag "${crates_dir}/core.crate" "${crates_dir}/later.crate"
+expect "tag: the same package twice" 2 "given twice"
+run_tool tag "${work}/missing.crate"
+expect "tag: file missing" 2 "input 1: not a readable .crate file"
+run_tool tag "${crates_dir}/core.crate" "${ws}/README.md"
+expect "tag: not a .crate" 2 "input 2: not a readable .crate file"
+# 合成の .crate: vcs の情報が無い・壊れている・別の package
+python3 -I - "${crates_dir}" "${base}" <<'PY'
+import io
+import json
+import sys
+import tarfile
+
+out, base = sys.argv[1:]
+
+
+def crate(name, top, info):
+    with tarfile.open(out + "/" + name, "w:gz") as tar:
+        files = {"Cargo.toml": b""}
+        if info is not None:
+            files[".cargo_vcs_info.json"] = info.encode("utf-8")
+        for path, data in files.items():
+            m = tarfile.TarInfo(top + "/" + path)
+            m.size = len(data)
+            tar.addfile(m, io.BytesIO(data))
+
+
+good = json.dumps({"git": {"sha1": base}})
+crate("no-vcs.crate", "fandhe-silicon-core-0.1.0", None)
+crate("short-sha.crate", "fandhe-silicon-core-0.1.0", json.dumps({"git": {"sha1": base[:12]}}))
+crate("bad-dirty.crate", "fandhe-silicon-core-0.1.0", json.dumps({"git": {"sha1": base, "dirty": "no"}}))
+crate("bad-json.crate", "fandhe-silicon-core-0.1.0", "[")
+crate("other.crate", "other-0.1.0", good)
+crate("no-version.crate", "fandhe-silicon-core", good)
+PY
+for c in no-vcs short-sha bad-dirty bad-json other no-version; do
+  run_tool tag "${crates_dir}/${c}.crate"
+  expect "tag: unusable .crate (${c})" 2 "error: input 1: "
+done
+git -C "${ws}" tag -d fandhe-silicon-core-v0.1.0 >/dev/null
+git -C "${ws}" tag fandhe-silicon-core-v0.1.0 "$(git -C "${ws}" rev-parse "${base}^{tree}")"
+run_tool tag "${crates_dir}/core.crate"
+expect "tag: the tag points to a tree" 2 "does not point to a commit"
+
 # ---- 誤用 ----
 # 誤用は usage を出して 2 で終わる（`error:` の行は無いことがある）。
 misuse() {
@@ -487,6 +579,7 @@ misuse "text with an unknown option" text --words "${words}" --skip secrets
 misuse "text with an abbreviated option" text --word "${words}"
 misuse "text with --words twice" text --words "${words}" --words "${words}"
 misuse "text with --spec twice" text --words "${words}" --spec "${spec}" --spec "${spec}"
+misuse "tag without a file" tag
 
 echo "passed=${passed} failed=${failed}"
 [ "${failed}" -eq 0 ]

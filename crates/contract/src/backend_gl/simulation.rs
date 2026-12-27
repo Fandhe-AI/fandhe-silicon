@@ -51,6 +51,8 @@ calls! {
         GenBuffers = "glGenBuffers",
         BindBuffer = "glBindBuffer",
         BufferData = "glBufferData",
+        BufferStorage = "glBufferStorage",
+        CopyBufferSubData = "glCopyBufferSubData",
         DeleteBuffers = "glDeleteBuffers",
         GenFramebuffers = "glGenFramebuffers",
         DeleteFramebuffers = "glDeleteFramebuffers",
