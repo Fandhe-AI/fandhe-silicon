@@ -22,6 +22,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `create_set` | 空の集合を足して識別子を返す | 識別子が尽きたら `AllocationFailed` |
 | `release_set` | 集合を外して `true` | 表に無ければ `false` |
 | `add`・`remove` | 変更を保留する。重複の追加と、入っていない資源の削除は何も変えない | 表に無い集合は `InvalidArgument`。`add` は、資源がどれかの集合の確定した中身か保留にある間、前と違う大きさも `InvalidArgument` |
+| `add_in_block` | ブロックに置いた資源を足す変更を保留する。重複の追加は何も変えない | `add` と同じ場合に加えて、入っている資源の、前と違うブロックと、`add` との足し方の違い。同じブロックの資源がある間の、前と違うブロックの大きさ。どれも `InvalidArgument` |
 | `commit` | 保留を確定し、足す資源と外す資源を返す | 表に無い集合、確定の後の合計が上限を超える・あふれるなら `InvalidArgument` |
 | `set_limit` | 上限を変える。`None` は上限なし | 今の合計より小さければ `InvalidArgument` |
 | `attach` | 同じ集合を 1 つにまとめて返す | 表に無い集合は `InvalidArgument`、まとめた数が容量を超えれば `CapacityExceeded` |
@@ -29,3 +30,4 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 断った操作は、確定した中身・保留・上限のどれも変えない
 - 合計は全集合の確定した中身で数え、同じ資源は 1 回だけ数える
+- `add_in_block` で足した資源は、資源の大きさでなくブロックの大きさを合計に入れ、同じブロックは 1 回だけ数える。ブロックの番号は、資源の識別子と同じ値でも別のものとして扱う

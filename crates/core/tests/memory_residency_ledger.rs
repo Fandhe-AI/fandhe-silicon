@@ -250,3 +250,103 @@ fn a_retired_resource_leaves_every_set_and_keeps_the_held_changes() {
     // 同じ番号の別の資源は、前の大きさに縛られない。
     assert_eq!(ledger.add(second, 1, 8), Ok(()));
 }
+
+/// ブロックの大きさ。
+const BLOCK: u64 = 1000;
+
+#[test]
+fn resources_in_one_block_are_counted_once_as_the_whole_block() {
+    let (mut ledger, first) = filled();
+    let second = ledger.create_set().unwrap();
+    // 資源 1・2 と同じ値のブロックの番号も、別のものとして数える。
+    ledger.add_in_block(first, 11, 1, BLOCK).unwrap();
+    ledger.add_in_block(first, 12, 1, BLOCK).unwrap();
+    ledger.add_in_block(second, 12, 1, BLOCK).unwrap();
+    ledger.add_in_block(second, 13, 1, BLOCK).unwrap();
+    assert_eq!(ledger.committed_bytes(), Ok(150));
+    assert_eq!(ledger.commit(first), Ok(change(&[11, 12], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    assert_eq!(ledger.commit(second), Ok(change(&[12, 13], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    ledger.add_in_block(second, 14, 2, 7).unwrap();
+    assert_eq!(ledger.commit(second), Ok(change(&[14], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(157 + BLOCK));
+}
+
+#[test]
+fn a_block_leaves_the_total_with_its_last_resource() {
+    let (mut ledger, first) = filled();
+    let second = ledger.create_set().unwrap();
+    for resource in [11, 12] {
+        ledger.add_in_block(first, resource, 9, BLOCK).unwrap();
+    }
+    for resource in [12, 13] {
+        ledger.add_in_block(second, resource, 9, BLOCK).unwrap();
+    }
+    ledger.commit(first).unwrap();
+    ledger.commit(second).unwrap();
+    // 保留にだけ入れた資源は、ブロックを合計に残さない。
+    let third = ledger.create_set().unwrap();
+    ledger.add_in_block(third, 14, 9, BLOCK).unwrap();
+    ledger.remove(first, 11).unwrap();
+    assert_eq!(ledger.commit(first), Ok(change(&[], &[11])));
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    assert_eq!(ledger.retire(12), [first, second]);
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    assert!(ledger.release_set(second));
+    assert_eq!(ledger.committed_bytes(), Ok(150));
+    assert_eq!(ledger.commit(third), Ok(change(&[14], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    assert_eq!(ledger.retire(14), [third]);
+    assert_eq!(ledger.committed_bytes(), Ok(150));
+}
+
+#[test]
+fn the_limit_counts_the_whole_block() {
+    let (mut ledger, first) = filled();
+    ledger.set_limit(Some(149 + BLOCK)).unwrap();
+    ledger.add_in_block(first, 11, 9, BLOCK).unwrap();
+    assert!(is_invalid(ledger.commit(first)));
+    assert_eq!(ledger.committed_bytes(), Ok(150));
+    // 断った確定の保留は残り、和と等しい上限なら通る。
+    ledger.set_limit(Some(150 + BLOCK)).unwrap();
+    assert_eq!(ledger.commit(first), Ok(change(&[11], &[])));
+    assert!(is_invalid(ledger.set_limit(Some(149 + BLOCK))));
+    // 同じブロックの資源は、別の集合に足しても上限に当たらない。
+    let second = ledger.create_set().unwrap();
+    ledger.add_in_block(second, 12, 9, BLOCK).unwrap();
+    assert_eq!(ledger.commit(second), Ok(change(&[12], &[])));
+    ledger.add_in_block(second, 13, 10, 1).unwrap();
+    assert!(is_invalid(ledger.commit(second)));
+}
+
+#[test]
+fn a_block_that_overflows_the_total_is_rejected_without_a_limit() {
+    let (mut ledger, set) = filled();
+    ledger.add_in_block(set, 11, 9, u64::MAX - 149).unwrap();
+    assert!(is_invalid(ledger.commit(set)));
+    assert_eq!(ledger.committed_bytes(), Ok(150));
+    ledger.remove(set, 11).unwrap();
+    ledger.add_in_block(set, 11, 9, u64::MAX - 150).unwrap();
+    ledger.add_in_block(set, 12, 9, u64::MAX - 150).unwrap();
+    assert_eq!(ledger.commit(set), Ok(change(&[11, 12], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(u64::MAX));
+}
+
+#[test]
+fn a_block_that_does_not_match_is_rejected_and_changes_nothing() {
+    let (mut ledger, set) = filled();
+    ledger.add_in_block(set, 11, 9, BLOCK).unwrap();
+    // 別の資源でも、同じブロックの大きさは変えられない。
+    assert!(is_invalid(ledger.add_in_block(set, 12, 9, BLOCK + 1)));
+    // 入っている資源の、ブロックと足し方は変えられない。
+    assert!(is_invalid(ledger.add_in_block(set, 11, 8, BLOCK)));
+    assert!(is_invalid(ledger.add(set, 11, BLOCK)));
+    assert!(is_invalid(ledger.add_in_block(set, 1, 1, 100)));
+    assert!(is_invalid(ledger.add_in_block(set + 1, 12, 9, BLOCK)));
+    assert_eq!(ledger.commit(set), Ok(change(&[11], &[])));
+    assert_eq!(ledger.committed_bytes(), Ok(150 + BLOCK));
+    // 最後の資源が外れたブロックの大きさは残らない。
+    ledger.retire(11);
+    assert_eq!(ledger.add_in_block(set, 12, 9, BLOCK + 1), Ok(()));
+}

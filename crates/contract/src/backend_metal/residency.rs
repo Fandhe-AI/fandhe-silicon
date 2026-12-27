@@ -121,10 +121,29 @@ impl<B: Clone, S: NativeSet<B>> ResidencyTable<S, B> {
         buffer: &B,
     ) -> Result<(), ContractError> {
         self.ledger.add(set, slot, byte_len)?;
+        self.stage(set, slot, buffer);
+        Ok(())
+    }
+
+    /// `region_len` バイトの領域に置いた資源を足す変更を保留する。合計には領域の全長を 1 回だけ数える。
+    pub(super) fn add_in_region(
+        &mut self,
+        set: u64,
+        slot: u64,
+        region: u64,
+        region_len: u64,
+        buffer: &B,
+    ) -> Result<(), ContractError> {
+        self.ledger.add_in_block(set, slot, region, region_len)?;
+        self.stage(set, slot, buffer);
+        Ok(())
+    }
+
+    /// 帳簿が受けた資源の参照を、確定まで持つ。
+    fn stage(&mut self, set: u64, slot: u64, buffer: &B) {
         if let Some(live) = self.live.get_mut(&set) {
             live.staged.insert(slot, buffer.clone());
         }
-        Ok(())
     }
 
     /// 資源を外す変更を保留する。
@@ -326,6 +345,35 @@ mod tests {
         table.set_limit(Some(16)).unwrap();
         table.commit(set).unwrap();
         assert_eq!(content(&native), [101, 102]);
+    }
+
+    /// 同じ領域の資源は合計に全長で 1 回だけ数え、背後の集合には 1 つずつ入る。最後の 1 つを手放すと合計から外れる。
+    #[test]
+    fn a_region_is_counted_once_and_its_buffers_enter_one_by_one() {
+        let mut table = Table::new();
+        let (first, a) = create(&mut table);
+        let (second, b) = create(&mut table);
+        table.set_limit(Some(99)).unwrap();
+        table.add_in_region(first, 1, 9, 100, &101).unwrap();
+        assert!(is_invalid(table.commit(first)));
+        assert!(content(&a).is_empty());
+        table.set_limit(Some(100)).unwrap();
+        table.add_in_region(first, 2, 9, 100, &102).unwrap();
+        table.commit(first).unwrap();
+        assert_eq!(content(&a), [101, 102]);
+        table.add_in_region(second, 2, 9, 100, &102).unwrap();
+        table.commit(second).unwrap();
+        assert_eq!(content(&b), [102]);
+        table.add(second, 3, 1, &103).unwrap();
+        assert!(is_invalid(table.commit(second)));
+        table.retire(2);
+        assert_eq!(content(&a), [101]);
+        assert!(content(&b).is_empty());
+        assert!(is_invalid(table.set_limit(Some(99))));
+        table.retire(1);
+        table.set_limit(Some(1)).unwrap();
+        table.commit(second).unwrap();
+        assert_eq!(content(&b), [103]);
     }
 
     /// 背後の集合を作れなかったときは、そのエラーを返し、識別子を表に残さない。

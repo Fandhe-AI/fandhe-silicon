@@ -31823,6 +31823,7 @@ mod imp {
         }
 
         /// バッファを足す変更を保留する。照らす順は、ロスト・使えるか・集合・バッファ。
+        /// 領域に置いた一時資源は、合計に領域の全長で数える。
         fn residency_set_add(
             &self,
             set: &ResidencySetHandle,
@@ -31832,8 +31833,19 @@ mod imp {
             let id = self.residency_set_id(set)?;
             let buffers = self.lock_buffers();
             self.with_buffer(&buffers, buffer, |entry| {
-                self.lock_residency()
-                    .add(id, entry.slot, entry.allocation_len, &entry.buffer)
+                let mut residency = self.lock_residency();
+                match &entry.origin {
+                    BufferOrigin::Transient(range) => residency.add_in_region(
+                        id,
+                        entry.slot,
+                        range.region(),
+                        transient_heap::REGION_BYTES,
+                        &entry.buffer,
+                    ),
+                    BufferOrigin::Allocated | BufferOrigin::Imported => {
+                        residency.add(id, entry.slot, entry.allocation_len, &entry.buffer)
+                    }
+                }
             })
         }
 
