@@ -1,12 +1,15 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
+//! テクスチャは子の `textures` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
 //!
-//! 錠の順は「context の順番 → バッファの表」。表の錠を持ったまま順番を待たない。
+//! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+
+mod textures;
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -40,7 +43,10 @@ use super::encoder::OpenEncoders;
 use super::gl::{
     Buffer, Current, Framebuffer, MissingFunction, PixelAlignment, Program, VertexArray,
 };
+use super::texture::Support;
+use super::version::ContextVersion;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use textures::Textures;
 
 const BACKEND: BackendKind = BackendKind::Gl;
 
@@ -265,6 +271,9 @@ pub(super) struct GlDevice {
     /// `glBufferStorage` を使うか。最初の確保で 1 回だけ拡張を読む。
     buffer_storage: OnceLock<bool>,
     buffers: Mutex<Buffers>,
+    /// テクスチャの確保のために context が持つもの。
+    texture_support: Support,
+    textures: Mutex<Textures>,
     counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
@@ -281,13 +290,14 @@ impl GlDevice {
     /// `part` の context に device の物を作る。失敗したときは、作った物を残さない。
     ///
     /// `srgb_clear` は、sRGB のテクスチャのクリアをシェーダーで行うときの言語の版。そのプログラムを作れなければ失敗する。
-    /// `labels` は名前を GL へ送るかで、開く処理の GL の呼び出しは変わらない。
+    /// `labels` は名前を GL へ送るかで、開く処理の GL の呼び出しは変わらない。`context` は、`part` の context の版。
     /// 前に開いたときにメモリ不足を見た context では、何も作らずに `DeviceUnavailable` を返す。
     pub(super) fn open(
         part: Arc<GlPart>,
         adapter_name: String,
         srgb_clear: Option<Dialect>,
         labels: Labels,
+        context: ContextVersion,
         request: DeviceRequest,
     ) -> Result<Self, ContractError> {
         check_request(&request)?;
@@ -299,6 +309,7 @@ impl GlDevice {
         if part.context.is_out_of_memory() {
             return Err(unavailable("the GL context ran out of memory earlier"));
         }
+        let texture_support = textures::read_support(&gl, context);
         let objects = Objects::open(&gl, &part.context, srgb_clear).map_err(unavailable)?;
         drop(gl);
         Ok(Self {
@@ -308,6 +319,8 @@ impl GlDevice {
             lost: OnceLock::new(),
             buffer_storage: OnceLock::new(),
             buffers: Mutex::default(),
+            texture_support,
+            textures: Mutex::default(),
             counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
@@ -373,7 +386,7 @@ impl GlDevice {
     /// `errors` を読んだ確保の失敗を、返す値にする。空は、名前を作れなかったのにエラーが無かったことを表す。
     ///
     /// メモリ不足（空のときを含む）は context にも控える。続けられないエラーならロストへ移す。
-    fn allocation_failure(&self, errors: &[u32]) -> ContractError {
+    fn allocation_failure(&self, op: &'static str, errors: &[u32]) -> ContractError {
         if errors.is_empty() || errors.contains(&GL_OUT_OF_MEMORY) {
             self.part.context.set_out_of_memory();
         }
@@ -382,10 +395,20 @@ impl GlDevice {
         }
         let names: Vec<String> = errors.iter().map(|code| error_name(*code)).collect();
         ContractError::BackendFailure {
-            op: "allocate",
+            op,
             backend: BACKEND,
             detail: names.join(", "),
         }
+    }
+
+    /// 確保の前に溜まっていたエラーを読み切り、context に取っておく。続けられないものなら、確保の失敗として返す。
+    fn keep_earlier_errors(&self, op: &'static str, gl: &Current<'_>) -> Result<(), ContractError> {
+        let earlier = read_errors(gl);
+        if is_fatal(&earlier) {
+            return Err(self.allocation_failure(op, &earlier));
+        }
+        self.part.context.keep_errors(&earlier);
+        Ok(())
     }
 
     /// `name` に `size` バイトを確保し、全部を 0 で埋める。エラーがあれば、読んだ値を返す。
@@ -424,13 +447,26 @@ impl GlDevice {
         check_errors(gl)
     }
 
-    /// 解放を受け付けたバッファを、GL から消す。順番を取っている間に呼ぶ。
+    /// 解放を受け付けたバッファとテクスチャを、GL から消す。順番を取っている間に呼ぶ。
     fn delete_doomed(&self, gl: &Current<'_>) {
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
         for (id, name) in doomed.drain(..) {
             gl.delete_buffer(name);
             blocks.record_returned(&self.counts, id);
+        }
+        drop(buffers);
+        self.lock_textures().delete_doomed(gl);
+    }
+
+    /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。
+    fn flush_doomed(&self) {
+        match self.part.context.try_enter() {
+            Ok(gl) => self.delete_doomed(&gl),
+            Err(EnterError::TimedOut(_)) => {}
+            Err(EnterError::NoMark(_)) => {
+                self.lose();
+            }
         }
     }
 
@@ -454,13 +490,7 @@ impl GlDevice {
                 self.counts.record_freed();
             }
         }
-        match self.part.context.try_enter() {
-            Ok(gl) => self.delete_doomed(&gl),
-            Err(EnterError::TimedOut(_)) => {}
-            Err(EnterError::NoMark(_)) => {
-                self.lose();
-            }
-        }
+        self.flush_doomed();
     }
 }
 
@@ -478,8 +508,10 @@ impl Drop for GlDevice {
     fn drop(&mut self) {
         let objects = mem::take(&mut self.objects);
         let buffers = mem::take(&mut *self.lock_buffers());
+        let textures = mem::take(&mut *self.lock_textures());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
+            textures.delete_all(&gl);
             for (_, name) in buffers.doomed {
                 gl.delete_buffer(name);
             }
@@ -588,18 +620,14 @@ impl MemoryOps for GlDevice {
         // 用途は coherent を求めないので、断られない。
         let plan = buffer::choose(usage, storage, false).ok_or_else(|| unsupported("allocate"))?;
 
-        let earlier = read_errors(&gl);
-        if is_fatal(&earlier) {
-            return Err(self.allocation_failure(&earlier));
-        }
-        self.part.context.keep_errors(&earlier);
+        self.keep_earlier_errors("allocate", &gl)?;
 
         let Some(name) = gl.create_buffer() else {
-            return Err(self.allocation_failure(&read_errors(&gl)));
+            return Err(self.allocation_failure("allocate", &read_errors(&gl)));
         };
         if let Err(errors) = self.fill_with_zeros(&gl, plan, &name, size) {
             gl.delete_buffer(name);
-            return Err(self.allocation_failure(&errors));
+            return Err(self.allocation_failure("allocate", &errors));
         }
 
         let generation = self.generation();
@@ -980,6 +1008,7 @@ mod tests {
                 "name".to_owned(),
                 self.srgb_clear,
                 Labels::new(DebugChoice::Skip, InstanceFlags::empty()),
+                ContextVersion::Es((3, 0)),
                 request,
             )
         }
