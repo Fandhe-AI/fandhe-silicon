@@ -15,6 +15,7 @@
 #     隠しファイル・隠しディレクトリも見る。照らすファイルの名前（根からの相対パス）も照らす。
 #   2 にする入力: シンボリックリンクを通るファイル・NUL を含むファイル・UTF-8 でないファイル・名前に改行のあるファイル。
 #   作業ツリーに変更か追跡外のファイル、index の assume-unchanged・skip-worktree があれば 2（照らしたものと、コミットの中身が食い違うため。submodule の差は見ない）。
+#     照らす間に、コミットか作業ツリーが変わったときも 2。
 #   種類:
 #     words    語の一覧の語（固定の文字列。大文字小文字を区別する）。一覧の書式と置き場の決まりは
 #              `scripts/metal-session.sh scan` と同じ（1 行に「語 TAB 印」。git の作業ツリーの中の一覧は拒否する）
@@ -137,8 +138,9 @@ def walk_md(top, what):
     return sorted(found)
 
 
-def collect(root, packages):
-    """照らすファイルを、リポジトリの根からの相対パスの並び（重複なし）で返す。"""
+def clean_commit(root):
+    """作業ツリーがコミットと同じことを確かめ、そのコミットを返す。照らす前と後に呼び、間に変わったことを見つける。"""
+    _, commit, _ = run(["git", "rev-parse", "HEAD"], root, "git rev-parse")
     _, dirty, _ = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
                       "--ignore-submodules=all"], root, "git status")
     need(dirty == "", "the work tree has uncommitted or untracked files")
@@ -148,6 +150,11 @@ def collect(root, packages):
         "the index hides changes (assume-unchanged, skip-worktree or an unmerged entry)")
     # 名前の改行は、`cargo package --list` の 1 行 1 件と、名前の一覧の行番号を崩す。
     need("\n" not in flags, "a tracked file has a newline in its name")
+    return commit.strip()
+
+
+def collect(root, packages):
+    """照らすファイルを、リポジトリの根からの相対パスの並び（重複なし）で返す。"""
     _, meta, _ = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"],
                       root, "cargo metadata")
     dirs = {}
@@ -384,6 +391,7 @@ def main():
     parser.add_argument("--spec", action=Once)
     args = parser.parse_args(sys.argv[4:])
     need(os.path.isfile(args.words), "words file is missing or not a regular file")
+    commit = clean_commit(root)
     files = collect(root, packages)
     texts = [read_text(os.path.join(root, f), "a file to check") for f in files]
     paths = [os.path.join(root, f) for f in files]
@@ -402,7 +410,7 @@ def main():
     found += scan_shapes(texts + [names])
     hits = fold_names(found, len(files))
     hits += scan_spec(spec, texts)
-    _, commit, _ = run(["git", "rev-parse", "HEAD"], root, "git rev-parse")
+    need(clean_commit(root) == commit, "the commit changed during the check")
     counts = collections.Counter()
     # 名前に当たりがあるファイルは、名前を出さず一覧の行番号で指す。
     named = {line for _, i, _, lines in hits if i == len(files) for line in lines}
@@ -423,7 +431,7 @@ def main():
         else:
             label = re.sub(r"[^A-Za-z0-9_./-]", "?", files[i])
         print("finding: kind=%s file=%s count=%d lines=%s" % (kind, label, n, shown))
-    print("record: commit=%s files=%d %s" % (commit.strip(), len(files), " ".join("%s=%d" % (k, counts[k]) for k in KINDS)))
+    print("record: commit=%s files=%d %s" % (commit, len(files), " ".join("%s=%d" % (k, counts[k]) for k in KINDS)))
     if hits:
         print("FAILED: %d finding(s)" % sum(counts.values()), file=sys.stderr)
         sys.exit(1)

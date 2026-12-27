@@ -43,6 +43,7 @@ scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の�
 
 次も 2 で止まる（照らしたものとコミットの中身が食い違うか、読み切れないため）:
 
+- 照らし終えたときに、始めとコミットが違うか、作業ツリーに変更か追跡外のファイルがある
 - index に `assume-unchanged`・`skip-worktree` の付いたファイルがある
 - 照らすファイルがシンボリックリンクを通る、または `docs/contract/`・spec の `04-behavior/` にディレクトリへのリンクがある
 - 照らすファイルか spec の文書が UTF-8 でない、または NUL を含む
@@ -103,6 +104,7 @@ Rust のパスでも、16 進の字と数字だけの区切りが上の表に当
 | spec の行の写しは、コメントで折り返しても当たる。1 字短い写しと、型や関数の名前の並びでは当たらない | `spec: …` の行 |
 | 種類ごとに分けて数え、値を出さない | `all kinds are counted separately`・各行の値が出ないことの確かめ |
 | 語の一覧・spec・package・文書を読み切れないとき、作業ツリーに変更があるときは 2 | `words file …`・`spec without …`・`changed work tree` などの行 |
+| 照らす間にコミットか作業ツリーが変わったときは 2 | `a commit made during the check`・`a work tree changed during the check` |
 | 誤用は 2 | `no subcommand`・`text with an unknown option` などの行 |
 
 ## 確かめ方

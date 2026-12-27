@@ -135,6 +135,16 @@ std() { text --words "${words}" --spec "${spec}"; }
 std
 expect "text: clean" 0 "ok: nothing found in 16 file(s)" "record: commit=" "files=16 words=0 shapes=0 secrets=0 spec=0"
 
+# ---- text: 照らす間に中身が変わる ----
+# 秘密情報の照らしを差し替え、ファイルを読んだ後にコミットを進めるか、作業ツリーを変える。
+printf '#!/usr/bin/env bash\ngit commit -q --allow-empty -m moved\n' >"${ws}/scripts/hooks/secret-scan.sh"
+std
+expect "a commit made during the check" 2 "the commit changed during the check"
+
+printf '#!/usr/bin/env bash\necho changed >>README.md\n' >"${ws}/scripts/hooks/secret-scan.sh"
+std
+expect "a work tree changed during the check" 2 "the work tree has uncommitted or untracked files"
+
 # ---- text: 語 ----
 printf '//! runs on example-host\npub fn f() {}\n' >"${ws}/crates/core/src/lib.rs"
 std
