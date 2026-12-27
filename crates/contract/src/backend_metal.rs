@@ -22642,6 +22642,10 @@ mod imp {
         ) -> fandhe_silicon_core::texture_format_features::TextureFormatFeatures {
             self.inner.texture_format_features(format)
         }
+
+        fn instance_flags_supported(&self) -> fandhe_silicon_core::instance_flags::InstanceFlags {
+            self.inner.instance_flags_supported()
+        }
     }
 
     impl Device for SharedMetalDevice {

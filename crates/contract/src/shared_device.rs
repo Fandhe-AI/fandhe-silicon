@@ -20,6 +20,7 @@ use fandhe_silicon_core::error::CompletionStateEx;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{CommandQueue, ComputeOps};
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
@@ -124,6 +125,10 @@ impl<D: Device> Capabilities for SharedDevice<D> {
 
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.inner.tile_entries()
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.inner.instance_flags_supported()
     }
 }
 

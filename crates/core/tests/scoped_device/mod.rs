@@ -37,6 +37,7 @@ use fandhe_silicon_core::graphics::{
     CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
     RenderEncoder, ScissorRect, Viewport,
 };
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
@@ -254,6 +255,11 @@ impl Capabilities for Counted {
     fn tile_entries(&self) -> Vec<TileEntry> {
         self.op("tile_entries");
         Vec::new()
+    }
+
+    fn instance_flags_supported(&self) -> InstanceFlags {
+        self.op("instance_flags_supported");
+        InstanceFlags::DISCARD_HAL_LABELS
     }
 }
 
@@ -2645,6 +2651,12 @@ fn base_others() -> Vec<Other> {
         }),
         ("tile_entries", |d| {
             let _ = d.tile_entries();
+        }),
+        ("instance_flags_supported", |d| {
+            assert_eq!(
+                d.instance_flags_supported(),
+                InstanceFlags::DISCARD_HAL_LABELS
+            );
         }),
     ]
 }
