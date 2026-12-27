@@ -87,7 +87,7 @@ pub(super) struct Value {
 }
 
 /// 入口点の仮引数で受ける組み込み値。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
     WorkgroupId,
     LocalInvocationId,
