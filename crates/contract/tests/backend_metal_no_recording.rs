@@ -1156,7 +1156,13 @@ fn backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests() {
     ] {
         assert_eq!(code.matches(line).count(), 1, "{line}");
     }
-    assert_eq!(code.matches("__backend_translate_msl").count(), 1);
+    // もう 1 つは、範囲の検査なしの出力を流す device の試験。
+    assert_eq!(code.matches("__backend_translate_msl").count(), 2);
+    assert_eq!(
+        code.matches("__backend_translate_msl(validated,false)")
+            .count(),
+        1
+    );
 }
 
 /// `Wgsl` の診断は、ロストの照らしの後に `wgsl_diagnostics` の値をそのまま返し、変換の口とコンパイルに進まない。

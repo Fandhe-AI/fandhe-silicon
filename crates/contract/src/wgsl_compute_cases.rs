@@ -319,6 +319,29 @@ pub(crate) mod cases {
         Same(Vec<u32>),
     }
 
+    impl Case {
+        /// 範囲の検査なしの投入の後の中身を照らす。範囲の中の値は決まらないので、出力は印の語が無いことだけを、
+        /// ほかは投入の前と同じことを見る。
+        pub(crate) fn check_contained(&self, after: &[Vec<u32>]) -> Result<(), String> {
+            let entry_point = self.computation.entry_point;
+            if after.len() != self.buffers.len() {
+                return Err(format!("{entry_point}: the number of buffers differs"));
+            }
+            for (slot, (before, after)) in self.buffers.iter().zip(after).enumerate() {
+                let output = self.expected.iter().any(|(n, _)| *n == slot);
+                let kept = if output {
+                    before.len() == after.len() && !after.contains(&MARK)
+                } else {
+                    before == after
+                };
+                if !kept {
+                    return Err(format!("{entry_point}: buffer {slot} was reached"));
+                }
+            }
+            Ok(())
+        }
+    }
+
     fn bits(values: &[f32]) -> Vec<u32> {
         values.iter().map(|v| v.to_bits()).collect()
     }
@@ -667,6 +690,26 @@ pub(crate) mod cases {
         assert!(!loaded[16..].contains(&0));
     }
 
+    /// 検査なしの照らしは、出力の値を問わず、印の語と、入力か長さの違いを断る。
+    #[test]
+    fn a_mark_or_a_changed_input_is_not_contained() {
+        for case in outside() {
+            let written = case.expected[0].0;
+            let mut after = case.buffers.clone();
+            after[written].fill(7);
+            assert_eq!(case.check_contained(&after), Ok(()));
+            after[written][3] = MARK;
+            assert!(case.check_contained(&after).is_err());
+            after[written].pop();
+            after[written][3] = 7;
+            assert!(case.check_contained(&after).is_err());
+            let mut after = case.buffers.clone();
+            after[0][0] ^= 1;
+            assert!(case.check_contained(&after).is_err());
+            assert!(case.check_contained(&case.buffers[1..]).is_err());
+        }
+    }
+
     /// 参照の値の並びを、手で求めた値と照らす。
     #[test]
     fn the_references_have_the_expected_shape() {
@@ -738,7 +781,7 @@ mod translation_tests {
     }
 
     /// MSL と CUDA C の出力。
-    fn outputs(computation: &Computation, slots: u32) -> [String; 2] {
+    fn outputs(computation: &Computation, slots: u32, bounds_checks: bool) -> [String; 2] {
         let slots: Vec<u32> = (0..slots).collect();
         let of = |backend| {
             validate_compute_for_slots(
@@ -751,14 +794,16 @@ mod translation_tests {
             )
             .expect(computation.entry_point)
         };
-        let (msl, ..) = __backend_translate_msl(&of(BackendKind::Metal), true).expect("MSL");
-        let (cuda_c, _) = __backend_translate_cuda_c(&of(BackendKind::Cuda), true).expect("CUDA C");
+        let (msl, ..) =
+            __backend_translate_msl(&of(BackendKind::Metal), bounds_checks).expect("MSL");
+        let (cuda_c, _) =
+            __backend_translate_cuda_c(&of(BackendKind::Cuda), bounds_checks).expect("CUDA C");
         [msl, cuda_c]
     }
 
-    /// 実行時の添字を使う行が、その添字を個数に照らす `if` の中にあり、繰り返しの頭が残りの回数を確かめることを見る。
-    /// 添字を使う行の数と、繰り返しの数を返す。
-    fn guarded_accesses_and_bounded_loops(output: &str) -> (usize, usize) {
+    /// 実行時の添字を使う行が、`bounds_checks` が `true` ならその添字を個数に照らす `if` の中にあり、`false` なら個数より小さい方へ
+    /// 寄せた添字を使うことと、繰り返しの頭が残りの回数を確かめることを見る。添字を使う行の数と、繰り返しの数を返す。
+    fn guarded_accesses_and_bounded_loops(output: &str, bounds_checks: bool) -> (usize, usize) {
         let lines: Vec<&str> = output.lines().map(str::trim).collect();
         let (mut open, mut accesses, mut loops) = (Vec::new(), 0, 0);
         for (at, line) in lines.iter().enumerate() {
@@ -774,10 +819,15 @@ mod translation_tests {
                 accesses += 1;
                 for index in indices {
                     let compared = format!("if ({index} < ");
-                    assert!(
-                        open.iter().any(|head: &&str| head.starts_with(&compared)),
-                        "{index}: {line}\n{output}"
-                    );
+                    let clamped = format!(" {index} = ");
+                    let safe = if bounds_checks {
+                        open.iter().any(|head: &&str| head.starts_with(&compared))
+                    } else {
+                        lines[..at]
+                            .iter()
+                            .any(|l| l.contains(&clamped) && is_clamp(l))
+                    };
+                    assert!(safe, "{index}: {line}\n{output}");
                 }
             }
             if *line == "while (true) {" {
@@ -811,17 +861,47 @@ mod translation_tests {
         (accesses, loops)
     }
 
+    /// `<型> t3 = t1 < t2 ? t1 : t2 - 1ul;` か、個数が定数の `<型> t3 = t1 < 4ul ? t1 : 3ul;` の行か。
+    fn is_clamp(line: &str) -> bool {
+        let Some((_, value)) = line.trim_end_matches(';').split_once(" = ") else {
+            return false;
+        };
+        let words: Vec<&str> = value.split(' ').collect();
+        let number = |word: &str| word.trim_end_matches(['u', 'l']).parse::<u64>().ok();
+        match words[..] {
+            [index, "<", count, "?", taken, ":", last, "-", one] => {
+                index == taken && count == last && number(one) == Some(1)
+            }
+            [index, "<", count, "?", taken, ":", last] => {
+                index == taken
+                    && number(count)
+                        .is_some_and(|count| count > 0 && number(last) == Some(count - 1))
+            }
+            _ => false,
+        }
+    }
+
     /// 2 つの変換の出力は、実行時の添字を全部個数に照らし、終わる繰り返しにも残りの回数の上限を持つ。
     #[test]
     fn every_outside_access_is_compared_and_every_loop_is_bounded() {
+        assert_accesses_and_loops(true);
+    }
+
+    /// 範囲の検査なしの出力も、実行時の添字を全部範囲の中へ寄せ、繰り返しの上限を残す。
+    #[test]
+    fn without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded() {
+        assert_accesses_and_loops(false);
+    }
+
+    fn assert_accesses_and_loops(bounds_checks: bool) {
         for (computation, slots, expected) in [
             (&OUTSIDE_ELEMENTS, 5, (11, 0)),
             (&OUTSIDE_FIXED, 4, (20, 0)),
             (&OUTSIDE_LOOPS, 4, (7, 3)),
         ] {
-            for output in outputs(computation, slots) {
+            for output in outputs(computation, slots, bounds_checks) {
                 assert_eq!(
-                    guarded_accesses_and_bounded_loops(&output),
+                    guarded_accesses_and_bounded_loops(&output, bounds_checks),
                     expected,
                     "{}",
                     computation.entry_point

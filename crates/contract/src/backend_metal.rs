@@ -33068,7 +33068,7 @@ mod imp {
             use super::dispatch::{buffer_of, read_u32s, submit_and_wait};
             use super::wgsl_input::{device_with, state_of};
             use super::*;
-            use crate::backend_metal::translate_to_msl;
+            use crate::backend_metal::{TranslatedMsl, WgslToMsl, translate_to_msl};
             use crate::wgsl_compute_cases::cases::{
                 Case, builtin_values, elementwise, matrix_product, outside, top_k,
             };
@@ -33077,6 +33077,20 @@ mod imp {
                 REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
             };
             use fandhe_silicon_core::execution::{Binding, DType, OperandSpec};
+            use fandhe_silicon_core::wgsl::ValidatedCompute;
+
+            /// 範囲の検査なしの出力。束縛した範囲の外の添字は、範囲の中へ寄せる。
+            fn translate_without_checks(
+                validated: &ValidatedCompute,
+            ) -> Result<TranslatedMsl, &'static str> {
+                let (source, entry_point, lengths) =
+                    fandhe_silicon_core::wgsl::__backend_translate_msl(validated, false)?;
+                Ok(TranslatedMsl {
+                    source,
+                    entry_point,
+                    lengths,
+                })
+            }
 
             /// 番号 0 から `count` 個の配置で作る。
             fn create(
@@ -33128,7 +33142,7 @@ mod imp {
                     .expect("dispatch");
             }
 
-            /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外し、中身を `case` と照らす。
+            /// 前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外した中身を、`case` と照らす。
             fn check(
                 device: &MetalDevice,
                 case: &Case,
@@ -33136,7 +33150,19 @@ mod imp {
                 front: usize,
                 back: usize,
             ) {
-                let after: Vec<_> = buffers
+                let after = inner_words(device, case, buffers, front, back);
+                assert_eq!(case.check(&after), Ok(()));
+            }
+
+            /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外す。
+            fn inner_words(
+                device: &MetalDevice,
+                case: &Case,
+                buffers: &[BufferHandle],
+                front: usize,
+                back: usize,
+            ) -> Vec<Vec<u32>> {
+                buffers
                     .iter()
                     .zip(&case.buffers)
                     .map(|(buffer, before)| {
@@ -33147,8 +33173,7 @@ mod imp {
                         assert!(front.iter().chain(back).all(|word| *word == MARK));
                         inner.to_vec()
                     })
-                    .collect();
-                assert_eq!(case.check(&after), Ok(()));
+                    .collect()
             }
 
             fn run(case: &Case, padding: usize) {
@@ -33227,7 +33252,24 @@ mod imp {
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
-                let device = device_with(translate_to_msl);
+                run_outside(translate_to_msl, |case, after| case.check(after));
+            }
+
+            /// 範囲の検査なしでも、束縛した範囲の外の読み書きは、束縛の前と、束縛しないバッファに届かない。範囲の中の値は問わない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn accesses_without_checks_stay_inside_the_bound_ranges() {
+                run_outside(translate_without_checks, |case, after| {
+                    case.check_contained(after)
+                });
+            }
+
+            /// `outside` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
+            fn run_outside(
+                translator: WgslToMsl,
+                compare: impl Fn(&Case, &[Vec<u32>]) -> Result<(), String>,
+            ) {
+                let device = device_with(translator);
                 let beside = || buffer_of(&device, &[MARK; REACH]);
                 for case in outside() {
                     let mut others = vec![beside()];
@@ -33242,7 +33284,8 @@ mod imp {
                     for other in &others {
                         assert_eq!(read_u32s(&device, other, REACH as u64), [MARK; REACH]);
                     }
-                    check(&device, &case, &buffers, REACH, 0);
+                    let after = inner_words(&device, &case, &buffers, REACH, 0);
+                    assert_eq!(compare(&case, &after), Ok(()));
                 }
             }
 
