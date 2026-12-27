@@ -2,12 +2,14 @@
 #![cfg(feature = "test-support")]
 
 use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferUsage, MemoryAdvice, MemoryLocation, MemoryPlacement,
+    AllocationDescriptor, BufferUsage, MEMORY_PLACEMENT, MemoryAdvice, MemoryLocation,
+    MemoryPlacement,
 };
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
 
@@ -82,6 +84,12 @@ fn refusals_tell_a_wrong_argument_from_an_unsupported_placement() {
         let refused = memory.allocate_placed(&place(8, storage, placement));
         assert_eq!(refused.map(drop), unsupported("allocate_placed"));
     }
+}
+
+/// 能力の鍵の答えは行の無い鍵と同じで、`CpuVisible` の確保の可否を表さない。
+#[test]
+fn the_placement_key_has_no_row_on_the_stub_device() {
+    assert_eq!(device().query_ex(MEMORY_PLACEMENT), UNLISTED_FEATURE_QUERY);
 }
 
 #[test]

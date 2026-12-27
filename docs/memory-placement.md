@@ -59,7 +59,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -------- | --------------------------------------- | ----------- |
 | Metal・Vulkan・CUDA・GL | `Unsupported` | `Unsupported` |
 
-包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
+包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。`StubDevice` の `query_ex` は `MEMORY_PLACEMENT` の行を持たず、`UNLISTED_FEATURE_QUERY`（非対応・理由 `UnknownFeature`）を返すので、`CpuVisible` の確保の可否はこの鍵で判定できない。
 
 `MemoryOps` を実装する側は 6 つの method を足す。扱わない実装は `Unsupported` を返す。
 
