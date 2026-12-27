@@ -1150,6 +1150,21 @@ fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
+/// 要求つきの生成は、変換の前の照らしと、変換した後の受け付けの両方へ同じ要求を渡す。
+#[test]
+fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
+    let code = compact_code();
+    for line in [
+        "with_msl_input(self.wgsl_translator(),&input,layout,self,requirements,|input,wgsl|{\
+            let(_,merged)=accept_compute_request(self,input,layout,requirements)?;",
+        "check_unique_slots(&layout.slots)?;\
+            check_requirements(caps,&merge_requirements(&[],requirements)?)?;\
+            let(msl,wgsl)=translate_wgsl(translate,source,entry_point,layout,caps)?;",
+    ] {
+        assert_eq!(code.matches(line).count(), 1, "{line}");
+    }
+}
+
 /// 記録の本体は束縛を全部残して渡す物に印を付け、投入の組み立ては印の付いた物だけを encoder の設定に回し、宣言の照らしは
 /// カーネルに渡す番号だけを比べる。
 #[test]
