@@ -51,6 +51,32 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::format`。
 
+## 確保の呼び方
+
+`texture.rs` の `plan`（TASK-2650 のポインタ）が、記述子と、context が持つもの（`Support`）から選ぶ。GL は呼ばない。
+
+| 版 | cube の配列 | `glTexStorage2D`・`glTexStorage3D` | 標本数が 2 以上のテクスチャ |
+| -- | ----------- | ---------------------------------- | --------------------------- |
+| GL 3.3 | 無い | 無い | `glTexImage2DMultisample` |
+| GL 4.0・4.1 | 在る | 無い | 同上 |
+| GL 4.2 | 在る | 在る | 同上 |
+| GL 4.3 以上 | 在る | 在る | `glTexStorage2DMultisample` |
+| GLES 3.0 | 無い | 在る | 無い |
+| GLES 3.1 | 拡張 `GL_EXT_texture_cube_map_array` があれば在る | 在る | `glTexStorage2DMultisample` |
+| GLES 3.2 以上 | 在る | 在る | 同上 |
+
+表は `the_version_decides_what_can_be_allocated` が照らす。
+
+| 場合 | 選ぶもの・返す値 | 試験 |
+| ---- | ---------------- | ---- |
+| renderbuffer | 標本数が 1 なら `glRenderbufferStorage`、2 以上なら `glRenderbufferStorageMultisample`。どの版でも同じ | `a_renderbuffer_is_planned_with_its_samples` |
+| 標本数が 1 で、`glTexStorage*` が在る | 全部の段を 1 回で確保する | `a_texture_is_planned_in_one_call_when_the_context_can` |
+| 標本数が 1 で、`glTexStorage*` が無い | 段ごと、cube は面ごとに確保する。大きさは段ごとに半分（最小 1）で、層数は変わらない | 同上・`images_are_halved_for_each_level` |
+| 上の行で、圧縮した形式 | その形式の `required_feature` を載せた `CapabilityInsufficient` | `a_compressed_format_is_refused_when_it_would_need_an_image_per_level` |
+| 標本数が 2 以上のテクスチャを context が持たない | `TEXTURE_MULTISAMPLE` を載せた `CapabilityInsufficient` | `a_multisampled_texture_needs_a_function_of_the_context` |
+| `needs_nearest` が真の形式 | 確保の前に filter を `GL_NEAREST` にする。標本数が 2 以上の target は filter を受けないので、しない | `a_format_that_is_not_linear_is_planned_with_the_nearest_filter`・`a_multisampled_texture_needs_a_function_of_the_context` |
+| 大きさ・層数が `i32` に入らない | `InvalidArgument` | `a_size_that_gl_cannot_hold_is_an_invalid_argument` |
+
 ## 完了の条件の確かめ（TASK-2649 の 2/2）
 
 private spec 側の記録に従う（ポインタのみ）。
