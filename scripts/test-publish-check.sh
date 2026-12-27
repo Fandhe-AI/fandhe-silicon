@@ -751,6 +751,8 @@ broken_record no-version 'del r["versions"]["fandhe-silicon-core"]' "record.json
 broken_record other-schema 'r["schema"] = 2' "record.json is malformed"
 broken_record other-format 'r["format_version"] += 1' "format_version differs between the records"
 broken_record other-host 'r["rustc"]["host"] = "other"' "different hosts"
+# sha256 まで合う記録でも、public-api-diff.sh が比べられない JSON（終了コード 2）なら 2。
+broken_record uncomparable-json 'import hashlib, pathlib; n = "fandhe_silicon_core.production.json"; p = pathlib.Path(d, n); j = json.loads(p.read_bytes()); j["includes_private"] = True; p.write_bytes(json.dumps(j).encode()); r["files"][n] = hashlib.sha256(p.read_bytes()).hexdigest()' "public-api-diff.sh for fandhe_silicon_core.production.json failed"
 run_tool api-diff "${rec}/old" "${rec}/missing"
 expect "api-diff: directory missing" 2 "record.json is missing or unreadable"
 

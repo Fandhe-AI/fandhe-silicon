@@ -12,7 +12,7 @@ crate を公開する前に流す照合のスクリプト `scripts/publish-check
 | 秘密情報の型 | `scripts/hooks/secret-scan.sh --files <path>...` の判定を使う。型の定義は `secret-scan.sh` の 1 か所だけ | `make test-hooks` の `secret-scan --files:` の行 |
 | 語と IPv4・UUID の形 | `scripts/metal-session.sh scan` の判定を使う（[metal-run-procedure](metal-run-procedure.md)） | `make test-metal-session` |
 
-どのサブコマンドも照らすだけで、公開・tag の作成・ネットワークの利用はしない。書くファイルは `api-record` の記録のディレクトリだけ。
+どのサブコマンドも照らすだけで、公開・tag の作成・ネットワークの利用はしない。残すファイルは、cargo のビルドの出力のほかは `api-record` の記録のディレクトリだけ。
 
 終了コードは共通:
 
@@ -182,7 +182,7 @@ total: features=all-features removed=<n> changed=<n> added=<n>
 | 抽出の子は cargo をオフラインで流す | `api-record: the extraction runs with cargo offline` |
 | 書き込みの途中で失敗したら、書いたファイルを消す | `api-record: a write fails (…)`・`api-record: partial files are removed` |
 | 削除・変更・追加を数え、API の変わらないコミットの間は 0 | `api-diff: removed, changed and added are counted`・`api-diff: no difference between commits with the same API` |
-| 欠けた記録・書き換えた JSON・形の版か host の違いは 2 | `api-diff: edited-file`・`api-diff: other-format` などの行 |
+| 欠けた記録・書き換えた JSON・形の版か host の違い・比べられない JSON は 2 | `api-diff: edited-file`・`api-diff: other-format`・`api-diff: uncomparable-json` などの行 |
 | 変更のある作業ツリー・index の印では記録を作らず、呼び出し側の git の変数は使わない | `api-record: changed work tree`・`api-record: … hidden by …`・`api-record: git variables of the caller are ignored` |
 | 誤用は 2 | `no subcommand`・`text with an unknown option` などの行 |
 
