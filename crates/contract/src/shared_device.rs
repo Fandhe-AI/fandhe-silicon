@@ -182,6 +182,16 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.queue()
     }
 
+    fn start_capture(
+        &self,
+        destination: &fandhe_silicon_core::capture::CaptureDestination,
+    ) -> Result<
+        fandhe_silicon_core::capture::DeviceCapture,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        self.inner.start_capture(destination)
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
     }

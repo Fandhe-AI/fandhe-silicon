@@ -4,7 +4,7 @@
 //! 束縛と起動の大きさをそのまま渡し、定数なし・`[1, 1, 1]`・共有メモリなしを補うこと、
 //! `dispatch_ex` の結果をそのまま返すことを固定する。機材には触れない。
 //! `dispatch_indirect_ex` の既定の本体が `dispatch_ex` を呼ばずに返す値も固定する（TASK-807 のポインタ）。
-//! `set_encoder_label` の既定の本体が返す値も固定する（TASK-1918 のポインタ）。
+//! `set_encoder_label`・`begin_capture` の既定の本体が返す値も固定する（TASK-1918 のポインタ）。
 
 #[macro_use]
 #[path = "common/residency_submit_stub.rs"]
@@ -12,6 +12,7 @@ mod residency_submit_stub;
 
 use std::sync::Mutex;
 
+use fandhe_silicon_core::capture::CaptureDestination;
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, DispatchOptions,
@@ -343,6 +344,25 @@ fn dispatch_options_are_refused_without_calling_dispatch_ex() {
                 Err(ContractError::UnsupportedExtensionDefault { op })
             );
         }
+    }
+    assert!(q.calls.lock().unwrap().is_empty());
+}
+
+/// 捕捉の区間を開く操作の既定の本体は、出力先に依らず同じ `Err` を返す。
+#[test]
+fn begin_capture_is_unsupported_by_default() {
+    let q = Recording::new(Ok(()));
+    let queue: &dyn CommandQueue = &q;
+    for destination in [
+        CaptureDestination::DeveloperTools,
+        CaptureDestination::TraceDocument("".into()),
+    ] {
+        assert_eq!(
+            queue.begin_capture(&destination).map(drop),
+            Err(ContractError::UnsupportedExtensionDefault {
+                op: "begin_capture"
+            })
+        );
     }
     assert!(q.calls.lock().unwrap().is_empty());
 }

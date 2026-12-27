@@ -16,6 +16,7 @@ use super::cuda_c::{
     FAILED, Translator, UNSUPPORTED_EXPRESSION, UNSUPPORTED_STATEMENT, UNSUPPORTED_TARGET,
     UNSUPPORTED_TYPE, failed, layout_failed,
 };
+use super::dialect::Dialect;
 use super::host_layout::HostLayout;
 use super::resolve::{Binding, LocalKind};
 use super::span::Span;
@@ -65,19 +66,14 @@ impl Kind {
     }
 
     /// 初期値の無い `var` の字句。
-    pub(super) fn zero(self) -> String {
+    pub(super) fn zero(self, dialect: Dialect) -> String {
         match self {
-            Self::F32 => float_literal(0.0),
+            Self::F32 => dialect.float_literal(0.0),
             Self::I32 => int_literal(0),
             Self::U32 => "0u".to_string(),
             Self::Bool => "false".to_string(),
         }
     }
-}
-
-/// `f32` の値の字句（`__uint_as_float`）。
-fn float_literal(value: f32) -> String {
-    format!("__uint_as_float(0x{:08x}u)", value.to_bits())
 }
 
 fn int_literal(value: i32) -> String {
@@ -109,19 +105,6 @@ impl Input {
             "global_invocation_id" => Self::GlobalInvocationId,
             "local_invocation_index" => Self::LocalInvocationIndex,
             _ => return None,
-        })
-    }
-
-    /// ベクトルの組み込み値の成分 `axis`（`x`・`y`・`z`）の式。
-    fn component(self, axis: char) -> Option<String> {
-        Some(match self {
-            Self::WorkgroupId => format!("blockIdx.{axis}"),
-            Self::LocalInvocationId => format!("threadIdx.{axis}"),
-            Self::NumWorkgroups => format!("gridDim.{axis}"),
-            Self::GlobalInvocationId => {
-                format!("blockIdx.{axis} * blockDim.{axis} + threadIdx.{axis}")
-            }
-            Self::LocalInvocationIndex => return None,
         })
     }
 }
@@ -168,6 +151,7 @@ struct Step {
 
 /// バッファのスカラー 1 つに触る字句。バッファに触る出力はここだけで作る。
 fn buffer_access(
+    dialect: Dialect,
     binding: u32,
     offset: u32,
     dynamic: &str,
@@ -177,10 +161,10 @@ fn buffer_access(
     if kind == Kind::Bool {
         return Err(FAILED);
     }
-    let qualifier = if read_only { "const " } else { "" };
     Ok(format!(
-        "*({qualifier}{}*)(b{binding} + {offset}ull{dynamic})",
-        kind.spelled()
+        "*({})(b{binding} + {offset}{}{dynamic})",
+        dialect.pointer(kind.spelled(), read_only),
+        dialect.suffix()
     ))
 }
 
@@ -264,6 +248,7 @@ fn vector_of(size: usize, scalar: Scalar) -> Result<Type, &'static str> {
 ///
 /// 0 で割る、`i32` の最小値 ÷ -1、32 以上のずらし、符号つきのあふれを C++ に渡さない。
 fn scalar_operation(
+    dialect: Dialect,
     operator: BinaryOperator,
     kind: Kind,
     a: &str,
@@ -290,7 +275,7 @@ fn scalar_operation(
         Op::Divide if integer => return Ok(format!("{} ? {a} : {a} / {b}", undivided())),
         Op::Divide if kind == Kind::F32 => "/",
         Op::Modulo if integer => {
-            let zero = kind.zero();
+            let zero = kind.zero(dialect);
             return Ok(format!("{} ? {zero} : {a} % {b}", undivided()));
         }
         Op::ShiftLeft if signed => {
@@ -318,52 +303,56 @@ fn right_leaf(operator: BinaryOperator, leaf: Scalar) -> Scalar {
 }
 
 /// `f32` の値 `x` を整数にする 3 項の字句。上下の定数と比べてから C++ の変換をする。
-fn float_to_int(x: &str, kind: Kind) -> Result<String, &'static str> {
+fn float_to_int(dialect: Dialect, x: &str, kind: Kind) -> Result<String, &'static str> {
     Ok(match kind {
         Kind::I32 => format!(
             "{x} >= {} ? {} : {x} > {} ? (int){x} : {x} == {x} ? {} : {}",
-            float_literal(2_147_483_520.0),
+            dialect.float_literal(2_147_483_520.0),
             int_literal(2_147_483_520),
-            float_literal(-2_147_483_648.0),
+            dialect.float_literal(-2_147_483_648.0),
             int_literal(i32::MIN),
             int_literal(0),
         ),
         Kind::U32 => format!(
             "{x} >= {} ? 4294967040u : {x} > {} ? (unsigned int){x} : 0u",
-            float_literal(4_294_967_040.0),
-            float_literal(0.0),
+            dialect.float_literal(4_294_967_040.0),
+            dialect.float_literal(0.0),
         ),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
 }
 
 /// スカラーの型の変換の字句。`x` は名前の道かリテラル。
-fn converted(from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
+fn converted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
     use Kind::{Bool, F32, I32, U32};
     Ok(match (from, to) {
         _ if from == to => x.to_string(),
-        (F32, I32 | U32) => return float_to_int(x, to),
+        (F32, I32 | U32) => return float_to_int(dialect, x, to),
         (I32 | U32, F32) => format!("(float){x}"),
         (U32, I32) => format!("(int){x}"),
         (I32, U32) => format!("(unsigned int){x}"),
-        (Bool, F32) => format!("{x} ? {} : {}", float_literal(1.0), to.zero()),
-        (Bool, I32) => format!("{x} ? {} : {}", int_literal(1), to.zero()),
-        (Bool, U32) => format!("{x} ? 1u : {}", to.zero()),
-        (F32 | I32 | U32, Bool) => format!("{x} != {}", from.zero()),
+        (Bool, F32) => format!(
+            "{x} ? {} : {}",
+            dialect.float_literal(1.0),
+            to.zero(dialect)
+        ),
+        (Bool, I32) => format!("{x} ? {} : {}", int_literal(1), to.zero(dialect)),
+        (Bool, U32) => format!("{x} ? 1u : {}", to.zero(dialect)),
+        (F32 | I32 | U32, Bool) => format!("{x} != {}", from.zero(dialect)),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
 }
 
 /// 32 ビットの型の間で、ビットの並びを保ったまま別の型にする字句。
-fn reinterpreted(from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
+fn reinterpreted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<String, &'static str> {
     use Kind::{Bool, F32, I32, U32};
     Ok(match (from, to) {
         (Bool, _) | (_, Bool) => return Err(UNSUPPORTED_EXPRESSION),
         _ if from == to => x.to_string(),
-        (F32, U32) => format!("__float_as_uint({x})"),
-        (F32, I32) => format!("(int)__float_as_uint({x})"),
-        (U32, F32) => format!("__uint_as_float({x})"),
-        (I32, F32) => format!("__uint_as_float((unsigned int){x})"),
+        (F32, U32) => dialect.float_to_bits(x),
+        (F32, I32) => format!("(int){}", dialect.float_to_bits(x)),
+        (U32, F32) => dialect.float_from_bits(x),
+        (I32, F32) => dialect.float_from_bits(&format!("(unsigned int){x}")),
         (U32, I32) => format!("(int){x}"),
         (I32, U32) => format!("(unsigned int){x}"),
         _ => return Err(UNSUPPORTED_EXPRESSION),
@@ -372,29 +361,38 @@ fn reinterpreted(from: Kind, to: Kind, x: &str) -> Result<String, &'static str> 
 
 /// 成分ごとの組み込み関数の、スカラー 1 組の字句。`args` は名前の道かリテラル。
 ///
-/// 出せる語と型の組だけを並べる。CUDA の関数の名前は、ここのリテラルからだけ出る。
-fn builtin_leaf(name: &str, kind: Kind, args: &[String]) -> Result<String, &'static str> {
+/// 出せる語と型の組だけを並べる。出力の言語の関数の名前は、ここのリテラルからだけ出る。
+fn builtin_leaf(
+    dialect: Dialect,
+    name: &str,
+    kind: Kind,
+    args: &[String],
+) -> Result<String, &'static str> {
     use Kind::{F32, I32, U32};
-    let (zero, one) = (float_literal(0.0), float_literal(1.0));
+    let (zero, one) = (dialect.float_literal(0.0), dialect.float_literal(1.0));
+    let clamped = |x: &str, low: &str, high: &str| {
+        let raised = dialect.math("fmax", &format!("{x}, {low}"));
+        dialect.math("fmin", &format!("{raised}, {high}"))
+    };
     Ok(match (name, kind, args) {
-        ("abs", F32, [x]) => format!("fabsf({x})"),
+        ("abs", F32, [x]) => dialect.math("fabs", x),
         ("abs", I32, [x]) => format!(
             "{x} < {} ? (int)(0u - (unsigned int){x}) : {x}",
             int_literal(0)
         ),
         ("abs", U32, [x]) => x.clone(),
-        ("min", F32, [x, y]) => format!("fminf({x}, {y})"),
+        ("min", F32, [x, y]) => dialect.math("fmin", &format!("{x}, {y}")),
         ("min", I32 | U32, [x, y]) => format!("{x} < {y} ? {x} : {y}"),
-        ("max", F32, [x, y]) => format!("fmaxf({x}, {y})"),
+        ("max", F32, [x, y]) => dialect.math("fmax", &format!("{x}, {y}")),
         ("max", I32 | U32, [x, y]) => format!("{x} > {y} ? {x} : {y}"),
-        ("clamp", F32, [x, low, high]) => format!("fminf(fmaxf({x}, {low}), {high})"),
+        ("clamp", F32, [x, low, high]) => clamped(x, low, high),
         // `min(max(x, low), high)` と同じ値。上下が逆でも変わらない。
         ("clamp", I32 | U32, [x, low, high]) => format!(
             "{x} < {low} ? ({low} < {high} ? {low} : {high}) : ({x} < {high} ? {x} : {high})"
         ),
         ("sign", F32, [x]) => format!(
             "{x} > {zero} ? {one} : {x} < {zero} ? {} : {zero}",
-            float_literal(-1.0)
+            dialect.float_literal(-1.0)
         ),
         ("sign", I32, [x]) => {
             let zero = int_literal(0);
@@ -404,25 +402,25 @@ fn builtin_leaf(name: &str, kind: Kind, args: &[String]) -> Result<String, &'sta
                 int_literal(-1)
             )
         }
-        ("saturate", F32, [x]) => format!("fminf(fmaxf({x}, {zero}), {one})"),
+        ("saturate", F32, [x]) => clamped(x, &zero, &one),
         ("step", F32, [edge, x]) => format!("{edge} <= {x} ? {one} : {zero}"),
-        ("floor", F32, [x]) => format!("floorf({x})"),
-        ("ceil", F32, [x]) => format!("ceilf({x})"),
-        ("trunc", F32, [x]) => format!("truncf({x})"),
-        ("round", F32, [x]) => format!("rintf({x})"),
-        ("fract", F32, [x]) => format!("{x} - floorf({x})"),
-        ("sqrt", F32, [x]) => format!("sqrtf({x})"),
-        ("inverseSqrt", F32, [x]) => format!("rsqrtf({x})"),
-        ("exp", F32, [x]) => format!("expf({x})"),
-        ("exp2", F32, [x]) => format!("exp2f({x})"),
-        ("log", F32, [x]) => format!("logf({x})"),
-        ("log2", F32, [x]) => format!("log2f({x})"),
-        ("pow", F32, [x, y]) => format!("powf({x}, {y})"),
-        ("sin", F32, [x]) => format!("sinf({x})"),
-        ("cos", F32, [x]) => format!("cosf({x})"),
-        ("tan", F32, [x]) => format!("tanf({x})"),
-        ("tanh", F32, [x]) => format!("tanhf({x})"),
-        ("fma", F32, [x, y, z]) => format!("fmaf({x}, {y}, {z})"),
+        ("floor", F32, [x]) => dialect.math("floor", x),
+        ("ceil", F32, [x]) => dialect.math("ceil", x),
+        ("trunc", F32, [x]) => dialect.math("trunc", x),
+        ("round", F32, [x]) => dialect.math("rint", x),
+        ("fract", F32, [x]) => format!("{x} - {}", dialect.math("floor", x)),
+        ("sqrt", F32, [x]) => dialect.math("sqrt", x),
+        ("inverseSqrt", F32, [x]) => dialect.math("rsqrt", x),
+        ("exp", F32, [x]) => dialect.math("exp", x),
+        ("exp2", F32, [x]) => dialect.math("exp2", x),
+        ("log", F32, [x]) => dialect.math("log", x),
+        ("log2", F32, [x]) => dialect.math("log2", x),
+        ("pow", F32, [x, y]) => dialect.math("pow", &format!("{x}, {y}")),
+        ("sin", F32, [x]) => dialect.math("sin", x),
+        ("cos", F32, [x]) => dialect.math("cos", x),
+        ("tan", F32, [x]) => dialect.math("tan", x),
+        ("tanh", F32, [x]) => dialect.math("tanh", x),
+        ("fma", F32, [x, y, z]) => dialect.math("fma", &format!("{x}, {y}, {z}")),
         ("mix", F32, [x, y, t]) => format!("{x} * ({one} - {t}) + {y} * {t}"),
         ("select", _, [otherwise, then, condition]) => {
             format!("{condition} ? {then} : {otherwise}")
@@ -453,9 +451,9 @@ enum Piece<'v> {
     Text(&'static str),
 }
 
-fn scalar_literal(value: &ScalarValue) -> Result<String, &'static str> {
+fn scalar_literal(dialect: Dialect, value: &ScalarValue) -> Result<String, &'static str> {
     Ok(match value {
-        ScalarValue::F32(v) => float_literal(*v),
+        ScalarValue::F32(v) => dialect.float_literal(*v),
         ScalarValue::I32(v) => int_literal(*v),
         ScalarValue::U32(v) => format!("{v}u"),
         ScalarValue::Bool(v) => v.to_string(),
@@ -553,7 +551,7 @@ impl Translator<'_, '_> {
             .map_err(|_| UNSUPPORTED_TYPE)?;
         let ty = target.clone();
         if let ConstValue::Scalar(value) = &value {
-            let text = scalar_literal(value)?;
+            let text = scalar_literal(self.dialect, value)?;
             return Ok(Some(Value { text, ty }));
         }
         let spelled = self.type_name(&ty)?;
@@ -592,8 +590,10 @@ impl Translator<'_, '_> {
         while let Some(piece) = stack.pop() {
             match piece {
                 Piece::Text(t) => text.push_str(t),
-                Piece::Scalar(v) => text.push_str(&scalar_literal(v)?),
-                Piece::Value(ConstValue::Scalar(v)) => text.push_str(&scalar_literal(v)?),
+                Piece::Scalar(v) => text.push_str(&scalar_literal(self.dialect, v)?),
+                Piece::Value(ConstValue::Scalar(v)) => {
+                    text.push_str(&scalar_literal(self.dialect, v)?)
+                }
                 Piece::Value(ConstValue::Vector(items)) => {
                     push_list(&mut stack, "{", "}", items.iter().map(Piece::Scalar));
                 }
@@ -708,7 +708,11 @@ impl Translator<'_, '_> {
                 2 => 'z',
                 _ => return Err(UNSUPPORTED_EXPRESSION),
             };
-            parts.push(input.component(axis).ok_or(UNSUPPORTED_EXPRESSION)?);
+            parts.push(
+                self.dialect
+                    .component(input, axis)
+                    .ok_or(UNSUPPORTED_EXPRESSION)?,
+            );
         }
         let scalar = Scalar::Concrete(WgslScalar::U32);
         match parts.as_slice() {
@@ -733,10 +737,7 @@ impl Translator<'_, '_> {
             Some(LocalKind::Let) => {}
             Some(LocalKind::Parameter) => match self.inputs.get(&number).copied() {
                 Some(Input::LocalInvocationIndex) => {
-                    return self.bind(
-                        &scalar_type(Kind::U32),
-                        "threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)",
-                    );
+                    return self.bind(&scalar_type(Kind::U32), self.dialect.local_index());
                 }
                 Some(input) => return self.builtin_vector(input, &[0, 1, 2]),
                 None => {}
@@ -902,7 +903,7 @@ impl Translator<'_, '_> {
     fn wide(&mut self, text: &str) -> Result<String, &'static str> {
         let name = self.temporary()?;
         self.out
-            .line(&format!("  const unsigned long long {name} = {text};"))?;
+            .line(&format!("  const {} {name} = {text};", self.dialect.wide()))?;
         Ok(name)
     }
 
@@ -911,13 +912,18 @@ impl Translator<'_, '_> {
     /// `i32` は符号を保って広げるので、負の値は 2^63 以上になり、範囲の外になる。
     fn wide_index(&mut self, index: &Expression) -> Result<String, &'static str> {
         if self.stage(index)? != Stage::Runtime {
-            return Ok(format!("{}ull", self.constant_index(index)?));
+            return Ok(format!(
+                "{}{}",
+                self.constant_index(index)?,
+                self.dialect.suffix()
+            ));
         }
         let ty = self.value_type(index)?.concretize();
         let value = self.value(index, &ty)?;
+        let wide = self.dialect.wide();
         let text = match Kind::of(&value.ty)? {
-            Kind::I32 => format!("(unsigned long long)(long long){}", value.text),
-            Kind::U32 => format!("(unsigned long long){}", value.text),
+            Kind::I32 => format!("({wide})({}){}", self.dialect.signed_wide(), value.text),
+            Kind::U32 => format!("({wide}){}", value.text),
             _ => return Err(UNSUPPORTED_EXPRESSION),
         };
         self.wide(&text)
@@ -933,6 +939,7 @@ impl Translator<'_, '_> {
             ty,
             mut guard,
         } = place;
+        let suffix = self.dialect.suffix();
         // (定数の個数か `None`, 子の型)
         let (fixed, child) = match &ty {
             Type::Vector { size, scalar } => (
@@ -962,8 +969,8 @@ impl Translator<'_, '_> {
             Root::Named(_) => 0,
         };
         let count = match fixed {
-            Some(count) => format!("{count}ull"),
-            // `n<番号>` が配列の始まりより小さいときは `0ull` を選ぶ式を出す。
+            Some(count) => format!("{count}{suffix}"),
+            // `n<番号>` が配列の始まりより小さいときは 0 を選ぶ式を出す。
             None => match &root {
                 Root::Buffer {
                     binding,
@@ -971,7 +978,8 @@ impl Translator<'_, '_> {
                     dynamic,
                 } if dynamic.is_empty() && stride > 0 => {
                     let text = format!(
-                        "n{binding} < {offset}ull ? 0ull : (n{binding} - {offset}ull) / {stride}ull"
+                        "n{binding} < {offset}{suffix} ? 0{suffix} : \
+                        (n{binding} - {offset}{suffix}) / {stride}{suffix}"
                     );
                     self.wide(&text)?
                 }
@@ -983,12 +991,12 @@ impl Translator<'_, '_> {
             conditions.push(format!("{index} < {count}"));
             index
         } else {
-            // 個数が一時の変数のときは `!= 0ull` の条件も出し、`count - 1` を使わせない。
+            // 個数が一時の変数のときは 0 でない条件も出し、`count - 1` を使わせない。
             let last = match fixed {
-                Some(count) => format!("{}ull", count.checked_sub(1).ok_or(FAILED)?),
+                Some(count) => format!("{}{suffix}", count.checked_sub(1).ok_or(FAILED)?),
                 None => {
-                    conditions.push(format!("{count} != 0ull"));
-                    format!("{count} - 1ull")
+                    conditions.push(format!("{count} != 0{suffix}"));
+                    format!("{count} - 1{suffix}")
                 }
             };
             self.wide(&format!("{index} < {count} ? {index} : {last}"))?
@@ -1002,7 +1010,7 @@ impl Translator<'_, '_> {
         }
         match &mut root {
             Root::Buffer { dynamic, .. } => {
-                dynamic.push_str(&format!(" + {used} * {stride}ull"));
+                dynamic.push_str(&format!(" + {used} * {stride}{suffix}"));
                 self.out.fits(dynamic.len())?;
             }
             Root::Named(path) => match (&ty, fixed) {
@@ -1016,7 +1024,9 @@ impl Translator<'_, '_> {
                     let mut chain = String::from("(");
                     for position in 0..last {
                         self.step()?;
-                        chain.push_str(&format!("{used} == {position}ull ? {path}.m{position} : "));
+                        chain.push_str(&format!(
+                            "{used} == {position}{suffix} ? {path}.m{position} : "
+                        ));
                         self.out.fits(chain.len())?;
                     }
                     chain.push_str(&format!("{path}.m{last})"));
@@ -1250,7 +1260,8 @@ impl Translator<'_, '_> {
                     dynamic,
                 } => {
                     if let Ok(kind) = Kind::of(&place.ty) {
-                        let access = buffer_access(*binding, *offset, dynamic, kind, true)?;
+                        let access =
+                            buffer_access(self.dialect, *binding, *offset, dynamic, kind, true)?;
                         return self.bind(&place.ty, &access);
                     }
                 }
@@ -1259,7 +1270,8 @@ impl Translator<'_, '_> {
         let spelled = self.type_name(&place.ty)?;
         let name = self.temporary()?;
         let initial = if guarded {
-            let zero = Kind::of(&place.ty).map_or_else(|_| "{}".to_string(), Kind::zero);
+            let zero =
+                Kind::of(&place.ty).map_or_else(|_| "{}".to_string(), |k| k.zero(self.dialect));
             format!(" = {zero}")
         } else {
             String::new()
@@ -1273,7 +1285,7 @@ impl Translator<'_, '_> {
                 offset,
                 dynamic,
             } => self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                let access = buffer_access(*binding, offset, dynamic, kind, true)?;
+                let access = buffer_access(t.dialect, *binding, offset, dynamic, kind, true)?;
                 t.out.line(&format!("  {name}{path} = {access};"))
             })?,
         }
@@ -1296,11 +1308,13 @@ impl Translator<'_, '_> {
                 dynamic,
             } => {
                 if let Ok(kind) = Kind::of(&place.ty) {
-                    let access = buffer_access(*binding, *offset, dynamic, kind, false)?;
+                    let access =
+                        buffer_access(self.dialect, *binding, *offset, dynamic, kind, false)?;
                     self.out.line(&format!("  {access} = {text};"))?;
                 } else {
                     self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                        let access = buffer_access(*binding, offset, dynamic, kind, false)?;
+                        let access =
+                            buffer_access(t.dialect, *binding, offset, dynamic, kind, false)?;
                         t.out.line(&format!("  {access} = {text}{path};"))
                     })?;
                 }
@@ -1481,7 +1495,7 @@ impl Translator<'_, '_> {
         let leaf = result.leaf_scalar().ok_or(UNSUPPORTED_TYPE)?;
         let kind = Kind::of(&Type::Scalar(leaf))?;
         if matches!(result, Type::Scalar(_)) {
-            let text = scalar_operation(operator, kind, &left.text, &right.text)?;
+            let text = scalar_operation(self.dialect, operator, kind, &left.text, &right.text)?;
             return self.bind(result, &text);
         }
         // 初期化の中の `bool` の `&`・`|` は `int` になるので、戻す。
@@ -1491,7 +1505,7 @@ impl Translator<'_, '_> {
         for path in columns.iter_mut().flatten() {
             self.step()?;
             let (a, b) = (side(left, path), side(right, path));
-            let text = scalar_operation(operator, kind, &a, &b)?;
+            let text = scalar_operation(self.dialect, operator, kind, &a, &b)?;
             *path = if narrows {
                 format!("(bool)({text})")
             } else {
@@ -1661,7 +1675,7 @@ impl Translator<'_, '_> {
         for path in columns.iter_mut().flatten() {
             self.step()?;
             let parts: Vec<String> = args.iter().map(|a| side(a, path)).collect();
-            *path = builtin_leaf(name, kind, &parts)?;
+            *path = builtin_leaf(self.dialect, name, kind, &parts)?;
             self.out.fits(path.len())?;
         }
         Ok(assembled(result, &columns))
@@ -1716,7 +1730,7 @@ impl Translator<'_, '_> {
         let mut columns = leaf_paths(result);
         for path in columns.iter_mut().flatten() {
             self.step()?;
-            *path = reinterpreted(from, to, &side(value, path))?;
+            *path = reinterpreted(self.dialect, from, to, &side(value, path))?;
         }
         Ok(assembled(result, &columns))
     }
@@ -1753,7 +1767,7 @@ impl Translator<'_, '_> {
         let mut columns = leaf_paths(result);
         for path in columns.iter_mut().flatten() {
             self.step()?;
-            *path = converted(from, to, &side(&value, path))?;
+            *path = converted(self.dialect, from, to, &side(&value, path))?;
         }
         self.bind(result, &assembled(result, &columns))
     }

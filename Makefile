@@ -137,7 +137,7 @@ test-public-name-check: ## public-name-check の回帰テスト（ダミーの�
 test-public-api-diff: ## public-api-diff の回帰テスト（合成 JSON だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の test-hooks ジョブも実行する）。本体は比べる JSON の引数が要るため make ターゲットを持たない。直接: scripts/test-public-api-diff.sh / scripts/public-api-diff.sh <基準> <新>
 	@scripts/test-public-api-diff.sh
 
-test-publish-check: ## publish-check（crate を公開する前に流す照合）の回帰テスト（一時ディレクトリの合成の workspace と文書。bash + python3 + cargo + git・ネットワーク不要・docs/spec の取得は不要・リポジトリのファイルは変更しない）。本体はサブコマンドと引数が要るため make ターゲットを持たない。直接: scripts/test-publish-check.sh / scripts/publish-check.sh <サブコマンド>
+test-publish-check: ## publish-check（crate を公開する前に流す照合）の回帰テスト（一時ディレクトリの合成の workspace と文書。bash + python3 + cargo + git・ネットワーク不要・docs/spec の取得は不要・リポジトリのファイルは変更しない・CI の test-hooks ジョブも実行する）。本体はサブコマンドと引数が要るため make ターゲットを持たない。直接: scripts/test-publish-check.sh / scripts/publish-check.sh <サブコマンド>
 	@scripts/test-publish-check.sh
 
 test-rerun-compare: ## rerun-compare の回帰テスト（合成の記録の部品だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の test-hooks ジョブも実行する）。本体は比べる記録のディレクトリの引数が要るため make ターゲットを持たない。直接: scripts/test-rerun-compare.sh / scripts/rerun-compare.sh <前の記録> <新しい記録>

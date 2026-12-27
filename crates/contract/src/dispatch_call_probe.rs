@@ -399,6 +399,13 @@ impl Device for CallProbe {
         self.inner.wait_device(timeout)
     }
 
+    fn start_capture(
+        &self,
+        destination: &fandhe_silicon_core::capture::CaptureDestination,
+    ) -> Result<fandhe_silicon_core::capture::DeviceCapture, ContractError> {
+        self.inner.start_capture(destination)
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
     }
@@ -935,6 +942,13 @@ impl CommandQueue for CallProbe {
         label: &str,
     ) -> Result<(), ContractError> {
         self.inner.queue().set_encoder_label(encoder, label)
+    }
+
+    fn begin_capture(
+        &self,
+        destination: &fandhe_silicon_core::capture::CaptureDestination,
+    ) -> Result<fandhe_silicon_core::capture::CaptureRegion, ContractError> {
+        self.inner.queue().begin_capture(destination)
     }
 
     fn max_buffer_bytes(&self) -> u64 {

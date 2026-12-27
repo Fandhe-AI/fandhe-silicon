@@ -365,6 +365,13 @@ impl CommandQueue for ValidationLayer {
         self.call(|d| d.queue().set_encoder_label(encoder, label))
     }
 
+    fn begin_capture(
+        &self,
+        destination: &crate::capture::CaptureDestination,
+    ) -> Result<crate::capture::CaptureRegion, ContractError> {
+        self.call(|d| d.queue().begin_capture(destination))
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
