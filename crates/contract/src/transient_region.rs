@@ -129,11 +129,7 @@ impl<H> TransientRegions<H> {
     /// `size` バイトを置くと、領域の全長の和がいくつ増えるか。いまの空きに置ければ 0、置けなければ領域 1 つ分。何も変えない。
     ///
     /// 0 を返すのは [`Self::place`] が `Some` を返すときに限る。`size` は 1 以上で、領域に入る（[`Self::fits`]）もの。
-    /// 使用量の上限の照らし（Metal の背後実装）が、場所を取る前に呼ぶ。
-    #[cfg_attr(
-        not(all(feature = "backend-metal", target_os = "macos")),
-        allow(dead_code)
-    )]
+    /// 使用量の上限の照らしが、場所を取る前に呼ぶ。
     pub(crate) fn growth(&self, size: u64, alignment: u64) -> Result<u64, ContractError> {
         for region in &self.regions {
             if region.table.largest_free(alignment)? >= size {
@@ -178,6 +174,17 @@ impl<H> TransientRegions<H> {
     ///
     /// 戻したことで空の領域が 2 つになったら、その領域を一覧から外して返す（呼び出し側が錠の外で手放す）。
     pub(crate) fn finish(&mut self, range: TransientRange) -> Option<(u64, H)> {
+        let index = self.put_back(range)?;
+        let empty = self.regions.iter().filter(|r| r.held == 0).count();
+        if self.regions[index].held != 0 || empty < 2 {
+            return None;
+        }
+        let region = self.regions.remove(index);
+        Some((region.number, region.heap))
+    }
+
+    /// ゼロ化中の場所を空きへ戻し、その領域の一覧の中の位置を返す。領域は外さない。順の外の場所は戻さず `None`。
+    fn put_back(&mut self, range: TransientRange) -> Option<usize> {
         let Stage::Zeroing(zeroing) = range.stage else {
             return None;
         };
@@ -185,12 +192,31 @@ impl<H> TransientRegions<H> {
         let region = &mut self.regions[index];
         region.table.finish_zeroing(zeroing).ok()?;
         region.held = region.held.saturating_sub(1);
-        let empty = self.regions.iter().filter(|r| r.held == 0).count();
-        if self.regions[index].held != 0 || empty < 2 {
-            return None;
-        }
-        let region = self.regions.remove(index);
-        Some((region.number, region.heap))
+        Some(index)
+    }
+
+    /// 渡されてから誰も書いていない場所を、0 で埋めずに空きへ戻す。戻り値は [`Self::finish`] と同じ。
+    #[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+    pub(crate) fn cancel(&mut self, range: TransientRange) -> Option<(u64, H)> {
+        let released = self.release(range);
+        let zeroing = self.begin_zeroing(released);
+        self.finish(zeroing)
+    }
+
+    /// 渡されてから誰も書いていない場所を空きへ戻し、いまの空きから取り直す。領域は一覧から外さない。
+    ///
+    /// 戻した場所にも置けるので、戻した場所の大きさと整列のままなら `Some` を返す。
+    #[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+    pub(crate) fn place_again(
+        &mut self,
+        range: TransientRange,
+        size: u64,
+        alignment: u64,
+    ) -> Result<Option<(TransientRange, &H)>, ContractError> {
+        let released = self.release(range);
+        let zeroing = self.begin_zeroing(released);
+        self.put_back(zeroing);
+        self.place(size, alignment)
     }
 
     /// 空の領域の全長の和。空きに戻っていない場所（二度と渡さない場所を含む）のある領域は数えない。
@@ -346,6 +372,24 @@ mod tests {
         let _ = place(&mut regions, 1);
         assert_eq!((regions.empty_bytes(), regions.take_empty()), (0, None));
         assert_eq!(regions.len(), 1);
+    }
+
+    /// 書いていない場所は、0 で埋めずに空きへ戻る。取り直しは前の方の空きを使い、領域を外さない。
+    #[test]
+    fn an_unused_place_is_cancelled_or_placed_again() {
+        let mut regions = regions(2);
+        let first = place(&mut regions, 64);
+        let unused = place(&mut regions, 64);
+        assert_eq!(put_back(&mut regions, first), None);
+        let placed = regions.place_again(unused, 64, 1).expect("valid");
+        let (again, heap) = placed.expect("room");
+        assert_eq!((again.region(), again.offset(), *heap), (0, 0, 0));
+        assert_eq!((regions.len(), regions.empty_bytes()), (2, LEN));
+        // 取り直した場所のほかに、空きに戻っていない場所は無い。
+        assert_eq!(regions.growth(LEN - 64, 1), Ok(0));
+        // 戻して空の領域が 2 つになれば、余りを返す。
+        assert_eq!(regions.cancel(again), Some((0, 0)));
+        assert_eq!((regions.len(), regions.empty_bytes()), (1, LEN));
     }
 
     /// 空の領域は 1 つだけ残し、使っている領域は外さない。

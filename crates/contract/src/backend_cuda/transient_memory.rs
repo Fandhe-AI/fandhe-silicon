@@ -73,11 +73,31 @@ fn sole_owner<T>(region: Arc<RwLock<T>>) -> Option<T> {
     }
 }
 
+/// 一時資源の確保の入口で、使用量の上限を照らし、使う空きか増える長さを押さえる。断るときは何も変えない。
+///
+/// 領域の空きに置ければ場所を、置けなければ足す領域の全長を押さえる。回収で空く場所と、0 で埋め終えたことを
+/// 確かめていない場所は、空きに数えない。
+fn hold_place<H, E>(
+    places: &mut TransientPlaces<H, E>,
+    blocks: &mut BlockLedger,
+    byte_len: u64,
+) -> Result<Hold, ContractError> {
+    if places.regions.growth(byte_len, PLACE_ALIGNMENT)? == 0 {
+        blocks.check_limit(0, byte_len)?;
+        if let Some((range, _)) = places.regions.place(byte_len, PLACE_ALIGNMENT)? {
+            return Ok(Hold::Placed(range));
+        }
+    }
+    blocks.reserve(REGION_BYTES, byte_len)?;
+    Ok(Hold::Length(REGION_BYTES))
+}
+
 impl CudaDevice {
     /// 一時資源を領域に置いて表に載せる。
     ///
     /// 領域に入らない大きさと、export の用途を持つものは、ふつうの確保で作る。領域が device の上限を超えるときも同じ。
     /// 空きのある領域が無ければ、表の錠を放してから領域を 1 つ足す。足せなければ、求めた長さの `AllocationFailed`。
+    /// 使用量の上限は、領域を足すなら全長で、保留の回収の前に照らす（`allocate` と同じく、入口で押さえる）。
     pub(super) fn allocate_transient_buffer(
         &self,
         byte_len: u64,
@@ -93,6 +113,11 @@ impl CudaDevice {
             return self.allocate(byte_len, usage);
         }
         let len = self.checked_allocation_len(byte_len)?;
+        let hold = {
+            let buffers = &mut *self.lock();
+            hold_place(&mut buffers.transients, &mut buffers.blocks, byte_len)?
+        };
+        let mut admitted = self.admitted(hold);
         self.release_finished();
         self.drive_callbacks();
         self.settle_pool();
@@ -103,7 +128,14 @@ impl CudaDevice {
         let mut buffers = self.lock();
         let id = buffers.next_id.checked_add(1).ok_or_else(failed)?;
         buffers.next_id = id;
-        let mut placed = buffers.place_transient(byte_len)?;
+        let mut placed = match admitted.hold.take() {
+            // 押さえた場所を戻し、同じ錠の中で取り直す。回収で前の方が空いていれば、そこに置く。
+            Some(Hold::Placed(range)) => buffers.place_transient_again(range, byte_len)?,
+            hold => {
+                admitted.hold = hold;
+                buffers.place_transient(byte_len)?
+            }
+        };
         if placed.is_none() {
             drop(buffers);
             let region_len = self.checked_allocation_len(REGION_BYTES)?;
@@ -118,6 +150,10 @@ impl CudaDevice {
                 .regions
                 .add(number, Arc::new(RwLock::new(slice)))?;
             placed = buffers.place_transient(byte_len)?;
+        }
+        // 領域を足したら台帳に載っていて、空きに置けたら増えないので、押さえた長さを戻す。
+        if let Some(hold) = admitted.hold.take() {
+            buffers.give_back(hold);
         }
         let (range, region) = placed.ok_or_else(failed)?;
         let slot = range.region();
@@ -184,7 +220,7 @@ impl CudaDevice {
     }
 
     /// 一覧から外した領域を GPU に返し、返したかを返す。ほかに指す物が残っていて取り出せなければ `false`。錠を持たずに呼ぶ。
-    fn release_region(&self, number: u64, region: Region) -> bool {
+    pub(super) fn release_region(&self, number: u64, region: Region) -> bool {
         sole_owner(region).is_some_and(|slice| self.release_block(number, slice))
     }
 }
@@ -197,6 +233,27 @@ impl Buffers {
     ) -> Result<Option<(TransientRange, Region)>, ContractError> {
         let placed = self.transients.regions.place(byte_len, PLACE_ALIGNMENT)?;
         Ok(placed.map(|(range, region)| (range, Arc::clone(region))))
+    }
+
+    /// 押さえていた場所を戻し、`place_transient` と同じに取り直す。
+    fn place_transient_again(
+        &mut self,
+        range: TransientRange,
+        byte_len: u64,
+    ) -> Result<Option<(TransientRange, Region)>, ContractError> {
+        let regions = &mut self.transients.regions;
+        let placed = regions.place_again(range, byte_len, PLACE_ALIGNMENT)?;
+        Ok(placed.map(|(range, region)| (range, Arc::clone(region))))
+    }
+
+    /// 押さえていた物を戻す。場所を戻して余った領域は、番号と一緒に返す（呼び出し側が錠の外で GPU に返す）。
+    pub(super) fn give_back(&mut self, hold: Hold) -> Option<(u64, Region)> {
+        match hold {
+            Hold::Pooled(key) => self.pool.unhold(key),
+            Hold::Length(length) => self.blocks.unreserve(length),
+            Hold::Placed(range) => return self.transients.regions.cancel(range),
+        }
+        None
     }
 
     /// 使っている場所も、0 で埋めている場所も、渡せなくなった場所も無い領域の全長の和。
@@ -221,7 +278,8 @@ impl Buffers {
 mod tests {
     use std::sync::{Arc, RwLock};
 
-    use super::{TransientPlaces, sole_owner};
+    use super::super::{BlockLedger, ContractError, Hold, ResourceCounts};
+    use super::{REGION_BYTES, TransientPlaces, hold_place, sole_owner};
     use crate::transient_cases::{Held, Place, check_handed};
     use crate::transient_region::TransientRange;
 
@@ -258,6 +316,46 @@ mod tests {
         assert!(places.settle(|_| Ok(true)).is_empty());
         assert!(places.zeroing.is_empty());
         assert_eq!(take(&mut places).place().0, place);
+    }
+
+    /// 入口で押さえた場所は、別の確保にも手放しにも渡らない。戻せば元の空きになる。
+    #[test]
+    fn a_held_place_is_kept_from_other_allocations_and_releases() {
+        let refused = |requested_bytes| ContractError::AllocationFailed { requested_bytes };
+        let counts = ResourceCounts::default();
+        let mut blocks = BlockLedger::default();
+        blocks.record_new(&counts, 7, REGION_BYTES, REGION_BYTES);
+        blocks.set_limit(Some(REGION_BYTES));
+        let mut places = Places::default();
+        places.regions.add(7, "first").expect("region");
+        assert_eq!(places.regions.empty_bytes(), REGION_BYTES);
+        let hold = hold_place(&mut places, &mut blocks, REGION_BYTES).expect("room");
+        assert!(matches!(&hold, Hold::Placed(range) if range.region() == 7));
+        // 残りの空きは無く、領域を足せば上限を超える。
+        let inner = hold_place(&mut places, &mut blocks, 64);
+        assert_eq!(inner.err(), Some(refused(64)));
+        assert_eq!(places.regions.take_empty(), None);
+        let Hold::Placed(range) = hold else {
+            unreachable!()
+        };
+        assert_eq!(places.regions.cancel(range), None);
+        assert_eq!(places.regions.empty_bytes(), REGION_BYTES);
+        // 上限をいまの量より下げた後は、空きに置けても断り、場所を取らない。
+        blocks.set_limit(Some(REGION_BYTES - 1));
+        let lowered = hold_place(&mut places, &mut blocks, 64);
+        assert_eq!(lowered.err(), Some(refused(64)));
+        assert_eq!(places.regions.empty_bytes(), REGION_BYTES);
+
+        // 領域を足す確保は全長を押さえ、終わるまで別の確保の分を残さない。
+        blocks.set_limit(Some(2 * REGION_BYTES));
+        let _live = hold_place(&mut places, &mut blocks, REGION_BYTES).expect("room");
+        let added = hold_place(&mut places, &mut blocks, 64).expect("a second region");
+        assert!(matches!(added, Hold::Length(REGION_BYTES)));
+        assert_eq!(blocks.check_limit(1, 1), Err(refused(1)));
+        let inner = hold_place(&mut places, &mut blocks, 64);
+        assert_eq!(inner.err(), Some(refused(64)));
+        blocks.unreserve(REGION_BYTES);
+        assert_eq!(blocks.check_limit(REGION_BYTES, 1), Ok(()));
     }
 
     /// 完了を確かめられない場所は、後の回収でも戻らず、領域も返らない。

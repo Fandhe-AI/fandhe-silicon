@@ -68,7 +68,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | 背後実装 | heap の一覧 | 予算・使用量 | 上限・手放し | 出来事 |
 | -------- | ----------- | ------------ | ------------ | ------ |
 | Vulkan | device のメモリの性質の並び。種類は heap の旗と、その heap を指すメモリ型の性質の和 | `QueryFailed`（値を読む手段をつないでいない） | `Unsupported` | `Unsupported` |
-| CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | 上限は `Unsupported`、手放しは扱う | `Unsupported` |
+| CUDA | 1 つ。device local で、大きさは device のメモリの総量 | `QueryFailed`（同上） | どちらも扱う | `Unsupported` |
 | Metal | 1 つ。統合メモリの device では device local・host visible・host coherent で、大きさはホストの物理メモリの大きさ（`NSProcessInfo` の `physicalMemory`）。別に持つ device では device local だけで、大きさは `Unsupported` | 予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` | どちらも扱う | `Unsupported` |
 | GL | 空（値を読む手段をつないでいない）。数えた量は、GL から消していないバッファの確保の長さの和で、再利用の空きは無い（[gl-buffer-create](gl-buffer-create.md)） | 和が `QueryFailed` | `Unsupported` | `Unsupported` |
 
@@ -78,7 +78,18 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
 
-### CUDA の手放し
+### CUDA の上限と手放し
+
+`allocate` と `allocate_transient` は、長さの検査、使用量の上限の照らし、保留の回収と完了の callback、0 で埋め終えたことの確かめ、再利用、下位の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・下位の確保の回数・数えた量のどれも変えない。
+
+| 確保 | 増える量 |
+| ---- | -------- |
+| `allocate` | 同じ長さ・同じ用途の、0 で埋め終えたバッファが再利用の一覧にあれば 0、無ければ確保の長さ |
+| `allocate_transient` | 領域の空きに置ければ 0、領域を足すなら全長の 16 MiB。ふつうの確保に回るもの（[transient-buffer](transient-buffer.md)）は `allocate` と同じ |
+
+空きに置けても、上限をいまの量より下げた後は断る。断るときの `requested_bytes` は呼び出し側の長さ。使った投入が終わっていても回収していない物と、0 で埋め終えたことを確かめていない物は空きに数えないので、`free` の直後の同じ長さの確保を断ることがある。`release_cached_memory` は 0 で埋め終えたことも確かめるので、保留に無い物はこれで手放せる。
+
+照らしは入口の 1 回だけで、同じ錠の中で、増える長さか、使う空き（再利用の一覧の 1 件、または領域の場所）を押さえる。押さえた物は確保が終わるまで残り、失敗・callback の panic・device のロストで抜けたときも戻る。完了の callback の中や別のスレッドの確保は、押さえた分を引いた残りで照らされ、自分の入口で断られる。押さえた空きは `release_cached_memory` でも返らない。よって、入口を通った確保は後で上限で断られず、台帳の和は、確保が入口を通った時の上限を超えない。押さえた長さは `memory_report` の量に入らない。
 
 `release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファと一時資源の空の領域を 1 つずつ GPU へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
 
@@ -129,6 +140,8 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。一時資源の空の領域は、device の要る `an_empty_region_is_cached_and_released`・`a_region_used_by_a_submission_is_not_released` と、device に触らない `cached_memory_is_the_pool_and_the_empty_regions` が照らす。
 
 Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
+
+CUDA の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`the_memory_limit_counts_a_transient_region_whole`・`a_failed_allocation_gives_its_length_back_to_the_limit` と、feature `fault-injection` と `native-blocking-wait` の `a_refused_allocation_does_not_reclaim`・`an_allocation_inside_a_callback_is_refused_at_its_own_entrance`・`a_panicking_callback_gives_the_hold_back`。device に触らない単体は `a_reserved_length_counts_only_toward_the_limit`（台帳）、`pool_contains_only_ready_buffers_of_the_same_key`・`a_held_buffer_is_left_for_its_allocation`・`an_interleaved_allocation_is_refused_at_its_own_entrance`・`no_order_of_steps_exceeds_the_limit`・`a_hold_is_given_back_once_unless_it_was_handed_over`・`a_held_place_is_kept_from_other_allocations_and_releases`・`an_unused_place_is_cancelled_or_placed_again`。
 
 CUDA の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`a_dropped_zeroing_is_not_part_of_the_released_amount`・`an_unconfirmed_release_stops_and_keeps_the_rest`・`an_unconfirmed_release_of_a_dropped_zeroing_fails_the_release`・`the_cache_is_released_while_a_resolve_transfer_remains`・`releasing_the_cache_leaves_unfinished_buffers`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_pop_ready_leaves_the_zeroing_side_and_the_reuse_count`・`a_resolve_destination_stays_out_of_the_pool_while_its_transfer_remains`・`release_all_passes_every_item_and_reports_an_unconfirmed_one`。一時資源の領域は `crates/contract/src/backend_cuda/transient_memory_device_tests.rs` の `an_empty_region_is_cached_and_released`・`an_unconfirmed_release_of_an_empty_region_fails_the_release`・`surplus_regions_are_not_part_of_the_released_amount`・`an_unconfirmed_release_of_a_surplus_region_fails_the_release`・`a_region_with_a_held_or_lost_place_is_not_released` が照らす（流し方は [transient-buffer](transient-buffer.md)）。
 

@@ -71,11 +71,16 @@ pub(crate) struct BlockLedger {
     peak: u64,
     /// 使用量の上限。
     limit: Option<u64>,
+    /// 終わっていない確保が押さえている長さの和。報告の量には入らない。
+    reserved: u64,
 }
 
 /// 使用量の上限。上限を扱う背後実装だけが呼ぶ。
 #[cfg_attr(
-    not(all(feature = "backend-metal", target_os = "macos")),
+    not(any(
+        all(feature = "backend-metal", target_os = "macos"),
+        feature = "backend-cuda"
+    )),
     allow(dead_code)
 )]
 impl BlockLedger {
@@ -85,8 +90,29 @@ impl BlockLedger {
     }
 
     /// 長さ `requested` の確保で `growth` だけ増えても上限を超えないかを照らす。何も変えない。
+    /// 押さえている長さも、持っている量に数える。
     pub(crate) fn check_limit(&self, growth: u64, requested: u64) -> Result<(), ContractError> {
-        check_memory_limit(self.requested_total, growth, self.limit, requested)
+        let held = self.requested_total.saturating_add(self.reserved);
+        check_memory_limit(held, growth, self.limit, requested)
+    }
+}
+
+/// 照らしの後で表の錠を放す背後実装だけが呼ぶ。
+#[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+impl BlockLedger {
+    /// 長さ `requested` の確保で `length` だけ増えても上限を超えないかを照らし、通れば `length` を押さえる。
+    /// 錠を放している間の別の確保は、押さえた分を引いた残りで照らされる。
+    ///
+    /// `Ok` を返したら、確保の成否に依らず [`Self::unreserve`] を同じ長さで 1 回呼ぶ。
+    pub(crate) fn reserve(&mut self, length: u64, requested: u64) -> Result<(), ContractError> {
+        self.check_limit(length, requested)?;
+        self.reserved = self.reserved.saturating_add(length);
+        Ok(())
+    }
+
+    /// 押さえた長さを戻す。成功した確保は、同じ錠の中で [`Self::record_new`] を呼んで数える。
+    pub(crate) fn unreserve(&mut self, length: u64) {
+        self.reserved = self.reserved.saturating_sub(length);
     }
 }
 
@@ -338,5 +364,26 @@ mod tests {
         assert_eq!(ledger.held_memory(0), HeldMemory::new(60, 0, 60, Some(59)));
         ledger.set_limit(None);
         assert_eq!(ledger.check_limit(1, 1), Ok(()));
+    }
+
+    /// 押さえた長さは上限の照らしだけに数え、報告の量には入らない。断った長さは押さえない。
+    #[test]
+    fn a_reserved_length_counts_only_toward_the_limit() {
+        let refused = |requested_bytes| Err(ContractError::AllocationFailed { requested_bytes });
+        let counts = ResourceCounts::default();
+        let mut ledger = BlockLedger::default();
+        ledger.set_limit(Some(100));
+        assert_eq!(ledger.reserve(60, 60), Ok(()));
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(0, 0, 0, Some(100)));
+        assert_eq!(ledger.reserve(41, 8), refused(8));
+        assert_eq!(ledger.check_limit(41, 41), refused(41));
+        assert_eq!(ledger.reserve(40, 8), Ok(()));
+        ledger.unreserve(60);
+        ledger.record_new(&counts, 1, 64, 60);
+        assert_eq!(ledger.check_limit(1, 1), refused(1));
+        ledger.unreserve(40);
+        assert_eq!(ledger.check_limit(40, 40), Ok(()));
+        assert_eq!(ledger.check_limit(41, 41), refused(41));
+        assert_eq!(ledger.held_memory(0), HeldMemory::new(60, 0, 60, Some(100)));
     }
 }
