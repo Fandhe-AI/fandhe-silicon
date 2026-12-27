@@ -461,3 +461,28 @@ fn placed_allocations_are_refused() {
     let device = new_device();
     crate::placement_support::assert_placement_is_refused(&device, BACKEND);
 }
+
+/// 期待は、試験が別に読んだ `hasUnifiedMemory` から作る。捕捉の失敗では、統合メモリかだけが分からなくなる。
+// TASK-1814 のポインタ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_unified_memory_keys_answer_what_is_known() {
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, UNIFIED_MEMORY};
+    let mut device = new_device();
+    let unified = MTLCreateSystemDefaultDevice()
+        .expect("default device")
+        .hasUnifiedMemory();
+    println!("unified memory: {unified}");
+    let expected = if unified {
+        CapabilityLevel::S2
+    } else {
+        CapabilityLevel::Unsupported
+    };
+    assert_eq!(device.query(UNIFIED_MEMORY), expected);
+    device.capabilities = None;
+    assert_eq!(device.query(UNIFIED_MEMORY), CapabilityLevel::S0);
+    for &key in MANAGED_MEMORY_KEYS {
+        assert_eq!(device.query(key), CapabilityLevel::Unsupported);
+    }
+}

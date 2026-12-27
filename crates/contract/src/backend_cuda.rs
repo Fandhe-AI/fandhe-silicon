@@ -194,6 +194,7 @@ use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
+use crate::placement_support::{ManagedMemory, unified_memory_query};
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -8602,6 +8603,9 @@ impl Capabilities for CudaDevice {
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
             return q.level;
         }
+        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
+            return q.level;
+        }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
@@ -8625,6 +8629,10 @@ impl Capabilities for CudaDevice {
             return q;
         }
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q;
+        }
+        // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
+        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
             return q;
         }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)
@@ -35211,6 +35219,9 @@ mod workgroup_limit_tests {
 #[cfg(test)]
 mod wgsl_input_tests {
     use super::*;
+    use crate::wgsl_compute_cases::{
+        BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
+    };
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -35395,6 +35406,53 @@ mod wgsl_input_tests {
             );
             assert_eq!(translated.cuda_c.matches("__global__").count(), 1);
         }
+    }
+
+    /// device の要る試験が使う計算のソースは、変換を通り、番号の昇順のバッファを持つ。
+    #[test]
+    fn the_sources_for_the_device_are_translated() {
+        for (computation, slots) in [
+            (&MATRIX_PRODUCT, &[0, 1, 2, 3][..]),
+            (&ELEMENTWISE, &[0, 1, 2, 3]),
+            (&TOP_K, &[0, 1, 2, 3]),
+            (&BUILTIN_VALUES, &[0]),
+            (&SPELLINGS, &[0, 1, 2, 3, 4]),
+        ] {
+            let entry_point = computation.entry_point;
+            let translated = run(
+                Some(translate_to_cuda_c),
+                computation.source,
+                entry_point,
+                slots,
+                Some(1024),
+            )
+            .expect(entry_point);
+            assert_eq!(translated.entry_point, entry_point);
+            assert_eq!(translated.facts.buffer_slots(), slots);
+        }
+    }
+
+    /// 無い入口点は `ArtifactRejected`、描画の段の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る。
+    #[test]
+    fn entry_points_that_do_not_fit_are_rejected_before_the_translation() {
+        reset_calls();
+        let run = |entry_point| run(Some(translate), STAGES.source, entry_point, &[], Some(1024));
+        let [(missing, phrase), stages @ ..] = REJECTED_STAGES;
+        let rejected = run(missing);
+        assert!(
+            matches!(
+                &rejected,
+                Err(ContractError::ArtifactRejected { kind: "wgsl", reason })
+                    if reason.ends_with(phrase)
+            ),
+            "{rejected:?}"
+        );
+        for (entry_point, _) in stages {
+            assert_eq!(run(entry_point).err(), Some(unsupported()), "{entry_point}");
+        }
+        assert_eq!(calls(), 0);
+        assert!(run(STAGES.entry_point).is_ok());
+        assert_eq!(calls(), 1);
     }
 
     #[test]
@@ -35954,7 +36012,7 @@ mod wgsl_input_device_tests {
     }
 
     /// 呼び出しの回数と、パイプラインの表の件数と次の識別子。
-    fn state_of(d: &CudaDevice) -> (u64, u64, usize, u64) {
+    pub(super) fn state_of(d: &CudaDevice) -> (u64, u64, usize, u64) {
         let pipelines = d
             .pipelines
             .lock()
@@ -36204,7 +36262,7 @@ mod wgsl_dispatch_device_tests {
     const OUTPUT: [u32; 8] = [10, 13, 16, 19, 22, 25, 28, 31];
 
     /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    pub(super) fn within(body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
@@ -36226,7 +36284,7 @@ mod wgsl_dispatch_device_tests {
         }
     }
 
-    fn device() -> CudaDevice {
+    pub(super) fn device() -> CudaDevice {
         let mut d = open_device(DeviceRequest {
             backend: BACKEND,
             profile: Profile::ComputeOnly,
@@ -36244,7 +36302,7 @@ mod wgsl_dispatch_device_tests {
         }
     }
 
-    fn words(d: &CudaDevice, values: &[u32; 8]) -> BufferHandle {
+    pub(super) fn words(d: &CudaDevice, values: &[u32]) -> BufferHandle {
         let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
         let h = d.allocate(bytes.len() as u64, usage).expect("allocate");
@@ -36252,7 +36310,7 @@ mod wgsl_dispatch_device_tests {
         h
     }
 
-    fn read_words(d: &CudaDevice, h: &BufferHandle) -> Vec<u32> {
+    pub(super) fn read_words(d: &CudaDevice, h: &BufferHandle) -> Vec<u32> {
         let bytes = d.download_blocking(h, 0, h.size()).expect("download");
         let (words, rest) = bytes.as_chunks::<4>();
         assert!(rest.is_empty());
@@ -36613,6 +36671,230 @@ mod wgsl_dispatch_device_tests {
             .expect("dispatch_ex");
             d.submit(e, &[]).expect("submit");
             assert_eq!(read_words(&d, &a), OUTPUT);
+        });
+    }
+}
+
+/// core の変換で作ったパイプラインの出力を CPU の参照と照らす、device の要る試験（TASK-1629）。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+mod wgsl_compute_device_tests {
+    use super::wgsl_dispatch_device_tests::{device as dispatch_device, read_words, within, words};
+    use super::wgsl_input_device_tests::state_of;
+    use super::*;
+    use crate::wgsl_compute_cases::cases::{
+        Case, builtin_values, elementwise, matrix_product, top_k,
+    };
+    use crate::wgsl_compute_cases::{
+        BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS,
+        STAGES, TOP_K,
+    };
+    use fandhe_silicon_core::execution::DType;
+
+    /// 前後に置く語。
+    const MARK: u32 = 0x4b4b_4b4b;
+
+    fn device() -> CudaDevice {
+        let mut d = dispatch_device();
+        d.wgsl_translator = Some(translate_to_cuda_c);
+        d
+    }
+
+    fn input(computation: &Computation) -> PipelineInput<'_> {
+        PipelineInput::Wgsl {
+            source: computation.source,
+            entry_point: computation.entry_point,
+        }
+    }
+
+    /// `case` のバッファを、前後に `padding` 語ずつの印を付けて作る。
+    fn padded(d: &CudaDevice, case: &Case, padding: usize) -> Vec<BufferHandle> {
+        let mark = vec![MARK; padding];
+        case.buffers
+            .iter()
+            .map(|inner| words(d, &[&mark, &inner[..], &mark].concat()))
+            .collect()
+    }
+
+    /// `case` の 1 回の投入を記録する。束縛は `padding` 語の後から始まる。
+    fn record(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        case: &Case,
+        buffers: &[BufferHandle],
+        padding: usize,
+    ) {
+        let count = u32::try_from(buffers.len()).expect("count");
+        let layout = BindingLayout::new((0..count).collect());
+        let pipeline = d
+            .create_pipeline(input(case.computation), &layout)
+            .expect("pipeline");
+        let offset = u64::try_from(padding).expect("padding") * 4;
+        let bindings: Vec<_> = (0..count)
+            .zip(buffers)
+            .map(|(slot, buffer)| Binding::new(slot, buffer, offset))
+            .collect();
+        d.dispatch_ex(
+            encoder,
+            &pipeline,
+            &bindings,
+            &[],
+            case.groups,
+            case.threads,
+            &[],
+        )
+        .expect("dispatch_ex");
+    }
+
+    /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外し、中身を `case` と照らす。
+    fn check(d: &CudaDevice, case: &Case, buffers: &[BufferHandle], front: usize, back: usize) {
+        let after: Vec<_> = buffers
+            .iter()
+            .map(|buffer| {
+                let all = read_words(d, buffer);
+                let (front, rest) = all.split_at(front);
+                let (inner, back) = rest.split_at(rest.len() - back);
+                assert!(front.iter().chain(back).all(|word| *word == MARK));
+                inner.to_vec()
+            })
+            .collect();
+        assert_eq!(case.check(&after), Ok(()));
+    }
+
+    fn run(d: &CudaDevice, case: &Case, padding: usize) {
+        let buffers = padded(d, case, padding);
+        let mut encoder = d.create_encoder();
+        record(d, &mut encoder, case, &buffers, padding);
+        d.submit(encoder, &[]).expect("submit");
+        check(d, case, &buffers, padding, padding);
+    }
+
+    /// どのソースも 4 つの作る操作を通り、コンパイルの情報は WGSL の入口点の名前を返す。`SPELLINGS` は投入しない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn every_source_compiles_and_keeps_its_wgsl_name() {
+        within(|| {
+            let d = device();
+            let shape = [1_u64];
+            let stride = [1_i64];
+            for (computation, count) in [
+                (&MATRIX_PRODUCT, 4),
+                (&ELEMENTWISE, 4),
+                (&TOP_K, 4),
+                (&BUILTIN_VALUES, 1),
+                (&SPELLINGS, 5),
+            ] {
+                let layout = BindingLayout::new((0..count).collect());
+                let declared: Vec<_> = (0..count)
+                    .map(|slot| OperandSpec {
+                        slot,
+                        dtype: DType::U32,
+                        shape: &shape,
+                        stride: &stride,
+                        alignment: 4,
+                    })
+                    .collect();
+                let input = || input(computation);
+                for pipeline in [
+                    d.create_pipeline(input(), &layout),
+                    d.create_pipeline_with_requirements(input(), &layout, &[]),
+                    d.create_pipeline_checked(input(), &layout, &declared),
+                    d.create_pipeline_checked_with_requirements(input(), &layout, &declared, &[]),
+                ] {
+                    let pipeline =
+                        pipeline.unwrap_or_else(|e| panic!("{}: {e:?}", computation.entry_point));
+                    let info = d.pipeline_compile_info(&pipeline).expect("info");
+                    assert_eq!(info.executables[0].name, computation.entry_point);
+                }
+            }
+        });
+    }
+
+    /// 3 つの計算の出力は CPU の参照と許容の中で合い、入力は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_outputs_match_the_cpu_reference() {
+        within(|| {
+            let d = device();
+            for case in [matrix_product(5, 7, 9), elementwise(37), top_k(3, 40, 5)] {
+                run(&d, &case, 0);
+            }
+        });
+    }
+
+    /// 0 でない offset から束縛しても出力は合い、束縛の前と、使う範囲の後ろの語は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_nonzero_offset_leaves_the_surrounding_words() {
+        within(|| {
+            let d = device();
+            for case in [matrix_product(5, 7, 9), elementwise(37), top_k(3, 40, 5)] {
+                run(&d, &case, 64);
+            }
+        });
+    }
+
+    /// 1 つの記録先に、長さの違うバッファで 2 回記録しても、どちらの出力も合う。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn each_dispatch_uses_the_lengths_of_its_own_buffers() {
+        within(|| {
+            let d = device();
+            let cases = [elementwise(8), elementwise(40)];
+            let buffers = cases.each_ref().map(|case| padded(&d, case, 0));
+            let mut encoder = d.create_encoder();
+            for (case, buffers) in cases.iter().zip(&buffers) {
+                record(&d, &mut encoder, case, buffers, 0);
+            }
+            d.submit(encoder, &[]).expect("submit");
+            for (case, buffers) in cases.iter().zip(&buffers) {
+                check(&d, case, buffers, 0, 0);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_builtin_values_describe_the_dispatch() {
+        within(|| run(&device(), &builtin_values(), 0));
+    }
+
+    /// 無い入口点は `ArtifactRejected`、描画の段の入口点は `Unsupported` で、呼び出しの回数と表が変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn entry_points_that_do_not_fit_change_nothing() {
+        within(|| {
+            let d = device();
+            let before = state_of(&d);
+            let create = |entry_point| {
+                let input = PipelineInput::Wgsl {
+                    source: STAGES.source,
+                    entry_point,
+                };
+                d.create_pipeline(input, &BindingLayout::new(vec![]))
+                    .map(drop)
+            };
+            let [(missing, phrase), stages @ ..] = REJECTED_STAGES;
+            let rejected = create(missing);
+            assert!(
+                matches!(
+                    &rejected,
+                    Err(ContractError::ArtifactRejected { kind: "wgsl", reason })
+                        if reason.ends_with(phrase)
+                ),
+                "{rejected:?}"
+            );
+            for (entry_point, _) in stages {
+                assert_eq!(
+                    create(entry_point),
+                    Err(ContractError::Unsupported {
+                        op: "create_pipeline",
+                        backend: BACKEND,
+                    }),
+                    "{entry_point}"
+                );
+            }
+            assert_eq!(state_of(&d), before);
+            assert_eq!(create(STAGES.entry_point), Ok(()));
         });
     }
 }

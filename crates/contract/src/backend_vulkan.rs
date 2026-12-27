@@ -94,6 +94,7 @@ pub mod spirv_operands;
 mod target_copy;
 mod texture;
 
+use crate::placement_support::{ManagedMemory, unified_memory_query};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_char;
 use std::fmt;
@@ -4318,6 +4319,10 @@ impl Capabilities for VulkanDevice {
             return q.query();
         }
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q;
+        }
+        // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
+        if let Some(q) = unified_memory_query(None, ManagedMemory::NoApi, feature) {
             return q;
         }
         vulkan_capability_of(self.capabilities.as_ref(), feature)
