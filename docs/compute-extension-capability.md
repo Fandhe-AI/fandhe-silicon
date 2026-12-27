@@ -119,7 +119,8 @@ cargo test -p fandhe-silicon-core --lib compute_extension_values
 | 実装 | 返す値 |
 | ---- | ------ |
 | `StubDevice` の compute | 設定が無ければ入力を見ずに `Unsupported { op: "compute_pipeline_extension_values", backend }`。設定があれば `checked_launch_totals` を通し、溢れは `InvalidArgument`、通れば設定された値。パイプラインの印は読まない。設定は `StubDevice::with_compute_pipeline_extension_values` |
-| Metal・CUDA・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値）。`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された結果 |
+| CUDA | [launch-attributes](launch-attributes.md) の CUDA の節の値 |
+| Metal・`HostDevice`・試験の `impl ComputeOps` | `Unsupported { op: "compute_pipeline_extension_values", backend }`（`backend` は各実装の背後実装の値）。`crates/core/tests/compute_extension_ops_shape.rs` の型は、組み立てのときに渡された結果 |
 | `Capabilities` の既定の組の問合せ | 組を見ずに `UNLISTED_FEATURE_QUERY`。`StrictFeatureGate` は内側の答えをそのまま返す。`FaultInjecting` は `CapabilityQueryFails` のとき内側を呼ばずに `S0`（理由・根拠なし）を返し、ほかの筋書きでは内側の答えをそのまま返す |
 
 値を起動の属性の検査に使う関数と、属性を付けて記録する操作は [launch-attributes](launch-attributes.md) にある（TASK-2066）。
