@@ -123,7 +123,13 @@ scripts/publish-check.sh api-record <記録のディレクトリ>
 scripts/publish-check.sh api-diff <直前の版の記録> <新しい版の記録>
 ```
 
-`api-record` は、製品の 4 crate の rustdoc の JSON を 2 組の feature（`production`・`all-features`。`scripts/public-api-check.sh --emit-json` と同じ組）で作り、記録のディレクトリ（無いか空のもの）に置く。`record.json` に残すもの:
+`api-record` は、製品の 4 crate の rustdoc の JSON を 2 組の feature（`production`・`all-features`。`scripts/public-api-check.sh --emit-json` と同じ組）で作り、記録のディレクトリ（無いか空のもの）に置く。
+
+- JSON は `external_crates` の `path`（ホストの絶対パス）を除いて置く。sha256 は置いたファイルのもの
+- 抽出の子には `CARGO_NET_OFFLINE=true` を渡す。依存が手元に無ければ、取得せずに失敗する
+- 書き込みの途中で失敗したら、書いたファイルを消す
+
+`record.json` に残すもの:
 
 | 欄 | 中身 |
 | -- | ---- |
@@ -172,6 +178,9 @@ total: features=all-features removed=<n> changed=<n> added=<n>
 | 読めない `.crate`・vcs の情報の無い `.crate`・コミットを指さない tag は 2 | `tag: unusable .crate …`・`tag: the tag points to a tree` などの行 |
 | index の印があれば 2・呼び出し側の git の変数は使わない | `tag: the index hides changes …`・`tag: git variables of the caller are ignored` |
 | 記録は 8 ファイルと `record.json` で、sha256 が合う。失敗したときは何も残さない | `api-record: …` の行 |
+| 記録にホストの絶対パスが残らない | `api-record: no host path in the record` |
+| 抽出の子は cargo をオフラインで流す | `api-record: the extraction runs with cargo offline` |
+| 書き込みの途中で失敗したら、書いたファイルを消す | `api-record: a write fails (…)`・`api-record: partial files are removed` |
 | 削除・変更・追加を数え、API の変わらないコミットの間は 0 | `api-diff: removed, changed and added are counted`・`api-diff: no difference between commits with the same API` |
 | 欠けた記録・書き換えた JSON・形の版か host の違いは 2 | `api-diff: edited-file`・`api-diff: other-format` などの行 |
 | 変更のある作業ツリー・index の印では記録を作らず、呼び出し側の git の変数は使わない | `api-record: changed work tree`・`api-record: … hidden by …`・`api-record: git variables of the caller are ignored` |

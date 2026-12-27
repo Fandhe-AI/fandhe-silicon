@@ -40,7 +40,9 @@
 # api-record: 4 crate × 2 組の feature（production・all-features）の rustdoc の JSON を `public-api-check.sh --emit-json`
 #   で作り、記録のディレクトリに置く。ディレクトリは無いか空であること。最後に書く `record.json` に、コミット・
 #   package の版・rustc の版とコミットのハッシュと host・JSON の `format_version`・ファイルごとの sha256 を残す。
-#   `record.json` の無いディレクトリは、途中で止まった記録として api-diff が受けない。作業ツリーに変更があれば 2。
+#   JSON は `external_crates` の `path`（ホストの絶対パス）を除いて置く。子には `CARGO_NET_OFFLINE=true` を渡す。
+#   書き込みの途中で失敗したら、書いたファイルを消す。`record.json` の無いディレクトリは api-diff が受けない。
+#   作業ツリーに変更があれば 2。
 #   JSON に出るのは、流した host の target の公開 API だけ。
 # api-diff: 2 つの記録の同じファイルどうしを `public-api-diff.sh --signatures` で比べ、差分の行と、ファイルごと・
 #   組ごとの件数を出す。0 差分なし / 1 差分あり（版の番号の上げ方と照らす材料で、それだけでは公開を止めない）/
@@ -623,7 +625,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -649,8 +650,9 @@ def need(cond, msg):
         raise Misuse(msg)
 
 
-def run(cmd, root, what, ok=(0,), show_stderr=False):
+def run(cmd, root, what, ok=(0,), show_stderr=False, extra_env=None):
     env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
+    env.update(extra_env or {})
     try:
         done = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=(None if show_stderr else subprocess.DEVNULL), check=False)
@@ -689,6 +691,39 @@ def clean_commit(root):
     return run(["git", "rev-parse", "HEAD"], root, "git rev-parse")[1].strip()
 
 
+def without_host_paths(path):
+    """rustdoc の JSON から `external_crates` の `path`（ホストの絶対パス）を除き、(format_version, バイト列) を返す。"""
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    for crate in doc["external_crates"].values():
+        crate.pop("path", None)
+    return doc.get("format_version"), json.dumps(doc, separators=(",", ":")).encode("utf-8")
+
+
+def write_files(out, files):
+    """files（名前, バイト列）を out に新しく書く。失敗したら、ここで作ったものだけを消す。"""
+    made = not os.path.isdir(out)
+    written = []
+    try:
+        os.makedirs(out, exist_ok=True)
+        for name, data in files:
+            path = os.path.join(out, name)
+            with open(path, "xb") as f:
+                written.append(path)
+                f.write(data)
+    except BaseException as e:
+        try:
+            for path in written:
+                os.remove(path)
+            if made and os.path.isdir(out):
+                os.rmdir(out)
+        except OSError:
+            raise Misuse("cannot write the record, and cannot remove the partial files")
+        if isinstance(e, OSError):
+            raise Misuse("cannot write the record")
+        raise
+
+
 def record(root, packages, bash, out):
     need(not os.path.lexists(out) or (os.path.isdir(out) and not os.listdir(out)), "the record directory is not empty")
     commit = clean_commit(root)
@@ -700,28 +735,27 @@ def record(root, packages, bash, out):
     names = file_names(packages)
     with tempfile.TemporaryDirectory(prefix="publish-check.") as tmp:
         run([bash, os.path.join(root, "scripts", "public-api-check.sh"), "--emit-json", tmp], root,
-            "public-api-check.sh --emit-json", show_stderr=True)
+            "public-api-check.sh --emit-json", show_stderr=True, extra_env={"CARGO_NET_OFFLINE": "true"})
         need(clean_commit(root) == commit, "HEAD moved while the record was made")
         formats = set()
+        files = []
         for name in names:
             need(os.path.isfile(os.path.join(tmp, name)), "public-api-check.sh did not write " + name)
-            with open(os.path.join(tmp, name), encoding="utf-8") as f:
-                formats.add(json.load(f).get("format_version"))
+            version, data = without_host_paths(os.path.join(tmp, name))
+            formats.add(version)
+            files.append((name, data))
         need(len(formats) == 1 and type(next(iter(formats))) is int, "format_version is missing or not the same in every file")
-        os.makedirs(out, exist_ok=True)
-        for name in names:
-            shutil.copyfile(os.path.join(tmp, name), os.path.join(out, name))
     body = {
         "schema": SCHEMA,
         "commit": commit,
         "versions": versions,
         "rustc": {"release": rustc["release"], "commit_hash": rustc["commit-hash"], "host": rustc["host"]},
         "format_version": formats.pop(),
-        "files": {name: digest(os.path.join(out, name)) for name in names},
+        "files": {name: hashlib.sha256(data).hexdigest() for name, data in files},
     }
-    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f:
-        json.dump(body, f, indent=2, sort_keys=True)
-        f.write("\n")
+    # record.json は最後に書く。
+    files.append(("record.json", (json.dumps(body, indent=2, sort_keys=True) + "\n").encode("utf-8")))
+    write_files(out, files)
     print("record: commit=%s files=%d rustc=%s host=%s format_version=%d" % (
         commit, len(names), rustc["release"], rustc["host"], body["format_version"]))
     print("ok: wrote record.json")
@@ -750,8 +784,18 @@ def load(path, packages):
     return body
 
 
+def same_directory(a, b):
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    # 大文字小文字を区別しないファイルシステムなどは、文字列が違っても同じ実体になる。
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False  # 無い・読めないディレクトリは load() が落とす
+
+
 def diff(root, packages, bash, old_dir, new_dir):
-    need(os.path.realpath(old_dir) != os.path.realpath(new_dir), "the old and new records are the same directory")
+    need(not same_directory(old_dir, new_dir), "the old and new records are the same directory")
     old, new = load(old_dir, packages), load(new_dir, packages)
     need(old["rustc"]["host"] == new["rustc"]["host"], "the records were made on different hosts")
     need(old["format_version"] == new["format_version"],

@@ -612,6 +612,24 @@ PY
 then rc=0; else rc=1; fi
 : >"${OUT_F}"
 expect "api-record: the record matches the files" 0
+if python3 -I - "${rec}/old" "${work}" "${HOME}" "$(rustc --print sysroot)" <<'PY'
+import json
+import os
+import sys
+
+d = sys.argv[1]
+needles = [s.encode() for s in sys.argv[2:]] + [b"/home/", b"/Users/"]
+for name in os.listdir(d):
+    with open(d + "/" + name, "rb") as f:
+        data = f.read()
+    assert not any(n in data for n in needles), name
+    if name != "record.json":
+        crates = json.loads(data)["external_crates"]
+        assert crates and all("path" not in c and c["name"] for c in crates.values()), name
+PY
+then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: no host path in the record" 0
 printf '//! sample\npub fn f() {}\npub fn g(a: u16) -> u16 { a }\npub struct N;\n' >"${lib}"
 record_as new
 expect "api-record: second record" 0 "ok: wrote record.json"
@@ -638,6 +656,40 @@ expect "api-record: the crate does not build" 2 "public-api-check.sh --emit-json
 if [ -e "${rec}/broken" ] || [ -e "${rec}/dirty" ]; then rc=1; else rc=0; fi
 : >"${OUT_F}"
 expect "api-record: nothing is left after a failure" 0
+# 抽出の子は、呼び出し側の指定にかかわらず CARGO_NET_OFFLINE=true で流す。
+# shellcheck disable=SC2016 # 展開は写しの中で行う
+printf '#!/usr/bin/env bash\nprintf %%s "${CARGO_NET_OFFLINE-unset}" >"%s"\nexit 1\n' "${work}/offline" \
+  >"${ws}/scripts/public-api-check.sh"
+CARGO_NET_OFFLINE=false record_as offline
+if [ "$(cat "${work}/offline")" = true ]; then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: the extraction runs with cargo offline" 0
+# 書き込みの途中の失敗は、ファイルの大きさの上限（ulimit -f）で 3 本目を書けなくして起こす。
+cat >"${ws}/scripts/public-api-check.sh" <<'STUB'
+#!/usr/bin/env bash
+ulimit -S -f unlimited
+exec python3 -I - "$2" <<'PY'
+import json
+import sys
+
+names = [c + "." + k for k in ("production", "all-features") for c in ("core", "contract", "exec", "upper")]
+for i, name in enumerate(names):
+    with open("%s/fandhe_silicon_%s.json" % (sys.argv[1], name), "w") as f:
+        json.dump({"format_version": 1, "external_crates": {}, "pad": "x" * (300000 if i == 2 else 1)}, f)
+PY
+STUB
+git -C "${ws}" add -A
+git -C "${ws}" commit -q -m case
+mkdir "${rec}/partial-empty"
+for out in partial-new partial-empty; do
+  rc=0
+  (ulimit -S -f 128 && exec "${BASH}" "${ws}/scripts/publish-check.sh" api-record "${rec}/${out}") >"${OUT_F}" 2>&1 || rc=$?
+  expect "api-record: a write fails (${out})" 2 "cannot write the record"
+done
+restore
+if [ ! -e "${rec}/partial-new" ] && [ -d "${rec}/partial-empty" ] && [ -z "$(ls -A "${rec}/partial-empty")" ]; then rc=0; else rc=1; fi
+: >"${OUT_F}"
+expect "api-record: partial files are removed" 0
 # 記録にも、text・tag と同じ前提を当てる（呼び出し側の git の変数・追跡外を隠す設定・index の印）。
 printf 'x\n' >"${ws}/crates/core/src/new.rs"
 rc=0
@@ -664,6 +716,9 @@ for other in "${rec}/old" "${rec}/old/." "${rec}/old/" "${rec}/new/../old" "${re
   run_tool api-diff "${rec}/old" "${other}"
   expect "api-diff: the same directory (${other#"${rec}/"})" 2 "the same directory" '!total: '
 done
+# 大文字小文字を区別しないファイルシステムでは同じ実体、区別するファイルシステムでは無いディレクトリになる。
+run_tool api-diff "${rec}/old" "${rec}/OLD"
+expect "api-diff: a case variant of the directory" 2 '!total: '
 cp -R "${rec}/old" "${rec}/copy"
 run_tool api-diff "${rec}/old" "${rec}/copy"
 expect "api-diff: a copy of the record" 0 "ok: no public API differences"
