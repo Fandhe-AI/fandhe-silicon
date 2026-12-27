@@ -28,8 +28,9 @@ use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractErr
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CacheKey, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps,
-    ConstantBinding, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
-    PipelineInput, SubmitToken, ThreadgroupMemory,
+    ComputePipelineOptions, ConstantBinding, DispatchOptions, DispatchTimestampWrites, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
+    ThreadgroupMemory,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -700,6 +701,72 @@ impl CommandQueue for Counted {
         );
         self.result(())
     }
+
+    fn dispatch_with_options(
+        &self,
+        _: &mut CommandEncoder,
+        _: &PipelineHandle,
+        _: &[Binding<'_>],
+        _: &[ConstantBinding<'_>],
+        dims: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_with_options");
+        self.args
+            .borrow_mut()
+            .extend(option_args(dims, threads, options));
+        self.result(())
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        _: &mut CommandEncoder,
+        _: &PipelineHandle,
+        _: &[Binding<'_>],
+        _: &[ConstantBinding<'_>],
+        _: &[OperandSpec<'_>],
+        dims: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_checked_with_options");
+        self.args
+            .borrow_mut()
+            .extend(option_args(dims, threads, options));
+        self.result(())
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        _: &mut CommandEncoder,
+        _: &CheckedBindings<'_>,
+        dims: [u32; 3],
+        threads: [u32; 3],
+        _: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("dispatch_prechecked_with_options");
+        self.args
+            .borrow_mut()
+            .extend(option_args(dims, threads, options));
+        self.result(())
+    }
+}
+
+/// 指定を受ける dispatch の引数の写し。書き先の組の識別子と添字は、指定があるときだけ並ぶ。
+fn option_args(dims: [u32; 3], threads: [u32; 3], options: &DispatchOptions<'_>) -> Vec<u64> {
+    let mut args: Vec<u64> = dims.into_iter().chain(threads).map(u64::from).collect();
+    if let Some(writes) = &options.timestamp_writes {
+        args.push(writes.query_set.__backend_id());
+        args.extend(
+            [writes.beginning_index, writes.end_index]
+                .map(|index| index.map_or(u64::MAX, u64::from)),
+        );
+    }
+    args
 }
 
 impl ComputeOps for Counted {
@@ -785,6 +852,36 @@ impl ComputeOps for Counted {
             .borrow_mut()
             .extend([requirements.len() as u64, max_dynamic_bytes]);
         self.result(PipelineHandle::__backend_new(57, 11))
+    }
+
+    fn create_pipeline_with_options(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_options");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            u64::from(options.zero_initialize_workgroup_memory()),
+        ]);
+        self.result(PipelineHandle::__backend_new(58, 11))
+    }
+
+    fn create_pipeline_checked_with_options(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_with_options");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            declared.len() as u64,
+            u64::from(options.zero_initialize_workgroup_memory()),
+        ]);
+        self.result(PipelineHandle::__backend_new(59, 11))
     }
 
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
@@ -1706,6 +1803,16 @@ fn query_set() -> QuerySetHandle {
     QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4)
 }
 
+/// 組の添字 2・3 に時刻を書く指定。
+pub fn timed(query_set: &QuerySetHandle) -> DispatchOptions<'_> {
+    let mut writes = DispatchTimestampWrites::new(query_set);
+    writes.beginning_index = Some(2);
+    writes.end_index = Some(3);
+    let mut options = DispatchOptions::new();
+    options.timestamp_writes = Some(writes);
+    options
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -1769,6 +1876,27 @@ pub fn port_failable() -> Vec<Failable> {
             d.compute()
                 .unwrap()
                 .create_pipeline_with_group_memory(input(), &layout(), &[], 65_536)
+                .map(drop)
+        }),
+        ("create_pipeline_with_options", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_options(
+                    input(),
+                    &layout(),
+                    &ComputePipelineOptions::new(true),
+                )
+                .map(drop)
+        }),
+        ("create_pipeline_checked_with_options", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_checked_with_options(
+                    input(),
+                    &layout(),
+                    &[],
+                    &ComputePipelineOptions::new(false),
+                )
                 .map(drop)
         }),
         ("compile_diagnostics", |d| {
@@ -2396,6 +2524,45 @@ fn base_failable() -> Vec<Failable> {
                 [1, 1, 1],
                 &[],
                 &LaunchAttributes::new().with_cluster_size([2, 1, 1]),
+            )
+        }),
+        ("dispatch_with_options", |d| {
+            let set = query_set();
+            d.queue().dispatch_with_options(
+                &mut encoder(),
+                &pipeline(),
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &timed(&set),
+            )
+        }),
+        ("dispatch_checked_with_options", |d| {
+            let set = query_set();
+            d.queue().dispatch_checked_with_options(
+                &mut encoder(),
+                &pipeline(),
+                &[],
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &timed(&set),
+            )
+        }),
+        ("dispatch_prechecked_with_options", |d| {
+            let (pipeline, set) = (pipeline(), query_set());
+            let checked = empty_checked(&pipeline);
+            d.queue().dispatch_prechecked_with_options(
+                &mut encoder(),
+                &checked,
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &timed(&set),
             )
         }),
     ];

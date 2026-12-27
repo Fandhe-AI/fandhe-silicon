@@ -7,8 +7,9 @@
 use super::ValidationLayer;
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::execution::{
-    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming,
-    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, DispatchOptions,
+    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
+    ThreadgroupMemory,
 };
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
@@ -475,6 +476,87 @@ impl CommandQueue for ValidationLayer {
                 attributes,
             )
         })
+    }
+
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.checked("dispatch_with_options", storage_items(bindings), |d| {
+            d.queue().dispatch_with_options(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+                options,
+            )
+        })
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.checked(
+            "dispatch_checked_with_options",
+            storage_items(bindings),
+            |d| {
+                d.queue().dispatch_checked_with_options(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    declared,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    options,
+                )
+            },
+        )
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.checked(
+            "dispatch_prechecked_with_options",
+            storage_items(checked.bindings()),
+            |d| {
+                d.queue().dispatch_prechecked_with_options(
+                    encoder,
+                    checked,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    options,
+                )
+            },
+        )
     }
 }
 
