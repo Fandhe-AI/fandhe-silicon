@@ -120,7 +120,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（15 本）
+`crates/core/tests/device_trace_ops.rs`（16 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -139,6 +139,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `residency_operations_are_written_with_their_numbers` | 常駐の操作と、集合を付ける投入の行の全文 |
 | `an_encoder_label_is_written_without_its_text` | `queue.set_encoder_label` の行の全文（名前は書かない） |
 | `a_thread_grid_and_the_maximum_are_written_under_their_own_names` | `queue.dispatch_threads_ex`・`compute.pipeline_max_threads` の行の全文 |
+| `options_are_written_only_when_they_are_given` | 指定を受ける dispatch と作成の行の全文（時刻の欄は指定したときだけ） |
 
 `scoped_device.rs` の `mod tests`（1 本）が、記録なしで欄を組み立てないことを確かめる。
 

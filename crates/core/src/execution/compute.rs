@@ -13,7 +13,9 @@ use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use crate::error::ContractError;
-use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
+use crate::execution::{
+    CacheKey, ComputePipelineOptions, OperandSpec, PipelineInput, validate_declared_operands,
+};
 use crate::memory::BufferHandle;
 use crate::pipeline_build::PipelineBuild;
 use crate::pipeline_cache::{CreationReport, PipelineCreationOptions};
@@ -582,6 +584,56 @@ pub trait ComputeOps {
     ) -> Result<PipelineHandle, ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "create_pipeline_with_group_memory",
+        })
+    }
+
+    /// 中身を決める指定を渡してパイプラインを作る。ほかの引数は `create_pipeline` と同じ。
+    ///
+    /// 既定の本体は、指定の値に依らず、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_with_options" }` を返す。`create_pipeline` へは渡さない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     BindingLayout, ComputeOps, ComputePipelineOptions, PipelineHandle, PipelineInput,
+    /// };
+    /// fn filled(ops: &dyn ComputeOps, input: PipelineInput<'_>, layout: &BindingLayout)
+    ///     -> Result<PipelineHandle, ContractError> {
+    ///     ops.create_pipeline_with_options(input, layout, &ComputePipelineOptions::new(true))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    fn create_pipeline_with_options(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_pipeline_with_options",
+        })
+    }
+
+    /// 中身を決める指定を渡した `create_pipeline_checked`。ほかの引数は `create_pipeline_checked` と同じ。
+    ///
+    /// 既定の本体は、指定の値に依らず、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_checked_with_options" }` を返す。宣言も照らさない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    fn create_pipeline_checked_with_options(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _declared: &[OperandSpec<'_>],
+        _options: &ComputePipelineOptions,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_pipeline_checked_with_options",
         })
     }
 

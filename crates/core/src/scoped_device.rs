@@ -19,8 +19,9 @@ use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::error_scope::{ErrorFilter, ErrorRouter};
 use crate::execution::{
-    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming,
-    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, DispatchOptions,
+    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
+    ThreadgroupMemory,
 };
 use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
@@ -224,6 +225,24 @@ fn attribute_fields(attributes: &LaunchAttributes) -> Fields {
     }
     if attributes.is_cooperative() {
         fields.push(("cooperative", 1));
+    }
+    fields
+}
+
+/// dispatch に添えた指定の欄。指定された値だけを書く。
+fn option_fields(options: &DispatchOptions<'_>) -> Fields {
+    let mut fields = Fields::new();
+    if let Some(writes) = &options.timestamp_writes {
+        fields.push(("query_set", writes.query_set.__backend_id()));
+        let indices = [
+            ("beginning_index", writes.beginning_index),
+            ("end_index", writes.end_index),
+        ];
+        fields.extend(
+            indices
+                .into_iter()
+                .filter_map(|(name, index)| Some((name, u64::from(index?)))),
+        );
     }
     fields
 }
@@ -1053,6 +1072,130 @@ impl CommandQueue for ScopedDevice {
                     threads_per_threadgroup,
                     threadgroup_memory,
                     attributes,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields.extend(option_fields(options));
+            fields
+        });
+        self.run(
+            "queue.dispatch_with_options",
+            fields,
+            |d| {
+                d.queue().dispatch_with_options(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    options,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
+            fields.extend(group_fields(
+                consts,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields.push(("declared", declared.len() as u64));
+            fields.extend(option_fields(options));
+            fields
+        });
+        self.run(
+            "queue.dispatch_checked_with_options",
+            fields,
+            |d| {
+                d.queue().dispatch_checked_with_options(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    declared,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    options,
+                )
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = dispatch_fields(
+                encoder,
+                checked.pipeline(),
+                checked.bindings(),
+                dispatch_dims,
+            );
+            fields.extend(group_fields(
+                checked.constants(),
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ));
+            fields.extend(option_fields(options));
+            fields
+        });
+        self.run(
+            "queue.dispatch_prechecked_with_options",
+            fields,
+            |d| {
+                d.queue().dispatch_prechecked_with_options(
+                    encoder,
+                    checked,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    options,
                 )
             },
             |_| Vec::new(),

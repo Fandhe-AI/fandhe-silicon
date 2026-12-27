@@ -13,15 +13,17 @@ use fandhe_silicon_core::device_trace::__backend_begin_trace;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::UncapturedErrorNotify;
 use fandhe_silicon_core::execution::{
-    Binding, BindingLayout, CommandEncoder, ConstantBinding, DType, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, PipelineInput, ThreadgroupMemory,
+    Binding, BindingLayout, CommandEncoder, ComputePipelineOptions, ConstantBinding, DType,
+    DispatchOptions, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput,
+    ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, ResidencyPriority};
+use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
 };
 
-use scoped_device::{Counted, Ports, failable, others, port_failable};
+use scoped_device::{Counted, Ports, failable, others, port_failable, timed};
 
 /// `Result` を返さない操作のうち、行を書くもの。
 const RECORDED_OTHERS: [&str; 11] = [
@@ -394,6 +396,103 @@ fn a_thread_grid_and_the_maximum_are_written_under_their_own_names() {
             "queue.dispatch_threads_ex ok encoder=42 pipeline=51 x=1001 y=3 z=5 \
             constants=0 threads_x=8 threads_y=2 threads_z=1 threadgroup_memory=0",
             "compute.pipeline_max_threads ok pipeline=51",
+        ]
+    );
+}
+
+#[test]
+fn options_are_written_only_when_they_are_given() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let mut encoder = CommandEncoder::__backend_new(42, None);
+    let pipeline = PipelineHandle::__backend_new(51, 1);
+    let set = QuerySetHandle::__backend_new(1, 71, 1, QueryType::Timestamp, 4);
+    let mut end_only = timed(&set);
+    end_only.timestamp_writes.as_mut().unwrap().beginning_index = None;
+    for options in [DispatchOptions::new(), timed(&set), end_only] {
+        device
+            .queue()
+            .dispatch_with_options(
+                &mut encoder,
+                &pipeline,
+                &[],
+                &[],
+                [2, 3, 5],
+                [8, 2, 1],
+                &[],
+                &options,
+            )
+            .unwrap();
+    }
+    device
+        .queue()
+        .dispatch_checked_with_options(
+            &mut encoder,
+            &pipeline,
+            &[],
+            &[],
+            &[],
+            [2, 3, 5],
+            [8, 2, 1],
+            &[],
+            &timed(&set),
+        )
+        .unwrap();
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "secret",
+        entry_point: "main",
+    };
+    let layout = BindingLayout::new(vec![4]);
+    let options = ComputePipelineOptions::new(true);
+    drop(compute.create_pipeline_with_options(input(), &layout, &options));
+    let options = ComputePipelineOptions::new(false);
+    drop(compute.create_pipeline_checked_with_options(input(), &layout, &[], &options));
+    let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::STORAGE);
+    let bindings = [Binding::new(4, &buffer, 16)];
+    let consts = [ConstantBinding::new(9, b"key.")];
+    let declared = [4, 9].map(|slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[1],
+        stride: &[1],
+        alignment: 0,
+    });
+    let queue = device.queue();
+    let Ok(checked) = queue.check_bindings(&pipeline, &bindings, &consts, &declared) else {
+        panic!("the set passes the checks");
+    };
+    queue
+        .dispatch_prechecked_with_options(
+            &mut encoder,
+            &checked,
+            [2, 3, 5],
+            [8, 2, 1],
+            &[ThreadgroupMemory::new(0, 16)],
+            &timed(&set),
+        )
+        .unwrap();
+    let head = "ok encoder=42 pipeline=51 x=2 y=3 z=5 \
+                constants=0 threads_x=8 threads_y=2 threads_z=1 threadgroup_memory=0";
+    let both = "query_set=71 beginning_index=2 end_index=3";
+    assert_eq!(
+        recording.take(),
+        [
+            format!("queue.dispatch_with_options {head}"),
+            format!("queue.dispatch_with_options {head} {both}"),
+            format!("queue.dispatch_with_options {head} query_set=71 end_index=3"),
+            format!("queue.dispatch_checked_with_options {head} declared=0 {both}"),
+            "compute.create_pipeline_with_options ok slots=1 zero_initialize_workgroup_memory=1 id=58".to_string(),
+            "compute.create_pipeline_checked_with_options ok slots=1 declared=0 \
+                zero_initialize_workgroup_memory=0 id=59"
+                .to_string(),
+            "queue.check_bindings ok pipeline=51 slot=4 buffer=21 offset=16 constants=1 declared=2"
+                .to_string(),
+            format!(
+                "queue.dispatch_prechecked_with_options ok encoder=42 pipeline=51 x=2 y=3 z=5 \
+                slot=4 buffer=21 offset=16 constants=1 threads_x=8 threads_y=2 threads_z=1 \
+                threadgroup_memory=1 {both}"
+            ),
         ]
     );
 }

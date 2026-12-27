@@ -15,7 +15,7 @@ use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
 use fandhe_silicon_core::execution::{
-    Binding, CheckedBindings, CommandEncoder, DType, OperandSpec, PipelineHandle,
+    Binding, CheckedBindings, CommandEncoder, DType, DispatchOptions, OperandSpec, PipelineHandle,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
@@ -174,7 +174,7 @@ fn copy_buffer_to_buffer_checks_the_source_then_the_destination() {
     assert_eq!(count(&ops, "copy_buffer_to_buffer"), 2);
 }
 
-/// 束縛を受ける 8 つの操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作り、
+/// 束縛を受ける 11 の操作を、束縛の並びを変えて呼ぶ。`dispatch_prechecked` の組は層を通さずに作り、
 /// `dispatch_indirect_ex` の引数のバッファは層が用途を知らないものを渡す。
 fn dispatch_all(
     layer: &ValidationLayer,
@@ -197,7 +197,46 @@ fn dispatch_all(
     let Ok(checked) = checked else {
         panic!("the set passes the checks");
     };
+    let options = DispatchOptions::new();
     vec![
+        (
+            "dispatch_with_options",
+            queue.dispatch_with_options(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &options,
+            ),
+        ),
+        (
+            "dispatch_checked_with_options",
+            queue.dispatch_checked_with_options(
+                &mut encoder(),
+                &pipeline(),
+                bindings,
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &options,
+            ),
+        ),
+        (
+            "dispatch_prechecked_with_options",
+            queue.dispatch_prechecked_with_options(
+                &mut encoder(),
+                &checked,
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+                &options,
+            ),
+        ),
         (
             "check_bindings",
             queue
@@ -817,6 +856,9 @@ fn every_checked_operation_is_listed_once() {
         "check_bindings",
         "dispatch_prechecked",
         "dispatch_with_attributes",
+        "dispatch_with_options",
+        "dispatch_checked_with_options",
+        "dispatch_prechecked_with_options",
         "resolve_query_set",
     ];
     #[cfg(feature = "native-blocking-wait")]
@@ -844,11 +886,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 22);
+        assert_eq!(actual.len(), 25);
     }
     assert_eq!(
         actual.len(),
-        12 + usize::from(cfg!(feature = "native-blocking-wait"))
+        15 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );

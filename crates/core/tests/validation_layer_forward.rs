@@ -11,14 +11,15 @@ use fandhe_silicon_core::error::ContractError;
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, ConstantBinding, DType, OperandSpec, PipelineHandle,
+    Binding, CheckedBindings, CommandEncoder, ConstantBinding, DType, DispatchOptions, OperandSpec,
+    PipelineHandle,
 };
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::memory::BufferUsage;
-use fandhe_silicon_core::query_set::QuerySetHandle;
+use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
-use scoped_device::{CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others};
+use scoped_device::{CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others, timed};
 
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
@@ -423,6 +424,68 @@ fn a_thread_grid_passes_through_the_layer_unchanged() {
     assert_eq!(*args.borrow(), [1001, 3, 5, 7, 11, 13]);
 }
 
+/// dispatch に添えた指定は、3 つの口のどれでも、層を通しても変わらずに中へ届く。
+#[test]
+fn dispatch_options_pass_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let queue = device.queue();
+    let mut encoder = CommandEncoder::__backend_new(1, None);
+    let pipeline = PipelineHandle::__backend_new(3, 9);
+    let Ok(checked) = CheckedBindings::__backend_check(&pipeline, &[], &[], &[], |_| Ok(8), 8)
+    else {
+        panic!("the set passes the checks");
+    };
+    let set = QuerySetHandle::__backend_new(1, 71, 1, QueryType::Timestamp, 4);
+    let (dims, threads) = ([2, 3, 5], [7, 11, 13]);
+    for (options, tail) in [
+        (timed(&set), &[71, 2, 3][..]),
+        (DispatchOptions::new(), &[]),
+    ] {
+        queue
+            .dispatch_with_options(
+                &mut encoder,
+                &pipeline,
+                &[],
+                &[],
+                dims,
+                threads,
+                &[],
+                &options,
+            )
+            .unwrap();
+        queue
+            .dispatch_checked_with_options(
+                &mut encoder,
+                &pipeline,
+                &[],
+                &[],
+                &[],
+                dims,
+                threads,
+                &[],
+                &options,
+            )
+            .unwrap();
+        queue
+            .dispatch_prechecked_with_options(&mut encoder, &checked, dims, threads, &[], &options)
+            .unwrap();
+        assert_eq!(
+            ops.take(),
+            [
+                "dispatch_with_options",
+                "dispatch_checked_with_options",
+                "dispatch_prechecked_with_options"
+            ]
+        );
+        assert_eq!(
+            args.take(),
+            [&[2, 3, 5, 7, 11, 13], tail].concat().repeat(3)
+        );
+    }
+}
+
 /// 束縛の組の番号・組・動的なオフセットは、値も順も変わらずに中へ届く。
 #[cfg(feature = "graphics")]
 #[test]
@@ -495,7 +558,7 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 21] = [
+    const OTHER_PORTS: [&str; 23] = [
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
@@ -505,6 +568,8 @@ fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
         "create_cache",
         "pipeline_cache_data",
         "create_pipeline_with_group_memory",
+        "create_pipeline_with_options",
+        "create_pipeline_checked_with_options",
         "compile_diagnostics",
         "begin_create_pipeline",
         "pipeline_compile_info",

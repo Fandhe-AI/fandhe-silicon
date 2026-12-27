@@ -13,25 +13,28 @@ use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedErrorNotify};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, ConstantBinding, DType, OperandSpec, PipelineHandle, PipelineInput,
+    Binding, BindingLayout, CheckedBindings, CommandEncoder, ComputePipelineOptions,
+    ConstantBinding, DType, DispatchOptions, OperandSpec, PipelineHandle, PipelineInput,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, HeldMemory};
+use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
 use scoped_device::{
     CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others, port_failable, port_others,
+    timed,
 };
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    75 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    80 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    47 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    52 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -443,6 +446,82 @@ fn a_thread_grid_passes_through_the_wrapper_unchanged() {
     assert_eq!(*args.borrow(), [1001, 3, 5, 7, 11, 13]);
 }
 
+/// dispatch に添えた指定と作成の指定は、包みを通しても変わらずに中へ届く。
+#[test]
+fn options_pass_through_the_wrapper_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = __backend_scoped(Box::new(inner));
+    let queue = device.queue();
+    let mut encoder = CommandEncoder::__backend_new(1, None);
+    let pipeline = PipelineHandle::__backend_new(3, 9);
+    let Ok(checked) = CheckedBindings::__backend_check(&pipeline, &[], &[], &[], |_| Ok(8), 8)
+    else {
+        panic!("the set passes the checks");
+    };
+    let set = QuerySetHandle::__backend_new(1, 71, 1, QueryType::Timestamp, 4);
+    let (dims, threads) = ([2, 3, 5], [7, 11, 13]);
+    for (options, tail) in [
+        (timed(&set), &[71, 2, 3][..]),
+        (DispatchOptions::new(), &[]),
+    ] {
+        queue
+            .dispatch_with_options(
+                &mut encoder,
+                &pipeline,
+                &[],
+                &[],
+                dims,
+                threads,
+                &[],
+                &options,
+            )
+            .unwrap();
+        queue
+            .dispatch_checked_with_options(
+                &mut encoder,
+                &pipeline,
+                &[],
+                &[],
+                &[],
+                dims,
+                threads,
+                &[],
+                &options,
+            )
+            .unwrap();
+        queue
+            .dispatch_prechecked_with_options(&mut encoder, &checked, dims, threads, &[], &options)
+            .unwrap();
+        assert_eq!(
+            ops.take(),
+            [
+                "dispatch_with_options",
+                "dispatch_checked_with_options",
+                "dispatch_prechecked_with_options"
+            ]
+        );
+        assert_eq!(
+            args.take(),
+            [&[2, 3, 5, 7, 11, 13], tail].concat().repeat(3)
+        );
+    }
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "s",
+        entry_point: "main",
+    };
+    let layout = BindingLayout::new(vec![4]);
+    for filled in [true, false] {
+        let options = ComputePipelineOptions::new(filled);
+        let made = compute.create_pipeline_with_options(input(), &layout, &options);
+        assert_eq!(made.unwrap().__backend_id(), 58);
+        let made = compute.create_pipeline_checked_with_options(input(), &layout, &[], &options);
+        assert_eq!(made.unwrap().__backend_id(), 59);
+        assert_eq!(args.take(), [1, u64::from(filled), 1, 0, u64::from(filled)]);
+    }
+}
+
 // DEV-174
 #[test]
 fn a_failed_call_is_copied_into_the_matching_scope() {
@@ -647,7 +726,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    27 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    30 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

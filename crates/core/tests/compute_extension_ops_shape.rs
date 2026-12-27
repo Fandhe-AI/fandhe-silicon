@@ -11,7 +11,8 @@ use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
-    BindingLayout, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
+    BindingLayout, ComputeOps, ComputePipelineOptions, PipelineHandle, PipelineInput,
+    ThreadgroupMemory,
 };
 
 /// 必須の 4 つだけを実装し、決めた値を返して呼ばれた回数を数える。
@@ -285,4 +286,34 @@ fn each_e0046_example_lacks_exactly_one_required_method() {
         }
     }
     assert_eq!(lacking, required);
+}
+
+/// 指定を受ける 2 つの作成の既定の本体は、指定の値に依らず断り、`create_pipeline` を呼ばない。
+#[test]
+fn creation_options_are_refused_without_creating_a_pipeline() {
+    let ops = RequiredOnly::new(ComputeExtensionValues::new(), Err(unsupported()));
+    let d: &dyn ComputeOps = &ops;
+    let input = || PipelineInput::Msl {
+        source: "",
+        entry_point: "main",
+    };
+    let layout = BindingLayout::new(vec![0]);
+    for options in [true, false].map(ComputePipelineOptions::new) {
+        for (op, result) in [
+            (
+                "create_pipeline_with_options",
+                d.create_pipeline_with_options(input(), &layout, &options),
+            ),
+            (
+                "create_pipeline_checked_with_options",
+                d.create_pipeline_checked_with_options(input(), &layout, &[], &options),
+            ),
+        ] {
+            assert_eq!(
+                result.err(),
+                Some(ContractError::UnsupportedExtensionDefault { op })
+            );
+        }
+    }
+    assert_eq!((ops.creates.get(), ops.queries.get()), (0, 0));
 }

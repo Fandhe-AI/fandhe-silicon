@@ -10,7 +10,8 @@ use fandhe_silicon_core::device::{Device, as_custom};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
 use fandhe_silicon_core::execution::{
-    BindingLayout, CudaCOptions, MslFloatFunctions, MslMathMode, PipelineInput,
+    BindingLayout, ComputePipelineOptions, CudaCOptions, MslFloatFunctions, MslMathMode,
+    PipelineInput,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::memory::BufferUsage;
@@ -248,7 +249,7 @@ fn without_the_strict_flag_nothing_changes() {
 #[test]
 fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
     type Create = fn(&dyn Device, PipelineInput<'_>) -> Result<(), ContractError>;
-    let rows: [(&'static str, Create); 7] = [
+    let rows: [(&'static str, Create); 9] = [
         ("create_pipeline", |d, i| {
             let ops = d.compute().unwrap();
             ops.create_pipeline(i, &BindingLayout::new(vec![0]))
@@ -274,6 +275,18 @@ fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
             let ops = d.compute().unwrap();
             let options = PipelineCreationOptions::new();
             ops.create_pipeline_reported(i, &BindingLayout::new(vec![0]), &options)
+                .map(drop)
+        }),
+        ("create_pipeline_with_options", |d, i| {
+            let ops = d.compute().unwrap();
+            let options = ComputePipelineOptions::new(false);
+            ops.create_pipeline_with_options(i, &BindingLayout::new(vec![0]), &options)
+                .map(drop)
+        }),
+        ("create_pipeline_checked_with_options", |d, i| {
+            let ops = d.compute().unwrap();
+            let options = ComputePipelineOptions::new(true);
+            ops.create_pipeline_checked_with_options(i, &BindingLayout::new(vec![0]), &[], &options)
                 .map(drop)
         }),
         ("compile_diagnostics", |d, i| {

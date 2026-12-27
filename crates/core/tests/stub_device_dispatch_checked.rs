@@ -10,7 +10,10 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{Binding, CommandQueue, DType, OperandSpec, PipelineHandle};
+use fandhe_silicon_core::execution::{
+    Binding, BindingLayout, CommandQueue, ComputePipelineOptions, DType, DispatchOptions,
+    OperandSpec, PipelineHandle, PipelineInput,
+};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
 
@@ -193,4 +196,67 @@ fn compute_threads_operations_are_refused() {
             })
         );
     }
+}
+
+/// 指定を受ける 5 つの操作は、試験用の device でも既定の本体の返し（TASK-2040）。
+#[test]
+fn operations_with_options_are_refused() {
+    for backend in BACKENDS {
+        let d = device_for(backend);
+        let compute = d.compute().expect("compute");
+        let input = || PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let layout = BindingLayout::new(vec![0]);
+        for options in [true, false].map(ComputePipelineOptions::new) {
+            assert_refused(
+                "create_pipeline_with_options",
+                compute
+                    .create_pipeline_with_options(input(), &layout, &options)
+                    .map(drop),
+            );
+            assert_refused(
+                "create_pipeline_checked_with_options",
+                compute
+                    .create_pipeline_checked_with_options(input(), &layout, &[], &options)
+                    .map(drop),
+            );
+        }
+        let q = d.queue();
+        let pipeline = PipelineHandle::__backend_new(1, 1);
+        let checked = q.check_bindings(&pipeline, &[], &[], &[]).expect("checked");
+        let (encoder, options) = (&mut q.create_encoder(), DispatchOptions::new());
+        let one = [1, 1, 1];
+        assert_refused(
+            "dispatch_with_options",
+            q.dispatch_with_options(encoder, &pipeline, &[], &[], one, one, &[], &options),
+        );
+        assert_refused(
+            "dispatch_checked_with_options",
+            q.dispatch_checked_with_options(
+                encoder,
+                &pipeline,
+                &[],
+                &[],
+                &[],
+                one,
+                one,
+                &[],
+                &options,
+            ),
+        );
+        assert_refused(
+            "dispatch_prechecked_with_options",
+            q.dispatch_prechecked_with_options(encoder, &checked, one, one, &[], &options),
+        );
+    }
+}
+
+#[track_caller]
+fn assert_refused(op: &'static str, result: Result<(), ContractError>) {
+    assert_eq!(
+        result,
+        Err(ContractError::UnsupportedExtensionDefault { op })
+    );
 }
