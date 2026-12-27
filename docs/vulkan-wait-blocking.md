@@ -220,8 +220,9 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 | 待ちの失敗の印の付いた投入がある | 未完了が無ければ `Lost`。印の残る間は同じ | 残りを待った後に、番号の最も小さい失敗の値 |
 
 - 対象が無いときも、保留の解放と登録済みの通知先の駆動を 1 回行う。ほかの操作が先に回収した投入の通知先はここで呼ばれる
-- 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` が握り、印と印の間では放す。試験用の門の見張りのスレッドは、この錠を取らない
-- 印ごとの確かめと待ちは `poll_ex`・`wait_blocking` をそのまま呼ぶ。通知先・時刻の記録・解決先を確かめた印は、その 2 つと同じ点で付く
+- 投入済みの表の錠は、1 つの印の待ちの間は `wait_blocking` と同じく握り、印と印の間では放す。試験用の門の見張りのスレッドは、この錠を取らない
+- 印ごとの確かめと待ちは、値・通知先の駆動・時刻の記録が `poll_ex`・`wait_blocking` と同じ
+- 解決を含む投入でも、`poll_device`・`wait_device` は解決先を確かめた状態にしない。`wait_device` が `Ok` を返した後も、その投入の印で `poll`・`poll_ex` の `Complete` か `wait_blocking` の `Ok` を受けるまで、解決先は拒まれる。回収の済んだ投入でも、後から呼べば確かめた状態になる（試験は `tests/backend_vulkan_query_set.rs` の `device_wide_calls_leave_the_destination_unconfirmed`。`#[ignore]`）
 
 | 試験（`crates/contract/src/backend_vulkan.rs`） | `#[ignore]` |
 | ---- | ----------- |

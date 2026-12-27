@@ -9,7 +9,9 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError, DeviceLostReason};
+use fandhe_silicon_core::error::{
+    CompletionState, CompletionStateEx, ContractError, DeviceLostReason,
+};
 use fandhe_silicon_core::execution::{
     CommandEncoder, QUERY_SET_MAX_QUERIES, QUERY_SIZE, SubmitToken,
 };
@@ -299,6 +301,63 @@ fn an_unconfirmed_destination_is_rejected_until_confirmed() {
         assert_eq!(d.memory().upload(&buffer, 0, &[0; 16]), Ok(()));
         assert!(d.memory().download_blocking(&buffer, 0, 16).is_ok());
         d.memory().free(buffer);
+        sets(d).destroy(set);
+    });
+}
+
+/// `poll_device`・`wait_device` が完了を返しても、解決先は確かめた状態にならない。その投入の印の `poll`・`poll_ex`・
+/// `wait_blocking` の後は、回収の済んだ投入でも通る。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn device_wide_calls_leave_the_destination_unconfirmed() {
+    within(|| {
+        let device = new_device(Profile::ComputeOnly);
+        let d = device.as_ref();
+        let memory = d.memory();
+        let Some(set) = create_or_none(d, 2) else {
+            return;
+        };
+        for call in 0..3 {
+            let buffer = resolve_buffer(d, 2 * QUERY_SIZE);
+            let token = submit_write_two_and_resolve(d, &set, 2, &buffer);
+
+            let is_refused = |d: &dyn Device| {
+                let mut encoder = d.queue().create_encoder();
+                assert_eq!(
+                    d.memory()
+                        .clear_buffer(&mut encoder, &buffer, 0, QUERY_SIZE),
+                    Ok(())
+                );
+                is_invalid(d.queue().submit(encoder, &[]))
+                    && is_invalid(d.memory().upload(&buffer, 0, &[0; 8]))
+                    && is_invalid(d.memory().download_blocking(&buffer, 0, 8))
+            };
+            match call {
+                0 => {
+                    let start = Instant::now();
+                    while d.poll_device() == CompletionStateEx::Pending {
+                        assert!(start.elapsed() < Duration::from_secs(10), "not complete");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                1 => assert_eq!(d.wait_device(None), Ok(())),
+                _ => assert_eq!(d.wait_device(Some(Duration::from_secs(10))), Ok(())),
+            }
+            assert!(is_refused(d), "call {call}");
+            // 回収の済んだ後に呼び直しても同じ。
+            assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+            assert_eq!(d.wait_device(None), Ok(()));
+            assert!(is_refused(d), "call {call}, after the reclaim");
+
+            match call {
+                0 => assert_eq!(d.queue().poll(token), CompletionState::Complete),
+                1 => assert_eq!(d.queue().poll_ex(token), CompletionStateEx::Complete),
+                _ => assert_eq!(d.queue().wait_blocking(token, None), Ok(())),
+            }
+            let read = memory.download_blocking(&buffer, 0, 8);
+            assert!(read.is_ok(), "call {call}: {read:?}");
+            memory.free(buffer);
+        }
         sets(d).destroy(set);
     });
 }
