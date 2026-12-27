@@ -35067,7 +35067,7 @@ mod wgsl_input_device_tests {
         assert_eq!(state_of(&d), before);
     }
 
-    /// 要求を受ける 2 つの作る操作は、能力の不足を `Wgsl` の検証より先に返す。
+    /// `create_pipeline_with_requirements` と `create_pipeline_checked_with_requirements` は、能力の不足を `Wgsl` の検証より先に返す。
     /// `slots` の重複が能力より先に返ることは `create_pipeline_with_requirements` だけで照らす。
     #[test]
     #[ignore = "requires a CUDA device"]
