@@ -17,6 +17,9 @@
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
 //! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
+//! `download_async` は、バッファを使う投入が終わるのを待たずに戻り、終わったと確かめた後の呼び出しの中で内容を渡す。
+//! 待つ間のバッファへの `upload`・投入・描画先からの写しの記録は拒む（TASK-331 のポインタ。説明は
+//! `docs/vulkan-download-async.md`）。
 //! `pending_release_count` は解放を保留しているバッファと描画先の数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
 //! `docs/vulkan-fault-gate.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
@@ -73,6 +76,7 @@ mod format_query;
 mod graphics;
 mod physical_features;
 mod query;
+mod readback;
 #[cfg(feature = "graphics")]
 mod render_encoder;
 #[cfg(feature = "graphics")]
@@ -1415,6 +1419,7 @@ impl RawBuffer {
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
         // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで最後に使った
         // 投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていないバッファだけ。
+        // `download_async` の配達は、最後に使った投入までの全部の完了を確かめた後に、写し元として読むためだけに呼ぶ。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
 }
@@ -1516,6 +1521,8 @@ struct BufferEntry {
 /// device が持つバッファの表と再利用の一覧と解放の保留。ハンドルの id から `BufferEntry` を引く。
 #[derive(Default)]
 struct Buffers {
+    /// 配達を待つ `download_async` の読み戻し。書き込みと投入の拒否が同じ錠の中で読む。
+    reads: Vec<readback::PendingRead>,
     next_id: u64,
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
@@ -3608,6 +3615,14 @@ impl Drop for VulkanDevice {
         if let Some(payload) = run_callbacks(remaining, || self.current_generation()) {
             discard_panic(payload);
         }
+        // 残る読み戻しは、バッファを解放する前に 1 回ずつ呼ぶ。
+        let reads = self.finish_readbacks(
+            settled,
+            lost_in_wait || self.loss_seen.load(Ordering::Acquire),
+        );
+        if let Some(payload) = readback::run_deliveries(reads, || self.current_generation()) {
+            discard_panic(payload);
+        }
         let state = self
             .submit
             .get_mut()
@@ -4257,6 +4272,16 @@ impl Device for VulkanDevice {
     fn compute(&self) -> Option<&dyn ComputeOps> {
         Some(self)
     }
+    /// 配達を待つ `download_async` は、投入の完了を待たずに `DeviceLost` で 1 回ずつ呼んでから、`Drop` と同じに解放する。
+    /// callback の最初の panic は、解放の後に再送出する。
+    fn destroy(self: Box<Self>) {
+        let reads = self.lose_readbacks();
+        let first_panic = readback::run_deliveries(reads, || self.current_generation());
+        drop(self);
+        if let Some(payload) = first_panic {
+            resume_unwind(payload);
+        }
+    }
     /// 生成の門の値から決まる、`create_pipeline` が受け付ける種類。
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
         compute::accepted_inputs(compute::PIPELINE_CREATION_ENABLED)
@@ -4555,6 +4580,7 @@ impl MemoryOps for VulkanDevice {
         let buffers = &mut *guard;
         let entry = self.entry_mut(&mut buffers.map, dst)?;
         buffers.resolves.check_host_access(dst.__backend_id())?;
+        readback::check_not_waiting(&buffers.reads, [dst.__backend_id()])?;
         let last = entry.last_submission;
         let (start, end) = host_access_range(
             "upload",
@@ -4598,20 +4624,26 @@ impl MemoryOps for VulkanDevice {
         Ok(entry.raw.bytes_mut()[start..end].to_vec())
     }
 
+    /// 読み出しを `callback` に 1 回だけ渡す。待たずに戻り、失敗も `callback` に渡す。feature `native-blocking-wait` の
+    /// 有無で変わらない。
+    ///
+    /// 呼んだ時点の拒否（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途 `DOWNLOAD`・範囲・結果の領域の
+    /// 確保の失敗）と、長さ 0 と、バッファを使う投入の終わりを全部確かめられる読み戻しは、この呼び出しの中で呼ぶ。ほかは
+    /// 登録して戻り、後の `submit`・`submit_many`・`poll`・`poll_ex`・`allocate`・`on_complete`・`wait_blocking` の中で、
+    /// その呼び出しのスレッドが呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず
+    /// `BackendFailure`、ロストなら `DeviceLost` を渡す。
     fn download_async(
         &self,
-        _src: &BufferHandle,
-        _src_offset: u64,
-        _byte_len: u64,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
-        let result = self
-            .check_not_lost()
-            .and(Err(unsupported("download_async")));
-        callback(result);
+        self.read_back(src, src_offset, byte_len, callback);
     }
 
     /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外す。
+    /// そのバッファの `download_async` の待ちは取り消し、この呼び出しの中で `InvalidArgument` で 1 回ずつ呼ぶ（内容は渡さない）。
     /// 項目の行き先（`release_to`）は `Pool`。`destroy_buffer` は `Native` にして同じ保留の列へ積み、
     /// 回収の点（`retire` ではなく `release_entry`）が行き先で振り分ける。
     /// コピー・クリアで最後に使った投入が終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
@@ -4619,16 +4651,23 @@ impl MemoryOps for VulkanDevice {
     /// の中で、その投入が終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
     /// native の資源を解放する。
     fn free(&self, buffer: BufferHandle) {
-        let mut buffers = self.lock();
-        let Some(entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
-            return;
+        let cancelled = {
+            let mut buffers = self.lock();
+            let Some(entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
+                return;
+            };
+            self.counts.record_freed();
+            let cancelled = readback::take_cancelled(&mut buffers.reads, buffer.__backend_id());
+            match plan_release(entry.last_submission, |sequence| {
+                self.submission_unfinished(sequence)
+            }) {
+                ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+                ReleaseStep::Now => self.retire(&mut buffers, entry),
+            }
+            cancelled
         };
-        self.counts.record_freed();
-        match plan_release(entry.last_submission, |sequence| {
-            self.submission_unfinished(sequence)
-        }) {
-            ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
-            ReleaseStep::Now => self.retire(&mut buffers, entry),
+        if let Some(payload) = readback::run_cancelled(cancelled) {
+            resume_unwind(payload);
         }
     }
 
@@ -4752,17 +4791,24 @@ impl VulkanDevice {
     /// 別 device・表に無い識別子・世代違いのハンドルは何もしない。最後に使った投入が終わっていなければ待たず拒まず、
     /// `free` と同じ保留の列に積み、既存の回収の点で手放す（TASK-337）。
     fn destroy_buffer(&self, buffer: BufferHandle) {
-        let mut buffers = self.lock();
-        let Some(mut entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
-            return;
+        let cancelled = {
+            let mut buffers = self.lock();
+            let Some(mut entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
+                return;
+            };
+            self.counts.record_freed();
+            let cancelled = readback::take_cancelled(&mut buffers.reads, buffer.__backend_id());
+            entry.release_to = ReleaseTo::Native;
+            match plan_release(entry.last_submission, |sequence| {
+                self.submission_unfinished(sequence)
+            }) {
+                ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+                ReleaseStep::Now => self.release_entry(&mut buffers, entry),
+            }
+            cancelled
         };
-        self.counts.record_freed();
-        entry.release_to = ReleaseTo::Native;
-        match plan_release(entry.last_submission, |sequence| {
-            self.submission_unfinished(sequence)
-        }) {
-            ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
-            ReleaseStep::Now => self.release_entry(&mut buffers, entry),
+        if let Some(payload) = readback::run_cancelled(cancelled) {
+            resume_unwind(payload);
         }
     }
 
@@ -4807,6 +4853,9 @@ impl VulkanDevice {
         if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
             keep_first_panic(&mut first_panic, payload);
         }
+        if let Some(payload) = self.drive_readbacks() {
+            keep_first_panic(&mut first_panic, payload);
+        }
         first_panic
     }
 
@@ -4832,13 +4881,17 @@ impl VulkanDevice {
         OnReturn(|| self.drive_callbacks_catching())
     }
 
-    /// 世代の古い登録を全部外し、錠を放してから `Lost` で呼ぶ。
+    /// 世代の古い登録を全部外し、錠を放してから `Lost` で呼ぶ。世代の古い読み戻しにも `DeviceLost` を渡す。
     fn sweep_stale_callbacks(&self) -> Option<PanicPayload> {
-        drive_locked(
+        let mut first_panic = drive_locked(
             &self.submit,
             |state| take_stale(&mut state.registrations, self.current_generation()),
             || self.current_generation(),
-        )
+        );
+        if let Some(payload) = self.drive_readbacks() {
+            keep_first_panic(&mut first_panic, payload);
+        }
+        first_panic
     }
 
     /// 作った時にロストしておらず、戻る時にロストしていれば、世代の古い登録に `Lost` を渡す印。
@@ -5412,6 +5465,14 @@ impl VulkanDevice {
             },
             generation,
         )?;
+        readback::check_not_waiting(
+            &buffers.reads,
+            groups
+                .iter()
+                .flatten()
+                .flat_map(TransferRecord::buffers)
+                .map(|buffer| buffer.buffer_id),
+        )?;
         query::check_recorded_query_sets(
             groups
                 .iter()
@@ -5961,6 +6022,10 @@ impl VulkanDevice {
         // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
         let mut first_panic = self.settle_catching();
         if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
+            keep_first_panic(&mut first_panic, payload);
+        }
+        // 答えの後に終わった投入を待つ読み戻しも、この呼び出しの中で配達する。
+        if let Some(payload) = self.drive_readbacks() {
             keep_first_panic(&mut first_panic, payload);
         }
         if let Some(payload) = first_panic {

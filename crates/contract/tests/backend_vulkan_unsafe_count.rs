@@ -52,6 +52,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/readback.rs",
+        source: include_str!("../src/backend_vulkan/readback.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/render_encoder.rs",
         source: include_str!("../src/backend_vulkan/render_encoder.rs"),
         expected: UnsafeCounts::ZERO,
