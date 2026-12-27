@@ -286,6 +286,7 @@ impl Drop for CommandEncoder {
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。
 /// 既定の本体を持つメソッドは、背後実装が上書きしなければ次のように振る舞う:
 /// `dispatch_indirect_ex` は `UnsupportedExtensionDefault` を返し、
+/// `set_encoder_label` は `UnsupportedExtensionDefault` を返し、
 /// `poll_ex` は `poll` の 4 値を写し、`submit_ex`・`submit_exportable` は `submit` に委ね、`dispatch_checked` は引数の宣言を照らしてから `dispatch_ex` に委ね、
 /// `check_bindings` は同じ照らしを通った組を返し、`dispatch_prechecked` はその組を照らさずに `dispatch_ex` に委ね、`gpu_timing` は `Unavailable`。
 /// `submit_many`・`submit_with_residency_sets`・`max_buffer_bytes` は既定の本体を持たず、背後実装が必ず実装する。
@@ -540,6 +541,23 @@ pub trait CommandQueue {
     ) -> Result<(), ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "dispatch_indirect_ex",
+        })
+    }
+
+    /// 記録先に名前を付ける。何も記録しない。
+    ///
+    /// 既定の本体は引数を読まない。提供する背後実装だけが上書きする。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体は常に `UnsupportedExtensionDefault { op: "set_encoder_label" }` を返す。
+    fn set_encoder_label(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _label: &str,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "set_encoder_label",
         })
     }
 

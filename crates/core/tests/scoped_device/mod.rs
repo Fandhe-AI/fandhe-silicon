@@ -546,6 +546,18 @@ impl CommandQueue for Counted {
         GpuTiming::Reclaimed
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.op("set_encoder_label");
+        let mut args = self.args.borrow_mut();
+        args.push(encoder.__backend_id());
+        args.extend(label.bytes().map(u64::from));
+        self.result(())
+    }
+
     fn dispatch_ex(
         &self,
         _: &mut CommandEncoder,
@@ -2307,6 +2319,9 @@ fn base_failable() -> Vec<Failable> {
                 [1, 1, 1],
                 &[],
             )
+        }),
+        ("set_encoder_label", |d| {
+            d.queue().set_encoder_label(&mut encoder(), "secret pass")
         }),
         ("dispatch_checked", |d| {
             d.queue().dispatch_checked(

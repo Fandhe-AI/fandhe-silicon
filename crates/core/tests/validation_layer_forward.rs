@@ -316,6 +316,18 @@ fn an_indirect_dispatch_passes_through_the_layer_unchanged() {
     assert_eq!(*args.borrow(), [99, 20, 7, 11, 13]);
 }
 
+/// 記録先と名前は、層を通しても変わらずに中へ届く。
+#[test]
+fn an_encoder_label_passes_through_the_layer_unchanged() {
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let mut encoder = CommandEncoder::__backend_new(77, None);
+    assert_eq!(device.queue().set_encoder_label(&mut encoder, "ab"), Ok(()));
+    assert_eq!(*ops.borrow(), ["set_encoder_label"]);
+    assert_eq!(*args.borrow(), [77, 97, 98]);
+}
+
 /// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
 #[test]
 fn a_checked_set_passes_through_the_layer_unchanged() {
