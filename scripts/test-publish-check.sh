@@ -393,6 +393,22 @@ expect "collect: words and shapes in file names" 1 "finding: kind=words file=(na
 printf 'example-host\n' >"${ws}/crates/core/src/example-host.rs"
 std
 expect "collect: a name with a finding is not printed" 1 "finding: kind=words file=(withheld-" "words=2" '!example-host'
+# 名前の当たりが多くても、行番号の欄の上限に関わらず全部の名前を伏せる（語・IPv4・UUID の形）。
+for value in example-host "192.0.2.$((9))" "123e4567-e89b-12d3-a456-$((426614174000))"; do
+  mkdir -p "${ws}/docs/contract/many" "${ws}/docs/contract/${value}-dir"
+  for n in $(seq 10 34); do
+    printf '%s\n' "${value}" >"${ws}/docs/contract/many/${value}-${n}.md"
+    printf 'example-host\n' >"${ws}/docs/contract/${value}-dir/${n}.md"
+  done
+  std
+  kind=words
+  [ "${value}" = example-host ] || kind=shapes
+  expect "collect: more names with a finding than the line list holds (${kind} ${value%%-*})" 1 \
+    "finding: kind=${kind} file=(names) count=50 " "file=(withheld-" "!${value}"
+done
+printf 'x\n' >"${ws}/docs/contract/"$'a\nb.md'
+std
+expect "collect: a name with a newline" 2 "newline"
 for flag in assume-unchanged skip-worktree; do
   git -C "${ws}" update-index "--${flag}" README.md
   printf 'changed\n' >"${ws}/README.md"

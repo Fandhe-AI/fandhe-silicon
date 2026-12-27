@@ -46,6 +46,7 @@ scripts/publish-check.sh text --words <語の一覧> [--spec <private spec の�
 - index に `assume-unchanged`・`skip-worktree` の付いたファイルがある
 - 照らすファイルがシンボリックリンクを通る、または `docs/contract/`・spec の `04-behavior/` にディレクトリへのリンクがある
 - 照らすファイルか spec の文書が UTF-8 でない、または NUL を含む
+- git の追跡するファイルか照らすファイルの名前に改行がある
 
 種類:
 

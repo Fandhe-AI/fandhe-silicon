@@ -13,7 +13,7 @@
 #     `Cargo.toml`・`Cargo.lock` を、`Cargo.toml.orig` は crate の `Cargo.toml` を見る。
 #     `.cargo_vcs_info.json`（コミットのハッシュとリポジトリの中のパスだけ）は見ない。
 #     隠しファイル・隠しディレクトリも見る。照らすファイルの名前（根からの相対パス）も照らす。
-#   2 にする入力: シンボリックリンクを通るファイル・NUL を含むファイル・UTF-8 でないファイル。
+#   2 にする入力: シンボリックリンクを通るファイル・NUL を含むファイル・UTF-8 でないファイル・名前に改行のあるファイル。
 #   作業ツリーに変更か追跡外のファイル、index の assume-unchanged・skip-worktree があれば 2（照らしたものと、コミットの中身が食い違うため。submodule の差は見ない）。
 #   種類:
 #     words    語の一覧の語（固定の文字列。大文字小文字を区別する）。一覧の書式と置き場の決まりは
@@ -146,6 +146,8 @@ def collect(root, packages):
     _, flags, _ = run(["git", "ls-files", "-v", "-z"], root, "git ls-files")
     need(all(x.startswith("H ") for x in flags.split("\0") if x),
         "the index hides changes (assume-unchanged, skip-worktree or an unmerged entry)")
+    # 名前の改行は、`cargo package --list` の 1 行 1 件と、名前の一覧の行番号を崩す。
+    need("\n" not in flags, "a tracked file has a newline in its name")
     _, meta, _ = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--offline"],
                       root, "cargo metadata")
     dirs = {}
@@ -178,6 +180,8 @@ def collect(root, packages):
     if os.path.exists(os.path.join(root, "CHANGELOG.md")):
         files.append("CHANGELOG.md")
     files = list(dict.fromkeys(os.path.normpath(f) for f in files))
+    # 追跡していない (ignore された) 文書も集まるので、集めた名前も確かめる。
+    need(not any("\n" in f for f in files), "a file to check has a newline in its name")
     # リンクは、コミットに入る中身（行き先のパス）と読む中身が食い違う。
     real = os.path.realpath(root)
     for f in files:
@@ -346,6 +350,24 @@ def scan_spec(spec, texts):
     return hits
 
 
+def fold_names(found, base):
+    """名前の当たりを、`(names)` の行番号を持つ種類ごとの 1 件にまとめる。
+
+    base 番目より後の入力は、名前を 1 件だけ書いたファイル。`scan` の行番号の欄は件数の上限で切れるので、
+    行番号でなく「何番目の入力か」で名前を決める。base 番目は名前の一覧の全体（行番号をそのまま使う）。
+    """
+    hits = []
+    names = {}
+    for kind, i, n, lines in found:
+        if i < base:
+            hits.append((kind, i, n, lines))
+            continue
+        entry = names.setdefault(kind, [0, []])
+        entry[0] += n
+        entry[1] += lines if i == base else [i - base]
+    return hits + [(kind, base, n, lines) for kind, (n, lines) in names.items()]
+
+
 class Once(argparse.Action):
     """同じ指定の 2 回目は誤用にする（後勝ちで 1 つ目の語の一覧が黙って外れないように）。"""
 
@@ -366,15 +388,19 @@ def main():
     texts = [read_text(os.path.join(root, f), "a file to check") for f in files]
     paths = [os.path.join(root, f) for f in files]
     spec = os.path.abspath(os.path.join(root, "docs", "spec") if args.spec is None else args.spec)
-    # ファイルの名前も公開されるので、1 行 1 件の一覧にして中身と同じ判定にかける。
+    # ファイルの名前も公開されるので、中身と同じ判定にかける。IPv6 とホームのパスは 1 行 1 件の一覧で見る。
     names = "".join(f + "\n" for f in files)
     with tempfile.TemporaryDirectory() as tmp:
-        listing = os.path.join(tmp, "names")
-        with open(listing, "w", encoding="utf-8") as f:
-            f.write(names)
-        hits = scan_words(root, bash, os.path.abspath(args.words), paths + [listing])
-        hits += scan_shapes(texts + [names])
-        hits += scan_secrets(root, bash, paths + [listing])
+        # 語・形・秘密情報の型は、名前を 1 件ずつの入力で照らす。len(files) 番目は空にして位置を空ける（`fold_names`）。
+        inputs = list(paths)
+        for no, name in enumerate([""] + [f + "\n" for f in files]):
+            inputs.append(os.path.join(tmp, "name-%d" % no))
+            with open(inputs[-1], "w", encoding="utf-8") as f:
+                f.write(name)
+        found = scan_words(root, bash, os.path.abspath(args.words), inputs)
+        found += scan_secrets(root, bash, inputs)
+    found += scan_shapes(texts + [names])
+    hits = fold_names(found, len(files))
     hits += scan_spec(spec, texts)
     _, commit, _ = run(["git", "rev-parse", "HEAD"], root, "git rev-parse")
     counts = collections.Counter()
