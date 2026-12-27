@@ -68,7 +68,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/memory_placement.rs` | 記述子の値・組の検査・鍵の文字列と並び |
 | `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
-| `crates/contract/src/backend_gl/device.rs` の `every_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
+| `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
 | 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA・Metal の返し（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
