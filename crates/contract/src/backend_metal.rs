@@ -62,6 +62,7 @@
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
+//! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
@@ -23943,7 +23944,8 @@ mod imp {
         in_flight: InFlightUses,
         /// 確保のときに受けた用途。読み書きの用途の検査はこの値で判定する。
         usage: BufferUsage,
-        /// 確保のときに `newBufferWithLength_options` へ渡した長さ（`allocate` が受けた `byte_len`）。
+        /// 確保のときに Metal の確保 API へ渡した長さ（`allocate`・`allocate_transient` が受けた `byte_len`）。
+        /// API は `newBufferWithLength_options` で、領域に置いた一時資源は `newBufferWithLength_options_offset`。
         /// 再利用の一覧は同じ長さの項目だけを返すので、再利用しても値は変わらない。
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
@@ -26447,6 +26449,7 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
@@ -27784,11 +27787,11 @@ mod imp {
         validate_allocation_size(byte_len, max_buffer_bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。`upload` とゼロ化が共有する。
+    /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。呼び出し元は `upload` だけ。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。
-    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を、
-    /// ゼロ化は表から外して所有している項目を渡す。共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
+    /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を渡す。
+    /// 共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
     fn write_range(
         entry: &mut BufferEntry,
         offset: u64,
@@ -27797,7 +27800,7 @@ mod imp {
         write_buffer_bytes(&entry.buffer, offset, bytes)
     }
 
-    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range` と、投入の完了の後の CPU の解決が共有する。
+    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range`・`zero_buffer` と、投入の完了の後の CPU の解決が共有する。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。非公開。
     fn write_buffer_bytes(
