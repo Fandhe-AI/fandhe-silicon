@@ -53,6 +53,7 @@ cmd_text() {
 import argparse
 import bisect
 import collections
+import functools
 import glob
 import ipaddress
 import itertools
@@ -75,6 +76,8 @@ SPEC_MATCH_LEN = 60
 # 長さ SPEC_MATCH_LEN の一致は、対象の側で STEP 字おきに取った PIECE 字の並びを必ず 1 つ含む。
 PIECE = 30
 STEP = SPEC_MATCH_LEN - PIECE + 1
+# 子のスクリプトに 1 回で渡す入力の数。全部を 1 回で渡すと、引数の長さの上限（ARG_MAX）を超えて起動できないことがある。
+BATCH = 200
 
 # IPv6 を探す並び。この中の部分列を 1 つずつ `is_ipv6_at` で決める。
 ADDR_RUN_RE = re.compile(r"[0-9A-Fa-f:.]+")
@@ -209,6 +212,13 @@ def read_text(path, what):
         raise Misuse(what + " is unreadable")
     except UnicodeDecodeError:
         raise Misuse(what + " is not UTF-8")
+
+
+def in_batches(scan, paths):
+    """paths を BATCH 件ずつ scan に渡し、返る入力の番号を paths の中の番号に直して集める。"""
+    return [(kind, first + i, n, lines)
+            for first in range(0, len(paths), BATCH)
+            for kind, i, n, lines in scan(paths[first:first + BATCH])]
 
 
 def scan_words(root, bash, words, paths):
@@ -405,8 +415,8 @@ def main():
             inputs.append(os.path.join(tmp, "name-%d" % no))
             with open(inputs[-1], "w", encoding="utf-8") as f:
                 f.write(name)
-        found = scan_words(root, bash, os.path.abspath(args.words), inputs)
-        found += scan_secrets(root, bash, inputs)
+        found = in_batches(functools.partial(scan_words, root, bash, os.path.abspath(args.words)), inputs)
+        found += in_batches(functools.partial(scan_secrets, root, bash), inputs)
     found += scan_shapes(texts + [names])
     hits = fold_names(found, len(files))
     hits += scan_spec(spec, texts)

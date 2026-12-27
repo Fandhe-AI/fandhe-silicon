@@ -433,6 +433,19 @@ for value in example-host "192.0.2.$((9))" "123e4567-e89b-12d3-a456-$((426614174
   expect "collect: more names with a finding than the line list holds (${kind} ${value%%-*})" 1 \
     "finding: kind=${kind} file=(names) count=50 " "file=(withheld-" "!${value}"
 done
+# 子のスクリプトへは分けて渡す。2 回目より後に渡る中身と名前の当たりも、同じファイルを指す。
+mkdir -p "${ws}/docs/contract/bulk"
+for n in $(seq 1000 1249); do
+  printf 'x\n' >"${ws}/docs/contract/bulk/${n}.md"
+done
+printf 'x\nexample-host\n' >"${ws}/docs/contract/bulk/1240.md"
+printf 'x\nx\n%s\n' "${token}" >"${ws}/docs/contract/bulk/1245.md"
+printf 'x\n' >"${ws}/docs/contract/bulk/1249-example-host.md"
+std
+expect "collect: findings past the first batch of inputs" 1 \
+  "finding: kind=words file=docs/contract/bulk/1240.md count=1 lines=2" \
+  "finding: kind=secrets file=docs/contract/bulk/1245.md count=1 lines=3" \
+  "finding: kind=words file=(names) count=1 " "words=2 shapes=0 secrets=1 spec=0" '!example-host' "!${token}"
 printf 'x\n' >"${ws}/docs/contract/"$'a\nb.md'
 std
 expect "collect: a name with a newline" 2 "newline"
