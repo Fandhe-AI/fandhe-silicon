@@ -222,6 +222,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/device-descriptor.md` | device の記述子（TASK-1422）の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5） |
 | `docs/memory-placement.md` | バッファの置き場の口（TASK-1814）の所在と、本リポの現状の事実・値と記述子・能力の鍵・試験 |
 | `docs/memory-residency.md` | メモリの常駐の口（TASK-1826）の所在と、本リポの現状の事実・鍵・記述子の欄・操作・試験 |
+| `docs/debug-labels.md` | 記録先の名前（TASK-1918）の所在と、本リポの現状の事実・操作・包む型の転送・鍵・試験・確かめ方 |
 | `docs/texture-format-types.md` | テクスチャの形式の型（TASK-1312）の所在と、本リポの現状の事実・現状の形（2/6）・CI への組み込み（3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・既存の 2 型からの変換（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 2f36d3d） |
 | `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371） |
 | `docs/texture-descriptor-check.md` | テクスチャの作成の記述子の検査の所在と、本リポの現状の事実・現状の振る舞い（1/6）・形式と次元の組・mip の段数（2/6）・一時的な描画先・マルチサンプル・view_formats（3/6）・操作の時点の用途と view の形式（4/6）・対応するテスト・項目ごとの受理と拒否の入力の試験（5/6）・確かめ方・完了の条件の確かめ（6/6）・作成の能力の検査（7/10）・描画先の鍵・形式の用途・view_formats（8/10）・作成の能力の検査の項目ごとの試験（9/10）・完了の条件の確かめ（10/10）・段の表（TASK-1942） |
@@ -576,7 +577,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-query-set.md` | Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/vulkan-render-encoder.md` | Vulkan の背後実装の描画の記録先の作成（TASK-872）の所在と、照らす順と返す値・作る記録先・記録先の破棄・使う操作・device に触らない試験・device の要る試験・完了の条件の確かめ（6/6）・描画の記録と完了の条件の確かめ（TASK-873） |
 | `docs/vulkan-render-submit.md` | Vulkan の背後実装の描画の投入（TASK-874）の所在と、`submit_render` の照らす順と返す値・描画先の手放し・記述子セットの使い回し・完了の条件の確かめ |
-| `docs/vulkan-target-copy.md` | Vulkan の背後実装の描画先からバッファへの写し（TASK-603）の所在と、本リポの現状の事実・照らす順・投入の時の動き・描画先の中身 |
+| `docs/vulkan-target-copy.md` | Vulkan の背後実装の描画先からバッファへの写し（TASK-603）の所在と、本リポの現状の事実・照らす順・投入の時の動き・描画先の中身・device の要る試験 |
 | `docs/vulkan-texture-format-query.md` | Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6） |
 | `docs/vulkan-texture-format-query-16-32-bit.md` | 16 ビット系 15 形式の行（TASK-1323 の 1/4）・16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）・完了の条件の確かめ（TASK-1323 の 4/4）・32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）・32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）・32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1324 の 4/6）・完了の条件の確かめ（TASK-1324 の 6/6） |
 | `docs/vulkan-texture-format-query-compressed.md` | BC 系 14 形式の行と機能の有効化（TASK-1326 の 1/4）・BC 系 14 鍵の値の試験（TASK-1326 の 2/4）・完了の条件の確かめ（BC 系）・ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）・ASTC の Hdr 14 鍵の行と機能の有効化（TASK-1327 の 3/6）・ETC2・EAC・ASTC の値の試験（TASK-1327 の 4/6）・完了の条件の確かめ（ETC2・EAC・ASTC） |
@@ -595,6 +596,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選ぶ関数（TASK-2649）の所在と、返す値・完了の条件の確かめ |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
+| `docs/gl-buffer-create.md` | GL の背後実装がバッファの用途から target と確保の方式を選ぶ関数（TASK-2646）の所在と、返す値 |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |
 | `docs/repo-structure-details.md` | リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引 |

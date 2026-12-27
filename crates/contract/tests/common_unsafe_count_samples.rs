@@ -390,7 +390,12 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 10] = [
+const CUDA_EXTRA: [ExpectedFile; 11] = [
+    ExpectedFile {
+        path: "src/backend_cuda/buffer_memory.rs",
+        source: include_str!("../src/backend_cuda/buffer_memory.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
     ExpectedFile {
         path: "src/backend_cuda/compute_extension.rs",
         source: include_str!("../src/backend_cuda/compute_extension.rs"),
@@ -487,7 +492,7 @@ const METAL_EXTRA: [ExpectedFile; 6] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 21] = [
+const GL_EXTRA: [ExpectedFile; 22] = [
     ExpectedFile {
         path: "src/backend_gl/adapter.rs",
         source: include_str!("../src/backend_gl/adapter.rs"),
@@ -496,6 +501,11 @@ const GL_EXTRA: [ExpectedFile; 21] = [
     ExpectedFile {
         path: "src/backend_gl/binding.rs",
         source: include_str!("../src/backend_gl/binding.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/buffer.rs",
+        source: include_str!("../src/backend_gl/buffer.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

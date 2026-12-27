@@ -1,0 +1,29 @@
+//! デバッグ向けの操作の能力の鍵の定数と一覧（TASK-1918 のポインタ）。
+//!
+//! 鍵は静的な定数（`FeatureId`）で、能力問合せの口（`capability` モジュール）へ渡して使う。
+//! 鍵があることは、その機能を使えることを意味しない。値は問合せの結果で決まる。
+
+use crate::capability::FeatureId;
+
+/// 記録先や資源に付けた名前が、GPU の側の道具から見えるかを問う鍵。
+pub const LABEL_DELIVERY: FeatureId = FeatureId("cap:LABEL_DELIVERY");
+
+/// デバッグ向けの操作の能力の鍵の一覧。長さは 1 で、定数の宣言の順に並ぶ。
+///
+/// 行の無い表を引くと、どの鍵も `UNLISTED_FEATURE_QUERY` を返す。
+///
+/// ```
+/// use fandhe_silicon_core::capability::CapabilityLevel;
+/// use fandhe_silicon_core::capability_table::{
+///     FeatureRow, UNLISTED_FEATURE_QUERY, query_from_table,
+/// };
+/// use fandhe_silicon_core::debug_capability_key::DEBUG_CAPABILITY_KEYS;
+///
+/// static TABLE: [FeatureRow<CapabilityLevel>; 0] = [];
+/// assert_eq!(DEBUG_CAPABILITY_KEYS.len(), 1);
+/// for key in DEBUG_CAPABILITY_KEYS {
+///     let q = query_from_table(&TABLE, *key, |_| panic!("not called"));
+///     assert_eq!(q, UNLISTED_FEATURE_QUERY);
+/// }
+/// ```
+pub const DEBUG_CAPABILITY_KEYS: &[FeatureId] = &[LABEL_DELIVERY];

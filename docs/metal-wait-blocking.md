@@ -127,7 +127,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 失敗が先に回収されている | 値に出ない（`poll_ex(token)` では `RuntimeError`） | 値に出ない |
 
 - 対象が無いときも、登録済みの完了の callback を 1 回駆動する。ほかの操作が先に回収した投入の callback はここで呼ばれる
-- 印ごとの確かめと待ちは `poll_ex`・`wait_blocking` をそのまま呼ぶ。callback・時刻の記録・解決先を確かめた印は、その 2 つと同じ点で付く
+- 印ごとの確かめと待ちは、値・callback の駆動・時刻の記録が `poll_ex`・`wait_blocking` と同じ
+- 解決を含む投入でも、`poll_device`・`wait_device` は解決先を確かめた状態にしない。`wait_device` が `Ok` を返した後も、その投入の印で `poll`・`poll_ex` の `Complete` か `wait_blocking` の `Ok` を受けるまで、解決先は拒まれる。回収の済んだ投入でも、後から呼べば確かめた状態になる（試験は `metal_query_set_device_tests` の `device_wide_calls_leave_the_destination_unconfirmed`。`#[ignore]`）
 
 | 試験 | 置き場 | `#[ignore]` |
 | ---- | ------ | ----------- |

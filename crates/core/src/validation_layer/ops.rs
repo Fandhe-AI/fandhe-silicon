@@ -356,6 +356,14 @@ impl CommandQueue for ValidationLayer {
         })
     }
 
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.queue().set_encoder_label(encoder, label))
+    }
+
     fn max_buffer_bytes(&self) -> u64 {
         self.inner.queue().max_buffer_bytes()
     }
