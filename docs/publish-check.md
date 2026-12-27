@@ -19,7 +19,7 @@ crate を公開する前に流す照合のスクリプト `scripts/publish-check
 | コード | 意味 |
 | ------ | ---- |
 | 0 | 当たりなし |
-| 1 | 当たりあり |
+| 1 | 当たりあり（`tag` は食い違いあり） |
 | 2 | 誤用・前提の不足・読み切れない入力・想定外の失敗（成功扱いにしない。`ok:` と `record:` は出さない） |
 
 ## 出す中身と公開する側の文書を照らす（`text`）
@@ -88,6 +88,34 @@ ANSI の色指定、`%` と 2 桁の 16 進、語の端の下線。
 
 Rust のパスでも、16 進の字と数字だけの区切りが上の表に当たれば当たる（`use a32::{…}` の `a32::` など。`u32::` は 16 進でない字を含むので当たらない）。
 
+## tag と `.crate` を照らす（`tag`）
+
+```bash
+scripts/publish-check.sh tag <.crate のファイル>...
+```
+
+`cargo package` が作った `.crate` ごとに、次の 3 つを確かめる。1 つでも外れれば 1。
+
+| 確かめること | 外れたときの `result=` |
+| ------------ | ---------------------- |
+| `<package の名前>-v<版>` の tag が在る（同じ名前のブランチは数えない。軽量の tag と注釈つきの tag のどちらでもよい） | `tag-missing` |
+| tag の指すコミットが、`.crate` の `.cargo_vcs_info.json` の `git.sha1` と同じ | `commit-differs` |
+| `git.dirty` が立っていない（変更の無い作業ツリーから作った `.crate` には、この欄が無い） | `dirty` |
+
+- 名前と版は、`.crate` の中の根のディレクトリの名前から取る。製品の 4 crate のほかの `.crate` は 2
+- `.cargo_vcs_info.json` の無い `.crate`（git の外で作ったもの）と、コミットを指さない tag は 2
+- index に `assume-unchanged`・`skip-worktree` の付いたファイルがあれば 2。呼び出し側の `GIT_DIR` などは使わず、このリポジトリの tag を見る
+- 見るのは手元のリポジトリの tag だけ。リモートの tag は、先に `git fetch --tags` で取る
+- 渡した `.crate` だけを見る。4 つ渡したかどうかは `record:` の `crates=` で見る
+
+出力の例:
+
+```text
+tag: name=fandhe-silicon-core-v<版> crate_commit=<コミット> tag_commit=<コミット> result=match
+record: crates=4 mismatched=0
+ok: 4 crate(s) match their tag
+```
+
 ## 振る舞いとテストの対応
 
 テストは `make test-publish-check` の行の名前（`scripts/test-publish-check.sh`）。
@@ -105,6 +133,9 @@ Rust のパスでも、16 進の字と数字だけの区切りが上の表に当
 | 種類ごとに分けて数え、値を出さない | `all kinds are counted separately`・各行の値が出ないことの確かめ |
 | 語の一覧・spec・package・文書を読み切れないとき、作業ツリーに変更があるときは 2 | `words file …`・`spec without …`・`changed work tree` などの行 |
 | 照らす間にコミットか作業ツリーが変わったときは 2 | `a commit made during the check`・`a work tree changed during the check` |
+| tag が無い・別のコミットを指す・変更のある作業ツリーから作った `.crate` は 1、そろえば 0 | `tag: no tag`・`tag: all match, lightweight and annotated`・`tag: packaged from …` などの行 |
+| 読めない `.crate`・vcs の情報の無い `.crate`・コミットを指さない tag は 2 | `tag: unusable .crate …`・`tag: the tag points to a tree` などの行 |
+| index の印があれば 2・呼び出し側の git の変数は使わない | `tag: the index hides changes …`・`tag: git variables of the caller are ignored` |
 | 誤用は 2 | `no subcommand`・`text with an unknown option` などの行 |
 
 ## 確かめ方
