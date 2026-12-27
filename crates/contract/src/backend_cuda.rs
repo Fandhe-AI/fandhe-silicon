@@ -21,7 +21,7 @@
 //! 完了を確かめたものだけが、同じ長さ・同じ用途の確保に再利用される（TASK-340 のポインタ）。
 //! 一覧の上限は件数と大きさの合計で、入れられないバッファは解放する。新規の確保は全バイトを 0 にし終えてから返す。
 //! `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積み、投入（`submit`・`submit_many`）が
-//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに最後に使った投入の番号を付け、
+//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに、使った投入の番号を足し、
 //! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・`poll_device`・
 //! `wait_blocking`・`wait_device`（この 2 つは feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
 //! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
@@ -3582,7 +3582,7 @@ struct RecordedQuerySet {
 }
 
 impl TransferRecord {
-    /// この記録が触るバッファを並びの順に返す。投入の時の確かめと、最後に使った投入の更新に使う。
+    /// この記録が触るバッファを並びの順に返す。投入の時の確かめと、使った投入の登録に使う。
     fn buffers(&self) -> Vec<RecordedBuffer> {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
@@ -3620,7 +3620,7 @@ enum RecordedArg {
 struct DispatchRecord {
     pipeline: u64,
     args: Vec<RecordedArg>,
-    /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと最後に使った投入の更新は `args` のバッファと同じに扱う。
+    /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと使った投入の登録は `args` のバッファと同じに扱う。
     unpassed: Vec<(u32, RecordedBuffer)>,
     grid: [u32; 3],
     block: [u32; 3],
@@ -4779,9 +4779,9 @@ struct BufferEntry {
     usage: BufferUsage,
     /// 払い出したときの device の世代。
     generation: u64,
-    /// コピー・クリア・dispatch の束縛で最後に使った、番号を持つ投入の通し番号。無ければ `None`。
+    /// コピー・クリア・dispatch の束縛で使った、番号を持つ投入の通し番号の組。
     /// 一部を積んだ後に失敗した投入は番号を持たず、ここに残らない。
-    last_submission: Option<u64>,
+    uses: InFlightUses,
 }
 
 /// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
@@ -4881,7 +4881,7 @@ struct Buffers {
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<CudaSlice<u8>, CudaEvent>,
-    /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
+    /// 表から外したが、使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
     pending: PendingReleases<Held<BufferEntry>>,
     /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
     resolves: ResolveLedger,
@@ -4922,7 +4922,7 @@ enum ReleaseStep {
     Release,
 }
 
-/// 行き先・最後に使った投入の完了を確かめていないか・解決の転送が残るかから、次の一歩を決める純粋関数。
+/// 行き先・使った投入の完了を確かめていないか・解決の転送が残るかから、次の一歩を決める純粋関数。
 ///
 /// 一覧へ回す項目は投入の完了だけで決まる。ネイティブへ手放す項目は、解決の転送が残る間も列に残す。
 fn release_step(to: ReleaseTo, unfinished: bool, transfer_left: bool) -> ReleaseStep {
@@ -4946,12 +4946,57 @@ struct ResolveInflight {
     stagings: Vec<UploadStaging>,
 }
 
-/// 表から外したが、最後に使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
+/// バッファ 1 本を使った、番号を持つ投入の通し番号の組。使ったことが無ければ空。
 ///
-/// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
+/// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。完了を確かめられていない番号を
+/// 全部覚え、どれか 1 つでも残る間は使用中とする。確かめられた番号は次に使う投入を足すときに外すので、足した後に持つ数は、
+/// `Submissions::is_unfinished` が真の番号の数を超えない。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InFlightUses {
+    sequences: Vec<u64>,
+}
+
+impl From<u64> for InFlightUses {
+    fn from(sequence: u64) -> Self {
+        Self {
+            sequences: vec![sequence],
+        }
+    }
+}
+
+impl InFlightUses {
+    /// 使う投入の番号を足す。先に、完了を確かめられた番号を外す。同じ番号は 1 つだけ持つ。
+    fn add(&mut self, sequence: u64, unfinished: impl Fn(u64) -> bool) {
+        self.sequences.retain(|&used| unfinished(used));
+        if !self.sequences.contains(&sequence) {
+            self.sequences.push(sequence);
+        }
+    }
+
+    /// 使った投入が 1 つでも完了を確かめられていなければ真。
+    fn in_use(&self, unfinished: impl Fn(u64) -> bool) -> bool {
+        self.sequences.iter().any(|&used| unfinished(used))
+    }
+
+    /// 覚えている番号のうち最も新しいもの。
+    ///
+    /// stream は 1 本で投入は積んだ順に終わるので、読み戻しはこの番号を待てば、組の番号を全部待ったことになる。
+    fn newest(&self) -> Option<u64> {
+        self.sequences.iter().copied().max()
+    }
+
+    /// 番号を 1 つも覚えていないか。
+    fn is_empty(&self) -> bool {
+        self.sequences.is_empty()
+    }
+}
+
+/// 表から外したが、使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
+///
+/// 項目は通し番号の組と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
 /// 終わった項目を外して返す（続きは呼び出し側が錠の外で行う）。
 struct PendingReleases<B> {
-    items: Vec<(u64, B)>,
+    items: Vec<(InFlightUses, B)>,
 }
 
 impl<B> Default for PendingReleases<B> {
@@ -4961,26 +5006,34 @@ impl<B> Default for PendingReleases<B> {
 }
 
 impl<B> PendingReleases<B> {
-    /// 通し番号つきで末尾へ積む。
-    fn push(&mut self, sequence: u64, item: B) {
-        self.items.push((sequence, item));
+    /// 使った投入の通し番号（1 つか組）つきで末尾へ積む。
+    fn push(&mut self, uses: impl Into<InFlightUses>, item: B) {
+        self.items.push((uses.into(), item));
     }
 
-    /// `unfinished` が偽の通し番号の項目を積んだ順に外して返す。真の項目は相対の順を保って残す（先頭で止めない）。
+    /// どの通し番号も `unfinished` が偽の項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
     #[cfg(test)]
     fn take_finished(&mut self, unfinished: impl Fn(u64) -> bool) -> Vec<B> {
         self.take_ready(|sequence, _| !unfinished(sequence))
     }
 
-    /// `ready` が真の項目を積んだ順に外して返す。偽の項目は相対の順を保って残す（先頭で止めない）。
+    /// 組の全部の番号で `ready` が真の項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
+    /// 組が空の項目は、払い出さない番号 0 で 1 回だけ尋ねる。
     fn take_ready(&mut self, ready: impl Fn(u64, &B) -> bool) -> Vec<B> {
         let mut taken = Vec::new();
         let mut kept = Vec::new();
-        for (sequence, item) in self.items.drain(..) {
-            if ready(sequence, &item) {
+        for (uses, item) in self.items.drain(..) {
+            let all_ready = if uses.is_empty() {
+                ready(0, &item)
+            } else {
+                uses.sequences
+                    .iter()
+                    .all(|&sequence| ready(sequence, &item))
+            };
+            if all_ready {
                 taken.push(item);
             } else {
-                kept.push((sequence, item));
+                kept.push((uses, item));
             }
         }
         self.items = kept;
@@ -4995,19 +5048,18 @@ impl<B> PendingReleases<B> {
 
 /// 表から外したバッファを、保留に入れるか解放へ回すかを決める。解放へ回すものを返し、保留に入れたら `None`。
 ///
-/// 最後に使った投入が `Some(sequence)` で `unfinished(sequence)` が真のときだけ、保留に入れる。
+/// `uses` のどれかの番号で `unfinished` が真のときだけ、保留に入れる。
 fn hold_or_release<B>(
     item: B,
-    last_submission: Option<u64>,
+    uses: InFlightUses,
     unfinished: impl Fn(u64) -> bool,
     pending: &mut PendingReleases<B>,
 ) -> Option<B> {
-    match last_submission {
-        Some(sequence) if unfinished(sequence) => {
-            pending.push(sequence, item);
-            None
-        }
-        _ => Some(item),
+    if uses.in_use(unfinished) {
+        pending.push(uses, item);
+        None
+    } else {
+        Some(item)
     }
 }
 
@@ -6289,8 +6341,8 @@ impl CudaDevice {
 
     /// 記録先の列を stream に積んでから event を記録し、通し番号を払い出して印を返す。呼ぶ側がバッファの表と投入済みの表の錠を持つ。
     ///
-    /// `jobs` を記録の順に積み、通れば各バッファの最後に使った投入をこの番号にする。積む途中と event の記録の失敗は
-    /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず最後に使った投入を変えない。完了は待たない。
+    /// `jobs` を記録の順に積み、通れば各バッファが使った投入にこの番号を足す。積む途中と event の記録の失敗は
+    /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず使った投入を変えない。完了は待たない。
     /// `fault-injection` のビルドで門を仕込んであれば、event の前に門を積む。積めなければ `BackendFailure`
     /// （`op` は `launch_host_function`。sticky error は `DeviceLost`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
     fn issue_event(
@@ -6325,7 +6377,7 @@ impl CudaDevice {
         })?;
         for id in jobs.iter().flat_map(TransferJob::buffer_ids) {
             if let Some(entry) = map.get_mut(&id) {
-                entry.last_submission = Some(sequence);
+                entry.uses.add(sequence, |used| subs.is_unfinished(used));
             }
         }
         self.commit_timestamps(staged);
@@ -6582,7 +6634,7 @@ impl CudaDevice {
         // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。`args`・件の bytes・`params` はこの呼び出しが戻るまで生き、
         // driver は呼び出しの中で値を写して書かない（定数の要素は共有の借用から作ったポインタ）。束縛のポインタは同じ
         // `submit` の錠の中で解放済みでないと確かめたバッファの先頭に `offset` を足した値で、そのバッファは `issue_event` が
-        // 最後に使った投入をこの投入にするので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
+        // 使った投入にこの投入を足すので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
         // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
         // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
@@ -6688,7 +6740,7 @@ impl CudaDevice {
 
     /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
     ///
-    /// 行き先が一覧の項目は、最後に使った投入の完了を確かめられたとき一覧へ回す。行き先がネイティブの項目は、
+    /// 行き先が一覧の項目は、使った投入の完了を全部確かめられたとき一覧へ回す。行き先がネイティブの項目は、
     /// 解決の転送が残らないときだけ `release_slice` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
@@ -6765,7 +6817,7 @@ impl CudaDevice {
     /// バッファを明示に破棄する内部の入口。ゼロ化も再利用の一覧への回しもせず、ネイティブの資源として手放す。
     ///
     /// 検査は `free` と同じで、別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。
-    /// 最後に使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
+    /// 使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
     /// 既存の回収の点で手放す（TASK-350）。
     fn destroy_buffer(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
@@ -6787,16 +6839,13 @@ impl CudaDevice {
             buffers.resolves.release(buffer.__backend_id());
             let mut subs = self.lock_submissions();
             self.observe_completions(&mut buffers, &mut subs);
-            let unfinished = entry
-                .last_submission
-                .is_some_and(|sequence| subs.is_unfinished(sequence));
+            let unfinished = entry.uses.in_use(|sequence| subs.is_unfinished(sequence));
             let left = transfer_left(&buffers);
             match release_step(ReleaseTo::Native, unfinished, left) {
                 ReleaseStep::Hold => {
-                    // 番号 0 は払い出さないので、投入が無いときは解決の転送が無くなった次の回収の点で手放される。
-                    let sequence = entry.last_submission.unwrap_or(0);
+                    // 投入が無いとき（組が空）は、解決の転送が無くなった次の回収の点で手放される。
                     buffers.pending.push(
-                        sequence,
+                        entry.uses.clone(),
                         Held {
                             entry,
                             to: ReleaseTo::Native,
@@ -6828,7 +6877,7 @@ impl CudaDevice {
 
     /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
     ///
-    /// 保留の通し番号は最後に使った投入（無ければ 0。0 は払い出さないので完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
+    /// 保留の通し番号の組は使った投入（空は完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
     /// 呼ぶ側がバッファの表の錠を持つ。
     fn hold_while_read(
         &self,
@@ -6839,8 +6888,7 @@ impl CudaDevice {
         if !held_by_reader(&entry.slice) {
             return Some(entry);
         }
-        let sequence = entry.last_submission.unwrap_or(0);
-        buffers.pending.push(sequence, Held { entry, to });
+        buffers.pending.push(entry.uses.clone(), Held { entry, to });
         self.held.store(buffers.pending.len(), Ordering::Release);
         None
     }
@@ -7715,7 +7763,7 @@ impl CudaDevice {
         self.check_not_lost()?;
         let started = self.begin_read("download_async", &buffers, src, offset, len)?;
         let id = src.__backend_id();
-        let last = buffers.map.get(&id).and_then(|entry| entry.last_submission);
+        let last = buffers.map.get(&id).and_then(|entry| entry.uses.newest());
         let target = async_wait_target(len, last, |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
@@ -8256,7 +8304,7 @@ impl MemoryOps for CudaDevice {
                 slot,
                 usage,
                 generation,
-                last_submission: None,
+                uses: InFlightUses::default(),
             },
         );
         drop(buffers);
@@ -8397,7 +8445,7 @@ impl MemoryOps for CudaDevice {
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
     ///
-    /// コピー・クリア・dispatch の束縛で最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
+    /// コピー・クリア・dispatch の束縛で使った投入の完了を全部は確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
     /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
@@ -8434,10 +8482,11 @@ impl MemoryOps for CudaDevice {
                 ),
             );
             cancelled_flight = flight;
-            let released = match entry.last_submission {
-                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
-                None => Some(entry),
-                Some(sequence) => {
+            let uses = entry.uses.clone();
+            // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
+            let released = match uses.is_empty() {
+                true => Some(entry),
+                false => {
                     let mut subs = self.lock_submissions();
                     // 表から外したバッファの配達待ちの読み戻しは、同じ錠の中で取り消す。
                     cancelled_waits = subs
@@ -8448,7 +8497,7 @@ impl MemoryOps for CudaDevice {
                             entry,
                             to: ReleaseTo::Pool,
                         },
-                        Some(sequence),
+                        uses,
                         |sequence| subs.is_unfinished(sequence),
                         &mut buffers.pending,
                     );
@@ -17074,17 +17123,18 @@ mod copy_clear_tests {
     fn hold_or_release_holds_only_while_the_last_submission_is_unfinished() {
         let mut pending = PendingReleases::<u32>::default();
         let unfinished = |sequence: u64| sequence == 5;
-        assert_eq!(hold_or_release(1, None, unfinished, &mut pending), Some(1));
+        let never = InFlightUses::default();
+        assert_eq!(hold_or_release(1, never, unfinished, &mut pending), Some(1));
         assert_eq!(pending.len(), 0);
-        assert_eq!(hold_or_release(2, Some(5), unfinished, &mut pending), None);
+        assert_eq!(hold_or_release(2, 5.into(), unfinished, &mut pending), None);
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release(3, Some(6), unfinished, &mut pending),
+            hold_or_release(3, 6.into(), unfinished, &mut pending),
             Some(3)
         );
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release(4, Some(5), |_| false, &mut pending),
+            hold_or_release(4, 5.into(), |_| false, &mut pending),
             Some(4)
         );
         assert_eq!(pending.len(), 1);
@@ -18248,12 +18298,12 @@ mod unconfirmed_release_tests {
         }
         subs.reclaim(|state| *state);
         assert_eq!(
-            hold_or_release('a', Some(1), |s| subs.is_unfinished(s), &mut pending),
+            hold_or_release('a', 1.into(), |s| subs.is_unfinished(s), &mut pending),
             None
         );
         assert_eq!(pending.len(), 1);
         assert_eq!(
-            hold_or_release('b', Some(2), |s| subs.is_unfinished(s), &mut pending),
+            hold_or_release('b', 2.into(), |s| subs.is_unfinished(s), &mut pending),
             Some('b')
         );
         subs.issue(|| Ok(GroupState::Completed)).expect("issue");
@@ -18277,7 +18327,7 @@ mod unconfirmed_release_tests {
             assert_eq!(
                 hold_or_release(
                     item,
-                    Some(sequence),
+                    InFlightUses::from(sequence),
                     |s| subs.is_unfinished(s),
                     &mut pending
                 ),
@@ -18291,6 +18341,86 @@ mod unconfirmed_release_tests {
         assert_eq!(pending.take_finished(|s| subs.is_unfinished(s)), vec!['b']);
         assert_eq!(pending.len(), 1);
         assert!(pending.take_finished(|s| subs.is_unfinished(s)).is_empty());
+    }
+}
+
+/// 使った投入の通し番号の組の、device に触らない試験（TASK-326 のポインタ）。
+#[cfg(test)]
+mod in_flight_uses_tests {
+    use super::*;
+
+    /// どの番号も終わっていないとして足して覚える。
+    fn uses(sequences: &[u64]) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        for &sequence in sequences {
+            uses.add(sequence, |_| true);
+        }
+        uses
+    }
+
+    #[test]
+    fn every_unfinished_submission_is_remembered() {
+        let uses = uses(&[1, 2, 2, 3]);
+        assert_eq!(uses.sequences, [1, 2, 3]);
+        assert_eq!(uses.newest(), Some(3));
+        assert_eq!(InFlightUses::default().newest(), None);
+    }
+
+    /// 途中の番号だけ、または新しい番号だけが終わった間は使用中のままで、全部が終わると空く。
+    #[test]
+    fn it_stays_in_use_until_every_submission_is_finished() {
+        let uses = uses(&[1, 2, 3]);
+        for unfinished in [1, 2, 3] {
+            assert!(uses.in_use(|s| s == unfinished));
+            let mut pending = PendingReleases::<char>::default();
+            assert_eq!(
+                hold_or_release('a', uses.clone(), |s| s == unfinished, &mut pending),
+                None
+            );
+            assert!(pending.take_finished(|s| s == unfinished).is_empty());
+            assert_eq!(pending.take_finished(|_| false), vec!['a']);
+        }
+        assert!(!uses.in_use(|_| false));
+    }
+
+    #[test]
+    fn finished_submissions_are_forgotten_when_one_is_added() {
+        let mut uses = InFlightUses::default();
+        for sequence in 1..=1_000u64 {
+            uses.add(sequence, |s| s + 2 >= sequence);
+            assert!(uses.sequences.len() <= 3);
+        }
+        assert_eq!(uses.sequences, [998, 999, 1_000]);
+    }
+
+    #[test]
+    fn a_release_with_no_submission_is_asked_once() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut pending = PendingReleases::<char>::default();
+        pending.push(InFlightUses::default(), 'a');
+        assert!(
+            pending
+                .take_ready(|s, _| {
+                    asked.borrow_mut().push(s);
+                    false
+                })
+                .is_empty()
+        );
+        assert_eq!(*asked.borrow(), [0]);
+        assert_eq!(pending.take_ready(|_, _| true), vec!['a']);
+    }
+
+    /// 失敗した投入が使ったバッファは、後の投入が完了した後も使用中に数える。
+    #[test]
+    fn a_failed_submission_keeps_the_use_after_later_ones_finish() {
+        let mut subs = Submissions::<GroupState>::new();
+        for state in [GroupState::Failed, GroupState::Completed] {
+            subs.issue(|| Ok(state)).expect("issue");
+        }
+        let used = uses(&[1, 2]);
+        subs.reclaim(|state| *state);
+        assert!(!subs.is_unfinished(2));
+        assert!(used.in_use(|s| subs.is_unfinished(s)));
     }
 }
 
