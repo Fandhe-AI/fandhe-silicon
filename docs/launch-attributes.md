@@ -42,7 +42,7 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 | 背後実装 | `dispatch_with_attributes` | `create_pipeline_with_group_memory` |
 | -------- | -------------------------- | ----------------------------------- |
 | Metal・Vulkan | ロストの照らしの後、属性があれば `Unsupported`、無ければ `dispatch_ex` | ロストの照らしの後、`CapabilityInsufficient` |
-| CUDA | 同上 | 下の節 |
+| CUDA | 下の節 | 下の節 |
 
 ## CUDA の共有メモリの上限
 
@@ -56,6 +56,19 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 
 - 部品は `crates/contract/src/backend_cuda/compute_extension.rs`、device の要る試験は同じ置き場の `compute_extension_device_tests.rs`
 - レジスタを共有メモリへ逃がす指定（`.pragma "enable_smem_spilling"`）はカーネルの本文に書く。本文はキャッシュキーの材料なので、有無でキーが変わる
+
+## CUDA の cluster
+
+| 項目 | 内容 |
+| ---- | ---- |
+| `cap:WORKGROUP_CLUSTER` | compute capability が 9.0 以上なら `S2`（`RuntimeApi`）、低ければ `Unsupported`（`NotSupported`・`RuntimeApi`） |
+| `cap:CLUSTER_LAUNCH_CONTROL` | compute capability が 10.0 以上なら `S2`、低ければ `Unsupported`。命令はカーネルの中身に書き、操作の引数は持たない |
+| device の値 | `cap:WORKGROUP_CLUSTER` が `S2` のとき、`max_cluster_size` は 8、`launch_attribute_kinds` は `ClusterSize` を含む |
+| パイプラインの値 | `max_cluster_size` は `cuOccupancyMaxPotentialClusterSize` の値（8 を超えれば 8）。`cap:WORKGROUP_CLUSTER` が使えない device では `Unsupported` |
+| 照らす順 | ロスト、属性の種類、`dispatch_ex` と同じ照らし、パイプラインの値に照らした cluster の大きさ。どの拒否も記録先を変えない |
+| 投入 | 属性のある記録は `cuLaunchKernelEx`、無い記録は `cuLaunchKernel` で積む。製品の dispatch の門は、属性のある記録にも同じに効く |
+
+命令の下限の出どころは PTX ISA の各命令の節（`barrier.cluster`・`clusterlaunchcontrol`）の対象のアーキテクチャの行。
 
 ## 確かめ方
 
