@@ -14,6 +14,7 @@
 | `test-hooks` | `make test-session-record-check` | `scripts/test-session-record-check.sh` | 回ごとの記録の形の検査の回帰テスト |
 | `test-hooks` | `make test-metal-session` | `scripts/test-metal-session.sh` | Metal の実機の回の手順のスクリプトの回帰テスト |
 | `test-hooks` | `make test-spirv-repro-check` | `scripts/test-spirv-repro-check.sh` | SPIR-V の再現を確かめる道具 `scripts/spirv-repro-check.sh` の回帰テスト（偽のコマンドと合成の入力だけ） |
+| `test-hooks` | `make test-publish-check` | `scripts/test-publish-check.sh` | crate を公開する前に流す照合 `scripts/publish-check.sh` の回帰テスト（合成の workspace と文書だけ。[publish-check](./publish-check.md)） |
 | `verify` | `make verify` | `scripts/verify.sh` | fmt・clippy・workspace の試験。試験の枠の記録から集計の表をジョブのログに出す（[test-frame](./test-frame.md)） |
 | `build-profiles-1`・`build-profiles-2` | `make build-profiles-shard-1`・`make build-profiles-shard-2` | `scripts/build-profiles.sh` | feature の組ごとの build・clippy・test と wasm32 の check、`crates/wasm-abi` の scalar 版・simd128 版の release ビルド（成果物の在りかと wasm の先頭 4 バイトの確かめ）、core の feature なしの clippy・test、core の `test-support` だけの clippy・test |
 | `verify` | `make build-profiles-shard-check` | `scripts/build-profiles-shard-check.sh` | 上の 2 ジョブの分担に漏れ・重複・空が無く `ci.yml` が全部を呼ぶことの検査（偽の cargo。何もビルドしない） |

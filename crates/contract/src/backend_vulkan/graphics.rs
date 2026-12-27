@@ -30,8 +30,8 @@ use super::render_encoder::{DEFAULT_CLEAR_COLOR, EncoderRequest, TargetFacts};
 use super::render_submit::TargetView;
 use super::target_copy::TargetContents;
 use super::{
-    BACKEND, Buffers, MemoryTable, PendingReleases, ReleaseStep, VulkanDevice, plan_release,
-    remove_issued, unsupported,
+    BACKEND, Buffers, InFlightUses, MemoryTable, PendingReleases, ReleaseStep, VulkanDevice,
+    plan_release, remove_issued, unsupported,
 };
 use checked::CheckedTargets;
 
@@ -64,8 +64,8 @@ struct TargetEntry {
     generation: u64,
     /// 記録先の作成が読む、大きさと深度の設定。
     facts: TargetFacts,
-    /// 最後に使った投入の通し番号。使っていなければ `None`。
-    last_submission: Option<u64>,
+    /// 使った投入の通し番号の組。
+    uses: InFlightUses,
     /// 中身があるか。深度の描画先は `None`。
     contents: Option<TargetContents>,
 }
@@ -75,7 +75,7 @@ struct TargetEntry {
 pub(super) struct TargetTable {
     last_id: u64,
     map: BTreeMap<u64, TargetEntry>,
-    /// 表から外したが、最後に使った投入が終わっていない描画先。
+    /// 表から外したが、使った投入が終わっていない描画先。
     pending: PendingReleases<RawTarget>,
 }
 
@@ -109,10 +109,10 @@ impl TargetTable {
         })
     }
 
-    /// 最後に使った投入の通し番号。
+    /// 覚えている番号のうち最も新しいもの。
     #[cfg(test)]
     pub(super) fn last_submission(&self, id: u64) -> Option<u64> {
-        self.map.get(&id)?.last_submission
+        self.map.get(&id)?.uses.newest()
     }
 
     /// 描画先の全体を最後に書いた投入の通し番号。
@@ -121,10 +121,15 @@ impl TargetTable {
         self.map.get(&id)?.contents.as_ref()?.written_by()
     }
 
-    /// 投入が通った後に、描画先へ最後に使った投入の通し番号を付ける。
-    pub(super) fn mark_submitted(&mut self, id: u64, sequence: u64) {
+    /// 投入が通った後に、描画先へ使った投入の通し番号を足す。
+    pub(super) fn mark_submitted(
+        &mut self,
+        id: u64,
+        sequence: u64,
+        unfinished: impl Fn(u64) -> bool,
+    ) {
         if let Some(entry) = self.map.get_mut(&id) {
-            entry.last_submission = Some(sequence);
+            entry.uses.add(sequence, unfinished);
         }
     }
 
@@ -529,7 +534,7 @@ fn create_and_register(
                     raw,
                     generation,
                     facts,
-                    last_submission: None,
+                    uses: InFlightUses::default(),
                     contents,
                 },
             );
@@ -757,7 +762,7 @@ impl VulkanDevice {
             .map(|device| device_calls(&self.native.instance, &self.graphics, device))
     }
 
-    /// 解放を遅らせている描画先のうち、最後に使った投入が終わったものを解放する。バッファの表の錠の中で呼ぶ。
+    /// 解放を遅らせている描画先のうち、使った投入が全部終わったものを解放する。バッファの表の錠の中で呼ぶ。
     pub(super) fn release_finished_targets(
         &self,
         table: &mut TargetTable,
@@ -893,7 +898,7 @@ impl GraphicsOps for VulkanDevice {
 
     /// 描画先を表から外し、view・image・メモリの順に解放する。
     ///
-    /// 最後に使った投入が終わっていなければ待たずに戻り、解放はその投入が終わった後の回収の点（`release_finished` など）で行う。
+    /// 使った投入が 1 つでも終わっていなければ待たずに戻り、解放は全部が終わった後の回収の点（`release_finished` など）で行う。
     /// 別の device の handle と、払い出しの世代と識別子の組が表に無い handle は何もしない。ロストの後も、ロストの前に
     /// 作った描画先を解放する。
     fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
@@ -901,10 +906,8 @@ impl GraphicsOps for VulkanDevice {
         let Some(entry) = take_target(&mut buffers.targets, self.id, &target) else {
             return;
         };
-        match plan_release(entry.last_submission, |sequence| {
-            self.submission_unfinished(sequence)
-        }) {
-            ReleaseStep::After(sequence) => buffers.targets.pending.push(sequence, entry.raw),
+        match plan_release(&entry.uses, |sequence| self.submission_unfinished(sequence)) {
+            ReleaseStep::After => buffers.targets.pending.push(entry.uses, entry.raw),
             ReleaseStep::Now => {
                 if let Some(calls) = self.target_calls() {
                     destroy_raw_target(&calls, entry.raw);
@@ -2028,12 +2031,27 @@ mod tests {
                         height: 1,
                         depth: None,
                     },
-                    last_submission: None,
+                    uses: InFlightUses::default(),
                     contents: None,
                 },
             );
         }
         assert_eq!(buffers.in_use_allocations(), 2);
+    }
+
+    /// 描画先が覚える番号は、次の番号を足すときに終わった番号を外すので、投入の数で増え続けない。
+    #[test]
+    fn a_target_forgets_finished_submissions_when_one_is_added() {
+        let calls = recorder();
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(true)).unwrap();
+        let mut buffers = Buffers::default();
+        create_and_register(&calls, MEMORY, &checked, &mut buffers, 5, |_, _| true).unwrap();
+        for sequence in 1..=100u64 {
+            buffers
+                .targets
+                .mark_submitted(1, sequence, |s| s + 2 >= sequence);
+        }
+        assert_eq!(buffers.targets.map[&1].uses.sequences, [98, 99, 100]);
     }
 
     /// 解放を遅らせた描画先は、投入が終わるまで使用中の確保に数え、終わったものから view・image・メモリの順に解放する。
@@ -2556,7 +2574,7 @@ mod device_tests {
         assert_eq!(probe.take_calls(), expected);
     }
 
-    /// 門で止めた投入を、`target` が最後に使った投入として書き込む。
+    /// 門で止めた投入を、`target` が使った投入として書き込む。
     #[cfg(feature = "fault-injection")]
     fn hold(
         device: &VulkanDevice,
@@ -2570,7 +2588,10 @@ mod device_tests {
         let token = device.submit(device.create_encoder(), &[]).expect("submit");
         let mut buffers = device.lock();
         let entry = buffers.targets.map.get_mut(&target.__backend_id());
-        entry.expect("the target").last_submission = Some(token.sequence);
+        entry
+            .expect("the target")
+            .uses
+            .add(token.sequence, |_| true);
         token
     }
 

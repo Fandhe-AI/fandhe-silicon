@@ -20,7 +20,7 @@ use super::compute::{
     checked_binding_count, classify_pipeline_input, entry_point_name,
 };
 use super::dispatch::{BindingWrite, DispatchTarget};
-use super::{BACKEND, VulkanDevice};
+use super::{BACKEND, InFlightUses, VulkanDevice};
 
 /// pipeline layout に持たせる頂点の段の push constant の範囲のバイト数。
 pub(super) const RENDER_PUSH_CONSTANT_CAPACITY: u32 = 64;
@@ -664,8 +664,8 @@ struct DrawSlot {
     set: vk::DescriptorSet,
     /// 書いてある頂点バッファの識別子。書いていなければ `None`。識別子は device の中で使い回さない。
     buffer: Option<u64>,
-    /// 最後に使った投入の通し番号。
-    last_submission: Option<u64>,
+    /// 使った投入の通し番号の組。
+    uses: InFlightUses,
 }
 
 impl RenderPipelineObjects {
@@ -688,12 +688,17 @@ impl RenderPipelineObjects {
             layout,
             set,
         };
-        if let Some(slot) = self.sets.iter().find(|slot| slot.buffer == Some(buffer)) {
+        if let Some(slot) = self
+            .sets
+            .iter_mut()
+            .find(|slot| slot.buffer == Some(buffer))
+        {
+            // 同じセットは終わる前にも使い回すので、終わった番号は投入のたびにここで外す。
+            slot.uses.forget_finished(&unfinished);
             return Ok(target(slot.set));
         }
         let free = self.sets.iter().position(|slot| {
-            !slot.last_submission.is_some_and(&unfinished)
-                && !slot.buffer.is_some_and(|held| keep.contains(&held))
+            !slot.uses.in_use(&unfinished) && !slot.buffer.is_some_and(|held| keep.contains(&held))
         });
         let index = match free {
             Some(index) => index,
@@ -707,7 +712,7 @@ impl RenderPipelineObjects {
                 self.sets.push(DrawSlot {
                     set,
                     buffer: None,
-                    last_submission: None,
+                    uses: InFlightUses::default(),
                 });
                 self.sets.len() - 1
             }
@@ -715,14 +720,17 @@ impl RenderPipelineObjects {
         let slot = &mut self.sets[index];
         calls.write_set(slot.set, &[write]);
         slot.buffer = Some(buffer);
+        // 書き直すのはどの投入も使っていないセットだけなので、前の番号は要らない。
+        slot.uses = InFlightUses::default();
         Ok(target(slot.set))
     }
 
-    /// 投入が通った後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を付ける。
+    /// 投入が通った後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を足す。終わった番号は、投入の前の
+    /// `take_target` が外す。
     pub(super) fn mark_submitted(&mut self, buffer: u64, sequence: u64) {
         for slot in &mut self.sets {
             if slot.buffer == Some(buffer) {
-                slot.last_submission = Some(sequence);
+                slot.uses.add(sequence, |_| true);
             }
         }
     }
@@ -731,7 +739,7 @@ impl RenderPipelineObjects {
     pub(super) fn unfinished_buffers(&self, unfinished: impl Fn(u64) -> bool) -> BTreeSet<u64> {
         self.sets
             .iter()
-            .filter(|slot| slot.last_submission.is_some_and(&unfinished))
+            .filter(|slot| slot.uses.in_use(&unfinished))
             .filter_map(|slot| slot.buffer)
             .collect()
     }
@@ -2004,6 +2012,31 @@ mod tests {
         assert_eq!(held(&[8]), BTreeSet::from([42]));
         assert_eq!(held(&[]), BTreeSet::new());
         assert_eq!(calls.made.get(), 2);
+    }
+
+    /// 同じセットを使い回した投入は、後の番号が終わっていても前の番号が終わるまで使用中で、終わった番号は次に取るときに外れる。
+    #[test]
+    fn a_shared_set_stays_in_use_until_every_submission_finishes() {
+        let mut table = registered();
+        let calls = SetRecorder::default();
+        assert_eq!(take(&mut table, &calls, 40, &[40], &[]), Ok(1));
+        let mark = |table: &mut PipelineTable, sequence| {
+            let objects = table.render.get_mut(&1).expect("registered");
+            objects.mark_submitted(40, sequence);
+        };
+        mark(&mut table, 7);
+        mark(&mut table, 8);
+        let held = |table: &PipelineTable, unfinished: u64| {
+            table.render[&1].unfinished_buffers(|sequence| sequence == unfinished)
+        };
+        assert_eq!(held(&table, 7), BTreeSet::from([40]));
+        // 7 が終わらない間は、別のバッファを同じセットに書かない。
+        assert_eq!(take(&mut table, &calls, 41, &[41], &[7]), Ok(2));
+        for sequence in 9..100 {
+            assert_eq!(take(&mut table, &calls, 40, &[40], &[sequence - 1]), Ok(1));
+            mark(&mut table, sequence);
+        }
+        assert_eq!(table.render[&1].sets[0].uses.sequences, [98, 99]);
     }
 
     #[test]
