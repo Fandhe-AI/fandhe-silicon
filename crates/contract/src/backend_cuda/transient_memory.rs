@@ -1,0 +1,295 @@
+//! 一時資源を、`alloc_zeros` で取った領域の中の位置に置く（TASK-352 のポインタ）。
+//!
+//! どの場所が空きかは `TransientRegions` がバッファの表の錠の下で持つ。手放した一時資源は、使った投入と解決の転送が
+//! 終わってから 0 で埋める仕事を積み、その完了を確かめた場所だけを次へ渡す。確かめられない場所は二度と渡さない。
+
+use std::sync::{PoisonError, RwLock};
+
+use super::buffer_memory::{PlacedMemory, Region};
+use super::*;
+use crate::transient_region::{TransientRange, TransientRegions};
+
+/// 領域 1 つの大きさ（16 MiB）。
+pub(super) const REGION_BYTES: u64 = 16 << 20;
+
+/// 場所の先頭の、領域の先頭からの整列（バイト）。
+const PLACE_ALIGNMENT: u64 = 256;
+
+/// 一時資源の領域の一覧と、0 で埋める仕事を積んだ場所。`H` は領域のメモリ、`E` は完了の印。
+pub(super) struct TransientPlaces<H, E> {
+    regions: TransientRegions<H>,
+    zeroing: Vec<(TransientRange, E)>,
+}
+
+impl<H, E> Default for TransientPlaces<H, E> {
+    fn default() -> Self {
+        Self::new(REGION_BYTES)
+    }
+}
+
+impl<H, E> TransientPlaces<H, E> {
+    fn new(region_len: u64) -> Self {
+        Self {
+            regions: TransientRegions::new(region_len),
+            zeroing: Vec::new(),
+        }
+    }
+
+    /// 使い終わった場所をゼロ化中にする。
+    fn begin_zeroing(&mut self, range: TransientRange) -> TransientRange {
+        let released = self.regions.release(range);
+        self.regions.begin_zeroing(released)
+    }
+
+    /// 0 で埋める仕事を積んだ場所を、完了を待つ列に入れる。
+    fn wait_for_zeroing(&mut self, range: TransientRange, done: E) {
+        self.zeroing.push((range, done));
+    }
+
+    /// 完了を待つ場所を `done` で照らし、完了した場所を空きへ戻す。余った領域を番号と一緒に返す。
+    ///
+    /// `Ok(false)` は列に残す。`Err` の場所は空きに戻さずに落とすので、二度と渡らない。
+    fn settle(&mut self, done: impl Fn(&E) -> Result<bool, ()>) -> Vec<(u64, H)> {
+        let mut surplus = Vec::new();
+        for (range, event) in std::mem::take(&mut self.zeroing) {
+            match done(&event) {
+                Ok(true) => surplus.extend(self.regions.finish(range)),
+                Ok(false) => self.zeroing.push((range, event)),
+                Err(()) => {}
+            }
+        }
+        surplus
+    }
+}
+
+/// 最後の持ち主なら領域のメモリを取り出す。ほかに指す物が残っていれば、解放せずに手放して `None`。
+fn sole_owner<T>(region: Arc<RwLock<T>>) -> Option<T> {
+    match Arc::try_unwrap(region) {
+        Ok(memory) => Some(memory.into_inner().unwrap_or_else(PoisonError::into_inner)),
+        Err(shared) => {
+            std::mem::forget(shared);
+            None
+        }
+    }
+}
+
+impl CudaDevice {
+    /// 一時資源を領域に置いて表に載せる。
+    ///
+    /// 領域に入らない大きさと、export の用途を持つものは、ふつうの確保で作る。領域が device の上限を超えるときも同じ。
+    /// 空きのある領域が無ければ、表の錠を放してから領域を 1 つ足す。足せなければ、求めた長さの `AllocationFailed`。
+    pub(super) fn allocate_transient_buffer(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let _deliver = self.lost_delivery();
+        // 世代はロストの照らしの前に読む（`allocate` と同じ）。
+        let generation = self.current_generation();
+        self.check_not_lost()?;
+        let fits = REGION_BYTES <= self.limits.max_buffer_bytes
+            && self.lock().transients.regions.fits(byte_len);
+        if !fits || usage.contains(BufferUsage::EXPORTABLE) {
+            return self.allocate(byte_len, usage);
+        }
+        let len = self.checked_allocation_len(byte_len)?;
+        self.release_finished();
+        self.drive_callbacks();
+        self.settle_pool();
+        self.check_not_lost()?;
+        let failed = || ContractError::AllocationFailed {
+            requested_bytes: byte_len,
+        };
+        let mut buffers = self.lock();
+        let id = buffers.next_id.checked_add(1).ok_or_else(failed)?;
+        buffers.next_id = id;
+        let mut placed = buffers.place_transient(byte_len)?;
+        if placed.is_none() {
+            drop(buffers);
+            let region_len = self.checked_allocation_len(REGION_BYTES)?;
+            let added = self.new_block(REGION_BYTES, region_len);
+            let (table, slice, number) = added.map_err(|e| match e {
+                ContractError::AllocationFailed { .. } => failed(),
+                other => other,
+            })?;
+            buffers = table;
+            buffers
+                .transients
+                .regions
+                .add(number, Arc::new(RwLock::new(slice)))?;
+            placed = buffers.place_transient(byte_len)?;
+        }
+        let (range, region) = placed.ok_or_else(failed)?;
+        let slot = range.region();
+        let place = PlacedMemory::new(region, range, len).ok_or_else(failed)?;
+        let memory = BufferMemory::Placed(place);
+        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// 解決の転送が残る間、一時資源の項目を保留の列へ回す。手放してよければそのまま返す。錠を持たずに呼ぶ。
+    ///
+    /// 投入の完了は確かめ済みなので、通し番号は払い出さない 0 にする。
+    pub(super) fn hold_for_transfers(&self, entry: BufferEntry) -> Option<BufferEntry> {
+        if !entry.slice.is_placed() {
+            return Some(entry);
+        }
+        let mut buffers = self.lock();
+        if !transfer_left(&buffers) {
+            return Some(entry);
+        }
+        let to = ReleaseTo::Native;
+        buffers.pending.push(0, Held { entry, to });
+        self.held.store(buffers.pending.len(), Ordering::Release);
+        None
+    }
+
+    /// 使い終わった一時資源の場所に 0 で埋める仕事を積み、完了を待つ列に入れる。錠を持たずに呼ぶ。
+    ///
+    /// 積めなければ場所を落とし、二度と渡さない。
+    pub(super) fn retire_transient(&self, place: PlacedMemory) {
+        let rejected = catch_unwind(AssertUnwindSafe(|| {
+            retire_flow(
+                0,
+                place,
+                |_| true,
+                |place| match place.write_all(|view| self.enqueue_zeroing(view)) {
+                    Some(Ok(done)) => Ok(done),
+                    Some(Err(_)) | None => Err(()),
+                },
+                |place, done| {
+                    // 領域への参照は、場所を空きへ戻す前に落とす。
+                    let range = place.into_range();
+                    let mut buffers = self.lock();
+                    let range = buffers.transients.begin_zeroing(range);
+                    buffers.transients.wait_for_zeroing(range, done);
+                    None
+                },
+            )
+        }));
+        drop(rejected);
+    }
+
+    /// 0 で埋め終えた場所を空きへ戻し、余った領域を GPU に返す。錠を持たずに `settle_pool` から呼ばれる。
+    pub(super) fn settle_transients(&self) {
+        let surplus = catch_unwind(AssertUnwindSafe(|| {
+            self.lock()
+                .transients
+                .settle(|event| self.zeroing_done(event))
+        }))
+        .unwrap_or_default();
+        for (number, region) in surplus {
+            if let Some(slice) = sole_owner(region) {
+                self.release_block(number, slice);
+            }
+        }
+    }
+}
+
+impl Buffers {
+    /// 空きの場所を取り、その領域への参照と組にする。
+    fn place_transient(
+        &mut self,
+        byte_len: u64,
+    ) -> Result<Option<(TransientRange, Region)>, ContractError> {
+        let placed = self.transients.regions.place(byte_len, PLACE_ALIGNMENT)?;
+        Ok(placed.map(|(range, region)| (range, Arc::clone(region))))
+    }
+
+    /// 0 で埋めている場所。試験が読む。
+    #[cfg(test)]
+    pub(super) fn zeroing_places(&self) -> impl Iterator<Item = &TransientRange> {
+        self.transients.zeroing.iter().map(|(range, _)| range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, RwLock};
+
+    use super::{TransientPlaces, sole_owner};
+    use crate::transient_cases::{Held, Place, check_handed};
+    use crate::transient_region::TransientRange;
+
+    type Places = TransientPlaces<&'static str, Result<bool, ()>>;
+
+    fn with_region() -> Places {
+        let mut places = Places::new(128);
+        places.regions.add(7, "first").expect("region");
+        places
+    }
+
+    fn take(places: &mut Places) -> TransientRange {
+        let placed = places.regions.place(64, 64).expect("valid");
+        placed.expect("room").0
+    }
+
+    /// 0 で埋めている場所は、完了を確かめるまで渡らず、確かめた後に渡る。
+    #[test]
+    fn a_place_is_reused_only_after_its_zeroing_is_confirmed() {
+        let mut places = with_region();
+        let first = take(&mut places);
+        let (place, _) = first.place();
+        let zeroing = places.begin_zeroing(first);
+        assert_eq!(zeroing.place(), (place, Held::Zeroing));
+        places.wait_for_zeroing(zeroing, Ok(false));
+        assert!(places.settle(|done| *done).is_empty());
+        assert_eq!(places.zeroing.len(), 1);
+        let other = take(&mut places);
+        assert_eq!(
+            check_handed(other.place().0, &[(place, Held::Zeroing)]),
+            Ok(())
+        );
+        assert!(places.regions.place(64, 64).expect("valid").is_none());
+        assert!(places.settle(|_| Ok(true)).is_empty());
+        assert!(places.zeroing.is_empty());
+        assert_eq!(take(&mut places).place().0, place);
+    }
+
+    /// 完了を確かめられない場所は、後の回収でも戻らず、領域も返らない。
+    #[test]
+    fn a_place_whose_zeroing_failed_is_never_reused() {
+        let mut places = with_region();
+        let first = take(&mut places);
+        let zeroing = places.begin_zeroing(first);
+        places.wait_for_zeroing(zeroing, Err(()));
+        assert!(places.settle(|done| *done).is_empty());
+        assert!(places.zeroing.is_empty());
+        assert!(places.settle(|_| Ok(true)).is_empty());
+        let other = take(&mut places);
+        assert_eq!(other.place().0, Place::new(7, 64, 64));
+        assert!(places.regions.place(64, 64).expect("valid").is_none());
+        places.regions.add(8, "second").expect("region");
+        let zeroing = places.begin_zeroing(other);
+        places.wait_for_zeroing(zeroing, Ok(true));
+        assert!(places.settle(|done| *done).is_empty());
+        assert_eq!(places.regions.len(), 2);
+    }
+
+    /// 空の領域が 2 つになったら、完了を確かめた呼び出しが余りを返す。未完了の場所がある領域は返らない。
+    #[test]
+    fn a_surplus_region_is_returned_after_the_last_zeroing() {
+        let mut places = with_region();
+        let (a, b) = (take(&mut places), take(&mut places));
+        places.regions.add(8, "second").expect("region");
+        for (range, done) in [(a, Ok(true)), (b, Ok(false))] {
+            let zeroing = places.begin_zeroing(range);
+            places.wait_for_zeroing(zeroing, done);
+        }
+        assert!(places.settle(|done| *done).is_empty());
+        assert_eq!(places.settle(|_| Ok(true)), [(7, "first")]);
+        assert_eq!(places.regions.len(), 1);
+    }
+
+    /// 領域を指す物が残っていれば、メモリを落とさない。
+    #[test]
+    fn a_shared_region_is_not_released() {
+        let memory = Arc::new(());
+        let region = Arc::new(RwLock::new(Arc::clone(&memory)));
+        let reader = Arc::clone(&region);
+        assert!(sole_owner(region).is_none());
+        drop(reader);
+        assert_eq!(Arc::strong_count(&memory), 2);
+        let owned = sole_owner(Arc::new(RwLock::new(Arc::clone(&memory))));
+        assert!(owned.is_some_and(|m| Arc::ptr_eq(&m, &memory)));
+    }
+}
