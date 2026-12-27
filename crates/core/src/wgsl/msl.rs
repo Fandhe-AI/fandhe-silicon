@@ -1,4 +1,4 @@
-//! 検証を通した compute の入口点を MSL の文字列にする（TASK-1627）。crate の中だけ。
+//! 検証を通した compute の入口点を MSL の文字列にする（TASK-1627）。背後実装へは `__backend_translate_msl` だけを渡す。
 //!
 //! 文と式の組み立ては `cuda_c`・`cuda_c_expr` と共通で、ここは入口の宣言と名前だけを持つ。
 //! バッファの長さは、基盤が作る `unsigned long` の列を、WGSL が使わない番号の引数から読む。
@@ -42,6 +42,19 @@ pub(super) struct MslSource {
     ///
     /// 列は、storage のバッファの番号の昇順に、束縛した範囲のバイト数を `unsigned long` で並べる。
     pub(super) lengths: Option<u32>,
+}
+
+/// 背後実装だけが使う。検証を通した入口点を MSL にし、ソース、ソースに書いた入口の名前、バッファの長さの列を受ける引数の番号を返す。
+///
+/// 列は、storage のバッファの番号の昇順に、束縛した範囲のバイト数を `unsigned long` で並べる。バッファが無ければ番号は `None`。
+/// `bounds_checks` が `true` なら範囲の外の読みは 0、書きは捨て、`false` なら範囲の中へ寄せる。
+/// 書けない語は、入力の綴りを含まない固定の句で断る。
+#[doc(hidden)]
+pub fn __backend_translate_msl(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<(String, String, Option<u32>), &'static str> {
+    translate(validated, bounds_checks).map(|msl| (msl.source, msl.entry_point, msl.lengths))
 }
 
 /// 検証を通した入口点を、既定の上限で MSL にする。
