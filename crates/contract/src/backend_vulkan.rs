@@ -1410,7 +1410,8 @@ impl RawBuffer {
     /// マップした領域 `[0, len)` を書き込み用に借りる。
     ///
     /// 呼ぶのは、コピー・クリアで最後に使った投入が終わったか、使っていないバッファだけ（`upload`・`download_blocking` は
-    /// 使用中なら拒み、`free` は保留し、`allocate` は作ったばかりか再利用の一覧のバッファに呼ぶ）。
+    /// 使用中なら拒み、`download_async` の配達は待つ投入の完了を確かめた後だけ呼び、`free` は保留し、`allocate` は
+    /// 作ったばかりか再利用の一覧のバッファに呼ぶ）。
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: `mapped` は `allocate` が `map_memory`（offset 0・`WHOLE_SIZE`）で得た、`memory` の先頭を指す
         // null でないポインタで、`memory` の大きさは `get_buffer_memory_requirements` の size 以上、その size は
@@ -1419,7 +1420,8 @@ impl RawBuffer {
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
         // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで最後に使った
         // 投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていないバッファだけ。
-        // `download_async` の配達は、最後に使った投入までの全部の完了を確かめた後に、写し元として読むためだけに呼ぶ。
+        // `download_async` の配達は、最後に使った投入までの全部の完了を確かめた後に、写し元として読むためだけに呼ぶ
+        // （投入を待たない長さ 0 では呼ばない）。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
 }
@@ -4563,8 +4565,8 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
-    /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、記録した用途の `UPLOAD`、
-    /// コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
+    /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、`download_async` の配達を
+    /// 待っていること、記録した用途の `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
     /// 領域へ写す。拒むときは内容を変えない。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn upload(
@@ -4595,7 +4597,7 @@ impl MemoryOps for VulkanDevice {
         Ok(())
     }
 
-    /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
+    /// 照らす順は `upload` と同じで（`download_async` の配達の待ちは拒まない）、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
     /// コピー・クリアで最後に使った投入が終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
     /// host へのバリアにより、GPU の書き込みが見える。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
@@ -4632,6 +4634,7 @@ impl MemoryOps for VulkanDevice {
     /// 登録して戻り、後の `submit`・`submit_many`・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・
     /// `wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、その呼び出しのスレッドが
     /// 呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
+    /// 別のスレッドの `wait_blocking`・`wait_device` が待つ間は投入済みの表の錠を握るので、その間の呼び出しは待たされる。
     fn download_async(
         &self,
         src: &BufferHandle,

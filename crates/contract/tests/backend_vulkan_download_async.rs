@@ -225,6 +225,8 @@ fn a_read_waits_for_the_submission_and_refuses_writes_until_delivery() {
         let second = request(d, &dst, 0, 4);
         assert_eq!(got(&first), []);
         assert_eq!(got(&second), []);
+        // 長さ 0 は、使用中のバッファでも投入を待たない。
+        assert_eq!(got(&request(d, &dst, 0, 0)), [Ok(vec![])]);
 
         // 記録はできるが、投入は拒む。書き込み先でも読み元でも同じ。
         let queue = d.queue();

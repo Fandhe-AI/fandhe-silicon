@@ -65,6 +65,35 @@ enum Judgement {
     Lost,
 }
 
+/// 判定を配達の値にする。
+///
+/// `copy` は `Read` で範囲が空でないときだけ呼び、範囲の内容を `out` へ写させる。バッファが無ければ `false` を返す。空の
+/// 範囲は投入を待たずに配達するので、GPU が書いている途中でありうる領域を借りない。
+fn value_of(
+    judgement: Judgement,
+    range: std::ops::Range<usize>,
+    mut out: Vec<u8>,
+    copy: impl FnOnce(std::ops::Range<usize>, &mut Vec<u8>) -> bool,
+) -> Value {
+    match judgement {
+        Judgement::Read if range.is_empty() => Value::Ready(Ok(out)),
+        Judgement::Read => {
+            if copy(range, &mut out) {
+                Value::Ready(Ok(out))
+            } else {
+                Value::Ready(Err(ContractError::InvalidArgument(CANCELLED_READ.into())))
+            }
+        }
+        Judgement::Lost => Value::Lost,
+        // 配達できない `Wait` は、破棄の時の「確かめられない」と同じに扱い、内容を読まない。
+        Judgement::Failed | Judgement::Wait => Value::Ready(Err(ContractError::BackendFailure {
+            op: "download_async",
+            backend: super::BACKEND,
+            detail: "completion of a submission using the buffer is not confirmed".into(),
+        })),
+    }
+}
+
 /// 判定。順は、世代違い（ロスト）、ロストの印、未完了、完了でない投入、の順。
 ///
 /// 先に全部の番号の状態を取る。状態の取得がロストの印を立てることがあるので、`loss_seen` はその後に読む。
@@ -277,7 +306,7 @@ impl VulkanDevice {
         )
     }
 
-    /// 判定を配達の値にする。内容を写すのは `Read` のときだけ。バッファの表の錠を握って呼ぶ。
+    /// 判定に従って配達を作る。内容を写すのは、`Read` で範囲が空でないときだけ。バッファの表の錠を握って呼ぶ。
     fn deliver_as(
         &self,
         buffers: &mut Buffers,
@@ -289,29 +318,18 @@ impl VulkanDevice {
             generation,
             start,
             end,
-            mut out,
+            out,
             callback,
             ..
         } = read;
-        let value = match judgement {
-            Judgement::Read => match buffers.map.get_mut(&buffer_id) {
-                Some(entry) => {
-                    // 待つ投入は全部終わり、待つ間の書き込みと投入は拒んできたので、GPU はこのバッファに書いていない。
-                    out.extend_from_slice(&entry.raw.bytes_mut()[start..end]);
-                    Value::Ready(Ok(out))
-                }
-                None => Value::Ready(Err(ContractError::InvalidArgument(CANCELLED_READ.into()))),
-            },
-            Judgement::Lost => Value::Lost,
-            // 配達できない `Wait` は、破棄の時の「確かめられない」と同じに扱い、内容を読まない。
-            Judgement::Failed | Judgement::Wait => {
-                Value::Ready(Err(ContractError::BackendFailure {
-                    op: "download_async",
-                    backend: super::BACKEND,
-                    detail: "completion of a submission using the buffer is not confirmed".into(),
-                }))
-            }
-        };
+        let value = value_of(judgement, start..end, out, |range, out| {
+            let Some(entry) = buffers.map.get_mut(&buffer_id) else {
+                return false;
+            };
+            // 待つ投入は全部終わり、待つ間の書き込みと投入は拒んできたので、GPU はこのバッファに書いていない。
+            out.extend_from_slice(&entry.raw.bytes_mut()[range]);
+            true
+        });
         Delivery {
             generation,
             value,
@@ -412,6 +430,47 @@ mod tests {
         assert_eq!(run(2, &[Pending], true), Judgement::Lost);
         assert_eq!(run(2, &[], true), Judgement::Lost);
         assert_eq!(run(1, &[Complete], false), Judgement::Lost);
+    }
+
+    /// 配達の値を callback の受ける形にする。`Lost` は `None`。
+    fn delivered(value: Value) -> Option<Result<Vec<u8>, ContractError>> {
+        match value {
+            Value::Ready(result) => Some(result),
+            Value::Lost => None,
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_read_of_a_non_empty_range_touches_the_buffer() {
+        let untouched = |judgement, range| {
+            delivered(value_of(judgement, range, Vec::new(), |_, _| {
+                panic!("the mapped memory must not be borrowed")
+            }))
+        };
+        // 長さ 0 は使用中のバッファでも配達するので、領域に触らない。
+        assert_eq!(untouched(Judgement::Read, 4..4), Some(Ok(Vec::new())));
+        assert_eq!(untouched(Judgement::Lost, 0..4), None);
+        for judgement in [Judgement::Failed, Judgement::Wait] {
+            assert_eq!(
+                untouched(judgement, 0..4),
+                Some(Err(ContractError::BackendFailure {
+                    op: "download_async",
+                    backend: super::super::BACKEND,
+                    detail: "completion of a submission using the buffer is not confirmed".into(),
+                }))
+            );
+        }
+        let bytes = [1, 2, 3, 4];
+        let read = value_of(Judgement::Read, 1..3, Vec::new(), |range, out| {
+            out.extend_from_slice(&bytes[range]);
+            true
+        });
+        assert_eq!(delivered(read), Some(Ok(vec![2, 3])));
+        let gone = value_of(Judgement::Read, 0..4, Vec::new(), |_, _| false);
+        assert_eq!(
+            delivered(gone),
+            Some(Err(ContractError::InvalidArgument(CANCELLED_READ.into())))
+        );
     }
 
     #[test]
