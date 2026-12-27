@@ -50,3 +50,19 @@ fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
     );
     assert_eq!(code.matches(expected).count(), 1);
 }
+
+/// 変換の口が製品のビルドに無く、core の変換へ範囲の検査つきを渡すことを、空白を除いたソースで守る。
+#[test]
+fn backend_cuda_wgsl_translator_is_absent_outside_unit_tests() {
+    let code: String = SOURCE.split_whitespace().collect();
+    for expected in [
+        "fnwgsl_translator(&self)->Option<WgslToCudaC>{#[cfg(test)]{self.wgsl_translator}#[cfg(not(test))]{None}}",
+        concat!(
+            "#[cfg(test)]fntranslate_to_cuda_c(validated:&ValidatedCompute)->Result<(String,String),&'staticstr>",
+            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated,true)}",
+        ),
+    ] {
+        assert_eq!(code.matches(expected).count(), 1, "{expected}");
+    }
+    assert_eq!(code.matches("__backend_translate_cuda_c").count(), 1);
+}

@@ -1,4 +1,4 @@
-//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。crate の中だけ。
+//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` だけを渡す。
 //! 組み立ては MSL の出力（`msl`）と共通で、言語で違う字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
@@ -264,6 +264,19 @@ fn entry_name(dialect: Dialect, name: &str) -> &str {
     } else {
         FALLBACK_NAME
     }
+}
+
+/// 背後実装だけが使う。検証を通した入口点を CUDA C にし、ソースと、ソースに書いた入口の名前を返す。
+///
+/// 仮引数は、storage のバッファのポインタ（番号の昇順）と、同じ順・同じ数の長さ（`unsigned long long` のバイト数）。
+/// `bounds_checks` が `true` なら範囲の外の読みは 0、書きは捨て、`false` なら範囲の中へ寄せる。
+/// 書けない語は、入力の綴りを含まない固定の句で断る。
+#[doc(hidden)]
+pub fn __backend_translate_cuda_c(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<(String, String), &'static str> {
+    translate(validated, bounds_checks).map(|c| (c.source, c.entry_point))
 }
 
 /// 検証を通した入口点を、既定の上限で CUDA C にする。
