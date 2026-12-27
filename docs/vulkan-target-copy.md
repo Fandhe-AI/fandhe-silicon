@@ -113,3 +113,105 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-
 
 - 固定のフラグメントシェーダーは 1 色だけを塗るので、深度の書き込みの有無が画素に出る形は無い。書き込みの有無の値は [vulkan-render-submit.md](vulkan-render-submit.md) の device に触らない試験が見る
 - layout・バリア・整列の値は、device に触らない試験が見る。検証レイヤーは使っていない
+
+## 完了の条件の確かめ（4/4）
+
+時点のコミット: `07f7f2f9`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 1/4・2/4・3/4 の squash と PR が、時点のコミットの祖先にある | `git merge-base --is-ancestor` と `gh pr view` | どれも終了コード 0。PR #23239・#23245・#23256 は `MERGED` で、squash は `bcb9a389`・`94e5b6b0`・`46710f87`（出力 (1)） |
+| (2) | 写しの device に触らない試験が通り、device の要る試験は `ignored` になる | `--lib backend_vulkan::target_copy` | 7 passed・0 failed・17 ignored。終了コード 0（出力 (2)） |
+| (3) | 投入・描画の共通部品・記録先の device に触らない試験が通る | `--lib` の `backend_vulkan::render_submit`・`backend_vulkan::graphics`・`backend_vulkan::render_encoder` | 順に 7・23・15 passed と 12・15・12 ignored。どれも 0 failed・終了コード 0（出力 (3)） |
+| (4) | 門の位置の試験と、`unsafe` の個数の試験が通る | `--test backend_vulkan_render_pipeline_gate` と `--test backend_vulkan_unsafe_count --test common_unsafe_count_samples` | 7 passed と、1 passed・16 passed。0 failed・終了コード 0（出力 (4)） |
+| (5) | 3 つの squash の差の `.rs` の `unsafe` の行の増減と、依存・CI の変更 | `git show` | `unsafe` の行は、足すのが 0・1・0、消すのがどれも 0。依存と `.github` の対象のファイルは 0 件（出力 (5)） |
+| (6) | 2/4 の squash を含む main の push の CI が通り、ubuntu のログに 7 本の行がある | `gh run view` と `gh api` | run `52060442653`（headSha `6b234eba`）は `success`。7 本はどれも `ok`（出力 (6)） |
+
+出力 (1):
+
+```text
+$ git merge-base --is-ancestor bcb9a389 07f7f2f9; echo $?
+0
+$ git merge-base --is-ancestor 94e5b6b0 07f7f2f9; echo $?
+0
+$ git merge-base --is-ancestor 46710f87 07f7f2f9; echo $?
+0
+$ gh pr view 23239 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"bcb9a3890948c58358185d650dd4028527e82116"},"state":"MERGED"}
+$ gh pr view 23245 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"94e5b6b06f14df63505ebb6ecd6ff13641ddcc17"},"state":"MERGED"}
+$ gh pr view 23256 -R Fandhe-AI/fandhe-silicon --json state,mergeCommit
+{"mergeCommit":{"oid":"46710f8786f2ead00665162a8f16778dd1534491"},"state":"MERGED"}
+```
+
+出力 (2)。試験の実行は結果の行だけを引く。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection,native-blocking-wait --lib backend_vulkan::target_copy
+running 24 tests
+test result: ok. 7 passed; 0 failed; 17 ignored; 0 measured; 680 filtered out
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection,native-blocking-wait --lib backend_vulkan::render_submit
+running 19 tests
+test result: ok. 7 passed; 0 failed; 12 ignored; 0 measured; 685 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection,native-blocking-wait --lib backend_vulkan::graphics
+running 38 tests
+test result: ok. 23 passed; 0 failed; 15 ignored; 0 measured; 666 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection,native-blocking-wait --lib backend_vulkan::render_encoder
+running 27 tests
+test result: ok. 15 passed; 0 failed; 12 ignored; 0 measured; 677 filtered out
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection,native-blocking-wait --test backend_vulkan_render_pipeline_gate
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count --test common_unsafe_count_samples
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (5)。足す行と消す行を分けて数える。`grep -c` は 0 件のとき終了コード 1 を返す。`git show --name-only` のコマンドは何も出力しない。
+
+```text
+$ git show -U0 --format= bcb9a389 -- '*.rs' | grep '^+' | grep -v '^+++' | grep -cw unsafe
+0
+$ git show -U0 --format= bcb9a389 -- '*.rs' | grep '^-' | grep -v '^---' | grep -cw unsafe
+0
+$ git show --name-only --format= bcb9a389 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+$ git show -U0 --format= 94e5b6b0 -- '*.rs' | grep '^+' | grep -v '^+++' | grep -cw unsafe
+1
+$ git show -U0 --format= 94e5b6b0 -- '*.rs' | grep '^-' | grep -v '^---' | grep -cw unsafe
+0
+$ git show --name-only --format= 94e5b6b0 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+$ git show -U0 --format= 46710f87 -- '*.rs' | grep '^+' | grep -v '^+++' | grep -cw unsafe
+0
+$ git show -U0 --format= 46710f87 -- '*.rs' | grep '^-' | grep -v '^---' | grep -cw unsafe
+0
+$ git show --name-only --format= 46710f87 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml .github
+```
+
+出力 (6)。ログは試験の行だけを引いて数える（件数の前の空白は詰めて載せる）。`160974168115` は `make verify (fmt + clippy + test)`。
+
+```text
+$ gh run view 52060442653 -R Fandhe-AI/fandhe-silicon --json headSha,conclusion,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"6b234eba710a39cc41644c7fb95e3b487c41fd06"}
+$ git merge-base --is-ancestor 94e5b6b0 6b234eba710a39cc41644c7fb95e3b487c41fd06; echo $?
+0
+$ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/160974168115/logs | grep -oE 'test backend_vulkan::target_copy::tests::.*' | sort | uniq -c
+5 test backend_vulkan::target_copy::tests::a_freed_destination_is_rejected_at_the_submission ... ok
+5 test backend_vulkan::target_copy::tests::a_target_is_filled_unless_its_last_writer_completed_or_is_running ... ok
+5 test backend_vulkan::target_copy::tests::an_accepted_copy_records_the_facts_of_the_tables ... ok
+5 test backend_vulkan::target_copy::tests::copies_become_direct_or_staged_commands_with_a_barrier_before_each_step ... ok
+5 test backend_vulkan::target_copy::tests::the_first_failing_stage_wins ... ok
+5 test backend_vulkan::target_copy::tests::the_range_and_the_detour_depend_on_the_offset_and_the_pixel_size ... ok
+5 test backend_vulkan::target_copy::tests::the_region_covers_the_whole_target_without_row_padding ... ok
+```
