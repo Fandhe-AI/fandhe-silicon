@@ -33222,6 +33222,7 @@ mod imp {
             use fandhe_silicon_core::wgsl::ValidatedCompute;
 
             /// 範囲の検査なしの出力。束縛した範囲の外の添字は、範囲の中へ寄せる。
+            #[cfg(test)]
             fn translate_without_checks(
                 validated: &ValidatedCompute,
             ) -> Result<TranslatedMsl, &'static str> {

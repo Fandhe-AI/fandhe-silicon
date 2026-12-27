@@ -54,7 +54,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `the_computations_reach_the_body_with_their_buffers_and_the_length_argument` | 行列積・要素ごと・上位 k 個の WGSL が、番号の昇順のバッファと番号 30 の長さの列を引数に持つ MSL になる |
 | `a_replaced_entry_name_is_kept_apart_from_the_wgsl_name` | `main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_source_that_the_translation_does_not_take_is_rejected` | 長さの列の番号が残らないソースと受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す |
+| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけ |
 | `the_sources_for_the_device_use_every_spelling` | device の要る試験が使う残りの 2 つのソースが変換を通り、`SPELLINGS` の MSL が下の「CUDA C と違う綴り」の MSL の綴りを含む |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 無い入口点と `@vertex`・`@fragment` の入口点は `ArtifactRejected { kind: "wgsl" }` で、変換を呼ばない。同じソースの compute の入口点は通る |
 | `wgsl_compute_cases::cases` の `only_the_reference_is_accepted`・`the_references_have_the_expected_shape`（feature `test-support`） | 出力の照らしが参照だけを通すことと、参照の並び |

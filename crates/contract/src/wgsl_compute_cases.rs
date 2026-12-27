@@ -698,10 +698,10 @@ pub(crate) mod cases {
             let mut after = case.buffers.clone();
             after[written].fill(7);
             assert_eq!(case.check_contained(&after), Ok(()));
-            after[written][3] = MARK;
+            after[written][0] = MARK;
             assert!(case.check_contained(&after).is_err());
             after[written].pop();
-            after[written][3] = 7;
+            after[written].fill(7);
             assert!(case.check_contained(&after).is_err());
             let mut after = case.buffers.clone();
             after[0][0] ^= 1;
@@ -825,7 +825,9 @@ mod translation_tests {
                     } else {
                         lines[..at]
                             .iter()
-                            .any(|l| l.contains(&clamped) && is_clamp(l))
+                            .rev()
+                            .find(|l| l.contains(&clamped))
+                            .is_some_and(|l| is_clamp(l))
                     };
                     assert!(safe, "{index}: {line}\n{output}");
                 }
