@@ -31,17 +31,18 @@ private spec 側の記録に従う（ポインタのみ）。
 | 順 | 段 | 所在 |
 | -- | -- | ---- |
 | 1 | ロストの照らし | `create_pipeline_requiring` の `check_not_lost` |
-| 2 | 要求のまとめ | 同じ関数の `merge_requirements` |
+| 2 | 要求のまとめ | `translate_wgsl` の `merge_requirements` |
 | 3 | 変換の口の有無 | `translate_wgsl` |
-| 4 | 配置の `slots` の重複 | `translate_wgsl` の `check_unique_slots` |
+| 4 | 配置の `slots` の重複。続けて、まとめた能力の要求（空なら問い合わせない） | `translate_wgsl` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列。入口名の NUL はこの中で照らす） | `translate_wgsl` の `validate_compute_for_slots` |
 | 6 | 変換 | `translate_wgsl` |
-| 7 | `CudaC` の入力と同じ本体（要求のまとめ・分類・`slots`・能力、C2 の版の下限、NVRTC、モジュールの読み込み、入口名の判定、関数の取り出し、C2、表への登録） | `build_pipeline` |
+| 7 | `CudaC` の入力と同じ本体（C2 の版の下限、NVRTC、モジュールの読み込み、入口名の判定、関数の取り出し、C2、表への登録） | `build_pipeline` |
 
-- 能力の不足と `c2_gate` は 7 で照らすので、変換より後になる
+- 要求・`slots`・能力の照らしは 1 回だけで、7 では照らし直さない。ほかの入力は、7 の前に `accept_pipeline_request` で同じ順に照らす
+- `c2_gate` は 7 で照らすので、変換より後になる
 - 変換の口が受け取るのは、検証を通った型 `ValidatedCompute` だけで、ソースの文字列は受け取らない
 - 変換の口は、製品のビルドでは `None`（`wgsl_translator`）。差し込みは `CudaDevice` の `#[cfg(test)]` の欄だけで行う
-- 3〜6 で止まる呼び出しは、NVRTC と driver を呼ばず、パイプラインの表を変えない（device の要る試験 `inputs_that_stop_before_compilation_change_nothing` は、検証の拒否・受けない束縛・入口名の NUL・変換の失敗で照らす）
+- 3〜6 で止まる呼び出しは、NVRTC と driver を呼ばず、パイプラインの表を変えない（device の要る試験 `inputs_that_stop_before_compilation_change_nothing` は、検証の拒否・受けない束縛・入口名の NUL・変換の失敗で、`a_shortage_comes_before_validation_on_both_paths` は、能力の不足と `slots` の重複で照らす）
 
 ## 失敗の値
 
@@ -49,6 +50,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | -- | ---- | -- |
 | 3 | 変換の口が無い（ソースは読まない） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
 | 4 | `slots` の重複 | `InvalidArgument` |
+| 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口名に NUL がある | `InvalidArgument` |
 | 5 | 検証の拒否（構文・型・入口名・束縛の番号・上限など） | `ArtifactRejected { kind: "wgsl" }` |
 | 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Cuda }` |
@@ -102,8 +104,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 場所 | 件数 | `cfg` / feature | device |
 | ---- | ---- | --------------- | ------ |
-| `wgsl_input_tests` | 8（`ignore` 0） | `cfg(test)` | 触らない |
-| `wgsl_input_device_tests` | 5（全部 `ignore`） | `cfg(test)` | 要る |
+| `wgsl_input_tests` | 8（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read` を足した | `cfg(test)` | 触らない |
+| `wgsl_input_device_tests` | 5（全部 `ignore`）。base の後に `a_shortage_comes_before_validation_on_both_paths` を足した | `cfg(test)` | 要る |
 | `wgsl_dispatch_device_tests` | 3（全部 `ignore`） | `cfg(test)` と `native-blocking-wait` | 要る |
 | `dispatch_record_tests` の `wgsl_record_drops_unused_constants`・`wgsl_record_keeps_unused_buffers_apart`・`unused_buffers_count_as_touched`・`plan_rejects_a_freed_unused_buffer_with_its_slot`・`wgsl_record_rejects_a_constant_for_a_buffer_slot`・`wgsl_record_without_buffer_slots_passes_nothing` | 6 | `cfg(test)` | 触らない |
 | `declared_param_tests::declarations_are_narrowed_to_the_buffer_slots` | 1 | `cfg(test)` | 触らない |
@@ -119,6 +121,7 @@ device の要る試験が照らすこと。
 | `the_translated_source_is_compiled_once` | NVRTC の呼び出しは 1 回で、渡すソースは変換の返した文字列 |
 | `wgsl_diagnostics_compile_nothing` | 変換の口が無くても診断が返り、NVRTC と driver を呼ばず、表を変えない |
 | `requirement_errors_come_before_validation` | 要求の誤りが `Wgsl` の検証より先に返る |
+| `a_shortage_comes_before_validation_on_both_paths` | 要求を受ける 2 つの作る操作で、能力の不足が検証より先、`slots` の重複が能力より先に返り、NVRTC と driver の呼び出しの回数と表が変わらない |
 | `every_creation_path_dispatches_the_translated_kernel` | 4 つの作る操作のパイプラインの投入が期待の値を書く |
 | `a_slot_missing_from_the_source_is_not_passed_to_the_kernel` | ソースに無い番号への定数と別のバッファを渡しても出力が正しく、そのバッファは変わらない |
 | `a_constant_for_a_buffer_of_the_source_is_rejected` | バッファの番号への定数を断り、同じ記録先への正しい投入は通る |
@@ -134,6 +137,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::compile_diagnostics_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics
 cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+cargo test -p fandhe-silicon-contract --test backend_cuda_dispatch_gate
 ```
 
 CUDA の device のある環境では、device の要る試験を次で流す。
