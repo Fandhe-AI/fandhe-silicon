@@ -8,6 +8,10 @@
 #[path = "../../core/tests/common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "../../core/tests/common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -18,9 +22,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorRouter, ErrorScope, ErrorScopes};
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
-use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
-};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 use fandhe_silicon_core::stub_device::StubDevice;
 
@@ -50,14 +52,6 @@ impl FailingAllocation {
     /// 操作を渡す先。包みなら 1 段外す。
     fn target(&self) -> &dyn Device {
         __backend_unscoped(&*self.inner)
-    }
-}
-
-/// 対応付けを持たない試験用の型が返す `Unsupported`。
-fn map_unsupported(op: &'static str) -> ContractError {
-    ContractError::Unsupported {
-        op,
-        backend: BackendKind::Metal,
     }
 }
 
@@ -219,38 +213,7 @@ impl MemoryOps for FailingAllocation {
 
     placement_ops_forward!(self, self.target().memory());
 
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(map_unsupported("unmap"))
-    }
-
-    fn mapped_range<'a>(
-        &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRange<'a>, ContractError> {
-        Err(map_unsupported("mapped_range"))
-    }
-
-    fn mapped_range_mut<'a>(
-        &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(map_unsupported("mapped_range_mut"))
-    }
+    map_ops_stub!();
 }
 
 impl Capabilities for FailingAllocation {

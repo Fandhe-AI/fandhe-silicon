@@ -21,9 +21,7 @@ use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, ConstantBinding, PipelineInput, ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
 use crate::dispatch_flow_cases::{BatchOutputs, CaseError, FlowOutputs};
 
@@ -643,14 +641,6 @@ mod pure_tests {
         }
     }
 
-    /// 対応付けを持たない試験用の型が返す `Unsupported`。
-    fn map_unsupported(op: &'static str) -> ContractError {
-        ContractError::Unsupported {
-            op,
-            backend: BackendKind::Metal,
-        }
-    }
-
     impl MemoryOps for HostDevice {
         fn allocate(&self, len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
             self.step("allocate")?;
@@ -803,38 +793,7 @@ mod pure_tests {
             self.inner.memory().take_memory_events()
         }
 
-        fn map_async(
-            &self,
-            _: &BufferHandle,
-            _: MapMode,
-            _: u64,
-            _: u64,
-            callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-        ) {
-            callback(Err(map_unsupported("map_async")));
-        }
-
-        fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-            Err(map_unsupported("unmap"))
-        }
-
-        fn mapped_range<'a>(
-            &'a self,
-            _: &'a BufferHandle,
-            _: u64,
-            _: u64,
-        ) -> Result<MappedRange<'a>, ContractError> {
-            Err(map_unsupported("mapped_range"))
-        }
-
-        fn mapped_range_mut<'a>(
-            &'a self,
-            _: &'a mut BufferHandle,
-            _: u64,
-            _: u64,
-        ) -> Result<MappedRangeMut<'a>, ContractError> {
-            Err(map_unsupported("mapped_range_mut"))
-        }
+        map_ops_stub!();
     }
 
     impl CommandQueue for HostDevice {

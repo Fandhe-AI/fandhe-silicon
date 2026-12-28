@@ -14,21 +14,15 @@ mod memory_report_ops_stub;
 #[path = "common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
-};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 
 /// 受けた引数をそのままハンドルへ渡す最小の実装。記憶域は確保しない。
 struct PassThroughOps;
-
-/// 対応付けを持たない試験用の型が返す `Unsupported`。
-fn map_unsupported(op: &'static str) -> ContractError {
-    ContractError::Unsupported {
-        op,
-        backend: fandhe_silicon_core::capability::BackendKind::Metal,
-    }
-}
 
 impl MemoryOps for PassThroughOps {
     fn copy_buffer_to_buffer(
@@ -111,51 +105,7 @@ impl MemoryOps for PassThroughOps {
 
     placement_ops_stub!();
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(map_unsupported("unmap"))
-    }
-
-    fn mapped_range<'a>(
-        &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRange<'a>, ContractError> {
-        Err(map_unsupported("mapped_range"))
-    }
-
-    fn mapped_range_mut<'a>(
-        &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(map_unsupported("mapped_range_mut"))
-    }
+    map_ops_stub!();
 }
 
 /// 陽性対照用。わざと大きさと用途をずらして渡す。
@@ -248,51 +198,7 @@ impl MemoryOps for SkewedOps {
 
     placement_ops_stub!();
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(map_unsupported("unmap"))
-    }
-
-    fn mapped_range<'a>(
-        &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRange<'a>, ContractError> {
-        Err(map_unsupported("mapped_range"))
-    }
-
-    fn mapped_range_mut<'a>(
-        &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(map_unsupported("mapped_range_mut"))
-    }
+    map_ops_stub!();
 }
 
 const LENS: [u64; 5] = [0, 1, 16, 4096, u64::MAX];

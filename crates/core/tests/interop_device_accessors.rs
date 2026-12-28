@@ -19,6 +19,10 @@ mod memory_report_ops_stub;
 #[path = "common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -30,9 +34,7 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
 };
-use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
-};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 
 const LIMITS: LimitsTable = LimitsTable {
     max_buffer_bytes: 1 << 20,
@@ -46,14 +48,6 @@ const GPU: PhysicalGpuId = PhysicalGpuId {
 };
 
 struct NoMemory;
-
-/// 対応付けを持たない試験用の型が返す `Unsupported`。
-fn map_unsupported(op: &'static str) -> ContractError {
-    ContractError::Unsupported {
-        op,
-        backend: BackendKind::Metal,
-    }
-}
 
 impl MemoryOps for NoMemory {
     fn copy_buffer_to_buffer(
@@ -136,51 +130,7 @@ impl MemoryOps for NoMemory {
 
     placement_ops_stub!();
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn map_async(
-        &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
-        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
-    ) {
-        callback(Err(map_unsupported("map_async")));
-    }
-
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(map_unsupported("unmap"))
-    }
-
-    fn mapped_range<'a>(
-        &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRange<'a>, ContractError> {
-        Err(map_unsupported("mapped_range"))
-    }
-
-    fn mapped_range_mut<'a>(
-        &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
-    ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(map_unsupported("mapped_range_mut"))
-    }
+    map_ops_stub!();
 }
 
 struct Interop;

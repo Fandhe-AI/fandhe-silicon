@@ -289,9 +289,7 @@ mod layer_tests {
     use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
     use fandhe_silicon_core::error_scope::ErrorRouter;
     use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
-    use fandhe_silicon_core::memory::{
-        BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
-    };
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
     use fandhe_silicon_core::validation_layer::ValidationLayer;
 
     use super::super::gl::{Current, StringName};
@@ -350,14 +348,6 @@ mod layer_tests {
 
         fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport {
             unreachable!()
-        }
-    }
-
-    /// 対応付けを持たない試験用の型が返す `Unsupported`。
-    fn map_unsupported(op: &'static str) -> ContractError {
-        ContractError::Unsupported {
-            op,
-            backend: BackendKind::Metal,
         }
     }
 
@@ -465,38 +455,7 @@ mod layer_tests {
 
         memory_report_ops_stub!();
 
-        fn map_async(
-            &self,
-            _: &BufferHandle,
-            _: MapMode,
-            _: u64,
-            _: u64,
-            callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
-        ) {
-            callback(Err(map_unsupported("map_async")));
-        }
-
-        fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-            Err(map_unsupported("unmap"))
-        }
-
-        fn mapped_range<'a>(
-            &'a self,
-            _: &'a BufferHandle,
-            _: u64,
-            _: u64,
-        ) -> Result<MappedRange<'a>, ContractError> {
-            Err(map_unsupported("mapped_range"))
-        }
-
-        fn mapped_range_mut<'a>(
-            &'a self,
-            _: &'a mut BufferHandle,
-            _: u64,
-            _: u64,
-        ) -> Result<MappedRangeMut<'a>, ContractError> {
-            Err(map_unsupported("mapped_range_mut"))
-        }
+        map_ops_stub!();
     }
 
     /// 模擬と、それにつながる device を包んだ検証の層を作る。
