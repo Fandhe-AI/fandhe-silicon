@@ -222,6 +222,10 @@ use objc2_metal::MTLOrigin;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod indirect_dispatch;
 
+// シェーダーのログの写しと受け皿の表（TASK-1567 のポインタ）。
+#[cfg_attr(not(test), allow(dead_code))]
+mod shader_log;
+
 use self::indirect_dispatch::DispatchGrid;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
