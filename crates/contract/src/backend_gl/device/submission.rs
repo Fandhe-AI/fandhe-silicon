@@ -6,6 +6,8 @@
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
+#[cfg(feature = "native-blocking-wait")]
+use std::time::Instant;
 
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
 
@@ -23,6 +25,32 @@ const TIMESTAMP_PERIOD: f64 = 1.0;
 /// GL の待ち 1 回に指定できる時間の上限（`fence::wait` が切り詰める値）。
 #[cfg(feature = "native-blocking-wait")]
 const FENCE_WAIT_LIMIT: Duration = Duration::from_nanos(i32::MAX as u64);
+
+/// `wait` が `Timeout` を返す間、残りの時間（上限は `FENCE_WAIT_LIMIT`）を渡して繰り返す。1 回は必ず呼ぶ。
+///
+/// 残りは、`timeout` から `elapsed`（待ち始めてからの時間）を引いたもの。`wait` は、順番が来ずに渡した時間より早く戻ることも、
+/// 順番を待って遅く戻ることもある。
+#[cfg(feature = "native-blocking-wait")]
+fn repeat_wait(
+    timeout: Option<Duration>,
+    elapsed: impl Fn() -> Duration,
+    mut wait: impl FnMut(Option<Duration>) -> Result<(), ContractError>,
+) -> Result<(), ContractError> {
+    let mut left = timeout;
+    loop {
+        let result = wait(left.map(|left| left.min(FENCE_WAIT_LIMIT)));
+        if result != Err(ContractError::Timeout) {
+            return result;
+        }
+        if let Some(timeout) = timeout {
+            let rest = timeout.saturating_sub(elapsed());
+            if rest.is_zero() {
+                return result;
+            }
+            left = Some(rest);
+        }
+    }
+}
 
 /// `on_complete` の通知先。
 type Callback = Box<dyn FnOnce(CompletionState) + Send>;
@@ -393,11 +421,14 @@ impl GlDevice {
         if self.lock_callbacks().is_empty() {
             return ready;
         }
-        if let Ok(gl) = self.entered(self.part.context.try_enter_now()) {
-            // ロストは、下の照らしが見る。
-            drop(self.delete_doomed(&gl));
-            ready.extend(self.take_settled_callbacks());
+        match self.entered(self.part.context.try_enter_now()) {
+            Ok(gl) => drop(self.delete_doomed(&gl)),
+            // 順番が空いていない。
+            Err(ContractError::Timeout) => return ready,
+            Err(_) => {}
         }
+        // どちらの途中のロストも、ここの照らしが見る。
+        ready.extend(self.take_settled_callbacks());
         ready
     }
 
@@ -432,29 +463,21 @@ impl GlDevice {
         ready
     }
 
-    /// 公開の `wait_blocking` の待ち。指定が無ければ完了まで、あれば `timeout` を使い切るまで `wait_submission` を繰り返す。
+    /// 公開の `wait_blocking` の待ち。指定が無ければ完了まで、あれば呼んでから `timeout` が経つまで `wait_submission` を繰り返す。
     ///
-    /// 繰り返すのは `Timeout` だけで、使った時間は指定した時間の合計で数える。指定が無いとき、GPU が終わらなければ戻らない。
+    /// 指定が無いとき、GPU が終わらなければ戻らない。
     #[cfg(feature = "native-blocking-wait")]
     pub(super) fn wait_to_the_end(
         &self,
         token: SubmitToken,
         timeout: Option<Duration>,
     ) -> Result<(), ContractError> {
-        let mut left = timeout;
-        loop {
-            let part = left.map(|left| left.min(FENCE_WAIT_LIMIT));
-            let result = self.wait_submission(token, part);
-            if result != Err(ContractError::Timeout) {
-                return result;
-            }
-            if let Some(rest) = &mut left {
-                *rest = rest.saturating_sub(FENCE_WAIT_LIMIT);
-                if rest.is_zero() {
-                    return result;
-                }
-            }
-        }
+        let started = Instant::now();
+        repeat_wait(
+            timeout,
+            || started.elapsed(),
+            |part| self.wait_submission(token, part),
+        )
     }
 
     /// 投入の完了を `timeout` まで待つ。時間の上限と区切りは `fence::wait` のとおりで、指定が無くても約 2.1 秒で `Timeout`。
@@ -1814,6 +1837,30 @@ mod tests {
         assert_eq!(*heard.lock().unwrap(), lost);
     }
 
+    /// 完了を確かめに行ってロストが分かったら、同じ呼び出しで `Lost` を渡す。順番が空いていないだけなら、預かったまま。
+    #[test]
+    fn a_loss_found_while_confirming_calls_the_callbacks_at_once() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let heard = Heard::default();
+        let context = &fixture.part.context;
+        let turn = context.try_enter_now().unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| listen(&device, token, &heard, 1))
+                .join()
+                .unwrap();
+        });
+        drop(turn);
+        assert_eq!(*heard.lock().unwrap(), []);
+        // 同じ context の別の device がメモリ不足を見た。
+        context.set_out_of_memory();
+        listen(&device, token, &heard, 2);
+        let lost = [(1, CompletionState::Lost), (2, CompletionState::Lost)];
+        assert_eq!(*heard.lock().unwrap(), lost);
+        fixture.assert_errors_read();
+    }
+
     #[test]
     fn dropping_the_device_calls_every_callback_that_is_left() {
         for (state, expected) in [
@@ -1849,14 +1896,15 @@ mod tests {
 
     #[cfg(feature = "native-blocking-wait")]
     #[test]
-    fn a_blocking_wait_repeats_until_the_time_asked_for_is_used() {
+    fn a_blocking_wait_repeats_after_the_longest_wait_of_gl() {
         // 1 回の待ちは、10 ミリ秒の区切り 215 回まで。
         const SLICES: usize = 215;
         let waits = |log: &[Logged]| log.iter().filter(|logged| logged.call == WAIT).count();
         let over = FENCE_WAIT_LIMIT + Duration::from_millis(10);
         for (timeout, expired, expected) in [
             (Some(Duration::ZERO), 1, Err(ContractError::Timeout)),
-            (Some(over), SLICES + 1, Err(ContractError::Timeout)),
+            // 模擬の待ちは時間を使わないので、時間は余っている。
+            (Some(over), SLICES, Ok(())),
             (None, SLICES * 2, Ok(())),
         ] {
             let mut answers = vec![EXPIRED; expired];
@@ -1873,5 +1921,37 @@ mod tests {
             assert_eq!(result, expected, "{timeout:?}");
             assert_eq!(waits(&calls), answers.len(), "{timeout:?}");
         }
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_blocking_wait_counts_only_the_time_that_has_passed() {
+        let seconds = Duration::from_secs;
+        let rest = Duration::from_millis(10);
+        // 1 回の待ちで `step` だけ進む時計で、待ちに渡した時間を集める。
+        let parts = |timeout, step| {
+            let now = std::cell::Cell::new(Duration::ZERO);
+            let mut parts = Vec::new();
+            let result = repeat_wait(
+                Some(timeout),
+                || now.get(),
+                |part| {
+                    parts.push(part.unwrap());
+                    now.set(now.get() + step);
+                    Err(ContractError::Timeout)
+                },
+            );
+            assert_eq!(result, Err(ContractError::Timeout));
+            parts
+        };
+        let limit = FENCE_WAIT_LIMIT;
+        assert_eq!(parts(limit + rest, limit), [limit, rest]);
+        // 順番が 1 秒来なかった待ち。
+        assert_eq!(
+            parts(seconds(3), seconds(1)),
+            [limit, seconds(2), seconds(1)]
+        );
+        // 順番を待って、渡した時間より遅く戻った待ち。
+        assert_eq!(parts(seconds(3), seconds(6)), [limit]);
     }
 }

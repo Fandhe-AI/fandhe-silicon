@@ -40,9 +40,10 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | `poll` は、完了なら `Complete`、終わっていなければ `Pending`。失敗した投入と知らない番号は `Lost` で、`poll_ex` は `RuntimeError`・`Unknown` と分ける | 同上・`a_failed_submission_is_lost_to_poll_and_a_runtime_error_to_poll_ex` |
 | `on_complete` の通知先には `Pending` を渡さない。終わっていない投入は預かり、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` のどれかが完了を確かめた呼び出しの中で、預かった順に呼ぶ。これらを呼ばなければ、呼ばれるのは device の破棄のとき | `a_callback_waits_until_an_operation_sees_the_completion`・`a_later_submission_that_sees_the_completion_calls_the_callback` |
 | 別の device の印と知らない番号の通知先は、GL を呼ばずに、その場で `Lost` | `a_callback_for_another_token_is_lost_without_calling_gl` |
+| 完了を確かめに行ってロストが分かれば、同じ呼び出しの中で `Lost` を渡す。順番が空いていないだけなら、預かったままにする | `a_loss_found_while_confirming_calls_the_callbacks_at_once` |
 | device の破棄は、預かった通知先を全部 1 回ずつ呼ぶ。完了を確かめられないものは `Lost` | `dropping_the_device_calls_every_callback_that_is_left` |
 | 通知先が panic しても残りを呼び、最初の panic を後で伝える | `a_panicking_callback_does_not_stop_the_others` |
-| `wait_blocking` は、時間の指定が無ければ完了まで待ち、GPU が終わらなければ戻らない。指定があれば、約 2.1 秒ずつの待ちを、指定の時間を使い切るまで繰り返す（feature `native-blocking-wait`） | `a_blocking_wait_repeats_until_the_time_asked_for_is_used` |
+| `wait_blocking` は、時間の指定が無ければ完了まで待ち、GPU が終わらなければ戻らない。指定があれば、呼んでからその時間が経つまで、残りの時間（長くても約 2.1 秒）の待ちを繰り返す。順番を待っている間に過ぎた分だけ、遅れて戻ることがある（feature `native-blocking-wait`） | `a_blocking_wait_repeats_after_the_longest_wait_of_gl`・`a_blocking_wait_counts_only_the_time_that_has_passed` |
 
 通知先が device を強く参照すると、呼ばれるまで device は落ちない。
 
