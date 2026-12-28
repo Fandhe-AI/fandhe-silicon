@@ -37,7 +37,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | ---- | ---- |
 | 完了が進んだときに読んだエラーが、使い続けられないものなら、完了と扱わずに `DeviceLost` | `a_signaled_sync_is_not_trusted_when_the_context_is_lost` |
 | ほかのエラーは context に取っておき、次の投入の分にする | `an_error_read_while_confirming_goes_to_the_next_submission` |
-| 確かめるのは、投入・状態の問合せ・確保・作成・解放のとき。終わっていない投入が無ければ、GL を呼ばない | `a_buffer_in_use_is_deleted_after_its_last_submission_completes` |
+| 確かめるのは、投入・状態の問合せ・確保・作成・解放のとき。終わっていない投入が無ければ、GL を呼ばない | 前半は `a_buffer_in_use_is_deleted_after_its_last_submission_completes`、後半の確保と解放は `backend_gl::device::tests::a_buffer_is_allocated_zeroed_counted_and_deleted_once`（呼び出し列に sync の関数が無い） |
 | 状態の問合せは順番を待たない。順番が空いていなければ、GL を呼ばずに `Pending` | `a_state_query_answers_without_waiting_for_the_turn` |
 | 確かめ終えた投入の状態は、GL を呼ばずに答える | `a_submission_deletes_the_completed_syncs_before_its_signal` |
 | 返していない番号は `Unknown`、別の device の印と前の世代の印は `Lost` | `a_token_the_device_did_not_return_is_told_apart` |

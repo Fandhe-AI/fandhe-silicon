@@ -2326,7 +2326,7 @@ mod tests {
         }
     }
 
-    /// 命令はバッファを使わないので、記録中の記録先があっても、解放はすぐに消してよい。
+    /// 製品の記録の操作は `Unsupported` で、バッファを持つ命令を作れないので、記録中の記録先があっても、解放はすぐに消してよい。
     #[test]
     fn no_command_can_hold_a_buffer() {
         let fixture = Fixture::new(allocating(2));
