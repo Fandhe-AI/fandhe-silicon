@@ -19,7 +19,9 @@ mod placement_ops;
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
+};
 
 /// 解放待ちの個数の観測結果を 3 つに分ける。`None` と `Some(0)` を取り違えないための分類。
 #[derive(Debug, PartialEq)]
@@ -52,6 +54,14 @@ struct DefaultOps {
 /// `pending_release_count` を `Some(count)` に上書きする、対照用の `MemoryOps`。
 struct OverrideOps {
     count: u64,
+}
+
+/// 対応付けを持たない試験用の型が返す `Unsupported`。
+fn map_unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: fandhe_silicon_core::capability::BackendKind::Metal,
+    }
 }
 
 /// 必須のメソッドを何もしない形で実装する（2 つの試験用の実装で同じ形）。
@@ -103,6 +113,52 @@ macro_rules! stub_required_methods {
         fn destroy(&self, _buffer: BufferHandle) {}
 
         residency_ops_stub!();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        fn map_async(
+            &self,
+            _: &BufferHandle,
+            _: MapMode,
+            _: u64,
+            _: u64,
+            callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+        ) {
+            callback(Err(map_unsupported("map_async")));
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn map_async(
+            &self,
+            _: &BufferHandle,
+            _: MapMode,
+            _: u64,
+            _: u64,
+            callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+        ) {
+            callback(Err(map_unsupported("map_async")));
+        }
+
+        fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+            Err(map_unsupported("unmap"))
+        }
+
+        fn mapped_range<'a>(
+            &'a self,
+            _: &'a BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<MappedRange<'a>, ContractError> {
+            Err(map_unsupported("mapped_range"))
+        }
+
+        fn mapped_range_mut<'a>(
+            &'a self,
+            _: &'a mut BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<MappedRangeMut<'a>, ContractError> {
+            Err(map_unsupported("mapped_range_mut"))
+        }
     };
 }
 

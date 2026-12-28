@@ -18,10 +18,19 @@ use crate::interop::{
 };
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
-    MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
+    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
+    ResidencySetHandle, UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
+
+/// 対応付けの向きに要る用途の役割。
+fn map_role(mode: MapMode) -> UsageRole {
+    match mode {
+        MapMode::Read => UsageRole::MapRead,
+        MapMode::Write => UsageRole::MapWrite,
+    }
+}
 
 impl MemoryOps for ValidationLayer {
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
@@ -101,6 +110,68 @@ impl MemoryOps for ValidationLayer {
         self.inner
             .memory()
             .download_async(src, src_offset, byte_len, callback)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        if !self.skip_checks()
+            && let Err(e) = self.check("map_async", [(buffer, map_role(mode))])
+        {
+            callback(Err(e));
+            return;
+        }
+        self.inner
+            .memory()
+            .map_async(buffer, mode, offset, len, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        if !self.skip_checks()
+            && let Err(e) = self.check("map_async", [(buffer, map_role(mode))])
+        {
+            callback(Err(e));
+            return;
+        }
+        self.inner
+            .memory()
+            .map_async(buffer, mode, offset, len, callback)
+    }
+
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.call(|d| d.memory().unmap(buffer))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.call(|d| d.memory().mapped_range(buffer, offset, len))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.call(|d| d.memory().mapped_range_mut(buffer, offset, len))
     }
 
     fn free(&self, buffer: BufferHandle) {

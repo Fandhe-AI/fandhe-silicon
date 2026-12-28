@@ -136,9 +136,9 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, HeapKinds, HeapReport, MemoryEvents, MemoryOps, MemoryReport,
-    MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange, MappedRangeMut,
+    MemoryEvents, MemoryOps, MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle,
+    UsageRole, validate_allocation_size, validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::{
     OUT_OF_BOUNDS_ACCESS_BUFFER_CONTAINED, OUT_OF_BOUNDS_ACCESS_IMAGE_ZERO,
@@ -4887,6 +4887,40 @@ impl MemoryOps for VulkanDevice {
     refuse_placed_allocation!(BACKEND);
 
     refuse_managed_memory_ops!(BACKEND);
+
+    /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+    fn map_async(
+        &self,
+        _buffer: &BufferHandle,
+        _mode: MapMode,
+        _offset: u64,
+        _len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        callback(self.map_unsupported("map_async"));
+    }
+
+    fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.map_unsupported("unmap")
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _buffer: &'a BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.map_unsupported("mapped_range")
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _buffer: &'a mut BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.map_unsupported("mapped_range_mut")
+    }
 }
 
 impl VulkanDevice {
@@ -5027,6 +5061,15 @@ impl VulkanDevice {
     fn loss_observed(&self) -> bool {
         self.observe_pending();
         loss_known(&self.loss_seen, &self.lost)
+    }
+
+    /// 対応付けの 4 つの操作の返し。ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。
+    fn map_unsupported<T>(&self, op: &'static str) -> Result<T, ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op,
+            backend: BackendKind::Vulkan,
+        })
     }
 
     /// 印があればロストへ移し（`enter_observed_loss` の `Err` はそのまま返す）、ロスト済みなら呼んだ時点の世代を載せた

@@ -20,7 +20,9 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
+};
 use fandhe_silicon_core::native_kernel::{
     NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute, run_f32_probe,
 };
@@ -39,6 +41,14 @@ struct CountingMemory {
     inner: &'static dyn MemoryOps,
     allocs: Arc<AtomicUsize>,
     frees: Arc<AtomicUsize>,
+}
+
+/// 対応付けを持たない試験用の型が返す `Unsupported`。
+fn map_unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: BackendKind::Metal,
+    }
 }
 
 impl MemoryOps for CountingMemory {
@@ -172,6 +182,52 @@ impl MemoryOps for CountingMemory {
     memory_report_ops_stub!();
 
     placement_ops_stub!();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        callback(Err(map_unsupported("map_async")));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        callback(Err(map_unsupported("map_async")));
+    }
+
+    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+        Err(map_unsupported("unmap"))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        Err(map_unsupported("mapped_range"))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _: &'a mut BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        Err(map_unsupported("mapped_range_mut"))
+    }
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。

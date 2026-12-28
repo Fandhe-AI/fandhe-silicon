@@ -13140,7 +13140,9 @@ mod render_custom_port_tests {
     };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::graphics::RenderEncoder;
-    use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    use fandhe_silicon_core::memory::{
+        BufferHandle, MapMode, MappedRange, MappedRangeMut, MemoryOps,
+    };
 
     const ROWS: [(FeatureId, CapabilityQuery); 2] = [
         (API_RENDER_PIPELINE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
@@ -13327,6 +13329,14 @@ mod render_custom_port_tests {
     /// 記憶域を持たない最小のメモリ操作。
     struct UserMemory;
 
+    /// 対応付けを持たない試験用の型が返す `Unsupported`。
+    fn map_unsupported(op: &'static str) -> ContractError {
+        ContractError::Unsupported {
+            op,
+            backend: BackendKind::Metal,
+        }
+    }
+
     impl MemoryOps for UserMemory {
         fn copy_buffer_to_buffer(
             &self,
@@ -13442,6 +13452,39 @@ mod render_custom_port_tests {
         }
 
         memory_report_ops_stub!();
+
+        fn map_async(
+            &self,
+            _: &BufferHandle,
+            _: MapMode,
+            _: u64,
+            _: u64,
+            callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+        ) {
+            callback(Err(map_unsupported("map_async")));
+        }
+
+        fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+            Err(map_unsupported("unmap"))
+        }
+
+        fn mapped_range<'a>(
+            &'a self,
+            _: &'a BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<MappedRange<'a>, ContractError> {
+            Err(map_unsupported("mapped_range"))
+        }
+
+        fn mapped_range_mut<'a>(
+            &'a self,
+            _: &'a mut BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<MappedRangeMut<'a>, ContractError> {
+            Err(map_unsupported("mapped_range_mut"))
+        }
     }
 
     /// 何も投入しない最小の投入の窓口。
@@ -22340,8 +22383,9 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
-        AllocationDescriptor, BufferHandle, BufferUsage, MemoryEvents, MemoryOps, MemoryReport,
-        ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
+        AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+        MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
+        validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -23172,6 +23216,14 @@ mod imp {
         /// 記憶域を持たない最小のメモリ操作。
         struct UserMemory;
 
+        /// 対応付けを持たない試験用の型が返す `Unsupported`。
+        fn map_unsupported(op: &'static str) -> ContractError {
+            ContractError::Unsupported {
+                op,
+                backend: BackendKind::Metal,
+            }
+        }
+
         impl MemoryOps for UserMemory {
             fn copy_buffer_to_buffer(
                 &self,
@@ -23288,6 +23340,39 @@ mod imp {
             }
 
             memory_report_ops_stub!();
+
+            fn map_async(
+                &self,
+                _: &BufferHandle,
+                _: MapMode,
+                _: u64,
+                _: u64,
+                callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+            ) {
+                callback(Err(map_unsupported("map_async")));
+            }
+
+            fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+                Err(map_unsupported("unmap"))
+            }
+
+            fn mapped_range<'a>(
+                &'a self,
+                _: &'a BufferHandle,
+                _: u64,
+                _: u64,
+            ) -> Result<MappedRange<'a>, ContractError> {
+                Err(map_unsupported("mapped_range"))
+            }
+
+            fn mapped_range_mut<'a>(
+                &'a self,
+                _: &'a mut BufferHandle,
+                _: u64,
+                _: u64,
+            ) -> Result<MappedRangeMut<'a>, ContractError> {
+                Err(map_unsupported("mapped_range_mut"))
+            }
         }
 
         /// 何も投入しない最小の投入の窓口。
@@ -25525,6 +25610,15 @@ mod imp {
             self.observe_pending();
             self.enter_observed_loss()?;
             super::lost_result(self.lost.is_lost(), self.current_generation())
+        }
+
+        /// 対応付けの 4 つの操作の返し。ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。
+        fn map_unsupported<T>(&self, op: &'static str) -> Result<T, ContractError> {
+            self.check_not_lost()?;
+            Err(ContractError::Unsupported {
+                op,
+                backend: BackendKind::Metal,
+            })
         }
 
         /// 列の状態を求め、ロストを示すエラーで終わったコマンドバッファがあればロストの印を立てる（TASK-192）。
@@ -32265,6 +32359,40 @@ mod imp {
                 op: "take_memory_events",
                 backend: BACKEND,
             })
+        }
+
+        /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+        fn map_async(
+            &self,
+            _buffer: &BufferHandle,
+            _mode: MapMode,
+            _offset: u64,
+            _len: u64,
+            callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+        ) {
+            callback(self.map_unsupported("map_async"));
+        }
+
+        fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
+            self.map_unsupported("unmap")
+        }
+
+        fn mapped_range<'a>(
+            &'a self,
+            _buffer: &'a BufferHandle,
+            _offset: u64,
+            _len: u64,
+        ) -> Result<MappedRange<'a>, ContractError> {
+            self.map_unsupported("mapped_range")
+        }
+
+        fn mapped_range_mut<'a>(
+            &'a self,
+            _buffer: &'a mut BufferHandle,
+            _offset: u64,
+            _len: u64,
+        ) -> Result<MappedRangeMut<'a>, ContractError> {
+            self.map_unsupported("mapped_range_mut")
         }
     }
 

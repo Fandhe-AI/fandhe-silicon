@@ -21,7 +21,9 @@ use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes};
 use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, DType, DispatchOptions, OperandSpec, PipelineHandle,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
+};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
@@ -479,6 +481,73 @@ fn a_rejection_is_copied_into_the_open_scope_once() {
     assert_eq!(scope.pop(), Ok(None));
 }
 
+/// `map_async` を 1 回呼び、コールバックが受けた値を返す。呼ばれた回数が 1 回でなければ失敗する。
+fn map(layer: &ValidationLayer, buffer: &BufferHandle, mode: MapMode) -> Result<(), ContractError> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    let callback = Box::new(move |r| sink.lock().unwrap().push(r));
+    layer.memory().map_async(buffer, mode, 0, 8, callback);
+    let mut got = got.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    got.remove(0)
+}
+
+#[test]
+fn map_async_checks_the_usage_of_its_direction() {
+    let (read, write) = (BufferUsage::MAP_READ, BufferUsage::MAP_WRITE);
+    let rows = [
+        (
+            MapMode::Read,
+            read,
+            write | BufferUsage::DOWNLOAD,
+            "MAP_READ",
+        ),
+        (
+            MapMode::Write,
+            write,
+            read | BufferUsage::UPLOAD,
+            "MAP_WRITE",
+        ),
+    ];
+    for (mode, needed, other, name) in rows {
+        let (layer, ops) = layer();
+        let buffer = alloc(&layer, needed);
+        assert_eq!(map(&layer, &buffer, mode), Ok(()));
+        assert_eq!(count(&ops, "map_async"), 1);
+
+        let (layer, ops) = self::layer();
+        let buffer = alloc(&layer, other);
+        let message = failed_message(map(&layer, &buffer, mode));
+        assert!(message.starts_with("map_async: "), "{message}");
+        assert!(message.contains(name), "{message}");
+        assert_eq!(count(&ops, "map_async"), 0);
+        // 層の表に無い handle は照らさない。
+        assert_eq!(map(&layer, &unknown(), mode), Ok(()));
+        assert_eq!(count(&ops, "map_async"), 1);
+    }
+}
+
+#[test]
+fn a_loss_reported_by_unmap_or_a_view_stops_the_checks() {
+    type Call = fn(&ValidationLayer, &mut BufferHandle) -> Result<(), ContractError>;
+    let calls: [Call; 3] = [
+        |l, b| l.memory().unmap(b),
+        |l, b| l.memory().mapped_range(b, 0, 8).map(drop),
+        |l, b| l.memory().mapped_range_mut(b, 0, 8).map(drop),
+    ];
+    for call in calls {
+        let (layer, switches, ops) = switchable();
+        let mut buffer = alloc(&layer, BufferUsage::UPLOAD);
+        failed_message(map(&layer, &buffer, MapMode::Read));
+        switches.lost.set(true);
+        let lost = ContractError::DeviceLost { generation: 7 };
+        assert_eq!(call(&layer, &mut buffer), Err(lost));
+        switches.lost.set(false);
+        assert_eq!(map(&layer, &buffer, MapMode::Read), Ok(()));
+        assert_eq!(count(&ops, "map_async"), 1);
+    }
+}
+
 /// 中へ渡ったかを見るため、用途が食い違う `download_async` を 1 回呼び、中の呼び出しの数を返す。
 fn download_async_reaches_inner(layer: &ValidationLayer, ops: &Log, buffer: &BufferHandle) -> bool {
     layer
@@ -821,6 +890,7 @@ fn rejected_operation_names() -> Vec<String> {
     );
     let result = got.lock().unwrap().remove(0).map(drop);
     push(result);
+    push(map(&layer, &buffer, MapMode::Write));
     #[cfg(any(feature = "graphics", feature = "ext-interop"))]
     for (_, _, _, _, run) in usage_cases() {
         push(run(&layer, &mut Recorders::new(), &buffer, &unknown()));
@@ -851,6 +921,7 @@ fn every_checked_operation_is_listed_once() {
     let mut expected = vec![
         "upload",
         "download_async",
+        "map_async",
         "copy_buffer_to_buffer",
         "dispatch",
         "dispatch_ex",
@@ -890,11 +961,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 25);
+        assert_eq!(actual.len(), 26);
     }
     assert_eq!(
         actual.len(),
-        15 + usize::from(cfg!(feature = "native-blocking-wait"))
+        16 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );
@@ -1069,6 +1140,67 @@ impl MemoryOps for Switchable {
         match self.loss() {
             Some(e) => callback(Err(e)),
             None => self.inner.download_async(src, offset, len, callback),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        match self.loss() {
+            Some(e) => callback(Err(e)),
+            None => self.inner.map_async(buffer, mode, offset, len, callback),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        match self.loss() {
+            Some(e) => callback(Err(e)),
+            None => self.inner.map_async(buffer, mode, offset, len, callback),
+        }
+    }
+
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.unmap(buffer),
+        }
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.mapped_range(buffer, offset, len),
+        }
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.mapped_range_mut(buffer, offset, len),
         }
     }
 

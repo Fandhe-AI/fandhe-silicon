@@ -50,8 +50,9 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation, MemoryOps,
-    MemoryPlacement, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryLocation, MemoryOps, MemoryPlacement, ResidencyPriority,
+    ResidencySetHandle,
 };
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -333,6 +334,76 @@ impl MemoryOps for Counted {
     ) {
         self.op("download_async");
         callback(self.result(vec![9]));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        self.op("map_async");
+        self.args.borrow_mut().extend([
+            buffer.__backend_id(),
+            u64::from(mode == MapMode::Write),
+            offset,
+            len,
+        ]);
+        callback(self.result(()));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        self.op("map_async");
+        self.args.borrow_mut().extend([
+            buffer.__backend_id(),
+            u64::from(mode == MapMode::Write),
+            offset,
+            len,
+        ]);
+        callback(self.result(()));
+    }
+
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.op("unmap");
+        self.args.borrow_mut().push(buffer.__backend_id());
+        self.result(())
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.op("mapped_range");
+        let args = [buffer.__backend_id(), offset, len];
+        self.args.borrow_mut().extend(args);
+        self.result(())
+            .map(|()| MappedRange::__backend_new(&[5, 6, 7]))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.op("mapped_range_mut");
+        let args = [buffer.__backend_id(), offset, len];
+        self.args.borrow_mut().extend(args);
+        self.result(())
+            .map(|()| MappedRangeMut::__backend_new(&mut []))
     }
 
     fn free(&self, _: BufferHandle) {
@@ -2550,6 +2621,13 @@ fn base_failable() -> Vec<Failable> {
             d.memory()
                 .discard_and_prefetch_buffer(&buffer(), 0, 4, MemoryLocation::Host)
         }),
+        ("unmap", |d| d.memory().unmap(&mut buffer())),
+        ("mapped_range", |d| {
+            d.memory().mapped_range(&buffer(), 0, 4).map(drop)
+        }),
+        ("mapped_range_mut", |d| {
+            d.memory().mapped_range_mut(&mut buffer(), 0, 4).map(drop)
+        }),
         ("submit", |d| d.queue().submit(encoder(), &[]).map(drop)),
         ("submit_many", |d| {
             d.queue().submit_many(vec![encoder()], &[], &[]).map(drop)
@@ -2707,6 +2785,11 @@ fn base_others() -> Vec<Other> {
     vec![
         ("download_async", |d| {
             d.memory().download_async(&buffer(), 0, 4, Box::new(|_| {}))
+        }),
+        ("map_async", |d| {
+            let callback = Box::new(|_: Result<(), ContractError>| {});
+            d.memory()
+                .map_async(&buffer(), MapMode::Read, 0, 4, callback);
         }),
         ("free", |d| d.memory().free(buffer())),
         ("MemoryOps::destroy", |d| d.memory().destroy(buffer())),

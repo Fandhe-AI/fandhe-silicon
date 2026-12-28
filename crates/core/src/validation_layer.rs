@@ -146,9 +146,9 @@ impl ValidationLayer {
     }
 
     /// 中を 1 回呼ぶ。`DeviceLost` の世代が呼んだ後の中の世代と同じなら、ロストを覚える。値はそのまま返す。
-    fn call<T>(
-        &self,
-        f: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+    fn call<'d, T>(
+        &'d self,
+        f: impl FnOnce(&'d dyn Device) -> Result<T, ContractError>,
     ) -> Result<T, ContractError> {
         let result = f(&*self.inner);
         if let Err(ContractError::DeviceLost { generation }) = &result
