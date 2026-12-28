@@ -648,7 +648,9 @@ fn a_lost_device_keeps_only_its_own_amounts() {
 #[ignore = "requires a CUDA device"]
 fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
     use fandhe_silicon_core::capability::CapabilityLevel;
-    use fandhe_silicon_core::memory::{AllocationDescriptor, MEMORY_PLACEMENT, MemoryPlacement};
+    use fandhe_silicon_core::memory::{
+        AllocationDescriptor, MEMORY_PLACEMENT, MemoryAdvice, MemoryLocation, MemoryPlacement,
+    };
     let device = open();
     assert_ne!(device.query(MEMORY_PLACEMENT), CapabilityLevel::Unsupported);
     let of = |placement| AllocationDescriptor::new(64, BufferUsage::STORAGE, placement);
@@ -675,12 +677,28 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         device.allocate_placed(&bad_pair),
         Err(ContractError::InvalidArgument(_))
     ));
-    crate::placement_support::assert_managed_memory_ops(&device, &buffer, |op| {
-        ContractError::Unsupported {
-            op,
-            backend: BACKEND,
-        }
-    });
+    // `Unified` でないバッファは、移す・助言するを `InvalidArgument` で断る。捨てる 2 つは扱わない。
+    for result in [
+        device.prefetch_buffer(&buffer, 0, 4, MemoryLocation::Device),
+        device.advise_buffer(&buffer, 0, 4, MemoryAdvice::ReadMostly),
+    ] {
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+    }
+    for (result, op) in [
+        (device.discard_buffer(&buffer, 0, 4), "discard_buffer"),
+        (
+            device.discard_and_prefetch_buffer(&buffer, 0, 4, MemoryLocation::Host),
+            "discard_and_prefetch_buffer",
+        ),
+    ] {
+        assert_eq!(
+            result,
+            Err(ContractError::Unsupported {
+                op,
+                backend: BACKEND,
+            })
+        );
+    }
     device.free(buffer);
 }
 
@@ -937,4 +955,79 @@ fn the_unified_memory_keys_answer_what_is_known() {
     // 実行した device がどの区分かを、記録に残せるように出す。
     println!("integrated={integrated} concurrent={concurrent}");
     println!("pageable={pageable} host_page_tables={tables}");
+}
+
+// TASK-1816 のポインタ。
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+#[ignore = "requires a CUDA device with managed memory"]
+fn prefetch_and_advise_keep_the_contents_and_discard_stays_unsupported() {
+    use cudarc::driver::sys::CUdevice_attribute as Attr;
+    use fandhe_silicon_core::memory::{
+        AllocationDescriptor, MemoryAdvice, MemoryLocation, MemoryPlacement,
+    };
+    let device = open();
+    let ctx = cudarc::driver::CudaContext::new(0).expect("context");
+    let concurrent = ctx
+        .attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
+        .expect("attribute")
+        == 1;
+    let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::STORAGE;
+    let desc = AllocationDescriptor::new(8192, usage, MemoryPlacement::Unified);
+    let buffer = device.allocate_placed(&desc).expect("unified");
+    device.upload(&buffer, 0, &[5; 8192]).expect("upload");
+    for to in [MemoryLocation::Device, MemoryLocation::Host] {
+        let got = device.prefetch_buffer(&buffer, 4096, 4096, to);
+        let want = if concurrent {
+            Ok(())
+        } else {
+            Err(ContractError::Unsupported {
+                op: "prefetch_buffer",
+                backend: BACKEND,
+            })
+        };
+        assert_eq!(got, want, "{to:?}");
+        // 長さ 0 は、同時に使える device では何も積まずに `Ok`。使えない device は長さ 0 でも断る。
+        assert_eq!(device.prefetch_buffer(&buffer, 8192, 0, to), want, "{to:?}");
+    }
+    assert_eq!(
+        device.advise_buffer(&buffer, 8192, 0, MemoryAdvice::ReadMostly),
+        Ok(())
+    );
+    for advice in [
+        MemoryAdvice::ReadMostly,
+        MemoryAdvice::PreferredLocation(MemoryLocation::Device),
+        MemoryAdvice::PreferredLocation(MemoryLocation::Host),
+        MemoryAdvice::AccessedByDevice,
+    ] {
+        // 助言を受けない device は `BackendFailure` を返しうるので、返しは出力して記録に残す。
+        let got = device.advise_buffer(&buffer, 0, 8192, advice);
+        println!("{advice:?}: {got:?}");
+        assert!(
+            matches!(got, Ok(()) | Err(ContractError::BackendFailure { .. })),
+            "{advice:?}: {got:?}"
+        );
+    }
+    assert_eq!(
+        device.download_blocking(&buffer, 0, 8192),
+        Ok(vec![5; 8192])
+    );
+    assert!(matches!(
+        device.prefetch_buffer(&buffer, 4096, 4097, MemoryLocation::Device),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    assert_eq!(
+        device.discard_buffer(&buffer, 0, 8192),
+        Err(ContractError::Unsupported {
+            op: "discard_buffer",
+            backend: BACKEND,
+        })
+    );
+    let plain = device.allocate(64, BufferUsage::STORAGE).expect("allocate");
+    assert!(matches!(
+        device.advise_buffer(&plain, 0, 64, MemoryAdvice::ReadMostly),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    device.free(plain);
+    device.free(buffer);
 }
