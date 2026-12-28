@@ -9,6 +9,7 @@ mod egl;
 mod wgl;
 
 mod adapter;
+mod bind_group;
 mod binding;
 mod buffer;
 mod clear;

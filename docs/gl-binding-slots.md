@@ -57,6 +57,7 @@ private spec 側の記録に従う（ポインタのみ）。
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+- [gl-bind-group](gl-bind-group.md)
 - [gl-texture-create](gl-texture-create.md)
 - [binding-type-check](binding-type-check.md)
 - [binding-layout-limits-check](binding-layout-limits-check.md)

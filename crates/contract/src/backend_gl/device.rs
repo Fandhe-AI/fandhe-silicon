@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+mod bind_groups;
 mod query_sets;
 mod samplers;
 mod textures;
@@ -83,6 +84,11 @@ fn take_next(source: &AtomicU64) -> Option<u64> {
 
 fn unavailable(reason: impl Into<String>) -> ContractError {
     ContractError::DeviceUnavailable(reason.into())
+}
+
+/// 表に無いハンドルのエラー。破棄した物・前の世代の物・知らない識別子を区別しない。
+fn unknown(object: &str) -> ContractError {
+    ContractError::InvalidArgument(format!("unknown {object} handle"))
 }
 
 fn unsupported(op: &'static str) -> ContractError {

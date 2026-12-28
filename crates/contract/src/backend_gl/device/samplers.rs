@@ -34,6 +34,8 @@ struct LiveSampler {
     /// ハンドルに載せた世代。
     generation: u64,
     name: Sampler,
+    /// 作ったときの値。
+    resolved: ResolvedSampler,
 }
 
 /// サンプラーの表。
@@ -107,7 +109,7 @@ impl GlDevice {
         let settings = sampler::settings(resolved)?;
         let id = next_id(OP)?;
         self.lock_samplers().reserve()?;
-        let created = self.create_reserved(id, settings);
+        let created = self.create_reserved(id, *resolved, settings);
         if created.is_err() {
             self.lock_samplers().reserved -= 1;
         }
@@ -118,6 +120,7 @@ impl GlDevice {
     fn create_reserved(
         &self,
         id: u64,
+        resolved: ResolvedSampler,
         settings: Vec<sampler::Setting>,
     ) -> Result<SamplerHandle, ContractError> {
         let gl = self.enter()?;
@@ -135,7 +138,11 @@ impl GlDevice {
         }
 
         let generation = self.generation();
-        let live = LiveSampler { generation, name };
+        let live = LiveSampler {
+            generation,
+            name,
+            resolved,
+        };
         let mut samplers = self.lock_samplers();
         samplers.reserved -= 1;
         samplers.live.insert(id, live);
@@ -161,6 +168,23 @@ impl GlDevice {
             }
         }
         self.flush_doomed();
+    }
+
+    /// 発行済みのサンプラーを作ったときの値。
+    ///
+    /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
+    pub(super) fn sampler_value(
+        &self,
+        handle: &SamplerHandle,
+    ) -> Result<ResolvedSampler, ContractError> {
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let samplers = self.lock_samplers();
+        let live = samplers.live.get(&handle.__backend_id());
+        live.filter(|sampler| sampler.generation == handle.__backend_generation())
+            .map(|sampler| sampler.resolved)
+            .ok_or_else(|| unknown("sampler"))
     }
 
     /// サンプラーの数。
@@ -366,6 +390,7 @@ mod tests {
             let live = LiveSampler {
                 generation: device.generation(),
                 name: gl.create_sampler().unwrap(),
+                resolved: plain(),
             };
             device.lock_samplers().live.insert(u64::MAX - id, live);
         }

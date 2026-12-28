@@ -20,6 +20,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/bind_group.rs",
+        source: include_str!("../src/backend_gl/bind_group.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/binding.rs",
         source: include_str!("../src/backend_gl/binding.rs"),
         expected: UnsafeCounts::ZERO,
@@ -52,6 +57,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_gl/device.rs",
         source: include_str!("../src/backend_gl/device.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/bind_groups.rs",
+        source: include_str!("../src/backend_gl/device/bind_groups.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
