@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fandhe_silicon_core::error::CompletionStateEx;
 
-use super::super::encoder::Command;
+use super::super::encoder::{Command, Used};
 use super::super::fence::{self, Fence, WaitOutcome};
 use super::super::gl::SyncObject;
 use super::*;
@@ -28,6 +28,32 @@ pub(super) struct Submissions {
     fence: Fence<Arc<SyncObject>>,
     /// 完了しても失敗と答える投入と、読んだエラーの名前。
     failed: BTreeMap<u64, String>,
+}
+
+/// 投入が使う物の表。錠は、欄の順に取る。
+struct Tables<'d> {
+    buffers: MutexGuard<'d, Buffers>,
+    textures: MutexGuard<'d, Textures>,
+    samplers: MutexGuard<'d, Samplers>,
+}
+
+impl Tables<'_> {
+    /// `used` を使う命令を送った最後の投入を書く欄。解放されていれば、どの種類の物かを載せた `InvalidArgument`。
+    fn last_use(&mut self, used: Used) -> Result<&mut u64, ContractError> {
+        let (kind, last_use) = match used {
+            Used::Buffer(id) => {
+                let buffer = self.buffers.live.get_mut(&id);
+                ("buffer", buffer.map(|buffer| &mut buffer.last_use))
+            }
+            Used::Texture(id) => ("texture", self.textures.last_use(id)),
+            Used::Sampler(id) => ("sampler", self.samplers.last_use(id)),
+        };
+        last_use.ok_or_else(|| {
+            ContractError::InvalidArgument(format!(
+                "a recorded {kind} was released before the submission"
+            ))
+        })
+    }
 }
 
 impl Submissions {
@@ -74,7 +100,7 @@ impl GlDevice {
     /// 記録先の命令を渡した順に実行し、投入の印を返す。記録先は、失敗しても消費する。
     ///
     /// - 前提: `after` はこの device のいまの世代の印で、`wait` は空。
-    /// - エラー: 命令を送る前の拒否は、番号を使わず、どのバッファも使用中にしない。
+    /// - エラー: 命令を送る前の拒否は、番号を使わず、どの物も使用中にしない。
     /// - ロスト: sync を作れないか、続けられないエラーを読めば `DeviceLost`。使った物は使用中のまま残す。
     /// - ほかのエラーは、印を返してその投入の失敗として控える（順と詳細は `docs/gl-submit.md`）。
     pub(super) fn submit_recorded(
@@ -152,7 +178,7 @@ impl GlDevice {
         Ok(())
     }
 
-    /// 番号を取り、命令が使うバッファを使用中にする。1 つでも解放されていれば、番号も取らずに `InvalidArgument`。
+    /// 番号を取り、命令が使う物を使用中にする。1 つでも解放されていれば、番号も取らずに `InvalidArgument`。
     ///
     /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
     fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
@@ -165,17 +191,18 @@ impl GlDevice {
                 detail: "submission number space is exhausted".to_owned(),
             })?;
         {
-            let mut buffers = self.lock_buffers();
-            let used = || recordings.iter().flatten().filter_map(Command::buffer);
-            if used().any(|id| !buffers.live.contains_key(&id)) {
-                return Err(ContractError::InvalidArgument(
-                    "a recorded buffer was released before the submission".to_owned(),
-                ));
+            // 照らしてから書き終えるまで、どの表も放さない。間に解放されると、使用中にならずに消える。
+            let mut tables = Tables {
+                buffers: self.lock_buffers(),
+                textures: self.lock_textures(),
+                samplers: self.lock_samplers(),
+            };
+            let used = || recordings.iter().flatten().filter_map(Command::used);
+            for used in used() {
+                tables.last_use(used)?;
             }
-            for id in used() {
-                if let Some(buffer) = buffers.live.get_mut(&id) {
-                    buffer.last_use = number;
-                }
+            for used in used() {
+                *tables.last_use(used)? = number;
             }
         }
         self.lock_submissions().last = number;
@@ -198,7 +225,7 @@ impl GlDevice {
     fn run(&self, gl: &Current<'_>, command: &Command) {
         match *command {
             #[cfg(test)]
-            Command::Numbered(_) => {}
+            Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
             Command::BindBuffer(id) => {
                 gl.bind_buffer(Target::CopyRead, Some(self.lock_buffers().name(id)));
@@ -358,9 +385,11 @@ impl GlDevice {
 mod tests {
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
-    use fandhe_silicon_core::sampler::{SamplerDescriptor, check_sampler_descriptor};
+    use fandhe_silicon_core::sampler::{
+        SamplerDescriptor, SamplerHandle, check_sampler_descriptor,
+    };
     use fandhe_silicon_core::texture::{
-        TextureDescriptor, TextureDimension, TextureExtent, TextureUsage,
+        TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
     };
     use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -391,6 +420,9 @@ mod tests {
     const DELETE_SYNC_82: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteSync), "82");
     const DELETE_61: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteBuffers), "61");
     const DELETE_62: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteBuffers), "62");
+
+    const DELETE_TEXTURE: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteTextures), "71");
+    const DELETE_SAMPLER: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteSamplers), "91");
 
     /// `glGetSynciv` が返す状態。
     const PENDING: u64 = 0x9118;
@@ -507,6 +539,127 @@ mod tests {
         assert_eq!(token, expected);
         assert_eq!(device.encoders.count(), 0);
         fixture.assert_errors_read();
+    }
+
+    /// 名前 71 のテクスチャと名前 91 のサンプラーを足した `Fixture::open`。
+    fn open_with_image_objects(
+        simulation: Simulation,
+        errors: &[u64],
+    ) -> (Fixture, GlDevice, TextureHandle, SamplerHandle) {
+        let simulation = simulation
+            .answering(Call::Gl(GlCall::GenTextures), &[71])
+            .answering(Call::Gl(GlCall::GenSamplers), &[91]);
+        let (fixture, device, _) = Fixture::open(simulation, &[&[0; 4], errors].concat());
+        let size = TextureExtent {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let (format, usage) = (TextureFormat::R32Uint, TextureUsage::TEXTURE_BINDING);
+        let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
+        let texture = device.create_texture(&desc).unwrap();
+        let desc = SamplerDescriptor::default();
+        let resolved = check_sampler_descriptor(&desc, &device, |_| CapabilityLevel::S1);
+        let sampler = device.create_sampler(&resolved.unwrap()).unwrap();
+        (fixture, device, texture, sampler)
+    }
+
+    /// `used` を使う命令だけの記録を投入する。
+    fn submit_uses(device: &GlDevice, used: &[Used]) -> Result<SubmitToken, ContractError> {
+        let encoder = device.create_encoder();
+        for used in used {
+            let id = encoder.__backend_id();
+            device.encoders.record(id, Command::Use(*used)).unwrap();
+        }
+        device.submit_recorded(vec![encoder], &[], &[])
+    }
+
+    fn pending(device: &GlDevice) -> [usize; 2] {
+        [
+            device.texture_counts().pending,
+            device.sampler_counts().pending,
+        ]
+    }
+
+    #[test]
+    fn a_texture_and_a_sampler_in_use_are_deleted_after_their_submission_completes() {
+        let answers = [PENDING, DONE, PENDING, PENDING, DONE];
+        let simulation = Simulation::new().answering(GET_SYNC, &answers);
+        let (fixture, device, texture, sampler) = open_with_image_objects(simulation, &[0; 4]);
+        let texture_id = Used::Texture(texture.__backend_id());
+        submit_uses(&device, &[texture_id]).unwrap();
+        let sampler_id = Used::Sampler(sampler.__backend_id());
+        let token = submit_uses(&device, &[sampler_id, texture_id]).unwrap();
+        let ((), calls) = fixture.during(|| {
+            device.destroy_texture(&texture);
+            device.destroy_sampler(&sampler);
+        });
+        // 1 つ目の投入が終わっても、2 つ目がテクスチャを使っている。
+        let expected = [
+            MARK,
+            STATUS_81,
+            STATUS_82,
+            DELETE_SYNC_81,
+            READ_ERROR,
+            MARK,
+            STATUS_82,
+        ];
+        assert_calls(&calls, &expected);
+        assert_eq!(pending(&device), [1, 1]);
+        // 破棄した物は、残っていても新しい投入では使えない。
+        for used in [texture_id, sampler_id] {
+            let result = submit_uses(&device, &[used]);
+            assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        }
+        let (state, calls) = fixture.during(|| device.submission_state(token));
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls[4..], &[DELETE_TEXTURE, DELETE_SAMPLER]);
+        assert_eq!(pending(&device), [0, 0]);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_released_object_leaves_the_others_unused() {
+        for released in ["texture", "sampler"] {
+            let simulation = Simulation::new().answering(GET_SYNC, &[PENDING]);
+            let (fixture, device, texture, sampler) = open_with_image_objects(simulation, &[0]);
+            let used = [
+                Used::Texture(texture.__backend_id()),
+                Used::Sampler(sampler.__backend_id()),
+            ];
+            let destroy = |object| match object {
+                "texture" => device.destroy_texture(&texture),
+                _ => device.destroy_sampler(&sampler),
+            };
+            destroy(released);
+            let (result, calls) = fixture.during(|| submit_uses(&device, &used));
+            let message = format!("a recorded {released} was released before the submission");
+            assert_eq!(result, Err(ContractError::InvalidArgument(message)));
+            assert_calls(&calls, &[MARK]);
+            // 残っている方は使用中でないので、別の投入が終わっていなくても消す。
+            assert_eq!(submit(&device, &[]).unwrap().sequence, 1);
+            let (other, deleted) = match released {
+                "texture" => ("sampler", DELETE_SAMPLER),
+                _ => ("texture", DELETE_TEXTURE),
+            };
+            let ((), calls) = fixture.during(|| destroy(other));
+            assert_calls(&calls, &[MARK, STATUS_81, deleted]);
+        }
+    }
+
+    #[test]
+    fn dropping_the_device_waits_before_it_deletes_what_is_in_use() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING]);
+        let (fixture, device, texture, sampler) = open_with_image_objects(simulation, &[0]);
+        let used = [
+            Used::Texture(texture.__backend_id()),
+            Used::Sampler(sampler.__backend_id()),
+        ];
+        submit_uses(&device, &used).unwrap();
+        device.destroy_texture(&texture);
+        let ((), calls) = fixture.during(|| drop(device));
+        let expected = [MARK, FINISH, DELETE_SYNC_81, DELETE_TEXTURE, DELETE_SAMPLER];
+        assert_calls(&calls[..5], &expected);
     }
 
     // GL-306・GL-308

@@ -5,7 +5,8 @@
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
 //!
-//! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。
+//! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。例外は投入が使う物を照らす所だけで、
+//! バッファ → テクスチャ → サンプラーの順に重ねて取る。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
@@ -512,7 +513,7 @@ impl GlDevice {
 
     /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組のうち、GPU が使い終えた物を GL から消す。
     ///
-    /// 命令が使うのはバッファだけなので、ほかの物は待たずに消す。
+    /// 問合せの組を使う命令は無いので、組は待たずに消す。
     fn delete_unused(&self, gl: &Current<'_>) {
         let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
@@ -522,8 +523,8 @@ impl GlDevice {
             blocks.record_returned(&self.counts, buffer.id);
         }
         drop(buffers);
-        self.lock_textures().delete_doomed(gl);
-        self.lock_samplers().delete_doomed(gl);
+        self.lock_textures().delete_doomed(gl, confirmed);
+        self.lock_samplers().delete_doomed(gl, confirmed);
         self.lock_query_sets().delete_doomed(gl);
     }
 
