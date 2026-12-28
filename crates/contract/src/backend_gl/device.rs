@@ -3,10 +3,12 @@
 //! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
-//! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
+//! `GlDevice` が本体を持つ転送の `Result` の操作と、`dispatch_ex`・集合のある `submit_with_residency_sets` は、ロストの後は `DeviceLost`、
+//! それまでは `Unsupported` と答える。
 //!
-//! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。例外は投入が使う物を照らす所だけで、
-//! バッファ → テクスチャ → サンプラーの順に重ねて取る。
+//! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。例外は、投入が使う物を照らす所
+//! （バッファ → テクスチャ → サンプラー → 問合せの組）、問合せの命令を記録する所（記録中の表 → 問合せの組）、通知先を選ぶ所（通知先 → 投入）で、
+//! この順に重ねて取る。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
@@ -33,7 +35,7 @@ use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError};
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
@@ -60,7 +62,7 @@ use super::version::ContextVersion;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
 use query_sets::QuerySets;
 use samplers::Samplers;
-use submission::Submissions;
+use submission::{Callbacks, Submissions};
 use textures::Textures;
 
 const BACKEND: BackendKind = BackendKind::Gl;
@@ -330,6 +332,8 @@ pub(super) struct GlDevice {
     samplers: Mutex<Samplers>,
     query_sets: Mutex<QuerySets>,
     submissions: Mutex<Submissions>,
+    /// `on_complete` で預かった通知先。
+    callbacks: Mutex<Callbacks>,
     counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
@@ -386,6 +390,7 @@ impl GlDevice {
             samplers: Mutex::default(),
             query_sets: Mutex::default(),
             submissions: Mutex::default(),
+            callbacks: Mutex::default(),
             counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
@@ -668,6 +673,8 @@ fn check_errors(gl: &Current<'_>) -> Result<(), Vec<u32>> {
 
 impl Drop for GlDevice {
     fn drop(&mut self) {
+        // 終わりを確かめられる通知は確かめた値で、残りは `Lost` で呼ぶ。呼ぶのは、GL の後始末の後。
+        let callbacks = self.take_all_callbacks();
         let objects = mem::take(&mut self.objects);
         let buffers = mem::take(&mut *self.lock_buffers());
         let textures = mem::take(&mut *self.lock_textures());
@@ -687,6 +694,7 @@ impl Drop for GlDevice {
             }
             objects.delete(&gl);
         }
+        submission::run_callbacks(callbacks);
     }
 }
 
@@ -1037,8 +1045,8 @@ impl MemoryOps for GlDevice {
     }
 }
 
-/// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
-/// 子の `submission` の投入と印は、ここの操作につないでいない。
+/// 投入と待ちは子の `submission` が持つ。どの操作も、GL の完了を自分から知らせる手段が無いので、
+/// `on_complete` の通知先は、この trait の操作の中と device の破棄で呼ぶ。呼ぶときは、錠も順番も持たない。
 impl CommandQueue for GlDevice {
     /// 記録先を作り、記録中の表に入れる。GL は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
@@ -1048,21 +1056,25 @@ impl CommandQueue for GlDevice {
         CommandEncoder::__backend_new_shared(id.unwrap_or(0), closer)
     }
 
+    /// `submit_many` の、記録先が 1 つで `after` の無いもの。
     fn submit(
         &self,
-        _: CommandEncoder,
-        _: &[ImportedSemaphoreHandle],
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(self.refuse("submit"))
+        self.submit_many(vec![commands], &[], wait)
     }
 
+    /// 記録先の命令を渡した順に実行する。GPU の完了は待たない。扱いは `submit_recorded` のとおり。
     fn submit_many(
         &self,
-        _: Vec<CommandEncoder>,
-        _: &[SubmitToken],
-        _: &[ImportedSemaphoreHandle],
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(self.refuse("submit_many"))
+        let token = self.submit_recorded(commands, after, wait);
+        self.drive_callbacks();
+        token
     }
 
     fn submit_with_residency_sets(
@@ -1078,21 +1090,35 @@ impl CommandQueue for GlDevice {
         Err(self.refuse("submit_with_residency_sets"))
     }
 
-    fn poll(&self, _: SubmitToken) -> CompletionState {
-        CompletionState::Lost
+    /// GPU の完了も順番も待たない。失敗した投入と、返していない番号は `Lost`。
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        let state = submission::completion(self.submission_state(token));
+        self.drive_callbacks();
+        state
     }
 
+    /// `poll` の、失敗した投入を `RuntimeError`、返していない番号を `Unknown` と分けるもの。
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        let state = self.submission_state(token);
+        self.drive_callbacks();
+        state
+    }
+
+    /// 終わりを確かめてある投入は、この呼び出しの中で呼ぶ。ほかは預かり、後の操作で終わりを確かめたときに呼ぶ。
+    /// `Pending` は渡さない。通知先が device を強く参照すると、呼ばれるまで device が落ちない。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        callback(self.poll(token));
+        self.register_callback(token, callback);
     }
 
     #[cfg(feature = "native-blocking-wait")]
     fn wait_blocking(
         &self,
-        _: SubmitToken,
-        _: Option<std::time::Duration>,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        Err(self.refuse("wait_blocking"))
+        let result = self.wait_to_the_end(token, timeout);
+        self.drive_callbacks();
+        result
     }
 
     fn dispatch_ex(
@@ -1663,7 +1689,8 @@ mod tests {
             drop(first);
             assert_eq!(device.encoders.count(), 1);
             // 投入を断られた記録先も、消費されて消える。
-            assert!(device.submit(second, &[]).is_err());
+            let foreign = SubmitToken::__backend_new(device.generation(), 1, other.id);
+            assert!(device.submit_many(vec![second], &[foreign], &[]).is_err());
             assert_eq!(device.encoders.count(), 0);
         });
         assert_calls(&calls, &[]);
@@ -1782,14 +1809,6 @@ mod tests {
                     .err(),
                 "discard_and_prefetch_buffer",
             ),
-            (queue.submit(encoder, &[]).err(), "submit"),
-            (queue.submit_many(vec![], &[], &[]).err(), "submit_many"),
-            (
-                queue
-                    .submit_with_residency_sets(vec![], &[], &[], &[])
-                    .err(),
-                "submit_many",
-            ),
             (
                 queue
                     .submit_with_residency_sets(vec![], &[], &[], &[&set()])
@@ -1801,8 +1820,6 @@ mod tests {
                 memory.download_blocking(&buffer(), 0, 4).err(),
                 "download_blocking",
             ),
-            #[cfg(feature = "native-blocking-wait")]
-            (queue.wait_blocking(token, None).err(), "wait_blocking"),
         ];
         for (error, op) in results {
             assert_eq!(error, Some(unsupported(op)));
@@ -2083,12 +2100,6 @@ mod tests {
         let device = fixture.open().unwrap();
         assert!(device.allocate(4, PLAIN).is_ok());
         fixture.assert_all_used();
-        // 投入は `Unsupported` を返すだけで、取り出さない。
-        let encoder = device.create_encoder();
-        assert_eq!(
-            device.submit(encoder, &[]).err(),
-            Some(unsupported("submit"))
-        );
         let kept = fixture.part.context.take_kept_errors();
         assert_eq!(kept, [0x0502, 0x0500]);
     }

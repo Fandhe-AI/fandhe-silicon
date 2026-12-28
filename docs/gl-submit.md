@@ -1,6 +1,6 @@
 # GL の背後実装の投入と待ち（TASK-2694）
 
-GL の背後実装が、記録した命令を device の内側で実行して投入の印を返す関数と、完了を待つ関数の所在と、模擬で確かめた動きを置く。
+GL の背後実装が、記録した命令を実行して投入の印を返す関数と、完了を待つ関数、それを呼ぶ公開の操作の所在と、模擬で確かめた動きを置く。
 対応は TASK-2694（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -9,7 +9,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | ---- | ---- | -------- |
 | 投入と状態の問合せ | `crates/contract/src/backend_gl/device/submission.rs` の `GlDevice::submit_recorded`・`submission_state`。`#![forbid(unsafe_code)]` の `device.rs` の子で、公開の項目を持たない | 同ファイル |
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
-| 呼ぶ所 | 試験だけ。公開の `submit`・`submit_many`・`wait_blocking` は `Unsupported`、`poll` は `Lost`、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_submission\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
+| 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking`。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
 | 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）と、問合せの 3 つ（[gl-query-set](gl-query-set.md)）だけ。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
@@ -32,9 +32,23 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 投入の後に読んだエラーが `GL_OUT_OF_MEMORY`・`GL_CONTEXT_LOST`・16 回読んでも無くならないものなら `DeviceLost` | `a_fatal_error_after_a_submission_loses_the_device` |
 | ほかのエラーでは印を返し、その投入の状態は、完了の後に `RuntimeError` になる。前に context へ取っておいたエラーも、その投入の分にする。ほかの投入の状態は変わらない | `another_error_fails_only_the_token_of_its_submission` |
 
+## 公開の操作
+
+| 事実 | 試験 |
+| ---- | ---- |
+| `submit` は記録先 1 つの `submit_many`。GPU の完了を待たずに印を返す。空の列は `InvalidArgument` | `the_queue_submits_and_tells_the_state` |
+| `poll` は、完了なら `Complete`、終わっていなければ `Pending`。失敗した投入と知らない番号は `Lost` で、`poll_ex` は `RuntimeError`・`Unknown` と分ける | 同上・`a_failed_submission_is_lost_to_poll_and_a_runtime_error_to_poll_ex` |
+| `on_complete` の通知先には `Pending` を渡さない。終わっていない投入は預かり、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` のどれかが完了を確かめた呼び出しの中で、預かった順に呼ぶ。これらを呼ばなければ、呼ばれるのは device の破棄のとき | `a_callback_waits_until_an_operation_sees_the_completion`・`a_later_submission_that_sees_the_completion_calls_the_callback` |
+| 別の device の印と知らない番号の通知先は、GL を呼ばずに、その場で `Lost` | `a_callback_for_another_token_is_lost_without_calling_gl` |
+| device の破棄は、預かった通知先を全部 1 回ずつ呼ぶ。完了を確かめられないものは `Lost` | `dropping_the_device_calls_every_callback_that_is_left` |
+| 通知先が panic しても残りを呼び、最初の panic を後で伝える | `a_panicking_callback_does_not_stop_the_others` |
+| `wait_blocking` は、時間の指定が無ければ完了まで待ち、GPU が終わらなければ戻らない。指定があれば、約 2.1 秒ずつの待ちを、指定の時間を使い切るまで繰り返す（feature `native-blocking-wait`） | `a_blocking_wait_repeats_until_the_time_asked_for_is_used` |
+
+通知先が device を強く参照すると、呼ばれるまで device は落ちない。
+
 ## 記録先の名前
 
-`CommandQueue::set_encoder_label` と鍵 `cap:LABEL_DELIVERY`（[debug-labels](debug-labels.md)）の GL の側。名前は記録先の表（`encoder.rs` の `OpenEncoders`）が持ち、投入で debug の組の名前にする。公開の `submit` は `Unsupported` のままなので、公開の操作だけでは名前は GL に届かない。
+`CommandQueue::set_encoder_label` と鍵 `cap:LABEL_DELIVERY`（[debug-labels](debug-labels.md)）の GL の側。名前は記録先の表（`encoder.rs` の `OpenEncoders`）が持ち、投入で debug の組の名前にする。
 
 | 事実 | 試験 |
 | ---- | ---- |
@@ -65,7 +79,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 事実 | 試験 |
 | ---- | ---- |
 | `wait_submission` は、10 ミリ秒ごとに順番を取り直して sync を待ち（[gl-fence](gl-fence.md)）、終わったら順番を取り直して、上の「完了の確かめ」をしてから返る | `a_wait_confirms_the_completion_with_the_state_and_the_errors` |
-| 時間内に終わらなければ `Timeout`。投入は続いていて、また待てる。時間の指定が無くても、渡す時間の合計は約 2.1 秒まで | `a_wait_that_runs_out_of_time_leaves_the_submission_pending` |
+| 時間内に終わらなければ `Timeout`。投入は続いていて、また待てる。時間の指定が無くても、1 回の待ちで渡す時間の合計は約 2.1 秒まで | `a_wait_that_runs_out_of_time_leaves_the_submission_pending` |
 | `Timeout` を返す前に、順番が空いていれば `glGetError` を読む。続けられないエラーなら `DeviceLost`、ほかのエラーは次の投入の分にする | `a_wait_on_a_lost_context_never_reports_completion`・`an_error_read_after_a_wait_ran_out_of_time_goes_to_the_next_submission` |
 | 失敗を控えた投入は、読んだ順にエラーの名前を載せた `BackendFailure`。何度待っても同じ | `every_wait_for_a_failed_submission_names_its_errors` |
 | context が失われていれば、sync が完了と答えても `DeviceLost` | `a_wait_on_a_lost_context_never_reports_completion` |
