@@ -609,7 +609,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-sampler-create.md` | GL の背後実装のサンプラーの値の写し・作成と破棄（TASK-2653）の所在と、模擬で確かめた動き |
 | `docs/gl-bind-group.md` | GL の背後実装の束縛の組（TASK-2655）の所在と、模擬で確かめた動き |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
-| `docs/gl-buffer-create.md` | GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5） |
+| `docs/gl-buffer-create.md` | GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）・CPU 側のメモリ（TASK-2647）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5） |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |
 | `docs/repo-structure-details.md` | リポジトリ構造の詳細（`CLAUDE.md` の Repository Structure から移したツリーの詳細。原文のまま）と `docs/` の一覧の索引 |
