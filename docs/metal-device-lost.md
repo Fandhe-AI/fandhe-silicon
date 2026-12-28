@@ -166,7 +166,7 @@ grep -n 'fn gpu_timing_is_unavailable_after_the_simulated_loss' crates/contract/
 
 記録時点の表と既存の節は書き換えない。
 
-- Metal の背後実装の `poll`・`poll_ex` は、先頭で `release_finished`（使った投入が全部終わった、解放の保留のバッファを外してゼロ化し、再利用の一覧へ回す）を呼んでから、ロストを照らす。このため、ロストの前に保留したバッファは、ロストの後に呼ぶ、ロストの前の印の `poll`・`poll_ex` でも回収される。戻り値は変わらず、ロストの後は `CompletionState::Lost`・`CompletionStateEx::Lost`。CUDA の `poll` と同じ順で、[cuda-lost-release](cuda-lost-release.md) に所在がある
+- Metal の背後実装の `poll`・`poll_ex` は、先頭で `release_finished`（使った投入が全部終わった、解放の保留のバッファを外してゼロ化し、再利用の一覧へ回す。`GpuOnly` のバッファは手放す）を呼んでから、ロストを照らす。このため、ロストの前に保留したバッファは、ロストの後に呼ぶ、ロストの前の印の `poll`・`poll_ex` でも回収される。戻り値は変わらず、ロストの後は `CompletionState::Lost`・`CompletionStateEx::Lost`。CUDA の `poll` と同じ順で、[cuda-lost-release](cuda-lost-release.md) に所在がある
 - 変えていないもの: `allocate`・`submit`・`submit_many` などほかの駆動の口は、これまでどおり先頭の `check_not_lost` で `DeviceLost` を返し、回収に届かない。公開 API・`unsafe` の数・依存は足していない。`check_not_lost` の呼び出しの数も変わらない
 - 試験（`crates/contract/src/backend_metal.rs` の `imp::lost_reclaim_device_tests`。feature `native-blocking-wait` と `fault-injection` の下。どれも `#[ignore]` 付きの device の試験）:
 

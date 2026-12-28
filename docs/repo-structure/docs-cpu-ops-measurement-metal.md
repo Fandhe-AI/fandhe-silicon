@@ -50,7 +50,9 @@
 ├── docs/detection-means-table.md  # 検出手段の一覧表（TASK-1084）の所在と、本リポの現状の事実・一覧表の型と 1 行の JSON（1/4）・測定ごとの台帳と適用範囲の読み出し（2/4）・期待との照らしとコマンドと境界の入力の試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/detection-d1.md  # 変異体の作業ツリーで cargo test を流す実行器（TASK-1090）の所在と、本リポの現状の事実・段の表・プロセスの監督（1/5）・試験の出力の読み取りと陽性の判定（2/5）・ビルドと試験の実行器と型で拒否の扱い（3/5）・判定を 1 行で出すコマンドと見本の変異体の試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/clock-resolution.md  # 時刻の分解能の測定（TASK-2950）の所在と、本リポの現状の事実・CPU の時計の分解能（1/4）・GPU の時計の分解能と記録・完了の条件の確かめ（4/4）
-├── docs/metal-device-request.md  # Metal の背後実装の device の取得・診断・確保の所在・振る舞い・対応するテスト・確かめ方（TASK-158）・ハンドルの検証と `free` の無視の試験・今の値の補い（base d533488）・今の値の補い（base dd1a116）（TASK-317）・今の値の補い（base dd1a116、submit_many の検査の順）・今の値の補い（base ad1e625）・今の値の補い（base f433877）・今の値の補い（base da4f3d1）・今の値の補い（base 3cd4a0c）・別の device のバッファを渡した dispatch の拒否の試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 2e4bee0）・今の値の補い（base 6e269d6b）・今の値の補い（base 1f31a93）・今の値の補い（base 3ae802a0）・今の値の補い（base 1f797625）・今の値の補い（base 420345fa）
+├── docs/metal-device-request.md  # Metal の背後実装の device の取得・診断・確保の所在・振る舞い・確かめ方（TASK-158）
+├── docs/metal-device-request-tests.md  # 同上の対応するテスト
+├── docs/metal-device-request-supplements.md  # 同上の今の値の補い・dispatch の拒否の試験・完了の条件の確かめ
 ├── docs/metal-device-ownership.md  # Metal の背後実装の device の所有形態の所在と、`Imported` の取り込みと拒否（1/6）、`Shared` の共有（2/6）、`Imported` の device の要る試験（3/6）・`Shared` の device の要る試験（4/6）・背後実装の外から中身を読まないことの検査の試験（5/6）・完了の条件の確かめ（6/6）（TASK-170）
 ├── docs/metal-request-no-fallback.md  # Metal の背後実装の request の組み合わせの検査と失敗の伝播の試験（TASK-277）の所在と、本リポの現状の事実・組み合わせの検査と失敗の伝播の試験（1/2）・完了の条件の確かめ（2/2）・provider の request の呼び出しの数（3/5）・ほかの背後実装の provider の呼び出しが 0 回であることの試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/metal-profile-returns.md  # Metal の背後実装の `CpuOnly` の要求と鍵の一覧の外の機能 ID の返し（TASK-167）の所在と、本リポの現状の事実・`CpuOnly` の拒否と一覧の外の機能 ID（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）

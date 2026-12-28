@@ -137,8 +137,16 @@ fn refused_placements_allocate_nothing() {
         op: "allocate_placed",
         backend: BACKEND,
     });
-    let tile = place(64, storage, MemoryPlacement::TileOnly);
-    assert_eq!(device.allocate_placed(&tile).map(drop), unsupported);
+    for wrong in [
+        place(64, storage, MemoryPlacement::TileOnly),
+        place(
+            64,
+            storage | BufferUsage::QUERY_RESOLVE,
+            MemoryPlacement::GpuOnly,
+        ),
+    ] {
+        assert_eq!(device.allocate_placed(&wrong).map(drop), unsupported);
+    }
     let unified = place(64, storage, MemoryPlacement::Unified);
     device.has_unified_memory = false;
     assert_eq!(device.allocate_placed(&unified).map(drop), unsupported);
@@ -214,6 +222,12 @@ fn a_budgeted_allocation_is_refused_without_changing_anything() {
     );
     let buffer = device.allocate_placed(&desc).expect("within the budget");
     device.free(buffer);
+    // `GpuOnly` も、実物の予算の照らしを通って確保できる。
+    let desc = place(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly).with_within_budget(true);
+    let buffer = device
+        .allocate_placed(&desc)
+        .expect("gpu only within the budget");
+    device.free(buffer);
 }
 
 /// 中身を移す・助言する・捨てる操作は扱わない。
@@ -250,5 +264,115 @@ fn a_lost_device_refuses_every_placement_operation() {
     assert_eq!(device.allocate_placed(&desc).map(drop), Err(lost()));
     assert_eq!(device.is_write_combined(&buffer), Err(lost()));
     crate::placement_support::assert_managed_memory_ops(&device, &buffer, |_| lost());
+    device.free(buffer);
+}
+
+/// 束縛 0 を束縛 1 へ 1 語ずつ写すカーネル。
+#[cfg(feature = "native-blocking-wait")]
+const COPY_WORDS: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    kernel void copy_words(device const uint* src [[buffer(0)]],\n\
+        device uint* dst [[buffer(1)]],\n\
+        uint gid [[thread_position_in_grid]]) { dst[gid] = src[gid]; }\n";
+
+/// `src` の先頭の `words` 語を、カーネルで `dst` へ写し、終わるまで待つ。
+#[cfg(feature = "native-blocking-wait")]
+fn copy_words(device: &MetalDevice, src: &BufferHandle, dst: &BufferHandle, words: u32) {
+    use fandhe_silicon_core::execution::Binding;
+    let pipeline = device
+        .create_pipeline(
+            PipelineInput::Msl {
+                source: COPY_WORDS,
+                entry_point: "copy_words",
+            },
+            &BindingLayout::new(vec![0, 1]),
+        )
+        .expect("create_pipeline");
+    let mut encoder = device.create_encoder();
+    device
+        .dispatch(
+            &mut encoder,
+            &pipeline,
+            &[Binding::new(0, src, 0), Binding::new(1, dst, 0)],
+            [words, 1, 1],
+        )
+        .expect("dispatch");
+    let token = device.submit(encoder, &[]).expect("submit");
+    device.wait_blocking(token, None).expect("wait");
+}
+
+/// `GpuOnly` のバッファは private の storage で、GPU から読むと全バイト 0。書いて手放した後の新しい確保も 0 から始まり、
+/// 手放したバッファは再利用の一覧に入らない。
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn gpu_only_buffers_start_zeroed_and_never_reach_the_pool() {
+    let device = new_device();
+    let desc = place(4096, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let ones = device.allocate(4096, host()).expect("allocate");
+    let seen = device.allocate(4096, host()).expect("allocate");
+    device.upload(&ones, 0, &[0xFF; 4096]).expect("upload");
+    for _ in 0..8 {
+        let buffer = device.allocate_placed(&desc).expect("allocate_placed");
+        assert_eq!(native_modes(&device, &buffer).0, MTLStorageMode::Private);
+        device.upload(&seen, 0, &[0x5A; 4096]).expect("upload");
+        copy_words(&device, &buffer, &seen, 1024);
+        assert_eq!(read(&device, &seen), [0; 4096]);
+        copy_words(&device, &ones, &buffer, 1024);
+        copy_words(&device, &buffer, &seen, 1024);
+        assert_eq!(read(&device, &seen), [0xFF; 4096]);
+        device.free(buffer);
+        assert_eq!(device.test_pool_len(), 0);
+    }
+}
+
+/// 4 の倍数でない大きさも受け、ハンドルの大きさは求めた値のまま。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_gpu_only_buffer_keeps_the_requested_size() {
+    let device = new_device();
+    let desc = place(65, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let buffer = device.allocate_placed(&desc).expect("allocate_placed");
+    assert_eq!(buffer.size(), 65);
+    let native = device
+        .with_buffer(&device.lock_buffers(), &buffer, |entry| {
+            Ok(entry.buffer.length())
+        })
+        .expect("live buffer");
+    assert!(native >= 68, "{native}");
+    device.free(buffer);
+}
+
+/// ハンドルの用途を書き換えても、CPU から private の storage を読み書きする経路は無い。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_gpu_only_buffer_is_never_touched_by_the_cpu() {
+    let device = new_device();
+    let desc = place(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let buffer = device.allocate_placed(&desc).expect("allocate_placed");
+    let claimed = BufferHandle::__backend_new(
+        buffer.__backend_generation(),
+        buffer.__backend_id(),
+        buffer.__backend_device_id(),
+        buffer.size(),
+        host(),
+    );
+    let refused = |result: Result<(), ContractError>| {
+        assert!(
+            matches!(result, Err(ContractError::InvalidArgument(_))),
+            "{result:?}"
+        );
+    };
+    for handle in [&buffer, &claimed] {
+        refused(device.upload(handle, 0, &[1; 4]));
+        refused(device.read_range("read", handle, 0, 4).map(drop));
+        refused(device.is_write_combined(handle).map(drop));
+    }
+    // 用途の照らしを通っても、Metal のバッファの性質の照らしで止まる。
+    if let Some(entry) = device.lock_buffers().map.get_mut(&buffer.__backend_id()) {
+        entry.usage = host();
+    }
+    refused(device.upload(&buffer, 0, &[1; 4]));
+    refused(device.read_range("read", &buffer, 0, 4).map(drop));
     device.free(buffer);
 }

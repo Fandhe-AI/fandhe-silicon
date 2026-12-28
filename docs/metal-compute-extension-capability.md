@@ -54,6 +54,16 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `COOPERATIVE_LAUNCH` | `Unsupported` | `UnknownFeature` | なし | 行なし |
 | `COMMAND_CAPTURE_REPLAY` | `Unsupported` | `UnknownFeature` | なし | 行なし |
 
+### 使う呼び出しの返し
+
+どの呼び出しも、記録もコンパイルもせずに返す。
+
+| 呼び出し | 返し |
+| -------- | ---- |
+| cluster の大きさか協調起動を指定した `dispatch_with_attributes` | `Unsupported { op: "dispatch_with_attributes", backend: Metal }`。何も指定しない組は `dispatch_ex` と同じ記録になる |
+| `create_pipeline_with_group_memory` | `CapabilityInsufficient`（鍵は `DYNAMIC_SHARED_MEMORY_OPT_IN`、`required` は `S1`、`actual` は `Unsupported`） |
+| 通る入力に、上の 21 の鍵のどれかを `S1` の要求として足した `create_pipeline_with_requirements` | `CapabilityInsufficient`（その鍵、`required` は `S1`、`actual` は `Unsupported`） |
+
 ## 対応するテスト
 
 試験は `crates/contract/src/backend_metal.rs` の module `compute_extension_tests` にあり、どの OS でも流れる。期待の値は表からではなくリテラルの定数から作る。
@@ -67,6 +77,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `the_five_keys_keep_the_unlisted_value_for_every_capture` | 5 鍵 × 捕捉 11 の `metal_capability_of` が `UNLISTED_FEATURE_QUERY` と等しい |
 | `the_values_do_not_change_with_probe_and_ledger` | 21 鍵 × 捕捉 11 × probe 3 通り（なし・全行不通過・全行通過）の `metal_capability_with_ledger` が上の値と等しい |
 | `the_values_pass_the_common_checks` | 21 鍵 × 捕捉 11 が `capability_rule::check_query` で違反なし。feature `test-support` のビルドだけにある |
+| `a_requirement_on_each_key_is_short_for_every_capture` | 21 鍵 × 捕捉 11 で、鍵を `S1` の要求に挙げた生成の受け付けがその鍵の `CapabilityInsufficient`。要求が無ければ通る |
+| `the_group_memory_declaration_is_short_for_every_capture` | 捕捉 11 の `check_group_memory_opt_in` が `DYNAMIC_SHARED_MEMORY_OPT_IN` の `CapabilityInsufficient` |
 
 device から問い合わせた値を照らす試験は `crates/contract/tests/backend_metal_compute_extension_query.rs` にある（macOS だけ・`#[ignore]`。専用の device の回でだけ流す）。
 
@@ -74,6 +86,13 @@ device から問い合わせた値を照らす試験は `crates/contract/tests/b
 | ---- | -------- |
 | `the_twenty_one_keys_return_the_expected_values` | `MetalDeviceProvider::request` の device で、16 鍵の `query_ex` が `Unsupported`・`NoApi`・根拠なし、5 鍵が `Unsupported`・`UnknownFeature`・根拠なしで、`query` の段階も等しい。同じ問合せを 2 回しても同じ値。鍵はリテラルで、21 件で重ならず `COMPUTE_EXTENSION_KEYS` に含まれ、残りは `SPLIT_BARRIER`・`DEVICE_GENERATED_DISPATCH` |
 | `the_extension_value_ports_return_the_current_values` | `compute()` の `compute_extension_values` が `ComputeExtensionValues::new()`（起動の属性の集合が空）と等しく、小さな MSL のパイプラインを作って呼んだ `compute_pipeline_extension_values` が `Unsupported` |
+
+拒否が記録先とパイプラインの表を変えないことを照らす試験は、`crates/contract/src/backend_metal.rs` の module `imp::dispatch_check_device_tests::compute_extension_refusals` にある（macOS だけ・`#[ignore]`）。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `launch_attributes_add_no_record` | 通るパイプラインと束縛に属性を指定した記録が `Unsupported` で、記録先の記録の件数が変わらない。投入の後の数え先は、何も指定しない組の 2 件の分の 8 |
+| `extension_requirements_compile_nothing` | 通る MSL でも、21 鍵の要求と共有メモリの上限の宣言が `CapabilityInsufficient` で、コンパイルの回数とパイプラインの表が 0 のまま。要求が無ければどちらも 1 になる |
 
 ## 確かめ方
 
@@ -83,6 +102,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --li
 
 # device の回（macOS）
 cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_compute_extension_query -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_extension_refusals -- --ignored
 ```
 
 ## 完了の条件の確かめ
