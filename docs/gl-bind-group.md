@@ -63,7 +63,7 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | パイプラインの配置のその番号に、組の配置と等しい配置が無ければ `InvalidArgument` | `a_group_is_set_only_where_the_pipeline_layout_has_its_layout` |
 | ほかの device のパイプラインの配置は `DeviceMismatch`、ほかの device の記録先は `InvalidArgument` | 同上 |
 | 組の項目をもう 1 回照らす。組を作った後に破棄した資源は `InvalidArgument`、ロストの後は `DeviceLost` | `a_group_is_checked_again_when_it_is_set` |
-| 断ると、命令を 1 つも記録しない | 上の 4 つの試験 |
+| 断ると、命令を 1 つも記録しない | `dynamic_offsets_are_added_in_the_order_of_the_binding_numbers`・`a_group_is_set_only_where_the_pipeline_layout_has_its_layout`・`a_group_is_checked_again_when_it_is_set` |
 | 設定した後に破棄した資源は、投入が `InvalidArgument` で断る | `a_submission_with_a_set_group_is_refused_without_calling_gl` |
 | 命令を GL へ送る所が無いので、命令を含む投入は `Unsupported`（[gl-submit](gl-submit.md)） | 同上 |
 

@@ -2355,9 +2355,9 @@ mod tests {
         }
     }
 
-    /// 製品の記録の操作は `Unsupported` で、バッファを持つ命令を作れないので、記録中の記録先があっても、解放はすぐに消してよい。
+    /// 公開の記録の操作は `Unsupported`。内側の `set_bind_group` が記録する束縛の命令はバッファの識別子を持つが、解放を遅らせず、解放した後の投入は `InvalidArgument` になる。このため、記録中の記録先があっても、解放はすぐに消してよい。
     #[test]
-    fn no_command_can_hold_a_buffer() {
+    fn a_release_does_not_wait_for_an_open_recording() {
         let fixture = Fixture::new(allocating(2));
         let device = fixture.open().unwrap();
         let first = device.allocate(4, PLAIN).unwrap();
