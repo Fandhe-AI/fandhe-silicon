@@ -714,34 +714,26 @@ fn a_unified_allocation_is_zeroed_readable_and_never_pooled() {
 }
 
 // TASK-1816 のポインタ。
-/// `Unified` のバッファを、`GpuOnly` との間のコピーの元と先・クリア・破棄に通す。
+/// `Unified` のバッファを、`Unified` どうしと device のメモリとの間のコピー・クリア・破棄に通す。device のメモリは
+/// `allocate` で取る（`GpuOnly` の置き場は、コピーに要る `UPLOAD`・`DOWNLOAD` の用途を受けない）。
 #[cfg(feature = "native-blocking-wait")]
 #[test]
 #[ignore = "requires a CUDA device with managed memory"]
 fn a_unified_buffer_is_copied_cleared_and_destroyed() {
     use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
     let d = open();
-    let of = |placement| AllocationDescriptor::new(64, cases::usage(), placement);
-    let [src, dst] = [(); 2].map(|()| {
-        d.allocate_placed(&of(MemoryPlacement::Unified))
-            .expect("unified")
-    });
-    let device_only = d
-        .allocate_placed(&of(MemoryPlacement::GpuOnly))
-        .expect("gpu only");
+    let desc = AllocationDescriptor::new(64, cases::usage(), MemoryPlacement::Unified);
+    let [src, peer, dst] = [(); 3].map(|()| d.allocate_placed(&desc).expect("unified"));
+    let device_only = d.allocate(64, cases::usage()).expect("allocate");
     d.upload(&src, 0, &[5; 64]).expect("upload");
     let mut e = d.create_encoder();
-    assert_eq!(
-        d.copy_buffer_to_buffer(&mut e, &src, 0, &device_only, 0, 64),
-        Ok(())
-    );
-    assert_eq!(
-        d.copy_buffer_to_buffer(&mut e, &device_only, 0, &dst, 0, 64),
-        Ok(())
-    );
+    for (from, to) in [(&src, &peer), (&peer, &device_only), (&device_only, &dst)] {
+        assert_eq!(d.copy_buffer_to_buffer(&mut e, from, 0, to, 0, 64), Ok(()));
+    }
     assert_eq!(d.clear_buffer(&mut e, &src, 0, 32), Ok(()));
     let token = d.submit(e, &[]).expect("submit");
     assert_eq!(d.wait_blocking(token, None), Ok(()));
+    assert_eq!(d.download_blocking(&peer, 0, 64), Ok(vec![5; 64]));
     assert_eq!(d.download_blocking(&dst, 0, 64), Ok(vec![5; 64]));
     let mut cleared = vec![0; 32];
     cleared.resize(64, 5);
@@ -750,14 +742,14 @@ fn a_unified_buffer_is_copied_cleared_and_destroyed() {
     let returned = || d.returned_buffers.load(Ordering::SeqCst);
     let (before, pooled) = (returned(), d.lock().pool.entries);
     d.destroy(src);
+    d.destroy(peer);
     d.destroy(dst);
+    assert_eq!(d.lock().pool.entries, pooled);
     // 解放は印の完了の後。同期してから回収の点を通す。
     d.stream.synchronize().expect("synchronize");
     d.release_cached_memory().expect("release");
     assert_eq!(d.pending_release_count(), Some(0));
-    assert_eq!(returned() - before, 2);
-    assert_eq!(d.lock().pool.entries, 0);
-    assert_eq!(pooled, 0);
+    assert_eq!(returned() - before, 3);
     d.destroy(device_only);
 }
 

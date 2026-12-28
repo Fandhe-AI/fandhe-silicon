@@ -127,7 +127,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | CUDA の `resource_report_device_tests.rs` の `a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused`・`a_budgeted_allocation_is_refused_without_changing_anything` | CUDA の置き場の扱いと、中身を移す・助言する・捨てる 4 つの操作の拒否と、予算の指定がある確保の拒否（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_lost_device_refuses_placed_allocations` | device を失った後の置き場つきの確保・`is_write_combined`・上の 4 つの操作が `DeviceLost` を返すこと（feature `fault-injection`。device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_unified_allocation_is_zeroed_readable_and_never_pooled` | `Unified` の 0・書いて読み戻す値・再利用の一覧に入らないこと（device が要るので `#[ignore]`） |
-| CUDA の `resource_report_device_tests.rs` の `a_unified_buffer_is_copied_cleared_and_destroyed` | `Unified` のバッファの `GpuOnly` との間のコピー・クリアの値と、破棄の後に手放すこと（device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `a_unified_buffer_is_copied_cleared_and_destroyed` | `Unified` のバッファの `Unified` どうしと `allocate` の device のメモリとの間のコピー・クリアの値と、破棄で再利用の一覧に入らずに手放すこと（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit` | カーネルが `Unified` のバッファを読み書きした値と、投入の直後に `free` しても出力の値が変わらないこと。投入がまだ未完了に見えたときは、手放していないことも照らす（未完了の間に `free` できたかは決まらない。device が要るので `#[ignore]`） |
 | `backend_cuda.rs` の `a_placement_is_managed_refused_or_unknown` | 置き場の照らし（device に触らない） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
