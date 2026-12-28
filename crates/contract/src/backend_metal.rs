@@ -28690,7 +28690,7 @@ mod imp {
         /// 空でない `wait` は何も投入せず `Unsupported`。記録先がこの device の開いている表に無ければ
         /// `InvalidArgument`（別の device の記録先を含む）で、何も投入しない。記録先は取り出した時点で消費され、
         /// 記録したバッファが投入の前に解放されていた場合（COMP-39）も `InvalidArgument` で、何も積まず通し番号も払い出さない。
-        /// 記録したバッファに `download_async` の読み戻しの待ちがある場合も同じ。
+        /// 記録したバッファに `download_async`・`download_blocking` の読み戻しの待ちがある場合も同じ。
         /// 使う各バッファの使っている投入の組に、払い出した通し番号を足す。記録が無いときは空のコマンドバッファを確定する。
         fn submit(
             &self,
@@ -28714,7 +28714,7 @@ mod imp {
         ///
         /// 順は、`after` の照合（別 device は `DeviceMismatch`、世代違いは `DeviceLost`）、
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
-        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async` の読み戻しの待ちの間のバッファを含む）。
+        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async`・`download_blocking` の読み戻しの待ちの間のバッファを含む）。
         /// 検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
         /// コマンドバッファの名前は、渡した順で最初に名前のある記録先の名前。
@@ -29113,7 +29113,7 @@ mod imp {
         /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`、WGSL から作ったパイプラインならさらに `check_wgsl_dispatch`）。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
-        /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 最後に、束縛のバッファが `download_async`・`download_blocking` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
         /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
         /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。変換した MSL がバッファの長さの列を受けるなら、
@@ -32784,7 +32784,7 @@ mod imp {
         /// 記録先にバッファの 0 埋めを積む。投入が blit encoder に積む。
         ///
         /// 照らす順は、ロスト・記録先・device・表と世代と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。
-        /// 長さ 0 は何も記録せず `Ok(())`。その後、対象が `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 長さ 0 は何も記録せず `Ok(())`。その後、対象が `download_async`・`download_blocking` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先・表・バッファを変えない。
         fn clear_buffer(
             &self,
