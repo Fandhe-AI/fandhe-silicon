@@ -479,6 +479,10 @@ fn a_rejection_is_copied_into_the_open_scope_once() {
         .memory()
         .download_async(&buffer, 0, 4, Box::new(|_| {}));
     assert_eq!(scope.pop(), Ok(None));
+
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    failed_message(map(&layer, &buffer, MapMode::Read));
+    assert_eq!(scope.pop(), Ok(None));
 }
 
 /// `map_async` を 1 回呼び、コールバックが受けた値を返す。呼ばれた回数が 1 回でなければ失敗する。
