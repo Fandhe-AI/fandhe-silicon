@@ -67,7 +67,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
 | Metal | `CpuVisible` と、統合メモリの device の `Unified`。ほかは `Unsupported` | `Unsupported` |
-| Vulkan・CUDA・GL | `Unsupported` | `Unsupported` |
+| CUDA | `GpuOnly`。ほかは `Unsupported`。`GpuOnly` のバッファは CPU から見えないので、`is_write_combined` は `InvalidArgument` | `Unsupported` |
+| Vulkan・GL | `Unsupported` | `Unsupported` |
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
 
@@ -87,6 +88,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 拒否は、解放の保留の回収・再利用の一覧からの取り出し・Metal の確保より前に返す
 - device を失った後は、置き場つきの確保・`is_write_combined`・ほかの 4 つの操作とも `DeviceLost`
 
+## CUDA の確保
+
+`crates/contract/src/backend_cuda.rs` の `allocate_placed`・`allocate_device_memory`。`GpuOnly` は `allocate` と同じ device のメモリで、再利用の一覧も同じ鍵（長さと用途）で分け合う。予算の指定がある確保は、使用量の上限の後、保留の回収の前に照らす。
+
 ## 試験
 
 | ファイル | 確かめること |
@@ -96,7 +101,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
 | `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal が使うのは、中身を移す・助言する・捨てる 4 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
-| 背後実装ごとの `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan・CUDA の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
+| Vulkan の `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused`・`a_budgeted_allocation_is_refused_without_changing_anything` | CUDA の置き場の扱いと、予算の指定がある確保の拒否（device が要るので `#[ignore]`） |
+| `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |
 | `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
