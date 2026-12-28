@@ -56,6 +56,18 @@ type CopyBufferSubData = unsafe extern "system" fn(
     write_offset: isize,
     size: isize,
 );
+/// `glGetBufferSubData`。デスクトップの GL だけにある。
+type GetBufferSubData =
+    unsafe extern "system" fn(target: u32, offset: isize, size: isize, data: *mut c_void);
+/// `glMapBufferRange`。
+type MapBufferRange = unsafe extern "system" fn(
+    target: u32,
+    offset: isize,
+    length: isize,
+    access: u32,
+) -> *mut c_void;
+/// `glUnmapBuffer`。戻り値は `GLboolean`。
+type UnmapBuffer = unsafe extern "system" fn(target: u32) -> u8;
 /// `glCreateShader`。
 type CreateShader = unsafe extern "system" fn(stage: u32) -> u32;
 /// `glCreateProgram`。
@@ -224,6 +236,26 @@ pub(super) struct VertexArray(NonZeroU32);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Buffer(NonZeroU32);
 
+/// バッファの中身の読み方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadPath {
+    /// `glGetBufferSubData`。
+    GetSubData,
+    /// `glMapBufferRange` で読みの対応付けをして写し、`glUnmapBuffer` で外す。
+    Map,
+}
+
+/// バッファを読めなかった理由。GL のエラーは別に読む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFailure {
+    /// 読む関数を context が持たない。GL は呼んでいない。
+    MissingFunction,
+    /// `glMapBufferRange` が null を返した。
+    NullMap,
+    /// `glUnmapBuffer` が偽を返した。対応付けの間に中身が壊れている。
+    Corrupted,
+}
+
 /// 名前を付ける相手。GL の物として在る（束縛か設定をした後の）ものだけを渡す。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Named<'a> {
@@ -294,6 +326,7 @@ pub(super) struct Sampler(NonZeroU32);
 pub(super) struct Query(NonZeroU32);
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_TEXTURE: u32 = 0x1702;
 const GL_SAMPLER: u32 = 0x82E6;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -428,6 +461,12 @@ pub(super) struct FunctionPointers {
     pub(super) copy_buffer_sub_data: CopyBufferSubData,
     /// `glDeleteBuffers`。
     pub(super) delete_buffers: DeleteNames,
+    /// `glGetBufferSubData`。GLES の context では `None`。
+    pub(super) get_buffer_sub_data: Option<GetBufferSubData>,
+    /// `glMapBufferRange`。GL 3.0 または GLES 3.0 以上に在る。
+    pub(super) map_buffer_range: MapBufferRange,
+    /// `glUnmapBuffer`。
+    pub(super) unmap_buffer: UnmapBuffer,
     /// `glGenFramebuffers`。
     pub(super) gen_framebuffers: GenNames,
     /// `glDeleteFramebuffers`。
@@ -884,6 +923,70 @@ impl<'c> Current<'c> {
                 simulated_call(simulation, GlCall::BufferData, args);
             }
         }
+    }
+
+    /// `GL_COPY_READ_BUFFER` に束縛したバッファの `offset` から、`into` の長さを読む。
+    ///
+    /// - 前提: バッファは `glBufferData` で確保し、対応付けをしていないこと。
+    /// - `into` が空なら GL を呼ばない。
+    /// - 戻り値: `Ok` でも GL のエラーが出ていれば `into` は使えない。呼び手はエラーを読んで確かめる。
+    pub(super) fn read_buffer(
+        &self,
+        offset: i32,
+        into: &mut [u8],
+        path: ReadPath,
+    ) -> Result<(), ReadFailure> {
+        if into.is_empty() {
+            return Ok(());
+        }
+        let target = Target::CopyRead as u32;
+        let offset = isize::try_from(offset).expect("a GL size fits in isize");
+        let length = isize::try_from(into.len()).expect("a slice length fits in isize");
+        match &self.calls {
+            Calls::Driver(functions) => match path {
+                ReadPath::GetSubData => {
+                    let read = functions.0.get_buffer_sub_data;
+                    let read = read.ok_or(ReadFailure::MissingFunction)?;
+                    // SAFETY: context は current（`Current::new` の条件）。`into` は `length` バイトを書ける排他の借用で、
+                    // GL は呼び出しの中で書き終える。範囲がバッファの外なら、エラーになるだけで書かない。
+                    unsafe { read(target, offset, length, into.as_mut_ptr().cast()) };
+                }
+                ReadPath::Map => {
+                    // SAFETY: context は current（`Current::new` の条件）。渡すのは値だけで、受けない範囲には null が返る。
+                    let mapped = unsafe {
+                        (functions.0.map_buffer_range)(target, offset, length, GL_MAP_READ_BIT)
+                    };
+                    if mapped.is_null() {
+                        return Err(ReadFailure::NullMap);
+                    }
+                    // SAFETY: null でない戻り値は、外すまで `length` バイトを読める対応付けの先頭。`into` は同じ長さの
+                    // 排他の借用で、ドライバーのメモリと重ならない。
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            mapped.cast::<u8>(),
+                            into.as_mut_ptr(),
+                            into.len(),
+                        );
+                    }
+                    // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さない。対応付けの先は、ここから後で使わない。
+                    if unsafe { (functions.0.unmap_buffer)(target) } == 0 {
+                        return Err(ReadFailure::Corrupted);
+                    }
+                }
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, values } => {
+                // `glGetBufferSubData` は、版の文字列が GLES なら無いと答える。
+                let es = values
+                    .version
+                    .is_some_and(|version| version.starts_with("OpenGL ES"));
+                if es && matches!(path, ReadPath::GetSubData) {
+                    return Err(ReadFailure::MissingFunction);
+                }
+                return simulated_read(simulation, offset, into, path);
+            }
+        }
+        Ok(())
     }
 
     /// `GL_COPY_READ_BUFFER` に束縛したバッファの先頭から `size` バイトを、`target` に束縛したバッファの `offset` へ写す。
@@ -1718,6 +1821,42 @@ impl<'c> Current<'c> {
     }
 }
 
+/// 模擬の読み戻し。`answering` の値で `into` を埋める。対応付けの 0 は null、`glUnmapBuffer` の 0 は偽。
+///
+/// 失敗を差し込んだ呼び出しは、`into` に触らない（失われた context のふるまい）。
+#[cfg(test)]
+fn simulated_read(
+    simulation: &Simulation,
+    offset: isize,
+    into: &mut [u8],
+    path: ReadPath,
+) -> Result<(), ReadFailure> {
+    let args = format!("{offset} {}", into.len());
+    let fill = |into: &mut [u8], value: u64| {
+        into.fill(u8::try_from(value).expect("a simulated byte"));
+    };
+    match path {
+        ReadPath::GetSubData => {
+            let call = Call::Gl(GlCall::GetBufferSubData);
+            if let Ok(value) = simulation.answer(call, args) {
+                fill(into, value);
+            }
+        }
+        ReadPath::Map => {
+            let call = Call::Gl(GlCall::MapBufferRange);
+            match simulation.answer(call, args) {
+                Ok(0) | Err(_) => return Err(ReadFailure::NullMap),
+                Ok(value) => fill(into, value),
+            }
+            let call = Call::Gl(GlCall::UnmapBuffer);
+            if simulation.answer(call, "").unwrap_or(0) == 0 {
+                return Err(ReadFailure::Corrupted);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 模擬に、値を返さない呼び出しを 1 回渡す。差し込んだ失敗は記録にだけ残る。
 #[cfg(test)]
 fn simulated_call(simulation: &Simulation, call: GlCall, args: String) {
@@ -1786,6 +1925,10 @@ mod tests {
         static NAME: Cell<u32> = const { Cell::new(0) };
         /// 値を返さない関数が受けた引数。
         static RECEIVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// 立てると `map_range_of` は null を返す。
+        static MAP_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// 立てると `unmap_of` は偽を返す。
+        static CORRUPTED: Cell<bool> = const { Cell::new(false) };
     }
 
     fn receive(call: String) {
@@ -1876,6 +2019,45 @@ mod tests {
     ) {
         assert!(data.is_null());
         receive(format!("storage {target:#06X} {size} {flags:#06X}"));
+    }
+
+    /// `glGetBufferSubData` の模擬。`data` を 7 で埋める。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、呼び出しの間は `size` バイトを書ける、ほかから借りられていない先を指すこと。
+    unsafe extern "system" fn get_sub_data_of(
+        target: u32,
+        offset: isize,
+        size: isize,
+        data: *mut c_void,
+    ) {
+        receive(format!("get sub data {target:#06X} {offset} {size}"));
+        let len = usize::try_from(size).expect("a size is not negative");
+        // SAFETY: `Current::read_buffer` だけが呼び、長さ `size` の排他の借用を渡す。
+        unsafe { data.cast::<u8>().write_bytes(7, len) };
+    }
+
+    /// 模擬の対応付けの先。
+    static MAPPED: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    extern "system" fn map_range_of(
+        target: u32,
+        offset: isize,
+        length: isize,
+        access: u32,
+    ) -> *mut c_void {
+        receive(format!("map {target:#06X} {offset} {length} {access:#06X}"));
+        if MAP_FAILS.get() {
+            return std::ptr::null_mut();
+        }
+        // 呼び手は読むだけ。長さは `MAPPED` 以下で呼ぶ。
+        MAPPED.as_ptr().cast_mut().cast()
+    }
+
+    extern "system" fn unmap_of(target: u32) -> u8 {
+        receive(format!("unmap {target:#06X}"));
+        u8::from(!CORRUPTED.get())
     }
 
     extern "system" fn copy_buffer_of(from: u32, to: u32, read: isize, write: isize, size: isize) {
@@ -2160,6 +2342,9 @@ mod tests {
                 buffer_storage: storage,
                 copy_buffer_sub_data: copy_buffer_of,
                 delete_buffers: delete_of::<2>,
+                get_buffer_sub_data: Some(get_sub_data_of),
+                map_buffer_range: map_range_of,
+                unmap_buffer: unmap_of,
                 gen_framebuffers: generate_of::<3>,
                 delete_framebuffers: delete_of::<3>,
                 create_shader: create_shader_of,
@@ -2212,6 +2397,44 @@ mod tests {
     fn driver(functions: &Functions) -> Current<'_> {
         // SAFETY: `functions` の関数は context を使わないので、current の条件も、表と context の対応の条件も要らない。
         unsafe { Current::new(functions, Box::new(Nothing)) }
+    }
+
+    #[test]
+    fn driver_reads_fill_the_slice_through_both_paths() {
+        let functions = functions();
+        let gl = driver(&functions);
+        let mut bytes = [0; 4];
+        assert_eq!(gl.read_buffer(2, &mut bytes, ReadPath::GetSubData), Ok(()));
+        assert_eq!(bytes, [7; 4]);
+        assert_eq!(RECEIVED.take(), ["get sub data 0x8F36 2 4"]);
+        assert_eq!(gl.read_buffer(2, &mut bytes, ReadPath::Map), Ok(()));
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        assert_eq!(RECEIVED.take(), ["map 0x8F36 2 4 0x0001", "unmap 0x8F36"]);
+
+        CORRUPTED.set(true);
+        let result = gl.read_buffer(0, &mut bytes, ReadPath::Map);
+        assert_eq!(result, Err(ReadFailure::Corrupted));
+        CORRUPTED.set(false);
+        RECEIVED.take();
+        MAP_FAILS.set(true);
+        let mut kept = [9; 4];
+        let result = gl.read_buffer(0, &mut kept, ReadPath::Map);
+        assert_eq!((result, kept), (Err(ReadFailure::NullMap), [9; 4]));
+        assert_eq!(RECEIVED.take(), ["map 0x8F36 0 4 0x0001"]);
+        MAP_FAILS.set(false);
+    }
+
+    #[test]
+    fn driver_reads_of_nothing_or_without_the_function_call_no_gl() {
+        let mut functions = functions();
+        functions.0.get_buffer_sub_data = None;
+        let gl = driver(&functions);
+        for path in [ReadPath::GetSubData, ReadPath::Map] {
+            assert_eq!(gl.read_buffer(0, &mut [], path), Ok(()));
+        }
+        let result = gl.read_buffer(0, &mut [0; 2], ReadPath::GetSubData);
+        assert_eq!(result, Err(ReadFailure::MissingFunction));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
     }
 
     #[test]
