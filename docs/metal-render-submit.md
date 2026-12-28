@@ -41,7 +41,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | 6 | 使ったバッファが生きている（表にある・表の世代・今の世代） | `InvalidArgument`（`submit_render: a recorded buffer was freed before submit`） |
 | 7 | 使う描画先が表にある | `InvalidArgument`（`submit_render: a recorded render target was destroyed before submit`） |
 | 8 | 使うバッファを台帳に照らす（`ResolveLedger::check_submission`） | `InvalidArgument` |
-| 9 | `download_async` の読み戻しの待ち | `InvalidArgument`（`buffer has a download_async read waiting for delivery`） |
+| 9 | `download_async`・`download_blocking` の読み戻しの待ち | `InvalidArgument`（`buffer has a read-back waiting for its submissions`） |
 | 10 | 投入済みの表の回収で見つけたロスト | `check_not_lost` の `Err`（`Err` でなければ `BackendFailure`） |
 | 11 | 通し番号が尽きた | `BackendFailure` |
 | 12 | `fault-injection` の門が仕込まれている | `Unsupported { op: "submit_render", .. }`（仕込みは残る） |

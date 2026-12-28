@@ -114,6 +114,22 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 再利用の一覧に入れない。`free` と破棄は待たない。使った投入の完了の後で stream に印を積み、その完了を後の呼び出し（`poll`・`submit`・`allocate`・`release_cached_memory` ほか）が確かめてから解放する。それまでは `pending_release_count` と使用量の上限に数える。印を確かめられないときは同期を確かめてから解放し、確かめられなければ解放せずに手放す
 - managed のメモリがあるかを読めなかった device では `BackendFailure`。write-combined の指定との組は `Unsupported`
 
+## Metal の `download_blocking` の待ち
+
+`crates/contract/src/backend_metal.rs` の `read_after_wait`・`HeldRead`。
+
+| 場面 | 動き |
+| ---- | ---- |
+| ロスト・ハンドル・用途・範囲の誤り | 待たずにそのエラー |
+| 長さ 0 | 待たずに空 |
+| そのバッファを使った投入が残っている | 全部終わるまで待って読む。期限は無く、待つ間は device の錠を持たない |
+| 待って読み終えるまでの、そのバッファを使う記録・投入・`upload` | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
+| 待った投入が失敗 | 内容を渡さず `BackendFailure`（`op` は `download_blocking`） |
+| 待つ間に device を失った | 内容を渡さず `DeviceLost` |
+| 終わったと確かめられない投入が残る | 内容を渡さず `BackendFailure` |
+
+完了の callback と `download_async` の配達は、この中では行わず、次の駆動で行う。`upload` は、使った投入が残っていれば `InvalidArgument` を返す。
+
 ## 試験
 
 | ファイル | 確かめること |
@@ -138,6 +154,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `backend_metal.rs` の `pool_growth_counts_another_class_as_new_memory` | 使用量の上限の照らしに渡す増分が、同じ鍵の空きがあるときだけ 0 になること（device に触らない） |
 | `backend_metal.rs` の `pool_reuses_only_the_same_class`・`only_a_gpu_only_buffer_rounds_its_native_length_up`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵・下位に求める長さ・解放のときの扱い・置き場の照らし（device に触らない） |
 | `crates/contract/src/backend_metal/imp/placement_device_tests.rs` | Metal の確保（device が要るので `#[ignore]`） |
+| `backend_metal.rs` の `blocking_read_result_reads_only_after_every_submission_succeeded` | 待った後の判定（device に触らない） |
+| `backend_metal.rs` の `gate_device_tests` の `download_blocking_*` 4 本と `uses_of_the_buffer_are_refused_only_while_download_blocking_waits` | 待ち・待つ間の拒否・検査の順・失敗・ロスト（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方

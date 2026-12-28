@@ -86,7 +86,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 書き込み | `upload` |
 
 - 別の `download_async` の登録は拒まれず、待ちとして並ぶ。
-- 使用中のバッファの `download_blocking` は、使った投入が終わるまで `InvalidArgument` で拒まれる。
+- 使用中のバッファの `download_blocking` は、使った投入が終わるまで待って読む。待つ間は上の表と同じ操作を拒む（[memory-placement](memory-placement.md)）。
 - `free` は、そのバッファの待ちを全部取り消し、待ちごとに callback を `free` の中で 1 回だけ `InvalidArgument`（文言は `CANCELLED_READ`）で呼ぶ。内容は渡さない。バッファの実体は、使った投入が終わっていなければ遅延解放の一覧に回り、終われば既存の回収で手放される。
 
 ## 破棄と `Drop` の値
@@ -123,7 +123,7 @@ Linux でも流れる。
 
 | 試験 | 有効になる条件 | 照らす値 |
 | ---- | -------------- | -------- |
-| `device_tests::dispatch::reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion` | 条件なし | 使用中のバッファで `upload` と `download_blocking` は `InvalidArgument`、`download_async` は戻った時点で 0 回。完了の後に書かれた内容で 1 回。その後の `upload` は通る |
+| `device_tests::dispatch::reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion` | 条件なし | 使用中のバッファで `upload` と、待たない読み出し（`read_range`）は `InvalidArgument`、`download_async` は戻った時点で 0 回。完了の後に書かれた内容で 1 回。その後の `upload` は通る |
 | `device_tests::dispatch::submit_of_a_buffer_with_a_waiting_read_is_rejected` | 条件なし | 待ちの間、`dispatch`・コピーの元と先・クリア・待ちの前に記録した記録先の `submit`・`upload` が `InvalidArgument` で、拒んだ記録先の記録の数は 0。別の `download_async` は登録できる。完了の後に 2 件とも内容を 1 回ずつ受ける |
 | `device_tests::dispatch::free_of_a_buffer_with_a_waiting_read_cancels_it_once` | 条件なし | `free` の戻りの時点で callback が 1 回、`InvalidArgument`。投入が終わった後も 1 回のまま。遅延解放の数は 0 |
 | `device_tests::dispatch::a_failed_submission_gives_backend_failure_to_a_waiting_read_once` | 条件なし | 待つ投入が失敗で終わると `poll_ex` は `RuntimeError`、callback は `BackendFailure`（`op` は `download_async`、`detail` は差し込んだ文言）を 1 回だけ受け、`Ok` は来ない。device はロストへ移らず世代も変わらず、その後の投入は通る |
@@ -132,7 +132,7 @@ Linux でも流れる。
 | `device_tests::dispatch::a_waiting_read_is_delivered_once_inside_poll_ex` | 条件なし | 同じ形で、`poll_ex` の中で 1 回 |
 | `device_tests::dispatch::a_waiting_read_is_delivered_once_inside_allocate` | 条件なし | 同じ形で、`allocate` の中で 1 回 |
 | `device_tests::dispatch::registering_a_read_does_not_deliver_other_waiting_reads` | 条件なし | 投入が終わった後の `download_async` の登録は自分の内容をその場で 1 回受けるが、待っているほかの読み戻しは 0 回のまま。`poll` で初めてその内容を 1 回受ける |
-| `copy_clear_device_tests::reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion` | feature `native-blocking-wait` | コピーの元・先とクリアの対象で `upload` と `download_blocking` が `InvalidArgument`。`download_async` は 0 回で、`wait_blocking` の後に各バッファが 1 回ずつ期待の内容を受ける |
+| `copy_clear_device_tests::reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion` | feature `native-blocking-wait` | 確定していない投入が使うコピーの元・先とクリアの対象で `upload` が `InvalidArgument`、`download_blocking` が `BackendFailure`。`download_async` は 0 回で、`wait_blocking` の後に各バッファが 1 回ずつ期待の内容を受ける |
 | `teardown_device_tests::destroying_the_device_gives_device_lost_to_a_waiting_read_once` | 条件なし | 待ちの間に `poll` は `Pending`。`destroy` の後に `DeviceLost` が 1 回 |
 | `teardown_device_tests::dropping_the_device_delivers_a_waiting_read_once_after_completion` | 条件なし | `drop` の後に、書かれた内容が 1 回 |
 | `teardown_device_tests::a_panicking_read_callback_does_not_stop_the_others_on_destroy` | 条件なし | 1 件目が panic しても `destroy` は 2 件目へ `DeviceLost` を 1 回渡し、panic を伝える |
