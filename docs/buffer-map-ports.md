@@ -83,3 +83,147 @@ cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::de
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
 make doctest-error-code-check
 ```
+
+## 完了の条件の確かめ（4/4）
+
+時点のコミット: 手元で流した (1)〜(4) は `3527541a`、(6) の CI の run の headSha は `73f2d0a3`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験用の device の返しと検査の順 | `--test stub_device_map` を流す | 17 passed・0 failed・終了コード 0（出力 (1)） |
+| (2) | 包む型と旗 | `memory_map_ports`・`device_trace_ops`・`scoped_device_strict`・`validation_layer_checks` を流す | 順に 2・18・14・28 passed、0 failed・終了コード 0（出力 (2)） |
+| (3) | 範囲・束縛の値・ビューが生きている間の呼び出しが断られること | `--doc memory::ops` と `make doctest-error-code-check` | doctest は 4 passed と `compile fail` の 19 passed、0 failed。どちらのコマンドも終了コード 0（出力 (3)） |
+| (4) | 3 つの背後実装の返しの形（ソースを読む試験） | `--test memory_map_ports_source` を流す | 2 passed・0 failed・終了コード 0（出力 (4)） |
+| (5) | unsafe と依存の差 | 1/4（`c211c0b5`）・2/4（`0e686d2c`）・3/4（`0091c8bc`）の squash の差 | `unsafe` の行は 3 つとも 0。依存・`.github` のファイルで差があるのは 2/4 の `crates/core/Cargo.toml` の `[[test]]` の 1 項目と空行の 4 行だけで、依存と feature の記述は同じ（出力 (5)） |
+| (6) | main の push の CI | `0091c8bc` を含む main の push の run と、ubuntu・macOS のジョブのログ | run `52239071358` は success。(1) と (4) の試験の 19 本は両方のログで `ok`（出力 (6)） |
+
+出力 (1):
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --test stub_device_map
+running 17 tests
+test a_write_view_reports_its_length_and_narrows_its_range ... ok
+test a_buffer_is_released_while_a_view_is_alive_and_the_late_return_is_ignored ... ok
+test a_read_view_returns_the_bytes_at_its_offset_from_the_start_of_the_buffer ... ok
+test strict_devices_map_the_buffers_they_accept ... ok
+test only_one_write_view_is_lent_even_through_a_copied_handle ... ok
+test other_operations_are_rejected_while_the_buffer_is_mapped ... ok
+test the_callback_can_call_the_device ... ok
+test the_capability_query_reports_the_mapping_for_every_profile ... ok
+test a_view_is_rejected_outside_the_mapping_of_its_direction ... ok
+test views_work_through_the_wrappers ... ok
+test unmap_is_accepted_when_nothing_is_mapped_and_rejected_while_a_view_is_alive ... ok
+test a_buffer_that_lent_a_write_view_cannot_be_read_again ... ok
+test map_async_checks_the_handle_then_the_usage_the_range_the_alignment_and_the_state ... ok
+test a_new_mapping_reads_the_contents_written_after_the_last_one ... ok
+test a_mapped_resolve_destination_and_an_unconfirmed_one_are_rejected ... ok
+test a_view_dropped_on_another_thread_is_returned ... ok
+test a_device_with_many_mappings_is_dropped_on_a_small_stack ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (2)。`test result:` の行の前に、試験のファイル名を添える。
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test device_trace_ops --test scoped_device_strict --test validation_layer_checks
+device_trace_ops: test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+memory_map_ports: test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+scoped_device_strict: test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+validation_layer_checks: test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3)。`make` の出力は最後の行だけを載せる。
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --doc memory::ops
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 561 filtered out
+running 19 tests
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 229 filtered out
+$ make doctest-error-code-check
+[doctest-error-code-check.sh] doctest error codes ok
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --test memory_map_ports_source
+running 2 tests
+test every_backend_checks_its_loss_before_it_rejects ... ok
+test every_backend_rejects_the_mapping_operations_by_name ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (5)。`grep -c` は 0 件のとき終了コード 1 を返す。`--name-only` のコマンドは、`0e686d2c` のときだけファイル名を出力する。
+
+```text
+$ git show -U0 --format= c211c0b5 -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= c211c0b5 -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml deny.toml .github
+$ git show -U0 --format= 0e686d2c -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= 0e686d2c -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml deny.toml .github
+crates/core/Cargo.toml
+$ git show -U0 --format= 0091c8bc -- '*.rs' | grep '^[+-]' | grep -v -e '^+++' -e '^---' | grep -c '\bunsafe\b'
+0
+$ git show --name-only --format= 0091c8bc -- '*Cargo.toml' '*Cargo.lock' deps-approved.toml deny.toml .github
+$ git show -U0 --format= 0e686d2c -- crates/core/Cargo.toml
+diff --git a/crates/core/Cargo.toml b/crates/core/Cargo.toml
+index 772c3982..1840fe5d 100644
+--- a/crates/core/Cargo.toml
++++ b/crates/core/Cargo.toml
+@@ -334,0 +335,4 @@ required-features = ["test-support"]
++[[test]]
++name = "stub_device_map"
++required-features = ["test-support"]
++
+```
+
+出力 (6)。ログは試験の行だけを引き、行頭の時刻を外して数える（件数の前の空白は詰めて載せる）。`161547529573` は `make verify (fmt + clippy + test)`、`161547751495` は `make verify + build-profiles (macos-latest)`。
+
+```text
+$ gh run view 52239071358 -R Fandhe-AI/fandhe-silicon --json headSha,conclusion,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"73f2d0a338368bf9dde10b85308d2b1b94068c44"}
+$ git merge-base --is-ancestor 0091c8bc 73f2d0a338368bf9dde10b85308d2b1b94068c44; echo $?
+0
+$ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/161547529573/logs  # 19 本の行を sort | uniq -c
+1 test a_buffer_is_released_while_a_view_is_alive_and_the_late_return_is_ignored ... ok
+1 test a_buffer_that_lent_a_write_view_cannot_be_read_again ... ok
+1 test a_device_with_many_mappings_is_dropped_on_a_small_stack ... ok
+1 test a_mapped_resolve_destination_and_an_unconfirmed_one_are_rejected ... ok
+1 test a_new_mapping_reads_the_contents_written_after_the_last_one ... ok
+1 test a_read_view_returns_the_bytes_at_its_offset_from_the_start_of_the_buffer ... ok
+1 test a_view_dropped_on_another_thread_is_returned ... ok
+1 test a_view_is_rejected_outside_the_mapping_of_its_direction ... ok
+1 test a_write_view_reports_its_length_and_narrows_its_range ... ok
+1 test every_backend_checks_its_loss_before_it_rejects ... ok
+1 test every_backend_rejects_the_mapping_operations_by_name ... ok
+1 test map_async_checks_the_handle_then_the_usage_the_range_the_alignment_and_the_state ... ok
+1 test only_one_write_view_is_lent_even_through_a_copied_handle ... ok
+1 test other_operations_are_rejected_while_the_buffer_is_mapped ... ok
+1 test strict_devices_map_the_buffers_they_accept ... ok
+1 test the_callback_can_call_the_device ... ok
+1 test the_capability_query_reports_the_mapping_for_every_profile ... ok
+1 test unmap_is_accepted_when_nothing_is_mapped_and_rejected_while_a_view_is_alive ... ok
+1 test views_work_through_the_wrappers ... ok
+$ gh api --allow-escape-sequences repos/Fandhe-AI/fandhe-silicon/actions/jobs/161547751495/logs  # 19 本の行を sort | uniq -c
+3 test a_buffer_is_released_while_a_view_is_alive_and_the_late_return_is_ignored ... ok
+3 test a_buffer_that_lent_a_write_view_cannot_be_read_again ... ok
+3 test a_device_with_many_mappings_is_dropped_on_a_small_stack ... ok
+3 test a_mapped_resolve_destination_and_an_unconfirmed_one_are_rejected ... ok
+3 test a_new_mapping_reads_the_contents_written_after_the_last_one ... ok
+3 test a_read_view_returns_the_bytes_at_its_offset_from_the_start_of_the_buffer ... ok
+3 test a_view_dropped_on_another_thread_is_returned ... ok
+3 test a_view_is_rejected_outside_the_mapping_of_its_direction ... ok
+3 test a_write_view_reports_its_length_and_narrows_its_range ... ok
+28 test every_backend_checks_its_loss_before_it_rejects ... ok
+28 test every_backend_rejects_the_mapping_operations_by_name ... ok
+3 test map_async_checks_the_handle_then_the_usage_the_range_the_alignment_and_the_state ... ok
+3 test only_one_write_view_is_lent_even_through_a_copied_handle ... ok
+3 test other_operations_are_rejected_while_the_buffer_is_mapped ... ok
+3 test strict_devices_map_the_buffers_they_accept ... ok
+3 test the_callback_can_call_the_device ... ok
+3 test the_capability_query_reports_the_mapping_for_every_profile ... ok
+3 test unmap_is_accepted_when_nothing_is_mapped_and_rejected_while_a_view_is_alive ... ok
+3 test views_work_through_the_wrappers ... ok
+```
