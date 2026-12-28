@@ -38,7 +38,8 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation, MemoryOps,
+    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryLocation, MemoryOps,
 };
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::test_frame::Verdict;
@@ -678,6 +679,41 @@ impl MemoryOps for CallProbe {
         &self,
     ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
         self.inner.memory().take_memory_events()
+    }
+
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        self.inner
+            .memory()
+            .map_async(buffer, mode, offset, len, callback);
+    }
+
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.inner.memory().unmap(buffer)
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.inner.memory().mapped_range(buffer, offset, len)
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.inner.memory().mapped_range_mut(buffer, offset, len)
     }
 }
 

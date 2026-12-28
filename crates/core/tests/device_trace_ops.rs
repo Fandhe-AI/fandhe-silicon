@@ -18,7 +18,7 @@ use fandhe_silicon_core::execution::{
     DispatchOptions, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput,
     ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, ResidencyPriority};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode, ResidencyPriority};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
@@ -27,8 +27,9 @@ use fandhe_silicon_core::scoped_device::{
 use scoped_device::{Counted, Ports, failable, others, port_failable, timed};
 
 /// `Result` を返さない操作のうち、行を書くもの。
-const RECORDED_OTHERS: [&str; 11] = [
+const RECORDED_OTHERS: [&str; 12] = [
     "download_async",
+    "map_async",
     "free",
     "MemoryOps::destroy",
     "release_residency_set",
@@ -307,6 +308,40 @@ fn residency_operations_are_written_with_their_numbers() {
                 .to_string(),
             "memory.release_residency_set ok set=61".to_string(),
         ]
+    );
+}
+
+#[test]
+fn a_mapping_line_carries_the_direction_and_the_range() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let mut buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::MAP_READ);
+    let memory = device.memory();
+    memory.map_async(&buffer, MapMode::Read, 8, 16, Box::new(|_| {}));
+    memory.map_async(&buffer, MapMode::Write, 24, 4, Box::new(|_| {}));
+    drop(memory.mapped_range(&buffer, 32, 12));
+    drop(memory.mapped_range_mut(&mut buffer, 40, 20));
+    memory.unmap(&mut buffer).unwrap();
+    assert_eq!(
+        recording.take(),
+        [
+            "memory.map_async ok buffer=21 write=0 offset=8 bytes=16",
+            "memory.map_async ok buffer=21 write=1 offset=24 bytes=4",
+            "memory.mapped_range ok buffer=21 offset=32 bytes=12",
+            "memory.mapped_range_mut ok buffer=21 offset=40 bytes=20",
+            "memory.unmap ok buffer=21",
+        ]
+    );
+
+    let (inner, _, _) = Counted::new(Some(ContractError::DeviceMismatch));
+    let (device, mut recording) = Recording::wrap(inner);
+    let callback = Box::new(|_: Result<(), ContractError>| {});
+    device
+        .memory()
+        .map_async(&buffer, MapMode::Read, 0, 8, callback);
+    assert_eq!(
+        recording.take(),
+        ["memory.map_async DeviceMismatch buffer=21 write=0 offset=0 bytes=8"]
     );
 }
 

@@ -16,6 +16,10 @@ mod memory_report_ops_stub;
 #[path = "common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use std::cell::Cell;
 
 use fandhe_silicon_core::error::ContractError;
@@ -103,6 +107,8 @@ macro_rules! stub_required_methods {
         fn destroy(&self, _buffer: BufferHandle) {}
 
         residency_ops_stub!();
+
+        map_ops_stub!();
     };
 }
 

@@ -264,9 +264,9 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, HeapKinds, HeapReport, MemoryEvents, MemoryOps, MemoryReport,
-    MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole, validate_allocation_size,
-    validate_buffer_range, validate_usage_for_role,
+    BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange, MappedRangeMut,
+    MemoryEvents, MemoryOps, MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle,
+    UsageRole, validate_allocation_size, validate_buffer_range, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -6115,6 +6115,15 @@ impl CudaDevice {
             .collect()
     }
 
+    /// 対応付けの 4 つの操作の返し。ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。
+    fn map_unsupported<T>(&self, op: &'static str) -> Result<T, ContractError> {
+        self.check_not_lost()?;
+        Err(ContractError::Unsupported {
+            op,
+            backend: BackendKind::Cuda,
+        })
+    }
+
     /// `poll` の本体。`poll` と `poll_device` が使う。
     ///
     /// `for_caller` は、値を呼び出し側がこの印の値として受けるとき真で、そのときだけ解決先の台帳へ渡す。
@@ -9406,6 +9415,40 @@ impl MemoryOps for CudaDevice {
             op: "take_memory_events",
             backend: BACKEND,
         })
+    }
+
+    /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+    fn map_async(
+        &self,
+        _buffer: &BufferHandle,
+        _mode: MapMode,
+        _offset: u64,
+        _len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        callback(self.map_unsupported("map_async"));
+    }
+
+    fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.map_unsupported("unmap")
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _buffer: &'a BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.map_unsupported("mapped_range")
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _buffer: &'a mut BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.map_unsupported("mapped_range_mut")
     }
 }
 

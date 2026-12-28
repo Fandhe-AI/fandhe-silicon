@@ -53,6 +53,28 @@ mod memory_report_ops_stub;
 #[path = "../../core/tests/common/placement_ops.rs"]
 mod placement_ops;
 
+// 対応付けの操作を `MemoryOps` の試験用の実装に足すマクロ（TASK-2959 のポインタ）。
+#[cfg(all(
+    test,
+    any(
+        feature = "backend-metal",
+        all(
+            feature = "backend-gl",
+            feature = "api-validation",
+            not(target_arch = "wasm32")
+        ),
+        all(
+            feature = "backend-cuda",
+            feature = "native-blocking-wait",
+            feature = "test-support",
+            not(target_arch = "wasm32")
+        )
+    )
+))]
+#[macro_use]
+#[path = "../../core/tests/common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 // feature ゲートのコンパイル失敗の試験（doctest のみ）。rustdoc は公開到達可能な項目の doctest しか集めないため
 // `pub` にするが、`doc(hidden)` で文書には出さない。
 #[doc(hidden)]

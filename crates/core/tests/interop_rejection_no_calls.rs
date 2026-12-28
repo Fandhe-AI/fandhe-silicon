@@ -18,7 +18,9 @@ use fandhe_silicon_core::interop::{
     ImportedImageHandle, PhysicalGpuId, import_image_checked, import_memory_checked,
     import_semaphore_checked, import_semaphore_timeline_checked,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+};
 
 /// 8 操作それぞれの呼び出しを数え、数えるだけの `Err` を返すスタブ。
 struct CountingBackend {
@@ -316,6 +318,57 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
     }
 
     placement_ops_stub!();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        bump(&self.memory_calls);
+        callback(Err(unsupported("map_async")));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        bump(&self.memory_calls);
+        callback(Err(unsupported("map_async")));
+    }
+
+    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("unmap"))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("mapped_range"))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _: &'a mut BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("mapped_range_mut"))
+    }
 }
 
 fn gpu() -> PhysicalGpuId {
