@@ -1,4 +1,4 @@
-//! GL の device の問合せの組の作成と破棄と、問合せの命令の記録（TASK-2695 のポインタ）。
+//! GL の device の問合せの組の作成と破棄と、問合せの命令の記録と実行（TASK-2695 のポインタ）。
 //!
 //! 記録は GL を呼ばず、context の順番も取らない。query を初期化する命令は、GL に無いので記録しない。
 
@@ -29,6 +29,8 @@ fn next_id(op: &'static str) -> Result<u64, ContractError> {
 
 /// 発行済みの組 1 つ。
 struct LiveQuerySet {
+    /// ハンドルの識別子。
+    id: u64,
     /// ハンドルに載せた世代。
     generation: u64,
     target: Target,
@@ -66,6 +68,33 @@ impl QuerySets {
     /// 使う命令を送った最後の投入を書く欄。発行済みでなければ `None`。
     pub(super) fn last_use(&mut self, id: u64) -> Option<&mut u64> {
         self.live.get_mut(&id).map(|set| &mut set.last_use)
+    }
+
+    /// 識別子の組。破棄を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
+    fn get(&self, id: u64) -> &LiveQuerySet {
+        let doomed = || self.doomed.iter().find(|set| set.id == id);
+        self.live
+            .get(&id)
+            .or_else(doomed)
+            .expect("a checked query set stays while the turn is held")
+    }
+
+    /// `id` の組の `index` 番の query で、遮蔽の問合せを始める。
+    pub(super) fn begin(&self, gl: &Current<'_>, id: u64, index: u32) {
+        let set = self.get(id);
+        gl.begin_query(set.target, &set.names[index as usize]);
+    }
+
+    /// `id` の組で始めた遮蔽の問合せを終える。
+    pub(super) fn end(&self, gl: &Current<'_>, id: u64) {
+        gl.end_query(self.get(id).target);
+    }
+
+    /// `id` の組の `index` 番の query に時刻を書く。関数の無い context の投入は、先に断ってある。
+    pub(super) fn write_timestamp(&self, gl: &Current<'_>, id: u64, index: u32) {
+        let query = &self.get(id).names[index as usize];
+        gl.write_timestamp(query)
+            .expect("start_submission refuses a context without the function");
     }
 }
 
@@ -121,6 +150,7 @@ impl GlDevice {
 
         let generation = self.generation();
         let set = LiveQuerySet {
+            id,
             generation,
             target,
             names,
@@ -264,11 +294,10 @@ mod tests {
     use super::super::super::checks::{Row, assert_calls};
     use super::super::super::context::MarkSource;
     use super::super::super::debug::DebugChoice;
-    use super::super::super::encoder::Used;
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
     };
-    use super::super::super::values::SAMPLE;
+    use super::super::super::values::{GlValues, SAMPLE};
     use super::super::super::version::ContextProfile;
     use super::*;
 
@@ -289,6 +318,15 @@ mod tests {
     impl Fixture {
         /// `errors` は、`devices` 個の device を開いた後に読む値。
         fn new(devices: usize, simulation: Simulation, errors: &[u64]) -> Self {
+            Self::with_values(SAMPLE.gl, devices, simulation, errors)
+        }
+
+        fn with_values(
+            values: GlValues,
+            devices: usize,
+            simulation: Simulation,
+            errors: &[u64],
+        ) -> Self {
             let simulation = (0..devices)
                 .fold(simulation, |simulation, _| {
                     simulation
@@ -297,7 +335,6 @@ mod tests {
                         .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
                 })
                 .answering(GET_ERROR, &[&vec![0; devices], errors].concat());
-            let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
@@ -329,6 +366,8 @@ mod tests {
     }
 
     const ES: ContextVersion = ContextVersion::Es((3, 0));
+    /// 模擬の値の版（`SAMPLE`）。
+    const DESKTOP: ContextVersion = ContextVersion::Desktop((4, 6), ContextProfile::Core);
 
     /// 2 つの query を持つ組。
     fn pair() -> QuerySetDescriptor<'static> {
@@ -345,9 +384,19 @@ mod tests {
         simulation: Simulation,
         errors: &[u64],
     ) -> (Fixture, GlDevice, [QuerySetHandle; 2]) {
+        open_with_both_kinds_on(SAMPLE.gl, DESKTOP, simulation, errors)
+    }
+
+    /// `values` を返す `context` の版の、`open_with_both_kinds`。
+    fn open_with_both_kinds_on(
+        values: GlValues,
+        context: ContextVersion,
+        simulation: Simulation,
+        errors: &[u64],
+    ) -> (Fixture, GlDevice, [QuerySetHandle; 2]) {
         let simulation = simulation.answering(GEN_QUERIES, &[71, 72, 73, 74]);
-        let fixture = Fixture::new(1, simulation, &[&[0; 4], errors].concat());
-        let device = fixture.open(ES);
+        let fixture = Fixture::with_values(values, 1, simulation, &[&[0; 4], errors].concat());
+        let device = fixture.open(context);
         let sets = [QueryType::Occlusion, QueryType::Timestamp].map(|ty| {
             let desc = QuerySetDescriptor::new(ty, 2);
             device.create_query_set(&desc).unwrap()
@@ -788,37 +837,138 @@ mod tests {
         assert_eq!(device.encoders.count(), 0);
     }
 
+    const RESTORE: Row<'_> = Row::passes(Call::Gl(GlCall::BindVertexArray), "11");
+    const BEGIN: Call = Call::Gl(GlCall::BeginQuery);
+    const END: Call = Call::Gl(GlCall::EndQuery);
+    const COUNTER: Call = Call::Gl(GlCall::QueryCounter);
+    const SYNC: Row<'_> = Row::passes(Call::Gl(GlCall::FenceSync), "");
+    const FLUSH: Row<'_> = Row::passes(Call::Gl(GlCall::Flush), "");
+
+    /// GLES の context の値。時刻を書く関数が無い。
+    const GLES: GlValues = GlValues {
+        version: Some("OpenGL ES 3.0 Simulated"),
+        ..SAMPLE.gl
+    };
+    const OLD_DESKTOP: ContextVersion = ContextVersion::Desktop((3, 3), ContextProfile::Core);
+
+    // GL-313
     #[test]
-    fn a_submission_with_a_query_is_refused_without_calling_gl() {
-        for released in [false, true] {
-            for timed in [false, true] {
-                let (fixture, device, sets) = open_with_both_kinds(Simulation::new(), &[]);
-                let set = &sets[usize::from(timed)];
-                let mut encoder = device.create_encoder();
-                if timed {
-                    device.write_timestamp(&mut encoder, set, 0).unwrap();
-                } else {
-                    device.begin_query(&mut encoder, set, 0).unwrap();
-                    device.end_query(&mut encoder).unwrap();
-                }
-                if released {
-                    device.destroy_query_set(set);
-                }
-                let (result, calls) =
-                    fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
-                let expected = if released {
-                    let reason = "a recorded query set was released before the submission";
-                    ContractError::InvalidArgument(reason.to_owned())
-                } else {
-                    unsupported("submit")
-                };
-                assert_eq!(result, Err(expected));
-                assert_calls(&calls, &[MARK]);
-                // 断った投入は組を使わないので、すぐに消せる。
-                device.destroy_query_set(set);
-                assert_eq!(counts(&device), [1, 0]);
-            }
+    fn a_submission_begins_ends_and_times_its_queries_in_order() {
+        for (context, target) in [(DESKTOP, "0x8D6A"), (OLD_DESKTOP, "0x8C2F")] {
+            let simulation = Simulation::new().answering(Call::Gl(GlCall::FenceSync), &[81]);
+            let (fixture, device, [occlusion, timestamps]) =
+                open_with_both_kinds_on(SAMPLE.gl, context, simulation, &[0]);
+            let [mut first, mut second] = [device.create_encoder(), device.create_encoder()];
+            device.write_timestamp(&mut first, &timestamps, 1).unwrap();
+            device.begin_query(&mut first, &occlusion, 1).unwrap();
+            device.end_query(&mut first).unwrap();
+            device.begin_query(&mut second, &occlusion, 0).unwrap();
+            device.write_timestamp(&mut second, &timestamps, 0).unwrap();
+            device.end_query(&mut second).unwrap();
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![first, second], &[], &[]));
+            assert_eq!(result.map(|token| token.sequence), Ok(1));
+            let [begin_71, begin_72] = ["71", "72"].map(|name| format!("{target} {name}"));
+            let end = Row::passes(END, target);
+            assert_calls(
+                &calls,
+                &[
+                    MARK,
+                    RESTORE,
+                    Row::passes(COUNTER, "74 0x8E28"),
+                    Row::passes(BEGIN, &begin_72),
+                    end,
+                    RESTORE,
+                    Row::passes(BEGIN, &begin_71),
+                    Row::passes(COUNTER, "73 0x8E28"),
+                    end,
+                    SYNC,
+                    FLUSH,
+                    READ_ERROR,
+                ],
+            );
         }
+    }
+
+    #[test]
+    fn a_timestamp_without_its_function_is_refused_and_an_occlusion_query_is_not() {
+        let simulation = Simulation::new().answering(Call::Gl(GlCall::FenceSync), &[81]);
+        let (fixture, device, [occlusion, timestamps]) =
+            open_with_both_kinds_on(GLES, ES, simulation, &[0]);
+        let occluded = || {
+            let mut encoder = device.create_encoder();
+            device.begin_query(&mut encoder, &occlusion, 0).unwrap();
+            device.end_query(&mut encoder).unwrap();
+            encoder
+        };
+        let mut timed = device.create_encoder();
+        device.write_timestamp(&mut timed, &timestamps, 0).unwrap();
+        let commands = vec![occluded(), timed];
+        let (result, calls) = fixture.during(|| device.submit_recorded(commands, &[], &[]));
+        assert_eq!(result, Err(unsupported("submit")));
+        assert_calls(&calls, &[MARK]);
+        // 断った投入は番号も組も使わないので、すぐに消せる。
+        device.destroy_query_set(&timestamps);
+        assert_eq!(counts(&device), [1, 0]);
+
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![occluded()], &[], &[]));
+        assert_eq!(result.map(|token| token.sequence), Ok(1));
+        let begin = Row::passes(BEGIN, "0x8D6A 71");
+        assert_calls(&calls[2..4], &[begin, Row::passes(END, "0x8D6A")]);
+    }
+
+    #[test]
+    fn a_submission_with_a_released_set_is_refused_without_calling_gl() {
+        for timed in [false, true] {
+            let (fixture, device, sets) = open_with_both_kinds(Simulation::new(), &[]);
+            let set = &sets[usize::from(timed)];
+            let mut encoder = device.create_encoder();
+            if timed {
+                device.write_timestamp(&mut encoder, set, 0).unwrap();
+            } else {
+                device.begin_query(&mut encoder, set, 0).unwrap();
+                device.end_query(&mut encoder).unwrap();
+            }
+            device.destroy_query_set(set);
+            assert_eq!(counts(&device), [1, 0]);
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            let reason = "a recorded query set was released before the submission";
+            assert_invalid(result.map(|_| ()), reason);
+            assert_calls(&calls, &[MARK]);
+        }
+    }
+
+    #[test]
+    fn a_set_destroyed_while_its_submission_runs_keeps_its_queries() {
+        let (fixture, device, sets) = open_with_both_kinds(Simulation::new(), &[]);
+        let [occlusion, timestamps] = &sets;
+        let mut encoder = device.create_encoder();
+        device.begin_query(&mut encoder, occlusion, 1).unwrap();
+        device.end_query(&mut encoder).unwrap();
+        device.write_timestamp(&mut encoder, timestamps, 1).unwrap();
+        let recordings = [finish(&device, &encoder)];
+
+        let gl = device.enter().unwrap();
+        device.start_submission(&gl, &recordings).unwrap();
+        // 別のスレッドの破棄は、順番を取れないので表を移すだけで終わる。
+        std::thread::scope(|scope| {
+            scope.spawn(|| sets.each_ref().map(|set| device.destroy_query_set(set)));
+        });
+        assert_eq!(counts(&device), [0, 2]);
+        let ((), calls) = fixture.during(|| {
+            for command in &recordings[0] {
+                device.run(&gl, command);
+            }
+        });
+        assert_calls(
+            &calls,
+            &[
+                Row::passes(BEGIN, "0x8D6A 72"),
+                Row::passes(END, "0x8D6A"),
+                Row::passes(COUNTER, "74 0x8E28"),
+            ],
+        );
     }
 
     // GL-316
@@ -837,9 +987,8 @@ mod tests {
                 .answering(STATUS, answers);
             let (fixture, device, [set, _]) = open_with_both_kinds(simulation, &[0; 2]);
             let mut encoder = device.create_encoder();
-            let command = Command::Use(Used::QuerySet(set.__backend_id()));
-            let id = encoder.__backend_id();
-            device.encoders.record(id, command).unwrap();
+            device.begin_query(&mut encoder, &set, 0).unwrap();
+            device.end_query(&mut encoder).unwrap();
             let token = device.submit_recorded(vec![encoder], &[], &[]).unwrap();
             let ((), calls) = fixture.during(|| device.destroy_query_set(&set));
             assert_calls(&calls, &[MARK, Row::passes(STATUS, "81")]);

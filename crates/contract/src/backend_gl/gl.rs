@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use super::buffer::{Allocation, Target};
 use super::format::Pixels;
+use super::query;
 use super::sampler::Setting;
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
@@ -91,6 +92,12 @@ type GetSynciv = unsafe extern "system" fn(
 type ClientWaitSync = unsafe extern "system" fn(sync: *mut c_void, flags: u32, timeout: u64) -> u32;
 /// `glDeleteSync`。
 type DeleteSync = unsafe extern "system" fn(sync: *mut c_void);
+/// `glBeginQuery`。
+type BeginQuery = unsafe extern "system" fn(target: u32, name: u32);
+/// `glEndQuery`。
+type EndQuery = unsafe extern "system" fn(target: u32);
+/// `glQueryCounter`。引数の順は `glBeginQuery` と逆。
+type QueryCounter = unsafe extern "system" fn(name: u32, target: u32);
 /// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
 type TexParameteri = unsafe extern "system" fn(target: u32, name: u32, value: i32);
 /// `glSamplerParameterfv`。
@@ -505,6 +512,12 @@ pub(super) struct FunctionPointers {
     pub(super) gen_queries: GenNames,
     /// `glDeleteQueries`。
     pub(super) delete_queries: DeleteNames,
+    /// `glBeginQuery`。
+    pub(super) begin_query: BeginQuery,
+    /// `glEndQuery`。
+    pub(super) end_query: EndQuery,
+    /// `glQueryCounter`。GL 3.3 以上に在る。無い context（GLES）では `None`。
+    pub(super) query_counter: Option<QueryCounter>,
 }
 
 impl FunctionPointers {
@@ -1105,6 +1118,73 @@ impl<'c> Current<'c> {
     /// query object を消す。
     pub(super) fn delete_query(&self, object: Query) {
         self.delete(ObjectKind::Query, object.0);
+    }
+
+    /// `object` で `target` の問合せを始める。始められなければ `error` にだけ出る。
+    pub(super) fn begin_query(&self, target: query::Target, object: &Query) {
+        let (target, name) = (target as u32, object.0.get());
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、ホストのメモリを指す値は無い。
+            // 種類の違う名前と、始まっている間の開始は、エラーになるだけ。名前は、作った context の印にだけ渡す（`Query` の条件）。
+            Calls::Driver(functions) => unsafe { (functions.0.begin_query)(target, name) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(
+                    simulation,
+                    GlCall::BeginQuery,
+                    format!("{target:#06X} {name}"),
+                );
+            }
+        }
+    }
+
+    /// `target` で始まっている問合せを終える。始まっていなければ `error` にだけ出る。
+    pub(super) fn end_query(&self, target: query::Target) {
+        let target = target as u32;
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、始まっていない問合せの終了はエラーになるだけ。
+            Calls::Driver(functions) => unsafe { (functions.0.end_query)(target) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(simulation, GlCall::EndQuery, format!("{target:#06X}"));
+            }
+        }
+    }
+
+    /// `glQueryCounter` が在るか。模擬は、版の文字列が GLES なら無いと答える。
+    pub(super) fn has_query_counter(&self) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => functions.0.query_counter.is_some(),
+            #[cfg(test)]
+            Calls::Simulated { values, .. } => !values
+                .version
+                .is_some_and(|version| version.starts_with("OpenGL ES")),
+        }
+    }
+
+    /// ここまでの命令を GPU が終えた時刻を、`object` に書く。関数が無ければ、GL を呼ばずに `Err` を返す。
+    pub(super) fn write_timestamp(&self, object: &Query) -> Result<(), MissingFunction> {
+        let (name, target) = (object.0.get(), query::Target::Timestamp as u32);
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let write = functions.0.query_counter.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのは整数だけで、種類の違う名前はエラーになるだけ。名前は、作った context の印にだけ渡す（`Query` の条件）。
+                unsafe { write(name, target) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                if !self.has_query_counter() {
+                    return Err(MissingFunction);
+                }
+                simulated_call(
+                    simulation,
+                    GlCall::QueryCounter,
+                    format!("{name} {target:#06X}"),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
@@ -1909,6 +1989,18 @@ mod tests {
         receive(format!("delete sync {}", sync.addr()));
     }
 
+    extern "system" fn begin_query_of(target: u32, name: u32) {
+        receive(format!("begin query {target:#06X} {name}"));
+    }
+
+    extern "system" fn end_query_of(target: u32) {
+        receive(format!("end query {target:#06X}"));
+    }
+
+    extern "system" fn query_counter_of(name: u32, target: u32) {
+        receive(format!("query counter {name} {target:#06X}"));
+    }
+
     extern "system" fn bind_texture_of(target: u32, name: u32) {
         receive(format!("bind texture {target:#06X} {name}"));
     }
@@ -2110,6 +2202,9 @@ mod tests {
                 delete_samplers: delete_of::<6>,
                 gen_queries: generate_of::<7>,
                 delete_queries: delete_of::<7>,
+                begin_query: begin_query_of,
+                end_query: end_query_of,
+                query_counter: Some(query_counter_of),
             })
         }
     }
@@ -2583,6 +2678,62 @@ mod tests {
         assert_eq!(RECEIVED.take(), ["delete 7 17"]);
         NAME.set(0);
         assert_eq!(gl.create_query(), None);
+    }
+
+    // GL-313
+    #[test]
+    fn driver_queries_are_begun_ended_and_timed() {
+        let mut functions = functions();
+        NAME.set(10);
+        let query = driver(&functions).create_query().unwrap();
+        let gl = driver(&functions);
+        assert!(gl.has_query_counter());
+        gl.begin_query(query::Target::AnySamplesPassed, &query);
+        gl.end_query(query::Target::AnySamplesPassedConservative);
+        assert_eq!(gl.write_timestamp(&query), Ok(()));
+        let expected = [
+            "begin query 0x8C2F 17",
+            "end query 0x8D6A",
+            "query counter 17 0x8E28",
+        ];
+        assert_eq!(RECEIVED.take(), expected);
+
+        drop(gl);
+        functions.0.query_counter = None;
+        let gl = driver(&functions);
+        assert!(!gl.has_query_counter());
+        assert_eq!(gl.write_timestamp(&query), Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    #[test]
+    fn simulated_queries_are_logged_with_their_arguments() {
+        let simulation = Simulation::new().answering(Call::Gl(GlCall::GenQueries), &[7]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let query = gl.create_query().unwrap();
+        gl.begin_query(query::Target::AnySamplesPassed, &query);
+        gl.end_query(query::Target::AnySamplesPassed);
+        assert_eq!(gl.write_timestamp(&query), Ok(()));
+        let values = GlValues {
+            version: Some("OpenGL ES 3.2 Simulated"),
+            ..SAMPLE.gl
+        };
+        let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+        assert_eq!(gl.write_timestamp(&query), Err(MissingFunction));
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glGenQueries()",
+                "glBeginQuery(0x8C2F 7)",
+                "glEndQuery(0x8C2F)",
+                "glQueryCounter(7 0x8E28)",
+            ]
+        );
     }
 
     // GL-300・GL-301

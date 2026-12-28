@@ -137,7 +137,7 @@ impl GlDevice {
         }
 
         let gl = self.enter()?;
-        let number = self.start_submission(&recordings)?;
+        let number = self.start_submission(&gl, &recordings)?;
         for (recording, label) in recordings.iter().zip(&labels) {
             self.restore_state(&gl);
             let label = label.as_deref();
@@ -200,10 +200,14 @@ impl GlDevice {
 
     /// 番号を取り、命令が使う物を使用中にする。
     ///
-    /// 1 つでも解放されていれば `InvalidArgument`、束縛か問合せの命令があれば `Unsupported` で、番号も取らない。
+    /// 1 つでも解放されていれば `InvalidArgument`、GL へ送れない命令があれば `Unsupported` で、番号も取らない。
     ///
     /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
-    fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
+    pub(super) fn start_submission(
+        &self,
+        gl: &Current<'_>,
+        recordings: &[Vec<Command>],
+    ) -> Result<u64, ContractError> {
         let last = self.lock_submissions().last;
         let number = last
             .checked_add(1)
@@ -224,15 +228,11 @@ impl GlDevice {
             for used in used() {
                 tables.last_use(used)?;
             }
-            // GL へ送る所が無い命令。捨てて実行すると、違う資源を読み書きし、問合せに値が入らない。
-            let is_not_run = |command: &Command| {
-                matches!(
-                    command,
-                    Command::Bind { .. }
-                        | Command::BeginQuery { .. }
-                        | Command::EndQuery { .. }
-                        | Command::WriteTimestamp { .. }
-                )
+            // GL へ送れない命令。捨てて実行すると、違う資源を読み書きし、問合せに時刻が入らない。
+            let is_not_run = |command: &Command| match command {
+                Command::Bind { .. } => true,
+                Command::WriteTimestamp { .. } => !gl.has_query_counter(),
+                _ => false,
             };
             if recordings.iter().flatten().any(is_not_run) {
                 return Err(unsupported(OP));
@@ -254,16 +254,14 @@ impl GlDevice {
     }
 
     /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
-    #[cfg_attr(
-        not(test),
-        expect(unused_variables, reason = "only the commands for tests call GL")
-    )]
-    fn run(&self, gl: &Current<'_>, command: &Command) {
+    pub(super) fn run(&self, gl: &Current<'_>, command: &Command) {
         match *command {
-            Command::Bind { .. }
-            | Command::BeginQuery { .. }
-            | Command::EndQuery { .. }
-            | Command::WriteTimestamp { .. } => unreachable!("start_submission refuses it"),
+            Command::Bind { .. } => unreachable!("start_submission refuses it"),
+            Command::BeginQuery { set, index } => self.lock_query_sets().begin(gl, set, index),
+            Command::EndQuery { set } => self.lock_query_sets().end(gl, set),
+            Command::WriteTimestamp { set, index } => {
+                self.lock_query_sets().write_timestamp(gl, set, index);
+            }
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
@@ -819,7 +817,7 @@ mod tests {
         let ((), calls) = fixture.during(|| {
             let gl = device.enter().unwrap();
             let recordings = [vec![Command::BindBuffer(id)]];
-            assert_eq!(device.start_submission(&recordings), Ok(1));
+            assert_eq!(device.start_submission(&gl, &recordings), Ok(1));
             // 順番は投入が持っているので、解放は消さずに戻る。
             device.free(first);
             assert!(!device.lock_buffers().live.contains_key(&id));
