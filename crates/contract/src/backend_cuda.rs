@@ -1528,13 +1528,6 @@ const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
     }
 }
 
-/// 段階が `S0` で、理由も根拠も無い値。
-const PRESET_UNKNOWN: CapabilityQuery = CapabilityQuery {
-    level: CapabilityLevel::S0,
-    unsupported_reason: None,
-    evidence: None,
-};
-
 /// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705・TASK-1569 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
 ///
 /// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
@@ -1546,13 +1539,12 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
     };
 
     match feature {
-        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER => {
+        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER | SHADER_LOG => {
             Some(preset_unsupported(UnsupportedReason::NoApi))
         }
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
-        SHADER_LOG => Some(PRESET_UNKNOWN),
         _ => None,
     }
 }
@@ -33232,13 +33224,13 @@ mod preset_query_tests {
         });
     }
 
-    /// シェーダーのログの鍵は、非対応とも、行の無い鍵とも違う値になる。
+    /// シェーダーのログの鍵の理由は `NoApi` で、行の無い鍵の理由とは違う。
     #[test]
-    fn the_shader_log_key_is_neither_supported_nor_refused() {
+    fn the_shader_log_key_answers_no_api_for_every_capture_and_probe() {
         for_every_capture_and_probe(|snapshot, probe| {
             let q = cuda_capability_with_probe(snapshot, probe, SHADER_LOG);
-            assert_eq!(q.level, CapabilityLevel::S0);
-            assert_eq!(q.unsupported_reason, None);
+            assert_eq!(q.level, CapabilityLevel::Unsupported);
+            assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
             assert_eq!(q.evidence, None);
             assert_eq!(cuda_query_level(snapshot, probe, SHADER_LOG), q.level);
             assert_ne!(q, UNLISTED_FEATURE_QUERY);
@@ -33344,8 +33336,8 @@ mod preset_query_device_tests {
             "{}: level={:?} reason={:?} evidence={:?}",
             SHADER_LOG.0, q.level, q.unsupported_reason, q.evidence
         );
-        assert_eq!(q.level, CapabilityLevel::S0);
-        assert_eq!(q.unsupported_reason, None);
+        assert_eq!(q.level, CapabilityLevel::Unsupported);
+        assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
         assert_eq!(q.evidence, None);
         assert_eq!(d.query(SHADER_LOG), q.level);
     }

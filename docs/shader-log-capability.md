@@ -16,9 +16,9 @@
 
 | 鍵 | 段階 | 理由 | 根拠 |
 | -- | ---- | ---- | ---- |
-| `SHADER_LOG` | `S0` | なし | なし |
+| `SHADER_LOG` | `Unsupported` | `NoApi` | なし |
 
-device を作る時点で捕捉した値と probe の結果を読まない。値は、行の無い鍵の `Unsupported`・`UnknownFeature` と異なる。
+device を作る時点で捕捉した値と probe の結果を読まない。段階は行の無い鍵と同じ `Unsupported` で、理由は行の無い鍵の `UnknownFeature` と異なる。
 
 ## 失敗のログの観察
 

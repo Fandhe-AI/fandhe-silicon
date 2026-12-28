@@ -50,21 +50,26 @@ fn the_key_does_not_appear_in_the_other_lists() {
 
 #[test]
 fn the_strict_flag_turns_the_answer_into_not_supported() {
-    let answer = CapabilityQuery {
-        level: CapabilityLevel::S0,
-        unsupported_reason: None,
-        evidence: None,
-    };
-    assert_eq!(
-        apply_strict(InstanceFlags::empty(), SHADER_LOG, answer),
-        answer
-    );
-    assert_eq!(
-        apply_strict(InstanceFlags::STRICT_WEBGPU_COMPLIANCE, SHADER_LOG, answer),
-        CapabilityQuery {
-            level: CapabilityLevel::Unsupported,
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
+    for (level, unsupported_reason) in [
+        (CapabilityLevel::S0, None),
+        (CapabilityLevel::Unsupported, Some(UnsupportedReason::NoApi)),
+    ] {
+        let answer = CapabilityQuery {
+            level,
+            unsupported_reason,
             evidence: None,
-        }
-    );
+        };
+        assert_eq!(
+            apply_strict(InstanceFlags::empty(), SHADER_LOG, answer),
+            answer
+        );
+        assert_eq!(
+            apply_strict(InstanceFlags::STRICT_WEBGPU_COMPLIANCE, SHADER_LOG, answer),
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: None,
+            }
+        );
+    }
 }
