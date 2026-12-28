@@ -12,7 +12,7 @@ use fandhe_silicon_core::texture::{
 use fandhe_silicon_core::texture_format::TextureFormat;
 
 use super::super::gl::{MissingFunction, Renderbuffer, Texture};
-use super::super::texture::{Fill, Plan, Support, images, plan};
+use super::super::texture::{self, Fill, Plan, Support, images, plan};
 use super::super::version::ContextVersion;
 use super::*;
 
@@ -32,7 +32,11 @@ fn next_id(op: &'static str) -> Result<u64, ContractError> {
 
 /// テクスチャを表す GL の物。
 enum Name {
-    Texture(Texture),
+    Texture {
+        name: Texture,
+        /// 確保したときの target。
+        target: texture::Target,
+    },
     Renderbuffer(Renderbuffer),
     /// context の既定の framebuffer。GL の名前は 0 で、この device の物ではない。
     DefaultFramebuffer,
@@ -42,7 +46,7 @@ impl Name {
     /// 消す。既定の framebuffer では何もしない。
     fn delete(self, gl: &Current<'_>) {
         match self {
-            Self::Texture(name) => gl.delete_texture(name),
+            Self::Texture { name, .. } => gl.delete_texture(name),
             Self::Renderbuffer(name) => gl.delete_renderbuffer(name),
             Self::DefaultFramebuffer => {}
         }
@@ -151,7 +155,7 @@ fn allocate(gl: &Current<'_>, plan: Plan) -> Option<(Name, Result<(), MissingFun
                 }
             };
             gl.bind_texture(target, None);
-            Some((Name::Texture(name), allocated))
+            Some((Name::Texture { name, target }, allocated))
         }
     }
 }
@@ -242,6 +246,27 @@ impl GlDevice {
             }
         }
         self.flush_doomed();
+    }
+
+    /// 発行済みのテクスチャの target。GL のテクスチャでなければ `None`。
+    ///
+    /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
+    pub(super) fn texture_target(
+        &self,
+        handle: &TextureHandle,
+    ) -> Result<Option<texture::Target>, ContractError> {
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let textures = self.lock_textures();
+        let live = textures.live.get(&handle.__backend_id());
+        let live = live
+            .filter(|texture| texture.generation == handle.__backend_generation())
+            .ok_or_else(|| unknown("texture"))?;
+        Ok(match live.name {
+            Name::Texture { target, .. } => Some(target),
+            Name::Renderbuffer(_) | Name::DefaultFramebuffer => None,
+        })
     }
 
     /// テクスチャの数。

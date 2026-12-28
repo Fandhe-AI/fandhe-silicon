@@ -264,9 +264,10 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange, MappedRangeMut,
-    MemoryEvents, MemoryOps, MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle,
-    UsageRole, validate_allocation_size, validate_buffer_range, validate_usage_for_role,
+    AllocationDescriptor, BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange,
+    MappedRangeMut, MemoryEvents, MemoryOps, MemoryPlacement, MemoryReport, MemoryValue,
+    ResidencyPriority, ResidencySetHandle, UsageRole, check_memory_budget,
+    validate_allocation_size, validate_buffer_range, validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -7520,6 +7521,79 @@ impl CudaDevice {
             .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))
     }
 
+    /// device のメモリの確保の本体。`allocate` と `allocate_placed` が、大きさを照らした後で呼ぶ。
+    ///
+    /// 使用量の上限、予算（指定があるときだけ）、保留の回収、再利用の一覧、下位の確保の順に進む。
+    fn allocate_device_memory(
+        &self,
+        byte_len: u64,
+        len: usize,
+        usage: BufferUsage,
+        generation: u64,
+        within_budget: bool,
+    ) -> Result<BufferHandle, ContractError> {
+        let key = (byte_len, usage.bits());
+        // 上限で断るのはここだけ。押さえた物は、この後のどこで抜けても `admitted` が戻す。
+        let hold = {
+            let buffers = &mut *self.lock();
+            hold_buffer(&mut buffers.pool, &mut buffers.blocks, key)?
+        };
+        let mut admitted = self.admitted(hold);
+        if within_budget {
+            // 再利用の空きを使うなら、増える量は無い。
+            let growth = match admitted.hold {
+                Some(Hold::Pooled(_)) => 0,
+                _ => byte_len,
+            };
+            self.check_allocation_budget(byte_len, growth)?;
+        }
+        self.release_finished();
+        self.drive_callbacks();
+        self.settle_pool();
+        self.check_not_lost()?;
+        // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
+        // 一覧からの取り出しは id の払い出しの後に行い、id が尽きたときに一覧のバッファを減らさない。
+        let (id, reused) = {
+            let mut buffers = self.lock();
+            buffers.next_id =
+                buffers
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    })?;
+            let reused = take_held(&mut buffers.pool, &mut admitted.hold, key);
+            (buffers.next_id, reused)
+        };
+        // 台帳・累積・表は 1 回の錠の中で変える。
+        let (mut buffers, slice, slot) = match reused {
+            Some((slot, slice)) => (self.lock(), slice, slot),
+            None => self.new_block(byte_len, len)?,
+        };
+        // 新しいバッファは台帳に載っていて、再利用では増えないので、押さえた長さを戻す。
+        if let Some(hold) = admitted.hold.take() {
+            buffers.give_back(hold);
+        }
+        let memory = BufferMemory::Own(slice);
+        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// 予算の指定がある確保を、`memory_report` の予算と使用量に照らす。読めない値では通さない。
+    fn check_allocation_budget(&self, byte_len: u64, growth: u64) -> Result<(), ContractError> {
+        let report = self.memory_report();
+        // 値を読んでからロストを照らし、読む間に失った device の値で判定しない。
+        self.check_not_lost()?;
+        let heap = report.heaps().first();
+        check_memory_budget(
+            heap.map_or(MemoryValue::QueryFailed, HeapReport::budget),
+            heap.map_or(MemoryValue::QueryFailed, HeapReport::usage),
+            growth,
+            byte_len,
+            "allocate_placed",
+            BACKEND,
+        )
+    }
+
     /// 全バイトが 0 の下位の確保を 1 つ作って台帳に載せ、払い出した番号と、持ったままの表の錠を返す。錠を持たずに呼ぶ。
     ///
     /// 使用量の上限は照らさない。呼び出し側が、増える長さを入口で押さえておく（[`Hold::Length`]）。
@@ -8038,6 +8112,16 @@ impl CudaDevice {
         offset: u64,
         len: u64,
     ) -> Result<(usize, usize), ContractError> {
+        let entry = self.entry_of(table, handle)?;
+        access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
+    }
+
+    /// ハンドルが指す表の項目。照らす順は、device、世代、表。
+    fn entry_of<'t>(
+        &self,
+        table: &'t BTreeMap<u64, BufferEntry>,
+        handle: &BufferHandle,
+    ) -> Result<&'t BufferEntry, ContractError> {
         if handle.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
@@ -8046,10 +8130,9 @@ impl CudaDevice {
                 "buffer handle generation does not match the device".into(),
             ));
         }
-        let entry = table
+        table
             .get(&handle.__backend_id())
-            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
-        access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
     }
 
     /// 読み戻しの検査と結果の領域の確保。呼ぶ側がバッファの表の錠を持つ。
@@ -8633,7 +8716,7 @@ impl Capabilities for CudaDevice {
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
             return q.level;
         }
-        if let Some(q) = crate::placement_support::placement_query(false, feature) {
+        if let Some(q) = crate::placement_support::placement_query(true, feature) {
             return q.level;
         }
         if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
@@ -8661,7 +8744,7 @@ impl Capabilities for CudaDevice {
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
             return q;
         }
-        if let Some(q) = crate::placement_support::placement_query(false, feature) {
+        if let Some(q) = crate::placement_support::placement_query(true, feature) {
             return q;
         }
         // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
@@ -9023,42 +9106,7 @@ impl MemoryOps for CudaDevice {
         let generation = self.current_generation();
         self.check_not_lost()?;
         let len = self.checked_allocation_len(byte_len)?;
-        let key = (byte_len, usage.bits());
-        // 上限で断るのはここだけ。押さえた物は、この後のどこで抜けても `admitted` が戻す。
-        let hold = {
-            let buffers = &mut *self.lock();
-            hold_buffer(&mut buffers.pool, &mut buffers.blocks, key)?
-        };
-        let mut admitted = self.admitted(hold);
-        self.release_finished();
-        self.drive_callbacks();
-        self.settle_pool();
-        self.check_not_lost()?;
-        // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
-        // 一覧からの取り出しは id の払い出しの後に行い、id が尽きたときに一覧のバッファを減らさない。
-        let (id, reused) = {
-            let mut buffers = self.lock();
-            buffers.next_id =
-                buffers
-                    .next_id
-                    .checked_add(1)
-                    .ok_or(ContractError::AllocationFailed {
-                        requested_bytes: byte_len,
-                    })?;
-            let reused = take_held(&mut buffers.pool, &mut admitted.hold, key);
-            (buffers.next_id, reused)
-        };
-        // 台帳・累積・表は 1 回の錠の中で変える。
-        let (mut buffers, slice, slot) = match reused {
-            Some((slot, slice)) => (self.lock(), slice, slot),
-            None => self.new_block(byte_len, len)?,
-        };
-        // 新しいバッファは台帳に載っていて、再利用では増えないので、押さえた長さを戻す。
-        if let Some(hold) = admitted.hold.take() {
-            buffers.give_back(hold);
-        }
-        let memory = BufferMemory::Own(slice);
-        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+        self.allocate_device_memory(byte_len, len, usage, generation, false)
     }
 
     /// 領域の中の空きの場所を渡す（TASK-352 のポインタ）。
@@ -9303,7 +9351,40 @@ impl MemoryOps for CudaDevice {
         Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
     }
 
-    refuse_placed_allocation!(BACKEND);
+    /// `GpuOnly` の置き場だけを扱う。ほかの置き場は `Unsupported` で、別の置き場に替えない。
+    ///
+    /// 照らす順は、ロスト、大きさ、組の誤り、置き場、使用量の上限、予算。拒否では何も回収も確保もしない。
+    /// 予算の指定がある確保は、予算と使用量を読めない間は `BackendFailure` になる。
+    fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
+        let _deliver = self.lost_delivery();
+        let generation = self.current_generation();
+        self.check_not_lost()?;
+        let len = self.checked_allocation_len(desc.byte_len())?;
+        validate_placement(desc)?;
+        if desc.placement() != MemoryPlacement::GpuOnly {
+            return Err(ContractError::Unsupported {
+                op: "allocate_placed",
+                backend: BACKEND,
+            });
+        }
+        self.allocate_device_memory(
+            desc.byte_len(),
+            len,
+            desc.usage(),
+            generation,
+            desc.within_budget(),
+        )
+    }
+
+    /// CPU から見える置き場のバッファはまだ無いので、生きているハンドルは全部 `InvalidArgument`。
+    fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        self.entry_of(&self.lock().map, buffer)?;
+        Err(ContractError::InvalidArgument(
+            "buffer was not allocated with a CPU-visible or unified placement".into(),
+        ))
+    }
 
     refuse_managed_memory_ops!(BACKEND);
 

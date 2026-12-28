@@ -79,12 +79,20 @@ pub(super) fn create_bind_group_layout(
     device_id: u64,
     desc: &BindGroupLayoutDescriptor<'_>,
 ) -> Result<BindGroupLayout, ContractError> {
-    let mut seen = BTreeMap::new();
-    for entry in desc.entries {
-        SlotKind::of(&entry.ty)?;
-        insert_new(&mut seen, entry.binding, ())?;
-    }
+    declarations(desc.entries)?;
     Ok(BindGroupLayout::__backend_new(device_id, desc))
+}
+
+/// 宣言を束縛の番号で引く表にする。エラーは `create_bind_group_layout` と同じ。
+pub(super) fn declarations(
+    entries: &[BindingDeclaration],
+) -> Result<BTreeMap<u32, &BindingDeclaration>, ContractError> {
+    let mut table = BTreeMap::new();
+    for entry in entries {
+        SlotKind::of(&entry.ty)?;
+        insert_new(&mut table, entry.binding, entry)?;
+    }
+    Ok(table)
 }
 
 /// パイプラインの配置を作る。束縛の組の配置を写す。

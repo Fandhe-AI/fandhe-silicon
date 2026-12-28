@@ -7,6 +7,8 @@
 
 use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 
+use super::version::ContextVersion;
+
 const GL_RED: u32 = 0x1903;
 const GL_RG: u32 = 0x8227;
 const GL_RGB: u32 = 0x1907;
@@ -161,6 +163,66 @@ pub(super) fn describe(format: TextureFormat) -> Option<GlFormat> {
     })
 }
 
+/// `glBindImageTexture` に渡せる形式の内部の番号。`context` で渡せない形式は `None`。
+///
+/// GLES は 3.1 から、デスクトップは 4.2 から、それぞれの版の画像の形式の表に従う。前の版には渡せる形式が無い。
+pub(super) fn image_format(format: TextureFormat, context: ContextVersion) -> Option<u32> {
+    use TextureFormat as F;
+    let in_es = matches!(
+        format,
+        F::Rgba32Float
+            | F::Rgba16Float
+            | F::R32Float
+            | F::Rgba32Uint
+            | F::Rgba16Uint
+            | F::Rgba8Uint
+            | F::R32Uint
+            | F::Rgba32Sint
+            | F::Rgba16Sint
+            | F::Rgba8Sint
+            | F::R32Sint
+            | F::Rgba8Unorm
+            | F::Rgba8Snorm
+    );
+    let in_desktop_only = matches!(
+        format,
+        F::Rg32Float
+            | F::Rg16Float
+            | F::Rg11b10Ufloat
+            | F::R16Float
+            | F::Rgb10a2Uint
+            | F::Rg32Uint
+            | F::Rg16Uint
+            | F::Rg8Uint
+            | F::R16Uint
+            | F::R8Uint
+            | F::Rg32Sint
+            | F::Rg16Sint
+            | F::Rg8Sint
+            | F::R16Sint
+            | F::R8Sint
+            | F::Rgba16Unorm
+            | F::Rgb10a2Unorm
+            | F::Rg16Unorm
+            | F::Rg8Unorm
+            | F::R16Unorm
+            | F::R8Unorm
+            | F::Rgba16Snorm
+            | F::Rg16Snorm
+            | F::Rg8Snorm
+            | F::R16Snorm
+            | F::R8Snorm
+    );
+    let allowed = match context {
+        ContextVersion::Es(version) => version >= (3, 1) && in_es,
+        ContextVersion::Desktop(version, _) => version >= (4, 2) && (in_es || in_desktop_only),
+    };
+    allowed
+        .then(|| describe(format))
+        .flatten()
+        .map(|gl| gl.internal)
+}
+
 /// ASTC の内部の形式。知らないブロックとチャネルは `None`。
 fn astc(block: AstcBlock, channel: AstcChannel) -> Option<u32> {
     let first = match channel {
@@ -218,6 +280,36 @@ mod tests {
             GL_FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
             other => panic!("unknown data type {other:#06X}"),
         }
+    }
+
+    #[test]
+    fn image_formats_depend_on_the_context() {
+        use super::super::version::ContextProfile;
+        let es = ContextVersion::Es((3, 1));
+        let desktop = ContextVersion::Desktop((4, 3), ContextProfile::Core);
+        let count = |context| {
+            TextureFormat::all()
+                .iter()
+                .filter(|format| image_format(**format, context).is_some())
+                .count()
+        };
+        assert_eq!([count(es), count(desktop)], [13, 39]);
+        let without_images = [
+            ContextVersion::Es((3, 0)),
+            ContextVersion::Desktop((4, 1), ContextProfile::Core),
+        ];
+        assert_eq!(without_images.map(count), [0, 0]);
+        for format in [
+            TextureFormat::Rgba8UnormSrgb,
+            TextureFormat::Bgra8Unorm,
+            TextureFormat::R64Uint,
+            TextureFormat::Depth32Float,
+            TextureFormat::Bc1RgbaUnorm,
+        ] {
+            assert_eq!(image_format(format, desktop), None, "{format:?}");
+        }
+        assert_eq!(image_format(TextureFormat::R8Unorm, es), None);
+        assert_eq!(image_format(TextureFormat::R8Unorm, desktop), Some(0x8229));
     }
 
     // GL-328

@@ -643,12 +643,118 @@ fn a_lost_device_keeps_only_its_own_amounts() {
     });
 }
 
-// TASK-1814 のポインタ。
+// TASK-1816 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]
-fn placed_allocations_are_refused() {
+fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MEMORY_PLACEMENT, MemoryPlacement};
     let device = open();
-    crate::placement_support::assert_placement_is_refused(&device, BACKEND);
+    assert_ne!(device.query(MEMORY_PLACEMENT), CapabilityLevel::Unsupported);
+    let of = |placement| AllocationDescriptor::new(64, BufferUsage::STORAGE, placement);
+    let buffer = device
+        .allocate_placed(&of(MemoryPlacement::GpuOnly))
+        .expect("gpu only");
+    assert_eq!(buffer.size(), 64);
+    assert!(matches!(
+        device.is_write_combined(&buffer),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    for placement in [
+        MemoryPlacement::CpuVisible,
+        MemoryPlacement::TileOnly,
+        MemoryPlacement::Unified,
+    ] {
+        assert_eq!(
+            device.allocate_placed(&of(placement)).map(drop),
+            Err(ContractError::Unsupported {
+                op: "allocate_placed",
+                backend: BACKEND,
+            })
+        );
+    }
+    // 組の誤りは、置き場を扱うかより先に断る。
+    let bad_pair = of(MemoryPlacement::TileOnly).with_write_combined(true);
+    assert!(matches!(
+        device.allocate_placed(&bad_pair),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    crate::placement_support::assert_managed_memory_ops(&device, &buffer, |op| {
+        ContractError::Unsupported {
+            op,
+            backend: BACKEND,
+        }
+    });
+    device.free(buffer);
+}
+
+// TASK-1816 のポインタ。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_lost_device_refuses_placed_allocations() {
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    let device = open();
+    let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let buffer = device.allocate_placed(&desc).expect("allocate");
+    assert_eq!(
+        device.simulate_device_lost(DeviceLostReason::Unknown),
+        Ok(())
+    );
+    // 組の誤りよりも先に断る。
+    for desc in [desc, desc.with_write_combined(true)] {
+        assert!(matches!(
+            device.allocate_placed(&desc),
+            Err(ContractError::DeviceLost { .. })
+        ));
+    }
+    assert!(matches!(
+        device.is_write_combined(&buffer),
+        Err(ContractError::DeviceLost { .. })
+    ));
+    crate::placement_support::assert_managed_memory_ops(&device, &buffer, |_| {
+        ContractError::DeviceLost {
+            generation: device.current_generation(),
+        }
+    });
+    device.destroy(buffer);
+}
+
+// TASK-1816 のポインタ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_budgeted_allocation_is_refused_without_changing_anything() {
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    let device = open();
+    let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let budgeted = desc.with_within_budget(true);
+    // 上限を 1 本分にして、断った確保が押さえた長さを戻すことも見る。
+    device.set_memory_limit(Some(64)).expect("limit");
+    // 空きが再利用の一覧にある状態と、無い状態の両方で断る。
+    for pooled in [false, true] {
+        if pooled {
+            let buffer = device.allocate_placed(&desc).expect("allocate");
+            device.free(buffer);
+            device.stream.synchronize().expect("synchronize");
+            // 0 埋めの完了を照らして、空きを使える側に移す。
+            assert!(device.settle_pool());
+        }
+        // `memory_report` も同じ錠を取るので、件数は別の文で読んで錠を放す。
+        let entries = device.lock().pool.entries;
+        let before = (entries, device.memory_report());
+        // すぐに取り出せる空きが、狙ったとおりに在るか無いか。
+        let ready = if pooled { 64 } else { 0 };
+        assert_eq!(before.1.held().cached_bytes(), ready);
+        assert!(matches!(
+            device.allocate_placed(&budgeted),
+            Err(ContractError::BackendFailure { .. })
+        ));
+        let entries = device.lock().pool.entries;
+        assert_eq!((entries, device.memory_report()), before);
+    }
+    // 断った後も、指定の無い確保は通る。
+    let buffer = device.allocate_placed(&desc).expect("allocate");
+    device.free(buffer);
 }
 
 // TASK-1814 のポインタ。

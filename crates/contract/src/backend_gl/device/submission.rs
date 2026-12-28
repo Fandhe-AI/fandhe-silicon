@@ -1,16 +1,22 @@
-//! GL の device の投入と、投入の完了の確かめ（TASK-2694 のポインタ）。
+//! GL の device の投入と、投入の完了の確かめと待ち（TASK-2694 のポインタ）。
 //!
-//! 公開の投入の操作からは呼ばない。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
+//! 公開の操作からは呼ばない。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
 //! sync の状態と GL のエラーを、順番を放さずに続けて読んだ後に限る。失われた context は、sync の状態に完了と答えるため。
+
+use std::time::Duration;
 
 use fandhe_silicon_core::error::CompletionStateEx;
 
 use super::super::encoder::Command;
-use super::super::fence::Fence;
+use super::super::fence::{self, Fence, WaitOutcome};
 use super::super::gl::SyncObject;
 use super::*;
 
 const OP: &str = "submit";
+const WAIT_OP: &str = "wait_blocking";
+
+/// 時刻の問合せの 1 刻みのナノ秒。GL の時刻はナノ秒で返る。
+const TIMESTAMP_PERIOD: f64 = 1.0;
 
 /// 投入の表。番号は 1 から増え、fence の値と印の通し番号を兼ねる。
 #[derive(Default)]
@@ -254,12 +260,102 @@ impl GlDevice {
             Err(_) => CompletionStateEx::Lost,
         }
     }
+
+    /// 投入の完了を `timeout` まで待つ。時間の上限と区切りは `fence::wait` のとおりで、指定が無くても約 2.1 秒で `Timeout`。
+    ///
+    /// - 失敗を控えた投入は、完了の後に、読んだエラーの名前を載せた `BackendFailure`。何度待っても同じ。
+    /// - 返していない番号は `InvalidArgument`。待てなかったときは、ロストなら `DeviceLost`、ほかは `BackendFailure`。
+    ///
+    /// 呼ぶスレッドは、順番を持たないこと。
+    pub(super) fn wait_submission(
+        &self,
+        token: SubmitToken,
+        timeout: Option<Duration>,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.check_owner(&token)?;
+        let number = token.sequence;
+        if let Some(result) = self.submission_result(number) {
+            return result;
+        }
+        let outcome = fence::wait(
+            &self.part.context,
+            || self.enter(),
+            timeout,
+            || self.lock_submissions().fence.waiting(number),
+            // 完了は、下で順番を取り直し、エラーと合わせて確かめる。
+            |_| {},
+        )?;
+        if outcome == WaitOutcome::TimedOut {
+            return Err(self.timed_out());
+        }
+        let gl = self.enter()?;
+        if outcome == WaitOutcome::Completed {
+            self.delete_doomed(&gl)?;
+            let result = self.submission_result(number);
+            return result.unwrap_or(Err(ContractError::Timeout));
+        }
+        let errors = read_errors(&gl);
+        if is_fatal(&errors) {
+            return Err(self.allocation_failure(WAIT_OP, &errors));
+        }
+        Err(ContractError::BackendFailure {
+            op: WAIT_OP,
+            backend: BACKEND,
+            detail: format!("the wait ended with {outcome:?}: {}", error_names(&errors)),
+        })
+    }
+
+    /// 時間内に終わらなかった待ちの失敗。context が失われていても時間切れの答えが返りうるので、エラーを読んで見分ける。
+    ///
+    /// 待つ時間を延ばさないように、順番は待たない。空いていなければ、読まずに `Timeout`。
+    fn timed_out(&self) -> ContractError {
+        self.entered(self.part.context.try_enter_now())
+            .and_then(|gl| self.keep_earlier_errors(WAIT_OP, &gl))
+            .err()
+            .unwrap_or(ContractError::Timeout)
+    }
+
+    /// `number` の投入を待った結果。完了を確かめていなければ `None`。
+    fn submission_result(&self, number: u64) -> Option<Result<(), ContractError>> {
+        let submissions = self.lock_submissions();
+        let state = submissions.state(number)?;
+        Some(if state == CompletionStateEx::Unknown {
+            Err(ContractError::InvalidArgument(
+                "the token was not returned by a submission".to_owned(),
+            ))
+        } else if let Some(names) = submissions.failed.get(&number) {
+            Err(ContractError::BackendFailure {
+                op: OP,
+                backend: BACKEND,
+                detail: names.clone(),
+            })
+        } else {
+            Ok(())
+        })
+    }
+
+    /// 送った命令が全部終わるまで待ち、使い終えた物を消す。`glFinish` を呼ぶので、待つ時間に上限は無い。
+    ///
+    /// 投入の失敗はここでは返さない。順番が来なければ `Timeout`、ロストなら `DeviceLost`。
+    pub(super) fn wait_idle(&self) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        let gl = self.enter()?;
+        gl.finish();
+        // `confirm` は完了が進んだときしか読まないので、進む投入が無いときのロストはここで見つける。
+        self.keep_earlier_errors(WAIT_OP, &gl)?;
+        self.delete_doomed(&gl)
+    }
+
+    /// 時刻の問合せの 1 刻みのナノ秒。
+    pub(super) fn timestamp_period(&self) -> Result<f64, ContractError> {
+        self.check_not_lost()?;
+        Ok(TIMESTAMP_PERIOD)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
     use fandhe_silicon_core::sampler::{SamplerDescriptor, check_sampler_descriptor};
@@ -280,6 +376,7 @@ mod tests {
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
     const FENCE_SYNC: Call = Call::Gl(GlCall::FenceSync);
     const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
+    const WAIT: Call = Call::Gl(GlCall::ClientWaitSync);
     const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
     const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
     const RESTORE: Row<'_> = Row::passes(Call::Gl(GlCall::BindVertexArray), "11");
@@ -298,6 +395,11 @@ mod tests {
     /// `glGetSynciv` が返す状態。
     const PENDING: u64 = 0x9118;
     const DONE: u64 = 0x9119;
+
+    /// `glClientWaitSync` が返す結果。
+    const EXPIRED: u64 = 0x911B;
+    const SATISFIED: u64 = 0x911C;
+    const WAIT_FAILED: u64 = 0x911D;
 
     struct Fixture {
         source: Arc<SimulatedMarks>,
@@ -356,7 +458,10 @@ mod tests {
         fn assert_errors_read(&self) {
             let unused = self.source.simulation.unused_answers();
             let unread = |call: Call| unused.iter().any(|(listed, _)| *listed == call);
-            assert!(!unread(GET_ERROR) && !unread(GET_SYNC), "{unused:?}");
+            assert!(
+                ![GET_ERROR, GET_SYNC, WAIT].into_iter().any(unread),
+                "{unused:?}"
+            );
         }
     }
 
@@ -792,5 +897,231 @@ mod tests {
             };
             assert_calls(&calls, &[expected, &deleted].concat());
         }
+    }
+
+    // GL-303・GL-305
+    #[test]
+    fn a_wait_confirms_the_completion_with_the_state_and_the_errors() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[EXPIRED, SATISFIED])
+            .answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        device.free(first);
+        let limit = Some(Duration::from_millis(15));
+        let (result, calls) = fixture.during(|| device.wait_submission(token, limit));
+        assert_eq!(result, Ok(()));
+        assert_calls(
+            &calls,
+            &[
+                MARK,
+                Row::passes(WAIT, "81 10000000"),
+                MARK,
+                Row::passes(WAIT, "81 5000000"),
+                MARK,
+                STATUS_81,
+                DELETE_SYNC_81,
+                READ_ERROR,
+                DELETE_61,
+            ],
+        );
+        // 確かめ終えた投入は、GL を呼ばずに返る。
+        let (result, calls) = fixture.during(|| device.wait_submission(token, limit));
+        assert_eq!(result, Ok(()));
+        assert_calls(&calls, &[]);
+        fixture.assert_errors_read();
+    }
+
+    // GL-305
+    #[test]
+    fn a_wait_that_runs_out_of_time_leaves_the_submission_pending() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[EXPIRED, SATISFIED])
+            .answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let zero = Some(Duration::ZERO);
+        let (result, calls) = fixture.during(|| device.wait_submission(token, zero));
+        assert_eq!(result, Err(ContractError::Timeout));
+        assert_calls(&calls, &[MARK, Row::passes(WAIT, "81 0"), MARK, READ_ERROR]);
+        assert_eq!(device.submission_state(token), CompletionStateEx::Pending);
+        assert_eq!(device.wait_submission(token, zero), Ok(()));
+        fixture.assert_errors_read();
+    }
+
+    // GL-329
+    #[test]
+    fn every_wait_for_a_failed_submission_names_its_errors() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[SATISFIED])
+            .answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0x0502, 0x0500, 0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        for _ in 0..2 {
+            let expected = ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: "GL_INVALID_OPERATION, GL_INVALID_ENUM".to_owned(),
+            };
+            assert_eq!(device.wait_submission(token, None), Err(expected));
+        }
+        fixture.assert_errors_read();
+    }
+
+    // GL-354
+    #[test]
+    fn a_wait_on_a_lost_context_never_reports_completion() {
+        // 待ちの結果と、sync の状態。
+        for (waited, states) in [
+            (SATISFIED, &[DONE][..]),
+            (EXPIRED, &[]),
+            (WAIT_FAILED, &[]),
+            (0, &[]),
+        ] {
+            let simulation = Simulation::new()
+                .answering(WAIT, &[waited])
+                .answering(GET_SYNC, states);
+            let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0x0507, 0]);
+            let token = submit(&device, &[&first]).unwrap();
+            let result = device.wait_submission(token, Some(Duration::ZERO));
+            assert_eq!(result, Err(lost(&device)), "{waited:#X}");
+            assert_eq!(device.confirmed_submission(), 0);
+            fixture.assert_errors_read();
+        }
+    }
+
+    // GL-329
+    #[test]
+    fn an_error_read_after_a_wait_ran_out_of_time_goes_to_the_next_submission() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[EXPIRED])
+            .answering(GET_SYNC, &[PENDING, DONE, DONE]);
+        let errors = [0, 0x0501, 0, 0, 0];
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &errors);
+        let token = submit(&device, &[&first]).unwrap();
+        let result = device.wait_submission(token, Some(Duration::ZERO));
+        assert_eq!(result, Err(ContractError::Timeout));
+        let next = submit(&device, &[&first]).unwrap();
+        let state = device.submission_state(next);
+        assert_eq!(state, CompletionStateEx::RuntimeError);
+        assert_eq!(device.submission_state(token), CompletionStateEx::Complete);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_wait_that_gl_refuses_names_the_result_and_the_errors() {
+        let simulation = Simulation::new().answering(WAIT, &[WAIT_FAILED]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0x0501, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let expected = ContractError::BackendFailure {
+            op: "wait_blocking",
+            backend: BACKEND,
+            detail: "the wait ended with Failed: GL_INVALID_VALUE".to_owned(),
+        };
+        assert_eq!(device.wait_submission(token, None), Err(expected));
+        // device は使い続けられる。
+        assert_eq!(device.check_not_lost(), Ok(()));
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_wait_for_a_token_the_device_did_not_return_calls_nothing() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
+        submit(&device, &[&first]).unwrap();
+        let (generation, id) = (device.generation(), device.id);
+        let wait = |generation, sequence, id| {
+            let token = SubmitToken::__backend_new(generation, sequence, id);
+            device.wait_submission(token, None)
+        };
+        let ((), calls) = fixture.during(|| {
+            for sequence in [0, 2] {
+                let result = wait(generation, sequence, id);
+                assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+            }
+            let result = wait(generation, 1, id + 1);
+            assert_eq!(result, Err(ContractError::DeviceMismatch));
+            let stale = ContractError::DeviceLost {
+                generation: generation - 1,
+            };
+            assert_eq!(wait(generation - 1, 1, id), Err(stale));
+        });
+        assert_calls(&calls, &[]);
+    }
+
+    // GL-310
+    #[test]
+    fn waiting_for_idle_finishes_and_deletes_what_was_in_use() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0x0500, 0, 0, 0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        device.free(first);
+        let (result, calls) = fixture.during(|| device.wait_idle());
+        // 投入の失敗は、印の側で返す。
+        assert_eq!(result, Ok(()));
+        assert_calls(
+            &calls,
+            &[
+                MARK,
+                FINISH,
+                READ_ERROR,
+                STATUS_81,
+                DELETE_SYNC_81,
+                READ_ERROR,
+                DELETE_61,
+            ],
+        );
+        let state = device.submission_state(token);
+        assert_eq!(state, CompletionStateEx::RuntimeError);
+        // 投入が無くても、`glFinish` は呼ぶ。
+        let (result, calls) = fixture.during(|| device.wait_idle());
+        assert_eq!(result, Ok(()));
+        assert_calls(&calls, &[MARK, FINISH, READ_ERROR]);
+        fixture.assert_errors_read();
+
+        let held = fixture.part.context.enter().unwrap();
+        assert_eq!(device.wait_idle(), Err(ContractError::Timeout));
+        drop(held);
+    }
+
+    // GL-354
+    #[test]
+    fn waiting_for_idle_on_a_lost_context_reports_the_loss() {
+        // 完了を確かめていない投入の有無によらない。`GL_CONTEXT_LOST` と `GL_OUT_OF_MEMORY`。
+        for submitted in [false, true] {
+            for fatal in [0x0507, 0x0505] {
+                let simulation = Simulation::new().answering(GET_SYNC, &[]);
+                let errors: &[u64] = if submitted {
+                    &[0, fatal, 0]
+                } else {
+                    &[fatal, 0]
+                };
+                let (fixture, device, [first, _]) = Fixture::open(simulation, errors);
+                if submitted {
+                    submit(&device, &[&first]).unwrap();
+                }
+                let (result, calls) = fixture.during(|| device.wait_idle());
+                assert_eq!(result, Err(lost(&device)), "{submitted} {fatal:#X}");
+                assert_calls(&calls, &[MARK, FINISH, READ_ERROR, READ_ERROR]);
+                assert_eq!(device.confirmed_submission(), 0);
+                fixture.assert_errors_read();
+            }
+        }
+    }
+
+    // GL-311
+    #[test]
+    fn one_timestamp_tick_is_one_nanosecond() {
+        let (fixture, device, _buffers) = Fixture::open(Simulation::new(), &[]);
+        let (period, calls) = fixture.during(|| device.timestamp_period());
+        assert_eq!(period, Ok(1.0));
+        assert_calls(&calls, &[]);
+        device.lose();
+        let ((), calls) = fixture.during(|| {
+            assert_eq!(device.timestamp_period(), Err(lost(&device)));
+            assert_eq!(device.wait_idle(), Err(lost(&device)));
+            let token = SubmitToken::__backend_new(device.generation(), 1, device.id);
+            assert_eq!(device.wait_submission(token, None), Err(lost(&device)));
+        });
+        assert_calls(&calls, &[]);
     }
 }
