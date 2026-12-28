@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 入口 | `create_pipeline_requiring` が `Wgsl` を `translate_wgsl` で CUDA C にしてから `build_pipeline` へ渡す。変換の口は `wgsl_translator`、拒否の理由の前置きは `mark_translated_rejection` | `git grep -n -e 'fn create_pipeline_requiring' -e 'fn build_pipeline' -e 'fn translate_wgsl' -e 'fn wgsl_translator' -e 'fn mark_translated_rejection' crates/contract/src/backend_cuda.rs` |
+| 入口 | `create_pipeline_requiring` が `Wgsl`・`WgslWithOptions`（`wgsl_request` が選ぶ）を `translate_wgsl` で CUDA C にしてから `build_pipeline` へ渡す。変換の口は `wgsl_translator`、拒否の理由の前置きは `mark_translated_rejection` | `git grep -n -e 'fn create_pipeline_requiring' -e 'fn build_pipeline' -e 'fn translate_wgsl' -e 'fn wgsl_translator' -e 'fn mark_translated_rejection' crates/contract/src/backend_cuda.rs` |
 | 引数と記録 | `declared_in_slots`・`check_translated_params`・`check_dispatch_record`・`RecordedArg` の `BufferLength`・`DispatchRecord` の `unpassed`・`PipelineEntry` の `wgsl`（`WgslKernelFacts`）・`check_wgsl_dispatch`・`plan_transfers` | `git grep -n -e 'declared_in_slots' -e 'fn check_translated_params' -e 'BufferLength {' -e 'fn check_dispatch_record' -e 'unpassed:' -e 'struct WgslKernelFacts' -e 'fn check_wgsl_dispatch' -e 'fn plan_transfers' crates/contract/src/backend_cuda.rs` |
 | 診断 | `wgsl_diagnostics`（`compile_diagnostics` の `Wgsl` の分岐が呼ぶ） | `git grep -n 'wgsl_diagnostics' crates/contract/src/backend_cuda.rs` |
 | core の口 | `validate_compute_for_slots`・`compile_diagnostics_for_slots`・`check_entry_point_name` | `git grep -n -e 'fn validate_compute_for_slots' -e 'fn compile_diagnostics_for_slots' -e 'fn check_entry_point_name' crates/core/src/wgsl` |
@@ -26,13 +26,13 @@ private spec 側の記録に従う（ポインタのみ）。
 4 つの作る操作（`create_pipeline`・`create_pipeline_with_requirements`・`create_pipeline_checked`・`create_pipeline_checked_with_requirements`）は、`create_pipeline_requiring` の 1 つの本体を通る。
 `checked` の 2 つは、その本体に入る前（ロストの照らしより前）に、`validate_declared_operands` で全部の宣言を配置に照らす。
 
-`Wgsl` の入力は、本体の中で次の順に進み、失敗した段で止まる。
+`Wgsl`・`WgslWithOptions` の入力は、本体の中で次の順に進み、失敗した段で止まる。`Wgsl` の選択は既定（検査は 2 つともあり）。
 
 | 順 | 段 | 所在 |
 | -- | -- | ---- |
 | 1 | ロストの照らし | `create_pipeline_requiring` の `check_not_lost` |
 | 2 | 要求のまとめ | `translate_wgsl` の `merge_requirements` |
-| 3 | 変換の口の有無 | `translate_wgsl` |
+| 3 | 変換の口の有無。続けて選択 | `translate_wgsl` の `__backend_check_wgsl_options` |
 | 4 | 配置の `slots` の重複。続けて、まとめた能力の要求（空なら問い合わせない） | `translate_wgsl` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列。入口名の NUL はこの中で照らす） | `translate_wgsl` の `validate_compute_for_slots` |
 | 6 | バッファの型の最小の大きさと整列（`WgslKernelFacts::new`）、変換の順 | `translate_wgsl` |
@@ -48,7 +48,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 段 | 条件 | 値 |
 | -- | ---- | -- |
-| 3 | 変換の口が無い（ソースは読まない） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
+| 3 | 変換の口が無い（選択もソースも読まない） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
+| 3 | 選択がループの打ち切りなし（ソースは読まない） | `InvalidCombination` |
 | 4 | `slots` の重複 | `InvalidArgument` |
 | 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口名に NUL がある | `InvalidArgument` |
@@ -340,7 +341,7 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 | ------ | --------------- |
 | `wgsl_dispatch_device_tests` | 3 → 7（全部 `ignore`） |
 | `wgsl_input_device_tests` | 5 → 7（全部 `ignore`） |
-| `wgsl_input_tests` | 8 → 18 |
+| `wgsl_input_tests` | 8 → 22 |
 | `wgsl_compute_device_tests`（feature `test-support` も要る。[wgsl-cuda-c](./wgsl-cuda-c.md)） | 0 → 8（全部 `ignore`） |
 | `dispatch_record_tests` の行 | 6 本の並び → `wgsl_record_appends_the_lengths_in_the_order_of_the_pointers`・`a_record_of_another_input_has_no_lengths`・`wgsl_record_rejects_an_offset_beyond_the_buffer` を足した 9 本 |
 | `declared_param_tests` の行 | 1 本 → `translated_params_are_pointers_followed_by_lengths` を足した 2 本 |

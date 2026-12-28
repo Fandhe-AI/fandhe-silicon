@@ -272,6 +272,7 @@ use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
 };
 use fandhe_silicon_core::query_set::ResolveLedger;
+use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
 use fandhe_silicon_core::wgsl::{
@@ -2033,10 +2034,26 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// 検証を通った WGSL の入口点を CUDA C にする変換の口。CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句。
+/// 検証を通った WGSL の入口点を CUDA C にする変換の口。末尾の引数は範囲の検査の有無。CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句。
 /// 返す CUDA C の入口の仮引数は、`WgslKernelFacts::buffers` の順のバッファのポインタが 1 つずつと、その後に同じ順・同じ数の
 /// `unsigned long long` で、ほかは無い。後の値は、そのポインタから確保の終わりまでのバイト数（TASK-1629）。
-type WgslToCudaC = fn(&ValidatedCompute) -> Result<(String, String), &'static str>;
+type WgslToCudaC = fn(&ValidatedCompute, bool) -> Result<(String, String), &'static str>;
+
+/// `Wgsl`・`WgslWithOptions` のソース・入口の名前・選択。`Wgsl` の選択は既定（検査は 2 つともあり）。ほかの入力は `None`。
+fn wgsl_request<'a>(input: &PipelineInput<'a>) -> Option<(&'a str, &'a str, WgslOptions)> {
+    match *input {
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        } => Some((source, entry_point, WgslOptions::new())),
+        PipelineInput::WgslWithOptions {
+            source,
+            entry_point,
+            options,
+        } => Some((source, entry_point, options)),
+        _ => None,
+    }
+}
 
 /// `translate_wgsl` が返す、WGSL から作った CUDA C。
 #[derive(Debug, PartialEq, Eq)]
@@ -2103,13 +2120,15 @@ impl TranslatedWgsl {
 }
 
 /// 能力の要求を照らし、WGSL を検証して CUDA C にする。まとめた要求の列も返す。device にも下位の API にも触らない。
-/// 順は、要求のまとめ、変換の口の有無、`slots` の重複、能力、検証（定数は空）、バッファの型の大きさ、変換で、失敗した段で止める。
-/// 前の 4 つは `accept_pipeline_request` と同じ順で、ソースを読まない。要求が空なら能力を問い合わせない。
-/// 口が無ければ `Unsupported`、検証の失敗は検証の値のまま、大きさが求められない型と変換の失敗は `kind: "wgsl-translate"`。
+/// 順は、要求のまとめ、変換の口の有無、選択、`slots` の重複、能力、検証（定数は空）、バッファの型の大きさ、変換で、失敗した段で止める。
+/// 能力までは、選択を除いて `accept_pipeline_request` と同じ順で、ソースを読まない。要求が空なら能力を問い合わせない。
+/// 範囲の検査の有無は選択の値を変換の口へ渡す。
+/// 口が無ければ選択によらず `Unsupported`、ループの打ち切りなしの選択は `InvalidCombination`、検証の失敗は検証の値のまま、大きさが求められない型と変換の失敗は `kind: "wgsl-translate"`。
 fn translate_wgsl<C: Capabilities + ?Sized>(
     translate: Option<WgslToCudaC>,
     source: &str,
     entry_point: &str,
+    options: &WgslOptions,
     layout: &BindingLayout,
     requirements: &[Requirement],
     caps: &C,
@@ -2119,6 +2138,7 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         op: "create_pipeline",
         backend: BACKEND,
     })?;
+    __backend_check_wgsl_options(options)?;
     check_unique_slots(&layout.slots)?;
     check_requirements(caps, &merged)?;
     let validated =
@@ -2130,7 +2150,8 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     };
     let facts = WgslKernelFacts::new(&validated)
         .ok_or_else(|| rejected("the memory layout of a storage buffer type is not defined"))?;
-    let (cuda_c, function) = translate(&validated).map_err(rejected)?;
+    let (cuda_c, function) =
+        translate(&validated, options.runtime_checks.bounds_checks()).map_err(rejected)?;
     let translated = TranslatedWgsl {
         cuda_c,
         function,
@@ -2140,10 +2161,13 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((translated, merged))
 }
 
-/// 検証を通した入口点を、範囲の検査つきの CUDA C にする変換の口。単体試験のビルドだけにある（TASK-1629）。
+/// 検証を通した入口点を CUDA C にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1629）。
 #[cfg(test)]
-fn translate_to_cuda_c(validated: &ValidatedCompute) -> Result<(String, String), &'static str> {
-    fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, true)
+fn translate_to_cuda_c(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<(String, String), &'static str> {
+    fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, bounds_checks)
 }
 
 /// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
@@ -9564,7 +9588,7 @@ impl ComputeOps for CudaDevice {
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
     /// 通れば、宣言をまとめた要求の列を印に持たせる。不足は最初の 1 件の `CapabilityInsufficient` で、
-    /// 下位の API を呼ばずに返す（TASK-178）。変換の口があるビルドの `Wgsl` は、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
+    /// 下位の API を呼ばずに返す（TASK-178）。変換の口があるビルドの `Wgsl`・`WgslWithOptions` は、`slots` の重複の前に選択を照らし、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
     fn create_pipeline_with_requirements(
         &self,
         input: PipelineInput<'_>,
@@ -9680,8 +9704,8 @@ impl CudaDevice {
     /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
-    /// `Wgsl` は `translate_wgsl`、ほかの入力は `accept_pipeline_request` で、要求・`slots`・能力を 1 回だけ照らしてから `build_pipeline` へ渡す。
-    /// `Wgsl` の C2 は、バッファの番号の宣言と、後に続く長さの仮引数を照らす（`check_translated_params`）。`group_memory` は動的な共有メモリの上限の宣言。
+    /// `Wgsl`・`WgslWithOptions` は `translate_wgsl`、ほかの入力は `accept_pipeline_request` で、要求・`slots`・能力を 1 回だけ照らしてから `build_pipeline` へ渡す。
+    /// WGSL の入力の C2 は、バッファの番号の宣言と、後に続く長さの仮引数を照らす（`check_translated_params`）。`group_memory` は動的な共有メモリの上限の宣言。
     #[allow(clippy::too_many_arguments)]
     fn create_pipeline_requiring(
         &self,
@@ -9694,15 +9718,13 @@ impl CudaDevice {
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        match input {
-            PipelineInput::Wgsl {
-                source,
-                entry_point,
-            } => {
+        match wgsl_request(&input) {
+            Some((source, entry_point, options)) => {
                 let (translated, merged) = translate_wgsl(
                     self.wgsl_translator(),
                     source,
                     entry_point,
+                    &options,
                     layout,
                     requirements,
                     self,
@@ -9718,9 +9740,9 @@ impl CudaDevice {
                 )
                 .map_err(mark_translated_rejection)
             }
-            other => {
+            None => {
                 let (accepted, merged) =
-                    accept_pipeline_request(self, &other, layout, requirements)?;
+                    accept_pipeline_request(self, &input, layout, requirements)?;
                 self.build_pipeline(accepted, layout, merged, c2, origin, None, group_memory)
             }
         }
@@ -35223,6 +35245,7 @@ mod wgsl_input_tests {
         BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
+    use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -35238,14 +35261,20 @@ mod wgsl_input_tests {
 
     thread_local! {
         static CALLS: Cell<u32> = const { Cell::new(0) };
+        /// `translate` が最後に受けた、範囲の検査の有無。
+        static BOUNDS_CHECKS: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
-    fn translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn translate(
+        _: &ValidatedCompute,
+        bounds_checks: bool,
+    ) -> Result<(String, String), &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
+        BOUNDS_CHECKS.with(|c| c.set(Some(bounds_checks)));
         Ok((CUDA_C.to_string(), "wgsl_entry".to_string()))
     }
 
-    fn fail_to_translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn fail_to_translate(_: &ValidatedCompute, _: bool) -> Result<(String, String), &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
         Err("unsupported construct")
     }
@@ -35282,6 +35311,7 @@ mod wgsl_input_tests {
     /// 固定の `DISPATCH_CUDA_C` を返す変換の口。
     pub(super) fn translate_to_dispatch_source(
         _: &ValidatedCompute,
+        _: bool,
     ) -> Result<(String, String), &'static str> {
         Ok((DISPATCH_CUDA_C.to_string(), "k".to_string()))
     }
@@ -35329,18 +35359,131 @@ mod wgsl_input_tests {
         slots: &[u32],
         limit: Option<u64>,
     ) -> Result<TranslatedWgsl, ContractError> {
+        let input = PipelineInput::Wgsl {
+            source,
+            entry_point,
+        };
+        run_input(translator, &input, slots, limit)
+    }
+
+    /// 作る操作と同じく、`wgsl_request` で読んだ物を `translate_wgsl` に渡す。能力の要求は空。
+    fn run_input(
+        translator: Option<WgslToCudaC>,
+        input: &PipelineInput<'_>,
+        slots: &[u32],
+        limit: Option<u64>,
+    ) -> Result<TranslatedWgsl, ContractError> {
+        let (source, entry_point, options) = wgsl_request(input).expect("WGSL");
         let layout = BindingLayout::new(slots.to_vec());
         let caps = LimitCaps(limit);
-        translate_wgsl(translator, source, entry_point, &layout, &[], &caps).map(|(t, merged)| {
+        translate_wgsl(
+            translator,
+            source,
+            entry_point,
+            &options,
+            &layout,
+            &[],
+            &caps,
+        )
+        .map(|(t, merged)| {
             assert_eq!(merged, []);
             t
         })
+    }
+
+    fn with_checks(source: &str, bounds_checks: bool, loop_bounding: bool) -> PipelineInput<'_> {
+        let checks = ShaderRuntimeChecks::checked()
+            .with_bounds_checks(bounds_checks)
+            .with_loop_bounding(loop_bounding);
+        PipelineInput::WgslWithOptions {
+            source,
+            entry_point: "k",
+            options: WgslOptions::new().with_runtime_checks(checks),
+        }
     }
 
     fn unsupported() -> ContractError {
         ContractError::Unsupported {
             op: "create_pipeline",
             backend: BackendKind::Cuda,
+        }
+    }
+
+    /// 変換の口へは選択の範囲の検査の有無が、`Wgsl` では「あり」が届く。
+    #[test]
+    fn the_translation_receives_the_selected_bounds_checks() {
+        let plain = PipelineInput::Wgsl {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        for (input, expected) in [
+            (plain, true),
+            (with_checks(SOURCE, true, true), true),
+            (with_checks(SOURCE, false, true), false),
+        ] {
+            reset_calls();
+            BOUNDS_CHECKS.with(|c| c.set(None));
+            let translated = run_input(Some(translate), &input, &[2, 0], Some(1024)).unwrap();
+            assert_eq!(translated.cuda_c, CUDA_C);
+            assert_eq!(calls(), 1);
+            assert_eq!(BOUNDS_CHECKS.with(Cell::get), Some(expected), "{input:?}");
+        }
+        let cuda_c = PipelineInput::CudaC {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        assert_eq!(wgsl_request(&cuda_c), None);
+    }
+
+    /// core の変換を通すと、検査なしの選択だけが違う CUDA C になる。
+    #[test]
+    fn only_the_selection_without_bounds_checks_changes_the_cuda_c() {
+        let translate = Some(translate_to_cuda_c as WgslToCudaC);
+        let selected = |bounds_checks| {
+            let input = with_checks(SOURCE, bounds_checks, true);
+            run_input(translate, &input, &[2, 0], Some(1024)).unwrap()
+        };
+        let checked = run(translate, SOURCE, "k", &[2, 0], Some(1024)).unwrap();
+        assert_eq!(selected(true), checked);
+        assert_ne!(selected(false).cuda_c, checked.cuda_c);
+    }
+
+    /// ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に断り、変換を呼ばない。
+    #[test]
+    fn a_selection_without_loop_bounding_is_refused_before_the_source_is_read() {
+        reset_calls();
+        let short = [Requirement {
+            feature: FEATURE_SHADER_F16,
+            required: CapabilityLevel::S3,
+        }];
+        for bounds_checks in [true, false] {
+            let input = with_checks("fn", bounds_checks, false);
+            let (source, entry_point, options) = wgsl_request(&input).expect("WGSL");
+            let result = translate_wgsl(
+                Some(translate),
+                source,
+                entry_point,
+                &options,
+                &BindingLayout::new(vec![0, 0]),
+                &short,
+                &LimitCaps(Some(1024)),
+            );
+            assert!(
+                matches!(result, Err(ContractError::InvalidCombination(_))),
+                "{result:?}"
+            );
+        }
+        assert_eq!(calls(), 0);
+    }
+
+    /// 変換の口が無ければ、選択によらず、選択もソースも読まずに `Unsupported`。
+    #[test]
+    fn without_a_translator_every_selection_is_unsupported() {
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks("fn", bounds_checks, loop_bounding);
+            assert_eq!(run_input(None, &input, &[0, 0], None), Err(unsupported()));
         }
     }
 
@@ -35894,8 +36037,17 @@ mod wgsl_input_tests {
             reset_calls();
             caps.queries.set(0);
             let layout = BindingLayout::new(slots.to_vec());
-            let result = translate_wgsl(translator, source, "k", &layout, requirements, &caps)
-                .map(|(_, merged)| merged);
+            let options = WgslOptions::new();
+            let result = translate_wgsl(
+                translator,
+                source,
+                "k",
+                &options,
+                &layout,
+                requirements,
+                &caps,
+            )
+            .map(|(_, merged)| merged);
             (result, caps.queries.get(), calls())
         };
         assert_eq!(
@@ -35992,11 +36144,14 @@ mod wgsl_input_device_tests {
     const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
         @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
 
-    fn fail_to_translate(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn fail_to_translate(_: &ValidatedCompute, _: bool) -> Result<(String, String), &'static str> {
         Err("unsupported construct")
     }
 
-    fn translate_to_broken_source(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn translate_to_broken_source(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<(String, String), &'static str> {
         Ok(("this is not CUDA C".to_string(), "k".to_string()))
     }
 
@@ -36435,12 +36590,18 @@ mod wgsl_dispatch_device_tests {
     }
 
     /// 番号 2 の先頭の 16 バイトに、受け取った 2 つの長さを書くカーネル。長さが 16 より小さければ何も書かない。
-    fn translate_to_length_writer(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn translate_to_length_writer(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<(String, String), &'static str> {
         Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string(), "k".to_string()))
     }
 
     /// 長さの仮引数を持たないカーネル。
-    fn translate_without_lengths(_: &ValidatedCompute) -> Result<(String, String), &'static str> {
+    fn translate_without_lengths(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<(String, String), &'static str> {
         Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }".to_string(), "k".to_string()))
     }
 
@@ -36690,6 +36851,7 @@ mod wgsl_compute_device_tests {
         SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
+    use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
 
     fn device() -> CudaDevice {
         let mut d = dispatch_device();
@@ -36697,18 +36859,22 @@ mod wgsl_compute_device_tests {
         d
     }
 
-    /// 範囲の検査なしの出力。束縛した範囲の外の添字は、範囲の中へ寄せる。
-    #[cfg(test)]
-    fn translate_without_checks(
-        validated: &ValidatedCompute,
-    ) -> Result<(String, String), &'static str> {
-        fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, false)
-    }
-
-    fn input(computation: &Computation) -> PipelineInput<'_> {
-        PipelineInput::Wgsl {
-            source: computation.source,
-            entry_point: computation.entry_point,
+    /// `options` があれば `WgslWithOptions`、無ければ `Wgsl`。
+    fn input(computation: &Computation, options: Option<WgslOptions>) -> PipelineInput<'_> {
+        let Computation {
+            source,
+            entry_point,
+        } = *computation;
+        match options {
+            Some(options) => PipelineInput::WgslWithOptions {
+                source,
+                entry_point,
+                options,
+            },
+            None => PipelineInput::Wgsl {
+                source,
+                entry_point,
+            },
         }
     }
 
@@ -36729,14 +36895,15 @@ mod wgsl_compute_device_tests {
         buffers: &[BufferHandle],
         padding: usize,
     ) {
-        record_with(d, encoder, &pipeline_of(d, case), case, buffers, padding);
+        let pipeline = pipeline_of(d, case, None);
+        record_with(d, encoder, &pipeline, case, buffers, padding);
     }
 
-    /// `case` のソースのパイプラインを作る。
-    fn pipeline_of(d: &CudaDevice, case: &Case) -> PipelineHandle {
+    /// `case` のソースのパイプラインを作る。`options` は `input` と同じ。
+    fn pipeline_of(d: &CudaDevice, case: &Case, options: Option<WgslOptions>) -> PipelineHandle {
         let count = u32::try_from(case.buffers.len()).expect("count");
         let layout = BindingLayout::new((0..count).collect());
-        d.create_pipeline(input(case.computation), &layout)
+        d.create_pipeline(input(case.computation, options), &layout)
             .expect("pipeline")
     }
 
@@ -36824,7 +36991,7 @@ mod wgsl_compute_device_tests {
                         alignment: 4,
                     })
                     .collect();
-                let input = || input(computation);
+                let input = || input(computation, None);
                 for pipeline in [
                     d.create_pipeline(input(), &layout),
                     d.create_pipeline_with_requirements(input(), &layout, &[]),
@@ -36895,9 +37062,7 @@ mod wgsl_compute_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
-        run_outside(translate_to_cuda_c, outside(), |case, after| {
-            case.check(after)
-        });
+        run_outside(None, outside(), |case, after| case.check(after));
     }
 
     /// 範囲の検査なしでも、束縛した範囲の外の読み書きは、束縛の前と、束縛しないバッファに届かない。範囲の中の値は問わない。
@@ -36906,22 +37071,23 @@ mod wgsl_compute_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn accesses_without_checks_stay_inside_the_bound_ranges() {
+        let checks = ShaderRuntimeChecks::checked().with_bounds_checks(false);
         run_outside(
-            translate_without_checks,
+            Some(WgslOptions::new().with_runtime_checks(checks)),
             outside_one_thread_at_a_time(),
             |case, after| case.check_contained(after),
         );
     }
 
     /// `cases` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
+    /// `options` は `input` と同じ。
     fn run_outside(
-        translator: WgslToCudaC,
+        options: Option<WgslOptions>,
         cases: impl IntoIterator<Item = Case> + Send + 'static,
         compare: impl Fn(&Case, &[Vec<u32>]) -> Result<(), String> + Send + 'static,
     ) {
         within(move || {
-            let mut d = device();
-            d.wgsl_translator = Some(translator);
+            let d = device();
             let beside = || words(&d, &[MARK; REACH]);
             // 同じソースが続く間は 1 つのパイプラインを使う。投入ごとにコンパイルすると、試験の上限の時間に届き得る。
             let mut made: Option<(&str, PipelineHandle)> = None;
@@ -36929,7 +37095,7 @@ mod wgsl_compute_device_tests {
                 let source = case.computation.source;
                 let pipeline = match made.take() {
                     Some((of, pipeline)) if of == source => pipeline,
-                    _ => pipeline_of(&d, &case),
+                    _ => pipeline_of(&d, &case, options),
                 };
                 let mut others = vec![beside()];
                 let mut buffers = Vec::new();

@@ -22,7 +22,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## CUDA の背後実装とのつなぎ
 
-`crates/contract/src/backend_cuda.rs` の `translate_to_cuda_c` が、`bounds_checks` に `true` を渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+`crates/contract/src/backend_cuda.rs` の `translate_to_cuda_c` が、受けた `bounds_checks` をそのまま渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。製品のビルドの CUDA の背後実装は、どちらの入力も `Unsupported` で断る。
 作る操作の順と失敗の値は [CUDA の WGSL の入力](./cuda-wgsl-input.md) と同じ。
 
 | 名前 | 使う所 |
@@ -34,7 +35,10 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ------ | ---------- |
 | `the_translated_kernel_takes_the_pointers_and_then_the_lengths` | 触らない | 仮引数が番号の昇順のポインタと同じ順の長さだけで、`main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_construct_the_translation_does_not_take_is_rejected` | 触らない | 受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`translate_to_cuda_c` が `bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけで、呼び出しは全部で 2 つ |
+| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、core の変換の呼び出しは `#[cfg(test)]` の付いた `translate_to_cuda_c` の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
+| `the_translation_receives_the_selected_bounds_checks`・`only_the_selection_without_bounds_checks_changes_the_cuda_c` | 触らない | 変換の口が受ける `bounds_checks` が選択の値（`Wgsl` は `true`）で、検査なしの選択だけが違う CUDA C になる |
+| `a_selection_without_loop_bounding_is_refused_before_the_source_is_read` | 触らない | ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に `InvalidCombination` で、変換を呼ばない |
+| `without_a_translator_every_selection_is_unsupported` | 触らない | 変換の口が無ければ、選択の 4 組のどれも `Unsupported` |
 | `the_compile_info_names_the_wgsl_entry_point` | 要る | 入口が `main` のパイプラインの `pipeline_compile_info` が `main` を返す |
 | `the_sources_for_the_device_are_translated` | 触らない | 下の 5 つのソースが変換を通り、番号の昇順のバッファを持つ |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
@@ -51,7 +55,7 @@ device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_comput
 | `the_builtin_values_describe_the_dispatch` | 組み込み値の 5 つが投入の形と合う |
 | `entry_points_that_do_not_fit_change_nothing` | 無い入口点と頂点・フラグメントの入口点を断り、NVRTC と driver の呼び出しの回数と表が変わらない |
 | `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 束縛した範囲の外の添字のソース（[wgsl-msl](./wgsl-msl.md) の「束縛した範囲の外の添字」）で、読みが 0、書きが捨てられ、束縛の前と、束縛しないバッファが変わらない |
-| `accesses_without_checks_stay_inside_the_bound_ranges` | 同じソースの、範囲の検査なし（`bounds_checks` が `false`）の出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
+| `accesses_without_checks_stay_inside_the_bound_ranges` | 同じソースを、範囲の検査なしの選択の `WgslWithOptions` で渡し、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::wgsl_ -- --ignored --test-threads=1
