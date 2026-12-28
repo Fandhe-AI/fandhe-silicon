@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `samplers`・`textures`）・`encoder`・`fence`・`format`・`gl`・`info`・`query`・`sampler`・`texture`・`version` の 18 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl}/*.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `query_sets`・`samplers`・`textures`）・`encoder`・`fence`・`format`・`gl`・`info`・`query`・`sampler`・`texture`・`version` の 18 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl}/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -81,7 +81,7 @@
 
 | 型 | 事実 | 試験（`backend_gl::gl::tests`） |
 | -- | ---- | ---- |
-| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つ、シェーダーとプログラムを作る・確かめる・消す関数 10 個、sync を作る・確かめる・待つ・消す関数 4 つ、`glFlush`・`glFinish`、テクスチャと renderbuffer の関数 15 個（[gl-texture-create](gl-texture-create.md)）、sampler を作る・設定する・消す関数 4 つ（[gl-sampler-create](gl-sampler-create.md)）を持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
+| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つ、シェーダーとプログラムを作る・確かめる・消す関数 10 個、sync を作る・確かめる・待つ・消す関数 4 つ、`glFlush`・`glFinish`、テクスチャと renderbuffer の関数 15 個（[gl-texture-create](gl-texture-create.md)）、sampler を作る・設定する・消す関数 4 つ（[gl-sampler-create](gl-sampler-create.md)）、query を作る・消す関数 2 つ（[gl-query-set](gl-query-set.md)）を持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
 | `Current` | このスレッドで context が current であることの印。`unsafe fn` の `new` で作り、`Send` でも `Sync` でもない。drop で、渡された `HoldsCurrent` の値を捨てる。同じ `Functions` で作る印は、同じ context の印に限る（`new` の条件） | `the_mark_stays_on_its_thread`・`dropping_the_mark_releases_the_holder` |
 | 作った物の名前の型 | [gl-texture-create](gl-texture-create.md) の「作った物の名前の型」 | - |
 | `IntegerName` | 整数の問い合わせの名前。値を 1 つだけ書く名前の定数だけを持ち、ほかの番号からは作れない | `driver_integer_is_zero_when_nothing_is_written` |

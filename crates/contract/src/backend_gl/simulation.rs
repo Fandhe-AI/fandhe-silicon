@@ -91,6 +91,8 @@ calls! {
         SamplerParameteri = "glSamplerParameteri",
         SamplerParameterfv = "glSamplerParameterfv",
         DeleteSamplers = "glDeleteSamplers",
+        GenQueries = "glGenQueries",
+        DeleteQueries = "glDeleteQueries",
         GetQueryObjectuiv = "glGetQueryObjectuiv",
         GetQueryObjectui64v = "glGetQueryObjectui64v",
     }

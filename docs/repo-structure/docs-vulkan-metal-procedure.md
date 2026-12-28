@@ -55,6 +55,7 @@
 ├── docs/gl-command-encoder.md  # GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-fence.md  # GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-texture-create.md  # GL の背後実装がテクスチャの記述子から target と確保の方式を選び、device の内側で確保して破棄する関数（TASK-2649・2650）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650）
+├── docs/gl-query-set.md  # GL の背後実装の問合せの組の target の選び方・作成と破棄（TASK-2695）の所在と、模擬で確かめた動き
 ├── docs/gl-sampler-create.md  # GL の背後実装のサンプラーの値の写し・作成と破棄（TASK-2653）の所在と、模擬で確かめた動き
 ├── docs/gl-binding-slots.md  # GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ
 ├── docs/gl-buffer-create.md  # GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5）

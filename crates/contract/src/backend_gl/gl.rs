@@ -28,9 +28,11 @@ type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
 type GetError = unsafe extern "system" fn() -> u32;
 /// `glPixelStorei`。
 type PixelStorei = unsafe extern "system" fn(name: u32, value: i32);
-/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`・`glGenTextures`・`glGenRenderbuffers`・`glGenSamplers`。
+/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`・`glGenTextures`・`glGenRenderbuffers`・`glGenSamplers`・
+/// `glGenQueries`。
 type GenNames = unsafe extern "system" fn(count: i32, names: *mut u32);
-/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`・`glDeleteTextures`・`glDeleteRenderbuffers`・`glDeleteSamplers`。
+/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`・`glDeleteTextures`・`glDeleteRenderbuffers`・
+/// `glDeleteSamplers`・`glDeleteQueries`。
 type DeleteNames = unsafe extern "system" fn(count: i32, names: *const u32);
 /// `glBindVertexArray`。
 type BindVertexArray = unsafe extern "system" fn(name: u32);
@@ -188,6 +190,7 @@ enum ObjectKind {
     Texture,
     Renderbuffer,
     Sampler,
+    Query,
 }
 
 /// 作った vertex array object の名前。複製できず、消す呼び出しが値で受けるので、2 回は消せない。
@@ -245,6 +248,10 @@ pub(super) struct Renderbuffer(NonZeroU32);
 /// 作った sampler object の名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Sampler(NonZeroU32);
+
+/// 作った query object の名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Query(NonZeroU32);
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -452,6 +459,10 @@ pub(super) struct FunctionPointers {
     pub(super) sampler_parameterfv: SamplerParameterfv,
     /// `glDeleteSamplers`。
     pub(super) delete_samplers: DeleteNames,
+    /// `glGenQueries`。
+    pub(super) gen_queries: GenNames,
+    /// `glDeleteQueries`。
+    pub(super) delete_queries: DeleteNames,
 }
 
 impl FunctionPointers {
@@ -464,6 +475,7 @@ impl FunctionPointers {
             ObjectKind::Texture => (self.gen_textures, self.delete_textures),
             ObjectKind::Renderbuffer => (self.gen_renderbuffers, self.delete_renderbuffers),
             ObjectKind::Sampler => (self.gen_samplers, self.delete_samplers),
+            ObjectKind::Query => (self.gen_queries, self.delete_queries),
         }
     }
 
@@ -1017,6 +1029,16 @@ impl<'c> Current<'c> {
         self.delete(ObjectKind::Sampler, object.0);
     }
 
+    /// query object を作る。種類は、最初に使う target で決まる。作れなければ `None`。
+    pub(super) fn create_query(&self) -> Option<Query> {
+        self.create(ObjectKind::Query).map(Query)
+    }
+
+    /// query object を消す。
+    pub(super) fn delete_query(&self, object: Query) {
+        self.delete(ObjectKind::Query, object.0);
+    }
+
     /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
     ///
     /// この関数と下の確保は、どれも失敗が `error` にだけ出て、中身を決めない。
@@ -1469,6 +1491,7 @@ impl<'c> Current<'c> {
                     ObjectKind::Texture => GlCall::GenTextures,
                     ObjectKind::Renderbuffer => GlCall::GenRenderbuffers,
                     ObjectKind::Sampler => GlCall::GenSamplers,
+                    ObjectKind::Query => GlCall::GenQueries,
                 };
                 simulation
                     .answer(Call::Gl(call), "")
@@ -1496,6 +1519,7 @@ impl<'c> Current<'c> {
                     ObjectKind::Texture => GlCall::DeleteTextures,
                     ObjectKind::Renderbuffer => GlCall::DeleteRenderbuffers,
                     ObjectKind::Sampler => GlCall::DeleteSamplers,
+                    ObjectKind::Query => GlCall::DeleteQueries,
                 };
                 simulated_call(simulation, call, name.to_string());
             }
@@ -1938,6 +1962,8 @@ mod tests {
                 sampler_parameteri: sampler_integer_of,
                 sampler_parameterfv: sampler_floats_of,
                 delete_samplers: delete_of::<6>,
+                gen_queries: generate_of::<7>,
+                delete_queries: delete_of::<7>,
             })
         }
     }
@@ -2355,6 +2381,18 @@ mod tests {
         );
         assert_eq!(simulation.unused_answers(), []);
         assert_eq!(simulation.unused_failures(), []);
+    }
+
+    // GL-312・GL-316
+    #[test]
+    fn driver_queries_pass_their_names() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(10);
+        gl.delete_query(gl.create_query().unwrap());
+        assert_eq!(RECEIVED.take(), ["delete 7 17"]);
+        NAME.set(0);
+        assert_eq!(gl.create_query(), None);
     }
 
     // GL-300・GL-301
