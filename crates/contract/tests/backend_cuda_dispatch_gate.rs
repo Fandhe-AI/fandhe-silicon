@@ -46,7 +46,7 @@ fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
     let code: String = SOURCE.split_whitespace().collect();
     let expected = concat!(
         "matchwgsl_request(&input){Some((source,entry_point,options))=>{",
-        "let(translated,merged)=translate_wgsl(self.wgsl_translator(),source,entry_point,&options,layout,requirements,self,)?;",
+        "let(translated,merged)=translate_wgsl(self.wgsl_translator(input.kind()),source,entry_point,&options,layout,requirements,self,)?;",
         "self.build_pipeline(translated.as_accepted(),layout,merged,",
     );
     assert_eq!(code.matches(expected).count(), 1);
@@ -54,16 +54,23 @@ fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
 
 /// 変換の口と、core の変換への呼び出しを、空白を除いたソースで守る。
 ///
-/// - 変換の口は製品のビルドに無い
-/// - 呼び出しは、`#[cfg(test)]` の付いた `translate_to_cuda_c` の 1 つだけ
+/// - 単体試験のほかのビルドの変換の口は `wgsl_translator_of` で、`Wgsl` だけに `translate_to_cuda_c` を返す
+/// - core の変換の呼び出しは、`translate_to_cuda_c` の 1 つだけ
 /// - 範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）
 #[test]
-fn backend_cuda_wgsl_translator_is_absent_outside_unit_tests() {
+fn backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests() {
     let code: String = SOURCE.split_whitespace().collect();
     for expected in [
-        "fnwgsl_translator(&self)->Option<WgslToCudaC>{#[cfg(test)]{self.wgsl_translator}#[cfg(not(test))]{None}}",
         concat!(
-            "#[cfg(test)]fntranslate_to_cuda_c(validated:&ValidatedCompute,bounds_checks:bool,)->Result<(String,String),&'staticstr>",
+            "fnwgsl_translator(&self,kind:PipelineInputKind)->Option<WgslToCudaC>",
+            "{#[cfg(test)]{let_=kind;self.wgsl_translator}#[cfg(not(test))]{wgsl_translator_of(kind)}}",
+        ),
+        concat!(
+            "fnwgsl_translator_of(kind:PipelineInputKind)->Option<WgslToCudaC>",
+            "{matchkind{PipelineInputKind::Wgsl=>Some(translate_to_cuda_c),_=>None,}}",
+        ),
+        concat!(
+            "fntranslate_to_cuda_c(validated:&ValidatedCompute,bounds_checks:bool,)->Result<(String,String),&'staticstr>",
             "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated,bounds_checks)}",
         ),
         concat!(
