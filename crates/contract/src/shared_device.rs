@@ -20,10 +20,9 @@ use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::DeviceRequest;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, Profile};
 use fandhe_silicon_core::error::CompletionStateEx;
-#[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::ErrorRouter;
-use fandhe_silicon_core::execution::{CommandQueue, ComputeOps};
+use fandhe_silicon_core::execution::{CommandQueue, ComputeOps, QueueDescriptor};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::MemoryOps;
@@ -180,6 +179,13 @@ impl<D: Device> Device for SharedDevice<D> {
 
     fn queue(&self) -> &dyn CommandQueue {
         self.inner.queue()
+    }
+
+    fn create_queue(
+        &self,
+        descriptor: &QueueDescriptor,
+    ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+        self.inner.create_queue(descriptor)
     }
 
     fn start_capture(
