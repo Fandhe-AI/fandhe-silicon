@@ -28,7 +28,7 @@
 ### (A) デコレータの使い方
 
 1. 偽の内側を用意する（包む値は型引数 `D`。`Device` を実装した型に限らない）
-2. `FaultInjecting::new(inner, script)` で包む。筋書きは `PassThrough`・`CompletionUnknown`・`CapabilityInsufficient { feature, required }`・`CapabilityQueryFails`・`AllocationFails`・`SimulatedBudget { budget_bytes }`・`RuntimeError { backend, detail }`
+2. `FaultInjecting::new(inner, script)` で包む。筋書きは `PassThrough`・`CompletionUnknown`・`CapabilityInsufficient { feature, required }`・`CapabilityQueryFails`・`AllocationFails`・`SimulatedBudget { budget_bytes }`・`RuntimeError { backend, detail }`・`CapabilityOverride { feature, query }`
 3. 対象の `*_with(クロージャ)` を呼び、戻り値と内側を呼んだ回数を見る。クロージャは内側 `&D` を受け取る
     - `submit_with`・`wait_blocking_with`・`poll_ex_with`・`poll_with`・`create_pipeline_with`・`limits_with`: `|inner| ...`
     - `allocate_with(requested_bytes, ..)`: `|inner, requested_bytes| ...`（`&D` と要求の大きさを受け取る）
