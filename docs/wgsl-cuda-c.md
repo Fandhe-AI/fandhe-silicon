@@ -227,3 +227,84 @@ CUDA の背後実装は、`Wgsl` から作ったパイプラインの投入の�
 ## 試験
 
 試験は `crates/core/src/wgsl/cuda_c_tests.rs`。`cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::cuda_c` で流す。
+
+## 束縛した範囲の外の添字の確かめ（TASK-1687 の 4/4）
+
+base は `0703d22f`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23332 | `13b39bc4` |
+| 2/4 | #23334 | `ab8606dd` |
+| 3/4 | #23341 | `78bb5f4d` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の 2 つの module の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1) |
+| (2) | device に触らない試験 | 出力 (2) のコマンド（Linux で実行） | 出力 (2)。どれも通る |
+| (3) | 依存と CI の設定 | 3 つの squash の親との差と `make deps-check` の終了コード | 出力 (3)。差は無い |
+| (4) | unsafe | 3 つの squash の親との差の `unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | base の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for m in wgsl_input_tests wgsl_compute_device_tests; do for p in '#\[test\]' '#\[ignore'; do echo "$m $p $(git show 0703d22f:crates/contract/src/backend_cuda.rs | awk "/^mod $m \\{\$/{f=1} f{print} f&&/^}\$/{exit}" | grep -c "^[[:space:]]*$p")"; done; done
+wgsl_input_tests #\[test\] 22
+wgsl_input_tests #\[ignore 0
+wgsl_compute_device_tests #\[test\] 8
+wgsl_compute_device_tests #\[ignore 8
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::wgsl_
+running 44 tests
+test result: ok. 22 passed; 0 failed; 22 ignored; 0 measured; 1154 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib wgsl_compute_cases::
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1191 filtered out
+$ cargo test -p fandhe-silicon-contract --test backend_cuda_dispatch_gate
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 13b39bc4 ab8606dd 78bb5f4d; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 13b39bc4
+== ab8606dd
+== 78bb5f4d
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 13b39bc4 ab8606dd 78bb5f4d; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+13b39bc4 0
+ab8606dd 0
+78bb5f4d 0
+```
+
+出力 (5)（ignore の理由の文は省く）:
+
+```text
+$ gh run view 52276049652 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+0703d22faef2509a348a23e4cacc3ea5daae5cf7
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161664486448 --log | grep -oE '(backend_cuda::wgsl_compute_device|wgsl_compute_cases::translation)_tests::[a-z_]*(checks|outside)[a-z_]* \.\.\. (ok|ignored)' | sort | uniq -c
+      1 backend_cuda::wgsl_compute_device_tests::accesses_outside_the_bound_ranges_read_zero_and_write_nothing ... ignored
+      1 backend_cuda::wgsl_compute_device_tests::accesses_without_checks_stay_inside_the_bound_ranges ... ignored
+      1 wgsl_compute_cases::translation_tests::every_outside_access_is_compared_and_every_loop_is_bounded ... ok
+      1 wgsl_compute_cases::translation_tests::without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded ... ok
+```
