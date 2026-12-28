@@ -8334,10 +8334,11 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻す。
+    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻し、
+    /// 印が完了した managed の確保を手放す（`settle_retiring`。待たない）。
     /// `allocate`・`allocate_transient` の入口と `release_cached_memory` から呼ばれる。
     ///
-    /// ここで GPU に返すバッファと領域を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
+    /// ここで GPU に返すバッファ・領域・managed の確保を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
     fn settle_pool(&self) -> bool {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock().pool.settle(|event| self.zeroing_done(event))
@@ -9723,7 +9724,8 @@ impl MemoryOps for CudaDevice {
 
     /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
     ///
-    /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
+    /// `free` と破棄が手放しを遅らせたバッファは回収しないが、解放を待つ managed の確保は、印の完了を確かめられた分を先の段
+    /// （`settle_pool`）で手放す。0 で埋めている間のバッファ、完了を確かめられずに外したバッファ、managed の確保は答えに入れない。
     /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
     /// 返せたことを確かめられないときは、一覧のバッファも空の領域も返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {

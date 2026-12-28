@@ -714,6 +714,54 @@ fn a_unified_allocation_is_zeroed_readable_and_never_pooled() {
 }
 
 // TASK-1816 のポインタ。
+/// `Unified` のバッファを、`GpuOnly` との間のコピーの元と先・クリア・破棄に通す。
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+#[ignore = "requires a CUDA device with managed memory"]
+fn a_unified_buffer_is_copied_cleared_and_destroyed() {
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    let d = open();
+    let of = |placement| AllocationDescriptor::new(64, cases::usage(), placement);
+    let [src, dst] = [(); 2].map(|()| {
+        d.allocate_placed(&of(MemoryPlacement::Unified))
+            .expect("unified")
+    });
+    let device_only = d
+        .allocate_placed(&of(MemoryPlacement::GpuOnly))
+        .expect("gpu only");
+    d.upload(&src, 0, &[5; 64]).expect("upload");
+    let mut e = d.create_encoder();
+    assert_eq!(
+        d.copy_buffer_to_buffer(&mut e, &src, 0, &device_only, 0, 64),
+        Ok(())
+    );
+    assert_eq!(
+        d.copy_buffer_to_buffer(&mut e, &device_only, 0, &dst, 0, 64),
+        Ok(())
+    );
+    assert_eq!(d.clear_buffer(&mut e, &src, 0, 32), Ok(()));
+    let token = d.submit(e, &[]).expect("submit");
+    assert_eq!(d.wait_blocking(token, None), Ok(()));
+    assert_eq!(d.download_blocking(&dst, 0, 64), Ok(vec![5; 64]));
+    let mut cleared = vec![0; 32];
+    cleared.resize(64, 5);
+    assert_eq!(d.download_blocking(&src, 0, 64), Ok(cleared));
+
+    let returned = || d.returned_buffers.load(Ordering::SeqCst);
+    let (before, pooled) = (returned(), d.lock().pool.entries);
+    d.destroy(src);
+    d.destroy(dst);
+    // 解放は印の完了の後。同期してから回収の点を通す。
+    d.stream.synchronize().expect("synchronize");
+    d.release_cached_memory().expect("release");
+    assert_eq!(d.pending_release_count(), Some(0));
+    assert_eq!(returned() - before, 2);
+    assert_eq!(d.lock().pool.entries, 0);
+    assert_eq!(pooled, 0);
+    d.destroy(device_only);
+}
+
+// TASK-1816 のポインタ。
 /// カーネルが `Unified` のバッファを読み書きした値を CPU の参照と照らす。2 回目の投入では、完了を待たずに 2 本を `free` し、
 /// その後にも投入が未完了に見えたときだけ、まだ手放していないことを照らす。未完了の間に `free` できたかは決まらないので、
 /// 見えた状態を出力して記録に残す。
