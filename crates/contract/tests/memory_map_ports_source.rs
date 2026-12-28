@@ -96,6 +96,10 @@ fn metal_checks_the_mapping_on_every_path_that_touches_a_buffer() {
         ),
         (
             "fn check_recording_unmapped<",
+            "self.check_unmapped_in(&self.lock_buffers(), handles)",
+        ),
+        (
+            "fn check_unmapped_in<",
             "self.maps.check_not_mapped(entry.slot)?;",
         ),
         ("fn release_buffer(", "self.maps.discard(entry.slot)"),
@@ -112,11 +116,22 @@ fn metal_checks_the_mapping_on_every_path_that_touches_a_buffer() {
         );
     }
     assert!(squeeze(src).contains("self.finish_reads();self.keep_lent_memory();"));
-    // 記録の 6 つの入口（compute の dispatch、コピー、クリア、描画先からの写し、問合せの解決、描画）。
+    // 記録の 5 つの入口（コピー、クリア、描画先からの写し、問合せの解決、描画）。
     assert_eq!(
         squeeze(src)
             .matches("self.check_recording_unmapped(")
             .count(),
-        6
+        5
     );
+    // compute の dispatch は、引数を照らす錠の中で全部の束縛とグループの数のバッファを照らし、記録を積む前に返す。
+    let dispatch = squeeze(body(src, "fn record_dispatch("));
+    let checked = squeeze(
+        "self.check_unmapped_in(&buffers, bindings.iter().map(|binding| binding.buffer).chain(size.buffer()),)",
+    );
+    let at = |part: &str| dispatch.find(part).unwrap_or_else(|| panic!("no {part}"));
+    assert_eq!(dispatch.matches("self.lock_buffers()").count(), 1);
+    assert!(at("letunmapped={") < at(&checked));
+    assert!(at(&checked) < at("PENDING_READ"));
+    assert!(at("PENDING_READ") < at("unmapped?;"));
+    assert!(at("unmapped?;") < at("self.open.record("));
 }
