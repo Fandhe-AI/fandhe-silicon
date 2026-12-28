@@ -67,13 +67,10 @@ impl GlDevice {
 
     /// 記録先の命令を渡した順に実行し、投入の印を返す。記録先は、失敗しても消費する。
     ///
-    /// - 命令を送る前の拒否は、番号を使わず、どのバッファも使用中にしない。順に、`after` の印の持ち主（`DeviceMismatch`・
-    ///   `DeviceLost`）、空の列（`InvalidArgument`）、空でない `wait`（`Unsupported`）、記録中でない記録先（`InvalidArgument`）、
-    ///   順番（`Timeout`）、解放された物を使う命令（`InvalidArgument`）。
-    /// - 送った後は、fence の保守・signal・`glFlush` の順に呼び、エラーを読み切る。
-    /// - sync を作れなければ、理由によらずロストへ移して `DeviceLost`。続けられないエラーを読んだときも同じ。
-    ///   どちらも、使った物は使用中のまま残す。
-    /// - ほかのエラーは、前から取っておいた分も合わせて、この投入の失敗として控える。印は返す。
+    /// - 前提: `after` はこの device のいまの世代の印で、`wait` は空。
+    /// - エラー: 命令を送る前の拒否は、番号を使わず、どのバッファも使用中にしない。
+    /// - ロスト: sync を作れないか、続けられないエラーを読めば `DeviceLost`。使った物は使用中のまま残す。
+    /// - ほかのエラーは、印を返してその投入の失敗として控える（順と詳細は `docs/gl-submit.md`）。
     pub(super) fn submit_recorded(
         &self,
         commands: Vec<CommandEncoder>,
@@ -264,6 +261,12 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+    use fandhe_silicon_core::sampler::{SamplerDescriptor, check_sampler_descriptor};
+    use fandhe_silicon_core::texture::{
+        TextureDescriptor, TextureDimension, TextureExtent, TextureUsage,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
 
     use super::super::super::checks::{Row, assert_calls};
     use super::super::super::context::MarkSource;
@@ -643,9 +646,29 @@ mod tests {
     #[test]
     fn a_signaled_sync_is_not_trusted_when_the_context_is_lost() {
         type Check = fn(&GlDevice, SubmitToken) -> bool;
-        let checks: [Check; 2] = [
+        let checks: [Check; 5] = [
             |device, token| device.submission_state(token) == CompletionStateEx::Lost,
             |device, _| device.allocate(4, BufferUsage::STORAGE).err() == Some(lost(device)),
+            |device, _| {
+                let size = TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                };
+                let format = TextureFormat::Rgba8Unorm;
+                let usage = TextureUsage::TEXTURE_BINDING;
+                let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
+                device.create_texture(&desc).err() == Some(lost(device))
+            },
+            |device, _| {
+                let desc = SamplerDescriptor::default();
+                let resolved = check_sampler_descriptor(&desc, device, |_| CapabilityLevel::S1);
+                device.create_sampler(&resolved.unwrap()).err() == Some(lost(device))
+            },
+            |device, _| {
+                let desc = QuerySetDescriptor::new(QueryType::Occlusion, 2);
+                device.create_query_set(&desc).err() == Some(lost(device))
+            },
         ];
         for check in checks {
             let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
