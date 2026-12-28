@@ -210,7 +210,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
 | `docs/shader-log-capability.md` | シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値（TASK-1569）の所在・値・失敗のログの観察・試験・確かめ方 |
 | `docs/contract-limits-table.md` | 能力の問合せの上限の表（TASK-157）の所在と、本リポの現状の事実・現状の形・対応するテスト・確かめ方・完了の条件の確かめ・今の値の補い（base 48025c6） |
-| `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1417dc5）・今の値の補い（base 1dcd7241） |
+| `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・分けた頁の索引 |
+| `docs/capability-query-rules-supplements.md` | 能力の問合せの共通の規則の今の値の補い（base 48025c6・3e32680・1417dc5・1dcd7241）（TASK-273） |
 | `docs/device-custom-ports.md` | 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・instance と adapter を具体型へ戻す口（追加の 1/3）・instance と adapter の 4 つの鍵と Metal の返し（追加の 2/3） |
 | `docs/render-custom-ports.md` | 描画パイプラインと描画パスを利用者の具体型へ戻す行の能力の問合せ（TASK-867）の所在と動き・鍵と値と共通の検査と試験用の device の返し（1/4）・Metal の返しと device に触れない試験（2/4）・Metal の device の要る試験（3/4）・公開の口だけから呼ぶ契約テスト（3/4）・完了の条件の確かめ（4/4） |
 | `docs/binding-custom-ports.md` | 束縛の組・束縛の組の配置・パイプラインの配置を利用者の具体型へ戻す行の能力の問合せ（TASK-430）の所在・鍵と値と共通の検査・背後実装ごとの返しと試験 |
