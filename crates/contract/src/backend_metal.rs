@@ -32090,7 +32090,8 @@ mod imp {
 
         /// 置き場を指定して確保する。扱う置き場は `CpuVisible` と、統合メモリの device の `Unified` で、どちらも shared の storage。
         ///
-        /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）。
+        /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）・
+        /// 予算（`with_within_budget(true)` を指定したときだけ）。
         /// 拒否は、解放の保留の回収・再利用の一覧・Metal の確保より前に返す。
         fn allocate_placed(
             &self,

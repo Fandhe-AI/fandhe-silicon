@@ -9,8 +9,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 物 | 場所 |
 | -- | ---- |
 | 型と関数 | `crates/core/src/memory/usage_report.rs`（feature の条件なし。`unsafe` なし） |
-| 公開のパス | `fandhe_silicon_core::memory::{MemoryReport, HeapReport, HeapKinds, HeldMemory, MemoryValue, MemoryEvents, MemoryEvent, MemoryEventKind, check_memory_limit}` |
-| 試験 | `crates/core/tests/memory_usage_report.rs`（4 本）と doctest |
+| 公開のパス | `fandhe_silicon_core::memory::{MemoryReport, HeapReport, HeapKinds, HeldMemory, MemoryValue, MemoryEvents, MemoryEvent, MemoryEventKind, check_memory_limit, check_memory_budget}` |
+| 試験 | `crates/core/tests/memory_usage_report.rs`（6 本）と doctest |
 
 報告の値は、別の量を別の欄で持つ。
 
