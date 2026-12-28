@@ -127,8 +127,8 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 48,
-            func: 44,
+            block: 50,
+            func: 46,
             ..UnsafeCounts::ZERO
         },
     },

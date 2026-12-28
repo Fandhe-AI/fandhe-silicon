@@ -61,7 +61,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## ほかの背後実装
 
-Vulkan・CUDA・GL は上書きせず、既定の本体のまま。
+GL の device は上書きする（[gl-submit](gl-submit.md) の「記録先の名前」）。Vulkan・CUDA は上書きせず、既定の本体のまま。
 
 ## 捕捉
 

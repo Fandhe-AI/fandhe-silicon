@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
@@ -76,16 +77,54 @@ impl Command {
     }
 }
 
-/// device の記録中の表。記録先の識別子ごとに、命令の列を持つ。
+/// device の記録中の表。記録先の識別子ごとに、命令の列と、GL へ送る名前を持つ。
 ///
 /// `CommandEncoder` が落ちると、共通の crate が `close` を呼んで、その記録を消す。
 #[derive(Default)]
-pub(super) struct OpenEncoders(Mutex<BTreeMap<u64, Vec<Command>>>);
+pub(super) struct OpenEncoders(
+    Mutex<BTreeMap<u64, Vec<Command>>>,
+    /// 名前を持つ記録先だけが載る。錠は、命令の列、名前の順に取る。
+    Mutex<BTreeMap<u64, CString>>,
+);
 
 impl OpenEncoders {
     /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
     fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<Command>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 名前の表の錠を取る。扱いは `lock` と同じ。
+    fn lock_labels(&self) -> MutexGuard<'_, BTreeMap<u64, CString>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `id` の記録先の名前を `label` に置き換える。`None` は名前なし。`label` は、記録先を照らした後にだけ呼ぶ。
+    ///
+    /// 識別子はプロセス全体で重ならないので、0 でなくこの表に無い記録先は別の device のもの（`DeviceMismatch`）。
+    /// 0 は `InvalidArgument`。`label` の失敗はそのまま返し、前の名前を変えない。
+    pub(super) fn set_label(
+        &self,
+        id: u64,
+        label: impl FnOnce() -> Result<Option<CString>, ContractError>,
+    ) -> Result<(), ContractError> {
+        let open = self.lock();
+        if id == 0 {
+            return Err(not_open());
+        }
+        if !open.contains_key(&id) {
+            return Err(ContractError::DeviceMismatch);
+        }
+        match label()? {
+            Some(label) => self.lock_labels().insert(id, label),
+            None => self.lock_labels().remove(&id),
+        };
+        Ok(())
+    }
+
+    /// `ids` の記録先の名前を、渡した順に外して返す。
+    pub(super) fn take_labels(&self, ids: &[u64]) -> Vec<Option<CString>> {
+        let mut labels = self.lock_labels();
+        ids.iter().map(|id| labels.remove(id)).collect()
     }
 
     /// `id` の記録を空の列で始める。`id` は `__backend_next_encoder_id` が払い出した値。
@@ -148,9 +187,11 @@ impl OpenEncoders {
 }
 
 impl __BackendSharedEncoderCloser for OpenEncoders {
-    /// `id` の記録を消す。記録中でなければ何もしない。
+    /// `id` の記録と名前を消す。記録中でなければ何もしない。
     fn close(&self, id: u64) {
-        self.lock().remove(&id);
+        let mut open = self.lock();
+        open.remove(&id);
+        self.lock_labels().remove(&id);
     }
 }
 

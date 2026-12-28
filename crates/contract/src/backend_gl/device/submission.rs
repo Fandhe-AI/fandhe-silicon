@@ -125,6 +125,7 @@ impl GlDevice {
         }
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
         let recordings = self.encoders.finish(&ids)?;
+        let labels = self.encoders.take_labels(&ids);
         // 始めたままにすると、同じ context の後の投入の描画まで数え、次の問合せを始められない。
         if recordings
             .iter()
@@ -137,10 +138,18 @@ impl GlDevice {
 
         let gl = self.enter()?;
         let number = self.start_submission(&recordings)?;
-        for recording in &recordings {
+        for (recording, label) in recordings.iter().zip(&labels) {
             self.restore_state(&gl);
+            let label = label.as_deref();
+            let grouped = match label {
+                Some(label) => self.begin_group(OP, &gl, label)?,
+                None => false,
+            };
             for command in recording {
                 self.run(&gl, command);
+            }
+            if grouped {
+                gl.pop_debug_group();
             }
         }
 
@@ -414,6 +423,7 @@ impl GlDevice {
 
 #[cfg(test)]
 mod tests {
+    use fandhe_silicon_core::debug_capability_key::CAPTURE_REGION;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
     use fandhe_silicon_core::sampler::{
@@ -430,7 +440,7 @@ mod tests {
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
     };
-    use super::super::super::values::SAMPLE;
+    use super::super::super::values::{GlValues, SAMPLE};
     use super::*;
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
@@ -481,13 +491,22 @@ mod tests {
             simulation: Simulation,
             errors: &[u64],
         ) -> (Self, GlDevice, [BufferHandle; 2]) {
+            Self::open_valued(SAMPLE.gl, limit, simulation, errors)
+        }
+
+        /// `open_within` の、模擬が返す GL の値を選ぶもの。
+        fn open_valued(
+            values: GlValues,
+            limit: Duration,
+            simulation: Simulation,
+            errors: &[u64],
+        ) -> (Self, GlDevice, [BufferHandle; 2]) {
             let simulation = simulation
                 .answering(Call::Gl(GlCall::GenVertexArrays), &[11, 11])
                 .answering(Call::Gl(GlCall::GenBuffers), &[22, 61, 62, 22])
                 .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44, 33, 44])
                 .answering(FENCE_SYNC, &[81, 82, 83])
                 .answering(GET_ERROR, &[&[0; 7], errors].concat());
-            let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
@@ -501,12 +520,16 @@ mod tests {
 
         /// 同じ context に device を開く。
         fn another(&self) -> GlDevice {
+            self.another_named(Labels::new(DebugChoice::Skip, InstanceFlags::empty()))
+        }
+
+        /// 名前の扱いを選んで、同じ context に device を開く。
+        fn another_named(&self, labels: Labels) -> GlDevice {
             let request = DeviceRequest {
                 backend: BACKEND,
                 profile: Profile::ComputeOnly,
                 ownership: DeviceOwnership::ProductIndependent,
             };
-            let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
             let part = Arc::clone(&self.part);
             let context = ContextVersion::Es((3, 0));
             GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
@@ -1307,5 +1330,246 @@ mod tests {
             assert_eq!(device.wait_submission(token, None), Err(lost(&device)));
         });
         assert_calls(&calls, &[]);
+    }
+
+    const PUSH: Call = Call::Gl(GlCall::PushDebugGroup);
+    const POP: Row<'_> = Row::passes(Call::Gl(GlCall::PopDebugGroup), "");
+    const POP_CALL: Call = Call::Gl(GlCall::PopDebugGroup);
+    const GET_INTEGER: Call = Call::Gl(GlCall::GetIntegerv);
+    const MESSAGE_LIMIT: Row<'_> = Row::passes(GET_INTEGER, "0x9143");
+    const DEPTH: Row<'_> = Row::passes(GET_INTEGER, "0x826D");
+    const DEPTH_LIMIT: Row<'_> = Row::passes(GET_INTEGER, "0x826C");
+
+    /// 名前の上限 8 バイト・いまの深さ `depth`・深さの上限 4 を返し、debug の関数を使う device。
+    fn open_named(depth: i32) -> (Fixture, GlDevice, [BufferHandle; 2]) {
+        open_reading(depth, &[0; 8])
+    }
+
+    /// `open_named` で、開いた後に読む値を `errors` にする。
+    fn open_reading(depth: i32, errors: &[u64]) -> (Fixture, GlDevice, [BufferHandle; 2]) {
+        let integers = vec![
+            (IntegerName::MAX_DEBUG_MESSAGE_LENGTH, 8),
+            (IntegerName::DEBUG_GROUP_STACK_DEPTH, depth),
+            (IntegerName::MAX_DEBUG_GROUP_STACK_DEPTH, 4),
+        ];
+        let values = GlValues {
+            integers: integers.leak(),
+            ..SAMPLE.gl
+        };
+        let limit = Duration::from_millis(20);
+        // 2 回目の投入の保守が、1 回目の sync の状態を読む。
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING]);
+        let (fixture, mut device, buffers) =
+            Fixture::open_valued(values, limit, simulation, errors);
+        device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+        (fixture, device, buffers)
+    }
+
+    /// `label` を名前にした記録先。
+    fn named(device: &GlDevice, buffers: &[&BufferHandle], label: &str) -> CommandEncoder {
+        let mut encoder = recorded(device, buffers);
+        device.set_encoder_label(&mut encoder, label).unwrap();
+        encoder
+    }
+
+    // GL-307
+    #[test]
+    fn a_labelled_recording_runs_inside_a_debug_group_of_its_name() {
+        let (fixture, device, [first, second]) = open_named(1);
+        let mut relabelled = named(&device, &[&first], "old");
+        // 最後に付けた名前が残り、空の名前も名前にする。
+        device.set_encoder_label(&mut relabelled, "new").unwrap();
+        let encoders = vec![
+            relabelled,
+            recorded(&device, &[&second]),
+            named(&device, &[], ""),
+        ];
+        let (result, calls) = fixture.during(|| device.submit_recorded(encoders, &[], &[]));
+        result.unwrap();
+        let push = Row::passes(PUSH, "0x824A \"new\"");
+        let empty = Row::passes(PUSH, "0x824A \"\"");
+        assert_calls(
+            &calls,
+            &[
+                MARK,
+                RESTORE,
+                MESSAGE_LIMIT,
+                DEPTH,
+                DEPTH_LIMIT,
+                READ_ERROR,
+                push,
+                READ_ERROR,
+                BIND_61,
+                POP,
+                RESTORE,
+                BIND_62,
+                RESTORE,
+                MESSAGE_LIMIT,
+                DEPTH,
+                DEPTH_LIMIT,
+                READ_ERROR,
+                empty,
+                READ_ERROR,
+                POP,
+                SYNC,
+                FLUSH,
+                READ_ERROR,
+            ],
+        );
+        assert_eq!(device.internal_counters().naming_failures(), 0);
+    }
+
+    // GL-71
+    #[test]
+    fn a_group_over_a_limit_is_counted_and_neither_started_nor_ended() {
+        // 名前は 8 バイト未満、送る前の深さは上限の 4 未満まで。
+        for (depth, label, started) in [
+            (3, "1234567", true),
+            (3, "12345678", false),
+            (4, "a", false),
+            (i32::MAX, "a", false),
+        ] {
+            let (fixture, device, [first, _]) = open_named(depth);
+            let encoder = named(&device, &[&first], label);
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            result.unwrap();
+            let count = |call| calls.iter().filter(|logged| logged.call == call).count();
+            assert_eq!(count(PUSH), usize::from(started), "{depth} {label}");
+            assert_eq!(count(POP_CALL), usize::from(started), "{depth} {label}");
+            assert_eq!(count(Call::Gl(GlCall::BindBuffer)), 1);
+            let failures = device.internal_counters().naming_failures();
+            assert_eq!(failures, u64::from(!started), "{depth} {label}");
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn a_group_that_gl_refuses_is_counted_and_not_ended() {
+        const GL_STACK_OVERFLOW: u64 = 0x0503;
+        const GL_INVALID_ENUM: u64 = 0x0500;
+        // 送る前のエラー・送った後のエラー・投入の後のエラーの順。
+        for (errors, failed) in [
+            (&[0, GL_STACK_OVERFLOW, 0, 0][..], false),
+            (&[GL_INVALID_ENUM, 0, GL_STACK_OVERFLOW, 0, 0][..], true),
+        ] {
+            let (fixture, device, [first, _]) = open_reading(1, errors);
+            let encoder = named(&device, &[&first], "a");
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            let token = result.unwrap();
+            assert!(
+                calls.iter().all(|logged| logged.call != POP_CALL),
+                "{calls:?}"
+            );
+            assert_eq!(device.internal_counters().naming_failures(), 1);
+            // 名前のエラーは投入の失敗にしない。前の命令のエラーは、この投入の失敗にする。
+            let kept = device
+                .lock_submissions()
+                .failed
+                .get(&token.sequence)
+                .cloned();
+            let expected = failed.then(|| "GL_INVALID_ENUM".to_owned());
+            assert_eq!(kept, expected);
+            let unused = fixture.source.simulation.unused_answers();
+            assert!(
+                unused.iter().all(|(call, _)| *call != GET_ERROR),
+                "{unused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fatal_error_from_the_group_call_loses_the_device() {
+        let (fixture, device, [first, _]) = open_reading(1, &[0, u64::from(GL_CONTEXT_LOST), 0]);
+        let encoder = named(&device, &[&first], "a");
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        assert_eq!(result.err(), Some(lost(&device)));
+        let after = [POP_CALL, Call::Gl(GlCall::BindBuffer), FENCE_SYNC];
+        assert!(
+            calls.iter().all(|logged| !after.contains(&logged.call)),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_sent_is_accepted_and_makes_no_group() {
+        let (fixture, mut device, [first, _]) = open_named(1);
+        for labels in [
+            Labels::new(DebugChoice::Skip, InstanceFlags::empty()),
+            Labels::new(DebugChoice::Use, InstanceFlags::DISCARD_HAL_LABELS),
+        ] {
+            let mut encoder = recorded(&device, &[&first]);
+            // 前に付けた名前は、送らない名前に置き換わる。
+            device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+            device.set_encoder_label(&mut encoder, "old").unwrap();
+            device.labels = labels;
+            device.set_encoder_label(&mut encoder, "new").unwrap();
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            result.unwrap();
+            assert!(calls.iter().all(|logged| logged.call != PUSH), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_is_checked_after_the_loss_and_the_encoder() {
+        let (fixture, device, [first, _]) = open_named(1);
+        let other = fixture.another();
+        let mut own = named(&device, &[&first], "kept");
+        let mut foreign = other.create_encoder();
+        let mut unnumbered = CommandEncoder::__backend_new(0, None);
+        let ((), calls) = fixture.during(|| {
+            let set = |encoder: &mut CommandEncoder, label| device.set_encoder_label(encoder, label);
+            assert_eq!(
+                set(&mut foreign, "a\0b"),
+                Err(ContractError::DeviceMismatch)
+            );
+            let zero = set(&mut unnumbered, "a\0b");
+            assert!(
+                matches!(&zero, Err(ContractError::InvalidArgument(text)) if text.contains("not open")),
+                "{zero:?}"
+            );
+            let nul = set(&mut own, "a\0b");
+            assert!(
+                matches!(&nul, Err(ContractError::InvalidArgument(text)) if text.contains("NUL")),
+                "{nul:?}"
+            );
+        });
+        assert_calls(&calls, &[]);
+        // 断った名前は、前の名前を変えない。
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![own], &[], &[]));
+        result.unwrap();
+        let kept = Row::passes(PUSH, "0x824A \"kept\"");
+        assert_calls(&calls[6..7], &[kept]);
+        let lost = device.lose();
+        assert_eq!(device.set_encoder_label(&mut foreign, "a"), Err(lost));
+    }
+
+    #[test]
+    fn a_dropped_recording_leaves_no_name() {
+        let (_fixture, device, _) = open_named(1);
+        let encoder = named(&device, &[], "a");
+        let id = encoder.__backend_id();
+        drop(encoder);
+        assert_eq!(device.encoders.take_labels(&[id]), [None]);
+    }
+
+    #[test]
+    fn label_delivery_needs_the_debug_functions_and_ignores_the_discard_flag() {
+        let (empty, discard) = (InstanceFlags::empty(), InstanceFlags::DISCARD_HAL_LABELS);
+        for (choice, flags, expected) in [
+            (DebugChoice::Use, empty, CUSTOM_PORT_AVAILABLE),
+            (DebugChoice::Use, discard, CUSTOM_PORT_AVAILABLE),
+            (DebugChoice::Skip, empty, NOT_SUPPORTED),
+        ] {
+            let (fixture, first, _) = open_named(1);
+            assert_eq!(first.query_ex(LABEL_DELIVERY), NOT_SUPPORTED);
+            drop(first);
+            let device = fixture.another_named(Labels::new(choice, flags));
+            assert_eq!(device.query_ex(LABEL_DELIVERY), expected, "{choice:?}");
+            assert_eq!(device.query(LABEL_DELIVERY), expected.level);
+            assert_eq!(device.query_ex(CAPTURE_REGION), NOT_SUPPORTED);
+        }
     }
 }

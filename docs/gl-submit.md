@@ -32,6 +32,21 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 投入の後に読んだエラーが `GL_OUT_OF_MEMORY`・`GL_CONTEXT_LOST`・16 回読んでも無くならないものなら `DeviceLost` | `a_fatal_error_after_a_submission_loses_the_device` |
 | ほかのエラーでは印を返し、その投入の状態は、完了の後に `RuntimeError` になる。前に context へ取っておいたエラーも、その投入の分にする。ほかの投入の状態は変わらない | `another_error_fails_only_the_token_of_its_submission` |
 
+## 記録先の名前
+
+`CommandQueue::set_encoder_label` と鍵 `cap:LABEL_DELIVERY`（[debug-labels](debug-labels.md)）の GL の側。名前は記録先の表（`encoder.rs` の `OpenEncoders`）が持ち、投入で debug の組の名前にする。公開の `submit` は `Unsupported` のままなので、公開の操作だけでは名前は GL に届かない。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 最後に付けた名前が残る。名前のある記録先の命令を、`glPushDebugGroup` と `glPopDebugGroup` で囲む。空の名前も名前にする。名前の無い記録先は囲まない | `a_labelled_recording_runs_inside_a_debug_group_of_its_name` |
+| 照らす順は、ロスト（`DeviceLost`）、記録先（識別子が 0 なら `InvalidArgument`、別の device のものは `DeviceMismatch`）、途中の NUL（`InvalidArgument`）。断った名前は前の名前を変えず、GL を呼ばない | `a_label_is_checked_after_the_loss_and_the_encoder` |
+| debug の関数を使わない device と `DISCARD_HAL_LABELS` の device でも `Ok` を返し、組を作らない | `a_name_that_is_not_sent_is_accepted_and_makes_no_group` |
+| `GL_MAX_DEBUG_MESSAGE_LENGTH` 以上のバイト数の名前と、いまの深さが `GL_MAX_DEBUG_GROUP_STACK_DEPTH` 以上の組は、始めも終えもせず、命名の失敗の数に 1 足す。投入は続ける | `a_group_over_a_limit_is_counted_and_neither_started_nor_ended` |
+| GL が `glPushDebugGroup` を断れば、終えず、命名の失敗の数に 1 足す。このエラーは投入の失敗にしない。送る前に溜まっていたエラーは、この投入の失敗にする | `a_group_that_gl_refuses_is_counted_and_not_ended` |
+| `glPushDebugGroup` の後に続けられないエラーを読めば `DeviceLost` で、残りの命令は送らない | `a_fatal_error_from_the_group_call_loses_the_device` |
+| 記録先を投入せずに捨てると、名前も消える | `a_dropped_recording_leaves_no_name` |
+| `cap:LABEL_DELIVERY` は、debug の関数を使うと選び、組の 2 つの関数があるときに対応。`DISCARD_HAL_LABELS` では変わらない | `label_delivery_needs_the_debug_functions_and_ignores_the_discard_flag` |
+
 ## 完了の確かめ
 
 投入の完了は、sync の状態と `glGetError` を、context の順番を放さずに続けて読んで確かめる。失われた context は、sync の状態に完了と答えるため。

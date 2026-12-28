@@ -82,15 +82,23 @@ pub(super) fn offered(gl: &Current<'_>, context: ContextVersion) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Labels {
     send: bool,
+    used: bool,
 }
 
 impl Labels {
     /// debug の関数を使い、`DISCARD_HAL_LABELS` が立っていないときだけ送る。
     pub(super) fn new(debug: DebugChoice, flags: InstanceFlags) -> Self {
         let discard = flags.contains(InstanceFlags::DISCARD_HAL_LABELS);
+        let used = debug == DebugChoice::Use;
         Self {
-            send: debug == DebugChoice::Use && !discard,
+            send: used && !discard,
+            used,
         }
+    }
+
+    /// debug の関数を使うか。名前を捨てる旗では変わらない。
+    pub(super) fn functions_used(self) -> bool {
+        self.used
     }
 
     /// GL へ送る NUL 終端の写しを返す。送らないときは、写しを作らずに `None`。
@@ -137,8 +145,14 @@ mod tests {
     // GL-71
     #[test]
     fn a_nul_byte_is_rejected_whether_or_not_the_label_is_sent() {
-        let sent = Labels { send: true };
-        let kept = Labels { send: false };
+        let sent = Labels {
+            send: true,
+            used: true,
+        };
+        let kept = Labels {
+            send: false,
+            used: false,
+        };
         for (label, position) in [("\0abc", 0), ("secret\0abc", 6), ("名\0", 3), ("\0\0", 0)] {
             let error = sent.prepare(label).unwrap_err();
             assert_eq!(kept.prepare(label), Err(error.clone()), "{label:?}");
