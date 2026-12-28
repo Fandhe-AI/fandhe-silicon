@@ -36725,21 +36725,27 @@ mod wgsl_compute_device_tests {
     use super::wgsl_input_device_tests::state_of;
     use super::*;
     use crate::wgsl_compute_cases::cases::{
-        Case, builtin_values, elementwise, matrix_product, top_k,
+        Case, builtin_values, elementwise, matrix_product, outside, outside_one_thread_at_a_time,
+        top_k,
     };
     use crate::wgsl_compute_cases::{
-        BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS,
-        STAGES, TOP_K,
+        BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, REACH, REJECTED_STAGES,
+        SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
-
-    /// 前後に置く語。
-    const MARK: u32 = 0x4b4b_4b4b;
 
     fn device() -> CudaDevice {
         let mut d = dispatch_device();
         d.wgsl_translator = Some(translate_to_cuda_c);
         d
+    }
+
+    /// 範囲の検査なしの出力。束縛した範囲の外の添字は、範囲の中へ寄せる。
+    #[cfg(test)]
+    fn translate_without_checks(
+        validated: &ValidatedCompute,
+    ) -> Result<(String, String), &'static str> {
+        fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, false)
     }
 
     fn input(computation: &Computation) -> PipelineInput<'_> {
@@ -36766,11 +36772,27 @@ mod wgsl_compute_device_tests {
         buffers: &[BufferHandle],
         padding: usize,
     ) {
-        let count = u32::try_from(buffers.len()).expect("count");
+        record_with(d, encoder, &pipeline_of(d, case), case, buffers, padding);
+    }
+
+    /// `case` のソースのパイプラインを作る。
+    fn pipeline_of(d: &CudaDevice, case: &Case) -> PipelineHandle {
+        let count = u32::try_from(case.buffers.len()).expect("count");
         let layout = BindingLayout::new((0..count).collect());
-        let pipeline = d
-            .create_pipeline(input(case.computation), &layout)
-            .expect("pipeline");
+        d.create_pipeline(input(case.computation), &layout)
+            .expect("pipeline")
+    }
+
+    /// `record` と同じ記録を、作ってある `pipeline` で行う。
+    fn record_with(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        case: &Case,
+        buffers: &[BufferHandle],
+        padding: usize,
+    ) {
+        let count = u32::try_from(buffers.len()).expect("count");
         let offset = u64::try_from(padding).expect("padding") * 4;
         let bindings: Vec<_> = (0..count)
             .zip(buffers)
@@ -36778,7 +36800,7 @@ mod wgsl_compute_device_tests {
             .collect();
         d.dispatch_ex(
             encoder,
-            &pipeline,
+            pipeline,
             &bindings,
             &[],
             case.groups,
@@ -36788,9 +36810,19 @@ mod wgsl_compute_device_tests {
         .expect("dispatch_ex");
     }
 
-    /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外し、中身を `case` と照らす。
+    /// 前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外した中身を、`case` と照らす。
     fn check(d: &CudaDevice, case: &Case, buffers: &[BufferHandle], front: usize, back: usize) {
-        let after: Vec<_> = buffers
+        assert_eq!(case.check(&inner_words(d, buffers, front, back)), Ok(()));
+    }
+
+    /// バッファを読み、前の `front` 語と後ろの `back` 語の印が変わっていないことを確かめて外す。
+    fn inner_words(
+        d: &CudaDevice,
+        buffers: &[BufferHandle],
+        front: usize,
+        back: usize,
+    ) -> Vec<Vec<u32>> {
+        buffers
             .iter()
             .map(|buffer| {
                 let all = read_words(d, buffer);
@@ -36799,8 +36831,7 @@ mod wgsl_compute_device_tests {
                 assert!(front.iter().chain(back).all(|word| *word == MARK));
                 inner.to_vec()
             })
-            .collect();
-        assert_eq!(case.check(&after), Ok(()));
+            .collect()
     }
 
     fn run(d: &CudaDevice, case: &Case, padding: usize) {
@@ -36899,6 +36930,67 @@ mod wgsl_compute_device_tests {
     #[ignore = "requires a CUDA device"]
     fn the_builtin_values_describe_the_dispatch() {
         within(|| run(&device(), &builtin_values(), 0));
+    }
+
+    /// 束縛した範囲の外の読みは 0 で、書きは捨てられ、束縛の前と、束縛しないバッファは変わらない。
+    ///
+    /// 束縛しないバッファは、束縛するバッファの間に確保する。隣り合う番地になるとは限らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
+        run_outside(translate_to_cuda_c, outside(), |case, after| {
+            case.check(after)
+        });
+    }
+
+    /// 範囲の検査なしでも、束縛した範囲の外の読み書きは、束縛の前と、束縛しないバッファに届かない。範囲の中の値は問わない。
+    ///
+    /// 寄せた添字の書きがスレッドの間で重ならないように、1 回の投入は 1 スレッドで、完了を待ってから次を流す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn accesses_without_checks_stay_inside_the_bound_ranges() {
+        run_outside(
+            translate_without_checks,
+            outside_one_thread_at_a_time(),
+            |case, after| case.check_contained(after),
+        );
+    }
+
+    /// `cases` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
+    fn run_outside(
+        translator: WgslToCudaC,
+        cases: impl IntoIterator<Item = Case> + Send + 'static,
+        compare: impl Fn(&Case, &[Vec<u32>]) -> Result<(), String> + Send + 'static,
+    ) {
+        within(move || {
+            let mut d = device();
+            d.wgsl_translator = Some(translator);
+            let beside = || words(&d, &[MARK; REACH]);
+            // 同じソースが続く間は 1 つのパイプラインを使う。投入ごとにコンパイルすると、試験の上限の時間に届き得る。
+            let mut made: Option<(&str, PipelineHandle)> = None;
+            for case in cases {
+                let source = case.computation.source;
+                let pipeline = match made.take() {
+                    Some((of, pipeline)) if of == source => pipeline,
+                    _ => pipeline_of(&d, &case),
+                };
+                let mut others = vec![beside()];
+                let mut buffers = Vec::new();
+                for inner in &case.buffers {
+                    buffers.push(words(&d, &[&[MARK; REACH], &inner[..]].concat()));
+                    others.push(beside());
+                }
+                let mut encoder = d.create_encoder();
+                record_with(&d, &mut encoder, &pipeline, &case, &buffers, REACH);
+                d.submit(encoder, &[]).expect("submit");
+                made = Some((source, pipeline));
+                for other in &others {
+                    assert_eq!(read_words(&d, other), [MARK; REACH]);
+                }
+                let after = inner_words(&d, &buffers, REACH, 0);
+                assert_eq!(compare(&case, &after), Ok(()));
+            }
+        });
     }
 
     /// 無い入口点は `ArtifactRejected`、描画の段の入口点は `Unsupported` で、呼び出しの回数と表が変わらない。
