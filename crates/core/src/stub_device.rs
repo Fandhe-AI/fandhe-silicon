@@ -518,7 +518,7 @@ fn copy_range(data: &[u8], offset: u64, len: u64) -> Result<Vec<u8>, ContractErr
 /// `value` を `len` 個並べた列。確保できなければ `AllocationFailed`。
 fn filled<T: Copy>(len: u64, value: T) -> Result<Vec<T>, ContractError> {
     let failed = || ContractError::AllocationFailed {
-        requested_bytes: len,
+        requested_bytes: len.saturating_mul(size_of::<T>() as u64),
     };
     let len = usize::try_from(len).map_err(|_| failed())?;
     let mut out = Vec::new();
@@ -3170,6 +3170,11 @@ mod tests {
             requested_bytes: u64::MAX,
         });
         assert_eq!(filled(u64::MAX, 0u8), failed);
+        let len = u64::MAX / 4;
+        let failed = Err(ContractError::AllocationFailed {
+            requested_bytes: len * 4,
+        });
+        assert_eq!(filled(len, 0u32), failed);
         assert_eq!(filled(3, 7u8), Ok(vec![7; 3]));
     }
 
