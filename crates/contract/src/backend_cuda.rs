@@ -1970,7 +1970,7 @@ impl Eq for AcceptedInput<'_> {}
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
 /// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
-/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
+/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx`・`Wgsl` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
 ) -> Result<AcceptedInput<'a>, ContractError> {
