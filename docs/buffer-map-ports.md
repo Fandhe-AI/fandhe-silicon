@@ -50,12 +50,25 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | 貸し出し中の `free`・`destroy` | 受けて、表から外す。後から落としたビューは何も変えない。`pending_release_count` は `None` のまま |
 | 能力の問合せ | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` は、プロファイルによらず `S2`・理由なし・根拠なし |
 
+## `STRICT_WEBGPU_COMPLIANCE` を持たせた device
+
+旗は 4 つの操作を拒まない。確保の `allocate` と `allocate_transient` は、WebGPU が認めない用途の併用を、中の device を呼ばずに `Unsupported`（`op` は呼んだ操作の名前）で拒む。旗が無ければ、併用を制限しない。
+
+| 用途 | 併用できる用途 |
+| ---- | -------------- |
+| `MAP_READ` | `UPLOAD` だけ |
+| `MAP_WRITE` | `DOWNLOAD` だけ |
+
+判定は `crates/core/src/scoped_device/gate.rs`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せは旗の下で `Unsupported` になるが、上の表の用途のバッファは対応付けの操作に渡せる。
+
 ## 試験
 
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `crates/core/tests/memory_map_ports.rs` | 包む 2 つの型で、引数・返しの値・ビューの中身・失敗の値が変わらない |
 | `crates/core/tests/stub_device_map.rs` | 上の節の動きと、4 つの操作の拒む条件と順 |
+| `crates/core/tests/scoped_device_strict.rs` の `strict_accepts_only_the_four_mapping_usages_webgpu_has` | 対応付けの用途を含む用途の組の全部で、旗の下で通るのが 4 組だけであることと、旗が無ければ全部通ること |
+| `crates/core/tests/stub_device_map.rs` の `strict_devices_map_the_buffers_they_accept` | 旗の下で、通る 4 組のバッファを対応付けられること |
 | `crates/core/tests/device_trace_ops.rs` の `a_mapping_line_carries_the_direction_and_the_range` | 記録の行の字句 |
 | `crates/core/tests/validation_layer_checks.rs` の `map_async_checks_the_usage_of_its_direction`・`a_loss_reported_by_unmap_or_a_view_stops_the_checks` | 用途の照らしと、`DeviceLost` を受けた後に照らしが止まること |
 | `crates/contract/tests/memory_map_ports_source.rs` | Metal・Vulkan・CUDA の背後実装の本体が上の表の形であること（ソースを読む。device は開かない） |
@@ -64,7 +77,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 ## 確かめ方
 
 ```sh
-cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test stub_device_map --test device_trace_ops --test validation_layer_checks
+cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test stub_device_map --test device_trace_ops --test scoped_device_strict --test validation_layer_checks
 cargo test -p fandhe-silicon-contract --test memory_map_ports_source
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops

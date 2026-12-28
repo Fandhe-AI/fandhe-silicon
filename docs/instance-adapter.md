@@ -178,6 +178,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `Wgsl`・`WgslWithOptions` のほかの `PipelineInput` を渡す生成・検査・鍵の操作（`pipeline_cache_key` は `None`、`accepted_pipeline_inputs` からは除く） | `feature:PASSTHROUGH_SHADERS` |
 | `PipelineCacheOps::create_cache`・`pipeline_cache_data` と、入れ物を渡した `ComputeOps::create_pipeline_reported` | `feature:PIPELINE_CACHE` |
 | `BufferUsage::BLAS_INPUT`・`TLAS_INPUT` の確保 | `feature:EXPERIMENTAL_RAY_QUERY` |
+| `BufferUsage::MAP_READ` に `UPLOAD` のほかの用途を付けた確保・`BufferUsage::MAP_WRITE` に `DOWNLOAD` のほかの用途を付けた確保 | `feature:MAPPABLE_PRIMARY_BUFFERS` |
 | `QuerySetOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_ENCODERS` |
 | `GraphicsOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_PASSES` |
 | `pipeline_compile_info` | `cap:PIPELINE_COMPILE_INFO` |

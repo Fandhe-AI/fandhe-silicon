@@ -16,7 +16,9 @@ use crate::capability::FeatureId;
 use crate::capability_extension_key::EXTERNAL_INTEROP;
 use crate::error::ContractError;
 use crate::execution::PipelineInput;
-use crate::feature_key::{FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_PASSTHROUGH_SHADERS};
+use crate::feature_key::{
+    FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_PASSTHROUGH_SHADERS,
+};
 use crate::memory::BufferUsage;
 use crate::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use crate::strict_gate::is_gated;
@@ -27,6 +29,16 @@ fn is_wgsl(kind: PipelineInputKind) -> bool {
         kind,
         PipelineInputKind::Wgsl | PipelineInputKind::WgslWithOptions
     )
+}
+
+/// 対応付けの用途に、WebGPU が併用を認めない用途が付いているか。
+///
+/// 認めるのは、`MAP_READ` に `UPLOAD`（コピーの先）、`MAP_WRITE` に `DOWNLOAD`（コピーの元）だけ。
+fn is_mappable_primary(usage: BufferUsage) -> bool {
+    let beyond =
+        |map: BufferUsage, copy: BufferUsage| usage.contains(map) && !(map | copy).contains(usage);
+    beyond(BufferUsage::MAP_READ, BufferUsage::UPLOAD)
+        || beyond(BufferUsage::MAP_WRITE, BufferUsage::DOWNLOAD)
 }
 
 impl ScopedDevice {
@@ -62,7 +74,7 @@ impl ScopedDevice {
             .fold(PipelineInputKinds::new(), PipelineInputKinds::with)
     }
 
-    /// WebGPU に無い用途を、用途ごとの機能 ID に照らす。
+    /// WebGPU に無い用途と用途の組み合わせを、機能 ID に照らす。
     pub(super) fn gate_usage(
         &self,
         op: &'static str,
@@ -73,6 +85,9 @@ impl ScopedDevice {
         }
         if usage.contains(BufferUsage::BLAS_INPUT) || usage.contains(BufferUsage::TLAS_INPUT) {
             self.gate(op, FEATURE_EXPERIMENTAL_RAY_QUERY)?;
+        }
+        if is_mappable_primary(usage) {
+            self.gate(op, FEATURE_MAPPABLE_PRIMARY_BUFFERS)?;
         }
         Ok(())
     }
