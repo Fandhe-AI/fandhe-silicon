@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`bind_group`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `bind_groups`・`query_sets`・`samplers`・`submission`・`textures`）・`encoder`・`fence`・`format`・`gl`・`info`・`query`・`sampler`・`texture`・`version` の 19 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl}/*.rs` |
+| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`bind_group`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `bind_groups`・`query_sets`・`readback`・`samplers`・`submission`・`textures`）・`encoder`・`fence`・`format`・`gl`・`info`・`query`・`sampler`・`texture`・`version` の 19 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl}/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` だけ | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子

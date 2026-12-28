@@ -60,6 +60,29 @@
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
 
+## CPU 側のメモリ
+
+`crates/contract/src/backend_gl/device.rs` の `allocate` と `device/readback.rs` にある（TASK-2647 のポインタ）。`glBufferStorage` を使えない context で、上の確保の動きが変わる。
+
+| 用途（拡張が無いとき） | GL の buffer | CPU 側のメモリ（0） |
+| ---- | ---- | ---- |
+| `MAP_READ` も `MAP_WRITE` も無い | 作る | 持たない |
+| `MAP_READ` を含み `MAP_WRITE` を含まない | 作る | 持つ |
+| `MAP_WRITE` を含む | 作らない（GL の確保の呼び出しとエラーの読みも無い） | 持つ |
+
+拡張がある context は、どの用途も GL の buffer を作り、CPU 側のメモリを持たない。
+
+| 項目 | 事実 | 試験（`backend_gl::device::readback::tests`） |
+| ---- | ---- | ---- |
+| 確保の分かれ方 | 上の表のとおり。割り当ての報告には、どれも要求した長さで載る | `the_extensions_and_the_usage_decide_where_the_contents_live` |
+| CPU 側のメモリを取れないとき | GL の物を作る前に `AllocationFailed`。device は使い続けられる | `a_length_the_host_cannot_hold_is_an_allocation_failure`（メモリを取る関数の試験） |
+| GL の buffer を持たないバッファ | 投入で束縛せず、破棄と device の片付けで GL の buffer を消さない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
+| GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
+
+- index・vertex・間接引数・束縛を記録する操作は無いので、`require_gl_buffer` を呼ぶ製品のコードは無い
+- CPU 側のメモリの内容を GL へ書く操作と、map の操作は無い
+- この節の操作は公開の口から呼ばない。試験は模擬の口だけを使う
+
 ## 完了の条件の確かめ（TASK-2646 の 5/5）
 
 private spec 側の記録に従う（ポインタのみ）。
