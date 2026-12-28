@@ -72,6 +72,9 @@ type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 type ByName = unsafe extern "system" fn(name: u32);
 /// `glFlush`・`glFinish`。
 type WithoutArguments = unsafe extern "system" fn();
+/// `glPushDebugGroup`。
+type PushDebugGroup =
+    unsafe extern "system" fn(source: u32, id: u32, length: i32, message: *const c_char);
 /// `glGetShaderiv`・`glGetProgramiv`。
 type GetStatus = unsafe extern "system" fn(name: u32, status: u32, value: *mut i32);
 /// `glFenceSync`。
@@ -174,6 +177,12 @@ impl IntegerName {
     pub(super) const MAX_SHADER_STORAGE_BLOCK_SIZE: Self = Self(0x90DE);
     /// `GL_MAX_LABEL_LENGTH`。debug の関数を持つ context にだけ在る。
     pub(super) const MAX_LABEL_LENGTH: Self = Self(0x82E8);
+    /// `GL_MAX_DEBUG_MESSAGE_LENGTH`。debug の関数を持つ context にだけ在る。
+    pub(super) const MAX_DEBUG_MESSAGE_LENGTH: Self = Self(0x9143);
+    /// `GL_MAX_DEBUG_GROUP_STACK_DEPTH`。同上。
+    pub(super) const MAX_DEBUG_GROUP_STACK_DEPTH: Self = Self(0x826C);
+    /// `GL_DEBUG_GROUP_STACK_DEPTH`。最初からある組を含むいまの深さ。同上。
+    pub(super) const DEBUG_GROUP_STACK_DEPTH: Self = Self(0x826D);
 }
 
 /// 画素の行をそろえるバイト数の名前。
@@ -361,6 +370,7 @@ enum NamedCall {
 enum SendCall {
     Flush,
     Finish,
+    PopDebugGroup,
 }
 
 /// 成否の問い合わせ。
@@ -445,6 +455,10 @@ pub(super) struct FunctionPointers {
     pub(super) delete_sync: DeleteSync,
     /// `glObjectLabel`。GLES 3.2 より前の版が拡張 `GL_KHR_debug` で持つときは `glObjectLabelKHR`。無ければ `None`。
     pub(super) object_label: Option<ObjectLabel>,
+    /// `glPushDebugGroup`。名前は `glObjectLabel` と同じく、版と拡張で `glPushDebugGroupKHR` になる。無ければ `None`。
+    pub(super) push_debug_group: Option<PushDebugGroup>,
+    /// `glPopDebugGroup`（拡張では `glPopDebugGroupKHR`）。在る版は `glPushDebugGroup` と同じ。
+    pub(super) pop_debug_group: Option<WithoutArguments>,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
     /// `glFinish`。
@@ -535,10 +549,11 @@ impl FunctionPointers {
     }
 
     /// `call` の関数。
-    fn sending(&self, call: SendCall) -> WithoutArguments {
+    fn sending(&self, call: SendCall) -> Option<WithoutArguments> {
         match call {
-            SendCall::Flush => self.flush,
-            SendCall::Finish => self.finish,
+            SendCall::Flush => Some(self.flush),
+            SendCall::Finish => Some(self.finish),
+            SendCall::PopDebugGroup => self.pop_debug_group,
         }
     }
 
@@ -1463,16 +1478,59 @@ impl<'c> Current<'c> {
         self.send(SendCall::Finish);
     }
 
+    /// debug の組を始める関数と終える関数の両方を持つか。
+    pub(super) fn has_debug_groups(&self) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                functions.0.push_debug_group.is_some() && functions.0.pop_debug_group.is_some()
+            }
+            #[cfg(test)]
+            Calls::Simulated { .. } => true,
+        }
+    }
+
+    /// debug の組を始める。関数が無い context では、GL を呼ばずに `Err` を返す。
+    ///
+    /// 長さと深さの上限は見ない。GL が受けない組は `error` にだけ出て、始まらない。
+    pub(super) fn push_debug_group(&self, message: &CStr) -> Result<(), MissingFunction> {
+        /// `GL_DEBUG_SOURCE_APPLICATION`。
+        const SOURCE: u32 = 0x824A;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let push = functions.0.push_debug_group.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）。`message` は呼び出しの間だけ有効な NUL 終端の文字列で、
+                // 長さ -1 は NUL まで読むことを指し、GL は呼び出しの中で写し終える。
+                unsafe { push(SOURCE, 0, -1, message.as_ptr()) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{SOURCE:#06X} {message:?}");
+                simulated_call(simulation, GlCall::PushDebugGroup, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// 最後に始めた debug の組を終える。組を始められた context でだけ呼ぶ。
+    pub(super) fn pop_debug_group(&self) {
+        self.send(SendCall::PopDebugGroup);
+    }
+
     /// 引数の無い `call` を呼ぶ。
     fn send(&self, call: SendCall) {
         match &self.calls {
-            // SAFETY: context は current（`Current::new` の条件）。引数も返る値も無く、ホストのメモリを指す値を渡さない。
-            Calls::Driver(functions) => unsafe { functions.0.sending(call)() },
+            Calls::Driver(functions) => {
+                if let Some(function) = functions.0.sending(call) {
+                    // SAFETY: context は current（`Current::new` の条件）。引数も返る値も無く、ホストのメモリを指す値を渡さない。
+                    unsafe { function() }
+                }
+            }
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
                 let call = match call {
                     SendCall::Flush => GlCall::Flush,
                     SendCall::Finish => GlCall::Finish,
+                    SendCall::PopDebugGroup => GlCall::PopDebugGroup,
                 };
                 simulated_call(simulation, call, String::new());
             }
@@ -1758,6 +1816,22 @@ mod tests {
         receive(format!("named {K} {name}"));
     }
 
+    /// `glPushDebugGroup` の模擬。受けた値と文字列を記録する。
+    ///
+    /// # Safety
+    ///
+    /// `message` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn push_debug_group_of(
+        source: u32,
+        id: u32,
+        length: i32,
+        message: *const c_char,
+    ) {
+        // SAFETY: `Current::push_debug_group` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let message = unsafe { CStr::from_ptr(message) };
+        receive(format!("push {source:#06X} {id} {length} {message:?}"));
+    }
+
     /// 引数の無い関数の模擬。
     extern "system" fn without_arguments_of<const K: u32>() {
         receive(format!("send {K}"));
@@ -2011,6 +2085,8 @@ mod tests {
                 client_wait_sync: client_wait_sync_of,
                 delete_sync: delete_sync_of,
                 object_label: Some(object_label_of),
+                push_debug_group: Some(push_debug_group_of),
+                pop_debug_group: Some(without_arguments_of::<3>),
                 flush: without_arguments_of::<1>,
                 finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
@@ -2422,6 +2498,25 @@ mod tests {
         let gl = driver(&functions);
         let result = gl.set_object_label(Named::Sampler(&sampler), c"a");
         assert_eq!(result, Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    // GL-307
+    #[test]
+    fn driver_debug_groups_need_both_functions_and_pass_the_text() {
+        let mut functions = functions();
+        let gl = driver(&functions);
+        assert!(gl.has_debug_groups());
+        assert_eq!(gl.push_debug_group(c"a b"), Ok(()));
+        gl.pop_debug_group();
+        drop(gl);
+        assert_eq!(RECEIVED.take(), ["push 0x824A 0 -1 \"a b\"", "send 3"]);
+        functions.0.pop_debug_group = None;
+        assert!(!driver(&functions).has_debug_groups());
+        functions.0.push_debug_group = None;
+        let gl = driver(&functions);
+        assert_eq!(gl.push_debug_group(c"a"), Err(MissingFunction));
+        gl.pop_debug_group();
         assert_eq!(RECEIVED.take(), Vec::<String>::new());
     }
 
