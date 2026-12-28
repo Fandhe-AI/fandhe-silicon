@@ -3920,6 +3920,34 @@ fn judge_read<E>(
     })
 }
 
+/// `download_blocking` が待った後の判定を結果に写す。`Ok` のときだけ内容を読んでよい。
+///
+/// `None`（待った後も終わったと分からない投入がある）は、内容を読ませずに `BackendFailure` にする。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn blocking_read_result(
+    outcome: Option<ReadOutcome<Option<String>>>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    let failure = |detail: String| {
+        Err(ContractError::BackendFailure {
+            op: "download_blocking",
+            backend: BackendKind::Metal,
+            detail,
+        })
+    };
+    match outcome {
+        Some(ReadOutcome::Read) => Ok(()),
+        Some(ReadOutcome::Lost) => Err(ContractError::DeviceLost {
+            generation: current_generation,
+        }),
+        Some(ReadOutcome::Failed(detail)) => {
+            failure(detail.unwrap_or_else(|| "the submission ended with an error".into()))
+        }
+        None => failure("a submission is still pending after the wait".into()),
+    }
+}
+
 /// 読み戻しの待ち 1 件。
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 struct PendingRead<T> {
@@ -22724,8 +22752,6 @@ mod imp {
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
     use super::unissued_wait_error;
-    #[cfg(feature = "native-blocking-wait")]
-    use super::wait_result;
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
@@ -22780,6 +22806,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{WgslDispatch, check_wgsl_dispatch};
+    #[cfg(feature = "native-blocking-wait")]
+    use super::{blocking_read_result, judge_read, wait_result};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::object_label::label_for_native;
@@ -24912,8 +24940,8 @@ mod imp {
     /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
     type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
-    /// 読み戻しの待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
-    const PENDING_READ: &str = "buffer has a download_async read waiting for delivery";
+    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
+    const PENDING_READ: &str = "buffer has a read-back waiting for its submissions";
 
     /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
     const CANCELLED_READ: &str = "download_async was cancelled because the buffer was freed";
@@ -24960,6 +24988,35 @@ mod imp {
         src_offset: u64,
         byte_len: u64,
         callback: ReadCallback,
+    }
+
+    /// `download_blocking` の表の錠の下での照らしの結果。
+    #[cfg(feature = "native-blocking-wait")]
+    enum BlockingRead<'a> {
+        /// 待つ投入が無い。その場で読む。
+        Now,
+        /// 投入を待つ。`groups` は待つ投入の列の写し、`hold` は読み終えるまで生かす印。
+        Wait {
+            waits: Vec<u64>,
+            groups: Vec<Vec<CommandBuffer>>,
+            hold: HeldRead<'a>,
+        },
+    }
+
+    /// `download_blocking` が待って読み終えるまで、そのバッファを読み戻しの待ちとして数える印。
+    ///
+    /// 生きている間、そのバッファを使う記録・投入・`upload` は `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
+    #[cfg(feature = "native-blocking-wait")]
+    struct HeldRead<'a> {
+        device: &'a MetalDevice,
+        buffer: u64,
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    impl Drop for HeldRead<'_> {
+        fn drop(&mut self) {
+            self.device.lock_reads().release_delivering([self.buffer]);
+        }
     }
 
     /// `download_async` の表の錠の下での照らしの結果。callback は錠の外で呼ぶ。
@@ -27559,6 +27616,121 @@ mod imp {
             }
         }
 
+        /// 投入の列と、その列の解決が頼る投入の完了を、呼び出し元のスレッドで待つ。どの錠も持たずに呼ぶ。
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_group(&self, group: &[CommandBuffer]) {
+            for buffer in group {
+                buffer.waitUntilCompleted();
+            }
+            // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
+            let deps = match group.first() {
+                Some(first) => pending_deps_to_wait(
+                    &self.lock_cpu_resolves(),
+                    &resolve_key(first),
+                    dep_finished,
+                    dep_waitable,
+                ),
+                None => Vec::new(),
+            };
+            for dep in &deps {
+                dep.waitUntilCompleted();
+            }
+        }
+
+        /// `download_blocking` の本体。検査をすべて通してから、そのバッファを使う投入が終わるまで `wait` で待って読む。
+        ///
+        /// 待つ投入の番号を決めるのと、待ちの印を付けるのは、同じ表の錠の下で行う。印は読み終えるまで生かすので、
+        /// 待つ番号を決めた後に、このバッファを使う投入や書き込みは増えない。`wait` はどの錠も持たずに 1 回だけ呼ぶ
+        /// （製品では `wait_groups`。試験は待つ間の拒否を照らすために差し替える）。
+        #[cfg(feature = "native-blocking-wait")]
+        fn read_after_wait(
+            &self,
+            src: &BufferHandle,
+            src_offset: u64,
+            byte_len: u64,
+            wait: impl FnOnce(&Self, &[Vec<CommandBuffer>]),
+        ) -> Result<Vec<u8>, ContractError> {
+            const OP: &str = "download_blocking";
+            self.check_not_lost()?;
+            let step = self.with_host_buffer(src, |entry| {
+                let (_, len) = usage_access_range(
+                    OP,
+                    UsageRole::ReadbackSource,
+                    entry.usage,
+                    || false,
+                    src_offset,
+                    byte_len,
+                    entry.allocation_len,
+                )?;
+                // 長さ 0 は読むバイトが無いので待たない。
+                if len == 0 {
+                    return Ok(None);
+                }
+                // 錠の順は、読み戻しの一覧、投入済みの表。
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let waits = entry.in_flight.unfinished(|used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
+                if waits.is_empty() {
+                    return Ok(Some(BlockingRead::Now));
+                }
+                // 待つ前に、結果の領域が確保できるかだけ確かめる。
+                if Vec::<u8>::new().try_reserve_exact(len).is_err() {
+                    return Err(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    });
+                }
+                let groups = waits
+                    .iter()
+                    .filter_map(|sequence| subs.pending.get(sequence).cloned())
+                    .collect();
+                reads.hold_delivering([src.__backend_id()]);
+                Ok(Some(BlockingRead::Wait {
+                    waits,
+                    groups,
+                    hold: HeldRead {
+                        device: self,
+                        buffer: src.__backend_id(),
+                    },
+                }))
+            })?;
+            let (waits, groups, hold) = match step {
+                None => return Ok(Vec::new()),
+                Some(BlockingRead::Now) => {
+                    return self.read_range(OP, src, src_offset, byte_len);
+                }
+                Some(BlockingRead::Wait {
+                    waits,
+                    groups,
+                    hold,
+                }) => (waits, groups, hold),
+            };
+            wait(self, &groups);
+            self.check_not_lost()?;
+            let current = self.current_generation();
+            let outcome = {
+                let subs = self.lock_submissions();
+                judge_read(src.__backend_generation(), current, &waits, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            blocking_read_result(outcome, current)?;
+            let result = self.read_range(OP, src, src_offset, byte_len);
+            drop(hold);
+            result
+        }
+
+        /// 列を順に待つ。確定していないコマンドバッファを含む列は、完了が来ないので待たない（後の判定が失敗にする）。
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_groups(&self, groups: &[Vec<CommandBuffer>]) {
+            for group in groups {
+                if group.iter().all(dep_waitable) {
+                    self.wait_group(group);
+                }
+            }
+        }
+
         /// 対象の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
         ///
         /// 列を clone して表の錠を放してから待つ。待つ間も同じ錠を取る `poll`・`submit` を妨げない（錠を握ったまま待たない）。
@@ -27572,22 +27744,7 @@ mod imp {
                 group
             };
             if let Some(group) = &group {
-                for buffer in group {
-                    buffer.waitUntilCompleted();
-                }
-                // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
-                let deps = match group.first() {
-                    Some(first) => pending_deps_to_wait(
-                        &self.lock_cpu_resolves(),
-                        &resolve_key(first),
-                        dep_finished,
-                        dep_waitable,
-                    ),
-                    None => Vec::new(),
-                };
-                for dep in &deps {
-                    dep.waitUntilCompleted();
-                }
+                self.wait_group(group);
             }
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
             let span = group
@@ -32717,10 +32874,13 @@ mod imp {
             })
         }
 
-        /// `src` の `src_offset` から `byte_len` バイトを読み出す。待たずに返る。
+        /// `src` の `src_offset` から `byte_len` バイトを、そのバッファを使った投入が全部終わるまで待って読み出す。
         ///
-        /// 記録した用途に `DOWNLOAD` が無いバッファ（長さ 0 の読み出しを含む）は `InvalidArgument` で、読まない。
-        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` で、読まない。
+        /// 待つのは、呼んだ時点で終わっていない、そのバッファを使った投入だけ。期限は無く、待つ間は device の錠を持たない。
+        /// ロスト・ハンドル・確かめていない解決先・用途・範囲は待つ前に照らし、長さ 0 は待たずに空を返す。
+        /// 待って読み終えるまで、そのバッファを使う記録・投入・`upload` は `InvalidArgument`。ほかの読み戻しは拒まない。
+        /// 待った投入が失敗なら内容を読まずに `BackendFailure`、ロストなら `DeviceLost`。
+        /// 完了の callback はこの中では呼ばず、次の駆動で呼ぶ。
         #[cfg(feature = "native-blocking-wait")]
         fn download_blocking(
             &self,
@@ -32728,7 +32888,7 @@ mod imp {
             src_offset: u64,
             byte_len: u64,
         ) -> Result<Vec<u8>, ContractError> {
-            self.read_range("download_blocking", src, src_offset, byte_len)
+            self.read_after_wait(src, src_offset, byte_len, Self::wait_groups)
         }
 
         /// 読み出しを `callback` に 1 回だけ渡す。失敗も `callback` に渡す。待たずに返る。
@@ -37449,11 +37609,12 @@ mod imp {
                 assert_eq!(other.lock().expect("lock").len(), 1);
             }
 
-            /// 使用中のバッファの `download_blocking` は拒まれ、完了の後は通る。
+            /// 確定していない投入は完了が来ないので、`download_blocking` は待たずに `BackendFailure` を返し、内容を渡さない。
+            /// 完了の後は通る。
             #[cfg(feature = "native-blocking-wait")]
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn download_blocking_of_an_in_use_buffer_is_rejected_until_completion() {
+            fn download_blocking_does_not_wait_for_an_uncommitted_submission() {
                 let device = new_device();
                 let held = HeldCommits::new(&device);
                 let p = pipeline(&device, "copy_u32", vec![0, 1]);
@@ -37470,7 +37631,10 @@ mod imp {
                     .expect("dispatch");
                 let token = device.submit(enc, &[]).expect("submit");
                 let r = device.download_blocking(&dst, 0, 16);
-                assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                assert!(
+                    matches!(r, Err(ContractError::BackendFailure { .. })),
+                    "{r:?}"
+                );
                 held.release();
                 wait_done(&device, token);
                 let bytes = device.download_blocking(&dst, 0, 16).expect("download");
@@ -47227,7 +47391,7 @@ mod imp {
         /// 使った投入が終わっていないバッファの読み書きを拒む文。
         const IN_USE: &str = "buffer is in use by an unfinished submission";
 
-        /// コピー・クリアの投入が終わるまで、コピーの元と先・クリアの対象の `upload`・`download_blocking` は `IN_USE` で拒まれる。
+        /// コピー・クリアの投入が確定していない間、コピーの元と先・クリアの対象の `upload` は `IN_USE`、`download_blocking` は `BackendFailure`。
         /// `download_async` は登録して戻り、完了の後に内容を 1 回渡す。拒まれた書き込みは内容に出ない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -47254,10 +47418,11 @@ mod imp {
                     Err(in_use.clone()),
                     "{name}"
                 );
-                assert_eq!(
-                    device.download_blocking(buffer, 0, LEN),
-                    Err(in_use.clone()),
-                    "{name}"
+                // 確定していない投入は待たず、内容を渡さない。
+                let read = device.download_blocking(buffer, 0, LEN);
+                assert!(
+                    matches!(read, Err(ContractError::BackendFailure { .. })),
+                    "{name}: {read:?}"
                 );
                 let seen: Downloads = Arc::new(Mutex::new(Vec::new()));
                 let sink = Arc::clone(&seen);
@@ -47466,11 +47631,11 @@ mod imp {
             let (uncommitted, first) =
                 finish_only_the_second_reader(&device, &src, &first_dst, &second_dst);
             let in_use = ContractError::InvalidArgument(IN_USE.into());
-            assert_eq!(
-                device.upload(&src, 0, &[0xFF; LEN as usize]),
-                Err(in_use.clone())
-            );
-            assert_eq!(device.download_blocking(&src, 0, LEN), Err(in_use));
+            assert_eq!(device.upload(&src, 0, &[0xFF; LEN as usize]), Err(in_use));
+            assert!(matches!(
+                device.download_blocking(&src, 0, LEN),
+                Err(ContractError::BackendFailure { .. })
+            ));
             assert_eq!(read_all(&device, &second_dst), ramp());
             drop(uncommitted);
             device.wait_blocking(first, None).expect("wait_blocking");
@@ -47590,7 +47755,7 @@ mod imp {
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(device.poll(token), CompletionState::Pending);
             assert!(matches!(
-                device.download_blocking(&dst, 0, LEN),
+                device.read_range("read", &dst, 0, LEN),
                 Err(ContractError::InvalidArgument(_))
             ));
             assert!(started.elapsed() < GATE_EXPIRY / 2);
@@ -47602,6 +47767,171 @@ mod imp {
                 device.download_blocking(&dst, 0, LEN).expect("download"),
                 ramp()
             );
+        }
+
+        // ここから 5 本は TASK-1814 のポインタ。
+        /// `download_blocking` は、書き先を使う投入が終わるまで待ってから、書かれた内容を返す。使う投入の無いバッファは待たない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_waits_for_the_submissions_that_use_the_buffer() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let other = buffer_with(&device, &[0x11; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let token = submit_copy(&device, &src, &dst);
+            assert_eq!(
+                device.download_blocking(&other, 0, LEN),
+                Ok(vec![0x11; LEN as usize])
+            );
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            // 門は上限で開く。
+            assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(ramp()));
+            let elapsed = started.elapsed();
+            assert!(elapsed >= GATE_EXPIRY, "{elapsed:?}");
+            assert!(elapsed < WAIT_LIMIT, "{elapsed:?}");
+            assert_eq!(device.poll(token), CompletionState::Complete);
+        }
+
+        /// 待つ間、そのバッファを使う記録・前に記録した投入・`upload` は `PENDING_READ` で拒まれる。ほかの読み戻しとほかのバッファは
+        /// 拒まれない。戻った後は全部通る。待つ間は device の錠を持たない（持っていれば、この試験は進まない）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn uses_of_the_buffer_are_refused_only_while_download_blocking_waits() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let other = buffer_with(&device, &[0x11; LEN as usize]);
+            let copy = |from: &BufferHandle, to: &BufferHandle| {
+                let mut encoder = device.create_encoder();
+                let recorded = device.copy_buffer_to_buffer(&mut encoder, from, 0, to, 0, LEN);
+                (encoder, recorded)
+            };
+            let (earlier, recorded) = copy(&other, &dst);
+            assert_eq!(recorded, Ok(()));
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let refused = Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                assert_eq!(groups.len(), 1);
+                assert_eq!(copy(&other, &dst).1, refused);
+                assert_eq!(copy(&dst, &other).1, refused);
+                assert_eq!(device.submit(earlier, &[]).map(drop), refused);
+                // 使用中の照らしが先に当たるので、文言は問わない。
+                assert!(matches!(
+                    device.upload(&dst, 0, &[0; 4]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert_eq!(device.upload(&other, 0, &[0x22; 4]), Ok(()));
+                let sink = Arc::clone(&seen);
+                device.download_async(
+                    &dst,
+                    0,
+                    LEN,
+                    Box::new(move |result| sink.lock().expect("lock").push(result)),
+                );
+                assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(ramp()));
+                // 内側の読み戻しが戻っても、外側の印は残り、投入が終わった後も拒む。
+                assert_eq!(device.upload(&dst, 0, &[0; 4]).map_err(|_| ()), Err(()));
+                assert_eq!(copy(&other, &dst).1, refused);
+                device.wait_groups(groups);
+            });
+            assert_eq!(read, Ok(ramp()));
+            // 登録した読み戻しは次の駆動で渡り、その後は拒まれない。
+            assert!(seen.lock().expect("lock").is_empty());
+            device.free(device.allocate(4, rw()).expect("allocate"));
+            assert_eq!(*seen.lock().expect("lock"), [Ok(ramp())]);
+            assert_eq!(device.upload(&dst, 0, &[0; 4]), Ok(()));
+            assert_eq!(copy(&other, &dst).1, Ok(()));
+        }
+
+        /// 引数の誤りと長さ 0 は、使った投入が終わるのを待たずに返る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_checks_its_arguments_before_waiting() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let unreadable = device
+                .allocate(LEN, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                .expect("allocate");
+            arm(&device);
+            let started = Instant::now();
+            submit_copy(&device, &src, &dst);
+            for (offset, len) in [(0, LEN + 1), (LEN, 1), (u64::MAX, 2)] {
+                assert!(matches!(
+                    device.download_blocking(&dst, offset, len),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+            }
+            assert_eq!(device.download_blocking(&dst, LEN, 0), Ok(Vec::new()));
+            if let Some(entry) = device
+                .lock_buffers()
+                .map
+                .get_mut(&unreadable.__backend_id())
+            {
+                entry.usage = BufferUsage::UPLOAD;
+            }
+            assert!(matches!(
+                device.download_blocking(&unreadable, 0, 4),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+        }
+
+        /// 待った投入が失敗で終わると、内容を渡さずに `BackendFailure` を返し、待ちの印を外す。device は失われない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_reports_the_failure_of_a_waited_submission() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            device
+                .lock_submissions()
+                .arm_failure("injected failure".into());
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN),
+                Err(ContractError::BackendFailure {
+                    op: "download_blocking",
+                    backend: BACKEND,
+                    detail: "injected failure".into(),
+                })
+            );
+            assert_eq!(device.check_not_lost(), Ok(()));
+            assert_eq!(device.upload(&dst, 0, &[0x33; LEN as usize]), Ok(()));
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN),
+                Ok(vec![0x33; LEN as usize])
+            );
+        }
+
+        /// 待つ間に device を失うと、内容を渡さずに `DeviceLost` を返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_reports_a_loss_during_the_wait() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                device
+                    .simulate_device_lost(DeviceLostReason::Unknown)
+                    .expect("simulate");
+                device.wait_groups(groups);
+            });
+            assert_eq!(
+                read,
+                Err(ContractError::DeviceLost {
+                    generation: device.current_generation(),
+                })
+            );
+            assert!(!device.lock_reads().is_waiting(dst.__backend_id()));
         }
 
         /// 開けない門は、積んでから上限が過ぎると開き、投入が完了する。
@@ -54399,6 +54729,31 @@ mod precheck_tests {
         }));
         assert!(outcome.is_err());
         assert_eq!(subs.callbacks.len(), 1);
+    }
+
+    // TASK-1814 のポインタ。
+    /// 内容を読んでよいのは、待った投入が全部正常に終わったと分かったときだけ。
+    #[test]
+    fn blocking_read_result_reads_only_after_every_submission_succeeded() {
+        let detail = |outcome| match blocking_read_result(outcome, 7) {
+            Err(ContractError::BackendFailure {
+                op: "download_blocking",
+                backend: BackendKind::Metal,
+                detail,
+            }) => detail,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(blocking_read_result(Some(ReadOutcome::Read), 7), Ok(()));
+        assert_eq!(
+            blocking_read_result(Some(ReadOutcome::Lost), 7),
+            Err(ContractError::DeviceLost { generation: 7 })
+        );
+        assert_eq!(detail(Some(ReadOutcome::Failed(Some("d".into())))), "d");
+        assert_eq!(
+            detail(Some(ReadOutcome::Failed(None))),
+            "the submission ended with an error"
+        );
+        assert_eq!(detail(None), "a submission is still pending after the wait");
     }
 
     #[test]
