@@ -2517,12 +2517,15 @@ const DEPENDENCY_FAILED: &str = "a submission this one waited on failed";
 impl<T: Clone, C> Submissions<Vec<T>, C> {
     /// `dependencies` の答えを引き継ぐ材料を返す。表は変えない。
     ///
-    /// 1 つ目は、まだ終わっていない先の列を合わせた物（`same` が真の物は 1 つだけ持つ）。新しい投入の列の後ろに足すと、
-    /// 先が終わるまで未完了、先が失敗すれば失敗になる。2 つ目は、登録の時点でもう失敗と分かる先の説明。
+    /// 1 つ目は、まだ終わっていない先の列のうち完了（`Done`）でない物を合わせた物（`same` が真の物は 1 つだけ持つ）。
+    /// 新しい投入の列の後ろに足すと、先が終わるまで未完了、先が失敗すれば失敗になる。完了した物は持たないので、
+    /// 連ね続けても列は完了していない投入の分より長くならない。2 つ目は、登録の時点でもう失敗と分かる先の説明。
+    /// `state_of_item` は 1 項目の状態を読むだけにする（表の錠の中で呼ぶ）。
     fn inherited(
         &self,
         dependencies: impl IntoIterator<Item = u64>,
         classify: impl Fn(&Vec<T>) -> GroupState,
+        state_of_item: impl Fn(&T) -> BufState,
         same: impl Fn(&T, &T) -> bool,
     ) -> (Vec<T>, Option<String>) {
         let mut upstream: Vec<T> = Vec::new();
@@ -2543,7 +2546,9 @@ impl<T: Clone, C> Submissions<Vec<T>, C> {
             }
             if state == GroupState::Pending {
                 for item in group {
-                    if !upstream.iter().any(|held| same(held, item)) {
+                    if state_of_item(item) != BufState::Done
+                        && !upstream.iter().any(|held| same(held, item))
+                    {
                         upstream.push(item.clone());
                     }
                 }
@@ -25076,16 +25081,19 @@ mod imp {
     ///
     /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
     fn group_state(group: &Vec<CommandBuffer>) -> GroupState {
-        submission_state_of(group.iter().map(|buffer| {
-            let status = buffer.status();
-            if status == MTLCommandBufferStatus::Error {
-                BufState::Failed
-            } else if status == MTLCommandBufferStatus::Completed {
-                BufState::Done
-            } else {
-                BufState::Running
-            }
-        }))
+        submission_state_of(group.iter().map(buffer_state))
+    }
+
+    /// コマンドバッファ 1 つの `status()` を写す。
+    fn buffer_state(buffer: &CommandBuffer) -> BufState {
+        let status = buffer.status();
+        if status == MTLCommandBufferStatus::Error {
+            BufState::Failed
+        } else if status == MTLCommandBufferStatus::Completed {
+            BufState::Done
+        } else {
+            BufState::Running
+        }
     }
 
     /// Metal のバッファ（参照を保持する）。
@@ -26971,6 +26979,7 @@ mod imp {
             let (upstream, inherited_failure) = subs.inherited(
                 after.iter().chain(waits.iter()).copied(),
                 |group| self.group_state_settled(group),
+                buffer_state,
                 |a, b| resolve_key(a) == resolve_key(b),
             );
             // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
@@ -62774,6 +62783,10 @@ mod added_queue_order_tests {
         }
     }
 
+    fn item_state(item: &(u64, BufState)) -> BufState {
+        item.1
+    }
+
     #[test]
     fn unfinished_dependencies_are_carried_once() {
         use BufState::{Done, Running};
@@ -62782,7 +62795,8 @@ mod added_queue_order_tests {
             (2, &[(2, Running), (1, Running)]),
             (3, &[(3, Done)]),
         ]);
-        let (upstream, failure) = table.inherited([1, 2, 3], classify, |a, b| a.0 == b.0);
+        let (upstream, failure) =
+            table.inherited([1, 2, 3], classify, item_state, |a, b| a.0 == b.0);
         assert_eq!(upstream, [(1, Running), (2, Running)]);
         assert_eq!(failure, None);
     }
@@ -62793,7 +62807,7 @@ mod added_queue_order_tests {
         let mut table = table(&[(1, &[(1, Failed)]), (2, &[(2, Running)])]);
         table.armed.insert(2, "armed".into());
         let inherit = |table: &Submissions<Group>, of: u64| {
-            table.inherited([of], classify, |a, b| a.0 == b.0)
+            table.inherited([of], classify, item_state, |a, b| a.0 == b.0)
         };
         assert!(inherit(&table, 1).1.is_some());
         // 失敗の仕込みのある未完了の先は、説明を引き継ぎ、終わるまで待つ。
@@ -62804,6 +62818,43 @@ mod added_queue_order_tests {
         table.reclaim(classify);
         assert!(!table.pending.contains_key(&1));
         assert!(inherit(&table, 1).1.is_some());
+    }
+
+    #[test]
+    fn a_finished_item_of_a_dependency_is_not_carried_but_a_failed_one_is() {
+        use BufState::{Done, Failed, Running};
+        let table = table(&[
+            (2, &[(2, Running), (1, Done)]),
+            (4, &[(4, Running), (3, Failed)]),
+        ]);
+        let inherit = |of: u64| table.inherited([of], classify, item_state, |a, b| a.0 == b.0);
+        assert_eq!(inherit(2), (vec![(2, Running)], None));
+        assert_eq!(inherit(4), (vec![(4, Running), (3, Failed)], None));
+    }
+
+    #[test]
+    fn a_long_chain_of_dependencies_holds_only_unfinished_items() {
+        // 列は識別子だけを持ち、状態は別の表から読む（後から完了させるため）。
+        let states = std::cell::RefCell::new(std::collections::HashMap::<u64, BufState>::new());
+        let state = |id: &u64| states.borrow()[id];
+        let classify = |group: &Vec<u64>| submission_state_of(group.iter().map(state));
+        let mut table = Submissions::<Vec<u64>>::new();
+        const IN_FLIGHT: u64 = 3;
+        for sequence in 1..=100u64 {
+            // 直前の投入を `after` にし、`IN_FLIGHT` 件より前の投入は完了させる。
+            if let Some(done) = sequence.checked_sub(IN_FLIGHT) {
+                states.borrow_mut().insert(done, BufState::Done);
+            }
+            states.borrow_mut().insert(sequence, BufState::Running);
+            let (upstream, failure) =
+                table.inherited([sequence - 1], classify, state, |a, b| a == b);
+            assert_eq!(failure, None);
+            let mut group = vec![sequence];
+            group.extend(upstream);
+            assert!(group.len() as u64 <= IN_FLIGHT, "{sequence}: {group:?}");
+            table.pending.insert(sequence, group);
+            table.reclaim(classify);
+        }
     }
 
     #[test]
