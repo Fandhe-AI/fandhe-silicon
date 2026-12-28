@@ -202,3 +202,9 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 - マニフェストの注記が `MTLBlitPass` などの feature 名を含むと上の「ちょうど 1 回」の照らしが外れるため、`crates/contract/Cargo.toml` の注記には feature 名を書かない
 - 所在: 描画の記録先は [metal-render-encoder](metal-render-encoder.md)（TASK-843）、問合せの組は [metal-query-set](metal-query-set.md)（TASK-609）
 - `backend_metal_no_recording.rs` の試験の数は 16。確かめ方: `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs`、`cargo test -p fandhe-silicon-contract --test backend_metal_no_recording`
+
+## 今の値の補い（base 5c8ab500）
+
+記録時点の表と既存の節は書き換えない。以下は base `5c8ab500` に対するこの変更の後の今の値。
+
+- 冒頭の「振る舞い」の投入の行の「`after` は照合だけで、追加の待ちは入れない」は今は当たらない。`after` に渡した投入が終わるまで待つ側は未完了で、渡した投入の失敗は待った側の失敗になる。所在と試験は [metal-multi-queue](metal-multi-queue.md)（TASK-326 のポインタ）

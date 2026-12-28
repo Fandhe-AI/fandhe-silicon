@@ -34376,6 +34376,44 @@ mod imp {
                     ));
                 });
             }
+
+            /// 別の queue の終わっていない投入が読む描画先への描画の投入は拒み、終わった後は通る。
+            /// 描画の投入と描画先の写しは単体試験のビルドだけが受けるので、結合試験ではなくここに置く。
+            #[cfg(all(feature = "fault-injection", feature = "graphics"))]
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_render_submission_is_refused_while_another_queue_uses_its_target() {
+                within(|| {
+                    let device = new_device();
+                    let ops: &dyn GraphicsOps = &device;
+                    let queue = device
+                        .create_queue(&QueueDescriptor::default())
+                        .expect("create_queue");
+                    let target = ops
+                        .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                        .expect("target");
+                    let cleared = ops
+                        .submit_render(ops.create_render_encoder(&target), &[])
+                        .expect("clear");
+                    device.queue().wait_blocking(cleared, None).expect("wait");
+                    let pixels = device
+                        .allocate(64 * 64 * 4, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                        .expect("allocate");
+                    let mut encoder = queue.create_encoder();
+                    ops.copy_target_to_buffer(&mut encoder, &target, &pixels, 0)
+                        .expect("copy");
+                    device.arm_gate().expect("gate");
+                    let reading = queue.submit(encoder, &[]).expect("read");
+                    let result = ops.submit_render(ops.create_render_encoder(&target), &[]);
+                    assert!(
+                        matches!(result, Err(ContractError::InvalidArgument(_))),
+                        "{result:?}"
+                    );
+                    queue.wait_blocking(reading, None).expect("wait");
+                    ops.submit_render(ops.create_render_encoder(&target), &[])
+                        .expect("after completion");
+                });
+            }
         }
 
         /// 変換の口を差し込んだ device で WGSL の入力を渡す試験（TASK-496 のポインタ）。

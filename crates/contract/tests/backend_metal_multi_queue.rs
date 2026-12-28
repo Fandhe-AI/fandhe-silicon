@@ -150,7 +150,7 @@ fn a_use_on_another_queue_without_its_token_is_refused() {
             .submit(copy(&*device, device.queue(), &src, &dst), &[])
             .expect("first");
         invalid(queue.submit(copy(&*device, &*queue, &src, &dst), &[]));
-        // 別の queue の、覆わない印（前の番号）も同じ。
+        // 別の queue の印は、番号が後でも覆わない。
         let other = added(&*device);
         let unrelated = other.submit(other.create_encoder(), &[]).expect("empty");
         invalid(after(
@@ -315,36 +315,6 @@ fn creating_a_render_recording_waits_for_a_slot() {
         assert!(encoder.__backend_rejected().is_none());
         // 呼び出しが戻るのは、古い投入が終わった後。
         assert_eq!(queue.poll(earlier), CompletionState::Complete);
-    });
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
-fn a_render_submission_is_refused_while_another_queue_uses_its_target() {
-    within(|| {
-        let device = graphics_device();
-        let ops = device.graphics().expect("graphics ops");
-        let queue = added(&*device);
-        let target = ops
-            .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
-            .expect("target");
-        let cleared = ops
-            .submit_render(ops.create_render_encoder(&target), &[])
-            .expect("clear");
-        device.queue().wait_blocking(cleared, None).expect("wait");
-        let pixels = device
-            .memory()
-            .allocate(64 * 64 * 4, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
-            .expect("allocate");
-        let mut encoder = queue.create_encoder();
-        ops.copy_target_to_buffer(&mut encoder, &target, &pixels, 0)
-            .expect("copy");
-        arm_gate(&*device);
-        let reading = queue.submit(encoder, &[]).expect("read");
-        invalid(ops.submit_render(ops.create_render_encoder(&target), &[]));
-        queue.wait_blocking(reading, None).expect("wait");
-        ops.submit_render(ops.create_render_encoder(&target), &[])
-            .expect("after completion");
     });
 }
 
