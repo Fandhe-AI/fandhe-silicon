@@ -480,7 +480,12 @@ fn strict_rejects_the_three_usages_webgpu_does_not_have() {
     ];
     let (device, ops) = flagged(STRICT);
     for (usage, accepted) in rows {
-        for usage in [usage, usage | BufferUsage::STORAGE] {
+        // 対応付けの用途は `STORAGE` と併用できない。
+        let maps = [BufferUsage::MAP_READ, BufferUsage::MAP_WRITE].contains(&usage);
+        for (usage, accepted) in [
+            (usage, accepted),
+            (usage | BufferUsage::STORAGE, accepted && !maps),
+        ] {
             ops.borrow_mut().clear();
             let result = device.memory().allocate(8, usage).map(drop);
             if accepted {
@@ -501,6 +506,68 @@ fn strict_rejects_the_three_usages_webgpu_does_not_have() {
             }
         }
     }
+}
+
+#[test]
+fn strict_accepts_only_the_four_mapping_usages_webgpu_has() {
+    let accepted = [
+        BufferUsage::MAP_READ,
+        BufferUsage::MAP_READ | BufferUsage::UPLOAD,
+        BufferUsage::MAP_WRITE,
+        BufferUsage::MAP_WRITE | BufferUsage::DOWNLOAD,
+    ];
+    let single = [
+        BufferUsage::STORAGE,
+        BufferUsage::UPLOAD,
+        BufferUsage::DOWNLOAD,
+        BufferUsage::VERTEX,
+        BufferUsage::INDEX,
+        BufferUsage::UNIFORM,
+        BufferUsage::EXPORTABLE,
+        BufferUsage::MAP_READ,
+        BufferUsage::MAP_WRITE,
+        BufferUsage::INDIRECT,
+        BufferUsage::QUERY_RESOLVE,
+        BufferUsage::BLAS_INPUT,
+        BufferUsage::TLAS_INPUT,
+    ];
+    let (strict, ops) = flagged(STRICT);
+    let (plain, _) = flagged(InstanceFlags::empty());
+    let (mut passed, mut refused) = (0, 0);
+    for bits in 0..1_u32 << single.len() {
+        let chosen = single
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| bits >> i & 1 == 1);
+        let usage = chosen.fold(BufferUsage::empty(), |all, (_, usage)| all | *usage);
+        if !usage.contains(BufferUsage::MAP_READ) && !usage.contains(BufferUsage::MAP_WRITE) {
+            continue;
+        }
+        ops.borrow_mut().clear();
+        let result = strict.memory().allocate(8, usage).map(drop);
+        if accepted.contains(&usage) {
+            assert_eq!(result, Ok(()), "{usage:?}");
+            passed += 1;
+        } else {
+            assert_eq!(result, Err(unsupported("allocate")), "{usage:?}");
+            assert!(ops.borrow().is_empty(), "{usage:?}");
+            refused += 1;
+        }
+        assert!(plain.memory().allocate(8, usage).is_ok(), "{usage:?}");
+        ops.borrow_mut().clear();
+        let transient = strict.memory().allocate_transient(8, usage).map(drop);
+        if accepted.contains(&usage) {
+            assert_eq!(transient, Ok(()), "{usage:?}");
+        } else {
+            assert_eq!(
+                transient,
+                Err(unsupported("allocate_transient")),
+                "{usage:?}"
+            );
+            assert!(ops.borrow().is_empty(), "{usage:?}");
+        }
+    }
+    assert_eq!((passed, refused), (4, 3 * (1 << 11) - 4));
 }
 
 // DEV-234

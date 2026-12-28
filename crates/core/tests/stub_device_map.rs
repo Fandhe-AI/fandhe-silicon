@@ -9,11 +9,13 @@ use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel
 use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MapMode, UsageRole, validate_buffer_range, validate_map_alignment,
     validate_usage_for_role,
 };
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+use fandhe_silicon_core::scoped_device::__backend_with_flags;
 use fandhe_silicon_core::stub_device::StubDevice;
 
 /// 試験のバッファの大きさ。中身は `contents()`。
@@ -517,6 +519,34 @@ fn the_capability_query_reports_the_mapping_for_every_profile() {
         let buffer = filled(&d, BufferUsage::MAP_READ);
         assert_eq!(map(&d, &buffer, MapMode::Read, 0, 8), Ok(()));
     }
+}
+
+#[test]
+fn strict_devices_map_the_buffers_they_accept() {
+    let flags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+    let d = __backend_with_flags(Box::new(dev()), flags);
+    for (mode, needed, copy) in [
+        (MapMode::Read, BufferUsage::MAP_READ, BufferUsage::UPLOAD),
+        (
+            MapMode::Write,
+            BufferUsage::MAP_WRITE,
+            BufferUsage::DOWNLOAD,
+        ),
+    ] {
+        for usage in [needed, needed | copy] {
+            let mut buffer = filled(&*d, usage);
+            assert_eq!(map(&*d, &buffer, mode, 0, 8), Ok(()));
+            match mode {
+                MapMode::Read => {
+                    assert_eq!(view_of(&*d, &buffer, 0, 4), Ok(vec![0, 1, 2, 3]));
+                }
+                MapMode::Write => assert_eq!(write_len(&*d, &mut buffer, 0, 8), Ok(8)),
+            }
+            assert_eq!(d.memory().unmap(&mut buffer), Ok(()));
+        }
+    }
+    let mixed = d.memory().allocate(8, both()).map(drop);
+    assert_eq!(mixed, unsupported("allocate"));
 }
 
 #[test]
