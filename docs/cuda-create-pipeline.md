@@ -249,3 +249,11 @@ make deny (cargo-deny): success
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「今の値の補い（base 26cd5acc）」の `create_pipeline` が照らす順（`Wgsl` の入力） | 能力の不足は、変換の後 → `slots` の重複の後、WGSL の検証の前 | `a_declared_shortage_is_returned_before_the_source_is_read`・`a_shortage_comes_before_validation_on_both_paths`（device の要る試験） |
+
+## 今の値の補い（base 0703d22f）
+
+記録時点の表と既存の節は書き換えない。以下は base `0703d22f` に対するこの変更の後の今の値（TASK-1629）。所在は `crates/contract/src/backend_cuda.rs` の `wgsl_translator_of`。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「今の値の補い（base 26cd5acc）」の `Wgsl` の行 | 単体試験のほかのビルドは変換の口が無く `Unsupported` → `Wgsl` は変換の口を持ち、CUDA C に変換してから `CudaC` と同じ経路に入る。`WgslWithOptions` は `Unsupported { op: "create_pipeline", backend: Cuda }` | `outside_unit_tests_only_the_plain_wgsl_input_is_translated`・`a_wgsl_source_makes_a_pipeline_that_is_not_launched`（device の要る試験） |

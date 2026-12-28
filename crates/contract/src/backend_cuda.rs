@@ -113,7 +113,7 @@
 //! 失敗させない）。NVRTC の版を保持していない device では `CudaC`・`CudaCWithOptions` のキーが
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
-//! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
+//! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力と、`Wgsl` から変換した CUDA C だけを
 //! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数と、成功して返した PTX の SHA-256 を持つ（TASK-804・TASK-536）。
 //!
 //! `Wgsl` から作ったパイプラインの `dispatch_ex` は、バッファのポインタの並びの後に、同じ順・同じ数の「確保の長さ − `offset`」の
@@ -274,6 +274,7 @@ use fandhe_silicon_core::memory::{
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
 };
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
@@ -1961,7 +1962,7 @@ impl Eq for AcceptedInput<'_> {}
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
 /// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
-/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
+/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx`・`Wgsl` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
 ) -> Result<AcceptedInput<'a>, ContractError> {
@@ -2022,7 +2023,7 @@ fn classify_pipeline_input<'a>(
     Err(ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         ),
     })
 }
@@ -2168,13 +2169,21 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((translated, merged))
 }
 
-/// 検証を通した入口点を CUDA C にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1629）。
-#[cfg(test)]
+/// 検証を通した入口点を CUDA C にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる（TASK-1629）。
 fn translate_to_cuda_c(
     validated: &ValidatedCompute,
     bounds_checks: bool,
 ) -> Result<(String, String), &'static str> {
     fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, bounds_checks)
+}
+
+/// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1629）。
+/// core の受け付けの表（`accepted_pipeline_inputs`）の `Cuda` の列と同じ種類にする。
+fn wgsl_translator_of(kind: PipelineInputKind) -> Option<WgslToCudaC> {
+    match kind {
+        PipelineInputKind::Wgsl => Some(translate_to_cuda_c),
+        _ => None,
+    }
 }
 
 /// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
@@ -9689,7 +9698,7 @@ impl ComputeOps for CudaDevice {
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
     /// NVRTC のライブラリが無ければ `Unsupported`。
     /// 通った `Ptx` はテキストをそのまま読み込み、NVRTC の呼び出し口を通らない。
-    /// `Wgsl` は変換の口の無いビルドでは `Unsupported`（`create_pipeline_requiring`）。
+    /// `Wgsl` は CUDA C に変換してから `CudaC` と同じ経路に入る。`WgslWithOptions` は `Unsupported`（`create_pipeline_requiring`）。
     /// feature `fault-injection` のビルドで模擬のロストの後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す。
     fn create_pipeline(
         &self,
@@ -9729,7 +9738,7 @@ impl ComputeOps for CudaDevice {
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
     /// 通れば、宣言をまとめた要求の列を印に持たせる。不足は最初の 1 件の `CapabilityInsufficient` で、
-    /// 下位の API を呼ばずに返す（TASK-178）。変換の口があるビルドの `Wgsl`・`WgslWithOptions` は、`slots` の重複の前に選択を照らし、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
+    /// 下位の API を呼ばずに返す（TASK-178）。変換の口がある WGSL の入力は、`slots` の重複の前に選択を照らし、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
     fn create_pipeline_with_requirements(
         &self,
         input: PipelineInput<'_>,
@@ -9862,7 +9871,7 @@ impl CudaDevice {
         match wgsl_request(&input) {
             Some((source, entry_point, options)) => {
                 let (translated, merged) = translate_wgsl(
-                    self.wgsl_translator(),
+                    self.wgsl_translator(input.kind()),
                     source,
                     entry_point,
                     &options,
@@ -9889,15 +9898,16 @@ impl CudaDevice {
         }
     }
 
-    /// WGSL の変換の口。製品のビルドは `None`。
-    fn wgsl_translator(&self) -> Option<WgslToCudaC> {
+    /// `kind` の入力の WGSL の変換の口。単体試験のビルドは種類によらず差し込みの欄、ほかのビルドは `wgsl_translator_of`。
+    fn wgsl_translator(&self, kind: PipelineInputKind) -> Option<WgslToCudaC> {
         #[cfg(test)]
         {
+            let _ = kind;
             self.wgsl_translator
         }
         #[cfg(not(test))]
         {
-            None
+            wgsl_translator_of(kind)
         }
     }
 
@@ -13718,7 +13728,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         );
         let Err(ContractError::ArtifactRejected { reason, .. }) =
             classify_pipeline_input(&PipelineInput::MslSpecializedWithOptions {
@@ -13733,7 +13743,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         );
     }
 
@@ -22133,7 +22143,7 @@ mod pipeline_error_tests {
                     source: SOURCE,
                     entry_point: "k",
                 },
-                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslSpecialized {
@@ -22141,7 +22151,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     function_constants: &constants,
                 },
-                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslWithOptions {
@@ -22149,7 +22159,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     math_mode: MslMathMode::Safe,
                 },
-                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslSpecializedWithOptions {
@@ -22159,21 +22169,21 @@ mod pipeline_error_tests {
                     math_mode: MslMathMode::Safe,
                     float_functions: MslFloatFunctions::Precise,
                 },
-                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::SpirV {
                     words: &words,
                     entry_point: "k",
                 },
-                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::Dxil {
                     bytes: &bytes,
                     entry_point: "k",
                 },
-                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
         ];
         for (input, expected) in &cases {
@@ -32383,7 +32393,7 @@ mod recovery_device_tests {
                 first,
                 Err(ContractError::ArtifactRejected {
                     kind: "unsupported-input",
-                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
                         .into()
                 })
             );
@@ -35386,6 +35396,7 @@ mod wgsl_input_tests {
         BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
+    use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -36065,6 +36076,48 @@ mod wgsl_input_tests {
         assert_eq!(run(None, "not wgsl", "k", &[0], None), Err(unsupported()));
         // 重複した slot より先に、口の有無が当たる。
         assert_eq!(run(None, SOURCE, "k", &[0, 0], None), Err(unsupported()));
+    }
+
+    /// 単体試験のほかのビルドの口は、`Wgsl` だけを core の変換に通し、`WgslWithOptions` は選択によらず `Unsupported`。
+    #[test]
+    fn outside_unit_tests_only_the_plain_wgsl_input_is_translated() {
+        let plain = PipelineInput::Wgsl {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        assert_eq!(
+            run_input(
+                wgsl_translator_of(plain.kind()),
+                &plain,
+                &[2, 0],
+                Some(1024)
+            ),
+            run(Some(translate_to_cuda_c), SOURCE, "k", &[2, 0], Some(1024))
+        );
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks(SOURCE, bounds_checks, loop_bounding);
+            assert_eq!(
+                run_input(
+                    wgsl_translator_of(input.kind()),
+                    &input,
+                    &[2, 0],
+                    Some(1024)
+                ),
+                Err(unsupported())
+            );
+        }
+        // 受け付けの表と同じ種類が口を持つ。
+        let accepted = accepted_pipeline_inputs(BACKEND);
+        for kind in [PipelineInputKind::Wgsl, PipelineInputKind::WgslWithOptions] {
+            assert_eq!(
+                wgsl_translator_of(kind).is_some(),
+                accepted.contains(kind),
+                "{kind:?}"
+            );
+        }
+        assert!(accepted.contains(PipelineInputKind::Wgsl));
     }
 
     #[test]

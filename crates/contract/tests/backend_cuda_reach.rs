@@ -12,9 +12,11 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
-    BindingLayout, CommandEncoder, PipelineHandle, PipelineInput,
+    Binding, BindingLayout, CommandEncoder, PipelineHandle, PipelineInput,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
+use fandhe_silicon_core::shader_runtime_checks::{ShaderRuntimeChecks, WgslOptions};
 
 /// 要素に 1 を足す小さなカーネル。
 const ADD_ONE: &str = "extern \"C\" __global__ void add_one(float* out, const float* inp, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] + 1.0f; } }";
@@ -59,6 +61,60 @@ fn create_pipeline_through_compute_returns_a_handle() {
     if let Err(e) = r {
         panic!("create_pipeline failed: {e:?}");
     }
+}
+
+/// 単体試験のほかのビルドで、`Wgsl` からはパイプラインを作れ、投入は断られる。選択つきの入力は、選択によらず作れない（TASK-1629）。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_wgsl_source_makes_a_pipeline_that_is_not_launched() {
+    const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+        @compute @workgroup_size(1) fn k(@builtin(global_invocation_id) id: vec3<u32>) { a[id.x] = 1u; }";
+    let device = open_compute_only();
+    let accepted = device.accepted_pipeline_inputs();
+    assert!(accepted.contains(PipelineInputKind::Wgsl));
+    assert!(!accepted.contains(PipelineInputKind::WgslWithOptions));
+    let compute = device.compute().expect("compute ops");
+    let layout = BindingLayout::new(vec![0]);
+    let wgsl = PipelineInput::Wgsl {
+        source: SOURCE,
+        entry_point: "k",
+    };
+    let pipeline = compute
+        .create_pipeline(wgsl, &layout)
+        .expect("create_pipeline");
+    for bounds_checks in [true, false] {
+        let checks = ShaderRuntimeChecks::checked().with_bounds_checks(bounds_checks);
+        let input = PipelineInput::WgslWithOptions {
+            source: SOURCE,
+            entry_point: "k",
+            options: WgslOptions::new().with_runtime_checks(checks),
+        };
+        let result = compute.create_pipeline(input, &layout).map(drop);
+        assert_eq!(
+            result,
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BackendKind::Cuda,
+            })
+        );
+    }
+
+    let buffer = device.memory().allocate(16, usage()).expect("allocate");
+    let queue = device.queue();
+    let mut encoder = queue.create_encoder();
+    queue
+        .dispatch(
+            &mut encoder,
+            &pipeline,
+            &[Binding::new(0, &buffer, 0)],
+            [1, 1, 1],
+        )
+        .expect("dispatch");
+    assert!(matches!(
+        queue.submit(encoder, &[]),
+        Err(ContractError::Unsupported { op: "submit", .. })
+    ));
+    device.memory().free(buffer);
 }
 
 fn usage() -> BufferUsage {

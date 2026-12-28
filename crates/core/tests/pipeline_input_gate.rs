@@ -319,7 +319,7 @@ fn default_query_follows_the_table() {
             .accepted_pipeline_inputs()
             .iter()
             .collect::<Vec<_>>(),
-        [K::CudaC, K::Ptx, K::CudaCWithOptions]
+        [K::CudaC, K::Ptx, K::Wgsl, K::CudaCWithOptions]
     );
 }
 
