@@ -54,6 +54,14 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/managed_memory.rs",
+        source: include_str!("../src/backend_cuda/managed_memory.rs"),
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_cuda/nvrtc_diagnostics.rs",
         source: include_str!("../src/backend_cuda/nvrtc_diagnostics.rs"),
         expected: UnsafeCounts::ZERO,

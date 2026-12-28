@@ -26587,7 +26587,15 @@ mod imp {
             &self,
             handles: impl IntoIterator<Item = &'b BufferHandle>,
         ) -> Result<(), ContractError> {
-            let buffers = self.lock_buffers();
+            self.check_unmapped_in(&self.lock_buffers(), handles)
+        }
+
+        /// `check_recording_unmapped` の照らしの本体。表の錠を持っている所からは、錠を取り直さずにこちらを呼ぶ。
+        fn check_unmapped_in<'b>(
+            &self,
+            buffers: &Buffers,
+            handles: impl IntoIterator<Item = &'b BufferHandle>,
+        ) -> Result<(), ContractError> {
             for handle in handles {
                 if let Some(entry) = buffers.map.get(&handle.__backend_id()) {
                     self.maps.check_not_mapped(entry.slot)?;
@@ -28978,7 +28986,8 @@ mod imp {
                 offset: 0,
                 buffer_len: 0,
             });
-            {
+            // 対応付けの照らしは、表の錠を取り直さないように同じ錠の中で済ませ、返すのは読み戻しの待ちの照らしの後にする。
+            let unmapped = {
                 // 表の錠は 1 回だけ取る。全部のハンドルの照らしを、用途の照らしより先に済ませる。
                 let buffers = self.lock_buffers();
                 for binding in bindings {
@@ -29003,7 +29012,14 @@ mod imp {
                     let usage = self.with_buffer(&buffers, buffer, |entry| Ok(entry.usage))?;
                     super::indirect_dispatch::check_indirect_usage(usage)?;
                 }
-            }
+                self.check_unmapped_in(
+                    &buffers,
+                    bindings
+                        .iter()
+                        .map(|binding| binding.buffer)
+                        .chain(size.buffer()),
+                )
+            };
             let constant_args = ArgList::from_items(
                 ConstantArg { slot: 0, len: 0 },
                 consts.iter().map(|c| ConstantArg {
@@ -29054,12 +29070,7 @@ mod imp {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
                 }
             }
-            self.check_recording_unmapped(
-                bindings
-                    .iter()
-                    .map(|binding| binding.buffer)
-                    .chain(size.buffer()),
-            )?;
+            unmapped?;
 
             let (recorded, constants) =
                 record_arguments(bindings, args.bindings, consts, wgsl.as_deref())?;
