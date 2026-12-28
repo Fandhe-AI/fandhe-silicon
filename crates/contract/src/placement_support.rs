@@ -65,10 +65,7 @@ pub(crate) fn unified_memory_query(
 }
 
 /// `allocate_placed`・`is_write_combined` を `Unsupported` で返す。`$backend` は背後実装の種類。
-#[cfg_attr(
-    not(any(feature = "backend-vulkan", feature = "backend-cuda")),
-    allow(unused_macros)
-)]
+#[cfg_attr(not(feature = "backend-vulkan"), allow(unused_macros))]
 macro_rules! refuse_placed_allocation {
     ($backend:expr) => {
         /// 置き場を指定した確保を扱わない。
@@ -176,10 +173,7 @@ pub(crate) fn assert_managed_memory_ops(
 
 /// 置き場つきの確保と、それに続く操作が、どれも `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
 #[cfg(test)]
-#[cfg_attr(
-    not(any(feature = "backend-vulkan", feature = "backend-cuda")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "backend-vulkan"), allow(dead_code))]
 pub(crate) fn assert_placement_is_refused<D>(
     memory: &D,
     backend: fandhe_silicon_core::capability::BackendKind,

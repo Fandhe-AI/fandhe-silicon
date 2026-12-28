@@ -85,16 +85,17 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 | 実装 | 指定がある確保 |
 | ---- | -------------- |
 | Metal | `recommendedMaxWorkingSetSize` と `currentAllocatedSize` のその時点の値で照らす。再利用の一覧に同じ鍵の空きがあれば、増える量は 0。後からの確保（ほかの device・process を含む）で予算を超えないことは約束しない |
-| Vulkan・CUDA・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
+| CUDA | `GpuOnly` の置き場つきの確保だけを扱う。予算と使用量が「取得の失敗」なので、指定がある確保は `BackendFailure`（失った後は `DeviceLost`） |
+| Vulkan・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
 | `StubDevice` | heap を持たないので、上限の次に `BackendFailure` |
 
 模擬の予算は、`FaultScript::SimulatedBudget` と `FaultInjecting::allocate_placed_with`（feature `fault-injection`）。指定がある確保で、内側の報告の使用量と要求の大きさの和が偽の予算を超えれば、内側を呼ばない。
 
-試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`（contract。ソースの字句）と、Metal の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
+試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`・`backend_cuda_budget_source.rs`（contract。ソースの字句）と、Metal と CUDA の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
 
 ### CUDA の上限と手放し
 
-`allocate` と `allocate_transient` は、長さの検査、使用量の上限の照らし、保留の回収と完了の callback、0 で埋め終えたことの確かめ、再利用、下位の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・下位の確保の回数・数えた量のどれも変えない。
+`allocate` と `allocate_transient` は、長さの検査、使用量の上限の照らし、保留の回収と完了の callback、0 で埋め終えたことの確かめ、再利用、下位の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・下位の確保の回数・数えた量のどれも変えない。置き場を指定した確保（`allocate_placed` の `GpuOnly`。[memory-placement](memory-placement.md)）も、記述子の照らしの後は `allocate` と同じ順で同じ上限を照らし、増える量も `allocate` と同じ。
 
 | 確保 | 増える量 |
 | ---- | -------- |
