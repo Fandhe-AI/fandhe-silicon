@@ -49,11 +49,13 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | ---- | ---- |
 | `wait_submission` は、10 ミリ秒ごとに順番を取り直して sync を待ち（[gl-fence](gl-fence.md)）、終わったら順番を取り直して、上の「完了の確かめ」をしてから返る | `a_wait_confirms_the_completion_with_the_state_and_the_errors` |
 | 時間内に終わらなければ `Timeout`。投入は続いていて、また待てる。時間の指定が無くても、渡す時間の合計は約 2.1 秒まで | `a_wait_that_runs_out_of_time_leaves_the_submission_pending` |
+| `Timeout` を返す前に、順番が空いていれば `glGetError` を読む。続けられないエラーなら `DeviceLost`、ほかのエラーは次の投入の分にする | `a_wait_on_a_lost_context_never_reports_completion`・`an_error_read_after_a_wait_ran_out_of_time_goes_to_the_next_submission` |
 | 失敗を控えた投入は、読んだ順にエラーの名前を載せた `BackendFailure`。何度待っても同じ | `every_wait_for_a_failed_submission_names_its_errors` |
 | context が失われていれば、sync が完了と答えても `DeviceLost` | `a_wait_on_a_lost_context_never_reports_completion` |
 | GL が待てなかったと答えれば、結果とエラーの名前を載せた `BackendFailure`。device は使い続けられる | `a_wait_that_gl_refuses_names_the_result_and_the_errors` |
 | 返していない番号は `InvalidArgument`、別の device の印は `DeviceMismatch`、前の世代の印は `DeviceLost`。GL を呼ばない | `a_wait_for_a_token_the_device_did_not_return_calls_nothing` |
-| `wait_idle` は `glFinish` を呼び、完了を確かめて、使い終えた物を消す。投入の失敗は返さない。順番が来なければ `Timeout` | `waiting_for_idle_finishes_and_deletes_what_was_in_use` |
+| `wait_idle` は `glFinish` を呼び、`glGetError` を読み、完了を確かめて、使い終えた物を消す。投入の失敗は返さない。順番が来なければ `Timeout` | `waiting_for_idle_finishes_and_deletes_what_was_in_use` |
+| `glFinish` の後に続けられないエラーを読めば、終わっていない投入の有無によらず、`wait_idle` は `DeviceLost` | `waiting_for_idle_on_a_lost_context_reports_the_loss` |
 | `timestamp_period` は 1.0（1 刻みが 1 ナノ秒）。ロストの後は、待ちも周期も `DeviceLost` で、GL を呼ばない | `one_timestamp_tick_is_one_nanosecond` |
 
 - `wait_idle` の時間に上限は無い
