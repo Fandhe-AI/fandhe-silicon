@@ -131,6 +131,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | CUDA の `resource_report_device_tests.rs` の `a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit` | カーネルが `Unified` のバッファを読み書きした値と、投入の直後に `free` しても出力の値が変わらないこと。投入がまだ未完了に見えたときは、手放していないことも照らす（未完了の間に `free` できたかは決まらない。device が要るので `#[ignore]`） |
 | `backend_cuda.rs` の `a_placement_is_managed_refused_or_unknown` | 置き場の照らし（device に触らない） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
+| `crates/contract/tests/backend_cuda_managed_source.rs` | CUDA の managed の確保が、0 埋めと stream の同期の後に台帳に載ること、解放が印の完了か同期の確認の後になること、ホストの側の読み書きの口が無いこと（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`）。CUDA は属性を読み直して照らし、読んだ値を出力する |
 | `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
