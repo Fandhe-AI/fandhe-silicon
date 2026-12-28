@@ -91,7 +91,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 
 模擬の予算は、`FaultScript::SimulatedBudget` と `FaultInjecting::allocate_placed_with`（feature `fault-injection`）。指定がある確保で、内側の報告の使用量と要求の大きさの和が偽の予算を超えれば、内側を呼ばない。
 
-試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`（contract。ソースの字句）と、Metal の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
+試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`・`backend_cuda_budget_source.rs`（contract。ソースの字句）と、Metal と CUDA の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
 
 ### CUDA の上限と手放し
 
