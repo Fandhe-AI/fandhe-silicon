@@ -66,7 +66,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
-| Metal | `CpuVisible` と、統合メモリの device の `Unified`。ほかは `Unsupported` | `Unsupported` |
+| Metal | `CpuVisible`・`GpuOnly` と、統合メモリの device の `Unified`。`TileOnly` は `Unsupported` | `Unsupported` |
 | CUDA | `GpuOnly`。ほかは `Unsupported`。`GpuOnly` のバッファは CPU から見えないので、`is_write_combined` は `InvalidArgument` | `Unsupported` |
 | Vulkan・GL | `Unsupported` | `Unsupported` |
 
@@ -81,10 +81,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 指定 | Metal の確保 |
 | ---- | ------------ |
 | `CpuVisible`・`Unified` | shared の storage |
-| write-combined | 上に加えて、CPU のキャッシュの指定を write-combined にする |
+| `GpuOnly` | private の storage。長さは 4 の倍数に切り上げる（ハンドルの `size()` は求めた値） |
+| write-combined | shared の storage に加えて、CPU のキャッシュの指定を write-combined にする |
 
 - 統合メモリでない device の `Unified` は `Unsupported`。統合メモリかが分からない（能力の捕捉に失敗した）ときは `BackendFailure`
 - 解放したバッファは、大きさ・置き場・write-combined の指定がすべて同じ確保だけが使い回す。置き場を指定しない `allocate` の確保とも分ける
+- `GpuOnly` の新しいバッファは、GPU の命令で全バイトを 0 にし、終わるまで待ってから返す。先に投入した仕事が終わるまで待つことがある。0 にできなければ払い出さない
+- `GpuOnly` のバッファは使い回さない。解放すると、使った投入が終わった後にネイティブの資源を手放す
+- `GpuOnly` と `QUERY_RESOLVE` の組は `Unsupported`（問合せの結果の解決は、CPU が解決先へ書く）
+- CPU がバッファの中身に触れる 2 つの関数は、触れる直前に、Metal のバッファが shared の storage かを照らす
 - 拒否は、解放の保留の回収・再利用の一覧からの取り出し・Metal の確保より前に返す
 - device を失った後は、置き場つきの確保・`is_write_combined`・ほかの 4 つの操作とも `DeviceLost`
 
@@ -109,7 +114,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |
 | `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
 | `backend_metal.rs` の `pool_growth_counts_another_class_as_new_memory` | 使用量の上限の照らしに渡す増分が、同じ鍵の空きがあるときだけ 0 になること（device に触らない） |
-| `backend_metal.rs` の `pool_reuses_only_the_same_class`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵と、置き場の照らし（device に触らない） |
+| `backend_metal.rs` の `pool_reuses_only_the_same_class`・`only_a_gpu_only_buffer_rounds_its_native_length_up`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵・下位に求める長さ・解放のときの扱い・置き場の照らし（device に触らない） |
 | `crates/contract/src/backend_metal/imp/placement_device_tests.rs` | Metal の確保（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 

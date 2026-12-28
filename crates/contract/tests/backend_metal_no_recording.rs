@@ -174,6 +174,8 @@ const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn take_render_recording(", 1),
     // 捨てられた描画の記録先の encoder を、表から取り除いた後に閉じる。
     ("fn close_discarded_render_encoders(", 1),
+    // 表に入れる前の `GpuOnly` のバッファを 0 にする blit encoder を閉じる。
+    ("fn fill_zero_on_gpu(", 1),
 ];
 
 /// 持ち主を求める。行を囲む最も近い `fn` の宣言の頭。`fn drop(` のときはその `impl` の行を前に付ける。
@@ -1299,7 +1301,7 @@ fn backend_metal_render_execution_gate_stays_closed_outside_unit_tests() {
     );
 }
 
-/// 捨てられた描画の記録先は、command buffer を作る 2 か所より前と、解放の回収の先頭で閉じる。記録先は hook を持つ。
+/// 捨てられた描画の記録先は、command buffer を作る 3 か所より前と、解放の回収の先頭で閉じる。記録先は hook を持つ。
 #[test]
 fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
     const CLOSE: &str = "self.close_discarded_render_encoders();";
@@ -1312,7 +1314,11 @@ fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
     };
     assert_eq!(
         owners(".commandBuffer()"),
-        ["fn commit_records_inner(", "fn new_render_recording("],
+        [
+            "fn commit_records_inner(",
+            "fn new_render_recording(",
+            "fn fill_zero_on_gpu(",
+        ],
         "close the discarded recordings before every new command buffer"
     );
     assert_eq!(
@@ -1322,6 +1328,7 @@ fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
             "fn release_finished(",
             "fn new_render_recording(",
             "fn submit_render(",
+            "fn fill_zero_on_gpu(",
         ]
     );
     // 記録先は、捨てたことを知らせる hook を渡して作る（`fn encoder(` は単体試験の補助）。
@@ -1338,6 +1345,7 @@ fn backend_metal_discarded_recordings_are_closed_before_each_command_buffer() {
         ("fncommit_records(", "self.commit_records_inner("),
         ("fnrelease_finished(", "self.lock_buffers()"),
         ("fnnew_render_recording(", ".commandBuffer()"),
+        ("fnfill_zero_on_gpu(", ".commandBuffer()"),
     ] {
         let start = body.find(function).expect(function);
         let close = body[start..].find(CLOSE).expect(CLOSE);
@@ -1687,5 +1695,83 @@ fn draw_and_draw_ex_both_delegate_to_record_draw() {
             1,
             "missing delegation `{call}`\n{FIX_HINT}"
         );
+    }
+}
+
+// TASK-1814 のポインタ。
+/// CPU がバッファの中身に触れる `contents()` は 2 つの関数だけにあり、どちらも直前の行で shared の storage と確かめる。
+#[test]
+fn backend_metal_checks_the_storage_right_before_every_contents_call() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let calls: Vec<usize> = (0..code.len())
+        .filter(|i| code[*i].1.contains(".contents()"))
+        .collect();
+    let owners: Vec<String> = calls.iter().map(|i| owner_of(&code, *i)).collect();
+    // `fn native_bytes(` は単体試験の補助。
+    assert_eq!(
+        owners,
+        [
+            "fn native_bytes(",
+            "fn read_range(",
+            "fn write_buffer_bytes("
+        ],
+        "{FIX_HINT}"
+    );
+    for i in &calls[1..] {
+        assert_eq!(
+            code[i - 1].1.trim(),
+            "check_cpu_access(buffer)?;",
+            "line {}: {FIX_HINT}",
+            code[*i].0
+        );
+    }
+}
+
+// TASK-1814 のポインタ。
+/// `GpuOnly` の新しいバッファは、0 で埋める命令の完了を確かめてから表に入れる。
+#[test]
+fn backend_metal_fills_a_gpu_only_buffer_before_it_enters_the_table() {
+    assert_order(
+        "fnissue_buffer(",
+        &[
+            ".newBufferWithLength_options(",
+            "ifclass.is_gpu_only(){self.fill_zero_on_gpu(&buffer,length)?;}",
+            "buffers.map.insert(",
+        ],
+    );
+    assert_order(
+        "fnfill_zero_on_gpu(",
+        &[
+            ".fillBuffer_range_value(buffer,NSRange::new(0,length),0);",
+            "commands.commit();",
+            "commands.waitUntilCompleted();",
+            "self.observe_group(&[commands])",
+            "ifstate==GroupState::Completed{returnOk(());}",
+            "Err(failure(",
+        ],
+    );
+}
+
+/// 関数 `function` の頭から、`steps` がこの順に並ぶことを照らす（空白を除いた字句）。
+fn assert_order(function: &str, steps: &[&str]) {
+    let body: String = code_lines()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let mut at = body.find(function).expect(function);
+    // 次の関数の頭を越えない。
+    let end = body[at + 2..]
+        .find("->Result<")
+        .and_then(|sig| {
+            let rest = &body[at + 2 + sig..];
+            let next = [rest.find("}fn"), rest.find("}#[")];
+            next.into_iter().flatten().min().map(|e| at + 2 + sig + e)
+        })
+        .unwrap_or(body.len());
+    for step in steps {
+        let found = body[at..end].find(step).unwrap_or_else(|| {
+            panic!("{function}: `{step}` is missing or out of order\n{FIX_HINT}")
+        });
+        at += found + step.len();
     }
 }
