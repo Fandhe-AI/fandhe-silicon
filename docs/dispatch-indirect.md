@@ -1,6 +1,6 @@
 # グループの数をバッファから読む dispatch の操作
 
-`CommandQueue::dispatch_indirect_ex` の引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方。
+`CommandQueue::dispatch_indirect_ex` の引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方・Metal の確かめ。
 対応は TASK-807・TASK-777（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -55,6 +55,7 @@
 | 5 | パイプライン・束縛・`indirect` が表にあるか、`indirect` の大きさが確保の長さと同じか | `InvalidArgument` |
 | 6 | 束縛の用途（`STORAGE`）、続けて `indirect` の用途（`INDIRECT`） | `InvalidArgument` |
 | 7 | グループの数を除く引数の値・能力の要求・読み戻しの待ち（`indirect` を含む） | `dispatch_ex` と同じ |
+| 8 | 束縛と `indirect` のバッファが、対応付けの待ちの間でも対応付け中でもないか | `InvalidArgument` |
 
 - グループの数は GPU が dispatch の開始の直前に読む。同じ記録先の前の dispatch が書いた数を読み、その dispatch 自身の書き込みは自分の数に影響しない
 - グループの数の値は照らさない。0 の次元があれば何も実行されず、エラーも返らない
@@ -127,3 +128,73 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 ```
 
 CUDA の device の要る試験は、最後の行に `--ignored` を足して流す。
+
+## Metal の確かめ（TASK-777 の 6/6）
+
+base は `379cf402`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/6 | #23195 | `c6dd2942` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の `indirect_dispatch.rs` と `indirect_dispatch_device_tests.rs` の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1)。8・0 行と 8・8 行 |
+| (2) | device に触らない試験 | 出力 (2) のコマンド | 出力 (2)。失敗は 0 |
+| (3) | 依存と CI の設定 | `c6dd2942` の親との差と `make deps-check` の終了コード | 出力 (3)。差は 0 |
+| (4) | unsafe | `c6dd2942` の親との `crates` の差の `unsafe` を含む行を数え、個数の表の差を出す | 出力 (4)。`unsafe` のブロックが 1 つ増え、`backend_metal.rs` のブロックは 29 から 30 |
+| (5) | CI | `4e7ae725` の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for f in src/backend_metal/indirect_dispatch.rs src/backend_metal/imp/indirect_dispatch_device_tests.rs; do echo "$f $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[test\]') $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[ignore')"; done
+src/backend_metal/indirect_dispatch.rs 8 0
+src/backend_metal/imp/indirect_dispatch_device_tests.rs 8 8
+```
+
+出力 (2)（Linux で実行。`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::indirect_dispatch
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 647 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ git diff --stat c6dd2942^ c6dd2942 -- Cargo.lock deps-approved.toml deny.toml Cargo.toml '*/Cargo.toml' .github | wc -l
+0
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ git diff -U0 c6dd2942^ c6dd2942 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep unsafe
++                    unsafe {
+$ git diff -U0 c6dd2942^ c6dd2942 -- crates/contract/tests/backend_metal_unsafe_count.rs | grep -E '^[-+] +(block|func): '
+-            block: 29,
++            block: 30,
+```
+
+出力 (5)（squash が run の commit の祖先であることの終了コードと、run の結果と、macOS の job のログにある試験の名前の数。名前は重なりを除く）:
+
+```text
+$ for c in c6dd2942; do git merge-base --is-ancestor $c 4e7ae725; echo "$c exit=$?"; done
+c6dd2942 exit=0
+$ gh run view 52300449091 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+4e7ae725a93b12110bb7e1952ec2cab541dadc1a
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161752299202 --log | grep -oE 'backend_metal::(indirect_dispatch::tests|imp::indirect_dispatch_device_tests)::[a-z0-9_]+ \.\.\. (ok|ignored|FAILED)' | sort -u | sed 's/::[a-z0-9_]* \.\.\. / /' | sort | uniq -c | sed "s/^ *//"
+8 backend_metal::imp::indirect_dispatch_device_tests ignored
+8 backend_metal::indirect_dispatch::tests ok
+```
