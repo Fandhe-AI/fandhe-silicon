@@ -28,17 +28,18 @@ pub(super) fn log_kind_of(level: isize) -> LogKind {
     }
 }
 
-/// 指定のバッファの大きさを、Metal へ渡す値にする。Metal の下限に届かなければ `InvalidArgument`。
+/// 指定のバッファの大きさを、Metal へ渡す値にする。Metal の下限に届かないか、`isize` に収まらなければ `InvalidArgument`。
 pub(super) fn buffer_size_of(bytes: u32) -> Result<isize, ContractError> {
-    let invalid = || {
-        ContractError::InvalidArgument(format!(
-            "shader log buffer size must be at least {MIN_BUFFER_BYTES} bytes on Metal: {bytes}"
-        ))
-    };
     if bytes < MIN_BUFFER_BYTES {
-        return Err(invalid());
+        return Err(ContractError::InvalidArgument(format!(
+            "shader log buffer size must be at least {MIN_BUFFER_BYTES} bytes on Metal: {bytes}"
+        )));
     }
-    isize::try_from(bytes).map_err(|_| invalid())
+    isize::try_from(bytes).map_err(|_| {
+        ContractError::InvalidArgument(format!(
+            "shader log buffer size does not fit in isize: {bytes}"
+        ))
+    })
 }
 
 /// `length` 個の UTF-16 の単位のうち、本文に読む数。
