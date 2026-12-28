@@ -228,7 +228,7 @@ impl GlDevice {
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
             Command::BindBuffer(id) => {
-                gl.bind_buffer(Target::CopyRead, Some(self.lock_buffers().name(id)));
+                gl.bind_buffer(Target::CopyRead, self.lock_buffers().name(id));
             }
         }
     }

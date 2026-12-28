@@ -1,6 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
-//! 投入は子の `submission` にある。
+//! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
@@ -13,6 +13,7 @@
 
 mod bind_groups;
 mod query_sets;
+mod readback;
 mod samplers;
 mod submission;
 mod textures;
@@ -268,7 +269,10 @@ struct LiveBuffer {
     /// ハンドルに載せた世代。ロストで device の世代が変わっても、解放できるように控える。
     generation: u64,
     byte_len: u64,
-    name: Buffer,
+    /// GL の buffer の名前。CPU 側のメモリだけのバッファには無い。
+    name: Option<Buffer>,
+    /// CPU 側のメモリ。`glBufferStorage` を使えない context の、map の read か write を含むバッファだけが持つ。
+    memory: Option<Vec<u8>>,
     /// 使う命令を送った最後の投入。無ければ 0。
     last_use: u64,
 }
@@ -276,7 +280,7 @@ struct LiveBuffer {
 /// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ 1 つ。
 struct DoomedBuffer {
     id: u64,
-    name: Buffer,
+    name: Option<Buffer>,
     /// `LiveBuffer` の欄と同じ。この投入の完了を確かめるまで消さない。
     last_use: u64,
 }
@@ -291,12 +295,15 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// `id` の GL の名前。解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
-    fn name(&self, id: u64) -> &Buffer {
+    /// `id` の GL の名前。GL の buffer を持たないバッファは `None`。
+    ///
+    /// 解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
+    fn name(&self, id: u64) -> Option<&Buffer> {
         let doomed = || self.doomed.iter().find(|buffer| buffer.id == id);
         let live = self.live.get(&id).map(|buffer| &buffer.name);
         live.or_else(|| doomed().map(|buffer| &buffer.name))
-            .expect("a checked buffer keeps its name while the turn is held")
+            .expect("a checked buffer stays in the table while the turn is held")
+            .as_ref()
     }
 }
 
@@ -519,7 +526,9 @@ impl GlDevice {
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
         for buffer in doomed.extract_if(.., |buffer| buffer.last_use <= confirmed) {
-            gl.delete_buffer(buffer.name);
+            if let Some(name) = buffer.name {
+                gl.delete_buffer(name);
+            }
             blocks.record_returned(&self.counts, buffer.id);
         }
         drop(buffers);
@@ -592,11 +601,10 @@ impl Drop for GlDevice {
             textures.delete_all(&gl);
             samplers.delete_all(&gl);
             query_sets.delete_all(&gl);
-            for buffer in buffers.doomed {
-                gl.delete_buffer(buffer.name);
-            }
-            for buffer in buffers.live.into_values() {
-                gl.delete_buffer(buffer.name);
+            let doomed = buffers.doomed.into_iter().filter_map(|buffer| buffer.name);
+            let live = buffers.live.into_values().filter_map(|buffer| buffer.name);
+            for name in doomed.chain(live) {
+                gl.delete_buffer(name);
             }
             objects.delete(&gl);
         }
@@ -669,8 +677,10 @@ impl Device for GlDevice {
 impl MemoryOps for GlDevice {
     /// 全部のバイトが 0 のバッファを確保する。用途の値では断らない。
     ///
+    /// - `glBufferStorage` を使えない context では、map の read か write を含むバッファは CPU 側のメモリも持つ。
+    ///   write を含むものは GL の buffer を作らない。CPU 側のメモリを取れなければ `AllocationFailed`。
     /// - 長さ 0 と `i32` に収まらない長さは `InvalidArgument`、順番が来なければ `Timeout`。どちらも GL を呼ばない。
-    /// - 名前を作れてエラーも無いときだけ `Ok`。確保の前から溜まっていたエラーは、context に取っておく。
+    /// - GL の buffer を作る場合は、名前を作れてエラーも無いときだけ `Ok`。確保の前から溜まっていたエラーは、context に取っておく。
     /// - GL のメモリ不足・context のロスト・読み切れないエラー・名前もエラーも無いときは `DeviceLost` で、以後は使えない。
     /// - 確保を始めた後のほかのエラーは、作った物を消して `BackendFailure`。device は使い続けられる。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
@@ -700,15 +710,26 @@ impl MemoryOps for GlDevice {
         // 用途は coherent を求めないので、断られない。
         let plan = buffer::choose(usage, storage, false).ok_or_else(|| unsupported("allocate"))?;
 
-        self.keep_earlier_errors("allocate", &gl)?;
-
-        let Some(name) = gl.create_buffer() else {
-            return Err(self.allocation_failure("allocate", &read_errors(&gl)));
+        // CPU 側のメモリは、GL の物を作る前に取る。取れなければ、GL の側には何も残らない。
+        let mapped =
+            usage.contains(BufferUsage::MAP_READ) || usage.contains(BufferUsage::MAP_WRITE);
+        let memory = (!storage && mapped)
+            .then(|| readback::zeroed(byte_len))
+            .transpose()?;
+        // map の write を含むバッファは、中身を CPU 側だけに持つ。
+        let name = if memory.is_some() && usage.contains(BufferUsage::MAP_WRITE) {
+            None
+        } else {
+            self.keep_earlier_errors("allocate", &gl)?;
+            let Some(name) = gl.create_buffer() else {
+                return Err(self.allocation_failure("allocate", &read_errors(&gl)));
+            };
+            if let Err(errors) = self.fill_with_zeros(&gl, plan, &name, size) {
+                gl.delete_buffer(name);
+                return Err(self.allocation_failure("allocate", &errors));
+            }
+            Some(name)
         };
-        if let Err(errors) = self.fill_with_zeros(&gl, plan, &name, size) {
-            gl.delete_buffer(name);
-            return Err(self.allocation_failure("allocate", &errors));
-        }
 
         let generation = self.generation();
         let mut buffers = self.lock_buffers();
@@ -719,6 +740,7 @@ impl MemoryOps for GlDevice {
             generation,
             byte_len,
             name,
+            memory,
             last_use: 0,
         };
         buffers.live.insert(id, live);
