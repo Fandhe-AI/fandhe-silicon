@@ -8,7 +8,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `msl.rs`（入口の宣言・長さの列の番号・入口の名前にしない綴り）・`dialect.rs`（CUDA C と違う字句）。文と式の組み立ては [CUDA C への変換](./wgsl-cuda-c.md) と同じ `cuda_c.rs`・`cuda_c_expr.rs`。試験は `msl_tests.rs` |
 | 公開 | 背後実装だけが使う `__backend_translate_msl`（`#[doc(hidden)]`）。feature `wgsl` の裏 |
-| 呼び出し元 | Metal の背後実装の `translate_to_msl`（単体試験のビルドだけ）と試験 |
+| 呼び出し元 | Metal の背後実装の `translate_to_msl` と試験 |
 | 入力と出力 | `ValidatedCompute` を受け、MSL のソース、ソースに書いた入口の名前、長さの列を受ける引数の番号（storage のバッファが無ければ `None`）を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
 受けるもの・動き・添字の照らし・繰り返しの上限・整数の守り・断る句は、CUDA C への変換と同じ。下の表の綴りと入口の宣言だけが違う。
@@ -41,8 +41,9 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## Metal の背後実装とのつなぎ
 
-`crates/contract/src/backend_metal.rs` の `translate_to_msl` が、受けた `bounds_checks` をそのまま渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
-`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。製品のビルドの Metal の背後実装は、どちらの入力も `Unsupported` で断る。
+`crates/contract/src/backend_metal.rs` の `translate_to_msl` が、受けた `bounds_checks` をそのまま渡して呼ぶ。単体試験のほかのビルドの変換の口（`wgsl_translator_of`）は、`Wgsl` だけにこの関数を返す。
+`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。単体試験のほかのビルドの compute の作る操作は、`Wgsl` を受け、`WgslWithOptions` を選択によらず `Unsupported` で断る。作ったパイプラインの投入は、ほかの入力から作ったものと同じく `Unsupported { op: "submit" }`。
+描画の作る操作は、どちらの入力も `Unsupported` で断る。ほかの言語の入力を断る理由の文は compute と描画で共通で、挙げる受け付ける入力は MSL の 4 つ（`Wgsl` は載らない）。
 作る操作の順と失敗の値は [Metal の WGSL の入力](./metal-wgsl-input.md) と同じ。
 
 | 名前 | 使う所 |
@@ -55,13 +56,17 @@ private spec 側の記録に従う（ポインタのみ）。
 | `the_computations_reach_the_body_with_their_buffers_and_the_length_argument` | 行列積・要素ごと・上位 k 個の WGSL が、番号の昇順のバッファと番号 30 の長さの列を引数に持つ MSL になる |
 | `a_replaced_entry_name_is_kept_apart_from_the_wgsl_name` | `main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_source_that_the_translation_does_not_take_is_rejected` | 長さの列の番号が残らないソースと受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests` | core の変換の呼び出しは `#[cfg(test)]` の付いた `translate_to_msl` の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
+| `outside_unit_tests_only_the_plain_wgsl_input_is_translated` | `wgsl_translator_of` は `Wgsl` を core の変換に通し、`WgslWithOptions` は選択の 4 組とも `Unsupported`。口を持つ種類は受け付けの表と同じ |
+| `backend_metal_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests` | 単体試験のほかのビルドの口は `wgsl_translator_of` で、`Wgsl` だけに `translate_to_msl` を返す。3 か所の呼び出しは、受けた入力の種類をそのまま渡す |
+| `backend_metal_wgsl_translation_follows_the_selection` | core の変換の呼び出しは `translate_to_msl` の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
 | `the_translation_receives_the_selected_bounds_checks`・`only_the_selection_without_bounds_checks_changes_the_msl` | 変換の口が受ける `bounds_checks` が選択の値（`Wgsl` は `true`）で、検査なしの選択だけが違う MSL になる |
 | `a_selection_without_loop_bounding_is_refused_before_the_source_is_read` | ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に `InvalidCombination` で、変換も本体も呼ばない |
 | `without_a_translator_every_selection_is_unsupported` | 変換の口が無ければ、選択の 4 組のどれも、本体の入力の分類が `Unsupported` にする |
 | `the_sources_for_the_device_use_every_spelling` | device の要る試験が使う残りの 2 つのソースが変換を通り、`SPELLINGS` の MSL が下の「CUDA C と違う綴り」の MSL の綴りを含む |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 無い入口点と `@vertex`・`@fragment` の入口点は `ArtifactRejected { kind: "wgsl" }` で、変換を呼ばない。同じソースの compute の入口点は通る |
 | `wgsl_compute_cases::cases` の `only_the_reference_is_accepted`・`the_references_have_the_expected_shape`（feature `test-support`） | 出力の照らしが参照だけを通すことと、参照の並び |
+
+`crates/contract/tests/backend_metal_device.rs` の `a_wgsl_source_makes_a_pipeline_that_is_not_launched`（device が要る。`#[ignore]`）は、公開の `Device` から `Wgsl` の作成が通り、投入が `Unsupported` で、`WgslWithOptions` の作成が選択の 4 組とも `Unsupported` であることを照らす。
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にある。小数の許容は `parity` の `T1`、上位 k 個の値と番号・組み込み値はビットの一致。
 

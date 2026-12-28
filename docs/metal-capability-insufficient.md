@@ -41,7 +41,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 `create_pipeline_with_requirements` は、ロスト、宣言のまとめ（`merge_requirements`）、入力の分類、コンパイルの計画・`layout.slots`・function constant の検査、能力の照らし（`check_requirements`。最初の不足 1 件）の順に行い、そのあとで Metal の API を呼ぶ。通れば、まとめた要求の列を持つ handle を返す。`create_pipeline` は空の宣言のままで、能力を問い合わせない。
 
-変換の口があるときの `Wgsl` の入力は、宣言のまとめの後に `layout.slots` の重複、能力の照らし、WGSL の検証、変換の順に進み、変換した MSL を上の順に通す。変換の口が無い製品のビルドでは、入力の分類で `Unsupported` になる。順の表は [metal-wgsl-input](metal-wgsl-input.md) の「段の順」。
+変換の口がある WGSL の入力は、宣言のまとめの後に `layout.slots` の重複、能力の照らし、WGSL の検証、変換の順に進み、変換した MSL を上の順に通す。製品のビルドで口があるのは `Wgsl` だけで、`WgslWithOptions` は入力の分類で `Unsupported` になる。順の表は [metal-wgsl-input](metal-wgsl-input.md) の「段の順」。
 
 device の要らない単体試験（`crates/contract/src/backend_metal.rs` の `compute_requirement_tests`。どの OS でも流れる）:
 
