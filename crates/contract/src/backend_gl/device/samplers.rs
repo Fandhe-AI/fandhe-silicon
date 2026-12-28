@@ -121,7 +121,7 @@ impl GlDevice {
         settings: Vec<sampler::Setting>,
     ) -> Result<SamplerHandle, ContractError> {
         let gl = self.enter()?;
-        self.delete_doomed(&gl);
+        self.delete_doomed(&gl)?;
         self.keep_earlier_errors(OP, &gl)?;
         let Some(name) = gl.create_sampler() else {
             return Err(self.allocation_failure(OP, &read_errors(&gl)));

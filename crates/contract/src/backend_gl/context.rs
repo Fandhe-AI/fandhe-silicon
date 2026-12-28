@@ -122,10 +122,16 @@ impl SharedContext {
     /// - 前提: 同じスレッドで重ねて呼ばない。重ねると、内側の呼び出しは上限まで待って失敗する。
     /// - エラー: 上限まで待っても順番が来なければ、口を呼ばずに `TimedOut`。口の失敗は `NoMark` で、順番は放す。
     pub(super) fn try_enter(&self) -> Result<Entered<'_>, EnterError> {
-        let turn = self
-            .turn
-            .take(self.limit)
-            .ok_or(EnterError::TimedOut(self.limit))?;
+        self.enter_within(self.limit)
+    }
+
+    /// `try_enter` と同じで、順番を待たない。空いていなければ、すぐ `TimedOut`。
+    pub(super) fn try_enter_now(&self) -> Result<Entered<'_>, EnterError> {
+        self.enter_within(Duration::ZERO)
+    }
+
+    fn enter_within(&self, limit: Duration) -> Result<Entered<'_>, EnterError> {
+        let turn = self.turn.take(limit).ok_or(EnterError::TimedOut(limit))?;
         let gl = self.source.mark(&turn).map_err(EnterError::NoMark)?;
         Ok(Entered { gl, _turn: turn })
     }
@@ -317,6 +323,21 @@ mod tests {
             order.lock().unwrap().push("releaser");
         });
         assert_eq!(order.into_inner().unwrap(), ["waiting", "releaser"]);
+    }
+
+    #[test]
+    fn a_taken_turn_is_not_waited_for_when_asked_not_to() {
+        let source = simulated();
+        let context = context(&source, SHORT);
+        assert!(context.try_enter_now().is_ok());
+        let held = context.enter().unwrap();
+        // 上限は `SHORT` でなく 0。
+        assert_eq!(
+            context.try_enter_now().err(),
+            Some(EnterError::TimedOut(Duration::ZERO))
+        );
+        drop(held);
+        assert!(context.try_enter_now().is_ok());
     }
 
     #[test]

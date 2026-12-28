@@ -4,7 +4,10 @@
 //! 完了を待つ `wait` だけは、context の順番を取って GL を呼ぶ。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "some operations are called only from tests")
+)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +142,12 @@ pub(super) struct Fence<S> {
     completed: u64,
     /// 待っている sync。値の小さい順。
     pending: Vec<Pending<S>>,
+}
+
+impl<S> Default for Fence<S> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<S> Fence<S> {

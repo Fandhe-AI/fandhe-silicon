@@ -1,0 +1,66 @@
+# GL の背後実装の投入（TASK-2694）
+
+GL の背後実装が、記録した命令を device の内側で実行して投入の印を返す関数の所在と、模擬で確かめた動きを置く。
+対応は TASK-2694（private spec 側の記録に従う。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 投入と状態の問合せ | `crates/contract/src/backend_gl/device/submission.rs` の `GlDevice::submit_recorded`・`submission_state`。`#![forbid(unsafe_code)]` の `device.rs` の子で、公開の項目を持たない | 同ファイル |
+| 呼ぶ所 | 試験だけ。公開の `submit`・`submit_many` は `Unsupported`、`poll` は `Lost` のまま | `grep -rnE '\.(submit_recorded\|submission_state)\(' crates/contract/src/backend_gl` |
+| 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
+| 命令 | 記録できる製品の命令は無い。動きは、バッファを束縛する試験の命令で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+
+## 投入
+
+試験は `backend_gl::device::submission::tests`。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 渡した順に記録先を実行する。記録先ごとに、device の vertex array object を束縛し直してから命令を流す | `recordings_run_in_order_and_are_followed_by_the_signal_and_a_flush` |
+| 全部の命令の後に、完了した sync を消し、新しい sync を作り、`glFlush` を呼び、`glGetError` を読み切る | 同上・`a_submission_deletes_the_completed_syncs_before_its_signal` |
+| 印の通し番号は 1 から増える。断った投入は番号を使わない | `a_submission_refused_by_its_arguments_calls_nothing` |
+| `after` の印の持ち主（`DeviceMismatch`・`DeviceLost`）、空の列（`InvalidArgument`）、空でない `wait`（`Unsupported`）、記録中でない記録先（`InvalidArgument`）の順に照らし、GL を呼ばずに断る。記録先は、断っても消費する | 同上 |
+| 命令はバッファの識別子を持ち、投入のときに device の表から GL の名前を引く。1 つでも解放されていれば、GL の関数を呼ばずに `InvalidArgument` | `a_submission_that_uses_a_released_buffer_runs_nothing` |
+| 順番が来なければ `Timeout`。ロストにしない | `a_submission_without_the_turn_times_out_and_is_not_counted` |
+| 番号が尽きれば `BackendFailure` | `a_device_without_submission_numbers_left_runs_nothing` |
+| sync を作れなければ、エラーの種類によらず `DeviceLost` で、device は以後使えない。同じ context の別の device も使えなくなるのは、`GL_OUT_OF_MEMORY` を読んだときだけ | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used` |
+| 投入の後に読んだエラーが `GL_OUT_OF_MEMORY`・`GL_CONTEXT_LOST`・16 回読んでも無くならないものなら `DeviceLost` | `a_fatal_error_after_a_submission_loses_the_device` |
+| ほかのエラーでは印を返し、その投入の状態は、完了の後に `RuntimeError` になる。前に context へ取っておいたエラーも、その投入の分にする。ほかの投入の状態は変わらない | `another_error_fails_only_the_token_of_its_submission` |
+
+## 完了の確かめ
+
+投入の完了は、sync の状態と `glGetError` を、context の順番を放さずに続けて読んで確かめる。失われた context は、sync の状態に完了と答えるため。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 完了が進んだときに読んだエラーが、使い続けられないものなら、完了と扱わずに `DeviceLost` | `a_signaled_sync_is_not_trusted_when_the_context_is_lost` |
+| ほかのエラーは context に取っておき、次の投入の分にする | `an_error_read_while_confirming_goes_to_the_next_submission` |
+| 確かめるのは、投入・状態の問合せ・確保・作成・解放のとき。終わっていない投入が無ければ、GL を呼ばない | 投入は `a_submission_deletes_the_completed_syncs_before_its_signal`、状態の問合せと解放は `a_buffer_in_use_is_deleted_after_its_last_submission_completes`、確保と作成は `a_signaled_sync_is_not_trusted_when_the_context_is_lost`。後半の確保と解放は `backend_gl::device::tests::a_buffer_is_allocated_zeroed_counted_and_deleted_once`（呼び出し列に sync の関数が無い） |
+| 状態の問合せは順番を待たない。順番が空いていなければ、GL を呼ばずに `Pending` | `a_state_query_answers_without_waiting_for_the_turn` |
+| 確かめ終えた投入の状態は、GL を呼ばずに答える | `a_submission_deletes_the_completed_syncs_before_its_signal` |
+| 返していない番号は `Unknown`、別の device の印と前の世代の印は `Lost` | `a_token_the_device_did_not_return_is_told_apart` |
+
+## 使用中のバッファの解放
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 記録しただけの命令が使うバッファは、待たずに消す。その命令の投入は断る | `a_submission_that_uses_a_released_buffer_runs_nothing` |
+| 投入が順番を持っている間に解放されたバッファは、命令から引き続き使え、その投入の完了を確かめてから消す | `a_buffer_released_while_its_submission_runs_keeps_its_name` |
+| 送った命令が使うバッファは、使った最後の投入の完了を確かめるまで残し、`pending_release_count` に数える。確かめた操作の中で消す | `a_buffer_in_use_is_deleted_after_its_last_submission_completes` |
+| ロストになった投入が使ったバッファは、完了を知れないので、device を落とすまで残す | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used`・`a_fatal_error_after_a_submission_loses_the_device` |
+| device を落とすとき、完了を確かめていない投入があれば `glFinish` を呼んでから消す。無ければ呼ばない | `dropping_the_device_waits_only_when_a_submission_is_not_confirmed` |
+
+- `glFinish` は、命令が終わるまで戻らない。待つ時間に上限は無い
+- テクスチャ・サンプラー・問合せの組を使う命令は無いので、それらの破棄は投入を待たない
+- 模擬は、ドライバーの動きを持たない。照らすのは呼び出しの列と引数。本物の GL の context での結果は、この頁に無い
+
+コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::submission`。
+
+## 関連
+
+- [gl-fence](gl-fence.md)
+- [gl-command-encoder](gl-command-encoder.md)
+- [gl-buffer-create](gl-buffer-create.md)
+- [gl-device](gl-device.md)

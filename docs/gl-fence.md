@@ -10,7 +10,7 @@ GL の背後実装の、完了した値と、待っている sync の一覧を�
 | 値と一覧 | `crates/contract/src/backend_gl/fence.rs` の `Fence`。完了した値と、値の小さい順の待っている sync の一覧を持つ。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
 | sync の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_sync`・`sync_signaled`・`client_wait_sync`・`delete_sync`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
 | GL との関係 | `Fence` は、作成・状態・使用中か・削除を、呼ぶ側が渡す関数で受ける。`wait` は、context の順番を取って sync の呼び出しを使う | 同ファイルの署名 |
-| 呼ぶ所 | `fence.rs` と `gl.rs` の外に、呼ぶ所は無い | `git grep -nE 'fence::\|Fence(::\|<)\|\.create_sync\(' -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/fence.rs' ':!crates/contract/src/backend_gl/gl.rs'` の出力が空 |
+| 呼ぶ所 | device が 1 つ持ち、投入のたびに signal する（[gl-submit](gl-submit.md)） | `git grep -lE 'fence::\|Fence(::\|<)\|\.create_sync\(' -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/fence.rs' ':!crates/contract/src/backend_gl/gl.rs'` の出力が `device/submission.rs` だけ |
 | 試験 | `backend_gl::fence::tests` と `backend_gl::gl::tests` | 下のコマンド |
 
 ## 値と一覧の動き（`backend_gl::fence::tests`）
@@ -104,3 +104,4 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
 - [gl-device](gl-device.md)
+- [gl-submit](gl-submit.md)

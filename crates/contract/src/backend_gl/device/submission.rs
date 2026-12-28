@@ -1,0 +1,796 @@
+//! GL の device の投入と、投入の完了の確かめ（TASK-2694 のポインタ）。
+//!
+//! 公開の投入の操作からは呼ばない。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
+//! sync の状態と GL のエラーを、順番を放さずに続けて読んだ後に限る。失われた context は、sync の状態に完了と答えるため。
+
+use fandhe_silicon_core::error::CompletionStateEx;
+
+use super::super::encoder::Command;
+use super::super::fence::Fence;
+use super::super::gl::SyncObject;
+use super::*;
+
+const OP: &str = "submit";
+
+/// 投入の表。番号は 1 から増え、fence の値と印の通し番号を兼ねる。
+#[derive(Default)]
+pub(super) struct Submissions {
+    /// 命令を送り始めた最後の投入。無ければ 0。
+    last: u64,
+    /// 完了を確かめた最後の投入。これより後の投入が使う物は、GL から消さない。
+    confirmed: u64,
+    fence: Fence<Arc<SyncObject>>,
+    /// 完了しても失敗と答える投入と、読んだエラーの名前。
+    failed: BTreeMap<u64, String>,
+}
+
+impl Submissions {
+    /// 完了した sync を消し、完了した投入の番号を返す。`confirmed` は変えない。
+    fn maintain(&mut self, gl: &Current<'_>) -> u64 {
+        self.fence.maintain_shared(
+            |sync| gl.sync_signaled(sync) == Some(true),
+            |sync| drop(gl.delete_sync(sync)),
+        );
+        self.fence.latest(|_| false)
+    }
+
+    /// `number` の投入の状態。完了を確かめていなければ `None`。
+    fn state(&self, number: u64) -> Option<CompletionStateEx> {
+        if number == 0 || number > self.last {
+            return Some(CompletionStateEx::Unknown);
+        }
+        (number <= self.confirmed).then(|| {
+            if self.failed.contains_key(&number) {
+                CompletionStateEx::RuntimeError
+            } else {
+                CompletionStateEx::Complete
+            }
+        })
+    }
+
+    /// `last` までの命令が全部終わるのを待ち、残っている sync を消す。
+    pub(super) fn finish(self, gl: &Current<'_>) {
+        if self.last > self.confirmed {
+            gl.finish();
+        }
+        self.fence.destroy_shared(|sync| drop(gl.delete_sync(sync)));
+    }
+}
+
+impl GlDevice {
+    /// 表の錠を取る。扱いは `lock_buffers` と同じ。
+    pub(super) fn lock_submissions(&self) -> MutexGuard<'_, Submissions> {
+        self.submissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 記録先の命令を渡した順に実行し、投入の印を返す。記録先は、失敗しても消費する。
+    ///
+    /// - 前提: `after` はこの device のいまの世代の印で、`wait` は空。
+    /// - エラー: 命令を送る前の拒否は、番号を使わず、どのバッファも使用中にしない。
+    /// - ロスト: sync を作れないか、続けられないエラーを読めば `DeviceLost`。使った物は使用中のまま残す。
+    /// - ほかのエラーは、印を返してその投入の失敗として控える（順と詳細は `docs/gl-submit.md`）。
+    pub(super) fn submit_recorded(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.check_not_lost()?;
+        for token in after {
+            self.check_owner(token)?;
+        }
+        if commands.is_empty() {
+            return Err(ContractError::InvalidArgument(
+                "a submission requires at least one encoder".to_owned(),
+            ));
+        }
+        if !wait.is_empty() {
+            return Err(unsupported("submit(wait)"));
+        }
+        let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+        let recordings = self.encoders.finish(&ids)?;
+
+        let gl = self.enter()?;
+        let number = self.start_submission(&recordings)?;
+        for recording in &recordings {
+            self.restore_state(&gl);
+            for command in recording {
+                self.run(&gl, command);
+            }
+        }
+
+        let completed = {
+            let mut submissions = self.lock_submissions();
+            let completed = submissions.maintain(&gl);
+            submissions.fence.signal(number, || {
+                let sync = gl.create_sync().map(Arc::new);
+                sync.ok_or_else(|| self.lose_without_sync(&gl))
+            })?;
+            completed
+        };
+        gl.flush();
+        let errors = read_errors(&gl);
+        if is_fatal(&errors) {
+            return Err(self.allocation_failure(OP, &errors));
+        }
+        let context = &self.part.context;
+        context.keep_errors(&errors);
+        let errors = context.take_kept_errors();
+        {
+            let mut submissions = self.lock_submissions();
+            submissions.confirmed = completed;
+            if !errors.is_empty() {
+                submissions.failed.insert(number, error_names(&errors));
+            }
+        }
+        self.delete_unused(&gl);
+        Ok(SubmitToken::__backend_new(
+            self.generation(),
+            number,
+            self.id,
+        ))
+    }
+
+    /// 投入の印が、この device のいまの世代のものか。
+    fn check_owner(&self, token: &SubmitToken) -> Result<(), ContractError> {
+        if token.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if token.generation != self.generation() {
+            return Err(ContractError::DeviceLost {
+                generation: token.generation,
+            });
+        }
+        Ok(())
+    }
+
+    /// 番号を取り、命令が使うバッファを使用中にする。1 つでも解放されていれば、番号も取らずに `InvalidArgument`。
+    ///
+    /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
+    fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
+        let last = self.lock_submissions().last;
+        let number = last
+            .checked_add(1)
+            .ok_or_else(|| ContractError::BackendFailure {
+                op: OP,
+                backend: BACKEND,
+                detail: "submission number space is exhausted".to_owned(),
+            })?;
+        {
+            let mut buffers = self.lock_buffers();
+            let used = || recordings.iter().flatten().filter_map(Command::buffer);
+            if used().any(|id| !buffers.live.contains_key(&id)) {
+                return Err(ContractError::InvalidArgument(
+                    "a recorded buffer was released before the submission".to_owned(),
+                ));
+            }
+            for id in used() {
+                if let Some(buffer) = buffers.live.get_mut(&id) {
+                    buffer.last_use = number;
+                }
+            }
+        }
+        self.lock_submissions().last = number;
+        Ok(number)
+    }
+
+    /// 記録先 1 つの命令を実行する前に、投入の外で替わりうる状態を戻す。
+    ///
+    /// 同じ context の別の device が、束縛中の vertex array object を替えているかもしれない。
+    fn restore_state(&self, gl: &Current<'_>) {
+        let vertex_array = self.objects.vertex_array.as_ref();
+        gl.bind_vertex_array(vertex_array.expect("an open device has its objects"));
+    }
+
+    /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
+    #[cfg_attr(
+        not(test),
+        expect(unused_variables, reason = "every command is for tests")
+    )]
+    fn run(&self, gl: &Current<'_>, command: &Command) {
+        match *command {
+            #[cfg(test)]
+            Command::Numbered(_) => {}
+            #[cfg(test)]
+            Command::BindBuffer(id) => {
+                gl.bind_buffer(Target::CopyRead, Some(self.lock_buffers().name(id)));
+            }
+        }
+    }
+
+    /// sync を作れなかった投入の失敗。完了を知る手段が無いので、エラーの種類によらずロストへ移す。
+    ///
+    /// 同じ context の別の device に及ぶのは、メモリ不足を読んだときだけ。
+    fn lose_without_sync(&self, gl: &Current<'_>) -> ContractError {
+        if read_errors(gl).contains(&GL_OUT_OF_MEMORY) {
+            self.part.context.set_out_of_memory();
+        }
+        self.lose()
+    }
+
+    /// 完了した投入を確かめる。順番を取っている間に呼ぶ。
+    ///
+    /// 進んだときだけエラーを読む。続けられないエラーならロストへ移して、完了と扱わない。ほかのエラーは次の投入のために取っておく。
+    pub(super) fn confirm(&self, gl: &Current<'_>) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        let completed = {
+            let mut submissions = self.lock_submissions();
+            let completed = submissions.maintain(gl);
+            if completed == submissions.confirmed {
+                return Ok(());
+            }
+            completed
+        };
+        self.keep_earlier_errors(OP, gl)?;
+        self.lock_submissions().confirmed = completed;
+        Ok(())
+    }
+
+    /// 完了を確かめた最後の投入。
+    pub(super) fn confirmed_submission(&self) -> u64 {
+        self.lock_submissions().confirmed
+    }
+
+    /// 投入の状態。GPU の完了も順番も待たない。順番が空いていなければ、確かめずに `Pending`。
+    ///
+    /// ロストの後・別の device の印・前の世代の印は `Lost`、返していない番号は `Unknown`、失敗を控えた投入は完了の後に `RuntimeError`。
+    pub(super) fn submission_state(&self, token: SubmitToken) -> CompletionStateEx {
+        if self.check_not_lost().is_err() || self.check_owner(&token).is_err() {
+            return CompletionStateEx::Lost;
+        }
+        let state = self.lock_submissions().state(token.sequence);
+        if let Some(state) = state {
+            return state;
+        }
+        let entered = self.entered(self.part.context.try_enter_now());
+        match entered.and_then(|gl| self.delete_doomed(&gl)) {
+            Ok(()) => {
+                let state = self.lock_submissions().state(token.sequence);
+                state.unwrap_or(CompletionStateEx::Pending)
+            }
+            Err(ContractError::Timeout) => CompletionStateEx::Pending,
+            Err(_) => CompletionStateEx::Lost,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+    use fandhe_silicon_core::sampler::{SamplerDescriptor, check_sampler_descriptor};
+    use fandhe_silicon_core::texture::{
+        TextureDescriptor, TextureDimension, TextureExtent, TextureUsage,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    use super::super::super::checks::{Row, assert_calls};
+    use super::super::super::context::MarkSource;
+    use super::super::super::debug::DebugChoice;
+    use super::super::super::simulation::{
+        Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
+    };
+    use super::super::super::values::SAMPLE;
+    use super::*;
+
+    const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const FENCE_SYNC: Call = Call::Gl(GlCall::FenceSync);
+    const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
+    const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
+    const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
+    const RESTORE: Row<'_> = Row::passes(Call::Gl(GlCall::BindVertexArray), "11");
+    const BIND_61: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 61");
+    const BIND_62: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 62");
+    const SYNC: Row<'_> = Row::passes(FENCE_SYNC, "");
+    const FLUSH: Row<'_> = Row::passes(Call::Gl(GlCall::Flush), "");
+    const FINISH: Row<'_> = Row::passes(Call::Gl(GlCall::Finish), "");
+    const STATUS_81: Row<'_> = Row::passes(GET_SYNC, "81");
+    const STATUS_82: Row<'_> = Row::passes(GET_SYNC, "82");
+    const DELETE_SYNC_81: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteSync), "81");
+    const DELETE_SYNC_82: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteSync), "82");
+    const DELETE_61: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteBuffers), "61");
+    const DELETE_62: Row<'_> = Row::passes(Call::Gl(GlCall::DeleteBuffers), "62");
+
+    /// `glGetSynciv` が返す状態。
+    const PENDING: u64 = 0x9118;
+    const DONE: u64 = 0x9119;
+
+    struct Fixture {
+        source: Arc<SimulatedMarks>,
+        part: Arc<GlPart>,
+    }
+
+    impl Fixture {
+        /// 名前 61・62 のバッファ 2 つを確保できる device を 1 つ開く。`errors` は、その後に読む値で、sync の名前は 81 から。
+        fn open(simulation: Simulation, errors: &[u64]) -> (Self, GlDevice, [BufferHandle; 2]) {
+            Self::open_within(Duration::from_millis(20), simulation, errors)
+        }
+
+        /// `open` と同じで、順番を待つ時間の上限を `limit` にする。
+        fn open_within(
+            limit: Duration,
+            simulation: Simulation,
+            errors: &[u64],
+        ) -> (Self, GlDevice, [BufferHandle; 2]) {
+            let simulation = simulation
+                .answering(Call::Gl(GlCall::GenVertexArrays), &[11, 11])
+                .answering(Call::Gl(GlCall::GenBuffers), &[22, 61, 62, 22])
+                .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44, 33, 44])
+                .answering(FENCE_SYNC, &[81, 82, 83])
+                .answering(GET_ERROR, &[&[0; 7], errors].concat());
+            let values = SAMPLE.gl;
+            let source = Arc::new(SimulatedMarks { simulation, values });
+            let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+            let part = Arc::new(GlPart {
+                context: marks.with_limit(limit),
+            });
+            let fixture = Self { source, part };
+            let device = fixture.another();
+            let buffers = [4, 4].map(|len| device.allocate(len, BufferUsage::STORAGE).unwrap());
+            (fixture, device, buffers)
+        }
+
+        /// 同じ context に device を開く。
+        fn another(&self) -> GlDevice {
+            let request = DeviceRequest {
+                backend: BACKEND,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
+            let part = Arc::clone(&self.part);
+            let context = ContextVersion::Es((3, 0));
+            GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
+        }
+
+        fn during<T>(&self, operation: impl FnOnce() -> T) -> (T, Vec<Logged>) {
+            self.source.simulation.during(operation)
+        }
+
+        /// 読む値を全部使ったことを照らす。
+        #[track_caller]
+        fn assert_errors_read(&self) {
+            let unused = self.source.simulation.unused_answers();
+            let unread = |call: Call| unused.iter().any(|(listed, _)| *listed == call);
+            assert!(!unread(GET_ERROR) && !unread(GET_SYNC), "{unused:?}");
+        }
+    }
+
+    /// `buffers` を順に使う命令を積んだ記録先。
+    fn recorded(device: &GlDevice, buffers: &[&BufferHandle]) -> CommandEncoder {
+        let encoder = device.create_encoder();
+        for buffer in buffers {
+            let command = Command::BindBuffer(buffer.__backend_id());
+            let id = encoder.__backend_id();
+            device.encoders.record(id, command).unwrap();
+        }
+        encoder
+    }
+
+    fn submit(device: &GlDevice, buffers: &[&BufferHandle]) -> Result<SubmitToken, ContractError> {
+        device.submit_recorded(vec![recorded(device, buffers)], &[], &[])
+    }
+
+    fn lost(device: &GlDevice) -> ContractError {
+        ContractError::DeviceLost {
+            generation: device.generation(),
+        }
+    }
+
+    // GL-307・GL-308
+    #[test]
+    fn recordings_run_in_order_and_are_followed_by_the_signal_and_a_flush() {
+        let (fixture, device, [first, second]) = Fixture::open(Simulation::new(), &[0]);
+        let encoders = vec![
+            recorded(&device, &[&first, &second]),
+            recorded(&device, &[&first]),
+            recorded(&device, &[]),
+        ];
+        let (token, calls) = fixture.during(|| device.submit_recorded(encoders, &[], &[]).unwrap());
+        // 記録先ごとに、状態を戻してから命令を流す。
+        assert_calls(
+            &calls,
+            &[
+                MARK, RESTORE, BIND_61, BIND_62, RESTORE, BIND_61, RESTORE, SYNC, FLUSH, READ_ERROR,
+            ],
+        );
+        let expected = SubmitToken::__backend_new(device.generation(), 1, device.id);
+        assert_eq!(token, expected);
+        assert_eq!(device.encoders.count(), 0);
+        fixture.assert_errors_read();
+    }
+
+    // GL-306・GL-308
+    #[test]
+    fn a_submission_deletes_the_completed_syncs_before_its_signal() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE, PENDING]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let old = submit(&device, &[&first]).unwrap();
+        let (new, calls) = fixture.during(|| submit(&device, &[&first]).unwrap());
+        assert_calls(
+            &calls,
+            &[
+                MARK,
+                RESTORE,
+                BIND_61,
+                STATUS_81,
+                DELETE_SYNC_81,
+                SYNC,
+                FLUSH,
+                READ_ERROR,
+            ],
+        );
+        assert_eq!((old.sequence, new.sequence), (1, 2));
+        // 確かめ終えた投入の状態は、GL を呼ばずに答える。
+        let (state, calls) = fixture.during(|| device.submission_state(old));
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls, &[]);
+        let (state, calls) = fixture.during(|| device.submission_state(new));
+        assert_eq!(state, CompletionStateEx::Pending);
+        assert_calls(&calls, &[MARK, STATUS_82]);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_submission_refused_by_its_arguments_calls_nothing() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0, 0]);
+        let other = fixture.another();
+        let generation = device.generation();
+        let foreign = SubmitToken::__backend_new(other.generation(), 1, other.id);
+        let old = SubmitToken::__backend_new(generation - 1, 1, device.id);
+        let semaphore = [ImportedSemaphoreHandle::__backend_new(1)];
+        let closed = || {
+            let encoder = recorded(&device, &[]);
+            device.encoders.close(encoder.__backend_id());
+            encoder
+        };
+        let good = || recorded(&device, &[&first]);
+        let invalid = |result| matches!(result, Err(ContractError::InvalidArgument(_)));
+
+        let ((), calls) = fixture.during(|| {
+            // 理由が 2 つ在る投入は、先に照らす方で断る。
+            let result = device.submit_recorded(vec![], &[foreign], &semaphore);
+            assert_eq!(result, Err(ContractError::DeviceMismatch));
+            let result = device.submit_recorded(vec![], &[old], &[]);
+            let stale = ContractError::DeviceLost {
+                generation: generation - 1,
+            };
+            assert_eq!(result, Err(stale));
+            assert!(invalid(device.submit_recorded(vec![], &[], &semaphore)));
+            let result = device.submit_recorded(vec![closed()], &[], &semaphore);
+            assert_eq!(result, Err(unsupported("submit(wait)")));
+            // 1 つでも記録中でないか、別の device の記録先なら、全部を断る。
+            assert!(invalid(device.submit_recorded(
+                vec![good(), closed()],
+                &[],
+                &[]
+            )));
+            let result = other.submit_recorded(vec![good()], &[], &[]);
+            assert!(invalid(result));
+        });
+        assert_calls(&calls, &[]);
+        assert_eq!(device.encoders.count(), 0);
+        // 断った投入は、番号を使わない。
+        assert_eq!(submit(&device, &[&first]).unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn a_submission_that_uses_a_released_buffer_runs_nothing() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING]);
+        let (fixture, device, [first, second]) = Fixture::open(simulation, &[0]);
+        let encoders = vec![
+            recorded(&device, &[&first]),
+            recorded(&device, &[&second, &second]),
+        ];
+        // 記録しただけの命令は、解放を遅らせない。
+        let ((), calls) = fixture.during(|| device.free(second));
+        assert_calls(&calls, &[MARK, DELETE_62]);
+        let (result, calls) = fixture.during(|| device.submit_recorded(encoders, &[], &[]));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[MARK]);
+        // 断った投入の、残っているバッファは使用中にならず、番号も使わない。
+        assert_eq!(submit(&device, &[]).unwrap().sequence, 1);
+        let ((), calls) = fixture.during(|| device.free(first));
+        assert_calls(&calls, &[MARK, STATUS_81, DELETE_61]);
+        assert_eq!(device.pending_release_count(), Some(0));
+    }
+
+    #[test]
+    fn a_buffer_released_while_its_submission_runs_keeps_its_name() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let id = first.__backend_id();
+        let ((), calls) = fixture.during(|| {
+            let gl = device.enter().unwrap();
+            let recordings = [vec![Command::BindBuffer(id)]];
+            assert_eq!(device.start_submission(&recordings), Ok(1));
+            // 順番は投入が持っているので、解放は消さずに戻る。
+            device.free(first);
+            assert!(!device.lock_buffers().live.contains_key(&id));
+            device.run(&gl, &recordings[0][0]);
+        });
+        assert_calls(&calls, &[MARK, BIND_61]);
+        assert_eq!(device.pending_release_count(), Some(1));
+
+        let token = submit(&device, &[]).unwrap();
+        assert_eq!(token.sequence, 2);
+        let (state, calls) = fixture.during(|| device.submission_state(token));
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(
+            &calls,
+            &[MARK, STATUS_81, DELETE_SYNC_81, READ_ERROR, DELETE_61],
+        );
+        assert_eq!(device.pending_release_count(), Some(0));
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_submission_without_the_turn_times_out_and_is_not_counted() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
+        let held = fixture.part.context.enter().unwrap();
+        let (result, calls) = fixture.during(|| submit(&device, &[&first]));
+        assert_eq!(result, Err(ContractError::Timeout));
+        assert_calls(&calls, &[]);
+        drop(held);
+        assert_eq!(submit(&device, &[&first]).unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn a_device_without_submission_numbers_left_runs_nothing() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[]);
+        device.lock_submissions().last = u64::MAX;
+        let (result, calls) = fixture.during(|| submit(&device, &[&first]));
+        assert!(matches!(
+            result,
+            Err(ContractError::BackendFailure { op: "submit", .. })
+        ));
+        assert_calls(&calls, &[MARK]);
+    }
+
+    // GL-301・GL-308・GL-354
+    #[test]
+    fn a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used() {
+        // 読むエラー、同じ context の別の device も使えなくなるか。
+        for (errors, spreads) in [
+            (&[0][..], false),
+            (&[0x0502, 0], false),
+            (&[0x0502, 0x0505, 0], true),
+        ] {
+            let simulation = Simulation::new().failing(FENCE_SYNC, When::Nth(1), 0x0505);
+            let errors = [&[0], errors, &[0; 4]].concat();
+            let (fixture, device, [first, second]) = Fixture::open(simulation, &errors);
+            let other = fixture.another();
+            let generation = device.generation();
+            let reads = vec![READ_ERROR; errors.len() - 5];
+            let (result, calls) = fixture.during(|| submit(&device, &[&first]));
+            assert_eq!(result, Err(lost(&device)));
+            assert!(device.generation() > generation);
+            let ran = [MARK, RESTORE, BIND_61, Row::fails(FENCE_SYNC, "")];
+            assert_calls(&calls, &[&ran[..], &reads].concat());
+
+            // 完了を知れないので、使ったバッファは残す。使っていないバッファは消す。
+            let ((), calls) = fixture.during(|| device.free(first));
+            assert_calls(&calls, &[MARK]);
+            let ((), calls) = fixture.during(|| device.free(second));
+            assert_calls(&calls, &[MARK, DELETE_62]);
+            assert_eq!(device.pending_release_count(), Some(1));
+            // ロストは、ほかの拒否より先に照らす。
+            let refused = device.submit_recorded(vec![], &[], &[]);
+            assert_eq!(refused, Err(lost(&device)));
+
+            let result = submit(&other, &[]).map(|token| token.sequence);
+            let expected = if spreads { Err(lost(&other)) } else { Ok(1) };
+            assert_eq!(result, expected, "{errors:?}");
+
+            // 片付けは、命令が終わるのを待ってから消す。
+            let ((), calls) = fixture.during(|| drop(device));
+            assert_calls(&calls[..3], &[MARK, FINISH, DELETE_61]);
+        }
+    }
+
+    // GL-329・GL-354
+    #[test]
+    fn a_fatal_error_after_a_submission_loses_the_device() {
+        let endless = [0x0502; ERROR_READ_LIMIT];
+        for errors in [&[0x0502, 0x0505, 0][..], &[0x0507, 0], &endless] {
+            let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), errors);
+            let result = submit(&device, &[&first]);
+            assert_eq!(result, Err(lost(&device)));
+            assert_eq!(
+                fixture.part.context.is_out_of_memory(),
+                errors.contains(&0x0505)
+            );
+            let ((), calls) = fixture.during(|| device.free(first));
+            assert_calls(&calls, &[MARK]);
+            assert_eq!(device.pending_release_count(), Some(1));
+            fixture.assert_errors_read();
+        }
+    }
+
+    // GL-329
+    #[test]
+    fn another_error_fails_only_the_token_of_its_submission() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, PENDING, DONE, DONE]);
+        let errors = [0x0500, 0, 0, 0];
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &errors);
+        // 前に取っておいたエラーも、次の投入の失敗になる。
+        fixture.part.context.keep_errors(&[0x0501, 0x0500]);
+        let failed = submit(&device, &[&first]).unwrap();
+        assert_eq!(fixture.part.context.take_kept_errors(), []);
+        let good = submit(&device, &[&first]).unwrap();
+        // 失敗も、完了を確かめてから答える。
+        let states = || [failed, good].map(|token| device.submission_state(token));
+        assert_eq!(device.submission_state(failed), CompletionStateEx::Pending);
+        for _ in 0..2 {
+            let expected = [CompletionStateEx::RuntimeError, CompletionStateEx::Complete];
+            assert_eq!(states(), expected);
+        }
+        assert_eq!(
+            device.lock_submissions().failed[&failed.sequence],
+            "GL_INVALID_VALUE, GL_INVALID_ENUM"
+        );
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_buffer_in_use_is_deleted_after_its_last_submission_completes() {
+        let answers = [PENDING, PENDING, DONE, PENDING, DONE];
+        let simulation = Simulation::new().answering(GET_SYNC, &answers);
+        let (fixture, device, [first, second]) = Fixture::open(simulation, &[0; 4]);
+        submit(&device, &[&first]).unwrap();
+        let token = submit(&device, &[&first]).unwrap();
+
+        // 使っていないバッファは、投入が終わっていなくても消す。
+        let ((), calls) = fixture.during(|| device.free(second));
+        assert_calls(&calls, &[MARK, STATUS_81, DELETE_62]);
+        let held = |device: &GlDevice| device.memory_report().held().in_use_bytes();
+        assert_eq!(
+            (device.pending_release_count(), held(&device)),
+            (Some(0), 4)
+        );
+
+        // 1 つ目の投入が終わっても、2 つ目が使っている。
+        let ((), calls) = fixture.during(|| device.free(first));
+        assert_calls(
+            &calls,
+            &[MARK, STATUS_81, STATUS_82, DELETE_SYNC_81, READ_ERROR],
+        );
+        assert_eq!(
+            (device.pending_release_count(), held(&device)),
+            (Some(1), 4)
+        );
+
+        let (state, calls) = fixture.during(|| device.submission_state(token));
+        assert_eq!(state, CompletionStateEx::Complete);
+        let expected = [MARK, STATUS_82, DELETE_SYNC_82, READ_ERROR, DELETE_61];
+        assert_calls(&calls, &expected);
+        assert_eq!(
+            (device.pending_release_count(), held(&device)),
+            (Some(0), 0)
+        );
+        fixture.assert_errors_read();
+    }
+
+    // GL-354
+    #[test]
+    fn a_signaled_sync_is_not_trusted_when_the_context_is_lost() {
+        type Check = fn(&GlDevice, SubmitToken) -> bool;
+        let checks: [Check; 5] = [
+            |device, token| device.submission_state(token) == CompletionStateEx::Lost,
+            |device, _| device.allocate(4, BufferUsage::STORAGE).err() == Some(lost(device)),
+            |device, _| {
+                let size = TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                };
+                let format = TextureFormat::Rgba8Unorm;
+                let usage = TextureUsage::TEXTURE_BINDING;
+                let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
+                device.create_texture(&desc).err() == Some(lost(device))
+            },
+            |device, _| {
+                let desc = SamplerDescriptor::default();
+                let resolved = check_sampler_descriptor(&desc, device, |_| CapabilityLevel::S1);
+                device.create_sampler(&resolved.unwrap()).err() == Some(lost(device))
+            },
+            |device, _| {
+                let desc = QuerySetDescriptor::new(QueryType::Occlusion, 2);
+                device.create_query_set(&desc).err() == Some(lost(device))
+            },
+        ];
+        for check in checks {
+            let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+            let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0x0507, 0]);
+            let token = submit(&device, &[&first]).unwrap();
+            device.free(first);
+            let (held, calls) = fixture.during(|| check(&device, token));
+            assert!(held);
+            let expected = [MARK, STATUS_81, DELETE_SYNC_81, READ_ERROR, READ_ERROR];
+            assert_calls(&calls, &expected);
+            assert_eq!(device.confirmed_submission(), 0);
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert_eq!(device.submission_state(token), CompletionStateEx::Lost);
+        }
+    }
+
+    #[test]
+    fn an_error_read_while_confirming_goes_to_the_next_submission() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0x0502, 0, 0, 0]);
+        let old = submit(&device, &[&first]).unwrap();
+        assert_eq!(device.submission_state(old), CompletionStateEx::Complete);
+        let new = submit(&device, &[&first]).unwrap();
+        assert_eq!(
+            device.submission_state(new),
+            CompletionStateEx::RuntimeError
+        );
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_state_query_answers_without_waiting_for_the_turn() {
+        let limit = Duration::from_secs(10);
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open_within(limit, simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let held = fixture.part.context.enter().unwrap();
+        let start = std::time::Instant::now();
+        let (state, calls) = fixture.during(|| device.submission_state(token));
+        assert!(start.elapsed() < limit / 2);
+        assert_eq!(state, CompletionStateEx::Pending);
+        assert_calls(&calls, &[]);
+        drop(held);
+        assert_eq!(device.submission_state(token), CompletionStateEx::Complete);
+    }
+
+    #[test]
+    fn a_token_the_device_did_not_return_is_told_apart() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let (generation, id) = (device.generation(), device.id);
+        let ((), calls) = fixture.during(|| {
+            for (generation, sequence, id, state) in [
+                (generation, 0, id, CompletionStateEx::Unknown),
+                (generation, 2, id, CompletionStateEx::Unknown),
+                (generation - 1, 1, id, CompletionStateEx::Lost),
+                (generation, 1, id + 1, CompletionStateEx::Lost),
+            ] {
+                let token = SubmitToken::__backend_new(generation, sequence, id);
+                assert_eq!(device.submission_state(token), state, "{token:?}");
+            }
+            // 公開の操作は、内側の投入を知らない。
+            assert_eq!(device.poll(token), CompletionState::Lost);
+        });
+        assert_calls(&calls, &[]);
+    }
+
+    // GL-300
+    #[test]
+    fn dropping_the_device_waits_only_when_a_submission_is_not_confirmed() {
+        let deleted = [
+            Row::passes(Call::Gl(GlCall::DeleteFramebuffers), "44"),
+            Row::passes(Call::Gl(GlCall::DeleteFramebuffers), "33"),
+            Row::passes(Call::Gl(GlCall::DeleteBuffers), "22"),
+            Row::passes(Call::Gl(GlCall::DeleteVertexArrays), "11"),
+        ];
+        for confirmed in [false, true] {
+            let answers: &[u64] = if confirmed { &[DONE] } else { &[PENDING] };
+            let simulation = Simulation::new().answering(GET_SYNC, answers);
+            let (fixture, device, [first, _second]) = Fixture::open(simulation, &[0, 0]);
+            submit(&device, &[&first]).unwrap();
+            device.free(first);
+            let ((), calls) = fixture.during(|| drop(device));
+            let expected: &[Row<'_>] = if confirmed {
+                &[MARK, DELETE_62]
+            } else {
+                &[MARK, FINISH, DELETE_SYNC_81, DELETE_61, DELETE_62]
+            };
+            assert_calls(&calls, &[expected, &deleted].concat());
+        }
+    }
+}
