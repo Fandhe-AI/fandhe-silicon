@@ -12,7 +12,7 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 作成と破棄 | `crates/contract/src/backend_gl/device/query_sets.rs` の `GlDevice::create_query_set`・`destroy_query_set` | 同ファイル |
 | 命令の記録 | 同じファイルの `GlDevice::begin_query`・`end_query`・`write_timestamp`。命令は `crates/contract/src/backend_gl/encoder.rs` の `Command`（[gl-command-encoder](gl-command-encoder.md)） | 同ファイル |
 | 命令の実行 | 同じファイルの `QuerySets::begin`・`end`・`write_timestamp`。投入（[gl-submit](gl-submit.md)）が順番の間に呼ぶ | 同ファイル |
-| 呼ぶ所 | 作成・破棄・記録と、命令を実行する投入を呼ぶのは試験だけ。右のコマンドが出す試験でない行は、上の「命令の実行」のもの。`Device::query_sets()` は `None` | `grep -rnE '\.((create\|destroy)_query_set\|(begin\|end)_query\|write_timestamp)\(' crates/contract/src/backend_gl` |
+| 呼ぶ所 | 作成・破棄・記録を呼ぶのは試験だけなので、公開の投入がこの命令を実行することは無い。右のコマンドが出す試験でない行は、上の「命令の実行」のもの。`Device::query_sets()` は `None` | `grep -rnE '\.((create\|destroy)_query_set\|(begin\|end)_query\|write_timestamp)\(' crates/contract/src/backend_gl` |
 
 ## target の選び方
 

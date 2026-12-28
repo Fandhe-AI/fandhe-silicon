@@ -1770,6 +1770,30 @@ fn backend_metal_fills_a_gpu_only_buffer_before_it_enters_the_table() {
     );
 }
 
+// TASK-1814 のポインタ。
+/// `download_blocking` は、照らし、待ちの印、待ち、ロストの照らし、判定、読み出し、印の外し、の順に進む。
+#[test]
+fn backend_metal_download_blocking_judges_the_waited_submissions_before_reading() {
+    assert_order(
+        "fnread_after_wait(",
+        &[
+            "usage_access_range(",
+            "reads.hold_delivering([src.__backend_id()]);",
+            "hold:HeldRead{",
+            "wait(self,&groups);",
+            "self.check_not_lost()?;",
+            "judge_read(",
+            "blocking_read_result(outcome,current)?;",
+            "self.read_range(OP,",
+            "drop(hold);",
+        ],
+    );
+    assert!(
+        SOURCE.contains("self.read_after_wait(src, src_offset, byte_len, Self::wait_groups)"),
+        "{FIX_HINT}"
+    );
+}
+
 /// 関数 `function` の頭から、`steps` がこの順に並ぶことを照らす（空白を除いた字句）。
 fn assert_order(function: &str, steps: &[&str]) {
     let body: String = code_lines()
