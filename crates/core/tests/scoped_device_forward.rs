@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::compute_extension::ComputeExtensionValues;
 use fandhe_silicon_core::device::{Device, DeviceOwnership, as_custom};
+use fandhe_silicon_core::diagnostic_message::DroppedLogCount;
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedErrorNotify};
 use fandhe_silicon_core::execution::{
@@ -642,6 +643,8 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.textures().is_some());
     assert!(device.query_sets().is_some());
     assert!(device.pipeline_caches().is_some());
+    assert!(device.diagnostic_messages().is_some());
+    assert!(device.dropped_logs().is_some());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_some());
     #[cfg(feature = "native-blocking-wait")]
@@ -655,6 +658,8 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.textures().is_none());
     assert!(device.query_sets().is_none());
     assert!(device.pipeline_caches().is_none());
+    assert!(device.diagnostic_messages().is_none());
+    assert!(device.dropped_logs().is_none());
     #[cfg(feature = "ext-interop")]
     assert!(device.external_interop().is_none());
     #[cfg(feature = "native-blocking-wait")]
@@ -1198,4 +1203,24 @@ fn a_rejected_encoder_is_copied_when_an_operation_returns() {
             (vec![alloc_failed()], 0)
         );
     }
+}
+
+// ERR-71・ERR-74
+#[test]
+fn diagnostic_ports_reach_the_inner_device() {
+    let (inner, ops, _) = Counted::new(None);
+    let device = __backend_scoped(Box::new(inner));
+    let messages = device.diagnostic_messages().expect("diagnostic_messages");
+    messages.set_diagnostic_message_callback(Box::new(|_| {}));
+    assert!(messages.take_diagnostic_messages().messages().is_empty());
+    let dropped = device.dropped_logs().expect("dropped_logs");
+    assert_eq!(dropped.dropped_log_count(), DroppedLogCount::Counted(31));
+    assert_eq!(
+        *ops.borrow(),
+        [
+            "set_diagnostic_message_callback",
+            "take_diagnostic_messages",
+            "dropped_log_count"
+        ]
+    );
 }

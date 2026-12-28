@@ -334,6 +334,16 @@ impl Device for ValidationLayer {
         self.inner.pipeline_caches()
     }
 
+    fn diagnostic_messages(
+        &self,
+    ) -> Option<&dyn crate::diagnostic_message::DiagnosticMessageNotify> {
+        self.inner.diagnostic_messages()
+    }
+
+    fn dropped_logs(&self) -> Option<&dyn crate::diagnostic_message::DroppedLogReport> {
+        self.inner.dropped_logs()
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn crate::native_kernel::NativeKernelOps> {
         self.inner.native_kernels()

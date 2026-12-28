@@ -467,6 +467,18 @@ impl Device for CallProbe {
         self.inner.pipeline_caches()
     }
 
+    fn diagnostic_messages(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify> {
+        self.inner.diagnostic_messages()
+    }
+
+    fn dropped_logs(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DroppedLogReport> {
+        self.inner.dropped_logs()
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         self.inner.native_kernels()

@@ -2124,6 +2124,18 @@ impl Device for Counted {
         self.port("pipeline_caches").then_some(self)
     }
 
+    fn diagnostic_messages(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify> {
+        self.port("diagnostic_messages").then_some(self)
+    }
+
+    fn dropped_logs(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DroppedLogReport> {
+        self.port("dropped_logs").then_some(self)
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         self.port("native_kernels").then_some(self)
@@ -2137,6 +2149,31 @@ impl Device for Counted {
 
     fn destroy(self: Box<Self>) {
         self.op("destroy");
+    }
+}
+
+impl fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify for Counted {
+    fn set_diagnostic_message_callback(
+        &self,
+        _: fandhe_silicon_core::diagnostic_message::DiagnosticMessageCallback,
+    ) {
+        self.op("set_diagnostic_message_callback");
+    }
+
+    fn take_diagnostic_messages(
+        &self,
+    ) -> fandhe_silicon_core::diagnostic_message::RetainedMessages {
+        self.op("take_diagnostic_messages");
+        fandhe_silicon_core::diagnostic_message::DiagnosticMessageRouter::new()
+            .take_diagnostic_messages()
+    }
+}
+
+/// 既定の本体からは出ない件数を返す。
+impl fandhe_silicon_core::diagnostic_message::DroppedLogReport for Counted {
+    fn dropped_log_count(&self) -> fandhe_silicon_core::diagnostic_message::DroppedLogCount {
+        self.op("dropped_log_count");
+        fandhe_silicon_core::diagnostic_message::DroppedLogCount::Counted(31)
     }
 }
 
