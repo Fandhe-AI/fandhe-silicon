@@ -47,6 +47,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 事実 | 試験 |
 | ---- | ---- |
 | 記録しただけの命令が使うバッファは、待たずに消す。その命令の投入は断る | `a_submission_that_uses_a_released_buffer_runs_nothing` |
+| 投入が順番を持っている間に解放されたバッファは、命令から引き続き使え、その投入の完了を確かめてから消す | `a_buffer_released_while_its_submission_runs_keeps_its_name` |
 | 送った命令が使うバッファは、使った最後の投入の完了を確かめるまで残し、`pending_release_count` に数える。確かめた操作の中で消す | `a_buffer_in_use_is_deleted_after_its_last_submission_completes` |
 | ロストになった投入が使ったバッファは、完了を知れないので、device を落とすまで残す | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used`・`a_fatal_error_after_a_submission_loses_the_device` |
 | device を落とすとき、完了を確かめていない投入があれば `glFinish` を呼んでから消す。無ければ呼ばない | `dropping_the_device_waits_only_when_a_submission_is_not_confirmed` |

@@ -443,25 +443,29 @@ mod tests {
         let foreign = SubmitToken::__backend_new(other.generation(), 1, other.id);
         let old = SubmitToken::__backend_new(generation - 1, 1, device.id);
         let semaphore = [ImportedSemaphoreHandle::__backend_new(1)];
-        let closed = recorded(&device, &[]);
-        device.encoders.close(closed.__backend_id());
+        let closed = || {
+            let encoder = recorded(&device, &[]);
+            device.encoders.close(encoder.__backend_id());
+            encoder
+        };
         let good = || recorded(&device, &[&first]);
         let invalid = |result| matches!(result, Err(ContractError::InvalidArgument(_)));
 
         let ((), calls) = fixture.during(|| {
-            let result = device.submit_recorded(vec![good()], &[foreign], &semaphore);
+            // 理由が 2 つ在る投入は、先に照らす方で断る。
+            let result = device.submit_recorded(vec![], &[foreign], &semaphore);
             assert_eq!(result, Err(ContractError::DeviceMismatch));
-            let result = device.submit_recorded(vec![good()], &[old], &[]);
+            let result = device.submit_recorded(vec![], &[old], &[]);
             let stale = ContractError::DeviceLost {
                 generation: generation - 1,
             };
             assert_eq!(result, Err(stale));
             assert!(invalid(device.submit_recorded(vec![], &[], &semaphore)));
-            let result = device.submit_recorded(vec![good()], &[], &semaphore);
+            let result = device.submit_recorded(vec![closed()], &[], &semaphore);
             assert_eq!(result, Err(unsupported("submit(wait)")));
             // 1 つでも記録中でないか、別の device の記録先なら、全部を断る。
             assert!(invalid(device.submit_recorded(
-                vec![good(), closed],
+                vec![good(), closed()],
                 &[],
                 &[]
             )));
@@ -493,6 +497,35 @@ mod tests {
         let ((), calls) = fixture.during(|| device.free(first));
         assert_calls(&calls, &[MARK, STATUS_81, DELETE_61]);
         assert_eq!(device.pending_release_count(), Some(0));
+    }
+
+    #[test]
+    fn a_buffer_released_while_its_submission_runs_keeps_its_name() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let id = first.__backend_id();
+        let ((), calls) = fixture.during(|| {
+            let gl = device.enter().unwrap();
+            let recordings = [vec![Command::BindBuffer(id)]];
+            assert_eq!(device.start_submission(&recordings), Ok(1));
+            // 順番は投入が持っているので、解放は消さずに戻る。
+            device.free(first);
+            assert!(!device.lock_buffers().live.contains_key(&id));
+            device.run(&gl, &recordings[0][0]);
+        });
+        assert_calls(&calls, &[MARK, BIND_61]);
+        assert_eq!(device.pending_release_count(), Some(1));
+
+        let token = submit(&device, &[]).unwrap();
+        assert_eq!(token.sequence, 2);
+        let (state, calls) = fixture.during(|| device.submission_state(token));
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(
+            &calls,
+            &[MARK, STATUS_81, DELETE_SYNC_81, READ_ERROR, DELETE_61],
+        );
+        assert_eq!(device.pending_release_count(), Some(0));
+        fixture.assert_errors_read();
     }
 
     #[test]
